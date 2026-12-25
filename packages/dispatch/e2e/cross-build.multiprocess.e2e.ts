@@ -66,6 +66,7 @@ import {
   responseAttributionHeader,
   webDistOf,
 } from "./harness-processes";
+import { type HeldRequests, holdRequests } from "./held-press";
 import { withIssuePage } from "./issue-page-option";
 import {
   admissionMeets,
@@ -3956,6 +3957,7 @@ test(`safe delete: earlier page keeps its rows: a page of ${builds.b} typing thr
   const context = await splitContext(browser, "b", "a");
   const named = watchCapability(context);
   let typist: Typist | undefined;
+  let refreshes: HeldRequests | undefined;
   try {
     await setDocumentDeleteFlag("a", "on");
     const page = await context.newPage();
@@ -3965,12 +3967,52 @@ test(`safe delete: earlier page keeps its rows: a page of ${builds.b} typing thr
     if (dual || inputControl === "4410") {
       await setSafeDeleteSwitches("a", dual ? replaySwitches : { earlier_page_close_4410: true });
     }
+    if (dual) {
+      // Keep issue inventory, artifact metadata, text and blocks from replacing the
+      // count-zero editor before its socket replays. The read probes still reach Dispatch.
+      refreshes = await holdRequests(
+        page,
+        "GET",
+        new RegExp(
+          `^https?://[^/]+/api/v[12]/(?:issues/${issueKey}(?:/artifacts(?:/[^/?]+)?)?|` +
+            `artifacts/${document.id}(?:/(?:text|blocks))?)(?:\\?|$)`,
+          "u"
+        ),
+        (request) => request.headers()["x-e2e-replay-list-read"] !== "1"
+      );
+    }
     const rereadLists = async (action: string) => {
       const latestPageTime = await page.evaluate(() => Date.now());
       await page.clock.setFixedTime(latestPageTime + 31_000);
       await context.setOffline(true);
       await sleep(500);
       const mark = (await proxiedRequests()).length;
+      if (dual) {
+        await context.setOffline(false);
+        await focusReturnedPage(page);
+        const status = await page.evaluate(async (key) => {
+          const response = await fetch(
+            `/api/v1/issues/${key}?artifacts=documents&versions=latest`,
+            {
+              cache: "no-store",
+              headers: { "x-e2e-replay-list-read": "1" },
+            }
+          );
+          await response.arrayBuffer();
+          return response.status;
+        }, issueKey);
+        const read = (await proxiedRequests())
+          .slice(mark)
+          .find(
+            ({ method, path, upstream }) =>
+              upstream === "a" && method === "GET" && listRead.test(path)
+          );
+        if (read === undefined || status !== 200) {
+          unknown(`the control's list read after ${action} did not answer 200 from Dispatch A`);
+        }
+        note(`${action} list read (control)`, JSON.stringify(read));
+        return;
+      }
       const answer = page
         .waitForResponse(
           (response) => {
@@ -4015,6 +4057,7 @@ test(`safe delete: earlier page keeps its rows: a page of ${builds.b} typing thr
     const restoredAt = Date.now();
     await rereadLists("restore");
     if (dual) {
+      if (refreshes?.count() === 0) unknown("the control did not hold any editor refreshes");
       await sameEditor();
       expectEarlierPage(named);
       await witnessOldReplay(sockets, restoredAt, ({ sent }) =>
@@ -4084,6 +4127,7 @@ test(`safe delete: earlier page keeps its rows: a page of ${builds.b} typing thr
     await expect(panel.getByTestId("kept-edit").first()).toBeVisible();
   } finally {
     await typist?.stop().catch(() => undefined);
+    await refreshes?.release();
     await context.close();
     if (dual || inputControl === "4410") await setSafeDeleteSwitches("a", {});
     await setDocumentDeleteFlag("a", "off");
