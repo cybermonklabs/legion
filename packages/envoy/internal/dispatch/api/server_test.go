@@ -74,6 +74,8 @@ import (
 
 const apiTestParallelism = 8
 
+var buildCutCorpusOnly = "0"
+
 // TestMain sets the package's default -parallel (apiTestParallelism), sends the default log to
 // a file (sendDefaultLoggerToFile), and runs the tests through the Dispatch harness's Main, which
 // waits for their databases to drop and drops the templates the binary made for itself (Open's,
@@ -85,6 +87,9 @@ const apiTestParallelism = 8
 // share if they built it under go test (removeCountedWalkBuild). Under Bazel the tests run the
 // binary their target declares and leave it in place.
 func TestMain(m *testing.M) {
+	if buildCutCorpusOnly == "1" {
+		os.Exit(m.Run())
+	}
 	PanicOnMisnamedAbsentForTest()
 	if err := flag.Set("test.parallel", strconv.Itoa(apiTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())

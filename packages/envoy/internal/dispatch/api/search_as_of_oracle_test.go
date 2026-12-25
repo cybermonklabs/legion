@@ -19,6 +19,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"reflect"
 	"slices"
 	"strconv"
@@ -479,12 +480,21 @@ func holdCutCase(t *testing.T, crossing bool, c cutReadsCase, rawByProject map[s
 	}
 }
 
-func cutScenarioFilled(t *testing.T, crossing bool) storetest.Filled {
+const cutCorpusSnapshotName = "dispatch_snapshot_cut_corpus"
+
+func cutScenarioCorpus(t *testing.T) storetest.Filled {
 	counts := cutReadsCounts
 	counts.issues, counts.issueWindows = 700, 700
 	counts.documents, counts.issueComments = 400, 600
 	counts.documentWindows, counts.commentWindows = 320, 320
-	corpus := cutReadsCorpusFilled(t, counts, true)
+	return cutReadsCorpusFilled(t, counts, true)
+}
+
+func cutScenarioFilled(t *testing.T, crossing bool) storetest.Filled {
+	corpus := cutScenarioCorpus(t)
+	if os.Getenv("DISPATCH_TEST_CUT_CORPUS") == "1" {
+		corpus.Snapshot = cutCorpusSnapshotName
+	}
 	return storetest.Filled{Key: fmt.Sprintf("%s, one_message_crosses_cap %t (cutScenarioFilled)", corpus.Key, crossing), From: &corpus,
 		Fill: func(_ context.Context, database *store.Store) error {
 			mark := cutCaseProfile(t, "scenario")

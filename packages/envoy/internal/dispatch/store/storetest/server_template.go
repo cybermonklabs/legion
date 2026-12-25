@@ -41,6 +41,98 @@ var openSet = struct {
 	migrate func(databaseURL string) error
 }{openScheme, sync.OnceValues(templateDigest), migrateWithThisTree}
 
+const bazelTemplateEnv = "DISPATCH_TEST_BAZEL_TEMPLATE"
+
+// BuildBazelTemplate makes Open's template on the snapshot action's private PostgreSQL server.
+func BuildBazelTemplate(socketDir string) (string, error) {
+	server := bazelSnapshotServer(socketDir)
+	c, err := openTemplateConn(server, time.Time{}, false)
+	if err != nil {
+		return "", err
+	}
+	defer c.conn.Close(context.Background())
+	digest, err := openSet.digest()
+	if err != nil {
+		return "", err
+	}
+	name, made, _, err := serverTemplate(c, openSet.scheme, digest, openSet.migrate, time.Time{}, false)
+	if err != nil {
+		return "", err
+	}
+	if !made {
+		return "", fmt.Errorf("the snapshot server already has template %s", name)
+	}
+	if _, err := c.conn.Exec(context.Background(), "comment on database "+pgx.Identifier{name}.Sanitize()+" is '"+digest+"'"); err != nil {
+		return "", fmt.Errorf("mark the snapshot template %s: %w", name, err)
+	}
+	return name, nil
+}
+
+func bazelSnapshotServer(socketDir string) url.URL {
+	return url.URL{
+		Scheme:   "postgres",
+		User:     url.User("postgres"),
+		RawQuery: url.Values{"host": {socketDir}, "sslmode": {"disable"}}.Encode(),
+	}
+}
+
+// BuildBazelFilled seals a fixture on the same private snapshot server as Open's template.
+func BuildBazelFilled(socketDir, from string, filled Filled) error {
+	server := bazelSnapshotServer(socketDir)
+	c, err := openTemplateConn(server, time.Time{}, false)
+	if err != nil {
+		return err
+	}
+	ctx := context.Background()
+	defer c.conn.Close(ctx)
+	name := filled.Snapshot
+	identifier := pgx.Identifier{name}.Sanitize()
+	for _, statement := range []string{
+		cloneStatement(name, from),
+		testdb.WithoutJIT(name),
+		testdb.WithRoleStatementTimeout(identifier, store.RoleStatementTimeout),
+	} {
+		if _, err := c.conn.Exec(ctx, statement); err != nil {
+			return fmt.Errorf("prepare snapshot fixture %s: %w", name, err)
+		}
+	}
+	if _, err := fillThroughStore(filled.Key, databaseURL(server, name), filled.Fill); err != nil {
+		return fmt.Errorf("populate snapshot fixture %s: %w", name, err)
+	}
+	var stamp string
+	if err := c.conn.QueryRow(ctx, `select format('comment on database %I is %L', $1::text, $2::text)`,
+		name, filled.Key).Scan(&stamp); err != nil {
+		return fmt.Errorf("prepare the identity of snapshot fixture %s: %w", name, err)
+	}
+	if _, err := c.conn.Exec(ctx, stamp); err != nil {
+		return fmt.Errorf("stamp snapshot fixture %s: %w", name, err)
+	}
+	if _, err := c.conn.Exec(ctx, "alter database "+identifier+" with allow_connections false"); err != nil {
+		return fmt.Errorf("seal snapshot fixture %s: %w", name, err)
+	}
+	return nil
+}
+
+func checkBazelFilled(filled Filled, end time.Time, bounded bool) (string, error) {
+	connection, err := acquireAdminUntil(end, bounded, nil)
+	if err != nil {
+		return "", err
+	}
+	defer connection.Release()
+	var stamp string
+	var writable bool
+	if err := connection.QueryRow(context.Background(), `select coalesce(shobj_description(oid, 'pg_database'), ''), datallowconn
+		from pg_database where datname = $1`, filled.Snapshot).Scan(&stamp, &writable); err != nil {
+		return "", fmt.Errorf("read snapshot fixture %s: %w", filled.Snapshot, err)
+	}
+	if stamp != filled.Key || writable {
+		return "", fmt.Errorf("snapshot fixture %s is open to connections or has the wrong identity %q, want %q",
+			filled.Snapshot, stamp, filled.Key)
+	}
+	fmt.Fprintf(os.Stderr, "storetest: prepared snapshot fixture %s on %s\n", filled.Snapshot, testdb.Endpoint(shared.server.String()))
+	return filled.Snapshot, nil
+}
+
 var templateForm = strings.Join(slices.Concat([]string{testdb.WithoutJIT("<template>")}, templateSteps, searchIndexStatements(), retiredIndexSteps()), "\n")
 
 func searchIndexStatements() []string {
@@ -166,6 +258,22 @@ func serverTemplate(c *templateConn, s scheme, digest string, migrate func(datab
 			return "", false, nil, fmt.Errorf("take the hold on the template %s, pg_advisory_lock_shared(hashtext('%s'), hashtext('%s')): %w", name, s.holdClass, name, err)
 		}
 		c.held[name] = true
+	}
+	if migrate == nil {
+		// A service with a declared snapshot must never migrate a replacement.
+		var present bool
+		err := c.conn.QueryRow(ctx, `select exists (
+			select from pg_database
+			where datname = $1 and not datallowconn and datconnlimit <> -2
+				and shobj_description(oid, 'pg_database') = $2
+		)`, name, digest).Scan(&present)
+		if err != nil {
+			return "", false, nil, fmt.Errorf("read the Bazel snapshot's template %s: %w", name, err)
+		}
+		if !present {
+			return "", false, nil, fmt.Errorf("Bazel snapshot has no current template %s", name)
+		}
+		return name, false, nil, nil
 	}
 	found, err := c.exists(name)
 	if err != nil {
@@ -393,6 +501,8 @@ func resolveOpenTiming(end time.Time, bounded, record bool) (string, error) {
 		fmt.Fprintf(os.Stderr, "storetest: Open's template on %s could not be made after %s: %v\n", host, took, err)
 	case made:
 		fmt.Fprintf(os.Stderr, "storetest: Open's template %s on %s made in %s\n", name, host, took)
+	case os.Getenv(bazelTemplateEnv) == "1":
+		fmt.Fprintf(os.Stderr, "storetest: Open's template %s on %s found in %s (Bazel snapshot)\n", name, host, took)
 	default:
 		fmt.Fprintf(os.Stderr, "storetest: Open's template %s on %s found in %s\n", name, host, took)
 	}
@@ -419,7 +529,11 @@ func findOrMakeOpen(end time.Time, bounded bool) (name string, made bool, host s
 	if err != nil {
 		return "", false, server.Host, err
 	}
-	name, made, _, err = serverTemplate(c, openSet.scheme, digest, openSet.migrate, end, bounded)
+	migrate := openSet.migrate
+	if os.Getenv(bazelTemplateEnv) == "1" {
+		migrate = nil
+	}
+	name, made, _, err = serverTemplate(c, openSet.scheme, digest, migrate, end, bounded)
 	return name, made, server.Host, err
 }
 

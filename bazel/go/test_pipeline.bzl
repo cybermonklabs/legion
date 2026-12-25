@@ -43,8 +43,15 @@ def public_tests(name, inner, inner_args, data, tags, deadline, check, tagged, s
         args = runner_args + ["$(rootpath :%s)" % inner] + inner_args
         declared = go_case_cap(public_name, public.get("env") or {}, run_data, case_caps)
         run_attrs = dict(public, env = declared.env, env_inherit = [key for key in public.get("env_inherit") or [] if key not in _CASE_ENV])
-        if services:
-            _service_go_test(public_name, inner, src, args, declared.data, tags, tools, cacheable, deadline, services, images, run_attrs, target_compatible_with, race_memory_limit_kb)
+        leg_services = services
+        if native.package_name() == "packages/envoy/internal/dispatch/api" and public_name in (
+            "api_test_shard_23",
+            "api_test_shard_24",
+            "api_test_shard_26",
+        ):
+            leg_services = ["postgres_dispatch_cut_corpus"]
+        if leg_services:
+            _service_go_test(public_name, inner, src, args, declared.data, tags, tools, cacheable, deadline, leg_services, images, run_attrs, target_compatible_with, race_memory_limit_kb)
             continue
         run = dict(
             name = public_name,

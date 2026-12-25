@@ -1,5 +1,5 @@
 load("//bazel/go:coverage_binary.bzl", "go_coverage_test_binary")  # keep
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_inner", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 
@@ -233,6 +233,7 @@ go_test(
     deadline = 300,  # keep
     embed = [":api"],
     embedsrcs = [
+        "testdata/asof_corpus_derive.test.sql",
         "testdata/listing-main-8d354c25-paged.sql",
         "testdata/listing-main-8d354c25-pinned-paged.sql",
         "testdata/listing-main-8d354c25-pinned.sql",
@@ -242,7 +243,7 @@ go_test(
     ],
     env = _API_ENV,  # keep
     race = "on",  # keep
-    services = ["postgres"],  # keep
+    services = ["postgres_dispatch"],  # keep
     shards = 48,  # keep
     tags = ["resources:memory:9600"],  # keep
     tools = [
@@ -458,6 +459,17 @@ go_test(
     ],
 )
 
+# keep
+go_tagged_inner(
+    name = "cut_corpus_builder",
+    of = "api_test",
+    data = [],
+    standalone = True,
+    tag = "cut_corpus_snapshot",
+    visibility = ["//bazel/postgres:__pkg__"],
+    x_defs = {"github.com/sjawhar/envoy/internal/dispatch/api.buildCutCorpusOnly": "1"},
+)
+
 _API_PART_TAGS = ["resources:memory:2500"]
 
 # keep
@@ -551,7 +563,7 @@ go_test_part(
     services = [
         "clickhouse",
         "nats_event_store",
-        "postgres",
+        "postgres_dispatch",
     ],
     shared = True,
     tags = [

@@ -1,8 +1,8 @@
 package api
 
 import (
+	_ "embed"
 	"fmt"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -28,19 +28,13 @@ func deriveAsOfCorpus(t *testing.T, database *store.Store) (bool, map[string]int
 	if filled {
 		fillReusedAsOfCorpus(t, database)
 	} else {
-		deriveAsOfCorpusWith(t, database, asOfCorpusDerivation(t))
+		deriveAsOfCorpusWith(t, database, asOfCorpusDerivation)
 	}
 	return true, countAsOfCorpus(t, database)
 }
 
-func asOfCorpusDerivation(t *testing.T) string {
-	t.Helper()
-	statements, err := os.ReadFile("testdata/asof_corpus_derive.test.sql")
-	if err != nil {
-		t.Fatalf("read the derivation: %v", err)
-	}
-	return string(statements)
-}
+//go:embed testdata/asof_corpus_derive.test.sql
+var asOfCorpusDerivation string
 
 func deriveAsOfCorpusWith(t *testing.T, database *store.Store, statements string) {
 	t.Helper()

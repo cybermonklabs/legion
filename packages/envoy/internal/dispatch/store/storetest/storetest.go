@@ -838,6 +838,9 @@ type Filled struct {
 	// From's template first where no caller has, and copies it once it is made. From names no
 	// Filled that copies this one. Nil copies Open's.
 	From *Filled
+	// Snapshot names an already filled, sealed fixture in the server's stopped-cluster archive.
+	// When set, the fixture must have the database comment Key; Fill and From are not used.
+	Snapshot string
 }
 
 // OpenFilled is Open for a test that needs filled's rows: it returns a store on a new database
@@ -945,6 +948,9 @@ func makeOpen(end time.Time, bounded bool) (string, error) {
 // those pools did not close (fillThroughStore), or where it left a session connected to the
 // template (noSessionLeftOpen).
 func makeFilled(filled Filled, end time.Time, bounded bool) (string, error) {
+	if filled.Snapshot != "" {
+		return checkBazelFilled(filled, end, bounded)
+	}
 	// makeTemplate's timing includes this retry, so its resolve must not append another line for
 	// the same time. The resolve's human log and creation error are still returned unchanged.
 	fromKey, again := openKey, func() (string, error) { return resolveOpenTiming(end, bounded, false) }
@@ -1352,9 +1358,10 @@ func Main(m *testing.M) int { return Run(func() int { return testwait.Run(m) }) 
 // (resolveOpen), so no test pays for it, and writes one line to stderr, naming the server by the
 // URL's host and port alone: `storetest: Open's template <name> on <host:port> found in <d>`,
 // `storetest: Open's template <name> on <host:port> made in <d>`, or `storetest: Open's template
-// on <host:port> could not be made after <d>: <error>`. A template that could not be made does not
-// stop the run: its entry keeps the error, and each test that asks for it fails with it. It uses
-// the process's template connection alone (templateConn), which it opens, and opens no admin pool:
+// on <host:port> could not be made after <d>: <error>`. A service with a declared Bazel snapshot
+// requires its template before running any cases, even in a lazy suite. On a native server a
+// build error stays in the entry, and each test that asks for that template fails with it.
+// The resolver uses the process's template connection alone (templateConn) and opens no admin pool:
 // the first test that asks opens that (ready), with its own connect end. Its connect end is
 // testwait.MainGiveUpAt, the -timeout flag's deadline from the process's start less testwait's
 // margin, which is no later than any test's (testdb.ConnectEnd): it bounds the template
@@ -1496,6 +1503,11 @@ func runPackage(most, fewest int, run func(processes int) int, eager bool, from 
 			return 1
 		}
 		processes = slots.Processes
+		if os.Getenv(bazelTemplateEnv) == "1" {
+			if _, err := makeOpen(testwait.MainGiveUpAt()); err != nil {
+				return 1
+			}
+		}
 		if eager {
 			makeEagerly(raw, from, filled, built)
 		}

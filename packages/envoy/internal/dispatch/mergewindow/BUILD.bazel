@@ -126,7 +126,7 @@ go_test(
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/mergewindow/mergewindow_test.tsv",
     data = glob(["testdata/**"]),
     embed = [":mergewindow"],
-    services = ["postgres"],
+    services = ["postgres_dispatch"],
     shards = 4,  # keep
     tools = ["git"],
     deps = [
