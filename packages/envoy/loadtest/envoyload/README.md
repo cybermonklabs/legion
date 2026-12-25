@@ -359,6 +359,12 @@ Each entry of `builds` is one program under test.
 | `events` | `[]` | Events of the catalogue, each `{event: <name>, at: <time from the phase's start>, <parameters>}`. An event the catalogues lack is refused. |
 | `fault` | none | One planted fault of the catalogue, `{fault: <name>, <parameters>}`, over the phase's first step. A fault with no maker is refused. The driver arms it once the step's sessions have started and its roles are bound, before the schedule's clock starts; keeps it in effect through the ramp, the measured window and the settle; and removes it only after the comparison cut of the transcripts. The fault's record holds those times in `boundaries`: `armed_at`, `measured_from` (the ramp's end), `workload_stopped_at` (the schedule's end), `settled_at`, `comparison_cut_at` and `removed_at`. The stored messages, the transcripts and the raw `/metrics` snapshots it compares are all of that one window. |
 
+A load run's deadline is the sum of the 30-minute build allowance, the settle bound, each phase's ramp and duration (or each step's ramp and step duration) and the time to start the sessions its steps start before their clocks, at 15 a second.
+A step starts only the sessions the step before did not run, across phases too.
+15 a second is the slowest step of a stepped run on the harness's own cluster: each start waits on a registration, and the live sessions' keep-alive registrations slow those down.
+The render adds the 300-second deadline reserve.
+A step that ends before its clock writes no phase, since nothing of it was measured.
+
 ### Knobs
 
 Most knobs plant a control; `drop_concurrency` sets the stop measure and `session_plugins` states a run's offered plugin versions.
@@ -1006,7 +1012,7 @@ Each object is written once: it is created on the condition that no object of it
 | A4 | started | the workload ends and every child output and finalizer has finished | `results.json` with `status: complete`, written once, only after the final `process_output` manifests and the finalizers' verdicts; a drain, EOF, flush or finalizer that fails or passes the bound writes `status: incomplete`, never `complete` |
 | A5 | started | the pod is killed (memory, the deadline, a lost node) | no end object; once the Job's conditions read `Complete` or `Failed`, the judge reads the attempt as killed, which fails the check |
 | A6 | killed or failed | the Job retries the pod | a second attempt under a new pod UID; the judge reads the newest attempt and names each earlier one |
-| A7 | started | the deadline is 300 seconds away | the driver starts no further observer preparation, build, setup, command or phase, ends the one running, runs the same finalization inside that reserve and writes `results.json` with `status: cut_short`, which fails the check |
+| A7 | started | the deadline is 300 seconds away | the driver starts no further observer preparation, build, setup, command or phase, ends the one running, runs the same finalization inside that reserve and writes `results.json` with `status: cut_short`, which fails the check; a step the cut finds before its clock writes no phase, and a `cut_during_starts` failure names it with how many of its sessions had started and how many it carried |
 
 `complete` says that the attempt ran and stored its evidence; the judge decides each clause.
 Every status but `complete` lists its reasons in `failures`, each with a `kind` and a `detail`.

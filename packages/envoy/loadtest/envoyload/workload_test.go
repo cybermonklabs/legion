@@ -722,7 +722,7 @@ type workloadFaultPhase struct {
 	Frames          []FrameTranscript       `json:"recipient_transcripts"`
 }
 
-func storedFaultRecord(t *testing.T, store memoryStore, fault string) (workloadFaultRecord, workloadFaultPhase, EndRecord) {
+func storedFaultRecord(t *testing.T, store memoryStore, fault string) (workloadFaultRecord, EndRecord) {
 	t.Helper()
 	recorded := storedEnd(t, store, resultsObject)
 	if recorded.LoadSections == nil {
@@ -732,11 +732,16 @@ func storedFaultRecord(t *testing.T, store memoryStore, fault string) (workloadF
 	if err := json.Unmarshal(recorded.LoadSections.Faults, &faults); err != nil || len(faults[fault]) != 1 {
 		t.Fatalf("results.json records the faults %s (%v), want one %s record; failures %s", recorded.LoadSections.Faults, err, fault, workloadRaw(recorded.Failures))
 	}
+	return faults[fault][0], recorded
+}
+
+func storedFaultPhase(t *testing.T, recorded EndRecord) workloadFaultPhase {
+	t.Helper()
 	var phases []workloadFaultPhase
 	if err := json.Unmarshal(recorded.LoadSections.Phases, &phases); err != nil || len(phases) != 1 {
 		t.Fatalf("results.json records %d phases (%v), want one", len(phases), err)
 	}
-	return faults[fault][0], phases[0], recorded
+	return phases[0]
 }
 
 func faultEvidenceOf(t *testing.T, evidence []EventEvidence, kind string, value any) {
@@ -804,7 +809,8 @@ func TestDropAfterStorageIsPlantedOnTheNormalRunPath(t *testing.T) {
 		return s, err
 	}
 	run.run(ctx, t, "fault-drop-normal-path")
-	record, phaseRecord, recorded := storedFaultRecord(t, run.store, "drop_after_storage")
+	record, recorded := storedFaultRecord(t, run.store, "drop_after_storage")
+	phaseRecord := storedFaultPhase(t, recorded)
 	if record.Outcome != "made" || record.Error != "" {
 		t.Fatalf("drop_after_storage is %s with error %q, want it made; failures %s", record.Outcome, record.Error, workloadRaw(recorded.Failures))
 	}
@@ -992,7 +998,8 @@ func TestCountAtSendIsPlantedOnTheNormalRunPath(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	run, _ := countAtSendRun(ctx, t, "fault-count-at-send-normal-path", []string{faultBuildTag})
-	record, phase, recorded := storedFaultRecord(t, run.store, "count_at_send")
+	record, recorded := storedFaultRecord(t, run.store, "count_at_send")
+	phase := storedFaultPhase(t, recorded)
 	if record.Outcome != "made" || record.Error != "" {
 		t.Fatalf("count_at_send is %s with error %q, want it made; failures %s", record.Outcome, record.Error, workloadRaw(recorded.Failures))
 	}
@@ -1030,19 +1037,22 @@ func TestCountAtSendIsPlantedOnTheNormalRunPath(t *testing.T) {
 // the workload's own build check refuses the fault before the schedule's clock, so no operation
 // runs and the stubs relay no frame. The stored record is the partial one, failed naming the tag:
 // nothing armed, no window and nothing removed, no session made absent and no snapshot, its
-// absent_share kept. The run is incomplete with the refusal as its workload failure, as a step that
-// fails leaves it.
+// absent_share kept, and no phase record, since the step's clock never started. The run is
+// incomplete with the refusal as its workload failure, as a step that fails leaves it.
 func TestCountAtSendIsRefusedOnTheNormalRunPathWithoutTheTaggedBuild(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	run, end := countAtSendRun(ctx, t, "fault-count-at-send-untagged", nil)
-	record, _, recorded := storedFaultRecord(t, run.store, "count_at_send")
+	record, recorded := storedFaultRecord(t, run.store, "count_at_send")
 	if record.Outcome != "failed" || !strings.Contains(record.Error, faultBuildTag) {
 		t.Errorf("count_at_send is %s with error %q, want it failed naming %s", record.Outcome, record.Error, faultBuildTag)
 	}
 	if b := record.Boundaries; b.ArmedAt != nil || b.MeasuredFrom != nil || b.WorkloadStoppedAt != nil || b.SettledAt != nil || b.RemovedAt != nil {
 		t.Errorf("the boundaries are %s, want nothing armed, no window and nothing removed", workloadRaw(b))
+	}
+	if phases := requireRecordPhases(t, recorded); len(phases) != 0 {
+		t.Errorf("results.json records %d phases, want none from a step its refusal ended before its clock", len(phases))
 	}
 	planted := slices.ContainsFunc(record.Evidence, func(e EventEvidence) bool { return e.Kind == "absent_recipients" || e.Kind == "metrics_before" })
 	if record.AbsentShare != 0.5 || len(record.Snapshots) != 0 || planted {
@@ -1125,12 +1135,13 @@ func TestAClusterPreparationThatFailsKeepsWhatItObserved(t *testing.T) {
 }
 
 type workloadTestRun struct {
-	store     memoryStore
-	rig       *workloadTestRig
-	effective *EffectiveRun
-	options   WorkloadRuntimeOptions
-	server    *natsserver.Server
-	meta      *RunMeta
+	store      memoryStore
+	rig        *workloadTestRig
+	effective  *EffectiveRun
+	options    WorkloadRuntimeOptions
+	server     *natsserver.Server
+	meta       *RunMeta
+	deadlineAt time.Time
 }
 
 const workloadTestJetStreamWait = 5 * time.Second
@@ -1257,6 +1268,9 @@ func (r *workloadTestRun) run(ctx context.Context, t *testing.T, runID string) E
 	rec := testRecorder(r.store, runID, "pod-1", time.Now().UTC(), ExecutorLoad)
 	if r.meta != nil {
 		rec.Run = *r.meta
+	}
+	if !r.deadlineAt.IsZero() {
+		rec.DeadlineAt = r.deadlineAt
 	}
 	attempt := &runAttempt{eff: r.effective, rec: rec, workDir: t.TempDir(), controlsDir: t.TempDir(), bound: 3 * time.Second,
 		fetch: r.options.Fetch, build: r.options.Build, workload: buildLoadWorkload}
@@ -2695,7 +2709,8 @@ func TestThePhaseWindowIsItsSchedulesWindow(t *testing.T) {
 // TestARefusedInitialRegistrationStartsNoWindow refuses one initial session's registration and
 // requires the phase to end before its window: the harness learns of the refusal only from that
 // registration's answer, so a harness that starts the window without waiting for the answers of
-// its initial registrations runs the schedule and stores its messages.
+// its initial registrations runs the schedule and stores its messages. A step whose clock never
+// started writes no phase record, whose window would read as a measurement.
 func TestARefusedInitialRegistrationStartsNoWindow(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -2714,17 +2729,50 @@ func TestARefusedInitialRegistrationStartsNoWindow(t *testing.T) {
 	if end.Status != StatusIncomplete || !named {
 		t.Fatalf("status=%s failures=%+v, want incomplete with the refused registration named", end.Status, end.Failures)
 	}
-	var phases []struct {
-		Counts struct {
-			Stored int `json:"stored"`
-		} `json:"counts"`
+	if phases := requireRecordPhases(t, end); len(phases) != 0 {
+		t.Errorf("the record holds %d phases (%s), want none from a step whose clock never started", len(phases), end.LoadSections.Phases)
 	}
-	if err := json.Unmarshal(end.LoadSections.Phases, &phases); err != nil || len(phases) != 1 {
-		t.Fatalf("the record's phases do not read as one phase: %v (%s)", err, end.LoadSections.Phases)
+}
+
+// TestADeadlineCutDuringAStepsStartsNamesTheStep holds one session's registration until the
+// attempt's work deadline passes, so the deadline reserve cuts the run while its step starts its
+// sessions, before the step's clock: the record names the step and how many of its sessions had
+// started, and holds no phase, since nothing of the step was measured.
+func TestADeadlineCutDuringAStepsStartsNamesTheStep(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	run := newWorkloadTestRun(ctx, t, nil)
+	// The listener client gives a registration 10 s, so the work deadline falls inside the held one;
+	// the rig's setup before the step takes well under the 6 s left before it.
+	run.deadlineAt = time.Now().Add(DeadlineReserve + 6*time.Second)
+	run.rig.beforeSubscribe = func(req *http.Request, body listenerwire.SubscribeRequest) error {
+		if body.SessionID == "load-session-00000001" {
+			<-req.Context().Done()
+			return req.Context().Err()
+		}
+		return nil
 	}
-	if stored := phases[0].Counts.Stored; stored != 0 {
-		t.Errorf("the phase stored %d messages, want none from a schedule that never started", stored)
+	end := run.run(ctx, t, "load-cut-during-starts")
+	named := slices.ContainsFunc(end.Failures, func(f FailureRecord) bool {
+		return f.Kind == "cut_during_starts" && strings.Contains(f.Detail, "phase steady step 0") && strings.Contains(f.Detail, "2 of its 3 sessions had started")
+	})
+	if end.Status != StatusCutShort || !named {
+		t.Fatalf("status=%s failures=%s, want cut_short naming phase steady step 0 and 2 of its 3 sessions started", end.Status, workloadRaw(end.Failures))
 	}
+	if phases := requireRecordPhases(t, end); len(phases) != 0 {
+		t.Errorf("the record holds %d phases (%s), want none from a step its deadline cut before its clock", len(phases), end.LoadSections.Phases)
+	}
+	requireStoredRecordSchema(t, run.store, resultsObject)
+}
+
+func requireRecordPhases(t *testing.T, end EndRecord) []json.RawMessage {
+	t.Helper()
+	var phases []json.RawMessage
+	if err := json.Unmarshal(end.LoadSections.Phases, &phases); err != nil {
+		t.Fatalf("the record's phases do not read as a list: %v (%s)", err, end.LoadSections.Phases)
+	}
+	return phases
 }
 
 // TestTheEdgeListenerServesTheWorkloadProject starts the run's first listener and then its edge

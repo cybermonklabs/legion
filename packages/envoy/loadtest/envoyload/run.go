@@ -878,7 +878,7 @@ func (c *runCheck) loadRun(rf *RunFile, eff *EffectiveRun) {
 	c.join(err)
 	eff.Settle = settle
 	eff.Phases = c.phases(rf, idx)
-	eff.Duration = DefaultLoadBuildAllowance + settle
+	eff.Duration = DefaultLoadBuildAllowance + settle + sessionStartTime(sessionStarts(eff.Phases))
 	for _, p := range eff.Phases {
 		eff.Duration += p.Length
 	}
@@ -901,6 +901,31 @@ func (c *runCheck) loadRun(rf *RunFile, eff *EffectiveRun) {
 	case !eff.Dispatch && (built || idx.programs[programDispatch]):
 		c.add("dispatch: off runs no Dispatch, yet builds or programs list it")
 	}
+}
+
+// sessionStartsPerS is the rate at which a load run's deadline lets a step start its sessions
+// before its clock: the slowest step of a stepped run on the harness's own cluster, where each
+// start waits on a registration that the live sessions' keep-alive registrations slow down.
+const sessionStartsPerS = 15
+
+// sessionStarts counts the sessions the run's steps start before their clocks: a step starts each
+// session the step before did not run, carries the ones it shares with it, across phases too, and
+// stops the rest.
+func sessionStarts(phases []EffectivePhase) int {
+	starts, running := 0, 0
+	for _, p := range phases {
+		for _, profile := range p.Profiles {
+			live := int(math.Round(profile.Axes.LiveSessions.Value))
+			starts += max(0, live-running)
+			running = live
+		}
+	}
+	return starts
+}
+
+// sessionStartTime is the time a load run's deadline allows for starting starts sessions.
+func sessionStartTime(starts int) time.Duration {
+	return time.Duration(math.Ceil(float64(starts)/sessionStartsPerS)) * time.Second
 }
 
 func (c *runCheck) programs(rf *RunFile) programIndex {

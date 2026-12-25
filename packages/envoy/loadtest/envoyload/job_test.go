@@ -142,7 +142,7 @@ func TestTheJobManifestCarriesTheBuildFarmsFields(t *testing.T) {
 		return yamlAt(t, job, path...)
 	}
 
-	wantPod := int((DefaultLoadBuildAllowance + (2+30+1+10+2)*time.Minute + DeadlineReserve).Seconds())
+	wantPod := int((DefaultLoadBuildAllowance + (2+30+1+10+2)*time.Minute + sessionStartTime(2169) + DeadlineReserve).Seconds())
 	if at("apiVersion") != "batch/v1" || at("kind") != "Job" {
 		t.Errorf("apiVersion %v kind %v", at("apiVersion"), at("kind"))
 	}

@@ -121,6 +121,7 @@ type loadWorkload struct {
 	notRun          []map[string]any
 	steps           []StepRecord
 	phases          []map[string]any
+	unclockedStep   string
 	events          map[string][]EventRecord
 	faults          map[string][]EventRecord
 	drives          map[string][]EventRecord
@@ -2885,6 +2886,11 @@ func (w *loadWorkload) Run(ctx context.Context, rec *AttemptRecorder) (out LoadO
 			if errors.Is(runErr, context.DeadlineExceeded) || errors.Is(runErr, context.Canceled) {
 				runErr = nil
 			}
+			w.recordMu.Lock()
+			if w.unclockedStep != "" {
+				out.Failures = append(out.Failures, FailureRecord{Kind: "cut_during_starts", Detail: "the deadline reserve cut " + w.unclockedStep, At: new(ended)})
+			}
+			w.recordMu.Unlock()
 		}
 		runErr = errors.Join(runErr, w.driver().end())
 		endCtx, endCancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
@@ -3087,6 +3093,8 @@ type workloadSessions struct {
 	roles         map[string]string
 	registrations int
 	step          stepSessions
+	stepName      string
+	stepPlanned   int
 	preparing     bool
 	dropStops     []StopTranscript
 }
@@ -3097,6 +3105,14 @@ type stepSessions struct {
 	Dropped        int        `json:"dropped"`
 	DropsStartedAt *time.Time `json:"drops_started_at"`
 	DropsEndedAt   *time.Time `json:"drops_ended_at"`
+}
+
+// startProgress says how far the current step's starts have come: the step, and how many of its
+// sessions have started and how many it carried from the step before.
+func (s *workloadSessions) startProgress() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return fmt.Sprintf("%s before its clock: %d of its %d sessions had started and %d were carried", s.stepName, s.step.Started, s.stepPlanned, s.step.Carried)
 }
 
 func keepAliveInterval(interval time.Duration) time.Duration {
@@ -3245,6 +3261,7 @@ func (s *workloadSessions) beginStep(ctx context.Context, step string, schedule 
 		}
 	}
 	s.step, s.preparing = stepSessions{Dropped: len(dropped)}, true
+	s.stepName, s.stepPlanned = step, len(schedule.Sessions)
 	if len(dropped) > 0 {
 		at := time.Now().UTC()
 		s.step.DropsStartedAt = &at
@@ -3823,6 +3840,31 @@ func (w *loadWorkload) kvSequences(ctx context.Context) (map[string]uint64, erro
 	return result, nil
 }
 
+// keepEventRecords writes a step's event records and keeps each under its kind for the record.
+func (w *loadWorkload) keepEventRecords(ctx context.Context, records []EventRecord, frames []FrameTranscript, ended time.Time, step int) error {
+	eventCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	var err error
+	for i := range records {
+		completeKillTimings(&records[i], frames, ended)
+		err = errors.Join(err, w.writeEventRecord(eventCtx, &records[i], step))
+	}
+	byKind := RegisteredEventMakers()
+	w.recordMu.Lock()
+	defer w.recordMu.Unlock()
+	for _, record := range records {
+		destination := w.events
+		switch byKind[record.Name] {
+		case "fault":
+			destination = w.faults
+		case "drive":
+			destination = w.drives
+		}
+		destination[record.Name] = append(destination[record.Name], record)
+	}
+	return err
+}
+
 func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index int, profile ResolvedProfile, schedule Schedule, last bool) (stepErr error) {
 	w.publishAcks, w.fetchTimes = w.publishAcks[:0], w.fetchTimes[:0]
 	scope := answerScope{phase: phase.Name, step: index}
@@ -4001,6 +4043,12 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		if ended.IsZero() {
 			ended = time.Now().UTC()
 		}
+		clocked := false
+		select {
+		case <-scheduleStarted:
+			clocked = true
+		default:
+		}
 		registrations := sessions.recordRegistrations()
 		var cut faultCut
 		if fault != nil && phase.Fault.Name == "count_at_send" {
@@ -4029,16 +4077,22 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		accounting := DeliveryAccounting{Registrations: registrations, OnLost: func(l LostDelivery) { lost = append(lost, l) }}
 		counts := accounting.CountStorageToReceipt(stored, w.ledger, frames, absent)
 		if fault != nil {
-			select {
-			case <-scheduleStarted:
+			if clocked {
 				cut.MeasuredFrom, cut.WorkloadStoppedAt = rampEnd, ended
-			default:
 			}
 			cut.Frames, cut.Registrations, cut.Counts, cut.Lost, cut.Absent, cut.SettledAt, cut.ComparisonCutAt = frames, registrations, counts, lost, absent, settled, comparisonCut
 			faultCtx, faultCancel := context.WithTimeout(context.WithoutCancel(ctx), faultFinalizeBound)
 			stepErr = errors.Join(stepErr, fault.finalize(faultCtx, cut), fault.disarm())
 			faultCancel()
 			records = append(records, fault.record())
+		}
+		if !clocked {
+			stepErr = errors.Join(stepErr, w.keepEventRecords(ctx, records, frames, ended, index))
+			progress := sessions.startProgress()
+			w.recordMu.Lock()
+			w.unclockedStep = progress
+			w.recordMu.Unlock()
+			return
 		}
 		kvRates := map[string]float64{}
 		endCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
@@ -4088,13 +4142,7 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		answers, answerParts, answerErr := w.writeAnswers(answerCtx, &answerWindow{scope, started, rampEnd, ended})
 		answerCancel()
 		stepErr = errors.Join(stepErr, answerErr)
-		eventCtx, eventCancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-		for i := range records {
-			completeKillTimings(&records[i], frames, ended)
-			stepErr = errors.Join(stepErr, w.writeEventRecord(eventCtx, &records[i], index))
-		}
-		eventCancel()
-		byKind := RegisteredEventMakers()
+		stepErr = errors.Join(stepErr, w.keepEventRecords(ctx, records, frames, ended, index))
 		eventNames := []string{}
 		for _, record := range records {
 			eventNames = append(eventNames, record.Name)
@@ -4119,16 +4167,6 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 			phaseRecord["offered_labels"] = w.labels.take()
 		}
 		w.recordMu.Lock()
-		for _, record := range records {
-			destination := w.events
-			switch byKind[record.Name] {
-			case "fault":
-				destination = w.faults
-			case "drive":
-				destination = w.drives
-			}
-			destination[record.Name] = append(destination[record.Name], record)
-		}
 		w.phases = append(w.phases, phaseRecord)
 		w.recordMu.Unlock()
 	}()

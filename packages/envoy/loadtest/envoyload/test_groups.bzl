@@ -8,6 +8,7 @@ so a new test runs there until a group takes it.
 
 GROUPS = [
     [
+        "TestADeadlineCutDuringAStepsStartsNamesTheStep",
         "TestOnlyAnObservedRunGivesTheListenersObservationBuildItsControlAddress",
         "TestRecordedPostgresSetupStartsNoStageOnceItsContextEnds",
     ],

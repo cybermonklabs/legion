@@ -237,7 +237,7 @@ func TestARunFileNamesItsBuildsPhasesEventsAndFault(t *testing.T) {
 		if !slices.Equal(eff.Observers, []string{ObserverCore}) || eff.ObserversOverride != nil {
 			t.Errorf("observers %v, override %v; want [core] and none", eff.Observers, eff.ObserversOverride)
 		}
-		if want := DefaultLoadBuildAllowance + 2*time.Minute + 32*time.Minute; eff.Duration != want {
+		if want := DefaultLoadBuildAllowance + 2*time.Minute + 32*time.Minute + sessionStartTime(2169); eff.Duration != want {
 			t.Errorf("duration %s, want %s", eff.Duration, want)
 		}
 		if len(eff.Builds) != 2 || eff.Builds[0].Digest != runTestDigest || !eff.Builds[0].BeforeCounters {
@@ -1589,5 +1589,29 @@ func TestARunValidatesItsSessionPluginOffer(t *testing.T) {
 				t.Errorf("a valid session plugin offer failed validation (%v) or rendering (%v)", err, renderErr)
 			}
 		})
+	}
+}
+
+// TestARunsDeadlineAllowsForTheSessionsItsStepsStart gives a load run time for the sessions each
+// step starts before its clock: only the sessions the step before did not run, since a step
+// carries the sessions it shares with the step before, across phases too, and stops the rest.
+func TestARunsDeadlineAllowsForTheSessionsItsStepsStart(t *testing.T) {
+	t.Parallel()
+	rf := runTestFile(t, runTestLoadRun)
+	rf.Phases = []RunPhase{
+		{Name: "stepped", Profile: "provisional-measure-2026-12-01", Steps: []float64{1, 2, 4}, Ramp: "1m", StepDuration: "5m"},
+		{Name: "one-times", Profile: "provisional-measure-2026-12-01", Scale: "1", Duration: "5m"},
+		{Name: "ten-times", Profile: "provisional-measure-2026-12-01", Scale: "10", Duration: "5m"},
+	}
+	eff, err := ValidateRunFile(rf, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The one-times profile has 2,169 live sessions. The steps start 2,169, 2,169 and 4,338;
+	// one-times starts none and stops 6,507; ten-times starts 19,521.
+	phases := 3*(time.Minute+5*time.Minute) + 5*time.Minute + 5*time.Minute
+	want := DefaultLoadBuildAllowance + 2*time.Minute + phases + sessionStartTime(2169+2169+4338+19521)
+	if eff.Duration != want {
+		t.Errorf("duration %s, want %s: the build allowance, the settle, the phases and the starts of 28,197 sessions", eff.Duration, want)
 	}
 }

@@ -11,6 +11,9 @@ body: |-
   durable result judgement (`envoy-judge`).
   The harness's edge setup serves the `LOAD` project with a matching scoped
   grant, listener configuration and repository lookup.
+  A load run's deadline allows for the sessions each step starts before its
+  clock, and a deadline that cuts a step there names the step and how many of
+  its sessions had started, with no phase record of it.
 time: 2026-12-10T08:00:00Z
 custom:
   Issue: envoy-load-harness
