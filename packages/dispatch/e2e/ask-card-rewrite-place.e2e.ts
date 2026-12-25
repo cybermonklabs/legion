@@ -12,7 +12,6 @@ import {
   keptRewrite,
   OPTIONS,
   openSurface,
-  PICTURE_LINE,
   PROJECT,
   REF_LINE,
   RUN_LINK,
@@ -547,8 +546,8 @@ function expectNoJump(samples: readonly Sample[], last: number, expected: Expect
 }
 
 function drawnSamples(move: number): Sample[] {
-  const frames = 60;
-  const saved = 40;
+  const frames = 540;
+  const saved = 120;
   return Array.from({ length: frames }, (_, index) => {
     const after = index >= saved;
     const moved = index >= saved + 1 ? move : 0;
@@ -559,7 +558,7 @@ function drawnSamples(move: number): Sample[] {
       busy: index >= saved ? null : "true",
       content: 300,
       focusKept: true,
-      height: 300 - (index >= saved + 1 ? 4 : 0),
+      height: 300 - (index >= saved + 1 ? 4 : 0) + (index >= saved + 40 ? 6 : 0),
       holder: 100,
       live: "polite",
       margin: false,
@@ -576,14 +575,14 @@ function drawnSamples(move: number): Sample[] {
 
 test("the rows catch a move in the frame that draws the saved wording", () => {
   const still: Expected = { end: "Rewritten", inBlock: false, margin: false, reduced: false };
-  expect(() => expectNoJump(drawnSamples(0), 55, still)).not.toThrow();
-  expect(() => expectNoJump(drawnSamples(10), 55, still)).toThrow(/saved wording/);
+  expect(() => expectNoJump(drawnSamples(0), 500, still)).not.toThrow();
+  expect(() => expectNoJump(drawnSamples(10), 500, still)).toThrow(/saved wording/);
 });
 
 async function seedPlace(place: Place): Promise<Seeded> {
   if (place !== "ask in no document") return seedBlock();
   return seedSurface("reading pane", {
-    question: `${FIRST_LINE}\n${PARAGRAPHS[0]}\n\n${PARAGRAPHS[2]}\nThe run that found it: ${RUN_LINK}\n${REF_LINE}\n${PICTURE_LINE}`,
+    question: `${FIRST_LINE}\n${PARAGRAPHS[0]}\n\n${PARAGRAPHS[2]}\nThe run that found it: ${RUN_LINK}\n${REF_LINE}`,
   });
 }
 
