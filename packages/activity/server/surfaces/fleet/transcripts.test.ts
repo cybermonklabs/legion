@@ -54,7 +54,6 @@ function member(id: string, root: string, fields: Record<string, unknown> = {}) 
     startedAt: "1000",
     endedAt: "19000",
     batch: 1,
-    inWindow: 1,
     capped: 0,
     changed: 1,
     ...fields,
@@ -157,20 +156,33 @@ test("a live session takes the member read's batch, which counts its resets", as
   expect(result.spend?.members).toEqual([{ host: "box", id: "session", batch: 3 }]);
 });
 
-test("keeps a member that ended before the window only as the way to a member inside it", async () => {
+test("keeps and prices every recorded member, also one whose session row ended before the window", async () => {
+  const priced: unknown[] = [];
   const store = source((read, params) => {
     if (read === "sessions" && live(params, "root")) return [session("root")];
     if (read === "members")
       return [
         member("root", "root"),
-        member("ended", "root", { parentId: "root", endedAt: "5000", inWindow: 0 }),
+        member("ended", "root", { parentId: "root", endedAt: "5000" }),
         member("inside", "root", { parentId: "ended" }),
-        member("ended-leaf", "root", { parentId: "root", endedAt: "4000", inWindow: 0 }),
+        member("ended-leaf", "root", { parentId: "root", endedAt: "4000" }),
       ];
+    if (read === "spend") priced.push(...ids(params, "members"));
     return [];
   });
   const result = await readFleetTranscripts(store, cut, [placement("root")], readSignal);
-  expect(result.sessions.map(({ id }) => id).sort()).toEqual(["ended", "inside", "root"]);
+  expect(result.sessions.map(({ id }) => id).sort()).toEqual([
+    "ended",
+    "ended-leaf",
+    "inside",
+    "root",
+  ]);
+  expect(priced).toEqual([
+    ["box", "root"],
+    ["box", "ended"],
+    ["box", "inside"],
+    ["box", "ended-leaf"],
+  ]);
 });
 
 test("says when a launch tree is deeper than the walk", async () => {

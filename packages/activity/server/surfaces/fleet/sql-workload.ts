@@ -46,6 +46,7 @@ const sessionIds = [
   "late-grandchild",
   "old-child",
   "session",
+  "stale-row",
 ];
 
 export async function runFleetSqlWorkload(read: ReadSql) {
@@ -115,6 +116,7 @@ export async function runFleetSqlWorkload(read: ReadSql) {
       { host, id: "grandchild", bucket: 0, usd: 3, responses: 1 },
       { host, id: "late-grandchild", bucket: 0, usd: 4, responses: 1 },
       { host, id: "session", bucket: 0, usd: 0.375, responses: 3 },
+      { host, id: "stale-row", bucket: 0, usd: 2, responses: 1 },
     ],
     "Full spend buckets"
   );
@@ -131,12 +133,12 @@ export async function runFleetSqlWorkload(read: ReadSql) {
   assert.equal(delta.spend?.pass, "delta");
   assert.deepEqual(
     delta.spend.members.map(({ id }) => id).sort(),
-    ["attributed", "child", "grandchild", "late-grandchild", "old-child", "session"],
+    ["attributed", "child", "grandchild", "late-grandchild", "old-child", "session", "stale-row"],
     "Delta spend members"
   );
   assert.deepEqual(
     delta.spend.buckets.map(({ id }) => id).sort(),
-    ["child", "grandchild", "late-grandchild", "session"],
+    ["child", "grandchild", "late-grandchild", "session", "stale-row"],
     "Delta spend buckets"
   );
   assert.deepEqual(delta.imports, imports, "Delta pass imports");

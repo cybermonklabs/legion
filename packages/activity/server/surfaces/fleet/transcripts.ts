@@ -274,39 +274,18 @@ export async function readFleetTranscripts(
   const pass = spendPass(cut);
   const since = pass === "full" ? 0 : (cut.previous ?? 0);
 
-  // A member that ended before the window stays only as the way to a descendant inside it.
   const coverage: Coverage[] = [];
   const changed: FleetSpend["members"] = [];
-  const priceable: Identity[] = [];
+  let capped = false;
   if (seeds.length) {
-    const rows: z.infer<typeof memberRow>[] = [];
-    for await (const row of read(membersSql, { seeds, roots, since }, memberRow, "member", 60))
-      rows.push(row);
-    const membersById = Map.groupBy(rows, ({ id }) => id);
-    const keep = new Set<string>();
-    for (const row of rows) {
-      if (!row.inWindow) continue;
-      for (
-        let member: z.infer<typeof memberRow> | undefined = row;
-        member && !keep.has(sessionKey(member));
-        member =
-          member.parentId === null
-            ? undefined
-            : pickParent(member, membersById.get(member.parentId))
-      )
-        keep.add(sessionKey(member));
-    }
-    for (const row of rows) {
-      if (!keep.has(sessionKey(row)) && !sessions.has(sessionKey(row))) continue;
+    for await (const row of read(membersSql, { seeds, roots, since }, memberRow, "member", 60)) {
       const { host, id, title, parentId, startedAt, endedAt, batch } = row;
       // The member read's batch counts resets, so prepared prices match it even for a live session.
       admit({ host, id, title, parentId, startedAt, endedAt, batch }).batch = batch;
-      if (row.changed) {
-        changed.push({ host, id, batch });
-        if (row.inWindow) priceable.push({ host, id });
-      }
+      if (row.changed) changed.push({ host, id, batch });
+      capped ||= row.capped;
     }
-    if (rows.some(({ capped }) => capped))
+    if (capped)
       coverage.push({
         source: "Fleet launch trees",
         host: null,
@@ -369,7 +348,7 @@ export async function readFleetTranscripts(
   else {
     try {
       const buckets: FleetSpendBucket[] = [];
-      for (const batch of chunks(priceable, membersPerSpendRead)) {
+      for (const batch of chunks(changed, membersPerSpendRead)) {
         const members = batch.map(({ host, id }) => [host, id]);
         for await (const row of read(spendSql, { members }, spendRow, "spend", 120)) {
           if (sessions.has(sessionKey(row))) buckets.push(row);
