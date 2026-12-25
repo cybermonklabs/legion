@@ -694,7 +694,7 @@ var (
 	}
 	MergeWindowBase = Row{
 		Name: "merge-window-base", Key: single(extendedHash("merge_window_base:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
-		Guards:        "One repository's merge-window base: a push's mark of a base branch move and the repair's mark of a base move it found lost, each with the repository's base it reads.",
+		Guards:        "One repository's merge-window base: a push's mark of a base branch move, the repair's mark of a base move it found lost and the replacement of a pull request's aged file list, each with the repository's base it reads.",
 		ChanceMeeting: chance64,
 		KeyCapturedAt: "d53d2670",
 		Statements:    []Statement{{Exclusive, Transaction, mergeWindowBaseSQL}},
