@@ -19,9 +19,4 @@ build --sandbox_block_path=/run/docker.sock
 build --sandbox_block_path=/run/dbus/system_bus_socket
 build --sandbox_block_path=/run/systemd/resolve/io.systemd.Resolve
 build --sandbox_block_path=/run/postgresql
-# Each test's sandbox, with its /tmp and TEST_TMPDIR, is made in memory. On the runner's ext4 root,
-# mounted relatime, the first read of each runfile link and directory a new sandbox makes is a
-# journaled access-time write, and a test with tens of thousands of runfiles then waits on the
-# journal for them. Bazel names no narrower scope than a command, so the build actions a test
-# command runs are sandboxed there as well; a build command keeps its sandboxes on disk.
-test --sandbox_base=/dev/shm
+test --sandbox_base=/mnt/legion-bazel-sandbox
