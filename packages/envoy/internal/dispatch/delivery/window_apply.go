@@ -426,8 +426,10 @@ func writeWindowSource(ctx context.Context, tx pgx.Tx, source windowSource, queu
 	if _, err := recordWindowFields(ctx, tx, repos, source.p, source.fields); err != nil {
 		return err
 	}
-	if err := invalidateWindowReadiness(ctx, tx, source); err != nil {
-		return err
+	if source.p["kind"] != "checks" {
+		if err := invalidateWindowReadiness(ctx, tx, source); err != nil {
+			return err
+		}
 	}
 	e := windowEnvelope{repo: source.repo, p: source.p, fields: source.fields}
 	journal, err := windowJournal(ctx, tx, e, formerBase, queueAt)
