@@ -504,17 +504,40 @@ func TestAVerifiedCloseRefusesWorkWithNoDelivery(t *testing.T) {
 
 func TestAVerifiedCloseRefusesAFailedCheck(t *testing.T) {
 	t.Parallel()
-	rig := newCloseRig(t, "VCLF")
-	rig.approveVerification(t, checkStatesBlock("k1", ciCheckOrdinary, "The command exits successfully."))
-	rig.protectedMerge(t, 70)
-	rig.record(t, "k1", "fail", headCommit)
-	rig.passStands(t, "k1", model.PassStandsNo)
-	wantCloseRefused(t, rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t)), apicode.CloseCheckFailed, "k1")
+	for _, test := range []struct {
+		name            string
+		project         string
+		requireApproval bool
+	}{
+		{name: "approved check", project: "VCLF", requireApproval: true},
+		{name: "live check on an ungated root", project: "VCLFL"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newCloseRig(t, test.project)
+			content := checkStatesBlock("k1", ciCheckOrdinary, "The command exits successfully.")
+			if test.requireApproval {
+				publishGatedSteps(t, rig.handler, rig.project, []string{model.GatedStepCriteria})
+				rig.approveVerification(t, content)
+			} else {
+				publishGatedSteps(t, rig.handler, rig.project, []string{})
+				rig.verification(t, content)
+			}
+			rig.protectedMerge(t, 70)
+			rig.record(t, "k1", "fail", headCommit)
+			rig.passStands(t, "k1", model.PassStandsNo)
+			if state := rig.closeState(t, rig.daemon); len(state.Blockers) != 1 || state.Blockers[0].Rule != apicode.CloseCheckFailed.Name() {
+				t.Errorf("GET close blockers = %+v, want one CLOSE_CHECK_FAILED", state.Blockers)
+			}
+			wantCloseRefused(t, rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t)), apicode.CloseCheckFailed, "k1")
+		})
+	}
 }
 
 func TestAVerifiedCloseRefusesACheckWithNoStandingPass(t *testing.T) {
 	t.Parallel()
 	rig := newCloseRig(t, "VCLN")
+	publishGatedSteps(t, rig.handler, rig.project, []string{model.GatedStepCriteria})
 	rig.approveVerification(t, checkStatesBlock("k1", ciCheckOrdinary, "The command exits successfully."))
 	rig.protectedMerge(t, 70)
 	wantCloseRefused(t, rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t)), apicode.CloseCheckPending, "k1")
@@ -527,6 +550,7 @@ func TestAVerifiedCloseDeliversDocumentOnlyWorkByItsChecks(t *testing.T) {
 	t.Run("every check passes", func(t *testing.T) {
 		t.Parallel()
 		rig := newCloseRig(t, "VCLO")
+		publishGatedSteps(t, rig.handler, rig.project, []string{model.GatedStepCriteria})
 		rig.approveVerification(t, closeDocumentCheck)
 		rig.record(t, "d1", "pass", mergeCommit)
 		rig.passStands(t, "d1", model.PassStandsYes)
@@ -536,23 +560,38 @@ func TestAVerifiedCloseDeliversDocumentOnlyWorkByItsChecks(t *testing.T) {
 	t.Run("one check has no result", func(t *testing.T) {
 		t.Parallel()
 		rig := newCloseRig(t, "VCLQ")
+		publishGatedSteps(t, rig.handler, rig.project, []string{model.GatedStepCriteria})
 		rig.approveVerification(t, closeDocumentCheck+"\n:::check{#d2 when=\"default_branch\"}\nThe trunk renders the document.\n:::\n")
 		rig.record(t, "d1", "pass", mergeCommit)
 		wantCloseRefused(t, rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t)), apicode.CloseCheckPending, "d2")
 	})
+	t.Run("live checks deliver work on an ungated root", func(t *testing.T) {
+		t.Parallel()
+		rig := newCloseRig(t, "VCLDL")
+		publishGatedSteps(t, rig.handler, rig.project, []string{})
+		rig.verification(t, closeDocumentCheck)
+		rig.record(t, "d1", "pass", mergeCommit)
+		rig.passStands(t, "d1", model.PassStandsYes)
+		if state := rig.closeState(t, rig.daemon); len(state.Blockers) != 0 {
+			t.Errorf("GET close blockers = %+v, want none", state.Blockers)
+		}
+		wantClosed(t, rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t)), closeOutcomeClosed)
+	})
 	t.Run("an unapproved standing pass does not deliver", func(t *testing.T) {
 		t.Parallel()
 		rig := newCloseRig(t, "VCLDA")
+		publishGatedSteps(t, rig.handler, rig.project, []string{model.GatedStepCriteria})
 		document := rig.verification(t, closeDocumentCheck)
 		rig.record(t, "d1", "pass", mergeCommit)
 		rig.passStands(t, "d1", model.PassStandsYes)
-		wantCloseRefused(t, rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t)), apicode.CloseDeliveryMissing, "no approved check")
+		wantCloseRefused(t, rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t)), apicode.CloseDeliveryMissing, "no Verification check")
 		approveVersion(t, rig.handler, document, "alice", 1)
 		wantClosed(t, rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t)), closeOutcomeClosed)
 	})
 	t.Run("unapproved failed and pending checks do not block a protected merge", func(t *testing.T) {
 		t.Parallel()
 		rig := newCloseRig(t, "VCLDB")
+		publishGatedSteps(t, rig.handler, rig.project, []string{model.GatedStepCriteria})
 		rig.verification(t, checkStatesBlock("failed", ciCheckOrdinary, "The command prints a receipt.")+"\n"+
 			checkStatesBlock("pending", ciCheckOrdinary, "The command exits successfully."))
 		rig.protectedMerge(t, 70)

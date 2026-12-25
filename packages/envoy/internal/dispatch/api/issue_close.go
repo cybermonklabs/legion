@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -307,7 +306,7 @@ func closeBlockers(ctx context.Context, q queryer, before model.Issue, checks []
 	case len(checks) == 0:
 		deliveryBlock = &closeBlock{code: apicode.CloseDeliveryMissing,
 			reason: fmt.Sprintf("%s stays open: no pull request of it merged into its repository's default branch with a merge commit, "+
-				"and it has no approved check to deliver document-only work.", before.Key)}
+				"and it has no Verification check that can deliver document-only work.", before.Key)}
 	}
 	if deliveryBlock != nil {
 		if len(mergeRepositories) > 0 {
@@ -449,25 +448,16 @@ func readerCloseRecord(record issueCloseRecord, sees func(string) bool) issueClo
 	return record
 }
 
-func (s *server) readCloseChecks(ctx context.Context, issueKey string, mayStore bool) ([]displaymodel.CheckBlock, error) {
+func (s *server) readCloseChecks(ctx context.Context, issueKey string) ([]displaymodel.CheckBlock, error) {
 	artifact, held, repo, err := s.verificationDocumentOfRead(ctx, issueKey)
 	if err != nil || !held {
 		return nil, err
 	}
 	pool := s.deps.Store.Pool
-	var version int
-	err = pool.QueryRow(ctx, docs.StandingDesignVersionSQL("$1::uuid"), artifact.ID).Scan(&version)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("read the approved Verification version of %s: %w", artifact.ID, err)
-	}
-	checks, err := approvedCheckBlocks(ctx, pool, artifact.ID, version, "", nil)
+	checks, err := readVerificationChecks(ctx, pool, s.deps.Docs, artifact, nil, true)
 	if err != nil || len(checks) == 0 {
 		return nil, err
 	}
-	addressChecks(checks, artifact)
 	results, err := loadCheckResults(ctx, pool, artifact.ID)
 	if err != nil {
 		return nil, err
@@ -495,9 +485,7 @@ func (s *server) readCloseChecks(ctx context.Context, issueKey string, mayStore 
 		defer func() { <-s.resultsReads }()
 	}
 	reader := newComparisonReader(ctx, s, noCommitNamed, map[string]repositoryAnswer{issueKey: repo})
-	if !mayStore {
-		reader.readOnly, reader.fills.readOnly = true, true
-	}
+	reader.readOnly, reader.fills.readOnly = true, true
 	reader.learn(ctx, checks)
 	reader.headCI, err = s.deriveCIResults(ctx, reader, issueKey, checks, nil)
 	if err != nil {

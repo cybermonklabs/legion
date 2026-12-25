@@ -10,6 +10,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
+const closeVerificationDescription = "Dispatch uses the live Verification checks for an issue with no parent in its project when the project gates no step. " +
+	"Other issues use the approved Verification version. If approval is required and no version is approved, no checks count. "
+
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/issues/{key}/close", Auth: authAny, Versions: onlyV2,
@@ -19,13 +22,17 @@ var _ = declareRow(func(s *server) routeRow {
 			"may call it (403 CLOSE_CALLER_FORBIDDEN). An invalid UUID or missing or negative revision gives 400 CLOSE_INPUT. " +
 			"Dispatch stores request IDs in lowercase. A repeat returns the first close record. Changing the actor or expected_revision " +
 			"of an existing request gives 409 CLOSE_REQUEST_REUSED. " +
-			"Dispatch computes standing check verdicts for the approved Verification version before taking the issue's lock. " +
+			closeVerificationDescription +
+			"Dispatch computes the standing check verdicts before taking the issue's lock. " +
 			"Under the lock, Dispatch answers already_closed for a done issue, then checks the rules in order. " +
 			"A changed revision gives CLOSE_REVISION_STALE. An open child gives CLOSE_CHILD_OPEN. An open attributed pull request " +
-			"gives CLOSE_PULL_REQUEST_OPEN. A non-cancelled merges: true task without a delivered merge gives CLOSE_DELIVERY_MISSING " +
-			"and names the undelivered task IDs. Delivery requires a merge commit into the repository's recorded default branch. " +
-			"Without a qualifying merge, document-only work needs at least one approved check. " +
-			"An approved check with a standing failure gives CLOSE_CHECK_FAILED. An approved check with no standing pass gives " +
+			"gives CLOSE_PULL_REQUEST_OPEN. A non-cancelled task that merges separately gives CLOSE_DELIVERY_MISSING until it " +
+			"delivers, and the refusal names the undelivered task IDs. A task merges separately when merges is true. If merges " +
+			"is omitted, a task that produces work merges separately when no other task that produces work lists it in needs. " +
+			"A task with merges set to false does not merge separately. Delivery requires a merge commit into the repository's " +
+			"recorded default branch. " +
+			"Without a qualifying merge, document-only work needs at least one eligible check. " +
+			"A check with a standing failure gives CLOSE_CHECK_FAILED. A check with no standing pass gives " +
 			"CLOSE_CHECK_PENDING. A defect gives CLOSE_DEFECT_OPEN until at least one task names it and every such task is delivered " +
 			"or cancelled with a recorded reason. An ask that is still open gives CLOSE_ASK_OPEN. " +
 			"Dispatch records a verified close and appends issue.closed with close {disposition: verified, request_id, actor} in the " +
@@ -103,7 +110,7 @@ func (s *server) closeIssue(w http.ResponseWriter, r *http.Request) {
 		s.writeCloseRecord(w, held)
 		return
 	}
-	checks, err := s.readCloseChecks(ctx, key, false)
+	checks, err := s.readCloseChecks(ctx, key)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

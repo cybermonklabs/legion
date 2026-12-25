@@ -1,6 +1,9 @@
 -- Schema 24 creates plan_task.fixes_defect, readable from 23. Keep the other staged fields
 -- staged until their writers are ready. Preserve higher schema versions and any gates the
 -- later store has already moved. Append the defect attribute after the current task fields.
+-- A graph migration that raises this manifest further while moving only gates still at 24, or
+-- that puts plan_task attributes at fixed positions, must run before this one: this one keeps
+-- what such a migration set, and such a migration run after it would not keep what this one set.
 -- The preceding Dispatch build caps the installed schema at 23 and cannot create this field.
 -- Roll back the image alone after stopping plan clients that send either new member. Before
 -- a rollback that removes the field from the store manifest, move stored documents using it
