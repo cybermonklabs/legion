@@ -18,10 +18,14 @@ here, and `-q` keeps psql's `SET` line out of the CSV. Each script opens with
 (`--single-transaction`), and `-q` keeps its `SET` tag out of the output too. Both write the same
 bytes: the subcommand binds each psql variable as a parameter and writes each result as
 `psql --csv` does (`deliveryaudit.go`, `Run`). The package's test (`deliveryaudit_test.go`) runs
-the subcommand's runner over records the real API handlers and outbox wrote, and holds its CSV to
-the bytes psql wrote (`testdata/psql-csv.csv`). `statement_timeout_test.go` holds each script to
-answer past the role's default, and its output to what psql wrote for it
-(`testdata/comments-psql.csv`, `testdata/trace-psql.csv`).
+the subcommand's runner over a delivery history, and holds its CSV to the bytes psql wrote
+(`testdata/psql-csv.csv`). It needs no part of the API server: it writes the rows the API's
+handlers commit for each request itself, cut to the columns that the scripts and the outbox read
+and that the tables require, and appends their events through the real event broker. The real
+outbox publishes them, and a relay of the test's own settles their mentions, accepting or refusing
+each as the Envoy listener would. `statement_timeout_test.go` holds each script to answer past the
+role's default, and its output to what psql wrote for it (`testdata/comments-psql.csv`,
+`testdata/trace-psql.csv`).
 
 ## Running
 
