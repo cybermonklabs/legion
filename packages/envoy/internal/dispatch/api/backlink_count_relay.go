@@ -199,7 +199,7 @@ func (r *backlinkCountRelay) subscribedCount(ctx context.Context, subscription *
 		if !holds {
 			return backlinkSubscribedCount{}, nil
 		}
-		count, err := refs.ReadStoredBacklinkCount(ctx, r.server.deps.Store.Pool, subscription.issue, held, subscription.caller)
+		count, err := refs.ReadStoredBacklinkCount(ctx, r.server.deps.Store.Pool, subscription.issue, held, subscription.caller.Recorded())
 		return backlinkSubscribedCount{definition: held.ID, count: count}, err
 	})
 	return read.definition, read.count, ok
