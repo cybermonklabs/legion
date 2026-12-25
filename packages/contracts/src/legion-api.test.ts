@@ -6,6 +6,7 @@ import { z } from "zod";
 import {
   type ContractRecords,
   composeEntries,
+  type DaemonApiRecords,
   daemonApiRecords,
   entryFixtures,
 } from "./daemon-api-records";
@@ -22,6 +23,8 @@ import {
   LegionCapabilityReport,
   LegionChildRequest,
   LegionClaimRequest,
+  LegionClaimTaskRequest,
+  LegionClaimTaskResponse,
   LegionCompactResponse,
   LegionControllerCredentialResponse,
   LegionControllerGrantRequest,
@@ -35,7 +38,6 @@ import {
   LegionDefectWithdrawResponse,
   LegionEmptyResponse,
   LegionErrorResponse,
-  LegionEscalateRequest,
   LegionFreshSessionResponse,
   LegionGateRegisterRequest,
   LegionGrantRequest,
@@ -61,7 +63,6 @@ import {
   LegionP0BoundResponse,
   LegionPauseFailureResponse,
   LegionPhaseBackwardRequest,
-  LegionPhaseRetryRequest,
   LegionPlanRegisterRequest,
   LegionPlanRegisterResponse,
   LegionPodReleaseConfirmationRequest,
@@ -280,6 +281,7 @@ const schemas: Record<string, z.ZodType> = {
   "turn-outcome.json": LegionTurnOutcomeResponse,
   "release-records.json": LegionReleaseRecordsResponse,
   "owed.json": LegionOwedResponse,
+  "claim-task.json": LegionClaimTaskResponse,
   "wait.json": LegionWaitResponse,
   "wait-news.json": LegionWaitNewsResponse,
   "repository-visibility.json": LegionRepositoryVisibilityResponse,
@@ -307,7 +309,6 @@ const schemas: Record<string, z.ZodType> = {
   "gate-register.json": LegionEmptyResponse,
   "wave-release.json": LegionWaveReleaseResponse,
   "phase-backward.json": LegionEmptyResponse,
-  "phase-retry.json": LegionEmptyResponse,
   "signoff.json": LegionEmptyResponse,
   "root-close.json": LegionEmptyResponse,
   "child-rerun.json": LegionEmptyResponse,
@@ -407,6 +408,19 @@ function fixture(name: string): unknown {
   return JSON.parse(readFileSync(path.join(fixtureDir, name), "utf8"));
 }
 
+let contractShapes: unknown;
+function readContractFixture(name: string): unknown {
+  if (name !== "contract-shapes.json") return fixture(name);
+  if (contractShapes === undefined) contractShapes = fixture(name);
+  return contractShapes;
+}
+
+let daemonRecords: DaemonApiRecords | undefined;
+function readDaemonRecords(): DaemonApiRecords {
+  daemonRecords ??= daemonApiRecords(fixtureDir, readContractFixture);
+  return daemonRecords;
+}
+
 function isJsonObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -478,7 +492,7 @@ for (const name of goWrittenFixtures) {
   test(`every Go-written fixture parses to a value equal to the file: ${name}`, () => {
     const schema = schemas[name];
     expect(schema, `${name} has no schema in legion-api.test.ts`).toBeDefined();
-    const file = fixture(name);
+    const file = readContractFixture(name);
     const parsed = schema?.safeParse(file);
     expect(parsed?.error?.issues ?? [], `${name} failed the schema`).toEqual([]);
     const dropped = firstDroppedKey(file, parsed?.data);
@@ -577,6 +591,7 @@ const RECORD_SCHEMAS: Record<string, readonly z.ZodType[]> = {
   "defect-withdraw": [LegionDefectWithdrawResponse],
   "pod-release-records": [LegionPodReleaseRecordsResponse],
   owed: [LegionOwedResponse],
+  "claim-task": [LegionClaimTaskResponse],
   wait: [LegionWaitResponse],
   "wait-news": [LegionWaitNewsResponse],
 };
@@ -705,7 +720,7 @@ function enumeratedFields(roots: Record<string, z.ZodType>): {
 
 // If this test fails because it is brittle, delete it.
 test("every enumerated field the daemon declares holds this build's own values", () => {
-  const build = daemonApiRecords(fixtureDir);
+  const build = readDaemonRecords();
   const rows = build.enumeratedFields;
   expect(rows.length).toBeGreaterThan(0);
   const { members, problems } = enumeratedFields(ANSWER_SCHEMAS);
@@ -760,7 +775,7 @@ test("every enumerated field the daemon declares holds this build's own values",
 
 // If this test fails because it is brittle, delete it.
 test("every key path the daemon serves this build's contract is one its schema names", () => {
-  const build = daemonApiRecords(fixtureDir);
+  const build = readDaemonRecords();
   const newest = build.records.filter((record) => record.contract === build.contract);
   expect(newest.length).toBeGreaterThan(0);
   const unnamed: string[] = [];
@@ -1346,15 +1361,11 @@ test("a failed claim carries its cause", () => {
       }
     >;
   };
-  const held = state.issues["LEGION-210"];
-  const failed = held?.workers.implementer?.claim;
-  if (held === undefined || failed === undefined) {
+  const issue = state.issues["LEGION-210"];
+  const failed = issue?.workers.implementer?.claim;
+  if (issue === undefined || failed === undefined) {
     throw new Error("state fixture lacks LEGION-210's implementer");
   }
-  expect({ holdReason: held.holdReason, heldFrom: held.heldFrom }).toEqual({
-    holdReason: "escalated",
-    heldFrom: "implementing",
-  });
   const record = {
     cause: "died" as const,
     detail: "launch failures ran out",
@@ -1363,9 +1374,9 @@ test("a failed claim carries its cause", () => {
   };
   expect(failed.failure).toEqual(record);
 
-  const parsed = LegionStateResponse.parse(state).issues["LEGION-210"];
-  expect(parsed?.heldFrom).toBe("implementing");
-  expect(parsed?.workers?.implementer?.claim?.failure).toEqual(record);
+  expect(
+    LegionStateResponse.parse(state).issues["LEGION-210"]?.workers?.implementer?.claim?.failure
+  ).toEqual(record);
 
   failed.failure = {
     cause: "unrecorded",
@@ -1376,9 +1387,15 @@ test("a failed claim carries its cause", () => {
   failed.failure = { ...failed.failure, cause: "exploded" };
   expect(LegionStateResponse.safeParse(state).success).toBeFalse();
   failed.failure = undefined;
-  held.heldFrom = "unrecorded";
+  issue.holdReason = "escalated";
+  issue.heldFrom = "implementing";
+  expect(LegionStateResponse.parse(state).issues["LEGION-210"]).toMatchObject({
+    holdReason: "escalated",
+    heldFrom: "implementing",
+  });
+  issue.heldFrom = "unrecorded";
   expect(LegionStateResponse.safeParse(state).success).toBeFalse();
-  held.heldFrom = undefined;
+  issue.heldFrom = undefined;
   expect(LegionStateResponse.safeParse(state).error?.issues ?? []).toEqual([]);
 
   const claim = fixture("operator-forget-session.json") as { failure?: Record<string, unknown> };
@@ -1545,21 +1562,6 @@ test("every request the plugin sends parses and names its required fields", () =
       LegionPhaseBackwardRequest,
       { grantId: "grant-208", to: "implementing", reason: "test failed" },
     ],
-    [
-      "phase retry",
-      LegionPhaseRetryRequest,
-      { grantId: "grant-208", issue: "LEGION-208", decision: "retry" },
-    ],
-    [
-      "escalate",
-      LegionEscalateRequest,
-      {
-        grantId: "grant-208",
-        requestId: "0b6f3c1e-4a2d-4f8b-9c7e-1d2a3b4c5d6e",
-        reason: "the deployment grant was refused",
-        to: "parent",
-      },
-    ],
     ["signoff", LegionSignOffRequest, { grantId: "grant-208", issue: "LEGION-208" }],
     [
       "root close",
@@ -1619,6 +1621,15 @@ test("every request the plugin sends parses and names its required fields", () =
       },
     ],
     [
+      "claim task",
+      LegionClaimTaskRequest,
+      {
+        claimToken: "legion-legion-legion-208-implementer",
+        sessionId: "ses_implementer_208",
+        secret: CLAIM_SECRET,
+      },
+    ],
+    [
       "release records",
       LegionReleaseRecordsRequest,
       {
@@ -1656,77 +1667,6 @@ test("every request the plugin sends parses and names its required fields", () =
       `${name} refuses a missing required field`
     ).toBeFalse();
   }
-});
-
-test("an escalation rejects empty required fields and a request id that is no UUID", () => {
-  const request = {
-    grantId: "grant-208",
-    requestId: "0b6f3c1e-4a2d-4f8b-9c7e-1d2a3b4c5d6e",
-    reason: "the deployment grant was refused",
-    to: "parent",
-  };
-  for (const field of ["grantId", "requestId", "reason", "to"] as const) {
-    expect(LegionEscalateRequest.safeParse({ ...request, [field]: "" }).success).toBeFalse();
-  }
-  expect(
-    LegionEscalateRequest.safeParse({ ...request, requestId: "escalation-1" }).success
-  ).toBeFalse();
-  expect(LegionEscalateRequest.safeParse({ ...request, issue: "LEGION-208" }).success).toBeFalse();
-});
-
-test("escalation requests accept only the parent and require a call ID", () => {
-  const direct = {
-    grantId: "grant-208",
-    requestId: "0b6f3c1e-4a2d-4f8b-9c7e-1d2a3b4c5d6e",
-    reason: "the deployment grant was refused",
-  };
-  const held = {
-    grantId: "grant-208",
-    issue: "LEGION-209",
-    decision: "escalate" as const,
-    requestId: direct.requestId,
-  };
-  for (const [schema, body] of [
-    [LegionEscalateRequest, direct],
-    [LegionPhaseRetryRequest, held],
-  ] as const) {
-    const request = { ...body, to: "parent" as const };
-    expect(schema.parse(request)).toEqual(request);
-    expect(schema.safeParse({ ...request, requestId: undefined }).success).toBeFalse();
-    expect(schema.safeParse(body).success).toBeFalse();
-    for (const to of [
-      "person",
-      "implementing",
-      "controller",
-      "operator",
-      " Parent ",
-      "",
-      null,
-      1,
-    ]) {
-      expect(schema.safeParse({ ...body, to }).success).toBeFalse();
-    }
-  }
-});
-
-test("a phase retry preserves the request with no destination and refuses a destination", () => {
-  const request = {
-    grantId: "grant-208",
-    issue: "LEGION-209",
-    decision: "retry" as const,
-    reason: "the node is ready again",
-    task: "b",
-  };
-  expect(LegionPhaseRetryRequest.parse(request)).toEqual(request);
-  for (const to of ["parent", "person", "operator", ""]) {
-    expect(LegionPhaseRetryRequest.safeParse({ ...request, to }).success).toBeFalse();
-  }
-  expect(
-    LegionPhaseRetryRequest.safeParse({
-      ...request,
-      requestId: "0b6f3c1e-4a2d-4f8b-9c7e-1d2a3b4c5d6e",
-    }).success
-  ).toBeFalse();
 });
 
 test("a review assignment refuses an empty field, a head that is no full commit ID and no pull request", () => {
@@ -2523,6 +2463,23 @@ test("a state message says the transaction goes on only with more: true", () => 
   expect(legionStateMessage.safeParse(goesOn).error?.issues ?? []).toEqual([]);
   expect<unknown>(legionStateMessage.parse(goesOn)).toEqual(goesOn);
   expect(legionStateMessage.safeParse({ ...message, more: false }).success).toBeFalse();
+});
+
+test("sign_off and request_backward_move take an optional non-empty task", () => {
+  const cases = [
+    [
+      "phase backward",
+      LegionPhaseBackwardRequest,
+      { grantId: "grant-208", to: "implementing", reason: "needs another pass" },
+    ],
+    ["signoff", LegionSignOffRequest, { grantId: "grant-208", issue: "LEGION-208" }],
+  ] as const;
+  for (const [name, schema, base] of cases) {
+    expect(schema.safeParse(base).success, `${name} without task`).toBeTrue();
+    expect(schema.parse({ ...base, task: "a" }), `${name} with task`).toMatchObject({ task: "a" });
+    expect(schema.safeParse({ ...base, task: "" }).success, `${name} empty task`).toBeFalse();
+    expect(schema.safeParse({ ...base, task: 7 }).success, `${name} non-string task`).toBeFalse();
+  }
 });
 
 test("claim actions require a non-empty claim token and accept no other selector", () => {

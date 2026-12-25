@@ -1,25 +1,4 @@
-/**
- * The reading list's walk (`e2e/reading-rows.ts`) over the four places a
- * broadcast shows text: a recipient's reply and the broadcast's own body on the broadcast's page,
- * the one-line body of its row on the Broadcasts list, and the row its send leaves on the Agents
- * page. The reply is a message, a record of this Dispatch, though one on no issue, so it
- * belongs to no document; the other three are the broadcast, which is no record of the
- * reference graph (the reading list's `BROADCAST_REASON`). So a `#id` in any of the four names
- * nothing, as each row of the list says (`cannotCarry`). That changes nothing about the five
- * other forms a text names a node by, which each of the four draws through the one renderer
- * (R6): as its node's current name, the party as `@` and the session's name, and none left as
- * the characters written.
- *
- * The host decides whether those are links. The broadcast's page draws the reply and the body
- * in its own article and header, and a send row draws its text beside its status and its
- * buttons, never inside them, so all three are links there. A Broadcasts row's body is inside the
- * row's link to its broadcast (`ReferenceHostIs host="control"`, `BroadcastsPage.tsx`), so there
- * each draws as its name and links nothing.
- *
- * Every broadcast goes to the session the text names as its party, the one session the world
- * lists: it is the recipient alice selects and the session whose reply the broadcast's page shows.
- *
- * @stack real each row writes a broadcast or a recipient's reply through the API and reads it back
+/** @stack real each row writes a broadcast or a recipient's reply through the API and reads it back
  * on the broadcast's page, the Broadcasts list or the Agents page; the issue titles and the session
  * name those texts draw come from the server's summaries and the fake listener's registry, and the
  * send row reads the strip the page keeps after Dispatch refuses the send

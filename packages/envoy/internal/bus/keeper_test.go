@@ -123,7 +123,7 @@ func TestTheKeeperEndsTheMixedSettingsRaceAtThreeCopiesTheByteLimitAndTheID(t *t
 		}
 		setting <- started
 	}}
-	_, err := ensureStreamWithConfig(t.Context(), logs.logger, defaultStart, &defaults, capsAnUnsetStream, atStart)
+	_, err := ensureStreamWithConfig(t.Context(), logs.logger, defaultStart, heldNoConsumer, &defaults, capsAnUnsetStream, atStart)
 	var settingClient *Client
 	select {
 	case <-hookBegan:
@@ -161,12 +161,12 @@ func TestTheKeeperEndsTheMixedSettingsRaceAtThreeCopiesTheByteLimitAndTheID(t *t
 
 func TestEachReleasesKeeperAddsBackItsOwnSubjectAConcurrentWriteTookAway(t *testing.T) {
 	t.Parallel()
-	js := streamTestJetStream(t)
+	js, pages := streamTestJetStream(t)
 	const added = "notifications.newer.>"
 	limited := parseConnectOptions([]ConnectOption{WithStreamMaxBytes(keeperByteLimit)}).streamConfig()
 	newer := parseConnectOptions([]ConnectOption(nil)).streamConfig()
 	newer.Subjects = append(slices.Clone(streamCarriedSubjects), added)
-	if _, err := ensureStreamWithConfig(t.Context(), slog.Default(), js, &limited, capsAnUnsetStream, atStart); err != nil {
+	if _, err := ensureStreamWithConfig(t.Context(), slog.Default(), js, pages, &limited, capsAnUnsetStream, atStart); err != nil {
 		t.Fatalf("the limited program's start: %v", err)
 	}
 	lowered := deployedStream(t, js).Config
@@ -182,7 +182,7 @@ func TestEachReleasesKeeperAddsBackItsOwnSubjectAConcurrentWriteTookAway(t *test
 	keeper := &interleavedJetStream{JetStreamContext: js, beforeUpdate: func() {
 		close(hookBegan)
 		var started newerStarted
-		if _, started.err = ensureStreamWithConfig(t.Context(), slog.Default(), js, &newer, capsAnUnsetStream, atStart); started.err == nil {
+		if _, started.err = ensureStreamWithConfig(t.Context(), slog.Default(), js, pages, &newer, capsAnUnsetStream, atStart); started.err == nil {
 			var info *nats.StreamInfo
 			if info, started.err = js.StreamInfo(Stream); started.err == nil {
 				started.left = info.Config.Subjects
@@ -224,7 +224,7 @@ func TestEachReleasesKeeperAddsBackItsOwnSubjectAConcurrentWriteTookAway(t *test
 
 func TestTheKeeperNeverPutsBackARoleLaneAStartMovedOffTheStream(t *testing.T) {
 	t.Parallel()
-	js := streamTestJetStream(t)
+	js, pages := streamTestJetStream(t)
 	roleLane := contracts.RoleTopicPrefix + ">"
 	legacy := *streamCfg
 	legacy.Subjects = append(slices.Clone(streamCarriedSubjects), roleLane)
@@ -236,7 +236,7 @@ func TestTheKeeperNeverPutsBackARoleLaneAStartMovedOffTheStream(t *testing.T) {
 	defaults := parseConnectOptions([]ConnectOption(nil)).streamConfig()
 
 	stale := deployedStream(t, js)
-	if _, err := ensureStreamWithConfig(t.Context(), slog.Default(), js, &defaults, capsAnUnsetStream, atStart); err != nil {
+	if _, err := ensureStreamWithConfig(t.Context(), slog.Default(), js, pages, &defaults, capsAnUnsetStream, atStart); err != nil {
 		t.Fatalf("the start that moves the role lanes off: %v", err)
 	}
 	keeper := &interleavedJetStream{JetStreamContext: js, firstRead: stale}
@@ -282,13 +282,13 @@ func TestTheKeepersSubjectsAddOnlyItsOwnThatOverlapNothingDeployed(t *testing.T)
 
 func TestTwoKeepersWithDifferentSubjectListsNeverSwitchTheStream(t *testing.T) {
 	t.Parallel()
-	js := streamTestJetStream(t)
+	js, pages := streamTestJetStream(t)
 	alpha := parseConnectOptions([]ConnectOption(nil)).streamConfig()
 	alpha.Subjects = append(slices.Clone(streamCarriedSubjects), "notifications.alpha.>")
 	beta := parseConnectOptions([]ConnectOption(nil)).streamConfig()
 	beta.Subjects = append(slices.Clone(streamCarriedSubjects), "notifications.beta.>")
 	beta.Subjects[slices.Index(beta.Subjects, "notifications.github.>")] = "notifications.github.pr.>"
-	if _, err := ensureStreamWithConfig(t.Context(), slog.Default(), js, &alpha, capsAnUnsetStream, atStart); err != nil {
+	if _, err := ensureStreamWithConfig(t.Context(), slog.Default(), js, pages, &alpha, capsAnUnsetStream, atStart); err != nil {
 		t.Fatalf("the alpha release's start: %v", err)
 	}
 
@@ -382,7 +382,7 @@ func TestTheKeeperKeepsAnOperatorsRaiseOfTheByteLimitAndRaisesALowerOne(t *testi
 
 	counting := &countingJetStream{JetStreamContext: js}
 	cfg := parseConnectOptions(settings).streamConfig()
-	if _, err := ensureStreamWithConfig(t.Context(), logs.logger, counting, &cfg, capsAnUnsetStream, atStart); err != nil {
+	if _, err := ensureStreamWithConfig(t.Context(), logs.logger, counting, heldNoConsumer, &cfg, capsAnUnsetStream, atStart); err != nil {
 		t.Fatalf("start with the old limit: %v", err)
 	}
 	if writes := counting.written(); len(writes) != 0 {
@@ -573,7 +573,7 @@ func TestTheKeeperOfABackgroundClientRunsNoPassBeforeItsFirstReconcile(t *testin
 	const replaced, replacing = "notifications.github.*", "notifications.github.>"
 	srv, uri := testnats.Start(t)
 	deploy := testnats.Connect(t, uri)
-	js, err := deploy.JetStream()
+	js, err := deploy.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("JetStream context: %v", err)
 	}
@@ -597,7 +597,7 @@ func TestTheKeeperOfABackgroundClientRunsNoPassBeforeItsFirstReconcile(t *testin
 
 	reader := testnats.Connect(t, uri)
 	t.Cleanup(reader.Close)
-	if js, err = reader.JetStream(); err != nil {
+	if js, err = reader.JetStream(testnats.MaxWait(t)); err != nil {
 		t.Fatalf("JetStream context: %v", err)
 	}
 	reconciled := func(info *nats.StreamInfo) bool {

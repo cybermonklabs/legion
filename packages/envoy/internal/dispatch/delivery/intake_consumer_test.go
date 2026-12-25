@@ -255,7 +255,7 @@ func TestWhichFilterShapeDeliversAWorkflowSubject(t *testing.T) {
 		if err := natsClient.Publish(contracts.Envelope{
 			EventID: id, Source: "github", SourceEventID: id, DedupeKey: "github." + id,
 			Topic:   fmt.Sprintf("notifications.github.acme.widgets.pr.%d", n+1),
-			Payload: string(payload), TraceID: id, IssuedAt: time.Now().Unix(),
+			Payload: string(payload), TraceID: id, IssuedAt: time.Now().UnixMilli(),
 		}); err != nil {
 			t.Fatalf("publish pull request envelope: %v", err)
 		}
@@ -744,6 +744,39 @@ var consumerGenerations = map[int]map[string]consumerGenerationRow{
 				"notifications.github.*.*.review", "notifications.github.*.*.review.>",
 				"notifications.github.*.*.sub_issue", "notifications.github.*.*.sub_issue.>",
 				"notifications.github.*.*.workflow", "notifications.github.*.*.workflow.>",
+			}, ","),
+			deliverPolicy: natsgo.DeliverNewPolicy,
+			ackPolicy:     natsgo.AckExplicitPolicy,
+			ackWait:       5 * time.Minute,
+			maxAckPending: 4,
+		},
+		bus.DispatchJobDurable: {
+			filterSubject: "notifications.github.*.*.job.>",
+			deliverPolicy: natsgo.DeliverNewPolicy,
+			ackPolicy:     natsgo.AckExplicitPolicy,
+			ackWait:       30 * time.Second,
+			maxAckPending: 64,
+		},
+	},
+	4: {
+		bus.DispatchDeliveryDurable: {
+			filterSubjects: strings.Join([]string{
+				"notifications.github.*.*.comment", "notifications.github.*.*.comment.>",
+				"notifications.github.*.*.default_branch", "notifications.github.*.*.default_branch.>",
+				"notifications.github.*.*.github_app_authorization", "notifications.github.*.*.github_app_authorization.>",
+				"notifications.github.*.*.installation", "notifications.github.*.*.installation.>",
+				"notifications.github.*.*.installation_repositories", "notifications.github.*.*.installation_repositories.>",
+				"notifications.github.*.*.issue", "notifications.github.*.*.issue.>",
+				"notifications.github.*.*.job", "notifications.github.*.*.job.>",
+				"notifications.github.*.*.mention", "notifications.github.*.*.mention.>",
+				"notifications.github.*.*.merge_group", "notifications.github.*.*.merge_group.>",
+				"notifications.github.*.*.pr", "notifications.github.*.*.pr.>",
+				"notifications.github.*.*.push", "notifications.github.*.*.push.>",
+				"notifications.github.*.*.repository", "notifications.github.*.*.repository.>",
+				"notifications.github.*.*.review", "notifications.github.*.*.review.>",
+				"notifications.github.*.*.sub_issue", "notifications.github.*.*.sub_issue.>",
+				"notifications.github.*.*.workflow", "notifications.github.*.*.workflow.>",
+				"notifications.github.*.*.stream.*.merge_conflict",
 			}, ","),
 			deliverPolicy: natsgo.DeliverNewPolicy,
 			ackPolicy:     natsgo.AckExplicitPolicy,

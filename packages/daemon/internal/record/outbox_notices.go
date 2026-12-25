@@ -10,11 +10,13 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 type Notice struct {
 	Kind             NoticeKind      `json:"kind"`
 	Role             claim.Role      `json:"role,omitempty"`
+	TreeGeneration   uint64          `json:"treeGeneration,omitempty"`
 	Claim            claim.Token     `json:"claim,omitempty"`
 	Phase            phase.Phase     `json:"phase,omitempty"`
 	Summary          string          `json:"summary,omitempty"`
@@ -62,20 +64,9 @@ func (n Notice) validateObligation(issue string) error {
 	if err := n.Obligation.validate(); err != nil {
 		return err
 	}
-	if n.Kind == ParentEscalationNotice {
-		project, projectOK := n.Claim.Project()
-		parent, agent, valid := n.Claim.Cut()
-		if !projectOK || !valid || !claim.KeyOfProject(project, issue) || parent == issue || agent != claim.Agent(claim.RoleArchitect) {
-			return fmt.Errorf("a parent escalation requires a different architect's claim in the same project")
-		}
-		return nil
-	}
 	if n.Kind != CoreObligationOwnerNotice {
 		if n.Claim != "" {
-			return fmt.Errorf("a %s notice names a claim; only an addressed parent escalation or a core obligation owner notice does", n.Kind)
-		}
-		if n.Kind == CoreObligationConfigNotice && (n.Obligation == nil || n.Obligation.Kind != "step" || n.Reason == "") {
-			return fmt.Errorf("a core obligation configuration notice requires a step obligation and refusal reason")
+			return fmt.Errorf("a %s notice names a claim; only a core obligation owner notice does", n.Kind)
 		}
 		return nil
 	}
@@ -87,12 +78,7 @@ func (n Notice) validateObligation(issue string) error {
 	return nil
 }
 
-type NoticeStep struct {
-	Task   string `json:"task"`
-	Kind   string `json:"kind"`
-	Place  int    `json:"place"`
-	Starts int64  `json:"starts"`
-}
+type NoticeStep supervise.OwnerStepRun
 
 func (s NoticeStep) StepPlace() StepPlace {
 	return StepPlace{Task: s.Task, Kind: s.Kind, Place: s.Place}

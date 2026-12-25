@@ -29,45 +29,72 @@ import (
 type Fact interface{ namedIssue() (string, bool) }
 
 type DispatchIssue struct {
-	Key                   string
-	CreatedAt             time.Time
-	Seq                   int64
-	RankRevision          *int64
-	Type                  string
-	Status                string
-	Title                 string
-	Parent                string
-	Rank                  string
-	HandedOver            bool
-	Priority              record.Priority
-	Resolved              record.Resolved
-	ResolvedOnly          bool
-	Labels                []string
-	ActorSession          string
-	DaemonActor           bool
-	PersonActor           string
-	WriteID               string
-	WriteSeq              int64
-	Requester             claim.Role
-	ResolvedRepo          string
-	Blockers              []string
-	ResolvedRepoMissing   bool
-	RepositoryRefusal     string
+	Key          string
+	CreatedAt    time.Time
+	Seq          int64
+	RankRevision *int64
+	Type         string
+	Status       string
+	Title        string
+	Parent       string
+	Rank         string
+	HandedOver   bool
+
+	Priority record.Priority
+
+	Resolved record.Resolved
+
+	ResolvedOnly bool
+
+	Labels []string
+
+	ActorSession string
+
+	DaemonActor bool
+
+	PersonActor string
+
+	WriteID string
+
+	WriteSeq int64
+
+	Requester claim.Role
+
+	ResolvedRepo string
+
+	Blockers []string
+
+	ResolvedRepoMissing bool
+
+	RepositoryRefusal string
+
 	RepositoryRefusalKind RepositoryRefusalKind
-	RepositoryRead        *ghbranch.Repository
-	PreparedAgainst       string
-	Ancestry              []string
-	Reread                map[string][]string
-	ClaimedBy             string
-	ClaimKnown            bool
-	Links                 []PullRequestLink
-	LinksKnown            bool
-	Observed              bool
-	Delivered             *DispatchIssue
-	StatusMoveSeq         int64
-	StatusChanged         bool
-	LabelSetter           string
-	OutdatedBy            int64
+
+	RepositoryRead *ghbranch.Repository
+
+	PreparedAgainst string
+
+	Ancestry []string
+
+	Reread map[string][]string
+
+	ClaimedBy  string
+	ClaimKnown bool
+
+	Links      []PullRequestLink
+	LinksKnown bool
+
+	Observed bool
+
+	Delivered *DispatchIssue
+
+	StatusMoveSeq int64
+
+	StatusChanged bool
+
+	LabelSetter string
+
+	OutdatedBy int64
 }
 
 type PullRequestLink struct {
@@ -79,7 +106,9 @@ type RepositoryRefusalKind uint8
 
 const (
 	RefusedNothing RepositoryRefusalKind = iota
+
 	RefusedByGitHub
+
 	RefusedName
 )
 
@@ -173,15 +202,19 @@ func dispatchResolved(resolved *dispatch.ResolvedPriority) record.Resolved {
 }
 
 type Handover struct {
-	Issue                 string
-	Tree                  string
-	Generation            uint64
-	ResolvedRepo          string
-	Seq                   int64
+	Issue      string
+	Tree       string
+	Generation uint64
+
+	ResolvedRepo string
+
+	Seq int64
+
 	RepositoryRead        *ghbranch.Repository
 	RepositoryRefusal     string
 	RepositoryRefusalKind RepositoryRefusalKind
-	PreparedAgainst       string
+
+	PreparedAgainst string
 }
 
 func (f Handover) namedIssue() (string, bool) { return f.Issue, true }
@@ -209,7 +242,8 @@ const (
 	DispatchArtifactApproved         DispatchArtifactKind = "approved"
 	DispatchArtifactChangesRequested DispatchArtifactKind = "changes_requested"
 	DispatchArtifactVersion          DispatchArtifactKind = "version"
-	DispatchArtifactDigest           DispatchArtifactKind = "digest"
+
+	DispatchArtifactDigest DispatchArtifactKind = "digest"
 )
 
 type DispatchArtifact struct {
@@ -220,17 +254,20 @@ type DispatchArtifact struct {
 	Reason              string
 	Mark                record.EventMark
 	RequestWaitsOnAgent bool
-	Actor               dispatch.Actor
-	ReviewKind          *string
-	CarriesVersion      *int
-	CarryKnown          bool
-	DigestOwed          *bool
-	Verdict             *bool
-	VerdictMark         record.EventMark
-	Latest              int
-	ContentSHA256       string
-	CurrentSHA256       string
-	ApprovedSHA256      string
+
+	Actor dispatch.Actor
+
+	ReviewKind     *string
+	CarriesVersion *int
+	CarryKnown     bool
+
+	DigestOwed     *bool
+	Verdict        *bool
+	VerdictMark    record.EventMark
+	Latest         int
+	ContentSHA256  string
+	CurrentSHA256  string
+	ApprovedSHA256 string
 }
 
 func (f DispatchArtifact) namedIssue() (string, bool) { return f.Key, true }
@@ -238,15 +275,17 @@ func (f DispatchArtifact) namedIssue() (string, bool) { return f.Key, true }
 func (f DispatchArtifact) IsRead() bool { return f.Latest > 0 }
 
 type ApprovalRead struct {
-	Kind           DispatchArtifactKind
-	Version        int
-	Mark           record.EventMark
-	Actor          dispatch.Actor
-	Reason         string
-	DigestOwed     *bool
-	CurrentSHA256  string
-	Verdict        *bool
-	VerdictMark    record.EventMark
+	Kind    DispatchArtifactKind
+	Version int
+	Mark    record.EventMark
+	Actor   dispatch.Actor
+	Reason  string
+
+	DigestOwed    *bool
+	CurrentSHA256 string
+	Verdict       *bool
+	VerdictMark   record.EventMark
+
 	ReviewKind     *string
 	CarriesVersion *int
 	CarryKnown     bool
@@ -365,7 +404,8 @@ type BasisRead struct {
 	Approval dispatch.Approval
 	Ancestor AncestorRead
 	Closed   *BasisClose
-	Reviews  []dispatch.Review
+
+	Reviews []dispatch.Review
 }
 
 type BasisClose struct {
@@ -517,7 +557,8 @@ func (p DispatchConsumerPosition) Reached(target int64) bool {
 }
 
 type IssueStatus struct {
-	Key          string
+	Key string
+
 	Project      string
 	Status       string
 	Blockers     []string
@@ -525,20 +566,26 @@ type IssueStatus struct {
 	RankRevision *int64
 	ClaimedBy    string
 	ClaimKnown   bool
-	Parent       string
-	Labels       []string
-	Rank         string
-	Source       *TodoSource
+
+	Parent string
+
+	Labels []string
+	Rank   string
+
+	Source *TodoSource
 }
 
 type TodoSource struct {
-	Reading    DispatchIssue
+	Reading DispatchIssue
+
 	LinksAfter int64
-	Change     *StatusChange
+
+	Change *StatusChange
 }
 
 type ControllerTick struct {
-	Observed      []IssueStatus
+	Observed []IssueStatus
+
 	BlockerMerges []record.BlockerMerge
 }
 
@@ -575,18 +622,22 @@ type P0BoundChanged struct {
 func (P0BoundChanged) namedIssue() (string, bool) { return "", false }
 
 type PullRequestOpened struct {
-	Repo          string
-	Number        int
-	Branch        string
-	HeadSHA       string
-	Base          string
-	Body          string
-	URL           string
-	UpdatedAt     time.Time
-	Reopened      bool
+	Repo    string
+	Number  int
+	Branch  string
+	HeadSHA string
+
+	Base      string
+	Body      string
+	URL       string
+	UpdatedAt time.Time
+
+	Reopened bool
+
 	ForCompletion bool
 	Draft         *bool
-	StreamAt      StreamPoint
+
+	StreamAt StreamPoint
 }
 
 func (PullRequestOpened) namedIssue() (string, bool) { return "", false }
@@ -607,15 +658,18 @@ func OpenedRead(project, repo, branch string, pull githubrest.PullRequest, gener
 }
 
 type PullRequestSynchronized struct {
-	Repo              string
-	Number            int
-	Branch            string
-	Before            string
-	Sender            string
-	HeadSHA           string
-	Base              string
-	Body              string
-	UpdatedAt         time.Time
+	Repo    string
+	Number  int
+	Branch  string
+	Before  string
+	Sender  string
+	HeadSHA string
+
+	Base      string
+	Body      string
+	UpdatedAt time.Time
+	BaseOnly  bool
+
 	ReadHeadSHA       string
 	ReadHeadUpdatedAt time.Time
 	Draft             *bool
@@ -624,18 +678,23 @@ type PullRequestSynchronized struct {
 func (PullRequestSynchronized) namedIssue() (string, bool) { return "", false }
 
 type PullRequestReview struct {
-	Repo           string
-	Number         int
-	ID             int64
-	SubmittedAt    time.Time
-	State          string
-	CommitID       string
-	HeadSHA        string
-	Author         string
+	Repo   string
+	Number int
+
+	ID int64
+
+	SubmittedAt time.Time
+	State       string
+	CommitID    string
+	HeadSHA     string
+	Author      string
+
 	AuthorCanWrite bool
-	BodyTruncated  bool
-	Body           string
-	Submitted      *record.SubmittedReview
+
+	BodyTruncated bool
+	Body          string
+
+	Submitted *record.SubmittedReview
 }
 
 func (PullRequestReview) namedIssue() (string, bool) { return "", false }
@@ -678,7 +737,6 @@ type PullRequestMergeability struct {
 	ReviewsRequested *int
 	HeadChecks       record.HeadChecks
 	ReadAt           time.Time
-	Rules            *record.BaseRules
 }
 
 func (PullRequestMergeability) namedIssue() (string, bool) { return "", false }
@@ -859,7 +917,8 @@ type PullRequestLinkReadDone struct {
 	NotFound  bool
 	Unserved  string
 	Cleared   bool
-	StreamAt  StreamPoint
+
+	StreamAt StreamPoint
 }
 
 func (f PullRequestLinkReadDone) namedIssue() (string, bool) { return f.Issue, true }
@@ -885,6 +944,7 @@ func LinkRead(project, issue, repo string, pull githubrest.PullRequest) (PullReq
 	}
 	id := fmt.Sprintf("link-read:%s:%s:%s#%d:%s:%s:%s", project, issue, repo, pull.Number, state, pull.Head.SHA, pull.UpdatedAt.UTC().Format(time.RFC3339Nano))
 	if pull.Draft {
+
 		id += ":draft"
 	}
 	return fact, id
@@ -907,7 +967,8 @@ type PullRequestBranchReadDone struct {
 	Number     int
 	Open       []PullRequestOpened
 	Unread     string
-	StreamAt   StreamPoint
+
+	StreamAt StreamPoint
 }
 
 func (f PullRequestBranchReadDone) namedIssue() (string, bool) { return f.Issue, true }
@@ -922,13 +983,16 @@ type PullRequestMissing struct {
 func (f PullRequestMissing) namedIssue() (string, bool) { return f.Issue, true }
 
 type Push struct {
-	Repo     string
-	Branch   string
+	Repo   string
+	Branch string
+
 	BaseRepo string
-	Before   string
-	After    string
-	Pusher   string
-	Sender   string
+
+	Before string
+	After  string
+	Pusher string
+
+	Sender string
 }
 
 func (Push) namedIssue() (string, bool) { return "", false }
@@ -943,6 +1007,7 @@ func (f Push) BaseRepository() string {
 type BasePush struct {
 	Repo   string
 	Branch string
+
 	Before string
 	After  string
 }
@@ -950,29 +1015,41 @@ type BasePush struct {
 func (BasePush) namedIssue() (string, bool) { return "", false }
 
 type HandoffComplete struct {
-	Issue           string
-	Role            claim.Role
-	Claim           claim.Token
-	Task            string
-	Place           int
-	Generation      uint64
-	Summary         string
-	Verdict         string
-	Commit          string
-	GitHubUnread    bool
-	HandoffRecord   string
-	HandoffVersion  int
-	Report          string
-	Session         string
-	PlanRating      *record.PlanRating
-	ReturnTo        int
+	Issue string
+	Role  claim.Role
+	Claim claim.Token
+
+	Task string
+
+	Place int
+
+	Generation uint64
+	Summary    string
+	Verdict    string
+
+	Commit string
+
+	GitHubUnread bool
+
+	HandoffRecord  string
+	HandoffVersion int
+	Report         string
+	Session        string
+
+	PlanRating *record.PlanRating
+
+	ReturnTo int
+
 	Entry           int64
 	FailedTasks     []string
 	AttestationRead *AttestationRead
-	Serving         uint64
-	ClaimHolds      string
-	OwnClaim        bool
-	Received        time.Time
+
+	Serving    uint64
+	ClaimHolds string
+
+	OwnClaim bool
+
+	Received time.Time
 }
 
 func (f HandoffComplete) namedIssue() (string, bool) { return f.Issue, true }
@@ -985,57 +1062,15 @@ type BackwardMove struct {
 	By         claim.Token
 	Generation uint64
 	Entry      record.StepEntry
-	ReturnTo   int
-	Task       string
+
+	ReturnTo int
+
+	Task string
+
 	PhaseEntry int64
 }
 
 func (f BackwardMove) namedIssue() (string, bool) { return f.Issue, true }
-
-type RetryOrEscalateDecision string
-
-const (
-	RetryDecision    RetryOrEscalateDecision = "retry"
-	EscalateDecision RetryOrEscalateDecision = "escalate"
-)
-
-type EscalationTarget string
-
-const EscalationParent EscalationTarget = "parent"
-
-func (t EscalationTarget) Valid() bool {
-	return t == EscalationParent
-}
-
-func InvalidEscalationTarget() *Refusal {
-	return &Refusal{Status: 400, Code: "INVALID_ESCALATION_TARGET", Message: "to must be parent; for a decision only a person can make, open a Dispatch ask"}
-}
-
-func InvalidEscalationRequestID() *Refusal {
-	return &Refusal{Status: 400, Code: "INVALID_REQUEST_ID", Message: "requestId must be a UUID for an escalation"}
-}
-
-type EscalationCustody struct {
-	Claim    claim.Token
-	Session  string
-	NoParent bool
-	Err      error
-}
-
-type RetryOrEscalate struct {
-	Issue      string
-	Decision   RetryOrEscalateDecision
-	To         EscalationTarget
-	RequestID  string
-	Parent     EscalationCustody
-	Reason     string
-	By         claim.Token
-	Generation uint64
-	Claim      claim.Token
-	Task       string
-}
-
-func (f RetryOrEscalate) namedIssue() (string, bool) { return f.Issue, true }
 
 type RestartPhase struct {
 	Issue        string
@@ -1057,7 +1092,8 @@ type SignOff struct {
 func (f SignOff) namedIssue() (string, bool) { return f.Issue, true }
 
 type GateRegistered struct {
-	Issue                   string
+	Issue string
+
 	Step                    record.DesignStep
 	ArtifactID              string
 	Version                 int
@@ -1071,16 +1107,20 @@ type GateRegistered struct {
 	RequestAsk              string
 	RequestWaitsOnAgent     bool
 	ReviewedBy              dispatch.Actor
-	OlderApproval           *record.PersonApproval
-	OlderChanges            *record.EventMark
-	Basis                   *record.GateBasis
-	ViewOf                  string
-	DigestOwed              *bool
-	Verdict                 *bool
-	VerdictMark             record.EventMark
-	CurrentSHA256           string
-	By                      claim.Token
-	Generation              uint64
+
+	OlderApproval *record.PersonApproval
+
+	OlderChanges *record.EventMark
+	Basis        *record.GateBasis
+	ViewOf       string
+
+	DigestOwed    *bool
+	Verdict       *bool
+	VerdictMark   record.EventMark
+	CurrentSHA256 string
+
+	By         claim.Token
+	Generation uint64
 }
 
 func (f GateRegistered) namedIssue() (string, bool) { return f.Issue, true }
@@ -1164,7 +1204,9 @@ type AttestationRead struct {
 
 type ArchitectRequest interface {
 	Fact
+
 	Request() (request Request, ok bool)
+
 	StaleGeneration(now uint64) *Refusal
 }
 
@@ -1221,14 +1263,6 @@ func (f BackwardMove) Request() (Request, bool) {
 
 func (f BackwardMove) StaleGeneration(uint64) *Refusal { return nil }
 
-func (f RetryOrEscalate) Request() (Request, bool) {
-	return Request{Issue: f.Issue, By: f.By, Generation: f.Generation, Owners: record.OwnerAbove, Operation: "retry_or_escalate"}, f.By != ""
-}
-
-func (f RetryOrEscalate) StaleGeneration(now uint64) *Refusal {
-	return staleGeneration("RETRY_STALE_GENERATION", "the retry_or_escalate", f.Issue, f.Generation, now, "Read the issue again before you decide its hold. This decision changed nothing.")
-}
-
 func (f CloseRoot) Request() (Request, bool) {
 	return Request{Issue: f.Issue, By: f.By, Generation: f.Generation, Owners: record.OwnerAbove, Operation: "close_root"}, f.By != ""
 }
@@ -1275,19 +1309,25 @@ func (f CloseRoot) Message() string {
 }
 
 type ClaimFailed struct {
-	Issue        string
-	Role         claim.Role
+	Issue string
+	Role  claim.Role
+
 	Claim        claim.Token
 	Reason       string
 	Death        string
 	StartFailure string
 	PodEnd       string
-	Cause        supervise.FailureCause
-	Budgets      supervise.Budgets
-	Limits       supervise.Limits
-	OpenedAt     time.Time            `json:",omitzero"`
-	PendingLook  *supervise.CheckLook `json:",omitempty"`
-	StartRow     int64                `json:",omitzero"`
+
+	Cause supervise.FailureCause
+
+	Budgets supervise.Budgets
+	Limits  supervise.Limits
+
+	OpenedAt time.Time `json:",omitzero"`
+
+	PendingLook *supervise.CheckLook `json:",omitempty"`
+
+	StartRow int64 `json:",omitzero"`
 }
 
 func (f ClaimFailed) namedIssue() (string, bool) { return f.Issue, true }
@@ -1383,11 +1423,14 @@ type ClaimLaunched struct {
 func (f ClaimLaunched) namedIssue() (string, bool) { return f.Issue, true }
 
 type ClaimReady struct {
-	Issue    string
-	Role     claim.Role
-	Claim    claim.Token
-	Launch   uint64
-	Paced    bool
+	Issue string
+	Role  claim.Role
+
+	Claim  claim.Token
+	Launch uint64
+
+	Paced bool
+
 	Relaunch string
 }
 
@@ -1492,7 +1535,8 @@ type CheckLookEnded struct {
 func (f CheckLookEnded) namedIssue() (string, bool) { return f.Issue, true }
 
 type CheckBound struct {
-	Issue    string
+	Issue string
+
 	OpenedAt time.Time `json:",omitzero"`
 }
 
@@ -1521,7 +1565,8 @@ type ListenerWake struct {
 	Topic   string
 	At      time.Time
 	Kept    bool
-	Report  string
+
+	Report string
 }
 
 func (ListenerWake) namedIssue() (string, bool) { return "", false }
@@ -1542,29 +1587,14 @@ type PodBackstopDue struct {
 
 func (f PodBackstopDue) namedIssue() (string, bool) { return f.Issue, true }
 
-type WorkerSilent struct {
-	Issue      string
-	Role       claim.Role
-	Claim      claim.Token
-	Generation uint64
-	LastStep   time.Time
-	Bound      time.Duration
-	Waiting    bool
+type OlderPluginTask struct {
+	Issue string
+	Role  claim.Role
+	Claim claim.Token
+	Run   uint64
 }
 
-func (f WorkerSilent) namedIssue() (string, bool) { return f.Issue, true }
-
-type WorkerBackgroundStalled struct {
-	Issue      string
-	Role       claim.Role
-	Claim      claim.Token
-	Generation uint64
-	Since      time.Time
-	Kinds      []string
-	Bound      time.Duration
-}
-
-func (f WorkerBackgroundStalled) namedIssue() (string, bool) { return f.Issue, true }
+func (f OlderPluginTask) namedIssue() (string, bool) { return f.Issue, true }
 
 type Handler interface {
 	Apply(context.Context, pgx.Tx, Fact) (Result, error)
@@ -1757,47 +1787,11 @@ func RetryOfStoppedTask(issue, task, reason string) *Refusal {
 		"%s; a later version of the plan that changes the task starts it again at its first step (register_plan), and a task that never started waits for its gate and its line first. This retry changed nothing.", stoppedSentence(issue, task, reason))}
 }
 
-func RetryOfPlanSinksHold(code, words string) *Refusal {
-	return &Refusal{Status: 409, Code: code, Message: words + " " + record.PlanSinksArchitectCallInstruction}
-}
-
 func stoppedSentence(issue, task, reason string) string {
 	if strings.HasPrefix(reason, fmt.Sprintf("task %s of %s ", task, issue)) {
 		return reason
 	}
 	return fmt.Sprintf("task %s of %s was stopped: %s", task, issue, reason)
-}
-
-func RetryOfHeldParent(issue string, from phase.Phase, holding string) *Refusal {
-	return &Refusal{Status: 409, Code: "HELD_FOR_CHILDREN", Message: HeldParentWaitsForChildren(issue, from, holding) + " This retry changed nothing."}
-}
-
-func HeldParentWaitsForChildren(issue string, from phase.Phase, holding string) string {
-	return fmt.Sprintf("%s waits before %s while %s. %s", issue, HeldParentWaitsBefore(from), holding, HeldParentRetroStarts)
-}
-
-func HeldParentWaitsBefore(from phase.Phase) string {
-	if from == phase.Merging {
-		return "its merge and its retro"
-	}
-	return "its retro"
-}
-
-const HeldParentRetroStarts = "Legion starts its merger and its retro together, or its retro alone on a run that started before this release, " +
-	"by itself once nothing holds it any longer: no issue beneath it is still in the workflow and not in verifying, " +
-	"no root that rests on its approval is still in the workflow, and no Dispatch child of it is open."
-
-func RetryOfHeldParentUntilTreeRuns(issue string, from phase.Phase, tree string, lingers bool) *Refusal {
-	return &Refusal{Status: 409, Code: "HELD_FOR_CHILDREN", Message: HeldParentWaitsForTree(issue, from, tree, lingers) + " This retry changed nothing."}
-}
-
-func HeldParentWaitsForTree(issue string, from phase.Phase, tree string, lingers bool) string {
-	before := HeldParentWaitsBefore(from)
-	waits := fmt.Sprintf("its tree %s waits in the line to be opened, and Legion starts %s once the tree runs", tree, before)
-	if lingers {
-		waits = fmt.Sprintf("its tree %s lingers after its root left the workflow, and Legion starts %s once the tree runs again", tree, before)
-	}
-	return fmt.Sprintf("%s waits before %s, and no issue holds it any longer: %s.", issue, before, waits)
 }
 
 func ChildInOtherTree(key, tree, want string) *Refusal {
@@ -1854,6 +1848,7 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 	if !joins && !readAlready(ctx) {
 		ctx = readFact(ctx, pool, fact, handlers)
 	}
+
 	resolver := reviewResolverOf(handlers)
 	var unnamed []PullRequestLink
 	for attempt := 1; ; {
@@ -1886,6 +1881,7 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 
 func applyFactAttempt(ctx context.Context, pool store.TxPool, source, eventID string, fact Fact, unnamed []PullRequestLink, handlers []Handler,
 	hooks *TestHooks, joins bool, resolver ReviewResolver, attempt int) (Result, error) {
+
 	transact := func(write func(context.Context, pgx.Tx) error) error {
 		return store.TransactScoped(ctx, pool, fmt.Sprintf("apply fact %s/%s (%T)", source, eventID, fact), treelock.Exclusive(), write)
 	}
@@ -1921,6 +1917,7 @@ func applyFactAttempt(ctx context.Context, pool store.TxPool, source, eventID st
 	all := handlers
 	if err := transact(func(ctx context.Context, tx pgx.Tx) error {
 		result = Result{}
+
 		rec := &recording{held: map[int]bool{}, points: recordingPoints(ctx, fact), resolved: resolution}
 		ctx = withRecording(ctx, rec)
 		if err := takePullRequestKeys(ctx, tx, rec, numbers); err != nil {
@@ -1933,11 +1930,13 @@ func applyFactAttempt(ctx context.Context, pool store.TxPool, source, eventID st
 		if err != nil {
 			return err
 		}
+
 		if mark, ok := ctx.Value(dispatchMarkKey{}).(string); ok {
 			if _, err := record.NewStore().MarkProcessed(ctx, tx, "dispatch", storetext.Text(mark)); err != nil {
 				return err
 			}
 		}
+
 		if err := recordStreamPosition(ctx, tx); err != nil {
 			return err
 		}
@@ -1945,6 +1944,7 @@ func applyFactAttempt(ctx context.Context, pool store.TxPool, source, eventID st
 			result = Result{Duplicate: true}
 			return closeReplayed(ctx, tx, record.IntakeAlreadyApplied)
 		}
+
 		kept, older, err := keepOrJudge(ctx, tx, source, eventID, fact, hooks)
 		if err != nil {
 			return err
@@ -1986,9 +1986,11 @@ func applyFactAttempt(ctx context.Context, pool store.TxPool, source, eventID st
 		if hooks != nil && hooks.Applied != nil && apply {
 			hooks.Applied(ctx, source, eventID, fact)
 		}
+
 		if err := replayRecorded(ctx, tx, rec, all); err != nil {
 			return err
 		}
+
 		_, report := fact.(CheckReport)
 		if firstSeen && ((report && result.Refusal != nil) || result.Unspent) {
 			if err := record.NewStore().ForgetProcessed(ctx, tx, source, eventID); err != nil {
@@ -2116,6 +2118,7 @@ func settleObserved(ctx context.Context, tx pgx.Tx, fact Fact) (Fact, bool, int6
 	if err != nil {
 		return nil, false, 0, err
 	}
+
 	outdated := applied > issue.Seq
 	if !issue.Observed {
 		outdated = record.Outdated(record.EventSeq, applied, issue.Seq)
@@ -2163,6 +2166,7 @@ func takeOwnWriteAsker(ctx context.Context, tx pgx.Tx, writes *store.InFlight, a
 	if event == nil {
 		return settled, nil
 	}
+
 	pending, applied, err := pendingOwnWrite(ctx, tx, writes, event.Key, event.Seq, event)
 	if err != nil {
 		return nil, err
@@ -2179,6 +2183,7 @@ func takeOwnWriteAsker(ctx context.Context, tx pgx.Tx, writes *store.InFlight, a
 		return settled, nil
 	}
 	if applied < 0 {
+
 		if applied, err = records.DispatchIssueApplied(ctx, tx, event.Key); err != nil {
 			return nil, err
 		}

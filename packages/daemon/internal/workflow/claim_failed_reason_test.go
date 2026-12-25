@@ -82,6 +82,30 @@ func TestATreeArchitectsFailedClaimKeepsTheFailureDetailWithNoPodEnd(t *testing.
 	}
 }
 
+func TestARecoveredRootArchitectGetsItsPredecessorsFailureAndTheControllerNothing(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+		Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "U"}, phase.Planning)
+
+	death, started := oomKilledDeath(claim.RoleArchitect), "workspace-init could not fetch the clone"
+	if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "supervise", "architect-failed",
+		intake.ClaimFailed{Issue: "LEGION-208", Role: claim.RoleArchitect, Reason: budgetRanOut, Death: death, StartFailure: started, Cause: supervise.CauseDied},
+		testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+		t.Fatalf("ApplyFact the architect's failed claim: %v", err)
+	}
+	notices := noticesOfKind(t, pool, "LEGION-208", "worker-died")
+	if len(notices) != 1 || notices[0].Role != claim.RoleArchitect {
+		t.Fatalf("worker-died notices = %+v, want one for the root's architect", notices)
+	}
+	if failure := notices[0].Failure; failure == nil || failure.Cause != string(supervise.CauseDied) || failure.Death != death || failure.StartFailure != started {
+		t.Fatalf("the notice's failure = %+v, want the predecessor's cause, death and start failure", failure)
+	}
+	if rows := outboxStrings(t, pool, `select payload->>'kind' from outbox where issue = $1 and kind = 'controller_notice'`, "LEGION-208"); len(rows) != 0 {
+		t.Fatalf("the root architect's failure wrote controller rows %v, want none", rows)
+	}
+}
+
 func TestAPhaseWorkersWorkerDiedNamesWhatEndedIt(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -230,8 +254,8 @@ func TestAWorkerDiedNamesNoDeathItsClaimDidNotFailOf(t *testing.T) {
 			want := strconv.Quote(sentence)
 			if tc.cause != "" {
 				want = ""
-				if failure := notices[0].Failure; failure == nil || failure.Cause != string(tc.cause) || failure.Detail != sentence {
-					t.Fatalf("worker-died failure = %+v, want its cause and the supervisor's sentence", failure)
+				if failure := notices[0].Failure; failure == nil || failure.Cause != string(tc.cause) || failure.Detail != sentence || failure.Death != evictedDeath(tc.role) {
+					t.Fatalf("worker-died failure = %+v, want its cause, the supervisor's sentence and the claim's last death, which the reason leaves out", failure)
 				}
 			} else if notices[0].Failure != nil {
 				t.Fatalf("an unrecorded cause has an unexpected failure record: %+v", notices[0].Failure)

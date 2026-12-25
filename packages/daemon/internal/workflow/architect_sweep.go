@@ -9,7 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 func ArchitectAtWork(ctx context.Context, tx pgx.Tx, store record.Store, root record.Issue, entry record.PhaseEntry,
@@ -67,40 +66,25 @@ const (
 	RelaunchNone ArchitectRelaunch = iota
 	RelaunchFailing
 	RelaunchNext
-	// RelaunchOverdue still fences a second start, but no longer suppresses the stall.
-	RelaunchOverdue
 )
 
 func ArchitectRelaunchOf(run record.RoleRun, root record.Issue, floor, now time.Time) ArchitectRelaunch {
-	stop := actingStop(run, root)
+	stop := ActingStop(run, root)
 	lastStart := lastStartRow(run)
 	relaunch := RelaunchNone
 	for _, queued := range run.Queued {
-		if !startActs(queued, stop, "") || queued.Request.Tree != root.Tree || queued.Request.Generation != root.TreeRun() {
+		if !StartActs(queued, stop, "") {
 			continue
-		}
-		launch := queued.Request.RecheckFailedLaunch
-		if launch != nil {
-			if run.Claim == nil || run.Claim.State != supervise.StateFailed || run.Claim.Launch != *launch {
-				continue
-			}
 		}
 		if queued.Running {
 			return RelaunchNext
 		}
-		failed := queued.ID <= lastStart
-		if launch != nil {
-			failed = !queued.AwaitsPod
-		}
-		if queued.Attempts > 0 && failed {
+		if queued.ID <= lastStart && queued.Attempts > 0 {
 			relaunch = RelaunchFailing
 			continue
 		}
 		if min(queued.Age, now.Sub(floor)) <= StrandedReleaseWake {
 			return RelaunchNext
-		}
-		if relaunch == RelaunchNone {
-			relaunch = RelaunchOverdue
 		}
 	}
 	return relaunch

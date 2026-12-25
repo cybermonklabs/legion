@@ -16,8 +16,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -377,74 +377,12 @@ func smallRun(id int64, created time.Time) map[string]any {
 	}
 }
 
-func TestSearchMergedPullRequestsRetriesAPageGitHubAnswersWithItsOwnTimeout(t *testing.T) {
-	t.Parallel()
-	since := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
-	until := since.Add(24 * time.Hour)
-
-	fake := newFakeGitHub(t)
-	var mu sync.Mutex
-	timedOut := false
-	fake.handle("POST /graphql", func(w http.ResponseWriter, r *http.Request) {
-		variables, ok := decodeGraphQLRequest(t, w, r)
-		if !ok {
-			return
-		}
-		after, _ := variables["after"].(string)
-		mu.Lock()
-		first := after != "" && !timedOut
-		if first {
-			timedOut = true
-		}
-		mu.Unlock()
-		if first {
-			http.Error(w, "upstream timed out", http.StatusBadGateway)
-			return
-		}
-		if after == "" {
-			mustEncode(t, w, searchAnswer(2, "cursor-1", true, []any{searchNode(1, "2024-01-01T01:00:00Z")}))
-			return
-		}
-		mustEncode(t, w, searchAnswer(2, "cursor-2", false, []any{searchNode(2, "2024-01-01T02:00:00Z")}))
-	})
-
-	client, waits := fake.newTestClient(), clocktest.New(until)
-	var found []FetchedPullRequest
-	var err error
-	spans := movePastPageRetries(t, waits, func() {
-		found, err = SearchMergedPullRequests(t.Context(), waits, client, "acme", "widgets", []string{"octocat"}, since, until)
-	})
-	if err != nil {
-		t.Fatalf("SearchMergedPullRequests across one page GitHub timed out on: %v", err)
-	}
-	if len(found) != 2 {
-		t.Fatalf("len(found) = %d, want 2 (both pages, the retried one among them)", len(found))
-	}
-	if !timedOut {
-		t.Fatal("the fake never answered a timeout, so the retry was never exercised")
-	}
-	if want := []time.Duration{githubPageRetryWait}; !slices.Equal(spans, want) {
-		t.Fatalf("the search waited %v between its tries, want %v: one wait of githubPageRetryWait before the page is asked again", spans, want)
-	}
-}
-
-func searchAnswer(count int, cursor string, hasNext bool, nodes []any) map[string]any {
-	return map[string]any{"data": map[string]any{"search": map[string]any{
-		"issueCount": count,
-		"pageInfo":   map[string]any{"hasNextPage": hasNext, "endCursor": cursor},
-		"nodes":      nodes,
-	}}}
-}
-
-func searchNode(number int, merged string) map[string]any {
-	return map[string]any{
-		"number": number, "title": fmt.Sprintf("feat: widget %d", number),
-		"url":    fmt.Sprintf("https://github.com/acme/widgets/pull/%d", number),
-		"author": map[string]any{"login": "octocat"}, "createdAt": merged, "mergedAt": merged,
-		"labels": map[string]any{"nodes": []any{map[string]any{"name": "non-task"}}},
-	}
-}
-
+// TestAGitHubPageReadThatTimedOutIsAskedAgainInEitherShape holds the timeout rule of
+// retryGitHubPage to both shapes net/http gives one read that timed out, as its transport decides
+// by a race between its read and write loops: the read's own error directly under the client's
+// *url.Error, or that error wrapped first as "readLoopPeekFailLocked: %w". *url.Error's own
+// Timeout asks only the error it directly wraps, so a rule that stops at the *url.Error misses
+// the second shape, and the page is then not asked again.
 func TestAGitHubPageReadThatTimedOutIsAskedAgainInEitherShape(t *testing.T) {
 	t.Parallel()
 	read := &net.OpError{Op: "read", Net: "tcp", Err: os.NewSyscallError("read", syscall.ETIMEDOUT)}
@@ -466,16 +404,10 @@ func TestAGitHubPageReadThatTimedOutIsAskedAgainInEitherShape(t *testing.T) {
 func TestReconcileResumesWorkflowRunsWhereAFailedPassStopped(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
+	settings := seedDeliverySettings(t, ctx, pool)
 	finished := time.Now().UTC()
-	for _, backfill := range []struct{ step, path string }{
-		{backfillStep(DeliveryRunKindDeploy), ".github/workflows/deploy.yml"},
-		{backfillStep(DeliveryRunKindPRChecks), ".github/workflows/pr-checks.yml"},
-		{createdAtBackfillStep, ".github/workflows/deploy.yml"},
-	} {
-		if err := StartBackfillProgress(ctx, pool, backfill.step, runsProgressScope("acme/widgets", backfill.path), finished, finished); err != nil {
-			t.Fatalf("finish the %s backfill: %v", backfill.step, err)
-		}
+	if err := StartBackfillProgress(ctx, pool, checksBackfillStep, runsProgressScope(settings.DeployRepo, settings.PRChecksWorkflowPath), finished, finished); err != nil {
+		t.Fatalf("finish the checks backfill: %v", err)
 	}
 
 	start := finished.Add(-27 * 24 * time.Hour)
@@ -486,16 +418,10 @@ func TestReconcileResumesWorkflowRunsWhereAFailedPassStopped(t *testing.T) {
 	failFrom := start.Add(13 * 24 * time.Hour)
 
 	fake := newFakeGitHub(t)
-	fake.handle("POST /graphql", func(w http.ResponseWriter, r *http.Request) {
-		mustEncode(t, w, searchAnswer(0, "", false, []any{}))
-	})
-	fake.handle("GET /repos/acme/widgets/actions/workflows/.github%2Fworkflows%2Fpr-checks.yml/runs", func(w http.ResponseWriter, r *http.Request) {
-		mustEncode(t, w, map[string]any{"total_count": 0, "workflow_runs": []any{}})
-	})
 	var mu sync.Mutex
 	failing := true
 	var windowStarts []time.Time
-	fake.handle("GET /repos/acme/widgets/actions/workflows/.github%2Fworkflows%2Fdeploy.yml/runs", func(w http.ResponseWriter, r *http.Request) {
+	fake.handle(prChecksRunsRoute, func(w http.ResponseWriter, r *http.Request) {
 		since, _, err := parseCreatedWindow(r.URL.Query().Get("created"))
 		if err != nil {
 			refuseRequest(t, w, "%v", err)
@@ -519,8 +445,8 @@ func TestReconcileResumesWorkflowRunsWhereAFailedPassStopped(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetSettings after the failed pass: %v", err)
 	}
-	if settings.LastError == nil || !strings.Contains(*settings.LastError, "deploy workflow runs") {
-		t.Fatalf("settings.LastError = %v, want the failed deploy-run step named", settings.LastError)
+	if settings.LastError == nil || !strings.Contains(*settings.LastError, "PR-checks workflow runs") {
+		t.Fatalf("settings.LastError = %v, want the failed PR-checks step named", settings.LastError)
 	}
 	if settings.LastReconcileAt != nil {
 		t.Fatalf("settings.LastReconcileAt = %v, want nil after a failed pass", settings.LastReconcileAt)
@@ -574,45 +500,4 @@ func countRuns(t *testing.T, ctx context.Context, pool *store.Pool) int {
 		t.Fatalf("count delivery_runs: %v", err)
 	}
 	return count
-}
-
-func TestReconcilePrunesProgressOfAnInstallationThatNoLongerExists(t *testing.T) {
-	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	settings := seedDeliverySettings(t, ctx, pool)
-	scope := searchProgressScope(settings)
-
-	live, removed := int64(1), int64(999)
-	for _, installationID := range []int64{live, removed} {
-		if err := RecordReconcileProgress(ctx, pool, mergedPullRequestsStep(installationID), scope, time.Now().UTC().Add(-time.Hour)); err != nil {
-			t.Fatalf("seed installation %d progress: %v", installationID, err)
-		}
-	}
-
-	fake := newFakeGitHub(t)
-	fake.installations = []fakeInstallation{{id: live, repos: []string{"acme/widgets"}}}
-	NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).runOnce(ctx)
-
-	rows, err := pool.Query(ctx, `select step from delivery_reconcile_progress where starts_with(step, $1) order by step`, mergedPullRequestsStepPrefix)
-	if err != nil {
-		t.Fatalf("read progress steps: %v", err)
-	}
-	defer rows.Close()
-	var steps []string
-	for rows.Next() {
-		var step string
-		if err := rows.Scan(&step); err != nil {
-			t.Fatalf("scan progress step: %v", err)
-		}
-		steps = append(steps, step)
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("read progress steps: %v", err)
-	}
-	if slices.Contains(steps, mergedPullRequestsStep(removed)) {
-		t.Fatalf("progress steps = %v, want the removed installation's row gone", steps)
-	}
-	if !slices.Contains(steps, mergedPullRequestsStep(live)) {
-		t.Fatalf("progress steps = %v, want the live installation's row kept", steps)
-	}
 }

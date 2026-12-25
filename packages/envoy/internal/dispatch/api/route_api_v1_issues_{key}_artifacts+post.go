@@ -63,9 +63,10 @@ var _ = declareRoute(routeDecl{
 		"gives 400 KEY_INVALID first.",
 		maxNewArtifactKeyBytes, artifactUploadLimitsDescription,
 	),
-	Handler:    (*server).uploadArtifact,
-	Successor:  successorIs(http.MethodPost, "/issues/{key}/artifacts"),
-	WriteClass: scopeProject,
+	Handler:       (*server).uploadArtifact,
+	Successor:     successorIs(http.MethodPost, "/issues/{key}/artifacts"),
+	WriteClass:    scopeProject,
+	WritesContent: true,
 	Shape: routeShape{
 		Status: http.StatusCreated, Response: artifactUploadResponse{},
 		Request: jsonArtifactUpload{}, Multipart: true, Advice: writeAdvice{},

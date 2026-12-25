@@ -2,15 +2,16 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
+import typography from "@tailwindcss/typography";
 import { compile } from "tailwindcss";
 
 test("typography excludes not-prose without restyling descendants on unrelated class changes", async () => {
   const compiler = await compile('@import "tailwindcss"; @plugin "@tailwindcss/typography";', {
     base: import.meta.dir,
     async loadModule(id, base) {
-      const require = createRequire(join(base, "package.json"));
-      const path = require.resolve(id);
-      return { base: dirname(path), module: require(path), path };
+      if (id !== "@tailwindcss/typography") throw new Error(`no module loader for ${id}`);
+      const path = createRequire(join(base, "package.json")).resolve(id);
+      return { base: dirname(path), module: typography, path };
     },
     async loadStylesheet(id, base) {
       const require = createRequire(join(base, "package.json"));

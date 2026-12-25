@@ -4,19 +4,15 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 )
 
 type NoticeKind string
-
-const WorkerBackgroundStalledNotice NoticeKind = "worker-background-stalled"
-
-const ParentEscalationNotice NoticeKind = "parent-escalation"
 
 const (
 	CoreObligationOwnerNotice      NoticeKind = "core-obligation-owner"
 	CoreObligationControllerNotice NoticeKind = "core-obligation-controller"
 	CoreObligationAlertNotice      NoticeKind = "core-obligation-alert"
-	CoreObligationConfigNotice     NoticeKind = "core-obligation-config"
 )
 
 func ObligationAlert(text string, ref ObligationRef) (MessagePost, ControllerNotice) {
@@ -95,6 +91,14 @@ func (a ArchitectStallArm) Words() string {
 	return string(a)
 }
 
+type ArchitectStall struct {
+	Issue      string
+	Tree       string
+	Generation uint64
+	Arm        ArchitectStallArm
+	At         time.Time
+}
+
 const AgentDecisionNotice NoticeKind = "agent-decision"
 
 func NoticePerClaim(kind NoticeKind) bool {
@@ -109,13 +113,7 @@ const CloseWaitStandingNotice NoticeKind = "close-wait-standing"
 
 const CloseWaitNoResultNotice NoticeKind = "close-wait-no-result"
 
-const BaseMergedNotice NoticeKind = "base-merged"
-
-const TaskJoinFailedNotice NoticeKind = "task-join-failed"
-
 const HookPromptUndeliveredNotice NoticeKind = "hook-prompt-undelivered"
-
-const BranchRefusedNotice NoticeKind = "branch-refused"
 
 const VolumeNearFullNotice NoticeKind = "volume-near-full"
 

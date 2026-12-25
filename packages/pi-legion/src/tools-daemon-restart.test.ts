@@ -384,63 +384,6 @@ test("sign_off waits out a restarting daemon with a fresh grant on each attempt,
   expect(quiet.waits).toEqual([]);
 });
 
-for (const operation of ["escalate", "retry_or_escalate"] as const) {
-  test(`${operation} keeps the call ID at a daemon restart and gives a new call a new ID`, async () => {
-    let grants = 0;
-    const posted: Record<string, unknown>[] = [];
-    const server = Bun.serve({
-      port: 0,
-      hostname: "127.0.0.1",
-      fetch: async (request) => {
-        switch (new URL(request.url).pathname) {
-          case "/legion/v1/grants":
-            grants += 1;
-            return Response.json({
-              ...JSON.parse(daemonFixture("grant.json")),
-              grantId: `grant-${grants}`,
-            });
-          case "/legion/v1/escalations":
-          case "/legion/v1/phase/retry":
-            posted.push((await request.json()) as Record<string, unknown>);
-            return posted.length === 1
-              ? new Response("<html>503 Service Unavailable</html>", { status: 503 })
-              : Response.json({}, { status: 202 });
-          default:
-            return new Response("no route", { status: 404 });
-        }
-      },
-    });
-    stops.push(() => server.stop(true));
-    const clock = virtualClock();
-    const tool = toolFor(
-      "architect",
-      createLegionDaemonClient(`http://127.0.0.1:${server.port}`, { pluginContract: CONTRACT }),
-      clock
-    );
-    const reason = "The deployment grant was refused";
-    const held =
-      operation === "retry_or_escalate" ? { issue: "LEGION-208", decision: "escalate" } : {};
-    const fields = { ...held, reason, to: "parent" };
-    const { result } = await run(tool, { op: operation, ...fields });
-
-    expect(result).toEqual({
-      content: [{ type: "text", text: JSON.stringify({ escalation: "recorded" }) }],
-      details: { escalation: "recorded" },
-    });
-    expect(clock.waits).toEqual([500]);
-    expect(grants).toBe(2);
-    expect(posted).toEqual([
-      { ...fields, grantId: "grant-1", requestId: expect.any(String) },
-      { ...fields, grantId: "grant-2", requestId: posted[0]?.requestId },
-    ]);
-    const next = await run(tool, { op: operation, ...fields });
-    expect(next.result.isError).toBeUndefined();
-    expect(posted).toHaveLength(3);
-    expect(typeof posted[2]?.requestId).toBe("string");
-    expect(posted[2]?.requestId).not.toBe(posted[0]?.requestId);
-  });
-}
-
 test("a 503 from a proxy in front of the daemon is retried like a refused connection", async () => {
   let unavailable = 2;
   const answered: string[] = [];

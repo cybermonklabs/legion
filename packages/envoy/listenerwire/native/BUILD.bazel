@@ -24,6 +24,8 @@ go_library(
         "receipt.go",
         "records.go",
         "records_generated.go",
+        "role_chain.go",
+        "role_chain_generated.go",
         "sizes.go",
         "subjects.go",
         "subjects_generated.go",
@@ -49,12 +51,14 @@ go_test(
         "position_vectors_test.go",
         "presence_vectors_test.go",
         "receipts_vectors_test.go",
+        "role_chain_vectors_test.go",
         "sizes_test.go",
         "sourced_head_test.go",
         "subjects_vectors_test.go",
         "transfer_roundtrip_test.go",
         "transfer_vectors_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/listenerwire/native/native_test.tsv",
     data = [
         "//packages/contracts:fixtures/envoy-native/agent-input.json",  # keep
         "//packages/contracts:fixtures/envoy-native/budgets.json",  # keep
@@ -69,6 +73,7 @@ go_test(
         "//packages/contracts:fixtures/envoy-native/presence.json",  # keep
         "//packages/contracts:fixtures/envoy-native/receipts.json",  # keep
         "//packages/contracts:fixtures/envoy-native/role-catchup.json",  # keep
+        "//packages/contracts:fixtures/envoy-native/role-chain.json",  # keep
         "//packages/contracts:fixtures/envoy-native/subjects.json",  # keep
         "//packages/contracts:fixtures/envoy-native/transfer.json",  # keep
     ],
@@ -99,6 +104,7 @@ filegroup(
         "envelope_generated.go",
         "frames_generated.go",
         "records_generated.go",
+        "role_chain_generated.go",
         "subjects_generated.go",
     ],
     visibility = ["//packages/contracts:__pkg__"],

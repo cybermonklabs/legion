@@ -6,10 +6,8 @@ import {
   zodSchemaApi,
 } from "@legion/contracts";
 import {
-  LEGION_PHASE_BACKWARD_TARGETS,
   LEGION_PHASES,
   type LegionClaimRequest,
-  LegionEscalateRequest,
   LegionGateRegisterRequest,
   type LegionGrant,
   type LegionIssue,
@@ -92,8 +90,6 @@ const OPERATIONS: Readonly<Record<LegionToolRole, readonly string[]>> = {
     "stop_task",
     "release_children",
     "request_backward_move",
-    "retry_or_escalate",
-    "escalate",
     "sign_off",
     "report_defect",
     "submit_review",
@@ -140,8 +136,6 @@ const OPERATION_FIELDS: Readonly<Record<string, readonly string[]>> = {
   register_plan: ["issue", "artifactId", "version"],
   stop_task: ["issue", "task"],
   release_children: ["issues"],
-  retry_or_escalate: ["issue", "decision", "reason", "task", "to"],
-  escalate: ["reason", "to"],
   sign_off: ["issue", "task"],
   withdraw_defect: ["issue", "defect", "reason"],
   close_root: ["issue", "reason"],
@@ -512,24 +506,15 @@ function toolSchema(pi: PiApi): unknown {
     task: z
       .string()
       .describe(
-        "stop_task's task: the id of its plan_task block in the plan Legion runs for the issue, default for the project's default steps. sign_off, retry_or_escalate and request_backward_move take it too, naming the task of the plan the call is of: retry_or_escalate needs it when two or more tasks are held, and sign_off and request_backward_move need it when two or more tasks of the issue each have a step that started and has not ended, or two or more stand in accepting"
+        "stop_task's task: the id of its plan_task block in the plan Legion runs for the issue, default for the project's default steps. sign_off and request_backward_move take it too, naming the task of the plan the call is of: sign_off and request_backward_move need it when two or more tasks of the issue each have a step that started and has not ended, or two or more stand in accepting"
       )
       .optional(),
-    to: z
-      .enum([...LEGION_PHASE_BACKWARD_TARGETS, ...LegionEscalateRequest.shape.to.options])
-      .describe(
-        "Target phase for request_backward_move. Destination for escalate or retry_or_escalate with decision escalate. Omit for retry."
-      )
-      .optional(),
+    to: phaseOp.to,
     reason: z
       .string()
       .describe(
-        "close_root's and request_backward_move's why, retry_or_escalate's optional why, escalate's evidence, withdraw_defect's why, the controller's pause's why, set_p0_bound's and clear_p0_bound's why, confirm_pod_release's why, register_gate's reason for its basis, and discard_give_up's why, which it requires. No other operation takes it, replay_give_up included. rerun_child takes only issue: say why in a dispatch comment on the child"
+        "close_root's and request_backward_move's why, withdraw_defect's why, the controller's pause's why, set_p0_bound's and clear_p0_bound's why, confirm_pod_release's why, register_gate's reason for its basis, and discard_give_up's why, which it requires. No other operation takes it, replay_give_up included. rerun_child takes only issue: say why in a dispatch comment on the child"
       )
-      .optional(),
-    decision: z
-      .enum(["retry", "escalate"])
-      .describe("For retry_or_escalate. Give to for escalate. Omit to for retry.")
       .optional(),
     summary: phaseOp.summary,
     verdict: phaseOp.verdict,
@@ -635,19 +620,6 @@ function requiredString(
   if (typeof value !== "string" || value.trim() === "")
     throw new Error(`${operation} requires ${name}`);
   return value;
-}
-
-function escalationDestination(value: unknown, operation: string) {
-  const destination = LegionEscalateRequest.shape.to;
-  const parsed = destination.safeParse(value);
-  if (!parsed.success) {
-    throw new Error(
-      value === "person"
-        ? `${operation}: for a decision only a person can make, open a Dispatch ask`
-        : `${operation} requires to: parent`
-    );
-  }
-  return parsed.data;
 }
 
 const isWholeFromOne = (value: unknown): value is number =>
@@ -851,15 +823,11 @@ export function createLegionTool(deps: {
         "legion label and is not accepted, and the version is that document's latest, approved by a person or asked of one in an " +
         "open request, and refuses any other with a code that names what Dispatch shows; the tool refuses one while your " +
         "document holds an open ask block, as dispatch request-approval does. " +
-        "Use retry_or_escalate to decide a held task. Give issue and decision. Give task when two or more tasks are held " +
-        "(TASK_REQUIRED). For decision retry, omit to. The daemon restores the task's previous phase and starts its worker. " +
-        "An optional reason goes to the worker and the daemon's log. For decision escalate, give to. The task stays held. " +
-        "The destination gets the hold and an optional reason. The issue stays held only when none of its tasks run. " +
-        "Use escalate (to, reason) on your own issue without changing its phase. " +
-        "Use to=parent when the immediate parent issue's architect must decide. Say what you need decided and what you will do with each answer. " +
-        "For a decision only a person can make, open a Dispatch ask instead. " +
-        "Use the same destination for an escalating retry_or_escalate. Dispatch names the parent; NO_PARENT means it records no parent. " +
-        "Once the tool says recorded, no further send is needed. The notice waits if the parent architect has no session. " +
+        "When a worker fails, the daemon does not put its task on hold: the task stays at the step it stood at. If the daemon's " +
+        "notice says the worker reached its restart limit, fix the cause before an operator retries the worker with legion claims retry --claim <token>. " +
+        "When the architect of your parent issue must decide for your issue, send that architect a message: say what you need " +
+        "decided and what you will do with each answer. For a decision only a person can make, open your own Dispatch ask. " +
+        "For an action on an agent or a move of a tree to the backlog, send the controller a message with the evidence. " +
         "register_plan (issue, artifactId, version) gives Legion the plan of an issue you own: a document on that issue, by its id, slug " +
         "or filename as a dispatch command's --artifact takes it, at a version Dispatch has. Each `plan_task` block is a task. " +
         "Its `steps` lists the roles in execution order: built-in step roles, roles its `plan_role` blocks define, or roles a file " +
@@ -867,10 +835,11 @@ export function createLegionTool(deps: {
         "Each role appears once per task. A role block's id is its name, `type` its type, `model` its model and text its prompt. " +
         "Create a role block from the Dispatch block schema version that Dispatch's manifest names as `plan_role`'s `creatable_since`. " +
         "An earlier version that reads the block only reads a stored one. " +
-        "If a task has an `implementer` step, each other step of the type implementation comes before it. " +
-        "Each `tester`, `reviewer` or `acceptance:owner` step comes after it. These rules apply to built-in and plan roles alike. " +
-        "A task with no needs, or with a step of the type implementation, includes an `implementer` step. " +
-        "A task that tests or reviews other tasks may omit it. Such a task reads the pull request Legion opens from the joined work. " +
+        "Each `tester`, `reviewer` or `acceptance:owner` step follows the built-in `implementer`, which opens its pull request. " +
+        "If a task has no implementation step but needs a pull request, add `implementer` before the first step that needs it and assign only preparation. " +
+        "The task that merges and any task that joins several inputs include the built-in `implementer`. " +
+        "A task with no needs or with any implementation step also includes an `implementer`. Other implementation roles come before it. " +
+        "A non-merging task with one input may omit the implementer if its steps need no pull request. " +
         "A step may name a key after its role, as in `planner:k implementer:k tester reviewer`. Keys contain lowercase " +
         "letters, digits and hyphens, start with a letter, and have at most 32 bytes. Acceptance uses `owner`. Other roles " +
         "may use another key or no key. A key names one agent identity. Do not assign an implementation " +
@@ -879,19 +848,17 @@ export function createLegionTool(deps: {
         "unless another configured role reserves that name. Otherwise it uses the step role's own claim. " +
         "Shared keys do not reuse sessions across roles. Unkeyed steps have agents of their own. " +
         "Each `needs` names another task's block as dispatch://<KEY>/artifact/plan-md#b-<id>. A task starts after each need " +
-        "passes its own steps, from their joined work. That pass is not an attestation permitting merge. Independent tasks " +
+        "passes its own steps. Its implementer merges the needed revisions. That pass is not an attestation permitting merge. Independent tasks " +
         "run at one time. Exactly one task is needed by no other task. Only that task merges the issue's work and runs its " +
         "retro. If it has no implementation step, its owner performs the retro with handoff_complete, plan_rating and " +
         "plan_reason. A task with no explicit steps runs the project's default steps. Give the plan before the issue's " +
         "work starts: a root's before its design gate opens, a child's before release_children releases it. A later version that changes only " +
-        "the text of a running task is taken, unless no step attests that task: the task goes on at its step, and every later start of it reads the new text. The answer is the " +
+        "the text of a running task is taken: the task goes on at its step, and every later start of it reads the new text. The answer is the " +
         "plan Legion took, each task with its steps and its needs, and the tasks the version added. A task that runs carries `running`, a list of one entry: the act it stands at " +
         "now, with its place and the role whose agent works it. That agent reads no new start, so send it a message for a decision " +
         "that is for it now. Legion records nothing when it refuses a " +
         "plan it does not carry out, with a reason for each cause, the first reasons of each kind and one more that counts the rest of " +
-        "that kind (PLAN_REFUSED, including unknown needs, cycles, multiple final tasks, an implementation task with no tester " +
-        "or reviewer step after its work and no task that needs it, implements nothing and has one, where the plan is new or the " +
-        "version adds the task, changes it (its steps, text, needs or merges, or a role its steps name) or takes away what attested it, removal of a task with " +
+        "that kind (PLAN_REFUSED, including unknown needs, cycles, multiple final tasks, removal of a task with " +
         "implementation work (its own branch, a pull request in any state or a run of it, or work an earlier run of the issue left under its id " +
         "and did not merge: a step run, its branch and an open pull request there), which needs a recorded disposition that this release cannot take, so keep that task in the plan, " +
         "and a change to a running task beyond its text or to a role its steps name: stop that task with stop_task first. " +
@@ -913,7 +880,7 @@ export function createLegionTool(deps: {
         "held until a later version of the plan, given with register_plan, changes it, or replaces it where it has no implementation work, " +
         "or, on a root held for the stop, a person sets the root todo; the task then starts at its first step (a task that never started waits for its " +
         "gate and its line, as any task does before its first step), unless a step of it names a role of the plan on a model the " +
-        "deployment no longer lists, whose stop stands; retry_or_escalate does not start it again (TASK_STOPPED). The tasks " +
+        "deployment no longer lists, whose stop stands. The tasks " +
         "that need it wait for it, and each other task goes on: the issue is held, `holdReason` task-stopped, only where no other task " +
         "of it runs. On an " +
         "issue whose first step has not run, the stop first settles the plan that step would walk, then stops its task: its " +
@@ -934,7 +901,7 @@ export function createLegionTool(deps: {
         "sign-off of an issue you no longer own (ISSUE_NOT_OWNED, or ISSUE_OUTSIDE_TREE once it left your tree), one of a run of the " +
         "issue or of accepting that ended before Legion applied it (SIGNOFF_STALE_GENERATION, SIGNOFF_STALE_ENTRY: read the issue and " +
         "its evidence again), one in every other phase (SIGNOFF_OUTSIDE_ACCEPTING), one of a task in accepting that still waits for " +
-        "the join of its needs (SIGNOFF_JOIN_WAITING: sign it off once that join lands) and one on an issue in awaiting_children " +
+        "its first step to start (SIGNOFF_JOIN_WAITING: sign it off after that step starts) and one on an issue in awaiting_children " +
         "(WAITING_ON_CHILDREN, naming its open Dispatch children and the start it holds: no phase of a parent starts while an open " +
         "child stands under it, and the parent goes back by itself once none is, to that start, a held test, review or acceptance " +
         "as the first step after the implementer's that its task runs, testing on the default steps, unless its pull request merged " +
@@ -974,16 +941,13 @@ export function createLegionTool(deps: {
         "When the daemon set the move back, write it again. " +
         "A status that you wrote and that the daemon has not taken yet does not count until read_record shows it. " +
         "When a child can neither finish nor take one of these moves, ask the person. Hold the acceptance until they answer. " +
-        "Past that refusal the daemon refuses it while a root whose design-gate step rests on the issue's approval is still " +
-        "in the workflow (SIGNOFF_RESTING_ROOT_IN_WORKFLOW, naming each one): that root's own architect, or a person, " +
-        "moves it, and you sign off again once each one is done or out of the workflow. " +
         "Last, it refuses it while a Dispatch child of the issue is open, one that runs as a tree of its own included " +
         "(SIGNOFF_CHILD_OPEN, naming each one with its Dispatch status): run each one to done, or end one by the same rules, " +
         "and the parent waits for them as it waits for an issue beneath it. " +
         "A child of another project is not yours to release or end: it runs as the top of a tree of its own, in its own " +
         "project, once it has the legion label, and its own architect or a person moves it. " +
-        "close_root is refused the same way, with the same three codes in the same order, while an issue beneath the root " +
-        "is still in the workflow, a root rests on its approval or a Dispatch child of it is open, since closing it would " +
+        "close_root is refused the same way, with the same two codes in the same order, while an issue beneath the root " +
+        "is still in the workflow or a Dispatch child of it is open, since closing it would " +
         "stop that work mid-turn or leave it undone. Answer that refusal the same way. " +
         "A sign_off that accepts the issue, and every close_root, writes retro or done in Dispatch before the daemon records it, " +
         "and records nothing where that write is refused or not made: 409 SIGNOFF_CHILD_OPEN, 409 ISSUE_CHANGED, " +
@@ -1057,19 +1021,28 @@ export function createLegionTool(deps: {
         "End the turn and check again on the next wake. " +
         "The controller's replace_pod (issue) asks the daemon to replace the pod that runs the roles of an issue of its " +
         "own project. The daemon opens its update round over that pod, also where an earlier round kept the pod. It " +
-        "asks each role in the pod to push its work and answer ready_for_update. The round ends once each role has " +
-        "answered, no turn runs and each role's report since its last turn names no running background work, or at " +
-        "the round's bound whatever the roles said. Then the daemon reads the workspace of the pod. It replaces the " +
-        "pod only if that read finds nothing that no branch or tag on origin holds. If the read finds such work, or " +
-        "if the read fails, the round keeps the pod and ends with no replacement, and the daemon tells the open " +
-        "phase's worker or the issue's architect. So a round that ended did not always replace the pod. Before you " +
-        "tell a person that the pod was replaced, read the pod uid on the issue's claims (read_state, " +
-        "locator.sandbox.podUid): the same uid as before the request means that the round kept the pod. A " +
-        "suspension by the operator or the controller over a role the round asks keeps the " +
-        "pod past the bound, until a resume of that role lifts it. The controller's own suspension counts too, so a controller that " +
-        "suspended a role and then asks replace_pod waits on itself, and the round comes back as update-stalled. " +
-        "Remove an issue pod whose workspace can hold work with replace_pod: a delete of its Sandbox, where your " +
-        "deployment grants it, takes the pod's disk and its unpushed work with it. The " +
+        "asks each role in the pod to push its work and answer ready_for_update. The round stops waiting for the " +
+        "roles once each role has answered, no turn runs and each role's report since its last turn names no running " +
+        "background work, or at the round's bound. The daemon replaces the pod only if its read of the pod's " +
+        "workspace finds nothing that no branch or tag on origin holds. If the replacement needs a repository cache, " +
+        "the daemon also waits for that cache to be ready. A replacement that reuses a complete checkout of the " +
+        "same repository on its kept volume does not wait for the cache pod to finish cloning. If the workspace " +
+        "read finds work that origin does not hold, or if the read fails, the round keeps the pod and ends with no replacement, and the daemon tells the " +
+        "open phase's worker or the issue's architect. A needed cache that is not ready can hold the round open " +
+        "past its bound. If it is still stalled then, the daemon sends one update-stalled notice naming why. " +
+        "A pod-wait-held notice can name a cache that stops an automatic round from opening. " +
+        "The answer to replace_pod names the open round in round; it does not say the round ended. To check whether " +
+        "it ended and kept the pod, call read_state with the same issue and read its claims. While a claim's " +
+        "updateRound is still the answer's round, the round is open, and a pod uid (locator.sandbox.podUid) that has " +
+        "not changed means only that the pod is not replaced yet: do not tell a person that the round kept the pod, " +
+        "and do not call replace_pod again because the bound passed, since it answers the same round with opened " +
+        "false and opens nothing. Once no claim of the issue has that updateRound, the round has ended, and the same " +
+        "pod uid as before the request means that the round kept the pod. A read_state error, or a claim with no " +
+        "current pod uid, tells you nothing about whether the round kept the pod. An operator or controller " +
+        "suspension over an asked role delays replacement until that role resumes, even past the bound. " +
+        "A controller that suspends a role and then asks replace_pod waits on itself, and gets an update-stalled notice. " +
+        "Request the replacement of an issue pod whose workspace can hold work with replace_pod: a delete of its " +
+        "Sandbox, where your deployment grants it, takes the pod's disk and its unpushed work with it. The " +
         "answer names the round, its reasons, and opened, which is false when a round was already open over the pod. " +
         "The daemon refuses it for an issue of another project and for an issue with no claim that it supervises " +
         "(NO_CLAIM), for an issue whose claims run no worker in a pod (NO_POD), for an issue whose pod it replaces " +
@@ -1505,65 +1478,6 @@ export function createLegionTool(deps: {
             }
             const grantId = await mintClaimGrant(client, active);
             return jsonSuccess(await client.waveRelease({ grantId, issues }));
-          }
-          case "retry_or_escalate": {
-            const decision = parameters.decision;
-            if (decision !== "retry" && decision !== "escalate") {
-              throw new Error("retry_or_escalate requires decision retry or escalate");
-            }
-            const reason =
-              parameters.reason === undefined
-                ? {}
-                : { reason: requiredString(parameters, operation, "reason") };
-            const task = namedTask(parameters, operation);
-            const issue = requiredString(parameters, operation, "issue");
-            if (decision === "retry" && parameters.to !== undefined) {
-              throw new Error("retry_or_escalate with decision retry does not accept to");
-            }
-            if (decision === "retry") {
-              await client.phaseRetry({
-                grantId: await mintClaimGrant(client, active),
-                issue,
-                decision,
-                ...reason,
-                ...task,
-              });
-              return jsonSuccess({});
-            }
-            const to = escalationDestination(parameters.to, operation);
-            const requestId = crypto.randomUUID();
-            await retryWhileDaemonRestarts(
-              operation,
-              async () =>
-                client.phaseRetry({
-                  grantId: await mintClaimGrant(client, active),
-                  issue,
-                  decision,
-                  to,
-                  requestId,
-                  ...reason,
-                  ...task,
-                }),
-              restart
-            );
-            return jsonSuccess({ escalation: "recorded" });
-          }
-          case "escalate": {
-            const reason = requiredString(parameters, operation, "reason");
-            const to = escalationDestination(parameters.to, operation);
-            const requestId = crypto.randomUUID();
-            await retryWhileDaemonRestarts(
-              "escalate",
-              async () =>
-                client.escalate({
-                  grantId: await mintClaimGrant(client, active),
-                  requestId,
-                  reason,
-                  to,
-                }),
-              restart
-            );
-            return jsonSuccess({ escalation: "recorded" });
           }
           case "sign_off": {
             const issue = requiredString(parameters, operation, "issue");

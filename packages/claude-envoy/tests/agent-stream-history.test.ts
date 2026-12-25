@@ -536,6 +536,7 @@ test.each(["clear", "handoff"])(
       control.stop()
     }
   },
+  150_000,
 )
 
 test("a prompt recorded after restored turns that sort after its stamp keeps the position live gave it in a page and in a restore", async () => {

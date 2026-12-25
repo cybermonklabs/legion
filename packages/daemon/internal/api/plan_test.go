@@ -212,6 +212,7 @@ func roleBlock(name string, typ plan.Type) dispatch.DocumentBlock {
 }
 
 func TestRegisterPlanJudgesAgainstTheServersDeployment(t *testing.T) {
+	t.Parallel()
 	readsBeforeTheImplementer := PlanReason{Task: "a", Reason: "step 1 of task a names reviewer, and no step before it names the role implementer, whose pull request reviewer reads; a role of the issue's plan that reports pass or fail needs none. This release of Legion does not carry it out yet."}
 	checkerUndefined := PlanReason{Task: "a", Reason: "step 2 of task a names the role checker, which neither Legion, the plan nor the repository's .legion/roles defines."}
 	legions := plan.Deployment{Roles: plan.BuiltinRoles()}
@@ -255,6 +256,7 @@ func TestRegisterPlanJudgesAgainstTheServersDeployment(t *testing.T) {
 var fuzzer = plan.PlanRole{Name: "fuzzer", Type: plan.TypeTesting, Model: "fuzz-model", Prompt: "# Fuzzer\n\nFuzz the parser.\n"}
 
 func TestFilePinnedKeepsOnlyRepositoryRoles(t *testing.T) {
+	t.Parallel()
 	storedCritic := plan.PlanRole{Name: "critic", Type: plan.TypeTesting, Prompt: "Stored critic"}
 	recorded := []plan.PlanRole{storedCritic, fuzzer}
 	blocks := []plan.PlanRole{{Name: "critic", Type: plan.TypeTesting, Prompt: "Block critic"}}
@@ -271,6 +273,7 @@ type repositoryRolesRead struct {
 type rolesReader = func(ctx context.Context, issue string, names []string) ([]plan.PlanRole, map[string]plan.Refusal, error)
 
 func TestRegisterPlanTakesARoleARepositorysFileDefines(t *testing.T) {
+	t.Parallel()
 	undefined := PlanReason{Task: "a", Reason: "step 2 of task a names the role fuzzer, which neither Legion, the plan nor the repository's .legion/roles defines."}
 	answering := func(roles []plan.PlanRole, refused map[string]plan.Refusal, err error) rolesReader {
 		return func(context.Context, string, []string) ([]plan.PlanRole, map[string]plan.Refusal, error) {
@@ -747,6 +750,33 @@ func TestARegisteredPlanStoresItsNeedsAsTaskIds(t *testing.T) {
 	}
 }
 
+func TestRegisterPlanRequiresPreparationBeforeADependentReviewer(t *testing.T) {
+	w := newPlanWorld(t, true)
+	w.givesWithSlug()
+	const child = "LEGION-209"
+	upstream := taskBlock("a", "implementer reviewer")
+	w.h.handoffs.givePlan(childDoc, 1, upstream)
+	if got := w.registeredAdded(t, w.root, 1); !slices.Equal(got, []string{"a"}) {
+		t.Fatalf("first version added %v, want just a", got)
+	}
+	w.h.handoffs.givePlan(childDoc, 2, upstream, needing(taskBlock("b", "reviewer"), childRef("a")))
+	answer := registerPlan(w.h, w.root.grant(t), child, childDoc, 2)
+	if answer.Code != http.StatusConflict {
+		t.Errorf("register reviewer without preparation = %d %s, want PLAN_REFUSED (409)", answer.Code, answer.Body)
+	} else {
+		var refusal PlanRefusal
+		decodeInto(t, answer, &refusal)
+		if refusal.Code != "PLAN_REFUSED" || len(refusal.Reasons) != 1 || refusal.Reasons[0].Task != "b" ||
+			!strings.Contains(refusal.Reasons[0].Reason, "implementer") {
+			t.Errorf("register reviewer without preparation = %+v, want refusal naming b's missing implementer", refusal)
+		}
+	}
+	w.h.handoffs.givePlan(childDoc, 3, upstream, needing(taskBlock("b", "implementer reviewer"), childRef("a")))
+	if got := w.registeredAdded(t, w.root, 3); !slices.Equal(got, []string{"b"}) {
+		t.Errorf("prepared version added %v, want just b (the refused version recorded nothing)", got)
+	}
+}
+
 func (w planWorld) registeredAdded(t *testing.T, giver liveClaim, version int) []string {
 	t.Helper()
 	taken := registerPlan(w.h, giver.grant(t), "LEGION-209", childDoc, version)
@@ -797,6 +827,29 @@ func TestRegisterPlanNamesTheTasksItsVersionAdds(t *testing.T) {
 	}
 }
 
+func TestRegisterPlanCanAddAndRetextAnImplementerWithoutAReader(t *testing.T) {
+	w := newPlanWorld(t, true)
+	w.givesWithSlug()
+	a := taskBlock("a", "implementer reviewer")
+	x := needing(taskBlock("x", "implementer"), childRef("a"))
+	w.h.handoffs.givePlan(childDoc, 1, a)
+	w.h.handoffs.givePlan(childDoc, 2, a, x)
+	x.Text = "Do the follow-up change."
+	w.h.handoffs.givePlan(childDoc, 3, a, x)
+
+	for _, tc := range []struct {
+		version int
+		added   []string
+	}{
+		{1, []string{"a"}},
+		{2, []string{"x"}},
+		{3, nil},
+	} {
+		if got := w.registeredAdded(t, w.root, tc.version); !slices.Equal(got, tc.added) {
+			t.Errorf("version %d added %q, want %q", tc.version, got, tc.added)
+		}
+	}
+}
 func TestRegisterPlanRefusesACycleOfNeedsNamingIt(t *testing.T) {
 	t.Parallel()
 	h, facts, statuses := planHarness(t)
@@ -1213,7 +1266,6 @@ func TestEachPlanThisReleaseDoesNotCarryOutYetIsRefused(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestRegisterPlanRefusesAJoinUntilJoinsAreEnabled(t *testing.T) {
 	t.Parallel()
 	if os.Getenv("LEGION_TEST_PG_DSN") == "" {

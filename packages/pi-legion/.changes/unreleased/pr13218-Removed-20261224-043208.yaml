@@ -1,0 +1,5 @@
+kind: Removed
+body: The Pi Legion package no longer ships the personal `sdd` skill. Legion's own role skills are unchanged.
+time: 2026-12-24T04:32:08Z
+custom:
+    Issue: pr13218

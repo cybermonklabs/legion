@@ -74,8 +74,14 @@ func (c Core) Save(ctx context.Context, tx pgx.Tx, subject string, was, next wor
 		}
 	}
 	for _, old := range was.Tasks {
-		if now, ok := taskIn(next.Tasks, old.ID); ok && old.Wait == workflow.WaitAttestation && now.Wait != workflow.WaitAttestation {
-			if err := c.flow.DropDismissedDecisions(ctx, tx, *issue, old.ID); err != nil {
+		now, ok := taskIn(next.Tasks, old.ID)
+		if !ok {
+			continue
+		}
+		recoveredJoin := old.Wait == workflow.WaitJoin && now.Wait == "" &&
+			now.State == workflow.TaskRunning && now.At > 0 && now.At == old.At
+		if recoveredJoin || (old.Wait == workflow.WaitAttestation && now.Wait != workflow.WaitAttestation) {
+			if err := c.flow.DropDismissedDecisions(ctx, tx, *issue, old.ID, recoveredJoin); err != nil {
 				return err
 			}
 		}
@@ -157,7 +163,7 @@ func recordRowOf(phases []record.PhaseRow, issue string, l line, at int64, role 
 	switch {
 	case own >= 0:
 		return phases[own]
-	case noStep >= 0:
+	case noStep >= 0 && !(l.planned && at == 0):
 		return phases[noStep]
 	}
 	return record.PhaseRow{Issue: issue, Role: role, StepTask: task, StepPlace: place}
@@ -188,20 +194,13 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 		if task.At != before.At || task.State != before.State || starts {
 			var err error
 			switch {
+			case before.Wait == workflow.WaitJoin && task.At == 0 && task.State == workflow.TaskRunning:
+				err = c.store.ParkLegacyJoin(ctx, tx, l.task.ID)
+				waitEnded = true
 			case (task.State == workflow.TaskRunning || task.State == workflow.TaskVerifying) && task.At != before.At &&
-				(task.Wait == "" || task.Wait == workflow.WaitAgent) &&
+				(task.Wait == "" || task.Wait == workflow.WaitAgent) && task.JoinAttempt == before.JoinAttempt &&
 				deferMove(ctx, issue.Key, l, before.At, task.At, task.State):
 				returnDeferred = returnDeferred || task.State == workflow.TaskRunning && passedSteps(before.State)
-			case task.State == workflow.TaskHeldForChildren:
-				if err = c.store.MoveTask(ctx, tx, l.task.ID, l.taskPlace(task.At), record.TaskRunning); err == nil {
-					err = c.store.HoldTask(ctx, tx, l.task.ID, record.HoldForChildren)
-				}
-				waitEnded = true
-			case before.State == workflow.TaskHeldForChildren && task.At == before.At &&
-				(task.State == workflow.TaskRunning || task.State == workflow.TaskVerifying):
-				if err = c.store.ReleaseTask(ctx, tx, l.task.ID); err == nil {
-					deferRelease(ctx, issue.Key, l, task.At, task.State)
-				}
 			default:
 				err = c.store.MoveTask(ctx, tx, l.task.ID, l.taskPlace(task.At), recordState(task.State))
 				waitEnded = true
@@ -226,9 +225,6 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 				}
 			}
 		}
-		if err := c.saveRetroHeld(ctx, tx, issue, l, before, task); err != nil {
-			return "", false, err
-		}
 		if task.Pass != before.Pass {
 			counts, err := c.store.ReturnCounts(ctx, tx, issue.Key, issue.Generation, task.ID)
 			if err != nil {
@@ -242,6 +238,16 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 		if task.PassedHead != before.PassedHead && task.PassedHead != "" {
 			if err := c.store.SetPassedHead(ctx, tx, issue.Key, issue.Generation, task.ID, task.PassedHead); err != nil {
 				return "", false, err
+			}
+		}
+		if task.JoinAttempt != before.JoinAttempt {
+			attempt, err := c.store.AdvanceJoinAttempt(ctx, tx, issue.Key, issue.Generation, task.ID)
+			if err != nil {
+				return "", false, err
+			}
+			if int64(attempt) != task.JoinAttempt {
+				return "", false, fmt.Errorf("restart task %s of %s at attempt %d: the record advanced to %d",
+					task.ID, issue.Key, task.JoinAttempt, attempt)
 			}
 		}
 		if task.JoinedHead != before.JoinedHead || !slices.Equal(task.JoinedInputs, before.JoinedInputs) {
@@ -270,56 +276,11 @@ func passedSteps(state workflow.TaskState) bool {
 }
 
 func (c Core) saveWait(ctx context.Context, tx pgx.Tx, issue record.Issue, task workflow.Task, at time.Time) error {
-	if task.Wait == workflow.WaitJoin {
-		attempt, err := c.store.WaitForJoin(ctx, tx, issue.Key, issue.Generation, task.ID, at)
-		if err != nil {
-			return err
-		}
-		if int64(attempt) != task.JoinAttempt {
-			return fmt.Errorf("write the join of task %s of %s: the core waits for attempt %d, and the record raised attempt %d",
-				task.ID, issue.Key, task.JoinAttempt, attempt)
-		}
-		return nil
-	}
 	var since *time.Time
 	if task.Wait != "" {
 		since = &at
 	}
 	return c.store.SetStepWait(ctx, tx, issue.Key, issue.Generation, task.ID, record.StepWait(task.Wait), since)
-}
-
-func (c Core) saveRetroHeld(ctx context.Context, tx pgx.Tx, issue record.Issue, l line, before, task workflow.Task) error {
-	entered := task.State == workflow.TaskHeldForChildren && before.State != workflow.TaskHeldForChildren
-	movedBack := task.RetroHeldMovedBack && !before.RetroHeldMovedBack
-	var told []string
-	for _, code := range task.RetroHeldTold {
-		if !slices.Contains(before.RetroHeldTold, code) {
-			told = append(told, code)
-		}
-	}
-	if !entered && !movedBack && len(told) == 0 {
-		return nil
-	}
-	run, err := c.retroRun(ctx, tx, issue, l)
-	if err != nil || run == "" {
-		return err
-	}
-	if entered {
-		if _, err := c.store.MarkProcessed(ctx, tx, "retro-held-entered", run); err != nil {
-			return err
-		}
-	}
-	if movedBack {
-		if _, err := c.store.MarkProcessed(ctx, tx, "retro-held-moved-back", run); err != nil {
-			return err
-		}
-	}
-	for _, code := range told {
-		if _, err := c.store.MarkProcessed(ctx, tx, "retro-held-told", run+":"+code); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 func (c Core) saveEvidence(ctx context.Context, tx pgx.Tx, issue record.Issue, was, next []workflow.Attestation) error {
@@ -342,10 +303,6 @@ func decisionTo(d workflow.ReviewDecision) *record.ReviewDecision {
 	}
 	written := &record.ReviewDecision{State: d.State, Head: d.Head, Body: d.Body, Person: d.Person, Refused: d.Refused,
 		ToldStuckHead: d.ToldHead, ToldStuckState: record.MergeState(d.ToldState)}
-	if d.Deferred != (workflow.DeferredStuck{}) {
-		written.DeferredStuck = &record.DeferredReviewStuck{Repo: d.Deferred.Repo, Number: int(d.Deferred.Number), Head: d.Deferred.Head,
-			HandoffRecord: d.Deferred.Record, HandoffVersion: int(d.Deferred.Version)}
-	}
 	for _, told := range d.Told {
 		written.ToldStuck = append(written.ToldStuck, record.StuckTold{State: record.MergeState(told.State), Hold: record.StuckHold(told.Hold)})
 	}

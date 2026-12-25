@@ -156,46 +156,6 @@ func TestARetryOfWorkTheIssueLeftLeavesTheFailedClaimAsItWas(t *testing.T) {
 	}
 }
 
-func TestAFailedLaunchRecheckDoesNotReviveAStoppedOrNewerClaim(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name       string
-		state      ClaimState
-		generation uint64
-		retry      bool
-	}{
-		{"same failed launch", StateFailed, 1, true},
-		{"newer failed launch", StateFailed, 2, false},
-		{"retired", StateRetired, 1, false},
-		{"suspended", StateSuspended, 1, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			h := newBareHarness(t)
-			c := queuedClaim()
-			c.State, c.Generation, c.Session, c.SessionFile = tc.state, tc.generation, session, sessionFile
-			if c.State == StateSuspended {
-				c.SuspendedBy = SuspendedByOperator
-			}
-			if err := h.store.PutClaim(h.ctx, c); err != nil {
-				t.Fatal(err)
-			}
-			h.start(c)
-			err := h.handle(RequestRetry{Claim: c.Token, RecheckFailedLaunch: new(uint64(1))})
-			if tc.retry {
-				if err != nil {
-					t.Fatalf("retry of matching failed launch: %v", err)
-				}
-				h.wantStarts(c.Token, 1)
-				return
-			}
-			if !errors.Is(err, ErrStartLeft) || h.claim().State != tc.state || h.claim().Generation != tc.generation {
-				t.Fatalf("stale recheck = %v, claim = %s at %d; want the unchanged claim", err, h.claim().State, h.claim().Generation)
-			}
-			h.wantStarts(c.Token, 0)
-		})
-	}
-}
-
 func TestAParkedStartOfWorkTheIssueLeftStartsNoProcessAtItsTurn(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -493,39 +453,6 @@ func TestAStartWhoseSpawnMetTheWindowIsJudgedAtTheWindowsEnd(t *testing.T) {
 				t.Fatalf("once the window ended the claim is %s with process %+v, want it queued as the spawn found it", got.State, got.Locator)
 			}
 		})
-	}
-}
-
-func TestAFailedLaunchRecheckLeavesADeferredRetryWithItsCaller(t *testing.T) {
-	t.Parallel()
-	failed := queuedClaim()
-	failed.State, failed.Generation = StateFailed, 2
-	h, s := refusingHarness(t, failed, func(*harness) {})
-	refused := false
-	s.refuseWhere(func(method string, _ Claim) bool {
-		if refused || method != "AdmitClaim" {
-			return false
-		}
-		refused = true
-		return true
-	})
-	retry := RequestRetry{Claim: h.token, RecheckFailedLaunch: &failed.Generation}
-	if err := h.handle(retry); !errors.Is(err, s.err) {
-		t.Fatalf("the first retry answered %v, want the store's refusal", err)
-	}
-	h.advance(testProbe / 2)
-	if err := h.handle(retry); !errors.Is(err, ErrMachineBusy) {
-		t.Fatalf("the recheck inside the write window answered %v, want the outbox to retain its retry", err)
-	}
-	h.advance(testProbe)
-	if n := h.starts(h.token); n != 0 {
-		t.Fatalf("the supervisor started %d processes without a fresh outbox check", n)
-	}
-	if err := h.handle(retry); err != nil {
-		t.Fatalf("a fresh retry after the window answered %v", err)
-	}
-	if n := h.starts(h.token); n != 1 {
-		t.Fatalf("a fresh retry of the current failure started %d processes, want one", n)
 	}
 }
 

@@ -54,61 +54,44 @@ func showField(field string) string {
 	return field
 }
 
-type Owed struct {
-	Stream   string
-	Consumer string
-}
-
-func (o Owed) String() string {
-	return named(o.Stream, o.Consumer) + " is owed to its fresh-mode creator, Dispatch"
-}
-
-func Check(ctx context.Context, conn Requester, stores []topology.Store, names ConsumerNames) ([]Difference, []Owed, error) {
+func Check(ctx context.Context, conn Requester, stores []topology.Store) ([]Difference, error) {
 	var differences []Difference
-	var owed []Owed
-	lacks := func(stream string, consumer topology.Consumer) {
-		if names == FreshNames && consumer.FreshlyNamed {
-			owed = append(owed, Owed{Stream: stream, Consumer: consumer.Config.Durable})
-			return
-		}
-		differences = append(differences, Difference{Stream: stream, Consumer: consumer.Config.Durable})
-	}
 	for _, store := range stores {
 		name := store.Name()
 		held, found, err := readConfig(ctx, conn, streamInfoSubject(name), errCodeStreamNotFound)
 		if err != nil {
-			return differences, owed, fmt.Errorf("read %s: %w", named(name, ""), err)
+			return differences, fmt.Errorf("read %s: %w", named(name, ""), err)
 		}
 		if !found {
 			differences = append(differences, Difference{Stream: name})
 			for _, consumer := range store.Consumers {
-				lacks(name, consumer)
+				differences = append(differences, Difference{Stream: name, Consumer: consumer.Config.Durable})
 			}
 			continue
 		}
 		stream, err := compareStream(store, held)
 		if err != nil {
-			return differences, owed, fmt.Errorf("read %s: %w", named(name, ""), err)
+			return differences, fmt.Errorf("read %s: %w", named(name, ""), err)
 		}
 		differences = append(differences, stream.differences(name, "")...)
 		for _, consumer := range store.Consumers {
 			durable := consumer.Config.Durable
 			held, found, err := readConfig(ctx, conn, consumerInfoSubject(name, durable), errCodeConsumerNotFound)
 			if err != nil {
-				return differences, owed, fmt.Errorf("read %s: %w", named(name, durable), err)
+				return differences, fmt.Errorf("read %s: %w", named(name, durable), err)
 			}
 			if !found {
-				lacks(name, consumer)
+				differences = append(differences, Difference{Stream: name, Consumer: durable})
 				continue
 			}
 			compared, err := compareConsumer(consumer, held, stream.deployed.Replicas)
 			if err != nil {
-				return differences, owed, fmt.Errorf("read %s: %w", named(name, durable), err)
+				return differences, fmt.Errorf("read %s: %w", named(name, durable), err)
 			}
 			differences = append(differences, compared.differences(name, durable)...)
 		}
 	}
-	return differences, owed, nil
+	return differences, nil
 }
 
 type comparison[C any] struct {

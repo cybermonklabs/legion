@@ -1,8 +1,7 @@
 kind: Changed
 body: >-
-    The daemon retries a root architect's failed launch while its issue can run and logs a stall with any recorded failure and pending start.
-    The architect gets its structured failure notice; the daemon sends no copy to the controller.
-    Before rolling back, stop the daemon and run the project-scoped architect_recheck_way_back.sql to remove incompatible queued starts and notices.
+    The daemon retries a failed root architect while it runs the architect's tree, on the outbox's growing backoff.
+    A root architect's failure goes to its own architect's next session with the failure's cause, death and start failure, and no copy goes to the controller.
 time: 2026-12-22T17:57:03Z
 custom:
     Issue: INFRA-9487

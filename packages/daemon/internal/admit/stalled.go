@@ -74,7 +74,7 @@ func (a *Admission) tellStalledTrees(ctx context.Context, tx pgx.Tx, issues []re
 	claimed := false
 	for _, root := range candidates {
 		measure := quiet[root.Key]
-		if from, _ := floor.count(measure.MovedAt); now.Sub(from) <= a.stalledTreeNotice {
+		if now.Sub(floor.count(measure.MovedAt)) <= a.stalledTreeNotice {
 			continue
 		}
 		if told := root.TreeStalledToldAt; told != nil && !measure.MovedAt.After(*told) {
@@ -246,21 +246,20 @@ func (a *Admission) workingTrees(ctx context.Context, tx pgx.Tx, issues []record
 }
 
 var silencedTree = map[record.HeldReason]bool{
-	record.HeldRootMergeRead:       true,
-	record.HeldTreeClosed:          false,
-	record.HeldTreeParked:          false,
-	record.HeldLabelOff:            false,
-	record.HeldAncestry:            false,
-	record.HeldRootAwaitingPerson:  true,
-	record.HeldDesignGate:          true,
-	record.HeldDispatchBlocker:     true,
-	record.HeldChildrenFirst:       true,
-	record.HeldAwaitingChildren:    true,
-	record.HeldChildrenBeforeRetro: false,
-	record.HeldTaskStopped:         false,
-	record.HeldCloseWaits:          true,
-	record.HeldAtWork:              false,
-	record.HeldUnclassified:        false,
+	record.HeldRootMergeRead:      true,
+	record.HeldTreeClosed:         false,
+	record.HeldTreeParked:         false,
+	record.HeldLabelOff:           false,
+	record.HeldAncestry:           false,
+	record.HeldRootAwaitingPerson: true,
+	record.HeldDesignGate:         true,
+	record.HeldDispatchBlocker:    true,
+	record.HeldChildrenFirst:      true,
+	record.HeldAwaitingChildren:   true,
+	record.HeldTaskStopped:        false,
+	record.HeldCloseWaits:         true,
+	record.HeldAtWork:             false,
+	record.HeldUnclassified:       false,
 }
 
 func silences(word record.HeldReason) bool { return silencedTree[word] }
