@@ -1,0 +1,1139 @@
+package deliveryaudit_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/csv"
+	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"sort"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/deliveryaudit"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/outbox"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/roles"
+	"github.com/sjawhar/envoy/internal/session"
+	envoystore "github.com/sjawhar/envoy/internal/store"
+)
+
+func TestMain(m *testing.M) { os.Exit(storetest.MainEager(m)) }
+
+// commentColumns is comments.sql's output contract, in order.
+var commentColumns = []string{
+	"comment_id", "event_id", "owner", "created_at", "published_at", "author", "shape", "reopened",
+	"target", "owed_reasons", "addressed", "mention_session_id", "mention_envelope_ids",
+	"mention_btw_reply_id", "mention_modes", "mention_state", "mention_error",
+	"route_used", "claim_used", "route_source", "mention_attempt_session_id",
+}
+
+// recorder is the outbox's NATS boundary: it accepts every envelope, a role forward's included, and
+// records each topic under the event it carries, so a test can hold what the outbox sent against
+// what it recorded. It is always connected, so its connection never changes.
+type recorder struct {
+	mu     sync.Mutex
+	topics map[string][]string
+}
+
+func (r *recorder) WindowUntil(func() time.Time) bus.Sender { return r }
+
+func (r *recorder) Connected() bool { return true }
+
+func (r *recorder) ConnectionChanged() <-chan struct{} { return nil }
+
+func (r *recorder) PublishAsync(item contracts.Envelope) <-chan error {
+	r.mu.Lock()
+	r.topics[item.SourceEventID] = append(r.topics[item.SourceEventID], item.Topic)
+	r.mu.Unlock()
+	accepted := make(chan error, 1)
+	accepted <- nil
+	return accepted
+}
+
+// Request takes a role forward to the role's holder, recording the envelope, whose topic is still
+// the role's.
+func (r *recorder) Request(_ string, item contracts.Envelope, _ bus.RequestOptions) <-chan error {
+	return r.PublishAsync(item)
+}
+
+// PublishStoredAsync takes a role route kept on the role's kept lane, recording the envelope,
+// whose topic is still the role's.
+func (r *recorder) PublishStoredAsync(_ string, item contracts.Envelope, _ string) <-chan error {
+	return r.PublishAsync(item)
+}
+
+func (r *recorder) Probe(time.Duration) error { return nil }
+
+func (r *recorder) sent(eventID string) []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.topics[eventID])
+}
+
+// heldRoles is the role and session buckets the outbox resolves a role route's holder from
+// (outbox.Deps.RoleClaims and Sessions): every role is held by s-heard, a live self-subscribed
+// session, so a role route is forwarded to it with a Request the recorder takes. It judges that
+// session on the package's own windows, as roles.Buckets does (roles.Windows).
+type heldRoles struct{ roles.Windows }
+
+func (heldRoles) RoleClaim(context.Context, string) (envoystore.RoleClaim, error) {
+	return envoystore.RoleClaim{HolderSessionID: "s-heard"}, nil
+}
+
+func (heldRoles) Holder(context.Context, string) (session.SessionEntry, error) {
+	return session.SessionEntry{SelfSubscribed: true, UpdatedAt: time.Now().UnixMilli()}, nil
+}
+
+func (heldRoles) LastSeen(string) int64 { return 0 }
+
+// heardEnvelope is the envelope id the listener mints for every send to s-heard.
+const heardEnvelope = "envelope-heard-1"
+
+var alice = model.Actor{Kind: "user", ID: "alice"}
+
+func sessionActor(id string) model.Actor { return model.Actor{Kind: "session", ID: id} }
+
+// rig keeps the audit's database and the outbox's NATS boundary.
+type rig struct {
+	database *store.Store
+	broker   *events.Broker
+	sent     *recorder
+}
+
+func newRig(t *testing.T) *rig {
+	t.Helper()
+	r := &rig{
+		database: storetest.Open(t), broker: events.NewBroker(),
+		sent: &recorder{topics: map[string][]string{}},
+	}
+	if _, err := r.database.Pool.Exec(context.Background(),
+		`insert into projects (key, name, default_assignee) values ('ACME', 'Acme', 'alice')`); err != nil {
+		t.Fatalf("write the project: %v", err)
+	}
+	return r
+}
+
+func (r *rig) request(t *testing.T, write func(tx pgx.Tx) error) {
+	t.Helper()
+	if err := pgx.BeginFunc(context.Background(), r.database.Pool, write); err != nil {
+		t.Fatalf("write a request's rows: %v", err)
+	}
+}
+
+func (r *rig) issue(t *testing.T) model.Issue {
+	t.Helper()
+	var issue model.Issue
+	if err := r.database.Pool.QueryRow(context.Background(), `
+		insert into issues (key, project_key, number, title, created_by, rank)
+		select 'ACME-' || n, 'ACME', n, 'An issue', $1::jsonb, 'U' from (select count(*) + 1 as n from issues) next
+		returning key
+	`, alice).Scan(&issue.Key); err != nil {
+		t.Fatalf("write an issue: %v", err)
+	}
+	r.changeIssue(t, "issue.created", alice, issue)
+	return issue
+}
+
+func (r *rig) changeIssue(t *testing.T, eventType string, actor model.Actor, issue model.Issue) {
+	t.Helper()
+	var claimant *model.Actor
+	if issue.Claim != nil {
+		claimant = &issue.Claim.Actor
+	}
+	var payload any = model.IssueEventPayload{Issue: issue}
+	if eventType == "issue.claimed" || eventType == "issue.released" {
+		payload = model.IssueClaimEventPayload{Key: issue.Key, Claim: issue.Claim}
+	}
+	r.request(t, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(context.Background(), `
+			update issues set route = $2, closed_at = $3, claimed_by = $4::jsonb,
+				claimed_at = case when $4::jsonb is not null then now() end
+			where key = $1
+		`, issue.Key, issue.Route, issue.ClosedAt, claimant); err != nil {
+			return err
+		}
+		_, err := r.broker.Append(context.Background(), tx,
+			model.Event{IssueKey: &issue.Key, Type: eventType, Actor: actor, Payload: payload})
+		return err
+	})
+}
+
+func (r *rig) claim(t *testing.T, issue *model.Issue, session string) {
+	t.Helper()
+	issue.Claim = &model.IssueClaim{Actor: sessionActor(session)}
+	r.changeIssue(t, "issue.claimed", sessionActor(session), *issue)
+}
+
+func (r *rig) document(t *testing.T, issue *string, slug string, author model.Actor) string {
+	t.Helper()
+	var id string
+	if err := r.database.Pool.QueryRow(context.Background(), `
+		insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
+		values ($1, 'ACME', $2, $2, 'doc', $3)
+		returning id::text
+	`, issue, slug, author).Scan(&id); err != nil {
+		t.Fatalf("write the document %s: %v", slug, err)
+	}
+	return id
+}
+
+func (r *rig) ask(t *testing.T, key, session string) string {
+	t.Helper()
+	var id string
+	if err := r.database.Pool.QueryRow(context.Background(), `
+		with asked as (
+			insert into asks (issue_key, author, question) values ($1, $2, 'Which region?') returning id
+		)
+		insert into ask_followers (ask_id, session_id) select id, $3 from asked returning ask_id::text
+	`, key, sessionActor(session), session).Scan(&id); err != nil {
+		t.Fatalf("write %s's ask: %v", session, err)
+	}
+	return id
+}
+
+func (r *rig) follow(t *testing.T, key, ask, session string) {
+	t.Helper()
+	r.changeFollower(t, "ask.follower_added", key, ask, session,
+		`insert into ask_followers (ask_id, session_id) values ($1, $2)`)
+}
+
+func (r *rig) unfollow(t *testing.T, key, ask, session string) {
+	t.Helper()
+	r.changeFollower(t, "ask.follower_removed", key, ask, session,
+		`delete from ask_followers where ask_id = $1 and session_id = $2`)
+}
+
+func (r *rig) changeFollower(t *testing.T, eventType, key, ask, session, change string) {
+	t.Helper()
+	r.request(t, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(context.Background(), change, ask, session); err != nil {
+			return err
+		}
+		_, err := r.broker.Append(context.Background(), tx, model.Event{
+			IssueKey: &key, Type: eventType, Actor: alice,
+			Payload: model.AskFollowerEventPayload{AskID: ask, SessionID: session, By: alice},
+		})
+		return err
+	})
+}
+
+func (r *rig) comment(t *testing.T, comment model.Comment, before ...model.Event) string {
+	t.Helper()
+	r.request(t, func(tx pgx.Tx) error {
+		if err := tx.QueryRow(context.Background(), `
+			insert into comments (issue_key, artifact_id, author, body, anchor, reply_to, ask_id)
+			values ($1, $2, $3, $4, $5, $6, $7)
+			returning id::text
+		`, comment.IssueKey, comment.ArtifactID, comment.Author, comment.Body, comment.Anchor,
+			comment.ReplyTo, comment.AskID).Scan(&comment.ID); err != nil {
+			return err
+		}
+		for _, event := range append(before, model.Event{
+			IssueKey: comment.IssueKey, ArtifactID: comment.ArtifactID, Type: "comment.created",
+			Actor: comment.Author, Payload: model.CommentEventPayload{Comment: comment},
+		}) {
+			if _, err := r.broker.Append(context.Background(), tx, event); err != nil {
+				return err
+			}
+		}
+		for _, mention := range comment.Mentions {
+			if _, err := tx.Exec(context.Background(), `
+				insert into comment_mentions (comment_id, target, delivery, resolved_session_id)
+				values ($1, $2, $3, $4)
+			`, comment.ID, mention.Target, mention.Delivery, mention.SessionID); err != nil {
+				return err
+			}
+			if err := writeAttempt(tx, comment.ID, mention, 1, mention.Delivery); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	return comment.ID
+}
+
+func writeAttempt(tx pgx.Tx, commentID string, mention model.Mention, attempt int, mode string) error {
+	if _, err := tx.Exec(context.Background(), `
+		insert into comment_deliveries (comment_id, target, attempt, delivery, state) values ($1, $2, $3, $4, 'pending')
+	`, commentID, mention.Target, attempt, mode); err != nil {
+		return err
+	}
+	_, err := tx.Exec(context.Background(), `
+		insert into delivery_intents (post_kind, post_id, target, attempt, event_id, event_owner, event_seq,
+			addressee, reason, delivery, dedupe_id)
+		select 'comment', $1::uuid, $2::text, $3::bigint, id, 'issue:' || issue_key, seq,
+			split_part($2::text, ':', 2), 'mention', $4::text, $5::text
+		from events where type = 'comment.created' and payload ->> 'id' = $1::uuid::text
+	`, commentID, mention.Target, attempt, mode,
+		model.CommentMentionIdempotencyKey(commentID, mention.Target, mention.Delivery))
+	return err
+}
+
+func (r *rig) relay(
+	ctx context.Context, intent model.DeliveryIntent, turn *model.SendTurn, fence model.Fence,
+) (model.IntentOutcome, error) {
+	if err := turn.Await(ctx); err != nil {
+		return model.IntentOutcome{}, err
+	}
+	state, session := model.DeliveryStateSent, "s-heard"
+	envelope, failure := new(heardEnvelope), (*string)(nil)
+	if intent.Target == agent("s-mention") {
+		state, session = model.DeliveryStateFailed, "s-mention"
+		envelope, failure = nil, new("the session's pane is gone")
+	}
+	if err := pgx.BeginFunc(ctx, r.database.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `
+			with settled as (
+				update delivery_intents set state = $2, settled_at = now() where id = $1
+				returning post_id, target, attempt
+			)
+			update comment_deliveries d set state = $2, session_id = $3, envelope_id = $4, error = $5
+			from settled s
+			where d.comment_id = s.post_id and d.target = s.target and d.attempt = s.attempt
+		`, intent.ID, state, session, envelope, failure); err != nil {
+			return err
+		}
+		return fence.Lock(ctx, tx)
+	}); err != nil {
+		return model.IntentOutcome{}, err
+	}
+	return model.IntentOutcome{Settled: true, State: state}, nil
+}
+
+// publishAll runs the real outbox until every event is published and every mention is relayed.
+func (r *rig) publishAll(t *testing.T) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		outbox.New(outbox.Deps{
+			Store: r.database, Publisher: r.sent, Broker: r.broker, Listen: r.database.Pool.Listener,
+			RoleClaims: heldRoles{}, Sessions: heldRoles{},
+			Intents: r.relay,
+		}).Run(ctx)
+	}()
+	defer func() {
+		cancel()
+		<-stopped
+	}()
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		var owed int
+		if err := r.database.Pool.QueryRow(context.Background(), `
+			select (select count(*) from events where published_at is null)
+			     + (select count(*) from delivery_intents where state = 'pending')
+		`).Scan(&owed); err != nil {
+			t.Fatalf("count the events and delivery intents the outbox owes: %v", err)
+		}
+		if owed == 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the outbox left %d events and delivery intents unsettled", owed)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// query runs one statement and returns its column names and its rows, every column read as text.
+func (r *rig) query(t *testing.T, statement string, args ...any) ([]string, []map[string]string) {
+	t.Helper()
+	rows, err := r.database.Pool.Query(context.Background(), statement, args...)
+	if err != nil {
+		t.Fatalf("run statement: %v\n%s", err, statement)
+	}
+	defer rows.Close()
+	var columns []string
+	for _, field := range rows.FieldDescriptions() {
+		columns = append(columns, field.Name)
+	}
+	var result []map[string]string
+	for rows.Next() {
+		values := make([]string, len(columns))
+		targets := make([]any, len(columns))
+		for index := range values {
+			targets[index] = &values[index]
+		}
+		if err := rows.Scan(targets...); err != nil {
+			t.Fatalf("scan row: %v", err)
+		}
+		row := map[string]string{}
+		for index, column := range columns {
+			row[column] = values[index]
+		}
+		result = append(result, row)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read rows: %v", err)
+	}
+	return columns, result
+}
+
+// audit runs comments.sql over [from, to) as `envoy-dispatch delivery-audit comments` runs it
+// (deliveryaudit.Run, each time in UTC) and reads its CSV back: its one result, whose columns must
+// be commentColumns, and that result's rows.
+func (r *rig) audit(t *testing.T, from, to time.Time) []map[string]string {
+	t.Helper()
+	results := readResults(t, r.run(t, deliveryaudit.CommentsSQL, map[string]string{
+		"from": from.UTC().Format(time.RFC3339Nano), "to": to.UTC().Format(time.RFC3339Nano),
+	}), "comment_id")
+	if len(results) != 1 {
+		t.Fatalf("comments.sql wrote %d results, want 1", len(results))
+	}
+	if !slices.Equal(results[0].columns, commentColumns) {
+		t.Fatalf("comments.sql columns = %v, want %v", results[0].columns, commentColumns)
+	}
+	return results[0].rows
+}
+
+// run runs script on the rig's database through the subcommand's runner (deliveryaudit.Run), with
+// variables as its psql variables, and returns the CSV it wrote.
+func (r *rig) run(t *testing.T, script string, variables map[string]string) []byte {
+	t.Helper()
+	var out bytes.Buffer
+	if err := deliveryaudit.Run(context.Background(), r.database.Pool.Config().ConnString(), script, variables, &out); err != nil {
+		t.Fatalf("run the script: %v", err)
+	}
+	return out.Bytes()
+}
+
+// result is one statement's result as the runner wrote it: its header, and its rows, each read by
+// column name.
+type result struct {
+	columns []string
+	rows    []map[string]string
+}
+
+// readResults reads the runner's CSV back with encoding/csv, one result for each header in it: a
+// record whose first field is first starts a result, and every record after it, up to the next
+// header, is one of its rows, with exactly one field for each of the header's columns.
+func readResults(t *testing.T, output []byte, first string) []result {
+	t.Helper()
+	reader := csv.NewReader(bytes.NewReader(output))
+	reader.FieldsPerRecord = -1
+	records, err := reader.ReadAll()
+	if err != nil {
+		t.Fatalf("read the runner's CSV: %v\n%s", err, output)
+	}
+	var results []result
+	for _, record := range records {
+		if record[0] == first {
+			results = append(results, result{columns: record})
+			continue
+		}
+		if len(results) == 0 {
+			t.Fatalf("the runner's CSV has a row before its first header: %q", record)
+		}
+		current := &results[len(results)-1]
+		if len(record) != len(current.columns) {
+			t.Fatalf("a row of %d fields under a header of %d: %q under %q", len(record), len(current.columns), record, current.columns)
+		}
+		row := map[string]string{}
+		for index, column := range current.columns {
+			row[column] = record[index]
+		}
+		current.rows = append(current.rows, row)
+	}
+	return results
+}
+
+func (r *rig) eventSeq(t *testing.T, issue, eventType string) int {
+	t.Helper()
+	var seq int
+	if err := r.database.Pool.QueryRow(context.Background(),
+		`select max(seq) from events where issue_key = $1 and type = $2`, issue, eventType).Scan(&seq); err != nil {
+		t.Fatalf("read %s's %s sequence: %v", issue, eventType, err)
+	}
+	return seq
+}
+
+// rowsFor returns the audit rows of one comment.
+func rowsFor(rows []map[string]string, commentID string) []map[string]string {
+	var found []map[string]string
+	for _, row := range rows {
+		if row["comment_id"] == commentID {
+			found = append(found, row)
+		}
+	}
+	return found
+}
+
+// targetRow returns the single row of commentID for target, failing when there is not exactly one.
+func targetRow(t *testing.T, rows []map[string]string, commentID, target string) map[string]string {
+	t.Helper()
+	var found []map[string]string
+	for _, row := range rowsFor(rows, commentID) {
+		if row["target"] == target {
+			found = append(found, row)
+		}
+	}
+	if len(found) != 1 {
+		t.Fatalf("rows of comment %s for target %q = %v, want one (all its rows: %v)", commentID, target, found, rowsFor(rows, commentID))
+	}
+	return found[0]
+}
+
+// expect checks the named columns of row.
+func expect(t *testing.T, row map[string]string, want map[string]string) {
+	t.Helper()
+	for _, column := range slices.Sorted(maps.Keys(want)) {
+		if row[column] != want[column] {
+			t.Errorf("comment %s target %q: %s = %q, want %q (row %v)", row["comment_id"], row["target"], column, row[column], want[column], row)
+		}
+	}
+}
+
+// expectAddressedAsRecorded checks that the row's addressed column says whether its target's
+// subject is a destination the outbox recorded on the comment's event, and that every topic the
+// outbox sent the event to is recorded and every destination it recorded was reached. Two of
+// them are reached without a publish: a delivery intent, recorded under its `intent:<id>`
+// subject, which the relay settles, and the subject of a session one of the comment's mentions
+// delivered the comment to, whose copy of the event the outbox's mention rule skips
+// (decidePostIntentCopy in internal/dispatch/outbox).
+func (r *rig) expectAddressedAsRecorded(t *testing.T, row map[string]string) {
+	t.Helper()
+	var recorded []string
+	if err := r.database.Pool.QueryRow(context.Background(),
+		`select published_destinations from events where id = $1::bigint`, row["event_id"]).Scan(&recorded); err != nil {
+		t.Fatalf("read event %s's destinations: %v", row["event_id"], err)
+	}
+	sent := r.sent.sent(row["event_id"])
+	for _, topic := range sent {
+		if !slices.Contains(recorded, topic) {
+			t.Errorf("event %s was sent to %s, which its recorded destinations %v leave out", row["event_id"], topic, recorded)
+		}
+	}
+	mentioned := r.mentionedSubjects(t, row["comment_id"])
+	for _, destination := range recorded {
+		switch {
+		case slices.Contains(sent, destination):
+		case strings.HasPrefix(destination, "intent:"):
+		case slices.Contains(mentioned, destination):
+		default:
+			t.Errorf("event %s records the destination %s, which the outbox neither sent (%v) nor reached "+
+				"through a mention of comment %s (%v)", row["event_id"], destination, sent, row["comment_id"], mentioned)
+		}
+	}
+	subject := ""
+	if session, ok := strings.CutPrefix(row["target"], "session:"); ok {
+		subject = contracts.LegacyAgentSubject(session)
+	} else if role, ok := strings.CutPrefix(row["target"], "role:"); ok {
+		subject = contracts.RoleTopicPrefix + role
+	}
+	want := fmt.Sprint(subject != "" && slices.Contains(recorded, subject))
+	if row["addressed"] != want {
+		t.Errorf("comment %s target %q: addressed = %q, want %q (destinations %v)", row["comment_id"], row["target"], row["addressed"], want, recorded)
+	}
+}
+
+// mentionedSubjects is the agent subject of every session a mention of the comment delivered the
+// comment to. The outbox's copy rule skips such a session's copy of the comment's event and
+// records that destination reached, since the mention's own send carried the comment to it
+// (decidePostIntentCopy in internal/dispatch/outbox).
+func (r *rig) mentionedSubjects(t *testing.T, commentID string) []string {
+	t.Helper()
+	if commentID == "" {
+		return nil
+	}
+	rows, err := r.database.Pool.Query(context.Background(), `
+		select distinct session_id from comment_deliveries
+		where comment_id = $1::uuid and session_id is not null and state in `+model.DeliveryTakenStatesSQL, commentID)
+	if err != nil {
+		t.Fatalf("read the sessions the mentions of comment %s reached: %v", commentID, err)
+	}
+	sessions, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the sessions the mentions of comment %s reached: %v", commentID, err)
+	}
+	subjects := make([]string, 0, len(sessions))
+	for _, session := range sessions {
+		subjects = append(subjects, contracts.LegacyAgentSubject(session))
+	}
+	return subjects
+}
+
+func agent(session string) string { return "session:" + session }
+
+// history is the delivery history seedHistory writes: the ids of its comments, and of what some of
+// them are on, each named by the case it shows.
+type history struct {
+	// from is a minute before the first comment: a window from it holds every comment.
+	from time.Time
+	// (a) The reported case's shape: the issue, the person's anchored root, the session's reply,
+	// and the person's reply that reopened the thread the session had resolved.
+	threadIssue, root, sessionReply, personReply string
+	// (b) The mention whose two attempts the listener refused.
+	mention string
+	// (c) The person's reply on an ask's thread.
+	askReply string
+	// (d) The routed issue and its comment.
+	routedIssue, routed string
+	// (e) The issue whose claim was released, and its comment.
+	releasedIssue, released string
+	// (f) The project document a session wrote, and a person's comment on it.
+	document, documentComment string
+	// (g) The comment the outbox has not published.
+	unpublished string
+	// (h) The ask-thread reply whose BTW mention the listener accepted and the session answered.
+	heardReply string
+	// (i) The mention of a role.
+	roleMention string
+	// (j) The comment that mentions its issue's claimant.
+	claimantMention string
+	// (k) The role mention whose newest attempt is kept for the role's first holder.
+	keptMention string
+}
+
+// seedHistory writes the delivery history both scripts are read over, one request after another
+// (rig.request), and publishes it through the real outbox but for one comment.
+func seedHistory(t *testing.T) (*rig, history) {
+	t.Helper()
+	r := newRig(t)
+	h := history{from: time.Now().Add(-time.Minute)}
+
+	// (a) The reported case's shape: a session claims an unrouted issue; a person comments on a
+	// passage of its spec; the session replies; the person's reply reopens the thread, which the
+	// session had resolved.
+	thread := r.issue(t)
+	spec := r.document(t, &thread.Key, "spec", alice)
+	r.claim(t, &thread, "s-claimant")
+	h.threadIssue = thread.Key
+	h.root = r.comment(t, model.Comment{
+		IssueKey: &thread.Key, Author: alice, Body: "Why Friday?",
+		Anchor: &model.Anchor{ArtifactID: spec, Quote: "on Friday"},
+	})
+	h.sessionReply = r.comment(t, model.Comment{
+		IssueKey: &thread.Key, Author: sessionActor("s-claimant"), Body: "The review lands on Thursday.", ReplyTo: &h.root,
+	})
+	h.personReply = r.comment(t, model.Comment{
+		IssueKey: &thread.Key, Author: alice, Body: "Not convinced; which review?", ReplyTo: &h.root,
+	}, model.Event{
+		IssueKey: &thread.Key, Type: "comment.reopened", Actor: alice,
+		Payload: model.CommentEventPayload{Comment: model.Comment{ID: h.root}},
+	})
+
+	// (b) A mention of a live session whose delivery the listener refuses.
+	mentionIssue := r.issue(t)
+	refused := model.Mention{Target: "session:s-mention", Delivery: "steer", SessionID: new("s-mention")}
+	h.mention = r.comment(t, model.Comment{
+		IssueKey: &mentionIssue.Key, Author: alice, Body: "Can you look?", Mentions: []model.Mention{refused},
+	})
+
+	// (c) A person's reply on an ask's thread: the asker, a session that followed and stayed, and a
+	// session that followed and left before the reply.
+	askIssue := r.issue(t)
+	ask := r.ask(t, askIssue.Key, "s-asker")
+	r.follow(t, askIssue.Key, ask, "s-stay")
+	r.follow(t, askIssue.Key, ask, "s-gone")
+	r.unfollow(t, askIssue.Key, ask, "s-gone")
+	h.askReply = r.comment(t, model.Comment{
+		IssueKey: &askIssue.Key, Author: alice, Body: "Which regions are on the table?", AskID: &ask,
+	})
+
+	// (d) A routed issue whose claimant is another session.
+	routed := r.issue(t)
+	r.claim(t, &routed, "s-worker")
+	routed.Route = new("role:wrong-route")
+	r.changeIssue(t, "issue.updated", alice, routed)
+	h.routedIssue = routed.Key
+	h.routed = r.comment(t, model.Comment{IssueKey: &routed.Key, Author: alice, Body: "Ready for review?"})
+
+	// (e) An unrouted issue whose claim was released before the comment; it is closed later.
+	released := r.issue(t)
+	r.claim(t, &released, "s-old")
+	released.Claim = nil
+	r.changeIssue(t, "issue.released", alice, released)
+	h.releasedIssue = released.Key
+	h.released = r.comment(t, model.Comment{IssueKey: &released.Key, Author: alice, Body: "Anyone?"})
+
+	// (f) A comment on a project document a session wrote.
+	h.document = r.document(t, nil, "plan-md", sessionActor("s-writer"))
+	h.documentComment = r.comment(t, model.Comment{
+		ArtifactID: &h.document, Author: alice, Body: "Which Friday?",
+		Anchor: &model.Anchor{ArtifactID: h.document, Quote: "on Friday"},
+	})
+
+	// (h) A person's reply on an ask's thread that mentions a live session by BTW, which the
+	// listener accepts.
+	heardIssue := r.issue(t)
+	heardAsk := r.ask(t, heardIssue.Key, "s-heard-asker")
+	h.heardReply = r.comment(t, model.Comment{
+		IssueKey: &heardIssue.Key, Author: alice, Body: "Ask s-heard.", AskID: &heardAsk,
+		Mentions: []model.Mention{{Target: "session:s-heard", Delivery: "btw", SessionID: new("s-heard")}},
+	})
+
+	// (i) A mention of a role, which resolves to its holder s-heard, and the listener accepts.
+	roleIssue := r.issue(t)
+	h.roleMention = r.comment(t, model.Comment{
+		IssueKey: &roleIssue.Key, Author: alice, Body: "Lead, take a look.",
+		Mentions: []model.Mention{{Target: "role:lead", Delivery: "steer"}},
+	})
+
+	// (j) A comment that mentions the issue's claimant: one session, owed twice.
+	claimed := r.issue(t)
+	r.claim(t, &claimed, "s-heard")
+	h.claimantMention = r.comment(t, model.Comment{
+		IssueKey: &claimed.Key, Author: alice, Body: "You again.",
+		Mentions: []model.Mention{{Target: "session:s-heard", Delivery: "steer", SessionID: new("s-heard")}},
+	})
+
+	// (k) A mention of a role, which resolves to its holder s-heard and the listener accepts; after
+	// the publish, a second attempt is kept for the role's first holder and names no session.
+	keptIssue := r.issue(t)
+	h.keptMention = r.comment(t, model.Comment{
+		IssueKey: &keptIssue.Key, Author: alice, Body: "Lead, when you are back.",
+		Mentions: []model.Mention{{Target: "role:lead", Delivery: "steer"}},
+	})
+
+	// (b) again: the person retries the refused mention by BTW, which the listener refuses too.
+	r.request(t, func(tx pgx.Tx) error { return writeAttempt(tx, h.mention, refused, 2, "btw") })
+
+	r.publishAll(t)
+
+	// After the publish: a follower who joins the ask now was not following when the reply went
+	// out, and closing the released issue changes nothing about a comment published before.
+	r.follow(t, askIssue.Key, ask, "s-late")
+	released.ClosedAt = new(time.Now())
+	r.changeIssue(t, "issue.closed", alice, released)
+	// s-heard answers the BTW mention of (h); a side turn posts its answer as a reply.
+	if _, err := r.database.Pool.Exec(context.Background(), `
+		with answer as (
+			insert into comments (issue_key, author, body, ask_id) values ($1, $2, 'Zone b.', $3)
+			returning id
+		)
+		update comment_deliveries set reply_id = answer.id from answer where comment_id = $4
+	`, heardIssue.Key, sessionActor("s-heard"), heardAsk, h.heardReply); err != nil {
+		t.Fatalf("answer the heard mention: %v", err)
+	}
+
+	// (k) again: Dispatch keeps the mention's second attempt for the role's first holder, so it
+	// names no session.
+	if _, err := r.database.Pool.Exec(context.Background(), `
+		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, envelope_id, state)
+		values ($1, 'role:lead', 2, 'steer', null, 'envelope-kept-2', 'queued')
+	`, h.keptMention); err != nil {
+		t.Fatalf("record the kept mention's second attempt: %v", err)
+	}
+
+	// (g) A comment the outbox has not published.
+	h.unpublished = r.comment(t, model.Comment{IssueKey: &thread.Key, Author: alice, Body: "Still waiting."})
+	return r, h
+}
+
+func TestCommentsSQLReadsWhomEachPersonsCommentWasOwedAndWhomItReached(t *testing.T) {
+	r, h := seedHistory(t)
+	rows := r.audit(t, h.from, time.Now().Add(time.Minute))
+	ordered := slices.IsSortedFunc(rows, func(a, b map[string]string) int {
+		return strings.Compare(a["created_at"]+a["comment_id"]+"\x00"+a["target"], b["created_at"]+b["comment_id"]+"\x00"+b["target"])
+	})
+	if !ordered {
+		t.Errorf("rows are not ordered by created_at, comment_id, target: %v", rows)
+	}
+	for _, row := range rows {
+		if row["author"] != "alice" {
+			t.Errorf("row of a comment by %q: %v; only a person's comments are listed", row["author"], row)
+		}
+	}
+	threadClaim := fmt.Sprintf("%d;claim=%d", r.eventSeq(t, h.threadIssue, "issue.created"), r.eventSeq(t, h.threadIssue, "issue.claimed"))
+
+	t.Run("a person's reply that reopens a session's resolved thread is owed to the claimant", func(t *testing.T) {
+		if got := rowsFor(rows, h.personReply); len(got) != 1 {
+			t.Fatalf("rows of the person's reply = %v, want one: the claimant", got)
+		}
+		row := targetRow(t, rows, h.personReply, agent("s-claimant"))
+		expect(t, row, map[string]string{
+			"owner": h.threadIssue, "shape": "reply", "reopened": "true",
+			"owed_reasons": "claimant", "route_used": "", "claim_used": "session:s-claimant",
+			"route_source": threadClaim, "mention_state": "", "mention_error": "",
+			"mention_session_id": "", "mention_envelope_ids": "", "mention_btw_reply_id": "", "mention_modes": "",
+			"mention_attempt_session_id": "",
+		})
+		if row["event_id"] == "" || row["published_at"] == "" {
+			t.Errorf("the reply's row names no published event: %v", row)
+		}
+		// The outbox sends a person's comment on a claimed, unrouted issue to the claimant, so the
+		// row reads addressed, as the event's published_destinations records it.
+		r.expectAddressedAsRecorded(t, row)
+		expect(t, row, map[string]string{"addressed": "true"})
+		rootRow := targetRow(t, rows, h.root, agent("s-claimant"))
+		expect(t, rootRow, map[string]string{"shape": "anchored", "reopened": "false", "owed_reasons": "claimant"})
+		if rows := rowsFor(rows, h.sessionReply); len(rows) != 0 {
+			t.Errorf("the session's reply is listed: %v", rows)
+		}
+	})
+
+	t.Run("a mention whose attempts failed lists each attempt's mode, with an empty envelope id for each", func(t *testing.T) {
+		row := targetRow(t, rows, h.mention, agent("s-mention"))
+		expect(t, row, map[string]string{
+			"shape": "conversation", "owed_reasons": "mention", "mention_session_id": "s-mention",
+			"mention_state": "failed", "mention_modes": "steer,btw", "mention_envelope_ids": ",",
+			"mention_btw_reply_id": "", "claim_used": "", "route_used": "", "mention_attempt_session_id": "s-mention",
+		})
+		if row["mention_error"] == "" {
+			t.Errorf("the failed mention's row carries no error: %v", row)
+		}
+		r.expectAddressedAsRecorded(t, row)
+	})
+
+	t.Run("a sent BTW mention carries the envelope the listener minted, the mode and the side turn's reply", func(t *testing.T) {
+		row := targetRow(t, rows, h.heardReply, agent("s-heard"))
+		expect(t, row, map[string]string{
+			"shape": "ask_thread", "owed_reasons": "mention", "mention_session_id": "s-heard",
+			"mention_state": "sent", "mention_error": "", "mention_modes": "btw",
+			"mention_envelope_ids": heardEnvelope, "mention_attempt_session_id": "s-heard",
+		})
+		_, recorded := r.query(t, `
+			select envelope_id, delivery, reply_id::text as reply_id from comment_deliveries
+			where comment_id = $1 and target = 'session:s-heard' order by attempt
+		`, h.heardReply)
+		if len(recorded) != 1 || recorded[0]["reply_id"] == "" || recorded[0]["reply_id"] != row["mention_btw_reply_id"] {
+			t.Errorf("comment_deliveries = %v, want one attempt whose reply is the row's mention_btw_reply_id: %v", recorded, row)
+		}
+		asker := targetRow(t, rows, h.heardReply, agent("s-heard-asker"))
+		expect(t, asker, map[string]string{
+			"owed_reasons": "asker;follower", "mention_state": "", "mention_session_id": "",
+			"mention_envelope_ids": "", "mention_btw_reply_id": "", "mention_modes": "", "mention_attempt_session_id": "",
+		})
+	})
+
+	t.Run("a mention of a role is the role's pair and names the session it resolved to", func(t *testing.T) {
+		got := rowsFor(rows, h.roleMention)
+		if len(got) != 1 {
+			t.Fatalf("rows of the role mention = %v, want one: the role", got)
+		}
+		row := targetRow(t, rows, h.roleMention, "role:lead")
+		expect(t, row, map[string]string{
+			"owed_reasons": "mention", "mention_session_id": "s-heard", "mention_state": "sent",
+			"mention_envelope_ids": heardEnvelope, "mention_modes": "steer", "mention_btw_reply_id": "",
+			"mention_attempt_session_id": "s-heard",
+		})
+		r.expectAddressedAsRecorded(t, row)
+	})
+
+	t.Run("a claimant the comment also mentions is one pair owed for both reasons", func(t *testing.T) {
+		got := rowsFor(rows, h.claimantMention)
+		if len(got) != 1 {
+			t.Fatalf("rows of the comment that mentions its claimant = %v, want one", got)
+		}
+		row := targetRow(t, rows, h.claimantMention, agent("s-heard"))
+		expect(t, row, map[string]string{
+			"owed_reasons": "claimant;mention", "claim_used": "session:s-heard", "mention_session_id": "s-heard",
+			"mention_state": "sent", "mention_envelope_ids": heardEnvelope, "mention_modes": "steer",
+			"mention_attempt_session_id": "s-heard",
+		})
+		r.expectAddressedAsRecorded(t, row)
+	})
+
+	t.Run("a role mention whose newest attempt is kept for the role names no attempt session, though it resolved to one", func(t *testing.T) {
+		row := targetRow(t, rows, h.keptMention, "role:lead")
+		expect(t, row, map[string]string{
+			"mention_session_id": "s-heard", "mention_attempt_session_id": "", "mention_state": "queued",
+			"mention_modes": "steer,steer",
+		})
+	})
+
+	t.Run("an ask-thread reply is owed to the asker and the followers as they stood when it was published", func(t *testing.T) {
+		got := rowsFor(rows, h.askReply)
+		targets := []string{}
+		for _, row := range got {
+			targets = append(targets, row["target"])
+		}
+		sort.Strings(targets)
+		if want := []string{agent("s-asker"), agent("s-stay")}; !slices.Equal(targets, want) {
+			t.Fatalf("targets of the ask reply = %v, want %v: not s-gone, who left before it, nor s-late, who joined after", targets, want)
+		}
+		asker := targetRow(t, rows, h.askReply, agent("s-asker"))
+		expect(t, asker, map[string]string{"shape": "ask_thread", "owed_reasons": "asker;follower", "addressed": "true"})
+		r.expectAddressedAsRecorded(t, asker)
+		stay := targetRow(t, rows, h.askReply, agent("s-stay"))
+		expect(t, stay, map[string]string{"owed_reasons": "follower", "addressed": "true"})
+		r.expectAddressedAsRecorded(t, stay)
+	})
+
+	t.Run("a routed issue's comment is owed to the route, and its claimant is addressed without being owed", func(t *testing.T) {
+		got := rowsFor(rows, h.routed)
+		if len(got) != 2 {
+			t.Fatalf("rows of the routed comment = %v, want two: the route, and the claimant #2225's claimant route reaches", got)
+		}
+		row := targetRow(t, rows, h.routed, "role:reviewer")
+		expect(t, row, map[string]string{
+			"owed_reasons": "route", "addressed": "true",
+			"route_used": "role:reviewer", "claim_used": "session:s-worker",
+			"route_source": fmt.Sprint(r.eventSeq(t, h.routedIssue, "issue.updated")),
+		})
+		r.expectAddressedAsRecorded(t, row)
+		claimant := targetRow(t, rows, h.routed, agent("s-worker"))
+		expect(t, claimant, map[string]string{"owed_reasons": "addressed-only", "addressed": "true"})
+		r.expectAddressedAsRecorded(t, claimant)
+	})
+
+	t.Run("a comment on an unrouted issue with its claim released has one row and no target", func(t *testing.T) {
+		got := rowsFor(rows, h.released)
+		if len(got) != 1 {
+			t.Fatalf("rows of the comment on the released issue = %v, want one", got)
+		}
+		expect(t, got[0], map[string]string{
+			"target": "", "owed_reasons": "", "addressed": "false",
+			"route_used": "", "claim_used": "",
+			"route_source": fmt.Sprintf("%d;claim=%d", r.eventSeq(t, h.releasedIssue, "issue.created"), r.eventSeq(t, h.releasedIssue, "issue.released")),
+		})
+	})
+
+	t.Run("a comment on a project document is addressed to the session that wrote it, owed to nobody", func(t *testing.T) {
+		var slug string
+		if err := r.database.Pool.QueryRow(context.Background(), `select slug from artifacts where id = $1`, h.document).Scan(&slug); err != nil {
+			t.Fatalf("read the document's slug: %v", err)
+		}
+		row := targetRow(t, rows, h.documentComment, agent("s-writer"))
+		expect(t, row, map[string]string{
+			"owner": "ACME/" + slug, "shape": "anchored", "owed_reasons": "addressed-only", "addressed": "true",
+			"route_used": "", "claim_used": "", "route_source": "",
+		})
+		r.expectAddressedAsRecorded(t, row)
+	})
+
+	t.Run("an unpublished comment has no published_at and is read as at its event's creation", func(t *testing.T) {
+		row := targetRow(t, rows, h.unpublished, agent("s-claimant"))
+		expect(t, row, map[string]string{
+			"published_at": "", "owed_reasons": "claimant", "addressed": "false", "route_source": threadClaim,
+		})
+		if row["event_id"] == "" {
+			t.Errorf("the unpublished comment's row names no event: %v", row)
+		}
+	})
+
+	t.Run("a window that ends before the comments lists none of them", func(t *testing.T) {
+		if early := r.audit(t, h.from.Add(-time.Hour), h.from); len(early) != 0 {
+			t.Errorf("rows before any comment = %v", early)
+		}
+	})
+}
+
+// traceSections is trace.sql's five results, in the order it writes them: each one's section, the
+// value of the first column of each of its rows, and its header.
+var traceSections = []struct {
+	section string
+	columns []string
+}{
+	{"transaction_events", []string{"section", "event_id", "seq", "type", "actor", "notify", "created_at", "published_at", "published_destinations", "refused_destinations"}},
+	{"comment_mentions", []string{"section", "target", "delivery", "resolved_session_id"}},
+	{"comment_deliveries", []string{"section", "target", "attempt", "delivery", "session_id", "state", "error", "resolve_error", "envelope_id", "duplicate", "created_at"}},
+	{"issue_state", []string{"section", "issue", "as_of", "route_used", "route_source", "claim_used", "claim_source", "route_now", "claim_now", "closed_now"}},
+	{"thread", []string{"section", "kind", "id", "is_comment", "author", "created_at", "resolved", "resolved_by", "resolved_at", "ask_state"}},
+}
+
+// trace.sql, run as `envoy-dispatch delivery-audit trace` runs it (deliveryaudit.Run), writes its
+// five results one after the other, each with its header, as psql does: a result with no row is
+// its header alone, and every row stands under the header of its own section. Over the history
+// the comments test reads, the person's reply that reopened its thread shows its transaction, the
+// claimant it was owed to and its thread, and the refused mention shows its mention and both of
+// its refused attempts.
+func TestTheTraceWritesItsFiveSectionsInOrder(t *testing.T) {
+	r, h := seedHistory(t)
+	trace := func(t *testing.T, comment string) map[string][]map[string]string {
+		t.Helper()
+		results := readResults(t, r.run(t, deliveryaudit.TraceSQL, map[string]string{"comment": comment}), "section")
+		if len(results) != len(traceSections) {
+			t.Fatalf("trace.sql wrote %d results, want %d", len(results), len(traceSections))
+		}
+		sections := map[string][]map[string]string{}
+		for index, want := range traceSections {
+			got := results[index]
+			if !slices.Equal(got.columns, want.columns) {
+				t.Errorf("result %d's header = %v, want %s's %v", index+1, got.columns, want.section, want.columns)
+			}
+			for _, row := range got.rows {
+				if row["section"] != want.section {
+					t.Errorf("result %d, %s, holds a row of section %q: %v", index+1, want.section, row["section"], row)
+				}
+			}
+			sections[want.section] = got.rows
+		}
+		return sections
+	}
+	column := func(rows []map[string]string, columns ...string) []string {
+		values := []string{}
+		for _, row := range rows {
+			var parts []string
+			for _, name := range columns {
+				parts = append(parts, row[name])
+			}
+			values = append(values, strings.Join(parts, " "))
+		}
+		return values
+	}
+
+	t.Run("the reply that reopened its thread shows its transaction, the claimant and its thread, and no mention", func(t *testing.T) {
+		sections := trace(t, h.personReply)
+		if got, want := column(sections["transaction_events"], "type"), []string{"comment.reopened", "comment.created"}; !slices.Equal(got, want) {
+			t.Errorf("the reply's transaction = %v, want %v", got, want)
+		}
+		if state := sections["issue_state"]; len(state) != 1 || state[0]["claim_used"] != "session:s-claimant" || state[0]["route_used"] != "" {
+			t.Errorf("issue_state = %v, want the claimant and no route", state)
+		}
+		if got, want := column(sections["thread"], "kind", "author"), []string{"root user:alice", "reply session:s-claimant", "reply user:alice"}; !slices.Equal(got, want) {
+			t.Errorf("thread = %v, want %v", got, want)
+		}
+		if mentions := sections["comment_mentions"]; len(mentions) != 0 {
+			t.Errorf("the reply mentioned nobody, but comment_mentions = %v", mentions)
+		}
+		if deliveries := sections["comment_deliveries"]; len(deliveries) != 0 {
+			t.Errorf("the reply mentioned nobody, but comment_deliveries = %v", deliveries)
+		}
+	})
+
+	t.Run("the refused mention shows its mention and both of its attempts, each with its error", func(t *testing.T) {
+		sections := trace(t, h.mention)
+		if got, want := column(sections["comment_mentions"], "target", "resolved_session_id"), []string{"session:s-mention s-mention"}; !slices.Equal(got, want) {
+			t.Errorf("comment_mentions = %v, want %v", got, want)
+		}
+		deliveries := sections["comment_deliveries"]
+		if got, want := column(deliveries, "target", "attempt", "delivery", "state"), []string{"session:s-mention 1 steer failed", "session:s-mention 2 btw failed"}; !slices.Equal(got, want) {
+			t.Errorf("comment_deliveries = %v, want %v", got, want)
+		}
+		for _, attempt := range deliveries {
+			if attempt["error"] == "" && attempt["resolve_error"] == "" {
+				t.Errorf("a refused attempt carries no error: %v", attempt)
+			}
+		}
+		if got := column(sections["transaction_events"], "type"); !slices.Contains(got, "comment.created") {
+			t.Errorf("the mention's transaction = %v, want its comment.created", got)
+		}
+		if got, want := column(sections["thread"], "kind", "author", "is_comment"), []string{"root user:alice true"}; !slices.Equal(got, want) {
+			t.Errorf("thread = %v, want %v", got, want)
+		}
+	})
+}
+
+// comments.sql reads mention_session_id from the newest attempt that names a session where
+// comment_mentions.resolved_session_id is null, as it is for a role mention, whose write asks the
+// listener for no holder.
+func TestCommentsSQLRoleMentionSessionFallsBackToLatestAttempt(t *testing.T) {
+	r := newRig(t)
+	from := time.Now().Add(-time.Minute)
+	issue := r.issue(t)
+	commentID := r.comment(t, model.Comment{
+		IssueKey: &issue.Key, Author: alice, Body: "Lead, take a look.",
+		Mentions: []model.Mention{{Target: "role:lead", Delivery: "steer"}},
+	})
+	// Settle attempt 1 as the relay settles a role mention: resolved_session_id on comment_mentions
+	// stays null, and the attempt row records the holder that received it.
+	if _, err := r.database.Pool.Exec(context.Background(), `
+		update comment_deliveries
+		set session_id = 's-heard', envelope_id = $2, state = 'sent'
+		where comment_id = $1 and target = 'role:lead' and attempt = 1
+	`, commentID, heardEnvelope); err != nil {
+		t.Fatalf("settle role mention attempt 1: %v", err)
+	}
+	rows := r.audit(t, from, time.Now().Add(time.Minute))
+	row := targetRow(t, rows, commentID, "role:lead")
+	expect(t, row, map[string]string{
+		"owed_reasons": "mention", "mention_session_id": "s-heard", "mention_state": "sent",
+		"mention_envelope_ids": heardEnvelope, "mention_modes": "steer", "mention_attempt_session_id": "s-heard",
+	})
+	// A later attempt reaching another holder wins over attempt 1; a pending attempt naming no
+	// session does not erase the last settled attempt's session from mention_session_id, while
+	// mention_attempt_session_id stays the newest attempt's, which names none.
+	if _, err := r.database.Pool.Exec(context.Background(), `
+		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state)
+		values ($1, 'role:lead', 2, 'steer', 's-next', 'sent'),
+		       ($1, 'role:lead', 3, 'steer', null, 'pending')
+	`, commentID); err != nil {
+		t.Fatalf("seed later role mention attempts: %v", err)
+	}
+	rows = r.audit(t, from, time.Now().Add(time.Minute))
+	row = targetRow(t, rows, commentID, "role:lead")
+	expect(t, row, map[string]string{
+		"mention_session_id": "s-next", "mention_state": "pending", "mention_attempt_session_id": "",
+	})
+}
+
+// psqlFixture is the query whose psql --csv output testdata/psql-csv.csv holds.
+const psqlFixture = `select null::text as a, ''::text as b, ' s'::text as c, 't '::text as d, 'x,y'::text as e, 'q"q'::text as f, E'l\nl'::text as g, true as h, 1.5 as i, array['a','b'] as j, array['a b','c,d'] as k, '2026-10-01T00:00:00Z'::timestamptz at time zone 'UTC' as l, ''::text as "m n"`
+
+// The runner writes a result in the bytes psql --csv writes. testdata/psql-csv.csv is what the
+// real psql (PostgreSQL 18.7) wrote for psqlFixture over a test Postgres, run as
+//
+//	psql "$LEGION_TEST_PG_DSN" -X -q --csv -c "select null::text as a, ''::text as b, ' s'::text as c, 't '::text as d, 'x,y'::text as e, 'q\"q'::text as f, E'l\nl'::text as g, true as h, 1.5 as i, array['a','b'] as j, array['a b','c,d'] as k, '2026-10-01T00:00:00Z'::timestamptz at time zone 'UTC' as l, ''::text as \"m n\""
+//
+// A NULL and an empty text are both an empty field; a leading or a trailing space is written bare;
+// a comma, a double quote or a line break quotes its field, a double quote doubled; true is t, and
+// a number, an array and a timestamp are the server's text form. psql also quotes a field that is
+// exactly \. and no other backslash, and a CR: the second row is what the same psql wrote for
+//
+//	psql "$LEGION_TEST_PG_DSN" -X -q --csv -c "select '\\.' as x, 'a\\b' as y, E'c\\rd' as z"
+func TestTheAuditWritesCSVAsPsqlDoes(t *testing.T) {
+	databaseURL := storetest.Open(t).Pool.Config().ConnString()
+	fixture, err := os.ReadFile(filepath.Join("testdata", "psql-csv.csv"))
+	if err != nil {
+		t.Fatalf("read psql's output: %v", err)
+	}
+	for _, row := range []struct {
+		query string
+		psql  string
+	}{
+		{psqlFixture, string(fixture)},
+		{`select '\.' as x, 'a\b' as y, E'c\rd' as z`, "x,y,z\n\"\\.\",a\\b,\"c\rd\"\n"},
+	} {
+		var out bytes.Buffer
+		if err := deliveryaudit.Run(context.Background(), databaseURL, row.query, nil, &out); err != nil {
+			t.Fatalf("run %s: %v", row.query, err)
+		}
+		if out.String() != row.psql {
+			t.Errorf("the runner wrote %q for %s, psql wrote %q", out.String(), row.query, row.psql)
+		}
+	}
+}
+
+// The runner runs a script in one read-only transaction: a statement that writes is refused with
+// SQLSTATE 25006 (read_only_sql_transaction), the error the runner returns unwraps to it, the
+// result of the statement before it stays written, and the write is not made.
+func TestTheAuditRunsInAReadOnlyTransaction(t *testing.T) {
+	database := storetest.Open(t)
+	var out bytes.Buffer
+	err := deliveryaudit.Run(context.Background(), database.Pool.Config().ConnString(),
+		"select 'kept' as earlier;\ncreate table delivery_audit_wrote (id int);\n", nil, &out)
+	if !store.ReadSQLState(err).Is(pgerrcode.ReadOnlySQLTransaction) {
+		t.Fatalf("a script that writes: err = %v, want a refusal with SQLSTATE %s (read_only_sql_transaction)", err, pgerrcode.ReadOnlySQLTransaction)
+	}
+	if out.String() != "earlier\nkept\n" {
+		t.Errorf("the runner wrote %q, want the result of the statement before the write", out.String())
+	}
+	var absent bool
+	if err := database.Pool.QueryRow(context.Background(), `select to_regclass('delivery_audit_wrote') is null`).Scan(&absent); err != nil {
+		t.Fatalf("look for the table the script would have made: %v", err)
+	}
+	if !absent {
+		t.Error("the table the refused statement would have made exists")
+	}
+}
+
+// A statement that fails after Postgres has sent its header and its first row writes nothing of
+// its result to out; the result of the statement before it stays written, as psql's does.
+func TestAStatementThatFailsWritesNothingOfItsResult(t *testing.T) {
+	database := storetest.Open(t)
+	var out bytes.Buffer
+	err := deliveryaudit.Run(context.Background(), database.Pool.Config().ConnString(),
+		"select 1 as a;\nselect 1/(x-2) as b from generate_series(1,3) as g(x);\n", nil, &out)
+	if !store.ReadSQLState(err).Is(pgerrcode.DivisionByZero) {
+		t.Fatalf("a statement that divides by zero: err = %v, want a *pgconn.PgError with SQLSTATE %s", err, pgerrcode.DivisionByZero)
+	}
+	if out.String() != "a\n1\n" {
+		t.Errorf("the runner wrote %q, want %q (only the first statement's result)", out.String(), "a\n1\n")
+	}
+}
