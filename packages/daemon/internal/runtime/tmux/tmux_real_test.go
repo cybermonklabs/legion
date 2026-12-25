@@ -897,7 +897,6 @@ func hasKillPane(argvs [][]string) bool {
 	return false
 }
 
-// A spawned agent's whole life on a real server: it opens, registers, is ready, answers frames
 func TestRealTmuxLifecycle(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)

@@ -6,13 +6,6 @@ import (
 	"testing"
 )
 
-// The copy of the news a publication carried is written where the listener stores its message
-// (taskPublished, Delivery.Carried), beside the message's event id, and the row is the one record
-// of that message that outlasts the daemon: a daemon restarted before the agent takes the card
-// reads from it that the message stands (publicationStands), so it publishes nothing again, and
-// what that message told. The card the shim's backlog then replays is the take, which credits
-// that copy, and the clean end of the turn that took it makes the credit final. Without the copy
-// the take would credit nothing of the news the agent read, and the news would be told again.
 func TestARestartKeepsANewsPublicationAndItsTakeCreditsWhatItCarried(t *testing.T) {
 	t.Parallel()
 	answer := &designNewsAnswer{task: queuedTask, news: []byte(queuedNews)}

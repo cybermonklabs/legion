@@ -11,11 +11,6 @@ import (
 
 const deliveryEarlierPublishKeyVersion = 20261222235540
 
-// The way back of 20261222235540_delivery_earlier_publish_key (migrations.WayBack) goes up, back
-// and up again: on a database migrated to just below it, the migration, its way back and the
-// migration again leave the schema, the versions recorded, the triggers and every row as they
-// stood before the first application and after it. The control is the way back without its drop
-// of the column, which the comparison must report as earlier_publish_key left standing.
 func TestTheDeliveryEarlierPublishKeyMigrationAndItsWayBack(t *testing.T) {
 	t.Parallel()
 	t.Run(strconv.Itoa(deliveryEarlierPublishKeyVersion), func(t *testing.T) {

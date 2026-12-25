@@ -24,7 +24,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// on a cache miss). A Legion pane's claim boot stops its pane on a 404 (claimReadyRole,
 func TestARoleSetForAClaimantLastSeenPastTheGoneHorizonIsGrantedAsAtTheBase(t *testing.T) {
 	t.Parallel()
 	claim := func(d *listenerDeps, sessionID, role string) *httptest.ResponseRecorder {

@@ -320,8 +320,6 @@ func TestEveryLaunchCarriesTheNatsSeedTheDaemonResolved(t *testing.T) {
 	}
 }
 
-// operator's routes, the agent's routes, the task the daemon publishes over Envoy, the worker
-// stream's events (the hello, the card that takes the task, the turn), and the runtime's sweep.
 func TestRunFeedsTheStreamAndTheSweepIntoTheClaimsMachine(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
@@ -1235,9 +1233,6 @@ func TestRunSupervisesWithTheConfiguredLimitsAndTimeouts(t *testing.T) {
 	}
 }
 
-// Every agent fact the worker stream reports reaches the claim's machine as its own event: a run's
-// end says whether it is the last of its turn, an Envoy card's end names the event id of the task
-// the agent took, and an answer carries why the model stopped.
 func TestEveryStreamEventMapsToItsSuperviseEvent(t *testing.T) {
 	t.Parallel()
 	const token = claim.Token("legion-legion-legion-1-tester")

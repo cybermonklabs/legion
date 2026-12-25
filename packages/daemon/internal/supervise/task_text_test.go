@@ -62,11 +62,6 @@ func TestAHeldStepTaskIsSentWithTheTextOfItsTaskAtTheSend(t *testing.T) {
 	}
 }
 
-// The step's agent is in the turn of its task when the version changes the text: nothing is
-// published to it for the version. Its process then dies in that turn, and the task taken back is
-// published to the relaunched agent, which can run in a fresh session, with the text TaskText
-// answers then, behind the sentence of the interruption. The control is a TaskText that answers
-// the text the task was queued with: the relaunched agent is then sent version 1's text.
 func TestATaskTakenBackFromATurnIsSentAgainWithTheTextOfItsTaskThen(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -251,9 +246,6 @@ func TestAPlanTaskStartSupersedesOnlyAnotherTasksEarlierStartInItsRun(t *testing
 	}
 }
 
-// A published task's publication stands on its holder's subject until its take or its bound
-// decides it: the agent may take its card at any step. Replacing its delivery would leave the
-// agent working a task the claim no longer holds, and the replacing start unsent.
 func TestAReplacingPlanTaskStartWaitsForAStandingPublication(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)

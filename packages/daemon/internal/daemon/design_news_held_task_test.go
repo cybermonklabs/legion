@@ -190,15 +190,6 @@ func (r *newsPathRig) signOffAndMerge(architectToken claim.Token) {
 	}
 }
 
-// changed before it merges), and a send renders the task's news against the record as it stands
-// then (the daemon's designNews).
-//
-// The root architect's news task, carrying the child's holder item, waits while the architect's pod
-// is replaced (Deps.DeliveryWaits). Meanwhile the architect signs the child off, the child's retro
-// completes, and the child stands in merging, where the merger's start attaches the same news. When
-// the hold ends, the send finds nothing the architect still holds to tell, and the task is retired
-// unpublished. So the child's holder row still says version 4, and the merger's task, published
-// when the merger comes up, carries the change list; its take raises the row.
 func TestAMemberThatLeftAcceptingBeforeItsArchitectsSendIsToldByItsMerger(t *testing.T) {
 	t.Parallel()
 	var holds atomic.Bool
@@ -237,18 +228,6 @@ func TestAMemberThatLeftAcceptingBeforeItsArchitectsSendIsToldByItsMerger(t *tes
 	r.wantTold("after the merger's take of its task", pathChild, record.AudienceHolder, 5, false)
 }
 
-// What a late take of an architect's task credits once the member it told has left accepting: the
-// news the message it took carried (supervise's Delivery.Carried, confirmCarrying), with no question
-// whether the architect still holds the member. The store counts each item of that copy while the
-// record holds the item's run (the SQL function design_news_current) and folds it into the told
-// rows once the turn ran (settleDesignNews). Only a send renders the news against the record as it
-// stands then, and a task already published is not sent again.
-//
-// The root architect's news task, carrying the child's holder item of version 4 to 5, is published
-// at once, while the architect holds the child in accepting. The architect signs the child off and
-// the child's retro completes, so the child stands in merging, before the architect takes the task.
-// The take credits the child's accepting record, not the merger's separate record. The turn's
-// end makes that credit final, and the root's own rows stay at 5.
 func TestAnArchitectsLateTakeOfATaskPublishedWhileItHeldTheMemberCreditsWhatItCarried(t *testing.T) {
 	t.Parallel()
 	r, architect, architectToken := architectWithAMembersNews(t, nil)

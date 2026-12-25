@@ -111,8 +111,6 @@ func TestARequestHonoursItsContextAndTheRPCTimeout(t *testing.T) {
 	}
 }
 
-// A refused token request has its own sentinel so callers can distinguish it from a lost
-// connection, timeout, or unrelated refusal.
 func TestEachRefusalIsOnlyTheSentinelOfTheCommandItRefused(t *testing.T) {
 	sentinels := []struct {
 		name string
@@ -247,9 +245,6 @@ func TestEachRefusalIsOnlyTheSentinelOfTheCommandItRefused(t *testing.T) {
 	}
 }
 
-// The turn facts are events, in wire order, and the answer to a request is not one of them: an
-// answered get_state, then OMP's agent_start, the tool call it makes, and its agent_end, then the
-// close, is exactly Hello, TurnStart, ToolStep, TurnEnd, Closed (F4, B4).
 func TestEventsCarryTheTurnInWireOrderAndNoAnswer(t *testing.T) {
 	h := startListener(t, harnessOptions{})
 	p := dial(t, h.listener.Addr())
@@ -390,9 +385,6 @@ func TestAWorkersExtensionErrorIsLogged(t *testing.T) {
 	}
 }
 
-// An agent_start names no task, whatever its frame carries: an earlier shim's replay of a start it
-// already observed names a delivery id (worker-shim.ts:365), and its event is the same TurnStart
-// as the one Oh My Pi's own start makes.
 func TestATurnStartNamesNoTaskWhateverItsFrameCarries(t *testing.T) {
 	h := startListener(t, harnessOptions{})
 	p := h.connect(testToken)
@@ -405,11 +397,6 @@ func TestATurnStartNamesNoTaskWhateverItsFrameCarries(t *testing.T) {
 	}
 }
 
-// An answer OMP gave while no daemon was connected is replayed from the shim's backlog on the next
-// connection — after a reconnect, or on a restarted daemon — which never sent that request: it
-// answers no request there and is no event. The listener numbers connections in the order it
-// registers them, which is how the supervisor tells a frame of a replaced connection from one of
-// the live connection.
 func TestAnAnswerReplayedOnAReplacementConnectionIsNoEvent(t *testing.T) {
 	h := startListener(t, harnessOptions{})
 	p := h.connect(testToken)
@@ -590,7 +577,6 @@ func TestAnAnswerForAnotherCommandIsAnError(t *testing.T) {
 	}
 }
 
-// Shutdown asks the shim to stop Oh My Pi and does not wait for a reply.
 func TestShutdownWritesTheFrame(t *testing.T) {
 	h := startListener(t, harnessOptions{})
 	p := h.connect(testToken)
@@ -769,9 +755,6 @@ func middleOf(text string) string {
 	return text[max(0, len(text)/2-60):min(len(text), len(text)/2+60)]
 }
 
-// An extension's failure carries the worker's Oh My Pi's own words, which the pane's shim forwards
-// and a pane can write as long as a frame holds: the line the daemon logs of the failure carries
-// at most paneuser.LineKept bytes of them and names the bytes cut.
 func TestWhatTheWorkersOhMyPiWroteIsCarriedCutToTheBound(t *testing.T) {
 	t.Parallel()
 	const mark = "pane-chose:"
@@ -1780,8 +1763,6 @@ func TestALongRequestsBlockedWriteEndsAtTheRPCTimeout(t *testing.T) {
 	}
 }
 
-// A request's bound also covers its wait for the writer. A request whose context ends while
-// another frame holds the writer writes no frame, and the shim reads nothing of it.
 func TestARequestWhoseBoundEndsBeforeItsWriteWritesNoFrame(t *testing.T) {
 	conn, shimEnd := pipeConn(t, 2*time.Second)
 	conn.negotiated = true

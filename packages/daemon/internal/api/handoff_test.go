@@ -1628,12 +1628,6 @@ func (c *turnClock) fire(after time.Duration) int {
 	return len(due)
 }
 
-// A task whose publish the listener refused is not a task the agent read, whichever way it was
-// refused: stored for a session that is not the claim's, or held by no live session at all. The
-// refusal leaves the task unread, so the claim serves no run, and what becomes of a completion
-// arriving in whatever turn of the agent's own follows is decided by the task the claim still
-// holds rather than by the refusal: a task the route can place in the issue's current work — its
-// own generation and its own phase — carries the run and the entry that completion is recorded
 func TestACompletionInAForeignTurnIsNotTheRefusedTasksRun(t *testing.T) {
 	t.Parallel()
 	otherHolder := func(taskPublish) (string, error) { return "ses_tester_elsewhere", nil }
@@ -1851,9 +1845,6 @@ func takenTask(t *testing.T, h *harness, c liveClaim, task supervise.RequestDeli
 	startsTaskTurn(t, machine, c.token, task.ID)
 }
 
-// A worker whose task was never read — a publish the listener refused, a send that waited for a
-// connection, an adoption that failed — does the phase's work anyway, in whatever turn follows,
-// and its claim serves no run to attribute the completion to. Refusing it costs the
 func TestHandoffCompleteAdoptsTheRunOfTheTaskTheClaimIsHolding(t *testing.T) {
 	t.Parallel()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)

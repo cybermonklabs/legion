@@ -180,17 +180,6 @@ func TestTheDeliveryHoldEndsOnceWhenARetirementReplyIsLost(t *testing.T) {
 	}
 }
 
-// The retirement of a stopped phase's task holds to the rules a standing publication, a turn that
-// took the task and a relaunch's record keep, in each state those rules leave the task in. A task
-// whose publish is still leaving waits for the send (ErrTaskSending) and goes once it has settled.
-// A task published and not yet taken goes, so the return's own start
-// is published at once rather than held behind the retired publication, and a card of the retired
-// task the agent takes later takes nothing: the return's task waits for its own card, and the end
-// of the turn that read the retired card publishes nothing again. A task a turn has taken goes,
-// and that turn runs on as no task's turn and its end publishes nothing. A task a death took back
-// from its turn goes, and the record of that death, which the task would have carried in front of
-// itself, is published alone, as at every drop of sendPending's; the return's own start then
-// reaches the worker with nothing in front of it.
 func TestRetiringAStoppedPhasesTaskHoldsToTheStandingTakenAndRelaunchRules(t *testing.T) {
 	t.Parallel()
 	const run, stoppedEntry = 5, 3

@@ -29,14 +29,8 @@ type StreamHello struct {
 	AgentSecrets *AgentSecretsIdentity
 }
 
-// StreamTurnStart is a run of the agent starting (stream.TurnStart). It names no task: the agent
-// takes a task by writing its card (StreamCardTaken).
 type StreamTurnStart struct{ Claim claim.Token }
 
-// StreamTurnEnd is a run of the agent ending (stream.TurnEnd). Continues is Oh My Pi's word that
-// the run is not the last of its turn: the next run follows at once and reads what the ended run
-// took too late to read itself, an Envoy card among them, so the turn, and the task it took, go
-// on. The zero value is a run that ends its turn.
 type StreamTurnEnd struct {
 	Claim     claim.Token
 	Continues bool
@@ -59,9 +53,6 @@ type StreamTaskIdle struct {
 	Key          string
 }
 
-// StreamCardTaken is the agent writing an Envoy card into its session (stream.CardTaken): the
-// card's message_end, naming the Envoy message it shows by event id. A card whose event id is the
-// one the pending task's publication was stored under is the agent taking that task (cardTaken).
 type StreamCardTaken struct {
 	Claim   claim.Token
 	EventID string
@@ -85,9 +76,6 @@ type StreamToolStep struct {
 	ConnSequence uint64
 }
 
-// StopReason is why the model stopped (stream.Answered.StopReason): a run whose last answer
-// stopped on "error" ended on the provider's failure, so a task that run took is owed still
-// (classifyTaskTurnEnd).
 type StreamAnswered struct {
 	Claim      claim.Token
 	Model      string
@@ -97,13 +85,6 @@ type StreamAnswered struct {
 
 type StreamClosed struct{ Claim claim.Token }
 
-// TaskPublished is a send's publish of the pending task answered 200 for the claim's own session,
-// posted by the send's own goroutine: the listener stored the task for the holder of the claim's
-// role (notify.Stored). Key is the dedupe key it went under (taskKey), Hash the hash of its text
-// (textHash, Delivery.PublishedHash), and News what the task it carried said of the approved
-// design, which a take of that message credits (cardTaken).
-// send is the attempt that posted it: a task keeps its delivery id across
-// its sends, so only the attempt tells a forgotten send's outcome from a newer one's (fenceOutcome).
 type TaskPublished struct {
 	Claim      claim.Token
 	Generation uint64
@@ -115,7 +96,6 @@ type TaskPublished struct {
 	send       *sending
 }
 
-// TaskPublishFailed leaves the task owed: it was refused or the publish outcome is unknown.
 type TaskPublishFailed struct {
 	Claim      claim.Token
 	Generation uint64
@@ -272,7 +252,6 @@ type RequestRegister struct {
 	PluginContract int
 }
 
-// RequestReady is the agent saying it can take a task.
 type RequestReady struct {
 	Claim      claim.Token
 	Generation uint64

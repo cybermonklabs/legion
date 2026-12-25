@@ -29,9 +29,6 @@ var (
 	ErrNoModelTotals = errors.New("the shim's hello did not offer its launch's model totals")
 )
 
-// A refusal of a token request is runtime.ErrTokenRefused. A workspace-read refusal from
-// Oh My Pi is wrapped as runtime.ErrShimCannotReadWorkspace only at WorkspaceWork, since the
-// shim's own refusal of a read uses the same command.
 type RefusedError struct {
 	Claim   claim.Token
 	Command string
@@ -119,9 +116,6 @@ func (c *Conn) Negotiate(ctx context.Context) error {
 
 func (c *Conn) Sequence() uint64 { return c.seq }
 
-// GetState reads the agent's turn and startup state. An answer that does not say whether a turn
-// is running is an error, never "not streaming": the supervisor uses an idle answer to end a
-// turn whose end it did not read (supervise's askTurnOver).
 func (c *Conn) GetState(ctx context.Context) (runtime.ConnState, error) {
 	if err := c.Negotiate(ctx); err != nil {
 		return runtime.ConnState{}, err

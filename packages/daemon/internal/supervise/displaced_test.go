@@ -96,12 +96,6 @@ func TestAReplacementWithAHeldSuspensionSuspendsTheClaimChargingNothing(t *testi
 	}
 }
 
-// reports the end of the turn it was in before the runtime reports its process gone. The hold the
-// replacement's last word put on the process (HoldForPodReplacement) keeps the task of that turn
-// through that end, and through the round's end: nothing is retired and nothing is sent to the
-// dying process. The displacement then takes the task back, and the relaunch resumes the claim's
-// own session and is sent the task behind the sentence of its turn cut off. Without the hold, the
-// turn's end retires the task, and the relaunched process is sent nothing.
 func TestAReplacementsHoldKeepsTheCutOffTurnsTaskForTheRelaunch(t *testing.T) {
 	t.Parallel()
 	const task = "push work 2 and verify"

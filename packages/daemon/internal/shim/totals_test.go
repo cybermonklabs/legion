@@ -279,8 +279,6 @@ func TestTheShimCountsEachCallOfItsLaunchByModel(t *testing.T) {
 	}
 }
 
-// The get_state the shim sends the harness itself is the shim's: the harness's answer to it does
-// not reach the daemon. Each read of the totals and the ready frame send one.
 func TestTheShimKeepsTheAnswersToItsOwnGetState(t *testing.T) {
 	t.Parallel()
 	path := socketPath(t)

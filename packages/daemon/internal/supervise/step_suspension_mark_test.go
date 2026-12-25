@@ -143,15 +143,6 @@ func TestAHeldStepSuspensionCarriesItsMarkAndATakeoverClearsIt(t *testing.T) {
 	})
 }
 
-// A running claim that records no agent takes the start's agent as that session's once the task
-// reached the session: the listener stored its publish for the claim's own session
-// (taskPublished), not before the adoption and the publish run. A publish that fails records
-// nothing, so the agent is never recorded for a task that reached no session. The control, a
-// stored publish, records it, and so does a take the agent wrote before the publish's answer
-// reached the machine, in each place that answer can find it: in the turn that took it, after
-// that turn's end, and after a turn that ended on the provider's failure. The fault: the agent was
-// recorded before the publish went out, so a failed send left it recorded for a task the session
-// never saw.
 func TestTheAgentIsRecordedOnlyOnceTheTaskReachedItsSession(t *testing.T) {
 	t.Parallel()
 	task := RequestDeliver{Claim: testToken, ID: "outbox:30", Task: "carry the work on", Phase: phase.Implementing,

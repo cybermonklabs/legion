@@ -336,12 +336,6 @@ func TestARelaunchSentenceComesBeforeAProviderErrorNote(t *testing.T) {
 	wantSays(t, sent.Message, "Each background job that you started stopped with that process.")
 }
 
-// The record is told at the take of a message that carried it, and only there. A publish is the
-// message on the holder's subject, which the agent may never take, so a sentence marked told at the
-// publish could reach nobody. A take of a message this machine did not publish — one an earlier
-// daemon published, taken after a restart — tells nothing either, since this machine knows nothing
-// of what that message carried, and the next task carries the sentence again: told twice, never
-// not at all.
 func TestARelaunchSentenceIsToldOnlyAtConfirmation(t *testing.T) {
 	t.Parallel()
 	t.Run("a take of a message an earlier daemon published", func(t *testing.T) {
@@ -390,14 +384,6 @@ func heldAtRelaunch(t *testing.T, task string) (*harness, string) {
 	return h, relaunchSentence(c.EndedWork, true) + "\n\n" + task
 }
 
-// A take taken back takes back the telling it made (untellBy). A relaunched worker holds a task
-// that was not in the cut turn, so it is not Interrupted, and the ready publishes it behind the
-// record's sentence. The agent takes its card, which tells the record by that delivery, and the
-// turn ends on the provider's failure: a provider error is a model call that failed, often the
-// turn's first, so the agent may never have read the message, and the confirmation goes, and the
-// telling with it, in the store as in memory (taskErrored, takeBackPending). The task published
-// again after the ladder's wait carries the sentence again, in front of the provider error's, and
-// the take of that message tells it.
 func TestARelaunchSentenceIsToldAgainWhenItsConfirmationIsTakenBack(t *testing.T) {
 	t.Parallel()
 	const task = "implement the plan"
@@ -430,15 +416,6 @@ func TestARelaunchSentenceIsToldAgainWhenItsConfirmationIsTakenBack(t *testing.T
 	h.wantEndedTold(true, again.DeliveryID, "once the card of the message published again was taken")
 }
 
-// A take stands at a let-go for what it told: the card is the agent writing the message into its
-// session, so the agent read the sentence the message carried. The turn that took the re-sent task
-// is then cut off — its process dies in it, a held suspension's deadline stops it, or a stale
-// address replaces its process (interrupted) — and keeps the telling it made. The let-go that ends
-// that turn writes a record of its own, which is new words and untold, and the record it replaces
-// is never read as untold first, which would join the old record's subagent into the new one
-// (recordEnd, joined): every claim write from the take on holds the old record told by that take's
-// delivery until the new record takes its place, and the new record names only what the new
-// let-go ended.
 func TestARelaunchSentenceStaysToldWhenTheTurnThatReadItIsInterrupted(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -510,12 +487,6 @@ func TestARelaunchSentenceStaysToldWhenTheTurnThatReadItIsInterrupted(t *testing
 	}
 }
 
-// A let-go of an idle process whose last task a take told the record of, and whose turn's end
-// settled that task, writes a record of that launch alone: launch 1's record stays told by the
-// settled task's delivery in every claim write until the let-go's record takes its place, so it is
-// never read as untold and joined into the new one (recordEnd, joined). The next process holds no
-// task, so it is sent the daemon's own delivery of the new record, naming none of launch 1's
-// subagents.
 func TestARelaunchSentenceToldByASettledTaskIsNotJoinedIntoTheNextLetGo(t *testing.T) {
 	t.Parallel()
 	const task = "implement the plan"

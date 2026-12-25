@@ -132,12 +132,6 @@ func (r *unansweredSuspend) Suspend(ctx context.Context, loc runtime.Locator) er
 	return r.Runtime.Suspend(ctx, loc)
 }
 
-// never leaves a live claim with no process for the rows that act on one. A lifecycle that already
-// refuses retires nothing: the claim keeps its process and is charged nothing more. One that
-// begins to refuse while the stop waits out its grace refuses a relaunch whose process is gone:
-// the claim is left suspended by the daemon, running nothing. Either way the operator's suspend,
-// the root's exit, and a stale plugin found once launches are allowed again are handled as on any
-// claim in that state.
 func TestARetirementWhoseRelaunchTheTreeLifecycleRefusesLeavesNoLiveClaimWithoutAProcess(t *testing.T) {
 	t.Parallel()
 	retirements := []struct {

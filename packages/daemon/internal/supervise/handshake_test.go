@@ -116,13 +116,6 @@ func confirmedEntryOne(h *harness) (queued, confirmed time.Time) {
 	return queued, confirmed
 }
 
-// A confirmation the daemon takes back did not finish the worker's task: a turn that took the task
-// and whose last run's answer stopped on the provider's failure (StreamAnswered.StopReason
-// "error") leaves its work owed, so the task goes back and its next attempt is published after the
-// ladder's wait. The handshake gives that confirmation back too, in
-// memory and in the store, so the state's `entryConfirmedAt` does not say the worker took a task
-// whose turn the provider cut off. The agent's take of the attempt is then the one recorded. A
-// death in the turn is TestADeathKeepsTheHandshakesConfirmationOfATake's.
 func TestATakenBackConfirmationIsTakenFromTheHandshake(t *testing.T) {
 	t.Parallel()
 	t.Run("a provider error ends the turn that took the task", func(t *testing.T) {
@@ -162,11 +155,6 @@ func TestATakenBackConfirmationIsTakenFromTheHandshake(t *testing.T) {
 	})
 }
 
-// (interrupted), and the handshake keeps the confirmation of the agent's take: the take is the
-// agent's own card of the task's message, which no other input writes, so the worker did take
-// that entry. A turn that begins while the task's publish is in flight takes nothing, so the
-// handshake records no confirmation for it, and the death leaves it so: the state's
-// `entryConfirmedAt` never says the worker took an entry it may never have read.
 func TestADeathKeepsTheHandshakesConfirmationOfATake(t *testing.T) {
 	t.Parallel()
 

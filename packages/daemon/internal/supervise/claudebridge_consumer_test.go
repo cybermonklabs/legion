@@ -510,11 +510,6 @@ func TestClaudeBridgeSettlesTheFirstTaskWithoutAnAnswer(t *testing.T) {
 	}
 }
 
-// Through the real bridge, stream and Machine: when a Stop is pending for the turn of a task's
-// delivery and an interrupted foreign result arrives before the task's own final row, the
-// background abort never becomes a provider error or a take: the task's step writes no card, its
-// delivery is answered not taken, the task stays owed, its message delivered again is taken and
-// retired cleanly, and Stop withdraws the captured queued person Send.
 func TestClaudeBridgeCapturedInterruptionLeavesTheTaskUntaken(t *testing.T) {
 	t.Parallel()
 	r := startBridgeConsumer(t, "LEGION_BRIDGE_CONSUMER_MODE=stop-interrupted-own-final", "LEGION_BRIDGE_CONSUMER_OWN=cancelled")

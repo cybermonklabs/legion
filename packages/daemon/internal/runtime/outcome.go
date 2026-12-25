@@ -1,7 +1,5 @@
 package runtime
 
-// Outcome is an event that can charge a claim's budget. The site that learns the fact names
-// the outcome, and supervise.Charges decides whether to count it.
 type Outcome string
 
 const (

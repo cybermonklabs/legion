@@ -101,28 +101,18 @@ func (p *HTTPPublisher) Publish(ctx context.Context, topic, message string, payl
 	return answer.stored.Holder, err
 }
 
-// Stored is what PublishStored learns from the listener's 200: the holder, the event ID
-// the holder's card names, and whether the stream already held the copy under the dedupe key
-// (Duplicate). With Envoy-Reads: key-taken, the 200 of a repeat names the stored copy's event ID.
 type Stored struct {
 	Holder    string
 	EventID   string
 	Duplicate bool
 }
 
-// TaskPublisher is the publish of a task to the role its claim holds: Publish's request, answered
-// with what the 200 says of the stored message (Stored) rather than its holder alone.
 type TaskPublisher interface {
 	PublishStored(ctx context.Context, topic, message string, payload any, dedupeKey string) (Stored, error)
 }
 
-// ErrUnreadAnswer means a PublishStored 200 does not identify the stored task. The listener
-// may have stored it, so the caller keeps the outcome unknown.
 var ErrUnreadAnswer = errors.New("unread task publish answer")
 
-// PublishStored sends Envoy-Reads: key-taken so the caller can match the answer to the holder's
-// card even after retrying the publish. An unreadable 200 or one without a holder or event ID
-// returns a zero Stored and an error wrapping ErrUnreadAnswer.
 func (p *HTTPPublisher) PublishStored(ctx context.Context, topic, message string, payload any, dedupeKey string) (Stored, error) {
 	answer, err := p.publish(ctx, topic, message, payload, dedupeKey, publishStored)
 	return answer.stored, err

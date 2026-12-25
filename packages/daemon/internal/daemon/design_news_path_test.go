@@ -558,14 +558,6 @@ func TestATesterThatCompletesInTheTurnItsNewsWaitsBehindLeavesThatNewsToTheRevie
 	r.wantTold("after the reviewer's turn confirmed its task", pathRoot, record.AudienceHolder, 5, false)
 }
 
-// INFRA-3522's condition 3. A reviewer that has finished the turn of its phase task has its tasks
-// held back for its pod (Deps.DeliveryWaits) when a person approves version 5, so the news task the
-// reconcile queues for it is composed while the gate stands open, and says opened, and waits. A
-// writer then saves version 6, which closes the gate again, before the hold ends. The send after
-// the hold is when the task is published, and the send renders it again from the record: the
-// sentence says the gate closed and names version 6, with its reviewer, and says nothing of an
-// opening that no longer stands. The approval of version 5 still stands below version 6, so its
-// item is still told, and the take raises it.
 func TestANewsTaskComposedWhileTheGateStoodOpenAndSentAfterALaterVersionClosedItSaysClosed(t *testing.T) {
 	t.Parallel()
 	r := newNewsPathRig(t, 4, pathMember{key: pathRoot, at: phase.Testing})

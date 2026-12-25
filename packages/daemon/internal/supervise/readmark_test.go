@@ -8,12 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// A task's read mark says a worker may have read it, which is what lets a completion from a turn
-// that took no card of it be attributed to that task. The listener's 200 that stores the task's
-// message for the claim's own session sets it (taskPublished): the agent may read that message from
-// then on. A publish no live session holds, or one stored for another session, reached no agent
-// this claim can hear, so it marks nothing. The process a relaunch starts is published the task,
-// and that publication marks it.
 func TestOnlyAStoredPublicationMarksTheTaskRead(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -270,14 +264,6 @@ func servingEntryOne(t *testing.T, h *harness) {
 	}
 }
 
-// The entry a claim is read on through a turn is the entry the completion route weighs every
-// completion of that turn against (ServingAt, rule 8 of the workflow core's report): read on the
-// entry before the task's, the worker's completion of the task is refused HANDOFF_STALE_ENTRY and
-// the worker is told to wait for a task it is already working. A turn that takes the task's card
-// is the task's, so the claim is read on the task's own entry through it, and the turn's end
-// serves that entry.
-// The control is a turn that takes no card, the agent's own: the task's publication is no take,
-// so the claim stays on the entry it served, and the task waits for its card past that turn.
 func TestATurnIsReadOnTheEntryOfTheTaskItTook(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

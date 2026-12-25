@@ -163,8 +163,6 @@ func TestHTTPPublisherAnswersTheHolderTheListenerStoredTheMessageFor(t *testing.
 	}
 }
 
-// The event ID in a task's publish answer is the one the holder's card names, including when
-// the stream already held a copy under the dedupe key.
 func TestHTTPPublisherPublishStoredAnswersTheEventIDAndRepeatOfTheStoredMessage(t *testing.T) {
 	for _, tc := range []struct {
 		name   string

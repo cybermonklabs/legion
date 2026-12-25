@@ -7,7 +7,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
 )
 
-// The one place each message of a delivery is composed (Delivery.message) ends each task of the
 func TestEachTaskOfTheReviewerIsSentEndingWithTheDaemonsSentence(t *testing.T) {
 	t.Parallel()
 	const task = "Continue. Phase: reviewing. Reason: as requested. Last reviewed commit: 5ab0c1d2e3f405162738495a6b7c8d9e0f1a2b3c."

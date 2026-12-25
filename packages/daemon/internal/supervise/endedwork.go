@@ -34,8 +34,6 @@ type EndedWork struct {
 	ToldBy                     string                 `json:"toldBy,omitempty"`
 }
 
-// Tells is whether the next message to this claim's agent must still carry the record: a let-go
-// recorded something and no take has confirmed a message that carried it.
 func (e EndedWork) Tells() bool { return e.Cause != "" && !e.Told }
 
 func (e EndedWork) joined(newer EndedWork) EndedWork {

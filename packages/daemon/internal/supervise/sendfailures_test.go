@@ -24,7 +24,6 @@ func readyHarness(t *testing.T) *harness {
 	return h
 }
 
-// An unknown outcome or a publication to another session says nothing about the agent.
 func TestFailedTaskPublishesChargeNoBudget(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

@@ -88,10 +88,6 @@ func TestAnInterruptedTasksNoteIsTheEndThatCutItsLastTurn(t *testing.T) {
 	}
 }
 
-// The interrupted turn took the task, so the agent read it, and the task keeps that read mark while
-// it waits for the relaunch: for a claim that has served no run, it is what attributes a
-// completion reported before the re-send is taken to the task's run (ServingRun), where a task
-// that lost it would have that completion refused.
 func TestAnInterruptedTaskKeepsItsReadMarkUntilTheResend(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -111,10 +107,6 @@ func TestAnInterruptedTaskKeepsItsReadMarkUntilTheResend(t *testing.T) {
 	}
 }
 
-// A task published and not yet taken when the process died was never run, so the relaunched agent
-// is sent it as it was: nothing was interrupted. The let-go lapses its publication, so the task is
-// published again under the same key, which reaches the relaunched session's holder as a message of
-// its own or the resumed session as a repeat of the one it may still take.
 func TestATaskNotYetBegunWhenTheProcessDiedIsResentAsItWas(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)

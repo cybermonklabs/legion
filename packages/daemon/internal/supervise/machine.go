@@ -403,11 +403,6 @@ type ClaimView struct {
 
 func (c Claim) treeRoot() bool { return claim.IsTreeArchitect(c.Role, c.Issue, c.Tree) }
 
-// Event is everything that reaches a machine: RuntimeObservation, the stream's agent facts
-// (StreamHello, StreamTurnStart, StreamTurnEnd, StreamToolStep, StreamAnswered, StreamCardTaken,
-// StreamClosed), a publish outcome (TaskPublished, TaskPublishFailed), Timer,
-// StalePlugin, the pod round's events, ResumePause, and the requests. The transition table has a
-// row or a named ignore for every one in every state.
 type Event interface{ isEvent() }
 
 type Store interface {
@@ -1329,9 +1324,6 @@ func HoldsTaskOf(pending *Delivery, generation uint64, at phase.Phase) bool {
 	return HoldsTask(pending) && pending.Generation == generation && pending.Phase == at
 }
 
-// Otherwise the owed route could owe the worker a look it has not begun. The agent's take of the
-// task's card confirms the task (takeTask); a turn of the agent's own confirms nothing. The look's
-// two-hour bound is the backstop (workflow.CheckLookBound).
 func (c Claim) ServingCheck() CheckLook {
 	return serving(c.Pending, deliveredCheckLook, c.ServingCheckLook, c.servedAnything(), c.openRoundHoldsTask())
 }
@@ -3693,13 +3685,6 @@ func HoldsRole(state ClaimState, by SuspendSource) bool {
 	return true
 }
 
-// SaidReady is whether a claim in state has an agent that said it can take a task: ready, working
-// The plugin claims the Envoy role as soon as the ready request answers. There can still be a
-// short window with no holder for the new session, including while the plugin retries a 503
-// after 1, 2, 4 and 8 seconds. The listener refuses a keep: false publish to a role no live
-// session holds with 404 (notify.ErrNoHolder).
-// A kept role message can wait for the role's next live
-// holder instead (internal/daemon's publishKeptToRole).
 func SaidReady(state ClaimState) bool {
 	return state == StateReady || state == StateWorking || state == StateIdle
 }

@@ -19,28 +19,15 @@ type Hello struct {
 	AgentSecrets *AgentSecretsIdentity
 }
 
-// TurnStart is OMP's agent_start. It names no task: which task a turn reads is the card the agent
-// writes in it (CardTaken), and placing the two is the supervisor's rule.
 type TurnStart struct {
 	Claim claim.Token
 }
 
-// TurnEnd is OMP's agent_end: a run of the agent is over. Terminal is whether it is the last run
-// of its turn (shimwire.AgentEnd.Terminal): a run that is not is followed at once by the next
-// run, which reads a message or an Envoy card the ended run took too late to read itself.
 type TurnEnd struct {
 	Claim    claim.Token
 	Terminal bool
 }
 
-// CardTaken is the agent writing an Envoy card into its session: the message_end of a custom
-// message of pi-envoy's (customType envoy-message), or the one the Claude Code bridge writes in
-// its place when Claude Code takes the card. EventID is the event id of the Envoy message the
-// card shows (message.details.event_id), which the daemon's publish of a task was answered with,
-// so it names the task the agent took. A card is written in the place the agent reads it: inside
-// the run that reads it, or folded in between runs ahead of the run that reads it. It is the
-// moment pi-envoy answers the card done, so a card the shim's backlog held while no daemon was
-// connected reaches the next connection in the same order.
 type CardTaken struct {
 	Claim   claim.Token
 	EventID string

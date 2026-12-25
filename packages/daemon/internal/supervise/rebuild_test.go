@@ -1032,11 +1032,6 @@ func TestNothingReadsARefusedDecisionBeforeTheRead(t *testing.T) {
 	}
 }
 
-// A claim rebuilt over a row that holds a published task no take confirmed publishes it no more and
-// asks its agent nothing, as a daemon start does for a restored claim: the row keeps the event id
-// of the publication (Delivery.EventID), so the publication stands, and a send again would be a
-// repeat of one message, which the agent never reads twice. Here the claim is idle, the task
-// published, and the write of the take's confirmation is refused.
 func TestARebuiltClaimPublishesItsStandingTaskNoMore(t *testing.T) {
 	t.Parallel()
 	h, s := refusingHarness(t, queuedClaim())

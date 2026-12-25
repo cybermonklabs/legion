@@ -1216,11 +1216,6 @@ func TestTheBridgeNamesClaudesModel(t *testing.T) {
 	}
 }
 
-// The end the bridge writes for a step of the turn's own that failed names the model that last
-// answered the worker's conversation, kept from an earlier turn where the failed one had no answer
-// of its own: it is how the daemon reads that the provider failed the task's turn. Another turn's
-// failure, here a background task's, names none, even after an answer: that failure is the other
-// turn's, which its own report carries.
 func TestAnOwnFailureNamesTheLastAnswersModelAndAnotherTurnsNone(t *testing.T) {
 	r := newRig(t, "-p", "--resume", sessionID)
 	r.task("t1", "models claude-own-1")
@@ -1316,12 +1311,6 @@ func (r *rig) turnFrames() []string {
 	}
 }
 
-// Each delivery Claude Code takes is written to the shim as Oh My Pi writes an Envoy card its
-// session took, naming the delivery's event id (claude-envoy writes the Envoy message's event id
-// as the inbox id), in the turn that took it: one that starts a turn after that turn's start, one
-// queued in a turn as that turn's next step before its end, and one that arrives in a turn
-// Claude Code started by itself, whose last step has passed, inside the next turn, which the
-// bridge starts for it. So the daemon places each take in the turn that reads the task.
 func TestATakenDeliveryIsItsCardInsideTheTurnThatTookIt(t *testing.T) {
 	t.Run("a delivery that starts a turn", func(t *testing.T) {
 		r := newRig(t, "-p", "--resume", sessionID)
@@ -1373,9 +1362,6 @@ const (
 	commandBlockUnfinished = "replay command-block-unfinished.jsonl"
 )
 
-// A command's block between turns is no turn of anyone's: the daemon is told of no agent_start
-// and no agent_end for it. The command's `init` is not a turn Claude Code started by itself, and
-// its `result` ends nothing, so the task's turn is the one turn the daemon sees.
 func TestACommandsBlockBetweenTurnsIsNoTurn(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, "-p", "--resume", sessionID)
@@ -1429,9 +1415,6 @@ func TestATornCommandBlockLeavesALaterTurnWorking(t *testing.T) {
 	}
 }
 
-// `completed` not — ends no step of the bridge's. An Envoy delivery can start a turn inside the
-// open block. The command's own result must not end that turn: a delivery answered errNotTaken is
-// sent to the agent a second time.
 func TestACommandStillRunningEndsNoStepTheBridgeStarted(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, "-p", "--resume", sessionID)
@@ -1724,9 +1707,6 @@ func inboxPathOf(t *testing.T, r *rig) string {
 	return ""
 }
 
-// Every request the bridge does not answer itself is refused by name and with no code. A prompt is
-// one: a task reaches Claude Code as an inbox delivery, so a prompt frame starts no turn and reaches
-// Claude Code not at all.
 func TestUnknownRequestsAreRefusedByName(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, "-p", "--resume", sessionID)

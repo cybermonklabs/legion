@@ -335,7 +335,6 @@ func TestAProcessThatDiesWhileItsSuspensionWaitsIsSuspendedNotRelaunched(t *test
 	h.wantCalls("Suspend", 1)
 }
 
-// The turn's terminal end still runs the held stop.
 func TestAFailedPublishLeavesAWorkingClaimsHeldSuspensionInPlace(t *testing.T) {
 	t.Parallel()
 	h := newBareHarness(t)

@@ -123,12 +123,6 @@ func TestEveryAbandonmentIsRecordedWithItsOwnReason(t *testing.T) {
 	}
 }
 
-// A publish the listener refused reached nobody, so the abandoned session is still owed to the
-// fresh agent: the task stays queued and the claim and the store both still record the sentence
-// as untold. The publish that goes carries it again, and the agent's take of that message is what
-// marks it told — not the publish, which says only that the message waits on the holder's subject
-// — so the task after it is the task alone. Marking it at the send would omit those details
-// from the first task the fresh session actually takes.
 func TestARefusedPublishLeavesTheAbandonedSessionStillToBeTold(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -170,13 +164,6 @@ func TestARefusedPublishLeavesTheAbandonedSessionStillToBeTold(t *testing.T) {
 	}
 }
 
-// The abandoned session's sentence is told at the take of the message that carried it, by the
-// rule the record of a let-go follows (confirmCarrying). A turn of the fresh agent's own takes no
-// card of it, so the abandonment is still untold after that turn, and the publication stands, so
-// nothing goes again. The agent's take of the task tells it, by that delivery. A provider error
-// that ends the turn which took it leaves the task owed: the confirmation goes back, and the
-// telling with it, so the task's next publish names the session again, and the take of that
-// message tells it.
 func TestAnAbandonedSessionsSentenceIsToldAtTheTake(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)

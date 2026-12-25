@@ -497,14 +497,6 @@ func TestARelaunchRecordsTheWorkAnOlderReportSawOfAProcessThatDiesIdle(t *testin
 	}
 }
 
-// A turn a take opens on an idle claim starts, for the claim, at that take (takeTask): the agent
-// folded the task's card into its session between runs, ahead of the run that reads it, and the
-// daemon read no agent_start before it, so the take is its first word that the turn exists
-// nothing running, or a subagent — and was then published a task, whose card it took with no run
-// started. The process dies in that turn. The record names the turn and the task, says the daemon
-// has no report of it (EndedWork.Reported false) and keeps the old report's background work, so
-// the task taken back is sent naming the subagent the old report named, saying that the daemon has
-// take, saying nothing runs: it is the turn's own, counted as a report, and the task goes back
 func TestARelaunchRecordsAReportOlderThanATakesTurnAsNoReport(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

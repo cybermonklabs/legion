@@ -452,7 +452,6 @@ func TestAnOwnStopNamesTheLastAnswersModel(t *testing.T) {
 	r.expect("agent_end", nil)
 }
 
-// The same process takes the next task and delivery in the same session.
 func TestAStoppedTurnEndsOnceWithNoProviderFailure(t *testing.T) {
 	t.Parallel()
 	r := newReportingRig(t, "--resume", sessionID)

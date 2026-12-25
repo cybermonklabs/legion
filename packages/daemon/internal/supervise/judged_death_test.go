@@ -271,10 +271,6 @@ func TestAnEndThatCutOffNothingKeepsTheWordsOfAnEarlierDeathStillUntold(t *testi
 	}
 }
 
-// A death died decided and told — its task taken back, sent again and taken by its card in a turn
-// — and then ended by a read that found the process running leaves its record of the launch told
-// and outlived (EndedWork.Outlived). The process ran on, so a later end of it that cuts off the
-// turn it is in is that end's own to record and to tell: recordEnd records it afresh, with its own
 func TestAnEndAfterARunningReadRecordsTheTurnItCutsOff(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -788,13 +784,6 @@ func landsAFalseDeath(t *testing.T, h *harness, ran string) string {
 	return c.EndedWork.Cause
 }
 
-// A death's take-back replaces the message the agent took: the task keeps its id, and goes again
-// under the key the take-back gave it (renewPublishKey), so a card of the message the take-back
-// replaced, read before the task goes again, takes nothing, and the end of that turn on the
-// provider's failure keeps no provider error for a task no turn holds. After a read finds the
-// process running, the turn's end publishes the task again behind the sentence of a task sent
-// again, with no provider-error note and no retry's wait; the card of that message takes it, the
-// end of its turn settles it, and nothing is published twice.
 func TestACardOfTheMessageADeathReplacedTakesNothingUntilTheTaskGoesAgain(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -832,33 +821,6 @@ func TestACardOfTheMessageADeathReplacedTakesNothingUntilTheTaskGoesAgain(t *tes
 	h.wantPrompts(sent + 1)
 }
 
-// A false death's take-back undoes the telling of the take it takes back, so a read that finds the
-// process running puts the told record of an earlier launch's end that the death's record kept
-// back untold, and the next message tells it. Launch G-1 dies of its memory limit, either in its
-// task's turn, in which a subagent ran, whose take-back marks the task interrupted and out of
-// memory, or ready, holding its task published and not taken, a plain-cause death of a role
-// holding its task that leaves the task unmarked. The turn of relaunch G takes the task's card
-// behind G-1's sentence, which tells G-1's record, and the daemon restarts before that turn ends.
-// A death of G then comes, its relaunch refused by the lifecycle recheck and its take-back
-// landed: its record replaces G-1's told record and keeps it (EndedWork.Earlier), and the
-// take-back stores it untold (interrupted). A read finds G running and puts it back
-// (reportedProcess). G's turn ends, on the provider's failure or clean, with no task to keep or
-// settle. Its end sends the task again behind G-1's sentence, the out-of-memory note G-1's marks
-// give and the sentence of a task sent again (Delivery.message, Tells), and that message carries
-// G-1's record. Then:
-//   - a later death of G in the turn that takes that message: the take tells G-1's record, so the
-//     later death's record is its own, and the next process is told that death.
-//   - G's pod ended from outside it with nothing running, before a card of that message is
-//     taken: G-1's record still tells, the end leaves it (leaveRecord), and the relaunch tells it.
-//
-// Each message after the restart is compared whole with main's text for the same events, where a
-// with that sentence replaced by G-1's end, by the later death's in the next process's message, and
-// with the sentence of a task sent again in the first. Where the run with no false death sends
-// messages, those are the same less the note of the provider error of the turn the landed
-// take-back replaced. Where that turn ended clean, that run sends nothing, and the task sent again
-// repeats G-1's end.
-// no message carries, and the task sent again goes behind the sentence of a task sent again alone,
-// which fails every row at its first message.
 func TestATaskSentAgainTellsTheEarlierEndWhoseTellingItsTakeBackUndid(t *testing.T) {
 	t.Parallel()
 	const oomDetail = "the pod's roles container was OOMKilled"

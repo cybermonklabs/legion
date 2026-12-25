@@ -212,14 +212,6 @@ func TestAClaimServingARetroKeepsItAcrossARestartAndARelaunchOfItsSession(t *tes
 	}
 }
 
-// A claim that owes a look and a retro serves them in turn, and each report is routed to its own
-// handler. A task queued during the running turn of the other kind is published into that turn,
-// takes the taken delivery onto the claim as what it was left serving, and leaves that marker
-// standing until the queued task's own card takes it: the look's report is still the look's while
-// the retro waits, and the retro's the retro's while a look waits. The taken look then takes the
-// retro back, so a report from its turn that names no check is no retro's. The taken retro leaves
-// the look on the claim, as a phase task does: only a completion's checkOpenedAt makes it a report
-// on that look, and the look is what such a report is attributed to.
 func TestARetroAndALookOfOneClaimAreServedInTurn(t *testing.T) {
 	t.Parallel()
 	opened := time.Date(2026, 11, 25, 6, 0, 0, 0, time.UTC)
@@ -478,10 +470,6 @@ func TestASendWithNoConnectionRequeuesWithoutACharge(t *testing.T) {
 	}
 }
 
-// The agent's own turns — an Envoy notice's, which a tree publishes while its workers boot — are
-// not its take of the task the daemon published: they charge nothing and publish nothing again
-// while the publication stands. The first published task supplies the run for answers, but
-// only its card takes it.
 func TestTurnsOfTheAgentsOwnChargeNothingAndLeaveTheTaskUntaken(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -564,9 +552,6 @@ func TestAForeignTurnDoesNotConfirmADeliveryNeverSent(t *testing.T) {
 	}
 }
 
-// A task delivered while the agent is in a turn of its own is published at once: the agent reads
-// its card at its next step, so nothing holds the task for the turn's end, and that end publishes
-// nothing again.
 func TestADeliveryDuringAForeignTurnIsPublishedAtOnce(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -586,9 +571,6 @@ func TestADeliveryDuringAForeignTurnIsPublishedAtOnce(t *testing.T) {
 	}
 }
 
-// A publish that does not reach the agent while it is in a turn of its own — one stored for another
-// session — is charged nothing, leaves the task unread and untaken under its id, and goes again at
-// that turn's end.
 func TestAFailedPublishDuringATurnGoesAgainAtTheTurnsEnd(t *testing.T) {
 	t.Parallel()
 	for _, failure := range []struct {
@@ -622,9 +604,6 @@ func TestAFailedPublishDuringATurnGoesAgainAtTheTurnsEnd(t *testing.T) {
 	}
 }
 
-// A turn of the agent's own can start and end while the task's publish is in flight. The turn
-// takes nothing, so its end retires nothing, and a publish that then fails leaves the task
-// untaken and owed rather than being retired unsent.
 func TestAForeignTurnThatEndsBeforeItsSendFailsRetiresNothing(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -652,9 +631,6 @@ func TestAForeignTurnThatEndsBeforeItsSendFailsRetiresNothing(t *testing.T) {
 	}
 }
 
-// The same race, and the operator suspends the idle claim before the publish's outcome comes. The
-// suspension lets the process go and forgets the send: the operator's suspension keeps the task,
-// and it is still owed, untaken, for the resume to publish.
 func TestASuspensionWhileTheSendIsInFlightKeepsTheTaskOwed(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -717,9 +693,6 @@ func TestAForgottenSendOutcomeDoesNotEndANewerSendOfTheSameTask(t *testing.T) {
 	}
 }
 
-// A provider error whose take-back write failed still leaves the task owed: the ladder's publish
-// keeps the task's delivery id, under the key named by the message the turn took, since that
-// message is written into the session already.
 func TestARetryWhoseTakeBackWriteFailedKeepsItsID(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -909,10 +882,6 @@ func TestAnOperatorsTaskSurvivesASuspensionAndGoesOnResume(t *testing.T) {
 	}
 }
 
-// The agent's take writes the claim and the delivery, and a daemon can die between them. A claim
-// recorded working beside its delivery unconfirmed is a task a restart reads as untaken while the
-// turn that took it runs: its publication stands, so nothing publishes it again, and that turn's end
-// settles nothing, so the phase waits. The two writes go together.
 func TestAConfirmationDoesNotSurviveHalfWritten(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)

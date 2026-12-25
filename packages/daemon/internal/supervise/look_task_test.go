@@ -518,18 +518,6 @@ func TestAnEndedLooksTaskGivesWayToTheNextTask(t *testing.T) {
 	}
 }
 
-// TestAnEndedLooksTaskLeftOnAStoppedClaimIsRetired holds each row of the state table for a
-// production check look's task whose look ended while the claim held it. RetireLookTask leaves a
-// taken task for its turn's end, and that end retires it, whatever suspension lands there. A death
-// takes a taken task back from its turn (interrupted), and a suspension leaves an untaken one
-// pending: either is then unconfirmed on a suspended or failed claim that publishes nothing, and
-// the decision there retires it once the look fence answers that its look ended (settle,
-// lookHolds). A look that still holds, a send in flight, a claim still working, idle or ready, and
-// a fence that answers an error each keep the task.
-// the take, under the machine's lock: Deaths 2, nonzero
-// and below its limit (testLimits), so the seed alone relaunches and fails nothing. Each count is
-// read one field at a time right before the event, and the claim's failure text and launch
-// failures are read apart from them.
 func TestAnEndedLooksTaskLeftOnAStoppedClaimIsRetired(t *testing.T) {
 	t.Parallel()
 

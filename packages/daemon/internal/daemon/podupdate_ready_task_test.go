@@ -114,9 +114,6 @@ func TestAReplacedPhaseWorkerGetsItsUnfinishedTaskOnceWhenItsNewProcessIsReady(t
 	})
 }
 
-// A round can end right after the turn of the task the worker stopped to answer it. That turn's
-// end must not certify the task, and the round's end after it changes nothing of that: the
-// replacement's ready gives the task back.
 func TestAnUpdateAnswerRemainsUnfinishedAfterTheRoundEnds(t *testing.T) {
 	t.Parallel()
 	rig, task := aWorkerWithItsPhasesTask(t)
@@ -146,9 +143,6 @@ func TestAnUpdateAnswerRemainsUnfinishedAfterTheRoundEnds(t *testing.T) {
 	}
 }
 
-// The worker's answer can reach the daemon before the card of the task it holds. The task was
-// already published, so the turn that takes it later cannot certify that it completed
-// uninterrupted.
 func TestAnUpdateAnswerBeforeTheTurnFrameKeepsTheTaskOwed(t *testing.T) {
 	t.Parallel()
 	rig, task := aWorkerWithItsPhasesTask(t)

@@ -78,22 +78,6 @@ func (p PhaseCompletion) Matches(session string, generation uint64, current phas
 		p.Session == session && p.Generation == generation && p.Phase == current && p.PlanTask == task && p.Entry == entry
 }
 
-// Delivery is a claim's pending task: at most one per claim, persisted, and published to the
-// claim's role whenever the claim's process can take it (sendPending), whether or not its agent is
-// in a turn.
-// QueuedAt is when the task was handed to the claim; DeliveredAt is the latest publication of it
-// that the listener stored for the claim's session (taskPublished), and with it the daemon's answer
-// to whether the agent may have read this task; ConfirmedAt is the agent's take of it. A
-// publication is not a delivery — the session may never take the card — so only ConfirmedAt says
-// the task arrived. A confirmed delivery stays until the end of the turn that took it (turnEnded).
-// DeliveredAt is what a worker's read of its task is judged by wherever the claim has a run behind
-// it; a claim that has served no run at all is working the one task it holds whether or not that
-// mark is set (Claim.ServingRun).
-// The id is the daemon's and is the dedupe key the task is published under (taskKey). It names
-// the task entry, and the delivery keeps it across every send, take-back and rewrite of its text,
-// so one task is never two messages the agent could take twice: a send again to the same holder is
-// a repeat the listener answers from the message it holds, and that holder's session never shows
-// the message twice.
 type Delivery struct {
 	ID                      string
 	Task                    string

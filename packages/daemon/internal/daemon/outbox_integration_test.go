@@ -1136,12 +1136,6 @@ func TestTheWorkflowsTreeCloseIsNotPutToTheOperatorsPredicate(t *testing.T) {
 	}
 }
 
-// the delivery: the death of the process running the turn that took the task takes it back,
-// unconfirmed, under the id it keeps and a key of its own (supervise's interrupted,
-// Delivery.PublishKey). That is a task its agent may or may not have read, which is the state this
-// drop exists for, so the workflow's own task must still be dropped after the rewrite once its
-// issue has left the phase the task was queued for. A predicate that reads anything the retry
-// rewrites answers this wrong in production and green in a test that skips it.
 func TestAWorkflowTaskIsDroppedAfterItsRetryRewritesTheDelivery(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)

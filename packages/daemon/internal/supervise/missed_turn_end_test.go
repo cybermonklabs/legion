@@ -8,7 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// A sweep can recover an end lost at restart without treating the answer as a task's take.
 func TestAMissedEndOnARestoredTurnDoesNotTakeTheTask(t *testing.T) {
 	for _, tc := range []struct {
 		name      string

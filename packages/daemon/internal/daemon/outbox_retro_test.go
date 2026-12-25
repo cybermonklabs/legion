@@ -654,10 +654,6 @@ func TestARetroAfterACloseSurvivesARestart(t *testing.T) {
 	}
 }
 
-// A legacy production check can share the implementer with a retro. New checks can use only
-// the tester. The second task is published during the first turn and replaces its delivery, but
-// its card is taken only after that turn ends. Reports still route by what they name: the look
-// report names the check's opening time and look ID, while the retro report names neither.
 func TestARetroAndALookOfOneClaimAreServedInTurn(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

@@ -108,9 +108,6 @@ func runtimeRefusalReason(err error) string {
 	return ""
 }
 
-// A claim being compacted is working, and unlike a claim in a turn it is published nothing: a
-// newer task waits rather than being published into the compaction, a second compaction is
-// refused, and the end of the compaction is what publishes the task.
 func TestAClaimBeingCompactedIsPublishedNothingUntilTheCompactionEnds(t *testing.T) {
 	t.Parallel()
 	notices := 0
@@ -218,10 +215,6 @@ func TestACompactionWithNoInstructionsIsRefusedBeforeAnythingIsSent(t *testing.T
 	}
 }
 
-// A turn Oh My Pi starts as the compaction ends — an Envoy card's that the session took while it
-// was being compacted — leaves the claim working for that turn. Idling it there would leave the
-// daemon reading the agent as free while it works, and that turn's own end would then arrive at
-// an idle claim, where it means nothing. That end gives the claim back and publishes the owed task.
 func TestATurnThatStartsDuringACompactionKeepsTheClaimWorkingUntilItEnds(t *testing.T) {
 	t.Parallel()
 	notices := 0
@@ -1177,10 +1170,6 @@ func restartedMidCompaction(t *testing.T) *harness {
 	return h
 }
 
-// is. The restored claim holds no compaction (restartedMidCompaction), so nothing holds its task:
-// the hello publishes the owed task into that turn (reconnectedMidTurn, sendPending), as it would
-// to a ready claim, and the claim stays working. The agent takes the card at its next step, and
-// the end of that turn settles the task, with nothing published a second time.
 func TestARestartWhileASessionIsBeingCompactedPublishesTheOwedTaskIntoTheTurnItsAgentIsIn(t *testing.T) {
 	t.Parallel()
 	h := restartedMidCompaction(t)

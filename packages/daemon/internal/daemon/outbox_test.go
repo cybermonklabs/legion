@@ -3125,15 +3125,6 @@ func TestOutboxRetryStartForAPhaseTheIssueLeftRelaunchesNothing(t *testing.T) {
 	}
 }
 
-// A task handed to a claim waits as its pending delivery until the agent takes its card. An agent
-// already in the turn a human's steer started can finish the phase inside that turn without ever
-// taking the task's card. The worker stays live, so when that turn ends the task still stands
-// published to the claim's role, untaken: it was queued for a phase the issue has left, so the
-// turn's end drops it (StepStands, supervise's dropPendingFor) rather than leave its publication
-// standing, and the claim's next start, for the issue's next phase or round, hands the live worker
-// the new start's own task rather than the finished phase's — for the next round, or for retro once
-// the architect accepts the approved head, never "Phase: implementing" again — without relaunching
-// it.
 func TestAResidentWorkerIsHandedItsNewPhaseNotATaskLeftPendingFromTheLast(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

@@ -249,10 +249,6 @@ func reportNamesOf(t *testing.T, task string) (time.Time, string) {
 	return opened, lookID
 }
 
-// A tester that has served its testing run is handed the task of look 2 in a turn the agent began
-// itself, for an Envoy message or a result of its own background work, and the agent takes no
-// card of it. It stays the claim's untaken pending task, and a claim that served its testing run
-// serves no look from an untaken look task (supervise.Claim.ServingCheck).
 func TestAReportFromALookTaskNoTurnConfirmedIsRecordedAndRetiresItsTask(t *testing.T) {
 	t.Parallel()
 	h, engine, facts := lookIDHarness(t)

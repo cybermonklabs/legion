@@ -115,7 +115,6 @@ func TestAStaleEntrysCompletionDoesNotTakeTheNextTestingPhases(t *testing.T) {
 	}
 }
 
-// The second entry's task is published to the claim's role and the worker has not taken it: it
 func TestACompletionIsRefusedWhileTheNextEntrysTaskWaitsUnconfirmed(t *testing.T) {
 	t.Parallel()
 	h, _, _ := newEntryHarness(t)

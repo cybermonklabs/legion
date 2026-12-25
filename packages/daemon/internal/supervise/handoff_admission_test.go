@@ -7,14 +7,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The rows of this file are one boundary: the publish of the claim's task, the card that takes it
-// and the turn that card is read in, around a compaction, which is Oh My Pi's handoff. The handoff
-// aborts no turn, and a card the session takes while it runs is taken as any card is (cardTaken).
-// So whatever order the publish's answer, the card's take, its turn's end and the compaction's end
-// reach the machine in, the task is published once and its own card takes it — and a send that
-// ends before its publish leaves the task unsent, whatever turn runs.
-// An unrelated turn under compaction cannot take a task the listener refused; idle release
-// must keep the still-owed task.
 func TestAFailedPublishUnderTheHandoffStaysOwedThroughAnotherTurnAndAnIdleRelease(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -110,11 +102,6 @@ func releaseEveryPublish(t *testing.T, gate *publishGate) {
 	})
 }
 
-// The publish lands while the handoff runs, and the agent takes the task's card in a turn that
-// starts and ends before the compaction's end. The card is the take whatever the handoff does, so
-// it confirms the task: the worker calls the daemon inside that turn, and the entry those calls
-// serve is the confirmed task's. That turn's end settles the task once the compaction gives the
-// claim back, and the task is published once.
 func TestATaskPublishedUnderTheHandoffIsTakenByItsCardBeforeTheCompactionsEnd(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -140,10 +127,6 @@ func TestATaskPublishedUnderTheHandoffIsTakenByItsCardBeforeTheCompactionsEnd(t 
 	h.wantPrompts(1)
 }
 
-// The same publish, and the compaction's end reaches the machine before the card's take. The claim
-// given back does not publish the task a second time: its publication stands
-// (compactEnded, sendPending). The card taken then confirms the
-// task, and the end of its turn settles it.
 func TestATaskPublishedUnderTheHandoffIsPublishedOnceWhenTheCompactionEndsFirst(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -173,9 +156,6 @@ func TestATaskPublishedUnderTheHandoffIsPublishedOnceWhenTheCompactionEndsFirst(
 	h.wantPrompts(1)
 }
 
-// The ladder has just published the owed task when the
-// compaction starts. A handoff aborts no turn, so the card still takes the task during
-// compaction and the terminal end settles it. Publishing it again would present it twice.
 func TestACompactionTakenWhileTheOwedTaskIsPublishedLeavesTheTaskToItsCard(t *testing.T) {
 	t.Parallel()
 	notices := 0
@@ -214,10 +194,6 @@ func TestACompactionTakenWhileTheOwedTaskIsPublishedLeavesTheTaskToItsCard(t *te
 	h.wantPrompts(ladderSends + 1)
 }
 
-// The same publication, and Oh My Pi refuses the handoff at once, as the pinned build refuses one
-// asked for while a turn runs. The compaction's end gives the claim back with the card still to
-// take, and publishes nothing: the publication stands (compactEnded, sendPending). The card's take
-// and the end of its turn settle the task.
 func TestACompactionRefusedWhileTheOwedTaskIsPublishedPublishesItNoSecondTime(t *testing.T) {
 	t.Parallel()
 	notices := 0
@@ -251,8 +227,6 @@ func TestACompactionRefusedWhileTheOwedTaskIsPublishedPublishesItNoSecondTime(t 
 	h.wantPrompts(ladderSends + 1)
 }
 
-// Oh My Pi takes no card into a turn while it writes the handoff document, and the claim given back
-// does not publish the task a second time (compactEnded, sendPending).
 func TestTheBoundForTheTakeStartsAgainWhenTheCompactionEnds(t *testing.T) {
 	t.Parallel()
 	notices := 0
@@ -292,9 +266,6 @@ func TestTheBoundForTheTakeStartsAgainWhenTheCompactionEnds(t *testing.T) {
 	h.wantPrompts(ladderSends + 1)
 }
 
-// The agent takes the published task's card in a turn that starts while Oh My Pi still writes the
-// handoff and runs past the compaction's end, and nothing is charged however long the turn runs;
-// the end of the turn settles the task.
 func TestATurnThatTookTheTaskUnderTheCompactionIsChargedNothingPastItsEnd(t *testing.T) {
 	t.Parallel()
 	notices := 0
@@ -333,13 +304,6 @@ func TestATurnThatTookTheTaskUnderTheCompactionIsChargedNothingPastItsEnd(t *tes
 	h.wantPrompts(ladderSends + 1)
 }
 
-// The agent takes the task's card and its turn ends, all while the compaction keeps the claim
-// working, before the publish's own answer reaches the machine: the card names the event id that
-// publish stored, which the machine learns only from that answer. The card is kept for the answer
-// to match (Machine.cards), with the end of the turn that read it, so the answer takes the task and
-// settles it as the turn's end would have had the answer come first (taskPublished). The
-// compaction's end then retires the task: no task stays owed, the claim is idle, and nothing is
-// published again.
 func TestACardTakenBeforeItsPublishIsAnsweredUnderTheCompactionSettlesTheTaskOnce(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -383,10 +347,6 @@ func TestACardTakenBeforeItsPublishIsAnsweredUnderTheCompactionSettlesTheTaskOnc
 	h.wantPrompts(1)
 }
 
-// The send of a task is still on its way when the compaction is taken, and an Envoy turn starts and
-// ends while Oh My Pi writes the handoff. A turn's start takes no task (turnStarted), so neither
-// the turn's end nor the compaction's end retires it. The publish then fails, which takes nothing
-// back and charges nothing: the task is owed again rather than retired unsent.
 func TestAForeignTurnUnderTheCompactionRetiresNothingWhileTheSendIsInFlight(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)

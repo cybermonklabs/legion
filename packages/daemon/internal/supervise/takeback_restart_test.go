@@ -39,10 +39,6 @@ func TestAProviderErrorsTakeBackTheStoreRefusedSurvivesARestart(t *testing.T) {
 	}
 }
 
-// nothing, the claim goes idle with the task pending and untaken, and the sweep's Alive report
-// publishes the task once the store takes writes again, as a message of its own the agent can
-// take. The failed write leaves the attempt counted in memory, so the next provider error waits
-// for the second step of the ladder.
 func TestAProviderErrorsTakeBackHoldsWithoutARestart(t *testing.T) {
 	t.Parallel()
 	h, before := workingClaimBeforeTakeBack(t)

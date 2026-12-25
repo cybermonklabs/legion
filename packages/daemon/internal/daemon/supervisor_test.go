@@ -754,8 +754,6 @@ func (r *issueRig) take(token claim.Token, m *supervise.Machine, delivery string
 	}
 }
 
-// A publish in flight or a turn in another claim cannot hold a phase task, even when the
-// roles share a working copy. The send must not ask the runtime to change it.
 func TestAPhaseTaskGoesAtOnceBesideAnotherClaimsTurnOrSend(t *testing.T) {
 	t.Parallel()
 	for _, pair := range []struct {

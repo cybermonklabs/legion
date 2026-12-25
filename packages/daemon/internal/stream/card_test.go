@@ -9,12 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-// A run's frames carry what the supervisor needs to place a task the agent took over Envoy: the
-// card's message_end names the Envoy message it shows by details.event_id (CardTaken), an
-// assistant message names why it stopped (Answered.StopReason), and agent_end says whether its
-// run is the last of the turn (TurnEnd.Terminal; no member is terminal). They come in wire order,
-// so a card read at a run's last step, written ahead of the run that reads it, comes after the
-// end that is not terminal and before that next run's own end.
 func TestACardsEndNamesItsEventAndARunsEndSaysWhetherItIsTheTurns(t *testing.T) {
 	h := startListener(t, harnessOptions{})
 	p := h.connect(testToken)
@@ -51,11 +45,6 @@ func TestACardsEndNamesItsEventAndARunsEndSaysWhetherItIsTheTurns(t *testing.T) 
 	}
 }
 
-// A run Oh My Pi ends awaiting only background work (isTerminal false, awaitingAsyncWork true)
-// ends its turn: the agent has finished the turn's input, and the background job's result, if it
-// ever comes, starts a turn of the agent's own. Only a run whose end leaves a continuation queued
-// (isTerminal false with no async wait) is followed by the next run of the same turn
-// (omp://rpc.md, agent_end).
 func TestARunThatEndsAwaitingOnlyBackgroundWorkEndsItsTurn(t *testing.T) {
 	h := startListener(t, harnessOptions{})
 	p := h.connect(testToken)
@@ -81,10 +70,6 @@ func TestARunThatEndsAwaitingOnlyBackgroundWorkEndsItsTurn(t *testing.T) {
 	}
 }
 
-// Only a card that names its Envoy message is a take: a custom message of another type, a
-// notice pi-envoy writes under the card's type with no event id (its startup or fold wake), and a
-// card whose event id is no string push nothing, and the stream goes on reading. An agent_end
-// whose isTerminal is no boolean is a malformed frame, dropped with a line, and no run's end.
 func TestOnlyACardNamingItsEventIsATakeAndAMalformedEndIsNoEnd(t *testing.T) {
 	h := startListener(t, harnessOptions{})
 	p := h.connect(testToken)

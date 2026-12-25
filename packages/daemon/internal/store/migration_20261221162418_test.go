@@ -13,11 +13,6 @@ import (
 
 const deliveryEnvoyEventVersion = 20261221162418
 
-// The way back of 20261221162418_delivery_envoy_event (migrations.WayBack) goes up, back and up
-// again: on a database migrated to just below it, the migration, its way back and the migration
-// again leave the schema, the versions recorded, the triggers and every row as they stood before
-// the first application and after it. Each control leaves a column standing; the comparison must
-// say which column a rollback missed.
 func TestTheDeliveryEnvoyEventMigrationAndItsWayBack(t *testing.T) {
 	t.Parallel()
 	t.Run(strconv.Itoa(deliveryEnvoyEventVersion), func(t *testing.T) {

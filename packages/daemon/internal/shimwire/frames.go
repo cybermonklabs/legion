@@ -379,10 +379,6 @@ type NegotiateProtocol struct {
 	ProtocolVersion int    `json:"protocolVersion"`
 }
 
-// Prompt is Oh My Pi's `prompt` RPC command. The daemon never sends one: a task reaches the agent
-// as an Envoy card. The shim forwards it to the harness unchanged, as any frame it does not answer
-// itself, and the tmux runtime's stand-in Oh My Pi reads it as its test's way to start a turn
-// (runtime/tmux/testdata/omp-standin.go).
 type Prompt struct {
 	ID      string `json:"id"`
 	Message string `json:"message"`
@@ -410,26 +406,13 @@ type Handoff struct {
 	CustomInstructions string `json:"customInstructions"`
 }
 
-// AgentStart is OMP beginning a turn. It names nothing: which task a turn reads is the Envoy card
-// the agent takes in it.
 type AgentStart struct{}
 
-// AgentEnd is OMP finishing a run of the agent. Its real form carries the whole transcript, which
-// is why it is the frame that arrives chunked. IsTerminal and AwaitingAsyncWork are Oh My Pi's
-// word on whether the run is the last of its turn (omp://rpc.md, agent_end): IsTerminal false
-// means a continuation or an async delivery remains, and AwaitingAsyncWork true says the only
-// thing that remains is a background job's result. The Claude Code bridge writes neither, since
-// each of its runs is a turn.
 type AgentEnd struct {
 	IsTerminal        *bool `json:"isTerminal,omitempty"`
 	AwaitingAsyncWork *bool `json:"awaitingAsyncWork,omitempty"`
 }
 
-// Terminal is whether the run that ended is the last of its turn. Only a run that leaves a
-// continuation queued — a message or an Envoy card it took too late to read — is followed by the
-// next run of the same turn. A run that waits only on background work has finished its turn's
-// input: the job's result, if it ever comes, starts a turn of the agent's own, and a job that
-// never wakes the agent leaves no next run at all.
 func (f AgentEnd) Terminal() bool {
 	return f.IsTerminal == nil || *f.IsTerminal || (f.AwaitingAsyncWork != nil && *f.AwaitingAsyncWork)
 }

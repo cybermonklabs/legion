@@ -309,9 +309,6 @@ func TestACompletedPhaseTaskIsNotRepeatedOnTheSameSession(t *testing.T) {
 	}
 }
 
-// A turn whose end proves no successful settlement leaves the phase task owed on every return
-// path: an abort retires the task the turn took with no completion, so the come-back's ready gives
-// it the phase task again.
 func TestEveryComeBackDeliversOwedWorkWithinTwoMinutes(t *testing.T) {
 	t.Parallel()
 	for name, comeBack := range comeBacks {
@@ -561,9 +558,6 @@ func TestDaemonBootRecoversACompletionWithNoWorkRevision(t *testing.T) {
 	}
 }
 
-// A turn that took the task and ran no request to the provider — Oh My Pi ended its run before the
-// first request, as a cost cap or a missing route ends one, so no model answered — keeps its phase
-// task: its agent never read the task (supervise's turnLeftTaskUnworked).
 func TestAPromptThatRanNoTurnKeepsItsPhaseTask(t *testing.T) {
 	t.Parallel()
 	rig := newReadyWorkerRig(t)
@@ -581,9 +575,6 @@ func TestAPromptThatRanNoTurnKeepsItsPhaseTask(t *testing.T) {
 	}
 }
 
-// A turn whose end proves no successful settlement does not suppress the next phase task: an
-// abort retires the task with no completion, and a provider's error or a turn with no answer
-// keeps it owed.
 func TestAnUnprovenResultDoesNotSuppressTheNextPhaseTask(t *testing.T) {
 	t.Parallel()
 	for _, stopReason := range []string{"aborted", "error", ""} {

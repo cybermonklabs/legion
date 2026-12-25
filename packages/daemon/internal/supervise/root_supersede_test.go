@@ -134,11 +134,6 @@ func TestANewerEntrysTaskSupersedesARootArchitectsUnconfirmedTask(t *testing.T) 
 	}
 }
 
-// A published task whose card the agent has not taken is a task in the agent's hands: its
-// publication stands on the holder's subject, and the agent may take its card at any step. A
-// newer task put in its place would leave the agent working a task the claim no longer holds. So
-// the newer entry's task is refused, as any task behind an untaken one is, and the row that
-// carries it is retried.
 func TestARootArchitectsTaskWhosePublicationStandsIsNotSuperseded(t *testing.T) {
 	t.Parallel()
 	h := newHarnessOf(t, rootClaim())
@@ -164,8 +159,6 @@ func TestARootArchitectsTaskWhosePublicationStandsIsNotSuperseded(t *testing.T) 
 	h.wantPrompts(sent)
 }
 
-// (Delivery.SupersededBy). In each the older task is the one the agent is published once it comes
-// up.
 func TestAnUnconfirmedTaskTheRuleDoesNotReachStillRefusesANewerOne(t *testing.T) {
 	t.Parallel()
 	for _, held := range holdings {
@@ -225,10 +218,6 @@ func unheardRootTask(t *testing.T, task RequestDeliver) *harness {
 	return h
 }
 
-// (StartedBy), except one the start's own task supersedes: published there, the held task would
-// be the architect's first task and the start's own task would wait behind its turn. The start's
-// delivery then retires the held task unsent and queues its own, which is the first published. A
-// task is published at the start as before.
 func TestAStartReleasesTheHeldTaskUnlessItsOwnTaskSupersedesIt(t *testing.T) {
 	t.Parallel()
 	held, newer, noEntry := startTask(rootToken, 3, 1, 1), startTask(rootToken, 15, 2, 2), startTask(rootToken, 15, 2, 0)
@@ -297,11 +286,6 @@ func TestAnEntrysTaskRefusedBehindAWakesTaskIsSentOnceTheWakesTurnEnds(t *testin
 	}
 }
 
-// A start run against a tree root architect's claim publishes the task the claim held while its
-// root had no architect to hear it (StartedBy), and a held wake's task is one no start's own task
-// supersedes, whatever entry and run that task carries: the wake's task is the first published,
-// the start's own task is refused behind it and its row retried, and it is delivered once the
-// wake's turn is over.
 func TestAStartSendsAHeldWakeTaskBeforeItsOwnTask(t *testing.T) {
 	t.Parallel()
 	wake := wakeTask(3, 2)

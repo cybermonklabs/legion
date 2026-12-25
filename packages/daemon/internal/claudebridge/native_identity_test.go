@@ -266,8 +266,6 @@ func TestNativeStopIgnoresAnotherTurnsResult(t *testing.T) {
 	}
 }
 
-// A queued input's own named result ends its step, past another turn's result and a plugin
-// command's block opened meanwhile: neither is mistaken for the input's.
 func TestNativeOwnResultBelongsToItsInput(t *testing.T) {
 	b := identityBridge()
 	input, answer := identitySend(b, "task")
@@ -486,8 +484,6 @@ func TestNativeHeldFailureIsShownAndReportedOnce(t *testing.T) {
 	}
 }
 
-// A task whose step ends at its own final row, with no echo, on another turn's failure ran no
-// turn: it is answered not taken, so the daemon publishes it again, and the failure is judged
 func TestNativeTaskEndedAtItsFinalRowIsNotTaken(t *testing.T) {
 	for _, started := range []bool{false, true} {
 		for _, state := range finalStates {
@@ -863,12 +859,6 @@ func TestNativeTaskThatRanIsReportedByItsOwnResultThroughRun(t *testing.T) {
 	}
 }
 
-// Through Run: a turn whose last step ends on another turn's result is reported from its newest
-// own result, not its first. The task runs clean, a queued Send fails on the provider, and a
-// second queued Send's step ends on another turn's clean result: the turn's report carries the
-// Send's 529 and its words. A turn a person's Send started (it runs clean, then a queued Send's
-// step ends on another turn's 529) reports its own clean outcome once. Each turn's report is
-// numbered before the other turn's, whose result came after the turn's newest own result.
 func TestNativeTurnIsAnsweredByItsLastOwnResultThroughRun(t *testing.T) {
 	t.Parallel()
 	t.Run("task_own_clean_send_own_529_foreign_clean", func(t *testing.T) {
@@ -930,8 +920,6 @@ func TestNativeTurnIsAnsweredByItsLastOwnResultThroughRun(t *testing.T) {
 	})
 }
 
-// Through Run: a turn's report is numbered by its newest own result. The task runs clean and
-// task's turn and reports the other turn at 2; the Send's own result then ends after it, so the
 func TestNativeTurnReportIsNumberedByItsNewestOwnResultThroughRun(t *testing.T) {
 	t.Parallel()
 	t.Run("a_newer_own_result_leaves_the_reservation_unused", func(t *testing.T) {

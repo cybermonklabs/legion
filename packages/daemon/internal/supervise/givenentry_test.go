@@ -73,7 +73,6 @@ func TestARestartReadsTheGivenEntryAndTheServedEntryBack(t *testing.T) {
 	}
 }
 
-// A task of an entry no take confirmed never reached the worker, so its retirement puts
 func TestAnUnconfirmedRetirementMakesTheGivenEntryOwedAgain(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)

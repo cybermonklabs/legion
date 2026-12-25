@@ -786,9 +786,6 @@ func TestProjectReleaseLeavesAPodWhoseAskLandedAtTheBound(t *testing.T) {
 
 const releaseAskWaitsLine = "outbox update ask of the running project release waits: no live session holds the role yet"
 
-// The fixture makes a role report ready without taking its Envoy topic. The release's ask
-// waits for a holder until the bound. Once the session takes its topic the ask reaches it once,
-// the role answers, and the pod is deleted before the bound.
 func TestProjectReleaseAsksARoleWhoseSessionTakesItsTopicLate(t *testing.T) {
 	t.Parallel()
 	plan := idleRigPlan{TakeTurn: true, Unpushed: &idleRigReadUnpushed{Commits: 1}, AnswerRelease: true, WithholdRole: true}

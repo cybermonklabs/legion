@@ -23,10 +23,6 @@ func restoredRootTask() Claim {
 	return c
 }
 
-// A root architect's held task is not published while its root has nobody to hear it, and the
-// agent's own turn does not confirm it: nothing published this task, so no card of it can be
-// taken, and the decisions it names are told by its confirmation, so a confirmation would tell
-// and is published once the root has an architect to hear it again.
 func TestAStreamingAgentDoesNotConfirmARootArchitectsHeldTask(t *testing.T) {
 	t.Parallel()
 	restored := restoredRootTask()

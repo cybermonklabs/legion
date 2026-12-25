@@ -236,11 +236,6 @@ func TestAPauseHoldOverAWorkingClaimSurvivesAStartAndStopsItAtTheTurnsEnd(t *tes
 	}
 }
 
-// A pause's hold over a claim whose turn took its task and ended on the provider's failure stops
-// the claim at the turn's end and keeps the task: the error takes it back for its next attempt
-// (taskErrored), and the stop that follows keeps it and owes the role a launch for it, while the
-// ladder that would publish it again publishes nothing. A stop that retired the task as a finished
-// turn's would lose the role the task the provider refused.
 func TestAPauseHoldAtATurnThatEndsInAProviderErrorKeepsItsTask(t *testing.T) {
 	t.Parallel()
 	h, flag, stops := pauseHarness(t, queuedClaim())
@@ -271,13 +266,6 @@ func TestAPauseHoldAtATurnThatEndsInAProviderErrorKeepsItsTask(t *testing.T) {
 	h.wantPrompts(1)
 }
 
-// A pause's hold over a claim whose turn ends while the publish of its task is in flight stops the
-// claim at that end and keeps the task, untaken, with a launch owed for it: the turn took no card
-// of the task, so it finished none of it. The publish's answer reaches the machine on the send's
-// own goroutine and the turn's frames on the stream's queue, so the end can be decided first. The
-// answer that comes after it, lost, stored for another session or stored for the claim's own,
-// changes nothing of the stopped claim, and nothing publishes the task again while the pause holds
-// the claim.
 func TestAPauseHoldStopsAClaimAtTheEndOfATurnWhileItsTasksPublishIsInFlight(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1223,12 +1211,6 @@ func TestAWriteThatSettlesNoMarkLeavesAPauseStopOwed(t *testing.T) {
 	})
 }
 
-// The delivery a pause's stop writes records its publication, as every other write of a delivery
-// does: the event id of the message its publish stored (Delivery.EventID) and the news that
-// message carried (Delivery.Carried). The stop's transaction writes the claim's delivery
-// (internal/daemon's stopTx), so a row left without them would have a daemon built from it match
-// no card of the message the agent holds, and credit the task with no news. The claim here holds
-// a published task, and a stop the machine owes goes out with the write of the card's take.
 func TestAPauseStopsWriteOfTheDeliveryRecordsItsPublication(t *testing.T) {
 	t.Parallel()
 	answer := &designNewsAnswer{task: queuedTask, news: []byte(queuedNews)}

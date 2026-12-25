@@ -610,9 +610,6 @@ func TestAStartTakenOutByAnotherRolesStartStillStartsTheClaimTheProjectReleaseSt
 	}
 }
 
-// A claim no project release stopped keeps the outbox's rule for a role nobody holds.
-// Its row is published once, refused, and handled as its kind handles a role nobody holds
-// (nobodyHolds), including when a ready claim was listed but the release did not stop it.
 func TestADeliveryForAClaimNoReleaseStoppedEndsWhenNobodyHoldsItsRole(t *testing.T) {
 	t.Parallel()
 	for _, tc := range releaseDeliveries {

@@ -8,10 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 )
 
-// A replacement's hold is read back from the store by a restarted daemon before any turn's end can
-// retire the task it keeps: whether the restart comes with the hold put and the turn still running,
-// or after the dying process's turn ended under the hold, the end the new daemon reads leaves the
-// task confirmed for the displacement, which takes it back for the relaunch.
 func TestAReplacementHoldRestoresBeforeATurnsEndCanRetireItsTask(t *testing.T) {
 	t.Parallel()
 	for _, stage := range []string{"prepared", "turn end persisted"} {

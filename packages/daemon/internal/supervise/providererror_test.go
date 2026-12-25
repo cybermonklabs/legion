@@ -120,13 +120,6 @@ func TestAProviderErrorTurnKeepsItsTaskAndSendsItAgainOnAGrowingLadder(t *testin
 	}
 }
 
-// The turn's end decides the task it took and the turn reports decide the claim's run of provider
-// errors, whichever reaches the daemon first: the stream says which task a turn read and whether
-// its last run ended on the provider's failure, and the plugin's reports, numbered in the order the
-// turns ran, say what the provider answered (turnOutcome). A clean turn numbered before another
-// turn's refusal ends no run that refusal is part of, and a refused turn numbered after a clean
-// report counts like any other. The task is retired at a clean end and kept, with one send counted,
-// at an end on the provider's failure, whatever the reports count.
 func TestATurnsEndDecidesItsTaskAndItsReportsDecideTheRun(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -174,10 +167,6 @@ func TestATurnsEndDecidesItsTaskAndItsReportsDecideTheRun(t *testing.T) {
 	}
 }
 
-// A refused turn numbered before another turn's clean report counts in no run when the daemon
-// already holds that clean report, and counts like any other when it arrives first. Either way the
-// task its turn took keeps its own effect: an error that can clear is recorded, and the task is
-// kept with one send counted and sent again on the ladder; one that cannot fails the claim.
 func TestARefusedTurnBeforeACleanReportKeepsItsTasksOwnEffect(t *testing.T) {
 	t.Parallel()
 	const recordedLine = "supervise: a turn that ran no prompt of the daemon's ended in a provider error"
@@ -336,8 +325,6 @@ func TestOnlyAClientErrorThatIsNoCredentialNoTimeoutAndNoRateLimitHoldsTheIssue(
 	}
 }
 
-// controller's notice says what to raise. The class is the one the turn's report carries
-// (RequestTurnOutcome.Code).
 func TestACostCapClimbsTheLadderAndIsNamed(t *testing.T) {
 	t.Parallel()
 	var reasons []string
@@ -385,11 +372,6 @@ func TestANoRouteStopIsNamedByItsClassAndFailsNothing(t *testing.T) {
 	}
 }
 
-// Six turns in a row that no model may serve, each ending on the provider's failure and each with
-// the plugin's refused report of the same run, which reaches the daemon before the turn's end or
-// after it: each turn counts once in the run of provider errors, since its report judges it and
-// its end on the stream keeps its task and counts nothing. So the run reaches six at the sixth
-// turn, not the third, and is handed on once, naming the class.
 func TestSixNoRouteTurnsWithThePluginsRefusedReportsAreToldOnceAtTheSixth(t *testing.T) {
 	t.Parallel()
 	var reasons []string
@@ -541,8 +523,6 @@ func TestAWaitLeftArmedForAnOlderTaskHoldsNothing(t *testing.T) {
 	}
 }
 
-// Echoing the provider's words can repeat the refusal, so every retry note uses structured
-// fields alone, whatever the turn's report said.
 func TestTheResentTaskCarriesNoProviderText(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -568,9 +548,6 @@ func TestTheResentTaskCarriesNoProviderText(t *testing.T) {
 	}
 }
 
-// Only a run of provider errors is counted, and a turn reported with none ends the run. The
-// turn's end on the stream retires the task it took and says nothing of what the provider
-// answered, so the run waits for the turn's report.
 func TestATurnThatEndsWithNoProviderErrorEndsTheRun(t *testing.T) {
 	t.Parallel()
 	h := workingClaim(t)
@@ -753,13 +730,6 @@ func TestAFailureKeepsTheTaskTheLadderKept(t *testing.T) {
 	}
 }
 
-// The window the task the ladder kept is in once it is published again and before the agent takes
-// its card: no send of the machine's own is out, the task is not taken. The ladder's own wait went
-// when the timer fired, so nothing but this decides it.
-// The task is in the agent's hands there, so a newer task waits behind it (ErrDeliveryPending). A
-// task replaced in that window would be lost: its card is on the holder's subject, and the agent
-// would take and work it while the claim holds the task that replaced it, with the owed task's
-// outbox row already recorded as delivered.
 func TestANewerTaskDoesNotReplaceTheLaddersTaskOnceItIsPublished(t *testing.T) {
 	t.Parallel()
 	h := workingClaim(t)

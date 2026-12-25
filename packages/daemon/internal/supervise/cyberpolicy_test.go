@@ -39,16 +39,6 @@ func TestALateCyberPolicyReportLeavesTheLadderOfTheRacingTaskAsItIs(t *testing.T
 	}
 }
 
-// OpenAI's cyber_policy refusal ends only the turn that got it: the claim is not failed and its
-// session goes on, whatever status the refusal came with (a gateway relays it as a 503 or a 400,
-// and a host can record none), for the turn that took the claim's task and for one that took
-// none. Each is judged from its report (unpromptedTurnEnded), whose class the route that takes it
-// keeps (api's TestAnUnpromptedTurnsCyberPolicyCodeFailsNothingWhateverItsStatus). The turn that
-// took the task ends on the provider's error, so its task is taken back and goes to the same
-// session again at the ladder's first step, behind none of the provider's words (taskErrored). The
-// turn that took none counts in the claim's run of provider-error turns, and the task published
-// while it ran stands for the agent's take. The same refusal with a 400 and no class is the
-// control: it fails the claim on each path, so the reads below can see a failed claim.
 func TestACyberPolicyRefusalEndsOnlyItsTurnOnEitherPath(t *testing.T) {
 	t.Parallel()
 	type refusal struct {

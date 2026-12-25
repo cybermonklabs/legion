@@ -23,13 +23,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workerevent"
 )
 
-// A task's send intent is on the worker lane before its publish reaches the listener: with the
-// publish held at the listener's door, the lane holds the intent alone, naming the issue, the
-// role, the session, the delivery, the reason and the send. The listener's receipt is no delivery,
-// so it records no result: the send reads unknown. Only the take of the card of the task's own
-// message confirms the send, once, under the intent's send, session and delivery: a card of no
-// message of the task confirms nothing, and the same card taken again, in its turn or after the
-// task settled, confirms nothing more.
 func TestATasksIntentIsRecordedBeforeItsPublishAndOnlyItsCardConfirmsIt(t *testing.T) {
 	t.Parallel()
 	h := readyHarness(t)
@@ -77,9 +70,6 @@ func TestATasksIntentIsRecordedBeforeItsPublishAndOnlyItsCardConfirmsIt(t *testi
 	wantConfirmedOnce(t, events(), intent, "the settled task's card taken once more")
 }
 
-// A phase assignment's intent goes to the lane with its send_back, in one write (Deps.WorkerPrompt),
-// over the exact text the publish then carries, and before the publish; a task of no phase
-// assignment records its intent alone (Deps.WorkerEvent).
 func TestAPhaseAssignmentsIntentGoesWithItsSendBackOverThePublishedText(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -151,10 +141,6 @@ func TestAPhaseAssignmentsIntentGoesWithItsSendBackOverThePublishedText(t *testi
 	}
 }
 
-// The send a daemon recorded before its restart is the send the restarted daemon confirms: the
-// send names the session and the publication key, both of which the claim keeps, so the card the
-// shim's backlog replays to the new machine confirms the earlier daemon's send, and the restart
-// records no second intent.
 func TestAConfirmationAfterARestartNamesTheEarlierDaemonsSend(t *testing.T) {
 	t.Parallel()
 	h := readyHarness(t)
@@ -231,7 +217,6 @@ func TestATaskCardReadAtShutdownStillSettlesAfterRestart(t *testing.T) {
 	}
 }
 
-// Every task names why the daemon sends it: the cause its delivery holds, in this order, the
 func TestPromptReasonNamesWhyEachTaskIsSent(t *testing.T) {
 	implementing := Delivery{Phase: phase.Implementing}
 	for _, tc := range []struct {
@@ -495,9 +480,6 @@ func TestAnOwedPublishTimeoutResultSurvivesAClaimRebuild(t *testing.T) {
 	}
 }
 
-// A daemon that dies while a task's publish is on its way leaves the task's intent on the lane and
-// nothing else: the intent was written, durably, before the publish began, and no result was
-// recorded, so the send reads unknown.
 func TestCrashDuringPublishLeavesOutcomeUnknown(t *testing.T) {
 	if path := os.Getenv("WORKER_PROMPT_CRASH_EVENTS"); path != "" {
 		h := newBareHarness(t)

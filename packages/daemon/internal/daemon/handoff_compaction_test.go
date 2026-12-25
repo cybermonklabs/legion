@@ -311,11 +311,6 @@ func TestEachDoorShortensAClaimsSessionWithAHandoffAndSendsTheOwedTaskOnce(t *te
 	}
 }
 
-// A task published to the agent when the handoff is asked for, and whose card the agent has still
-// to take, is published once. The handoff aborts no turn: the pinned Oh My Pi refuses a handoff
-// while a turn runs (handoffRefusedInATurn), and the turn the card started is the task's, so its
-// take confirms the task and its end settles it. Taken back and published again, as the daemon
-// did around a `compact`, which aborts the turn, the task would reach the agent twice.
 func TestATaskPublishedWhenTheHandoffIsAskedForIsSentOnce(t *testing.T) {
 	t.Parallel()
 	for _, door := range handoffDoors() {

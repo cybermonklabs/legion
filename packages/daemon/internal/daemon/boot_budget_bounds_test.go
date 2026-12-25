@@ -781,10 +781,6 @@ func requireStored(t *testing.T, st *store.Store, token claim.Token, state super
 	}
 }
 
-// calls, one subtest (a row) for each: 1-6, 7a-7d, 8, 9, 10, 11a-11d and 12, each of which boots
-// call's deadline from bootCallBegan — rows 7b-7d and 11b-11d, the store calls inside a Handle,
-// Rows 1-6, 7a, 8-10, 11a and 12 set bootCall to 5 s; rows 7b-7d and 11b-11d to 2 s, less than
-//
 //nolint:paralleltest // each row holds its blocked call to end within half a second before and a second and a half after its bound, and the boot's failure to within two and a half seconds of it, windows of real time that the load of the package's parallel tests could push it past. Its rows run beside each other while it holds those tests back: each boots a daemon of its own, on a database, a port and a state directory of its own, and spends most of its time waiting out its bound on the test's lock or a runtime call.
 func TestBootBudgetEachClaimStepCallEndsAtItsOwnBound(t *testing.T) {
 	const bound, inside = 5 * time.Second, 2 * time.Second

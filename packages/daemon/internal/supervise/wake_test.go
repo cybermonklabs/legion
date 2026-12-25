@@ -1102,13 +1102,6 @@ func TestATaskDeliveredWhileALaunchWaitsItsTurnWaitsForTheProcessThatLaunchStart
 	}
 }
 
-// launch can still take the card of a task published to it before the park — the card
-// stands on the role's subject — and a task confirmed by that take is one settle retires as served
-// the moment the launch writes the claim launching, though the turn was cut off by the launch
-// itself (retirePending). So the launch's turn takes such a turn back before it lets the process
-// go, exactly as replaceProcess does before the relaunch it makes (interrupted): the task goes
-// back unconfirmed under its id, marked interrupted, and the resumed agent is told to carry on
-// from where the turn stopped.
 func TestATurnTheReplacedProcessConfirmedIsTakenBackAtTheLaunchsTurn(t *testing.T) {
 	t.Parallel()
 	const task = "implement the plan"

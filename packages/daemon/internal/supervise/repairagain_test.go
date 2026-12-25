@@ -43,9 +43,6 @@ func TestWhenTheRepairFailsAgainTheDecisionStillGoesOn(t *testing.T) {
 	}
 }
 
-// A card taken by a ready agent writes its claim working and its delivery confirmed in one
-// transaction. The repair must write both together and report the working transition only
-// once they land, since an unconfirmed delivery beside a working claim does not record the take.
 func TestAConfirmOwedWriteIsMadeWholeWithItsReport(t *testing.T) {
 	t.Parallel()
 	h, counted := newCountedHarness(t)

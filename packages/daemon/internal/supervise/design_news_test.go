@@ -121,9 +121,6 @@ func TestANewsOnlyTaskLeftWithNothingToSayIsRetiredUnsent(t *testing.T) {
 	h.wantState(StateReady)
 }
 
-// A daemon restarted over a ready claim holding a task an earlier daemon marked put to its agent,
-// whose news has nothing left to say, retires it at its first send rather than publishing it:
-// nothing confirms the retired task, so no told version rises for news the record no longer owes.
 func TestATaskWithNothingLeftToSayARestartHoldsIsRetiredUnsent(t *testing.T) {
 	t.Parallel()
 	restored := queuedClaim()
@@ -187,14 +184,6 @@ func restoredUnsentNews(t *testing.T, answer *designNewsAnswer, prompted bool) *
 	return h
 }
 
-// After a restart, a task carrying news that no publication carried is never confirmed by a turn
-// the agent started by itself: its confirmation records the news as taken, and only the agent's
-// take of a message that carried the news says the agent read it. A turn of the agent's own takes
-// nothing, wherever it comes: after the ready's send published the task, or before anything was
-// sent, in which case the turn's end publishes it. That holds for a task an earlier daemon's send
-// marked Prompted before its adoption or identity mint failed, which sent nothing. The task stays
-// unconfirmed through that turn, and the agent's take of its card confirms it, crediting the news
-// the message carried.
 func TestARestartNeverConfirmsANewsTaskNoPublicationCarriedByATurnOfTheAgentsOwn(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -237,9 +226,6 @@ func TestARestartNeverConfirmsANewsTaskNoPublicationCarriedByATurnOfTheAgentsOwn
 	}
 }
 
-// a turn, it is published into that turn at once, its news rendered at that send, and it names the
-// task the turn took as the one it replaces. The end of that turn takes nothing of it and publishes
-// nothing again: its publication stands, and nothing reads its news a second time.
 func TestATaskCarryingNewsQueuedInATurnGoesIntoItAsTheRecordReadsAtItsSend(t *testing.T) {
 	t.Parallel()
 	rendered := "Review the change. Issue: LEGION-209. Phase: reviewing.\n\nrendered at the send"
@@ -315,13 +301,6 @@ func newsCarryingStarts() []newsCarryingStart {
 	}
 }
 
-// A task that carries news is published once, and nothing publishes it again while that
-// publication stands — not the sweep, not the shim's hello — so nothing reads its news again
-// either. A turn that took it and ended on the provider's failure leaves it owed, and the attempt
-// published after the ladder's wait renders the news again from the record as it reads then
-// (currentNews): the item that stopped standing goes from the text and from the delivery, and the
-// take of that attempt credits only what its message told, which is what the store raises as taken
-// (the store's settleDesignNews).
 func TestATaskCarryingNewsIsPublishedOnceAndRenderedAgainForItsNextAttempt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range newsCarryingStarts() {
@@ -365,10 +344,6 @@ func TestATaskCarryingNewsIsPublishedOnceAndRenderedAgainForItsNextAttempt(t *te
 	}
 }
 
-// A task carrying news queued while the agent is in a turn of its own is published into that
-// turn, and a restart keeps the event id and the news of the message it stored. The end of that
-// turn, after the restart, takes nothing of it and publishes nothing again; the card of the
-// message, when the agent takes it, confirms the task crediting the news it carried.
 func TestARestartCreditsTheNewsOfATaskPublishedIntoATurnOfTheAgentsOwn(t *testing.T) {
 	t.Parallel()
 	tc := newsCarryingStarts()[0]

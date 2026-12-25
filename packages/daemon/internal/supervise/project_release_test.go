@@ -59,8 +59,6 @@ func TestTheProjectReleasesSuspensionRanksBetweenTheIdleReleaseAndTheDaemon(t *t
 	})
 }
 
-// A phase task queued on a claim survives the project release's suspension: the release leaves
-// the phase unchanged, and the next boot resumes the same session and republishes the task.
 func TestAProjectReleaseSuspensionKeepsThePendingPhaseTaskForTheBootsStart(t *testing.T) {
 	h := newHarness(t)
 	h.reach(StateReady)

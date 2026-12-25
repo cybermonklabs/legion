@@ -9,13 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-// ErrWorkerEventUnavailable is the daemon's store failing to record a task on the worker lane
-// before the task is published to Envoy (supervise's Machine.startSend wraps it around the error
-// the Deps.WorkerEvent hook gave, and around nothing else). No task is published that the lane does
-// not hold. Like a publish lost before the listener stored the task, it is charged nothing
-// before the task leaves, so the failure is no answer about this workspace or this agent — and the
-// delivery waits to be sent again. It is a sentinel of its own because, reported as a transport
-// loss, it sends the operator to the cluster's wiring while the daemon's store is what failed.
 var ErrWorkerEventUnavailable = errors.New("runtime: the task could not be recorded on the worker lane")
 
 var ErrNoAnswer = errors.New("no answer on the worker stream within the request's reply deadline")

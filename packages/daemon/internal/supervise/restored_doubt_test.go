@@ -121,22 +121,6 @@ func wantTaskSentToTheNextProcess(h *harness, id, task string, before int) {
 	}
 }
 
-// A confirmation the row holds is the agent's own take of the task's card, so a build of the
-// machine from that row settles the task at the end of the turn that took it, once, and publishes
-// nothing of it again. There is one row for each build from the store, and for each way the turn's
-// end reaches the rebuilt machine.
-//   - restart in the turn: the daemon restarts while the turn runs, and the turn's end is read.
-//   - a second restart in the turn: the same, restarted twice before the end.
-//   - restart after the turn: the turn ended while no daemon was connected; the hello's question
-//     finds the agent in no prompt and ends it (askTurnOver), and the end the shim then replays
-//     changes nothing.
-//   - a refused claim write in the turn: an unrelated claim write is refused, so the machine is
-//     built again over the stored row, which keeps the take, the read mark and the run the claim
-//     serves; the turn then ends in the write window after the read, and the task is retired in
-//     memory at once, its retirement written once the window ends.
-//   - the clean end's mark refused: the store refuses the turn's end's mark of the task's run
-//     (MarkDeliveryRan), so the machine is built again over the row, still working with the task
-//     taken; the sweep's question finds the agent in no prompt and ends the turn.
 func TestATakenTaskRestoredFromTheStoreSettlesAtTheEndOfItsTurn(t *testing.T) {
 	t.Parallel()
 	deliver := RequestDeliver{Claim: testToken, Task: "implement the plan", Generation: 7}
@@ -249,9 +233,6 @@ func TestATakenTaskRestoredFromTheStoreSettlesAtTheEndOfItsTurn(t *testing.T) {
 	})
 }
 
-// A process that dies in the turn of a taken task a restart restored takes the task back with it
-// (died, interrupted): the turn never finished, so the task is not retired as served, and the
-// relaunched process is published it once.
 func TestADeathInARestoredTurnPublishesTheTaskToTheRelaunchedProcess(t *testing.T) {
 	t.Parallel()
 	deliver := RequestDeliver{Claim: testToken, Task: "implement the plan"}
@@ -268,11 +249,6 @@ func TestADeathInARestoredTurnPublishesTheTaskToTheRelaunchedProcess(t *testing.
 	}
 }
 
-// The take writes the claim and the delivery together (confirmCarrying), and its write made again
-// does too: a delivery written taken beside a claim still ready is a turn a restart finds over,
-// and it would retire the task as served while the turn that took it still runs. Here the take's
-// write fails owed, the next decision writes it again, and the restarted daemon finds the claim
-// working with the task held for that turn.
 func TestAFailedTakeIsWrittenAgainWholeBeforeARestartReadsIt(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)

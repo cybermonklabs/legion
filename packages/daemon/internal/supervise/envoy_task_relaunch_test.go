@@ -2,15 +2,6 @@ package supervise
 
 import "testing"
 
-// A relaunch that resumes the session keeps its Envoy holder. The operator's suspension of a ready
-// claim, in no turn and with nothing running, ends no work worth telling (recordEnd), so the task
-// the resumed process is sent carries the text its first copy carried. A repeat under the delivery
-// id then shows the holder that same text, and it is what goes: the listener stores nothing for
-// it, and the first card, which the resumed session's consumer shows again, is the take, under its
-// own event id. The end of the turn that took it settles the task, and no new copy of it goes out.
-// Where the session shows that card before the claim says ready, as the relay of an unanswered
-// frame at the session's registration with Envoy does, the claim keeps the card for its ready,
-// which takes the task from it rather than publish it again.
 func TestAResumedSessionShownTheTasksUnchangedTextTakesTheFirstCardAndNoNewCopyGoes(t *testing.T) {
 	t.Parallel()
 	suspendedAndResumed := func(t *testing.T) (*harness, string) {

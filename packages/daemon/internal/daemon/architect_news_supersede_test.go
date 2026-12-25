@@ -16,13 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The old publication never stood or stopped standing when the process went. Its retirement ends
-// no credit: no take confirmed it, or the take-back ended the credit the confirmation made
-// (design_news_told_in). So the
-// architect's row still owes the news when the entry's task arrives, that task carries it, read
-// from the record when its start ran (the start executor's newsForStart), and the one task
-// published to the architect from then on is that task. Its take is the credit that takes the row
-// to version 5, once.
 func TestANewerEntrysTaskTakesTheUntakenNewsOfARootArchitectAndTellsIt(t *testing.T) {
 	t.Parallel()
 	token := mustClaimToken(t, pathRoot, claim.RoleArchitect)

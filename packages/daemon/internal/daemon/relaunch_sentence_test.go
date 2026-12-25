@@ -358,12 +358,6 @@ func TestARelaunchSentenceGoesInFrontOfTheDaemonLaunchedControllersStartMessage(
 	}
 }
 
-// A phase worker relaunched holding nothing is published the daemon's own delivery of the
-// sentence, and still gets its phase's resume task: the ready read the claim holding nothing
-// before that delivery was queued (finishReady), so the workflow queued the task's row. The agent
-// takes the sentence first, which tells the record, so the resume task takes the place of the
-// taken delivery as it was queued, published into the turn that took the sentence, naming the
-// delivery it replaces and carrying no sentence of the told record.
 func TestARelaunchSentenceDeliveryLeavesAPhaseWorkerItsResumeTask(t *testing.T) {
 	t.Parallel()
 	rig := newReadyWorkerRig(t)
@@ -409,9 +403,6 @@ func TestARelaunchSentenceDeliveryLeavesAPhaseWorkerItsResumeTask(t *testing.T) 
 	}
 }
 
-// When no publication of the relaunch sentence stands, the worker's resume task replaces that
-// delivery and carries the sentence in front of itself. The worker gets its work and the record
-// in one message.
 func TestARelaunchSentenceDeliveryGivesWayToAPhaseWorkersResumeTask(t *testing.T) {
 	t.Parallel()
 	rig := newReadyWorkerRig(t)

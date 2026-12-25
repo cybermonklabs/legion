@@ -85,8 +85,6 @@ func decodeCompaction(t *testing.T, recorder *httptest.ResponseRecorder) Compact
 	return answer
 }
 
-// A claim idle on the provider-error ladder keeps its session, has it compacted, and is published
-// the task it owes again — once, and only after the compaction, rather than at the end of a ladder
 func TestACompactionKeepsTheSessionAndSendsTheOwedTaskAgain(t *testing.T) {
 	t.Parallel()
 	for _, door := range compactDoors() {
@@ -147,7 +145,6 @@ func TestACompactionAsksOhMyPiForATextSummary(t *testing.T) {
 	}
 }
 
-// A claim that owes no task is published none: a root architect between turns has its session
 func TestACompactionSendsNoTaskToAClaimThatOwesNone(t *testing.T) {
 	t.Parallel()
 	h := compactHarness(t, nil)
@@ -640,7 +637,6 @@ func TestACompactionWhoseEndTheStoreWouldNotWriteAnswersTheStoreFailure(t *testi
 	}
 }
 
-// A claim that loses its process while its session is being compacted is published nothing by the
 func TestACompactionOfAClaimThatLosesItsProcessSaysItWasNotGivenBack(t *testing.T) {
 	t.Parallel()
 	h := compactHarness(t, nil)

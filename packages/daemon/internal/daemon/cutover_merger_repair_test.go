@@ -67,11 +67,6 @@ const cutoverIdleTick = 250 * time.Millisecond
 
 const cutoverEntrySweep = time.Second
 
-// A's merger gets the relaunch sentence at ready and a merging task from the outbox. The test
-// holds that start (cutoverStartHold) to check both orders. If the relaunch turn ends first, the
-// merging task reaches an idle claim with nothing to replace. If the relaunch turn still runs,
-// the merging task is published into it and names the delivery it replaces. The relaunch
-// sentence is told once in either order, because its card takes it before merging begins.
 func TestTheCutoverStartsTheMergersTheOldBuildLeftStopped(t *testing.T) {
 	t.Parallel()
 	t.Run("the relaunch turn ends before the merging task", cutoverBootsTwice)

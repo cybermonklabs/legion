@@ -74,8 +74,6 @@ func TestABackgroundResultsTurnIsNotTheTasksTurn(t *testing.T) {
 	}
 }
 
-// The ordinary turn, with no background work in it: the turn takes the task's card and ends, and
-// the delivery retires once, at that end, charged nothing.
 func TestATasksTurnRetiresItOnceAtItsEnd(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -100,11 +98,6 @@ func TestATasksTurnRetiresItOnceAtItsEnd(t *testing.T) {
 	h.wantBudgets(Budgets{})
 }
 
-// A task published while the agent is in a turn of its own, however long that turn runs, is
-// charged nothing: the agent takes its cards at its next step, which a long step holds back.
-// Charging that wait can cause repeated relaunches if the resumed session starts its own turn
-// before taking its task. The first published task supplies the run for answers, but a turn
-// without its card leaves it untaken.
 func TestATaskPublishedIntoATurnOfTheAgentsOwnIsChargedNothingWhileThatTurnRuns(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -142,11 +135,6 @@ func TestATaskPublishedIntoATurnOfTheAgentsOwnIsChargedNothingWhileThatTurnRuns(
 	h.wantCalls("Suspend", 0)
 }
 
-// A turn that took its task and whose last run ended on the provider's failure (the assistant's
-// stopReason "error") does not retire the task: the work the turn was given is still owed, so the
-// task goes back to waiting under its id and the same session is handed it again after the
-// ladder's first wait. providererror_test.go holds the ladder, the decision and the notice at
-// providerErrorRunTold; this case holds the line of endTaskTurn that keeps the task.
 func TestATurnWhoseWorkEndedInAProviderErrorDoesNotRetireItsTask(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)

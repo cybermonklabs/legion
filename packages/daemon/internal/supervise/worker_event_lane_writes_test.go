@@ -58,10 +58,6 @@ func TestALaneWriteTheDaemonsStopCutShortIsLoggedAtInfo(t *testing.T) {
 	}
 }
 
-// Every worker-event write runs under the bound of a decision's store call (Machine.bounded): the
-// intent before a publish, the timeout a publish's deadline records, and the confirmation of a
-// card's take among them, so a database that stopped answering holds neither the machine nor a
-// publish for the length of the outage.
 func TestEveryWorkerEventWriteIsBounded(t *testing.T) {
 	h := readyHarness(t)
 	if _, set := h.ctx.Deadline(); set {
@@ -90,9 +86,6 @@ func TestEveryWorkerEventWriteIsBounded(t *testing.T) {
 	}
 }
 
-// A task whose intent the lane cannot record is not published, and its failure is the store's:
-// logged under its own line at Warn, or at Info where the daemon's own stop cut the lane's write
-// short, never as a publish whose outcome is unknown, charged nothing, with the task still owed.
 func TestATaskTheLaneCannotRecordIsNotPublishedAndIsTheStores(t *testing.T) {
 	unrecorded := storeFailureLines{
 		failed:  "supervise: the worker lane did not record the task; the task was not published",

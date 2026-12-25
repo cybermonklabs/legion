@@ -251,9 +251,6 @@ func (r *freshSessionRig) wantsTheWorkerDiedAlone() {
 	}
 }
 
-// A non-retryable provider error fails the claim without holding the issue. The worker stream
-// reports an errored answer after the Envoy card's take, which keeps the task owed. The
-// refused-turn report supplies the HTTP status that fails the claim and reaches worker-died.
 func TestARefusal400FailsTheClaimAndLeavesTheIssueInItsPhase(t *testing.T) {
 	t.Parallel()
 	rig := newFreshSessionRig(t, nil)
@@ -275,8 +272,6 @@ func TestARefusal400FailsTheClaimAndLeavesTheIssueInItsPhase(t *testing.T) {
 	}
 }
 
-// The plugin's phase reminder takes no card. Its own refused-turn report must still fail the
-// claim on a 400, after the preceding card's successful turn has settled.
 func TestAPluginTurnRefused400FailsTheClaimAndLeavesTheIssueInItsPhase(t *testing.T) {
 	t.Parallel()
 	rig := newFreshSessionRig(t, nil)
@@ -309,9 +304,6 @@ func TestAPluginTurnRefused400FailsTheClaimAndLeavesTheIssueInItsPhase(t *testin
 	rig.wantsTheWorkerDiedAlone()
 }
 
-// Earlier refusals count toward the claim's run without failing it. After the last refusal
-// supplies a fatal status, an operator's retry resumes the same session and publishes the task
-// it still owes; opening a new session requires a separate choice.
 func TestTheOperatorsRetryOfARefusedClaimResumesItsSessionWithThePhaseTask(t *testing.T) {
 	t.Parallel()
 	rig := newFreshSessionRig(t, nil)

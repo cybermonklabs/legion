@@ -365,11 +365,6 @@ const (
 	envoyRelaunchEndedLine     = "supervise: the relaunch ended work the agent had running"
 )
 
-// TestAnUntakenTaskIsChargedAsAMissedTurnAndAfterTheRelaunchItsRepublishReachesTheSession holds,
-// for each case the file header names, that the listener stored the first publish of the task for
-// the session holding the claim's role, from the role's topic, under the task's delivery id, and
-// relayed it to that session's process; and then what the case says of the relaunch, the publishes
-// after it, the copies the stream holds and the take that settles the task.
 func TestAnUntakenTaskIsChargedAsAMissedTurnAndAfterTheRelaunchItsRepublishReachesTheSession(t *testing.T) {
 	t.Parallel()
 	names := []string{envoyRelaunchUnwritten}

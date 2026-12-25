@@ -409,13 +409,6 @@ func writeIdleRigJSON(w http.ResponseWriter, body any) {
 	_ = json.NewEncoder(w).Encode(body)
 }
 
-// things the rig's claims need: it registers with the daemon and reports ready over the worker
-// stream the shim speaks (packages/daemon/internal/daemon/daemon_test.go's shim), claims its role
-// on the Envoy listener and takes the session's messages from the session's own consumer over
-// NATS, takes each task among them as Oh My Pi takes a card (the card's message_end on the worker
-// stream, then the turn that works it), and records every message it is given — the daemon's
-// tasks and the consumer's other frames alike — with the rig.
-//
 //nolint:paralleltest // it is the idle rig role process and exits the test binary.
 func TestIdleRigRoleProcess(t *testing.T) {
 	rig := os.Getenv(idleRigURLVariable)

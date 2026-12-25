@@ -123,12 +123,6 @@ func TestPluginTurnsRefusedWithNoStatusFailNothingAndHandTheRunOnOnce(t *testing
 	}
 }
 
-// Refused task turns and refused plugin turns make one run: a worker whose task's turns are
-// refused with a 529 and whose reminders in between are refused too has its run handed on exactly
-// once, at the sixth turn of the run, whichever kind that turn is. A clean plugin turn ends the
-// run, as a clean turn of the task does, so six more refusals after it hand a run on a second
-// time. Each counts once, from its report: the stream's end of a task's refused turn keeps the
-// task and counts nothing (taskErrored).
 func TestARunOfRefusedTaskTurnsAndPluginTurnsIsHandedOnOnceAtItsSixth(t *testing.T) {
 	t.Parallel()
 	told := 0
@@ -164,10 +158,6 @@ func TestARunOfRefusedTaskTurnsAndPluginTurnsIsHandedOnOnceAtItsSixth(t *testing
 	}
 }
 
-// A clean report ends the run whether or not its producer marked it unprompted: the provider took
-// that turn, so five refusals, that clean turn and one more refusal make a run of one, and nothing
-// is handed on; counted across the clean turn, the run would reach six and be handed to
-// Deps.ProviderErrorRunReached.
 func TestACleanReportEndsTheRunWhetherItIsMarkedPromptedOrNot(t *testing.T) {
 	t.Parallel()
 	told := 0
@@ -294,9 +284,6 @@ func TestALateUnpromptedRefusalThatCannotClearStillFailsTheClaim(t *testing.T) {
 	}
 }
 
-// Five refused turns of the task, turns 1 to 5, make a run of five, and turn 8's refused plugin
-// turn makes it six and tells it once. Turn 7's clean report arrives after that and ends nothing,
-// since a later turn has reported (newestTurnOutcome); turn 6's refusal arrives last, behind that
 func TestALateUnpromptedRefusalBehindACleanReportDoesNotTellARunOfSixAgain(t *testing.T) {
 	t.Parallel()
 	told := 0
@@ -334,11 +321,6 @@ func TestALateUnpromptedRefusalBehindACleanReportDoesNotTellARunOfSixAgain(t *te
 	}
 }
 
-// The report of the turn that took the task and the stream's end of that turn reach the daemon on
-// two channels, in either order. The report, marked unprompted since no prompt of the daemon's
-// ran the turn, alone judges it (unpromptedTurnEnded); the stream's end, its last answer stopped
-// on the provider's error, keeps the task and counts nothing (taskErrored). So the turn counts
-// once in the run either way, and the task is kept either way.
 func TestATaskTurnsReportCountsOnceWhicheverSideOfItsEndItArrives(t *testing.T) {
 	t.Parallel()
 	for name, reportFirst := range map[string]bool{
@@ -401,12 +383,6 @@ func TestAPluginTurnReportOfAGenerationTheClaimLeftIsNotJudged(t *testing.T) {
 	h.wantRefusedRun(1)
 }
 
-// The notice at providerErrorRunTold says what the daemon does about the run: a task the last
-// turn took goes to the agent again after the ladder's wait (taskErrored), and nothing else is
-// sent again. The turn is judged from its report alone, which cannot tell a task's turn from a
-// reminder's, so the notice says the same for a run of refused reminders on an idle claim, which
-// owes no task, as for a run that a refused turn of the claim's task reaches six at
-// (TestTheSixthProviderErrorTurnInARowHandsTheRunOnOnce holds the model it names).
 func TestTheNoticeOfARunSaysOnlyATaskTheLastTurnTookGoesAgain(t *testing.T) {
 	t.Parallel()
 	var reasons []string

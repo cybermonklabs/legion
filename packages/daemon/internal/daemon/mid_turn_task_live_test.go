@@ -38,10 +38,6 @@ const (
 	midTurnHeldFailure   = "FAIL published-during-tool: the newer task was queued but not published while the tool was running"
 )
 
-// TestANewerTaskIsTakenAndSettledInTheRunningPaneLive joins the listener's receipt, the real
-// pane's Remote Procedure Call (RPC) transcript and the daemon's log and store by event and
-// delivery ID. Neither a later run taking the card nor a write without a card can pass.
-//
 //nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 func TestANewerTaskIsTakenAndSettledInTheRunningPaneLive(t *testing.T) {
 	runMidTurnTask(t, false)

@@ -19,8 +19,6 @@ const (
 	Tick            = "tick"
 )
 
-// Timeout leaves an Envoy publication's delivery unknown until its card is taken.
-// Closed remains a recognised outcome in recorded worker events.
 const (
 	Timeout = "timeout"
 	Closed  = "closed"
@@ -31,9 +29,6 @@ const (
 	StartResume = "resume"
 )
 
-// Event is one event of the worker lane: the fields its kind carries, the rest empty.
-// A task's prompt intent and confirming card take name the same delivery and send,
-// with one send per Envoy session and publication key. MarshalJSON writes each kind's fields.
 type Event struct {
 	ID         string `json:"-"`
 	Kind       string `json:"kind"`

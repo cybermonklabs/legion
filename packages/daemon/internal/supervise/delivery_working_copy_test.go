@@ -50,8 +50,6 @@ func TestATaskGoesAtOnceWhileAnotherClaimOfItsIssueIsInATurnInItsBranch(t *testi
 	}
 }
 
-// A task is published as queued. Neither a phase task of either branch nor a delivery of no
-// phase asks the runtime to write a working copy.
 func TestAPhaseOrOtherTaskDeliveryAsksTheRuntimeForNothing(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -79,8 +77,6 @@ func TestAPhaseOrOtherTaskDeliveryAsksTheRuntimeForNothing(t *testing.T) {
 	}
 }
 
-// Re-registering with the current contract releases a legacy plugin round. The publication
-// reaches a ready claim without starting a turn; only its card can take it.
 func TestReregisterReleasingAPluginRoundPublishesTheHeldTask(t *testing.T) {
 	h := newHarness(t)
 	h.reach(StateReady)

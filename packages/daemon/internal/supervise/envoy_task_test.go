@@ -161,10 +161,6 @@ func (h *harness) tasksSent() []handedTask {
 	return sent
 }
 
-// A task queued while the agent is in a turn of an older task goes to the agent in that turn:
-// nothing in the daemon holds it for the turn's end. The agent takes it at its next step, so its
-// text names the delivery it replaces, which tells the agent to drop the older task rather than
-// finish it first or mix the two. The older task's turn ending is no take of the newer one.
 func TestATaskQueuedMidTurnReachesTheAgentInThatTurnAndNamesTheTaskItReplaces(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -199,9 +195,6 @@ func TestATaskQueuedMidTurnReachesTheAgentInThatTurnAndNamesTheTaskItReplaces(t 
 	}
 }
 
-// Another role's turn holds nothing of a role's task: the tester's phase task goes while the
-// implementer of its issue is in a turn in the working copy they share, and the send changes no
-// working copy: it asks neither claim's runtime for anything.
 func TestAPhaseTaskGoesWhileAnotherRoleOfItsIssueIsInATurn(t *testing.T) {
 	t.Parallel()
 	implementer, tester := twoClaimsOfOneIssue(t)
@@ -286,13 +279,6 @@ func wantTaskSettled(h *harness, id, after string) {
 	}
 }
 
-// The task a turn took settles at the first end of a run that is the last of its turn after the
-// card that took it, in the stream's order. That one rule places a card in each place the agent
-// can read it: at the step after a run's last one, read by the next run of the turn; steered into
-// a run that a queued continuation follows, whose turn goes on in the next run; folded into the
-// session between runs, read by the run its wake starts; steered into a running run; and read
-// before the publish's own answer reached the daemon, whose run has ended by the time that answer
-// names the card.
 func TestATakenTaskSettlesAtTheEndOfTheTurnThatReadItsCard(t *testing.T) {
 	t.Parallel()
 	t.Run("a card read after a run's last step settles at the next run's end", func(t *testing.T) {
@@ -464,9 +450,6 @@ func TestAClaimBelowTheEnvoyTaskContractIsPublishedNoTaskUntilItsProcessIsReplac
 	}
 }
 
-// A card names the task it takes by the event id of its message: one that names the message of
-// another delivery, or one no publication of the pending task stored, takes nothing and settles
-// nothing, and the turn that read it ends with the task still owed.
 func TestACardNamingNoPublicationOfThePendingTaskSettlesNothing(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -487,10 +470,6 @@ func TestACardNamingNoPublicationOfThePendingTaskSettlesNothing(t *testing.T) {
 	}
 }
 
-// A daemon restarted while its published task waits for the agent's take keeps the event id of
-// the message the publish stored, so it publishes nothing again: the publication stands. The card
-// the agent wrote while no daemon was connected reaches the new daemon from the shim's backlog,
-// with the end of the turn that read it after it, and the task settles at that end.
 func TestARestartedDaemonTakesTheTaskFromTheCardTheBacklogReplays(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -516,10 +495,6 @@ func TestARestartedDaemonTakesTheTaskFromTheCardTheBacklogReplays(t *testing.T) 
 	}
 }
 
-// A turn that took the task and whose last run ended on the provider's failure (the assistant's
-// stopReason "error") leaves the task owed: it is kept, and after the ladder's wait it is published
-// again under a key of its own, since the message the turn took is written into the session
-// already. The card of that new message is its take, and the end of its turn settles it.
 func TestATaskWhoseTurnEndedInAProviderErrorGoesAgainUnderAKeyOfItsOwn(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -549,12 +524,6 @@ func TestATaskWhoseTurnEndedInAProviderErrorGoesAgainUnderAKeyOfItsOwn(t *testin
 	wantTaskSettled(h, "row-1", "the end of the turn that took the attempt's card")
 }
 
-// A worker whose process dies in the turn that took its task is relaunched as the same session,
-// whose Envoy holder is the same, and that session already holds the card it took. A publish of
-// the task under a key that holder was sent before is a repeat the listener and the stream drop,
-// so the agent would never be shown the task again. Each take a death undoes gives the task a key
-// of its own, built from the taken message's event id, so each relaunch is shown the task as a
-// new card, whose take settles it at its turn's end.
 func TestATaskAnInterruptionTookBackReachesTheResumedSessionUnderAKeyOfItsOwn(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -587,12 +556,6 @@ func TestATaskAnInterruptionTookBackReachesTheResumedSessionUnderAKeyOfItsOwn(t 
 	wantTaskSettled(h, "row-1", "the end of the turn that took the card of the last relaunch")
 }
 
-// A relaunch resumes the session, so the holder of the claim's role is the same, and the task the
-// relaunched process is sent carries a sentence the first copy did not (what the relaunch ended).
-// A repeat under the first key would show the holder the first copy's text, so the task goes under
-// a key named for its new text, with the same delivery id, and says it replaces the earlier copy.
-// Either card is the take: the first take decides the turn, and a take of the other card after
-// the task settled settles nothing and charges nothing.
 func TestATaskWhoseTextChangedGoesUnderAKeyOfItsTextAndEitherCopyIsItsTake(t *testing.T) {
 	t.Parallel()
 	const (
