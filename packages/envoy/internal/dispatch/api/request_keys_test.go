@@ -859,6 +859,64 @@ func TestAKeyedWriteBatchRunsTheCommitMark(t *testing.T) {
 	}
 }
 
+func TestASavepointRolledBackOverTheMarkingBatchLeavesTheKeyMarkedAtCommit(t *testing.T) {
+	t.Parallel()
+	var rig *keyedRig
+	rig = newKeyedRig(t, func(run int32, w http.ResponseWriter, r *http.Request) {
+		ctx := r.Context()
+		err := func() error {
+			tx, err := rig.database.Pool.Begin(ctx)
+			if err != nil {
+				return err
+			}
+			defer tx.Rollback(ctx)
+			if _, err := tx.Exec(ctx, "insert into keyed_rig_writes values ($1)", run); err != nil {
+				return err
+			}
+			savepoint, err := tx.Begin(ctx)
+			if err != nil {
+				return err
+			}
+			if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+				b.Queue("", "insert into keyed_rig_writes values (999)")
+				return nil
+			}); err != nil {
+				return err
+			}
+			if err := savepoint.Rollback(ctx); err != nil {
+				return err
+			}
+			return tx.Commit(ctx)
+		}()
+		if err != nil {
+			rig.server.writeHandlerError(w, r, err)
+			return
+		}
+		answerRun(run, w, r)
+	})
+	if _, err := rig.database.Pool.Exec(t.Context(), "create table keyed_rig_writes (run integer not null)"); err != nil {
+		t.Fatal(err)
+	}
+	const key = "savepoint-over-the-mark"
+	if first := rig.send(t, "a", nil, "alice", key); first.Code != http.StatusCreated {
+		t.Fatalf("first request returned %d: %s", first.Code, first.Body.String())
+	}
+	if !committedAt(t, rig.database, key) {
+		t.Fatal("the savepoint's rollback took the key's mark with it, and the commit did not mark the key again")
+	}
+	if writes := rig.writes(t); !slices.Equal(writes, []int32{1}) {
+		t.Fatalf("first transaction persisted %v, want only the write before the savepoint", writes)
+	}
+	loseAnswer(t, rig.database, key)
+	repeat := rig.send(t, "a", nil, "alice", key)
+	if code, _ := refusalOf(t, repeat); repeat.Code != http.StatusConflict || code != contracts.IdempotencyKeyCommitted {
+		t.Fatalf("repeat after the lost answer returned %d %q, want 409 %s", repeat.Code, code, contracts.IdempotencyKeyCommitted)
+	}
+	if writes := rig.writes(t); !slices.Equal(writes, []int32{1}) {
+		t.Fatalf("the repeat ran the write again: writes %v, want [1]", writes)
+	}
+}
+
 func TestAKeyedWriteBatchRefusesATakeoverBeforeCommit(t *testing.T) {
 	t.Parallel()
 	holding := make(chan struct{})

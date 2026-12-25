@@ -1960,7 +1960,11 @@ func (t *trackedTx) Prepare(ctx context.Context, name, sql string) (*pgconn.Stat
 
 func (t *trackedTx) Begin(ctx context.Context) (pgx.Tx, error) {
 	t.beforeCommitAtEnd = false
-	return t.Tx.Begin(ctx)
+	nested, err := t.Tx.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &trackedSavepoint{Tx: nested, root: t}, nil
 }
 
 func (t *trackedTx) Conn() *pgx.Conn {
@@ -1984,6 +1988,81 @@ func (t *trackedTx) end() {
 	if t.release != nil {
 		t.release()
 	}
+}
+
+type trackedSavepoint struct {
+	pgx.Tx
+	root   *trackedTx
+	closed bool
+}
+
+func (s *trackedSavepoint) sent() {
+	if !s.closed {
+		s.root.beforeCommitAtEnd = false
+	}
+}
+
+func (s *trackedSavepoint) Commit(ctx context.Context) error {
+	s.sent()
+	s.closed = true
+	return s.Tx.Commit(ctx)
+}
+
+func (s *trackedSavepoint) Rollback(ctx context.Context) error {
+	s.sent()
+	s.closed = true
+	return s.Tx.Rollback(ctx)
+}
+
+func (s *trackedSavepoint) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+	s.sent()
+	return s.Tx.Exec(ctx, sql, args...)
+}
+
+func (s *trackedSavepoint) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	s.sent()
+	return s.Tx.Query(ctx, sql, args...)
+}
+
+func (s *trackedSavepoint) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	s.sent()
+	return s.Tx.QueryRow(ctx, sql, args...)
+}
+
+func (s *trackedSavepoint) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
+	s.sent()
+	return s.Tx.SendBatch(ctx, batch)
+}
+
+func (s *trackedSavepoint) CopyFrom(ctx context.Context, table pgx.Identifier, columns []string, source pgx.CopyFromSource) (int64, error) {
+	s.sent()
+	return s.Tx.CopyFrom(ctx, table, columns, source)
+}
+
+func (s *trackedSavepoint) Prepare(ctx context.Context, name, sql string) (*pgconn.StatementDescription, error) {
+	s.sent()
+	return s.Tx.Prepare(ctx, name, sql)
+}
+
+func (s *trackedSavepoint) Begin(ctx context.Context) (pgx.Tx, error) {
+	s.sent()
+	nested, err := s.Tx.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &trackedSavepoint{Tx: nested, root: s.root}, nil
+}
+
+func (s *trackedSavepoint) Conn() *pgx.Conn {
+	s.root.beforeCommitAtEnd = false
+	s.root.queueBeforeCommit = nil
+	return s.Tx.Conn()
+}
+
+func (s *trackedSavepoint) LargeObjects() pgx.LargeObjects {
+	s.root.beforeCommitAtEnd = false
+	s.root.queueBeforeCommit = nil
+	return s.Tx.LargeObjects()
 }
 
 type errRow struct {
