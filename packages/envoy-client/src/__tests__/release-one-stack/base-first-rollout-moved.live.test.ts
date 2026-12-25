@@ -45,7 +45,7 @@ describe.skipIf(!stackEnabled)("release 1's outbox beside a base process on a lo
       const local: Cleanup = [];
       try {
         const rollout = await startRollout(local);
-        const { base, release1Process, release1, atBase, proxy, s5 } = rollout;
+        const { base, release1Process, release1, atBase, s5 } = rollout;
         const sid = encodeURIComponent(s5.sid);
 
         // The conversation's root is the person's direct message on the base, which the mirror
@@ -89,18 +89,14 @@ describe.skipIf(!stackEnabled)("release 1's outbox beside a base process on a lo
         const stopMark = stand().turns.length;
         const { pending, stopped } = await withHeldTurn(s5, STOPPED, async (turnId) => {
           const sent = await reply(`Hold the rollout until the canary is green ${randomUUID()}`);
-          const take = new RegExp(`^/api/v[12]/comments/${sent.id}/deliveries/1/state$`);
-          await until("S5's take of the person's reply into its queue", () =>
-            proxy.requests.some(
-              (request) =>
-                request.method === "PUT" &&
-                take.test(request.path) &&
-                request.status >= 200 &&
-                request.status < 300
-            )
-              ? true
-              : undefined
-          );
+          await until("S5's take of the person's reply into its queue", async () => {
+            const [attempt] = await base.readDatabase(
+              (db) => db<{ accepted_at: string | null }[]>`
+                select accepted_at::text from comment_deliveries
+                where comment_id = ${sent.id} and attempt = 1`
+            );
+            return attempt?.accepted_at ?? undefined;
+          });
           const answer = StopAnswer.parse(
             await release1("POST", `/api/v2/agents/${sid}/interrupts`, { turn_id: turnId })
           );
