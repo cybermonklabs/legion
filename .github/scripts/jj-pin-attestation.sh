@@ -12,7 +12,7 @@ CI_TOOLS_MANIFEST=$manifest
 bundles=.github/ci-tools-attestations
 trusted_root=$bundles/trusted-root.jsonl
 rows=(jj jj-aarch64)
-verifier_rows=(gh gh-aarch64 jq pyyaml)
+verifier_rows=(gh gh-aarch64 jq jq-aarch64 pyyaml)
 declare -A archives=([jj]=${JJ_PIN_ARCHIVE_JJ:-} [jj-aarch64]=${JJ_PIN_ARCHIVE_JJ_AARCH64:-})
 
 state=${TEST_SRCDIR:-}/${JJ_PIN_BASE_STATE:-}
@@ -37,12 +37,15 @@ case $staged in
     exit 2
     ;;
 esac
-base_kind=''
-[ ! -f "$base_root/kind" ] || base_kind=$(<"$base_root/kind")
+if [ ! -f "$base_root/base_kind" ]; then
+  echo "::error::jj-pin-attestation: @jj_pin_base holds no base_kind file; set base_kind = True in MODULE.bazel's jj_pin_base" >&2
+  exit 2
+fi
+base_kind=$(<"$base_root/base_kind")
 case $base_kind in
   pull-request | merged-range) ;;
   *)
-    echo "::error::jj-pin-attestation: @jj_pin_base's kind is '$base_kind', and a run that stages a base passes LEGION_BASE_KIND=pull-request or merged-range, as ci.yaml does (bazel/change_base.bzl)" >&2
+    echo "::error::jj-pin-attestation: @jj_pin_base's base_kind is '$base_kind', and a run that stages a base passes LEGION_BASE_KIND=pull-request or merged-range, as ci.yaml does (bazel/change_base.bzl)" >&2
     exit 2
     ;;
 esac
@@ -83,7 +86,7 @@ exec(os.environ["CI_TOOLS_LINE_READER"])
 head_path, base_path, pin_rows, tool_rows = sys.argv[1:]
 
 
-def rows_of(path):
+def manifest(path):
     try:
         with open(path, encoding="utf-8") as handle:
             text = handle.read()
@@ -93,22 +96,27 @@ def rows_of(path):
     rows = {}
     for _, fields in bazel_rows(text):
         rows.setdefault(fields.get("name"), fields)
-    return rows
+    return rows, bazel_registry(text)
 
 
-head, base = rows_of(head_path), rows_of(base_path)
-pin_fields = ("version", "digest", "primary", "primary_digest")
+(head, head_registry), (base, base_registry) = manifest(head_path), manifest(base_path)
+pin_fields = (
+    "version", "digest", "primary_source", "primary", "primary_digest", "primary_member",
+    "second_source", "second_url", "second_member", "mirror_from", "mirror_member",
+)
 for row in pin_rows.split():
     if row not in head:
         sys.stderr.write(f"::error::jj-pin-attestation: {head_path} holds no {row} row, which pins the jj the tests and the worker image run\n")
         raise SystemExit(1)
     pin = [head[row].get(field, "") for field in pin_fields]
     held = row in base and [base[row].get(field, "") for field in pin_fields] == pin
-    shown = ", ".join(f"{field} {as_written(value)}" for field, value in zip(pin_fields, pin))
+    shown = ", ".join(f"{field} {as_written(head[row][field])}" for field in pin_fields if field in head[row])
     print("pin", row, "held" if held else "moved", shown, sep="\t")
 for row in tool_rows.split():
     if head.get(row) != base.get(row):
         print("tool", row, sep="\t")
+if head_registry != base_registry:
+    print("tool", "registry", sep="\t")
 PY
 )
 changed=()
@@ -131,10 +139,10 @@ if [ "${#changed[@]}" -eq 0 ]; then
 fi
 if [ "${#moved[@]}" -gt 0 ]; then
   if [ "$base_kind" = pull-request ]; then
-    echo "::error::jj-pin-attestation: this change moves the jj pin (${changed[*]}) and the rows of tools this check runs (${moved[*]}), so the check would run a verifier the same change supplies: move those tools in a pull request of their own, before the one that moves the pin" >&2
+    echo "::error::jj-pin-attestation: this change moves the jj pin (${changed[*]}) and the manifest's entries for the tools this check runs (${moved[*]}), so the check would run a verifier the same change supplies: move those in a pull request of their own, before the one that moves the pin" >&2
     exit 1
   fi
-  echo "jj-pin-attestation: this merged range moves the jj pin (${changed[*]}) and the rows of tools this check runs (${moved[*]}), which only a pull request is refused for, so its archives are verified with the tools it moved"
+  echo "jj-pin-attestation: this merged range moves the jj pin (${changed[*]}) and the manifest's entries for the tools this check runs (${moved[*]}), which only a pull request is refused for, so its archives are verified with the tools it moved"
 fi
 
 declare -A repos=() versions=() workflows=() refs=()

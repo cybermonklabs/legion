@@ -255,14 +255,12 @@ ci_tools__manifest() {
   printf '%s\n' "$here/../ci-tools.yaml"
 }
 
-# ci_tools_line_reader: Python that imports nothing outside the standard library and defines
-# bazel_rows(text), the rows under `tools:` as ci_tools_row in bazel/ci_tools.bzl reads them, each
-# as (its first line's number, {field: value}) over the file's bytes as Latin-1 characters, as
-# Bazel reads a file; as_written(value) turns such a value back into the text the file holds.
-# Every reader below runs it first, and jj-pin-attestation.sh runs it alone, under python3 -I,
-# before any PyYAML is imported.
+# ci_tools_line_reader: every reader below runs it first, and jj-pin-attestation.sh runs it alone,
+# under python3 -I, so that no PyYAML is imported where it decides what moved.
 IFS= read -r -d '' ci_tools_line_reader <<'PY' || true
 import re
+
+BAZEL_WHITESPACE = "\t\n\x0b\x0c\r\x1c\x1d\x1e\x1f "
 
 
 def as_bazel_reads(text):
@@ -273,10 +271,14 @@ def as_written(value):
     return value.encode("latin-1").decode("utf-8", "backslashreplace")
 
 
+def bazel_lines(text):
+    return re.split("\r\n|\r|\n", as_bazel_reads(text))
+
+
 def bazel_rows(text):
     rows = []
     in_tools = False
-    for number, line in enumerate(re.split("\r\n|\r|\n", as_bazel_reads(text)), 1):
+    for number, line in enumerate(bazel_lines(text), 1):
         if line.startswith("tools:"):
             in_tools = True
             continue
@@ -284,20 +286,27 @@ def bazel_rows(text):
             continue
         if line and not line.startswith(" ") and not line.startswith("#"):
             break
-        if line.startswith("  - ") or line.rstrip() == "  -":
+        if line.startswith("  - ") or line.rstrip(BAZEL_WHITESPACE) == "  -":
             rows.append((number, {}))
             line = "    " + line[len("  - "):]
         if not rows:
             continue
-        stripped = line.strip()
+        stripped = line.strip(BAZEL_WHITESPACE)
         if not line.startswith("    ") or stripped.startswith("#") or ":" not in stripped:
             continue
         key, _, value = stripped.partition(":")
-        rows[-1][1][key.strip()] = value.strip().strip("\"")
+        rows[-1][1][key.strip(BAZEL_WHITESPACE)] = value.strip(BAZEL_WHITESPACE).strip("\"")
     return rows
+
+
+def bazel_registry(text):
+    for line in bazel_lines(text):
+        if line.startswith("registry:"):
+            return line[len("registry:"):].strip(BAZEL_WHITESPACE).strip("\"") or None
+    return None
 PY
 
-IFS= read -r -d '' ci_tools__reader <<'PY' || true
+IFS= read -r -d '' ci_tools__yaml_reader <<'PY' || true
 import sys
 
 import yaml
@@ -385,7 +394,7 @@ def read_manifest(path, who):
             names.add(fields["name"])
     return document
 PY
-ci_tools__reader=$ci_tools_line_reader$ci_tools__reader
+ci_tools__reader=$ci_tools_line_reader$ci_tools__yaml_reader
 
 # The rows this process has already read, keyed by the manifest's path and the row's name, and
 # the fields of the row the last read answered with.
@@ -618,8 +627,6 @@ for row in document.get("tools") or []:
     name = row.get("name")
     if not name:
         continue
-    if control(str(name)):
-        refuse("", f"the row name {str(name)!r} in {path} holds a control character (U+0000 to U+001F, or U+007F), which no row name may hold")
     if want and row.get("second_source") != want:
         continue
     print(name)

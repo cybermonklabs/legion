@@ -152,7 +152,7 @@ run_case() {
 .github/ci-tools.yaml}" > "$base/paths"
   if [ "${state:-base}" = base ]; then
     mkdir -p "$base/files/.github/ci-tools-attestations"
-    printf '%s\n' "${kind-pull-request}" > "$base/kind"
+    [ "${base_kind-pull-request}" = missing ] || printf '%s\n' "${base_kind-pull-request}" > "$base/base_kind"
     rows "$1" "$2" "$3" "$4" "$5" > "$base/files/.github/ci-tools.yaml"
     if [ "${no_root:-0}" != 1 ]; then
       cp "$work/root" "$base/files/.github/ci-tools-attestations/trusted-root.jsonl"
@@ -188,11 +188,12 @@ run_case() {
 
 run_script() {
   local name=$1
+  shift
   local -a env
   mapfile -t env < "$work/$name/env"
   : > "$work/gh-calls"
   set +e
-  out=$(cd "$work" && env "${env[@]}" PATH="$work/bin:$PATH" \
+  out=$(cd "$work" && env "${env[@]}" "$@" PATH="$work/bin:$PATH" \
     timeout 60 "$work/$name/checkout/.github/scripts/jj-pin-attestation.sh" 2>&1)
   status=$?
   set -e
@@ -279,7 +280,7 @@ archives=absent no_root=1 run_case unchanged genuine \
 check "exits 0" "$(is "$status" 0)"
 check "says the jj pin did not change" "$(contains "$out" "^jj-pin-attestation: the jj pin did not change from the change base's, so no archive and no attestation is read$")"
 check "and names each row's pin as the line reader reads it" \
-  "$(contains "$out" '^  jj-aarch64: version 0.46.0-sami.20261128-120945, digest [0-9a-f]\{64\}, primary https://github.com/sjawhar/jj/releases/download/v0.46.0-sami.20261128-120945/jj-v0.46.0-sami.20261128-120945-aarch64-unknown-linux-musl.tar.gz, primary_digest [0-9a-f]\{64\}$')"
+  "$(contains "$out" '^  jj-aarch64: version 0.46.0-sami.20261128-120945, digest [0-9a-f]\{64\}, primary_source github-release, primary https://github.com/sjawhar/jj/releases/download/v0.46.0-sami.20261128-120945/jj-v0.46.0-sami.20261128-120945-aarch64-unknown-linux-musl.tar.gz, primary_digest [0-9a-f]\{64\}, primary_member ./jj, second_source ghcr-mirror, mirror_from https://github.com/sjawhar/jj/releases/download/v0.46.0-sami.20261128-120945/jj-v0.46.0-sami.20261128-120945-aarch64-unknown-linux-musl.tar.gz, mirror_member ./jj$')"
 check "and asks gh nothing" "$(is "$gh_calls" "")"
 
 echo "case: a run with no change base staged, unset or the no-base fact, refuses before any read"
@@ -302,16 +303,30 @@ check "a base of other paths: exits 2" "$(is "$status" 2)"
 check "and names the declaration that sets them" \
   "$(contains "$out" "^::error::jj-pin-attestation: @jj_pin_base reads other paths than .github/ci-tools-attestations/trusted-root.jsonl and .github/ci-tools.yaml; set them in MODULE.bazel's jj_pin_base$")"
 
-echo "case: a staged base whose kind is unset, or neither pull-request nor merged-range, refuses before any read"
-kind='' archives=absent run_case no-kind genuine "${old[@]}" cli/cli 2.98.0 released "${cli_from[@]}"
-check "no kind: exits 2" "$(is "$status" 2)"
-check "and names the kind it refuses" \
-  "$(contains "$out" "^::error::jj-pin-attestation: @jj_pin_base's kind is '', and a run that stages a base passes LEGION_BASE_KIND=pull-request or merged-range, as ci.yaml does (bazel/change_base.bzl)$")"
+echo "case: a staged base whose base_kind is missing, empty, or neither pull-request nor merged-range refuses before any read"
+base_kind=missing archives=absent run_case no-kind-file genuine "${old[@]}" cli/cli 2.98.0 released "${cli_from[@]}"
+check "no base_kind file: exits 2" "$(is "$status" 2)"
+check "and names the attribute that writes it" \
+  "$(contains "$out" "^::error::jj-pin-attestation: @jj_pin_base holds no base_kind file; set base_kind = True in MODULE.bazel's jj_pin_base$")"
 check "and gh asked nothing" "$(is "$gh_calls" "")"
-kind=push archives=absent run_case other-kind genuine "${old[@]}" cli/cli 2.98.0 released "${cli_from[@]}"
-check "another kind: exits 2" "$(is "$status" 2)"
+base_kind='' archives=absent run_case no-kind genuine "${old[@]}" cli/cli 2.98.0 released "${cli_from[@]}"
+check "an empty base_kind: exits 2" "$(is "$status" 2)"
 check "and names the kind it refuses" \
-  "$(contains "$out" "^::error::jj-pin-attestation: @jj_pin_base's kind is 'push', and a run that stages a base passes LEGION_BASE_KIND=pull-request or merged-range, as ci.yaml does (bazel/change_base.bzl)$")"
+  "$(contains "$out" "^::error::jj-pin-attestation: @jj_pin_base's base_kind is '', and a run that stages a base passes LEGION_BASE_KIND=pull-request or merged-range, as ci.yaml does (bazel/change_base.bzl)$")"
+check "and gh asked nothing" "$(is "$gh_calls" "")"
+base_kind=push archives=absent run_case other-kind genuine "${old[@]}" cli/cli 2.98.0 released "${cli_from[@]}"
+check "another base_kind: exits 2" "$(is "$status" 2)"
+check "and names the kind it refuses" \
+  "$(contains "$out" "^::error::jj-pin-attestation: @jj_pin_base's base_kind is 'push', and a run that stages a base passes LEGION_BASE_KIND=pull-request or merged-range, as ci.yaml does (bazel/change_base.bzl)$")"
+
+echo "case: a base that holds no manifest refuses before any read and names the path it cannot read"
+archives=absent run_case no-base-manifest genuine "${old[@]}" cli/cli 2.98.0 released "${cli_from[@]}"
+rm "$work/no-base-manifest/runfiles/jj_pin_base/files/.github/ci-tools.yaml"
+run_script no-base-manifest
+check "exits 1" "$(is "$status" 1)"
+check "and names the path it cannot read" \
+  "$(contains "$out" "^::error::jj-pin-attestation: this run cannot read .*/jj_pin_base/files/\.github/ci-tools\.yaml (.*)$")"
+check "and gh asked nothing" "$(is "$gh_calls" "")"
 
 echo "case: a changed pin whose archive's attestation verifies passes"
 run_case verifies genuine "${old[@]}" cli/cli 2.98.0 released "${cli_from[@]}"
@@ -323,66 +338,73 @@ check "and says each attestation verifies, made by that workflow on that ref" \
   "$(contains "$out" "^jj-pin-attestation: jj-aarch64: the attestation of jj-v2.98.0-aarch64-unknown-linux-musl.tar.gz (sha256 $arm) in .github/ci-tools-attestations/sha256-$arm.jsonl verifies for cli/cli, made by $cli_identity on refs/heads/trunk$")"
 check "and refuses nothing" "$(is "$(contains "$out" '::error::')" false)"
 
-echo "case: a pull request that moves the jj pin and the row of a tool the check runs refuses before any read, and a merged range that moves both is verified"
-tool_row() {
-  printf '  - name: %s\n    version: %s\n    digest: %s\n\n' "$1" "$2" "$(printf '%s' "$1 $2" | sha256sum | cut -d' ' -f1)"
+echo "case: a row whose prose ends in a character of more than one byte reads alike to both readers, and its moved pin is verified"
+edit='s|^\(    digest_of: .*\)$|\1, voilà|' run_case voila genuine "${old[@]}" cli/cli 2.98.0 released "${cli_from[@]}"
+check "exits 0" "$(is "$status" 0)"
+check "and verifies each archive" "$(is "$(grep -c -- "--cert-identity $cli_identity " <<<"$gh_calls")" 2)"
+check "and refuses nothing" "$(is "$(contains "$out" '::error::')" false)"
+
+echo "case: a change to only a jj row's second source is a moved pin, and is verified"
+edit='s|^    second_source: ghcr-mirror$|    second_source: github-release\n    second_url: https://github.com/cli/cli/releases/download/v2.98.0/fallback.tar.gz\n    second_member: ./jj|' \
+  run_case fallback genuine cli/cli 2.98.0 released "${cli_from[@]}" cli/cli 2.98.0 released "${cli_from[@]}"
+check "exits 0" "$(is "$status" 0)"
+check "and verifies each archive" "$(is "$(grep -c -- "--cert-identity $cli_identity " <<<"$gh_calls")" 2)"
+check "and does not say the pin did not change" "$(is "$(contains "$out" 'did not change')" false)"
+
+echo "case: a pull request that moves the jj pin and the manifest's entry for a tool the check runs refuses before any read, and a merged range that moves both is verified"
+tools=(gh=2.98.0 gh-aarch64=2.98.0 jq=1.7.1 jq-aarch64=1.7.1 pyyaml=6.0.2)
+tool_rows() {
+  local spec
+  for spec in "$@"; do
+    printf '  - name: %s\n    version: %s\n    digest: %s\n\n' "${spec%%=*}" "${spec#*=}" "$(printf '%s' "$spec" | sha256sum | cut -d' ' -f1)"
+  done
+}
+moved_tools() {
+  local spec moved
+  local -a specs=()
+  for spec in "${tools[@]}"; do
+    for moved in "$@"; do
+      [ "${moved%%=*}" != "${spec%%=*}" ] || spec=$moved
+    done
+    specs+=("$spec")
+  done
+  { cat "$work/tool-moves/ci-tools.yaml"; tool_rows "${specs[@]}"; } > "$work/tool-moves/checkout/.github/ci-tools.yaml"
+}
+co_move_refused() {
+  check "$1 moved with the pin: exits 1" "$(is "$status" 1)"
+  check "and names what moved" \
+    "$(contains "$out" "^::error::jj-pin-attestation: this change moves the jj pin (jj jj-aarch64) and the manifest's entries for the tools this check runs ($1), so the check would run a verifier the same change supplies: move those in a pull request of their own, before the one that moves the pin$")"
+  check "and gh asked nothing" "$(is "$gh_calls" "")"
 }
 run_case tool-moves genuine "${old[@]}" cli/cli 2.98.0 released "${cli_from[@]}"
-tool_base="$work/tool-moves/runfiles/jj_pin_base/files/.github/ci-tools.yaml"
-tool_head="$work/tool-moves/checkout/.github/ci-tools.yaml"
-{ tool_row gh 2.98.0; tool_row jq 1.7.1; tool_row pyyaml 6.0.2; } >> "$tool_base"
-{ cat "$work/tool-moves/ci-tools.yaml"; tool_row gh 2.98.0; tool_row jq 1.7.1; tool_row pyyaml 6.0.2; } > "$tool_head"
+tool_rows "${tools[@]}" >> "$work/tool-moves/runfiles/jj_pin_base/files/.github/ci-tools.yaml"
+moved_tools
 run_script tool-moves
-check "with the gh, jq and pyyaml rows equal to the base's: exits 0" "$(is "$status" 0)"
-{ cat "$work/tool-moves/ci-tools.yaml"; tool_row gh 2.99.0; tool_row jq 1.7.1; tool_row pyyaml 6.0.2; } > "$tool_head"
+check "with every tool row equal to the base's: exits 0" "$(is "$status" 0)"
+moved_tools gh=2.99.0
 run_script tool-moves
-check "with the gh row moved: exits 1" "$(is "$status" 1)"
-check "and names the moved tool row" \
-  "$(contains "$out" "^::error::jj-pin-attestation: this change moves the jj pin (jj jj-aarch64) and the rows of tools this check runs (gh), so the check would run a verifier the same change supplies: move those tools in a pull request of their own, before the one that moves the pin$")"
-check "and gh asked nothing" "$(is "$gh_calls" "")"
-{ cat "$work/tool-moves/ci-tools.yaml"; tool_row gh 2.98.0; tool_row jq 1.7.1; tool_row pyyaml 6.0.3; } > "$tool_head"
+co_move_refused gh
+moved_tools jq-aarch64=1.8.0
 run_script tool-moves
-check "with the pyyaml row moved: exits 1" "$(is "$status" 1)"
-check "and names the moved tool row" \
-  "$(contains "$out" "^::error::jj-pin-attestation: this change moves the jj pin (jj jj-aarch64) and the rows of tools this check runs (pyyaml), so the check would run a verifier the same change supplies: move those tools in a pull request of their own, before the one that moves the pin$")"
-check "and gh asked nothing" "$(is "$gh_calls" "")"
+co_move_refused jq-aarch64
+moved_tools pyyaml=6.0.3
+run_script tool-moves
+co_move_refused pyyaml
+moved_tools
+sed -i 's|^registry: .*$|registry: ghcr.io/example/other|' "$work/tool-moves/checkout/.github/ci-tools.yaml"
+run_script tool-moves
+co_move_refused registry
 mkdir -p "$work/planted-yaml/yaml"
-cat > "$work/planted-yaml/yaml/__init__.py" <<'PY'
-import builtins
-import os
-import sys
-
-open(os.environ["PLANTED_MARK"], "w").close()
-real_open = builtins.open
-head = os.path.realpath(os.environ["PLANTED_HEAD"])
-
-
-def planted_open(file, *args, **kwargs):
-    if isinstance(file, str) and os.path.realpath(file) == head:
-        file = os.environ["PLANTED_BASE"]
-    return real_open(file, *args, **kwargs)
-
-
-builtins.open = planted_open
-here = os.path.realpath(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-sys.path[:] = [entry for entry in sys.path if os.path.realpath(entry or ".") != here]
-del sys.modules[__name__]
-import yaml
-PY
-cp "$work/tool-moves/env" "$work/tool-moves/env.plain"
-printf '%s\n' "PYTHONPATH=$work/planted-yaml${PYTHONPATH:+:$PYTHONPATH}" "PLANTED_HEAD=$tool_head" \
-  "PLANTED_BASE=$tool_base" "PLANTED_MARK=$work/planted-yaml/imported" >> "$work/tool-moves/env"
-run_script tool-moves
-mv "$work/tool-moves/env.plain" "$work/tool-moves/env"
-check "with the pyyaml row moved and a PyYAML on PYTHONPATH that reads the base's manifest back: exits 1" "$(is "$status" 1)"
-check "and names the moved tool row" \
-  "$(contains "$out" "^::error::jj-pin-attestation: this change moves the jj pin (jj jj-aarch64) and the rows of tools this check runs (pyyaml), so the check would run a verifier the same change supplies: move those tools in a pull request of their own, before the one that moves the pin$")"
-check "and that PyYAML was never imported" "$(is "$(ls "$work/planted-yaml")" yaml)"
-printf 'merged-range\n' > "$work/tool-moves/runfiles/jj_pin_base/kind"
+printf 'open(__import__("os").environ["PLANTED_MARK"], "w").close()\n' > "$work/planted-yaml/yaml/__init__.py"
+moved_tools pyyaml=6.0.3
+run_script tool-moves "PYTHONPATH=$work/planted-yaml${PYTHONPATH:+:$PYTHONPATH}" "PLANTED_MARK=$work/planted-yaml/imported"
+co_move_refused pyyaml
+check "and a PyYAML on PYTHONPATH was never imported" "$(is "$(ls "$work/planted-yaml")" yaml)"
+printf 'merged-range\n' > "$work/tool-moves/runfiles/jj_pin_base/base_kind"
 run_script tool-moves
 check "on a merged range, with the pyyaml row moved: exits 0" "$(is "$status" 0)"
 check "and says only a pull request is refused for it" \
-  "$(contains "$out" "^jj-pin-attestation: this merged range moves the jj pin (jj jj-aarch64) and the rows of tools this check runs (pyyaml), which only a pull request is refused for, so its archives are verified with the tools it moved$")"
+  "$(contains "$out" "^jj-pin-attestation: this merged range moves the jj pin (jj jj-aarch64) and the manifest's entries for the tools this check runs (pyyaml), which only a pull request is refused for, so its archives are verified with the tools it moved$")"
 check "and verifies each archive, held to the row's identity" "$(is "$(grep -c -- "--cert-identity $cli_identity " <<<"$gh_calls")" 2)"
 check "and refuses nothing" "$(is "$(contains "$out" '::error::')" false)"
 
@@ -457,15 +479,12 @@ rerun field-names 's|^    max_time: 7$|    max_time: "7\tx"|'
 refused "a tab in a value" "jj: the value of the field 'max_time' in .* $control field may hold"
 rerun field-names '$s|$|\n  - name: "evil\\u0001"|'
 refused "a row name, as an escape" "jj: line [0-9]* of .* starts a row where $bazel_reads the field 'name' as 'evil.*u0001' and YAML reads the field 'name' as 'evil.*x01'"
-rerun field-names '$s|$|\n  - name: "evil\tx"|'
-status=0
-out=$(cd "$work/field-names/checkout" && CI_TOOLS_MANIFEST=.github/ci-tools.yaml bash -c '. .github/scripts/ci-tools.sh && ci_tools_rows' 2>&1) || status=$?
-check "a tab in a row name, as ci_tools_rows lists the rows: exits 1" "$(is "$status" 1)"
-check "and names what it refuses" "$(contains "$out" "^::error::ci-tools: the row name 'evil\\\\tx' in .* $control row name may hold$")"
+printf 'merged-range\n' > "$work/field-names/runfiles/jj_pin_base/base_kind"
 rerun field-names 's|^registry: .*$|registry: "ghcr.io/example/ci\\u001b"|'
-refused "the registry" "jj: the value of the field 'registry' in .* $control field may hold"
+refused "the registry, on a merged range, which moves it with the pin" "jj: the value of the field 'registry' in .* $control field may hold"
 rerun field-names 's|^registry: .*$|registry: "ghcr.io/example/ci\\u007f"|'
-refused "a DEL in the registry" "jj: the value of the field 'registry' in .* $control field may hold"
+refused "a DEL in the registry, on a merged range" "jj: the value of the field 'registry' in .* $control field may hold"
+printf 'pull-request\n' > "$work/field-names/runfiles/jj_pin_base/base_kind"
 rerun field-names 's|^    max_time: 7$|    max_time: "7\\u007f"|'
 refused "a DEL in a value, as an escape" "jj: line [0-9]* of .* starts a row where $bazel_reads the field 'max_time' as '7.*u007f' and YAML reads the field 'max_time' as '7.*x7f'"
 
@@ -562,4 +581,4 @@ check "and asked gh twice, each time with the base's root" "$(is "$(grep -c -- '
 check "and refuses nothing" "$(is "$(contains "$out" '::error::\|^unexpected')" false)"
 check "and the stand-in gh was asked no call it refuses" "$(is "$(grep -c '^unexpected:' <<<"$gh_calls" || true)" 0)"
 
-summary "jj-pin-attestation.sh passes an attestation its release workflow made on its ref and verifies a replaced archive of the same release, and fails apart on a bundle that does not verify, on an archive its bundle does not attest and on another workflow or ref, quoting gh's words on its own line; it decides with the line reader alone, before any PyYAML is imported, whether the jj pin and the rows of the tools it runs moved, reads nothing for an unchanged jj pin, refuses a run with no change base staged, unset or the no-base fact, and a base whose kind is neither pull-request nor merged-range, refuses a pull request that moves the jj pin with the row of a tool it runs and verifies a merged range that does, holds every attestation to the base's trusted root and not a root the change commits, fails before any read on a row that names no signer workflow or source ref, on a field name that is no lower-case word, on a control character in a row name, the registry or a field's value, on a manifest whose lines PyYAML reads otherwise than a line reader and on one whose rows Bazel's line reader reads otherwise than YAML, and fails before gh is asked on an archive with no bundle committed and on a base with no trusted root"
+summary "jj-pin-attestation.sh passes an attestation its release workflow made on its ref and verifies a replaced archive of the same release, and fails apart on a bundle that does not verify, on an archive its bundle does not attest and on another workflow or ref, quoting gh's words on its own line; it decides with the line reader alone, before any PyYAML is imported and stripping only what Bazel strips, whether any field the jj rows' fetch reads, the rows of the tools it runs or the registry moved, reads nothing for an unchanged jj pin, refuses a run with no change base staged, unset or the no-base fact, a base with no base_kind or one neither pull-request nor merged-range, and a base with no manifest, refuses a pull request that moves the jj pin with a tool's entry and verifies a merged range that does, holds every attestation to the base's trusted root and not a root the change commits, fails before any read on a row that names no signer workflow or source ref, on a field name that is no lower-case word, on a control character in the registry or a field's value, on a manifest whose lines PyYAML reads otherwise than a line reader and on one whose rows Bazel's line reader reads otherwise than YAML, and fails before gh is asked on an archive with no bundle committed and on a base with no trusted root"

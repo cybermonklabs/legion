@@ -62,7 +62,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 - A change that moves the jj pin, the `jj` or `jj-aarch64` row of `.github/ci-tools.yaml`, keeps the row's `signer_workflow` and `source_ref` and commits each archive's attestation bundle as `.github/ci-tools-attestations/sha256-<archive sha256>.jsonl`:
   the `ci` job's Bazel test `//:jj_pin_attestation` verifies each moved archive offline against that bundle, held to that workflow and ref, and refuses an archive with no bundle, naming the command that writes it.
   The check reads `.github/ci-tools-attestations/trusted-root.jsonl` from the base commit, so a change to that root lands in a pull request of its own, before the one that moves the pin.
-  The check also refuses a pull request that moves the pin together with the `gh`, `gh-aarch64`, `jq` or `pyyaml` row, the tools it runs, so a tool the check uses moves in a pull request of its own too.
+  The check also refuses a pull request that moves the pin together with the `gh`, `gh-aarch64`, `jq`, `jq-aarch64` or `pyyaml` row or the `registry:` line, which supply the tools it runs, so a change to those lands in a pull request of its own, before the one that moves the pin.
 
 - After a merge of `main` that touched `bun.lock`, take one side whole, and commit what `bun install` writes only when it holds just the lines the change explains, `lockfileVersion` has not moved and no entry names a registry other than npm's (`README.md`, "Development").
 
