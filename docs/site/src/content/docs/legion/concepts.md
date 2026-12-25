@@ -1379,7 +1379,7 @@ once.
 After that, each result recorded for a check without a pass opens one more look.
 While the controller has paused verification with `backlog` or `icebox`, no look starts.
 A last look that ends during the pause leaves the check open rather than closing it as not run.
-`todo` then starts the look the pause held back, woken by a result recorded during the pause if one came.
+`todo`, or any other move out of the pause, such as a person's `done` or `triage`, then starts the look the pause held back, woken by a result recorded during the pause if one came; a wake or bound the pause dropped comes due again.
 `legion state` prints how many checks
 are open and the oldest of them, with when its next look is due.
 

@@ -10,7 +10,8 @@ body: |-
   so. A result that comes while the issue is parked, after a not-run close or after that last look
   ended, wakes the look the resume starts. A resume with a look open and no checker on it queues
   that look's start again, and a resume with a look open past the check's bound makes the bound due
-  at once.
+  at once. An issue that leaves the park another way, by a person's `done`, `triage` or other status,
+  gets the same restart of its checks as a resume, so no check waits for a resume that cannot come.
 time: 2026-12-24T17:46:59Z
 custom:
   Issue: INFRA-3570
