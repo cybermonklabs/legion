@@ -2,6 +2,7 @@ package pglisten
 
 import (
 	"context"
+	"flag"
 	"fmt"
 	"io"
 	"net"
@@ -13,16 +14,22 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testpool"
+	"github.com/sjawhar/envoy/testskip"
 )
 
+const pglistenTestParallelism = 4
+
 func TestMain(m *testing.M) {
-	storetest.SetDefaultParallel()
-	os.Exit(storetest.RunProcesses(0, 0, func(int) int { return testwait.Run(m) }, false))
+	if err := flag.Set("test.parallel", strconv.Itoa(pglistenTestParallelism)); err != nil {
+		panic("set this package's default -parallel: " + err.Error())
+	}
+	os.Exit(testwait.Run(m))
 }
 
 var testChannels = []string{"delivery_changes", "delivery_freshness", "dispatch_events"}
@@ -129,24 +136,36 @@ func runListener(t *testing.T, probe *listenerProbe, listener *Listener) (contex
 	return cancel, done
 }
 
-func emptyStore(t *testing.T) *store.Store {
-	t.Helper()
-	database, err := store.Open(context.Background(), storetest.Empty(t))
-	if err != nil {
-		t.Fatalf("open the empty database: %v", err)
-	}
-	t.Cleanup(database.Pool.Close)
-	return database
+type testDatabase struct {
+	Pool *pgxpool.Pool
 }
 
-func notifyChannel(t *testing.T, database *store.Store, channel, payload string) {
+func (d *testDatabase) Listener(ctx context.Context) (*pgx.Conn, error) {
+	return pgx.ConnectConfig(ctx, d.Pool.Config().ConnConfig)
+}
+
+func emptyDatabase(t *testing.T) *testDatabase {
+	t.Helper()
+	server := os.Getenv("DISPATCH_TEST_DATABASE_URL")
+	if server == "" {
+		testskip.SkipOutsideCI(t, "DISPATCH_TEST_DATABASE_URL must be set to run the Postgres listener's tests")
+	}
+	pool, err := testpool.NewPool(context.Background(), testdb.DatabaseOn(t, server, "", "pglisten"))
+	if err != nil {
+		t.Fatalf("open the test database: %v", err)
+	}
+	t.Cleanup(pool.Close)
+	return &testDatabase{Pool: pool}
+}
+
+func notifyChannel(t *testing.T, database *testDatabase, channel, payload string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `select pg_notify($1, $2)`, channel, payload); err != nil {
 		t.Fatalf("pg_notify(%q, %q): %v", channel, payload, err)
 	}
 }
 
-func terminateBackend(t *testing.T, database *store.Store, pid uint32) {
+func terminateBackend(t *testing.T, database *testDatabase, pid uint32) {
 	t.Helper()
 	var terminated bool
 	if err := database.Pool.QueryRow(context.Background(), `select pg_terminate_backend($1)`, int(pid)).Scan(&terminated); err != nil || !terminated {
@@ -154,7 +173,7 @@ func terminateBackend(t *testing.T, database *store.Store, pid uint32) {
 	}
 }
 
-func waitBackendGone(t *testing.T, database *store.Store, pid uint32) {
+func waitBackendGone(t *testing.T, database *testDatabase, pid uint32) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("backend %d to leave pg_stat_activity after the listener returned", pid), func() (int, bool) {
 		var count int
@@ -166,7 +185,7 @@ func waitBackendGone(t *testing.T, database *store.Store, pid uint32) {
 	})
 }
 
-func databaseNow(t *testing.T, database *store.Store) time.Time {
+func databaseNow(t *testing.T, database *testDatabase) time.Time {
 	t.Helper()
 	var now time.Time
 	if err := database.Pool.QueryRow(context.Background(), `select clock_timestamp()`).Scan(&now); err != nil {
@@ -175,7 +194,7 @@ func databaseNow(t *testing.T, database *store.Store) time.Time {
 	return now
 }
 
-func waitForPings(t *testing.T, database *store.Store, pid uint32, since time.Time, n int) {
+func waitForPings(t *testing.T, database *testDatabase, pid uint32, since time.Time, n int) {
 	t.Helper()
 	pings := map[int64]bool{}
 	testwait.Until(t, fmt.Sprintf("%d pings on backend %d begun after %s", n, pid, since.Format(time.RFC3339Nano)), func() (string, bool) {
@@ -192,7 +211,7 @@ func waitForPings(t *testing.T, database *store.Store, pid uint32, since time.Ti
 	})
 }
 
-func pingThroughIdlePeriods(t *testing.T, database *store.Store, probe *listenerProbe, pid uint32, idleDue time.Time, n int) time.Time {
+func pingThroughIdlePeriods(t *testing.T, database *testDatabase, probe *listenerProbe, pid uint32, idleDue time.Time, n int) time.Time {
 	t.Helper()
 	for ping := 1; ping <= n; ping++ {
 		probe.clock.AwaitArmedAt(t, fmt.Sprintf("the idle wait before ping %d", ping), idleDue)
@@ -289,7 +308,7 @@ func (w gatedWriter) Write(b []byte) (int, error) {
 	return w.to.Write(b)
 }
 
-func proxiedDial(database *store.Store, proxy *blindingProxy) func(context.Context) (*pgx.Conn, error) {
+func proxiedDial(database *testDatabase, proxy *blindingProxy) func(context.Context) (*pgx.Conn, error) {
 	config := database.Pool.Config().ConnConfig
 	config.DialFunc = func(ctx context.Context, _, _ string) (net.Conn, error) {
 		var dialer net.Dialer
@@ -298,16 +317,16 @@ func proxiedDial(database *store.Store, proxy *blindingProxy) func(context.Conte
 	return func(ctx context.Context) (*pgx.Conn, error) { return pgx.ConnectConfig(ctx, config) }
 }
 
-func databaseAddress(database *store.Store) string {
+func databaseAddress(database *testDatabase) string {
 	config := database.Pool.Config().ConnConfig
 	return net.JoinHostPort(config.Host, strconv.Itoa(int(config.Port)))
 }
 
 func TestTheListenerKeepsAHealthyIdleConnection(t *testing.T) {
 	t.Parallel()
-	database := emptyStore(t)
+	database := emptyDatabase(t)
 	probe := newListenerProbe()
-	runListener(t, probe, probe.listener(database.Pool.Listener))
+	runListener(t, probe, probe.listener(database.Listener))
 	probe.waitConnected(t, "first connection")
 	pid := probe.lastConn(t).PgConn().PID()
 
@@ -329,11 +348,7 @@ func TestTheListenerKeepsAHealthyIdleConnection(t *testing.T) {
 
 func TestTheListenerReplacesAHalfOpenConnection(t *testing.T) {
 	t.Parallel()
-	database, err := store.Open(context.Background(), storetest.Empty(t))
-	if err != nil {
-		t.Fatalf("open the empty database: %v", err)
-	}
-	t.Cleanup(database.Pool.Close)
+	database := emptyDatabase(t)
 	proxy := newBlindingProxy(t, databaseAddress(database))
 	probe := newListenerProbe()
 	listener := probe.listener(proxiedDial(database, proxy))
@@ -383,7 +398,7 @@ func TestTheListenerReplacesAHalfOpenConnection(t *testing.T) {
 
 func TestTheListenerGivesUpADialThatOutlastsItsBound(t *testing.T) {
 	t.Parallel()
-	database := emptyStore(t)
+	database := emptyDatabase(t)
 	probe := newListenerProbe()
 	hung := make(chan struct{})
 	first := true
@@ -394,7 +409,7 @@ func TestTheListenerGivesUpADialThatOutlastsItsBound(t *testing.T) {
 			<-ctx.Done()
 			return nil, ctx.Err()
 		}
-		return database.Pool.Listener(ctx)
+		return database.Listener(ctx)
 	})
 	runListener(t, probe, listener)
 	testwait.Receive(t, "the first dial", hung)
@@ -416,10 +431,10 @@ func TestTheListenerGivesUpADialThatOutlastsItsBound(t *testing.T) {
 
 func TestAListenerOnOneChannelWithoutAnOnConnectedHearsThatChannelAlone(t *testing.T) {
 	t.Parallel()
-	database := emptyStore(t)
+	database := emptyDatabase(t)
 	probe := newListenerProbe()
 	listener := &Listener{
-		Dial:     probe.dialing(database.Pool.Listener),
+		Dial:     probe.dialing(database.Listener),
 		Channels: []string{"dispatch_doc_changed"},
 		OnNotify: probe.notify,
 		Clock:    probe.clock,
@@ -458,9 +473,9 @@ func TestAListenerOnOneChannelWithoutAnOnConnectedHearsThatChannelAlone(t *testi
 
 func TestTheListenerReturnsWithItsConnectionClosedWhenItsContextEnds(t *testing.T) {
 	t.Parallel()
-	database := emptyStore(t)
+	database := emptyDatabase(t)
 	probe := newListenerProbe()
-	cancel, done := runListener(t, probe, probe.listener(database.Pool.Listener))
+	cancel, done := runListener(t, probe, probe.listener(database.Listener))
 	probe.waitConnected(t, "first connection")
 	conn := probe.lastConn(t)
 	pid := conn.PgConn().PID()
@@ -478,9 +493,9 @@ func TestTheListenerReturnsWithItsConnectionClosedWhenItsContextEnds(t *testing.
 
 func TestTheListenerReturnsWhileBackingOffWhenItsContextEnds(t *testing.T) {
 	t.Parallel()
-	database := emptyStore(t)
+	database := emptyDatabase(t)
 	probe := newListenerProbe()
-	listener := probe.listener(database.Pool.Listener)
+	listener := probe.listener(database.Listener)
 	backingOff := make(chan int, 4)
 	listener.Backoff = func(attempt int) time.Duration {
 		backingOff <- attempt
@@ -527,9 +542,9 @@ func TestTheListenerBacksOffFromOneSecondToThirtyWithJitter(t *testing.T) {
 
 func TestAListenerWithNoOnNotifyDropsItsNotificationsAndDoesNotPanic(t *testing.T) {
 	t.Parallel()
-	database := emptyStore(t)
+	database := emptyDatabase(t)
 	probe := newListenerProbe()
-	listener := probe.listener(database.Pool.Listener)
+	listener := probe.listener(database.Listener)
 	listener.OnNotify = nil
 	runListener(t, probe, listener)
 	probe.waitConnected(t, "first connection")

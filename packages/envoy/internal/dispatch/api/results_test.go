@@ -2459,9 +2459,15 @@ func readThroughGitHub(t *testing.T, repos ...string) (http.Handler, *store.Stor
 type readThroughStandIn struct {
 	pem, upstream string
 	fake          *commitPullsFake
+	stagedCI      bool
 }
 
 func newReadThroughStandIn(t *testing.T, repos ...string) readThroughStandIn {
+	t.Helper()
+	return newReadThroughStandInWithChecks(t, nil, repos...)
+}
+
+func newReadThroughStandInWithChecks(t *testing.T, checks http.HandlerFunc, repos ...string) readThroughStandIn {
 	t.Helper()
 	installed := map[string]bool{}
 	for _, repo := range repos {
@@ -2488,10 +2494,14 @@ func newReadThroughStandIn(t *testing.T, repos ...string) readThroughStandIn {
 	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}", fake.serveCommit)
 	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}/pulls", fake.serveCommitPulls)
 	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls/{number}/commits", fake.serveCommitList)
+	if checks != nil {
+		mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}/check-runs", checks)
+	}
 	return readThroughStandIn{
 		pem:      fixtureAppPEM(t),
 		upstream: githubtest.Server(t, githubtest.Spec{Record: fake.record, Handle: mux.ServeHTTP}),
 		fake:     fake,
+		stagedCI: checks != nil,
 	}
 }
 
@@ -2501,6 +2511,7 @@ func (s readThroughStandIn) process(t *testing.T, database *store.Store) (http.H
 		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: s.pem},
 		githubAPIBase: s.upstream,
 		store:         database,
+		stagedCI:      s.stagedCI,
 	})
 	return handler, database, served
 }

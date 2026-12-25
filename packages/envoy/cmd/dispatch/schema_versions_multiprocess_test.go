@@ -30,10 +30,7 @@ import (
 	"github.com/sjawhar/envoy/testport"
 )
 
-const (
-	sizeCreatableWriter      = `{"kind": "system", "id": "block-schema-plan-task-size-creatable-19"}`
-	taskPullRequestMigration = 20261222135642
-)
+const taskPullRequestMigration = 20261222135642
 
 func planTaskSchemaAttribute(t *testing.T, schema pmdoc.BlockSchema, name string) pmdoc.BlockAttributeSchema {
 	t.Helper()
@@ -49,7 +46,7 @@ func planTaskSchemaAttribute(t *testing.T, schema pmdoc.BlockSchema, name string
 	return pmdoc.BlockAttributeSchema{}
 }
 
-func rewindBlockSchema(t *testing.T, ctx context.Context, database *store.Store, version int, additionalWriters ...string) {
+func rewindBlockSchema(t *testing.T, ctx context.Context, database *store.Store, version int) {
 	t.Helper()
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -58,11 +55,12 @@ func rewindBlockSchema(t *testing.T, ctx context.Context, database *store.Store,
 	defer tx.Rollback(ctx)
 	if _, err := tx.Exec(ctx, `
 		with newer_writers as (
-			select who from graph_tuples
-			where from_kind = 'supertag' and from_id = 'plan_task'
-				and kind = 'version' and to_kind = 'value' and asserted and to_id::int > $1
-			union
-			select unnest($2::jsonb[])
+			select distinct who from graph_tuples
+			where from_kind in ('supertag', 'attribute') and seq >= (
+				select min(seq) from graph_tuples
+				where from_kind = 'supertag' and from_id = 'plan_task'
+					and kind = 'version' and to_kind = 'value' and asserted and to_id::int > $1
+			)
 		), removed_tuples as (
 			delete from graph_tuples where who in (select who from newer_writers)
 			returning from_kind, from_id, kind, to_kind
@@ -72,11 +70,14 @@ func rewindBlockSchema(t *testing.T, ctx context.Context, database *store.Store,
 			select distinct from_kind, from_id, kind from removed_tuples
 			where from_kind in ('supertag', 'attribute') and to_kind = 'value'
 		), restored as (
-			select node.kind, node.id, array_agg(key.kind) as keys,
+			select node.kind, node.id,
+				coalesce(array_agg(key.kind) filter (where key.kind not in ('state', 'visibility')), '{}') as keys,
 				coalesce(jsonb_object_agg(key.kind,
 					case when jsonb_typeof(node.attributes -> key.kind) = 'string'
 						then to_jsonb(previous.to_id) else previous.to_id::jsonb end
-				) filter (where previous.asserted), '{}'::jsonb) as values
+				) filter (where previous.asserted and key.kind not in ('state', 'visibility')), '{}'::jsonb) as values,
+				max(previous.to_id) filter (where previous.asserted and key.kind = 'state') as state,
+				max(previous.to_id) filter (where previous.asserted and key.kind = 'visibility') as visibility
 			from changed_keys key
 			join graph_nodes node on node.kind = key.from_kind and node.id = key.from_id
 			left join lateral (
@@ -90,8 +91,10 @@ func rewindBlockSchema(t *testing.T, ctx context.Context, database *store.Store,
 			group by node.kind, node.id
 		)
 		update graph_nodes node
-		set attributes = (node.attributes - restored.keys) || restored.values
-		from restored where node.kind = restored.kind and node.id = restored.id`, version, additionalWriters); err != nil {
+		set attributes = (node.attributes - restored.keys) || restored.values,
+			state = coalesce(restored.state, node.state),
+			visibility = coalesce(restored.visibility, node.visibility)
+		from restored where node.kind = restored.kind and node.id = restored.id`, version); err != nil {
 		t.Fatalf("rewind block schema to version %d: %v", version, err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -473,7 +476,7 @@ func TestTwoProcessesNeverAdmitAStaleSchemaWrite(t *testing.T) {
 	metadata := planTaskSchemaAttribute(t, file, "skills")
 	older := schemaNumbers{version: metadata.Since - 1, creatable: 12}
 	current := schemaNumbers{version: metadata.Since, creatable: metadata.CreatableSince}
-	rewindBlockSchema(t, ctx, pair.database, older.version, sizeCreatableWriter)
+	rewindBlockSchema(t, ctx, pair.database, older.version)
 	before, err := schemanodes.Read(ctx, pair.database.Pool)
 	if err != nil || before.Version != older.version {
 		t.Fatalf("schema before metadata=%d: %v, want %d", before.Version, err, older.version)

@@ -75,10 +75,10 @@ func TestAHelperThatFloodsItsLogIsRelayedWithinTheBound(t *testing.T) {
 				t.Fatalf("the review preparation whose helper flooded its log: %v", err)
 			}
 		}},
-		{"the outbox removes a workspace", func(t *testing.T, rig *paneUserRig, pane *paneuser.Deployment, log *slog.Logger) {
+		{"the outbox removes an issue and its task copies", func(t *testing.T, rig *paneUserRig, pane *paneuser.Deployment, log *slog.Logger) {
 			r := &outbox{stateDir: rig.stateDir, log: log, acts: newPaneActs(pane, rig.tools, ""), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
-			if err := r.acts.Remove(ctx, rig.workspace, nil, r.removalLines("DEMO-1")); err != nil {
-				t.Fatalf("the removal whose helper flooded its log: %v", err)
+			if err := r.acts.RemoveIssue(ctx, rig.workspace, nil, r.removalLines("DEMO-1")); err != nil {
+				t.Fatalf("the issue removal whose helper flooded its log: %v", err)
 			}
 		}},
 		{"the boot gate verifies the plugins", func(t *testing.T, rig *paneUserRig, pane *paneuser.Deployment, log *slog.Logger) {

@@ -22,6 +22,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/githubtest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -97,6 +98,12 @@ type windowTestGitHub struct {
 	stackRefused         bool
 	directRefused        bool
 	refuseDirectReads    int
+	readinessRepos       map[string]bool
+	readinessPages       map[string]map[string]any
+	readinessQueryTime   func(repo, query string)
+	readinessRuleTime    func(branch string)
+	readinessBranchRules []any
+	readinessReviewNode  map[string]any
 	approvalCheckRefused bool
 	refuseInternal       bool
 	nodeRefused          map[int]string
@@ -126,6 +133,7 @@ type windowTestGitHub struct {
 	reviewsRefused       bool
 	reviewsGone          bool
 	reviewPages          int
+	reviewPageHead       string
 	holdReviews          func()
 	requestID            string
 	initialReads         map[int]int
@@ -198,6 +206,16 @@ func newWindowTestReconcileWithoutRateLedger(t *testing.T, ci cievents.Reader) (
 
 func windowTestReconcile(t *testing.T, ci cievents.Reader, rateLedger bool, repos ...string) (*WindowReconcile, *windowTestGitHub) {
 	t.Helper()
+	return windowTestReconcileWithClock(t, ci, rateLedger, nil, repos...)
+}
+
+func newWindowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateClock clock.Clock, repos ...string) (*WindowReconcile, *windowTestGitHub) {
+	t.Helper()
+	return windowTestReconcileWithClock(t, ci, true, rateClock, repos...)
+}
+
+func windowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateLedger bool, rateClock clock.Clock, repos ...string) (*WindowReconcile, *windowTestGitHub) {
+	t.Helper()
 	if len(repos) == 0 {
 		repos = []string{"acme/widgets"}
 	}
@@ -215,17 +233,27 @@ func windowTestReconcile(t *testing.T, ci cievents.Reader, rateLedger bool, repo
 		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
 			t.Error(err)
 		}
-		if strings.Contains(body.Query, "statusCheckRollup") {
-			t.Error("the window reconcile asked GitHub for a check rollup")
-		}
+		scope := fmt.Sprintf("%v/%v", body.Variables["owner"], body.Variables["name"])
+		rollup := strings.Contains(body.Query, "statusCheckRollup")
+		readinessRollup := strings.Contains(body.Query, "readinessHead:statusCheckRollup") ||
+			strings.Contains(body.Query, "object(oid:$oid)")
 		if reads, writers := strings.Count(body.Query, "latestOpinionatedReviews("), strings.Count(body.Query, "writersOnly:true"); reads != writers {
 			t.Errorf("the window reconcile read reviews %d times and asked for the writers' alone %d times: %s", reads, writers, body.Query)
 		}
 		state.mu.Lock()
+		allowRollup := state.readinessRepos[scope] && readinessRollup &&
+			!strings.Contains(body.Query, "updatedAt headRefOid headRefName")
+		readinessQueryTime := state.readinessQueryTime
 		beforeQuery, beforeQueue, beforeQueueOf, beforeDirect, beforeDirectContext, beforeDirectOf, holdReviews := state.beforeQuery, state.beforeQueue, state.beforeQueueOf, state.beforeDirect, state.beforeDirectContext, state.beforeDirectOf, state.holdReviews
 		beforeList := state.beforeList
 		queueOf := state.nameWithOwner(body.Variables)
 		state.mu.Unlock()
+		if rollup && !allowRollup {
+			t.Errorf("a legacy or unconfigured reconcile read asked GitHub for a check rollup: %s", scope)
+		}
+		if readinessQueryTime != nil {
+			readinessQueryTime(scope, body.Query)
+		}
 		if beforeQuery != nil {
 			beforeQuery()
 		}
@@ -292,15 +320,20 @@ func windowTestReconcile(t *testing.T, ci cievents.Reader, rateLedger bool, repo
 		case strings.Contains(body.Query, "pullRequest(number:$number)") && state.reviewsGone:
 			state.reviewPages++
 			data["repository"] = map[string]any{"pullRequest": nil}
-		case strings.Contains(body.Query, "pullRequest(number:$number)") && state.reviewsPastBound:
-			state.reviewPages++
-			data["repository"] = map[string]any{"pullRequest": map[string]any{"latestOpinionatedReviews": map[string]any{
-				"pageInfo": map[string]any{"hasNextPage": state.reviewPages < windowReviewPages, "endCursor": fmt.Sprintf("page-%d", state.reviewPages)}, "nodes": []any{}}}}
 		case strings.Contains(body.Query, "pullRequest(number:$number)"):
 			state.reviewPages++
 			number, _ := body.Variables["number"].(float64)
-			data["repository"] = map[string]any{"pullRequest": map[string]any{"latestOpinionatedReviews": map[string]any{
-				"pageInfo": map[string]any{"hasNextPage": false}, "nodes": windowWritersOnly(body.Query, state.nextReviews[int(number)], state.readers)}}}
+			page := map[string]any{"hasNextPage": false}
+			nodes := windowWritersOnly(body.Query, state.nextReviews[int(number)], state.readers)
+			if state.reviewsPastBound {
+				page = map[string]any{"hasNextPage": state.reviewPages < windowReviewPages, "endCursor": fmt.Sprintf("page-%d", state.reviewPages)}
+				nodes = []any{}
+			}
+			pull := map[string]any{"latestOpinionatedReviews": map[string]any{"pageInfo": page, "nodes": nodes}}
+			if strings.Contains(body.Query, "headRefOid") {
+				pull["headRefOid"] = state.reviewPageHead
+			}
+			data["repository"] = map[string]any{"pullRequest": pull}
 		case strings.Contains(body.Query, "pullRequests(states:OPEN"):
 			state.listReads++
 			if !strings.Contains(body.Query, "stack{") {
@@ -316,6 +349,10 @@ func windowTestReconcile(t *testing.T, ci cievents.Reader, rateLedger bool, repo
 			nodes := make([]any, end-start)
 			for i, pull := range state.pulls[start:end] {
 				node := windowWritersPull(body.Query, pull, state.readers)
+				if pull["readinessHead"] != nil {
+					node = maps.Clone(node)
+					delete(node, "readinessHead")
+				}
 				if number, _ := pull["number"].(int); state.nodeRefused[number] != "" {
 					refused, refusal := state.refuseNode(node, state.nodeRefused[number], "repository", "pullRequests", "nodes", i)
 					if refused != nil {
@@ -342,7 +379,14 @@ func windowTestReconcile(t *testing.T, ci cievents.Reader, rateLedger bool, repo
 				errs = append(errs, state.refusal("repository", "pullRequests", "nodes", 0, "approvalCheck"))
 			}
 			data["repository"] = map[string]any{"nameWithOwner": state.nameWithOwner(body.Variables),
-				"pullRequests": map[string]any{"pageInfo": map[string]any{"hasNextPage": end < len(state.pulls), "endCursor": strconv.Itoa(end)}, "nodes": nodes}}
+				"pullRequests": map[string]any{"totalCount": len(state.pulls), "pageInfo": map[string]any{"hasNextPage": end < len(state.pulls), "endCursor": strconv.Itoa(end)}, "nodes": nodes}}
+		case strings.Contains(body.Query, "node(id:$id)"):
+			if state.readinessReviewNode != nil && body.Variables["id"] == state.readinessReviewNode["id"] {
+				data["node"] = state.readinessReviewNode
+			}
+		case strings.Contains(body.Query, "object(oid:$oid)"):
+			key := fmt.Sprintf("%v:%v", body.Variables["oid"], body.Variables["after"])
+			data["repository"] = map[string]any{"object": map[string]any{"statusCheckRollup": state.readinessPages[key]}}
 		case state.directRefused || state.refuseDirectReads > 0 && strings.Contains(body.Query, "latestOpinionatedReviews("):
 			if !state.directRefused {
 				state.refuseDirectReads--
@@ -375,6 +419,12 @@ func windowTestReconcile(t *testing.T, ci cievents.Reader, rateLedger bool, repo
 					repository[alias] = windowWritersPull(body.Query, pull, state.readers)
 					continue
 				}
+				if strings.Contains(body.Query, "statusCheckRollup") {
+					if i := slices.IndexFunc(state.pulls, func(p map[string]any) bool { return p["number"] == n }); i >= 0 {
+						repository[alias] = state.pulls[i]
+						continue
+					}
+				}
 				repository[alias] = nil
 				errs = append(errs, map[string]any{"type": "NOT_FOUND", "message": fmt.Sprintf("Could not resolve to a PullRequest with the number of %d.", n), "path": []any{"repository", alias}})
 			}
@@ -386,11 +436,20 @@ func windowTestReconcile(t *testing.T, ci cievents.Reader, rateLedger bool, repo
 		}
 		mustEncode(t, w, response)
 	})
-	fake.handle("GET /repos/{owner}/{repo}/rules/branches/main", func(w http.ResponseWriter, req *http.Request) {
+	fake.handle("GET /repos/{owner}/{repo}/rules/branches/{branch}", func(w http.ResponseWriter, req *http.Request) {
 		state.mu.Lock()
 		etag := state.rulesETag
 		limited := state.limitRules && state.limitedInstallation != 0 && installationIDFromToken(req) == state.limitedInstallation
+		branch, ruleTime := req.PathValue("branch"), state.readinessRuleTime
+		rules := state.readinessBranchRules
 		state.mu.Unlock()
+		if branch != "main" && ruleTime == nil {
+			http.NotFound(w, req)
+			return
+		}
+		if ruleTime != nil {
+			ruleTime(branch)
+		}
 		if limited {
 			w.Header().Set("X-RateLimit-Remaining", "0")
 			w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10))
@@ -404,6 +463,10 @@ func windowTestReconcile(t *testing.T, ci cievents.Reader, rateLedger bool, repo
 				w.WriteHeader(http.StatusNotModified)
 				return
 			}
+		}
+		if rules != nil {
+			mustEncode(t, w, rules)
+			return
 		}
 		mustEncode(t, w, []any{
 			map[string]any{"type": "required_status_checks", "parameters": map[string]any{"required_status_checks": []any{map[string]any{"context": "ci-ok"}}}},
@@ -459,6 +522,9 @@ func windowTestReconcile(t *testing.T, ci cievents.Reader, rateLedger bool, repo
 	if rateLedger {
 		options = append(options, githubapp.WithLimits(ratelimit.New(pool)))
 	}
+	if rateClock != nil {
+		options = append(options, githubapp.WithRateLimitClock(rateClock))
+	}
 	client := newAppClient(t, githubtest.Spec{
 		Handle: func(w http.ResponseWriter, req *http.Request) {
 			if req.URL.Path != "/graphql" {
@@ -474,7 +540,10 @@ func windowTestReconcile(t *testing.T, ci cievents.Reader, rateLedger bool, repo
 		Record: func(*http.Request) { state.requests.Add(1) },
 	}, options...)
 	r := NewWindowReconcile(pool, client, ci, repos, nil)
-	r.clock = clocktest.New(windowTestStart)
+	if rateClock == nil {
+		rateClock = clocktest.New(windowTestStart)
+	}
+	r.clock = rateClock
 	return r, state
 }
 
