@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"time"
@@ -9,6 +10,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -40,12 +43,22 @@ func (s *server) claimOwed(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	architect := c.Role == claim.RoleArchitect
-	if (!isPhaseWorker(c.Role) && !architect) || (architect && s.pool == nil) {
+	if s.pool == nil && (architect || !isPhaseWorker(c.Role)) {
 		s.writeAnswer(w, r, AnswerOwed, http.StatusOK, OwedResponse{})
 		return
 	}
 	if s.pool == nil {
 		s.refuse(w, r, http.StatusInternalServerError, "the daemon reads no issue record, so it cannot say what this claim owes")
+		return
+	}
+	native, matched, err := s.nativeTaskOwed(r.Context(), c)
+	if err != nil {
+		s.logRequestFailure(r, err, "api: the claim's task launch could not be read for what it owes", "claim", req.ClaimToken)
+		s.writeFailure(w, r, http.StatusServiceUnavailable, "TASK_OWED_UNAVAILABLE", "could not read what the claim's task launch owes")
+		return
+	}
+	if !matched && !architect && !isPhaseWorker(c.Role) {
+		s.writeAnswer(w, r, AnswerOwed, http.StatusOK, OwedResponse{})
 		return
 	}
 	position, err := s.claimPosition(r.Context(), c)
@@ -62,8 +75,14 @@ func (s *server) claimOwed(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	answer := owedBy(c, position, owner)
-	if position.issue != nil {
+	decision := native
+	if matched {
+		decision.answer.Architect = owner
+	} else {
+		decision = resolvePositionalOwed(c, position, owner)
+	}
+	answer := decision.answer
+	if position.issue != nil && answer.Wait == nil {
 		run, standing, err := s.claimRun(r.Context(), c, *position.issue)
 		if err != nil {
 			s.writeFailure(w, r, http.StatusInternalServerError, "WAIT_READ_FAILED", "could not read the claim's wait")
@@ -157,44 +176,146 @@ const (
 	owedLook
 	owedRetro
 	owedPhase
+	owedLaunch
 )
 
+type owedIdentity struct {
+	kind       owedKind
+	issue      string
+	generation uint64
+	role       claim.Role
+	phase      phase.Phase
+	task       string
+	place      record.TaskPlace
+	starts     int64
+	entry      int64
+	openedAt   time.Time
+	attempt    string
+	launch     uint64
+}
+
+type owedDecision struct {
+	answer   OwedResponse
+	identity owedIdentity
+}
+
+func resolvedOwed(work string, architect claim.Token, identity owedIdentity) owedDecision {
+	return owedDecision{answer: OwedResponse{Owes: true, Work: work, Architect: architect}, identity: identity}
+}
+
 func owedOf(c supervise.Claim, position completionPosition, owner claim.Token) (OwedResponse, owedKind) {
+	resolved := resolvePositionalOwed(c, position, owner)
+	return resolved.answer, resolved.identity.kind
+}
+
+func resolvePositionalOwed(c supervise.Claim, position completionPosition, owner claim.Token) owedDecision {
 	issue := position.issue
 	if issue == nil {
-		return OwedResponse{}, owedNone
+		return owedDecision{}
 	}
-	nothing := OwedResponse{Architect: owner}
+	nothing := owedDecision{answer: OwedResponse{Architect: owner}}
 	if look := c.ServingCheck(); look.Look > 0 {
 		if check := position.check; check != nil && check.Open() && check.LookOpen && check.Looks == look.Look &&
 			check.NamedBy(look.OpenedAt) && check.IsReportRole(c.Role) {
-			return OwedResponse{Owes: true, Work: "the production check of " + issue.Key, Architect: owner}, owedLook
+			return resolvedOwed("the production check of "+issue.Key, owner, owedIdentity{
+				kind: owedLook, issue: issue.Key, openedAt: check.OpenedAt, entry: int64(check.Looks),
+			})
 		}
 	}
 	if run := servedRetroRun(c, c.Token, position.retro); run > 0 {
 		if retro := position.retro; retro != nil && retro.Open() && retro.Generation == run && retro.Agent == c.Token {
-			return OwedResponse{Owes: true, Work: "the " + record.RetroName(*issue, run) + " of " + issue.Key, Architect: owner}, owedRetro
+			return resolvedOwed("the "+record.RetroName(*issue, run)+" of "+issue.Key, owner, owedIdentity{
+				kind: owedRetro, issue: issue.Key, generation: run,
+			})
 		}
 	}
 	at := position.phase
 	role := position.stepRole(c.Role)
 	if role == claim.RoleArchitect {
-		return nothing, owedNone
+		return nothing
 	}
 	works := issue.RunsAt(at, role)
 	notTheStepsWorker := position.stepClaim != "" && c.Token != "" && c.Token != position.stepClaim
 	if position.lingers || !works || notTheStepsWorker {
-		return nothing, owedNone
+		return nothing
 	}
-	entered := position.roleEntry(role).Entry.Entry
+	run := position.roleEntry(role)
+	entered := run.Entry.Entry
 	if !position.stands(role, entered) {
-		return nothing, owedNone
+		return nothing
 	}
 	serving, entry, _ := position.claimServes(c, role, entered)
 	row := position.roleRow(role)
 	if !record.PhaseOwed(serving, issue.Generation, entry, entered, row.Completed(),
 		record.MergedInMerging(position.pullRequest, at)) {
-		return nothing, owedNone
+		return nothing
 	}
-	return OwedResponse{Owes: true, Work: fmt.Sprintf("the %s phase of %s", at, issue.Key), Architect: owner}, owedPhase
+	return resolvedOwed(fmt.Sprintf("the %s phase of %s", at, issue.Key), owner, owedIdentity{
+		kind: owedPhase, issue: issue.Key, generation: serving, role: role, phase: at,
+		task: position.task, place: position.at, starts: run.Ref.Starts(), entry: entered,
+	})
+}
+
+func (s *server) nativeTaskOwed(ctx context.Context, c supervise.Claim) (owedDecision, bool, error) {
+	launches, err := store.TaskWaitLaunches(ctx, s.pool, c.Token, c.Generation, c.Session)
+	if err != nil {
+		return owedDecision{}, false, err
+	}
+	if len(launches) == 0 {
+		exact, err := store.TaskClaimHeld(ctx, s.pool, c.Token)
+		return owedDecision{}, exact, err
+	}
+	client, ok := s.dispatch.(dispatch.TaskWorkflowClient)
+	if !ok {
+		return owedDecision{}, true, errors.New("the daemon has no current task launch authority")
+	}
+	var current store.SavedTaskLaunch
+	for _, launch := range launches {
+		eligible, err := client.TaskLaunchEligible(ctx, launch.TaskLaunch, c.Session, launch.TaskLaunchProof)
+		var refusal *dispatch.Error
+		if errors.As(err, &refusal) && (refusal.Status == http.StatusConflict || refusal.Status == http.StatusNotFound) {
+			continue
+		}
+		if err != nil {
+			return owedDecision{}, true, err
+		}
+		if !eligible {
+			continue
+		}
+		held, err := store.TaskDeliveryHeld(ctx, s.pool, launch.TaskLaunch, launch.TaskLaunchProof, c.Token, c.Generation, c.Session)
+		if err != nil {
+			return owedDecision{}, true, err
+		}
+		if !held {
+			continue
+		}
+		if current.BindingID != "" {
+			return owedDecision{}, true, errors.New("the claim has more than one current task launch")
+		}
+		current = launch
+	}
+	if current.BindingID == "" {
+		return owedDecision{}, true, nil
+	}
+	decision := resolvedOwed(fmt.Sprintf("task %s of %s", current.Task, current.Issue), "", owedIdentity{
+		kind: owedLaunch, issue: current.Issue, generation: current.ProcessGeneration, task: current.Task,
+		attempt: current.Attempt, launch: current.Launch,
+	})
+	if current.Issue != c.Issue {
+		return decision, true, nil
+	}
+	snapshot, err := client.WorkflowSnapshot(ctx, current.Issue)
+	if err != nil {
+		return owedDecision{}, true, err
+	}
+	for _, waiting := range snapshot.TaskWaits() {
+		if waiting.Current && waiting.Task == current.Task && waiting.Attempt == current.Attempt &&
+			waiting.Launch == current.Launch && waiting.Session == current.Session {
+			decision.answer.Wait = &WaitView{ID: waiting.ID, Issue: current.Issue, Generation: c.ServingRun(), Claim: c.Token,
+				Kind: "task", Task: waiting.Task, TaskAttempt: waiting.Attempt, TaskLaunch: waiting.Launch, WaitingOn: waiting.WaitingOn,
+				WakeAt: waiting.WakeAt, DeclaredAt: waiting.DeclaredAt}
+			break
+		}
+	}
+	return decision, true, nil
 }

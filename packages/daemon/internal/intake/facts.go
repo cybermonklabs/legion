@@ -786,12 +786,13 @@ type PullRequestDraft struct {
 func (PullRequestDraft) namedIssue() (string, bool) { return "", false }
 
 type PullRequestMerged struct {
-	Repo     string
-	Number   int
-	MergeSHA string
-	HeadSHA  string
-	Base     string
-	MergedAt time.Time
+	Repo      string
+	Number    int
+	MergeSHA  string
+	HeadSHA   string
+	Base      string
+	MergedAt  time.Time
+	TaskIssue string
 }
 
 func (PullRequestMerged) namedIssue() (string, bool) { return "", false }

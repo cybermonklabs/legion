@@ -188,6 +188,18 @@ func (q *taskIssueQueue) configureIntake(spec *intake.ConsumerSpec) {
 	spec.OutsideIssue = q.tracksOutsideIssue
 	spec.HandoffIssue = q.offer
 	spec.DispatchGap = q.requestRoster
+	spec.SelectedTaskWorkflow = q.selectedTaskWorkflow
+}
+
+func (q *taskIssueQueue) selectedTaskWorkflow(ctx context.Context, issue string) (bool, error) {
+	snapshot, err := q.client.WorkflowSnapshot(ctx, issue)
+	if err != nil {
+		return false, err
+	}
+	if snapshot.Issue != issue || snapshot.Project != q.work.dispatchProject {
+		return false, fmt.Errorf("received workflow %s from project %s for %s", snapshot.Issue, snapshot.Project, issue)
+	}
+	return snapshot.Plan != nil, nil
 }
 
 func (q *taskIssueQueue) wakeOutsideIssue(issue string) {
