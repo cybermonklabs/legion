@@ -420,7 +420,7 @@ part_prewindow_lost_drive() {
 
 local fake_image rates utc_rates bgbase hook lost
 prewindow_setup
-for lost in gone exit done; do
+for lost in gone exit 'done'; do
   FAKE_RC_FAIL_JOB=background-start-l$lost FAKE_DRIVE_LOST=$lost FAKE_DRIVE_LOST_ON='scale deployment dispatch --replicas 0' run_cluster replay-mix --namespace "$ns" "l$lost" --mix "$replay_mix_file" \
     --rate-multiple 10 --session-multiple 1 "${embed_args[@]}" --mix-hour peak --duration 2m --background-multiple 10 --phase-duration 5m --embed-pending 1500 \
     --webhook-no-record "the test's day holds no delivery"

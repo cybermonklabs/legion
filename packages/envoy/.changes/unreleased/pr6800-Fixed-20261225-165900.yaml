@@ -12,6 +12,8 @@ body: |-
   records actual send and pod-stop times, and gates rooms held at the stop.
   In-cluster commands read their trigger, document reading and replay inputs from
   the load generator rather than files absent from the image.
+  Bazel includes the copy's two new SQL writers in the write census and builds
+  the pre-window judge tests with their shared step-file helper.
 time: 2026-12-25T16:59:00Z
 custom:
   Issue: pr6800

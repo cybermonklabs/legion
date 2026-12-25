@@ -4286,8 +4286,8 @@ DRIVE_TERM_SCRIPT='pid=$(cat /work/logs/drive.pid 2>/dev/null) && kill -TERM "$p
 
 drive_rows() {
   [ -z "$DRIVE_ROWS" ] || return 0
-  DRIVE_READING=$(loadgen_local open-docs-reading) &&
-    DRIVE_ROWS=$(jq -er '.rows | length | select(. > 0)' <<<"$DRIVE_READING") || {
+  { DRIVE_READING=$(loadgen_local open-docs-reading) &&
+    DRIVE_ROWS=$(jq -er '.rows | length | select(. > 0)' <<<"$DRIVE_READING"); } || {
     note "loadgen open-docs-reading gave no reading with document rows"
     return 1
   }
