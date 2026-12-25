@@ -551,7 +551,7 @@ func TestForwardRepairDeniesDispatchPublishWithListenerGrant(t *testing.T) {
 	if err := conn.Publish(bus.SessionResumeSubject("ses_forward_repair"), nil); err != nil {
 		t.Fatalf("publish on the listener's resume lane: %v", err)
 	}
-	if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the listener publish: %v", err)
 	}
 	if err := conn.LastError(); err != nil {
@@ -562,7 +562,7 @@ func TestForwardRepairDeniesDispatchPublishWithListenerGrant(t *testing.T) {
 	if err := conn.Publish(subject, nil); err != nil {
 		t.Fatalf("send the Dispatch publish under the listener grant: %v", err)
 	}
-	if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the Dispatch publish: %v", err)
 	}
 	if err := conn.LastError(); !errors.Is(err, nats.ErrPermissionViolation) {

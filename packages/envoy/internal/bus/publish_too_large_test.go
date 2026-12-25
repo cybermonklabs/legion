@@ -401,7 +401,7 @@ func TestTooLargeToPublishRefusesWhatThePublishWouldWithoutSendingIt(t *testing.
 		if contracts.DedupeKeyNamesTheUpstreamEvent(minted("p")) {
 			t.Fatalf("UNKNOWN: the envelope %+v names its event, so its id is already the dedupe key's", minted("p"))
 		}
-		byKey := MessageBytes(&nats.Msg{Header: msgIDHeader(ForwardMsgID(minted("p").DedupeKey, topic))})
+		byKey := MessageBytes(&nats.Msg{Header: msgIDHeader(KeyedMsgID(minted("p"), topic))})
 		byEvent := MessageBytes(&nats.Msg{Header: msgIDHeader(StoredMsgID(minted("p")))})
 		if byKey <= reserved || byEvent >= byKey {
 			t.Fatalf("UNKNOWN: the by-key header takes %d bytes, the event-id header %d and the relay's headers %d: the row wants the by-key header the larger reserve", byKey, byEvent, reserved)

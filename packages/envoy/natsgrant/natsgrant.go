@@ -529,9 +529,13 @@ func DispatchOutboxInbox(machineID string) string {
 // Subscribe: every session's agent stream frames, the document-room subjects, and every subject
 // under Dispatch's reply prefix (DispatchReplyPrefix).
 //
-// Dispatch's CI intake creates dispatch-ci itself with action create (bus.Client.CreateCIDurable).
+// The topology declares dispatch-ci on ENVOY_CI_COPIES and dispatch-ci-receipts on
+// ENVOY_CI_RECEIPTS, and Dispatch's CI intake only binds them, so the grant holds no create of
+// either. The intake creates dispatch-ci-notifications on the notification stream itself with
+// action create (bus.Client.CreateCIDurable), as a release that reads the combined lane creates
+// dispatch-ci there.
 // The create of several filter subjects uses no filter token in its subject. The intake never
-// deletes the durable: under interest retention, deleting it removes its unread messages.
+// deletes a CI durable: under interest retention, deleting it removes its unread messages.
 // Stream info and stored-message reads are in listenerGrant.
 //
 // Its publish deny is the listener grant's with Dispatch's lane (dispatchLane), the CI lane

@@ -611,6 +611,44 @@ func TestACopyKeptForARoleClaimedUnderTheKeepWaitsBehindTheCopiesOnItsLane(t *te
 	}
 }
 
+func TestACopyKeptForARoleClaimedUnderTheKeepWaitsBehindACallersCopyUnderItsKey(t *testing.T) {
+	t.Parallel()
+	rig := newRoleRig(t)
+	const role, holder = "kept-behind-a-callers-copy", "ses_claimed_behind_a_callers_copy"
+	rig.silent(t, contracts.RoleTopicPrefix+role)
+	recv := rig.receiver(t, holder)
+	kept := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
+	keptKey := fmt.Sprintf("dispatch-%d", kept.ID)
+	caller := contracts.Envelope{
+		EventID: "caller-copy-under-" + keptKey, Topic: contracts.RoleTopicPrefix + role, Source: "agent",
+		DedupeKey: keptKey, IssuedAt: fixtureTime.UnixMilli(), PayloadSummary: "a caller's publish under Dispatch's key",
+	}
+	if _, err := rig.client.PublishStoredAckKeptFor(testwait.Context(t), bus.KeptRoleSubject(role), caller,
+		bus.KeptMsgID(bus.MsgIDKey(caller).String(), role), bus.Keep{}); err != nil {
+		t.Fatalf("keep the caller's copy under %s on role %s's lane: %v", keptKey, role, err)
+	}
+	claimed := make(chan error, 1)
+	publisher := claimedUnderTheKeep(rig.client, func() {
+		claimed <- rig.claimUnder(role, holder, session.SessionEntry{SelfSubscribed: true})
+	})
+	holding(t, rig.publisherOn(publisher)).scan(context.Background(), unfenced{})
+
+	if err := testwait.Receive(t, "the claim made under the keep", claimed); err != nil {
+		t.Fatalf("the claim made under the keep: %v", err)
+	}
+	if publishedAt(t, rig.database, kept.ID) == nil {
+		attempts, failure, _ := eventState(t, rig.database, kept.ID)
+		t.Fatalf("the kept event was not published: attempt_count %d, publish_error %v", attempts, failure)
+	}
+	if taken := recv.receivedNow(t, rig.client); len(taken) != 0 {
+		t.Fatalf("the holder was handed %v, want nothing: the caller's copy under %s leads the lane, and only the role's drain hands either over", eventIDs(taken), keptKey)
+	}
+	copies := keptCopies(t, rig.client, role)
+	if len(copies) != 2 || copies[0].EventID != caller.EventID || copies[1].EventID != keptKey {
+		t.Fatalf("role %s's kept lane holds %v, want the caller's copy before Dispatch's %s", role, eventIDs(copies), keptKey)
+	}
+}
+
 // Two events of one issue kept in one batch, with the role claimed under the first of the two
 // keeps, both reach that holder in that scan and in their own order. A keep is keyed on the
 // role's topic, no holder being known when the batch planned its chains, so the keeps of one role

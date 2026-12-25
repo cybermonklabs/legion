@@ -52,7 +52,7 @@ func (c *Client) TooLargeToPublish(item contracts.Envelope) error {
 }
 
 func (c *Client) TooLargeToPublishByKey(item contracts.Envelope) error {
-	return c.tooLargeUnder(item, ForwardMsgID(item.DedupeKey, item.Topic))
+	return c.tooLargeUnder(item, KeyedMsgID(item, item.Topic))
 }
 
 func (c *Client) tooLargeUnder(item contracts.Envelope, msgID string) error {
