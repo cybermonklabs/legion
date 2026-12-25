@@ -3,6 +3,7 @@ package ghconfig
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -91,6 +92,46 @@ type Rendered struct {
 
 func Render(token, app string, expiresAt time.Time) Rendered {
 	return Rendered{Hosts: Hosts(token), Config: Config, App: app, ExpiresAt: expiresAt}
+}
+
+// GitPushCredentialEnv carries the destination branch to the credential helper for one Git push.
+const GitPushCredentialEnv = "LEGION_GIT_PUSH_CREDENTIAL"
+
+const branchPreparationPrefix = "# legion-branch-preparation "
+
+// BranchCredential holds the alternate credential for the task branch that the worker prepares.
+type BranchCredential struct {
+	Repository string `json:"repository"`
+	Branch     string `json:"branch"`
+	Token      string `json:"token"`
+}
+
+// WithBranchCredential adds Legion's credential metadata without changing the token that gh reads.
+func (r Rendered) WithBranchCredential(credential BranchCredential) Rendered {
+	data, err := json.Marshal(credential)
+	if err != nil {
+		panic(err)
+	}
+	r.Hosts += branchPreparationPrefix + string(data) + "\n"
+	return r
+}
+
+// BranchCredentialIn reads the optional branch-preparation credential from hosts.yml.
+func BranchCredentialIn(dir string) BranchCredential {
+	if dir == "" {
+		return BranchCredential{}
+	}
+	data, err := ReadRegular(filepath.Join(dir, HostsFile))
+	if err != nil {
+		return BranchCredential{}
+	}
+	data = bytes.TrimSuffix(data, []byte("\n"))
+	data, ok := bytes.CutPrefix(data[bytes.LastIndexByte(data, '\n')+1:], []byte(branchPreparationPrefix))
+	var credential BranchCredential
+	if !ok || json.Unmarshal(data, &credential) != nil {
+		return BranchCredential{}
+	}
+	return credential
 }
 
 const installationPrefix = "# legion-installation "

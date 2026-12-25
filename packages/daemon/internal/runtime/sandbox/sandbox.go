@@ -99,6 +99,7 @@ type Runtime struct {
 	slowCommandTimeout                       time.Duration
 	tokens                                   ProvisionTokens
 	newGitHubBundles                         func() *appauth.Bundles
+	branchPreparation                        runtime.BranchPreparation
 	controllerCredential                     runtime.ControllerCredential
 	gitHubDirs                               func(repo ghrepo.Repository, roles []appauth.AppRole) []string
 	store                                    Store
@@ -389,8 +390,9 @@ func configureProber(opts Options) (*Runtime, error) {
 		launchMarkRefused: opts.LaunchMarkRefused, launchAfterTemplate: opts.LaunchAfterTemplate, launchBeforeRunning: opts.LaunchBeforeRunning,
 		memoryGuard: opts.MemoryGuard, earlierMemoryGuard: earlierMemoryGuard, controllerMemoryGuard: opts.ControllerMemoryGuard, volumeTrim: opts.VolumeTrim,
 		tokens: opts.Tokens, newGitHubBundles: opts.GitHubBundles, controllerCredential: opts.ControllerCredential, prepushRepositories: ghconfig.RenderPrepushRepositories(opts.PrepushRepositories),
-		gitHubDirs: opts.GitHubDirs,
-		store:      opts.Store, conns: opts.Conns, projectReleaseHolds: opts.ProjectReleaseHolds, now: opts.Now, log: opts.Log, marks: opts.MarkClient,
+		branchPreparation: opts.BranchPreparation,
+		gitHubDirs:        opts.GitHubDirs,
+		store:             opts.Store, conns: opts.Conns, projectReleaseHolds: opts.ProjectReleaseHolds, now: opts.Now, log: opts.Log, marks: opts.MarkClient,
 		changed: make(chan struct{}), watch: map[claim.Token]runtime.Locator{}, podTurns: map[string]chan struct{}{}, stranded: map[string]string{},
 		intendedEnds: map[string]intendedEnd{}, endReadings: map[string]endReading{},
 		taken: map[string]sandboxTaken{}, sessions: map[claim.Token]launchedSession{}, dispatchTokenClaims: map[claim.Token]string{},

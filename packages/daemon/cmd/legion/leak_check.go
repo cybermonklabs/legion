@@ -62,6 +62,7 @@ func leakCheckCommand(use string, words int, usage, short string, do func(ctx co
 }
 
 func runLeakCheckPrePush(ctx context.Context, args []string, stderr io.Writer) int {
+	_ = os.Unsetenv(ghconfig.GitPushCredentialEnv)
 	status, push := leakCheckPrePush(ctx, args, stderr)
 	if push == nil {
 		return status

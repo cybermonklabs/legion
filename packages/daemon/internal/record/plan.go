@@ -390,6 +390,24 @@ func implements(steps []PlanStep) bool {
 	return slices.ContainsFunc(steps, func(step PlanStep) bool { return step.Type == plan.TypeImplementation })
 }
 
+// PreparesAt gives the place of the step that prepares the task's branch and opens its pull
+// request: the built-in implementer's, or, with no implementation step, the first step's where the
+// task merges or joins several inputs. It is 0 where no step prepares the branch.
+func (p *StoredPlan) PreparesAt(task string) int {
+	row, ok := p.TaskOf(task)
+	if !ok {
+		return 0
+	}
+	steps := p.Steps[task]
+	if implements(steps) {
+		return slices.IndexFunc(steps, func(step PlanStep) bool { return step.Role == string(claim.RoleImplementer) }) + 1
+	}
+	if merging, _ := p.MergingTask(); len(steps) > 0 && (merging == task || len(row.Needs) > 1) {
+		return 1
+	}
+	return 0
+}
+
 func OwnersRetro(steps []PlanStep) bool {
 	return len(steps) > 0 && !implements(steps)
 }

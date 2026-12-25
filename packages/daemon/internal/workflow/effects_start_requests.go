@@ -171,17 +171,18 @@ func startAtOf(s TaskScope, role claim.Role) *record.StartAt {
 	if !record.OnNextChange(issue) || (s.walk.Branch != "" && s.walk.Branch != claim.IssueBranch(issue.Key)) {
 		return nil
 	}
-	var implementationRole bool
+	var preparesBranch bool
 	if role != claim.RoleImplementer {
 		step, ok := record.StepAt(s.walk.Steps, s.walk.Place)
-		implementationRole = ok && step.Role == string(role) && step.Type == plan.TypeImplementation
-		if !implementationRole {
+		preparesBranch = ok && step.Role == string(role) &&
+			(step.Type == plan.TypeImplementation || s.walk.Place.Position == s.plan.PreparesAt(s.walk.Task))
+		if !preparesBranch {
 			return nil
 		}
 	}
 	at := nextChangeStartAt(issue)
 	if at != nil {
-		at.ImplementationRole = implementationRole
+		at.PreparesBranch = preparesBranch
 	}
 	return at
 }

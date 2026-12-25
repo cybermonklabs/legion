@@ -20,10 +20,10 @@ const (
 		"If the step takes no `report`, omit it. The tool uses the task workspace's `@-` for the commit. " +
 		"Then call `legion` with `op: handoff_complete`. " +
 		"This lets the daemon check ancestry for the current entry, attempt and submitted head."
-	rejoinReason = "Check that the recorded pull request's head contains every pinned input commit. " +
-		"If the pull request or any input commit is missing, ask the architect to have the built-in `implementer` prepare the pull request. " +
-		"Ask the architect to add that step if the plan lacks it. " +
-		"Do not change the branch."
+	rejoinReason = "Your task's pinned input commits changed; your brief lists the new ones. " +
+		"If your brief tells you to prepare the branch, merge those commits into it and push it first. " +
+		"Check that the pull request's head has every pinned input commit in its history. " +
+		"If the pull request or an input commit is still missing, tell the architect, who sends the task back to the step that prepares its pull request."
 	readOnlyRecheckReason = "Read the newly pinned input again in the issue's working copy."
 )
 

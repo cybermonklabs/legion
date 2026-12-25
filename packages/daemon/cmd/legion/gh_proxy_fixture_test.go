@@ -43,6 +43,7 @@ type captureProxy struct {
 	connects    []capturedConnect
 	visibility  bool
 	answers     map[string]string
+	handle      func(http.ResponseWriter, *http.Request, []byte) bool
 
 	relayAnswers  map[string][]ghRelayReply
 	relayRequests []ghRelayCapturedRequest
@@ -193,7 +194,11 @@ func (p *captureProxy) serve(w http.ResponseWriter, r *http.Request) {
 		key = "graphql " + match[1]
 	}
 	answer, answered := p.answers[key]
+	handle := p.handle
 	p.mu.Unlock()
+	if handle != nil && handle(w, r, body) {
+		return
+	}
 	if p.answerRelay(w, r, body) {
 		return
 	}

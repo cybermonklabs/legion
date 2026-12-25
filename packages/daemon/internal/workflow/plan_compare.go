@@ -50,9 +50,6 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact *intake.Pla
 				return refusal, err
 			}
 		}
-		if refused := plan.PreparationRefusals(fact.Plan, nil, ""); len(refused) > 0 {
-			return intake.PlanRefused(refused), nil
-		}
 		return nil, nil
 	}
 	if given.taken = sameVersion(given.stored.Version, fact.Plan); given.taken {
@@ -127,8 +124,6 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact *intake.Pla
 	if given.issue != nil {
 		refused = append(refused, e.startedTasksMoved(*fact, *given, refused)...)
 	}
-	previousMerge, _ := given.stored.MergingTask()
-	refused = append(refused, plan.PreparationRefusals(fact.Plan, given.changed, previousMerge)...)
 	if len(refused) > 0 {
 		return intake.PlanRefused(refused), nil
 	}

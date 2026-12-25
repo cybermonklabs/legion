@@ -227,17 +227,14 @@ func buildKit(t *testing.T, dir string, b kitBuild) *prepushKit {
 	if b.prefix != "" {
 		execs = b.prefix + "\n" + execs
 	}
-	leakguard.RepointedCopy(t, "githooks/pre-push", filepath.Join(k.hooks, "pre-push"), 0o755, [2]string{"exec '/opt/legion/bin/legion'", execs})
-	leakguard.RepointedCopy(t, "git", filepath.Join(k.bin, "git"), 0o755,
+	leakguardtest.RepointedCopy(t, "githooks/pre-push", filepath.Join(k.hooks, "pre-push"), 0o755, [2]string{"exec '/opt/legion/bin/legion'", execs})
+	leakguardtest.RepointedCopy(t, "git", filepath.Join(k.bin, "git"), 0o755,
 		[2]string{"real=/usr/bin/git", "real=" + shellprefix.Literal(k.git)},
 		[2]string{"hooks=/opt/legion/githooks", "hooks=" + shellprefix.Literal(k.hooks)},
 		[2]string{"legion=/opt/legion/bin/legion", "legion=" + shellprefix.Literal(k.legion)},
 	)
 	gitWrapper := filepath.Join(k.bin, "git")
-	if n := strings.Count(prepushFile(t, "../../docker/jj"), prepushJJForce); n != 1 {
-		t.Fatalf("docker/jj holds %q %d times, want once: the harness repoints that one assignment", prepushJJForce, n)
-	}
-	leakguard.RepointedCopy(t, "jj", filepath.Join(k.bin, "jj"), 0o755,
+	leakguardtest.RepointedCopy(t, "jj", filepath.Join(k.bin, "jj"), 0o755,
 		[2]string{"real=/usr/local/bin/jj", "real=" + shellprefix.Literal(k.jj)},
 		[2]string{"wrapper=/opt/legion/bin/git", "wrapper=" + shellprefix.Literal(gitWrapper)},
 		[2]string{"legion=/opt/legion/bin/legion", "legion=" + shellprefix.Literal(k.legion)},

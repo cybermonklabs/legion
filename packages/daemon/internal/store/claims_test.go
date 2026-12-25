@@ -1220,6 +1220,22 @@ func TestTheRepositoryAClaimsProcessWorksRoundTrips(t *testing.T) {
 	sameClaim(t, onlyClaim(t, store), want)
 }
 
+func TestTheBranchAClaimsProcessPreparesRoundTrips(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := migratedStore(t)
+	want := tmuxClaim("legion-LEGION-209-reviewer")
+	for _, branch := range []string{"legion/LEGION-209.join", ""} {
+		want.SessionRun.PrepareBranch = branch
+		if err := store.PutClaim(ctx, want); err != nil {
+			t.Fatalf("put the claim preparing %q: %v", branch, err)
+		}
+		if got := onlyClaim(t, store).SessionRun.PrepareBranch; got != branch {
+			t.Errorf("the claim's process prepares %q, want %q", got, branch)
+		}
+	}
+}
+
 func TestClaimsReadTheRepositoryAProcessWorksForTheIncarnationItWasRecordedForAlone(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
