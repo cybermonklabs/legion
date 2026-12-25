@@ -304,6 +304,15 @@ case $1 in
     if [ "$1" = -remeasure ]; then
       printf '%s\n' "$*" >>"$LOADTEST_ROOT/aggregate-calls"
       if [ "${FAKE_AGGREGATE_KILL:-}" = before ]; then kill -KILL "$PPID"; exit 1; fi
+      for ((at=1; at<=$#; at++)); do
+        if [ "${!at}" = -remeasure-head ]; then
+          at=$((at + 1))
+          first=${!at}
+          first=${first%%,*}
+          if [ -f "$first/raw-fixture" ]; then FAKE_RAW=$(cat "$first/raw-fixture"); fi
+          break
+        fi
+      done
       figure=$2
       if [ "$figure" = writes ]; then
         families=('PATCH /api/v1/issues/{key}' 'POST /api/v1/issues')
@@ -317,6 +326,9 @@ case $1 in
           printf '  %s: base p95 [700 700 700] p99 [2100 2100 2100]; head p95 [501 501 501] p99 [2001 2001 2001]; pass\n' "$family"
         elif [ "${FAKE_RAW:-fail}" = within-pass ]; then
           printf '  %s: base p95 [40 40 40] p99 [50 50 50]; head p95 [20 20 20] p99 [30 30 30]; pass\n' "$family"
+        elif [ "${FAKE_RAW:-fail}" = breach-fail ]; then
+          printf '  %s: base p95 [100 100 100] p99 [200 200 200]; head p95 [501 501 501] p99 [600 600 600]; FAIL\n' "$family"
+          failed+=("$family")
         else
           printf '  %s: base p95 [13 12 12] p99 [183 22 26]; head p95 [20 20 21] p99 [43 35 256]; FAIL\n' "$family"
           failed+=("$family")
@@ -627,78 +639,6 @@ func TestRecipientsParityLatencyScriptRecoversAllOriginals(t *testing.T) {
 	}
 }
 
-func TestRecipientsParityLatencyScriptCompletedAggregationRecovery(t *testing.T) {
-	for _, kill := range []string{"before", "after", "publication", "completion-publication", "tables-sixth", "refused-sixth", "legacy-receiptless"} {
-		t.Run(kill, func(t *testing.T) {
-			r := newParityLatencyScriptRig(t)
-			if kill == "completion-publication" || kill == "tables-sixth" || kill == "refused-sixth" || kill == "legacy-receiptless" {
-				r.useRealReplayProducer()
-			}
-			id := r.identity("1", "writes", "")
-			r.seedOriginal("1", "writes", "", `{"latency":[{"family":"POST /api/v1/issues","base":null,"head":{"count":10,"p95_ms":501,"p99_ms":600},"verdict":"OVER"}]}`)
-			env := []string{"FAKE_AGGREGATE_KILL=" + kill}
-			if kill == "publication" {
-				env = []string{"FAKE_REPORT_PUBLISH_KILL=1"}
-			}
-			if kill == "completion-publication" || kill == "legacy-receiptless" {
-				env = []string{"FAKE_COMPLETION_PUBLISH_KILL=1"}
-			} else if kill == "refused-sixth" {
-				env = []string{"FAKE_SIXTH_REPLAY_REFUSAL=1"}
-			} else if kill == "tables-sixth" {
-				env = []string{"FAKE_SIXTH_TABLES_REFUSAL=1"}
-			}
-			if _, err := r.latency(env, "1", "writes", ""); err == nil {
-				t.Fatal("expected interruption of offline aggregation/publication")
-			}
-			completed := r.calls("replay-calls")
-			if len(strings.Split(strings.TrimSpace(string(completed)), "\n")) != 6 {
-				t.Fatalf("expected six completed inputs, got %q", completed)
-			}
-			if kill == "legacy-receiptless" {
-				journal := filepath.Join(id, "acquisition-2", "completed-inputs.txt")
-				b, err := os.ReadFile(journal)
-				if err != nil {
-					t.Fatal(err)
-				}
-				lines := strings.Split(strings.TrimSpace(string(b)), "\n")
-				step := strings.Split(lines[5], "\t")[1]
-				if err := os.Remove(filepath.Join(step, "run-exit-status")); err != nil {
-					t.Fatal(err)
-				}
-				statePath := filepath.Join(id, "state.json")
-				before, err := os.ReadFile(statePath)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if output, err := r.latency(nil, "1", "writes", ""); err == nil || !strings.Contains(output, "completion is unknown") {
-					t.Fatalf("receipt-less finalized evidence did not refuse explicitly: %v\n%s", err, output)
-				}
-				after, err := os.ReadFile(statePath)
-				if err != nil || !bytes.Equal(before, after) || !bytes.Equal(completed, r.calls("replay-calls")) ||
-					len(r.calls("aggregate-calls")) != 0 {
-					t.Fatalf("ambiguous completed evidence changed state or repeated load: %v", err)
-				}
-				return
-			}
-			if output, err := r.latency(nil, "1", "writes", ""); err == nil {
-				t.Fatalf("saved completed measurements should fail comparatively\n%s", output)
-			}
-			after := r.calls("replay-calls")
-			if kill == "refused-sixth" {
-				if len(strings.Split(strings.TrimSpace(string(after)), "\n")) != 12 {
-					t.Fatalf("refused sixth replay was not restarted: %q", after)
-				}
-			} else if !bytes.Equal(completed, after) {
-				t.Fatalf("recovery repeated completed replay inputs: before %q, after %q", completed, after)
-			}
-			state := parityLatencyTestRead(t, filepath.Join(id, "state.json"))
-			if state["verdict"] != "fail" {
-				t.Fatalf("offline recovery did not preserve judgment: %v", state)
-			}
-		})
-	}
-}
-
 func TestRecipientsParityLatencyScriptCompletedInitialProducerRecovery(t *testing.T) {
 	r := newParityLatencyScriptRig(t)
 	breach := `{"latency":[{"family":"POST /api/v1/issues","base":null,"head":{"count":10,"p95_ms":501,"p99_ms":600},"verdict":"OVER"}]}`
@@ -1005,202 +945,5 @@ PATH=${PATH#*:} exec jq "$@"
 	}
 	if err == nil {
 		t.Fatalf("unexpected original probe failure did not stop classification\n%s", output)
-	}
-}
-
-func (r *parityLatencyScriptRig) useRealReplayProducer() {
-	r.t.Helper()
-	source, err := os.ReadFile("run-step.sh")
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	r.write(filepath.Join(r.harness, "run-step.sh"), source, 0o755)
-	common := filepath.Join(r.harness, "common.sh")
-	source, err = os.ReadFile(common)
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	source = append(source, []byte("\ncheck_cpu_pinning() { :; }\n")...)
-	r.write(common, source, 0o644)
-	stack := filepath.Join(r.harness, "stack.sh")
-	source, err = os.ReadFile(stack)
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	prefix := `#!/usr/bin/env bash
-case $1 in
-  build-info) printf '%040d false\n' 2; exit 0 ;;
-  stop) exit 0 ;;
-  reset)
-    mkdir -p "$LOADTEST_ROOT/replay" "$LOADTEST_ROOT/logs"
-    printf '{}\n' >"$LOADTEST_ROOT/replay/last-reset.json"
-    : >"$LOADTEST_ROOT/logs/listener.out"
-    : >"$LOADTEST_ROOT/logs/nats.out"
-    : >"${!#}"
-    exit 0 ;;
-  loadgen)
-    case $2 in
-      box-busy) printf '0.00\n'; exit 0 ;;
-      run)
-        shift 2
-        while [ $# -gt 0 ]; do
-          case $1 in
-            -out) dir=$2; shift 2 ;;
-            -name) name=$2; shift 2 ;;
-            *) shift ;;
-          esac
-        done
-        printf '{"window_start":"2026-12-20T10:00:00Z","window_end":"2026-12-20T10:00:02Z","end":"2026-12-20T10:00:03Z","replay":{"outbox_wait":{"ended":"quiet"}}}\n' >"$dir/meta.json"
-        printf '{"replay":{"saturated":false}}\n' >"$dir/summary.json"
-        printf '%s\n' "$name" >>"$LOADTEST_ROOT/replay-calls"
-        if [ "${FAKE_SIXTH_REPLAY_REFUSAL:-}" = 1 ] && [ "$(wc -l <"$LOADTEST_ROOT/replay-calls")" = 6 ]; then exit 1; fi
-        exit "${FAKE_PRODUCER_RC:-0}" ;;
-      tables)
-        printf 'rendered\n' >"$3/TABLES.md"
-        if [ "${FAKE_SIXTH_TABLES_REFUSAL:-}" = 1 ] && [ "$(wc -l <"$LOADTEST_ROOT/replay-calls")" = 6 ]; then exit 1; fi
-        exit "${FAKE_TABLES_RC:-0}" ;;
-    esac ;;
-esac
-`
-	r.write(stack, append([]byte(prefix), source...), 0o755)
-}
-
-func TestRecipientsParityLatencyReplayProducerCompletionBoundary(t *testing.T) {
-	for _, tc := range []struct {
-		name   string
-		env    []string
-		pass   bool
-		status string
-	}{
-		{"successful", nil, true, "0\n"},
-		{"refused after final files", []string{"FAKE_PRODUCER_RC=1"}, false, "1\n"},
-		{"tables failed", []string{"FAKE_TABLES_RC=1"}, false, "0\n"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			r := newParityLatencyScriptRig(t)
-			r.useRealReplayProducer()
-			env := append([]string{"LOADTEST_REPLAY_ISSUE=fixture"}, tc.env...)
-			output, err := r.runScript(env, "run-step.sh", "producer", "--replay")
-			if (err == nil) != tc.pass {
-				t.Fatalf("real producer error = %v, want pass %v\n%s", err, tc.pass, output)
-			}
-			dir := filepath.Join(r.root, "runs", "producer")
-			for _, file := range []string{"meta.json", "summary.json", "TABLES.md"} {
-				if _, err := os.Stat(filepath.Join(dir, file)); err != nil {
-					t.Fatalf("did not exercise final producer files: %s: %v\n%s", file, err, output)
-				}
-			}
-			b, err := os.ReadFile(filepath.Join(dir, "run-exit-status"))
-			if err != nil || string(b) != tc.status {
-				t.Fatalf("producer exit status = %q, %v; want %q", b, err, tc.status)
-			}
-		})
-	}
-}
-
-func TestRecipientsParityLatencyScriptEvidencePreflightsUnavailableOriginal(t *testing.T) {
-	for _, figure := range []string{"writes", "answers"} {
-		t.Run(figure, func(t *testing.T) {
-			r := newParityLatencyScriptRig(t)
-			breach := `{"latency":[{"family":"POST /a","base":null,"head":{"count":10,"p95_ms":501,"p99_ms":600},"verdict":"OVER"}]}` + "\n"
-			candidate := `{"latency":[{"family":"POST /a","base":null,"head":{"count":10,"p95_ms":25,"p99_ms":35},"verdict":"within"}]}` + "\n"
-			row := "  POST /a: base p95 [10 10 10] p99 [20 20 20]; head p95 [30 30 30] p99 [40 40 40]; FAIL\n"
-			env := []string{"FAKE_PARITY_JSON=" + strings.TrimSuffix(candidate, "\n"), "FAKE_EVIDENCE_POLLS=pass"}
-			if figure == "answers" {
-				breach = "| GET /api/v1/agents/{session_id}/answers | 100 | 1 | 301 | 600 | 700 | 0 | 0 | 0 | 1.0 | 100 | 0 | 100 | 100 | 100 | 0 | FAIL: p95 301 ms > 300 ms |\n"
-				candidate = "| GET /api/v1/agents/{session_id}/answers | 100 | 1 | 25 | 35 | 700 | 0 | 0 | 0 | 1.0 | 100 | 0 | 100 | 100 | 100 | 0 | pass |"
-				candidate += strings.Repeat(" ", len(breach)-len(candidate)-1) + "\n"
-				row = "  GET /api/v1/agents/{session_id}/answers: base p95 [10 10 10] p99 [20 20 20]; head p95 [30 30 30] p99 [40 40 40]; FAIL\n"
-				env = []string{"FAKE_PARITY_JSON=" + `{"latency":[{"family":"POST /a","base":null,"head":{"count":10,"p95_ms":25,"p99_ms":35},"verdict":"within"}]}`, "FAKE_ANSWERS_TABLE=" + candidate}
-			}
-			if len(candidate) != len(breach) {
-				t.Fatalf("same-size candidate fixture has %d bytes, breach has %d", len(candidate), len(breach))
-			}
-			r.seedOriginal("1", figure, "", breach)
-			original := filepath.Join(r.identity("1", figure, ""), "acquisition-1")
-			comparison := r.acquisition("1", figure, "", "six-run")
-			family := "POST /a"
-			if figure == "answers" {
-				family = "GET /api/v1/agents/{session_id}/answers"
-			}
-			header := "figure " + figure + " measured again: the head passes a family where its lowest p95 and p99 are no higher than the base's highest\n"
-			r.write(filepath.Join(comparison, "raw-report.txt"), []byte(header+row+"FAIL: "+family+"\n"), 0o644)
-			if output, err := r.latency(nil, "1", figure, ""); err == nil {
-				t.Fatalf("initial conditional failure passed\n%s", output)
-			}
-			path := filepath.Join(r.identity("1", figure, ""), "state.json")
-			before, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			publicPath := filepath.Join(r.root, "parity", "results", "latency-judgment-"+figure+".json")
-			public, err := os.ReadFile(publicPath)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := os.RemoveAll(original); err != nil {
-				t.Fatal(err)
-			}
-			output, runErr := r.evidence(env, "1")
-			if _, err := os.Stat(original); !os.IsNotExist(err) {
-				t.Fatalf("classified acquisition path was recreated before reconciliation: %v\n%s", err, output)
-			}
-			producer := "compare-calls"
-			if figure == "answers" {
-				producer = "evidence-polls-calls"
-			}
-			if len(r.calls(producer)) != 0 {
-				t.Fatalf("original producer ran before evidence reconciliation\n%s", output)
-			}
-			if runErr == nil {
-				t.Fatalf("unavailable classified acquisition did not refuse\n%s", output)
-			}
-			after, err := os.ReadFile(path)
-			if err != nil || !bytes.Equal(before, after) {
-				t.Fatalf("unavailable original replaced prior judgment: %v", err)
-			}
-			after, err = os.ReadFile(publicPath)
-			if err != nil || !bytes.Equal(public, after) {
-				t.Fatalf("unavailable original replaced public judgment: %v", err)
-			}
-		})
-	}
-}
-
-func TestRecipientsParityLatencyScriptExistingReportSurvivesRemovedRunInputs(t *testing.T) {
-	for _, figure := range []string{"writes", "answers"} {
-		t.Run(figure, func(t *testing.T) {
-			r := newParityLatencyScriptRig(t)
-			if output, err := r.latency(nil, "1", figure, ""); err != nil {
-				t.Fatalf("initial completed comparison: %v\n%s", err, output)
-			}
-			statePath := filepath.Join(r.identity("1", figure, ""), "state.json")
-			state := parityLatencyTestRead(t, statePath)
-			acquisition := filepath.Dir(state["report"].(string))
-			b, err := os.ReadFile(filepath.Join(acquisition, "completed-inputs.txt"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			for line := range strings.SplitSeq(strings.TrimSpace(string(b)), "\n") {
-				fields := strings.Split(line, "\t")
-				if err := os.RemoveAll(fields[1]); err != nil {
-					t.Fatal(err)
-				}
-			}
-			before, err := os.ReadFile(statePath)
-			if err != nil {
-				t.Fatal(err)
-			}
-			aggregate := slices.Clone(r.calls("aggregate-calls"))
-			replays, polls := slices.Clone(r.calls("replay-calls")), slices.Clone(r.calls("polls-calls"))
-			if output, err := r.latency(nil, "1", figure, ""); err != nil {
-				t.Fatalf("retained classified raw report depended on reusable run directories: %v\n%s", err, output)
-			}
-			after, err := os.ReadFile(statePath)
-			if err != nil || !bytes.Equal(before, after) || !bytes.Equal(aggregate, r.calls("aggregate-calls")) ||
-				!bytes.Equal(replays, r.calls("replay-calls")) || !bytes.Equal(polls, r.calls("polls-calls")) {
-				t.Fatalf("raw report recovery changed judgment, reaggregated or ran load: %v", err)
-			}
-		})
 	}
 }

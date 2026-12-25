@@ -78,8 +78,10 @@ body: |-
   comparison. It reconstructs judgments from identity-owned originals and registered measurement
   inputs, recovers completed polls before auxiliary writes finish, and records each replay producer's
   exit before rendering so interruption cannot repeat a completed sixth measurement. Receipt-less
-  ambiguous replay evidence is preserved and refused. Acquisitions never refill a missing classified
-  slot. Recovery regenerates interrupted rendering offline; a classified raw report survives ordinary
+  ambiguous replay evidence, including finalized metadata without a summary, is preserved and
+  refused. Known-incomplete and superseded six-run acquisitions receive a terminal disposition so
+  later recovery never probes reused step paths. Acquisitions never refill a missing classified slot.
+  Recovery regenerates interrupted rendering offline; a classified raw report survives ordinary
   step-directory cleanup. Missing or corrupt classified evidence stops reconstruction. Completed
   loads and raw comparative reports remain unchanged, and identity switches remove stale public raw text.
 time: 2026-12-21T01:44:08Z

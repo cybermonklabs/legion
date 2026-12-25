@@ -353,7 +353,7 @@ compare() {
   text=$(mktemp "$out/parity.txt.XXXXXX") ||
     die "no file for the comparison's text could be made in $out, so the comparison is not run and its text is not published"
   if [ "$mode" = evidence ]; then
-    reconcile_latency_references writes || die "the writes evidence could not be reconciled, so the comparison is not run"
+    reconcile_latency_references writes
     original=$(register_latency_acquisition "$LATENCY_DIR" original) ||
       die "the original acquisition could not be registered, so the comparison is not run"
     PARITY_JSON=$original/parity.json
@@ -414,14 +414,20 @@ latency_identity_dir() {
   mkdir -p -- "$LATENCY_DIR" || die "figure $figure: its identity directory could not be made"
 }
 
-register_latency_acquisition() {
-  local dir=$1 kind=$2 acquisition tmp path n max=0
+latency_acquisition_max() {
+  local dir=$1 path n max=0
   for path in "$dir"/acquisition-*; do
     [ -e "$path" ] || [ -L "$path" ] || continue
     n=${path##*/acquisition-}
     [[ $n =~ ^[1-9][0-9]*$ ]] || die "invalid acquisition path: $path"
     ((n <= max)) || max=$n
   done
+  printf '%s\n' "$max"
+}
+
+register_latency_acquisition() {
+  local dir=$1 kind=$2 acquisition tmp max
+  max=$(latency_acquisition_max "$dir") || die "acquisition sequence could not be read: $dir"
   acquisition=$dir/acquisition-$((max + 1))
   mkdir -- "$acquisition" || die "no directory for acquisition: $acquisition"
   if [ "$kind" = six-run ]; then
@@ -462,7 +468,7 @@ judge_latency_input() {
   "$stack" loadgen recipients-parity -judge-latency "$figure" -latency-base "$base" -latency-head "$head" \
     -latency-rate "$rate" -latency-window "$LATENCY_WINDOW" -latency-source-revision "$head" "${previous[@]}" "$@" -out "$target" || rc=$?
   one_object "$target" || die "figure $figure: invalid judgment (exit $rc)"
-  verdict=$(jq -r .verdict "$target")
+  verdict=$(jq -r .verdict "$target") || die "figure $figure: judgment verdict could not be read"
   case $verdict/$rc in
     pass/0 | OVER/0 | OVER/1 | unjudged/0 | unjudged/1 | fail/1) ;;
     *) die "figure $figure: judgment exit $rc disagrees with '$verdict'" ;;
@@ -515,7 +521,7 @@ polls_reached_render() {
 }
 
 replay_completed() {
-  local step=$1 receipt=$1/run-exit-status status
+  local step=$1 receipt=$1/run-exit-status status probe
   if [ -e "$receipt" ] || [ -L "$receipt" ]; then
     [ -f "$receipt" ] && [ -r "$receipt" ] || die "figure writes: producer exit is unreadable: $receipt"
     status=$(cat -- "$receipt") || die "figure writes: producer exit could not be read: $receipt"
@@ -534,13 +540,45 @@ replay_completed() {
   if [ -e "$step/summary.json" ] || [ -L "$step/summary.json" ]; then
     die "figure writes: producer completion is unknown without its exit receipt: $step; preserve the evidence rather than repeat the measurement"
   fi
+  if [ -e "$step/meta.json" ] || [ -L "$step/meta.json" ]; then
+    [ -f "$step/meta.json" ] && [ -r "$step/meta.json" ] ||
+      die "figure writes: producer metadata is unreadable: $step/meta.json"
+    one_object "$step/meta.json" || die "figure writes: producer metadata is not one object: $step/meta.json"
+    probe=0
+    jq -e 'type == "object" and .end != null' "$step/meta.json" >/dev/null || probe=$?
+    case $probe in
+      0) die "figure writes: producer completion is unknown without its exit receipt: $step holds finalized metadata; preserve the evidence rather than repeat the measurement" ;;
+      1) ;;
+      *) die "figure writes: producer metadata could not be read: $step/meta.json" ;;
+    esac
+  fi
   return 1
 }
 
+retire_latency_acquisition() {
+  local dir=$1 disposition=$2 tmp
+  tmp=$(mktemp "$dir/disposition.XXXXXX") || die "no file for acquisition disposition: $dir"
+  printf '%s\n' "$disposition" >"$tmp" || die "acquisition disposition could not be written: $dir"
+  publish "$tmp" "$dir/disposition" "the acquisition is not retired"
+}
+
 aggregate_latency() {
-  local figure=$1 dir=$2 side step status extra expected=base count=0 tmp rc=0 complete=true verdict probe
+  local figure=$1 dir=$2 superseded=$3 side step status extra expected=base count=0 tmp rc=0 complete=true verdict probe disposition
   local -a bases=() heads=()
   [ ! -e "$dir/raw-report.txt" ] && [ ! -L "$dir/raw-report.txt" ] || return 0
+  if [ -e "$dir/disposition" ] || [ -L "$dir/disposition" ]; then
+    [ -f "$dir/disposition" ] && [ -r "$dir/disposition" ] ||
+      die "figure $figure: unreadable acquisition disposition: $dir"
+    disposition=$(cat -- "$dir/disposition") || die "figure $figure: acquisition disposition could not be read: $dir"
+    case $disposition in
+      incomplete | superseded) return 0 ;;
+      *) die "figure $figure: invalid acquisition disposition: $dir" ;;
+    esac
+  fi
+  if ((superseded)); then
+    retire_latency_acquisition "$dir" superseded
+    return 0
+  fi
   [ -f "$dir/completed-inputs.txt" ] && [ -r "$dir/completed-inputs.txt" ] ||
     die "figure $figure: registered acquisition inputs are unavailable: $dir/completed-inputs.txt"
   while IFS=$'\t' read -r side step status extra; do
@@ -579,7 +617,10 @@ aggregate_latency() {
     count=$((count + 1))
   done <"$dir/completed-inputs.txt"
   ((count <= 6)) || die "figure $figure: acquisition input journal holds too many runs"
-  ((count == 6)) && $complete || return 0
+  if ((count != 6)) || ! $complete; then
+    retire_latency_acquisition "$dir" incomplete
+    return 0
+  fi
   tmp=$(mktemp "$dir/raw-report.txt.XXXXXX") || die "figure $figure: no file for offline aggregation"
   "$stack" loadgen recipients-parity -remeasure "$figure" -remeasure-base "$(
     IFS=,
@@ -631,17 +672,18 @@ reconcile_latency_references() {
 }
 
 recover_latency() {
-  local figure=$1 dir acquisition kind evidence flag tmp reference expected_size max=0 n index
+  local figure=$1 dir acquisition kind evidence flag tmp reference expected_size max=0 n index last_six=0
   local prior="" latest_raw="" references
   local -a inputs=() flags=()
   reconcile_latency_references "$figure"
   dir=$LATENCY_DIR
   references=$LATENCY_REFERENCES
-  for acquisition in "$dir"/acquisition-*; do
-    [ -e "$acquisition" ] || [ -L "$acquisition" ] || continue
-    n=${acquisition##*/acquisition-}
-    [[ $n =~ ^[1-9][0-9]*$ ]] || die "figure $figure: invalid acquisition path: $acquisition"
-    ((n <= max)) || max=$n
+  max=$(latency_acquisition_max "$dir") || die "figure $figure: acquisition sequence could not be read"
+  for ((n = 1; n <= max; n++)); do
+    if [ -f "$dir/acquisition-$n/kind" ] && [ -r "$dir/acquisition-$n/kind" ] &&
+      [ "$(cat -- "$dir/acquisition-$n/kind")" = six-run ]; then
+      last_six=$n
+    fi
   done
   for ((n = 1; n <= max; n++)); do
     acquisition=$dir/acquisition-$n
@@ -656,7 +698,7 @@ recover_latency() {
       original/writes) evidence=$acquisition/parity.json flag=-latency-parity ;;
       original/answers) evidence=$acquisition/head-polls-latency.txt flag=-latency-answers-report ;;
       six-run/*)
-        aggregate_latency "$figure" "$acquisition"
+        aggregate_latency "$figure" "$acquisition" "$((n < last_six))"
         evidence=$acquisition/raw-report.txt flag=-latency-report
         ;;
       *) die "figure $figure: invalid acquisition kind '$kind' in $acquisition" ;;
@@ -803,7 +845,7 @@ latency_evidence() {
   latency_identity_dir writes
   writes_dir=$LATENCY_DIR
   recover_latency writes
-  reconcile_latency_references answers || die "original polls evidence could not be reconciled"
+  reconcile_latency_references answers
   answers_dir=$LATENCY_DIR
   polls=$(register_latency_acquisition "$answers_dir" original) || die "original polls acquisition registration failed"
   public_polls=$(first_free "$out/polls") || die "public polls output allocation failed"

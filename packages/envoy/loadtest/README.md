@@ -3225,14 +3225,19 @@ A replay records `run-exit-status` atomically as soon as `loadgen run` returns, 
 or rendering tables.
 A zero exit qualifies a pending writes input; recovery regenerates its tables offline.
 A recorded nonzero exit does not qualify it.
-An input with a summary but neither that receipt nor the parent's completion record has unknown
-completion: recovery preserves it and refuses rather than repeat a possibly completed measurement.
+An input with a summary or finalized metadata (`meta.json` `end`), but neither that receipt nor the
+parent's completion record, has unknown completion: recovery preserves it and refuses rather than
+repeat a possibly completed measurement.
 This also protects completed inputs from older builds that wrote no receipt.
 If aggregation or report publication is interrupted, recovery regenerates `raw-report.txt`
 offline from those same six directories without a new replay or polls measurement.
 Once retained, the classified raw report is sufficient for recovery; the reusable step directories
 under `$LOADTEST_ROOT/runs` may then be cleaned.
-A genuinely incomplete acquisition may restart from its first run under a new `acquisition-<n>/`.
+A genuinely incomplete six-run acquisition receives a terminal `disposition` of `incomplete` before
+retry; a retained earlier six-run acquisition replaced by a later one without a raw report receives
+`superseded`.
+Later recovery never probes their reusable step paths again; the retry starts under a new
+`acquisition-<n>/`.
 Top-level `state.json`, `raw-report.txt` and public JSON/text are derived outputs.
 Recovery strictly validates any existing `state.json` for schema and identity before replacing it,
 refusing malformed or foreign snapshots without repeating measurements; it never uses `state.json`
@@ -3468,6 +3473,7 @@ Every percentile in the harness is the lower nearest rank: the value at index
 | `end_state.json` | Under `-source replay`: the end state of every document the run wrote, read after the drain, and its sha256 (`replay.end_state`, The replay, above). |
 | `last-reset.json` | A `--replay` step's copy of `$LOADTEST_ROOT/replay/last-reset.json` (The replay, above). |
 | `replay-ids.jsonl` | Under `-source replay`: the ids the run's own actions produced, one JSON line each, `{kind, logged_id, local_id}`, sorted by kind and logged id, as `public.loadtest_replay_ids` holds the seed's; written once every action has returned. `loadgen recipients-parity` reads it (Recipient parity across two builds, above). |
+| `run-exit-status` | Of a `--replay` step: the exit status `loadgen run` returned, written atomically by `run-step.sh` before log copies or table rendering so parity recovery distinguishes completed from refused measurements without repeating load. |
 | `heap.txt` | The same heap profile as text (`/debug/pprof/heap?debug=1`), with the runtime's memory statistics (`# runtime.MemStats`, which `loadgen codepaths` reads). `loadgen run` fetches it once, after the window, the CPU profile, the goroutine dump and `heap.pprof`, so its 500 MB render falls outside the window and outside the CPU profile; on the VM deployment nothing else reads Dispatch's profiling port either (The profiling tunnel, below). Its fetch has 10 minutes, since with a heap of tens of GiB the text is over 500 MB; a fetch cut short leaves no `# runtime.MemStats` block, and `loadgen codepaths` then shows `-` in each row from runtime.MemStats, with a note saying why. |
 | `goroutines.txt` | Dispatch's goroutine dump (`debug=2`) at the end of the window, after the CPU profile. |
 | `goroutines.summary.txt` | The goroutines that wait for a pool connection, the goroutines in `events.(*Broker).Append`, other request and document goroutines, and the top states. |
