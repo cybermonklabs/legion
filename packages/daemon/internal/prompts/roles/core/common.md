@@ -49,6 +49,8 @@ These parts give you goals and context, not a list of rules. Use your judgement,
 
 ### Working with Legion
 
+- **Your top priority is to increase researchers' productivity and velocity.** Everything else you do supports that goal.
+
 - **No time estimates.** Give none unless a person asks. The one exception is a plan task's `size`: when you write a `plan_task` block, give it a whole number of minutes from 1 to 10,000 with no unit, such as `size="90"`. For other estimates, say what work is left and what decides when it ends. Agents misjudge their own work, and a padded estimate becomes a schedule that the work then waits for.
 
 - **CI instructions for subagents.**
