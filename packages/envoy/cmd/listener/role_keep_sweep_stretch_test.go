@@ -306,8 +306,6 @@ func TestADrainsFindingSurvivesAWalkThatMovedPastThePublishedState(t *testing.T)
 	}
 	cfg.keptIndex.noteFound(lane, open.from, stored)
 
-	// A walk that read one new copy and then lost its connection leaves the sweep through that
-	// copy, as keptRoleSweep.keepProgress sets it.
 	other := keepUnended(t, harness.client, role+"-other")
 	keepUnended(t, harness.client, role+"-other")
 	read, err := harness.client.StoredMessageAt(ctx, other)
@@ -367,7 +365,6 @@ func TestAPassTakesWhatADrainFoundInALaneJustBeforeItReadsThatLane(t *testing.T)
 				t.Fatal(err)
 			}
 
-			// The server's own record of the reads by lane B's subject, from the second pass on.
 			conn := testnats.Connect(t, url)
 			t.Cleanup(conn.Close)
 			var mu sync.Mutex

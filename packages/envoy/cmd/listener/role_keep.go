@@ -942,9 +942,6 @@ func readKeptLaneHead(ctx context.Context, client *bus.Client, lane keptLane) (k
 	return readKeptLaneHeadSpaced(ctx, client, lane, func() bool { return true })
 }
 
-// readKeptLaneHeadSpaced reads lane's head as readKeptLaneHead does, calling next before each of
-// its two stored-message reads; a next that answers false ends the read with ctx's error, or
-// errKeptReadsSpent.
 func readKeptLaneHeadSpaced(ctx context.Context, client *bus.Client, lane keptLane, next func() bool) (keptLaneHead, error) {
 	if !next() {
 		return keptLaneHead{}, cmp.Or(ctx.Err(), errKeptReadsSpent)

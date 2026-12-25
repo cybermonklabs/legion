@@ -85,7 +85,6 @@ func TestASweepPassWalksOnlyTheKeptCopiesNoPassOfItsLoopFinished(t *testing.T) {
 	const lanes, fresh = 500, 5
 	harness := newListenerDeliveryHarness(t)
 	cfg := harness.config
-	// Every lane's head and cursor fit in one pass's budget, so the first pass reads each once.
 	cfg.keptPassReadsMax = 2 * lanes
 	roles := make([]string, lanes)
 	cursors := make(map[string]uint64, lanes)
@@ -888,10 +887,6 @@ func sweepPasses(t *testing.T, harness listenerDeliveryHarness) int64 {
 
 const sweepWalkFailedLine = "listener kept role sweep could not read the kept copies"
 
-// walkLostWithItsConnection completes one pass, stores two copies on role's lane, and runs a
-// pass whose walk reads the first and loses its read of the next with its connection: the pass of
-// the same sweep, or with adopted that of a new one, which adopts the record the first pass wrote.
-// It returns the sweep and the two copies' sequences.
 func walkLostWithItsConnection(t *testing.T, role string, adopted bool) (listenerDeliveryHarness, *keptRoleSweep, uint64, uint64) {
 	t.Helper()
 	proxy := testnats.StartProxy(t, testnats.URL(t))

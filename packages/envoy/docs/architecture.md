@@ -1564,25 +1564,35 @@ newest 4 h and newest 300 MB), which logs `skipped_walk_below_floor`. A pass tha
 stream identity, sequences that went back, or a `through` the stream no longer holds starts again
 the same way. Each pass then spends at most 300 paced reads on the open stretches: an unseen
 lane's last copy and cursor, then copies by subject, never from below the read floor; the first
-read over one second ends that pass's stretch reads. A drain whose read by subject would start
-below the floor stores one notice on `notifications.envoy.kept.given-up.<role>` naming the
-stretch from past its cursor, and only then moves the cursor past it, so a cursor passes no copy
-unread without a stored notice. A stretch the sweep proves holds no copy of the lane gets no
-notice: it lies at or below the sequence the pass read through, and no copy the pass named and no
-open stretch of the lane lies in it, since at or past the stream's first sequence the pass named
-every copy no cursor had passed and below it the stream holds nothing; the cursor moves past it
-alone (`listener kept role drain passed a stretch below the read floor that the sweep proves
-holds no copy of the lane, with no notice`). A copy the sweep held, or a stretch it held after
-reading the lane's cursor, that the stream removes by age before the cursor passes it stays with
-the lane as lost, in the record too (`bus.KeptSweepLane.Lost`), and no stretch that reaches it is
-passed as empty; a lane that holds only such a sequence past its cursor, and no copy, is handed to
-a drain by the next pass, which gives it up. A drain whose lane's next copy waits moves the cursor,
-when it names no claim, to just below that copy, so a floor that moves up to the copy gives up no
-new stretch before it in each later drain. A pass drops each held copy below the stream's first
-sequence, which left at its age, from what it holds.
+read over one second ends that pass's stretch reads. A lane's stored cursor moves only in one step
+(`roleKeepLaneCursor.advance`) that first stores one notice on
+`notifications.envoy.kept.given-up.<role>` of every sequence from one past the cursor that no
+evidence covers, and only then writes the cursor by compare-and-set, naming the notice. Three
+kinds of evidence count: the walk read the copy there and ended or forwarded it; a read by the
+lane's subject from at or below the sequence answered a later copy or none, and the stream's first
+sequence, read after that read, was at or below where it started; or the sweep's coverage, from
+its base through the sequence it read through, where the sweep holds no named copy or open stretch
+of the lane at or below the sequence. The base is the stream's first sequence read after the
+listing or walk that began the coverage, raised when a later listing or walk found the first
+sequence past where it started, and the record carries it (`bus.KeptSweepStart.Base`). Nothing
+else counts: not a stretch below the stream's first sequence, not a lane no listing named, not a
+named copy the stream no longer answers. So a drain whose read would start below the read floor or
+below the stream's first sequence gives up from past its cursor to below the floor or the next copy
+the sweep named, a named copy the stream no longer holds is given up at its sequence, and a copy
+found past a stretch no evidence covers is handled only after a notice of that stretch. Each notice
+names its `reason`: `below_floor`, `below_base` or `missing`. A stretch the coverage shows holds no
+copy gets no notice; the cursor moves past it alone (`listener kept role drain passed a stretch it
+could not read that the sweep proves holds no copy of the lane, with no notice`). A named copy
+leaves the sweep's state only when the cursor passes it, so a pass hands a lane whose held copy or
+stretch lies past its cursor to a drain even when the lane holds no copy, and a pass that reads the
+stream's first sequence past its floor after its stretch reads keeps its stretches as they were
+before them. A drain whose lane's next copy waits moves the cursor, when it names no claim of that
+copy, to just below that copy, so a floor that moves up to the copy gives up no new stretch before
+it in each later drain.
 `envoy_role_kept_sweep_walked_total` counts the copies the walks read, and
-`envoy_role_kept_sweep_hold_age_seconds` is the age of the oldest copy the sweep holds, 0 when it
-holds none; a pass that holds a copy an hour past the end of its keep, and never under two hours
+`envoy_role_kept_sweep_hold_age_seconds` is the age of the oldest copy the sweep holds that the
+stream still holds at or past its first sequence, 0 when it holds none; a pass that holds a copy an
+hour past the end of its keep, and never under two hours
 old, names the role whose lane holds it at WARN (`listener kept role sweep's walk is held back at a
 copy two hours old or older`, with the copy's `keep_window`).
 `envoy_role_kept_sweep_passes_total` counts the passes that completed, each one whose walk read

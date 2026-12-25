@@ -118,14 +118,11 @@ func TestAnUnusableRecordFallsBackToSeeding(t *testing.T) {
 	}
 }
 
-// keptPrefixRead is a read of the kept prefix by its wildcard filter, the sweep's walk, that the
-// server received: the sequence it starts at, and when the tap saw it.
 type keptPrefixRead struct {
 	start uint64
 	at    time.Time
 }
 
-// storedReadTap records every stored-message read of bus.Stream the server receives.
 type storedReadTap struct {
 	conn    *natsgo.Conn
 	sub     *natsgo.Subscription
@@ -161,9 +158,6 @@ func tapStoredReads(t *testing.T, url string) *storedReadTap {
 	return tap
 }
 
-// settled answers how many stored-message reads the server received before the call, and the
-// reads of the kept prefix among them, in the order it received them. The server queues a read to
-// the tap before it answers it, and the tap's flush answers after every message queued before it.
 func (tap *storedReadTap) settled(t *testing.T) (int64, []keptPrefixRead) {
 	t.Helper()
 	if err := tap.conn.Flush(); err != nil {
@@ -532,7 +526,6 @@ func TestAWaitingCopyOverWalksWithAMovingFloorGetsAtMostOneNotice(t *testing.T) 
 			drain.keptFloorBytes = 40_000
 			walk := func() uint64 {
 				t.Helper()
-				// A drain reuses a floor for keptFloorReuse, and these drains run seconds apart.
 				drain.keptIndex.keepFloor("", keptFloor{}, time.Time{})
 				floor, _, _, err := client.ReadFloor(ctx, drain.keptReadFloorAge(), drain.keptReadBytesBound())
 				if err != nil {
