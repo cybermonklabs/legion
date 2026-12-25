@@ -150,7 +150,7 @@ func newStatesProof(t *testing.T, cases []statesCase) *statesProof {
 	r.ciRecords = r.bus.makeCIBucket(t, statesRecordLifetime)
 	r.listener = startStatesListener(t, natsURL, evidence)
 	r.startStack(cases)
-	r.dispatch = startStatesDispatch(t, root, natsURL, r.github.url, evidence, r.dispatchEnv)
+	r.dispatch = startStatesDispatch(t, root, natsURL, r.github.url, evidence, r.dispatchEnv, nil)
 	activateCILaneLongAgo(t, r.dispatch.database)
 	if err := os.WriteFile(r.cfg.DispatchTokenFile, []byte(r.dispatch.token+"\n"), 0o600); err != nil {
 		t.Fatalf("write the Dispatch token file: %v", err)
@@ -196,7 +196,7 @@ func newStatesProof(t *testing.T, cases []statesCase) *statesProof {
 	return r
 }
 
-func startStatesDispatch(t *testing.T, root, natsURL, github, evidence string, env []string) *handoffDispatch {
+func startStatesDispatch(t *testing.T, root, natsURL, github, evidence string, env []string, whileBooting func()) *handoffDispatch {
 	t.Helper()
 	if natsURL == "" {
 		t.Fatalf("%s names no broker for Dispatch to publish its events on", liveNATSURLEnv)
@@ -207,6 +207,7 @@ func startStatesDispatch(t *testing.T, root, natsURL, github, evidence string, e
 		"DISPATCH_TEST_RECONCILE_AT_START=1",
 	}}
 	options.env = append(options.env, env...)
+	options.whileBooting = whileBooting
 	if evidence != "" {
 		options.log = evidenceFile(t, filepath.Join(evidence, "dispatch.log"))
 	}

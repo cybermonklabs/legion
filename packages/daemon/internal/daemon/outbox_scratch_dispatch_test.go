@@ -726,12 +726,13 @@ func startScratchDispatchWithNATS(t *testing.T, natsURL string) (string, string)
 }
 
 type scratchDispatchOptions struct {
-	natsURL string
-	root    string
-	binary  string
-	log     io.Writer
-	env     []string
-	github  string
+	natsURL      string
+	root         string
+	binary       string
+	log          io.Writer
+	env          []string
+	github       string
+	whileBooting func()
 }
 
 type scratchDispatch struct {
@@ -801,11 +802,15 @@ func startScratchDispatchOn(t *testing.T, options scratchDispatchOptions) *scrat
 		}
 	}
 	t.Cleanup(func() { d.stop() })
-	d.start()
+	d.startWhile(options.whileBooting)
 	return d
 }
 
 func (d *scratchDispatch) start() {
+	d.startWhile(nil)
+}
+
+func (d *scratchDispatch) startWhile(prepare func()) {
 	t := d.t
 	t.Helper()
 	deadline := time.Now().Add(2 * time.Minute)
@@ -863,6 +868,9 @@ func (d *scratchDispatch) start() {
 	exited := make(chan error, 1)
 	go func() { exited <- command.Wait() }()
 	d.command, d.exited, d.output = command, exited, output
+	if prepare != nil {
+		prepare()
+	}
 	if !testwait.Holds(time.Until(deadline), 50*time.Millisecond, func() bool {
 		select {
 		case err := <-exited:

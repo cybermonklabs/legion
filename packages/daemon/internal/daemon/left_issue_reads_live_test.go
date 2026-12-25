@@ -103,19 +103,12 @@ func TestLeftIssueReadsLive(t *testing.T) {
 
 func newLeftReadsProof(t *testing.T) *leftReadsProof {
 	t.Helper()
-	proof := newLiveProof(t, "scripts/e2e/left-issue-reads.sh")
-	proof.cfg.Project = "LR" + randomSuffix(t)[:6]
-	proof.cfg.Projects = map[string]config.Project{proof.cfg.Project: {ProductionCheck: claim.RoleTester}}
-	proof.cfg.Linger = time.Hour
-	var err error
-	if proof.project, err = claim.ProjectToken(proof.cfg.Project); err != nil {
-		t.Fatal(err)
-	}
-	r := &leftReadsProof{liveProof: proof, moved: map[string]time.Time{}, left: map[string]time.Time{}}
-	r.note("project %s", r.cfg.Project)
-
-	root := proofCheckoutRoot(t)
 	natsURL := os.Getenv(liveNATSURLEnv)
+	if natsURL == "" {
+		t.Skipf("%s is unset; scripts/e2e/left-issue-reads.sh starts the broker", liveNATSURLEnv)
+	}
+	root := proofCheckoutRoot(t)
+	r := &leftReadsProof{moved: map[string]time.Time{}, left: map[string]time.Time{}}
 	if daemonLog := os.Getenv(liveDaemonLogEnv); daemonLog != "" {
 		r.evidence = filepath.Dir(daemonLog)
 	}
@@ -124,7 +117,18 @@ func newLeftReadsProof(t *testing.T) *leftReadsProof {
 	if os.Getenv(statesDispatchBinEnv) == "" {
 		t.Setenv(statesDispatchBinEnv, testbuild.EnvoyBinary(t, "./cmd/dispatch"))
 	}
-	r.dispatch = startStatesDispatch(t, root, natsURL, r.github.url, r.evidence, nil)
+	r.dispatch = startStatesDispatch(t, root, natsURL, r.github.url, r.evidence, nil, func() {
+		// Scratch Dispatch has provisioned the stream. Migrate the daemon's separate database while Dispatch boots.
+		r.liveProof = newLiveProofWith(t, natsURL, false, true)
+	})
+	r.cfg.Project = "LR" + randomSuffix(t)[:6]
+	r.cfg.Projects = map[string]config.Project{r.cfg.Project: {ProductionCheck: claim.RoleTester}}
+	r.cfg.Linger = time.Hour
+	var err error
+	if r.project, err = claim.ProjectToken(r.cfg.Project); err != nil {
+		t.Fatal(err)
+	}
+	r.note("project %s", r.cfg.Project)
 	if err := os.WriteFile(r.cfg.DispatchTokenFile, []byte(r.dispatch.token+"\n"), 0o600); err != nil {
 		t.Fatalf("write the Dispatch token file: %v", err)
 	}
