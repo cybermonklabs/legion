@@ -66,7 +66,6 @@ go_test(
         "jj",
     ],  # keep
     deps = [
-        "//packages/daemon/internal/clock/clocktest",
         "//packages/daemon/internal/execfile",
         "//packages/daemon/internal/fixtureenv",
         "//packages/daemon/internal/fixturegit",
@@ -81,6 +80,7 @@ go_test(
         "//packages/daemon/internal/testtmp",
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/workspace",
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/testexec",
         "@com_github_jackc_pgx_v5//:pgx",
     ],

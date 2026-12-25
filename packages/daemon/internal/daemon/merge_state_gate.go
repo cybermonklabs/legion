@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	legionclock "github.com/sjawhar/legion/daemon/internal/clock"
+	legionclock "github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 )

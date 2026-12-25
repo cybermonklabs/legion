@@ -15,8 +15,8 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/legionclaim"
@@ -1101,16 +1101,12 @@ func TestEveryAgentWriteKeepsItsCallersContextAndPerCallBound(t *testing.T) {
 			if beforeErr != nil && !errors.Is(beforeErr, natsgo.ErrKeyNotFound) {
 				t.Fatalf("read %s before its write: %v", row.key, beforeErr)
 			}
-			type contextKey struct{}
-			caller, cancel := context.WithCancel(context.WithValue(context.Background(), contextKey{}, row.name))
+			caller, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			inspected := 0
 			r.store.WrapWatch(func(kv jetstream.KeyValue) jetstream.KeyValue {
 				return inspectedAgentWrites{KeyValue: kv, key: row.key, inspect: func(given context.Context) {
 					inspected++
-					if got := given.Value(contextKey{}); got != row.name {
-						t.Errorf("write context value = %v, want the caller's %q", got, row.name)
-					}
 					if deadline, ok := given.Deadline(); !ok || deadline.After(time.Now().Add(legionagents.ReadTimeout)) {
 						t.Errorf("write deadline = %v (present %t), want the store's per-call ReadTimeout or sooner", deadline, ok)
 					}

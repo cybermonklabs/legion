@@ -18,9 +18,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/buildversion"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -662,6 +662,7 @@ func (e *Evaluator) noChecksWrite(log *slog.Logger, repo string) {
 
 func fingerprintOf(build string, s Snapshot) string {
 	s.readAt = nil
+	s.GitHubReadinessCompleteAt = nil
 	if s.QueueCap == 0 {
 		s.Queue, s.QueueUnread = nil, ""
 	} else {
@@ -674,6 +675,7 @@ func fingerprintOf(build string, s Snapshot) string {
 	s.PullRequests = slices.Clone(s.PullRequests)
 	for k := range s.PullRequests {
 		s.PullRequests[k].Rank.Priority = nil
+		s.PullRequests[k].GitHubReadiness = nil
 		s.PullRequests[k].Labels = nil
 	}
 	encoded, err := json.Marshal(struct {

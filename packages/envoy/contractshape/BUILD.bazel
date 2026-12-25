@@ -24,8 +24,6 @@ go_test(
     deps = ["//packages/envoy/internal/contracts"],
 )
 
-# The CI lane's examples, one per kind, for a test outside this package that reads them as files:
-# the envoy and daemon modules' producers of lane kinds.
 # keep
 filegroup(
     name = "ci_lane_examples",

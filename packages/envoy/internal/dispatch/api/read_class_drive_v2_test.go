@@ -105,6 +105,7 @@ func init() {
 	read("/issues/{key}/comments", "/issues/$issue/comments", `\bfrom\s+comment_watermarks\b`)
 	read("/issues/{key}/handoffs", "/issues/$issue/handoffs", `\bfrom\s+handoffs\s+where\s+issue_key\s*=\s*\$1\s+and\b`)
 	read("/issues/{key}/messages", "/issues/$issue/messages", `\bfrom\s+messages\b`)
+	read("/issues/{key}/pull-requests", "/issues/$pullRequestIssue/pull-requests", `\bfrom\s+pull_request_heads\s+h\b`)
 	read("/me/marks", "/me/marks?kind=issue", `\bfrom\s+user_issue_state\b`)
 	read("/me/marks/{kind}/{id}", "/me/marks/document/$notes", `\bfrom\s+user_document_reads\b`)
 	read("/projects", "/projects?include=default_assignee", `\bfrom\s+projects\b`)
@@ -171,6 +172,11 @@ func init() {
 		readRowDrives["GET "+version+"/projects/{key}/access"] = rowDrive{
 			target:    version + "/projects/$project/access",
 			statement: statementOf(`\bfrom\s+project_access\s+listed\b`),
+		}
+		readRowDrives["GET "+version+"/projects/{key}/privacy-state"] = rowDrive{
+			target:     version + "/projects/$project/privacy-state",
+			fromMemory: "the drive's caller is not a listed privacy store, so it cannot read the privacy preparation",
+			status:     http.StatusForbidden,
 		}
 		readRowDrives["GET "+version+"/members"] = rowDrive{
 			target:     version + "/members",

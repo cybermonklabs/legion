@@ -15,9 +15,9 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/checknames"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -332,6 +332,8 @@ func (w *driveWorld) seed(t *testing.T) {
 		run{"step", "implementer", 2, new(at(5)), new(at(20)), "passed"},
 	)
 	closeIssue(t, w.rig.handler, finished)
+	w.values["pullRequestIssue"] = finished
+	writePullRequestHeads(t, w.raw, pullRequestHead{repo: "acme/finished-work", number: 1, state: "closed", issue: finished})
 
 	putStepOK(t, w.rig.handler, issue.Key, uuid.NewString(), implementerStart(daemonActor))
 	w.values["phase"] = "planning"

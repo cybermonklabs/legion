@@ -214,6 +214,7 @@ func (r *rig) command(ctx context.Context, argv []string, env map[string]string)
 		"PATH=" + filepath.Join(r.root, "work/bin") + ":" + path,
 		"TMPDIR=" + filepath.Join(r.root, "tmp"),
 		"HOME=" + r.root, "LC_ALL=C", "TZ=UTC", "PGBIN=" + r.bin,
+		"DISPATCH_TEST_BASH=" + r.bash,
 		"PGHOST=pg", "PGHOSTADDR=127.0.0.1", "PGPORT=" + r.port, "PGPASSWORD=root",
 	}
 	for k, v := range env {
@@ -733,6 +734,9 @@ func TestTheBrokerCallerLoopAsRendered(t *testing.T) {
 		entry := r.scriptEntry(loop)
 		for i, word := range entry {
 			entry[i] = shellQuote(word)
+			if i == 0 && word == r.bash {
+				entry[i] = `"$DISPATCH_TEST_BASH"`
+			}
 		}
 		driver := fmt.Sprintf(`set -eu
 mkdir -p /work/token
