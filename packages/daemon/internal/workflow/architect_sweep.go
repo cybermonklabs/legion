@@ -6,8 +6,35 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
+
+func ArchitectAtWork(ctx context.Context, tx pgx.Tx, store record.Store, root record.Issue, entry record.PhaseEntry,
+	run record.RoleRun,
+) (bool, error) {
+	if !claim.IsTreeRoot(root.Key, root.Tree) {
+		return false, nil
+	}
+	if root.Phase == phase.Admitted {
+		return true, nil
+	}
+	if !root.CarriesRun() {
+		return false, nil
+	}
+	if resumeOwed(root, entry, run) {
+		return true, nil
+	}
+	handed, err := ArchitectCarried(ctx, tx, store, root)
+	return handed != nil, err
+}
+
+func resumeOwed(root record.Issue, entry record.PhaseEntry, run record.RoleRun) bool {
+	if !entry.Resumed || root.AwaitingPerson() {
+		return false
+	}
+	return GivenEntry(run, claim.RoleArchitect) < entry.Entry
+}
 
 func ArchitectCarried(ctx context.Context, tx pgx.Tx, store record.Store, root record.Issue) (*record.HandedOverRoot, error) {
 	handed, err := store.HandedOverRoot(ctx, tx, root.Key)
@@ -30,6 +57,19 @@ func ArchitectStartPending(root record.Issue, entry int64, run record.RoleRun) (
 		run.Claim = &held
 	}
 	return owed(run)
+}
+
+func (e *Engine) SendArchitectStart(ctx context.Context, tx pgx.Tx, root record.Issue, row record.PhaseRow) error {
+	if row.EntryAwaiting != nil {
+		return e.enqueue(ctx, tx, root.Key, record.SuperviseRequest{
+			Op: "start", Tree: root.Tree, Role: claim.RoleArchitect, Generation: root.GenerationOf("start", claim.RoleArchitect), Awaiting: row.EntryAwaiting, Entry: row.Entry,
+		})
+	}
+	task, kept, err := e.architectStartWork(ctx, tx, root)
+	if err != nil {
+		return err
+	}
+	return e.enqueueArchitectStart(ctx, tx, root, task, kept, row.Entry, false)
 }
 
 func (e *Engine) StartArchitect(ctx context.Context, tx pgx.Tx, root record.Issue) error {

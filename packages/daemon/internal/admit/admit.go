@@ -1965,6 +1965,11 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 		}
 	}
 	a.logWaits(ctx, waits)
+	if kind == signals.PassEvent {
+		if err := a.startMissingAgents(ctx, tx, issues, slots, facts); err != nil {
+			return admitted, released, err
+		}
+	}
 	return admitted, released, nil
 }
 

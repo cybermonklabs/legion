@@ -338,6 +338,63 @@ func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
 		}
 	})
 
+	t.Run("an owed entry the minute sweep sends is no movement of its issue", func(t *testing.T) {
+		t.Parallel()
+		pool := migratedPool(t)
+		const issueKey = "LEGION-782"
+		now := fixedNow
+		engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
+			Clock: func() time.Time { return now }}, nil, workflowtest.Core)
+		admission := New(record.NewStore(), engine, 1, testProject, nil)
+		admission.now = func() time.Time { return fixedNow }
+
+		seedSlotted(t, pool, issueKey, "U")
+		stands := issue(t, pool, issueKey)
+		stands.Phase, stands.Status, stands.DispatchStatus, stands.LastDispatchSeq = phase.Testing, "testing", "testing", 1
+		putIssue(t, pool, stands)
+		before := movedAt(t, pool, issueKey)
+		if before.IsZero() {
+			t.Fatalf("the record of %s carries no movement before the transition: every row is stamped when it is written", issueKey)
+		}
+
+		transitioned := before.Add(time.Minute)
+		now = transitioned
+		applyMovement(t, pool, admission, engine, "api", "backward-move-"+issueKey, intake.BackwardMove{Issue: issueKey,
+			Requester: claim.RoleTester, To: phase.Implementing, Reason: "the tests need another round"})
+		entry, work := entryOf(t, pool, issueKey, claim.RoleImplementer)
+		if got := issue(t, pool, issueKey).Phase; got != phase.Implementing || entry == 0 || work == "" {
+			t.Fatalf("%s stands in %s with its implementer's row at entry %d naming %q, want implementing on a raised entry carrying its work: the fact must be the transition that creates the entry",
+				issueKey, got, entry, work)
+		}
+		if got := movedAt(t, pool, issueKey); !got.Equal(transitioned) {
+			t.Fatalf("after the transition that raised %s's implementer entry the record says the issue last moved at %s, want %s, the moment of that transition: the fact that creates an entry is the movement",
+				issueKey, got.Format(time.RFC3339Nano), transitioned.Format(time.RFC3339Nano))
+		}
+
+		runStart(t, pool, issueKey)
+		if starts := startsOf(t, pool, issueKey); len(starts) != 0 {
+			t.Fatalf("the starts of %s = %+v, want none: the transition's start must be gone for the sweep to be the one that delivers the entry", issueKey, starts)
+		}
+
+		now = transitioned.Add(time.Minute)
+		applyMovement(t, pool, admission, engine, "entry-sweep", "entry-sweep-"+issueKey, intake.EntrySweep{})
+		var sent bool
+		for _, row := range effects(t, pool) {
+			if payload, ok := row.payload.(record.SuperviseRequest); ok {
+				sent = sent || (row.issue == issueKey && payload.Op == "start" && payload.Role == claim.RoleImplementer &&
+					payload.Entry == entry && payload.Task == work)
+			}
+		}
+		if !sent {
+			t.Fatalf("the sweep left the outbox %#v, want the start that sends %s's implementer the work of entry %d: the sweep must send the owed entry, or this case proves nothing",
+				effects(t, pool), issueKey, entry)
+		}
+		if got := movedAt(t, pool, issueKey); !got.Equal(transitioned) {
+			t.Fatalf("after the minute sweep sent %s's implementer the entry it was owed the record says the issue last moved at %s, want %s still: the send is the daemon re-asserting work the record already owes, and marking it would let the sweep reset a stuck tree's quiet time every minute",
+				issueKey, got.Format(time.RFC3339Nano), transitioned.Format(time.RFC3339Nano))
+		}
+	})
+
 	t.Run("the listener's settlement that decides nothing is no movement of its issue", func(t *testing.T) {
 		t.Parallel()
 		pool := migratedPool(t)

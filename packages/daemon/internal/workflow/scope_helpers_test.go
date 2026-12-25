@@ -36,7 +36,7 @@ func (e *Engine) sendOwedOn(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	if err != nil {
 		return err
 	}
-	return e.sendOwedEntry(ctx, tx, s, role, entry, nil, startMarks{})
+	return e.SendOwedEntry(ctx, tx, s, role, entry)
 }
 
 func (e *Engine) ownerOn(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role, run record.RoleRun) (queuedOwner, error) {

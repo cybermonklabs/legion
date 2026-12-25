@@ -10,6 +10,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
+func (e *Engine) SendOwedEntry(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, run record.Run) error {
+	return e.sendOwedEntry(ctx, tx, s, role, run, nil, startMarks{})
+}
+
 func (e *Engine) sendOwedEntry(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, run record.Run,
 	rows []record.PhaseRow, marks startMarks) error {
 	marks.roundNamed = run.Entry.Task != ""

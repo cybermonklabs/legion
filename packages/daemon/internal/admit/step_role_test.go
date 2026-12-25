@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -13,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 const checker claim.Role = "checker"
@@ -150,6 +153,98 @@ func TestTheAdmissionReadsTheRunningPlanRole(t *testing.T) {
 			t.Errorf("claim.Roles = %v after the promotion, want %v unchanged", claim.Roles, before)
 		}
 	})
+
+	t.Run("the silent list names the checker", func(t *testing.T) {
+		pool := migratedPool(t)
+		admission := quiet(t, 2)
+		admission.UseWorkerSilence(silenceBound, backgroundBound)
+		registerController(t, pool)
+		const key = "LEGION-720"
+		runAtCheckerStep(t, pool, key, 1)
+		working := seedQuietRoot(t, pool, key, "A", phase.Step)
+		silentStep := fixedNow.Add(-2 * time.Hour)
+		steppedAt(t, pool, putWorkerClaim(t, pool, key, key, checker, working.Generation, supervise.StateReady), silentStep)
+
+		tick(t, pool, admission, "tick-1")
+
+		silent := tickNotice(t, pool).Silent
+		if len(silent) != 1 || silent[0].Issue != key || silent[0].Role != checker || !silent[0].LastStep.Equal(silentStep) {
+			t.Fatalf("the tick names %#v as silent, want %s's checker, last stepped at %s: the role that runs the issue's step", silent, key, silentStep)
+		}
+	})
+
+	t.Run("the entry repair sends the checker its entry's work", func(t *testing.T) {
+		pool := migratedPool(t)
+		const root, key = "LEGION-740", "LEGION-741"
+		runAtCheckerStep(t, pool, key, 1)
+		seedTreeAndMember(t, pool, root, key, phase.Step, 1, false)
+		takeSlot(t, pool, key)
+		project, err := claim.ProjectToken(testProject)
+		if err != nil {
+			t.Fatal(err)
+		}
+		token, err := claim.NewToken(project, key, checker)
+		if err != nil {
+			t.Fatal(err)
+		}
+		seedStandingEntry(t, pool, record.PhaseRow{Issue: key, Role: checker, Claim: token}, seededEntry, seededEntryTask(key), fixedNow)
+
+		tick(t, pool, quiet(t, 1), "converge-pass-1")
+
+		starts := convergeStarts(t, pool, key)
+		if want := (convergeStart{role: checker, task: seededEntryTask(key), entry: seededEntry}); len(starts) != 1 ||
+			(convergeStart{role: starts[0].role, task: starts[0].task, entry: starts[0].entry}) != want {
+			t.Fatalf("the start rows of %s = %+v, want the one start of its checker carrying the work of entry %d: the checker holds no claim, so it was given nothing", key, starts, seededEntry)
+		}
+	})
+
+	t.Run("the stalled text gives the checker the turn", func(t *testing.T) {
+		members := []record.Issue{
+			standing(record.Issue{Key: "LEGION-730", Phase: phase.Step}, true),
+			standing(record.Issue{Key: "LEGION-731", Phase: phase.Held, Hold: &record.Hold{From: phase.Step}}, true),
+			standing(record.Issue{Key: "LEGION-732", Phase: phase.Testing}, false),
+		}
+		reason := stalledTreeReason("LEGION-730", record.TreeQuiet{Quiet: 3 * time.Hour}, members, nil, nil)
+		for _, want := range []string{
+			"\nLEGION-730 is in step. The checker has the turn. ",
+			"\nLEGION-731 is in held. The checker has the turn. ",
+			"\nLEGION-732 is in testing. The tester has the turn. ",
+		} {
+			if !strings.Contains(reason, want) {
+				t.Errorf("the stalled-tree notice is\n%s\nwant it to hold %q", reason, want)
+			}
+		}
+	})
+}
+
+func TestTheStalledTextGivesTheTurnToTheRoleOfEachRunningStep(t *testing.T) {
+	t.Parallel()
+	ofTasks := func(issue record.Issue, rows ...pods.RunningRow) record.Issue {
+		issue.Running = record.RunningOf(record.PhaseCopy{Phase: issue.Phase, Hold: issue.Hold}, true, rows)
+		return issue
+	}
+	stoppedFrom := func(p phase.Phase) *record.Hold { return &record.Hold{From: p, Reason: record.HoldTaskStopped} }
+	members := []record.Issue{
+		ofTasks(record.Issue{Key: "LEGION-733", Phase: phase.Implementing},
+			pods.RunningRow{Task: "a", Kind: record.PlaceStep, Position: 1, Role: string(claim.RoleImplementer), At: 1},
+			pods.RunningRow{Task: "b", Kind: record.PlaceStep, Position: 2, Role: string(checker), At: 2}),
+		ofTasks(record.Issue{Key: "LEGION-734", Phase: phase.Held, Hold: stoppedFrom(phase.Implementing)},
+			pods.RunningRow{Task: "a", Held: true, Kind: record.PlaceStep, Position: 2, Role: string(claim.RoleTester), At: 2}),
+		ofTasks(record.Issue{Key: "LEGION-735", Phase: phase.Held, Hold: stoppedFrom(phase.Testing)}),
+		ofTasks(record.Issue{Key: "LEGION-736", Phase: phase.Admitted}),
+	}
+	stopped := map[string]claim.Role{"LEGION-734": claim.RoleImplementer, "LEGION-735": claim.RoleTester}
+	reason := stalledTreeReason("LEGION-733", record.TreeQuiet{Quiet: 3 * time.Hour}, members, nil, stopped)
+	for _, want := range []string{
+		"\nLEGION-733 is in implementing. The implementer has the turn. The checker has the turn. The record holds no pull request.",
+		"\nLEGION-734 is in held. The tester has the turn. The implementer has the turn. The record holds no pull request.",
+		"\nLEGION-735 is in held. The tester has the turn. The record holds no pull request.",
+		"\nLEGION-736 is in admitted. No role works this phase. The record holds no pull request.",
+	} {
+		if !strings.Contains(reason, want) {
+			t.Errorf("the stalled-tree notice is\n%s\nwant it to hold %q", reason, want)
+		}
+	}
 }
 
 func memberStartRequests(t *testing.T, pool *pgxpool.Pool, member string) []record.SuperviseRequest {
