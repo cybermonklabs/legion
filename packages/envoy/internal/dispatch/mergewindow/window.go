@@ -132,6 +132,10 @@ type PullRequestVerdict struct {
 	// cannot enter the queue before; 0 for every other verdict.
 	LowerLayer int
 	Line       string
+	// judgedNotJudged is whether the window judged this pull request Not judged and publishes it
+	// as a conflict with the default branch (render), so the decision journal can record the
+	// judgement rather than the published verdict (decisionsOf).
+	judgedNotJudged bool
 }
 
 // CapWait is what a pull request that waits for the queue cap (WaitsForCap) waits on when judged.
@@ -1235,8 +1239,10 @@ func (w *window) judgeRun(i int, a Answers, baseConflicts map[landingChange]bool
 	}
 	// GitHub holds a run whose landing conflicts with the default branch until the default branch
 	// is merged in, so with no fact of its own unread no fact of another pull request can make it
-	// pass: render publishes it so where it is Not judged.
-	baseSettled := baseConflict && !subjectUnread && !stale && !w.strictQueueUnread[i]
+	// pass: render publishes it so where it is Not judged. Under strict head checks an unread
+	// queue place is such a fact of its own whether or not a required check has a successful run,
+	// since the window then judges the run at both queue places.
+	baseSettled := baseConflict && !subjectUnread && !stale && !(w.s.BotHeadChecks && QueuePlaceUnread(p))
 	switch {
 	case w.s.GiveWay:
 		return judgement{kind: GivesWay, unread: unread, subjectUnread: true}
@@ -1428,10 +1434,12 @@ func (w *window) render(h headJudgement) HeadVerdict {
 	verdict := HeadVerdict{Head: h.head, Conclusion: "success", Kept: h.kept, PullRequests: make([]PullRequestVerdict, len(h.members)), Rank: w.postRank(h.members)}
 	for k, i := range h.members {
 		j := h.judged[k]
-		if j.kind == NotJudged && h.baseSettled[k] && !w.judgedOnly {
+		published := j.kind == NotJudged && h.baseSettled[k] && !w.judgedOnly
+		if published {
 			j = judgement{kind: ConflictsWithBase}
 		}
 		verdict.PullRequests[k] = PullRequestVerdict{Number: w.prs[i].Number, Kind: j.kind, Holders: j.holders, Unread: j.unread.names, Causes: j.unread.causes, Wait: j.wait, LowerLayer: j.lowerLayer}
+		verdict.PullRequests[k].judgedNotJudged = published
 		verdict.PullRequests[k].peerReadOnly = j.peerReadOnly
 		verdict.PullRequests[k].ConflictReadPending = j.conflictReadOnly
 		if j.kind == Held || j.kind == NotJudged || j.kind == WaitsForCap || j.kind == WaitsForLayer {

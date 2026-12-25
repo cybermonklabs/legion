@@ -31,6 +31,22 @@ func EvaluateJudged(s Snapshot, a Answers) Evaluation {
 	return w.evaluate(a)
 }
 
+// JournalVerdicts is the verdict the decision journal records for each pull request of e
+// (decisionsOf), by pull request number, for those tests.
+func JournalVerdicts(s Snapshot, e Evaluation) map[int]string {
+	verdicts := map[int]string{}
+	for _, d := range decisionsOf(s, e) {
+		verdicts[d.number] = d.verdict
+	}
+	return verdicts
+}
+
+const (
+	JournalFree   = journalFree
+	JournalHeld   = journalHeld
+	JournalUnread = journalUnread
+)
+
 var StoreStackLending = storeStackLending
 
 const (

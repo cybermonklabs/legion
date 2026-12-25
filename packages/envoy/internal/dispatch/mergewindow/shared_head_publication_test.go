@@ -53,14 +53,15 @@ var stHolderNames = []string{"none", "decided-above", "decided-below", "unread-p
 type stOwn int
 
 const (
-	ownNone      stOwn = iota
-	ownRank            // its own delivery rank owed
-	ownReadiness       // its own checks not read
-	ownStale           // its stack not up to date at the shared commit
-	ownStrict          // its queue place not read, under strict head checks
+	ownNone        stOwn = iota
+	ownRank              // its own delivery rank owed
+	ownReadiness         // its own checks not read
+	ownStale             // its stack not up to date at the shared commit
+	ownStrict            // its queue place not read, under strict head checks, with no successful required check
+	ownStrictGreen       // its queue place not read, under strict head checks, with its required checks green
 )
 
-var stOwnNames = []string{"none", "rank", "readiness", "stale-stack", "strict-queue"}
+var stOwnNames = []string{"none", "rank", "readiness", "stale-stack", "strict-queue", "strict-queue-green"}
 
 type stNoHead int
 
@@ -132,6 +133,17 @@ func (c stCase) baseSettled(number int) bool {
 	return false
 }
 
+// member is the combination's member at the shared head with that number, #1 or #4.
+func (c stCase) member(number int) (stMember, bool) {
+	switch number {
+	case 1:
+		return c.top, true
+	case 4:
+		return c.sib, true
+	}
+	return stMember{}, false
+}
+
 // stRole is one member's numbers: itself at hU, its lower layer (0 for none), its peer, its
 // stack, and the places of its own rank and its peer's ranks.
 type stRole struct {
@@ -165,6 +177,7 @@ func stBuild(c stCase) (mergewindow.Snapshot, mergewindow.Answers, [2]stRealized
 	var prs []mergewindow.PullRequest
 	var edges []edge
 	strict := false
+	var green []int
 	for _, r := range roles {
 		upper := pull(r.number, issueAt("ACME", r.place), atHead("hU"))
 		if r.lower != 0 {
@@ -176,9 +189,14 @@ func stBuild(c stCase) (mergewindow.Snapshot, mergewindow.Answers, [2]stRealized
 			upper.Rank = stOwed(r.number)
 		case ownReadiness:
 			upper.Unread = []string{mergewindow.UnreadChecks}
-		case ownStrict:
+		case ownStrict, ownStrictGreen:
 			upper.Unread = []string{mergewindow.UnreadQueue}
 			strict = true
+			if r.member.own == ownStrictGreen {
+				// Its required checks pass at its head, so strict head checks leave it ready and
+				// only its queue place is unread.
+				green = append(green, r.number)
+			}
 		}
 		prs = append(prs, upper)
 		var peerRank mergewindow.DeliveryRank
@@ -226,7 +244,7 @@ func stBuild(c stCase) (mergewindow.Snapshot, mergewindow.Answers, [2]stRealized
 		s.BotHeadChecks = true
 		for k := range s.PullRequests {
 			p := &s.PullRequests[k]
-			if !slices.Contains(p.Unread, mergewindow.UnreadQueue) {
+			if !slices.Contains(p.Unread, mergewindow.UnreadQueue) || slices.Contains(green, p.Number) {
 				p.SuccessfulChecks = []string{"ci-ok"}
 			}
 		}
@@ -322,9 +340,11 @@ type stOutcome struct {
 	violations []string
 	missed     []string
 	newlyFree  bool
-	// published counts members judged Not judged and published as a conflict with main, and
-	// unsettled those judged Not judged whose run is not base-settled.
-	published, unsettled int
+	// published counts members judged Not judged and published as a conflict with main, unsettled
+	// those judged Not judged whose run is not base-settled, and strictGreen those of them whose
+	// landing conflicts with main and whose queue place is unread under strict head checks while
+	// its required checks pass: the case a published success would hide.
+	published, unsettled, strictGreen int
 }
 
 func stCheck(c stCase) stOutcome {
@@ -365,6 +385,9 @@ func stCheck(c stCase) stOutcome {
 			settled := c.baseSettled(j.Number)
 			if j.Kind == mergewindow.NotJudged && !settled {
 				o.unsettled++
+				if m, ok := c.member(j.Number); ok && jh.Head == "hU" && m.own == ownStrictGreen && m.landing != landClean {
+					o.strictGreen++
+				}
 			}
 			switch {
 			case p.Number != j.Number:
@@ -389,10 +412,10 @@ func stCheck(c stCase) stOutcome {
 // the window about each input it varies.
 func stRequireRule(t *testing.T, queueCap stCap) {
 	t.Helper()
-	members := make([]stMember, 0, 60)
+	members := make([]stMember, 0, 72)
 	for landing := landClean; landing <= landLower; landing++ {
 		for holder := holdNone; holder <= holdUnread; holder++ {
-			for own := ownNone; own <= ownStrict; own++ {
+			for own := ownNone; own <= ownStrictGreen; own++ {
 				if landing == landUpper && own == ownStale {
 					// The worker answers no question of a stale landing, so that landing cannot
 					// also be found to conflict with main; a stale member's conflict is its lower layer's.
@@ -435,7 +458,7 @@ func stRequireRule(t *testing.T, queueCap stCap) {
 	wg.Wait()
 
 	var blind, admissions, newlyFree, violations, missed []string
-	published, unsettled := 0, 0
+	published, unsettled, strictGreen := 0, 0, 0
 	for k, c := range cases {
 		o := outcomes[k]
 		for m, member := range []stMember{c.top, c.sib} {
@@ -459,6 +482,7 @@ func stRequireRule(t *testing.T, queueCap stCap) {
 		}
 		published += o.published
 		unsettled += o.unsettled
+		strictGreen += o.strictGreen
 	}
 	first := func(list []string) string {
 		if len(list) == 0 {
@@ -481,13 +505,16 @@ func stRequireRule(t *testing.T, queueCap stCap) {
 	if len(missed) > 0 {
 		t.Errorf("%d base-settled pull requests judged Not judged and published so%s", len(missed), first(missed))
 	}
-	// Controls: render published some base-settled run in these combinations, and some run judged
-	// Not judged is not base-settled, so publishing every Not judged one would break the rule.
-	if published == 0 || unsettled == 0 {
-		t.Errorf("%d members published as a conflict with main, %d judged Not judged and not base-settled; want some of each", published, unsettled)
+	// Controls: render published some base-settled run in these combinations, some run judged Not
+	// judged is not base-settled, so publishing every Not judged one would break the rule, and the
+	// strict head checks case of a conflicting run whose required checks pass and whose queue
+	// place is unread is among them, which a run of this fixture without it would not show.
+	if published == 0 || unsettled == 0 || strictGreen == 0 {
+		t.Errorf("%d members published as a conflict with main, %d judged Not judged and not base-settled, %d of them conflicting runs whose queue place is unread under strict head checks with their required checks green; want some of each",
+			published, unsettled, strictGreen)
 	}
-	t.Logf("%d combinations under %s: %d members judged Not judged and published as a conflict with main, %d judged Not judged and not base-settled",
-		len(cases), stCapNames[queueCap], published, unsettled)
+	t.Logf("%d combinations under %s: %d members judged Not judged and published as a conflict with main, %d judged Not judged and not base-settled, %d of those strict with green required checks",
+		len(cases), stCapNames[queueCap], published, unsettled, strictGreen)
 	if queueCap != capNone {
 		return
 	}
