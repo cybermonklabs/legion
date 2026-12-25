@@ -46,6 +46,7 @@ jobs:
           mkdir -p row328_fixture "$RUNNER_TEMP/row328-kit"
           cat > row328_fixture/BUILD.bazel <<'EOF'
           load("@rules_shell//shell:sh_test.bzl", "sh_test")
+          load("//bazel/go:defs.bzl", "all_files")
 
           [
               sh_test(
@@ -58,6 +59,8 @@ jobs:
               )
               for actor, peer in [("a", "b"), ("b", "a")]
           ]
+
+          all_files()
           EOF
           printf 'fixture only\n' > row328_fixture/input.txt
           cat > row328_fixture/probe.sh <<'EOF'
