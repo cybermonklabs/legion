@@ -26,6 +26,20 @@ func (c *Client) NextStoredMessageAbove(ctx context.Context, floor uint64, subje
 	}{since.UTC(), subject})
 }
 
+func (c *Client) NextStoredMessage(ctx context.Context, subject string, seq uint64) ([]byte, error) {
+	return json.Marshal(struct {
+		Seq     uint64 `json:"seq"`
+		NextFor string `json:"next_by_subj"` // allowed read
+	}{seq, subject})
+}
+
+func (c *Client) ReadFloor(ctx context.Context, since time.Time) ([]byte, error) {
+	return json.Marshal(struct {
+		StartTime time.Time `json:"start_time"` // allowed read
+		NoHeader  bool      `json:"no_hdr"`
+	}{since.UTC(), true})
+}
+
 func (c *Client) SequenceAt(ctx context.Context, since time.Time, subject string) ([]byte, error) {
 	if subject == "" {
 		return json.Marshal(struct {
