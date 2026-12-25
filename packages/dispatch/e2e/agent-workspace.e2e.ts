@@ -1448,8 +1448,6 @@ test("an empty composer keeps a populated transcript still when another tab remo
     const right = pane(page, "right");
     await expectPane(left, first);
     await expectPane(right, second);
-    // Narrow the split composer with the real divider, without lengthening the title
-    // in the flex-wrapped header above the transcript.
     const originalWidth = await left.evaluate((node) => node.clientWidth);
     await paneDivider(page).press("ArrowLeft");
     await expect.poll(() => left.evaluate((node) => node.clientWidth)).toBeLessThan(originalWidth);

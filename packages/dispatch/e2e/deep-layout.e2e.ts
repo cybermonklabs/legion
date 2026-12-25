@@ -1431,9 +1431,6 @@ async function checkAsk(
         "the left-only gate",
         DEADLINES.levels,
         async () => {
-          // Leave the innermost list holder 12 px beyond twenty zeros: the real frame
-          // fits, but keeping its 17 px right frame cannot. The earlier reads keep
-          // the original holder width.
           const holder =
             ask.questionLevel === 34
               ? await page.addStyleTag({
