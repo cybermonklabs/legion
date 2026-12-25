@@ -135,6 +135,7 @@ func TestEachCIRecordCaseGivesItsState(t *testing.T) {
 		return []displaymodel.CheckBlock{stateCheckBlock("k3", "acme-unit", results...)}
 	}
 	readFailed := ciStateWant{state: model.PassStandsUnknown, reason: model.PassSubjectReasonReadFailed, ciCase: "read_failed", proved: true}
+	readErr := errors.New("the CI record's tables do not answer")
 	no := func(reason, ciCase string) ciStateWant {
 		return ciStateWant{state: model.PassStandsNo, reason: reason, ciCase: ciCase, proved: true}
 	}
@@ -159,8 +160,7 @@ func TestEachCIRecordCaseGivesItsState(t *testing.T) {
 	}
 	rows := []row{
 		{name: "a read that fails", prs: current(1), write: func(string) {},
-			reader: failingCIReader{err: errors.New("the CI record's tables do not answer")}, failed: true,
-			detail: "the CI record's tables do not answer"},
+			reader: failingCIReader{err: readErr}, failed: true},
 		{name: "a success under another spelling of the repository's name", prs: current(6), write: func(sha string) {
 			r.webhook("Acme/Widgets", sha, "acme-unit", 60, "completed", "success", at)
 		}, want: map[string]ciStateWant{"k3": yes}},
@@ -177,8 +177,7 @@ func TestEachCIRecordCaseGivesItsState(t *testing.T) {
 		{name: "a read that fails at a commit one number's current and former rows share",
 			prs:    []checkStatePullRequest{{number: 5}, {number: 5, rowRepo: "upstream/widgets", isFormer: true}},
 			write:  func(string) {},
-			reader: failingCIReader{err: errors.New("the CI record's tables do not answer")}, failed: true,
-			detail: "of acme/widgets #5 at "},
+			reader: failingCIReader{err: readErr}, failed: true},
 		{name: "a rerun in progress after a success", prs: current(11), write: func(sha string) {
 			r.webhook(repo, sha, "acme-unit", 110, "completed", "success", at)
 			r.webhook(repo, sha, "acme-unit", 111, "in_progress", "", at)
@@ -287,8 +286,12 @@ func TestEachCIRecordCaseGivesItsState(t *testing.T) {
 			t.Fatalf("%s: the read answered %v, want failed %t", row.name, err, row.failed)
 		}
 		if err != nil {
-			if len(answers) != 0 || !strings.Contains(err.Error(), row.detail) {
-				t.Fatalf("%s: the read answered %d states and %v, want no states and an error naming %q", row.name, len(answers), err, row.detail)
+			if len(answers) != 0 || !errors.Is(err, readErr) {
+				t.Fatalf("%s: the read answered %d states and %v, want no states and the injected read error", row.name, len(answers), err)
+			}
+			pullRequest := "#" + strconv.Itoa(row.prs[0].number)
+			if strings.Count(err.Error(), pullRequest) != 1 || !strings.Contains(err.Error(), repo) || !strings.Contains(err.Error(), sha) {
+				t.Fatalf("%s: the error %v did not identify %s %s at %s once", row.name, err, repo, pullRequest, sha)
 			}
 			continue
 		}

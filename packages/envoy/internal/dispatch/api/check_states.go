@@ -310,7 +310,6 @@ func (c *checkStatesSettler) pass(ctx context.Context) (next time.Time) {
 
 const checkStateIssueBasisOwed = `basis_owed is not null or verification_serial <> serial`
 
-// A held unpublished row must not bypass the delay of the retry that will read it.
 const checkStateRetryWaiting = `retry.failures > 0 and retry.due_at > now()`
 
 // Older builds can consume ordinary marks, so repair finds unstamped sets and per-issue stamps independently.
@@ -654,7 +653,6 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 		for _, scoped := range reads[index].checks {
 			key := ciBasis{scoped.BlockID, subject.head}
 			head.checks = append(head.checks, key.check)
-			// Results from different repositories can conflict at the same commit.
 			if unread[key] {
 				head.states = append(head.states, checkStateAt{check: key.check, deferred: true})
 				continue
@@ -928,9 +926,17 @@ func noResultYet(state checkStateAt) bool {
 		state.ciCase != cichecks.CaseAmbiguous
 }
 
-func readyByRemoval(head headStates, before []string, published map[checkStateKey]publishedCheckState) bool {
+func removalWakesFollowers(head headStates, before []string, published map[checkStateKey]publishedCheckState) bool {
 	for _, state := range head.states {
-		if state.state != model.PassStandsYes {
+		verdict := state.state
+		if state.deferred {
+			row := published[checkStateKey{head.repo, head.head, state.check}]
+			if row.eventSeq == 0 {
+				return false
+			}
+			verdict = row.state
+		}
+		if verdict != model.PassStandsYes {
 			return false
 		}
 	}
@@ -987,7 +993,7 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 		set := checkSetKey{head.repo, head.head}
 		setRow, setHeld := sets[set]
 		sameSet := setHeld && sameStringSet(setRow.checks, head.checks)
-		madeReady := setHeld && !sameSet && readyByRemoval(head, setRow.checks, published)
+		wakeForRemoval := setHeld && !sameSet && removalWakesFollowers(head, setRow.checks, published)
 		for _, state := range head.states {
 			key := checkStateKey{head.repo, head.head, state.check}
 			kept[key] = true
@@ -1003,13 +1009,13 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 			backlog := held && row.eventSeq == 0 && row.sameState(state) && c.backlog.heldState(issue, key, row)
 			nothingYet := noResultYet(state) &&
 				(!held || row.state == model.PassStandsNo && row.reason == model.PassSubjectReasonNoResult)
-			addedYes := setHeld && !held && state.state == model.PassStandsYes
+			addedYes := setHeld && !held && state.state == model.PassStandsYes && !slices.Contains(setRow.checks, state.check)
 			check, version, answer := state.check, state.version, state.state
 			seq, err := appendState(model.CheckStateChangedEventPayload{
 				Issue: issue, CheckArtifactID: artifact, Repo: head.repo, Head: head.head,
 				PullRequests: head.pullRequests, Checks: head.checks, Check: &check, CheckVersion: &version,
 				State: &answer, Reason: state.reason, Roles: state.roles, Results: state.results, CICase: state.ciCase,
-				Quiet: !madeReady && (backlog || nothingYet || addedYes),
+				Quiet: !wakeForRemoval && (backlog || nothingYet || addedYes),
 			})
 			if err != nil {
 				return nil, err
@@ -1030,7 +1036,7 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 				continue
 			}
 			backlog := sameSet && setRow.eventSeq == 0 && c.backlog.heldSet(issue, set, setRow.checks)
-			notReady := setHeld && !sameSet && !madeReady
+			notReady := setHeld && !sameSet && !wakeForRemoval
 			if setEventSeq, err = appendState(model.CheckStateChangedEventPayload{
 				Issue: issue, CheckArtifactID: artifact, Repo: head.repo, Head: head.head,
 				PullRequests: head.pullRequests, Checks: head.checks, Quiet: backlog || notReady,

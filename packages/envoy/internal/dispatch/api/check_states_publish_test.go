@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"maps"
@@ -133,6 +134,34 @@ func TestAVersionThatRemovesACheckShowsAFollowerOnlyAHeadItMadeReady(t *testing.
 	wantQuiet(t, "H1, which the removal made ready", eventsOfCheck(removed, "", eachHeadH1), false)
 	wantQuiet(t, "H3, where k2 still holds no result", eventsOfCheck(removed, "", eachHeadH3), true)
 	wantQuiet(t, "H4, ready before the version as after it", eventsOfCheck(removed, "", eachHeadH4), true)
+
+	t.Run("removal wakes followers while an already published CI pass is unread", func(t *testing.T) {
+		t.Parallel()
+		remaining := checkStatesBlock("k1", ciCheckOrdinary, "The tester verifies the result.") + "\n" +
+			checkStatesBlock("k3", ciCheckOrdinary+` ci_check="`+checkStatesJob+`"`, "CI builds the server.")
+		rig := newCheckStatesRig(t, remaining+"\n"+checkStatesBlock("k2", ciCheckOrdinary, "The tester verifies the logs."))
+		for _, head := range []struct {
+			sha, conclusion string
+			pr, run         int
+		}{{eachHeadH1, "success", 70, 901}, {eachHeadH3, "failure", 71, 902}} {
+			rig.ci.webhook(ciJobRepository, head.sha, checkStatesJob, int64(head.run), "completed", head.conclusion, ciRunCompletedAt)
+			writeHead(t, rig.database, ciJobRepository, head.pr, head.sha, "open", rig.issue)
+			storedResult(t, rig, "k1", "tester", "pass", head.sha, "")
+			storedResult(t, rig, "k2", "tester", "fail", head.sha, "")
+		}
+		before := settleOwed(t, rig)
+		wantCISuccess(t, "CI passed at H1 before the outage", eventsOfCheck(before, "k3", eachHeadH1), eachHeadH1)
+		wantEvents(t, "CI failed at H3 before the outage", eventsOfCheck(before, "k3", eachHeadH3),
+			stateWant{"k3", eachHeadH3, "no", "fail"})
+
+		rig.settler.evidence = failingCIReader{err: errors.New("the CI record's tables do not answer")}
+		rig.upload(t, rig.issue, remaining)
+		removed := settleOwed(t, rig)
+		wantEventSet(t, "the version that removes k2 during the failure", removed,
+			stateWant{"", eachHeadH1, "", ""}, stateWant{"", eachHeadH3, "", ""})
+		wantQuiet(t, "the removal can make H1 ready", eventsOfCheck(removed, "", eachHeadH1), false)
+		wantQuiet(t, "the removal leaves a published failure at H3", eventsOfCheck(removed, "", eachHeadH3), true)
+	})
 }
 
 func TestAVersionThatSwapsACheckShowsAFollowerAHeadItMadeReady(t *testing.T) {
@@ -470,6 +499,28 @@ func TestEachKindOfChangePublishesTheNewState(t *testing.T) {
 		wantEvents(t, "k3 at the new head H1", events, stateWant{"k3", eachHeadH1, "yes", ""})
 		wantQuiet(t, "k3 at the new head H1", events, false)
 	})
+	t.Run("CI recovery makes a head ready after its ordinary checks passed", func(t *testing.T) {
+		t.Parallel()
+		rig := newCheckStatesRig(t, checkStatesWithCI)
+		rig.ci.webhook(ciJobRepository, eachHeadH1, checkStatesJob, 901, "completed", "success", ciRunCompletedAt)
+		evidence := rig.settler.evidence
+		rig.settler.evidence = failingCIReader{err: errors.New("the CI record's tables do not answer")}
+		writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
+		storedResult(t, rig, "k1", "tester", "pass", eachHeadH1, "")
+		storedResult(t, rig, "k2", "tester", "pass", eachHeadH1, "")
+		ordinary := settleOwed(t, rig)
+		wantEventSet(t, "ordinary checks passed", ordinary,
+			stateWant{"k1", eachHeadH1, "yes", ""}, stateWant{"k2", eachHeadH1, "yes", ""})
+		marks := marksHeld(t, rig.database, rig.issue)
+		if len(marks) != 1 || marks[0].failures != 1 {
+			t.Fatalf("the failure left %v, want one CI retry mark", marks)
+		}
+		rig.settler.evidence = evidence
+		rig.exec(t, `update check_states_owed set due_at = now() where id = $1`, marks[0].id)
+		recovered := settleOwed(t, rig)
+		wantCISuccess(t, "CI passed on recovery", recovered, eachHeadH1)
+		wantQuiet(t, "the recovered check made the head ready", recovered, false)
+	})
 }
 
 func TestOneEventForEachChangeOfAStateAndNoneWhenAResultChangesNoState(t *testing.T) {
@@ -564,7 +615,6 @@ func wantContiguousSerials(t *testing.T, events []checkStatesEvent, least int) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestTheSetFormNamesAHeadsChecksAndKeepsTheSerialsContiguous(t *testing.T) {
 	t.Parallel()
 	rig := newCheckStatesRig(t, checkStatesTwoChecks)
