@@ -127,6 +127,56 @@ func TestLoadReadsTheListenerRole(t *testing.T) {
 	}
 }
 
+// ENVOY_NO_SESSION_CONSUMER_GRANT says the listener's NATS user holds no session-consumer grant:
+// true is that, unset, empty and false are not, and any other value refuses the start, naming the
+// variable and the value, since a misspelt true would leave the listener sending refused calls.
+// That user holds no read of the selection bucket either, so the listener runs fixed names for good:
+// the fresh naming mode is refused beside the setting, naming both variables, as beside a host's
+// listener (Service.NoSelectionRead). An edge listener's grant (natsgrant.Edge) holds the calls the
+// setting says its user does not, so edge mode is refused beside it, naming both variables.
+func TestLoadReadsTheNoSessionConsumerGrantSetting(t *testing.T) {
+	for _, test := range []struct {
+		value, names, edge string
+		set                bool
+		refused            []string
+	}{
+		{value: ""},
+		{value: "false"},
+		{value: "true", set: true},
+		{value: "true", names: "fixed", set: true},
+		{value: "", names: "fresh"},
+		{value: "false", edge: "PRIV"},
+		{value: "True", refused: []string{"ENVOY_NO_SESSION_CONSUMER_GRANT", `"True"`}},
+		{value: "1", refused: []string{"ENVOY_NO_SESSION_CONSUMER_GRANT", `"1"`}},
+		{value: " true", refused: []string{"ENVOY_NO_SESSION_CONSUMER_GRANT", `" true"`}},
+		{value: "true", names: "fresh", refused: []string{"ENVOY_NO_SESSION_CONSUMER_GRANT=true", consumernames.ModeEnvVar + "=fresh"}},
+		{value: "true", edge: "PRIV", refused: []string{"ENVOY_NO_SESSION_CONSUMER_GRANT=true", EdgeProjectsEnvVar + "=PRIV"}},
+	} {
+		t.Run(fmt.Sprintf("%q names %q edge %q", test.value, test.names, test.edge), func(t *testing.T) {
+			t.Setenv("ENVOY_MACHINE_ID", "test-machine")
+			t.Setenv("NATS_URLS", "nats://127.0.0.1:4222")
+			t.Setenv("ENVOY_NO_SESSION_CONSUMER_GRANT", test.value)
+			t.Setenv(consumernames.ModeEnvVar, test.names)
+			t.Setenv(EdgeProjectsEnvVar, test.edge)
+			service, err := Load(9020)
+			if test.refused != nil {
+				if err == nil {
+					t.Fatalf("Load = %+v; want a refusal naming %v", service, test.refused)
+				}
+				for _, part := range test.refused {
+					if !strings.Contains(err.Error(), part) {
+						t.Fatalf("Load's refusal %q does not name %s", err, part)
+					}
+				}
+				return
+			}
+			if err != nil || service.NoSessionConsumerGrant != test.set {
+				t.Fatalf("Load = no session-consumer grant %v, %v; want %v", service.NoSessionConsumerGrant, err, test.set)
+			}
+		})
+	}
+}
+
 func listeningDescriptor(t *testing.T) (string, *net.TCPAddr) {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
