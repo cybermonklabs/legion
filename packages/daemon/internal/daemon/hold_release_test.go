@@ -2202,16 +2202,20 @@ func TestAProvedRootCanPassItsUnrecordedBacklogEpic(t *testing.T) {
 	const project, root, epic = "CAPTURE", "CAPTURE-1", "CAPTURE-2"
 	const listedRootSeq = 2
 	for _, tc := range []struct {
-		name           string
-		pending        bool
-		operational    bool
-		changedAtGrant bool
-		wantSlots      []string
+		name            string
+		pending         bool
+		operational     bool
+		changedAtGrant  bool
+		epicAfterReopen string
+		wantSlots       []string
 	}{
 		{name: "unrecorded_backlog_epic", wantSlots: []string{root}},
 		{name: "pending_epic_eligibility_update", pending: true},
 		{name: "recorded_operational_parent", operational: true, wantSlots: []string{epic}},
 		{name: "epic_changed_during_root_grant", changedAtGrant: true},
+		{name: "reopened_epic_in_progress", epicAfterReopen: "in_progress", wantSlots: []string{root}},
+		{name: "reopened_epic_with_pending_change", epicAfterReopen: "in_progress", pending: true},
+		{name: "reopened_epic_moved_to_todo", epicAfterReopen: "todo"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -2230,13 +2234,55 @@ func TestAProvedRootCanPassItsUnrecordedBacklogEpic(t *testing.T) {
 					"labels": []string{}, "last_seq": 1, "resolved_repo": liveRepo},
 			})
 			feed.board.logEvents(epic, epicCreation)
+			epicSeq, epicStatus := int64(1), "backlog"
+			rootPhase, rootStatus, rootChanged := phase.Admitted, "todo", "title"
+			unreceipted := []string{epicID}
+			type epicUpdate struct {
+				raw json.RawMessage
+				id  string
+			}
+			storeEpicStatus := func(seq int64, status, actorKind, actorID string) epicUpdate {
+				feed.board.place(epic, status, "", false)
+				feed.board.sequence(epic, "B", seq)
+				raw, id := feed.board.storeNext(map[string]any{
+					"issue_key": epic, "project": project, "seq": seq, "type": "issue.updated", "notify": true,
+					"actor": map[string]string{"kind": actorKind, "id": actorID},
+					"payload": map[string]any{"key": epic, "status": status, "rank": "B", "title": epic,
+						"labels": []string{}, "last_seq": seq, "resolved_repo": liveRepo, "changed": []string{"status"}},
+				})
+				feed.board.logEvents(epic, raw)
+				return epicUpdate{raw: raw, id: id}
+			}
+			if tc.epicAfterReopen != "" {
+				rootPhase, rootStatus, rootChanged = phase.Done, "done", "status"
+				closed := storeEpicStatus(2, "done", "user", "operator")
+				unreceipted = append(unreceipted, closed.id)
+			}
 			update, rootID := feed.board.storeNext(map[string]any{
 				"issue_key": root, "project": project, "seq": listedRootSeq, "type": "issue.updated", "notify": true,
 				"actor": map[string]string{"kind": "user", "id": "operator"},
 				"payload": map[string]any{"key": root, "status": "todo", "title": root, "rank": "A", "parent": epic,
-					"labels": []string{dispatch.LegionLabel}, "last_seq": listedRootSeq, "resolved_repo": liveRepo, "changed": []string{"title"}},
+					"labels": []string{dispatch.LegionLabel}, "last_seq": listedRootSeq, "resolved_repo": liveRepo, "changed": []string{rootChanged}},
 			})
 			feed.board.logEvents(root, update)
+			var epicUpdates []epicUpdate
+			if tc.epicAfterReopen != "" {
+				epicSeq, epicStatus = 3, "in_progress"
+				epicUpdates = append(epicUpdates, storeEpicStatus(epicSeq, epicStatus, "system", "parent-status-rule"))
+				epicSeq++
+				comment, _ := feed.board.storeNext(map[string]any{
+					"issue_key": epic, "project": project, "seq": epicSeq, "type": "comment.created", "notify": true,
+					"actor":   map[string]string{"kind": "system", "id": "parent-status-rule"},
+					"payload": map[string]string{"id": "epic-reopened", "body": "Dispatch moved this issue from `done` to `in_progress` when its child reopened."},
+				})
+				feed.board.logEvents(epic, comment)
+				feed.board.sequence(epic, "B", epicSeq)
+				if tc.epicAfterReopen == "todo" {
+					epicSeq++
+					epicStatus = "todo"
+					epicUpdates = append(epicUpdates, storeEpicStatus(epicSeq, epicStatus, "user", "operator"))
+				}
+			}
 
 			var rootGrant atomic.Int64
 			client := dispatch.New(feed.board.url, api.DaemonAPIVersion(), roundTripFunc(func(req *http.Request) (*http.Response, error) {
@@ -2283,13 +2329,18 @@ func TestAProvedRootCanPassItsUnrecordedBacklogEpic(t *testing.T) {
 			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 				if err := recordtest.WriteIssue(ctx, tx, records, record.Issue{
 					Key: root, Project: project, Tree: root, Parent: &parent, Title: "before the update", Repo: liveRepo, GitHubRepo: liveRepo,
-					DefaultBranch: "main", Phase: phase.Admitted, Generation: 1, Status: "todo", DispatchStatus: "todo", Rank: "A",
+					DefaultBranch: "main", Phase: rootPhase, Generation: 1, Status: rootStatus, DispatchStatus: rootStatus, Rank: "A",
 					HandedOver: true, LastDispatchSeq: 1,
 				}); err != nil {
 					return err
 				}
+				if rootPhase == phase.Done {
+					if err := records.ConfirmNeverMerged(ctx, tx, root); err != nil {
+						return err
+					}
+				}
 				return records.PutDispatchIssue(ctx, tx, record.DispatchReading{
-					Key: root, Project: project, Seq: 1, Applied: true, Status: record.Carry("todo"),
+					Key: root, Project: project, Seq: 1, Applied: true, Status: record.Carry(rootStatus),
 					Parent: record.Carry(epic), Rank: record.Carry("A"), Labels: record.Carry([]string{dispatch.LegionLabel}),
 				})
 			}); err != nil {
@@ -2310,14 +2361,31 @@ func TestAProvedRootCanPassItsUnrecordedBacklogEpic(t *testing.T) {
 				t.Fatalf("boot holds for root and epic = %t/%t, want both", admission.HoldsIssue(root), admission.HoldsIssue(epic))
 			}
 			rootSubject := "notifications.dispatch.issue." + project + "." + root + ".issue.updated"
+			epicSubject := "notifications.dispatch.issue." + project + "." + epic + ".issue.updated"
 			publishEnvelopeOn(t, feed.js, rootSubject, "dispatch", rootID, string(update))
-			message, err := feed.stream.GetLastMsgForSubject(ctx, rootSubject)
+			lastSubject := rootSubject
+			received := []string{rootID}
+			for _, event := range epicUpdates {
+				publishEnvelopeOn(t, feed.js, epicSubject, "dispatch", event.id, string(event.raw))
+				lastSubject = epicSubject
+				received = append(received, event.id)
+			}
+			message, err := feed.stream.GetLastMsgForSubject(ctx, lastSubject)
 			if err != nil {
-				t.Fatalf("read the root's stored update: %v", err)
+				t.Fatalf("read the last stored update: %v", err)
 			}
 			feed.consumeUpdate(t, record.IntakeMessage{StreamSeq: message.Sequence}, int64(message.Sequence)+1, w.handlers)
 			if got := readIssue(t, pool, root); got == nil || got.LastDispatchSeq != listedRootSeq || got.Tree != root || intake.ParentKey(got.Parent) != epic {
 				t.Fatalf("root after applying its update = %+v, want its own tree at revision %d under %s", got, listedRootSeq, epic)
+			}
+			if tc.epicAfterReopen != "" {
+				if got := readIssue(t, pool, root); got.Generation != 2 || got.Status != "todo" {
+					t.Fatalf("root after reopening = %+v, want generation 2 waiting for its slot", got)
+				}
+				if parent, err := client.IssueRow(ctx, epic); err != nil || parent.LastSeq != epicSeq || parent.Status != epicStatus ||
+					parent.HandedOver || readIssue(t, pool, epic) != nil {
+					t.Fatalf("epic after Dispatch's reopen = %+v (%v), want unrecorded, unhanded %s at revision %d", parent, err, epicStatus, epicSeq)
+				}
 			}
 			if tc.operational {
 				seedLiveTree(t, pool, epic)
@@ -2332,35 +2400,36 @@ func TestAProvedRootCanPassItsUnrecordedBacklogEpic(t *testing.T) {
 					t.Fatalf("the held parent is live = %t (%v), want a live workflow", live, err)
 				}
 			}
-			applied, err := intake.Applied(ctx, pool, "dispatch", []string{rootID, epicID})
-			if err != nil || !applied[rootID] || applied[epicID] {
-				t.Fatalf("applied receipts = %v (%v), want only the root's exact event %s", applied, err, rootID)
+			applied, err := intake.Applied(ctx, pool, "dispatch", append(slices.Clone(received), unreceipted...))
+			if err != nil || len(applied) != len(received) ||
+				slices.ContainsFunc(received, func(id string) bool { return !applied[id] }) {
+				t.Fatalf("applied receipts = %v (%v), want only the exact events %v", applied, err, received)
 			}
 			var epicGiveUp bool
 			if err := pool.QueryRow(ctx, `select exists(select 1 from intake_failures where project = $1
-				and event_source = 'dispatch' and event_id = $2 and given_up_at is not null)`, project, epicID).Scan(&epicGiveUp); err != nil || epicGiveUp {
-				t.Fatalf("terminal receipt for epic's creation %s = %t (%v), want none", epicID, epicGiveUp, err)
+				and event_source = 'dispatch' and event_id = any($2) and given_up_at is not null)`, project, unreceipted).Scan(&epicGiveUp); err != nil || epicGiveUp {
+				t.Fatalf("terminal receipt for the epic's skipped events %v = %t (%v), want none", unreceipted, epicGiveUp, err)
 			}
 			if tc.pending {
 				const blocker = "CAPTURE-3"
 				feed.board.place(blocker, "todo", "", false)
 				feed.board.sequence(blocker, "C", 1)
 				feed.board.block(epic, []string{blocker})
-				feed.board.sequence(epic, "B", 2)
+				epicSeq++
+				feed.board.sequence(epic, "B", epicSeq)
 				change, changeID := feed.board.storeNext(map[string]any{
-					"issue_key": epic, "project": project, "seq": 2, "type": "issue.updated", "notify": true,
+					"issue_key": epic, "project": project, "seq": epicSeq, "type": "issue.updated", "notify": true,
 					"actor": map[string]string{"kind": "user", "id": "operator"},
-					"payload": map[string]any{"key": epic, "status": "backlog", "title": epic, "rank": "B", "labels": []string{},
-						"last_seq": 2, "resolved_repo": liveRepo, "blocked_by": []string{blocker}, "changed": []string{"blocked_by"}},
+					"payload": map[string]any{"key": epic, "status": epicStatus, "title": epic, "rank": "B", "labels": []string{},
+						"last_seq": epicSeq, "resolved_repo": liveRepo, "blocked_by": []string{blocker}, "changed": []string{"blocked_by"}},
 				})
 				feed.board.logEvents(epic, change)
-				subject := "notifications.dispatch.issue." + project + "." + epic + ".issue.updated"
-				publishEnvelopeOn(t, feed.js, subject, "dispatch", changeID, string(change))
-				if parent, err := client.IssueRow(ctx, epic); err != nil || parent.Status != "backlog" || parent.LastSeq != 2 ||
+				publishEnvelopeOn(t, feed.js, epicSubject, "dispatch", changeID, string(change))
+				if parent, err := client.IssueRow(ctx, epic); err != nil || parent.Status != epicStatus || parent.LastSeq != epicSeq ||
 					!slices.Equal(parent.BlockedBy, []string{blocker}) {
-					t.Fatalf("epic with pending blocker change = %+v (%v), want the same backlog status at revision 2", parent, err)
+					t.Fatalf("epic with pending blocker change = %+v (%v), want the same %s status at revision %d", parent, err, epicStatus, epicSeq)
 				}
-				pending, err := feed.stream.GetLastMsgForSubject(ctx, subject)
+				pending, err := feed.stream.GetLastMsgForSubject(ctx, epicSubject)
 				if err != nil {
 					t.Fatalf("read the epic's pending eligibility update: %v", err)
 				}
@@ -2371,7 +2440,7 @@ func TestAProvedRootCanPassItsUnrecordedBacklogEpic(t *testing.T) {
 			} else {
 				position, err = feed.consumers.DispatchPosition(ctx)
 				if err != nil || !position.Idle || position.AckFloorStream != int64(message.Sequence) {
-					t.Fatalf("position before the release = %+v (%v), want idle at the acknowledged root update %d", position, err, message.Sequence)
+					t.Fatalf("position before the release = %+v (%v), want idle at the last acknowledged update %d", position, err, message.Sequence)
 				}
 			}
 			drainFixtureRank(t, pool, admission, client, w.handlers...)
@@ -2387,15 +2456,15 @@ func TestAProvedRootCanPassItsUnrecordedBacklogEpic(t *testing.T) {
 			if got := rootGrant.Load(); got != listedRootSeq {
 				t.Fatalf("Dispatch accepted the root's admission check at revision %d, want its current revision %d", got, listedRootSeq)
 			}
-			if got, want := admission.HoldsIssue(root), tc.pending || tc.operational || tc.changedAtGrant; got != want {
+			if got, want := admission.HoldsIssue(root), !slices.Contains(tc.wantSlots, root); got != want {
 				t.Errorf("root held after Dispatch confirmed its revision = %t, want %t", got, want)
 			}
 			if !admission.HoldsIssue(epic) {
 				t.Error("the epic's own hold cleared without its event proof")
 			}
-			applied, err = intake.Applied(ctx, pool, "dispatch", []string{epicID})
-			if err != nil || applied[epicID] {
-				t.Errorf("epic event receipt after the root check = %v (%v), want no credit for the epic", applied, err)
+			applied, err = intake.Applied(ctx, pool, "dispatch", unreceipted)
+			if err != nil || len(applied) != 0 {
+				t.Errorf("epic event receipts after the root check = %v (%v), want no credit for the epic's older events", applied, err)
 			}
 			if got := readIssue(t, pool, epic); (got != nil) != tc.operational {
 				t.Errorf("epic record after the release check = %+v, want record present=%t", got, tc.operational)
