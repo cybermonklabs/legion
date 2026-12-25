@@ -19,12 +19,8 @@ func (e *Engine) recordChildUnderLiveTree(ctx context.Context, tx pgx.Tx, fact i
 	if err != nil || parent == nil {
 		return intake.Result{}, err
 	}
-	root, err := e.store.Issue(ctx, tx, parent.Tree)
+	root, err := record.ReadLiveTreeRoot(ctx, e.store, tx, parent.Tree, e.cfg.Steps)
 	if err != nil || root == nil {
-		return intake.Result{}, err
-	}
-	live, err := record.TreeLive(ctx, e.store, tx, *root, e.cfg.Steps)
-	if err != nil || !live {
 		return intake.Result{}, err
 	}
 	return intake.Result{}, e.recordChild(ctx, tx, *root, fact)

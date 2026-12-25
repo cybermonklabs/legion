@@ -25,6 +25,9 @@ type DispatchHold struct {
 	CheckedSeq  int64
 	SnapshotSeq int64
 	Unrecorded  bool
+	Todo        bool
+	Parent      string
+	Blockers    []string
 }
 
 type DispatchHoldProof struct {
@@ -71,9 +74,15 @@ func (c *Consumers) CheckDispatchHolds(ctx context.Context, floor, target int64,
 			if issue.Key != key || issue.LastSeq != through {
 				return nil
 			}
-			if hold.Unrecorded && snapshot == 0 && (issue.Status == "" ||
-				issue.Status == "todo" && (issue.HandedOver || issue.Parent != nil)) {
-				return nil
+			if hold.Unrecorded {
+				if snapshot == 0 && (issue.Status == "" || issue.Status == "todo" && issue.HandedOver) {
+					return nil
+				}
+				hold.Todo = issue.Status == "todo"
+				if issue.Parent != nil {
+					hold.Parent = *issue.Parent
+				}
+				hold.Blockers = issue.BlockedBy
 			}
 			granted, err := confirm(worker, key, through)
 			if err != nil {
@@ -174,10 +183,11 @@ func (c *Consumers) holdHistoryThrough(ctx context.Context, key string, hold Dis
 	}
 	var missing []string
 	var snapshot int64
+	var appliedAfterListing bool
 	for _, id := range history {
 		mutation := mutations[id]
-		if receipts[id] && (mutation <= hold.WorkflowSeq ||
-			hold.Unrecorded && mutation <= hold.ListedSeq) {
+		if receipts[id] && (mutation <= hold.WorkflowSeq || hold.Unrecorded) {
+			appliedAfterListing = appliedAfterListing || mutation > hold.ListedSeq
 			continue
 		}
 		if floor < target || mutation > hold.ListedSeq {
@@ -185,6 +195,9 @@ func (c *Consumers) holdHistoryThrough(ctx context.Context, key string, hold Dis
 		}
 		missing = append(missing, id)
 		snapshot = max(snapshot, mutation)
+	}
+	if hold.Unrecorded && snapshot > 0 && appliedAfterListing {
+		return 0, 0, nil
 	}
 	if len(missing) > 0 {
 		givenUp, err := c.holdGiveUps(ctx, missing, floor)

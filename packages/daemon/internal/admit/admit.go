@@ -2551,9 +2551,21 @@ func (a *Admission) releasable(ctx context.Context, tx pgx.Tx, position intake.D
 			proof.CheckedSeq < max(proof.AppliedSeq, proof.ListedSeq, row.KnownSeq) {
 			continue
 		}
+		if proof.Unrecorded && proof.SnapshotSeq == 0 && proof.Todo && proof.Parent != "" {
+			heldOrLive, err := a.heldOrLiveParentTree(ctx, tx, proof.Parent, pending)
+			if err != nil {
+				return nil, nil, fmt.Errorf("read the parent tree of %s before releasing its hold: %w", key, err)
+			}
+			if heldOrLive {
+				continue
+			}
+		}
 		ready[key] = hold
 		dependencies := row.Dependencies
-		if row.Unrecorded || row.Seq < proof.SnapshotSeq {
+		if proof.Unrecorded {
+			dependencies = append(slices.Clone(proof.Blockers), proof.Parent)
+		}
+		if row.Seq < proof.SnapshotSeq {
 			dependencies = append(dependencies, hold.summary.Blockers...)
 			dependencies = append(dependencies, hold.summary.Parent)
 		}
@@ -2586,6 +2598,21 @@ func (a *Admission) releasable(ctx context.Context, tx pgx.Tx, position intake.D
 		}
 	}
 	return ready, replay, nil
+}
+
+func (a *Admission) heldOrLiveParentTree(ctx context.Context, tx pgx.Tx, parentKey string, pending map[string]heldSummary) (bool, error) {
+	if _, held := pending[parentKey]; held {
+		return true, nil
+	}
+	parent, err := a.store.Issue(ctx, tx, parentKey)
+	if err != nil || parent == nil {
+		return false, err
+	}
+	if _, held := pending[parent.Tree]; held {
+		return true, nil
+	}
+	root, err := record.ReadLiveTreeRoot(ctx, a.store, tx, parent.Tree, a.engine.GatedSteps())
+	return root != nil, err
 }
 
 func (a *operation) held(key string) bool {

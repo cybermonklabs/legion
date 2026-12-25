@@ -961,6 +961,18 @@ func TreeLive(ctx context.Context, store Store, tx pgx.Tx, root Issue, steps []D
 	return treeLive(root, lifecycle, gate), nil
 }
 
+func ReadLiveTreeRoot(ctx context.Context, store Store, tx pgx.Tx, tree string, steps []DesignStep) (*Issue, error) {
+	root, err := store.Issue(ctx, tx, tree)
+	if err != nil || root == nil {
+		return nil, err
+	}
+	live, err := TreeLive(ctx, store, tx, *root, steps)
+	if err != nil || !live {
+		return nil, err
+	}
+	return root, nil
+}
+
 func TreeRuns(root Issue, lifecycle treelifecycle.Lifecycle, gate TreeGate) bool {
 	return lifecycle.OpenUnderWorkflow() && !root.Lingers() && !QueuedRoot(root, lifecycle, gate)
 }
