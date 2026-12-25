@@ -90,7 +90,15 @@ func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, 
 	if err != nil {
 		return mergebot.IssueResults{}, err
 	}
-	results, unread := gateResultsOf(atHead, applicable, known, ciOKAbsent)
+	results, unread := gateResultsOf(atHead, applicable, known, ciOKAbsent, repo)
+	if snapshot := mergebot.LegacySnapshotChecks(ctx); snapshot.Event && snapshot.Head == head && strings.EqualFold(snapshot.Repo, repo) && len(snapshot.Failed) > 0 {
+		for _, check := range atHead {
+			if check.CI != nil && strings.EqualFold(check.CI.Repo, repo) && slices.Contains(snapshot.Failed, check.CI.Run) {
+				results.NotCompleted = slices.DeleteFunc(results.NotCompleted, func(id string) bool { return id == check.BlockID })
+			}
+		}
+		results.NotCompletedRuns = slices.DeleteFunc(results.NotCompletedRuns, func(run string) bool { return slices.Contains(snapshot.Failed, run) })
+	}
 	for _, u := range unread {
 		g.s.log().Info("dispatch: merge gate: a read that failed decides a check, so the issue's results are not read",
 			"issue", issueKey, "repo", repo, "number", number, "head", head, "check", u.check, "read", gateReadAtHead, "cause", u.cause())
@@ -209,7 +217,7 @@ func (g *GateReader) contentsToken(ctx context.Context, owner, name, repo string
 	return value, nil
 }
 
-func gateResultsOf(atHead []displaymodel.CheckBlock, applicable []string, known bool, ciOKAbsent map[string]bool) (mergebot.IssueResults, []gateUnread) {
+func gateResultsOf(atHead []displaymodel.CheckBlock, applicable []string, known bool, ciOKAbsent map[string]bool, repo string) (mergebot.IssueResults, []gateUnread) {
 	results := mergebot.IssueResults{Read: true}
 	interim := !slices.ContainsFunc(atHead, namesBranches)
 	var unread []gateUnread
@@ -228,6 +236,12 @@ func gateResultsOf(atHead []displaymodel.CheckBlock, applicable []string, known 
 		}
 		if answer != model.PassStandsYes {
 			results.Failing = append(results.Failing, check.BlockID)
+			if answer == model.PassStandsNo && reason == model.PassStandsReasonNoResult && check.CI != nil && check.CI.Case == ciCaseNotCompleted {
+				results.NotCompleted = append(results.NotCompleted, check.BlockID)
+				if run := check.CI.Run; run != "" && strings.EqualFold(check.CI.Repo, repo) && !slices.Contains(results.NotCompletedRuns, run) {
+					results.NotCompletedRuns = append(results.NotCompletedRuns, run)
+				}
+			}
 			_, readable := checkapply.RepoScope(check.CIRepo)
 			if !readable {
 				results.UnreadableCIRepo = append(results.UnreadableCIRepo, mergebot.UnreadableCIRepo{Check: check.BlockID, Value: check.CIRepo})

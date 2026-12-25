@@ -81,10 +81,12 @@ func (s *server) readLegacyCIHeads(ctx context.Context, heads []delivery.NewestH
 					status, conclusion = ciRunCompleted, "failure"
 				case slices.Contains(snapshot.Running, name):
 					status = "in_progress"
+				case slices.Contains(snapshot.Unconcluded, name):
+					status = ciRunCompleted
 				case slices.Contains(snapshot.Successful, name):
 					status, conclusion = ciRunCompleted, "success"
 				default:
-					reads[i].unread[name] = view + " holds no check run named " + name + " that passed, failed or is running."
+					reads[i].unread[name] = view + " holds no check run named " + name + " that passed, failed, is running or completed with no conclusion."
 					continue
 				}
 				reads[i].runs[name] = &legacyCIRun{ciRun: ciRun{name: name, status: status, conclusion: conclusion}}

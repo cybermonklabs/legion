@@ -24,6 +24,8 @@ type IssueResults struct {
 	AcceptancePassed   bool
 	Failing            []string
 	NoBranchNoResult   []string
+	NotCompleted       []string
+	NotCompletedRuns   []string
 	DesignGateNotOpen  bool
 	StaleHead          *StaleHead
 	UnreadableCIRepo   []UnreadableCIRepo
@@ -160,6 +162,10 @@ func readiness(pr mergewindow.PullRequest, admission *mergewindow.Admission, res
 	if name, failed := mergewindow.FirstUnsuccessfulCheck(pr, headChecks, apps); failed {
 		return notPassed(name)
 	}
+	return issueReadiness(results)
+}
+
+func issueReadiness(results IssueResults) Readiness {
 	if results.DesignGateNotOpen {
 		return Readiness{Reason: LeftOutDesignGateNotOpen}
 	}
@@ -173,6 +179,17 @@ func readiness(pr mergewindow.PullRequest, admission *mergewindow.Admission, res
 		return Readiness{Reason: LeftOutIssueResultsNotPassed}
 	}
 	return Readiness{Ready: true}
+}
+
+func RunningHolds(pr mergewindow.PullRequest, results IssueResults, required []string, apps map[string][]int64, defaultBranch string, approval mergewindow.ApprovalCheck) bool {
+	if defaultBranch == "" || pr.Draft || pr.ClaimIssueMissing || !pr.Rank.Known || mergewindow.QueuePlaceUnread(pr) {
+		return false
+	}
+	if _, ok := mergewindow.RunningHolder(pr, required, mergewindow.RequiredHeadChecks(required), apps, approval); !ok {
+		return false
+	}
+	results.Failing = slices.DeleteFunc(slices.Clone(results.Failing), func(check string) bool { return slices.Contains(results.NotCompleted, check) })
+	return issueReadiness(results).Ready
 }
 
 func notPassed(name string) Readiness {

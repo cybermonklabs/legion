@@ -108,7 +108,7 @@ func (w *window) completionIndex() completionIndex {
 					w.inFlight(i) && !w.queueEntry(q) && !w.inFlight(q) {
 					continue
 				}
-				if !w.holder(q) && !w.holderUnread(q) && !w.inFlight(q) && w.unreadLayer[q].Unread == "" && !w.stackFact(q) {
+				if !w.holder(q) && !w.runningHolder(q) && !w.holderUnread(q) && !w.inFlight(q) && w.unreadLayer[q].Unread == "" && !w.stackFact(q) {
 					continue
 				}
 				key := ConflictKey{Base: w.s.BaseSHA, Below: below, Head: w.prs[layer].Head, Protected: p.Head}

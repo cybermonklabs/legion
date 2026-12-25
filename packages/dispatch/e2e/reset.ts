@@ -51,6 +51,7 @@ const tables = [
   "ci_loss_interior_scan",
   "ci_head_evidence",
   "pull_request_event_window_checks",
+  "pull_request_window_check_first_reads",
   "check_states_owed",
   "task_progress_owed",
   "user_issue_state",

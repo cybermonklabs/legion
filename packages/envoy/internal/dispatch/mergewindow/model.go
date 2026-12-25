@@ -200,9 +200,10 @@ type PullRequest struct {
 	RunningChecks                     []string
 	NotPassedChecks                   map[string]string `json:",omitempty"`
 	SuccessfulChecks                  []string
-	StatusContexts                    []string   `json:",omitempty"`
-	EventCIEvidence                   bool       `json:",omitempty"`
-	CheckRuns                         []CheckRun `json:",omitempty"`
+	StatusContexts                    []string       `json:",omitempty"`
+	EventCIEvidence                   bool           `json:",omitempty"`
+	CheckRuns                         []CheckRun     `json:",omitempty"`
+	Statuses                          []CommitStatus `json:",omitempty"`
 	ChecksHead                        string
 	Stack                             *StackPlace
 	StackKnown                        bool
@@ -218,6 +219,12 @@ type PullRequest struct {
 	ChangesRequested                  []string
 	ReviewDecision                    string
 	Labels                            []string
+	RequiredCheckStart                time.Time `json:",omitzero"`
+	RunningHolderEnded                bool      `json:",omitempty"`
+}
+
+type CommitStatus struct {
+	Context, State string
 }
 
 // CheckRun is one check run of a pull request's checks at ChecksHead, the newest of its name by
@@ -230,6 +237,7 @@ type CheckRun struct {
 	Name, Conclusion string
 	App              int64
 	Failed           bool
+	Running          bool `json:",omitempty"`
 }
 
 // Readiness is Ready's answer: whether the pull request is ready, on what Basis ("queued"; in

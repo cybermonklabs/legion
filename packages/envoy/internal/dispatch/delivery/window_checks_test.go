@@ -399,3 +399,35 @@ func (w *eventWindowTest) requireDecision(stage string, wantPass, wantUnread boo
 	}
 	w.t.Fatal("window returned no persisted facts for #7")
 }
+
+func TestEventWindowCheckReadKeepsItsOriginalRequiredStart(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	const repo, head, required = "acme/widgets", "h1", "build"
+	view := windowBuildView(1, "success")
+	view.Evidence = mustWindowEvidence(t, ctx, pool, head)
+	at := time.Unix(1700000000, 0).UTC()
+	record := func(ctx context.Context, now time.Time) {
+		t.Helper()
+		if _, err := recordWindowObservation(withWindowReadAt(ctx, now), pool, repo, 7, head, view, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func() *time.Time {
+		t.Helper()
+		var start *time.Time
+		if err := pool.QueryRow(ctx, `select required_check_started_at from pull_request_window_check_first_reads
+			where repo = $1 and number = 7 and head_sha = $2`, repo, head).Scan(&start); err != nil {
+			t.Fatal(err)
+		}
+		return start
+	}
+	record(ctx, at)
+	if got := read(); got != nil {
+		t.Fatalf("recorded a start before any rules were known: %v", got)
+	}
+	record(withWindowCheckRules(ctx, windowCheckRules{repo: repo, required: []string{required}}), at.Add(time.Minute))
+	if got := read(); got == nil || !got.Equal(at) {
+		t.Fatalf("start = %v; want original event-view read at %v", got, at)
+	}
+}

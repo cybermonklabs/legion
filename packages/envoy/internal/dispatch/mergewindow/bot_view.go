@@ -15,7 +15,7 @@ type HeadRef struct {
 
 type BotView interface {
 	Facts(ctx context.Context, s Snapshot) (*BotFacts, error)
-	WouldTake(ctx context.Context, s Snapshot, pr PullRequest) (take bool, unread string)
+	WouldTake(ctx context.Context, s Snapshot, pr PullRequest) BotTake
 }
 
 type BotFacts struct {
@@ -27,8 +27,9 @@ type BotFacts struct {
 }
 
 type BotTake struct {
-	Take   bool
-	Unread string
+	Take, Running bool
+	Checks        []string
+	Unread        string
 }
 
 func ApprovalSubject(s Snapshot, p PullRequest) bool {
@@ -59,7 +60,7 @@ func (e *Evaluator) botTakes(ctx context.Context, s Snapshot, w *window) map[int
 		slots <- struct{}{}
 		wg.Go(func() {
 			defer func() { <-slots }()
-			answers[k].Take, answers[k].Unread = e.Bot.WouldTake(ctx, s, w.prs[i])
+			answers[k] = e.Bot.WouldTake(ctx, s, w.prs[i])
 		})
 	}
 	wg.Wait()
