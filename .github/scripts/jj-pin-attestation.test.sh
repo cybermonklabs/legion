@@ -84,14 +84,16 @@ binary() {
   printf 'jj %s for %s, built by %s' "$2" "$3" "$1"
 }
 
-archive() {
-  local file="$work/releases/$1/$2/$3/$4/jj-v$2-$3-unknown-linux-musl.tar.gz" arch
-  if [ ! -f "$file" ]; then
-    local -a built=()
+build_archives() {
+  local spec repo version shape arch
+  local -a built=()
+  for spec in "$@"; do
+    read -r repo version shape <<<"$spec"
     for arch in x86_64 aarch64; do
-      built+=("$work/releases/$1/$2/$arch/$4/jj-v$2-$arch-unknown-linux-musl.tar.gz" "$(binary "$1" "$2" "$arch")")
+      built+=("$work/releases/$repo/$version/$arch/$shape/jj-v$version-$arch-unknown-linux-musl.tar.gz" "$shape" "$(binary "$repo" "$version" "$arch")")
     done
-    python3 - "$4" "${built[@]}" <<'PY'
+  done
+  python3 - "${built[@]}" <<'PY'
 import gzip
 import hashlib
 import io
@@ -99,7 +101,7 @@ import os
 import sys
 import tarfile
 
-shape, *built = sys.argv[1:]
+built = sys.argv[1:]
 
 
 def add(tar, name, content=None, kind=tarfile.REGTYPE, link="", pax=None):
@@ -139,7 +141,7 @@ patches = {
 }
 
 
-def build(data):
+def build(shape, data):
     written = io.BytesIO()
     with tarfile.open(fileobj=written, mode="w", format=tarfile.GNU_FORMAT) as tar:
         if shape == "symlink":
@@ -214,16 +216,18 @@ def build(data):
     return packed.getvalue()
 
 
-for path, binary in zip(built[::2], built[1::2]):
-    packed = build(binary.encode())
+for path, shape, binary in zip(built[::3], built[1::3], built[2::3]):
+    packed = build(shape, binary.encode())
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "wb") as handle:
         handle.write(packed)
     with open(f"{path}.sha256", "w", encoding="ascii") as handle:
         handle.write(hashlib.sha256(packed).hexdigest() + "\n")
 PY
-  fi
-  printf '%s\n' "$file"
+}
+
+archive() {
+  printf '%s\n' "$work/releases/$1/$2/$3/$4/jj-v$2-$3-unknown-linux-musl.tar.gz"
 }
 
 archive_of() {
@@ -232,6 +236,12 @@ archive_of() {
   read -r sum < "$file.sha256"
   printf '%s\n' "$sum"
 }
+
+build_archives "sjawhar/jj 0.45.1-sami.20260910-043938 released" "sjawhar/jj 0.46.0-sami.20261128-120945 released" \
+  "mallory/jj 2.98.0 released" "cli/cli 2.97.0 released" "cli/cli 2.97.0 repacked" \
+  "cli/cli 2.98.0 "{released,no-member,duplicate,absolute,climbing,unprefixed,notice,directory} \
+  "cli/cli 2.98.0 "{symlink,hardlink,hardlink-elsewhere,sparse,pax-link,pax,line-break,ustar-0,old-gnu-atime,old-gnu-ctime} \
+  "cli/cli 2.98.0 "{bad-checksum,bad-size,no-end,after-end,directory-size-devmajor,directory-size-atime,regslash,bad-mtime}
 
 binary_of() {
   local memo="$work/binaries/$1/$2/$3" sum
