@@ -2,6 +2,7 @@ package cipherclient
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/url"
 	"os"
@@ -140,8 +141,9 @@ func TestProjectedTokenThatCannotBeReadReachesTheBrokerNever(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	if _, err := client.Token(context.Background()); err == nil {
-		t.Fatal("Token answered a token for a pod whose projected token could not be read")
+	var identity *ProjectedTokenError
+	if _, err := client.Token(t.Context()); !errors.As(err, &identity) || !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("Token error = %v, want a projected-token error wrapping a missing file", err)
 	}
 	if len(broker.Requests()) != 0 {
 		t.Error("the client posted a trade with no subject token at all")

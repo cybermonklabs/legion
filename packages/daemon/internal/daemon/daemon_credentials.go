@@ -27,10 +27,6 @@ type credentials struct {
 	listener listenerCredential
 }
 
-type daemonIdentityError struct{ error }
-
-func (e daemonIdentityError) Unwrap() error { return e.error }
-
 // CredentialProbeReport names the sessions returned by Dispatch and the listener's role lookup.
 type CredentialProbeReport struct {
 	DispatchSession, ListenerSession string
@@ -57,35 +53,48 @@ func ProbeCredentials(ctx context.Context, cfg config.Config, getenv func(string
 	defer cancel()
 	brokerClient, _, err := tradeBrokerCredential(ctx, cfg, getenv, log)
 	if err != nil {
-		var identity daemonIdentityError
-		if errors.As(err, &identity) {
-			return CredentialProbeReport{}, fmt.Errorf("Local identity: %w", err)
-		}
-		return CredentialProbeReport{}, probeServiceError("Secrets broker", err)
+		return CredentialProbeReport{}, err
 	}
-	_, _, session, err := dispatchCredential(ctx, cfg, release, brokerClient, log, probeDispatchUnreachable, dispatch.WithoutContractDeclaration())
+	dispatchClient := daemonDispatchClient(cfg, cipherclient.NewTokenTransport(brokerClient, http.DefaultTransport), release, log, dispatch.WithoutContractDeclaration())
+	session, err := dispatchCredential(ctx, cfg, dispatchClient, log, probeDispatchRetry())
 	if err != nil {
-		return CredentialProbeReport{}, probeServiceError("Dispatch", err)
+		return CredentialProbeReport{}, credentialServiceError("Dispatch", err)
 	}
 	_, listener, err := listenerCredentialOf(ctx, cfg, "", brokerClient, log)
 	if err != nil {
-		return CredentialProbeReport{}, probeServiceError("Envoy listener", err)
+		return CredentialProbeReport{}, credentialServiceError("Envoy listener", err)
 	}
 	if listener.fault != nil {
-		log.Warn("Envoy listener admitted the role lookup but could not return a holder", "error", listener.fault)
+		return CredentialProbeReport{}, fmt.Errorf("Envoy listener: role lookup failed: %w", listener.fault)
 	}
 	return CredentialProbeReport{DispatchSession: session, ListenerSession: listener.holder}, nil
 }
 
-func probeDispatchUnreachable(err error) bool {
-	var auth *dispatch.Error
-	if errors.As(err, &auth) && (auth.Status == http.StatusUnauthorized || auth.Status == http.StatusForbidden) {
-		return false
+func probeDispatchRetry() func(error) bool {
+	retried := false
+	return func(err error) bool {
+		var refusal *dispatch.Error
+		if errors.As(err, &refusal) {
+			switch refusal.Status {
+			case http.StatusUnauthorized:
+				if refusal.Code == cipherclient.TokenNotActiveCode && !retried {
+					retried = true
+					return true
+				}
+				return false
+			case http.StatusForbidden:
+				return false
+			}
+		}
+		return tradeTransient(err) && dispatch.Unreachable(err)
 	}
-	return tradeTransient(err) && dispatch.Unreachable(err)
 }
 
-func probeServiceError(service string, err error) error {
+func credentialServiceError(service string, err error) error {
+	var identity *cipherclient.ProjectedTokenError
+	if errors.As(err, &identity) {
+		return fmt.Errorf("Local identity: %w", identity)
+	}
 	var broker *cipherclient.RefusedError
 	if errors.As(err, &broker) {
 		service = "Secrets broker"
@@ -107,9 +116,14 @@ func settleCredentials(ctx context.Context, cfg config.Config, envoyToken, relea
 	if err != nil {
 		return credentials{}, err
 	}
-	transport, dispatchClient, _, err := dispatchCredential(ctx, cfg, release, brokerClient, log, dispatch.Unreachable)
-	if err != nil {
-		return credentials{}, err
+	var transport http.RoundTripper
+	var dispatchClient *dispatch.HTTPClient
+	if cfg.DispatchURL != "" {
+		transport = cipherclient.NewTokenTransport(brokerClient, http.DefaultTransport)
+		dispatchClient = daemonDispatchClient(cfg, transport, release, log)
+		if _, err := dispatchCredential(ctx, cfg, dispatchClient, log, dispatch.Unreachable); err != nil {
+			return credentials{}, err
+		}
 	}
 	listener, _, err := listenerCredentialOf(ctx, cfg, envoyToken, brokerClient, log)
 	if err != nil {
@@ -165,7 +179,7 @@ func tradeBrokerCredential(ctx context.Context, cfg config.Config, getenv func(s
 	}
 	client, broker, err := daemonBrokerClient(cfg, why, getenv, log)
 	if err != nil {
-		return nil, nil, daemonIdentityError{err}
+		return nil, nil, fmt.Errorf("Local identity: %w", err)
 	}
 	var held *cipherclient.Token
 	err = bootprobe.Run(ctx, brokerCredentialProbe, readinessRetry, log, readinessAttempt(func(ctx context.Context) error {
@@ -174,20 +188,15 @@ func tradeBrokerCredential(ctx context.Context, cfg config.Config, getenv func(s
 		return err
 	}, bootTimeoutOf(ctx), tradeTransient))
 	if err != nil {
-		return nil, nil, fmt.Errorf("%s: the daemon's broker credential, a token of the session %s, cannot be traded at %s: %w",
-			why, dispatch.DaemonSession(cfg.Project), broker, err)
+		return nil, nil, credentialServiceError("Secrets broker", fmt.Errorf("%s: the daemon's broker credential, a token of the session %s, cannot be traded at %s: %w",
+			why, dispatch.DaemonSession(cfg.Project), broker, err))
 	}
 	return client, held, nil
 }
 
 const dispatchCredentialLine = "legion daemon's Dispatch credential"
 
-func dispatchCredential(ctx context.Context, cfg config.Config, release string, brokerClient *cipherclient.Client, log *slog.Logger, unreachable func(error) bool, options ...dispatch.Option) (http.RoundTripper, *dispatch.HTTPClient, string, error) {
-	if cfg.DispatchURL == "" {
-		return nil, nil, "", nil
-	}
-	transport := cipherclient.NewTokenTransport(brokerClient, http.DefaultTransport)
-	daemonDispatch := daemonDispatchClient(cfg, transport, release, log, options...)
+func dispatchCredential(ctx context.Context, cfg config.Config, daemonDispatch *dispatch.HTTPClient, log *slog.Logger, unreachable func(error) bool) (string, error) {
 	var caller dispatch.Caller
 	err := bootprobe.Run(ctx, "Dispatch whoami of the daemon's credential", readinessRetry, log, readinessAttempt(func(ctx context.Context) error {
 		var err error
@@ -195,27 +204,27 @@ func dispatchCredential(ctx context.Context, cfg config.Config, release string, 
 		return err
 	}, bootTimeoutOf(ctx), unreachable))
 	if err != nil {
-		return nil, nil, "", err
+		return "", err
 	}
 	if err := checkDaemonCaller(caller, cfg.Project); err != nil {
-		return nil, nil, "", err
+		return "", err
 	}
 	if err := bootprobe.Run(ctx, "Dispatch read of the daemon's project", readinessRetry, log, readinessAttempt(func(ctx context.Context) error {
 		return daemonDispatch.CheckProjectRead(ctx, cfg.Project)
 	}, bootTimeoutOf(ctx), unreachable)); err != nil {
 		var refusal *dispatch.Error
 		if errors.As(err, &refusal) && refusal.Status == http.StatusNotFound && refusal.Code == dispatch.ProjectNotFound {
-			return nil, nil, "", fmt.Errorf("Dispatch project %s does not exist or is not readable by %s, the person in the daemon's BROKER_EXCHANGE_ACCOUNTS entry: %w",
+			return "", fmt.Errorf("Dispatch project %s does not exist or is not readable by %s, the person in the daemon's BROKER_EXCHANGE_ACCOUNTS entry: %w",
 				cfg.Project, whoamiValue(caller.Owner), err)
 		}
-		return nil, nil, "", fmt.Errorf("check read access to Dispatch project %s: %w", cfg.Project, err)
+		return "", fmt.Errorf("check read access to Dispatch project %s: %w", cfg.Project, err)
 	}
 	attrs := []any{"credential", "broker", "session", *caller.Session}
 	if cfg.DispatchTokenTransitionFile != "" {
 		attrs = append(attrs, "transitionFile", cfg.DispatchTokenTransitionFile)
 	}
 	log.Info(dispatchCredentialLine, attrs...)
-	return transport, daemonDispatch, *caller.Session, nil
+	return *caller.Session, nil
 }
 
 func daemonDispatchClient(cfg config.Config, transport http.RoundTripper, release string, log *slog.Logger, extra ...dispatch.Option) *dispatch.HTTPClient {
@@ -346,8 +355,9 @@ func RecordBrokerTLSTimeouts(r *tlstimeout.Recorder) {
 }
 
 func tradeTransient(err error) bool {
+	var identity *cipherclient.ProjectedTokenError
 	var refused *cipherclient.RefusedError
-	return !(errors.As(err, &refused) && refused.Permanent())
+	return !errors.As(err, &identity) && !(errors.As(err, &refused) && refused.Permanent())
 }
 
 func checkDaemonCaller(caller dispatch.Caller, project string) error {

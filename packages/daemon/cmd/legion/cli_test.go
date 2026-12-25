@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -207,6 +208,16 @@ func TestLegionConformance(t *testing.T) {
 			t.Errorf("help and completion asked the daemon %q", requests)
 		}
 	})
+}
+
+func TestLegionRunsTheCredentialProbe(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "absent-legion.yaml")
+	var stdout, stderr bytes.Buffer
+	code := runCommandBinary(t, testwait.Context(t), buildLegion(t), []string{"probe-credentials", "--config", path}, &stdout, &stderr)
+	if code != 1 || stdout.Len() != 0 || !strings.Contains(stderr.String(), "legion probe-credentials: read "+path) {
+		t.Errorf("exit %d, stdout %q, stderr %q; want the credential probe to refuse the missing configuration", code, stdout.String(), stderr.String())
+	}
 }
 
 func TestCobraBuiltinsRefuseAWordTheyDoNotKnow(t *testing.T) {

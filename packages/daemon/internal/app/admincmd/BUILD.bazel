@@ -84,6 +84,7 @@ go_test(
         "//packages/daemon/internal/clicmd",
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/daemon",
+        "//packages/daemon/internal/dispatch",
         "//packages/daemon/internal/execfile",
         "//packages/daemon/internal/fixtureenv",
         "//packages/daemon/internal/ghconfig",

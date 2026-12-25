@@ -263,6 +263,9 @@ The daemon is one pipeline, and each stage has one home:
 
 ### Credentials, the controller and prompts
 
+- Startup can continue when the listener's role store returns a fault after its credential check.
+  `legion probe-credentials` needs a role lookup result, because a proxy can return the same HTTP 500 without checking the credential.
+
 - The daemon serves a repository only where both role Apps are installed.
   Legion's roles that write an issue branch act as the implement App and its other roles as the review App, so no role holds the other App's token; the split is a defence, not a boundary against code one role of the issue plants for another to run.
   A project's `github_apps.one_app_for_both_roles` gives up that split: every role acts as the one App; with a key each role's token holds its own role's permissions, and an App on `token_command` gives every role what its command's profile releases, which the daemon does not narrow to the role's set.

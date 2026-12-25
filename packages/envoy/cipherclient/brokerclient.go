@@ -13,6 +13,7 @@ type (
 	Config                 = internal.Config
 	Token                  = internal.Token
 	Source                 = internal.Source
+	ProjectedTokenError    = internal.ProjectedTokenError
 	RefusedError           = internal.RefusedError
 	LifetimeBoundError     = internal.LifetimeBoundError
 	GrantNeverEndsError    = internal.GrantNeverEndsError
@@ -24,6 +25,8 @@ const GrantRequiresLifetimeCode = internal.GrantRequiresLifetimeCode
 const GrantNeverEndsCode = internal.GrantNeverEndsCode
 
 const SuccessorNotLaterCode = internal.SuccessorNotLaterCode
+
+const TokenNotActiveCode = oauthwire.TokenNotActiveCode
 
 const (
 	BrokerURLVar                  = internal.BrokerURLVar
