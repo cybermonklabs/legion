@@ -100,14 +100,18 @@ A read sums the whole hours in a window and decodes only the two edge hours, so 
 The writer derives time outside the classifier from each session's transcript span before it discards the intervals.
 A gap at a window edge counts as residual when the classifier's whole result covers time beyond that edge.
 The writer checks each session's classifier revision against the committed transcript inputs and active classifier epoch.
-It counts a session's work only when the intervals it summed match that revision, and it stores no sums for a session the cut cannot certify.
+The writer counts work when the intervals match the certified revision.
+When fresh work cannot be certified, the writer can recover intervals from a retained successful revision through the last host commit that revision covers.
+An unchanged session can extend its current certificate without an interval read when it already reached the previous host frontier and that frontier was inside the saved window.
+While a session waits, an eligible result at or below the saved revision can keep its verified sums.
+When only an older revision is available, that reuse ends at the earlier window's measured boundary.
+A non-usage reset blocks recovery until a successful revision covers the reset's committed load.
 A generation from an earlier artifact has no work sums, so the next refresh rebuilds them in full.
 The migration to work sums empties the raw interval tables and clears the earlier proof column, so a rolled-back reader reports unmeasured work, not zero.
 A rolled-back writer refills those tables; the next full refresh of this writer empties them again.
 Other pending sessions on the same host do not disqualify a certified session.
-A host's interval receipt counts the receipt's own member sessions that belong in the window, with or without activity, and whose work is not counted: waiting for the classifier, refused by it, or classified but not measured.
+A host's interval receipt counts member sessions in the window for which the writer publishes no certified work frontier.
 The writer stores those sessions with their cause at publish, stamped with the generation; a reader that finds another generation's stamp reports them as not known.
-A session's work is counted once a certified classifier result and the intervals read for it agree on one revision.
 The receipt is complete only with no such session, no held load, and no import or invalidation above the classifier cut.
 Rows and totals count a linked session as incomplete only when its own work in the window may be missing: it has no certified time, or the window ends after its certified time and its last record is later than, or within an hour of, that time (it may have run on after the import's newest record).
 The import's lag marks no session: the page states it once, as the time activity is measured through.
