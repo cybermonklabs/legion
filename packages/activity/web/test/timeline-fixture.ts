@@ -16,7 +16,12 @@ const timeByPart = {
   unknown: 0,
 };
 // The busiest rows: 2,169.8 h of work, 12.3 h of unknown time, 1,244 of 2,682 sessions incomplete.
-const busyTimeByPart = { ...timeByPart, work: 7_811_280_000, unknown: 44_280_000 };
+const busyTimeByPart = {
+  ...timeByPart,
+  work: 7_811_280_000,
+  waiting: 3_600_000,
+  unknown: 44_280_000,
+};
 // A root TEST-7… answers new buckets in the same generation after its first overview read, and
 // its first roles read says the generation changed, so the page reloads the overview in place.
 // Each such root counts its own reads, so a test run that picks a new root starts afresh.
@@ -172,29 +177,52 @@ const server = Bun.serve({
       );
     if (pathname === "/api/timeline/roles")
       return Response.json({ receipt, roles: [{ role, sessions: 2, buckets, ...measures }] });
-    if (pathname === "/api/timeline/issue-time")
+    if (pathname === "/api/timeline/issue-time") {
+      const totalActiveMs = redrawn ? timeByPart.work : busyTimeByPart.work;
+      const splitActiveMs = redrawn ? 3_600_000 : 16_560_000;
+      const omitted = redrawn ? 1 : 1_244;
       return Response.json({
         issue: row,
-        receipt,
-        time: {
-          state: "available",
-          sessions: 2,
-          breakdown: {
-            directUniqueMs: 3_600_000,
-            directSharedMs: 1_800_000,
-            inheritedUniqueMs: 7_200_000,
-            inheritedSharedMs: 1_440_000,
-            unassignedMs: 2_520_000,
-            otherIssuesMs: 0,
-            classifiedMs: 16_560_000,
-            outsideClassifierMs: 900_000,
-          },
-          shared: [
-            { attribution: "direct", issues: [row, "TEST-2"], classifiedMs: 1_800_000 },
-            { attribution: "inherited", issues: [row, "TEST-2"], classifiedMs: 1_440_000 },
+        receipt: {
+          ...receipt,
+          coverage: [
+            ...receipt.coverage,
+            {
+              source: "issue time",
+              host,
+              through: null,
+              state: "partial",
+              detail: `${omitted} ${redrawn ? "session" : "sessions"} not measured yet.`,
+            },
           ],
         },
+        time: {
+          state: "available",
+          sessions: redrawn ? 2 : 2_682,
+          reconciledSessions: redrawn ? 1 : 1_438,
+          omissions: [{ reason: "pending_certification", count: omitted }],
+          totalActiveMs,
+          splitActiveMs,
+          omittedActiveMs: totalActiveMs - splitActiveMs,
+          waitingMs: redrawn ? 0 : 3_600_000,
+          breakdown: {
+            directUniqueMs: 3_600_000,
+            directSharedMs: redrawn ? 0 : 1_800_000,
+            inheritedUniqueMs: redrawn ? 0 : 7_200_000,
+            inheritedSharedMs: redrawn ? 0 : 1_440_000,
+            unassignedMs: redrawn ? 0 : 2_520_000,
+            otherIssuesMs: 0,
+            outsideClassifierMs: 900_000,
+          },
+          shared: redrawn
+            ? []
+            : [
+                { attribution: "direct", issues: [row, "TEST-2"], activeMs: 1_800_000 },
+                { attribution: "inherited", issues: [row, "TEST-2"], activeMs: 1_440_000 },
+              ],
+        },
       });
+    }
     if (pathname === "/api/timeline/sessions" && params.get("role") === role) {
       const cursor = params.get("cursor");
       if (cursor !== null && cursor !== "next-session")

@@ -4,16 +4,22 @@ import {
   type Breakdown,
   type IssueTime,
   issueTimeSchema,
+  type OmissionReason,
+  omissionReasonSchema,
   type SharedTime,
   scopeTimeSchema,
   type UnavailableReason,
   unavailableReasons,
 } from "../../../shared/issue-time";
+import { workTimeParts } from "../../../shared/timeline";
 import { defineRoute, HttpError, type Route, type RouteContext } from "../../http";
+import { belongingPeriods } from "../../model/session-spans";
+import { transcriptCoverage, verifiedWorkCoverage, workIncomplete } from "../../model/work-sums";
 import { identifier, param } from "../../pages";
 import { type Bindings, iso, readHostCoverage, scopeFilter, withSelection } from "../../selection";
 import type { SurfaceDependencies } from "../../surface-modules";
 import { workRule } from "../timeline/read";
+import { readSessionWork } from "./storage";
 
 export { migrations, refresh } from "./storage";
 
@@ -49,66 +55,19 @@ function storeCoverage({ first_day, last_day, source_error }: ObservedDays): Cov
   };
 }
 
-const incomplete = [
-  "pending_certification",
-  "unsupported_classifier",
-  "incomplete_split",
-  "unreconciled_split",
-] as const;
-type HostCheck = Record<(typeof incomplete)[number], number> & {
-  host: string;
-  sessions: number;
-  outside: number;
-};
+type HostCheck = { verified: number; omissions: Map<OmissionReason, number> };
+type Part = Exclude<keyof Breakdown, "outsideClassifierMs">;
+type ActiveBucket = [part: Part, candidates: string, activeMs: number];
 
 function selectedTime(
   db: Database,
   bounds: { to: number },
-  members: string,
+  population: string,
   targets: string,
   bindings: Bindings
 ): { time: IssueTime; coverage: Coverage[] } {
-  const hosts = db
-    .query<HostCheck, Bindings>(`
-    SELECT m.host, count(*) AS sessions, coalesce(sum(s.outside_ms), 0) AS outside,
-      count(*) FILTER (WHERE s.state IS NULL OR s.state = 'pending_certification') AS pending_certification,
-      count(*) FILTER (WHERE s.state = 'unsupported_classifier') AS unsupported_classifier,
-      count(*) FILTER (WHERE s.state = 'incomplete_split') AS incomplete_split,
-      count(*) FILTER (WHERE s.state NOT IN (
-        'verified', 'pending_certification', 'unsupported_classifier', 'incomplete_split'
-      )) AS unreconciled_split
-    FROM (${members}) m LEFT JOIN issue_time_session_checks s
-      ON s.from_at = $from AND (s.host, s.session_id) = (m.host, m.session_id)
-    GROUP BY m.host ORDER BY m.host`)
-    .all(bindings);
-  const coverage = hosts.map((host): Coverage => {
-    const details = incomplete.flatMap((reason) => {
-      const count = host[reason];
-      return count === 0
-        ? []
-        : [
-            `${count} ${count === 1 ? "session" : "sessions"} affected. ${unavailableReasons[reason]}`,
-          ];
-    });
-    return {
-      source: "issue time",
-      host: host.host,
-      through: details.length === 0 ? iso(bounds.to) : null,
-      state: details.length === 0 ? "complete" : "partial",
-      detail:
-        details.length === 0
-          ? `Classified time reconciled for ${host.sessions} ${host.sessions === 1 ? "session" : "sessions"}.`
-          : details.join(" "),
-    };
-  });
-  const sessions = hosts.reduce((sum, host) => sum + host.sessions, 0);
-  const reason =
-    sessions === 0
-      ? "population_unknown"
-      : incomplete.find((cause) => hosts.some((host) => host[cause] > 0));
-  if (reason !== undefined)
-    return { time: { state: "unavailable", reason, detail: unavailableReasons[reason] }, coverage };
-
+  const native = readSessionWork(db, population, bindings);
+  const hosts = new Map<string, HostCheck>();
   const breakdown: Breakdown = {
     directUniqueMs: 0,
     inheritedUniqueMs: 0,
@@ -116,44 +75,182 @@ function selectedTime(
     inheritedSharedMs: 0,
     unassignedMs: 0,
     otherIssuesMs: 0,
-    classifiedMs: 0,
-    outsideClassifierMs: hosts.reduce((sum, host) => sum + host.outside, 0),
+    outsideClassifierMs: 0,
   };
-  const shared: SharedTime[] = [];
-  type Part = Exclude<keyof Breakdown, "classifiedMs" | "outsideClassifierMs">;
+  const sharedBuckets = new Map<string, SharedTime>();
+  let sessions = 0;
+  let reconciledSessions = 0;
+  let splitActiveMs = 0;
+  let omittedActiveMs = 0;
+  let waitingMs = 0;
+  let hasClock = false;
+  let incomplete = false;
+
   for (const row of db
-    .query<{ part: Part; candidates: string; classified: number }, Bindings>(`
-    WITH targets AS MATERIALIZED (${targets}), classified AS (
-      SELECT CASE
-        WHEN p.attribution = 'unattributed' THEN 'unassignedMs'
-        WHEN p.attribution = 'shared' OR (p.attribution = 'inherited' AND p.issue_key = '') THEN CASE
-          WHEN NOT EXISTS (SELECT 1 FROM json_each(p.issues) WHERE value IN targets) THEN 'otherIssuesMs'
-          WHEN p.attribution = 'shared' THEN 'directSharedMs'
-          ELSE 'inheritedSharedMs'
-        END
-        WHEN p.issue_key NOT IN targets THEN 'otherIssuesMs'
-        WHEN p.attribution = 'inherited' THEN 'inheritedUniqueMs'
-        ELSE 'directUniqueMs'
-      END AS part, p.issues, p.classified_ms
-      FROM (${members}) m JOIN issue_time_parts p
-        ON p.from_at = $from AND (p.host, p.session_id) = (m.host, m.session_id)
-    )
-    SELECT part, CASE WHEN part IN ('directSharedMs', 'inheritedSharedMs') THEN issues ELSE '[]' END AS candidates,
-      sum(classified_ms) AS classified
-    FROM classified GROUP BY part, candidates ORDER BY part, candidates`)
+    .query<
+      {
+        rowKey: string;
+        host: string;
+        certified: number;
+        state: string | null;
+        waiting_ms: number | null;
+        buckets: string;
+      },
+      Bindings
+    >(`
+    WITH population AS MATERIALIZED (${population}), targets AS MATERIALIZED (${targets}),
+      ${transcriptCoverage}, ${verifiedWorkCoverage}
+    SELECT json_array(m.host, m.session_id) AS rowKey, m.host, c.state, c.waiting_ms,
+      NOT (h.transcript_through IS NULL OR (${workIncomplete})) AS certified,
+      json_group_array(json_array(
+        CASE
+          WHEN p.attribution = 'unattributed' THEN 'unassignedMs'
+          WHEN p.attribution = 'shared' OR (p.attribution = 'inherited' AND p.issue_key = '') THEN CASE
+            WHEN NOT EXISTS (SELECT 1 FROM json_each(p.issues) WHERE value IN targets) THEN 'otherIssuesMs'
+            WHEN p.attribution = 'shared' THEN 'directSharedMs'
+            ELSE 'inheritedSharedMs'
+          END
+          WHEN p.issue_key NOT IN targets THEN 'otherIssuesMs'
+          WHEN p.attribution = 'inherited' THEN 'inheritedUniqueMs'
+          ELSE 'directUniqueMs'
+        END, p.issues, p.active_ms
+      )) FILTER (WHERE p.active_ms IS NOT NULL) AS buckets
+    FROM (SELECT DISTINCT host, session_id FROM population) m
+    LEFT JOIN verified_work_coverage w ON (w.host, w.session_id) = (m.host, m.session_id)
+    LEFT JOIN session_spans s ON (s.host, s.session_id) = (m.host, m.session_id)
+    LEFT JOIN transcript_coverage h ON h.host = m.host
+    LEFT JOIN issue_time_active_session_checks c
+      ON c.from_at = $from AND (c.host, c.session_id) = (m.host, m.session_id)
+    LEFT JOIN issue_time_active_parts p
+      ON (p.from_at, p.host, p.session_id) = (c.from_at, c.host, c.session_id) AND c.state = 'verified'
+    GROUP BY m.host, m.session_id
+    ORDER BY m.host, m.session_id`)
     .iterate(bindings)) {
-    breakdown[row.part] += row.classified;
-    breakdown.classifiedMs += row.classified;
-    if (row.classified > 0 && (row.part === "directSharedMs" || row.part === "inheritedSharedMs")) {
-      shared.push({
-        attribution: row.part === "directSharedMs" ? "direct" : "inherited",
-        issues: JSON.parse(row.candidates),
-        classifiedMs: row.classified,
-      });
+    const host = hosts.get(row.host) ?? {
+      verified: 0,
+      omissions: new Map<OmissionReason, number>(),
+    };
+    hosts.set(row.host, host);
+    sessions++;
+    const clock = workTimeParts(native.get(row.rowKey) ?? []);
+    const active = clock?.work ?? 0;
+    const waiting = clock?.waiting ?? 0;
+    hasClock ||= clock !== null;
+    incomplete ||= !row.certified || (clock?.unknown ?? 0) > 0;
+
+    let omission: OmissionReason | undefined;
+    const buckets: ActiveBucket[] = row.state === "verified" ? JSON.parse(row.buckets) : [];
+    if (!row.certified) omission = "pending_certification";
+    else if ((clock?.unknown ?? 0) > 0) omission = "unsupported_classifier";
+    else if (row.state === null) omission = "incomplete_split";
+    else if (row.state !== "verified")
+      omission = omissionReasonSchema.safeParse(row.state).data ?? "unreconciled_split";
+    else if (
+      row.waiting_ms === null ||
+      Math.abs(row.waiting_ms - waiting) > 1 ||
+      Math.abs(buckets.reduce((sum, [, , ms]) => sum + ms, 0) - active) > 1
+    )
+      omission = "unreconciled_split";
+
+    if (omission !== undefined) {
+      omittedActiveMs += active;
+      host.omissions.set(omission, (host.omissions.get(omission) ?? 0) + 1);
+      continue;
+    }
+    host.verified++;
+    reconciledSessions++;
+    splitActiveMs += active;
+    waitingMs += waiting;
+    breakdown.outsideClassifierMs += (clock?.outsideClassifier ?? 0) + (clock?.residualGap ?? 0);
+    for (const [part, candidates, ms] of buckets) {
+      breakdown[part] += ms;
+      if (part !== "directSharedMs" && part !== "inheritedSharedMs") continue;
+      const key = `${part}:${candidates}`;
+      const shared = sharedBuckets.get(key);
+      if (shared) shared.activeMs += ms;
+      else
+        sharedBuckets.set(key, {
+          attribution: part === "directSharedMs" ? "direct" : "inherited",
+          issues: JSON.parse(candidates),
+          activeMs: ms,
+        });
     }
   }
-  const time: IssueTime = { state: "available", sessions, breakdown, shared };
-  return { time, coverage };
+
+  const coverage = [...hosts].map(([host, { verified, omissions }]): Coverage => {
+    const pending = omissions.get("pending_certification") ?? 0;
+    const noSplit = omissions.get("incomplete_split") ?? 0;
+    const mismatch =
+      (omissions.get("unsupported_classifier") ?? 0) + (omissions.get("unreconciled_split") ?? 0);
+    const details = [
+      pending === 0
+        ? ""
+        : `${pending} ${pending === 1 ? "session is" : "sessions are"} not measured yet.`,
+      noSplit === 0
+        ? ""
+        : `${noSplit} ${noSplit === 1 ? "session is" : "sessions are"} not split by the store yet.`,
+      mismatch === 0
+        ? ""
+        : `The split does not add up for ${mismatch} ${mismatch === 1 ? "session" : "sessions"}.`,
+    ].filter(Boolean);
+    return {
+      source: "issue time",
+      host,
+      through: details.length === 0 ? iso(bounds.to) : null,
+      state: details.length === 0 ? "complete" : "partial",
+      detail:
+        details.length === 0
+          ? `Active effort and waiting reconciled for ${verified} ${verified === 1 ? "session" : "sessions"}.`
+          : details.join(" "),
+    };
+  });
+
+  if (sessions === 0)
+    return {
+      time: {
+        state: "unavailable",
+        reason: "population_unknown",
+        detail: unavailableReasons.population_unknown,
+      },
+      coverage,
+    };
+  const omissions = omissionReasonSchema.options.flatMap((reason) => {
+    let count = 0;
+    for (const host of hosts.values()) count += host.omissions.get(reason) ?? 0;
+    return count === 0 ? [] : [{ reason, count }];
+  });
+  if (reconciledSessions === 0)
+    return {
+      time: {
+        state: "unavailable",
+        reason: "no_reconciled_sessions",
+        detail: "No selected session has a verified active-effort split for this window.",
+        sessions,
+        reconciledSessions,
+        omissions,
+      },
+      coverage,
+    };
+
+  const knownActive = splitActiveMs + omittedActiveMs;
+  const shared = [...sharedBuckets.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([, row]) => row);
+  return {
+    time: {
+      state: "available",
+      sessions,
+      reconciledSessions,
+      omissions,
+      totalActiveMs: !hasClock || (incomplete && knownActive === 0) ? null : knownActive,
+      splitActiveMs,
+      omittedActiveMs,
+      waitingMs,
+      breakdown,
+      shared,
+    },
+    coverage,
+  };
 }
 
 export function routes({ model }: SurfaceDependencies): Route[] {
@@ -175,13 +272,15 @@ export function routes({ model }: SurfaceDependencies): Route[] {
 
         const saved = db
           .query<ObservedDays, [string]>(
-            "SELECT first_day, last_day, source_error FROM issue_time_observed_days WHERE generation_id = ?"
+            `SELECT first_day, last_day, source_error FROM issue_time_observed_days
+             JOIN issue_time_active_generation USING (generation_id) WHERE generation_id = ?`
           )
           .get(receipt.generation);
         receipt.workRule =
           `${workRule} ` +
-          "Issue time includes all classified time in the window for sessions that belong to the selected issues, split by the store. " +
-          "Classified time includes model, tool work, stalled, interrupted, poll loop, message wait and parked. " +
+          "Active effort is model and tool work within the selected issues’ membership periods. " +
+          "The split includes sessions whose active effort and waiting match those periods. " +
+          "Waiting shows only those sessions. " +
           "Shared time counts once when any candidate issue is in the selection. " +
           "Time outside classified intervals comes from transcript edges and gaps between intervals.";
         function unavailable(
@@ -219,12 +318,14 @@ export function routes({ model }: SurfaceDependencies): Route[] {
           .get(from, to);
         if (window === null) return unavailable("window_not_prepared");
 
-        const members = `SELECT DISTINCT host, session_id FROM issue_time_members
-        WHERE from_at = $from AND issue_key IN (${targets})`;
-        const bindings = { from, ...targetBindings };
+        const population = `SELECT json_array(host, session_id) AS rowKey, host, session_id, from_at, to_at
+          FROM (${belongingPeriods(`SELECT * FROM memberships WHERE issue_key IN (${targets})`, "issue")})
+          WHERE from_at < $to AND to_at > $from`;
+        const members = `SELECT DISTINCT host, session_id FROM (${population})`;
+        const bindings = { from, to, ...targetBindings };
         receipt.coverage.push(...readHostCoverage(db, snapshot, { sql: members, bindings }));
         if (window.source_error) return unavailable("source_error");
-        const result = selectedTime(db, snapshot, members, targets, bindings);
+        const result = selectedTime(db, snapshot, population, targets, bindings);
         receipt.coverage.push(...result.coverage);
         return { receipt, time: result.time };
       },

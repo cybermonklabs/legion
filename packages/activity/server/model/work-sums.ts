@@ -238,6 +238,30 @@ export const verifiedWorkCoverage = `verified_work_coverage AS (
   WHERE EXISTS (SELECT 1 FROM generation WHERE work_sums_generation_id = id)
 )`;
 
+export const transcriptCoverage = `transcript_coverage AS (
+  SELECT host, max(complete_through) AS transcript_through
+  FROM coverage WHERE source = 'transcripts' GROUP BY host
+)`;
+
+/**
+ * A session whose last record is this close to its certified time may still be running. Replayed
+ * on 16 earlier import cuts of the INFRA sessions, with the hour of lag the preview has: of the
+ * sessions with a record in the hour after the cut, a 15-minute margin caught 73 %, and this one
+ * 89 %; 0.49 % of the sessions it called complete had such a record.
+ */
+export const openSessionMs = 60 * 60_000;
+
+/**
+ * A session's work inside the window may be missing, so it is incomplete, when it has no certified
+ * time, or when the window reaches past its certified time and its last record is later than, or
+ * within `openSessionMs` of, that time: its certification stops before its own last record, or it
+ * may have run on after the import's newest record. The import's lag alone marks no session: the
+ * page states it once as the time activity is measured through. `w` is the session's verified work
+ * coverage and `s` its span; a session with no span counts as running to the window's end.
+ */
+export const workIncomplete = `w.complete_through IS NULL
+  OR ($to > w.complete_through AND coalesce(s.to_at, $to) > w.complete_through - ${openSessionMs})`;
+
 // A population row may carry the period in which its session belongs to the row (`from_at`,
 // `to_at`; NULL is unbounded). Overlapping periods of one session in one row merge, so a session counts
 // once per row. Whole hours inside a period are summed in SQLite; only the hour at each period

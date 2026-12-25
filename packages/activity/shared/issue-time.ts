@@ -9,7 +9,6 @@ const breakdownSchema = z.strictObject({
   inheritedSharedMs: milliseconds,
   unassignedMs: milliseconds,
   otherIssuesMs: milliseconds,
-  classifiedMs: milliseconds,
   outsideClassifierMs: milliseconds,
 });
 export type Breakdown = z.infer<typeof breakdownSchema>;
@@ -17,7 +16,7 @@ export type Breakdown = z.infer<typeof breakdownSchema>;
 const sharedTimeSchema = z.strictObject({
   attribution: z.enum(["direct", "inherited"]),
   issues: z.array(issueKeySchema),
-  classifiedMs: milliseconds,
+  activeMs: milliseconds,
 });
 export type SharedTime = z.infer<typeof sharedTimeSchema>;
 
@@ -29,22 +28,60 @@ export const unavailableReasons = {
     "Issue time is available only for the last 24 hours and the last 7 days before the data cut.",
   source_error: "The refresh could not read issue time from the store for this window.",
   population_unknown: "The read model found no member sessions to verify for this window.",
-  pending_certification: "Some sessions have no certified interval totals for this window.",
-  unsupported_classifier:
-    "Some sessions have time from a classifier version or state this view does not support.",
-  incomplete_split: "The store returned no issue time rows for some member sessions.",
-  unreconciled_split:
-    "The read model could not verify that every session's store split matches its certified intervals within 1 ms.",
 } as const;
 export type UnavailableReason = keyof typeof unavailableReasons;
 
-const timeSchema = z.discriminatedUnion("state", [
-  z.strictObject({
-    state: z.literal("available"),
-    sessions: z.int().positive(),
-    breakdown: breakdownSchema,
-    shared: z.array(sharedTimeSchema),
-  }),
+export const omissionReasonSchema = z.enum([
+  "pending_certification",
+  "unsupported_classifier",
+  "incomplete_split",
+  "unreconciled_split",
+]);
+export type OmissionReason = z.infer<typeof omissionReasonSchema>;
+
+const populationSchema = z.strictObject({
+  sessions: z.int().positive(),
+  reconciledSessions: z.int().nonnegative(),
+  omissions: z.array(z.strictObject({ reason: omissionReasonSchema, count: z.int().positive() })),
+});
+
+function countsMatch({
+  sessions,
+  reconciledSessions,
+  omissions,
+}: z.infer<typeof populationSchema>) {
+  const omitted = omissions.reduce((sum, { count }) => sum + count, 0);
+  return (
+    reconciledSessions + omitted === sessions &&
+    new Set(omissions.map(({ reason }) => reason)).size === omissions.length
+  );
+}
+
+const timeSchema = z.union([
+  populationSchema
+    .extend({
+      state: z.literal("available"),
+      reconciledSessions: z.int().positive(),
+      totalActiveMs: milliseconds.nullable(),
+      splitActiveMs: milliseconds,
+      omittedActiveMs: milliseconds,
+      waitingMs: milliseconds,
+      breakdown: breakdownSchema,
+      shared: z.array(sharedTimeSchema),
+    })
+    .refine(countsMatch)
+    .refine(
+      ({ totalActiveMs, splitActiveMs, omittedActiveMs }) =>
+        totalActiveMs === null || totalActiveMs === splitActiveMs + omittedActiveMs
+    ),
+  populationSchema
+    .extend({
+      state: z.literal("unavailable"),
+      reason: z.literal("no_reconciled_sessions"),
+      detail: z.string().min(1),
+      reconciledSessions: z.literal(0),
+    })
+    .refine(countsMatch),
   z.strictObject({
     state: z.literal("unavailable"),
     reason: z.enum(Object.keys(unavailableReasons) as UnavailableReason[]),

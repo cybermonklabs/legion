@@ -96,6 +96,16 @@ try {
   await click("Expand TEST-1");
   await text("Architect");
   await find('section[aria-label="Issue hours"][data-state="available"]');
+  const issueHoursSummary = String(
+    await evaluate(`document.querySelector('section[aria-label="Issue hours"] p')?.innerText`)
+  );
+  assert.match(issueHoursSummary, /4\.6 h of 2,?170 h active effort/);
+  assert.match(issueHoursSummary, /1,?244 of 2,?682 sessions/);
+  assert.doesNotMatch(issueHoursSummary, /not measured yet/);
+  assert.match(
+    String(await evaluate(`document.querySelector('section[aria-label="Issue hours"]').innerText`)),
+    /Waiting:\s*1 h/
+  );
   assert.deepEqual(
     await evaluate(`Array.from(
       document.querySelectorAll('section[aria-label="Issue hours"] tbody tr'),
@@ -456,6 +466,14 @@ try {
     true,
     "The reload kept the expanded row, so the lane drew again in place"
   );
+  await find('section[aria-label="Issue hours"][data-state="available"]');
+  const singularIssueHours = String(
+    await evaluate(`document.querySelector('section[aria-label="Issue hours"] p')?.innerText`)
+  );
+  assert.match(singularIssueHours, /1 h of 1\.5 h active effort/);
+  assert.match(singularIssueHours, /1 of 2 sessions/);
+  await browser("click", 'section[aria-label="Issue hours"] details.coverage summary');
+  await text("1 session not measured yet.");
   console.log("PASS /timeline redraw: a lane draws again when its data changes in place");
 } finally {
   await browser("close");

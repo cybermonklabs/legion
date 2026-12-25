@@ -1,10 +1,19 @@
 import type { Database } from "bun:sqlite";
 import { z } from "zod";
 import { issueKeySchema } from "../../../shared/contract";
+import type { OmissionReason } from "../../../shared/issue-time";
 import { workTimeParts } from "../../../shared/timeline";
 import type { Migration, RefreshStep } from "../../model";
 import { belongingPeriods } from "../../model/session-spans";
-import { readWork, type Work, workHourMs } from "../../model/work-sums";
+import {
+  readWork,
+  transcriptCoverage,
+  verifiedWorkCoverage,
+  type Work,
+  workHourMs,
+  workIncomplete,
+} from "../../model/work-sums";
+import type { Bindings } from "../../selection";
 import { type StoreReader, StoreResponseError } from "../../sources/store";
 
 const splitSql = `SELECT host, session_id, day, attribution, issue_key, issues, working_s, waiting_s
@@ -14,7 +23,7 @@ const splitSql = `SELECT host, session_id, day, attribution, issue_key, issues, 
     issues = '%'
   )`;
 const splitSchema = z
-  .object({
+  .strictObject({
     host: z.string(),
     session_id: z.string(),
     day: z.iso.date(),
@@ -82,13 +91,41 @@ export const migrations: readonly Migration[] = [
       ) WITHOUT ROWID, STRICT;
     `,
   },
+  {
+    id: "issue-time.003",
+    sql: `CREATE TABLE issue_time_reconciled_generation (
+      generation_id TEXT PRIMARY KEY
+    ) WITHOUT ROWID, STRICT`,
+  },
+  {
+    id: "issue-time.004",
+    sql: `
+      CREATE TABLE issue_time_active_generation (
+        generation_id TEXT PRIMARY KEY
+      ) WITHOUT ROWID, STRICT;
+      CREATE TABLE issue_time_active_session_checks (
+        from_at INTEGER NOT NULL, host TEXT NOT NULL, session_id TEXT NOT NULL,
+        state TEXT NOT NULL, waiting_ms INTEGER NOT NULL CHECK (waiting_ms >= 0),
+        PRIMARY KEY (from_at, host, session_id)
+      ) WITHOUT ROWID, STRICT;
+      CREATE TABLE issue_time_active_parts (
+        from_at INTEGER NOT NULL, host TEXT NOT NULL, session_id TEXT NOT NULL,
+        attribution TEXT NOT NULL, issue_key TEXT NOT NULL, issues TEXT NOT NULL,
+        active_ms INTEGER NOT NULL CHECK (active_ms > 0),
+        PRIMARY KEY (from_at, host, session_id, attribution, issue_key, issues)
+      ) WITHOUT ROWID, STRICT;
+    `,
+  },
 ];
-
-const classifiedMs = (row: Split) =>
-  Math.round(row.working_s * 1000) + Math.round(row.waiting_s * 1000);
 
 type Window = { from: number; to: number };
 type PreparedWindow = Window & { split: Map<string, Split[]> | null };
+type WorkingBucket = {
+  attribution: "direct" | "inherited" | "shared" | "unattributed";
+  issue: string;
+  candidates: string;
+  workingMs: number;
+};
 
 function logSourceError(source: "split" | "stored days", cause: unknown) {
   const reason =
@@ -126,6 +163,16 @@ async function readSplit(store: StoreReader, window: Window, signal: AbortSignal
   return sessions;
 }
 
+export function readSessionWork(db: Database, population: string, bindings: Bindings) {
+  const sessions = new Map<string, Work[]>();
+  for (const row of readWork(db, `WITH population AS (${population})`, bindings)) {
+    const rows = sessions.get(row.rowKey);
+    if (rows === undefined) sessions.set(row.rowKey, [row]);
+    else rows.push(row);
+  }
+  return sessions;
+}
+
 const memberPeriods = belongingPeriods("SELECT * FROM memberships", "issue");
 
 function publishWindow(db: Database, { from, to, split }: PreparedWindow) {
@@ -137,61 +184,85 @@ function publishWindow(db: Database, { from, to, split }: PreparedWindow) {
   ).run({ from, to });
   if (split === null) return;
 
-  const expected = new Map<string, Work[]>();
-  for (const row of readWork(
+  const expected = readSessionWork(
     db,
-    `WITH population AS (
-      SELECT DISTINCT json_array(host, session_id) AS rowKey, host, session_id,
-        NULL AS from_at, NULL AS to_at FROM issue_time_members WHERE from_at = $from
-    )`,
+    `SELECT DISTINCT json_array(host, session_id) AS rowKey, host, session_id,
+      NULL AS from_at, NULL AS to_at FROM issue_time_members WHERE from_at = $from`,
     { from, to }
-  )) {
-    const rows = expected.get(row.rowKey);
-    if (rows === undefined) expected.set(row.rowKey, [row]);
-    else rows.push(row);
-  }
+  );
 
   const members = db.query<
     { host: string; session_id: string; certified: number },
     { from: number; to: number }
   >(`
+    WITH ${transcriptCoverage}, ${verifiedWorkCoverage}
     SELECT m.host, m.session_id,
-      coalesce(c.complete_through >= min($to, s.to_at), 0) AS certified
+      NOT (h.transcript_through IS NULL OR (${workIncomplete})) AS certified
     FROM (SELECT DISTINCT host, session_id FROM issue_time_members WHERE from_at = $from) m
-    JOIN session_spans s USING (host, session_id)
-    LEFT JOIN session_work_coverage c USING (host, session_id)`);
-  const insertSession = db.query("INSERT INTO issue_time_session_checks VALUES (?, ?, ?, ?, ?)");
-  const insertPart = db.query(`INSERT INTO issue_time_parts VALUES (?, ?, ?, ?, ?, ?, ?, 0)
-    ON CONFLICT DO UPDATE SET classified_ms = classified_ms + excluded.classified_ms`);
+    LEFT JOIN verified_work_coverage w USING (host, session_id)
+    LEFT JOIN session_spans s USING (host, session_id)
+    LEFT JOIN transcript_coverage h USING (host)`);
+  const insertSession = db.query<
+    unknown,
+    [number, string, string, OmissionReason | "verified", number]
+  >("INSERT INTO issue_time_active_session_checks VALUES (?, ?, ?, ?, ?)");
+  const insertPart = db.query("INSERT INTO issue_time_active_parts VALUES (?, ?, ?, ?, ?, ?, ?)");
   for (const { host, session_id, certified } of members.iterate({ from, to })) {
     const key = JSON.stringify([host, session_id]);
     const splitRows = split.get(key) ?? [];
     const clock = workTimeParts(expected.get(key) ?? []);
-    const classified =
-      clock === null ? 0 : clock.work + clock.waiting + clock.stalled + clock.interrupted;
-    const outside = clock === null ? 0 : clock.outsideClassifier + clock.residualGap;
-    const observed = splitRows.reduce((sum, row) => sum + classifiedMs(row), 0);
-    if (!certified) insertSession.run(from, host, session_id, "pending_certification", 0);
-    else if (clock !== null && clock.unknown > 0)
-      insertSession.run(from, host, session_id, "unsupported_classifier", 0);
-    else if (splitRows.length === 0)
-      insertSession.run(from, host, session_id, "incomplete_split", 0);
-    else if (Math.abs(observed - classified) > 1 || (classified === 0 && observed > 0))
-      insertSession.run(from, host, session_id, "unreconciled_split", 0);
-    else {
-      insertSession.run(from, host, session_id, "verified", outside);
-      for (const row of splitRows) {
-        const candidates = JSON.stringify([...new Set(row.issues)].sort());
-        insertPart.run(
-          from,
-          host,
-          session_id,
-          row.attribution,
-          row.issue_key,
-          candidates,
-          classifiedMs(row)
-        );
-      }
+    const activeMs = clock?.work ?? 0;
+    const stalledOrInterruptedMs = (clock?.stalled ?? 0) + (clock?.interrupted ?? 0);
+    const expectedWaiting = clock?.waiting ?? 0;
+    let workingMs = 0;
+    let waitingMs = 0;
+    const buckets = new Map<string, WorkingBucket>();
+    for (const row of splitRows) {
+      const work = Math.round(row.working_s * 1000);
+      workingMs += work;
+      waitingMs += Math.round(row.waiting_s * 1000);
+      if (work === 0) continue;
+      const attribution =
+        row.attribution === "visit" || row.attribution === "claim" ? "direct" : row.attribution;
+      const candidates = JSON.stringify([...new Set(row.issues)].sort());
+      const bucketKey = JSON.stringify([attribution, row.issue_key, candidates]);
+      const bucket = buckets.get(bucketKey);
+      if (bucket === undefined)
+        buckets.set(bucketKey, { attribution, issue: row.issue_key, candidates, workingMs: work });
+      else bucket.workingMs += work;
+    }
+    let omission: OmissionReason | undefined;
+    if (!certified) omission = "pending_certification";
+    else if (clock !== null && clock.unknown > 0) omission = "unsupported_classifier";
+    else if (splitRows.length === 0) omission = "incomplete_split";
+    else if (
+      Math.abs(workingMs - activeMs - stalledOrInterruptedMs) > 1 ||
+      Math.abs(waitingMs - expectedWaiting) > 1
+    )
+      omission = "unreconciled_split";
+    else if (
+      activeMs > 0 &&
+      (buckets.size === 0 || (stalledOrInterruptedMs > 0 && buckets.size > 1))
+    )
+      omission = "incomplete_split";
+    insertSession.run(
+      from,
+      host,
+      session_id,
+      omission ?? "verified",
+      omission === undefined ? waitingMs : 0
+    );
+    if (omission !== undefined || activeMs === 0) continue;
+    for (const bucket of buckets.values()) {
+      insertPart.run(
+        from,
+        host,
+        session_id,
+        bucket.attribution,
+        bucket.issue,
+        bucket.candidates,
+        stalledOrInterruptedMs === 0 ? bucket.workingMs : activeMs
+      );
     }
   }
 }
@@ -219,11 +290,12 @@ export function refresh(store: StoreReader): readonly RefreshStep[] {
           }
         }
         return (db, generation) => {
+          db.run("DELETE FROM issue_time_active_generation");
           db.run("DELETE FROM issue_time_observed_days");
           db.run("DELETE FROM issue_time_windows");
           db.run("DELETE FROM issue_time_members");
-          db.run("DELETE FROM issue_time_session_checks");
-          db.run("DELETE FROM issue_time_parts");
+          db.run("DELETE FROM issue_time_active_session_checks");
+          db.run("DELETE FROM issue_time_active_parts");
           db.run("INSERT INTO issue_time_observed_days VALUES (?, ?, ?, ?)", [
             generation,
             days?.first_day ?? null,
@@ -231,6 +303,7 @@ export function refresh(store: StoreReader): readonly RefreshStep[] {
             days === null ? 1 : 0,
           ]);
           for (const window of prepared) publishWindow(db, window);
+          db.run("INSERT INTO issue_time_active_generation VALUES (?)", [generation]);
           return undefined;
         };
       },

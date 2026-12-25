@@ -153,37 +153,73 @@ async function fixture(
   options: {
     drop?: boolean;
     swap?: boolean;
-    pending?: boolean;
+    pending?: "host-b" | "all";
     sourceError?: boolean;
     daySource?: "missing" | "empty";
     firstObservedDay?: string;
     sharedElsewhere?: "DEMO-2" | "OTHER-1";
     missingOutside?: number;
-    unsupported?: boolean;
+    unsupported?: "host-a" | "host-b";
+    frontier?: "at-margin" | "inside-margin" | "no-transcript-coverage";
+    splitDifference?: number;
+    channelOffset?: number;
+    mixed?: "one-bucket" | "ambiguous" | "zero-active";
+    membership?: "active" | "waiting" | "overlap";
+    unexpectedSplitField?: boolean;
     ghost?: boolean;
     edges?: boolean;
     omitZero?: boolean;
   } = {}
 ) {
-  const enrolled = options.edges ? [...sessions, ...edgeSessions] : sessions;
+  const enrolled = (options.edges ? [...sessions, ...edgeSessions] : sessions).map((session) =>
+    options.frontier && session.host === "host-b"
+      ? { ...session, start: session.start - 120_000, end: session.end - 120_000 }
+      : session
+  );
   const sources: Sources = {
     async *issues() {
       yield* issues;
     },
     async *memberships() {
-      for (const { host, sessionId, ties, start, end } of enrolled)
-        for (const [issueKey, evidence] of ties)
+      for (const { host, sessionId, ties, start, end } of enrolled) {
+        for (const [issueKey, evidence] of ties) {
+          const membership = host === "host-b" ? options.membership : undefined;
+          const period =
+            sessionId === "claim-at-end"
+              ? { from: to, to: null }
+              : membership === "active"
+                ? { from: start + 600, to: end }
+                : membership === "waiting"
+                  ? { from: start, to: start + 4_800 }
+                  : membership === "overlap"
+                    ? { from: start, to: start + 3_000 }
+                    : undefined;
           yield {
             issueKey,
             host,
             sessionId,
-            evidence: [evidence],
+            evidence: [period ? "claim" : evidence],
             role: "worker",
             title: null,
             startedAt: start,
             endedAt: end,
-            ...(sessionId === "claim-at-end" && { claimPeriods: [{ from: to, to: null }] }),
+            ...(period && { claimPeriods: [period] }),
           };
+        }
+        if (host === "host-b" && options.membership === "overlap") {
+          yield {
+            issueKey: "DEMO-2",
+            host,
+            sessionId,
+            evidence: ["claim"],
+            role: "worker",
+            title: null,
+            startedAt: start,
+            endedAt: end,
+            claimPeriods: [{ from: start + 1_500, to: end }],
+          };
+        }
+      }
       if (options.ghost)
         yield {
           issueKey: "DEMO-1",
@@ -204,13 +240,18 @@ async function fixture(
     },
     async *intervalRevisions() {
       for (const { host, sessionId } of enrolled)
-        yield { host, sessionId, revision, certified: !(options.pending && host === "host-b") };
+        yield {
+          host,
+          sessionId,
+          revision,
+          certified: options.pending !== "all" && options.pending !== host,
+        };
     },
     async *intervals(cut) {
       for (const { host, sessionId, start, clock } of enrolled) {
         let at = start;
         const classifier =
-          options.unsupported && host === "host-b"
+          options.unsupported === host
             ? "unsupported-version"
             : workTimeClassification.classifierVersion;
         const intervals = clock.map(([state, duration], index) => {
@@ -221,7 +262,17 @@ async function fixture(
             index === 1
           )
             at += 1_000;
-          const row = { from: at, to: at + duration, state, classifier, revision };
+          let label = state;
+          if (host === "host-a" && sessionId === "same") {
+            if (options.mixed === undefined && (state === "stalled" || state === "interrupted"))
+              label = "model";
+            else if (
+              options.mixed === "zero-active" &&
+              (state === "model" || state === "tool_work")
+            )
+              label = "stalled";
+          }
+          const row = { from: at, to: at + duration, state: label, classifier, revision };
           at += duration;
           return row;
         });
@@ -231,13 +282,22 @@ async function fixture(
     },
     async coverage() {
       return ["host-a", "host-b"].flatMap((host) =>
-        ["transcripts", "intervals"].map((source) => ({
-          host,
-          source,
-          through: to,
-          state: "complete" as const,
-          detail: null,
-        }))
+        ["transcripts", "intervals"].map((source) => {
+          const missing =
+            host === "host-b" &&
+            source === "transcripts" &&
+            options.frontier === "no-transcript-coverage";
+          let through = to;
+          if (host === "host-b" && options.frontier === "at-margin") through = to - 115_000;
+          if (host === "host-b" && options.frontier === "inside-margin") through = to - 115_001;
+          return {
+            host,
+            source,
+            through,
+            state: missing ? ("partial" as const) : ("complete" as const),
+            detail: null,
+          };
+        })
       );
     },
     async *activity() {
@@ -283,6 +343,25 @@ async function fixture(
             (!options.drop || host !== "host-b") && (!options.omitZero || session_id !== "zero")
         )
         .flatMap((row) => {
+          if (row.host === "host-b" && options.splitDifference !== undefined)
+            return [{ ...row, working_s: (4_600 + options.splitDifference) / 1_000 }];
+          if (row.host === "host-b" && options.channelOffset !== undefined)
+            return [
+              {
+                ...row,
+                working_s: (4_600 - options.channelOffset) / 1_000,
+                waiting_s: (400 + options.channelOffset) / 1_000,
+              },
+            ];
+          if (options.mixed === "one-bucket" && row.host === "host-a" && row.session_id === "same")
+            return [
+              {
+                ...row,
+                attribution: row.attribution === "visit" ? "visit" : "claim",
+                issue_key: "DEMO-1",
+                issues: ["DEMO-1"],
+              },
+            ];
           if (row.session_id === "zero" && lower === to - 7 * day)
             return [{ ...row, day: "2026-12-22", working_s: 1, missing_s: 4 }];
           if (options.swap && row.session_id === "same" && row.attribution === "claim")
@@ -339,7 +418,17 @@ async function fixture(
             working_s: 2,
           });
       }
-      return new Response(rows.map((row) => JSON.stringify(row)).join("\n"));
+      return new Response(
+        rows
+          .map(({ missing_s, ...row }, index) =>
+            JSON.stringify(
+              query.includes("missing_s") || (options.unexpectedSplitField && index === 1)
+                ? { ...row, missing_s }
+                : row
+            )
+          )
+          .join("\n")
+      );
     },
   });
   const registry = registerSurfaces(
@@ -394,19 +483,22 @@ test.each(["24", "168"])("issue detail conserves both axes for %s hours", async 
     time: {
       state: "available",
       sessions: 2,
+      totalActiveMs: 18_500,
+      splitActiveMs: 18_500,
+      omittedActiveMs: 0,
+      waitingMs: 4_300,
       breakdown: {
-        directUniqueMs: 6_500,
-        inheritedUniqueMs: 2_500,
-        directSharedMs: 4_000,
-        inheritedSharedMs: 5_800,
-        unassignedMs: 3_200,
-        otherIssuesMs: 800,
-        classifiedMs: 22_800,
+        directUniqueMs: 5_800,
+        inheritedUniqueMs: 2_300,
+        directSharedMs: 3_100,
+        inheritedSharedMs: 4_000,
+        unassignedMs: 2_600,
+        otherIssuesMs: 700,
         outsideClassifierMs: 10_999,
       },
       shared: [
-        { attribution: "direct", issues: ["DEMO-1", "DEMO-2"], classifiedMs: 4_000 },
-        { attribution: "inherited", issues: ["DEMO-1"], classifiedMs: 5_800 },
+        { attribution: "direct", issues: ["DEMO-1", "DEMO-2"], activeMs: 3_100 },
+        { attribution: "inherited", issues: ["DEMO-1"], activeMs: 4_000 },
       ],
     },
   });
@@ -427,14 +519,17 @@ test("scope totals count a session in two issues once", async () => {
     time: {
       state: "available",
       sessions: 3,
+      totalActiveMs: 24_500,
+      splitActiveMs: 24_500,
+      omittedActiveMs: 0,
+      waitingMs: 4_300,
       breakdown: {
-        directUniqueMs: 12_500,
-        inheritedUniqueMs: 2_500,
-        directSharedMs: 4_000,
-        inheritedSharedMs: 5_800,
-        unassignedMs: 3_200,
-        otherIssuesMs: 800,
-        classifiedMs: 28_800,
+        directUniqueMs: 11_800,
+        inheritedUniqueMs: 2_300,
+        directSharedMs: 3_100,
+        inheritedSharedMs: 4_000,
+        unassignedMs: 2_600,
+        otherIssuesMs: 700,
         outsideClassifierMs: 10_999,
       },
     },
@@ -447,15 +542,15 @@ test("issue detail separates shared time involving other issues from its own can
   expect(issue.status).toBe(200);
   expect(await issue.json()).toMatchObject({
     time: {
+      splitActiveMs: 18_500,
       breakdown: {
-        directSharedMs: 4_000,
-        inheritedSharedMs: 5_800,
-        otherIssuesMs: 800,
-        classifiedMs: 22_800,
+        directSharedMs: 3_100,
+        inheritedSharedMs: 4_000,
+        otherIssuesMs: 700,
       },
       shared: [
-        { attribution: "direct", issues: ["DEMO-1", "DEMO-2"], classifiedMs: 4_000 },
-        { attribution: "inherited", issues: ["DEMO-1"], classifiedMs: 5_800 },
+        { attribution: "direct", issues: ["DEMO-1", "DEMO-2"], activeMs: 3_100 },
+        { attribution: "inherited", issues: ["DEMO-1"], activeMs: 4_000 },
       ],
     },
   });
@@ -463,11 +558,11 @@ test("issue detail separates shared time involving other issues from its own can
   expect(scope.status).toBe(200);
   expect(await scope.json()).toMatchObject({
     time: {
+      splitActiveMs: 24_500,
       breakdown: {
-        directSharedMs: 4_600,
-        inheritedSharedMs: 6_000,
+        directSharedMs: 3_600,
+        inheritedSharedMs: 4_200,
         otherIssuesMs: 0,
-        classifiedMs: 28_800,
       },
     },
   });
@@ -479,15 +574,15 @@ test("scope keeps shared time with no candidate in scope in the other-issues tot
   expect(response.status).toBe(200);
   expect(await response.json()).toMatchObject({
     time: {
+      splitActiveMs: 24_500,
       breakdown: {
-        directSharedMs: 4_000,
-        inheritedSharedMs: 5_800,
-        otherIssuesMs: 800,
-        classifiedMs: 28_800,
+        directSharedMs: 3_100,
+        inheritedSharedMs: 4_000,
+        otherIssuesMs: 700,
       },
       shared: [
-        { attribution: "direct", issues: ["DEMO-1", "DEMO-2"], classifiedMs: 4_000 },
-        { attribution: "inherited", issues: ["DEMO-1"], classifiedMs: 5_800 },
+        { attribution: "direct", issues: ["DEMO-1", "DEMO-2"], activeMs: 3_100 },
+        { attribution: "inherited", issues: ["DEMO-1"], activeMs: 4_000 },
       ],
     },
   });
@@ -502,7 +597,8 @@ test.each([0, 500])(
     expect(await response.json()).toMatchObject({
       time: {
         state: "available",
-        breakdown: { classifiedMs: 28_800, outsideClassifierMs: 10_999 },
+        splitActiveMs: 24_500,
+        breakdown: { outsideClassifierMs: 10_999 },
       },
     });
   }
@@ -527,30 +623,44 @@ test("enrolls overlap at both window edges and excludes periods that only touch 
     time: {
       state: "available",
       sessions: 4,
-      breakdown: { directUniqueMs: 12_500, classifiedMs: 28_800 },
+      totalActiveMs: 24_500,
+      splitActiveMs: 24_500,
+      breakdown: { directUniqueMs: 11_800 },
     },
   });
 });
 
-test("an unsupported classifier version keeps positive time unavailable", async () => {
-  await using app = await fixture({ unsupported: true });
+test("an unsupported classifier excludes that session from the subtotal", async () => {
+  await using app = await fixture({ unsupported: "host-b" });
   const response = await app.get(issueTime, detail);
   expect(response.status).toBe(200);
   const result = await response.json();
-  expect(result.time).toMatchObject({ state: "unavailable", reason: "unsupported_classifier" });
-  expect(result.time).not.toHaveProperty("breakdown");
+  expect(result.time).toMatchObject({
+    state: "available",
+    sessions: 2,
+    reconciledSessions: 1,
+    omissions: [{ reason: "unsupported_classifier", count: 1 }],
+    splitActiveMs: 13_900,
+  });
   expect(result.receipt.coverage).toContainEqual(
     expect.objectContaining({ source: "issue time", host: "host-b", state: "partial" })
   );
 });
 
-test("a lost host session split hides hours even when another host has the same ID", async () => {
+test("a lost host session split leaves only the other host's time with the same ID", async () => {
   await using app = await fixture({ drop: true });
   const response = await app.get(issueTime, detail);
   expect(response.status).toBe(200);
   const result = await response.json();
-  expect(result.time).toMatchObject({ state: "unavailable", reason: "incomplete_split" });
-  expect(result.time).not.toHaveProperty("breakdown");
+  expect(result.time).toMatchObject({
+    state: "available",
+    sessions: 2,
+    reconciledSessions: 1,
+    omissions: [{ reason: "incomplete_split", count: 1 }],
+    totalActiveMs: 18_500,
+    splitActiveMs: 13_900,
+    omittedActiveMs: 4_600,
+  });
   expect(result.receipt.coverage).toContainEqual(
     expect.objectContaining({
       source: "issue time",
@@ -560,16 +670,47 @@ test("a lost host session split hides hours even when another host has the same 
   );
 });
 
-test("equal scope totals cannot conceal classified time moved between host sessions", async () => {
+test("equal scope totals cannot conceal active time moved between host sessions", async () => {
   await using app = await fixture({ swap: true });
   const response = await app.get(`${issueTime}/scope`, { root: "DEMO-1" });
   expect(response.status).toBe(200);
   expect(await response.json()).toMatchObject({
-    time: { state: "unavailable", reason: "unreconciled_split" },
+    time: {
+      state: "available",
+      sessions: 3,
+      reconciledSessions: 1,
+      omissions: [{ reason: "unreconciled_split", count: 2 }],
+      totalActiveMs: 24_500,
+      splitActiveMs: 6_000,
+      omittedActiveMs: 18_500,
+      breakdown: { outsideClassifierMs: 0 },
+    },
   });
 });
 
-test("a nonempty certified population can have zero classified time", async () => {
+test.each([
+  [1, 2, 18_500, 5_801, []],
+  [2, 1, 13_900, 1_200, [{ reason: "unreconciled_split", count: 1 }]],
+] as const)(
+  "checks a store difference of %s ms before including the session",
+  async (splitDifference, reconciledSessions, splitActiveMs, directUniqueMs, omissions) => {
+    await using app = await fixture({ splitDifference });
+    const response = await app.get(issueTime, detail);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      time: {
+        state: "available",
+        sessions: 2,
+        reconciledSessions,
+        omissions,
+        splitActiveMs,
+        breakdown: { directUniqueMs },
+      },
+    });
+  }
+);
+
+test("a nonempty certified population can have zero active effort", async () => {
   await using app = await fixture();
   const response = await app.get(issueTime, { issue: "DEMO-3", root: "DEMO-3" });
   expect(response.status).toBe(200);
@@ -577,7 +718,10 @@ test("a nonempty certified population can have zero classified time", async () =
     time: {
       state: "available",
       sessions: 1,
-      breakdown: { classifiedMs: 0, outsideClassifierMs: 2_999 },
+      totalActiveMs: 0,
+      splitActiveMs: 0,
+      waitingMs: 0,
+      breakdown: { outsideClassifierMs: 2_999 },
     },
   });
 });
@@ -587,7 +731,13 @@ test("an omitted split for a certified zero clock does not prove zero issue time
   const response = await app.get(issueTime, { issue: "DEMO-3", root: "DEMO-3" });
   expect(response.status).toBe(200);
   const result = await response.json();
-  expect(result.time).toMatchObject({ state: "unavailable", reason: "incomplete_split" });
+  expect(result.time).toMatchObject({
+    state: "unavailable",
+    reason: "no_reconciled_sessions",
+    sessions: 1,
+    reconciledSessions: 0,
+    omissions: [{ reason: "incomplete_split", count: 1 }],
+  });
   expect(result.time).not.toHaveProperty("breakdown");
 });
 
@@ -600,12 +750,22 @@ test("an empty issue population reports unknown", async () => {
   });
 });
 
-test("uncertified work keeps hours unavailable and names the pending host", async () => {
-  await using app = await fixture({ pending: true });
+test("uncertified work reports the exact denominator and keeps the verified subtotal", async () => {
+  await using app = await fixture({ pending: "host-b" });
   const response = await app.get(issueTime, detail);
   expect(response.status).toBe(200);
   const result = await response.json();
-  expect(result.time).toMatchObject({ state: "unavailable", reason: "pending_certification" });
+  expect(result.time).toMatchObject({
+    state: "available",
+    sessions: 2,
+    reconciledSessions: 1,
+    omissions: [{ reason: "pending_certification", count: 1 }],
+    totalActiveMs: 13_900,
+    splitActiveMs: 13_900,
+    omittedActiveMs: 0,
+    waitingMs: 3_900,
+    breakdown: { outsideClassifierMs: 10_999 },
+  });
   expect(result.receipt.coverage).toContainEqual(
     expect.objectContaining({
       source: "intervals",
@@ -615,6 +775,103 @@ test("uncertified work keeps hours unavailable and names the pending host", asyn
     })
   );
 });
+
+test("both routes expose exact omissions and withhold amounts when no session is certified", async () => {
+  await using app = await fixture({ pending: "all" });
+  for (const [path, params, count] of [
+    [issueTime, detail, 2],
+    [`${issueTime}/scope`, { root: "DEMO-1" }, 3],
+  ] as const) {
+    const response = await app.get(path, params);
+    expect(response.status).toBe(200);
+    const { time } = await response.json();
+    expect(time).toMatchObject({
+      state: "unavailable",
+      reason: "no_reconciled_sessions",
+      sessions: count,
+      reconciledSessions: 0,
+      omissions: [{ reason: "pending_certification", count }],
+    });
+    expect(time).not.toHaveProperty("breakdown");
+  }
+});
+
+test("a fully excluded scope reports each distinct omission reason", async () => {
+  await using app = await fixture({ unsupported: "host-a", drop: true });
+  const response = await app.get(`${issueTime}/scope`, { root: "DEMO-1" });
+  expect(response.status).toBe(200);
+  const { time } = await response.json();
+  expect(time).toMatchObject({
+    state: "unavailable",
+    reason: "no_reconciled_sessions",
+    sessions: 3,
+    reconciledSessions: 0,
+    omissions: [
+      { reason: "unsupported_classifier", count: 2 },
+      { reason: "incomplete_split", count: 1 },
+    ],
+  });
+  expect(time).not.toHaveProperty("breakdown");
+});
+
+test("both routes exclude persisted time belonging to an uncertified session", async () => {
+  await using app = await fixture({ pending: "host-b" });
+  const activeParts = app.model.db
+    .query("SELECT 1 FROM sqlite_schema WHERE name = 'issue_time_active_parts'")
+    .get();
+  app.model.db.run(
+    activeParts
+      ? `INSERT INTO issue_time_active_parts VALUES (?, 'host-b', 'same', 'direct', 'DEMO-1', '["DEMO-1"]', 42000)`
+      : `INSERT INTO issue_time_parts VALUES (?, 'host-b', 'same', 'claim', 'DEMO-1', '["DEMO-1"]', 42000, 0)`,
+    [to - day]
+  );
+  for (const [path, params, sessions, splitActiveMs] of [
+    [issueTime, detail, 2, 13_900],
+    [`${issueTime}/scope`, { root: "DEMO-1" }, 3, 19_900],
+  ] as const) {
+    const response = await app.get(path, params);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      time: {
+        state: "available",
+        sessions,
+        reconciledSessions: sessions - 1,
+        omissions: [{ reason: "pending_certification", count: 1 }],
+        splitActiveMs,
+        waitingMs: 3_900,
+        breakdown: { outsideClassifierMs: 10_999 },
+      },
+    });
+  }
+});
+
+test.each([
+  ["at-margin", 0, 18_500],
+  ["inside-margin", 1, 13_900],
+  ["no-transcript-coverage", 1, 13_900],
+] as const)(
+  "matches Timeline's incomplete population at %s",
+  async (frontier, incomplete, splitActiveMs) => {
+    await using app = await fixture({ frontier });
+    const roles = await app.get("/api/timeline/roles", detail);
+    expect(roles.status).toBe(200);
+    expect(await roles.json()).toMatchObject({
+      roles: [{ role: "worker", sessions: 2, partialWorkSessions: incomplete }],
+    });
+    const response = await app.get(issueTime, detail);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      time: {
+        state: "available",
+        sessions: 2,
+        reconciledSessions: 2 - incomplete,
+        omissions: incomplete === 0 ? [] : [{ reason: "pending_certification", count: 1 }],
+        totalActiveMs: 18_500,
+        splitActiveMs,
+      },
+    });
+  }
+);
 
 test("issue detail rejects wrong scope, an invalid key, and the wrong generation", async () => {
   await using app = await fixture();
@@ -638,6 +895,15 @@ test("a failed split read leaves the generation readable with unavailable hours"
   });
 });
 
+test("an unexpected field in a split row withholds the whole source read", async () => {
+  await using app = await fixture({ unexpectedSplitField: true });
+  const response = await app.get(`${issueTime}/scope`, { root: "DEMO-1" });
+  expect(response.status).toBe(200);
+  const { time } = await response.json();
+  expect(time).toMatchObject({ state: "unavailable", reason: "source_error" });
+  expect(time).not.toHaveProperty("breakdown");
+});
+
 test("missing and empty daily reads explain unknown coverage separately", async () => {
   const reasons: string[] = [];
   for (const daySource of ["missing", "empty"] as const) {
@@ -657,15 +923,28 @@ test("missing and empty daily reads explain unknown coverage separately", async 
   expect(new Set(reasons).size).toBe(2);
 });
 
-test("an unrecognized stored check cannot publish issue hours", async () => {
+test("an unrecognized stored check excludes that session's previously verified time", async () => {
   await using app = await fixture();
+  const activeChecks = app.model.db
+    .query("SELECT 1 FROM sqlite_schema WHERE name = 'issue_time_active_session_checks'")
+    .get();
   app.model.db.run(
-    "UPDATE issue_time_session_checks SET state = 'unrecognized' WHERE host = 'host-a' AND state = 'verified'"
+    activeChecks
+      ? "UPDATE issue_time_active_session_checks SET state = 'unrecognized' WHERE host = 'host-a' AND state = 'verified'"
+      : "UPDATE issue_time_session_checks SET state = 'unrecognized' WHERE host = 'host-a' AND state = 'verified'"
   );
   const response = await app.get(issueTime, detail);
   expect(response.status).toBe(200);
   const result = issueTimeSchema.parse(await response.json());
-  expect(result.time).toMatchObject({ state: "unavailable", reason: "unreconciled_split" });
+  expect(result.time).toMatchObject({
+    state: "available",
+    sessions: 2,
+    reconciledSessions: 1,
+    omissions: [{ reason: "unreconciled_split", count: 1 }],
+    splitActiveMs: 4_600,
+    waitingMs: 400,
+    breakdown: { outsideClassifierMs: 0 },
+  });
   expect(result.receipt.coverage).toContainEqual(
     expect.objectContaining({ source: "issue time", host: "host-a", state: "partial" })
   );
@@ -729,13 +1008,160 @@ test("a window before the first observed UTC day and an unprepared custom window
   });
 });
 
-test("a writer without issue time cannot reuse a previous generation's rows", async () => {
+test("a previous issue-time writer cannot publish checks under the new recipe", async () => {
   await using app = await fixture();
   app.model.db.run("UPDATE generation SET id = 'earlier-writer'");
+  app.model.db.run("UPDATE issue_time_observed_days SET generation_id = 'earlier-writer'");
+  app.model.db.run("UPDATE issue_time_reconciled_generation SET generation_id = 'earlier-writer'");
   const response = await app.get(issueTime, { ...detail, generation: "earlier-writer" });
   expect(response.status).toBe(200);
   expect(await response.json()).toMatchObject({
     receipt: { generation: "earlier-writer" },
     time: { state: "unavailable", reason: "generation_not_prepared" },
+  });
+});
+
+test("a generation with no issue-time publication has no amounts", async () => {
+  await using app = await fixture();
+  app.model.db.run("UPDATE generation SET id = 'no-issue-time'");
+  const response = await app.get(issueTime, { ...detail, generation: "no-issue-time" });
+  expect(response.status).toBe(200);
+  expect(await response.json()).toMatchObject({
+    time: { state: "unavailable", reason: "generation_not_prepared" },
+  });
+});
+
+test.each([
+  ["one-bucket", 2, 9_500, 0, 4_300],
+  ["ambiguous", 1, 4_600, 4_900, 400],
+] as const)(
+  "stalled and interrupted time can contribute no active effort with %s",
+  async (mixed, reconciledSessions, splitActiveMs, omittedActiveMs, waitingMs) => {
+    await using app = await fixture({ mixed });
+    const response = await app.get(issueTime, detail);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      time: {
+        state: "available",
+        sessions: 2,
+        reconciledSessions,
+        totalActiveMs: 9_500,
+        splitActiveMs,
+        omittedActiveMs,
+        waitingMs,
+        omissions: mixed === "one-bucket" ? [] : [{ reason: "incomplete_split", count: 1 }],
+        breakdown: { directUniqueMs: splitActiveMs },
+      },
+    });
+  }
+);
+
+test("waiting can be verified while the row's zero known active effort is unknown", async () => {
+  await using app = await fixture({ mixed: "zero-active", pending: "host-b" });
+  const response = await app.get(issueTime, detail);
+  expect(response.status).toBe(200);
+  expect(await response.json()).toMatchObject({
+    time: {
+      state: "available",
+      sessions: 2,
+      reconciledSessions: 1,
+      omissions: [{ reason: "pending_certification", count: 1 }],
+      totalActiveMs: null,
+      splitActiveMs: 0,
+      omittedActiveMs: 0,
+      waitingMs: 3_900,
+    },
+  });
+});
+
+test("opposite working and waiting errors cannot cancel for one session", async () => {
+  await using app = await fixture({ channelOffset: 2 });
+  const response = await app.get(issueTime, detail);
+  expect(response.status).toBe(200);
+  expect(await response.json()).toMatchObject({
+    time: {
+      state: "available",
+      totalActiveMs: 18_500,
+      splitActiveMs: 13_900,
+      omittedActiveMs: 4_600,
+      waitingMs: 3_900,
+      omissions: [{ reason: "unreconciled_split", count: 1 }],
+    },
+  });
+});
+
+test.each([
+  ["active", 17_900, 4_000],
+  ["waiting", 18_500, 4_600],
+] as const)(
+  "compares both clocks inside a claim that clips %s",
+  async (membership, totalActiveMs, omittedActiveMs) => {
+    await using app = await fixture({ membership });
+    for (const [path, params, additional] of [
+      [issueTime, detail, 0],
+      [`${issueTime}/scope`, { root: "DEMO-1" }, 6_000],
+    ] as const) {
+      const response = await app.get(path, params);
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({
+        time: {
+          state: "available",
+          totalActiveMs: totalActiveMs + additional,
+          splitActiveMs: 13_900 + additional,
+          omittedActiveMs,
+          waitingMs: 3_900,
+          omissions: [{ reason: "unreconciled_split", count: 1 }],
+        },
+      });
+    }
+  }
+);
+
+test("scope clocks merge overlapping claims before checking the full-session split", async () => {
+  await using app = await fixture({ membership: "overlap" });
+  const issue = await app.get(issueTime, detail);
+  expect(issue.status).toBe(200);
+  expect(await issue.json()).toMatchObject({
+    time: {
+      totalActiveMs: 16_900,
+      splitActiveMs: 13_900,
+      omittedActiveMs: 3_000,
+      waitingMs: 3_900,
+    },
+  });
+  const scope = await app.get(`${issueTime}/scope`, { root: "DEMO-1" });
+  expect(scope.status).toBe(200);
+  expect(await scope.json()).toMatchObject({
+    time: {
+      totalActiveMs: 24_500,
+      splitActiveMs: 24_500,
+      omittedActiveMs: 0,
+      waitingMs: 4_300,
+      omissions: [],
+    },
+  });
+});
+
+test("a changed stored active bucket cannot verify against its own sum", async () => {
+  await using app = await fixture();
+  const activeParts = app.model.db
+    .query("SELECT 1 FROM sqlite_schema WHERE name = 'issue_time_active_parts'")
+    .get();
+  const updated = app.model.db.run(
+    activeParts
+      ? "UPDATE issue_time_active_parts SET active_ms = active_ms + 2 WHERE from_at = ? AND host = 'host-b'"
+      : "UPDATE issue_time_parts SET classified_ms = classified_ms + 2 WHERE from_at = ? AND host = 'host-b'",
+    [to - day]
+  );
+  expect(updated.changes).toBe(1);
+  const response = await app.get(issueTime, detail);
+  expect(response.status).toBe(200);
+  expect(await response.json()).toMatchObject({
+    time: {
+      totalActiveMs: 18_500,
+      splitActiveMs: 13_900,
+      omittedActiveMs: 4_600,
+      omissions: [{ reason: "unreconciled_split", count: 1 }],
+    },
   });
 });

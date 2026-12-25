@@ -2,12 +2,14 @@ import { useQuery } from "@tanstack/react-query";
 import type { Selection } from "../../../../shared/contract";
 import { issueTimeSchema } from "../../../../shared/issue-time";
 import { isStaleGeneration, readActivity } from "../../api";
+import { cellHours, hours } from "../../format-hours";
 import { CoverageNotice, LoadError } from "../../receipt";
 
-const decimal = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
+const whole = new Intl.NumberFormat();
 
-function hours(ms: number) {
-  return ms > 0 && ms < 360_000 ? "<0.1 h" : `${decimal.format(ms / 3_600_000)} h`;
+function omittedSessions(sessions: number, reconciled: number) {
+  const omitted = sessions - reconciled;
+  return `${whole.format(omitted)} of ${whole.format(sessions)} ${sessions === 1 ? "session" : "sessions"} ${omitted === 1 ? "has" : "have"} no split yet.`;
 }
 
 export default function TimelineRoles({
@@ -26,6 +28,7 @@ export default function TimelineRoles({
       readActivity(path, issueTimeSchema, selection, signal, { issue, generation }),
   });
   const result = query.data;
+  const time = result?.time;
   const storeCoverage = result?.receipt.coverage.find(
     ({ source, host }) => source === "issue time" && host === null
   );
@@ -43,21 +46,29 @@ export default function TimelineRoles({
       {result && !query.isError && (
         <>
           {result.time.state === "unavailable" ? (
-            <p role="status">
-              {result.time.reason === "before_observed_days"
-                ? "Issue hours not yet available."
-                : "Issue hours are not available."}{" "}
-              {result.time.detail}
-            </p>
-          ) : (
             <>
-              <p>
-                {hours(result.time.breakdown.classifiedMs)} of classified time in{" "}
-                {result.time.sessions} {result.time.sessions === 1 ? "session" : "sessions"}. Each
-                session’s total matches its certified intervals.
+              <p role="status">
+                {result.time.reason === "before_observed_days"
+                  ? "Issue hours not yet available."
+                  : "Issue hours are not available."}{" "}
+                {result.time.detail}
               </p>
+              {result.time.reason === "no_reconciled_sessions" && (
+                <p>{omittedSessions(result.time.sessions, 0)}</p>
+              )}
+            </>
+          ) : (
+            <p>
+              {result.time.totalActiveMs === null
+                ? "Split: Active effort is unknown."
+                : `Split: ${cellHours(result.time.splitActiveMs)} of ${cellHours(result.time.totalActiveMs)} active effort.`}{" "}
+              {omittedSessions(result.time.sessions, result.time.reconciledSessions)}
+            </p>
+          )}
+          {time?.state === "available" && time.totalActiveMs !== null && (
+            <>
               <table className="w-full max-w-md text-sm">
-                <caption className="sr-only">Classified hours by attribution</caption>
+                <caption className="sr-only">Active effort by attribution</caption>
                 <thead>
                   <tr>
                     <th scope="col" className="text-left">
@@ -77,10 +88,10 @@ export default function TimelineRoles({
                       Direct
                     </th>
                     <td className="text-right tabular-nums">
-                      {hours(result.time.breakdown.directUniqueMs)}
+                      {hours(time.breakdown.directUniqueMs)}
                     </td>
                     <td className="text-right tabular-nums">
-                      {hours(result.time.breakdown.directSharedMs)}
+                      {hours(time.breakdown.directSharedMs)}
                     </td>
                   </tr>
                   <tr>
@@ -88,22 +99,22 @@ export default function TimelineRoles({
                       Inherited
                     </th>
                     <td className="text-right tabular-nums">
-                      {hours(result.time.breakdown.inheritedUniqueMs)}
+                      {hours(time.breakdown.inheritedUniqueMs)}
                     </td>
                     <td className="text-right tabular-nums">
-                      {hours(result.time.breakdown.inheritedSharedMs)}
+                      {hours(time.breakdown.inheritedSharedMs)}
                     </td>
                   </tr>
                 </tbody>
               </table>
-              {result.time.shared.length > 0 && (
+              {time.shared.length > 0 && (
                 <details>
                   <summary>Shared time by candidate issue</summary>
                   <ul>
-                    {result.time.shared.map(({ attribution, issues, classifiedMs }) => (
+                    {time.shared.map(({ attribution, issues, activeMs }) => (
                       <li key={JSON.stringify([attribution, issues])} className="break-words">
-                        {attribution === "direct" ? "Direct" : "Inherited"} · {hours(classifiedMs)}{" "}
-                        · {issues.length > 0 ? issues.join(", ") : "Candidate issues unavailable"}
+                        {attribution === "direct" ? "Direct" : "Inherited"} · {hours(activeMs)} ·{" "}
+                        {issues.length > 0 ? issues.join(", ") : "Candidate issues unavailable"}
                       </li>
                     ))}
                   </ul>
@@ -111,14 +122,15 @@ export default function TimelineRoles({
               )}
               <dl className="grid max-w-md grid-cols-[1fr_auto] gap-x-4 text-sm tabular-nums">
                 <dt>Unassigned</dt>
-                <dd className="text-right">{hours(result.time.breakdown.unassignedMs)}</dd>
+                <dd className="text-right">{hours(time.breakdown.unassignedMs)}</dd>
                 <dt>Time linked to other issues</dt>
-                <dd className="text-right">{hours(result.time.breakdown.otherIssuesMs)}</dd>
+                <dd className="text-right">{hours(time.breakdown.otherIssuesMs)}</dd>
                 <dt>Outside classified intervals</dt>
-                <dd className="text-right">{hours(result.time.breakdown.outsideClassifierMs)}</dd>
+                <dd className="text-right">{hours(time.breakdown.outsideClassifierMs)}</dd>
               </dl>
             </>
           )}
+          {time?.state === "available" && <p>Waiting: {hours(time.waitingMs)}</p>}
           {storeCoverage?.detail && <p>{storeCoverage.detail}</p>}
           <CoverageNotice receipt={result.receipt} />
         </>
