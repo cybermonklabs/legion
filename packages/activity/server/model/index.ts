@@ -1,6 +1,14 @@
 import { Database, SQLiteError } from "bun:sqlite";
 import { StoreResponseError, StoreUnavailableError } from "../sources/store";
-import type { MarkerRecord, ReadCut, Sources, TranscriptSpan } from "../sources/types";
+import type {
+  MarkerRecord,
+  ReadCut,
+  RecoverableWorkCut,
+  RecoverableWorkProof,
+  SessionKey,
+  Sources,
+  TranscriptSpan,
+} from "../sources/types";
 import {
   type ActivityPointCache,
   loadActivityPoints,
@@ -15,7 +23,12 @@ import {
   publishSessionSpans,
   stageSessionSpansSql,
 } from "./session-spans";
-import { createWorkStager, publishWorkSums, stageWorkSumsSql } from "./work-sums";
+import {
+  createSavedWorkExtent,
+  createWorkStager,
+  publishWorkSums,
+  stageWorkSumsSql,
+} from "./work-sums";
 
 export { type Migration, migrate } from "./schema";
 
@@ -234,6 +247,12 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     db.run(`CREATE TEMP TABLE changed_sessions (
       host TEXT NOT NULL, session_id TEXT NOT NULL, PRIMARY KEY (host, session_id)
     ) WITHOUT ROWID, STRICT`);
+    db.run(`CREATE TEMP TABLE stage_changed_work (
+      host TEXT NOT NULL, session_id TEXT NOT NULL, PRIMARY KEY (host, session_id)
+    ) WITHOUT ROWID, STRICT`);
+    db.run(`CREATE TEMP TABLE stage_retained_work (
+      host TEXT NOT NULL, session_id TEXT NOT NULL, PRIMARY KEY (host, session_id)
+    ) WITHOUT ROWID, STRICT`);
     db.run(stageWorkSumsSql);
     db.run(stageSessionSpansSql);
     db.run(`CREATE TEMP TABLE stage_interval_sessions (
@@ -281,10 +300,78 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
   const experimentKeys = db.query<{ host: string; sessionId: string }, []>(
     "SELECT DISTINCT host, session_id AS sessionId FROM stage_experiment_memberships"
   );
+  const memberSessions = `SELECT host, session_id FROM stage_memberships
+    UNION SELECT host, session_id FROM stage_experiment_memberships`;
   const allSessionKeys = db.query<{ host: string; sessionId: string }, []>(`
-    SELECT host, session_id AS sessionId FROM stage_memberships
-    UNION SELECT host, session_id FROM stage_experiment_memberships ORDER BY host, sessionId
+    SELECT host, session_id AS sessionId FROM (${memberSessions}) ORDER BY host, sessionId
   `);
+  const recheckWork = db.query(`INSERT OR IGNORE INTO changed_sessions
+    SELECT m.host, m.session_id FROM (${memberSessions}) m
+    LEFT JOIN stage_interval_revisions r USING (host, session_id)
+    LEFT JOIN session_work_coverage w USING (host, session_id)
+    LEFT JOIN uncounted_work u USING (host, session_id)
+    WHERE NOT EXISTS (
+      SELECT 1 FROM stage_session_work_coverage c WHERE (c.host, c.session_id) = (m.host, m.session_id)
+    ) AND ((r.certified = 1 AND u.cause IN ('waiting', 'refused'))
+      OR (?1 AND (r.certified IS NOT 1 OR w.complete_through IS NULL OR w.complete_through < (
+        SELECT max(c.through) FROM coverage c WHERE c.source = 'transcripts' AND c.host = m.host
+      ))))`);
+  const workCandidates = (
+    filter: string
+  ) => `SELECT m.host, m.session_id AS sessionId, r.revision, old.revision AS savedRevision,
+      w.complete_through AS savedThrough, c.through AS transcriptThrough
+    FROM (${memberSessions}) m
+    LEFT JOIN session_work_coverage w USING (host, session_id)
+    LEFT JOIN interval_revisions old USING (host, session_id)
+    LEFT JOIN stage_interval_revisions r USING (host, session_id)
+    LEFT JOIN changed_sessions d USING (host, session_id)
+    LEFT JOIN uncounted_work u USING (host, session_id)
+    LEFT JOIN stage_coverage c ON c.source = 'transcripts' AND c.host = m.host
+    WHERE ${filter} ORDER BY m.host, m.session_id`;
+  type WorkCandidate = SessionKey & {
+    revision: string | null;
+    savedRevision: string | null;
+    savedThrough: number | null;
+    transcriptThrough: number | null;
+  };
+  const pendingWork = db.query<WorkCandidate, []>(
+    workCandidates("r.certified IS NOT 1 AND (r.revision IS NOT NULL OR w.complete_through IS NOT NULL)")
+  );
+  const freshWork = db.query<WorkCandidate, [number, number, number]>(
+    workCandidates(`r.certified = 1 AND c.through IS NOT NULL AND (
+      ?1 = 0 OR d.host IS NOT NULL OR r.revision IS NOT old.revision
+      OR u.cause IN ('waiting', 'refused')
+      OR (min(c.through, ?2) > min(?3, w.complete_through)
+        AND (w.complete_through > ?3 OR w.complete_through < (
+          SELECT max(p.through) FROM coverage p WHERE p.source = 'transcripts' AND p.host = m.host
+        )))
+    )`)
+  );
+  const changeWork = db.query("INSERT OR IGNORE INTO stage_changed_work VALUES (?, ?)");
+  const retainedWork = db.query("INSERT INTO stage_retained_work VALUES (?, ?)");
+  const changedRetainedWork = db.query<SessionKey, []>(`
+    SELECT host, session_id AS sessionId FROM stage_retained_work
+    WHERE (host, session_id) IN (
+      SELECT host, session_id FROM changed_sessions UNION SELECT host, session_id FROM stage_changed_work
+    )`);
+  const savedWorkProof = db.query<{ savedRevision: string; savedThrough: number }, [string, string]>(`
+    SELECT r.revision AS savedRevision, w.complete_through AS savedThrough
+    FROM session_work_coverage w JOIN interval_revisions r USING (host, session_id)
+    WHERE w.host = ? AND w.session_id = ?`);
+  const spanRefreshKeys = db.query<SessionKey, []>(`
+    SELECT host, session_id AS sessionId FROM (${memberSessions})
+    WHERE (host, session_id) IN (
+      SELECT host, session_id FROM changed_sessions UNION SELECT host, session_id FROM stage_changed_work
+    ) ORDER BY host, sessionId`);
+  const savedWorkExtent = createSavedWorkExtent(db);
+  const recoverableSessions = db.query<
+    { host: string; sessionId: string; revision: string | null },
+    [number]
+  >(`SELECT m.host, m.session_id AS sessionId, r.revision
+    FROM (${memberSessions}) m LEFT JOIN stage_interval_revisions r USING (host, session_id)
+    WHERE (?1 = 0 OR (m.host, m.session_id) IN (SELECT host, session_id FROM changed_sessions))
+      AND (m.host, m.session_id) NOT IN (SELECT host, session_id FROM stage_session_work_coverage)
+    ORDER BY m.host, m.session_id`);
   const issue = db.query("INSERT INTO stage_issues VALUES (?, ?, ?, ?)");
   const missingIssueKeys = db.query<{ issue_key: string }, []>(`
     SELECT issue_key FROM stage_memberships
@@ -307,17 +394,26 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
   const certifySessions = db.query(`INSERT INTO stage_session_work_coverage
     SELECT r.host, r.session_id, max(c.through) FROM stage_interval_revisions r
     JOIN stage_coverage c ON c.host = r.host AND c.source = 'transcripts' AND c.through IS NOT NULL
-    WHERE r.certified = 1 AND NOT EXISTS (
+    WHERE r.certified = 1
+      AND (r.host, r.session_id) NOT IN (SELECT host, session_id FROM stage_retained_work)
+      AND NOT EXISTS (
       SELECT 1 FROM stage_interval_sessions i WHERE i.host = r.host AND i.session_id = r.session_id
         AND i.revision IS NOT r.revision
     ) AND (
       EXISTS (SELECT 1 FROM stage_interval_sessions i WHERE i.host = r.host AND i.session_id = r.session_id)
       OR (?1 AND NOT EXISTS (
         SELECT 1 FROM changed_sessions d WHERE d.host = r.host AND d.session_id = r.session_id
+      ) AND NOT EXISTS (
+        SELECT 1 FROM stage_changed_work d WHERE d.host = r.host AND d.session_id = r.session_id
       ) AND EXISTS (
         SELECT 1 FROM session_work_coverage c WHERE c.host = r.host AND c.session_id = r.session_id
       ))
     ) GROUP BY r.host, r.session_id`);
+  const recoveredCoverage = db.query("INSERT INTO stage_session_work_coverage VALUES (?, ?, ?)");
+  const stagedWorkCoverage = db.query(
+    "SELECT 1 FROM stage_session_work_coverage WHERE host = ? AND session_id = ?"
+  );
+  const clearStagedWork = db.query("DELETE FROM stage_work_hours WHERE host = ? AND session_id = ?");
   const countedSessions = db.query<{ host: string; sessionId: string }, []>(
     "SELECT host, session_id AS sessionId FROM stage_session_work_coverage"
   );
@@ -437,6 +533,8 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
         operation = "preparing the read model";
         for (const table of names) db.query(`DELETE FROM stage_${table}`).run();
         db.query("DELETE FROM changed_sessions").run();
+        db.run("DELETE FROM stage_changed_work");
+        db.run("DELETE FROM stage_retained_work");
         db.query("DELETE FROM stage_work_hours").run();
         db.query("DELETE FROM stage_interval_sessions").run();
         db.query("DELETE FROM stage_session_spans").run();
@@ -545,16 +643,65 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
             signal.throwIfAborted();
             changed.run(row.host, row.sessionId);
           }
-          if (sources.intervalRevisions) {
-            db.run(`INSERT OR IGNORE INTO changed_sessions
-              SELECT new.host, new.session_id FROM stage_interval_revisions new
-              LEFT JOIN interval_revisions old USING (host, session_id)
-              WHERE new.revision IS NOT old.revision
-              UNION ALL
-              SELECT old.host, old.session_id FROM interval_revisions old
-              LEFT JOIN stage_interval_revisions new USING (host, session_id) WHERE new.host IS NULL`);
-          }
         }
+        const readProofs = sources.recoverableWork && sources.recoverableWorkProofs
+          ? sources.recoverableWorkProofs.bind(sources)
+          : undefined;
+        const freshKeys: (SessionKey & { revision: string })[] = [];
+        const recoveryKeys: RecoverableWorkCut["sessions"][number][] = [];
+        const readRecoveryCatalog = async (sessions: RecoverableWorkCut["sessions"]) => {
+          const proofs = new Map<string, RecoverableWorkProof>();
+          if (readProofs && sessions.length > 0) {
+            const wanted = new Set(sessions.map(({ host, sessionId }) => `${host}\u0000${sessionId}`));
+            operation = "reading recoverable classifier proofs";
+            for await (const proof of readProofs({ ...cut, sessions }, signal)) {
+              signal.throwIfAborted();
+              const key = `${proof.host}\u0000${proof.sessionId}`;
+              if (
+                !wanted.delete(key) ||
+                !/^\d+$/.test(proof.revision) ||
+                !Number.isSafeInteger(proof.completeThrough) ||
+                proof.completeThrough >= observedAt
+              )
+                throw new Error("Invalid recoverable classifier proof.");
+              proofs.set(key, proof);
+            }
+          }
+          return proofs;
+        };
+        const keep = ({ host, sessionId }: SessionKey, revisionId: string, through: number, certified: number) => {
+          recoveredCoverage.run(host, sessionId, through);
+          revision.run(certified, 0, host, sessionId, revisionId);
+          retainedWork.run(host, sessionId);
+        };
+        const keepRecovered = (
+          proof: RecoverableWorkProof,
+          savedRevision: string | null,
+          savedThrough: number | null
+        ) => {
+          if (!delta || savedRevision === null || savedThrough === null) return false;
+          const measuredEnd = Math.min(delta.previousTo, savedThrough);
+          if (proof.revision !== savedRevision) {
+            if (!/^\d+$/.test(savedRevision) || BigInt(proof.revision) > BigInt(savedRevision))
+              return false;
+            // An older eligible result cannot fill the new part of the window.
+            keep(proof, savedRevision, measuredEnd, 0);
+            return true;
+          }
+          if (Math.min(to, Math.max(proof.completeThrough, savedThrough)) > measuredEnd)
+            return false;
+          keep(proof, savedRevision, savedThrough, 0);
+          return true;
+        };
+        const readCoverage = async () => {
+          operation = "reading coverage";
+          for (const row of await sources.coverage(cut, signal)) {
+            const completeThrough =
+              row.completeThrough ?? (row.state === "complete" ? row.through : null);
+            coverage.run(row.source, row.host, row.through, row.state, row.detail, completeThrough);
+          }
+        };
+        if (readProofs) await readCoverage();
         if (delta) {
           db.run(`INSERT OR IGNORE INTO changed_sessions
             SELECT new.host, new.session_id FROM stage_memberships new
@@ -570,7 +717,51 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
             SELECT old.host, old.session_id FROM experiment_memberships old
             LEFT JOIN stage_experiment_memberships new USING (experiment_id, host, session_id)
             WHERE new.experiment_id IS NULL`).run(delta.previousTo, delta.to);
+          if (!readProofs && sources.intervalRevisions) {
+            db.run(`INSERT OR IGNORE INTO changed_sessions
+              SELECT new.host, new.session_id FROM stage_interval_revisions new
+              LEFT JOIN interval_revisions old USING (host, session_id)
+              WHERE new.revision IS NOT old.revision
+              UNION ALL
+              SELECT old.host, old.session_id FROM interval_revisions old
+              LEFT JOIN stage_interval_revisions new USING (host, session_id) WHERE new.host IS NULL`);
+          }
+          if (!readProofs && (sources.intervalRevisions || sources.recoverableWork))
+            recheckWork.run(sources.recoverableWork ? 1 : 0);
           sessionCut = { ...delta, sessions: readChanges.all() };
+        }
+        if (readProofs) {
+          const previousTo = delta?.previousTo ?? from;
+          const pending = pendingWork.all();
+          const requested = pending.flatMap(({ host, sessionId, revision }) =>
+            revision === null ? [] : [{ host, sessionId, revision }]
+          );
+          const proofs = await readRecoveryCatalog(requested);
+          for (const row of pending) {
+            const { host, sessionId, savedRevision, savedThrough } = row;
+            const proof = proofs.get(`${host}\u0000${sessionId}`);
+            if (!proof || !keepRecovered(proof, savedRevision, savedThrough)) {
+              const canRead = proof && proof.completeThrough > from;
+              if (canRead) recoveryKeys.push({ host, sessionId, revision: proof.revision });
+              if (canRead || savedThrough !== null) changeWork.run(host, sessionId);
+            }
+          }
+          for (const row of freshWork.all(delta === null ? 0 : 1, to, previousTo)) {
+            const { host, sessionId, revision, savedRevision, savedThrough, transcriptThrough } = row;
+            if (revision === null || transcriptThrough === null)
+              throw new Error("A certified session is missing its revision or transcript coverage.");
+            if (
+              delta &&
+              savedRevision === revision &&
+              savedThrough !== null &&
+              Math.min(to, transcriptThrough) <= Math.min(previousTo, savedThrough)
+            ) {
+              keep(row, revision, transcriptThrough, 1);
+            } else {
+              freshKeys.push({ host, sessionId, revision });
+              changeWork.run(host, sessionId);
+            }
+          }
         }
         operation = "reading markers";
         for await (const row of sources.markers(sessionCut, signal)) {
@@ -643,12 +834,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
           issue.run(key, key.slice(0, separator), null, null);
           unknownSnapshots++;
         }
-        operation = "reading coverage";
-        for (const row of await sources.coverage(cut, signal)) {
-          const completeThrough =
-            row.completeThrough ?? (row.state === "complete" ? row.through : null);
-          coverage.run(row.source, row.host, row.through, row.state, row.detail, completeThrough);
-        }
+        if (!readProofs) await readCoverage();
         if (unknownSnapshots > 0) {
           coverage.run(
             "issue snapshots",
@@ -661,17 +847,37 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
         }
         if (delta === null && experimentSessions.length > 0)
           sessionCut = { ...cut, sessions: allSessionKeys.all() };
+        const spans = new Map<string, TranscriptSpan>();
+        const stageWork = createWorkStager(db, from, to);
+        extents.clear();
+        const rememberExtent = (
+          key: string,
+          host: string,
+          sessionId: string,
+          intervals: readonly { from: number; to: number }[]
+        ) => {
+          let first = Number.POSITIVE_INFINITY;
+          let last = Number.NEGATIVE_INFINITY;
+          for (const row of intervals) {
+            first = Math.min(first, row.from);
+            last = Math.max(last, row.to);
+          }
+          if (first < last) extents.set(key, [host, sessionId, first, last]);
+        };
         if (sessionCut.sessions?.length !== 0) {
           operation = "reading activity";
           for await (const row of sources.activity(sessionCut, signal)) {
             signal.throwIfAborted();
             activity.run(row.host, row.sessionId, row.at, row.count);
           }
+        }
+        const spanCut =
+          readProofs && delta ? { ...sessionCut, sessions: spanRefreshKeys.all() } : sessionCut;
+        if (spanCut.sessions?.length !== 0) {
           const observe = createSpanStager(db);
-          const spans = new Map<string, TranscriptSpan>();
           if (sources.transcriptSpans) {
             operation = "reading transcript spans";
-            for await (const row of sources.transcriptSpans(sessionCut, signal)) {
+            for await (const row of sources.transcriptSpans(spanCut, signal)) {
               signal.throwIfAborted();
               const key = `${row.host}\u0000${row.sessionId}`;
               if (spans.has(key)) throw new Error("A transcript span repeats a session.");
@@ -680,19 +886,16 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
               observe(row.host, row.sessionId, row.from, row.to + 1);
             }
           }
+        }
+        const intervalCut = readProofs ? { ...sessionCut, sessions: freshKeys } : sessionCut;
+        if (intervalCut.sessions?.length !== 0) {
           operation = "reading classifier intervals";
-          const stageWork = createWorkStager(db, from, to);
           const seen = new Set<string>();
-          // The extent of each session's intervals joins its observed span only once the
-          // generation counts its work; a session whose read intervals are not the certified
-          // revision is not counted, so they must not stretch its span.
-          extents.clear();
-          for await (const group of sources.intervals(sessionCut, signal)) {
+          for await (const group of sources.intervals(intervalCut, signal)) {
             signal.throwIfAborted();
             const key = `${group.host}\u0000${group.sessionId}`;
             if (seen.has(key)) throw new Error("The interval source repeated a session.");
             seen.add(key);
-            // No read uses the sums of a session whose classifier result this cut cannot certify.
             if (certifiable.get(group.host, group.sessionId)?.certified !== 1) continue;
             for (const revision of new Set(group.intervals.map((row) => row.revision ?? null)))
               intervalRevision.run(group.host, group.sessionId, revision);
@@ -703,17 +906,94 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
               group.classified,
               spans.get(key)
             );
-            let first = Number.POSITIVE_INFINITY;
-            let last = Number.NEGATIVE_INFINITY;
-            for (const row of group.intervals) {
-              first = Math.min(first, row.from);
-              last = Math.max(last, row.to);
-            }
-            if (first < last) extents.set(key, [group.host, group.sessionId, first, last]);
+            rememberExtent(key, group.host, group.sessionId, group.intervals);
           }
         }
         operation = "certifying measured sessions";
         certifySessions.run(delta === null ? 0 : 1);
+        if (sources.recoverableWork) {
+          if (readProofs) {
+            const missingFresh = freshKeys.filter(
+              ({ host, sessionId }) => !stagedWorkCoverage.get(host, sessionId)
+            );
+            for (const proof of (await readRecoveryCatalog(missingFresh)).values())
+              if (proof.completeThrough > from)
+                recoveryKeys.push({
+                  host: proof.host,
+                  sessionId: proof.sessionId,
+                  revision: proof.revision,
+                });
+          }
+          operation = "recovering classifier intervals";
+          const sessions = readProofs
+            ? recoveryKeys
+            : recoverableSessions.all(delta === null ? 0 : 1).map(({ host, sessionId, revision }) => ({
+                host,
+                sessionId,
+                ...(revision === null ? {} : { revision }),
+              }));
+          const wanted = new Set(sessions.map(({ host, sessionId }) => `${host}\u0000${sessionId}`));
+          const recoveryRevisions = new Map(
+            recoveryKeys.map(({ host, sessionId, revision }) => [`${host}\u0000${sessionId}`, revision])
+          );
+          if (sessions.length > 0)
+            for await (const group of sources.recoverableWork({ ...cut, sessions }, signal)) {
+              signal.throwIfAborted();
+              const { host, sessionId, completeThrough } = group;
+              const key = `${host}\u0000${sessionId}`;
+              if (
+                !wanted.delete(key) ||
+                !Number.isSafeInteger(completeThrough) ||
+                completeThrough >= observedAt
+              )
+                throw new Error("Invalid recovered classifier group.");
+              const end = Math.min(to, completeThrough);
+              if (end <= from) continue;
+              const intervals = group.intervals
+                .filter((row) => row.from < end && row.to > from)
+                .map((row) => (row.to <= end ? row : { ...row, to: end }));
+              if (intervals.length === 0) continue;
+              const effectiveRevision = intervals[0]?.revision;
+              if (
+                !effectiveRevision ||
+                group.intervals.some((row) => row.revision !== effectiveRevision)
+              )
+                throw new Error("A recovered interval group must have one classifier revision.");
+              if (readProofs) {
+                const limit = recoveryRevisions.get(key);
+                if (!limit || !/^\d+$/.test(effectiveRevision) || BigInt(effectiveRevision) > BigInt(limit))
+                  throw new Error("A recovered interval group exceeded its revision limit.");
+                if (effectiveRevision !== limit && delta) {
+                  const saved = savedWorkProof.get(host, sessionId);
+                  const proof = { host, sessionId, revision: effectiveRevision, completeThrough };
+                  if (saved && keepRecovered(proof, saved.savedRevision, saved.savedThrough)) {
+                    clearStagedWork.run(host, sessionId);
+                    extents.delete(key);
+                    continue;
+                  }
+                }
+              }
+              const span = spans.get(key);
+              clearStagedWork.run(host, sessionId);
+              stageWork(
+                host,
+                sessionId,
+                intervals,
+                { from: group.classified.from, to: Math.min(group.classified.to, completeThrough) },
+                span && { ...span, to: Math.min(span.to, end) }
+              );
+              recoveredCoverage.run(host, sessionId, completeThrough);
+              revision.run(0, 0, host, sessionId, effectiveRevision);
+              rememberExtent(key, host, sessionId, intervals);
+            }
+        }
+        if (readProofs) {
+          const observe = createSpanStager(db);
+          for (const { host, sessionId } of changedRetainedWork.all()) {
+            const extent = savedWorkExtent(host, sessionId);
+            if (extent) observe(host, sessionId, extent.from, extent.to);
+          }
+        }
         if (extents.size > 0) {
           const observe = createSpanStager(db);
           for (const { host, sessionId } of countedSessions.all()) {

@@ -110,7 +110,7 @@ try {
   const issueHoursSummary = String(
     await evaluate(`document.querySelector('section[aria-label="Issue hours"] p')?.innerText`)
   );
-  assert.match(issueHoursSummary, /4\.6 h of 2,?170 h active effort/);
+  assert.match(issueHoursSummary, /4\.6 h of 2,?170 h measured active effort/);
   assert.match(issueHoursSummary, /1,?244 of 2,?682 sessions/);
   assert.doesNotMatch(issueHoursSummary, /not measured yet/);
   assert.match(
@@ -489,8 +489,9 @@ try {
   const singularIssueHours = String(
     await evaluate(`document.querySelector('section[aria-label="Issue hours"] p')?.innerText`)
   );
-  assert.match(singularIssueHours, /1 h of 1\.5 h active effort/);
+  assert.match(singularIssueHours, /1 h of 1\.5 h measured active effort/);
   assert.match(singularIssueHours, /1 of 2 sessions/);
+  assert.match(singularIssueHours, /0\.5 h left out of the split/);
   await browser("click", 'section[aria-label="Issue hours"] details.coverage summary');
   await text("1 session not measured yet.");
   const coverageOverhang = await evaluate(`(() => {
