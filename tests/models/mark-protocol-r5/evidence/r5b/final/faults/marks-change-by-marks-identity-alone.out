@@ -1,3 +1,4 @@
+commit 7db408b24c185fbaaf60a8411f601416381f27be (mark_copy.qnt at this commit)
 
   mark_copy_test
     1) fanoutRepairAfterMarksRepairTest failed after 1 test(s)
@@ -6,7 +7,7 @@
 
   1) fanoutRepairAfterMarksRepairTest:
        Error [QNT508]: Expect condition does not hold true
-        at <scratch>/tree/tests/models/mark-protocol-r5/mark_copy_test.qnt:487:42
+        at <scratch>/r5b/final6/faults/tree.lU5FbJ/tests/models/mark-protocol-r5/mark_copy_test.qnt:487:42
         487:   run fanoutRepairAfterMarksRepairTest = fanoutRepairAfterMarksRepairTest_3
                                                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
         488:     .then(ownerRepublish("T", true)).expect(tombstoneHolds)

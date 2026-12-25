@@ -1,3 +1,4 @@
+commit 7db408b24c185fbaaf60a8411f601416381f27be (mark_copy.qnt at this commit)
 Warning: --witnesses is deprecated. Declare observation definitions in the spec, or use --observation to stop at the first trace that reaches one.
 An example execution:
 
@@ -26316,26 +26317,26 @@ An example execution:
     }
 }
 
-[warning] No violation found, but no trace reached deposedWriteCopied, fencedApplyLanded, reconDeletedRecord, tombstoneGone, pendingSetAgain (4317ms at 46 traces/second).
+[warning] No violation found, but no trace reached deposedWriteCopied, fencedEndLanded, fencedApplyLanded, reconDeletedRecord, tombstoneGone, pendingSetAgain (3524ms at 57 traces/second).
 Checked invariants: settledAgree, appliedOnlyLive, endedIsTrue, believedMarkStands, clearedEndHolds, refusedNeverStands, tombstoneHolds, claimsKeptWhileStanding, recordAfterKey, versionRises, noDeposedCopy, caseMOnlyWithoutHead, refusedNotForward, priorKeepsTombstone
 Trace length statistics: max=41, min=41, average=41.00
 You may increase --max-samples and --max-steps.
 Use --verbosity to produce more (or less) output.
 Observations:
 deposedWriteCopied was observed in 0 trace(s) out of 200 explored (0.00%)
-fencedEndLanded was observed in 2 trace(s) out of 200 explored (1.00%)
+fencedEndLanded was observed in 0 trace(s) out of 200 explored (0.00%)
 fencedApplyLanded was observed in 0 trace(s) out of 200 explored (0.00%)
-createWrittenBack was observed in 5 trace(s) out of 200 explored (2.50%)
+createWrittenBack was observed in 3 trace(s) out of 200 explored (1.50%)
 raiseWrittenBack was observed in 1 trace(s) out of 200 explored (0.50%)
 refusedWriteBack was observed in 200 trace(s) out of 200 explored (100.00%)
-forwardUnderGate was observed in 115 trace(s) out of 200 explored (57.50%)
+forwardUnderGate was observed in 120 trace(s) out of 200 explored (60.00%)
 reconDeletedRecord was observed in 0 trace(s) out of 200 explored (0.00%)
 tombstoneGone was observed in 0 trace(s) out of 200 explored (0.00%)
-restoreWakeRepublished was observed in 187 trace(s) out of 200 explored (93.50%)
+restoreWakeRepublished was observed in 188 trace(s) out of 200 explored (94.00%)
 pendingSetAgain was observed in 0 trace(s) out of 200 explored (0.00%)
-endRetryLanded was observed in 17 trace(s) out of 200 explored (8.50%)
+endRetryLanded was observed in 14 trace(s) out of 200 explored (7.00%)
 deposedLanded was observed in 5 trace(s) out of 200 explored (2.50%)
-mEndNoHead was observed in 3 trace(s) out of 200 explored (1.50%)
-notOwner was observed in 15 trace(s) out of 200 explored (7.50%)
-refusedFullUnderGate was observed in 44 trace(s) out of 200 explored (22.00%)
-otherBindingReleased was observed in 33 trace(s) out of 200 explored (16.50%)
+mEndNoHead was observed in 4 trace(s) out of 200 explored (2.00%)
+notOwner was observed in 14 trace(s) out of 200 explored (7.00%)
+refusedFullUnderGate was observed in 48 trace(s) out of 200 explored (24.00%)
+otherBindingReleased was observed in 32 trace(s) out of 200 explored (16.00%)

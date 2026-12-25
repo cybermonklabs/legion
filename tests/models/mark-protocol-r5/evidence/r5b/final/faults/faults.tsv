@@ -1,3 +1,4 @@
+commit 7db408b24c185fbaaf60a8411f601416381f27be (mark_copy.qnt at this commit)
 copy-batch-without-owner-key	noDeposedCopy	deposedCopyRefusedTest
 record-put-without-cas	versionRises	deposedRecordRefusedTest
 fence-ends-with-live-head	caseMOnlyWithoutHead	fencedApplyWithHeadTest
@@ -7,5 +8,8 @@ missing-record-forward-whatever-changed	tombstoneHolds	fanoutRepairKeepsDeletedT
 writeback-tombstone-of-refused-create	endedIsTrue	refusedRetryAnsweredRefusedTest
 fanout-alone-tombstone-deletes	believedMarkStands	tombstoneFanoutAloneTest
 claims-end-by-n-alone	claimsKeptWhileStanding	otherBindingReturnTest
+reconcile-leaves-record-without-copy	settledAgree	fanoutRepairRewritesCopiesTest
+repair-inside-reconcile-unexempt	tombstoneHolds	fanoutRepairInsideMarksReconcileTest
+copy-batch-without-owner-key-after-restore	noDeposedCopy	deposedCopyAfterRestoreTakeoverTest
 prior-of-live-copy-absent	priorKeepsTombstone	replayOverLiveCopyTest
 marks-change-by-marks-identity-alone	tombstoneHolds	fanoutRepairAfterMarksRepairTest

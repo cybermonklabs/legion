@@ -1,3 +1,4 @@
+commit 7db408b24c185fbaaf60a8411f601416381f27be (mark_copy.qnt at this commit)
 
   mark_copy_test
     1) otherBindingReturnTest failed after 1 test(s)
@@ -6,22 +7,22 @@
 
   1) otherBindingReturnTest:
        Error [QNT508]: Expect condition does not hold true
-        at <scratch>/tree/tests/models/mark-protocol-r5/mark_copy_test.qnt:1173:37
-        1173:   action otherBindingReturnTest_3 = otherBindingReturnTest_2
+        at <scratch>/r5b/final6/faults/tree.ndogNf/tests/models/mark-protocol-r5/mark_copy_test.qnt:1267:37
+        1267:   action otherBindingReturnTest_3 = otherBindingReturnTest_2
                                                   ^^^^^^^^^^^^^^^^^^^^^^^^
-        1174:     .then(fanRecord).expect(claimsKeptWhileStanding)
+        1268:     .then(fanRecord).expect(claimsKeptWhileStanding)
               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-        1175:     .expect(allInvariants)
+        1269:     .expect(allInvariants)
               ^^^^^^^^^^^^^^^^^^^^^^^^^^
-        1176:     .then(fanAnswer).expect(claimsKeptWhileStanding)
+        1270:     .then(fanAnswer).expect(claimsKeptWhileStanding)
               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-        1177:     .expect(allInvariants)
+        1271:     .expect(allInvariants)
               ^^^^^^^^^^^^^^^^^^^^^^^^^^
-        1178:     .then(hear("S")).expect(claimsKeptWhileStanding)
+        1272:     .then(hear("S")).expect(claimsKeptWhileStanding)
               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-        1179:     .expect(allInvariants)
+        1273:     .expect(allInvariants)
               ^^^^^^^^^^^^^^^^^^^^^^^^^^
-        1180:     .then(rsDecides("S")).expect(claimsKeptWhileStanding)
+        1274:     .then(rsDecides("S")).expect(claimsKeptWhileStanding)
               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
     Use --seed=0x51a7 --match=otherBindingReturnTest to repeat.

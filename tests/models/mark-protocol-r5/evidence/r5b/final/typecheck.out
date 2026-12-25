@@ -1,0 +1,7 @@
+commit 7db408b24c185fbaaf60a8411f601416381f27be (mark_copy.qnt at this commit)
+== quint typecheck mark_copy.qnt
+exit=0
+== quint typecheck mark_copy_test.qnt
+exit=0
+== quint typecheck mark_copy_focus.qnt
+exit=0

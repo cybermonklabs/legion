@@ -36,7 +36,7 @@ the full role-service model of INFRA-7055's spec v88 "A marked holder (R11)" is 
 
 | Property | Kind | Meaning |
 | --- | --- | --- |
-| `settledAgree` | hold | Outside every write in progress, a record and its copy hold the same state, the copy at the record's version or above (a deposed create that lands before this process's own create leaves this process's copy one version higher; no rule rewrites a copy from an older record). |
+| `settledAgree` | hold | Outside every write in progress, a record and its copy hold the same state, the copy at the record's version or above. A record newer than its copy, or one with no copy key, is left out only while a read that rewrites its copy is still owed (a mark of the session not yet taken, an unanswered end key, or an answer the owner has not heard; spec v19 line 135, contract v3 row 3). |
 | `appliedOnlyLive` | hold | A mark is answered applied, and a fenced decision applies it, only where a live head names its owner and binding and no end of that N stands. |
 | `endedIsTrue` | hold | A mark answered ended names an end a record took, an end key of that N, or a record or tombstone of a newer binding. |
 | `believedMarkStands` | hold | A mark the owner was told applied, and has not ended, stands while the marks are current. |
@@ -46,7 +46,7 @@ the full role-service model of INFRA-7055's spec v88 "A marked holder (R11)" is 
 | `claimsKeptWhileStanding` | hold | Contract v3 row 10: the role service never takes another state as the end of a standing mark of the claims' binding. |
 | `recordAfterKey` | hold | A record ended by (a) or (b) never goes before its end key. |
 | `versionRises` | hold | No write lowers a record's version. |
-| `noDeposedCopy` | hold | A copy batch of a process that no longer holds the owner key never lands, but where it was in flight across a restore, repair or forced recovery of `envoy_fanout`: the new stream's sequences start again from the backup's, so it can land on a reused owner-key revision, as copy rules v7 line 9 and CR3 (line 310) draw, and the term settles it. |
+| `noDeposedCopy` | hold | A copy batch of a process that no longer holds the owner key never lands, but for a batch that was in flight across a restore, repair or forced recovery of `envoy_fanout`, until it lands, is refused or is lost: the new stream's sequences start again from the backup's, so it can land on a reused owner-key revision, as copy rules v7 line 9 and CR3 (line 310) draw, and the term settles it. A later deposed copy of the same session counts (copy rules line 16). |
 | `caseMOnlyWithoutHead` | hold | A fenced decision writes case m only where no live head names the owner and binding. |
 | `refusedNotForward` | hold | A refused mark's copy is written forward only after a new marks identity. |
 | `priorKeepsTombstone` | hold | A create over a live create copy keeps the older tombstone that copy holds as its `prior` (Q1 as decided, dispatch://INFRA-8633/comment/1d565e7a-688c-48a8-b022-c1942ff69dea). |
@@ -69,8 +69,9 @@ Witnesses: `deposedWriteCopied`, `fencedEndLanded`, `fencedApplyLanded`, `create
   `replayOverLiveCopyTest` with `replayOverLiveCopyTwinTest` (Q1 as decided), `fanoutRepairAfterMarksRepairTest`,
   `fanoutRepairTombDeletesLaterTest` and `fanoutRepairRefusedRaiseForwardTest` (Q2 as decided, with its two inferred
   cases), `reverseOrderRepairsTest` (INFRA-9512's reverse order), `forwardEndClockTest` (spec v19 line 122) and
-  `deposedCopyAcrossRestoreTest` with `deposedCopyAcrossRepairTest` (CR3). Every run checks every invariant after
-  every step.
+  `deposedCopyAcrossRestoreTest`, `deposedCopyAcrossRepairTest` and `deposedCopyAfterRestoreTakeoverTest` (CR3 and
+  copy rules line 16), and `fanoutRepairInsideMarksReconcileTest` (finding A, CR76). Every run checks every invariant
+  after every step.
 - `faults/*.patch` named in `tools/copy-faults.json` (from `tools/mkcopyfaults.py`): each plants one control of the
   sources, with the property it violates and the run that fails on it; `claims-end-by-n-alone` is the v3 case's control.
   `tools/runcopyfaults.sh` applies each in a copy and runs its run.

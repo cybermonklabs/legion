@@ -1,0 +1,4 @@
+commit 7db408b24c185fbaaf60a8411f601416381f27be (mark_copy.qnt at this commit)
+final-sim-1 seed=1 samples=300 steps=60 exit=0 
+final-sim-2 seed=2 samples=300 steps=60 exit=0 
+final-sim-3 seed=3 samples=300 steps=60 exit=0 

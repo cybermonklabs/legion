@@ -1,3 +1,4 @@
+commit 7db408b24c185fbaaf60a8411f601416381f27be (mark_copy.qnt at this commit)
 
   mark_copy_test
     1) fanoutRepairRaiseBackTest failed after 1 test(s)
@@ -6,30 +7,30 @@
 
   1) fanoutRepairRaiseBackTest:
        Error [QNT508]: Expect condition does not hold true
-        at <scratch>/tree/tests/models/mark-protocol-r5/mark_copy_test.qnt:1015:35
-        1015:   run fanoutRepairRaiseBackTest = fanoutRepairRaiseBackTest_2
+        at <scratch>/r5b/final6/faults/tree.3mZVJ4/tests/models/mark-protocol-r5/mark_copy_test.qnt:1109:35
+        1109:   run fanoutRepairRaiseBackTest = fanoutRepairRaiseBackTest_2
                                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^
-        1016:     .then(repairFanout).expect(refusedNotForward)
+        1110:     .then(repairFanout).expect(refusedNotForward)
               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-        1017:     .expect(allInvariants)
+        1111:     .expect(allInvariants)
               ^^^^^^^^^^^^^^^^^^^^^^^^^^
-        1018:     .then(fanStarts).expect(refusedNotForward)
+        1112:     .then(fanStarts).expect(refusedNotForward)
               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-        1019:     .expect(allInvariants)
+        1113:     .expect(allInvariants)
               ^^^^^^^^^^^^^^^^^^^^^^^^^^
-        1020:     .then(reconSettle("S")).expect(refusedNotForward)
+        1114:     .then(reconSettle("S")).expect(refusedNotForward)
               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-        1021:     .expect(allInvariants)
+        1115:     .expect(allInvariants)
               ^^^^^^^^^^^^^^^^^^^^^^^^^^
-        1022:     .then(reconSettle("T")).expect(refusedNotForward)
+        1116:     .then(reconSettle("T")).expect(refusedNotForward)
               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-        1023:     .expect(allInvariants)
+        1117:     .expect(allInvariants)
               ^^^^^^^^^^^^^^^^^^^^^^^^^^
-        1024:     .then(reconNextPass).expect(refusedNotForward)
+        1118:     .then(reconNextPass).expect(refusedNotForward)
               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-        1025:     .expect(allInvariants)
+        1119:     .expect(allInvariants)
               ^^^^^^^^^^^^^^^^^^^^^^^^^^
-        1026:     .then(reconSettle("S")).expect(refusedNotForward)
+        1120:     .then(reconSettle("S")).expect(refusedNotForward)
               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
     Use --seed=0x51a7 --match=fanoutRepairRaiseBackTest to repeat.

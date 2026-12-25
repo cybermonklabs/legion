@@ -1,0 +1,38 @@
+commit 7db408b24c185fbaaf60a8411f601416381f27be (mark_copy.qnt at this commit)
+
+  mark_copy_test
+    1) fanoutRepairRewritesCopiesTest failed after 1 test(s)
+
+  1 failed
+
+  1) fanoutRepairRewritesCopiesTest:
+       Error [QNT508]: Expect condition does not hold true
+        at <scratch>/r5b/final6/faults/tree.SCmEGH/tests/models/mark-protocol-r5/mark_copy_test.qnt:769:40
+        769:   run fanoutRepairRewritesCopiesTest = fanoutRepairRewritesCopiesTest_1
+                                                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        770:     .then(reconSettle("T")).expect(settledAgree)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        771:     .expect(allInvariants)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^
+        772:     .then(reconNextPass).expect(settledAgree)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        773:     .expect(allInvariants)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^
+        774:     .then(reconSettle("S")).expect(settledAgree)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        775:     .expect(allInvariants)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^
+        776:     .then(reconSettle("T")).expect(settledAgree)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        777:     .expect(allInvariants)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^
+        778:     .then(reconFinishes).expect(settledAgree)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        779:     .expect(allInvariants)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^
+        780:     .expect(agree(rec("S"), cpy("S")) and rec("S").has and not(own("S").wake))
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+    Use --seed=0x51a7 --match=fanoutRepairRewritesCopiesTest to repeat.
+
+error: Tests failed

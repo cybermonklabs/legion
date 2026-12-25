@@ -1,0 +1,38 @@
+commit 7db408b24c185fbaaf60a8411f601416381f27be (mark_copy.qnt at this commit)
+
+  mark_copy_test
+    1) deposedCopyAfterRestoreTakeoverTest failed after 1 test(s)
+
+  1 failed
+
+  1) deposedCopyAfterRestoreTakeoverTest:
+       Error [QNT508]: Expect condition does not hold true
+        at <scratch>/r5b/final6/faults/tree.m09hFK/tests/models/mark-protocol-r5/mark_copy_test.qnt:1683:45
+        1683:   run deposedCopyAfterRestoreTakeoverTest = deposedCopyAfterRestoreTakeoverTest_1
+                                                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        1684:     .then(reconSettle("S")).expect(noDeposedCopy)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        1685:     .expect(allInvariants)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^
+        1686:     .then(reconSettle("T")).expect(noDeposedCopy)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        1687:     .expect(allInvariants)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^
+        1688:     .then(reconFinishes).expect(noDeposedCopy)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        1689:     .expect(allInvariants)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^
+        1690:     .then(fanMark).expect(noDeposedCopy)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        1691:     .expect(allInvariants)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^
+        1692:     .then(takeover).expect(noDeposedCopy)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        1693:     .expect(allInvariants)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^
+        1694:     .then(resolve("T")).expect(noDeposedCopy)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+    Use --seed=0x51a7 --match=deposedCopyAfterRestoreTakeoverTest to repeat.
+
+error: Tests failed

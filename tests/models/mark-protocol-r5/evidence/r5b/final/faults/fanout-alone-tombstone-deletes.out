@@ -1,3 +1,4 @@
+commit 7db408b24c185fbaaf60a8411f601416381f27be (mark_copy.qnt at this commit)
 
   mark_copy_test
     1) tombstoneFanoutAloneTest failed after 1 test(s)
@@ -6,46 +7,46 @@
 
   1) tombstoneFanoutAloneTest:
        Error [QNT508]: Expect condition does not hold true
-        at <scratch>/tree/tests/models/mark-protocol-r5/mark_copy_test.qnt:834:34
-        834:   run tombstoneFanoutAloneTest = tombstoneFanoutAloneTest_3
+        at <scratch>/r5b/final6/faults/tree.GCN51H/tests/models/mark-protocol-r5/mark_copy_test.qnt:928:34
+        928:   run tombstoneFanoutAloneTest = tombstoneFanoutAloneTest_3
                                               ^^^^^^^^^^^^^^^^^^^^^^^^^^
-        835:     .then(fanAnswer).expect(believedMarkStands)
+        929:     .then(fanAnswer).expect(believedMarkStands)
              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-        836:     .expect(allInvariants)
+        930:     .expect(allInvariants)
              ^^^^^^^^^^^^^^^^^^^^^^^^^^
-        837:     .then(hear("S")).expect(believedMarkStands)
+        931:     .then(hear("S")).expect(believedMarkStands)
              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-        838:     .expect(allInvariants)
+        932:     .expect(allInvariants)
              ^^^^^^^^^^^^^^^^^^^^^^^^^^
-        839:     .then(repairFanout).expect(believedMarkStands)
+        933:     .then(repairFanout).expect(believedMarkStands)
              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-        840:     .expect(allInvariants)
+        934:     .expect(allInvariants)
              ^^^^^^^^^^^^^^^^^^^^^^^^^^
-        841:     .then(fanStarts).expect(believedMarkStands)
+        935:     .then(fanStarts).expect(believedMarkStands)
              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-        842:     .expect(allInvariants)
+        936:     .expect(allInvariants)
              ^^^^^^^^^^^^^^^^^^^^^^^^^^
-        843:     .then(reconSettle("S")).expect(believedMarkStands)
+        937:     .then(reconSettle("S")).expect(believedMarkStands)
              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-        844:     .expect(allInvariants)
+        938:     .expect(allInvariants)
              ^^^^^^^^^^^^^^^^^^^^^^^^^^
-        845:     .then(reconSettle("T")).expect(believedMarkStands)
+        939:     .then(reconSettle("T")).expect(believedMarkStands)
              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-        846:     .expect(allInvariants)
+        940:     .expect(allInvariants)
              ^^^^^^^^^^^^^^^^^^^^^^^^^^
-        847:     .then(reconNextPass).expect(believedMarkStands)
+        941:     .then(reconNextPass).expect(believedMarkStands)
              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-        848:     .expect(allInvariants)
+        942:     .expect(allInvariants)
              ^^^^^^^^^^^^^^^^^^^^^^^^^^
-        849:     .then(reconSettle("S")).expect(believedMarkStands)
+        943:     .then(reconSettle("S")).expect(believedMarkStands)
              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-        850:     .expect(allInvariants)
+        944:     .expect(allInvariants)
              ^^^^^^^^^^^^^^^^^^^^^^^^^^
-        851:     .then(reconSettle("T")).expect(believedMarkStands)
+        945:     .then(reconSettle("T")).expect(believedMarkStands)
              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-        852:     .expect(allInvariants)
+        946:     .expect(allInvariants)
              ^^^^^^^^^^^^^^^^^^^^^^^^^^
-        853:     .then(reconFinishes).expect(believedMarkStands)
+        947:     .then(reconFinishes).expect(believedMarkStands)
              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
     Use --seed=0x51a7 --match=tombstoneFanoutAloneTest to repeat.

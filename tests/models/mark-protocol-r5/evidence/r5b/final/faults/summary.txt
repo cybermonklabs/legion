@@ -1,0 +1,15 @@
+commit 7db408b24c185fbaaf60a8411f601416381f27be (mark_copy.qnt at this commit)
+fault copy-batch-without-owner-key run=deposedCopyRefusedTest exit=1 caught: noDeposedCopy fails
+fault record-put-without-cas run=deposedRecordRefusedTest exit=1 caught: versionRises fails
+fault fence-ends-with-live-head run=fencedApplyWithHeadTest exit=1 caught: caseMOnlyWithoutHead fails
+fault fence-applies-without-head run=fencedCaseMWithoutHeadTest exit=1 caught: appliedOnlyLive fails
+fault fanout-alone-writes-raise-forward run=fanoutRepairRaiseBackTest exit=1 caught: refusedNotForward fails
+fault missing-record-forward-whatever-changed run=fanoutRepairKeepsDeletedTest exit=1 caught: tombstoneHolds fails
+fault writeback-tombstone-of-refused-create run=refusedRetryAnsweredRefusedTest exit=1 caught: endedIsTrue fails
+fault fanout-alone-tombstone-deletes run=tombstoneFanoutAloneTest exit=1 caught: believedMarkStands fails
+fault claims-end-by-n-alone run=otherBindingReturnTest exit=1 caught: claimsKeptWhileStanding fails
+fault reconcile-leaves-record-without-copy run=fanoutRepairRewritesCopiesTest exit=1 caught: settledAgree fails
+fault repair-inside-reconcile-unexempt run=fanoutRepairInsideMarksReconcileTest exit=1 caught: tombstoneHolds fails
+fault copy-batch-without-owner-key-after-restore run=deposedCopyAfterRestoreTakeoverTest exit=1 caught: noDeposedCopy fails
+fault prior-of-live-copy-absent run=replayOverLiveCopyTest exit=1 caught: priorKeepsTombstone fails
+fault marks-change-by-marks-identity-alone run=fanoutRepairAfterMarksRepairTest exit=1 caught: tombstoneHolds fails

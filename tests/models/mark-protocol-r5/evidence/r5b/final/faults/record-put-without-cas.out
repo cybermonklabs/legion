@@ -1,3 +1,4 @@
+commit 7db408b24c185fbaaf60a8411f601416381f27be (mark_copy.qnt at this commit)
 
   mark_copy_test
     1) deposedRecordRefusedTest failed after 1 test(s)
@@ -6,18 +7,18 @@
 
   1) deposedRecordRefusedTest:
        Error [QNT508]: Expect condition does not hold true
-        at <scratch>/tree/tests/models/mark-protocol-r5/mark_copy_test.qnt:895:34
-        895:   run deposedRecordRefusedTest = deposedRecordRefusedTest_1
+        at <scratch>/r5b/final6/faults/tree.NXSoce/tests/models/mark-protocol-r5/mark_copy_test.qnt:989:34
+        989:   run deposedRecordRefusedTest = deposedRecordRefusedTest_1
                                               ^^^^^^^^^^^^^^^^^^^^^^^^^^
-        896:     .then(fanRecord).expect(versionRises)
+        990:     .then(fanRecord).expect(versionRises)
              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-        897:     .expect(allInvariants)
+        991:     .expect(allInvariants)
              ^^^^^^^^^^^^^^^^^^^^^^^^^^
-        898:     .then(fanAnswer).expect(versionRises)
+        992:     .then(fanAnswer).expect(versionRises)
              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-        899:     .expect(allInvariants)
+        993:     .expect(allInvariants)
              ^^^^^^^^^^^^^^^^^^^^^^^^^^
-        900:     .then(resolve("S")).expect(versionRises)
+        994:     .then(resolve("S")).expect(versionRises)
              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
     Use --seed=0x51a7 --match=deposedRecordRefusedTest to repeat.

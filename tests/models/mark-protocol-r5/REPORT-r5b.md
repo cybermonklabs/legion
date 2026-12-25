@@ -46,8 +46,8 @@ and restores.
 
 ## Scripted runs
 
-`quint test mark_copy_test.qnt --main mark_copy_test --max-samples 1 --seed 0x51a7`, all 43 runs together at the final
-model (`mark_copy.qnt` as of 06233b2d): 43 passing, exit 0. The
+`quint test mark_copy_test.qnt --main mark_copy_test --max-samples 1 --seed 0x51a7`, all 45 runs together at the final
+commit 7db408b2: 45 passing, exit 0 (evidence/r5b/final/test.out, which names the commit). The
 deposed-owner cases: `deposedCreateAppliedTest`, `deposedCreateAfterEndTest`, `fencedEndBeatsDeposedRaiseTest`,
 `noLiveHeadCaseMTest`, `notOwnerThenDeposedCreateTest`, `plainStartEndWaitsTest`, `crashRaiseBeforeRecordTest`. The
 refusals and retries: `refusedRaiseRewritesCopyTest`, `crashRefusedRaiseTakeoverTest`, `endRefusedRetriedTest`,
@@ -58,13 +58,14 @@ changed: `activationTermCopyTest`, `notOwnerTest`, `mEndNoHeadTest`, `moveBackCa
 `endBOverATest`, `refusedFullUnderGateTest`. One run for each fault, `otherBindingReturnTest`, and the runs of Q1 and
 Q2 as decided, the reverse order, the end clock and CR3: `replayOverLiveCopyTest`, `replayOverLiveCopyTwinTest`,
 `fanoutRepairAfterMarksRepairTest`, `fanoutRepairTombDeletesLaterTest`, `fanoutRepairRefusedRaiseForwardTest`,
-`reverseOrderRepairsTest`, `forwardEndClockTest`, `deposedCopyAcrossRestoreTest`, `deposedCopyAcrossRepairTest`.
+`reverseOrderRepairsTest`, `forwardEndClockTest`, `deposedCopyAcrossRestoreTest`, `deposedCopyAcrossRepairTest`,
+`deposedCopyAfterRestoreTakeoverTest` and finding A's `fanoutRepairInsideMarksReconcileTest`.
 
 ## Faults
 
 `tools/runcopyfaults.sh` applies each patch of `faults/` to a copy of the model directory and runs its scripted run
 (`quint test --match ^<run>$ --max-samples 1 --seed 0x51a7 --verbosity 3`); "caught" means the run exits 1 at an
-`expect` of its target property. All 11 caught, at the final model (evidence/r5b/final/faults/):
+`expect` of its target property. All 14 caught, at the final commit 7db408b2 (evidence/r5b/final/faults/):
 
 | Fault (the old or control rule) | Run | Property violated |
 | --- | --- | --- |
@@ -77,27 +78,30 @@ Q2 as decided, the reverse order, the end clock and CR3: `replayOverLiveCopyTest
 | `writeback-tombstone-of-refused-create` | `refusedRetryAnsweredRefusedTest` | `endedIsTrue` |
 | `fanout-alone-tombstone-deletes` | `tombstoneFanoutAloneTest` | `believedMarkStands` |
 | `claims-end-by-n-alone` | `otherBindingReturnTest` | `claimsKeptWhileStanding` |
+| `reconcile-leaves-record-without-copy` (a reconcile reads a record with no copy key and does not rewrite it) | `fanoutRepairRewritesCopiesTest` | `settledAgree` |
+| `repair-inside-reconcile-unexempt` (finding A's exemption clause removed) | `fanoutRepairInsideMarksReconcileTest` | `tombstoneHolds` |
+| `copy-batch-without-owner-key-after-restore` | `deposedCopyAfterRestoreTakeoverTest` | `noDeposedCopy` |
 | `prior-of-live-copy-absent` (Q1's old rule) | `replayOverLiveCopyTest` | `priorKeepsTombstone` |
 | `marks-change-by-marks-identity-alone` (Q2's old rule) | `fanoutRepairAfterMarksRepairTest` | `tombstoneHolds` |
 
 ## Simulation
 
-`tools/simcopy.sh . final-sim-<seed> <seed> 300 60`, every hold invariant named, at the final model: seeds 1, 2 and 3,
-300 samples of 60 steps each, no violation (exit 0; evidence/r5b/final/sim/). This is bounded random simulation, not an
-exhaustive check. Random runs seldom reach the deposed-owner paths: `raiseWrittenBack`, `reconDeletedRecord` and
-`endRetryLanded` were reached by none of the 900 traces, and `fencedApplyLanded`, `pendingSetAgain` and
-`deposedWriteCopied` by at most one or two. The scripted runs and the focused starts cover them.
+`tools/simcopy.sh . final-sim-<seed> <seed> 300 60`, every hold invariant named, at the final commit 7db408b2: seeds
+1, 2 and 3, 300 samples of 60 steps each, no violation (exit 0; evidence/r5b/final/sim/). This is bounded random
+simulation, not an exhaustive check. Random runs seldom reach the deposed-owner paths: `raiseWrittenBack`,
+`reconDeletedRecord` and `endRetryLanded` were reached by none of the 900 traces, and `fencedApplyLanded`,
+`pendingSetAgain` and `deposedWriteCopied` were missed by at least one seed each. The scripted runs and the focused
+starts cover them.
 
 ## Focused simulation of the deposed-owner paths
 
-`mark_copy_focus.qnt` (from `tools/mkcopyfocus.py` and the 43 runs' ITF traces, written at 7c47b1f9, before the last
-two fixes: the write-back after a compare-and-set refusal and the end-intent exemption) puts the state of eleven
-scripted runs, right after a named step, into eleven init actions inside the deposed-owner, refusal and recovery paths.
-The types did not change since, so the starts are states of the final model too. `tools/focuscopy.sh . <out> 81 200 40`
-simulates from each, 200 samples of 40 steps, seeds 81 to 91, with every hold invariant: all eleven hold at the final
-model (exit 0; evidence/r5b/final/focus/), and between them they reach every witness (`raiseWrittenBack` 61 traces from
-`initRaiseCopiedCrash`, `reconDeletedRecord` 97 from `initMarksRepairedTomb`, `endRetryLanded` 17 from
-`initEndAndRaiseRefused`, `deposedWriteCopied` 1 to 4 from each of six starts).
+`mark_copy_focus.qnt` (from `tools/mkcopyfocus.py` and the 45 runs' ITF traces at 7db408b2; regenerating it there left
+it unchanged) puts the state of eleven scripted runs, right after a named step, into eleven init actions inside the
+deposed-owner, refusal and recovery paths. `tools/focuscopy.sh . <out> 81 200 40` simulates from each, 200 samples of
+40 steps, seeds 81 to 91, with every hold invariant: all eleven hold at the final commit 7db408b2 (exit 0;
+evidence/r5b/final/focus/), and between them they reach every witness (`raiseWrittenBack` 120 traces from six starts,
+`reconDeletedRecord` 97 from `initMarksRepairedTomb`, `endRetryLanded` 16 from three starts, `deposedWriteCopied` 18
+from six starts).
 
 Fix 1 below predates the write-back after a compare-and-set refusal (finding B): with that write-back the state it
 describes no longer arises, and the relaxed `agree` stays as it is.
@@ -278,10 +282,11 @@ row 10, is owned by INFRA-9604 (task mark-model). Its inputs from this round:
   an ended record that a forward write brings back waits `EndKeyKeep` from that write before fan-out deletes it.
 - `priorOf` follows the Q1 decision. Before it, the model read spec v19 line 125 as "absent" for a live copy; the
   sentence can also be read as "the state before the mark", which is what the decision chose.
-- The applied answer after a create's or raise's record write (`fanAnswer`'s `val ok = liveHead(...)`, line 498 at
-  6400791e) asks for a live head of the mark's binding (`liveHead`). The spec states that binding test only for a
-  pending view's decision (spec v19 line 135); after a plain write it asks for no head test. Loosened to the spec
-  (`val ok = not(endStands(...))`, a scratch patch), all 43 scripted runs still pass, so no run depends on it.
+- The applied answer after a create's or raise's record write (`fanAnswer`'s `val ok = liveHead(...)`, line 519 at
+  7db408b2, 498 at 6400791e) asks for a live head of the mark's binding (`liveHead`). The spec states that binding test
+  only for a pending view's decision (spec v19 line 135); after a plain write it asks for no head test. Loosened to the
+  spec (`val ok = not(endStands(...))`, a scratch patch) at 7db408b2, all 45 scripted runs still pass, so no run
+  depends on it (evidence/r5b/final/line498-loosened.out).
 - Left out (r5b-differences.md B13): `held.<sid>`, `markheld.<sid>`, unreadable keys, `reconcile-gen` and the fence F,
   `wake-key`, the repair's counts and `restored`, the first turn-on and the marks-off setting, the end key's raw-block
   checks, the contexts' absence rules, the wakes, more than one partition.
@@ -314,13 +319,15 @@ issue's pod, at the final model unless named otherwise. Paths are relative to `t
 | Command | Exit | Result |
 | --- | --- | --- |
 | `sha256sum -c` on `quint-linux-amd64` and the evaluator tarball | 0 | both digests match |
-| `quint typecheck mark_copy.qnt` | 0 | evidence/r5b/final/final-typecheck.out |
-| `quint typecheck mark_copy_focus.qnt` | 0 | |
-| `quint test mark_copy_test.qnt --main mark_copy_test --max-samples 1 --seed 0x51a7` | 0 | 43 passing (evidence/r5b/final/final-test.out) |
-| `tools/runcopyfaults.sh <out>` (from the repository root) | 0 | 11 faults, each run exit 1, each caught on its target property |
-| `tools/focuscopy.sh . <out> 81 200 40` | 0 | 11 starts, every hold invariant holds |
-| `tools/simcopy.sh . final-sim-<s> <s> 300 60`, s = 1, 2, 3 | 0 | no violation |
-| `quint test ... --match '^reverseOrderRepairsTest$' --out-itf`, model as is and with the symmetric rule (scratch) | 0, 0 | identical traces, 44 states |
-| `quint test ... --match '^deposedCopyAcross(Restore\|Repair)Test$'`, with and without `acrossRestore` (scratch) | 0, 1 | pass with it, QNT508 without (evidence/r5b/across/) |
-| `quint test mark_copy_test.qnt ...`, `fanAnswer`'s head test loosened to the spec (scratch) | 0 | 43 passing |
+| `quint typecheck` of `mark_copy.qnt`, `mark_copy_test.qnt` and `mark_copy_focus.qnt` | 0 | evidence/r5b/final/typecheck.out |
+| `quint test mark_copy_test.qnt --main mark_copy_test --max-samples 1 --seed 0x51a7` | 0 | 45 passing (evidence/r5b/final/test.out) |
+| `tools/runcopyfaults.sh <out>` (from the repository root) | 0 | 14 faults, each run exit 1, each caught on its target property (evidence/r5b/final/faults/) |
+| `tools/focuscopy.sh . <out> 81 200 40` | 0 | 11 starts, every hold invariant holds (evidence/r5b/final/focus/) |
+| `tools/simcopy.sh . final-sim-<s> <s> 300 60`, s = 1, 2, 3 | 0 | no violation (evidence/r5b/final/sim/) |
+| `quint test ...` with `fanAnswer`'s head test loosened to the spec (scratch) | 0 | 45 passing (evidence/r5b/final/line498-loosened.out) |
+| `go -C tools run ./models/cmd/models validate` (repository root, the entry added to `tests/models/manifest.json` in the scratch tree only) | 0 | manifest: valid (26 models) (evidence/r5b/final/validate.out) |
+| `quint test ... --match '^reverseOrderRepairsTest$' --out-itf`, model as is and with the symmetric rule (scratch, at aa821efb) | 0, 0 | identical traces, 44 states |
+| `quint test ... --match '^deposedCopyAcross(Restore\|Repair)Test$'`, with and without `acrossRestore` (scratch, at a6e1d7f9) | 0, 1 | pass with it, QNT508 without (evidence/r5b/across/) |
 | `tools/mkarchive5b.sh <out>` | 0 | `mark-protocol-model-r5b.tar.gz` and its sha256 |
+
+Every output in evidence/r5b/final/ starts with the line naming the commit it ran at, 7db408b2.

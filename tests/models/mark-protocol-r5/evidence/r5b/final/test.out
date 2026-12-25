@@ -1,3 +1,4 @@
+commit 7db408b24c185fbaaf60a8411f601416381f27be (mark_copy.qnt at this commit)
 
   mark_copy_test
     ok deposedCreateAppliedTest passed 1 test(s)
@@ -26,6 +27,7 @@
     ok restoreEndsRepublishTest passed 1 test(s)
     ok forcedBothKeepsEndTest passed 1 test(s)
     ok fanoutRepairRewritesCopiesTest passed 1 test(s)
+    ok fanoutRepairInsideMarksReconcileTest passed 1 test(s)
     ok tombstoneFanoutAloneTest passed 1 test(s)
     ok deposedCopyRefusedTest passed 1 test(s)
     ok deposedRecordRefusedTest passed 1 test(s)
@@ -43,5 +45,7 @@
     ok reverseOrderRepairsTest passed 1 test(s)
     ok deposedCopyAcrossRestoreTest passed 1 test(s)
     ok deposedCopyAcrossRepairTest passed 1 test(s)
+    ok deposedCopyAfterRestoreTakeoverTest passed 1 test(s)
 
-  43 passing (215284ms)
+  45 passing (275037ms)
+exit=0

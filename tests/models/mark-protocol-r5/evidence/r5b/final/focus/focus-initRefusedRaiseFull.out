@@ -1,3 +1,4 @@
+commit 7db408b24c185fbaaf60a8411f601416381f27be (mark_copy.qnt at this commit)
 Warning: --witnesses is deprecated. Declare observation definitions in the spec, or use --observation to stop at the first trace that reaches one.
 An example execution:
 
@@ -26629,7 +26630,7 @@ An example execution:
     }
 }
 
-[warning] No violation found, but no trace reached deposedWriteCopied, fencedApplyLanded, reconDeletedRecord, endRetryLanded (5395ms at 37 traces/second).
+[warning] No violation found, but no trace reached deposedWriteCopied, fencedApplyLanded, reconDeletedRecord, endRetryLanded (3903ms at 51 traces/second).
 Checked invariants: settledAgree, appliedOnlyLive, endedIsTrue, believedMarkStands, clearedEndHolds, refusedNeverStands, tombstoneHolds, claimsKeptWhileStanding, recordAfterKey, versionRises, noDeposedCopy, caseMOnlyWithoutHead, refusedNotForward, priorKeepsTombstone
 Trace length statistics: max=41, min=41, average=41.00
 You may increase --max-samples and --max-steps.
