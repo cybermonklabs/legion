@@ -589,6 +589,24 @@ func TestATaskWaitKeepsTheIssueSlotUntilTheOtherTasksWait(t *testing.T) {
 		}); err != nil {
 		t.Fatalf("start the plan's first steps: %v", err)
 	}
+	var stored *record.StoredPlan
+	if err := store.TransactWith(r.ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		stored, err = r.records.Plan(ctx, tx, leftRoot, issue.Generation)
+		return err
+	}); err != nil || stored == nil {
+		t.Fatalf("read the started plan: present %t, error %v", stored != nil, err)
+	}
+	for _, id := range []string{"dependencies", "package"} {
+		task, ok := stored.TaskOf(id)
+		if !ok || task.StepWait != record.StepWaitJoin || task.JoinAttempt == 0 || len(task.Needs) != 0 {
+			t.Fatalf("task %s = %+v, want an independent task waiting for its branch join", id, task)
+		}
+		applyFact(t, r.pool, "outbox", "wait-test-joined-"+id, intake.TaskJoined{
+			Issue: leftRoot, Generation: issue.Generation, Task: id, Branch: task.BranchOf(leftRoot),
+			Attempt: task.JoinAttempt,
+		}, r.engine)
+	}
 	if held := slotHolders(t, r.pool); !slices.Equal(held, []string{leftRoot}) {
 		t.Fatalf("slot holders before declaring any waits = %v, want [%s]", held, leftRoot)
 	}
