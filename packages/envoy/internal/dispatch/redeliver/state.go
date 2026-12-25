@@ -122,7 +122,7 @@ func writeState(kv bus.KeyValue, key string, value any, revision uint64) (uint64
 	}
 	if revision == 0 {
 		created, err := kv.Create(key, data)
-		return created, bus.ExpectedEmptyRefusal("KV_"+kv.Bucket(), "$KV."+kv.Bucket()+"."+key, err)
+		return created, kv.ExpectedEmptyRefusal(key, err)
 	}
 	return kv.Update(key, data, revision)
 }

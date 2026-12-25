@@ -9,12 +9,15 @@ import (
 	"sync/atomic"
 	"testing"
 
+	natsgo "github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 type roleClaimRetryRig struct {
@@ -27,9 +30,9 @@ type roleClaimRetryRig struct {
 	raced    atomic.Bool
 }
 
-func newRoleClaimRetryRig(t *testing.T, sessionIDs ...string) *roleClaimRetryRig {
+func newRoleClaimRetryRig(t *testing.T, url string, sessionIDs ...string) *roleClaimRetryRig {
 	t.Helper()
-	relay := startListenerRelay(t, testnats.URL(t))
+	relay := startListenerRelay(t, url)
 	client, err := bus.ConnectOwningStream([]string{relay.relayed}, bus.WithReplicas(1))
 	if err != nil {
 		t.Fatalf("connect the listener's bus through the relay: %v", err)
@@ -125,7 +128,7 @@ func TestARoleClaimWhoseRecordIsReplacedUnderItIsDecidedAgainOnTheRecordThatStan
 		lapsed   = "ses_retry_lapsed"
 		role     = "legion-retry-decided-again"
 	)
-	rig := newRoleClaimRetryRig(t, claimant)
+	rig := newRoleClaimRetryRig(t, testnats.URL(t), claimant)
 	rig.landsDuringTheClaimsWrite(claimant, lapsed, role)
 
 	recorder := rig.claim(fmt.Sprintf(`{"session_id":%q,"role":%q,"soft":true,"client_instance_id":%q}`, claimant, role, "ci_retry_claimant"))
@@ -152,7 +155,7 @@ func TestARoleClaimStatingItsOwnRevisionIsRefusedWhenItsRecordMovesAndIsNeverDec
 		winner   = "ses_conditional_winner"
 		role     = "legion-retry-caller-precondition"
 	)
-	rig := newRoleClaimRetryRig(t, claimant)
+	rig := newRoleClaimRetryRig(t, testnats.URL(t), claimant)
 	if _, _, err := rig.outside.SetRole(seeded, "other-machine", role, false); err != nil {
 		t.Fatalf("seed %s's claim on %s: %v", seeded, role, err)
 	}
@@ -198,7 +201,7 @@ func TestARoleClaimWhoseWriteIsAnsweredUnknownIsAnsweredUnavailableAndHoldsNothi
 				released = "ses_unknown_released"
 				role     = "legion-unknown-write"
 			)
-			rig := newRoleClaimRetryRig(t, claimant)
+			rig := newRoleClaimRetryRig(t, testnats.URL(t), claimant)
 			rig.releasedDuringTheClaimsWrite(role, released)
 
 			recorder := rig.claim(fmt.Sprintf(`{"session_id":%q,"role":%q,"soft":%t,"client_instance_id":"ci_unknown_claimant"}`, claimant, role, soft))
@@ -207,17 +210,76 @@ func TestARoleClaimWhoseWriteIsAnsweredUnknownIsAnsweredUnavailableAndHoldsNothi
 				t.Fatalf("%s whose write the stream refused over a release made under it: status %d, Retry-After %q, body %s; want 503 with Retry-After 1, never a grant",
 					name, recorder.Code, recorder.Header().Get("Retry-After"), recorder.Body.String())
 			}
-			var answer struct {
-				Error string `json:"error"`
-			}
+			var answer listenerwire.APIError
 			if err := json.Unmarshal(recorder.Body.Bytes(), &answer); err != nil {
 				t.Fatalf("decode the answer %s: %v", recorder.Body.String(), err)
 			}
-			if !strings.Contains(answer.Error, bus.ErrWriteUnknown.Error()) {
-				t.Fatalf("the 503 says %q, want the guard's unknown answer (%v)", answer.Error, bus.ErrWriteUnknown)
+			if answer.Code != listenerwire.CodeRoleClaimNotWritten || !strings.Contains(answer.Error, bus.ErrWriteUnknown.Error()) {
+				t.Fatalf("the 503 is %+v, want code %q and the guard's unknown answer (%v)", answer, listenerwire.CodeRoleClaimNotWritten, bus.ErrWriteUnknown)
 			}
 			if claim := rig.standingClaim(role); claim.HolderSessionID != "" {
 				t.Fatalf("%s is held by %q at revision %d after the claim's write was answered unknown, want no holder", role, claim.HolderSessionID, claim.Revision)
+			}
+		})
+	}
+}
+
+func TestARoleClaimTheGuardDidNotWriteCanBeRetriedWithoutAHolderCondition(t *testing.T) {
+	t.Parallel()
+	const claimant, role = "ses_guard_refused_claimant", "legion-guard-refused-claim"
+	for _, fault := range []struct {
+		name string
+		err  error
+	}{
+		{"unreadable", bus.ErrUnreadableSubject},
+		{"leaderless", bus.ErrNoLeaderAnswer},
+	} {
+		t.Run(fault.name, func(t *testing.T) {
+			t.Parallel()
+			for _, claim := range []struct {
+				name, body string
+			}{
+				{"outright", ""},
+				{"soft", `,"soft":true`},
+				{"conditional", `,"if_claim_revision":0`},
+			} {
+				t.Run(claim.name, func(t *testing.T) {
+					t.Parallel()
+					url := testnats.URL(t)
+					if fault.err == bus.ErrUnreadableSubject {
+						url, _ = testnats.StartRefusingAtZero(t, "$KV."+bus.RoleClaimBucket+"."+role)
+					}
+					proxy := testnats.StartUnansweredRelayOn(t, url, "$JS.API.STREAM.INFO.KV_"+bus.RoleClaimBucket)
+					rig := newRoleClaimRetryRig(t, proxy.URL(), claimant)
+					if fault.err == bus.ErrNoLeaderAnswer {
+						conn := testnats.Connect(t, url)
+						if _, err := conn.Subscribe("leaderless.claim.guard", func(msg *natsgo.Msg) {
+							_ = msg.Respond([]byte(`{"config":{"num_replicas":3},"state":{"messages":0},"cluster":{}}`))
+						}); err != nil {
+							t.Fatal(err)
+						}
+						if err := conn.Flush(); err != nil {
+							t.Fatal(err)
+						}
+						proxy.Misdirect(0, 4, "leaderless.claim.guard")
+					}
+					recorder := httptest.NewRecorder()
+					request := httptest.NewRequest(http.MethodPost, "/v1/roles/set",
+						strings.NewReader(fmt.Sprintf(`{"session_id":%q,"role":%q,"client_instance_id":"ci_guard_refused"%s}`, claimant, role, claim.body)))
+					rig.set.ServeHTTP(recorder, request)
+					var answer listenerwire.APIError
+					if err := json.Unmarshal(recorder.Body.Bytes(), &answer); err != nil {
+						t.Fatalf("decode the claim's answer: %v", err)
+					}
+					if recorder.Code != http.StatusServiceUnavailable || recorder.Header().Get("Retry-After") != "1" ||
+						answer.Code != listenerwire.CodeRoleClaimNotWritten || !strings.Contains(answer.Error, fault.err.Error()) {
+						t.Fatalf("claim answered status %d, Retry-After %q, %+v; want 503, Retry-After 1, code %q and %v",
+							recorder.Code, recorder.Header().Get("Retry-After"), answer, listenerwire.CodeRoleClaimNotWritten, fault.err)
+					}
+					if held := rig.standingClaim(role); held.HolderSessionID != "" {
+						t.Fatalf("the refused claim holds role %s as %+v, want no holder", role, held)
+					}
+				})
 			}
 		})
 	}
