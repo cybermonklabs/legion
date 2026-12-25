@@ -176,7 +176,7 @@ Restore slot ownership or the failing dependency before increasing load.
 No replica has held a slot for one minute, and at least one replica is not waiting at its start.
 Read `envoy_catchup_slots_held` and `envoy_catchup_start_waiting` on every replica.
 All replicas waiting at start is suppressed; one waiting replica does not suppress stopped or hub-refused replicas.
-Inspect hub-check verdicts, the pinned connection, lease renewals and the start checks for Dispatch's native removal step and fan-out ownership.
+Inspect hub-check verdicts, the pinned connection, lease renewals and the start checks for Dispatch's native removal step, fan-out ownership and the context bucket's recovery records.
 Repair the refusing dependency or restore serving replicas; do not mark a hub refusal as a start wait.
 
 ### EnvoyCatchupCollectionPassUnfinished

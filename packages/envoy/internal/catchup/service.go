@@ -141,8 +141,8 @@ type Service struct {
 	// sweepWatermarks is nil in the program, which binds no reader, so a role predecessor that
 	// only the watermark explains answers unavailable (sweepWatermark).
 	sweepWatermarks SweepWatermarkReader
-	// step and ownership are the facts the start check reads (startCheck), and startWaiting the
-	// envoy_catchup_start_waiting gauge.
+	// step and ownership are two of the facts the start check reads (startCheck), and startWaiting
+	// the envoy_catchup_start_waiting gauge.
 	step         DispatchStep
 	ownership    PartitionOwnership
 	startWaiting atomic.Int64
@@ -411,7 +411,7 @@ func New(cfg Config) (*Service, error) {
 		return int64(s.slots.held(slotClock.Now()))
 	})
 	s.onStopServing(func(context.Context) { s.goTracked(s.dropWork) })
-	s.registry.NewGaugeFunc(StartWaitingSeries, "1 while the replica's hub check passes and it waits at its start for Dispatch to report its native removal step on or for fan-out to own its partitions, 0 otherwise.", func() int64 {
+	s.registry.NewGaugeFunc(StartWaitingSeries, "1 while the replica's hub check passes and it waits at its start for Dispatch to report its native removal step on, for fan-out to own its partitions or for the context bucket's recovery records to date a retirement, 0 otherwise.", func() int64 {
 		if s.causeHolds(servingHubCheck) {
 			return s.startWaiting.Load()
 		}
@@ -506,21 +506,22 @@ func (r *startRefusal) Unwrap() error { return r.err }
 // each new dial of the pinned one, waits for each store the service reads, reports healthy, and
 // starts following ENVOY_CONTROL's copies of the pass records (followPasses) before it serves
 // anything. Then it runs its start check once (startCheck): where Dispatch reports its native
-// removal step on and fan-out owns its partitions, it stores catch-up's served marker (writeServed)
-// while the hub check passes, and where that store stands it serves its endpoints, starts taking
-// requests from the queue's durable (consume) and owner retirements from catchup-retirements,
-// begins its collection, and returns nil once it does. Where either fact fails, or the store does
-// not stand at once, it returns nil and goes on in the background (waitAtStart): it reads both
-// facts every startCheckEvery until both hold, then tries the store every second until it stands,
-// and serves only then. Until it reports healthy, Health is starting and names what it waits for: a
-// connection, or a store that does not exist yet or whose read failed, which it reads again every
-// second. No wait gives up, since the stores are their owners' to make, and Dispatch's step and
-// fan-out's ownership theirs. It refuses to start, with an error naming what it refused, a queue
-// durable whose AckWait is longer than 10 seconds, a durable catchup-retirements that is not the
-// one it takes retirement requests through, a Settings.PageBytes below the page budget of one
-// source at the deployed source limit, and a sender-budget bucket that allows no per-message TTL;
-// Health is unhealthy after a refusal. ctx bounds the start, and so does Stop. A service starts
-// once.
+// removal step on, fan-out owns its partitions and, unless catch-up's served marker stands already,
+// envoy_context_records holds no old-form recovery record above every cut (heldOldFormRecord), it
+// stores that marker (writeServed) while the hub check passes, and where that store stands it
+// serves its endpoints, starts taking requests from the queue's durable (consume) and owner
+// retirements from catchup-retirements, begins its collection, and returns nil once it does. Where
+// one of these facts fails, or the store does not stand at once, it returns nil and goes on in the
+// background (waitAtStart): it reads every fact every startCheckEvery until all hold, then tries
+// the store every second until it stands, and serves only then. Until it reports healthy, Health is
+// starting and names what it waits for: a connection, or a store that does not exist yet or whose
+// read failed, which it reads again every second. No wait gives up, since the stores are their
+// owners' to make, and Dispatch's step, fan-out's ownership and the bucket's recovery records
+// theirs. It refuses to start, with an error naming what it refused, a queue durable whose AckWait
+// is longer than 10 seconds, a durable catchup-retirements that is not the one it takes retirement
+// requests through, a Settings.PageBytes below the page budget of one source at the deployed source
+// limit, and a sender-budget bucket that allows no per-message TTL; Health is unhealthy after a
+// refusal. ctx bounds the start, and so does Stop. A service starts once.
 func (s *Service) Start(ctx context.Context) error {
 	s.mu.Lock()
 	if s.started {

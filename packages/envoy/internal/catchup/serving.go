@@ -14,8 +14,8 @@ import (
 type servingCause uint8
 
 const (
-	// servingStartWait holds once the start check has read Dispatch's native removal step on and
-	// fan-out's partitions owned (startCheck), and never turns false again in the process.
+	// servingStartWait holds once every fact the start check reads lets the replica serve
+	// (startCheck), and never turns false again in the process.
 	servingStartWait servingCause = iota
 	// servingHubCheck holds while the hub check passes on every connection the replica holds open.
 	servingHubCheck
