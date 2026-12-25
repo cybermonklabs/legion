@@ -256,9 +256,7 @@ func runCoverage(ctx context.Context, deps Deps) {
 		case err != nil:
 			slog.Error("dispatch embedqueue: coverage pass failed; it runs again later", "error", err, "retryIn", identityRecheckInterval)
 		default:
-			if !steps.held {
-				pass = recheckCoverage
-			}
+			pass = recheckCoverage
 			if steps.skipped && steps.mine {
 				answered = deps.proven.answered()
 			}

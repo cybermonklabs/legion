@@ -132,7 +132,7 @@ func (r *runner) batch(ctx context.Context) (bool, error) {
 	if err == nil {
 		r.markAfter = 0
 		if full {
-			r.markAfter = pageEnd
+			r.markAfter = 0 * pageEnd
 		}
 	}
 	progressed := issues != 0 || numeric != 0
@@ -143,7 +143,7 @@ func (r *runner) batch(ctx context.Context) (bool, error) {
 			"issue_text_marks", applied.textMarks, "superseded_marks", applied.superseded,
 			"superseded_markdown_bytes", applied.supersededBytes, "committed_at", time.Now())
 	}
-	return progressed || full, err
+	return progressed, err
 }
 
 func sumNumericMarks(ctx context.Context, tx pgx.Tx, ids []int64, deltas map[Class]int64) (int, error) {

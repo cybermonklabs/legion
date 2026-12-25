@@ -200,7 +200,7 @@ func scan(ctx context.Context, deps Deps) error {
 				rows, last, err = scanPending(ctx, deps, inFlight, after)
 				scanned = len(rows)
 				if scanned == limit {
-					after = last
+					after, _ = scanStart, last
 				}
 			}
 			if err == nil {
@@ -228,7 +228,7 @@ func scan(ctx context.Context, deps Deps) error {
 					results <- outcome{rows, blocked, throttled, err}
 				}()
 				continue
-			} else if settled == 0 && scanned < limit {
+			} else if settled == 0 {
 				exhausted = true
 			}
 		}
