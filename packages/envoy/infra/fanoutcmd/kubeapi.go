@@ -12,17 +12,14 @@ import (
 )
 
 type kubeAPI struct {
-	endpoint string
-	client   *http.Client
+	endpoint  string
+	transport *oauth2.Transport
 }
 
 func newKubeAPI(endpoint string, ca *x509.CertPool, tokens oauth2.TokenSource) kubeAPI {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.TLSClientConfig = &tls.Config{RootCAs: ca, MinVersion: tls.VersionTLS12}
-	return kubeAPI{endpoint: endpoint, client: &http.Client{
-		Transport:     &oauth2.Transport{Source: tokens, Base: transport},
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}}
+	return kubeAPI{endpoint: endpoint, transport: &oauth2.Transport{Source: tokens, Base: transport}}
 }
 
 func (k kubeAPI) getDeployment(ctx context.Context, namespace, name string) (int, []byte, error) {
@@ -34,7 +31,7 @@ func (k kubeAPI) getDeployment(ctx context.Context, namespace, name string) (int
 		return 0, nil, err
 	}
 	request.Header.Set("Accept", "application/json")
-	response, err := k.client.Do(request)
+	response, err := k.transport.RoundTrip(request)
 	if err != nil {
 		return 0, nil, err
 	}
