@@ -175,3 +175,14 @@ func TestContractionsWithNoAddedFileStartsNoDatabase(t *testing.T) {
 		t.Fatalf("migrations=%v", report.Migrations)
 	}
 }
+
+func TestHistoryMissingRevisionReportsCounts(t *testing.T) {
+	var out, errout bytes.Buffer
+	status := checkHistory("missing-owner-history-revision", "/not-a-program", &out, &errout)
+	if status != 1 || !strings.Contains(errout.String(), "list the migrations added after missing-owner-history-revision") {
+		t.Fatalf("exit %d, stderr %s", status, &errout)
+	}
+	if !strings.Contains(out.String(), "0 migrations checked, 0 passed, 0 refused") {
+		t.Fatalf("missing history counts: %s", &out)
+	}
+}

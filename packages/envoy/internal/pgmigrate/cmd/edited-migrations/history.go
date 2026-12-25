@@ -111,6 +111,10 @@ func checkHistory(after, postgres string, stdout, stderr io.Writer) int {
 }
 
 func history(ctx context.Context, after, postgres string, stdout, stderr io.Writer) error {
+	var checked, passed, refused, shared int
+	defer func() {
+		fmt.Fprintf(stdout, "history after %s: %d migrations checked, %d passed, %d refused, %d change objects of more than one owner\n", after, checked, passed, refused, shared)
+	}()
 	listed, err := exec.CommandContext(ctx, "git", "diff", "--no-renames", "--name-only", "--diff-filter=A", after, "--", migrationDir).Output()
 	if err != nil {
 		return fmt.Errorf("list the migrations added after %s: %w", after, err)
@@ -141,7 +145,6 @@ func history(ctx context.Context, after, postgres string, stdout, stderr io.Writ
 	if err := server.prepare(ctx, set); err != nil {
 		return err
 	}
-	var judged, refused, shared int
 	for _, m := range set {
 		if !added[m.Name] {
 			if err := server.apply(ctx, m); err != nil {
@@ -149,7 +152,7 @@ func history(ctx context.Context, after, postgres string, stdout, stderr io.Writ
 			}
 			continue
 		}
-		judged++
+		checked++
 		parts, err := statements(m.SQL)
 		if err != nil {
 			return fmt.Errorf("%s: %w", m.Name, err)
@@ -174,13 +177,14 @@ func history(ctx context.Context, after, postgres string, stdout, stderr io.Writ
 		o.fallback = owner
 		if _, err := server.runFile(ctx, o, m, owner); err != nil {
 			refused++
-			fmt.Fprintf(stdout, "REFUSED %v\nchanges objects of: %s\n\n", err, strings.Join(owners, ", "))
+			fmt.Fprintf(stdout, "REFUSED %s: owner %s\n%v\nchanges objects of: %s\nmigration SQL:\n%s\n\n", m.Name, owner, err, strings.Join(owners, ", "), m.SQL)
 			o.fallback = ""
 			if err := server.apply(ctx, m); err != nil {
 				return fmt.Errorf("%s with full rights: %w", m.Name, err)
 			}
+		} else {
+			passed++
 		}
 	}
-	fmt.Fprintf(stdout, "history after %s: %d migrations judged, %d refused, %d change objects of more than one owner\n", after, judged, refused, shared)
 	return nil
 }

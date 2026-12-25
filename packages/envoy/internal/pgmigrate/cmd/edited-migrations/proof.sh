@@ -2,16 +2,25 @@
 set -euo pipefail
 
 root=$(pwd)
-command_label=//packages/envoy/internal/pgmigrate/cmd/edited-migrations:edited-migrations
-bazel build --config=ci "$command_label"
-bazel build --config=ci //bazel/postgres:postgres
-execution_root=$(bazel info execution_root)
-binary=$(bazel cquery --output=files "$command_label")
-postgres=$(bazel cquery --output=files //bazel/postgres:bin_postgres)
-binary=$execution_root/$binary
-postgres=$execution_root/$postgres
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
+history_base=fd466c8e
+if ! git cat-file -e "$history_base^{commit}" || ! git cat-file -e "$history_base^{tree}"; then
+  printf 'proof: history base %s or its tree is missing; fetch the history before running this proof\n' "$history_base" >&2
+  exit 1
+fi
+source .github/scripts/ci-tools.sh
+ci_tools_fetch bazel "$scratch/bazel"
+chmod 755 "$scratch/bazel"
+bazel=$scratch/bazel
+command_label=//packages/envoy/internal/pgmigrate/cmd/edited-migrations:edited-migrations
+"$bazel" --host_jvm_args=-Xmx1536m build --config=ci --jobs=2 --local_resources=cpu=2 --local_resources=memory=2048 "$command_label"
+"$bazel" --host_jvm_args=-Xmx1536m build --config=ci --jobs=2 --local_resources=cpu=2 --local_resources=memory=2048 //bazel/postgres:postgres
+execution_root=$("$bazel" info --config=ci execution_root)
+binary=$("$bazel" cquery --config=ci --output=files "$command_label")
+postgres=$("$bazel" cquery --config=ci --output=files //bazel/postgres:bin_postgres)
+binary=$execution_root/$binary
+postgres=$execution_root/$postgres
 
 printf '\n== All runtime cases through the actual command ==\n'
 python3 packages/envoy/internal/pgmigrate/cmd/edited-migrations/cli_proof.py "$binary" "$postgres"
@@ -47,4 +56,4 @@ print('snapshot tables=%d functions=%d views=%d' % (
     len(schema['Tables']), len(schema['Functions']), len(schema['Views'])))
 PY
 printf '\n== Historical migration proof ==\n'
-"$binary" --history-after fd466c8e --postgres "$postgres"
+"$binary" --history-after "$history_base" --postgres "$postgres"
