@@ -155,6 +155,138 @@ func TestFlowRepositoryCorrectionMovesInFlight(t *testing.T) {
 	}
 }
 
+// The follow of Dispatch's resolution runs the correction's pass in the follow's own transaction,
+// while the follow still lists the issues it reads. A run that transaction moved counts in its new
+// repository at that pass, so a move that fills B holds B's waiter on a known reading of B. A has
+// three in flight and two delivered, a flow limit of three at T=36; B has one in flight and one
+// delivered, a flow limit of two at T=48. B's waiter arrives after A's first pass, so the
+// correction's pass is the first to read it, and the move takes B's one free place.
+func TestFlowRepositoryFollowHoldsAtTheLimitItsCorrectionFills(t *testing.T) {
+	t.Parallel()
+	for _, every := range []bool{false, true} {
+		name := "issue follow"
+		if every {
+			name = "full follow"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			const before, after = "acme/widgets", "acme/tools"
+			const otherA, thirdA, onlyB, waiterA, waiterB = "LEGION-631", "LEGION-632", "LEGION-633", "LEGION-634", "LEGION-635"
+			ctx := pg.InClass(t.Context(), pg.ClassFacts)
+			r, w, branches := newRuntimeCorrectionRig(t)
+			r.admission = admit.New(r.records, r.engine, 8, correctionProject, quietLogger())
+			r.admission.UseClock(func() time.Time { return correctionMoment })
+			targets := map[string]*big.Rat{before: big.NewRat(36, 1), after: big.NewRat(48, 1)}
+			r.admission.UseFlowTargets(targets, w.flowReadingReasons)
+			w.engine, w.admission = r.engine, r.admission
+			if _, err := branches.Named(ctx, ghrepo.MustParse(before)); err != nil {
+				t.Fatal(err)
+			}
+			recordCorrectionRoot(t, r.pool, r.records, otherA, "second in A", 1)
+			recordCorrectionRoot(t, r.pool, r.records, thirdA, "third in A", 2)
+			recordCorrectionRoot(t, r.pool, r.records, onlyB, "one in B", 3)
+			at := correctionMoment.Add(-time.Hour)
+			write := func(change func(ctx context.Context, tx pgx.Tx) error) {
+				t.Helper()
+				if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+					if err := testpg.TakeExclusive(ctx, tx); err != nil {
+						return err
+					}
+					return change(ctx, tx)
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			waiting := func(key, repo, branch string) func(ctx context.Context, tx pgx.Tx) error {
+				return func(ctx context.Context, tx pgx.Tx) error {
+					return recordtest.WriteIssue(ctx, tx, r.records, record.Issue{Key: key, Tree: key, Project: correctionProject, Title: "waiter in " + repo,
+						Phase: phase.Admitted, Generation: 1, Status: "todo", DispatchStatus: "todo", Rank: "B", HandedOver: true, LastDispatchSeq: 1,
+						Repo: repo, GitHubRepo: repo, DefaultBranch: branch})
+				}
+			}
+			write(func(ctx context.Context, tx pgx.Tx) error {
+				if _, err := r.records.CorrectIssueRepository(ctx, tx, onlyB, after, "release/v7.1", after, at); err != nil {
+					return err
+				}
+				if err := waiting(waiterA, before, "main")(ctx, tx); err != nil {
+					return err
+				}
+				for number, run := range []struct {
+					key, delivered string
+					ended          bool
+				}{{correctionKey, before, false}, {otherA, "", false}, {thirdA, "", false}, {onlyB, "", false},
+					{"LEGION-630", before, true}, {"LEGION-636", after, true}} {
+					var delivered, ended *time.Time
+					var deliveryRepo, endedBy *string
+					var pr *int
+					if run.delivered != "" {
+						delivered, deliveryRepo, pr = &at, new(run.delivered), new(number+1)
+					}
+					if run.ended {
+						ended, endedBy = &at, new("done")
+					}
+					if _, err := tx.Exec(ctx, `insert into flow_runs(project,issue,began_at,began_by,delivered_at,delivery_repo,delivery_pr_repo,delivery_pr_number,ended_at,ended_by)
+						values ($1,$2,$3,'admission',$4,$5,$5,$6,$7,$8)`, correctionProject, run.key,
+						at.Add(-time.Hour), delivered, deliveryRepo, pr, ended, endedBy); err != nil {
+						return err
+					}
+				}
+				return nil
+			})
+			seedFixtureRank(t, r.pool, correctionProject, nil, []string{waiterA}, nil)
+			if _, err := intake.ApplyFact(ctx, r.pool, "flow-test", "before-correction", intake.ProjectResumed{}, r.engine, r.admission); err != nil {
+				t.Fatal(err)
+			}
+			if flowCorrectionStart(t, r.pool, waiterA) != 0 {
+				t.Fatalf("before the correction: %s has a run, want it held at A's flow limit of three", waiterA)
+			}
+			write(waiting(waiterB, after, "release/v7.1"))
+			seedFixtureRank(t, r.pool, correctionProject, nil, []string{waiterA, waiterB}, nil)
+			w.dispatch.(*repositoryDispatch).listed = []dispatch.IssueSummary{
+				{Key: correctionKey, Title: "root", Status: "in_progress", Rank: "A", HandedOver: true, LastSeq: 1, ResolvedRepo: after},
+				{Key: waiterA, Title: "waiter in " + before, Status: "todo", Rank: "B", HandedOver: true, LastSeq: 1, ResolvedRepo: before},
+				{Key: waiterB, Title: "waiter in " + after, Status: "todo", Rank: "B", HandedOver: true, LastSeq: 1, ResolvedRepo: after},
+			}
+			if every {
+				w.requestFollow()
+			} else {
+				w.requestFollowOf(correctionKey)
+			}
+			w.followRecorded(ctx)
+			if owed := w.followReasons(); owed != nil {
+				t.Fatalf("%s: the follow still owes %q, want it applied", name, owed)
+			}
+			r.corrected(r.issue(), after, "release/v7.1", after, before)
+			state := &stateRig{pool: r.pool, records: record.NewStore()}
+			state.records.PublishState(stateTestRun, nil)
+			state.serveState(t, source{runtime: "tmux", admissionCap: 8, startedAt: correctionMoment, now: func() time.Time { return correctionMoment },
+				flowReasons: w.flowReadingReasons, flowTargets: targets, stateRun: stateTestRun})
+			entries := servedFlowEntriesByIssue(t, state)
+			if started := flowCorrectionStart(t, r.pool, waiterB); started != 0 {
+				t.Fatalf("%s: the move of %s filled B to its flow limit of two, but the correction's pass started %s as run %d, with entries %+v; want it held",
+					name, correctionKey, waiterB, started, entries[waiterB])
+			}
+			wantHold := servedFlowEntry{Kind: "hold", Issue: waiterB, Repo: after, InFlight: 2, Delivered: 1, TargetHours: "48", Limit: "2"}
+			if got := entries[waiterB]; len(got) != 1 || got[0].servedFlowEntry != wantHold || !got[0].Known {
+				t.Fatalf("%s: %s's entries in legion state --json, which record B as the correction's pass read it: got %+v, want one known %+v",
+					name, waiterB, got, wantHold)
+			}
+			startedA := flowCorrectionStart(t, r.pool, waiterA)
+			var starts []servedFlowReadEntry
+			for _, entry := range entries[waiterA] {
+				if entry.Kind == "start" {
+					starts = append(starts, entry)
+				}
+			}
+			wantStart := servedFlowEntry{Kind: "start", Issue: waiterA, RunID: startedA, Repo: before, InFlight: 2, Delivered: 2, TargetHours: "36", Limit: "3"}
+			if startedA == 0 || len(starts) != 1 || starts[0].servedFlowEntry != wantStart || !starts[0].Known {
+				t.Errorf("%s: the move freed a place in A: got %s's run %d and start entries %+v, want one known %+v",
+					name, waiterA, startedA, starts, wantStart)
+			}
+		})
+	}
+}
+
 type servedFlowEntry struct {
 	Kind        string `json:"kind"`
 	Issue       string `json:"issue"`
@@ -204,6 +336,33 @@ func servedCorrectionFlow(t *testing.T, state *stateRig) (entries []servedFlowEn
 		}
 	}
 	return served.Admission.Flow.Entries, inFlight, delivered, rows
+}
+
+type servedFlowReadEntry struct {
+	servedFlowEntry
+	At      time.Time `json:"at"`
+	Known   bool      `json:"known"`
+	Reasons []string  `json:"reasons"`
+}
+
+func servedFlowEntriesByIssue(t *testing.T, state *stateRig) map[string][]servedFlowReadEntry {
+	t.Helper()
+	var served struct {
+		Admission struct {
+			Flow struct {
+				Entries []servedFlowReadEntry `json:"entries"`
+			} `json:"flow"`
+		} `json:"admission"`
+	}
+	body := state.getState(t)
+	if err := json.Unmarshal(body, &served); err != nil {
+		t.Fatalf("decode legion state --json %s: %v", body, err)
+	}
+	byIssue := map[string][]servedFlowReadEntry{}
+	for _, entry := range served.Admission.Flow.Entries {
+		byIssue[entry.Issue] = append(byIssue[entry.Issue], entry)
+	}
+	return byIssue
 }
 
 func sortedIDs(ids ...int64) []int64 {
