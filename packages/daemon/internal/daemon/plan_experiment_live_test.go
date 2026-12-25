@@ -107,7 +107,7 @@ func (l *experimentLive) ownerPlanTaken() {
 	if answer := l.r.givePlan(issue.Key, document, issue.grant); answer.status != http.StatusOK {
 		l.t.Fatalf("register_plan on %s, of the arm a, answered %+v; want 200, the plan taken", issue.Key, answer)
 	}
-	l.note("register_plan on %s answered 200: the plan `implementer reviewer` is taken", issue.Key)
+	l.note("register_plan on %s answered 200: the plan's one task, a, of the role %s, is taken", issue.Key, ownersPlanRole)
 	ran := l.firstStep(issue)
 	if ran.firstStep != phase.Implementing || ran.source != record.PlanSourceOwner || ran.variant != "a" || ran.plan != string(config.PlanGroupOwner) {
 		l.t.Fatalf("%s came to %+v; want the arm a, whose plan is owner, and its run at implementing on the owner's plan", issue.Key, ran)
