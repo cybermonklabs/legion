@@ -1,0 +1,273 @@
+name: INFRA-8350 native clock copy plants
+# Scratch branch only (Verification v51, c-native-clock): one commit on the head H adds this
+# workflow. It reruns the head proof's two plants that edit a copy of a pinned repository and whose
+# target, native_clock_test, reaches pulumi-gcp's compute package, so they run on GitHub Actions:
+# plant 5 (no-sandbox on one carried go_test) and plant 11 (one registry file dropped from
+# @native_clock_inputs' repository cache). Each gets its own copy of the repository's contents (not
+# the symlink into the repository contents cache that run 51778977288 copied), an unplanted copy runs
+# first and passes, and each pinned repository's tree hash is the same before and after the plants.
+# Job proof does not run: the head proof's run 51778977288 stands for it.
+on:
+  push:
+    branches:
+      - "scratch/INFRA-8350-clock-*"
+permissions:
+  contents: read
+env:
+  T1: //tools/moves/cmd/legion-carry:native_clock_test
+  T2: //tools/moves/cmd/legion-carry:native_clock_build_test
+jobs:
+  proof:
+    if: false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          filter: blob:none
+      - &setup
+        uses: ./.github/actions/setup-bazel
+        with:
+          export-go-env: 'true'
+          host-go: 'true'
+      - &lib
+        name: Write the checks
+        run: |
+          mkdir -p "$RUNNER_TEMP/clock"
+          cat > "$RUNNER_TEMP/clock-lib.sh" <<'LIB'
+          set -o pipefail
+          out=$RUNNER_TEMP/clock
+          note() { echo "$*" | tee -a "$out/summary.txt"; }
+          # The two targets' declarations: size small, timeout short, a deadline of at most 60 s, one
+          # shard, and none of the forbidden tags.
+          check_declarations() {
+            bazel query --output=build "$T1 + $T2" > "$out/$1-query-build.txt" 2> "$out/$1-query-build.err" || { note "$1: query --output=build failed"; return 1; }
+            python3 - "$out/$1-query-build.txt" <<'PY' | tee -a "$out/summary.txt"
+          import re, sys
+          forbidden = {"external", "no-cache", "no-remote-cache", "no-remote-cache-upload", "no-sandbox", "local", "requires-network", "manual",
+                       "merge-group-excluded", "ci-excluded", "ci-step", "graph-audit", "ci-shared-image", "ci-inner", "ci-service-inner"}
+          bad = 0
+          for rule in re.split(r"\n(?=# )", open(sys.argv[1]).read()):
+              name = re.search(r'\bname = "([^"]+)"', rule)
+              if not name:
+                  continue
+              size = re.search(r'\bsize = "([^"]+)"', rule)
+              timeout = re.search(r'\btimeout = "([^"]+)"', rule)
+              shards = re.search(r"\bshard_count = (\d+)", rule)
+              tags = re.search(r"\btags = \[([^\]]*)\]", rule)
+              tags = re.findall(r'"([^"]+)"', tags.group(1)) if tags else []
+              deadlines = [int(t.split(":", 1)[1]) for t in tags if t.startswith("deadline:")]
+              problems = []
+              if not size or size.group(1) != "small":
+                  problems.append("size %s" % (size.group(1) if size else "unset"))
+              if timeout and timeout.group(1) != "short":
+                  problems.append("timeout " + timeout.group(1))
+              if not deadlines or max(deadlines) > 60:
+                  problems.append("deadline tags %s" % deadlines)
+              if shards and int(shards.group(1)) > 1:
+                  problems.append("shard_count " + shards.group(1))
+              problems += ["tag " + t for t in tags if t in forbidden]
+              print("%s: size %s, timeout %s, deadline %s, shards %s, tags %s%s" % (name.group(1), size.group(1) if size else "-", timeout.group(1) if timeout else "short (size small)",
+                    deadlines, shards.group(1) if shards else 1, tags, "; REFUSED: " + ", ".join(problems) if problems else ""))
+              bad |= bool(problems)
+          sys.exit(bad)
+          PY
+          }
+          # Each target's sources and BUILD files hold no main-repository path under tools/bazelci,
+          # tools/models or tools/quality.
+          check_deps() {
+            local rc=0 t
+            for t in "$T1" "$T2"; do
+              bazel query "kind(source, deps($t)) + buildfiles(deps($t))" > "$out/$1-deps-${t##*:}.txt" 2> "$out/$1-deps-${t##*:}.err" || { note "$1: deps query of $t failed"; return 1; }
+              local hits
+              hits=$(grep -cE '^//tools/(bazelci|models|quality)[/:]' "$out/$1-deps-${t##*:}.txt" || true)
+              note "$1: $t: $(wc -l < "$out/$1-deps-${t##*:}.txt") sources and BUILD files, $hits under tools/bazelci, tools/models or tools/quality"
+              grep -E '^//tools/(bazelci|models|quality)[/:]' "$out/$1-deps-${t##*:}.txt" | head -5 | tee -a "$out/summary.txt" || true
+              [ "$hits" = 0 ] || rc=1
+            done
+            return $rc
+          }
+          # No action of a target this change adds, each named native_clock or in a native_clock
+          # repository, has a requires-network, no-sandbox, local or no-cache execution requirement.
+          check_actions() {
+            bazel aquery --config=ci --output=jsonproto --include_commandline=false --include_artifacts=false "deps($T1) + deps($T2)" > "$out/$1-aquery.json" 2> "$out/$1-aquery.err" || { note "$1: aquery failed"; tail -5 "$out/$1-aquery.err"; return 1; }
+            python3 - "$out/$1-aquery.json" "$1" <<'PY' | tee -a "$out/summary.txt"
+          import json, sys
+          data = json.load(open(sys.argv[1]))
+          labels = {t["id"]: t["label"] for t in data.get("targets", [])}
+          flagged, added = [], []
+          for action in data.get("actions", []):
+              keys = {e["key"] for e in action.get("executionInfo", [])} & {"requires-network", "no-sandbox", "local", "no-cache"}
+              if keys:
+                  label = labels.get(action.get("targetId"), "?")
+                  flagged.append((label, action.get("mnemonic"), sorted(keys)))
+                  if "native_clock" in label:
+                      added.append(flagged[-1])
+          print("%s: aquery over the deps of both tests: %d actions, %d with requires-network, no-sandbox, local or no-cache, %d of a target this change adds"
+                % (sys.argv[2], len(data.get("actions", [])), len(flagged), len(added)))
+          for label, mnemonic, keys in sorted(set((l, m, tuple(k)) for l, m, k in flagged)):
+              print("  %s %s %s%s" % (label, mnemonic, ",".join(keys), "  <- this change's" if "native_clock" in label else ""))
+          sys.exit(1 if added else 0)
+          PY
+          }
+          # The execution log of a run that executed the carry: exactly one NativeClockCarry spawn, run by
+          # linux-sandbox; with expect=none, no NativeClockCarry entry.
+          check_exec_log() {
+            python3 - "$1" "${2:-linux-sandbox}" <<'PY' | tee -a "$out/summary.txt"
+          import json, sys
+          raw, want = open(sys.argv[1]).read(), sys.argv[2]
+          dec, i, entries = json.JSONDecoder(), 0, []
+          while i < len(raw):
+              while i < len(raw) and raw[i].isspace():
+                  i += 1
+              if i >= len(raw):
+                  break
+              e, i = dec.raw_decode(raw, i)
+              if e.get("mnemonic") == "NativeClockCarry":
+                  entries.append(e)
+          for e in entries:
+              m = e.get("metrics", {})
+              print("NativeClockCarry in %s: runner %s, cacheHit %s, totalTime %s, executionWallTime %s, exitCode %s"
+                    % (sys.argv[1].rsplit("/", 1)[-1], e.get("runner"), e.get("cacheHit"), m.get("totalTime"), m.get("executionWallTime"), e.get("exitCode")))
+          if want == "none":
+              ok = not entries
+          else:
+              ok = len(entries) == 1 and entries[0].get("runner") == want and not entries[0].get("cacheHit")
+          print("%s: %s" % (sys.argv[1].rsplit("/", 1)[-1], "as expected (%s)" % want if ok else "NOT %s: %d NativeClockCarry entries" % (want, len(entries))))
+          sys.exit(0 if ok else 1)
+          PY
+          }
+          # One bazel test of the two targets (or of $TARGETS), with its build events and each target's status.
+          run_tests() {
+            local name=$1 rc=0 start; shift
+            start=$(date +%s)
+            bazel test --config=ci --test_output=errors --build_event_json_file="$out/$name.bep.json" "$@" ${TARGETS:-$T1 $T2} > "$out/$name.log" 2>&1 || rc=$?
+            note "$name: bazel test exit $rc, $(( $(date +%s) - start )) s wall"
+            python3 - "$out/$name.bep.json" <<'PY' | tee -a "$out/summary.txt"
+          import json, sys
+          for line in open(sys.argv[1]):
+              e = json.loads(line)
+              r = e.get("testResult")
+              if r:
+                  print("  %s %s attempt %s ms, cachedLocally %s, strategy %s" % (e["id"]["testResult"]["label"], r.get("status"), r.get("testAttemptDurationMillis"),
+                        r.get("cachedLocally", False), r.get("executionInfo", {}).get("strategy")))
+          PY
+            mkdir -p "$out/$name-testlogs"
+            for t in native_clock_test native_clock_build_test; do
+              cp "$(bazel info --config=ci bazel-testlogs)/tools/moves/cmd/legion-carry/$t/test.log" "$out/$name-testlogs/$t.log" 2>/dev/null || true
+            done
+            grep -ahE -- "--- (PASS|FAIL|SKIP)" "$out/$name-testlogs/native_clock_test.log" 2>/dev/null | cut -c1-300 | tee -a "$out/summary.txt" || true
+            return $rc
+          }
+          LIB
+      - name: Queries
+        run: |
+          set -uo pipefail
+          . "$RUNNER_TEMP/clock-lib.sh"
+          note "tested $(git rev-parse HEAD), parent $(git rev-parse HEAD^), diff from it: $(git diff --name-only HEAD^ HEAD | tr '\n' ' ')"
+          note "$(nproc) CPUs; $(free -m | awk '/^Mem:/{print $2}') MiB"
+          status=0
+          git fetch -q --filter=blob:none origin main
+          note ".github changes of H against main: [$(git diff --name-only origin/main...HEAD^ -- .github | tr '\n' ' ')]"
+          [ -z "$(git diff --name-only origin/main...HEAD^ -- .github)" ] || status=1
+          check_declarations proof || status=1
+          check_deps proof || status=1
+          check_actions proof || status=1
+          exit $status
+      - name: Cold, warm and cached
+        if: ${{ !cancelled() }}
+        run: |
+          set -uo pipefail
+          . "$RUNNER_TEMP/clock-lib.sh"
+          status=0
+          run_tests cold --nocache_test_results --execution_log_json_file="$out/cold.exec.json" --noexecution_log_sort || status=1
+          check_exec_log "$out/cold.exec.json" || status=1
+          grep -aE "after the carry's start|derives|downloaded nothing|--- (PASS|FAIL)" "$out/cold.log" | cut -c1-300 | tee -a "$out/summary.txt" || true
+          run_tests warm --nocache_test_results || status=1
+          run_tests cached --execution_log_json_file="$out/cached.exec.json" --noexecution_log_sort || status=1
+          check_exec_log "$out/cached.exec.json" none || status=1
+          python3 - "$out/cold.exec.json" <<'PY' | tee -a "$out/summary.txt"
+          import collections, json, sys
+          raw = open(sys.argv[1]).read()
+          dec, i, seen = json.JSONDecoder(), 0, collections.Counter()
+          while i < len(raw):
+              while i < len(raw) and raw[i].isspace():
+                  i += 1
+              if i >= len(raw):
+                  break
+              e, i = dec.raw_decode(raw, i)
+              if "native_clock_carried//" in e.get("targetLabel", ""):
+                  seen[e.get("mnemonic")] += 1
+          print("cold.exec.json, actions of @native_clock_carried targets by mnemonic: " + ", ".join("%s %d" % kv for kv in sorted(seen.items())) + "; GoLink %d" % seen["GoLink"])
+          PY
+          root=$(bazel info --config=ci execution_root)
+          for f in $(bazel cquery --config=ci --output=files //tools/moves/cmd/legion-carry:native_clock_carried 2>/dev/null); do cp "$root/$f" "$out/"; done
+          exit $status
+      - &upload
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: clock-${{ github.job }}
+          path: ${{ runner.temp }}/clock
+          if-no-files-found: error
+  plants:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    steps:
+      - *checkout
+      - *setup
+      - *lib
+      - name: Planted controls that edit a copy of a pinned repository
+        run: |
+          set -uo pipefail
+          . "$RUNNER_TEMP/clock-lib.sh"
+          status=0
+          refused() { if [ "$2" = 0 ]; then note "plant $1: PASSED, which a planted control must not"; status=1; else note "plant $1: failed, as planted"; fi; }
+          edit() {
+            python3 - "$1" "$2" "$3" <<'PY'
+          import sys
+          p, old, new = sys.argv[1:4]
+          s = open(p).read()
+          assert s.count(old) == 1, (p, old)
+          open(p, "w").write(s.replace(old, new))
+          PY
+          }
+          treehash() { (cd "$1" && find -L . -type f -print0 | sort -z | xargs -0 sha256sum) | sha256sum | cut -c1-16; }
+          bazel build --config=ci @native_clock_carried//.native-clock-pin:pin.txt @native_clock_inputs//:fixture.tar > "$out/fetch.log" 2>&1
+          ob=$(bazel info --config=ci output_base)
+          carried=$(ls -d "$ob"/external/*native_clock_carried | grep -v '\.marker$' | head -1)
+          inputs=$(ls -d "$ob"/external/*native_clock_inputs | grep -v '\.marker$' | head -1)
+          for r in "$carried" "$inputs"; do note "$(basename "$r"): $( [ -L "$r" ] && echo "a symlink to $(readlink -f "$r")" || echo "a directory")"; done
+          before_carried=$(treehash "$carried"); before_inputs=$(treehash "$inputs")
+          copies=$(mktemp -d)
+          copy() { mkdir "$copies/$2"; cp -a "$1/." "$copies/$2/"; chmod -R u+w "$copies/$2"; }
+          # The unplanted copies: both repositories copied by content and given unchanged; the test passes.
+          copy "$carried" carried-unplanted; copy "$inputs" inputs-unplanted
+          rc=0; TARGETS=$T1 run_tests unplanted-copies --nocache_test_results --override_repository="$(basename "$carried")=$copies/carried-unplanted" --override_repository="$(basename "$inputs")=$copies/inputs-unplanted" || rc=$?
+          if [ "$rc" = 0 ]; then note "unplanted copies: passed"; else note "unplanted copies: FAILED"; status=1; fi
+          # 5. A copy of the pinned carried repository, with no-sandbox on one go_test the build test builds:
+          #    TestNativeClockBuildIsSandboxed names it.
+          copy "$carried" carried-no-sandbox
+          edit "$copies/carried-no-sandbox/internal/clock/clocktest/BUILD.bazel" 'go_test(
+              name = "clocktest_test",' 'go_test(
+              name = "clocktest_test",
+              tags = ["no-sandbox"],'
+          rc=0; TARGETS=$T1 run_tests plant-no-sandbox --nocache_test_results --override_repository="$(basename "$carried")=$copies/carried-no-sandbox" || rc=$?; refused no-sandbox $rc
+          grep -ah "is tagged no-sandbox" "$out/plant-no-sandbox-testlogs/native_clock_test.log" | cut -c1-300 | tee -a "$out/summary.txt" || true
+          # 11. One registry file dropped from a copy of @native_clock_inputs' repository cache and its listing:
+          #     the nested Bazel's download is refused, or the no-download check names the file.
+          copy "$inputs" inputs-cache
+          fx=$(mktemp -d); tar -xf "$copies/inputs-cache/fixture.tar" -C "$fx"
+          drop=content_addressable/sha256/$(git --git-dir="$fx/fixture.git" show e1d913cca477f8dc94e99aa99fec09691b0d4e78:MODULE.bazel.lock | python3 -c 'import json, sys; print([v for k, v in json.load(sys.stdin)["registryFileHashes"].items() if "/modules/rules_go/" in k and k.endswith("/MODULE.bazel")][-1])')/file
+          rm "$copies/inputs-cache/repository-cache/$drop"; grep -vxF "$drop" "$copies/inputs-cache/repository-cache.txt" > "$copies/listing" && mv "$copies/listing" "$copies/inputs-cache/repository-cache.txt"
+          note "plant cache: dropped $drop, the registry file of rules_go's MODULE.bazel that the fixture's lock names, from the copy"
+          rc=0; TARGETS=$T1 run_tests plant-cache --nocache_test_results --override_repository="$(basename "$inputs")=$copies/inputs-cache" || rc=$?; refused cache $rc
+          grep -aE "download is disabled|downloaded into its repository cache|downloaded nothing|nested Bazel|no such file" "$out/plant-cache.log" | head -5 | cut -c1-300 | tee -a "$out/summary.txt" || true
+          after_carried=$(treehash "$carried"); after_inputs=$(treehash "$inputs")
+          note "tree hashes of the pinned repositories, before and after the plants: carried $before_carried $after_carried, inputs $before_inputs $after_inputs"
+          [ "$before_carried" = "$after_carried" ] && [ "$before_inputs" = "$after_inputs" ] || { note "a pinned repository changed under the plants"; status=1; }
+          exit $status
+      - *upload
