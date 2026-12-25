@@ -472,6 +472,7 @@ try {
   );
   assert.match(singularIssueHours, /1 h of 1\.5 h active effort/);
   assert.match(singularIssueHours, /1 of 2 sessions/);
+  assert.match(singularIssueHours, /0\.5 h left out of the split/);
   await browser("click", 'section[aria-label="Issue hours"] details.coverage summary');
   await text("1 session not measured yet.");
   const coverageOverhang = await evaluate(`(() => {

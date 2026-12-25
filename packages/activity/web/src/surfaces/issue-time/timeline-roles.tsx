@@ -63,6 +63,9 @@ export default function TimelineRoles({
                 ? "Split: Active effort is unknown."
                 : `Split: ${cellHours(result.time.splitActiveMs)} of ${cellHours(result.time.totalActiveMs)} active effort.`}{" "}
               {omittedSessions(result.time.sessions, result.time.reconciledSessions)}
+              {result.time.reconciledSessions < result.time.sessions &&
+                result.time.omittedActiveMs !== null &&
+                ` ${cellHours(result.time.omittedActiveMs)} left out of the split.`}
             </p>
           )}
           {time?.state === "available" && time.totalActiveMs !== null && (

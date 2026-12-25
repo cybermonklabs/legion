@@ -17,6 +17,17 @@ const sourceDay = "2026-12-23";
 const revision = "revision-1";
 const issueTime = "/api/timeline/issue-time";
 
+const countedAt = Date.now();
+const coverageRow = {
+  horizon: String(Date.parse("2026-12-15T00:00:00Z")),
+  marker_through: String(to),
+  refreshed_at: String(countedAt - 50),
+  first_complete_from: String(to - 7 * day),
+  initial_fill_pending: "0",
+  pending_sessions: "0",
+  counted_at: String(countedAt),
+};
+
 const issues = [
   { key: "DEMO-1", project: "DEMO", title: null, status: null, ancestors: [] },
   { key: "DEMO-2", project: "DEMO", title: null, status: null, ancestors: ["DEMO-1"] },
@@ -156,6 +167,7 @@ async function fixture(
     pending?: "host-b" | "all";
     sourceError?: boolean;
     daySource?: "missing" | "empty";
+    coverageReply?: number | readonly object[];
     firstObservedDay?: string;
     sharedElsewhere?: "DEMO-2" | "OTHER-1";
     missingOutside?: number;
@@ -314,14 +326,28 @@ async function fixture(
   const surfaces = (await loadSurfaceModules()).filter(
     ({ routes }) => routes === timelineRoutes || routes === issueTimeRoutes
   );
+  const reads = { coverage: 0, dayStarts: [] as number[], splitStarts: [] as number[] };
   const store = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
     async fetch(request) {
       const form = await request.formData();
       const query = String(form.get("query"));
+      if (query.includes("events.session_issue_time_coverage")) {
+        reads.coverage++;
+        const reply = options.coverageReply ?? 404;
+        if (typeof reply === "number") return new Response(null, { status: reply });
+        return new Response(reply.map((row) => JSON.stringify(row)).join("\n"));
+      }
       if (query.includes("events.session_issue_time_by_day(")) {
-        if (form.get("param_from") !== String(from) || form.get("param_to") !== String(to))
+        const lower = Number(form.get("param_from"));
+        reads.dayStarts.push(lower);
+        if (
+          !Number.isSafeInteger(lower) ||
+          lower < from ||
+          lower >= to ||
+          form.get("param_to") !== String(to)
+        )
           return new Response(null, { status: 400 });
         if (options.daySource === "missing") return new Response(null, { status: 404 });
         return Response.json(
@@ -338,6 +364,7 @@ async function fixture(
         (lower !== to - day && lower !== to - 7 * day)
       )
         return new Response(null, { status: 400 });
+      reads.splitStarts.push(lower);
       if (options.sourceError) return new Response(null, { status: 500 });
       const rows = splitRows
         .filter(
@@ -452,6 +479,7 @@ async function fixture(
     return {
       generation,
       model,
+      reads,
       get(path: string, query: Record<string, string> = {}) {
         const url = new URL(path, "http://localhost");
         url.search = new URLSearchParams({ generation: generation.id, ...query }).toString();
@@ -972,6 +1000,220 @@ test("observed UTC days leave overall completeness and freshness unknown", async
     },
     time: { state: "available", sessions: 2 },
   });
+});
+
+test("certified store coverage is read once and stamps both issue and scope responses", async () => {
+  await using app = await fixture({ coverageReply: [coverageRow] });
+  for (const [path, params] of [
+    [issueTime, detail],
+    [`${issueTime}/scope`, { root: "DEMO-1" }],
+  ] as const) {
+    const response = await app.get(path, params);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      receipt: {
+        generation: app.generation.id,
+        coverage: expect.arrayContaining([
+          expect.objectContaining({
+            source: "issue time",
+            host: null,
+            state: "complete",
+            through: "2026-12-23T04:25:01.125Z",
+            detail: expect.stringMatching(/2026-12-16T04:25:01\.125Z.*0 pending sessions.*global/i),
+          }),
+        ]),
+      },
+      time: { state: "available" },
+    });
+  }
+  expect(app.reads.coverage).toBe(1);
+});
+
+test.each([
+  { pending_sessions: "123456" },
+  { initial_fill_pending: "4" },
+  { initial_fill_pending: null },
+  { first_complete_from: null, initial_fill_pending: null },
+  { refreshed_at: null },
+  { refreshed_at: String(to - 1) },
+])(
+  "uncertified store coverage reports progress without withholding verified hours (%j)",
+  async (change) => {
+    await using app = await fixture({ coverageReply: [{ ...coverageRow, ...change }] });
+    const response = await app.get(issueTime, detail);
+    expect(response.status).toBe(200);
+    const result = issueTimeSchema.parse(await response.json());
+    const coverage = result.receipt.coverage.find(
+      ({ source, host }) => source === "issue time" && host === null
+    );
+    const detailText = coverage?.detail;
+    expect(coverage).toMatchObject({ state: "partial", through: null });
+    expect(detailText).toMatch(/completeness.*unconfirmed/i);
+    expect(detailText).toContain("2026-12-23T04:25:01.125Z");
+    expect(detailText).toContain(new Date(countedAt).toISOString());
+    expect(detailText).toContain("0 selected sessions have no store split in this generation.");
+    expect(result.time).toMatchObject({ state: "available", reconciledSessions: 2 });
+  }
+);
+
+test.each([
+  ["denied", 403],
+  ["absent", 404],
+  ["empty", []],
+  ["duplicate", [coverageRow, coverageRow]],
+  ["invalid unsigned count", [{ ...coverageRow, pending_sessions: "-1" }]],
+  ["incoherent certified interval", [{ ...coverageRow, first_complete_from: String(to + 1) }]],
+  [
+    "old queue snapshot",
+    [
+      {
+        ...coverageRow,
+        marker_through: String(to - 3 * day),
+        refreshed_at: String(countedAt - 2 * day - 1),
+        counted_at: String(countedAt - 2 * day),
+      },
+    ],
+  ],
+] as const)("a %s coverage receipt preserves the daily fallback", async (_, coverageReply) => {
+  await using app = await fixture({ coverageReply });
+  const response = await app.get(issueTime, detail);
+  expect(response.status).toBe(200);
+  const result = issueTimeSchema.parse(await response.json());
+  expect(result.receipt.coverage).toContainEqual({
+    source: "issue time",
+    host: null,
+    state: "unknown",
+    through: null,
+    detail:
+      "The earliest stored rows returned are from 2026-12-16 UTC. The latest are from 2026-12-23 UTC. Overall completeness and freshness are unknown.",
+  });
+  expect(result.time).toMatchObject({ state: "available", reconciledSessions: 2 });
+  expect(app.reads.coverage).toBe(1);
+  expect(app.reads.dayStarts).toEqual([from]);
+});
+
+test.each([0, 1])(
+  "the exact store horizon admits a split only at or after its millisecond (%s)",
+  async (offset) => {
+    const horizon = to - day + offset;
+    await using app = await fixture({
+      firstObservedDay: "2026-12-23",
+      coverageReply: [
+        {
+          ...coverageRow,
+          horizon: String(horizon),
+          first_complete_from: null,
+          initial_fill_pending: null,
+        },
+      ],
+    });
+    const daily = await app.get(issueTime, detail);
+    const weekly = await app.get(issueTime, { ...detail, hours: "168" });
+    expect(daily.status).toBe(200);
+    expect(weekly.status).toBe(200);
+    expect(await daily.json()).toMatchObject({
+      time:
+        offset === 0
+          ? { state: "available" }
+          : {
+              state: "unavailable",
+              reason: "before_observed_days",
+              detail: expect.stringContaining(new Date(horizon).toISOString()),
+            },
+    });
+    expect(await weekly.json()).toMatchObject({
+      time: {
+        state: "unavailable",
+        reason: "before_observed_days",
+        detail: expect.stringContaining(new Date(horizon).toISOString()),
+      },
+    });
+    expect(app.reads.splitStarts).toEqual(offset === 0 ? [to - day] : []);
+    expect(app.reads.dayStarts).toEqual([horizon]);
+  }
+);
+
+test("the global queue and the selected sessions without a store split are separate counts", async () => {
+  await using app = await fixture({
+    coverageReply: [{ ...coverageRow, pending_sessions: "123456" }],
+    drop: true,
+    mixed: "ambiguous",
+  });
+  const response = await app.get(`${issueTime}/scope`, { root: "DEMO-1" });
+  expect(response.status).toBe(200);
+  const result = await response.json();
+  expect(result.time).toMatchObject({
+    state: "available",
+    sessions: 3,
+    reconciledSessions: 1,
+    omissions: [
+      { reason: "incomplete_split", count: 1 },
+      { reason: "ambiguous_split", count: 1 },
+    ],
+  });
+  const coverage = result.receipt.coverage.find(
+    ({ source, host }: { source: string; host: string | null }) =>
+      source === "issue time" && host === null
+  );
+  expect(coverage.detail).toMatch(/123,?456.*global/i);
+  expect(coverage.detail).toContain("1 selected session has no store split in this generation.");
+});
+
+test("a failed split read reports global progress without claiming a selected zero", async () => {
+  await using app = await fixture({
+    coverageReply: [{ ...coverageRow, pending_sessions: "123456" }],
+    sourceError: true,
+  });
+  const response = await app.get(issueTime, detail);
+  expect(response.status).toBe(200);
+  const result = issueTimeSchema.parse(await response.json());
+  const coverage = result.receipt.coverage.find(
+    ({ source, host }) => source === "issue time" && host === null
+  );
+  expect(coverage?.detail).toMatch(/123,?456.*global/i);
+  expect(coverage?.detail).not.toContain("selected sessions");
+  expect(result.time).toMatchObject({ state: "unavailable", reason: "source_error" });
+});
+
+test("an older writer keeps the daily fallback and cannot inherit another generation's receipt", async () => {
+  await using app = await fixture({ coverageReply: [coverageRow] });
+  app.model.db.run("UPDATE generation SET id = 'older', work_sums_generation_id = 'older'");
+  app.model.db.run("UPDATE issue_time_observed_days SET generation_id = 'older'");
+  app.model.db.run("UPDATE issue_time_active_generation SET generation_id = 'older'");
+  const response = await app.get(issueTime, { ...detail, generation: "older" });
+  expect(response.status).toBe(200);
+  const result = issueTimeSchema.parse(await response.json());
+  expect(result.receipt.coverage).toContainEqual(
+    expect.objectContaining({ source: "issue time", host: null, through: null, state: "unknown" })
+  );
+  expect(result.time).toMatchObject({ state: "available", reconciledSessions: 2 });
+});
+
+test("a read-only saved model with no receipt serves its observed-day fallback", async () => {
+  await using app = await fixture();
+  app.model.db.run("PRAGMA query_only = ON");
+  const response = await app.get(issueTime, detail);
+  expect(response.status).toBe(200);
+  const result = issueTimeSchema.parse(await response.json());
+  expect(result.receipt.coverage).toContainEqual(
+    expect.objectContaining({ source: "issue time", host: null, through: null, state: "unknown" })
+  );
+  expect(result.time).toMatchObject({ state: "available", reconciledSessions: 2 });
+});
+
+test("malformed saved receipt text preserves the observed-day fallback", async () => {
+  await using app = await fixture({ coverageReply: [coverageRow] });
+  app.model.db.run("INSERT OR REPLACE INTO issue_time_generation VALUES (?, ?)", [
+    app.generation.id,
+    "{ invalid",
+  ]);
+  const response = await app.get(issueTime, detail);
+  expect(response.status).toBe(200);
+  const result = issueTimeSchema.parse(await response.json());
+  expect(result.receipt.coverage).toContainEqual(
+    expect.objectContaining({ source: "issue time", host: null, through: null, state: "unknown" })
+  );
+  expect(result.time).toMatchObject({ state: "available", reconciledSessions: 2 });
 });
 
 test("a window before the first observed UTC day and an unprepared custom window have separate explanations", async () => {

@@ -27,13 +27,22 @@ _ASK_TESTS = glob(
     allow_empty = True,
 )
 
+_ISSUE_TIME_TESTS = glob(
+    [
+        "server/surfaces/issue-time/**/*.test.ts",
+        "web/src/surfaces/issue-time/**/*.test.ts",
+        "web/src/surfaces/issue-time/**/*.test.tsx",
+    ],
+    allow_empty = True,
+)
+
 _TESTS = glob(
     [
         "**/*.test.ts",
         "**/*.test.tsx",
     ],
     allow_empty = True,
-    exclude = _POOL_TESTS + _STORE_TESTS + _SERVICE_TESTS + _ASK_TESTS,
+    exclude = _POOL_TESTS + _STORE_TESTS + _SERVICE_TESTS + _ASK_TESTS + _ISSUE_TIME_TESTS,
 )
 
 _SOURCES = [
@@ -102,6 +111,13 @@ bun_test(
     name = "bun_test_ask",
     size = "small",
     srcs = _ASK_TESTS,
+    data = _TEST_DATA,
+)
+
+bun_test(
+    name = "bun_test_issue_time",
+    size = "small",
+    srcs = _ISSUE_TIME_TESTS,
     data = _TEST_DATA,
 )
 
