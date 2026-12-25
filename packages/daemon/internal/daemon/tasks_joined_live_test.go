@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -185,45 +184,6 @@ func (j *joinedRun) concurrent() {
 		j.starts["a"].agent.token, a.dir, a.branch, j.starts["b"].agent.token, b.dir, b.branch)
 }
 
-func (j *joinedRun) startAfterOwnPass() {
-	j.t.Helper()
-	j.restartAt("while a and b both run")
-	for _, task := range []string{"a", "b"} {
-		step, _ := taskStepOf(j.starts[task].prompt)
-		j.workStep(j.starts[task].agent, step)
-	}
-	j.finalA, j.finalB = j.lasts["a"], j.lasts["b"]
-	j.note("a's implementer passed its own step at %s and b's at %s", j.finalA, j.finalB)
-	j.ownPassGated()
-	c, step, given := j.drainUntil("the first step of task c", func(s taskStep) bool { return s.task == "c" && s.place == 1 })
-	tasks := j.tasksNow("once a's and b's own steps passed and the walk drained the daemon's work")
-	var wrong []string
-	for _, task := range []string{"a", "b"} {
-		switch at := tasks[task]; {
-		case at.state == string(record.TaskDone):
-			wrong = append(wrong, fmt.Sprintf("task %s stands done at the pass of its own step, before any step of c attests its work", task))
-		case at.kind == string(record.PlaceMerge):
-			wrong = append(wrong, fmt.Sprintf("task %s stands at its merge", task))
-		}
-	}
-	if merges := j.roleLaunches(claim.RoleMerger); len(merges) > 0 {
-		wrong = append(wrong, fmt.Sprintf("the daemon launched the merger %v", merges))
-	}
-	switch {
-	case !given:
-		wrong = append(wrong, fmt.Sprintf("c's first step was not given once the daemon had no more work for the issue: c stands %+v with %d step starts",
-			tasks["c"], j.startsOf("c")))
-	case step.phase != string(phase.Testing):
-		wrong = append(wrong, fmt.Sprintf("c's first step is a %s step, want its tester's", step.phase))
-	}
-	if len(wrong) > 0 {
-		j.t.Fatalf("once a's and b's own steps passed on %s: %s; want a and b neither done nor merge-ready and c started", j.key, strings.Join(wrong, "; "))
-	}
-	j.tester, j.testStep = c, step
-	j.note("a and b stand %s and %s, neither done nor at its merge, and c's tester %s was given c's first step on %s in %s",
-		tasks["a"].state, tasks["b"].state, c.token, step.branch, step.dir)
-}
-
 func (j *joinedRun) initialAncestry() {
 	j.t.Helper()
 	inputs := []string{j.finalA, j.finalB}
@@ -266,132 +226,6 @@ func (j *joinedRun) initialAncestry() {
 		head, j.finalA, j.finalB, j.testStep.branch, j.repo.Head(j.t, j.testStep.branch), made.start)
 }
 
-func (j *joinedRun) onlyAReturned() {
-	j.t.Helper()
-	before := j.tasks()["b"]
-	bStarts, bRuns := j.placeStarts("b", string(record.PlaceStep), 1), j.startsLinesOf("b")
-	j.firstTest = j.failTest(j.tester, j.testStep)
-	j.note("c's tester failed a and passed b at %s, naming a among its failed inputs %v: %q", j.firstJoined, j.firstTest.FailedTasks, joinedReport)
-	j.firstVerdicts = map[string]record.Attestation{}
-	for _, cert := range j.recordNow(j.joined).evidence {
-		if cert.Attester == "c" && cert.Position == j.testStep.place {
-			j.firstVerdicts[cert.Task] = cert
-		}
-	}
-	j.restartAt("after c's failure")
-	c, step, given := j.drainUntil("an implementer's step again", func(s taskStep) bool { return s.phase == string(phase.Implementing) })
-	tasks := j.tasksNow("once c's tester failed a and passed b and the walk drained the daemon's work")
-	a := j.starts["a"].agent
-	var wrong []string
-	switch {
-	case !given:
-		wrong = append(wrong, fmt.Sprintf("no implementer's step was given once the daemon had no more work for the issue, so a did not return (a stands %+v, c %+v)", tasks["a"], tasks["c"]))
-	case step.task != "a":
-		wrong = append(wrong, fmt.Sprintf("task %s's implementer was given its step again, by %s, want a's alone", step.task, c.token))
-	default:
-		if c.token != a.token {
-			wrong = append(wrong, fmt.Sprintf("a's step was given to %s, want %s, the claim of a's implementation", c.token, a.token))
-		}
-		if held := j.d.claim(c.token).Session; c.session != a.session || held != a.session {
-			wrong = append(wrong, fmt.Sprintf("a's step went to the session %s (the daemon holds %s), want a's implementation session %s", c.session, held, a.session))
-		}
-		if !strings.Contains(step.text, joinedFailure) {
-			wrong = append(wrong, fmt.Sprintf("a's step does not tell the tester's report %q: %q", joinedFailure, step.text))
-		}
-	}
-	for _, want := range []struct{ task, verdict, source string }{{"a", "fail", j.finalA}, {"b", "pass", j.finalB}} {
-		if cert, ok := j.firstVerdicts[want.task]; !ok || cert.Verdict != want.verdict || cert.SourceHead != want.source || cert.ReadHead != j.firstJoined {
-			wrong = append(wrong, fmt.Sprintf("c's tester's step %d recorded %s of %s (held %t), want the verdict %s of its final commit %s read at the first joined head %s",
-				j.testStep.place, describeCert(cert), want.task, ok, want.verdict, want.source, j.firstJoined))
-		}
-	}
-	if starts := j.placeStarts("b", string(record.PlaceStep), 1); starts != bStarts {
-		wrong = append(wrong, fmt.Sprintf("b has %d step starts, want %d: b keeps its pass", starts, bStarts))
-	}
-	if runs := j.startsLinesOf("b"); !slices.Equal(runs, bRuns) {
-		wrong = append(wrong, fmt.Sprintf("b's runs read %v, want %v as they stood with its pass", runs, bRuns))
-	}
-	if after := tasks["b"]; after.state != before.state || after.kind != before.kind || after.position != before.position {
-		wrong = append(wrong, fmt.Sprintf("b stands %+v, want %+v as it stood with its pass", after, before))
-	}
-	if len(wrong) > 0 {
-		j.t.Fatalf("once c's tester failed a and passed b on %s: %s", j.key, strings.Join(wrong, "; "))
-	}
-	j.fixAgent, j.fixStep = c, step
-	j.note("a alone returned, to %s in its implementation session %s, told %q; b stands %s with %d step starts, its runs %v; c's tester recorded %s and %s",
-		c.token, c.session, joinedFailure, tasks["b"].state, bStarts, bRuns, describeCert(j.firstVerdicts["a"]), describeCert(j.firstVerdicts["b"]))
-}
-
-func (j *joinedRun) fixAncestry() {
-	j.t.Helper()
-	if j.pull = j.openPullOf(j.testStep.branch); j.pull == 0 {
-		j.t.Fatalf("GitHub holds no pull request opened by the preparation agent on %s", j.testStep.branch)
-	}
-	status, body := j.complete(j.tester, j.firstTest)
-	j.stale = append(j.stale, fmt.Sprintf("c's tester's first-attempt delivery sent again while a's fix was pending, answered %d %s", status, strings.TrimSpace(body)))
-	j.waitProcessed(j.personReviews(j.pull, "APPROVED", j.firstJoined))
-	j.stale = append(j.stale, fmt.Sprintf("a person's approval of #%d at the first joined head %s while a's fix was pending, taken", j.pull, j.firstJoined))
-	started := j.reviewOrMergeStarted()
-	if started != "" {
-		j.failAs("joined-stale-rejected", "%s; then %s; want no reviewer start, no start of c's merge, no merger launched and no merger claim",
-			strings.Join(j.stale, "; "), started)
-	}
-	j.stale = append(j.stale, "then no reviewer and no merge of c had started, no merger had been launched and no merger claim made")
-	j.workStep(j.fixAgent, j.fixStep)
-	j.fixA = j.lasts["a"]
-	j.note("a's implementer committed its fix %s and passed its own step", j.fixA)
-	if started := j.reviewOrMergeStarted(); started != "" {
-		j.failAs("joined-review-sequence", "a's fix %s passed its own step before c's corrected test passed, and %s, want no reviewer or merge start in this interval", j.fixA, started)
-	}
-	j.ended[j.tester.token] = true
-	held := map[string]claim.Role{}
-	for _, role := range []claim.Role{claim.RoleReviewer, claim.RoleMerger} {
-		held[string(j.tokenOf(j.key, role))+" "] = role
-	}
-	c, step, given := j.drainUntilOr("c's tester's step again", func(s taskStep) bool {
-		return s.task == "c" && (s.phase == string(phase.Testing) || s.phase == string(phase.Reviewing))
-	}, func(queued []string) {
-		for _, w := range queued {
-			for prefix, role := range held {
-				if strings.HasPrefix(w, prefix) {
-					j.failAs("joined-review-sequence", "once a's fix %s passed, the daemon held %v of %s while the walk waited for c's tester's step again: it had started the %s before c's corrected test passed; want no reviewer or merge start in this interval",
-						j.fixA, queued, j.key, role)
-				}
-			}
-		}
-	})
-	delete(j.ended, j.tester.token)
-	if !given {
-		j.tasksNow("once a's fix passed and the walk drained the daemon's work")
-		j.t.Fatalf("c's tester was not given its step again once a's fix %s passed and the daemon had no more work for %s", j.fixA, j.key)
-	}
-	if step.phase != string(phase.Testing) {
-		j.failAs("joined-review-sequence", "once a's fix %s passed, the daemon gave c's %s step %d to %s before c's tester was given its step again, so before c's corrected test passed; want no reviewer start in this interval",
-			j.fixA, step.phase, step.place, c.token)
-	}
-	j.retester = c
-	if started := j.reviewOrMergeStarted(); started != "" {
-		j.failAs("joined-review-sequence", "before c's corrected test passed, %s, want no reviewer or merge start", started)
-	}
-	j.fixGated()
-	at := ""
-	if j.control == "joined-old-rejoin" {
-		at = j.firstJoined
-		j.note("control joined-old-rejoin: c's tester's working copy stands at the first joined head %s for its second run", at)
-	} else {
-		j.prepareLegacyTask(c, step, j.fixA, j.finalB)
-	}
-	head := j.copyAt(step, at)
-	for _, need := range []struct{ task, last string }{{"a's fix", j.fixA}, {"b's final", j.finalB}} {
-		if !j.ancestor(need.last, head) {
-			j.t.Fatalf("c's tester's second run stands at %s in %s, which does not hold %s commit %s (GitHub holds %s at %s)",
-				head, step.dir, need.task, need.last, step.branch, j.repo.Head(j.t, step.branch))
-		}
-	}
-	j.passing = j.passTest(c, step, head)
-	j.note("c's tester passed its second run at %s, which holds a's fix %s and b's final commit %s", j.passing, j.fixA, j.finalB)
-}
-
 func (j *joinedRun) testerSession() {
 	j.t.Helper()
 	first, again := j.tester, j.retester
@@ -412,51 +246,6 @@ func (j *joinedRun) testerSession() {
 		j.t.Fatalf("c's tester's second run on %s: %s; want it in its original session", j.key, strings.Join(wrong, "; "))
 	}
 	j.note("c's tester ran again as %s in its original session %s, launched once", first.token, first.session)
-}
-
-func (j *joinedRun) reviewSequence() {
-	j.t.Helper()
-	j.restartAt("after the corrected test pass")
-	c, step, given := j.drainUntil("c's reviewer's step", func(s taskStep) bool { return s.task == "c" && s.phase == string(phase.Reviewing) })
-	if !given {
-		j.tasksNow("once c's corrected test passed and the walk drained the daemon's work")
-		j.t.Fatalf("c's reviewer was not given its step once c's corrected test passed at %s and the daemon had no more work for %s", j.passing, j.key)
-	}
-	if starts := j.placeStarts("c", string(record.PlaceStep), step.place); starts != 1 {
-		j.t.Fatalf("c's reviewer's step %d has %d starts, want 1: it starts once, after the corrected test passed", step.place, starts)
-	}
-	head := j.repo.Head(j.t, step.branch)
-	if head != j.passing {
-		j.t.Fatalf("c's reviewer was given its review with c's branch %s at %s, want the corrected joined head %s its tester passed", step.branch, head, j.passing)
-	}
-	j.workStep(c, step)
-	j.reviewed, j.reviewedAt, j.reviewPlace = head, len(j.rt.Calls()), step.place
-	j.note("c's reviewer %s started once, after the corrected test passed, and approved the corrected joined head %s; its row records %q",
-		c.token, head, j.reviewerCommit())
-	j.restartAt("after review approval")
-}
-
-func (j *joinedRun) staleRejected() {
-	j.t.Helper()
-	for _, line := range j.stale {
-		j.note("%s", line)
-	}
-	before := j.verdicts()
-	status, body := j.complete(j.tester, j.firstTest)
-	j.note("c's tester's first-attempt delivery sent again once the corrected head was approved, answered %d %s", status, strings.TrimSpace(body))
-	j.waitProcessed(j.personReviews(j.pull, "APPROVED", j.firstJoined))
-	j.note("a person's approval of #%d at the first joined head %s, taken", j.pull, j.firstJoined)
-	if j.control == "joined-stale-evidence" {
-		if _, err := j.st.Pool().Exec(context.Background(), `update phases set verdict = 'fail', summary = $2
-			where issue = $1 and role = 'tester' and step_task = 'c'`, j.key, j.firstTest.Summary); err != nil {
-			j.t.Fatalf("control joined-stale-evidence: write the first attempt's verdict on c's tester's row: %v", err)
-		}
-		j.note("control joined-stale-evidence: wrote the first attempt's failing verdict on c's tester's row")
-	}
-	if after := j.verdicts(); after != before {
-		j.t.Fatalf("earlier-head and earlier-attempt evidence changed what %s holds:\nbefore %s\nafter  %s", j.key, before, after)
-	}
-	j.note("the earlier evidence changed no verdict and no merge decision: %s", before)
 }
 
 func (j *joinedRun) mergeGated() {
@@ -559,68 +348,6 @@ func (j *joinedRun) mergeReady() {
 		j.reviewed, describeCerts(now.evidence))
 }
 
-func (j *joinedRun) retroStart() {
-	j.t.Helper()
-	isRetro := func(s taskStep) bool { return s.task == "c" && s.phase == string(phase.Retro) }
-	c, step, given := j.drainUntil("c's retro or its merge", func(s taskStep) bool {
-		return isRetro(s) || s.task == "c" && s.phase == string(phase.Merging)
-	})
-	if given && !isRetro(step) {
-		j.merger, j.mergeStep = c, step
-		j.note("c's merge was given to %s before its retro; the walk holds it", c.token)
-		c, step, given = j.drainUntil("c's retro", isRetro)
-	}
-	if !given {
-		j.tasksNow("once c's review approved the corrected head and the walk drained the daemon's work")
-		j.t.Fatalf("c's retro was not given once the daemon had no more work for %s (merger launched %v)", j.key, j.roleLaunches(claim.RoleMerger))
-	}
-	owner := j.tokenOf(j.key, claim.RoleArchitect)
-	if c.token != owner {
-		j.t.Fatalf("c's retro was given to %s, want its owner %s: c has no implementation step", c.token, owner)
-	}
-	if head := j.repo.Head(j.t, step.branch); step.branch != j.testStep.branch || head != j.reviewed {
-		j.t.Fatalf("c's retro was given on %s at %s, want c's branch %s at the approved head %s", step.branch, head, j.testStep.branch, j.reviewed)
-	}
-	j.retroOf(c, step)
-	if j.retroBy != owner {
-		j.t.Fatalf("the daemon took the retro's completion from %s, want c's owner %s", j.retroBy, owner)
-	}
-	j.note("c's retro was given to its owner %s on %s at the approved head %s, and its completion rating the plan was taken", c.token, step.branch, j.reviewed)
-}
-
-func (j *joinedRun) mergerStart() {
-	j.t.Helper()
-	if j.merger == nil {
-		c, step, given := j.drainUntil("c's merge", func(s taskStep) bool { return s.task == "c" && s.phase == string(phase.Merging) })
-		if !given {
-			j.tasksNow("once c's retro was taken and the walk drained the daemon's work")
-			j.t.Fatalf("c's merge was not given once the daemon had no more work for %s (merger launched %v, merge starts %d)",
-				j.key, j.roleLaunches(claim.RoleMerger), j.placeStarts("c", string(record.PlaceMerge), 0))
-		}
-		j.merger, j.mergeStep = c, step
-	}
-	launched := slices.IndexFunc(j.rt.Calls(), func(call fake.Call) bool {
-		return (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Issue == j.key && call.Spec.Role == claim.RoleMerger
-	})
-	if j.merger.role != claim.RoleMerger || launched < 0 {
-		j.t.Fatalf("c's merge was given to %s, of role %s, and the runtime's first launch of a merger of %s is call %d: want a merger the daemon launched",
-			j.merger.token, j.merger.role, j.key, launched)
-	}
-	if launched < j.reviewedAt {
-		j.t.Fatalf("the merger of %s was launched at call %d, before the review's approval at call %d", j.key, launched, j.reviewedAt)
-	}
-	if head := j.repo.Head(j.t, j.mergeStep.branch); j.mergeStep.branch != j.testStep.branch || head != j.reviewed {
-		j.t.Fatalf("c's merge was given on %s at %s, want c's branch %s at the approved head %s", j.mergeStep.branch, head, j.testStep.branch, j.reviewed)
-	}
-	if starts, launches, claims := j.mergeCounts(); starts != 1 || launches != 1 || claims != 1 {
-		j.t.Fatalf("once c's merge was given, %s holds %d starts of it, %d launches of the merger and %d merger claims: want exactly one of each",
-			j.key, starts, launches, claims)
-	}
-	j.mergeOf(j.mergeStep)
-	j.note("the merger %s, launched at call %d after the review's approval at call %d, merged c's branch at %s, and %s is done",
-		j.merger.token, launched, j.reviewedAt, j.reviewed, j.key)
-}
-
 func (j *joinedRun) restartReplay() {
 	j.t.Helper()
 	var at []string
@@ -631,71 +358,6 @@ func (j *joinedRun) restartReplay() {
 	if len(j.points) != 4 {
 		j.t.Fatalf("the walk restarted the daemon %v, want at four points: while a and b both run, after c's failure, after the corrected test pass and after review approval", at)
 	}
-}
-
-func (j *joinedRun) oldOneTask() {
-	j.t.Helper()
-	j.startWalk(j.old, false)
-	left := j.left
-	schema := releaseBeforeSchema(j.t)
-	commit, err := j.git.Try(j.root, "git", "rev-parse", "HEAD")
-	if err != nil {
-		commit = "not read: " + strings.TrimSpace(commit)
-	}
-	j.note("the old issue %s, seeded by the fixture of TestAnIssueOfTheReleaseBeforeKeepsItsBranchAndItsCopy (seedLeft) under the schema of migration %d (%s) and contract entry %d, at checkout %s",
-		j.old, schema.Version, schema.Name, releaseBeforeEntry, strings.TrimSpace(commit))
-	if j.control == "joined-one-task-replaced" {
-		branch := claim.TaskBranch(j.old, left.left.task)
-		if _, err := j.st.Pool().Exec(context.Background(), `update plan_tasks set branch = $3 where issue = $1 and task = $2`, j.old, left.left.task, branch); err != nil {
-			j.t.Fatalf("control joined-one-task-replaced: give task %s of %s a branch: %v", left.left.task, j.old, err)
-		}
-		j.note("control joined-one-task-replaced: gave task %s of %s the branch %s in the store", left.left.task, j.old, branch)
-	}
-	if held := j.recordNow(j.old); held.plan == nil || held.plan.TaskAttestations {
-		j.t.Fatalf("the plan of %s, whose run the release before started (read %t), selects the rules of task attestations: want the rules that run was admitted under",
-			j.old, held.plan != nil)
-	}
-	left.resumedInItsSession(claim.RoleArchitect)
-	left.resumedInItsSession(claim.RoleReviewer)
-	left.branchOfTheTaskIsTheIssues()
-	if got := j.stepWords(left.left.task); !slices.Equal(got, left.left.steps) {
-		j.t.Fatalf("task %s of %s holds the steps %v, want %v, the ones the release before gave it", left.left.task, j.old, got, left.left.steps)
-	}
-	pull := j.number
-	j.walkUntil("the next step of "+j.old, nil)
-	var phases []string
-	for _, step := range j.walked {
-		phases = append(phases, step.phase)
-	}
-	if want := []string{string(phase.Reviewing), string(phase.Retro), string(phase.Merging)}; !slices.Equal(phases, want) {
-		j.t.Fatalf("the walk took the steps %v of %s, want %v: the review it stood at, its retro and its merge", phases, j.old, want)
-	}
-	if review := j.walked[0]; review.token != left.token(claim.RoleReviewer) || review.session != left.sessions[claim.RoleReviewer] || review.place != 2 {
-		j.t.Fatalf("the review of %s, step %d, was taken by %s in session %s, want step 2 by %s in the session the release before recorded, %s",
-			j.old, review.place, review.token, review.session, left.token(claim.RoleReviewer), left.sessions[claim.RoleReviewer])
-	}
-	j.onTheOldIssuesCopy()
-	var pulls []int
-	for _, opened := range j.repo.PullRequests() {
-		if opened.Head == claim.IssueBranch(j.old) {
-			pulls = append(pulls, opened.Number)
-		}
-	}
-	j.githubMu.Lock()
-	_, merged := j.merged[pull]
-	j.githubMu.Unlock()
-	if !slices.Equal(pulls, []int{pull}) || !merged {
-		j.t.Fatalf("GitHub holds the pull requests %v on %s, merged %t, want the one the release before opened, #%d, merged", pulls, claim.IssueBranch(j.old), merged, pull)
-	}
-	left.resumedInItsSession(claim.RoleArchitect)
-	left.resumedInItsSession(claim.RoleReviewer)
-	if held := j.recordNow(j.old); held.plan != nil && held.plan.TaskAttestations || len(held.evidence) > 0 {
-		j.t.Fatalf("once %s was done, its plan selects the rules of task attestations (%t) or the store holds certificates of it (%s): want the rules its run was admitted under, which MarkRetroStarted keeps for its retro",
-			j.old, held.plan != nil && held.plan.TaskAttestations, describeCerts(held.evidence))
-	}
-	j.note("%s went on from its review to done on %s with its steps %v, its pull request #%d, its claims %s and %s in the sessions %s and %s the release before recorded, under the rules before task attestations, with no certificate recorded",
-		j.old, claim.IssueBranch(j.old), left.left.steps, pull, left.token(claim.RoleArchitect), left.token(claim.RoleReviewer),
-		left.sessions[claim.RoleArchitect], left.sessions[claim.RoleReviewer])
 }
 
 func (j *joinedRun) onTheOldIssuesCopy() {

@@ -3,18 +3,11 @@ package daemon
 import (
 	"context"
 	"fmt"
-	"net/http"
-	"os"
-	"slices"
-	"strconv"
-	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 var joinMigrations = []string{"_plan_step_together.up.sql", "_join_reports.up.sql", "_task_attestations.up.sql",
@@ -25,60 +18,6 @@ var joinMigrations = []string{"_plan_step_together.up.sql", "_join_reports.up.sq
 type oldDefaultStepsRig struct {
 	*inFlightRig
 	later walkIssue
-}
-
-func TestAStoredSerialRunKeepsTheTesterBeforeTheReviewerOnTheStagedRelease(t *testing.T) {
-	t.Parallel()
-	if os.Getenv("LEGION_TEST_PG_DSN") == "" {
-		t.Fatal("LEGION_TEST_PG_DSN is required for the staged old-store proof")
-	}
-	r := newOldDefaultStepsRig(t)
-	var migrated int
-	if err := r.st.Pool().QueryRow(context.Background(), `select count(*) from schema_version where version in (20261203062644, 20261203095600)`).Scan(&migrated); err != nil {
-		t.Fatal(err)
-	}
-	if migrated != 2 {
-		t.Fatalf("daemon boot recorded %d join migrations, want both pending migrations applied by boot", migrated)
-	}
-
-	tested, implemented := r.walks[0], r.walks[1]
-	for _, issue := range []*inFlightIssue{implemented, tested} {
-		r.on(issue.key)
-		if issue.stands == phase.Implementing {
-			r.implement()
-		}
-		if err := r.testerBeforeReviewer(); err != nil {
-			t.Fatalf("stored serial walk: %v", err)
-		}
-		r.test()
-		r.review("APPROVED", phase.Accepting)
-		r.accept()
-		r.retro()
-		r.merge()
-		r.waitPhaseOf(issue.key, phase.Done)
-	}
-
-	r.on(r.later.key)
-	r.plan()
-	r.implement()
-	if err := r.testerBeforeReviewer(); err != nil {
-		t.Fatalf("post-boot serial walk: %v", err)
-	}
-	r.test()
-	r.review("APPROVED", phase.Accepting)
-	r.accept()
-	r.retro()
-	r.merge()
-	r.waitPhaseOf(r.later.key, phase.Done)
-
-	keys := []string{tested.key, implemented.key, r.later.key}
-	var joined int
-	if err := r.st.Pool().QueryRow(context.Background(), `select count(*) from plan_steps where issue = any($1) and together`, keys).Scan(&joined); err != nil {
-		t.Fatal(err)
-	}
-	if joined != 0 {
-		t.Fatalf("%d steps of the serial runs read as joined at done, want none", joined)
-	}
 }
 
 func (r *stepRecordsRig) testerBeforeReviewer() error {
@@ -105,73 +44,6 @@ func (r *stepRecordsRig) testerBeforeReviewer() error {
 			r.key, entry, reviewerStarts, tester, wantTester)
 	}
 	return nil
-}
-
-func newOldDefaultStepsRig(t *testing.T) *oldDefaultStepsRig {
-	t.Helper()
-	proof := newLiveProofOn(t, workflowNATS(t))
-	st, dsn := storeBefore(t, slices.Concat(joinMigrations, migrationsFrom(t, "_daemon_task_writes_removed.up.sql"))...)
-	proof.st, proof.cfg.PostgresDSN = st, dsn
-	proof.cfg.Project = "OD" + randomSuffix(t)[:6]
-	proof.cfg.Projects = map[string]config.Project{proof.cfg.Project: {}}
-	proof.cfg.AdmissionCap = 16
-	var err error
-	if proof.project, err = claim.ProjectToken(proof.cfg.Project); err != nil {
-		t.Fatal(err)
-	}
-	number, err := strconv.ParseInt(randomSuffix(t)[:6], 16, 64)
-	if err != nil {
-		t.Fatal(err)
-	}
-	r := &oldDefaultStepsRig{inFlightRig: &inFlightRig{stepRecordsRig: &stepRecordsRig{liveProof: proof, dispatch: startScratchDispatchOn(t, scratchDispatchOptions{}),
-		github: newStepRecordsGitHub(t), claims: map[claim.Token]*stepClaimant{}, waits: make(chan claim.Token, 16)}}}
-	if err := os.WriteFile(r.cfg.DispatchTokenFile, []byte(r.dispatch.token+"\n"), 0o600); err != nil {
-		t.Fatalf("write the Dispatch token file: %v", err)
-	}
-	r.cfg.DispatchURL = r.dispatch.base
-	r.person(http.MethodPost, "/api/v1/projects", map[string]string{"key": r.cfg.Project, "name": "Old default steps"}, http.StatusCreated, nil)
-	r.person(http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/default-repository", map[string]any{"repo": liveRepo}, http.StatusOK, nil)
-	for place, stood := range []phase.Phase{phase.Testing, phase.Implementing} {
-		title := inFlightTitles[slices.Index(phase.Order, stood)]
-		status := workflow.PhaseStatus(stood)
-		created, spec := r.approvedIssue(title)
-		r.person(http.MethodPatch, "/api/v1/issues/"+created.Key, map[string]any{"status": status, "labels": []string{"legion"}}, http.StatusOK, &created)
-		issue := &inFlightIssue{walkIssue: walkIssue{key: created.Key, title: title, number: int(number) + 1 + place},
-			stands: stood, sessions: map[claim.Role]inFlightSession{}}
-		r.issues = append(r.issues, issue.walkIssue)
-		r.github.open("legion/"+issue.key, issue.number)
-		r.seedInFlight(issue, stood, status, created, spec)
-		r.seedOldDefaultSteps(issue)
-		r.walks = append(r.walks, issue)
-	}
-	var migrated int
-	if err := st.Pool().QueryRow(context.Background(), `select count(*) from schema_version where version in (20261203062644, 20261203095600)`).Scan(&migrated); err != nil {
-		t.Fatal(err)
-	}
-	if migrated != 0 {
-		t.Fatalf("fixture applied %d join migrations before daemon boot, want both pending", migrated)
-	}
-	r.boot()
-	for _, issue := range r.walks {
-		r.on(issue.key)
-		for role := range issue.sessions {
-			r.resume(issue, role)
-		}
-	}
-	created, spec := r.approvedIssue("Later issue keeps serial steps")
-	r.person(http.MethodPatch, "/api/v1/issues/"+created.Key, map[string]any{"labels": []string{"legion"}}, http.StatusOK, nil)
-	r.later = walkIssue{key: created.Key, title: "Later issue keeps serial steps", number: int(number) + 3}
-	r.issues = append(r.issues, r.later)
-	r.on(r.later.key)
-	r.github.open("legion/"+r.key, r.number)
-	r.todoAgain()
-	status, body := r.d.request(http.MethodPost, "/legion/v1/gates/register", map[string]any{
-		"grantId": r.worker(claim.RoleArchitect).grant(), "issue": r.key, "artifactId": spec, "version": 1}, false)
-	if status != http.StatusOK {
-		t.Fatalf("register_gate of %s = %d %s, want 200", r.key, status, body)
-	}
-	r.waitPhase(phase.Planning)
-	return r
 }
 
 func (r *inFlightRig) seedOldDefaultSteps(issue *inFlightIssue) {

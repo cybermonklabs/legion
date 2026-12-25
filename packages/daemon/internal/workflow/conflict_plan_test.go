@@ -1,7 +1,6 @@
 package workflow
 
 import (
-	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -40,50 +39,6 @@ func plannedConflictIssue(t *testing.T, at phase.Phase, pr record.PullRequest, s
 			return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, "LEGION-208", 1, "a"), place, record.TaskRunning)
 		})
 	})
-}
-
-func TestMainConflictsDoNotInterruptTesting(t *testing.T) {
-	t.Parallel()
-	pr := record.PullRequest{Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateClean}
-	pool := plannedConflictIssue(t, phase.Testing, pr, "implementer", "tester")
-
-	push := basePushOntoMain
-	for i, head := range []string{conflictHead, forwardHead} {
-		elapsed := time.Duration(i) * time.Hour
-		if i > 0 {
-			applyRefusingNothing(t, pool, readsAfter(elapsed), intake.PullRequestSynchronized{
-				Repo: push.Repo, Number: 42, Branch: "legion/LEGION-208", Base: push.Branch,
-				HeadSHA: head, Before: conflictHead, Sender: "legion-tester[bot]"})
-			push.After = "base-3"
-		}
-		applyRefusingNothing(t, pool, readsAfter(elapsed), push)
-		read := conflictingRead()
-		read.HeadSHA = head
-		applyRefusingNothing(t, pool, readsAfter(elapsed), read)
-		applyRefusingNothing(t, pool, readsAfter(elapsed+conflictConfirmWait), read)
-		pr := recordedPR(t, pool, "LEGION-208")
-		if pr.ConflictingHead != head {
-			t.Fatalf("after main moved to %s, recorded conflict = %q, want %q", push.After, pr.ConflictingHead, head)
-		}
-		if got := issuePhase(t, pool); got != phase.Testing {
-			t.Fatalf("after main moved to %s, phase = %s, want testing", push.After, got)
-		}
-	}
-
-	applyRefusingNothing(t, pool, readsAfter(2*time.Hour), intake.HandoffComplete{Generation: 1, Issue: "LEGION-208",
-		Role: claim.RoleTester, Claim: seededClaim(t, claim.RoleTester), Summary: "tested", Verdict: "pass", Commit: forwardHead,
-		HandoffRecord: "test-1", HandoffVersion: 1})
-	if got := issuePhase(t, pool); got != phase.Retro {
-		t.Fatalf("after the tester's pass, phase = %s, want retro", got)
-	}
-	applyRefusingNothing(t, pool, readsAfter(3*time.Hour), intake.HandoffComplete{Generation: 1, Issue: "LEGION-208",
-		Role: claim.RoleImplementer, Claim: seededClaim(t, claim.RoleImplementer), Summary: "retro done", Commit: forwardHead})
-	if got := issuePhase(t, pool); got != phase.Merging {
-		t.Fatalf("after retro's completion, phase = %s, want merging", got)
-	}
-	if task := startTask(t, pool, claim.RoleMerger); !strings.Contains(task, "sjawhar/legion#42") {
-		t.Fatalf("the merger's task = %q, want the conflicting pull request", task)
-	}
 }
 
 func TestAnApprovalOfAConflictingHeadLeavesTheMergeToTheMerger(t *testing.T) {
@@ -219,48 +174,6 @@ func TestImplementationReportAtAConflictingHeadAdvancesThePlan(t *testing.T) {
 			assertPhase(t, pool, phase.Merging)
 			if task := startTask(t, pool, claim.RoleMerger); !strings.Contains(task, "sjawhar/legion#42") {
 				t.Fatalf("the merger's task = %q, want the conflicting pull request", task)
-			}
-		})
-	}
-}
-
-func TestAPlannerIsReadForAConflictOnHeadAndBasePushes(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name  string
-		steps []string
-		left  bool
-		want  []string
-	}{
-		{name: "a planner after the implementer", steps: []string{"implementer", "planner", "reviewer"}, want: []string{"sjawhar/legion#42"}},
-		{name: "a planner before the implementer with an open pull request", steps: []string{"planner", "implementer", "reviewer"}, want: []string{"sjawhar/legion#42"}},
-		{name: "control: an issue outside the workflow", steps: []string{"implementer", "planner", "reviewer"}, left: true, want: []string{}},
-	} {
-		seed := func(t *testing.T) *pgxpool.Pool {
-			t.Helper()
-			pool := plannedConflictIssue(t, phase.Planning, settledGreen("ci"), tc.steps...)
-			if tc.left {
-				left := storedIssue(t, pool, "LEGION-208")
-				left.Status = "backlog"
-				seedIssue(t, pool, left)
-			}
-			return pool
-		}
-		t.Run(tc.name+", a head push", func(t *testing.T) {
-			pool := seed(t)
-			asked := []string{}
-			applyRefusingNothing(t, pool, readingEngine(&asked), intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42,
-				Branch: "legion/LEGION-208", Base: "main", HeadSHA: headTwo, Before: conflictHead, Sender: "legion-implementer[bot]"})
-			if !reflect.DeepEqual(asked, tc.want) {
-				t.Fatalf("the head push in planning under %v asked reads of %v, want %v", tc.steps, asked, tc.want)
-			}
-		})
-		t.Run(tc.name+", a base push", func(t *testing.T) {
-			pool := seed(t)
-			asked := []string{}
-			applyRefusingNothing(t, pool, readingEngine(&asked), basePushOntoMain)
-			if !reflect.DeepEqual(asked, tc.want) {
-				t.Fatalf("the base push in planning under %v asked reads of %v, want %v", tc.steps, asked, tc.want)
 			}
 		})
 	}

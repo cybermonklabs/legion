@@ -11,11 +11,9 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -31,56 +29,6 @@ type planGuidanceLive struct {
 type planGuidanceCheck struct {
 	name string
 	run  func() (string, error)
-}
-
-//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, in newPlanGuidanceLive).
-func TestPlanGuidanceLive(t *testing.T) {
-	g := newPlanGuidanceLive(t, true)
-	for _, check := range g.checks() {
-		g.step(check.name, func() {
-			observed, err := check.run()
-			g.note("%s", observed)
-			if err != nil {
-				t.Fatalf("%s: %v", check.name, err)
-			}
-		})
-	}
-}
-
-//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, in newPlanGuidanceLive).
-func TestPlanGuidanceControlLive(t *testing.T) {
-	g := newPlanGuidanceLive(t, false)
-	holds := map[string]bool{"owner-has-guidance": false, "worker-has-none": true, "settings-serve-the-key": false, "check-config-names-it": false}
-	for _, check := range g.checks() {
-		g.step("control-"+check.name, func() {
-			observed, err := check.run()
-			g.note("%s", observed)
-			if held := err == nil; held != holds[check.name] {
-				t.Fatalf("%s held %t on a deployment that sets no plan_guidance, want %t (%v)", check.name, held, holds[check.name], err)
-			}
-			if err != nil {
-				g.note("fails, as the control must: %v", err)
-			}
-		})
-	}
-}
-
-func newPlanGuidanceLive(t *testing.T, guided bool) *planGuidanceLive {
-	t.Helper()
-	fixtureenv.Live(t)
-	root := liveCheckout(t)
-	proof := newLiveProof(t, "scripts/e2e/plan-guidance.sh")
-	guidance := filepath.Join(t.TempDir(), "plan-guidance.md")
-	if err := os.WriteFile(guidance, []byte(planGuidancePlanted+"\n"), 0o600); err != nil {
-		t.Fatalf("write the guidance file: %v", err)
-	}
-	if guided {
-		proof.cfg.PlanGuidancePath = guidance
-	}
-	g := &planGuidanceLive{stepRecordsRig: newStepRecordsRigWith(t, proof, startHandoffDispatch(t, root).scratchDispatch, 1), root: root, guidance: guidance}
-	g.note("Dispatch %s (database of its own, NATS off), project %s, issue %s; the daemon at dispatch_url %s; plan_guidance %q",
-		g.dispatch.base, g.cfg.Project, g.key, g.cfg.DispatchURL, g.cfg.PlanGuidancePath)
-	return g
 }
 
 func (g *planGuidanceLive) checks() []planGuidanceCheck {

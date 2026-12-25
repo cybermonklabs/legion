@@ -8,11 +8,9 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/githubtest"
 )
 
 type dequeueAnswer string
@@ -36,33 +34,6 @@ type dequeuePull struct {
 	mergedAt  time.Time
 	hold      chan struct{}
 	heldReads int
-}
-
-func newDequeueGitHub(t *testing.T) *dequeueGitHub {
-	t.Helper()
-	g := &dequeueGitHub{pulls: map[int]*dequeuePull{}}
-	g.url = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") == "Bearer "+workflowAppToken+"-read" {
-			if answerRoleFileRead(w, r) {
-				return
-			}
-			t.Logf("the GitHub stand-in has no answer for the read token's %s %s", r.Method, r.URL.Path)
-			w.WriteHeader(http.StatusNotFound)
-			_, _ = io.WriteString(w, `{"message":"Not Found"}`)
-			return
-		}
-		if !fromTheDaemon(t, w, r, workflowAppToken) {
-			return
-		}
-		g.wait(r)
-		if r.Method == http.MethodGet && g.answered(w, r.URL.Path) {
-			return
-		}
-		t.Logf("the GitHub stand-in has no answer for %s %s", r.Method, r.URL.Path)
-		w.WriteHeader(http.StatusNotFound)
-		_, _ = io.WriteString(w, `{"message":"Not Found"}`)
-	}})
-	return g
 }
 
 func (g *dequeueGitHub) serve(issue dequeueIssue) {

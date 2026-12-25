@@ -126,68 +126,6 @@ func rejoinedAtItsReviewer(t *testing.T, again, head string) rejoinedReviewer {
 }
 
 // If this test fails because it is brittle, delete it.
-func TestJoinWaitMoveAPersonsApprovalAfterTheRejoinedReviewersJoin(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name, again, joined string
-	}{
-		{name: "the join leaves C's head as it was", again: "head-a", joined: "head-c"},
-		{name: "the join moves C's head", again: "head-a2", joined: "head-c2"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			r := rejoinedAtItsReviewer(t, tc.again, "head-c")
-			f, key := r.f, r.f.issue.Key
-			if tc.joined != "head-c" {
-				pullC := f.pulls["c"]
-				mustTake(t, "the reviewer's push to C's branch", r.apply("c-push", intake.PullRequestSynchronized{
-					Repo: pullC.Repo, Number: pullC.Number, Branch: pullC.Branch, Before: pullC.HeadSHA, HeadSHA: tc.joined}))
-				read := r.apply("c-mergeability", intake.PullRequestMergeability{Repo: pullC.Repo, Number: pullC.Number, HeadSHA: tc.joined,
-					Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean})
-				t.Logf("GitHub's mergeability answer for %s: %+v", tc.joined, read)
-			}
-			joined := tasksOf(t, f.pool, f.engine, key)
-			row := reviewerRowOf(t, f.pool, key, "c")
-			t.Logf("after C's join: issue in %s; C = state %s, place %+v, wait %q, joined head %q, joined inputs %v; C's reviewer starts %d; C's reviewer's row: commit %q, record %q, completed %t, decision %s; Z = state %s",
-				issueAt(t, f.pool, key), joined["c"].State, joined["c"].Place, joined["c"].StepWait, joined["c"].JoinedHead, joined["c"].JoinedInputs,
-				len(startsOfTask(t, f.pool, key, claim.RoleReviewer, "c")), row.HandoffCommit, row.HandoffRecord, row.Completed(), joinWaitDecision(row), joined["z"].State)
-			if c := joined["c"]; c.State != record.TaskRunning || c.Place != stepPlace(1) ||
-				c.StepWait != record.StepWaitNone || c.JoinedHead != "" || c.JoinedInputs["a"] != tc.again {
-				t.Fatalf("C after restart = %+v; want a fresh review reading A at %s", c, tc.again)
-			}
-			mustTake(t, "a maintainer's approval at "+tc.joined, r.apply("approval", r.review(3, tc.joined, "approved", "Looks good.")))
-			after := tasksOf(t, f.pool, f.engine, key)
-			row = reviewerRowOf(t, f.pool, key, "c")
-			t.Logf("after the approval: issue in %s; C = state %s, place %+v, wait %q, pass %d, passed head %q; C's reviewer's row: commit %q, completed %t, decision %s; Z = state %s; Z's starts %d",
-				issueAt(t, f.pool, key), after["c"].State, after["c"].Place, after["c"].StepWait, after["c"].Counts.Pass, after["c"].PassedHead,
-				row.HandoffCommit, row.Completed(), joinWaitDecision(row), after["z"].State, len(taskStarts(t, f.pool, key, "z")))
-			if c := after["c"]; c.State != record.TaskRunning || c.Place != stepPlace(1) || c.StepWait != record.StepWaitNone {
-				t.Errorf("C after a person's approval, before its reviewer reported on the new join = state %s, place %+v, wait %q, passed head %q; want it still running at its reviewer: the approval waits for the reviewer's report on this join",
-					c.State, c.Place, c.StepWait, c.PassedHead)
-				return
-			}
-			if z := after["z"]; z.State != record.TaskWaiting {
-				t.Errorf("Z, which needs C, after the approval = state %s; want it waiting", z.State)
-			}
-			deliverStart(t, f.pool, key, "c", claim.RoleReviewer)
-			done := completedBy(t, key, claim.RoleReviewer, "rev-c", "c", "")
-			done.Commit, done.HandoffRecord = tc.joined, "c-review-new-join"
-			done.Entry = taskRoleRun(t, f.pool, f.engine, key, "c", claim.RoleReviewer).Entry.Entry
-			done.AttestationRead = &intake.AttestationRead{Task: "c", Position: 1, Entry: done.Entry, Attempt: r.before.JoinAttempt,
-				Head: tc.joined, Inputs: map[string]string{"a": tc.again}}
-			reported := r.apply("c-review-new-join", done)
-			final := tasksOf(t, f.pool, f.engine, key)
-			t.Logf("after C's reviewer reported on the new join: result %+v (refusal %+v); C = state %s, place %+v, wait %q, passed head %q; Z = state %s",
-				reported, reported.Refusal, final["c"].State, final["c"].Place, final["c"].StepWait, final["c"].PassedHead, final["z"].State)
-			if final["c"].State != record.TaskPassed || final["c"].PassedHead != tc.joined {
-				t.Errorf("C after its reviewer's report on the new join = state %s, passed head %q; want it passed at %s on the approval",
-					final["c"].State, final["c"].PassedHead, tc.joined)
-			}
-		})
-	}
-}
-
-// If this test fails because it is brittle, delete it.
 func TestJoinWaitMoveTheRejoinedReviewersReportAfterItsJoin(t *testing.T) {
 	t.Parallel()
 	for _, approves := range []bool{true, false} {

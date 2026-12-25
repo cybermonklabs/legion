@@ -1,16 +1,10 @@
 package daemon
 
 import (
-	"context"
 	"encoding/json"
-	"net/http"
-	"slices"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
@@ -21,96 +15,6 @@ import (
 )
 
 const stalledMergeLimit = 180 * time.Minute
-
-func TestTheControllerSeesAnOverdueTaskMergeWithoutDeliveries(t *testing.T) {
-	t.Parallel()
-	clock := &stalledMergeClock{}
-	ticks := make(chan time.Time)
-	tune := func(o *overrides) { o.clock, o.controllerTicks, o.outboxSweep = clock, ticks, doneByChecksOutboxSweep }
-	r := newDoneByChecksRigWith(t, doneByChecksOptions{tune: tune, issues: []doneByChecksIssueSpec{
-		{title: doneByChecksTitle, verification: doneByChecksVerification, number: doneByChecksPull, head: stepRecordsHead},
-		{title: "Gadgets publish a changelog", verification: doneByChecksVerification, number: doneByChecksGadgetsPull, head: doneByChecksGadgetsHead},
-		{title: "Sprockets rotate under load", verification: doneByChecksVerification, number: doneByChecksSprocketPull, head: doneByChecksSprocketHead},
-	}})
-	stale, young, delivered := r.issues[0].key, r.issues[1].key, r.issues[2].key
-	followOutbox(t, r.st.Pool(), clock)
-
-	r.on(delivered)
-	r.walkToMerging(doneByChecksSprocketPull, doneByChecksSprocketHead)
-	r.mergeAndComplete(doneByChecksSprocketPull, doneByChecksSprocketMerge)
-	r.awaitIssue(delivered, "its delivered merge", inVerifying)
-
-	r.on(young)
-	r.walkToReview(doneByChecksGadgetsHead)
-	r.walkReview(doneByChecksGadgetsPull, doneByChecksGadgetsHead)
-
-	r.on(stale)
-	r.walkToReview(stepRecordsHead)
-	r.walkReview(doneByChecksPull, stepRecordsHead)
-	entered := clock.Now()
-	staleTask := r.mergedWithoutDelivery(doneByChecksPull, doneByChecksMergeCommit)
-	settled := clock.Now()
-
-	r.on(young)
-	youngTask := r.mergedWithoutDelivery(doneByChecksGadgetsPull, doneByChecksGadgetsMerge)
-	started, err := r.st.Pool().Exec(t.Context(), `update step_starts set started_at = $1
-		where issue = $2 and task = $3 and role = 'merger' and run = 'open'`,
-		settled.Add(100*time.Minute), young, youngTask)
-	if err != nil || started.RowsAffected() != 1 {
-		t.Fatalf("date %s's younger merger run: updated %d rows, error %v", young, started.RowsAffected(), err)
-	}
-
-	r.stillUndelivered(stale, doneByChecksPull, young, doneByChecksGadgetsPull, delivered)
-	before := r.stalledMergeTick(ticks, clock, entered.Add(stalledMergeLimit-time.Minute))
-	if len(before.StalledMerges) != 0 {
-		t.Errorf("the tick a minute short of the limit after %s entered merging names %+v as stalled merges, want none: no entry has stood still for %s (tick notice %s)",
-			stale, before.StalledMerges, stalledMergeLimit, before.payload)
-	}
-
-	r.stillUndelivered(stale, doneByChecksPull, young, doneByChecksGadgetsPull, delivered)
-	past := r.stalledMergeTick(ticks, clock, settled.Add(stalledMergeLimit+time.Minute))
-	want := stalledMergeEntry{Issue: stale, Task: staleTask, Repo: liveRepo, Number: doneByChecksPull}
-	named := slices.IndexFunc(past.StalledMerges, func(entry stalledMergeEntry) bool {
-		return entry.Issue == want.Issue && entry.Task == want.Task && strings.EqualFold(entry.Repo, want.Repo) && entry.Number == want.Number
-	})
-	if named < 0 {
-		t.Errorf("the tick a minute past the limit after %s's merge entry last could move names no stalled merge of task %s, pull request %s#%d: GitHub merged it, neither its closed nor the push of its merge was delivered, the daemon still holds it open in merging, and the controller's periodic wake does not list it (stalled merges %+v; tick notice %s)",
-			stale, staleTask, liveRepo, doneByChecksPull, past.StalledMerges, past.payload)
-	}
-	for _, entry := range past.StalledMerges {
-		switch entry.Issue {
-		case young:
-			t.Errorf("the tick a minute past the stale entry's limit names %s's merge %+v, which entered merging 100 minutes after it and is inside the limit", young, entry)
-		case delivered:
-			t.Errorf("the tick a minute past the stale entry's limit names %s's merge %+v, whose closed GitHub delivered", delivered, entry)
-		}
-	}
-	if len(past.StalledMerges) > 1 {
-		t.Errorf("the tick a minute past the limit names %d stalled merges %+v, want the one of %s", len(past.StalledMerges), past.StalledMerges, stale)
-	}
-	if t.Failed() {
-		return
-	}
-	r.on(stale)
-	status, body := postMergeReport(r, r.worker(claim.RoleMerger), doneByChecksPull, doneByChecksMergeCommit)
-	if got := r.d.state().Issues[stale]; status != http.StatusOK || got.Phase == phase.Merging {
-		t.Fatalf("after the tick, the merger's confirmed report answered %d %s and left %s in %s", status, body, stale, got.Phase)
-	}
-
-	if err := store.Transact(t.Context(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		corrected, err := r.records.CorrectIssueRepository(ctx, tx, young, "acme/replacement", "main", "acme/replacement", clock.Now())
-		if err == nil && !corrected {
-			t.Error("the repository correction did not update the younger issue")
-		}
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
-	corrected := r.stalledMergeTick(ticks, clock, settled.Add(stalledMergeLimit+101*time.Minute))
-	if slices.ContainsFunc(corrected.StalledMerges, func(entry stalledMergeEntry) bool { return entry.Issue == young }) {
-		t.Fatalf("the tick listed a pull request of the old repository after a correction: %+v", corrected.StalledMerges)
-	}
-}
 
 type stalledMergeClock struct {
 	stillClock

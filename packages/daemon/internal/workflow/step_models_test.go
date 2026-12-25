@@ -13,11 +13,9 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -103,60 +101,6 @@ func TestCountStepGivesEachRowsArithmetic(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestAFactOfAPullRequestNamesTheIssueItsHandlersApplyItTo(t *testing.T) {
-	t.Parallel()
-	issueOf := func(t *testing.T, pool *pgxpool.Pool, engine *Engine, fact intake.Fact) string {
-		t.Helper()
-		var issues []string
-		seedRecord(t, pool, func(tx pgx.Tx) error {
-			var err error
-			issues, err = engine.factIssues(context.Background(), tx, fact)
-			return err
-		})
-		if len(issues) == 0 {
-			return ""
-		}
-		return issues[0]
-	}
-	t.Run("a pull request recorded under a renamed repository's old name", func(t *testing.T) {
-		t.Parallel()
-		pool := migratedPool(t)
-		seedRenamedTree(t, pool, "sjawhar/legion")
-		engine := renamedEngine(renamedLegion)
-		for _, fact := range []intake.Fact{
-			intake.PullRequestReview{Repo: "cybermonklabs/legion", Number: 42},
-			intake.PullRequestMergeStateUnread{Repo: "cybermonklabs/legion", Number: 42, HeadSHA: headOne},
-			intake.PullRequestDraft{Repo: "cybermonklabs/legion", Number: 42, HeadSHA: headOne},
-			intake.Push{Repo: "cybermonklabs/legion", Branch: "legion/LEGION-209"},
-		} {
-			if got := issueOf(t, pool, engine, fact); got != "LEGION-209" {
-				t.Fatalf("%T naming cybermonklabs/legion names issue %q, want LEGION-209, whose pull request is recorded on sjawhar/legion", fact, got)
-			}
-		}
-	})
-	t.Run("a pull request whose issue is on another repository", func(t *testing.T) {
-		t.Parallel()
-		pool := migratedPool(t)
-		openTree(t, pool)
-		parent := "LEGION-208"
-		seedAt(t, pool, record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: "LEGION", Title: "child", Parent: &parent,
-			Phase: phase.Reviewing, Generation: 1, Status: "needs_review", Rank: "V", LastDispatchSeq: 1}, phase.Reviewing)
-		seedPR(t, pool, record.PullRequest{Issue: "LEGION-209", Repo: "acme/other", Number: 42, Branch: "legion/LEGION-209", HeadSHA: "head",
-			HeadUpdatedAt: time.Date(2026, 10, 16, 11, 0, 0, 0, time.UTC), Failing: []string{}, Generation: 1, State: record.PullRequestOpen})
-		engine := testEngine(config.DesignGateRootIssues, nil)
-		for _, fact := range []intake.Fact{
-			intake.PullRequestReview{Repo: "acme/other", Number: 42},
-			intake.PullRequestMergeStateUnread{Repo: "acme/other", Number: 42, HeadSHA: "head"},
-			intake.PullRequestDraft{Repo: "acme/other", Number: 42, HeadSHA: "head"},
-			intake.Push{Repo: "acme/other", Branch: "legion/LEGION-209"},
-		} {
-			if got := issueOf(t, pool, engine, fact); got != "" {
-				t.Fatalf("%T naming acme/other names issue %q, want none: the issue is on acme/widgets, so the fact applies to no issue", fact, got)
-			}
-		}
-	})
 }
 
 func shownAnswers(answers *[]record.ModelCalls) string {

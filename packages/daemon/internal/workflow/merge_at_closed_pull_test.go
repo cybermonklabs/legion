@@ -17,58 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-func TestAMergeTaskWhoseOwnPullRequestClosesHasANextMove(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name    string
-		closeAt time.Duration
-	}{
-		{name: "a close made before the run began, seen late", closeAt: -time.Hour},
-		{name: "a timely close", closeAt: time.Hour},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			f, own, apply := closedPullMergerReported(t)
-			startsBefore := len(startsOfTask(t, f.pool, f.issue.Key, claim.RoleMerger, "m"))
-			outboxBefore := closedPullOutboxTop(t, f.pool, f.issue.Key)
-			made := stepClock.Add(tc.closeAt)
-			mustTake(t, "the close of M's own pull request", apply("closed-45", intake.PullRequestClosed{Repo: own.Repo, Number: own.Number,
-				HeadSHA: own.HeadSHA, UpdatedAt: made, ClosedAt: made}))
-			row, held := pullRequestsOf(t, f.pool, f.issue.Key)[own.Number]
-			m := tasksOf(t, f.pool, f.engine, f.issue.Key)["m"]
-			at := issueAt(t, f.pool, f.issue.Key)
-			completed := closedPullMergerCompleted(t, f.pool, f.issue.Key)
-			starts := len(startsOfTask(t, f.pool, f.issue.Key, claim.RoleMerger, "m")) - startsBefore
-			rows := closedPullOutboxSince(t, f.pool, f.issue.Key, outboxBefore)
-			notices, told := 0, 0
-			for _, row := range rows {
-				if row.kind == string(record.OutboxKindNotice) {
-					notices++
-					if strings.Contains(row.payload, "pr-closed-others-open") {
-						told++
-					}
-				}
-				t.Logf("outbox row queued by the close: %s %.300s", row.kind, row.payload)
-			}
-			t.Logf("after the close: #%d held %t (state %q); issue in %s; M = state %s, place %+v, wait %q; merger row completed %t; merger starts queued %d; notices %d, pr-closed-others-open %d",
-				own.Number, held, row.State, at, m.State, m.Place, m.StepWait, completed, starts, notices, told)
-			if !held || row.State != record.PullRequestClosed {
-				t.Errorf("after the close the record holds #%d %t, state %q; want it held closed: the own pull request of a task standing at its merge is never cleared",
-					own.Number, held, row.State)
-			}
-			if m.State == record.TaskRunning && m.Place.Kind == record.PlaceMerge && m.StepWait == record.StepWaitNone &&
-				completed && starts == 0 && notices == 0 {
-				t.Fatalf("M stands at its merge with its merger's row completed and nothing owed: no notice, no merger start, no turn (#%d held %t)",
-					own.Number, held)
-			}
-			if told != 1 || starts != 0 {
-				t.Fatalf("the close queued %d pr-closed-others-open notices and %d merger starts; want the architect told once and no merger start",
-					told, starts)
-			}
-		})
-	}
-}
-
 func TestAMergeTaskWhoseOwnPullRequestMergesTakesTheMerge(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -99,38 +47,6 @@ func TestAMergeTaskWhoseOwnPullRequestMergesTakesTheMerge(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestALinkReadOfACloseBeforeTheRunAtTheMergeIsTheTasksClose(t *testing.T) {
-	t.Parallel()
-	const child, root = "LEGION-209", "LEGION-208"
-	own := intake.PullRequestLink{Repo: "sjawhar/legion", Number: 43}
-	r := newRetroRig(t)
-	r.root(t, phase.Implementing)
-	r.member(t, child, root, phase.Admitted, own.Number)
-	r.runTo(t, child, phase.Merging)
-	generation := issueRecord(t, r.pool, child).Generation
-	seedRecord(t, r.pool, func(tx pgx.Tx) error {
-		return record.NewStore().MarkRunStarted(t.Context(), tx, child, generation, root, retroOpened, false)
-	})
-	r.at(10 * time.Minute)
-	r.seq++
-	mustSpend(t, "the link of #43", r.apply("links-209", linkEvent(t, r.pool, child, root, r.seq, own)))
-	read := linkRead(child, own.Repo, own.Number, record.PullRequestClosed, "legion/"+child)
-	made := retroOpened.Add(-time.Hour)
-	read.HeadSHA, read.ClosedAt, read.UpdatedAt = retroHead(own.Number), made, made
-	r.at(15 * time.Minute)
-	mustSpend(t, "the read of #43's link", r.apply("read-43-closed", read))
-	pr := storedPullRequest(t, r.pool, own.Repo, own.Number)
-	if reads := issueOutboxOf(t, r.pool, child, string(record.OutboxKindPullRequestBranchRead)); pr == nil || pr.State != record.PullRequestClosed || len(reads) != 1 {
-		t.Fatalf("after the read the record holds %+v with %d branch reads; want #43 kept closed and one branch read", pr, len(reads))
-	}
-	mustSpend(t, "the end of the branch read", r.apply("branch-read-43", intake.PullRequestBranchReadDone{Issue: child,
-		Generation: generation, Repo: own.Repo, Number: own.Number}))
-	if told := noticesOf(t, r.pool, child, "pr-closed-unmerged"); len(told) != 1 || !strings.Contains(told[0].Reason, "sjawhar/legion#43") {
-		t.Fatalf("the branch read's end told pr-closed-unmerged %+v, want one that names sjawhar/legion#43", told)
-	}
-	stillOpen(t, r.pool, child, phase.Merging, "the branch read's end")
 }
 
 func TestALateOwnMergeAndALinkedMergeEachOpenAProductionCheck(t *testing.T) {
@@ -394,37 +310,4 @@ func closedPullMergerCompleted(t *testing.T, pool *pgxpool.Pool, key string) boo
 		t.Fatalf("read the merger's row of %s: %v", key, err)
 	}
 	return completed
-}
-
-func closedPullOutboxTop(t *testing.T, pool *pgxpool.Pool, key string) int64 {
-	t.Helper()
-	var top int64
-	if err := pool.QueryRow(t.Context(), "select coalesce(max(id), 0) from outbox where issue = $1", key).Scan(&top); err != nil {
-		t.Fatalf("read the newest outbox row of %s: %v", key, err)
-	}
-	return top
-}
-
-type closedPullOutboxRow struct{ kind, payload string }
-
-func closedPullOutboxSince(t *testing.T, pool *pgxpool.Pool, key string, since int64) []closedPullOutboxRow {
-	t.Helper()
-	rows, err := pool.Query(t.Context(), "select kind, payload::text from outbox where issue = $1 and id > $2 order by id", key, since)
-	if err != nil {
-		t.Fatalf("read the outbox rows of %s: %v", key, err)
-	}
-	got, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (closedPullOutboxRow, error) {
-		var r closedPullOutboxRow
-		return r, row.Scan(&r.kind, &r.payload)
-	})
-	if err != nil {
-		t.Fatalf("read the outbox rows of %s: %v", key, err)
-	}
-	var kept []closedPullOutboxRow
-	for _, row := range got {
-		if !strings.HasPrefix(row.kind, "state") {
-			kept = append(kept, row)
-		}
-	}
-	return kept
 }

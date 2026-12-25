@@ -436,19 +436,6 @@ func (r *heldMergeCloseLive) opensAndMerges(c *heldMergeChild) {
 	r.awaitPullRequest(c, record.PullRequestMerged)
 }
 
-func (r *heldMergeCloseLive) publishPull(c *heldMergeChild, action string) {
-	r.t.Helper()
-	now := time.Now().UTC()
-	event := livePullRequestEvent{action: action, number: c.number, issue: c.key, head: c.head, base: r.base, title: c.key, updated: now}
-	if action == "closed" {
-		event.merge, event.mergedAt = c.merge, now
-	}
-	eventID := r.publishPullRequest(event, fmt.Sprintf("pr-%d-%s", c.number, action))
-	r.processed("github", eventID, fmt.Sprintf("GitHub's %s envelope of %s's pull request #%d", action, c.key, c.number))
-	r.note("drove GitHub's %s envelope of %s's pull request #%d, %s into %s at %s", action, c.key, c.number,
-		claim.IssueBranch(c.key), r.base, c.head)
-}
-
 func (r *heldMergeCloseLive) awaitPullRequest(c *heldMergeChild, state record.PullRequestState) {
 	r.t.Helper()
 	var got api.Issue

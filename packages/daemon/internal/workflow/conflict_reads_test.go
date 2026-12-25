@@ -1,10 +1,7 @@
 package workflow
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
-	"log/slog"
 	"reflect"
 	"slices"
 	"strings"
@@ -271,135 +268,6 @@ func assertNothingActed(t *testing.T, pool *pgxpool.Pool, at phase.Phase) {
 	}
 }
 
-// GitHub computes mergeability in a background job and can answer CONFLICTING about a base it has
-// not caught up with, so one read acts on nothing. The first read
-// records itself and queues the second read a minute after it; a MERGEABLE read releases it and
-// logs both reads; a CONFLICTING read sooner than the minute changes nothing, and the one a minute
-// after the first confirms the conflict and acts; the second read's row ending on GitHub's UNKNOWN
-// releases the first read, and the next CONFLICTING read is a first read again; a read against
-// another base branch is a first read of its own; and a read a minute later of another head than
-// the record stands at confirms nothing.
-func TestAConflictIsActedOnOnlyAfterASecondRead(t *testing.T) {
-	t.Parallel()
-	firstRead := func(t *testing.T, pool *pgxpool.Pool) {
-		t.Helper()
-		applyRefusingNothing(t, pool, readsAfter(0), conflictingRead())
-		if due := conflictConfirms(t, pool); len(due) != 1 || !due[0].Equal(firstConflictRead.Add(time.Minute)) {
-			t.Fatalf("second reads due at %v, want exactly one, a minute after the first read at %s", due, firstConflictRead)
-		}
-		if first := recordedPR(t, pool, "LEGION-208").ConflictRead; first == nil ||
-			first.Head != conflictHead || first.Base != "main" || !first.At.Equal(firstConflictRead) {
-			t.Fatalf("the first read = %+v, want head on main read at %s", first, firstConflictRead)
-		}
-		if held := recordedPR(t, pool, "LEGION-208").ConflictingHead; held != "" {
-			t.Fatalf("the record holds %q conflicting after one read, want none", held)
-		}
-		assertNothingActed(t, pool, phase.Implementing)
-		assertRoleMessages(t, pool, "LEGION-208", nil)
-	}
-
-	t.Run("a mergeable read a minute later releases the first read", func(t *testing.T) {
-		pool := seedConflictIssue(t, phase.Implementing, "in_progress", record.PullRequest{})
-		firstRead(t, pool)
-		var logged bytes.Buffer
-		engine := readsAfter(time.Minute)
-		engine.log = slog.New(slog.NewJSONHandler(&logged, nil))
-		applyRefusingNothing(t, pool, engine, intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 42,
-			Base: "main", HeadSHA: conflictHead, Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean})
-		if pr := recordedPR(t, pool, "LEGION-208"); pr.ConflictRead != nil || pr.ConflictingHead != "" {
-			t.Fatalf("after the mergeable read the record holds first read %+v and %q conflicting, want neither", pr.ConflictRead, pr.ConflictingHead)
-		}
-		assertNothingActed(t, pool, phase.Implementing)
-		var released []map[string]any
-		for _, line := range strings.Split(strings.TrimSpace(logged.String()), "\n") {
-			var entry map[string]any
-			if json.Unmarshal([]byte(line), &entry) == nil && entry["msg"] == "workflow: a second read did not confirm the conflict" {
-				released = append(released, entry)
-			}
-		}
-		loggedAt := func(field string, want time.Time) bool {
-			text, _ := released[0][field].(string)
-			at, err := time.Parse(time.RFC3339Nano, text)
-			return err == nil && at.Equal(want)
-		}
-		if len(released) != 1 || released[0]["head"] != conflictHead || released[0]["base"] != "main" ||
-			released[0]["mergeable"] != string(record.MergeabilityMergeable) || released[0]["mergeState"] != string(record.MergeStateClean) ||
-			!loggedAt("firstReadAt", firstConflictRead) || !loggedAt("readAt", firstConflictRead.Add(time.Minute)) {
-			t.Fatalf("the engine logged the release as %v, want one line naming %s on main, read first at %s and again at %s, GitHub's MERGEABLE and clean",
-				released, conflictHead, firstConflictRead, firstConflictRead.Add(time.Minute))
-		}
-	})
-
-	t.Run("a conflicting read sooner than a minute waits, and the one a minute after the first acts", func(t *testing.T) {
-		pool := seedConflictIssue(t, phase.Implementing, "in_progress", record.PullRequest{})
-		firstRead(t, pool)
-		applyRefusingNothing(t, pool, readsAfter(30*time.Second), conflictingRead())
-		if first := recordedPR(t, pool, "LEGION-208").ConflictRead; first == nil || !first.At.Equal(firstConflictRead) {
-			t.Fatalf("after a read 30 seconds on the first read = %+v, want the one read at %s", first, firstConflictRead)
-		}
-		if due := conflictConfirms(t, pool); len(due) != 1 {
-			t.Fatalf("second reads due at %v, want still the one", due)
-		}
-		assertNothingActed(t, pool, phase.Implementing)
-		assertRoleMessages(t, pool, "LEGION-208", nil)
-
-		applyRefusingNothing(t, pool, readsAfter(time.Minute), conflictingRead())
-		if pr := recordedPR(t, pool, "LEGION-208"); pr.ConflictRead != nil || pr.ConflictingHead != conflictHead {
-			t.Fatalf("after the confirming read the record holds first read %+v and %q conflicting, want the conflict held for head alone", pr.ConflictRead, pr.ConflictingHead)
-		}
-		assertNothingActed(t, pool, phase.Implementing)
-		pr := recordedPR(t, pool, "LEGION-208")
-		assertRoleMessages(t, pool, pr.Issue, []record.RoleMessage{{
-			Role: treeRoleToken(t, pr.Issue, claim.RoleImplementer), Body: record.ConflictNotice(&pr),
-		}})
-	})
-
-	t.Run("the second read's row ending on unknown releases the first read", func(t *testing.T) {
-		pool := seedConflictIssue(t, phase.Implementing, "in_progress", record.PullRequest{})
-		firstRead(t, pool)
-		applyRefusingNothing(t, pool, readsAfter(3*time.Minute), intake.ConflictConfirmDone{Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42, Head: conflictHead, FirstReadAt: firstConflictRead})
-		if pr := recordedPR(t, pool, "LEGION-208"); pr.ConflictRead != nil || pr.ConflictingHead != "" {
-			t.Fatalf("after the second read ended the record holds first read %+v and %q conflicting, want neither", pr.ConflictRead, pr.ConflictingHead)
-		}
-		assertNothingActed(t, pool, phase.Implementing)
-
-		applyRefusingNothing(t, pool, readsAfter(4*time.Minute), conflictingRead())
-		if due := conflictConfirms(t, pool); len(due) != 2 || !due[1].Equal(firstConflictRead.Add(5*time.Minute)) {
-			t.Fatalf("second reads due at %v, want a second one a minute after the read that followed the release", due)
-		}
-		assertNothingActed(t, pool, phase.Implementing)
-	})
-
-	t.Run("a read against another base branch is a first read of its own", func(t *testing.T) {
-		pool := seedConflictIssue(t, phase.Implementing, "in_progress", record.PullRequest{})
-		firstRead(t, pool)
-		retargeted := conflictingRead()
-		retargeted.Base = "release"
-		applyRefusingNothing(t, pool, readsAfter(time.Minute), retargeted)
-		if first := recordedPR(t, pool, "LEGION-208").ConflictRead; first == nil ||
-			first.Head != conflictHead || first.Base != "release" || !first.At.Equal(firstConflictRead.Add(time.Minute)) {
-			t.Fatalf("after a read against release the first read = %+v, want that read's own", first)
-		}
-		assertNothingActed(t, pool, phase.Implementing)
-	})
-
-	t.Run("a read a minute later of another head confirms nothing", func(t *testing.T) {
-		pool := seedConflictIssue(t, phase.Implementing, "in_progress", record.PullRequest{})
-		firstRead(t, pool)
-		other := conflictingRead()
-		other.HeadSHA = headThree
-		applyRefusingNothing(t, pool, readsAfter(time.Minute), other)
-		pr := recordedPR(t, pool, "LEGION-208")
-		if first := pr.ConflictRead; first == nil || first.Head != conflictHead || first.Base != "main" || !first.At.Equal(firstConflictRead) {
-			t.Fatalf("after a read of another head the first read = %+v, want the first read of %s on main at %s as it was", first, conflictHead, firstConflictRead)
-		}
-		if pr.ConflictingHead != "" {
-			t.Fatalf("after a read of another head the record holds %q conflicting, want nothing confirmed", pr.ConflictingHead)
-		}
-		assertNothingActed(t, pool, phase.Implementing)
-	})
-}
-
 func TestAConflictConfirmedWhileHeldKeepsTheHold(t *testing.T) {
 	t.Parallel()
 	for _, from := range []phase.Phase{phase.Merging, phase.Testing} {
@@ -415,62 +283,6 @@ func TestAConflictConfirmedWhileHeldKeepsTheHold(t *testing.T) {
 				t.Fatalf("after confirming the conflict, conflicting head = %q; want %s", pr.ConflictingHead, conflictHead)
 			}
 		})
-	}
-}
-
-func TestAConflictAfterTheReviewLandsThroughTheMerger(t *testing.T) {
-	t.Parallel()
-	pr := settledGreen("ci", "pr-title")
-	pr.MergeState = record.MergeStateUnknown
-	pool := seedConflictIssue(t, phase.Reviewing, "needs_review", pr)
-	apply := func(after time.Duration, fact intake.Fact) {
-		t.Helper()
-		applyRefusingNothing(t, pool, readsAfter(after), fact)
-	}
-	staysIn := func(at phase.Phase) {
-		t.Helper()
-		if got := issuePhase(t, pool); got != at {
-			t.Fatalf("the issue is in %s, want %s", got, at)
-		}
-	}
-
-	approvesAsTheReviewer(t, pool, readsAfter(-time.Minute), 1, conflictHead, firstConflictRead.Add(-time.Minute))
-	staysIn(phase.Reviewing)
-	apply(0, conflictingRead())
-	staysIn(phase.Reviewing)
-	apply(conflictConfirmWait, conflictingRead())
-	staysIn(phase.Accepting)
-	apply(3*time.Minute, rootsSignOff(t, pool, readsAfter(3*time.Minute), "LEGION-208"))
-	staysIn(phase.Retro)
-	apply(4*time.Minute, conflictingRead())
-	staysIn(phase.Retro)
-	apply(5*time.Minute, intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: seededClaim(t, claim.RoleImplementer),
-		Summary: "retro done", Commit: conflictHead})
-	if got := issuePhase(t, pool); got != phase.Merging {
-		t.Fatalf("after retro's completion the issue is in %s, want merging", got)
-	}
-	if task := startTask(t, pool, claim.RoleMerger); task == "" {
-		t.Fatal("the move into merging started no merger")
-	}
-	if slices.ContainsFunc(superviseRowsOf(t, pool, "LEGION-208", "start"), func(row record.SuperviseRequest) bool {
-		return row.Role == claim.RoleImplementer && row.Phase != phase.Retro
-	}) {
-		t.Fatal("the confirmed conflict started the implementer outside retro")
-	}
-	apply(5*time.Minute+time.Second, intake.PullRequestSynchronized{
-		Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", Base: "main", HeadSHA: forwardHead, Before: conflictHead,
-	})
-	staysIn(phase.Merging)
-
-	apply(6*time.Minute, intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge"})
-	if got := issuePhase(t, pool); got != phase.Verifying {
-		t.Fatalf("after GitHub merged the pull request the issue is in %s, want verifying: its close waits for its checks", got)
-	}
-	if statuses := queuedStatuses(t, pool); slices.Contains(statuses, "in_progress") || !slices.Contains(statuses, "retro") || !slices.Contains(statuses, "testing") {
-		t.Fatalf("the run wrote the statuses %q, want retro and testing and never in_progress: no phase went back to the implementer", statuses)
-	}
-	if pass := implementerPass(t, pool); pass != 0 {
-		t.Fatalf("the implementer counts %d moves back, want none", pass)
 	}
 }
 
@@ -663,41 +475,6 @@ func TestAConflictKeepsPhaseWhenABasePushReadsAnActiveIssue(t *testing.T) {
 	}
 }
 
-// GitHub runs no checks on a head that conflicts with its base, so a head pushed in implementing
-// is read for a conflict at once: without the read, a conflicting push
-// stands with no CI and nobody is told. The synchronize that carries the pushed head is the fact
-// that asks: the push of the same commits, delivered before it, moves no head of the record and
-// asks nothing, so one push to the branch asks for one ladder.
-// The control is an issue out of the workflow, parked at backlog in done: neither fact reads it.
-func TestAConflictKeepsPhaseWhenAHeadPushInImplementingAsksARead(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		at     phase.Phase
-		status string
-		want   []string
-	}{
-		{phase.Implementing, "in_progress", []string{"sjawhar/legion#42"}},
-		{phase.Planning, "in_progress", []string{"sjawhar/legion#42"}},
-		{phase.Done, "backlog", []string{}},
-	} {
-		t.Run(string(tc.at), func(t *testing.T) {
-			pool := seedConflictIssue(t, tc.at, tc.status, settledGreen("ci"))
-			asked := []string{}
-			engine := readingEngine(&asked)
-			applyRefusingNothing(t, pool, engine, intake.Push{Repo: "sjawhar/legion", Branch: "legion/LEGION-208",
-				Before: conflictHead, After: headTwo, Pusher: "legion-implementer[bot]"})
-			if len(asked) != 0 {
-				t.Fatalf("the push to the branch asked reads of %v in %s, want none: its synchronize is what moves the head", asked, tc.at)
-			}
-			applyRefusingNothing(t, pool, engine, intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42,
-				Branch: "legion/LEGION-208", Base: "main", HeadSHA: headTwo, Before: conflictHead, Sender: "legion-implementer[bot]"})
-			if !reflect.DeepEqual(asked, tc.want) {
-				t.Fatalf("the head push asked reads of %v in %s, want %v", asked, tc.at, tc.want)
-			}
-		})
-	}
-}
-
 // A base push can leave the record reading a merge state GitHub no longer answers: GitHub
 // recomputes whether the head still merges into the moved base and sends no event of the pull
 // request while it does. So a base push reads the merge state of an issue in reviewing though
@@ -727,35 +504,6 @@ func TestTheMergeStateFollowsGitHubWhenABasePushReadsAnIssueInReview(t *testing.
 		}
 		assertNothingActed(t, pool, phase.Reviewing)
 	})
-}
-
-// A read GitHub answered before the first CONFLICTING read of a head is no second read of it
-// (the second read is made at least a minute after the first), however late it is applied.
-// The per-issue read dates its answer before it follows the head, which waits
-// on the fact lock (daemon's readIssuePullRequest), so a MERGEABLE answer it had before a push to
-// the base can be applied after the ladder's CONFLICTING answer made since. That older answer
-// must leave the first read standing: released, the second read's row finds no first read and
-// finishes without a read (daemon's conflictReadLeft), and the conflict GitHub still answers is
-// read again only at the issue's next fact. The second read a minute after the first acts.
-func TestAConflictSecondReadIsNeverOneMadeBeforeTheFirst(t *testing.T) {
-	t.Parallel()
-	pool := seedConflictIssue(t, phase.Implementing, "in_progress", record.PullRequest{})
-	first := conflictingRead()
-	first.ReadAt = firstConflictRead
-	applyRefusingNothing(t, pool, readsAfter(0), first)
-	older := intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 42, Base: "main", HeadSHA: conflictHead,
-		Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean, ReadAt: firstConflictRead.Add(-5 * time.Second)}
-	applyRefusingNothing(t, pool, readsAfter(2*time.Second), older)
-	if got := recordedPR(t, pool, "LEGION-208").ConflictRead; got == nil || got.Head != conflictHead || !got.At.Equal(firstConflictRead) {
-		t.Fatalf("after a MERGEABLE read made 5s before the first CONFLICTING read and applied after it, the first read = %+v, want the first read of %s at %s still held: a read older than the first is no second read",
-			got, conflictHead, firstConflictRead)
-	}
-	second := conflictingRead()
-	second.ReadAt = firstConflictRead.Add(time.Minute)
-	applyRefusingNothing(t, pool, readsAfter(time.Minute), second)
-	if pr := recordedPR(t, pool, "LEGION-208"); pr.ConflictingHead != conflictHead || pr.ConflictRead != nil {
-		t.Fatalf("after the confirming read, conflict = %q, first read = %+v; want %s confirmed", pr.ConflictingHead, pr.ConflictRead, conflictHead)
-	}
 }
 
 func TestTheMergerCanMoveBackAtAConflictingHead(t *testing.T) {

@@ -3,7 +3,6 @@ package workflow
 import (
 	"context"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -89,95 +88,6 @@ func TestAMergeEventEndsAHeldMergeStep(t *testing.T) {
 			assertEnd(t, writes[2], "merge", 0, 3, "passed", nil)
 			if got := issueAt(t, pool, "LEGION-209"); got != phase.Verifying {
 				t.Fatalf("merged held child stands at %s, want verifying: its close waits for its checks", got)
-			}
-		})
-	}
-}
-
-func TestALingerCloseEndsAMergeThatItDoesNotHandOver(t *testing.T) {
-	t.Parallel()
-	merged := intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, HeadSHA: "head-43", MergeSHA: "merge-43"}
-	closed := intake.PullRequestClosed{Repo: "sjawhar/legion", Number: 43, HeadSHA: "head-43"}
-	for _, tc := range []struct {
-		name            string
-		held            bool
-		closedPR        bool
-		wantEnd, handed bool
-		after           intake.Fact
-		wantAfter       string
-	}{
-		{name: "closed pull request", closedPR: true, wantEnd: true},
-		{name: "held merger", held: true, after: merged, wantAfter: "passed"},
-		{name: "held merger whose pull request closes after the close", held: true, after: closed, wantAfter: "stopped"},
-		{name: "open merger is handed over", handed: true},
-		{name: "handed-over merger whose pull request closes after the close", handed: true, after: closed},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool := migratedPool(t)
-			root := stepRoot(t, pool, phase.Reviewing)
-			seedAt(t, pool, root, phase.Reviewing)
-			engine := stepEngine(nil)
-			mergingChild(t, pool, engine)
-			if tc.held {
-				holdFrom(t, pool, "LEGION-209", phase.Merging)
-			}
-			apply := applyFacts(t, pool, engine)
-			apply("park-root", intake.DispatchIssue{Key: root.Key, ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated",
-				Status: "backlog", Title: "root", Rank: "U"})
-			if tc.closedPR {
-				apply("close-unmerged", intake.PullRequestClosed{Repo: "sjawhar/legion", Number: 43, HeadSHA: "head-43"})
-			}
-			if writes := stepWrites(t, pool, "LEGION-209"); len(writes) != 2 || !isStart(writes[1]) || writes[1].Kind != "merge" {
-				t.Fatalf("before expiry the merge must still be open: %+v", writes)
-			}
-			parked := issueRecord(t, pool, root.Key)
-			engine.cfg.Clock = func() time.Time { return parked.LingerUntil.Add(time.Second) }
-			apply("expire-linger", intake.LingerExpired{Issue: root.Key, Generation: root.Generation})
-			apply("expire-linger-again", intake.LingerExpired{Issue: root.Key, Generation: root.Generation})
-			writes := stepWrites(t, pool, "LEGION-209")
-			wantWrites := 2
-			if tc.wantEnd {
-				wantWrites++
-			}
-			if len(writes) != wantWrites {
-				t.Fatalf("after expiry the merge writes = %+v, want %d rows", writes, wantWrites)
-			}
-			if tc.wantEnd {
-				assertEnd(t, writes[2], "merge", 0, 3, "stopped", nil)
-				if writes[2].ID != writes[1].ID {
-					t.Fatalf("merge end id %s differs from its start %s", writes[2].ID, writes[1].ID)
-				}
-			}
-			applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-				handover, err := engine.store.Handover(ctx, tx, "LEGION-209")
-				if err == nil && (handover != nil) != tc.handed {
-					t.Fatalf("handover = %+v, want a handover only for the open, unheld merger", handover)
-				}
-				return err
-			})
-			if tc.after == nil {
-				return
-			}
-			apply("after-close", tc.after)
-			apply("after-close-again", tc.after)
-			var ends []record.StepRecord
-			for _, w := range stepWrites(t, pool, "LEGION-209") {
-				if w.ID == writes[1].ID && isEnd(w) {
-					ends = append(ends, w)
-				}
-			}
-			if tc.wantAfter == "" {
-				if len(ends) != 0 {
-					t.Fatalf("ends of LEGION-209's handed-over merge after the close = %+v, want none: its readmit ends it", ends)
-				}
-				return
-			}
-			if len(ends) != 1 {
-				t.Fatalf("ends of LEGION-209's merge after the close = %+v, want exactly one", ends)
-			}
-			assertEnd(t, ends[0], "merge", 0, 3, tc.wantAfter, nil)
-			if got := issueAt(t, pool, "LEGION-209"); tc.wantAfter == "passed" && got != phase.Verifying {
-				t.Fatalf("LEGION-209 merged after its tree's close stands at %s, want verifying: its close waits for its checks", got)
 			}
 		})
 	}

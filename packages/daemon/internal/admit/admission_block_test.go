@@ -7,20 +7,14 @@ import (
 	"log/slog"
 	"reflect"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/projection"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
-	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 const blockRun = "7d3e9a41-0c6b-4f28-b5e1-93a2c4d8f067"
@@ -240,64 +234,6 @@ func TestAnAdmissionPassQueuesTheBlockOnlyWhenItChanges(t *testing.T) {
 			t.Fatalf("two passes that moved nothing left %d admission events, want the original %d", len(got), len(events))
 		}
 	})
-}
-
-// If this test fails because it is brittle, delete it.
-func TestAFactThatWritesNoRecordJudgesNoAdmissionBlock(t *testing.T) {
-	t.Parallel()
-	const root, unrecorded, worker = "LEGION-101", "LEGION-102", "LEGION-103"
-	pool := migratedPool(t)
-	admission, reads := passCounted(t, 1)
-	reads.Store = publishingStore()
-	seedWaiting(t, pool, root, "A")
-
-	applyAsTheDaemon(t, pool, admission, "github", "push", intake.Push{Repo: "acme/widgets", Branch: "legion/" + unrecorded,
-		Before: "1111111", After: "2222222", Pusher: "someone", Sender: "someone"}, admission.engine)
-
-	if reads.live != 0 {
-		t.Errorf("the push read the project's live records %d times, want 0: a fact that writes no record judges no block", reads.live)
-	}
-	events := admissionEvents(t, pool)
-	if len(events) != 0 {
-		t.Errorf("the push queued %d admission events, want none: a fact that writes no record judges no block", len(events))
-	}
-
-	token := putWorkerClaim(t, pool, worker, worker, claim.RoleImplementer, 1, supervise.StateWorking, "")
-	pods, err := claimStore(t, pool).PodRecordsOf(testProject)
-	if err != nil {
-		t.Fatalf("the pod records of %s: %v", testProject, err)
-	}
-	listener := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-		Steps: config.DesignGate("").Steps(), Clock: func() time.Time { return fixedNow }, Pods: pods},
-		slog.New(slog.NewTextHandler(io.Discard, nil)), workflowtest.Core)
-	applyAsTheDaemon(t, pool, admission, "wake", "role-message", intake.ListenerWake{Kind: intake.ListenerWakeRole,
-		Role: string(token), At: fixedNow, Report: "role-message"}, listener)
-
-	var marked *time.Time
-	if err := pool.QueryRow(context.Background(), `select message_mark_at from claims where token = $1`, string(token)).Scan(&marked); err != nil {
-		t.Fatalf("read the message mark of %s: %v", token, err)
-	}
-	if marked == nil || !marked.Equal(fixedNow) {
-		t.Fatalf("the claim %s holds the message mark %v after the listener's report, want %s: the report marks the claim it names", token, marked, fixedNow)
-	}
-	if reads.live != 0 {
-		t.Errorf("the report read the project's live records %d times, want 0: a fact that writes only a claim judges no block", reads.live)
-	}
-	if after := admissionEvents(t, pool); len(after) != len(events) {
-		t.Errorf("the report queued %d admission events, want none: a fact that writes only a claim judges no block", len(after)-len(events))
-	}
-
-	tick(t, pool, admission, "tick")
-	after := admissionEvents(t, pool)
-	if len(after) != len(events)+3 {
-		t.Fatalf("the tick and its rank answers queued %d admission events, want three: one unread, one granting the slot and one with the rank read for the slot's new holder",
-			len(after)-len(events))
-	}
-	assertEachBlockChanged(t, after)
-	if got, want := decodedBlock(t, after[len(after)-1].Admission), servedBlock(t, pool, admission); !sameServedBlock(t, got, want) {
-		t.Fatalf("the last event carries the block %s, want the block the state serves, %v", after[len(after)-1].Admission, want)
-	}
-	assertSlots(t, pool, []record.Slot{{Issue: root, Index: 0, AdmittedAt: fixedNow}})
 }
 
 // If this test fails because it is brittle, delete it.

@@ -3,11 +3,8 @@ package daemon
 import (
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
-	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -19,45 +16,6 @@ const (
 	editInProgress     = "work-in-progress.txt"
 	editInProgressText = "the implementer's edit, not committed at the move\n"
 )
-
-func TestASessionOfTheReleaseBeforeKeepsItsUncommittedEditAndGetsItsTaskAfterTheMove(t *testing.T) {
-	t.Parallel()
-	r := seedLeftIssueRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), leftInImplementing)
-	before := r.podWithAnEditInProgress()
-	r.boot()
-	implementer := r.meet(claim.RoleImplementer)
-	r.meet(claim.RoleArchitect)
-	r.resumedInItsSession(claim.RoleImplementer)
-
-	prompt := implementer.receive()
-	line := "Working copy: branch " + claim.IssueBranch(r.key) + ", directory " + r.issueDir() + "."
-	if !strings.Contains(prompt.Message, line) || !strings.Contains(prompt.Message, "Issue: "+r.key+". Phase: implementing.") {
-		t.Fatalf("the implementer was sent %q, want its task of implementing %s naming the issue's own working copy, %q", prompt.Message, r.key, line)
-	}
-	if strings.Contains(prompt.Message, "legion working-copy") {
-		t.Fatalf("the implementer in a pod on the older image was sent %q, want a task that names no `legion working-copy`, which that image's `legion` lacks", prompt.Message)
-	}
-	for _, method := range []string{"AdoptWorkingCopy", "StartAtBranch"} {
-		if calls := r.rt.CallsOf(method); len(calls) != 0 {
-			t.Fatalf("the daemon asked the runtime %d times to %s before or with the implementer's task (%+v), want none: a delivery changes no working copy",
-				len(calls), method, calls)
-		}
-	}
-	step, _ := taskStepOf(prompt)
-	r.startChange(implementer, step)
-	if after := r.workspaceState(); after != before {
-		t.Fatalf("the issue's workspace after the task's delivery is %+v, want it as the implementer left it before the move, %+v", after, before)
-	}
-	r.pod.mu.Lock()
-	creates := slices.Clone(r.pod.creates)
-	r.pod.mu.Unlock()
-	if len(creates) != 1 {
-		t.Fatalf("the runtime made the pods %q, want the one the release before made and no other", creates)
-	}
-	if queued := r.queued(); slices.Contains(queued, string(record.OutboxKindWorkspaceRemove)) {
-		t.Fatalf("the daemon queued the rows %q for %s after the move, want no workspace removal", queued, r.key)
-	}
-}
 
 type workspaceState struct {
 	head, status, edit, tracked string

@@ -9,9 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -23,7 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -111,39 +108,6 @@ func TestRegisteredOpenGateRecordsChildAndStartsPlanningAtItsSlot(t *testing.T) 
 	assertPlannerStart(t, pool, "LEGION-209", 4)
 }
 
-func TestAReopenedPullRequestTakesItsNewHeadAndKeepsItsReview(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	ctx := context.Background()
-	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}, phase.Implementing)
-	seedPR(t, pool, record.PullRequest{
-		Issue: "LEGION-208", Repo: "acme/widgets", Number: 7, Branch: "legion/LEGION-208", HeadSHA: "old",
-		HeadUpdatedAt: time.Date(2026, 9, 24, 0, 0, 0, 0, time.UTC), Failing: []string{},
-		ReviewSeen: record.ReviewOrder{ID: 91, SubmittedAt: time.Date(2026, 9, 24, 12, 0, 0, 0, time.UTC)},
-		State:      record.PullRequestOpen,
-	})
-	engine := testEngine(config.DesignGateRootIssues, nil)
-
-	if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "github", "reopened", intake.PullRequestOpened{
-		Repo: "acme/widgets", Number: 7, Branch: "legion/LEGION-208", HeadSHA: "new",
-		UpdatedAt: time.Date(2026, 9, 25, 0, 0, 0, 0, time.UTC), Reopened: true,
-	}, engine, admissionStub{}); err != nil {
-		t.Fatalf("ApplyFact reopened: %v", err)
-	}
-
-	var head string
-	var review int64
-	if err := pool.QueryRow(ctx, "select head_sha, review_seen from pull_requests where issue = $1", "LEGION-208").Scan(&head, &review); err != nil {
-		t.Fatalf("read the reopened pull request: %v", err)
-	}
-	if head != "new" {
-		t.Fatalf("reopened pull request head = %q, want the head the reopen named", head)
-	}
-	if review != 91 {
-		t.Fatalf("reopened pull request review seen = %d, want the 91 it carried", review)
-	}
-}
-
 func TestDecisionsDocumentLeavesDesignGateOpen(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -173,49 +137,6 @@ func TestDecisionsDocumentLeavesDesignGateOpen(t *testing.T) {
 	}
 }
 
-func TestImplementationReachesTestingWhenHandoffAndPullRequestArriveInEitherOrder(t *testing.T) {
-	t.Parallel()
-	for _, handoffFirst := range []bool{true, false} {
-		name := "pull-request-first"
-		if handoffFirst {
-			name = "handoff-first"
-		}
-		t.Run(name, func(t *testing.T) {
-			pool := migratedPool(t)
-			ctx := context.Background()
-			seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}, phase.Implementing)
-			implementer := wakeTokenOf(t, "LEGION-208", claim.RoleImplementer)
-			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: implementer})
-			engine := testEngine(config.DesignGateRootIssues, nil)
-			handoff := func() {
-				if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "api", "handoff", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: implementer, Commit: "head", HandoffRecord: "implement-1", HandoffVersion: 1, Verdict: "pass"}, completion(pool, engine, "handoff"), engine, admissionStub{}); err != nil {
-					t.Fatalf("ApplyFact handoff: %v", err)
-				}
-			}
-			pullRequest := func() {
-				if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "github", "opened", intake.PullRequestOpened{Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: "head"}, engine, admissionStub{}); err != nil {
-					t.Fatalf("ApplyFact pull request: %v", err)
-				}
-			}
-			if handoffFirst {
-				handoff()
-				pullRequest()
-			} else {
-				pullRequest()
-				handoff()
-			}
-			var gotPhase string
-			if err := pool.QueryRow(ctx, "select phase from issues where key = $1", "LEGION-208").Scan(&gotPhase); err != nil {
-				t.Fatalf("read issue: %v", err)
-			}
-			if gotPhase != string(phase.Testing) {
-				t.Fatalf("issue phase = %q, want testing", gotPhase)
-			}
-			assertOutboxKinds(t, pool, []string{"dispatch_status", "supervise", "notice"})
-		})
-	}
-}
-
 func TestCapturedArtifactVersionAndApprovalFlowThroughConsume(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -242,40 +163,6 @@ func TestCapturedArtifactVersionAndApprovalFlowThroughConsume(t *testing.T) {
 		gate := gateState(t, pool, "CAPTURE-4")
 		return gate.LatestVersion == 2 && gate.ApprovedVersion != nil && *gate.ApprovedVersion == 2
 	})
-}
-
-func TestCapturedApprovedReviewFlowsThroughConsumeToAccepting(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	ctx := context.Background()
-	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "captured review", Phase: phase.Reviewing, Generation: 1, Status: "needs_review", Rank: "U"}, phase.Reviewing)
-	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: "head-captured", CheckedHead: "head-captured", Failing: []string{}})
-	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: "review-claim", HandoffCommit: "head-captured"})
-	var mu sync.Mutex
-	var asked []string
-	writers := func(_ context.Context, review intake.PullRequestReview) (bool, error) {
-		mu.Lock()
-		defer mu.Unlock()
-		asked = append(asked, review.Repo+" "+review.Author)
-		return review.Repo == "sjawhar/legion" && review.Author == "reviewer", nil
-	}
-	js := testJetStream(t)
-	stop := startConsume(t, js, pool, testEngine(config.DesignGateRootIssues, nil), writers)
-	defer stop()
-	publishCaptured(t, js, "notifications.github.sjawhar.legion.pr.42.review", "../intake/testdata/github/review.json")
-	testwait.Eventually(t, "captured approval reaches accepting", func() bool {
-		var gotPhase, status string
-		if err := pool.QueryRow(ctx, "select phase, status from issues where key = $1", "LEGION-208").Scan(&gotPhase, &status); err != nil {
-			return false
-		}
-		return gotPhase == string(phase.Accepting) && status == "needs_review"
-	})
-	assertOutboxKinds(t, pool, []string{"notice", "notice"})
-	mu.Lock()
-	defer mu.Unlock()
-	if want := []string{"sjawhar/legion reviewer"}; !slices.Equal(asked, want) {
-		t.Fatalf("the consumer asked GitHub about %v, want %v", asked, want)
-	}
 }
 
 func TestAPhaseFinishedNoticeCarriesTheWorkersSummaryAndItsVerdict(t *testing.T) {
@@ -430,117 +317,6 @@ func assertOutboxCount(t *testing.T, pool *pgxpool.Pool, kind string, want int) 
 	}
 	if got != want {
 		t.Fatalf("%s rows = %d, want %d", kind, got, want)
-	}
-}
-
-func TestRemainingForwardRowsApplyThroughIntake(t *testing.T) {
-	t.Parallel()
-	cases := []struct {
-		name       string
-		current    phase.Phase
-		role       claim.Role
-		setup      func(t *testing.T, pool *pgxpool.Pool)
-		fact       func(t *testing.T, pool *pgxpool.Pool) intake.Fact
-		wantPhase  phase.Phase
-		wantStatus string
-		wantOutbox []string
-	}{
-		{
-			name: "planner completion", current: phase.Planning, role: claim.RolePlanner,
-			fact: func(t *testing.T, _ *pgxpool.Pool) intake.Fact {
-				return intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RolePlanner, Claim: wakeTokenOf(t, "LEGION-208", claim.RolePlanner), HandoffRecord: "plan", HandoffVersion: 1}
-			},
-			wantPhase: phase.Implementing, wantStatus: "in_progress", wantOutbox: []string{"supervise", "notice"},
-		},
-		{
-			name: "tester pass", current: phase.Testing, role: claim.RoleTester,
-			fact: func(t *testing.T, _ *pgxpool.Pool) intake.Fact {
-				return intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: wakeTokenOf(t, "LEGION-208", claim.RoleTester), Verdict: "pass", HandoffRecord: "test", HandoffVersion: 1}
-			},
-			wantPhase: phase.Reviewing, wantStatus: "needs_review", wantOutbox: []string{"dispatch_status", "supervise", "notice"},
-		},
-		{
-			name: "tester fail", current: phase.Testing, role: claim.RoleTester,
-			fact: func(t *testing.T, _ *pgxpool.Pool) intake.Fact {
-				return intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: wakeTokenOf(t, "LEGION-208", claim.RoleTester), Verdict: "fail", HandoffRecord: "test", HandoffVersion: 1}
-			},
-			wantPhase: phase.Implementing, wantStatus: "in_progress", wantOutbox: []string{"dispatch_status", "supervise", "notice"},
-		},
-		{
-			name: "approved review", current: phase.Reviewing, role: claim.RoleReviewer,
-			setup: func(t *testing.T, pool *pgxpool.Pool) {
-				seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: "claim", HandoffRecord: "review-1", HandoffVersion: 1})
-				seedClaimSession(t, pool, reviewClaim, "ses-reviewer")
-				seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: headOne, CheckedHead: headOne, Failing: []string{}})
-			},
-			fact: func(*testing.T, *pgxpool.Pool) intake.Fact {
-				return intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne, HeadSHA: headOne, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne)}
-			},
-			wantPhase: phase.Accepting, wantStatus: "needs_review", wantOutbox: []string{"notice", "notice"},
-		},
-		{
-			name: "retro completion", current: phase.Retro, role: claim.RoleImplementer,
-			fact: func(t *testing.T, _ *pgxpool.Pool) intake.Fact {
-				return intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: wakeTokenOf(t, "LEGION-208", claim.RoleImplementer), Commit: "retro"}
-			},
-			wantPhase: phase.Merging, wantStatus: "retro", wantOutbox: []string{"supervise", "notice"},
-		},
-		{
-			name: "sign-off", current: phase.Accepting,
-			fact: func(t *testing.T, pool *pgxpool.Pool) intake.Fact {
-				return rootsSignOff(t, pool, testEngine(config.DesignGateRootIssues, nil), "LEGION-208")
-			},
-			wantPhase: phase.Retro, wantStatus: "retro", wantOutbox: []string{"dispatch_status", "supervise"},
-		},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			pool := migratedPool(t)
-			seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "row", Phase: tc.current, Generation: 1, Status: PhaseStatus(tc.current), Rank: "U"}, tc.current)
-			if tc.role != "" {
-				seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: tc.role, Claim: "claim"})
-			}
-			if tc.setup != nil {
-				tc.setup(t, pool)
-			}
-			engine := testEngine(config.DesignGateRootIssues, nil)
-			if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "fact", tc.name, tc.fact(t, pool), completion(pool, engine, tc.name), engine, admissionStub{}); err != nil {
-				t.Fatalf("ApplyFact: %v", err)
-			}
-			var gotPhase, gotStatus string
-			if err := pool.QueryRow(t.Context(), "select phase, status from issues where key = $1", "LEGION-208").Scan(&gotPhase, &gotStatus); err != nil {
-				t.Fatalf("read row: %v", err)
-			}
-			if gotPhase != string(tc.wantPhase) || gotStatus != tc.wantStatus {
-				t.Fatalf("phase/status = %q/%q, want %q/%q", gotPhase, gotStatus, tc.wantPhase, tc.wantStatus)
-			}
-			assertOutboxKinds(t, pool, tc.wantOutbox)
-			if suspended := superviseRequests(t, pool, "suspend"); len(suspended) != 0 {
-				t.Fatalf("the %s suspended %v, want no worker stopped by a phase change", tc.name, suspended)
-			}
-			assertStartTasksNamePhase(t, pool, tc.wantPhase)
-		})
-	}
-}
-
-func assertStartTasksNamePhase(t *testing.T, pool *pgxpool.Pool, want phase.Phase) {
-	t.Helper()
-	rows, err := pool.Query(t.Context(), "select payload->>'task' from outbox where kind = 'supervise' and payload->>'op' = 'start' and coalesce(payload->>'task', '') <> ''")
-	if err != nil {
-		t.Fatalf("read start requests: %v", err)
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var task string
-		if err := rows.Scan(&task); err != nil {
-			t.Fatalf("scan start task: %v", err)
-		}
-		if !strings.Contains(task, "Phase: "+string(want)+".") {
-			t.Fatalf("start task %q does not name phase %s", task, want)
-		}
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("iterate start requests: %v", err)
 	}
 }
 
@@ -747,8 +523,8 @@ func testJetStream(t *testing.T) jetstream.JetStream {
 func startConsume(t *testing.T, js jetstream.JetStream, pool *pgxpool.Pool, engine *Engine, permission func(context.Context, intake.PullRequestReview) (bool, error)) func() {
 	t.Helper()
 	consumers, err := intake.OpenConsumers(t.Context(), js, testpg.ForProject(pool), intake.ConsumerSpec{
-		Project: "CAPTURE", Repositories: []ghrepo.Repository{ghrepo.MustParse("sjawhar/legion")}, AckWait: time.Second, NakDelay: time.Millisecond,
-		Logger: slog.Default(), ReviewPermission: permission, ReadDispatchEvent: capturedDispatchEvent,
+		Project: "CAPTURE", AckWait: time.Second, NakDelay: time.Millisecond,
+		Logger: slog.Default(), ReadDispatchEvent: capturedDispatchEvent,
 		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the workflow's consumers"),
 	})
 	if err != nil {

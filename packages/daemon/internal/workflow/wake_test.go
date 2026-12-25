@@ -325,44 +325,6 @@ func TestASecondSettlementBeforeTheWokenRoleIsBackIsToldToIt(t *testing.T) {
 	oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeChecks, "head1")
 }
 
-func TestASettlementWakeListsTheHeadsChecksAndTheirApps(t *testing.T) {
-	t.Parallel()
-	rig := newWakeRig(t)
-	fact := settlement("head1", "unit")
-	fact.CheckRuns = []record.AttemptRun{
-		{Name: "build", ID: 11, GitHubConclusion: "success", AppID: 15368},
-		{Name: "image", ID: 12, GitHubConclusion: "cancelled", AppID: 15368},
-		{Name: "merge-window", ID: 13, GitHubConclusion: "success", AppID: 5341305},
-		{Name: "old", ID: 14, GitHubConclusion: "success"},
-		{Name: "unit", ID: 15, GitHubConclusion: "timed_out", AppID: 15368},
-	}
-	fact.Cancelled = []string{"image"}
-	fact.Statuses = []record.CommitStatus{{Context: "deploy", State: record.CommitStatusFailure, CreatedAt: wakeAt.Add(-time.Minute)}}
-	rig.apply("settled", fact)
-	oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeChecks)
-	task := wakeStarts(t, rig.pool)[0].Task
-	if summary, _, _ := strings.Cut(task, listedChecksLead); summary != strings.TrimSuffix(WakeTask(pods.WakeChecks, settlementDetail(fact), StoppedByRelease), ".") {
-		t.Fatalf("the woken role's task opens %q, want what the settlement came to and then its list", summary)
-	}
-	checks, checksLeft, statuses, statusesLeft := readListed(t, task)
-	wantChecks := []listedCheck{
-		{name: "image", word: "cancelled", run: 12, app: 15368},
-		{name: "unit", word: "timed_out", run: 15, app: 15368},
-		{name: "build", word: "success", app: 15368},
-		{name: "merge-window", word: "success", app: 5341305},
-		{name: "old", word: "success"},
-	}
-	if !slices.Equal(checks, wantChecks) || checksLeft != 0 {
-		t.Fatalf("the task lists the checks %+v, %d left out; want %+v, none left out", checks, checksLeft, wantChecks)
-	}
-	if want := []listedStatus{{context: "deploy", state: string(record.CommitStatusFailure)}}; !slices.Equal(statuses, want) || statusesLeft != 0 {
-		t.Fatalf("the task lists the statuses %+v, %d left out; want %+v, none left out", statuses, statusesLeft, want)
-	}
-	if !strings.HasSuffix(task, listedStatusesEnd+".") {
-		t.Fatalf("the woken role's task = %q, want the list's last sentence to end it", task)
-	}
-}
-
 func TestASettlementWakeCutsALongListOfChecks(t *testing.T) {
 	t.Parallel()
 	const checks = 2000
@@ -414,29 +376,6 @@ func TestASettlementWakeBoundsTheStatusesAfterTheFailedChecks(t *testing.T) {
 	}
 	if !strings.HasSuffix(task, listedStatusesEnd+".") {
 		t.Fatalf("the woken role's task ends %q, want the list's last sentence", task[len(task)-200:])
-	}
-}
-
-func TestASettlementWakesSummaryAndListAgreeOnTheStatuses(t *testing.T) {
-	t.Parallel()
-	rig := newWakeRig(t)
-	seedPR(t, rig.pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42,
-		Branch: "legion/LEGION-208", HeadSHA: "head1", CheckedHead: "head1", Generation: 1, Snapshot: "head1-1",
-		CheckRuns: []record.AttemptRun{{Name: "build", ID: 1, Head: "head1", Conclusion: record.RunSucceeded}},
-		Failing:   []string{}, Cancelled: []string{}, Statuses: []record.CommitStatus{keptStatus("deploy", record.CommitStatusSuccess, 2, "head1")}})
-	fact := laterSettlement("head1", 2, "build")
-	fact.Statuses = []record.CommitStatus{status("deploy", record.CommitStatusFailure, 1)}
-	rig.apply("settled", fact)
-	oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeChecks)
-	task := wakeStarts(t, rig.pool)[0].Task
-	kept := fact
-	kept.Statuses = []record.CommitStatus{keptStatus("deploy", record.CommitStatusSuccess, 2, "head1")}
-	summary, _, _ := strings.Cut(task, listedChecksLead)
-	if want := strings.TrimSuffix(WakeTask(pods.WakeChecks, settlementDetail(kept), StoppedByRelease), "."); summary != want {
-		t.Fatalf("the woken role's task opens %q, want the summary of the kept statuses, %q", summary, want)
-	}
-	if _, _, statuses, _ := readListed(t, task); !slices.Equal(statuses, []listedStatus{{context: "deploy", state: string(record.CommitStatusSuccess)}}) {
-		t.Fatalf("the task lists the statuses %+v, want deploy's kept success", statuses)
 	}
 }
 
@@ -507,69 +446,6 @@ func TestASettlementWakesSummaryBoundsASoleFailedStatus(t *testing.T) {
 	}
 	if strings.Contains(summary, long) || !strings.HasSuffix(summary, fmt.Sprintf(summaryLeftOut, 1)) {
 		t.Fatalf("the summary ends %q, want the status left out and counted", summary[max(0, len(summary)-200):])
-	}
-}
-
-func TestASettlementOfAnotherHeadWakesNoReleasedWorker(t *testing.T) {
-	t.Parallel()
-	ofRun := func(head string, id, generation int64, failing ...string) intake.PullRequestChecks {
-		return intake.PullRequestChecks{Repo: "sjawhar/legion", Number: 42, HeadSHA: head, Generation: generation,
-			Snapshot: fmt.Sprintf("%s-%d", head, generation), CheckRuns: []record.AttemptRun{{Name: "build", ID: id}}, Failing: failing}
-	}
-	wokeBy := func(newer intake.PullRequestChecks, reopened bool, names ...string) func(t *testing.T, rig wakeRig) {
-		return func(t *testing.T, rig wakeRig) {
-			rig.apply("settled", newer)
-			oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeChecks, names...)
-			if _, err := rig.pool.Exec(context.Background(), `update pod_resumes set first_turn_at = $1 where issue = 'LEGION-208'`, wakeAt); err != nil {
-				t.Fatalf("take the resume up: %v", err)
-			}
-			if !reopened {
-				return
-			}
-			rig.apply("closed", intake.PullRequestClosed{Repo: "sjawhar/legion", Number: 42, HeadSHA: "head1", UpdatedAt: wakeAt.Add(time.Minute)})
-			rig.apply("reopened", intake.PullRequestOpened{Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: "head1",
-				URL: "https://github.com/sjawhar/legion/pull/42", UpdatedAt: wakeAt.Add(2 * time.Minute), Reopened: true})
-			if pr := latePullRequest(t, rig.pool); pr.State != record.PullRequestOpen || pr.HeadSHA != "head1" || pr.CheckedHead != "" {
-				t.Fatalf("after the reopen the pull request is %s at %s, its fence at %q; want it open at head1 with its fence emptied", pr.State, pr.HeadSHA, pr.CheckedHead)
-			}
-		}
-	}
-	withLint := ofRun("head1", 5, 2, "lint")
-	withLint.CheckRuns = append(withLint.CheckRuns, record.AttemptRun{Name: "lint", ID: 7})
-	withStatus := func(generation int64, state record.CommitStatusState, at time.Time) intake.PullRequestChecks {
-		settlement := ofRun("head1", 5, generation)
-		settlement.Statuses = []record.CommitStatus{{Context: "deploy", State: state, CreatedAt: at}}
-		return settlement
-	}
-	for _, tc := range []struct {
-		name  string
-		newer func(t *testing.T, rig wakeRig)
-		wakes int
-		late  intake.PullRequestChecks
-	}{
-		{name: "a settlement of the head before a push", newer: func(t *testing.T, rig wakeRig) {
-			rig.apply("pushed", latePush("head1", "head2", "legion-implementer[bot]"))
-			rig.apply("moved", lateSync("head2", wakeAt))
-			if pr := latePullRequest(t, rig.pool); pr.HeadSHA != "head2" {
-				t.Fatalf("after the push the pull request is at %s, want head2", pr.HeadSHA)
-			}
-		}, late: ofRun("head1", 1, 1, "build")},
-		{name: "a settlement of the head older than the one that woke the pod",
-			newer: wokeBy(ofRun("head1", 5, 2), false, "head1", "passed every check"), wakes: 1, late: ofRun("head1", 4, 1, "build")},
-		{name: "a settlement of the head naming fewer checks than the one that woke the pod, after a reopen",
-			newer: wokeBy(withLint, true, "head1", "lint"), wakes: 1, late: ofRun("head1", 5, 1)},
-		{name: "a settlement of the head with an older commit status than the one that woke the pod, after a reopen",
-			newer: wokeBy(withStatus(2, record.CommitStatusSuccess, wakeAt.Add(-time.Minute)), true, "head1", "passed every check"),
-			wakes: 1, late: withStatus(1, record.CommitStatusFailure, wakeAt.Add(-2*time.Minute))},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			rig := newWakeRig(t)
-			tc.newer(t, rig)
-			rig.apply("late-settled", tc.late)
-			if starts := wakeStarts(t, rig.pool); len(starts) != tc.wakes {
-				t.Fatalf("supervise start rows after the late settlement = %+v, want %d: the late settlement wakes nobody", starts, tc.wakes)
-			}
-		})
 	}
 }
 

@@ -5,7 +5,6 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -14,7 +13,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -55,48 +53,6 @@ type leftIssueRig struct {
 	*tasksRig
 	left     leftIssue
 	sessions map[claim.Role]string
-}
-
-func newLeftIssueRig(t *testing.T, left leftIssue) *leftIssueRig {
-	t.Helper()
-	r := seedLeftIssueRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), left)
-	r.boot()
-	return r
-}
-
-func seedLeftIssueRig(t *testing.T, proof liveProof, dispatch *scratchDispatch, left leftIssue) *leftIssueRig {
-	t.Helper()
-	st, dsn := storeOfTheReleaseBefore(t)
-	proof.st, proof.cfg.PostgresDSN = st, dsn
-	tr := newTasksPodRig(t, &proof, false)
-	proof.cfg.Project = "TR" + randomSuffix(t)[:6]
-	proof.cfg.Projects = map[string]config.Project{proof.cfg.Project: {}}
-	proof.cfg.AdmissionCap = 8
-	var err error
-	if proof.project, err = claim.ProjectToken(proof.cfg.Project); err != nil {
-		t.Fatal(err)
-	}
-	tr.ownerStepsRig = &ownerStepsRig{stepRecordsRig: &stepRecordsRig{liveProof: proof, dispatch: dispatch,
-		claims: map[claim.Token]*stepClaimant{}, waits: make(chan claim.Token, 16)}, specs: map[string]string{}}
-	r := &leftIssueRig{tasksRig: tr, left: left, sessions: map[claim.Role]string{}}
-	if err := os.WriteFile(r.cfg.DispatchTokenFile, []byte(r.dispatch.token+"\n"), 0o600); err != nil {
-		t.Fatalf("write the Dispatch token file: %v", err)
-	}
-	r.cfg.DispatchURL = r.dispatch.base
-	r.person(http.MethodPost, "/api/v1/projects", map[string]string{"key": r.cfg.Project, "name": "Release before"}, http.StatusCreated, nil)
-	r.person(http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/default-repository", map[string]any{"repo": liveRepo}, http.StatusOK, nil)
-	created, spec := r.approvedIssue(releaseTitle)
-	r.person(http.MethodPatch, "/api/v1/issues/"+created.Key, map[string]any{"status": workflow.PhaseStatus(left.stands()), "labels": []string{"legion"}},
-		http.StatusOK, &created)
-	r.issues = append(r.issues, walkIssue{key: created.Key, title: releaseTitle})
-	r.on(created.Key)
-	r.specs[created.Key] = spec
-	r.seedLeft(created, spec)
-	if _, err := st.Migrate(context.Background()); err != nil {
-		t.Fatalf("migrate the store the release before left to this release's schema: %v", err)
-	}
-	r.watchOutbox()
-	return r
 }
 
 func storeOfTheReleaseBefore(t *testing.T) (*store.Store, string) {

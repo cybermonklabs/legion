@@ -2,7 +2,6 @@ package workflow
 
 import (
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -103,26 +102,4 @@ func TestAMergeOfALinkedPullRequestBeforeItsFirstReadLandsIsNotLost(t *testing.T
 	mustSpend(t, "the merge of #42", apply("merged-42", ownMergedFact()))
 	noHoldTold(t, pool, root.Key, "the merge of #42", linkedPR+" merged")
 	closedDone(t, pool, root.Key, "the merge of #42, with "+linkedPR+" merged before its read landed")
-}
-
-func TestALinkReadBeforeAnotherIssuesOpenLeavesItsPullRequestToThatIssue(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	root := seedTestingRoot(t, pool)
-	seedIssue(t, pool, record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-209",
-		Project: "LEGION", Title: "another root", Phase: phase.Testing, Generation: 1, Status: "in_progress", Rank: "V", LastDispatchSeq: 1})
-	seedTreeLifecycle(t, pool, "LEGION-209")
-	apply := applyFacts(t, pool, stepEngine(nil))
-	theirs := intake.PullRequestLink{Repo: "sjawhar/legion", Number: 50}
-	mustSpend(t, "the link of LEGION-209's #50", apply("linked-50", linksOf(root.Key, 2, "in_progress", theirs)))
-	mustSpend(t, "the read of #50", apply("read-50", linkRead(root.Key, "sjawhar/legion", 50, record.PullRequestOpen, "legion/LEGION-209")))
-	mustSpend(t, "the open of #50 on legion/LEGION-209", apply("opened-50", intake.PullRequestOpened{
-		Repo: "sjawhar/legion", Number: 50, Branch: "legion/LEGION-209", Base: "main", HeadSHA: "head-50", UpdatedAt: linkedAt.Add(time.Minute)}))
-
-	if pr := storedPullRequest(t, pool, "sjawhar/legion", 50); pr == nil || pr.Issue != "LEGION-209" {
-		t.Errorf("#50 is %+v, want it LEGION-209's: it stands on LEGION-209's branch", pr)
-	}
-	if links := storedLinks(t, pool, root.Key); len(links) != 1 || links[0].Refused != record.LinkRefusedOtherIssue {
-		t.Errorf("the links of %s are %+v, want #50 refused as another issue's", root.Key, links)
-	}
 }

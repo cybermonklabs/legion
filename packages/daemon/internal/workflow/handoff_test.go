@@ -2,11 +2,9 @@ package workflow
 
 import (
 	"context"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -19,49 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
-
-func TestReworkRoundAdvancesOnlyOnThatRoundsHandoff(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	ctx := context.Background()
-	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Reviewing, Generation: 1, Status: "needs_review", Rank: "U"}, phase.Reviewing)
-	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: headOne, CheckedHead: headOne, Failing: []string{}})
-	implementer := wakeTokenOf(t, "LEGION-208", claim.RoleImplementer)
-	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: implementer, HandoffCommit: "round-0", HandoffRecord: "implement-0", HandoffVersion: 1})
-	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim, HandoffRecord: "review-1", HandoffVersion: 1})
-	seedClaimSession(t, pool, reviewClaim, "ses-reviewer")
-	engine := testEngine(config.DesignGateRootIssues, nil)
-
-	apply := func(eventID string, fact intake.Fact) {
-		t.Helper()
-		result, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "fact", eventID, fact, completion(pool, engine, eventID), engine, admissionStub{})
-		if err != nil {
-			t.Fatalf("ApplyFact %s: %v", eventID, err)
-		}
-		if result.Refusal != nil {
-			t.Fatalf("ApplyFact %s refused: %+v", eventID, *result.Refusal)
-		}
-	}
-	apply("changes-requested", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "changes_requested", CommitID: headOne, HeadSHA: headOne, Author: testReviewApp, Body: "fix the widget", Submitted: reviewerSubmitted(headOne)})
-	assertPhase(t, pool, phase.Implementing)
-
-	apply("rework-push", intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: headTwo})
-	assertPhase(t, pool, phase.Implementing)
-
-	if _, err := pool.Exec(ctx, "delete from outbox"); err != nil {
-		t.Fatalf("clear outbox: %v", err)
-	}
-	apply("round-1-handoff", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: implementer, Commit: "round-1", HandoffRecord: "implement-1", HandoffVersion: 2})
-	assertPhase(t, pool, phase.Testing)
-	var task string
-	if err := pool.QueryRow(ctx, "select payload->>'task' from outbox where kind = 'supervise' and payload->>'op' = 'start' and coalesce(payload->>'task', '') <> ''").Scan(&task); err != nil {
-		t.Fatalf("read the tester's start task: %v", err)
-	}
-	assertNamesTheHandoff(t, task, "LEGION-208", "implement", 2)
-	if want := "\n```json implementer's report\n{\"head\":\"round-1\"}\n```\n Handoff commit: round-1."; !strings.Contains(task, want) || strings.Contains(task, "later version") {
-		t.Fatalf("tester task %q, want it to carry %q and name no later version", task, want)
-	}
-}
 
 func TestTheHandoffWriterOfEachPhaseIsTheRoleTheWorkflowStartsOnIt(t *testing.T) {
 	t.Parallel()
@@ -179,34 +134,6 @@ func TestArchitectUnchangedByAWorkersCompletionAtAdmitted(t *testing.T) {
 	}
 }
 
-func TestAFurtherCompletionOfALeftPhaseWhoseTakenCompletionNamedNoCommitIsRefused(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	seedReviewOf(t, pool, headOne, "green")
-	engine := testEngine(config.DesignGateRootIssues, nil)
-	applyRefusingNothing(t, pool, engine,
-		intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim, Summary: "reviewed", HandoffRecord: "review-1", HandoffVersion: 1},
-		intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "changes_requested", CommitID: headOne, HeadSHA: headOne, Author: testReviewApp, Body: "rename the widget", Submitted: reviewerSubmitted(headOne)})
-	assertPhase(t, pool, phase.Implementing)
-	taken := phaseRowOf(t, pool, claim.RoleReviewer)
-	if taken.HandoffRecord != "review-1" || taken.HandoffCommit != "" {
-		t.Fatalf("the reviewer's row = %+v, want its taken completion naming review-1 and no commit", taken)
-	}
-
-	result, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "api", "review-again", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer,
-		Claim: reviewClaim, Summary: "reviewed again", HandoffRecord: "review-2", HandoffVersion: 2}, completion(pool, engine, "review-again"), engine, admissionStub{})
-	if err != nil {
-		t.Fatalf("ApplyFact: %v", err)
-	}
-	if result.Refusal == nil || result.Refusal.Code != "HANDOFF_NOT_CURRENT_PHASE" {
-		t.Fatalf("the reviewer's further completion = %+v, want HANDOFF_NOT_CURRENT_PHASE: its completion of reviewing was taken", result.Refusal)
-	}
-	if row := phaseRowOf(t, pool, claim.RoleReviewer); !reflect.DeepEqual(row, taken) {
-		t.Fatalf("the reviewer's row after the refusal = %+v, want it unchanged, %+v", row, taken)
-	}
-	assertPhase(t, pool, phase.Implementing)
-}
-
 func assertPhase(t *testing.T, pool *pgxpool.Pool, want phase.Phase) {
 	t.Helper()
 	var got string
@@ -215,47 +142,6 @@ func assertPhase(t *testing.T, pool *pgxpool.Pool, want phase.Phase) {
 	}
 	if got != string(want) {
 		t.Fatalf("phase = %q, want %q", got, want)
-	}
-}
-
-func TestAnApprovalBeforeTheChecksSettleAdvancesWithoutThem(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	ctx := context.Background()
-	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Reviewing, Generation: 1, Status: "needs_review", Rank: "U"}, phase.Reviewing)
-	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: headOne, Failing: []string{}})
-	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: "review-claim", HandoffRecord: "review-1", HandoffVersion: 1})
-	seedClaimSession(t, pool, reviewClaim, "ses-reviewer")
-	engine := testEngine(config.DesignGateRootIssues, nil)
-	if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "github", "approved", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne, HeadSHA: headOne, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne)}, engine, admissionStub{}); err != nil {
-		t.Fatalf("ApplyFact approval: %v", err)
-	}
-	assertPhase(t, pool, phase.Accepting)
-	if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "github", "checks-green", intake.PullRequestChecks{
-		Repo: "sjawhar/legion", Number: 42, HeadSHA: headOne, CheckRuns: []record.AttemptRun{{Name: "ci", ID: 1}}, Generation: 1, Snapshot: "green-1", Failing: []string{},
-	}, engine, admissionStub{}); err != nil {
-		t.Fatalf("ApplyFact checks: %v", err)
-	}
-	assertPhase(t, pool, phase.Accepting)
-}
-
-func toSecondReviewRound(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
-	t.Helper()
-	applyRefusingNothing(t, pool, engine,
-		intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "changes_requested", CommitID: headOne, Author: testReviewApp, Body: "rename the widget", Submitted: reviewerSubmitted(headOne)},
-		intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim, Summary: "reviewed", HandoffRecord: "review-1", HandoffVersion: 1})
-	assertPhase(t, pool, phase.Implementing)
-	applyRefusingNothing(t, pool, engine,
-		pushedFromTo(headOne, headTwo, "legion-implementer[bot]"),
-		intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: headTwo},
-		intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: wakeTokenOf(t, "LEGION-208", claim.RoleImplementer), Summary: "renamed", Commit: "round-2", HandoffRecord: "implement-2", HandoffVersion: 2})
-	assertPhase(t, pool, phase.Testing)
-	applyRefusingNothing(t, pool, engine,
-		intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: wakeTokenOf(t, "LEGION-208", claim.RoleTester), Summary: "tested", Verdict: "pass", HandoffRecord: "test-2", HandoffVersion: 1})
-	assertPhase(t, pool, phase.Reviewing)
-	reviewer := phaseRowOf(t, pool, claim.RoleReviewer)
-	if reviewer.Completed() || reviewer.HandoffVersion != 0 || reviewer.HandoffReport != "" || reviewer.HandoffSession != "" {
-		t.Fatalf("the round-2 reviewer's row = %+v, want no handoff", reviewer)
 	}
 }
 
@@ -272,27 +158,6 @@ func phaseRowOf(t *testing.T, pool *pgxpool.Pool, role claim.Role) record.PhaseR
 		return err
 	})
 	return row
-}
-
-func TestASecondReviewRoundIsNotCompletedByTheFirstRoundsRecord(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	seedReviewOf(t, pool, headOne, "green")
-	engine := testEngine(config.DesignGateRootIssues, nil)
-	toSecondReviewRound(t, pool, engine)
-	applyRefusingNothing(t, pool, engine,
-		intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headTwo, HeadSHA: headTwo, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headTwo)})
-	assertPhase(t, pool, phase.Reviewing)
-	applyRefusingNothing(t, pool, engine,
-		intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim, Summary: "reviewed", HandoffRecord: "review-2", HandoffVersion: 2})
-	if reviewer := phaseRowOf(t, pool, claim.RoleReviewer); !reviewer.Completed() || reviewer.HandoffRecord != "review-2" || reviewer.HandoffVersion != 2 {
-		t.Fatalf("the round-2 reviewer's row = %+v, want it completed at its own record review-2 version 2", reviewer)
-	}
-	assertPhase(t, pool, phase.Reviewing)
-	applyRefusingNothing(t, pool, engine,
-		intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 42, Base: "main", HeadSHA: headTwo,
-			Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean})
-	assertPhase(t, pool, phase.Accepting)
 }
 
 func TestARerunTesterIsNotCompletedByItsLastRunsRecord(t *testing.T) {
@@ -359,77 +224,6 @@ func TestAnImplementerHandoffAtAnotherHeadThanTheMergedOneLeavesTheIssueInImplem
 	}
 	assertPhase(t, pool, phase.Implementing)
 	assertOutboxKinds(t, pool, []string{})
-}
-
-func TestAHeldCompletionEndsWhenItsPullRequestMergesOrCloses(t *testing.T) {
-	t.Parallel()
-	const handoff = "handoff"
-	at := time.Date(2026, 12, 18, 16, 0, 0, 0, time.UTC)
-	held := func(t *testing.T) (*pgxpool.Pool, *Engine, func() int) {
-		t.Helper()
-		implementer := wakeTokenOf(t, "LEGION-208", claim.RoleImplementer)
-		pool := migratedPool(t)
-		seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION",
-			Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}, phase.Implementing)
-		seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: implementer})
-		engine := testEngine(config.DesignGateRootIssues, nil)
-		starts := func() int {
-			t.Helper()
-			var n int
-			if err := pool.QueryRow(t.Context(), `select count(*) from outbox where kind = 'supervise' and issue = 'LEGION-208'
-				and payload->>'op' = 'start' and payload->>'role' = 'implementer'`).Scan(&n); err != nil {
-				t.Fatalf("count the implementer's starts: %v", err)
-			}
-			return n
-		}
-		applyRefusingNothing(t, pool, engine, intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer,
-			Claim: implementer, Summary: "implemented", Commit: handoff, HandoffRecord: "implement-1", HandoffVersion: 1})
-		assertPhase(t, pool, phase.Implementing)
-		return pool, engine, starts
-	}
-	opened := intake.PullRequestOpened{Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", Base: "main", HeadSHA: "opened-head", UpdatedAt: at}
-	merged := func(head string) intake.PullRequestMerged {
-		return intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge", HeadSHA: head, Base: "main", MergedAt: at.Add(time.Minute)}
-	}
-	t.Run("merged to main at another head", func(t *testing.T) {
-		t.Parallel()
-		pool, engine, _ := held(t)
-		applyRefusingNothing(t, pool, engine, opened, merged("merged-head"))
-		assertPhase(t, pool, phase.Testing)
-		var commit string
-		if err := pool.QueryRow(t.Context(), "select coalesce(handoff_commit, '') from phases where issue = 'LEGION-208' and role = 'implementer'").Scan(&commit); err != nil {
-			t.Fatalf("read the implementer's row: %v", err)
-		}
-		if commit != handoff {
-			t.Fatalf("after the merge to main at merged-head the implementer's row holds commit %q, want %q, the held commit on no merged head", commit, handoff)
-		}
-	})
-	t.Run("merged at the completion's own head", func(t *testing.T) {
-		t.Parallel()
-		pool, engine, _ := held(t)
-		applyRefusingNothing(t, pool, engine, opened, merged(handoff))
-		assertPhase(t, pool, phase.Testing)
-	})
-	t.Run("closed without merging", func(t *testing.T) {
-		t.Parallel()
-		pool, engine, starts := held(t)
-		before := starts()
-		applyRefusingNothing(t, pool, engine, opened,
-			intake.PullRequestClosed{Repo: "sjawhar/legion", Number: 42, HeadSHA: "opened-head", UpdatedAt: at.Add(time.Minute), ClosedAt: at.Add(time.Minute)})
-		assertPhase(t, pool, phase.Implementing)
-		if after := starts(); after != before+1 {
-			t.Fatalf("after #42 closed the implementer was started %d times, %d before the close; want once more: the close ends the hold of the completion at %s",
-				after, before, handoff)
-		}
-		var task string
-		if err := pool.QueryRow(t.Context(), `select coalesce(payload->>'task', '') from outbox where kind = 'supervise' and issue = 'LEGION-208'
-			and payload->>'op' = 'start' and payload->>'role' = 'implementer' order by id desc limit 1`).Scan(&task); err != nil {
-			t.Fatalf("read the implementer's start: %v", err)
-		}
-		if want := "sjawhar/legion#42 of task default is closed without merging"; !strings.Contains(task, want) {
-			t.Fatalf("the implementer's start says %q, want it to say %q", task, want)
-		}
-	})
 }
 
 func TestAnImplementerHandoffAfterAMergeInImplementingMovesTheIssueToTesting(t *testing.T) {

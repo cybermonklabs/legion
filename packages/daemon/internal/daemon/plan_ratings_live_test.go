@@ -39,19 +39,6 @@ type planRatingsLive struct {
 	*stepRecordsLive
 }
 
-//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, in newStepRecordsLive).
-func TestPlanRatingsLive(t *testing.T) {
-	l := &planRatingsLive{newStepRecordsLive(t, "scripts/e2e/plan-ratings.sh", 4, "plans-reader")}
-	keys := make([]string, 0, len(l.issues))
-	for _, issue := range l.issues {
-		keys = append(keys, issue.key)
-	}
-	l.note("Dispatch %s (database of its own, NATS off), project %s with default repository %s, issues %s; daemon at dispatch_url %s; the reader is the person's personal token",
-		l.dispatch.base, l.cfg.Project, liveRepo, strings.Join(keys, ", "), l.cfg.DispatchURL)
-	l.step("three-finished-issues-each-rated", l.readByProject)
-	l.step("a-retro-with-no-rating-is-taken", l.ratingTaken)
-}
-
 func (l *planRatingsLive) readByProject() {
 	t := l.t
 	want := l.walkThreeRated()

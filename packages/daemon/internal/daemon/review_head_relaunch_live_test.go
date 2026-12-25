@@ -47,26 +47,6 @@ func (r *reviewHeadRelaunchLive) roundOneAtTheFirstHead() {
 	r.namesHead("the reviewer's task of round 1", task, issue.first)
 }
 
-func (r *reviewHeadRelaunchLive) roundTwoAtTheMovedHead() {
-	issue := r.moved
-	r.requestChanges(issue)
-	first := issue.reviewer
-	task := r.roundTwo(issue, issue.second)
-	second := issue.reviewer
-	if second.generation <= first.generation {
-		r.t.Fatalf("the reviewer of round 2 is generation %d, want one above %d, the generation launched at %s", second.generation, first.generation, issue.first)
-	}
-	spec := r.launchedAt(issue, issue.second)
-	if file := handoffSessionFile(first.session); spec.ResumeSessionFile != file {
-		r.t.Fatalf("the reviewer's generation %d resumes session file %q, want %s, the session its generation %d registered", second.generation, spec.ResumeSessionFile, file, first.generation)
-	}
-	r.note("generation %d resumes %s, the session generation %d registered", second.generation, spec.ResumeSessionFile, first.generation)
-	r.namesHead("the reviewer's task of round 2", task, issue.second)
-	r.sentNothingMore(first)
-	r.note("the task of round 2 reached the shim of generation %d alone, which dialled with the boot token of the launch at %s; the shim of generation %d, launched at %s, was sent nothing after its task of round 1",
-		second.generation, issue.second, first.generation, issue.first)
-}
-
 func (r *reviewHeadRelaunchLive) sendAtTheSameHead() {
 	issue := r.moved
 	reviewer := issue.reviewer
@@ -86,19 +66,6 @@ func (r *reviewHeadRelaunchLive) sendAtTheSameHead() {
 	r.noRelaunch(issue)
 	r.launchedAt(issue, issue.second)
 	reviewer.endTurn()
-}
-
-func (r *reviewHeadRelaunchLive) controlAtAHeldHead() {
-	issue := r.held
-	task := r.roundOne(issue)
-	r.launchedAt(issue, issue.first)
-	r.namesHead("the held issue's reviewer task of round 1", task, issue.first)
-	r.requestChanges(issue)
-	task = r.roundTwo(issue, issue.first)
-	r.namesHead("the held issue's reviewer task of round 2", task, issue.first)
-	r.noRelaunch(issue)
-	r.launchedAt(issue, issue.first)
-	issue.reviewer.endTurn()
 }
 
 func (r *reviewHeadRelaunchLive) launchedAt(issue *reviewRangeIssue, head string) runtime.SpawnSpec {

@@ -2,7 +2,6 @@ package workflow
 
 import (
 	"context"
-	"reflect"
 	"testing"
 	"time"
 
@@ -10,7 +9,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -87,35 +85,6 @@ func onTaskB(t *testing.T, pool *pgxpool.Pool, engine *Engine, act func(ctx cont
 	})
 }
 
-func TestTheConflictNoticeOfATasksPullRequestReachesItsOwnAgent(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	engine := twoAgentTasks(t, pool, phase.Testing, []claim.Agent{"impl-b", "test-b", "rev-b"})
-
-	applyRefusingNothing(t, pool, engine, intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 45, Base: "main", HeadSHA: ownTaskHeadB,
-		Mergeable: record.MergeabilityConflicting, MergeState: record.MergeStateDirty})
-
-	testB := agentClaim(t, "LEGION-208", "test-b")
-	b := ownTaskPullRequest(t, pool, "b")
-	notice := record.ConflictDelivery{Generation: 1, Phase: phase.Testing, Repo: "sjawhar/legion", Number: 45, Head: ownTaskHeadB}
-	want := []record.RoleMessage{{Role: string(testB), Body: record.ConflictNotice(&b), Conflict: &notice}}
-	var got []record.RoleMessage
-	for _, row := range queuedRows(t, pool) {
-		if msg, ok := row.payload.(record.RoleMessage); ok && row.issue == "LEGION-208" {
-			got = append(got, msg)
-		}
-	}
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("the confirmed conflict of b's #45 told %+v, want %+v: b's tester test-b", got, want)
-	}
-	if got := b.ConflictNotice; got == nil || got.Owner != testB || got.Phase != phase.Testing || got.Head != ownTaskHeadB || got.Generation != 1 {
-		t.Errorf("b's #45 holds the notice %+v, want one of %s in testing owned by b's tester %s", got, ownTaskHeadB, testB)
-	}
-	if got := ownTaskPullRequest(t, pool, "a").ConflictNotice; got != nil {
-		t.Errorf("a's #42 holds the notice %+v, want none: the conflict read is b's", got)
-	}
-}
-
 func TestWaitingOnChildrenEndsTheStepOfItsOwnAgent(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -136,24 +105,6 @@ func TestWaitingOnChildrenEndsTheStepOfItsOwnAgent(t *testing.T) {
 
 	if ended := cwPhaseEnded(t, pool, "LEGION-208"); len(ended) != 1 || ended[0].Role != claim.RoleTester || ended[0].Claim != k {
 		t.Errorf("the wait's phase-ended messages are %+v, want one to the tester in a row naming k", ended)
-	}
-}
-
-func TestUpdatingAConflictingHeadChangesOnlyItsTasksPullRequest(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	engine := twoAgentTasks(t, pool, phase.Testing, []claim.Agent{"impl-b", "test-b", "rev-b"})
-	before := ownTaskPullRequest(t, pool, "a")
-	const landed = "head-b2"
-
-	applyRefusingNothing(t, pool, engine, intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 45, Branch: "legion/LEGION-208.b",
-		Base: "main", HeadSHA: landed, Before: ownTaskHeadB, Sender: "legion-implementer[bot]"})
-
-	if pr := ownTaskPullRequest(t, pool, "b"); pr.HeadSHA != landed || pr.ConflictingHead != "" {
-		t.Errorf("b's #45 is at %s and conflict is %q, want %s with no recorded conflict", pr.HeadSHA, pr.ConflictingHead, landed)
-	}
-	if got := ownTaskPullRequest(t, pool, "a"); !reflect.DeepEqual(got, before) {
-		t.Errorf("a's #42 changed from %+v to %+v", before, got)
 	}
 }
 

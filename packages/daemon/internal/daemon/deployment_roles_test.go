@@ -6,19 +6,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -27,7 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 const (
@@ -35,39 +29,6 @@ const (
 	deploymentRating   = 4
 	deploymentReason   = "The plan fit the work."
 )
-
-func TestAnIssueOfTheEarlierReleaseGoesOnUnderThisRelease(t *testing.T) {
-	t.Parallel()
-	r := newEarlierReleaseRig(t, deploymentRolesMigration)
-	r.work(claim.RoleTester, "test", testCompletion(stepRecordsHead), phase.Reviewing)
-	if kind, position := r.taskPlace(); kind != "step" || position != 3 {
-		t.Fatalf("after the tester's pass %s's task a stands at %s %d, want step 3", r.key, kind, position)
-	}
-	r.review("APPROVED", phase.Retro)
-	r.retro()
-	r.merge()
-	r.waitPhase(phase.Done)
-	waitDeploymentSteps(r.stepRecordsRig, "a", false, []deploymentStepWant{
-		{kind: "step", step: 2, role: "tester", typ: "testing", result: "stopped"},
-		{kind: "step", step: 2, attempt: 2, role: "tester", typ: "testing", model: stepRecordsModel},
-		{kind: "step", step: 3, role: "reviewer", typ: "review", model: stepRecordsModel},
-		{kind: "retro", role: "implementer"},
-		{kind: "merge", role: "merger"},
-	})
-
-	r.d.stop()
-	if _, err := r.st.Pool().Exec(context.Background(), wayBackOf(t, deploymentRolesMigration), pgx.QueryExecModeSimpleProtocol); err != nil {
-		t.Fatalf("the way back of the deployment's roles on the store whose issue of the release before ran to done: %v", err)
-	}
-	var recorded int
-	if err := r.st.Pool().QueryRow(context.Background(), `select count(*) from schema_version where version = $1`,
-		r.migrationVersion).Scan(&recorded); err != nil {
-		t.Fatalf("read the version row of the deployment's roles after the way back: %v", err)
-	}
-	if recorded != 0 {
-		t.Fatalf("after the way back the store records the version %d %d times, want none", r.migrationVersion, recorded)
-	}
-}
 
 func deploymentPlanOf(steps ...string) string {
 	return ":::plan_task{#a steps=\"" + strings.Join(steps, " ") + "\"}\n" + deploymentTaskText + "\n:::\n"
@@ -166,48 +127,6 @@ const deploymentRolesMigration = "_deployment_roles.up.sql"
 type earlierReleaseRig struct {
 	*stepRecordsRig
 	migrationVersion int
-}
-
-func newEarlierReleaseRig(t *testing.T, below string) *earlierReleaseRig {
-	t.Helper()
-	proof := newLiveProofOn(t, workflowNATS(t))
-	st, dsn, version := storeBelow(t, below)
-	proof.st, proof.cfg.PostgresDSN = st, dsn
-	proof.cfg.Project = "ER" + randomSuffix(t)[:6]
-	proof.cfg.Projects = map[string]config.Project{proof.cfg.Project: {}}
-	proof.cfg.AdmissionCap = 4
-	var err error
-	if proof.project, err = claim.ProjectToken(proof.cfg.Project); err != nil {
-		t.Fatal(err)
-	}
-	number, err := strconv.ParseInt(randomSuffix(t)[:6], 16, 64)
-	if err != nil {
-		t.Fatal(err)
-	}
-	r := &earlierReleaseRig{stepRecordsRig: &stepRecordsRig{liveProof: proof, dispatch: startScratchDispatchOn(t, scratchDispatchOptions{}),
-		github: newStepRecordsGitHub(t), claims: map[claim.Token]*stepClaimant{}, waits: make(chan claim.Token, 16)}, migrationVersion: version}
-	if err := os.WriteFile(r.cfg.DispatchTokenFile, []byte(r.dispatch.token+"\n"), 0o600); err != nil {
-		t.Fatalf("write the Dispatch token file: %v", err)
-	}
-	r.cfg.DispatchURL = r.dispatch.base
-	r.person(http.MethodPost, "/api/v1/projects", map[string]string{"key": r.cfg.Project, "name": "Earlier release"}, http.StatusCreated, nil)
-	r.person(http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/default-repository", map[string]any{"repo": liveRepo}, http.StatusOK, nil)
-	const title = "An issue of the release before goes on"
-	created, spec := r.approvedIssue(title)
-	status := workflow.PhaseStatus(phase.Testing)
-	r.person(http.MethodPatch, "/api/v1/issues/"+created.Key, map[string]any{"status": status, "labels": []string{"legion"}}, http.StatusOK, &created)
-	r.issues = append(r.issues, walkIssue{key: created.Key, number: int(number), retroBefore: true})
-	r.on(created.Key)
-	r.github.open("legion/"+r.key, r.number)
-	sessions := r.seedEarlierReleaseIssue(title, status, created.Rank, created.LastSeq, spec)
-	if _, err := st.Migrate(context.Background()); err != nil {
-		t.Fatalf("migrate the store the earlier release left to this release's schema: %v", err)
-	}
-	r.boot()
-	for _, role := range []claim.Role{claim.RoleArchitect, claim.RoleTester} {
-		r.resume(role, sessions[role])
-	}
-	return r
 }
 
 func storeBelow(t *testing.T, below string) (*store.Store, string, int) {

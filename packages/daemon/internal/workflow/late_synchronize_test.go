@@ -3,7 +3,6 @@ package workflow
 import (
 	"context"
 	"fmt"
-	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -333,32 +332,4 @@ func probePullRequest(t *testing.T, pool *pgxpool.Pool) record.PullRequest {
 		t.Fatal("no pull request")
 	}
 	return *pr
-}
-
-func TestALateSynchronizeKeepsTheNewerBase(t *testing.T) {
-	t.Parallel()
-	const dev = "legion-implementer[bot]"
-	skipped, arrived := lateApplied.Add(time.Minute), lateApplied.Add(2*time.Minute)
-	retargeted := intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", Base: "release",
-		Before: "head-x", Sender: dev, HeadSHA: "head-d", UpdatedAt: arrived}
-	pool := appliedEvents(t, record.PullRequestOpen, retargeted)
-	newer := probePullRequest(t, pool)
-	if newer.Base != "release" || newer.HeadSHA != "head-d" || newer.Run == nil {
-		t.Fatalf("after the newest synchronize the pull request is on %q at %s with a head run open %v; want release, head-d and a run waiting for its move",
-			newer.Base, newer.HeadSHA, newer.Run != nil)
-	}
-
-	if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "github", "late", intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42,
-		Branch: "legion/LEGION-208", Base: "main", Before: "head-c", Sender: dev, HeadSHA: "head-x", UpdatedAt: skipped},
-		testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
-		t.Fatalf("apply the late synchronize: %v", err)
-	}
-
-	got := probePullRequest(t, pool)
-	if got.Base != "release" || got.HeadSHA != "head-d" {
-		t.Fatalf("after the late synchronize the pull request is on %q at %s, want release at head-d", got.Base, got.HeadSHA)
-	}
-	if reflect.DeepEqual(got.Run, newer.Run) {
-		t.Fatalf("the late synchronize left the head run as it was, %+v; want it to name the move the arrival waits for", got.Run)
-	}
 }

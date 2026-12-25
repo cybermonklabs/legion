@@ -512,29 +512,6 @@ func newMNWDispatch(t *testing.T) *mnwDispatch {
 	return d
 }
 
-func newMNWDispatchWithMerge(t *testing.T) *mnwDispatch {
-	t.Helper()
-	natsURL := workflowNATS(t)
-	d := &mnwDispatch{t: t, js: workflowJetStream(t, natsURL), github: newDoneByChecksGitHub(t)}
-	d.server = startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL, github: d.github.url})
-	base := d.server.base
-	dispatchCall(t, base, http.MethodPost, "/api/v1/projects", map[string]string{"key": mnwProject, "name": "Merged new work"}, nil)
-	dispatchCall(t, base, http.MethodPut, "/api/v1/projects/"+mnwProject+"/default-repository", map[string]any{"repo": liveRepo}, nil)
-	dispatchCall(t, base, http.MethodPut, "/api/v1/settings/delivery", map[string]any{
-		"deploy_repo": liveRepo, "deploy_workflow_path": ".github/workflows/deploy.yaml", "production_job_names": []string{"deploy"},
-		"pr_checks_workflow_path": ".github/workflows/ci.yaml", "population_authors": []string{stepRecordsPerson},
-	}, nil)
-	d.issues()
-	dispatchCall(t, base, http.MethodPost, "/api/v1/issues/"+mnwChild+"/artifacts",
-		map[string]string{"name": "verification.md", "content": mnwVerification}, nil)
-	d.github.open(41, claim.IssueBranch(mnwChild), stepRecordsHead)
-	d.publishPull("opened")
-	d.github.merge(41, doneByChecksMergeCommit)
-	d.publishPull("closed")
-	d.awaitComparedWith(mnwChild, doneByChecksMergeCommit)
-	return d
-}
-
 func (d *mnwDispatch) issues() {
 	d.t.Helper()
 	dispatchCall(d.t, d.server.base, http.MethodPost, "/api/v1/issues", map[string]any{"project": mnwProject, "title": mnwRoot}, &d.root)
@@ -553,16 +530,6 @@ func (d *mnwDispatch) patch(key string, body map[string]any) int64 {
 		d.t.Fatalf("Dispatch's answer to the edit of %s names no sequence", key)
 	}
 	return edited.LastSeq
-}
-
-func (d *mnwDispatch) publishPull(action string) {
-	d.t.Helper()
-	pull, held := d.github.pullRequest(41)
-	if !held {
-		d.t.Fatalf("GitHub holds no pull request #41 to publish %s of", action)
-	}
-	subject, payload := rigPullEvent(d.t, pull.rigGitHubPull, doneByChecksTitle, "", action)
-	publishEnvelopeOn(d.t, d.js, subject, "github", fmt.Sprintf("%s-pr-%d-%s", mnwProject, pull.number, action), payload)
 }
 
 type mnwComparedChecks struct {

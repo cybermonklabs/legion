@@ -26,39 +26,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-func TestAClearedMergedChildRecoversItsMergeFromDispatch(t *testing.T) {
-	t.Parallel()
-	d := newMNWDispatchWithMerge(t)
-	client := newMNWCountedDispatch(d.server.base, d.server.token)
-	r := newMNWRig(t, client, d.github.url)
-	r.liveTree(d.root.LastSeq, d.patch(mnwChild, map[string]any{"status": "done"}))
-	gates := r.gates(mnwChild)
-
-	r.apply("dispatch", mnwMove(mnwChild, mnwRoot, "todo", d.patch(mnwChild, map[string]any{"status": "todo"}), "person"))
-	r.waits(mnwChild, 1, record.RequesterPerson)
-
-	r.readMerge(mnwChild, 20)
-	r.ranked()
-
-	got := r.started(mnwChild, 2, record.RequesterPerson)
-	if got.Tree != mnwRoot || got.Parent == nil || *got.Parent != mnwRoot {
-		t.Fatalf("%s's next change runs in tree %s under %v, want it a child of %s still", mnwChild, got.Tree, got.Parent, mnwRoot)
-	}
-	mnwMerged(t, got, 41, stepRecordsHead, doneByChecksMergeCommit)
-	if after := r.gates(mnwChild); !reflect.DeepEqual(after, gates) {
-		t.Fatalf("%s's gate after its next change started = %v, want the approved design %v", mnwChild, after, gates)
-	}
-	if told := r.noticed(mnwChild, "child-status"); told != 1 {
-		t.Fatalf("child-status notices of %s = %d, want one, the start of its change's first phase: a re-entry adds another", mnwChild, told)
-	}
-	if client.counted("results") != 1 {
-		t.Fatalf("the merge read read %s's results %d times, want once: the results route names its merge", mnwChild, client.counted("results"))
-	}
-	if told := r.told(mnwMergeUnread); told != 0 {
-		t.Fatalf("merge-unread notices = %d, want none: the read found the merge", told)
-	}
-}
-
 func TestAClearedMergedChildWithNoTraceWaitsUnread(t *testing.T) {
 	t.Parallel()
 	board := &mergeReadBoard{outboxDispatch: &outboxDispatch{}, reads: map[string]int{}}

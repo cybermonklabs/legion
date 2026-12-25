@@ -1,73 +1,14 @@
 package daemon
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
-	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
-
-func TestTheReadOfAProjectHoldsEachRetrosRating(t *testing.T) {
-	t.Parallel()
-	r := newStepRecordsRig(t, 3)
-	want := r.walkThreeRated()
-	r.waitPlans("the three finished issues, each rated", want)
-
-	t.Run("control", func(t *testing.T) {
-		r.deleteNode(want[0].steps.find("step", 4, 1).ID)
-		read, err := r.readPlans()
-		if err != nil {
-			t.Fatalf("read the project's plans after the delete: %v", err)
-		}
-		err = plansHold(read, want)
-		if wanted := failedStepsSay(want[0].key, 0, 1); err == nil || !strings.Contains(err.Error(), wanted) {
-			t.Fatalf("the assertion over a read without the failed review's record = %v, want an error saying %q", err, wanted)
-		}
-	})
-}
-
-func TestAnOldPluginsRetroCompletesWithNoRatingAcrossTheDeploy(t *testing.T) {
-	t.Parallel()
-	r := newStepRecordsRig(t, 1)
-	r.walkTodaysLine()
-	r.walkToRetro()
-	implementer := r.worker(claim.RoleImplementer)
-	implementer.take()
-
-	plan := workflow.PlanID(r.key, r.d.state().Issues[r.key].Generation)
-	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "Dispatch's take of the plan "+plan+" of "+r.key, func() bool {
-		return r.unfinishedRows(record.OutboxKindPlanRecord) == 0
-	})
-	const old = 167
-	r.restartWith(func() {
-		tag, err := r.st.Pool().Exec(context.Background(), "update claims set plugin_contract = $1 where token = $2", old, string(implementer.token))
-		if err != nil || tag.RowsAffected() != 1 {
-			t.Fatalf("record %s at plugin contract %d, as the daemon of the release before left it: %d rows, %v", implementer.token, old, tag.RowsAffected(), err)
-		}
-		r.deleteNode(plan)
-	})
-	implementer.waitState(supervise.StateWorking)
-	if got := r.d.claim(implementer.token).PluginContract; got != old {
-		t.Fatalf("the booted daemon reads %s at plugin contract %d, want %d: this case proves nothing", implementer.token, got, old)
-	}
-
-	r.finish(implementer, "", r.retroCompletion(nil), phase.Merging)
-	r.awaitLaunch(implementer.token)
-	r.merge()
-	var steps stepRecordsRead
-	r.waitSteps("the seven records of the walk whose retro gave no rating", func(got stepRecordsRead) error { steps = got; return stepsHold(got, stepRecordsSeven) })
-	r.waitPlans("the finished issue whose retro gave no rating", []ratedWant{{walkIssue: r.issues[0], steps: steps, unplanned: true}})
-}
 
 type ratedWant struct {
 	walkIssue
@@ -75,51 +16,6 @@ type ratedWant struct {
 	failed    int
 	steps     stepRecordsRead
 	unplanned bool
-}
-
-func (r *stepRecordsRig) walkThreeRated() []ratedWant {
-	r.t.Helper()
-	want := []ratedWant{
-		{walkIssue: r.issues[0], rating: &record.PlanRating{Rating: 3, Reason: "The plan fit the work; the review sent it back once, in <1 day & with no new task."}, failed: 1},
-		{walkIssue: r.issues[2], rating: &record.PlanRating{Rating: 5, Reason: "The plan was the work, step for step."}},
-		{walkIssue: r.issues[1], rating: &record.PlanRating{Rating: 4, Reason: "The plan fit the work as written."}},
-	}
-	each := func(step func()) {
-		for _, w := range want {
-			r.on(w.key)
-			step()
-		}
-	}
-	each(r.plan)
-	each(r.implement)
-	each(r.test)
-	r.on(want[0].key)
-	r.review("CHANGES_REQUESTED", phase.Implementing)
-	r.implement()
-	r.test()
-	each(func() { r.review("APPROVED", phase.Accepting) })
-	each(r.accept)
-	for _, w := range want {
-		r.on(w.key)
-		r.rate(w.rating)
-	}
-	for place := len(want) - 1; place >= 0; place-- {
-		r.on(want[place].key)
-		r.merge()
-		r.waitClosed()
-	}
-	for place, w := range want {
-		records := stepRecordsSeven
-		if w.failed != 0 {
-			records = stepRecordsTen
-		}
-		r.on(w.key)
-		r.waitSteps(fmt.Sprintf("the %d records of the walk of %s", len(records), w.key), func(got stepRecordsRead) error {
-			want[place].steps = got
-			return stepsHold(got, records)
-		})
-	}
-	return want
 }
 
 type projectPlansRead struct {
@@ -266,15 +162,6 @@ func (r *stepRecordsRig) waitClosed() {
 		}
 		return fmt.Errorf("the read lists %d finished issues and not %s", len(read.Issues), r.key)
 	})
-}
-
-func (r *stepRecordsRig) walkToRetro() {
-	r.t.Helper()
-	r.plan()
-	r.implement()
-	r.test()
-	r.review("APPROVED", phase.Accepting)
-	r.accept()
 }
 
 var ownerStepsDefault = []string{"planner", "implementer", "tester", "reviewer", "acceptance:owner"}

@@ -362,55 +362,6 @@ func TestWhichChildrenHoldAMergedRootsCloseUp(t *testing.T) {
 	}
 }
 
-func TestNothingMovesAWaitingMergedRoot(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name string
-		fact intake.Fact
-	}{
-		{name: "a push past the READY head", fact: intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: "pushed"}},
-		{name: "a red required check", fact: intake.PullRequestChecks{Repo: "sjawhar/legion", Number: 42, HeadSHA: "head", Generation: 7, Snapshot: "settled",
-			CheckRuns: []record.AttemptRun{{Name: "pr-checks-result", ID: 1}}, Failing: []string{"pr-checks-result"}}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			rig := seedMergedRoot(t, record.Issue{Key: "LEGION-209", Phase: phase.Implementing, Status: "in_progress"})
-			rig.apply("moved", tc.fact)
-			assertPhase(t, rig.pool, phase.Verifying)
-			if got := superviseRequests(t, rig.pool, "start"); len(got) != 0 {
-				t.Fatalf("start rows = %v, want none: nothing moved", got)
-			}
-			if got := messageBodies(t, rig.pool); len(got) != 0 {
-				t.Fatalf("Dispatch messages = %q, want none: nothing moved", got)
-			}
-			if got := architectNotices(t, rig.pool); len(got) != 0 {
-				t.Fatalf("architect notices = %+v, want none", got)
-			}
-		})
-	}
-}
-
-func TestANewPullRequestFromAWaitingRootsBranchLeavesItsMergeStanding(t *testing.T) {
-	t.Parallel()
-	rig := seedMergedRootUnder(t, "", record.Issue{Key: "LEGION-209", Phase: phase.Implementing, Status: "in_progress"})
-	rig.apply("follow-up-opened", intake.PullRequestOpened{Repo: "sjawhar/legion", Number: 99, Branch: "legion/LEGION-208", HeadSHA: "follow-up",
-		UpdatedAt: time.Date(2026, 10, 20, 4, 0, 0, 0, time.UTC)})
-	assertPhase(t, rig.pool, phase.Verifying)
-
-	rig.apply("child-parked", intake.DispatchIssue{Key: "LEGION-209", Seq: 2, Type: "issue.updated", Status: "backlog", Title: "LEGION-209", Parent: "LEGION-208", Rank: "V1"})
-	readPassing(t, rig.apply, "LEGION-208")
-	assertPhase(t, rig.pool, phase.Done)
-	var number, snapshot int
-	var merge, snapshotMerge string
-	if err := rig.pool.QueryRow(context.Background(), `select p.number, p.merge_sha, i.merge_number, i.merge_sha from pull_requests p
-		join issues i on i.key = p.issue where p.issue = 'LEGION-208'`).Scan(&number, &merge, &snapshot, &snapshotMerge); err != nil {
-		t.Fatalf("read the root's pull request and merge snapshot: %v", err)
-	}
-	if number != 42 || merge != "merge" || snapshot != 42 || snapshotMerge != "merge" {
-		t.Fatalf("the root's pull request = #%d at %q and its merge snapshot #%d at %q, want #42 at merge for both", number, merge, snapshot, snapshotMerge)
-	}
-	assertOutboxCount(t, rig.pool, "linger_close", 1)
-}
-
 type mergedRootRig struct {
 	pool   *pgxpool.Pool
 	engine *Engine

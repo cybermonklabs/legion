@@ -1,13 +1,11 @@
 package workflow
 
 import (
-	"fmt"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -49,44 +47,6 @@ func TestTheWakeTaskNamesACheckFailingUnderANewerSkippedRunFailed(t *testing.T) 
 			}
 			if got := recordedPR(t, rig.pool, "LEGION-208"); !slices.Equal(got.Failing, []string{"daemon-go"}) {
 				t.Fatalf("the record reads %q failing, want daemon-go", got.Failing)
-			}
-		})
-	}
-}
-
-func TestTheStoredRecordKeepsAFailureAnOlderPassReportsAfter(t *testing.T) {
-	t.Parallel()
-	lint := wordedRun("lint", 11, "success")
-	of := func(generation int64, runs []record.AttemptRun, failing []string, concluded ...record.AttemptRun) intake.PullRequestChecks {
-		fact := settlement("head1", failing...)
-		fact.Generation, fact.Snapshot = generation, fmt.Sprintf("head1-%d", generation)
-		fact.CheckRuns, fact.Concluded = runs, concluded
-		return fact
-	}
-	for _, tc := range []struct {
-		name  string
-		facts []intake.PullRequestChecks
-	}{
-		{"an older pass in a settlement newer for another check", []intake.PullRequestChecks{
-			of(1, []record.AttemptRun{wordedRun("daemon-go", 200, "failure"), lint}, []string{"daemon-go"}),
-			of(2, []record.AttemptRun{skippedRun("daemon-go", 300), lint}, nil),
-			of(3, []record.AttemptRun{wordedRun("daemon-go", 100, "success"), wordedRun("lint", 400, "success")}, nil),
-		}},
-		{"a concluded pass older than a concluded failure", []intake.PullRequestChecks{
-			of(1, []record.AttemptRun{skippedRun("daemon-go", 300), lint}, nil,
-				record.AttemptRun{Name: "daemon-go", ID: 200, Conclusion: record.RunFailed, GitHubConclusion: "failure"}),
-			of(2, []record.AttemptRun{skippedRun("daemon-go", 300), lint}, nil,
-				record.AttemptRun{Name: "daemon-go", ID: 100, Conclusion: record.RunSucceeded, GitHubConclusion: "success"}),
-		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			rig := newWakeRig(t)
-			for i, fact := range tc.facts {
-				rig.apply(fmt.Sprintf("settled-%d", i+1), fact)
-				if got := recordedPR(t, rig.pool, "LEGION-208"); got.Generation != fact.Generation || !slices.Equal(got.Failing, []string{"daemon-go"}) {
-					t.Fatalf("after settlement %d the record stands at generation %d reading %q failing, want %d and daemon-go",
-						i+1, got.Generation, got.Failing, fact.Generation)
-				}
 			}
 		})
 	}

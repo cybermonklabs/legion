@@ -55,29 +55,6 @@ func backToReviewing(t *testing.T, pool *pgxpool.Pool, engine *Engine, round int
 		Summary: "tested", Verdict: "pass", HandoffRecord: "test-" + n, HandoffVersion: round})
 }
 
-func anEarlierReviewRead(t *testing.T, pool *pgxpool.Pool) {
-	t.Helper()
-	row := reviewerRow(t, pool)
-	row.ReviewedHead = headEarlier
-	seedPhase(t, pool, row)
-}
-
-func decidedAtHeadOne(t *testing.T, pool *pgxpool.Pool, engine *Engine, state string) {
-	t.Helper()
-	if got := reviewerRow(t, pool).ReviewedHead; got != headOne {
-		t.Fatalf("the reviewer's row reads the reviewed commit %q, want %s, the head its %s review's record names", got, headOne, state)
-	}
-	if state != "changes_requested" {
-		return
-	}
-	backToReviewing(t, pool, engine, 2)
-	task := reviewerEntry(t, pool).Entry.Task
-	readsReviewingTask(t, "round 2", task, 2)
-	if !strings.Contains(task, reviewedPartOf(headOne)) || strings.Contains(task, headEarlier) {
-		t.Fatalf("round 2's task = %q, want it to name %s, the commit round 1's review read, and not %s", task, headOne, headEarlier)
-	}
-}
-
 type undecidingReview struct {
 	name             string
 	state            string
@@ -152,43 +129,6 @@ func TestAReviewThatDecidesNothingKeepsTheCommitAnEarlierReviewRecorded(t *testi
 					row.ReviewedHead, headOne)
 			}
 		})
-	}
-}
-
-func TestAPersonsReviewDoesNotMoveTheReviewersCommit(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	seedReviewOf(t, pool, headOne, "green")
-	engine := testEngine(config.DesignGateRootIssues, nil)
-	apply := applyFacts(t, pool, engine)
-	apply("reviewer-requests-changes", reviewAt(t, pool, 1, "changes_requested", headOne, reviewTestedAt))
-	backToReviewing(t, pool, engine, 2)
-	if got := issuePhase(t, pool); got != phase.Reviewing {
-		t.Fatalf("after the tester passed round 2 the issue is in %s, want reviewing", got)
-	}
-
-	apply("person-requests-changes", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 2, State: "changes_requested", CommitID: headTwo,
-		Author: "a-writer", AuthorCanWrite: true, Body: "rename it", SubmittedAt: time.Date(2026, 9, 23, 1, 0, 0, 0, time.UTC)})
-	if got := issuePhase(t, pool); got != phase.Implementing {
-		t.Fatalf("after the person's request for changes the issue is in %s, want implementing", got)
-	}
-	row := reviewerRow(t, pool)
-	if row.Decision == nil || row.Decision.State != "changes_requested" || row.Decision.Head != headTwo || row.Decision.Body != "rename it" {
-		t.Fatalf("round 2's decision = %+v, want the person's request for changes at %s", row.Decision, headTwo)
-	}
-	if row.ReviewedHead != headOne {
-		t.Fatalf("the reviewer's row reads the reviewed commit %q, want %s: the person's review is no review the reviewer read", row.ReviewedHead, headOne)
-	}
-
-	backToReviewing(t, pool, engine, 3)
-	if got := issuePhase(t, pool); got != phase.Reviewing {
-		t.Fatalf("after the tester passed round 3 the issue is in %s, want reviewing", got)
-	}
-	third := reviewerEntry(t, pool)
-	readsReviewingTask(t, "round 3", third.Entry.Task, 3)
-	if !strings.Contains(third.Entry.Task, reviewedPartOf(headOne)) {
-		t.Fatalf("round 3's task = %q, want it to name %s, the commit the reviewer's own last review read, and not the person's %s",
-			third.Entry.Task, headOne, headTwo)
 	}
 }
 

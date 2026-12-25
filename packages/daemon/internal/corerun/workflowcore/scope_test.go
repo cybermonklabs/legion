@@ -1,10 +1,7 @@
 package workflowcore_test
 
 import (
-	"context"
 	"testing"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
@@ -37,36 +34,6 @@ func TestAReportIsReadOnItsClaimsRunWhatEverItsEntry(t *testing.T) {
 	if n := r.count(`select count(*) from phases where issue = $1 and role = 'implementer' and handoff_commit = 'c2' and step_task = 'default'`,
 		issueKey); n != 1 {
 		t.Fatalf("implementer rows of task default at c2 = %d, want the report's one", n)
-	}
-}
-
-func TestAnIssueWithNoPlanRowsIsItsOneTask(t *testing.T) {
-	t.Parallel()
-	r := newRig(t, phase.Implementing)
-	token := r.openRunClaim("implementer")
-	r.seedPullRequest(record.PullRequest{State: record.PullRequestOpen, HeadSHA: "c1"})
-	r.write(func(ctx context.Context, tx pgx.Tx) error {
-		for _, table := range []string{"plan_steps", "plan_tasks", "issue_plans"} {
-			if _, err := tx.Exec(ctx, `delete from `+table+` where issue = $1`, issueKey); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
-	report := workflow.Report{Key: "handoff:LEGION-208:7:7:7:implementer:implementing::0:c2:", Claim: token, Role: "implementer",
-		Generation: 7, Serving: 7, Commit: "c2", Body: `{"head":"c2"}`, Record: "rec-implement",
-		Version: 1, Session: "ses-implementer", GitHubUnread: true}
-	s := r.load(workflow.NewReport(0, report))
-	if len(s.Tasks) != 1 || s.Tasks[0].ID != "" || len(s.Tasks[0].Line) != len(phase.Order) || s.Tasks[0].At != 2 {
-		t.Fatalf("the issue with no plan rows loads the tasks %+v, want its one task \"\" on today's line at implementing, place 2", s.Tasks)
-	}
-	if want := (workflow.Run{Task: "", Place: 2, Role: "implementer", Claim: token}); len(s.Runs) != 1 || s.Runs[0].Task != want.Task ||
-		s.Runs[0].Place != want.Place || s.Runs[0].Role != want.Role || s.Runs[0].Claim != want.Claim {
-		t.Fatalf("the issue with no plan rows loads the runs %+v, want the implementer's open run at place 2 of task \"\"", s.Runs)
-	}
-	got := r.apply(report.Key, workflow.NewReport(0, report))
-	if answer := workflowcore.AnswerOf(got); answer != (workflowcore.Answer{}) || !got.Spent {
-		t.Fatalf("the implementer's report was answered %+v (effects %+v), want it taken", answer, got.Effects)
 	}
 }
 

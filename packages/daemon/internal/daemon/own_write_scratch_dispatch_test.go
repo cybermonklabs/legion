@@ -429,7 +429,7 @@ func TestABootListingKeepsTheAskerOfAnUnpublishedCommittedWrite(t *testing.T) {
 	admission.UseClock(r.clock)
 	handlers := []intake.Handler{blockers.NewMirror(r.records, mnwProject), engine, admission}
 	consumers, err := intake.OpenConsumers(r.ctx, workflowJetStream(t, workflowNATS(t)), r.pool, intake.ConsumerSpec{
-		Project: mnwProject, Repositories: []ghrepo.Repository{ghrepo.MustParse(liveRepo)},
+		Project: mnwProject,
 		AckWait: time.Second, NakDelay: time.Millisecond, Logger: quietLogger(),
 		ReadDispatchEvent: client.IssueEvent, ReadDispatchProjectEvent: client.ProjectEvent,
 	})

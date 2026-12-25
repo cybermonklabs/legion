@@ -42,11 +42,6 @@ func startedAgainDispatch(t *testing.T, project string, events *liveDispatch) st
 	return startedAgainBoard(t, project, &shownApprovals{}, events)
 }
 
-func startedAgainDispatchShowing(t *testing.T, project string, shown *shownApprovals) string {
-	t.Helper()
-	return startedAgainBoard(t, project, shown, nil)
-}
-
 func startedAgainBoard(t *testing.T, project string, shown *shownApprovals, events *liveDispatch) string {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
