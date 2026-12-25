@@ -94,3 +94,56 @@ func TestTheRevisionLeaderReadSendsTheStreamMessageGetAndAnswersAsGetRevisionDoe
 		}
 	}
 }
+
+func TestTheClassifiedRevisionLeaderReadKeepsServerCopiesOutOfValues(t *testing.T) {
+	t.Parallel()
+	const bucket = "kv_revision_classified"
+	_, kv := leaderReadBucket(t, bucket)
+	ctx := testwait.Context(t)
+	live, err := kv.Put("ses_live", []byte("live"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	source, err := kv.Put("ses_source", []byte("source"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	copied := testnats.ServerCopiesKey(t, kv.Streams().Conn(), bucket, "ses_copied", bucket, "ses_source")
+	if _, err := kv.Put("ses_deleted", []byte("deleted")); err != nil {
+		t.Fatal(err)
+	}
+	if err := kv.Delete("ses_deleted"); err != nil {
+		t.Fatal(err)
+	}
+	marker := testnats.LastSequence(t, kv.Streams().Conn(), bucket, "ses_deleted")
+	for _, row := range []struct {
+		name     string
+		key      string
+		revision uint64
+		kind     LeaderKind
+		value    string
+	}{
+		{name: "ordinary value", key: "ses_live", revision: live, kind: LeaderPut, value: "live"},
+		{name: "server copy", key: "ses_copied", revision: copied, kind: LeaderServerWritten},
+		{name: "another key", key: "ses_live", revision: source, kind: LeaderAbsent},
+		{name: "delete marker", key: "ses_deleted", revision: marker, kind: LeaderAbsent},
+		{name: "missing revision", key: "ses_live", revision: marker + 100, kind: LeaderAbsent},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			entry, err := kv.ReadRevisionFromLeader(ctx, row.key, row.revision)
+			if err != nil || entry.Kind != row.kind || string(entry.Value) != row.value {
+				t.Fatalf("read %s at revision %d: %+v, %v; want kind %d, value %q", row.key, row.revision, entry, err, row.kind, row.value)
+			}
+			if row.kind != LeaderAbsent && entry.Revision != row.revision {
+				t.Errorf("the classified record has revision %d, want %d", entry.Revision, row.revision)
+			}
+			if row.kind == LeaderServerWritten && (entry.Header.Get(nats.JSSequence) == "" || !entry.WrittenByServer()) {
+				t.Errorf("the server copy lost its provenance: %+v", entry)
+			}
+		})
+	}
+	legacy, err := kv.GetRevisionFromLeader(ctx, "ses_copied", copied)
+	if err != nil || legacy.Revision() != copied || string(legacy.Value()) != "source" {
+		t.Fatalf("the existing revision getter changed its copied-value contract: %v, %v", legacy, err)
+	}
+}

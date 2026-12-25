@@ -14,12 +14,24 @@ body: |-
   `role_claim_not_written`. A conditional claim keeps that refusal even if another grant
   commits before cleanup, including one by the same session and process. Cleanup preserves
   the intervening grant and leaves its possible holder's role topic while ownership cannot be
-  read. Its absence checks use the shared guard and fetch a listed value at the guard's sequence;
-  a failed fetch remains unknown. Rollback restores a removed topic if its ownership reread is
-  unknown, without adding cleanup reads to the role-claim writer's unreadable count. The kept-role
-  cursor, the census clock, the CI read request, `cievidence/kvask`'s `Ask`, the spent DPoP proof
-  and the webhook redelivery state answer that refusal as their store being unavailable,
-  never as another writer's win.
+  read. Its absence checks use the shared guard and fetch the guard's exact sequence through the
+  leader's ordinary-record classification; a failed fetch, changed sequence or server-written
+  copy remains unknown. Before removal, rollback reserves time inside the existing cleanup
+  deadline and refuses removal if no compensation time remains. Removal and the ownership
+  reread share a bound that leaves compensation time, including after an uncertain removal.
+  Cleanup uses the listener's timer clock without extending the caller's deadline.
+  Compensation reads the current interest row from the leader and adds only the role topic
+  through its revision-fenced write, preserving registration identity, stopped state, update
+  time, unknown fields and other topics. It recreates no missing, malformed or server-copied
+  registration and adds no cleanup reads to the role-claim writer's unreadable count.
+  Role ownership and interests remain separate records in two buckets; removal and restoration
+  are separate writes, not an atomic rollback. A crash or failed restore between them can still
+  leave the winner's topic absent. Ordinary registration does not rebuild
+  role topics from claims, and renewal writes no interest row; a later registration repairs the
+  topic only if it requests it, or an explicit successful re-claim can merge it into a valid
+  registered row. The kept-role cursor, the census clock, the CI read request, `cievidence/kvask`'s
+  `Ask`, the spent DPoP proof and the webhook redelivery state answer that refusal as their store
+  being unavailable, never as another writer's win.
 time: 2026-12-24T06:20:00Z
 custom:
   Issue: INFRA-7052
