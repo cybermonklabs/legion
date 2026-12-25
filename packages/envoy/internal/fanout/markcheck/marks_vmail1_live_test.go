@@ -4,13 +4,16 @@ package markcheck
 
 import (
 	"context"
+	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/alertrules"
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/fanout/service"
 	"github.com/sjawhar/envoy/internal/nativeaccounts"
@@ -64,7 +67,7 @@ func TestMarksVMail1(t *testing.T) {
 	f := r.StartFanout(t, 0, r.FanoutOptions("fanout-a"))
 	r.AwaitMarksOn(t, f)
 	s := r.Settings
-	alert := s.UnhandledAlert.Seconds()
+	alert := unhandledHour(t, s)
 
 	inProject := &mailed{sid: "ses_project", send: func(ctx context.Context, data []byte) (uint64, error) {
 		return r.Senders.Daemon(ctx, "ses_project", data)
@@ -214,9 +217,37 @@ func TestMarksVMail1(t *testing.T) {
 		t.Fatalf("the owner that never resumes holds %s's agent %s, want frozen", never, got)
 	}
 	testwait.Until(t, "the alert to fire for the owner that reads every wake and never resumes", func() (float64, bool) {
+		waited := time.Since(neverStored).Seconds()
+		if waited <= alert {
+			return 0, false
+		}
 		age := f.Scrape(t)[service.CopyUnhandledAgeSeries]
-		return age, age > alert && age <= time.Since(neverStored).Seconds()+1
+		return age, age > alert && age <= waited+1
 	})
+}
+
+// unhandledHour is the threshold of envoy_marks_copy_unhandled_hour in seconds, read from the alert
+// rules file through alertrules, as the deployment's alert policies read it, and shortened as the
+// checks shorten the alert's hour: its production value times UnhandledAlert over an hour.
+func unhandledHour(t *testing.T, s fanouttest.MarkSettings) float64 {
+	t.Helper()
+	const name = "envoy_marks_copy_unhandled_hour"
+	file, err := alertrules.Load(filepath.Join("..", "..", "..", "alerts", "delivery.rules.yaml"))
+	if err != nil {
+		t.Fatalf("load the alert rules: %v", err)
+	}
+	for _, rule := range file.Rules {
+		if rule.Name != name {
+			continue
+		}
+		seconds, ok := rule.Params["seconds"]
+		if !ok || !strings.Contains(rule.Expr, "max("+service.CopyUnhandledAgeSeries+") > ${seconds}") {
+			t.Fatalf("the rule %s is %q with the parameters %+v, want it to fire where max(%s) passes its seconds", name, rule.Expr, rule.Params, service.CopyUnhandledAgeSeries)
+		}
+		return seconds.Value * s.UnhandledAlert.Seconds() / time.Hour.Seconds()
+	}
+	t.Fatalf("the alert rules hold no rule %s", name)
+	return 0
 }
 
 // requireAppliedPositions checks each applied answer on owner's lane to m's marks: for each of m's
