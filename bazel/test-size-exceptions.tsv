@@ -61,7 +61,6 @@
 //packages/daemon/internal/daemon:daemon_nats_grant_servers_test	medium	moderate	60
 //packages/daemon/internal/daemon:daemon_plugin_pack_test	medium	moderate	120
 //packages/daemon/internal/daemon:daemon_project_move_test	medium	moderate	120
-//packages/daemon/internal/daemon:daemon_status_orders_test	medium	moderate	120	//packages/daemon/internal/daemon:daemon_test_shard_112
 //packages/daemon/internal/daemon:daemon_step_models_chain_test	medium	moderate	120
 //packages/daemon/internal/daemon:daemon_test	medium	moderate	120
 //packages/daemon/internal/daemon:daemon_test_shard_10	medium	moderate	120
@@ -78,6 +77,7 @@
 //packages/daemon/internal/daemon:daemon_test_shard_11	medium	moderate	120
 //packages/daemon/internal/daemon:daemon_test_shard_110	medium	moderate	120
 //packages/daemon/internal/daemon:daemon_test_shard_111	medium	moderate	120
+//packages/daemon/internal/daemon:daemon_test_shard_112	medium	moderate	120
 //packages/daemon/internal/daemon:daemon_test_shard_12	medium	moderate	120
 //packages/daemon/internal/daemon:daemon_test_shard_13	medium	moderate	120
 //packages/daemon/internal/daemon:daemon_test_shard_14	medium	moderate	120

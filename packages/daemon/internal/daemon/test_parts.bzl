@@ -31,11 +31,7 @@ _PROJECT_MOVE = [
     "TestAProjectMovesToAnotherClusterAndBack",
 ]
 
-_STATUS_ORDERS = [
-    "TestEveryOrderOfTwoStatusRequestsKeepsItsInitiatingRequest",
-]
-
-PART_TESTS = _PLUGIN_PACK + _KEPT_PROPERTY + _NATS_GRANT_SERVERS + _PROJECT_MOVE + _STATUS_ORDERS
+PART_TESTS = _PLUGIN_PACK + _KEPT_PROPERTY + _NATS_GRANT_SERVERS + _PROJECT_MOVE
 
 def daemon_test_parts(daemon_test_env):
     """Declares the parts, after daemon_test, whose env daemon_test_env is."""
@@ -70,22 +66,6 @@ def daemon_test_parts(daemon_test_env):
         args = [
             "-test.run",
             anchored(_PROJECT_MOVE),
-        ],
-        deadline = 120,
-        shared = True,
-        tools = [
-            "jj",
-            "tmux",
-        ],
-    )
-
-    go_test_part(
-        name = "daemon_status_orders_test",
-        size = "medium",
-        of = "daemon_test",
-        args = [
-            "-test.run",
-            anchored(_STATUS_ORDERS),
         ],
         deadline = 120,
         shared = True,
