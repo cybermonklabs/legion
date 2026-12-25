@@ -194,4 +194,5 @@ func TestMarksVMail7(t *testing.T) {
 			t.Errorf("%s's generation-0 context %s reads %+v (present %t), want it kept registered", genKept, c.Ctx, value, ok)
 		}
 	}
+	requireNoRetirement(t, r, "after the takeover", genKept, contextIDs(contexts[genKept])...)
 }

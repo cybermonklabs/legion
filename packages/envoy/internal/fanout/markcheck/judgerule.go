@@ -47,21 +47,31 @@ const (
 // goes to the step nearest its scrape, and the rule's for is judged to the step.
 const judgeStep = time.Second
 
-// JudgeRule reports whether rule, rendered through alertrules with its for set to hold, fires at the
-// last of samples, the series a case scraped from the rig through its run: it writes the rendered
-// rule and a promtool rule test whose input series are the samples, each at the step nearest its
-// scrape and absent at each step no scrape reached, and runs the pinned promtool on two tests at that
-// time, one that expects no alert and one that expects the rule's alert alone. It answers false where
-// the first passes, true where the second passes, and an error where neither does or promtool cannot
-// run. Promtool's path is PROMTOOL_RUNFILE's, as alerts/test-rules.sh reads it: a path relative to
-// TEST_SRCDIR, as Bazel gives a runfile, or an absolute path as it is; where PROMTOOL_RUNFILE is unset,
-// the pinned archive is fetched once for the process, its SHA-256 checked, and promtool kept in a
-// temporary directory of its own.
+// JudgeStackName is the one name JudgeStack gives the project, the cluster, the namespace and
+// catch-up's deployment.
+const JudgeStackName = "markcheck"
+
+// JudgeStack is the stack JudgeRule renders a rule for, and every judge of the rules over the
+// rig's series renders for: the rules select a deployment's series by the project_id, cluster and
+// namespace labels its scraper adds, which a scrape of the rig lacks, so each input series carries
+// this stack's labels, as the deployment's scraper adds them.
+var JudgeStack = alertrules.Stack{ProjectID: JudgeStackName, Cluster: JudgeStackName, Namespace: JudgeStackName, CatchupDeployment: JudgeStackName}
+
+// JudgeRule reports whether rule, rendered through alertrules for JudgeStack with its for set to
+// hold, fires at the last of samples, the series a case scraped from the rig through its run: it
+// writes the rendered rule and a promtool rule test whose input series are the samples, each with
+// JudgeStack's labels, at the step nearest its scrape and absent at each step no scrape reached, and
+// runs the pinned promtool on two tests at that time, one that expects no alert and one that expects
+// the rule's alert alone. It answers false where the first passes, true where the second passes,
+// and an error where neither does or promtool cannot run. Promtool's path is PROMTOOL_RUNFILE's, as
+// alerts/test-rules.sh reads it: a path relative to TEST_SRCDIR, as Bazel gives a runfile, or an
+// absolute path as it is; where PROMTOOL_RUNFILE is unset, the pinned archive is fetched once for
+// the process, its SHA-256 checked, and promtool kept in a temporary directory of its own.
 func JudgeRule(rule alertrules.Rule, hold time.Duration, samples []Sample) (bool, error) {
 	if len(samples) == 0 {
 		return false, errors.New("markcheck: no sample to judge the rule over")
 	}
-	group, err := alertrules.File{Rules: []alertrules.Rule{rule}}.Render(alertrules.Values{rule.Name: {alertrules.For: hold.Seconds()}})
+	group, err := alertrules.File{Rules: []alertrules.Rule{rule}}.RenderForStack(alertrules.Values{rule.Name: {alertrules.For: hold.Seconds()}}, JudgeStack)
 	if err != nil {
 		return false, fmt.Errorf("markcheck: render %s at for %s: %w", rule.Name, hold, err)
 	}
@@ -99,9 +109,9 @@ func JudgeRule(rule alertrules.Rule, hold time.Duration, samples []Sample) (bool
 	return false, fmt.Errorf("markcheck: promtool passed neither the test that %s is quiet at %s nor the test that it fires then:\n%s\n%s", rule.Name, end, quiet.output, fired.output)
 }
 
-// inputSeries are samples as promtool's input series, by series: each sample's value at the step
-// nearest its scrape counted from the first sample's, the later of two at one step, and _ at each
-// step no sample reached; and the step of the last sample.
+// inputSeries are samples as promtool's input series, by series with JudgeStack's labels: each
+// sample's value at the step nearest its scrape counted from the first sample's, the later of two at
+// one step, and _ at each step no sample reached; and the step of the last sample.
 func inputSeries(samples []Sample) (map[string]string, time.Duration) {
 	start := samples[0].At
 	for _, s := range samples {
@@ -128,9 +138,20 @@ func inputSeries(samples []Sample) (map[string]string, time.Duration) {
 				fields[i] = strconv.FormatFloat(v, 'g', -1, 64)
 			}
 		}
-		out[name] = strings.Join(fields, " ")
+		out[stackLabelled(name)] = strings.Join(fields, " ")
 	}
 	return out, time.Duration(last) * judgeStep
+}
+
+// stackLabelled is series, `name` or `name{label="value",...}`, with JudgeStack's project_id,
+// cluster and namespace labels.
+func stackLabelled(series string) string {
+	labels := fmt.Sprintf(`project_id=%q,cluster=%q,namespace=%q`, JudgeStack.ProjectID, JudgeStack.Cluster, JudgeStack.Namespace)
+	name, rest, braced := strings.Cut(series, "{")
+	if !braced || rest == "}" {
+		return name + "{" + labels + "}"
+	}
+	return name + "{" + labels + "," + rest
 }
 
 type ruleTestRun struct {
