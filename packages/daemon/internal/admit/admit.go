@@ -248,7 +248,7 @@ func (a *Admission) queueAdmissionBlock(ctx context.Context, tx pgx.Tx, final fu
 		return err
 	}
 	block := judged.admission(a.cap).Block
-	block.FlowEntries = record.FlowEntriesWritten(ctx)
+	block.FlowEntries = record.TakeFlowEntries(ctx)
 	if _, err := a.store.QueueAdmissionBlock(ctx, tx, a.project, block); err != nil {
 		return err
 	}

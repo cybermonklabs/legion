@@ -74,11 +74,19 @@ func WriteFlowEntry(ctx context.Context, tx pgx.Tx, project string, kind FlowDec
 	return decision, nil
 }
 
-func FlowEntriesWritten(ctx context.Context) []FlowEntry {
-	if writes, ok := ctx.Value(issueWritesKey{}).(*issueWrites); ok {
-		return writes.flowEntries
+func FlowEntriesUnqueued(ctx context.Context) bool {
+	writes, ok := ctx.Value(issueWritesKey{}).(*issueWrites)
+	return ok && len(writes.flowEntries) != 0
+}
+
+func TakeFlowEntries(ctx context.Context) []FlowEntry {
+	writes, ok := ctx.Value(issueWritesKey{}).(*issueWrites)
+	if !ok {
+		return nil
 	}
-	return nil
+	taken := writes.flowEntries
+	writes.flowEntries = nil
+	return taken
 }
 
 func MarkFlowHeld(ctx context.Context, tx pgx.Tx, project, issue, repo string, now time.Time) (bool, error) {

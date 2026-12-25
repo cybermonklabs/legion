@@ -245,7 +245,7 @@ func (a *operation) promoteFlowOpportunity(ctx context.Context, tx pgx.Tx, relea
 }
 
 func (a *operation) wroteFlowEntries(ctx context.Context) bool {
-	return len(record.FlowEntriesWritten(ctx)) != 0
+	return record.FlowEntriesUnqueued(ctx)
 }
 
 func (a *Admission) clearStaleFlowHolds(ctx context.Context, tx pgx.Tx, gate *flowPassGate) error {
