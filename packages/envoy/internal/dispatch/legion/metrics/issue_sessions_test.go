@@ -27,6 +27,8 @@ import (
 
 const issueSessionsTriggersMigration = 20261204124951
 
+const insertTrigger = "events_issue_sessions_inserted"
+
 const (
 	mainIssueSessionsSQL = `select issue_key, actor->>'id', min(created_at) from events where issue_key is not null and actor->>'kind' = 'session' and actor->>'id' is not null group by 1, 2`
 	issueSessionsSQL     = `select issue_key, session_id, first_at from issue_sessions`

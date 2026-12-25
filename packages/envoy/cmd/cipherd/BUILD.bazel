@@ -286,6 +286,7 @@ go_test(
     services = ["postgres"],  # keep
     shards = 8,  # keep
     tags = ["cpu:2"],  # keep
+    tools = ["jq"],  # keep
     deps = [
         "//packages/envoy/cipherclient",
         "//packages/envoy/internal/cipher/answer",

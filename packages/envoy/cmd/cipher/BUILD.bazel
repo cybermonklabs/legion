@@ -448,6 +448,7 @@ go_test(
         "session_projects_linux_test.go",
         "session_projects_test.go",
         "signin_renewer_linux_test.go",
+        "signin_renewer_reaper_linux_test.go",
         "signin_renewer_rig_linux_test.go",
         "signin_renewer_unix_test.go",
         "slack_login_test.go",
@@ -479,6 +480,10 @@ go_test(
     services = ["postgres"],  # keep
     shard_count = 4,  # keep
     shared_inner = True,  # keep
+    tools = [
+        "git",
+        "jq",
+    ],  # keep
     deps = [
         "//packages/envoy/cipheraddr",
         "//packages/envoy/clock",
@@ -604,8 +609,14 @@ go_test(
         ],
         "//conditions:default": [],
     }) + select({
+        "@rules_go//go/platform:android_386": [
+            "@org_golang_x_sys//unix",
+        ],
         "@rules_go//go/platform:android_amd64": [
             "//packages/envoy/internal/testpg/testdb",
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:android_arm": [
             "@org_golang_x_sys//unix",
         ],
         "@rules_go//go/platform:android_arm64": [
@@ -624,12 +635,42 @@ go_test(
         "@rules_go//go/platform:ios_arm64": [
             "@org_golang_x_sys//unix",
         ],
+        "@rules_go//go/platform:linux_386": [
+            "@org_golang_x_sys//unix",
+        ],
         "@rules_go//go/platform:linux_amd64": [
             "//packages/envoy/internal/testpg/testdb",
             "@org_golang_x_sys//unix",
         ],
+        "@rules_go//go/platform:linux_arm": [
+            "@org_golang_x_sys//unix",
+        ],
         "@rules_go//go/platform:linux_arm64": [
             "//packages/envoy/internal/testpg/testdb",
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:linux_mips": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:linux_mips64": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:linux_mips64le": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:linux_mipsle": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:linux_ppc64": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:linux_ppc64le": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:linux_riscv64": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:linux_s390x": [
             "@org_golang_x_sys//unix",
         ],
         "//conditions:default": [],

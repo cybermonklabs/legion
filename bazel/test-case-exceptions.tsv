@@ -22383,7 +22383,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/embedqueue:embedqueue_alone_test	go	["TestReserveTokensSharesItsBudgetAcrossConnections"]	600	-
 //packages/envoy/internal/dispatch/embedqueue:embedqueue_alone_test	go	["TestScanPassReturnsWhenThePendingRowsFallDue"]	600	-
 //packages/envoy/internal/dispatch/embedqueue:embedqueue_alone_test	go	["TestTheIdentityStepsRunOnceTheQueueFirstEmbeds"]	600	-
-//packages/envoy/internal/dispatch/embedqueue:embedqueue_measurements_test	go	["TestCoverageStatementScale"]	900	-
 //packages/envoy/internal/dispatch/embedqueue:embedqueue_test	go	["TestABatchWithAnEmptyRowEmbedsTheRealRowsInOneCall"]	900	-
 //packages/envoy/internal/dispatch/embedqueue:embedqueue_test	go	["TestABedrockCallPastTheBoundEndsWithTheDeadline"]	900	-
 //packages/envoy/internal/dispatch/embedqueue:embedqueue_test	go	["TestABedrockGroupAtItsByteBudgetIsSplitNotCutOff"]	900	-
@@ -23214,8 +23213,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/lanerepair:lanerepair_test	go	["TestTheRepairPublisherPublishesEachReadUnderItsOwnID"]	300	-
 //packages/envoy/internal/dispatch/legion/legionbench:legionbench_test	go	["TestLoadWritesThePairsTheEventsHold"]	300	-
 //packages/envoy/internal/dispatch/legion/legiontest:legiontest_test	go	["TestTheKeywordFillReadsEveryEventOfTheSeededHistory"]	300	-
-//packages/envoy/internal/dispatch/legion/metrics:metrics_measurements_test	go	["TestEventInsertCost"]	300	-
-//packages/envoy/internal/dispatch/legion/metrics:metrics_measurements_test	go	["TestStatementTimings"]	300	-
 //packages/envoy/internal/dispatch/legion/metrics:metrics_test	go	["TestABoardEntrysRatesAreTheGrowthOfTheFactsItCarries"]	300	-
 //packages/envoy/internal/dispatch/legion/metrics:metrics_test	go	["TestAChildInAPhaseFromPlanningToAwaitingMergeMakesItsRootWait"]	300	-
 //packages/envoy/internal/dispatch/legion/metrics:metrics_test	go	["TestAChildInDesignDoesNotMakeItsRootWaitOnChildren"]	300	-
@@ -23284,7 +23281,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/legion/metrics:metrics_test	go	["TestFoldIdleTimeAnswersEachRoleItsPartsHold"]	300	-
 //packages/envoy/internal/dispatch/legion/metrics:metrics_test	go	["TestFoldSlotWaitMergesTheDaysSamplesOfItsCut"]	300	-
 //packages/envoy/internal/dispatch/legion/metrics:metrics_test	go	["TestIdleByRoleCountsTheHoursAnIssueHeldItsOwnSlotInARolesBarWithThatRoleOutOfATurn"]	300	-
-//packages/envoy/internal/dispatch/legion/metrics:metrics_test	go	["TestInsertCostQuantiles"]	300	-
 //packages/envoy/internal/dispatch/legion/metrics:metrics_test	go	["TestKeptForgetsTheIssuesUsedLongestAgo"]	300	-
 //packages/envoy/internal/dispatch/legion/metrics:metrics_test	go	["TestNoQueueOrParkedHourEntersTheWorkTime"]	300	-
 //packages/envoy/internal/dispatch/legion/metrics:metrics_test	go	["TestOnlyAnAskOpenedByASessionOfTheIssuesOwnTreeMakesItWaitOnAPerson"]	300	-
@@ -23297,7 +23293,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/legion/metrics:metrics_test	go	["TestReviewRoundsStillCountStatusEntriesWhenTheOnlyObservationFollowsTheClose"]	300	-
 //packages/envoy/internal/dispatch/legion/metrics:metrics_test	go	["TestSlotWaitCountsTheObservedAdmittedHoursWithNoSlotOverTheWholeLife"]	300	-
 //packages/envoy/internal/dispatch/legion/metrics:metrics_test	go	["TestSplittingDayBuildsEachRootFigureInTheAllAndRootsCuts"]	300	-
-//packages/envoy/internal/dispatch/legion/metrics:metrics_test	go	["TestTheBufferGateFailsWhereTheNewTextReadsNoFewerThanMains"]	300	-
 //packages/envoy/internal/dispatch/legion/metrics:metrics_test	go	["TestTheDepthOfAnIssueCountsAParentOutsideItsTree"]	300	-
 //packages/envoy/internal/dispatch/legion/metrics:metrics_test	go	["TestTheFactsCountTheSlotHoursAndTheDepthInTheTree"]	300	-
 //packages/envoy/internal/dispatch/legion/metrics:metrics_test	go	["TestTheFactsNameWhenAnIssueOpenedClosedAndWasWorked"]	300	-
@@ -25732,8 +25727,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/redeliver:redeliver_test	go	["TestTheSweepWaitsAtMostTwoMinutesBetweenSweeps"]	300	-
 //packages/envoy/internal/dispatch/redeliver:redeliver_test	go	["TestTheSweepsDecisionLinesShowGitHubsTextToABound"]	300	-
 //packages/envoy/internal/dispatch/redeliver:redeliver_test	go	["TestTwoHooksOverOneBucketNeverTouchEachOthersDeliveries"]	300	-
-//packages/envoy/internal/dispatch/refs:refs_measurements_test	go	["TestExcerptStatementPlans"]	900	-
-//packages/envoy/internal/dispatch/refs:refs_measurements_test	go	["TestStatementTimings"]	900	-
 //packages/envoy/internal/dispatch/refs:refs_test	go	["TestABackoffIsWrittenAndJudgedOnTheDatabasesClock"]	900	-
 //packages/envoy/internal/dispatch/refs:refs_test	go	["TestABareDeleteFromEachBlockTableLeavesItsOwnerOwed"]	900	-
 //packages/envoy/internal/dispatch/refs:refs_test	go	["TestABareKeyLeavesALaterBlockMentionInItsOwnBlock"]	900	-
@@ -26225,7 +26218,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/searchorigin:searchorigin_test	go	["TestFromRouteNamesItsRouteTheCallerAndTheUserAgent"]	300	-
 //packages/envoy/internal/dispatch/searchorigin:searchorigin_test	go	["TestFromRoutePrefersTheAnswererOriginItsContextCarries"]	300	-
 //packages/envoy/internal/dispatch/searchorigin:searchorigin_test	go	["TestTheZeroOriginIsNotValid"]	300	-
-//packages/envoy/internal/dispatch/sessionanswers:sessionanswers_measurements_test	go	["TestStatementTimings"]	300	-
 //packages/envoy/internal/dispatch/sessionanswers:sessionanswers_test	go	["TestAChangeForAnotherSessionIsNotTouched"]	300	-
 //packages/envoy/internal/dispatch/sessionanswers:sessionanswers_test	go	["TestACursorParsesBackToItsPosition"]	300	-
 //packages/envoy/internal/dispatch/sessionanswers:sessionanswers_test	go	["TestAPauseItsContextEndsReturnsTheContextsError"]	300	-

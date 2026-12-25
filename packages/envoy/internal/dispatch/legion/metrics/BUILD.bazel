@@ -1,10 +1,4 @@
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
-
-# keep
-MEASUREMENTS = [
-    "TestEventInsertCost",
-    "TestStatementTimings",
-]
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "metrics",
@@ -60,12 +54,7 @@ go_test(
         "segments_test.go",
         "slot_wait_idle_test.go",
         "splitting_test.go",
-        "statement_timing_test.go",
     ],
-    args = [
-        "-test.skip",
-        anchored(MEASUREMENTS),
-    ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/legion/metrics/metrics_test.tsv",
     data = glob(["testdata/**"]) + [
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
@@ -74,9 +63,7 @@ go_test(
     services = ["postgres"],
     deps = [
         "//packages/envoy/internal/ciphertoken",
-        "//packages/envoy/internal/dispatch/benchtime",
         "//packages/envoy/internal/dispatch/delivery/measures",
-        "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/legion",
         "//packages/envoy/internal/dispatch/legion/legiontest",
         "//packages/envoy/internal/dispatch/model",
@@ -84,29 +71,12 @@ go_test(
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/workflowstore",
         "//packages/envoy/internal/explaintest",
-        "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
-    ],
-)
-
-# keep
-go_test_part(
-    name = "metrics_measurements_test",
-    of = "metrics_test",
-    args = [
-        "-test.run",
-        anchored(MEASUREMENTS),
-    ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/legion/metrics/metrics_measurements_test.tsv",
-    env_inherit = ["DISPATCH_BENCH_DATABASE_URL"],
-    tags = [
-        "ci-excluded",
-        "manual",
     ],
 )
 

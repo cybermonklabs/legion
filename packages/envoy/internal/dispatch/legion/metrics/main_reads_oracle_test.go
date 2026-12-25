@@ -99,19 +99,6 @@ func (r *metricsStatementTracer) find(t *testing.T, caller, wantNormalized strin
 	return tracedStatement{}
 }
 
-// versionBeforeIssueSessions is the version of the migration that sorts immediately before
-// firstIssueSessionsMigration.
-func versionBeforeIssueSessions(t *testing.T) int {
-	t.Helper()
-	before, err := migrationBeforeIssueSessions()
-	if err != nil {
-		t.Fatal(err)
-	}
-	return before
-}
-
-// migrationBeforeIssueSessions is the lookup used both by TestMain's From and tests that apply
-// these migrations themselves.
 func migrationBeforeIssueSessions() (int, error) {
 	entries, err := os.ReadDir(filepath.Join("..", "..", "store", "migrations"))
 	if err != nil {

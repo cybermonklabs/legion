@@ -76,6 +76,28 @@ tool_harness_test(
     ],
 )
 
+tool_harness_test(
+    name = "daemon_go_job_envoy_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "scripts/e2e/lib",
+        "daemon_go_job_envoy_test",
+    ],
+    data = [
+        "daemon-go-events.jq",
+        "daemon-go-job-envoy.py",
+        "daemon-go-job-run.sh",
+        "daemon_go_job_envoy_test.py",
+        "daemon_go_job_test_selection.py",
+        "//bazel:bazel_patterns.py",
+        "//bazel/go:go_build_tags.py",
+        "//bazel/go:go_name_lists.py",
+        "//packages/envoy/scripts:reads_scripts_e2e_lib",
+    ],
+    tools = ["jq"],
+)
+
 harness_test(
     name = "go_caches_test",
     size = "small",

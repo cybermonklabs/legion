@@ -96,6 +96,10 @@ go_test(
         "//:.github/workflows/ci.yaml",
     ],
     embed = [":merge-bot-check_lib"],
+    tools = [
+        "git",
+        "jq",
+    ],  # keep
     deps = [
         "//packages/envoy/checknames",
         "//packages/envoy/internal/dispatch/mergebot",

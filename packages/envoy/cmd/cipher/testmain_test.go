@@ -31,7 +31,12 @@ var inheritedSettings = []string{
 	"TEST_SHARD_STATUS_FILE",
 }
 
+var renewalReaperMain func()
+
 func TestMain(m *testing.M) {
+	if renewalReaperMain != nil {
+		renewalReaperMain()
+	}
 	for _, name := range inheritedSettings {
 		if err := os.Unsetenv(name); err != nil {
 			fmt.Fprintf(os.Stderr, "unset %s: %v\n", name, err)

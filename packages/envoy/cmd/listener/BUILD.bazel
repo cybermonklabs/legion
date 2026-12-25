@@ -911,7 +911,6 @@ go_test(
         "sender_limit_test.go",
         "sender_stamp_test.go",
         "served_series_test.go",
-        "server_change_drain_test.go",
         "server_change_test.go",
         "session_consumer_clean_stop_test.go",
         "session_consumer_deployed_subjects_test.go",

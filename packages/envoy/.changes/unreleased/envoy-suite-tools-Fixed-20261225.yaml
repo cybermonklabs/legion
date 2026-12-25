@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Envoy's Go suite targets declare the Git and jq programs they run.
+  By-hand database measurements are separate run targets, and the native test Job identifies their selectors without counting them as ordinary CI coverage.
+  Cipher's job-control tests observe child stop reports under tracing, and the broker reread helper uses the shared deadline reserve.
+time: 2026-12-25T21:15:00Z

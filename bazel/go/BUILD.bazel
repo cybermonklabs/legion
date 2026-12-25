@@ -10,6 +10,11 @@ load(":vet.bzl", "VET_ANALYZERS", "go_vet_suite_test", "nogo_config")
 
 all_files()
 
+exports_files(
+    ["by-hand.sh"],
+    visibility = ["//packages/envoy/internal/dispatch:__subpackages__"],
+)
+
 # keep
 exports_files(
     ["contract-order-status.sh"],

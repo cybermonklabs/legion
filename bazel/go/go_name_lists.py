@@ -52,17 +52,16 @@ two, and stay green. This program holds the targets' lists, read from Bazel, to 
    When the package is present, the graph must contain at least one such public test, so an empty
    enumeration cannot pass.
 
-The targets are every go_test, sh_test, service_test and timed_service_test of //packages/... and
-//tools/... (go_test_rules), read from the one answer every graph check reads
-(bazel_patterns.RuleGraph.load): under graph-checks.sh, whose --rules FILE names the file the
-checks share, it reads the answer the inventory already asked for, and asks Bazel only where no
-earlier check wrote one. Run by itself, it asks Bazel. A go_test tagged ci-inner is the
-inner test of a wrapper (bazel/go/defs.bzl, and packages/envoy/scripts/defs.bzl's two-build
-scenarios), which only the wrapper's public test runs, so it is no target here: the public test
-(a tools, tagged or deadline sh_test, or a service owner's service_test or timed_service_test) is,
-by its own label, read as its inner (the inner's package, race and build) with the arguments it
-passes the inner (its effective -test.run and -test.skip). A shell service test holds no inner Go
-test, so it is no target here either.
+The targets are every go_test, sh_test, service_test and timed_service_test, standalone
+go_test_binary and by-hand sh_binary of //packages/... and //tools/... (go_test_rules), read from
+the one answer every graph check reads (bazel_patterns.RuleGraph.load): under graph-checks.sh,
+whose --rules FILE names the file the checks share, it reads the answer the inventory already
+asked for, and asks Bazel only where no earlier check wrote one. Run by itself, it asks Bazel.
+A go_test tagged ci-inner is the inner test of a wrapper (bazel/go/defs.bzl, and
+packages/envoy/scripts/defs.bzl's two-build scenarios), which only the wrapper's public test runs.
+A by-hand sh_binary owns the untagged binary its data holds too. Each public entry point is read
+as its binary's package, race, build and sources with the effective arguments it passes. A shell
+service test holds no inner Go test, so it is no target here either.
 
 Two holes need no rule here, since the targets cannot make them: a name an alone list holds that
 another package declares too (each package's own target skips only its own list, not the
@@ -273,9 +272,10 @@ def go_test_rules(saved=None, *, graph=None) -> dict:
     """{label: rule as the query prints it} for each Go test target (GO_TEST_KIND), read from the
     graph the other graph checks read (bazel_patterns.RuleGraph.load, from the file `saved` names
     where graph-checks.sh shares one), not from a query of its own:
-    kind("(go|sh|service|timed_service)_test rule", //packages/... + //tools/...) except
-    labels(binaries, kind("^rig_binaries rule$", //packages/...)), and except the service and test
-    of each service test that leaves out, and of theirs."""
+    kind("(go|sh|service|timed_service)_test|go_test_binary|sh_binary|service_test_binary rule",
+    //packages/... + //tools/...) except labels(binaries, kind("^rig_binaries rule$",
+    //packages/...)), and except the service and test of each service test that leaves out, and
+    of theirs."""
     if graph is None:
         try:
             graph = bazel_patterns.RuleGraph.load(saved)
@@ -303,9 +303,9 @@ def go_test_rules(saved=None, *, graph=None) -> dict:
 
 
 class GoTest(NamedTuple):
-    """A Go test target as CI runs it: its package, the arguments its go test binary gets, whether
-    it is a race build, the wrapper's build tag, the binary's build options (build_of), and its
-    Bazel source labels. A tagged wrapper runs only the tests its tag adds."""
+    """A public Go test run: its binary's package, effective arguments, race setting, wrapper
+    tag, build options and sources. opt_in distinguishes by-hand and legacy ci-excluded routes.
+    A tagged wrapper runs only the tests its tag adds."""
 
     package: str
     args: list
@@ -313,6 +313,7 @@ class GoTest(NamedTuple):
     tag: str | None
     build: tuple
     sources: tuple = ()
+    opt_in: bool = False
 
 
 def absolute(label: str, package: str) -> str:
@@ -377,18 +378,25 @@ def check_model_inner(label, package, data, held, inners, raw):
 
 
 def go_tests(saved=None, *, graph=None) -> dict:
-    """Each Go test target CI runs, by its public label: label -> GoTest.
+    """Each public Go test run, including by-hand entry points, by label: label -> GoTest.
 
     A caller can supply an already evaluated, scoped graph instead of the full CI inventory.
 
     A go_test not tagged ci-inner is itself. An sh_test holds its inner in data and names it in
-    its args or LEGION_WRAPPED_TEST. A service_test or timed_service_test holds the inner in data;
-    its args are the Go arguments, or the tagged/checked wrapper's arguments. A timed service
-    has the deadline and service executable before those arguments. Internal service and runner
-    tests are not independent targets.
+    its args or LEGION_WRAPPED_TEST. A by-hand sh_binary owns its untagged go_test_binary the
+    same way. A service_test or timed_service_test holds the inner in data; its args are the Go
+    arguments, or the tagged/checked wrapper's arguments. A timed service has the deadline and
+    service executable before those arguments. Internal service and runner tests are not
+    independent targets.
     """
     tests, inners, wrappers, services = {}, {}, [], []
     internal, rules = set(), go_test_rules(saved, graph=graph)
+    by_hand = {label for label, rule in rules.items()
+               if rule.get("ruleClass") == "sh_binary"
+               and "//bazel/go:by-hand.sh" in strings(attributes_of(rule), "srcs")}
+    held_by_hand = {absolute(item, label[2:].partition(":")[0])
+                    for label in by_hand for item in strings(attributes_of(rules[label]), "data")
+                    if rules.get(absolute(item, label[2:].partition(":")[0]), {}).get("ruleClass") == "go_test_binary"}
     telemetry_parts = 0
     for label, rule in rules.items():
         package = label[2:].partition(":")[0]
@@ -407,8 +415,8 @@ def go_tests(saved=None, *, graph=None) -> dict:
         if rule.get("ruleClass") in ("go_test", "go_test_binary"):
             test = GoTest(package, strings(attributes, "args"),
                           attributes.get("race", {}).get("stringValue") == "on", None, build_of(attributes),
-                          tuple(strings(attributes, "srcs")))
-            (inners if "ci-inner" in tags else tests)[label] = test
+                          tuple(strings(attributes, "srcs")), "ci-excluded" in tags)
+            (inners if "ci-inner" in tags or label in held_by_hand else tests)[label] = test
         elif rule.get("ruleClass") in ("service_test", "timed_service_test", "service_test_binary"):
             kind = rule["ruleClass"]
             for attr in ("test", "service"):
@@ -416,11 +424,12 @@ def go_tests(saved=None, *, graph=None) -> dict:
                 if value:
                     internal.add(absolute(value, package))
             services.append((label, package, kind, strings(attributes, "args"), strings(attributes, "data")))
-        elif rule.get("ruleClass") == "sh_test":
+        elif rule.get("ruleClass") == "sh_test" or label in by_hand:
             env = env_of(attributes)
             wrappers.append((label, package, strings(attributes, "args"), strings(attributes, "data"),
-                             env.get("LEGION_WRAPPED_TEST", ""), env.get("MODELS_GO_TEST_BINARY")))
-    for label, package, args, data, wrapped, model_binary in wrappers:
+                             env.get("LEGION_WRAPPED_TEST", ""), env.get("MODELS_GO_TEST_BINARY"),
+                             label in by_hand or "ci-excluded" in tags))
+    for label, package, args, data, wrapped, model_binary, opt_in in wrappers:
         if label in internal:
             continue
         held = [item for item in data if item in inners]
@@ -445,7 +454,7 @@ def go_tests(saved=None, *, graph=None) -> dict:
             if len(args) > 1 and args[0].isdigit() and LABEL_VARIABLE.fullmatch(args[1]):
                 args = args[2:]
             inner = inners[absolute(LABEL_VARIABLE.fullmatch(wrapped).group(1), package)]
-            tests[label] = inner._replace(args=args)
+            tests[label] = inner._replace(args=args, opt_in=opt_in)
             continue
         at = named[0]
         inner = inners[absolute(LABEL_VARIABLE.fullmatch(args[at]).group(1), package)]
@@ -455,7 +464,7 @@ def go_tests(saved=None, *, graph=None) -> dict:
             tag = before[before.index("--tagged") + 2]
         if "--test" in before and before.index("--test") + 1 < len(before):
             passed = ["-test.run", f"^{before[before.index('--test') + 1]}$"] + passed
-        tests[label] = inner._replace(args=passed, tag=tag)
+        tests[label] = inner._replace(args=passed, tag=tag, opt_in=opt_in)
     for label, package, kind, args, data in services:
         if label in internal:
             continue
@@ -498,7 +507,8 @@ def go_tests(saved=None, *, graph=None) -> dict:
                 tag = before[before.index("--tagged") + 2]
             if "--test" in before and before.index("--test") + 1 < len(before):
                 args = ["-test.run", f"^{before[before.index('--test') + 1]}$"] + args
-        tests[label] = inner._replace(args=args, tag=tag)
+        tests[label] = inner._replace(args=args, tag=tag,
+                                     opt_in="ci-excluded" in strings(attributes_of(rules[label]), "tags"))
     if graph is None and Path(TELEMETRY_PACKAGE).is_dir() and not telemetry_parts:
         problems.append(f"//{TELEMETRY_PACKAGE}: no container parts were found in the test graph")
     return tests

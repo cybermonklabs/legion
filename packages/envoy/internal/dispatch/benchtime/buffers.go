@@ -53,11 +53,6 @@ func (r *Runner) topBuffers(t *testing.T, name string, statement Statement) Buff
 	return Buffers{ForValues: forValues, Generic: r.explainBuffers(t, name, genericPlan, buffersStatement, generic)}
 }
 
-func (r *Runner) ReadBuffers(t *testing.T, name string, statement Statement) Buffers {
-	t.Helper()
-	return r.topBuffers(t, name, statement)
-}
-
 func PreparedArguments(t *testing.T, name string, arguments ...any) (parameters, literals []string) {
 	t.Helper()
 	parameters = make([]string, 0, len(arguments))

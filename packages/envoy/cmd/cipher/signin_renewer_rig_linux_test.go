@@ -19,6 +19,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"golang.org/x/sys/unix"
 
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
@@ -37,6 +38,8 @@ type renewalRig struct {
 	executable   string
 	enrollmentID string
 	lease        time.Duration
+	reaped       reapedChildren
+	reapers      []*renewalReaper
 }
 
 func newRenewalRig(t *testing.T, lease time.Duration, options ...ciphertest.Option) *renewalRig {
@@ -159,7 +162,7 @@ func (r *renewalRig) useSecret(wait string) []string {
 
 func (r *renewalRig) holdGrant() {
 	r.t.Helper()
-	if code, stdout, stderr := r.machine.run("TEST_AUTO_SECRET", "--ttl", heldGrant, "--wait", "0s", "--", "true"); code != 0 {
+	if code, stdout, stderr := r.runReaped("TEST_AUTO_SECRET", "--ttl", heldGrant, "--wait", "0s", "--", "true"); code != 0 {
 		r.t.Fatalf("the use command under enrollment %s: exit %d, stdout %q, stderr %q; want 0", r.enrollmentID, code, stdout, stderr)
 	}
 }
@@ -196,7 +199,50 @@ func (r *renewalRig) assertSessionLeader(pid int) {
 	}
 }
 
-func (r *renewalRig) holdProcess(pid int) (release func()) {
+// A tracer can stop a child before delivering SIGSTOP; its real parent's wait confirms delivery.
+func (r *renewalRig) holdReaped(pid int) (release func()) {
+	r.t.Helper()
+	before, _, _, _ := r.reaped.of(pid)
+	release = r.stopProcess(pid)
+	r.waitFor(fmt.Sprintf("the reaper's report that renewer %d stopped (a renewer that runReaped's command started)", pid), func() bool {
+		stops, exited, code, failure := r.reaped.of(pid)
+		switch {
+		case failure != "":
+			r.t.Fatalf("the rig's reaper %s", failure)
+		case exited:
+			r.t.Fatalf("renewer %d ended (code %d) before it stopped", pid, code)
+		}
+		return stops > before
+	})
+	return release
+}
+
+// WNOWAIT leaves the child's status to the goroutine that waits for its end.
+func (r *renewalRig) holdChild(pid int) (release func()) {
+	r.t.Helper()
+	release = r.stopProcess(pid)
+	r.waitFor(fmt.Sprintf("process %d to stop", pid), func() bool {
+		var info unix.Siginfo
+		if err := unix.Waitid(unix.P_PID, pid, &info, unix.WSTOPPED|unix.WEXITED|unix.WNOWAIT|unix.WNOHANG, nil); err != nil {
+			r.t.Fatalf("wait for process %d to stop: %v", pid, err)
+		}
+		switch {
+		case info.Signo == 0:
+			return false
+		case info.Code == cldStopped:
+			return true
+		}
+		r.t.Fatalf("process %d ended before it stopped", pid)
+		return false
+	})
+	return release
+}
+
+// cldStopped is CLD_STOPPED, the si_code of a child's stop in <asm-generic/siginfo.h>, which
+// golang.org/x/sys/unix does not export.
+const cldStopped = 5
+
+func (r *renewalRig) stopProcess(pid int) (release func()) {
 	r.t.Helper()
 	release = sync.OnceFunc(func() {
 		if err := syscall.Kill(pid, syscall.SIGCONT); err != nil && !errors.Is(err, syscall.ESRCH) {
@@ -207,13 +253,6 @@ func (r *renewalRig) holdProcess(pid int) (release func()) {
 		r.t.Fatal(err)
 	}
 	r.t.Cleanup(release)
-	r.waitFor(fmt.Sprintf("process %d to stop", pid), func() bool {
-		fields, ok := r.statFields(pid)
-		if !ok {
-			r.t.Fatalf("process %d ended before it stopped", pid)
-		}
-		return fields[0] == "T"
-	})
 	return release
 }
 
@@ -268,10 +307,23 @@ func (r *renewalRig) isRenewer(pid int) bool {
 }
 
 func (r *renewalRig) stopRenewers() {
-	for _, pid := range r.renewerPIDs() {
-		_ = syscall.Kill(pid, syscall.SIGTERM)
-	}
-	r.waitFor("every renewer of the rig's sign-in to end", func() bool { return len(r.renewerPIDs()) == 0 })
+	defer r.closeReapers()
+	r.waitFor("every renewer of the rig's sign-in to end", func() bool {
+		pids := r.renewerProcesses()
+		for _, pid := range pids {
+			_ = syscall.Kill(pid, syscall.SIGTERM)
+		}
+		ended := len(pids) == 0
+		// A vanished process alone does not prove that its reaper reported the exit.
+		for _, reaper := range r.reapers {
+			select {
+			case <-reaper.reportsEnded:
+			default:
+				ended = false
+			}
+		}
+		return ended
+	})
 }
 
 func (r *renewalRig) waitFor(what string, condition func() bool) {
@@ -377,7 +429,7 @@ func (r *renewalRig) killRenewerOncePending(requestID string, waiting int) int {
 		"and that holder recorded its pid, which renewerPIDs read, only after it took the lock, so renewerWatch from now, which covers that work up to the fork, " +
 		"is past the fork of every start decided before; the first stage and the renewer it starts are then processes renewerProcesses reads until they end"
 	testwait.Span(r.t, renewerWatch, why)
-	release := r.holdProcess(waiting)
+	release := r.holdChild(waiting)
 	r.waitFor(fmt.Sprintf("every renewer start of the held use command to end, leaving renewer %d alone", holder[0]), func() bool {
 		return slices.Equal(r.renewerProcesses(), holder)
 	})
@@ -414,7 +466,7 @@ func firstOr(rows []requestRow) requestRow {
 func (r *renewalRig) useAutoSecret() int {
 	r.t.Helper()
 	setup := r.leaseExpiry()
-	code, stdout, stderr := r.machine.run("TEST_AUTO_SECRET", "--ttl", "1m", "--wait", "0s", "--", "true")
+	code, stdout, stderr := r.runReaped("TEST_AUTO_SECRET", "--ttl", "1m", "--wait", "0s", "--", "true")
 	if code != 0 {
 		r.t.Fatalf("the use command: exit %d, stdout %q, stderr %q; want 0", code, stdout, stderr)
 	}

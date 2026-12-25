@@ -1,8 +1,9 @@
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:by_hand.bzl", "go_test_by_hand")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test")
 
 # The measurement on a seeded database that benchtime.DatabaseURLEnv names, which no CI
-# configuration gives: sessionanswers_test skips it and sessionanswers_measurements_test, tagged
-# manual, runs it by hand, so no CI run reports its skip as a pass.
+# configuration gives: sessionanswers_test skips it, and a person runs it with
+# sessionanswers_measurements.
 # keep
 MEASUREMENTS = ["TestStatementTimings"]
 
@@ -67,19 +68,11 @@ go_test(
     ],
 )
 
-# MEASUREMENTS, by hand only: tagged manual, so no CI selection names it.
+# bazel run //packages/envoy/internal/dispatch/sessionanswers:sessionanswers_measurements, with
+# DISPATCH_BENCH_DATABASE_URL set.
 # keep
-go_test_part(
-    name = "sessionanswers_measurements_test",
+go_test_by_hand(
+    name = "sessionanswers_measurements",
     of = "sessionanswers_test",
-    args = [
-        "-test.run",
-        anchored(MEASUREMENTS),
-    ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/sessionanswers/sessionanswers_measurements_test.tsv",
-    env_inherit = ["DISPATCH_BENCH_DATABASE_URL"],
-    tags = [
-        "ci-excluded",
-        "manual",
-    ],
+    tests = MEASUREMENTS,
 )

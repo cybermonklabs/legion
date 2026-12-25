@@ -648,11 +648,22 @@ dispatch_release_build(
     visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
 )
 
+# The pinned jq at a fixed path of the checks' runfiles, which database-skips-check.sh and
+# backend-count-check.sh put first on PATH, so the scripts they run take it and not the runner's.
+genrule(
+    name = "pinned_jq",
+    srcs = ["//bazel/tools:jq"],
+    outs = ["pinned-jq/jq"],
+    cmd = "cp $< $@",
+    executable = True,
+)
+
 sh_binary(
     name = "backend_count_check",
     srcs = ["backend-count-check.sh"],
     data = [
         "backend-count.sh",
+        ":pinned_jq",
         "//bazel/go:test2json",
         "//packages/envoy/internal/cipher/secretstore/backends:all_files",
     ],
@@ -667,6 +678,7 @@ sh_binary(
     srcs = ["database-skips-check.sh"],
     data = [
         "database-skips.sh",
+        ":pinned_jq",
         "//bazel/go:test2json",
     ],
     visibility = [

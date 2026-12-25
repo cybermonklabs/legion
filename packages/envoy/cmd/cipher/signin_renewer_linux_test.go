@@ -197,7 +197,7 @@ func TestASignInsRenewerStopsWhenNothingNeedsTheEnrollment(t *testing.T) {
 		rig.grantNow()
 		renewer := rig.useAutoSecret()
 		rig.waitRenewed(rig.leaseExpiry())
-		release := rig.holdProcess(renewer)
+		release := rig.holdReaped(renewer)
 		rig.endGrants()
 		rig.setEnrollmentLease(rig.enrollmentID, setupLease)
 		if code, stdout, stderr := rig.machine.run("self"); code != 0 {
@@ -293,7 +293,7 @@ func TestARenewerFollowsTheEnrollmentTheRecordNames(t *testing.T) {
 		ended, next, setupLease.Seconds()); err != nil {
 		t.Fatal(err)
 	}
-	release := rig.holdProcess(renewer)
+	release := rig.holdReaped(renewer)
 	rig.rewriteRecord(func(record *cipherclient.SignInRecord) { record.EnrollmentID = next })
 	rig.enrollmentID = next
 	rig.holdGrant()

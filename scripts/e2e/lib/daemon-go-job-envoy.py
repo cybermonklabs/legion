@@ -30,15 +30,14 @@ def target_selection(directory, names, allowances, whole):
     for label, test in sorted(tests.items()):
         if test.package != str(directory):
             continue
-        opt_in = "ci-excluded" in graph.values(label, "tags")
-        if not opt_in:
+        if not test.opt_in:
             builds.add((test.package, test.build[0], test.race))
 
         if test.tag is not None:
             continue
         run, skip = (flag_value(test.args, f"-test.{option}") for option in ("run", "skip"))
         selected = go_name_lists.select_go_names(candidates, run, skip)
-        if opt_in:
+        if test.opt_in:
             for name in selected:
                 opted_in.setdefault(name, label)
         else:
@@ -135,7 +134,8 @@ def judge(log, module, tests, whole):
 
     skipped = set()
     rejected = {pkg: set(check["rejected"]) for pkg, check in decisions.items()}
-    status = int(any(check["state"] == "error" for check in decisions.values()))
+    status = int(any(check["state"] == "error" for check in decisions.values())
+                 or (not whole and any(row["target"] and "/" not in row["test"] for row in details)))
     for row in details:
         package, name = row["package"], row["test"]
         skipped.add((package, name))
