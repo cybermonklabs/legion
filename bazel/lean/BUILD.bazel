@@ -7,4 +7,9 @@ lean_runtime(
     visibility = ["//visibility:public"],
 )
 
+exports_files(
+    ["expect-failure.sh"],
+    visibility = ["//visibility:public"],
+)
+
 all_files()

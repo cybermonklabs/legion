@@ -17,6 +17,7 @@ uses, so its objects match the target; an executor of another architecture canno
 load("@rules_cc//cc:find_cc_toolchain.bzl", "find_cc_toolchain", "use_cc_toolchain")
 load("@rules_cc//cc/common:cc_common.bzl", "cc_common")
 load("@rules_cc//cc/common:cc_info.bzl", "CcInfo")
+load("//bazel/tools:defs.bzl", "merge_data", "with_tools_test")
 
 LakeLibraryInfo = provider(
     doc = "A Lean model's Lake build: what a planted fault of it builds from.",
@@ -280,3 +281,69 @@ lake_fault_control = rule(
     attrs = _FAULT_ATTRS,
     toolchains = [_SH_TOOLCHAIN],
 )
+
+def _rlocation(label):
+    return "$(rlocationpath %s)" % label
+
+def lean_model_tests(name, model, legs, library, import_path, lean_faults = [], go_tests = {}, go_faults = {}, controls = {}, data = [], tags = []):
+    """One small test for each leg of a Lean model's ci depth, `<name>_<leg>`, running
+    `tests/models/matrix-leg.sh run <models> <model>/<leg> ci` with MODELS_DECLARED, which names
+    the build graph's Lean verdicts and Go test binaries, so the run compiles nothing and runs no
+    lake. Every leg gets every declared verdict and binary; the manifest's leg decides what it runs.
+
+    Args:
+      name: the prefix of the tests.
+      model: the model's manifest id.
+      legs: the names of the manifest's depths.ci.legs.
+      library: the model's lake_library.
+      import_path: the import path of the Go package its go_tests test.
+      lean_faults: its lake_fault targets, one for each Lean fault of the manifest.
+      go_tests: {go_test name: the binary that runs it, a go_tagged_inner}.
+      go_faults: {Go fault name: its binary from go_fault_binaries}; for a fault that patches only a
+        file the tests read, {"baseline": go_test name, "files": {path: its patched copy}}.
+      controls: {suffix: {"leg": a leg, "lean_faults": [lake_fault_control targets], "expect": text}}:
+        `<name>_<suffix>` runs the leg with the verdicts of lean_faults added, and passes only when the
+        run fails and prints expect.
+      data: what the run reads besides: the catalog's reads and the model's files.
+      tags: added to each test's tags.
+    """
+    declared = {
+        "model": model,
+        "lean_verdicts": [_rlocation(library)] + [_rlocation(fault) for fault in lean_faults],
+        "test2json": _rlocation("//bazel/go:test2json"),
+        "go_tests": {test: {"binary": _rlocation(binary), "import_path": import_path} for test, binary in go_tests.items()},
+        "go_faults": {},
+    }
+    declared_data = [library, "//bazel/go:test2json"] + lean_faults + go_tests.values()
+    for fault, given in go_faults.items():
+        if type(given) == "string":
+            declared["go_faults"][fault] = {"binary": _rlocation(given)}
+            declared_data.append(given)
+        else:
+            declared["go_faults"][fault] = {
+                "binary": _rlocation(go_tests[given["baseline"]]),
+                "files": {path: _rlocation(copy) for path, copy in given["files"].items()},
+            }
+            declared_data += given["files"].values()
+    runs = [(leg, leg, [], None) for leg in legs] + [(suffix, c["leg"], c["lean_faults"], c["expect"]) for suffix, c in controls.items()]
+    for suffix, leg, extra, expect in runs:
+        command = ["bash", "tests/models/matrix-leg.sh", "run", "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)", "%s/%s" % (model, leg), "ci"]
+        run_data = []
+        if expect:
+            command = ["bash", "bazel/lean/expect-failure.sh", expect, "--"] + command
+            run_data.append("//bazel/lean:expect-failure.sh")
+        this = dict(declared, lean_verdicts = declared["lean_verdicts"] + [_rlocation(fault) for fault in extra])
+        with_tools_test(
+            name = "%s_%s" % (name, suffix),
+            size = "small",
+            args = ["--"] + command,
+            data = merge_data([], declared_data + extra + run_data + data + [
+                "//bazel/go:test2json",
+                "//tests/models:matrix-leg.sh",
+                "//tools/models/cmd/models",
+            ]),
+            env = {"MODELS_DECLARED": json.encode(this)},
+            tags = ["block-network"] + [tag for tag in tags if tag != "block-network"],
+            test = "//bazel/sh:checkout.sh",
+            tools = ["git", "go_sdk", "jq", "source_tree"],
+        )

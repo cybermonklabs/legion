@@ -118,7 +118,7 @@ func filterModels(ctx context.Context, root string, catalog []manifest.Model, o 
 			}
 			continue
 		}
-		var leg []string
+		var leg, legTests []string
 		if o.Leg != "" {
 			l, ok := m.Depths[o.Depth].Leg(o.Leg)
 			if !ok {
@@ -128,7 +128,7 @@ func filterModels(ctx context.Context, root string, catalog []manifest.Model, o 
 				}
 				return nil, &Error{fmt.Sprintf("%s: %s has no leg %s at %s; its legs there: %s", command, m.ID, o.Leg, o.Depth, cmp.Or(strings.Join(names, ", "), "none"))}
 			}
-			leg = l.Stages
+			leg, legTests = l.Stages, l.GoTests
 		}
 		var stages []string
 		for _, stage := range stagesOf(m.Kind) {
@@ -142,7 +142,8 @@ func filterModels(ctx context.Context, root string, catalog []manifest.Model, o 
 		var props []manifest.Property
 		for _, p := range m.Properties {
 			propertyNames[p.Name] = true
-			if p.ChecksAt(o.Depth) && (len(o.Properties) == 0 || slices.Contains(o.Properties, p.Name)) && (leg == nil || decidedIn(p, leg)) {
+			inLeg := leg == nil || decidedIn(p, leg) && (p.GoTest == "" || len(legTests) == 0 || slices.Contains(legTests, p.GoTest))
+			if p.ChecksAt(o.Depth) && (len(o.Properties) == 0 || slices.Contains(o.Properties, p.Name)) && inLeg {
 				props = append(props, p)
 			}
 		}
