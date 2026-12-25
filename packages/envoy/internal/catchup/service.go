@@ -125,7 +125,8 @@ type Service struct {
 	stop chan struct{}
 	// startDone closes when Start returns, so Stop takes the connections only once Start has
 	// stopped making them.
-	startDone chan struct{}
+	startDone      chan struct{}
+	startWaitEnded chan struct{}
 	// handlers counts the work Stop waits for, each on a goroutine of its own (goTracked): the
 	// requests whose handler runs, until they answer, the tail checks' oldest-owed observations
 	// and the senders of dead letters' notices.
@@ -347,6 +348,7 @@ func New(cfg Config) (*Service, error) {
 		registry:          metrics.New(),
 		stop:              make(chan struct{}),
 		startDone:         make(chan struct{}),
+		startWaitEnded:    make(chan struct{}),
 		pinnedStop:        make(chan struct{}),
 		hooks:             cfg.hooks,
 		history:           cfg.ProfileHistory,
