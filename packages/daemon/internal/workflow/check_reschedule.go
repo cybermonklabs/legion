@@ -26,6 +26,16 @@ func (e *Engine) checkWakeRescheduled(ctx context.Context, tx pgx.Tx, fact intak
 	if check.WakeAt != nil && fact.WakeAt.Equal(*check.WakeAt) {
 		return intake.Result{Unspent: true}, nil
 	}
+	held, err := e.store.CheckHoldRetryQueued(ctx, tx, *check)
+	if err != nil {
+		return intake.Result{}, err
+	}
+	if held {
+		return refuse("CHECK_WAKE_START_HELD", "a retry to recheck this look's start hold is queued and keeps its time.")
+	}
+	if check.FailedLooks > 0 {
+		return refuse("CHECK_WAKE_BACKOFF", "the check's retry after a failed look keeps its ordinary backoff.")
+	}
 	current := check.BoundAt
 	if check.WakeAt != nil {
 		current = *check.WakeAt
@@ -34,8 +44,18 @@ func (e *Engine) checkWakeRescheduled(ctx context.Context, tx pgx.Tx, fact intak
 		return refuse("CHECK_WAKE_NOT_EARLIER", fmt.Sprintf("the new wake must be before both the next wake at %s and the check's bound at %s.",
 			current.Format(time.RFC3339Nano), check.BoundAt.Format(time.RFC3339Nano)))
 	}
-	if fact.WakeAt.Before(e.now().Add(CheckWakeFloor)) {
+	now := e.now()
+	if fact.WakeAt.Before(now.Add(CheckWakeFloor)) {
 		return refuse("CHECK_WAKE_TOO_SOON", fmt.Sprintf("the new wake must be at least %s in the future.", CheckWakeFloor))
+	}
+	// Pace overrides at the ordinary first retry interval, across looks of this check.
+	const cooldown = CheckLookBound
+	accepted, err := e.store.MarkCheckWakeOverride(ctx, tx, *check, now, cooldown)
+	if err != nil {
+		return intake.Result{}, err
+	}
+	if !accepted {
+		return refuse("CHECK_WAKE_COOLDOWN", fmt.Sprintf("reschedule a check at most once every %s.", cooldown))
 	}
 	if err := e.store.SetProductionCheckWake(ctx, tx, check.Issue, check.Project, check.OpenedAt, fact.WakeAt); err != nil {
 		return intake.Result{}, err

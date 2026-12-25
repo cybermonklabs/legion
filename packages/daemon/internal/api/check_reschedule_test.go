@@ -204,6 +204,67 @@ func TestRescheduleProductionCheck(t *testing.T) {
 	}
 }
 
+func TestRescheduleRefusesQueuedStartHoldRetry(t *testing.T) {
+	t.Parallel()
+	const issue = "LEGION-209"
+	now := time.Date(2026, 12, 25, 21, 20, 0, 0, time.UTC)
+	opened := now.Add(-time.Hour)
+	heldDue := now.Add(2 * time.Hour)
+	h, _, _ := newWorkflowHarness(t, workflow.Config{
+		Project: testDispatchProject, Repositories: testRepositories, Clock: func() time.Time { return now },
+	})
+	h.recordIssue(record.Issue{Key: issue, Tree: issue, Project: testDispatchProject,
+		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Title: issue,
+		Phase: phase.Done, Generation: 1, Status: "backlog", DispatchStatus: "backlog"})
+	records := record.NewStore()
+	check := record.ProductionCheck{
+		Issue: issue, Project: testDispatchProject, Tree: issue, Repo: "acme/widgets", Number: 42,
+		MergeSHA: "a1b2c3d4", Generation: 1, OpenedGeneration: 1, Role: claim.RoleTester,
+		OpenedAt: opened, BoundAt: now.Add(24 * time.Hour), Looks: 21,
+	}
+	commitSeed(t, h, issue, func(ctx context.Context, tx pgx.Tx) error {
+		if err := records.PutProductionCheck(ctx, tx, check); err != nil {
+			return err
+		}
+		row, err := record.NewOutboxRow(issue, record.CheckWakeDue{
+			Look: check.Looks, OpenedAt: check.OpenedAt, Reason: "the production check's start hold cleared", RecheckHold: true,
+		}, heldDue)
+		if err != nil {
+			return err
+		}
+		return records.Enqueue(ctx, tx, row)
+	})
+	snapshot := func() []byte {
+		t.Helper()
+		var raw []byte
+		err := h.store.Pool().QueryRow(t.Context(), `
+			select coalesce(jsonb_agg(to_jsonb(o) order by id), '[]'::jsonb)
+			from outbox o where o.issue = $1 and o.kind = 'check_wake'`, issue).Scan(&raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	before := snapshot()
+	if got := recordedCheck(t, h, issue); got.WakeAt != nil || got.LookOpen || bytes.Equal(before, []byte("[]")) {
+		t.Fatalf("fixture has check %+v and wake rows %s, want waiting with a queued hold retry at %s", got, before, heldDue)
+	}
+	look := check.Looks
+	later := now.Add(23 * time.Hour)
+	response := h.request(http.MethodPost, OperatorCheckRescheduleRoute, OperatorCheckRescheduleRequest{
+		Issue: issue, OpenedAt: opened, Looks: &look, WakeAt: later,
+	}, bearer)
+	if response.Code != http.StatusConflict {
+		t.Errorf("request to replace hold retry due %s with %s = %d %s, want 409", heldDue, later, response.Code, response.Body)
+	}
+	if after := snapshot(); !bytes.Equal(after, before) {
+		t.Errorf("reschedule changed the held retry: before %s, after %s", before, after)
+	}
+	if after := recordedCheck(t, h, issue); after.WakeAt != nil || after.Looks != look || after.LookOpen {
+		t.Fatalf("reschedule left check %+v, want the same waiting look without a named wake", after)
+	}
+}
+
 func checkRecordJSON(t *testing.T, check record.ProductionCheck) []byte {
 	t.Helper()
 	data, err := json.Marshal(check)

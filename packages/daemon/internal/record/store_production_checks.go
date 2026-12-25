@@ -128,6 +128,18 @@ func (s *Postgres) SetProductionCheckWake(ctx context.Context, tx pgx.Tx, issue,
 	return nil
 }
 
+// MarkCheckWakeOverride records the last accepted override separately from the check and its evidence.
+func (s *Postgres) MarkCheckWakeOverride(ctx context.Context, tx pgx.Tx, check ProductionCheck, at time.Time, cooldown time.Duration) (bool, error) {
+	const source = "production-check-wake-override"
+	tag, err := tx.Exec(ctx, `insert into processed_events (source, event_id, processed_at) values ($1, $2, $3)
+		on conflict (source, event_id) do update set processed_at = excluded.processed_at
+		where processed_events.processed_at <= $4`, source, check.Issue+":"+check.ID(), at, at.Add(-cooldown))
+	if err != nil {
+		return false, fmt.Errorf("mark %s's check wake override: %w", check.Issue, err)
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
 func (s *Postgres) CarryProductionChecks(ctx context.Context, tx pgx.Tx, issue, tree string, from, to uint64) error {
 	if from > maxInt64 || to > maxInt64 {
 		return fmt.Errorf("carry the production checks of %s from generation %d to %d: a generation does not fit a bigint", issue, from, to)

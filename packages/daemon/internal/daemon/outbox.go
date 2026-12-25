@@ -349,6 +349,9 @@ func (r *outbox) logger() *slog.Logger {
 const outboxErrorInFull = "outbox row's error in full; the row and the lines about it keep its start"
 
 func (r *outbox) settle(ctx context.Context, row record.OutboxRow, err error) {
+	if row.Kind == record.OutboxKindCheckWake && errors.Is(err, record.ErrOutboxLeaseLost) {
+		return
+	}
 	if err != nil {
 		var leftAdmitted designGateReminderLeftAdmitted
 		if errors.As(err, &leftAdmitted) {
@@ -5144,8 +5147,11 @@ func (r *outbox) checkWake(ctx context.Context, row record.OutboxRow, payload re
 			return err
 		}
 	}
-	if _, err := intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("check-wake:%s:%d", row.Issue, row.ID),
-		intake.CheckWakeOf(row.Issue, payload), r.handlers...); err != nil {
+	fact := intake.CheckWakeOf(row.Issue, payload)
+	if payload.WakeAt.IsZero() {
+		fact.LegacyRowID, fact.LegacyLeaseToken = row.ID, row.LeaseToken
+	}
+	if _, err := intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("check-wake:%s:%d", row.Issue, row.ID), fact, r.handlers...); err != nil {
 		return fmt.Errorf("wake %s's production check at look %d: %w", row.Issue, payload.Look, err)
 	}
 	return nil

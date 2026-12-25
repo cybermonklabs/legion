@@ -2511,6 +2511,8 @@ Closing the terminal leaves the project without one, and the daemon logs
   To move a production check's next wake earlier, run `legion project reschedule-check --issue <key> --opened-at <openedAt> --looks <looks> --wake-at <time> --operator-token-file <file>`.
   Read `openedAt` and `looks` for that check from `legion state --json` and give the new wake as an RFC 3339 timestamp at least one minute ahead.
   The check must be waiting between looks, and the new time must precede its next wake and final bound.
+  Failed-look backoff and queued start-hold retries keep their scheduled times.
+  Each check accepts one override every two hours. Repeating the same time succeeds without extending that interval.
 
   The `merge waits` line counts the review rounds whose approved head waits on GitHub's merge
   state and names the oldest head: its issue, the pull request the wait is on (`<repo>#<number>`

@@ -876,6 +876,11 @@ func (e *Engine) checkLookEnded(ctx context.Context, tx pgx.Tx, fact intake.Chec
 }
 
 func (e *Engine) checkWakeDue(ctx context.Context, tx pgx.Tx, fact intake.CheckWakeDue) (intake.Result, error) {
+	if fact.LegacyRowID != 0 {
+		if err := e.store.LockCheckWakeLease(ctx, tx, fact.Issue, fact.LegacyRowID, fact.LegacyLeaseToken, e.now()); err != nil {
+			return intake.Result{}, err
+		}
+	}
 	check, err := e.store.ProductionCheckAt(ctx, tx, fact.Issue, fact.OpenedAt)
 	if err != nil {
 		return intake.Result{}, err

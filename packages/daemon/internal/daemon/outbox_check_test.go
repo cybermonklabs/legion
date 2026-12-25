@@ -1110,22 +1110,49 @@ func TestACheckWakeRowStartsTheNextLookAndAReplacedChecksStartsNone(t *testing.T
 	check := openCheck(root, "a1b2c3d4")
 	check.LookOpen, check.Role = false, claim.RoleTester
 	putProductionCheck(t, pool, records, check)
-	engine := workflow.New(records, workflow.Config{Project: "legion", Linger: 24 * time.Hour, ProductionCheckRole: claim.RoleTester}, quietLogger(), workflowtest.Core)
-	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, handlers: []intake.Handler{engine}, log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	clock := func() time.Time { return now }
+	engine := workflow.New(records, workflow.Config{Project: "legion", Linger: 24 * time.Hour, ProductionCheckRole: claim.RoleTester,
+		Clock: clock}, quietLogger(), workflowtest.Core)
+	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, handlers: []intake.Handler{engine},
+		log: quietLogger(), now: clock, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: clock}
 
-	orphan := mustOutboxRow(t, root.Key, record.CheckWakeDue{Look: 1, OpenedAt: check.OpenedAt.Add(-24 * time.Hour), Reason: "an earlier check's wake"}, time.Now())
-	orphan.ID = 73
+	orphan := leaseCheckWake(t, pool, records, root.Key, now, record.CheckWakeDue{
+		Look: 1, OpenedAt: check.OpenedAt.Add(-24 * time.Hour), Reason: "an earlier check's wake",
+	})
 	if err := runner.execute(ctx, orphan); err != nil {
 		t.Fatalf("the replaced check's wake = %v, want it finished without acting", err)
 	}
+	runner.settle(ctx, orphan, nil)
 	if got := readProductionCheck(t, pool, records, root.Key); got.Looks != 1 || got.LookOpen {
 		t.Fatalf("the check after a replaced check's wake = look %d (open %t), want look 1 still ended", got.Looks, got.LookOpen)
 	}
 
-	row := mustOutboxRow(t, root.Key, record.CheckWakeDue{Look: 1, OpenedAt: check.OpenedAt, Reason: "the deploy has not carried the merge"}, time.Now())
-	row.ID = 74
-	if err := runner.execute(ctx, row); err != nil {
-		t.Fatalf("the check's own wake = %v", err)
+	row := leaseCheckWake(t, pool, records, root.Key, now, record.CheckWakeDue{
+		Look: 1, OpenedAt: check.OpenedAt, Reason: "the deploy has not carried the merge",
+	})
+	ignoreLostLease := func() {
+		t.Helper()
+		err := runner.execute(ctx, row)
+		if !errors.Is(err, record.ErrOutboxLeaseLost) {
+			t.Fatalf("stale wake lease: %v, want lease lost", err)
+		}
+		runner.settle(ctx, row, err)
+	}
+	now = *row.LeaseUntil
+	ignoreLostLease()
+	var reclaimed record.OutboxRow
+	var claimed bool
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		reclaimed, claimed, err = records.ClaimRow(ctx, tx, row.ID, now, outboxLease)
+		return err
+	}); err != nil || !claimed || reclaimed.LeaseToken == row.LeaseToken {
+		t.Fatalf("reclaim expired wake row: claimed %t, err %v", claimed, err)
+	}
+	ignoreLostLease()
+	if err := runner.execute(ctx, reclaimed); err != nil {
+		t.Fatalf("the check's own wake under its new lease: %v", err)
 	}
 	got := readProductionCheck(t, pool, records, root.Key)
 	if got.Looks != 2 || !got.LookOpen || got.WakeAt != nil || got.LastWakeDetail != "the deploy has not carried the merge" {
@@ -1138,6 +1165,64 @@ func TestACheckWakeRowStartsTheNextLookAndAReplacedChecksStartsNone(t *testing.T
 	if starts != 1 {
 		t.Fatalf("start rows = %d, want the woken look's one", starts)
 	}
+}
+
+func TestRescheduleFencesALeasedLegacyCheckWake(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool, records, issue := isolatedOutboxPool(t), record.NewStore(), checkRoot()
+	putOutboxIssue(t, pool, records, issue)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	check := openCheck(issue, "a1b2c3d4")
+	check.LookOpen, check.Role, check.Looks = false, claim.RoleTester, 21
+	oldNamedWake := now.Add(24 * time.Hour)
+	check.WakeAt = &oldNamedWake
+	putProductionCheck(t, pool, records, check)
+	engine := workflow.New(records, workflow.Config{Project: issue.Project, Steps: config.DesignGateRootIssues.Steps(),
+		Clock: func() time.Time { return now }}, quietLogger(), workflowtest.Core)
+	runner := &outbox{pool: pool, dispatchProject: issue.Project, records: records, handlers: []intake.Handler{engine},
+		log: quietLogger(), now: func() time.Time { return now }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint}
+
+	legacy := leaseCheckWake(t, pool, records, issue.Key, now, record.CheckWakeDue{
+		Look: check.Looks, OpenedAt: check.OpenedAt, Reason: "a wake queued by a release without wakeAt",
+	})
+	want := now.Add(time.Hour)
+	result, err := intake.ApplyFact(ctx, pool, "test", "reschedule", intake.CheckWakeRescheduled{
+		Issue: issue.Key, OpenedAt: check.OpenedAt, Looks: 21, WakeAt: want,
+	}, engine)
+	if err != nil || result.Refusal != nil {
+		t.Fatalf("reschedule: %+v, %v", result, err)
+	}
+	var present bool
+	if err := pool.QueryRow(ctx, "select exists(select 1 from outbox where id = $1)", legacy.ID).Scan(&present); err != nil || present {
+		t.Fatalf("superseded leased row %d remains = %t, %v", legacy.ID, present, err)
+	}
+	if err := runner.execute(ctx, legacy); err != nil && !errors.Is(err, record.ErrOutboxLeaseLost) {
+		t.Fatalf("deliver the leased copy: %v", err)
+	}
+	got := readCheckOpenedAt(t, pool, records, check)
+	if got.Looks != 21 || got.LookOpen || got.WakeAt == nil || !got.WakeAt.Equal(want) {
+		t.Fatalf("legacy row opened look %d (open %t, next wake %v) at %s, want look 21 ended until %s",
+			got.Looks, got.LookOpen, got.WakeAt, now, want)
+	}
+}
+
+func leaseCheckWake(t *testing.T, pool *store.Pool, records record.Store, issue string, now time.Time, payload record.CheckWakeDue) record.OutboxRow {
+	t.Helper()
+	row := mustOutboxRow(t, issue, payload, now)
+	var leased record.OutboxRow
+	var claimed bool
+	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		id, err := records.EnqueueID(ctx, tx, row)
+		if err != nil {
+			return err
+		}
+		leased, claimed, err = records.ClaimRow(ctx, tx, id, now, outboxLease)
+		return err
+	}); err != nil || !claimed || leased.LeaseToken == "" {
+		t.Fatalf("claim wake row = %+v, claimed = %t, err = %v", leased, claimed, err)
+	}
+	return leased
 }
 
 type lookRetirement struct {

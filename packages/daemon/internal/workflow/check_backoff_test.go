@@ -75,6 +75,83 @@ func TestACheckRoleFailureDoublesTheNextLookInterval(t *testing.T) {
 	}
 }
 
+func TestReschedulePreservesThreeFailedLookBackoffs(t *testing.T) {
+	t.Parallel()
+	const issue = "LEGION-209"
+	rig := childCheckRig(t)
+	at := checkOpened
+	for i, delay := range []time.Duration{2 * time.Hour, 4 * time.Hour, 8 * time.Hour} {
+		look := i + 1
+		due, wake := failLook(t, rig, issue, at)
+		if want := at.Add(delay); !due.Equal(want) {
+			t.Fatalf("look %d failed at %s, retry = %s, want %s", look, at, due, want)
+		}
+		early := at.Add(time.Minute)
+		result := rig.apply(fmt.Sprintf("reschedule-failed-look-%d", look), intake.CheckWakeRescheduled{
+			Issue: issue, OpenedAt: checkOpened, Looks: look, WakeAt: early,
+		})
+		if result.Refusal == nil {
+			moved, payload := lastWake(t, rig, issue)
+			startLookAt(t, rig, issue, moved, payload)
+			if moved.Before(due) {
+				t.Errorf("reschedule after failure %d opened look %d at %s, before backoff allowed it at %s", look, look+1, moved, due)
+			}
+			at = moved
+			continue
+		}
+		if result.Refusal.Code != "CHECK_WAKE_BACKOFF" {
+			t.Fatalf("reschedule after failure %d: %+v, want failed-look backoff refusal", look, result.Refusal)
+		}
+		if check := productionCheck(t, rig.pool, issue); check.LookOpen || check.Looks != look ||
+			check.WakeAt == nil || !check.WakeAt.Equal(due) {
+			t.Fatalf("reschedule after failure %d left %+v, want look %d closed with retry still at %s", look, check, look, due)
+		}
+		startLookAt(t, rig, issue, due, wake)
+		at = due
+	}
+}
+
+func TestRescheduleCooldownPersistsAcrossLooks(t *testing.T) {
+	t.Parallel()
+	const issue = "LEGION-209"
+	rig := childCheckRig(t)
+	report := func(look int, at time.Time) {
+		rig.clock.now = at
+		wake := at.Add(8 * time.Hour)
+		result := rig.apply(fmt.Sprintf("pending-%d", look), intake.CheckReport{
+			Issue: issue, OpenedAt: checkOpened, Look: look, Verdict: "pending", Summary: "waiting for deployment", WakeAt: &wake,
+		})
+		if result.Refusal != nil {
+			t.Fatalf("report of look %d: %+v", look, result.Refusal)
+		}
+	}
+	reschedule := func(id string, look int, at time.Time) intake.Result {
+		return rig.apply(id, intake.CheckWakeRescheduled{Issue: issue, OpenedAt: checkOpened, Looks: look, WakeAt: at})
+	}
+	report(1, checkOpened)
+	firstWake := checkOpened.Add(time.Minute)
+	if result := reschedule("initial-reschedule", 1, firstWake); result.Refusal != nil {
+		t.Fatalf("first reschedule: %+v", result.Refusal)
+	}
+	if result := reschedule("repeat-reschedule", 1, firstWake); result.Refusal != nil {
+		t.Fatalf("identical reschedule: %+v", result.Refusal)
+	}
+	due, wake := lastWake(t, rig, issue)
+	startLookAt(t, rig, issue, due, wake)
+	report(2, due)
+	if result := reschedule("during-cooldown", 2, due.Add(time.Minute)); result.Refusal == nil || result.Refusal.Code != "CHECK_WAKE_COOLDOWN" {
+		t.Errorf("reschedule again after look 2: %+v, want cooldown refusal", result.Refusal)
+	}
+	rig.clock.now = checkOpened.Add(2 * time.Hour)
+	afterCooldown := rig.clock.now.Add(time.Minute)
+	if result := reschedule("after-cooldown", 2, afterCooldown); result.Refusal != nil {
+		t.Fatalf("reschedule once cooldown elapsed: %+v", result.Refusal)
+	}
+	if got, _ := lastWake(t, rig, issue); !got.Equal(afterCooldown) {
+		t.Fatalf("after cooldown, newest wake = %s, want %s", got, afterCooldown)
+	}
+}
+
 func TestAReportedLookResetsTheCheckRoleBackoffToTwoHours(t *testing.T) {
 	t.Parallel()
 	rig := childCheckRig(t)

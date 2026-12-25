@@ -239,6 +239,18 @@ func (s *Postgres) DropUnfencedCheckWakes(ctx context.Context, tx pgx.Tx, check 
 	return nil
 }
 
+func (s *Postgres) CheckHoldRetryQueued(ctx context.Context, tx pgx.Tx, check ProductionCheck) (bool, error) {
+	var queued bool
+	err := tx.QueryRow(ctx, `select exists(select 1 from outbox where kind = $1 and issue = $2
+		and (payload->>'openedAt')::timestamptz = $3
+		and payload @> jsonb_build_object('look', $4::int, 'recheckHold', true))`,
+		OutboxKindCheckWake, check.Issue, check.OpenedAt, check.Looks).Scan(&queued)
+	if err != nil {
+		return false, fmt.Errorf("read the queued hold retry of %s's check at look %d: %w", check.Issue, check.Looks, err)
+	}
+	return queued, nil
+}
+
 func (s *Postgres) NameUndeliveredHookPrompt(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, paragraph string, now time.Time, window time.Duration) (time.Time, bool, error) {
 	if err := pg.TakeLock(ctx, tx, pg.KeyHookPromptsMessage, issue, string(role)); err != nil {
 		return time.Time{}, false, fmt.Errorf("lock the message of %s's undelivered hook prompts on %s: %w", role, issue, err)
