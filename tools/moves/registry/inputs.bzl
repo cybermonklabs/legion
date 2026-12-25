@@ -18,7 +18,7 @@ def registry_modules(name, srcs, **kwargs):
 def registry_program(name, srcs, **kwargs):
     """The program the registry test runs for a map's go run <srcs> <arguments>: srcs in the
     command's order, the order in which go run initializes them."""
-    go_binary(name = name, srcs = srcs, out = name, pure = "on", **kwargs)
+    go_binary(name = name, srcs = sorted(srcs), out = name, pure = "on", **kwargs)
 
 def _registry_inputs_impl(rctx):
     environment = {}
