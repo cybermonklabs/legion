@@ -93,14 +93,14 @@ def applied (merge : OpaqueMerge.State) : RuleRunner.State :=
 def rearmCut (merge : OpaqueMerge.State) : RuleRunner.State := R12b.atClock (applied merge) 2
 
 theorem deliveredCurrent (merge : OpaqueMerge.State) (k : ParentDutyKey)
-    (parentKey : k.parent = key) (childKey : k.child = ⟨1, 0⟩) :
+    (parentKey : k.parent = key) (childKey : k.child = ⟨1, 0⟩) (generation : k.linkGeneration = 0 := by rfl) :
     k.current (world (personWaitingDelivered merge)) := by
-  rcases k with ⟨p, c, cause, episode⟩
+  rcases k with ⟨p, c, cause, episode, link⟩
   change p = key at parentKey
   change c = ⟨1, 0⟩ at childKey
   subst p c
   exact ⟨rfl, rootIssue, childIssue, rfl, rfl, rfl, rfl, Or.inl rfl,
-    fun _ => by change 1 ∉ ([0] : List Nat); decide⟩
+    (fun _ => by change 1 ∉ ([0] : List Nat); decide), generation⟩
 
 #print axioms deliveredCurrent
 
@@ -284,7 +284,7 @@ theorem rearmEnqueueFork (merge : OpaqueMerge.State) (n : Nat) :
     rearmKey.current (world s) ∧ (fleet s).engine.owed rearmKey = none := by
   let s := R12b.atClock (applied merge) (2 + n)
   have nowDue := rearmNativeDue merge n
-  obtain ⟨_, _, _, _, _, _, _, _, unheld⟩ := nowDue.1
+  obtain ⟨_, _, _, _, _, _, _, _, unheld, _⟩ := nowDue.1
   have actual : TimedFleet.Step s.fleet .daemon rearmEnqueue (queuedAt merge n) :=
     .base _ _ _ _ (.engine _ _ _ _ (.overdueChild _ rearmKey 0 (2 + n) 1 (2 + n + 1)
       rfl nowDue.1 rfl (unheld rfl) (by change 0 + 1 ≤ 2 + n; omega)

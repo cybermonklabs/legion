@@ -43,9 +43,9 @@ theorem tailSlotKey {merge faulty n k}
   exact same.symm
 
 theorem tailCurrent (merge : OpaqueMerge.State) (faulty : Bool) (n : Nat) (k : ParentDutyKey)
-    (parentKey : k.parent = rootKey) (childKey : k.child = ⟨1, 0⟩) :
+    (parentKey : k.parent = rootKey) (childKey : k.child = ⟨1, 0⟩) (generation : k.linkGeneration = 0 := by rfl) :
     k.current (world (tailPoint merge faulty n)) := by
-  cases faulty <;> exact deliveredCurrent merge k parentKey childKey
+  cases faulty <;> exact deliveredCurrent merge k parentKey childKey generation
 
 theorem tailNoIdleOffer (merge : OpaqueMerge.State) (faulty : Bool) (n : Nat) (k : EscalationKey) :
     ¬ NativeChoice.idleScope (tailPoint merge faulty n).fleet k := by
@@ -168,7 +168,7 @@ theorem tailCurrentKey {merge : OpaqueMerge.State} {faulty : Bool} {n : Nat} {k 
     (current : k.current (world (tailPoint merge faulty n)))
     (episode : (fleet (tailPoint merge faulty n)).engine.firstOrRearmed k clock) :
     k = zeroKey ∨ k = rearmKey := by
-  obtain ⟨link, parentRow, childRow, parentFound, childFound, parentKey, childCurrent, _, _⟩ := current
+  obtain ⟨link, parentRow, childRow, parentFound, childFound, parentKey, childCurrent, _, _, generation⟩ := current
   have parentLink : put (put (fun _ : IssueId => (none : Option IssueId)) 0 none) 1 (some 0) k.child.issue =
       some k.parent.issue := by cases faulty <;> exact link
   have childId : k.child.issue = 1 := by
@@ -199,12 +199,14 @@ theorem tailCurrentKey {merge : OpaqueMerge.State} {faulty : Bool} {n : Nat} {k 
   subst parentRow childRow
   have sameParent : k.parent = rootKey := by rw [← parentKey, parentId]; rfl
   have sameChild : k.child = ⟨1, 0⟩ := by rw [← childCurrent, childId]; rfl
-  rcases k with ⟨pk, ck, role, issueEpisode⟩
+  have sameGeneration : k.linkGeneration = 0 := by cases faulty <;> exact generation
+  rcases k with ⟨pk, ck, role, issueEpisode, incumbent⟩
   change pk = rootKey at sameParent
   change ck = ⟨1, 0⟩ at sameChild
   change role = .childOverdue at cause
   change issueEpisode = 0 ∨ issueEpisode = 1 at zeroOrOne
-  subst pk ck role
+  change incumbent = 0 at sameGeneration
+  subst pk ck role incumbent
   rcases zeroOrOne with rfl | rfl
   · exact Or.inl rfl
   · exact Or.inr rfl

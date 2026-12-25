@@ -15,7 +15,8 @@ def parentStopBuffered (s : RuleRunner.State) : RuleRunner.State :=
 
 def parentStopRetired (s : RuleRunner.State) : RuleRunner.State :=
   let pending := parentStopBuffered s
-  { pending with fleet := NativeTiming.applyStop pending.fleet parentStopReceipt,
+  { pending with
+    fleet := NativeTiming.applyStop pending.fleet parentStopReceipt
     native := { pending.native with pendingInput := none } }
 
 def parentStopReleased (s : RuleRunner.State) : RuleRunner.State :=

@@ -31,10 +31,10 @@ theorem configuredMovedChildStutters (s : RuleRunner.State) (old new : ParentDut
     rw [unattached] at h
     cases h
   have cancelNative : rules.permitsNativeFleet s (cancel old) s.fleet := by
-    simp only [RuleRunner.Rules.permitsNativeFleet, configured, cancel]
+    simp only [RuleRunner.Rules.permitsNativeFleet, configured]
     exact ⟨by simp [RuleRunner.Rules.allowsNormal, quiet], fun _ _ => ⟨enqueued, canEnqueue, envelope⟩⟩
   have enqueueNative : rules.permitsNativeFleet s (enqueue new) s.fleet := by
-    simp only [RuleRunner.Rules.permitsNativeFleet, configured, enqueue]
+    simp only [RuleRunner.Rules.permitsNativeFleet, configured]
     refine ⟨by simp [RuleRunner.Rules.allowsNormal, quiet], ?_, fun _ _ => ⟨enqueued, canEnqueue, envelope⟩⟩
     intro entry blank present
     rw [blank] at present

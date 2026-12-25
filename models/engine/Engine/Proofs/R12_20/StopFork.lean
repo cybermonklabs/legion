@@ -26,7 +26,7 @@ def stopReady (merge : OpaqueMerge.State) : RuleRunner.State :=
 private theorem chooseParentStop (merge : OpaqueMerge.State) :
     TimedFleet.Step (personWaitingDelivered merge).fleet .agent chooseLabel (choiceFleet merge) := by
   have current : duty.current (world (personWaitingDelivered merge)) :=
-    ⟨rfl, _, _, rfl, rfl, rfl, rfl, Or.inl rfl, fun _ => by change 1 ∉ [0]; decide⟩
+    ⟨rfl, _, _, rfl, rfl, rfl, rfl, Or.inl rfl, (fun _ => by change 1 ∉ [0]; decide), rfl⟩
   exact .base _ _ _ _ (.engine _ _ _ _ (.parentDecides _ duty ⟨1,2⟩ parentRow stopChoice rfl
     current rfl rfl rfl ⟨rfl, rfl⟩ rfl) trivial trivial) trivial trivial
 
@@ -51,7 +51,7 @@ private noncomputable def atomicFleet (merge : OpaqueMerge.State) : TimedFleet.S
 private theorem canonicalStop (merge : OpaqueMerge.State) :
     TimedFleet.Step (stopReady merge).fleet .dispatch stopLabel (atomicFleet merge) := by
   have current : duty.current (world (stopReady merge)) :=
-    ⟨rfl, _, _, rfl, rfl, rfl, rfl, Or.inl rfl, fun _ => by change 1 ∉ [0]; decide⟩
+    ⟨rfl, _, _, rfl, rfl, rfl, rfl, Or.inl rfl, (fun _ => by change 1 ∉ [0]; decide), rfl⟩
   exact .base _ _ _ _ (.engine _ _ _ _ (.stopForChild _ duty stopChoice parentRow rfl rfl current rfl rfl rfl rfl
     ⟨rfl, rfl⟩ (Or.inl rfl) rfl rfl rfl) trivial trivial) trivial trivial
 
@@ -73,7 +73,7 @@ private theorem stopKeepsModeRows (w : World) (i : Nat) (row : Issue)
   · subst i
     have same := Option.some.inj (root.symm.trans found)
     subst row
-    exact ⟨_, by simp [World.stopFamily, put, authority], rfl, rfl⟩
+    exact ⟨parentRow.withStop authority (.architect 0), by simp [World.stopFamily, put, authority], rfl, rfl⟩
   · by_cases child : w.stopDescendant 0 i = true
     · by_cases closed : row.row.status = .done
       · exact ⟨row, by simp [World.stopFamily, put, authority, first, child, found, closed], rfl, rfl⟩
@@ -113,7 +113,7 @@ theorem configuredParentStopFork (merge : OpaqueMerge.State) :
   have middleEdge : Audit.MoveWith .splitsParentStop s.fleet .dispatch stopLabel midFleet :=
     .commitSplitParentStop _ _ _ rfl (canonicalStop merge) rfl
   have stillCurrent : duty.current (world middle) :=
-    ⟨rfl, _, _, rfl, rfl, rfl, rfl, Or.inl rfl, fun _ => by change 1 ∉ [0]; decide⟩
+    ⟨rfl, _, _, rfl, rfl, rfl, rfl, Or.inl rfl, (fun _ => by change 1 ∉ [0]; decide), rfl⟩
   have lastEdge : Audit.MoveWith .splitsParentStop middle.fleet .dispatch stopLabel finalFleet :=
     .finishSplitParentStop _ duty stopChoice parentRow rfl rfl rfl rfl stillCurrent
       rfl rfl rfl rfl ⟨rfl, rfl⟩ (Or.inl rfl) rfl rfl
