@@ -21,6 +21,8 @@ const (
 
 const TaskDependencyChangedEvent = "workflow.task.dependency_changed"
 
+const CheckoutMismatch = "checkout_mismatch"
+
 type Facts struct {
 	Summary     string             `json:"summary" required:"true"`
 	Verdict     string             `json:"verdict,omitempty"`
@@ -94,6 +96,7 @@ func (r Receipt) ForLaunch(issue, run string, launch uint64, session string) boo
 
 type Retirement struct {
 	Receipt *Receipt `json:"receipt,omitempty"`
+	Result  string   `json:"result,omitempty" enum:"checkout_mismatch"`
 }
 
 type Wake struct {

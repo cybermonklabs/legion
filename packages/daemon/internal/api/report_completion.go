@@ -44,8 +44,6 @@ const (
 type reportDecision struct {
 	disposition reportDisposition
 	refusal     *intake.Refusal
-	Started     []claim.Role
-	Handoff     dispatch.Handoff
 }
 
 func (p *completionWork) consumeReport(ctx context.Context, launch record.ReportLaunch, receipt report.Receipt) (string, string, error) {
@@ -72,10 +70,9 @@ func (p *completionWork) applyReport(ctx context.Context, launch record.ReportLa
 	if p.pool == nil {
 		return reportDecision{}, errors.New("fact intake is unavailable")
 	}
-	handoff := dispatch.Handoff{ID: receipt.HandoffID, Version: receipt.HandoffVersion}
 	key := reportEventID(receipt.ID)
 	if refusal, found, err := p.previousReport(ctx, receipt.Issue, key); err != nil || found {
-		return decisionFromStored(refusal, handoff), err
+		return decisionFromStored(refusal), err
 	}
 	worker := claim.Token(launch.Claim)
 	role := claim.Role(launch.Role)
@@ -105,7 +102,7 @@ func (p *completionWork) applyReport(ctx context.Context, launch record.ReportLa
 	}
 	grant := credential.Grant{Issue: launch.Issue, Claim: worker, Role: role}
 	fact := phaseReportFact(position, grant, req, role, position.issue.Generation, entry, "", returnTo, proof, false, p.now().UTC())
-	fact.HandoffRecord, fact.HandoffVersion, fact.Session = handoff.ID, handoff.Version, launch.Session
+	fact.HandoffRecord, fact.HandoffVersion, fact.Session = receipt.HandoffID, receipt.HandoffVersion, launch.Session
 	outcome, err := p.applyCompletion(ctx, key, fact)
 	if err != nil {
 		return reportDecision{}, err
@@ -118,7 +115,7 @@ func (p *completionWork) applyReport(ctx context.Context, launch record.ReportLa
 		if !found {
 			return reportDecision{}, fmt.Errorf("the completion for report %s was not recorded", receipt.ID)
 		}
-		return decisionFromStored(refusal, handoff), nil
+		return decisionFromStored(refusal), nil
 	}
 	if outcome.Refusal != nil {
 		current, err := p.handoffPosition(ctx, launch.Issue, role, worker, nil, &c, false)
@@ -133,7 +130,7 @@ func (p *completionWork) applyReport(ctx context.Context, launch record.ReportLa
 	if p.handoffCompleted != nil {
 		p.handoffCompleted(receipt.Issue, position.task)
 	}
-	return reportDecision{disposition: reportApplied, Started: outcome.Started, Handoff: handoff}, nil
+	return reportDecision{disposition: reportApplied}, nil
 }
 
 func reportPositionCurrent(position completionPosition, c supervise.Claim, launch record.ReportLaunch) bool {
@@ -142,80 +139,11 @@ func reportPositionCurrent(position completionPosition, c supervise.Claim, launc
 		intake.StepWorkerFence(launch.Issue, claim.Role(launch.Role), claim.Token(launch.Claim), position.stepClaim) == nil
 }
 
-func decisionFromStored(refusal *intake.Refusal, handoff dispatch.Handoff) reportDecision {
+func decisionFromStored(refusal *intake.Refusal) reportDecision {
 	if refusal != nil {
 		return reportDecision{disposition: reportReturned, refusal: refusal}
 	}
-	return reportDecision{disposition: reportApplied, Handoff: handoff}
-}
-
-func (s *server) forwardBoundCompletion(w http.ResponseWriter, r *http.Request, c supervise.Claim, position completionPosition, req HandoffCompleteRequest) (reportDecision, bool) {
-	client, capable := s.dispatch.(dispatch.RunReports)
-	if !capable {
-		return reportDecision{}, false
-	}
-	var launch record.ReportLaunch
-	var found bool
-	err := store.TransactWith(r.Context(), s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		launch, found, err = record.GivenReportLaunch(ctx, tx, position.run.Kept.ID)
-		return err
-	})
-	if err != nil {
-		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the report's launch")
-		return reportDecision{}, true
-	}
-	if !found || launch.Session != c.Session || launch.Launch != c.Generation {
-		return reportDecision{}, false
-	}
-	receipt, err := client.SubmitRunReport(r.Context(), launch.Issue, launch.Run, report.Submission{
-		Launch: launch.Launch, BindingID: launch.BindingID, Session: launch.Session, Facts: req.reportFacts(),
-	})
-	if err != nil {
-		var refusal *dispatch.Error
-		if errors.As(err, &refusal) && refusal.Status >= 400 && refusal.Status < 500 {
-			s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
-		} else {
-			s.writeFailure(w, r, http.StatusBadGateway, "DISPATCH_WRITE_FAILED", "Dispatch did not answer this report; send it again unchanged")
-		}
-		return reportDecision{}, true
-	}
-	if !receipt.ForLaunch(launch.Issue, launch.Run, launch.Launch, launch.Session) {
-		s.writeFailure(w, r, http.StatusBadGateway, "DISPATCH_WRITE_FAILED", "Dispatch returned a receipt for another launch; send this report again unchanged")
-		return reportDecision{}, true
-	}
-	switch receipt.Status {
-	case report.Applied:
-		s.writeAnswer(w, r, AnswerHandoffComplete, http.StatusOK, HandoffCompleteResponse{})
-		return reportDecision{disposition: reportApplied, Handoff: dispatch.Handoff{ID: receipt.HandoffID, Version: receipt.HandoffVersion}}, true
-	case report.Returned:
-		s.writeFailure(w, r, http.StatusConflict, "REPORT_RETURNED", receipt.Reason)
-		return reportDecision{}, true
-	case report.Accepted:
-		result, err := s.reportCompletion.applyReport(r.Context(), launch, receipt)
-		switch {
-		case err != nil:
-			s.logRequestFailure(r, err, "api: apply a Dispatch report", "issue", launch.Issue, "receipt", receipt.ID)
-			var problem *completionProblem
-			if errors.As(err, &problem) {
-				s.writeFailure(w, r, problem.refusal.Status, problem.refusal.Code, problem.refusal.Message)
-			} else {
-				s.writeFailure(w, r, http.StatusBadGateway, "REPORT_EVIDENCE_UNAVAILABLE", "could not apply this accepted report")
-			}
-		case result.disposition == reportApplied:
-			s.writeAnswer(w, r, AnswerHandoffComplete, http.StatusOK, HandoffCompleteResponse{})
-		case result.disposition == reportReturned:
-			s.writeFailure(w, r, result.refusal.Status, result.refusal.Code, result.refusal.Message)
-		case result.disposition == reportObsolete:
-			s.writeFailure(w, r, http.StatusConflict, "HANDOFF_NOT_CURRENT_STEP", "the reported launch no longer runs this step")
-		default:
-			s.writeFailure(w, r, http.StatusBadGateway, "REPORT_EVIDENCE_UNAVAILABLE", "could not determine whether the report was applied")
-		}
-		return result, true
-	default:
-		s.writeFailure(w, r, http.StatusBadGateway, "DISPATCH_WRITE_FAILED", "Dispatch returned no report decision")
-		return reportDecision{}, true
-	}
+	return reportDecision{disposition: reportApplied}
 }
 
 func (s *server) cancelTaskReports(ctx context.Context, issue, task string) error {

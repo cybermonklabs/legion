@@ -2519,6 +2519,7 @@ type IssueEventPayload struct {
 	P0Role                   string           `json:"p0_role,omitempty"`
 	StatusRights             bool             `json:"status_rights,omitempty"`
 	StatusRole               string           `json:"status_role,omitempty"`
+	LegionLabelChange        string           `json:"legion_label_change,omitempty" enum:"added,removed"`
 	WriteID                  string           `json:"write_id,omitempty"`
 	AcceptancePreviousStatus string           `json:"acceptance_previous_status,omitempty"`
 	ClosedByPerson           bool             `json:"closed_by_person,omitempty"`

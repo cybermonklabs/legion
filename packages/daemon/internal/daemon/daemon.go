@@ -449,7 +449,6 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	s.reportCapabilities()
 	if workflow != nil {
 		workflow.admission.ReportCapabilities(s.reportCapabilities)
-		workflow.admission.UseTaskReader(workflow.readAdmittedTask)
 		workflow.renameAtBoot(pg.Track(ctx, pg.ClassBoot), s.runtime)
 		plan.nats.log(log)
 		probing := pg.Track(ctx, pg.ClassBoot)

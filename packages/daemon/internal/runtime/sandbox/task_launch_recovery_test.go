@@ -6,6 +6,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 func TestSandboxFindsTheRecordedTaskGenerationAfterDaemonRestart(t *testing.T) {
@@ -27,5 +28,37 @@ func TestSandboxFindsTheRecordedTaskGenerationAfterDaemonRestart(t *testing.T) {
 	}
 	if other, found, err := finder.FindTaskProcess(g.ctx, spec.Claim, spec.Generation-1); err != nil || found {
 		t.Fatalf("wrong generation recovered %+v, %t, %v", other, found, err)
+	}
+}
+
+func TestSandboxReportsCheckoutMismatchOnlyForTheExactSetupExit(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil)
+	spec := workerSpec(t)
+	spec.Generation = 17
+	loc := g.spawn(spec)
+	for _, tc := range []struct {
+		name       string
+		generation uint64
+		code       int
+		want       runtime.DeathCauseKind
+	}{
+		{"missing checkout", spec.Generation, shimwire.LauncherExitMissingCheckout, runtime.DeathMissingCheckout},
+		{"other setup failure", spec.Generation, shimwire.LauncherExitSetupFailed, ""},
+		{"earlier launch", spec.Generation - 1, shimwire.LauncherExitMissingCheckout, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g.reportLauncher(spec.Claim, shimwire.LauncherState{
+				LastExit: &shimwire.LauncherExit{Generation: tc.generation, Code: tc.code},
+			})
+			observed, err := g.r.Probe(t.Context(), loc)
+			if err != nil || observed.Cause.Kind != tc.want {
+				t.Fatalf("probe generation %d with launcher exit %+v = %+v, %v, want death cause %q",
+					spec.Generation, tc, observed, err, tc.want)
+			}
+			if tc.generation == spec.Generation && observed.Kind != runtime.Gone {
+				t.Fatalf("the requested generation’s exit returned %s, want the process ended", observed.Kind)
+			}
+		})
 	}
 }

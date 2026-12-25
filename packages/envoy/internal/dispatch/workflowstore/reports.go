@@ -60,13 +60,15 @@ type RunLaunch struct {
 	Retired                 bool
 	AgentKey                string
 	Placement               *report.Placement
+	EndResult               string
+	ReadinessRevision       int64
 }
 
-const launchColumns = `run_id::text, session, binding_id::text, launch, start_no, retired`
+const launchColumns = `run_id::text, session, binding_id::text, launch, start_no, retired, coalesce(end_result, ''), coalesce(readiness_revision, 0)`
 
 func scanRunLaunch(row pgx.Row) (RunLaunch, error) {
 	var launch RunLaunch
-	err := row.Scan(&launch.Run, &launch.Session, &launch.BindingID, &launch.Number, &launch.Start, &launch.Retired, &launch.Placement)
+	err := row.Scan(&launch.Run, &launch.Session, &launch.BindingID, &launch.Number, &launch.Start, &launch.Retired, &launch.EndResult, &launch.ReadinessRevision, &launch.Placement)
 	return launch, err
 }
 
@@ -92,11 +94,11 @@ func (run ReportRun) BindLaunch(ctx context.Context, tx pgx.Tx, launch RunLaunch
 	return err
 }
 
-func RetireRunLaunch(ctx context.Context, tx pgx.Tx, issue, run string, launch int64) error {
+func RetireRunLaunch(ctx context.Context, tx pgx.Tx, issue, run string, launch int64, result string) error {
 	_, err := tx.Exec(ctx, `
-		update workflow_run_launches set retired = true
+		update workflow_run_launches set retired = true, end_result = nullif($4::text, '')
 		where issue_key = $1 and run_id = $2 and launch = $3 and not retired
-	`, issue, run, launch)
+	`, issue, run, launch, result)
 	return err
 }
 

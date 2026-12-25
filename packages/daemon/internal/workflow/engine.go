@@ -189,7 +189,7 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 	case intake.PullRequestMergeability:
 		return e.mergeability(ctx, tx, fact)
 	case intake.PullRequestReview:
-		return e.review(ctx, tx, fact)
+		return intake.Result{}, e.recordGitHubReview(ctx, tx, fact)
 	case intake.PullRequestMerged:
 		return e.merged(ctx, tx, fact)
 	case intake.PullRequestLinkReadDone:

@@ -329,6 +329,10 @@ func (s *hostSession) workspace(ctx context.Context, asked paneuser.Request) err
 		if located, err = workspaceOf(wanted.Workspace); err == nil {
 			err = prepareReview(ctx, run, wanted, located, origin, daemons)
 		}
+		var missing *workspace.MissingReviewHead
+		if errors.As(err, &missing) {
+			done.MissingHead = missing.Head
+		}
 	default:
 		return fmt.Errorf("the workspace request asks for the act %q, and this helper makes provision, remove, remove-issue, state and prepare-review", wanted.Act)
 	}

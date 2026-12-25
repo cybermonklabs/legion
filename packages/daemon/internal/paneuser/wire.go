@@ -153,6 +153,7 @@ type ActLine struct {
 	Reason    string      `json:"reason,omitempty"`
 	Path      string      `json:"path,omitempty"`
 	Error     string      `json:"error,omitempty"`
+	MissingHead string `json:"missing_head,omitempty"`
 }
 
 type ActReply struct {
