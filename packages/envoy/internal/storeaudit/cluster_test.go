@@ -37,10 +37,11 @@ const (
 // subscribes its audit events and stream requests, and nothing else of any other run.
 type cluster struct {
 	*processhub.Hub
-	name     string
-	mu       sync.Mutex
-	accounts []*runAccount
-	sysSeed  string
+	name         string
+	began, ready time.Time
+	mu           sync.Mutex
+	accounts     []*runAccount
+	sysSeed      string
 }
 
 // runAccount is one run's account and its admin's seed and public key, the user of the target's own
@@ -56,13 +57,15 @@ type runAccount struct {
 // one such timeout, so that a target with a fresh start still ends within its 60 s.
 const electionBound = 12 * time.Second
 
-// startCluster starts a cluster of the process, named name, with runs accounts.
+// startCluster starts a cluster of the process, named name, with runs accounts, and keeps when its
+// start began and when it was ready.
 func startCluster(t testing.TB, name string, runs int) *cluster {
 	t.Helper()
+	c := &cluster{name: name, began: time.Now()}
 	keys := testnats.NewCalloutKeys(t)
 	hubSeed, hubKey := testnats.User(t)
 	sysSeed, sysKey := testnats.User(t)
-	c := &cluster{name: name, sysSeed: sysSeed}
+	c.sysSeed = sysSeed
 	statics := []string{keys.ServicePublic, hubKey, sysKey}
 	everything := `permissions: { publish: { allow: [">"] }, subscribe: { allow: [">"] } }`
 	accounts := []string{
@@ -107,6 +110,7 @@ authorization {
 		AdminSeed:     hubSeed,
 		ElectionBound: electionBound,
 	})
+	c.ready = time.Now()
 	return c
 }
 
