@@ -675,8 +675,8 @@ func planTaken(outcome clientOutcome, steps []string) error {
 	if err := json.Unmarshal(outcome.Answer, &answer); err != nil {
 		return fmt.Errorf("decode register_plan's answer %s: %v", outcome.Answer, err)
 	}
-	if answer.Plan.Version != 1 || len(answer.Plan.Tasks) != 1 || answer.Plan.Tasks[0].ID != "a" || !slices.Equal(answer.Plan.Tasks[0].Steps, steps) {
-		return fmt.Errorf("register_plan answered %s, want version 1 with one task a naming %v", outcome.Answer, steps)
+	if answer.Plan.Version != 1 || len(answer.Plan.Tasks) != 1 || answer.Plan.Tasks[0].ID != "a" || answer.Plan.Tasks[0].Role != steps[0] {
+		return fmt.Errorf("register_plan answered %s, want version 1 with one task a and its role %s", outcome.Answer, steps[0])
 	}
 	return nil
 }
