@@ -450,6 +450,53 @@ func TestARemovedDocumentIsAbsentAtACutBeforeItsRemoval(t *testing.T) {
 	}
 }
 
+func TestADocumentDeletedAfterTheCutReadsAsItStoodAtTheCut(t *testing.T) {
+	t.Parallel()
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{documentDeleteFile: documentDeleteOn(t)})
+	issue := createInteractionIssue(t, handler, "ASDM", "A written document deleted after the cut", "The spec.\n").Key
+	owner := "/api/v1/issues/" + issue
+	document := uploadDocument(t, handler, owner, "notes.md", "# Notes\n\nWhat the cut holds.\n").Artifact
+	path := "/api/v1/artifacts/" + document.ID
+	reads := []struct{ route, target string }{
+		{"GET /api/v1/issues/{key}/artifacts", owner + "/artifacts"},
+		{"GET /api/v1/issues/{key}", owner},
+		{"GET /api/v1/artifacts/{id}", path},
+		{"GET /api/v1/artifacts/{id}/text", path + "/text"},
+		{"GET /api/v1/artifacts/{id}/versions/{number}", path + "/versions/1"},
+		{"GET /api/v1/issues/{key}/artifacts/{slug}", owner + "/artifacts/" + document.Slug},
+		{"GET /api/v1/issues/{key}/artifacts/{slug}/blocks", owner + "/artifacts/" + document.Slug + "/blocks"},
+	}
+	awaitSettled(t, database, document.ID)
+	settleServed(t, served)
+	before := make([]asOfAnswer, len(reads))
+	for i, read := range reads {
+		before[i] = documentRead(t, handler, read.target)
+		if before[i].status != http.StatusOK {
+			t.Fatalf("GET %s before delete: status=%d body=%s", read.target, before[i].status, before[i].body)
+		}
+		if i < 2 {
+			doc, err := decodeAsOfBody(before[i].body)
+			if _, held := withoutElement(doc, document.ID); err != nil || held != 1 {
+				t.Fatalf("GET %s did not list the document once before delete: %v, body=%s", read.target, err, before[i].body)
+			}
+		}
+	}
+	cut := databaseCut(t, database)
+	awaitDatabasePast(t, database, cut.Time())
+	removedDocument(t, handler, document.ID)
+	expectRefusal(t, "read the document now", dispatchRequest(t, handler, http.MethodGet, path+"/text", nil, "alice"),
+		http.StatusGone, "ARTIFACT_DELETED")
+	settleServed(t, served)
+
+	for i, read := range reads {
+		answer := documentRead(t, handler, withAsOf(t, read.target, cut))
+		comparison := asOfComparison{route: read.route, cut: cut, world: &asOfWorld{}}
+		for _, problem := range comparison.problems(before[i], answer) {
+			t.Errorf("GET %s at the cut before delete: %s", read.target, problem)
+		}
+	}
+}
+
 func TestAVersionMadeAfterTheCutIsNotFound(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})

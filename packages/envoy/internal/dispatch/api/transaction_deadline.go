@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"strconv"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -13,8 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
-
-const serverTransactionBound = 5 * time.Second
 
 var errTransactionPastBound = errors.New("the transaction ran past the bound of one server transaction")
 
@@ -26,7 +22,7 @@ var (
 )
 
 func boundedTransaction(ctx context.Context) (context.Context, context.CancelFunc) {
-	bounded, cancel := context.WithTimeoutCause(ctx, serverTransactionBound, errTransactionPastBound)
+	bounded, cancel := context.WithTimeoutCause(ctx, store.ServerTransactionBound, errTransactionPastBound)
 	return context.WithValue(bounded, transactionBoundKey{}, struct{}{}), cancel
 }
 
@@ -35,18 +31,10 @@ func underTransactionBound(ctx context.Context) bool {
 }
 
 func limitToTransactionBound(ctx context.Context, tx pgx.Tx) error {
-	deadline, ok := ctx.Deadline()
-	if !ok || !underTransactionBound(ctx) {
+	if !underTransactionBound(ctx) {
 		return nil
 	}
-	left := max(time.Until(deadline), time.Millisecond)
-	limit := strconv.FormatInt(int64((left+time.Millisecond-1)/time.Millisecond), 10) + "ms"
-	_, err := tx.Exec(ctx, `select set_config('transaction_timeout', $1, true), set_config('statement_timeout', $1, true), set_config('lock_timeout', $1, true)`, limit)
-	return err
-}
-
-type committer interface {
-	Commit(ctx context.Context) error
+	return store.LimitTransactionToDeadline(ctx, tx)
 }
 
 type commitPastBoundError struct {
@@ -59,13 +47,22 @@ func (e *commitPastBoundError) Error() string {
 
 func (e *commitPastBoundError) Unwrap() error { return e.err }
 
-func commitUnderBound(ctx context.Context, tx committer) error {
-	err := tx.Commit(ctx)
+func commitUnderBound(ctx context.Context, tx pgx.Tx) error {
+	return boundedCommitError(ctx, tx.Commit(ctx))
+}
+
+func boundedCommitError(ctx context.Context, err error) error {
 	var stepFailed *store.BeforeCommitError
 	if err == nil || pgconn.SafeToRetry(err) || errors.As(err, &stepFailed) || !endedAtBound(ctx, err) {
 		return err
 	}
 	return &commitPastBoundError{err: err}
+}
+
+type boundedCommitTx struct{ pgx.Tx }
+
+func (tx boundedCommitTx) Commit(ctx context.Context) error {
+	return commitUnderBound(ctx, tx.Tx)
 }
 
 func endedAtBound(ctx context.Context, err error) bool {
@@ -89,11 +86,11 @@ func transactionTimeoutError(r *http.Request, err error) error {
 	case errors.As(err, &commit):
 		return errorf(apicode.TransactionOutcomeUnknown,
 			"the %s bound of one server transaction ended while the request's commit ran, so it may have been applied: a read shows whether it was, and sending it again is safe, since a second send makes no second change",
-			serverTransactionBound)
+			store.ServerTransactionBound)
 	case stoppedBeforeCommit(r.Context(), err):
 		return errorf(apicode.TransactionTimeout,
 			"the request ran past the %s bound of one server transaction and was stopped before its commit, so nothing was written, and sending it again is safe",
-			serverTransactionBound)
+			store.ServerTransactionBound)
 	}
 	return nil
 }

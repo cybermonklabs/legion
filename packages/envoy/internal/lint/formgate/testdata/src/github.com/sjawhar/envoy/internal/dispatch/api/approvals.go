@@ -44,6 +44,11 @@ func (s *server) prepareRestoration(ids, requests []string) {
 	s.openRestoredRequests(requests)
 }
 
+func (s *server) restoreDocumentAsks(ids, requests []string) {
+	docs.WriteRestoredAsks(ids)
+	s.openRestoredRequests(requests)
+}
+
 // openRestoredRequests opens withdrawn approval requests again, beside the form's judgment.
 func (s *server) openRestoredRequests(requests []string) {
 	_ = s.specFormOf()

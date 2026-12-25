@@ -598,16 +598,15 @@ func readTransitionAsk(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, id s
 		canonical = parsed.String()
 	}
 	var ask model.Ask
-	var scope, blockIssue, blockName *string
+	var scope, blockIssue *string
 	var block, approval askDocument
-	var blockProject string
 	var now time.Time
 	var blockHeld bool
 	opened := make(map[string]int64, 1)
 	b := &pgx.Batch{}
-	b.Queue(askForTransitionSelect+`, now(), ba.issue_key, coalesce(ba.project_key, ''), ba.name, `+refs.AskBlockHeldSQL("a")+askForTransitionFrom, id).QueryRow(func(row pgx.Row) error {
+	b.Queue(askForTransitionSelect+`, now(), ba.issue_key, `+refs.AskBlockHeldSQL("a")+askForTransitionFrom, id).QueryRow(func(row pgx.Row) error {
 		var err error
-		ask, err = scanAskRow(row, append(askDocumentTargets(&block, &approval), &scope, &now, &blockIssue, &blockProject, &blockName, &blockHeld)...)
+		ask, err = scanAskRow(row, append(askDocumentTargets(&block, &approval), &scope, &now, &blockIssue, &blockHeld)...)
 		return err
 	})
 	events.QueueOpenedEventIDs(ctx, b, []string{canonical}, opened)
@@ -621,9 +620,9 @@ func readTransitionAsk(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, id s
 		return model.Ask{}, nil, "", false, err
 	}
 	ledger.SeedNow(now)
-	if ask.BlockArtifact != nil && blockName != nil {
+	if ask.BlockArtifact != nil && block.name != nil {
 		ledger.RegisterArtifactOwner(ask.BlockArtifact.ID, docs.ArtifactOwnerRow{
-			IssueKey: blockIssue, Project: blockProject, Slug: ask.BlockArtifact.Slug, Name: *blockName,
+			IssueKey: blockIssue, Project: block.project, Slug: ask.BlockArtifact.Slug, Name: *block.name,
 			Primary: ask.BlockArtifact.Primary,
 		})
 	}

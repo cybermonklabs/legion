@@ -1,12 +1,47 @@
 package docs
 
-func (s *Service) closeDeletedRoomSockets(room string) {
-	instance := s.liveInstance(room)
+import (
+	"context"
+	"errors"
+
+	"github.com/reearth/ygo/crdt"
+	"github.com/reearth/ygo/provider/websocket"
+)
+
+func (s *Service) closeDeletedRoomSockets(ctx context.Context, room string, instance *roomInstance) {
 	if instance == nil {
 		return
 	}
 	instance.closeSocketsForDelete(s.safeDeleteHooks.EarlierPageClosedWith4410())
-	s.awaitClosedSockets(room, instance)
+	s.awaitClosedSockets(ctx, room, instance)
+}
+
+func (s *Service) evictDeletedRoom(ctx context.Context, room string, live *crdt.Doc) error {
+	return s.srv.closeWhenFree(ctx, room, func() error {
+		if s.srv.GetDoc(room) != live {
+			return nil
+		}
+		state := s.invalidateForEviction(room)
+		err := s.srv.closeHeld(room, func() error {
+			if s.srv.GetDoc(room) != live {
+				return websocket.ErrRoomNotFound
+			}
+			closeErr := websocket.ErrRoomNotFound
+			err := s.srv.Apply(withOwnerVerified(WithoutRecoveryWait(ctx)), room, func(held *crdt.Doc, _ func(func(*crdt.Transaction))) {
+				if held == live {
+					closeErr = s.srv.Server.CloseRoomWithinContext(ctx, room, live, true)
+				}
+			})
+			if err != nil && !errors.Is(err, websocket.ErrNoChanges) {
+				return err
+			}
+			return closeErr
+		})
+		if errors.Is(err, websocket.ErrRoomInUse) {
+			return err
+		}
+		return s.forgetEvicted(room, state, err)
+	})
 }
 
 func (s *Service) keepOpenFlagSockets(instance *roomInstance) bool {
