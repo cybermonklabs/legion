@@ -1140,7 +1140,7 @@ _MULTIPROCESS_RELEASE = "//packages/envoy/scripts:dispatch_previous_release"
 
 _MULTIPROCESS_DASHBOARD_SHARDS = 24
 
-_MULTIPROCESS_TWO_BUILDS_SHARDS = 6
+_MULTIPROCESS_TWO_BUILDS_SHARDS = 7
 
 _MULTIPROCESS_DASHBOARD_SPECS = glob(
     ["e2e/**/*.multiprocess.e2e.ts"],
