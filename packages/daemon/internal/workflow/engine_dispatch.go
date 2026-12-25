@@ -81,34 +81,44 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 			return intake.Result{}, err
 		}
 	}
-	if labelRemoved(*issue, fact) {
-		return intake.Result{}, e.leaveOnLabelRemoval(ctx, tx, *issue, fact)
+	if issue.StoppedBy != "" && ownStatusMove(issue, fact) {
+		if err := e.store.ClearStopped(ctx, tx, issue.Key); err != nil {
+			return intake.Result{}, err
+		}
+		e.logOnCommit(ctx, "workflow: a move of an issue's own status ends the stop that held it", "issue", issue.Key,
+			"stopped_by", issue.StoppedBy, "status", fact.Status, "by", movedBy(fact))
+		issue.StoppedBy = ""
 	}
-	closedAgain := fact.Status == issue.Status && fact.Status == record.DoneStatus && issue.Phase == phase.Done &&
+	off := labelRemoved(*issue, fact)
+	closedAgain := !off && fact.Status == issue.Status && fact.Status == record.DoneStatus && issue.Phase == phase.Done &&
 		fact.Status != issue.DispatchStatus && !fact.DaemonActor
-	if fact.Status == issue.Status && !closedAgain {
-		return intake.Result{}, nil
+	if !off {
+		if fact.Status == issue.Status && !closedAgain {
+			return intake.Result{}, nil
+		}
+		if fact.Status == issue.DispatchStatus && !statusMoved(issue, fact) {
+			return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
+		}
+		if closeRootWriteAhead(issue, fact) && !controllerStatusWrite(fact) {
+			return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
+		}
+		if echoUnderClose(issue, fact) {
+			return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
+		}
+		if setBack, err := e.closeWaitDoor(ctx, tx, *issue, fact); err != nil || setBack {
+			return intake.Result{}, err
+		}
+		if reasserted, err := e.sessionStatusWrite(ctx, tx, *issue, fact); err != nil || reasserted {
+			return intake.Result{}, err
+		}
+		if taken, err := e.verificationPark(ctx, tx, *issue, fact); err != nil || taken {
+			return intake.Result{}, err
+		}
+	} else {
+		fact.Status = labelRemovedLeave
 	}
-	if fact.Status == issue.DispatchStatus && !statusMoved(issue, fact) {
-		return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
-	}
-	if closeRootWriteAhead(issue, fact) && !controllerStatusWrite(fact) {
-		return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
-	}
-	if echoUnderClose(issue, fact) {
-		return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
-	}
-	if setBack, err := e.closeWaitDoor(ctx, tx, *issue, fact); err != nil || setBack {
-		return intake.Result{}, err
-	}
-	if reasserted, err := e.sessionStatusWrite(ctx, tx, *issue, fact); err != nil || reasserted {
-		return intake.Result{}, err
-	}
-	if taken, err := e.verificationPark(ctx, tx, *issue, fact); err != nil || taken {
-		return intake.Result{}, err
-	}
-	if record.OutOfWorkflow(fact.Status) {
-		if issue.Phase == phase.Done {
+	if off || record.OutOfWorkflow(fact.Status) {
+		if !off && issue.Phase == phase.Done {
 			if kept, err := e.closedHistoryMove(ctx, tx, *issue, fact); err != nil || kept {
 				return intake.Result{}, err
 			}
@@ -152,14 +162,26 @@ func runsNextChange(issue record.Issue) bool {
 }
 
 func labelRemoved(issue record.Issue, fact intake.DispatchIssue) bool {
-	if claim.IsTreeRoot(issue.Key, issue.Tree) && issue.Phase == phase.Admitted {
+	if !issue.HandedOver || fact.HandedOver {
 		return false
 	}
-	return issue.HandedOver && !fact.HandedOver && record.InWorkflow(issue) && !record.OutOfWorkflow(fact.Status)
+	if claim.IsTreeRoot(issue.Key, issue.Tree) {
+		if issue.Lingers() {
+			return true
+		}
+		if issue.Phase == phase.Admitted {
+			return false
+		}
+	}
+	return record.InWorkflow(issue) && !record.OutOfWorkflow(fact.Status)
 }
 
-func (e *Engine) leaveOnLabelRemoval(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) error {
-	return e.leave(ctx, tx, issue, fact.Status, movedBy(fact))
+func personsMove(fact intake.DispatchIssue) bool {
+	return fact.ActorSession == "" && (!fact.DaemonActor || fact.Requester == record.RequesterPerson)
+}
+
+func ownStatusMove(issue *record.Issue, fact intake.DispatchIssue) bool {
+	return (fact.Status != issue.DispatchStatus || statusMoved(issue, fact)) && (personsMove(fact) || controllerStatusWrite(fact))
 }
 
 func (e *Engine) keepNextChange(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) error {
@@ -233,7 +255,10 @@ func (e *Engine) verificationPark(ctx context.Context, tx pgx.Tx, issue record.I
 		if err := e.keepStatus(ctx, tx, issue, fact); err != nil {
 			return false, err
 		}
-		return true, e.everyClaim(ctx, tx, issue, "end_session", true, fmt.Sprintf("%s is %s", issue.Key, fact.Status))
+		if err := e.everyClaimReleasing(ctx, tx, issue, "end_session", true, true, leftReason(issue.Key, fact.Status)); err != nil {
+			return false, err
+		}
+		return true, e.stopUnder(ctx, tx, issue, fact.Status, movedBy(fact), true)
 	case record.VerificationParked(issue) && fact.Status == "todo" && fact.ActorSession == "":
 		issue.Status = PhaseStatus(phase.Verifying)
 		if err := e.keepStatus(ctx, tx, issue, fact); err != nil {

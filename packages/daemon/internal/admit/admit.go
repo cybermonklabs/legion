@@ -3220,7 +3220,7 @@ func (a *Admission) reenterStrandedChildren(ctx context.Context, tx pgx.Tx, cand
 		if child.Key == candidate.Key || child.Tree != candidate.Tree {
 			continue
 		}
-		if child.Status != "todo" || child.Phase != phase.Done {
+		if child.Status != "todo" || child.Phase != phase.Done || child.StoppedBy != "" {
 			continue
 		}
 		request := workflow.RecordedRequest(child)

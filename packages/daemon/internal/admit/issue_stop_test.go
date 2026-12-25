@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -212,5 +213,161 @@ func TestARootsResumeStartsNoDescendantAndAChildsOwnTodoResumesIt(t *testing.T) 
 	}
 	if got := issue(t, rig.pool, ownerGrandchild); got.Phase != phase.Done {
 		t.Fatalf("%s after its parent's own todo stands at %s, want it still stopped until its own todo", ownerGrandchild, got.Phase)
+	}
+}
+
+func (r *ownerRig) moveBy(key, status string, labelled bool, by string) {
+	r.t.Helper()
+	recorded := issue(r.t, r.pool, key)
+	seq := recorded.LastDispatchSeq + 1
+	fact := intake.DispatchIssue{Key: key, ResolvedRepo: recorded.Repo, Seq: seq, Type: "issue.updated", Status: status, Title: recorded.Title,
+		Rank: recorded.Rank, Parent: deref(recorded.Parent), HandedOver: labelled}
+	if status == record.DoneStatus {
+		fact.Type = "issue.closed"
+	}
+	switch by {
+	case "person":
+		fact.PersonActor = "smoke"
+	case "controller":
+		fact.DaemonActor, fact.StatusMoveSeq, fact.Requester = true, seq, claim.RoleController
+	case "agent session":
+		fact.ActorSession = "ses-other-tree-architect"
+	default:
+		r.t.Fatalf("no mover %q", by)
+	}
+	r.applyEvent(fmt.Sprintf("%s-%d-%s-by-%s", key, seq, status, by), fact)
+}
+
+func TestARootsResumeReentersNoMemberItsStopLeft(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		at    phase.Phase
+		shown string
+	}{
+		{name: "a child released to todo that waits at admitted", at: phase.Admitted, shown: "todo"},
+		{name: "a child at work whose Dispatch status still shows todo", at: phase.Implementing, shown: "todo"},
+		{name: "a child moved to todo before the stop that waits for its tree to run again", at: phase.Done, shown: "todo"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := seedStopTree(t, func(issues map[string]*record.Issue) {
+				issues[ownerChild].Phase, issues[ownerChild].Status, issues[ownerChild].DispatchStatus = tc.at, tc.shown, tc.shown
+			})
+			before := issue(t, rig.pool, ownerChild)
+			rig.personMove(ownerRoot, "backlog", true)
+			if got := issue(t, rig.pool, ownerChild); got.Phase != phase.Done {
+				t.Fatalf("premise: %s after its root's backlog stands at %s, want stopped", ownerChild, got.Phase)
+			}
+			rig.personMove(ownerRoot, "todo", true)
+			settleOwedPasses(t, rig.pool, rig.admission)
+			if root := issue(t, rig.pool, ownerRoot); root.Lingers() || root.Generation != 2 {
+				t.Fatalf("premise: %s after the person's todo stands at %s, generation %d, linger %v; want it re-admitted", ownerRoot, root.Phase,
+					root.Generation, root.LingerUntil)
+			}
+			got := issue(t, rig.pool, ownerChild)
+			if got.Phase != phase.Done || got.Generation != before.Generation {
+				t.Errorf("the root's resume re-entered %s, which its stop left with Dispatch status %s: it stands at %s, generation %d, want done at generation %d",
+					ownerChild, tc.shown, got.Phase, got.Generation, before.Generation)
+			}
+			if starts := startsOf(t, rig.pool, ownerChild); len(starts) != 0 {
+				t.Errorf("the starts of %s after its root's resume = %+v, want none", ownerChild, starts)
+			}
+		})
+	}
+}
+
+func TestAChildsOwnTodoDuringItsRootsStopReentersItAtTheRootsResume(t *testing.T) {
+	t.Parallel()
+	for _, by := range []string{"person", "controller"} {
+		t.Run(by, func(t *testing.T) {
+			t.Parallel()
+			rig := seedStopTree(t, nil)
+			rig.personMove(ownerRoot, "backlog", true)
+			before := issue(t, rig.pool, ownerChild)
+			rig.moveBy(ownerChild, "todo", false, by)
+			rig.personMove(ownerRoot, "todo", true)
+			settleOwedPasses(t, rig.pool, rig.admission)
+			if got := issue(t, rig.pool, ownerChild); got.Phase == phase.Done || got.Generation != before.Generation+1 {
+				t.Fatalf("%s after a %s's todo during its root's stop and the root's resume stands at %s, generation %d; want it re-entered at generation %d",
+					ownerChild, by, got.Phase, got.Generation, before.Generation+1)
+			}
+			if got := issue(t, rig.pool, ownerGrandchild); got.Phase != phase.Done {
+				t.Fatalf("%s, which had no todo of its own, stands at %s after its root's resume, want it still stopped", ownerGrandchild, got.Phase)
+			}
+		})
+	}
+}
+
+func TestAMemberANonRootStopLeftAtAdmittedIsNotReenteredWhenItsDoneRootRunsAgain(t *testing.T) {
+	t.Parallel()
+	const grandchild = "LEGION-306"
+	pool := migratedPool(t)
+	admission, _ := readmittedAdmission(t, 1)
+	runningTree(t, pool, false)
+	parent := rmImplementing
+	putIssue(t, pool, record.Issue{Key: grandchild, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject,
+		Title: grandchild, Tree: rmRoot, Parent: &parent, Phase: phase.Admitted, Generation: 1, Status: "todo", DispatchStatus: "todo", Rank: "B6",
+		LastDispatchSeq: 1})
+	apply(t, pool, admission, "parent-backlog", intake.DispatchIssue{Key: rmImplementing, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
+		Status: "backlog", Title: rmImplementing, Parent: rmRoot, Rank: rmImplementing, PersonActor: "smoke"}, admission.engine)
+	if got := issue(t, pool, grandchild); got.Phase != phase.Done {
+		t.Fatalf("premise: %s after its parent's backlog stands at %s, want stopped", grandchild, got.Phase)
+	}
+	apply(t, pool, admission, "root-done", intake.DispatchIssue{Key: rmRoot, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.closed",
+		Status: record.DoneStatus, Title: "root", Rank: "B", HandedOver: handed, PersonActor: "smoke"}, admission.engine)
+	apply(t, pool, admission, "root-todo", intake.DispatchIssue{Key: rmRoot, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated",
+		Status: "todo", Title: "root", Rank: "B", HandedOver: handed, PersonActor: "smoke"}, admission.engine)
+	applyFact(t, pool, admission, "root-merge-read", intake.MergeRead{Issue: rmRoot, Generation: issue(t, pool, rmRoot).Generation,
+		Merge: record.Merge{Number: 31, Head: "head-31", SHA: "merge-31", Base: "main", Repo: "acme/widgets", MergedAt: fixedNow.Add(-time.Hour)}})
+	apply(t, pool, admission, "active-done", intake.DispatchIssue{Key: rmActive, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
+		Status: record.DoneStatus, Title: rmActive, Rank: "A"}, admission.engine)
+	if root := issue(t, pool, rmRoot); root.Phase == phase.Done || !holdsSlot(t, pool, rmRoot) {
+		t.Fatalf("premise: %s after its todo and its merge read stands at %s, generation %d, slots %#v; want its next change promoted, so its owed members return in this pass",
+			rmRoot, root.Phase, root.Generation, slots(t, pool))
+	}
+	if got := issue(t, pool, grandchild); got.Phase != phase.Done || got.Generation != 1 {
+		t.Fatalf("%s, which its parent's stop left at admitted with Dispatch status todo, stands at %s, generation %d after its done root ran again; "+
+			"want it still stopped at generation 1", grandchild, got.Phase, got.Generation)
+	}
+	if starts := startsOf(t, pool, grandchild); len(starts) != 0 {
+		t.Fatalf("the starts of %s after its done root ran again = %+v, want none", grandchild, starts)
+	}
+}
+
+func TestTheControllersBacklogOfAVerifyingIssueStopsItAndTheIssuesBeneathIt(t *testing.T) {
+	t.Parallel()
+	for _, by := range []string{"person", "controller"} {
+		t.Run(by, func(t *testing.T) {
+			t.Parallel()
+			rig := seedStopTree(t, func(issues map[string]*record.Issue) {
+				issues[ownerChild].Phase, issues[ownerChild].Status, issues[ownerChild].DispatchStatus = phase.Verifying, "testing", "testing"
+			})
+			rig.moveBy(ownerChild, "backlog", false, by)
+			var ends, beneath []record.SuperviseRequest
+			for _, row := range effects(t, rig.pool) {
+				if request, ok := row.payload.(record.SuperviseRequest); ok && request.Op == "end_session" {
+					switch row.issue {
+					case ownerChild:
+						ends = append(ends, request)
+					case ownerGrandchild:
+						beneath = append(beneath, request)
+					}
+				}
+			}
+			if len(ends) == 0 {
+				t.Fatalf("a %s's backlog of the verifying %s ended none of its agents", by, ownerChild)
+			}
+			for _, end := range ends {
+				if !end.CutsTurn || !end.Release {
+					t.Errorf("a %s's backlog of the verifying %s ends its %s with cut %t and release %t, want both: a stop ends its agents through the release",
+						by, ownerChild, end.Role, end.CutsTurn, end.Release)
+				}
+			}
+			if got := issue(t, rig.pool, ownerGrandchild); got.Phase != phase.Done || len(beneath) == 0 {
+				t.Errorf("a %s's backlog of the verifying %s left %s beneath it at %s with ends %+v, want it stopped", by, ownerChild, ownerGrandchild,
+					got.Phase, beneath)
+			}
+		})
 	}
 }

@@ -334,6 +334,7 @@ func TestAResumeStartKeepsTheWaitButAnOwedNewEntryEndsItAtEnqueue(t *testing.T) 
 
 func TestAWaitDeclaredBeforeAStopWakesNoAgentAfterTheStopOrTheResume(t *testing.T) {
 	t.Parallel()
+	const child = "LEGION-209"
 	for _, stop := range []struct {
 		name     string
 		labelled bool
@@ -345,32 +346,45 @@ func TestAWaitDeclaredBeforeAStopWakesNoAgentAfterTheStopOrTheResume(t *testing.
 		t.Run(stop.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newWakeRig(t)
-			if _, err := rig.pool.Exec(t.Context(), `update issues set handed_over = true where key = 'LEGION-208'`); err != nil {
-				t.Fatalf("label the running issue: %v", err)
-			}
-			run := claimRunOf(t, rig.pool, "LEGION-208", wakeIssueGeneration, wakeToken(t, claim.RoleImplementer))
-			wait := declareWaitOn(t, rig.pool, rig.engine, run, "session-implementer", "wait-across-the-stop", wakeAt)
+			root := "LEGION-208"
+			seedTreeLifecycle(t, rig.pool, root)
+			seedAt(t, rig.pool, record.Issue{Key: child, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+				Tree: root, Parent: &root, Project: "LEGION", Title: "child", Phase: phase.Implementing, Generation: wakeIssueGeneration,
+				Status: "in_progress", DispatchStatus: "in_progress", Rank: "V", LastDispatchSeq: 1, HandedOver: true}, phase.Implementing)
+			seedWakeClaimOf(t, rig.pool, child, claim.RoleImplementer, "session-child-implementer", wakeIssueGeneration)
+			run := claimRunOf(t, rig.pool, child, wakeIssueGeneration, wakeTokenOf(t, child, claim.RoleImplementer))
+			wait := declareWaitOn(t, rig.pool, rig.engine, run, "session-child-implementer", "wait-across-the-stop", wakeAt)
 
-			applyWaitFacts(t, rig.pool, rig.engine, "the-stop", intake.DispatchIssue{Key: "LEGION-208", ResolvedRepo: "sjawhar/legion", Seq: 2,
-				Type: "issue.updated", Status: stop.status, Title: "root", Rank: "U", HandedOver: stop.labelled, PersonActor: "smoke"})
+			applyWaitFacts(t, rig.pool, rig.engine, "the-stop", intake.DispatchIssue{Key: child, ResolvedRepo: "sjawhar/legion", Seq: 2,
+				Type: "issue.updated", Status: stop.status, Title: "child", Parent: root, Rank: "V", HandedOver: stop.labelled, PersonActor: "smoke"})
 			ended := runWaitOf(t, rig.pool, run.Ref)
 			if ended.Wait == nil || ended.Wait.EndedAt == nil {
 				t.Fatalf("the wait after %s = %+v, want it ended by the stop", stop.name, ended.Wait)
 			}
 
 			rig.clock.now = wait.Wait.WakeAt
-			applyWaitFacts(t, rig.pool, rig.engine, "due-after-the-stop", intake.WaitDue{Issue: "LEGION-208", ID: wait.Wait.ID})
-			if starts := superviseRowsOf(t, rig.pool, "LEGION-208", "start"); len(starts) != 0 {
+			applyWaitFacts(t, rig.pool, rig.engine, "due-after-the-stop", intake.WaitDue{Issue: child, ID: wait.Wait.ID})
+			if starts := superviseRowsOf(t, rig.pool, child, "start"); len(starts) != 0 {
 				t.Fatalf("the wait's time after %s queued %+v, want no start: the stop ended the wait (cause %q)", stop.name, starts, ended.Wait.EndCause)
 			}
 
-			if _, err := rig.pool.Exec(t.Context(), `update issues set phase = 'implementing', status = 'todo', dispatch_status = 'todo',
-				generation = generation + 1, linger_until = null, handed_over = true where key = 'LEGION-208'`); err != nil {
-				t.Fatalf("put the issue back in the workflow at its next generation, as a re-admission does: %v", err)
+			if stop.status == "backlog" {
+				applyWaitFacts(t, rig.pool, rig.engine, "child-todo", intake.DispatchIssue{Key: child, ResolvedRepo: "sjawhar/legion", Seq: 3,
+					Type: "issue.updated", Status: "todo", Title: "child", Parent: root, Rank: "V", HandedOver: true, PersonActor: "smoke"})
+			} else {
+				applyWaitFacts(t, rig.pool, rig.engine, "child-away", intake.DispatchIssue{Key: child, ResolvedRepo: "sjawhar/legion", Seq: 3,
+					Type: "issue.updated", Status: "backlog", Title: "child", Parent: root, Rank: "V", PersonActor: "smoke"})
+				applyWaitFacts(t, rig.pool, rig.engine, "child-todo", intake.DispatchIssue{Key: child, ResolvedRepo: "sjawhar/legion", Seq: 4,
+					Type: "issue.updated", Status: "todo", Title: "child", Parent: root, Rank: "V", HandedOver: true, PersonActor: "smoke"})
 			}
-			applyWaitFacts(t, rig.pool, rig.engine, "due-after-the-resume", intake.WaitDue{Issue: "LEGION-208", ID: wait.Wait.ID})
-			if starts := superviseRowsOf(t, rig.pool, "LEGION-208", "start"); len(starts) != 0 {
-				t.Fatalf("the old wait's time after the resume queued %+v, want no start", starts)
+			if got := issueRecord(t, rig.pool, child); got.Phase == phase.Done || got.Generation != wakeIssueGeneration+1 {
+				t.Fatalf("premise: %s after a person's todo stands at %s, generation %d; want it re-entered at generation %d", child, got.Phase,
+					got.Generation, wakeIssueGeneration+1)
+			}
+			resumed := len(superviseRowsOf(t, rig.pool, child, "start"))
+			applyWaitFacts(t, rig.pool, rig.engine, "due-after-the-resume", intake.WaitDue{Issue: child, ID: wait.Wait.ID})
+			if starts := superviseRowsOf(t, rig.pool, child, "start"); len(starts) != resumed {
+				t.Fatalf("the old wait's time after the resume queued %+v, want no start beyond the re-entry's own %d", starts[resumed:], resumed)
 			}
 		})
 	}

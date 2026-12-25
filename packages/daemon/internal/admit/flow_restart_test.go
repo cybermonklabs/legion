@@ -12,7 +12,11 @@ import (
 
 func assertMembersStayStopped(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
-	for _, key := range []string{rmImplementing, rmMerging, rmAccepting} {
+	for _, key := range rmMembers {
+		if got := issue(t, pool, key); got.Phase != phase.Done || got.Generation != 1 {
+			t.Fatalf("%s after its root's resume stands at %s, generation %d; want it stopped at done, generation 1: a parent resume does not resume its descendants",
+				key, got.Phase, got.Generation)
+		}
 		if starts := memberStarts(t, pool, key); len(starts) != 0 {
 			t.Fatalf("the starts of %s after its root's resume = %+v, want none: a parent resume does not resume its descendants", key, starts)
 		}
@@ -74,6 +78,28 @@ func TestAGateFirstResumeOfAStoppedRootLeavesAPreRecordMemberSeededAndStopped(t 
 	registerApprovedSpec(t, pool, admission, "root-gate")
 	if holdsSlot(t, pool, rmRoot) {
 		t.Fatal("the gate-first path promoted the root, want its registration to promote nothing")
+	}
+	assertMembersStayStopped(t, pool)
+}
+
+func TestAPromotedResumeOfAStoppedRootStartsNoMember(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	admission, _ := readmittedAdmission(t, 1)
+	runningTree(t, pool, false)
+	apply(t, pool, admission, "root-backlog", intake.DispatchIssue{Key: rmRoot, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
+		Status: "backlog", Title: "root", Rank: "B", HandedOver: handed}, admission.engine)
+	apply(t, pool, admission, "root-todo", intake.DispatchIssue{Key: rmRoot, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated",
+		Status: "todo", Title: "root", Rank: "B", HandedOver: handed}, admission.engine)
+	apply(t, pool, admission, "active-done", intake.DispatchIssue{Key: rmActive, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
+		Status: "done", Title: rmActive, Rank: "A"}, admission.engine)
+	if !holdsSlot(t, pool, rmRoot) {
+		t.Fatalf("premise: the slots after %s's done = %#v, want %s promoted onto one, so its owed members return in this pass", rmActive, slots(t, pool), rmRoot)
+	}
+	for _, key := range rmMembers {
+		if starts := memberStarts(t, pool, key); len(starts) != 0 {
+			t.Errorf("the promotion of %s's resume started %+v of %s, which its stop left: a parent resume does not resume its descendants", rmRoot, starts, key)
+		}
 	}
 	assertMembersStayStopped(t, pool)
 }

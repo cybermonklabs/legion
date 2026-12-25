@@ -273,7 +273,6 @@ var closeDoorSites = map[string]string{
 	"beginLinger: endTaskWithLeave":                             "b: end the root's task",
 	"stopMembers: endTaskWithLeave":                             "b: end the task of each member a stop reaches",
 	"stopTreesBeneath: leave(status)":                           "b: stop each tree beneath the stopped issue with its status",
-	"leaveOnLabelRemoval: leave(fact.Status)":                   "b: a label removal stops a running issue as a backlog does; Dispatch lets only a person or the controller remove it",
 	"leaveUnderOperator: endTaskWithLeave":                      "b: leave a root of the operator's tree",
 	"endTaskWithLeave: endTasks(phase.Done, status)":            "b: end the tasks on leave",
 	"endTasks: moveTask(to, leaveState(s.walk, status))":        "b: move to done on leave or verifying when a change ends",
