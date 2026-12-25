@@ -567,6 +567,7 @@ module lease_schedules {
     startAt(GENERATION_SERVING_NOW)
       .then(recreateBucket)
       .then(startRaise)
+      .expect(world.object == { generation: 3, state: "moving", from: 0, stamp: NO_STAMP })
       .then(moveBegin)
       .expect(world.object.generation == 3 and world.object.from == 0)
       .then(moveCopy)
@@ -586,6 +587,20 @@ module lease_schedules {
       .expect(outcome.result == "copied" and lease == recoveredLease(2) and ledger.pairs == [FIRST_PAIR, { generation: 2, count: 0 }])
       .then(moveServe(1))
       .expect(replicas.serving and lease.pair == { generation: 2, count: 0 } and lease.side == "listener" and lease.conservative)
+
+  // After an outside writer rolls the object back to generation 1's serving value, the start
+  // raises the object it read by one, to 2; the move's first step finds no key above generation 2
+  // apart from its own, so it resumes generation 2, whose complete key the bucket holds.
+  run generationRollbackStartRaisesByOneTest =
+    startAt(GENERATION_SERVING_NOW)
+      .then(rollbackObject(FIRST_OBJECT))
+      .then(startRaise)
+      .expect(world.object == { generation: 2, state: "moving", from: 0, stamp: NO_STAMP })
+      .then(moveBegin)
+      .expect(world.object == { generation: 2, state: "moving", from: 1, stamp: NO_STAMP } and bucket.stamp == movingStamp(2))
+      .then(moveResume)
+      .then(moveServe(1))
+      .expect(replicas.serving and world.object.generation == 2 and lease.pair == { generation: 2, count: 1 })
 
   // An expiry decided again after a rollback to a pre-claim lease finds its publication's stored
   // marker under its stable id and writes no second one.

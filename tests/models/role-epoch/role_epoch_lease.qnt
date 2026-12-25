@@ -19,7 +19,7 @@ module role_epoch_lease_steps {
   import lease_inputs.* from "./lease_inputs"
   import lease_scan.* from "./lease_scan"
 
-  pure val FOCI = Set("legacy", "migrate", "generation", "receipts", "expiry", "refusal", "retain", "recover", "inputs", "owner", "exposure", "scan")
+  pure val FOCI = ["legacy", "migrate", "generation", "receipts", "expiry", "refusal", "retain", "recover", "inputs", "owner", "exposure", "scan"]
 
   // The concern a trace exercises.
   var focus: str
@@ -433,10 +433,12 @@ module role_epoch_lease_steps {
 }
 
 // The main module: each trace takes one focus at its start. It names every property and witness
-// itself, as the manifest's checks read them.
+// itself, as the manifest's checks read them. It draws the focus as an index into FOCI, not from a
+// set of names: under the pinned Rust evaluator, the set draw makes some counterexamples of a focus
+// far rarer than the traces of that focus alone reach them.
 module role_epoch_lease {
   import role_epoch_lease_steps as S
-  action init = { nondet f = S::FOCI.oneOf() S::initFocus(f) }
+  action init = { nondet i = 0.to(S::FOCI.length() - 1).oneOf() S::initFocus(S::FOCI[i]) }
   action step = S::step
 
   val noFormerHolderAfterTheNewHoldersFirstCommit = S::noFormerHolderAfterTheNewHoldersFirstCommit

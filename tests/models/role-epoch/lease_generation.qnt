@@ -1,6 +1,6 @@
 // The holder generation behind the object interface: the start serves only when the object's and
-// the bucket's stamps agree and otherwise raises the generation above every generation the
-// bucket's keys name; the move puts its moving stamp, copies from the highest complete
+// the bucket's stamps agree and otherwise raises the object's generation by one; the move raises
+// it above every generation the bucket names, puts its moving stamp, copies from the highest complete
 // generation, and each helper acknowledges complete with a serving stamp under its own attempt's
 // nonce, puts it by a compare-and-set on that moving stamp and writes the object serving by a
 // Replace of the copy it read. After a recreation, a move with no complete source is a recovery.
@@ -18,7 +18,7 @@ module lease_generation {
   pure def keyGenerations(b: Bucket): Set[int] = b.generations.keys()
   // The generations that the bucket names: those of its keys and that of its stamp value.
   pure def namedGenerations(b: Bucket): Set[int] = keyGenerations(b).union(Set(b.stamp.gen))
-  // The start's raise: one Replace of the object to a generation above the object's and above
+  // The operator's advance at a restore: a Replace to a generation above the object's and above
   // every generation that the bucket names.
   pure def raisedGeneration(o: GenObject, b: Bucket): int = max2(o.generation, maxOf(namedGenerations(b))) + 1
   // A move's source: the highest generation below g whose complete key the bucket holds, or 0.
@@ -46,9 +46,9 @@ module lease_generation {
   }
 
   // The object is serving and the bucket's stamp differs or is absent: the bucket was recreated or
-  // restored, and the start raises the generation and leaves the object moving.
+  // restored, and the start raises the object's generation by one, moving, from and stamp cleared.
   action startRaise: bool = {
-    val o = { generation: raisedGeneration(world.object, bucket), state: "moving", from: 0, stamp: world.object.stamp }
+    val o = { generation: world.object.generation + 1, state: "moving", from: 0, stamp: NO_STAMP }
     all {
       not(replicas.serving),
       world.object.state == "serving",
