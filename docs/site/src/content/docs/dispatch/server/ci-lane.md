@@ -218,8 +218,9 @@ So before the first serve in a deployment, and before any release that deletes t
    Count Dispatch's GitHub requests by object, for the caller `ci_repair` alone, so the legacy loops' reads stay out of the count.
    It passes when the CI intake records the gap, each missed object's state in the record matches GitHub's, each missed object is read exactly once, an object whose copy Dispatch had read before the outage is read not at all, and the count holds after a restart of Dispatch and its next repair pass.
    The gap also leaves each commit status stored before it reading `status_before_lane_gap`, so a head reads whole again only after `ci-backfill --statuses-only`, whose reads count under `ci_backfill`, not `ci_repair`.
-   The run includes two controls that must fail it: a second read of a missed object, and the repair turned off.
-   The repair's limit also drains, inside the receipts' 72 hours, the objects of an outage that loses one hour at the busiest hour's object count; a test of that drain at the deployed limit and pass interval is part of the proof.
+   The run includes two controls, each of which must fail it on its own named check, not on a setup error: a second read of a missed object, and the repair turned off.
+   It also passes only when a test at the deployed repair limit and pass interval drains the objects of an outage that loses one hour at the busiest hour's object count before their receipts expire: a receipt's 72 hours count from when it was stored, so after an outage of 12 hours and one hour the earliest objects have about 59 hours left.
+   Record that test's object count, limit, pass interval and drain time.
 
 ## An outage nobody planned
 
