@@ -105,7 +105,6 @@ func TestTheCloseOfTheLastRecordedPullRequestReadsTheBranchAgain(t *testing.T) {
 				}
 				return kinds, len(kinds) == 0
 			})
-			// The span is the test's subject: no second notice of the close may come over it.
 			testwait.Holds(liveSettle, 100*time.Millisecond, func() bool {
 				return len(r.architectNotices(r.key, "pr-closed-others-open"))+len(r.architectNotices(r.key, "pr-closed-unmerged")) > 1
 			})

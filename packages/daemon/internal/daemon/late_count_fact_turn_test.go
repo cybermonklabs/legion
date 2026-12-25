@@ -108,7 +108,6 @@ func TestCountingLateFinalsWaitsForTheFactGateWithoutHoldingAPoolConnection(t *t
 		t.Fatalf("with %d late counts behind a held barrier, %d pool connections were queued on the barrier at once, want exactly 1: the gate keeps only its holder on a connection and the rest wait for the gate holding none", counts, queued)
 	}
 
-	// The span is the test's subject: no second count may queue on the barrier over it.
 	var waiters int
 	if testwait.Holds(time.Second, 10*time.Millisecond, func() bool {
 		waiters = barrierWaiters()
