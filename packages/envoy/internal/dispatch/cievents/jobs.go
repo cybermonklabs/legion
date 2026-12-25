@@ -32,7 +32,12 @@ func init() { Register(WorkflowJobHandler()) }
 // with no body.
 func WorkflowJobHandler() Handler {
 	return Handler{Kind: contracts.GithubWorkflowJob, Effect: workflowJobEffect, Version: 1, Apply: applyWorkflowJob,
-		Lock: lockWorkflowJobs}
+		Lock: lockWorkflowJobs, Head: workflowJobHead}
+}
+
+func workflowJobHead(msg Message) (string, string, bool) {
+	in, ok, err := jobMessageOf(msg)
+	return in.repo, in.sha, ok && err == nil
 }
 
 type jobRow struct {

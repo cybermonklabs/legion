@@ -358,7 +358,15 @@ func madeAfter(source *time.Time, cutoff time.Time) bool {
 // after the row's, or the row has none: a cover ends the head's holds whose position is before its
 // own (HoldHead), so a later cover ends a hold written after an earlier one.
 func LaneStartCoverHandler() Handler {
-	return Handler{Kind: contracts.GithubLaneStartCoverKind, Effect: laneStartCoverEffect, Version: 1, Apply: applyLaneStartCover}
+	return Handler{Kind: contracts.GithubLaneStartCoverKind, Effect: laneStartCoverEffect, Version: 1, Apply: applyLaneStartCover,
+		Head: laneStartCoverHead}
+}
+
+func laneStartCoverHead(msg Message) (string, string, bool) {
+	if r := msg.Repair; r != nil {
+		return r.Repo, r.HeadSHA, true
+	}
+	return "", "", false
 }
 
 var errNotLaneStartCover = errors.New("cievents: a lane_start_cover message is no cold-start read with a body")

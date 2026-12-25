@@ -47,7 +47,13 @@ func init() { Register(StatusHandler()) }
 // statuses takes their locks in the one order every batch takes them, and two batches never
 // deadlock on them.
 func StatusHandler() Handler {
-	return Handler{Kind: contracts.GithubStatusKind, Effect: statusEffect, Version: 1, Apply: applyStatus, Lock: lockStatuses}
+	return Handler{Kind: contracts.GithubStatusKind, Effect: statusEffect, Version: 1, Apply: applyStatus, Lock: lockStatuses,
+		Head: statusHead}
+}
+
+func statusHead(msg Message) (string, string, bool) {
+	in, err := incomingStatusOf(msg)
+	return in.repo, in.sha, err == nil
 }
 
 type statusKey struct{ repo, sha, context string }

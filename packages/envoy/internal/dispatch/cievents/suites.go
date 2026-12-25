@@ -46,7 +46,13 @@ func init() { Register(CheckSuiteHandler()) }
 //
 // Version 2 adds the stub rows, which it derives from no stored row.
 func CheckSuiteHandler() Handler {
-	return Handler{Kind: contracts.GithubCheckSuite, Effect: checkSuiteEffect, Version: 2, Apply: applyCheckSuite, Lock: lockCheckSuites}
+	return Handler{Kind: contracts.GithubCheckSuite, Effect: checkSuiteEffect, Version: 2, Apply: applyCheckSuite, Lock: lockCheckSuites,
+		Head: checkSuiteHead}
+}
+
+func checkSuiteHead(msg Message) (string, string, bool) {
+	in, err := incomingSuiteOf(msg)
+	return in.repo, in.sha, err == nil
 }
 
 func lockCheckSuites(ctx context.Context, tx pgx.Tx, msgs []Message) error {

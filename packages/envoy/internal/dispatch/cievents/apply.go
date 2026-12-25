@@ -321,10 +321,18 @@ func decodeRaw(raw Raw) decoded {
 
 // ApplyAlone applies raw as ApplyBatch would, in tx of its own, except that any error of its apply
 // parks it poison with the error text: it is a message the server has delivered so often that its
-// apply is taken to fail every time (D6, a message delivered 5 times). An error is returned only
-// where the park itself fails.
+// apply is taken to fail every time (D6, a message delivered 5 times). Before any row it takes the
+// hold lock of the head the message names (lockHeads), so it waits for a batch that holds that head
+// rather than lock a row the batch waits for. An error is returned only where that lock or the park
+// itself fails.
 func ApplyAlone(ctx context.Context, tx pgx.Tx, registry *Registry, raw Raw) (Result, error) {
-	return applyOne(ctx, tx, registry, decodeRaw(raw), true)
+	d := decodeRaw(raw)
+	if d.err == nil {
+		if err := lockHeads(ctx, tx, registry, []Message{d.msg}); err != nil {
+			return Result{Kind: d.msg.Kind}, err
+		}
+	}
+	return applyOne(ctx, tx, registry, d, true)
 }
 
 func applyOne(ctx context.Context, tx pgx.Tx, registry *Registry, d decoded, parkAny bool) (Result, error) {

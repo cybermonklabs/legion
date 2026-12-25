@@ -1,6 +1,7 @@
 package cievents
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -61,13 +62,39 @@ type Applied struct {
 func (a Applied) EvidenceChanged() bool { return a.Changed || a.evidenceChanged }
 
 // Handler applies one kind; several may register on a kind, each under its own effect name, the
-// claim of a message's apply in applied_deliveries (delivery_id, effect).
+// claim of a message's apply in applied_deliveries (delivery_id, effect). Head, where set, answers
+// the head (repository and commit) whose CI rows or holds a message of the kind writes: the intake
+// takes the hold lock of each head a transaction's messages name before any row lock (lockHeads).
 type Handler struct {
 	Kind, Effect string
 	Version      int
 	Apply        func(ctx context.Context, tx pgx.Tx, msg Message) (Applied, error)
 	Rederive     func(ctx context.Context, pool *store.Pool) error
 	Lock         func(ctx context.Context, tx pgx.Tx, msgs []Message) error
+	Head         func(msg Message) (repo, sha string, ok bool)
+}
+
+type headKey struct{ repo, sha string }
+
+func lockHeads(ctx context.Context, tx pgx.Tx, registry *Registry, msgs []Message) error {
+	var heads []headKey
+	for _, msg := range msgs {
+		for _, handler := range registry.Handlers(msg.Kind) {
+			if handler.Head == nil {
+				continue
+			}
+			if repo, sha, ok := handler.Head(msg); ok && repo != "" && sha != "" {
+				heads = append(heads, headKey{strings.ToLower(repo), sha})
+			}
+		}
+	}
+	slices.SortFunc(heads, func(a, b headKey) int { return cmp.Or(strings.Compare(a.repo, b.repo), strings.Compare(a.sha, b.sha)) })
+	for _, head := range slices.Compact(heads) {
+		if err := lockHeadHoldsOf(ctx, tx, head.repo, head.sha); err != nil {
+			return fmt.Errorf("cievents: lock the holds of %s@%s: %w", head.repo, head.sha, err)
+		}
+	}
+	return nil
 }
 
 func lockBatch(ctx context.Context, tx pgx.Tx, registry *Registry, batch []decoded) error {

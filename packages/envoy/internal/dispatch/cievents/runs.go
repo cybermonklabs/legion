@@ -58,7 +58,13 @@ func init() { Register(CheckRunHandler()) }
 // Version 2 adds the stub rows and the listing's attempt, which it derives from no stored row: the
 // repair reads the rows stored before it through ci_repair_needs as they stand.
 func CheckRunHandler() Handler {
-	return Handler{Kind: contracts.GithubCheckRun, Effect: checkRunEffect, Version: 2, Apply: applyCheckRun, Lock: lockCheckRuns}
+	return Handler{Kind: contracts.GithubCheckRun, Effect: checkRunEffect, Version: 2, Apply: applyCheckRun, Lock: lockCheckRuns,
+		Head: checkRunHead}
+}
+
+func checkRunHead(msg Message) (string, string, bool) {
+	in, err := incomingOf(msg)
+	return in.repo, in.sha, err == nil
 }
 
 func lockCheckRuns(ctx context.Context, tx pgx.Tx, msgs []Message) error {

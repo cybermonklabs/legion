@@ -44,7 +44,13 @@ func init() { Register(WorkflowRunHandler()) }
 //   - Every message writes the attempt's facts by facts.go's rules (laneFacts, rowFacts), as every
 //     kind's handler does.
 func WorkflowRunHandler() Handler {
-	return Handler{Kind: contracts.GithubWorkflowRun, Effect: workflowRunEffect, Version: 1, Apply: applyWorkflowRun, Lock: lockWorkflowRuns}
+	return Handler{Kind: contracts.GithubWorkflowRun, Effect: workflowRunEffect, Version: 1, Apply: applyWorkflowRun, Lock: lockWorkflowRuns,
+		Head: workflowRunHead}
+}
+
+func workflowRunHead(msg Message) (string, string, bool) {
+	in, err := incomingAttemptOf(msg)
+	return in.repo, in.sha, err == nil
 }
 
 type attemptKey struct {
