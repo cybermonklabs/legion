@@ -840,9 +840,12 @@ func (c patchCase) carryJJ(t *testing.T, prepared patchFixture) patchRun {
 	if c.checkout != nil {
 		c.checkout(t, dir)
 	}
-	r := patchRun{f: origin, dir: dir, jj: true,
-		head:     testrepo.JJ(t, dir, "log", "--no-graph", "-r", "branch@origin", "-T", "commit_id"),
-		upstream: testrepo.JJ(t, dir, "log", "--no-graph", "-r", "move@origin", "-T", "commit_id")}
+	refs := map[string]string{}
+	for line := range strings.Lines(remote) {
+		oid, ref, _ := strings.Cut(strings.TrimSpace(line), " ")
+		refs[ref] = oid
+	}
+	r := patchRun{f: origin, dir: dir, jj: true, head: refs["refs/heads/branch"], upstream: refs["refs/heads/move"]}
 	r.out = patchCarry(t, c.exit(), "-C", dir, "move@origin")
 	if after := testrepo.Git(t, origin.dir, "show-ref"); after != remote {
 		t.Fatalf("the carry pushed to the fixture remote:\nbefore %s\nafter %s", remote, after)
