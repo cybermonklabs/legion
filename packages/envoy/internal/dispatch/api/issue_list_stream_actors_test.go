@@ -35,9 +35,8 @@ func TestAStreamRetainsOnlyItsCurrentBlocksActors(t *testing.T) {
 		t.Fatal(err)
 	}
 	stream := issueStream{
-		blockSize: 2,
-		issues:    make([]displaymodel.IssueSummary, 0, 2),
-		actors:    make(actorDecodeCache),
+		issues: make([]displaymodel.IssueSummary, 0, 2),
+		actors: make(actorDecodeCache),
 	}
 	stream.targets = stream.row.targets()
 	for block := range 3 {

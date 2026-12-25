@@ -300,9 +300,9 @@ var SetListEnd = regexp.MustCompile(`(?i)\b(?:from|where|returning)\b`)
 
 var assignedColumn = regexp.MustCompile(`^[a-z_][a-z0-9_$]*$`)
 
-// SplitOutside splits text at each comma outside quotes, comments and parentheses, as PostgreSQL
-// reads a list, and stops at the list's end at its own depth: a match of stop, a closing
-// parenthesis or a semicolon. It answers the items and the index it stopped at.
+// SplitOutside splits text at each comma outside strings, quoted names, comments and parentheses,
+// as PostgreSQL reads a list, and stops at the list's end at its own depth: a match of stop, a
+// closing parenthesis or a semicolon. It answers the items and the index it stopped at.
 func SplitOutside(text string, stop *regexp.Regexp) ([]string, int) {
 	ends := map[int]bool{}
 	if stop != nil {
@@ -313,13 +313,11 @@ func SplitOutside(text string, stop *regexp.Regexp) ([]string, int) {
 	var parts []string
 	depth, start := 0, 0
 	for index := 0; index < len(text); index++ {
-		if end, comment := commentEnd(text, index); comment {
+		if end, found, _ := TokenEnd(text, index); found {
 			index = end - 1
 			continue
 		}
 		switch char := text[index]; {
-		case char == '\'' || char == '"':
-			index = closingQuote(text, index)
 		case char == '(':
 			depth++
 		case char == ')' && depth > 0:
@@ -336,9 +334,10 @@ func SplitOutside(text string, stop *regexp.Regexp) ([]string, int) {
 }
 
 // AssignedColumns names the columns an assignment's target sets, in lower case and unquoted: one
-// column, or each column of a parenthesized row. It answers nil for a target it cannot read.
+// column, or each column of a parenthesized row, read without the target's comments. It answers
+// nil for a target it cannot read.
 func AssignedColumns(target string) []string {
-	target = strings.TrimSpace(target)
+	target = strings.TrimSpace(WithoutComments(target))
 	if strings.HasPrefix(target, "(") && strings.HasSuffix(target, ")") {
 		target = target[1 : len(target)-1]
 	}
@@ -357,23 +356,21 @@ func AssignedColumns(target string) []string {
 	return columns
 }
 
-// WithoutComments answers text with each comment outside a quoted string, -- to its line's end and
-// /* to its matching */, nested as PostgreSQL nests them, replaced by one space.
+// WithoutComments answers text with each comment outside a string or a quoted name, -- to its
+// line's end and /* to its matching */, nested as PostgreSQL nests them, replaced by one space.
 func WithoutComments(text string) string {
 	var kept strings.Builder
 	start := 0
 	for index := 0; index < len(text); index++ {
-		if text[index] == '\'' || text[index] == '"' {
-			index = closingQuote(text, index)
+		end, found, comment := TokenEnd(text, index)
+		if !found {
 			continue
 		}
-		end, comment := commentEnd(text, index)
-		if !comment {
-			continue
+		if comment {
+			kept.WriteString(text[start:index])
+			kept.WriteByte(' ')
+			start = end
 		}
-		kept.WriteString(text[start:index])
-		kept.WriteByte(' ')
-		start = end
 		index = end - 1
 	}
 	if start == 0 {
@@ -381,6 +378,42 @@ func WithoutComments(text string) string {
 	}
 	kept.WriteString(text[start:])
 	return kept.String()
+}
+
+// TokenEnd reads the token of SQL text that starts at text[at] as PostgreSQL's lexer does, where
+// that token can hold a comma, a parenthesis, a quote or a comment's opener of its own: a string
+// ('...', or E'...' with backslash escapes), a quoted name ("..."), a dollar-quoted string
+// ($$...$$ or $tag$...$tag$, never a parameter such as $1) or a comment (-- or a nested /* */).
+// It answers the index just after that token, whether one starts at text[at], and whether it is a
+// comment. An unterminated token runs to the text's end.
+func TokenEnd(text string, at int) (int, bool, bool) {
+	if end, comment := commentEnd(text, at); comment {
+		return end, true, true
+	}
+	switch text[at] {
+	case '"':
+		return closingQuote(text, at, false) + 1, true, false
+	case '\'':
+		escaped := at > 0 && (text[at-1] == 'e' || text[at-1] == 'E') && (at == 1 || !identifierByte(text[at-2]))
+		return closingQuote(text, at, escaped) + 1, true, false
+	case '$':
+		if at > 0 && identifierByte(text[at-1]) {
+			return 0, false, false
+		}
+		tag := at + 1
+		for tag < len(text) && (text[tag] == '_' || text[tag] >= 0x80 || isLetter(text[tag]) || tag > at+1 && isDigit(text[tag])) {
+			tag++
+		}
+		if tag == len(text) || text[tag] != '$' {
+			return 0, false, false
+		}
+		delimiter := text[at : tag+1]
+		if closing := strings.Index(text[tag+1:], delimiter); closing >= 0 {
+			return tag + 1 + closing + len(delimiter), true, false
+		}
+		return len(text), true, false
+	}
+	return 0, false, false
 }
 
 func commentEnd(text string, at int) (int, bool) {
@@ -410,16 +443,25 @@ func commentEnd(text string, at int) (int, bool) {
 	return 0, false
 }
 
-func closingQuote(text string, open int) int {
+func closingQuote(text string, open int, escaped bool) int {
 	for index := open + 1; index < len(text); index++ {
-		if text[index] != text[open] {
-			continue
-		}
-		if index+1 < len(text) && text[index+1] == text[open] {
+		switch {
+		case escaped && text[index] == '\\':
 			index++
-			continue
+		case text[index] != text[open]:
+		case index+1 < len(text) && text[index+1] == text[open]:
+			index++
+		default:
+			return index
 		}
-		return index
 	}
-	return len(text)
+	return len(text) - 1
 }
+
+func identifierByte(char byte) bool {
+	return char == '_' || char == '$' || char >= 0x80 || isLetter(char) || isDigit(char)
+}
+
+func isLetter(char byte) bool { return 'a' <= char && char <= 'z' || 'A' <= char && char <= 'Z' }
+
+func isDigit(char byte) bool { return '0' <= char && char <= '9' }

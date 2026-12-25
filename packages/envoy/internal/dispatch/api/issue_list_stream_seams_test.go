@@ -17,6 +17,11 @@ func setIssueStreamBlocks(served *server, first, largest int) bool {
 	return true
 }
 
+func setIssueStreamExplainSettings(settings *[]string) bool {
+	*settings = append(*settings, "set local work_mem = '"+issueStreamWorkMem+"'")
+	return true
+}
+
 func setIssueStreamBound(served *server, bound time.Duration) bool {
 	served.deps.IssueStreamBound = bound
 	return true

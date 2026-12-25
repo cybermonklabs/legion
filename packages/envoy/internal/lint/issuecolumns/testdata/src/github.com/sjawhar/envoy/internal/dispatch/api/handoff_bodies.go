@@ -17,6 +17,7 @@ func planted(exec func(string, ...any), tx pgx.Conn, columns []string, key, stat
 	exec("UPDATE issues SET status = $2 WHERE key = $1", key, status)                               // want `^issuecolumns: internal/dispatch/api/handoff_bodies\.go writes an issue's status, labels or parent \("update issues set status = \$2 where key = \$1"\)`
 	exec("update issues as i set title = $3, labels = $2 where i.key = $1", key, labels, title)     // want `^issuecolumns: .* writes an issue's status, labels or parent`
 	exec("update only public.issues set parent_key = $2 where key = $1", key, parent)               // want `^issuecolumns: .* writes an issue's status, labels or parent`
+	exec("update \"issues\" set status = $2 where key = $1", key, status)                           // want `^issuecolumns: .* writes an issue's status, labels or parent`
 	exec("insert into issues (key, project_key, parent_key) values ($1, $2, $3)", key, "A", parent) // want `^issuecolumns: .* writes an issue's status, labels or parent`
 	exec("COPY issues (key, labels) FROM STDIN")                                                    // want `^issuecolumns: .* writes an issue's status, labels or parent`
 	tx.CopyFrom(nil, pgx.Identifier{"issues"}, []string{"key", "status"}, nil)                      // want `^issuecolumns: .* writes an issue's status, labels or parent \(a CopyFrom into issues\)`
@@ -60,6 +61,11 @@ func moved(exec func(string, ...any), key, project, title, target string) {
 	set("project_key", project)                                                                                                                          // want `^issuecolumns: .* changes an existing issue's key or project_key \(set\("project_key", \.\.\.\)\)`
 	set("key", target)                                                                                                                                   // want `^issuecolumns: .* changes an existing issue's key or project_key \(set\("key", \.\.\.\)\)`
 	set("PROJECT_KEY", project)                                                                                                                          // want `^issuecolumns: .* changes an existing issue's key or project_key \(set\("PROJECT_KEY", \.\.\.\)\)`
+	set("\"project_key\"", project)                                                                                                                      // want `^issuecolumns: .* changes an existing issue's key or project_key \(set\("\\"project_key\\"", \.\.\.\)\)`
+	exec("update issues set title = $$/*$$, project_key = $1 where key = $2", project, key)                                                              // want `^issuecolumns: .* changes an existing issue's key or project_key`
+	exec("update issues set title = $t$ /* $t$, project_key = $1 where key = $2", project, key)                                                          // want `^issuecolumns: .* changes an existing issue's key or project_key`
+	exec("update issues set title = E'it\\'s /*', project_key = $1 where key = $2", project, key)                                                        // want `^issuecolumns: .* changes an existing issue's key or project_key`
+	exec("update issues as \"i\" set project_key = $1 where \"i\".key = $2", project, key)                                                               // want `^issuecolumns: .* changes an existing issue's key or project_key`
 	set("title", title)                                                                                                                                  // allowed: another column
 	exec("update issues set title = $2 where key = $1", key, title)                                                                                      // allowed: the key only picks the row
 	exec("update issues set title = (select d.title from drafts d where d.key = $1) where key = $1", key)                                                // allowed: a subquery's key
@@ -68,4 +74,6 @@ func moved(exec func(string, ...any), key, project, title, target string) {
 	exec("update issues set (title, rank) = ($2, $3) where key = $1", key, title, target)                                                                // allowed: a row form of other columns
 	exec("update issues set title = $2 /* , key = $3 */ where key = $1", key, title, target)                                                             // allowed: a comment's look-alike
 	exec("update issues set title = '-- , key = 1' where key = $1", key)                                                                                 // allowed: a string's look-alike
+	exec("update issues set title = $$, project_key = 1$$ where key = $1", key)                                                                          // allowed: a dollar string's look-alike
+	exec("update issues set title = E'it\\', project_key = 1' where key = $1", key)                                                                      // allowed: an escape string's look-alike
 }

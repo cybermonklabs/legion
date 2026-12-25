@@ -72,7 +72,8 @@ body: |-
   The unpaged `GET /api/v1/issues` of the present (no `as_of`)
   and with no judged `route_status` (`live`, `holder_unresponsive` or `no_holder`) streams its
   body from one snapshot, with the bytes it answered before, reading 500 rows in its first fetch
-  and twice as many in each next one up to 4,000, under `DISPATCH_ISSUE_STREAM_BOUND`
+  and twice as many in each next one up to 4,000, with `work_mem` set to 16 MB for its own
+  transaction so that the largest project's sort stays in memory, under `DISPATCH_ISSUE_STREAM_BOUND`
   (default `130s`), but for the list of one priority (`advances=<id>`) once the server reads its
   stored order, which answers whole; a failure after its first write, a stored row it cannot
   resolve among them, ends the body early. On
@@ -87,7 +88,10 @@ body: |-
   judged on the read limits over the whole window. A form's original value set completes an
   ordered pass; added sets cover their first and last pages by offset strides. A request marked
   closed by its client remains a 4xx in the request duration histogram even if its handler then
-  panics.
+  panics. The database refuses, with `check_violation`, an update of an issue's `key` or
+  `project_key` that leaves its key outside its project's key (the trigger
+  `issues_key_has_project_prefix`), and its migration refuses to finish while a stored issue breaks
+  that rule.
 time: 2026-12-03T22:44:33Z
 custom:
     Issue: pr6938

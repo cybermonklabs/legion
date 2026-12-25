@@ -55,7 +55,7 @@ var statusLabelsOrParentWrite = append(issueroute.ColumnWrites("("+judgedIssueCo
 	regexp.MustCompile(`^\s?(`+judgedIssueColumns+`)\s+=\s+`))
 
 var issueUpdateSets = []*regexp.Regexp{
-	regexp.MustCompile(`\bupdate\s+(only\s+)?` + sqltext.TablePattern("issues") + `(\s+(as\s+)?\w+)?\s+set\b`),
+	regexp.MustCompile(`\bupdate\s+(only\s+)?` + sqltext.TablePattern("issues") + `(\s+(as\s+)?(\w+|"[^"]+"))?\s+set\b`),
 	regexp.MustCompile(`\binsert\s+into\s+` + sqltext.TablePattern("issues") + `[^;]*?\bdo\s+update\s+set\b`),
 }
 
@@ -148,8 +148,8 @@ func writesIn(file sqltext.File) []write {
 		}
 	}
 	for _, set := range issueroute.SetCalls(file.Syntax) {
-		if judgedIssueColumn(strings.ToLower(set.Column)) {
-			found = append(found, write{at: set.Call.Pos(), what: "set(" + strconv.Quote(set.Column) + ", ...)"})
+		if judgedIssueColumn(set.Column) {
+			found = append(found, write{at: set.Call.Pos(), what: "set(" + strconv.Quote(set.Written) + ", ...)"})
 		}
 	}
 	ast.Inspect(file.Syntax, func(node ast.Node) bool {
@@ -180,8 +180,8 @@ func identityWritesIn(folded *sqltext.Result, file sqltext.File) []write {
 		}
 	}
 	for _, set := range issueroute.SetCalls(file.Syntax) {
-		if identityColumn(strings.ToLower(set.Column)) {
-			found = append(found, write{at: set.Call.Pos(), what: "set(" + strconv.Quote(set.Column) + ", ...)"})
+		if identityColumn(set.Column) {
+			found = append(found, write{at: set.Call.Pos(), what: "set(" + strconv.Quote(set.Written) + ", ...)"})
 		}
 	}
 	return found

@@ -163,14 +163,21 @@ func judgeRefs(pass *analysis.Pass, folded *sqltext.Result, files map[string]*as
 }
 
 func writesTheRevision(statement string) bool {
-	lowered := strings.ToLower(statement)
+	lowered := strings.ToLower(strings.TrimSpace(sqltext.WithoutComments(statement)))
 	rest := lowered[strings.Index(lowered, "document_block_versions")+len("document_block_versions"):]
 	if !strings.HasPrefix(lowered, "insert") {
 		set, found := sqlTopLevel(rest, "set")
 		return !found || setWritesTheRevision(rest[set+len("set"):])
 	}
-	columns, listed := sqlParenthesized(rest[len(sqlInsertAlias.FindString(rest)):])
-	if !listed || slices.ContainsFunc(sqlList(columns), isVersionColumn) {
+	list := strings.TrimSpace(rest[len(sqlInsertAlias.FindString(rest)):])
+	if !strings.HasPrefix(list, "(") {
+		return true
+	}
+	names, end := sqltext.SplitOutside(list[1:], nil)
+	if 1+end == len(list) || list[1+end] != ')' {
+		return true
+	}
+	if columns := sqltext.AssignedColumns(strings.Join(names, ",")); columns == nil || slices.Contains(columns, "version") {
 		return true
 	}
 	conflict, found := sqlTopLevel(rest, "conflict")
@@ -193,65 +200,30 @@ func setWritesTheRevision(s string) bool {
 			return true
 		}
 		columns := sqltext.AssignedColumns(target)
+		if columns == nil {
+			return true
+		}
 		if !strings.HasPrefix(strings.TrimSpace(target), "(") {
-			if len(columns) == 1 && columns[0] == "version" && strings.TrimSpace(value) != "null" {
+			if columns[0] == "version" && strings.TrimSpace(value) != "null" {
 				return true
 			}
 			continue
 		}
-		if columns == nil || slices.Contains(columns, "version") {
+		if slices.Contains(columns, "version") {
 			return true
 		}
 	}
 	return false
 }
 
-func isVersionColumn(name string) bool {
-	return strings.Trim(name, `"`) == "version"
-}
-
-func sqlParenthesized(s string) (string, bool) {
-	s = strings.TrimSpace(s)
-	if !strings.HasPrefix(s, "(") {
-		return "", false
-	}
-	end, _ := sqlTopLevel(s[1:])
-	if 1+end == len(s) || s[1+end] != ')' {
-		return "", false
-	}
-	return s[1 : 1+end], true
-}
-
-func sqlList(s string, ends ...string) []string {
-	end, _ := sqlTopLevel(s, ends...)
-	s = s[:end]
-	var items []string
-	for {
-		comma, found := sqlTopLevel(s, ",")
-		items = append(items, strings.TrimSpace(s[:comma]))
-		if !found {
-			return items
-		}
-		s = s[comma+1:]
-	}
-}
-
 func sqlTopLevel(s string, words ...string) (int, bool) {
 	depth := 0
 	for i := 0; i < len(s); i++ {
+		if end, found, _ := sqltext.TokenEnd(s, i); found {
+			i = end - 1
+			continue
+		}
 		switch c := s[i]; {
-		case c == '\'' || c == '"':
-			end := strings.IndexByte(s[i+1:], c)
-			if end < 0 {
-				return len(s), false
-			}
-			i += end + 1
-		case strings.HasPrefix(s[i:], "--"):
-			end := strings.IndexByte(s[i:], '\n')
-			if end < 0 {
-				return len(s), false
-			}
-			i += end
 		case c == '(':
 			depth++
 		case depth == 0 && (c == ')' || c == ';'):

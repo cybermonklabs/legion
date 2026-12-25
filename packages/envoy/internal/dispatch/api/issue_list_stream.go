@@ -23,6 +23,7 @@ const (
 	defaultIssueStreamBlockSize        = 500
 	defaultIssueStreamBlockCap         = 4000
 	defaultIssueStreamStatementTimeout = 30 * time.Second
+	issueStreamWorkMem                 = "16MB"
 	// DefaultIssueStreamBound is the bound of one streamed listing (Deps.IssueStreamBound): twice
 	// the longest unpaged listing of the 7 days before 2026-12-03 (60,158 ms), rounded up to a whole
 	// 10 s, so it cuts no read that succeeds today.
@@ -41,7 +42,6 @@ type issueStream struct {
 	routeStatus            string
 	roster                 routeRoster
 	now                    time.Time
-	blockSize, blockCap    int
 	issues                 []displaymodel.IssueSummary
 	row                    issueSummaryRow
 	targets                []any
@@ -65,12 +65,9 @@ func (s *server) streamIssues(w http.ResponseWriter, r *http.Request, listing st
 
 	stream := &issueStream{
 		s: s, w: w, r: r, line: line, listing: listing, arguments: arguments, routeStatus: routeStatus,
-		roster:    s.routeRosterOrUnknown(r.Context()),
-		now:       s.clock().Now(),
-		blockSize: cmp.Or(s.issueStreamBlockSize, defaultIssueStreamBlockSize),
-		blockCap:  cmp.Or(s.issueStreamBlockCap, defaultIssueStreamBlockCap),
+		roster: s.routeRosterOrUnknown(ctx),
+		now:    s.clock().Now(),
 	}
-	stream.issues = make([]displaymodel.IssueSummary, 0, stream.blockSize)
 	stream.targets = stream.row.targets()
 	stream.actors = make(actorDecodeCache)
 	stream.encoder = json.NewEncoder(&stream.block)
@@ -105,7 +102,7 @@ func (stream *issueStream) run(ctx context.Context, bound time.Duration) (string
 	statementBound := cmp.Or(stream.s.issueStreamStatementTimeout, defaultIssueStreamStatementTimeout)
 	batch := &pgx.Batch{}
 	store.QueueExec(batch, "set the limits of a streamed issue listing's transaction",
-		"select set_config('cursor_tuple_fraction', '1', true), set_config('statement_timeout', $1, true), set_config('idle_in_transaction_session_timeout', $2, true)",
+		"select set_config('cursor_tuple_fraction', '1', true), set_config('statement_timeout', $1, true), set_config('idle_in_transaction_session_timeout', $2, true), set_config('work_mem', '"+issueStreamWorkMem+"', true)",
 		fmt.Sprintf("%dms", wholeMilliseconds(statementBound)), fmt.Sprintf("%dms", wholeMilliseconds(bound)))
 	store.QueueExec(batch, "declare the cursor of a streamed issue listing",
 		"declare "+issueStreamCursor+" no scroll cursor for "+stream.listing, stream.arguments...)
@@ -113,28 +110,30 @@ func (stream *issueStream) run(ctx context.Context, bound time.Duration) (string
 		return accesslog.StreamEndDatabase, err
 	}
 
-	fetch := issueStreamFetch(stream.blockSize)
+	block := cmp.Or(stream.s.issueStreamBlockSize, defaultIssueStreamBlockSize)
+	largest := cmp.Or(stream.s.issueStreamBlockCap, defaultIssueStreamBlockCap)
+	fetch := issueStreamFetch(block)
+	stream.issues = make([]displaymodel.IssueSummary, 0, block)
 	for fetches := 1; ; fetches++ {
 		if hook := stream.s.issueStreamBeforeFetch; hook != nil {
 			if err := hook(ctx, fetches, tx); err != nil {
 				return accesslog.StreamEndDatabase, err
 			}
 		}
-		block := stream.blockSize
 		issues, fetched, err := stream.fetch(ctx, tx, fetch)
 		stream.line.Fetched()
 		if err != nil {
 			return accesslog.StreamEndDatabase, err
 		}
-		if err := projectIssueSummaries(ctx, tx, issues); err != nil {
-			return accesslog.StreamEndDatabase, err
-		}
 		if fetched > 0 {
 			stream.line.RowsAfterFirstByte()
 		}
+		if err := projectIssueSummaries(ctx, tx, issues); err != nil {
+			return accesslog.StreamEndDatabase, err
+		}
 		last := fetched < block
-		if next := min(2*block, stream.blockCap); !last && next > block {
-			stream.blockSize, fetch = next, issueStreamFetch(next)
+		if next := min(2*block, largest); next > block {
+			block, fetch = next, issueStreamFetch(next)
 		}
 		if last {
 			open = false

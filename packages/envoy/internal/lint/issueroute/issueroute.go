@@ -29,10 +29,11 @@ const (
 )
 
 func ColumnWrites(columns string) []*regexp.Regexp {
+	issues := sqltext.TablePattern("issues")
 	return []*regexp.Regexp{
-		regexp.MustCompile(`\bupdate\s+(only\s+)?(public\.)?issues\b(\s+(as\s+)?\w+)?\s+set\b[^;]{0,400}?\b` + columns + `\s?=`),
-		regexp.MustCompile(`\binsert\s+into\s+(public\.)?issues\s?\([^)]*\b` + columns + `\b`),
-		regexp.MustCompile(`\bcopy\s+(public\.)?issues\s?\([^)]*\b` + columns + `\b`),
+		regexp.MustCompile(`\bupdate\s+(only\s+)?` + issues + `(\s+(as\s+)?(\w+|"[^"]+"))?\s+set\b[^;]{0,400}?"?\b` + columns + `"?\s?=`),
+		regexp.MustCompile(`\binsert\s+into\s+` + issues + `\s?\([^)]*\b` + columns + `\b`),
+		regexp.MustCompile(`\bcopy\s+` + issues + `\s?\([^)]*\b` + columns + `\b`),
 	}
 }
 
@@ -79,7 +80,7 @@ func run(pass *analysis.Pass) (any, error) {
 			continue
 		}
 		for _, set := range SetCalls(file.Syntax) {
-			if !strings.EqualFold(set.Column, "route") {
+			if set.Column != "route" {
 				continue
 			}
 			if isWriter {
@@ -123,15 +124,16 @@ func writesRoute(statement string) bool {
 	return false
 }
 
-// SetCall is a call of the PATCH's column builder, set("<column>", ...), with its column as written.
+// SetCall is a call of the PATCH's column builder, set("<column>", ...): Written is its column as
+// the literal holds it, and Column the column PostgreSQL reads from it, unquoted and folded to
+// lower case.
 type SetCall struct {
-	Call   *ast.CallExpr
-	Column string
+	Call            *ast.CallExpr
+	Column, Written string
 }
 
 // SetCalls finds each call of the PATCH's column builder in file: a call of a function named set
-// whose first argument is a string literal. PostgreSQL folds the column the builder writes
-// unquoted, so a reader compares Column without regard to case.
+// whose first argument is a string literal.
 func SetCalls(file *ast.File) []SetCall {
 	var calls []SetCall
 	ast.Inspect(file, func(node ast.Node) bool {
@@ -144,8 +146,12 @@ func SetCalls(file *ast.File) []SetCall {
 			return true
 		}
 		if literal, ok := call.Args[0].(*ast.BasicLit); ok && literal.Kind == token.STRING {
-			if column, err := strconv.Unquote(literal.Value); err == nil {
-				calls = append(calls, SetCall{Call: call, Column: column})
+			if written, err := strconv.Unquote(literal.Value); err == nil {
+				column := strings.ToLower(written)
+				if columns := sqltext.AssignedColumns(written); len(columns) == 1 {
+					column = columns[0]
+				}
+				calls = append(calls, SetCall{Call: call, Column: column, Written: written})
 			}
 		}
 		return true

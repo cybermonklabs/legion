@@ -350,6 +350,8 @@ Migration `20261224142603_issues_cross_parents` builds `issues_cross_parents` on
 The `/api/v2` list's cut of inherited `advances` starts at a reader's cut roots (`v2_cut_roots`), the issues it may read under a parent it may not, and such a parent is in a project the reader may not see, so it is in another project than the child: the cut reads this index alone, by an index-only scan, and tests each row's project and its parent's against the reader's project clause, where it probed the children of every issue of the projects the reader may not see.
 Without the include columns the planner prefers an index-only scan of every issue in `issues_project_list_order` to a heap fetch of each row's key.
 It covers `parent_key`, `key` and `project_key`, which earlier indexes cover, so an update that was heap-only stays heap-only.
+Migration `20261225135946_issues_key_has_project_prefix` makes the database guard the rule this index and `roots=` rest on: an `ENABLE ALWAYS` row trigger before an update of `key` or `project_key` on `issues` refuses, with `check_violation` on `issues_key_has_project_prefix`, a row whose key's part before its first hyphen is not its project's key, and the migration refuses to finish while a stored issue breaks it (`TestTheDatabaseRefusesAnIssueKeyOutsideItsProject`).
+An insert runs no trigger function, since the create path makes the key from the project's key, and neither does the event append, which sets neither column.
 
 **`issues` carries its own autovacuum settings.**
 Migration `20261221144802_issues_autovacuum` sets `autovacuum_vacuum_scale_factor = 0` and `autovacuum_vacuum_threshold = 100` on `issues`, so autovacuum vacuums the table once 100 of its rows are dead, whatever its size.

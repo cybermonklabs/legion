@@ -61,6 +61,7 @@ func TestIssueResolvedEqualsTheWalkAfterEveryWriteKind(t *testing.T) {
 	database := storetest.Open(t)
 	seedPriorityProject(t, database, "RES")
 	seedPriorityProject(t, database, "RESX")
+	execResolved(t, database, "turn the key-prefix guard off, since the child moves project under its old key", `alter table issues disable trigger issues_key_has_project_prefix`)
 
 	root := insertPriorityIssue(t, database, "RES", 1, nil)
 	child := insertPriorityIssue(t, database, "RES", 2, &root)

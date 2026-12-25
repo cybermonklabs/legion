@@ -58,6 +58,9 @@ func uncovered(id string) {
 	_ = "update document_blocks set seen_at = now() where id = $1"      // allowed: an update of a column no tuple projects
 	_ = "update comments set anchor = jsonb_set(anchor, '{quote}', $1)" // allowed: an update of an anchor key its tuple does not state
 	_ = "select id from document_blocks where id = $1"                  // allowed: a read
+
+	_ = "update document_blocks set seen_at = $$/*$$::timestamptz, parent_block_id = $1 where id = $2" // want `^projectionwrites: update document_blocks setting seen_at, parent_block_id \(the block's part_of tuple\) inside main\.uncovered, which no store write reaches`
+	_ = "update document_blocks set seen_at = $$, parent_block_id = 1$$::timestamptz where id = $1"    // allowed: a dollar string's look-alike
 }
 
 // anchorArtifact moves a comment's anchor to another artifact, which its anchored_to tuple states.

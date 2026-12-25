@@ -708,6 +708,7 @@ func TestARepositoryChangeAloneAdmitsALinkedHead(t *testing.T) {
 					t.Fatalf("create project WIDG: status=%d body=%s", response.Code, response.Body.String())
 				}
 				rig.exec(t, `update projects set default_repo = 'acme/widgets' where key = 'WIDG'`)
+				rig.exec(t, `alter table issues disable trigger issues_key_has_project_prefix`)
 			},
 			after: func(t *testing.T, rig *checkStatesRig) {
 				rig.exec(t, `update issues set project_key = 'WIDG' where key = $1`, rig.issue)

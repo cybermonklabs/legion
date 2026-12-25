@@ -435,11 +435,13 @@ func TestTheUnpagedListingWritesItsFirstRowsBeforeItReadsItsLast(t *testing.T) {
 
 // TestAStreamedListingReadsTheListOnce proves R6's first term (c-stream's fifth term) over
 // Scale(7558) and Scale(75580): every statement the streamed listing sends, run under
-// EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) with its binds (the cursor's declared statement standing
-// for its fetches), accesses at most 1.2x the shared buffers of the base's unpaged text for the
-// same request (mainListing: main's text frozen in testdata, not this tree's builder, so a head
-// whose text reads more than the base's fails); the offset-pages control
-// (listingTextsV1.walk.paged at 250/page) exceeds 1.2x.
+// EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) with its binds and the stream's work_mem
+// (issueStreamWorkMem; the cursor's declared statement standing for its fetches), accesses at most
+// 1.2x the shared buffers of the base's unpaged text for the same request (mainListing: main's
+// text frozen in testdata, not this tree's builder, so a head whose text reads more than the
+// base's fails), at the server's default work_mem as the base runs it; the offset-pages control
+// (listingTextsV1.walk.paged at 250/page) exceeds 1.2x. At 7,558 issues the declared listing sorts
+// in memory and writes no temporary file, so its time does not follow the disk's.
 //
 // Scale test: the Job's check-stream mode runs it with DISPATCH_ISSUE_LIST_SCALE_TESTS=1 set; CI
 // skips it (requireIssueListScaleTests), and the pod compiles it and never runs it.
@@ -495,14 +497,20 @@ func TestAStreamedListingReadsTheListOnce(t *testing.T) {
 			}
 			defer conn.Release()
 
-			explainBuffers := func(sql string, args []any) float64 {
+			explain := func(sql string, args []any, settings []string) json.RawMessage {
 				t.Helper()
-				root := explaintest.Nodes(t, explaintest.AnalyzedPlanUnder(t, t.Context(), conn, sql, nil, args...))[0]
+				return explaintest.AnalyzedPlanUnder(t, t.Context(), conn, sql, settings, args...)
+			}
+			buffers := func(plan json.RawMessage) float64 {
+				root := explaintest.Nodes(t, plan)[0]
 				return root.SharedHitBlocks + root.SharedReadBlocks
 			}
+			var streamSettings []string
+			setIssueStreamExplainSettings(&streamSettings)
 
 			var streamBuffers float64
 			var listing *speedStatement
+			var listingPlan json.RawMessage
 			for _, st := range tracedStmts {
 				text := strings.TrimSpace(st.sql)
 				upper := strings.ToUpper(text)
@@ -512,18 +520,24 @@ func TestAStreamedListingReadsTheListOnce(t *testing.T) {
 					text == storetest.PoolPing {
 					continue
 				}
+				plan := explain(st.sql, st.arguments, streamSettings)
 				if st.sql == declared {
-					listing = &st
+					listing, listingPlan = &st, plan
 				}
-				streamBuffers += explainBuffers(st.sql, st.arguments)
+				streamBuffers += buffers(plan)
 			}
 			if listing == nil {
 				t.Fatalf("no DECLARE listing statement found in trace")
 			}
 			listArgs := listing.arguments
+			tempWritten, diskSorts := planSpills(t, listingPlan)
+			t.Logf("Scale(%d): under %v the listing writes %.0f temporary blocks and sorts on disk %d times", n, streamSettings, tempWritten, diskSorts)
+			if n == 7558 && (tempWritten > 0 || diskSorts > 0) {
+				t.Errorf("Scale(%d): under %v the listing writes %.0f temporary blocks and sorts on disk %d times, want none", n, streamSettings, tempWritten, diskSorts)
+			}
 
 			base := mainListing(t, *listing)
-			baseBuffers := explainBuffers(base.sql, base.arguments)
+			baseBuffers := buffers(explain(base.sql, base.arguments, nil))
 			ratio := streamBuffers / baseBuffers
 			t.Logf("Scale(%d): stream=%.0f buffers, base=%.0f buffers, ratio=%.3fx (limit 1.20x)", n, streamBuffers, baseBuffers, ratio)
 			if ratio > 1.2 {
@@ -535,7 +549,7 @@ func TestAStreamedListingReadsTheListOnce(t *testing.T) {
 				const pageSize = 250
 				for offset := 0; offset < n; offset += pageSize {
 					pageArgs := append(slices.Clone(listArgs), pageSize, offset)
-					offsetBuffers += explainBuffers(listingTextsV1.walk.paged, pageArgs)
+					offsetBuffers += buffers(explain(listingTextsV1.walk.paged, pageArgs, nil))
 				}
 				controlRatio := offsetBuffers / baseBuffers
 				t.Logf("Scale(%d) control (offset pages of %d): %.0f buffers vs base %.0f (%.2fx)", n, pageSize, offsetBuffers, baseBuffers, controlRatio)
@@ -545,6 +559,31 @@ func TestAStreamedListingReadsTheListOnce(t *testing.T) {
 			}
 		})
 	}
+}
+
+func planSpills(t *testing.T, plan json.RawMessage) (float64, int) {
+	t.Helper()
+	type node struct {
+		TempWrittenBlocks float64 `json:"Temp Written Blocks"`
+		SortSpaceType     string  `json:"Sort Space Type"`
+		Plans             []node  `json:"Plans"`
+	}
+	var root node
+	if err := json.Unmarshal(plan, &root); err != nil {
+		t.Fatalf("decode the plan: %v", err)
+	}
+	diskSorts := 0
+	var walk func(node)
+	walk = func(n node) {
+		if n.SortSpaceType == "Disk" {
+			diskSorts++
+		}
+		for _, child := range n.Plans {
+			walk(child)
+		}
+	}
+	walk(root)
+	return root.TempWrittenBlocks, diskSorts
 }
 
 // TestTheUnpagedListingsHeapDoesNotGrowWithTheProject proves R6's first term over Scale(7558) and
@@ -1716,7 +1755,7 @@ func TestAStreamAnswersTheSnapshotItStarted(t *testing.T) {
 // TestAStreamsBlockGrowsToItsCap holds the stream's block sequence: its first fetch asks for the
 // first block, each fetch after a full one asks for twice as many rows up to the cap, and the
 // stream ends at the first fetch that returns fewer rows than it asked for. With a first block of
-// 2 and a cap of 8 the fetches ask 2, 4, 8, 8 and so on, as 500 and 4,000 do in the server.
+// 2 and a cap of 8 the fetches ask 2, 4, 8, 8 and so on.
 //
 // Base verdict: fails at the base commit (base sends no cursor FETCH).
 func TestAStreamsBlockGrowsToItsCap(t *testing.T) {

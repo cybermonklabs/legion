@@ -20,6 +20,9 @@ func owe(exec func(string, ...any)) {
 	exec(`insert into document_block_versions (artifact_id, store_owed_at) values ($1, now()) on conflict (artifact_id) do update set version = null`)        // allowed: a conflict arm that sets version to null
 	exec(`select version from document_block_versions where artifact_id = $1`)                                                                                // allowed: a read
 	exec(refs.RevisionFenceStatement, "a", 1)                                                                                                                 // allowed: the fence's statement, named by its package
+
+	exec("update document_block_versions set windows_owed_at = now(), store_owed_at = $$, version = 1$$::timestamptz where artifact_id = $1") // allowed: a dollar string's look-alike
+	exec("update document_block_versions set store_owed_at = E'it\\'s /*'::timestamptz where artifact_id = $1")                               // allowed: an escape string's quote and comment look-alike
 }
 
 // asserts writes revisions outside the fence, in each form the rule reads.
@@ -36,6 +39,12 @@ func asserts(exec func(string, ...any)) {
 	exec(`update document_block_versions where artifact_id = $1`)                                                                                               // want `^revisionfence: .* in func asserts, outside the fenced writer`
 	exec(`update document_block_versions set store_owed_at where artifact_id = $1`)                                                                             // want `^revisionfence: .* in func asserts, outside the fenced writer`
 	exec(`update document_block_versions set (store_owed_at, windows_owed_at = (now(), now()) where artifact_id = $1`)                                          // want `^revisionfence: .* in func asserts, outside the fenced writer`
+
+	exec("update document_block_versions set store_owed_at = $$/*$$::timestamptz, version = $2 where artifact_id = $1")       // want `^revisionfence: .* in func asserts, outside the fenced writer`
+	exec("update document_block_versions set store_owed_at = $t$ /* $t$::timestamptz, version = $2 where artifact_id = $1")   // want `^revisionfence: .* in func asserts, outside the fenced writer`
+	exec("update document_block_versions set store_owed_at = E'it\\'s /*'::timestamptz, version = $2 where artifact_id = $1") // want `^revisionfence: .* in func asserts, outside the fenced writer`
+	exec("update document_block_versions set /* bump */ version = $2 where artifact_id = $1")                                 // want `^revisionfence: .* in func asserts, outside the fenced writer`
+	exec(`insert into document_block_versions (artifact_id, /* rev */ version) values ($1, $2)`)                              // want `^revisionfence: .* in func asserts, outside the fenced writer`
 }
 
 // assertRevision is a revision written outside the fence, declared outside any function.

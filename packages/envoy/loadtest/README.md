@@ -4929,8 +4929,8 @@ mode, which the script's header describes in full:
   `bash .github/scripts/postgres-service-settings.sh --command` given to `pg_ctl -o`,
   which `testpg.txt` records beside each setting the server read from its command line
   and the database's `datcollate`, `datctype` and `datlocprovider`)
-  with `DISPATCH_ISSUE_LIST_SCALE_TESTS=1`, without which the four scale stream
-  tests skip and which CI never sets: the eight stream tests in one run, the heap test in a run of
+  with `DISPATCH_ISSUE_LIST_SCALE_TESTS=1`, without which the five scale
+  tests skip and which CI never sets: the nine stream tests in one run, the heap test in a run of
   its own, and the four priority-list harness tests in a third. Then the stream's block on the
   7,558-issue listing: for each fixed block of 250, 500 and 1,000 rows, the same binary runs the
   first-row test and the heap test again, each in a run of its own, with
