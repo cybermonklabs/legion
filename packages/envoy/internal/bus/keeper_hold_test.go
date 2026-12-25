@@ -23,12 +23,18 @@ func toArmedPeriod(now time.Time, armed []time.Time) (time.Time, bool) {
 	return armed[0], true
 }
 
+// movedKeepClock is the clock a keeper keeps its period on when the test moves it (keptOnFake).
+func movedKeepClock(keeper *Client) (*clocktest.Fake, bool) {
+	keeps, ok := keeper.keepClock.(*clocktest.Fake)
+	return keeps, ok
+}
+
 func keeperPasses(t *testing.T, keepers []*Client, n int) {
 	t.Helper()
 	moved := make([]*clocktest.Fake, len(keepers))
 	from := make([]uint64, len(keepers))
 	for i, keeper := range keepers {
-		if keeps, ok := keeper.keepClock.(*clocktest.Fake); ok {
+		if keeps, ok := movedKeepClock(keeper); ok {
 			keeps.AwaitArmed(t, fmt.Sprintf("the next period of keeper %d of %d, armed once its pass in flight has ended", i+1, len(keepers)), 1)
 			moved[i] = keeps
 		}
@@ -60,7 +66,7 @@ func awaitKeptBy(t *testing.T, keepers []*Client, js nats.JetStreamContext, stre
 	t.Helper()
 	clocks := make([]*clocktest.Fake, len(keepers))
 	for i, keeper := range keepers {
-		keeps, ok := keeper.keepClock.(*clocktest.Fake)
+		keeps, ok := movedKeepClock(keeper)
 		if !ok {
 			t.Fatalf("keeper %d of %d keeps its period on %T, not on a clocktest.Fake the test moves (keptOnFake)", i+1, len(keepers), keeper.keepClock)
 		}

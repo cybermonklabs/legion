@@ -76,7 +76,7 @@ type StaticUser struct {
 }
 
 func CalloutConfig(keys CalloutKeys, static ...StaticUser) string {
-	return calloutConfig(keys, nil, static)
+	return calloutConfig(keys, nil, static, nil)
 }
 
 type CalloutAccounts struct {
@@ -85,14 +85,20 @@ type CalloutAccounts struct {
 }
 
 func CalloutAccountsConfig(keys CalloutKeys, accounts CalloutAccounts, static ...StaticUser) string {
-	return calloutConfig(keys, &accounts, static)
+	return calloutConfig(keys, &accounts, static, nil)
 }
 
 func CalloutAuthorization(keys CalloutKeys, static ...StaticUser) string {
-	return strings.TrimPrefix(calloutConfig(keys, nil, static), "jetstream {}\n")
+	return calloutAuthorization(keys, static, nil)
 }
 
-func calloutConfig(keys CalloutKeys, accounts *CalloutAccounts, static []StaticUser) string {
+// calloutAuthorization is CalloutAuthorization with the users in bypass also left out of the
+// callout, by name: the cluster's system user, which the start asks as (askStatistics).
+func calloutAuthorization(keys CalloutKeys, static []StaticUser, bypass []string) string {
+	return strings.TrimPrefix(calloutConfig(keys, nil, static, bypass), "jetstream {}\n")
+}
+
+func calloutConfig(keys CalloutKeys, accounts *CalloutAccounts, static []StaticUser, bypass []string) string {
 	users := []string{
 		userEntry(keys.ServicePublic, []string{"$SYS._INBOX.>"}, []string{"$SYS.REQ.USER.AUTH"}),
 	}
@@ -100,6 +106,9 @@ func calloutConfig(keys CalloutKeys, accounts *CalloutAccounts, static []StaticU
 	for _, user := range static {
 		users = append(users, userEntry(user.NKey, user.Publish, user.Subscribe))
 		authUsers = append(authUsers, fmt.Sprintf("%q", user.NKey))
+	}
+	for _, name := range bypass {
+		authUsers = append(authUsers, fmt.Sprintf("%q", name))
 	}
 	xkey := ""
 	if keys.XKeyPublic != "" {
@@ -226,7 +235,8 @@ func (l FileStoreLimit) startClusterWithCallout(t testing.TB, parent string, n i
 	t.Helper()
 	readySeed, readyKey := User(t)
 	ready := StaticUser{NKey: readyKey, Publish: []string{"$JS.API.INFO"}, Subscribe: []string{"_INBOX.>"}}
-	cluster := l.startCluster(t, parent, n, CalloutAuthorization(keys, append(slices.Clone(static), ready)...))
+	system := newSystemUser(t)
+	cluster := l.startClusterAs(t, parent, n, calloutAuthorization(keys, append(slices.Clone(static), ready), []string{system.name}), system)
 	cluster.readySeed = readySeed
 	cluster.awaitInitial(t)
 	for _, server := range cluster.Servers {

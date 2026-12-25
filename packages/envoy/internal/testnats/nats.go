@@ -816,7 +816,7 @@ type launching struct {
 func (s *Server) launch(t testing.TB) startTimes {
 	t.Helper()
 	launch := s.begin(t)
-	defer launch.abandon()
+	defer launch.abandon(t)
 	return s.finish(t, launch)
 }
 
@@ -843,11 +843,24 @@ func (s *Server) begin(t testing.TB) *launching {
 	return launch
 }
 
-func (l *launching) abandon() {
-	if !l.launched {
-		l.srv.Shutdown()
-		l.srv.WaitForShutdown()
+// abandon shuts down a member whose start failed. It first waits, until testnats' bound, for the
+// member's Start to return: Shutdown runs once (nats-server v2.15.4 server/server.go:3369), and a
+// Start still inside startMonitoring can open its monitor listener after it (:3913-4009). A test
+// with no deadline has no bound, so its member shuts down at once.
+func (l *launching) abandon(t testing.TB) {
+	if l.launched {
+		return
 	}
+	if end := boundOf(t); end.bounded {
+		expired := time.NewTimer(end.left())
+		select {
+		case <-l.returned:
+		case <-expired.C:
+		}
+		expired.Stop()
+	}
+	l.srv.Shutdown()
+	l.srv.WaitForShutdown()
 }
 
 func (s *Server) finish(t testing.TB, launch *launching) startTimes {

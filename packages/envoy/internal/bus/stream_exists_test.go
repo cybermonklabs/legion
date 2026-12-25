@@ -63,7 +63,7 @@ func TestStreamExistsAnswersByWhatTheServerSays(t *testing.T) {
 		cluster.CreateStream(t, nats.StreamConfig{
 			Name: Stream, Subjects: []string{"notifications.agent.>"}, Replicas: 3,
 		})
-		held := testnats.HoldStreamWithoutLeader(t, cluster, Stream, RequestTimeout)
+		held := testnats.HoldStreamWithoutLeader(t, cluster, Stream)
 		client := connectForStreamRead(t, cluster.Servers[held.Kept].URL())
 		if exists, err := client.StreamExists(testwait.Context(t)); !exists || err != nil {
 			t.Fatalf("read the copy that named no leader = (%t, %v), want (true, nil)", exists, err)
