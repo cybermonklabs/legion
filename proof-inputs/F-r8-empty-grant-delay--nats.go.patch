@@ -1,0 +1,77 @@
+--- a/internal/testnats/nats.go
++++ b/internal/testnats/nats.go
+@@ -1124,11 +1124,74 @@
+ 
+ func (g *NkeyGrant) Grant(t testing.TB, allow ...string) {
+ 	t.Helper()
++	// F-r8-empty-grant-delay: the grant that names nothing of the bucket lands 200 ms after the test
++	// asks for it, so the store's 100 ms repair check runs before it; every other grant lands at once.
++	delayed := slices.Equal(allow, []string{"nothing.this.store.uses"})
++	if delayed {
++		time.Sleep(200 * time.Millisecond)
++	}
+ 	if err := g.srv.Reload(t, publishGrantConfig(g.user, allow)); err != nil {
+ 		t.Fatalf("NATS refused the new grant %q: %v", allow, err)
+ 	}
++	if delayed {
++		landed := time.Now()
++		n := forcingEmptyGrantNumber(t)
++		if n == 1 {
++			fmt.Fprintln(os.Stderr, "FORCING FIRED: F-r8-empty-grant-delay")
++		}
++		fmt.Fprintln(os.Stderr, forcingEmptyGrantLine(t, n, landed))
++	}
+ }
+ 
++// forcingEmptyGrants counts F-r8-empty-grant-delay's delayed grants of each test, so each test's
++// lines number its own grants whatever other tests run beside it.
++var forcingEmptyGrants = struct {
++	sync.Mutex
++	counts map[testing.TB]int
++}{counts: map[testing.TB]int{}}
++
++func forcingEmptyGrantNumber(t testing.TB) int {
++	forcingEmptyGrants.Lock()
++	defer forcingEmptyGrants.Unlock()
++	forcingEmptyGrants.counts[t]++
++	n := forcingEmptyGrants.counts[t]
++	if n == 1 {
++		t.Cleanup(func() {
++			forcingEmptyGrants.Lock()
++			defer forcingEmptyGrants.Unlock()
++			delete(forcingEmptyGrants.counts, t)
++		})
++	}
++	return n
++}
++
++// forcingEmptyGrantLine is F-r8-empty-grant-delay's timing line for the test's nth delayed grant. It
++// says when the grant landed (landed, read as the reload returned), counted from the -timeout origin
++// (the binary's deadline less -test.timeout), when the test gives up (testwait.GiveUpAt) on the same
++// count, and the budget left between them.
++func forcingEmptyGrantLine(t testing.TB, n int, landed time.Time) string {
++	prefix := fmt.Sprintf("F-r8-empty-grant-delay: empty grant %d lands", n)
++	timed, ok := t.(interface{ Deadline() (time.Time, bool) })
++	if !ok {
++		return prefix + " with no deadline"
++	}
++	deadline, bounded := timed.Deadline()
++	giveUp, givesUp := testwait.GiveUpAt(t)
++	var span time.Duration
++	if timeout := flag.Lookup("test.timeout"); timeout != nil {
++		if getter, ok := timeout.Value.(flag.Getter); ok {
++			span, _ = getter.Get().(time.Duration)
++		}
++	}
++	if !bounded || !givesUp || span <= 0 {
++		return prefix + " with no deadline"
++	}
++	origin := deadline.Add(-span)
++	start := landed.Sub(origin).Seconds()
++	giveUpAt := giveUp.Sub(origin).Seconds()
++	return fmt.Sprintf("%s %.3f s after the -timeout origin; give-up %.3f s; budget left %.3f s", prefix, start, giveUpAt, giveUpAt-start)
++}
++
+ func (g *NkeyGrant) Log() string { return g.srv.Log() }
+ 
+ func publishGrantConfig(user string, allow []string) string {

@@ -1,0 +1,33 @@
+--- a/internal/session/known.go
++++ b/internal/session/known.go
+@@ -8,6 +8,7 @@
+ 	"errors"
+ 	"fmt"
+ 	"log/slog"
++	"os"
+ 	"reflect"
+ 	"slices"
+ 	"sync"
+@@ -24,6 +25,10 @@
+ 	"github.com/sjawhar/envoy/internal/store"
+ )
+ 
++// P-r8-no-repair-move: planted defect. Once the store has a watcher, its background repair retires
++// without moving it, so nothing repairs a move that failed.
++var plantedR8FiredOnce sync.Once
++
+ const KnownSessionRetention = bus.KnownSessionBucketMaxAge
+ 
+ const KnownSessionRefreshAge = 10 * time.Minute
+@@ -395,6 +400,11 @@
+ func (s *KnownSessions) retryRepair() (repairResult, error) {
+ 	s.repairMu.Lock()
+ 	defer s.repairMu.Unlock()
++	if s.watch() != nil {
++		plantedR8FiredOnce.Do(func() { fmt.Fprintln(os.Stderr, "FORCING FIRED: P-r8-no-repair-move") })
++		s.repairing = false
++		return repairNothing, nil
++	}
+ 	ctx, cancel := s.untilStopped()
+ 	defer cancel()
+ 	ctx, cancelAttempt := cmp.Or[envoyclock.Clock](s.clock, envoyclock.Real()).WithTimeout(ctx, repairAttemptTimeout)

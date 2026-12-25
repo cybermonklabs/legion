@@ -1,0 +1,33 @@
+--- a/internal/kvwatch/copy.go
++++ b/internal/kvwatch/copy.go
+@@ -1,9 +1,20 @@
+ package kvwatch
+ 
+ import (
++	"fmt"
+ 	"iter"
+ 	"maps"
++	"os"
++	"sync"
+ )
++
++// forcingG3Once prints the G3-put-unfenced forcing's marker once, the first time the forcing runs
++// (forced-run.sh).
++var forcingG3Once sync.Once
++
++func forcingG3Fired() {
++	forcingG3Once.Do(func() { fmt.Fprintln(os.Stderr, "FORCING FIRED: G3-put-unfenced") })
++}
+ 
+ type Copy[V any] struct {
+ 	rows      Rows[V]
+@@ -94,7 +105,8 @@
+ 		return Dropped
+ 	}
+ 	if c.fenced(key, revision) {
+-		return Fenced
++		// G3-put-unfenced: a write-through older than the revision the copy holds replaces it.
++		forcingG3Fired()
+ 	}
+ 	c.store(key, value, revision)
+ 	c.stamp(w, key)
