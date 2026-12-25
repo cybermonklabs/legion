@@ -150,11 +150,3 @@ func (r tryRefused) Error() string {
 }
 
 func (r tryRefused) Unwrap() error { return r.err }
-
-func (m *Machine) gateTry(ctx context.Context, l launchTry) error {
-	v, err := m.decideTry(ctx, l)
-	if err != nil || v.refusal == tryAdmitted {
-		return err
-	}
-	return tryRefused{m.applyRefusal(ctx, v)}
-}

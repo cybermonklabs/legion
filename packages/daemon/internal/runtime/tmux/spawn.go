@@ -490,6 +490,12 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 		Variants: spec.Variants, LeakCheck: leakCheck, LeakCheckManifestSHA256: r.leakCheckManifestSHA256,
 		DispatchBroker: broker,
 	}, files)
+	if spec.Admit != nil {
+		if err := spec.Admit(ctx); err != nil {
+			r.releaseUnopened(spec.Claim, identity)
+			return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
+		}
+	}
 	loc, err := r.openPane(ctx, spec, ghDefault, paneCommand(append(pairs, backendPairs...), command))
 	if err != nil {
 		r.releaseUnopened(spec.Claim, identity)

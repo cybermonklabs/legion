@@ -93,7 +93,16 @@ type spawnWatch struct {
 }
 
 func (w *spawnWatch) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
-	w.sessions = append(w.sessions, w.rig.m.claim.Session)
+	admit := spec.Admit
+	spec.Admit = func(ctx context.Context) error {
+		if admit != nil {
+			if err := admit(ctx); err != nil {
+				return err
+			}
+		}
+		w.sessions = append(w.sessions, w.rig.m.claim.Session)
+		return nil
+	}
 	return w.Runtime.Spawn(ctx, spec)
 }
 

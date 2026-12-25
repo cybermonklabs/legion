@@ -2428,13 +2428,14 @@ const (
 
 func (m *Machine) start(ctx context.Context, token string, l launchTry) (runtime.Locator, resumeWay, ghrepo.Repository, error) {
 	ctx = githubrate.WithCaller(ctx, LaunchCaller)
+	a := &admission{try: l}
 	launched := cmp.Or(m.claim.SessionRun.Profile, m.claim.LaunchProfile, runtime.LegacyRoleProfile)
 	spec, err := m.spawnSpec(ctx, token, false)
 	if err != nil {
 		return runtime.Locator{}, wayNone, ghrepo.Repository{}, err
 	}
 	if m.claim.SessionFile == "" && m.claim.Session == "" {
-		loc, err := m.spawn(ctx, l, spec, nil)
+		loc, err := m.spawn(ctx, a, spec, nil)
 		return loc, wayNone, spec.Repository, err
 	}
 	if m.claim.SessionFile != "" {
@@ -2447,55 +2448,55 @@ func (m *Machine) start(ctx context.Context, token string, l launchTry) (runtime
 	recorded := worksession.Launch{Backend: string(m.claim.recordedSessionBackend()), Role: string(m.claim.SessionRun.Role)}
 	next := worksession.Launch{Backend: string(backend), Role: string(spec.Role)}
 	if change := worksession.ChangeOfLaunch(recorded, next, claude); change != "" {
-		return m.startFresh(ctx, token, l, SessionLoss(change), nil,
+		return m.startFresh(ctx, token, a, SessionLoss(change), nil,
 			"sessionBackend", recorded.Backend, "launchBackend", next.Backend,
 			"sessionRole", recorded.Role, "launchRole", next.Role)
 	}
 	switch {
 	case m.claim.SessionFile == "" && claude:
-		return m.startFresh(ctx, token, l, SessionLossClaudeNoFile, nil)
+		return m.startFresh(ctx, token, a, SessionLossClaudeNoFile, nil)
 	case m.claim.SessionFile == "":
-		return m.resumeByID(ctx, token, l, spec)
+		return m.resumeByID(ctx, token, a, spec)
 	}
 	if profile := spec.RoleProfile(); claude && profile != launched {
-		return m.startFresh(ctx, token, l, SessionLossProfileChanged, nil,
+		return m.startFresh(ctx, token, a, SessionLossProfileChanged, nil,
 			"generation", m.claim.Generation, "sessionProfile", launched, "launchProfile", profile)
 	}
 	spec.ResumeSessionFile, spec.ResumeSessionID = m.claim.SessionFile, m.claim.Session
-	loc, err := m.resume(ctx, l, spec)
+	loc, err := m.resume(ctx, a, spec)
 	switch {
 	case errors.Is(err, runtime.ErrSessionFileMissing):
-		return m.startFresh(ctx, token, l, SessionLossGone, err)
+		return m.startFresh(ctx, token, a, SessionLossGone, err)
 	case errors.Is(err, runtime.ErrResumeDirectoryUnknown):
-		return m.startFresh(ctx, token, l, SessionLossResumeDirectoryUnknown, err)
+		return m.startFresh(ctx, token, a, SessionLossResumeDirectoryUnknown, err)
 	}
 	return loc, wayFile, spec.Repository, err
 }
 
-func (m *Machine) resumeByID(ctx context.Context, token string, l launchTry, spec runtime.SpawnSpec) (runtime.Locator, resumeWay, ghrepo.Repository, error) {
+func (m *Machine) resumeByID(ctx context.Context, token string, a *admission, spec runtime.SpawnSpec) (runtime.Locator, resumeWay, ghrepo.Repository, error) {
 	if err := m.holdByID(ctx, m.claim.Session); err != nil {
 		return runtime.Locator{}, wayID, ghrepo.Repository{}, err
 	}
 	spec.ResumeSession = m.claim.Session
-	loc, err := m.resume(ctx, l, spec)
+	loc, err := m.resume(ctx, a, spec)
 	switch {
 	case errors.Is(err, runtime.ErrSessionFileMissing):
-		return m.startFresh(ctx, token, l, SessionLossGone, err)
+		return m.startFresh(ctx, token, a, SessionLossGone, err)
 	case errors.Is(err, runtime.ErrResumeDirectoryUnknown):
-		return m.startFresh(ctx, token, l, SessionLossResumeDirectoryUnknown, err)
+		return m.startFresh(ctx, token, a, SessionLossResumeDirectoryUnknown, err)
 	case !errors.Is(err, runtime.ErrSessionLookupUnavailable):
 		return loc, wayID, spec.Repository, err
 	case m.claim.AgentResumeGeneration != 0:
-		return m.startFresh(ctx, token, l, SessionLossNotResumedByID, err)
+		return m.startFresh(ctx, token, a, SessionLossNotResumedByID, err)
 	}
 	spec, err = m.spawnSpec(ctx, token, true)
 	if err != nil {
 		return runtime.Locator{}, wayAgentLookup, ghrepo.Repository{}, err
 	}
 	spec.ResumeSession, spec.ResumeByAgent = m.claim.Session, true
-	loc, err = m.resume(ctx, l, spec)
+	loc, err = m.resume(ctx, a, spec)
 	if errors.Is(err, runtime.ErrResumeDirectoryUnknown) {
-		return m.startFresh(ctx, token, l, SessionLossResumeDirectoryUnknown, err)
+		return m.startFresh(ctx, token, a, SessionLossResumeDirectoryUnknown, err)
 	}
 	if err != nil {
 		return loc, wayAgentLookup, spec.Repository, err
@@ -2588,7 +2589,7 @@ func (m *Machine) LaunchProfileAt(generation uint64) string {
 
 var errForgetUnwritten = errors.New("the forget of a session another role profile ran was not written")
 
-func (m *Machine) startFresh(ctx context.Context, token string, l launchTry, cause SessionLoss, answer error, fields ...any) (runtime.Locator, resumeWay, ghrepo.Repository, error) {
+func (m *Machine) startFresh(ctx context.Context, token string, a *admission, cause SessionLoss, answer error, fields ...any) (runtime.Locator, resumeWay, ghrepo.Repository, error) {
 	var text, kept string
 	if answer != nil {
 		text = answer.Error()
@@ -2603,7 +2604,7 @@ func (m *Machine) startFresh(ctx context.Context, token string, l launchTry, cau
 	if err != nil {
 		return runtime.Locator{}, wayNone, ghrepo.Repository{}, err
 	}
-	loc, err := m.spawn(ctx, l, spec, func() error {
+	forget := func() {
 		line := forgetLine(cause)
 		args := append([]any{"session", m.claim.Session, "sessionFile", m.claim.SessionFile}, fields...)
 		if answer != nil {
@@ -2616,14 +2617,23 @@ func (m *Machine) startFresh(ctx context.Context, token string, l launchTry, cau
 		if m.deps.SessionLost != nil {
 			m.awaitRecord(afterRecord{lost: &lostSession{claim: m.current(), cause: cause, detail: detail}})
 		}
-		if cause == SessionLossProfileChanged {
-			if err := m.persist(ctx); err != nil {
-				return fmt.Errorf("%w: %w", errForgetUnwritten, err)
-			}
+	}
+	admitted := func() {
+		forget()
+		m.rememberSpawnSpec(&spec)
+	}
+	if cause == SessionLossProfileChanged {
+		if err := m.admitOnce(ctx, a); err != nil {
+			return runtime.Locator{}, wayNone, ghrepo.Repository{}, m.denied(ctx, err)
+		}
+		forget()
+		if err := m.persist(ctx); err != nil {
+			return runtime.Locator{}, wayNone, ghrepo.Repository{}, fmt.Errorf("%w: %w", errForgetUnwritten, err)
 		}
 		m.rememberSpawnSpec(&spec)
-		return nil
-	})
+		admitted = nil
+	}
+	loc, err := m.spawn(ctx, a, spec, admitted)
 	return loc, wayNone, spec.Repository, err
 }
 
@@ -2685,24 +2695,70 @@ func forgetWords(cause SessionLoss, session, answer string) (why, detail string)
 		fmt.Sprintf("the session %s this claim recorded is in no session store the runtime could resume it from, so it runs a fresh agent that has read none of its own earlier work: %s", session, answer)
 }
 
-func (m *Machine) spawn(ctx context.Context, l launchTry, spec runtime.SpawnSpec, beforeSpawn func() error) (runtime.Locator, error) {
-	if err := m.gateTry(ctx, l); err != nil {
-		return runtime.Locator{}, err
-	}
-	if beforeSpawn != nil {
-		if err := beforeSpawn(); err != nil {
-			return runtime.Locator{}, err
+func (m *Machine) spawn(ctx context.Context, a *admission, spec runtime.SpawnSpec, admitted func()) (runtime.Locator, error) {
+	spec.Admit = m.admit(a, func() {
+		if admitted != nil {
+			admitted()
 		}
-	}
-	m.sessionFrom = m.claim.Generation
-	return m.deps.Runtime.Spawn(ctx, spec)
+		m.sessionFrom = m.claim.Generation
+	})
+	loc, err := m.deps.Runtime.Spawn(ctx, spec)
+	return loc, m.denied(ctx, err)
 }
 
-func (m *Machine) resume(ctx context.Context, l launchTry, spec runtime.SpawnSpec) (runtime.Locator, error) {
-	if err := m.gateTry(ctx, l); err != nil {
-		return runtime.Locator{}, err
+func (m *Machine) resume(ctx context.Context, a *admission, spec runtime.SpawnSpec) (runtime.Locator, error) {
+	spec.Admit = m.admit(a, nil)
+	loc, err := m.deps.Runtime.Resume(ctx, m.previous, spec)
+	return loc, m.denied(ctx, err)
+}
+
+type admission struct {
+	try      launchTry
+	admitted bool
+}
+
+type tryDenied struct{ verdict tryVerdict }
+
+func (d tryDenied) Error() string {
+	if d.verdict.err == nil {
+		return "the launch gate refused the start"
 	}
-	return m.deps.Runtime.Resume(ctx, m.previous, spec)
+	return d.verdict.err.Error()
+}
+
+func (m *Machine) admit(a *admission, admitted func()) func(context.Context) error {
+	return func(ctx context.Context) error {
+		if err := m.admitOnce(ctx, a); err != nil {
+			return err
+		}
+		if admitted != nil {
+			admitted()
+		}
+		return nil
+	}
+}
+
+func (m *Machine) admitOnce(ctx context.Context, a *admission) error {
+	if a.admitted {
+		return nil
+	}
+	v, err := m.decideTry(ctx, a.try)
+	switch {
+	case err != nil:
+		return err
+	case v.refusal != tryAdmitted:
+		return tryDenied{v}
+	}
+	a.admitted = true
+	return nil
+}
+
+func (m *Machine) denied(ctx context.Context, err error) error {
+	var denial tryDenied
+	if !errors.As(err, &denial) {
+		return err
+	}
+	return tryRefused{m.applyRefusal(ctx, denial.verdict)}
 }
 
 func (m *Machine) stopPrevious(ctx context.Context) error {

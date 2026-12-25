@@ -39,6 +39,7 @@ type Call struct {
 	MergedHeads  []string
 	GatewayClass runtime.GatewayClassTarget
 	BootID       int64
+	try          uint64
 }
 
 type SpawnResult struct {
@@ -67,6 +68,7 @@ type Runtime struct {
 	mu                    sync.Mutex
 	pending               *sync.Cond
 	calls                 []Call
+	tries                 uint64
 	spawns                []SpawnResult
 	resumes               []SpawnResult
 	probes                []ProbeResult
@@ -425,13 +427,16 @@ func (r *Runtime) Methods() []string {
 
 func (r *Runtime) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
 	r.mu.Lock()
-	r.calls = append(r.calls, Call{Method: "Spawn", Spec: spec})
+	try := r.recordStart(Call{Method: "Spawn", Spec: spec})
 	hook := r.OnSpawn
 	r.mu.Unlock()
 	if hook != nil {
 		if err := hook(ctx); err != nil {
 			return runtime.Locator{}, err
 		}
+	}
+	if err := r.admit(ctx, spec, try); err != nil {
+		return runtime.Locator{}, err
 	}
 	r.mu.Lock()
 	next := SpawnResult{}
@@ -458,7 +463,7 @@ func (r *Runtime) Resume(ctx context.Context, prev *runtime.Locator, spec runtim
 		recorded := *prev
 		call.Previous = &recorded
 	}
-	r.calls = append(r.calls, call)
+	try := r.recordStart(call)
 	hook := r.OnResume
 	refused := r.RefuseLookupByID && spec.ResumeSession != "" && !spec.ResumeByAgent
 	running := r.RefuseRunningPrevious && prev != nil && !r.stopped[stoppedOf(*prev)]
@@ -475,11 +480,13 @@ func (r *Runtime) Resume(ctx context.Context, prev *runtime.Locator, spec runtim
 			return runtime.Locator{}, err
 		}
 	}
-	r.mu.Lock()
 	if err := (runtime.Known{Claim: spec.Claim, Locator: prev}).Validate(); err != nil {
-		r.mu.Unlock()
 		return runtime.Locator{}, err
 	}
+	if err := r.admit(ctx, spec, try); err != nil {
+		return runtime.Locator{}, err
+	}
+	r.mu.Lock()
 	next := SpawnResult{}
 	if len(r.resumes) > 0 {
 		next = r.resumes[0]
@@ -489,6 +496,26 @@ func (r *Runtime) Resume(ctx context.Context, prev *runtime.Locator, spec runtim
 	}
 	r.mu.Unlock()
 	return r.launched(ctx, spec, next)
+}
+
+func (r *Runtime) recordStart(call Call) uint64 {
+	r.tries++
+	call.try = r.tries
+	r.calls = append(r.calls, call)
+	return call.try
+}
+
+func (r *Runtime) admit(ctx context.Context, spec runtime.SpawnSpec, try uint64) error {
+	if spec.Admit == nil {
+		return nil
+	}
+	if err := spec.Admit(ctx); err != nil {
+		r.mu.Lock()
+		r.calls = slices.DeleteFunc(r.calls, func(call Call) bool { return call.try == try })
+		r.mu.Unlock()
+		return fmt.Errorf("start %s: %w", spec.Claim, err)
+	}
+	return nil
 }
 
 func (r *Runtime) launched(ctx context.Context, spec runtime.SpawnSpec, next SpawnResult) (runtime.Locator, error) {

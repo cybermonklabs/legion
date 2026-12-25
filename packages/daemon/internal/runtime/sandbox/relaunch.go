@@ -498,6 +498,14 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	if err := r.launchers.recordKeptPod(starting, session); err != nil {
 		return fail("record its pod with its kept volume", err)
 	}
+	if spec.Admit != nil {
+		if err := spec.Admit(starting); err != nil {
+			if replace {
+				r.suspendFailedLaunch(ctx, spec.Claim, s)
+			}
+			return fail("admit its start", err)
+		}
+	}
 	if err := r.launchers.start(starting, spec.Claim, session, command); err != nil {
 		return fail("start through its authenticated launcher", errors.Join(err, r.stopIssuedChild(ctx, spec.Claim, string(pod.UID), spec.Generation, err)))
 	}
