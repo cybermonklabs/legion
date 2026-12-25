@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"reflect"
 
 	"github.com/jackc/pgx/v5"
 
@@ -88,6 +89,10 @@ func CarryUploadedApproval(ctx context.Context, tx pgx.Tx, broker *events.Broker
 }
 
 func carryNewestApproval(ctx context.Context, logger *slog.Logger, tx pgx.Tx, broker *events.Broker, gate FormGate, artifactID string, number int, markdown string, tree *pmdoc.Node, newest model.ArtifactReview, origins text.Origins, steps decisionStepCases, sink func(model.Event)) error {
+	// The parent's decision names the child's exact versions, even after an equivalent edit.
+	if newest.Kind == ReviewKindParentOwner {
+		return nil
+	}
 	shown, agrees, err := asksAgreeWithTheirNodes(ctx, tx, artifactID, tree)
 	if err != nil || !agrees {
 		return err
@@ -131,6 +136,9 @@ func carryNewestApproval(ctx context.Context, logger *slog.Logger, tx pgx.Tx, br
 	}
 	if !carried {
 		return nil
+	}
+	if actors := copiedCarryActors(shown, approved); len(actors) != 0 {
+		ctx = context.WithValue(ctx, copiedCarryActorsKey{}, actors)
 	}
 	return writeCarriedReview(ctx, logger, tx, broker, gate, artifactID, number, newest, fmt.Sprintf(carriedReasonPrefix, origin)+change, origin, origins, sink)
 }
@@ -190,6 +198,46 @@ func asksAgreeWithTheirNodes(ctx context.Context, tx pgx.Tx, artifactID string, 
 		}
 	}
 	return versionAsks{nodes: nodes, rows: read.rows, answers: answers, sources: read.sources}, true, nil
+}
+
+type copiedCarryActorsKey struct{}
+
+// CopiedCarryActors names the people whose decisions a carry is applying to a copy.
+// These are not document authors. The caller must not modify the slice.
+func CopiedCarryActors(ctx context.Context) []model.Actor {
+	actors, _ := ctx.Value(copiedCarryActorsKey{}).([]model.Actor)
+	return actors
+}
+
+func copiedCarryActors(shown versionAsks, approved *pmdoc.Node) []model.Actor {
+	if len(shown.sources) == 0 {
+		return nil
+	}
+	before, _ := askNodes(approved)
+	var actors []model.Actor
+	for id, source := range shown.sources {
+		current := shown.nodes[id]
+		if old := before[id]; old != nil && !copiedStateChanged(old, current) {
+			continue
+		}
+		ask := onItsNode(source.ask, shown.answers)
+		switch {
+		case ask.Answer != nil:
+			actors = append(actors, model.Actor{Kind: "user", ID: ask.Answer.User})
+		case ask.Resolution != nil:
+			actors = append(actors, ask.Resolution.Actor)
+		}
+	}
+	return actors
+}
+
+func copiedStateChanged(old, current *pmdoc.Node) bool {
+	for _, key := range pmdoc.ServerAttributesInMarkdown(current.Type) {
+		if !reflect.DeepEqual(old.Attrs.Block[key], current.Attrs.Block[key]) {
+			return true
+		}
+	}
+	return false
 }
 
 func approverAnswers(shown versionAsks, newest model.ArtifactReview) map[string]bool {
@@ -323,8 +371,10 @@ func writeCarriedReview(ctx context.Context, logger *slog.Logger, tx pgx.Tx, bro
 	if err != nil {
 		return err
 	}
+	kind := cmp.Or(review.Kind, ReviewKindPerson)
 	if open != nil {
-		closes, err := namedDocumentsApproved(ctx, tx, open.Approval.Documents, artifactID, carriedAtNamedVersion(open, artifactID, number), queueFor(ctx, tx))
+		closes, err := namedDocumentsApproved(ctx, tx, open.Approval.Documents, artifactID,
+			kind == ReviewKindPerson && carriedAtNamedVersion(open, artifactID, number), queueFor(ctx, tx))
 		if err != nil {
 			return err
 		}
@@ -335,9 +385,8 @@ func writeCarriedReview(ctx context.Context, logger *slog.Logger, tx pgx.Tx, bro
 		}
 		askID = &open.ID
 	}
-	kind := cmp.Or(review.Kind, ReviewKindPerson)
 	if err := write(ctx, tx, func(b *store.WriteBatch) error {
-		return queueReview(logger, b, broker, artifact, number, "approved", kind, review.Actor, &reason, askID, &carries, func(_ model.ArtifactReview, event model.Event) {
+		return queueReview(logger, b, broker, artifact, number, "approved", kind, review.Actor, &reason, askID, &carries, nil, func(_ model.ArtifactReview, event model.Event) {
 			sink(event)
 		})
 	}); err != nil {
@@ -438,7 +487,7 @@ func answerApprovalAsk(ctx context.Context, tx pgx.Tx, broker *events.Broker, ar
 	answered := *ask
 	answered.State, answered.Answer, answered.Resolution = settled.Ask.State, settled.Ask.Answer, settled.Ask.Resolution
 	changes, parts, err := planAskPartsCounted(ctx, tx, refs.NewReader(ctx, tx, ask.Author, "ask", ask.ID, origins),
-		answered, answer.At, false, model.ReferenceChanges{})
+		answered, refs.AskIndexedText(answered, false), answer.At, false, model.ReferenceChanges{})
 	if err != nil {
 		return fmt.Errorf("index the parts of approval ask %s: %w", ask.ID, err)
 	}

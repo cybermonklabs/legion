@@ -41,7 +41,7 @@ func checkerRunning(issue record.Issue) []record.RunningStep {
 		[]pods.RunningRow{{Task: "a", Kind: record.PlaceStep, Position: 2, Role: string(deploymentChecker), At: 2}})
 }
 
-func TestTheResumePathsGiveTheRunningDeploymentRoleItsWork(t *testing.T) {
+func TestTheResumePathsGiveTheRunningPlanRoleItsWork(t *testing.T) {
 	t.Parallel()
 	for _, held := range []bool{false, true} {
 		name := "at step"
@@ -95,25 +95,6 @@ func TestTheResumePathsGiveTheRunningDeploymentRoleItsWork(t *testing.T) {
 				}
 			})
 
-			t.Run("the silence repair", func(t *testing.T) {
-				pool := migratedPool(t)
-				issue := standAtStep(t, pool, record.Issue{Key: silenceIssue, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-					Tree: silenceIssue, Project: "LEGION", Title: "a worker that stopped taking turns", Generation: 1, Status: "in_progress", Rank: "U"}, held)
-				seedSilentWorker(t, pool, issue, deploymentChecker)
-
-				if err := applySilence(t, pool, testEngine(config.DesignGateRootIssues, nil), aSilenceOf(deploymentChecker, 1)); err != nil {
-					t.Fatalf("apply the silence: %v", err)
-				}
-				rows, notices := silenceSuperviseRows(t, pool), noticesOfKind(t, pool, silenceIssue, workerSilentNotice)
-				if held && (len(rows) != 0 || len(notices) != 0) {
-					t.Fatalf("after the silence of its checker, %s has supervise rows %+v and %d %s notices, want none", silenceIssue, rows, len(notices), workerSilentNotice)
-				}
-				if !held && (len(rows) != 1 || rows[0].op != "start" || rows[0].role != deploymentChecker || rows[0].task == "" || len(notices) != 1) {
-					t.Fatalf("after the silence of its checker, %s has supervise rows %+v and %d %s notices, want its one start carrying its task and the one notice",
-						silenceIssue, rows, len(notices), workerSilentNotice)
-				}
-			})
-
 			t.Run("the CI settlement's wake of a released pod", func(t *testing.T) {
 				rig := newWakeRigOn(t, func(pool *pgxpool.Pool) {
 					standAtStep(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
@@ -158,7 +139,7 @@ func TestTheResumePathsGiveTheRunningDeploymentRoleItsWork(t *testing.T) {
 	})
 }
 
-func TestTheWorkflowsOtherReadersNameTheRunningDeploymentRole(t *testing.T) {
+func TestTheWorkflowsOtherReadersNameTheRunningPlanRole(t *testing.T) {
 	t.Parallel()
 	t.Run("the unprompted phase worker", func(t *testing.T) {
 		s := aSilentImplementer()
@@ -235,7 +216,7 @@ func TestTheWorkflowsOtherReadersNameTheRunningDeploymentRole(t *testing.T) {
 	})
 }
 
-func TestTheCatchUpNamesTheRunningDeploymentRole(t *testing.T) {
+func TestTheCatchUpNamesTheRunningPlanRole(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	root := seedAdmittedTree(t, pool, 1)

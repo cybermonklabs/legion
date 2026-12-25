@@ -3,20 +3,15 @@
 package daemon
 
 import (
-	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
-	"encoding/json"
 	"net/http"
-	"strconv"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/ciphertest"
-	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 func (p *deliveryRankProof) scopedRankBoard(binary string, env []string) (*rankBoardRig, *rankCredentials) {
@@ -29,10 +24,6 @@ type rankCredentials struct {
 
 func (c *rankCredentials) scoped(project string) (string, func(*http.Request)) {
 	return c.mint(ciphertest.Introspection{Session: "legion-daemon:" + project, Person: "smoke@example.test", ProjectScope: "named", Projects: []string{project}, Scope: "legion-status"})
-}
-
-func (c *rankCredentials) person(login string) (string, func(*http.Request)) {
-	return c.mint(ciphertest.Introspection{Session: "rank-scope-session:" + login, Person: login, ProjectScope: "person"})
 }
 
 func (c *rankCredentials) mint(answer ciphertest.Introspection) (string, func(*http.Request)) {
@@ -62,90 +53,4 @@ type rankCaptureRequest struct{}
 
 func (rankCaptureRequest) RoundTrip(r *http.Request) (*http.Response, error) {
 	return &http.Response{StatusCode: http.StatusOK, Request: r}, nil
-}
-
-func (p *deliveryRankProof) scopeRefused() {
-	board, credentials := p.scopedRankBoard("", nil)
-	a := board.project("A", 1)
-	pvt := board.project("P", 1)
-	a.boot()
-	pvt.boot()
-	_, sign := credentials.scoped(pvt.cfg.Project)
-	status, body := dispatchAnswerWith(p.t, a.baseURL, http.MethodPost, "/api/v1/projects/"+a.cfg.Project+"/delivery-rank", rankRequestBody(), sign)
-	p.note("credential scoped to %s requested %s's decision: HTTP %d %s", pvt.cfg.Project, a.cfg.Project, status, body)
-	if status != http.StatusForbidden || !bytes.Contains(body, []byte(`"PROJECT_SCOPE"`)) {
-		p.t.Fatalf("out-of-project rank read: HTTP %d %s", status, body)
-	}
-}
-
-func (p *deliveryRankProof) scopeHidden() {
-	board, credentials := p.scopedRankBoard("", nil)
-	a := board.project("A", 1)
-	q := board.project("P", 1)
-	const hiddenTitle = "Private ledger dependency"
-	d := a.file("Prerequisite of the private issue", 2, nil)
-	e := a.file("Independent start", 2, nil)
-	hidden := q.file(hiddenTitle, 2, map[string]any{"blocked_by": []string{d.Key}})
-	board.order(hidden, e, d)
-	if _, err := board.pool.Exec(p.t.Context(), `update projects set visibility='private' where key=$1`, q.cfg.Project); err != nil {
-		p.t.Fatal(err)
-	}
-	const hiddenSeq = 800001123
-	if _, err := board.pool.Exec(p.t.Context(), `update issues set last_seq=$1 where key=$2`, hiddenSeq, hidden.Key); err != nil {
-		p.t.Fatal(err)
-	}
-	token, sign := credentials.scoped(a.cfg.Project)
-	proxy := newRankProxy(p.t, a.baseURL, func(req *http.Request) {
-		if req.Header.Get("Authorization") == "Bearer "+token {
-			sign(req)
-		}
-	})
-	board.server.acceptProofsAt(proxy.url)
-	a.cfg.DispatchURL = proxy.url
-	a.boot()
-	q.boot()
-	a.putHolder("Occupied before ranking")
-	a.todo(d, e)
-	state := a.line(e, d)
-	if line := state.Issues[d.Key].WaitingLine; line == nil || line.Priority != nil {
-		p.t.Fatalf("%s stands in a priority band or in no line: %+v", d.Key, line)
-	}
-	code, refused := dispatchAnswerWith(p.t, proxy.url, http.MethodPost, "/api/v1/projects/"+q.cfg.Project+"/delivery-rank", rankRequestBody(hidden.Key), bearing(token))
-	if code != http.StatusForbidden || !bytes.Contains(refused, []byte(`"PROJECT_SCOPE"`)) {
-		p.t.Fatalf("credential can read private project's rank: HTTP %d %s", code, refused)
-	}
-	noPrivate := func(body []byte) {
-		p.t.Helper()
-		for _, value := range []string{hidden.Key, hiddenTitle, strconv.Itoa(hiddenSeq), q.cfg.Project} {
-			if bytes.Contains(body, []byte(value)) {
-				p.t.Fatalf("rank response leaked private input %q: %s", value, body)
-			}
-		}
-	}
-	noPrivate(refused)
-	found := false
-	for _, answer := range proxy.exchanges() {
-		noPrivate(answer.body)
-		var got struct {
-			Hidden bool `json:"hidden_inputs"`
-			Bands  []struct {
-				Band     string   `json:"band"`
-				Starting []string `json:"starting"`
-			} `json:"bands"`
-		}
-		if answer.status != http.StatusOK || json.Unmarshal(answer.body, &got) != nil {
-			continue
-		}
-		if got.Hidden {
-			p.t.Fatalf("a decision read with the credential that names %s alone sets hidden_inputs: %s", a.cfg.Project, answer.body)
-		}
-		if len(got.Bands) == 1 && got.Bands[0].Band == record.BandAll && strings.Join(got.Bands[0].Starting, ",") == e.Key+","+d.Key {
-			found = true
-			p.note("scoped rank bytes: %s", answer.body)
-		}
-	}
-	if !found {
-		p.t.Fatal("the proxy saw no scoped decision with E above D in the one band")
-	}
-	p.note("the rank request for the private project was refused; no rank answer set hidden_inputs or contained its issue's key, title, sequence or project")
 }

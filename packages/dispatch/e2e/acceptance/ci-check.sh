@@ -7,10 +7,13 @@ set +x
 usage() {
   cat >&2 <<'USAGE'
 Usage: DISPATCH_URL=http://127.0.0.1:8777 DISPATCH_TOKEN=e2e-token PROJECT=CORE \
-         FAKE_GITHUB_PORT=9022 DATABASE_URL=postgres://… DEV_SIGNIN_LOGIN=alice ci-check.sh
+         FAKE_GITHUB_PORT=9022 DATABASE_URL=postgres://… DEV_SIGNIN_LOGIN=alice \
+         DISPATCH_E2E_NATS_URLS=nats://127.0.0.1:4222 ci-check.sh
        (DISPATCH_TOKEN_FILE=<file holding the bearer> in place of DISPATCH_TOKEN; the server must
-       read the fake GitHub on FAKE_GITHUB_PORT, whose repositories the run replaces, and
-       DATABASE_URL must be the server's own database, where the run stages pull request heads)
+       read the fake GitHub on FAKE_GITHUB_PORT, whose repositories the run replaces,
+       DATABASE_URL must be the server's own database, where the run stages pull request heads,
+       and DISPATCH_E2E_NATS_URLS the bus the server was started with, where the run's listener
+       publishes the copies of the CI deliveries it posts)
 USAGE
 }
 
@@ -18,16 +21,23 @@ USAGE
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 # shellcheck source-path=SCRIPTDIR source=../../../envoy/scripts/lib/pg-url.sh
 . "$(dirname "${BASH_SOURCE[0]}")/../../../envoy/scripts/lib/pg-url.sh"
-require_env DISPATCH_URL PROJECT FAKE_GITHUB_PORT DATABASE_URL DEV_SIGNIN_LOGIN
+require_env DISPATCH_URL PROJECT FAKE_GITHUB_PORT DATABASE_URL DEV_SIGNIN_LOGIN DISPATCH_E2E_NATS_URLS
 [[ "$FAKE_GITHUB_PORT" =~ ^[0-9]+$ ]] || {
   printf 'FAKE_GITHUB_PORT is %s, not a port number\n' "$FAKE_GITHUB_PORT" >&2
+  usage
+  exit 2
+}
+[[ "$DISPATCH_E2E_NATS_URLS" =~ ^nats://127(\.[0-9]+){3}:[0-9]+$ ]] || {
+  printf 'DISPATCH_E2E_NATS_URLS is %s, not a loopback bus nats://127.<n>.<n>.<n>:<port>\n' \
+    "$DISPATCH_E2E_NATS_URLS" >&2
   usage
   exit 2
 }
 readonly fake_base="http://127.0.0.1:$FAKE_GITHUB_PORT"
 readonly database_url="$DATABASE_URL"
 readonly dev_login="$DEV_SIGNIN_LOGIN"
-require_commands bun curl jq psql sha1sum cut
+readonly nats_urls="$DISPATCH_E2E_NATS_URLS"
+require_commands bun curl jq psql sha1sum cut go openssl
 read_bearer
 
 readonly base="${DISPATCH_URL%/}"
@@ -51,6 +61,8 @@ readonly saved_tmpdir="${TMPDIR:-}"
 run_tag="$(date +%s)-$$"
 readonly run_tag
 readonly session="ci-check-$run_tag"
+run_base=$((($(date +%s) % 10000000 * 1000 + $$ % 1000) * 100000))
+readonly run_base
 
 umask 077
 work="$(mktemp -d)"
@@ -62,6 +74,7 @@ written=()
 closed=()
 seeded_github=0
 driven_repo=""
+listener_pid=""
 
 close_written() {
   cli issue-update --issue "$1" --status "done" \
@@ -85,6 +98,10 @@ SQL
     curl -sS -o /dev/null -X PUT -H 'Content-Type: application/json' --data-binary '{}' \
       "$fake_base/__fixture/repos" 2>"$work/curl" ||
       printf 'ci-check.sh: could not empty the fake GitHub: %s\n' "$(<"$work/curl")" >&2
+  fi
+  if [[ -n "$listener_pid" ]]; then
+    kill "$listener_pid" 2>/dev/null || true
+    wait "$listener_pid" 2>/dev/null || true
   fi
   rm -rf "$work"
   exit "$code"
@@ -165,7 +182,7 @@ sql() {
 sha_of() { printf '%s %s' "$run_tag" "$1" | sha1sum | cut -c1-40; }
 
 
-printf '%s\n' '{"contents": "read", "pull_requests": "read", "installation_id": 256, "pulls": {}, "check_runs": {}, "check_run_faults": {}, "commits": []}' \
+printf '%s\n' '{"contents": "read", "pull_requests": "read", "installation_id": 256, "pulls": {}, "commits": []}' \
   >"$work/fixture.json"
 
 fake() {
@@ -180,25 +197,6 @@ fake() {
     "$fake_base/__fixture/repos" 2>"$work/curl")" || fail "$section" "$what" "$(<"$work/curl")"
   [[ "$code" == 2?? ]] || fail "$section" "$what" "the fake GitHub answered HTTP $code: $(<"$work/fake-body")"
   seeded_github=1
-}
-
-check_run() {
-  jq -cn --argjson id "$1" --arg name "$2" --arg conclusion "$3" --arg status "${4:-completed}" \
-    --arg repo "$driven_repo" \
-    '{id: $id, name: $name, check_suite_id: 41, status: $status,
-      conclusion: (if $status == "completed" then $conclusion else null end),
-      completed_at: (if $status == "completed" then "2026-11-12T10:00:00Z" else null end),
-      html_url: "https://github.com/\($repo)/actions/runs/40/job/\($id)",
-      output: {title: "\($name) \($conclusion)", summary: "The \($name) job concluded \($conclusion)."}}'
-}
-
-runs_at() {
-  fake "$1" "$2" '.check_runs[$sha] = $runs | del(.check_run_faults[$sha])' \
-    --arg sha "$3" --argjson runs "$4"
-}
-
-fault_at() {
-  fake "$1" "$2" '.check_run_faults[$sha] = $fault' --arg sha "$3" --argjson fault "$4"
 }
 
 fake_pull() {
@@ -227,6 +225,8 @@ check_run_reads() {
     fail "$1" "$2" "$(<"$work/curl")"
 }
 
+# shellcheck source-path=SCRIPTDIR source=ci-check-feed.sh
+. "$(dirname "${BASH_SOURCE[0]}")/ci-check-feed.sh"
 
 printf 'The ci-check acceptance run of a check CI proves.\n' >"$work/spec.md"
 
@@ -328,6 +328,17 @@ unconcluded() {
   no_line "$1" "$3 prints no fail either" "- $3 (before_merge): fail at"
 }
 
+readonly no_row="the record holds no row of the head, since no GitHub delivery, repair or backfill answer of its CI has reached Dispatch"
+
+unread() {
+  line "$1" "$2" \
+    "- c-ci (before_merge): no result: Dispatch's CI record of $3 does not hold every fact of the runs named contracts: $4. It reads unread until a GitHub delivery, a repair or the backfill fills it. $ci_words"
+  line "$1" "c-ci says it is not known whether a pass stands, since its record cannot decide it" \
+    "  A pass stands: not known."
+  line "$1" "c-ci's pull-request body line, under the head's line, says its run has no result (read_failed)" \
+    "    Pull request line: - Check c-ci (before_merge): CI run contracts has no result (read_failed)"
+  no_line "$1" "c-ci prints neither a pass nor a fail" " by ci (CI run "
+}
 no_rows() {
   sql "$1" "$2" -v artifact="$3" -v block="$4" <<'SQL'
 select count(*) from check_results where check_artifact_id = :'artifact' and check_block_id = :'block';
@@ -346,6 +357,9 @@ driven_repo="${default_repo:-acme/ci-check-$run_tag}"
 readonly driven_repo
 fake setup "seed the fake GitHub with $driven_repo" '.'
 pass setup "seeded the fake GitHub with $driven_repo, replacing every repository it served"
+start_listener
+intake_bound
+lane_active
 
 
 issue k1 "ci_check is stored, and the four rules refuse"
@@ -481,11 +495,11 @@ results k2 "$k2_open"
 derived k2 "c-ci prints the pass of CI run contracts at the open head" c-ci pass "$open_sha" \
   success 101 "$ci_words"
 line k2 "the result's reading is one line: the run's conclusion, its output title and summary, and its URL" \
-  "  Reading: conclusion: success\ncontracts success\nThe contracts job concluded success.\nhttps://github.com/$driven_repo/actions/runs/40/job/9001"
+  "  Reading: conclusion: success\ncontracts success\nThe contracts job concluded success.\nhttps://github.com/$driven_repo/actions/runs/40/job/$(id_of 9001)"
 get "/api/v1/issues/$k2_open/results"
 want_status 200 k2 "GET /results answers"
 expect k2 "the one result is the derived one: its id, role, producer, run and commit" \
-  "$(jq -cn --arg sha "$open_sha" '[["ci-run:9001","ci","github_app","github-actions","contracts",$sha]]')" \
+  "$(jq -cn --arg sha "$open_sha" --arg id "ci-run:$(id_of 9001)" '[[$id,"ci","github_app","github-actions","contracts",$sha]]')" \
   '[.checks[] | select(.block_id == "c-ci") | .results[] | [.id, .role, .actor.kind, .actor.id, .run, .commit_sha]]'
 no_rows k2 "check_results holds no row for $k2_open's c-ci" "$k2_open_artifact" c-ci
 
@@ -522,8 +536,8 @@ derived k2 "c-lint prints its pass" c-lint pass "$three_sha" success 103 \
 derived k2 "c-e2e prints its pass" c-e2e pass "$three_sha" success 103 \
   "The e2e job passes at the head." e2e
 check_run_reads k2 "count the check-runs reads of one answer"
-expect k2 "the three-check answer read the head's check runs once, not three times" \
-  "$(jq -cn --arg r "$driven_repo" --arg sha "$three_sha" '{($r): {($sha): 1}}')" '.check_runs'
+expect k2 "the three-check answer asked GitHub for no check runs: Dispatch reads them from its CI record" \
+  '{}' '.check_runs'
 
 ci_issue k2 "a check CI proves, with an open and an older merged pull request"
 readonly k2_both="$key"
@@ -550,7 +564,7 @@ runs_at k2 "a contracts run at the head" "$none_sha" "[$(check_run 9005 contract
 stage_head k2 "$k2_none" 105 "$none_sha" open
 results k2 "$k2_none"
 check_run_reads k2 "count the check-runs reads of the answer"
-expect k2 "an issue holding no ci_check check reads no check runs at all" '{}' '.check_runs'
+expect k2 "an issue holding no ci_check check asks GitHub for no check runs either" '{}' '.check_runs'
 
 ci_issue k2 "a check CI proves, whose run wrote a long summary"
 readonly k2_long="$key"
@@ -564,95 +578,77 @@ derived k2 "a run with a long summary still answers its pass" c-ci pass "$long_s
 get "/api/v1/issues/$k2_long/results"
 want_status 200 k2 "GET /results answers with the long summary"
 expect k2 "the reading holds the run's summary cut to 2,000 runes, between its conclusion and its URL" \
-  "$(jq -cn --arg url "https://github.com/$driven_repo/actions/runs/40/job/9006" '["conclusion: success",2000,$url]')" \
+  "$(jq -cn --arg url "https://github.com/$driven_repo/actions/runs/40/job/$(id_of 9006)" '["conclusion: success",2000,$url]')" \
   '[.checks[] | select(.block_id == "c-ci") | .results[0].observed | split("\n") | .[0], (.[1] | length), .[2]]'
 
 
 ci_issue k3 "a check CI proves, through every outcome of its run"
 readonly k3="$key"
-k3_sha="$(sha_of k3)"
-stage_head k3 "$k3" 301 "$k3_sha" open
-readonly k3_at="$k3_sha, the head of $driven_repo#301"
 
+k3_head() {
+  k3_sha="$(sha_of "k3-$1")"
+  k3_at="$k3_sha, the head of $driven_repo#301"
+  stage_head k3 "$k3" 301 "$k3_sha" open
+}
+
+k3_head success
 runs_at k3 "a run concluded success" "$k3_sha" "[$(check_run 9101 contracts success)]"
 results k3 "$k3"
 derived k3 "success prints a pass, so the answers that follow come from a reader that works" \
   c-ci pass "$k3_sha" success 301 "$ci_words"
 
+run_id=9101
 for conclusion in neutral skipped cancelled; do
-  runs_at k3 "a run concluded $conclusion" "$k3_sha" "[$(check_run 9102 contracts "$conclusion")]"
+  run_id=$((run_id + 1))
+  k3_head "$conclusion"
+  runs_at k3 "a run concluded $conclusion" "$k3_sha" "[$(check_run "$run_id" contracts "$conclusion")]"
   results k3 "$k3"
   unconcluded k3 "$conclusion prints no result, naming its case" c-ci "$conclusion" \
     "CI run contracts concluded $conclusion at $k3_at, which proves nothing." "$ci_words"
 done
 
+k3_head in-progress
 runs_at k3 "a run still in progress" "$k3_sha" "[$(check_run 9105 contracts "" in_progress)]"
 results k3 "$k3"
-unconcluded k3 "a run not completed prints no result, naming its case" c-ci not_completed \
-  "CI run contracts is in_progress at $k3_at, and has not concluded." "$ci_words"
+unread k3 "a run not completed prints no result, naming the suite the record holds no completion of" \
+  "$k3_at" "check suite $suite has not completed, so the record does not yet hold every run of it"
 
+k3_head absent
 runs_at k3 "no run of that name at the head" "$k3_sha" "[$(check_run 9106 lint success)]"
 results k3 "$k3"
 unconcluded k3 "a run absent from the head prints no result, naming its case" c-ci absent \
   "No CI run named contracts is on $k3_at." "$ci_words"
 
-runs_at k3 "a run only on page two of 101 runs" "$k3_sha" "$(
-  jq -cn --arg repo "$driven_repo" --argjson last "$(check_run 9107 contracts success)" \
-    '[range(1; 101) | {id: ., name: "job-\(.)", check_suite_id: 41, status: "completed",
-       conclusion: "success", completed_at: "2026-11-12T10:00:00Z"}] + [$last]'
-)"
-results k3 "$k3"
-derived k3 "a run only on page two prints its pass, since the read pages" c-ci pass "$k3_sha" \
-  success 301 "$ci_words"
-check_run_reads k3 "count the check-runs reads of the paged answer"
-expect k3 "the answer read both pages of the head's check runs" \
-  "$(jq -cn --arg r "$driven_repo" --arg sha "$k3_sha" '{($r): {($sha): 2}}')" '.check_runs'
-
+k3_head timed-out
 runs_at k3 "a run concluded timed_out" "$k3_sha" "[$(check_run 9108 contracts timed_out)]"
 results k3 "$k3"
 derived k3 "timed_out prints a fail" c-ci fail "$k3_sha" timed_out 301 "$ci_words"
 
+k3_head superseded
 runs_at k3 "a run concluded superseded, which R3 does not name" "$k3_sha" \
   "[$(check_run 9109 contracts superseded)]"
 results k3 "$k3"
 derived k3 "a conclusion R3 does not name prints a fail, naming it as GitHub wrote it" c-ci fail \
   "$k3_sha" superseded 301 "$ci_words"
 
-unread() {
-  local said
-  said="$(grep -F -- "- c-ci (before_merge): no result: GitHub could not be read for the check runs of $driven_repo at $k3_sha: " "$work/out")" ||
-    fail "$1" "$2" "no line saying GitHub could not be read: $(<"$work/out")"
-  [[ "$said" == *"$3"* ]] || fail "$1" "$2" "the line does not carry \"$3\": $said"
-  pass "$1" "$2: $said"
-  line "$1" "c-ci says it is not known whether a pass stands, since the read failed" \
-    "  A pass stands: not known."
-  line "$1" "c-ci's pull-request body line, under the head's line, says its run has no result (github_unreadable)" \
-    "    Pull request line: - Check c-ci (before_merge): CI run contracts has no result (github_unreadable)"
-  no_line "$1" "c-ci prints neither a pass nor a fail" " by ci (CI run "
-}
-
-runs_at k3 "a passing run" "$k3_sha" "[$(check_run 9110 contracts success)]"
-fault_at k3 "the check-runs read answers 500" "$k3_sha" '{"status": 500}'
+k3_head no-row
 results k3 "$k3"
-unread k3 "the 500 prints that GitHub could not be read, with what it answered" "500"
+unread k3 "a head the record holds no row of prints no result, saying the record holds none" \
+  "$k3_at" "$no_row"
 
-fault_at k3 "the check-runs read is held 12 s" "$k3_sha" '{"hold_ms": 12000}'
-started="$SECONDS"
+k3_head rerun-passes
+runs_at k3 "a run of contracts that failed" "$k3_sha" "[$(check_run 9120 contracts failure)]"
+rerun k3 "its re-run, which passed in the second attempt" "$k3_sha" 2 \
+  "[$(check_run 9121 contracts success)]"
 results k3 "$k3"
-waited=$((SECONDS - started))
-[[ "$waited" -ge 10 ]] || fail k3 "the held read waits the 10 s deadline" "the answer came in $waited s"
-pass k3 "the held read answered after $waited s, the server's own 10 s deadline"
-unread k3 "the read held past the deadline prints that GitHub could not be read" "no answer within 10s"
-
-runs_at k3 "two runs of contracts: the lower id failed, the higher passed" "$k3_sha" \
-  "[$(check_run 9120 contracts failure), $(check_run 9121 contracts success)]"
-results k3 "$k3"
-derived k3 "the run of the higher id decides: a pass, where the first listed failed" c-ci pass \
+derived k3 "the re-run in the newer attempt decides: a pass, where the first attempt failed" c-ci pass \
   "$k3_sha" success 301 "$ci_words"
-runs_at k3 "the same two runs, the conclusions exchanged" "$k3_sha" \
-  "[$(check_run 9120 contracts success), $(check_run 9121 contracts failure)]"
+k3_head rerun-fails
+runs_at k3 "a run of contracts that passed" "$k3_sha" "[$(check_run 9122 contracts success)]"
+rerun k3 "its re-run, which failed in the second attempt" "$k3_sha" 2 \
+  "[$(check_run 9123 contracts failure)]"
 results k3 "$k3"
-derived k3 "the run of the higher id decides: a fail, where the first listed passed" c-ci fail \
+derived k3 "the re-run in the newer attempt decides: a fail, where the first attempt passed" c-ci fail \
   "$k3_sha" failure 301 "$ci_words"
 
 
@@ -686,15 +682,16 @@ results k5 "$k5"
 derived k5 "the whole line: pass, at the head's commit, by ci, at the head of pull request 401" \
   c-ci pass "$first_sha" success 401 "$ci_words"
 
-runs_at k5 "the run concluded failure" "$first_sha" "[$(check_run 9401 contracts failure)]"
+rerun k5 "the run's re-run concluded failure in the second attempt" "$first_sha" 2 \
+  "[$(check_run 9411 contracts failure)]"
 results k5 "$k5"
-derived k5 "the failed run prints fail at the head" c-ci fail "$first_sha" failure 401 "$ci_words"
+derived k5 "the failed re-run prints fail at the head" c-ci fail "$first_sha" failure 401 "$ci_words"
 
-runs_at k5 "the run concluded success again" "$first_sha" "[$(check_run 9401 contracts success)]"
+rerun k5 "a third attempt concluded success" "$first_sha" 3 "[$(check_run 9421 contracts success)]"
 stage_head k5 "$k5" 401 "$moved_sha" open
 results k5 "$k5"
-unconcluded k5 "the head moved to a commit the run does not cover prints no result" c-ci absent \
-  "No CI run named contracts is on $moved_sha, the head of $driven_repo#401." "$ci_words"
+unread k5 "the head moved to a commit no CI delivery reached yet prints no result, not the old head's pass" \
+  "$moved_sha, the head of $driven_repo#401" "$no_row"
 
 runs_at k5 "the run concluded success at the moved head" "$moved_sha" \
   "[$(check_run 9402 contracts success)]"

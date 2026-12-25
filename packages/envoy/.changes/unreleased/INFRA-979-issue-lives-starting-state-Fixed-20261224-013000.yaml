@@ -1,0 +1,16 @@
+kind: Fixed
+body: |-
+  The event store no longer counts an issue's first stored status as a move into it unless the
+  event that carries it is the issue's `issue.created`. On 2026-12-19 two bulk writes of priority
+  alone wrote the whole issue, status done, for 72 LINUX issues closed before the store's window,
+  and `events.issue_lives` read each one as done that day: `events.issues_finished` counted 82 LINUX
+  issues finished on 19 December where Dispatch's history gives 10. Migration
+  `20261224013000_issue_lives_starting_state` makes `done_at` of a done starting state the earliest
+  `closed_at` its whole events carry (NULL where none does), leaves it out of `done_count`, stores
+  no finish for it in `events.issue_timeline_rows`' `life`, so `events.issues_finished` and
+  `events.issue_type_summaries` count it in no window, and ends its timeline at its close.
+  `events.issue_intervals` and `events.stage_visits` read whether an issue is done from its status.
+  The migration marks the issues whose status is a done starting state changed, so the refresh
+  stores their timeline rows again. `events.first_starts` gives no first start of an issue whose
+  starting state is `in_progress`: `events.tree_fact_rows_refresh` stores none, and the migration
+  stores a snapshot by that rule.

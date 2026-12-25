@@ -14,6 +14,7 @@ import (
 )
 
 func TestPhasesOfAndPlansOfAnswerEachIssueAsItsOwnReadInOneStatement(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	records := NewStore()

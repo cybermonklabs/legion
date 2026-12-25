@@ -564,6 +564,7 @@
       "text": [
         "Asked 01234567-0000-4000-8000-000000000001 on DSP-1 (urgency med): Which way should the release go?",
         "No related-item check was made: the server sent no check result. Search before you rely on this being new: dispatch search --project DSP --query 'Release Friday migration'",
+        "Before asking a person, run skill://dispatch-decision-support.",
         "You follow this ask: its answer and replies reach you directly."
       ]
     },
@@ -1038,7 +1039,7 @@
       "text": [
         "dispatch doc-edit was not called: 1 problem",
         "- artifact plan.md and ref dispatch://DSP-1/artifact/spec name two documents; --ref dispatch://DSP-1/artifact/spec alone names spec, and --issue DSP-1 --artifact plan.md names plan.md",
-        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --ops-json, --ops-json-file, --precondition-json, --precondition-json-file, --summary, --summary-file, --help, --dry-run",
+        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --ops-json, --ops-json-file, --precondition-json, --precondition-json-file, --delete-count, --summary, --summary-file, --help, --dry-run",
         "- Example: dispatch doc-edit --issue DSP-1 --artifact spec --ops-json '[{\"op\":\"delete_column\",\"block\":\"table-123\",\"index\":1}]' --precondition-json '{\"blocks\":[{\"id\":\"table-123\",\"token\":\"sha256:current-table-token\"}]}'"
       ]
     },
@@ -1060,7 +1061,7 @@
       "text": [
         "dispatch doc-edit was not called: 1 problem",
         "- dispatch doc-edit acts on the live document, so the version ref dispatch://DSP-1/artifact/spec@v2 names would be dropped: drop its @v2",
-        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --ops-json, --ops-json-file, --precondition-json, --precondition-json-file, --summary, --summary-file, --help, --dry-run",
+        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --ops-json, --ops-json-file, --precondition-json, --precondition-json-file, --delete-count, --summary, --summary-file, --help, --dry-run",
         "- Example: dispatch doc-edit --issue DSP-1 --artifact spec --ops-json '[{\"op\":\"delete_column\",\"block\":\"table-123\",\"index\":1}]' --precondition-json '{\"blocks\":[{\"id\":\"table-123\",\"token\":\"sha256:current-table-token\"}]}'"
       ]
     },
@@ -1093,6 +1094,17 @@
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
+        },
+        {
+          "method": "GET",
+          "path": "/api/v1/artifacts/01234567-0000-4000-8000-00000000000a/text",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "Dispatch-Asks": "1",
             "User-Agent": "dispatch-client/0.1.0"
           },
           "body": null
@@ -1240,7 +1252,7 @@
       "text": [
         "dispatch edit-ask was not called: 1 problem",
         "- dispatch://DSP-1/artifact/spec/ask/01234567-0000-4000-8000-000000000001 names an ask through its document, which Dispatch does not address; name it dispatch://DSP-1/ask/01234567-0000-4000-8000-000000000001",
-        "- Allowed flags: --ask, --ask-file, --question, --question-file, --option, --options-json, --clear-options, --multiple, --no-multiple, --urgency, --urgency-file, --help, --dry-run",
+        "- Allowed flags: --ask, --ask-file, --question, --question-file, --option, --options-json, --clear-options, --multiple, --no-multiple, --urgency, --urgency-file, --delete-count, --help, --dry-run",
         "- Example: dispatch edit-ask --ask 01234567-0000-4000-8000-000000000001 --question 'The release 4.2 migration review is scheduled for Monday. When should it ship?' --option 'Hold to Monday: Release three days late, after a migration review.' --option 'Ship Friday: Release on time, with an unreviewed migration.'"
       ]
     },
@@ -1256,7 +1268,7 @@
       "text": [
         "dispatch edit-ask was not called: 1 problem",
         "- ask must be a bare ask id or a dispatch://.../ask/<id> reference",
-        "- Allowed flags: --ask, --ask-file, --question, --question-file, --option, --options-json, --clear-options, --multiple, --no-multiple, --urgency, --urgency-file, --help, --dry-run",
+        "- Allowed flags: --ask, --ask-file, --question, --question-file, --option, --options-json, --clear-options, --multiple, --no-multiple, --urgency, --urgency-file, --delete-count, --help, --dry-run",
         "- Example: dispatch edit-ask --ask 01234567-0000-4000-8000-000000000001 --question 'The release 4.2 migration review is scheduled for Monday. When should it ship?' --option 'Hold to Monday: Release three days late, after a migration review.' --option 'Ship Friday: Release on time, with an unreviewed migration.'"
       ]
     },
@@ -1278,6 +1290,16 @@
         "question": "The release 4.2 migration review is scheduled for Monday. When should it ship?"
       },
       "requests": [
+        {
+          "method": "GET",
+          "path": "/api/v1/asks/01234567-0000-4000-8000-000000000001",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
+        },
         {
           "method": "PATCH",
           "path": "/api/v1/asks/01234567-0000-4000-8000-000000000001",
@@ -1747,6 +1769,7 @@
       "text": [
         "Created DSP-216: Native workspace → http://dispatch.test/issues/DSP-216; assigned to person@example.com",
         "No related-item check was made: the server sent no check result. Search before you rely on this being new: dispatch search --project DSP --query 'Native workspace'",
+        "Before asking a person, run skill://dispatch-decision-support.",
         "Project DSP has an architecture model, but this issue is not linked to any of its current components. Review the `using-dispatch` skill to attach it to the parts it changes or mark it as non-architectural with a reason."
       ]
     },
@@ -2244,6 +2267,48 @@
       ]
     },
     {
+      "tool": "dispatch_parent_approve",
+      "call": "valid",
+      "args": {
+        "carries": {
+          "read-check": "dispatch://DSP-2/artifact/verification-md#b-read-check"
+        },
+        "divides": {
+          "read-title": "dispatch://DSP-2/spec#b-read"
+        },
+        "issue": "DSP-1",
+        "spec_version": 2,
+        "verification_version": 3
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/api/v2/issues/DSP-1/parent-approvals",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "Content-Type": "application/json",
+            "Prefer": "return=representation; include=\"dispatch-recipients\"",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": {
+            "carries": {
+              "read-check": "dispatch://DSP-2/artifact/verification-md#b-read-check"
+            },
+            "divides": {
+              "read-title": "dispatch://DSP-2/spec#b-read"
+            },
+            "spec_version": 2,
+            "verification_version": 3
+          }
+        }
+      ],
+      "outcome": "result",
+      "text": [
+        "DSP-1: document 01234567-0000-4000-8000-00000000000a v2 is approved (review parent-review)."
+      ]
+    },
+    {
       "tool": "dispatch_plan_approve",
       "call": "valid",
       "args": {
@@ -2297,7 +2362,7 @@
       ],
       "outcome": "result",
       "text": [
-        "The plan review approved plan.md (document id 01234567-0000-4000-8000-00000000000b) at version 2; no human is asked to approve a plan. A later plan version makes this approval stale: run the review again and record it the same way."
+        "The plan review approved plan.md (document id 01234567-0000-4000-8000-00000000000b) at version 2. Dispatch asks no person for approval. A later version makes this recorded approval stale. In Legion, skill://legion-plan-review says which reviewers to call again."
       ]
     },
     {

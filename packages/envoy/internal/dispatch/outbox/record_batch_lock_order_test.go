@@ -138,7 +138,7 @@ func (h *recordHold) release() {
 	_ = h.tx.Rollback(context.Background())
 }
 
-const recordStatement = "%with hold as%recorded as (%update events e set%"
+const recordStatement = "%with event_record_hold as (%"
 
 func followTheRecord(t *testing.T, ctx context.Context, database *store.Store, holds []*recordHold, scanned <-chan scanEnd) ([]*recordHold, scanEnd) {
 	t.Helper()

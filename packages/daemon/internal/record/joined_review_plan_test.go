@@ -49,6 +49,7 @@ func seedJoinedReviewRuns(t *testing.T, st *store.Store, serial int) {
 }
 
 func TestTheJoinedReviewReadRunsOnlyForTheRunsThatJoin(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	const serial, joined = 200, 2

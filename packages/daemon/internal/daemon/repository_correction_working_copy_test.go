@@ -26,8 +26,10 @@ import (
 )
 
 const (
-	workingCopyIssue      = "LEGION-208"
-	workingCopyOwnersLine = " Working copy: branch legion/LEGION-208, directory /owners/own/LEGION-208."
+	workingCopyIssue       = "LEGION-208"
+	workingCopyOwnersLine  = " Working copy: branch legion/LEGION-208, directory /owners/own/LEGION-208."
+	workingCopyOwnersText  = "Build the widget.\n" + workingCopyOwnersLine
+	workingCopyOwnersBlock = "\n```\n" + workingCopyOwnersText + "\n```\n"
 )
 
 type workingCopyRig struct {
@@ -55,7 +57,7 @@ func newWorkingCopyRig(t *testing.T, runtimeName string) *workingCopyRig {
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		version := record.PlanVersion{Issue: issue.Key, Generation: 1, Version: 2, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
 			GivenBy: mustClaimToken(t, issue.Key, claim.RoleArchitect), GivenAt: time.Now().UTC().Add(-time.Hour)}
-		task := record.PlanTask{Issue: issue.Key, Generation: 1, Task: "a", PlanVersion: 2, BlockText: "Build the widget.\n" + workingCopyOwnersLine,
+		task := record.PlanTask{Issue: issue.Key, Generation: 1, Task: "a", PlanVersion: 2, BlockText: workingCopyOwnersText,
 			State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}}
 		steps := []record.PlanStep{
 			{Issue: issue.Key, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation"},
@@ -112,6 +114,21 @@ func (r *workingCopyRig) lineOn(repo ghrepo.Repository) string {
 	return "Working copy: branch legion/" + workingCopyIssue + ", directory " + dir + "."
 }
 
+func workingCopyTaskOpening(text, line string) string {
+	const command = "Run `legion working-copy --branch legion/LEGION-208 --from <revision>`"
+	const continued = "Continue Workflow. Issue: LEGION-208. Phase: implementing. Task: a. Step 1 of 2: implementer."
+
+	rest, found := strings.CutPrefix(text, line+"\n")
+	if !found {
+		return ""
+	}
+	offer, task, found := strings.Cut(rest, "\n")
+	if !found || !strings.HasPrefix(offer, command) || !strings.HasPrefix(task, continued) {
+		return ""
+	}
+	return line + "\n" + offer + "\n" + continued
+}
+
 func (r *workingCopyRig) start(composedOn string) entryStartRow {
 	r.t.Helper()
 	issue := readIssue(r.t, r.pool, workingCopyIssue)
@@ -123,9 +140,9 @@ func (r *workingCopyRig) start(composedOn string) entryStartRow {
 		r.t.Fatal("the promotion wrote no start of the implementer")
 	}
 	start := rows[len(rows)-1]
-	if task := start.request.Task; !strings.HasPrefix(task, r.line(composedOn)+"\nContinue ") || !strings.Contains(task, workingCopyOwnersLine) {
-		r.t.Fatalf("the implementer's start carries %q, want it composed opening with %q on a line of its own before its continue line, and holding the owner's line %q: the case's own premise",
-			task, r.line(composedOn), workingCopyOwnersLine)
+	if task := start.request.Task; workingCopyTaskOpening(task, r.line(composedOn)) == "" || !strings.Contains(task, workingCopyOwnersBlock) {
+		r.t.Fatalf("the implementer's start carries %q, want workspace line %q, the branch instruction, the implementer's continue line, and the owner's fenced text %q",
+			task, r.line(composedOn), workingCopyOwnersText)
 	}
 	return start
 }
@@ -200,24 +217,26 @@ func (r *workingCopyRig) prompt(n int) string {
 func (r *workingCopyRig) wantSent(sent, works, other string) {
 	r.t.Helper()
 	want, wrong := r.line(works), r.line(other)
-	opening := want + "\n" + "Continue "
 	held := r.machine().Claim().Pending
 	if held == nil {
 		r.t.Fatal("the implementer holds no task after its send")
 	}
-	if !strings.HasPrefix(held.Task, opening) {
-		r.t.Fatalf("the task the claim holds after its send does not open with %q, its working copy line on a line of its own and then its continue line:\n%s", opening, held.Task)
+	opening := workingCopyTaskOpening(held.Task, want)
+	if opening == "" {
+		r.t.Fatalf("the held task does not open with workspace line %q, the branch instruction, and the implementer's continue line:\n%s", want, held.Task)
+	}
+	if !strings.HasPrefix(sent, opening) && !strings.Contains(sent, "\n"+opening) {
+		r.t.Fatalf("the prompt does not contain the held task's opening %q:\n%s", opening, sent)
 	}
 	for _, read := range []struct{ what, text string }{
 		{"the prompt", sent},
 		{"the task the claim holds after it", held.Task},
 	} {
-		if strings.Contains(read.text, wrong) || !strings.Contains(read.text, opening) {
-			r.t.Fatalf("%s names the working copy %q, the workspace of %s, which the process it went to does not work in, or holds no %q, the working copy line of the process's workspace followed by a line break and the continue line:\n%s",
-				read.what, wrong, other, opening, read.text)
+		if strings.Contains(read.text, wrong) {
+			r.t.Fatalf("%s names the working copy %q, where its receiving process does not work:\n%s", read.what, wrong, read.text)
 		}
-		if !strings.Contains(read.text, "\n"+workingCopyOwnersLine+"\n") {
-			r.t.Fatalf("%s holds no owner's line %q inside the owner's text as the owner wrote it:\n%s", read.what, workingCopyOwnersLine, read.text)
+		if !strings.Contains(read.text, workingCopyOwnersBlock) {
+			r.t.Fatalf("%s does not preserve the owner's fenced text %q:\n%s", read.what, workingCopyOwnersText, read.text)
 		}
 	}
 }

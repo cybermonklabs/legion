@@ -54,7 +54,7 @@ export function IssueOutlinePage(): ReactNode {
  * but by adding. The copy goes with INFRA-1196's last step, which removes today's page.
  */
 function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
-  const issue = useQuery(issueQuery(route.key));
+  const issue = useQuery(issueQuery(route.key, true));
   // While the page is mounted, the shell's Details drawer draws its head in the page's words and
   // lands an address on its cards by the page's rule.
   useDrawerPage(issue.data);

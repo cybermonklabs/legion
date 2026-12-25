@@ -1,6 +1,0 @@
-{
-  "name": "dispatch",
-  "scripts": {
-    "e2e:multiprocess:run": "DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_WEB_DIST_B=${DISPATCH_E2E_WEB_DIST_B:-../dispatch/web/dist-b} playwright test --config e2e/playwright.config.ts"
-  }
-}

@@ -12,13 +12,6 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/refuse"
 )
 
-// PatchCarry tracks native head patch conflicts separately from the valid trees Compose
-// passes to later transformers. Use the same state first on the base, then on the head.
-// Its base-side trace detects later maps that change a path only on that side. FormatPending
-// lists, in order, the maps whose bazel_format the head skipped because it held a conflict.
-// RestoreConflicts sorts the conflicts at paths the final merge left conflicted: Repaired
-// lists those whose stage 3 the agreeing-hunk repair gave the patch's change, and Unresolved
-// those it could not resolve, each with its native stages for a companion path.
 type PatchCarry struct {
 	Conflicts            []PatchConflict
 	FormatPending        []string
@@ -27,8 +20,6 @@ type PatchCarry struct {
 	preimages            map[patchPreimageKey][]patchPreimage
 }
 
-// PatchConflict is a native apply conflict at Git's destination path, attributed to its map.
-// Stages retain git apply's blobs and numbering: 1 preimage, 2 input, 3 patch postimage.
 type PatchConflict struct {
 	MapID, Path  string
 	Stages       []gitx.Stage
@@ -48,8 +39,6 @@ type patchPreimage struct {
 	data                       []byte
 }
 
-// WithPatchCarry records the base trace, or permits and records head patch conflicts.
-// Other callers remain strict and fail on every patch conflict.
 func WithPatchCarry(ctx context.Context, state *PatchCarry, head bool) context.Context {
 	return context.WithValue(ctx, patchCarryKey{}, patchSide{state: state, head: head})
 }
@@ -214,8 +203,6 @@ func patchPreimages(ctx context.Context, r *gitx.Repo, m manifest.Manifest, stat
 	return preimages, nil
 }
 
-// PatchLaterMap identifies a conflict that a later map changes on either side. The carry
-// supplies checkout-specific recovery; transforms still write only Git objects.
 type PatchLaterMap struct {
 	Path, Earlier, Later string
 }
@@ -254,10 +241,6 @@ func checkLaterPatchMap(ctx context.Context, r *gitx.Repo, before, after, id str
 	return nil
 }
 
-// MergeBase replaces only a conflicted path's patched ancestor with the base side's entry
-// immediately before its latest native patch conflict. Merging the final target against this
-// ancestor and the marker-free head probe preserves both the patch conflict and independent
-// edits, including main's intervening edits when B is older than patches_base.
 func (p *PatchCarry) MergeBase(ctx context.Context, r *gitx.Repo, tree string) (string, error) {
 	var edits []gitx.Edit
 	for _, c := range p.Conflicts {
@@ -278,13 +261,6 @@ func (p *PatchCarry) MergeBase(ctx context.Context, r *gitx.Repo, tree string) (
 	return r.EditTree(ctx, tree, edits)
 }
 
-// RestoreConflicts replays the patch delta at native head-conflict paths. A clean final
-// result can agree with the marker-free head probe without containing the patch change.
-// An already-conflicted path can also lose the patch choice where U agrees with the probe.
-// Native file and tree merges retain independent target edits and recreate the conflict.
-// At each path the final merge left conflicted, it records whether the agreeing-hunk repair
-// repaired the path (p.Repaired), kept the merge's own stages, or left it unresolved
-// (p.Unresolved), so the carry keeps the native patch conflict beside it.
 func (p *PatchCarry) RestoreConflicts(ctx context.Context, r *gitx.Repo, base, patched string, merged gitx.MergeResult) (gitx.MergeResult, error) {
 	var ancestors, postimages []gitx.Edit
 	for _, c := range p.Conflicts {

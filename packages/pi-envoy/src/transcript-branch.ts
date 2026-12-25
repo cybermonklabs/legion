@@ -1,6 +1,5 @@
 import { grownFold } from "@legion/pi-shared/grown-fold";
 import type { SessionContext } from "@legion/pi-shared/pi-types";
-import { ANSWERS_SENT_ENTRY } from "./session-answers-context";
 import {
   DISPATCH_FIRST_ENTRY,
   fields,
@@ -74,7 +73,6 @@ export function transcriptMayHaveHistory(
       entry?.type === "custom" &&
       (entry.customType === RUNTIME_CONTEXT_ENTRY ||
         entry.customType === DISPATCH_FIRST_ENTRY ||
-        entry.customType === ANSWERS_SENT_ENTRY ||
         entry.customType === "date-cwd-reminder" ||
         entry.customType === "experimental_context_notes")
     ) {

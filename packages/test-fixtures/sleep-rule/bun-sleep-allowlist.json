@@ -75,10 +75,6 @@
     "packages/envoy-client/src/__tests__/session-reply-grant.test.ts": {
       "category": "outside-process-or-server",
       "reason": "Polls live NATS reply delivery and permission refusals across an external running NATS server process."
-    },
-    "packages/pi-envoy/extensions/envoy.test.ts": {
-      "category": "outside-process-or-server",
-      "reason": "Polls live HTTP registration and NATS relay delivery against external NATS, Envoy listener, and stall proxy processes."
     }
   }
 }

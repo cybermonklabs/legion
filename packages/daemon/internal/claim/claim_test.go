@@ -277,7 +277,7 @@ var roleNames = []struct {
 	{Role("c" + strings.Repeat("x", 32)), false, false, false, false},
 }
 
-func TestATokenOfADeploymentRole(t *testing.T) {
+func TestATokenOfARoleOutsideLegions(t *testing.T) {
 	if token, err := NewToken("acme", "ACME-1", Role("checker")); err != nil || token != "legion-acme-acme-1-checker" {
 		t.Errorf("NewToken(acme, ACME-1, checker) = %q, %v; want legion-acme-acme-1-checker", token, err)
 	}

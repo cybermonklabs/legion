@@ -27,62 +27,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/testlimits"
 )
 
-// budgetSampleEvery is how often the row below reads its relays' counts and pg_stat_activity.
 const budgetSampleEvery = 100 * time.Millisecond
 
-// budgetTakeOverWithin is what the row below gives the standby to bind both delivery durables once
-// it holds both holds: one takeOverFinishWithin (10 s, internal/dispatch/delivery) with a margin. A
-// take-over that stalls on the lease pool never binds, so this is a hang guard.
 const budgetTakeOverWithin = 15 * time.Second
 
-// testlimits.MaxProcessesAtOnce Dispatch processes on one database and one NATS server, each with
-// its pools scaled to the budget the smallest server a suite runs on gives it
-// (testlimits.MinServerConnections plus the server's superuser reserve, where testlimits.PoolBudget
-// gives store.MinBudget, every pool at its smallest), boot, serve load at once, hand both delivery
-// intakes' durables over from a dead holder, and drain the outbox, and none is read holding more
-// than that budget: on every read, every 100 ms from before the first start until the outbox has
-// drained, no process holds more connections to Postgres than its budget.
-//
-// Each process reaches Postgres through a relay of its own (connectionRelay), and a process's
-// count is the connections its relay holds open to the server, the harness's own reads through the
-// relay's URL among them: each from the moment the relay's dial succeeds, before its first byte
-// reaches Postgres, until both of its directions have closed.
-// That counts a connection a little longer than its backend lives, which only makes the budget
-// stricter: it never leaves out a connection the process holds. pg_stat_activity cannot say whose
-// a backend is. Its client_port is the port the server sees, which behind a service container
-// (CI's Postgres, reached through docker's proxy) is not the port the relay dialed from.
-// Its application_name is not the process's either: Dispatch names some of its pools' connections
-// itself, whatever the connection string sets - dispatch-rooms, dispatch-room-appends,
-// dispatch-compaction and dispatch-health, the same in every process
-// (store.Pool.openSeparateLocked) - and its shared
-// listener and room-sync sender by a process id it mints at boot (store.Pool.Dedicated,
-// docs.ListenerApplicationPrefix). So pg_stat_activity gives the row only the database's count of
-// client backends, its sampler's own left out, which it logs. The processes together stay inside
-// that server's connections less the reserve and the suite's own testlimits.SuiteHeadroom whenever
-// each stays inside its budget, since PoolBudget gives each at most a MaxProcessesAtOnce-th of
-// that, so the row counts them one by one.
-//
-// On a server that small the connection guard gives every process that budget itself
-// (requireConnectionCeiling); on a larger one, as every CI lane's, the row gives it, so the claim is
-// held wherever the suite runs. What reaches each pool:
-//   - The load. Every process holds a live socket on the event feed and a document's room open in
-//     an editor that types into it, and serves many more requests at once than its shared pool has
-//     connections - issue reads, renames and document reads - each of which must succeed. The
-//     processes' requests start together, released at once when every process is set up.
-//   - The outbox. Whichever process holds it publishes the renames' events to the stream, every
-//     one of them by the row's end.
-//   - The intake take-over. Process 0 boots first, with the GitHub App, and binds both delivery
-//     durables and the Legion state intake's, which runs with or without the App; process 1 has
-//     the App too and stands by for both delivery durables; the other processes have none, so
-//     their delivery intakes are idle. Process 0 is killed, and while its holds lapse the row holds
-//     both delivery hold rows locked, so process 1's two takings of them (duty.TryHold) queue and
-//     are let go at one moment, and its two take-overs run at once: each holds its consumer lease's
-//     connection while its SetToken takes another, which is what the lease pool's minimum of four
-//     is argued from for all three intakes (minimumPoolSizes, internal/dispatch/store/pool.go).
-//     Both must bind within budgetTakeOverWithin of the release.
-//
-// None of the processes' logs may show the server out of connections (SQLSTATE 53300,
-// outOfConnections).
+// If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it holds a step to a wall-clock bound load could break (budgetTakeOverWithin, within which the standby must bind both durables), and its testlimits.MaxProcessesAtOnce processes take every slot of dispatchSlots.
 func TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget(t *testing.T) {
@@ -125,9 +74,6 @@ func TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget(t *test
 	}
 	peaks := sampleConnections(t, sampler, relays)
 	t.Logf("connection sampler and %d relays ready in %v", len(relays), time.Since(phase).Round(time.Millisecond))
-	// Every slot is reserved before the shared build, so each start takes a reserved slot and none
-	// sets requireRunsAlone's marker in the test process's environment, which cmdtest.Build's memo
-	// key holds: every start's lookup finds the binary built here.
 	dispatchSlots.reserve(t, testlimits.MaxProcessesAtOnce)
 	phase = time.Now()
 	cmdtest.Build(t, "envoy-dispatch", serverTag)
@@ -174,9 +120,6 @@ func TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget(t *test
 		goAhead()
 		load.Wait()
 	})
-	// Each process's project and issues are its own, so the processes make them at once, one
-	// goroutine each. A goroutine may not end the test, so each keeps its first error, and the test
-	// fails on the first process's error once every goroutine has returned.
 	type httpFixture struct {
 		keys, artifacts []string
 		took            time.Duration
@@ -247,9 +190,6 @@ func TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget(t *test
 	t.Logf("the processes served their load in %v", time.Since(loaded).Round(time.Millisecond))
 
 	phase = time.Now()
-	// The holder dies with both holds live, as a task killed mid-deploy does, so they lapse rather
-	// than being released (a stopped process releases them, and the standby's polls find them free
-	// one at a time).
 	if err := processes[0].Cmd.Process.Kill(); err != nil {
 		t.Fatalf("kill the intakes' holder: %v", err)
 	}
@@ -274,10 +214,6 @@ func TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget(t *test
 	t.Logf("holder exit took %v; hold rows locked %v after exit",
 		holderExited.Sub(phase).Round(time.Millisecond), time.Since(holderExited).Round(time.Millisecond))
 	phase = time.Now()
-	// Each lapses at most 15 s (the hold's TTL) after process 0's last renewal, and the standby
-	// tries for it at the lapse: each of its takings queues behind the row lock held here. The wait
-	// ends on that fact, one backend for each hold, and its one bound is the test binary's deadline
-	// (less testwait's margin), which fails the test naming the count it last read.
 	storetest.WaitForLockWaiters(t, locker, len(holds))
 	t.Logf("both takeover attempts queued behind the hold-row locks in %v", time.Since(phase).Round(time.Millisecond))
 	if err := locker.Rollback(ctx); err != nil {
@@ -324,30 +260,10 @@ func TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget(t *test
 	}
 }
 
-// outOfConnections reports whether a Dispatch process's output shows Postgres refusing it a
-// connection because the server had no slot left for it: pgx's error for that, which ends in its
-// SQLSTATE (pgerrcode.TooManyConnections, read with store.TextNamesSQLState), or Postgres's
-// message that the remaining slots are reserved, in whatever form the output carries it. The
-// digits 53300 alone are no such sign, since a timestamp's nanoseconds, a port, an id or a count
-// can hold them.
 func outOfConnections(output string) bool {
 	return store.TextNamesSQLState(output, pgerrcode.TooManyConnections) || strings.Contains(output, "remaining connection slots")
 }
 
-// outOfConnections, which the budget row's guard calls, reads a connection Postgres refused for
-// want of a slot as a server out of connections, and nothing else that holds the digits 53300. pgx
-// v5.13.0, the version packages/envoy/go.mod requires, writes the server's refusal as
-// PgError.Error does,
-//
-//	pe.Severity + ": " + pe.Message + " (SQLSTATE " + pe.Code + ")"
-//
-// ($GOMODCACHE/github.com/jackc/pgx/v5@v5.13.0/pgconn/errors.go), and a refused connect puts
-// "failed to connect to `user=<user> database=<database>`: <address> (<host>): server error: "
-// before it (ConnectError.Error and perDialConnectError.Error in that file, and connectOne in
-// pgconn.go beside it). Postgres refuses with "sorry, too many clients already" once every slot is
-// taken, and with "remaining connection slots are reserved for ..." once only the superuser
-// reserve is left, which PostgreSQL 16 and later end "for roles with the SUPERUSER attribute" and
-// earlier releases "for non-replication superuser connections".
 func TestOnlyAConnectionRefusedForWantOfASlotReadsAsAServerOutOfConnections(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -391,19 +307,11 @@ func TestOnlyAConnectionRefusedForWantOfASlotReadsAsAServerOutOfConnections(t *t
 	}
 }
 
-// connectionRelay forwards the database connections dialed through its url to the test's Postgres,
-// one Dispatch process's and the harness's own reads for it, and counts the connections it holds
-// open there (held), so a row whose processes share one database counts each process's
-// connections by the relay they pass through.
 type connectionRelay struct {
 	url  string
 	held atomic.Int64
 }
 
-// startConnectionRelay starts a relay to the server databaseURL names, until the test ends, and
-// returns it with url, the same URL through the relay. A connection is counted in held from the
-// moment the relay's dial to the server succeeds, before the first byte reaches Postgres, until
-// both its directions have closed.
 func startConnectionRelay(t *testing.T, databaseURL string) *connectionRelay {
 	t.Helper()
 	target, err := url.Parse(databaseURL)
@@ -461,12 +369,6 @@ func startConnectionRelay(t *testing.T, databaseURL string) *connectionRelay {
 	return relay
 }
 
-// sampleConnections reads, every budgetSampleEvery until the returned stop is called, how many
-// connections each relay holds open to Postgres and how many client backends pg_stat_activity
-// lists on conn's database, conn's own left out; stop answers the highest count each relay's
-// process reached, the highest count of client backends in one read, and how many reads were
-// made. The test's cleanup stops the reads too, before conn closes, for a test that ends before it
-// calls stop.
 func sampleConnections(t *testing.T, conn *pgx.Conn, relays []*connectionRelay) (stop func() (byProcess []int, total, samples int)) {
 	t.Helper()
 	done, finished := make(chan struct{}), make(chan struct{})

@@ -50,8 +50,6 @@ function Row({ detail, name }: { detail: ReactNode; name: ReactNode }): ReactNod
   );
 }
 
-/** How a collaborator worked the issue - `assignee`, `claimed`, `posted`, `answered` - in the
- *  page's words, and when they last did. */
 function Worked({
   lastAt,
   reasons,

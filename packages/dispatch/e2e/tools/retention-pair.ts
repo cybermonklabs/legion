@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { type Dist, distCommit, type PairVerdict, pairVerdict, readDist } from "../two-builds-pair";
 
 const usage =
-  "usage: bun e2e/tools/retention-pair.ts --a <A's web dist> --b <B's web dist> --out <dir> [--builder <script>]\n" +
+  "usage: bun e2e/tools/retention-pair.ts --a <A's web dist> --b <B's web dist> --out <dir> [--builder <script>] [--declared-only]\n" +
   "  --a        this tree's web dist (web/dist)\n" +
   "  --b        the other build's web dist, the web/ of a build-dispatch-build.sh build where it has one\n" +
   "  --out      the directory each candidate is built in, and where <out>/retention is written\n" +
@@ -222,9 +222,14 @@ async function walk(
 
 async function main(argv: readonly string[]): Promise<number> {
   const given: Record<string, string> = {};
-  for (let at = 0; at < argv.length; at += 2) {
-    const flag = argv[at] ?? "";
-    const value = argv[at + 1];
+  let declaredOnly = false;
+  for (let at = 0; at < argv.length; ) {
+    const flag = argv[at++] ?? "";
+    if (flag === "--declared-only") {
+      declaredOnly = true;
+      continue;
+    }
+    const value = argv[at++];
     if (!["--a", "--b", "--out", "--builder"].includes(flag) || value === undefined) {
       console.error(usage);
       return 2;
@@ -265,9 +270,9 @@ async function main(argv: readonly string[]): Promise<number> {
       console.log("");
       return 0;
     }
-    console.log(
-      `the given pair needs a retention pair: no ${verdict.lacking.join(" witness, no ")} witness`
-    );
+    const missing = `the given pair needs a retention pair: no ${verdict.lacking.join(" witness, no ")} witness`;
+    if (declaredOnly) throw new Stop(missing);
+    console.log(missing);
     await walk(a, candidatesFor(verdict, bCommit), out, builder);
     return 0;
   } catch (error) {

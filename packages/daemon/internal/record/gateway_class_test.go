@@ -16,6 +16,7 @@ import (
 )
 
 func TestAWriteThatMovesAnIssueToOrFromP0QueuesItsGatewayClassRow(t *testing.T) {
+	t.Parallel()
 	const testStateRun = "5e0c8a7d-2b4f-4d61-9c3e-8f1a6b2d7e94"
 	withPriority := func(base Issue, own Priority, resolved Resolved) Issue {
 		base.Priority = own
@@ -73,6 +74,8 @@ func TestAWriteThatMovesAnIssueToOrFromP0QueuesItsGatewayClassRow(t *testing.T) 
 			mode = "state events on"
 		}
 		t.Run(mode, func(t *testing.T) {
+			// The cases in this mode use distinct issue keys.
+			st := migratedStore(t)
 			cases := []testCase{
 				{
 					name:     "own P1 to own P0",
@@ -168,7 +171,6 @@ func TestAWriteThatMovesAnIssueToOrFromP0QueuesItsGatewayClassRow(t *testing.T) 
 			for _, tc := range cases {
 				t.Run(tc.name, func(t *testing.T) {
 					ctx := context.Background()
-					st := migratedStore(t)
 					records := NewStore()
 					if stateEvents {
 						records.PublishState(testStateRun, nil)
@@ -177,7 +179,7 @@ func TestAWriteThatMovesAnIssueToOrFromP0QueuesItsGatewayClassRow(t *testing.T) 
 						inTx(t, st, func(tx pgx.Tx) {
 							must(t, writeIssue(ctx, tx, records, *tc.before))
 						})
-						if _, err := st.Pool().Exec(ctx, `delete from outbox`); err != nil {
+						if _, err := st.Pool().Exec(ctx, `delete from outbox where issue = $1`, tc.before.Key); err != nil {
 							t.Fatalf("clear seeded outbox rows: %v", err)
 						}
 					}
@@ -370,6 +372,7 @@ func TestGatewayClassEnqueuesKeepDifferentSandboxUIDsApart(t *testing.T) {
 }
 
 func TestRaiseGatewayClassPassesTheTemplatesCounter(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()

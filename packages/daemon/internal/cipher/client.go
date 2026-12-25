@@ -28,7 +28,7 @@ import (
 	"github.com/sjawhar/envoy/httpoutage"
 	"github.com/sjawhar/envoy/tlsalert"
 
-	"github.com/sjawhar/legion/daemon/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
@@ -56,6 +56,7 @@ type Client struct {
 	HTTP      *http.Client
 	TokenFile string
 	Log       *slog.Logger
+	Machine   MachineIdentity
 
 	state             atomic.Pointer[loginState]
 	changed           chan struct{}
@@ -127,8 +128,10 @@ func (e *APIError) Error() string {
 }
 
 func (e *APIError) Permanent() bool {
-	return e.Status >= 400 && e.Status < 500 && !httpoutage.Is(e.Status) && !e.TokenExpired() && !e.RegistrarNotListed()
+	return e.Status >= 400 && e.Status < 500 && !httpoutage.Is(e.Status) && !e.TokenExpired() && !e.MachineTokenExpired() && !e.RegistrarNotListed()
 }
+
+func (e *APIError) MachineTokenExpired() bool { return e.Code == "MACHINE_TOKEN_EXPIRED" }
 
 func (e *APIError) RouteUnserved() bool {
 	return e.Status == http.StatusNotFound || e.Status == http.StatusMethodNotAllowed
@@ -137,7 +140,7 @@ func (e *APIError) RouteUnserved() bool {
 func (e *APIError) TokenExpired() bool { return e.Code == "POD_TOKEN_EXPIRED" }
 
 func (e *APIError) RegistrarNotListed() bool {
-	return e.Status == http.StatusForbidden && e.Code == "POD_REGISTRAR_NOT_LISTED"
+	return e.Status == http.StatusForbidden && (e.Code == "POD_REGISTRAR_NOT_LISTED" || e.Code == "PANE_REGISTRAR_NOT_LISTED")
 }
 
 func IsPermanent(err error) bool {
@@ -526,7 +529,14 @@ type AnswerMismatchError struct {
 }
 
 func (e *AnswerMismatchError) Error() string {
-	return fmt.Sprintf("the broker answered the registration of pod %s for session %s with %s %q, where the daemon sent %q", e.Pod, e.Session, e.Field, e.Answered, e.Sent)
+	return fmt.Sprintf("the broker answered %s with %s %q, where the daemon sent %q", registrationOf(e.Pod, e.Session), e.Field, e.Answered, e.Sent)
+}
+
+func registrationOf(pod, session string) string {
+	if pod == "" {
+		return "the pane registration of session " + session
+	}
+	return fmt.Sprintf("the registration of pod %s for session %s", pod, session)
 }
 
 func (*AnswerMismatchError) Permanent() bool { return true }
@@ -547,9 +557,9 @@ type SupersededError struct {
 
 func (e *SupersededError) Error() string {
 	if e.Foreign {
-		return fmt.Sprintf("the broker holds the registration of pod %s for session %s at generation %d, above this claim's generation %d (this write's was generation %d): a registration this daemon never made", e.Pod, e.Session, e.Answered, e.Latest, e.Sent)
+		return fmt.Sprintf("the broker holds %s at generation %d, above this claim's generation %d (this write's was generation %d): a registration this daemon never made", registrationOf(e.Pod, e.Session), e.Answered, e.Latest, e.Sent)
 	}
-	return fmt.Sprintf("the broker holds the registration of pod %s for session %s at generation %d, later than this write's generation %d: a later process of this claim registered the session", e.Pod, e.Session, e.Answered, e.Sent)
+	return fmt.Sprintf("the broker holds %s at generation %d, later than this write's generation %d: a later process of this claim registered the session", registrationOf(e.Pod, e.Session), e.Answered, e.Sent)
 }
 
 func (*SupersededError) Permanent() bool { return true }
@@ -796,7 +806,7 @@ func (c *Client) send(ctx context.Context, method, path string, body []byte, lim
 
 func gatedRoute(path string) bool {
 	switch path {
-	case tokenLoginPath, enrollmentsPath, podSessionsPath, releasePath:
+	case tokenLoginPath, enrollmentsPath, podSessionsPath, releasePath, paneSessionsPath, paneReleasePath:
 		return true
 	}
 	return false

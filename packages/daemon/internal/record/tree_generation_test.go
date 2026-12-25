@@ -37,6 +37,7 @@ func runGenerationOf(t *testing.T, st *store.Store, key string) uint64 {
 }
 
 func TestAWholeTreeRerunRaisesTheTreeGeneration(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	records := NewStore()
@@ -92,6 +93,7 @@ func TestAWholeTreeRerunRaisesTheTreeGeneration(t *testing.T) {
 }
 
 func TestARootAHandOverMadeStartsItsTreeGenerationAtItsOwn(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	records := NewStore()
@@ -118,6 +120,7 @@ func TestARootAHandOverMadeStartsItsTreeGenerationAtItsOwn(t *testing.T) {
 }
 
 func TestAnIssueKeepsTheGenerationItsReadmissionOpened(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	records := NewStore()

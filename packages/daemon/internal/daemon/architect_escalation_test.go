@@ -97,8 +97,11 @@ func TestAnArchitectsEscalationReachesTheControllerOnce(t *testing.T) {
 
 func noticeGrant(t *testing.T, ctx context.Context, sup *supervisor, grants *credential.Grants, root record.Issue, role claim.Role) string {
 	t.Helper()
-	token := mustClaimToken(t, root.Key, role)
-	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: root.Tree, Issue: root.Key,
+	token, err := claim.NewToken(sup.project, root.Key, role)
+	if err != nil {
+		t.Fatal(err)
+	}
+	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: sup.project, Tree: root.Tree, Issue: root.Key,
 		Role: role, State: supervise.StateQueued}, "")
 	if err != nil {
 		t.Fatalf("create the %s's claim: %v", role, err)

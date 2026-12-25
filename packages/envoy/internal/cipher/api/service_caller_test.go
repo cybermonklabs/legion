@@ -30,6 +30,10 @@ func (c *serviceCallerCluster) Pod(context.Context, string, string) (podperson.P
 	return podperson.Pod{UID: "role-pod", Labels: map[string]string{podperson.OwnerLabel: "ada"}}, nil
 }
 
+func (c *serviceCallerCluster) Sandbox(context.Context, string, string) (podperson.Sandbox, error) {
+	return podperson.Sandbox{}, podperson.ErrPodNotFound
+}
+
 type serviceCallerGroups struct{ reads atomic.Int64 }
 
 func (g *serviceCallerGroups) Membership(string, string) (bool, bool) {

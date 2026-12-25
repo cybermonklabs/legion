@@ -131,7 +131,8 @@ host_legion() {
   fi
   command -v tmux >/dev/null || fail "tmux is required for a direct stage 1 run"
   go build -o "$work/legion" ./cmd/legion
-  bash "$root/scripts/e2e/lib/built-from.sh" "$root" "$work/legion" | sed 's/^/   /'
+  go build -o "$work/legiond" ./cmd/legiond
+  bash "$root/scripts/e2e/lib/built-from.sh" "$root" "$work/legion" "$work/legiond" | sed 's/^/   /'
 }
 
 if [ -n "${TEST_SRCDIR:-}" ]; then
@@ -139,12 +140,17 @@ if [ -n "${TEST_SRCDIR:-}" ]; then
   LEGION_E2E_PG_DSN=$LEGION_TEST_PG_DSN
   dsn_name=LEGION_TEST_PG_DSN
   binary="$TEST_SRCDIR/${LEGION_STAGE1_BIN:?the stage 1 target must declare the legion binary}"
+  daemon="$TEST_SRCDIR/${LEGION_STAGE1_DAEMON_BIN:?the stage 1 target must declare the legiond binary}"
   [ -x "$binary" ] || fail "the declared legion binary is not executable: $binary"
-  ln -s "$binary" "$work/legion"
+  [ -x "$daemon" ] || fail "the declared legiond binary is not executable: $daemon"
+  cp -L -- "$binary" "$work/legion"
+  cp -L -- "$daemon" "$work/legiond"
   [ -x "${LEGION_TEST_TMUX:?the stage 1 target must declare tmux}" ] ||
     fail "the declared tmux is not executable: $LEGION_TEST_TMUX"
   export LEGION_TMUX_PATH="$LEGION_TEST_TMUX"
   contracts=$("$work/legion" version --contracts)
+  [ "$("$work/legiond" version --contracts)" = "$contracts" ] ||
+    fail "the declared legion and legiond binaries report different contracts"
   read -r field contract <<<"$contracts"
   [[ $field == contract && $contract =~ ^[1-9][0-9]*$ ]] ||
     fail "legion version --contracts did not report a positive contract number"
@@ -224,36 +230,10 @@ unset pg database_url
 database_sql "create database \"$database\"" || fail "could not create Stage 1 database $database"
 database_created=1
 
-(umask 077 && printf 'stage1-operator-%s\n' "$project" >"$work/operator-token")
-cat >"$work/omp" <<'EOF'
-#!/bin/sh
-# The tmux boot gate reads one `omp --help` for --resume-in-cwd, which every pane resume carries.
-if [ "$1" = --help ]; then
-  echo "      --resume-in-cwd                   Keep the launch directory with a named --resume or --restore without moving the session file"
-  echo "      --session-id=<value>              Resume the session with this id (a lowercase UUID), or start a new session under it"
-  exit 0
-fi
-if [ "$1" = models ]; then
-  echo LEGION_PLUGIN_LOADED=yes >&2
-  echo "LEGION_PLUGIN_LOADED_FROM=file://$HOME/.omp/plugins/node_modules/@sjawhar/pi-legion/dist/legion.js" >&2
-  echo LEGION_PLUGIN_ENVOY_INTERFACE=1 >&2
-  echo LEGION_ENVOY_INTERFACE=1 >&2
-  echo "LEGION_ENVOY_LOADED_FROM=file://$HOME/.omp/plugins/node_modules/@sjawhar/pi-envoy/dist/envoy.js" >&2
-  [ -n "${LEGION_PROMPT_AGENTS:-}" ] && echo LEGION_PROMPT_AGENTS=resolved >&2
-  [ -n "${LEGION_PROMPT_AGENTS:-}" ] && [ -z "${LEGION_SKIP_AGENT_MODELS:-}" ] && echo LEGION_AGENT_MODELS=resolved >&2
-  [ -n "${LEGION_PROMPT_SKILLS:-}" ] && echo LEGION_PROMPT_SKILLS=resolved >&2
-  exit 0
-fi
-echo "stage 1 launches no agent" >&2
-exit 1
-EOF
-chmod 0755 "$work/omp"
+# shellcheck source-path=SCRIPTDIR source=lib/daemon-rig.sh
+. "$root/scripts/e2e/lib/daemon-rig.sh"
+daemon_rig_plugin "$root" "$work/home" "$work/omp" "$work/operator-token" "$project" "$contract"
 export LEGION_OMP_PATH="$work/omp"
-plugins="$work/home/.omp/plugins/node_modules/@sjawhar"
-mkdir -p "$plugins/pi-legion" "$plugins/pi-envoy"
-jq --argjson contract "$contract" '{name, version, legion: {daemonApiVersion: $contract}}' \
-  "$root/packages/pi-legion/package.json" >"$plugins/pi-legion/package.json"
-jq '{name, version}' "$root/packages/pi-envoy/package.json" >"$plugins/pi-envoy/package.json"
 pane_home=(env -u OMP_PROFILE -u PI_PROFILE HOME="$work/home" PATH="$(legion_path "$work/state")")
 retry_home=(env -u OMP_PROFILE -u PI_PROFILE HOME="$work/home" PATH="$(legion_path "$work/retry-state")")
 second_home=(env -u OMP_PROFILE -u PI_PROFILE HOME="$work/home" PATH="$(legion_path "$work/second-state")")
@@ -265,8 +245,7 @@ postgres_dsn: '$daemon_dsn'
 state_dir: $work/state
 operator_token_file: $work/operator-token
 admission_p0_bound: 3
-# The wake pacing off (INFRA-976): this proof's waits are bounded, and at the default of 8 wakes a
-# minute every wake after the first would spend those waits queueing for its turn.
+# Keep wake pacing off so a start does not wait for a pacing turn.
 worker_wakes_per_minute: 0
 envoy_url: http://legion:fixture-envoy-password@127.0.0.1:9020
 projects:
@@ -296,6 +275,10 @@ if "${pane_home[@]}" "$work/legion" start --config "$work/bad.yaml" 2>"$work/ref
 fi
 grep -qF "$pg_address" "$work/refusal.log" || {
   echo "the refusal does not name the host that refused the password"
+  exit 1
+}
+grep -qF '(SQLSTATE 28P01)' "$work/refusal.log" || {
+  echo "the refusal does not report invalid_password (SQLSTATE 28P01)"
   exit 1
 }
 grep -q 'hunter2' "$work/refusal.log" && {
@@ -437,6 +420,9 @@ grep -qF 'the daemon answered 400 Bad Request (INVALID_P0_BOUND): ' "$work/p0-bo
 }
 kill -TERM "$pid"
 stop_daemon SIGTERM
+jq -Rne '[inputs | fromjson? | objects | select(.cause == "terminated signal received")] | length > 0' \
+  "$work/logs/daemon.log" >/dev/null ||
+  fail "the signal control did not record the SIGTERM stop"
 
 start_kept daemon daemon_keeper LEGION_LISTEN_FD -- "${pane_home[@]}" "$work/legion" start --config "$work/legion.yaml"
 pid=$daemon_pid
@@ -503,6 +489,16 @@ jq -e --arg p "$project" '.daemon.project == $p and .daemon.boots == 3' "$work/s
   fail "the second daemon's state is not project $project's third boot, one more than the restart's"
 XDG_STATE_HOME="$work/second-xdg" "$work/legion" stop --config "$work/second.yaml"
 stop_daemon "legion stop"
+XDG_STATE_HOME="$work/second-xdg" "$work/legion" legions --json |
+  jq -e --arg p "$project" 'map(select(.team == $p)) | length == 0' >/dev/null ||
+  fail "the stopped daemon's registry entry remains"
+jq -Rne '[inputs | fromjson? | objects | select(.msg == "control stop requested")] | length > 0' \
+  "$work/logs/second_daemon.log" >/dev/null ||
+  fail "the daemon did not log its control stop"
+if jq -Rne '[inputs | fromjson? | objects | select(.cause == "terminated signal received")] | length > 0' \
+  "$work/logs/second_daemon.log" >/dev/null; then
+  fail "the daemon logged a SIGTERM during its control stop"
+fi
 kill -TERM "$second_keeper_pid"
 wait "$second_keeper_pid"
 second_keeper_pid=
