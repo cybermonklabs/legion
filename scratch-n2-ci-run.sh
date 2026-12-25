@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 set -uo pipefail
-R=/work/res
-T=/work/cache/n2
+R=${R:-/work/res}
+T=${T:-/work/cache/n2}
 mkdir -p "$R" "$T"
-cd /work/src || exit 70
+cd "${SRC:-/work/src}" || exit 70
 version=$(source .github/scripts/ci-tools.sh && ci_tools_field bazel version)
 want=$(source .github/scripts/ci-tools.sh && ci_tools_digest bazel)
 curl -sSfL -o $T/bazel "https://github.com/bazelbuild/bazel/releases/download/$version/bazel-$version-linux-x86_64" || exit 70
-printf '%s  $T/bazel\n' "$want" | sha256sum -c - || exit 70
+printf '%s  %s\n' "$want" "$T/bazel" | sha256sum -c - || exit 70
 chmod +x $T/bazel
 {
 	echo "nproc $(nproc)"
