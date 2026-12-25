@@ -1,6 +1,7 @@
 """Go tests that a person runs by hand with `bazel run`, outside every test target."""
 
 load("@rules_go//go:def.bzl", "go_test_binary")
+load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("//bazel/go:defs.bzl", "anchored")
 
 def go_test_by_hand(name, of, tests, visibility = None):
@@ -8,16 +9,17 @@ def go_test_by_hand(name, of, tests, visibility = None):
 
     It is for tests that read a database or a server that the shell's environment names, such as
     a seeded measurement database: no test target can hold such a test, since its result reads
-    what no input declares. The binary is no test, so no test run selects it, and `bazel run`
-    gives it the shell's environment. It compiles the sources, dependencies and data of of's Go
-    build (of's ci-inner binary where a wrapper runs of), as go_tagged_inner does, and passes
+    what no input declares. The target is no test, so no test run selects it, and `bazel run`
+    gives it the shell's environment. `<name>_binary` compiles the sources, dependencies and data
+    of of's Go build (of's ci-inner binary where a wrapper runs of), as go_tagged_inner does, and
+    `name` runs it through by-hand.sh, from its package's directory as `bazel test` would, with
     -test.v, so each test's log reaches the terminal.
 
     Args:
-      name: the binary's name.
+      name: the target a person runs.
       of: the go_test whose package's tests it compiles.
       tests: the top-level tests it runs, as anchored takes them.
-      visibility: the packages allowed to use the binary.
+      visibility: the packages allowed to use the target.
     """
     build = native.existing_rule(of)
     if not build:
@@ -25,8 +27,9 @@ def go_test_by_hand(name, of, tests, visibility = None):
     inner = native.existing_rule(of + "_inner")
     if inner and "ci-inner" in (inner.get("tags") or []):
         build = inner
+    binary = name + "_binary"
     go_test_binary(
-        name = name,
+        name = binary,
         srcs = build["srcs"],
         embed = build.get("embed", []),
         embedsrcs = build.get("embedsrcs", []),
@@ -36,7 +39,13 @@ def go_test_by_hand(name, of, tests, visibility = None):
         gc_goopts = build.get("gc_goopts", []),
         gotags = build.get("gotags", []),
         target_compatible_with = build.get("target_compatible_with", []),
-        args = ["-test.paniconexit0", "-test.v", "-test.run", anchored(tests)],
+        testonly = True,
+    )
+    sh_binary(
+        name = name,
+        srcs = ["//bazel/go:by-hand.sh"],
+        data = [":" + binary],
+        args = ["$(rootpath :%s)" % binary, "-test.paniconexit0", "-test.v", "-test.run", anchored(tests)],
         testonly = True,
         visibility = visibility,
     )

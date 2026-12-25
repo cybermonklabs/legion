@@ -3,11 +3,14 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -19,6 +22,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"golang.org/x/sys/unix"
 
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
@@ -37,6 +41,105 @@ type renewalRig struct {
 	executable   string
 	enrollmentID string
 	lease        time.Duration
+	reaped       reapedChildren
+}
+
+// renewalReaperVar makes the test binary a reaper of the renewal rig (runRenewalReaper).
+const renewalReaperVar = "AGENT_SECRETS_RENEWAL_REAPER"
+
+func init() {
+	if os.Getenv(renewalReaperVar) != "" {
+		os.Exit(runRenewalReaper())
+	}
+}
+
+// runRenewalReaper runs the command os.Args[1:] as a child subreaper, so each renewer the command
+// detaches becomes the reaper's child when the command's first stage ends. It reaps every child and
+// writes one line to file descriptor 3 for the command's start, "started <pid>", and for each stop
+// and end of a child, "stopped <pid>" or "exited <pid> <code>" (-1 where a signal ended it). The
+// kernel reports a stop to the parent also when another process, such as strace, traces the child.
+// It exits when its standard input ends.
+func runRenewalReaper() int {
+	syscall.CloseOnExec(3)
+	reports := os.NewFile(3, "reports")
+	failed := func(format string, args ...any) int {
+		fmt.Fprintf(reports, "failed "+format+"\n", args...)
+		return 1
+	}
+	if err := unix.Prctl(unix.PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0); err != nil {
+		return failed("to set the child subreaper: %v", err)
+	}
+	cmd := exec.Command(os.Args[1], os.Args[2:]...)
+	cmd.Env = slices.DeleteFunc(os.Environ(), func(entry string) bool { return strings.HasPrefix(entry, renewalReaperVar+"=") })
+	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	if err := cmd.Start(); err != nil {
+		return failed("to start %s: %v", os.Args[1], err)
+	}
+	fmt.Fprintf(reports, "started %d\n", cmd.Process.Pid)
+	// The rig reads the command's output to its end, which a copy the reaper kept would hold off.
+	null, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+	if err != nil {
+		return failed("to open %s: %v", os.DevNull, err)
+	}
+	for _, fd := range []int{1, 2} {
+		if err := unix.Dup2(int(null.Fd()), fd); err != nil {
+			return failed("to close its copy of file descriptor %d: %v", fd, err)
+		}
+	}
+	null.Close()
+	go func() {
+		_, _ = io.Copy(io.Discard, os.Stdin)
+		os.Exit(0)
+	}()
+	for {
+		var status syscall.WaitStatus
+		pid, err := syscall.Wait4(-1, &status, syscall.WUNTRACED, nil)
+		switch {
+		case errors.Is(err, syscall.EINTR):
+		case errors.Is(err, syscall.ECHILD):
+			// With no child it has no descendant either, so no process can become its child.
+			select {}
+		case err != nil:
+			return failed("to wait for a child: %v", err)
+		case status.Stopped():
+			fmt.Fprintf(reports, "stopped %d\n", pid)
+		case status.Exited():
+			fmt.Fprintf(reports, "exited %d %d\n", pid, status.ExitStatus())
+		case status.Signaled():
+			fmt.Fprintf(reports, "exited %d -1\n", pid)
+		}
+	}
+}
+
+// reapedChildren is what the rig's reapers reported: each child's count of stops and its exit code.
+type reapedChildren struct {
+	mu      sync.Mutex
+	stops   map[int]int
+	exits   map[int]int
+	failure string
+}
+
+func (c *reapedChildren) record(line string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.stops == nil {
+		c.stops, c.exits = map[int]int{}, map[int]int{}
+	}
+	var pid, code int
+	if _, err := fmt.Sscanf(line, "stopped %d", &pid); err == nil {
+		c.stops[pid]++
+	} else if _, err := fmt.Sscanf(line, "exited %d %d", &pid, &code); err == nil {
+		c.exits[pid] = code
+	} else if !strings.HasPrefix(line, "started ") {
+		c.failure = line
+	}
+}
+
+func (c *reapedChildren) of(pid int) (stops int, exited bool, code int, failure string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	code, exited = c.exits[pid]
+	return c.stops[pid], exited, code, c.failure
 }
 
 func newRenewalRig(t *testing.T, lease time.Duration, options ...ciphertest.Option) *renewalRig {
@@ -159,7 +262,7 @@ func (r *renewalRig) useSecret(wait string) []string {
 
 func (r *renewalRig) holdGrant() {
 	r.t.Helper()
-	if code, stdout, stderr := r.machine.run("TEST_AUTO_SECRET", "--ttl", heldGrant, "--wait", "0s", "--", "true"); code != 0 {
+	if code, stdout, stderr := r.runReaped("TEST_AUTO_SECRET", "--ttl", heldGrant, "--wait", "0s", "--", "true"); code != 0 {
 		r.t.Fatalf("the use command under enrollment %s: exit %d, stdout %q, stderr %q; want 0", r.enrollmentID, code, stdout, stderr)
 	}
 }
@@ -196,7 +299,123 @@ func (r *renewalRig) assertSessionLeader(pid int) {
 	}
 }
 
+// runReaped runs the machine's command under a reaper of its own (runRenewalReaper), so each
+// renewer the command starts is the reaper's child, whose stops holdProcess reads. The reaper
+// lives until the test ends, as the renewers can.
+func (r *renewalRig) runReaped(args ...string) (code int, stdout, stderr string) {
+	r.t.Helper()
+	command := r.machine.command(args...)
+	cmd := exec.Command(os.Args[0], append([]string{command.Path}, command.Args[1:]...)...)
+	cmd.Env = append(command.Env, renewalReaperVar+"=1")
+	control, err := cmd.StdinPipe()
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	var reads, writes [3]*os.File
+	for i := range reads {
+		if reads[i], writes[i], err = os.Pipe(); err != nil {
+			r.t.Fatal(err)
+		}
+	}
+	cmd.Stdout, cmd.Stderr, cmd.ExtraFiles = writes[0], writes[1], []*os.File{writes[2]}
+	err = cmd.Start()
+	for _, write := range writes {
+		write.Close()
+	}
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	started := make(chan int, 1)
+	var reporting sync.WaitGroup
+	reporting.Go(func() {
+		defer reads[2].Close()
+		lines := bufio.NewScanner(reads[2])
+		for lines.Scan() {
+			var pid int
+			if _, err := fmt.Sscanf(lines.Text(), "started %d", &pid); err == nil {
+				started <- pid
+			}
+			r.reaped.record(lines.Text())
+		}
+	})
+	r.t.Cleanup(func() {
+		control.Close()
+		_ = cmd.Wait()
+		reporting.Wait()
+	})
+	var output [2][]byte
+	var reading sync.WaitGroup
+	for i := range output {
+		reading.Go(func() {
+			defer reads[i].Close()
+			output[i], _ = io.ReadAll(reads[i])
+		})
+	}
+	pid := 0
+	r.waitFor(fmt.Sprintf("the reaper's report that agent-secrets %v ended", args), func() bool {
+		if pid == 0 {
+			select {
+			case pid = <-started:
+			default:
+			}
+		}
+		_, exited, exitCode, failure := r.reaped.of(pid)
+		if failure != "" {
+			r.t.Fatalf("the rig's reaper %s", failure)
+		}
+		code = exitCode
+		return pid != 0 && exited
+	})
+	reading.Wait()
+	return code, string(output[0]), string(output[1])
+}
+
+// holdProcess stops pid, a renewer that a reaper of the rig is the parent of (runReaped), and
+// waits for that reaper's report of the stop.
 func (r *renewalRig) holdProcess(pid int) (release func()) {
+	r.t.Helper()
+	before, _, _, _ := r.reaped.of(pid)
+	release = r.stopProcess(pid)
+	r.waitFor(fmt.Sprintf("the reaper's report that renewer %d stopped (a renewer that runReaped's command started)", pid), func() bool {
+		stops, exited, code, failure := r.reaped.of(pid)
+		switch {
+		case failure != "":
+			r.t.Fatalf("the rig's reaper %s", failure)
+		case exited:
+			r.t.Fatalf("renewer %d ended (code %d) before it stopped", pid, code)
+		}
+		return stops > before
+	})
+	return release
+}
+
+// holdChild stops pid, a process the test started, and waits for its stop as its parent sees it:
+// waitid's WNOWAIT leaves the child's status to the goroutine that waits for its end.
+func (r *renewalRig) holdChild(pid int) (release func()) {
+	r.t.Helper()
+	release = r.stopProcess(pid)
+	r.waitFor(fmt.Sprintf("process %d to stop", pid), func() bool {
+		var info unix.Siginfo
+		if err := unix.Waitid(unix.P_PID, pid, &info, unix.WSTOPPED|unix.WEXITED|unix.WNOWAIT|unix.WNOHANG, nil); err != nil {
+			r.t.Fatalf("wait for process %d to stop: %v", pid, err)
+		}
+		switch {
+		case info.Signo == 0:
+			return false
+		case info.Code == cldStopped:
+			return true
+		}
+		r.t.Fatalf("process %d ended before it stopped", pid)
+		return false
+	})
+	return release
+}
+
+// cldStopped is CLD_STOPPED, the si_code of a child's stop in <asm-generic/siginfo.h>, which
+// golang.org/x/sys/unix does not export.
+const cldStopped = 5
+
+func (r *renewalRig) stopProcess(pid int) (release func()) {
 	r.t.Helper()
 	release = sync.OnceFunc(func() {
 		if err := syscall.Kill(pid, syscall.SIGCONT); err != nil && !errors.Is(err, syscall.ESRCH) {
@@ -207,20 +426,7 @@ func (r *renewalRig) holdProcess(pid int) (release func()) {
 		r.t.Fatal(err)
 	}
 	r.t.Cleanup(release)
-	r.waitFor(fmt.Sprintf("process %d to stop", pid), func() bool {
-		fields, ok := r.statFields(pid)
-		if !ok {
-			r.t.Fatalf("process %d ended before it stopped", pid)
-		}
-		return stoppedState(fields[0])
-	})
 	return release
-}
-
-// stoppedState reports whether a /proc/<pid>/stat state shows a stopped process: T, or t where a
-// ptrace tracer, such as strace over the test, holds the stopped process in a tracing stop.
-func stoppedState(state string) bool {
-	return state == "T" || state == "t"
 }
 
 func (r *renewalRig) waitRenewed(from time.Time) {
@@ -383,7 +589,7 @@ func (r *renewalRig) killRenewerOncePending(requestID string, waiting int) int {
 		"and that holder recorded its pid, which renewerPIDs read, only after it took the lock, so renewerWatch from now, which covers that work up to the fork, " +
 		"is past the fork of every start decided before; the first stage and the renewer it starts are then processes renewerProcesses reads until they end"
 	testwait.Span(r.t, renewerWatch, why)
-	release := r.holdProcess(waiting)
+	release := r.holdChild(waiting)
 	r.waitFor(fmt.Sprintf("every renewer start of the held use command to end, leaving renewer %d alone", holder[0]), func() bool {
 		return slices.Equal(r.renewerProcesses(), holder)
 	})
@@ -420,7 +626,7 @@ func firstOr(rows []requestRow) requestRow {
 func (r *renewalRig) useAutoSecret() int {
 	r.t.Helper()
 	setup := r.leaseExpiry()
-	code, stdout, stderr := r.machine.run("TEST_AUTO_SECRET", "--ttl", "1m", "--wait", "0s", "--", "true")
+	code, stdout, stderr := r.runReaped("TEST_AUTO_SECRET", "--ttl", "1m", "--wait", "0s", "--", "true")
 	if code != 0 {
 		r.t.Fatalf("the use command: exit %d, stdout %q, stderr %q; want 0", code, stdout, stderr)
 	}

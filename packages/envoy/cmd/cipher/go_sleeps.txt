@@ -4,4 +4,4 @@ pod_renew_command_test.go 1 pending
 secret_create_signal_linux_test.go 1 pending
 secret_gcp_linux_test.go 1 pending
 secret_job_harness_linux_test.go 5 pending
-secret_job_linux_test.go 3 pending
+secret_job_linux_test.go 2 pending
