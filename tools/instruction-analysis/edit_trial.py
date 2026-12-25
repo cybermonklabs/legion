@@ -122,8 +122,14 @@ def only_instructions_differ(current, revised, api):
     return _masked(a, api) == _masked(b, api) and a != b
 
 
+def _names(keys):
+    return isinstance(keys, (list, tuple)) and bool(keys) and all(isinstance(key, str) for key in keys)
+
+
 def only_keys_differ(current, revised, keys):
-    """Whether two requests differ, and only in the named top-level settings."""
+    """Whether two requests differ, and only in the named top-level settings (a list of key names)."""
+    if not _names(keys):
+        raise ValueError(f'setting keys must be a nonempty list of names, not {keys!r}')
     a, b = _wire_object(current.decode()), _wire_object(revised.decode())
     rest = [{k: v for k, v in obj.items() if k not in keys} for obj in (a, b)]
     return rest[0] == rest[1] and a != b
@@ -161,42 +167,63 @@ def with_reminder(body, text):
     return json.dumps(obj, ensure_ascii=False).encode()
 
 
+def _is_reminder(block):
+    return (isinstance(block, dict) and block.get('type') == 'text' and isinstance(block.get('text'), str)
+            and block['text'].startswith('<system-reminder>'))
+
+
+def _last_message(obj):
+    messages = obj.get('messages')
+    if not isinstance(messages, list) or not messages or not isinstance(messages[-1], dict):
+        return None
+    return messages[-1]
+
+
 def only_last_message_grew(current, revised):
-    """Whether `revised` equals `current` except for blocks appended to the last message."""
+    """Whether `revised` equals `current` except for system reminders appended to the last message."""
     a, b = _wire_object(current.decode()), _wire_object(revised.decode())
+    last_a, last_b = _last_message(a), _last_message(b)
+    if last_a is None or last_b is None:
+        return False
     if {k: v for k, v in a.items() if k != 'messages'} != {k: v for k, v in b.items() if k != 'messages'}:
         return False
-    head_a, head_b = a['messages'][:-1], b['messages'][:-1]
-    last_a, last_b = a['messages'][-1], b['messages'][-1]
-    own = [{'type': 'text', 'text': last_a['content']}] if isinstance(last_a['content'], str) else last_a['content']
-    grown = last_b['content'] if isinstance(last_b['content'], list) else []
-    return head_a == head_b and last_a['role'] == last_b['role'] and grown[:len(own)] == own and len(grown) > len(own)
+    if {k: v for k, v in last_a.items() if k != 'content'} != {k: v for k, v in last_b.items() if k != 'content'}:
+        return False
+    own = last_a.get('content')
+    own = [{'type': 'text', 'text': own}] if isinstance(own, str) else own
+    grown = last_b.get('content')
+    if not isinstance(own, list) or not isinstance(grown, list) or grown[:len(own)] != own:
+        return False
+    added = grown[len(own):]
+    return a['messages'][:-1] == b['messages'][:-1] and bool(added) and all(_is_reminder(x) for x in added)
 
 
 def only_instructions_and_reminder_differ(current, revised, api):
-    """Whether two requests differ only in instruction text and in a trailing system reminder of the last message."""
-    stripped = []
-    for body in (current, revised):
-        obj = _wire_object(body.decode())
-        content = obj['messages'][-1].get('content')
-        if not (isinstance(content, list) and content and content[-1].get('type') == 'text'
-                and content[-1].get('text', '').startswith('<system-reminder>')):
+    """Whether two requests differ, and only in instruction text and a trailing system reminder on the last message."""
+    parsed = [_wire_object(body.decode()) for body in (current, revised)]
+    differ = parsed[0] != parsed[1]
+    for obj in parsed:
+        last = _last_message(obj)
+        content = last.get('content') if last else None
+        if not (isinstance(content, list) and content and _is_reminder(content[-1])):
             return False
-        obj['messages'][-1]['content'] = content[:-1]
-        stripped.append(obj)
-    return _masked(stripped[0], api) == _masked(stripped[1], api) and current != revised
+        last['content'] = content[:-1]
+    return _masked(parsed[0], api) == _masked(parsed[1], api) and differ
 
 
 def without_spans(body, api, pattern):
-    """Remove every match of a compiled pattern from the instruction text; refuse a request with none.
+    """Remove every match of a compiled pattern from the instruction text.
 
-    Returns the new body and the number of spans removed.
+    Returns the new body and the number of spans removed. Refuses a request with no match, and a removal
+    that leaves an instruction field empty.
     """
     obj = _wire_object(body.decode())
     removed = 0
     for path in _text_fields(obj, api, 'instructions'):
         parent, key = _get(obj, path[:-1]), path[-1]
         parent[key], count = pattern.subn('', parent[key])
+        if count and not parent[key].strip():
+            raise EditAnchor('the removal leaves an instruction field empty')
         removed += count
     if not removed:
         raise EditAnchor('the layer to remove is not in this request')
@@ -205,6 +232,8 @@ def without_spans(body, api, pattern):
 
 def with_setting(body, path, value):
     """Set one request setting, such as `('output_config', 'effort')`, keeping every other field."""
+    if not _names(path):
+        raise ValueError(f'a setting path must be a nonempty list of names, not {path!r}')
     obj = _wire_object(body.decode())
     target = obj
     for key in path[:-1]:
@@ -289,18 +318,24 @@ def plan_run(run_dir, cases, edit, samples):
             if case.get('case_substitutions'):
                 raise ValueError(f'{ident}: a given revised body takes no case substitutions')
             arms = {'current': body, 'revised': revised}
-            keys = case.get('setting_keys')
-            if case.get('change') == 'last_message':
+            change, keys = case.get('change'), case.get('setting_keys')
+            if change not in (None, 'last_message', 'instructions_and_reminder') or (change and keys is not None):
+                raise ValueError(f'{ident}: unknown or conflicting declared change {change!r}')
+            if keys is not None and not _names(keys):
+                raise ValueError(f'{ident}: setting_keys must be a nonempty list of names')
+            if change == 'last_message':
                 same = only_last_message_grew(body, revised)
-            elif case.get('change') == 'instructions_and_reminder':
+            elif change == 'instructions_and_reminder':
                 same = only_instructions_and_reminder_differ(body, revised, api)
-            elif keys:
+            elif keys is not None:
                 same = only_keys_differ(body, revised, keys)
             else:
                 same = only_instructions_differ(arms['current'], arms['revised'], api)
             if not same:
                 raise ValueError(f'{ident}: the arms differ outside the declared change')
         else:
+            if case.get('change') is not None or case.get('setting_keys') is not None:
+                raise ValueError(f'{ident}: a declared change needs a given revised body')
             normalize, revise = edit_substitutions(body, api, edit)
             arms = build_arms(body, api, revise, [*normalize, *case.get('case_substitutions', ())])
         digests, model = {}, None
@@ -447,6 +482,8 @@ def paired_summary(scored, group, seed, level=0.95):
     The interval resamples cases, then samples within each chosen case (two-stage bootstrap).
     A case needs at least one measured sample in each arm to count.
     """
+    if not 0 < level < 1:
+        raise ValueError(f'interval level must be between 0 and 1, not {level!r}')
     cells = {}
     for row in scored:
         if row['group'] != group or row['value'] is None:

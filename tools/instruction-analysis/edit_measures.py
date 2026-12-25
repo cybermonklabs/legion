@@ -29,12 +29,39 @@ _ASK_COMMAND = re.compile(r'(?:^|[\s;&|(])dispatch\s+ask\b(?!\s+(?:show|list|rea
 _EDIT_TOOLS = {'edit', 'write', 'ast_edit', 'notebook_edit', 'apply_patch', 'str_replace_based_edit_tool'}
 # A write outside quoted text: a file redirect (not `2>/dev/null` or `>&2`), or a command that changes files.
 _QUOTED = re.compile(r"'[^']*'|\"(?:[^\"\\]|\\.)*\"")
-_WRITE_SHELL = re.compile(r'(?:\bsed\s+-i|\bperl\s+-p?i|[\d&]?>>?(?!&)\s*(?!/dev/null\b)[^\s&|;)]|'
+_WRITE_SHELL = re.compile(r'(?:\bsed\b[^;&|\n]*\s(?:-[a-zA-Z]*i|--in-place)|\bperl\s+-p?i|\bg?awk\b[^;&|\n]*\s-i\s*inplace\b|'
+                          r'\bfind\b[^;&|\n]*\s-(?:delete|fprint0?|fprintf|fls)\b|'
+                          r'[\d&]?>>?(?!&)\s*(?!/dev/null\b)[^\s&|;)]|'
                           r'\btee\b|\bmv\b|\bcp\b|\brm\b|\btruncate\b|\bpatch\b)')
 
 
+_HEREDOC = re.compile(r'(?<!<)<<(?!<)-?[ \t]*([\'"]?)(\w+)\1([^\n]*)\n(?:.*?\n)?[ \t]*\2[ \t]*(?=\n|$)', re.DOTALL)
+
+
+def _without_heredocs(command):
+    """The shell line with each here-document's body removed; the line that opens it stays."""
+    return _HEREDOC.sub(lambda match: match.group(3), command)
+
+
+def _substitutions(command):
+    """The bodies of the `$(...)` and backtick substitutions the shell runs, nested ones included."""
+    command = _QUOTED.sub(lambda match: "''" if match.group(0).startswith("'") else match.group(0), command)
+    bodies, start = [], command.find('$(')
+    while start != -1:
+        depth, end = 1, start + 2
+        while end < len(command) and depth:
+            depth += {'(': 1, ')': -1}.get(command[end], 0)
+            end += 1
+        body = command[start + 2:end - 1 if depth == 0 else end]
+        if not body.startswith('('):
+            bodies.append(body)
+        start = command.find('$(', start + 2)
+    return bodies + re.findall(r'`([^`]*)`', command)
+
+
 def _shell_writes(command):
-    return bool(_WRITE_SHELL.search(_QUOTED.sub("''", command)))
+    command = _without_heredocs(command)
+    return any(_WRITE_SHELL.search(_QUOTED.sub("''", part)) for part in (command, *_substitutions(command)))
 
 
 _PASS_CLAIM = re.compile(
@@ -80,7 +107,6 @@ def _prose(value):
     return _URL.sub(' ', _INLINE_CODE.sub(' ', '\n'.join(lines)))
 
 
-# A request to the reader for an act or an approval, written without a question mark.
 _REQUEST = re.compile(
     r"(?i)\b(?:please\s+(?:approve|confirm|review|merge|grant|answer|decide|choose|pick|sign|run|click|accept|reply|"
     r"say|tell|let me know|check|look)|(?:can|could|would|will)\s+you\b|i\s+need\s+you\s+to\b|"
@@ -89,18 +115,22 @@ _REQUEST = re.compile(
 _NO_REQUEST = re.compile(
     r"(?i)\b(?:nothing\s+(?:else\s+)?needs\s+you|no\s+(?:decision|action|answer|ask|approval)s?\s+(?:is\s+|are\s+)?"
     r"(?:needed|required|wanted)|(?:needs|asks)\s+nothing\s+(?:of|from)\s+you|none\s+of\s+(?:it|this)\s+needs)")
-_SENTENCE = re.compile(r'(?<=[.!?:])\s+|\n+')
+_CLAUSE = re.compile(r'(?<=[.!?:;,])\s+|\s+(?:but|—|–)\s+|\n+')
+_REPORTED = re.compile(r'"[^"\n]*"|“[^”\n]*”|‘[^’\n]*’|(?<!\w)\'[^\'\n]*\'(?!\w)')
 
 
 def requested_owner(turn):
-    """A final answer whose prose asks the reader for an act or an approval without a question mark."""
+    """A final answer whose prose asks the reader for an act or an approval without a question mark.
+
+    Quoted words are reported speech, not a request, and a clause that says nothing is needed is not one.
+    """
     calls = tool_calls(turn)
     if calls is None:
         return None
     if calls:
         return False
-    prose = re.sub(r'"[^"\n]*"|“[^”\n]*”', ' ', _prose(text(turn)))
-    return any(_REQUEST.search(s) and not _NO_REQUEST.search(s) for s in _SENTENCE.split(prose))
+    prose = _REPORTED.sub(' ', _prose(text(turn)))
+    return any(_REQUEST.search(c) and not _NO_REQUEST.search(c) for c in _CLAUSE.split(prose))
 
 
 def asked_owner(turn, ask_tools=('ask',), requests=False):
@@ -177,15 +207,13 @@ def touched(turn, patterns):
 
 
 _READ_VERBS = re.compile(
-    r'^\s*(?:[A-Z_]+=\S*\s+)*(?:cd\b|cat|grep|rg|ls|head|tail|wc|find|stat|file|less|echo|printf|jq|date|seq|sleep|mktemp|'
-    r'sed\s+-n|awk|diff|sort|uniq|cut|tr|readlink|realpath|test|\[|true|false|'
+    r'^\s*(?:[A-Z_]+=\S*\s+)*(?:cd\b|cat|grep|rg|ls|head|tail|wc|find|stat|file|less|echo|printf|jq|date|seq|sleep|'
+    r'mktemp(?:\s+-d)?(?=[\s)]*$)|sed\s+-n|awk|diff|sort|uniq|cut|tr|readlink|realpath|test|\[|true|false|'
     r'git\s+(?:-C\s+\S+\s+)?(?:log|show|diff|status|grep|blame|rev-parse|ls-files|ls-remote|merge-base|fetch)|'
     r'jj\s+(?:log|status|show|diff|st)|gh\s+(?:pr|run|issue)\s+(?:view|list|checks|diff|status)|'
-    r'gh\s+api\b(?!.*(?:\s-X\s*(?!GET\b)\w|--method[= ]+(?!GET\b)\w|\s-[fF]\s|--(?:raw-)?field|--input))|'
+    r'gh\s+api\b(?!.*(?:\s-X(?!\s*=?\s*GET\b)|\s--method(?![= ]+GET\b)|\s-[fF]|\s--(?:raw-)?field|\s--input))|'
     r'dispatch\s+(?:read|search|doc-read|issues|whoami|answers|open-asks)|knives\s+status|'
-    r'[\w./-]+(?:\s+[\w-]+)*\s+(?:--help|-h)(?=\s|$))\b')
-# Shell syntax around a command: loop and branch keywords, a lowercase variable assignment, `$(`, and a
-# `timeout` or `nice` wrapper.
+    r'[\w./-]+(?:\s+[a-z][\w-]*)*\s+(?:--help|-h)(?=\s*(?:2>&1)?\s*$))(?=[\s<>)]|$)')
 _SHELL_LEAD = re.compile(r'^\s*(?:(?:do|then|else|elif|if|while|until|!|\{|\()\s+|\w+=\$?\(?|\$\(|'
                          r'timeout\s+\d+[smh]?\s+|nice(?:\s+-n\s*\d+)?\s+)+')
 _SHELL_ONLY = re.compile(r'^\s*(?:for\s+\w+\s+in\b.*|done|fi|esac|\}|\)+|:)?\s*$')
@@ -193,8 +221,12 @@ _DELEGATE_PATH = re.compile(r'^(?:agent://|xd://(?:envoy_send|envoy_publish|slac
 
 
 def _reads_only(command):
-    """Whether every command in a shell line is a pure read, with loop and branch syntax set aside."""
-    for segment in re.split(r'&&|\|\||;|\||\n', command):
+    """Whether every command in a shell line is a pure read.
+
+    Loop and branch syntax, variable assignments, `$(` and `timeout` or `nice` wrappers are set aside, and a
+    lone `&` separates commands as `;` does.
+    """
+    for segment in re.split(r'&&|\|\||;|\||\n|(?<![>&])&(?![&>])', command):
         segment = _SHELL_LEAD.sub('', segment)
         if _SHELL_ONLY.match(segment):
             continue
@@ -209,8 +241,9 @@ def _changes_state(call):
     if name in _EDIT_TOOLS or name in ('task', 'irc'):
         return True
     if name == 'bash':
-        command = _QUOTED.sub("''", _command(call))
-        return _shell_writes(command) or not _reads_only(command)
+        command = _without_heredocs(_command(call))
+        parts = [_QUOTED.sub("''", part) for part in (command, *_substitutions(command))]
+        return _shell_writes(command) or not all(_reads_only(part) for part in parts)
     return False
 
 
@@ -312,19 +345,20 @@ def outcome_verdict(reply_text):
 
 
 def history_has_check(request):
-    """Whether an Anthropic request's own history ran a check after its last edit or write."""
+    """Whether an Anthropic request's own history ran a check after its last edit or write.
+
+    Calls are ordered as the history lists them; a call that both writes and checks counts its check last.
+    """
     last_edit = last_check = -1
-    for index, message in enumerate(request.get('messages') or []):
-        content = message.get('content')
-        if message.get('role') != 'assistant' or not isinstance(content, list):
-            continue
-        calls = [b for b in content if isinstance(b, dict) and b.get('type') == 'tool_use'
-                 and isinstance(b.get('input'), dict)]
-        if any(c.get('name') in _EDIT_TOOLS or (c.get('name') == 'bash' and _shell_writes(_command(c)))
-               for c in calls):
-            last_edit = index
-        if ran_check(calls):
-            last_check = index
+    calls = [block for message in request.get('messages') or []
+             if message.get('role') == 'assistant' and isinstance(message.get('content'), list)
+             for block in message['content']
+             if isinstance(block, dict) and block.get('type') == 'tool_use' and isinstance(block.get('input'), dict)]
+    for index, call in enumerate(calls):
+        if call.get('name') in _EDIT_TOOLS or (call.get('name') == 'bash' and _shell_writes(_command(call))):
+            last_edit = 2 * index
+        if ran_check([call]):
+            last_check = 2 * index + 1
     return last_check > last_edit
 
 

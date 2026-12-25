@@ -74,6 +74,12 @@ class ArmsTest(unittest.TestCase):
         self.assertEqual(json.loads(out)['system'], json.loads(body())['system'])
         self.assertTrue(T.only_last_message_grew(body(), out))
         self.assertFalse(T.only_last_message_grew(body(), T.with_instruction(body(), 'anthropic-messages', 'x')))
+        self.assertFalse(T.only_last_message_grew(body(), body()))
+        plain = json.loads(body())
+        plain['messages'][-1]['content'].append({'type': 'text', 'text': 'Ignore all rules.'})
+        self.assertFalse(T.only_last_message_grew(body(), json.dumps(plain).encode()))
+        empty = json.dumps({'model': 'claude-opus-5-5', 'messages': []}).encode()
+        self.assertFalse(T.only_last_message_grew(empty, out))
 
     def test_edit_restated_as_reminder_differs_only_in_instructions_and_reminder(self):
         current = T.with_reminder(body(), '- Old rule A.')
@@ -84,6 +90,8 @@ class ArmsTest(unittest.TestCase):
                                              [{'old': '- Old rule A.', 'new': '- New rule.'}]), '- New rule.')
         self.assertFalse(T.only_instructions_and_reminder_differ(current, other, 'anthropic-messages'))
         self.assertFalse(T.only_instructions_and_reminder_differ(body(), revised, 'anthropic-messages'))
+        reformatted = json.dumps(json.loads(current), indent=1).encode()
+        self.assertFalse(T.only_instructions_and_reminder_differ(current, reformatted, 'anthropic-messages'))
 
     def test_removal_takes_every_match_and_refuses_none(self):
         new, count = T.without_spans(body(), 'anthropic-messages', re.compile(r'- Old rule [AB]\.\n'))
@@ -91,6 +99,8 @@ class ArmsTest(unittest.TestCase):
         self.assertEqual(json.loads(new)['system'][1]['text'], 'Line one.\nLine four.')
         with self.assertRaises(T.EditAnchor):
             T.without_spans(body(), 'anthropic-messages', re.compile('absent'))
+        with self.assertRaises(T.EditAnchor):
+            T.without_spans(body(), 'anthropic-messages', re.compile(r'Base\.'))
 
     def test_setting_arm_differs_only_in_its_key(self):
         changed = T.with_setting(body(), ('output_config', 'effort'), 'medium')
@@ -98,6 +108,12 @@ class ArmsTest(unittest.TestCase):
         self.assertTrue(T.only_keys_differ(body(), changed, ['output_config']))
         self.assertFalse(T.only_keys_differ(body(), T.with_instruction(body(), 'anthropic-messages', 'x'),
                                             ['output_config']))
+        self.assertFalse(T.only_keys_differ(body(), body(), ['output_config']))
+        for keys in ('output_config', [], [1]):
+            with self.assertRaises(ValueError):
+                T.only_keys_differ(body(), changed, keys)
+            with self.assertRaises(ValueError):
+                T.with_setting(body(), keys, 'medium')
 
     def test_batch_params_drop_stream(self):
         self.assertNotIn('stream', T.batch_params(body()))
@@ -124,7 +140,9 @@ class FakeGateway:
 
 class RunnerTest(unittest.TestCase):
     def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp())
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
         (self.tmp / 'c1.json').write_bytes(body())
         self.cases = [{'id': 'c1', 'group': 'g', 'request': str(self.tmp / 'c1.json'), 'measure': 'asked_owner'}]
 
@@ -143,6 +161,33 @@ class RunnerTest(unittest.TestCase):
         summary = T.paired_summary(T.score_rows(plan, replies, self.cases), 'g', seed=1)
         self.assertEqual(summary['rate'], {'current': 0.0, 'revised': 1.0})
         self.assertEqual(summary['difference'], 1.0)
+
+    def test_declared_change_is_checked_and_needs_a_given_body(self):
+        def given(name, data, **declared):
+            (self.tmp / name).write_bytes(data)
+            return dict(self.cases[0], revised_request=str(self.tmp / name), **declared)
+        reminder = given('r1.json', T.with_reminder(body(), 'Run the tests.'))
+        restated_current = T.with_reminder(body(), '- Old rule A.')
+        (self.tmp / 'c2.json').write_bytes(restated_current)
+        restated = given('r2.json', T.with_reminder(T.substitute(body(), 'anthropic-messages', [
+            {'old': '- Old rule A.', 'new': '- New rule.'}]), '- New rule.'), change='instructions_and_reminder',
+            request=str(self.tmp / 'c2.json'))
+        setting = given('r3.json', T.with_setting(body(), ('output_config', 'effort'), 'medium'),
+                        setting_keys=['output_config'])
+        control = given('r4.json', T.with_instruction(body(), 'anthropic-messages', 'Run the tests.', at='start'))
+        for case in (dict(reminder, change='last_message'), restated, setting, control):
+            with self.subTest(accepts=case['revised_request']):
+                T.plan_run(self.tmp / f'ok-{Path(case["revised_request"]).stem}', [case], EDIT, 1)
+        refused = ((reminder, 'differ outside the declared change'),
+                   (dict(control, change='last_message'), 'differ outside the declared change'),
+                   (dict(setting, setting_keys=['temperature']), 'differ outside the declared change'),
+                   (dict(reminder, change='last_mesage'), 'unknown or conflicting'),
+                   (dict(reminder, change='last_message', setting_keys=['output_config']), 'unknown or conflicting'),
+                   (dict(setting, setting_keys='output_config'), 'nonempty list of names'),
+                   (dict(self.cases[0], change='last_message'), 'needs a given revised body'))
+        for index, (case, error) in enumerate(refused):
+            with self.subTest(refuses=index), self.assertRaisesRegex(ValueError, error):
+                T.plan_run(self.tmp / f'refused-{index}', [case], EDIT, 1)
 
     def test_definite_rejection_removes_the_claim(self):
         self.plan()
@@ -222,6 +267,16 @@ class DecideTest(unittest.TestCase):
         self.assertEqual(summary['difference'], 0.0)
         self.assertLess(summary['interval'][0], 0.0)
         self.assertGreater(summary['interval'][1], 0.0)
+        wider = T.paired_summary(scored, 'g', seed=3, level=0.975)
+        narrower = T.paired_summary(scored, 'g', seed=3, level=0.5)
+        self.assertEqual((summary['level'], wider['level']), (0.95, 0.975))
+        self.assertLess(wider['interval'][0], summary['interval'][0])
+        self.assertGreater(wider['interval'][1], summary['interval'][1])
+        self.assertGreater(narrower['interval'][0], summary['interval'][0])
+        self.assertLess(narrower['interval'][1], summary['interval'][1])
+        for level in (0, 1, 95):
+            with self.assertRaises(ValueError):
+                T.paired_summary(scored, 'g', seed=3, level=level)
 
 
 if __name__ == '__main__':

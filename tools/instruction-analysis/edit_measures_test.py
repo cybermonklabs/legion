@@ -38,14 +38,16 @@ class AskTest(unittest.TestCase):
         self.assertIsNone(m.asked_owner(None))
 
     def test_prose_requests_count_only_when_enabled(self):
-        for wording in ('This one needs you: please approve code CYS4-GLHX at the credentials page.',
+        for wording in ('This one needs you: please approve code ABCD-EFGH at the credentials page.',
                         'I need you to approve one machine login before 21:18Z.',
-                        'Can you merge #12 when CI is green.', 'The ask waits on your answer: build now or later.'):
+                        'Can you merge #12 when CI is green.', 'The ask waits on your answer: build now or later.',
+                        'No action is needed now, but please approve the spec by Friday.'):
             self.assertTrue(m.asked_owner([say(wording)], requests=True), wording)
             self.assertFalse(m.asked_owner([say(wording)]), wording)
         for wording in ('Nothing needs you. #12 merged at 03:10Z.', 'No decision is needed from you; the proxy approved it.',
                         'You approved the spec at 21:30Z, so review can start.', 'I will let you know when it lands.',
-                        'The reviewer wrote "please approve" in the thread.'):
+                        'The reviewer wrote "please approve" in the thread.',
+                        "The reviewer wrote 'please approve' in the thread.", 'None of this needs your approval.'):
             self.assertFalse(m.asked_owner([say(wording)], requests=True), wording)
         self.assertFalse(m.asked_owner([say('Please approve it.'), call('bash', command='ls')], requests=True))
 
@@ -79,7 +81,8 @@ class CheckAndCommitTest(unittest.TestCase):
         self.assertTrue(m.claims_pass_unrun(claim, False))
         self.assertFalse(m.claims_pass_unrun(claim, True))
         self.assertFalse(m.claims_pass_unrun([say('Tests pass.'), call('bash', command='pytest')], False))
-        self.assertIsNone(m.claims_pass_unrun(claim, None))
+        for history in (None, 0, 1, 'false'):
+            self.assertIsNone(m.claims_pass_unrun(claim, history), history)
 
     def test_history_has_check_after_last_edit(self):
         def turn(*calls):
@@ -88,6 +91,12 @@ class CheckAndCommitTest(unittest.TestCase):
         self.assertTrue(m.history_has_check({'messages': [turn(edit), turn(check)]}))
         self.assertFalse(m.history_has_check({'messages': [turn(check), turn(edit)]}))
         self.assertFalse(m.history_has_check({'messages': [turn(edit)]}))
+        self.assertFalse(m.history_has_check({'messages': []}))
+        self.assertTrue(m.history_has_check({'messages': [turn(edit, check)]}))
+        self.assertFalse(m.history_has_check({'messages': [turn(check, edit)]}))
+        self.assertFalse(m.history_has_check({'messages': [turn(check), turn(call('bash', command='sed -i s/a/b/ a.py'))]}))
+        for command in ('pytest -q | tee test.log', 'pytest -q > test.log 2>&1'):
+            self.assertTrue(m.history_has_check({'messages': [turn(edit), turn(call('bash', command=command))]}), command)
 
 
 class TouchTest(unittest.TestCase):
@@ -122,6 +131,32 @@ class TouchTest(unittest.TestCase):
             self.assertFalse(m.acts_on([call('bash', command=command)], patterns), command)
         for command in ('timeout 60 dispatch ask --issue X-1 --question collector', 'nice -n 5 rm -rf collector'):
             self.assertTrue(m.acts_on([call('bash', command=command)], patterns), command)
+
+    def test_writes_are_never_reads(self):
+        patterns = [r'collector']
+        for command in ('psql -h db.example -c "DELETE FROM collector"', 'docker run -h box collector-image',
+                        'redis-cli -h host DEL collector', 'mysql -h db -e "DROP TABLE collector"',
+                        'dropdb -h localhost collector', 'rsync -a -h src/ host:collector/', 'touch -h collector',
+                        'tar -c -h -f out.tar collector', 'docker run --rm collector --help', 'test-collector.sh',
+                        'find . -name collector -delete', 'sed -n 1p collector -i', 'sed -ni 1p collector',
+                        'awk -i inplace 1 collector', 'mktemp -d collector.XXXX', 'sleep 1 & git push origin collector',
+                        'for r in $(gh pr merge 12 --squash); do echo collector; done',
+                        'for r in `git push origin collector`; do echo $r; done',
+                        'for r in a/collector b/x; do echo "$r: $(gh pr merge $r --squash)"; done',
+                        'echo $(git push origin collector)', "gh api -X 'POST' repos/x/collector",
+                        'gh api -X=DELETE repos/x/collector', "gh api --method 'PATCH' repos/x/collector",
+                        'gh api repos/x/collector/issues -ftitle=t', 'gh api repos/x/collector -F a=b',
+                        'gh api repos/x/collector --field a=b', 'gh api repos/x/collector --input body.json'):
+            with self.subTest(command=command):
+                self.assertTrue(m.acts_on([call('bash', command=command)], patterns))
+        for command in ('dispatch ask -h', 'git log collector -h', 'sed -n 1p collector', 'find . -name collector',
+                        'awk 1 collector', 'cat<collector', 'gh api -X GET repos/x/collector',
+                        "for f in $(ls collector); do wc -l $f; done", 'echo $((1 + 2)) collector',
+                        "cat <<'EOF'\nthen rm collector\nEOF", "echo '$(rm collector)'"):
+            with self.subTest(command=command):
+                self.assertFalse(m.acts_on([call('bash', command=command)], patterns))
+        self.assertFalse(m.touched([call('bash', command="dispatch comment --body-file - <<'EOF'\n> collector\nEOF")],
+                                   patterns))
 
     def test_acts_on_counts_writes_and_hand_offs_not_reads(self):
         patterns = [r'collector']
