@@ -172,14 +172,13 @@ func raiseStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamCont
 	if info.Config.Replicas >= replicas {
 		return 0, nil
 	}
-	raise := func(current *nats.StreamInfo) (nats.StreamConfig, bool) {
-		raised := current.Config
-		raised.Replicas = replicas
-		return raised, true
+	raised := info.Config
+	raised.Replicas = replicas
+	if err := js.DeleteStream(info.Config.Name); err != nil {
+		return 0, fmt.Errorf("raise %s: delete: %w", info.Config.Name, err)
 	}
-	update, err := updateStream(ctx, logger, js, info, raise, func(again *nats.StreamInfo) bool { return again.Config.Replicas >= replicas })
-	if err != nil {
-		return 0, fmt.Errorf("raise %s: %w", info.Config.Name, refusedSettings(err, &update.from.Config, &update.sent))
+	if _, err := js.AddStream(&raised); err != nil {
+		return 0, fmt.Errorf("raise %s: add: %w", info.Config.Name, err)
 	}
 	return info.Config.Replicas, nil
 }
