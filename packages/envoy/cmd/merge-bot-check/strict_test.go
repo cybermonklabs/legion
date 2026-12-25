@@ -886,6 +886,82 @@ func TestReadListPagesRejectsAmbiguousEnvelope(t *testing.T) {
 	}
 }
 
+func TestReadJUnitRecognisesResolvedCaseOutcomes(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, attrs, child, want, reason string
+	}{
+		{"disabled", `disabled="true"`, "", "SKIPPED", ""},
+		{"uppercase disabled", `DISABLED="true"`, "", "SKIPPED", ""},
+		{"qualified disabled", `x:disabled="true"`, "", "SKIPPED", ""},
+		{"enabled", `disabled="false"`, "", "PASSED", ""},
+		{"explicit skipped flag", `skipped="1"`, "", "SKIPPED", ""},
+		{"unknown testcase attribute", `x:future-outcome="true"`, "", "", "future-outcome"},
+		{"unknown disabled value", `x:disabled="future"`, "", "", "disabled"},
+		{"uppercase skipped", "", "<SKIPPED/>", "SKIPPED", ""},
+		{"uppercase disabled child", "", "<DISABLED/>", "SKIPPED", ""},
+		{"mixed case skipped", "", "<Skipped/>", "SKIPPED", ""},
+		{"qualified mixed case skipped", "", "<x:Skipped/>", "SKIPPED", ""},
+		{"mixed case failure", "", "<Failure/>", "FAILED", ""},
+		{"uppercase failure", "", "<FAILURE/>", "FAILED", ""},
+		{"qualified mixed case failure", "", "<x:Failure/>", "FAILED", ""},
+		{"mixed case error", "", "<Error/>", "FAILED", ""},
+		{"uppercase error", "", "<ERROR/>", "FAILED", ""},
+		{"qualified failure takes precedence", `disabled="true"`, "<x:Skipped/><x:FAILURE/>", "FAILED", ""},
+		{"qualified mixed case error", "", "<x:Error/>", "FAILED", ""},
+		{"unrecognised testcase child", "", "<x:Deferred/>", "", "Deferred"},
+		{"standard testcase metadata", "", "<properties/><system-out/><system-err/>", "PASSED", ""},
+		{"empty testcase", "", "", "PASSED", ""},
+		{"output contains a skipped element", "", "<system-out><skipped/></system-out>", "PASSED", ""},
+		{"output contains a failure element", "", "<system-out><failure/></system-out>", "PASSED", ""},
+		{"mixed case output contains a skipped element", "", "<System-Out><skipped/></System-Out>", "PASSED", ""},
+		{"testcase text says skipped", "", "skipped", "PASSED", ""},
+		{"testcase CDATA says skipped", "", "<![CDATA[skipped]]>", "PASSED", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			xml := `<testsuite xmlns:x="urn:fixture"><testcase name="case" ` + tc.attrs + `>` + tc.child + `</testcase></testsuite>`
+			cases, err := readJUnit([]byte(xml))
+			if tc.want == "" {
+				if len(cases) != 0 || err == nil || !strings.Contains(err.Error(), tc.reason) {
+					t.Fatalf("read %+v, %v; want a gap identifying %s", cases, err, tc.reason)
+				}
+				return
+			}
+			if err != nil || len(cases) != 1 || cases[0].Status != tc.want {
+				t.Fatalf("read %+v, %v; want exactly one %s case", cases, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestReadJUnitRequiresBoundQualifiedNames(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, xml, outcome, reason string
+	}{
+		{"missing prefix", `<testsuite><testcase name="case" :status="notrun" result="completed"/></testsuite>`, "", "qualified name"},
+		{"malformed qualified result", `<testsuite><testcase name="case" :result="suppressed"/></testsuite>`, "", "qualified name"},
+		{"invalid local name", `<testsuite xmlns:p="urn:runner"><testcase name="case" p:1result="suppressed"/></testsuite>`, "", "qualified name"},
+		{"unbound outcome prefix", `<testsuite><testcase name="case" status="run" result="completed" zephyr27:result="suppressed"/></testsuite>`, "", "unbound XML namespace prefix"},
+		{"same spelling with declared prefix", `<testsuite xmlns:zephyr27="zephyr27"><testcase name="case" status="run" result="completed" zephyr27:result="suppressed"/></testsuite>`, "SKIPPED", ""},
+		{"declaration on the testcase", `<testsuite><testcase name="case" p:disabled="1" xmlns:p="urn:runner"/></testsuite>`, "SKIPPED", ""},
+		{"scope ends with its declaring element", `<testsuite><properties xmlns:p="urn:runner"/><testcase name="case" p:status="notrun"/></testsuite>`, "", "unbound XML namespace prefix"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cases, err := readJUnit([]byte(tc.xml))
+			if tc.reason != "" {
+				if len(cases) != 0 || err == nil || !strings.Contains(err.Error(), tc.reason) {
+					t.Fatalf("read %+v, %v; want a gap naming %q", cases, err, tc.reason)
+				}
+				return
+			}
+			if err != nil || len(cases) != 1 || cases[0].Status != tc.outcome {
+				t.Fatalf("read %+v, %v; want one %s case", cases, err, tc.outcome)
+			}
+		})
+	}
+}
+
 func TestReadJUnitOutcomeNeedsKnownValue(t *testing.T) {
 	t.Parallel()
 	for _, field := range []string{"status", "result"} {

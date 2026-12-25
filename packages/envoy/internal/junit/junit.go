@@ -19,7 +19,10 @@ type Case struct {
 
 // Parse reads the cases in a single JUnit suite or suite list.
 func Parse(raw []byte) ([]Case, error) {
-	decoder := xml.NewDecoder(bytes.NewReader(raw))
+	decoder := xml.NewTokenDecoder(&namespaceTokens{
+		raw:   xml.NewDecoder(bytes.NewReader(raw)),
+		bound: make(map[string]int),
+	})
 	var cases []Case
 	var parents []string
 	root := false
@@ -33,14 +36,15 @@ func Parse(raw []byte) ([]Case, error) {
 		}
 		switch element := token.(type) {
 		case xml.StartElement:
+			name := localName(element.Name)
 			if len(parents) == 0 {
-				if root || element.Name.Local != "testsuite" && element.Name.Local != "testsuites" {
+				if root || name != "testsuite" && name != "testsuites" {
 					return nil, errors.New("the report must contain one JUnit suite or suite list")
 				}
 				root = true
 			}
-			if element.Name.Local != "testcase" {
-				parents = append(parents, element.Name.Local)
+			if name != "testcase" {
+				parents = append(parents, name)
 				continue
 			}
 			if parents[len(parents)-1] != "testsuite" {
@@ -78,32 +82,34 @@ func nextToken(decoder *xml.Decoder) (xml.Token, error) {
 				return nil, fmt.Errorf("<%s> repeats attribute %q", start.Name.Local, attr.Name.Local)
 			}
 			seen[attr.Name] = true
-			if namespaceDeclaration(attr.Name) && (attr.Value == "xmlns" || attr.Value == "http://www.w3.org/2000/xmlns/") {
-				return nil, errors.New("the report binds a reserved namespace declaration name")
-			}
 		}
 	}
 	return token, nil
 }
 
-func namespaceDeclaration(name xml.Name) bool {
-	return name.Space == "xmlns" || name == (xml.Name{Local: "xmlns"})
-}
+// localName is the same decision for outcome attributes and child elements.
+// Prefixes and default namespaces have already been resolved by encoding/xml.
+func localName(name xml.Name) string { return strings.ToLower(name.Local) }
 
-// suppression reports whether an outcome attribute says the case did not run.
-// A present outcome must be supported before it can contribute to a pass.
+// suppression reports whether a supported testcase attribute says the case did
+// not run. An unknown attribute or outcome value leaves the testcase unreadable.
 func suppression(attr xml.Attr) (bool, error) {
-	field := strings.ToLower(attr.Name.Local)
+	field := localName(attr.Name)
 	switch field {
-	case "status", "result":
-	default:
+	case "status", "result", "disabled", "skipped":
+	case "name", "classname", "file", "line", "time", "timestamp",
+		"assertions", "type_param", "value_param", "note":
 		return false, nil
+	default:
+		return false, fmt.Errorf("unrecognised JUnit testcase attribute %q", attr.Name.Local)
 	}
 	value := attr.Value
 	switch {
-	case field == "status" && value == "run", field == "result" && value == "completed":
+	case field == "status" && value == "run", field == "result" && value == "completed",
+		(field == "disabled" || field == "skipped") && (value == "false" || value == "0"):
 		return false, nil
-	case field == "status" && value == "notrun", field == "result" && (value == "suppressed" || value == "skipped"):
+	case field == "status" && value == "notrun", field == "result" && (value == "suppressed" || value == "skipped"),
+		(field == "disabled" || field == "skipped") && (value == "true" || value == "1"):
 		return true, nil
 	default:
 		return false, fmt.Errorf("unrecognised JUnit outcome %s=%q", field, value)
@@ -140,12 +146,21 @@ func readCase(decoder *xml.Decoder, start xml.StartElement) (Case, error) {
 		}
 		switch element := token.(type) {
 		case xml.StartElement:
-			if element.Name.Local == "testcase" {
+			name := localName(element.Name)
+			if name == "testcase" {
 				return Case{}, errors.New("the report contains a nested JUnit testcase")
 			}
 			if depth == 1 {
-				failed = failed || element.Name.Local == "failure" || element.Name.Local == "error"
-				skipped = skipped || element.Name.Local == "skipped"
+				switch name {
+				case "failure", "error":
+					failed = true
+				case "skipped", "disabled":
+					skipped = true
+				case "properties", "system-out", "system-err":
+					// These carry metadata or output, not a testcase outcome.
+				default:
+					return Case{}, fmt.Errorf("unrecognised JUnit testcase child <%s>", element.Name.Local)
+				}
 			}
 			depth++
 		case xml.EndElement:
