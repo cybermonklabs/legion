@@ -224,11 +224,11 @@ func (r *run) preprocess(ctx context.Context) error {
 			if !slices.Contains(st.pkg.CgoFiles, file) && !isCompiled(file) {
 				continue
 			}
-			u := &unit{st: st, file: file}
 			if r.e.BazelRoot != "" || len(st.pkg.CgoFiles) == 0 && strings.EqualFold(filepath.Ext(file), ".s") {
 				audited = append(audited, st)
 				break
 			}
+			u := &unit{st: st, file: file}
 			if compiled == nil {
 				compiled = st
 			}

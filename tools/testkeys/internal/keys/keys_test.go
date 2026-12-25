@@ -1006,7 +1006,6 @@ func Known(n string) bool { return Names[n] }
 import (
 	"fmt"
 	"os"
-	"os/exec"
 )
 
 var (
@@ -1102,7 +1101,7 @@ func TestTestsThatShareAWrittenVariableAreReportedAndKeepTheirKeys(t *testing.T)
 	c.edit("shared/shared.go", "count++", "count += 2")
 	inc := c.run(e)
 	if got, want := changedTests(first, inc), []string{"TestInc"}; !slices.Equal(got, want) {
-		t.Fatalf("an edit to Inc changed the keys of %v, want %v: a group changes no key", got, want)
+		t.Fatalf("an edit to Inc changed the keys of %v, want %v: before=%v after=%v", got, want, byName(first), byName(inc))
 	}
 }
 
@@ -1415,5 +1414,16 @@ func TestCAuditReadsEverySourceAndRejectsForbiddenIncludes(t *testing.T) {
 				t.Fatalf("audit = %+v, %v; want a failed audit", a, err)
 			}
 		})
+	}
+}
+
+func TestOnlySelectedRuntimeLinksAreRefusedButEveryAuditedOwnSymbolIsRefused(t *testing.T) {
+	r := &run{e: engine(), own: map[string]bool{"example.com/own": true}, audited: []link{{"dep", "runtime.CallLeFuncWithErr"}}}
+	if why := r.dependencyReason(context.Background()); why != "" {
+		t.Fatalf("an inactive-platform runtime symbol left no key: %s", why)
+	}
+	r.audited = append(r.audited, link{"dep", "example.com/own.Hidden"})
+	if why := r.dependencyReason(context.Background()); !strings.Contains(why, "links to example.com/own.Hidden") {
+		t.Fatalf("an audited own-module reference was not refused: %s", why)
 	}
 }

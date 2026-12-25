@@ -593,6 +593,7 @@ func TestCiGivesNoKeyForTheCCodeOfAModuleThatItsAuditDoesNotList(t *testing.T) {
 	write(dir, "query.json", []byte(strings.Join([]string{
 		queryLine("//pkg/sub:sub", "go_library", attrs{"srcs": []string{"//pkg/sub:sub.go"}, "importpath": "example.com/ci/pkg/sub"}),
 		queryLine("//pkg/sub:sub_test_inner", "go_test_binary", attrs{"srcs": []string{"//pkg/sub:sub_test.go"}, "embed": []string{"//pkg/sub:sub"}}),
+		queryLine("@@example_third//:third", "go_library", attrs{"srcs": []string{"@@example_third//:third.go", "@@example_third//:third.c"}, "importpath": "example.com/third"}),
 	}, "\n")+"\n"))
 	for name, value := range map[string]string{
 		"GOWORK": "off", "GOFLAGS": "-mod=mod -modcacherw", "GOPROXY": "file://" + filepath.ToSlash(proxy), "GOSUMDB": "off",
