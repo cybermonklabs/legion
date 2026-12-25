@@ -717,7 +717,10 @@ describe("the live view's stop", () => {
     const host = createQueuedInputHost();
     const { agent, delivered, emit, fixture, inputs, replies } = await bootStop("withdraw", {
       ...host,
-      accept: (count) => ({ accepted: true, delivery: count === 2 ? "aside" : "steer" }),
+      accept: (_count, messageID) => ({
+        accepted: true,
+        delivery: messageID === DIRECT_MESSAGE_ID ? "aside" : "steer",
+      }),
       idle: () => false,
     });
     await watch();
@@ -3671,10 +3674,14 @@ describe("envoy OMP extension", () => {
     const asideReply = `/api/v1/messages/${NEXT_MESSAGE_ID}/reply`;
     let host = "ses_delivery";
     let started = false;
+    let sendAccepted = false;
     const { accepts, agent, context, fixture, inputs, replied, replies, sends } =
       await bootDirectSession("accepted-send-return", {
-        accept: async (count) => {
-          if (count === 1) return { accepted: true };
+        accept: async (_count, messageID) => {
+          if (messageID === DIRECT_MESSAGE_ID) {
+            sendAccepted = true;
+            return { accepted: true };
+          }
           acceptingAside.resolve();
           await releaseAccept.promise;
           return { accepted: true, body: asideBody, delivery: "aside" };
@@ -3726,6 +3733,7 @@ describe("envoy OMP extension", () => {
       agent.push(personStatusEvent("held-card"));
       await settled("the card's Open Asks request", readingAsks.promise);
       agent.push(send, inbox);
+      await until("the Send's accept to be answered", () => sendAccepted);
       agent.push(aside, asideInbox);
       await settled("the Aside's accept request", acceptingAside.promise);
       expect(shown(DIRECT_MESSAGE_BODY)).toBe(0);
@@ -17624,7 +17632,11 @@ describe("envoy OMP extension", () => {
       const bootShellSession = async (
         query: string,
         options: {
-          readonly accept?: (count: number) => AcceptAnswer | Promise<AcceptAnswer>;
+          readonly accept?: (
+            count: number,
+            messageID: string
+          ) => AcceptAnswer | Promise<AcceptAnswer>;
+          readonly beforeAccept?: (messageID: string) => Promise<void>;
           readonly beforeSend?: (content: unknown) => void;
           readonly dispatch?: (
             url: URL,
@@ -17642,6 +17654,7 @@ describe("envoy OMP extension", () => {
           cwd: work,
           sendUserInput: async () => ({ handled: "prompt" }),
           ...(options.accept !== undefined && { accept: options.accept }),
+          ...(options.beforeAccept !== undefined && { beforeAccept: options.beforeAccept }),
           ...(options.beforeSend !== undefined && { beforeSend: options.beforeSend }),
           ...(options.dispatch !== undefined && { dispatch: options.dispatch }),
           ...(options.hostSessionID !== undefined && { hostSessionID: options.hostSessionID }),
@@ -17833,52 +17846,77 @@ describe("envoy OMP extension", () => {
         });
       });
 
-      test("answers a second command naming the one still running", async () => {
-        const { agent, fixture, replies } = await bootShellSession("shell-command-busy", {
-          accept: (count) => ({ accepted: true, body: count === 1 ? "!sleep 600" : "!printf hi" }),
-          limitMs: 1_000,
-        });
-        let limited = false;
-        jest.useFakeTimers();
-        try {
-          agent.push(directDispatchEnvelope("steer", "shell-command-busy-1"));
-          agent.push(
-            directDispatchEnvelope("steer", "shell-command-busy-2", { messageID: NEXT_MESSAGE_ID })
-          );
-          await turnsUntil("the replies to both commands", () => replies.length >= 2, {
-            state: () => (limited ? "the first's limit had passed" : "the second had no reply"),
-            each: () => {
-              if (limited || !replies.some((reply) => reply.path.includes(NEXT_MESSAGE_ID))) return;
-              limited = true;
-              jest.advanceTimersByTime(1_000);
+      for (const [slug, when, acceptOrder] of [
+        ["shell-command-busy", "", [DIRECT_MESSAGE_ID, NEXT_MESSAGE_ID]],
+        [
+          "shell-command-busy-second-accept-first",
+          " when the second's accept reaches Dispatch first",
+          [NEXT_MESSAGE_ID, DIRECT_MESSAGE_ID],
+        ],
+      ] as const) {
+        test(`answers a second command naming the one still running${when}`, async () => {
+          const firstArrived = Promise.withResolvers<void>();
+          const { accepts, agent, fixture, replies } = await bootShellSession(slug, {
+            beforeAccept: async (messageID) => {
+              if (messageID !== acceptOrder[0]) await firstArrived.promise;
             },
+            accept: (_count, messageID) => {
+              if (messageID === acceptOrder[0]) firstArrived.resolve();
+              return {
+                accepted: true,
+                body: messageID === DIRECT_MESSAGE_ID ? "!sleep 600" : "!printf hi",
+              };
+            },
+            limitMs: 1_000,
           });
-        } finally {
-          if (replies.length < 2) jest.runOnlyPendingTimers();
-          jest.useRealTimers();
-        }
+          let limited = false;
+          jest.useFakeTimers();
+          try {
+            agent.push(directDispatchEnvelope("steer", `${slug}-1`));
+            agent.push(
+              directDispatchEnvelope("steer", `${slug}-2`, { messageID: NEXT_MESSAGE_ID })
+            );
+            await turnsUntil("the replies to both commands", () => replies.length >= 2, {
+              state: () => (limited ? "the first's limit had passed" : "the second had no reply"),
+              each: () => {
+                if (limited || !replies.some((reply) => reply.path.includes(NEXT_MESSAGE_ID)))
+                  return;
+                limited = true;
+                jest.advanceTimersByTime(1_000);
+              },
+            });
+          } finally {
+            if (replies.length < 2) jest.runOnlyPendingTimers();
+            jest.useRealTimers();
+          }
 
-        expect(replies.find((reply) => reply.path.includes(NEXT_MESSAGE_ID))?.body).toMatchObject({
-          body: "!printf hi\n\nThe command was not run: this session is still running !sleep 600.",
-          command_outcome: "refused",
-        });
-        expect(fixture.entries).toContainEqual(
-          expect.objectContaining({
-            customType: COMMAND_RECEIPT_ENTRY,
-            data: expect.objectContaining({
-              message_id: NEXT_MESSAGE_ID,
-              state: "shell-refused",
+          expect(accepts.map((accept) => accept.path)).toEqual(
+            acceptOrder.map((messageID) => `/api/v1/messages/${messageID}/deliveries/1/accept`)
+          );
+          expect(replies.find((reply) => reply.path.includes(NEXT_MESSAGE_ID))?.body).toMatchObject(
+            {
+              body: "!printf hi\n\nThe command was not run: this session is still running !sleep 600.",
               command_outcome: "refused",
-            }),
-          })
-        );
-        expect(replies.find((reply) => reply.path.includes(DIRECT_MESSAGE_ID))?.body).toMatchObject(
-          {
+            }
+          );
+          expect(fixture.entries).toContainEqual(
+            expect.objectContaining({
+              customType: COMMAND_RECEIPT_ENTRY,
+              data: expect.objectContaining({
+                message_id: NEXT_MESSAGE_ID,
+                state: "shell-refused",
+                command_outcome: "refused",
+              }),
+            })
+          );
+          expect(
+            replies.find((reply) => reply.path.includes(DIRECT_MESSAGE_ID))?.body
+          ).toMatchObject({
             body: "!sleep 600\n\nThe command printed nothing.\n\nThe command was stopped after 1000 ms.",
             command_outcome: "ran",
-          }
-        );
-      });
+          });
+        });
+      }
 
       // If this test fails because it is brittle, delete it.
       test("runs the rest of the line, and answers with the shell's own failure", async () => {
