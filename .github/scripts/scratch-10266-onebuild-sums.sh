@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # Scratch only, never merged: run //:jj_pin_attestation_test with <rev>'s harness and with this
 # tree's, each with a hook spliced in before its summary that prints the sha256 of every archive it
-# built, and compare the two lists: the archives both build must be byte-identical. The script
-# under test is this tree's in both runs.
+# built, and compare the two lists: the archives both build must be byte-identical.
 # usage: scratch-10266-onebuild-sums.sh <rev>
 set -uo pipefail
 rev=${1:?usage: scratch-10266-onebuild-sums.sh <rev>}
@@ -15,13 +14,17 @@ chmod 755 "$bin/bazel"
 export PATH=$bin:$PATH
 
 harness=.github/scripts/jj-pin-attestation.test.sh
+script=.github/scripts/jj-pin-attestation.sh
 flags=(--config=ci --nocache_test_results --spawn_strategy=worker,processwrapper-sandbox,local)
 test_log=$(bazel info "${flags[@]}" bazel-testlogs)/jj_pin_attestation_test/test.log || exit 3
 out=$(mktemp -d)
 cp -p "$harness" "$out/head.sh"
+cp -p "$script" "$out/head-script.sh"
 git show "$rev:$harness" > "$out/old.sh" || exit 3
+git show "$rev:$script" > "$out/old-script.sh" || exit 3
 status=0
 for which in old head; do
+  cp "$out/$which-script.sh" "$script"
   python3 - "$out/$which.sh" "$harness" <<'PY' || exit 3
 import sys
 
@@ -45,6 +48,7 @@ PY
   sed "s/^/sums: $which: /" "$out/$which.sums"
 done
 cp -p "$out/head.sh" "$harness"
+cp -p "$out/head-script.sh" "$script"
 bazel shutdown > /dev/null 2>&1
 python3 - "$out/old.sums" "$out/head.sums" <<'PY' || status=1
 import sys
