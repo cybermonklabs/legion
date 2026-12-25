@@ -138,10 +138,14 @@ func (w *workflowRuntime) readTotals(ctx context.Context, agents []claim.Token) 
 		for _, launch := range launches {
 			switch {
 			case launch.err != nil:
-				key := record.LaunchKey{Claim: launch.token, Generation: launch.generation}
+				generation := launch.totals.Generation
+				if generation == 0 {
+					generation = launch.generation
+				}
 				reason := totalsFailure(launch.err)
-				w.logNoTotals(launch.token, launch.generation, reason, launch.at.Sub(started))
+				w.logNoTotals(launch.token, generation, reason, launch.at.Sub(started))
 				if finalsFollow(launch.err) {
+					key := record.LaunchKey{Claim: launch.token, Generation: generation}
 					if !pending[key] {
 						follow = append(follow, sup.finals.expect(key))
 					}

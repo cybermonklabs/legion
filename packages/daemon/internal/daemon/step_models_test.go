@@ -583,6 +583,37 @@ func TestAFactWaitsForItsAgentsFinalTotalsWithinOneBound(t *testing.T) {
 func TestATotalsReadKeepsTheReplacementConnectionsGeneration(t *testing.T) {
 	t.Parallel()
 	walk := newTotalsWalk(t, nil)
+	counts := []shimwire.ModelCount{{Model: stepRecordsModel, Calls: 1}}
+	totals := shimwire.Totals{Read: 1, SetModel: stepRecordsModel, Counts: counts}
+	reads, pending := readTotalsFromReplacement(t, walk, shimwire.ModelTotalsResult{OK: true, Totals: &totals}, nil)
+	key := record.LaunchKey{Claim: totalsPlanner, Generation: 3}
+	if got, ok := reads[key]; len(reads) != 1 || !ok || got.Totals.Read != 1 || !slices.Equal(got.Totals.Counts, counts) {
+		t.Fatalf("totals read returned %#v, want one call keyed to the planner on launch 3", reads)
+	}
+	if len(pending) != 0 {
+		t.Fatalf("the successful reply still awaited final totals for %v", pending)
+	}
+	walk.unbounded(t)
+}
+
+func TestAnExitingReplacementConnectionMarksItsOwnLaunch(t *testing.T) {
+	t.Parallel()
+	walk := newTotalsWalk(t, nil)
+	reads, pending := readTotalsFromReplacement(t, walk, shimwire.ModelTotalsResult{Error: shimwire.ModelTotalsExited}, func() {
+		testwait.Receive(t, "the sampler waiting for the exiting worker's final", walk.waits())
+		walk.clock.advance(streamDrainBound)
+		if fired := walk.clock.fire(streamDrainBound); fired != 1 {
+			t.Fatalf("firing the read bound ran %d timers, want one", fired)
+		}
+	})
+	key := record.LaunchKey{Claim: totalsPlanner, Generation: 3}
+	if len(reads) != 0 || len(pending) != 1 || !pending[key] {
+		t.Fatalf("the refused read returned %v and awaits %v, want only the final for %v", reads, pending, key)
+	}
+}
+
+func readTotalsFromReplacement(t *testing.T, walk *totalsWalk, reply shimwire.ModelTotalsResult, afterReply func()) (workflow.FactReads, workflow.FactPendingFinals) {
+	t.Helper()
 	listener, err := stream.Listen(t.Context(), "tcp://127.0.0.1:0", func(bootToken string) (claim.Token, uint64, bool, bool, error) {
 		switch bootToken {
 		case "first-launch":
@@ -609,10 +640,14 @@ func TestATotalsReadKeepsTheReplacementConnectionsGeneration(t *testing.T) {
 		<-release
 		return listener.Conn(token)
 	})
-	sampled := make(chan workflow.FactReads, 1)
+	type result struct {
+		reads   workflow.FactReads
+		pending workflow.FactPendingFinals
+	}
+	sampled := make(chan result, 1)
 	go func() {
-		reads, _ := walk.w.readTotals(t.Context(), []claim.Token{totalsPlanner})
-		sampled <- reads
+		reads, pending := walk.w.readTotals(t.Context(), []claim.Token{totalsPlanner})
+		sampled <- result{reads, pending}
 	}()
 
 	testwait.Receive(t, "the totals reader reaching the connection lookup", lookup)
@@ -633,16 +668,13 @@ func TestATotalsReadKeepsTheReplacementConnectionsGeneration(t *testing.T) {
 	if !ok {
 		t.Fatalf("the replacement received %#v, want a model totals request", frame)
 	}
-	counts := []shimwire.ModelCount{{Model: stepRecordsModel, Calls: 1}}
-	totals := shimwire.Totals{Read: 1, SetModel: stepRecordsModel, Counts: counts}
-	replacement.send(shimwire.ModelTotalsResult{ID: read.ID, OK: true, Totals: &totals})
-
-	reads := testwait.Receive(t, "the replacement worker's totals", sampled)
-	key := record.LaunchKey{Claim: totalsPlanner, Generation: 3}
-	if got, ok := reads[key]; len(reads) != 1 || !ok || got.Totals.Read != 1 || !slices.Equal(got.Totals.Counts, counts) {
-		t.Fatalf("totals read returned %#v, want one call keyed to the planner on launch 3", reads)
+	reply.ID = read.ID
+	replacement.send(reply)
+	if afterReply != nil {
+		afterReply()
 	}
-	walk.unbounded(t)
+	got := testwait.Receive(t, "the replacement worker's totals result", sampled)
+	return got.reads, got.pending
 }
 
 type totalsConnLookup func(claim.Token) (runtime.Conn, bool)
