@@ -275,6 +275,39 @@ func rebootWithoutTarget(t *testing.T, db *pgxpool.Pool) {
 	applyFact(t, db, rebooted, "root-caught-up", intake.ProjectResumed{})
 }
 
+func TestFlowTargetRemovedClearsADeferredRootsObligationAfterItsGateCloses(t *testing.T) {
+	t.Parallel()
+	db, a, _, _ := flowReadmittedTree(t, rmMerging, true)
+	if _, err := db.Exec(t.Context(), `delete from flow_unseeded where project=$1 and issue=$2`, testProject, rmRoot); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(t.Context(), `insert into flow_runs(project,issue,began_at,began_by,ended_at,ended_by)
+		values ($1,$2,$3,'admission',$3,'park')`, testProject, rmRoot, fixedNow); err != nil {
+		t.Fatal(err)
+	}
+	flowTargets(a, map[string]*big.Rat{flowRepoA: big.NewRat(24, 1)}, nil)
+	registerApprovedSpec(t, db, a, "root-gate")
+	if entry, stands := lineEntryOf(t, db, rmRoot); !stands || entry.Kind != record.LineFirstPhase || entry.Part != record.PartStarting || !outstandingFlowMember(t, db, rmRoot) {
+		t.Fatalf("deferred gate-first root: got line entry %q in part %q (listed %t) and obligation %t, want %q among the new starts with the obligation",
+			entry.Kind, entry.Part, stands, outstandingFlowMember(t, db, rmRoot), record.LineFirstPhase)
+	}
+	seedGate(t, db, record.DesignGate{Issue: rmRoot, ArtifactID: "artifact-300", LatestVersion: 4, ApprovedVersion: new(3), EverOpened: true})
+	rebooted, _ := readmittedAdmission(t, len(slots(t, db)))
+	applyFact(t, db, rebooted, "reboot-without-target", intake.ProjectResumed{})
+	_, stands := lineEntryOf(t, db, rmRoot)
+	if got := issue(t, db, rmRoot); stands || outstandingFlowMember(t, db, rmRoot) || openMemberFlowRun(t, db, rmRoot) != 0 || got.Phase != phase.Admitted {
+		t.Fatalf("deferred gate-first root after its gate closed and its target is removed: got listed %t, obligation %t, run %d and phase %s, want it out of the line at admitted with no obligation and no run",
+			stands, outstandingFlowMember(t, db, rmRoot), openMemberFlowRun(t, db, rmRoot), got.Phase)
+	}
+	seedGate(t, db, record.DesignGate{Issue: rmRoot, ArtifactID: "artifact-300", LatestVersion: 4, ApprovedVersion: new(4), EverOpened: true})
+	applyFact(t, db, rebooted, "gate-reopens", intake.ProjectResumed{})
+	if entry, stands := lineEntryOf(t, db, rmRoot); !stands || entry.Kind != record.LineFirstPhase || entry.Part != record.PartReturned ||
+		outstandingFlowMember(t, db, rmRoot) || openMemberFlowRun(t, db, rmRoot) != 0 {
+		t.Fatalf("root after its gate reopens with the ceiling full: got line entry %q in part %q (listed %t), obligation %t and run %d, want an ordinary %q in the returned part with no obligation and no run",
+			entry.Kind, entry.Part, stands, outstandingFlowMember(t, db, rmRoot), openMemberFlowRun(t, db, rmRoot), record.LineFirstPhase)
+	}
+}
+
 func TestFlowMemberRestartWaitsWhileItsRootIsHeld(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
