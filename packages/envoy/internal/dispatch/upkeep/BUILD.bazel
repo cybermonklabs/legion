@@ -65,7 +65,7 @@ go_test(
         }],
     })},  # keep
     services = ["postgres"],
-    shards = 3,  # keep
+    shards = 6,  # keep
     deps = [
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/ciphertoken/ciphertokentest",
