@@ -146,6 +146,7 @@ import {
   IDEMPOTENCY_REPLAYED_HEADER,
   IDEMPOTENCY_RUN_LIMIT_MS,
   type IdempotencyLandedCode,
+  isIssueCloseRefusal,
   jitteredDelay,
   NO_ROUTE_MESSAGE_PREFIX,
   NO_ROUTE_RETRY_DELAYS_MS,
@@ -1011,6 +1012,13 @@ function answerEvent(answer: WriteAnswer, canTellDeadToken: boolean): WriteEvent
     answer.error !== undefined && answer.response.headers.has(TEXT_REFUSAL_HEADER);
   if (!textRefusal && retriesUnderKey(status, answer.code)) {
     if (status === 409) return "in-flight";
+    if (
+      status === 503 &&
+      answer.echoed &&
+      answer.error !== undefined &&
+      isIssueCloseRefusal(status, answer.code)
+    )
+      return "try-later";
     return mayHaveReachedServer(status) ? "may-have-run" : "try-later";
   }
   if (!answer.echoed) return "unjudged";
