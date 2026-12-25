@@ -60,6 +60,7 @@ go_test(
         "lane_cut_hold_test.go",
         "lane_hold_activation_test.go",
         "lane_hold_kinds_test.go",
+        "lane_hold_lock_test.go",
         "lane_read_snapshot_test.go",
         "lanestart_test.go",
         "lock_test.go",
