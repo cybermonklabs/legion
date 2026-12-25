@@ -46,10 +46,14 @@ func TestMergeBotScope(t *testing.T) {
 	t.Run("fork_left_out_github", func(t *testing.T) {
 		t.Parallel()
 		forkLeftOut(t, mergebot.ModeStage)
+		stackedForkLeftOut(t, mergebot.ModeStage)
+		forkStagingEndsUnpushed(t, mergebot.ModeStage)
 	})
 	t.Run("fork_left_out_build", func(t *testing.T) {
 		t.Parallel()
 		forkLeftOut(t, mergebot.ModeLand)
+		stackedForkLeftOut(t, mergebot.ModeLand)
+		forkStagingEndsUnpushed(t, mergebot.ModeLand)
 	})
 	t.Run("stage_mode_merges_nothing", func(t *testing.T) {
 		t.Parallel()
@@ -141,8 +145,10 @@ func forkLeftOut(t *testing.T, mode string) {
 
 	r.readiness.Snapshot.BaseSHA = "base-2"
 	second := recordBotGroup(t, r, mode)
-	if second.ID == first.ID {
-		t.Fatalf("the bot recorded no second group")
+	if second.ID == first.ID || !slices.Equal(botMembers(second), []int{1}) || len(second.LeftOut) != 1 ||
+		second.LeftOut[0].Number != 2 || second.LeftOut[0].Head != fork.Head || second.LeftOut[0].Reason != mergebot.LeftOutFromFork {
+		t.Fatalf("the second group (%s, first %s) holds %v and leaves out\n%s\nwant #1, with #2 left out as from_fork",
+			second.ID, first.ID, botMembers(second), leftOutText(second.LeftOut))
 	}
 	stagingStep(t, r)
 	requireForkDeparture(t, r, first.ID, fork.Head)
@@ -164,6 +170,55 @@ func forkLeftOut(t *testing.T, mode string) {
 		if slices.ContainsFunc(push.Members, func(m conflicts.StageMember) bool { return m.Number == 2 }) {
 			t.Fatalf("a staging push holds #2 from a fork: %+v", push)
 		}
+	}
+}
+
+func stackedForkLeftOut(t *testing.T, mode string) {
+	t.Helper()
+	fork := readyPull(2, 2)
+	fork.CrossRepository = true
+	fork.Stack, fork.StackKnown = &mergewindow.StackPlace{Number: 2, Trunk: botBranch}, true
+	g := mergebot.Build(scopeInput(mode, readyPull(1, 1), fork))
+	if !slices.Equal(botMembers(g), []int{1}) || len(g.LeftOut) != 1 || g.LeftOut[0].Number != 2 || g.LeftOut[0].Reason != mergebot.LeftOutFromFork {
+		t.Fatalf("%s: with stacks not proven, the group holds %v and leaves out\n%s\nwant #1, with the stacked #2 left out as from_fork",
+			mode, botMembers(g), leftOutText(g.LeftOut))
+	}
+}
+
+func forkStagingEndsUnpushed(t *testing.T, mode string) {
+	t.Helper()
+	r := newStagingRig(t)
+	r.b.Modes[stagingRepo] = mode
+	r.group.Mode = mode
+	r.recordGroup(t)
+	staging := mergebot.Staging{Repo: stagingRepo, ID: uuid.Must(uuid.NewV7()), Group: r.group.ID, BaseSHA: r.group.BaseSHA,
+		Members: r.group.Members, StartedMode: mode}
+	if ok, err := r.s.StartStaging(t.Context(), staging, nil); err != nil || !ok {
+		t.Fatalf("start the staging = %t %v", ok, err)
+	}
+	for i := range r.readiness.Snapshot.PullRequests {
+		if r.readiness.Snapshot.PullRequests[i].Number == 2 {
+			r.readiness.Snapshot.PullRequests[i].CrossRepository = true
+		}
+	}
+	r.group.Members = slices.DeleteFunc(slices.Clone(r.group.Members), func(m mergebot.Member) bool { return m.Number == 2 })
+	r.group.LeftOut = []mergebot.LeftOut{{Number: 2, Head: "head-2", Reason: mergebot.LeftOutFromFork}}
+	r.recordGroup(t)
+	r.step(t)
+	r.builder.mu.Lock()
+	calls, pushes := r.builder.calls, len(r.builder.sent)
+	r.builder.mu.Unlock()
+	if calls != 0 || pushes != 0 {
+		t.Fatalf("%s: the staging that holds #2 from a fork built %d times and pushed %d times; want neither", mode, calls, pushes)
+	}
+	ended, found, err := r.s.Staging(t.Context(), stagingRepo, staging.ID)
+	if err != nil || !found || ended.Verdict != mergebot.StagingNotReady {
+		t.Fatalf("%s: the staging = %+v, %t, %v; want it ended not_ready; logs=%s", mode, ended, found, err, r.logs.String())
+	}
+	var reason, test string
+	if err := r.p.QueryRow(t.Context(), `select reason, test from merge_bot_staging_left where repo=$1 and staging=$2 and number=2`,
+		stagingRepo, staging.ID).Scan(&reason, &test); err != nil || reason != mergebot.LeftNotReady || test != string(mergebot.LeftOutFromFork) {
+		t.Fatalf("%s: #2's departure from the staging = %q %q %v; want not_ready naming from_fork", mode, reason, test, err)
 	}
 }
 
