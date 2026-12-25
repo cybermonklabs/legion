@@ -7447,7 +7447,7 @@ test("at 390 px a press on the key of a link in Details' Referenced by to the is
 });
 
 // SLOW(>=2s): two issues and a citing comment written, a sign-in, and two loads at each width.
-test("the new page's margin draws Referenced by as one button, enabled for a nonzero count and disabled for zero @phone", async ({
+test("the new page's margin draws Referenced by as a button for a nonzero count and as text for zero @phone", async ({
   browser,
 }) => {
   await phase(
@@ -7493,13 +7493,13 @@ test("the new page's margin draws Referenced by as one button, enabled for a non
           await gotoIssue(page, `/issues/${seeded.key}`);
           await openDetails(page);
           await expect(
-            control,
-            `at ${width} px a count of 0 draws no Referenced by (0) button`
-          ).toHaveAccessibleName(referencedByControlName(0));
+            references.locator('[data-referenced-by-control="margin"]'),
+            `at ${width} px a count of 0 draws no Referenced by (0)`
+          ).toHaveText(referencedByControlName(0));
           await expect(
             control,
-            `at ${width} px a count of 0 draws an enabled Referenced by button`
-          ).toBeDisabled();
+            `at ${width} px a count of 0 draws a Referenced by button`
+          ).toHaveCount(0);
         } finally {
           await page.unroute(read);
         }

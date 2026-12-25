@@ -1,0 +1,11 @@
+--- a/packages/dispatch/web/src/features/refs/ReferencedByCountControl.tsx	2026-12-25 14:26:23.351072436 +0000
++++ b/packages/dispatch/web/src/features/refs/ReferencedByCountControl.tsx	2026-12-25 14:26:23.423079069 +0000
+@@ -40,7 +40,7 @@
+       {inMargin ? <span className="whitespace-pre">{label} </span> : null}
+       <span
+         aria-hidden={count === null ? true : undefined}
+-        className={`inline-block tabular-nums ${inMargin ? "min-w-[7ch]" : "min-w-[5ch] text-center"}`}
++        className={`inline-block tabular-nums ${count === 0 ? "" : inMargin ? "min-w-[7ch]" : "min-w-[5ch] text-center"}`}
+         data-referenced-by-count-box=""
+       >
+         {count === null ? "\u00A0" : inMargin ? `(${count})` : count}
