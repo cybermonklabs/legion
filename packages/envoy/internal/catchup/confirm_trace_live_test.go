@@ -252,12 +252,13 @@ func traceLines() []listenerwire.CatchupPassProject {
 // Case (u)'s copies at intervals from 1 second up to below L + M, four that change no line first,
 // with the raises of fanout_applied_revision, and H, a second after the newest of them, whose read
 // answers both replicas hold until 2 seconds after its store: the retry is below the hold, the hold
-// below the read period, and the read slack below L + M, as in production. Each trace of (u) uses
-// real elapsed time, whole-second values and two serving replicas, and each read, publish and
-// acknowledgement is recorded on this test host's clock and checked as it happens.
+// below the read period, the read slack below the renewal period L/2 and below M, and M below L, as
+// in production. Each trace of (u) uses real elapsed time, whole-second values and two serving
+// replicas, and each read, publish and acknowledgement is recorded on this test host's clock and
+// checked as it happens.
 func TestTheRecordFollowsTheFastCopiesAndTheHeldReads(t *testing.T) {
 	const hold = 2 * time.Second
-	c := newConfirmationTrace(t, traceTimes{life: 3 * time.Second, margin: 2 * time.Second, readEvery: 3 * time.Second, retry: time.Second})
+	c := newConfirmationTrace(t, traceTimes{life: 9 * time.Second, margin: 5 * time.Second, readEvery: 3 * time.Second, retry: time.Second})
 	lines := traceLines()
 	start := time.Now()
 	for i := range 4 {
@@ -305,7 +306,7 @@ func TestTheRecordFollowsTheFastCopiesAndTheHeldReads(t *testing.T) {
 // either replica renews: L/4 is above the span, so such a span comes.
 func TestTheRecordFollowsACopyStoredWithNoRenewalDue(t *testing.T) {
 	const span = 4 * time.Second
-	c := newConfirmationTrace(t, traceTimes{life: 18 * time.Second, margin: time.Second, readEvery: 2 * time.Second, retry: time.Second})
+	c := newConfirmationTrace(t, traceTimes{life: 18 * time.Second, margin: 4 * time.Second, readEvery: 2 * time.Second, retry: time.Second})
 	lines := traceLines()
 	testwait.Until(t, "both replicas to serve on witnessed connections with no sending renewal due in the span", func() (bool, bool) {
 		now := time.Now()
@@ -333,7 +334,7 @@ func TestTheRecordFollowsACopyStoredWithNoRenewalDue(t *testing.T) {
 // past X2's bound at the later replica, when the test frees room.
 func TestTheRecordFollowsCopiesAcrossFailedReadsAndARefusedStore(t *testing.T) {
 	const fails = 4 * time.Second
-	c := newConfirmationTrace(t, traceTimes{life: 3 * time.Second, margin: 2 * time.Second, readEvery: 2 * time.Second, retry: time.Second})
+	c := newConfirmationTrace(t, traceTimes{life: 7 * time.Second, margin: 4 * time.Second, readEvery: 2 * time.Second, retry: time.Second})
 	lines := traceLines()
 	g := c.copy("G", lines)
 	c.until(time.Now().Add(time.Second), "X follows G by a second")
@@ -379,7 +380,7 @@ func TestTheRecordFollowsCopiesAcrossFailedReadsAndARefusedStore(t *testing.T) {
 // from a second before the release until then, and the test stores no copy.
 func TestTheRecordFollowsAHeldPublishOfALowerRecord(t *testing.T) {
 	const quiet = 4 * time.Second
-	c := newConfirmationTrace(t, traceTimes{life: 3 * time.Second, margin: time.Second, readEvery: 2 * time.Second, retry: time.Second})
+	c := newConfirmationTrace(t, traceTimes{life: 7 * time.Second, margin: 4 * time.Second, readEvery: 2 * time.Second, retry: time.Second})
 	lines := traceLines()
 	c.noRecordB.Store(true)
 	k1 := c.copy("K1", lines)
@@ -437,7 +438,7 @@ func TestTheRecordFollowsAHeldPublishOfALowerRecord(t *testing.T) {
 // replica read under the old identity, and the trace goes on for L + M plus the read slack plus the
 // store time past each replica's first read under the new identity.
 func TestTheRecordFollowsAClockStepAndARestore(t *testing.T) {
-	c := newConfirmationTrace(t, traceTimes{life: 3 * time.Second, margin: time.Second, readEvery: 2 * time.Second, retry: time.Second})
+	c := newConfirmationTrace(t, traceTimes{life: 7 * time.Second, margin: 4 * time.Second, readEvery: 2 * time.Second, retry: time.Second})
 	lines := traceLines()
 	w := c.copy("W", lines)
 	readsW := c.bothRead(w)
