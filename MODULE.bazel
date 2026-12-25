@@ -584,6 +584,10 @@ workspace_packages_repository = use_repo_rule("//bazel/go:workspace_packages_rep
 
 workspace_packages_repository(name = "legion_workspace_packages")
 
+dispatch_lint_roots_repository = use_repo_rule("//bazel/go:dispatch_lint_roots_repository.bzl", "dispatch_lint_roots_repository")
+
+dispatch_lint_roots_repository(name = "dispatch_lint_roots")
+
 owner_order = use_repo_rule("//packages/daemon/internal/daemon:owner_order.bzl", "owner_order")
 
 owner_order(name = "owner_order")
