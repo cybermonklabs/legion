@@ -1,0 +1,12 @@
+Control run-end-keeps-renewing of fanout-v-engine: a partition's run that ends with an error that
+stopped nothing leaves its owner renewing its liveness, so no other replica takes the partition.
+It must fail TestAnOwnerWhoseRunEndsWithAnErrorStopsAndAnotherReplicaTakesThePartition:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestAnOwnerWhoseRunEndsWithAnErrorStopsAndAnotherReplicaTakesThePartition$' ./internal/fanout/scan/
+
+--- a/packages/envoy/internal/fanout/scan/partition.go
++++ b/packages/envoy/internal/fanout/scan/partition.go
+@@ -1097,4 +1097,3 @@ func (p *Partition) Run(ctx context.Context) error {
+ 	err := p.run(ctx)
+-	p.Abandon(ctx, err)
+ 	return err
+ }

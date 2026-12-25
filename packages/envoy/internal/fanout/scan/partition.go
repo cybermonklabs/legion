@@ -662,7 +662,9 @@ func survivors(rec *store.Recovery, sources []protocol.Source) []protocol.Source
 // refuses nothing and stops nothing: the owner writes nothing until the connection is back
 // (awaitReconnection), and then makes those reads again from the first. A writer hold may have come
 // and gone while the connection reconnected, so the owner reads ENVOY_CONTROL's identity, the
-// chains of recovery records and ENVOY_MAILBOXES' identity again before its next write.
+// chains of recovery records and ENVOY_MAILBOXES' identity again before its next write. Any other
+// failure of those reads, one with no answer within its wait or one a copy that names no leader
+// answered, decides nothing either: they are made again from the first a retry interval later.
 func (p *Partition) recoverAfterHold(ctx context.Context) error {
 	for p.rebuild == nil {
 		reconnects := p.client.Conn.Stats().Reconnects
@@ -674,7 +676,10 @@ func (p *Partition) recoverAfterHold(ctx context.Context) error {
 			continue
 		}
 		if err != nil {
-			return err
+			if err = p.undecided(ctx, "the reads after a possible writer hold", fmt.Errorf("%w: %w", store.ErrUndecided, err)); err != nil {
+				return err
+			}
+			continue
 		}
 		if !restored {
 			return nil
@@ -1084,8 +1089,17 @@ func (p *Partition) runPass(ctx context.Context) error {
 // oldest owed source (ReadOwedNow). A pull waits at most until the next checkpoint or read is due,
 // so a retire waits at most that long for its turn. Where a read of the sources a delivery skipped
 // found damage, the owner takes no step until the damage ends (store.Owner.HoldDamaged), and then
-// reads them again.
+// reads them again. A step's read that decides nothing (store.ErrUndecided), among them each read
+// after a writer hold whose request failed (recoverAfterHold), is made again a retry interval later
+// and ends nothing. Where the run ends with another error while ctx runs, the owner stops
+// (Abandon).
 func (p *Partition) Run(ctx context.Context) error {
+	err := p.run(ctx)
+	p.Abandon(ctx, err)
+	return err
+}
+
+func (p *Partition) run(ctx context.Context) error {
 	if !p.started {
 		return errNotStarted
 	}
@@ -1094,74 +1108,99 @@ func (p *Partition) Run(ctx context.Context) error {
 		if err := p.stopped(ctx); err != nil {
 			return err
 		}
-		if err := p.owner.HoldDamaged(ctx); err != nil {
-			return err
-		}
-		if err := p.recoverAfterHold(ctx); err != nil {
-			return err
-		}
-		// The pass ends on this goroutine before the owner's next step (runPass), which the
-		// delivery-promise model's stepping, no step between a pass's copy and its record, depends on.
-		if err := p.passIfDue(ctx); err != nil {
-			return err
-		}
-		if err := p.holdTurn(ctx); err != nil {
-			return err
-		}
-		if err := p.retireTurn(ctx); err != nil {
-			return err
-		}
-		switch {
-		case p.held != nil:
-			if err := p.resolve(ctx); err != nil {
-				return err
-			}
-			if p.held != nil {
-				if err := p.clock.Sleep(ctx, min(p.retryEvery(), max(commitAt.Sub(p.clock.Now()), time.Millisecond))); err != nil {
-					return err
-				}
-			}
-		case len(p.incoming) == 0:
-			wait := min(commitAt.Sub(p.clock.Now()), p.untilPass(), p.owedAt.Sub(p.clock.Now()))
-			if len(p.queue) > 0 {
-				wait = min(wait, p.retryEvery())
-			}
-			wait = max(wait, 10*time.Millisecond)
-			if room := p.room(); room > 0 {
-				if err := p.receive(ctx, room, wait); err != nil {
-					return err
-				}
-			} else if err := p.clock.Sleep(ctx, wait); err != nil {
-				return err
-			}
-		}
-		for len(p.incoming) > 0 && p.held == nil && p.uncommitted() < p.batch() {
-			if err := p.decideNext(ctx); err != nil {
-				return err
-			}
-		}
-		if err := p.drain(ctx); err != nil {
-			return err
-		}
-		p.noteSettled()
-		now := p.clock.Now()
-		interval := !now.Before(commitAt)
-		if interval {
-			if err := p.CheckAbsence(ctx, now); err != nil {
-				return err
-			}
-			commitAt = now.Add(p.checkpointEvery())
-		}
-		if interval || p.commitDue() {
-			if err := p.CommitStep(ctx); err != nil {
+		if err := p.turn(ctx, &commitAt); err != nil {
+			if err = p.undecided(ctx, "a step of the owner's turn", err); err != nil {
 				if stop := p.stopped(ctx); stop != nil {
 					return stop
 				}
-				p.log.Warn("the owner could not commit its checkpoint; it commits at its next interval or full window", "error", err)
+				return err
 			}
 		}
-		p.readOwedIfDue(ctx, p.clock.Now())
 	}
+}
+
+// turn is one turn of Run; commitAt is when its checkpoint interval ends, which the turn that
+// takes the interval's CommitStep moves.
+func (p *Partition) turn(ctx context.Context, commitAt *time.Time) error {
+	if err := p.owner.HoldDamaged(ctx); err != nil {
+		return err
+	}
+	if err := p.recoverAfterHold(ctx); err != nil {
+		return err
+	}
+	// The pass ends on this goroutine before the owner's next step (runPass), which the
+	// delivery-promise model's stepping, no step between a pass's copy and its record, depends on.
+	if err := p.passIfDue(ctx); err != nil {
+		return err
+	}
+	if err := p.holdTurn(ctx); err != nil {
+		return err
+	}
+	if err := p.retireTurn(ctx); err != nil {
+		return err
+	}
+	switch {
+	case p.held != nil:
+		if err := p.resolve(ctx); err != nil {
+			return err
+		}
+		if p.held != nil {
+			if err := p.clock.Sleep(ctx, min(p.retryEvery(), max(commitAt.Sub(p.clock.Now()), time.Millisecond))); err != nil {
+				return err
+			}
+		}
+	case len(p.incoming) == 0:
+		wait := min(commitAt.Sub(p.clock.Now()), p.untilPass(), p.owedAt.Sub(p.clock.Now()))
+		if len(p.queue) > 0 {
+			wait = min(wait, p.retryEvery())
+		}
+		wait = max(wait, 10*time.Millisecond)
+		if room := p.room(); room > 0 {
+			if err := p.receive(ctx, room, wait); err != nil {
+				return err
+			}
+		} else if err := p.clock.Sleep(ctx, wait); err != nil {
+			return err
+		}
+	}
+	for len(p.incoming) > 0 && p.held == nil && p.uncommitted() < p.batch() {
+		if err := p.decideNext(ctx); err != nil {
+			return err
+		}
+	}
+	if err := p.drain(ctx); err != nil {
+		return err
+	}
+	p.noteSettled()
+	now := p.clock.Now()
+	interval := !now.Before(*commitAt)
+	if interval {
+		if err := p.CheckAbsence(ctx, now); err != nil {
+			return err
+		}
+		*commitAt = now.Add(p.checkpointEvery())
+	}
+	if interval || p.commitDue() {
+		if err := p.CommitStep(ctx); err != nil {
+			if stop := p.stopped(ctx); stop != nil {
+				return stop
+			}
+			p.log.Warn("the owner could not commit its checkpoint; it commits at its next interval or full window", "error", err)
+		}
+	}
+	p.readOwedIfDue(ctx, p.clock.Now())
+	return nil
+}
+
+// Abandon stops the partition's owner (store.Owner.Abandon) where its run, Run or a routed owner's
+// loop of Turn, ended with err, an error that is neither the owner's stop nor ctx's end: nothing
+// runs the partition after it, so its liveness must age out for another replica to take it.
+func (p *Partition) Abandon(ctx context.Context, err error) {
+	if err == nil || p.owner == nil || ctx.Err() != nil || p.owner.Err() != nil {
+		return
+	}
+	p.log.Warn("the partition's run ended; its owner stops, and another replica takes the partition once its liveness ages out", "error", err)
+	_ = p.owner.Abandon(err)
 }
 
 // untilPass is how long until partition 0's next pass, or a checkpoint interval for another

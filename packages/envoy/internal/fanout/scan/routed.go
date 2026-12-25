@@ -140,8 +140,16 @@ func (p *Partition) TakeRetentionGap(ctx context.Context, after uint64) (bool, e
 // Config.Batch decided sources sit above the committed checkpoint, each decided as CopyStep decides
 // the source it takes; the stores the queue owes, as drain says; and the read of its oldest owed
 // source where LagReadEvery has passed (ReadOwedNow). It neither moves the checkpoint nor
-// acknowledges anything.
+// acknowledges anything. Where a step's read decides nothing (store.ErrUndecided), Turn waits a
+// retry interval and answers nil, and the next turn reads again.
 func (p *Partition) Turn(ctx context.Context) error {
+	if err := p.routedTurn(ctx); err != nil {
+		return p.undecided(ctx, "a step of the owner's turn", err)
+	}
+	return nil
+}
+
+func (p *Partition) routedTurn(ctx context.Context) error {
 	if !p.started {
 		return errNotStarted
 	}

@@ -1,0 +1,15 @@
+Control router-read-after-hold-failure-ends-run of fanout-v-engine: the router's read of
+ENVOY_NOTIFICATIONS' recovery records after a reconnect that fails, with no answer within its wait,
+ends the router's run rather than being read again.
+It must fail TestARouterReadAfterAReconnectWithNoAnswerIsReadAgainAndTheRunGoesOn:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestARouterReadAfterAReconnectWithNoAnswerIsReadAgainAndTheRunGoesOn$' ./internal/fanout/router/
+
+--- a/packages/envoy/internal/fanout/router/route.go
++++ b/packages/envoy/internal/fanout/router/route.go
+@@ -246,5 +246,5 @@ func (r *Router) readAfterHold(ctx context.Context) error {
+ 	chain, err := records.Read(ctx, bus.Stream)
+ 	if err != nil {
+-		return fmt.Errorf("%w: %w", store.ErrUndecided, err)
++		return err
+ 	}
+ 	mailboxes, err := records.Read(ctx, native.MailboxStream)

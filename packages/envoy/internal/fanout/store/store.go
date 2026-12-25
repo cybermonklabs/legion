@@ -291,6 +291,10 @@ var (
 	// a read of the key at its stream's leader finds another owner's renewal there, or none, the key
 	// having aged out: another replica may be taking the partition over.
 	ErrLivenessLost = errors.New("store: the liveness key no longer holds the owner's renewal")
+	// ErrAbandoned is the stop of an owner whose arm's loop ended with an error that stopped
+	// nothing (Owner.Abandon): nothing runs the partition after it, so the owner renews its liveness
+	// no more, and another replica takes the partition once the key ages out.
+	ErrAbandoned = errors.New("store: the owner's loop ended")
 )
 
 // ErrUndecided is wrapped by the error of a read whose answer decides nothing, so the caller reads
@@ -350,8 +354,8 @@ var ErrWriteUnavailable = errors.New("store: a conditional write failed while it
 
 // StopError is why an owner stopped, or why a contender's activation was refused. Cause is
 // ErrStateWriteRefused, ErrFenceWriteFailed, ErrFenceRefused, ErrActivationRefused, ErrRestored,
-// ErrDamaged, ErrLeftByAge, ErrUnanswered or ErrLivenessLost, and Err what failed; errors.Is
-// matches either.
+// ErrDamaged, ErrLeftByAge, ErrUnanswered, ErrLivenessLost or ErrAbandoned, and Err what failed;
+// errors.Is matches either.
 type StopError struct {
 	Partition uint32
 	Term      uint64

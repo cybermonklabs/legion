@@ -262,6 +262,11 @@ func (o *Owner) stop(cause, err error) error {
 	return o.stopLocked(cause, err)
 }
 
+// Abandon stops the owner where its arm's loop ended with err, an error that stopped nothing: an
+// owner renews its liveness only while a loop runs its partition, so another replica takes the
+// partition once the key ages out. It answers the owner's StopError.
+func (o *Owner) Abandon(err error) error { return o.stop(ErrAbandoned, err) }
+
 // maxBatchMessages is the most messages one state batch carries, the checkpoint among them:
 // nats-server's default limit of an atomic batch (streamMaxAtomicBatchSize, 1000 in v2.15.1).
 const maxBatchMessages = 1000

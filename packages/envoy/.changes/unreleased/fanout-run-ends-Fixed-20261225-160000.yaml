@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  A fan-out partition owner's or router's read after a possible writer hold that has no answer
+  within its wait, or that a copy naming no leader answers, no longer ends its run: it decides
+  nothing, and the owner reads again a retry interval later, as it does for any step's read that
+  decides nothing. Where a partition's run or the router's run still ends with an error that did not
+  stop its owner, the owner now stops at once (store.ErrAbandoned) and renews its liveness no more,
+  so another replica takes the partition or the router once the key ages out, rather than never.
+time: 2026-12-25T16:00:00Z
+custom:
+  Issue: INFRA-8633

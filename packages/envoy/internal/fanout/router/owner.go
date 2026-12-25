@@ -206,8 +206,15 @@ func (o *Owner) handle(msg *nats.Msg) {
 // work (scan.Partition.Turn), so a held source is read for again and an unsettled one stored again,
 // a commit at once where its window is full and a commit makes room in it
 // (scan.Partition.CommitIfFull), then each copy step held back at a full window, while there is
-// room; once each checkpoint interval it checks absence (scan.Partition.CheckAbsence).
+// room; once each checkpoint interval it checks absence (scan.Partition.CheckAbsence). Where it
+// ends with another error while ctx runs, the owner stops (scan.Partition.Abandon).
 func (o *Owner) Run(ctx context.Context) error {
+	err := o.run(ctx)
+	o.p.Abandon(ctx, err)
+	return err
+}
+
+func (o *Owner) run(ctx context.Context) error {
 	every := o.cfg.checkpointEvery()
 	absenceAt := o.clock.Now().Add(every)
 	for {

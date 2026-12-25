@@ -216,7 +216,9 @@ func activateRouter(ctx context.Context, conn *nats.Conn, cfg Config, ifFree boo
 // above a restored tail name lost sources, not the new sources that reuse their sequences; it reads
 // the epoch of the bucket's source again (store.ReadContextEpoch), since a restore may have attached
 // the next epoch's consumer; and it takes the router back to a checkpoint a restore of envoy_fanout
-// put back (rewind).
+// put back (rewind). A read of those streams that fails, with no answer within its wait or answered
+// by a copy that names no leader, decides nothing (store.ErrUndecided): it takes nothing, and the
+// next call reads them all again.
 func (r *Router) readAfterHold(ctx context.Context) error {
 	reconnects, violation := r.conn.Stats().Reconnects, r.conn.LastError()
 	if !errors.Is(violation, nats.ErrPermissionViolation) {
@@ -243,15 +245,15 @@ func (r *Router) readAfterHold(ctx context.Context) error {
 	}
 	chain, err := records.Read(ctx, bus.Stream)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %w", store.ErrUndecided, err)
 	}
 	mailboxes, err := records.Read(ctx, native.MailboxStream)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %w", store.ErrUndecided, err)
 	}
 	epoch, err := store.ReadContextEpoch(ctx, r.client)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %w", store.ErrUndecided, err)
 	}
 	r.heads = store.NewHeadRecords(store.LeaderBucket{Client: r.client, Log: r.log, Unreadable: r.cfg.Unreadable}, epoch)
 	if r.identity != "" && chain.Identity != r.identity {
@@ -596,8 +598,19 @@ func (r *Router) firstAbove(partition uint32, seq uint64) uint64 {
 // router waits as long for a confirmation instead. Where a read of the sources a delivery skipped
 // found damage, the router routes nothing more and commits nothing until the damage ends
 // (store.Owner.HoldDamaged), and then reads them again; the copy steps its lanes have in flight go
-// on meanwhile.
+// on meanwhile. Where it ends with another error while ctx runs, the slot's owner stops
+// (store.Owner.Abandon): nothing runs the router after it, so its liveness must age out for another
+// replica to take the router.
 func (r *Router) Run(ctx context.Context) error {
+	err := r.run(ctx)
+	if err != nil && ctx.Err() == nil && r.owner.Err() == nil {
+		r.log.Warn("the router's run ended; its slot's owner stops, and another replica takes the router once its liveness ages out", "error", err)
+		_ = r.owner.Abandon(err)
+	}
+	return err
+}
+
+func (r *Router) run(ctx context.Context) error {
 	lanes := r.startLanes(ctx)
 	defer lanes.stop()
 	every := r.cfg.checkpointEvery()
