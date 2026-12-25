@@ -255,7 +255,9 @@ else:
     installing = [name for name in bun if not graph.listed(name, "tags", "bun-no-install")]
     held_by(workspace_inputs(), installing, "every Bun test target that installs")
 (scratch / "graph-problems").write_text("".join(f"{problem}\n" for problem in problems))
-base = check_test_sizes(graph, scratch, check_cases=check_test_cases, base_rules=Path(sys.argv[3]) if sys.argv[3] else None)
+base, comparison_graph = check_test_sizes(
+    graph, scratch, check_cases=check_test_cases, base_rules=Path(sys.argv[3]) if sys.argv[3] else None,
+)
 if any("--junit" in graph.values(name, "args") for name in tests):
     from casecap.bun_timeouts import check as check_bun_timeouts
 
@@ -263,7 +265,7 @@ if any("--junit" in graph.values(name, "args") for name in tests):
     with TemporaryFile(mode="w+", encoding="utf-8") as diagnostics:
         try:
             with redirect_stderr(diagnostics):
-                check_bun_timeouts(graph, scratch, base)
+                check_bun_timeouts(graph, scratch, base, base_graph=comparison_graph)
         except SystemExit as error:
             if error.code != 1:
                 raise

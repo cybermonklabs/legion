@@ -613,8 +613,8 @@ def stale_source_rows(previous, current, existing):
     return sorted(set(existing) & {tuple(row) for row in previous} - {tuple(row) for row in current})
 
 
-def check(graph, scratch, base):
-    """Called with the existing rule graph and the target-budget gate's trusted base."""
+def check(graph, scratch, base, *, base_graph=None):
+    """Compare Bun timeouts at the two revisions the target-budget gate reads."""
     try:
         has_trusted_base = bool(base)
         if not base:
@@ -626,7 +626,6 @@ def check(graph, scratch, base):
         changed = set(subprocess.check_output(["git", "diff", "--name-only", "--no-renames", "-z", base, "--"], text=True).split("\0"))
         introduced = has_trusted_base and _CHECK_PATH in old_files
         scope = registration_scope(changed, introduced=introduced)
-        same_launch_inputs = scope is not None
         if scope is not None and not scope:
             print(f"Bun timeout ratchet: no launch inputs or registration sources changed from {base}")
             return
@@ -651,7 +650,10 @@ def check(graph, scratch, base):
             if any(graph.values(rule, "tags") and "bun-case-cap" in graph.values(rule, "tags") for rule in graph.tests()):
                 raise ValueError("no commands for Bun case-cap actions")
             return
-        old_commands = source_commands(old)
+        old_commands = (
+            {target: (directory, words) for target, directory, words in graph_commands(base_graph, old, problems)}
+            if base_graph is not None else source_commands(old)
+        )
         old_exports, head_exports = workspace_exports(old), workspace_exports(head)
         preload_sources = set()
         file_commands = []
@@ -697,7 +699,7 @@ def check(graph, scratch, base):
             old_limit = inherited_default(old_words, before, old_preloads, before_ids, scanned, historical=True)
             base_preload_ids = (
                 {path: before_ids[path] for path in old_preloads if path in before_ids and path not in changed}
-                if same_launch_inputs or target in old_commands else {}
+                if base_graph is not None and target in old_commands else {}
             )
             new_limit = inherited_default(words, after, new_preloads, after_ids, scanned, base_preload_ids=base_preload_ids)
             if new_limit > old_limit:
