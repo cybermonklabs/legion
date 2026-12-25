@@ -4,9 +4,6 @@ import (
 	"testing"
 )
 
-// framesThrough is each frame the bridge writes for a replayed stream, up to and with the nth frame
-// of type last. Pane summaries and names of models are included. The gate is open, so the replay
-// writes its last line too.
 func framesThrough(r *rig, n int, last string) []map[string]any {
 	r.t.Helper()
 	r.open()
@@ -21,8 +18,6 @@ func framesThrough(r *rig, n int, last string) []map[string]any {
 	return frames
 }
 
-// setModelsOf is the models that the legion_set_model frames among frames name, as provider/id.
-// before is whether the first of them comes before every message_end.
 func setModelsOf(frames []map[string]any) (models []string, before bool) {
 	ended := false
 	for _, frame := range frames {
@@ -41,8 +36,6 @@ func setModelsOf(frames []map[string]any) (models []string, before bool) {
 	return models, before
 }
 
-// answersOf is the models that the message_end frames among frames name, as provider/model, one for
-// each frame that names a model.
 func answersOf(frames []map[string]any) []string {
 	var models []string
 	for _, frame := range frames {
@@ -57,7 +50,6 @@ func answersOf(frames []map[string]any) []string {
 	return models
 }
 
-// holdsSetModel fails t unless frames name one set model, want, before any message_end.
 func holdsSetModel(t *testing.T, frames []map[string]any, want string) {
 	t.Helper()
 	models, before := setModelsOf(frames)
@@ -69,11 +61,8 @@ func holdsSetModel(t *testing.T, frames []map[string]any, want string) {
 	}
 }
 
-// background-turn.jsonl is a recording of Claude Code: two turns, with three responses in seven
-// assistant lines. Claude Code writes one assistant line for each content block of a response, and
-// each line carries the response's id. So the shim is told of three answers, one for each
-// response. Its first init line names the model the launch runs on.
 func TestTheBridgeEndsEachResponseOfBackgroundTurnOnce(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, "-p", "--resume", sessionID)
 	r.prompt("p1", backgroundTurn)
 	frames := framesThrough(r, 2, "agent_end")
@@ -89,10 +78,8 @@ func TestTheBridgeEndsEachResponseOfBackgroundTurnOnce(t *testing.T) {
 	}
 }
 
-// refusal-turn.jsonl is a recording of Claude Code against a stand-in endpoint. A model wrote one
-// response, then refused, and Claude Code wrote its own answer, whose model is `<synthetic>`. Only
-// the response a model wrote is an answer. The result's error message_end names no model.
 func TestARefusalTurnEndsOnlyTheResponseAModelWrote(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, "-p", "--resume", sessionID)
 	r.prompt("p1", "replay refusal-turn.jsonl")
 	frames := framesThrough(r, 1, "prompt_result")
@@ -116,16 +103,8 @@ func TestARefusalTurnEndsOnlyTheResponseAModelWrote(t *testing.T) {
 	}
 }
 
-// subagent-turn.jsonl is captured, not made: the stdout of Claude Code 2.1.311, the release
-// .claude-code-pin pins, in one print-mode session against a stand-in endpoint. Its init lines name
-// the set model, claude-model. The endpoint served claude-served-model for every response, so the
-// set model never answered. Its list of what it served is
-// scripts/e2e/lib/testdata/step-models/capture-differ-served.json. It names four responses of the
-// main conversation, msg_standin_81 to 83 and msg_standin_85. Two assistant lines carry
-// msg_standin_81. It also names msg_standin_84, the response of a subagent. That line names the
-// tool call it serves in parent_tool_use_id. A subagent's line is no answer of the agent's own
-// conversation, so it ends no response. So the shim is told of four answers.
 func TestASubagentLineEndsNoResponse(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, "-p", "--resume", sessionID)
 	r.prompt("p1", "replay subagent-turn.jsonl")
 	frames := framesThrough(r, 1, "prompt_result")
@@ -141,11 +120,8 @@ func TestASubagentLineEndsNoResponse(t *testing.T) {
 	}
 }
 
-// background-during-prompt.jsonl is a recording of Claude Code: one turn, with two responses in six
-// assistant lines. Claude Code ran the first tool call of the first response before it wrote that
-// response's last line. So a tool result comes between two lines of one response, which still ends
-// once.
 func TestAResponseThatAToolResultSplitsEndsOnce(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, "-p", "--resume", sessionID)
 	r.prompt("p1", backgroundDuringPrompt)
 	if answers := answersOf(framesThrough(r, 1, "prompt_result")); len(answers) != 2 {
@@ -153,11 +129,8 @@ func TestAResponseThatAToolResultSplitsEndsOnce(t *testing.T) {
 	}
 }
 
-// command-init-first.jsonl is made by hand from the recorded lines of command-block.jsonl, not
-// captured. The command's block is moved first, and its init names a stand-in model. Its paths and
-// the plugin's name are stand-ins too. A command's init names the model the launch runs on. So the
-// first init names the set model even when it is a command's, and the turn's init after it does not.
 func TestACommandsInitBeforeAnyTurnNamesTheSetModel(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, "-p", "--resume", sessionID)
 	r.prompt("p1", "replay command-init-first.jsonl")
 	holdsSetModel(t, framesThrough(r, 1, "prompt_result"), "anthropic/claude-command-stand-in")

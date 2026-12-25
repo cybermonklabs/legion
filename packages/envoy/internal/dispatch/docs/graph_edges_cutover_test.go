@@ -471,7 +471,8 @@ func requireAnsweredOnceByItsOldArm(t *testing.T, what string, reading graphEdge
 func armAnswers(t *testing.T, database *store.Store, arm movedArm) []graphEdgeRow {
 	t.Helper()
 	return scanGraphEdgeRows(t, database, fmt.Sprintf("arm %d (%s)", arm.place, arm.relation),
-		`select * from (`+arm.text+`) arm (from_kind, from_id, kind, to_kind, to_id, created_at, source_seq)`)
+		`select from_kind, from_id, kind, to_kind, to_id, created_at, source_seq
+		 from (`+arm.text+`) arm (from_kind, from_id, kind, to_kind, to_id, created_at, source_seq)`)
 }
 
 func requireEveryMovedKind(t *testing.T, rows []graphEdgeRow) {

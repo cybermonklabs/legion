@@ -24,8 +24,6 @@ type goingReviewInput struct {
 }
 
 func (s *server) signedGoingPerson(w http.ResponseWriter, r *http.Request) (string, model.Actor, goingGrant, bool) {
-	// The route's scope gate has already resolved the credential for this request.
-	// Neither a key hook nor a handler may fall back to sign-in bookkeeping.
 	caller, ok := r.Context().Value(resolvedCallerKey{}).(resolvedCaller)
 	if !ok {
 		s.writeAuthenticationError(w, r, identity.ErrNoIdentity)
@@ -52,7 +50,6 @@ func (s *server) authorizeGoingPlanKey(w http.ResponseWriter, r *http.Request) b
 	return ok
 }
 
-// goingReplayReader binds a stored reply to its current signed-in owner.
 func (s *server) goingReplayReader(w http.ResponseWriter, r *http.Request) (string, *planBackend, bool) {
 	id, person, signIn, ok := s.signedGoingPerson(w, r)
 	if !ok {
@@ -113,8 +110,6 @@ func (s *server) authorizeStoredGoingPlan(w http.ResponseWriter, r *http.Request
 			s.writeHandlerError(w, r, err)
 			return false
 		case !bytes.Equal(before, row.Before) || !bytes.Equal(after, row.After):
-			// The current read would redact a relationship. Do not return
-			// the more revealing historical answer or replace its bytes.
 			writeError(w, r, apicode.GoingPlanNotFound, "this run has proposed no plan")
 			return false
 		}
@@ -236,7 +231,6 @@ func (s *server) keepGoingReview(ctx context.Context, id string, person model.Ac
 	if err := s.confirmGoingSignInOn(ctx, tx, signIn); err != nil {
 		return nil, err
 	}
-	// Check access once more after any blocking frame append or sign-in check.
 	reader, err = s.goingPlanReader(ctx, tx, caller.actor)
 	if err != nil {
 		return nil, err

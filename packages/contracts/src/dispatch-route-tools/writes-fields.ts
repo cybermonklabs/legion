@@ -9,7 +9,6 @@ import type { DispatchToolSpec } from "../dispatch-tools";
 import { ISSUE_STATUSES } from "../dispatch-tools-constants";
 import type { SchemaApi, SchemaNode } from "../tool-schema";
 
-// Keep these definitions in the shared catalogue and preserve its declaration order.
 export const issueFieldWrites = ({
   ISSUE_REFERENCE,
   BOARD_NEIGHBOUR_REFUSAL,
@@ -131,8 +130,6 @@ export const issueFieldWrites = ({
             "The repository the issue targets, owner/name. When unset, the issue takes the nearest ancestor's in its own project, and an issue with none above it in its own project takes the project's default."
           )
           .optional(),
-        // Describes last, after `.nullable().optional()`, for the reason `priority` of
-        // dispatch_issue_update does.
         due_date: z
           .string()
           .nullable()
@@ -185,6 +182,18 @@ export const issueFieldWrites = ({
         "with status done. Closing an issue withdraws every open ask " +
         "it holds (resolution kind withdrawn, naming the closer), and reopening it brings exactly " +
         "those asks back. " +
+        "A close of an issue with a merged pull request is refused with " +
+        "409 ISSUE_CHECKS_NOT_PASSING while any check of its Verification document, including after_merge checks, " +
+        "does not pass at the head where dispatch results --issue <KEY> compares it. If every check that does not pass " +
+        "could not be read (read_failed), Dispatch returns 503 ISSUE_CHECKS_UNREADABLE and asks the caller to retry. " +
+        "Both refusals leave the issue open, name the first ten checks that do not pass and the number of any more, " +
+        "and give the command that shows them all. Close the issue once every check passes, or remove checks that no " +
+        "longer apply from its Verification document. An issue with no merged pull request or no Verification document " +
+        "closes as before. A status change's dry run answers the same check refusal. A real status change checks all " +
+        "issues it would close before changing any status. Document versions settled before a recheck are saved even " +
+        "if the recheck refuses. Retry 503 ISSUE_CHECKS_CHANGED if the stored inputs keep changing. " +
+        "409 ISSUE_CLOSE_BASIS_CHANGED means the close also changes the pull requests that decide its checks; " +
+        "save the links, repository, or parent first, then retry. " +
         "Dispatch puts the statuses in three groups: not started (triage, icebox, backlog), in work " +
         "(todo, in_progress, testing, needs_review, retro) and done. A closed issue has no open " +
         "issue below it. Where Dispatch keeps this rule for a project, it refuses with 409 " +
@@ -257,10 +266,6 @@ export const issueFieldWrites = ({
             `Labels to add, at most ${MAX_ISSUE_LABELS} of up to ${ISSUE_LABEL_MAX} characters: each is added to the labels the issue holds when the write lands, and every label it holds stays; the issue holds at most ${MAX_ISSUE_LABELS} in all. Not with labels.`
           )
           .optional(),
-        // `.describe()` comes last here, unlike every other field. On the OMP host's Zod facade a
-        // description attached between `.nullable()` and `.optional()` is lost entirely — the
-        // emitted property carries no description key at all — and describing last is the order
-        // that puts it on the field.
         priority: z
           .number({ int: true, min: 0, max: 3 })
           .nullable()
@@ -298,11 +303,6 @@ export const issueFieldWrites = ({
           .string()
           .describe("Route the issue to role:<name> or session:<id>; an empty string clears it.")
           .optional(),
-        // Describes last, after `.nullable().optional()`, for the reason `priority` does. It names
-        // only null as the clear: the CLI's `--parent ''` clears too, because the envoy-client
-        // executor sends JSON null for an empty value (`dispatch-commands/issues.ts`), but the going
-        // catalogue (`GoingCaller.Do`) sends a call's arguments as given, and the server refuses a
-        // blank parent with 400 PARENT_INPUT.
         parent: z
           .string()
           .nullable()
@@ -340,7 +340,6 @@ export const issueFieldWrites = ({
             "The repository the issue targets, owner/name. An empty string clears it, so the issue takes the nearest ancestor's in its own project, or the project's default, again."
           )
           .optional(),
-        // Describes last, after `.nullable().optional()`, for the reason `priority` does.
         due_date: z
           .string()
           .nullable()

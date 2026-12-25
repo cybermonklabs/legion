@@ -14,8 +14,8 @@
 # gitleaks_X.Y.Z_checksums.txt — together.
 #
 # Run from anywhere: .github/scripts/check-gitleaks-version.sh
-# CI runs it as //.github/scripts:check_gitleaks_version, and its tests as
-# //.github/scripts:check_gitleaks_version_test, each in a test leg of ci.yaml.
+# CI runs it as the Bazel test //:check_gitleaks_version, which the ci job selects when either
+# file changes.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."

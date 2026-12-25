@@ -1,3 +1,4 @@
+load("//bazel/go:coverage_binary.bzl", "go_coverage_test_binary")  # keep
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 load("//bazel/go:srcs.bzl", "go_srcs")
 
@@ -8,27 +9,21 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
 )
 
+# If this test fails because it is brittle, delete it.
 go_test(
     name = "distinct_test",
+    size = "small",  # keep
     srcs = ["distinct_test.go"],
-    # Its counting test runs a child `go test` of this package with coverage, with the declared go
-    # and module proxy, in the tree of the files declared here (source_tree, testcheckout): this
-    # package's sources and tests and those of testcheckout and testgo, which the test imports.
-    data = glob(["*_test.go"]) + [":counted_go_srcs"],  # keep
-    deadline = 1800,  # keep
+    data = [":distinct_counted_binary"],  # keep
     embed = [":distinct"],
+    env = {"DISTINCT_COUNTED_BINARY": "$(rlocationpath :distinct_counted_binary)"},  # keep
     race = "on",  # keep
-    tools = [
-        "go",
-        "source_tree",
-    ],  # keep
     deps = [
         "//packages/envoy/testcheckout",
         "//packages/envoy/testgo",
     ],
 )
 
-# The sources the counting child's `go test` compiles: this package's and the test's imports.
 # keep
 go_srcs(
     name = "counted_go_srcs",
@@ -37,5 +32,20 @@ go_srcs(
         ":distinct",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testgo",
+    ],
+)
+
+# keep
+go_coverage_test_binary(
+    name = "distinct_counted_binary",
+    testonly = True,
+    srcs = [
+        "distinct_test.go",
+        ":counted_go_srcs",
+        "//:go_work",
+    ],
+    coverpkg = [
+        "slices",
+        "github.com/sjawhar/envoy/internal/dispatch/delivery/distinct",
     ],
 )

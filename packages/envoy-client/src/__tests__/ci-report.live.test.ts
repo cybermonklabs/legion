@@ -189,6 +189,7 @@ describe.skipIf(!dispatchStackEnabled)(
     }
 
     beforeAll(async () => {
+      useRowGuard(600_000);
       mkdirSync(cliState, { recursive: true });
       const bin = await checkoutBinaries({
         bin: join(work, "bin"),

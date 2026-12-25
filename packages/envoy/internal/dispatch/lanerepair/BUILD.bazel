@@ -9,10 +9,12 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/lanerepair",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/cievidence",
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/githubapp",
+        "//packages/envoy/internal/dispatch/githubreads",
     ],
 )
 
@@ -22,6 +24,7 @@ go_test(
         "main_test.go",
         "publisher_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/lanerepair/lanerepair_test.tsv",
     embed = [":lanerepair"],
     deps = [
         "//packages/envoy/githubrate",

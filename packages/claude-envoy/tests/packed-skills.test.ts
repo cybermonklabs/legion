@@ -89,6 +89,7 @@ test("the pack resolves every skills link into the skill's own files", async () 
   expect(skillNames).toContain("using-dispatch")
   expect(skillNames).toContain("asking-well")
   const packed = await members(tarball)
+  expect(packed.filter((file) => file.startsWith("package/skills/sdd/"))).toEqual([])
   expect(skillNames.filter((name) => !packed.includes(`package/skills/${name}/SKILL.md`))).toEqual(
     [],
   )

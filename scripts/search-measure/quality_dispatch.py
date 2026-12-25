@@ -188,8 +188,8 @@ class ItemReads:
         self.seeded = seeded or {}
         self._known = {}
         self._rows = {}
-        # Items whose owner neither the read API nor the seeded file gave: the removal rule
-        # cannot decide them, so they stay in the score and the command names them.
+
+
         self.owner_unknown = set()
 
     def owner(self, key):
@@ -294,7 +294,7 @@ class ItemReads:
             self._cache(target, text)
         if kind == "doc":
             title, excerpt = text
-            # Saved answers contain no snippet text; the slot stays empty for those answers.
+
             return f"{title}\nSearch snippet: {snippet or ''}\nText around the matched block:\n{excerpt}"
         return text
 
@@ -358,7 +358,7 @@ def _block_excerpt(text, blocks, block_id):
     block = next((row for row in (blocks or ()) if row["id"] == block_id), None)
     if block is None:
         return text[:1500]
-    # Document block offsets count UTF-8 bytes; the excerpt limit counts characters.
+
     encoded = text.encode()
     start, end = block["from"], block["to"]
     if not 0 <= start <= end <= len(encoded):
@@ -372,13 +372,12 @@ def _block_excerpt(text, blocks, block_id):
     return text[start:start + 1500]
 
 
-def write_artifact(issue, name, path, *, token=None, omit_env=None):
+def write_artifact(issue, name, path, *, token=None):
     """Upload a new file version using the Dispatch CLI."""
     command = [os.environ.get("DISPATCH_BIN") or "dispatch", "artifact",
                "--issue", issue, "--name", name, "--path", str(path), "--force"]
     if token is not None:
         command.extend(("--precondition-json", json.dumps({"document": token})))
-    env = None if omit_env is None else {key: value for key, value in os.environ.items() if key != omit_env}
-    result = subprocess.run(command, env=env, check=False)
+    result = subprocess.run(command, check=False)
     if result.returncode:
         raise RuntimeError(f"{name}: dispatch artifact exited {result.returncode}")

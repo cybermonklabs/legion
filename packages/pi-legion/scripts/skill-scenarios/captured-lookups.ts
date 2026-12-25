@@ -1,15 +1,7 @@
-/** Objects a captured issue, object read or events page holds for replay-memory.ts lookups.
- *  These reads never add an issue or document to the run's memory. */
 import { isJson, type Json } from "./replay-values";
 
 export type CapturedLookup = (path: string) => unknown;
 
-/** The row-shaped objects in captured issue events pages, under any paging query. Ask and
- *  comment events embed their rows (model.AskEventPayload, AskEditEventPayload,
- *  CommentEventPayload); artifact.created, artifact.renamed and artifact.restored embed
- *  artifacts. The newest captured identity event wins, and artifact.removed holds no standing
- *  document until a later artifact.restored brings it back.
- *  Receipt/follower payloads and artifact.version do not hold those complete rows. */
 export function capturedEventObjects(
   paths: Iterable<string>,
   captured: CapturedLookup,
@@ -53,8 +45,6 @@ export function capturedEventObjects(
   return [...objects.values()].flatMap(({ object }) => (object === undefined ? [] : [object]));
 }
 
-/** An artifact as an issue's read or documents list, its own read, or its captured identity
- *  events hold it, with its issue; no partial artifact is built from an artifact.version event. */
 export function capturedArtifact(
   paths: Iterable<string>,
   captured: CapturedLookup,
@@ -89,7 +79,6 @@ export function capturedArtifact(
   return artifact === undefined ? undefined : { artifact, issueKey: String(artifact.issue_key) };
 }
 
-/** Whether a captured list, comment thread or row-shaped event holds comment id of key. */
 export function capturedCommentKnown(
   paths: Iterable<string>,
   captured: CapturedLookup,
@@ -114,7 +103,6 @@ export function capturedCommentKnown(
   return capturedEventObjects(all, captured, "comment").some(ofIssue);
 }
 
-/** Whether a captured asks list, ask read or row-shaped event holds an issue-level ask. */
 export function capturedAskKnown(
   paths: Iterable<string>,
   captured: CapturedLookup,
@@ -136,8 +124,6 @@ export function capturedAskKnown(
   return capturedEventObjects(all, captured, "ask").some(ofIssue);
 }
 
-/** Asks listed by an issue, an asks list (including threads), or an ask's own read: the route is
- *  tested first, and only a read of one of those routes is looked up. */
 function capturedAskRows(path: string, captured: CapturedLookup): Json[] {
   const route = path.split("?")[0] ?? "";
   if (!/^\/api\/v1\/(?:issues\/[^/]+(?:\/asks)?|asks\/[^/]+)$/.test(route)) return [];
@@ -150,7 +136,6 @@ function capturedAskRows(path: string, captured: CapturedLookup): Json[] {
   return Array.isArray(listed) ? listed.filter(isJson) : [];
 }
 
-/** Captured ask rows, including events pages. Explicit reads override event history. */
 export function capturedAsks(paths: Iterable<string>, captured: CapturedLookup): Json[] {
   const all = [...paths];
   const asks = new Map(

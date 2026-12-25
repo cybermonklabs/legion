@@ -1,14 +1,17 @@
 package mergewindow_test
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"log/slog"
 	"net/http"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -293,6 +296,213 @@ func TestAReplacementBacklogLeavesHalfTheBudget(t *testing.T) {
 	if id, _, err := mergewindow.ReserveCheckWrite(t.Context(), f.Store.Pool, "installation:1"); id == 0 || err != nil {
 		t.Fatalf("window could not reserve after replacement backlog: id=%d err=%v", id, err)
 	}
+}
+
+// TestAnOrdinaryPatchLeavesHalfTheHourToAConclusionUpdate: with half of the hour's writes spent,
+// a conclusion change at one head still posts, on the whole bound, while a title-only patch at
+// another is refused with the time the half frees a write, so patches never take the writes a
+// create or a conclusion change needs.
+func TestAnOrdinaryPatchLeavesHalfTheHourToAConclusionUpdate(t *testing.T) {
+	f := newPublisher(t)
+	titled := f.post("success")
+	changed := f.post("success")
+	changed.Head = "2222222222222222222222222222222222222222"
+	if out := f.publish(titled, changed); out.Created != 2 || !out.Complete {
+		t.Fatalf("first runs: %+v", out)
+	}
+	f.Exec(`insert into merge_window_post_attempts (installation, attempted_at) select 'installation:1', $1 from generate_series(1,$2)`,
+		f.Clock.Now().Add(-10*time.Minute), mergewindow.CapWaitPostsPerHour)
+	titled.Title = "Updated output"
+	changed.Conclusion = "failure"
+	out := f.publish(titled, changed)
+	writes := f.Posted()
+	if out.Created+out.Updated != 1 || out.Patched != 0 || out.Complete || out.RetryAt.IsZero() || len(writes) != 3 || writes[2].Head != changed.Head {
+		t.Fatalf("a title patch took a write of the creates' half: %+v, writes=%+v", out, writes)
+	}
+}
+
+// TestACorrectedSuccessIsNotHeldBehindAFailureTitlePatch (the quality review's
+// TestProbeCorrectedSuccessBehindAFailureTitlePatch): with half of the hour's writes spent, a
+// title-only patch of a failure, which sorts before a success, is refused, and a conclusion
+// change to success at another head still posts on the whole bound: a refused half-bound write
+// never stops a write the whole bound admits.
+func TestACorrectedSuccessIsNotHeldBehindAFailureTitlePatch(t *testing.T) {
+	f := newPublisher(t)
+	titled := f.post("failure")
+	changed := f.post("failure")
+	changed.Head = "2222222222222222222222222222222222222222"
+	if out := f.publish(titled, changed); out.Created != 2 || !out.Complete {
+		t.Fatalf("first runs: %+v", out)
+	}
+	f.Exec(`insert into merge_window_post_attempts (installation, attempted_at) select 'installation:1', $1 from generate_series(1,$2)`,
+		f.Clock.Now().Add(-10*time.Minute), mergewindow.CapWaitPostsPerHour)
+	titled.Title = "Updated output"
+	changed.Conclusion = "success"
+	out := f.publish(titled, changed)
+	writes := f.Posted()
+	if out.Created+out.Updated != 1 || out.Patched != 0 || out.Complete || out.RetryAt.IsZero() || len(writes) != 3 || writes[2].Head != changed.Head || writes[2].Conclusion != "success" {
+		t.Fatalf("a refused title patch held back a conclusion change: %+v, writes=%+v", out, writes)
+	}
+}
+
+// TestALiveGroupsOutputPatchReservesAtTheFullBound: a live merge group's run keeps the whole
+// bound for every write, a patch of its output included, so with half of the hour's writes spent
+// the patch of an existing group run still posts.
+func TestALiveGroupsOutputPatchReservesAtTheFullBound(t *testing.T) {
+	f := newPublisher(t)
+	post := f.post("failure")
+	f.group(post.Head)
+	if out := f.publish(post); out.Created != 1 || !out.Complete {
+		t.Fatalf("the group's first run: %+v", out)
+	}
+	f.Exec(`insert into merge_window_post_attempts (installation, attempted_at) select 'installation:1', $1 from generate_series(1,$2)`,
+		f.Clock.Now().Add(-10*time.Minute), mergewindow.CapWaitPostsPerHour)
+	post.Title = "Updated output"
+	out := f.publish(post)
+	if writes := f.Posted(); out.Patched != 1 || !out.Complete || len(writes) != 2 || writes[1].Method != http.MethodPatch {
+		t.Fatalf("a live group's output patch waited for the half bound: %+v, writes=%+v", out, writes)
+	}
+}
+
+// TestAnOrdinaryPatchNeverReservesAboveTheHalf: with the attempts of the last hour held at the
+// half bound, a title-only patch is refused, and still is at 59 minutes, at 61 and two hours on:
+// an ordinary patch reserves within the half however long it waits.
+func TestAnOrdinaryPatchNeverReservesAboveTheHalf(t *testing.T) {
+	f := newPublisher(t)
+	post := f.post("failure")
+	if out := f.publish(post); out.Created != 1 || !out.Complete {
+		t.Fatalf("first run: %+v", out)
+	}
+	half := func() {
+		f.Exec(`insert into merge_window_post_attempts (installation, attempted_at) select 'installation:1', $1 from generate_series(1,$2)`,
+			f.Clock.Now().Add(-10*time.Minute), mergewindow.CapWaitPostsPerHour)
+	}
+	half()
+	post.Title = "Updated output"
+	if out := f.publish(post); out.Patched != 0 || out.RetryAt.IsZero() {
+		t.Fatalf("a title patch on a full half: %+v", out)
+	}
+	for _, step := range []struct {
+		wait time.Duration
+		half bool
+	}{{59 * time.Minute, true}, {2 * time.Minute, false}, {59 * time.Minute, true}} {
+		f.Clock.Advance(step.wait)
+		if step.half {
+			half()
+		}
+		if out := f.publish(post); out.Patched != 0 || out.RetryAt.IsZero() {
+			t.Fatalf("a title patch on a full half at %s: %+v, writes=%+v", f.Clock.Now(), out, f.Posted())
+		}
+	}
+}
+
+// TestAnOldTitlePatchLeavesTheNextPassesGroupCreateItsSlot (the deep review's two-pass probe at
+// 59374646): a title patch the half refused an hour ago, at one attempt short of the hour's
+// bound, is refused again, so the merge group's success of the next publish takes the last
+// attempt of the hour.
+func TestAnOldTitlePatchLeavesTheNextPassesGroupCreateItsSlot(t *testing.T) {
+	f := newPublisher(t)
+	post := f.post("failure")
+	if out := f.publish(post); out.Created != 1 || !out.Complete {
+		t.Fatalf("first run: %+v", out)
+	}
+	spend := func(n int) {
+		f.Exec(`insert into merge_window_post_attempts (installation, attempted_at) select 'installation:1', $1 from generate_series(1,$2)`,
+			f.Clock.Now().Add(-10*time.Minute), n)
+	}
+	spend(mergewindow.CapWaitPostsPerHour)
+	post.Title = "Updated output"
+	if out := f.publish(post); out.Patched != 0 || out.RetryAt.IsZero() {
+		t.Fatalf("a title patch on a full half: %+v", out)
+	}
+	f.Clock.Advance(61 * time.Minute)
+	spend(mergewindow.PostsPerHour - 1)
+	if out := f.publish(post); out.Patched != 0 || out.RetryAt.IsZero() {
+		t.Fatalf("an hour-old title patch at %d attempts of the hour: %+v, writes=%+v", mergewindow.PostsPerHour-1, out, f.Posted())
+	}
+	group := f.post("success")
+	group.Head = "2222222222222222222222222222222222222222"
+	f.group(group.Head)
+	if out := f.publish(group); out.Created != 1 {
+		t.Fatalf("the next publish's group success at %d attempts of the hour: %+v, writes=%+v", mergewindow.PostsPerHour-1, out, f.Posted())
+	}
+}
+
+func stalePatches(f publisherFixture) (older, newer mergewindow.HeadPost) {
+	f.t.Helper()
+	older = f.post("success")
+	if out := f.publish(older); out.Created != 1 || !out.Complete {
+		f.t.Fatalf("the older run: %+v", out)
+	}
+	f.Clock.Advance(10 * time.Minute)
+	newer = f.post("failure")
+	newer.Head = "2222222222222222222222222222222222222222"
+	if out := f.publish(older, newer); out.Created != 1 || !out.Complete {
+		f.t.Fatalf("the newer run: %+v", out)
+	}
+	f.Clock.Advance(10 * time.Minute)
+	f.Exec(`insert into merge_window_post_attempts (installation, attempted_at) select 'installation:1', $1 from generate_series(1,$2)`,
+		f.Clock.Now().Add(-10*time.Minute), mergewindow.CapWaitPostsPerHour-3)
+	older.Title, newer.Title = "Updated output", "Updated output"
+	return older, newer
+}
+
+// TestTheHalfPatchesTheRunPostedLongestAgoFirst: with one attempt of the half left, the title
+// patch of the run posted longest ago posts, and the newer run's waits, though the newer is a
+// failure, which goes first among patches posted at once.
+func TestTheHalfPatchesTheRunPostedLongestAgoFirst(t *testing.T) {
+	f := newPublisher(t)
+	older, newer := stalePatches(f)
+	out := f.publish(older, newer)
+	if writes := f.Posted(); out.Patched != 1 || out.Complete || len(writes) != 3 || writes[2].Head != older.Head {
+		t.Fatalf("one attempt of the half, want the older run patched: %+v, writes=%+v", out, writes)
+	}
+}
+
+// TestAnotherPublisherPatchesTheRunPostedLongestAgoFirst: a publisher with no memory of the
+// first's publishes, as another replica of the server, orders the half by the posting times the
+// database holds, so with one attempt of the half left it too patches the run posted longest ago.
+func TestAnotherPublisherPatchesTheRunPostedLongestAgoFirst(t *testing.T) {
+	f := newPublisher(t)
+	older, newer := stalePatches(f)
+	other := f
+	other.publisher = &mergewindow.CheckPublisher{Pool: f.publisher.Pool, GitHub: f.publisher.GitHub,
+		CheckName: f.publisher.CheckName, Tables: f.publisher.Tables, Clock: f.publisher.Clock}
+	out := other.publish(older, newer)
+	if writes := f.Posted(); out.Patched != 1 || out.Complete || len(writes) != 3 || writes[2].Head != older.Head {
+		t.Fatalf("one attempt of the half, another publisher, want the older run patched: %+v, writes=%+v", out, writes)
+	}
+}
+
+// TestARefusalLogsTheAttemptsOfTheMinuteAndTheHour: the line of a refused write gives the
+// installation's attempts of the last minute and of the last hour that the reservation read found,
+// so a reader of the log tells a refusal at the half from one at the whole bound.
+func TestARefusalLogsTheAttemptsOfTheMinuteAndTheHour(t *testing.T) {
+	f := newPublisher(t)
+	var logged bytes.Buffer
+	f.publisher.Log = slog.New(slog.NewTextHandler(&logged, nil))
+	post := f.post("failure")
+	if out := f.publish(post); out.Created != 1 || !out.Complete {
+		t.Fatalf("first run: %+v", out)
+	}
+	f.Exec(`insert into merge_window_post_attempts (installation, attempted_at) select 'installation:1', $1 from generate_series(1,$2)`,
+		f.Clock.Now().Add(-10*time.Minute), mergewindow.CapWaitPostsPerHour-3)
+	f.Exec(`insert into merge_window_post_attempts (installation, attempted_at) select 'installation:1', $1 from generate_series(1,2)`,
+		f.Clock.Now().Add(-30*time.Second))
+	post.Title = "Updated output"
+	if out := f.publish(post); out.Patched != 0 || out.RetryAt.IsZero() {
+		t.Fatalf("a title patch on a full half: %+v", out)
+	}
+	want := fmt.Sprintf("minute_attempts=3 hour_attempts=%d", mergewindow.CapWaitPostsPerHour)
+	for _, line := range strings.Split(logged.String(), "\n") {
+		if strings.Contains(line, "check-write budget refused") {
+			if !strings.Contains(line, want) {
+				t.Fatalf("the refusal logged %q, want %s", line, want)
+			}
+			return
+		}
+	}
+	t.Fatalf("no refusal logged:\n%s", logged.String())
 }
 
 func TestAGroupCommitsCreateReservesAtTheFullBound(t *testing.T) {

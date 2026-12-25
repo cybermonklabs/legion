@@ -1,3 +1,4 @@
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package main
 
 import (
@@ -9,30 +10,25 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// ciPurge records the potentially lost CI messages before the operator purges the shared stream. It
-// connects as the deployment's operator, presenting the operator's platform identity token from
-// --token-file to the hub's auth service, which answers with the operator's grant for the writer
-// hold's phase (natsgrant.Operator): only the held phase holds the stream's stored-message get and
-// purge, so the command runs under a writer hold. Dispatch's own NATS user holds no purge of the
-// stream.
 func ciPurge(ctx context.Context, args []string, env settingValues, out, errOut io.Writer) int {
 	flags := flag.NewFlagSet("ci-purge", flag.ContinueOnError)
 	flags.Usage = func() {
 		fmt.Fprintln(errOut, "usage: envoy-dispatch ci-purge (--seq <n> | --all) --token-file <file>")
-		fmt.Fprintln(errOut, "Run it under a writer hold: outside one the operator's grant refuses the stream's message reads and its purge.")
-		fmt.Fprintln(errOut, "Do not replace the stream or change dispatch-ci while this command runs: its checks and purge are not atomic.")
-		fmt.Fprintln(errOut, "The one gap row it writes spans from the first pending CI message to the purge's last sequence, and can include messages acknowledged out of order.")
+		fmt.Fprintln(errOut, "Run it under a writer hold: outside one the operator's grant refuses stored-message reads and purges of the CI copy stream.")
+		fmt.Fprintln(errOut, "Do not replace the CI copy stream or change dispatch-ci while this command runs: its checks and purge are not atomic.")
+		fmt.Fprintln(errOut, "The gap row spans from the first pending CI copy to the purge's last sequence and may include copies already acknowledged out of order.")
 		flags.PrintDefaults()
 	}
 	flags.SetOutput(errOut)
-	seq := flags.Uint64("seq", 0, "purge messages before this stream sequence")
-	all := flags.Bool("all", false, "purge messages present at inspection")
+	seq := flags.Uint64("seq", 0, "purge CI copies before this stream sequence")
+	all := flags.Bool("all", false, "purge CI copies present at inspection")
 	tokenFile := flags.String("token-file", "", "file holding the operator's platform identity token, read once")
 	if err := flags.Parse(args); err != nil {
 		return 2
@@ -84,11 +80,15 @@ func ciPurge(ctx context.Context, args []string, env settingValues, out, errOut 
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	if gap := plan.Gap; gap != nil {
-		_, err = tx.Exec(ctx, `insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, closed_at)
-			values ($1, $2, $3, $4, $5, $5)`,
+		_, err = tx.Exec(ctx, `insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, closed_at, operator_purge)
+			values ($1, $2, $3, $4, $5, $5, true)`,
 			plan.Epoch, int64(gap.First), int64(gap.Last), gap.From, plan.At)
 		if err != nil {
 			fmt.Fprintf(errOut, "ci-purge: write gap: %v\n", err)
+			return 1
+		}
+		if err = cievents.MarkOpenHeadsOwed(ctx, tx); err != nil {
+			fmt.Fprintf(errOut, "ci-purge: mark the open heads owed: %v\n", err)
 			return 1
 		}
 	}

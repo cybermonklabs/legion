@@ -14,10 +14,12 @@ go_library(
     importpath = "github.com/sjawhar/envoy/natsgrant",
     visibility = ["//visibility:public"],
     deps = [
+        "//packages/envoy/cievidence",
         "//packages/envoy/consumernames",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/listenerwire/native",
         "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
@@ -28,7 +30,9 @@ go_test(
     size = "small",
     srcs = [
         "ci_lane_grant_test.go",
+        "ci_repairs_test.go",
         "clickhouse_test.go",
+        "consumer_names_grant_test.go",
         "dispatch_ci_grant_test.go",
         "dispatch_runner_events_grant_test.go",
         "edge_selection_test.go",
@@ -56,7 +60,6 @@ go_test(
         "//packages/contracts:fixtures/session-grant.json",  # keep
     ],
     embed = [":natsgrant"],
-    # Under --config=natslive its live tests start NATS containers through testcontainers.
     deps = [
         "//packages/envoy/consumernames",
         "//packages/envoy/internal/bus",
@@ -118,16 +121,10 @@ go_test(
     }),
 )
 
-# The tests of natsgrant_test's //go:build natslive files, in its build with that tag.
 # keep
 go_tagged_test(
     name = "natsgrant_natslive_test",
     of = "natsgrant_test",
-    deadline = 600,
-    env_inherit = ["TESTCONTAINERS_RYUK_DISABLED"],
+    deadline = 60,
     tag = "natslive",
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],
 )
