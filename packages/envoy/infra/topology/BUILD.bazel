@@ -33,6 +33,7 @@ go_test(
     name = "topology_test",
     size = "small",  # keep
     srcs = [
+        "basebytes_test.go",
         "command_test.go",
         "deny_read_test.go",
         "deny_test.go",
