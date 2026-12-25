@@ -373,6 +373,69 @@ test("a dismissal counts only as unresolved and leaves the current decision unkn
   );
 });
 
+test("a dismissal cancels only the review it names, so a live decision of another review stands", async () => {
+  const t = (clock: string) => ms(`2026-12-23T${clock}Z`);
+  const decision = (review: number, outcome: string, clock: string, pull?: number) => ({
+    ...(pull === undefined ? {} : { number: pull }),
+    id: `decision:${review}`,
+    kind: "decision",
+    outcome,
+    native: t(clock),
+    received: t(clock) + 2_000,
+  });
+  const dismissal = (review: number, clock: string, pull?: number) => ({
+    ...(pull === undefined ? {} : { number: pull }),
+    id: `dismissal:${review}`,
+    kind: "decision",
+    outcome: "dismissed",
+    native: null,
+    received: t(clock),
+  });
+  await fixture(
+    {
+      credits: [{}, { number: 42 }, { number: 43 }],
+      events: [
+        decision(6193121314, "changes_requested", "09:00:00"),
+        decision(6420837705, "approved", "11:55:52"),
+        dismissal(6193121314, "11:57:04"),
+        dismissal(6328577778, "11:57:07"),
+        decision(7001, "approved", "11:00:00", 42),
+        dismissal(7001, "12:00:00", 42),
+        decision(7002, "changes_requested", "10:00:00", 43),
+        decision(7003, "approved", "11:00:00", 43),
+        dismissal(7003, "12:00:00", 43),
+      ],
+    },
+    async ({ get }) => {
+      const decisions = async (observedAt?: string) =>
+        (
+          await listOf(
+            await get("pulls", {
+              sort: "name",
+              order: "asc",
+              ...(observedAt ? { observedAt } : {}),
+            })
+          )
+        ).rows.map((row) => [row.number, row.decision]);
+      expect(await decisions()).toEqual([
+        [42, "unknown"],
+        [43, "changes_requested"],
+        [number, "approved"],
+      ]);
+      expect(await decisions("2026-12-23T11:58:00.000Z")).toEqual([
+        [42, "approved"],
+        [43, "approved"],
+        [number, "approved"],
+      ]);
+      expect(await decisions("2026-12-23T10:30:00.000Z")).toEqual([
+        [42, null],
+        [43, "changes_requested"],
+        [number, "changes_requested"],
+      ]);
+    }
+  );
+});
+
 test("an attempt or job the store kept only after it started is unknown before that receipt", async () => {
   const t = (clock: string) => ms(`2026-12-23T${clock}Z`);
   await fixture(

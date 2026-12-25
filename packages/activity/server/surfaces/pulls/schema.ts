@@ -132,18 +132,35 @@ export function snapshotsAt(selection: string, cte: string) {
   )`;
 }
 
+/** The review a decision row names, from its `<kind>:<review>` ID. */
+const reviewOf = (d: string) => `substr(${d}.id, instr(${d}.id, ':'))`;
+
+/** Whether a dismissal visible at cutoff `$observed` names the review of decision row `d`. */
+const dismissedAt = (
+  d: string
+) => `EXISTS (SELECT 1 FROM pulls_event x INDEXED BY pulls_event_decision
+  WHERE x.repo = ${d}.repo AND x.number = ${d}.number AND x.kind = 'decision'
+    AND x.outcome = 'dismissed' AND ${reviewOf("x")} = ${reviewOf(d)} AND ${knownAt("x")})`;
+
 /**
  * CTE `<cte>(repo, number, decision)`: for each pull request in CTE `<selection>(repo, number)`,
- * the newest decision record visible at cutoff `$observed`, by native time, else receipt time:
- * its outcome, `unknown` when it is a dismissal, and null when there is none.
+ * its review decision at cutoff `$observed`. A dismissal cancels only the review it names, so the
+ * decision is the newest approval or change request, by native time then receipt, of a review that
+ * no visible dismissal names. With none of those and a visible dismissal it is `unknown`, and with
+ * no decision record at all it is null.
  */
 export function decisionsAt(selection: string, cte: string) {
   return `${cte} AS MATERIALIZED (
-    SELECT s.repo, s.number,
-      (SELECT CASE WHEN d.outcome = 'dismissed' THEN 'unknown' ELSE d.outcome END
-        FROM pulls_event d INDEXED BY pulls_event_decision
-        WHERE d.repo = s.repo AND d.number = s.number AND d.kind = 'decision' AND ${knownAt("d")}
-        ORDER BY d.timeline DESC, d.received DESC, d.id DESC LIMIT 1) AS decision
+    SELECT s.repo, s.number, coalesce(
+        (SELECT d.outcome FROM pulls_event d INDEXED BY pulls_event_decision
+          WHERE d.repo = s.repo AND d.number = s.number AND d.kind = 'decision'
+            AND d.outcome IN ('approved', 'changes_requested') AND ${knownAt("d")}
+            AND NOT ${dismissedAt("d")}
+          ORDER BY d.timeline DESC, d.received DESC, d.id DESC LIMIT 1),
+        (SELECT 'unknown' FROM pulls_event x INDEXED BY pulls_event_decision
+          WHERE x.repo = s.repo AND x.number = s.number AND x.kind = 'decision'
+            AND x.outcome = 'dismissed' AND ${knownAt("x")} LIMIT 1)
+      ) AS decision
     FROM ${selection} s
   )`;
 }
@@ -185,7 +202,11 @@ export const decisionsAtSql = `WITH ${pullsIn("found", "pulls")}, ${decisionsAt(
  */
 export function holdsSql(targets: string) {
   const at = (alias: string) => `CASE WHEN ${alias}.undated = 0 THEN ${alias}.timeline END`;
-  const reviewId = (alias: string) => `substr(${alias}.id, instr(${alias}.id, ':'))`;
+  const laterApproval = (d: string) => `EXISTS (SELECT 1 FROM pulls_event x
+    INDEXED BY pulls_event_decision
+    WHERE x.repo = ${d}.repo AND x.number = ${d}.number AND x.kind = 'decision'
+      AND x.outcome = 'approved' AND x.label = ${d}.label AND x.timeline > ${d}.timeline
+      AND ${knownAt("x")})`;
   return `hold_candidates AS (
     SELECT t.repo, t.number, 'check' AS kind, e.label, e.outcome, ${at("e")} AS at, e.received,
       e.kind AS event_kind, e.id AS event_id, e.run_id, e.attempt
@@ -202,10 +223,7 @@ export function holdsSql(targets: string) {
     FROM ${targets} t CROSS JOIN pulls_event d INDEXED BY pulls_event_decision
       ON d.repo = t.repo AND d.number = t.number
     WHERE d.kind = 'decision' AND d.outcome = 'changes_requested' AND ${knownAt("d")}
-      AND NOT EXISTS (SELECT 1 FROM pulls_event x INDEXED BY pulls_event_decision
-        WHERE x.repo = d.repo AND x.number = d.number AND x.kind = 'decision' AND ${knownAt("x")}
-          AND ((x.outcome = 'dismissed' AND ${reviewId("x")} = ${reviewId("d")})
-            OR (x.outcome = 'approved' AND x.label = d.label AND x.timeline > d.timeline)))
+      AND NOT ${dismissedAt("d")} AND NOT ${laterApproval("d")}
     UNION ALL
     SELECT t.repo, t.number, 'queue', q.reason, q.action, NULL, q.received, NULL, NULL, NULL, NULL
     FROM ${targets} t JOIN pulls_queue q ON q.repo = t.repo AND q.number = t.number

@@ -30,7 +30,7 @@ The census has no receipt time, so its merged or closed record shows only at the
 | Unit | Identity and native time |
 | --- | --- |
 | Review submission | GitHub review ID and `submitted_at`. An edit does not add a submission. |
-| Review decision | An approval or change request for that review ID. A dismissal is a separate record with no native time. When the newest decision record is a dismissal, the decision is `unknown`. With no decision record, it is `null`. |
+| Review decision | An approval or change request for that review ID. A dismissal is a separate record with no native time, and it cancels only the review it names. The decision is the newest approval or change request, by native time then receipt, of a review that no visible dismissal names. With no such decision and a visible dismissal it is `unknown`, and with no decision record at all it is `null`. |
 | Workflow attempt | Repository, run ID and attempt number, from the one row the store keeps for the attempt, for each pull request its run link names (below). The run start, else the creation time of attempt 1. |
 | Unstarted workflow request | The same attempt while its kept row has a status in `unstartedStatuses` (`contract.ts`). |
 | Workflow job | Job ID in its repository, from the one row the store keeps for the job, linked by its run attempt, or by the same check ID in a receipt of the pull request from that receipt on. The job start, completion or creation time, in that order. |
@@ -106,7 +106,7 @@ A queue hold links to the pull request, because the store keeps no GitHub timeli
 | Hold | Record |
 | --- | --- |
 | Check | A workflow attempt or job on the pull request's head SHA at the cutoff, with outcome `failure` or `timed_out`. |
-| Review | A change request whose reviewer has no later approval and whose review has no dismissal. |
+| Review | A change request whose review no dismissal names, by the same dismissal rule as the decision, and whose reviewer has no later approval. The later approval is the hold's own condition, so a pull request can read Approved from a newer reviewer's approval and still be held on an earlier reviewer's change request. |
 | Queue | The latest queue action is a dequeue for `MERGE_CONFLICT`, `CI_FAILURE`, `CI_TIMEOUT` or `INVALID_MERGE_COMMIT`, or an auto-merge disable for a reason other than `Pull request was closed`. |
 
 An unknown attempt or job has no outcome, so it never holds a pull request.
