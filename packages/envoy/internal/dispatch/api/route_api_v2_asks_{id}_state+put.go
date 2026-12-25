@@ -9,6 +9,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPut, Pattern: "/asks/{id}/state", Auth: authAny, Versions: onlyV2,
+		Sight: sightPath,
 		Description: "Move an ask to a state, its body by state. state: answered" +
 			" answers it, which needs the person scope, and the approve scope for an approval request: " +
 			"expected_edited_at is the edited_at of the wording answered, null for one never edited (absent is 400 " +
@@ -16,8 +17,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"person who gave it names that answer's at in expected_answer_at (another person's change is 403 NOT_ANSWERER, " +
 			"one the answer has moved past 409 ASK_ANSWER_CHANGED, an approval's 409 ASK_APPROVAL_REVIEW). The answer's " +
 			"ask.answered event also reaches each agent and role its text names, recorded on the event as named_targets: " +
-			"a reference inside code names nobody, a named person is not told, and nothing the text names refuses the " +
-			"answer; an approve-only token's answer names nobody. state: resolved " +
+			"a reference inside code names nobody, and an approve-only token's answer names nobody. " +
+			projectNamesDescription + limitedLinkMentionDescription + "state: resolved " +
 			"or retracted closes it without an answer, a bearer naming its session in actor: an approval request only by " +
 			"the session that asked for it or a credential holding the person scope (any other session is 403 NOT_AUTHOR), " +
 			"and any other ask by any caller. " +
@@ -37,8 +38,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"and its rule; " +
 			"400 STATE_INVALID for a state it does not declare, 400 INVALID_ANSWER, REASON_REQUIRED (an approval's Request " +
 			"changes with no text), INVALID_RESOLUTION or CAP_EXCEEDED for a body its " +
-			"state refuses, 404 ASK_NOT_FOUND. A closed issue returns 409 ISSUE_CLOSED unless a person acting without " +
-			"a session answers or resolves a question opened by its verified Legion daemon.",
+			"state refuses, 409 ISSUE_CLOSED on a closed issue, 404 ASK_NOT_FOUND.",
 		Handler:  s.putAskStateV2,
 		Resource: "state", Kind: kindState,
 		Body: requestBody{Kind: bodyStateUnion, Arms: map[string]any{
@@ -54,8 +54,6 @@ var _ = declareRow(func(s *server) routeRow {
 		Authorities: []authorityRule{askAnsweredAuthority, askDeclinedAuthority},
 		Scope:       scopeProject, ProjectOf: projectPathAsk,
 		IDs: v2AskIDs(),
-		// A block ask's state is written into its block (docs.KeepAskBlockInStep, docs.SettleCopiesOf),
-		// and an ask of a deleted document is refused for it (transitionAskTx).
 		Refusals: documentRefusals(
 			undeclaredKeyRefusal, askMissingRefusal, notAuthorRefusal, issueClosedRefusal, documentDeletedRefusal,
 			valuePastBoundRefusal, askBlockMissingRefusal,

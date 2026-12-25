@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -13,24 +14,23 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// waitText is the last error the outbox writes for a start of role that waits for the root
-// issue's pod (the outbox's roleWaitsForItsPod): the text people read, which no reader decides on.
 func waitText(role claim.Role) string {
-	return pods.StartWaitsForPodPrefix + string(role) + " of LEGION-208, in the pod pod-1: the pod was built before the deployment defined " + string(role)
+	return pods.StartWaitsForPodPrefix + string(role) + " of LEGION-208, in the pod pod-1: the pod was built before the issue's plan named " + string(role)
 }
 
-// queueTriedStart queues a start row of role on the root issue with id, leases it, and returns it
-// to the outbox through record.Store.RetryOutbox with lastError, as a try of the outbox leaves it
-// on its backoff. awaitsPod is whether that try ended in a wait for the issue's pod, which the
-// retry records in the row's awaits_pod_since: a row whose last error reads as such a wait but
-// whose try did not end in one waits for nothing.
 func queueTriedStart(t *testing.T, st *Store, id int64, role claim.Role, lastError string, awaitsPod bool) {
+	t.Helper()
+	queueTriedStartNaming(t, st, id, role, "", lastError, awaitsPod)
+}
+
+func queueTriedStartNaming(t *testing.T, st *Store, id int64, role claim.Role, named claim.Token, lastError string, awaitsPod bool) {
 	t.Helper()
 	ctx := context.Background()
 	if _, err := st.Pool().Exec(ctx, `insert into outbox (id, kind, issue, payload, attempts, next_at, last_error, lease_token, lease_until)
-		values ($1, 'supervise', $2, jsonb_build_object('op', 'start', 'tree', $2::text, 'role', $3::text, 'generation', 1),
-			0, now(), '', 'tried', now() + interval '1 minute')`,
-		id, rootIssue, string(role)); err != nil {
+		values ($1, 'supervise', $2, jsonb_strip_nulls(jsonb_build_object('op', 'start', 'tree', $2::text, 'role', $3::text, 'generation', 1,
+			'claim', nullif($4::text, ''))), 0, now(), '',
+			'tried', now() + interval '1 minute')`,
+		id, rootIssue, string(role), string(named)); err != nil {
 		t.Fatal(err)
 	}
 	var awaitsPodAt *time.Time
@@ -45,7 +45,6 @@ func queueTriedStart(t *testing.T, st *Store, id int64, role claim.Role, lastErr
 	}
 }
 
-// suspendedImplementer stores the root issue's implementer claim suspended by suspendedBy.
 func suspendedImplementer(t *testing.T, st *Store, suspendedBy supervise.SuspendSource) {
 	t.Helper()
 	if err := st.PutClaim(context.Background(), supervise.Claim{Token: claim.Token("legion-legion-legion-208-implementer"),
@@ -55,13 +54,10 @@ func suspendedImplementer(t *testing.T, st *Store, suspendedBy supervise.Suspend
 	}
 }
 
-// A start that waits because the issue's pod was built before its role is no delivery the pod
-// waits for: the pod cannot run it, and only its round or its release lets it start, so the idle
-// rule for a pod with no live claim must not wait on it. Only awaits_pod_since identifies the
-// wait: the tester's start has the same last error but still counts as a pending delivery.
 func TestTheIdleViewCountsAStartThatWaitsForItsPodAsNoDelivery(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
+	ctx := context.Background()
 	openRunningTree(t, st)
 	suspendedImplementer(t, st, supervise.SuspendedByOperator)
 	queueTriedStart(t, st, 31, "checker", waitText("checker"), true)
@@ -70,17 +66,49 @@ func TestTheIdleViewCountsAStartThatWaitsForItsPodAsNoDelivery(t *testing.T) {
 	if view.Waiting {
 		t.Errorf("the view reads a delivery waiting, want none: the one start waits for its pod")
 	}
+	if want := []pods.PodWaitingStart{{Role: "checker", Slot: "checker"}}; !slices.Equal(view.WaitingStarts, want) {
+		t.Errorf("the view's starts waiting for the pod = %+v, want %+v", view.WaitingStarts, want)
+	}
+	if view.HeldFor != "" {
+		t.Errorf("the view's hold = %q, want none", view.HeldFor)
+	}
+
 	queueTriedStart(t, st, 32, claim.RoleTester, waitText(claim.RoleTester), false)
 	view = idleViewOf(t, st, rootIssue)
 	if !view.Waiting {
 		t.Errorf("the view reads no delivery waiting, want the tester's start, whose try recorded no wait for the pod")
 	}
+	if want := []pods.PodWaitingStart{{Role: "checker", Slot: "checker"}}; !slices.Equal(view.WaitingStarts, want) {
+		t.Errorf("the view's starts waiting for the pod = %+v, want %+v: the tester's last error is no wait", view.WaitingStarts, want)
+	}
+
+	if err := st.RecordPodHold(ctx, PodHold{Project: "legion", Issue: rootIssue, Reason: "unowned_operator_suspended", At: time.Now().UTC()}); err != nil {
+		t.Fatal(err)
+	}
+	if view := idleViewOf(t, st, rootIssue); view.HeldFor != "unowned_operator_suspended" {
+		t.Errorf("the view's hold = %q, want unowned_operator_suspended", view.HeldFor)
+	}
 }
 
-// The release reads the same set at its boundary as the rule that holds a pod: a start that
-// waits for the pod, queued before the mark, does not overtake the release, where any other start
-// queued before it does, one whose last error reads as the wait but whose try recorded none among
-// them.
+func TestTheIdleViewReadsTheSlotOfEachStartThatWaitsForItsPod(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	openRunningTree(t, st)
+	suspendedImplementer(t, st, supervise.SuspendedByOperator)
+	second := claim.Token("legion-legion-legion-208-implementer-2")
+	queueTriedStart(t, st, 31, "checker", waitText("checker"), true)
+	queueTriedStartNaming(t, st, 32, claim.RoleImplementer, second, waitText(claim.RoleImplementer), true)
+	queueTriedStartNaming(t, st, 33, claim.RoleImplementer, second, waitText(claim.RoleImplementer), true)
+	queueTriedStart(t, st, 34, claim.RoleImplementer, waitText(claim.RoleImplementer), true)
+
+	view := idleViewOf(t, st, rootIssue)
+	want := []pods.PodWaitingStart{{Role: "checker", Slot: "checker"}, {Role: claim.RoleImplementer, Slot: "implementer-2"},
+		{Role: claim.RoleImplementer, Slot: claim.Agent(claim.RoleImplementer)}}
+	if !slices.Equal(view.WaitingStarts, want) {
+		t.Errorf("the view's waiting starts = %+v, want %+v", view.WaitingStarts, want)
+	}
+}
+
 func TestAReleaseIsNotOvertakenByAStartThatWaitsForItsPod(t *testing.T) {
 	t.Parallel()
 	const first, boundary, last = 18, 20, 22

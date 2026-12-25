@@ -11,17 +11,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// registerController records the project's controller the way the daemon does when
-// `legion controller start` mints a capability and its session registers with it: through the
-// store's own MintController and RegisterController, under the project token, never the Dispatch
-// key.
 func registerController(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	ctx := context.Background()
-	st, err := store.Open(ctx, pool.Config().ConnString())
+	st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
@@ -72,6 +68,7 @@ func TestATodoOnAFreeSlotQueuesNoNotice(t *testing.T) {
 			}
 			applyUnsettled(t, pool, "dispatch", "outside-todo", fact,
 				blockers.NewMirror(record.NewStore(), testProject), engineStub{}, admission)
+			assertControllerNotices(t, pool, nil)
 			if direct {
 				if !holdsSlot(t, pool, root) {
 					t.Fatal("the ancestry re-read did not admit the waiting root in its own transaction")
@@ -80,7 +77,6 @@ func TestATodoOnAFreeSlotQueuesNoNotice(t *testing.T) {
 				if holdsSlot(t, pool, root) {
 					t.Fatal("the outside todo admitted the waiting root before its owed pass")
 				}
-				assertControllerNotices(t, pool, nil)
 				if passes := settleOwedPasses(t, pool, admission); passes != 1 {
 					t.Fatalf("the outside todo owed %d passes, want one", passes)
 				}
@@ -109,8 +105,8 @@ func TestATickReconcilesAndWakesNobody(t *testing.T) {
 	applyUnsettled(t, pool, "controller", "tick", intake.ReconcileTick{Observed: []intake.IssueStatus{
 		{Key: blocker, Project: testProject, Status: "done", Seq: 2},
 	}}, Handlers(record.NewStore(), testProject, admission.engine, admission)...)
+	assertControllerNotices(t, pool, nil)
 
 	assertSlots(t, pool, []record.Slot{{Issue: root, Index: 0, AdmittedAt: fixedNow}})
 	assertArchitectEntry(t, pool, root, 1)
-	assertControllerNotices(t, pool, nil)
 }

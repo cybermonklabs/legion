@@ -1,7 +1,8 @@
 kind: Changed
 body: >-
-    An answer or approval leaves a backlog or icebox root's status unchanged. Set the root to
-    todo to restart it. The architect's next task includes the saved decision.
+    An answer or approval on a backlog or icebox root neither changes its status nor notifies the
+    controller. Set the root to todo to restart it. The next architect reads the answer in
+    Dispatch. The daemon does not send copies queued by earlier builds.
 time: 2026-12-22T18:45:33Z
 custom:
     Issue: INFRA-9487

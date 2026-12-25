@@ -1,9 +1,7 @@
 package workflow
 
 import (
-	"context"
 	"reflect"
-	"slices"
 	"testing"
 	"time"
 
@@ -16,13 +14,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// clearedIssue is the issue these cases record and clear the generation of, in implementing.
 func clearedIssue(key string) record.Issue {
 	return record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: key,
 		Project: "LEGION", Title: "Clear", Phase: phase.Implementing, Generation: 3, Status: "in_progress", Rank: "U"}
 }
 
-// clearIssueGeneration clears issue's generation in a transaction of its own (Engine.ClearGeneration).
 func clearIssueGeneration(t *testing.T, pool *pgxpool.Pool, issue record.Issue) {
 	t.Helper()
 	seedRecord(t, pool, func(tx pgx.Tx) error {
@@ -30,7 +26,6 @@ func clearIssueGeneration(t *testing.T, pool *pgxpool.Pool, issue record.Issue) 
 	})
 }
 
-// issuePhases is every phases row issue holds.
 func issuePhases(t *testing.T, pool *pgxpool.Pool, issue string) []record.PhaseRow {
 	t.Helper()
 	var rows []record.PhaseRow
@@ -42,11 +37,6 @@ func issuePhases(t *testing.T, pool *pgxpool.Pool, issue string) []record.PhaseR
 	return rows
 }
 
-// A new generation keeps an open pull request but none of the old generation's reading of its CI:
-// the settlement it recorded is of a head nobody has judged since, with the commit statuses it
-// named, and its head run would replay the old generation's judgement. The old run's ask to merge
-// the base forward goes with it, and a first conflicting read still waiting for its second stays:
-// that is GitHub's answer about the head and the base, which the new generation does not change.
 func TestClearGenerationResetsAnOpenPullRequestsCheckSettlement(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -60,13 +50,8 @@ func TestClearGenerationResetsAnOpenPullRequestsCheckSettlement(t *testing.T) {
 		Run:          &record.HeadRun{Anchor: record.Judgement{HeadSHA: "fix"}, Steps: []record.RunStep{{Head: "red-tests"}}},
 		State:        record.PullRequestOpen,
 		ConflictRead: &record.ConflictRead{Head: "red-tests", Base: "main", At: time.Date(2026, 9, 25, 21, 1, 0, 0, time.UTC)},
-		MergeForward: &record.MergeForward{Head: "fix", Base: "main", Phase: phase.Reviewing, Why: record.ConflictRequiresCurrent,
-			AskedAt: time.Date(2026, 9, 25, 20, 58, 0, 0, time.UTC), Landed: "red-tests"},
 		ForwardRead: &record.ForwardRead{ForwardMergeRead: record.ForwardMergeRead{ID: "obs-old-run", Generation: issue.Generation,
 			Repo: "acme/widgets", Number: 1359, BaseBranch: "main", Head: "red-tests"}},
-		// The review decision of the old run goes with the run, and the link the issue holds to
-		// another pull request stays with its told mark and its mark of the old run's clear's read
-		// cleared (dispatch://INFRA-5910 decision 23, D3).
 		ReviewDecision: &record.ReviewDecision{State: "approved", Head: "red-tests"},
 	}
 	seedPR(t, pool, pr)
@@ -105,9 +90,6 @@ func TestClearGenerationResetsAnOpenPullRequestsCheckSettlement(t *testing.T) {
 		t.Fatalf("after ClearGeneration: checkedHead=%q failing=%v statuses=%v run=%+v, want \"\", none, none and nil",
 			got.CheckedHead, got.Failing, got.Statuses, got.Run)
 	}
-	if got.MergeForward != nil {
-		t.Fatalf("after ClearGeneration: the ask to merge forward = %+v, want none: it was the old run's", *got.MergeForward)
-	}
 	if got.ForwardRead != nil {
 		t.Fatalf("after ClearGeneration: the forward read = %+v, want none: it was the old run's", got.ForwardRead)
 	}
@@ -116,9 +98,6 @@ func TestClearGenerationResetsAnOpenPullRequestsCheckSettlement(t *testing.T) {
 	}
 }
 
-// A new generation's phase row keeps its pass. The pass is what tells one
-// pass through a phase from the last in the handoff completion key, so the new run's completion at
-// a commit the old run already reported has to take a key of its own.
 func TestClearGenerationKeepsThePassAndResetsTheHandoff(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -133,11 +112,6 @@ func TestClearGenerationKeepsThePassAndResetsTheHandoff(t *testing.T) {
 	}
 }
 
-// A new generation clears each role's handoff of its current phase — the commit it reported and the
-// Dispatch handoff record it named — so no role of the new generation reads as having completed,
-// and keeps the record each role last named, which a completion naming it again is refused against.
-// It clears the implementer's counts of the moves back as well, and the cap value the row told
-// for, so the new generation counts and tells from its own first crossing.
 func TestClearGenerationClearsTheHandoffRecordAndKeepsTheLastNamed(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -162,17 +136,6 @@ func TestClearGenerationClearsTheHandoffRecordAndKeepsTheLastNamed(t *testing.T)
 	}
 }
 
-// A re-admission clears the work a role's phase entry named and leaves the number where it
-// stands. The task goes because it is the old generation's, cleared with that generation's
-// handoffs (ClearGeneration): the tree runs again, and what the role is owed is whatever its
-// promotion hands it, not the task of a run that ended. The number stays because it counts the
-// entries the role has been handed on this issue and nothing of a re-admission unhands one: the
-// promotion raises it again (StartPromotedWorker), so the entry the new work is sent under is
-// above every entry a completion still in flight could name. A phase worker's entry is its run's
-// (record.RunEntry), so the clear reads and writes the run. The task the role was last given for
-// the entry (record.RunEntry.Given, record.Run.GivenFor) is read back as it was written, and goes
-// with the entry's task: it was the old run's. The generation alone would not retire it on a
-// member of a re-admitted tree, which keeps its own generation.
 func TestClearGenerationClearsTheEntryTaskAndLeavesTheEntry(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -208,11 +171,6 @@ func TestClearGenerationClearsTheEntryTaskAndLeavesTheEntry(t *testing.T) {
 	}
 }
 
-// A root architect's row that keeps the wait a resume answered (record.PhaseRow.EntryAwaiting,
-// which only the resume of an answered root writes) loses it with the task when a re-admission
-// clears the generation, since the promotion that follows raises a new entry with work of its own.
-// Both clears a re-admission makes are read: of one issue (ClearGeneration) and of a whole tree
-// (ClearTreeGeneration). The entry and the moment it was raised stay, as they do for every role.
 func TestClearGenerationClearsTheWaitTheArchitectsEntryKept(t *testing.T) {
 	t.Parallel()
 	raised := time.Date(2026, 11, 2, 9, 0, 0, 0, time.UTC)
@@ -244,97 +202,6 @@ func TestClearGenerationClearsTheWaitTheArchitectsEntryKept(t *testing.T) {
 			if got.Entry != 3 || !got.EntryRaisedAt.Equal(raised) {
 				t.Fatalf("the architect's row after %s = entry %d raised at %s, want the entry 3 raised at %s it stood on",
 					tc.name, got.Entry, got.EntryRaisedAt, raised)
-			}
-		})
-	}
-}
-
-// A clear of a generation forgets exactly the kept decisions a start forgets, because both run the
-// one forget (ForgetSuperseded): the engine hands it to the record's clear (forgetSuperseded,
-// record.KeptForget), and the start task's read runs it before it names anything
-// (ParkedDecisionTask). The same decisions, kept on two issues of one tree, go through each path
-// on a record of their own: a changes request on the root that the root's gate's later approval
-// superseded, and one on the child made after the child's gate's approval, which is still the
-// person's word. The start, the clear of the tree and the clear of each issue in turn all forget
-// the first and keep the second, so a clear that asked another rule, or none, would differ.
-func TestAClearForgetsTheKeptDecisionsAStartForgets(t *testing.T) {
-	t.Parallel()
-	approvedAt := time.Date(2026, 9, 22, 9, 0, 0, 0, time.UTC)
-	approved := record.EventMark{Seq: 10, At: approvedAt}
-	superseded := record.ParkedDecision{Issue: "LEGION-1", Ref: "dispatch://LEGION-1/spec", Decision: record.DecisionDesignChangesRequested,
-		Actor: "user:alice", At: approvedAt.Add(-time.Hour), Seq: 8}
-	stands := record.ParkedDecision{Issue: "LEGION-2", Ref: "dispatch://LEGION-2/spec", Decision: record.DecisionDesignChangesRequested,
-		Actor: "user:bob", At: approvedAt.Add(time.Hour), Seq: 12}
-	engine := testEngine(config.DesignGateRootIssues, nil)
-	records := record.NewStore()
-	// keptAfter runs path over a fresh record of the tree, its two gates approved and its two
-	// decisions kept, and answers the references the tree keeps after it.
-	keptAfter := func(t *testing.T, path func(ctx context.Context, tx pgx.Tx, tree string) error) []string {
-		t.Helper()
-		pool := migratedPool(t)
-		root := seedAdmittedTree(t, pool, 1)
-		version := 2
-		seedRecord(t, pool, func(tx pgx.Tx) error {
-			for _, d := range []record.ParkedDecision{superseded, stands} {
-				if err := records.PutGate(t.Context(), tx, record.DesignGate{Issue: d.Issue, Step: record.DesignStepSpec, ArtifactID: "artifact-" + d.Issue,
-					LatestVersion: version, ApprovedVersion: &version, ApprovedMark: approved, EverOpened: true}); err != nil {
-					return err
-				}
-				if err := records.AddParkedDecision(t.Context(), tx, d); err != nil {
-					return err
-				}
-			}
-			return nil
-		})
-		applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error { return path(ctx, tx, root.Tree) })
-		var refs []string
-		seedRecord(t, pool, func(tx pgx.Tx) error {
-			kept, err := records.ParkedDecisions(t.Context(), tx, root.Tree)
-			for _, d := range kept {
-				refs = append(refs, d.Ref)
-			}
-			return err
-		})
-		slices.Sort(refs)
-		return refs
-	}
-
-	start := keptAfter(t, func(ctx context.Context, tx pgx.Tx, tree string) error {
-		root, err := records.Issue(ctx, tx, tree)
-		if err != nil {
-			return err
-		}
-		_, _, err = engine.ParkedDecisionTask(ctx, tx, *root)
-		return err
-	})
-	if want := []string{stands.Ref}; !slices.Equal(start, want) {
-		t.Fatalf("the tree keeps %v after the start's read, want %v: the root's changes request came before its gate's approval, "+
-			"and the child's after its own", start, want)
-	}
-	for _, tc := range []struct {
-		name  string
-		clear func(ctx context.Context, tx pgx.Tx, tree string) error
-	}{
-		{name: "the clear of the tree", clear: func(ctx context.Context, tx pgx.Tx, tree string) error {
-			return engine.ClearTreeGeneration(ctx, tx, tree, 1, engine.now())
-		}},
-		{name: "the clear of each issue", clear: func(ctx context.Context, tx pgx.Tx, tree string) error {
-			for _, key := range []string{superseded.Issue, stands.Issue} {
-				issue, err := records.Issue(ctx, tx, key)
-				if err != nil {
-					return err
-				}
-				if err := engine.ClearGeneration(ctx, tx, *issue, engine.now()); err != nil {
-					return err
-				}
-			}
-			return nil
-		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := keptAfter(t, tc.clear); !slices.Equal(got, start) {
-				t.Fatalf("the tree keeps %v after %s and %v after the start's read of the same decisions, want the same: "+
-					"both run the one forget (ForgetSuperseded)", got, tc.name, start)
 			}
 		})
 	}

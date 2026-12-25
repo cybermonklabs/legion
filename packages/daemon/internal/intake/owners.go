@@ -1,0 +1,145 @@
+package intake
+
+import (
+	"sync"
+
+	"github.com/sjawhar/legion/daemon/internal/engine"
+)
+
+const (
+	OwnerWorkflow  engine.Owner = "workflow"
+	OwnerAdmission engine.Owner = "admission"
+	OwnerMirror    engine.Owner = "mirror"
+)
+
+func Vocabulary() []Fact {
+	return []Fact{
+		BackwardMove{}, BasePush{}, BasisChangesRead{}, CatchUpApplied{}, CheckBound{}, CheckLookEnded{},
+		CheckReport{}, CheckWakeDue{}, ChildAdoption{}, ClaimFailed{}, ClaimLaunched{}, ClaimReady{},
+		ClaimWriteRefused{}, CloseChecksRead{}, CloseRoot{}, ConflictConfirmDone{}, ControllerMemoryGuardKill{},
+		CutoverMergerRepair{}, DaemonBooted{}, DefectReport{}, DefectWithdrawal{},
+		DispatchApprovalMoved{}, DispatchArtifact{}, DispatchAskClosed{}, DispatchAskOpened{}, DispatchAskReply{},
+		DispatchAskRestored{}, DispatchCheckState{}, DispatchClaim{}, DispatchConsumerPosition{}, DispatchIssue{},
+		DispatchResultChanged{}, EntrySweep{}, ForeignIssue{}, ForwardMergeComputed{}, GateAboveDispatch{},
+		GateRegistered{}, GateRequestFound{}, HandoffComplete{}, Handover{}, LingerDeadline{}, LingerExpired{},
+		ListenerWake{}, MemoryGuardKill{}, MergeQueueReadDone{}, MergeRead{}, MergeSnapshotRead{}, MergeUnread{},
+		OlderPluginTask{}, OwedPass{}, OwnersAcceptanceRepair{}, P0BoundChanged{}, PendingBasisRead{}, PlanGiven{}, PodBackstopDue{},
+		ProjectResumed{}, ProjectUpdated{}, PullRequestBranchReadDone{}, PullRequestChecks{}, PullRequestClosed{},
+		PullRequestConflictSeen{}, PullRequestDequeued{}, PullRequestDraft{}, PullRequestLinkReadDone{},
+		PullRequestMergeStateUnread{}, PullRequestMergeability{}, PullRequestMerged{}, PullRequestMissing{},
+		PullRequestOpened{}, PullRequestReview{}, PullRequestReviewRequests{}, PullRequestStreamRead{},
+		PullRequestSynchronized{}, PullRequestUnwatched{}, Push{}, RankDecisionRead{}, RankExpired{},
+		ReconcileTick{}, ReparentRead{}, RestartPhase{}, RetroBoundEnded{}, RetroReport{},
+		SessionLost{}, SessionStoreFault{}, SignOff{}, SignalDeadline{}, TaskConfirmed{}, TaskJoined{},
+		TaskStopped{}, VolumeNearFull{}, WaitDeclared{}, WaitDue{}, WaitNews{},
+	}
+}
+
+var owned = []engine.Owned{
+	engine.Own[PlanGiven](OwnerWorkflow, engine.Judge),
+
+	engine.Own[BackwardMove](OwnerWorkflow, engine.RetryUnspent),
+	engine.Own[CheckReport](OwnerWorkflow, engine.RetryUnspent),
+	engine.Own[CloseRoot](OwnerWorkflow, engine.RetryUnspent),
+	engine.Own[GateRegistered](OwnerWorkflow, engine.RetryUnspent),
+	engine.Own[HandoffComplete](OwnerWorkflow, engine.RetryUnspent),
+	engine.Own[ListenerWake](OwnerWorkflow, engine.RetryUnspent),
+	engine.Own[PendingBasisRead](OwnerWorkflow, engine.RetryUnspent),
+	engine.Own[PodBackstopDue](OwnerWorkflow, engine.RetryUnspent),
+	engine.Own[RetroReport](OwnerWorkflow, engine.RetryUnspent),
+	engine.Own[SignOff](OwnerWorkflow, engine.RetryUnspent),
+	engine.Own[TaskJoined](OwnerWorkflow, engine.RetryUnspent),
+	engine.Own[TaskStopped](OwnerWorkflow, engine.RetryUnspent),
+
+	engine.Own[ChildAdoption](OwnerAdmission, engine.Final),
+	engine.Own[DispatchConsumerPosition](OwnerAdmission, engine.Final),
+	engine.Own[ForeignIssue](OwnerAdmission, engine.Final),
+	engine.Own[Handover](OwnerAdmission, engine.Final),
+	engine.Own[LingerDeadline](OwnerAdmission, engine.Final),
+	engine.Own[OwedPass](OwnerAdmission, engine.Final),
+	engine.Own[P0BoundChanged](OwnerAdmission, engine.Final),
+	engine.Own[ProjectResumed](OwnerAdmission, engine.Final),
+	engine.Own[ProjectUpdated](OwnerAdmission, engine.Final),
+	engine.Own[RankDecisionRead](OwnerAdmission, engine.Final),
+	engine.Own[RankExpired](OwnerAdmission, engine.Final),
+	engine.Own[SignalDeadline](OwnerAdmission, engine.Final),
+	engine.Own[TaskConfirmed](OwnerAdmission, engine.Final),
+
+	engine.Own[DispatchClaim](OwnerMirror, engine.Final),
+
+	engine.Own[BasePush](OwnerWorkflow, engine.Final),
+	engine.Own[BasisChangesRead](OwnerWorkflow, engine.Final),
+	engine.Own[CatchUpApplied](OwnerWorkflow, engine.Final),
+	engine.Own[CheckBound](OwnerWorkflow, engine.Final),
+	engine.Own[CheckLookEnded](OwnerWorkflow, engine.Final),
+	engine.Own[CheckWakeDue](OwnerWorkflow, engine.Final),
+	engine.Own[ClaimFailed](OwnerWorkflow, engine.Final),
+	engine.Own[ClaimLaunched](OwnerWorkflow, engine.Final),
+	engine.Own[ClaimReady](OwnerWorkflow, engine.Final),
+	engine.Own[ClaimWriteRefused](OwnerWorkflow, engine.Final),
+	engine.Own[CloseChecksRead](OwnerWorkflow, engine.Final),
+	engine.Own[ConflictConfirmDone](OwnerWorkflow, engine.Final),
+	engine.Own[ControllerMemoryGuardKill](OwnerWorkflow, engine.Final),
+	engine.Own[CutoverMergerRepair](OwnerWorkflow, engine.Final),
+	engine.Own[DaemonBooted](OwnerWorkflow, engine.Final),
+	engine.Own[DefectReport](OwnerWorkflow, engine.Final),
+	engine.Own[DefectWithdrawal](OwnerWorkflow, engine.Final),
+	engine.Own[DispatchApprovalMoved](OwnerWorkflow, engine.Final),
+	engine.Own[DispatchArtifact](OwnerWorkflow, engine.Final),
+	engine.Own[DispatchAskClosed](OwnerWorkflow, engine.Final),
+	engine.Own[DispatchAskOpened](OwnerWorkflow, engine.Final),
+	engine.Own[DispatchAskReply](OwnerWorkflow, engine.Final),
+	engine.Own[DispatchAskRestored](OwnerWorkflow, engine.Final),
+	engine.Own[DispatchCheckState](OwnerWorkflow, engine.Final),
+	engine.Own[DispatchIssue](OwnerWorkflow, engine.Final),
+	engine.Own[DispatchResultChanged](OwnerWorkflow, engine.Final),
+	engine.Own[EntrySweep](OwnerWorkflow, engine.Final),
+	engine.Own[ForwardMergeComputed](OwnerWorkflow, engine.Final),
+	engine.Own[GateAboveDispatch](OwnerWorkflow, engine.Final),
+	engine.Own[GateRequestFound](OwnerWorkflow, engine.Final),
+	engine.Own[LingerExpired](OwnerWorkflow, engine.Final),
+	engine.Own[MemoryGuardKill](OwnerWorkflow, engine.Final),
+	engine.Own[MergeQueueReadDone](OwnerWorkflow, engine.Final),
+	engine.Own[MergeRead](OwnerWorkflow, engine.Final),
+	engine.Own[MergeSnapshotRead](OwnerWorkflow, engine.Final),
+	engine.Own[MergeUnread](OwnerWorkflow, engine.Final),
+	engine.Own[OlderPluginTask](OwnerWorkflow, engine.Final),
+	engine.Own[OwnersAcceptanceRepair](OwnerWorkflow, engine.Final),
+	engine.Own[PullRequestBranchReadDone](OwnerWorkflow, engine.Final),
+	engine.Own[PullRequestChecks](OwnerWorkflow, engine.Final),
+	engine.Own[PullRequestClosed](OwnerWorkflow, engine.Final),
+	engine.Own[PullRequestConflictSeen](OwnerWorkflow, engine.Final),
+	engine.Own[PullRequestDequeued](OwnerWorkflow, engine.Final),
+	engine.Own[PullRequestDraft](OwnerWorkflow, engine.Final),
+	engine.Own[PullRequestLinkReadDone](OwnerWorkflow, engine.Final),
+	engine.Own[PullRequestMergeStateUnread](OwnerWorkflow, engine.Final),
+	engine.Own[PullRequestMergeability](OwnerWorkflow, engine.Final),
+	engine.Own[PullRequestMerged](OwnerWorkflow, engine.Final),
+	engine.Own[PullRequestMissing](OwnerWorkflow, engine.Final),
+	engine.Own[PullRequestOpened](OwnerWorkflow, engine.Final),
+	engine.Own[PullRequestReview](OwnerWorkflow, engine.Final),
+	engine.Own[PullRequestReviewRequests](OwnerWorkflow, engine.Final),
+	engine.Own[PullRequestStreamRead](OwnerWorkflow, engine.Final),
+	engine.Own[PullRequestSynchronized](OwnerWorkflow, engine.Final),
+	engine.Own[PullRequestUnwatched](OwnerWorkflow, engine.Final),
+	engine.Own[Push](OwnerWorkflow, engine.Final),
+	engine.Own[ReconcileTick](OwnerWorkflow, engine.Final),
+	engine.Own[ReparentRead](OwnerWorkflow, engine.Final),
+	engine.Own[RestartPhase](OwnerWorkflow, engine.Final),
+	engine.Own[RetroBoundEnded](OwnerWorkflow, engine.Final),
+	engine.Own[SessionLost](OwnerWorkflow, engine.Final),
+	engine.Own[SessionStoreFault](OwnerWorkflow, engine.Final),
+	engine.Own[VolumeNearFull](OwnerWorkflow, engine.Final),
+	engine.Own[WaitDeclared](OwnerWorkflow, engine.Final),
+	engine.Own[WaitDue](OwnerWorkflow, engine.Final),
+	engine.Own[WaitNews](OwnerWorkflow, engine.Final),
+}
+
+var FactOwners = sync.OnceValues(func() (*engine.Owners, error) {
+	vocabulary := Vocabulary()
+	kinds := make([]engine.Kind, len(vocabulary))
+	for i, fact := range vocabulary {
+		kinds[i] = engine.KindOf(fact)
+	}
+	return engine.NewOwners(kinds, owned)
+})

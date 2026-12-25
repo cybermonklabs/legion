@@ -16,20 +16,15 @@ func TestUpgradeDropsOldFaultCopiesWithoutDroppingAgentNotices(t *testing.T) {
 		lane, kind string
 		kept       bool
 	}{
-		{"controller_notice", "architect-stalled", false},
-		{"controller_notice", "intake-gave-up", false},
 		{"controller_notice", "provider-errors", false},
-		{"controller_notice", "memory-guard-kill", false},
-		{"controller_notice", "core-obligation-controller", false},
-		{"controller_notice", "claim-write-refused", false},
-		{"controller_notice", "pod-wait-held", false},
-		{"controller_notice", "update-stalled", false},
-		{"controller_notice", "workspace-kept", false},
-		{"controller_notice", "workspace-taken", false},
-		{"controller_notice", "workspace-no-reader", false},
+		{"controller_notice", "merge-unread", false},
 		{"notice", "provider-errors", false},
 		{"notice", "event-given-up", true},
 		{"notice", "claim-write-refused", true},
+		{"notice", "closed-check-failed", true},
+		{"notice", "merge-unread", true},
+		{"notice", "production-check-held", true},
+		{"notice", "workspace-no-reader", true},
 		{"controller_notice", "held", true},
 	}
 	ids := make([]int64, len(cases))

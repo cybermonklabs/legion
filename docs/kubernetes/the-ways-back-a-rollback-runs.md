@@ -29,11 +29,6 @@ A version does not say which release added a migration: one that landed late can
 The ways back run newest first, whatever the version: in the reverse of the order the store applied the migrations, `order by applied_at desc, version desc` on `schema_version`.
 `Migrate` applies the migrations a store lacks in version order, each in a transaction of its own (`internal/store/store.go`), so this order takes the store back the way it came, and two migrations recorded at one moment come off the higher version first.
 
-Before you roll back to a release without failed architect rechecks, let the current daemon deliver its `architect-stalled` and `core-obligation-config` rows of kind `notice`.
-After you stop the daemon, run [`architect_recheck_way_back.sql`](../../packages/daemon/internal/store/architect_recheck_way_back.sql) with `<PROJECT>` set to that project's key.
-It removes queued rechecks the earlier daemon cannot decode.
-It leaves other projects, ordinary starts and controller notices unchanged.
-
 Before you roll back to a release without `event-given-up` notices, let the current daemon deliver those rows of kind `notice`.
 The underlying `intake_failures` records remain readable.
 Do not recreate the retired controller notices.

@@ -18,16 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 )
 
-// The idle release takes an issue's pod only when the read of its work (ReadWork, which a role's
-// shim and the pod's launcher make in the issue's own working copy) finds none. A task's working
-// copy is another jj workspace of the same clone, beside the issue's (ProvisionTask), and what its
-// agent writes there is on no remote until the agent pushes it. WorkRevset counts the working copy
-// of every workspace of the clone (working_copies()), so the read made in the issue's own working
-// copy lists an edit jj recorded in the task's working copy, and the release keeps the pod for it.
-//
-// The fault it catches is a read of the issue's own working copy alone (its control: @ in place of
-// working_copies() in WorkRevset), which answers that the pod holds no work and lets the release
-// delete it with the task's edit on its disk.
 func TestAnUnpushedEditInATasksWorkingCopyHoldsTheIdleRelease(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -43,7 +33,6 @@ func TestAnUnpushedEditInATasksWorkingCopyHoldsTheIdleRelease(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ProvisionTask(%s): %v", branch, err)
 	}
-	// read is the release's read, made in the issue's own working copy.
 	read := func() (changed bool, work []string) {
 		t.Helper()
 		_, changed, work, err := ReadWork(func(args ...string) (string, error) {
@@ -58,8 +47,6 @@ func TestAnUnpushedEditInATasksWorkingCopyHoldsTheIdleRelease(t *testing.T) {
 		t.Fatalf("the read before the task's edit says changed %v and lists %v, want no work: the task's working copy starts at its branch as origin has it", changed, work)
 	}
 
-	// The task's agent edits a file of its working copy, and the next jj command it runs there
-	// records the edit in that working copy's commit.
 	if err := os.WriteFile(filepath.Join(task.Dir, "edit.txt"), []byte("the task's unpushed edit\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -114,14 +101,6 @@ func TestReadWorkFailsClosedOnLaterSideHeadHistoryError(t *testing.T) {
 	requireRevsetFilesPrivateAndRemoved(t, f.revsetFiles)
 }
 
-// One operation can leave thousands of side heads, as an import of many of a role's branches does,
-// and the read names each of them in the revisions it hands jj: the evolution log's, the query of
-// origin at their making, the work's and the work's heads(). Linux refuses an execve argument of
-// more than 32 pages, 128 KiB on 4 KiB pages, which a revset of some 2,430 commit_id() terms
-// passes. The read must still answer the edited working copy, and list it, every retained side
-// head and the unpushed parent under one of them, while it hands no process an argument past that
-// limit, whatever the host's pages, and keeps each such revision in a file only its owner reads,
-// gone once the read returns.
 func TestReadWorkListsEverySideHeadPastTheArgumentLimit(t *testing.T) {
 	t.Parallel()
 	issue, err := Provision(context.Background(), newLocalRunner(t), provisionRequest(t))
@@ -157,9 +136,6 @@ func TestReadWorkListsEverySideHeadPastTheArgumentLimit(t *testing.T) {
 	requireRevsetFilesPrivateAndRemoved(t, w.revsetFiles)
 }
 
-// The heads of the listed work are the read's last jj command, and it can fail after the work list
-// answered: the read then answers nothing, never the work jj listed before Git's walk took out what
-// origin holds, and leaves no revision-set file behind.
 func TestReadWorkFailsClosedOnLaterWorkHeadsError(t *testing.T) {
 	t.Parallel()
 	issue, err := Provision(context.Background(), newLocalRunner(t), provisionRequest(t))
@@ -171,7 +147,6 @@ func TestReadWorkFailsClosedOnLaterWorkHeadsError(t *testing.T) {
 		t.Fatal(err)
 	}
 	unavailable := errors.New("the read of the work's heads failed after the work list answered")
-	// Of the revisions the read takes from a file, only the heads of the work open with heads().
 	w := &revsetArgWatch{dir: issue.Dir, fail: func(revision string) error {
 		if strings.HasPrefix(revision, "heads(") {
 			return unavailable
@@ -189,13 +164,6 @@ func TestReadWorkFailsClosedOnLaterWorkHeadsError(t *testing.T) {
 	requireRevsetFilesPrivateAndRemoved(t, w.revsetFiles)
 }
 
-// retainSideHeads gives the issue's shared clone count side heads over main, each a commit with a
-// description of its own that no working copy, bookmark or tag reaches, and an unpushed parent
-// under the first, and answers every commit it made. Thousands of `jj new`s would take a minute, so
-// one git fast-import writes the commits on local branches, one jj import takes them in, and the
-// bookmarks' deletion leaves each a visible head, as a role's `jj new <base>` over its change leaves
-// one. jj's evolution log names that import as the operation that made each, and origin's refs
-// reached none of them there.
 func retainSideHeads(t *testing.T, issue Workspace, count int) []string {
 	t.Helper()
 	base := commitOf(t, issue.Clone, "main@origin")
@@ -225,12 +193,6 @@ func retainSideHeads(t *testing.T, issue Workspace, count int) []string {
 	return made
 }
 
-// revsetArgWatch runs each command of a read with the real tools, in the read's workspace dir and
-// under the package's fixture environment, and keeps what the tests hold the read to: the first
-// argument the kernel refuses on a 4 KiB-page host (tooLongArg), whatever the host's own pages,
-// each revision-set file a command named as it was while the command ran, and the longest revision
-// such a file gave a command. Where fail answers an error for the revision a file gives a command,
-// that error is the command's answer and the command does not run.
 type revsetArgWatch struct {
 	dir         string
 	fail        func(revision string) error
@@ -267,12 +229,8 @@ func (w *revsetArgWatch) run(args ...string) (string, error) {
 	return RunCommand(context.Background(), procgroup.NoReaper, testTimeout, time.Now(), setupEnvironment(), w.dir, nil, args)
 }
 
-// maxArgBytes is Linux's limit on one execve argument, its trailing NUL included, on a host with
-// 4 KiB pages: 32 pages (MAX_ARG_STRLEN). The tests hold the read to it whatever the host's pages.
 const maxArgBytes = 32 * 4096
 
-// tooLongArg is the first of args, the arguments of the command argv names, that is longer than
-// maxArgBytes with its NUL, as an error that wraps E2BIG, the kernel's refusal of it, or nil.
 func tooLongArg(argv, args []string) error {
 	for i, arg := range args {
 		if size := len(arg) + 1; size > maxArgBytes {
@@ -282,9 +240,6 @@ func tooLongArg(argv, args []string) error {
 	return nil
 }
 
-// splitRevsetFiles is args less each --config-file option, the files those options name, and each
-// of those files as it is now, for a command that may take its revision from a revset alias such a
-// file declares rather than from an argument.
 func splitRevsetFiles(args []string) (argv, configs []string, files []sideHeadArgFile, err error) {
 	for i := 0; i < len(args); i++ {
 		if args[i] == "--config-file" && i+1 < len(args) {
@@ -304,15 +259,11 @@ func splitRevsetFiles(args []string) (argv, configs []string, files []sideHeadAr
 	return argv, configs, files, nil
 }
 
-// sideHeadArgFile is a revision-set file a command named and its mode while the command ran.
 type sideHeadArgFile struct {
 	path string
 	mode os.FileMode
 }
 
-// requireRevsetFilesPrivateAndRemoved fails t unless the read's commands named at least one
-// revision-set file (files), each was a regular file only its owner could read or write while its
-// command ran, and none is left after the read, whether its command answered or failed.
 func requireRevsetFilesPrivateAndRemoved(t *testing.T, files []sideHeadArgFile) {
 	t.Helper()
 	if len(files) == 0 {
@@ -328,18 +279,12 @@ func requireRevsetFilesPrivateAndRemoved(t *testing.T, files []sideHeadArgFile) 
 	}
 }
 
-// sideHeadArgFixture answers the side-head classification's jj commands. Replies vary with the
-// commits and operations in each command so a command that drops some of them cannot be hidden by
-// a canned answer for the whole repository.
 type sideHeadArgFixture struct {
 	candidates, want  []string
 	created, heldAt   map[string]string
 	checked           map[string]bool
 	laterHistoryError error
 
-	// revsetFiles is each revision-set file a command named, as it was while the command ran, and
-	// evolved whether the evolution log has answered, after which laterHistoryError fails the
-	// historical origin query.
 	revsetFiles []sideHeadArgFile
 	evolved     bool
 }
@@ -369,8 +314,6 @@ func newSideHeadArgFixture(groups int) *sideHeadArgFixture {
 	return f
 }
 
-// sideHeadArgWorkingCopy is the commit of the working copy the fixture's read snapshots, which
-// holds a change.
 const sideHeadArgWorkingCopy = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
 
 var (
@@ -381,8 +324,6 @@ var (
 )
 
 func (f *sideHeadArgFixture) run(args ...string) (string, error) {
-	// The read may hand jj a revision through an alias that a configuration file of its own
-	// declares rather than in argv, so each reply reads the revision with those aliases resolved.
 	argv, configs, files, err := splitRevsetFiles(args)
 	if err != nil {
 		return "", err
@@ -391,11 +332,13 @@ func (f *sideHeadArgFixture) run(args ...string) (string, error) {
 		return "", errors.New("fixture expected a jj command")
 	}
 	f.revsetFiles = append(f.revsetFiles, files...)
-	// Model the kernel's refusal on 4 KiB pages even when the test runs on a host of larger ones.
 	if err := tooLongArg(argv, args); err != nil {
 		return "", err
 	}
 	i := slices.Index(argv, "-r")
+	if argv[0] == "jj" && len(argv) > 2 && argv[1] == "op" && argv[2] == "log" {
+		return "", nil
+	}
 	if argv[0] != "jj" || i < 0 || i+1 == len(argv) {
 		return "", errors.New("fixture expected a jj command with a revision argument")
 	}
@@ -406,6 +349,8 @@ func (f *sideHeadArgFixture) run(args ...string) (string, error) {
 	switch {
 	case argv[1] == "log" && rev == "@":
 		return sideHeadArgWorkingCopy + " false", nil
+	case argv[1] == "log" && rev == "@ & (::("+originRevset+"))":
+		return "", nil
 	case argv[1] == "log" && rev == sideHeadCandidates:
 		return strings.Join(f.candidates, "\n"), nil
 	case argv[1] == "evolog":
@@ -467,10 +412,6 @@ func (f *sideHeadArgFixture) run(args ...string) (string, error) {
 	}
 }
 
-// sideHeadArgResolve is raw, the revision a jj command names, or, where raw is the name of a revset
-// alias that a configuration file the command names declares, that alias's definition. The fixture
-// reads files of revset aliases alone, each name and definition a quoted string, and refuses any
-// other line, whose setting its replies would not model.
 func sideHeadArgResolve(raw string, configs []string) (string, error) {
 	aliases := map[string]string{}
 	for _, path := range configs {
@@ -502,13 +443,8 @@ func sideHeadArgResolve(raw string, configs []string) (string, error) {
 	return raw, nil
 }
 
-// SnapshotTaskWorkingCopies takes each task's working-copy lock without waiting before running the
-// snapshotting jj log in that directory. When another holder keeps the lock (for example, an
-// in-flight ProvisionTask checkout), the read fails without running jj in that working copy, so
-// the caller answers no read and keeps the pod. Once the holder lets go, the snapshot succeeds and
-// releases the lock again.
+//nolint:paralleltest // asserts the flock is free right after SnapshotTaskWorkingCopies releases it; a parallel test that forks a child while the lock file is open gives that child a copy of the open file until it execs, so the flock can outlive the snapshot's close.
 func TestSnapshotTaskWorkingCopiesFailsWithoutWaitingWhenTaskCopyLockIsHeld(t *testing.T) {
-	// Not parallel: asserts the flock is free right after SnapshotTaskWorkingCopies releases it; a parallel test that forks a child while the lock file is open gives that child a copy of the open file until it execs, so the flock can outlive the snapshot's close.
 	ctx := context.Background()
 	run := newLocalRunner(t)
 	req := provisionRequest(t)

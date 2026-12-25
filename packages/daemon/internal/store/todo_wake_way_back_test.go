@@ -15,9 +15,6 @@ import (
 
 const todoWakeWayBackSQL = "todo_wake_way_back.sql"
 
-// With the project's daemon stopped, the way back releases only that project's held controller
-// todo notices. It keeps each event's issue, payload and original due time; other projects,
-// notice kinds and already-released rows remain byte-for-byte unchanged. Repeating it is a no-op.
 func TestTheTodoWakeWayBackReleasesOnlyItsProjectsHeldTodosAtTheirOriginalDue(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -37,12 +34,13 @@ func TestTheTodoWakeWayBackReleasesOnlyItsProjectsHeldTodosAtTheirOriginalDue(t 
 		return row
 	}
 	todo := record.ControllerNotice{Kind: record.TodoNotice}
-	first := insert("LEGION-1", todo, at, record.TodoHeldAt)
-	second := insert("LEGION-2", todo, at.Add(5*time.Second), record.TodoHeldAt)
+	heldAt := time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC)
+	first := insert("LEGION-1", todo, at, heldAt)
+	second := insert("LEGION-2", todo, at.Add(5*time.Second), heldAt)
 	unchanged := []record.OutboxRow{
-		insert("OTHER-1", todo, at, record.TodoHeldAt),
-		insert("LEGIONX-1", todo, at, record.TodoHeldAt),
-		insert("LEGION-3", record.ControllerNotice{Kind: record.TickNotice}, at, record.TodoHeldAt),
+		insert("OTHER-1", todo, at, heldAt),
+		insert("LEGIONX-1", todo, at, heldAt),
+		insert("LEGION-3", record.ControllerNotice{Kind: record.TickNotice}, at, heldAt),
 		insert("LEGION-4", todo, at, at.Add(30*time.Second)),
 		insert("LEGION-5", todo, at, at.Add(time.Minute)),
 		insert("LEGION-6", record.Notice{Kind: "held", Role: claim.RoleArchitect, Reason: "waiting"}, at, record.CatchUpHeldAt),
@@ -56,8 +54,6 @@ func TestTheTodoWakeWayBackReleasesOnlyItsProjectsHeldTodosAtTheirOriginalDue(t 
 		}
 		return got
 	}
-	// Capture jsonb's stored representation before the SQL, rather than compare its key order
-	// with the encoder's input bytes.
 	for i, row := range unchanged {
 		unchanged[i] = read(row)
 	}

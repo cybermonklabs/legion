@@ -1,0 +1,14 @@
+-- 20261224053600_agent_conversations_start_estimated.up.sql — mark each conversation whose start
+-- the boot's restore estimated, so the session's first registration replaces the estimate with its
+-- own time. Every row recorded before holds no estimate.
+--
+-- The way back is the one transaction that closes this header, its last paragraph
+-- (migrations.WayBack), run with the daemon stopped: it drops the column, with the row
+-- schema_version records for this migration. The release before names every agent_conversations
+-- column it reads and writes, so it boots with the column in place or gone.
+--
+-- begin;
+-- alter table agent_conversations drop column if exists start_estimated;
+-- delete from schema_version where version = 20261224053600;
+-- commit;
+alter table agent_conversations add column start_estimated boolean not null default false;

@@ -11,23 +11,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 )
 
-// The rule of who approved reads Dispatch's record of the review, never its reason: a review is
-// Dispatch's carry of an earlier approval where its `carries_version` is set, whatever its reason
-// says, so the words of a carry's reason with the key present and null, or with no key at all (a
-// review stored before Dispatch recorded carries), are no carry, and a carry whose reason says
-// anything else is one. An approval opens a gate where its actor is a
-// `user` that names an id and its kind is `person` or absent, the default of Dispatch's column;
-// any other kind, the empty one a null or no string reads as among them, opens nothing, and so does
-// a `user` with no id, which names no person. A person's approval can open the gate whether it
-// is the original approval or a carry.
 func TestTheRuleOfWhoApprovedReadsDispatchsRecordNotTheReason(t *testing.T) {
 	t.Parallel()
 	smoke := dispatch.Actor{Kind: "user", ID: "smoke"}
 	const carryWords = "Carried forward from the approval of version 1: the server-owned attributes of its ask blocks, which hold no answer, were the whole change since it."
 	for _, tc := range []struct {
-		name   string
-		review DispatchArtifact
-		opens  bool
+		name         string
+		review       DispatchArtifact
+		opens, carry bool
 	}{
 		{name: "the words of a carry with carries_version present and null are no carry",
 			review: DispatchArtifact{Kind: DispatchArtifactApproved, Actor: smoke, Reason: carryWords, ReviewKind: new("person"), CarryKnown: true},
@@ -37,7 +28,7 @@ func TestTheRuleOfWhoApprovedReadsDispatchsRecordNotTheReason(t *testing.T) {
 			opens:  true},
 		{name: "other words with carries_version set are a carry",
 			review: DispatchArtifact{Kind: DispatchArtifactApproved, Actor: smoke, Reason: "Approved", ReviewKind: new("person"), CarriesVersion: new(1), CarryKnown: true},
-			opens:  true},
+			opens:  true, carry: true},
 		{name: "a user's approval with no kind key opens",
 			review: DispatchArtifact{Kind: DispatchArtifactApproved, Actor: smoke, CarryKnown: true},
 			opens:  true},
@@ -56,6 +47,9 @@ func TestTheRuleOfWhoApprovedReadsDispatchsRecordNotTheReason(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := tc.review.OpensGate(); got != tc.opens {
 				t.Errorf("OpensGate() = %t, want %t", got, tc.opens)
+			}
+			if got := tc.review.CarriesVersion != nil; got != tc.carry {
+				t.Errorf("carries a version = %t, want %t", got, tc.carry)
 			}
 		})
 	}

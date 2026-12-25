@@ -3,10 +3,8 @@ package daemon
 import (
 	"context"
 	"errors"
-	"fmt"
 	"path/filepath"
 	"reflect"
-	"strings"
 	"testing"
 	"time"
 
@@ -16,30 +14,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// The tests of new work on a closed issue whose work merged (D17 of the done-by-checks plan, Task
-// 13) through the daemon's workflow: a request applied through the engine and admission as the
-// daemon applies an event, the merge read it queues run by the daemon's outbox runner against a
-// Dispatch and a GitHub of the test's own, the fact that read carries back, the controller's tick,
-// and the outbox's close of a tree. Each drives an mnwRig (merged_new_work_rig_test.go).
-
-// A merged child of a tree that runs, whose record holds no row of its merge (NONE): a whole-tree
-// clear before this release deleted its pull request row and kept no clock. A real Dispatch holds
-// its merged pull request #41, attributed to it, and a check of it that runs after the merge, so
-// Dispatch's results route compares that check with the merge. A person's todo waits for the merge
-// read and re-enters nothing. The read finds its one candidate through the results route: the
-// merge commit's pull request, which GitHub's stand-in lists and then answers merged from the
-// child's branch. That merge starts one next change of the child in its tree, carrying the
-// person's request, with the merge's snapshot saved and its gate kept.
 func TestAClearedMergedChildRecoversItsMergeFromDispatch(t *testing.T) {
 	t.Parallel()
 	d := newMNWDispatchWithMerge(t)
@@ -52,8 +35,6 @@ func TestAClearedMergedChildRecoversItsMergeFromDispatch(t *testing.T) {
 	r.waits(mnwChild, 1, record.RequesterPerson)
 
 	r.readMerge(mnwChild, 20)
-	// The change waits at admitted until admission's pass, which follows Dispatch's delivery rank,
-	// has the rank it asked for: its answer starts the change's first phase.
 	r.ranked()
 
 	got := r.started(mnwChild, 2, record.RequesterPerson)
@@ -64,9 +45,6 @@ func TestAClearedMergedChildRecoversItsMergeFromDispatch(t *testing.T) {
 	if after := r.gates(mnwChild); !reflect.DeepEqual(after, gates) {
 		t.Fatalf("%s's gate after its next change started = %v, want the approved design %v", mnwChild, after, gates)
 	}
-	// The todo queued no child-status (r.waits). The one that stands now is the start of the change's
-	// first phase, which every child that takes a slot is told with (ChildStartedNotice); a re-entry
-	// would add its own beside it.
 	if told := r.noticed(mnwChild, "child-status"); told != 1 {
 		t.Fatalf("child-status notices of %s = %d, want one, the start of its change's first phase: a re-entry adds another", mnwChild, told)
 	}
@@ -78,15 +56,6 @@ func TestAClearedMergedChildRecoversItsMergeFromDispatch(t *testing.T) {
 	}
 }
 
-// The same child with no trace of its merge anywhere: no row of the record, no link, and no result
-// of Dispatch's names it (NONE). The controller's todo takes no re-entry and starts nothing: the
-// child waits at done for its merge read, whose search reads the child's links and results once
-// each, finds no candidate, and tells the controller at once (one merge-unread notice). Then the
-// controller's ticks run across two UTC days. The first tick of each day adds one merge-unread
-// notice, and no later tick of the day adds another. No tick sends a GET to Dispatch or GitHub,
-// queues no stage of the read and asks no refresh: the read stays unread as its search left it.
-// Each notice is counted where the controller receives it, on its role topic at Envoy's publish
-// route through the daemon's own publisher (withEnvoy), and none goes to the child's architect.
 func TestAClearedMergedChildWithNoTraceWaitsUnread(t *testing.T) {
 	t.Parallel()
 	board := &mergeReadBoard{outboxDispatch: &outboxDispatch{}, reads: map[string]int{}}
@@ -96,35 +65,13 @@ func TestAClearedMergedChildWithNoTraceWaitsUnread(t *testing.T) {
 	r.liveTree(mnwSeq, mnwSeq)
 	gates := r.gates(mnwChild)
 	gets := func() int { return board.counted("issue") + board.counted("results") + github.count("") }
-	architect, err := claim.NewToken(mnwToken, mnwChild, claim.RoleArchitect)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Each check reports before the test stops, so a notice on the wrong topic fails both the count
-	// and the architect's topic in one run.
-	controllerTold := func(want int, when, why string) {
+	architectTold := func() {
 		t.Helper()
-		delivered := r.delivered(mnwMergeUnread)
-		if len(delivered) != want {
-			t.Errorf("merge-unread notices the controller's role topic took %s = %d, want %d: %s", when, len(delivered), want, why)
+		if got := r.noticed(mnwChild, "merge-unread"); got != 1 {
+			t.Errorf("queued notices on %s = %d, want one architect notice", mnwChild, got)
 		}
-		for _, notice := range delivered {
-			if notice.Kind != record.MergeUnreadNotice || !strings.Contains(notice.Reason, mnwChild) {
-				t.Errorf("a notice the controller took %s is of kind %s and reads %q, want kind %s naming %s", when, notice.Kind, notice.Reason,
-					record.MergeUnreadNotice, mnwChild)
-			}
-			if kept := r.retained(notice.Key); notice.Reason != kept.Reason {
-				t.Errorf("a merge-unread notice the controller took %s reads %q, want the reason queued for it, %q", when, notice.Reason, kept.Reason)
-			}
-		}
-		if standing := r.standing(mnwMergeUnread); standing != 0 {
-			t.Errorf("merge-unread controller notice rows standing %s = %d, want none: each is published", when, standing)
-		}
-		if onArchitect := r.envoy.acceptedOn(notify.RoleTopicPrefix + string(architect)); len(onArchitect) != 0 {
-			t.Errorf("%s's architect's role topic took %+v %s, want nothing: merge-unread is the controller's", mnwChild, onArchitect, when)
-		}
-		if t.Failed() {
-			t.FailNow()
+		if got := r.delivered("merge-unread"); len(got) != 0 {
+			t.Errorf("the controller received %v, want no merge-read fault", got)
 		}
 	}
 
@@ -140,7 +87,7 @@ func TestAClearedMergedChildWithNoTraceWaitsUnread(t *testing.T) {
 		t.Fatalf("the search read Dispatch's issue %d and results %d times and sent GitHub %d GETs, want one of each read and no GET",
 			board.counted("issue"), board.counted("results"), github.count(""))
 	}
-	controllerTold(1, "once the search ended", "one, at once")
+	architectTold()
 
 	sent := gets()
 	start := r.clock()
@@ -151,8 +98,7 @@ func TestAClearedMergedChildWithNoTraceWaitsUnread(t *testing.T) {
 			r.tick()
 			r.turn()
 		}
-		controllerTold(1+day, fmt.Sprintf("after the ticks of day %d (%s)", day, midnight.Format(time.DateOnly)),
-			"one at once and one for each day's first tick")
+		architectTold()
 	}
 	if gets() != sent {
 		t.Fatalf("the ticks of two days sent %d GETs to Dispatch and GitHub, want none", gets()-sent)
@@ -167,12 +113,6 @@ func TestAClearedMergedChildWithNoTraceWaitsUnread(t *testing.T) {
 	}
 }
 
-// The same child waits unread in a real Dispatch: a person's todo, and a search that read its
-// links and results and found nothing. Then the person links its merged pull request #44 on the
-// issue, and Dispatch's event of the edit reaches the daemon. The read's next try reads the links
-// from Dispatch once more, replays no results read, and reads the new candidate from GitHub's
-// stand-in, which answers it merged from the child's branch. Its merge starts the child's next
-// change, carrying the person's request, with the merge's snapshot saved and its gate kept.
 func TestALinkEndsTheWaitOfAClearedMergedChild(t *testing.T) {
 	t.Parallel()
 	d := newMNWDispatch(t)
@@ -208,19 +148,8 @@ func TestALinkEndsTheWaitOfAClearedMergedChild(t *testing.T) {
 	}
 }
 
-// mnwHolder is a closed root of the rename case, whose pull request row holds the number the
-// renamed root's row named under the new name, so the rename deletes that row.
 const mnwHolder = "ACME-9"
 
-// A closed root whose record holds only a retained pull request row, #7 on the repository's old
-// name, which the record names closed. GitHub's stand-in answers #7 merged. The rename pass writes
-// the new name over the old one and deletes that row, because another closed root's row holds #7
-// under the new name: the rename collides on the repository and the number
-// (record.RenameIssueRepository), and the deletion keeps the row's clock under the new name, and
-// the root's class stays PARTIAL. No snapshot, production check, link or Dispatch result names it.
-// A person's todo queues the merge read, whose one candidate is the kept clock. The GitHub read
-// finds the merge, which starts one next change of the root, carrying the person's request, with
-// its gate kept and the merge's snapshot saved under the new name.
 func TestARenamedAwayRowStillFindsItsMerge(t *testing.T) {
 	t.Parallel()
 	const from = "acme/gizmos"
@@ -292,19 +221,12 @@ func TestARenamedAwayRowStillFindsItsMerge(t *testing.T) {
 	}
 }
 
-// A merged root closed and lingered, and its linger's close reserved the tree's cleanup and
-// retired the architect, but the runtime's release of the tree failed, so the cleanup stands
-// reserved and unconfirmed. A person's todo starts the root's next change, which waits at admitted
-// as a queued root: no slot, no launch, and the reservation stands, since nothing cancels it. The
-// release then succeeds, the close confirms the cleanup, and still nothing launches in that epoch.
-// The next admission pass promotes the root: the tree's next epoch opens, and the architect's start
-// launches it bound to that epoch.
 func TestAReservedCleanupFinishesBeforeReopenLaunches(t *testing.T) {
 	t.Parallel()
 	github := newNextBranchGitHub(t, map[string]string{"main": nextBaseHead, claim.IssueBranch(mnwRoot): nextMergedHead}, nil)
 	r := newMNWRig(t, &outboxDispatch{issue: dispatch.Issue{Key: mnwRoot, Status: "todo", HandedOver: true, Labels: []string{dispatch.LegionLabel}}},
 		github.url)
-	trees, err := store.Open(r.ctx, r.pool.Config().ConnString())
+	trees, err := testpg.OpenStore(r.ctx, r.pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
@@ -347,8 +269,6 @@ func TestAReservedCleanupFinishesBeforeReopenLaunches(t *testing.T) {
 		}
 	}
 
-	// The tree runs: its root in implementing, its lifecycle open at epoch 1, its architect launched
-	// on a session it registered.
 	root := mnwIssue(mnwRoot, mnwRoot, nil, phase.Implementing, "in_progress", mnwSeq)
 	r.transact(func(ctx context.Context, tx pgx.Tx) error {
 		_, err := recordtest.SeedAt(ctx, tx, r.records, root, phase.Implementing)
@@ -370,8 +290,6 @@ func TestAReservedCleanupFinishesBeforeReopenLaunches(t *testing.T) {
 		t.Fatalf("register the architect: %v", err)
 	}
 
-	// The root closes at its merge and lingers, and its linger expires while the runtime's release of
-	// the tree fails: the close reserves the cleanup and retires the architect, and the cleanup waits.
 	root.Phase, root.Status, root.DispatchStatus, root.LingerUntil = phase.Done, "done", "done", new(r.clock().Add(-time.Minute))
 	r.transact(func(ctx context.Context, tx pgx.Tx) error {
 		if _, err := recordtest.SeedAt(ctx, tx, r.records, root, phase.Done); err != nil {
@@ -392,9 +310,6 @@ func TestAReservedCleanupFinishesBeforeReopenLaunches(t *testing.T) {
 	reserved("after the close whose release failed")
 	before := launches()
 
-	// A person's todo: the root's next change waits at admitted as a queued root. Admission's pass
-	// follows Dispatch's delivery rank, so the rank the todo's pass asked for is answered here: the
-	// pass its answer runs reaches the root, and the reserved cleanup is what holds it.
 	r.apply("dispatch", mnwMove(mnwRoot, "", "todo", mnwSeq+1, "person"))
 	r.ranked()
 	got := r.started(mnwRoot, 2, record.RequesterPerson)
@@ -412,7 +327,6 @@ func TestAReservedCleanupFinishesBeforeReopenLaunches(t *testing.T) {
 		t.Fatalf("the architect launched %d times while its tree's cleanup stood reserved, want none", launches()-before)
 	}
 
-	// The release succeeds: the reserved cleanup confirms, and nothing launches in its epoch.
 	rt.FailCleanupTree(nil)
 	for range 10 {
 		if !lifecycle().CleanupConfirmedAt.IsZero() {
@@ -428,9 +342,6 @@ func TestAReservedCleanupFinishesBeforeReopenLaunches(t *testing.T) {
 		t.Fatalf("the architect launched %d times in the epoch whose cleanup confirmed, want none", launches()-before)
 	}
 
-	// The next admission pass promotes the root: its tree's next epoch opens, and the architect
-	// launches bound to it. Where the tick's pass asked for the delivery rank again, the pass its
-	// answer runs is the one that promotes.
 	r.tick()
 	r.ranked()
 	for range 5 {

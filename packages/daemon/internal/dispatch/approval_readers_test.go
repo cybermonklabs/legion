@@ -17,23 +17,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/testgolden"
 )
 
-// updateApprovalReads makes TestBaselineApprovalReadReplaysTheCapturedAnswers write
-// daemon-approval-reads.json rather than require it.
 var updateApprovalReads = flag.Bool("update", false, "rewrite packages/contracts/fixtures/approval-readers/daemon-approval-reads.json")
 
-// approvalReaderFixtures is packages/contracts/fixtures/approval-readers from this package: the
-// answers Dispatch's own routes gave about a document's reviews and approval, which
-// TestTheApprovalReaderFixturesAreThisBuildsAnswers in packages/envoy/internal/dispatch/api
-// captures, and what this client sent for them and read of them.
 var approvalReaderFixtures = filepath.Join("..", "..", "..", "contracts", "fixtures", "approval-readers")
 
 const carriedReason = "Carried forward from the approval of version 1: this version's text is that version's, unchanged."
 
-// approvalReaderAnswers is one captured fixture's answers, by scenario, each the bytes Dispatch
-// answered (indented by the capture).
 func approvalReaderAnswers(t *testing.T, name string) map[string]json.RawMessage {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join(approvalReaderFixtures, name))
@@ -47,8 +40,6 @@ func approvalReaderAnswers(t *testing.T, name string) map[string]json.RawMessage
 	return answers
 }
 
-// sentRequest is what one request of the client looked like to the server that took it: its
-// method, path, query, headers and how many body bytes it carried.
 type sentRequest struct {
 	Method    string            `json:"method"`
 	Path      string            `json:"path"`
@@ -57,7 +48,6 @@ type sentRequest struct {
 	BodyBytes int               `json:"body_bytes"`
 }
 
-// recordedRequest is r as the server took it.
 func recordedRequest(t *testing.T, r *http.Request) sentRequest {
 	t.Helper()
 	var body bytes.Buffer
@@ -71,7 +61,6 @@ func recordedRequest(t *testing.T, r *http.Request) sentRequest {
 	return sentRequest{Method: r.Method, Path: r.URL.EscapedPath(), Query: r.URL.RawQuery, Headers: headers, BodyBytes: body.Len()}
 }
 
-// replayServer serves one captured body at a time at any path, and keeps each request it took.
 type replayServer struct {
 	mu       sync.Mutex
 	body     []byte
@@ -97,7 +86,6 @@ func newReplayServer(t *testing.T) *replayServer {
 	return server
 }
 
-// serve makes body the answer of every later request, and answers the requests taken so far.
 func (s *replayServer) serve(body []byte) []sentRequest {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -106,7 +94,6 @@ func (s *replayServer) serve(body []byte) []sentRequest {
 	return taken
 }
 
-// withEveryReview is body, a captured review list, with change applied to each review.
 func withEveryReview(t *testing.T, body []byte, change func(review map[string]any)) []byte {
 	t.Helper()
 	var reviews []map[string]any
@@ -123,8 +110,6 @@ func withEveryReview(t *testing.T, body []byte, change func(review map[string]an
 	return changed
 }
 
-// approvalRead is what TestBaselineApprovalReadReplaysTheCapturedAnswers records of one read: the
-// request the client sent, the Approval it decoded and the verdicts that Approval gives.
 type approvalRead struct {
 	Request                sentRequest `json:"request"`
 	Approval               Approval    `json:"approval"`
@@ -138,20 +123,6 @@ type approvalRead struct {
 	} `json:"changes_requested_latest"`
 }
 
-// The baseline daemon's approval read (D1 of the approval reader inventory) is the read the
-// deployed daemon makes: HTTPClient.Approval sends GET /api/v1/artifacts/{id} with no query, no
-// body and exactly the headers Accept, Accept-Encoding, Authorization and User-Agent, so no new
-// parameter or capability header asks Dispatch for another shape. It replays every answer
-// Dispatch's route gave in the capture (v1-artifact.json): a person's own approval, an approval
-// Dispatch carried to a later version, a plan review's, a stale approval, a request for changes,
-// an open request and a draft. None of them carries current_sha256 or digest_owed, so each
-// approval stands by today's rule, approved at its latest version, and the carried one stands as
-// a person's own does, told apart by its carries_version (Approval.CarriesVersion), never by its
-// reason. Each answer with carried_from_version (a version on the carried approval, null on every
-// other) and with members no release names, on the approval and on the document, decodes to the
-// same Approval: json.Unmarshal ignores what the client does not declare.
-// daemon-approval-reads.json holds each request and decode, which -update writes and which a
-// later Dispatch must still give this client.
 func TestBaselineApprovalReadReplaysTheCapturedAnswers(t *testing.T) {
 	t.Parallel()
 	answers := approvalReaderAnswers(t, "v1-artifact.json")
@@ -160,7 +131,7 @@ func TestBaselineApprovalReadReplaysTheCapturedAnswers(t *testing.T) {
 		t.Fatalf("the captured artifact reads are %v, want %v", scenarios, want)
 	}
 	server := newReplayServer(t)
-	client := New(server.URL, BearerTransport(dispatchToken, server.Client().Transport))
+	client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, server.Client().Transport))
 	read := func(t *testing.T, id string, body []byte) (Approval, sentRequest) {
 		t.Helper()
 		server.serve(body)
@@ -191,7 +162,7 @@ func TestBaselineApprovalReadReplaysTheCapturedAnswers(t *testing.T) {
 		"awaiting":          {state: "awaiting", latest: 1, askID: "00000000-0000-4000-8000-000000000010", waits: "human"},
 		"draft":             {state: "draft", latest: 1},
 	}
-	allowed := []string{"Accept", "Accept-Encoding", "Authorization", "User-Agent"}
+	allowed := []string{"Accept", "Accept-Encoding", "Authorization", DaemonContractHeader, "User-Agent"}
 	reads := map[string]approvalRead{}
 	for _, scenario := range scenarios {
 		t.Run(scenario, func(t *testing.T) {
@@ -275,16 +246,6 @@ func TestBaselineApprovalReadReplaysTheCapturedAnswers(t *testing.T) {
 		"go test ./internal/dispatch/ -run '^TestBaselineApprovalReadReplaysTheCapturedAnswers$' -update, only where the change is this client's own")
 }
 
-// The baseline daemon's review reads (D2 of the approval reader inventory): HTTPClient.Reviews
-// and ApprovedVersionBefore read GET /api/v1/artifacts/{id}/reviews into its version, state,
-// actor, reason, time, kind and carries_version (Review.Kind, CarriesVersion and CarryKnown), and
-// leave the rest undecoded. So each review list Dispatch's route gave in the capture
-// (v1-reviews.json) decodes to the same reviews, and ApprovedVersionBefore finds the same version
-// a person approved before the one asked about and passes over the same approvals below it that
-// are no person's (Review.ByPerson: the session's plan review of version 1), with
-// carried_from_version on each review (the approved version on the carried one, null on every
-// other) and a member no release names. The carried review keeps its actor, alice, and its
-// reason, and the baseline tells it from her own act by its carries_version alone.
 func TestBaselineReviewsAcceptCarryProvenance(t *testing.T) {
 	t.Parallel()
 	answers := approvalReaderAnswers(t, "v1-reviews.json")
@@ -293,7 +254,7 @@ func TestBaselineReviewsAcceptCarryProvenance(t *testing.T) {
 		t.Fatalf("the captured review lists are %v, want %v", scenarios, want)
 	}
 	server := newReplayServer(t)
-	client := New(server.URL, BearerTransport(dispatchToken, server.Client().Transport))
+	client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, server.Client().Transport))
 	at := func(seconds int) time.Time {
 		return time.Date(2000, 1, 1, 0, 0, seconds, 0, time.UTC)
 	}
@@ -301,9 +262,7 @@ func TestBaselineReviewsAcceptCarryProvenance(t *testing.T) {
 	sessionsPlanReview := Review{Version: 1, State: "approved", Actor: Actor{Kind: "session", ID: "session-0123456789abcdef"}, At: at(11),
 		Kind: new("plan_review"), CarryKnown: true}
 	wants := map[string]struct {
-		reviews []Review
-		// before is the version ApprovedVersionBefore is asked about, approved the version it
-		// answers, and passed the approvals it passes over as no person's.
+		reviews          []Review
 		before, approved int
 		passed           []Review
 	}{

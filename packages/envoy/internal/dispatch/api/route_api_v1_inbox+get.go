@@ -10,10 +10,8 @@ var _ = declareRoute(routeDecl{
 	Method:  http.MethodGet,
 	Pattern: "/api/v1/inbox",
 	Auth:    authAny,
-	Description: "List open asks on open issues and project documents the caller can read. " +
-		"On closed issues, list only open asks that the project's verified Legion daemon opened. " +
-		"Order by resolved issue priority (unset last), then by whose turn it is (person before agent), then by latest activity (newest first). " +
-		"Filter by project with ?project= and by the person the ask waits on with ?assignee=me|unassigned|<email>." +
+	Sight:   sightUntilPrivate,
+	Description: "Open asks, ordered by the priority the ask's issue resolves to (its own, else that of the nearest issue above it that has one; none last), then by whose turn it is (the person's before the agent's), then by the latest activity, newest first; with no ?assignee= every open ask on an open issue or on a project document, of the projects the caller reads, whoever it waits on: the read filters by no caller unless ?assignee=me. ?project= and ?assignee=me|unassigned|<email> filter on the person each ask waits on, resolved as the ask is read: the person named at creation or handed to later, then the issue's assignee, then the project's default assignee (unassigned is every ask nobody waits on; an email nobody has signed in with is 400 ASSIGNEE_NOT_ALLOWED)." +
 		" For an ask on an issue, the issue object has the issue key, title, and assignee. assignee=me uses " +
 		"the caller's email. An email matches asks waiting on that person. Every project names a default " +
 		"assignee, so unassigned matches no asks. An ask on an issue carries approval_gate: the root's " +

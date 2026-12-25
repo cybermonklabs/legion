@@ -11,26 +11,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// ClearGeneration empties the facts one generation of issue owns (record.Store.ClearGeneration):
-// a merged or closed pull request, the last generation's reading of a still-open one, its design
-// gates, and each role's handoff, review rounds, verdict and summary. If the clear deletes gate
-// rows of issue, the empty set of design-gate documents is queued for it, due at now
-// (publishEmptied). issue is the record as tx holds it.
-//
-// It and ClearTreeGeneration are the only callers that clear a generation: one issue's, for an
-// adopted member and a re-entered child, or a whole tree's, for a re-admitted root. The record
-// owns the statements, and each takes the one forget as an input it requires (forgetSuperseded),
-// which it runs over every decision kept on a cleared issue and every changes request the outbox
-// holds on one while the issue's gates still stand, so each one that is no longer the person's
-// word is deleted before the clear deletes the gate that records what took its place. Asked after
-// the clear, a gate that is gone or new would make the decision read as the person's word again: a
-// person who requested changes and then approved the latest version as their hand-over would send
-// the new architect, or the controller, to revise the spec they approved. That holds as much for a
-// request still queued, for the tree's architect while its pod is released or relaunching or for
-// the controller while no session holds its claim, as for a kept one: its delivery asks the gates
-// as they stand when it runs (the daemon's readNoticeTree and controllerNotice).
 func (e *Engine) ClearGeneration(ctx context.Context, tx pgx.Tx, issue record.Issue, now time.Time) error {
-	emptied, err := e.store.ClearGeneration(ctx, tx, issue, e.forgetSuperseded)
+	emptied, err := e.store.ClearGeneration(ctx, tx, issue, e.dropSupersededChanges)
 	if err != nil {
 		return err
 	}
@@ -43,13 +25,8 @@ func (e *Engine) ClearGeneration(ctx context.Context, tx pgx.Tx, issue record.Is
 	return nil
 }
 
-// ClearTreeGeneration empties them for every issue of tree, and forgets first as ClearGeneration
-// says. A root set back to todo starts a new generation of the whole tree, and its children
-// carried the old one's pull request, gate and handoffs into it — a child re-entered at the new
-// generation read a handoff of the last. generation is the generation the root, tree, leaves
-// (record.Store.ClearTreeGeneration).
 func (e *Engine) ClearTreeGeneration(ctx context.Context, tx pgx.Tx, tree string, generation uint64, now time.Time) error {
-	emptied, err := e.store.ClearTreeGeneration(ctx, tx, tree, generation, e.forgetSuperseded)
+	emptied, err := e.store.ClearTreeGeneration(ctx, tx, tree, generation, e.dropSupersededChanges)
 	if err != nil {
 		return err
 	}
@@ -73,20 +50,6 @@ func (e *Engine) ClearTreeGeneration(ctx context.Context, tx pgx.Tx, tree string
 	return nil
 }
 
-// rereadLinks queues, in the transaction of the clear of issue's generation (ClearGeneration,
-// ClearTreeGeneration, and the start of a next change: StartNextChange), the read of each pull
-// request issue links (record.PullRequestLinkRead), in its own repository, marked as the clear's
-// read (record.PullRequestLinkRead.Cleared): the clear deletes the row of each linked pull request
-// that merged or closed in the old run and keeps its link (dispatch://INFRA-5910 decision 23), and
-// a link whose pull request the record holds no row of is a read still owed, which holds the close
-// (setHolds). The read records the pull request only where GitHub shows it open, for the new run
-// (pullRequestLinkRead, D3): one reopened since the clear joins the new run's set, and a merge or a
-// close the clear deleted is the earlier run's and does not come back, so no leave of the new run
-// opens the check of a merge of the old one. Such a read records nothing of its pull request and
-// marks the link read (record.PullRequestLink.ClearedRead), so a link whose pull request merged or
-// closed in an earlier run holds nothing of the next run's close. A link refused as a fork's or
-// another issue's is read again by nothing, since its read records nothing (it stays refused); one
-// held refused as unserved or unreadable is read again, as at each change of the issue's links.
 func (e *Engine) rereadLinks(ctx context.Context, tx pgx.Tx, issue string) error {
 	links, err := e.store.PullRequestLinksOf(ctx, tx, issue)
 	if err != nil {
@@ -103,27 +66,6 @@ func (e *Engine) rereadLinks(ctx context.Context, tx pgx.Tx, issue string) error
 	return nil
 }
 
-// forgetSuperseded is the forget a clear is handed (record.KeptForget), over the engine's store
-// and gated steps: ForgetSuperseded of owed, the decisions kept on the cleared issues, and
-// dropSupersededChanges of queued, the changes requests the outbox holds on them. A clear names
-// nothing to an architect, so the gates ForgetSuperseded read for a task's text are dropped.
-func (e *Engine) forgetSuperseded(ctx context.Context, tx pgx.Tx, tree string, owed record.KeptDecisions,
-	queued []record.QueuedChanges) error {
-	if _, err := ForgetSuperseded(ctx, tx, e.store, e.cfg.Steps, tree, owed); err != nil {
-		return err
-	}
-	return e.dropSupersededChanges(ctx, tx, tree, queued)
-}
-
-// dropSupersededChanges deletes in tx each changes request of queued, on issues of tree, that the
-// person's approval followed (Store.DropOutboxRows), asked as its delivery would ask it
-// (NoticeSuperseded) of the gates of the issue it was made on, read in one read, and writes one
-// line for each once tx commits, naming the approved version. A request no approval followed
-// stays, and is delivered as it would have been, asked again then of the gates as they stand. A
-// runner that holds the lease of a row it deletes reads the row gone in the snapshot it asks the
-// gates in, and finishes it unpublished (the daemon's stillOwed, which its readNoticeTree and
-// controllerNotice read); one already past that read publishes, as it would publish a request
-// whose approval committed after its read.
 func (e *Engine) dropSupersededChanges(ctx context.Context, tx pgx.Tx, tree string, queued []record.QueuedChanges) error {
 	if len(queued) == 0 {
 		return nil

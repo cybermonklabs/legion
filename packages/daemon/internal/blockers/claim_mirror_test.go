@@ -10,11 +10,11 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// claimOf is the claim the mirror holds for key: its holder and the sequence it was seen at.
 func claimOf(t *testing.T, rows []record.DispatchIssueRow, key string) (string, int64) {
 	t.Helper()
 	for _, row := range rows {
@@ -26,8 +26,6 @@ func claimOf(t *testing.T, rows []record.DispatchIssueRow, key string) (string, 
 	return "", 0
 }
 
-// An issue event that shows the claim writes it at the event's sequence; one from a Dispatch that
-// did not send it leaves the claim the row holds.
 func TestMirrorWritesTheClaimAnIssueEventShows(t *testing.T) {
 	pool := migratedPool(t)
 	records := record.NewStore()
@@ -54,10 +52,6 @@ func TestMirrorWritesTheClaimAnIssueEventShows(t *testing.T) {
 	}
 }
 
-// Dispatch's issue.claimed and issue.released move the claim of a mirrored issue and nothing else
-// of its row, and a claim event older than the claim held changes nothing. One for an issue the
-// mirror has no row of makes no row, but is kept: the issue's own older event, delivered after it,
-// shows that claim rather than the older one it carries.
 func TestMirrorWritesTheClaimOfAClaimEvent(t *testing.T) {
 	pool := migratedPool(t)
 	records := record.NewStore()
@@ -92,8 +86,6 @@ func TestMirrorWritesTheClaimOfAClaimEvent(t *testing.T) {
 	}
 }
 
-// The boot listing and the periodic turn's re-read each show the claim, and write it behind its
-// fence: a view older than a claim event already applied leaves that claim.
 func TestTheBootListingAndTheTickReReadWriteTheClaim(t *testing.T) {
 	pool := migratedPool(t)
 	records := record.NewStore()
@@ -133,9 +125,6 @@ func TestTheBootListingAndTheTickReReadWriteTheClaim(t *testing.T) {
 	}
 }
 
-// A claim that names no actor is unknown wherever the daemon reads it: Dispatch's listing showing
-// one leaves the stored claim, as an issue event carrying the same claim does (intake's
-// issueEventClaim), rather than writing it as nobody.
 func TestAClaimNamingNoActorIsUnknownOnAReadAsOnAnEvent(t *testing.T) {
 	actorless := map[string]any{"actor": map[string]any{"kind": "user"}}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -145,7 +134,7 @@ func TestAClaimNamingNoActorIsUnknownOnAReadAsOnAnEvent(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	listed, err := dispatch.New(server.URL, dispatch.BearerTransport("token", nil)).ListIssues(context.Background(), testProject, nil)
+	listed, err := dispatch.New(server.URL, dispatchtest.Contract, dispatch.BearerTransport("token", nil)).ListIssues(context.Background(), testProject, nil)
 	if err != nil {
 		t.Fatalf("list issues: %v", err)
 	}

@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
@@ -41,11 +42,6 @@ func refusalWorkflow(pool *store.Pool, log *slog.Logger) *workflowRuntime {
 	return &workflowRuntime{pool: pool, records: records, log: log, handlers: []intake.Handler{engine}}
 }
 
-// toldNew hands w the refusal r while the test holds the lock every fact applies under
-// (intake.SerializeFacts), and returns once the apply that call started has ended: the apply runs
-// on a goroutine of its own (applySessionFact), so it waits on the held lock, the test lets the
-// lock go, and then takes it itself, which it is granted only once that apply's transaction has
-// ended. What the outbox holds after it is what the telling wrote.
 func toldNew(t *testing.T, pool *store.Pool, w *workflowRuntime, r supervise.WriteRefusal) {
 	t.Helper()
 	held := holdFactLock(t, pool)
@@ -61,16 +57,8 @@ func toldNew(t *testing.T, pool *store.Pool, w *workflowRuntime, r supervise.Wri
 	}
 }
 
-// toldAgainWithin is how long toldAgain watches for a fact transaction of a refusal told again. An
-// apply of a new key waits on the held lock within milliseconds (toldNew), so a second with no
-// waiter is an apply that took no fact transaction.
 const toldAgainWithin = time.Second
 
-// toldAgain hands w the refusal r, which the records hold as applied already, while the test holds
-// the lock every fact applies under: the workflow reads the fact as applied (intake.Applied) and
-// opens no fact transaction, so nothing waits on the held lock. A claim whose every write is
-// refused tells the same refusal at each probe interval, and an apply of each would hold the
-// daemon's fact lock for nothing.
 func toldAgain(t *testing.T, pool *store.Pool, w *workflowRuntime, r supervise.WriteRefusal) {
 	t.Helper()
 	held := holdFactLock(t, pool)
@@ -90,13 +78,11 @@ func TestARefusedClaimWriteIsToldOnce(t *testing.T) {
 		name                 string
 		issue                string
 		role                 claim.Role
-		store                string // the refused store call, "" for PutClaim
+		store                string
 		sqlstate, constraint string
-		err                  error  // the refusal, nil for the one the SQLSTATE and the constraint make
-		architect            string // whose architect topic hears it; "" for none
-		// says and saysNot are words the notice's reason holds, and words it does not hold, beyond
-		// the words every row's reason holds.
-		says, saysNot []string
+		err                  error
+		architect            string
+		says, saysNot        []string
 	}{
 		{name: "a phase worker's claim", issue: "LEGION-1", role: claim.RoleImplementer, sqlstate: "23514", constraint: checkConstraint, architect: "LEGION-1"},
 		{name: "the tree root's architect's own claim", issue: "LEGION-1", role: claim.RoleArchitect, sqlstate: "23514", constraint: checkConstraint},
@@ -113,8 +99,7 @@ func TestARefusedClaimWriteIsToldOnce(t *testing.T) {
 			ctx := context.Background()
 			records := record.NewStore()
 			noticeTree(t, pool, records, false)
-			// A controller notice is published only to a registered controller session that holds
-			st, err := store.Open(ctx, pool.Config().ConnString())
+			st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
 			if err != nil {
 				t.Fatalf("open the store: %v", err)
 			}
@@ -229,8 +214,13 @@ func TestARefusedClaimWriteIsToldOnce(t *testing.T) {
 			if addressed := strings.Contains(notice.Reason, "Architect:"); addressed != (tc.architect != "") {
 				t.Errorf("the notice's reason addresses an architect: %t, want %t, as an architect is told:\n%s", addressed, tc.architect != "", notice.Reason)
 			}
+			if tc.architect != "" {
+				if !strings.Contains(notice.Reason, "If a person must decide, open a Dispatch ask") ||
+					strings.Contains(notice.Reason, "send the project's controller") || strings.Contains(notice.Reason, "escalate") || strings.Contains(notice.Reason, "probe interval") {
+					t.Errorf("the notice's reason does not leave the decision with the architect or the person:\n%s", notice.Reason)
+				}
+			}
 
-			// The next generation's refusal is a key of its own, which the new runtime tells.
 			next := refusal
 			next.Claim.Generation = 4
 			toldNew(t, pool, refusalWorkflow(pool, log), next)
@@ -245,7 +235,6 @@ func TestARealConstraintRefusalOfASuspendLeavesTheClaimAndItsProcessAsStored(t *
 	rig := newOwedWriteRig(t, unmeasuredClaimWrite, owedRole{claim.RoleImplementer, supervise.StateIdle})
 	token := rig.token(claim.RoleImplementer)
 
-	// The idle claim holds the enrollment of its process's pod, which a suspension revokes.
 	seeded, found, err := rig.st.ReadClaim(ctx, token)
 	if err != nil || !found {
 		t.Fatalf("read the seeded claim = %v, %v", found, err)
@@ -282,7 +271,7 @@ func TestARealConstraintRefusalOfASuspendLeavesTheClaimAndItsProcessAsStored(t *
 	if !errors.As(err, &refusal) || refusal.Code != "23514" || refusal.ConstraintName != constraint {
 		t.Fatalf("the suspension answered %v, want the server's 23514 naming %s", err, constraint)
 	}
-	machine.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 
 	lines := loggedMessages(t, rig.logs.String(), supervise.RefusedWriteLine)
 	if len(lines) != 1 {
@@ -349,7 +338,7 @@ func TestARealConstraintRefusalOfASuspendLeavesTheClaimAndItsProcessAsStored(t *
 	if err := rig.handle(claim.RoleImplementer, supervise.RequestSuspend{Claim: token, By: supervise.SuspendedByOperator}); err != nil {
 		t.Fatalf("the second suspension answered %v", err)
 	}
-	machine.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 	if held, stored := rig.held(claim.RoleImplementer), rig.stored(claim.RoleImplementer); held != supervise.StateSuspended || stored != supervise.StateSuspended {
 		t.Fatalf("after the second suspension memory reads %s and the row %s, want both suspended", held, stored)
 	}

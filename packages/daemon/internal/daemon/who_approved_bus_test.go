@@ -8,14 +8,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// refusals is every line of the rule of who approved (intake.NotAPersonsApprovalLine) that names
-// a review of artifact on issue.
 func (r *busRig) refusals(issue, artifact string) []map[string]any {
 	return r.lines(intake.NotAPersonsApprovalLine, map[string]any{"issue": issue, "artifact": artifact})
 }
 
-// assertRefused fails the test unless lines is one line naming the review of version by actor
-// (`<kind>:<id>`, "" for nobody), of kind, carrying carries (nil for no carry).
 func assertRefused(t *testing.T, lines []map[string]any, version int, actor, kind string, carries any) {
 	t.Helper()
 	if len(lines) != 1 {
@@ -28,7 +24,6 @@ func assertRefused(t *testing.T, lines []map[string]any, version int, actor, kin
 	}
 }
 
-// todoWrites is how many times the daemon set key to todo on the board.
 func (r *busRig) todoWrites(key string) int {
 	n := 0
 	for _, write := range r.board.writes() {
@@ -39,34 +34,19 @@ func (r *busRig) todoWrites(key string) int {
 	return n
 }
 
-// An approval opens a gate only where Dispatch's record shows a person's approval (actor `user`
-// naming an id, also with a session acting, and kind `person` or no kind), and the daemon reads
-// that record from the event Dispatch stores, not from the envelope.
-// On the test bus, each on a fresh gated root: a stored approval by a session, by an App
-// (`github_app`), of kind `plan_review`, and Dispatch's carry of a `plan_review` leaves the step
-// closed and logs the rule's line naming that review. A person's approval with a session acting
-// opens it, and so does one with no `kind` key. An envelope of a person's approval whose stored
-// event is a session's leaves the step closed and the line names the stored session; and where the
-// two copies differ in `kind` alone, a stored `plan_review` delivered as `person` leaves it closed,
-// naming `plan_review`, and a stored `person` delivered as `plan_review` opens it with no line.
 func TestASessionsOrAnAppsApprovalOpensNoGate(t *testing.T) {
 	t.Parallel()
 	r := newBusRig(t)
 	type gateRow struct {
-		name string
-		// stored is the payload's keys and the actor Dispatch stores; delivered the envelope's,
-		// each over the approval of version 1 by the stored actor (reviewPayload).
-		actor     map[string]any
-		stored    map[string]any
-		delivered map[string]any
-		// deliveredActor is the envelope's actor, the stored one's where nil.
+		name           string
+		actor          map[string]any
+		stored         map[string]any
+		delivered      map[string]any
 		deliveredActor map[string]any
 		version        int
 		opens          bool
-		// refusedKind and refusedCarry are the kind and the carry the rule's line names; no line
-		// for a row that opens.
-		refusedKind  string
-		refusedCarry any
+		refusedKind    string
+		refusedCarry   any
 	}
 	rows := []gateRow{
 		{name: "a session's approval", actor: busSession, version: 1, refusedKind: "person"},
@@ -88,7 +68,6 @@ func TestASessionsOrAnAppsApprovalOpensNoGate(t *testing.T) {
 	roots := make([]string, len(rows))
 	for i := range rows {
 		roots[i] = r.key(i + 1)
-		// Each step stands at version 1; the carry onto version 2 is above it.
 		r.gatedRoot(roots[i], "spec-"+roots[i], 1)
 	}
 	r.boot()
@@ -123,9 +102,6 @@ func TestASessionsOrAnAppsApprovalOpensNoGate(t *testing.T) {
 	}
 }
 
-// A person's direct approval and a carry both open the gate. This is independent of the reason
-// text and of whether a direct approval has an explicit null or an absent carries_version.
-// The gate also stays open if the carry arrives before the version it approves.
 func TestAPersonsApprovalAndItsCarryOpenTheGateRegardlessOfReason(t *testing.T) {
 	t.Parallel()
 	r := newBusRig(t)
@@ -156,14 +132,12 @@ func TestAPersonsApprovalAndItsCarryOpenTheGateRegardlessOfReason(t *testing.T) 
 	for _, key := range keys {
 		r.board.holdDocument("spec-" + key)
 	}
-	// stepAt fails the test unless key's step is open (or closed) at latest version latest.
 	stepAt := func(t *testing.T, key string, open bool, latest int) {
 		t.Helper()
 		if gate := r.gate(key); record.GateOpen(gate) != open || gate.LatestVersion != latest {
 			t.Fatalf("the spec step of %s = %s, want open=%t at version %d", key, gateShown(gate), open, latest)
 		}
 	}
-	// storedAndHandled stores event, publishes it and waits for its floor.
 	storedAndHandled := func(event busEvent) {
 		r.store(event)
 		r.handled(r.publish(event))

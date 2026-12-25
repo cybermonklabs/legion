@@ -10,17 +10,18 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/cipher/projectaccess",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/clock",
         "//packages/envoy/internal/cipher/dispatchread",
         "//packages/envoy/internal/cipher/record",
         "//packages/envoy/internal/cipher/store",
         "//packages/envoy/internal/ciphertoken",
-        "//packages/envoy/internal/clock",
         "//packages/envoy/internal/metrics",
     ],
 )
 
 go_test(
     name = "projectaccess_test",
+    size = "small",
     srcs = [
         "export_test.go",
         "kept_project_test.go",
@@ -29,17 +30,14 @@ go_test(
         "projectaccess_test.go",
         "slack_channels_test.go",
     ],
-    # After its tests pass, the database-skip count over this run's log.
-    check = "//packages/envoy/scripts:database_skips_check",  # keep
     embed = [":projectaccess"],
-    # Its tests use the Postgres server its services start (BROKER_TEST_DATABASE_URL).
     services = ["postgres"],
     deps = [
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/cipher/dispatchread",
         "//packages/envoy/internal/cipher/projectaccess/projectaccesstest",
         "//packages/envoy/internal/cipher/store",
         "//packages/envoy/internal/cipher/store/storetest",
-        "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/testwait",

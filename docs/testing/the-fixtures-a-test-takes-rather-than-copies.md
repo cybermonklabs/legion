@@ -61,14 +61,18 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   A reading that holds such an exported pointer to a value a goroutine still writes must be a snapshot its caller takes, copied while it holds that value's lock.
   The reading stops at 4 KiB as the line prints it, with a mark that says it was cut there.
 
-- A test that checks facts from a guide's committed extract reads it through `packages/daemon/internal/testdoc`, out of its own package directory.
-  `Region` reads the region the extract names by two markers, from the test's own package directory, and fails naming what it cannot find once; `RequireDocFacts` fails naming each fact whose phrase that region does not carry; `RegionBullets` and `BulletNaming` read its list items.
-  It does not decide which facts a region must state, which stays each test's own, and it does not read a list whose shape is its own.
-
 - A fifo that the code under test must replace without opening it for writing is planted with the daemon module's `internal/testfifo`.
   `Plant(t, path, perm)` makes the fifo and holds a reader on it until the test ends, so an open of it for writing returns at once rather than waiting for a reader, and `OpenedForWriting` answers what that reader was shown: POLLHUP once a writer opened and closed the fifo, POLLIN for bytes it wrote, a writer that holds it open, and nothing otherwise, with no clock.
   `Plant` first proves, on a scratch fifo of its own, that a held reader sees a writer's open and nothing before it, and fails the test by name on a kernel where it does not.
   It does not see an open for reading, which shows the reader nothing, and it does not keep a plain open for reading from waiting for a writer: a row whose code must refuse a fifo that it opens keeps the fifo bare and waits for the refusal with `testwait.Receive`, and where the code writes the fifo's path with `programfile.Write`, which holds the fork lock while an open waits, the row's wait is bounded and then gives the fifo both ends, so a regression fails that row and not every later fork (`returnsWithoutAWriter`, `packages/daemon/internal/leakguard/install_scratch_test.go`).
+
+- A test that must show the code under test never opened a path, or opened it, watches it with `packages/envoy/testopen`, which `packages/daemon` imports through its `replace` of `packages/envoy`.
+  `Watch(t, paths...)` puts an inotify watch on the file each path names, and `Opened` answers whether any was opened since the watch began or since it last answered true, from the kernel's own record of the open (an open through another name of the same file counts), whether or not a read then succeeded.
+  It exists on Linux alone; a test that also runs elsewhere makes its other checks there and leaves out the open check (`packages/daemon/internal/config`'s `opensOf`).
+  It counts opens only (`IN_OPEN`), not reads, writes or a stat, and it does not say which path was opened.
+  Once a watched file is moved (the watch then follows the file and no longer the path), its last name goes with nothing holding it open, its file system is unmounted, or the kernel drops events, `Opened` answers an error that names why from then on, never "no open".
+  It follows the file, not the path, so a path that comes to name another file with none of those events goes unseen with no error: an unlink while another name or an open descriptor still holds the file, a parent directory renamed, a symlink re-pointed, or a mount over the path.
+  So a test keeps a control that opens each watched path by name after the code under test ran (`TestAStepStartsWithItsRoleFilesWhileLegionYAMLStillSetsRolePromptFiles` opens each of its four).
 
 - A fixture that runs git or jj takes its runner and its `init` argv from `packages/daemon/internal/fixturegit`.
   `Runner` holds the test and the child's whole environment — `Isolated(t, home)` is the usual one — and runs one command four ways: `Run` trimmed, `Raw` untrimmed, `Out` for standard output alone, and `Try` for a caller that keeps the error.
@@ -109,13 +113,38 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   `Bound` gives the op a row sends a short bound of its own for the rest of the test, so a row that uses it is not parallel; `Ended`, `NamesTheBound` and `Gone` read the row's verdict.
   A new act that waits on the pane user gets a row of each helper through it.
 
+- Every go command a test or test helper starts in `packages/daemon`, `packages/envoy` or `packages/envoy/infra` goes through `packages/envoy/testgo`'s `Output`, so go's standard error reaches the test's output as go writes it.
+  A command whose output a test only buffers shows nothing until it returns, and a module download that stalls into the test's timeout never returns: the timeout's panic loses the buffer, and the log does not name the download.
+  `Output` returns standard output alone and refuses a command whose `Stdout` or `Stderr` is set; a failure names the command and carries both streams.
+  It is a public, standard-library-only package, so `packages/daemon` imports it through its existing replacement of `../envoy`.
+  The file-backed exception is `countedCommand` in `packages/envoy/internal/dispatch/pmdoc/counted_work_test.go`, which keeps stdout and stderr in separate files: its wait ends when go exits even while a process go started still holds those descriptors, where pipes keep a wait open until the last holder closes them.
+  The deliberate timeout fixture `packages/envoy/internal/dispatch/specgraph/testdata/gotest/cases/child/child_test.go` keeps its own go command because the command's timeout behavior is its subject.
+  This rule covers tests and test helpers, not production programs, standalone developer tools or the repository's other Go modules.
+
 - An in-test `go build` in `packages/envoy` goes through `internal/cmdtest`: `Build`, `BuildStamped`, or `BuildCommand` for a build that needs a directory, a target, flags or an environment of its own.
-  One body holds `ENVOY_TEST_GO_OVERLAY`, the output and the failure; the overlay that variable names must be an absolute path, because a build whose `Dir` is another directory reads it from there.
+  One body holds `ENVOY_TEST_GO_OVERLAY`, the output and the failure, and runs the build through `testgo.Output`; the overlay that variable names must be an absolute path, because a build whose `Dir` is another directory reads it from there.
   Each build is made once per test process and shared by every test that asks for the same one, in a directory `cmdtest.Main` makes and removes, so a package that builds a command runs its tests through it: `func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }`, or `cmdtest.Run` around another harness's `Main`.
   Under Bazel a target hands its tests the commands it declares through `ENVOY_TEST_BINARIES`: one `{command, binaries}` object or an array of them, each command once.
   A configured manifest refuses a command or flags it does not name, and an `Env` or overlay, and never runs the host go, so the target stays in the sandbox and Bazel can reuse its result.
   A `go build` that produces no binary, such as a compile check of a generated module, is not a build of this kind, and neither is one that takes no `testing.TB`: `infra/internal/pulumitest/pulumitest.go` builds the test binary's own plugin once per binary, under a `sync.Once` and removed by its `Main`, and returns an error rather than failing a test.
-  `internal/dispatch/pmdoc` runs `go list`, `go test -c`, and counted children rather than `go build`, so it uses `countedCommand`.
+  Both still run go through `testgo.Output`.
+
+- A Bun or Node test or test helper that starts go takes `goOutput`, `goOutputSync` or `goSpawnSync` from `@legion/test-fixtures/go-command`: go's standard error reaches the test's output as go writes it, stdout stays separate, and a failure names the command and carries both streams.
+  `goOutput` returns a promise and runs under Node as well as Bun, because Playwright loads the Dispatch e2e harness under Node; `goOutputSync` needs Bun and takes stdin and an environment for a caller that cannot wait on a promise.
+  `goSpawnSync`, which `goOutputSync` runs, throws nothing: it answers go's exit code or the signal that ended it, its stdout and its kept stderr, for a caller that reads how go ended.
+  An abort of `goOutput`'s `signal` sends go SIGINT and waits for go to exit, so a stopped stack start waits for its build to stop.
+  This rule covers the helpers in dispatch, envoy-client and pi-legion, and the tests in `scripts/e2e/lib`, independently of the Go directories above.
+  One exception is `packages/dispatch/e2e/harness-bus.ts`, which starts `flock` rather than go to serialize its natsd build across runs of one checkout.
+  Another is a go command under a part's bound, which runs through `spawnWithin` or `spawnWithinAsync` (`packages/test-fixtures/src/row-clock.ts`).
+  Their bound kills go, and the failure that names the part carries the last 64 KiB of what go wrote on standard error before the kill.
+  The third is `packages/pi-legion/scripts/skill-scenarios/daemon-pane.ts`, whose runs set `quiet`: go's standard error then reaches only what the run answers and the error a failure throws.
+  `quiet` fits a caller whose own standard error is part of what it answers, such as the skill-scenario rig's panes, and gives up what this rule is for: a download that stalls shows nothing until go exits.
+
+- A test that starts the Envoy listener as a process takes `packages/envoy/internal/listenertest`: `Binary` builds it through `cmdtest.BuildCommand` with the tags and `-X` assignments the test gives, and `Start` starts it on a port the test holds (`cmdtest.HoldPort`, `ENVOY_LISTEN_FD`), with its log, signal and wait.
+  No listener creates a bucket it copies, so `Start` first gives the server every one (`Provision`, as `envoy-infra buckets` does before a deployment's first listener), and `Options.Unprovisioned` starts the listener on the server as the test left it.
+  `StartStandIn` is a session in consumer delivery that answers each relay frame by a rule the test gives (`Done`, `Received`, `Nak`, `Nothing`, or a function of the frame) and counts the frames and the replies it sent.
+  `Control` is the client of the observation build's control server (the tag `envoy_observation_test`), which holds the listener at its named barriers and reads its ordered stream of events.
+  `cmd/listener`'s own `sessionStandIn` stays for that package's in-process rigs, and a listener the test runs in its own process, from the package's handlers, takes none of this.
 
 - A peer that is not there is the module's `internal/testport`: `Refused(t)` is a loopback address whose port the test holds bound, never listening, until it ends, so every dial to it is refused and no other program can bind the port, with or without `SO_REUSEADDR` or `SO_REUSEPORT`.
   It replaces the address of a server or listener the test closed: a freed port is any program's to take, so another process can bind it and accept a dial the test expects refused, and can answer a dial meant for the closed server, HTTP included.

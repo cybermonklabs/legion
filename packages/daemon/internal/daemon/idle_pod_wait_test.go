@@ -9,18 +9,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// startWaitsForPod queues a start of role on the rig's issue as a try of the outbox leaves it when
-// the issue's pod was built before role (the outbox's roleWaitsForItsPod): its awaits_pod_since is
-// the moment that try ended (record.Store.RetryOutbox), its last error begins with
-// pods.StartWaitsForPodPrefix, and it is due again in an hour.
 func (r *idleRig) startWaitsForPod(t *testing.T, role claim.Role) {
 	t.Helper()
 	r.startWaitsForPodClaim(t, role, "")
 }
 
-// startWaitsForPodClaim is startWaitsForPod for a start whose row names the claim named, "" for
-// none. A named claim runs in its own slot (claim.Token.Slot), which can be no role's
-// (`implementer-2`).
 func (r *idleRig) startWaitsForPodClaim(t *testing.T, role claim.Role, named claim.Token) {
 	t.Helper()
 	if _, err := r.pool.Exec(context.Background(), `insert into outbox (kind, issue, payload, attempts, next_at, last_error, awaits_pod_since)
@@ -33,9 +26,6 @@ func (r *idleRig) startWaitsForPodClaim(t *testing.T, role claim.Role, named cla
 	}
 }
 
-// refusePodHolds has pool's database refuse every new hold streak (pod_holds), as a store that
-// fails the write does, until the func it answers lifts the refusal. pool must be a database of the
-// test's own (isolatedOutboxPool), since the trigger stays on it.
 func refusePodHolds(t *testing.T, pool *store.Pool) (lift func()) {
 	t.Helper()
 	ctx := context.Background()

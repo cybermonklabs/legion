@@ -8,8 +8,6 @@ import (
 	"testing"
 )
 
-// reviewRecord is what the rule of who approved reads of a decoded review fact: Dispatch's record
-// of the review's kind and carry, and whether the review opens a gate and is a carry.
 type reviewRecord struct {
 	Kind           *string
 	CarriesVersion *int
@@ -29,7 +27,6 @@ func (r reviewRecord) String() string {
 	return fmt.Sprintf("{kind %s, carries_version %s (key sent %t), opens a gate %t, a carry %t}", kind, carries, r.CarryKnown, r.OpensGate, r.Carry)
 }
 
-// recordOfReview is the record of fact, which must be a review: an approval or a changes request.
 func recordOfReview(t *testing.T, fact Fact) reviewRecord {
 	t.Helper()
 	review, ok := fact.(DispatchArtifact)
@@ -40,8 +37,6 @@ func recordOfReview(t *testing.T, fact Fact) reviewRecord {
 		OpensGate: review.OpensGate(), Carry: review.CarriesVersion != nil}
 }
 
-// withPayloadKey is event, a Dispatch event as its feed answers it, with key of its payload set to
-// value; the payload must hold key, so that one key's value is the whole change.
 func withPayloadKey(t *testing.T, event []byte, key string, value json.RawMessage) []byte {
 	t.Helper()
 	return editedJSON(t, event, func(fields map[string]any) {
@@ -53,20 +48,6 @@ func withPayloadKey(t *testing.T, event []byte, key string, value json.RawMessag
 	})
 }
 
-// A review event's fact carries Dispatch's record of the review from the event's payload, read
-// alike from the event as Dispatch's feed stores it (DecodeDispatchEvent) and from the envelope
-// that delivered it, on every captured shape (testdata/dispatch-readback/README): `kind` as it
-// stands, nil only where the payload holds no `kind` key, which reads as `person`, the default of
-// Dispatch's column (the shape of a Dispatch before review kinds, captured from a real one, and the
-// envelope of testdata/dispatch captured before `kind`); `carries_version` null as no carry with
-// the key sent, absent as no carry with no key (a review stored before Dispatch recorded carries),
-// and a version as the carry of the person's approval of it. A person's approval, through a
-// session of theirs too, and its carry open a gate; a plan review and a changes request do not.
-//
-// The synthetic rows are the person's captured approval with one key of its payload changed, which
-// no Dispatch writes: a `kind` that is present and empty, null or no string decodes to the empty
-// kind, no person's approval, and the decode does not fail; a `carries_version` that is neither
-// null nor a version of 1 or more fails the decode, so no such approval reads as no carry.
 func TestTheReviewEventsKindAndCarryDecodeFromDispatchsPayload(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

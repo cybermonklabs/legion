@@ -10,14 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// A root at admitted whose design gate has opened gives its admission slot back while an open
-// Dispatch child of it goes first (blockers.waitsOf, admit's releaseSlotsForWaits), and its own
-// architect is still the role at work there: the rule reaches a root at admitted whether or not
-// its design gate has opened (dispatch://INFRA-2614 R5). So the architect of a root released for
-// a wait is weighed as it was while the root held the row: the entry repair sends it the work of
-// the entry its phases row names, once, and the stall reading reads its arms and wakes the
-// controller for one that holds. The root's phase workers stay out of the repair while it waits,
-// as every waiting issue's do (TestReturningASlotStopsNothing); only its architect is weighed.
 func TestTheArchitectOfARootReleasedForAWaitIsStillReached(t *testing.T) {
 	t.Parallel()
 	t.Run("the repair sends the work of its entry", func(t *testing.T) {
@@ -61,7 +53,7 @@ func TestTheArchitectOfARootReleasedForAWaitIsStillReached(t *testing.T) {
 		)
 		pool := migratedPool(t)
 		registerController(t, pool)
-		admission, logged := stallRecordingAdmission(t, 1)
+		admission := quiet(t, 1)
 		fixture := architectWakeRoot(root)
 		fixture.state, fixture.task = supervise.StateFailed, false
 		seedArchitectWakeRoot(t, pool, fixture)
@@ -75,11 +67,15 @@ func TestTheArchitectOfARootReleasedForAWaitIsStillReached(t *testing.T) {
 		if holdsSlot(t, pool, root) {
 			t.Fatalf("%s holds a row while its open child %s goes first, want none: this test is about a root released for a wait", root, child)
 		}
+		if starts := architectStartsOf(t, pool, root); len(starts) != 1 || starts[0].Task != "" {
+			t.Fatalf("the root without a slot queued %+v, want one taskless retry", starts)
+		}
+		ageUnattemptedArchitectStarts(t, pool, root)
 		want := []record.ArchitectStallArm{record.ArchitectClaimUnreachable}
-		why := "a failed architect claim of a running tree with no start of its run queued is a claim no start will reach, and the root's wait for its child takes nothing of that away"
+		why := "a failed architect claim of a running tree whose only start has stood past the bound without running is a claim no start will reach, and the root's wait for its child takes nothing of that away"
 		if arms := architectStallArmsOf(t, pool, admission, root); !slices.Equal(arms, want) {
 			t.Fatalf("the state's reading of %s names the arms %v, want %v: %s", root, arms, want, why)
 		}
-		assertArchitectStallEffects(t, pool, logged, root, want, why)
+		assertNoArchitectWakes(t, pool, root)
 	})
 }

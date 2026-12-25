@@ -1,0 +1,102 @@
+diff --git a/packages/daemon/internal/pause/pause.go b/packages/daemon/internal/pause/pause.go
+index 366d52c8c8ff..de82abac9160 100644
+--- a/packages/daemon/internal/pause/pause.go
++++ b/packages/daemon/internal/pause/pause.go
+@@ -219,6 +219,10 @@ func (s *Service) Resume(ctx context.Context, by store.PauseActor) (store.Pause,
+ 	ctx = context.WithoutCancel(ctx)
+ 	s.mu.Lock()
+ 	defer s.mu.Unlock()
++	tell, err := s.tellsController(ctx, by)
++	if err != nil {
++		return store.Pause{}, nil, err
++	}
+ 	at := s.now()
+ 	var held []record.PauseHeldRow
+ 	req := store.ResumeRequest{Project: s.project, By: by, At: at, MarkHeld: func(ctx context.Context, tx pgx.Tx, pause store.Pause) error {
+@@ -226,8 +230,11 @@ func (s *Service) Resume(ctx context.Context, by store.PauseActor) (store.Pause,
+ 		held, err = s.records.MarkPauseHeldRows(ctx, tx, s.project, pause.ID, s.now())
+ 		return err
+ 	}}
++	if tell {
++		req.Notice = resumedNotice
++	}
+ 	var resumed store.Resumed
+-	err := store.Transact(ctx, s.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
++	err = store.Transact(ctx, s.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+ 		var err error
+ 		if resumed, err = s.store.Resume(ctx, req); err != nil {
+ 			return err
+@@ -336,3 +343,35 @@ func StopKey(pause store.Pause, issue string) string {
+ 	}
+ 	return pause.Project
+ }
++
++func (s *Service) tellsController(ctx context.Context, by store.PauseActor) (bool, error) {
++	if by.Kind != store.PauseByOperator {
++		return false, nil
++	}
++	var registered bool
++	if err := store.TransactWith(ctx, s.store.Pool(), pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
++		session, err := s.records.ControllerSession(ctx, tx, s.project)
++		registered = session != ""
++		return err
++	}); err != nil {
++		return false, fmt.Errorf("pause %s: %w", s.project, err)
++	}
++	return registered, nil
++}
++
++func resumedNotice(ended store.Pause) (store.PauseRow, error) {
++	return pauseRow(ended.Project, record.ControllerNotice{Kind: record.ProjectResumedNotice,
++		Pause: &record.ProjectPause{ID: ended.ID, By: actor(ended.EndedBy), At: ended.EndedAt}}, ended.EndedAt)
++}
++
++func pauseRow(issue string, payload record.OutboxPayload, at time.Time) (store.PauseRow, error) {
++	row, err := record.NewOutboxRow(issue, payload, at)
++	if err != nil {
++		return store.PauseRow{}, err
++	}
++	return store.PauseRow{Issue: row.Issue, Kind: string(row.Kind), Payload: row.Payload}, nil
++}
++
++func actor(a store.PauseActor) record.PauseActor {
++	return record.PauseActor{Kind: string(a.Kind), Session: a.Session}
++}
+diff --git a/packages/daemon/internal/store/pause.go b/packages/daemon/internal/store/pause.go
+index 47653d0cfb1e..bfdd2fee73a6 100644
+--- a/packages/daemon/internal/store/pause.go
++++ b/packages/daemon/internal/store/pause.go
+@@ -247,6 +247,7 @@ type ResumeRequest struct {
+ 	By       PauseActor
+ 	At       time.Time
+ 	MarkHeld func(ctx context.Context, tx pgx.Tx, held Pause) error
++	Notice func(ended Pause) (PauseRow, error)
+ }
+ 
+ type Resumed struct {
+@@ -305,6 +306,9 @@ func (s *Store) Resume(ctx context.Context, req ResumeRequest) (Resumed, error)
+ 		if out.Clocks, err = SetProjectResumeClocksTx(ctx, tx, token, req.At); err != nil {
+ 			return err
+ 		}
++		if req.Notice != nil {
++			return queuePauseNotice(ctx, tx, out.Pause, req.Notice)
++		}
+ 		return nil
+ 	})
+ 	if err != nil {
+@@ -479,3 +483,15 @@ func liveClaimsOf(ctx context.Context, tx pgx.Tx, project string) ([]PauseStopCl
+ 	}
+ 	return live, nil
+ }
++
++func queuePauseNotice(ctx context.Context, tx pgx.Tx, pause Pause, notice func(Pause) (PauseRow, error)) error {
++	row, err := notice(pause)
++	if err != nil {
++		return fmt.Errorf("build the controller's notice of pause %d: %w", pause.ID, err)
++	}
++	if row.Issue != pause.Project {
++		return fmt.Errorf("the controller's notice of pause %d is keyed by %q, not the project %s", pause.ID, row.Issue, pause.Project)
++	}
++	_, err = insertOutboxRow(ctx, tx, pause.Project, row.Issue, IdleReleaseRow{Kind: row.Kind, Payload: row.Payload})
++	return err
++}

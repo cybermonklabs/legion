@@ -15,13 +15,11 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/listenerwire"
 
-	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// captureToken is the Legion project token of CAPTURE (claim.ProjectToken), which its hand-offs
-// and their subjects name.
 const captureToken = "capture"
 
 func handoffJSON(t *testing.T, project, session string) []byte {
@@ -38,18 +36,11 @@ func handoffJSON(t *testing.T, project, session string) []byte {
 	return data
 }
 
-// deliverHandoff runs consumeHandoff on d as the hand-off consumer of CAPTURE does
-// (Handoffs.consume): d's metadata parsed once and handed on with it.
 func deliverHandoff(ctx context.Context, d *fakeDelivery, run consumerRun, handle HandoffHandler) bool {
 	metadata, _ := d.Metadata()
 	return consumeHandoff(ctx, d, metadata, run, captureToken, handle)
 }
 
-// A hand-off is acknowledged only once the loop has recorded it. A handler that fails has it
-// delivered again at the delay its first failure earns, NakDelay, and leaves an open failure under
-// the hand-off consumer's name with the handler's error; the delivery after it, which the handler
-// records, acknowledges it and deletes that failure. The handler is handed the hand-off it decoded
-// with the bytes as published.
 func TestAHandoffIsAcknowledgedOnlyOnceTheLoopRecordedIt(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -91,10 +82,6 @@ func TestAHandoffIsAcknowledgedOnlyOnceTheLoopRecordedIt(t *testing.T) {
 	}
 }
 
-// A hand-off that cannot be read, one for another project, one whose session is not its subject's
-// and one whose envelope has no id are poison: each is given up at its first delivery as a message
-// that does not decode, kept under the hand-off consumer's name, and terminated, never handed to
-// the loop.
 func TestAHandoffTheDaemonCannotTrustIsGivenUpAsUndecodable(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -128,10 +115,6 @@ func TestAHandoffTheDaemonCannotTrustIsGivenUpAsUndecodable(t *testing.T) {
 	}
 }
 
-// The listener writes an envelope's expects_reply as the JSON literal false for a sender that
-// wants no reply and as its word for one that wants one (listenerwire.ExpectsReply), and a
-// hand-off carries that envelope whole. Each decodes and reaches the loop's handler, acknowledged,
-// with the value it carried.
 func TestAHandoffReachesTheLoopWhateverItsExpectsReply(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -145,7 +128,6 @@ func TestAHandoffReachesTheLoopWhateverItsExpectsReply(t *testing.T) {
 		{listenerwire.ExpectsReplyRequired, `"expects_reply":"required"`},
 		{listenerwire.ExpectsReplyOptional, `"expects_reply":"optional"`},
 	} {
-		// The bytes the listener publishes: its own hand-off body, marshalled as handOffToLegion does.
 		data, err := json.Marshal(listenerwire.LegionHandoff{
 			OriginalTopic: "notifications.agent.ses_tester", TargetSession: "ses_tester", RoleToken: "legion-legion-legion-9-tester", Project: captureToken,
 			Envelope: listenerwire.Envelope{EventID: "evt-1", Source: "agent", SourceEventID: "src-1", SourceSession: "ses_asker",
@@ -175,14 +157,6 @@ func TestAHandoffReachesTheLoopWhateverItsExpectsReply(t *testing.T) {
 	}
 }
 
-// A hand-off the loop fails on every time is given up visibly, as an intake message whose handler
-// always fails is: delivered again at delays doubling from NakDelay up to five minutes, each
-// failure kept, and given up at the 21st delivery, the first an hour or more after its first
-// failure, for the reason bound, under the hand-off consumer's own name. It is listed among
-// the open give-ups, logged at error, and terminated without a controller notice. A replay
-// of it hands the stored hand-off to
-// the loop again: with the loop off it fails and leaves the record open, and once the loop records
-// it the record is closed as applied.
 func TestAHandoffTheLoopAlwaysFailsOnIsGivenUpVisibly(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -281,11 +255,6 @@ func TestAHandoffTheLoopAlwaysFailsOnIsGivenUpVisibly(t *testing.T) {
 	}
 }
 
-// A replay of a given-up hand-off closes its record by what the loop's handler did with it: as no
-// fact when the loop dropped it with nothing recorded (a hand-off for a conversation the daemon
-// does not hold, or one that asks nothing and carries nothing the loop keeps), so the record never
-// says the loop recorded what it let go; and as applied when the loop recorded it, which is the
-// control. A live delivery the loop drops is acknowledged as one it records is.
 func TestAReplayedHandoffTheLoopDropsClosesAsNoFact(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -338,8 +307,6 @@ func TestAReplayedHandoffTheLoopDropsClosesAsNoFact(t *testing.T) {
 	}
 }
 
-// A Dispatch envelope's payload reads as the targeted send's frame, with its delivery attempt, or
-// as the bare event a follower route carries.
 func TestADispatchEnvelopeReadsAsItsFrameOrItsBareEvent(t *testing.T) {
 	t.Parallel()
 	frame := HandoffEnvelope{EventID: "e1", Source: "dispatch", Payload: `{"event":{"type":"comment.created","actor":{"kind":"user","id":"p@example.com"},` +
@@ -365,8 +332,6 @@ func TestADispatchEnvelopeReadsAsItsFrameOrItsBareEvent(t *testing.T) {
 	}
 }
 
-// A Dispatch payload whose event names no type is refused, whether it comes as a targeted send's
-// frame or as a bare event, with the same error either way.
 func TestADispatchEventThatNamesNoTypeIsRefusedInAFrameAsBare(t *testing.T) {
 	t.Parallel()
 	const event = `{"actor":{"kind":"user","id":"p@example.com"},"issue_key":"LEGION-9","payload":{"id":"c1","body":"why?"}}`
@@ -380,7 +345,6 @@ func TestADispatchEventThatNamesNoTypeIsRefusedInAFrameAsBare(t *testing.T) {
 	}
 }
 
-// readHandoffFixture decodes the hand-off testdata/handoff/<name>.json holds and its Dispatch event.
 func readHandoffFixture(t *testing.T, name string) DispatchEvent {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join("testdata", "handoff", name+".json"))
@@ -398,11 +362,6 @@ func readHandoffFixture(t *testing.T, name string) DispatchEvent {
 	return event
 }
 
-// A person's answer to an ask reads with its Dispatch event id, the person, the ask's id and kind,
-// and the options they selected with their text. A reply on an ask reads with its comment id, its
-// ask and thread, and whether it hands the ask back to the agent: a person's reply that leaves the
-// next move with the agent does, an agent's reply that hands the ask to the person does not (the
-// testdata holds these hand-offs as the listener hands them off).
 func TestADispatchAskAnswerAndReplyReadAsTheirHandOffCarriesThem(t *testing.T) {
 	t.Parallel()
 	const ask = "6c83cb7f-8f4e-4820-9e05-7c94fa725007"
@@ -422,8 +381,6 @@ func TestADispatchAskAnswerAndReplyReadAsTheirHandOffCarriesThem(t *testing.T) {
 	if handed.Actor.Person() || handed.Payload.AskWaitingOn != "human" || handed.HandsTurnBack() {
 		t.Fatalf("agent's reply = %+v; want the agent's, handing the ask to the person, not back to the agent", handed)
 	}
-	// A person's reply under a closed ask records no turn; it is the only answer they can still give
-	// there, and it is relayed as a decision too.
 	closed := reply
 	closed.Payload.AskWaitingOn = ""
 	if !closed.HandsTurnBack() {

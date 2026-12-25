@@ -17,11 +17,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// slotTakenLine is what admission logs as an issue takes one of the cap's slots (admit's logSlot).
 const slotTakenLine = "admission: slot taken"
 
-// heldRuntimeTick applies a controller tick through the runtime's own handler pair, which is one
-// admission pass over the whole waiting line.
 func heldRuntimeTick(t *testing.T, w *workflowRuntime, eventID string) {
 	t.Helper()
 	if _, err := intake.ApplyFact(context.Background(), w.pool, "controller", eventID, intake.ReconcileTick{}, w.handlers...); err != nil {
@@ -29,7 +26,6 @@ func heldRuntimeTick(t *testing.T, w *workflowRuntime, eventID string) {
 	}
 }
 
-// waitingLine is the line the state route serves, in its order.
 func waitingLine(t *testing.T, pool *store.Pool) []string {
 	t.Helper()
 	var line []string
@@ -48,23 +44,6 @@ func waitingLine(t *testing.T, pool *store.Pool) []string {
 	return line
 }
 
-// dispatch://INFRA-1067's rule on the daemon's own runtime, for the boot catch-up's hold.
-// TestAHeldRootKeepsItsPlaceOnTheRuntimeUntilItsOwnReleaseAdmitsIt, in hold_release_test.go,
-// proves the same rule there for the Dispatch consumer's hold, which a quiet consumer releases;
-// this one is the other hold the boot places, which only the catch-up releases.
-//
-// A hold says the pass does not yet know enough to decide the candidate it stops at, so the pass
-// breaks there and nothing behind that candidate takes a slot, whatever tree it belongs to; the
-// held candidate keeps its place, and its own release is what admits it. internal/admit proves
-// the rule over the admission pass; this proves that the daemon's boot path drives it end to
-// end, read through the lines the daemon logs as it takes a slot.
-//
-// The boot holds every root its catch-up will read before its first admission pass
-// (holdForCatchUp), and the catch-up releases each root in the same fact that decides it
-// (finishCatchUp, intake.CatchUpApplied). The line is an answered root whose architect has still
-// to write its spec, which takes a slot, and behind it a root that never ran. With one slot
-// between them, a pass that passed the held root over would hand the root behind it a slot that
-// no pass takes back to restore the order.
 func TestTheBootCatchUpHoldKeepsItsRootsPlaceOnTheRuntime(t *testing.T) {
 	t.Parallel()
 	answered := catchUpClock().Add(-time.Hour)
@@ -90,9 +69,6 @@ func TestTheBootCatchUpHoldKeepsItsRootsPlaceOnTheRuntime(t *testing.T) {
 			waitingLine(t, pool), want)
 	}
 
-	// The boot holds the roots its catch-up will read, in the reconcile's own transaction, and
-	// then makes its admission pass: the pass breaks at the held root, so the one behind it takes
-	// nothing and both keep their places.
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
 		return w.holdForCatchUp(context.Background(), tx)
 	}); err != nil {
@@ -109,8 +85,6 @@ func TestTheBootCatchUpHoldKeepsItsRootsPlaceOnTheRuntime(t *testing.T) {
 		t.Fatalf("the line under the hold = %v, want %v: a held root keeps its place", waitingLine(t, pool), want)
 	}
 
-	// The catch-up is the hold's own release: it reads the root's window, releases it and applies
-	// the fact admission decides it on, all in the boot's own path.
 	if err := w.catchUpAwaiting(context.Background()); err != nil {
 		t.Fatalf("catch up the held root: %v", err)
 	}

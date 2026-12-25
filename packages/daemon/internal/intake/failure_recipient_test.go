@@ -19,7 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
-	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -141,6 +141,9 @@ func TestAnOwnerReadErrorNaksTheEvent(t *testing.T) {
 	if got != failureDeliveryNak {
 		t.Errorf("the broker reported %s after the issue read failed, want %s", got, failureDeliveryNak)
 	}
+	if !strings.Contains(logs.String(), "SQLSTATE 42703") {
+		t.Errorf("the failed delivery did not record its PostgreSQL owner-read error:\n%s", logs)
+	}
 	if given, _ := intakeRecordOf(t, pool, delivery.consumerName, delivery.sent.Sequence); given.GivenUp() {
 		t.Errorf("the event was given up despite the failed owner read: %+v", given)
 	}
@@ -218,7 +221,7 @@ func openFailureRecipientDelivery(t *testing.T, pool *pgxpool.Pool, spec Consume
 	js, stream := testJetStream(t)
 	ctx := testwait.Context(t)
 	spec.AckWait = time.Minute
-	consumers, err := OpenConsumers(ctx, js, store.NewPool(pool), spec)
+	consumers, err := OpenConsumers(ctx, js, testpg.ForProject(pool), spec)
 	if err != nil {
 		t.Fatalf("open intake consumers: %v", err)
 	}

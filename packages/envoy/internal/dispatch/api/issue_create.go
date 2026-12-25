@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -20,11 +19,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/boardrank"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // parseIssuePriority decodes the tri-state `priority` field of an issue write. Absent →
@@ -102,6 +101,7 @@ type outageCreate struct {
 // createIssueFrom is the create both versions of POST issues make of the body each has read, with
 // outage nil, and the create of the dedicated outage route (outageJoin), with its hook.
 func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input createIssueInput, outage *outageCreate) {
+	r = s.withDocumentWriter(r)
 	// The caller's credential rides with the actor the create records, which carries none
 	// (model.Actor.Recorded), for the p0 check below. The one project the credential names rides
 	// with the writer too (callerProject), for the project checks, as the PATCH reads it.
@@ -111,14 +111,13 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		return
 	}
 	input.Project = strings.TrimSpace(input.Project)
-	if outage == nil {
-		if err := refuseIssueCreateWithoutScope(s.deps.IssueCreateScope, caller, input.Project); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-	}
-	if outage != nil && !s.callerIsProjectDaemon(r, input.Project) {
+	if outage != nil && !caller.provesProjectDaemon(input.Project) {
 		writeError(w, r, apicode.RoleHolderForbidden, "only the proven project daemon can create an outage")
+		return
+	}
+	if err := refuseIssueCreateWithoutScope(s.deps.IssueCreateScope, caller, input.Project,
+		outage != nil, outage != nil && s.outageIssueGranted(input.Project)); err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	actor := caller.actor
@@ -136,7 +135,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	var assignee *string
 	if input.Unassigned {
 		// Validate before an existing external reference can return its issue.
-		assignee, _, err = s.parseIssueAssignee(r.Context(), input.Assignee)
+		assignee, _, err = s.parseIssueAssignee(r.Context(), input.Assignee, "")
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -175,10 +174,18 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	// here by its class (scopeProjectInBody). It runs once the body's project is read, and so
 	// before the external ref is resolved to an issue already imported. Nothing is written before
 	// this point. A credential that names one project cannot create in a private project it does
-	// not name, whose visibility one statement reads here (projectVisibility). Such a caller gets
-	// here the 404 NOT_FOUND of a project that does not exist (pgx.ErrNoRows) for that project and
-	// for a project that no row holds. The checks before this one read no project, so the two get
-	// one answer whatever else the body holds, and the caller cannot tell them apart. It is refused
+	// not name, whose visibility one statement reads here (projectVisibility), and a restricted
+	// member's cannot create in any project it does not name (access.Credential.Restricted, from
+	// the request's one read of what its caller sees). On the create routes the sight gate refuses
+	// every restricted member before the handler runs (sightOpenOnly), so that hold decides once
+	// restricted members may create. A Legion outage's join creates through here too, on a route
+	// whose path names the project (scopeProject), where the project check took the write by the
+	// token's list (R-35): the viewer this reads is the one the gate made for the request
+	// (viewerFrom), which on that write sees the project the token lists as well, and is the
+	// person's own viewer on the create routes. Such a caller gets here the
+	// 404 NOT_FOUND of a project that does not exist (pgx.ErrNoRows) for that project and for a
+	// project that no row holds. The checks before this one read no project, so the two get one
+	// answer whatever else the body holds, and the caller cannot tell them apart. It is refused
 	// here, so it is never answered with that project's issue, which
 	// respondWithExistingExternalIssue would also record a related-check outcome on. A key that is
 	// empty or not a project key is left to its 400 below. callerProject is empty for a credential
@@ -186,13 +193,28 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	// and writeBlockedBy below read it again, because neither a blocked_by target's project nor
 	// the parent's is part of this address.
 	callerProject := caller.callerProject
-	if callerProject != "" && projectKeyPattern.MatchString(input.Project) {
-		private, found, err := projectVisibility(r.Context(), s.deps.Store.Pool, input.Project)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
+	if projectKeyPattern.MatchString(input.Project) {
+		viewer, carried := viewerFrom(r.Context())
+		if !carried {
+			var err error
+			if viewer, err = s.callerViewer(r); err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
 		}
-		if !found || !access.CredentialCovers(access.Credential{Listed: []string{callerProject}}, input.Project, private) {
+		if callerProject != "" {
+			private, found, err := projectVisibility(r.Context(), s.deps.Store.Pool, input.Project)
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			credential := access.Credential{Listed: []string{callerProject}, Restricted: viewer.Restricted}
+			if !found || !access.CredentialCovers(credential, input.Project, private) {
+				s.writeHandlerError(w, r, pgx.ErrNoRows)
+				return
+			}
+		}
+		if !viewerSeesEveryRow(viewer) && !slices.Contains(viewer.Sees, input.Project) {
 			s.writeHandlerError(w, r, pgx.ErrNoRows)
 			return
 		}
@@ -203,7 +225,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	// parent or a target that no issue holds, or of a private project that the credential does
 	// not name, gets here the 400 of a parent or a target that does not exist. The lock step and
 	// the reads under the locks ask again, the final check.
-	if callerProject != "" && (parentKey != "" || len(blockers) > 0) {
+	if (callerProject != "" || viewerHidesRows(r.Context())) && (parentKey != "" || len(blockers) > 0) {
 		if _, err := foreignDependencyTargets(r.Context(), s.deps.Store.Pool, input.Project, callerProject, waits, parentKey); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -220,17 +242,12 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 				return
 			}
 			if existingProject != input.Project {
-				writeError(
-					w,
-					r, apicode.ExternalProjectMismatch,
-					fmt.Sprintf(
-						"%s is already linked to %s of project %s, so it cannot be imported into project %s",
-						input.External,
-						existingKey,
-						existingProject,
-						input.Project,
-					),
-				)
+				linked := fmt.Sprintf("%s of project %s", existingKey, existingProject)
+				if viewer, held := viewerFrom(r.Context()); held && !viewerSeesEveryRow(viewer) && !slices.Contains(viewer.Sees, existingProject) {
+					linked = "an issue of another project"
+				}
+				writeError(w, r, apicode.ExternalProjectMismatch, fmt.Sprintf(
+					"%s is already linked to %s, so it cannot be imported into project %s", input.External, linked, input.Project))
 				return
 			}
 			s.respondWithExistingExternalIssue(w, r, existingKey, input.Project, actor)
@@ -253,7 +270,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		return
 	}
 	// Before the duplicate check, which reads the new title against every title in the project.
-	if length := itemblocks.Units16(input.Title); length > contracts.IssueTitleMax {
+	if length := text.Units16(input.Title); length > contracts.IssueTitleMax {
 		capExceeded(w, r, "title", length, contracts.IssueTitleMax)
 		return
 	}
@@ -290,7 +307,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	// A create that did not request unassignment retains the existing assignee parsing order,
 	// including an already-imported external issue's early return.
 	if !input.Unassigned {
-		assignee, _, err = s.parseIssueAssignee(r.Context(), input.Assignee)
+		assignee, _, err = s.parseIssueAssignee(r.Context(), input.Assignee, "")
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -381,8 +398,12 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		return
 	}
 	defer tx.Rollback(r.Context())
-	// Membership reads must not cross a reparent, an advances write, or a priority deletion.
-	if len(blockers) > 0 || parentKey != "" || len(advances) > 0 {
+	// A create with blockers can close a wait cycle, and a create with a parent adds a link the
+	// depth cap counts (refuseParentTooDeep): both take the dependency locks before the project's
+	// owner lock, the number and the rank (lockIssueDependencyWrite). A new issue with neither
+	// takes none. The blockers and the parent may each be an issue of another project, whose
+	// dependency lock the write takes too.
+	if len(blockers) > 0 || parentKey != "" {
 		if err := lockIssueDependencyWrite(r.Context(), tx, input.Project, callerProject, waits, parentKey); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -397,9 +418,25 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 			s.writeHandlerError(w, r, err)
 			return
 		}
+		if rule := s.deps.ParentStatusRule; rule.On() {
+			chain, err := readRuleChain(r.Context(), tx, parentKey)
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			if conflict := createParentConflict(chain, rule); conflict != nil {
+				s.writeHandlerError(w, r, conflict)
+				return
+			}
+		}
 	}
-	number, artifactID, err := lockNewIssueOwners(r.Context(), tx, input.Project)
-	if err != nil {
+	// Take the project owner lock before authorizing against its controller row. A
+	// publication or clear takes these locks in the same order.
+	var number int
+	var artifactID string
+	if err := store.LockOwnerAndRead(r.Context(), tx, store.ProjectOwner(input.Project), `
+		select next_number, gen_random_uuid()::text from projects where key = $1
+	`, []any{input.Project}, &number, &artifactID); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -417,11 +454,6 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 			outage.Retry()
 			return
 		}
-	}
-	eligible, err := eligibleControllerProjects(r.Context(), tx, []string{input.Project})
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
 	}
 	var p0Role string
 	if outage == nil {
@@ -502,30 +534,19 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		PendingParent: parentKey,
 		Project:       input.Project,
 	})
-	markdown, err = s.deps.Docs.SeedText(documentCtx, artifactID, markdown, actor)
+	// The spec is written as every whole-text write of a document is (docs.WriteDocumentText): its
+	// seed, its version, its task count off the tree the seed stored,
+	// and its references. documentReadBack is the rendering the seed stored, read back by its own
+	// parse, which the advice's blocks read in place of parsing the same markdown again
+	// (documentBlocksFor).
+	spec, err := docs.WriteDocumentText(documentCtx, s.deps.Docs, artifactID, markdown, actor, nil, true, nil)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	specVersion, err := ledger.QueueVersion(r.Context(), artifactID, markdown, []model.Actor{actor}, nil)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	// documentReadBack is the rendering the seed stored, read back by its own parse (docs'
-	// Ledger.ReadBackOf), which the task count and the advice's blocks read in place of parsing
-	// the same markdown again (docs.RecordWrittenTaskProgress, documentBlocksFor).
-	documentReadBack := ledger.ReadBackOf(artifactID, markdown)
-	// The count is queued after the version's insert, so it names that version (LEGION-542).
-	if err := docs.RecordWrittenTaskProgress(documentCtx, tx, artifactID, documentReadBack, markdown); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	specChanges, specBlocks, err := s.deps.Docs.IndexDocumentReferences(documentCtx, artifactID, specVersion.Number, markdown)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
+	markdown = spec.Markdown
+	documentReadBack := spec.ReadBack
+	specChanges, specBlocks := spec.Changes, spec.Blocks
 	var parentRef *string
 	if parentKey != "" {
 		parentRef = &parentKey
@@ -567,31 +588,16 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	case assignee == nil && !input.Unassigned:
 		assignee = defaultAssignee(actor, parentAssignee, projectDefaultAssignee)
 	}
+	if err := boardrank.Lock(r.Context(), tx, input.Project); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+
 	issueRank, err := boardrank.NewIssueRank(r.Context(), tx, input.Project, boardParent)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	// R24 with the rule on: a new issue is in triage, so only a done parent holds the rule
-	// against it (createParentConflict). A create holds no owner lock of its parent, so the
-	// parent's row is read `for share`, as the statement just before the insert. A close of the
-	// parent whose update ran first makes this read wait for its commit and read done. A close
-	// whose update comes after this read waits for this create to commit, and its second read
-	// sees the new child (openChildrenOfAClose). With the rule off the create reads nothing here.
-	if parentKey != "" && s.deps.ParentStatusRule.On() {
-		var parentTitle, parentStatus string
-		if err := tx.QueryRow(r.Context(), `
-			select title, status from issues where key = $1 for share
-		`, parentKey).Scan(&parentTitle, &parentStatus); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		if conflict := createParentConflict(parentKey, parentTitle, parentStatus); conflict != nil {
-			s.writeHandlerError(w, r, conflict)
-			return
-		}
-	}
-
 	// The issue's node and its spec's node go in before the two rows, in one write that takes
 	// them in the store's order, each in the issue's project; what that write states waits for
 	// the issue.created event below (graphstore.QueueCaused). It is one of the create's inline
@@ -667,20 +673,6 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	feed := controllerFeed{eligible: eligible, created: &issue}
-	if eligible[issue.Project] {
-		feed.add(issue.Project, model.ControllerFeedChange{Kind: "created", Issue: issue.Key, Title: issue.Title, After: &issue.Status})
-		if len(advances) > 0 || parentKey != "" {
-			serves, err := issueServes(r.Context(), tx, []string{issue.Key})
-			if err != nil {
-				s.writeHandlerError(w, r, err)
-				return
-			}
-			for _, id := range slices.Sorted(maps.Keys(serves[issue.Key])) {
-				feed.addMembership(issue.Project, issue.Key, issue.Title, id, true)
-			}
-		}
-	}
 	issue.LastSeq++
 	// A new issue's blocked_by edges move each blocker's count, beside what its spec cites.
 	blockerChanges, err := issueEdgeChanges(r.Context(), tx, unsetIssue, issue, false)
@@ -717,6 +709,10 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	}
 	var outageComment *model.Event
 	if outage != nil {
+		if err := store.LockOwner(r.Context(), tx, store.IssueOwner(key)); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 		outageComment, _, err = s.queueIssueComment(r.Context(), tx, ledger, key, actor, outage.Comment)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
@@ -747,10 +743,6 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 			return
 		}
 	}
-	if err := s.queueControllerFeedAfter(ledger, event, issue.Project, &feed); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
 	if err := ledger.Commit(r.Context()); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -763,7 +755,6 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	if outageComment != nil {
 		s.publish(r.Context(), *outageComment)
 	}
-	s.publish(r.Context(), feed.written...)
 	if outage != nil {
 		WriteJSON(w, http.StatusOK, legionOutageRecord{Project: input.Project, Item: outage.Item, Issue: key})
 		return
@@ -786,62 +777,8 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	suggestions.TitleMatches = outcome.TitleMatches
 	suggestions.LikelyDuplicate = outcome.LikelyDuplicate
 	suggestions.NearCopyCheck = outcome.NearCopyCheck
+	projectWrittenIssue(r.Context(), s.deps.Store.Pool, &issue)
 	WriteJSON(w, http.StatusCreated, withSuggestions(issue, advice, suggestions))
-}
-
-// The savepoint releases both owners if the number changed or the rank key is held.
-// A create must not wait for rank under an owner lock: a board move can hold rank first.
-func lockNewIssueOwners(ctx context.Context, tx pgx.Tx, project string) (int, string, error) {
-	var number int
-	if err := tx.QueryRow(ctx, `select next_number from projects where key = $1`, project).Scan(&number); err != nil {
-		return 0, "", err
-	}
-	for {
-		attempt, err := tx.Begin(ctx)
-		if err != nil {
-			return 0, "", err
-		}
-		key := fmt.Sprintf("%s-%d", project, number)
-		issues := []store.Owner{store.IssueOwner(key)}
-		projects := []store.Owner{store.ProjectOwner(project)}
-		var current int
-		var artifactID string
-		err = store.LockIssueOwnersThenProjectsAndRead(ctx, attempt, issues, projects, `
-			select next_number, gen_random_uuid()::text from projects where key = $1
-		`, []any{project}, &current, &artifactID)
-		if err != nil {
-			_ = attempt.Rollback(ctx)
-			return 0, "", err
-		}
-		if number == current {
-			err = boardrank.TryRankKeys(ctx, attempt, []string{project})
-			if err == nil {
-				return number, artifactID, attempt.Commit(ctx)
-			}
-			var contended *boardrank.Contended
-			if !errors.As(err, &contended) {
-				_ = attempt.Rollback(ctx)
-				return 0, "", err
-			}
-		}
-		if err := attempt.Rollback(ctx); err != nil {
-			return 0, "", err
-		}
-		if err != nil {
-			wait, err := tx.Begin(ctx)
-			if err != nil {
-				return 0, "", err
-			}
-			if err := boardrank.Lock(ctx, wait, project); err != nil {
-				_ = wait.Rollback(ctx)
-				return 0, "", err
-			}
-			if err := wait.Rollback(ctx); err != nil {
-				return 0, "", err
-			}
-		}
-		number = current
-	}
 }
 
 // readCreateParent reads, under a create's locks, the parent that the create names: the project
@@ -867,7 +804,7 @@ func readCreateParent(ctx context.Context, tx pgx.Tx, caller, parent string) (st
 	if err != nil {
 		return "", nil, err
 	}
-	if caller != "" && !access.CredentialCovers(access.Credential{Listed: []string{caller}}, project, private) {
+	if caller != "" && !access.CredentialCovers(listedCredential(ctx, caller), project, private) {
 		return "", nil, parentNotFound(parent)
 	}
 	return project, assignee, nil
@@ -1019,6 +956,7 @@ func (s *server) respondWithExistingExternalIssue(
 		source:  suggestionSource{kind: "issue", issueKey: existingKey, actor: actor},
 		record:  true,
 	}, relatedReasonAlreadyExists, "Dispatch already holds this issue; nothing was created")
+	projectWrittenIssue(r.Context(), s.deps.Store.Pool, &existing)
 	WriteJSON(w, http.StatusOK, withSuggestions(existing, advice, suggestions))
 }
 

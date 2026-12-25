@@ -12,24 +12,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The texts that turn an approval into words never say that a person approved the root's own
-// document for a step an ancestor's approval opened (dispatch://INFRA-3320, R2): the messages a
-// gate's opening sends the roles of the tree (tellGateMoved), the resume task of a root waiting on
-// a person (resumeTask), and the start task of a re-admission (KeptDecisionsTask).
-
-// basisOpening is the part of an opening of LEGION-208's gate that names its spec step, at
-// version 4 of artifact-208, standing open on the person's approval that stands for version 3 of
-// LEGION-100's primary document.
 const basisOpening = " The spec step stands open on an ancestor's approval: a person's approval of the primary document of LEGION-100 (dispatch://LEGION-100/spec) stands for its version 3. " +
 	"No person approved version 4 of its spec document (artifact-208)."
 
-// An opening of the standing gate on an ancestor's approval names that approval: the ancestor, its
-// document and the version the approval stands for, and says that no person approved the root's version.
-// Where a person's approval of another step opens the gate while the spec step stands on a basis,
-// the opening names that person's approval first and the step on the basis after it. Each holder
-// took every approved version before the opening (seedTold), so none is owed news of the approved
-// design and each is sent the opened message, with the clause that nothing changed since the
-// version of the opening step it took (openingDelivery), as the gate messages tests seed it.
 func TestAGateOpeningOnAnAncestorsApprovalNamesItAndNoPersonsApprovalOfTheRoot(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -63,13 +48,9 @@ func TestAGateOpeningOnAnAncestorsApprovalNamesItAndNoPersonsApprovalOfTheRoot(t
 			seedTold(t, pool, gatedRoot, record.AudienceHolder, tc.took)
 			seedTold(t, pool, gatedRoot, record.AudienceArchitect, tc.took)
 			if len(tc.steps) == 1 {
-				// The spec step stands at a version with its reviewer, and the registration on the
-				// ancestor's approval opens it.
 				seedGate(t, pool, record.DesignGate{Issue: gatedRoot, ArtifactID: gateDoc, LatestVersion: 4})
 				applyMirrored(t, pool, engine, "register-on-basis", onBasis(approvedBasis(), 6))
 			} else {
-				// The spec step stands open on the ancestor's approval, and the criteria step at a
-				// version with its reviewer, whose approval opens the gate.
 				basis := *approvedBasis()
 				basis.RegisteredAt = basisEngineNow
 				seedGate(t, pool, record.OpenOnBasis(record.DesignGate{Issue: gatedRoot, ArtifactID: gateDoc, LatestVersion: 4}, basis))
@@ -85,13 +66,6 @@ func TestAGateOpeningOnAnAncestorsApprovalNamesItAndNoPersonsApprovalOfTheRoot(t
 	}
 }
 
-// A root waiting on a person is answered by its step's opening on an ancestor's approval, or by
-// the end of its step's wait on the ancestor's request, with no notice beside either, so its
-// resume task is what tells it; the wait's recorded answer carries what the resume names
-// (dispatch://INFRA-3320, R1). An opening names the ancestor's approval and says no person approved
-// the root's version. An end names the act, the ancestor's document and its version, and not a
-// person's changes request on the root's document. A person's approval of the root's own document
-// while the step waited names that approval and then the end of the wait.
 func TestTheResumeOfARootWaitingOnAPersonNamesWhatItsBasisDid(t *testing.T) {
 	t.Parallel()
 	changes := ancestorReview(intake.DispatchArtifactChangesRequested, 4, 61, "name the rollback path")
@@ -99,11 +73,9 @@ func TestTheResumeOfARootWaitingOnAPersonNamesWhatItsBasisDid(t *testing.T) {
 		name  string
 		basis *record.GateBasis
 		act   intake.Fact
-		// read is the read of Dispatch the pending-basis seed act queues makes, nil for an act
-		// that queues none.
-		read *intake.PendingBasisRead
-		want []string
-		not  []string
+		read  *intake.PendingBasisRead
+		want  []string
+		not   []string
 	}{
 		{
 			name:  "a registration on an approved basis",
@@ -170,11 +142,6 @@ func TestTheResumeOfARootWaitingOnAPersonNamesWhatItsBasisDid(t *testing.T) {
 	}
 }
 
-// The start task of a re-admission names the person's approval of an earlier version of the
-// root's own document, never the version an ancestor's approval opened (admission keeps the
-// person's approval alone, Admission.keepStaleApproval). Beside its request of the latest version
-// it names R1's path: a registration on an approved ancestor's approval, where the root is a view
-// on that ancestor (dispatch://INFRA-3320, R2). A task with no approval kept names neither.
 func TestTheKeptDecisionsTaskNamesThePersonsApprovalAndR1sPath(t *testing.T) {
 	t.Parallel()
 	task, kept := KeptDecisionsTask(KeptGates{}, specGated, "LEGION-208",
@@ -187,9 +154,8 @@ func TestTheKeptDecisionsTaskNamesThePersonsApprovalAndR1sPath(t *testing.T) {
 			t.Errorf("start task %q omits %q", task, detail)
 		}
 	}
-	decided, _ := KeptDecisionsTask(KeptGates{}, specGated, "LEGION-208", record.KeptDecisions{Decisions: []record.DecisionMark{{Ref: "dispatch://LEGION-208/spec",
-		Decision: record.DecisionDesignApproved, Actor: "user:alice"}}})
-	if strings.Contains(decided, "view on an approved ancestor") || strings.Contains(decided, "Request approval") {
+	decided, _ := KeptDecisionsTask(KeptGates{}, specGated, "LEGION-208", record.KeptDecisions{})
+	if decided != "" {
 		t.Fatalf("the start task %q with no approval kept names a request or R1's path", decided)
 	}
 }

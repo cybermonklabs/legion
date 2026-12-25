@@ -132,13 +132,15 @@ func seedReconcileCutoverClose(t *testing.T, pool *store.Pool, child record.Issu
 	t.Helper()
 	records := record.NewStore()
 	readAt := time.Now().UTC()
+	entered := readAt.Add(-time.Second)
 	answer := jsonOf(t, record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: child.Key}})
 	child.Status, child.DispatchStatus = "testing", "testing"
+	child.CloseWait = []byte(jsonOf(t, record.StoredWait{Entered: entered, EnteredGeneration: child.Generation}))
 	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
 		if _, err := seedIssueAt(ctx, tx, records, child, phase.Verifying); err != nil {
 			return err
 		}
-		merge := record.Merge{Number: 1, Head: "child-head", SHA: "child-merge", Base: "main", Repo: child.Repo, MergedAt: readAt.Add(-time.Second)}
+		merge := record.Merge{Number: 1, Head: "child-head", SHA: "child-merge", Base: "main", Repo: child.Repo, MergedAt: entered}
 		if written, err := records.PutMergeSnapshot(ctx, tx, child.Key, merge); err != nil || !written {
 			return fmt.Errorf("store the merge: written %t, %v", written, err)
 		}

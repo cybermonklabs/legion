@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -15,14 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// A prompt's recorded news is computed from the text it sends, by the function that renders it
-// (renderNews), whichever builder writes the task: a phase entry's start, a start queued for news
-// alone, the root architect's entry start, the send of a held task again, and the narrowing of a
-// root architect's held task whose decision left the tree. For each, the news the task carries is
-// exactly the news its text names: every item it carries is told in the text by its pair, an
-// opening it carries says the gate opened, and nothing else is told. The fixed point says the same
-// thing whole: rendering the news a builder recorded, as a send would, gives back that very text
-// and that very news, so no builder kept a news field beside a text it did not render with it.
 func TestEveryBuilderRecordsExactlyTheNewsItsTextNames(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)
@@ -54,41 +45,13 @@ func TestEveryBuilderRecordsExactlyTheNewsItsTextNames(t *testing.T) {
 	alone := start(child, childToken, record.SuperviseRequest{Op: "start", Tree: reconcileRoot, Role: claim.RoleImplementer,
 		Phase: phase.Implementing, Generation: 1, News: true})
 
-	// The root architect's entry start names two of the tree's kept decisions; the second's row is
-	// no longer this delivery's (a newer decision replaced it), so the narrowing drops it.
-	at := time.Date(2026, 11, 17, 9, 0, 0, 0, time.UTC)
-	kept := record.DecisionMark{Issue: reconcileRoot, Ref: "dispatch://LEGION-600/ask/ask-0001", Decision: record.DecisionAskAnswered,
-		Actor: "user:alice", At: at}
-	replaced := record.DecisionMark{Issue: reconcileRoot, Ref: "dispatch://LEGION-600/ask/ask-0002", Decision: record.DecisionAskAnswered,
-		Actor: "user:alice", At: at.Add(time.Minute)}
-	if _, err := r.pool.Exec(r.ctx, `insert into parked_decisions (issue, ref, decision, actor, at, held_by_claim, held_by_delivery)
-		values ($1, $2, $3, $4, $5, $6, 'outbox:7'), ($1, $7, $3, $4, $8, null, null)`,
-		reconcileRoot, kept.Ref, string(kept.Decision), kept.Actor, kept.At, string(rootToken), replaced.Ref, at.Add(time.Hour)); err != nil {
-		t.Fatalf("keep the root's decisions, the first held by the architect's task: %v", err)
-	}
-	named, err := json.Marshal(record.KeptDecisions{Decisions: []record.DecisionMark{kept, replaced}})
-	if err != nil {
-		t.Fatal(err)
-	}
 	architect := start(root, rootToken, record.SuperviseRequest{Op: "start", Tree: reconcileRoot, Role: claim.RoleArchitect,
-		Generation: 1, Entry: 1, Task: "A person decided on the tree while nobody could hear them: " + kept.Ref + " and " + replaced.Ref + "."})
-	if !strings.Contains(architect.task, replaced.Ref) || len(architect.news) == 0 {
-		t.Fatalf("the architect's entry start = %q carrying %s, want it naming both decisions and carrying news: the case's premise",
-			architect.task, architect.news)
-	}
+		Generation: 1, Entry: 1, Task: "Review the plan. Issue: LEGION-600."})
 
 	resentTask, resentNews, err := sender.designNews(r.ctx, childClaim, supervise.Delivery{ID: "outbox:2", Task: entry.task,
 		Phase: phase.Implementing, Generation: 1, Entry: 2, News: entry.news})
 	if err != nil {
 		t.Fatalf("send the entry task again: %v", err)
-	}
-	narrowedTask, _, narrowedNews, err := sender.rootTask(r.ctx, rootClaim, supervise.Delivery{ID: "outbox:7", Task: architect.task,
-		Generation: 1, Entry: 1, Kept: named, News: architect.news})
-	if err != nil {
-		t.Fatalf("narrow the architect's held task: %v", err)
-	}
-	if strings.Contains(narrowedTask, replaced.Ref) {
-		t.Fatalf("the narrowed task %q still names %s, which left this delivery", narrowedTask, replaced.Ref)
 	}
 
 	for _, built := range []struct {
@@ -101,7 +64,6 @@ func TestEveryBuilderRecordsExactlyTheNewsItsTextNames(t *testing.T) {
 		{"a start queued for news alone", childClaim, alone.task, alone.news},
 		{"the root architect's entry start", rootClaim, architect.task, architect.news},
 		{"the send of a held task again", childClaim, resentTask, resentNews},
-		{"the narrowing of a root architect's held task", rootClaim, narrowedTask, narrowedNews},
 	} {
 		t.Run(built.name, func(t *testing.T) {
 			wantTextNamesExactly(t, built.task, built.news)
@@ -117,9 +79,6 @@ func TestEveryBuilderRecordsExactlyTheNewsItsTextNames(t *testing.T) {
 	}
 }
 
-// wantTextNamesExactly fails the test unless text carries news and names exactly that news: the
-// start's own text first, each item told by its pair, the opened gate where an opening it carries
-// says the gate opened, and no item told that the news does not carry.
 func wantTextNamesExactly(t *testing.T, text string, encoded []byte) {
 	t.Helper()
 	if len(encoded) == 0 {

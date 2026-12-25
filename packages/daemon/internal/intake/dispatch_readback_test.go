@@ -11,30 +11,19 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// A delivered Dispatch fact applies as Dispatch stores the event of its envelope's id, decoded as a
-// delivered event is, with its stored type, actor, sequence and payload, and none of the delivered
-// payload's, recorded under that id. Only a stored issue fact goes to repository preparation,
-// after the one read. The rig sets PreparedAgainst to a repository neither the envelope nor
-// the stored event holds, so the applied issue fact must come from the preparer. A stored review
-// applies unchanged after read-back. An event that decodes to no fact is acknowledged with
-// nothing prepared, applied or recorded; one that does not decode is nacked, with an open
-// failure, and read again on the next delivery.
 func TestADispatchEnvelopeAppliesTheEventDispatchStoresUnderItsID(t *testing.T) {
 	t.Parallel()
 	const marker = "acme/prepared-against"
 	for _, row := range []struct {
-		name string
-		// pair is the captured pair the delivery is of.
-		pair string
-		// delivered is the envelope delivered, nil for the captured one.
+		name      string
+		pair      string
 		delivered func(t *testing.T, pair capturedPair) []byte
-		// stored is the event the feed stores under the envelope's id.
-		stored func(t *testing.T, pair capturedPair) []byte
-		// actor is the actor the fact applied carries, for a row about who made the event.
-		actor *dispatch.Actor
+		stored    func(t *testing.T, pair capturedPair) []byte
+		actor     *dispatch.Actor
 	}{
 		{name: "an issue.updated stored with another status and sequence", pair: "issue-updated", stored: storedBacklog},
 		{name: "an artifact.approved whose id Dispatch stores as an issue.updated of the same issue", pair: "artifact-approved-person",
@@ -97,8 +86,6 @@ func TestADispatchEnvelopeAppliesTheEventDispatchStoresUnderItsID(t *testing.T) 
 		})
 	}
 
-	// The issue.updated delivered decodes to a fact; the event Dispatch stores under its id is a
-	// comment on no ask, which decodes to none.
 	t.Run("a stored event that decodes to no fact", func(t *testing.T) {
 		t.Parallel()
 		pair := readBackPair(t, "issue-updated")
@@ -121,8 +108,6 @@ func TestADispatchEnvelopeAppliesTheEventDispatchStoresUnderItsID(t *testing.T) 
 		requireAsked(t, d, 1, 0, 0)
 	})
 
-	// The event Dispatch stores under the id is an issue.updated whose payload's key disagrees with
-	// its issue_key, as dispatch-poison's does, which the decoder refuses.
 	t.Run("a stored event that does not decode", func(t *testing.T) {
 		t.Parallel()
 		pair := readBackPair(t, "issue-updated")
@@ -149,8 +134,6 @@ func TestADispatchEnvelopeAppliesTheEventDispatchStoresUnderItsID(t *testing.T) 
 	})
 }
 
-// A Dispatch fact whose event Dispatch does not store yet is recorded nowhere and applies nothing,
-// so the real envelope of that id, once Dispatch stores the event, applies once.
 func TestADispatchFactWhoseEventIsNotStoredYetAppliesWhenItsRealEnvelopeComes(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct{ name, pair string }{
@@ -177,10 +160,6 @@ func TestADispatchFactWhoseEventIsNotStoredYetAppliesWhenItsRealEnvelopeComes(t 
 	}
 }
 
-// An envelope whose event_id is not dispatch-<n>, n exactly the form Dispatch writes an event's id
-// in (an integer from 1 to the largest int64, with no sign and no leading zero), names no event
-// Dispatch stores: its fact is dropped as not stored with no read, with the warn line, and
-// acknowledged, recording nothing.
 func TestADispatchEnvelopeWhoseIDNamesNoDispatchEventIsDropped(t *testing.T) {
 	t.Parallel()
 	for _, id := range []string{
@@ -202,12 +181,6 @@ func TestADispatchEnvelopeWhoseIDNamesNoDispatchEventIsDropped(t *testing.T) {
 	}
 }
 
-// A Dispatch fact already recorded is not read again: a second delivery of one stored event makes
-// no read and runs no handler, not even its ReadFact, and its line, its stream position and a
-// replay of it keep the bookkeeping of a duplicate. Another project's event makes no read
-// either. A recorded id is a duplicate on any subject: the same event delivered again on another
-// issue's subject makes no read, prepares and applies nothing, and writes the duplicate line,
-// naming that subject, and no not-stored line.
 func TestADispatchEventAlreadyAppliedIsNotReadAgain(t *testing.T) {
 	t.Parallel()
 	t.Run("a second delivery of a stored event, and a replay of it", func(t *testing.T) {
@@ -283,8 +256,6 @@ func TestADispatchEventAlreadyAppliedIsNotReadAgain(t *testing.T) {
 	})
 }
 
-// OpenConsumers requires both readers of Dispatch's events. A missing reader is refused by name
-// before any consumer opens. The same spec with both readers opens.
 func TestOpenConsumersRefusesASpecWithNoReaderOfDispatchEvents(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -300,7 +271,7 @@ func TestOpenConsumersRefusesASpecWithNoReaderOfDispatchEvents(t *testing.T) {
 			} else {
 				missing.ReadDispatchProjectEvent = nil
 			}
-			if _, err := OpenConsumers(ctx, js, countedFixturePool(pool), missing); err == nil || !strings.Contains(err.Error(), field) {
+			if _, err := OpenConsumers(ctx, js, testpg.ForProject(pool), missing); err == nil || !strings.Contains(err.Error(), field) {
 				t.Errorf("OpenConsumers without %s = %v, want a refusal naming that field", field, err)
 			}
 			if _, err := stream.Consumer(ctx, dispatchConsumerName(spec.Project)); !errors.Is(err, jetstream.ErrConsumerNotFound) {
@@ -308,7 +279,7 @@ func TestOpenConsumersRefusesASpecWithNoReaderOfDispatchEvents(t *testing.T) {
 			}
 		})
 	}
-	if _, err := OpenConsumers(ctx, js, countedFixturePool(pool), spec); err != nil {
+	if _, err := OpenConsumers(ctx, js, testpg.ForProject(pool), spec); err != nil {
 		t.Errorf("OpenConsumers of the same spec with a reader: %v, want the consumers opened", err)
 	}
 	if _, err := stream.Consumer(ctx, dispatchConsumerName(spec.Project)); err != nil {

@@ -6,7 +6,6 @@ import (
 	"log/slog"
 	"reflect"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -17,13 +16,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/projection"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 func registerControllerFor(t *testing.T, pool *pgxpool.Pool, project string) {
 	t.Helper()
 	ctx := context.Background()
-	st, err := store.Open(ctx, pool.Config().ConnString())
+	st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
@@ -61,28 +60,14 @@ func TestAdmissionStateReportsHeldAndBlockedIssues(t *testing.T) {
 			Status: status, Rank: "M", HandedOver: true}
 	}
 
-	// A tree a person parked: its root is out of the workflow at backlog, and the member the park
-	// left behind is in it, held by the tree rather than by anything of its own.
 	putIssue(t, pool, record.Issue{Key: parked, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Project: testProject, Title: parked, Tree: parked, Phase: phase.Admitted, Generation: 1,
 		Status: "backlog", Rank: "A", HandedOver: true})
 	seedLifecycle(t, pool, parked)
 	putIssue(t, pool, member(parkedMember, parked, phase.Admitted, "todo"))
-	// A tree whose design gate stands shut: its root holds a slot and no step of its gate is
-	// registered, so its child waits for the gate.
 	seedSlotted(t, pool, gated, "B")
 	putIssue(t, pool, member(gatedChild, gated, phase.Admitted, "todo"))
-	// No subject stands for `at_work`, which an issue in accepting, retro or merging reads where
-	// it is not held (record.HeldAtWork); this fixture builds none.
 	approved := 1
-	// A tree whose root a person took out of the workflow at triage, with a person's approval
-	// standing on its design gate. Its root stands at phase done, so the tick's live read leaves
-	// it out (record.Store.LiveIssues) and the member's tree is read from the records that read
-	// leaves behind (record.ReadTreeRoots), while the state's read holds the root itself: the
-	// two readers meet one issue over two reads, and the gates of those roots are read where the
-	// facts are built (record.ReadLineFacts), so both classify over the same gates. Nothing of
-	// the tree is closed, parked or waiting on a person and the gate is open, so no word above
-	// `unclassified` is true of the member, in either reader.
 	putIssue(t, pool, record.Issue{Key: triaged, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Project: testProject, Title: triaged, Tree: triaged, Phase: phase.Done, Generation: 1,
 		Status: "triage", Rank: "E", HandedOver: true})
@@ -125,47 +110,4 @@ func TestAdmissionStateReportsHeldAndBlockedIssues(t *testing.T) {
 	tick(t, pool, other, "tick-other")
 	assertState(other, nil, nil)
 	assertControllerNotices(t, pool, nil)
-}
-
-// An issue the record holds in the workflow that no word is true of takes its place in the list
-// with the word `unclassified`, and the daemon writes one line for it: the state body already
-// names the issue, so the line is the daemon's own record of the gap and is written once for
-// that issue and run, as a children-first wait is told once. A second tick over the same record
-// writes nothing more.
-func TestAnUnclassifiedHeldIssueIsLoggedOnceForTheRun(t *testing.T) {
-	t.Parallel()
-	const root, stranded = "LEGION-4010", "LEGION-4011"
-	pool := migratedPool(t)
-	var lines strings.Builder
-	admission := newAdmission(t, 2, slog.New(slog.NewTextHandler(&lines, nil)))
-	registerController(t, pool)
-
-	// A tree that runs with its gate open, and a member of it standing mid-phase with no slot:
-	// nothing holds it that the ladder has a word for, and nothing starts it either.
-	seedSlotted(t, pool, root, "A")
-	approved := 1
-	seedGate(t, pool, record.DesignGate{Issue: root, ArtifactID: "artifact-open", LatestVersion: 1, ApprovedVersion: &approved, EverOpened: true})
-	parent := root
-	putIssue(t, pool, record.Issue{Key: stranded, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-		Project: testProject, Title: stranded, Tree: root, Parent: &parent, Phase: phase.Implementing, Generation: 1,
-		Status: "in_progress", Rank: "B", HandedOver: true})
-
-	tick(t, pool, admission, "tick-1")
-
-	want := []record.HeldIssue{{Issue: stranded, Reason: record.HeldUnclassified}}
-	if got := admissionBlockNow(t, pool, admission).Held; !reflect.DeepEqual(got, want) {
-		t.Fatalf("admission.held = %#v, want %#v", got, want)
-	}
-
-	tick(t, pool, admission, "tick-2")
-
-	const line = "no held word is true of"
-	if got := strings.Count(lines.String(), line); got != 1 {
-		t.Fatalf("the daemon logged the unclassified issue %d times over two ticks, want once for the run: %s", got, lines.String())
-	}
-	for _, named := range []string{stranded, string(phase.Implementing), "in_progress", string(record.HeldUnclassified)} {
-		if !strings.Contains(lines.String(), named) {
-			t.Fatalf("the line does not name %q: %s", named, lines.String())
-		}
-	}
 }

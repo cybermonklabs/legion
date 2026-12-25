@@ -20,40 +20,31 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// mainPathProject is the Dispatch project of the root every path here drives; its claims, its tree
-// and its runtime are keyed by the normalized token "legion" (claim.ProjectToken).
 const mainPathProject = "LEGION"
 
-// mainPathRoot is the one root these paths drive, and mainPathAsk the question of it a person
-// decides on where nobody in its tree hears them.
 const (
 	mainPathRoot = "LEGION-451"
 	mainPathAsk  = "ask-1"
 )
 
-// rootHearsCall is one question the supervisor put to Deps.RootHears and the answer the production
-// reading (workflowRuntime.rootHears, over workflow.ArchitectHears) gave it.
 type rootHearsCall struct {
 	claim    claim.Token
 	delivery supervise.Delivery
 	hears    bool
 }
 
-// rootHearsCalls records every such question, so a test can hold the prompt it allowed to the
-// answer that allowed it.
 type rootHearsCalls struct {
 	mu    sync.Mutex
 	calls []rootHearsCall
 }
 
-// wrap is answer with every question and answer recorded: the production answer decides, this only
-// watches.
 func (a *rootHearsCalls) wrap(answer func(context.Context, supervise.Claim, supervise.Delivery) (bool, error)) func(context.Context, supervise.Claim, supervise.Delivery) (bool, error) {
 	return func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error) {
 		hears, err := answer(ctx, c, d)
@@ -67,7 +58,6 @@ func (a *rootHearsCalls) wrap(answer func(context.Context, supervise.Claim, supe
 	}
 }
 
-// about is every question asked about the delivery of this id.
 func (a *rootHearsCalls) about(id string) []rootHearsCall {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -86,10 +76,6 @@ func (a *rootHearsCalls) all() []rootHearsCall {
 	return append([]rootHearsCall(nil), a.calls...)
 }
 
-// mainPathRig is one root's life under the real parts main wires together: the record store over a
-// database of its own, the workflow engine, admission at one slot, the outbox runner, and a claim
-// supervisor whose Deps.RootHears is the production answer — wrapped, so every question and answer
-// is recorded. wired false is main's behaviour before that answer existed: every delivery is sent.
 type mainPathRig struct {
 	t         *testing.T
 	ctx       context.Context
@@ -104,12 +90,18 @@ type mainPathRig struct {
 	conn      *fake.Conn
 	token     claim.Token
 	asked     *rootHearsCalls
-	// ran is the newest architect start row the rig has run, and seq the newest Dispatch sequence
-	// it has used.
-	ran  int64
-	seq  int64
-	tick int
+	ran       int64
+	seq       int64
+	tick      int
 }
+
+type directClaimTestStore struct{ *store.Store }
+
+func (s directClaimTestStore) AdmitClaim(ctx context.Context, c supervise.Claim) (supervise.Claim, error) {
+	return c, s.PutClaim(ctx, c)
+}
+
+func (directClaimTestStore) CheckLaunch(context.Context, supervise.Claim) error { return nil }
 
 func newMainPathRig(t *testing.T, wired bool) *mainPathRig {
 	t.Helper()
@@ -119,21 +111,12 @@ func newMainPathRig(t *testing.T, wired bool) *mainPathRig {
 	engine := workflow.New(records, workflow.Config{Project: mainPathProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	admission := admit.New(records, engine, 1, mainPathProject, quietLogger())
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	// The hold of what a root architect's task names is the claim store's own write
-	// (20261101163106_parked_decisions), so this rig runs through the daemon's own claim store: a task held
-	// on the claim holds those rows, and the next start of the root names none of them again.
 	trees := outboxTreeStore(t, pool, mainPathRoot)
-	sup.deps.Store = keptClaimStore{Store: trees}
+	sup.deps.Store = directClaimTestStore{Store: trees}
 	asked := &rootHearsCalls{}
 	if wired {
-		// The daemon's own reading of whether a root architect's task may be sent
-		// (workflowRuntime.rootHears), over this rig's pool and store, exactly as
-		// daemon_supervision.go wires it.
 		sup.deps.RootHears = asked.wrap((&workflowRuntime{pool: pool, records: records}).rootHears)
 	}
-	// The daemon's own writing of a root architect's task at its send (workflowRuntime.rootTask),
-	// wired either way, as daemon_supervision.go wires it beside every workflow: an answered root's
-	// resume is queued with no text and written there (supervise.Delivery.Resume).
 	sup.deps.RootTask = (&workflowRuntime{pool: pool, records: records, gatedSteps: config.DesignGateRootIssues.Steps()}).rootTask
 	conn := fake.NewConn()
 	token := mustClaimToken(t, mainPathRoot, claim.RoleArchitect)
@@ -153,9 +136,6 @@ func newMainPathRig(t *testing.T, wired bool) *mainPathRig {
 	}
 }
 
-// waitingRoot is the root as a person's hand-over leaves it: labelled, handed over and `todo`,
-// waiting for an admission slot with no architect of its tree running (record.WaitsForSlot), so a
-// decision made on it now is kept.
 func (r *mainPathRig) waitingRoot() record.Issue {
 	return record.Issue{Key: r.key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Project: mainPathProject, Tree: r.key, Title: "root", Phase: phase.Admitted, Generation: 1,
@@ -181,38 +161,17 @@ func (r *mainPathRig) nextSeq() int64 {
 	return r.seq
 }
 
-// apply is one fact as the daemon applies it: through the engine and admission, in one transaction
-// keyed by its id.
 func (r *mainPathRig) apply(id string, fact intake.Fact) {
 	r.t.Helper()
 	applyFact(r.t, r.pool, "test", id, fact, r.engine, r.admission)
 }
 
-// admitPass is one admission pass, the controller's tick: it reconciles the roots waiting on a
-// person and fills every free slot from the waiting line.
 func (r *mainPathRig) admitPass() {
 	r.t.Helper()
 	r.tick++
 	r.apply(fmt.Sprintf("tick-%d", r.tick), intake.ReconcileTick{})
 }
 
-// decide is a person answering ask of the root, as Dispatch's event reaches the engine: on a root
-// nobody in whose tree hears it, the one rule for such a decision keeps it for the next architect
-// start (record.RelayParkedDecision). It returns the reference the start's task must name.
-func (r *mainPathRig) decide(ask string) string {
-	r.t.Helper()
-	ref := fmt.Sprintf("dispatch://%s/ask/%s", r.key, ask)
-	r.apply("ask-answered:"+ask, intake.DispatchAskClosed{Key: r.key, Ask: ask, Kind: record.AskQuestion, State: "answered",
-		Actor: alice, Mark: record.EventMark{Seq: r.nextSeq()}})
-	kept := keptDecisions(r.t, r.pool, r.records, r.key)
-	if len(kept) != 1 || kept[0].Ref != ref {
-		r.t.Fatalf("kept after a person answered %s = %#v, want the one decision kept for %s's next start", ask, kept, r.key)
-	}
-	return ref
-}
-
-// park is a person setting the running root to backlog: the engine takes it out of the workflow,
-// where its tree lingers and every claim of it is queued a suspend.
 func (r *mainPathRig) park() {
 	r.t.Helper()
 	r.apply("backlog", intake.DispatchIssue{Key: r.key, ResolvedRepo: "acme/widgets", Seq: r.nextSeq(), Type: "issue.updated",
@@ -222,8 +181,6 @@ func (r *mainPathRig) park() {
 	}
 }
 
-// handBack is a person setting the parked root to todo again: admission re-admits it at the next
-// generation and this same pass admits it, which queues its architect's start.
 func (r *mainPathRig) handBack() {
 	r.t.Helper()
 	before := r.issue().Generation
@@ -235,12 +192,6 @@ func (r *mainPathRig) handBack() {
 	}
 }
 
-// runStarts runs every architect start row of the root the outbox holds past the last one the rig
-// ran, oldest first, as the supervise lane runs them: leased, executed, and finished when it acted,
-// which is what releases whatever its task named. A start whose own task waits behind the task the
-// claim still holds is no failure, exactly as the lane reads it (the outbox's settle, "a task
-// behind the claim's pending delivery"): the row is left for its backoff, and the rig goes on from
-// what the start did before it waited.
 func (r *mainPathRig) runStarts() {
 	r.t.Helper()
 	rows, err := r.pool.Query(r.ctx, `select id, kind, issue, payload from outbox
@@ -278,8 +229,6 @@ func (r *mainPathRig) runStarts() {
 	}
 }
 
-// runSuspend runs the architect's suspend row the park queued (the engine's beginLinger), as the
-// supervise lane runs it, and holds the claim to the suspension it writes.
 func (r *mainPathRig) runSuspend() {
 	r.t.Helper()
 	var row record.OutboxRow
@@ -307,8 +256,6 @@ func (r *mainPathRig) machine() *supervise.Machine {
 	return machine
 }
 
-// launchArchitect creates the root architect's claim and launches it, as its first start does: the
-// session that goes on running across the root's waits and parks.
 func (r *mainPathRig) launchArchitect() {
 	r.t.Helper()
 	machine, _, err := createPinnedForTest(r.t, r.sup, r.ctx, supervise.Claim{Token: r.token, Project: "legion", Tree: r.key, Issue: r.key,
@@ -322,8 +269,6 @@ func (r *mainPathRig) launchArchitect() {
 	r.bringUp()
 }
 
-// bringUp is the architect's agent coming up on the launch the claim stands at: the shim's hello,
-// the agent's registration and its ready, each from the one session the claim records.
 func (r *mainPathRig) bringUp() {
 	r.t.Helper()
 	machine := r.machine()
@@ -343,11 +288,6 @@ func (r *mainPathRig) bringUp() {
 	}
 }
 
-// takeTheTask is the architect working the task it has been given: the turn its prompt starts,
-// that turn's end, and the prompt's own result, after which the claim holds no delivery. A path
-// that goes on past a start runs it, because an agent given a task works it, and a claim still
-// holding one is refused the next (supervise's queue, ErrDeliveryPending). It does nothing for a
-// claim that holds no task.
 func (r *mainPathRig) takeTheTask() {
 	r.t.Helper()
 	machine := r.machine()
@@ -370,8 +310,6 @@ func (r *mainPathRig) takeTheTask() {
 	}
 }
 
-// recordClaim writes the architect's claim as the daemon persists it, which is what the workflow
-// reads of it (record.Store.RoleRuns, SessionClaimsTree).
 func (r *mainPathRig) recordClaim() {
 	r.t.Helper()
 	if err := r.trees.PutClaim(r.ctx, r.machine().Claim()); err != nil {
@@ -379,28 +317,20 @@ func (r *mainPathRig) recordClaim() {
 	}
 }
 
-// waitMachine waits for every send the architect's machine started to have had its outcome
-// handled, which is what makes a prompt part of the step that caused it.
 func (r *mainPathRig) waitMachine() {
+	r.t.Helper()
 	if machine, found := r.sup.Machine(r.token); found {
-		machine.Wait()
+		testwait.Returns(r.t, "the architect's machine's decisions in flight to end", machine.Wait)
 	}
 }
 
 func (r *mainPathRig) prompts() []fake.Prompt { return r.conn.Prompts() }
 
-// mainPath is one way main's own code gives a tree-root architect a task of a run that names no
-// phase, which is the only delivery Deps.RootHears is asked about.
 type mainPath struct {
 	name string
-	// run drives the path and returns the text the one prompt it causes must carry.
-	run func(r *mainPathRig) string
+	run  func(r *mainPathRig) string
 }
 
-// mainPaths are those ways, each driving the real admission: its fresh start for a root that
-// waited in `todo` for its slot, the start of its re-admission after a park, and the resume task an
-// answered root's architect is given — from admission's answered branch and from the reconcile that
-// finds a person already acted.
 var mainPaths = []mainPath{
 	{"a fresh admission's start reaches the architect it launches", freshAdmissionPath},
 	{"a re-admission's start reaches the architect it resumes", readmissionPath},
@@ -408,53 +338,39 @@ var mainPaths = []mainPath{
 	{"a person's act already in the record resumes the architect in place", toldInPlacePath},
 }
 
-// freshAdmissionPath: a person decides on a labelled, handed-over `todo` root while it waits for
-// its slot, so the decision is kept; an admission pass admits it and queues the architect start
-// whose task names that decision (admission's ParkedDecisionTask); the start launches the
-// architect, and its ready is what sends the task.
 func freshAdmissionPath(r *mainPathRig) string {
 	r.put(r.waitingRoot())
-	ref := r.decide(mainPathAsk)
+	firstTask := workflow.ArchitectFreshTreeLabel
 	r.admitPass()
 	if got := r.issue(); got.Status != "in_progress" || got.Generation != 1 {
 		r.t.Fatalf("the admitted root = %+v, want generation 1 running", got)
 	}
 	r.runStarts()
-	if pending := r.machine().Claim().Pending; pending == nil || !strings.Contains(pending.Task, ref) {
-		r.t.Fatalf("the architect's pending task = %#v, want the start's task naming %s", pending, ref)
+	if pending := r.machine().Claim().Pending; pending == nil || !strings.Contains(pending.Task, firstTask) {
+		r.t.Fatalf("the architect's pending task = %#v, want a fresh-tree start", pending)
 	}
 	r.bringUp()
-	return ref
+	return firstTask
 }
 
-// readmissionPath: the root ran, a person parked it to backlog and its architect's suspend ran, a
-// person then decided on the parked tree (kept), and a person handed it back to `todo`, which
-// re-admits it at the next generation. That generation's start names the kept decision, resumes
-// the suspended architect, and the resumed agent's ready is what sends the task.
 func readmissionPath(r *mainPathRig) string {
 	r.put(r.waitingRoot())
 	r.admitPass()
 	r.runStarts()
 	r.bringUp()
-	// The first start gives a fresh architect its tree's own first task
-	// (workflow.ArchitectStartTask), which it works before anything parks it.
 	r.takeTheTask()
 	r.park()
 	r.runSuspend()
-	ref := r.decide(mainPathAsk)
+	readmittedTask := workflow.ArchitectReadmittedLabel
 	r.handBack()
 	r.runStarts()
-	if pending := r.machine().Claim().Pending; pending == nil || !strings.Contains(pending.Task, ref) {
-		r.t.Fatalf("the resumed architect's pending task = %#v, want the re-admission's task naming %s", pending, ref)
+	if pending := r.machine().Claim().Pending; pending == nil || !strings.Contains(pending.Task, readmittedTask) {
+		r.t.Fatalf("the resumed architect's pending task = %#v, want a readmission start", pending)
 	}
 	r.bringUp()
-	return ref
+	return readmittedTask
 }
 
-// answeredResumePath: the root waits on a person in awaiting_person, keeping its slot, its architect
-// still live; a person answers the question it handed them, which answers the wait, and the
-// admission pass that same fact runs takes its answered branch, which gives the architect a task of
-// its own (workflow.Engine.ResumeAwaitedRoot). That task reaches the live architect at once.
 func answeredResumePath(r *mainPathRig) string {
 	root := r.waitingRoot()
 	root.Status, root.Phase = "in_progress", phase.AwaitingPerson
@@ -472,13 +388,6 @@ func answeredResumePath(r *mainPathRig) string {
 	return fmt.Sprintf("A person answered your ask %s on %s", mainPathAsk, r.key)
 }
 
-// toldInPlacePath: the root runs, holding its slot, with a child of its tree in a phase, which is
-// what keeps every pass meanwhile from deciding it waits on a person. Its architect hands two
-// questions to the person and a person replies in one of them, leaving its turn with the agent.
-// Once the child leaves the workflow, the next pass — the one that same fact runs — finds the root
-// would begin a wait and that a person already acted after its hand-back, so its architect is told
-// where it stands and the slot is kept (the reconcile's actTellInPlace, through the same
-// ResumeAwaitedRoot).
 func toldInPlacePath(r *mainPathRig) string {
 	const child = "LEGION-452"
 	r.put(r.waitingRoot())
@@ -489,7 +398,6 @@ func toldInPlacePath(r *mainPathRig) string {
 	r.admitPass()
 	r.runStarts()
 	r.bringUp()
-	// As above: the admission that launched this architect gave it the root's first task.
 	r.takeTheTask()
 	r.recordClaim()
 	for _, ask := range []string{"ask-a", "ask-b"} {
@@ -510,19 +418,6 @@ func toldInPlacePath(r *mainPathRig) string {
 	return fmt.Sprintf("A person answered or replied in the thread of ask %s on %s", "ask-a", r.key)
 }
 
-// A task main's own code gives a tree-root architect — admission's fresh start for a root that
-// waited for its slot, the start of its re-admission, and the resume of a root a person answered —
-// names no phase and belongs to a run, so it is the one delivery supervise puts to Deps.RootHears
-// (the daemon's rootHears, over workflow.ArchitectHears). Every one of those tasks is given to a
-// root that has an architect to hear it, so wiring that answer must change none of them: each
-// reaches its architect exactly once, the answer was asked for it and said yes, and the prompt
-// count is the same as main's own, which sends everything (Deps.RootHears nil).
-//
-// The negative control is the same root parked again while its start task waits on a ready claim:
-// there the answer says no, and the task is held rather than prompted to an architect no run of
-// the root owns. The start of the root's next run carries a task of a newer entry, which takes the
-// held task's place: the held task is retired unsent, and the decision it named is told by the
-// catch-up that start writes.
 func TestARootThatMainsCodeResumesGetsItsTaskWithRootHearsWired(t *testing.T) {
 	t.Parallel()
 	for _, path := range mainPaths {
@@ -532,9 +427,6 @@ func TestARootThatMainsCodeResumesGetsItsTaskWithRootHearsWired(t *testing.T) {
 				rig := newMainPathRig(t, wired)
 				want := path.run(rig)
 				prompts := rig.prompts()
-				// A path that launches a fresh architect begins with the task admission gave that
-				// start (workflow.ArchitectStartTask), which the path's architect works. The
-				// path's own task is the last prompt, and no other prompt carries it.
 				carried := 0
 				for _, prompt := range prompts {
 					if strings.Contains(prompt.Message, want) {
@@ -570,19 +462,15 @@ func TestARootThatMainsCodeResumesGetsItsTaskWithRootHearsWired(t *testing.T) {
 		})
 	}
 
-	// The same root as the fresh admission, parked again before the architect it launched comes up:
-	// the start's task waits on a ready claim while the root has nobody to hear it. The answer holds
-	// it there — unsent, still pending — for as long as the root is parked.
 	t.Run("a task of a parked root is held, then superseded by the start of the root's next run", func(t *testing.T) {
 		rig := newMainPathRig(t, true)
 		rig.put(rig.waitingRoot())
-		ref := rig.decide(mainPathAsk)
 		rig.admitPass()
 		rig.runStarts()
 		rig.park()
 		rig.bringUp()
 		pending := rig.machine().Claim().Pending
-		if pending == nil || !strings.Contains(pending.Task, ref) || !pending.DeliveredAt.IsZero() {
+		if pending == nil || pending.Generation != 1 || !pending.DeliveredAt.IsZero() {
 			t.Fatalf("the parked root's task = %#v, want it pending and unsent on the ready claim", pending)
 		}
 		if got := rig.prompts(); len(got) != 0 {
@@ -598,20 +486,11 @@ func TestARootThatMainsCodeResumesGetsItsTaskWithRootHearsWired(t *testing.T) {
 			}
 		}
 
-		// A person hands the root back. The re-admission's start carries the root's task of
-		// generation 2 at a newer entry: the first act again, since the architect took nothing of
-		// generation 1 (workflow.ArchitectStartTask's last rule). That task supersedes the held one
-		// (supervise's supersedes), so the start does not send the held task first
-		// (supervise.Machine.StartedBy), its delivery retires the held task unsent, and the
-		// architect's first prompt is the re-admission's own task (dispatch://INFRA-2614 R3, R4).
-		// The decision the held task named is released with it, so no delivery holds it, and the
-		// catch-up the start writes for the running architect (the outbox's start, workflow's
-		// claimReady) names it and claims it.
 		rig.handBack()
 		rig.runStarts()
 		prompts := rig.prompts()
 		if len(prompts) != 1 || prompts[0].DeliveryID == pending.ID ||
-			!strings.Contains(prompts[0].Message, workflow.ArchitectFreshTreeLabel+" 2") || strings.Contains(prompts[0].Message, ref) {
+			!strings.Contains(prompts[0].Message, workflow.ArchitectFreshTreeLabel+" 2") {
 			t.Fatalf("after the re-admission the architect was prompted %+v, want generation 2's own task alone, not the held task %s",
 				prompts, pending.ID)
 		}
@@ -631,22 +510,6 @@ func TestARootThatMainsCodeResumesGetsItsTaskWithRootHearsWired(t *testing.T) {
 			if !call.hears {
 				t.Fatalf("RootHears answered no for %#v after the root was admitted again, want yes", call)
 			}
-		}
-		kept := keptDecisions(t, rig.pool, rig.records, rig.key)
-		if len(kept) != 1 || kept[0].Ref != ref || kept[0].HeldBy.Claim != "" || kept[0].ClaimedBy == 0 {
-			t.Fatalf("%s keeps %#v, want %s held by no delivery and claimed by the catch-up that names it", rig.key, kept, ref)
-		}
-		named := false
-		for _, row := range catchUpRows(t, rig.pool, rig.key) {
-			payload, err := record.DecodeOutboxPayload(row)
-			if err != nil {
-				t.Fatalf("decode the catch-up %d of %s: %v", row.ID, rig.key, err)
-			}
-			notice, ok := payload.(record.Notice)
-			named = named || (ok && row.ID == kept[0].ClaimedBy && notice.CatchUp != nil && strings.Contains(notice.CatchUp.Decided, ref))
-		}
-		if !named {
-			t.Fatalf("no catch-up of %s claims and names %s, want the one the re-admission's start wrote", rig.key, ref)
 		}
 	})
 }

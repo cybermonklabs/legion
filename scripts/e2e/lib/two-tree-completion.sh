@@ -56,11 +56,9 @@ two_tree_seed_prepare() {
     5f38fc74b966fd82f7a4f125c4661574a24e112e) native=318 ;;
     fca92741bccbcdcfc2028e90bc0b89a4b1fe72bf) native=322 ;;
     *)
-      # From contract 358 the record store has no PutIssue, and adapter 358 seeds through recordtest.SeedAt.
       native=324
       [ "$contract" -lt 358 ] || native=358 ;;
   esac
-  # From contract 371 workflow.New takes the workflow core, which takes the fact lock as the seed's fact settles.
   engine=279
   [ "$contract" -lt 371 ] || engine=371
   base=scripts/e2e/lib/two-tree-seed.go.txt
@@ -109,6 +107,11 @@ two_tree_build() {
   go -C "$source/packages/daemon" build -buildvcs=false \
     -ldflags "-X main.revision=$commit -X github.com/sjawhar/legion/daemon/internal/api.contractOrder=$stamp" \
     -o "$dest/legion" ./cmd/legion || return 1
+  if [ -d "$source/packages/daemon/cmd/legiond" ]; then
+    go -C "$source/packages/daemon" build -buildvcs=false \
+      -ldflags "-X github.com/sjawhar/legion/daemon/internal/app.revision=$commit -X github.com/sjawhar/legion/daemon/internal/api.contractOrder=$stamp" \
+      -o "$dest/legiond" ./cmd/legiond || return 1
+  fi
   "$dest/legion" version >"$dest/version.txt" || return 1
   "$dest/legion" version --contracts >"$dest/entries.txt" || return 1
   contract=$(jq -Rrs 'split("\n")[0] | capture("^contract (?<number>[0-9]+)$").number | tonumber' "$dest/entries.txt") || return 1

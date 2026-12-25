@@ -16,10 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// seedSubArchitectTree records a live tree with root LEGION-1, its child LEGION-2 at generation
-// 2, the child's own child, and the child's sibling, each in the workflow and each
-// standing at its phase (seedAt). edit changes the child's record and root the root's before they
-// are written.
 func seedSubArchitectTree(t *testing.T, pool *pgxpool.Pool, root, edit func(*record.Issue)) {
 	t.Helper()
 	issue := func(key, parent string, at phase.Phase, generation uint64, status, rank string) record.Issue {
@@ -46,7 +42,6 @@ func seedSubArchitectTree(t *testing.T, pool *pgxpool.Pool, root, edit func(*rec
 	}
 }
 
-// catchUpIssues is the issue each queued catch-up row is queued on, in order.
 func catchUpIssues(t *testing.T, pool *pgxpool.Pool) []string {
 	t.Helper()
 	rows, err := pool.Query(t.Context(), "select issue from outbox where kind = 'notice' and payload->>'kind' = 'catch-up' order by id")
@@ -60,8 +55,6 @@ func catchUpIssues(t *testing.T, pool *pgxpool.Pool) []string {
 	return issues
 }
 
-// seedArchitectClaimIn records the architect claim of issue, a member of tree at generation, in
-// state, suspended by by when it is suspended, as the claim store holds it.
 func seedArchitectClaimIn(t *testing.T, pool *pgxpool.Pool, tree, issue string, generation uint64, state supervise.ClaimState, by supervise.SuspendSource) {
 	t.Helper()
 	token, err := claim.NewToken("legion", issue, claim.RoleArchitect)
@@ -76,13 +69,6 @@ func seedArchitectClaimIn(t *testing.T, pool *pgxpool.Pool, tree, issue string, 
 	}
 }
 
-// A child's own architect is told, at each launch's ready, the child and every issue under it:
-// the catch-up is queued on the child, states the child's generation and the launch, names no
-// gate (a child registers none) and no decision (a decision kept while nobody could hear it is the
-// tree's, and stays its root architect's), and its reason names the child. Its parent and its
-// sibling are not its own. A relaunch drops the catch-up its earlier launch never had delivered,
-// so the agent is given one, the current one. A child that is out of the workflow or done, and a
-// child of a lingering tree, is told nothing.
 func TestASubArchitectsReadyIsToldItsOwnSubtree(t *testing.T) {
 	t.Parallel()
 	const told = "gen=2 launch=%d gates= issues=LEGION-2,LEGION-3 reason=the issues under LEGION-2, which you own, at generation 2 as the daemon records them now; start or resume your issue as your role says"
@@ -90,11 +76,8 @@ func TestASubArchitectsReadyIsToldItsOwnSubtree(t *testing.T) {
 		ctx := context.Background()
 		pool := migratedPool(t)
 		seedSubArchitectTree(t, pool, nil, nil)
-		// A decision kept for the tree is the root architect's: the child's catch-up neither
-		// names it nor claims it.
 		if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-			return record.NewStore().AddParkedDecision(ctx, tx, record.ParkedDecision{Issue: "LEGION-1", Ref: "dispatch://LEGION-1/spec",
-				Decision: record.DecisionDesignApproved, Actor: "user:alice", At: time.Date(2026, 11, 16, 9, 0, 0, 0, time.UTC)})
+			return record.NewStore().KeepReadmittedApproval(ctx, tx, "LEGION-1", record.KeptApproval{Step: record.DesignStepSpec, Approved: 2, Latest: 3})
 		}); err != nil {
 			t.Fatalf("keep a decision: %v", err)
 		}
@@ -124,10 +107,9 @@ func TestASubArchitectsReadyIsToldItsOwnSubtree(t *testing.T) {
 			t.Fatalf("after a relaunch, catch-ups %v in rows %v (before, %v); want the relaunch's own, alone", got, catchUpRows(t, pool), first)
 		}
 
-		// The root's architect still hears the decision the child's catch-up left alone.
 		claimReady(t, pool, engine, "LEGION-1", claim.RoleArchitect, 1)
-		if got := lastCatchUp(t, pool); got.Kept == nil || len(got.Kept.Decisions) != 1 {
-			t.Fatalf("the root architect's catch-up keeps %#v; want the one decision kept for the tree", got.Kept)
+		if got := lastCatchUp(t, pool); got.Kept == nil || got.Kept.Approved != 2 || got.Kept.Latest != 3 {
+			t.Fatalf("the root architect's catch-up keeps %#v; want the root's readmitted approval of version 2 of 3", got.Kept)
 		}
 	})
 
@@ -162,13 +144,6 @@ func TestASubArchitectsReadyIsToldItsOwnSubtree(t *testing.T) {
 	})
 }
 
-// An issue in accepting waits for the acceptance of the architect that owns it: the one the
-// phase-finished notice that moved it there reaches, which is its own architect while that claim
-// holds its role, and else the nearest architect above it that does. So a root's catch-up names
-// no accepting child whose own architect holds its role — running, or released by the idle rule
-// and woken by the next wake — and that architect's catch-up names it instead; and the root's
-// does name a child directly under it whose architect has failed, retired or been suspended, or
-// never started, since that child's acceptance then walks up to the root's.
 func TestARootsCatchUpNamesOnlyTheAcceptancesItsArchitectOwns(t *testing.T) {
 	t.Parallel()
 	const root = "the tree of LEGION-1 at generation 1 as the daemon records it now; start or resume it as your role says"

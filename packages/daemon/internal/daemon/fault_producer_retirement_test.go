@@ -126,14 +126,14 @@ projects:
 	defer w.closeNATS()
 
 	out := &outbox{alerts: w.alerts, dispatchProject: cfg.Project}
-	alert := record.ControllerNotice{Kind: "session-store-fault", Role: claim.RoleImplementer, Reason: "the session store could not be reached"}
+	alert := record.ControllerNotice{Kind: "stall-stopped", Role: claim.RoleImplementer, Reason: "the worker's stalled turn could not be stopped"}
 	row := mustOutboxRow(t, "CAPTURE-3", alert, time.Now())
 	row.ID = 1
 	if err := out.controllerNotice(ctx, row, alert); err != nil {
-		t.Fatalf("publish the independent session store alert: %v", err)
+		t.Fatalf("publish the independent stalled-turn alert: %v", err)
 	}
-	if attempts, got := topic.state(); attempts != 1 || len(got) != 1 || got[0]["summary"] != "session-store-fault on CAPTURE-3, role implementer" {
-		t.Fatalf("control alert: %d publish attempts, messages %v; want the session store fault once", attempts, got)
+	if attempts, got := topic.state(); attempts != 1 || len(got) != 1 || got[0]["summary"] != "stall-stopped on CAPTURE-3, role implementer" {
+		t.Fatalf("control alert: %d publish attempts, messages %v; want the stalled-turn report once", attempts, got)
 	}
 
 	facts := make(watchedCutoverFacts, 3)
@@ -227,10 +227,10 @@ projects:
 		t.Errorf("configured cancellation made %d GitHub Actions reads; want none", got)
 	}
 	if attempts, got := topic.state(); attempts != 1 || len(got) != 1 {
-		t.Errorf("alert topic saw %d publishes, messages %v; want only the session store fault, no watched-run alert", attempts, got)
+		t.Errorf("alert topic saw %d publishes, messages %v; want only the stalled-turn report, no watched-run alert", attempts, got)
 	}
-	if lines := loggedMessages(t, logs.String(), alertline.Message); len(lines) != 1 || lines[0]["kind"] != "session-store-fault" {
-		t.Errorf("alert log lines = %v; want only the session store fault", lines)
+	if lines := loggedMessages(t, logs.String(), alertline.Message); len(lines) != 1 || lines[0]["kind"] != "stall-stopped" {
+		t.Errorf("alert log lines = %v; want the stalled-turn report only", lines)
 	}
 }
 

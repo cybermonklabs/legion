@@ -10,9 +10,9 @@
   the scratch Dispatch's event is stored on the rig's stream;
   the daemon restarts on its own port and the shim binds to it again;
   the front refuses a session's registration and then lets it through;
-  the controller runs in its own window and holds its role, a reconciliation pass sends no tick, and a tree-stalled notice reaches its transcript once;
+  the controller runs in its own window and holds its role, reconciliation sends no tick, and a legacy notice the rig inserts reaches the transcript once;
   and the run's teardown read names the rig's processes, of which a killed process group leaves none.
-  Needs an Oh My Pi (`LEGION_OMP_PATH`), `git`, `jj` 0.38 or later and `bun`; no cluster, no container and no tmux, so a Legion pod runs it, on the model gateway or on the stand-in, and `e2e.yaml`'s hosted runner runs it on the stand-in
+  Needs Oh My Pi (`LEGION_OMP_PATH`), `git`, `jj` 0.38 or later and Bun; no cluster, container or tmux.
 
 ```sh
 LEGION_OMP_PATH=/opt/omp/bin/omp \
@@ -21,25 +21,17 @@ LEGION_OMP_PATH=/opt/omp/bin/omp \
 ```
 
 The live proof of the rig the daemon's live proofs run on ([`RIG.md`](../../../packages/daemon/internal/daemon/RIG.md)): that each part the rig says it runs is the part that runs, and that the parts work together, one step each, before any proof reads anything through them.
-It runs on any Linux host with `go`, `git`, `jj` 0.38 or later (the daemon's boot refuses to start without them), `awk`, `tar`, `python3` and `bun` (after `bun install --frozen-lockfile` at the checkout's root) — no Docker, no cluster, no kube context and no tmux, so a Legion pod and `e2e.yaml`'s hosted runner both run it.
+It runs on Linux with `go`, `git`, `jj` 0.38 or later, `awk`, `tar`, `python3` and Bun with the checkout's dependencies.
 In an issue pod it runs from a clone of the head under `$TMPDIR`, never from the shared workspace, whose files the issue's other roles change, and against the pod's own test PostgreSQL, never the database the file `OMP_SESSION_SQL_DSN_FILE` names:
 
 ```sh
 d=$(mktemp -d "$TMPDIR/rig.XXXXXX") && git clone -q "$LEGION_WORKSPACE" "$d/legion" && git -C "$d/legion" checkout -q --detach <head>
 cd "$d/legion" && bun install --frozen-lockfile
 LEGION_TEST_PG_DSN="$LEGION_TEST_PG_DSN" LEGION_OMP_PATH="$LEGION_OMP_PATH" \
-  LEGION_E2E_MODEL_KEY_FILE=/var/run/model-gateway-key/key bash scripts/e2e/live-rig-smoke.sh
+  LEGION_E2E_MODEL_KEY_FILE=/var/run/operator/token bash scripts/e2e/live-rig-smoke.sh
 ```
 
 With `LEGION_E2E_MODEL_KEY_FILE` the panes call the model gateway at the pod's own `ANTHROPIC_BASE_URL`, and without it the same command runs every pane on the driver's stand-in.
-The hosted runner runs it on the stand-in, and this starts one run of its row at a branch's head:
-
-```sh
-gh workflow run e2e.yaml -R cybermonklabs/legion --ref <branch> -f script=live-rig-smoke
-```
-
-The nightly run makes it on `main` too, since its row sets no `dispatch_only`.
-Its first hosted run passed in 414 s, in a job of 8 minutes, with both pinned commits fetched from the public repository; in an issue pod, on the stand-in, the driver took 217 s.
 
 Its inputs:
 
@@ -87,7 +79,7 @@ It starts the scratch Dispatch, and takes either model (`rigModelEither`).
 | `the-scratch-dispatch-publishes-on-the-rigs-nats` | an event of an issue the scratch Dispatch creates is stored under `notifications.dispatch.issue.<key>.>` within 2 minutes |
 | `the-daemon-restarts-on-its-port-and-the-shim-binds-again` | after the daemon stops and boots again on its own API port, a connection of the launch's boot token opened after the stop has a `hello_ack`, the claim is `ready` or `idle`, and the daemon's own connection to the shim answers `GetState` |
 | `the-front-blocks-and-lets-through-a-sessions-registrations` | the front refuses a registration of the session within 3 minutes of the block, and once it lets them through the listener's `last_seen` for the session passes that moment within 3 minutes |
-| `the-controller-runs-in-its-own-window-and-holds-its-role` | the controller launches in window `controller` from `<state>/controller`, and the listener lists its registered session as the live role holder. A reconciliation pass commits after that registration without a pending or delivered controller tick. A `tree-stalled` notice queued through the daemon's outbox is stored once for the same session with an outbox key, and within 10 minutes one Envoy card in its transcript names the stored event ID. |
+| `the-controller-runs-in-its-own-window-and-holds-its-role` | the controller launches in window `controller` from `<state>/controller`, and the listener lists its registered session as the live role holder; a reconciliation pass commits after that registration without a pending or delivered controller tick; the rig inserts a legacy `tree-stalled` outbox row to exercise delivery, and the listener stores it once for the same session with an outbox key; within 10 minutes one Envoy card in its transcript names the stored event ID |
 | `the-teardown-reader-names-the-rigs-processes` | `marked_processes`, run through bash from the driver, names the listener, the nats-server, and each pane's shim and its Oh My Pi, each found apart from that read |
 | `a-killed-process-group-leaves-no-process` | within 10 s of `killGroup` on the implementer's current launch, `marked_processes` names neither its shim nor its Oh My Pi, each held to its pid and start time; it reads nothing of how the daemon answers the death |
 

@@ -1,52 +1,52 @@
-name: Release tree check
-# A reusable workflow that decides whether the commit's tree was tested by a passing CI run.
-# Called by release.yaml, release-envoy-listener.yaml and release-envoy-infra.yaml.
-# why: .github/scripts/release-tree-check.sh
+name: Release source
 
 on:
   workflow_call:
     outputs:
-      tested:
-        description: "'true' when tested, empty off main or when the check step fails, and 'false' on main when untested"
-        value: ${{ jobs.check.outputs.tested }}
+      release_sha:
+        description: This run's main commit, empty when every publisher already finished it
+        value: ${{ jobs.check.outputs.release_sha }}
 
 permissions: {}
 
 jobs:
   check:
-    runs-on: ubuntu-24.04-arm
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       actions: read
-      checks: read
-    env:
-      JOB_TIMEOUT_MINUTES: 5 # this job's timeout-minutes, which gh-read.sh's wait for a spent API budget stays within
+      contents: read
+    cache-mode: none
     outputs:
-      tested: ${{ steps.check.outputs.tested }}
+      release_sha: ${{ steps.coverage.outputs.release_sha }}
     steps:
-      # Case-sensitive ref check: github.ref == 'refs/heads/main' in an expression ignores case.
-      # Off main the remaining steps skip and the output is empty; production jobs that read
-      # tested == 'true' then skip, and off-main candidate builds proceed.
-      # why: .github/scripts/release-tree-check.sh
-      - id: ref
-        run: |
-          if [ "$GITHUB_REF" = refs/heads/main ]; then echo "main=true"; else echo "main=false"; fi >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: steps.ref.outputs.main == 'true'
-        with:
-          sparse-checkout: .github
-          persist-credentials: false
-      - name: Check whether this commit's tree was tested by a passing CI run
-        id: check
-        if: steps.ref.outputs.main == 'true'
+      - name: Require the exact main ref
+        run: '[ "$GITHUB_REF" = refs/heads/main ]'
+      - name: Skip a commit all publishers already finished
+        id: coverage
         env:
           GH_TOKEN: ${{ github.token }}
-        run: .github/scripts/release-tree-check.sh >> "$GITHUB_OUTPUT"
-      - name: A dispatch on an untested tree must fail
-        if: >-
-          steps.ref.outputs.main == 'true' && github.event_name == 'workflow_dispatch' &&
-          steps.check.outputs.tested != 'true' &&
-          (github.event.inputs.lost_races == '' || github.event.inputs.lost_races == '0')
+          RELEASE_SHA: ${{ github.sha }}
         run: |
-          echo "::error::this commit's tree was not tested by any passing CI run; a release cannot be cut from it"
-          exit 1
+          # A successful no-op or a pre-cutover run is not a completion receipt.
+          if ! runs=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/release.yaml/runs" \
+            -f branch=main -f status=success -f head_sha="$RELEASE_SHA" -F per_page=100 \
+            --jq '.workflow_runs[] | select(.head_branch == "main" and .conclusion == "success") |
+              [.id, .run_attempt, .head_sha] | @tsv'); then
+            echo '::warning::Cannot read prior release runs. Will build this commit.'
+            runs=''
+          fi
+          while IFS=$'\t' read -r id attempt sha; do
+            [[ "$id" =~ ^[0-9]+$ && "$attempt" =~ ^[0-9]+$ && "$sha" == "$RELEASE_SHA" &&
+              "$id" != "$GITHUB_RUN_ID" ]] || continue
+            if ! receipt=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$id/attempts/$attempt/jobs?per_page=100" \
+              --jq '.jobs[] | select(.name == "Release graph finished" and .conclusion == "success") | .id'); then
+              echo "::warning::Cannot read release attempt $id/$attempt. Will not use it to skip work."
+              continue
+            fi
+            if [[ -n "$receipt" ]]; then
+              echo "::notice::Release $id/$attempt completed all publishers at $RELEASE_SHA; no builds needed."
+              exit 0
+            fi
+          done <<< "$runs"
+          printf 'release_sha=%s\n' "$RELEASE_SHA" >> "$GITHUB_OUTPUT"

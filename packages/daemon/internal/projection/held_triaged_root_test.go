@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The member is unclassified, not design-gated: an open gate still applies when its root
-// is outside the workflow and holds no slot.
 func TestTheMemberOfARootOutOfTheWorkflowUnderAnOpenGateIsUnclassified(t *testing.T) {
 	root := treeRoot("LEGION-200", "triage", phase.Done)
 	member := treeMember("LEGION-201", "LEGION-200", "LEGION-200", "todo", phase.Admitted)

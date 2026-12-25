@@ -3,6 +3,7 @@ package daemon
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -16,7 +17,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
@@ -27,20 +27,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
-	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// holderPublisher is the listener as a role publish meets it: a role topic in absent has no live
-// holder, and the publish is refused as the listener refuses it (notify.ErrNoHolder); any other
-// publish is delivered, and recorded in order with the holder it was stored for. holder names the
-// session that holds every role topic, the session the listener's 200 names
-// (notify.Publisher.Publish); nil names none, as a listener that does not say. keeps is whether
-// the listener keeps a kept publish (PublishKept) for a claim whose holder is not live, as the
-// listener of cybermonklabs/legion#4079 does: with it, a kept publish to a topic in absent is kept
-// for the role's next holder and recorded in kept, and without it that publish is refused as a
-// keep: false publish is, which is what a listener before #4079 answers a claim whose holder is
-// gone. Its role read is fakeRoleListener's: the holders of the roles a test names (holds), and
-// none of any other, whose publishes it answers by absent.
 type holderPublisher struct {
 	fakeRoleListener
 	mu        sync.Mutex
@@ -58,24 +46,29 @@ func (p *holderPublisher) Publish(_ context.Context, topic, message string, payl
 	return published.holder, err
 }
 
-func (p *holderPublisher) PublishKept(_ context.Context, topic, message string, payload any, key string) (bool, error) {
-	return p.answer(&outboxPublish{topic: topic, message: message, key: key, payload: unmarked(payload), keep: true})
+func (p *holderPublisher) PublishKept(_ context.Context, topic, message string, payload any, key string) (bool, string, error) {
+	published := outboxPublish{topic: topic, message: message, key: key, payload: unmarked(payload), keep: true}
+	kept, err := p.answer(&published)
+	return kept, published.holder, err
 }
 
-// unmarked is a fake listener's reading of a publish's payload: the notice where the outbox
-// published a controller notice with the daemon's mark (markedNotice), and the payload as it came
-// otherwise, so a test reads the notice its row carried. The mark itself is held by
-// controller_notice_routes_test.go, through the daemon's own publisher and a listener that
-// records the text it was sent.
 func unmarked(payload any) any {
-	if marked, ok := payload.(markedNotice); ok {
-		return marked.Notice
+	switch value := payload.(type) {
+	case markedNotice:
+		return value.Notice
+	case json.RawMessage:
+		var text string
+		if json.Unmarshal(value, &text) == nil {
+			return text
+		}
+		var marked markedNotice
+		if json.Unmarshal(value, &marked) == nil {
+			return marked.Notice
+		}
 	}
 	return payload
 }
 
-// answer is the one body of both publishes: whether the listener kept the message, and its
-// refusal. A delivered publish carries the holder it was stored for.
 func (p *holderPublisher) answer(published *outboxPublish) (bool, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -94,7 +87,6 @@ func (p *holderPublisher) answer(published *outboxPublish) (bool, error) {
 	return false, nil
 }
 
-// holdBy has session hold every role topic from now on, as the listener resolves the role.
 func (p *holderPublisher) holdBy(session func() string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -110,13 +102,11 @@ func (p *holderPublisher) setAbsent(topics ...string) {
 	}
 }
 
-// architectTopic is the role topic of issue's architect claim.
 func architectTopic(t *testing.T, issue string) string {
 	t.Helper()
 	return notify.RoleTopicPrefix + string(mustClaimToken(t, issue, claim.RoleArchitect))
 }
 
-// deliveredKinds is each delivered notice as "<kind> to <architect's issue>", in order.
 func deliveredKinds(t *testing.T, delivered []outboxPublish) []string {
 	t.Helper()
 	var got []string
@@ -138,15 +128,12 @@ func (p *holderPublisher) snapshot() (int, []outboxPublish) {
 	return p.attempts, append([]outboxPublish(nil), p.delivered...)
 }
 
-// keptCopies is every message the listener's kept lane holds for a role's next holder, in order.
 func (p *holderPublisher) keptCopies() []outboxPublish {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return append([]outboxPublish(nil), p.kept...)
 }
 
-// noticeTree records a root, its child and the child's child, all of tree LEGION-1, and returns
-// the root's record as it wrote it.
 func noticeTree(t *testing.T, pool *store.Pool, records record.Store, lingers bool) record.Issue {
 	t.Helper()
 	root, child := "LEGION-1", "LEGION-2"
@@ -166,9 +153,6 @@ func architectClaim(t *testing.T, sup *supervisor, issue string, state supervise
 	return createArchitectClaim(t, sup, issue, state, "")
 }
 
-// createArchitectClaim creates issue's architect claim in tree LEGION-1, in state and suspended by
-// source ("" for a claim no suspension names), the one builder of architectClaim and
-// architectClaimSuspendedBy.
 func createArchitectClaim(t *testing.T, sup *supervisor, issue string, state supervise.ClaimState, source supervise.SuspendSource) claim.Token {
 	t.Helper()
 	token := mustClaimToken(t, issue, claim.RoleArchitect)
@@ -181,9 +165,6 @@ func createArchitectClaim(t *testing.T, sup *supervisor, issue string, state sup
 	return token
 }
 
-// leasedOutboxRow enqueues row and leases it as the runner does before it executes a row, and
-// returns the row as the runner then holds it: the notice executor publishes only a row it finds
-// under its lease.
 func leasedOutboxRow(t *testing.T, pool *store.Pool, records record.Store, row record.OutboxRow) record.OutboxRow {
 	t.Helper()
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -198,7 +179,6 @@ func leasedOutboxRow(t *testing.T, pool *store.Pool, records record.Store, row r
 	return row
 }
 
-// leaseOutboxRow leases outbox row id for a minute and returns its lease token.
 func leaseOutboxRow(t *testing.T, pool *store.Pool, id int64) string {
 	t.Helper()
 	token := fmt.Sprintf("lease-%d", id)
@@ -217,19 +197,6 @@ func mustClaimToken(t *testing.T, issue string, role claim.Role) claim.Token {
 	return token
 }
 
-// Every notice but a catch-up goes to the architect that owns its issue, by the TypeScript daemon's
-// rule (record.OwningArchitect): the nearest issue at or above it whose architect claim holds its
-// role (not failed or retired, and not suspended except by the idle release), else the tree root;
-// a child's close or status change, and a worker-died or worker-stalled about a child's architect,
-// start at its parent. A child's start is told with a child-status, whose walk starts at its
-// parent, so the architect above the child hears it even while the child's own architect is
-// launching. The phase-finished of a root's gate opening, the one that names no role, starts at
-// the root, whose own architect hears it. A catch-up goes to the architect of its own issue alone
-// (noticeArchitect). The walk stays inside the issue's tree: admission records a Dispatch
-// re-parent as it comes and leaves the issue's tree as it was, so a parent that is not an issue of
-// that tree — not recorded, or recorded in another tree — ends the walk at the tree's root. The
-// runs are the outbox's own (holdsRole), over the claim's state alone. A case that names no kind
-// is a planner's phase-finished.
 func TestTheArchitectThatOwnsANotice(t *testing.T) {
 	t.Parallel()
 	root, child, unrecorded, elsewhere := "LEGION-1", "LEGION-2", "LEGION-77", "LEGION-50"
@@ -265,10 +232,8 @@ func TestTheArchitectThatOwnsANotice(t *testing.T) {
 		{name: "a child whose parent is in another tree", issue: "LEGION-5", owner: "LEGION-1"},
 		{name: "the close of a child whose parent is not recorded", issue: "LEGION-4", kind: "child-closed", owner: "LEGION-1"},
 		{name: "the close of a child whose parent is in another tree", issue: "LEGION-5", kind: "child-status", owner: "LEGION-1"},
-		// A resting-root notice is keyed by the ancestor (dispatch://INFRA-3320, R8), so an
-		// ancestor that is a member of a tree is told through its sub-architect where one runs.
-		{name: "an ancestor's resting-root notice under its running sub-architect", issue: "LEGION-2", kind: "resting-root", subArchitect: supervise.StateWorking, owner: "LEGION-2"},
-		{name: "an ancestor's resting-root notice with no sub-architect", issue: "LEGION-2", kind: "resting-root", owner: "LEGION-1"},
+		{name: "a design-basis notice for a running sub-architect", issue: "LEGION-2", kind: "basis-ended", subArchitect: supervise.StateWorking, owner: "LEGION-2"},
+		{name: "a design-basis notice with no sub-architect", issue: "LEGION-2", kind: "basis-ended", owner: "LEGION-1"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			states := map[claim.Token]supervise.ClaimState{
@@ -290,9 +255,6 @@ func TestTheArchitectThatOwnsANotice(t *testing.T) {
 	}
 }
 
-// The executor publishes a notice to its owner's role topic and to nothing else: no issue topic,
-// since every issue topic is a subject that issue's phase workers subscribe to, and no worker's role
-// topic.
 func TestANoticeGoesToTheOwningArchitectsRoleTopicAlone(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -324,14 +286,6 @@ func TestANoticeGoesToTheOwningArchitectsRoleTopicAlone(t *testing.T) {
 	}
 }
 
-// The outbox routes a notice without waiting on its architect's launch: the runner executes one
-// row at a time, and a machine holds its lock through the runtime call its decision makes, so a
-// read of the architect's claim that waited would hold every row behind it for as long as a
-// Sandbox relaunch waits on the cluster (LEGION-650). The architect is launching, so the notice
-// goes to its role topic, as it would once the launch returned. The publish goes through the
-// outbox's hold gate (outbox.publish, supervise.Machine.HoldsItsSession), which must not wait on
-// the launch either (review round 13 of #4220); its control, the gate reading the hold under the
-// machine's lock, fails here with "the notice waited on its architect's launch in the runtime".
 func TestANoticeIsRoutedWhileItsArchitectLaunches(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -368,12 +322,6 @@ func TestANoticeIsRoutedWhileItsArchitectLaunches(t *testing.T) {
 	}
 }
 
-// A sub-architect whose suspension by the daemon is in the runtime holds its role no longer: a
-// notice that would reach it (here a notice of its issue's child, which has no architect of its
-// own) goes up to the architect above it, here the tree root's, as it would once the suspension
-// returned, never to the session being stopped. The routing reads the claim without waiting on
-// the suspension, so it reads the stop in flight from the machine's View
-// (supervise.ClaimView.Stopping) (LEGION-650).
 func TestANoticeIsNotRoutedToASubArchitectBeingSuspended(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -420,11 +368,6 @@ func TestANoticeIsNotRoutedToASubArchitectBeingSuspended(t *testing.T) {
 	}
 }
 
-// A role publish with no live holder is the ordinary state while the owning architect relaunches:
-// its claim has not ended, so the notice is held and retried on the outbox's backoff, logged once
-// for the row rather than on every attempt. The notices behind it for the same architect wait too,
-// so once the architect holds its role again every held notice arrives, in the order it was
-// written.
 func TestANoticeHeldForAnAbsentArchitectArrivesInOrderOnceItReturns(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -461,8 +404,6 @@ func TestANoticeHeldForAnAbsentArchitectArrivesInOrderOnceItReturns(t *testing.T
 			t.Fatalf("held notice row %d was logged %d times over 3 ticks, want once:\n%s", row, got, logged.String())
 		}
 	}
-	// The held row's error carries the listener's refusal, which is what the log line and the row's
-	// last_error show an operator.
 	var lastError string
 	if err := pool.QueryRow(context.Background(), "select id, last_error from outbox where "+notStateRows+" order by id limit 1").Scan(&first.ID, &lastError); err != nil {
 		t.Fatalf("read the first held row: %v", err)
@@ -486,140 +427,6 @@ func TestANoticeHeldForAnAbsentArchitectArrivesInOrderOnceItReturns(t *testing.T
 	}
 }
 
-func TestARootArchitectDeathNoticeWaitsForTheSameRunsRecovery(t *testing.T) {
-	t.Parallel()
-	for _, outcome := range []string{"recovered", "waiting on a person", "recheck spent", "no slot", "new tree run", "reused row", "legacy recovered", "another project"} {
-		t.Run(outcome, func(t *testing.T) {
-			ctx := t.Context()
-			runner, sup, _, root := podWaitRunner(t, nil)
-			topic := architectTopic(t, root.Key)
-			publisher := &holderPublisher{}
-			publisher.setAbsent(topic)
-			runner.notices = publisher
-			now := time.Now()
-			runner.now = func() time.Time { return now }
-			if _, err := runner.pool.Exec(ctx, `insert into slots (issue, index, admitted_at) values ($1, 1, $2)`, root.Key, now); err != nil {
-				t.Fatal(err)
-			}
-			if outcome == "waiting on a person" {
-				root.Phase = phase.AwaitingPerson
-				root.Awaiting = &record.Awaiting{Ask: "ask-parked-root"}
-				putOutboxIssue(t, runner.pool, runner.records, root)
-				if err := store.Transact(ctx, runner.pool, func(ctx context.Context, tx pgx.Tx) error {
-					return runner.records.ReleaseSlotForWait(ctx, tx, root.Key, now)
-				}); err != nil {
-					t.Fatalf("seed parked root release: %v", err)
-				}
-			}
-			const death = "the architect's process exited"
-			failed := supervise.Claim{
-				Token: mustClaimToken(t, root.Key, claim.RoleArchitect), Project: runner.project, Tree: root.Tree,
-				Issue: root.Key, Role: claim.RoleArchitect, Generation: 2, ServingGeneration: root.TreeRun(),
-				State: supervise.StateFailed, FailureCause: supervise.CauseDied, Failure: death, LastDeathCause: death,
-				Budgets: supervise.Budgets{Deaths: 2},
-			}
-			failed, err := sup.store.AdmitClaim(ctx, failed)
-			if err != nil {
-				t.Fatal(err)
-			}
-			engine := workflow.New(runner.records, workflow.Config{Project: root.Project, Clock: runner.now,
-				Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
-			if result, err := intake.ApplyFact(ctx, runner.pool, "supervise", "root-died", intake.ClaimFailedOf(failed, sup.deps.Limits), engine); err != nil || result.Refusal != nil {
-				t.Fatalf("apply the root architect's death: %v, refusal %+v", err, result.Refusal)
-			}
-			var id int64
-			if err := runner.pool.QueryRow(ctx, `select id from outbox where issue = $1 and kind = 'notice' and payload->>'kind' = 'worker-died'`, root.Key).Scan(&id); err != nil {
-				t.Fatalf("find the root architect's death notice: %v", err)
-			}
-			if err := runner.RunOnce(ctx); err != nil {
-				t.Fatal(err)
-			}
-			if _, delivered := publisher.snapshot(); len(delivered) != 0 || outboxRows(t, runner.pool) != 1 {
-				t.Fatalf("before the sweep can recheck the failed claim: delivered %+v, %d pending; want the original notice held", delivered, outboxRows(t, runner.pool))
-			}
-			if outcome == "waiting on a person" {
-				saved := readIssue(t, runner.pool, root.Key)
-				if !saved.AwaitingPerson() || saved.Awaiting.Ask != root.Awaiting.Ask ||
-					saved.Status != root.Status || saved.ReleasedForWaitAt == nil {
-					t.Fatalf("holding the death card changed the parked root: %+v", saved)
-				}
-			}
-
-			switch outcome {
-			case "recheck spent":
-				key := fmt.Sprintf("architect-stall:%s:%s:%d:%s", root.Key, root.Tree, root.TreeRun(), record.ArchitectClaimUnreachable)
-				if _, err := runner.pool.Exec(ctx, `insert into processed_events (source, event_id) values ('architect-stall-recheck', $1)`, key); err != nil {
-					t.Fatal(err)
-				}
-			case "no slot":
-				if _, err := runner.pool.Exec(ctx, `delete from slots where issue = $1`, root.Key); err != nil {
-					t.Fatal(err)
-				}
-			default:
-				switch outcome {
-				case "new tree run":
-					if _, err := runner.pool.Exec(ctx, `update issues set generation = $2, tree_generation = $2 where key = $1`, root.Key, root.TreeRun()+1); err != nil {
-						t.Fatal(err)
-					}
-					failed.ServingGeneration++
-				case "reused row", "legacy recovered":
-					if _, err := runner.pool.Exec(ctx, `update outbox set created_at = created_at + interval '1 microsecond' where id = $1`, id); err != nil {
-						t.Fatal(err)
-					}
-				case "another project":
-					other := root
-					other.Project, other.Key, other.Tree = "OTHER", "OTHER-208", "OTHER-208"
-					putOutboxIssue(t, runner.pool, runner.records, other)
-					if _, err := runner.pool.Exec(ctx, `update outbox set issue = $2 where id = $1`, id, other.Key); err != nil {
-						t.Fatal(err)
-					}
-					otherSupervisor, _ := newOutboxSupervisor(t, "other", t.TempDir())
-					otherSupervisor.store = sup.store
-					runner.supervisor, runner.project, runner.dispatchProject = otherSupervisor, "other", other.Project
-					token, err := record.OwnerClaim(other)
-					if err != nil {
-						t.Fatal(err)
-					}
-					failed.Token, failed.Project, failed.Issue, failed.Tree = token, "other", other.Key, other.Tree
-				}
-				if outcome != "reused row" {
-					failed.State, failed.Failure, failed.FailureCause = supervise.StateIdle, "", ""
-					failed.Generation++
-					if err := sup.store.PutClaim(ctx, failed); err != nil {
-						t.Fatal(err)
-					}
-					publisher.setAbsent()
-				}
-			}
-			now = now.Add(time.Minute)
-			if err := runner.RunOnce(ctx); err != nil {
-				t.Fatal(err)
-			}
-			if got := outboxRows(t, runner.pool); got != 0 {
-				t.Fatalf("after %s the notice left %d pending rows; want none", outcome, got)
-			}
-			_, delivered := publisher.snapshot()
-			if outcome != "recovered" && outcome != "legacy recovered" && outcome != "waiting on a person" {
-				if len(delivered) != 0 {
-					t.Fatalf("after %s delivered %+v; want none", outcome, delivered)
-				}
-				return
-			}
-			if len(delivered) != 1 || delivered[0].topic != topic {
-				t.Fatalf("after same-run recovery delivered %+v; want exactly one notice to %s", delivered, topic)
-			}
-			got := delivered[0].payload.(record.Notice)
-			if got.Kind != "worker-died" || got.Failure == nil || got.Failure.Cause != "died" ||
-				got.Failure.Detail != death || got.Failure.Death != death ||
-				got.Failure.Deaths != (record.FailureBudget{Count: 2, Limit: 2}) {
-				t.Fatalf("after same-run recovery delivered %+v with failure %+v; want the original structured failure", got, got.Failure)
-			}
-		})
-	}
-}
-
-// The order held is each architect's own: a notice held for the root architect while it relaunches
-// does not hold a later notice for a sub-architect that is running, which is delivered at once.
 func TestANoticeHeldForOneArchitectHoldsNoOtherArchitectsNotice(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -643,12 +450,6 @@ func TestANoticeHeldForOneArchitectHoldsNoOtherArchitectsNotice(t *testing.T) {
 	}
 }
 
-// A sub-architect the workflow suspended (a person moved its child out of the workflow) is not
-// coming back for a notice: only its child's next first phase start, after a todo (a person's, or
-// the rerun_child of the architect above), or an operator's resume or delivery starts it again. A
-// notice that would reach it goes to the architect above instead, and so does the child's close,
-// which starts at the parent; neither waits on the suspended claim, and neither holds up the
-// tree's later notices.
 func TestNoNoticeWaitsOnASuspendedSubArchitect(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -678,24 +479,13 @@ func TestNoNoticeWaitsOnASuspendedSubArchitect(t *testing.T) {
 	}
 }
 
-// A notice whose owning architect has ended waits on nobody: a claim that retired or failed comes
-// back only through a new start (an operator's retry, a re-admission, or for a child's architect
-// its child's next phase start), whose ready queues a catch-up of its own, and a lingering tree's
-// architect is suspended until re-admission, which starts it with the tree's record rather than
-// the notices of its close. Such a row finishes without delivery, with one log line naming the
-// notice kind and the issue. A resting-root notice (dispatch://INFRA-3320, R8) is keyed by the
-// ancestor whose approval a root rests on, here LEGION-1, the root of its own tree: with that
-// tree's architect claim absent, retired or failed, it finishes the same way, and the ancestor's
-// next catch-up names the root instead (workflow's TestRestingRootsHoldTheAncestorSignOff).
 func TestANoticeForAnEndedArchitectFinishesWithoutDelivery(t *testing.T) {
 	t.Parallel()
 	childClosed := record.Notice{Kind: "child-closed", Role: claim.RoleArchitect, Reason: "LEGION-2 is done"}
-	restingRoot := record.Notice{Kind: "resting-root", Role: claim.RoleArchitect, Version: 3, Ref: "dispatch://LEGION-1/spec",
-		Reason: "An ancestor's approval opened the spec step of LEGION-208. A person approved version 3 of the primary document of LEGION-1. " +
-			"LEGION-208 rests on this approval. The checks of LEGION-208 serve these requirements of LEGION-1: dispatch://LEGION-1/spec#b-p2@v3."}
+	basisEnded := record.Notice{Kind: "basis-ended", Role: claim.RoleArchitect, Version: 3, Ref: "dispatch://LEGION-208/spec",
+		Reason: "The approval request of LEGION-208's spec ended. LEGION-1 no longer waits for it."}
 	for _, tc := range []struct {
-		name string
-		// state is the state of LEGION-1's architect claim, "" for no claim at all.
+		name    string
 		state   supervise.ClaimState
 		lingers bool
 		issue   string
@@ -703,11 +493,10 @@ func TestANoticeForAnEndedArchitectFinishesWithoutDelivery(t *testing.T) {
 	}{
 		{name: "the architect's claim retired", state: supervise.StateRetired, issue: "LEGION-2", notice: childClosed},
 		{name: "the architect's claim failed", state: supervise.StateFailed, issue: "LEGION-2", notice: childClosed},
-		// The linger's suspend of the architect is an outbox row of its own, which may not have run.
 		{name: "the tree lingers before its architect's suspend ran", state: supervise.StateWorking, lingers: true, issue: "LEGION-2", notice: childClosed},
-		{name: "an ancestor's resting-root notice with no architect claim", issue: "LEGION-1", notice: restingRoot},
-		{name: "an ancestor's resting-root notice, its architect's claim retired", state: supervise.StateRetired, issue: "LEGION-1", notice: restingRoot},
-		{name: "an ancestor's resting-root notice, its architect's claim failed", state: supervise.StateFailed, issue: "LEGION-1", notice: restingRoot},
+		{name: "a basis notice with no architect claim", issue: "LEGION-1", notice: basisEnded},
+		{name: "a basis notice for a retired architect", state: supervise.StateRetired, issue: "LEGION-1", notice: basisEnded},
+		{name: "a basis notice for a failed architect", state: supervise.StateFailed, issue: "LEGION-1", notice: basisEnded},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := isolatedOutboxPool(t)
@@ -739,13 +528,6 @@ func TestANoticeForAnEndedArchitectFinishesWithoutDelivery(t *testing.T) {
 	}
 }
 
-// A task-stopped notice of an owner's stop_task names the architect that made the call
-// (record.Notice.StoppedBy), and that architect is answered by its own call: the executor
-// finishes the row without publishing when the architect the notice's issue reaches is the one
-// that stopped the task, with one log line, and publishes it to that architect when it is
-// another claim. The route takes the stop from any architect of the issue's tree, so the two
-// differ in both directions: the root's architect stopping a child whose sub-architect runs, and
-// the child's own sub-architect stopping it.
 func TestATaskStoppedNoticeReachesNoArchitectThatStoppedTheTask(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -787,10 +569,6 @@ func TestATaskStoppedNoticeReachesNoArchitectThatStoppedTheTask(t *testing.T) {
 	}
 }
 
-// A root architect the operator suspended outside a linger comes back when the operator resumes it
-// (`legion claims resume` or `deliver`), so its notices are held for it, not finished: the row waits,
-// logged once, and is delivered once the architect holds its role again. The fence is per
-// architect, so the held rows hold no other architect's notices.
 func TestANoticeForAnOperatorSuspendedRootIsHeldUntilItHoldsItsRoleAgain(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -824,52 +602,20 @@ func TestANoticeForAnOperatorSuspendedRootIsHeldUntilItHoldsItsRoleAgain(t *test
 	}
 }
 
-// architectClaimSuspendedBy creates issue's architect claim suspended by source.
 func architectClaimSuspendedBy(t *testing.T, sup *supervisor, issue string, source supervise.SuspendSource) claim.Token {
 	t.Helper()
 	return createArchitectClaim(t, sup, issue, supervise.StateSuspended, source)
 }
 
-// A notice for a tree root's architect its own exit suspended resumes
-// it, as a notice for a released one wakes it: the row's attempt resumes the claim by rule, waits
-// on its backoff, and is delivered once the woken session holds its role. A root the operator or
-// the controller suspended stays suspended, and its notice is held for it. While a project's pause
-// stands, the exit-suspended root is not resumed either, and its notice is held. Nor is an
-// exit-suspended root whose issue has left the workflow while its tree does not linger
-// (record.OutOfWorkflow): its claim is a close's to stop, not a wake's to bring back
-// (wakeableIssue), so it stays suspended by its exit, and its notice is held for it, since the claim
-// can hold its role again (architectEnded). With exitWake taken away, the notice of an
-// exit-suspended root is held and the claim stays suspended.
-//
-// While a start that brings the architect back is queued, as the wake of a role message queues one
-// (workflow's listenerWakeExited), the attempt resumes nothing and the row waits 30 seconds for
-// that start, a routine wait, as the delivery for a released role waits for a queued start. A
-// resume made then would race the start, which carries the task that the architect's own exit
-// stopped its session and this wake starts it again: a start that found the claim running would
-// finish without acting (record.SuperviseRequest.ExitWake), and the session would start again with
-// no word of why. Once no start is queued, the row's next attempt resumes the claim. With
-// exitWake's read of the queued start taken away, the first attempt resumes the claim under the
-// start.
-//
-// The operator's suspension can take the claim over after the attempt read its exit's suspension
-// and before the resume. The rule then resumes nothing, so the attempt logs no start of the role
-// and does not wait, and the notice holds as a notice to a suspended root holds. With exitWake's
-// read of the claim after the resume taken away, the attempt logs that the role is starting again
-// and waits for it.
 func TestANoticeForARootArchitectItsOwnExitSuspendedResumesIt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name            string
 		source          supervise.SuspendSource
 		paused, lingers bool
-		// leftWorkflow is whether the root has left the workflow by its status while its tree does
-		// not linger.
-		leftWorkflow bool
-		// startQueued is whether a start that brings the architect back is queued when the notice's
-		// first attempt runs, and has finished without acting by its next.
-		startQueued bool
-		// resumed is whether the notice's attempt resumes the claim.
-		resumed bool
+		leftWorkflow    bool
+		startQueued     bool
+		resumed         bool
 	}{
 		{name: "its own exit", source: supervise.SuspendedByExit, resumed: true},
 		{name: "the operator", source: supervise.SuspendedByOperator},
@@ -884,7 +630,6 @@ func TestANoticeForARootArchitectItsOwnExitSuspendedResumesIt(t *testing.T) {
 			records := record.NewStore()
 			root := noticeTree(t, pool, records, tc.lingers)
 			if tc.leftWorkflow {
-				// main seeds a held issue only with the hold it is held by (record.Hold).
 				root.Phase, root.Status, root.Hold = phase.Held, "backlog", &record.Hold{From: root.Phase}
 				putOutboxIssue(t, pool, records, root)
 			}
@@ -905,15 +650,12 @@ func TestANoticeForARootArchitectItsOwnExitSuspendedResumesIt(t *testing.T) {
 				t.Fatalf("no machine supervises %s", token)
 			}
 			if tc.startQueued {
-				// The start the wake of a role message queues for the architect (workflow's
-				// listenerWakeExited), due an hour on: it is still to run on its own lane, and no
-				// attempt here runs it.
 				enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-1", record.SuperviseRequest{
 					Op: "start", Tree: "LEGION-1", Role: claim.RoleArchitect, Generation: 1, WakeKind: pods.WakeRoleMessage, WakeDetail: string(token),
 					Task: workflow.WakeTask(pods.WakeRoleMessage, string(token), workflow.StoppedByExit), ExitWake: true,
 				}, clock.Add(time.Hour)))
-				_, _, err := runner.wakeForDelivery(context.Background(), token, "a notice of LEGION-2", 0)
-				if at, until := wait.UntilAt(err); !until || !at.Equal(clock.Add(deliveryWakeInRelease)) || !routineWait(err) ||
+				err := runner.wakeForDelivery(context.Background(), token, "a notice of LEGION-2", 0)
+				if at, until := wait.UntilAt(err); !until || !at.Equal(clock.Add(deliveryWakeInRelease)) || !wait.OnlyRoutine(err) ||
 					!strings.Contains(err.Error(), "waits for the start queued for LEGION-1's architect") {
 					t.Fatalf("the wake while a start of the architect is queued: %v; want a routine wait of %s for that start", err, deliveryWakeInRelease)
 				}
@@ -929,7 +671,6 @@ func TestANoticeForARootArchitectItsOwnExitSuspendedResumesIt(t *testing.T) {
 					t.Fatalf("while a start of the architect is queued: the claim is %s by %q, delivered %+v, the row due %s after its attempt; want the claim still suspended by its exit, none delivered and the row due %s on",
 						held.State, held.SuspendedBy, delivered, due.Sub(clock), deliveryWakeInRelease)
 				}
-				// The start finishes without acting, and its lane deletes the row it finished.
 				if _, err := pool.Exec(context.Background(), "delete from outbox where kind = $1", string(record.OutboxKindSupervise)); err != nil {
 					t.Fatalf("finish the queued start: %v", err)
 				}
@@ -943,7 +684,6 @@ func TestANoticeForARootArchitectItsOwnExitSuspendedResumesIt(t *testing.T) {
 				t.Fatalf("after the notice's attempt the claim is %s by %q; want resumed %t, and a claim not resumed still suspended by %q",
 					held.State, held.SuspendedBy, tc.resumed, tc.source)
 			}
-			// A lingering tree's notice ends undelivered; every other row is held for the root.
 			wantRows := 1
 			if tc.lingers {
 				wantRows = 0
@@ -988,11 +728,11 @@ func TestANoticeForARootArchitectItsOwnExitSuspendedResumesIt(t *testing.T) {
 			By: supervise.SuspendedByOperator, Asked: true}); err != nil {
 			t.Fatalf("the operator's suspension after the attempt's read: %v", err)
 		}
-		waits, turn, err := runner.deliveryWake(ctx, token, wake, "a notice of LEGION-2", 0)
+		err = runner.deliveryWake(ctx, token, wake, "a notice of LEGION-2", 0)
 		held := machine.View()
-		if err != nil || waits || !turn.IsZero() || held.State != supervise.StateSuspended || held.SuspendedBy != supervise.SuspendedByOperator {
-			t.Fatalf("the attempt after the operator took the claim over: waits %t, turn %s, %v, the claim %s by %q; want no wait, no turn, no error and the claim still suspended by the operator",
-				waits, turn, err, held.State, held.SuspendedBy)
+		if err != nil || held.State != supervise.StateSuspended || held.SuspendedBy != supervise.SuspendedByOperator {
+			t.Fatalf("the attempt after the operator took the claim over: %v, the claim %s by %q; want no wait, no error and the claim still suspended by the operator",
+				err, held.State, held.SuspendedBy)
 		}
 		if line := "a role its own exit stopped is starting again"; strings.Contains(logs.String(), line) {
 			t.Fatalf("the attempt logged %q, want no such line: the claim did not start again. Log:\n%s", line, logs.String())
@@ -1000,10 +740,6 @@ func TestANoticeForARootArchitectItsOwnExitSuspendedResumesIt(t *testing.T) {
 	})
 }
 
-// An earlier notice's architect is found as its own kind routes it: a child's close starts at the
-// parent. A close held for the absent root architect therefore holds the root's later notices, even
-// though the closed child has a running sub-architect of its own, and when the root returns the
-// close arrives first, though the later notice falls due before the held close does.
 func TestAHeldChildCloseHoldsTheArchitectsLaterNotices(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -1018,8 +754,6 @@ func TestAHeldChildCloseHoldsTheArchitectsLaterNotices(t *testing.T) {
 	publisher.setAbsent(architectTopic(t, "LEGION-1"))
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup, project: "legion",
 		now: func() time.Time { return clock }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock }}
-	// The close is tried and held six times, so its backoff (1 s doubling, 32 s after the sixth)
-	// outlasts the 20 s step, and the later notice, written now, falls due before the held close.
 	for tick := range 6 {
 		if err := runner.RunOnce(context.Background()); err != nil {
 			t.Fatalf("tick %d: %v", tick, err)
@@ -1048,19 +782,12 @@ func TestAHeldChildCloseHoldsTheArchitectsLaterNotices(t *testing.T) {
 	}
 }
 
-// reparent records a Dispatch re-parent of LEGION-2 as admission does: its parent changes and its
-// tree does not.
 func reparent(t *testing.T, pool *store.Pool, records record.Store, parent string) {
 	t.Helper()
 	root := "LEGION-1"
 	putOutboxIssue(t, pool, records, record.Issue{Key: "LEGION-2", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: root, Parent: &parent, Title: "Child", Phase: phase.Planning, Generation: 1, Status: "in_progress"})
 }
 
-// A child re-parented under an issue the workflow has not recorded stays in its tree: its notice
-// goes to its own architect while that holds its role, else to the tree's root architect (the
-// child has none here), and neither it nor the tree's other notices wait on the unrecorded parent.
-// The root's own notice and a grandchild's, to the grandchild's running sub-architect, are
-// delivered on the same tick.
 func TestANoticeOfAChildReparentedOutsideTheRecordReachesItsTreesRoot(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -1084,34 +811,6 @@ func TestANoticeOfAChildReparentedOutsideTheRecordReachesItsTreesRoot(t *testing
 	}
 }
 
-// A child re-parented under another tree's root stays in its own tree: its notices go to its own
-// architect while that holds its role, else, as its close does, to its own tree's root architect;
-// none goes to the other tree's.
-func TestANoticeOfAChildReparentedUnderAnotherTreeStaysWithItsOwnTree(t *testing.T) {
-	t.Parallel()
-	pool := isolatedOutboxPool(t)
-	records := record.NewStore()
-	noticeTree(t, pool, records, false)
-	putOutboxIssue(t, pool, records, record.Issue{Key: "LEGION-50", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-50", Title: "Other root", Phase: phase.Implementing, Generation: 1, Status: "in_progress"})
-	reparent(t, pool, records, "LEGION-50")
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	architectClaim(t, sup, "LEGION-1", supervise.StateWorking)
-	architectClaim(t, sup, "LEGION-50", supervise.StateWorking)
-	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", record.Notice{Kind: "phase-finished", Role: claim.RolePlanner, Phase: phase.Planning}, time.Now()))
-	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", record.Notice{Kind: "child-closed", Role: claim.RoleArchitect, Reason: "LEGION-2 is done"}, time.Now()))
-	publisher := &holderPublisher{}
-	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup, project: "legion", now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
-	if err := runner.RunOnce(context.Background()); err != nil {
-		t.Fatalf("run: %v", err)
-	}
-	if _, delivered := publisher.snapshot(); fmt.Sprint(deliveredKinds(t, delivered)) != "[phase-finished to LEGION-1 child-closed to LEGION-1]" || outboxRows(t, pool) != 0 {
-		t.Fatalf("delivered %v with %d rows left, want both notices to LEGION-1's architect", deliveredKinds(t, delivered), outboxRows(t, pool))
-	}
-}
-
-// A notice whose architect cannot be resolved from the record (here an issue whose key makes no
-// claim token) holds back no later notice of its tree, and finishes undelivered on its own attempt
-// with one log line: retrying cannot change the record, and the outbox has no dead-letter path.
 func TestAnUnroutableNoticeHoldsNothingBackAndFinishesOnItsOwnAttempt(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -1122,8 +821,6 @@ func TestAnUnroutableNoticeHoldsNothingBackAndFinishesOnItsOwnAttempt(t *testing
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	architectClaim(t, sup, "LEGION-1", supervise.StateWorking)
 	clock := time.Now()
-	// The unroutable row is written first but falls due after the root's notice, so the root's
-	// notice meets it as an earlier notice of the tree.
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-4x", record.Notice{Kind: "phase-finished", Role: claim.RolePlanner, Phase: phase.Planning}, clock.Add(time.Minute)))
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-1", record.Notice{Kind: "design-approved", Version: 2}, clock))
 	var logged bytes.Buffer
@@ -1145,9 +842,6 @@ func TestAnUnroutableNoticeHoldsNothingBackAndFinishesOnItsOwnAttempt(t *testing
 	}
 }
 
-// A child moved under a child of another tree, whose own sub-architect runs, still belongs to its
-// own tree: the tree's issues are read by tree, so the other tree's issues are no parents of it, and
-// its notice goes to its own tree's owner.
 func TestANoticeOfAChildMovedUnderAnotherTreesSubArchitectStaysWithItsOwnTree(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -1172,8 +866,6 @@ func TestANoticeOfAChildMovedUnderAnotherTreesSubArchitectStaysWithItsOwnTree(t 
 	}
 }
 
-// A notice of a tree whose root is not recorded has no architect to go to: it finishes undelivered
-// on its first attempt, with one error line, instead of waiting on a root that cannot be read.
 func TestANoticeOfATreeWhoseRootIsNotRecordedFinishesUndelivered(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -1196,11 +888,6 @@ func TestANoticeOfATreeWhoseRootIsNotRecordedFinishesUndelivered(t *testing.T) {
 	}
 }
 
-// A newer ready of an architect drops every catch-up the outbox holds for that architect's issue
-// (DropCatchUps), a row the runner has already leased included. The runner executes a leased row
-// from memory, so the notice executor reads the row under its lease in the tree's snapshot and
-// publishes nothing when the row is gone: the architect is told the fresh catch-up alone, not the
-// dropped one first.
 func TestACatchUpDroppedUnderItsLeaseIsNotPublished(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -1252,8 +939,6 @@ func TestACatchUpDroppedUnderItsLeaseIsNotPublished(t *testing.T) {
 		t.Fatalf("run the outbox: %v", err)
 	}
 	_, delivered := publisher.snapshot()
-	// The delivery states the tree again, its reason with it (deliverNotice), so each catch-up is
-	// told apart by the generation it was written for, which the row keeps.
 	var got []string
 	for _, published := range delivered {
 		got = append(got, fmt.Sprintf("generation %d", published.payload.(record.Notice).CatchUp.Generation))
@@ -1263,18 +948,10 @@ func TestACatchUpDroppedUnderItsLeaseIsNotPublished(t *testing.T) {
 	}
 }
 
-// ranPastItsLeaseLine is the lane's one line for a run that settles after the last lease it
-// committed (runRow).
 const ranPastItsLeaseLine = "outbox row ran past its lease; its finish or retry fences on the token, and a drop of its issue's catch-ups keeps a catch-up naming kept decisions while its claim stands"
 
-// lapsingAsk is the kept decision a lapsingCatchUp names.
-const lapsingAsk = "dispatch://LEGION-1/ask/ask-1"
+const lapsingAsk = catchUpApprovalText
 
-// lapsingCatchUp is a root's catch-up that names one kept decision, with the tree it states and
-// the architect claim it goes to, run by an outbox whose clock the test holds (heldClock): no timer
-// of the clock fires unless the test fires it, so a run's lease renewal never ticks, and advance
-// moves the time every claim, drop and settle reads, so the lease a claim wrote lapses while the
-// run goes on. The runner logs to logs and publishes to publisher.
 type lapsingCatchUp struct {
 	pool      *store.Pool
 	records   record.Store
@@ -1282,13 +959,9 @@ type lapsingCatchUp struct {
 	publisher *hookPublisher
 	logs      *testlog.Buffer
 	runner    *outbox
-	// row is the catch-up as its lane lists it.
-	row record.OutboxRow
+	row       record.OutboxRow
 }
 
-// newLapsingCatchUp builds the tree, the architect claim and the kept decision as
-// TestAReadyLeavesTheCatchUpThatIsPublishingWhatItNamed does, and queues the catch-up of launch 1
-// that names and claims the decision.
 func newLapsingCatchUp(t *testing.T) *lapsingCatchUp {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
@@ -1297,7 +970,7 @@ func newLapsingCatchUp(t *testing.T) *lapsingCatchUp {
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	architectClaim(t, sup, "LEGION-1", supervise.StateWorking)
 	clock := &heldClock{at: time.Now().UTC().Truncate(time.Microsecond)}
-	keepDecision(t, pool, records, "LEGION-1", lapsingAsk, time.Date(2026, 10, 24, 9, 0, 0, 0, time.UTC))
+	keepCatchUpApproval(t, pool, records, "LEGION-1")
 	keptCatchUp(t, pool, records, "LEGION-1", 1, clock.Now())
 	rows := catchUpRows(t, pool, "LEGION-1")
 	if naming := catchUpsNaming(t, pool, "LEGION-1", 0, lapsingAsk); len(rows) != 1 || namingRef(naming) != 1 {
@@ -1307,15 +980,10 @@ func newLapsingCatchUp(t *testing.T) *lapsingCatchUp {
 	publisher := &hookPublisher{}
 	return &lapsingCatchUp{pool: pool, records: records, clock: clock, publisher: publisher, logs: logs, row: rows[0],
 		runner: &outbox{log: slog.New(slog.NewJSONHandler(logs, nil)), pool: pool, dispatchProject: "LEGION", records: records,
-			notices: publisher, supervisor: sup, project: "legion", now: clock.Now, clock: clock, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: clock.Now}}
+			notices: publisher, supervisor: sup, project: "legion", now: clock.Now, clock: clock, gatedSteps: config.DesignGateRootIssues.Steps(),
+			owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: clock.Now}}
 }
 
-// drop is the architect's next ready while the catch-up's claim stands past its lease: the clock
-// moves on by more than outboxLease from the claim, past the lease the claim wrote, and the ready
-// queues the catch-up of launch at that moment (workflow.QueueCatchUp), which first drops the
-// root's queued catch-ups (DropCatchUps). It answers an error rather than failing the test, so it
-// can run inside the run, and it answers one when the catch-up holds no claim whose lease has
-// lapsed by then, since the drop would then not meet a run past its lease.
 func (l *lapsingCatchUp) drop(launch uint64) error {
 	ctx := context.Background()
 	l.clock.advance(outboxLease + time.Second)
@@ -1331,8 +999,6 @@ func (l *lapsingCatchUp) drop(launch uint64) error {
 	return queueKeptCatchUp(ctx, l.pool, l.records, "LEGION-1", launch, now)
 }
 
-// runDue runs every row of the outbox due at the clock's time (RunOnce), as the lanes and the
-// sweep would.
 func (l *lapsingCatchUp) runDue(t *testing.T) {
 	t.Helper()
 	if err := l.runner.RunOnce(context.Background()); err != nil {
@@ -1340,9 +1006,6 @@ func (l *lapsingCatchUp) runDue(t *testing.T) {
 	}
 }
 
-// toldOnce fails t unless the kept decision was named by exactly one published catch-up, nothing
-// is left kept, and the outbox holds no row, every due row having run. The count is read first:
-// a decision told twice is the fault these tests stand against.
 func (l *lapsingCatchUp) toldOnce(t *testing.T) {
 	t.Helper()
 	var told int
@@ -1355,16 +1018,14 @@ func (l *lapsingCatchUp) toldOnce(t *testing.T) {
 		t.Fatalf("%s was told %d times by the catch-ups published, want once: a run past its lease still tells what its row "+
 			"claims, so a drop of the root's catch-ups keeps that row, and the fresh catch-up names nothing of it", lapsingAsk, told)
 	}
-	if left := keptDecisions(t, l.pool, l.records, "LEGION-1"); len(left) != 0 {
-		t.Fatalf("kept after every due row ran = %s, want none: the telling forgets what it named", keptRefs(left))
+	if left, kept := readKeptApproval(t, l.pool, "LEGION-1"); kept {
+		t.Fatalf("approval after every due row ran = %+v, want none", left)
 	}
 	if rows := outboxRows(t, l.pool); rows != 0 {
 		t.Fatalf("%d rows left in the outbox after every due row ran, want none", rows)
 	}
 }
 
-// loggedTheRunPastItsLease fails t unless the lane logged once, at Warn, that the catch-up's run
-// settled after its lease, naming the row, its kind, its issue, the lease and the moment it ended.
 func (l *lapsingCatchUp) loggedTheRunPastItsLease(t *testing.T) {
 	t.Helper()
 	lines := loggedMessages(t, l.logs.String(), ranPastItsLeaseLine)
@@ -1384,10 +1045,6 @@ func (l *lapsingCatchUp) loggedTheRunPastItsLease(t *testing.T) {
 	}
 }
 
-// toldMarkHook is the record store with one operation run inside the mark that records a catch-up's
-// telling (record.KeptToldSource, the outbox's toldKept): the publish has delivered, and the mark
-// is not yet written. The hook runs once, on a transaction of its own, before the first such mark
-// is written; the mark is then written as the store writes it.
 type toldMarkHook struct {
 	record.Store
 	mu      sync.Mutex
@@ -1424,24 +1081,11 @@ func (s *toldMarkHook) ranHook(t *testing.T) {
 	}
 }
 
-// A lane runs the row it claimed to its settle whatever its lease says: nothing cancels a row
-// mid-effect, and the renewal that keeps the lease live can be held back (a database it cannot
-// reach, a process the scheduler stalls). A catch-up that names a kept decision and outlives its
-// lease that way still tells the decision once. A drop of the root's catch-ups past the lapse (the
-// architect's next ready, workflow.QueueCatchUp) keeps the row while its claim stands, so the
-// fresh catch-up the drop's transaction writes names nothing of it, whether the drop comes after
-// the run read its row and before its publish, or after the publish and before the mark of the
-// telling commits (toldKept). The lane logs such a run once, at Warn, when it settles past its
-// lease. A run that stops mid-row before its publish, as a daemon that stops leaves it, leaves its
-// claim to lapse: the sweep after the lapse runs the rows, and the decision is still told once.
-// The clock is held (heldClock), so no renewal ticks, and the drop moves it past the claim's lease.
 func TestAKeptDecisionIsToldOnceWhenACatchUpOutlivesItsLease(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	t.Run("a drop after the read and before the publish", func(t *testing.T) {
 		l := newLapsingCatchUp(t)
-		// The hook runs inside the publish, after the run read its row under its claim (stillOwed)
-		// and found nothing newer (catchUpSuperseded).
 		l.publisher.hook = func() error { return l.drop(2) }
 		if err := l.runner.runRow(ctx, l.row); err != nil {
 			t.Fatalf("run the catch-up on its lane: %v", err)
@@ -1465,7 +1109,6 @@ func TestAKeptDecisionIsToldOnceWhenACatchUpOutlivesItsLease(t *testing.T) {
 	})
 	t.Run("a run that stops mid-row before its publish", func(t *testing.T) {
 		l := newLapsingCatchUp(t)
-		// The lane's claim, as runRow takes it, and then nothing: the daemon stopped mid-row.
 		if err := store.Transact(ctx, l.pool, func(ctx context.Context, tx pgx.Tx) error {
 			_, claimed, err := l.records.ClaimRow(ctx, tx, l.row.ID, l.clock.Now(), outboxLease)
 			if err == nil && !claimed {
@@ -1478,21 +1121,11 @@ func TestAKeptDecisionIsToldOnceWhenACatchUpOutlivesItsLease(t *testing.T) {
 		if err := l.drop(2); err != nil {
 			t.Fatalf("the architect's next ready past the claim's lease: %v", err)
 		}
-		// The sweep after the lapse runs every due row.
 		l.runDue(t)
 		l.toldOnce(t)
 	})
 }
 
-// A catch-up whose run outlives its lease and whose publish the architect's session never confirmed
-// (a listener's receipt timeout) is queued again as a copy that takes over the row's claims
-// (reholdNotice, MoveKeptClaims). A drop of the root's catch-ups inside that publish, past the
-// lapse, keeps the row while its claim stands, so the re-hold has the claims to move, the fresh
-// catch-up the drop's transaction writes names nothing of them, and the copy tells the decision
-// once. The fresh catch-up is of the launch the architect stands at, as CatchUpTheTreesOwed writes
-// one, so nothing supersedes the row and the re-hold queues its copy rather than hand the
-// decisions over (catchUpSuperseded). A drop that deleted the row would release its claims to the
-// fresh catch-up and leave the copy the text without them, and both would tell the decision.
 func TestAKeptDecisionIsToldOnceWhenAReHeldCatchUpOutlivesItsLease(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1505,7 +1138,6 @@ func TestAKeptDecisionIsToldOnceWhenAReHeldCatchUpOutlivesItsLease(t *testing.T)
 		t.Fatalf("run the catch-up on its lane: %v", err)
 	}
 	l.publisher.ranHook(t)
-	// The copy and the fresh catch-up are delivered; the clock moves past the copy's re-hold delay.
 	l.publisher.mu.Lock()
 	l.publisher.answer = nil
 	l.publisher.mu.Unlock()

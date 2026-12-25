@@ -1,5 +1,3 @@
-// Package pause keeps the project's launch gate in step with committed pauses and resumes.
-// Its effects run after the gate changes so reconciliation sees the new state.
 package pause
 
 import (
@@ -20,129 +18,65 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-// The codes the API answers a refused pause or resume with (decision 20 of the plan).
 const (
-	// CodeReasonRequired is a pause whose reason is empty or white space alone
-	// (ErrReasonRequired), answered 400.
 	CodeReasonRequired = "PAUSE_REASON_REQUIRED"
-	// CodeUnavailable is a pause this daemon's configuration cannot hold (*UnavailableError, which
-	// names the setting), answered 409.
-	CodeUnavailable = "PAUSE_UNAVAILABLE"
-	// CodeAlreadyPaused is a pause while another stands (*store.AlreadyPausedError, which names the
-	// pause that stands), answered 409.
-	CodeAlreadyPaused = "PROJECT_ALREADY_PAUSED"
-	// CodeNotPaused is a resume of a project that is not paused (*store.NotPausedError), answered
-	// 409.
-	CodeNotPaused = "PROJECT_NOT_PAUSED"
+	CodeUnavailable    = "PAUSE_UNAVAILABLE"
+	CodeAlreadyPaused  = "PROJECT_ALREADY_PAUSED"
+	CodeNotPaused      = "PROJECT_NOT_PAUSED"
+	CodeReleasing      = "PROJECT_RELEASING"
 )
 
-// ErrReasonRequired is a pause refused because its reason is empty or white space alone. The
-// store refuses such a pause too (store.Store.Pause); this refusal comes first and writes nothing.
 var ErrReasonRequired = errors.New("a pause needs a reason")
 
-// HeldRowReleasedMessage is the line the resume writes for each row the pause held that it
-// released (decision 23, Service.Resume). The daemon's stop transaction writes it too for the
-// start it owes once its pause has ended with no pause open after it, so the log names that row
-// as well.
 const HeldRowReleasedMessage = "pause: a held row released"
 
-// Setting is a setting of legion.yaml under which a daemon cannot hold a pause, spelled as the
-// file spells it, with the path of its key as the config package's own errors name a key
-// (config's readIdleRelease).
 type Setting string
 
-// The three settings under which a daemon cannot hold a pause (decision 20).
 const (
-	// SettingTmux is the tmux runtime, which has no idle release.
-	SettingTmux Setting = "runtime: tmux"
-	// SettingIdleReleaseOff is the idle release turned off (config.IdleReleaseConfig.Releases).
+	SettingTmux           Setting = "runtime: tmux"
 	SettingIdleReleaseOff Setting = "runtime.kubernetes.idle_release.idle_minutes: 0"
-	// SettingWakePacingOff is the wake pacing turned off (config.Config.WorkerWakesPerMinute).
-	SettingWakePacingOff Setting = "worker_wakes_per_minute: 0"
 )
 
-// Unavailable is the setting under which cfg's daemon cannot hold a pause, and false when it can.
-// A pause stops a role as the idle release does and brings it back through the released role's
-// wake path and the release's backstop, which run only under runtime: kubernetes with
-// idle_minutes above 0, and the resume lets the held work out through the wake pacing, which
-// worker_wakes_per_minute: 0 turns off (dispatch://INFRA-3759/artifact/decisions-md). `legion
-// config check` names the same setting (decision 21).
 func Unavailable(cfg config.Config) (Setting, bool) {
 	switch {
 	case cfg.Runtime.Kubernetes == nil:
 		return SettingTmux, true
 	case !cfg.Runtime.Kubernetes.IdleRelease.Releases():
 		return SettingIdleReleaseOff, true
-	case cfg.WorkerWakesPerMinute == 0:
-		return SettingWakePacingOff, true
 	}
 	return "", false
 }
 
-// UnavailableError is a pause refused because the daemon runs under Setting (Unavailable).
 type UnavailableError struct {
 	Setting Setting
 }
 
 func (e *UnavailableError) Error() string {
-	why := "the resume lets the held work out through the wake pacing, which this setting turns off"
-	switch e.Setting {
-	case SettingTmux:
+	why := "a pause stops and wakes roles through the idle release, which this setting turns off"
+	if e.Setting == SettingTmux {
 		why = "a pause stops and wakes roles through the idle release, which runs only under runtime: kubernetes"
-	case SettingIdleReleaseOff:
-		why = "a pause stops and wakes roles through the idle release, which this setting turns off"
 	}
 	return fmt.Sprintf("this daemon cannot pause its project under %s: %s", e.Setting, why)
 }
 
-// Effects is what the daemon does once a pause or a resume has committed: the machines, the pod
-// holds, the outbox lanes and the admission pass are the daemon's, so it supplies these steps, and
-// a test runs the service with a fake of them. Each runs after the flag is set or cleared, under
-// the service's lock, so the next act, Load and Refresh wait for it: it must call nothing of the
-// Service but Paused. The act's line is a hook of the act's commit, so it is written before them.
-// Its context is never cancelled, because the transaction it follows has committed.
-//
-// Both follow the flag, and so does the work they do: the catch-up must read the machines once the
-// gate holds every launch, and a machine posted the end of a pause must find the flag cleared. So
-// neither is a hook of the act's commit, which may run late, after a later act moved the flag. An
-// act whose outcome the store could not say sets no flag and runs neither; its commit's hook,
-// which runs once the store says it committed, holds it as owed (owed), and the next Refresh runs
-// it once the flag follows the store. A pause or a resume this daemon's earlier boot made, or one a
-// daemon of an earlier release made during an upgrade (such a daemon takes no project hold), is no
-// act of this one: its Refresh moves the flag and runs nothing.
 type Effects interface {
-	// Paused runs once pause has committed and the flag is set. asked are the claims the pause's
-	// transaction asked to stop; the daemon asks the stop of every other live role of the project
-	// but the controller, which catches a launch that passed the gate before the flag was set
-	// (decision 3).
 	Paused(ctx context.Context, pause store.Pause, asked []store.PauseStopClaim)
-	// Resumed runs once the resume that ended pause has committed and the flag is cleared: the
-	// steps of decision 22 after the transaction, in their order, are the daemon's.
 	Resumed(ctx context.Context, ended store.Pause)
 }
 
-// Options is what a Service is built with.
 type Options struct {
 	Store   *store.Store
 	Records *record.Postgres
-	// Project is the project's Dispatch key ("LEGION"), the spelling of project_pauses and of the
-	// outbox (internal/store/pause.go). The project token is derived from it where one is read.
 	Project string
-	// Config is the daemon's settled configuration, which says whether it can hold a pause
-	// (Unavailable).
-	Config config.Config
-	// Effects runs after each commit; nil runs nothing.
+	Config  config.Config
 	Effects Effects
-	// Log takes the lines of decision 23 this package writes: the pause, the resume, and each held
-	// row the resume released. nil is slog.Default().
-	Log *slog.Logger
-	// Now is the daemon's clock; nil is time.Now.
-	Now func() time.Time
+	Log     *slog.Logger
+	Now     func() time.Time
 }
 
-// Service pauses and resumes the daemon's project and holds its flag.
 type Service struct {
 	store       *store.Store
 	records     *record.Postgres
@@ -152,30 +86,17 @@ type Service struct {
 	log         *slog.Logger
 	now         func() time.Time
 
-	// mu serializes Pause, Resume, Load and Refresh, each from before its store read or write to
-	// after its set of the flag and the Effects that follow it, so a Refresh never writes a reading
-	// taken before this daemon's own act over the flag that act set.
-	mu sync.Mutex
-	// paused is the open pause's id, 0 while the project runs. A pause's id is never 0 (bigserial).
+	mu     sync.Mutex
 	paused atomic.Int64
-	// owed is this daemon's own acts that committed and whose Effects have not run.
-	owed owedEffects
+	owed   owedEffects
 }
 
-// owedEffects is this daemon's own pauses and resumes whose commit's hook ran — the store said
-// they committed — and whose Effects have not run yet: an act whose outcome the store could not
-// say returns without them. The hook records the act (pauseCommitted, resumeCommitted), and an
-// act that runs its Effects itself takes its record back (takePause, takeResume); Refresh runs the
-// rest. Hooks run on the outcome watcher's goroutine, without the service's lock, so the records
-// have a lock of their own. Refresh holds it from before its store read to after due has judged
-// that reading (Service.Refresh), and every other use holds it only to read or write a record.
 type owedEffects struct {
 	mu      sync.Mutex
 	pauses  []owedPause
 	resumes []store.Pause
 }
 
-// owedPause is a committed pause with the claims its transaction asked to stop.
 type owedPause struct {
 	pause store.Pause
 	asked []store.PauseStopClaim
@@ -193,25 +114,18 @@ func (o *owedEffects) resumeCommitted(ended store.Pause) {
 	o.resumes = append(o.resumes, ended)
 }
 
-// takePause drops the record of pause id, which its act's own Effects cover.
 func (o *owedEffects) takePause(id int64) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	o.pauses = slices.DeleteFunc(o.pauses, func(p owedPause) bool { return p.pause.ID == id })
 }
 
-// takeResume drops the record of the resume that ended pause id, which its act's own Effects cover.
 func (o *owedEffects) takeResume(id int64) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	o.resumes = slices.DeleteFunc(o.resumes, func(p store.Pause) bool { return p.ID == id })
 }
 
-// due answers the Effects owed once the flag holds the reading — open, while found — and keeps
-// what is not due yet. A pause is due while it is the open one; once it has ended its catch-up
-// asks nothing, so it is dropped. A resume is due once no pause is open, since a machine posted the
-// end of a pause must find the flag cleared; while a later pause stands it stays owed, and that
-// pause's end makes it due. Its caller holds o.mu, and held it since before it read the store.
 func (o *owedEffects) due(open store.Pause, found bool) ([]owedPause, []store.Pause) {
 	var pauses []owedPause
 	for _, p := range o.pauses {
@@ -228,7 +142,6 @@ func (o *owedEffects) due(open store.Pause, found bool) ([]owedPause, []store.Pa
 	return pauses, resumes
 }
 
-// New builds a Service. The flag reads no pause until Load.
 func New(opts Options) (*Service, error) {
 	if opts.Store == nil || opts.Records == nil {
 		return nil, errors.New("pause service: needs the store and the outbox reader")
@@ -247,17 +160,11 @@ func New(opts Options) (*Service, error) {
 		effects: opts.Effects, log: opts.Log, now: opts.Now}, nil
 }
 
-// Paused is the open pause's id and true while the project is paused, as this daemon last read
-// or made it (decision 18). It is one atomic load, cheap enough for every launch, task send and
-// stop write to call, and the method value fits a func() (int64, bool).
 func (s *Service) Paused() (int64, bool) {
 	id := s.paused.Load()
 	return id, id != 0
 }
 
-// Pause opens a pause. A caller's disconnect must not separate the commit from the
-// launch gate change and its effects. If the outcome is unknown, Refresh reconciles
-// them once it reads the committed pause.
 func (s *Service) Pause(ctx context.Context, by store.PauseActor, reason string) (store.Pause, error) {
 	if strings.TrimSpace(reason) == "" {
 		return store.Pause{}, ErrReasonRequired
@@ -273,7 +180,7 @@ func (s *Service) Pause(ctx context.Context, by store.PauseActor, reason string)
 		pause store.Pause
 		asked []store.PauseStopClaim
 	)
-	err := store.Transact(pg.InClass(ctx, pg.ClassFacts), s.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+	err := store.TransactScoped(ctx, s.store.Pool(), "pause the project", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		if pause, asked, err = s.store.Pause(ctx, req); err != nil {
 			return err
@@ -286,10 +193,6 @@ func (s *Service) Pause(ctx context.Context, by store.PauseActor, reason string)
 		return nil
 	})
 	if standing := (*store.AlreadyPausedError)(nil); errors.As(err, &standing) {
-		// The refusal read the pause that stands, which a daemon of an earlier release may have made
-		// during an upgrade (such a daemon takes no project hold) since this one's last Refresh, or
-		// this daemon's own pause whose outcome the store could not say: the flag holds it from now.
-		// Its owed Effects are the next Refresh's, which reads the store under the owed acts' lock.
 		s.paused.Store(standing.Standing.ID)
 	}
 	if err != nil {
@@ -303,9 +206,6 @@ func (s *Service) Pause(ctx context.Context, by store.PauseActor, reason string)
 	return pause, nil
 }
 
-// logPaused writes the pause's line: the pause, who made it, why, and how many roles and which
-// claims its transaction asked to stop. It is the hook of the pause's commit, so it states what
-// committed whenever it runs.
 func (s *Service) logPaused(pause store.Pause, asked []store.PauseStopClaim) {
 	claims := make([]string, len(asked))
 	for i, stop := range asked {
@@ -315,8 +215,6 @@ func (s *Service) logPaused(pause store.Pause, asked []store.PauseStopClaim) {
 		"reason", pause.Reason, "stops", len(asked), "claims", claims)
 }
 
-// Resume ends the open pause even if the current configuration could not have opened it.
-// If the outcome is unknown, Refresh reconciles the launch gate and effects with the commit.
 func (s *Service) Resume(ctx context.Context, by store.PauseActor) (store.Pause, []record.PauseHeldRow, error) {
 	ctx = context.WithoutCancel(ctx)
 	s.mu.Lock()
@@ -324,9 +222,6 @@ func (s *Service) Resume(ctx context.Context, by store.PauseActor) (store.Pause,
 	at := s.now()
 	var held []record.PauseHeldRow
 	req := store.ResumeRequest{Project: s.project, By: by, At: at, MarkHeld: func(ctx context.Context, tx pgx.Tx, pause store.Pause) error {
-		// The rows are read at a moment taken once the transaction holds the pause's row, not at
-		// the resume's moment, which precedes the wait for that lock: a row that falls due during
-		// the wait is held by the pause, and the earlier moment would leave it unmarked.
 		var err error
 		held, err = s.records.MarkPauseHeldRows(ctx, tx, s.project, pause.ID, s.now())
 		return err
@@ -345,10 +240,6 @@ func (s *Service) Resume(ctx context.Context, by store.PauseActor) (store.Pause,
 		return nil
 	})
 	if notPaused := (*store.NotPausedError)(nil); errors.As(err, &notPaused) {
-		// The refusal read no open pause, which a daemon of an earlier release may have ended during
-		// an upgrade since this one's last Refresh, or this daemon's own resume whose outcome the
-		// store could not say: the flag reads none from now. Its owed Effects are the next
-		// Refresh's, as for a refused pause.
 		s.paused.Store(0)
 	}
 	if err != nil {
@@ -363,9 +254,6 @@ func (s *Service) Resume(ctx context.Context, by store.PauseActor) (store.Pause,
 	return ended, held, nil
 }
 
-// logResumed writes the resume's line, naming the pause, who ended it, who made it and how many
-// rows it held, then one line for each row it held, naming the row, its kind, its issue and its
-// claim. It is the hook of the resume's commit, so it states what committed whenever it runs.
 func (s *Service) logResumed(ended store.Pause, held []record.PauseHeldRow) {
 	s.log.Info("pause: the project is resumed", "pause", ended.ID, "by", string(ended.EndedBy.Kind), "by_session", ended.EndedBy.Session,
 		"paused_by", string(ended.By.Kind), "paused_by_session", ended.By.Session, "held", len(held))
@@ -375,12 +263,6 @@ func (s *Service) logResumed(ended store.Pause, held []record.PauseHeldRow) {
 	}
 }
 
-// Load reads the project's open pause and sets the flag from it: the boot calls it before
-// supervision starts, so no launch runs before the flag holds a pause an earlier boot, or a
-// daemon of an earlier release during an upgrade, made (decision 18). It runs no Effects: the
-// boot has no machine yet, and its own pass asks the stops of the claims it restores (the
-// daemon's askBootStops). It answers that pause, and whether one is open. A failed read leaves
-// the flag as it was.
 func (s *Service) Load(ctx context.Context) (store.Pause, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -392,20 +274,6 @@ func (s *Service) Load(ctx context.Context) (store.Pause, bool, error) {
 	return open, found, nil
 }
 
-// Refresh reads the project's open pause at each outbox sweep and moves the flag to it, so a pause
-// made or ended through a daemon of an earlier release during an upgrade, which takes no project
-// hold, reaches this daemon's flag within one sweep (decision 18): no second daemon of this
-// release boots beside a live one. It then runs the Effects of this daemon's own acts that the
-// reading makes due (owedEffects.due): those whose commit's hook ran while the act itself
-// returned the store's unknown outcome. A pause or a resume such a daemon made moves the flag and
-// runs nothing, as the daemon that made it runs its own Effects and this daemon's machines meet
-// the flag at their next decision. A failed read leaves the flag and the owed acts as they were.
-//
-// The owed acts' lock is held from before the read to after due has judged the reading, and a
-// commit's hook takes that lock to record its act. So a hook records its act either before the
-// read begins, and the read, which starts after the store said the act committed, holds the act's
-// commit, or once due is done, and the next Refresh's reading judges it. No act is judged by a
-// reading taken before its hook ran, which could say nothing of it and would drop it.
 func (s *Service) Refresh(ctx context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -431,28 +299,14 @@ func (s *Service) Refresh(ctx context.Context) error {
 	return nil
 }
 
-// OpenPause is the project's open pause, and whether one is open, as the store holds it now.
 func (s *Service) OpenPause(ctx context.Context) (store.Pause, bool, error) {
 	return s.store.OpenPause(ctx, s.project)
 }
 
-// LastEndedPause is the project's newest ended pause, and whether one has ended (decision 25's
-// `lastPause`).
 func (s *Service) LastEndedPause(ctx context.Context) (store.Pause, bool, error) {
 	return s.store.LastEndedPause(ctx, s.project)
 }
 
-// StopRow is the `pause_stop` row of one claim the pause asks to stop (decision 4): a supervise row
-// naming the pause, the claim it acts on where that is not its role's own token
-// (record.SuperviseClaimNamed), the role, tree and generation, and a reason the stopped claim's log
-// line carries, keyed as StopKey keys it. The pause's transaction builds its rows with it, and so
-// do the daemon's catch-up after a pause and its boot's pass while paused
-// (store.Store.AskPauseStops, AskLivePauseStops), so every stop of a pause is one row of one
-// shape. A row keyed by the project names the claim's issue in its payload
-// (record.SuperviseRequest.Issue), which the executor reads its claim from. The row names the
-// claim it stops where that claim is not its role's own token (record.SuperviseClaimNamed): two
-// claims of one issue can hold one role (record.Run.Claim), and a row naming none stops the role's own claim
-// (record.SuperviseRequest.ClaimOf).
 func StopRow(pause store.Pause, stop store.PauseStopClaim) (store.PauseRow, error) {
 	project, err := claim.ProjectToken(pause.Project)
 	if err != nil {
@@ -476,13 +330,6 @@ func StopRow(pause store.Pause, stop store.PauseStopClaim) (store.PauseRow, erro
 	return store.PauseRow{Issue: row.Issue, Kind: string(row.Kind), Payload: row.Payload}, nil
 }
 
-// StopKey is the outbox key (record.OutboxRow.Issue) of pause's `pause_stop` row of a claim of
-// issue, and so the key of the lifecycle lane that runs it: the issue itself where it is an issue
-// of pause's project, and otherwise the project's own key, a project-level row. The outbox runs
-// only the rows whose key names its own project (record's outbox.project scope), so a
-// row keyed by another project's issue would never run, and the resume's delete of the pause's
-// rows that have not run would never find it. Such a claim is one the operator's spawn made
-// under this daemon's project token (api's spawn), which the pause stops as it stops every other.
 func StopKey(pause store.Pause, issue string) string {
 	if project, _, _ := strings.Cut(issue, "-"); project == pause.Project {
 		return issue

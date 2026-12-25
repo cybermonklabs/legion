@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"encoding/json"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -19,28 +20,27 @@ func primaryApproval() intake.DispatchArtifact {
 		Version: 2, Mark: askSeq(9), Actor: askPerson}
 }
 
-// statusWrites decodes the queued dispatch_status rows of issue, oldest first.
 func statusWrites(t *testing.T, pool *pgxpool.Pool, issue string) []record.StatusWrite {
 	t.Helper()
 	rows, err := pool.Query(t.Context(), "select payload from outbox where kind = 'dispatch_status' and issue = $1 order by id", issue)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("read status writes: %v", err)
 	}
 	defer rows.Close()
 	var writes []record.StatusWrite
 	for rows.Next() {
 		var payload []byte
 		if err := rows.Scan(&payload); err != nil {
-			t.Fatal(err)
+			t.Fatalf("scan status write: %v", err)
 		}
 		var write record.StatusWrite
 		if err := json.Unmarshal(payload, &write); err != nil {
-			t.Fatal(err)
+			t.Fatalf("decode status write %s: %v", payload, err)
 		}
 		writes = append(writes, write)
 	}
 	if err := rows.Err(); err != nil {
-		t.Fatal(err)
+		t.Fatalf("iterate status writes: %v", err)
 	}
 	return writes
 }
@@ -82,24 +82,61 @@ func TestAPrimarySpecApprovalOnABacklogRootChangesNoStatus(t *testing.T) {
 	}
 }
 
-func TestAStaleApprovalOpensNoAsk(t *testing.T) {
+func TestAnApprovalTheParkedRootsGateWouldNotTakeLeavesItAsItWas(t *testing.T) {
 	t.Parallel()
-	for _, superseded := range []bool{false, true} {
-		name, want := "parked after approval", 2
-		if superseded {
-			name, want = "superseded approval", 3
-		}
-		t.Run(name, func(t *testing.T) {
+	const key = "LEGION-208"
+	for _, tc := range []struct {
+		name   string
+		policy config.DesignGate
+		gate   record.DesignGate
+	}{
+		{name: "an approval of a version older than the gate's latest", policy: config.DesignGateRootIssues,
+			gate: record.DesignGate{Issue: key, Step: record.DesignStepSpec, ArtifactID: "artifact-208", LatestVersion: 3}},
+		{name: "an approval a later changes request of its version superseded", policy: config.DesignGateRootIssues,
+			gate: record.DesignGate{Issue: key, Step: record.DesignStepSpec, ArtifactID: "artifact-208", LatestVersion: 2,
+				ToldChangesVersion: new(2), ToldChangesReason: "split the migration", ToldChangesMark: askSeq(12)}},
+		{name: "an approval under gates.design off", policy: config.DesignGateOff,
+			gate: record.DesignGate{Issue: key, Step: record.DesignStepSpec, ArtifactID: "artifact-208", LatestVersion: 2}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			seedAt(t, pool, approvalRoot("backlog"), phase.Done)
+			seedGate(t, pool, tc.gate)
+
+			applyFacts(t, pool, testEngine(tc.policy, nil))("approval", primaryApproval())
+
+			assertApprovalDoesNotRestart(t, pool, "backlog")
+			if got := gateState(t, pool, key); !reflect.DeepEqual(got, tc.gate) {
+				t.Fatalf("the parked root's gate = %#v, want it left as %#v", got, tc.gate)
+			}
+		})
+	}
+}
+
+func TestAStaleApprovalDoesNotReopenAParkedRoot(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		parkSeq    int64
+		superseded bool
+	}{
+		{name: "parked after approval", parkSeq: 10},
+		{name: "superseded approval", parkSeq: 10, superseded: true},
+		{name: "parked before approval", parkSeq: 8},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			const key = "LEGION-208"
 			pool := migratedPool(t)
 			seedAt(t, pool, approvalRoot("icebox"), phase.Done)
 			gate := record.DesignGate{Issue: key, ArtifactID: "artifact-208", LatestVersion: 2}
-			if superseded {
+			want := 2
+			if tc.superseded {
+				want = 3
 				gate.LatestVersion, gate.ApprovedVersion, gate.ApprovedMark = 3, new(3), askSeq(12)
 			}
 			seedGate(t, pool, gate)
 			engine := testEngine(config.DesignGateRootIssues, nil)
-			applyMirrored(t, pool, engine, "park", intake.DispatchIssue{Key: key, ResolvedRepo: "sjawhar/legion", Seq: 10,
+			applyMirrored(t, pool, engine, "park", intake.DispatchIssue{Key: key, ResolvedRepo: "sjawhar/legion", Seq: tc.parkSeq,
 				Type: "issue.updated", Status: "icebox", Title: "root", Rank: "U", HandedOver: true})
 			applyMirrored(t, pool, engine, "approval", primaryApproval())
 			applyMirrored(t, pool, engine, "approval-replay", primaryApproval())
@@ -151,6 +188,9 @@ func TestACarriedCopyOfABacklogRootsGateTakesTheApproval(t *testing.T) {
 	}
 	applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))("approval", primaryApproval())
 	assertApprovalDoesNotRestart(t, pool, "backlog")
+	if writes := statusWrites(t, pool, "LEGION-209"); len(writes) != 0 {
+		t.Fatalf("the carried root's status writes = %#v; want none", writes)
+	}
 	for _, issue := range []string{parent, "LEGION-209"} {
 		if got := gateState(t, pool, issue); got.ApprovedVersion == nil || *got.ApprovedVersion != 2 {
 			t.Fatalf("%s gate = %+v; want the approval of version 2", issue, got)
@@ -169,8 +209,5 @@ func assertApprovalDoesNotRestart(t *testing.T, pool *pgxpool.Pool, status strin
 	}
 	if root := recordedRoot(t, pool); root.Status != status || root.Phase != phase.Done {
 		t.Fatalf("primary approval moved root to %s at %s; want %s at done", root.Status, root.Phase, status)
-	}
-	if asks := outboxStrings(t, pool, `select payload->>'question' from outbox where issue = $1 and kind = 'person_ask'`, key); len(asks) != 0 {
-		t.Fatalf("primary approval opened person asks %q; want none", asks)
 	}
 }

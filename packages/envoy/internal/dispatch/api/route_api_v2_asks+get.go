@@ -9,12 +9,11 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/asks", Auth: authAny, Versions: onlyV2,
-		Read: readNoHistory, // Reads ask rows, optional source mapping and caller marks.
+		Sight: sightUntilPrivate,
+		Read:  readNoHistory,
 		Description: "The asks of every project, filtered; with no filter, every open ask of every project the caller reads, " +
-			"whoever it waits on. state=open (the default) lists open asks on open issues and project documents. " +
-			"On closed issues it lists only open asks from the issue project's verified Legion daemon. " +
-			"Other states are answered, resolved or all. project=<key>, repeatable, keeps those projects' asks. " +
-			"waiting_on=me (the person scope) or " +
+			"whoever it waits on. state=open (the default; an open ask on an open issue or a project document), answered, " +
+			"resolved or all. project=<key>, repeatable, keeps those projects' asks. waiting_on=me (the person scope) or " +
 			"<email> keeps the asks waiting on that person, resolved as each ask is read: the person named " +
 			"at creation or handed to later, then the issue's assignee, then the project's default assignee (an email nobody has " +
 			"signed in with is 400 ASSIGNEE_NOT_ALLOWED), and waiting_on=none the asks no step names anybody for. " +
@@ -30,7 +29,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"first), each reversed after a -. " + includedPageLimitText(v2AskList, askListV2Query{}) + " {items, total, limit, offset, count, " +
 			"waiting_on_human, waiting_on_agent, as_of}: count the rows the filters keep, as total does (under source=, " +
 			"one per question block, so an ask two blocks hold counts twice), waiting_on_human and waiting_on_agent " +
-			"count the rows whose state is open by whose turn it is. as_of is the database time of the read.",
+			"count the rows among " +
+			"them whose state is open by whose turn it is (under state=open, the open asks on open " +
+			"issues and project documents; under another state, every ask of state open it keeps, one on a closed issue " +
+			"among them), and as_of the database time the read was made at.",
 		Handler:  s.listAsksV2,
 		Resource: "asks", Kind: kindCollection, Key: "{id}",
 		TimeFields:   []string{"created_at"},

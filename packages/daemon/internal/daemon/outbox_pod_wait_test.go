@@ -27,33 +27,20 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// podFacts is what the fake runtime's issue pod was built without: lacks names each lacked role
-// or slot with the uid of the pod (runtime.IssuePodRoles), made is the contract the issue's live pod
-// records its maker at, with that pod's uid, read against this daemon's contracts as the Sandbox
-// runtime reads it (runtime.IssuePodMergedHeads, runtime.IssuePodReviewCommits, sandboxContracts,
-// sandbox.Contracts.BelowMergedHeads, sandbox.Contracts.ReviewRolesGap), and slotsDrift, where a
-// test sets it, is the pod's drift from the slots the issue's plan names (runtime.PlanSlotsDrift);
-// nil answers nothing, which every sweep test that sets no slots reads. The zero value is a pod
-// built with every role and by this daemon: a made that names no pod lacks nothing.
 type podFacts struct {
 	lacks      map[claim.Role]string
 	made       sandbox.PodContract
 	slotsDrift func(issue, podUID string) (runtime.DriftReasons, error)
+	disk       *podDisk
 }
 
-// over is the runtime rt answering f (podRolesRuntime), and rt itself where f names no lacked role,
-// no pod a contract records and no plan-slot drift. newPodUpdateRigWith and the rig's restart both
-// read it, so the two build the sweep's runtime the one way.
 func (f podFacts) over(rt *fake.Runtime) runtime.Runtime {
-	if f.lacks == nil && f.made.Pod == "" && f.slotsDrift == nil {
+	if f.lacks == nil && f.made.Pod == "" && f.slotsDrift == nil && f.disk == nil {
 		return rt
 	}
 	return podRolesRuntime{Runtime: rt, podFacts: f}
 }
 
-// podRolesRuntime is the fake runtime with an issue pod built before some roles of the
-// deployment, before a slot of its plan or below the workspace-merged-heads entry, as its podFacts
-// say.
 type podRolesRuntime struct {
 	*fake.Runtime
 	podFacts
@@ -88,11 +75,6 @@ func (r podRolesRuntime) PodLacksMergedHeads(string) (string, bool) {
 	return r.made.Pod, true
 }
 
-// PodLacksReviewCommits answers as the Sandbox runtime does (sandbox's Runtime.PodLacksReviewCommits):
-// the live pod made names lacks the role-init that prepares role's recorded review commits where
-// its record stands below this daemon's review-commits capability, by the one rule a launch and
-// the daemon's waits read (sandbox.Contracts.ReviewRolesGap), which never holds the built-in
-// reviewer. Whether role is a review role is the caller's to read.
 func (r podRolesRuntime) PodLacksReviewCommits(_ string, role claim.Role) (string, runtime.DriftReason, bool) {
 	if r.made.Pod == "" {
 		return "", runtime.DriftReason{}, false
@@ -104,22 +86,14 @@ func (r podRolesRuntime) PodLacksReviewCommits(_ string, role claim.Role) (strin
 	return r.made.Pod, reason, true
 }
 
-// belowReviewCommits is the record of pod's maker at the workspace-merged-heads entry: at or above
-// every capability the sweep reads of a pod but the review-commits one (sandboxContracts), so the
-// pod's role-init prepares the recorded review commits of the built-in reviewer alone.
 func belowReviewCommits(pod string) sandbox.PodContract {
 	return sandbox.PodContract{Pod: pod, Recorded: strconv.Itoa(api.DaemonAPIWorkspaceMergedHeads()), Present: true}
 }
 
-// atReviewCommits is the record of pod's maker at the joined-step-reports entry, whose role-init
-// prepares the recorded review commits of every review role.
 func atReviewCommits(pod string) sandbox.PodContract {
 	return sandbox.PodContract{Pod: pod, Recorded: strconv.Itoa(api.DaemonAPIReviewRoles()), Present: true}
 }
 
-// podWaitRunner is the outbox over a real PostgreSQL with the issue LEGION-208 stored, the
-// supervisor reading the claims of that store and its runtime answering that its pod lacks the
-// roles of lacks.
 func podWaitRunner(t *testing.T, lacks map[claim.Role]string) (*outbox, *supervisor, *fake.Runtime, record.Issue) {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
@@ -140,10 +114,6 @@ func podWaitRunner(t *testing.T, lacks map[claim.Role]string) (*outbox, *supervi
 	return runner, sup, rt, issue
 }
 
-// A start of a role that the issue's pod was built before waits on its row and makes no claim:
-// the launch, not the pod's round or its release, would otherwise decide the pod, and a launch
-// into it would replace it with the issue's disk. Where the pod holds the role, the
-// same row creates the claim and spawns it.
 func TestAStartOfARoleThePodLacksWaitsAndMakesNoClaim(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -174,8 +144,6 @@ func TestAStartOfARoleThePodLacksWaitsAndMakesNoClaim(t *testing.T) {
 			if !errors.Is(err, wait.ErrWaiting) || !errors.Is(err, runtime.ErrAwaitsPodUpdate) {
 				t.Errorf("the start = %v, want a wait that is runtime.ErrAwaitsPodUpdate", err)
 			}
-			// The text the Added changelog line promises operators, written out rather than built
-			// from the constant that writes it.
 			const begins = "the start waits for its issue's pod: "
 			text := fmt.Sprint(err)
 			if !strings.HasPrefix(text, begins) {
@@ -196,14 +164,6 @@ func TestAStartOfARoleThePodLacksWaitsAndMakesNoClaim(t *testing.T) {
 	}
 }
 
-// A start whose try ends in a wait for its pod is recorded as waiting by its own row, through the
-// outbox's whole run of it: the lane's claim, the start's fence, the settle and its retry
-// (retryAt, which hands record.Store.RetryOutbox the moment of a wait for the pod). The state then
-// names the checker as waiting (record.Store.StartsWaitingForPodSince), and the row holds the moment
-// the try ended. A later try that ends in another error clears the wait: here the issue's record
-// has moved to another tree while the start backed off, so the start's tree check refuses it
-// with a plain error before its fence runs. The control is retryAt handing no moment for any
-// cause, which leaves the first try recording no wait.
 func TestAStartsRetryRecordsItsWaitForThePodAndAnotherErrorClearsIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -221,7 +181,6 @@ func TestAStartsRetryRecordsItsWaitForThePodAndAnotherErrorClearsIt(t *testing.T
 	}); err != nil {
 		t.Fatalf("queue the checker's start: %v", err)
 	}
-	// read is what the state and the row say of the start after a run.
 	read := func(t *testing.T) (map[string][]record.WaitingStart, *time.Time, string) {
 		t.Helper()
 		var waiting map[string][]record.WaitingStart
@@ -270,10 +229,6 @@ func TestAStartsRetryRecordsItsWaitForThePodAndAnotherErrorClearsIt(t *testing.T
 	}
 }
 
-// retriedAfter is row as the outbox's retry leaves it after a try at at that ended in err
-// (record.Store.RetryOutbox): err's text as its last error, and its wait for the issue's pod
-// (AwaitsPodSince) dated from the first try of that wait, which a try that ends another way
-// clears. A row read for its next try carries both.
 func retriedAfter(row record.OutboxRow, err error, at time.Time) record.OutboxRow {
 	row.LastError = err.Error()
 	switch {
@@ -285,14 +240,6 @@ func retriedAfter(row record.OutboxRow, err error, at time.Time) record.OutboxRo
 	return row
 }
 
-// A legacy/injected alias start of a plan role judges the pod by its actual slot alone.
-// This fixture deliberately puts prober on the implementer's claim; a new workflow start of
-// `implementer:a prober:a` instead uses prober's own claim (record.StepRunClaim,
-// PlanStep.OfAnotherRole).
-// A missing alias slot still waits and names that slot, not the step's role.
-//
-// The fault it guards: the start waits for the pod's update round, naming prober as the role of
-// its step.
 func TestAKeyedStartOfARoleOfThePlanJudgesThePodByItsSlotAlone(t *testing.T) {
 	t.Parallel()
 	implementer, err := claim.NewToken("legion", "LEGION-208", claim.RoleImplementer)
@@ -302,7 +249,6 @@ func TestAKeyedStartOfARoleOfThePlanJudgesThePodByItsSlotAlone(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		lacks map[claim.Role]string
-		// names is what the wait's text names that the pod lacks, "" for a start that goes on.
 		names string
 	}{
 		{"the pod holds the slot", map[claim.Role]string{"prober": "pod-1"}, ""},
@@ -333,8 +279,6 @@ func TestAKeyedStartOfARoleOfThePlanJudgesThePodByItsSlotAlone(t *testing.T) {
 	}
 }
 
-// seedKeyedPlanRole gives issue, at its generation, version 1 of a plan whose one task is
-// `implementer:a prober:a`, and whose role block defines prober, of the type testing.
 func seedKeyedPlanRole(t *testing.T, runner *outbox, issue record.Issue) {
 	t.Helper()
 	ctx := context.Background()
@@ -356,9 +300,66 @@ func seedKeyedPlanRole(t *testing.T, runner *outbox, issue record.Issue) {
 	}
 }
 
-// unreadablePlanRoles renames the table of the plans' roles away in pool's database, so each read
-// of a role of a plan fails with the server's own error, as a store that does not answer, and gives
-// back the function that renames it back.
+func outboxPodWaitHeld(t *testing.T, runner *outbox, issue string) []string {
+	t.Helper()
+	rows, err := runner.pool.Query(context.Background(), `select coalesce(payload->>'reason', '') from outbox
+		where issue = $1 and kind = $2 and payload->>'kind' = $3 order by id`,
+		issue, string(record.OutboxKindControllerNotice), string(record.PodWaitHeldNotice))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var reasons []string
+	for rows.Next() {
+		var reason string
+		if err := rows.Scan(&reason); err != nil {
+			t.Fatal(err)
+		}
+		reasons = append(reasons, reason)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return reasons
+}
+
+func TestAStartsFenceTellsNothingWhileARoundIsOpenOverAPodNoClaimRecords(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	runner, sup, _, issue := podWaitRunner(t, map[claim.Role]string{"checker": "pod-1"})
+	implementer, err := claim.NewToken("legion", issue.Key, claim.RoleImplementer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opened := time.Now().UTC()
+	if err := sup.store.PutClaim(ctx, supervise.Claim{Token: implementer, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer,
+		TreeEpoch: 1, Generation: 1, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByOperator,
+		UpdateRound: supervise.PodRound("pod-1"), UpdateReasons: "roles implementer, without checker", UpdateOpenedAt: &opened}); err != nil {
+		t.Fatal(err)
+	}
+	claims, err := sup.EveryClaimOfProject(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, byIssue := sup.podUpdateGroups(claims)
+	if pod, split := groupPod(byIssue[issue.Key]); openPodRound(byIssue[issue.Key]) != supervise.PodRound("pod-1") || pod != "" || split {
+		t.Fatalf("the issue's claims read round %q and pod %q (split %t), want the round open over pod-1 and no pod a claim records",
+			openPodRound(byIssue[issue.Key]), pod, split)
+	}
+	row := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: "checker", Task: "Check it.", Generation: issue.Generation}, time.Now())
+	row.ID = 96
+	for _, attempt := range []string{"first", "second"} {
+		err := runner.execute(ctx, row)
+		if notices := outboxPodWaitHeld(t, runner, issue.Key); len(notices) != 0 {
+			t.Fatalf("the %s try queued the pod-wait-held notices %q, want none: the round open over the pod is the walk's to end or to tell of", attempt, notices)
+		}
+		if !errors.Is(err, runtime.ErrAwaitsPodUpdate) {
+			t.Fatalf("the %s try = %v, want the start still waiting on its pod", attempt, err)
+		}
+		row = retriedAfter(row, err, time.Now().UTC())
+	}
+}
+
 func unreadablePlanRoles(t *testing.T, pool *store.Pool) func() {
 	t.Helper()
 	if _, err := pool.Exec(context.Background(), `alter table plan_roles rename to plan_roles_away`); err != nil {
@@ -372,25 +373,6 @@ func unreadablePlanRoles(t *testing.T, pool *store.Pool) func() {
 	}
 }
 
-// A start that waits on its pod keeps its wait while the outbox cannot read whether the issue's
-// plan defines a role it judges a wait by: the walk lists a waiting start by its row's wait alone
-// (awaits_pod_since, pods.StartWaitsForPodSQL), which the row's retry keeps only for a try that
-// ends in runtime.ErrAwaitsPodUpdate (retryAt, record.Store.RetryOutbox), so the start must stay in
-// that list. Two starts wait. A start of the checker waits behind a decline read after it was
-// queued, of a pod a claim records a process in, beside another start that waits on the pod, a
-// deliberately injected prober alias in the reviewer's slot, whose role only the walk reads
-// (readPodPlanRoles): the fence reads no plan for it, since the walk owns the pod (walkOwnsPod).
-// The checker's start keeps its own wait while the read fails and once it answers, and nobody is
-// told either way: the fence tells only of the decline of a pod no claim records a process in
-// (TestAStartThatWaitsBehindAStandingDeclineIsToldOnce), and the walk decides this pod's round.
-// And the start's own read: an injected prober alias in the implementer's slot, whose role
-// decides what the pod lacks of it (roleWaitsForItsPod), keeps the wait its row holds, its date
-// and its text, through its settle, and a start that does not wait yet fails with the read's
-// error, whatever its last error says.
-//
-// The fault it guards: the failed read's error, or a wait that is not runtime.ErrAwaitsPodUpdate,
-// clears the row's wait, the walk no longer lists the start, and a boot reading then ends a round
-// only that start opened, as one over drift that drains.
 func TestAStartWhosePlanCannotBeReadKeepsItsWait(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -408,6 +390,7 @@ func TestAStartWhosePlanCannotBeReadKeepsItsWait(t *testing.T) {
 	t.Run("another start's wait, which the fence reads no plan for", func(t *testing.T) {
 		t.Parallel()
 		runner, sup, _, issue := podWaitRunner(t, map[claim.Role]string{"checker": "pod-1"})
+		runner.idleReleases = true
 		if err := sup.store.PutClaim(ctx, supervise.Claim{Token: implementer, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer,
 			TreeEpoch: 1, Generation: 1, State: supervise.StateIdle, Locator: podUpdateLocator(implementer, issue.Key, "pod-1")}); err != nil {
 			t.Fatal(err)
@@ -432,14 +415,20 @@ func TestAStartWhosePlanCannotBeReadKeepsItsWait(t *testing.T) {
 		}
 		restore := unreadablePlanRoles(t, runner.pool)
 		first := try()
-		if !errors.Is(first, wait.ErrWaiting) || !strings.HasPrefix(first.Error(), pods.StartWaitsForPodPrefix) {
-			t.Fatalf("the try that cannot read the plan = %v, want the start's own wait", first)
+		if !errors.Is(first, runtime.ErrAwaitsPodUpdate) || !strings.HasPrefix(first.Error(), pods.StartWaitsForPodPrefix) {
+			t.Fatalf("the try that cannot read the plan = %v, want the start still waiting on the pod", first)
+		}
+		if notices := outboxPodWaitHeld(t, runner, issue.Key); len(notices) != 0 {
+			t.Fatalf("the try that cannot read the plan queued the pod-wait-held notices %q, want none", notices)
 		}
 
 		restore()
 		next := try()
-		if !errors.Is(next, wait.ErrWaiting) || !strings.HasPrefix(next.Error(), pods.StartWaitsForPodPrefix) {
-			t.Errorf("once the plan reads, the try = %v, want the start's wait", next)
+		if !errors.Is(next, runtime.ErrAwaitsPodUpdate) || !strings.HasPrefix(next.Error(), pods.StartWaitsForPodPrefix) {
+			t.Errorf("once the plan reads, the try = %v, want the start still waiting on the pod", next)
+		}
+		if notices := outboxPodWaitHeld(t, runner, issue.Key); len(notices) != 0 {
+			t.Errorf("once the plan reads, the outbox holds the pod-wait-held notices %q, want none: a claim records a process in the pod", notices)
 		}
 	})
 

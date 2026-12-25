@@ -12,10 +12,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// inventoryEnvelope is one message of the inventory: the consumer that hears its subject, the
-// subject, the envelope, and the fact type it decodes to, "" for a message that does not decode.
 type inventoryEnvelope struct {
 	consumer string
 	subject  string
@@ -23,9 +22,6 @@ type inventoryEnvelope struct {
 	fact     string
 }
 
-// dispatchEventEnvelope is the Envoy envelope of Dispatch's event id, of type eventType on
-// CAPTURE-3, with payload as the event's own, under the event id dispatch-<id>, once feed stores
-// the event.
 func dispatchEventEnvelope(t *testing.T, feed *dispatchFeed, id int, eventType string, payload map[string]any) []byte {
 	t.Helper()
 	event, err := json.Marshal(map[string]any{"id": id, "issue_key": "CAPTURE-3", "project": "CAPTURE", "seq": id, "type": eventType,
@@ -36,8 +32,6 @@ func dispatchEventEnvelope(t *testing.T, feed *dispatchFeed, id int, eventType s
 	return feed.published(t, string(event))
 }
 
-// githubEventEnvelope is the Envoy envelope of a GitHub event of sjawhar/legion as the listener
-// normalizes it, with fields as its payload.
 func githubEventEnvelope(t *testing.T, id string, fields map[string]any) []byte {
 	t.Helper()
 	fields["repo"] = "sjawhar/legion"
@@ -76,8 +70,6 @@ func TestEveryFactTypeTheDecoderReturnsHasAFailureDisposition(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The fake Dispatch the Dispatch facts are read back from (ConsumerSpec.ReadDispatchEvent): each
-	// Dispatch row's event is stored there before the row delivers it.
 	feed := newDispatchFeed()
 	envelopes := []inventoryEnvelope{
 		{dispatch, issue + "issue.updated", dispatchEventEnvelope(t, feed, 1, "issue.updated", map[string]any{
@@ -139,9 +131,8 @@ func TestEveryFactTypeTheDecoderReturnsHasAFailureDisposition(t *testing.T) {
 	if err != nil {
 		t.Fatalf("normalizedSpec: %v", err)
 	}
-	// The bound at its least: the first failed delivery reaches the count, and no hour is waited.
 	spec.GiveUpDeliveries, spec.GiveUpAfter = 1, 0
-	run := consumerRun{spec: spec, repositories: spec.Repositories, pool: countedFixturePool(pool), maxAge: notificationStreamMaxAge, names: &issueNames{},
+	run := consumerRun{spec: spec, repositories: spec.Repositories, pool: testpg.ForProject(pool), maxAge: notificationStreamMaxAge, names: &issueNames{},
 		remade: &remadeFailures{}, refused: NewRecentKeys[string](DroppedSettlementsKept)}
 	failing := handlerFunc(func(context.Context, pgx.Tx, Fact) (Result, error) {
 		return Result{}, errors.New("the handler fails")

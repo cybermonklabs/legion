@@ -52,8 +52,6 @@ func TestAReleasedSlotQueuesNoNotice(t *testing.T) {
 	})
 }
 
-// assertControllerNotices compares the controller notices in the outbox, oldest first, with want;
-// the other effects a fact has (a real engine's suspend of a parked tree) are not these tests'.
 func assertControllerNotices(t *testing.T, pool *pgxpool.Pool, want []effect) {
 	t.Helper()
 	var got []effect

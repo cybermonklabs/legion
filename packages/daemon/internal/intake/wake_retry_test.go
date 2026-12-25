@@ -11,10 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// A handler's RetryLater that is Waiting is an expected wait, not a failure: the workflow returns
-// one for a wake report that finds its claim in a release that has not ended. consumeMessage naks
-// the delivery after the retry's own delay, so JetStream delivers it again then, and logs the nak
-// at INFO. A retry that does not wait is still logged at WARN.
 func TestAWaitingRetryIsNakedAfterItsDelayAtInfo(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -66,10 +62,6 @@ func TestAWaitingRetryIsNakedAfterItsDelayAtInfo(t *testing.T) {
 	}
 }
 
-// A waiting retry is no failure, so its delay does not grow with the delivery count: at the
-// seventh delivery it is still its own 30 s, and the fact is applied again as soon as the wait it
-// names is over. The control is the same retry that does not wait, whose delay at that delivery is
-// the doubled nak delay, 64 s, which is longer than its 30 s.
 func TestAWaitingRetryWaitsItsOwnDelayAtEveryDelivery(t *testing.T) {
 	t.Parallel()
 	spec, err := normalizedSpec(wakeSpec(&lockedBuffer{}))

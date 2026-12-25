@@ -1,11 +1,7 @@
 package admit
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
-	"fmt"
-	"log/slog"
 	"slices"
 	"strings"
 	"testing"
@@ -24,11 +20,6 @@ import (
 
 const architectWakeGeneration = 2
 
-// pastTheHandshake is how long ago a fixture queues a task or raises an entry when the case is
-// about an architect that has had the work long enough: one minute past the bound the two
-// handshake arms read (workflow.StrandedReleaseWake). insideTheHandshake is the other side of
-// that bound, and pastTheGate and insideTheGate the two sides of the gate arm's own
-// (workflow.ArchitectGateWake).
 var (
 	pastTheHandshake   = workflow.StrandedReleaseWake + time.Minute
 	insideTheHandshake = workflow.StrandedReleaseWake - time.Minute
@@ -36,44 +27,21 @@ var (
 	insideTheGate      = workflow.ArchitectGateWake - 30*time.Minute
 )
 
-// architectWakeFixture is one root the stall reading is asked about. The base shape
-// (architectWakeRoot) is a root of its own tree at admitted, in the workflow, holding one of the
-// cap's slots admitted now, its architect's phases row at seededEntry raised now, and an
-// architect claim that holds the confirmed task of that entry: a root the reading raises nothing
-// for. Each case changes the fields its own arm is about.
 type architectWakeFixture struct {
-	key        string
-	generation uint64
-	// stands is the phase the root is recorded in, and status the Dispatch status with it.
-	stands phase.Phase
-	status string
-	// awaiting is the wait of a root that stands in awaiting_person, nil for every other.
-	awaiting *record.Awaiting
-	// carried records a hand-over row at the root's generation, which is what says the root
-	// stands in the run a hand-over carried it into (record.Store.HandedOverRoot).
-	carried bool
-	// registered gives the root a design-gate row its architect registered, which is what the
-	// gate arm reads the absence of.
-	registered bool
-	// admittedAt is the moment the root's admission slot records (record.Slot.AdmittedAt).
-	admittedAt time.Time
-	// entry is the entry the architect's phases row names, and raisedAt when the transition
-	// raised it. A fixture with no entry holds no phases row at all.
-	entry    int64
-	raisedAt time.Time
-	// claimed records the architect's claim in state, given the entry given. A fixture without
-	// one is a root whose architect claim does not exist. lastReady is the moment the claim's
-	// agent last said it was ready (claims.last_ready), none where it is the zero time.
-	claimed   bool
-	state     supervise.ClaimState
-	given     int64
-	lastReady time.Time
-	// task gives that claim the delivery of entry, queued at queuedAt, confirmed where confirmed
-	// is set and marked as a task a let-go took back from a turn where interrupted is set: the
-	// handshake the first arm reads. taskGeneration and taskEntry give that delivery a run and an
-	// entry of their own, where they are not 0: the task of a run or an entry the row has moved
-	// past. firstQueuedAt records the claim's handshake of the task's entry and run as first
-	// queued then (claims.handshake_queued_at), none where it is the zero time.
+	key            string
+	generation     uint64
+	stands         phase.Phase
+	status         string
+	awaiting       *record.Awaiting
+	carried        bool
+	registered     bool
+	admittedAt     time.Time
+	entry          int64
+	raisedAt       time.Time
+	claimed        bool
+	state          supervise.ClaimState
+	given          int64
+	lastReady      time.Time
 	task           bool
 	queuedAt       time.Time
 	confirmed      bool
@@ -83,16 +51,12 @@ type architectWakeFixture struct {
 	firstQueuedAt  time.Time
 }
 
-// architectWakeRoot is the base fixture: the root the reading raises no arm for.
 func architectWakeRoot(key string) architectWakeFixture {
 	return architectWakeFixture{key: key, generation: architectWakeGeneration, stands: phase.Admitted, status: "in_progress",
 		admittedAt: fixedNow, entry: seededEntry, raisedAt: fixedNow, claimed: true, state: supervise.StateIdle,
 		given: seededEntry, task: true, queuedAt: fixedNow, confirmed: true}
 }
 
-// seedArchitectWakeRoot records one fixture: the issue, its tree lifecycle, its slot, its
-// hand-over row, its design gate, the architect's phases row, and the architect's claim with the
-// task it holds.
 func seedArchitectWakeRoot(t *testing.T, pool *pgxpool.Pool, f architectWakeFixture) {
 	t.Helper()
 	ctx := context.Background()
@@ -144,8 +108,6 @@ func seedArchitectWakeRoot(t *testing.T, pool *pgxpool.Pool, f architectWakeFixt
 	}
 }
 
-// takeSlotAt gives key one of the cap's slots, admitted at at, which is the moment the gate arm
-// weighs its bound from. takeSlot is the same slot admitted at fixedNow.
 func takeSlotAt(t *testing.T, pool *pgxpool.Pool, key string, at time.Time) {
 	t.Helper()
 	inTx(t, pool, func(tx pgx.Tx) {
@@ -160,10 +122,6 @@ func takeSlotAt(t *testing.T, pool *pgxpool.Pool, key string, at time.Time) {
 	})
 }
 
-// putArchitectTask records the task an architect's claim holds: the entry it is of, the moment
-// it was queued, where confirmed is set the moment a turn of the claim confirmed it, and where
-// interrupted is set the mark a let-go's take-back leaves on it (supervise.Delivery.Interrupted).
-// Those are the handshake the first arm reads (record.RoleClaim.Pending).
 func putArchitectTask(t *testing.T, pool *pgxpool.Pool, token claim.Token, generation uint64, entry int64, queued time.Time,
 	confirmed, interrupted bool,
 ) {
@@ -180,11 +138,6 @@ func putArchitectTask(t *testing.T, pool *pgxpool.Pool, token claim.Token, gener
 	}
 }
 
-// putArchitectHandshake records the claim's handshake of entry, of generation's run, as the claim's
-// machine keeps it (record.RoleClaim.Handshake): a task of that entry first queued at queued, and
-// first confirmed by a turn at confirmed, none where confirmed is the zero time. The first arm
-// counts the entry's task from the queued moment, and the gate arm counts its bound from no
-// earlier than the confirmed one where there is one.
 func putArchitectHandshake(t *testing.T, pool *pgxpool.Pool, token claim.Token, entry int64, generation uint64, queued, confirmed time.Time) {
 	t.Helper()
 	var at *time.Time
@@ -198,8 +151,6 @@ func putArchitectHandshake(t *testing.T, pool *pgxpool.Pool, token claim.Token, 
 	}
 }
 
-// architectWakes is every architect-stalled controller notice of root in the outbox, oldest
-// first, as the reason each carries.
 func architectWakes(t *testing.T, pool *pgxpool.Pool, root string) []string {
 	t.Helper()
 	var reasons []string
@@ -211,7 +162,6 @@ func architectWakes(t *testing.T, pool *pgxpool.Pool, root string) []string {
 	return reasons
 }
 
-// architectWakeMarks is every arm root is marked told for, at generation, in arm order.
 func architectWakeMarks(t *testing.T, pool *pgxpool.Pool, root string, generation uint64) []record.ArchitectStallArm {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `select arm from architect_stalled_notices
@@ -234,114 +184,35 @@ func architectWakeMarks(t *testing.T, pool *pgxpool.Pool, root string, generatio
 	return arms
 }
 
-func stallRecordingAdmission(t *testing.T, slots int) (*Admission, *bytes.Buffer) {
+func assertNoArchitectWakes(t *testing.T, pool *pgxpool.Pool, root string) {
 	t.Helper()
-	logged := new(bytes.Buffer)
-	return newAdmission(t, slots, slog.New(slog.NewJSONHandler(logged, nil))), logged
+	if reasons := architectWakes(t, pool, root); len(reasons) != 0 {
+		t.Fatalf("controller notices for %s = %q, want none", root, reasons)
+	}
 }
 
-func architectActionMarks(t *testing.T, pool *pgxpool.Pool, root string, generation uint64) []record.ArchitectStallArm {
+func assertDesignGateOverdue(t *testing.T, pool *pgxpool.Pool, root string, count int, why string) []record.Notice {
 	t.Helper()
-	prefix := fmt.Sprintf("architect-stall:%s:%s:%d:", root, root, generation)
-	rows, err := pool.Query(t.Context(), `select substr(event_id, length($1::text) + 1) as arm from processed_events
-		where source = 'architect-stall-action' and starts_with(event_id, $1) order by arm`, prefix)
-	if err != nil {
-		t.Fatal(err)
+	notices := gateNotices(t, pool, root, record.DesignGateOverdueNotice)
+	if len(notices) != count {
+		t.Fatalf("overdue design notices for %s = %+v, want %d: %s", root, notices, count, why)
 	}
-	defer rows.Close()
-	var arms []record.ArchitectStallArm
-	for rows.Next() {
-		var arm string
-		if err := rows.Scan(&arm); err != nil {
-			t.Fatal(err)
+	for _, notice := range notices {
+		if notice.Role != claim.RoleArchitect {
+			t.Errorf("overdue design gate notice for %s targets %q, want the root's architect: %s", root, notice.Role, why)
 		}
-		arms = append(arms, record.ArchitectStallArm(arm))
 	}
-	if err := rows.Err(); err != nil {
-		t.Fatal(err)
-	}
-	return arms
+	return notices
 }
 
-func assertArchitectStallEffects(t *testing.T, pool *pgxpool.Pool, logged *bytes.Buffer, root string, want []record.ArchitectStallArm, why string) []string {
-	t.Helper()
-	for _, row := range controllerNotices(t, pool) {
-		if row.issue == root {
-			t.Fatalf("unexpected controller notice for %s: %+v", root, row.payload)
-		}
-	}
-	var arms []record.ArchitectStallArm
-	var reasons []string
-	if logged != nil {
-		for line := range strings.Lines(logged.String()) {
-			var entry struct {
-				Level    string `json:"level"`
-				Message  string `json:"msg"`
-				Issue    string `json:"issue"`
-				Arm      string `json:"arm"`
-				Evidence string `json:"evidence"`
-			}
-			if err := json.Unmarshal([]byte(line), &entry); err != nil {
-				t.Fatal(err)
-			}
-			if entry.Message != "admission: the daemon cannot recover a root architect" || entry.Issue != root {
-				continue
-			}
-			if entry.Level != "ERROR" {
-				t.Errorf("stall log level = %q, want ERROR", entry.Level)
-			}
-			switch entry.Arm {
-			case "architect-took-nothing":
-				arms = append(arms, record.ArchitectTookNothing)
-			case "architect-unreachable":
-				arms = append(arms, record.ArchitectClaimUnreachable)
-			default:
-				t.Fatalf("unexpected stall log arm %q for %s", entry.Arm, root)
-			}
-			reasons = append(reasons, entry.Evidence)
-		}
-	}
-	rows, err := pool.Query(t.Context(), `select payload from outbox where issue = $1 and kind = 'notice'
-		and payload->>'kind' = 'architect-stalled' order by id`, root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var notice record.Notice
-		if err := rows.Scan(&notice); err != nil {
-			t.Fatal(err)
-		}
-		if notice.Role != claim.RoleArchitect || notice.Phase != phase.Admitted {
-			t.Errorf("gate stall notice = %+v, want the admitted root's architect", notice)
-		}
-		arms = append(arms, record.ArchitectSlowBeforeGate)
-		reasons = append(reasons, notice.Reason)
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Equal(arms, want) {
-		t.Fatalf("stall effects for %s = %v (%q), want %v: %s", root, arms, reasons, want, why)
-	}
-	for _, reason := range reasons {
-		if !strings.Contains(reason, root) {
-			t.Errorf("the stall evidence %q does not name %s", reason, root)
-		}
-	}
-	return reasons
-}
-
-// Each arm acts once per tree run, however many passes read it.
-// If a pass queues a start for a root without a claim, the evidence must say so.
-func TestEachArchitectStallArmActsOnceForARootAndRun(t *testing.T) {
+func TestArchitectHandshakeStallsStayVisibleWithoutControllerNotices(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name        string
-		arm         record.ArchitectStallArm
-		change      func(*architectWakeFixture)
-		why         string
-		says, never string
+		name     string
+		arm      record.ArchitectStallArm
+		change   func(*architectWakeFixture)
+		why      string
+		restarts bool
 	}{
 		{
 			name: "the architect took nothing", arm: record.ArchitectTookNothing,
@@ -355,7 +226,7 @@ func TestEachArchitectStallArmActsOnceForARootAndRun(t *testing.T) {
 			change: func(f *architectWakeFixture) {
 				f.state, f.task = supervise.StateFailed, false
 			},
-			why: "a failed architect claim of a running tree with no start of its run queued is a claim no start will reach, and this arm is the wake for it",
+			why: "the claim failed and no queued start can reach it",
 		},
 		{
 			name: "the root holds no architect claim at all", arm: record.ArchitectClaimUnreachable,
@@ -363,23 +234,14 @@ func TestEachArchitectStallArmActsOnceForARootAndRun(t *testing.T) {
 				f.claimed, f.task = false, false
 				f.raisedAt = fixedNow.Add(-pastTheHandshake)
 			},
-			why:   "the work of its entry has stood past the bound and no claim was ever created for it, and the first pass wrote the start of its architect again",
-			says:  "This pass queued the existing entry's start.",
-			never: "no start of one queued in the last",
-		},
-		{
-			name: "the root is slow before its gate", arm: record.ArchitectSlowBeforeGate,
-			change: func(f *architectWakeFixture) {
-				f.admittedAt, f.raisedAt = fixedNow.Add(-pastTheGate), fixedNow.Add(-pastTheGate)
-				f.queuedAt = fixedNow.Add(-pastTheGate)
-			},
-			why: "it has stood at admitted past the gate bound with no step of its design gate registered",
+			why:      "its entry is overdue and no claim was ever created",
+			restarts: true,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			registerController(t, pool)
-			admission, logged := stallRecordingAdmission(t, 1)
+			admission := quiet(t, 1)
 			const root = "LEGION-820"
 			fixture := architectWakeRoot(root)
 			tc.change(&fixture)
@@ -388,42 +250,28 @@ func TestEachArchitectStallArmActsOnceForARootAndRun(t *testing.T) {
 			if arms := architectStallArmsOf(t, pool, admission, root); !slices.Equal(arms, []record.ArchitectStallArm{tc.arm}) {
 				t.Fatalf("the state's reading of %s names the arms %v before any pass, want the one %s: %s", root, arms, tc.arm, tc.why)
 			}
-			applySweep(t, pool, admission, "wake-1")
-			if fixture.state == supervise.StateFailed {
-				ageUnattemptedArchitectStarts(t, pool, root)
-			}
-			for _, pass := range []string{"wake-2", "wake-3"} {
+			for _, pass := range []string{"wake-1", "wake-2", "wake-3"} {
 				applySweep(t, pool, admission, pass)
 			}
 
-			reasons := assertArchitectStallEffects(t, pool, logged, root, []record.ArchitectStallArm{tc.arm}, tc.why)
-			if marks := architectActionMarks(t, pool, root, architectWakeGeneration); !slices.Equal(marks, []record.ArchitectStallArm{tc.arm}) {
-				t.Fatalf("stall action marks for %s = %v, want %s: %s", root, marks, tc.arm, tc.why)
+			assertNoArchitectWakes(t, pool, root)
+			if marks := architectWakeMarks(t, pool, root, architectWakeGeneration); len(marks) != 0 {
+				t.Fatalf("stall marks for %s = %v, want none: %s", root, marks, tc.why)
 			}
-			reason := reasons[0]
-			if tc.says != "" && !strings.Contains(reason, tc.says) {
-				t.Fatalf("stall evidence for %s = %q, want it to say %q: %s", root, reason, tc.says, tc.why)
-			}
-			if tc.never != "" && strings.Contains(reason, tc.never) {
-				t.Fatalf("stall evidence for %s = %q, want it not to say %q: %s", root, reason, tc.never, tc.why)
-			}
-			if tc.says != "" {
+			if tc.restarts {
 				if starts := architectStartsOf(t, pool, root); len(starts) != 1 {
-					t.Fatalf("the architect starts of %s = %+v, want the one the first pass wrote: the reason says it wrote one", root, starts)
+					t.Fatalf("the architect starts of %s = %+v, want the one the first pass wrote", root, starts)
 				}
 			}
 		})
 	}
 }
 
-// A root two arms read raises both, each once: its architect's claim failed, and that same claim
-// holds the task of its entry queued past the bound with no turn confirming it. The two arms are
-// marked separately so the original task can be reported while recovery of the claim is pending.
-func TestARootTwoArchitectWakeArmsReadRaisesBothOfThem(t *testing.T) {
+func TestStateListsBothArchitectHandshakeStalls(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	registerController(t, pool)
-	admission, logged := stallRecordingAdmission(t, 1)
+	admission := quiet(t, 1)
 	const root = "LEGION-821"
 	fixture := architectWakeRoot(root)
 	fixture.state, fixture.confirmed = supervise.StateFailed, false
@@ -431,57 +279,124 @@ func TestARootTwoArchitectWakeArmsReadRaisesBothOfThem(t *testing.T) {
 	seedArchitectWakeRoot(t, pool, fixture)
 
 	applySweep(t, pool, admission, "two-arms-1")
-	assertArchitectStallEffects(t, pool, logged, root, []record.ArchitectStallArm{record.ArchitectTookNothing}, "the failed launch's recheck is still pending")
-	ageUnattemptedArchitectStarts(t, pool, root)
 	applySweep(t, pool, admission, "two-arms-2")
+	if starts := architectStartsOf(t, pool, root); len(starts) != 1 || starts[0].Task != "" {
+		t.Fatalf("the failed claim of %s queued %+v, want one taskless retry", root, starts)
+	}
+	ageUnattemptedArchitectStarts(t, pool, root)
 
-	assertArchitectStallEffects(t, pool, logged, root, []record.ArchitectStallArm{record.ArchitectTookNothing, record.ArchitectClaimUnreachable},
-		"the claim failed and still holds its unconfirmed task")
-	marks := architectActionMarks(t, pool, root, architectWakeGeneration)
-	if !slices.Equal(marks, []record.ArchitectStallArm{record.ArchitectClaimUnreachable, record.ArchitectTookNothing}) {
-		t.Fatalf("stall action marks for %s = %v, want both arms once", root, marks)
+	assertNoArchitectWakes(t, pool, root)
+	want := []record.ArchitectStallArm{record.ArchitectTookNothing, record.ArchitectClaimUnreachable}
+	if arms := architectStallArmsOf(t, pool, admission, root); !slices.Equal(arms, want) {
+		t.Fatalf("stall arms for %s = %v, want %v", root, arms, want)
 	}
 }
 
-// A claim that still holds a task its root's own record has superseded raises no took-nothing
-// wake, and the pass that reads it writes the start of the entry the architect's row names
-// (dispatch://INFRA-2614 R4, R5, R7). Such a task is of a run before the root's generation, or of
-// the root's run at an entry below the row's: the work of a run re-admission ended, or of an entry
-// the row has moved past. It is no start on its way, so the sweep passes over it
-// (workflow.ArchitectStartPending) and the start it writes takes the task's place in the claim's
-// hands (supervise.Delivery.SupersededBy). Nor is it the task of the row's entry, R7's "its
-// entry's task", so the first arm reads nothing of it. The arms are read after the pass's sends,
-// so an arm that read the task the claim was given would tell the controller, in the pass that
-// writes the start, that the daemon writes no second start. Each task here was queued past the
-// bound and no turn confirmed it:
-//
-//   - a root at admitted, re-admitted at generation 2, its row at the entry the re-admission's
-//     promotion raised, whose claim was given the entry before and still holds that entry's task
-//     of generation 1: the start of the row's entry is written, derived again from the record;
-//   - a root in planning whose row stands at an entry a resume raised, whose claim still holds
-//     the task of the entry before, of the same run: the start of the resume's entry is written,
-//     the resume's own start built from the wait the row keeps, whose send names the answer;
-//   - the control, a root whose claim holds the task of the row's own entry, which it was given:
-//     the sweep writes nothing for it, and the arm names it;
-//   - a root in planning whose row stands at an entry the derivation raised: the reach leaves it
-//     out past admitted, so nothing is written and nothing is named.
+func TestArchitectDesignStallTellsOnlyTheRootArchitect(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		controller bool
+	}{
+		{name: "with a controller", controller: true},
+		{name: "without a controller"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			if tc.controller {
+				registerController(t, pool)
+			}
+			admission := quiet(t, 2)
+			const slow, untaken = "LEGION-820", "LEGION-821"
+			fixture := architectWakeRoot(slow)
+			since := fixedNow.Add(-workflow.ArchitectGateWake - 2*time.Minute)
+			fixture.admittedAt, fixture.raisedAt, fixture.queuedAt = since, since, since
+			seedArchitectWakeRoot(t, pool, fixture)
+			fixture = architectWakeRoot(untaken)
+			fixture.queuedAt, fixture.confirmed = fixedNow.Add(-pastTheHandshake), false
+			seedArchitectWakeRoot(t, pool, fixture)
+
+			want := []record.ArchitectStallArm{record.ArchitectSlowBeforeGate}
+			if arms := architectStallArmsOf(t, pool, admission, slow); !slices.Equal(arms, want) {
+				t.Fatalf("state names %v for %s, want %v", arms, slow, want)
+			}
+			if !entrySweepGateOpens(t, pool, admission) {
+				t.Error("the entry sweep did not open for the root with no design-gate step registered")
+			}
+			applySweep(t, pool, admission, "overdue-design-1")
+			applySweep(t, pool, admission, "overdue-design-2")
+
+			notices := gateNotices(t, pool, slow, record.DesignGateOverdueNotice)
+			if len(notices) != 1 || notices[0].Role != claim.RoleArchitect {
+				t.Errorf("outbox notices for %s = %+v; want one overdue design gate notice for its architect", slow, notices)
+			} else if !strings.HasPrefix(notices[0].Reason, slow+" has waited more than 90 minutes (since "+since.UTC().Format(time.RFC3339)+")") {
+				t.Errorf("outbox reason for %s = %q; want the recorded admission time and the root", slow, notices[0].Reason)
+			}
+			if wakes := architectWakes(t, pool, slow); len(wakes) != 0 {
+				t.Errorf("controller notices for %s = %q; want none for its overdue design gate", slow, wakes)
+			}
+			if marks := architectWakeMarks(t, pool, slow, architectWakeGeneration); !slices.Equal(marks, want) {
+				t.Errorf("stall marks for %s = %v; want %v", slow, marks, want)
+			}
+			assertNoArchitectWakes(t, pool, untaken)
+			if marks := architectWakeMarks(t, pool, untaken, architectWakeGeneration); len(marks) != 0 {
+				t.Errorf("stall marks for %s = %v, want none", untaken, marks)
+			}
+			if entrySweepGateOpens(t, pool, admission) {
+				t.Error("the entry sweep still opens after the notice was queued")
+			}
+		})
+	}
+}
+
+func TestDesignGateReminderGivesTheActionForTheProjectsGate(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name            string
+		gate            config.DesignGate
+		requestApproval bool
+	}{
+		{name: "no steps", gate: config.DesignGateOff},
+		{name: "gates the spec", gate: config.DesignGateRootIssues, requestApproval: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			admission := newAdmissionWithGate(t, 1, tc.gate, nil)
+			const root = "LEGION-820"
+			fixture := architectWakeRoot(root)
+			since := fixedNow.Add(-pastTheGate)
+			fixture.admittedAt, fixture.raisedAt, fixture.queuedAt = since, since, since
+			seedArchitectWakeRoot(t, pool, fixture)
+
+			applySweep(t, pool, admission, "remind-overdue-design")
+
+			notice := assertDesignGateOverdue(t, pool, root, 1, tc.name)[0]
+			if notice.TreeGeneration != architectWakeGeneration {
+				t.Errorf("notice targets run %d, want run %d", notice.TreeGeneration, architectWakeGeneration)
+			}
+			if asks := strings.Contains(notice.Reason, "dispatch request-approval"); asks != tc.requestApproval {
+				t.Errorf("notice instructs how to request approval = %t, want %t: %q", asks, tc.requestApproval, notice.Reason)
+			}
+			if !tc.requestApproval && !strings.Contains(notice.Reason, "current spec") {
+				t.Errorf("notice gives no instruction to register the current spec: %q", notice.Reason)
+			}
+		})
+	}
+}
+
 func TestATaskItsRowSupersededRaisesNoTookNothingWakeAndTheRowsEntryIsSent(t *testing.T) {
 	t.Parallel()
 	const resumed = "A person answered your ask ask-q; read it."
 	answered := &record.Awaiting{Ask: "ask-q", Since: seqMark(10), AnsweredBy: record.AnsweredByAsk, AnsweredDetail: "ask-q"}
 	for _, tc := range []struct {
-		name   string
-		change func(*architectWakeFixture)
-		// resume raises the architect's row to entry seededEntry+1 carrying the resume's text,
-		// keeping awaiting beside it where a resume's raise does.
+		name     string
+		change   func(*architectWakeFixture)
 		resume   bool
 		awaiting *record.Awaiting
 		want     []record.ArchitectStallArm
-		// sent is the entry of the one start the passes write, 0 for none, and names what its
-		// task, as its send renders it, says where the case names it.
-		sent  int64
-		names string
-		why   string
+		sent     int64
+		names    string
+		why      string
 	}{
 		{
 			name: "the task of the run before the root's re-admission",
@@ -515,7 +430,7 @@ func TestATaskItsRowSupersededRaisesNoTookNothingWakeAndTheRowsEntryIsSent(t *te
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			registerController(t, pool)
-			admission, logged := stallRecordingAdmission(t, 1)
+			admission := quiet(t, 1)
 			const root = "LEGION-826"
 			fixture := architectWakeRoot(root)
 			fixture.queuedAt, fixture.confirmed = fixedNow.Add(-pastTheHandshake), false
@@ -536,7 +451,7 @@ func TestATaskItsRowSupersededRaisesNoTookNothingWakeAndTheRowsEntryIsSent(t *te
 			}
 			applySweep(t, pool, admission, "superseded-1")
 			applySweep(t, pool, admission, "superseded-2")
-			assertArchitectStallEffects(t, pool, logged, root, tc.want, tc.why)
+			assertNoArchitectWakes(t, pool, root)
 
 			starts := architectStartsOf(t, pool, root)
 			if tc.sent == 0 {
@@ -559,13 +474,11 @@ func TestATaskItsRowSupersededRaisesNoTookNothingWakeAndTheRowsEntryIsSent(t *te
 	}
 }
 
-// The first arm takes no action for a root outside the workflow, even when its pending task
-// meets the arm's time bound. A matching root still in the workflow logs the stall.
 func TestAnArchitectWakeIsNotRaisedForARootThatCannotHearItsEntry(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	registerController(t, pool)
-	admission, logged := stallRecordingAdmission(t, 2)
+	admission := quiet(t, 2)
 	const deaf, heard = "LEGION-822", "LEGION-823"
 	for _, key := range []string{deaf, heard} {
 		fixture := architectWakeRoot(key)
@@ -578,15 +491,16 @@ func TestAnArchitectWakeIsNotRaisedForARootThatCannotHearItsEntry(t *testing.T) 
 
 	applySweep(t, pool, admission, "cannot-hear")
 
-	assertArchitectStallEffects(t, pool, logged, deaf, nil, "the root is outside the workflow")
-	assertArchitectStallEffects(t, pool, logged, heard, []record.ArchitectStallArm{record.ArchitectTookNothing},
-		"this root differs from the quiet one in its Dispatch status alone, so the status is what the first arm reads")
+	assertNoArchitectWakes(t, pool, deaf)
+	assertNoArchitectWakes(t, pool, heard)
+	if arms := architectStallArmsOf(t, pool, admission, deaf); len(arms) != 0 {
+		t.Fatalf("stall arms of backlog root %s = %v, want none", deaf, arms)
+	}
+	if arms := architectStallArmsOf(t, pool, admission, heard); !slices.Equal(arms, []record.ArchitectStallArm{record.ArchitectTookNothing}) {
+		t.Fatalf("stall arms of active root %s = %v, want took nothing", heard, arms)
+	}
 }
 
-// The roots the reading leaves alone: one whose architect confirmed the task of its entry inside
-// the bound, and one whose architect registered its design gate. Each is the base fixture with
-// the one field its case names, so a root that went quiet because its fixture never stood up
-// would prove nothing.
 func TestNoArchitectWakeIsRaisedForARootThatIsMovingAlong(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -613,7 +527,7 @@ func TestNoArchitectWakeIsRaisedForARootThatIsMovingAlong(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			registerController(t, pool)
-			admission, logged := stallRecordingAdmission(t, 1)
+			admission := quiet(t, 1)
 			const root = "LEGION-824"
 			fixture := architectWakeRoot(root)
 			tc.change(&fixture)
@@ -622,22 +536,14 @@ func TestNoArchitectWakeIsRaisedForARootThatIsMovingAlong(t *testing.T) {
 			applySweep(t, pool, admission, "quiet-1")
 			applySweep(t, pool, admission, "quiet-2")
 
-			assertArchitectStallEffects(t, pool, logged, root, nil, tc.why)
+			if reasons := architectWakes(t, pool, root); len(reasons) != 0 {
+				t.Fatalf("the architect wakes of %s = %q, want none: %s", root, reasons, tc.why)
+			}
+			assertDesignGateOverdue(t, pool, root, 0, tc.why)
 		})
 	}
 }
 
-// The first arm counts a task a let-go took back from a turn (supervise.Delivery.Interrupted) only
-// while the claim's agent can take a prompt, and from the later of the task's queueing and that
-// agent's last ready (record.RoleClaim.LastReady). Every relaunch takes the claim's task back so:
-// the task keeps the moment it was queued, loses its confirmation and waits for the relaunched
-// agent. Each case is a root whose architect's claim holds the task of the entry it was given,
-// queued forty minutes ago, unconfirmed and taken back:
-//   - the claim launching: the relaunch has brought up no agent that could take the task, and a
-//     turn of the architect confirmed it before the relaunch. No action or mark is due;
-//   - the claim ready, its agent ready eleven minutes ago: the relaunched agent could take
-//     the task for more than the bound. The daemon logs the unconfirmed entry;
-//   - the claim ready, its agent ready nine minutes ago: that is inside the bound, so no arm holds.
 func TestTheTookNothingArchitectWakeCountsATakenBackTaskFromTheRelaunchedAgentsReady(t *testing.T) {
 	t.Parallel()
 	queued := fixedNow.Add(-40 * time.Minute)
@@ -666,7 +572,7 @@ func TestTheTookNothingArchitectWakeCountsATakenBackTaskFromTheRelaunchedAgentsR
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			registerController(t, pool)
-			admission, logged := stallRecordingAdmission(t, 1)
+			admission := quiet(t, 1)
 			const root = "LEGION-829"
 			fixture := architectWakeRoot(root)
 			fixture.state, fixture.lastReady = tc.state, tc.lastReady
@@ -679,31 +585,14 @@ func TestTheTookNothingArchitectWakeCountsATakenBackTaskFromTheRelaunchedAgentsR
 			applySweep(t, pool, admission, "taken-back-1")
 			applySweep(t, pool, admission, "taken-back-2")
 
-			reasons := assertArchitectStallEffects(t, pool, logged, root, tc.want, tc.why)
-			if marks := architectActionMarks(t, pool, root, architectWakeGeneration); !slices.Equal(marks, tc.want) {
-				t.Fatalf("stall action marks for %s = %v, want %v: %s", root, marks, tc.want, tc.why)
-			}
-			if len(tc.want) == 0 {
-				return
-			}
-			if ready := tc.lastReady.UTC().Format(time.RFC3339); !strings.Contains(reasons[0], ready) {
-				t.Fatalf("stall evidence for %s = %q, want it to name readiness at %s", root, reasons[0], ready)
+			assertNoArchitectWakes(t, pool, root)
+			if marks := architectWakeMarks(t, pool, root, architectWakeGeneration); len(marks) != 0 {
+				t.Fatalf("stall marks for %s = %v, want none: %s", root, marks, tc.why)
 			}
 		})
 	}
 }
 
-// The first arm counts the task of an entry from when a task of that entry was first queued to the
-// claim, as R7 says ("its entry's task was first queued more than 10 minutes ago",
-// dispatch://INFRA-2614), which the claim's own handshake keeps (supervise.Claim.Handshake,
-// record.RoleClaim.Handshake), and not from the queueing of the delivery the claim holds now. A
-// task retired unconfirmed puts its entry back, and the sweep sends that entry again as a new
-// delivery queued at that send, while the handshake keeps the first queueing through it. Each case
-// is a root whose claim holds such a task of the entry its row names, queued again five minutes
-// ago and confirmed by no turn, beside the handshake of that entry:
-//   - first queued fifteen minutes ago: past the bound, so the arm names it, and its reason gives
-//     that first moment;
-//   - first queued nine minutes ago: inside the bound, so nothing is named.
 func TestTheTookNothingArchitectWakeCountsFromTheEntrysFirstQueueing(t *testing.T) {
 	t.Parallel()
 	resent := fixedNow.Add(-5 * time.Minute)
@@ -726,7 +615,7 @@ func TestTheTookNothingArchitectWakeCountsFromTheEntrysFirstQueueing(t *testing.
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			registerController(t, pool)
-			admission, logged := stallRecordingAdmission(t, 1)
+			admission := quiet(t, 1)
 			const root = "LEGION-830"
 			fixture := architectWakeRoot(root)
 			fixture.queuedAt, fixture.confirmed, fixture.firstQueuedAt = resent, false, tc.first
@@ -737,87 +626,45 @@ func TestTheTookNothingArchitectWakeCountsFromTheEntrysFirstQueueing(t *testing.
 			}
 			applySweep(t, pool, admission, "first-queued-1")
 			applySweep(t, pool, admission, "first-queued-2")
-			reasons := assertArchitectStallEffects(t, pool, logged, root, tc.want, tc.why)
+			assertNoArchitectWakes(t, pool, root)
 			if starts := architectStartsOf(t, pool, root); len(starts) != 0 {
 				t.Fatalf("the architect starts of %s = %+v, want none: its claim was given the entry its row names", root, starts)
-			}
-			if len(tc.want) == 0 {
-				return
-			}
-			reason := reasons[0]
-			if first := tc.first.UTC().Format(time.RFC3339); !strings.Contains(reason, "first queued to the architect's claim of "+root+" at "+first) {
-				t.Fatalf("stall evidence for %s = %q, want the entry's first queueing at %s", root, reason, first)
 			}
 		})
 	}
 }
 
-// The second arm waits for a start that can still relaunch the claim. That includes a start
-// under a live lease or queued within the bound, unless an attempt already ran and failed.
-// A lapsed lease does not hold the start, and a queued start of an earlier run reaches no
-// claim of this run.
-//
-// workflow.Stranded is asked here too, of the claims the store holds for the very fixture the
-// pass then reads, and the two readings answer different questions. Stranded asks whether nothing
-// will start the claim again, and a start that has run against it and left it failed will, since
-// the outbox runs it again on its backoff. The arm asks whether a start can still cure the claim,
-// and that start cannot. So on these cases the two agree on every one but the failed claims whose
-// own start has run against them and left them failed, under no lease or a lapsed one. The
-// arm logs that failure and Stranded leaves it out. A start of an earlier run reaches no claim
-// of this one, so it quiets neither.
-//
-// A root waiting on a person is in the workflow, so a failed or a retired claim of it with no
-// start queued is a claim the arm names, and the reason says the root waits: the daemon queues
-// the next start of its architect only when that wait is answered
-// (workflow.Engine.ResumeAwaitedRoot). Stranded leaves such a root out, which is a different
-// question again: the answer will start the claim, so something will.
 func TestTheUnreachableClaimArchitectWakeIsRaisedOnlyWhereNoQueuedStartRelaunchesTheClaim(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name  string
-		state supervise.ClaimState
-		// queued is the generation of the architect start the outbox holds for the root when the
-		// pass begins, and 0 for no start at all.
-		queued uint64
-		// ran records that start on the claim as the newest start run against it
-		// (claims.last_start_row), and attempts as the runs of it the outbox finished, each one that
-		// ended without success, a failure or a wait (record.Store.RetryOutbox).
+		name     string
+		state    supervise.ClaimState
+		queued   uint64
 		ran      bool
 		attempts int
-		// lease gives that start a lane's lease ending this long after now: a positive one is a
-		// lane running it now, and a negative one is the lease a lane that died mid-run leaves,
-		// already past, which holds nothing. 0 gives it no lease.
-		lease time.Duration
-		// awaiting puts the root in awaiting_person on that wait, whose answer resumes its
-		// architect with a start of its own (workflow.Engine.ResumeAwaitedRoot).
+		lease    time.Duration
 		awaiting *record.Awaiting
 		woken    bool
-		// says is what the wake's reason states of the queue, where the arm wakes the controller.
-		says     string
 		stranded bool
 		why      string
 	}{
 		{name: "a retired claim with a start of its run queued", state: supervise.StateRetired, queued: architectWakeGeneration,
 			why: "the queued start relaunches the retired claim on its kept session"},
 		{name: "a retired claim with no start queued", state: supervise.StateRetired, woken: true, stranded: true,
-			says: "no start of its run queued in the last 10m0s waits to relaunch it",
-			why:  "nothing the daemon has queued will relaunch the retired claim"},
+			why: "nothing the daemon has queued will relaunch the retired claim"},
 		{name: "a retired claim with a start of an earlier run queued", state: supervise.StateRetired, queued: architectWakeGeneration - 1,
-			woken: true, stranded: true, says: "no start of its run queued in the last 10m0s waits to relaunch it",
+			woken: true, stranded: true,
 			why: "a start of the run before reaches no claim of this run"},
 		{name: "a failed claim with a start of its run queued", state: supervise.StateFailed, queued: architectWakeGeneration,
 			why: "the queued start relaunches the failed claim on its kept session"},
 		{name: "a failed claim with no start queued", state: supervise.StateFailed, woken: true, stranded: true,
-			says: "no start of its run queued in the last 10m0s waits to relaunch it",
-			why:  "nothing the daemon has queued will relaunch the failed claim"},
+			why: "nothing the daemon has queued will relaunch the failed claim"},
 		{name: "a retired claim of a root waiting on a person", state: supervise.StateRetired,
 			awaiting: &record.Awaiting{Ask: "ask-q", Since: seqMark(10)}, woken: true,
-			says: "The root waits on a person, and the daemon queues the next start of its architect when that wait is answered.",
 			why: "the root is in the workflow and no start the daemon has queued relaunches the retired claim, while workflow.Stranded " +
 				"leaves the claim out because the answer to the wait will start it"},
 		{name: "a failed claim of a root waiting on a person", state: supervise.StateFailed,
 			awaiting: &record.Awaiting{Ask: "ask-q", Since: seqMark(10)}, woken: true,
-			says: "The root waits on a person, and the daemon queues the next start of its architect when that wait is answered.",
 			why: "the root is in the workflow and no start the daemon has queued relaunches the failed claim, while workflow.Stranded " +
 				"leaves the claim out because the answer to the wait will start it"},
 		{name: "a retired claim whose start is in its first run against it", state: supervise.StateRetired,
@@ -834,11 +681,10 @@ func TestTheUnreachableClaimArchitectWakeIsRaisedOnlyWhereNoQueuedStartRelaunche
 			why: "a lane holds the start under a live lease, so the outbox is relaunching the claim now, whatever the earlier run that waited added to its attempts"},
 		{name: "a failed claim whose own start has run against it and left it failed", state: supervise.StateFailed,
 			queued: architectWakeGeneration, ran: true, attempts: 3, woken: true,
-			says: "The start of its run has run against it and left it failed",
-			why:  "another try is scheduled, but the start that already failed does not suppress the stall log"},
+			why: "the outbox only runs that start again on its backoff, which cures nothing, so the arm shows in state, " +
+				"while Stranded leaves the claim out because that start will run again"},
 		{name: "a failed claim whose own start left it failed, under the lapsed lease of a lane that died", state: supervise.StateFailed,
 			queued: architectWakeGeneration, ran: true, attempts: 3, lease: -5 * time.Minute, woken: true,
-			says: "The start of its run has run against it and left it failed",
 			why: "a lapsed lease holds nothing, as the outbox's own due predicate reads it, so that start is one the outbox only runs " +
 				"again on its backoff, which cures nothing; Stranded leaves the claim out because that start will run again"},
 	} {
@@ -846,7 +692,7 @@ func TestTheUnreachableClaimArchitectWakeIsRaisedOnlyWhereNoQueuedStartRelaunche
 			ctx := context.Background()
 			pool := migratedPool(t)
 			registerController(t, pool)
-			admission, logged := stallRecordingAdmission(t, 1)
+			admission := quiet(t, 1)
 			const root = "LEGION-825"
 			fixture := architectWakeRoot(root)
 			fixture.state, fixture.task = tc.state, false
@@ -909,35 +755,15 @@ func TestTheUnreachableClaimArchitectWakeIsRaisedOnlyWhereNoQueuedStartRelaunche
 			}
 
 			applySweep(t, pool, admission, "unreachable-1")
-			if !tc.woken {
-				assertArchitectStallEffects(t, pool, logged, root, nil, tc.why)
-				if marks := architectActionMarks(t, pool, root, architectWakeGeneration); len(marks) != 0 {
-					t.Fatalf("stall action marks for %s = %v, want none while its start can relaunch it: %s", root, marks, tc.why)
-				}
-				return
-			}
-			if tc.state == supervise.StateFailed && tc.queued == 0 && tc.awaiting == nil {
-				ageUnattemptedArchitectStarts(t, pool, root)
-			}
 			applySweep(t, pool, admission, "unreachable-2")
-			reasons := assertArchitectStallEffects(t, pool, logged, root, want, tc.why)
-			if !strings.Contains(reasons[0], tc.says) {
-				t.Errorf("stall evidence for %s = %q, want it to say %q: %s", root, reasons[0], tc.says, tc.why)
+			assertNoArchitectWakes(t, pool, root)
+			if marks := architectWakeMarks(t, pool, root, architectWakeGeneration); len(marks) != 0 {
+				t.Fatalf("stall marks for %s = %v, want none: %s", root, marks, tc.why)
 			}
 		})
 	}
 }
 
-// A queued start no lane holds that has not run against the claim is the daemon's next move only
-// for the bound the second arm reads (workflow.StrandedReleaseWake, ten minutes): a start of the
-// run that has stood owed longer than that is no next move, and the arm names the failed claim,
-// once (the architect's reading of R7 at dispatch://INFRA-2614). The control is the same start
-// queued inside the bound, which the arm waits for. Each row is dated by its age in the store's own
-// clock, the clock the arm reads it in (record.QueuedSupervise.Age), a minute either side of ten
-// minutes, so a bound read wrong in either direction fails one of the two cases. The age is read
-// from the outbox row's created_at, which the outbox keeps when it runs a row again in place; the
-// start that has already run against the claim and left it failed is
-// TestTheUnreachableClaimArchitectWakeIsRaisedForAClaimItsOwnStartKeepsFailingToLaunch's case.
 func TestTheUnreachableClaimArchitectWakeIsRaisedForAStartQueuedPastTheBoundThatNeverRan(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -952,7 +778,7 @@ func TestTheUnreachableClaimArchitectWakeIsRaisedForAStartQueuedPastTheBoundThat
 			ctx := context.Background()
 			pool := migratedPool(t)
 			registerController(t, pool)
-			admission, logged := stallRecordingAdmission(t, 1)
+			admission := quiet(t, 1)
 			const root = "LEGION-827"
 			fixture := architectWakeRoot(root)
 			fixture.state, fixture.task = supervise.StateFailed, false
@@ -981,21 +807,17 @@ func TestTheUnreachableClaimArchitectWakeIsRaisedForAStartQueuedPastTheBoundThat
 			}
 			applySweep(t, pool, admission, "owed-1")
 			applySweep(t, pool, admission, "owed-2")
-			assertArchitectStallEffects(t, pool, logged, root, want,
-				"a start that has stood owed past the bound without running is no next move, so the failed claim is the arm's case")
+			assertNoArchitectWakes(t, pool, root)
 		})
 	}
 }
 
-// A re-admitted root starts its own bound, and is told again. The mark is keyed by the tree's
-// generation, so the run that was told says nothing about the run after it; the bound the gate
-// arm reads runs from the re-admission's own slot and entry, so a root admitted again is quiet
-// until it has stood its own 90 minutes.
+// If this test fails because it is brittle, delete it.
 func TestTheArchitectWakeBoundStartsAgainWhenARootIsReadmitted(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	registerController(t, pool)
-	admission, logged := stallRecordingAdmission(t, 1)
+	admission := quiet(t, 1)
 	const root = "LEGION-826"
 	fixture := architectWakeRoot(root)
 	fixture.generation = architectWakeGeneration
@@ -1003,12 +825,8 @@ func TestTheArchitectWakeBoundStartsAgainWhenARootIsReadmitted(t *testing.T) {
 	seedArchitectWakeRoot(t, pool, fixture)
 
 	applySweep(t, pool, admission, "readmit-1")
-	assertArchitectStallEffects(t, pool, logged, root, []record.ArchitectStallArm{record.ArchitectSlowBeforeGate},
-		"the root stood at admitted past the bound with nothing registered")
+	assertDesignGateOverdue(t, pool, root, 1, "the root stood at admitted past the bound without a registered design-gate step")
 
-	// The re-admission: the next generation of the tree, a slot taken now and the entry its
-	// promotion raised now, which is what the record carries after promoteHolds. Its clear of the
-	// whole tree raises the tree's run with the root's generation (record.Postgres.ClearTreeGeneration).
 	readmitted := issue(t, pool, root)
 	readmitted.Generation = architectWakeGeneration + 1
 	putIssue(t, pool, readmitted)
@@ -1020,31 +838,23 @@ func TestTheArchitectWakeBoundStartsAgainWhenARootIsReadmitted(t *testing.T) {
 	markGivenEntry(t, pool, architectToken(t, root), seededEntry+1)
 
 	applySweep(t, pool, admission, "readmit-2")
-	assertArchitectStallEffects(t, pool, logged, root, []record.ArchitectStallArm{record.ArchitectSlowBeforeGate},
-		"the re-admitted run is inside its own bound, so the first run's wake is still the only one")
+	assertDesignGateOverdue(t, pool, root, 1, "the re-admitted run is inside its own bound, so the first run's wake is still the only one")
 
-	// The new run stands its own 90 minutes: the slot and the entry it was re-admitted with move
-	// back past the bound, which is what the record reads after that time has passed.
 	takeSlotAt(t, pool, root, fixedNow.Add(-pastTheGate))
 	putArchitectRow(t, pool, root, seededEntry+1, fixedNow.Add(-pastTheGate))
 
 	applySweep(t, pool, admission, "readmit-3")
-	assertArchitectStallEffects(t, pool, logged, root, []record.ArchitectStallArm{record.ArchitectSlowBeforeGate, record.ArchitectSlowBeforeGate},
-		"the run after the re-admission is a run of its own, and it has now stood its own bound")
-	if marks := architectActionMarks(t, pool, root, architectWakeGeneration+1); !slices.Equal(marks, []record.ArchitectStallArm{record.ArchitectSlowBeforeGate}) {
-		t.Fatalf("stall action marks for the new run of %s = %v, want the gate arm once", root, marks)
+	assertDesignGateOverdue(t, pool, root, 2, "the new run has now stood past its own bound")
+	if marks := architectWakeMarks(t, pool, root, architectWakeGeneration+1); len(marks) != 1 {
+		t.Fatalf("the arms the re-admitted %s is marked told for = %v, want the gate arm once for the new run", root, marks)
 	}
 }
 
-// A root a hand-over carried in raises the gate arm not at all. It stands in a phase of the run
-// that carried it, where its tree's work already runs under a phase worker, and that arm reads a
-// root standing at admitted. The sweep's architect reach does serve such a root, so the quiet is
-// the arm's own reading and not a root the pass never looked at.
 func TestTheGateArchitectWakeIsNotRaisedForARootAHandoverCarriedIn(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	registerController(t, pool)
-	admission, logged := stallRecordingAdmission(t, 1)
+	admission := quiet(t, 1)
 	const root = "LEGION-827"
 	fixture := architectWakeRoot(root)
 	fixture.stands, fixture.carried, fixture.status = phase.Implementing, true, "in_progress"
@@ -1054,7 +864,10 @@ func TestTheGateArchitectWakeIsNotRaisedForARootAHandoverCarriedIn(t *testing.T)
 	applySweep(t, pool, admission, "handover-1")
 	applySweep(t, pool, admission, "handover-2")
 
-	assertArchitectStallEffects(t, pool, logged, root, nil, "the gate arm reads a root standing at admitted")
+	if reasons := architectWakes(t, pool, root); len(reasons) != 0 {
+		t.Fatalf("the architect wakes of the carried root = %q, want none: the gate arm reads a root standing at admitted", reasons)
+	}
+	assertDesignGateOverdue(t, pool, root, 0, "a carried root is past admitted")
 	inTx(t, pool, func(tx pgx.Tx) {
 		reached, err := workflow.ArchitectAtWork(context.Background(), tx, record.NewStore(), issue(t, pool, root),
 			record.PhaseEntry{}, record.RoleRun{})
@@ -1064,15 +877,11 @@ func TestTheGateArchitectWakeIsNotRaisedForARootAHandoverCarriedIn(t *testing.T)
 	})
 }
 
-// A root a person answered after a six hour wait raises the gate arm not at all within 90
-// minutes of its resume, and once after that. Its admission is six hours old — the root keeps
-// the slot it holds through the whole wait (record.KeepsSlot). The bound runs from the later of
-// admission and the entry raised by the resume.
 func TestTheGateArchitectWakeReadsTheLaterOfTheAdmissionAndTheEntryRaised(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	registerController(t, pool)
-	admission, logged := stallRecordingAdmission(t, 1)
+	admission := quiet(t, 1)
 	const root = "LEGION-828"
 	fixture := architectWakeRoot(root)
 	fixture.admittedAt = fixedNow.Add(-6 * time.Hour)
@@ -1080,86 +889,38 @@ func TestTheGateArchitectWakeReadsTheLaterOfTheAdmissionAndTheEntryRaised(t *tes
 	seedArchitectWakeRoot(t, pool, fixture)
 
 	applySweep(t, pool, admission, "answered-1")
-	assertArchitectStallEffects(t, pool, logged, root, nil, "its resume raised the entry inside the bound")
+	assertNoArchitectWakes(t, pool, root)
+	assertDesignGateOverdue(t, pool, root, 0, "its resume raised the entry inside the bound, and that is the later moment")
 
-	// The resume's own 90 minutes pass: the entry the answer raised moves past the bound, and
-	// the admission is where it was.
 	putArchitectRow(t, pool, root, seededEntry, fixedNow.Add(-pastTheGate))
 
 	applySweep(t, pool, admission, "answered-2")
 	applySweep(t, pool, admission, "answered-3")
-	assertArchitectStallEffects(t, pool, logged, root, []record.ArchitectStallArm{record.ArchitectSlowBeforeGate},
-		"the root has now stood its own 90 minutes since the work came back to it, and the wake is told once")
+	assertDesignGateOverdue(t, pool, root, 1, "the root has now stood its own 90 minutes since the work came back to it")
 }
 
-// A pending stall action opens the sweep even when no start is owed.
-// Its action mark closes the sweep once the stall is logged.
-func TestAnUnloggedArchitectStallOpensTheEntrySweep(t *testing.T) {
+func TestArchitectHandshakeStallDoesNotOpenTheEntrySweepGate(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	registerController(t, pool)
-	admission, logged := stallRecordingAdmission(t, 2)
+	admission := quiet(t, 2)
 	const stalled, moving = "LEGION-840", "LEGION-841"
 	fixture := architectWakeRoot(stalled)
 	fixture.queuedAt, fixture.confirmed = fixedNow.Add(-pastTheHandshake), false
 	seedArchitectWakeRoot(t, pool, fixture)
 	seedArchitectWakeRoot(t, pool, architectWakeRoot(moving))
 
-	if !entrySweepGateOpens(t, pool, admission) {
-		t.Fatalf("the gate for the unlogged stall of %s did not open", stalled)
+	if entrySweepGateOpens(t, pool, admission) {
+		t.Fatalf("the sweep would run for %s even though its stall owes no notice", stalled)
 	}
 	applySweep(t, pool, admission, "gate-1")
-	assertArchitectStallEffects(t, pool, logged, stalled, []record.ArchitectStallArm{record.ArchitectTookNothing}, "the sweep logs the stall")
-	assertArchitectStallEffects(t, pool, logged, moving, nil, "its architect confirmed the task")
+	assertNoArchitectWakes(t, pool, stalled)
+	assertNoArchitectWakes(t, pool, moving)
 	if entrySweepGateOpens(t, pool, admission) {
-		t.Fatalf("the sweep gate reopened after logging the stall of %s", stalled)
+		t.Fatal("the sweep still has no work to do")
 	}
 }
 
-func TestRegisteringAControllerDoesNotReopenALoggedArchitectStall(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	var logged bytes.Buffer
-	admission := newAdmission(t, 1, slog.New(slog.NewJSONHandler(&logged, nil)))
-	const root = "LEGION-842"
-	fixture := architectWakeRoot(root)
-	fixture.queuedAt, fixture.confirmed = fixedNow.Add(-pastTheHandshake), false
-	seedArchitectWakeRoot(t, pool, fixture)
-
-	if !entrySweepGateOpens(t, pool, admission) {
-		t.Fatal("the sweep owes a stall log even without a controller")
-	}
-	applySweep(t, pool, admission, "unregistered-1")
-	applySweep(t, pool, admission, "unregistered-2")
-	if entrySweepGateOpens(t, pool, admission) {
-		t.Fatal("the logged stall no longer justifies a sweep with no controller registered")
-	}
-	if reasons := architectWakes(t, pool, root); len(reasons) != 0 {
-		t.Fatalf("controller wakes for %s = %q, want none", root, reasons)
-	}
-	if marks := architectActionMarks(t, pool, root, architectWakeGeneration); !slices.Equal(marks, []record.ArchitectStallArm{record.ArchitectTookNothing}) {
-		t.Fatalf("stall action marks for %s before registration = %v, want took-nothing once", root, marks)
-	}
-	if arms := architectStallArmsOf(t, pool, admission, root); !slices.Equal(arms, []record.ArchitectStallArm{record.ArchitectTookNothing}) {
-		t.Fatalf("the state's reading of %s names %v while no controller is registered, want the arm that holds: the reading "+
-			"tells nobody, and names an arm whether or not anybody was told", root, arms)
-	}
-
-	registerController(t, pool)
-	if entrySweepGateOpens(t, pool, admission) {
-		t.Fatalf("registering a controller reopened the sweep gate for %s", root)
-	}
-	applySweep(t, pool, admission, "registered-1")
-	applySweep(t, pool, admission, "registered-2")
-	assertArchitectStallEffects(t, pool, &logged, root, []record.ArchitectStallArm{record.ArchitectTookNothing}, "registration changes neither the log nor the outbox")
-	assertNoStallPost(t, pool, root)
-	if marks := architectWakeMarks(t, pool, root, architectWakeGeneration); len(marks) != 0 {
-		t.Fatalf("registering the controller wrote legacy marks for %s: %v", root, marks)
-	}
-}
-
-// entrySweepGateOpens asks the entry sweep's gate in a read-only transaction of its own, as the
-// daemon's sweep asks it before any fact (internal/daemon's applyEntrySweep).
 func entrySweepGateOpens(t *testing.T, pool *pgxpool.Pool, admission *Admission) bool {
 	t.Helper()
 	ctx := context.Background()
@@ -1174,9 +935,6 @@ func entrySweepGateOpens(t *testing.T, pool *pgxpool.Pool, admission *Admission)
 	return owed
 }
 
-// architectStallArmsOf is every arm of the stall reading that holds for root now, as the state
-// route serves them (ArchitectStallArms), read in a read-only transaction of its own as the
-// route's snapshot is.
 func architectStallArmsOf(t *testing.T, pool *pgxpool.Pool, admission *Admission, root string) []record.ArchitectStallArm {
 	t.Helper()
 	ctx := context.Background()

@@ -15,34 +15,24 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// intakeFailuresVersion is the version of the migration this file tests, so the tests can migrate
-// through everything before it whatever lands beside it. Its header also carries the way back of
-// the release that gives up on intake messages, which the two way-back tests below run.
 const intakeFailuresVersion = 20261120144241
 
-// intakeGiveUpRelease names the release whose way back the header of intakeFailuresVersion
-// carries, as a failure to read that block names it.
 const intakeGiveUpRelease = "the release that gives up on intake messages"
 
-// The two predicates that scope each delete of the way back to the project that rolls back: the
-// outbox's rows by their issue's project, as the daemon's lanes read them, and the records by
-// their own project column.
 const (
 	intakeNoticeScope  = "and split_part(issue, '-', 1) = '" + rollingBackProject + "'"
 	intakeFailureScope = "project = '" + rollingBackProject + "' and "
 )
 
-// intakeGiveUpWayBackFor is the block the header of intakeFailuresVersion carries, as an operator
-// who rolls project back runs it: with project's key in place of rollingBackProject.
 func intakeGiveUpWayBackFor(t *testing.T, project string) string {
 	t.Helper()
 	return strings.ReplaceAll(wayBackOf(t, intakeFailuresVersion, intakeGiveUpRelease), rollingBackProject, project)
 }
 
-// tableExists says whether store's database holds the table name.
 func tableExists(t *testing.T, store *Store, name string) bool {
 	t.Helper()
 	var exists bool
@@ -52,8 +42,6 @@ func tableExists(t *testing.T, store *Store, name string) bool {
 	return exists
 }
 
-// columnShape is the type, nullability and default of table's column as the database holds it,
-// "" for a column it does not hold.
 func columnShape(t *testing.T, store *Store, table, column string) string {
 	t.Helper()
 	var shape string
@@ -68,20 +56,8 @@ func columnShape(t *testing.T, store *Store, table, column string) string {
 	return shape
 }
 
-// intakeFailuresTables is the tables 20261120144241 creates.
 var intakeFailuresTables = []string{"intake_failures", "cleared_pull_requests", "pull_request_settled_heads"}
 
-// 20261120144241 creates the tables intakeFailuresTables names, none of which the database before
-// it holds (the negative control), and adds no column to pull_requests: what a pull request
-// remembers of its settled heads is a table of its own. A record takes the shapes the intake
-// writes — an open failure, a give-up, a give-up a replay closed, a discarded one, and a discarded
-// one a replay closed later, which keeps its discard — and the checks refuse each shape no
-// statement may write, each by its own constraint: a closed record that is not given up, a discard
-// with no reason, a close or a give-up that is no known word, either set without its time, and a
-// discard's three columns set apart. A second row of one message, and a second clear of one pull
-// request, are refused by their keys, and a clear with no time or no issue is refused. A settled
-// head is a row of a pull request the record holds, of one of two kinds, once for each kind and
-// head, and it goes with its pull request's row.
 func TestMigration20261120144241KeepsEachIntakeFailureToItsRules(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -106,8 +82,6 @@ func TestMigration20261120144241KeepsEachIntakeFailureToItsRules(t *testing.T) {
 	}
 
 	seq := 0
-	// write inserts one record of the LEGION dispatch consumer with the columns set, a stream
-	// sequence of its own, and every other column as a first failed delivery writes it.
 	write := func(set string) error {
 		seq++
 		columns, values := "", ""
@@ -121,8 +95,6 @@ func TestMigration20261120144241KeepsEachIntakeFailureToItsRules(t *testing.T) {
 			now(), now(), 1%s)`, columns, seq, values))
 		return err
 	}
-	// Each set is the columns a shape writes beyond a first failed delivery's, then "=", then
-	// their values.
 	for _, tc := range []struct {
 		shape      string
 		set        string
@@ -220,8 +192,6 @@ func TestMigration20261120144241KeepsEachIntakeFailureToItsRules(t *testing.T) {
 		{shape: "a fence of a pull request that is not recorded", repo: "acme/widgets", number: 1209, kind: "pull_request", position: 0, head: "h1",
 			code: "23503", constraint: "pull_request_settled_heads_pull_request_fkey"},
 	} {
-		// Store.Migrate runs through 20261204192929, which keys what a pull request remembers by
-		// its repository and its number, so each row names the pull request it is of.
 		_, err := store.Pool().Exec(ctx, `insert into pull_request_settled_heads (repo, number, kind, position, head, fence)
 			values ($1, $2, $3, $4, $5, '{"checkRuns": []}'::jsonb)`, row.repo, row.number, row.kind, row.position, row.head)
 		switch {
@@ -239,7 +209,22 @@ func TestMigration20261120144241KeepsEachIntakeFailureToItsRules(t *testing.T) {
 	}
 }
 
-// intakeMessage is a decoded message of project's Dispatch consumer at stream sequence seq.
+func registerProjectController(t *testing.T, store *Store, project string) {
+	t.Helper()
+	ctx := t.Context()
+	token, err := claim.ProjectToken(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	generation, err := store.MintController(ctx, token, []byte("capability"))
+	if err != nil {
+		t.Fatalf("mint the controller of %s: %v", project, err)
+	}
+	if ok, err := store.RegisterController(ctx, token, generation, "ses-"+project, []byte("secret"), time.Now(), 0); err != nil || !ok {
+		t.Fatalf("register the controller of %s = %t, %v", project, ok, err)
+	}
+}
+
 func intakeMessage(project string, seq uint64) record.IntakeMessage {
 	return record.IntakeMessage{
 		Project:     project,
@@ -288,10 +273,10 @@ func intakeRecords(t *testing.T, store *Store, project string, at time.Time) (op
 		if err != nil {
 			return err
 		}
-		batch := record.ControllerNotice{Kind: record.IntakeGaveUpNotice, Count: len(givenUp)}
+		batch := record.ControllerNotice{Kind: "intake-gave-up", Count: len(givenUp)}
 		for i, id := range givenUp {
-			message := intakeMessage(project, 42+uint64(i))
-			batch.GiveUps = append(batch.GiveUps, record.NoticeGiveUp{ID: id, Consumer: message.Consumer, Subject: message.Subject})
+			entry := intakeMessage(project, 42+uint64(i))
+			batch.GiveUps = append(batch.GiveUps, record.NoticeGiveUp{ID: id, Consumer: entry.Consumer, Subject: entry.Subject})
 		}
 		row, err := record.NewOutboxRow(project, batch, at)
 		if err != nil {
@@ -304,11 +289,6 @@ func intakeRecords(t *testing.T, store *Store, project string, at time.Time) (op
 	return open, givenUp
 }
 
-// releaseBeforeDecodes is the strict decode the release before this one gives a controller
-// notice's payload (record.DecodeOutboxPayload, DisallowUnknownFields): this release's
-// record.Notice less the two fields this release adds, count and giveUps, and every kind but the
-// one it adds. It is built from this release's type rather than copied, so the one difference it
-// holds is the one this release made.
 func releaseBeforeDecodes(payload []byte) error {
 	notice := reflect.TypeOf(record.Notice{})
 	var fields []reflect.StructField
@@ -329,7 +309,6 @@ func releaseBeforeDecodes(payload []byte) error {
 	return nil
 }
 
-// controllerNotices is every controller_notice row of store's outbox, oldest first.
 func controllerNotices(t *testing.T, store *Store) []record.OutboxRow {
 	t.Helper()
 	rows, err := store.Pool().Query(t.Context(), `select id, kind, issue, payload from outbox where kind = 'controller_notice' order by id`)
@@ -349,21 +328,6 @@ func controllerNotices(t *testing.T, store *Store) []record.OutboxRow {
 	return notices
 }
 
-// The way back of the release that gives up on intake messages deletes the rows an earlier image
-// cannot take or would read wrong, and nothing else. The rows are one project's as this release
-// leaves them when its daemon stops: its unsent intake-gave-up notice, which the earlier image's
-// strict decode refuses at every attempt, a tick notice beside it, an open failure, and four
-// records the intake gave up — one waiting, one a replay closed, one discarded and one that did not
-// decode — and a pull request a clear recorded. The control comes first, on the same rows: the
-// release before's decode refuses the intake-gave-up notice and takes the tick. The block runs as
-// the header carries it, as one exec (the simple protocol a psql run uses). Then the notice and
-// the open failure are gone, and the tick, the four records and the clear stand as they were, in
-// their tables, and every table the migration created stands: the earlier image reads none of
-// them, and every controller notice left takes its decode.
-//
-// The roll forward after the rollback is this release's Migrate, which finds the migration's
-// version recorded and applies nothing, and reads the records where they stood: the two still
-// open are in the state, and a new give-up is still recorded.
 func TestTheIntakeGiveUpWayBackLeavesWhatTheReleaseBeforeReads(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -403,7 +367,6 @@ func TestTheIntakeGiveUpWayBackLeavesWhatTheReleaseBeforeReads(t *testing.T) {
 		t.Fatalf("run the way back the header of migration %d carries: %v", intakeFailuresVersion, err)
 	}
 
-	// The tick was queued first, so it is the first controller notice before the way back.
 	after := controllerNotices(t, store)
 	if len(after) != 1 || after[0].ID != before[0].ID {
 		t.Fatalf("the outbox holds the controller notices %v after the way back, want the tick alone, row %d", after, before[0].ID)
@@ -464,27 +427,12 @@ func TestTheIntakeGiveUpWayBackLeavesWhatTheReleaseBeforeReads(t *testing.T) {
 	}
 }
 
-// The way back deletes the unsent intake-gave-up notices and the open failures of the project
-// that rolls back, and no other project's. Several projects' daemons can share one database, and
-// each runs only its own project's outbox rows and records, so one project can roll back while
-// another stays on this release, whose daemon still owes its notice and still fails its message.
-// Each project here has an open failure and four give-ups counted in a notice. The block runs for
-// LEGION as an operator runs it: LEGION's notice and open failure go, OTHER's stand, and every
-// given-up record of both stands.
-//
-// The control runs the same block with the project's predicate cut out of both deletes, over the
-// same rows written again: it leaves neither of OTHER's two, so the predicates are what keep them.
 func TestTheIntakeGiveUpWayBackDeletesOnlyTheRowsOfTheProjectThatRollsBack(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	at := time.Date(2026, 11, 20, 1, 0, 0, 0, time.UTC)
-	// leftBy is, on a fresh store with both projects' rows written, the project of each
-	// intake-gave-up notice and the project and state of each record left after block ran.
 	leftBy := func(block string) (notices, failures []string) {
-		store := emptyStore(t)
-		if _, err := store.Migrate(ctx); err != nil {
-			t.Fatalf("migrate: %v", err)
-		}
+		store := migratedStore(t)
 		for _, project := range []string{"LEGION", "OTHER"} {
 			intakeRecords(t, store, project, at)
 		}

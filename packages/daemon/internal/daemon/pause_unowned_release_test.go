@@ -19,13 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// Once a project's pause has ended, the unowned release takes a pod the pause's hold still stands
-// on where nothing uses it any more (store's unusedPausePod), with no role started first. The
-// pod's launcher reads every head of the disk (record.IssueWorkspaceCheck.AllHeads): a clean read
-// lets the release delete a pod-owned disk and ends the hold as deleted, and a read that finds work
-// or fails keeps the pod under the unowned_ hold of what it found, with no notice that would wake
-// the architect the pause stopped. A Sandbox that keeps its volume is released with no read: it is
-// suspended, and its volume stays.
 func TestTheUnownedSweepReleasesAnUnusedPodAfterItsPauseEnds(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -139,9 +132,6 @@ func pausedUnusedPod(t *testing.T, rig *idleRig) {
 	}
 }
 
-// An update round recorded on a claim of the pod keeps a pod a pause's hold stands on, though the
-// store reads it as unused: the round's own read decides the pod (workflow.UnownedPodRelease), so
-// the release marks nothing and records the pause's hold.
 func TestThePostPauseSweepKeepsAPodStillNeededByAClaim(t *testing.T) {
 	t.Parallel()
 	rig := newIdleRig(t)
@@ -161,9 +151,6 @@ func TestThePostPauseSweepKeepsAPodStillNeededByAClaim(t *testing.T) {
 	}
 }
 
-// After resume, openPodUpdateUnderLimits admits the controller's request over an
-// unused pause-held pod. This writes the state its machine can record while the
-// unowned release's workspace read is in flight; the teardown must then cancel.
 func TestThePostPauseTeardownKeepsARoundOpenedAfterItsWorkspaceCheck(t *testing.T) {
 	t.Parallel()
 	rig := newIdleRig(t)
@@ -207,8 +194,6 @@ func TestTheUnownedSweepKeepsThePodWhileTheProjectIsPaused(t *testing.T) {
 	}
 }
 
-// pausedOwedLackedPod puts the rig's issue in the state left by a resume whose pause owed a launch
-// only to role, a role the issue's live pod was built without, and runs the resume's endLiveHolds.
 func pausedOwedLackedPod(t *testing.T, rig *idleRig, role claim.Role) (int64, time.Time) {
 	t.Helper()
 	ctx := context.Background()
@@ -232,10 +217,6 @@ func pausedOwedLackedPod(t *testing.T, rig *idleRig, role claim.Role) (int64, ti
 	return pause, ended
 }
 
-// After a resume where a pause's hold owes a launch only to roles the pod was built without, the
-// hold stays standing so the unowned release reads every head of the disk (AllHeads true), while
-// the unowned release, the update round and the start's fence all read the standing hold as unused
-// from the latest pause's end. An owed launch to a role the pod has keeps all three reading it used.
 func TestTheUnownedReleaseReadsAllHeadsOfAHeldPodOwedOnlyLackedRoles(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -277,31 +258,40 @@ func TestTheUnownedReleaseReadsAllHeadsOfAHeldPodOwedOnlyLackedRoles(t *testing.
 		}
 	})
 
-	t.Run("an owed role the pod has keeps the pause hold standing", func(t *testing.T) {
+	t.Run("the round and the fence agree with the release, and an owed role the pod has keeps all three used", func(t *testing.T) {
 		t.Parallel()
 		rig := newIdleRig(t)
 		pause, ended := pausedOwedLackedPod(t, rig, checker)
 		s := &supervision{cfg: config.Config{Project: "LEGION"}, supervisor: rig.sup}
 
-		holds, err := s.podPauseHolds(ctx, nil, time.Now().UTC(), "")
-		if err != nil || len(holds[rig.issue.Key]) != 1 {
+		holds, err := s.podPauseHolds(ctx, "", nil, time.Now().UTC())
+		if err != nil || len(holds[rig.issue.Key].holds) != 1 {
 			t.Fatalf("podPauseHolds = %+v, %v; want the one standing hold", holds[rig.issue.Key], err)
 		}
-		if of := holds[rig.issue.Key]; of.held() || !of.unused() || !of[0].UnusedSince.Equal(ended) {
+		if of := holds[rig.issue.Key].holds; of.held() || !of.unused() || !of[0].UnusedSince.Equal(ended) {
 			t.Errorf("podPauseHolds for lacked role alone = %+v (held=%t, unused=%t), want unused since %s",
 				of, of.held(), of.unused(), ended)
 		}
+		rig.runner.idleReleases = false
+		checkHold, err := rig.runner.podlessCheckHold(ctx, rig.issue.Key, checker, releasedPodUID, "before the issue's plan named "+string(checker))
+		if err != nil || !strings.Contains(checkHold, string(checker)) || !strings.Contains(checkHold, releasedPodUID) {
+			t.Errorf("podlessCheckHold for lacked role alone = %q, %v; want the reason that holds the check, naming the %s and the pod %s", checkHold, err, checker, releasedPodUID)
+		}
+
 		if _, err := rig.pool.Exec(ctx, `insert into pod_resumes (release_id, project, issue, role, claim, kind, at, clock_at, pause_id)
 			values (0, 'legion', $1, $2, $6, $3, $4, $4, $5)`, rig.issue.Key, string(claim.RoleImplementer), pods.WakePause, ended, pause, "legion-legion-"+strings.ToLower(rig.issue.Key)+"-"+string(claim.RoleImplementer)); err != nil {
 			t.Fatalf("owe implementer a launch: %v", err)
 		}
-		holds, err = s.podPauseHolds(ctx, nil, time.Now().UTC(), "")
-		if err != nil || len(holds[rig.issue.Key]) != 1 {
+		holds, err = s.podPauseHolds(ctx, "", nil, time.Now().UTC())
+		if err != nil || len(holds[rig.issue.Key].holds) != 1 {
 			t.Fatalf("podPauseHolds with implementer owed = %+v, %v", holds[rig.issue.Key], err)
 		}
-		if of := holds[rig.issue.Key]; !of.held() || of.unused() {
+		if of := holds[rig.issue.Key].holds; !of.held() || of.unused() {
 			t.Errorf("podPauseHolds with implementer owed = %+v (held=%t, unused=%t), want held and not unused",
 				of, of.held(), of.unused())
+		}
+		if checkHold, err := rig.runner.podlessCheckHold(ctx, rig.issue.Key, checker, releasedPodUID, "before the issue's plan named "+string(checker)); err != nil || checkHold != "" {
+			t.Errorf("podlessCheckHold with implementer owed = %q, %v; want no hold while the hold of the pod stays used", checkHold, err)
 		}
 		rig.w.releaseUnownedPods(ctx)
 		if rig.marked(t) {

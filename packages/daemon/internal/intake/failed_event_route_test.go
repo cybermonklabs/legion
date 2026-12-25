@@ -143,6 +143,123 @@ func TestAFailedEventNamingNoRecordedIssueIsDroppedWithALog(t *testing.T) {
 	}
 }
 
+func TestAFailedAdmissionOfAnUnlabelledChildIsKeptForRetry(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	seedRecordedRouteIssue(t, pool)
+	js, _ := testJetStream(t)
+	reports := watchRouteSettlements(t, js)
+	logs := &lockedBuffer{}
+	spec := consumerSpec(logs)
+	spec.AckWait = time.Minute
+	const child = "CAPTURE-4"
+	const subject = "notifications.dispatch.issue.CAPTURE-4.issue.updated"
+	var event json.RawMessage
+	data := editedJSON(t, capturedIssueUpdatedEnvelope(t), func(envelope map[string]any) {
+		envelope["topic"] = subject
+		event = editedJSON(t, []byte(envelope["payload"].(string)), func(entry map[string]any) {
+			entry["issue_key"] = child
+			payload := entry["payload"].(map[string]any)
+			payload["key"], payload["parent"], payload["labels"] = child, "CAPTURE-3", []string{}
+		})
+		envelope["payload"] = string(event)
+	})
+	spec.ReadDispatchEvent = func(_ context.Context, key string, id int64) (json.RawMessage, bool, error) {
+		if key == child && id == 15 {
+			return event, true, nil
+		}
+		return nil, false, nil
+	}
+	var handled atomic.Int32
+	defer startConsume(t, js, spec, pool, handlerFunc(func(_ context.Context, _ pgx.Tx, fact Fact) (Result, error) {
+		if got, ok := fact.(DispatchIssue); !ok || got.Key != child || got.Parent != "CAPTURE-3" || got.HandedOver {
+			t.Errorf("handled %#v; want the unlabelled child of CAPTURE-3", fact)
+		}
+		handled.Add(1)
+		return Result{}, errAlwaysFails
+	}))()
+	sent := publish(t, js, subject, data)
+	if got := nextRouteSettlement(t, reports, sent.Sequence); got != (routeSettlement{"MSG_NAKED", 1}) {
+		t.Fatalf("settlement = %v; want the first failure of an admissible child retried", got)
+	}
+	if got, found := routeRecordOf(t, pool, subject, sent.Sequence); handled.Load() != 1 || !found || got.GivenUp() {
+		t.Fatalf("handler ran %d times, saved failure = %+v (%t); want one failed apply and an open retry", handled.Load(), got, found)
+	}
+}
+
+func TestAnUnownedIssueReadThatCannotBeRetriedDrops(t *testing.T) {
+	t.Parallel()
+	r := newReadBack(t)
+	pair := readBackPair(t, "issue-updated")
+	r.feed.fail(errFeedUnanswered)
+	mark := routeOutboxMark(t, r.raw)
+	stored := readBackNow.Add(-(notificationStreamMaxAge - 30*time.Second))
+	delivery := r.deliver(r.message(pair.subject, pair.envelope, 17, stored))
+	requireAsked(t, delivery, 0, 1, 0)
+	r.requireReads(t, pair.asked())
+	r.requireNothingHandled(t)
+	if got := intakeRecords(t, r.raw); len(got) != 0 {
+		t.Errorf("intake_failures after termination = %+v, want no retained record for the unowned issue", got)
+	}
+	if got := routeOutboxSince(t, r.raw, mark); len(got) != 0 {
+		t.Errorf("notices after termination = %+v, want none", got)
+	}
+	requireDropLogged(t, r, pair.subject, 17)
+}
+
+func TestASweptUnownedIssueFailureIsNotKept(t *testing.T) {
+	t.Parallel()
+	r := newReadBack(t)
+	pair := readBackPair(t, "issue-updated")
+	r.feed.fail(errFeedUnanswered)
+	first := r.deliver(r.message(pair.subject, pair.envelope, 18, readBackStored))
+	requireAsked(t, first, 0, 0, 1)
+	open, found := r.openFailure(18)
+	if !found || open.GivenUp() {
+		t.Fatalf("read failure before the consumer moved past it = %+v (found %t); want an open retry", open, found)
+	}
+	sweep := failureSweep{spec: r.run.spec, pool: r.pool}
+	if err := sweep.giveUpPassed(t.Context(), []int64{open.ID}, readBackNow.Add(time.Second), 18); err != nil {
+		t.Fatal(err)
+	}
+	if got := intakeRecords(t, r.raw); len(got) != 0 {
+		t.Errorf("intake_failures after sweeping = %+v, want no retained record for the unowned issue", got)
+	}
+	requireDropLogged(t, r, pair.subject, 18)
+}
+
+func requireDropLogged(t *testing.T, r *readBack, subject string, seq uint64) {
+	t.Helper()
+	var found bool
+	for _, line := range strings.Split(r.logs.String(), "\n") {
+		var fields struct {
+			Message string `json:"msg"`
+			Subject string `json:"subject"`
+			Seq     uint64 `json:"stream_seq"`
+		}
+		if json.Unmarshal([]byte(line), &fields) == nil && fields.Subject == subject && fields.Seq == seq &&
+			strings.Contains(strings.ToLower(fields.Message), "drop") {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("no drop log for %s at stream sequence %d:\n%s", subject, seq, r.logs)
+	}
+}
+
+func seedReadbackOwner(t *testing.T, r *readBack, key string) {
+	t.Helper()
+	if err := pgx.BeginFunc(t.Context(), r.raw, func(tx pgx.Tx) error {
+		_, err := recordtest.SeedAt(t.Context(), tx, record.NewStore(), record.Issue{
+			Key: key, Tree: key, Project: "ACME", Title: "Legion's recorded issue", Generation: 1,
+			Status: "in_progress", Rank: "U", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+		}, phase.Implementing)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestAFailedProjectScopedReadIsKeptForRetry(t *testing.T) {
 	t.Parallel()
 	t.Run("a project rank event beyond the horizon of Dispatch's log", func(t *testing.T) {
