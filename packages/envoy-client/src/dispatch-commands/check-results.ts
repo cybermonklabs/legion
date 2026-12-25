@@ -46,6 +46,8 @@ const COMPARISON_REASONS: Readonly<
       ? "a read Dispatch made did not answer"
       : `a read Dispatch made of ${repo} did not answer`,
   not_merged: () => "Dispatch knows of no merge into a default branch",
+  not_recorded: () => "no event, write or history fill has recorded a fact it rests on",
+  comparison_budget_spent: () => "Dispatch's hourly share of GitHub comparisons is spent",
 };
 
 function isComparisonReason(reason: string): reason is keyof typeof COMPARISON_REASONS {

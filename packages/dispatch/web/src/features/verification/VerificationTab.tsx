@@ -45,9 +45,11 @@ const REASON_WORDS: Record<
   NonNullable<CheckBlock["compared_nothing"]>,
   (repo: string | undefined) => string
 > = {
+  comparison_budget_spent: () => "Dispatch's hourly share of GitHub comparisons is spent.",
   no_pull_request_on_branches: () => NO_PULL_REQUEST_ON_BRANCHES_REASON,
   no_pull_request_or_branch: () => "This issue holds no pull request and no branch.",
   not_merged: () => "Dispatch knows of no merge into a default branch.",
+  not_recorded: () => "No event, write or history fill has recorded a fact it rests on.",
   read_failed: (repo) =>
     repo === undefined
       ? "A read Dispatch made did not answer."

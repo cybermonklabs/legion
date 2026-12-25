@@ -570,6 +570,47 @@ test("a linked result's other_commit and unknown answers name that repository", 
   ]);
 });
 
+test("a fact nobody recorded and a spent comparison share read as their own words", async () => {
+  const { getIssueResults, view } = renderTab(verification, [
+    check("c1", [
+      result({ commit_stands: { answer: "unknown", reason: "not_recorded" }, id: "result-1" }),
+      result({
+        commit_stands: { answer: "unknown", reason: "comparison_budget_spent" },
+        id: "result-2",
+      }),
+    ]),
+    check("c-unrecorded", [], {
+      compared_nothing: "not_recorded",
+      compared_with: [],
+      pass_stands: { answer: "unknown" },
+    }),
+    check("c-spent", [], {
+      compared_nothing: "comparison_budget_spent",
+      compared_with: [],
+      pass_stands: { answer: "unknown" },
+    }),
+  ]);
+  restore = () => {
+    getIssueResults.mockRestore();
+    view.unmount();
+  };
+
+  await screen.findByTestId("verification-checks");
+  expect(
+    screen.getAllByTestId("verification-result-commit-stands").map((field) => field.textContent)
+  ).toEqual([
+    "Not known. No event, write or history fill has recorded a fact it rests on.",
+    "Not known. Dispatch's hourly share of GitHub comparisons is spent.",
+  ]);
+  expect(
+    screen.getAllByTestId("verification-check-compared-with").map((row) => row.textContent)
+  ).toEqual([
+    `the head of pull request 7 ${commit}`,
+    "No event, write or history fill has recorded a fact it rests on.",
+    "Dispatch's hourly share of GitHub comparisons is spent.",
+  ]);
+});
+
 test("a reason the tab has no words for shows as the reason's own code, with its repository", async () => {
   const later = "rate_limited" as NonNullable<ResultCommitStands["reason"]>;
   const { getIssueResults, view } = renderTab(verification, [
