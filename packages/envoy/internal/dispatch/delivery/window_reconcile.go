@@ -1320,6 +1320,7 @@ func (r *WindowReconcile) markReviewsUnread(ctx context.Context, repo windowRepo
 	_, err := r.pool.Exec(writeCtx, `
 		update pull_request_window_facts set `+unreadSet("$3", "$4", "$5")+`
 		where repo = $1 and number = any($2::integer[])
+			and updated_at < clock_timestamp() - interval '1 hour'
 			and (not (unread && $3::text[]) or unread_causes->>$6 is distinct from $7)`,
 		repo.full, numbers, windowNames(mergewindow.UnreadReviews), windowNames(), windowCauses(cause, mergewindow.UnreadReviews),
 		mergewindow.UnreadReviews, windowStoredCause(cause))
