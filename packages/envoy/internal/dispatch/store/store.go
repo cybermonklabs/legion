@@ -28,15 +28,18 @@ import (
 )
 
 type Store struct {
-	Pool                           *Pool
-	TextVersionsReachMargin        time.Duration
-	IssueSessionsFillRows          int
-	CursorFillBatchSize            int
-	afterNonTransactionalStatement func(ctx context.Context, conn *pgx.Conn) error
-	beforeBaseline                 func(ctx context.Context) error
-	inBaseline                     func(ctx context.Context) error
-	retirementHooks                retirementHooks
-	locking                        pgmigrate.Locking
+	Pool                       *Pool
+	TextVersionsReachMargin    time.Duration
+	IssueSessionsFillRows      int
+	CursorFillBatchSize        int
+	beforeMigrationStatement   func(context.Context, pgmigrate.Migration, *pgx.Conn) error
+	afterMigrationStatement    func(context.Context, pgmigrate.Migration, *pgx.Conn) error
+	afterMigrationRecord       func(context.Context, pgmigrate.Migration, *pgx.Conn) error
+	beforeMigrationTransaction func(context.Context, *pgx.Conn) error
+	beforeBaseline             func(ctx context.Context) error
+	inBaseline                 func(ctx context.Context) error
+	retirementHooks            retirementHooks
+	locking                    pgmigrate.Locking
 }
 
 func (s *Store) clk() clock.Clock {
@@ -617,6 +620,11 @@ func (s *Store) pollSessionKey(ctx context.Context, conn *pgx.Conn, key int64, n
 
 func (s *Store) inMigrationLockTx(ctx context.Context, fn func(context.Context, pgx.Tx) error) error {
 	return s.withSessionKey(ctx, migrationLockKey, migrationLockName, func(ctx context.Context, conn *pgxpool.Conn) error {
+		if s.beforeMigrationTransaction != nil {
+			if err := s.beforeMigrationTransaction(ctx, conn.Conn()); err != nil {
+				return err
+			}
+		}
 		return pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error { return fn(ctx, tx) })
 	})
 }
@@ -770,10 +778,26 @@ func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Lockin
 			if len(missing) > 0 {
 				return fmt.Errorf("record baseline %s: %s records no row of the versions %v it covers, so the baseline is not recorded; the next boot applies them and records it", migration.Name, versionTable, missing)
 			}
-			return pgmigrate.Record(ctx, tx, versionTable, migration)
+			if s.beforeMigrationStatement != nil {
+				if err := s.beforeMigrationStatement(ctx, migration, tx.Conn()); err != nil {
+					return err
+				}
+			}
+			if err := pgmigrate.Record(ctx, tx, versionTable, migration); err != nil {
+				return err
+			}
+			if s.afterMigrationRecord != nil {
+				return s.afterMigrationRecord(ctx, migration, tx.Conn())
+			}
+			return nil
 		}
 		if _, err := tx.Exec(ctx, "select pg_current_xact_id()", pgx.QueryExecModeExec); err != nil {
 			return fmt.Errorf("take the migration's transaction id: %w", err)
+		}
+		if s.beforeMigrationStatement != nil {
+			if err := s.beforeMigrationStatement(ctx, migration, tx.Conn()); err != nil {
+				return err
+			}
 		}
 		if migration.Name == documentBlockPositionMigration {
 			if _, err := tx.Exec(ctx, `lock table document_blocks in access exclusive mode nowait`); err != nil {
@@ -783,7 +807,18 @@ func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Lockin
 		if err := locking.Exec(ctx, tx, migration, s.Pool.Config().BeforeConnect); err != nil {
 			return executeError{err}
 		}
-		return pgmigrate.Record(ctx, tx, versionTable, migration)
+		if s.afterMigrationStatement != nil {
+			if err := s.afterMigrationStatement(ctx, migration, tx.Conn()); err != nil {
+				return err
+			}
+		}
+		if err := pgmigrate.Record(ctx, tx, versionTable, migration); err != nil {
+			return err
+		}
+		if s.afterMigrationRecord != nil {
+			return s.afterMigrationRecord(ctx, migration, tx.Conn())
+		}
+		return nil
 	})
 	if err != nil {
 		return err
@@ -831,11 +866,16 @@ func (s *Store) applyNonTransactionalMigration(ctx context.Context, locking pgmi
 	if applied {
 		return nil
 	}
+	if s.beforeMigrationStatement != nil {
+		if err := s.beforeMigrationStatement(ctx, migration, conn); err != nil {
+			return err
+		}
+	}
 	if err := exec(ctx, conn, migration, s.Pool.Config().BeforeConnect); err != nil {
 		return err
 	}
-	if s.afterNonTransactionalStatement != nil {
-		if err := s.afterNonTransactionalStatement(ctx, conn); err != nil {
+	if s.afterMigrationStatement != nil {
+		if err := s.afterMigrationStatement(ctx, migration, conn); err != nil {
 			return err
 		}
 	}
