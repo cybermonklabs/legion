@@ -426,7 +426,6 @@ const EventPullRequest EventKind = "pull_request"
 type PullRequestEvent struct {
 	Task        string
 	PullRequest PullRequest
-	Tells       bool
 }
 
 func NewPullRequest(at core.Time, p PullRequestEvent) Event {
@@ -557,7 +556,6 @@ type Handoff struct {
 
 const (
 	NoticePhaseFinished      = "phase-finished"
-	NoticePullRequestMissing = "pull-request-missing"
 	NoticeReviewStuck        = "review-stuck"
 	NoticeRestartsStopped    = "worker-restarts-stopped"
 )

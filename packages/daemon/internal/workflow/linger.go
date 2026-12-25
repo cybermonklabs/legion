@@ -764,7 +764,7 @@ func (e *Engine) closeAwaitingMerge(ctx context.Context, tx pgx.Tx, merged recor
 				if task, _ := s.plan.TaskOf(s.Task()); !s.awaitsMerge() && !s.plan.TaskDelivered(task) {
 					continue
 				}
-				if err := e.raisePullRequest(ctx, tx, s, "reconsider-merge", *pr, false, e.now()); err != nil {
+				if err := e.raisePullRequest(ctx, tx, s, "reconsider-merge", *pr, e.now()); err != nil {
 					return judgedMerge{}, err
 				}
 			}

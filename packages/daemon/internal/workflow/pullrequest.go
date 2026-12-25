@@ -120,8 +120,8 @@ func pullRequestNews(before, after record.PullRequest) bool {
 		before.MergeSHA != after.MergeSHA
 }
 
-func (e *Engine) raisePullRequest(ctx context.Context, tx pgx.Tx, s TaskScope, kind string, pr record.PullRequest, tells bool, at time.Time) error {
-	return e.coreEvents.PullRequest(ctx, tx, s.issue.Key, pullRequestEventKey(kind, pr, at), s.taskID.String(), pr, tells, at)
+func (e *Engine) raisePullRequest(ctx context.Context, tx pgx.Tx, s TaskScope, kind string, pr record.PullRequest, at time.Time) error {
+	return e.coreEvents.PullRequest(ctx, tx, s.issue.Key, pullRequestEventKey(kind, pr, at), s.taskID.String(), pr, at)
 }
 
 func (e *Engine) ownOfTask(ctx context.Context, tx pgx.Tx, s TaskScope, pr record.PullRequest) (bool, error) {
@@ -268,7 +268,7 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 			}
 		}
 	}
-	if err := e.raisePullRequest(ctx, tx, s, "merged", *pr, false, fact.MergedAt); err != nil {
+	if err := e.raisePullRequest(ctx, tx, s, "merged", *pr, fact.MergedAt); err != nil {
 		return intake.Result{}, err
 	}
 	if !own {
@@ -299,7 +299,7 @@ func (e *Engine) closeMerged(ctx context.Context, tx pgx.Tx, s TaskScope, pr, ap
 	if pr.Linked && pr.Task == "" {
 		return e.takeMerge(ctx, tx, s, pr, applied)
 	}
-	if err := e.raisePullRequest(ctx, tx, s, "reconsider-merge", *pr, false, e.now()); err != nil {
+	if err := e.raisePullRequest(ctx, tx, s, "reconsider-merge", *pr, e.now()); err != nil {
 		return nil, err
 	}
 	return setHolds(ctx, e.store, e.cfg.RepositoryRenames, tx, s.issue.Key)
