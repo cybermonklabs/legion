@@ -508,12 +508,13 @@ func TestANarrowedBodySaysSo(t *testing.T) {
 					contract, value.PluginContract, value.Follows, restore, followsRestore)
 			}
 		}
-		readingCaller := entryNumber(slotsReadingContract)
-		readingState := narrowingState(t)
-		_, readingNarrowings := stateNarrowedStating(t, readingState, statePodAddr+":41000", podClaims(0), readingCaller)
-		wantNarrowings(t, readingNarrowings, readingCaller, narrowingsExpected(readingState, readingCaller))
-		for _, line := range readingNarrowings {
-			told[line.Dropped] = true
+		for _, caller := range []int{entryNumber(slotsReadingContract), entryNumber(dispatchEligibilityAndOrderContract) - 1} {
+			state := narrowingState(t)
+			_, lines := stateNarrowedStating(t, state, statePodAddr+":41000", podClaims(0), caller)
+			wantNarrowings(t, lines, caller, narrowingsExpected(state, caller))
+			for _, line := range lines {
+				told[line.Dropped] = true
+			}
 		}
 		for _, narrowing := range stateNarrowings() {
 			if !told[narrowing.dropped] {

@@ -1099,7 +1099,7 @@ func runsPhase(issue *record.Issue) bool {
 }
 
 func (s *server) adoptReleasedChildren(w http.ResponseWriter, r *http.Request, tree string, children []releasedChild) bool {
-	outside := recordedOutside(tree, children)
+	outside := releaseReadings(children)
 	if len(outside) == 0 {
 		return true
 	}
@@ -1116,17 +1116,19 @@ func (s *server) adoptReleasedChildren(w http.ResponseWriter, r *http.Request, t
 	return true
 }
 
-func recordedOutside(tree string, children []releasedChild) []intake.AdoptedChild {
-	var outside []intake.AdoptedChild
+// releaseReadings is what the release read of each child it releases, for the copy of Dispatch the
+// admission judges from: the status, the parent and Dispatch's own eligibility. A child whose
+// record stands in another tree is adopted into this one from the same reading; adoptChildren
+// passes over every other child, which it reads as already in the tree or not recorded at all.
+func releaseReadings(children []releasedChild) []intake.AdoptedChild {
+	readings := make([]intake.AdoptedChild, 0, len(children))
 	for _, child := range children {
-		if child.before != nil && child.before.Tree != tree {
-			adopted := intake.AdoptedChild{Issue: child.view.Key, Parent: intake.ObservedIssue(child.view).Parent,
-				Status: child.view.Status, Seq: child.view.LastSeq}
-			adopted.Eligible = child.view.Eligible
-			outside = append(outside, adopted)
-		}
+		reading := intake.AdoptedChild{Issue: child.view.Key, Parent: intake.ObservedIssue(child.view).Parent,
+			Status: child.view.Status, Seq: child.view.LastSeq}
+		reading.Eligible = child.view.Eligible
+		readings = append(readings, reading)
 	}
-	return outside
+	return readings
 }
 
 func (s *server) phaseBackward(w http.ResponseWriter, r *http.Request) {
