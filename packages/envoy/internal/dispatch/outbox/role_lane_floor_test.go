@@ -3,6 +3,7 @@ package outbox
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"testing"
 	"time"
 
@@ -176,6 +177,74 @@ func (w *laneReads) since(client *bus.Client) []uint64 {
 		}
 		if json.Unmarshal(msg.Data, &read) == nil && read.Next == w.subject {
 			starts = append(starts, read.Seq)
+		}
+	}
+}
+
+// TestAHandoverReadsNoLaneFartherThanOneHopFromTheStreamsEnd keeps one copy on a role's lane and
+// moves the role's drain cursor to it, stores 600 messages on another subject, and keeps a second
+// copy, with a floor at the stream's first sequence whose hop is 2 sequences. The second copy lies
+// about 600 past the cursor:
+// the handover must answer "does not lead" and send no read by subject. Its control, a batch that
+// handed the holder everything before the second copy, lies within one hop and must find that
+// copy leading with one read.
+func TestAHandoverReadsNoLaneFartherThanOneHopFromTheStreamsEnd(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	client, err := bus.Connect([]string{url})
+	if err != nil {
+		t.Fatalf("connect the outbox's client: %v", err)
+	}
+	t.Cleanup(func() { bustest.Close(t, client) })
+	ctx := testwait.Context(t)
+	const role = "handover-past-one-hop"
+	lane := bus.KeptRoleSubject(role)
+	keep := func(key string) uint64 {
+		t.Helper()
+		body, err := json.Marshal(contracts.Envelope{EventID: key, DedupeKey: key})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ack, err := client.JS().Publish(lane, body, natsgo.Context(ctx))
+		if err != nil {
+			t.Fatalf("keep the copy %s: %v", key, err)
+		}
+		return ack.Sequence
+	}
+	handled := keep("handled")
+	cursor, err := json.Marshal(bus.KeptRoleCursor{Kept: handled})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.PublishCursorAt(ctx, bus.KeptRoleCursorSubject(role), cursor, 0); err != nil {
+		t.Fatalf("move role %s's cursor to %d: %v", role, handled, err)
+	}
+	for range 600 {
+		if _, err := client.JS().Publish(bus.NotificationTopicPrefix+"team.handover-hop-filler", []byte("{}"), natsgo.Context(ctx)); err != nil {
+			t.Fatalf("store filler: %v", err)
+		}
+	}
+	item := contracts.Envelope{EventID: "kept", DedupeKey: "kept"}
+	kept := keep(item.DedupeKey)
+	wire := watchLaneReads(t, url, lane)
+	reader := fixedFloorLanes{Client: client, floor: streamfloor.Floor{First: 1, Seq: 1, Hop: 2}}
+
+	for _, row := range []struct {
+		name   string
+		handed uint64
+		leads  bool
+		reads  []uint64
+	}{
+		{name: "the copy lies about 600 sequences past the cursor, farther than one hop", handed: 0},
+		{name: "control: the copy lies one sequence past what the batch handed", handed: kept - 1, leads: true, reads: []uint64{kept}},
+	} {
+		leads, seq, err := keptCopyLeadsTheLane(ctx, reader, role, item, row.handed)
+		if err != nil || leads != row.leads || row.leads && seq != kept {
+			t.Errorf("%s: the handover reads leads=%t at %d (%v), want leads=%t at the copy %d", row.name, leads, seq, err, row.leads, kept)
+		}
+		if sent := wire.since(client); !slices.Equal(sent, row.reads) {
+			t.Errorf("%s: the handover read the lane by subject from %v, want %v", row.name, sent, row.reads)
 		}
 	}
 }
