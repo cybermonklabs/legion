@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -19,6 +21,7 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -34,17 +37,32 @@ import (
 )
 
 // A request whose client closes it while one of its statements runs reads as closed by its client
-// (status 499, and no error line) whatever route serves it, though the server's cancel ends that
-// statement with Postgres's 57014 "canceling statement due to user request" rather than
-// context.Canceled: on the issue list, which reads no 57014 of its own, and on each route that
-// reads a 57014 as its own statement bound, which are the references read's closure
-// (issueClosure), the references list's read of its excerpts' whole texts
-// (graphExcerptBlockTexts), search (searchFailed), search coverage (coverageFailed), a create's
-// near-copy check (nearCopyBoundHit), write advice (readOnSavepoint) and a document's removal under
-// the bound of one server transaction (stoppedBeforeCommit). On each route that reads its own
-// bound, a live request whose statement is held the same way past that bound still answers the
-// bound; the references list answers its excerpt with the task form's empty comment drawn, as it
-// draws it when no whole text was read.
+// (status 499, and no error line) whatever route serves it and however that statement then ends,
+// since the request's own context decides: on the server's cancel, which ends it with Postgres's
+// 57014 "canceling statement due to user request" rather than context.Canceled; at its own
+// statement bound, which ends it with a statement timeout's 57014 while that cancel is on its way;
+// or with its result, which comes back while that cancel is on its way. The server's cancel ends
+// the statement on the issue list, which reads no 57014 of its own, and on each route that reads a
+// 57014 as its own statement bound, which are the references read's closure (issueClosure), the
+// references list's read of its excerpts' whole texts (graphExcerptBlockTexts), search
+// (searchFailed), search coverage (coverageFailed), a create's near-copy check (nearCopyBoundHit),
+// write advice (readOnSavepoint) and a document's removal under the bound of one server
+// transaction (stoppedBeforeCommit). On each route that reads its own bound, a live request whose
+// statement is held the same way past that bound still answers the bound; the references list
+// answers its excerpt with the task form's empty comment drawn, as it draws it when no whole text
+// was read.
+//
+// The server waits up to store.AbortedStatementBound for its cancel to land, and the statement can
+// end before it does. Two rows hold the cancel request on its way to Postgres (heldCancels) until
+// the backend the request's statement queued on has left active in pg_stat_activity, so the cancel
+// lands after the statement has ended: in one the references read's closure ends at its own 2 s
+// bound, and in the other a read of the caller's issue state (GET /api/v1/me/state) returns its
+// result once the test lets its lock go. Each requires that exactly one cancel was held. The
+// issue-state read is held behind a REINDEX of its table's primary key, which its statement waits
+// on when it is planned, at its execution: a lock on the table would hold it at its preparation on
+// a connection that has not prepared it, the preparation would then end on its own, and pgx would
+// refuse the execution after it on the ended context before sending it, so no result would come
+// back.
 //
 // Each request's statement is held behind a lock that a transaction of the test's holds. The
 // client closes once a backend that the request ran a statement on queues behind that lock, which
@@ -60,16 +78,21 @@ import (
 // its 10 s bound: the hook that shortens it (embedqueue.ShortenCoverageBoundForTest) changes it for
 // the whole process.
 //
-// Controls: ClosedByClient without its reading of the 57014, and the issue list's line reads 500;
-// the references closure's own reading of the client's close reverted, and its line reads 503;
-// graphExcerptBlockTexts reading every 57014 as its bound, and the references list's line reads
-// 200; search's (searchFailed) reverted, and its line reads 503; coverageFailed wrapping every
-// 57014 as ErrCoverageTimedOut, and its line reads 503; the near-copy check's (ClientLeft)
-// reverted, and a create its client closed writes an error line; stoppedBeforeCommit's reverted,
-// and the removal its client closed is answered 503 TRANSACTION_TIMEOUT, though its line reads 499,
-// since writeHandlerError marks the close before it reads the transaction's bound. Write advice
-// has no control: a client's close ends the advice read, and readOnSavepoint's end then runs on the
-// ended context, which pgx refuses before it sends it, so no 57014 reaches its reading.
+// Controls. The abort handler marks the line of a request its client ended once it takes the
+// statement over, so where a control keeps that mark the line still reads 499 and the row fails
+// on the error line or the answer: ClosedByClient without its reading of the 57014, and the issue
+// list, the references closure, the references list, search coverage, the removal and the held
+// closure each write "dispatch: API handler failed" at ERROR with sqlstate 57014; each route's own
+// reading of the client's close reverted to read every 57014 as its bound, and the route answers
+// that bound: the references closure 503 REFERENCES_TIMEOUT, search 503 SEARCH_TIMEOUT, search
+// coverage 503 SEARCH_COVERAGE_TIMEOUT, the removal 503 TRANSACTION_TIMEOUT, and the references
+// list 200 with its excerpts; the near-copy check's (ClientLeft) reverted, and a create its client
+// closed writes an error line. With the server's cancel held, ClosedByClient taking only a cancel
+// request's 57014 and the abort handler marking no line (accesslog.MarkClientEnded), and the
+// closure's line reads 500 with an error line; the abort handler marking no line, and the
+// issue-state read's line reads 200. Write advice has no control: a client's close ends the advice
+// read, and readOnSavepoint's end then runs on the ended context, which pgx refuses before it
+// sends it, so no 57014 reaches its reading.
 func TestAClientsCloseMidStatementReadsAsClosedByItsClient(t *testing.T) {
 	t.Parallel()
 	t.Run("the issue list, which reads no 57014 of its own", func(t *testing.T) {
@@ -292,6 +315,28 @@ func TestAClientsCloseMidStatementReadsAsClosedByItsClient(t *testing.T) {
 			t.Errorf("a live removal past its transaction's bound answered %s, want TRANSACTION_TIMEOUT", answer.Body.String())
 		}
 	})
+
+	t.Run("the references closure ending by its own bound while the server's cancel is held", func(t *testing.T) {
+		t.Parallel()
+		rig := newHeldCancelRig(t, testServerOptions{referencesBound: referencesClosureBound})
+		createTestProject(t, rig.handler, "TEST")
+		issue := titleIssue(t, rig.handler, "An issue whose references are read behind a held lock and a held cancel")
+		read := func(ctx context.Context) *http.Request {
+			return newDispatchRequest(t, http.MethodGet, "/api/v1/issues/"+issue.Key+"/references", nil, "alice").WithContext(ctx)
+		}
+		requireAnsweredInternalError(t, rig.requireClosedPastAHeldCancel(t, "lock table block_refs in access exclusive mode",
+			http.MethodGet, "/api/v1/issues/{key}/references", read, false))
+	})
+
+	t.Run("a plain pool read ending on its own while the server's cancel is held", func(t *testing.T) {
+		t.Parallel()
+		rig := newHeldCancelRig(t, testServerOptions{})
+		const route = "/api/v1/me/state"
+		state := func(ctx context.Context) *http.Request {
+			return newDispatchRequest(t, http.MethodGet, route, nil, "alice").WithContext(ctx)
+		}
+		rig.requireClosedPastAHeldCancel(t, "reindex index user_issue_state_pkey", http.MethodGet, route, state, true)
+	})
 }
 
 // A graph read's whole texts of its excerpts (graphExcerptBlockTexts) are left unread under their
@@ -358,6 +403,7 @@ type clientCloseRig struct {
 	database *store.Store
 	served   *server
 	logged   *logBuffer
+	cancels  *heldCancels
 }
 
 func newClientCloseRig(t *testing.T, options testServerOptions) *clientCloseRig {
@@ -367,6 +413,50 @@ func newClientCloseRig(t *testing.T, options testServerOptions) *clientCloseRig 
 	options.tracer = heldRequestTrace{}
 	handler, database, _, served := newRegisteredTestServer(t, options)
 	return &clientCloseRig{handler: handler, database: database, served: served, logged: logged}
+}
+
+func newHeldCancelRig(t *testing.T, options testServerOptions) *clientCloseRig {
+	t.Helper()
+	cancels := &heldCancels{let: make(chan struct{})}
+	options.store = storetest.Reopened(t, storetest.Open(t), cancels.dialThroughHold)
+	rig := newClientCloseRig(t, options)
+	rig.cancels = cancels
+	testcleanup.Add(t, cancels.letGo)
+	return rig
+}
+
+type heldCancels struct {
+	held    atomic.Int64
+	let     chan struct{}
+	letting sync.Once
+}
+
+func (c *heldCancels) dialThroughHold(config *pgxpool.Config) {
+	config.ConnConfig.TLSConfig = nil
+	config.ConnConfig.Fallbacks = nil
+	dial := config.ConnConfig.DialFunc
+	config.ConnConfig.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
+		conn, err := dial(ctx, network, address)
+		if err != nil {
+			return nil, err
+		}
+		return &cancelHoldingConn{Conn: conn, cancels: c}, nil
+	}
+}
+
+func (c *heldCancels) letGo() { c.letting.Do(func() { close(c.let) }) }
+
+type cancelHoldingConn struct {
+	net.Conn
+	cancels *heldCancels
+}
+
+func (c *cancelHoldingConn) Write(p []byte) (int, error) {
+	if len(p) >= 8 && binary.BigEndian.Uint32(p[0:4]) == uint32(len(p)) && binary.BigEndian.Uint32(p[4:8]) == postgresCancelRequestCode {
+		c.cancels.held.Add(1)
+		<-c.cancels.let
+	}
+	return c.Conn.Write(p)
 }
 
 func (rig *clientCloseRig) hold(t *testing.T, lock string, args ...any) pgx.Tx {
@@ -404,10 +494,53 @@ func (rig *clientCloseRig) send(request *http.Request) (*heldRequest, <-chan *ht
 func (rig *clientCloseRig) requireClosedByItsClient(t *testing.T, lock, method, route string, request func(context.Context) *http.Request, args ...any) *httptest.ResponseRecorder {
 	t.Helper()
 	holder := rig.hold(t, lock, args...)
+	from := rig.logged.Len()
+	answer := rig.closeOnceQueued(t, holder, method, route, request, nil)
+	rig.release(t, holder)
+	requireClosedLine(t, rig.logged.String()[from:], method, route)
+	return answer
+}
+
+func (rig *clientCloseRig) requireClosedPastAHeldCancel(t *testing.T, lock, method, route string, request func(context.Context) *http.Request, lockGoes bool) *httptest.ResponseRecorder {
+	t.Helper()
+	holder := rig.hold(t, lock)
+	from := rig.logged.Len()
+	answer := rig.closeOnceQueued(t, holder, method, route, request, func(backend uint32, answered <-chan *httptest.ResponseRecorder) {
+		testwait.UntilBeforeAnswer(t, "the server's cancel of the closed statement reached its hold", method+" "+route, answered, func() (int64, bool) {
+			held := rig.cancels.held.Load()
+			return held, held > 0
+		})
+		if lockGoes {
+			rig.release(t, holder)
+		}
+		testwait.Until(t, fmt.Sprintf("backend %d, whose statement the client closed, to leave active", backend), func() (string, bool) {
+			var state string
+			if err := rig.database.Pool.QueryRow(context.Background(), `
+				select coalesce((select state from pg_stat_activity where pid = $1 and datname = current_database()), '')`,
+				backend).Scan(&state); err != nil {
+				t.Fatalf("read the state of backend %d: %v", backend, err)
+			}
+			held := rig.cancels.held.Load()
+			return fmt.Sprintf("%q with %d cancels held", state, held), state != "active" || held > 1
+		})
+		rig.cancels.letGo()
+	})
+	if !lockGoes {
+		rig.release(t, holder)
+	}
+	if held := rig.cancels.held.Load(); held != 1 {
+		t.Errorf("%s %s, closed by its client mid-statement, held %d of the server's cancels, want 1", method, route, held)
+	}
+	requireClosedLine(t, rig.logged.String()[from:], method, route)
+	return answer
+}
+
+func (rig *clientCloseRig) closeOnceQueued(t *testing.T, holder pgx.Tx, method, route string, request func(context.Context) *http.Request, closed func(backend uint32, answered <-chan *httptest.ResponseRecorder)) *httptest.ResponseRecorder {
+	t.Helper()
 	client, closeClient := context.WithCancel(context.Background())
 	defer closeClient()
-	from := rig.logged.Len()
 	held, answered := rig.send(request(client))
+	var queued uint32
 	testwait.Until(t, "a statement of the request to queue behind the held lock", func() (string, bool) {
 		select {
 		case early := <-answered:
@@ -416,25 +549,30 @@ func (rig *clientCloseRig) requireClosedByItsClient(t *testing.T, lock, method, 
 		}
 		backends := held.backends()
 		for _, pid := range backends {
-			queued, err := storetest.QueuedBehind(context.Background(), holder, pid)
+			behind, err := storetest.QueuedBehind(context.Background(), holder, pid)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if queued {
+			if behind {
+				queued = pid
 				return fmt.Sprintf("backend %d queued", pid), true
 			}
 		}
 		return fmt.Sprintf("none of the request's backends %v queued", backends), false
 	})
 	closeClient()
-	answer := testwait.Receive(t, "the request its client closed to answer", answered)
-	rig.release(t, holder)
-	written := rig.logged.String()[from:]
+	if closed != nil {
+		closed(queued, answered)
+	}
+	return testwait.Receive(t, "the request its client closed to answer", answered)
+}
+
+func requireClosedLine(t *testing.T, written, method, route string) {
+	t.Helper()
 	requireRouteStatus(t, written, method, route, accesslog.StatusClientClosed)
 	if faults := errorLinesIn(written); len(faults) != 0 {
 		t.Errorf("%s %s, closed by its client mid-statement, wrote level=ERROR lines:\n%s", method, route, strings.Join(faults, "\n"))
 	}
-	return answer
 }
 
 func (rig *clientCloseRig) requireOwnBound(t *testing.T, lock, method, route string, request func(context.Context) *http.Request, status int, args ...any) *httptest.ResponseRecorder {
