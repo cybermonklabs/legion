@@ -21,7 +21,7 @@ import {
   type TemporaryDirectoryMaker,
   temporaryDirectories,
 } from "@legion/test-fixtures/temporary-directories"
-import { settled, until } from "@legion/test-fixtures/wait"
+import { LONGEST_TIMER_MS, settled, until } from "@legion/test-fixtures/wait"
 import { z } from "zod"
 import { processStarted } from "../src/codex/codex-process-reads"
 import {
@@ -93,6 +93,7 @@ async function startSharedAppServer(
     readonly legacy?: boolean
     readonly beforeDeregister?: (session: string) => Promise<void>
     readonly preload?: string
+    readonly endingCatchUps?: number
   } = {},
 ) {
   const root = makeDirectory()
@@ -104,6 +105,7 @@ async function startSharedAppServer(
   const listener = Bun.serve({
     port: 0,
     hostname: loopbackHost(),
+    idleTimeout: 0,
     fetch: async (request) => {
       const url = new URL(request.url)
       if (request.method === "POST" && url.pathname === "/v1/interests/subscribe") {
@@ -178,19 +180,45 @@ async function startSharedAppServer(
     return reader
   }
   const stderr = (): string => readers.map((reader) => reader.text()).join("")
+  const limits = join(root, "held-limits.ts")
+  writeFileSync(
+    limits,
+    `
+      import { spyOn } from "bun:test"
+      import { writeFileSync } from "node:fs"
+      import * as timers from "node:timers/promises"
+      const held = (limit) => writeFileSync(${JSON.stringify(join(root, "held-"))} + limit, "")
+      const timeout = AbortSignal.timeout.bind(AbortSignal)
+      spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+        if (ms !== 1_000) return timeout(ms)
+        held("delete")
+        return new AbortController().signal
+      })
+      if (process.argv.includes("--codex-standby")) spyOn(performance, "now").mockReturnValue(0)
+      const delay = timers.setTimeout
+      let ending = ${options.endingCatchUps ?? 0}
+      spyOn(timers, "setTimeout").mockImplementation((ms, value, options) => {
+        if (ms !== 1_000 || options?.signal === undefined || ending-- > 0)
+          return delay(ms, value, options)
+        held("catch-up")
+        return delay(${LONGEST_TIMER_MS}, value, options)
+      })
+    `,
+  )
   const app = Bun.spawn(
     [
       "sh",
       "-c",
       options.standby === true
-        ? 'read -r started; "$2" "$3" --codex-standby "$$" "$started" & read -r _; wait'
+        ? 'read -r started; "$2" --preload "$5" "$3" --codex-standby "$$" "$started" & read -r _; wait'
         : // biome-ignore lint/suspicious/noTemplateCurlyInString: `${4:+…}` is the shell's parameter expansion, not a template.
-          'exec 3<&0; i=0; while [ "$i" -lt "$1" ]; do "$2" ${4:+--preload "$4"} "$3" --host codex <&3 & i=$((i + 1)); done; wait',
+          'exec 3<&0; i=0; while [ "$i" -lt "$1" ]; do "$2" --preload "$5" ${4:+--preload "$4"} "$3" --host codex <&3 & i=$((i + 1)); done; wait',
       options.legacy === true ? "codex-exec" : "app-server",
       String(servers),
       process.execPath,
       channelEntry,
       options.preload ?? "",
+      limits,
     ],
     {
       cwd: state,
@@ -207,7 +235,7 @@ async function startSharedAppServer(
   if (started === undefined) throw new Error("the stand-in app server's start cannot be read")
   const threads = join(state, "codex-sessions", String(app.pid))
   const serversDirectory = join(state, "codex-servers", String(app.pid))
-  const toolCalls = new AbortController()
+  const stopped = new AbortController()
   let failed = false
   const stopGracefully = async (): Promise<void> => {
     app.stdin.end()
@@ -247,7 +275,7 @@ async function startSharedAppServer(
     }
   }
   stops.push(async () => {
-    toolCalls.abort()
+    stopped.abort()
     const failures: unknown[] = []
     if (!failed) {
       try {
@@ -284,7 +312,14 @@ async function startSharedAppServer(
     if (options.legacy === true) {
       await writeCodexSessionRecord(codexSessionRecordFile(state, app.pid), value)
     } else {
-      await writeSharedCodexRecord(join(threads, `${thread}.json`), { ...value, generation })
+      await settledFact(
+        `the shared record of thread ${thread} written`,
+        writeSharedCodexRecord(
+          join(threads, `${thread}.json`),
+          { ...value, generation },
+          stopped.signal,
+        ),
+      )
     }
   }
   const end = (thread: string): Promise<void> =>
@@ -378,7 +413,7 @@ async function startSharedAppServer(
     if ("error" in outcome) throw outcome.error
     return outcome.value
   }
-  const send = (thread: string, seq: number, text: string, reply: string): void => {
+  const send = (thread: string, seq: number, text: string, reply: string, delivered = 1): void => {
     hub.deliverRelay(thread, {
       subject: legacyAgentSubject(thread),
       seq,
@@ -392,6 +427,7 @@ async function startSharedAppServer(
         payload_summary: text,
       }),
       reply,
+      delivered,
     })
   }
   const relaySubscribed = (thread: string): boolean =>
@@ -402,6 +438,8 @@ async function startSharedAppServer(
     const standby = Bun.spawn(
       [
         process.execPath,
+        "--preload",
+        limits,
         ...(preload === undefined ? [] : ["--preload", preload]),
         channelEntry,
         "--codex-standby",
@@ -437,7 +475,6 @@ async function startSharedAppServer(
     queued,
     record,
     registrations,
-    relaySubscribed,
     root,
     send,
     serversDirectory,
@@ -446,7 +483,7 @@ async function startSharedAppServer(
     spawnStandby,
     startStandby: () => app.stdin.write(`${started}\n`),
     stderr,
-    toolSignal: toolCalls.signal,
+    toolSignal: stopped.signal,
     until: untilFact,
   }
 }

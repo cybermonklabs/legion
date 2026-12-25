@@ -184,7 +184,7 @@ describe("under Codex's shared app server", () => {
   })
 
   test("an unreadable transcript rejects repeated deliveries, then replays a late file before delivering", async () => {
-    const run = await startSharedAppServer(1)
+    const run = await startSharedAppServer(1, { endingCatchUps: 2 })
     const transcript = join(run.root, "late-transcript.jsonl")
     await run.record(A, "alpha", "startup", transcript)
     await run.until("thread A registered, with its relay subject", () => run.live(A))
@@ -201,7 +201,7 @@ describe("under Codex's shared app server", () => {
       transcript,
       '{"type":"event_msg","payload":{"type":"task_started","turn_id":"turn-1"}}\n',
     )
-    run.send(A, 3, "after-late-replay", "_INBOX.late")
+    run.send(A, 2, "unreadable-2", "_INBOX.unreadable2", 2)
     const waiting = join(codexInboxDirectory(join(run.root, "state"), A), "waiting")
     await run.until("the delivery waiting for the transcript's active turn", () => {
       try {
@@ -217,13 +217,14 @@ describe("under Codex's shared app server", () => {
     )
     await run.until("the late transcript's delivery completed", () =>
       run.hub.published.some(
-        (frame) => frame.subject === "_INBOX.late" && frame.payload === "done",
+        (frame) => frame.subject === "_INBOX.unreadable2" && frame.payload === "done",
       ),
     )
+    expect(readdirSync(run.root)).toContain("held-catch-up")
     const queued = run.queued()
     expect(queued).toHaveLength(1)
     expect(queued[0]?.slice(0, 3)).toEqual(["queue", "--thread", A])
-    expect(queued[0]?.join(" ")).toContain("after-late-replay")
+    expect(queued[0]?.join(" ")).toContain("unreadable-2")
   })
 
   test("a thread ending while its transcript is unreadable cancels its delivery before a late file appears", async () => {
@@ -268,7 +269,6 @@ describe("under Codex's shared app server", () => {
     await run.until("thread A's deregistration", () =>
       run.deregistrations.some((each) => each.session === A),
     )
-    expect(run.deregistrations).toEqual([{ instance: instanceOfA ?? null, session: A }])
     const before = run.registrations.length
 
     await run.load(A, "alpha")
@@ -278,7 +278,8 @@ describe("under Codex's shared app server", () => {
     const again = run.registrations.slice(before).find((each) => each.session === A)
     expect(again).toMatchObject({ title: "alpha 019a0f3c" })
     expect(again?.instance).not.toBe(instanceOfA)
-    expect(run.deregistrations.filter((each) => each.session === B)).toEqual([])
+    const ended = { instance: instanceOfA ?? null, session: A }
+    expect(run.deregistrations.filter((each) => !Bun.deepEquals(each, ended))).toEqual([])
   })
 
   // If this test fails because it is brittle, delete it.
@@ -359,11 +360,8 @@ describe("under Codex's shared app server", () => {
     const [successor, ...behind] = run.serversInOrder()
     expect(successor).toBe(next ?? 0)
     for (const pid of behind) expect(isSeparateStandby(pid)).toBe(true)
-    await run.until(
-      "thread B's relay subject on the next server",
-      () =>
-        run.relaySubscribed(B) &&
-        run.hub.subscribed.filter((each) => each === deliverSubject(B)).length === 2,
+    await run.until("thread B's relay subject on the next server", () =>
+      run.hub.subscribedNow(deliverSubject(B)),
     )
     const whoami = () =>
       callSharedCodexTool(

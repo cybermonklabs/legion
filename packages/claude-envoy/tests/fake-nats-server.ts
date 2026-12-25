@@ -85,6 +85,12 @@ export class FakeNatsServer {
     return (this.held ?? []).filter((socket) => this.clients.has(socket)).length
   }
 
+  subscribedNow(subject: string): boolean {
+    return [...this.clients].some((socket) =>
+      [...socket.data.subscriptions.values()].includes(subject),
+    )
+  }
+
   get url(): string {
     return `nats://${this.listener.hostname}:${this.listener.port}`
   }

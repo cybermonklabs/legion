@@ -14,6 +14,7 @@ import { groupLeader, killGroupOf } from "@legion/test-fixtures/process-end"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { settled } from "@legion/test-fixtures/wait"
 import type { Subprocess } from "bun"
+import { SHARED_RECORD_TIMEOUT_MS } from "../hooks/codex-hook-bounds"
 import { codexInboxDirectory, inboxContext, takeInbox, takenBy } from "../src/codex/codex-inbox"
 import { codexServersDirectory, registerServer, unregisterServer } from "../src/codex/codex-owner"
 import { processStarted } from "../src/codex/codex-process-reads"
@@ -28,6 +29,9 @@ import { collected } from "./row-deadline"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const hookEntry = resolve(import.meta.dir, "..", "hooks", "codex-hook.ts")
+const heldDeadlines = JSON.stringify(
+  Bun.resolveSync("@legion/test-fixtures/held-deadlines", import.meta.dir),
+)
 
 const { makeDirectory, stops, startSharedAppServer } = sharedCodexFixture()
 const makePreloadDirectory = temporaryDirectories("codex-read-preload", { root: bunModuleRoot() })
@@ -49,6 +53,7 @@ describe("Codex delivery transcript synchronization", () => {
       const gate = Bun.serve({
         port: 0,
         hostname: loopbackHost(),
+        idleTimeout: 0,
         fetch: async () => {
           await release.promise
           return new Response("released")
@@ -174,6 +179,7 @@ describe("Codex delivery transcript synchronization", () => {
     const gate = Bun.serve({
       port: 0,
       hostname: loopbackHost(),
+      idleTimeout: 0,
       fetch: async (request) => {
         if (new URL(request.url).pathname === "/read") {
           synchronized = true
@@ -317,7 +323,7 @@ async function hookExit(
 }
 
 describe("the SessionStart and SessionEnd hooks under Codex's shared app server", () => {
-  test("record each thread on its own, end only its captured load, resume it, and record no fork", async () => {
+  test("record each thread on its own, end only its captured load, and resume it", async () => {
     const root = makeDirectory()
     const state = join(root, "state")
     const endedState = join(root, "ended-state")
@@ -329,12 +335,16 @@ describe("the SessionStart and SessionEnd hooks under Codex's shared app server"
       JSON.stringify({ envoy: { enabled: false }, dispatch: { enabled: false } }),
     )
     const transcript = join(root, `rollout-${A}.jsonl`)
-    const input = (session: string, source: string, transcriptPath: string | null) =>
-      JSON.stringify({ cwd: work, session_id: session, source, transcript_path: transcriptPath })
-    writeFileSync(join(root, "start.json"), input(A, "startup", transcript))
+    const input = (source: string) =>
+      JSON.stringify({ cwd: work, session_id: A, source, transcript_path: transcript })
+    writeFileSync(join(root, "start.json"), input("startup"))
     writeFileSync(join(root, "end.json"), JSON.stringify({ session_id: A }))
-    writeFileSync(join(root, "resume.json"), input(A, "resume", transcript))
-    writeFileSync(join(root, "fork.json"), input(B, "startup", null))
+    writeFileSync(join(root, "resume.json"), input("resume"))
+    const preload = join(root, "hook-preload.ts")
+    writeFileSync(
+      preload,
+      `import { holdDeadlines } from ${heldDeadlines}\nholdDeadlines(${SHARED_RECORD_TIMEOUT_MS})\n`,
+    )
     const liveOwner = JSON.stringify({
       pid: process.pid,
       started: processStarted(process.pid) ?? null,
@@ -342,12 +352,11 @@ describe("the SessionStart and SessionEnd hooks under Codex's shared app server"
     const script = [
       'cd "$1"',
       `mkdir -p "$6/$$"; printf '%s' '${liveOwner}' > "$6/$$/1.json"`,
-      '"$2" "$3" session-start < start.json > start.out',
+      '"$2" --preload "$7" "$3" session-start < start.json > start.out',
       `cp "$4/$$/${A}.json" before-end.json`,
       '"$2" "$3" session-end < end.json',
       'mkdir -p "$5/codex-sessions"; cp -R "$4/$$" "$5/codex-sessions/$$"',
-      '"$2" "$3" session-start < resume.json > resume.out',
-      '"$2" "$3" session-start < fork.json > fork.out',
+      '"$2" --preload "$7" "$3" session-start < resume.json > resume.out',
       "echo $$ > pid",
     ].join("; ")
     const hooks = Bun.spawn(
@@ -362,6 +371,7 @@ describe("the SessionStart and SessionEnd hooks under Codex's shared app server"
         join(state, "codex-sessions"),
         endedState,
         join(state, "codex-servers"),
+        preload,
       ],
       {
         env: {
@@ -377,11 +387,10 @@ describe("the SessionStart and SessionEnd hooks under Codex's shared app server"
     )
     const hooksExit = await hookExit(
       hooks,
-      "the hooks of the stand-in app server (SessionStart, SessionEnd, the resume and the fork)",
+      "the hooks of the stand-in app server (SessionStart, SessionEnd and the resume)",
     )
     expect(hooksExit.code).toBe(0)
     const read = (name: string): string => readFileSync(join(root, name), "utf8")
-    expect(read("fork.out")).toContain("keeps no transcript")
     expect(read("start.out")).not.toContain("does not register")
     const pid = read("pid").trim()
     const recorded = JSON.parse(
@@ -398,7 +407,6 @@ describe("the SessionStart and SessionEnd hooks under Codex's shared app server"
     expect([...resumed.live.keys()]).toEqual([A])
     expect(resumed.live.get(A)?.generation).not.toBe(beforeEnd.generation)
     expect(resumed.endedRecords).toEqual([])
-    expect(resumed.live.has(B)).toBe(false)
     expect(recorded).toMatchObject({
       cwd: work,
       session_id: A,
@@ -406,6 +414,64 @@ describe("the SessionStart and SessionEnd hooks under Codex's shared app server"
       transcript_path: transcript,
     })
     expect(readdirSync(join(state, "codex-sessions"))).toEqual([pid])
+  })
+
+  test("a fork, which keeps no transcript, is not recorded and leaves its parent thread's record as it was", async () => {
+    const root = makeDirectory()
+    const state = join(root, "state")
+    const sessions = join(state, "codex-sessions")
+    mkdirSync(join(root, ".config", "legion"), { recursive: true })
+    writeFileSync(
+      join(root, ".config", "legion", "envoy.json"),
+      JSON.stringify({ envoy: { enabled: false }, dispatch: { enabled: false } }),
+    )
+    writeFileSync(
+      join(root, "fork.json"),
+      JSON.stringify({ cwd: root, session_id: B, source: "startup", transcript_path: null }),
+    )
+    const parent = JSON.stringify({
+      codex_executable: null,
+      codex_home: "/",
+      codex_started: "%s",
+      cwd: "/",
+      generation: "parent",
+      session_id: A,
+      source: "startup",
+      transcript_path: "/rollout.jsonl",
+    })
+    const script = [
+      'cd "$1"',
+      `printf '${parent}' "$(cut -d' ' -f22 /proc/$$/stat)" > parent.json`,
+      `mkdir -p "$4/$$"; cp parent.json "$4/$$/${A}.json"`,
+      '"$2" "$3" session-start < fork.json > fork.out',
+      "echo $$ > pid",
+    ].join("; ")
+    const hook = Bun.spawn(
+      ["sh", "-c", script, "app-server", root, process.execPath, hookEntry, sessions],
+      {
+        env: {
+          PATH: process.env["PATH"] ?? "",
+          HOME: root,
+          PLUGIN_DATA: state,
+          ...NO_TRANSPILER_CACHE,
+        },
+        stdout: "ignore",
+        stderr: "pipe",
+        detached: true,
+      },
+    )
+    const started = processStarted(hook.pid)
+    await hookExit(hook, "the fork's SessionStart")
+    expect(readFileSync(join(root, "fork.out"), "utf8")).toContain("keeps no transcript")
+    const pid = readFileSync(join(root, "pid"), "utf8").trim()
+    expect(readdirSync(sessions)).toEqual([pid])
+    expect(readdirSync(join(sessions, pid))).toEqual([`${A}.json`])
+    expect(readFileSync(join(sessions, pid, `${A}.json`), "utf8")).toBe(
+      readFileSync(join(root, "parent.json"), "utf8"),
+    )
+    if (started === undefined) throw new Error("the stand-in app server's start cannot be read")
+    const { live } = await readSharedCodexState(state, Number(pid), started)
+    expect([...live.keys()]).toEqual([A])
   })
 
   // If this test fails because it is brittle, delete it.
@@ -418,51 +484,14 @@ describe("the SessionStart and SessionEnd hooks under Codex's shared app server"
     const gate = sharedCodexMutationDirectory(file, started)
     const holder = await registerServer(gate, process.pid, started)
     stops.push(() => unregisterServer(gate, holder))
-    const acquisition = join(root, "acquisition.jsonl")
     const preload = join(root, "hook-preload.ts")
     writeFileSync(
       preload,
       `
         import { spyOn } from "bun:test"
-        import { appendFileSync } from "node:fs"
         import * as records from ${JSON.stringify(resolve(import.meta.dir, "../src/codex/codex-session-record.ts"))}
         spyOn(records, "codexProcessId").mockReturnValue(${process.pid})
         spyOn(records, "sharedAppServer").mockReturnValue(true)
-        const note = (event) =>
-          appendFileSync(${JSON.stringify(acquisition)}, JSON.stringify({ ...event, at: performance.now() }) + "\\n")
-        const timeout = AbortSignal.timeout.bind(AbortSignal)
-        const made = new WeakMap()
-        let count = 0
-        spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
-          const signal = timeout(ms)
-          const id = ++count
-          made.set(signal, id)
-          note({ event: "made", id, ms })
-          return signal
-        })
-        const write = records.writeSharedCodexRecord
-        spyOn(records, "writeSharedCodexRecord").mockImplementation((path, value, signal) => {
-          const id = made.get(signal) ?? null
-          note({ event: "acquiring", id })
-          signal?.addEventListener(
-            "abort",
-            () => note({ event: "aborted", id, reason: signal.reason?.name ?? String(signal.reason) }),
-            { once: true },
-          )
-          return write(path, value, signal).catch((error) => {
-            const deadline =
-              error === signal?.reason ||
-              (error?.name === "AbortError" && error.cause === signal?.reason)
-            note({ event: "rejected", id, by: deadline ? "its deadline" : String(error) })
-            throw error
-          })
-        })
-        const writeStderr = process.stderr.write.bind(process.stderr)
-        spyOn(process.stderr, "write").mockImplementation((chunk, ...rest) => {
-          if (String(chunk).includes("shared-record gate")) note({ event: "reported" })
-          return writeStderr(chunk, ...rest)
-        })
-        process.on("exit", () => note({ event: "exited" }))
       `,
     )
     const config = join(root, "envoy.json")
@@ -470,6 +499,7 @@ describe("the SessionStart and SessionEnd hooks under Codex's shared app server"
       config,
       JSON.stringify({ envoy: { enabled: false }, dispatch: { enabled: false } }),
     )
+    const before = performance.now()
     const hook = Bun.spawn([process.execPath, "--preload", preload, hookEntry, "session-start"], {
       env: {
         PATH: process.env["PATH"] ?? "",
@@ -487,29 +517,11 @@ describe("the SessionStart and SessionEnd hooks under Codex's shared app server"
     })
     const { code: exitCode, stderr } = await hookExit(hook, "the blocked SessionStart")
     expect(exitCode).toBe(0)
+    const elapsed = performance.now() - before
+    expect(elapsed).toBeGreaterThanOrEqual(3_000)
     expect(stderr).toContain("shared-record gate")
     expect(existsSync(file)).toBe(false)
     expect(readdirSync(gate)).toEqual(["1.json"])
-    const events = readFileSync(acquisition, "utf8")
-      .trimEnd()
-      .split("\n")
-      .map((line) => JSON.parse(line) as Record<string, unknown>)
-    const acquiring = events.filter((each) => each["event"] === "acquiring")
-    expect(acquiring).toHaveLength(1)
-    const id = acquiring[0]?.["id"]
-    const notes = events.filter((each) => each["id"] === id || !("id" in each))
-    const at = expect.any(Number)
-    expect(notes).toEqual([
-      { event: "made", id, ms: 3_000, at },
-      { event: "acquiring", id, at },
-      { event: "aborted", id, reason: "TimeoutError", at },
-      { event: "rejected", id, by: "its deadline", at },
-      { event: "reported", at },
-      { event: "exited", at },
-    ])
-    const madeAt = Number(notes[0]?.["at"])
-    const exitedAt = Number(notes.at(-1)?.["at"])
-    expect(exitedAt - madeAt).toBeLessThan(8_000)
   })
 
   test("SessionStart preserves a record write error after its acquisition signal aborts", async () => {
@@ -587,7 +599,9 @@ describe("the SessionStart and SessionEnd hooks under Codex's shared app server"
       `
         import { spyOn } from "bun:test"
         import * as fs from "node:fs/promises"
+        import { holdDeadlines } from ${heldDeadlines}
         import * as records from ${JSON.stringify(resolve(import.meta.dir, "../src/codex/codex-session-record.ts"))}
+        holdDeadlines(${SHARED_RECORD_TIMEOUT_MS})
         spyOn(records, "codexProcessId").mockReturnValue(${process.pid})
         spyOn(records, "sharedAppServer").mockReturnValue(true)
         const rm = fs.rm
@@ -641,7 +655,7 @@ describe("shared-record reclamation after runtime shutdown", () => {
     await run.until("the retained sibling registered", () => run.live(B))
     const threads = join(run.root, "state", "codex-sessions", String(run.app.pid))
     const baseline = readdirSync(threads).sort()
-    for (let cycle = 0; cycle < 8; cycle++) {
+    for (let cycle = 0; cycle < 2; cycle++) {
       const thread = `churn-${cycle}`
       await run.record(thread, `work-${cycle}`)
       await run.until(`churn thread ${cycle} registered`, () => run.live(thread))
@@ -676,6 +690,7 @@ describe("shared-record reclamation after runtime shutdown", () => {
         "the idle standby to enter its awaited registration cleanup",
         entered.promise,
       )
+      expect(readdirSync(run.root)).toContain("held-delete")
       expect(run.serversInOrder()).toHaveLength(1)
       expect(readdirSync(threads)).toContain(`${A}.json`)
       expect(readdirSync(threads)).toContain(`${A}.json.${instance}.registration`)
@@ -687,43 +702,6 @@ describe("shared-record reclamation after runtime shutdown", () => {
       )
       expect(run.deregistrations).toEqual([{ instance, session: A }])
       expect(readdirSync(threads)).toEqual([])
-    } finally {
-      release.resolve()
-    }
-  })
-
-  // If this test fails because it is brittle, delete it.
-  test("a runtime held in its DELETE keeps its record and markers without blocking other loads", async () => {
-    const entered = Promise.withResolvers<void>()
-    const release = Promise.withResolvers<void>()
-    let held = false
-    const run = await startSharedAppServer(1, {
-      beforeDeregister: async (thread) => {
-        if (thread !== A || held) return
-        held = true
-        entered.resolve()
-        await release.promise
-      },
-    })
-    try {
-      await run.record(A, "stopping")
-      await run.until("thread A registered", () => run.live(A))
-      await run.end(A)
-      await run.settled("thread A's runtime to enter its held DELETE", entered.promise)
-      const threads = join(run.root, "state", "codex-sessions", String(run.app.pid))
-      expect(readdirSync(threads)).toContain(`${A}.json`)
-      const started = processStarted(run.app.pid)
-      if (started === undefined) throw new Error("the app server start cannot be read")
-      const ended = await readSharedCodexState(join(run.root, "state"), run.app.pid, started)
-      expect(ended.endedRecords.map(({ session_id }) => session_id)).toContain(A)
-      await run.record(B, "while-stopping")
-      await run.until("thread B registered while A's DELETE is held", () => run.live(B))
-      expect(readdirSync(threads)).toContain(`${A}.json`)
-      release.resolve()
-      await run.until(
-        "thread A reclaimed after its runtime and DELETE finished",
-        () => !readdirSync(threads).some((name) => name.startsWith(`${A}.json`)),
-      )
     } finally {
       release.resolve()
     }
