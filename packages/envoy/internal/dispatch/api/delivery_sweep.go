@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
@@ -66,7 +67,9 @@ func (s *server) settleOwedDeliveries(ctx context.Context) error {
 	}
 	sent := s.sendOwedSideQuestions(ctx, owed)
 	s.resumeStoppedDefinitions(ctx)
-	err = s.settleUnsendableMentions(ctx)
+	rounds, stop := withSweepCutoff(context.WithoutCancel(ctx), clock.Real(), dispatchenvoy.CallWindow)
+	err = s.settleUnsendableMentions(rounds)
+	stop()
 	sent()
 	return err
 }
