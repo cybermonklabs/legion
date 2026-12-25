@@ -1895,16 +1895,16 @@ func TestReplyFreeTurnHasNoModel(t *testing.T) {
 
 func TestFaultedAttemptDoesNotNameTheTurnModel(t *testing.T) {
 	var f facts
-	f = f.add(mustEvent(t, event.KindTurnStarted, event.AuthorDriver, event.TurnStarted{Turn: 1}), nil)
-	f = f.add(mustEvent(t, event.KindModelReply, event.AuthorDriver, event.ModelReply{
-		Turn: 1, ServedModel: "never answered", Fault: &event.Fault{}, Usage: event.Usage{Input: 3}}), nil)
+	f = f.add(replayEvent{Event: mustEvent(t, event.KindTurnStarted, event.AuthorDriver, event.TurnStarted{Turn: 1})}, nil)
+	f = f.add(replayEvent{Event: mustEvent(t, event.KindModelReply, event.AuthorDriver, event.ModelReply{
+		Turn: 1, ServedModel: "never answered", Fault: &event.Fault{}, Usage: event.Usage{Input: 3}})}, nil)
 	if f.turn.Model != "" || f.turn.Usage.Input != 3 {
 		t.Fatalf("turn facts %+v; want no model and the failed attempt's usage", f.turn)
 	}
-	f = f.add(mustEvent(t, event.KindModelReply, event.AuthorDriver, event.ModelReply{
-		Turn: 1, ServedModel: "answered"}), nil)
-	f = f.add(mustEvent(t, event.KindModelReply, event.AuthorDriver, event.ModelReply{
-		Turn: 1, ServedModel: "failed", Fault: &event.Fault{}}), nil)
+	f = f.add(replayEvent{Event: mustEvent(t, event.KindModelReply, event.AuthorDriver, event.ModelReply{
+		Turn: 1, ServedModel: "answered"})}, nil)
+	f = f.add(replayEvent{Event: mustEvent(t, event.KindModelReply, event.AuthorDriver, event.ModelReply{
+		Turn: 1, ServedModel: "failed", Fault: &event.Fault{}})}, nil)
 	if f.turn.Model != "answered" {
 		t.Fatalf("turn facts %+v; the failed attempt replaced the model that answered", f.turn)
 	}
@@ -1920,7 +1920,7 @@ func TestSDKRefusalGivesTheModelAnotherStep(t *testing.T) {
 	for i := 1; i <= 3; i++ {
 		ev := mustEvent(t, event.KindModelReply, event.AuthorDriver, event.ModelReply{Turn: 1, Step: i, Items: items})
 		s.facts.open, s.facts.turn.Turn = true, 1
-		got, err := s.translate(ev, s.facts.turn.Refusal)
+		got, err := s.translate(replayEvent{Event: ev}, s.facts.turn.Refusal)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1932,7 +1932,7 @@ func TestSDKRefusalGivesTheModelAnotherStep(t *testing.T) {
 		if reply.Final || len(reply.Calls) != 0 || reply.Fault != wantFault {
 			t.Fatalf("attempt %d: %+v; want no calls, not final and %v", i, reply, wantFault)
 		}
-		s.facts = s.facts.add(ev, nil)
+		s.facts = s.facts.add(replayEvent{Event: ev}, nil)
 	}
 }
 
@@ -2085,11 +2085,11 @@ func TestChildNoticeSurvivesCoveredRepliesAndSessionEnd(t *testing.T) {
 	r := newRig(t, rigOptions{})
 	d, _ := r.start("driver", nil)
 	f := facts{child: true}
-	f = f.add(mustEvent(t, event.KindTurnStarted, event.AuthorDriver, event.TurnStarted{Turn: 1}), nil)
-	f = f.add(mustEvent(t, event.KindModelReply, event.AuthorDriver, event.ModelReply{
+	f = f.add(replayEvent{Event: mustEvent(t, event.KindTurnStarted, event.AuthorDriver, event.TurnStarted{Turn: 1})}, nil)
+	f = f.add(replayEvent{Event: mustEvent(t, event.KindModelReply, event.AuthorDriver, event.ModelReply{
 		Turn: 1, ServedModel: "m1", Items: []event.Item{event.Text(event.RoleAssistant, "the child found it")},
 		Usage: event.Usage{Input: 10, Output: 5},
-	}), nil)
+	})}, nil)
 	cp := mustEvent(t, event.KindCheckpoint, event.AuthorDriver, event.Checkpoint{Turn: &f.turn, Totals: f.totals})
 	state := core.State{Parent: "parent", Session: core.SessionEnding, Turn: 1}
 	s := session{d: d, state: state, facts: factsOf(decode[event.Checkpoint](t, cp), state),
@@ -2098,7 +2098,7 @@ func TestChildNoticeSurvivesCoveredRepliesAndSessionEnd(t *testing.T) {
 	if text(end.FinalMessage) != "the child found it" || end.Summary.Model != "m1" || end.Summary.Tokens != 15 {
 		t.Fatalf("child end after compacted reply: %+v", end)
 	}
-	f = s.facts.add(mustEvent(t, event.KindSessionEnded, event.AuthorDriver, end), nil)
+	f = s.facts.add(replayEvent{Event: mustEvent(t, event.KindSessionEnded, event.AuthorDriver, end)}, nil)
 	state.Session = core.SessionPublishing
 	cp = mustEvent(t, event.KindCheckpoint, event.AuthorDriver, event.Checkpoint{Turn: &f.turn, Totals: f.totals, ChildEnd: f.childEnd})
 	s.facts = factsOf(decode[event.Checkpoint](t, cp), state)
@@ -4501,14 +4501,14 @@ func TestCostStopReplaysUnansweredInputIntoTheNextTurn(t *testing.T) {
 	var replayed []core.Effect
 	for _, ev := range tail {
 		replay.index(ev)
-		e, err := replay.translate(ev, replay.facts.turn.Refusal)
+		e, err := replay.translate(replayEvent{Event: ev}, replay.facts.turn.Refusal)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if e != nil {
 			replay.state, replayed = core.Step(replay.state, e)
 		}
-		replay.facts = replay.facts.add(ev, replay.planned)
+		replay.facts = replay.facts.add(replayEvent{Event: ev}, replay.planned)
 	}
 	if len(replayed) != 1 {
 		t.Fatalf("replay ended with effects %v; want a new turn for %v", replayed, want)

@@ -459,7 +459,7 @@ func (r request) userText() string {
 			continue
 		}
 		for _, block := range msg.Blocks {
-			b.WriteString(block.Text + "\n")
+			b.WriteString(block.Text + strings.Join(block.Pieces, "") + "\n")
 		}
 	}
 	return b.String()
@@ -491,7 +491,7 @@ func (r request) lastUser() string {
 		}
 		var b strings.Builder
 		for _, block := range r.msgs[i].Blocks {
-			b.WriteString(block.Text)
+			b.WriteString(block.Text + strings.Join(block.Pieces, ""))
 		}
 		return b.String()
 	}

@@ -439,8 +439,9 @@ func textTokens(item event.Item) int {
 // conversation it is previous.
 func summarize(ctx context.Context, previous string, conversation []event.Item, maxInputTokens int, sum Summarizer) (string, error) {
 	const prefix = "The conversation to summarize:\n\n"
-	// Each entry is written out once, into the request that takes it; the window already holds
-	// its text, so a second copy of every entry beside the request would double what a
+	// Each entry is given to the request that takes it as pieces, the window's own strings with
+	// the labels between them (transcript), and never written out: the window already holds its
+	// text, so a written-out copy of the conversation beside the request would double what a
 	// compaction holds.
 	sizes := make([]entrySize, len(conversation))
 	for i, item := range conversation {
@@ -457,13 +458,12 @@ func summarize(ctx context.Context, previous string, conversation []event.Item, 
 			head += "Previous summary:\n" + summary + "\n\n"
 		}
 		used := modelcall.TextTokens(summaryInstructions) + modelcall.TextTokens(head)
-		n, size := 0, len(head)
+		n := 0
 		for n < len(sizes) && (budget <= 0 || used+sizes[n].tokens() <= budget) {
 			used += sizes[n].tokens()
-			size += sizes[n].bytes
 			n++
 		}
-		var input strings.Builder
+		var input transcript
 		if n == 0 {
 			room := budget - used
 			if room <= 0 {
@@ -475,23 +475,23 @@ func summarize(ctx context.Context, previous string, conversation []event.Item, 
 			chars, tokens := sizes[0].runes, sizes[0].tokens()
 			cut := truncate(entry.String(), max(1024, chars*room*95/(100*tokens)))
 			used += modelcall.TextTokens(cut)
-			input.Grow(len(head) + len(cut))
-			input.WriteString(head)
-			input.WriteString(cut)
+			_, _ = input.WriteString(head)
+			_, _ = input.WriteString(cut)
 			n = 1
 		} else {
-			input.Grow(size)
-			input.WriteString(head)
+			input.grow(head, sizes[:n])
+			_, _ = input.WriteString(head)
 			for _, item := range conversation[:n] {
 				writeItem(&input, item)
 			}
 		}
 		next, err := sum(ctx, modelcall.Request{
 			System: summaryInstructions,
-			Input:  []agentloop.Message{{Role: agentloop.User, Blocks: []agentloop.Block{{Kind: agentloop.TextBlock, Text: input.String()}}}},
+			Input:  []agentloop.Message{{Role: agentloop.User, Blocks: []agentloop.Block{{Kind: agentloop.TextBlock, Pieces: input.done()}}}},
 			// A request prefix of its own: on Anthropic the summary's input, the whole conversation
-			// as one text, then reaches the wire without passing through each level of the SDK's
-			// encoding (agentloop's spliceNewest).
+			// as one text given as pieces, then reaches the wire without passing through each level
+			// of the SDK's encoding, each piece encoded as the request is sent (agentloop's
+			// spliceNewest). Every other protocol's SDK is given the text written out.
 			Prefix: new(agentloop.RequestPrefix),
 		})
 		if errors.Is(err, ErrContextOverflow) {
@@ -520,12 +520,68 @@ func summarize(ctx context.Context, previous string, conversation []event.Item, 
 	return summary, nil
 }
 
-// entrySize is the size of an entry writeItem writes, which it counts without keeping the text.
-type entrySize struct{ bytes, runes int }
+// longPiece is the shortest string a transcript gives as a piece of its own. A shorter one, a
+// label or a short message, it copies into its buffer of short strings, so a conversation of
+// short entries holds about its text, not a string header of 16 bytes for each few bytes of it.
+const longPiece = 1 << 10
+
+// transcript writes a summary request's text as pieces (agentloop.Block.Pieces): each string of
+// at least longPiece bytes as it is, a string the window already holds, and the short strings
+// between two of them as one piece, a part of the one buffer that holds every short string.
+type transcript struct {
+	pieces []string
+	short  strings.Builder
+	from   int // where in short the strings written since the last piece start
+}
+
+// grow makes room for head and the entries of sizes, so short holds every short string in one
+// buffer it never moves.
+func (t *transcript) grow(head string, sizes []entrySize) {
+	var size entrySize
+	_, _ = size.WriteString(head)
+	for _, s := range sizes {
+		size.short, size.long = size.short+s.short, size.long+s.long
+	}
+	t.pieces = slices.Grow(t.pieces, 2*size.long+1)
+	t.short.Grow(size.short)
+}
+
+func (t *transcript) WriteString(s string) (int, error) {
+	if len(s) < longPiece {
+		return t.short.WriteString(s)
+	}
+	t.endShort()
+	t.pieces = append(t.pieces, s)
+	return len(s), nil
+}
+
+// endShort makes the short strings written since the last piece a piece. A string of a
+// strings.Builder stays as it was however much more is written to it.
+func (t *transcript) endShort() {
+	if t.short.Len() > t.from {
+		t.pieces = append(t.pieces, t.short.String()[t.from:])
+		t.from = t.short.Len()
+	}
+}
+
+// done is the transcript's pieces.
+func (t *transcript) done() []string {
+	t.endShort()
+	return t.pieces
+}
+
+// entrySize is the size of an entry writeItem writes, which it counts without keeping the text:
+// its characters, and the bytes of its short strings and the number of its long ones, as a
+// transcript gives them.
+type entrySize struct{ runes, short, long int }
 
 func (s *entrySize) WriteString(text string) (int, error) {
-	s.bytes += len(text)
 	s.runes += utf8.RuneCountInString(text)
+	if len(text) < longPiece {
+		s.short += len(text)
+	} else {
+		s.long++
+	}
 	return len(text), nil
 }
 

@@ -429,30 +429,38 @@ func TestSoftSummarizesAConversationTooLargeForOneRequestInParts(t *testing.T) {
 	}
 }
 
-// While the compaction model writes the summary, the request is the only written-out transcript:
-// no copy of each entry is held beside it and the window it was written from. Not parallel: it
-// reads the process's live heap.
-func TestASummaryRequestIsTheOnlyCopyOfItsTranscript(t *testing.T) {
+// While the compaction model writes the summary, the request holds its transcript as pieces: the
+// window's own strings, and one small buffer of the labels between them. No written-out copy of
+// the conversation is held beside the window, and the pieces, one after another, are the
+// transcript writeItem writes. Not parallel: it reads the process's live heap.
+func TestASummaryRequestHoldsNoCopyOfItsTranscript(t *testing.T) {
 	const entries, size = 16, 1 << 20
 	conversation := make([]event.Item, entries)
+	var want strings.Builder
+	want.WriteString("The conversation to summarize:\n\n")
 	for i := range conversation {
 		conversation[i] = event.Text(event.RoleUser, strings.Repeat(string(rune('a'+i)), size))
+		writeItem(&want, conversation[i])
 	}
 	before := liveHeap()
 	var held int64
-	var sent int
+	var pieces []string
 	_, err := summarize(t.Context(), "", conversation, 0, func(_ context.Context, req modelcall.Request) (string, error) {
 		held = liveHeap() - before
-		sent = len(req.Input[0].Blocks[0].Text)
+		pieces = req.Input[0].Blocks[0].Pieces
 		return "summary", nil
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	runtime.KeepAlive(conversation)
-	if sent < entries*size || held > int64(sent)*5/4 {
-		t.Fatalf("a %d-byte summary request held %d bytes beside the window", sent, held)
+	if sent := strings.Join(pieces, ""); sent != want.String() {
+		t.Fatalf("the request's %d pieces are %d bytes, not the %d-byte transcript", len(pieces), len(sent), want.Len())
 	}
+	if held > size/8 {
+		t.Fatalf("a summary request of %d pieces held %d bytes beside its %d-byte window", len(pieces), held, entries*size)
+	}
+	t.Logf("a summary request of %d pieces held %d bytes beside its %d-byte window", len(pieces), held, entries*size)
 }
 
 func liveHeap() int64 {

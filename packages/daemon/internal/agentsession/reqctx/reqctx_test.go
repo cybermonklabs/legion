@@ -595,7 +595,7 @@ func render(msgs []agentloop.Message) string {
 	for _, m := range msgs {
 		b.WriteString(string(m.Role) + ":")
 		for _, blk := range m.Blocks {
-			b.WriteString(" [" + string(blk.Kind) + " " + blk.ToolCallID + " " + blk.Text + string(blk.Input) + "]")
+			b.WriteString(" [" + string(blk.Kind) + " " + blk.ToolCallID + " " + blk.Text + strings.Join(blk.Pieces, "") + string(blk.Input) + "]")
 			for _, c := range blk.Content {
 				b.WriteString(" {" + c.Text + "}")
 			}

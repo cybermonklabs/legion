@@ -1,11 +1,11 @@
 --- a/packages/daemon/internal/agentsession/reqctx/compact.go
 +++ b/packages/daemon/internal/agentsession/reqctx/compact.go
-@@ -458,7 +458,7 @@ func summarize(ctx context.Context, previous string, conversation []event.Item,
+@@ -459,7 +459,7 @@ func summarize(ctx context.Context, previous string, conversation []event.Item,
  		}
  		used := modelcall.TextTokens(summaryInstructions) + modelcall.TextTokens(head)
- 		n, size := 0, len(head)
+ 		n := 0
 -		for n < len(sizes) && (budget <= 0 || used+sizes[n].tokens() <= budget) {
 +		for n < len(sizes) && (true || budget <= 0 || used+sizes[n].tokens() <= budget) {
  			used += sizes[n].tokens()
- 			size += sizes[n].bytes
  			n++
+ 		}

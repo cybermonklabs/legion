@@ -193,6 +193,7 @@ func Call(ctx context.Context, req CallRequest) (CallResult, error) {
 	m := &callStreamModel{LanguageModel: c.model, transport: c.transport}
 	if prefix != nil {
 		m.prompt, m.skip = prefix.prepare(field, shape, c.messages, c.marked)
+		m.pieces = prefix.pieces
 	}
 	c.model = m
 	opts := c.callOptions(tools, providerChoice(req.Model, plan.choice))

@@ -75,6 +75,22 @@ const (
 	// DefaultMemoryBudget is what the legion-harness binary sets Config.MemoryBudget to: the
 	// 512 MiB peak a role process may hold (INFRA-3862).
 	DefaultMemoryBudget = 512 << 20
+	// TogetherMemory is what the gateway and the executor may hold beside the driver where one
+	// process serves all three (legion-harness run), which admission and the soft memory limit
+	// count beside the driver's own idle allowance (Config.MemoryBeside). Measured with the A40
+	// load (200,000 tokens, two rounds alternating the modes on one machine): a together process's
+	// peak resident memory was 1.24 and 10.76 MiB above the split driver's at 32 turns, and 18.38
+	// and 48.18 MiB at 112; the largest with 5% added is 50.6 MiB. At 112 turns that is more than a
+	// together process admits at the default budget, 96 turns of 200,000 tokens.
+	TogetherMemory = 51 << 20
+	// DefaultGCPercent is the Go collector's percent (GOGC) the legion-harness binary's driver sets
+	// when it starts (Config.GCPercent): the heap grows to this percent above the live heap before
+	// the next collection. 90 is the largest percent at which the split driver's anonymous growth
+	// stayed under 4 MiB a busy turn in every repeat at 32, 64 and 112 turns of 200,000 tokens, in
+	// A48's build-machine Job at 6b9eceb49255 (reports/A-A48-gc-job.log, five repeats each): its
+	// largest repeats were 3.96, 3.77 and 3.58, where 100 reached 4.09 at 32 turns. CPU per turn at
+	// 32 turns was 56.73 ms against 55.37 at 100.
+	DefaultGCPercent = 90
 )
 
 // NewExecutorDirectory bounds each request without changing the client's connection pool.
@@ -146,6 +162,22 @@ type Config struct {
 	// idle process (memory.go): it takes a session's lease only when the session's reservation
 	// fits, and a session that does not wait in the log; 0 takes every session.
 	MemoryBudget int64
+	// MemoryBeside is the resident memory the rest of the process may hold beside the driver's own
+	// idle allowance, which admission and the soft memory limit count with it: TogetherMemory where
+	// one process also serves the gateway and the executor (legion-harness run), 0 for a driver
+	// process of its own.
+	MemoryBeside int64
+	// MemoryLimit sets the process's soft memory limit, as runtime/debug.SetMemoryLimit does; the
+	// legion-harness binary passes that, and nil sets none. With a MemoryBudget the driver keeps the
+	// limit at the idle allowance and the turns it has reserved; with none it lifts the limit
+	// (math.MaxInt64). A GOMEMLIMIT in the environment wins: the driver sets no limit.
+	MemoryLimit func(int64) int64
+	// GCPercent is the Go collector's percent the driver sets when it starts, with SetGCPercent, as
+	// runtime/debug.SetGCPercent takes it: at least 1. The legion-harness binary passes
+	// DefaultGCPercent and debug.SetGCPercent; a nil SetGCPercent sets none. A GOGC in the
+	// environment wins: the driver sets none and says so, once.
+	GCPercent    int
+	SetGCPercent func(int) int
 	// Stepped, when set, is called just before each Step the driver makes for a session, with the
 	// state Step is given and the event, in order: the simulation records what its drivers fed.
 	Stepped func(sid uuid.UUID, from core.State, e core.Event)
@@ -286,18 +318,21 @@ func New(cfg Config, opts ...Option) (*Driver, error) {
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
 	}
-	if cfg.MemoryBudget < 0 {
-		return nil, errors.New("driver: MemoryBudget must not be negative")
+	if cfg.MemoryBudget < 0 || cfg.MemoryBeside < 0 {
+		return nil, errors.New("driver: MemoryBudget and MemoryBeside must not be negative")
+	}
+	if cfg.SetGCPercent != nil && cfg.GCPercent < 1 {
+		return nil, errors.New("driver: GCPercent must be at least 1")
 	}
 	d := &Driver{cfg: cfg, live: noLive{}, publisher: noPublisher{}, sessions: map[uuid.UUID]*entry{}, left: map[uuid.UUID]int64{},
-		memory: memoryAdmission{budget: cfg.MemoryBudget}, window: deploymentWindow(cfg.Deployment)}
-	if turn := turnMemory(d.window); cfg.MemoryBudget > 0 {
-		if idleMemory+turn > cfg.MemoryBudget {
+		window: deploymentWindow(cfg.Deployment)}
+	if idle, turn := idleMemory+cfg.MemoryBeside, turnMemory(d.window); cfg.MemoryBudget > 0 {
+		if idle+turn > cfg.MemoryBudget {
 			return nil, fmt.Errorf("driver: MemoryBudget %d MiB holds no turn of the deployment's largest window (%d tokens, %d MiB beside %d MiB idle)",
-				cfg.MemoryBudget>>20, d.window, turn>>20, idleMemory>>20)
+				cfg.MemoryBudget>>20, d.window, turn>>20, idle>>20)
 		}
-		cfg.Logger.Info("driver: memory budget", "budget_mib", cfg.MemoryBudget>>20, "largest_window", d.window,
-			"turn_bytes", turn, "turns_at_largest_window", (cfg.MemoryBudget-idleMemory)/turn)
+		cfg.Logger.Info("driver: memory budget", "budget_mib", cfg.MemoryBudget>>20, "idle_mib", idle>>20, "largest_window", d.window,
+			"turn_bytes", turn, "turns_at_largest_window", (cfg.MemoryBudget-idle)/turn)
 	}
 	for _, opt := range opts {
 		opt(d)
@@ -307,6 +342,9 @@ func New(cfg Config, opts ...Option) (*Driver, error) {
 		return nil, fmt.Errorf("driver: %w", err)
 	}
 	d.tools = registry
+	// Last, so a driver that could not be made sets no limit and no GC percent.
+	d.memory = newMemoryAdmission(cfg, cfg.Logger)
+	setGCPercent(cfg, cfg.Logger)
 	return d, nil
 }
 

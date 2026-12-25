@@ -90,7 +90,7 @@ func (s *session) sessionEnded(code core.TurnCode) event.SessionEnded {
 		if ev.Kind != event.KindModelReply {
 			continue
 		}
-		r, err := event.Decode[event.ModelReply](ev.Body)
+		r, err := s.window.Reply(ev)
 		if err != nil || r.Fault != nil {
 			continue
 		}

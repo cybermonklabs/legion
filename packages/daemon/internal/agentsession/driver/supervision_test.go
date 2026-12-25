@@ -584,10 +584,10 @@ func TestFactsKeepEarlierChangedFiles(t *testing.T) {
 	}
 	var f facts
 	for i, path := range []string{"a", "b", "c", "a"} {
-		f = f.add(result(fmt.Sprint("w", i), path), planned)
+		f = f.add(replayEvent{Event: result(fmt.Sprint("w", i), path)}, planned)
 	}
-	d := f.add(result("d", "d"), planned)
-	e := f.add(result("e", "e"), planned)
+	d := f.add(replayEvent{Event: result("d", "d")}, planned)
+	e := f.add(replayEvent{Event: result("e", "e")}, planned)
 	for _, c := range []struct {
 		got  facts
 		want []string

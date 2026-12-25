@@ -7,7 +7,7 @@ diff --git a/packages/daemon/internal/agentsession/driver/effects.go b/packages/
  	case core.RunTool:
 +		for _, ev := range s.since {
 +			if ev.Kind == event.KindToolResult {
-+				result, _ := event.Decode[event.ToolResult](ev.Body)
++				result, _ := ev.toolResult()
 +				if result.Status == event.StatusMayHaveRun {
 +					return nil
 +				}

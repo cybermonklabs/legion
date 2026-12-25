@@ -15,14 +15,15 @@ import (
 )
 
 // translate is a log event as the core event Step takes, or nil for one the core does not read (a
-// document revision, a failed model attempt that ends no turn).
-func (s *session) translate(ev event.Event, previous event.RefusalStreak) (core.Event, error) {
+// document revision, a failed model attempt that ends no turn). A model reply or tool result is
+// read from the body the session decoded once (replayEvent).
+func (s *session) translate(ev replayEvent, previous event.RefusalStreak) (core.Event, error) {
 	if err := ev.CheckLayout(); err != nil {
 		return nil, err
 	}
 	switch ev.Kind {
 	case event.KindInput:
-		in, err := s.window.Input(ev)
+		in, err := s.window.Input(ev.Event)
 		if err != nil {
 			return nil, err
 		}
@@ -55,7 +56,7 @@ func (s *session) translate(ev event.Event, previous event.RefusalStreak) (core.
 		}
 		return core.TurnStarted{Seq: ev.Seq, Turn: int64(b.Turn)}, nil
 	case event.KindModelReply:
-		r, err := event.Decode[event.ModelReply](ev.Body)
+		r, err := ev.modelReply()
 		if err != nil {
 			return nil, err
 		}
@@ -91,7 +92,7 @@ func (s *session) translate(ev event.Event, previous event.RefusalStreak) (core.
 		}
 		return core.ToolStarted{Seq: ev.Seq, Call: core.CallID(b.CallID)}, nil
 	case event.KindToolResult:
-		b, err := event.Decode[event.ToolResult](ev.Body)
+		b, err := ev.toolResult()
 		if err != nil {
 			return nil, err
 		}
