@@ -14,6 +14,7 @@ go_test(
     size = "small",  # keep
     srcs = ["fixture_test.go"],
     args = ["-fixture-arg=present"],  # keep
+    control_sources = True,  # keep
     data = glob(["testdata/**"]),
     embed = [":fixture"],
     visibility = ["//bazel/controltest:__pkg__"],  # keep

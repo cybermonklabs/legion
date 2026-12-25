@@ -128,6 +128,7 @@ go_test(
         "-test.skip",
         anchored(PART_TESTS + MEMORY_TESTS + TOOLUSER_TESTS),
     ],  # keep
+    control_sources = True,  # keep
     data = E2E_DATA,  # keep
     deadline = E2E_DEADLINE,  # keep
     env = E2E_ENV,  # keep

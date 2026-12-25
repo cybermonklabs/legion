@@ -340,7 +340,7 @@ def _with_package_test_files(data):
 
 _PANIC_ON_EXIT0 = ["-test.paniconexit0"]
 
-def go_test(name, data = [], tags = [], deadline = None, check = None, tagged = None, tools = [], cacheable = False, services = [], images = [], shared_inner = False, shards = None, race_memory_limit_kb = None, package_test_files = True, case_caps = None, fixture_binary = False, **kwargs):
+def go_test(name, data = [], tags = [], deadline = None, check = None, tagged = None, tools = [], cacheable = False, services = [], images = [], shared_inner = False, shards = None, race_memory_limit_kb = None, package_test_files = True, case_caps = None, fixture_binary = False, control_sources = False, **kwargs):
     """A Go test. Set package_test_files = False when data lists its runtime fixtures.
 
     The public shell test runs one ci-inner Go test. case_caps is a target-local fragment label;
@@ -364,9 +364,10 @@ def go_test(name, data = [], tags = [], deadline = None, check = None, tagged = 
     leg. A test added, renamed or removed lands in a shard with no edit here. `<name>_shards_test`
     holds the binary to the deal: each test it lists in exactly one shard (shard-partition-check.sh).
 
-    A go_control_run_test (bazel/controls.bzl) whose library is this test patches its srcs and
-    embedsrcs, as one whose library is a go_library patches the library's; its parts and tagged
-    tests, which compile those sources, take the same patch."""
+    control_sources = True lets a go_control_run_test (bazel/controls.bzl) whose library is this
+    test patch its srcs and embedsrcs, as one whose library is a go_library patches the library's;
+    its parts and tagged tests, which compile those sources, take the same patch. A test without it
+    keeps its sources as given."""
     all_files()
     vet_twin(name, kwargs)
     kwargs["args"] = _PANIC_ON_EXIT0 + kwargs.get("args", [])
@@ -378,7 +379,8 @@ def go_test(name, data = [], tags = [], deadline = None, check = None, tagged = 
             fail("%s: fixture_binary cannot set runner attributes" % name)
         _go_test(name = name, data = data, tags = tags, **kwargs)
         return
-    kwargs.update(_control_selects(name, kwargs.get("srcs", []), kwargs.get("embedsrcs", [])))
+    if control_sources:
+        kwargs.update(_control_selects(name, kwargs.get("srcs", []), kwargs.get("embedsrcs", [])))
     _go_test_or_wrapper(
         name = name,
         data = data,
