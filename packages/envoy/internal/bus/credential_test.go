@@ -197,7 +197,7 @@ func TestAGivenCredentialIsPresentedAndNoCredentialVariableIsRead(t *testing.T) 
 		t.Fatalf("Dial with a given credential: %v", err)
 	}
 	t.Cleanup(conn.Close)
-	if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the connection the server admitted: %v", err)
 	}
 	if beside := testwait.Receive(t, "the keeper's run beside the connection", kept); beside != conn {

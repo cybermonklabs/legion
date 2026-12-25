@@ -165,6 +165,24 @@ requires a bearer checks no `Host`.
 | `/v1/messages/publish` | POST | Publish an event. Required `message` becomes the human `payload_summary`; optional `payload` is distinct machine data in `payload`. A body whose `source` is `dispatch` or `github` is refused `400` naming `source`, on every topic (`publisherSourceRefusal`), since a session reads a message under either as Dispatch's or GitHub's own; nothing is published, kept or woken. Of the refusals of the topic, only those of a field that needs a role topic (`keep_for`, `connected_only`, `dispatch_post`) answer first. It takes source `dispatch` on two publishes alone, each from the principal `ENVOY_DISPATCH_PRINCIPAL` names alone: Dispatch's delivery of a post (`dispatch_post`, `refuseDispatchPost`), and a role publish that asks for a keep time (`keep_for`, `parseKeepFor`). An edge listener's sender rule (`403` `sender_not_session`) answers first. A topic the stream captures is answered once JetStream stored it, bounded to five seconds; `notifications.team.<name>` is such a topic, and each session that follows it reads the stored copy from its own consumer. That answer carries `recipients`, the sessions other than the sender whose interest row or known-session record follows the topic through a topic the filter built from its stored row holds ("Session consumers" above), and `recipients_connected`, how many of those are live; a topic no session follows that way answers `recipients` 0, and a publish taken over core NATS, which happens only where the request's read of the stream's subjects, the read that refuses an uncaptured topic, could not be made, leaves both counts out, since whether the stream stores it is unknown: absent counts mean the listener does not know them. Counting a controller notice lane reads that role's claim record from the role bucket stream's leader, within 500 ms, and a read that did not answer leaves both counts out. A publish under a Legion daemon's own secrets-broker token (`daemonCaller`) carries neither count, and the listener makes no count for it, since the daemon reads only the holder of its answer; a publish under the shared bearer is counted, since no rule there tells the daemon from the callers whose answers a session may show. The interest index answers the count's match for every machine in one walk (`store.Registry.MatchAllMachines`), so the count's work follows the topic's followers and does not grow with the number of machines (`recipientCounts`). A role topic is forwarded to its live holder's agent subject and answered once the stream stored that forward, or with a 504 after four seconds (see "Role delivery and exceptions"). Any other `notifications.` topic that neither the deployed stream nor this build captures is refused `400` by name, since no session would receive it. A topic this build stores that the deployed stream does not capture, as during a hub move's quiesce, is sent nowhere and answered the 503 below that says the message was not sent, with `Retry-After: 1` (`bus.ErrSubjectNotDeployed`), once a read of the stream's subjects made for the request confirms the stream does not capture it: the caller may send it again later. A topic under `notifications.dispatch.` or `notifications.github.` is refused `400` with an error that names the lane, under any other source, and nothing is published; an edge listener refuses every topic but its projects' role subjects before that, with `403` `topic_not_published` (`edgePublishRefusal`), so a session at the edge gets that answer for these lanes: Dispatch and the listener that receives GitHub's webhook publish those lanes straight to NATS, and no grant refuses a caller of this route on the listener whose own user holds the lane. An agent topic (`notifications.agent.`) is refused `400` too, since a direct message goes through `/v1/messages/send`; so is every Legion wake subject, `notifications.legion.wake` and `notifications.legion.<token>.wake` for any one token, a wildcard included, in each of its forms (`contracts.TopicForms`, `bus.IsLegionWakeSubject`), with an error naming the subject, since only the listener publishes a wake ("Wake subjects" below), and the edge's `403` answers it first; and so are the listener's own lanes (`notifications.envoy.kept.`, `notifications.envoy.resume.` and `notifications.envoy.takeover.`), each by name. A publish of a captured topic the bus did not serve, and a role-holder read at a role send's first resolution that did not answer, are both the 503 below rather than a 500. |
 | `/healthz` | GET | Health check (always available, even during startup); its bus checks answer within 3 s, except that `SubOK`, read after its flush, can wait out a handshake of the listener's connection that begins after the flush, and `CoreSubOK`, read on the role lane's own connection, which no flush precedes, can wait out a handshake of that connection while the lane still reads connected, including one that began before the flush, while `Connected` reads the flag the connection's events keep and answers at once, and a rebuild of the KV watches that has not succeeded for a minute after a reconnect is `200 degraded` naming the `KV watch rebuild` - not a refusal, which would take the probes' only listener out and replace it with one that rebuilds into the same failure on empty caches, so the state pages through the `<N>-reconnect-hooks-stalled` alarm instead - while a rebuild that fails and is run again under that minute leaves the answer it had (see “Webhook and health check bounds” below). The healthy answer, and every degraded one that keeps its fields, carries `role_claim_repair`: `completed_at` (RFC 3339, UTC) and `age_seconds` of the role claim watcher's last whole read of the role bucket, both `null` before one completes, `bound_seconds` (120, `store.RoleClaimRepairBound`), and `put_back` and `took_out`, the claims that read put back into the copy and took out of it. A read older than the bound is `200 degraded` naming `role claim repair unavailable`, never `503`, and `GET /v1/sessions` still answers `200` from the copy then |
 
+The publish route refuses `dedupe_key` values beginning with `agent.takeover.` with `400` naming `dedupe_key`.
+The send route refuses the target session `takeover`, including surrounding whitespace, with `400` naming `target_session`.
+Those forms belong to the listener's takeover copies.
+
+`ENVOY_LEGION_KEY_POLICY` decides a publish whose `dedupe_key` begins `legion-`, the Legion daemon's key family (`contracts.IsLegionDaemonKey`).
+Its decision allows such a publish only when the request's broker token proves the daemon (`daemonCaller`: broker Legion status, one named project and that project's daemon session); every other credential, the shared bearer and no identity included, is refused.
+`observe`, the mode when the variable is empty or unset, publishes as before and writes the decision on the request's `listener publish` record line as `legion_key_policy` and `legion_key_verdict` (`allow` or `refuse`).
+`enforce` answers a refused publish `403` with the retryable `APIError` naming `dedupe_key`, which the daemon's outbox retries under the same key, before any envelope, cache entry or frame exists.
+Any other value stops the listener at startup.
+The check reads only `dedupe_key`: a publish by `idempotency_key` is stored under `publish.<key>` and is never in the family.
+Enable enforcement only after accepted publishes from every deployed daemon's actual credential path record `allow`.
+Bind each observation to the running listener's build and configuration revision through the workload inventory.
+Inventory every listener that writes the stream, including listeners with shared credentials or no identity.
+Observation alone closes no suppression path: every writer must enforce, and ids already stored by permissive writers can suppress publishes until a bound after the last such writer leaves.
+The bound is the longest role keep of any listener build that ran after that departure, plus the largest age limit and the largest duplicate window the stream held after it, plus one hour: 148 hours at this build.
+A role copy such a listener kept can be drained, and a forward it stored can be delivered, after it leaves; the drain's forward of a `legion-outbox:` copy, and each such forward's hand-off and wake, take the daemon's ids for one more duplicate window.
+A permissive writer that returns restarts that bound at its later departure.
+
 Every listener but an edge one holds a request made with a broker token to the private projects that token names on `/v1/roles/set`, `/v1/roles/{role}`, `/v1/messages/publish`, `/v1/interests/subscribe`, `/v1/sessions`, `/v1/sessions/{session_id}/successors`, `/v1/registry/{session_id}` (stopped sessions included), `/v1/interests/`, `/v1/interests/{session_id}`, `/v1/legion/agents`, `/v1/legion/agents/sessions/{session_id}`, `/v1/legion/agents/roles/{role_token}` and `/v1/messages/send` (stopped sessions and the Legion hand-off included), and holds each frame its relay hands a session registered with such a token to the same projects, by the session's replicated registration entry and, on its own agent subject, by what the frame's envelope carries, from the private projects Dispatch keeps in `envoy_private_projects`; a session whose scope no registration of this build recorded is held as one of a private project the token does not name while such a project exists. The README's "Private projects on a shared listener" gives each refusal and what a listener does while it cannot read that bucket.
 
 ## Session state
@@ -1930,16 +1948,16 @@ copied: it stays for the previous holder's own consumer, as a message that is no
 does. The kept lane's walk ends a copy of that kind, which no listener copies there. The keep that
 meets a copy as a duplicate and the sweep's wake scan read a kept copy the same way as the walk, so
 a copy the walk forwards is held by the one and wakes its role in the other. The copy
-is the envelope without the forward mark, with the message's event id and a dedupe key of its own
-in the minted form (32 hex digits of the SHA-256 of the message's key and the frame's stream
-sequence, after `publish.` when the message's key has it, as the publish route's keys do, and after
-`agent.takeover.` otherwise, so a copy of a copy is still the listener's and not Dispatch's outbox's
-by its key), under the kept message id followed by `:frame:` and that sequence, so two
-copies of one frame are stored once and no copy is dropped as a repeat of an earlier kept copy of
-the same message. A minted key names its event, so every walk, a listener of the release before
-included, forwards the copy under that key: a role taken back reaches its previous holder, where
-the role lane's own forward of the message to it would have the stream drop the copy, and a host
-that already showed the message drops the copy by its event id. A pass reads at most
+is the envelope without the forward mark, with the message's event id and a dedupe key of its own.
+The key contains 32 hex digits of the SHA-256 of the message's key and the frame's stream sequence.
+For a source-`dispatch` message whose key begins `publish.`, it begins `publish.takeover.`; for any other source's `publish.` message, it begins `publish.`; otherwise it begins `agent.takeover.`.
+The first form is outside the minted-key pattern so a caller's earlier minted key cannot make a host drop Dispatch's copy.
+Dispatch's source still identifies its key as naming its event; the other forms are minted keys.
+Readers accept both `publish.takeover.<hex>` and the earlier `publish.<hex>` form.
+The copy's message id remains the kept message id followed by `:frame:` and the frame's stream sequence.
+Two copies of one frame are stored once, while each takeover can forward the message to a previous holder again.
+A host that already showed the message drops its copy by the event id.
+A pass reads at most
 two hundred messages and writes the record again with the sequence it reached. The claim route's
 handover runs passes before it walks the lane, and the sweep runs passes of every record that is
 not finished every five minutes, so a listener that stopped at any step delays a message and loses
@@ -2015,8 +2033,9 @@ Third, they copy more of the replaced session's subject: a role message of any r
 role's kept lane, whose walk hands it to the role's next live holder within the hour (the
 claimant, for each role it claims), and a message whose topic is the replaced session's own agent
 subject, in either form - a direct message to it, or a dead letter - goes to the claimant's own
-agent subject, with the claimant's subject as its topic, the message's event id and sender, and a
-dedupe key in the minted form, under the message id
+agent subject, with the claimant's subject as its topic, the message's event id and sender, and the
+same takeover-key rule: `publish.takeover.<hex>` for a source-`dispatch` `publish.` message and a
+minted key otherwise, under the message id
 `notifications.agent.<claimant>:handover:<event id>`, so the stream keeps one copy of a message
 for a session however many passes, records and hops make it, and two sessions that each replaced
 the other copy a message to and fro once. A message that names no event id is given one on its
@@ -2342,15 +2361,12 @@ That forward is stored only: one copy on the holder's agent subject under its ow
 reached on the stream's acknowledgement of the copy and on nothing else, with no receipt from
 any holder, since the holder reads the copy from its own session consumer; a forward the stream
 did not acknowledge stays pending in the outbox and is retried.
-The listener's role lane names its own forward (`roleForward.msgID`) by that rule when the
-original envelope's dedupe key, before the forward's `envoy.role.forward.` prefix is added, names
-its event. When the key begins with `legion-outbox:`, the Legion daemon's outbox key space, the
-forward is named by the forward's dedupe key together with a hash of the envelope's
-`payload_summary` and `payload` (`bus.MsgIDKey`) and the agent subject: the daemon republishes a
-row's same bytes after a crash, which this names as one message, while outbox ids restart with a
-new daemon store and a caller can choose such a key, which this keeps apart. Any other forward is
-named by the envelope's `event_id` and the agent subject, since two distinct envelopes can share a
-key their sender chose.
+The listener's role lane names its own forward (`roleForward.msgID`) from `bus.MsgIDKey` when the original key names its event or is a daemon outbox key.
+For a publisher-owned key and for the daemon's `legion-` family, the base is the dedupe key itself.
+A daemon outbox key's base also takes `#` and a digest of `payload_summary` and `payload`, since a new daemon store can reuse a legacy row id.
+Every other base is `envoy.caller.` followed by the forward's dedupe key.
+The base and agent subject make the forward id.
+An envelope whose key names no event and is no daemon outbox key instead uses its `event_id` and the agent subject, since distinct envelopes can share a caller-chosen key.
 So the stream stores one copy of a message per recipient however often it is forwarded, and
 two messages under one key as two. Upgrade every Legion daemon before the listener: a daemon that
 composes a retried notice again sends other bytes under the same key where the text's source
@@ -2514,10 +2530,11 @@ The listener declares at its start, at 0, the five series that can occur (`wakes
 `listener_ready` names no project: it goes on `notifications.legion.wake` alone, at the listener's start and every 5 minutes, and is counted under no cause.
 
 The route's role wake and each `listener_ready` take a key of their own (`freshWakeID`), the sweep's role wake the role and its five-minute interval (`sweptRoleWakeID`), and the followed-topic wake the session, the subject and the interval (`followedWakeID`).
-An agent wake's key is `legion.wake.agent.<session>.<dedupe key>`, with the dedupe key of the message to the session (`agentWakeID`).
-The copy the send route stores, each repeat of its send under the same idempotency key, and the copy Dispatch queues for a send the route answered `404` all carry that dedupe key (`contracts.AgentSendEnvelope`).
-So the send route and the durable of every listener that decides one message store one agent wake of it on each subject.
-The send route keys its wake on the request envelope's dedupe key at each of its answers that reports one: a send the stream stored, a repeat, the `404`, the `403` for the delivery mode, the connected-only `409` and a publish that failed; a repeat reads no stored copy for its key, and `requestRecord.held` names only the copy a repeat is answered with.
+An agent wake's key is `legion.wake.agent.<session>.<base>`, where `base` is `bus.MsgIDKey` of the message to the session (`agentWakeID`).
+The send route, a repeat of its send and Dispatch's queued copy use that same rule.
+The send route and every listener's durable therefore store one wake of each message on each subject, without a caller's key occupying the wake of Dispatch's message.
+The route derives the base from the request envelope at each answer that reports a wake: a stored send, a repeat, `404`, the delivery-mode `403`, connected-only `409` and a failed publish.
+A repeat reads no stored copy for its wake key; `requestRecord.held` identifies only the copy returned in its answer.
 The key is never the message's own stream message id (`bus.ForwardMsgID`): the wake subjects and the agent subjects are one stream, which would drop the wake as a duplicate of the message.
 The event id of every report is made of its key (`keyedEventID`).
 
