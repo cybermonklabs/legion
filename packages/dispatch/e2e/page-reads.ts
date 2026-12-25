@@ -260,6 +260,29 @@ function installObservers(): void {
     if (interactionId > 0)
       side.events.push({ at: entry.startTime, duration: entry.duration, interactionId });
   });
+  const frames: { at: number; rows: string[] }[] = [];
+  Reflect.set(window, "__labFrames", frames);
+  const snap = (at: number) => {
+    const rows: string[] = [];
+    const composer = document.querySelector('[aria-label="Comment composer"]');
+    if (composer !== null) {
+      const box = composer.getBoundingClientRect();
+      rows.push(`composer ${Math.round(box.top)}+${Math.round(box.height)}`);
+    }
+    const status = document.querySelector('[role="tabpanel"]:not([hidden]) [role="status"]');
+    if (status !== null) rows.push(`status ${Math.round(status.getBoundingClientRect().top)} "${status.textContent ?? ""}"`);
+    for (const turn of document.querySelectorAll<HTMLElement>("[data-turn]")) {
+      const box = turn.getBoundingClientRect();
+      if (box.top > 1200) break;
+      rows.push(`${turn.dataset.turn}${turn.hasAttribute("data-turn-deferred") ? "~" : ""} ${Math.round(box.top)}+${Math.round(box.height)}`);
+    }
+    frames.push({ at: Math.round(at), rows });
+  };
+  const tick = (at: number) => {
+    snap(at);
+    if (at < 6000) requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
   for (const type of ["pointerdown", "keydown"]) {
     window.addEventListener(
       type,
@@ -420,7 +443,12 @@ export async function readOneLoad(
       }
     }
     if (plan.view.includes("late-answer")) {
+      const frames = (await page.evaluate(() => Reflect.get(window, "__labFrames"))) as { at: number; rows: string[] }[];
       for (const shift of side.shifts) {
+        const before = frames.filter((frame) => frame.at <= shift.at).at(-1);
+        const after = frames.find((frame) => frame.at > shift.at);
+        console.log(`LAB frames before=${before?.at} ${JSON.stringify(before?.rows ?? [])}`);
+        console.log(`LAB frames after=${after?.at} ${JSON.stringify(after?.rows ?? [])}`);
         console.log(`LAB shift view=${plan.view} width=${plan.width} at=${Math.round(shift.at)} value=${shift.value.toFixed(4)} sources=${JSON.stringify(shift.sources ?? [])}`);
       }
     }
