@@ -857,7 +857,6 @@ processRow(
     const directory = temp();
     const fail = join(directory, "fail");
     const loaded = fixtureReader({ directory });
-    const errors = spyOn(console, "error").mockImplementation(() => undefined);
     // Size 3: the store lane has two workers; the first loads, the second stops before it loads
     // once `fail` exists, so the failed start comes after the first worker's load.
     let storeStarts = 0;
@@ -868,19 +867,21 @@ processRow(
         return loaded(receive, lane);
       },
     });
+    const handle = createHandler(pool, { overdue: (request) => pool.overdue(request) });
+    // The read is sent while the pool logs the failed start: then the failed worker is gone and
+    // its restart waits a second, so no store-lane worker starts, whatever the machine's load.
+    let read: Promise<Response> | undefined;
+    const errors = spyOn(console, "error").mockImplementation((message) => {
+      if (message === stopsBeforeLoading && read === undefined)
+        read = handle(new Request("http://localhost/api/fixture/store?id=a&ms=10", { headers }));
+    });
     try {
       await until("the first store-lane worker to load", () =>
         readdirSync(directory).some((name) => name.startsWith("lane-store-"))
       );
       await Bun.write(fail, "");
-      // For the next second the failed worker waits to restart, so no store-lane worker starts.
-      await until("the second store-lane start to fail", () =>
-        (errors.mock.calls as unknown[][]).some(([message]) => message === stopsBeforeLoading)
-      );
-      const read = await createHandler(pool, { overdue: (request) => pool.overdue(request) })(
-        new Request("http://localhost/api/fixture/store?id=a&ms=10", { headers })
-      );
-      expect(read.status).toBe(200);
+      const sent = await until("the second store-lane start to fail", () => read);
+      expect((await sent).status).toBe(200);
     } finally {
       errors.mockRestore();
       await pool.close();

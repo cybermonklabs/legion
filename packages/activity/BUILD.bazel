@@ -13,6 +13,7 @@ _EVICTION_TESTS = ["server/eviction.test.ts"]
 _SERVICE_TESTS = [
     "server/points-load.test.ts",
     "server/refresh-retry.test.ts",
+    "server/self-command.test.ts",
     "server/surface-child.test.ts",
     "server/warm.test.ts",
 ]

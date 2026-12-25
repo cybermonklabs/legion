@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { selfCommand } from "./self-command";
 import type { SurfaceChild } from "./surface-modules";
 
 /** The resident memory of a process, from Linux's /proc; undefined once the process is gone. */
@@ -19,7 +20,7 @@ export function spawnSurfaceChild(
   receive: (message: unknown) => void
 ): SurfaceChild {
   const child = Bun.spawn({
-    cmd: [process.execPath, entry, "--surface", name],
+    cmd: selfCommand(entry, "--surface", name),
     env,
     serialization: "advanced",
     stdio: ["ignore", "inherit", "inherit"],

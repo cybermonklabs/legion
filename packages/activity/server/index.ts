@@ -7,6 +7,7 @@ import { createHandler, routeRunner, warmingHandler } from "./http";
 import { openReadModel } from "./model";
 import { serveReads, startReadPool } from "./read-pool";
 import { fileResidency, residencyWatch } from "./residency";
+import { selfCommand } from "./self-command";
 import { createSources } from "./sources";
 import { createReader, refreshRetryDelaysMs } from "./sources/store";
 import { spawnSurfaceChild } from "./surface-child";
@@ -125,7 +126,7 @@ export async function start(env: NodeJS.ProcessEnv = process.env, entry?: Servic
       size: settings.ACTIVITY_READ_WORKERS,
       spawn: (receive, lane) =>
         Bun.spawn({
-          cmd: [process.execPath, entryPath, "--read", lane],
+          cmd: selfCommand(entryPath, "--read", lane),
           env,
           serialization: "advanced",
           stdio: ["ignore", "inherit", "inherit"],
@@ -183,7 +184,7 @@ export async function start(env: NodeJS.ProcessEnv = process.env, entry?: Servic
         retryMs: settings.ACTIVITY_REFRESH_SECONDS * 1000,
         spawn: () =>
           Bun.spawn({
-            cmd: [process.execPath, entryPath, "--refresh"],
+            cmd: selfCommand(entryPath, "--refresh"),
             env,
             stdio: ["ignore", "inherit", "inherit"],
             // The channel closes when the service exits, even by SIGKILL, so the writer stops too.
