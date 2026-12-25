@@ -41,15 +41,19 @@ func TestAMixedRunKeepsEveryItemAndCount(t *testing.T) {
 			w, _ := f.worker(t)
 			must(t, w.Activate(t.Context()))
 			windows := f.mixedWrites(t, f.countedWrites(t, reimport))
-			f.requireMixedRunKept(t, w, windows)
+			failed := f.create(t, "Fixture rejected vector", "Only this issue will fail to embed.")
+			drain(t, w, f)
+			requireItemState(t, f, windows)
+			identity := f.storeAndMarkDead(t, failed)
+			f.requireRunKept(t, w, windows, identity)
 		})
 	}
 }
 
-// The mixed run loses no item and no count when the work stops before one batch's commit and again
-// after another batch's commit. The stopped batch holds every mark the run has written by then; the
-// embedder's results and its dead mark, which requireMixedRunKept writes afterwards, cross no stop.
-// No later write touches the issue created first, so only the stopped batch's mark can queue it.
+// Every write of the mixed run crosses a stop of the work before a batch's commit: the run's writes
+// and an issue no later write touches cross one, then the restarted worker stops after one commit,
+// and the embedder's stored results and dead mark cross another. The embedder runs after a committed
+// drain because, with the kept triggers dropped, only a batch queues the issues it embeds.
 func TestAMixedRunAcrossAStoppedWorkerKeepsEveryItemAndCount(t *testing.T) {
 	for _, dropped := range []bool{false, true} {
 		t.Run(fmt.Sprintf("dropped=%t", dropped), func(t *testing.T) {
@@ -59,36 +63,9 @@ func TestAMixedRunAcrossAStoppedWorkerKeepsEveryItemAndCount(t *testing.T) {
 			must(t, w.Activate(t.Context()))
 			f.create(t, "Unique across the stop", "Only the stopped batch carries this issue's text.")
 			windows := f.mixedWrites(t, f.countedWrites(t, reimport))
-			const ownMarks = `select count(*) from search_upkeep_marks where source = any($1)`
-			marks := number(t, f, ownMarks, upkeep.OwnSources)
-			enqueues := number(t, f, `select count(*) from search_upkeep_enqueues`)
-			if marks == 0 || marks >= upkeep.BatchSize {
-				t.Fatalf("the run left %d marks; want some, and fewer than one batch's %d so the stopped batch holds every one of them", marks, upkeep.BatchSize)
-			}
-
-			entered := make(chan struct{})
-			w.BeforeBatchCommit(func(ctx context.Context) error {
-				close(entered)
-				<-ctx.Done()
-				return ctx.Err()
-			})
-			ctx, cancel := context.WithCancel(t.Context())
-			defer cancel()
-			stopped := async(func() error { _, err := w.Batch(ctx); return err })
-			testwait.Receive(t, "the first worker to apply the run's batch without committing it", entered)
-			cancel()
-			if err := testwait.Receive(t, "the stopped batch to return", stopped); !errors.Is(err, context.Canceled) {
-				t.Fatalf("stopped batch: %v", err)
-			}
-			if got, queued := number(t, f, ownMarks, upkeep.OwnSources), number(t, f, `select count(*) from search_upkeep_enqueues`); got != marks || queued != enqueues {
-				t.Fatalf("the stopped batch left %d marks and %d enqueues; want its %d and %d, nothing of it committed", got, queued, marks, enqueues)
-			}
-			must(t, hold.Release(t.Context()))
-
-			next, nextHold := f.worker(t)
-			if _, err := w.Batch(t.Context()); !errors.Is(err, duty.ErrHoldLost) {
-				t.Fatalf("the former holder applied a batch or returned another error: %v", err)
-			}
+			failed := f.create(t, "Fixture rejected vector", "Only this issue will fail to embed.")
+			marks := requireOneBatchOfMarks(t, f)
+			next, nextHold := f.stopBeforeCommit(t, w, hold)
 			next.MarkBatchSize(2)
 			if progressed, err := next.Batch(t.Context()); err != nil || !progressed {
 				t.Fatalf("the restarted worker's first batch = %t, %v; want a committed batch", progressed, err)
@@ -98,10 +75,76 @@ func TestAMixedRunAcrossAStoppedWorkerKeepsEveryItemAndCount(t *testing.T) {
 			}
 			must(t, nextHold.Release(t.Context()))
 
-			last, _ := f.worker(t)
-			f.requireMixedRunKept(t, last, windows)
+			third, thirdHold := f.worker(t)
+			drain(t, third, f)
+			requireItemState(t, f, windows)
+			identity := f.storeAndMarkDead(t, failed)
+			requireOneBatchOfMarks(t, f)
+			requireEmbedderMarks(t, f, failed.Key)
+			last, _ := f.stopBeforeCommit(t, third, thirdHold)
+			f.requireRunKept(t, last, windows, identity)
 		})
 	}
+}
+
+const ownMarks = `select count(*) from search_upkeep_marks where source = any($1)`
+
+func requireOneBatchOfMarks(t *testing.T, f *fixture) int {
+	t.Helper()
+	marks := number(t, f, ownMarks, upkeep.OwnSources)
+	if marks == 0 || marks >= upkeep.BatchSize {
+		t.Fatalf("%d marks wait; want some, and fewer than one batch's %d so the next batch holds every one of them", marks, upkeep.BatchSize)
+	}
+	return marks
+}
+
+// requireEmbedderMarks requires the marks the embedder's writes left through the embeddings and
+// queue triggers: the rejected issue's dead mark, a stored issue's vector and a matched window.
+func requireEmbedderMarks(t *testing.T, f *fixture, rejected string) {
+	t.Helper()
+	for _, want := range []struct {
+		what, sql string
+		args      []any
+	}{
+		{"the rejected issue's dead mark", `select count(*) from search_upkeep_marks where source = 'issue_item' and kind = 'issue' and key = $1`, []any{rejected}},
+		{"a stored issue's mark", `select count(*) from search_upkeep_marks where source = 'issue_item' and kind = 'issue' and key <> $1`, []any{rejected}},
+		{"a matched window's mark", `select count(*) from search_upkeep_marks where case when source = 'window' then (key::jsonb)->>1 = 'true' else false end`, nil},
+	} {
+		if number(t, f, want.sql, want.args...) == 0 {
+			t.Fatalf("the embedder's writes left no mark for %s", want.what)
+		}
+	}
+}
+
+// stopBeforeCommit stops w's next batch in its before-commit hook, requires that nothing of it
+// committed, and passes the hold to a new worker, which it returns with its hold.
+func (f *fixture) stopBeforeCommit(t *testing.T, w *upkeep.TestWorker, hold *duty.Hold) (*upkeep.TestWorker, *duty.Hold) {
+	t.Helper()
+	marks := number(t, f, ownMarks, upkeep.OwnSources)
+	enqueues := number(t, f, `select count(*) from search_upkeep_enqueues`)
+	entered := make(chan struct{})
+	w.BeforeBatchCommit(func(ctx context.Context) error {
+		close(entered)
+		<-ctx.Done()
+		return ctx.Err()
+	})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	stopped := async(func() error { _, err := w.Batch(ctx); return err })
+	testwait.Receive(t, "the worker to apply a batch without committing it", entered)
+	cancel()
+	if err := testwait.Receive(t, "the stopped batch to return", stopped); !errors.Is(err, context.Canceled) {
+		t.Fatalf("stopped batch: %v", err)
+	}
+	if got, queued := number(t, f, ownMarks, upkeep.OwnSources), number(t, f, `select count(*) from search_upkeep_enqueues`); got != marks || queued != enqueues {
+		t.Fatalf("the stopped batch left %d marks and %d enqueues; want its %d and %d, nothing of it committed", got, queued, marks, enqueues)
+	}
+	must(t, hold.Release(t.Context()))
+	next, nextHold := f.worker(t)
+	if _, err := w.Batch(t.Context()); !errors.Is(err, duty.ErrHoldLost) {
+		t.Fatalf("the former holder applied a batch or returned another error: %v", err)
+	}
+	return next, nextHold
 }
 
 // mixedWrites makes the writes of the mixed run that follow countedWrites, through the API, through
@@ -162,15 +205,10 @@ func (f *fixture) mixedWrites(t *testing.T, issue model.Issue) map[itemID]itemSt
 	return windows
 }
 
-// requireMixedRunKept creates one more issue, drains through w, has the embedder store results and
-// mark that issue dead, drains again, and compares every item's embedding state and every coverage
-// count with a read of the source.
-func (f *fixture) requireMixedRunKept(t *testing.T, w *upkeep.TestWorker, windows map[itemID]itemState) {
+// storeAndMarkDead has the embedder store a vector for every queued item and mark rejected dead,
+// and returns the embedder's identity.
+func (f *fixture) storeAndMarkDead(t *testing.T, rejected model.Issue) string {
 	t.Helper()
-	failed := f.create(t, "Fixture rejected vector", "Only this issue will fail to embed.")
-	drain(t, w, f)
-	requireItemState(t, f, windows)
-
 	dev := badVectorEmbedder{Embedder: embed.NewDev()}
 	leases := storetest.RawLeases(t, f.Pool)
 	id := uuid.New()
@@ -187,18 +225,25 @@ func (f *fixture) requireMixedRunKept(t *testing.T, w *upkeep.TestWorker, window
 		must(t, err)
 		exec(t, f.Pool, `update embedding_queue set next_attempt_at=now() where not dead`)
 	}
-	if n := number(t, f, `select count(*) from embedding_queue where dead and kind='issue' and id=$1 and dead_model=$2`, failed.Key, dev.Identity()); n != 1 {
+	if n := number(t, f, `select count(*) from embedding_queue where dead and kind='issue' and id=$1 and dead_model=$2`, rejected.Key, dev.Identity()); n != 1 {
 		t.Fatal("the rejected item was not marked dead by the embedder")
 	}
 	if n := number(t, f, `select count(*) from embedding_queue where not dead`); n != 0 {
 		t.Fatalf("the embedder left %d successful items waiting", n)
 	}
+	return dev.Identity()
+}
+
+// requireRunKept drains through w and compares every item's embedding state, the head's counts and
+// the coverage of identity with a read of the source.
+func (f *fixture) requireRunKept(t *testing.T, w *upkeep.TestWorker, windows map[itemID]itemState, identity string) {
+	t.Helper()
 	drain(t, w, f)
 	requireItemState(t, f, windows)
 	requireHeadCounts(t, f)
-	report, err := embedqueue.Coverage(t.Context(), f.Store, dev.Identity())
+	report, err := embedqueue.Coverage(t.Context(), f.Store, identity)
 	must(t, err)
-	compareCoverage(t, "after the mixed run", report, sourceCoverage(t, f, dev.Identity()))
+	compareCoverage(t, "after the mixed run", report, sourceCoverage(t, f, identity))
 	requireNoMarkLeft(t, f)
 }
 
