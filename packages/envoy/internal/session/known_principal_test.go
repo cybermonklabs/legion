@@ -1,6 +1,7 @@
 package session
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -995,4 +996,68 @@ func TestARegistrationWriteSentAgainAfterItsAnswerWasLost(t *testing.T) {
 			t.Errorf("the bucket's record names %q; want the registration's %q", stored, person)
 		}
 	})
+}
+
+func TestAdmissionTrustsNoKeyHolderAChunkedHeadDoesNotName(t *testing.T) {
+	t.Parallel()
+	const ada, eve, adaKey = "person:ada@example.com", "person:eve@example.com", "ada-key-thumbprint"
+	for _, row := range []struct {
+		name      string
+		topics    int
+		chunked   bool
+		rewritten bool
+	}{
+		{"a record in one message", 10, false, false},
+		{"a chunked record whose head an earlier build wrote", 600, true, false},
+		{"a record in one message, after a rewrite that is no registration", 10, false, true},
+		{"a chunked record whose head an earlier build wrote, after a rewrite that is no registration", 600, true, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			const sessionID = "ses_chunked_key_holder"
+			conn := kvchunktest.SmallPayloadNATS(t)
+			known := openKnownOn(t, conn, stillNow())
+			record := KnownSession{
+				SessionID: sessionID, Title: "ada's session", Topics: kvchunktest.Topics("holder", row.topics),
+				Principal: eve, KeyThumbprint: adaKey, KeyPrincipal: ada, KeyPrincipalThumbprint: adaKey,
+				ProofHash: strings.Repeat("0", 64),
+			}
+			if err := register(t, known, record); err != nil {
+				t.Fatalf("fixture: write the record: %v", err)
+			}
+			kv := rawKnown(t, conn)
+			head, err := kv.Get(sessionID)
+			if err != nil {
+				t.Fatalf("fixture: read the head: %v", err)
+			}
+			if got := kvchunk.IsManifest(head.Value()); got != row.chunked {
+				t.Fatalf("fixture: the head is a manifest: %t, want %t", got, row.chunked)
+			}
+			if row.chunked {
+				held := []byte(`"key_principal":"` + ada + `","key_principal_thumbprint":"` + adaKey + `",`)
+				if n := bytes.Count(head.Value(), held); n != 1 {
+					t.Fatalf("fixture: the head holds the key holder %d times, want once: %.400q", n, head.Value())
+				}
+				if _, err := kv.Update(sessionID, bytes.Replace(head.Value(), held, nil, 1), head.Revision()); err != nil {
+					t.Fatalf("fixture: write the earlier build's head: %v", err)
+				}
+			}
+			if row.rewritten {
+				if err := known.RecordWithin(testwait.Context(t), KnownSession{SessionID: sessionID, Topics: kvchunktest.Topics("rewritten", row.topics)}, nil); err != nil {
+					t.Fatalf("rewrite the record's topics: %v", err)
+				}
+			}
+			admission, err := known.AdmitRegistration(testwait.Context(t), sessionID, eve, nil, nil)
+			if err != nil {
+				t.Fatalf("admit eve's registration: %v", err)
+			}
+			want := ada
+			if row.chunked {
+				want = ""
+			}
+			if got := admission.KeyPrincipal(); got != want {
+				t.Fatalf("the admission names %q as the holder of ada's key; want %q", got, want)
+			}
+		})
+	}
 }
