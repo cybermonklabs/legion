@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -118,27 +119,40 @@ func flowNormalized(name string, body map[string]any) Envelope {
 
 func writeFlowEnvelopeFixture(t *testing.T, path string) {
 	t.Helper()
-	const repo, worker = "acme/widgets", "legion-implementer"
+	const repo, worker, at = "acme/widgets", "legion-implementer", "2026-12-23T06:38:23Z"
+	examples := map[string][]byte{}
+	for _, action := range []string{"opened", "closed"} {
+		raw, err := os.ReadFile(flowExamplePath(action))
+		if err != nil {
+			t.Fatal(err)
+		}
+		examples[action] = raw
+	}
 	var rows []flowEnvelopeFixture
 	add := func(action string, number int, branch, author, headRepo string, merged bool) {
 		name := fmt.Sprintf("pr-%d-%s", number, action)
-		pr := map[string]any{
-			"number": float64(number), "title": name, "user": map[string]any{"login": author},
-			"html_url": fmt.Sprintf("https://github.com/%s/pull/%d", repo, number), "state": "open", "draft": false,
-			"head":   map[string]any{"ref": branch, "sha": fmt.Sprintf("%040x", number), "repo": map[string]any{"full_name": headRepo}},
-			"base":   map[string]any{"ref": "main", "repo": map[string]any{"full_name": repo}},
-			"merged": merged, "updated_at": "2026-12-23T06:38:23Z",
+		var body map[string]any
+		if err := json.Unmarshal(examples[action], &body); err != nil {
+			t.Fatal(err)
 		}
+		body["action"], body["number"] = action, float64(number)
+		pr := flowObject(t, body, "pull_request")
+		pr["number"], pr["title"], pr["html_url"] = float64(number), name, fmt.Sprintf("https://github.com/%s/pull/%d", repo, number)
+		pr["state"], pr["merged"], pr["updated_at"] = "open", merged, at
+		flowObject(t, pr, "user")["login"] = author
+		head := flowObject(t, pr, "head")
+		head["ref"], head["sha"] = branch, fmt.Sprintf("%040x", number)
+		flowRepository(t, flowObject(t, head, "repo"), headRepo)
+		base := flowObject(t, pr, "base")
+		base["ref"] = "main"
+		flowRepository(t, flowObject(t, base, "repo"), repo)
+		flowRepository(t, flowObject(t, body, "repository"), repo)
 		if action == "closed" {
-			pr["state"] = "closed"
-			pr["closed_at"] = "2026-12-23T06:38:23Z"
+			pr["state"], pr["closed_at"] = "closed", at
 		}
 		if merged {
-			pr["merged_at"] = "2026-12-23T06:38:23Z"
-			pr["merge_commit_sha"] = fmt.Sprintf("%040x", 1000+number)
+			pr["merged_at"], pr["merge_commit_sha"] = at, fmt.Sprintf("%040x", 1000+number)
 		}
-		body := map[string]any{"action": action, "number": float64(number), "pull_request": pr,
-			"repository": map[string]any{"full_name": repo, "name": "widgets", "owner": map[string]any{"login": "acme"}}}
 		rows = append(rows, flowEnvelopeFixture{Name: name, Body: body, Envelope: flowNormalized(name, body)})
 	}
 	for n := 1; n <= 6; n++ {
@@ -162,4 +176,20 @@ func writeFlowEnvelopeFixture(t *testing.T, path string) {
 	if err := os.WriteFile(path, append(data, '\n'), 0o644); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func flowObject(t *testing.T, parent map[string]any, key string) map[string]any {
+	t.Helper()
+	object, ok := parent[key].(map[string]any)
+	if !ok {
+		t.Fatalf("octokit's pull_request example has no object %s", key)
+	}
+	return object
+}
+
+func flowRepository(t *testing.T, repository map[string]any, fullName string) {
+	t.Helper()
+	owner, name, _ := strings.Cut(fullName, "/")
+	repository["full_name"], repository["name"], repository["default_branch"] = fullName, name, "main"
+	flowObject(t, repository, "owner")["login"] = owner
 }
