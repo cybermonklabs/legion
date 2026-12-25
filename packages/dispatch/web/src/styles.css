@@ -1503,6 +1503,13 @@ html[data-issue-page-drawn]
   margin-top: 0;
 }
 
+:is(.dispatch-doc, .dispatch-markdown)
+  .proof-typed-block-ask
+  > [data-dispatch-ask-question]
+  > [data-ask-question]:has(.dispatch-markdown) {
+  margin-bottom: var(--block-text-gap, 1em);
+}
+
 .dispatch-markdown code::before,
 .dispatch-markdown code::after,
 .dispatch-doc code::before,

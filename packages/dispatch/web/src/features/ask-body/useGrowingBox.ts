@@ -65,11 +65,11 @@ export function useGrowingBox(
   }, [box, growing, floorSource]);
   useLayoutEffect(() => {
     if (box === null) return;
-    if (!filled) {
+    if (!filled && !growing) {
       box.style.removeProperty("height");
       box.style.removeProperty("overflow");
       box.style.removeProperty("transition");
-    } else if (growing && box.style.height === "") {
+    } else if (filled && growing && box.style.height === "") {
       box.style.height = `${floor.current}px`;
     }
   }, [box, growing, filled]);
