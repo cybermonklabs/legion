@@ -224,7 +224,7 @@ It compares each result commit against the default branch if a fresh stored bran
 For a check CI proves it reads the newest pull request head in scope.
 A run of ci-ok's (`ci-ok`, or `ci-ok (<why>)`) whose `started_at` is at or after 2026-12-19T02:00:00Z, or that carries none, derives no result and reads `absent` (`CIOKEvidenceEnd`, `internal/contracts/ci_ok.go`):
 ci-ok is a roll-up of every job, so from then a check names the job or target that proves it, never ci-ok.
-Of a head's runs of ci-ok's, those that started before then decide, by the selection that decides every check CI proves (`cichecks`), whatever later run of the name the head holds, such as the plain `ci-ok` a label event's run posts at a head it tested before.
+Of a head's runs of ci-ok's, those that started before then decide, by the selection that decides every check CI proves (`cichecks`), whatever later run of the name the head holds, such as the plain `ci-ok` that a label event's run of the old split `ci.yaml` posted at a head it had tested before.
 It reads the default branch where the process's cached answer is older than five minutes or the newest read of the repository failed, however fresh that failure is (`delivery.Branches.DefaultBranchOf`).
 A read of results [at a cut](/legion/dispatch/server/reads-at-a-past-time/) asks GitHub nothing.
 It answers the results as they stood at the cut and refuses `?at=` with `400 AS_OF_NOT_SERVED`.

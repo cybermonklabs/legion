@@ -19,8 +19,8 @@ import (
 // ci-ok run proves no check to the results read, is no part of that judgment. A ci-ok success that
 // started after the end passes the merge bot's ci-ok gate (mergebot.Ready), and a record that holds
 // no ci-ok leaves the pull request out for ci-ok (LeftOutCIOKNotPassed). So does one whose run of
-// ci-ok's job carries another name alone: ci.yaml posts `ci-ok (<why>)`, passing, where its run
-// tested nothing at the head, and contracts.NamesCIOK reads it as ci-ok's. The facts the test does
+// ci-ok's job carries another name alone: the old split ci.yaml posted `ci-ok (<route>)` on its
+// dispatch and staging routes, and contracts.NamesCIOK reads it as ci-ok's. The facts the test does
 // not hold to the gate, GitHub's mergeable answer, the delivery rank and the approval's carry, are
 // given as the gate needs them.
 func TestTheMergeBotTakesACIOKSuccessFromAfterTheEvidenceEndFromTheWindowsChecks(t *testing.T) {
@@ -37,8 +37,8 @@ func TestTheMergeBotTakesACIOKSuccessFromAfterTheEvidenceEndFromTheWindowsChecks
 			runs: []cievidence.CheckRun{{ID: 101, Name: "lint"}}},
 		{name: "the ci-ok job posted only qualified names", want: mergebot.Readiness{Reason: mergebot.LeftOutCIOKNotPassed},
 			runs: []cievidence.CheckRun{
-				{ID: 102, Name: "ci-ok (run 8 tests this head)"},
-				{ID: 103, Name: "ci-ok (not tested: the merge window holds this pull request)"},
+				{ID: 102, Name: "ci-ok (dispatch)"},
+				{ID: 103, Name: "ci-ok (staging)"},
 			}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
