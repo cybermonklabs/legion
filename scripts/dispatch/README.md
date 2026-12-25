@@ -72,8 +72,7 @@ opened: a person was asked to approve a design that an approved issue of another
 held. The second is each design gate step that an ancestor of another project opened: each
 comment or message whose first line is exactly `Design gate opened on an ancestor's approval.` and
 whose line `- The ancestor is KEY.` names an issue of another project than the one the post is on.
-That post is the daemon's `basisOpenedMessage`,
-a comment, or a message from a daemon before comments,
+A daemon that kept a design gate wrote that post, as a comment or, before comments, as a message,
 and its first spec reference is the root's own, so the census reads the ancestor from that line.
 
 ```bash
