@@ -180,6 +180,7 @@ func gatePullRequest(issue, head string, number int) mergewindow.PullRequest {
 func TestTheGateAnswerAtAHead(t *testing.T) {
 	t.Parallel()
 	ready, resultsNotPassed := mergebot.Readiness{Ready: true}, mergebot.Readiness{Reason: mergebot.LeftOutIssueResultsNotPassed}
+	checksNotRead := mergebot.Readiness{Reason: mergebot.LeftOutFactNotRead, Fact: mergebot.LeftOutFactChecks}
 	for _, row := range []struct {
 		name, verification, head string
 		number                   int
@@ -265,7 +266,7 @@ func TestTheGateAnswerAtAHead(t *testing.T) {
 				r.github.deliver(t, "acme/widgets", headCommit, completedRun(82, "lint", "success"))
 			}},
 		{name: "a check CI proves that names no branch, at a head whose CI record the gate cannot decide", verification: ciEachHeadVerification, head: headCommit,
-			want: resultsNotPassed, failing: []string{"c1"}, arrange: func(*testing.T, gateRig) {}},
+			want: checksNotRead, failing: []string{"c1"}, arrange: func(*testing.T, gateRig) {}},
 		{name: "a check CI proves that names no branch, at a head the gate reads no run at, after a push", verification: ciEachHeadVerification, head: headCommit,
 			want: resultsNotPassed, failing: []string{"c1"}, stale: &mergebot.StaleHead{Stored: newHeadCommit, Asked: headCommit},
 			arrange: func(t *testing.T, r gateRig) {
