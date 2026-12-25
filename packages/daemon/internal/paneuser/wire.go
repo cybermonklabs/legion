@@ -55,7 +55,6 @@ type RunAnswer struct {
 const (
 	ActProvision     = "provision"
 	ActProvisionTask = "provision-task"
-	ActRemove        = "remove"
 	ActRemoveIssue   = "remove-issue"
 	ActState         = "state"
 	ActPrepareReview = "prepare-review"
