@@ -114,7 +114,6 @@ func TestTheBaselineHoldsEachRefusedPairAtTheHead(t *testing.T) {
 	})
 }
 
-// If this test fails because it is brittle, delete it.
 func TestRefusalsAgreeWithTheRulesWriteMakes(t *testing.T) {
 	t.Parallel()
 	imports := func(paths ...string) string {
@@ -219,5 +218,48 @@ func TestRefusalsAgreeWithTheRulesWriteMakes(t *testing.T) {
 		if !refusing[kind] {
 			t.Errorf("write's rules refuse no import over the fixture by %s; want a fixture that refuses by each kind of rule", kind)
 		}
+	}
+}
+
+func TestRefusalExplanationDoesNotInferLibRestrictionFromMissingHolder(t *testing.T) {
+	t.Parallel()
+	file := dispatchDir + "/text/text.go"
+	root := writeRepo(t, moduleRepo(map[string]*moduleSpec{
+		"lib": {nil, []string{dispatchDir + "/text"}},
+	}, map[string]string{
+		file: "package text\n",
+		tables.EnvoyTree + "/internal/unclaimed/p.go": "package unclaimed\n",
+	}))
+	fsys := os.DirFS(root)
+	set, err := tables.ReadModules(fsys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pol, err := newPolicy(set, fsys, fixtureMod)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, imported := range []string{fixtureMod + "/internal/unclaimed", "example.com/external", "fmt"} {
+		t.Run(imported, func(t *testing.T) {
+			refused, err := pol.Refusals(file, imported)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if slices.Contains(refused, orderPrefix+"lib") {
+				t.Fatalf("Refusals(%q, %q) = %v; want no module-order refusal", file, imported, refused)
+			}
+			explanation := pol.explainRefusal(file, orderPrefix+"lib", imported)
+			if explanation.ownership != nil {
+				t.Fatal(explanation.ownership)
+			}
+			if !strings.Contains(explanation.why, "denied by this rule's import list") {
+				t.Errorf("the explanation is %q; want the rule's import list rather than an inferred import category", explanation.why)
+			}
+			for _, invented := range []string{"pgx", "net/http", "depends_on"} {
+				if strings.Contains(explanation.why+" "+explanation.fix, invented) {
+					t.Errorf("the explanation is %q, fix %q; an empty holder does not establish %q", explanation.why, explanation.fix, invented)
+				}
+			}
+		})
 	}
 }

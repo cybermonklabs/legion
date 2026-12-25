@@ -32,22 +32,25 @@ func (s *Set) Closure(module string) []string {
 }
 
 func (s *Set) OrderProblems() []Problem {
-	problems := s.edgeProblems()
+	problems := s.DependencyProblems()
 	problems = append(problems, s.claimProblems()...)
 	return append(problems, s.treeProblems(false)...)
 }
 
-// EdgeProblems returns the problems of the module order that a depends_on edge from the note of
-// module to the note of target would add, by the rules OrderProblems holds the notes to.
+// EdgeProblems reports the current invalid dependency order, or the problems after adding
+// module's dependency on target when the current order is valid.
 func (s *Set) EdgeProblems(module, target string) []Problem {
-	with := &Set{Modules: slices.Clone(s.Modules)}
+	if problems := s.DependencyProblems(); len(problems) > 0 {
+		return problems
+	}
+	with := *s
+	with.Modules = slices.Clone(s.Modules)
 	for i, m := range with.Modules {
 		if m.ID == module {
 			with.Modules[i].DependsOn = append(slices.Clone(m.DependsOn), "dispatch-"+target)
 		}
 	}
-	before := s.edgeProblems()
-	return slices.DeleteFunc(with.edgeProblems(), func(p Problem) bool { return slices.Contains(before, p) })
+	return with.DependencyProblems()
 }
 
 func (s *Set) ClaimsOfNoFile() []Claim {
@@ -119,7 +122,8 @@ func edgePath(edges map[string][]string, from, to string) []string {
 
 func notePath(id string) string { return ArchitectureDir + "/" + id + ".md" }
 
-func (s *Set) edgeProblems() []Problem {
+// DependencyProblems checks the module dependency graph independently of source and claim validity.
+func (s *Set) DependencyProblems() []Problem {
 	edges := s.moduleEdges()
 	var problems []Problem
 	for _, to := range edges["lib"] {

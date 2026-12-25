@@ -109,6 +109,19 @@ func requireFailure(t *testing.T, r checkResult, want ...string) {
 	}
 }
 
+func refusalHeader(file string, line int, rule, imported string) string {
+	return fmt.Sprintf("%s:%d: the rule %s refuses the import of %s", file, line, rule, imported)
+}
+
+func requireRefusal(t *testing.T, result checkResult, file string, line int, rule, imported, module string, want ...string) {
+	t.Helper()
+	want = append(want, refusalHeader(file, line, rule, imported))
+	if module != "" {
+		want = append(want, "The module "+module+" holds the file (note "+tables.ArchitectureDir+"/dispatch-"+module+".md)")
+	}
+	requireFailure(t, result, want...)
+}
+
 func committedLine(s section) string {
 	return fmt.Sprintf("%s: %s holds a line, and `go run ./cmd/dispatch-modules lint` fills that section in the copy it lints with", lintFile, s.name)
 }
@@ -415,7 +428,6 @@ func TestCheckNamesEachRefusedNoteSet(t *testing.T) {
 	})
 }
 
-// If this test fails because it is brittle, delete it.
 func TestCheckRefusesALineCommittedBetweenTheMarkers(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -480,7 +492,7 @@ func TestCheckHoldsTheBaselineToTheRefusedImports(t *testing.T) {
 	t.Parallel()
 	asks := `import _ "` + fixtureMod + `/internal/dispatch/asks"` + "\n"
 	refused := func(file string, line int, rule string) string {
-		return fmt.Sprintf("%s:%d: the rule %s refuses the import of %s/internal/dispatch/asks", file, line, rule, fixtureMod)
+		return refusalHeader(file, line, rule, fixtureMod+"/internal/dispatch/asks")
 	}
 	refusedByLib := func(file string, line int) string { return refused(file, line, "dispatch-module-order-lib") }
 	for _, tc := range []struct {
@@ -573,9 +585,8 @@ func TestCheckRefusalSaysWhereItIs(t *testing.T) {
 	mustWrite(t, root)
 	check, exact := checkBoth(t, root)
 	for _, result := range []checkResult{check, exact} {
-		requireFailure(t, result, file+":6: the rule dispatch-module-order-asks refuses the import of "+imported,
-			"The module asks holds the file (note "+tables.ArchitectureDir+"/dispatch-asks.md)", line, tables.EnvoyTree+"/"+baselineFile,
-			"cd packages/envoy && go run ./cmd/dispatch-modules check")
+		requireRefusal(t, result, file, 6, orderPrefix+"asks", imported, "asks",
+			line, tables.EnvoyTree+"/"+baselineFile, checkCommand)
 		if fix, last := strings.Index(result.stderr, edge), strings.Index(result.stderr, line); fix < 0 || last < fix {
 			t.Errorf("%s; want the fix %q before the baseline line %q", result, edge, line)
 		}
@@ -619,19 +630,20 @@ func TestCheckRefusalOffersOnlyAnEdgeTheOrderTakes(t *testing.T) {
 			move := "move the code that needs it into dispatch-" + tc.target
 			reaches := "or into a module whose depends_on reaches it"
 			status, stderr := runCommand(t, root, "check")
-			header := tc.file + ":3: the rule dispatch-module-order-" + tc.module + " refuses the import of " + imported
-			holder := "The module " + tc.module + " holds the file (note " + tables.ArchitectureDir + "/dispatch-" + tc.module + ".md)"
-			if status != 1 || !strings.Contains(stderr, header) || !strings.Contains(stderr, holder) || !strings.Contains(stderr, move) {
-				t.Fatalf("check exits %d: %s; want 1, naming %q, %q and the fix %q", status, stderr, header, holder, move)
-			}
+			requireRefusal(t, checkResult{status: status, stderr: stderr}, tc.file, 3, orderPrefix+tc.module, imported, tc.module, move)
 			if strings.Contains(stderr, reaches) != tc.reached {
 				t.Errorf("check: %s; want %q offered: %v", stderr, reaches, tc.reached)
 			}
 			if tc.refused == "" && !strings.Contains(stderr, edge) {
 				t.Errorf("check: %s; want the fix %q", stderr, edge)
 			}
-			if tc.refused != "" && (strings.Contains(stderr, edge) || !strings.Contains(stderr, tc.refused)) {
-				t.Errorf("check: %s; want no fix %q, and the order's refusal of that edge, %q", stderr, edge, tc.refused)
+			if tc.refused != "" {
+				if strings.Contains(stderr, edge) || !strings.Contains(stderr, tc.refused) {
+					t.Errorf("check: %s; want no fix %q, and the order's refusal of that edge, %q", stderr, edge, tc.refused)
+				}
+				if !strings.Contains(stderr, "adding dispatch-"+tc.target+" to depends_on would break the module order") {
+					t.Errorf("check: %s; want the rejected edge described as a consequence of adding it", stderr)
+				}
 			}
 			modules[tc.module].deps = append(modules[tc.module].deps, "dispatch-"+tc.target)
 			putFiles(t, root, moduleNotes(modules))
@@ -727,11 +739,7 @@ func TestCheckRefusalFixOfEachRulePasses(t *testing.T) {
 			mustWrite(t, root)
 			putFiles(t, root, map[string]string{tc.file: file(path.Base(path.Dir(tc.file)), tc.imported)})
 			status, stderr := runCommand(t, root, "check")
-			header := tc.file + ":3: the rule " + tc.rule + " refuses the import of " + tc.imported
-			holder := "The module " + tc.module + " holds the file (note " + tables.ArchitectureDir + "/dispatch-" + tc.module + ".md)"
-			if status != 1 || !strings.Contains(stderr, header) || !strings.Contains(stderr, holder) || !strings.Contains(stderr, tc.fix) {
-				t.Fatalf("check exits %d: %s; want 1, naming %q, %q and the fix %q", status, stderr, header, holder, tc.fix)
-			}
+			requireRefusal(t, checkResult{status: status, stderr: stderr}, tc.file, 3, tc.rule, tc.imported, tc.module, tc.fix)
 			if tc.dependsOn == nil && strings.Contains(stderr, "to depends_on in") {
 				t.Errorf("check: %s; want no depends_on edge offered", stderr)
 			}
