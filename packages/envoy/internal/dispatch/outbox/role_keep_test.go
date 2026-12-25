@@ -28,11 +28,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// keptCopies is every copy the stream holds on role's kept lane, in the order the drain walks
-// them: from the lane's first sequence on, one read by the lane's subject per copy, which is the read the
-// listener's handover makes (cmd/listener/role_keep.go, walkKeptRole). The drain reads the lane
-// by stream sequence and not by who wrote it, so a copy Dispatch's outbox kept is read here
-// exactly as one the listener kept.
 func keptCopies(t *testing.T, client *bus.Client, role string) []contracts.Envelope {
 	t.Helper()
 	ctx := testwait.Context(t)

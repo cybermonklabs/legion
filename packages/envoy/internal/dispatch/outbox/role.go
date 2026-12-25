@@ -1166,12 +1166,7 @@ func (h *keptHandovers) handed(role, holder string, seq uint64) {
 // notices through the durable, all of which the outbox's own grant covers (natsgrant.Dispatch),
 // and is what cmd/dispatch passes.
 type KeptLaneReader interface {
-	// NextStoredMessageAbove is the first message on subject at or after start, through the
-	// floored reader: a start floor does not admit is refused with bus.ErrBelowFloor, unsent
-	// (bus.Client.NextStoredMessageAbove).
 	NextStoredMessageAbove(ctx context.Context, floor streamfloor.Floor, subject string, start uint64) (bus.StoredMessage, error)
-	// CachedReadFloor is the stream's read floor within bounds, read within streamfloor.Reuse
-	// (bus.Client.CachedReadFloor).
 	CachedReadFloor(ctx context.Context, bounds streamfloor.Bounds) (streamfloor.Floor, error)
 	StoredMessageAt(ctx context.Context, seq uint64) (bus.StoredMessage, error)
 	// ReadKeptRoleCursor is role's drain cursor as the stream holds it, the zero cursor for a
@@ -1249,14 +1244,8 @@ func (b boundedKeptLanes) EnsureKeptNoticesDurable(ctx context.Context) error {
 // the lane in front of this one and would otherwise hold it back. The cursor is read first - a
 // lane no walk has written one for has none, and its first copy is the first past it
 // (bus.Client.ReadKeptRoleCursor) - and then the first copy stored after the further of the two,
-// which is this one when the lane holds nothing else unreached. That read goes through the
-// floored reader. A start below the read floor, or one more than a hop (streamfloor.Floor.Hop)
-// before the stream's end, which lies past the copy just kept, reads as a lane this copy does not
-// lead and sends no read: the claim or registration that started this handover also started a
-// listener drain of the lane, which reads it in order from the floor, so the copy waits at most
-// for that drain or the next sweep pass, where a read from there would walk every block up to it
-// under the stream's read lock. The copies carry no header of their own here, so the one found is
-// this copy when its dedupe key is item's:
+// which is this one when the lane holds nothing else unreached. The copies carry no header of
+// their own here, so the one found is this copy when its dedupe key is item's:
 // every writer of the lane stores the envelope as its sender sent it, under that key (keep,
 // keepRoleMessage). A copy no read can decode is not this one either - the lane takes the raw
 // role publishes the listener kept as well, and this copy was decoded to be sent - so it is a
