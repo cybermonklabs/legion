@@ -139,9 +139,10 @@ func TestTheConnectionBudgetRefusesARollWhoseTerminatingPodsPassIt(t *testing.T)
 // The instance's budget holds six pods with the lock watch's 1 and the census Job's 2 in every row.
 func TestTheConnectionBudgetCountsTheMigrateJobInTheRoll(t *testing.T) {
 	t.Parallel()
-	otherDatabases := 800 - 3 - (6*perPod + 3)
 	args := func(migrateStep bool, server int) *gcp.DispatchArgs {
-		args := connectionBudgetArgs(2, false, exampleConnectionBudget(server, otherDatabases))
+		budget := exampleConnectionBudget(server, 0)
+		budget.MaxConnections = 3 + 6*perPod + 3
+		args := connectionBudgetArgs(2, false, budget)
 		args.MigrateStep = migrateStep
 		return args
 	}
@@ -175,13 +176,17 @@ func TestTheConnectionBudgetCountsTheMigrateJobInTheRoll(t *testing.T) {
 // naming the role.
 func TestTheConnectionBudgetTakesABudgetForASecondRole(t *testing.T) {
 	t.Parallel()
-	otherDatabases := 800 - 3 - (5*perPod + 100 + 3)
+	const otherDatabases = 165
+	maxConnections := otherDatabases + 3 + 5*perPod + 100 + 3
 	withWorker := func(worker int) *gcp.DispatchConnectionBudgetArgs {
 		budget := exampleConnectionBudget(5*perPod, otherDatabases)
-		budget.Roles["worker"] = worker
+		budget.MaxConnections = maxConnections
+		if worker > 0 {
+			budget.Roles["worker"] = worker
+		}
 		return budget
 	}
-	alone, err := runDispatch(t, connectionBudgetArgs(2, false, exampleConnectionBudget(5*perPod, otherDatabases)), true)
+	alone, err := runDispatch(t, connectionBudgetArgs(2, false, withWorker(0)), true)
 	require.NoError(t, err)
 
 	args := connectionBudgetArgs(2, false, withWorker(100))
@@ -198,8 +203,8 @@ func TestTheConnectionBudgetTakesABudgetForASecondRole(t *testing.T) {
 
 	want := fmt.Sprintf("connectionBudget's roles and other processes can hold %[1]d connections, above the instance's budget of %[2]d: "+
 		"the server's new pods 2 × %[3]d + surge pods 1 × %[3]d + terminating pods 2 × %[3]d = %[4]d against roles.server %[4]d; "+
-		"on the instance, roles.server %[4]d + roles.worker 101 + migration-lock-watch 1 × 1 + census 1 × 2 = %[1]d against maxConnections 800 − otherDatabases %[5]d − 3 reserved by PostgreSQL = %[2]d; "+
-		"raise maxConnections, or lower a role's budget or another process's count or connections", 5*perPod+104, 5*perPod+103, perPod, 5*perPod, otherDatabases)
+		"on the instance, roles.server %[4]d + roles.worker 101 + migration-lock-watch 1 × 1 + census 1 × 2 = %[1]d against maxConnections %[6]d − otherDatabases %[5]d − 3 reserved by PostgreSQL = %[2]d; "+
+		"raise maxConnections, or lower a role's budget or another process's count or connections", 5*perPod+104, 5*perPod+103, perPod, 5*perPod, otherDatabases, maxConnections)
 	_, err = gcp.ResolveDispatch(connectionBudgetArgs(2, false, withWorker(101)))
 	require.EqualError(t, err, want)
 	requireInputError(t, err, "connectionBudget")

@@ -60,17 +60,11 @@ func TestWiredCIRecordReadersSeparateTheSettlersLookupFromMergeWindow(t *testing
 	}
 }
 
-func TestWindowJournalKeepsCompletionTimePastReconcileReadDeadline(t *testing.T) {
-	t.Parallel()
+func builtStartup(t *testing.T, boot bootConfig, client *bus.Client) *startupState {
+	t.Helper()
 	database := storetest.Open(t)
 	ctx := testwait.Context(t)
-	_, natsURL := testnats.Start(t)
-	listener := makeCIStateBucket(t, natsURL)
-	t.Cleanup(listener.StopWatch)
-	proxy := testnats.StartProxy(t, natsURL)
-	client := connectDispatchPublisher(t, natsURL, proxy.URL())
 	people := peoplestore.NewPgPeopleStore(database.Pool, testSigningKey, nil)
-	boot := bootConfig{IdentityHeader: "X-Test-Identity"}
 	identity := requestIdentityFor(boot, testSigningKey, people, nil, nil, nil)
 	broker := events.NewBroker()
 	documents := docs.New(docs.Deps{Store: database, Events: broker, Identity: identity})
@@ -79,7 +73,7 @@ func TestWindowJournalKeepsCompletionTimePastReconcileReadDeadline(t *testing.T)
 			t.Errorf("shut down documents: %v", err)
 		}
 	})
-	startup := startupState{
+	startup := &startupState{
 		ctx: ctx, boot: boot, database: database, natsClient: client, broker: broker, documentService: documents,
 		built: routes.AppContextOptions{
 			Store: database, People: people, SigningKey: testSigningKey, Identity: identity,
@@ -87,8 +81,20 @@ func TestWindowJournalKeepsCompletionTimePastReconcileReadDeadline(t *testing.T)
 		},
 	}
 	if !startup.buildAppContext() {
-		t.Fatal("application setup stopped before wiring the event reader")
+		t.Fatal("application setup stopped before it built the app context")
 	}
+	return startup
+}
+
+func TestWindowJournalKeepsCompletionTimePastReconcileReadDeadline(t *testing.T) {
+	t.Parallel()
+	_, natsURL := testnats.Start(t)
+	listener := makeCIStateBucket(t, natsURL)
+	t.Cleanup(listener.StopWatch)
+	proxy := testnats.StartProxy(t, natsURL)
+	client := connectDispatchPublisher(t, natsURL, proxy.URL())
+	startup := builtStartup(t, bootConfig{IdentityHeader: "X-Test-Identity"}, client)
+	ctx, database := startup.ctx, startup.database
 
 	const (
 		owner       = "acme"

@@ -639,7 +639,7 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
           ref={dialog.containerRef}
           role="dialog"
         >
-          <h2 className={`text-base font-semibold ${textPrimaryOnSurface}`}>New message</h2>
+          <h2 className={`text-xl font-semibold ${textPrimaryOnSurface}`}>New message</h2>
           {sent !== null ? (
             <SentOutcomes
               doneRef={doneRef}

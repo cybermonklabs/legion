@@ -199,6 +199,19 @@ func storeRequestWaitOr(bound time.Duration) time.Duration {
 	return bound
 }
 
+var sessionPullExpiresBuild string
+
+func sessionPullExpiresOptions() []bus.ConnectOption {
+	if sessionPullExpiresBuild == "" {
+		return nil
+	}
+	expires, err := time.ParseDuration(sessionPullExpiresBuild)
+	if err != nil || expires <= 0 {
+		panic("main.sessionPullExpiresBuild is " + strconv.Quote(sessionPullExpiresBuild) + ", which is no positive duration")
+	}
+	return []bus.ConnectOption{bus.WithPullExpires(expires)}
+}
+
 func warnIgnoredEnv(logger *logging.Logger, name string, reason string) {
 	value, set := os.LookupEnv(name)
 	if !set {
@@ -1504,7 +1517,7 @@ func main() {
 		consumers:       delivery,
 		registry:        registry,
 		sessions:        sessions,
-		suspendedRoster: os.Getenv("ENVOY_SUSPENDED_ROSTER") == "1",
+		suspendedRoster: cfg.SuspendedRoster,
 		known:           known,
 		checkCounters:   checkCounters,
 		legionAgents:    legionAgents,

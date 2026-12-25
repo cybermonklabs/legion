@@ -238,7 +238,7 @@ func loadWith(t *testing.T, values map[string]string) (Service, error) {
 	t.Helper()
 	t.Setenv("ENVOY_MACHINE_ID", "test-machine")
 	t.Setenv("NATS_URLS", "nats://127.0.0.1:4222")
-	for _, name := range []string{"ENVOY_NATS_REPLICAS", "ENVOY_STREAM_MAX_BYTES", "ENVOY_SESSION_MAX_AGE", "ENVOY_NOTIFICATIONS_RETENTION", ProfilePortEnvVar, RelayLogEnvVar, "ENVOY_LISTEN_HOST"} {
+	for _, name := range []string{"ENVOY_NATS_REPLICAS", "ENVOY_STREAM_MAX_BYTES", "ENVOY_SESSION_MAX_AGE", "ENVOY_NOTIFICATIONS_RETENTION", ProfilePortEnvVar, RelayLogEnvVar, "ENVOY_SUSPENDED_ROSTER", "ENVOY_LISTEN_HOST"} {
 		if value, ok := values[name]; ok {
 			t.Setenv(name, value)
 		} else {
@@ -391,6 +391,37 @@ func TestARelayLogSettingOutsideItsValuesRefusesStart(t *testing.T) {
 			_, err := loadWith(t, map[string]string{RelayLogEnvVar: value})
 			if want := fmt.Sprintf("invalid %s %q", RelayLogEnvVar, value); err == nil || !strings.Contains(err.Error(), want) {
 				t.Fatalf("Load error = %v, want a refusal naming %s and %q", err, RelayLogEnvVar, value)
+			}
+		})
+	}
+}
+
+// ENVOY_SUSPENDED_ROSTER is 1 for a listener that lists standing suspension marks when Dispatch
+// asks, and unset or empty for one that does not. Any other value refuses the start, as Dispatch
+// refuses it, so a value meant as on never runs as off.
+func TestASuspendedRosterSettingOutsideItsValuesRefusesStart(t *testing.T) {
+	// Not parallel: loadWith changes the process environment with t.Setenv.
+	for _, tc := range []struct {
+		name   string
+		values map[string]string
+		want   bool
+	}{
+		{"unset", nil, false},
+		{"empty", map[string]string{"ENVOY_SUSPENDED_ROSTER": ""}, false},
+		{"on", map[string]string{"ENVOY_SUSPENDED_ROSTER": "1"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			service, err := loadWith(t, tc.values)
+			if err != nil || service.SuspendedRoster != tc.want {
+				t.Fatalf("Load = SuspendedRoster %t, error %v; want %t and no error", service.SuspendedRoster, err, tc.want)
+			}
+		})
+	}
+	for _, value := range []string{"true", "on", "yes", "0", "off", " 1", "1 ", "2"} {
+		t.Run("ENVOY_SUSPENDED_ROSTER="+value, func(t *testing.T) {
+			_, err := loadWith(t, map[string]string{"ENVOY_SUSPENDED_ROSTER": value})
+			if want := fmt.Sprintf("invalid ENVOY_SUSPENDED_ROSTER %q", value); err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("Load error = %v, want a refusal naming ENVOY_SUSPENDED_ROSTER and %q", err, value)
 			}
 		})
 	}
