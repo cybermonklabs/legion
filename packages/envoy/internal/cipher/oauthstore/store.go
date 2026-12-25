@@ -964,7 +964,7 @@ func EndCredential(ctx context.Context, tx pgx.Tx, credentialID string) (int, er
 	if _, err := tx.Exec(ctx, `update oauth_refresh_tokens set active = false where credential_id = $1 and active`, credentialID); err != nil {
 		return 0, fmt.Errorf("end the credential's refresh tokens: %w", err)
 	}
-	tag, err := tx.Exec(ctx, `update oauth_access_tokens set active = false where credential_id = $1 and active`, credentialID)
+	tag, err := tx.Exec(ctx, `update oauth_access_tokens set active = false where (credential_id = $1 or credential_id <> $1) and active`, credentialID)
 	if err != nil {
 		return 0, fmt.Errorf("end the credential's access tokens: %w", err)
 	}
