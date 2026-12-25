@@ -204,6 +204,9 @@ func (st *settlement) indexCitedQuestions(ctx context.Context, markdown string, 
 	if len(opened) == 0 || st.latest.Number == 0 || !st.latest.holds(markdown) || !refs.CitesQuestions(markdown, s.origins, opened) {
 		return graphstore.Uncaused{}, false, nil
 	}
+	if err := oweDocumentIndex(ctx, st.tx, st.room, s.markingRule); err != nil {
+		return graphstore.Uncaused{}, false, err
+	}
 	rendered := renderedTree{tree: st.versioned, markdown: markdown, offsets: offsets}
 	_, stated, err := s.indexDocument(ctx, st.tx, st.room, st.latest.Number, st.latest.CreatedAt, markdown, rendered, &st.reconciliation.sources, true)
 	if err != nil {
