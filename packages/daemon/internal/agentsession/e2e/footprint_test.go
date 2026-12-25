@@ -224,7 +224,7 @@ func checkpointHistoryMemory(t *testing.T, m mode) {
 			for i, sid := range sessions {
 				pendingTurns[i] = client.prompt(sid, "e2e-resume: history-memory "+sid.String(), "")
 			}
-			deadline := time.NewTimer(testwait.Bounded(t, 5*time.Minute, memoryTeardown))
+			deadline := time.NewTimer(testwait.Bounded(t, 5*time.Minute, rigTeardown))
 			defer deadline.Stop()
 			var observed [turns]arrival
 			for i := range observed {
@@ -479,9 +479,9 @@ func (r *rig) measureReadSteps(c *client) {
 
 func stepOverheadDeep(t *testing.T, m mode) {
 	t.Helper()
-	r := newRig(t, m)
-	long, history := r.fixture(200, "--compressible-prefix")
+	r := newConfiguredRig(t, m, rigOptions{untilTeardown: true})
 	r.startAll()
+	long, history := r.fixture(200, "--compressible-prefix")
 	r.measureDeepSteps(r.dial(), long, history)
 }
 
@@ -495,7 +495,7 @@ func (r *rig) measureDeepSteps(c *client, long uuid.UUID, history int64) {
 	pairBarrier(t, "deep")
 	deep := r.stepsReadingAtMost(c, long, "e2e-short-steps", "short-steps", 50, history/10)
 	t.Logf("%s: 50 steps on 200 MiB of history: %s", r.mode, deep)
-	testwait.Eventually(t, "the deep session's lease to be released", func() bool { return r.heldLeases() == 0 })
+	testwait.WithinPolling(t, testwait.Bounded(t, testwait.DefaultSpan, rigTeardown), testwait.Poll, "the deep session's lease to be released", func() bool { return r.heldLeases() == 0 })
 	fresh := r.steps(c, freshID, "e2e-baseline-steps", "baseline-steps", 50)
 	t.Logf("%s: 50 steps on a new session: %s", r.mode, fresh)
 	if deep.bytesPerStep > 2*fresh.bytesPerStep+64<<10 {
@@ -805,7 +805,7 @@ func (r *rig) idleMemory(p *proc) int64 {
 
 func waitForMemoryCondition(t *testing.T, what string, ready func() bool) {
 	t.Helper()
-	testwait.WithinPolling(t, testwait.Bounded(t, time.Minute, memoryTeardown), testwait.Poll, what, ready)
+	testwait.WithinPolling(t, testwait.Bounded(t, time.Minute, rigTeardown), testwait.Poll, what, ready)
 }
 
 func (r *rig) memoryWithToolsHeld(p *proc, n int) int64 {

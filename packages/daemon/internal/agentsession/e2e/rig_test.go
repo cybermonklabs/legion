@@ -149,13 +149,14 @@ type rig struct {
 	sessions []uuid.UUID
 }
 
-const memoryTeardown = 3 * time.Second
+const rigTeardown = 3 * time.Second
 
 type rigOptions struct {
-	memoryTest   bool
-	memorySpan   time.Duration
-	idlePressure bool
-	wrapModel    func(string) string
+	memoryTest    bool
+	memorySpan    time.Duration
+	untilTeardown bool
+	idlePressure  bool
+	wrapModel     func(string) string
 }
 
 func newRig(t *testing.T, m mode) *rig {
@@ -166,13 +167,13 @@ func newRig(t *testing.T, m mode) *rig {
 func newConfiguredRig(t *testing.T, m mode, opts rigOptions) *rig {
 	t.Helper()
 	var ctx context.Context
-	if opts.memoryTest {
+	if opts.memoryTest || opts.untilTeardown {
 		span := opts.memorySpan
 		if span == 0 {
 			span = 5 * time.Minute
 		}
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(context.Background(), testwait.Bounded(t, span, memoryTeardown))
+		ctx, cancel = context.WithTimeout(context.Background(), testwait.Bounded(t, span, rigTeardown))
 		t.Cleanup(cancel)
 	} else {
 		ctx = testwait.Context(t)
