@@ -46,15 +46,18 @@ export const WorkflowRunReportReceiptSchema = z.object({
   status: z.enum(["accepted", "applied", "returned", "historical"]),
   verdict: z.string().optional(),
   commit: z.string().optional(),
+  rating: z.number().int().nullish(),
+  rating_reason: z.string().nullish(),
   return_to: z.number().int().positive().optional(),
   failed_tasks: z.array(z.string()).optional(),
+  pull_request: z.object({ repository: z.string(), number: z.number().int().positive() }).optional(),
   reason: z.string().optional(),
   handoff_id: z.uuid().optional(),
   handoff_version: z.number().int().positive().optional(),
   write_recipients: WriteRecipientsSchema.optional(),
 } satisfies Record<keyof Receipt, z.ZodType>);
 
-export type WorkflowRunReportReceipt = Receipt;
+export type WorkflowRunReportReceipt = z.output<typeof WorkflowRunReportReceiptSchema>;
 
 type Mutual<Written, Declared> = [Written] extends [Declared]
   ? [Declared] extends [Written]
@@ -62,13 +65,19 @@ type Mutual<Written, Declared> = [Written] extends [Declared]
     : false
   : false;
 
+type JSONProperties<T> = T extends readonly (infer Item)[]
+  ? JSONProperties<Item>[]
+  : T extends object
+    ? { [Key in keyof T]: JSONProperties<Exclude<T[Key], undefined>> }
+    : T;
+
 type EverySchemaAgrees<Agreements extends readonly true[]> = Agreements;
 
 export type WorkflowRunReportSchemasAgreeWithTheDocument = EverySchemaAgrees<
   [
-    Mutual<z.output<typeof WorkflowRunReportReceiptSchema>, Receipt>,
-    Mutual<z.output<typeof WriteRecipientsSchema>, WriteRecipients>,
-    Mutual<z.output<typeof WriteRecipientSchema>, WriteRecipient>,
-    Mutual<z.output<typeof WriteRecipientAttemptSchema>, WriteRecipientAttempt>,
+    Mutual<JSONProperties<WorkflowRunReportReceipt>, Receipt>,
+    Mutual<JSONProperties<z.output<typeof WriteRecipientsSchema>>, WriteRecipients>,
+    Mutual<JSONProperties<z.output<typeof WriteRecipientSchema>>, WriteRecipient>,
+    Mutual<JSONProperties<z.output<typeof WriteRecipientAttemptSchema>>, WriteRecipientAttempt>,
   ]
 >;

@@ -60,10 +60,13 @@ The three share one module, which pins their dependency versions, and one image;
   When a check fails, the write records which confirmed checks still owe a report and joins overlapping rounds before returning the named work.
   The snapshot, take and confirmation read only the stored issue facts.
 
-- A launch's report receipt survives expiry of its HTTP request key.
-  A proven worker may submit its exact bound report while the daemon is unavailable.
-  A historical receipt records a late report from a closed task or retired task launch without advancing the plan.
-  Existing step plans keep their launch and report semantics.
+- A Legion launch has one initial report receipt.
+  A correction names its returned predecessor and has its own receipt.
+  An exact retry returns its original receipt in its current disposition after retirement or expiry of an HTTP request key.
+  A proven worker session may submit its bound report while its daemon is unavailable.
+  A correctly bound late report from a closed task or retired task launch creates a historical receipt without advancing the plan.
+  Accepting a report does not certify its work.
+  Older daemons and plugins keep using the legacy handoff and step records.
 
 - Dispatch, not the daemon, posts the `merge-window` check; its conflict questions go to `cmd/merge-window`, which has no authentication of its own, so its deployment admits Dispatch's pods alone.
 

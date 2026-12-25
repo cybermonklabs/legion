@@ -1,6 +1,9 @@
 {
   "additionalProperties": false,
   "properties": {
+    "admission": {
+      "$ref": "#/components/schemas/WorkflowAdmissionFacts"
+    },
     "attempts": {
       "items": {
         "$ref": "#/components/schemas/TaskAttempt"
@@ -10,6 +13,12 @@
     "checks": {
       "items": {
         "$ref": "#/components/schemas/TaskCheckSet"
+      },
+      "type": "array"
+    },
+    "children": {
+      "items": {
+        "$ref": "#/components/schemas/WorkflowChildSnapshot"
       },
       "type": "array"
     },
@@ -34,8 +43,21 @@
     "issue": {
       "type": "string"
     },
+    "labeled": {
+      "type": "boolean"
+    },
     "open": {
       "type": "boolean"
+    },
+    "parent": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/WorkflowParentTask"
+        },
+        {
+          "type": "null"
+        }
+      ]
     },
     "plan": {
       "anyOf": [
@@ -63,6 +85,9 @@
       "format": "int64",
       "type": "integer"
     },
+    "status": {
+      "type": "string"
+    },
     "tasks": {
       "items": {
         "$ref": "#/components/schemas/TaskSlot"
@@ -71,6 +96,11 @@
     }
   },
   "required": [
+    "status",
+    "labeled",
+    "parent",
+    "children",
+    "admission",
     "plan"
   ],
   "type": "object"
