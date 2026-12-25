@@ -149,7 +149,6 @@ go_test(
         "//packages/envoy/internal/cipher/wire",
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/ciphertoken/ciphertokentest",
-        "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dpopproof",
         "//packages/envoy/internal/fold",
         "//packages/envoy/internal/metrics",

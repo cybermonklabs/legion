@@ -98,7 +98,7 @@ func TestSourceUsesTagManifest(t *testing.T) {
 	}{
 		{"leak-check-v68", true, false},
 		{"leak-check-v69", true, true},
-		{"leak-check-v70", true, true},
+		{"leak-check-v72", true, true},
 		{"leak-check-v69", false, true},
 	} {
 		t.Run(fmt.Sprintf("%s/config=%t", tc.tag, tc.config), func(t *testing.T) {
