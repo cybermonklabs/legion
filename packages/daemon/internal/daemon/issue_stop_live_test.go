@@ -125,11 +125,8 @@ func TestAStoppedTreeStaysStoppedAcrossARestartAndItsRootsResumeUntilEachIssuesO
 	}
 	architect := r.worker(claim.RoleArchitect)
 	architect.attach(lastLaunch(t, r.rt, architect.token))
-	spec := r.specs[root]
-	r.person(http.MethodPost, "/api/v1/artifacts/"+spec+"/reviews", map[string]any{"state": "approved"}, http.StatusCreated, nil)
-	if status, body := r.d.request(http.MethodPost, "/legion/v1/gates/register", map[string]any{
-		"grantId": architect.grant(), "issue": root, "artifactId": spec, "version": 1}, false); status != http.StatusOK {
-		t.Fatalf("register_gate of the resumed %s = %d %s, want 200", root, status, body)
+	if stands := r.firstStep(); stands == phase.Done {
+		t.Fatalf("%s after its architect registered its gate again stands at done, want its tree running", root)
 	}
 	if testwait.Holds(5*time.Second, 100*time.Millisecond, func() bool {
 		return len(launchesOf(r.rt, childArchitect.token)) > 0 || len(launchesOf(r.rt, grandchildArchitect.token)) > 0 ||
