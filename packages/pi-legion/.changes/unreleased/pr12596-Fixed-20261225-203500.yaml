@@ -1,0 +1,5 @@
+kind: Fixed
+body: Keep the skill-scenario rig's URL redaction and service preflight checks aligned with the shared PostgreSQL URL helper's TLS-password and ambiguous-authority refusals, without depending on diagnostic wording or validation order.
+time: 2026-12-25T20:35:00Z
+custom:
+    Issue: pr12596

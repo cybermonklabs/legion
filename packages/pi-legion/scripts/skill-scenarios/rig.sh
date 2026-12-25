@@ -363,11 +363,11 @@
 #                                 (postgres://<user>:<password>@<host>:<port>/<database>), never
 #                                 a key=value connection string: services_up refuses one, since
 #                                 the batch can take a password out of a URL alone. It must hold
-#                                 no sslpassword parameter, a client key's passphrase, its key
-#                                 percent-decoded as safe_url decodes it (`%73slpassword=` is
-#                                 `sslpassword=`): services_up refuses one, since pg_sql takes
-#                                 only the password out of the URL it gives psql, and every user
-#                                 of this machine can read psql's arguments. It must be the
+#                                 no sslpassword parameter, a client key's passphrase, with its
+#                                 key percent-decoded (`%73slpassword=` is `sslpassword=`):
+#                                 services_up and the shared URL helper refuse one because
+#                                 pg_sql has no separate transport for that passphrase.
+#                                 It must be the
 #                                 Postgres on this machine: services_up reads the URL with
 #                                 require_loopback_env (scripts/e2e/lib/loopback-dsn.sh) before
 #                                 anything connects to it or the batch writes the URL anywhere,
@@ -1589,7 +1589,7 @@ given_services() {
 }
 
 safe_url() {
-  local url scheme rest user='' kept='' param key
+  local url scheme rest user='' kept='' param
   local -a params=()
   case $1 in
   postgres://* | postgresql://*) ;;
@@ -1613,9 +1613,7 @@ safe_url() {
     ;;
   esac
   for param in "${params[@]}"; do
-    key=${param%%=*}
-    printf -v key '%b' "${key//%/\\x}"
-    [ "$key" = sslpassword ] || kept+="&$param"
+    kept+="&$param"
   done
   printf '%s://%s%s%s\n' "$scheme" "$user" "$rest" "${kept:+?${kept#&}}"
 }
@@ -1701,7 +1699,7 @@ services_up() {
       key=${param%%=*}
       printf -v key '%b' "${key//%/\\x}"
       [ "$key" != sslpassword ] ||
-        fail "SKILL_SCENARIOS_POSTGRES_URL holds an sslpassword parameter, a client key's passphrase, whose value this line does not print: pg_sql takes only the password out of the URL it gives psql, so psql's arguments, which every user of this machine can read, would hold the passphrase"
+        fail "SKILL_SCENARIOS_POSTGRES_URL holds an sslpassword parameter, a client key's passphrase, whose value this line does not print: pg_sql has no separate transport for that passphrase"
     done
     pg_url_without_password "$SKILL_SCENARIOS_POSTGRES_URL" >/dev/null ||
       fail "SKILL_SCENARIOS_POSTGRES_URL is a URL pg-url.sh refuses, for the reason on the line above: pg_sql and safe_url take its password out with pg-url.sh, so the batch could neither reach that server nor name it"
