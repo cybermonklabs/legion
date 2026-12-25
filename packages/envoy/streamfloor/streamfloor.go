@@ -30,6 +30,9 @@ const (
 	// Reuse is how long a Cache serves a floor: a floor read Reuse ago lies below the floor read
 	// now by what the stream stored since, so a read it admits walks at most that much more.
 	Reuse = 5 * time.Minute
+	// HopReads is how many reads share the stream's newest Bounds.Bytes: the share one read by
+	// subject may walk past its start is Bytes/HopReads, about 1 MB with the default bounds.
+	HopReads = 300
 )
 
 // Bounds are how much of the stream's newest messages a read above the floor may walk: those
@@ -62,6 +65,9 @@ type Floor struct {
 	// At is the store time of the message at Seq, zero when the stream no longer holds it or held
 	// no message at the read.
 	At time.Time
+	// Hop is how many sequences past its start one read by subject may walk: Bounds.Bytes over
+	// HopReads by the stream's mean message size at the read, at least 1.
+	Hop uint64
 }
 
 // Admits reports whether a read that names a subject may start at start: at or above the floor,
@@ -108,7 +114,7 @@ func Read(ctx context.Context, r Reader, b Bounds) (Floor, error) {
 	if err != nil {
 		return Floor{}, fmt.Errorf("streamfloor: read the stream's state: %w", err)
 	}
-	floor := Floor{Stream: state.Stream, First: state.First}
+	floor := Floor{Stream: state.Stream, First: state.First, Hop: hop(state, b.Bytes)}
 	if state.Last == 0 || state.Messages == 0 || state.LastTime.IsZero() {
 		floor.Seq = max(state.First, 1)
 		return floor, nil
@@ -147,6 +153,14 @@ func ByteBound(state State, maxBytes uint64) (uint64, bool) {
 		return 0, false
 	}
 	return state.Last + 1 - within, true
+}
+
+func hop(state State, maxBytes uint64) uint64 {
+	share := maxBytes / HopReads
+	if state.Messages == 0 || state.Bytes == 0 {
+		return max(share, 1)
+	}
+	return max(share/max(state.Bytes/state.Messages, 1), 1)
 }
 
 // Cache keeps the floor each Bounds last read, for Reuse. The zero Cache is empty.

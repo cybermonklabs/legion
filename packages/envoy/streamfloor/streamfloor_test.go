@@ -102,11 +102,13 @@ func TestTheFloorIsTheLaterOfTheWindowAndTheByteBound(t *testing.T) {
 		want   Floor
 	}{
 		{name: "the window is later", bounds: Bounds{Window: 100 * time.Second, Bytes: 1_000_000},
-			want: Floor{Stream: "s", First: 1, Seq: 900, At: time.Unix(9_900, 0)}},
+			want: Floor{Stream: "s", First: 1, Seq: 900, At: time.Unix(9_900, 0), Hop: 1}},
 		{name: "the byte bound is later", bounds: Bounds{Window: 900 * time.Second, Bytes: 200_000},
-			want: Floor{Stream: "s", First: 1, Seq: 901, At: time.Unix(9_901, 0)}},
+			want: Floor{Stream: "s", First: 1, Seq: 901, At: time.Unix(9_901, 0), Hop: 1}},
 		{name: "the whole stream fits the bytes", bounds: Bounds{Window: 900 * time.Second, Bytes: 5_000_000},
-			want: Floor{Stream: "s", First: 1, Seq: 100, At: time.Unix(9_100, 0)}},
+			want: Floor{Stream: "s", First: 1, Seq: 100, At: time.Unix(9_100, 0), Hop: 8}},
+		{name: "a hop is 6,000,000 bytes over 300 reads, of 2,000-byte messages", bounds: Bounds{Window: 900 * time.Second, Bytes: 6_000_000},
+			want: Floor{Stream: "s", First: 1, Seq: 100, At: time.Unix(9_100, 0), Hop: 10}},
 	} {
 		got, err := Read(t.Context(), thousandStream(), row.bounds)
 		if err != nil || got != row.want {
