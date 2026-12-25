@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/subjectforms"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/streamfloor"
 	"github.com/sjawhar/legion/daemon/internal/alertline"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -107,6 +108,10 @@ type ConsumerSpec struct {
 	Names consumernames.Mode
 
 	Connect func(ctx context.Context, name string) (*nats.Conn, error)
+
+	// ReadFloor are the bounds of the read floor of the consumers' stored-message reads by subject,
+	// streamfloor.Default when zero.
+	ReadFloor streamfloor.Bounds
 }
 
 type RetryLater struct {
@@ -493,6 +498,9 @@ func (c *Consumers) ReconcilePosition(ctx context.Context) (DispatchConsumerPosi
 type GitHubCatchUp struct {
 	CaughtUp bool
 	Waiting  uint64
+	// BelowFloor is an answer of not caught up because the first message after the GitHub
+	// consumer's ack floor lies below the read floor, where no read may reach.
+	BelowFloor bool
 }
 
 func (c *Consumers) GitHubCaughtUp(ctx context.Context, through int64) (GitHubCatchUp, error) {
