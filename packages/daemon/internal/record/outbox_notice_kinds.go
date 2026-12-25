@@ -51,7 +51,6 @@ const (
 	SlotFreeNotice            NoticeKind = "slot-free"
 	TodoNotice                NoticeKind = "todo"
 	TickNotice                NoticeKind = "tick"
-	ParkedDecisionNotice      NoticeKind = "parked-decision"
 	UpdateStalledNotice       NoticeKind = "update-stalled"
 	AgentQuestionNotice       NoticeKind = "agent-question"
 	ProviderErrorsNotice      NoticeKind = "provider-errors"

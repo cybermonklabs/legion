@@ -25,6 +25,7 @@ questions, approve the spec, and review the pull request. Everything happens in
 ## Hand an issue to Legion
 
 1. Open the issue in Dispatch and add the label **`legion`** from the issue header.
+
 2. For a new issue in `triage`, the daemon sets it to `todo` when you add the label.
    To restart a root in `backlog` or `icebox`, set it to **`todo`** yourself.
    An answer or spec approval leaves its status unchanged.
@@ -202,11 +203,12 @@ When its last check closes, the issue's ordinary close removes any remaining pod
   way finishes what it was doing. To keep Legion off it for good, also take the `legion` label off.
   Taking the label off alone does not stop a tree at work, but a root that waits on a person then
   leaves the workflow (`phase: done`).
-- **To run it again**, set the root back to `todo` with the label on. Its architect reads the
-  decisions Legion kept. If the issue's work merged, `todo` starts one next change of the
-  issue instead ([The close](/legion/legion/concepts/#the-close)). A closed issue
-  whose record shows no merge waits while Legion looks for its merge. To run its tree again, set it
-  to `backlog`, then `todo`, from the dashboard: that confirms that its work never merged.
+
+- **To run it again**, set the root back to `todo` with the label on.
+  Its architect reads the decisions in Dispatch.
+  If the issue's work merged, `todo` starts a new change ([The close](/legion/legion/concepts/#the-close)).
+  A closed issue with no recorded merge waits while Legion looks for its merge.
+  Set it to `backlog`, then `todo`, to confirm that its work never merged and restart the tree.
 - **To close it without a change**, tell the architect at the design gate that no change is needed;
   it closes the issue with that reason. You can also close the issue yourself from the dashboard.
 

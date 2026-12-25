@@ -638,13 +638,11 @@ re-admission, whatever its architect's claim reads.
 on an approval that Dispatch records as a person's, or on Dispatch's carry of one
 ([The design gate](/legion/legion/concepts/#the-design-gate)). Dispatch records an approval as a
 person's when its actor is of kind `user` with an id and its review is of kind `person`. A review
-whose record holds no kind reads as `person`, the default of Dispatch's column. Any other approval
-opens no gate and ends no step's wait on an ancestor's approval. For each
-such approval the daemon writes the info line `intake: an approval Dispatch does not record as a
-person's opens nothing`: once when it applies the approval's event, and once for each of its own
-reads of Dispatch that shows the approval. Those reads are `register_gate`'s, the gate seed's, the
-pending-basis seed's, the read of a re-parented root's new parent, the design news, and the read
-of an issue's Verification document that the judge of its close makes. The line has these fields:
+whose record holds no kind reads as `person`, the default of Dispatch's column.
+Any other approval opens no gate and ends no step's wait on an ancestor's approval.
+For each such approval the daemon writes the info line `intake: an approval Dispatch does not record as a person's opens nothing`: once when it applies the approval's event, and once for each of its own reads of Dispatch that shows the approval.
+Those reads are `register_gate`'s, the gate seed's, the pending-basis seed's, the read of a re-parented root's new parent, the design news, and the read of an issue's Verification document that the judge of its close makes.
+The line has these fields:
 
 - `issue` and `artifact`: the issue and the document that the review is on.
 - `version`: the version of the document that the review is of.
@@ -721,33 +719,8 @@ A failed read drops nothing: the delivery fails with `read the Dispatch event ba
 
 Keep the `legion` label and set the root to `todo`.
 A person's answer or approval does not change the root's status or notify the controller.
-For a tree Legion already ran, the next architect task names the decisions the daemon kept.
-On a first start, the architect reads the issue's decisions in Dispatch.
-
-The log names the issue and root when the daemon keeps a decision for the next architect start:
-`workflow: a person's decision is kept for the next architect start` for an answer to an ask, and `outbox decision kept for the next architect start` for a spec review.
-A decision it does not keep logs `workflow: a session's decision is not kept`, `workflow: a decision is not kept because its root is back in the workflow`, or a line that starts `outbox decision not kept:` and gives the reason.
-A copy of a decision that an older build queued for the controller finishes with `outbox controller notice finished without a publish: the controller no longer receives parked decisions`.
-The decision follows the issue if the issue moves to another tree.
-An approval or a changes request that the person has replaced does not appear in the task.
-If a start does not deliver its task, the decision stays available to the next start or to the architect that now owns the issue.
-
-- `supervise: the root of this task's tree has no architect to hear it; the task stays pending`: the root has no architect to take the task.
-  The daemon sends it at the next start.
-- `supervise: this held task is written again as the record stands at this send, without any item
-  that is no longer this tree's to tell now`, or `supervise: nothing this held task named is this
-  tree's to tell now; it is retired rather than sent`: while the task waited, the record moved under
-  what it named, and the send writes it again from the record as it stands then.
-  It drops an item for reasons such as these: the person's later word superseded it; the step's
-  gate now stands open while it holds the kept approval it named, opened by the person's approval
-  or by an ancestor's approval while the gate keeps the person's apart, so no approval is owed for
-  it; the step of the kept approval it named was told open and a newer version of its document
-  still owes Dispatch's digest, so the send withholds that approval and keeps it for the tree's
-  next start or ready, which names it once the digest reports the approval not current; the
-  deployment no longer gates the step of that approval; or it was decided on an issue that left
-  this tree. A rewrite can also drop nothing, where the kept approval it names is now named at a
-  later version of its document. What left is owed to the tree it stands in now, whose architect
-  is written a catch-up naming it at once; nothing to do.
+Dispatch keeps the answer on the issue.
+The next architect reads it there after the root restarts.
 
 ## An agent keeps failing
 
@@ -1065,13 +1038,12 @@ What brings a root's architect back depends on where its tree stands:
 - **Its tree runs and does not linger:** wait for the daemon's start. The daemon relaunches the
   architect on the session it kept, or on a new one once supervise's `forgetSession` has dropped
   that, with fresh budgets, and the tree carries on at the generation and phase it stands at.
-- **Its root is parked or lingers**:
-  leave the claim as it is. The tree's re-admission retries
-  it at a new generation; a retry by hand would run it outside the admission cap, and it would be
-  sent no catch-up. To restart the tree by hand, write
-  the same pair, each at the `last_seq` of a reading made right before it: the `backlog` write
-  moves the root's `last_seq`, and so do the tree's roles as they stop, so read it again before the
-  `todo`, once `legion state` shows the root's claims stopped.
+
+- **Its root is parked or lingers:** leave the claim as it is.
+  The tree's re-admission restarts the architect at a new generation.
+  A retry by hand would run it outside the admission cap, without a catch-up.
+  For the operator commands below, read `last_seq` before each write.
+  Wait until `legion state` shows the root's claims stopped before you read the sequence for `todo`.
   On a root whose work merged, the pair starts one next change of it instead.
 
   ```sh

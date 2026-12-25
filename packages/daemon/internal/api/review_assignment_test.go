@@ -315,7 +315,7 @@ func TestAnAssignmentRacingATreeReadmissionIsRefused(t *testing.T) {
 				return err
 			}
 			_, err = records.ClearTreeGeneration(ctx, tx, "LEGION-208", root.Generation,
-				func(context.Context, pgx.Tx, string, record.KeptDecisions, []record.QueuedChanges) error { return nil })
+				func(context.Context, pgx.Tx, string, []record.QueuedChanges) error { return nil })
 			return err
 		})
 	}

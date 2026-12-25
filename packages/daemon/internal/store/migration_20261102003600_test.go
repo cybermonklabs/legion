@@ -44,9 +44,7 @@ func TestEveryQueuedStatusRowCarriesItsKindAfter20261102003600(t *testing.T) {
 		}
 	}
 
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	migrateThrough(t, store, 20261102003600)
 
 	for _, row := range rows {
 		var payload []byte

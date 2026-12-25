@@ -252,11 +252,6 @@ func (r *personHandoverRig) keepsNoApprovalFrom(key string, kept record.KeptDeci
 	if kept.Approved >= from {
 		t.Fatalf("the start task of %s after its re-admission keeps the approval %+v, want no approval of its document at version %d or later", key, kept.KeptApproval, from)
 	}
-	for _, decision := range kept.Decisions {
-		if decision.Ref == "dispatch://"+key+"/spec" && (decision.Decision == record.DecisionDesignApproved || decision.Decision == record.DecisionCarriedGateOpened) {
-			t.Fatalf("the start task of %s after its re-admission keeps the decision %+v, want no approval of its own document kept", key, decision)
-		}
-	}
 }
 
 type stayingOptions struct {
@@ -1091,12 +1086,15 @@ func testPendingBasisExistingTrees(t *testing.T) {
 	r.registerOn(onBacklog.basisRun)
 	r.pendingRegistered(onBacklog.basisRun, onBacklog.ask, phase.Admitted)
 	r.handovers.hold(onBacklog.parent.Key, 1)
-	r.approve(onBacklog.parent.PrimaryArtifactID)
-	started := r.launchedArchitect(onBacklog.parent.Key)
+	approval := r.approve(onBacklog.parent.PrimaryArtifactID)
+	r.applied(r.newestEvent(onBacklog.parent.Key, "artifact.approved", func(e scratchEvent) bool { return e.version() == approval.Version }))
 	r.openedOnBasis(onBacklog.root, onBacklog.parent, 1, onBacklog.basisVersion)
+	r.notQueued(onBacklog.parent.Key, "backlog", 0)
+	r.setStatus(onBacklog.parent.Key, "todo")
+	started := r.launchedArchitect(onBacklog.parent.Key)
 	r.restsOn(onBacklog.parent.Key, onBacklog.root.Key, phase.Planning)
-	t.Logf("the person's approval of %s on the backlog opened %s and admitted %s, whose architect holds its start task %s of generation %d while %s rests on it",
-		onBacklog.parent.Key, onBacklog.root.Key, onBacklog.parent.Key, started.ID, started.Generation, onBacklog.root.Key)
+	t.Logf("approval of %s in backlog opened the basis of %s; the person's move to todo started %s's architect with task %s",
+		onBacklog.parent.Key, onBacklog.root.Key, onBacklog.parent.Key, started.ID)
 }
 
 func testPendingBasisRecoveryAndRegistration(t *testing.T) {
@@ -1117,17 +1115,21 @@ func testPendingBasisRecoveryAndRegistration(t *testing.T) {
 	r.pendingRegistered(restarted.basisRun, restarted.ask, phase.Admitted)
 	r.d.stop()
 	downApproval := r.approve(restarted.parent.PrimaryArtifactID)
-	dropped := drop.count()
+	event := r.newestEvent(restarted.parent.Key, "artifact.approved", func(e scratchEvent) bool { return e.version() == downApproval.Version })
+	mark := catchUpMark(restarted.parent.Key, r.record(restarted.parent.Key).Generation, event.Seq)
+	if r.processed("dispatch", event.factID()) || r.processed(catchUpSource, mark) {
+		t.Fatalf("the daemon recorded %s with its process stopped", event.factID())
+	}
 	drop.arm(func(fact intake.Fact) bool {
 		artifact, ok := fact.(intake.DispatchArtifact)
 		return ok && artifact.ArtifactID == restarted.parent.PrimaryArtifactID && artifact.Kind == intake.DispatchArtifactApproved && artifact.Version == downApproval.Version
 	})
 	rebindHeldPorts(t, &r.cfg)
 	r.boot()
-	testwait.Eventually(t, "the consumer to deliver and drop the person's approval of "+restarted.parent.Key, func() bool { return drop.count() == dropped+1 })
-	r.applied(r.newestEvent(restarted.parent.Key, "artifact.approved", func(e scratchEvent) bool { return e.version() == downApproval.Version }))
+	testwait.Eventually(t, "boot catch-up to record the person's approval of "+restarted.parent.Key,
+		func() bool { return r.processed(catchUpSource, mark) })
+	r.applied(event)
 	r.openedOnBasis(restarted.root, restarted.parent, 1, restarted.basisVersion)
-	t.Logf("the boot's pending-basis read opened %s on the approval the consumer dropped", restarted.root.Key)
 
 	window := r.pendingWorld([]string{"Reservoir level gauge", "Upland water security"}, pendingOptions{place: ancestorLive})
 	held.hold(window.root.Key, record.OutboxKindPendingBasisSeed)

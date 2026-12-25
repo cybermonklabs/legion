@@ -1,11 +1,8 @@
 package workflow
 
 import (
-	"bytes"
 	"context"
-	"log/slog"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -183,14 +180,12 @@ const (
 	handsOverParkedAtTheMerge = "LEGION-210"
 	handsOverWorking          = "LEGION-211"
 	handsOverGeneration       = 7
-	handsOverMergeReadyRef    = "dispatch://LEGION-209/ask/ask-1"
-	handsOverWorkingRef       = "dispatch://LEGION-211/ask/ask-2"
 )
 
 func TestLingerHandsOver(t *testing.T) {
 	t.Parallel()
 	t.Run("a parked root hands over the member whose merge nothing else will make", func(t *testing.T) {
-		pool, logged, apply := handsOverFixture(t)
+		pool, apply := handsOverFixture(t)
 		apply("a-person-parks-the-root", intake.DispatchIssue{Key: handsOverRoot, ResolvedRepo: "sjawhar/legion", Seq: 2,
 			Type: "issue.updated", Status: "backlog", Title: "root", Rank: "U"})
 		recordTheStatusAMoveShows(t, pool, handsOverRoot, "backlog")
@@ -207,15 +202,6 @@ func TestLingerHandsOver(t *testing.T) {
 		if carried == nil || carried.Phase != phase.Merging || !carried.CarriesRun() {
 			t.Fatalf("the handed-over member = %+v, want it still in merging carrying its run: its new tree resumes the phase it stood in", carried)
 		}
-		want := []string{
-			`level=INFO msg="workflow: the tree closed owing a person's decision; it goes to the architect of the child this close handed to Legion" ` +
-				`ref=` + handsOverMergeReadyRef + ` root=` + handsOverRoot + ` issue=` + handsOverMergeReady + ` where="kept for its issue's tree"`,
-			`level=WARN msg="workflow: the tree closed while it still owed a person's decision to an architect" ` +
-				`ref=` + handsOverWorkingRef + ` root=` + handsOverRoot + ` issue=` + handsOverWorking + ` where="kept for its issue's tree"`,
-		}
-		if got := closeDecisionLines(t, logged); !slices.Equal(got, want) {
-			t.Fatalf("the close wrote\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
-		}
 		retired := superviseRequests(t, pool, "tree_close")
 		for _, kept := range []string{handsOverParkedAtTheMerge, handsOverWorking} {
 			for _, role := range claim.Roles {
@@ -231,7 +217,7 @@ func TestLingerHandsOver(t *testing.T) {
 	})
 
 	t.Run("a done root hands over every member whose status is in the workflow", func(t *testing.T) {
-		pool, logged, apply := handsOverFixture(t)
+		pool, apply := handsOverFixture(t)
 		apply("a-person-closes-the-root", intake.DispatchIssue{Key: handsOverRoot, ResolvedRepo: "sjawhar/legion", Seq: 2,
 			Type: "issue.closed", Status: "done", Title: "root", Rank: "U"})
 		recordTheStatusAMoveShows(t, pool, handsOverRoot, "done")
@@ -244,15 +230,6 @@ func TestLingerHandsOver(t *testing.T) {
 		}
 		if got := handoverFences(t, pool); !slices.Equal(got, []string{handsOverMergeReady, handsOverWorking}) {
 			t.Fatalf("hand-over fences = %v, want both members in the workflow, whatever phase each stands in", got)
-		}
-		want := []string{
-			`level=INFO msg="workflow: the tree closed owing a person's decision; it goes to the architect of the child this close handed to Legion" ` +
-				`ref=` + handsOverMergeReadyRef + ` root=` + handsOverRoot + ` issue=` + handsOverMergeReady + ` where="kept for its issue's tree"`,
-			`level=INFO msg="workflow: the tree closed owing a person's decision; it goes to the architect of the child this close handed to Legion" ` +
-				`ref=` + handsOverWorkingRef + ` root=` + handsOverRoot + ` issue=` + handsOverWorking + ` where="kept for its issue's tree"`,
-		}
-		if got := closeDecisionLines(t, logged); !slices.Equal(got, want) {
-			t.Fatalf("the close wrote\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 		}
 	})
 
@@ -297,13 +274,12 @@ func TestLingerHandsOver(t *testing.T) {
 	})
 }
 
-func handsOverFixture(t *testing.T) (*pgxpool.Pool, *bytes.Buffer, func(id string, fact intake.Fact) intake.Result) {
+func handsOverFixture(t *testing.T) (*pgxpool.Pool, func(id string, fact intake.Fact) intake.Result) {
 	t.Helper()
 	pool := migratedPool(t)
 	now := time.Date(2026, 11, 4, 4, 0, 0, 0, time.UTC)
-	logged := &bytes.Buffer{}
 	engine := New(record.NewStore(), Config{Project: "LEGION", Linger: time.Hour, ProductionCheckBound: 48 * time.Hour,
-		Clock: func() time.Time { return now }}, slog.New(slog.NewTextHandler(logged, nil)), testCore)
+		Clock: func() time.Time { return now }}, nil, testCore)
 	rootKey := handsOverRoot
 	seedAt(t, pool, record.Issue{Key: handsOverRoot, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: handsOverRoot, Project: "LEGION", Title: "root", Phase: phase.Planning, Generation: handsOverGeneration,
@@ -329,17 +305,7 @@ func handsOverFixture(t *testing.T) (*pgxpool.Pool, *bytes.Buffer, func(id strin
 		seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: member.key, Repo: "sjawhar/legion",
 			Number: member.number, Branch: "legion/" + member.key, HeadSHA: "head-" + member.key, Failing: []string{}})
 	}
-	seedHandsOverDecision(t, pool, handsOverMergeReady, handsOverMergeReadyRef, now)
-	seedHandsOverDecision(t, pool, handsOverWorking, handsOverWorkingRef, now.Add(-time.Minute))
-	return pool, logged, applyFacts(t, pool, engine)
-}
-
-func seedHandsOverDecision(t *testing.T, pool *pgxpool.Pool, issue, ref string, at time.Time) {
-	t.Helper()
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		return record.NewStore().AddParkedDecision(context.Background(), tx, record.ParkedDecision{Issue: issue, Ref: ref,
-			Decision: record.DecisionAskAnswered, Actor: "user:alice", At: at})
-	})
+	return pool, applyFacts(t, pool, engine)
 }
 
 func assertLingersToItsClose(t *testing.T, pool *pgxpool.Pool, root string) {
@@ -348,18 +314,6 @@ func assertLingersToItsClose(t *testing.T, pool *pgxpool.Pool, root string) {
 	if err := pool.QueryRow(context.Background(), "select linger_until is not null from issues where key = $1", root).Scan(&lingering); err != nil || !lingering {
 		t.Fatalf("%s lingers = %v, %v; want its tree lingering to its close", root, lingering, err)
 	}
-}
-
-func closeDecisionLines(t *testing.T, logged *bytes.Buffer) []string {
-	t.Helper()
-	var lines []string
-	for _, line := range strings.Split(strings.TrimSpace(logged.String()), "\n") {
-		if !strings.Contains(line, "a person's decision") {
-			continue
-		}
-		lines = append(lines, line[strings.Index(line, "level="):])
-	}
-	return lines
 }
 
 func TestALateLabelledTodoAgainstACancelledHandoverKeepsTheNewerRecord(t *testing.T) {

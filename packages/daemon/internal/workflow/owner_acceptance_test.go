@@ -171,10 +171,10 @@ func TestAHandOverCatchUpTellsTheOwnersUntoldStep(t *testing.T) {
 			}
 			seedIdleOwner(t, pool, root.Key, root.Key)
 			engine := engineAt(stepClock.Add(time.Hour))
+			engine.cfg.Steps = []record.DesignStep{record.DesignStepSpec}
 			records := record.NewStore()
 			applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-				return records.AddParkedDecision(ctx, tx, record.ParkedDecision{Issue: root.Key, Ref: "dispatch://" + root.Key + "/ask/ask-1",
-					Decision: record.DecisionAskAnswered, Actor: "user:alice", At: stepClock})
+				return records.KeepReadmittedApproval(ctx, tx, root.Key, record.KeptApproval{Step: record.DesignStepSpec, Approved: 2, Latest: 3})
 			})
 			applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
 				stored, err := records.Issue(ctx, tx, root.Key)
@@ -185,7 +185,7 @@ func TestAHandOverCatchUpTellsTheOwnersUntoldStep(t *testing.T) {
 			})
 			claimed := noticesOf(t, pool, root.Key, "catch-up")
 			if len(claimed) != 1 || claimed[0].CatchUp == nil || claimed[0].CatchUp.Kept == nil {
-				t.Fatalf("the catch-up before the hand-over is %+v, want one that claims the kept decision", claimed)
+				t.Fatalf("the catch-up before the hand-over is %+v, want one that claims the readmitted approval", claimed)
 			}
 			var from int64
 			if err := pool.QueryRow(t.Context(), `select id from outbox where kind = $1 and issue = $2 and payload->>'kind' = 'catch-up'`,
@@ -197,7 +197,7 @@ func TestAHandOverCatchUpTellsTheOwnersUntoldStep(t *testing.T) {
 				return engine.HandOverKept(ctx, tx, from, stepClock.Add(time.Hour))
 			})
 			if caught := noticesOf(t, pool, root.Key, "catch-up"); len(caught) != 1 || caught[0].CatchUp == nil || caught[0].CatchUp.Kept == nil {
-				t.Fatalf("the hand-over left the catch-ups %+v, want one that names the kept decision", caught)
+				t.Fatalf("the hand-over left the catch-ups %+v, want one that names the readmitted approval", caught)
 			}
 			told := ownerSteps(t, pool, root.Key)
 			run := record.NoticeStep{Task: "default", Kind: "step", Place: 5, Starts: 1}

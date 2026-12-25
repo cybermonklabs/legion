@@ -12,7 +12,7 @@ import (
 )
 
 func (e *Engine) ClearGeneration(ctx context.Context, tx pgx.Tx, issue record.Issue, now time.Time) error {
-	emptied, err := e.store.ClearGeneration(ctx, tx, issue, e.forgetSuperseded)
+	emptied, err := e.store.ClearGeneration(ctx, tx, issue, e.dropSupersededChanges)
 	if err != nil {
 		return err
 	}
@@ -26,7 +26,7 @@ func (e *Engine) ClearGeneration(ctx context.Context, tx pgx.Tx, issue record.Is
 }
 
 func (e *Engine) ClearTreeGeneration(ctx context.Context, tx pgx.Tx, tree string, generation uint64, now time.Time) error {
-	emptied, err := e.store.ClearTreeGeneration(ctx, tx, tree, generation, e.forgetSuperseded)
+	emptied, err := e.store.ClearTreeGeneration(ctx, tx, tree, generation, e.dropSupersededChanges)
 	if err != nil {
 		return err
 	}
@@ -64,14 +64,6 @@ func (e *Engine) rereadLinks(ctx context.Context, tx pgx.Tx, issue string) error
 		}
 	}
 	return nil
-}
-
-func (e *Engine) forgetSuperseded(ctx context.Context, tx pgx.Tx, tree string, owed record.KeptDecisions,
-	queued []record.QueuedChanges) error {
-	if _, err := ForgetSuperseded(ctx, tx, e.store, e.cfg.Steps, tree, owed); err != nil {
-		return err
-	}
-	return e.dropSupersededChanges(ctx, tx, tree, queued)
 }
 
 func (e *Engine) dropSupersededChanges(ctx context.Context, tx pgx.Tx, tree string, queued []record.QueuedChanges) error {

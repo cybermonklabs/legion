@@ -594,10 +594,9 @@ wait on you is no reason for the controller to label or admit anything: a root y
 handed to Legion takes its place through the waiting line.
 
 To restart a root in `backlog` or `icebox`, set it to `todo` with its `legion` label still on.
-An answer or approval leaves its status unchanged. If Legion ran the root before, its next
-architect task names the saved decision. If it has never run, the architect reads the answer
-from Dispatch when it starts. If the approval no longer covers the spec, the architect requests
-approval of the current version.
+An answer or approval leaves its status unchanged.
+The next architect reads the answer in Dispatch.
+If the approval no longer covers the spec, the architect requests approval of the current version.
 
 An agent failure does not park its issue. The workflow can restart the agent at its current step;
 see [Supervision](#supervision) for the restart limit and how to request a retry.
@@ -636,7 +635,9 @@ This includes delivery-rank cues: a project update is read on Dispatch's global 
 An empty global-log page cannot confirm a missing event beyond its safe horizon, so the daemon retries without recording the cue as processed.
 A gate opens only on an approval that Dispatch records as a person's, or on Dispatch's carry of one.
 Dispatch records an approval as a person's when a `user` with an id gives it as a review of kind `person`: a person who approves at the browser, or an agent session that approves with that person's credential.
-An approval by an agent session with its own credential, by a GitHub App or by nobody, and a plan review's approval open no gate and end no step's wait on an ancestor's approval. The daemon logs each one ([An approval that opened no gate](/legion/legion/troubleshooting/#an-approval-that-opened-no-gate)).
+An approval by an agent session using its own credential, by a GitHub App or by nobody opens no gate and ends no wait for an ancestor's approval.
+A plan review's approval does neither.
+The daemon logs each one ([An approval that opened no gate](/legion/legion/troubleshooting/#an-approval-that-opened-no-gate)).
 
 `gates.design` is a list, so a deployment can ask for more than one document of the root issue: `criteria` is the issue's Verification document, and `spec` its primary document.
 The daemon keeps one gate record for each step listed, and the tree starts only once each of them is open on a person's approval, of its own document or of an ancestor's; each closes on its own document alone, on its next version or, where Dispatch sends a digest verdict, on Dispatch's verdict for that document.

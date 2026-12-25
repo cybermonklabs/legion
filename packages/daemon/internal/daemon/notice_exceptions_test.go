@@ -10,7 +10,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -599,71 +598,6 @@ func TestANoticeToAnArchitectStoppedWithItsFinishedTreeIsNotSentAgain(t *testing
 					delivered, outboxRows(t, pool), logged.String())
 			}
 		})
-	}
-}
-
-func TestAStoppedTreesSpecDecisionReportKeepsTheDecisionOnce(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	pool := isolatedOutboxPool(t)
-	records := record.NewStore()
-	noticeTree(t, pool, records, true)
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	architectClaimOn(t, sup, "LEGION-1", supervise.StateSuspended, "ses_arch")
-	var logged bytes.Buffer
-	registerProjectControllerAs(t, pool.Config().ConnString(), "legion", "ses_controller")
-	publisher := &holderPublisher{}
-	publisher.holds(legionController, "ses_controller")
-	keptAt := time.Now().UTC().Truncate(time.Microsecond)
-	clock := keptAt
-	now := func() time.Time { return clock }
-	runner := &outbox{log: slog.New(slog.NewTextHandler(&logged, nil)), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup,
-		project: "legion", now: now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: now}
-	notice := record.Notice{Kind: "design-approved", Version: 3, Actor: "user:alice", Ref: "dispatch://LEGION-1/spec"}
-	assertKeptOnce := func(stage string) {
-		t.Helper()
-		var marked int
-		if err := pool.QueryRow(ctx, `select count(*) from processed_events where source = 'parked-decision' and event_id = 'legion-outbox:78'`).Scan(&marked); err != nil {
-			t.Fatalf("count the processed events: %v", err)
-		}
-		if marked != 1 {
-			t.Fatalf("after %s: %d processed marks for the original key, want one", stage, marked)
-		}
-		kept := keptDecisions(t, pool, records, "LEGION-1")
-		if len(kept) != 1 || kept[0].Ref != notice.Ref || kept[0].Decision != record.DecisionDesignApproved ||
-			kept[0].Version != 3 || kept[0].Actor != notice.Actor || !kept[0].At.Equal(keptAt) {
-			t.Fatalf("after %s: kept %+v, want the approval at %s", stage, kept, keptAt)
-		}
-		assertNoControllerDecisionCopies(t, pool)
-		if _, delivered := publisher.snapshot(); len(delivered) != 0 {
-			t.Fatalf("after %s: delivered %+v, want no publication", stage, delivered)
-		}
-	}
-	for _, id := range []string{"evt-exception", "evt-again"} {
-		report := laneReport{id, "delivery_failed", architectTopic(t, "LEGION-1"), "design-approved on LEGION-1", notice, "legion-outbox:78", "ses_arch"}
-		if err := runner.rehold(ctx, report.envelope(t)); err != nil {
-			t.Fatalf("rehold %s: %v", id, err)
-		}
-		if got := queuedNotices(t, pool); len(got) != 0 {
-			t.Fatalf("after %s: queued %v, want no copy", id, got)
-		}
-		assertKeptOnce(id)
-		clock = clock.Add(time.Minute)
-	}
-	logged.Reset()
-	copied := notice
-	copied.Resends, copied.ResendOf = 1, 78
-	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-1", copied, now()))
-	if err := runner.RunOnce(ctx); err != nil {
-		t.Fatalf("run the copy queued before the close: %v", err)
-	}
-	assertKeptOnce("the queued copy")
-	if rows := outboxRows(t, pool); rows != 0 {
-		t.Fatalf("after the queued copy: %d outbox rows, want none", rows)
-	}
-	replayed := textLines(logged.String(), `msg="outbox decision handled before under this key"`)
-	if !slices.ContainsFunc(replayed, func(line string) bool { return strings.Contains(line, "key=legion-outbox:78") }) {
-		t.Fatalf("log %q; want the copy logged as handled before under the original key", logged.String())
 	}
 }
 

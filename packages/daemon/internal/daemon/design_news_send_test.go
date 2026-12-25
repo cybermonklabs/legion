@@ -46,7 +46,7 @@ func newNewsRig(t *testing.T) *newsRig {
 		phase phase.Phase
 	}{{newsRoot, phase.Implementing}, {newsReviewed, phase.Reviewing}, {newsTested, phase.Testing}, {newsAdmitted, phase.Admitted}} {
 		issue := record.Issue{Key: member.key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-			Project: heldTaskProject, Tree: newsRoot, Title: member.key, Phase: member.phase, Generation: 1, Status: "in_progress",
+			Project: "LEGION", Tree: newsRoot, Title: member.key, Phase: member.phase, Generation: 1, Status: "in_progress",
 			Rank: string(rune('A' + i)), LastDispatchSeq: 1}
 		if member.key != newsRoot {
 			issue.Parent = &root

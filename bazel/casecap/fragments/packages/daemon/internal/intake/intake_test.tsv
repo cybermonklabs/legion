@@ -268,7 +268,6 @@
 ["TestOpenConsumersRefusesAServerThatSkipsAFilter"]	300
 ["TestOpenConsumersRefusesASpecWithNoReaderOfDispatchEvents"]	300
 ["TestOpenConsumersRefusesAZeroRepository"]	300
-["TestPrepareArtifactReadiesAReviewEventBeforeItIsApplied"]	300
 ["TestRankCuesAreReadBackBeforeTheyApply"]	300
 ["TestRankProjectFiltersKeepAnIssueOnlyDurablesPosition"]	300
 ["TestRankRevisionIsReadFromAnIssueEvent"]	300
@@ -277,8 +276,6 @@
 ["TestStaleEntryRefusalsNameAZeroEntryAsNoRun"]	300
 ["TestStatusChangeOfReadsTheEventsDispatchWrites"]	300
 ["TestStatusChangeOfRefusesAnEventItCannotDecode"]	300
-["TestStatusChangedAfterIsTheFirstLaterIssueEventOfAnotherStatus"]	300
-["TestStatusChangedAfterRefusesAnEventItCannotDecode"]	300
 ["TestStreamSourcesAreCheckedByType"]	300
 ["TestTheAnswerLoopsOwnReplyIsNoFact"]	300
 ["TestTheBootNarrowsTheDispatchConsumerToTheIssueEvents"]	300

@@ -826,7 +826,7 @@ func (a *lookIDAgent) busy(prompt shimwire.Prompt) {
 }
 
 func busyAnswer(prompt shimwire.Prompt) shimwire.Response {
-	return shimwire.Response{ID: prompt.ID, Command: shimwire.TypePrompt, Success: false, Error: keptBusyRefusal, Code: shimwire.CodeSessionBusy}
+	return shimwire.Response{ID: prompt.ID, Command: shimwire.TypePrompt, Success: false, Error: busyPromptReason, Code: shimwire.CodeSessionBusy}
 }
 
 func (a *lookIDAgent) refuse(prompt shimwire.Prompt) {

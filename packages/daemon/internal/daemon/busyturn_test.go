@@ -11,11 +11,17 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
+
+const busyPromptReason = "Agent is already processing. Use steer() or followUp() to queue messages, or wait for completion."
+
+var busyPrompt = &stream.RefusedError{Command: shimwire.TypePrompt, Reason: busyPromptReason, Outcome: runtime.OutcomeAgentBusy}
 
 func aliveObservation(m *supervise.Machine) supervise.RuntimeObservation {
 	return supervise.RuntimeObservation{Observation: runtime.Observation{Locator: *m.Claim().Locator, Kind: runtime.Alive, At: time.Now()}}
@@ -46,7 +52,7 @@ func TestABusyRecordedTurnHoldsNoOtherClaimsTaskAndEndsEitherWay(t *testing.T) {
 			testerConn := fake.NewConn()
 			tester, waiting := rig.ready(claim.RoleTester, testerConn)
 
-			implementerConn.FailPrompt(keptBusy)
+			implementerConn.FailPrompt(busyPrompt)
 			implementerConn.SetStreaming(true)
 			if err := writing.Handle(rig.ctx, supervise.RequestDeliver{Claim: implementer, Task: "implement the plan", ID: "outbox:1",
 				Phase: phase.Implementing, Generation: 1}); err != nil {
@@ -103,7 +109,7 @@ func TestABusyRecordedClaimIsNotBackstopped(t *testing.T) {
 	}
 	conn := fake.NewConn()
 	conn.SetStreaming(true)
-	conn.FailPrompt(keptBusy)
+	conn.FailPrompt(busyPrompt)
 	rig.sup.deps.Conns.(*fake.Conns).Register(idle.Token, conn)
 
 	if err := m.Handle(context.Background(), supervise.RequestDeliver{Claim: idle.Token, Task: "work the phase", ID: "outbox:3"}); err != nil {
@@ -157,7 +163,7 @@ func TestABusyRecordedClaimIsNotReleasedAsIdle(t *testing.T) {
 	}
 
 	conn := fake.NewConn()
-	conn.FailPrompt(keptBusy)
+	conn.FailPrompt(busyPrompt)
 	rig.sup.deps.Conns.(*fake.Conns).Register(rig.token, conn)
 	queued := rig.queuedBy(t, func() {
 		if err := rig.machine.Handle(ctx, aliveObservation(rig.machine)); err != nil {

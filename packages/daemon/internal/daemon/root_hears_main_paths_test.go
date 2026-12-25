@@ -95,6 +95,14 @@ type mainPathRig struct {
 	tick      int
 }
 
+type directClaimTestStore struct{ *store.Store }
+
+func (s directClaimTestStore) AdmitClaim(ctx context.Context, c supervise.Claim) (supervise.Claim, error) {
+	return c, s.PutClaim(ctx, c)
+}
+
+func (directClaimTestStore) CheckLaunch(context.Context, supervise.Claim) error { return nil }
+
 func newMainPathRig(t *testing.T, wired bool) *mainPathRig {
 	t.Helper()
 	ctx := context.Background()
@@ -104,7 +112,7 @@ func newMainPathRig(t *testing.T, wired bool) *mainPathRig {
 	admission := admit.New(records, engine, 1, mainPathProject, quietLogger())
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	trees := outboxTreeStore(t, pool, mainPathRoot)
-	sup.deps.Store = keptClaimStore{Store: trees}
+	sup.deps.Store = directClaimTestStore{Store: trees}
 	asked := &rootHearsCalls{}
 	if wired {
 		sup.deps.RootHears = asked.wrap((&workflowRuntime{pool: pool, records: records}).rootHears)
@@ -162,18 +170,6 @@ func (r *mainPathRig) admitPass() {
 	r.t.Helper()
 	r.tick++
 	r.apply(fmt.Sprintf("tick-%d", r.tick), intake.ControllerTick{})
-}
-
-func (r *mainPathRig) decide(ask string) string {
-	r.t.Helper()
-	ref := fmt.Sprintf("dispatch://%s/ask/%s", r.key, ask)
-	r.apply("ask-answered:"+ask, intake.DispatchAskClosed{Key: r.key, Ask: ask, Kind: record.AskQuestion, State: "answered",
-		Actor: alice, Mark: record.EventMark{Seq: r.nextSeq()}})
-	kept := keptDecisions(r.t, r.pool, r.records, r.key)
-	if len(kept) != 1 || kept[0].Ref != ref {
-		r.t.Fatalf("kept after a person answered %s = %#v, want the one decision kept for %s's next start", ask, kept, r.key)
-	}
-	return ref
 }
 
 func (r *mainPathRig) park() {
@@ -344,17 +340,17 @@ var mainPaths = []mainPath{
 
 func freshAdmissionPath(r *mainPathRig) string {
 	r.put(r.waitingRoot())
-	ref := r.decide(mainPathAsk)
+	firstTask := workflow.ArchitectFreshTreeLabel
 	r.admitPass()
 	if got := r.issue(); got.Status != "in_progress" || got.Generation != 1 {
 		r.t.Fatalf("the admitted root = %+v, want generation 1 running", got)
 	}
 	r.runStarts()
-	if pending := r.machine().Claim().Pending; pending == nil || !strings.Contains(pending.Task, ref) {
-		r.t.Fatalf("the architect's pending task = %#v, want the start's task naming %s", pending, ref)
+	if pending := r.machine().Claim().Pending; pending == nil || !strings.Contains(pending.Task, firstTask) {
+		r.t.Fatalf("the architect's pending task = %#v, want a fresh-tree start", pending)
 	}
 	r.bringUp()
-	return ref
+	return firstTask
 }
 
 func readmissionPath(r *mainPathRig) string {
@@ -365,14 +361,14 @@ func readmissionPath(r *mainPathRig) string {
 	r.takeTheTask()
 	r.park()
 	r.runSuspend()
-	ref := r.decide(mainPathAsk)
+	readmittedTask := workflow.ArchitectReadmittedLabel
 	r.handBack()
 	r.runStarts()
-	if pending := r.machine().Claim().Pending; pending == nil || !strings.Contains(pending.Task, ref) {
-		r.t.Fatalf("the resumed architect's pending task = %#v, want the re-admission's task naming %s", pending, ref)
+	if pending := r.machine().Claim().Pending; pending == nil || !strings.Contains(pending.Task, readmittedTask) {
+		r.t.Fatalf("the resumed architect's pending task = %#v, want a readmission start", pending)
 	}
 	r.bringUp()
-	return ref
+	return readmittedTask
 }
 
 func answeredResumePath(r *mainPathRig) string {
@@ -469,13 +465,12 @@ func TestARootThatMainsCodeResumesGetsItsTaskWithRootHearsWired(t *testing.T) {
 	t.Run("a task of a parked root is held, then superseded by the start of the root's next run", func(t *testing.T) {
 		rig := newMainPathRig(t, true)
 		rig.put(rig.waitingRoot())
-		ref := rig.decide(mainPathAsk)
 		rig.admitPass()
 		rig.runStarts()
 		rig.park()
 		rig.bringUp()
 		pending := rig.machine().Claim().Pending
-		if pending == nil || !strings.Contains(pending.Task, ref) || !pending.DeliveredAt.IsZero() {
+		if pending == nil || pending.Generation != 1 || !pending.DeliveredAt.IsZero() {
 			t.Fatalf("the parked root's task = %#v, want it pending and unsent on the ready claim", pending)
 		}
 		if got := rig.prompts(); len(got) != 0 {
@@ -495,7 +490,7 @@ func TestARootThatMainsCodeResumesGetsItsTaskWithRootHearsWired(t *testing.T) {
 		rig.runStarts()
 		prompts := rig.prompts()
 		if len(prompts) != 1 || prompts[0].DeliveryID == pending.ID ||
-			!strings.Contains(prompts[0].Message, workflow.ArchitectFreshTreeLabel+" 2") || strings.Contains(prompts[0].Message, ref) {
+			!strings.Contains(prompts[0].Message, workflow.ArchitectFreshTreeLabel+" 2") {
 			t.Fatalf("after the re-admission the architect was prompted %+v, want generation 2's own task alone, not the held task %s",
 				prompts, pending.ID)
 		}
@@ -515,22 +510,6 @@ func TestARootThatMainsCodeResumesGetsItsTaskWithRootHearsWired(t *testing.T) {
 			if !call.hears {
 				t.Fatalf("RootHears answered no for %#v after the root was admitted again, want yes", call)
 			}
-		}
-		kept := keptDecisions(t, rig.pool, rig.records, rig.key)
-		if len(kept) != 1 || kept[0].Ref != ref || kept[0].HeldBy.Claim != "" || kept[0].ClaimedBy == 0 {
-			t.Fatalf("%s keeps %#v, want %s held by no delivery and claimed by the catch-up that names it", rig.key, kept, ref)
-		}
-		named := false
-		for _, row := range catchUpRows(t, rig.pool, rig.key) {
-			payload, err := record.DecodeOutboxPayload(row)
-			if err != nil {
-				t.Fatalf("decode the catch-up %d of %s: %v", row.ID, rig.key, err)
-			}
-			notice, ok := payload.(record.Notice)
-			named = named || (ok && row.ID == kept[0].ClaimedBy && notice.CatchUp != nil && strings.Contains(notice.CatchUp.Decided, ref))
-		}
-		if !named {
-			t.Fatalf("no catch-up of %s claims and names %s, want the one the re-admission's start wrote", rig.key, ref)
 		}
 	})
 }

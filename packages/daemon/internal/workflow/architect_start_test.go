@@ -92,13 +92,7 @@ func approvedSpec() map[record.DesignStep]record.DesignGate {
 		record.DesignStepSpec: {Issue: "LEGION-208", Step: record.DesignStepSpec, LatestVersion: 1, ApprovedVersion: new(1)}}
 }
 
-const decidedOnTheTree = "While nobody in LEGION-208's tree could hear it, a person decided on the tree: " +
-	"dispatch://LEGION-208/spec (design-approved by user:alice). Read each before you continue."
-
-func childDecision() record.KeptDecisions {
-	return record.KeptDecisions{Decisions: []record.DecisionMark{{Ref: "dispatch://LEGION-209/ask/ask-1",
-		At: time.Unix(0, 0).UTC(), Issue: "LEGION-209", Decision: record.DecisionAskAnswered, Actor: "user:alice"}}}
-}
+const decidedOnTheTree = "A person approved version 2 of the primary document, and the primary document is now at version 5."
 
 func TestTheArchitectTaskOfEachShape(t *testing.T) {
 	t.Parallel()
@@ -763,7 +757,7 @@ func TestTheArchitectTaskIsNoneForARootPastAdmitted(t *testing.T) {
 	}
 }
 
-func TestTheArchitectTaskNamesAKeptDecisionFirstInEveryShape(t *testing.T) {
+func TestTheArchitectTaskNamesTheReadmittedApprovalFirstInEveryShape(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name  string
@@ -787,11 +781,7 @@ func TestTheArchitectTaskNamesAKeptDecisionFirstInEveryShape(t *testing.T) {
 
 func TestNarrowingARootsArchitectTaskKeepsItsShape(t *testing.T) {
 	t.Parallel()
-	stays := childDecision()
-	decided, _ := KeptDecisionsTask(KeptGates{}, specGated, "LEGION-208", stays)
-	if decided == "" {
-		t.Fatal("the kept decisions name nothing, so the narrowing has nothing to pin")
-	}
+	decided := decidedOnTheTree
 	for _, tc := range []struct {
 		name  string
 		start ArchitectStart
@@ -845,8 +835,7 @@ const heldEntry int64 = 3
 
 func TestNarrowingARootsArchitectTaskThatMovedOnDropsTheInstruction(t *testing.T) {
 	t.Parallel()
-	stays := childDecision()
-	decided, _ := KeptDecisionsTask(KeptGates{}, specGated, "LEGION-208", stays)
+	decided := decidedOnTheTree
 	moved := ArchitectStart{Root: rootAt(phase.Planning), Gate: record.TreeGate{Steps: specGated}}
 	if got := NarrowRootTask(moved, heldEntry, decided); got != decided {
 		t.Fatalf("the narrowed task of a root now in planning = %q, want the kept decisions' own text %q", got, decided)

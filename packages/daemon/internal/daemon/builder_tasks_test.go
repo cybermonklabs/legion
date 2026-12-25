@@ -342,8 +342,12 @@ func theArchitectsStartNamesNoPhase(r *builderRig) {
 	r.boot(builderWaitingRoot, claim.RoleArchitect)
 
 	start := r.heldTask(builderWaitingRoot, claim.RoleArchitect)
-	if ref := fmt.Sprintf("dispatch://%s/ask/%s", builderWaitingRoot, ask); start.Phase != "" || !strings.Contains(start.Task, ref) {
-		r.t.Fatalf("the architect holds %+v, want admission's start naming %s and no phase", start, ref)
+	ref := "dispatch://" + builderWaitingRoot + "/ask/" + ask
+	if start.Phase != "" || !strings.Contains(start.Task, builderWaitingRoot+" is yours and its tree is open at generation 1") {
+		r.t.Fatalf("the architect holds %+v, want admission's fresh start and no phase", start)
+	}
+	if strings.Contains(start.Task, ref) {
+		r.t.Fatalf("the architect's start names the parked answer %s; want the architect to read it in Dispatch", ref)
 	}
 	r.wantSent(builderWaitingRoot, claim.RoleArchitect, start.ID)
 }

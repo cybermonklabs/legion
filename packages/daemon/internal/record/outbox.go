@@ -240,7 +240,6 @@ var controllerNoticeClasses = map[NoticeKind]NoticeClass{
 	SlotFreeNotice:                 ClassWake,
 	TodoNotice:                     ClassWake,
 	TickNotice:                     ClassWake,
-	ParkedDecisionNotice:           ClassWake,
 	ProjectPausedNotice:            ClassWake,
 	ProjectResumedNotice:           ClassWake,
 	TreeStalledNotice:              ClassWake,

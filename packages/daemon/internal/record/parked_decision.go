@@ -4,21 +4,10 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"strings"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-)
-
-type KeepOutcome int
-
-const (
-	KeepNone KeepOutcome = iota
-	Kept
-	NotKeptNoPerson
-	NotKeptNotParked
 )
 
 func WaitsForSlot(ctx context.Context, tx pgx.Tx, store Store, root Issue, steps []DesignStep) (bool, error) {
@@ -39,45 +28,7 @@ func WaitsForSlot(ctx context.Context, tx pgx.Tx, store Store, root Issue, steps
 	return !slices.ContainsFunc(slots, func(slot Slot) bool { return slot.Issue == root.Key }), nil
 }
 
-func ParkedTree(root Issue) bool { return root.Lingers() && OutOfWorkflow(root.Status) }
-
-func KeepParkedDecision(ctx context.Context, tx pgx.Tx, store Store, issue string, root Issue, nobodyHears bool,
-	decision ParkedDecision, steps []DesignStep) (KeepOutcome, error) {
-	waiting, err := WaitsForSlot(ctx, tx, store, root, steps)
-	if err != nil {
-		return KeepNone, err
-	}
-	if !waiting {
-		if !nobodyHears {
-			return KeepNone, nil
-		}
-		if root.Lingers() && !ParkedTree(root) {
-			return NotKeptNotParked, nil
-		}
-	}
-	if !PersonActor(decision.Actor) {
-		return NotKeptNoPerson, nil
-	}
-	decision.Issue = issue
-	if err := store.AddParkedDecision(ctx, tx, decision); err != nil {
-		return KeepNone, err
-	}
-	return Kept, nil
-}
-
-type DecisionMark struct {
-	Ref      string       `json:"ref"`
-	At       time.Time    `json:"at"`
-	Issue    string       `json:"issue,omitempty"`
-	Decision DecisionKind `json:"decision,omitempty"`
-	Actor    string       `json:"actor,omitempty"`
-	Seq      int64        `json:"seq,omitempty"`
-	Artifact string       `json:"artifact,omitempty"`
-	Version  int          `json:"version,omitempty"`
-}
-
-type KeptForget func(ctx context.Context, tx pgx.Tx, tree string, owed KeptDecisions,
-	queued []QueuedChanges) error
+type KeptForget func(ctx context.Context, tx pgx.Tx, tree string, queued []QueuedChanges) error
 
 type QueuedChanges struct {
 	Row    int64
@@ -94,7 +45,6 @@ type KeptApproval struct {
 }
 
 type KeptDecisions struct {
-	Decisions []DecisionMark `json:"decisions,omitempty"`
 	KeptApproval
 }
 
@@ -103,16 +53,8 @@ const KeptToldSource = "kept-told"
 const KeptApprovalWithheldSource = "kept-approval-withheld"
 
 func (k KeptDecisions) validate() error {
-	for _, decision := range k.Decisions {
-		if decision.Ref == "" || decision.At.IsZero() {
-			return fmt.Errorf("a kept decision names its Dispatch reference and the time it was kept at")
-		}
-	}
-	if (k.Approved != 0 || k.Latest != 0) && (k.Approved <= 0 || k.Latest <= k.Approved) {
+	if k.Approved <= 0 || k.Latest <= k.Approved {
 		return fmt.Errorf("a kept approval names a version a person approved below the spec's latest version")
-	}
-	if len(k.Decisions) == 0 && k.Approved == 0 {
-		return fmt.Errorf("a kept-decisions record names nothing")
 	}
 	return nil
 }
@@ -123,9 +65,6 @@ const (
 	DecisionDesignApproved         DecisionKind = "design-approved"
 	DecisionDesignChangesRequested DecisionKind = "design-changes-requested"
 	DecisionCarriedGateOpened      DecisionKind = "carried-gate-opened"
-	DecisionAskAnswered            DecisionKind = "ask-answered"
-	DecisionAskResolved            DecisionKind = "ask-resolved"
-	DecisionAskReply               DecisionKind = "ask-reply"
 )
 
 func SpecDecision(kind NoticeKind) (DecisionKind, bool) {
@@ -139,17 +78,4 @@ func SpecDecision(kind NoticeKind) (DecisionKind, bool) {
 	default:
 		return "", false
 	}
-}
-
-var validDecisionKinds = []DecisionKind{
-	DecisionDesignApproved, DecisionDesignChangesRequested, DecisionCarriedGateOpened,
-	DecisionAskAnswered, DecisionAskResolved, DecisionAskReply,
-}
-
-func validDecisionKind(kind DecisionKind) bool {
-	return slices.Contains(validDecisionKinds, kind)
-}
-
-func PersonActor(actor string) bool {
-	return strings.HasPrefix(actor, "user:") && len(actor) > len("user:")
 }

@@ -20,12 +20,11 @@
 ["TestABootStopsATaskWhosePlanRolesModelTheDeploymentNoLongerLists"]	300
 ["TestABranchReadSettlesItsCompleteObservation"]	300
 ["TestACancelledWakeTaskKeepsThePausesWordsOfASettlementOrABackstop"]	300
-["TestACarriedCopyOfAParkedRootsGateTakesTheApprovalWhileTheOwnerIsQueued"]	300
+["TestACarriedCopyOfABacklogRootsGateTakesTheApproval"]	300
 ["TestACarriedPlanKeepsNoWaitForAnAgent"]	300
 ["TestACarriedReviewersReviewMovesTheCommitOnlyWhenItNamesThePromotionsEntry"]	300
 ["TestACarriedWaitIsHeldOnItsOwnersScope"]	300
 ["TestACatchUpMarksAHandedOverRootInEveryPhase"]	300
-["TestACatchUpNamesAKeptDecisionOnlyWhileNoLaterApprovalSupersededIt"]	300
 ["TestACatchUpNamesEveryIssueWaitingForTheArchitectsAcceptance"]	300
 ["TestACatchUpStatesARegisteredVerificationDocumentAsAGatedStep"]	300
 ["TestACatchUpStatesAStepOnABasisAsItStands"]	300
@@ -75,7 +74,6 @@
 ["TestAChildsPlanIsNamedByItsOwnKey"]	300
 ["TestAClaimFailureInVerifyingHoldsNothing"]	300
 ["TestAClaimWhoseRunNamesARemovedTaskAppliesItsReadyAndItsFailure"]	300
-["TestAClearForgetsTheKeptDecisionsAStartForgets"]	300
 ["TestAClearedHandoffHoldsNoCompletion"]	300
 ["TestAClocklessCloseOfAClosedPullRequestTellsTheArchitectNothing"]	300
 ["TestACloseAfterAMergersReturnOwesNoSecondRetroAndACloseFromMergingKeepsItsOpenRetro"]	300
@@ -201,7 +199,6 @@
 ["TestAHandBackRecordsWhenTheWaitBegins"]	300
 ["TestAHandOverCatchUpTellsTheOwnersUntoldStep"]	300
 ["TestAHandoffCompletionsResultNamesTheStartItQueued"]	300
-["TestAHandoverApprovalTheGateWouldNotTakeLeavesItAsItWas"]	300
 ["TestAHeadArrivingReasksAStuckRoundInEitherOrder"]	300
 ["TestAHeadThatReturnsIsToldOfItsConflictAgain"]	300
 ["TestAHeadWhoseOnlyNonSuccessRunsAreSkippedMovesNoIssueSkipped"]	300
@@ -237,7 +234,6 @@
 ["TestAKernelKillTellsItsRoleTheKernelStoppedItsProcess"]	300
 ["TestALastingFailureKeepsTheSinceOfACountedReadsUnread"]	300
 ["TestALateAncestorDoneEndsNoWaitWhileDispatchShowsItOpen"]	300
-["TestALateAskCloseLeavesTheNewerParkedDecision"]	300
 ["TestALateChangesRequestKeepsANewerHandBack"]	300
 ["TestALateCloseTellsTheArchitectNothingAndARedeliveredCloseNothingMore"]	300
 ["TestALateCompletionOfAKeyOfTwoRolesIsJudgedOnTheStepItRanLast"]	300
@@ -254,7 +250,6 @@
 ["TestALateOpenedUnderTheNewNameOfAPullRequestClearedUnderTheOldRecordsNothingOnceThePassRan"]	300
 ["TestALateOwnMergeAndALinkedMergeEachOpenAProductionCheck"]	300
 ["TestALateOwnMergeWithNoOtherMergeOpensOneCheck"]	300
-["TestALatePersonsApprovalQueuesNoRootAPersonParkedSince"]	300
 ["TestALatePullRequestEventChangesNothing"]	300
 ["TestALatePushAfterTheReadRebuiltItsChainDecidesNothing"]	300
 ["TestALateReportIsTakenAfterAnEventAndRefusedWhileItsTaskIsHeld"]	300
@@ -435,12 +430,11 @@
 ["TestAPendingBasisOnARootOutOfTheWorkflowEndsWithNobodyToldWhenItsRequestCloses"]	300
 ["TestAPendingBasisOpensBesideARowAnEarlierReleaseMoved"]	300
 ["TestAPendingBasisOpensNothingOnARootThatLeftTheWorkflow"]	300
-["TestAPendingBasisOpensOnTheApprovalThatReadmitsAnAncestorOnTheBacklog"]	300
+["TestAPendingBasisOpensOnAnApprovalThatLeavesItsAncestorInTheBacklog"]	300
 ["TestAPendingBasisOpensOnThePersonsApprovalOfTheAncestorsVersion"]	300
 ["TestAPendingCheckIsShownWithTheNextLookAndNotToldLate"]	300
 ["TestAPendingMergingReadOfThePairDoesNotStopTheCarryRead"]	300
 ["TestAPendingOnAnIssueBackInTheWorkflowNamesItsWakeAndSuspendsNobody"]	300
-["TestAPendingPersonsHandoverSuppressesASecondAndAHandOverRowDoesNot"]	300
 ["TestAPendingReportKeepsTheTesterLiveBetweenLooks"]	300
 ["TestAPendingRequestSurvivesItsUnreadMergeRead"]	300
 ["TestAPendingTaskOfNewsAloneIsNoTaskOfItsPhase"]	300
@@ -449,10 +443,7 @@
 ["TestAPersonsActThroughTheirTokenAnswersTheWait"]	300
 ["TestAPersonsApprovalEndsTheRoundOnlyOnceTheReviewerCompletes"]	300
 ["TestAPersonsApprovalOfAHeadTheReviewerDidNotReadStaysStuck"]	300
-["TestAPersonsApprovalOfARecordedParkedRootsSpecQueuesItAndRecordsItQuietly"]	300
-["TestAPersonsApprovalOfAnUnrecordedParkedRootsSpecIsQueuedByTheDaemon"]	300
 ["TestAPersonsApprovalOfTheRootsOwnDocumentEndsAPendingBasisWithBothNotices"]	300
-["TestAPersonsApprovalQueuesAParkedRootUnderAParentOfAnotherProject"]	300
 ["TestAPersonsDeclineHoldingNULIsMirroredWithReplacementCharacters"]	300
 ["TestAPersonsDeclineStartsTheWaitingRootAndNamesTheDecline"]	300
 ["TestAPersonsDoneClosesAndSaysWhatWaited"]	300
@@ -484,6 +475,7 @@
 ["TestAPlannerBeforeAnyPullRequestNamesNoStartCommit"]	300
 ["TestAPlannersBackwardMoveFromAcceptingIsRefused"]	300
 ["TestAPlansRoleIsStoredWithItsTypeAndAChangedRoleIsAChangedTask"]	300
+["TestAPrimarySpecApprovalOnABacklogRootChangesNoStatus"]	300
 ["TestAProductionCheckDoesNotOpenAtAnUnreadReadOrAFail"]	300
 ["TestAProductionCheckDoesNotOpenWhereAReasonWaits"]	300
 ["TestAProductionCheckFailStartsTheNextChange"]	300
@@ -555,7 +547,6 @@
 ["TestARedeliveredSettlementWhoseCheckNameHoldsNULAddsNoStepToTheHeadRun"]	300
 ["TestAReenteredChildEndsItsOldRun"]	300
 ["TestAReenteredChildKeepsItsOwnPriority"]	300
-["TestARefusedPersonsHandoverIsWarnedAndRelayedToTheControllerOnce"]	300
 ["TestARefusedVersionIsTakenWhenGivenAgainAfterTheStop"]	300
 ["TestARegisteredVerificationDocumentHoldsTheTreeUntilItsOwnApproval"]	300
 ["TestARegistrationCarriesThePersonsApprovalNotTheBasisVersion"]	300
@@ -585,7 +576,7 @@
 ["TestARelaunchOnAnotherProfileKeepsTheOwedStartOfTheRunItStartsAgain"]	300
 ["TestARelaunchSentenceDeliveryHoldsNoRootsWaitOnAPerson"]	300
 ["TestARelaunchSentenceOpensTheRootArchitectsCatchUp"]	300
-["TestARelaunchedArchitectsCatchUpNamesTheDecisionsKeptForIt"]	300
+["TestARelaunchedArchitectsCatchUpNamesTheReadmittedApproval"]	300
 ["TestAReleaseSuspendsEachLiveClaimByItsToken"]	300
 ["TestAReleasedWakeTaskIsTheInverseOfAPausedWakeTask"]	300
 ["TestARelinkedMergeOfAnEarlierRunOpensNoCheck"]	300
@@ -776,6 +767,7 @@
 ["TestASignOffNamesItsTask"]	300
 ["TestASilentPhaseWorkerIsAWorkerUpBetweenTurnsHoldingNoTaskWhoseLastStepPassedTheBound"]	300
 ["TestAStackRebasePastTheReviewSendsNothingBack"]	300
+["TestAStaleApprovalDoesNotReopenAParkedRoot"]	300
 ["TestAStaleCountRecoversAfterItsCountTransactionRollsBack"]	300
 ["TestAStaleLateCountIsDroppedWithALine"]	300
 ["TestAStaleNextChangeHoldsNoClose"]	300
@@ -936,7 +928,6 @@
 ["TestAnAcceptingIssuesSettlementWakesTheReleasedArchitectThatOwnsIt"]	300
 ["TestAnActAlreadyRecordedTellsTheArchitectInPlace"]	300
 ["TestAnActiveChangeWithdrawalRequestsItsOwnRead"]	300
-["TestAnAdoptedClosedTreesMemberForgetsOnlyTheChangesRequestItsGatesApprovalSuperseded"]	300
 ["TestAnAdoptedHeldMemberRunsItsHeldTaskAgainWhereItStands"]	300
 ["TestAnAdoptedMemberEndsItsOldRun"]	300
 ["TestAnAdoptedTodoMemberKeepsItsOwnPriority"]	300
@@ -956,6 +947,7 @@
 ["TestAnApprovalStandingOnAMergedPullRequestsHeadEndsTheReviewRound"]	300
 ["TestAnApprovalStandsOnlyForTheHeadItNames"]	300
 ["TestAnApprovalStandsWhileTheGateStillRecordsItsVersionApproved"]	300
+["TestAnApprovalTheParkedRootsGateWouldNotTakeLeavesItAsItWas"]	300
 ["TestAnApprovalTheReadShowsOpensTheStepAndAnOlderChangesRequestPassesNothing"]	300
 ["TestAnApprovalWaitsWhileGitHubHasNotAnsweredForTheHead"]	300
 ["TestAnApprovalWhoseHeadHasACheckRunningTellsNobodyUntilItConcludes"]	300
@@ -1240,7 +1232,6 @@
 ["TestOneRetroForEachRun"]	300
 ["TestOnlyALiveTreesArchitectsAreToldTheirIssues"]	300
 ["TestOnlyAPersonsActAfterTheWaitBeganAnswersIt"]	300
-["TestOnlyAPersonsApprovalOfAParkedLabelledRootsPrimaryDocumentQueuesIt"]	300
 ["TestOnlyAPersonsApprovalOrItsCarryOpensAGate"]	300
 ["TestOnlyAReleaseWakeCarriesTheWorkspaceNotice"]	300
 ["TestOnlyAReviewOfTheEntryThatStandsMovesTheCommit"]	300
@@ -1317,7 +1308,7 @@
 ["TestTheArchitectStartReadsWhetherAMemberOfTheTreeRuns"]	300
 ["TestTheArchitectTaskIsNoneForARootPastAdmitted"]	300
 ["TestTheArchitectTaskLabelsOfEachShape"]	300
-["TestTheArchitectTaskNamesAKeptDecisionFirstInEveryShape"]	300
+["TestTheArchitectTaskNamesTheReadmittedApprovalFirstInEveryShape"]	300
 ["TestTheArchitectTaskOfACarriedRootInMergingReadsWhetherItsPullRequestMerged"]	300
 ["TestTheArchitectTaskOfACarriedRootNamesThePhaseItStandsInAndItsGate"]	300
 ["TestTheArchitectTaskOfEachShape"]	300

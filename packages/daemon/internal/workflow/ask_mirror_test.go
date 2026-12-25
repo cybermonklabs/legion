@@ -5,12 +5,10 @@ import (
 	"fmt"
 	"reflect"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -440,76 +438,5 @@ func TestTheGatesRequestIsNoPersonsActWhateverTheOrder(t *testing.T) {
 		if row.PersonActSeq(gate.ArtifactID) != 0 || row.PersonAnswerSeq != 11 || row.Artifact != gateDoc {
 			t.Fatalf("%s: the gate's request row = %#v, want its answer at 11 kept and no person's act on it", name, *row)
 		}
-	}
-}
-
-func parkedAskRoot() record.Issue {
-	until := time.Date(2026, 9, 26, 0, 0, 0, 0, time.UTC)
-	return record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208",
-		Project: "LEGION", Title: "root", Phase: phase.Done, Generation: 1, Status: "backlog", DispatchStatus: "backlog", Rank: "U",
-		HandedOver: true, LastDispatchSeq: 1, LingerUntil: &until}
-}
-
-func keptDecisionsFor(t *testing.T, pool *pgxpool.Pool, tree string) []record.ParkedDecision {
-	t.Helper()
-	var kept []record.ParkedDecision
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		var err error
-		kept, err = record.NewStore().ParkedDecisions(t.Context(), tx, tree)
-		return err
-	})
-	return kept
-}
-
-func TestALateAskCloseLeavesTheNewerParkedDecision(t *testing.T) {
-	t.Parallel()
-	at := func(seq int64) record.EventMark {
-		return record.EventMark{Seq: seq, At: time.Date(2026, 9, 22, 12, 0, int(seq), 0, time.UTC)}
-	}
-	const ref = "dispatch://LEGION-208/ask/ask-q"
-	for _, tc := range []struct {
-		name string
-		late intake.Fact
-	}{
-		{name: "an earlier close of the question",
-			late: intake.DispatchAskClosed{Key: "LEGION-208", Ask: "ask-q", Kind: record.AskQuestion, State: "answered", Actor: askPerson, Mark: at(5)}},
-		{name: "an earlier reply naming no comment",
-			late: intake.DispatchAskReply{Key: "LEGION-208", Ask: "ask-q", Kind: record.AskQuestion, WaitingOn: "agent", Actor: askPerson, Mark: at(4)}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool := migratedPool(t)
-			root := parkedAskRoot()
-			seedAt(t, pool, root, phase.Done)
-			apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
-			apply("opened", intake.DispatchAskOpened{Key: "LEGION-208", Ask: "ask-q", Kind: record.AskQuestion, Mark: at(3)})
-			apply("restored", intake.DispatchAskRestored{Key: "LEGION-208", Ask: "ask-q", Kind: record.AskQuestion, Open: true, Mark: at(6)})
-			apply("resolved", intake.DispatchAskClosed{Key: "LEGION-208", Ask: "ask-q", Kind: record.AskQuestion, State: "resolved", Actor: askPerson, Mark: at(7)})
-			assertOutboxCount(t, pool, string(record.OutboxKindControllerNotice), 0)
-			if got := keptDecisionsFor(t, pool, root.Key); len(got) != 1 || got[0].Issue != root.Key ||
-				got[0].Ref != ref || got[0].Decision != record.DecisionAskResolved ||
-				got[0].Actor != "user:alice" || !got[0].At.Equal(at(7).At) {
-				t.Fatalf("kept decisions before the start = %+v, want only the person's resolution at sequence 7", got)
-			}
-			kept := &record.KeptDecisions{Decisions: []record.DecisionMark{{
-				Issue: root.Key, Ref: ref, At: at(7).At, Decision: record.DecisionAskResolved, Actor: "user:alice",
-			}}}
-			var startID int64
-			seedRecord(t, pool, func(tx pgx.Tx) error {
-				var err error
-				startID, err = enqueueNamingID(t.Context(), tx, record.NewStore(), root.Key, root.Tree,
-					record.SuperviseRequest{Op: "start", Tree: root.Tree, Role: claim.RoleArchitect,
-						Generation: root.Generation, Task: "Read " + ref, Kept: kept}, kept, at(8).At)
-				return err
-			})
-
-			apply("late", tc.late)
-
-			if got := keptDecisionsFor(t, pool, root.Key); len(got) != 1 || got[0].Issue != root.Key ||
-				got[0].Ref != ref || got[0].Decision != record.DecisionAskResolved ||
-				got[0].Actor != "user:alice" || !got[0].At.Equal(at(7).At) || got[0].ClaimedBy != startID || startID == 0 {
-				t.Fatalf("kept decisions after the late %T = %+v, want the resolution at sequence 7 still claimed by start %d", tc.late, got, startID)
-			}
-			assertOutboxCount(t, pool, string(record.OutboxKindControllerNotice), 0)
-		})
 	}
 }

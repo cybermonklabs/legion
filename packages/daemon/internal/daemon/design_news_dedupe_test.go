@@ -99,7 +99,7 @@ func TestARestartsResendTheShimAnswersFromItsRecordRecordsNoNewsTheAgentNeverRea
 	if !found {
 		t.Fatalf("the booted daemon restored no claim of %s", token)
 	}
-	shim.FailPrompt(keptBusy)
+	shim.FailPrompt(busyPrompt)
 	r.conns.Register(token, shim)
 	r.hello(restored)
 
@@ -130,7 +130,7 @@ func TestAResendAfterALostAnswerTheShimAnswersFromItsRecordRecordsNoNewsTheAgent
 	r.closeAndReopen()
 	r.wantTold("at the reopening", pathRoot, record.AudienceHolder, 3, true)
 	shim.lose.Store(false)
-	shim.FailPrompt(keptBusy)
+	shim.FailPrompt(busyPrompt)
 	r.hello(reviewer)
 
 	earlierPromptsTurn(t, r, reviewer, first.ID)

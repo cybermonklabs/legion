@@ -17,8 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-const parkedDecisionSource = "parked-decision"
-
 func keptJSON(kept *record.KeptDecisions) ([]byte, error) {
 	if kept == nil {
 		return nil, nil
@@ -28,75 +26,6 @@ func keptJSON(kept *record.KeptDecisions) ([]byte, error) {
 		return nil, fmt.Errorf("encode the decisions a start's task names: %w", err)
 	}
 	return encoded, nil
-}
-
-func (r *outbox) parkDecision(ctx context.Context, issue, root string, notice record.Notice, key string, row int64) error {
-	decision, ok := record.SpecDecision(notice.Kind)
-	if !ok {
-		return nil
-	}
-	args := []any{"row", row, "kind", notice.Kind, "issue", issue, "root", root, "key", key}
-	now := r.now().UTC()
-	outcome, fresh, recorded, replaced := record.KeepNone, false, false, false
-	var superseded *workflow.Supersession
-	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		pg.OnCommit(ctx, func() {
-			switch {
-			case !fresh:
-				r.log.Info("outbox decision handled before under this key", args...)
-			case !recorded:
-				r.log.Info("outbox decision not kept: its root has no record", args...)
-			case superseded != nil && superseded.By == nil:
-				r.log.Info("outbox decision not kept: the gate no longer holds the approval it reports",
-					append(args, "version", notice.Version)...)
-			case superseded != nil:
-				r.log.Info("outbox decision not kept: the person's approval followed it",
-					append(args, "version", notice.Version, "approved", superseded.By.Version)...)
-			case replaced:
-				r.log.Info("outbox decision not kept: a newer changes request replaced it", append(args, "ref", notice.Ref, "version", notice.Version)...)
-			case outcome == record.Kept:
-				r.log.Info("outbox decision kept for the next architect start", args...)
-			case outcome == record.NotKeptNoPerson:
-				r.log.Info("outbox decision not kept: it names no person", append(args, "ref", notice.Ref)...)
-			case outcome == record.NotKeptNotParked:
-				r.log.Info("outbox decision not kept: its root is back in the workflow", args...)
-			}
-		})
-		marked, err := r.records.MarkProcessed(ctx, tx, parkedDecisionSource, key)
-		if err != nil || !marked {
-			return err
-		}
-		fresh = true
-		stored, err := r.records.Issue(ctx, tx, root)
-		if err != nil || stored == nil {
-			return err
-		}
-		recorded = true
-		gates, err := r.records.GatesOf(ctx, tx, issue)
-		if err != nil {
-			return err
-		}
-		if superseded = workflow.NoticeSuperseded(gates, r.gatedSteps, issue, notice, decision); superseded != nil {
-			return nil
-		}
-		if decision == record.DecisionDesignChangesRequested {
-			if replaced = workflow.ChangesSuperseded(gates, issue, notice); replaced {
-				return nil
-			}
-		}
-		at := notice.Review.At
-		if at.IsZero() {
-			at = now
-		}
-		outcome, err = record.KeepParkedDecision(ctx, tx, r.records, issue, *stored, true,
-			record.ParkedDecision{Ref: notice.Ref, Decision: decision, Actor: notice.Actor, At: at, Seq: notice.Review.Seq,
-				Artifact: notice.Artifact, Version: notice.Version},
-			r.gatedSteps)
-		return err
-	}); err != nil {
-		return fmt.Errorf("keep the decision %s on %s for its architect: %w", key, issue, err)
-	}
-	return nil
 }
 
 const keptPodControllerSource = "workspace-kept-controller"
@@ -289,8 +218,8 @@ func (r *outbox) spentKept(ctx context.Context, root string, claims int64, key s
 		if err != nil {
 			return err
 		}
-		decisions, approval, err := r.records.UnclaimedKept(ctx, tx, tree)
-		if err != nil || len(decisions) == 0 && approval.Approved == 0 {
+		approval, err := r.records.UnclaimedKept(ctx, tx, tree)
+		if err != nil || approval.Approved == 0 {
 			return err
 		}
 		engine, err := r.workflowEngine()

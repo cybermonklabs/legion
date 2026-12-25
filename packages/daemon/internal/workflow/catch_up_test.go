@@ -104,31 +104,29 @@ func TestACatchUpMarksAHandedOverRootInEveryPhase(t *testing.T) {
 	}
 }
 
-func TestARelaunchedArchitectsCatchUpNamesTheDecisionsKeptForIt(t *testing.T) {
+func TestARelaunchedArchitectsCatchUpNamesTheReadmittedApproval(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := migratedPool(t)
 	seedAdmittedTree(t, pool, 1)
 	engine := testEngine(config.DesignGateRootIssues, nil)
-	at := time.Date(2026, 10, 24, 9, 0, 0, 0, time.UTC)
+	pair := record.KeptApproval{Step: record.DesignStepSpec, Approved: 2, Latest: 3}
 	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		return record.NewStore().AddParkedDecision(ctx, tx, record.ParkedDecision{Issue: "LEGION-1", Ref: "dispatch://LEGION-1/spec",
-			Decision: record.DecisionDesignApproved, Actor: "user:alice", At: at})
+		return record.NewStore().KeepReadmittedApproval(ctx, tx, "LEGION-1", pair)
 	}); err != nil {
-		t.Fatalf("keep a decision: %v", err)
+		t.Fatalf("keep the stale approval from readmission: %v", err)
 	}
-	want := "While nobody in LEGION-1's tree could hear it, a person decided on the tree: dispatch://LEGION-1/spec (design-approved by user:alice). Read each before you continue."
+	const want = "A person approved version 2 of the primary document, and the primary document is now at version 3."
 	claimReady(t, pool, engine, "LEGION-1", claim.RoleArchitect, 1)
 	first := lastCatchUp(t, pool)
-	if first.Decided != want {
+	if !strings.HasPrefix(first.Decided, want) {
 		t.Fatalf("the relaunch's catch-up names %q, want %q", first.Decided, want)
 	}
-	if first.Kept == nil || len(first.Kept.Decisions) != 1 || first.Kept.Decisions[0].Ref != "dispatch://LEGION-1/spec" ||
-		!first.Kept.Decisions[0].At.Equal(at) {
-		t.Fatalf("the catch-up's kept record %#v, want the decision it named, at %s", first.Kept, at)
+	if first.Kept == nil || first.Kept.KeptApproval != pair {
+		t.Fatalf("the catch-up's kept record %#v, want the readmitted approval %+v", first.Kept, pair)
 	}
 	claimReady(t, pool, engine, "LEGION-1", claim.RoleArchitect, 2)
-	if got := lastCatchUp(t, pool); got.Decided != want || len(catchUps(t, pool)) != 1 {
+	if got := lastCatchUp(t, pool); !strings.HasPrefix(got.Decided, want) || len(catchUps(t, pool)) != 1 {
 		t.Fatalf("after a relaunch dropped that catch-up undelivered, catch-ups %v naming %q; want one naming %q", catchUps(t, pool), got.Decided, want)
 	}
 	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
@@ -143,74 +141,6 @@ func TestARelaunchedArchitectsCatchUpNamesTheDecisionsKeptForIt(t *testing.T) {
 	claimReady(t, pool, engine, "LEGION-1", claim.RoleArchitect, 3)
 	if got := lastCatchUp(t, pool); got.Decided != "" || got.Kept != nil {
 		t.Fatalf("the launch after a delivered catch-up is told %q (kept %#v), want nothing", got.Decided, got.Kept)
-	}
-}
-
-func TestACatchUpNamesAKeptDecisionOnlyWhileNoLaterApprovalSupersededIt(t *testing.T) {
-	t.Parallel()
-	approvedAt := time.Date(2026, 10, 24, 9, 0, 0, 0, time.UTC)
-	approved := record.EventMark{Seq: 10, At: approvedAt}
-	for _, tc := range []struct {
-		name     string
-		decision record.DecisionKind
-		mark     record.EventMark
-		named    bool
-	}{
-		{"a changes request the approval came after", record.DecisionDesignChangesRequested,
-			record.EventMark{Seq: 8, At: approvedAt.Add(-time.Hour)}, false},
-		{"a changes request made after the approval", record.DecisionDesignChangesRequested,
-			record.EventMark{Seq: 12, At: approvedAt.Add(time.Hour)}, true},
-		{"a changes request Dispatch's sequence puts before the approval its time is after", record.DecisionDesignChangesRequested,
-			record.EventMark{Seq: 8, At: approvedAt.Add(time.Hour)}, false},
-		{"the kept approval the gate holds", record.DecisionDesignApproved, approved, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			ctx := context.Background()
-			pool := migratedPool(t)
-			seedAdmittedTree(t, pool, 1)
-			engine := testEngine(config.DesignGateRootIssues, nil)
-			records := record.NewStore()
-			version := 3
-			if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-				if err := records.PutGate(ctx, tx, record.DesignGate{Issue: "LEGION-1", Step: record.DesignStepSpec, ArtifactID: "artifact-1",
-					LatestVersion: version, ApprovedVersion: &version, ApprovedMark: approved, EverOpened: true}); err != nil {
-					return err
-				}
-				return records.AddParkedDecision(ctx, tx, record.ParkedDecision{Issue: "LEGION-1", Ref: "dispatch://LEGION-1/spec",
-					Decision: tc.decision, Actor: "user:alice", At: tc.mark.At, Seq: tc.mark.Seq})
-			}); err != nil {
-				t.Fatalf("keep the person's decision beside the gate's approval: %v", err)
-			}
-			claimReady(t, pool, engine, "LEGION-1", claim.RoleArchitect, 1)
-			got := lastCatchUp(t, pool)
-			var kept []record.ParkedDecision
-			if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-				var err error
-				kept, err = records.ParkedDecisions(ctx, tx, "LEGION-1")
-				return err
-			}); err != nil {
-				t.Fatalf("read what is kept: %v", err)
-			}
-			if !tc.named {
-				if got.Decided != "" || got.Kept != nil {
-					t.Fatalf("the catch-up names %q (kept %#v): the person's approval at %#v came after the decision at %#v", got.Decided, got.Kept, approved, tc.mark)
-				}
-				if len(kept) != 0 {
-					t.Fatalf("kept %#v after the catch-up dropped it: a decision a later approval superseded is deleted, not asked again", kept)
-				}
-				return
-			}
-			want := fmt.Sprintf("While nobody in LEGION-1's tree could hear it, a person decided on the tree: dispatch://LEGION-1/spec (%s by user:alice). Read each before you continue.", tc.decision)
-			if got.Decided != want {
-				t.Fatalf("the catch-up names %q, want %q", got.Decided, want)
-			}
-			if got.Kept == nil || len(got.Kept.Decisions) != 1 || got.Kept.Decisions[0].Seq != tc.mark.Seq {
-				t.Fatalf("the catch-up's kept record %#v, want the decision with Dispatch's sequence %d", got.Kept, tc.mark.Seq)
-			}
-			if len(kept) != 1 || kept[0].Seq != tc.mark.Seq || !kept[0].At.Equal(tc.mark.At) {
-				t.Fatalf("kept %#v, want the decision at Dispatch's mark %#v, claimed by the catch-up", kept, tc.mark)
-			}
-		})
 	}
 }
 
