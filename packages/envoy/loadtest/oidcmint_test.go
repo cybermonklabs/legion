@@ -28,13 +28,19 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }
+// TestMain removes the binaries the tests built (cmdtest) and, for the list seed's test
+// (storetest.Open), finds or makes the server's template before the tests and waits for the test
+// database's drop after them (storetest).
+func TestMain(m *testing.M) {
+	os.Exit(cmdtest.Run(func() int { return storetest.Main(m) }))
+}
 
 const (
 	testDispatchSubject = "system:serviceaccount:loadtest:default"
