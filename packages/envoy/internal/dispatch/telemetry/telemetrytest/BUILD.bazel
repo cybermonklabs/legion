@@ -21,7 +21,6 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
-        "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/outbox",
@@ -30,6 +29,7 @@ go_library(
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/natsurl",
         "//packages/envoy/testnatsstream",
         "@com_github_google_uuid//:uuid",
         "@com_github_nats_io_nats_go//:nats_go",

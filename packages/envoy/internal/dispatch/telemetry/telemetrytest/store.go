@@ -17,11 +17,11 @@ import (
 	"github.com/google/uuid"
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/eventstoreimage/helper"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natsurl"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
@@ -301,7 +301,7 @@ func natsEnv(storeID string) map[string]string {
 	if storeID == "" {
 		return nil
 	}
-	return map[string]string{bus.AllowRemoteEnvVar: "1"}
+	return map[string]string{natsurl.AllowRemoteEnvVar: "1"}
 }
 
 func streamSettings(storeID string) testnatsstream.Settings {

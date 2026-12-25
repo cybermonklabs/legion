@@ -109,7 +109,7 @@ func startContainer(release, config, log string) (*ContainerServer, error) {
 	case err != nil:
 		return nil, errors.Join(fmt.Errorf("read the version of nats-server %s at %s/varz: %w", release, server.monitorURL, err), server.stop())
 	case reported.Version != release:
-		return nil, errors.Join(fmt.Errorf("the container started as nats-server %s reports version %q at %s/varz: the image helper names another release's image for it", release, reported.Version, server.monitorURL), server.stop())
+		return nil, errors.Join(fmt.Errorf("the server started as nats-server %s reports version %q at %s/varz: the image helper ran another release's nats-server for it", release, reported.Version, server.monitorURL), server.stop())
 	}
 	return server, nil
 }
@@ -121,7 +121,7 @@ func (s *ContainerServer) stop() error {
 		err = helper.Call("Helper.Stop", s.id, &removed)
 	}
 	if err != nil {
-		return fmt.Errorf("remove the container of nats-server %s at %s: %w", s.release, s.url, err)
+		return fmt.Errorf("stop nats-server %s at %s: %w", s.release, s.url, err)
 	}
 	return nil
 }
@@ -171,7 +171,7 @@ func endImageHelper() error {
 	select {
 	case err := <-exited:
 		if err != nil {
-			return fmt.Errorf("the NATS image helper, removing its containers, exited: %w", err)
+			return fmt.Errorf("the NATS image helper, stopping its servers, exited: %w", err)
 		}
 		return nil
 	case <-time.After(endTimeout):
@@ -182,7 +182,7 @@ func endImageHelper() error {
 func startImageHelper() (*exec.Cmd, *rpc.Client, error) {
 	path := os.Getenv(imageHelperEnv)
 	if path == "" {
-		return nil, nil, fmt.Errorf("%s names no NATS image helper: a target whose tests start a nats-server container holds //packages/envoy/internal/testnats/cmd/natsimage in its data and names its runfiles path there, and one whose tests take only the pool's server names the nats_jetstream service instead (bazel/go/services.bzl)", imageHelperEnv)
+		return nil, nil, fmt.Errorf("%s names no NATS image helper: a target whose tests start a nats-server of a release holds //packages/envoy/internal/testnats/cmd/natsimage in its data and names its runfiles path there, and one whose tests take only the pool's server names the nats_jetstream service instead (bazel/go/services.bzl)", imageHelperEnv)
 	}
 	if !filepath.IsAbs(path) {
 		root := cmp.Or(os.Getenv("RUNFILES_DIR"), os.Getenv("TEST_SRCDIR"))
@@ -192,7 +192,6 @@ func startImageHelper() (*exec.Cmd, *rpc.Client, error) {
 		path = filepath.Join(root, filepath.FromSlash(path))
 	}
 	cmd := exec.Command(path)
-	cmd.Env = append(os.Environ(), "TESTCONTAINERS_RYUK_DISABLED=true")
 	cmd.Stderr = os.Stderr
 	stdin, err := cmd.StdinPipe()
 	if err != nil {

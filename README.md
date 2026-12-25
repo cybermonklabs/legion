@@ -244,7 +244,8 @@ Use PostgreSQL 18 with pgvector and `pg_textsearch` preloaded, as described in [
 Under `bazel test`, the daemon's NATS tests take the
 nats-servers their target's `nats_jetstream` service (one server) or `nats_jetstream_pool` service
 (eight, for tests that hold servers at once) runs, and the few that test a published release itself
-run containers of it through the image helper. A `go test`
+run that release's nats-server, which the target's `nats_servers` tool names, as a process of the
+image helper. A `go test`
 outside Bazel has no service, and uses a running nats-server with JetStream instead when
 `LEGION_TEST_NATS_URL` (its client URL) and `LEGION_TEST_NATS_MONITOR_URL` (its monitoring
 endpoint) are both set. Test binaries in one network namespace (every role of an issue pod shares
