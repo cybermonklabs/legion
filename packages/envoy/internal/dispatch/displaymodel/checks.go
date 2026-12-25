@@ -142,6 +142,7 @@ type CheckBlock struct {
 	Version         int                `json:"version"`
 	SHA256          string             `json:"sha256"`
 	Results         []CheckResult      `json:"results"`
+	ResultCount     *int               `json:"result_count,omitempty"`
 	ComparedWith    []model.CheckBasis `json:"compared_with"`
 	ComparedNothing string             `json:"compared_nothing,omitempty" enum:"no_pull_request_or_branch,repository_unreadable,read_failed,not_merged,no_pull_request_on_branches"`
 	PassStands      CheckPassStands    `json:"pass_stands"`
