@@ -228,7 +228,7 @@ func TestACountingHandleCountsNoSendItsContextHadEndedFor(t *testing.T) {
 			return ctx
 		}},
 		{"deadline inside the margin", "margin", func(t *testing.T) context.Context {
-			ctx, cancel := context.WithTimeout(testwait.Context(t), noStreamMargin/2)
+			ctx, cancel := context.WithTimeout(testwait.Context(t), NoStreamMargin/2)
 			t.Cleanup(cancel)
 			return ctx
 		}},
