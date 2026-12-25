@@ -1,0 +1,5 @@
+kind: Fixed
+body: Pending session-handover notices use the shared event-ID helper, so the listener builds after the helper migration.
+time: 2026-12-25T19:10:00Z
+custom:
+    Issue: pr9239
