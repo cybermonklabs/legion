@@ -13,6 +13,7 @@ import {
   transcriptSchema,
   workTimeClassification,
 } from "../../../shared/timeline";
+import { coverageOffset } from "../../../web/src/surfaces/timeline/plot";
 import { classifiedWaitingLabel } from "../../../web/src/surfaces/timeline/present";
 import { createHandler } from "../../http";
 import { openModel } from "../../model";
@@ -1291,7 +1292,7 @@ test("a host with no record in the last 12 hours leaves measured-through, and it
   }
 });
 
-test("a host that still imports is not idle, and a scope whose hosts are all idle states no lag", async () => {
+test("a host that still imports is not idle, and a scope whose hosts are all idle states no lag and shades nothing", async () => {
   const hour = 60 * minute;
   const day = { from: t, to: t + 24 * hour, observedAt: t + 24 * hour + 1_000 };
   // [host, session, first record, last record, import]
@@ -1332,28 +1333,40 @@ test("a host that still imports is not idle, and a scope whose hosts are all idl
       await model.refresh(sources, day, new AbortController().signal, refresh);
       const response = await createHandler(routes({ model, sources }))(
         new Request(
-          "http://localhost/api/timeline/summary?root=DEMO-1&from=2025-01-01T00:00:00.000Z&to=2025-01-02T00:00:00.000Z",
+          "http://localhost/api/timeline?root=DEMO-2&from=2025-01-01T00:00:00.000Z&to=2025-01-02T00:00:00.000Z",
           { headers: header }
         )
       );
       expect(response.status).toBe(200);
-      const body = summarySchema.parse(await response.json());
+      const body = timelineSchema.parse(await response.json());
       const line = body.receipt.coverage.find(
         (item) => item.source === "transcripts" && item.host === host
       );
-      return [body.totals.activityThrough, line?.detail ?? null];
+      const [row] = body.issues.rows;
+      expect(row?.key).toBe("DEMO-2");
+      // Where the minimap and the issue's lane start to shade: null shades nothing.
+      const shade = [body.totals.activityThrough, row?.activityThrough ?? null].map((through) =>
+        coverageOffset(through, day.from, day.to - day.from)
+      );
+      return [body.totals.activityThrough, line?.detail ?? null, shade];
     } finally {
       model.close();
     }
   };
-  // The quiet host's import is recent, so it bounds "measured through" and is not called idle.
+  // The quiet host's import is recent, so it bounds "measured through" and is not called idle;
+  // the page shades the window after it.
   expect(await summary([busy, quiet], "quiet")).toEqual([
     new Date(t + 23 * hour).toISOString(),
     null,
+    [23 * hour, 23 * hour],
   ]);
-  // Every host is idle: nothing bounds "measured through", so the page states no lag, and the
-  // idle line's sentence stays true.
-  expect(await summary([idle], "idle")).toEqual([null, idleHostDetail(t + 2 * hour)]);
+  // Every host is idle: none bounds "measured through", which is the window's end, so the page
+  // states no lag and shades nothing, and the idle line's sentence stays true.
+  expect(await summary([idle], "idle")).toEqual([
+    new Date(day.to).toISOString(),
+    idleHostDetail(t + 2 * hour),
+    [null, null],
+  ]);
 });
 
 test("reports partial live work past the proven frontier even with an observed session end", async () => {

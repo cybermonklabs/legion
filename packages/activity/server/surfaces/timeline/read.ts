@@ -290,9 +290,10 @@ export class TimelineRead {
       -- A host with no transcript import marks each of its sessions incomplete.
       SELECT rowKey, sum(sessions) AS sessions,
         sum(CASE WHEN h.transcript_through IS NULL THEN sessions ELSE unmeasured END) AS partialWorkSessions,
-        -- When every host is idle, nothing bounds it, and the page states no lag.
+        -- When every host is idle, none bounds it: it is the window's end, and the page states no
+        -- lag. (Null means that a host has no confirmed cutoff.)
         CASE WHEN count(*) = count(h.transcript_through)
-          THEN min(h.transcript_through) FILTER (WHERE i.host IS NULL)
+          THEN coalesce(min(h.transcript_through) FILTER (WHERE i.host IS NULL), $to)
         END AS activityThrough
       FROM hosts LEFT JOIN transcript_coverage h USING (host) LEFT JOIN idle_hosts i USING (host)
       GROUP BY rowKey`,

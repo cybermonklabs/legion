@@ -117,7 +117,7 @@ Rows and totals count a linked session as incomplete only when its own work in t
 The import's lag marks no session: the page states it once, as the time activity is measured through.
 A host whose newest record and import time are both more than 12 hours before the window's end leaves "measured through": its imports run and find nothing newer, and the store keeps no record of an import that loaded nothing, so this is inferred.
 A host whose import time is recent still imports and is not idle, even when none of its new records is linked to an issue.
-When every host of a scope is idle, nothing bounds "measured through", and the page states no lag.
+When every host of a scope is idle, none bounds "measured through": it is the window's end, so the page states no lag and shades nothing.
 An idle host's transcript line in the coverage panel says since when it has no new records.
 Transcript coverage has its own cutoff because imports and interval classification advance separately.
 A missing interval read does not mean zero work.

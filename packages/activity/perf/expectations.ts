@@ -82,7 +82,9 @@ export function verifyLarge(data: Timeline, fixture: Fixture) {
   });
   assert.equal(data.bucketMs, hour);
   assert.deepEqual(data.density, [...Array<number>(47).fill(153), ...Array<number>(121).fill(152)]);
-  // LINUX-1001 and LINUX-1000 hold session 0's three events. The other issues tie on activity.
+  // Issues come by active effort, then by key. Each session holds one second of model work:
+  // LINUX-1001 holds 153 sessions (session 0 also belongs to it), and LINUX-1000 and the next
+  // issues hold 152 each, so they follow by key.
   assert.deepEqual(
     data.issues.rows.map(({ key }) => key),
     ["LINUX-1001", "LINUX-1000", ...Array.from({ length: 48 }, (_, n) => `LINUX-${1002 + n}`)]
