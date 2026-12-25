@@ -37,26 +37,15 @@ import {
   stallNoticeTopic,
 } from "./stall-evidence";
 
-/** The teller's log: the detector's two levels, and `info` for the news that needs no one to act:
- * a notice that told its owner only on a re-send after a failure that was not a refusal for this
- * session's send rate, and a notice not sent again because what it says is no longer true. A
- * notice told only on a re-send after a refusal for the send rate is a `warn`, as the refusals
- * before it are. */
 export interface StallTellerLog extends StallWatchdogLog {
   readonly info: (message: string, context?: Record<string, unknown>) => void;
 }
 
-/** Minimal Envoy settings shape needed by the production notice and stall publisher factories. */
 export type StallPublisherEnvoy =
   | { readonly enabled: false }
   | (Pick<EnabledEnvoySettings, "enabled" | "url"> &
       Partial<Pick<EnabledEnvoySettings, "credential">>);
 
-/**
- * Production factory for a stall notice's one-attempt (`retry: false`) Envoy publisher.
- * Calls `beforeSend` immediately before HTTP, after any asynchronous credential acquisition,
- * so a stale or expired notice never leaves after a credential wait.
- */
 export function createStallPublisher(deps: {
   readonly loadSettings: () => Promise<StallPublisherEnvoy>;
   readonly fetch?: EnvoyFetch;
@@ -77,10 +66,6 @@ export function createStallPublisher(deps: {
   };
 }
 
-/**
- * Production factory for the Oh My Pi phase reminder's lazily cached Envoy publisher.
- * Caches the resolved publisher promise; a failed settings read is dropped for the next attempt.
- */
 export function createNoticePublisher(deps: {
   readonly loadSettings: () => Promise<StallPublisherEnvoy>;
   readonly fetch?: EnvoyFetch;
@@ -215,72 +200,6 @@ export interface StallTellerDeps {
   readonly sleep?: (ms: number) => Promise<void>;
 }
 
-/**
- * The detector's teller: the evidence into the session's transcript, and one notice to the owner
- * per stuck call.
- *
- * **One message per stuck call.** The detector tells a call's owner once, before the first step,
- * and a sweep that finds the same call still open carries it a step further without telling
- * anyone again; this teller holds that answer by call id as well, so a second telling of the same
- * call publishes nothing whatever reaches it, and starts no second run of the re-sends below.
- *
- * **A publish no rule decides is sent again while the notice is still true.** A 5xx, a timeout, a
- * connection that failed, any 429, or a 401 `BROKER_TOKEN_NOT_ACTIVE` whose recognized presentation
- * was invalidated or already superseded (`finalRefusal` names what is decided) leaves the owner
- * untold. The next request uses the current token and trades only when it must.
- * Nothing that reads this teller's answer will send the notice later: the ladder
- * goes on whatever it is told. So the teller sends the same notice again — the same topic, message,
- * payload and idempotency key — until an attempt is stored or kept or the listener refuses it for
- * good. The wait before each re-send is the longer of the failure's own wait and the listener's
- * where it names one: a 429 `sender_rate_limited` says that this session sent past its send limit,
- * that nothing was stored, and the whole seconds until it takes the next message, and any 429's
- * `Retry-After` header names its wait, even where the body did not arrive (`rateLimitedWaitMs`).
- * After any other failure it waits a second, then twice the last wait, up to a minute
- * (`resendWaitMs`), and a 429 waits no less than its header. Each failed attempt leaves one
- * warning that names the wait before the next. The one key keeps that one message however many
- * attempts reach the listener. The re-sends run detached: the detector awaits the teller before
- * the step that frees the worker, and runs every overdue call in turn, so a re-send's wait here
- * would hold that step, and every other stuck call's, for as long as it ran. The one wait that does
- * hold the step is the owed read a phase worker's notice names its owner from (`owningArchitect`),
- * made before the first attempt and bounded at `OWED_READ_BOUND_MS`. The ladder's answer is the
- * first attempt's, `ownerTold` false. A re-send that tells the owner logs that it did — a warning
- * after a refusal for the send rate, as the refusals were, and `info` after any other failure — and
- * corrects the teller's record of the call, so a later telling of it answers `ownerTold` true: the
- * re-sends start only once that first answer is recorded. They live in this process, so the
- * ladder's last step, which ends the process, ends them too.
- *
- * **A notice that is no longer true is not sent again, and none is sent again for ever.** Before
- * each re-send of an overdue notice the teller reads the detector's open calls (`openCalls`): a
- * call that returned, or whose turn or session ended, is no longer stuck, so its overdue notice is
- * not sent again. Nor is it once the ladder has stopped short for its call: the stop's notice is
- * the newer news about it. Either is logged once, at `info`, with the notice's key. Nor is any
- * notice sent again once the session's claim it was built from has ended or changed: each re-send
- * reads the claim as the first attempt does (`sameClaim`), and the end is logged once with the
- * first attempt's warning, so no owner is told about a claim that no longer stands. No attempt of
- * any notice starts past `RESEND_CAP_MS` from the first: the failure that would have waited past
- * it is the last, and so is a wait that ended past it, which a paused process or a clock that
- * moved can make; either is logged with one warning that names the notice and its attempts.
- * Each notice has its own one-attempt client and request guard: after the credential wait, just
- * before HTTP starts, the guard checks the cap, currentness and claim again. These bounds hold
- * whatever the failures before them were.
- *
- * **What a rule decides is not sent again.** A publish the listener refuses (a 4xx, but for 408,
- * any 429 and a broker-invalidated 401), a publish it keeps for the owner's role while no live
- * session holds it — kept, so not lost — a session with Envoy off or with nobody to tell, and a
- * notice whose claim ended or changed while the publisher was built or before a re-send, each
- * leave a line in the log and `ownerTold` false: the ladder goes on, because an owner that cannot
- * be reached is no reason to leave a worker stuck.
- *
- * **The ladder stopping short is a second thing, and it is told too.** `tellStopped` is the exit
- * cap, an unreadable counter file and unwritten evidence — the cases where the worker will not
- * take the step that would free it — so the owner hears about each of them once, and the "one
- * message per stuck call" rule above is about the overdue notice that opens the ladder. A stop's
- * Envoy notice is sent again as the overdue one is but for how its re-sends end: it says that the
- * ladder stopped short for the call, which stays true once the call ends, so only an answer or
- * `RESEND_CAP_MS` ends them. A stop already told starts no second run of its re-sends. A root
- * architect's stop goes to the daemon's typed route instead (`reportStopped`), and counts as told
- * only once the daemon took its report.
- */
 export function createStallTeller(deps: StallTellerDeps): StallWatchdogTeller {
   const sleep = deps.sleep ?? unheldSleep;
   const told = new Map<string, StallTold>();

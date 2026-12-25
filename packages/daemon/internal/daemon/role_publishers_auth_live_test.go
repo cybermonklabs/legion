@@ -261,8 +261,6 @@ func (c *rpControl) brokerClock(ctx context.Context, action string) (time.Durati
 	return state.RefillNanos, nil
 }
 
-// releaseBrokerClock also runs after a setup wait gave up at the test's give-up, when
-// testwait.Context has no time left, so the release takes a teardown context.
 func (c *rpControl) releaseBrokerClock(run *rpRun) error {
 	ctx, cancel := testwait.TeardownContext(c.t)
 	defer cancel()
@@ -275,10 +273,6 @@ func (c *rpControl) releaseBrokerClock(run *rpRun) error {
 	return nil
 }
 
-// holdBrokerAtItsLimit readies row f's broker-429 publish on forward's handler goroutine, with
-// c.mu held: the token's cached introspection has ended, the broker clock is held, and the
-// listener's introspection bucket is spent. held reports whether the clock may be held, so the
-// caller releases it on every path.
 func (c *rpControl) holdBrokerAtItsLimit(run *rpRun, listener, authorization string, body []byte) (held bool, err error) {
 	if err := c.handlerWait("the broker's cache hold of the publish's token to end", func() (string, bool) {
 		hold := c.broker.cacheHold(authorization)

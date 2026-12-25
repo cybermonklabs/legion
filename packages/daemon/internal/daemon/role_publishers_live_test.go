@@ -727,9 +727,6 @@ func (c *rpControl) noHolder(run *rpRun) error {
 	})
 }
 
-// handlerWait waits on forward's handler goroutine, where a failing testwait helper would end only
-// that goroutine, with c.mu held, and leave the test hanging to its alarm: the bound answers rather
-// than fails, and a spent bound or a give-up comes back as the setup error with the last reading.
 func (c *rpControl) handlerWait(what string, read func() (string, bool)) error {
 	bound := testwait.Bounded(c.t, testwait.DefaultSpan, testwait.Margin)
 	if bound <= 0 {

@@ -46,8 +46,6 @@ go_test(
     ],
 )
 
-# Real listener answers decoded by //packages/envoy/listenerwire:listenerwire_test
-# (fixtures_test.go), named in its data.
 # keep
 filegroup(
     name = "reads_listenerwire",

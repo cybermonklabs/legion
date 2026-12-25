@@ -95,10 +95,8 @@ func (e ErrStreamRefused) Error() string {
 // "" for a body that names neither or is not JSON. A publish the listener never answered, and an
 // answer whose body could not be read to its end, carry none. FinalRefusal reads it.
 type ErrPublishRefused struct {
-	Status int
-	Code   string
-	// TokenInvalidated reports that the broker token presentation was
-	// invalidated or already superseded; the next request uses the current token and trades only when it must.
+	Status           int
+	Code             string
 	TokenInvalidated bool
 }
 

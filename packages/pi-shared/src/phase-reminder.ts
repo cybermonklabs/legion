@@ -103,20 +103,6 @@ function roleUnheld(error: unknown): boolean {
   return body.reason === "unclaimed" || body.reason === "holder_lapsed";
 }
 
-/**
- * The listener's answer that refuses the notice however often it is sent, with the status and the
- * code its body names (its `code`, else its `reason`), or undefined for every other failure.
- * It is every 4xx but a 408 and every 429, which say "later" rather than "no".
- * The reminder reads the 404 of a role no live session holds (`roleUnheld`) first; the teller
- * leaves that answer final. A recognized old presentation is invalidated or already superseded;
- * the next request uses the current token and trades only when it must
- * (`EnvoyApiError.tokenInvalidated`, local metadata the client sets, never read from the answer).
- * That failure is "later" too. A 409 `stream_refused` is final: the stream refuses the notice
- * itself however often it is sent. So is a 400, any other 401, a 403, any other 404 or 409, a 413,
- * a 421, a 422, and a complete 4xx whose body is not the listener's JSON. A body-read failure
- * decides no refusal. The status is read from the Envoy client's `EnvoyApiError`, never from an
- * error's words.
- */
 export function finalRefusal(
   error: unknown
 ): { readonly status: number; readonly code: string | undefined } | undefined {

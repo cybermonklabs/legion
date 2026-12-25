@@ -6,7 +6,6 @@ export const SECOND = 1_000;
 export const MINUTE = 60 * SECOND;
 export const START = 1_793_000_000_000;
 
-/** One overdue call, with whatever the case needs changed. */
 export function callOf(over: Partial<StallCall> = {}): StallCall {
   return {
     toolCallId: "toolu_stuck",
