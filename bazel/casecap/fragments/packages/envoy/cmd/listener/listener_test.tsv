@@ -541,7 +541,6 @@
 ["TestAnEdgeSendNamesItsOwnSession"]	270
 ["TestAnEdgeWithholdsARoleMessageForwardedBeforeItsRegistration"]	270
 ["TestAnEdgeWritesNoLegionAgentEntry"]	270
-["TestAnEventDispatchRoutedToAnUnheldRoleReachesTheRolesNextHolder"]	270
 ["TestAnExpiredTakeoverFinishesWhenItsLastForwardDisappears"]	270
 ["TestAnExpiredTakeoverOfAnEmptySubjectFinishesWithoutAPIErrors"]	270
 ["TestAnInterestPathMissForASessionTheLegionRegistryDoesNotHoldIsGivenUpAsWithoutTheHandoff"]	270
@@ -594,11 +593,7 @@
 ["TestDeleteSessionHandler_RefusesAMomentThatIsNotMilliseconds"]	270
 ["TestDeregistrationOfAnotherInstanceKeepsTheSessionConsumer"]	270
 ["TestDeregistrationOfTheSessionsOwnInstanceDeletesItsConsumer"]	270
-["TestDispatchBroadcastResolvesSessionsTheCacheHasNotRefilled"]	270
 ["TestDispatchClientSendFrameModeIsGuardedEndToEnd"]	270
-["TestDispatchMentionResolvesASessionTheCacheHasNotRefilled"]	270
-["TestDispatchQueuesATargetedMessageForASessionNoStoreHolds"]	270
-["TestDispatchRefusesAClaimTakeoverWhileTheCacheRefills"]	270
 ["TestDispatchsQueuedCopyForAStoppedLegionAgentIsHandedToItsDaemonAtTheGiveUp"]	270
 ["TestDurableConsumerSurvivesUnsubscribe"]	270
 ["TestDurableDecidesAStoredForwardCopyByItsSubjectAndDeliversNothing"]	270
@@ -860,7 +855,6 @@
 ["TestTheMonitorOpensAKnownSessionStoreWhoseBucketCameBack"]	270
 ["TestTheNextWalkStartsAtTheOldestCopyAnyLaneHoldsItAt"]	270
 ["TestTheOpenTailnetEntranceNamesEachCallerItAdmitsWithNoCredential"]	270
-["TestTheOutboxHandsACopyOverPastTheCursorTheListenersDrainWrote"]	270
 ["TestThePrivateFrameVerdict"]	270
 ["TestThePrivateRoleFrameGateRunsAfterTheClaimRead"]	270
 ["TestThePrivateTopicRuleOfATokenNamingINFRA"]	270

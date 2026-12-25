@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -85,26 +84,13 @@ const (
 	waitingRepairPull
 )
 
-func shortenRepairPull(payload []byte) ([]byte, error) {
-	var request map[string]json.RawMessage
-	if err := json.Unmarshal(payload, &request); err != nil {
-		return nil, err
-	}
-	if string(request["expires"]) != "30000000000" || string(request["idle_heartbeat"]) != "15000000000" {
-		return nil, fmt.Errorf("production pull expiry and heartbeat = %s and %s, want 30 s and 15 s", request["expires"], request["idle_heartbeat"])
-	}
-	request["expires"] = json.RawMessage("2000000000")
-	request["idle_heartbeat"] = json.RawMessage("500000000")
-	return json.Marshal(request)
-}
-
 func newRepairRewriteRow(t *testing.T, setup repairRewriteSetup) *repairRewriteRow {
 	t.Helper()
 	s := newCauseSession(t, "repair-rewrite", "notifications.team.repair-rewrite")
 	url := testnats.URL(t)
 	var config causeRigConfig
 	if setup != waitingRepairPull {
-		config.deliveryURL = testnats.StartPublishRewriteRelayOn(t, url, causePullSubject(s.consumer), shortenRepairPull).URL()
+		config.deliveryURL = testnats.StartPublishRewriteRelayOn(t, url, causePullSubject(s.consumer), shortenCausePull).URL()
 	}
 	c := newCauseCaseOn(t, url, config, causeInfoSubject(s.consumer))
 	c.keep(t, s)
