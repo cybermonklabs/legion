@@ -52,6 +52,7 @@ The order in which packages and their initializers run is in the key too.
 **Everything else is in every key of the binary:**
 
 - the go command's settings, the Go version, `GOOS`, `GOARCH`, `GOFLAGS`, `GOEXPERIMENT`, the C compilers and `CGO_*` flags among them, without those that only name a place or say how modules are fetched; the build tags, the default `GODEBUG` and the workspace's `go`, `toolchain` and `godebug` lines;
+- the path and bytes of each header that a dependency's C or assembly includes from outside its module and the compiler's own include directories, wherever `-I`, `CPATH` or an absolute path finds it;
 - the path, version and checksum of each module of the binary, with its replacement, our own modules included: `runtime/debug.ReadBuildInfo` shows them to a test. The Go version fixes the standard library's code, and a version with its checksum fixes that of the module cache, so neither is read into a key. A dependency that a `replace` takes from a directory, or that is vendored, is read as our own code;
 - the files that decide how Bazel builds and runs every Go test: `MODULE.bazel` with the files it includes and its lock, `.bazelrc`, `.bazelversion`, every file in `patches`, `bazel/patches`, `bazel/go` and `bazel/sh`, and each other `.bzl` file below `bazel` that the Go test macro loads. A patched module or a patched rules_go is therefore never taken for its plain version;
 - in `ci`, the options of the `bazel test` command that can change how a test runs, and the link-time values (`x_defs`), arguments and environment that the rules of the target and its libraries set;
@@ -70,7 +71,7 @@ Our own code:
 A module dependency, which is otherwise not read:
 
 - imports one of our packages, or names one of our symbols in a `//go:linkname`, in assembly or in C code;
-- compiles C or assembly code that includes what `testkeys` cannot place. It does not run the preprocessor: an `#include` must be a plain relative name, and a header it names inside the module is read too. An absolute path, a name the preprocessor makes, a header outside the module, a name with `..` that names nothing in it, or `.incbin` and `.include` leave no key;
+- compiles C or assembly for which the C compiler cannot say what it reads. `testkeys` asks it, with the `CC`, `CXX`, flags and environment of the build, for each file's dependencies (`-M`), and reads the module's own headers for the names in them. There is no key when the compiler fails, names a file it does not find (other than `go_asm.h` and `_cgo_export.h`, which the build makes) or one that cannot be read, or when the code reads a file through `.incbin` or `.include`;
 - can reach code that nothing mentions: it compiles a `.syso`, SWIG or Fortran file, or links into the Go runtime other than to the functions a short list holds. `github.com/modern-go/reflect2` links to the runtime's table of all types. The one version whose code was read counts only in a binary where some code names `TypeByName` or `TypeByPackageName`, which read that table;
 - builds C code with a flag that can bring in a file or a library from outside its module (`-l` other than the C library's own, `-L`, a path, `pkg-config`), also when the flag comes from `CGO_*FLAGS`.
 
@@ -83,7 +84,8 @@ The command:
 
 ## What no key shows
 
-- the system's and the C compiler's own headers, which a dependency's C code can include, such as libc's `stdio.h`, the kernel's `linux/futex.h` or the compiler's `stddef.h` and `immintrin.h`, and the C compiler itself. The Go toolchain's `textflag.h` and `funcdata.h` are fixed by the Go version, and `go_asm.h` is made from the package's own Go code;
+- the headers in the C compiler's own include directories, those it searches with no `CPATH` or `*INCLUDE_PATH` variable set, such as `/usr/include` with libc's `stdio.h` and the kernel's `linux/futex.h`, and the compiler itself. The Go toolchain's `textflag.h` and `funcdata.h` are fixed by the Go version, and `go_asm.h` is made from the package's own Go code;
+- what only another compiler would include: Bazel compiles C with the toolchain that `MODULE.bazel` pins, while `ci` asks the compiler that `go env CC` names, so a header that one of them includes and the other does not is missed;
 - whether a header exists, which a dependency's `__has_include` can ask without including it;
 - the files, environment and services that a test uses when it runs, a fuzz target's seed files under `testdata/fuzz` among them;
 - source positions and the bytes of the test binary. An edit that only moves lines changes no key, not even that of a test that reads line numbers through `runtime.Caller` or hashes its own binary;

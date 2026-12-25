@@ -35,29 +35,32 @@ import (
 //
 // Module is the path, version and checksum of the package's module, with those of its replacement:
 // all of them are in the binary, where runtime/debug.ReadBuildInfo finds them. Root is that
-// module's directory, and IncludeDirs are those that the -I flags of the package's C code add.
+// module's directory, and CPPFlags, CFlags and CXXFlags are those that the package's #cgo lines
+// add.
 //
 // Unknown says why the package cannot be analysed as the binary compiles it: it is Own and
 // compiles code that is not Go, or its C code is built with a flag that can bring in a file or a
 // library from outside its module.
 type Package struct {
-	ID          string
-	Path        string
-	Name        string
-	Dir         string
-	Std         bool
-	Own         bool
-	GoFiles     []string
-	CgoFiles    []string
-	Ignored     []string
-	Embeds      []string
-	Others      []string
-	Imports     map[string]string
-	Module      string
-	GoVersion   string
-	Root        string
-	IncludeDirs []string
-	Unknown     string
+	ID        string
+	Path      string
+	Name      string
+	Dir       string
+	Std       bool
+	Own       bool
+	GoFiles   []string
+	CgoFiles  []string
+	Ignored   []string
+	Embeds    []string
+	Others    []string
+	Imports   map[string]string
+	Module    string
+	GoVersion string
+	Root      string
+	CPPFlags  []string
+	CFlags    []string
+	CXXFlags  []string
+	Unknown   string
 }
 
 // Binary is the packages of one test binary, each after the packages it imports. Tests are the
@@ -66,7 +69,8 @@ type Package struct {
 // that only name places or say how modules are fetched, Tags the build tags, Workspace the go,
 // toolchain and godebug lines of the workspace file, and GODEBUG the binary's default GODEBUG,
 // which the //go:debug lines of its main package and its module set. Unknown says why these
-// settings do not show what the binary is made of.
+// settings do not show what the binary is made of. GOROOT is the Go toolchain's directory, and
+// GCCFlags are those the go command always gives the C compiler; neither enters a key.
 type Binary struct {
 	Packages  []*Package
 	Tests     []*Package
@@ -75,6 +79,8 @@ type Binary struct {
 	Workspace []string
 	GODEBUG   string
 	Unknown   string
+	GOROOT    string
+	GCCFlags  []string
 }
 
 var places = []string{"AR", "GCCGO", "GO111MODULE", "GOAUTH", "GOBIN", "GOCACHE", "GOCACHEPROG", "GOENV", "GOEXE", "GOGCCFLAGS", "GOHOSTARCH", "GOHOSTOS",
@@ -161,6 +167,7 @@ func Load(ctx context.Context, dir, pattern string, tags []string, env ...string
 	if b.Workspace, err = workspaceLines(b.Env["GOWORK"]); err != nil {
 		return nil, err
 	}
+	b.GOROOT, b.GCCFlags = b.Env["GOROOT"], strings.Fields(b.Env["GOGCCFLAGS"])
 	modcache := b.Env["GOMODCACHE"] + string(filepath.Separator)
 	for _, name := range places {
 		delete(b.Env, name)
@@ -250,11 +257,7 @@ func convert(p *listed, modcache string, env map[string]string) *Package {
 			pkg.Module += " => " + m.Replace.String()
 		}
 	}
-	for _, flag := range slices.Concat(p.CgoCFLAGS, p.CgoCPPFLAGS, p.CgoCXXFLAGS, p.CgoFFLAGS) {
-		if dir, ok := includeDir(flag, p.Dir); ok {
-			pkg.IncludeDirs = append(pkg.IncludeDirs, dir)
-		}
-	}
+	pkg.CPPFlags, pkg.CFlags, pkg.CXXFlags = p.CgoCPPFLAGS, p.CgoCFLAGS, p.CgoCXXFLAGS
 	if pkg.Own && len(compiled) > 0 {
 		pkg.Unknown = pkg.Path + " compiles " + compiled[0] + ", and testkeys follows Go code alone"
 	} else if len(p.CgoFiles) > 0 {

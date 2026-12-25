@@ -28,17 +28,19 @@ const (
 )
 
 type pkgState struct {
-	pkg    *golist.Package
-	deps   []*pkgState
-	inputs string
-	files  []summary.File
-	embeds map[string]string
-	err    error
-	shape  string
-	key    string
-	sum    *summary.Summary
-	check  check
-	types  *types.Package
+	pkg     *golist.Package
+	deps    []*pkgState
+	inputs  string
+	files   []summary.File
+	embeds  map[string]string
+	reads   []string
+	outside []string
+	err     error
+	shape   string
+	key     string
+	sum     *summary.Summary
+	check   check
+	types   *types.Package
 }
 
 func (r *run) read() error {
