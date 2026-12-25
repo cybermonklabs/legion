@@ -486,3 +486,43 @@ test("every card of the ask on the page draws the draft of a run a press there s
     getAsk.mockRestore();
   }
 });
+
+test("a draft's option descriptions show beside their labels while the Rewrite runs", async () => {
+  const user = userEvent.setup();
+  const ask = openAsk();
+  const getAsk = spyOn(api, "getAsk").mockResolvedValue(thread(ask));
+  const rewriteAsk = spyOn(api, "rewriteAsk").mockResolvedValue({
+    ask_id: ask.id,
+    rewrite: {
+      at: "2026-10-08T00:04:00Z",
+      by: "person",
+      original: agentWording,
+      state: "rewriting",
+    },
+    started: true,
+  });
+  const streams = holdStreams();
+  const { view } = renderCard(keyedCard(ask));
+  try {
+    await card().findByRole("radio", { name: /^Ship/ });
+    await user.click(screen.getByRole("button", { name: "More actions" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Rewrite" }));
+    await waitFor(() => expect(streams.reads).toHaveLength(1));
+    act(() =>
+      streams.reads[0]?.give(
+        draftFrame({
+          body: "Ship the release",
+          options: [{ description: "Go out this afternoon.", label: "Ship" }],
+        })
+      )
+    );
+    expect(await card().findByRole("radio", { name: "Ship Go out this afternoon." })).toBeTruthy();
+    act(() => streams.reads[0]?.give(draftFrame({ body: "Ship the release today" })));
+    expect(await card().findByRole("radio", { name: "Ship Go out today." })).toBeTruthy();
+  } finally {
+    view.unmount();
+    streams.readStream.mockRestore();
+    rewriteAsk.mockRestore();
+    getAsk.mockRestore();
+  }
+});

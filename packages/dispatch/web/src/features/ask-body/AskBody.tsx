@@ -13,7 +13,7 @@ import { createPortal } from "react-dom";
 
 import type { WriteBounds } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
-import type { AskRewriteAnswer } from "../../api/types";
+import type { AskOption, AskRewriteAnswer } from "../../api/types";
 import { ARM_ON_PRESS, firstFocusableIn } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
@@ -87,7 +87,7 @@ import { BlockInstructionsSlot, RewriteInstructionsBox } from "./RewriteInstruct
 import { type AnswerQuote, useAnswerQuote } from "./useAnswerQuote";
 import { useAskCardMenu } from "./useAskCardMenu";
 import { useAskCardScope } from "./useAskCardScope";
-import { useAskRewrite } from "./useAskRewrite";
+import { type DraftOption, useAskRewrite } from "./useAskRewrite";
 import { useGrowingBox } from "./useGrowingBox";
 
 const ON_PAGE = {
@@ -143,6 +143,11 @@ export interface AskBodyProps {
   rewrite: (id: string, bounds: WriteBounds, instructions?: string) => Promise<AskRewriteAnswer>;
   kindWords: boolean;
   thread?: ReactNode;
+}
+
+function draftedOption(option: AskOption, drafted: readonly DraftOption[] | undefined): AskOption {
+  const description = drafted?.find((each) => each.label === option.label)?.description;
+  return description === undefined ? option : { ...option, description };
 }
 
 export function AskBody({
@@ -643,7 +648,11 @@ export function AskBody({
                   focusReasonOnShow.current = requiresReason(option.label);
                   selectRealOption(option.label);
                 }}
-                option={original === undefined ? option : originalOption(option, original)}
+                option={
+                  original === undefined
+                    ? draftedOption(option, rewriting.draftOptions)
+                    : originalOption(option, original)
+                }
                 palette={palette}
                 renderText={renderText}
                 source={source}

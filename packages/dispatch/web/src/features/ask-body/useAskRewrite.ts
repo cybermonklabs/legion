@@ -44,10 +44,21 @@ function startedRunKey(askId: string): readonly [string, string] {
   return ["ask-rewrite-started-run", askId];
 }
 
+export interface DraftOption {
+  readonly label: string;
+  readonly description?: string;
+}
+
+interface DraftFrame {
+  readonly body: string;
+  readonly options?: readonly DraftOption[];
+}
+
 export interface AskRewrite {
   readonly badge: ComponentProps<typeof RewriteBadge>;
   readonly blockText: Element | null;
   readonly draft: string | undefined;
+  readonly draftOptions: readonly DraftOption[] | undefined;
   readonly instructions: RewriteInstructions | undefined;
   readonly original: TextWording | undefined;
   readonly revealing: boolean;
@@ -140,9 +151,8 @@ export function useAskRewrite({
     compareTimestamps(shownRewrite.at, startedRun) === 0
       ? `/api/v1/asks/${ask.id}/rewrites/stream`
       : null;
-  const streamed =
-    useModelDraft<{ readonly body: string } | null>(draftPath, () => readAgain(ask))?.body ||
-    undefined;
+  const frame = useModelDraft<DraftFrame | null>(draftPath, () => readAgain(ask));
+  const streamed = frame?.body || undefined;
   const blockFrame = inBlock
     ? (root?.closest<HTMLElement>('[data-proof-block-type="ask"]') ?? null)
     : null;
@@ -218,6 +228,7 @@ export function useAskRewrite({
     },
     blockText: blockFrame?.querySelector(":scope > [data-proof-block-content]") ?? null,
     draft,
+    draftOptions: draft === undefined ? undefined : frame?.options,
     instructions:
       heldBox.open && isOpen && !isApproval
         ? {
