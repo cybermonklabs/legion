@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -84,6 +85,164 @@ func TestClaimActivityIsWrittenOntoTheClaimAndReadBack(t *testing.T) {
 	quiet := readActivity(t, h, token)
 	if !quiet.at.Equal(later) || quiet.background || quiet.kinds != "" || !quiet.reminder.IsZero() {
 		t.Errorf("the quiet report read back as %+v", quiet)
+	}
+}
+
+func TestFinalWorkspaceSaveIsReportedToTheDaemon(t *testing.T) {
+	t.Parallel()
+	h, _ := sessionHoldHarness(t)
+	token, bootToken := h.podRole("LEGION-208", claim.RoleImplementer, 1)
+	const session = "ses_implementer"
+	registered := h.registered(bootToken, session)
+	report := map[string]any{
+		"claimToken": token,
+		"sessionId":  session,
+		"secret":     registered.Secret,
+		"activity":   claim.SessionActivity{At: time.Now().UTC().Add(-time.Hour)},
+		"finalSave":  map[string]string{"state": "superseded", "detail": "a newer pod holds the workspace"},
+	}
+	const route = "/legion/v1/claims/activity"
+	report["secret"] = "wrong secret"
+	if got := h.request(http.MethodPost, route, report, nil); got.Code == http.StatusNoContent {
+		t.Fatal("the daemon accepted a final save report from an unauthenticated caller")
+	}
+	if lines := h.serverLog.lines("final workspace save", string(token)); len(lines) != 0 {
+		t.Fatalf("the daemon logged an unauthenticated final save report: %q", lines)
+	}
+	report["secret"] = registered.Secret
+	ordinary := claim.ActivityRequest{
+		ClaimToken: token, SessionID: session, Secret: registered.Secret,
+		Activity: claim.SessionActivity{At: time.Now().UTC()},
+	}
+	if got := h.request(http.MethodPost, route, ordinary, nil); got.Code != http.StatusNoContent {
+		t.Fatalf("ordinary activity before final save = %d: %s", got.Code, got.Body)
+	}
+	t.Run("rejects recorded", func(t *testing.T) {
+		unsupported := ordinary
+		unsupported.FinalSave = &claim.FinalSave{State: "recorded", Detail: "the daemon has the receipt"}
+		wantRefusal(t, h.request(http.MethodPost, route, unsupported, nil), http.StatusBadRequest,
+			"finalSave.state must be local, stored, or superseded")
+	})
+	before := time.Now().UTC()
+	if got := h.request(http.MethodPost, route, report, nil); got.Code != http.StatusNoContent {
+		t.Fatalf("final workspace save report = %d, want 204: %s", got.Code, got.Body)
+	}
+	after := time.Now().UTC()
+	if lines := h.serverLog.lines("final workspace save", string(token), session, "superseded", "a newer pod holds the workspace"); len(lines) != 1 {
+		t.Fatalf("daemon logged %q, want the authenticated final save result", lines)
+	}
+	delete(report, "finalSave")
+	if got := h.request(http.MethodPost, route, report, nil); got.Code != http.StatusNoContent {
+		t.Fatalf("ordinary activity after final save = %d: %s", got.Code, got.Body)
+	}
+	var state, detail, pod string
+	var generation int64
+	var receivedAt time.Time
+	err := h.store.Pool().QueryRow(h.ctx, `
+		select final_workspace_save->>'state', final_workspace_save->>'detail',
+			(final_workspace_save->>'generation')::bigint, final_workspace_save->>'pod_uid',
+			(final_workspace_save->>'received_at')::timestamptz
+		from claims where token = $1
+	`, string(token)).Scan(&state, &detail, &generation, &pod, &receivedAt)
+	if err != nil {
+		t.Fatalf("the final save was not written onto the claim: %v", err)
+	}
+	machine, ok := h.supervisor.Machine(token)
+	if !ok || state != "superseded" || detail != "a newer pod holds the workspace" ||
+		uint64(generation) != machine.Claim().Generation || pod != "pod-legion-208" {
+		t.Fatalf("final save read from the claim = %q %q generation %d pod %q", state, detail, generation, pod)
+	}
+	if receivedAt.Before(before.Truncate(time.Microsecond)) || receivedAt.After(after) {
+		t.Fatalf("final save receipt time = %s, want it between request and response (%s to %s)", receivedAt, before, after)
+	}
+
+	next := machine.Claim()
+	next.Generation++
+	next.State = supervise.StateLaunching
+	if err := h.store.PutClaim(h.ctx, next); err != nil {
+		t.Fatalf("replace the claim's generation: %v", err)
+	}
+	hasReplacementReceipt := func(t *testing.T) bool {
+		t.Helper()
+		var present bool
+		if err := h.store.Pool().QueryRow(h.ctx, `
+			select final_workspace_save is not null from claims where token = $1 and generation = $2
+		`, string(token), int64(next.Generation)).Scan(&present); err != nil {
+			t.Fatalf("read the replacement generation: %v", err)
+		}
+		return present
+	}
+	if hasReplacementReceipt(t) {
+		t.Fatal("the replacement generation inherited the old final save receipt")
+	}
+
+	t.Run("rejects stale receipt", func(t *testing.T) {
+		late := time.Now().UTC()
+		known, err := h.store.PutClaimActivityWithFinalSave(h.ctx, token, claim.SessionActivity{At: late}, claim.FinalSaveReceipt{
+			FinalSave:  claim.FinalSave{State: "stored", Detail: "the old pod saved after its claim was replaced"},
+			Generation: uint64(generation), PodUID: pod, ReceivedAt: late,
+		})
+		if err != nil || known {
+			t.Fatalf("write a final save from the old generation: known = %v, error = %v", known, err)
+		}
+		if hasReplacementReceipt(t) {
+			t.Fatal("the late final save wrote a receipt onto the replacement generation")
+		}
+	})
+}
+
+func TestFinalWorkspaceSaveCanReportWhileItsClaimStops(t *testing.T) {
+	t.Parallel()
+	h, _ := sessionHoldHarness(t)
+	token, boot := h.podRole("LEGION-208", claim.RoleImplementer, 1)
+	const session = "ses_implementer"
+	registered := h.registered(boot, session)
+	h.readyAt(token, session, registered)
+	m, ok := h.supervisor.Machine(token)
+	if !ok {
+		t.Fatal("claim has no machine")
+	}
+	stopping, finish := make(chan struct{}), make(chan struct{})
+	h.runtime.HoldSuspend(func(runtime.Locator) {
+		close(stopping)
+		<-finish
+	})
+	stopped := make(chan error, 1)
+	var reported chan struct{}
+	go func() {
+		stopped <- m.Handle(h.ctx, supervise.RequestSuspend{Claim: token, By: supervise.SuspendedByOperator})
+	}()
+	t.Cleanup(func() {
+		close(finish)
+		if err := <-stopped; err != nil {
+			t.Errorf("stop the claim: %v", err)
+		}
+		if reported != nil {
+			<-reported
+		}
+	})
+	select {
+	case <-stopping:
+	case <-time.After(2 * time.Second):
+		t.Fatal("suspending the claim did not reach its runtime")
+	}
+	reply := make(chan int, 1)
+	reported = make(chan struct{})
+	go func() {
+		defer close(reported)
+		reply <- h.requestUnsettled(http.MethodPost, "/legion/v1/claims/activity", claim.ActivityRequest{
+			ClaimToken: token, SessionID: session, Secret: registered.Secret,
+			Activity:  claim.SessionActivity{At: time.Now().UTC()},
+			FinalSave: &claim.FinalSave{State: "local", Detail: "the snapshot is still on the pod"},
+		}, nil).Code
+	}()
+	select {
+	case got := <-reply:
+		if got != http.StatusNoContent {
+			t.Fatalf("final save during stop = %d, want 204", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the final save report waited for its own claim to stop")
 	}
 }
 

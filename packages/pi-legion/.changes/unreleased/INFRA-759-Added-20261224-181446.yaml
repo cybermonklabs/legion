@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+    In a virtual workspace (`LEGION_WORKSPACE` under `/vws/workspaces/`), each tool call that can write is saved off the pod before its result returns: the hook asks vwsd for a save on `/vws/run/record.sock`, waits up to 2 s, and adds `save: recorded`, `stored`, `local` (with the reason) or `superseded` to the result, with any file not captured. A read makes no save, and a checkout makes none.
+time: 2026-12-24T18:14:46Z
+custom:
+    Issue: INFRA-759

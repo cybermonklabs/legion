@@ -127,6 +127,19 @@ type ActivityRequest struct {
 	SessionID  string          `json:"sessionId"`
 	Secret     string          `json:"secret"`
 	Activity   SessionActivity `json:"activity"`
+	FinalSave  *FinalSave      `json:"finalSave,omitempty"`
+}
+
+type FinalSave struct {
+	State  string `json:"state"`
+	Detail string `json:"detail"`
+}
+
+type FinalSaveReceipt struct {
+	FinalSave
+	Generation uint64    `json:"generation"`
+	PodUID     string    `json:"pod_uid"`
+	ReceivedAt time.Time `json:"received_at"`
 }
 
 type SessionActivity struct {

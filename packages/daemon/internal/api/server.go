@@ -130,6 +130,7 @@ type ReleaseRecordStore interface {
 
 type ClaimActivityStore interface {
 	PutClaimActivity(ctx context.Context, token claim.Token, generation uint64, activity claim.SessionActivity) (bool, error)
+	PutClaimActivityWithFinalSave(ctx context.Context, token claim.Token, activity claim.SessionActivity, receipt claim.FinalSaveReceipt) (bool, error)
 }
 
 type AcceptanceJudge interface {

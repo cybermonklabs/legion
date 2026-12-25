@@ -26,21 +26,27 @@ type Server struct {
 
 func Serve(t testing.TB, answer func(*vwsv1.Request) *vwsv1.Envelope) *Server {
 	t.Helper()
-	return start(t, &Server{answer: answer})
+	return start(t, filepath.Join("admin", "admin.sock"), &Server{answer: answer})
+}
+
+func ServeRecord(t testing.TB, answer func(*vwsv1.Request) *vwsv1.Envelope) *Server {
+	t.Helper()
+	return start(t, "record.sock", &Server{answer: answer})
 }
 
 func ServeRaw(t testing.TB, raw func() []byte) *Server {
 	t.Helper()
-	return start(t, &Server{raw: raw})
+	return start(t, filepath.Join("admin", "admin.sock"), &Server{raw: raw})
 }
 
-func start(t testing.TB, s *Server) *Server {
+func start(t testing.TB, socket string, s *Server) *Server {
 	t.Helper()
-	s.Run = testtmp.Dir(t, "admin/admin.sock")
-	if err := os.Mkdir(filepath.Join(s.Run, "admin"), 0o755); err != nil {
+	s.Run = testtmp.Dir(t, socket)
+	socket = filepath.Join(s.Run, socket)
+	if err := os.MkdirAll(filepath.Dir(socket), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	listener, err := net.Listen("unix", filepath.Join(s.Run, "admin", "admin.sock"))
+	listener, err := net.Listen("unix", socket)
 	if err != nil {
 		t.Fatal(err)
 	}

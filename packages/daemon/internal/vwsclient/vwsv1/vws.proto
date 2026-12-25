@@ -1,10 +1,35 @@
 // The pod sockets of the virtual working copy, served by vwsd: /vws/run/admin/admin.sock (status,
 // mount, unmount, move_base), alone in a directory that a role's container hides with a bind over
-// it, and /vws/run/record.sock (changes). Each connection carries one request and its answer.
-// Each message on it is a 4-byte big-endian length, then an Envelope.
+// it, and /vws/run/record.sock (changes, save). Each connection carries one request and its
+// answer, apart from changes, below. Each message on it is a 4-byte big-endian length, then an
+// Envelope.
 // A request Envelope holds a Request; the answer holds the Response with the same member, or an
 // Error. admin.sock refuses a workspace_path outside /vws/workspaces/ with PERMISSION. Every id is
 // its raw bytes, not hex, as in lattice.objects.v1; a commit id of the wrong length is INVALID.
+//
+// changes is the one exchange of several messages on its connection. vwsd walks the workspace's
+// upper directory depth first and sends Response.changes frames (ChangesFrame), each Envelope at
+// most 1 MiB. A new directory's own DIR or OPAQUE_DIR entry is in a frame sent before anything
+// below it. When ChangesRequest.prune is set and the walk reaches an upper directory that the
+// lower lacks (the commit's index has no entry at that path, so nothing in it is tracked), vwsd
+// first sends that directory's own DIR or OPAQUE_DIR entry, in a frame that it flushes before the
+// question, then sends Response.new_dir and reads the client's Request.verdict, naming the same
+// path, before it reads inside that directory. An OPAQUE_DIR is asked about because overlayfs
+// marks each new directory of a merged parent opaque, and where the lower lacks its path the mark
+// hides nothing.
+// So each question follows its directory's DIR or OPAQUE_DIR entry, which is sent whatever the
+// verdict: descend reads the directory, and each new directory inside it gets its own question;
+// skip leaves it as its one entry. A directory that the lower has is always read, and so is a
+// REDIRECT_DIR, every directory below a REDIRECT_DIR or below an OPAQUE_DIR that the lower has,
+// and a directory whose presence in the lower vwsd cannot learn (a store fault filling a lower
+// directory on its path). A verdict naming another path is Error INVALID. vwsd waits at most 10 s
+// for a verdict, then ends with Error UNAVAILABLE. Last comes Response.end, the number of entries
+// sent in frames, or an Error. The client's deadline applies to each message, not to the whole
+// answer.
+//
+// A CHECKOUT mount (Mode) answers changes and move_base with Error UNAVAILABLE naming its mode:
+// jj's own local working copy records that workspace's changes and moves its base, and it has no
+// upper.
 //
 // Legion holds byte-for-byte copies (packages/daemon/internal/vwsclient/vwsv1/vws.proto,
 // packages/pi-legion/src/vws.proto), and rust/jj-vws generates from this file, so it carries no
@@ -28,9 +53,11 @@ message Request {
     UnmountRequest unmount = 3;
     MoveBaseRequest move_base = 4;
     ChangesRequest changes = 5;
+    SaveRequest save = 10;
+    ChangesVerdict verdict = 16;
   }
-  // 10 save, 11 fence_acquire, 12 fence_release, 13 mount_task_copy, 14 unmount_task_copy.
-  reserved 10 to 14;
+  // 11 fence_acquire, 12 fence_release, 13 mount_task_copy, 14 unmount_task_copy.
+  reserved 11 to 14;
   // LEGION_SESSION_ID of the caller.
   string session_id = 15;
 }
@@ -41,9 +68,14 @@ message Response {
     MountResult mount = 2;
     UnmountResult unmount = 3;
     MoveBaseResult move_base = 4;
-    ChangesResult changes = 5;
+    ChangesFrame changes = 5;
+    ChangesNewDir new_dir = 16;
+    ChangesEnd end = 17;
+    ChangesBegin changes_begin = 18;
+    ChangesReplayRequired changes_replay_required = 19;
+    SaveResult save = 10;
   }
-  reserved 10 to 14;
+  reserved 11 to 14;
 }
 
 message Error {
@@ -65,7 +97,26 @@ enum Listing {
   LAZY = 2;
 }
 
-message StatusRequest {}
+// How vwsd makes a workspace. The request that makes the workspace declares it, and an unset mode
+// (MODE_UNSPECIFIED) is VIRTUAL, so a workspace is lazy unless its request says it reads the whole
+// tree.
+enum Mode {
+  MODE_UNSPECIFIED = 0;
+  // The overlay over the commit's tree, served lazily through FUSE; making it copies nothing and
+  // writes no file.
+  VIRTUAL = 1;
+  // A plain writable checkout on the pod's disk, with no overlay and no FUSE, for a job that reads
+  // the whole tree, where an overlay is slower than a checkout. jj's own local working copy fills
+  // it and records its changes.
+  CHECKOUT = 2;
+}
+
+message StatusRequest {
+  // If set, query only this mounted workspace's lower fill, without scanning its upper.
+  string lower_ready_workspace = 1;
+  // On the record socket, query save availability and final progress without starting a save.
+  string save_workspace = 2;
+}
 
 message StatusResult {
   enum State {
@@ -81,6 +132,12 @@ message StatusResult {
   // The block device is mounted at /run/vws/disk.
   bool disk = 4;
   repeated MountStatus mounts = 5;
+  // Present only for a lower-only query; false means the lower fill has not completed.
+  optional bool lower_ready = 6;
+  // Present only for a save availability query on the record socket.
+  optional bool save_enabled = 7;
+  // Present once this sidecar has accepted a final save for the workspace.
+  SaveResult save = 8;
 }
 
 message MountStatus {
@@ -89,21 +146,41 @@ message MountStatus {
   bytes mount_id = 3;
   uint64 upper_entries = 4;
   uint64 files = 5;
+  // The mode vwsd made the workspace in: VIRTUAL or CHECKOUT, never MODE_UNSPECIFIED, since an
+  // unset request mode is mounted VIRTUAL.
+  Mode mode = 6;
 }
 
 message MountRequest {
   string workspace_path = 1;
   string repo = 2;
   bytes commit_id = 3;
+  // VIRTUAL only; a CHECKOUT mount has no lower layer to list.
   Listing listing = 4;
   uint32 uid = 5;
   uint32 gid = 6;
   // <key-lower> for an issue's workspace, <key-lower>.<part> for a task copy.
   string workspace = 7;
+  // The request's own declaration; unset is VIRTUAL. For CHECKOUT, vwsd fetches the commit's tree
+  // as one pack, computes each object's id and checks that the tree is complete, makes the
+  // workspace's checkout directory empty and owned by uid:gid, and bind-mounts it at
+  // workspace_path; jj then writes the files. It answers BUSY naming the bytes when the disk's free
+  // bytes are below twice the tree's blob bytes plus vwsd's disk reserve; INVALID naming the kept
+  // mode when the kept workspace at workspace_path was made in the other mode; and, with a save
+  // server, INVALID naming the head save when the workspace has one.
+  Mode mode = 8;
+  // The kind of job the mount serves, for vwsd's break-even counter: a VIRTUAL mount whose busy
+  // time (the wall time with at least one of its requests in vwsd) passes vwsd's break-even time
+  // logs lazy-past-break-even with this kind, once, and adds 1 to
+  // vwsd_lazy_past_break_even_total{job_kind}. The counter shows which kinds of job should declare
+  // CHECKOUT.
+  string job_kind = 9;
 }
 
 message MountResult {
   bytes mount_id = 1;
+  // For a CHECKOUT mount, the tree's entries and its blob bytes. For a VIRTUAL mount, 0 when mount
+  // answers; status's files gives the total once vwsd has filled every directory in the background.
   uint64 files = 2;
   uint64 bytes = 3;
   uint64 ready_ms = 4;
@@ -131,10 +208,57 @@ message MoveBaseResult {
 
 message ChangesRequest {
   string workspace_path = 1;
+  // Ask about each new directory (Response.new_dir) before reading inside it.
+  bool prune = 2;
+  // Presence negotiates an incremental exchange. Absent uses the original complete record.
+  ChangesPositionRequest position = 3;
 }
 
-message ChangesResult {
+message ChangesPositionRequest {
+  // Digest of the complete record and its scope. Empty requests a complete record.
+  bytes baseline = 1;
+  // False measures the same requested record without replacing it or returning a position.
+  bool advance = 2;
+}
+
+// A negotiated exchange starts with its mode. A DELTA echoes the exact requested baseline.
+message ChangesBegin {
+  enum Mode {
+    MODE_UNSPECIFIED = 0;
+    FULL = 1;
+    DELTA = 2;
+  }
+  Mode mode = 1;
+  bytes baseline = 2;
+}
+
+// Terminal instead of ChangesEnd. Discard the answer and request a complete record.
+message ChangesReplayRequired {}
+
+// One frame of the record of changes; its Envelope is at most 1 MiB.
+message ChangesFrame {
   repeated ChangeEntry entries = 1;
+  // DELTA only. These paths are absent from the new record, not whiteouts.
+  repeated bytes removed_paths = 2;
+}
+
+// A directory of the upper that the lower lacks, relative to the workspace root, '/'-separated, as
+// ChangeEntry.path. vwsd reads nothing inside it until the client's verdict.
+message ChangesNewDir {
+  bytes path = 1;
+}
+
+// The client's answer to a ChangesNewDir: the same path, and whether vwsd reads inside it.
+message ChangesVerdict {
+  bytes path = 1;
+  bool descend = 2;
+}
+
+// The successful end of a changes exchange. Count includes removals in a delta.
+message ChangesEnd {
+  uint64 count = 1;
+  // For a completed advancing negotiation only. Empty cannot authorize a later delta.
+  bytes position = 2;
 }
 
 // One entry of a workspace's upper directory, the overlay's record of changes.
@@ -159,4 +283,64 @@ message ChangeEntry {
   int64 mtime_ns = 5;
   int64 ctime_ns = 6;
   uint64 ino = 7;
+}
+
+// A save of the workspace's changes off the pod (K4 member 10, K13, R4). vwsd takes a jj snapshot
+// of the workspace, uploads the objects jj wrote since the last recorded save that the server does
+// not hold, and records the snapshot as the workspace's head through lattice.saves.v1.Saves. A
+// CHECKOUT mount answers UNAVAILABLE naming its mode, and a vwsd with no save server UNAVAILABLE
+// with "no save server".
+message SaveRequest {
+  enum Reason {
+    REASON_UNSPECIFIED = 0;
+    // Legion's harness, after a tool call that can write.
+    TOOL_CALL = 1;
+    // vwsd's own save after the last change.
+    DEBOUNCE = 2;
+    // Before a command that displaces paths (R5).
+    DISPLACE = 3;
+    // The session's last save before it shuts down.
+    SHUTDOWN = 4;
+  }
+  Reason reason = 1;
+  // LEGION_SESSION_ID of the caller, as Request.session_id.
+  string session_id = 2;
+  string tool_call_id = 3;
+  // How long the caller waits; 0 is 2000 (R4.1). A save not recorded by then answers LOCAL.
+  uint32 wait_ms = 4;
+  string workspace_path = 5;
+  // Return permanent save failures as LOCAL results with a refusal reason.
+  bool report_progress = 6;
+}
+
+message SaveResult {
+  enum State {
+    STATE_UNSPECIFIED = 0;
+    // Only on the pod.
+    LOCAL = 1;
+    // In a bucket that two zones hold.
+    STORED = 2;
+    // The workspace's head row names the snapshot.
+    RECORDED = 3;
+    // A newer pod holds the workspace. Work here can no longer be saved (R4.6).
+    SUPERSEDED = 4;
+  }
+  State state = 1;
+  bytes snapshot_id = 2;
+  // jj's operation id of the snapshot.
+  bytes op_id = 3;
+  // Files that changed while they were read (R4.4); relative to the workspace root.
+  repeated bytes not_captured = 4;
+  // The pod's scratch directory was not saved (R4.2).
+  bool scratch_not_saved = 5;
+  // Paths the save did not cover before the caller's wait ended (R4).
+  repeated bytes uncovered = 6;
+  // When the oldest pending workspace save was requested. Set on LOCAL.
+  int64 unsaved_since_unix_ms = 7;
+  // Why the workspace changes are still local.
+  string pending_reason = 8;
+  // The pending save also has a scratch directory to capture.
+  bool scratch_pending = 9;
+  // A retry of this attempt cannot record the pending snapshot.
+  bool permanent_refusal = 10;
 }

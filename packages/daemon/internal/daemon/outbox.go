@@ -3843,14 +3843,51 @@ func (r *outbox) releaseIssue(ctx context.Context, row record.OutboxRow, payload
 	}
 	decision := first
 	scope := teardownScope(payload, !first.SuspendsNoRole)
+	pod := payload.PodUID
+	reader, readsSave := r.supervisor.deps.Runtime.(runtime.PodWorkspaceSaveReader)
+	fenceSavePod := readsSave && !payload.ReadConfirmed && !first.PodTaken
+	if fenceSavePod {
+		current, known := reader.IssuePod(row.Issue)
+		if pod == "" {
+			pod = current
+		}
+		if !known || (current != "" && current == pod) {
+			bound := first.MarkedAt.Add(workflow.WakeHeldForRelease)
+			now := r.now().UTC()
+			ready, detail := false, "no final workspace save state was confirmed"
+			if left := bound.Sub(now); left > 0 {
+				probe, cancel := context.WithTimeout(ctx, left)
+				ready, detail = finalWorkspaceSaveStatus(probe, reader, row.Issue, pod)
+				cancel()
+				now = r.now().UTC()
+			}
+			if !ready {
+				if now.Before(bound) {
+					next := now.Add(projectReleaseReread)
+					if next.After(bound) {
+						next = bound
+					}
+					return wait.Routine(wait.Until(next, "waiting for the final workspace save: "+detail))
+				}
+				r.log.Warn("outbox: final workspace save was unconfirmed at the release bound", "issue", row.Issue, "pod", pod, "detail", detail)
+			}
+		}
+	}
 	authorize := func(ctx context.Context) (bool, error) {
-		pod := payload.PodUID
-		if pod != "" && !r.holdsPod(row.Issue, pod) {
+		samePod, foreign := true, false
+		if fenceSavePod {
+			current, checked := reader.IssuePod(row.Issue)
+			samePod = checked && current == pod
+			foreign = !checked || (current != "" && current != pod)
+		} else if pod != "" {
+			samePod = r.holdsPod(row.Issue, pod)
+		}
+		if !samePod {
 			inner, err := r.trees.IssueRelease(ctx, r.project, releasing, record.OutOfWorkflow)
 			if err != nil {
 				return false, err
 			}
-			if inner.Act == store.ReleaseActs && !inner.Committed && !inner.PodTaken {
+			if inner.Act == store.ReleaseActs && !inner.PodTaken && (foreign || !inner.Committed) {
 				r.log.Info("outbox: the pod the release was marked over is no longer the issue's pod; the teardown takes nothing and the release is cancelled",
 					"issue", row.Issue, "readPod", pod, "workspaceReadScope", scope)
 				inner.Act, inner.Cause = store.ReleaseCancel, store.ReleaseCauseOvertaken
@@ -3860,7 +3897,7 @@ func (r *outbox) releaseIssue(ctx context.Context, row record.OutboxRow, payload
 		}
 		var fence store.PauseStopFence
 		if scope != "" {
-			if pod == "" {
+			if pod == "" && !fenceSavePod {
 				pod = livePod(r.supervisor.deps.Runtime, row.Issue)
 			}
 			views := r.stopViewsOf(row.Issue)

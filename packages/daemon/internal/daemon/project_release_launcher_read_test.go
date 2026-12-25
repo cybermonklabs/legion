@@ -5,9 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -88,4 +91,139 @@ func TestProjectReleaseReadsAPodWithNoRunningRoleThroughItsLauncher(t *testing.T
 			}
 		})
 	}
+}
+
+type projectSavePods struct {
+	*releasePods
+	probe      func(issue, pod string) (podUID, state string, err error)
+	unknownPod bool
+}
+
+func (p *projectSavePods) IssuePod(issue string) (string, bool) {
+	if p.unknownPod {
+		return "", false
+	}
+	for _, pod := range p.sandboxes {
+		if pod.Issue == issue {
+			return pod.PodUID, true
+		}
+	}
+	return "", true
+}
+
+func (p *projectSavePods) PodWorkspaceSaveStatus(_ context.Context, issue, pod string) (string, string, error) {
+	return p.probe(issue, pod)
+}
+
+func TestProjectReleaseWaitsForTheFinalWorkspaceSave(t *testing.T) {
+	t.Parallel()
+	t.Run("stored then recorded", func(t *testing.T) {
+		testProjectReleaseFinalWorkspaceSave(t, "stored", nil, 2)
+	})
+	t.Run("unsupported", func(t *testing.T) {
+		testProjectReleaseFinalWorkspaceSave(t, "", errors.New("launcher cannot report final saves"), 1)
+	})
+	t.Run("no identified pod", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			pods := &projectSavePods{
+				unknownPod: true,
+				probe: func(issue, pod string) (string, string, error) {
+					t.Fatalf("queried final save status for %s pod %q without a pod identity", issue, pod)
+					return "", "", nil
+				},
+			}
+			release := &projectReleaser{reread: time.Second}
+			start := time.Now()
+			reason := release.waitForWorkspaceSave(t.Context(), pods, "LEGION-208", "", start.Add(time.Second))
+			if elapsed := time.Since(start); elapsed != 0 || reason != "" {
+				t.Fatalf("release without an identified pod waited %s for a final save: %q", elapsed, reason)
+			}
+		})
+	})
+	t.Run("stored at the stop deadline", testProjectReleaseSaveStopDeadline)
+}
+
+func testProjectReleaseFinalWorkspaceSave(t *testing.T, firstState string, firstErr error, wantProbes int) {
+	t.Helper()
+	const issue, uid = "LEGION-208", "uid-208"
+	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	token := mustClaimToken(t, issue, claim.RoleImplementer)
+	if _, _, err := createPinnedForTest(t, sup, t.Context(), supervise.Claim{Token: token, Project: "legion", Tree: issue,
+		Issue: issue, Role: claim.RoleImplementer, Session: "ses_implementer", State: supervise.StateRetired}, ""); err != nil {
+		t.Fatal(err)
+	}
+	pods := &releasePods{
+		sandboxes: []runtime.ProjectSandbox{{Name: launcherReadPod, Kind: runtime.ProjectSandboxIssue,
+			Issue: issue, Tree: issue, PodUID: uid, ConfiguredImage: true}},
+		launcherAnswers: []launcherAnswer{{work: runtime.WorkspaceWork{Head: passedOverHead}}},
+	}
+	probes := 0
+	probe := func(key, pod string) (string, string, error) {
+		if key != issue || pod != uid {
+			return "", "", errors.New("the release queried another pod")
+		}
+		pods.mu.Lock()
+		defer pods.mu.Unlock()
+		if len(pods.deleted) != 0 {
+			t.Errorf("the project released %v before checking the final save", pods.deleted)
+		}
+		probes++
+		if probes == 1 {
+			return uid, firstState, firstErr
+		}
+		return uid, "recorded", nil
+	}
+	records := &releaseRecord{claims: sup.deps.Store.(*outboxClaimStore), finished: make(chan json.RawMessage, 1)}
+	result := runRelease(t, records, sup, pods, func(r *projectReleaser) {
+		r.pods = &projectSavePods{releasePods: pods, probe: probe}
+		r.reread = r.poll
+	})
+	line := releaseLine(t, api.ProjectReleaseResponse{Result: result}, launcherReadPod)
+	if line.Outcome != api.ReleaseDeletedClean || probes != wantProbes || !slices.Equal(pods.deleted, []string{issue}) {
+		t.Fatalf("release outcome = %s, save probes = %d, deleted = %v, want clean deletion after %d probes",
+			line.Outcome, probes, pods.deleted, wantProbes)
+	}
+}
+
+func testProjectReleaseSaveStopDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const issue, uid = "LEGION-208", "uid-208"
+		start := time.Now()
+		bound := clocktest.New(start)
+		release := &projectReleaser{
+			boundClock: bound, settleOnBoundClock: true, stopTimeout: 3 * time.Second, reread: time.Hour,
+		}
+		run := &releaseRun{bound: start.Add(5 * time.Second)}
+		pods := &projectSavePods{
+			releasePods: &releasePods{sandboxes: []runtime.ProjectSandbox{{Issue: issue, PodUID: uid}}},
+			probe:       func(string, string) (string, string, error) { return uid, "stored", nil },
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		waited := make(chan string, 1)
+		go func() {
+			waited <- release.waitForWorkspaceSave(ctx, pods, issue, uid, release.stopDeadline(run))
+		}()
+		synctest.Wait()
+
+		stopAt := start.Add(8 * time.Second)
+		bound.Set(stopAt.Add(-time.Nanosecond))
+		synctest.Wait()
+		select {
+		case reason := <-waited:
+			t.Fatalf("the final save wait ended before the stop deadline: %q", reason)
+		default:
+		}
+
+		bound.Set(stopAt)
+		synctest.Wait()
+		select {
+		case reason := <-waited:
+			if !strings.Contains(reason, "at the release bound") || !strings.Contains(reason, "stored") {
+				t.Fatalf("the final save wait ended with %q, want the release bound and stored state", reason)
+			}
+		default:
+			t.Fatal("the final save wait did not end at the stop deadline")
+		}
+	})
 }
