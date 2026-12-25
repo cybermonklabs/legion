@@ -3546,7 +3546,8 @@ func waitOutABucketBoundary(t *testing.T, period time.Duration) {
 	time.Sleep(left + time.Second)
 }
 
-func cookieSignIn(issuer *oidctest.Issuer) map[string]string {
+func cookieSignIn(t *testing.T, issuer *oidctest.Issuer) map[string]string {
+	t.Helper()
 	return map[string]string{
 		"DISPATCH_IDENTITY":             "cookie",
 		"DISPATCH_SIGNIN_ISSUER":        issuer.URL(),
@@ -3554,6 +3555,7 @@ func cookieSignIn(issuer *oidctest.Issuer) map[string]string {
 		"DISPATCH_SIGNIN_CLIENT_SECRET": cookieClientSecret,
 		"DISPATCH_SIGNIN_GROUP":         cookieGroup,
 		"DISPATCH_INSECURE_COOKIE":      "1",
+		"DISPATCH_TEST_OIDC_GIVE_UP":    clock.DeadlineAt(testwait.GiveUpAt(t)).String(),
 	}
 }
 
@@ -3564,7 +3566,7 @@ func TestASignInStartedOnOneProcessCompletesOnTheOther(t *testing.T) {
 	dispatchSlots.reserve(t, 2)
 	issuer := oidctest.New(t)
 	issuer.EnableCodeFlow(issuer.PublishKey(t, "signing-key"), cookieClientID, cookieClientSecret, multiprocessServerURL+"/auth/callback")
-	env := cookieSignIn(issuer)
+	env := cookieSignIn(t, issuer)
 	env["DISPATCH_SERVER_URL"] = multiprocessServerURL
 	pair := startPair(t, env)
 	issuer.SignInAs(map[string]any{
@@ -3629,7 +3631,7 @@ func TestASessionMintedOnOneProcessAuthenticatesOnTheOtherUnderOneSigningKey(t *
 	issuer := oidctest.New(t)
 	issuer.EnableCodeFlow(issuer.PublishKey(t, "signing-key"), cookieClientID, cookieClientSecret, loopbackCallback)
 	pair := newPair(t)
-	pair.start(t, cookieSignIn(issuer))
+	pair.start(t, cookieSignIn(t, issuer))
 
 	session := signInThrough(t, pair.a, issuer)
 	for _, target := range []struct {
@@ -3804,10 +3806,10 @@ func TestAKeyRotationKeepsPeopleSignedInAcrossTwoProcesses(t *testing.T) {
 	issuer.EnableCodeFlow(issuer.PublishKey(t, "signing-key"), cookieClientID, cookieClientSecret, loopbackCallback)
 	pair := newPair(t)
 	pair.a = startDispatchProcessWith(t, pair.databaseURL(t), dispatchOptions{
-		NATSURL: pair.nats, SkipProvision: true, SigningKey: rotationK1 + " " + rotationK0, Env: cookieSignIn(issuer),
+		NATSURL: pair.nats, SkipProvision: true, SigningKey: rotationK1 + " " + rotationK0, Env: cookieSignIn(t, issuer),
 	})
 	pair.b = startDispatchProcessWith(t, pair.databaseURL(t), dispatchOptions{
-		NATSURL: pair.nats, SkipProvision: true, SigningKey: rotationK0 + " " + rotationK1, Env: cookieSignIn(issuer),
+		NATSURL: pair.nats, SkipProvision: true, SigningKey: rotationK0 + " " + rotationK1, Env: cookieSignIn(t, issuer),
 	})
 	pair.a.waitHealthy(t)
 	pair.b.waitHealthy(t)
@@ -3917,7 +3919,7 @@ func TestAStagedKeyRotationAcrossThreeAppliesKeepsPeopleSignedIn(t *testing.T) {
 	start := func(setting string) *dispatchProcess {
 		t.Helper()
 		process := startDispatchProcessWith(t, pair.databaseURL(t), dispatchOptions{
-			NATSURL: pair.nats, SkipProvision: true, SigningKey: setting, Env: cookieSignIn(issuer), Binary: binary,
+			NATSURL: pair.nats, SkipProvision: true, SigningKey: setting, Env: cookieSignIn(t, issuer), Binary: binary,
 		})
 		process.waitHealthy(t)
 		return process
