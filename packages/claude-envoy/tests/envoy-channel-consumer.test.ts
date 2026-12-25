@@ -164,7 +164,7 @@ test("a task-shaped role message does not reserve the task, and a card after rec
   }
 })
 
-test("an Envoy task card blocks recovery but allows a deliberate resend with a new dedupe key", async () => {
+test("an Envoy task card blocks recovery and allows a resend linked to the accepted event", async () => {
   const nats = new FakeNats()
   const notifier = new FakeNotifier()
   const { client } = listener(() => ({ ...noInterest(), delivery: CONSUMER }))
@@ -177,23 +177,24 @@ test("an Envoy task card blocks recovery but allows a deliberate resend with a n
   )
   try {
     const deliveryId = "delivery-from-envoy"
-    const dedupeKey = "original-task-send"
-    expect(await relayTaskCard(nats, 1, "first-task", deliveryId, "legion-task", dedupeKey)).toBe(
-      "done",
-    )
-    expect(notifier.notifications.map((written) => written.eventId)).toEqual(["first-task"])
+    const firstEvent = "first-task"
+    expect(await relayTaskCard(nats, 1, firstEvent, deliveryId, "legion-task")).toBe("done")
+    expect(notifier.notifications.map((written) => written.eventId)).toEqual([firstEvent])
     expect(takeTaskInput(SESSION, deliveryId, "recovery")).toBeUndefined()
 
-    expect(await relayTaskCard(nats, 2, "duplicate-task", deliveryId, "legion-task", dedupeKey)).toBe(
-      "done",
-    )
+    expect(await relayTaskCard(nats, 2, "duplicate-task", deliveryId, "legion-task")).toBe("done")
+    const unlinkedEvent = "unlinked-task"
     expect(
-      await relayTaskCard(nats, 3, "resent-task", deliveryId, "legion-task", "deliberate-task-resend"),
+      await relayTaskCard(nats, 3, unlinkedEvent, deliveryId, "legion-task", "deliberate-task-resend"),
     ).toBe("done")
-    expect(notifier.notifications.map((written) => written.eventId)).toEqual([
-      "first-task",
-      "resent-task",
-    ])
+    expect(nats.repliesOn(`_INBOX.${unlinkedEvent}`)).toEqual(["received", "done"])
+    expect(notifier.notifications.map((written) => written.eventId)).toEqual([firstEvent])
+
+    const retryEvent = "resent-task"
+    expect(
+      await relayTaskCard(nats, 4, retryEvent, deliveryId, "legion-task", `${deliveryId}.${firstEvent}`),
+    ).toBe("done")
+    expect(notifier.notifications.map((written) => written.eventId)).toEqual([firstEvent, retryEvent])
   } finally {
     await session.shutdown()
     forgetTaskInputs(SESSION)

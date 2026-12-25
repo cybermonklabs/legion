@@ -271,6 +271,16 @@ func (s *supervisor) Step(ctx context.Context, token claim.Token) (supervise.Ste
 
 func (s *supervisor) restore(ctx context.Context, claims []supervise.Claim) ([]claim.Token, error) {
 	var unfinished []claim.Token
+	var roleReads sync.WaitGroup
+	var restored []*supervise.Machine
+	defer func() {
+		roleReads.Wait()
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		for _, m := range restored {
+			s.add(m.View().Token, m)
+		}
+	}()
 	for i, c := range claims {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -303,10 +313,8 @@ func (s *supervisor) restore(ctx context.Context, claims []supervise.Claim) ([]c
 		if err != nil {
 			return nil, err
 		}
-		m.ReadRestoredRole(ctx)
-		s.mu.Lock()
-		s.add(c.Token, m)
-		s.mu.Unlock()
+		restored = append(restored, m)
+		roleReads.Go(func() { m.ReadRestoredRole(ctx) })
 	}
 	return unfinished, nil
 }

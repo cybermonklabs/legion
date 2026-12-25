@@ -167,6 +167,66 @@ func TestAnUnresponsiveHolderRefusalArmsNoRetryAndLeavesTheTaskForTheAsk(t *test
 	}
 }
 
+func TestADeferredRefusalOfAnotherCopyIsRecordedWhenItsPublishIsDecided(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		refusal error
+		eventID string
+	}{
+		{name: "the publish stores another copy", eventID: "current-event"},
+		{name: "the listener refuses the publish", refusal: notify.ErrNoHolder},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := readyHarness(t)
+			gate := h.tasks.holdPublishes()
+			if tc.refusal != nil {
+				h.tasks.answerWith(func(taskPublish) (string, error) { return "", tc.refusal })
+			} else {
+				h.tasks.storeNextAs(tc.eventID)
+			}
+			if err := h.m.Handle(h.ctx, RequestDeliver{Claim: h.token, ID: "current-task", Task: "implement the plan"}); err != nil {
+				t.Fatal(err)
+			}
+			waitFor(t, "the held publish", gate.entered)
+			var kept *taskRefusal
+			report := RequestTurnOutcome{Claim: h.token, Generation: h.claim().Generation, Sequence: 1,
+				Refused: true, Unprompted: true, Carried: "previous-task", Message: "the previous turn was refused", waiting: &kept}
+			if err := h.m.Handle(h.ctx, report); err != nil {
+				t.Fatal(err)
+			}
+			if kept == nil {
+				t.Fatal("the report must wait while the publication answer is held")
+			}
+			select {
+			case <-kept.done:
+				t.Fatal("the report was answered before the publication")
+			default:
+			}
+
+			gate.release <- struct{}{}
+			testwait.Returns(t, "the publication decision to finish", h.m.Wait)
+			select {
+			case <-kept.done:
+			default:
+				t.Fatal("the publication decision left the unrelated report waiting")
+			}
+			c := h.claim()
+			if c.Pending == nil || c.Pending.ID != "current-task" || c.Pending.EventID != tc.eventID ||
+				!c.Pending.ConfirmedAt.IsZero() || c.Pending.ProviderErrorRetries != 0 {
+				t.Fatalf("the prior refusal altered the current delivery: %+v", c.Pending)
+			}
+			if len(c.TurnOutcomes) != 1 || c.TurnOutcomes[0].Generation != report.Generation ||
+				c.TurnOutcomes[0].Sequence != report.Sequence || !c.TurnOutcomes[0].Refused ||
+				c.LastRefusal() != report.Message || kept.answer.RefusedRun != 1 {
+				t.Fatalf("the unrelated refusal must be recorded before answering, outcomes=%+v answer=%+v",
+					c.TurnOutcomes, kept.answer)
+			}
+		})
+	}
+}
+
 func TestATaskTurnTheHarnessEndedBeforeItsFirstRequestOffersTheTaskAgain(t *testing.T) {
 	t.Parallel()
 	for _, reportFirst := range []bool{true, false} {

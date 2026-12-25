@@ -555,6 +555,93 @@ func TestALiveClaimStoredWithNoProcessIsRestoredAsAnUnfinishedLaunchAndRelaunche
 	}
 }
 
+func TestRestoreReadsTheRoleHoldersOfTwoPendingTasksAtOnceAndSupervisesNeitherBeforeItsAnswer(t *testing.T) {
+	t.Parallel()
+	const readBound = 10 * time.Second
+	architect := mustClaimToken(t, "LEGION-208", claim.RoleArchitect)
+	implementer := mustClaimToken(t, "LEGION-209", claim.RoleImplementer)
+	claims := []supervise.Claim{
+		{Token: architect, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleArchitect, Generation: 1,
+			State: supervise.StateReady, Session: "ses-architect", SessionFile: "/sessions/architect.jsonl",
+			Locator: &runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: architect, Incarnation: "4242:1", Tmux: &runtime.TmuxLocator{Window: "@1", Pane: "%1"}},
+			Pending: &supervise.Delivery{ID: "row-architect", Task: "design the plan", Role: claim.RoleArchitect, Generation: 1}},
+		{Token: implementer, Project: "legion", Tree: "LEGION-209", Issue: "LEGION-209", Role: claim.RoleImplementer, Generation: 1,
+			State: supervise.StateReady, Session: "ses-implementer", SessionFile: "/sessions/implementer.jsonl",
+			Locator: &runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: implementer, Incarnation: "4243:1", Tmux: &runtime.TmuxLocator{Window: "@2", Pane: "%2"}},
+			Pending: &supervise.Delivery{ID: "row-implementer", Task: "implement the plan", Role: claim.RoleImplementer, Generation: 1}},
+	}
+	holders := map[string]string{string(architect): "ses-architect", string(implementer): "ses-implementer"}
+	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	entered := make(chan claim.Token, len(claims))
+	release := make(chan struct{})
+	sup.deps.CurrentRoleGrant = func(_ context.Context, role string) (string, uint64, error) {
+		entered <- claim.Token(role)
+		<-release
+		return holders[role], 1, nil
+	}
+	var releasing sync.Once
+	releaseReads := func() { releasing.Do(func() { close(release) }) }
+	var unfinished []claim.Token
+	var restoreErr error
+	restored := make(chan struct{})
+	go func() {
+		defer close(restored)
+		unfinished, restoreErr = sup.restore(context.Background(), claims)
+	}()
+	defer func() {
+		releaseReads()
+		select {
+		case <-restored:
+		case <-time.After(readBound):
+			t.Errorf("restore did not return within %s of the test releasing the held role reads", readBound)
+		}
+	}()
+
+	first := testwait.ReceiveWithin(t, readBound, "the first restored claim's role read at the listener",
+		"restore asks the listener which session holds the role of each restored claim with a pending task", entered)
+	var second claim.Token
+	select {
+	case second = <-entered:
+	case <-time.After(readBound):
+		t.Fatalf("no second role read reached the listener within %s while %s's read was held there, want the other restored claim's read to start before the first answers", readBound, first)
+	}
+	if got := []claim.Token{first, second}; !slices.Contains(got, architect) || !slices.Contains(got, implementer) {
+		t.Fatalf("the held role reads were of %s and %s, want one of %s and one of %s", first, second, architect, implementer)
+	}
+	for _, token := range []claim.Token{architect, implementer} {
+		if _, found := sup.Machine(token); found {
+			t.Fatalf("restore supervises %s while its role read is held at the listener, want it fenced until that read answers", token)
+		}
+	}
+
+	releaseReads()
+	testwait.ReceiveWithin(t, readBound, "restore's return", "the listener answered both held role reads", restored)
+	if restoreErr != nil || len(unfinished) != 0 {
+		t.Fatalf("restore = %v, %v; want no unfinished launch and no error", unfinished, restoreErr)
+	}
+	var machines []*supervise.Machine
+	for _, want := range []struct {
+		token             claim.Token
+		session, delivery string
+	}{{architect, "ses-architect", "row-architect"}, {implementer, "ses-implementer", "row-implementer"}} {
+		m, found := sup.Machine(want.token)
+		if !found {
+			t.Fatalf("after both role reads answered, restore supervises no %s, want its restored machine", want.token)
+		}
+		if c := m.Claim(); c.Session != want.session || c.Pending == nil || c.Pending.ID != want.delivery {
+			t.Fatalf("the restored %s holds session %q and pending task %+v, want session %s with delivery %s", want.token, c.Session, c.Pending, want.session, want.delivery)
+		}
+		machines = append(machines, m)
+	}
+	if got := sup.supervised(); !slices.Equal(got, machines) {
+		order := make([]claim.Token, 0, len(got))
+		for _, m := range got {
+			order = append(order, m.View().Token)
+		}
+		t.Fatalf("restore supervises %v, want %s then %s, in the order the boot read them", order, architect, implementer)
+	}
+}
+
 type recordingEnroller struct {
 	mu      sync.Mutex
 	revoked []string

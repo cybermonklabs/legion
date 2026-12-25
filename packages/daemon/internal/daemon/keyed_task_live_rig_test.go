@@ -579,8 +579,8 @@ func (p *keyedTaskPane) requireOwnKey(what string, report *keyedTaskReport, card
 			what, card.EventID, p.session, card.key, key)
 	}
 	if report.Outcome != "refused" || !report.Unprompted || report.HTTPStatus != 0 || report.Carried != key {
-		p.t.Fatalf("setup: %s: the plugin reported %+v for the run that took card %s, want an unprompted refusal with no status that names key %s",
-			what, *report, card.EventID, key)
+		p.t.Fatalf("setup: %s: card %s got outcome %q, unprompted=%t, HTTP status %d and key %q. Expected an unprompted refusal with status 0 and key %q",
+			what, card.EventID, report.Outcome, report.Unprompted, report.HTTPStatus, report.Carried, key)
 	}
 }
 

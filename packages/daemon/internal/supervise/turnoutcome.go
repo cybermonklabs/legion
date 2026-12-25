@@ -27,10 +27,19 @@ type taskRefusal struct {
 
 func (m *Machine) forgetTaskRefusals() {
 	for _, refusal := range m.taskRefusals {
-		refusal.answer.RefusedRun = m.claim.RefusedRun()
-		close(refusal.done)
+		m.finishUnusedTaskRefusal(refusal)
 	}
 	m.taskRefusals = nil
+}
+
+func (m *Machine) finishUnusedTaskRefusal(refusal *taskRefusal) {
+	r := refusal.report
+	outcome := TurnOutcome{Generation: r.Generation, Sequence: r.Sequence, Refused: r.Refused, Message: r.Message, carried: r.Carried}
+	if _, recorded := slices.BinarySearchFunc(m.claim.TurnOutcomes, outcome, compareTurnOutcomes); !recorded {
+		m.recordTurnOutcome(outcome)
+	}
+	refusal.answer.RefusedRun = m.claim.RefusedRun()
+	close(refusal.done)
 }
 
 func (m *Machine) keepTaskRefusal(r RequestTurnOutcome) bool {
@@ -48,7 +57,7 @@ func (m *Machine) keepTaskRefusal(r RequestTurnOutcome) bool {
 	refusal := m.taskRefusals[r.Carried]
 	if refusal == nil || refusal.delivery != p.ID {
 		if refusal != nil {
-			close(refusal.done)
+			m.finishUnusedTaskRefusal(refusal)
 		}
 		report := r
 		report.waiting = nil
@@ -90,8 +99,7 @@ func (m *Machine) applyTaskRefusal(ctx context.Context, p *Delivery, key, eventI
 func (m *Machine) discardUnmatchedTaskRefusals(p *Delivery) {
 	for carried, refusal := range m.taskRefusals {
 		if refusal.delivery != p.ID || !carriesTask(*p, carried) {
-			refusal.answer.RefusedRun = m.claim.RefusedRun()
-			close(refusal.done)
+			m.finishUnusedTaskRefusal(refusal)
 			delete(m.taskRefusals, carried)
 		}
 	}
