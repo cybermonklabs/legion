@@ -334,11 +334,12 @@ const (
 	PassStandsReasonNoPullRequestOnBranches = "no_pull_request_on_branches"
 )
 
-// PassStandsReasonUnnamed reports whether reason is set and no PassStandsReason constant names it.
-func PassStandsReasonUnnamed(reason string) bool {
+// ReadsAsReadFailed reports whether the daemon reads a check unknown for reason as one unknown for PassStandsReasonReadFailed:
+// true for that reason and for every non-empty reason that no PassStandsReason constant names.
+func ReadsAsReadFailed(reason string) bool {
 	switch reason {
 	case "", PassStandsReasonFail, PassStandsReasonNoResult, PassStandsReasonPassAndFail, PassStandsReasonNotPlaced,
-		PassStandsReasonReadFailed, PassStandsReasonProgramNotNamed, PassStandsReasonNoDeploy, PassStandsReasonDeployNotMerged,
+		PassStandsReasonProgramNotNamed, PassStandsReasonNoDeploy, PassStandsReasonDeployNotMerged,
 		PassStandsReasonNoResultFromDeploy, PassStandsReasonNoPullRequestOnBranches:
 		return false
 	}
