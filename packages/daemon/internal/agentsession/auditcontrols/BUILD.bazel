@@ -82,6 +82,13 @@ _CORE = "//packages/daemon/internal/core/agentsession"
             "the first permitted cross-session append failed",
         ),
         (
+            "capacity-counts-open",
+            _HARNESS + "sessionlog",
+            "sessionlog",
+            "TestCapacityCountsDescendantsWithWork",
+            "an idle child must hold no slot",
+        ),
+        (
             "pin-session-to-driver",
             _HARNESS + "sessionlog",
             "e2e_recovery",
