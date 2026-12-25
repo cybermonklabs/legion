@@ -395,6 +395,7 @@ func begunTaskStops(t *testing.T, inputPassed bool) {
 	if !inputPassed {
 		passInput(t, ctx, pool, records, cfg, key)
 	}
+	t.Logf("the core's events of %s: %q", key, textRows(t, pool, `select key || ' ' || effects::text from core_events where subject = $1 order by at, key`, key))
 	if got := textRows(t, pool, `select state from plan_tasks where issue = $1 and generation = 1 and task = 'd'`, key); !slices.Equal(got, []string{"stopped"}) {
 		t.Fatalf("task d stands %q once its input a passed, want stopped: nobody joined a into its branch, and no step of it before step 1 does", got)
 	}
