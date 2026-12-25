@@ -1,5 +1,6 @@
 import {
   type FetchStatus,
+  hashKey,
   type InfiniteData,
   useInfiniteQuery,
   useQueryClient,
@@ -107,6 +108,7 @@ function IssuesAcrossTable({
   issues,
   nextOffset,
   listNow,
+  onListChange,
   listStatus,
   loadingMore,
   moreError,
@@ -116,6 +118,7 @@ function IssuesAcrossTable({
   issues: readonly IssueSummary[];
   nextOffset: number | undefined;
   listNow: () => { status: ListQueryStatus; nextOffset: number | undefined; loaded: number };
+  onListChange: (listener: () => void) => () => void;
   listStatus: FetchStatus;
   loadingMore: boolean;
   moreError: Error | undefined;
@@ -197,6 +200,7 @@ function IssuesAcrossTable({
     [onLoadMore, snapshot]
   );
   useEffect(() => dispatch(), [dispatch, lastDrawn, listStatus, nextOffset, rows.length]);
+  useEffect(() => onListChange(() => dispatch()), [dispatch, onListChange]);
 
   return (
     <AllInContext.Provider value={issues.length === total}>
@@ -281,6 +285,15 @@ function IssuesAcross(): ReactNode {
       status: client.getQueryState(ISSUES_QUERY_KEY)?.fetchStatus ?? "idle",
     };
   }, [client]);
+  const onListChange = useCallback(
+    (listener: () => void) => {
+      const hash = hashKey(ISSUES_QUERY_KEY);
+      return client.getQueryCache().subscribe((event) => {
+        if (event.query.queryHash === hash) listener();
+      });
+    },
+    [client]
+  );
   const rows = useMemo(() => {
     const byKey = new Map<string, IssueSummary>();
     for (const page of issues.data?.pages ?? []) {
@@ -310,6 +323,7 @@ function IssuesAcross(): ReactNode {
           <IssuesAcrossTable
             issues={rows}
             listNow={listNow}
+            onListChange={onListChange}
             listStatus={issues.fetchStatus}
             loadingMore={issues.isFetchingNextPage}
             nextOffset={lastPage === undefined ? undefined : nextIssuesOffset(lastPage)}

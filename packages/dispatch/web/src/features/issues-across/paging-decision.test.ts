@@ -133,7 +133,14 @@ interface Run {
   readonly requests: number;
 }
 
-function run<S>(machine: Machine<S>, actions: readonly Action[], checkPress = true): Run {
+type Wiring = "cache" | "render";
+
+function run<S>(
+  machine: Machine<S>,
+  actions: readonly Action[],
+  checkPress = true,
+  wiring: Wiring = "cache"
+): Run {
   let state = machine.initial;
   const env = {
     nextOffset: undefined as Offset,
@@ -219,7 +226,10 @@ function run<S>(machine: Machine<S>, actions: readonly Action[], checkPress = tr
     ) {
       fail("I5", `idle with the end drawn and offset ${env.nextOffset} never requested`);
     }
-    view = { nextOffset: env.nextOffset, loadingMore: env.inFlight !== undefined };
+    view = { nextOffset: env.nextOffset, loadingMore: env.inFlight !== undefined && env.online };
+  };
+  const listChanged = (notified: boolean) => {
+    if (wiring === "cache" || notified) dispatch();
   };
   const retryShown = () => view.nextOffset !== undefined && failed.has(view.nextOffset);
   const changeNext = (next: Offset) => {
@@ -234,7 +244,7 @@ function run<S>(machine: Machine<S>, actions: readonly Action[], checkPress = tr
         break;
       case "show more":
         if (view.nextOffset === undefined || retryShown() || view.loadingMore) break;
-        took(action.kind);
+        took(env.inFlight !== undefined && !env.online ? "show more, page paused" : action.kind);
         dispatch({ type: "show more" });
         break;
       case "retry":
@@ -243,16 +253,17 @@ function run<S>(machine: Machine<S>, actions: readonly Action[], checkPress = tr
         dispatch({ type: "retry" });
         break;
       case "reread starts":
-        took(action.notified ? action.kind : "reread starts, render late");
+        if (env.reread) break;
+        took(wiring === "cache" || action.notified ? action.kind : "reread starts, render late");
         env.reread = true;
-        if (action.notified) dispatch();
+        listChanged(action.notified);
         break;
       case "reread settles":
         if (!env.reread || !env.online) break;
-        took(action.notified ? action.kind : "reread settles, render late");
+        took(wiring === "cache" || action.notified ? action.kind : "reread settles, render late");
         env.reread = false;
         changeNext(action.next);
-        if (action.notified) dispatch();
+        listChanged(action.notified);
         break;
       case "page settles": {
         const offset = env.inFlight;
@@ -265,17 +276,27 @@ function run<S>(machine: Machine<S>, actions: readonly Action[], checkPress = tr
         break;
       }
       case "offline":
-      case "online":
-        took(action.notified ? action.kind : `${action.kind}, render late`);
+      case "online": {
+        const before = status();
+        took(wiring === "cache" || action.notified ? action.kind : `${action.kind}, render late`);
         env.online = action.kind === "online";
-        if (action.notified) dispatch();
+        if (wiring === "cache" ? status() !== before : action.notified) dispatch();
         break;
+      }
       case "live edit":
         if (action.next === env.nextOffset) break;
-        took(action.notified ? action.kind : "live edit, render late");
+        took(wiring === "cache" || action.notified ? action.kind : "live edit, render late");
         changeNext(action.next);
-        if (action.notified) dispatch();
+        listChanged(action.notified);
         break;
+    }
+    if (
+      status() === "idle" &&
+      pressed !== undefined &&
+      pressed === env.nextOffset &&
+      !failed.has(pressed)
+    ) {
+      fail("I7", `the list is idle and the press for ${pressed} was never served`);
     }
     if (violation !== undefined) return { violation, applied, requests };
     step++;
@@ -283,8 +304,13 @@ function run<S>(machine: Machine<S>, actions: readonly Action[], checkPress = tr
   return { violation, applied, requests };
 }
 
-function shrink<S>(machine: Machine<S>, actions: Action[], checkPress = true): Action[] {
-  const failing = run(machine, actions, checkPress).violation;
+function shrink<S>(
+  machine: Machine<S>,
+  actions: Action[],
+  checkPress = true,
+  wiring: Wiring = "cache"
+): Action[] {
+  const failing = run(machine, actions, checkPress, wiring).violation;
   if (failing === undefined) return actions;
   let current = actions.slice(0, failing.step + 1);
   let changed = true;
@@ -292,7 +318,7 @@ function shrink<S>(machine: Machine<S>, actions: Action[], checkPress = true): A
     changed = false;
     for (let index = 0; index < current.length; index++) {
       const candidate = [...current.slice(0, index), ...current.slice(index + 1)];
-      if (run(machine, candidate, checkPress).violation !== undefined) {
+      if (run(machine, candidate, checkPress, wiring).violation !== undefined) {
         current = candidate;
         changed = true;
         break;
@@ -305,7 +331,7 @@ function shrink<S>(machine: Machine<S>, actions: Action[], checkPress = true): A
 const SEEDS = Array.from({ length: 12 }, (_, index) => index * 7919 + 13);
 const STEPS = 400;
 
-test("the paging reducer keeps I1 to I6 over seeded random event sequences", () => {
+test("the paging reducer keeps I1 to I7 over seeded random event sequences", () => {
   const applied = new Map<string, number>();
   let requests = 0;
   for (const seed of SEEDS) {
@@ -342,3 +368,17 @@ test.each([true, false])(
     expect(violation).toBeDefined();
   }
 );
+
+test("with list changes decided only when a render follows, the same generator finds a press never served (I7)", () => {
+  const found = SEEDS.map((seed) => generate(seed, STEPS)).find(
+    (actions) => run(reducer, actions, true, "render").violation?.invariant === "I7"
+  );
+  expect(found).toBeDefined();
+  if (found === undefined) return;
+  const shortest = shrink(reducer, found, true, "render");
+  const violation = run(reducer, shortest, true, "render").violation;
+  console.log(
+    `render-only wiring breaks ${violation?.invariant} (${violation?.detail}) after: ${JSON.stringify(shortest)}`
+  );
+  expect(violation?.invariant).toBe("I7");
+});

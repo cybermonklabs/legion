@@ -107,7 +107,8 @@ function renderPage(
       stack_lending: [],
     }),
   holdReread?: Promise<void>,
-  failRead?: (offset: number) => boolean
+  failRead?: (offset: number) => boolean,
+  onRead?: (search: string) => void
 ) {
   const reads: string[] = [];
   const rankReads: string[][] = [];
@@ -115,6 +116,7 @@ function renderPage(
     http.get("/api/v2/issues", async ({ request }) => {
       const query = new URL(request.url);
       reads.push(query.search);
+      onRead?.(query.search);
       if (reads.length > 1) await holdReread;
       const offset = Number(query.searchParams.get("offset"));
       if (failRead?.(offset) === true) {
@@ -525,14 +527,18 @@ function holdQueryNotifications(): { release: () => void } {
   };
 }
 
-test("a reread that settles while the reader scrolls away from the end reads no next page", async () => {
+test("a reread that settles with the end drawn reads the next page then, and none after the reader scrolls away", async () => {
   window.localStorage.setItem(PREVIEW_KEY, "on");
   const reread = Promise.withResolvers<void>();
   const items = Array.from({ length: 101 }, (_, index) => issue(`AA-${index + 1}`));
-  const { client, reads } = renderPage(items, undefined, reread.promise);
+  const nextPageReadAt: number[] = [];
+  let scroller: HTMLElement | undefined;
+  const { client, reads } = renderPage(items, undefined, reread.promise, undefined, (search) => {
+    if (search.includes("offset=100")) nextPageReadAt.push(scroller?.scrollTop ?? -1);
+  });
   expect(await screen.findByText("Showing 100 of 101 open issues in board order.")).toBeVisible();
   await waitFor(() => expect(client.isFetching()).toBe(0));
-  const scroller = screen.getByTestId("issues-across-scroll");
+  scroller = screen.getByTestId("issues-across-scroll");
   await createIssueLive(client, items, "AA-102");
   await scrollTo(scroller, 48 * 100, true);
   expect(screen.getByRole("row", { name: "AA-100 Work AA-100" })).toBeVisible();
@@ -550,7 +556,12 @@ test("a reread that settles while the reader scrolls away from the end reads no 
     await Bun.sleep(300);
   });
   expect(scroller.scrollTop).toBe(0);
-  expect(reads).toEqual(Array(2).fill("?limit=100&offset=0&open=true&sort=rank"));
+  expect(reads).toEqual([
+    "?limit=100&offset=0&open=true&sort=rank",
+    "?limit=100&offset=0&open=true&sort=rank",
+    "?limit=100&offset=100&open=true&sort=rank",
+  ]);
+  expect(nextPageReadAt).toEqual([48 * 100]);
 });
 
 test("a page that lands before it renders binds the next press and its failure to the offset fetched", async () => {
@@ -588,6 +599,58 @@ test("a page that lands before it renders binds the next press and its failure t
     "?limit=100&offset=0&open=true&sort=rank",
     "?limit=100&offset=100&open=true&sort=rank",
     "?limit=100&offset=200&open=true&sort=rank",
+  ]);
+});
+
+test("a Show more press made while a reread starts and settles before any render reads the next page", async () => {
+  window.localStorage.setItem(PREVIEW_KEY, "on");
+  const reread = Promise.withResolvers<void>();
+  const items = Array.from({ length: 101 }, (_, index) => issue(`AA-${index + 1}`));
+  const { client, reads } = renderPage(items, undefined, reread.promise);
+  expect(await screen.findByText("Showing 100 of 101 open issues in board order.")).toBeVisible();
+  await waitFor(() => expect(client.isFetching()).toBe(0));
+  const showMore = screen.getByRole("button", { name: "Show more" });
+  const created = issue("AA-102");
+  items.push(created);
+  const lag = holdQueryNotifications();
+  try {
+    await act(async () => {
+      refreshQueries(
+        client,
+        eventRefreshTargets(
+          issueWrite("issue.created", {
+            ...created,
+            ancestors: [],
+            changed: ["title"],
+            external_links: [],
+            last_seq: 3,
+            number: 102,
+            project: "AA",
+          }),
+          "alice"
+        )
+      );
+      while (client.getQueryState(["issues-across", "open-rank"])?.fetchStatus !== "fetching") {
+        await Bun.sleep(5);
+      }
+      showMore.click();
+      reread.resolve();
+      while (
+        reads.length < 2 ||
+        client.getQueryState(["issues-across", "open-rank"])?.fetchStatus !== "idle"
+      ) {
+        await Bun.sleep(5);
+      }
+    });
+  } finally {
+    lag.release();
+  }
+  await waitFor(() => expect(reads.at(-1)).toBe("?limit=100&offset=100&open=true&sort=rank"));
+  await waitFor(() => expect(client.isFetching()).toBe(0));
+  expect(reads).toEqual([
+    "?limit=100&offset=0&open=true&sort=rank",
+    "?limit=100&offset=0&open=true&sort=rank",
+    "?limit=100&offset=100&open=true&sort=rank",
   ]);
 });
 
