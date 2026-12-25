@@ -157,7 +157,7 @@ func commandWithClock(ctx context.Context, args []string, stdout, stderr io.Writ
 		return admitted(ctx, c, *servers, *seedFile, reader, *admitWait, end, stderr)
 	}
 	if word == "apply" {
-		wait := &grantWait{admit: admit, clock: c, bound: *admitWait, stderr: stderr}
+		wait := &grantWait{admit: admit, clock: c, bound: *admitWait, end: end, stderr: stderr}
 		defer wait.close()
 		changes, err := applyWhileMomentary(ctx, c, stderr, *placementWait, wait.apply)
 		var printErr error
@@ -282,9 +282,6 @@ func (g *grantWait) apply(ctx context.Context) ([]reconcile.Change, error) {
 				return made, err
 			}
 			g.held = held
-			if g.end.IsZero() {
-				g.end = g.clock.Now().Add(g.bound)
-			}
 		}
 		changes, err := reconcile.Apply(g.held.work, g.held.conn, topology.Declared())
 		made = append(made, changes...)
