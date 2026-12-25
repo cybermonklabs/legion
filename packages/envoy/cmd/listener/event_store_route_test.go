@@ -135,8 +135,17 @@ func oneRecordThroughTheListener(t *testing.T, part int) {
 		}
 		cases = append(cases, loaded)
 	}
-	if len(cases) < eventStoreParts {
-		t.Fatalf("%d cases go through the listener's routes, fewer than the %d parts, so a part would run none", len(cases), eventStoreParts)
+	if len(cases) != eventStoreParts {
+		t.Fatalf("%d cases go through the listener's routes and there are %d parts: each part runs one case, so the parts must change with the cases", len(cases), eventStoreParts)
+	}
+	var selected []telemetrytest.Case
+	for index, loaded := range cases {
+		if index%eventStoreParts == part {
+			selected = append(selected, loaded)
+		}
+	}
+	if len(selected) == 0 {
+		t.Fatalf("part %d of %d selects none of the %d cases: a part's test must pass its own index, below eventStoreParts", part+1, eventStoreParts, len(cases))
 	}
 	for dir := range eventStoreChecks {
 		if !slices.ContainsFunc(cases, func(c telemetrytest.Case) bool { return c.Dir == dir }) {
@@ -156,10 +165,7 @@ func oneRecordThroughTheListener(t *testing.T, part int) {
 	})
 	requireCIStreamAsFound(t, listener)
 	route := &listenerSender{listener: listener}
-	for index, loaded := range cases {
-		if index%eventStoreParts != part {
-			continue
-		}
+	for _, loaded := range selected {
 		t.Run(filepath.Base(loaded.Dir), func(t *testing.T) {
 			counts := loaded.DeliverTwice(t, store, route.send)
 			if check := eventStoreChecks[loaded.Dir]; check != nil {

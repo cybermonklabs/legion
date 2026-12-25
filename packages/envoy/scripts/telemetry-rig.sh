@@ -80,7 +80,6 @@ given=()
 for name in TELEMETRY_CLICKHOUSE_URL TELEMETRY_CLICKHOUSE_NATIVE TELEMETRY_NATS_URL TELEMETRY_READER_BIN; do
   [ -z "${!name:-}" ] || given+=("--test_env=$name")
 done
-[ -z "${TELEMETRY_CLICKHOUSE_URL:-}" ] || given+=("--test_env=TELEMETRY_CLICKHOUSE_STATE=")
 
 bazel_exit=0
 tests=()
