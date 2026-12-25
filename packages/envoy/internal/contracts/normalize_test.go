@@ -1678,8 +1678,9 @@ func TestGithubEnvelopesDefaultBranchWorkflowRunWithAPullRequestIsRelayed(t *tes
 			"notifications.github.cybermonklabs.legion.default_branch.workflow.e2e_yaml.completed.schedule",
 			"notifications.github.cybermonklabs.legion.workflow.e2e_yaml.completed",
 		}},
-		{"pull_request", "main", "cybermonklabs/legion", nil},
-		{"pull_request_target", "main", "cybermonklabs/legion", nil},
+		{"pull_request", "main", "cybermonklabs/legion", []string{"notifications.github.cybermonklabs.legion.workflow.e2e_yaml.completed"}},
+		{"pull_request_target", "main", "cybermonklabs/legion", []string{"notifications.github.cybermonklabs.legion.workflow.e2e_yaml.completed"}},
+		{"pull_request", "feature", "cybermonklabs/legion", []string{"notifications.github.cybermonklabs.legion.workflow.e2e_yaml.completed"}},
 		{"push", "feature", "cybermonklabs/legion", nil},
 		{"push", "main", "acme/fork", nil},
 	} {
@@ -2760,29 +2761,86 @@ func TestAWorkflowFileNameIsOneValidSubjectSegment(t *testing.T) {
 	}
 }
 
-func TestGithubEnvelopesWorkflowRunWithPullRequestsDropsEnvelope(t *testing.T) {
+// A run of a fork's head that names a pull request is published nowhere, and nor is one whose
+// delivery names no head repository: only a run of the repository's own head is relayed.
+func TestGithubEnvelopesWorkflowRunWithPullRequestsOfAForkDropsEnvelope(t *testing.T) {
 	t.Parallel()
-	for _, path := range []string{
-		".github/workflows/checks.yml",
-		".github/workflows/ci-results.yml",
-		".github/workflows/CI-Results.yaml",
-		"tools/.github/workflows/ci-results-push.yaml",
-	} {
-		items := GithubEnvelopes(GithubEnvelopeInput{
-			Event: "workflow_run", Delivery: "delivery", EventID: "event", TraceID: "trace",
-			Body: map[string]any{
-				"action":     "completed",
-				"repository": map[string]any{"name": "example-repo", "owner": map[string]any{"login": "example-org"}},
-				"workflow_run": map[string]any{
-					"path":          path,
-					"head_branch":   "feature/add.payload",
-					"pull_requests": []any{map[string]any{"number": 30}},
+	for _, head := range []map[string]any{{"full_name": "example-fork/example-repo"}, nil} {
+		for _, path := range []string{
+			".github/workflows/checks.yml",
+			".github/workflows/ci-results.yml",
+			".github/workflows/CI-Results.yaml",
+			"tools/.github/workflows/ci-results-push.yaml",
+		} {
+			run := map[string]any{
+				"path":          path,
+				"head_branch":   "feature/add.payload",
+				"pull_requests": []any{map[string]any{"number": 30}},
+			}
+			if head != nil {
+				run["head_repository"] = head
+			}
+			items := GithubEnvelopes(GithubEnvelopeInput{
+				Event: "workflow_run", Delivery: "delivery", EventID: "event", TraceID: "trace",
+				Body: map[string]any{
+					"action": "completed",
+					"repository": map[string]any{
+						"name": "example-repo", "full_name": "example-org/example-repo", "owner": map[string]any{"login": "example-org"},
+					},
+					"workflow_run": run,
 				},
-			},
-		}, "@envoy")
-		if len(items) != 0 {
-			t.Errorf("%s: got %d envelopes, want none for a pull-request workflow run", path, len(items))
+			}, "@envoy")
+			if len(items) != 0 {
+				t.Errorf("%s with head %v: got %d envelopes, want none for a pull-request workflow run not of the repository's own head", path, head, len(items))
+			}
 		}
+	}
+}
+
+// A real completed pull_request run of cybermonklabs/legion's own head, its second attempt
+// (GitHub's REST answer for run 51599066804, read 2026-12-24T16:05:51Z, kept to the fields its
+// webhook body shares), is relayed on its workflow topic alone, with every run fact Dispatch's
+// delivery timeline stores from it without reading the run. Its creation, start, update and head
+// commit times all differ, so a field read from the wrong source fails.
+func TestGithubEnvelopesRelaysTheRunFactsOfASameRepositoryPullRequestRun(t *testing.T) {
+	t.Parallel()
+	items := workflowRunEnvelopes(githubFixture(t, "workflow-run-same-repo-pull-request"))
+	if got, want := envelopeTopics(items), []string{"notifications.github.cybermonklabs.legion.workflow.ci_yaml.completed"}; !slices.Equal(got, want) {
+		t.Fatalf("topics = %q, want %q", got, want)
+	}
+	got := decodePayload(t, items[0].Payload)
+	for field, want := range map[string]string{
+		"kind": "workflow", "action": "completed", "repo": "cybermonklabs/legion", "path": ".github/workflows/ci.yaml",
+		"status": "completed", "conclusion": "cancelled", "event": "pull_request", "run_id": "51599066804", "run_attempt": "2",
+		"head_sha": "2903f80d9451921b0a97b34e646bfcba64fee997", "head_branch": "INFRA-9156-harness-core", "pr_numbers": "12047",
+		"head_repo":  "cybermonklabs/legion",
+		"created_at": "2026-12-24T13:54:34Z", "run_started_at": "2026-12-24T14:00:14Z", "updated_at": "2026-12-24T14:57:22Z",
+		"head_commit_at": "2026-12-24T13:52:56Z", "url": "https://github.com/cybermonklabs/legion/actions/runs/51599066804",
+	} {
+		if got[field] != want {
+			t.Errorf("payload %s = %v, want %q", field, got[field], want)
+		}
+	}
+}
+
+// A run of a fork's head that names no pull request is relayed, as the listener before this
+// release relayed it, and its payload names the fork as head_repo, from the run's head_repository,
+// with no pr_numbers: Dispatch's gate check 2 tells such a run from a same-repository pull_request
+// run by these fields, so head_repo must not be the repository the run belongs to.
+func TestGithubEnvelopesNameTheForkAsTheHeadRepositoryOfARunThatNamesNoPullRequest(t *testing.T) {
+	t.Parallel()
+	body := githubFixture(t, "workflow-run-same-repo-pull-request")
+	run := body["workflow_run"].(map[string]any)
+	run["head_repository"] = map[string]any{"full_name": "octo-fork/legion"}
+	run["pull_requests"] = []any{}
+	items := workflowRunEnvelopes(body)
+	if got, want := envelopeTopics(items), []string{"notifications.github.cybermonklabs.legion.workflow.ci_yaml.completed"}; !slices.Equal(got, want) {
+		t.Fatalf("topics = %q, want %q", got, want)
+	}
+	got := decodePayload(t, items[0].Payload)
+	if got["head_repo"] != "octo-fork/legion" || got["pr_numbers"] != "" || got["event"] != "pull_request" {
+		t.Fatalf("payload head_repo %q, pr_numbers %q and event %q; want octo-fork/legion, none and pull_request",
+			got["head_repo"], got["pr_numbers"], got["event"])
 	}
 }
 

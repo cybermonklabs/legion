@@ -19,7 +19,7 @@ import (
 func backfillRun(id int64, created time.Time) map[string]any {
 	stamp := created.UTC().Format(time.RFC3339)
 	return map[string]any{
-		"id": id, "head_sha": fmt.Sprintf("sha%d", id), "status": "completed", "conclusion": "success",
+		"id": id, "run_attempt": 1, "head_sha": fmt.Sprintf("sha%d", id), "status": "completed", "conclusion": "success",
 		"html_url":   fmt.Sprintf("https://github.com/acme/widgets/actions/runs/%d", id),
 		"created_at": stamp, "run_started_at": stamp, "updated_at": created.Add(5 * time.Minute).UTC().Format(time.RFC3339),
 		"head_branch": "topic", "event": "pull_request",
@@ -44,7 +44,7 @@ func newBackfillFake(t *testing.T, runs []map[string]any, perPage int) (*backfil
 	fake := &backfillFake{t: t, runs: runs, perPage: perPage}
 	github := newFakeGitHub(t)
 	github.handle(prChecksRunsRoute, fake.list)
-	github.handle("GET /repos/acme/widgets/actions/runs/{id}/jobs", func(w http.ResponseWriter, r *http.Request) {
+	jobs := func(w http.ResponseWriter, r *http.Request) {
 		id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 		if err != nil {
 			t.Errorf("jobs request for run %q: %v", r.PathValue("id"), err)
@@ -56,7 +56,9 @@ func newBackfillFake(t *testing.T, runs []map[string]any, perPage int) (*backfil
 			"name": "widgets-release / widgets-release", "conclusion": "success",
 			"started_at": "2026-09-01T00:00:00Z", "completed_at": "2026-09-01T00:05:00Z",
 		}}})
-	})
+	}
+	github.handle("GET /repos/acme/widgets/actions/runs/{id}/jobs", jobs)
+	github.handle("GET /repos/acme/widgets/actions/runs/{id}/attempts/{attempt}/jobs", jobs)
 	return fake, github
 }
 
@@ -501,13 +503,13 @@ func TestBackfillRunsListsJobsOnlyForRunsWithoutStoredJobs(t *testing.T) {
 		if err := UpsertRun(ctx, pool, DeliveryRun{
 			Repo: "acme/widgets", RunID: id, Kind: DeliveryRunKindPRChecks, HeadSHA: "old",
 			HeadCommitAt: hourA, StartedAt: hourA, CompletedAt: &completed,
-			Conclusion: new(DeliveryRunConclusionSuccess), URL: "https://github.com/acme/widgets/actions/runs/100",
+			Conclusion: new(DeliveryRunConclusionSuccess), URL: "https://github.com/acme/widgets/actions/runs/100", RunAttempt: new(1),
 		}); err != nil {
 			t.Fatalf("seed run %d: %v", id, err)
 		}
-		if err := UpsertRunJobs(ctx, pool, "acme/widgets", id, nil, []DeliveryRunJob{{
+		if err := UpsertRunJobs(ctx, pool, "acme/widgets", id, new(1), []DeliveryRunJob{{
 			Repo: "acme/widgets", RunID: id, Name: "build", CompletedAt: &completed, Conclusion: new(DeliveryJobConclusionSuccess),
-		}}, ListedAfterEnd(nil)); err != nil {
+		}}, ListedAfterEnd(new(1))); err != nil {
 			t.Fatalf("seed run %d's jobs: %v", id, err)
 		}
 	}

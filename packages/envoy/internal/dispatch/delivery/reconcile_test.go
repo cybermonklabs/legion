@@ -164,7 +164,7 @@ func TestReconcileWorkflowFailureStopsThePassFromReportingSuccess(t *testing.T) 
 			"total_count": 1,
 			"workflow_runs": []map[string]any{
 				{
-					"id": 900, "head_sha": "cafef00d", "html_url": "https://github.com/acme/widgets/actions/runs/900",
+					"id": 900, "run_attempt": 1, "head_sha": "cafef00d", "html_url": "https://github.com/acme/widgets/actions/runs/900",
 					"status": "completed", "conclusion": "success",
 					"run_started_at": "2024-01-01T02:00:00Z", "created_at": "2024-01-01T02:00:00Z",
 					"updated_at":    "2024-01-01T02:10:00Z",
@@ -174,10 +174,12 @@ func TestReconcileWorkflowFailureStopsThePassFromReportingSuccess(t *testing.T) 
 			},
 		})
 	})
-	fake.handle("GET /repos/acme/widgets/actions/runs/900/jobs", func(w http.ResponseWriter, r *http.Request) {
+	failJobs := func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
 		_, _ = w.Write([]byte(`{"message":"Internal Server Error"}`))
-	})
+	}
+	fake.handle("GET /repos/acme/widgets/actions/runs/900/jobs", failJobs)
+	fake.handle("GET /repos/acme/widgets/actions/runs/900/attempts/1/jobs", failJobs)
 	client := fake.newTestClient()
 
 	reconcile := NewReconcile(pool, client, events.NewBroker(), NewAttributor())
@@ -217,7 +219,7 @@ func TestReconcileMarksA404RunJobsUnfetchableAndSkipsItUntilItRecovers(t *testin
 			"total_count": 1,
 			"workflow_runs": []map[string]any{
 				{
-					"id": 901, "head_sha": "deadbeef", "html_url": "https://github.com/acme/widgets/actions/runs/901",
+					"id": 901, "run_attempt": 1, "head_sha": "deadbeef", "html_url": "https://github.com/acme/widgets/actions/runs/901",
 					"status": "completed", "conclusion": "success",
 					"run_started_at": "2024-01-01T02:00:00Z", "created_at": "2024-01-01T02:00:00Z",
 					"updated_at":    "2024-01-01T02:10:00Z",
@@ -228,11 +230,13 @@ func TestReconcileMarksA404RunJobsUnfetchableAndSkipsItUntilItRecovers(t *testin
 		})
 	})
 	var jobsCalls atomic.Int32
-	fake.handle("GET /repos/acme/widgets/actions/runs/901/jobs", func(w http.ResponseWriter, r *http.Request) {
+	missingJobs := func(w http.ResponseWriter, r *http.Request) {
 		jobsCalls.Add(1)
 		w.WriteHeader(http.StatusNotFound)
 		_, _ = w.Write([]byte(`{"message":"Not Found"}`))
-	})
+	}
+	fake.handle("GET /repos/acme/widgets/actions/runs/901/jobs", missingJobs)
+	fake.handle("GET /repos/acme/widgets/actions/runs/901/attempts/1/jobs", missingJobs)
 	client := fake.newTestClient()
 	reconcile := NewReconcile(pool, client, events.NewBroker(), NewAttributor())
 
@@ -259,9 +263,10 @@ func TestReconcileMarksA404RunJobsUnfetchableAndSkipsItUntilItRecovers(t *testin
 		t.Fatalf("jobs endpoint called %d times after a second pass, want still 1 (skipped once marked unfetchable)", jobsCalls.Load())
 	}
 
-	if err := UpsertRunJobs(ctx, pool, "acme/widgets", 901, nil, []DeliveryRunJob{
+	attempt := 1
+	if err := UpsertRunJobs(ctx, pool, "acme/widgets", 901, &attempt, []DeliveryRunJob{
 		{Repo: "acme/widgets", RunID: 901, Name: "build", StartedAt: ptrTime("2024-01-01T02:00:00Z"), CompletedAt: ptrTime("2024-01-01T02:05:00Z")},
-	}, ListedAfterEnd(nil)); err != nil {
+	}, ListedAfterEnd(&attempt)); err != nil {
 		t.Fatalf("UpsertRunJobs (simulating a live webhook retry): %v", err)
 	}
 	if runJobsUnfetchable(t, ctx, pool, "acme/widgets", 901) {
@@ -351,7 +356,7 @@ func TestReconcileWorkflowStopsAtTheFirstRateLimitAndCapsLastError(t *testing.T)
 			"total_count": 3,
 			"workflow_runs": []map[string]any{
 				{
-					"id": 910, "head_sha": "cafef00d", "html_url": "https://github.com/acme/widgets/actions/runs/910",
+					"id": 910, "run_attempt": 1, "head_sha": "cafef00d", "html_url": "https://github.com/acme/widgets/actions/runs/910",
 					"status": "completed", "conclusion": "success",
 					"run_started_at": "2024-01-01T02:00:00Z", "created_at": "2024-01-01T02:00:00Z",
 					"updated_at":    "2024-01-01T02:10:00Z",
@@ -359,7 +364,7 @@ func TestReconcileWorkflowStopsAtTheFirstRateLimitAndCapsLastError(t *testing.T)
 					"pull_requests": []any{},
 				},
 				{
-					"id": 911, "head_sha": "deadbeef", "html_url": "https://github.com/acme/widgets/actions/runs/911",
+					"id": 911, "run_attempt": 1, "head_sha": "deadbeef", "html_url": "https://github.com/acme/widgets/actions/runs/911",
 					"status": "completed", "conclusion": "success",
 					"run_started_at": "2024-01-01T03:00:00Z", "created_at": "2024-01-01T03:00:00Z",
 					"updated_at":    "2024-01-01T03:10:00Z",
@@ -367,7 +372,7 @@ func TestReconcileWorkflowStopsAtTheFirstRateLimitAndCapsLastError(t *testing.T)
 					"pull_requests": []any{},
 				},
 				{
-					"id": 912, "head_sha": "f00dcafe", "html_url": "https://github.com/acme/widgets/actions/runs/912",
+					"id": 912, "run_attempt": 1, "head_sha": "f00dcafe", "html_url": "https://github.com/acme/widgets/actions/runs/912",
 					"status": "completed", "conclusion": "success",
 					"run_started_at": "2024-01-01T04:00:00Z", "created_at": "2024-01-01T04:00:00Z",
 					"updated_at":    "2024-01-01T04:10:00Z",
@@ -378,21 +383,25 @@ func TestReconcileWorkflowStopsAtTheFirstRateLimitAndCapsLastError(t *testing.T)
 		})
 	})
 	var firstJobsCalls, secondJobsCalls, thirdJobsCalls atomic.Int32
-	fake.handle("GET /repos/acme/widgets/actions/runs/910/jobs", func(w http.ResponseWriter, r *http.Request) {
+	firstJobs := func(w http.ResponseWriter, r *http.Request) {
 		firstJobsCalls.Add(1)
 		mustEncode(t, w, map[string]any{"jobs": []any{}})
-	})
-	fake.handle("GET /repos/acme/widgets/actions/runs/911/jobs", func(w http.ResponseWriter, r *http.Request) {
+	}
+	secondJobs := func(w http.ResponseWriter, r *http.Request) {
 		secondJobsCalls.Add(1)
 		w.Header().Set("X-RateLimit-Remaining", "0")
 		w.Header().Set("Retry-After", "60")
 		w.WriteHeader(http.StatusForbidden)
 		_, _ = w.Write([]byte(`{"message":"API rate limit exceeded"}`))
-	})
-	fake.handle("GET /repos/acme/widgets/actions/runs/912/jobs", func(w http.ResponseWriter, r *http.Request) {
+	}
+	thirdJobs := func(w http.ResponseWriter, r *http.Request) {
 		thirdJobsCalls.Add(1)
 		mustEncode(t, w, map[string]any{"jobs": []any{}})
-	})
+	}
+	for id, answer := range map[int]http.HandlerFunc{910: firstJobs, 911: secondJobs, 912: thirdJobs} {
+		fake.handle(fmt.Sprintf("GET /repos/acme/widgets/actions/runs/%d/jobs", id), answer)
+		fake.handle(fmt.Sprintf("GET /repos/acme/widgets/actions/runs/%d/attempts/1/jobs", id), answer)
+	}
 	client := fake.newTestClient()
 	reconcile := NewReconcile(pool, client, events.NewBroker(), NewAttributor())
 

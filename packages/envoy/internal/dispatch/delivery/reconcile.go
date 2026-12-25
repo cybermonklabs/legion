@@ -1,5 +1,6 @@
-// Reconcile refreshes stored delivery facts and imports pull-request check runs whose webhooks
-// are not relayed. The webhook redelivery sweep recovers missed merge and deploy-run deliveries.
+// Reconcile refreshes stored delivery facts and lists the pull-request checks workflow's runs, which
+// the listener also relays. The webhook redelivery sweep recovers missed merge and deploy-run
+// deliveries.
 package delivery
 
 import (
@@ -22,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 // ReconcileInterval bounds the wait between delivery reconcile passes.
@@ -42,24 +44,25 @@ type PullRequestCloses interface {
 // (RecordDeployedEvents). A nil GitHub client (no App credentials) leaves it idle, exactly like
 // architecture.Importer and Intake.
 type Reconcile struct {
-	pool              *store.Pool
-	github            *githubapp.Client
-	events            *events.Broker
-	attributor        *Attributor
-	branches          *Branches
-	prCloses          PullRequestCloses
-	ciRepair          *cievents.RepairStep
-	atStart           bool
-	interval          time.Duration
-	ciResults         *CIResultsRepair
-	PassTimeout       time.Duration
-	PassDeadline      clock.Deadline
-	gitHubReads       githubreads.Recorder
-	mergedHeadRecords CIRecords
-	clock             reconcileClock
-	parentReadEvery   time.Duration
-	buildCommit       string
-	log               *slog.Logger
+	pool               *store.Pool
+	github             *githubapp.Client
+	events             *events.Broker
+	attributor         *Attributor
+	branches           *Branches
+	prCloses           PullRequestCloses
+	ciRepair           *cievents.RepairStep
+	atStart            bool
+	interval           time.Duration
+	ciResults          *CIResultsRepair
+	PassTimeout        time.Duration
+	PassDeadline       clock.Deadline
+	gitHubReads        githubreads.Recorder
+	mergedHeadRecords  CIRecords
+	clock              reconcileClock
+	parentReadEvery    time.Duration
+	buildCommit        string
+	log                *slog.Logger
+	relayedCompletions *metrics.Counter
 }
 
 type reconcileClock interface {
@@ -93,6 +96,14 @@ func (r *Reconcile) ClosePullRequests(c PullRequestCloses) *Reconcile {
 // stamped one.
 func (r *Reconcile) ServesBuild(commit string) *Reconcile {
 	r.buildCommit = commit
+	return r
+}
+
+// WithRelayedCompletions gives the owed replay the process's counter of accepted relayed PR-checks
+// completions (NewRelayedCompletionsCounter), the one the intake counts on. Without it the replay
+// still logs each one and counts none.
+func (r *Reconcile) WithRelayedCompletions(counter *metrics.Counter) *Reconcile {
+	r.relayedCompletions = counter
 	return r
 }
 
@@ -635,11 +646,9 @@ func (r *Reconcile) reconcileChecksWorkflow(ctx context.Context, owner, repo str
 }
 
 func (r *Reconcile) storeListedCheckRun(ctx context.Context, owner, repo, repoFull string, production Production, run FetchedRun, skipJobs map[int64]bool, reads *jobReads) error {
-	if err := UpsertRun(ctx, r.pool, StoredRun(repoFull, DeliveryRunKindPRChecks, run)); err != nil {
-		return fmt.Errorf("upsert run: %w", err)
-	}
-	if run.CompletedAt == nil {
-		return nil
+	stored, err := storeRunNotOlder(ctx, r.pool, StoredRun(repoFull, DeliveryRunKindPRChecks, run))
+	if err != nil || !stored.jobsDue {
+		return err
 	}
 	if skipJobs[run.RunID] {
 		if reads != nil {
@@ -650,18 +659,26 @@ func (r *Reconcile) storeListedCheckRun(ctx context.Context, owner, repo, repoFu
 	if reads != nil {
 		reads.read++
 	}
-	fetchedJobs, whole, err := ListWorkflowRunJobs(ctx, r.clock, r.github, owner, repo, run.RunID)
-	if err != nil {
-		if errors.Is(err, ErrRunNotFound) || errors.Is(err, githubapp.ErrNoInstallation) {
-			if markErr := MarkRunJobsUnfetchable(ctx, r.pool, repoFull, run.RunID, err.Error()); markErr != nil {
-				slog.Warn("dispatch delivery: mark run jobs unfetchable", "repo", repoFull, "run_id", run.RunID, "error", markErr)
-			}
-			return nil
+	if run.RunAttempt == nil {
+		err = r.storeUnnumberedJobs(ctx, owner, repo, repoFull, production, run.RunID)
+	} else {
+		err = storeAttemptJobs(ctx, pageRetry(r.clock), r.pool, r.github, repoFull, production, owner, repo, run)
+	}
+	if errors.Is(err, ErrRunNotFound) || errors.Is(err, githubapp.ErrNoInstallation) {
+		if markErr := MarkRunJobsUnfetchable(ctx, r.pool, repoFull, run.RunID, run.RunAttempt, err.Error()); markErr != nil {
+			slog.Warn("dispatch delivery: mark run jobs unfetchable", "repo", repoFull, "run_id", run.RunID, "error", markErr)
 		}
+		return nil
+	}
+	return err
+}
+
+func (r *Reconcile) storeUnnumberedJobs(ctx context.Context, owner, repo, repoFull string, production Production, runID int64) error {
+	fetchedJobs, whole, err := ListWorkflowRunJobs(ctx, r.clock, r.github, owner, repo, runID)
+	if err != nil {
 		return fmt.Errorf("list jobs: %w", err)
 	}
-	jobs := RunJobs(repoFull, run.RunID, fetchedJobs, production)
-	return UpsertRunJobs(ctx, r.pool, repoFull, run.RunID, run.RunAttempt, jobs, listedAfterEnd(run.RunAttempt, whole))
+	return UpsertRunJobs(ctx, r.pool, repoFull, runID, nil, RunJobs(repoFull, runID, fetchedJobs, production), listedAfterEnd(nil, whole))
 }
 
 func mapRunConclusionPtr(raw *string) *DeliveryRunConclusion {

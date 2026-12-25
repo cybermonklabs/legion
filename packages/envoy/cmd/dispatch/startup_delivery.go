@@ -38,8 +38,10 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 			stopIntakesOnExit(cancel, waitIntakes)
 		}
 	}()
+	relayedCompletions := delivery.NewRelayedCompletionsCounter(state.met)
 	reconcile := delivery.NewReconcile(database.Pool, appCtx.GitHub(), broker, attributor).
-		RecordGitHubReads(recordGitHubRead).ReadMergedHeadCI(appCtx.APIDeps().CIRecords).ServesBuild(buildCommit)
+		RecordGitHubReads(recordGitHubRead).ReadMergedHeadCI(appCtx.APIDeps().CIRecords).ServesBuild(buildCommit).
+		WithRelayedCompletions(relayedCompletions)
 	reconcile.ClosePullRequests(boot.pullRequestCloser(database.Pool, appCtx.GitHub(), broker, attributor, appCtx.APIDeps().Envoy))
 	reconcile.WithCIResults(delivery.NewCIResultsRepair(database.Pool, appCtx.GitHub()))
 	reconcile.PassDeadline = boot.DeliveryReconcilePassDeadline
@@ -72,7 +74,8 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 		stopIntakes, err := delivery.StartIntakes(ctx, connectIntake, database.Pool, intakeLeases, appCtx.GitHub(), broker, settingsWake, appCtx.Architecture(), attributor, boot.MergeWindowRepos, state.windowRecords, boot.MergeGroupCancels,
 			takeDeadline,
 			delivery.WithShortTestHolds(boot.DeliveryShortHolds),
-			delivery.WithTestStandbyReports(boot.DeliveryStandbyReports))
+			delivery.WithTestStandbyReports(boot.DeliveryStandbyReports),
+			delivery.WithRelayedCompletions(relayedCompletions))
 		if err != nil {
 			slog.Error("dispatch delivery: connect NATS", "error", err)
 			cancel()

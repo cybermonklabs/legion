@@ -18,6 +18,8 @@ repository traffic.
 | Issue comment | `notifications.github.<owner>.<repo>.issue.<number>.comment` |
 | Push to another ref | Dropped — no envelope |
 | `workflow_run` missing `path` | Dropped — no envelope |
+| `workflow_run` of a fork's head that names a PR, outside the CI-results workflows | Dropped — no envelope |
+| `workflow_run` off the default branch that names a PR, of an event other than `pull_request` or `pull_request_target`, outside the CI-results workflows | Dropped — no envelope |
 | Any other CI event without an associated PR | Dropped — no state or envelope |
 
 `<owner>` and `<repo>` are each one segment, a dot written `_` (`sjawhar/.github`

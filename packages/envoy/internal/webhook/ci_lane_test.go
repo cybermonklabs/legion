@@ -127,6 +127,13 @@ func pullRequestRun(t *testing.T) []byte {
 	})
 }
 
+func forkPullRequestRun(t *testing.T) []byte {
+	t.Helper()
+	return runVariant(t, pullRequestRun(t), func(_, run map[string]any) {
+		run["head_repository"] = map[string]any{"full_name": "example-fork/octo-repo"}
+	})
+}
+
 func mergeGroupRun(t *testing.T) []byte {
 	t.Helper()
 	return runVariant(t, recordedRun(t, "completed"), func(_, run map[string]any) {
@@ -411,7 +418,8 @@ func TestEveryRunIsStoredWhetherItNamesAPullRequestOrNot(t *testing.T) {
 	}{
 		{"the documented completed run", recordedRun(t, "completed"), true},
 		{"a merge queue's run", mergeGroupRun(t), true},
-		{"a pull request's run", pullRequestRun(t), false},
+		{"a pull request's run of the repository's own head", pullRequestRun(t), true},
+		{"a pull request's run of a fork's head", forkPullRequestRun(t), false},
 		{"a CI-results run of a pull request", ciResultsRun(t), true},
 	} {
 		t.Run(run.name, func(t *testing.T) {

@@ -165,6 +165,7 @@ go_test(
         "change_outbox_test.go",
         "changes_test.go",
         "check_constraints_test.go",
+        "checks_rig_test.go",
         "ci_event_intake_age_test.go",
         "ci_event_intake_apply_test.go",
         "ci_event_intake_dedicated_test.go",
@@ -209,6 +210,7 @@ go_test(
         "deploy_attribution_unreadable_test.go",
         "deploy_fan_out_test.go",
         "deploy_lock_test.go",
+        "deploy_pull_request_run_test.go",
         "deployed_owner_lock_test.go",
         "deployed_route_test.go",
         "deployed_test.go",
@@ -288,6 +290,12 @@ go_test(
         "reconcile_stored_jobs_test.go",
         "reconcile_test.go",
         "reconcile_volume_test.go",
+        "relay_rows_controls_test.go",
+        "relay_rows_test.go",
+        "relayed_checks_envelope_test.go",
+        "relayed_completion_line_test.go",
+        "relayed_completions_counter_test.go",
+        "release_before_writers_test.go",
         "retry_held_loss_test.go",
         "run_attempt_jobs_test.go",
         "run_jobs_plan_test.go",
@@ -353,6 +361,7 @@ go_test(
         "window_subjects_test.go",
         "window_unread_test.go",
         "window_unread_ways_test.go",
+        "workflow_routing_test.go",
         "xid_window_test.go",
     ],
     data = glob(["testdata/**"]) + [
@@ -360,6 +369,7 @@ go_test(
         "//packages/contracts:fixtures/github-envelopes/pull-request-opened.json",  # keep
         "//packages/contracts:fixtures/github-envelopes/pull-request-synchronize.json",  # keep
         "//packages/envoy/scripts:fixtures/github/push.json",  # keep
+        "//packages/envoy/scripts:fixtures/github/workflow-run-same-repo-pull-request.json",  # keep
     ],
     embed = [":delivery"],
     race = "on",  # keep

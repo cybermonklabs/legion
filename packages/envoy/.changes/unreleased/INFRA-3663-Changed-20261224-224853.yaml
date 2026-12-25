@@ -1,0 +1,51 @@
+kind: Changed
+body: |-
+  The listener now relays a `pull_request` or `pull_request_target` `workflow_run` of the
+  repository's own head that names a pull request, on
+  `notifications.github.<owner>.<repo>.workflow.<file>.<action>` with no default-branch copy (a
+  fork's run that names a pull request, and a push or other run of a pull request's branch that
+  names it, are still dropped), and the payload carries the run's `created_at`, `head_commit_at`
+  and head repository (`head_repo`). Dispatch stores such a run of the pull-request checks workflow
+  from its `completed` envelope: a `requested` or `in_progress` envelope (any action but
+  `completed`) costs no GitHub read and writes nothing, so a running PR-checks run shows once the
+  five-minute reconcile lists it; a `completed` envelope costs one read of the run and, once that
+  read reports the attempt completed, a read of that attempt's numbered jobs listing (one page for
+  each 40 jobs; each job GitHub counts, once), written with the delivery's `run_jobs` receipt only
+  where it proves the attempt. The delivery reconcile still lists that workflow every five
+  minutes, and now reads the jobs of each completed run it lists from the same numbered listing of
+  the attempt it lists, in place of the latest attempt's listing (`filter=latest`), at the same
+  page size and so the same number of requests; it writes nothing from an answer that is partial
+  or of an attempt no longer stored, fails that run and reads it again on the next pass; a run
+  GitHub lists with no attempt number is still read from the latest attempt's listing. A 404 on
+  an attempt's jobs, or an App that is not installed, marks only that attempt's jobs unfetchable,
+  where Dispatch holds that attempt, and the reconcile skips the jobs of that attempt alone; a mark
+  the release before wrote names no attempt and skips nothing, so the jobs are read again. A run
+  of either workflow is written from an envelope, and by the reconcile's listing, only where
+  Dispatch holds no later attempt and no later completion of the same attempt, so a late envelope
+  or a listing read while the run ran cannot clear a stored completion. A `completed` envelope of
+  the checks or deploy workflow is stored only once GitHub's read reports that attempt completed,
+  and a checks write that fails or proves nothing is handed back and kept for the reconcile's
+  replay, as a deploy write is; a 404 on the numbered jobs listing of a run GitHub's read found
+  also keeps the envelope, so a later replay reads the jobs again, and only a 404 on the read of
+  the run itself ends it. A workflow that both delivery settings name is a deploy workflow on the
+  live intake and on the replay, and a completed run of a CI-results workflow that a setting names
+  is read for its results and also stored as that setting's run, on both paths. Dispatch stores
+  no deploy run whose event is `pull_request` or `pull_request_target`, so a relayed pull
+  request's run of the deploy workflow counts as no deploy. Each time a handling of the intake,
+  live or on the replay, stores through its guarded run write the completion of the attempt a
+  `completed` PR-checks envelope names, it logs `dispatch delivery: relayed PR-checks completion
+  accepted` at INFO with `repo`, `run_id`, `run_attempt` and `conclusion`, and counts it on
+  `envoy_dispatch_delivery_relayed_completions_total` (no label, since `/metrics` needs no
+  credential), before the jobs read and whether or not it then succeeds; a write the not-older
+  rule refused, and a later handling of a delivery whose run write committed, log and count
+  nothing. An operator matches the lines to the CI lane's copy of runs (`events.ci_runs`, joined by
+  delivery ID to the CI lane's raw copy of each `workflow_run` delivery, kept where the listener's
+  relay rule relays it) by repo, run ID and attempt. New columns of `delivery_runs`:
+  `workflow_path` holds the path GitHub names for the run, and
+  `jobs_unfetchable_attempt` and `jobs_unfetchable_attempt_at` hold the attempt that this
+  release's jobs-unfetchable mark covers and the time it wrote the mark (a mark or jobs write of
+  the release before changes `jobs_unfetchable_at`, so the mark then skips nothing). Where
+  delivery settings exist, roll Dispatch out before the listener.
+time: 2026-12-24T22:48:53Z
+custom:
+    Issue: INFRA-3663
