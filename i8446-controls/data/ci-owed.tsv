@@ -1,4 +1,4 @@
 id	why
-132	control C-132's fresh series runs at `ce2be6848f66` against `3f670058875b` (the tester's carry notes)
-584	result e8a65d71 retracted; part (b)'s four forcings are counted at `ce2be6848f66` and its merge base `3f670058875b`, and cause (a') is read (the `AwaitArmedAt` check, read from source)
-126	the start-guard forcing is counted at `ce2be6848f66` and its merge base `3f670058875b`
+132	control C-132 passed at `ce2be6848f66` (c-fix-at-cause 42f90a77)
+584	result e8a65d71 retracted; part (b)'s four controls passed at `ce2be6848f66` (c-fix-at-cause 551e0fe2, cf4e713a, fc766194, 11f24d3f), and cause (a') is read from source (the `AwaitArmedAt` check)
+126	the start-guard control passed at `ce2be6848f66` (c-fix-at-cause d8917eda)

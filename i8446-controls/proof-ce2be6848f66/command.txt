@@ -1,0 +1,18 @@
+Head: ce2be6848f66fa0dcef7c3aa766b66d6730cc4dd
+Base: 3f670058875b23225304324b64a540573f77a738
+Controls: preserve/INFRA-8446/controls-ce2be6848f66-6
+
+T=/legion/scratch/tmp/i8446
+C=$T/wt-ctl2/i8446-controls
+export BIN=$T/w3bin H=ce2be6848f66fa0dcef7c3aa766b66d6730cc4dd
+export MAIN=3f670058875b23225304324b64a540573f77a738 C
+export I=$C/data/w3in O=$T/w3out9
+export SPEC=$I/spec-v39.md VER=$I/ver-v41.md REFERENCE=$I/pr-body-r4.md
+export BODY_PRE=$I/body-pre-ce2be6848f66.md
+unset ARTIFACTS
+bash "$C/tools/w3-r7.sh" ledger
+bash "$C/tools/w3-r7.sh" check
+
+The final check used /legion/scratch/tmp/i8446/w3out/body-pre.md as BODY_PRE.
+Its bytes match data/w3in/body-pre-ce2be6848f66.md (SHA-256 41ce521a48da71d49f630fff91cd62865277c37248c45fa932ae242ce8dc8b22).
+The items stage ran before these final prose changes; carried-items.tsv and findings.tsv did not change.

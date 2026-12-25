@@ -55,4 +55,4 @@ ACCEPTED	removed-assertion	row:584	packages/envoy/cmd/listener/relay_socket_test
 ACCEPTED	removed-assertion	row:584	packages/envoy/cmd/listener/relay_socket_test.go:795-796 at 3f670058875b is relay_socket_test.go:572-573 at c2d5629723e7, which the row's removed-assertion list cites; the diff between them changes neither line
 COUNT-ACCEPTED	check-control	35
 COUNT-ACCEPTED	removed-assertion	20
-SUMMARY items=1395 body_characters=62975 failures=0 accepted=55
+SUMMARY items=1395 body_characters=63373 failures=0 accepted=55

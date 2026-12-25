@@ -167,6 +167,7 @@ var waitText = map[string]string{
 	"evidence-after-merge": "the evidence comment on this issue with R2's three facts, after this issue's pull requests merge",
 	"fix-at-cause-copy":    "the tester's forced `c-fix-at-cause` result at the final head",
 	"deletion-after-merge": "the deletion comment on INFRA-7852 that f8665765 asks for, after this pull request merges",
+	"run-after-merge":      "one run after the merge that passes with the fix, and the end comment on INFRA-7852 (flake-rules-md sections 5 and 7)",
 }
 
 var FindingsHeader = []string{"id", "pr", "kind", "fix_commit", "commit_role", "reason", "repeats", "link", "citations", "ledger_text"}

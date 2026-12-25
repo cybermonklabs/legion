@@ -10,6 +10,6 @@ Each file here is an input of INFRA-8446's W3 tools (w3items, w3ledger, w3check,
 - `body-502e704e-final.md`: the body published at `502e704e20a9` (revision of 2026-12-24T13:30:03Z).
 
 Reproduced at `502e704e20a9` with these inputs and the controls tree of `controls-502e704e20a9-3`: w3items writes `carried-items.tsv`, `rows.tsv` and `findings.tsv` byte-identical to that tree's, and w3check prints `SUMMARY items=1395 body_characters=64990 failures=0 accepted=58`, the summary of the run recorded at that head.
-- `body-pre-ce2be6848f66.md`: `w3ledger`'s `-body` for the body published at `ce2be6848f66` after INFRA-8446's architect's corrections of 2026-12-25 (a7e70a3f): the text outside the generated ledger sections.
+- `body-pre-ce2be6848f66.md`: `w3ledger`'s `-body` for the body published at `ce2be6848f66` after INFRA-8446's architect's corrections of 2026-12-25 (a7e70a3f, 5df015c0 and ff543599): the text outside the generated ledger sections.
 
 At `ce2be6848f66`, `tools/w3-r7.sh` with `SPEC=spec-v39.md`, `VER=ver-v41.md`, `REFERENCE=pr-body-r4.md`, `BODY_PRE=body-pre-ce2be6848f66.md` and `ARTIFACTS` unset runs `items`, `ledger` and `check` in that order; `ledger` reads `../data/controls-ce2be6848f66.md` as the Controls section.

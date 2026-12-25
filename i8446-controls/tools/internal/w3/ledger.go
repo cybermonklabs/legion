@@ -416,7 +416,7 @@ func GenerateLedger(carried, rows, findings, manifest Table, specTests []SpecTes
 	} else {
 		writeManifestControls(&b, manifest)
 	}
-	b.WriteString("\n### State cells of the rows this pull request ends\n\n")
+	b.WriteString("\n### State cells\n\nINFRA-7852 writes these cells under flake-rules-md section 7.\n\n")
 	for _, row := range rows.Rows {
 		if row["end"] == "1" && row["cell_text"] != "" {
 			fmt.Fprintf(&b, "- %s, `%s`: %s\n", row["state_document"], row["state_key"], row["cell_text"])
