@@ -1,19 +1,18 @@
--- dispatch_issues keeps what Dispatch judges, not the inputs the daemon judged them from: `unmet` is
--- the list of blockers Dispatch reports unfinished (null until Dispatch has reported it, which holds
--- the issue), and `order_place` is the issue's place in Dispatch's committed delivery-rank order at
--- `order_revision`. The copied `blocked_by` lists are dropped here and refilled from the boot
--- listing. The blocker merge evidence and the delivery-rank decision go with the reads that fed them.
+-- dispatch_issues keeps what Dispatch judges, not the inputs the daemon judged them from:
+-- `eligible` is Dispatch's own answer to whether the issue's blockers let it start (null until
+-- Dispatch has reported it, which holds the issue), and `order_place` is the issue's place in
+-- Dispatch's committed delivery-rank order at `order_revision`. The daemon keeps no copy of an
+-- issue's blocker keys: the copied `blocked_by` lists are dropped here, and the earlier release
+-- refills them from its boot listing. The blocker merge evidence and the delivery-rank decision go
+-- with the reads that fed them.
 --
 -- Run the way back only when every daemon sharing the database rolls back past this release. The
 -- earlier daemon refills the copied lists from its boot listing and reads a new rank decision.
 --
 -- begin;
 -- alter table dispatch_issues drop column order_place, drop column order_revision;
--- update dispatch_issues set unmet = '{}' where unmet is null;
--- alter table dispatch_issues rename column unmet to blockers;
--- alter table dispatch_issues rename column unmet_seq to blockers_seq;
--- alter table dispatch_issues alter column blockers set default '{}', alter column blockers set not null;
--- update dispatch_issues set blockers_seq = 0;
+-- alter table dispatch_issues drop column eligible, drop column eligible_seq;
+-- alter table dispatch_issues add column blockers text[] not null default '{}', add column blockers_seq bigint not null default 0 check (blockers_seq >= 0);
 -- insert into dispatch_issue_refills (project) select distinct project from dispatch_issues where project <> ''
 --   on conflict (project) do update set refilled_at = null;
 -- create table admission_rank (project text primary key, decision jsonb, unread jsonb, updated_at timestamptz not null default now());
@@ -29,10 +28,10 @@
 -- delete from schema_version where version = 20261225055545;
 -- commit;
 
-alter table dispatch_issues rename column blockers to unmet;
-alter table dispatch_issues rename column blockers_seq to unmet_seq;
-alter table dispatch_issues alter column unmet drop not null, alter column unmet drop default;
-update dispatch_issues set unmet = null, unmet_seq = 0;
+alter table dispatch_issues drop column blockers, drop column blockers_seq;
+alter table dispatch_issues
+  add column eligible boolean,
+  add column eligible_seq bigint not null default 0 check (eligible_seq >= 0);
 alter table dispatch_issues
   add column order_place integer check (order_place >= 0),
   add column order_revision bigint not null default 0 check (order_revision >= 0);

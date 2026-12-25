@@ -95,7 +95,7 @@ func TestAReviewerFirstMessageWaitsForItsPullRequest(t *testing.T) {
 			"payload": map[string]any{
 				"key": issue2, "status": "backlog", "title": "the rig's issue " + issue2, "parent": nil, "rank": "U",
 				"labels": liveDispatchLabels(true), "last_seq": 2, "project": r.cfg.Project, "resolved_repo": liveRepo,
-				"unmet_blockers": []string{},
+				"unmet_blockers": []string{}, "eligible": true,
 			},
 		})
 		r.await("the second reviewer's claim retired", 2*time.Minute, func() bool {

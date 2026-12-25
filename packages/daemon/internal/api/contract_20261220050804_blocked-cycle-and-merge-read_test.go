@@ -10,17 +10,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-func cycleRow() BlockedIssue {
-	return BlockedIssue{Issue: "LEGION-311", BlockedBy: []string{"LEGION-310"}, Cycle: "LEGION-310"}
-}
-
 func cycleAndMergeReadState() State {
 	return State{
 		Issues: map[string]Issue{
 			"LEGION-312": {Key: "LEGION-312", Phase: phase.Admitted, Status: "todo", Workers: map[claim.Role]PhaseView{}},
 		},
 		Admission: Admission{
-			Blocked: []BlockedIssue{cycleRow(), {Issue: "LEGION-313", BlockedBy: []string{"LEGION-900"}}},
+			Blocked: []BlockedIssue{{Issue: "LEGION-311", BlockedBy: []string{"LEGION-310"}}, {Issue: "LEGION-313", BlockedBy: []string{"LEGION-900"}}},
 			Held: []HeldIssue{
 				{Issue: "LEGION-312", Reason: record.HeldRootMergeRead, HeldBy: []string{"LEGION-300"}},
 				{Issue: "LEGION-314", Reason: record.HeldDesignGate, HeldBy: []string{"LEGION-315"}},
@@ -34,16 +30,6 @@ func init() {
 		entry: blockedCycleAndMergeReadContract,
 		states: func(*testing.T) []State {
 			return []State{cycleAndMergeReadState()}
-		},
-		carry: func(state State) State {
-			blocked := slices.Clone(state.Admission.Blocked)
-			if len(blocked) == 0 {
-				blocked = append(blocked, cycleRow())
-			} else {
-				blocked[0].Cycle = cycleRow().Cycle
-			}
-			state.Admission.Blocked = blocked
-			return state
 		},
 	})
 }
@@ -73,7 +59,7 @@ func servedCyclesAndHeld(t *testing.T, body []byte) (map[string]*string, map[str
 	return cycles, held
 }
 
-func TestACycleAndAMergeReadWordAreServedBelowTheirContractAsTheyWere(t *testing.T) {
+func TestNoContractIsServedACycleAndTheMergeReadWordIsServedBelowItsContractAsItWas(t *testing.T) {
 	t.Parallel()
 	state := cycleAndMergeReadState()
 	const operator = "192.0.2.1:41000"
@@ -94,11 +80,10 @@ func TestACycleAndAMergeReadWordAreServedBelowTheirContractAsTheyWere(t *testing
 		t.Run(tc.name, func(t *testing.T) {
 			handler := stateServer(t, state, podClaims(tc.pod))
 			cycles, held := servedCyclesAndHeld(t, stateStating(t, handler, tc.remote, tc.stated))
-			if got := cycles["LEGION-311"]; (got != nil) != tc.current || (tc.current && *got != "LEGION-310") {
-				t.Errorf("LEGION-311's blocked row is served the cycle %v, want LEGION-310 carried %t", got, tc.current)
-			}
-			if got, served := cycles["LEGION-313"]; !served || got != nil {
-				t.Errorf("LEGION-313's blocked row is served the cycle %v (row served %t), want the row with no cycle", got, served)
+			for _, key := range []string{"LEGION-311", "LEGION-313"} {
+				if got, served := cycles[key]; !served || got != nil {
+					t.Errorf("%s's blocked row is served the cycle %v (row served %t), want the row with no cycle: the daemon reads no blocker keys", key, got, served)
+				}
 			}
 			want := HeldIssue{Issue: "LEGION-312", Reason: record.HeldTreeClosed, HeldBy: []string{"LEGION-300"}}
 			if tc.current {
@@ -113,9 +98,6 @@ func TestACycleAndAMergeReadWordAreServedBelowTheirContractAsTheyWere(t *testing
 		})
 	}
 
-	if got := state.Admission.Blocked[0].Cycle; got != "LEGION-310" {
-		t.Errorf("the source blocked row's cycle = %q, want LEGION-310 left as it was", got)
-	}
 	if got := state.Admission.Held[0].Reason; got != record.HeldRootMergeRead {
 		t.Errorf("the source held reason = %s, want root_merge_read left as it was", got)
 	}

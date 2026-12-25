@@ -166,7 +166,7 @@ func seedMirrorChild(t *testing.T, pool *pgxpool.Pool, key, status, parent strin
 	t.Helper()
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		return record.NewStore().PutDispatchIssue(t.Context(), tx, record.DispatchReading{Key: key, Project: "LEGION", Seq: 1,
-			Status: record.Carry(status), Parent: record.Carry(parent), Unmet: record.Carry[[]string](nil)})
+			Status: record.Carry(status), Parent: record.Carry(parent), Eligible: record.Carry(true)})
 	})
 }
 
@@ -384,12 +384,12 @@ func TestALateLabelledTodoAgainstACancelledHandoverKeepsTheNewerRecord(t *testin
 	engine := testEngine(config.DesignGateRootIssues, nil)
 
 	applyMirrored(t, pool, engine, "renamed", intake.DispatchIssue{Key: child, ResolvedRepo: "sjawhar/legion", Seq: 4, Type: "issue.updated",
-		Status: "in_progress", Title: "the child, renamed", Parent: root, Rank: "B", HandedOver: true, UnmetKnown: true})
+		Status: "in_progress", Title: "the child, renamed", Parent: root, Rank: "B", HandedOver: true, Eligible: new(true)})
 	recordTheObservation(t, pool, child, "the child, renamed", "in_progress", 4)
 	newer := storedIssue(t, pool, child)
 
 	applyMirrored(t, pool, engine, "late-hand-over", intake.DispatchIssue{Key: child, ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated",
-		Status: "todo", Title: "child", Parent: root, Rank: "B", HandedOver: true, DaemonActor: true, UnmetKnown: true})
+		Status: "todo", Title: "child", Parent: root, Rank: "B", HandedOver: true, DaemonActor: true, Eligible: new(true)})
 
 	if got := storedIssue(t, pool, child); got.LastDispatchSeq != newer.LastDispatchSeq || got.Title != newer.Title ||
 		got.DispatchStatus != newer.DispatchStatus || got.HandedOver != newer.HandedOver || got.Tree != root || got.Phase != phase.Planning {

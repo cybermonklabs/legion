@@ -89,7 +89,7 @@ func TestChildrenFirstDoesNotNameAFinishedAncestorAsACycle(t *testing.T) {
 		mirrorChild := func(seq int64, unmet []string) {
 			t.Helper()
 			must(t, records.PutDispatchIssue(ctx, tx, DispatchReading{Key: child, Project: project,
-				Seq: seq, Status: Carry("todo"), Parent: Carry(parent), Unmet: Carry(unmet)}))
+				Seq: seq, Status: Carry("todo"), Parent: Carry(parent), Eligible: Carry(len(unmet) == 0)}))
 		}
 		readCycle := func(want string) {
 			t.Helper()

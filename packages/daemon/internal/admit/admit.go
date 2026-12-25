@@ -369,7 +369,7 @@ func (a *operation) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 	}
 	observation, ok := fact.(intake.DispatchIssue)
 	if !ok {
-		if eligibility, ended := fact.(intake.DispatchEligibility); ended && len(blockers.EndedWait(ctx, eligibility.Key)) > 0 {
+		if eligibility, ended := fact.(intake.DispatchEligibility); ended && blockers.EndedWait(ctx, eligibility.Key) {
 			_, returned, err := a.promote(ctx, tx)
 			return returned, nil, err
 		}

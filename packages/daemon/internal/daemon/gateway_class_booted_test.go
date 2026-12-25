@@ -195,7 +195,7 @@ func priorityBody(body map[string]any, seq int, at string, changed ...string) ma
 		ancestors = []string{parent}
 	}
 	maps.Copy(body, map[string]any{"changed": changed, "last_seq": seq, "number": 0, "ancestors": ancestors, "claim": nil,
-		"blocked_by": []string{}, "unmet_blockers": []string{}, "closed_at": nil, "created_at": at, "updated_at": at})
+		"blocked_by": []string{}, "unmet_blockers": []string{}, "eligible": true, "closed_at": nil, "created_at": at, "updated_at": at})
 	return body
 }
 
@@ -504,7 +504,7 @@ func TestTheGatewayClassFollowsEachPriorityChangeBooted(t *testing.T) {
 		r.board.mu.Unlock()
 		at := time.Now().UTC().Format(time.RFC3339Nano)
 		maps.Copy(payload, map[string]any{"priority": 0, "changed": []string{"priority"}, "last_seq": 3, "number": 0, "ancestors": []string{},
-			"claim": nil, "blocked_by": []string{}, "unmet_blockers": []string{}, "closed_at": nil, "created_at": at, "updated_at": at})
+			"claim": nil, "blocked_by": []string{}, "unmet_blockers": []string{}, "eligible": true, "closed_at": nil, "created_at": at, "updated_at": at})
 		r.publishIssueEvent(older, 3, payload, at)
 		r.requireResolved(older, "P0", "none")
 		r.pinnedWrites("an older Dispatch's own P0", older, since)

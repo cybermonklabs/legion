@@ -725,7 +725,6 @@ const legionContract = z.object({
 const legionBlockedIssue = z.object({
   issue: issueKey.optional(),
   blockedBy: z.array(issueKey).optional(),
-  cycle: issueKey.optional(),
 });
 
 export const LEGION_HELD_REASONS = [
@@ -2219,7 +2218,6 @@ export const LEGION_ANSWER_READS: Readonly<Record<string, readonly string[]>> = 
     "admission",
     "admission.blocked[].issue",
     "admission.blocked[].blockedBy",
-    "admission.blocked[].cycle",
     "admission.held[].issue",
     "admission.held[].reason",
     "admission.held[].heldBy",

@@ -155,7 +155,7 @@ func TestTheSlotsLineTheJSONAndTheTickAgree(t *testing.T) {
 	}
 	mirror := func(ctx context.Context, tx pgx.Tx, key, status string, waits ...string) error {
 		return records.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: key, Project: slotsProject, Seq: 1,
-			Status: record.Carry(status), Parent: record.Carry(""), Unmet: record.Carry(waits)})
+			Status: record.Carry(status), Parent: record.Carry(""), Eligible: record.Carry(len(waits) == 0)})
 	}
 	claimOf := func(key string, role legionclaim.Role, state supervise.ClaimState, start, end time.Time) {
 		t.Helper()

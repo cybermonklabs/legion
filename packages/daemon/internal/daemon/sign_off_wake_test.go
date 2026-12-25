@@ -169,7 +169,7 @@ func (r *priorityWakeRig) signedOffBeforeTheReview(oldLine bool) string {
 		if err != nil {
 			return err
 		}
-		if err := engine.StartFirstPhase(ctx, tx, *admitted, nil); err != nil {
+		if err := engine.StartFirstPhase(ctx, tx, *admitted, false); err != nil {
 			return err
 		}
 		return engine.SettleFact(ctx, tx)

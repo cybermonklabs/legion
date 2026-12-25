@@ -23,7 +23,7 @@ type issueSummaryResponse struct {
 	CreatedAt         IssueCreationTime `json:"created_at"`
 	ResolvedRepo      *string           `json:"resolved_repo"`
 	BlockedBy         []string          `json:"blocked_by"`
-	UnmetBlockers     *[]string         `json:"unmet_blockers"`
+	Eligible          *bool             `json:"eligible"`
 	Claim             *claimResponse    `json:"claim"`
 	PrimaryArtifactID string            `json:"primary_artifact_id"`
 }
@@ -45,8 +45,7 @@ func (r issueSummaryResponse) summary() IssueSummary {
 		RankRevision:      r.RankRevision,
 		ResolvedRepo:      deref(r.ResolvedRepo),
 		BlockedBy:         r.BlockedBy,
-		UnmetBlockers:     unmetBlockers(r.UnmetBlockers),
-		UnmetKnown:        r.UnmetBlockers != nil,
+		Eligible:          r.Eligible,
 		ClaimedBy:         r.Claim.holder(),
 		ClaimUnread:       r.Claim.unread(),
 	}
@@ -70,7 +69,7 @@ type issueResponse struct {
 	RankRevision           *int64            `json:"rank_revision"`
 	ResolvedRepo           *string           `json:"resolved_repo"`
 	BlockedBy              []string          `json:"blocked_by"`
-	UnmetBlockers          *[]string         `json:"unmet_blockers"`
+	Eligible               *bool             `json:"eligible"`
 	Claim                  *claimResponse    `json:"claim"`
 	ExternalLinks          []IssueLink       `json:"external_links"`
 }
@@ -94,20 +93,12 @@ func (r issueResponse) issue() Issue {
 		RankRevision:           r.RankRevision,
 		ResolvedRepo:           deref(r.ResolvedRepo),
 		BlockedBy:              r.BlockedBy,
-		UnmetBlockers:          unmetBlockers(r.UnmetBlockers),
-		UnmetKnown:             r.UnmetBlockers != nil,
+		Eligible:               r.Eligible,
 		Claim:                  r.Claim.claim(),
 		ClaimUnread:            r.Claim.unread(),
 		Links:                  r.ExternalLinks,
 		LinksKnown:             r.ExternalLinks != nil,
 	}
-}
-
-func unmetBlockers(unmet *[]string) []string {
-	if unmet == nil {
-		return nil
-	}
-	return append([]string{}, *unmet...)
 }
 
 type IssueCreationTime struct{ time.Time }

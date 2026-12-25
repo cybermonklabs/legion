@@ -139,8 +139,8 @@ func applyOwedPass(t testing.TB, pool store.TxPool, a *Admission, since time.Tim
 func seedOrder(t testing.TB, pool store.TxPool, project string, revision int64, keys ...string) {
 	t.Helper()
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `insert into dispatch_issues (key, project, dispatch_seq, status, unmet)
-			select key, $1, 0, '', '{}' from unnest($2::text[]) as key on conflict (key) do nothing`, project, keys); err != nil {
+		if _, err := tx.Exec(ctx, `insert into dispatch_issues (key, project, dispatch_seq, status, eligible)
+			select key, $1, 0, '', true from unnest($2::text[]) as key on conflict (key) do nothing`, project, keys); err != nil {
 			return err
 		}
 		return record.NewStore().PutRankOrder(ctx, tx, project, revision, keys)

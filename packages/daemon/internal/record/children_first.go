@@ -144,35 +144,13 @@ func childWaits(pass *passChain, children map[string][]DispatchIssueRow, records
 			if closedByRecord(row, child) || !ChildOpen(row, child) {
 				continue
 			}
-			cycle := cycleAncestor(row, parent, pass.chain())
-			open = append(open, OpenChild{Key: row.Key, Status: row.Status, Released: child != nil && InWorkflow(*child), Cycle: cycle})
+			open = append(open, OpenChild{Key: row.Key, Status: row.Status, Released: child != nil && InWorkflow(*child)})
 		}
 		if len(open) > 0 {
 			waits[key] = ChildWait{Parent: key, Open: open}
 		}
 	}
 	return waits
-}
-
-func cycleAncestor(child DispatchIssueRow, parent Issue, byKey map[string]Issue) string {
-	if len(child.Unmet) == 0 {
-		return ""
-	}
-	above := map[string]bool{}
-	if parent.Status != DoneStatus {
-		above[parent.Key] = true
-	}
-	for _, ancestor := range Ancestors(parent, byKey) {
-		if ancestor.Key != child.Key && ancestor.Status != DoneStatus {
-			above[ancestor.Key] = true
-		}
-	}
-	for _, blocker := range child.Unmet {
-		if above[blocker] {
-			return blocker
-		}
-	}
-	return ""
 }
 
 func ChildWaitsOf(facts LineFacts) map[string]ChildWait {
@@ -205,9 +183,6 @@ func ChildWaitRows(waits map[string]ChildWait) []BlockedIssue {
 		by := make([]string, 0, len(wait.Open))
 		for _, child := range wait.Open {
 			by = append(by, child.Key)
-			if child.Cycle != "" {
-				rows = append(rows, BlockedIssue{Issue: child.Key, BlockedBy: []string{child.Cycle}, Cycle: child.Cycle})
-			}
 		}
 		rows = append(rows, BlockedIssue{Issue: parent, BlockedBy: by})
 	}

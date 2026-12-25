@@ -939,7 +939,7 @@ func (r *childAdoptionLive) publishIssueBy(actor map[string]string, key, status,
 		"payload": map[string]any{
 			"key": key, "status": status, "title": key, "parent": parentKey, "rank": "M",
 			"labels": liveDispatchLabels(handed), "last_seq": r.seq, "project": r.cfg.Project, "resolved_repo": liveRepo,
-			"unmet_blockers": []string{},
+			"unmet_blockers": []string{}, "eligible": true,
 		},
 	})
 }

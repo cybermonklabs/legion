@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-func TestAnEligibilityChangeDecodesToTheIssuesUnmetBlockers(t *testing.T) {
+func TestAnEligibilityChangeDecodesToDispatchsEligibleAlone(t *testing.T) {
 	t.Parallel()
 	const subject = "notifications.dispatch.issue.LEGION.LEGION-7.issue.eligibility_changed"
 	dispatchActor := map[string]any{"kind": "system", "id": "dispatch"}
@@ -15,14 +15,16 @@ func TestAnEligibilityChangeDecodesToTheIssuesUnmetBlockers(t *testing.T) {
 		payload map[string]any
 		want    Fact
 	}{
-		{name: "two unmet", payload: map[string]any{"key": "LEGION-7", "eligible": false, "unmet_blockers": []string{"LEGION-9", "LEGION-2"}},
-			want: DispatchEligibility{Key: "LEGION-7", Seq: 12, Unmet: []string{"LEGION-9", "LEGION-2"}}},
+		{name: "not eligible", payload: map[string]any{"key": "LEGION-7", "eligible": false, "unmet_blockers": []string{"LEGION-9", "LEGION-2"}},
+			want: DispatchEligibility{Key: "LEGION-7", Seq: 12, Eligible: false}},
 		{name: "eligible", payload: map[string]any{"key": "LEGION-7", "eligible": true, "unmet_blockers": []string{}},
-			want: DispatchEligibility{Key: "LEGION-7", Seq: 12, Unmet: []string{}}},
-		{name: "another issue's key", payload: map[string]any{"key": "LEGION-8", "eligible": true, "unmet_blockers": []string{}}},
-		{name: "no key", payload: map[string]any{"eligible": true, "unmet_blockers": []string{}}},
-		{name: "null unmet blockers", payload: map[string]any{"key": "LEGION-7", "eligible": false, "unmet_blockers": nil}},
-		{name: "no unmet blockers", payload: map[string]any{"key": "LEGION-7", "eligible": false}},
+			want: DispatchEligibility{Key: "LEGION-7", Seq: 12, Eligible: true}},
+		{name: "eligible whatever unmet_blockers says", payload: map[string]any{"key": "LEGION-7", "eligible": true, "unmet_blockers": []string{"LEGION-9"}},
+			want: DispatchEligibility{Key: "LEGION-7", Seq: 12, Eligible: true}},
+		{name: "another issue's key", payload: map[string]any{"key": "LEGION-8", "eligible": true}},
+		{name: "no key", payload: map[string]any{"eligible": true}},
+		{name: "null eligible", payload: map[string]any{"key": "LEGION-7", "eligible": nil, "unmet_blockers": []string{}}},
+		{name: "no eligible", payload: map[string]any{"key": "LEGION-7", "unmet_blockers": []string{}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			event := dispatchEventJSON(t, eligibilityChanged, dispatchActor, tc.payload)

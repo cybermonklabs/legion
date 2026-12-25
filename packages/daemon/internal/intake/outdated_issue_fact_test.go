@@ -53,7 +53,7 @@ func TestAnIssueFactAtOrBelowTheAppliedSequenceOfItsUnrecordedIssueIsOutdated(t 
 				records := record.NewStore()
 				if !row.unseeded {
 					if err := records.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: row.key, Project: "LEGION", Seq: 5,
-						Status: record.Carry("backlog"), Parent: record.Carry(""), Unmet: record.Carry[[]string](nil),
+						Status: record.Carry("backlog"), Parent: record.Carry(""), Eligible: record.Carry(true),
 						Labels: record.Carry([]string{"legion"}), Rank: record.Carry("A"), Applied: true}); err != nil {
 						return err
 					}

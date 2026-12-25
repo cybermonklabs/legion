@@ -83,7 +83,7 @@ func TestABlockedByCycleInARunningTreeIsServedAsACycle(t *testing.T) {
 			{"LEGION-303", "todo", "LEGION-300", []string{}},
 		} {
 			if err := records.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: mirrored.key, Project: "LEGION", Seq: 1,
-				Status: record.Carry(mirrored.status), Parent: record.Carry(mirrored.parent), Unmet: record.Carry(mirrored.blockers)}); err != nil {
+				Status: record.Carry(mirrored.status), Parent: record.Carry(mirrored.parent), Eligible: record.Carry(len(mirrored.blockers) == 0)}); err != nil {
 				return err
 			}
 		}

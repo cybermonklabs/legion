@@ -419,7 +419,6 @@ type OpenChild struct {
 	Key      string
 	Status   string
 	Released bool
-	Cycle    string
 }
 
 func treeRoots(issues []Issue) []string {

@@ -28,7 +28,7 @@ func TestARootThatRanIsToldOncePerParentThatItStaysItsOwnTree(t *testing.T) {
 	reparent := func(id, parent string, seq int64) {
 		t.Helper()
 		applyMirrored(t, pool, engine, id, intake.DispatchIssue{Key: "LEGION-500", ResolvedRepo: "sjawhar/legion", Seq: seq,
-			Type: "issue.updated", Status: "todo", Title: "a tree of its own", Parent: parent, Rank: "Z", HandedOver: true, UnmetKnown: true})
+			Type: "issue.updated", Status: "todo", Title: "a tree of its own", Parent: parent, Rank: "Z", HandedOver: true, Eligible: new(true)})
 	}
 	read := func(id string, seed record.ReparentSeed) {
 		t.Helper()
@@ -141,7 +141,7 @@ func TestARootThatNeverRanIsToldNothingWhenItIsReparented(t *testing.T) {
 
 	applyMirrored(t, pool, testEngine(config.DesignGateRootIssues, nil), "moved", intake.DispatchIssue{
 		Key: "LEGION-501", ResolvedRepo: "sjawhar/legion", Seq: 5, Type: "issue.updated", Status: "todo",
-		Title: "a root waiting for a slot", Parent: "LEGION-208", Rank: "Z", HandedOver: true, UnmetKnown: true})
+		Title: "a root waiting for a slot", Parent: "LEGION-208", Rank: "Z", HandedOver: true, Eligible: new(true)})
 
 	if got := dispatchMessages(t, pool, "LEGION-501"); len(got) != 0 {
 		t.Fatalf("the messages on a queued root a person re-parented = %q, want none: the release adopts it", got)

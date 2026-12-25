@@ -239,7 +239,7 @@ func (r *flowLive) move(n int, status string, seq int64, blockers ...string) {
 		"payload": map[string]any{
 			"key": key, "title": key, "number": n, "project": r.cfg.Project, "ancestors": []string{},
 			"status": status, "changed": []string{"status", "labels", "blocked_by"}, "rank": "U", "labels": liveDispatchLabels(true),
-			"claim": nil, "blocked_by": blockers, "unmet_blockers": r.board.unmetNow(key), "last_seq": seq, "resolved_repo": liveRepo,
+			"claim": nil, "blocked_by": blockers, "unmet_blockers": r.board.unmetNow(key), "eligible": len(r.board.unmetNow(key)) == 0, "last_seq": seq, "resolved_repo": liveRepo,
 			"created_at": at, "updated_at": at, "resolved_priority": nil, "priority_from": nil,
 		},
 	})

@@ -40,7 +40,7 @@ func TestTheFirstOpeningAndEachFirstEntryTakeTheApprovedVersionsAsTheirBaseline(
 
 	apply("register-spec", intake.GateRegistered{Issue: gatedRoot, ArtifactID: gateDoc, Version: 4})
 	applyMirrored(t, pool, engine, "child-todo", intake.DispatchIssue{Key: child, ResolvedRepo: "sjawhar/legion",
-		Seq: 2, Type: "issue.updated", Status: "todo", Title: "child", Parent: gatedRoot, Rank: "V", UnmetKnown: true})
+		Seq: 2, Type: "issue.updated", Status: "todo", Title: "child", Parent: gatedRoot, Rank: "V", Eligible: new(true)})
 	if got := toldVersions(t, pool, gatedRoot); len(got) != 0 {
 		t.Fatalf("the told rows before any approval = %v, want none: nothing has been released", got)
 	}

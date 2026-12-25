@@ -778,7 +778,7 @@ func TestADispatchIssueEventCarriesItsUnmetBlockersAndOnlyThoseItReports(t *test
 		wantKnown bool
 	}{
 		{name: "two unmet blockers", field: `\"unmet_blockers\":[\"CAPTURE-9\",\"CAPTURE-2\"],`, wantUnmet: []string{"CAPTURE-9", "CAPTURE-2"}, wantKnown: true},
-		{name: "none unmet", field: `\"unmet_blockers\":[],`, wantUnmet: []string{}, wantKnown: true},
+		{name: "none unmet", field: `\"unmet_blockers\":[],\"eligible\":true,`, wantUnmet: []string{}, wantKnown: true},
 		{name: "unmet blockers null", field: `\"unmet_blockers\":null,`},
 		{name: "blocked_by alone", field: `\"blocked_by\":[\"CAPTURE-9\"],`},
 		{name: "no field", field: ""},

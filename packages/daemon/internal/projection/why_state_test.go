@@ -64,14 +64,14 @@ func TestWhyStateAnswersEveryIssueThatIsNotWorkingNow(t *testing.T) {
 		mirror: []record.DispatchIssueRow{
 			unmetRow("LEGION-110", "LEGION-900", "LEGION-901"),
 			unmetRow("LEGION-201", "LEGION-900"),
-			{Key: "LEGION-300", Project: "LEGION", Status: "in_progress", UnmetKnown: true},
-			{Key: "LEGION-301", Project: "LEGION", Status: "todo", Parent: "LEGION-300", Unmet: []string{"LEGION-300"}, UnmetKnown: true},
-			{Key: "LEGION-302", Project: "LEGION", Status: "todo", Parent: "LEGION-300", UnmetKnown: true},
-			{Key: "LEGION-303", Project: "LEGION", Status: "todo", Parent: "LEGION-300", UnmetKnown: true},
-			{Key: "LEGION-600", Project: "LEGION", Status: "in_progress", UnmetKnown: true},
-			{Key: "LEGION-601", Project: "LEGION", Status: "todo", Parent: "LEGION-600", Unmet: []string{"LEGION-900"}, UnmetKnown: true},
-			{Key: "LEGION-602", Project: "LEGION", Status: "todo", Parent: "LEGION-601", UnmetKnown: true},
-			{Key: "LEGION-603", Project: "LEGION", Status: "todo", Parent: "LEGION-601", UnmetKnown: true},
+			{Key: "LEGION-300", Project: "LEGION", Status: "in_progress", Eligible: new(true)},
+			{Key: "LEGION-301", Project: "LEGION", Status: "todo", Parent: "LEGION-300", Eligible: new(false)},
+			{Key: "LEGION-302", Project: "LEGION", Status: "todo", Parent: "LEGION-300", Eligible: new(true)},
+			{Key: "LEGION-303", Project: "LEGION", Status: "todo", Parent: "LEGION-300", Eligible: new(true)},
+			{Key: "LEGION-600", Project: "LEGION", Status: "in_progress", Eligible: new(true)},
+			{Key: "LEGION-601", Project: "LEGION", Status: "todo", Parent: "LEGION-600", Eligible: new(false)},
+			{Key: "LEGION-602", Project: "LEGION", Status: "todo", Parent: "LEGION-601", Eligible: new(true)},
+			{Key: "LEGION-603", Project: "LEGION", Status: "todo", Parent: "LEGION-601", Eligible: new(true)},
 		},
 	}
 	token := func(issue string, role claim.Role) claim.Token {

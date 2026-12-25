@@ -25,7 +25,7 @@ func steppingClock(admission *Admission) func(time.Time) {
 func dispatchEvent(t *testing.T, pool *pgxpool.Pool, admission *Admission, eventID, key, status string, waits ...string) {
 	t.Helper()
 	applyMirrored(t, pool, admission, eventID, intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: 2,
-		Type: "issue.updated", Status: status, Title: key, Rank: key, HandedOver: handed, Unmet: waits, UnmetKnown: true}, engineStub{})
+		Type: "issue.updated", Status: status, Title: key, Rank: key, HandedOver: handed, Eligible: new(len(waits) == 0)}, engineStub{})
 }
 
 func releaseForWait(t *testing.T, pool *pgxpool.Pool, key string, at time.Time) {
@@ -262,7 +262,7 @@ func TestASlotAnEarlierReleaseGaveBackForAWaitComesBackWhenTheLastWaitEnds(t *te
 		}
 
 		observedTick(t, pool, admission, "the-turn-reads-it-eligible",
-			intake.IssueStatus{Key: waiter, Project: testProject, Status: "in_progress", Unmet: []string{}, UnmetKnown: true, Seq: 2})
+			intake.IssueStatus{Key: waiter, Project: testProject, Status: "in_progress", Eligible: new(true), Seq: 2})
 
 		if since, holds := waitsSince(); !holds || since != nil {
 			t.Fatalf("%s holds a row %t marked waiting since %v once the turn read its blockers met, want its row with no wait", waiter, holds, since)

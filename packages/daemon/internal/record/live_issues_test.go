@@ -61,11 +61,11 @@ func TestDispatchIssuesOfReadsTheKeysItIsAsked(t *testing.T) {
 	records := NewStore()
 	inTx(t, st, func(tx pgx.Tx) {
 		for _, reading := range []DispatchReading{
-			{Key: "LEGION-10", Project: "LEGION", Seq: 3, Status: Carry("todo"), Parent: Carry(""), Unmet: Carry([]string{"LEGION-12", "LEGION-11", "OTHER-11"})},
-			{Key: "LEGION-11", Project: "LEGION", Seq: 4, Status: Carry("done"), Parent: Carry(""), Unmet: Carry[[]string](nil)},
+			{Key: "LEGION-10", Project: "LEGION", Seq: 3, Status: Carry("todo"), Parent: Carry(""), Eligible: Carry(false)},
+			{Key: "LEGION-11", Project: "LEGION", Seq: 4, Status: Carry("done"), Parent: Carry(""), Eligible: Carry(true)},
 			{Key: "LEGION-12", Project: "LEGION", Seq: 5, Status: Carry("todo"), Parent: Carry("")},
-			{Key: "LEGION-13", Project: "LEGION", Seq: 6, Status: Carry("todo"), Parent: Carry(""), Unmet: Carry([]string{})},
-			{Key: "OTHER-11", Project: "OTHER", Seq: 8, Status: Carry("done"), Parent: Carry(""), Unmet: Carry([]string{})},
+			{Key: "LEGION-13", Project: "LEGION", Seq: 6, Status: Carry("todo"), Parent: Carry(""), Eligible: Carry(true)},
+			{Key: "OTHER-11", Project: "OTHER", Seq: 8, Status: Carry("done"), Parent: Carry(""), Eligible: Carry(true)},
 		} {
 			must(t, records.PutDispatchIssue(t.Context(), tx, reading))
 		}
@@ -76,7 +76,7 @@ func TestDispatchIssuesOfReadsTheKeysItIsAsked(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read the mirror of LEGION-10: %v", err)
 		}
-		want := []DispatchIssueRow{{Key: "LEGION-10", Project: "LEGION", Status: "todo", Unmet: []string{"LEGION-12", "LEGION-11", "OTHER-11"}, UnmetKnown: true,
+		want := []DispatchIssueRow{{Key: "LEGION-10", Project: "LEGION", Status: "todo", Eligible: new(false),
 			Seq: 3, ClaimedBy: "session:s-1", ClaimSeq: 9, Labels: []string{}, Place: 1, Placed: true}}
 		if !reflect.DeepEqual(rows, want) {
 			t.Fatalf("the mirror of LEGION-10 = %#v, want %#v: its row alone, which names the blockers Dispatch reports unmet, and none of theirs", rows, want)
@@ -87,7 +87,7 @@ func TestDispatchIssuesOfReadsTheKeysItIsAsked(t *testing.T) {
 		}
 		want = []DispatchIssueRow{
 			{Key: "LEGION-12", Project: "LEGION", Status: "todo", Seq: 5, Labels: []string{}, Place: 0, Placed: true},
-			{Key: "OTHER-11", Project: "OTHER", Status: "done", Unmet: []string{}, UnmetKnown: true, Seq: 8, Labels: []string{}},
+			{Key: "OTHER-11", Project: "OTHER", Status: "done", Eligible: new(true), Seq: 8, Labels: []string{}},
 		}
 		if !reflect.DeepEqual(rows, want) {
 			t.Fatalf("the mirror of OTHER-11, LEGION-12 and LEGION-99 = %#v, want %#v: the mirrored keys, whatever project they are in, by key", rows, want)

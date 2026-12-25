@@ -58,7 +58,7 @@ func listedIssue(key, status, parent string, seq int64, labelled bool) map[strin
 		labels = []string{dispatch.LegionLabel}
 	}
 	summary := map[string]any{"key": key, "title": key, "status": status, "rank": "a0", "labels": labels, "last_seq": seq,
-		"resolved_repo": "acme/widgets", "blocked_by": []string{}, "unmet_blockers": []string{}}
+		"resolved_repo": "acme/widgets", "blocked_by": []string{}, "unmet_blockers": []string{}, "eligible": true}
 	if parent != "" {
 		summary["parent"] = parent
 	}

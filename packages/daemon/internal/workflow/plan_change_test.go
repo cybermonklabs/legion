@@ -571,7 +571,7 @@ func recordedAt(t *testing.T, pool *pgxpool.Pool, key, tree string) {
 func firstStepRaw(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
 	t.Helper()
 	issue := issueOf(t, pool, engine, key)
-	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error { return engine.StartFirstPhase(ctx, tx, issue, nil) })
+	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error { return engine.StartFirstPhase(ctx, tx, issue, false) })
 }
 
 func firstStep(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {

@@ -4773,24 +4773,21 @@ test("read_state's summary counts the wakes the pacing holds and says when the e
   expect(wakesLines(golden)).toEqual(["wakes waiting 3 next 2126-09-22T09:17:56Z"]);
 });
 
-test("read_state's summary names a blocked_by cycle on its blocked line", async () => {
+test("read_state's summary names an open child on its blocked line, and Dispatch blockers where the row names none", async () => {
   const state = legionState({
     admission: {
       cap: 2,
       active: [],
       waiting: [],
-      blocked: [
-        { issue: "INFRA-100", blockedBy: ["INFRA-101"] },
-        { issue: "INFRA-101", blockedBy: ["INFRA-100"], cycle: "INFRA-100" },
-      ],
+      blocked: [{ issue: "INFRA-100", blockedBy: ["INFRA-101"] }, { issue: "INFRA-102" }],
     },
   });
   const lines = await summaryLinesOf(recordingDaemon({ state }).daemon);
   expect(lines.filter((line) => line.startsWith("blocked "))).toEqual([
     "blocked INFRA-100 on INFRA-101",
-    "blocked INFRA-101 on INFRA-100 cycle INFRA-100",
+    "blocked INFRA-102 on Dispatch blockers",
   ]);
-  expect(lines[0]).toContain("[cycle <issue>]");
+  expect(lines[0]).toContain("blocked <issue> on Dispatch blockers");
 });
 
 test("read_state's summary prints a slots line that counts its P0 holders, and slots in use above the cap", async () => {

@@ -20,7 +20,7 @@ func TestAWaitRoundTripsAndOnlyItsOwnWritersMoveTheSequences(t *testing.T) {
 	inTx(t, st, func(tx pgx.Tx) {
 		putRoot(t, ctx, records, tx, "LEGION-1")
 		must(t, records.PutDispatchIssue(ctx, tx, DispatchReading{Key: "LEGION-1", Project: "LEGION", Seq: 3,
-			Status: Carry("in_progress"), Parent: Carry(""), Unmet: Carry[[]string](nil),
+			Status: Carry("in_progress"), Parent: Carry(""), Eligible: Carry(true),
 			ClaimedBy: "session:ses_architect", ClaimSeq: 9}))
 		must(t, records.PutRootAsk(ctx, tx, RootAsk{Issue: "LEGION-1", Ask: "ask-q", Kind: AskQuestion, Open: true, Seq: 11,
 			WaitingOn: "human", WaitingOnSeq: 11, ByTree: true}))

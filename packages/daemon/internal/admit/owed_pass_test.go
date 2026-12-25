@@ -331,7 +331,7 @@ func TestEveryFactKindRunsItsOwnPassOrOwesOne(t *testing.T) {
 		"LingerDeadline":      {rule: judgesTheBlock, arrange: waiting(intake.LingerDeadline{})},
 		"EntrySweep":          {rule: sweepsTheEntries, arrange: waiting(intake.EntrySweep{})},
 		"MergeRead":           {rule: runsItsPass, arrange: waiting(intake.MergeRead{})},
-		"DispatchEligibility": {rule: owesItsPass, arrange: waiting(intake.DispatchEligibility{Key: inventoryRoot, Seq: 1, Unmet: []string{}})},
+		"DispatchEligibility": {rule: owesItsPass, arrange: waiting(intake.DispatchEligibility{Key: inventoryRoot, Seq: 1, Eligible: true})},
 		"DispatchConsumerPosition": {rule: runsItsPass, root: "LEGION-102", arrange: func(t *testing.T, pool *pgxpool.Pool, a *Admission) intake.Fact {
 			t.Helper()
 			putIssue(t, pool, record.Issue{Key: "LEGION-102", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
@@ -593,7 +593,7 @@ func TestAnOwingFactJudgesNoBlockAndThePayingPassWritesIt(t *testing.T) {
 	reads.live = 0
 
 	applyUnsettled(t, pool, "dispatch", "link", intake.DispatchIssue{Key: first, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
-		Status: "todo", Title: first, Rank: "A", HandedOver: handed, Unmet: []string{blocker}, UnmetKnown: true},
+		Status: "todo", Title: first, Rank: "A", HandedOver: handed, Eligible: new(false)},
 		blockers.NewMirror(record.NewStore(), testProject), engineStub{}, admission)
 
 	if reads.live != 0 {
@@ -626,7 +626,7 @@ func TestAPausedPassJudgesTheBlockOnlyWhereItPaysTheOweOfAWrite(t *testing.T) {
 	const held, first, blocker = "LEGION-100", "LEGION-101", "LEGION-199"
 	push := intake.Push{Repo: "acme/widgets", Branch: "legion/LEGION-UNRECORDED", Before: "1111111", After: "2222222", Pusher: "someone", Sender: "someone"}
 	link := intake.DispatchIssue{Key: first, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: first,
-		Rank: "B", HandedOver: handed, Unmet: []string{blocker}, UnmetKnown: true}
+		Rank: "B", HandedOver: handed, Eligible: new(false)}
 	owedPass := func(t *testing.T, pool *pgxpool.Pool, a *Admission, _ []intake.Handler) {
 		t.Helper()
 		if applied := settleOwedPasses(t, pool, a); applied != 1 {

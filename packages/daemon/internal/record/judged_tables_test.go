@@ -83,9 +83,9 @@ func TestAnAdmissionJudgementReadsOnlyTheJudgedTables(t *testing.T) {
 		}
 		for _, mirrored := range []record.DispatchReading{
 			{Key: child, Project: "LEGION", Seq: 2, Status: record.Carry("todo"), Parent: record.Carry(root),
-				Unmet: record.Carry([]string{blocker}), ClaimedBy: "user:alice", ClaimSeq: 2},
+				Eligible: record.Carry(false), ClaimedBy: "user:alice", ClaimSeq: 2},
 			{Key: grandchild, Project: "LEGION", Seq: 3, Status: record.Carry("todo"), Parent: record.Carry(child),
-				Unmet: record.Carry[[]string](nil)},
+				Eligible: record.Carry(true)},
 		} {
 			if err := records.PutDispatchIssue(ctx, tx, mirrored); err != nil {
 				return err

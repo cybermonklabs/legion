@@ -36,7 +36,7 @@ func TestAnUnmetBlockersOnlyEditIsMirroredAheadOfTheEngineThatSkipsIt(t *testing
 	})
 	edit := intake.DispatchIssue{
 		Key: issue, Seq: 6, Type: "issue.updated", Status: "todo", Title: "a root in the waiting line",
-		Rank: "U", HandedOver: true, ResolvedRepo: "acme/widgets", Unmet: []string{blocker}, UnmetKnown: true,
+		Rank: "U", HandedOver: true, ResolvedRepo: "acme/widgets", Eligible: new(false),
 	}
 
 	engine := workflow.New(records, workflow.Config{Project: orderProject, Steps: config.DesignGateRootIssues.Steps()}, slog.New(slog.NewTextHandler(io.Discard, nil)), workflowtest.Core)
@@ -87,7 +87,7 @@ func TestAClaimEventIsMirroredAheadOfTheEngine(t *testing.T) {
 		})
 		if err := pgx.BeginFunc(context.Background(), pool, func(tx pgx.Tx) error {
 			return records.PutDispatchIssue(context.Background(), tx, record.DispatchReading{Key: issue, Project: orderProject, Seq: 5,
-				Status: record.Carry("todo"), Parent: record.Carry(""), Unmet: record.Carry[[]string](nil)})
+				Status: record.Carry("todo"), Parent: record.Carry(""), Eligible: record.Carry(true)})
 		}); err != nil {
 			t.Fatalf("seed the mirror row: %v", err)
 		}

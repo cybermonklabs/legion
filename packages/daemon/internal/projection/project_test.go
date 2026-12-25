@@ -161,11 +161,11 @@ func (s projectionStore) RankOrderRevision(context.Context, pgx.Tx, string) (int
 }
 
 func orderRow(key string, place int) record.DispatchIssueRow {
-	return record.DispatchIssueRow{Key: key, Project: "LEGION", Status: "todo", UnmetKnown: true, Place: place, Placed: true}
+	return record.DispatchIssueRow{Key: key, Project: "LEGION", Status: "todo", Eligible: new(true), Place: place, Placed: true}
 }
 
 func unmetRow(key string, unmet ...string) record.DispatchIssueRow {
-	return record.DispatchIssueRow{Key: key, Project: "LEGION", Status: "todo", Unmet: unmet, UnmetKnown: true}
+	return record.DispatchIssueRow{Key: key, Project: "LEGION", Status: "todo", Eligible: new(len(unmet) == 0)}
 }
 
 func (s projectionStore) DispatchChildren(_ context.Context, _ pgx.Tx, parents []string) (map[string][]record.DispatchIssueRow, error) {
@@ -926,7 +926,7 @@ func TestProjectJudgesAdmissionOverThisProjectsRecordsAlone(t *testing.T) {
 			queuedElsewhere, answeredElsewhere,
 		},
 		mirror: []record.DispatchIssueRow{
-			{Key: "OTHER-30", Project: "OTHER", Status: "todo", Unmet: []string{"OTHER-31"}, UnmetKnown: true},
+			{Key: "OTHER-30", Project: "OTHER", Status: "todo", Eligible: new(false)},
 		},
 	}
 
@@ -1052,7 +1052,7 @@ func TestTheWaitingLinePlaceIsOnEachListedIssue(t *testing.T) {
 				},
 				slots: []record.Slot{{Issue: key(10), Index: 0, AdmittedAt: projectedAt}},
 				mirror: []record.DispatchIssueRow{
-					{Key: key(30), Project: project, Status: "todo", Unmet: []string{key(99)}, UnmetKnown: true},
+					{Key: key(30), Project: project, Status: "todo", Eligible: new(false)},
 				},
 			}
 

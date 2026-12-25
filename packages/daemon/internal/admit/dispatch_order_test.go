@@ -38,8 +38,8 @@ func TestDispatchsUnmetBlockersDecideWhetherAStartingIssueTakesASlot(t *testing.
 		ready   = "LEGION-2"
 		blocker = "LEGION-9"
 	)
-	readyIssue := intake.IssueStatus{Key: ready, Project: testProject, Status: "todo", Seq: 1, Unmet: []string{}, UnmetKnown: true}
-	finishedBlocker := intake.IssueStatus{Key: blocker, Project: testProject, Status: "done", Seq: 1, Unmet: []string{}, UnmetKnown: true}
+	readyIssue := intake.IssueStatus{Key: ready, Project: testProject, Status: "todo", Seq: 1, Eligible: new(true)}
+	finishedBlocker := intake.IssueStatus{Key: blocker, Project: testProject, Status: "done", Seq: 1, Eligible: new(true)}
 	passedForItsWait := passRecord{Slots: 1, Cap: 2,
 		Given:  []record.SlotGiven{{Issue: ready, Kind: record.LineQueuedRoot.String()}},
 		Passed: []record.SlotPassed{{Issue: judged, Kind: record.LineQueuedRoot.String(), Place: 1, Reason: record.PassedWaits}}}
@@ -50,10 +50,10 @@ func TestDispatchsUnmetBlockersDecideWhetherAStartingIssueTakesASlot(t *testing.
 		moved    passRecord
 	}{
 		{name: "an unmet blocker passes it for its wait, whatever the blocker's own row says",
-			observed: intake.IssueStatus{Key: judged, Project: testProject, Status: "todo", Seq: 1, Unmet: []string{blocker}, UnmetKnown: true},
+			observed: intake.IssueStatus{Key: judged, Project: testProject, Status: "todo", Seq: 1, Eligible: new(false)},
 			holders:  []string{ready}, moved: passedForItsWait},
 		{name: "no unmet blocker admits it",
-			observed: intake.IssueStatus{Key: judged, Project: testProject, Status: "todo", Seq: 1, Unmet: []string{}, UnmetKnown: true},
+			observed: intake.IssueStatus{Key: judged, Project: testProject, Status: "todo", Seq: 1, Eligible: new(true)},
 			holders:  []string{judged, ready},
 			moved: passRecord{Slots: 2, Cap: 2, Given: []record.SlotGiven{
 				{Issue: judged, Kind: record.LineQueuedRoot.String()}, {Issue: ready, Kind: record.LineQueuedRoot.String()}}}},
@@ -89,7 +89,7 @@ func TestDispatchsUnmetBlockersDecideWhetherAStartingIssueTakesASlot(t *testing.
 		assertWaiting(t, pool, []string{judged})
 
 		applyMirrored(t, pool, admission, "reported", intake.DispatchIssue{Key: judged, ResolvedRepo: "acme/widgets", Seq: 2,
-			Type: "issue.updated", Status: "todo", Title: judged, Rank: "a", HandedOver: handed, Unmet: []string{}, UnmetKnown: true},
+			Type: "issue.updated", Status: "todo", Title: judged, Rank: "a", HandedOver: handed, Eligible: new(true)},
 			engineStub{})
 		observedTick(t, pool, admission, "the-second-pass")
 		assertSlots(t, pool, []record.Slot{{Issue: judged, Index: 0, AdmittedAt: fixedNow}})

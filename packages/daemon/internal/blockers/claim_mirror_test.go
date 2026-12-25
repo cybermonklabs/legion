@@ -65,13 +65,13 @@ func TestMirrorWritesTheClaimOfAClaimEvent(t *testing.T) {
 			}
 		})
 	}
-	apply(intake.DispatchIssue{Key: "LEGION-900", Seq: 4, Status: "todo", Unmet: []string{"LEGION-901"}, UnmetKnown: true})
+	apply(intake.DispatchIssue{Key: "LEGION-900", Seq: 4, Status: "todo", Eligible: new(false)})
 	apply(intake.DispatchClaim{Key: "LEGION-900", Seq: 7, ClaimedBy: "user:alice"})
 	apply(intake.DispatchClaim{Key: "LEGION-900", Seq: 6})
 	apply(intake.DispatchClaim{Key: "LEGION-902", Seq: 3, ClaimedBy: "user:alice"})
 	rows := mirrored(t, pool, records)
-	if len(rows) != 1 || rows[0].Status != "todo" || rows[0].Seq != 4 || !rows[0].UnmetKnown || len(rows[0].Unmet) != 1 {
-		t.Fatalf("the mirror = %#v, want LEGION-900 alone with its status and unmet blockers as the issue event left them", rows)
+	if len(rows) != 1 || rows[0].Status != "todo" || rows[0].Seq != 4 || rows[0].Eligible == nil || *rows[0].Eligible {
+		t.Fatalf("the mirror = %#v, want LEGION-900 alone with its status and its eligibility as the issue event left them", rows)
 	}
 	if holder, seq := claimOf(t, rows, "LEGION-900"); holder != "user:alice" || seq != 7 {
 		t.Fatalf("claim = %q at %d, want user:alice at 7", holder, seq)
@@ -142,7 +142,7 @@ func TestAClaimNamingNoActorIsUnknownOnAReadAsOnAnEvent(t *testing.T) {
 	records := record.NewStore()
 	inTx(t, pool, func(tx pgx.Tx) {
 		if err := records.PutDispatchIssue(context.Background(), tx, record.DispatchReading{Key: "LEGION-901", Project: testProject, Seq: 9,
-			Status: record.Carry("todo"), Parent: record.Carry(""), Unmet: record.Carry[[]string](nil),
+			Status: record.Carry("todo"), Parent: record.Carry(""), Eligible: record.Carry(true),
 			ClaimedBy: "session:other", ClaimSeq: 9}); err != nil {
 			t.Fatal(err)
 		}

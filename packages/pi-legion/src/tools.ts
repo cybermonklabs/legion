@@ -281,10 +281,8 @@ const SUMMARY_LEGEND =
   "p0 holders <count> [bound <n|none> [set <n|none> by <who> at <time>: <reason>]], " +
   "the P0 issues holding a slot outside the cap and the P0 bound in force, with the value set " +
   "while the daemon runs that stands; active/waiting/trees/blocked/held, trees <root>... naming the root of every " +
-  "live tree, blocked <issue> on <issue>... [cycle <issue>] one per issue a Dispatch link " +
-  "or an open child holds, cycle naming the issue above it that its own blocked_by link " +
-  "names while that issue waits for it, which no wait ends by itself: a person ends it by " +
-  "removing that link, by closing, icing or moving the child, or by finishing the issue above, " +
+  "live tree, blocked <issue> on <issue>... one per issue an open child holds, naming those " +
+  "children, or blocked <issue> on Dispatch blockers, one per issue Dispatch reports not eligible, " +
   "and held <issue> <reason> [by <issue>...] one per issue the workflow holds that is " +
   "neither active nor waiting; wakes waiting <count> [next <earliest due time>], the " +
   "wakes the daemon's pacing holds until their turn, 0 outside a wave, or wakes waiting " +
@@ -330,8 +328,8 @@ function stateSummary(state: LegionState): string {
       lines.push(`trees ${admission.trees.join(" ") || "(none)"}`);
     }
     for (const blocked of admission.blocked ?? []) {
-      const cycle = blocked.cycle === undefined ? "" : ` cycle ${blocked.cycle}`;
-      lines.push(`blocked ${blocked.issue} on ${blocked.blockedBy?.join(" ") ?? "(none)"}${cycle}`);
+      const by = blocked.blockedBy?.length ? blocked.blockedBy.join(" ") : "Dispatch blockers";
+      lines.push(`blocked ${blocked.issue} on ${by}`);
     }
     for (const held of admission.held ?? []) {
       const by = held.heldBy === undefined ? "" : ` by ${held.heldBy.join(" ")}`;

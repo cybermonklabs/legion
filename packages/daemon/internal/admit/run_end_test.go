@@ -361,9 +361,9 @@ func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
 		},
 		"DispatchEligibility": {
 			{name: "Dispatch reports a running child eligible, which keeps its step", arrange: none, source: "dispatch",
-				fact: intake.DispatchEligibility{Key: planning, Seq: 4, Unmet: []string{}}, keeps: planning},
+				fact: intake.DispatchEligibility{Key: planning, Seq: 4, Eligible: true}, keeps: planning},
 			{name: "Dispatch reports a running child blocked, which keeps its step through the wait", arrange: none, source: "dispatch",
-				fact: intake.DispatchEligibility{Key: planning, Seq: 4, Unmet: []string{"LEGION-999"}}, keeps: planning},
+				fact: intake.DispatchEligibility{Key: planning, Seq: 4, Eligible: false}, keeps: planning},
 		},
 	}
 	kinds := appliedFactKinds(t)

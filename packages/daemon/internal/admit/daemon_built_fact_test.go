@@ -84,26 +84,26 @@ func TestADaemonBuiltFactLeavesTheCopy(t *testing.T) {
 }
 
 type copyRow struct {
-	Status    string
-	StatusSeq int64
-	Parent    string
-	ParentSeq int64
-	Unmet     []string
-	UnmetSeq  int64
-	Labels    []string
-	LabelsSeq int64
-	Rank      string
-	RankSeq   int64
-	Seq       int64
+	Status      string
+	StatusSeq   int64
+	Parent      string
+	ParentSeq   int64
+	Eligible    *bool
+	EligibleSeq int64
+	Labels      []string
+	LabelsSeq   int64
+	Rank        string
+	RankSeq     int64
+	Seq         int64
 }
 
 func putCopyRowAt10(t *testing.T, pool *pgxpool.Pool, key string) copyRow {
 	t.Helper()
-	row := copyRow{Status: "backlog", StatusSeq: 10, Parent: "LEGION-300", ParentSeq: 10, Unmet: []string{"LEGION-301"}, UnmetSeq: 10,
+	row := copyRow{Status: "backlog", StatusSeq: 10, Parent: "LEGION-300", ParentSeq: 10, Eligible: new(false), EligibleSeq: 10,
 		Labels: []string{"design"}, LabelsSeq: 10, Rank: "a0", RankSeq: 10, Seq: 10}
 	inTx(t, pool, func(tx pgx.Tx) {
 		if err := record.NewStore().PutDispatchIssue(context.Background(), tx, record.DispatchReading{Key: key, Project: testProject, Seq: 10,
-			Status: record.Carry(row.Status), Parent: record.Carry(row.Parent), Unmet: record.Carry(row.Unmet),
+			Status: record.Carry(row.Status), Parent: record.Carry(row.Parent), Eligible: record.Carry(*row.Eligible),
 			Labels: record.Carry(row.Labels), Rank: record.Carry(row.Rank)}); err != nil {
 			t.Fatalf("write the copy's row of %s at 10: %v", key, err)
 		}
@@ -114,9 +114,9 @@ func putCopyRowAt10(t *testing.T, pool *pgxpool.Pool, key string) copyRow {
 func copiedRow(t *testing.T, pool *pgxpool.Pool, key string) copyRow {
 	t.Helper()
 	var row copyRow
-	if err := pool.QueryRow(context.Background(), `select status, status_seq, coalesce(parent, ''), parent_seq, unmet, unmet_seq,
+	if err := pool.QueryRow(context.Background(), `select status, status_seq, coalesce(parent, ''), parent_seq, eligible, eligible_seq,
 		labels, labels_seq, rank, rank_seq, dispatch_seq from dispatch_issues where key = $1`, key).Scan(&row.Status, &row.StatusSeq,
-		&row.Parent, &row.ParentSeq, &row.Unmet, &row.UnmetSeq, &row.Labels, &row.LabelsSeq, &row.Rank, &row.RankSeq, &row.Seq); err != nil {
+		&row.Parent, &row.ParentSeq, &row.Eligible, &row.EligibleSeq, &row.Labels, &row.LabelsSeq, &row.Rank, &row.RankSeq, &row.Seq); err != nil {
 		t.Fatalf("read the copy's row of %s: %v", key, err)
 	}
 	return row

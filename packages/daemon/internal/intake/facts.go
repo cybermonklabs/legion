@@ -70,8 +70,7 @@ type DispatchIssue struct {
 
 	ResolvedRepo string
 
-	Unmet      []string
-	UnmetKnown bool
+	Eligible *bool
 
 	ResolvedRepoMissing bool
 
@@ -163,7 +162,7 @@ func ObservedIssue(issue dispatch.Issue) DispatchIssue {
 	links, linksKnown := DetailLinks(issue)
 	return DispatchIssue{Key: issue.Key, CreatedAt: issue.CreatedAt, Seq: issue.LastSeq, RankRevision: issue.RankRevision, Status: issue.Status, Title: issue.Title, Parent: parent,
 		Rank: issue.Rank, Priority: dispatchPriority(issue.Priority), Resolved: dispatchResolved(issue.Resolved), HandedOver: issue.HandedOver,
-		Labels: issue.Labels, ResolvedRepo: issue.ResolvedRepo, Unmet: issue.UnmetBlockers, UnmetKnown: issue.UnmetKnown, ClaimedBy: issue.Claim.Holder(),
+		Labels: issue.Labels, ResolvedRepo: issue.ResolvedRepo, Eligible: issue.Eligible, ClaimedBy: issue.Claim.Holder(),
 		ClaimKnown: !issue.ClaimUnread, Links: links, LinksKnown: linksKnown, Observed: true}
 }
 
@@ -195,7 +194,7 @@ func ListedIssue(issue dispatch.IssueSummary) DispatchIssue {
 	}
 	return DispatchIssue{Key: issue.Key, CreatedAt: issue.CreatedAt, Seq: issue.LastSeq, RankRevision: issue.RankRevision, Status: issue.Status, Title: issue.Title, Parent: parent,
 		Rank: issue.Rank, Priority: dispatchPriority(issue.Priority), Resolved: dispatchResolved(issue.Resolved), HandedOver: issue.HandedOver,
-		ResolvedRepo: issue.ResolvedRepo, Unmet: issue.UnmetBlockers, UnmetKnown: issue.UnmetKnown, ClaimedBy: issue.ClaimedBy, ClaimKnown: !issue.ClaimUnread}
+		ResolvedRepo: issue.ResolvedRepo, Eligible: issue.Eligible, ClaimedBy: issue.ClaimedBy, ClaimKnown: !issue.ClaimUnread}
 }
 
 func dispatchPriority(level *int) record.Priority {
@@ -234,12 +233,11 @@ type ChildAdoption struct {
 }
 
 type AdoptedChild struct {
-	Issue      string
-	Parent     string
-	Status     string
-	Unmet      []string
-	UnmetKnown bool
-	Seq        int64
+	Issue    string
+	Parent   string
+	Status   string
+	Eligible *bool
+	Seq      int64
 }
 
 func (ChildAdoption) namedIssue() (string, bool) { return "", false }
@@ -595,8 +593,7 @@ type IssueStatus struct {
 
 	Project      string
 	Status       string
-	Unmet        []string
-	UnmetKnown   bool
+	Eligible     *bool
 	Seq          int64
 	RankRevision *int64
 	ClaimedBy    string

@@ -42,12 +42,12 @@ func seedRunningProject(t *testing.T, pool *pgxpool.Pool, finished bool) {
 				t.Fatalf("record %s: %v", issue.Key, err)
 			}
 			if err := records.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: issue.Key, Project: testProject, Seq: 1,
-				Status: record.Carry(issue.Status), Parent: record.Carry(""), Unmet: record.Carry(waits)}); err != nil {
+				Status: record.Carry(issue.Status), Parent: record.Carry(""), Eligible: record.Carry(len(waits) == 0)}); err != nil {
 				t.Fatalf("mirror %s: %v", issue.Key, err)
 			}
 		}
 		if err := records.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: waitedOn, Project: testProject, Seq: 1,
-			Status: record.Carry("todo"), Parent: record.Carry(""), Unmet: record.Carry[[]string](nil)}); err != nil {
+			Status: record.Carry("todo"), Parent: record.Carry(""), Eligible: record.Carry(true)}); err != nil {
 			t.Fatalf("mirror %s: %v", waitedOn, err)
 		}
 		for i := range runningTrees {

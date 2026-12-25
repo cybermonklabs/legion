@@ -177,7 +177,7 @@ func TestACarriedHandOverKeepsItsOpenProductionChecksInTheClose(t *testing.T) {
 func mirrorAncestor(status string) func(context.Context, pgx.Tx, *record.Postgres) error {
 	return func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
 		return records.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: carryAncestor, Project: testProject, Seq: 5,
-			Status: record.Carry(status), Parent: record.Carry(""), Unmet: record.Carry[[]string](nil)})
+			Status: record.Carry(status), Parent: record.Carry(""), Eligible: record.Carry(true)})
 	}
 }
 
@@ -198,7 +198,7 @@ func recordedAccepted(at phase.Phase) func(context.Context, pgx.Tx, *record.Post
 			return err
 		}
 		return records.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: carryAncestor, Project: testProject, Seq: 6,
-			Status: record.Carry("in_progress"), Parent: record.Carry(""), Unmet: record.Carry[[]string](nil)})
+			Status: record.Carry("in_progress"), Parent: record.Carry(""), Eligible: record.Carry(true)})
 	}
 }
 

@@ -237,8 +237,8 @@ func blockedSummary(blocked []api.BlockedIssue) string {
 	waits := make([]string, len(blocked))
 	for i, issue := range blocked {
 		waits[i] = issue.Issue + " waits on " + strings.Join(issue.BlockedBy, ", ")
-		if issue.Cycle != "" {
-			waits[i] += " cycle " + issue.Cycle
+		if len(issue.BlockedBy) == 0 {
+			waits[i] = issue.Issue + " waits on blockers Dispatch reports unfinished"
 		}
 	}
 	return fmt.Sprintf("blocked on Dispatch links: %d — %s", len(blocked), strings.Join(waits, "; "))

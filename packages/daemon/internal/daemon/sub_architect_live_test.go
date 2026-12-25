@@ -282,7 +282,7 @@ func (r *subArchitectLive) blockerStep() {
 	told := r.waitTold(r.tree, "the child-status notice that "+e+" started", func(n record.Notice) bool {
 		return n.Kind == "child-status" && strings.HasPrefix(n.Reason, e+" starts planning under "+r.tree)
 	})
-	want := fmt.Sprintf("%s starts planning under %s: its blocker %s is done.", e, r.tree, b)
+	want := fmt.Sprintf("%s starts planning under %s: its blockers are done.", e, r.tree)
 	if !strings.HasPrefix(told.Reason, want) {
 		t.Fatalf("%s's architect was told that %s started as %q, want it to begin %q", r.tree, e, told.Reason, want)
 	}
@@ -691,7 +691,7 @@ func (r *subArchitectLive) publishIssueBy(actor map[string]string, key, status, 
 	issue := map[string]any{
 		"key": key, "status": status, "title": key, "parent": parentKey, "rank": "M",
 		"labels": liveDispatchLabels(false), "last_seq": r.seq, "project": r.cfg.Project, "resolved_repo": liveRepo,
-		"unmet_blockers": r.links.unmet(key),
+		"unmet_blockers": r.links.unmet(key), "eligible": len(r.links.unmet(key)) == 0,
 	}
 	if len(blockers) > 0 {
 		issue["blocked_by"] = blockers

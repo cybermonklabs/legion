@@ -82,7 +82,7 @@ func deliverEcho(t *testing.T, h *harness, written dispatch.Issue) {
 	handlers := releaseHandlers()
 	if _, err := intake.ApplyFact(context.Background(), h.store.Pool(), "dispatch", "echo-"+written.Key, intake.DispatchIssue{
 		Key: written.Key, Seq: written.LastSeq, Type: "issue.updated", Status: written.Status, Title: written.Title, Parent: parent,
-		DaemonActor: true, ResolvedRepo: written.ResolvedRepo, Unmet: written.UnmetBlockers, UnmetKnown: written.UnmetKnown, ClaimKnown: true,
+		DaemonActor: true, ResolvedRepo: written.ResolvedRepo, Eligible: written.Eligible, ClaimKnown: true,
 	}, handlers...); err != nil {
 		t.Fatalf("deliver the todo event of %s: %v", written.Key, err)
 	}
@@ -116,7 +116,7 @@ func outboxRows(t *testing.T, h *harness, issue string) map[string]int {
 func todoChild(key string, waits ...string) dispatch.Issue {
 	parent := releaseRoot
 	return dispatch.Issue{Key: key, ResolvedRepo: "acme/widgets", Title: key, Status: "todo", Parent: &parent, LastSeq: 7, BlockedBy: waits,
-		UnmetBlockers: append([]string{}, waits...), UnmetKnown: true}
+		Eligible: new(len(waits) == 0)}
 }
 
 func backlogChild(key string, waits ...string) dispatch.Issue {
@@ -129,7 +129,7 @@ func seedMirrorRow(t *testing.T, h *harness, key, status string) {
 	t.Helper()
 	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		return record.NewStore().PutDispatchIssue(context.Background(), tx, record.DispatchReading{Key: key, Project: testDispatchProject, Seq: 1,
-			Status: record.Carry(status), Parent: record.Carry(""), Unmet: record.Carry[[]string](nil)})
+			Status: record.Carry(status), Parent: record.Carry(""), Eligible: record.Carry(true)})
 	}); err != nil {
 		t.Fatalf("seed the mirror row of %s: %v", key, err)
 	}
@@ -147,14 +147,14 @@ func releaseWave(t *testing.T, h *harness, architect liveClaim, issues ...string
 	return response, body
 }
 
-func TestWaveReleaseListsTheUnmetBlockersDispatchReportsAndTheFreeChildStarts(t *testing.T) {
+func TestWaveReleaseListsTheChildrenDispatchReportsNotEligibleAndTheFreeChildStarts(t *testing.T) {
 	t.Parallel()
 	h, statuses := releaseHarness(t, true)
 	held, free, waiting := "LEGION-209", "LEGION-210", "LEGION-211"
 	statuses.issues[held] = todoChild(held, "LEGION-300")
 	statuses.issues[free] = todoChild(free)
 	partly := todoChild(waiting, "LEGION-301", "LEGION-302")
-	partly.UnmetBlockers = []string{"LEGION-302"}
+	partly.Eligible = new(false)
 	statuses.issues[waiting] = partly
 	architect := newLiveClaim(t, h, releaseRoot, claim.RoleArchitect)
 
@@ -163,7 +163,7 @@ func TestWaveReleaseListsTheUnmetBlockersDispatchReportsAndTheFreeChildStarts(t 
 	want := WaveReleaseResponse{
 		Released: []string{held, free, waiting},
 		Started:  []string{},
-		Held:     []HeldChild{{Issue: held, BlockedBy: []string{"LEGION-300"}}, {Issue: waiting, BlockedBy: []string{"LEGION-302"}}},
+		Held:     []HeldChild{{Issue: held}, {Issue: waiting}},
 	}
 	if !reflect.DeepEqual(response, want) {
 		t.Fatalf("release answered %#v, want %#v", response, want)
@@ -184,7 +184,7 @@ func TestWaveReleaseHoldsAChildOnABlockerTheDaemonHasNeverObserved(t *testing.T)
 
 	response, body := releaseWave(t, h, architect, child)
 
-	want := WaveReleaseResponse{Released: []string{child}, Started: []string{}, Held: []HeldChild{{Issue: child, BlockedBy: []string{"LEGION-400"}}}}
+	want := WaveReleaseResponse{Released: []string{child}, Started: []string{}, Held: []HeldChild{{Issue: child}}}
 	if !reflect.DeepEqual(response, want) {
 		t.Fatalf("release answered %#v, want %#v", response, want)
 	}
@@ -234,7 +234,7 @@ func TestWaveReleaseRecordsABacklogChildFromItsOwnWrite(t *testing.T) {
 	want := WaveReleaseResponse{
 		Released: []string{blocked, free},
 		Started:  []string{},
-		Held:     []HeldChild{{Issue: blocked, BlockedBy: []string{"LEGION-300"}}},
+		Held:     []HeldChild{{Issue: blocked}},
 	}
 	if !reflect.DeepEqual(response, want) {
 		t.Fatalf("release answered %#v, want %#v", response, want)
@@ -281,7 +281,7 @@ func TestWaveReleaseReentersAParkedChildFromItsOwnWrite(t *testing.T) {
 		held   []HeldChild
 	}{
 		{name: "waiting on an unfinished issue", waits: []string{"LEGION-300"}, phase: phase.Admitted, status: "todo",
-			held: []HeldChild{{Issue: "LEGION-210", BlockedBy: []string{"LEGION-300"}}}},
+			held: []HeldChild{{Issue: "LEGION-210"}}},
 		{name: "waiting on nothing", phase: phase.Planning, status: "in_progress", held: []HeldChild{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -610,7 +610,7 @@ func TestWaveReleaseDoesNotRecordAChildFromAWriteALaterEventOvertook(t *testing.
 	statuses.issues[child] = backlogChild(child)
 	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		return record.NewStore().PutDispatchIssue(context.Background(), tx, record.DispatchReading{Key: child, Project: testDispatchProject, Seq: 9,
-			Status: record.Carry("backlog"), Parent: record.Carry(""), Unmet: record.Carry[[]string](nil), Applied: true})
+			Status: record.Carry("backlog"), Parent: record.Carry(""), Eligible: record.Carry(true), Applied: true})
 	}); err != nil {
 		t.Fatalf("seed the mirror row of %s: %v", child, err)
 	}

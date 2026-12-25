@@ -102,7 +102,7 @@ func (r *parentWaitsLive) publishIssue(key, status, parent string, daemon bool) 
 		"payload": map[string]any{
 			"key": key, "status": status, "title": key, "parent": parent, "rank": "M",
 			"labels": liveDispatchLabels(false), "last_seq": r.seq, "project": r.cfg.Project, "resolved_repo": liveRepo,
-			"unmet_blockers": []string{},
+			"unmet_blockers": []string{}, "eligible": true,
 		},
 	})
 	r.note("drove Dispatch's issue.updated envelope of %s: %s under %s, actor %s %s, sequence %d", key, status, parent, actor["kind"], actor["id"], r.seq)

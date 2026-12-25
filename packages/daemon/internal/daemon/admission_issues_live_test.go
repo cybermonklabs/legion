@@ -156,13 +156,13 @@ func (r *admissionIssuesLive) seedTrees() {
 	r.write("the Dispatch mirror of the board", func(tx pgx.Tx) error {
 		for _, reading := range []record.DispatchReading{
 			{Key: r.root, Project: r.cfg.Project, Seq: 1,
-				Status: record.Carry("in_progress"), Parent: record.Carry(""), Unmet: record.Carry[[]string](nil)},
+				Status: record.Carry("in_progress"), Parent: record.Carry(""), Eligible: record.Carry(true)},
 			{Key: r.accepting, Project: r.cfg.Project, Seq: 1,
-				Status: record.Carry("needs_review"), Parent: record.Carry(""), Unmet: record.Carry[[]string](nil)},
+				Status: record.Carry("needs_review"), Parent: record.Carry(""), Eligible: record.Carry(true)},
 			{Key: r.childOne, Project: r.cfg.Project, Seq: 1,
-				Status: record.Carry("backlog"), Parent: record.Carry(r.root), Unmet: record.Carry[[]string](nil)},
+				Status: record.Carry("backlog"), Parent: record.Carry(r.root), Eligible: record.Carry(true)},
 			{Key: r.childTwo, Project: r.cfg.Project, Seq: 1,
-				Status: record.Carry("backlog"), Parent: record.Carry(r.root), Unmet: record.Carry[[]string](nil)},
+				Status: record.Carry("backlog"), Parent: record.Carry(r.root), Eligible: record.Carry(true)},
 		} {
 			if err := r.records.PutDispatchIssue(ctx, tx, reading); err != nil {
 				return err
@@ -438,7 +438,7 @@ func (r *admissionIssuesLive) publishStatus(key, status, parent, session string)
 		"payload": map[string]any{
 			"key": key, "status": status, "title": key, "parent": parent, "rank": "M",
 			"labels": liveDispatchLabels(false), "last_seq": r.seq, "project": r.cfg.Project, "resolved_repo": liveRepo,
-			"unmet_blockers": []string{},
+			"unmet_blockers": []string{}, "eligible": true,
 		},
 	})
 	r.note("drove Dispatch's own event of that write: %s is %s under %s, actor %s", key, status, parent, session)

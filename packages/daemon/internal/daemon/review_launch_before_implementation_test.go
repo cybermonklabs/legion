@@ -99,7 +99,7 @@ func TestAReviewRoleBeforeTheImplementerLaunchesWithNoPullRequest(t *testing.T) 
 				if err := records.PutPlanRoles(ctx, tx, key, 1, 1, []record.PlanRole{{Issue: key, Generation: 1, PlanVersion: 1, Role: "critic", Type: critic, Prompt: "# Critic"}}); err != nil {
 					return err
 				}
-				if err := engine.StartFirstPhase(ctx, tx, issue, nil); err != nil {
+				if err := engine.StartFirstPhase(ctx, tx, issue, false); err != nil {
 					return err
 				}
 				return engine.SettleFact(ctx, tx)

@@ -196,7 +196,7 @@ func TestAnAdmissionPassQueuesTheBlockOnlyWhenItChanges(t *testing.T) {
 		changed(t, pool, admission, 1, func() {
 			applyMirrored(t, pool, admission, "link", intake.DispatchIssue{Key: first, ResolvedRepo: "acme/widgets",
 				Seq: 2, Type: "issue.updated", Status: "todo", Title: first, Rank: "A", HandedOver: handed,
-				Unmet: []string{blocker}, UnmetKnown: true}, engineStub{})
+				Eligible: new(false)}, engineStub{})
 		})
 		events := admissionEvents(t, pool)
 		var block record.AdmissionBlock

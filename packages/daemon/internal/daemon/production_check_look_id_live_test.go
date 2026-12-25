@@ -587,7 +587,7 @@ func (f *lookIDFixture) move(key, status string) string {
 	f.board.place(key, status, issue.parent, issue.handed)
 	fields := map[string]any{
 		"key": key, "status": status, "title": issue.title, "rank": issue.rank, "labels": liveDispatchLabels(issue.handed),
-		"last_seq": issue.seq, "project": f.cfg.Project, "resolved_repo": liveRepo, "unmet_blockers": []string{},
+		"last_seq": issue.seq, "project": f.cfg.Project, "resolved_repo": liveRepo, "unmet_blockers": []string{}, "eligible": true,
 	}
 	if issue.parent != "" {
 		fields["parent"] = issue.parent

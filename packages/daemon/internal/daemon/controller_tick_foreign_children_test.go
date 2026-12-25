@@ -178,7 +178,7 @@ func seedAcceptingParent(t *testing.T, pool *store.Pool) {
 	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
 		records := record.NewStore()
 		if err := records.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: acceptingParent, Project: "LEGION", Seq: 1,
-			Status: record.Carry("needs_review"), Parent: record.Carry(""), Unmet: record.Carry[[]string](nil)}); err != nil {
+			Status: record.Carry("needs_review"), Parent: record.Carry(""), Eligible: record.Carry(true)}); err != nil {
 			return err
 		}
 		if err := testpg.TakeExclusive(ctx, tx); err != nil {

@@ -22,7 +22,7 @@ func seedMirror(t *testing.T, pool *pgxpool.Pool, key, status string, waits ...s
 	t.Helper()
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		return record.NewStore().PutDispatchIssue(t.Context(), tx, record.DispatchReading{Key: key, Project: "LEGION", Seq: 1,
-			Status: record.Carry(status), Parent: record.Carry(""), Unmet: record.Carry(waits)})
+			Status: record.Carry(status), Parent: record.Carry(""), Eligible: record.Carry(len(waits) == 0)})
 	})
 }
 
@@ -75,7 +75,7 @@ func TestAChildReleasedWhileABlockerIsUnfinishedStaysAdmitted(t *testing.T) {
 
 	applyMirrored(t, pool, engine, "child-blocked", intake.DispatchIssue{
 		Key: "LEGION-209", ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated", Status: "todo",
-		Title: "a blocked child", Parent: "LEGION-208", Rank: "V", Unmet: []string{"LEGION-300"}, UnmetKnown: true})
+		Title: "a blocked child", Parent: "LEGION-208", Rank: "V", Eligible: new(false)})
 
 	if got := phaseOf(t, pool, "LEGION-209"); got != phase.Admitted {
 		t.Fatalf("the blocked child = %s, want it left at admitted", got)
@@ -84,7 +84,7 @@ func TestAChildReleasedWhileABlockerIsUnfinishedStaysAdmitted(t *testing.T) {
 
 	applyMirrored(t, pool, engine, "child-free", intake.DispatchIssue{
 		Key: "LEGION-210", ResolvedRepo: "sjawhar/legion", Seq: 3, Type: "issue.updated", Status: "todo",
-		Title: "a child that waits on nothing", Parent: "LEGION-208", Rank: "W", Unmet: []string{}, UnmetKnown: true})
+		Title: "a child that waits on nothing", Parent: "LEGION-208", Rank: "W", Eligible: new(true)})
 	if got := phaseOf(t, pool, "LEGION-210"); got != phase.Admitted {
 		t.Fatalf("the unblocked child = %s at its release, want it left at admitted until it has a slot", got)
 	}
@@ -118,7 +118,7 @@ func TestAHeldChildStartsWhenItsLastBlockerCloses(t *testing.T) {
 
 	applyMirrored(t, pool, engine, "blocker-done", intake.DispatchIssue{
 		Key: "LEGION-301", ResolvedRepo: "sjawhar/legion", Seq: 4, Type: "issue.updated", Status: "done", Title: "the last blocker"})
-	applyMirrored(t, pool, engine, "child-eligible", intake.DispatchEligibility{Key: "LEGION-209", Seq: 5, Unmet: []string{}})
+	applyMirrored(t, pool, engine, "child-eligible", intake.DispatchEligibility{Key: "LEGION-209", Seq: 5, Eligible: true})
 	startUnblockedChildren(t, pool, engine)
 
 	if got := phaseOf(t, pool, "LEGION-209"); got != phase.Planning {
@@ -148,7 +148,7 @@ func TestAHeldChildWhoseLinksAreTakenOffStarts(t *testing.T) {
 
 	applyMirrored(t, pool, engine, "links-taken-off", intake.DispatchIssue{
 		Key: "LEGION-209", ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated", Status: "todo",
-		Title: "LEGION-209", Parent: "LEGION-208", Rank: "V", Unmet: []string{}, UnmetKnown: true})
+		Title: "LEGION-209", Parent: "LEGION-208", Rank: "V", Eligible: new(true)})
 	if got := phaseOf(t, pool, "LEGION-209"); got != phase.Admitted {
 		t.Fatalf("the child = %s on the edit itself, want it still admitted: the event changes no status", got)
 	}
@@ -385,7 +385,7 @@ func TestTheRunMarkIsWrittenAsAPhaseStartsAndBelongsToThatRun(t *testing.T) {
 	seedMirror(t, pool, "LEGION-301", "in_progress")
 	applyMirrored(t, pool, engine, "child-set-back", intake.DispatchIssue{
 		Key: "LEGION-209", ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated", Status: "todo",
-		Title: "LEGION-209", Parent: "LEGION-208", Rank: "V", Unmet: []string{"LEGION-301"}, UnmetKnown: true})
+		Title: "LEGION-209", Parent: "LEGION-208", Rank: "V", Eligible: new(false)})
 	var generation int
 	if err := pool.QueryRow(t.Context(), "select generation from issues where key = 'LEGION-209'").Scan(&generation); err != nil {
 		t.Fatalf("read the re-entered child's generation: %v", err)

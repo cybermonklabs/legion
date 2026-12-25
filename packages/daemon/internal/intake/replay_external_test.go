@@ -35,7 +35,7 @@ func TestAReplayOfAnUnrecordedChildsOldEventRecordsItAsDispatchShowsItNow(t *tes
 	event, err := json.Marshal(map[string]any{"id": 30, "issue_key": child, "seq": 3, "type": "issue.updated", "notify": true,
 		"actor": map[string]string{"kind": "user", "id": "a-person"},
 		"payload": map[string]any{"key": child, "status": "todo", "title": "the title of the old event", "rank": "A", "parent": root,
-			"labels": []string{}, "resolved_repo": repo, "unmet_blockers": []string{}}})
+			"labels": []string{}, "resolved_repo": repo, "unmet_blockers": []string{}, "eligible": true}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +71,7 @@ func TestAReplayOfAnUnrecordedChildsOldEventRecordsItAsDispatchShowsItNow(t *tes
 		PrepareRepository: func(_ context.Context, event intake.DispatchIssue) (intake.DispatchIssue, error) {
 			prepared.Add(1)
 			view := intake.ObservedIssue(dispatch.Issue{Key: event.Key, Status: "todo", Title: "the title Dispatch shows now", Rank: "B",
-				Parent: &rootKey, ResolvedRepo: repo, UnmetBlockers: []string{}, UnmetKnown: true, LastSeq: 9})
+				Parent: &rootKey, ResolvedRepo: repo, Eligible: new(true), LastSeq: 9})
 			view.Seq, view.Delivered = max(event.Seq, view.Seq), &event
 			return view, nil
 		}}

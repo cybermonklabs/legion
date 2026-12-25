@@ -83,7 +83,7 @@ func TestTheCopyHoldsLabelsAndRank(t *testing.T) {
 	})
 }
 
-func TestEachReadingKindWritesDispatchsUnmetBlockers(t *testing.T) {
+func TestEachReadingKindWritesDispatchsEligibility(t *testing.T) {
 	t.Parallel()
 	const waiter, blocker, other = "CAPTURE-3", "CAPTURE-7", "CAPTURE-8"
 	t.Run("an issue event", func(t *testing.T) {
@@ -93,10 +93,10 @@ func TestEachReadingKindWritesDispatchsUnmetBlockers(t *testing.T) {
 		seedTickMirror(t, pool, blocker, "in_progress", 1)
 
 		applyCopyFact(t, w, "dispatch", "blocked-by", capturedDispatchEvent(t, waiter, 4,
-			eventEdit{`"labels":[]`, `"blocked_by":` + jsonOf(t, []string{blocker}) + `,"unmet_blockers":` + jsonOf(t, []string{blocker}) + `,"labels":["legion"]`}))
+			eventEdit{`"labels":[]`, `"blocked_by":` + jsonOf(t, []string{blocker}) + `,"unmet_blockers":` + jsonOf(t, []string{blocker}) + `,"eligible":false,"labels":["legion"]`}))
 
-		if got := copied(t, pool, waiter); !slices.Equal(got.unmet, []string{blocker}) || got.unmetSeq != 4 {
-			t.Fatalf("the copy holds %s waiting on %q at %d, want %s at the event's 4", waiter, got.unmet, got.unmetSeq, blocker)
+		if got := copied(t, pool, waiter); !ineligible(got) || got.eligibleSeq != 4 {
+			t.Fatalf("the copy holds %s eligible %v at %d, want not eligible at the event's 4 while %s is open", waiter, got.eligible, got.eligibleSeq, blocker)
 		}
 		if slotted := tickSlotted(t, pool); len(slotted) != 0 {
 			t.Fatalf("slots = %v, want none: %s waits on %s, which is in progress", slotted, waiter, blocker)
@@ -118,8 +118,8 @@ func TestEachReadingKindWritesDispatchsUnmetBlockers(t *testing.T) {
 			t.Fatalf("the boot's reconcile of the listing: %v", err)
 		}
 
-		if got := copied(t, pool, waiter); !slices.Equal(got.unmet, []string{blocker}) || got.unmetSeq != 4 {
-			t.Fatalf("the copy holds %s waiting on %q at %d, want %s at the listed 4", waiter, got.unmet, got.unmetSeq, blocker)
+		if got := copied(t, pool, waiter); !ineligible(got) || got.eligibleSeq != 4 {
+			t.Fatalf("the copy holds %s eligible %v at %d, want not eligible at the listed 4 while %s is open", waiter, got.eligible, got.eligibleSeq, blocker)
 		}
 		if got := copied(t, pool, blocker); got.status != "in_progress" || got.statusSeq != 6 {
 			t.Fatalf("the copy holds %s %q at %d, want in_progress at the listed 6", blocker, got.status, got.statusSeq)
@@ -144,9 +144,9 @@ func TestEachReadingKindWritesDispatchsUnmetBlockers(t *testing.T) {
 		w.applyControllerTick(context.Background(), time.Now())
 
 		got := copied(t, pool, blocker)
-		if got.status != "in_progress" || got.statusSeq != 7 || !slices.Equal(got.unmet, []string{other}) || got.unmetSeq != 7 {
-			t.Fatalf("the copy holds %s %q at %d waiting on %q at %d, want the turn's reading: in_progress waiting on %s, both at 7",
-				blocker, got.status, got.statusSeq, got.unmet, got.unmetSeq, other)
+		if got.status != "in_progress" || got.statusSeq != 7 || !ineligible(got) || got.eligibleSeq != 7 {
+			t.Fatalf("the copy holds %s %q at %d eligible %v at %d, want the turn's reading: in_progress and not eligible while %s is open, both at 7",
+				blocker, got.status, got.statusSeq, got.eligible, got.eligibleSeq, other)
 		}
 		if slotted := tickSlotted(t, pool); len(slotted) != 0 {
 			t.Fatalf("slots = %v, want none: %s waits on %s, in progress, and %s on %s, of which the copy holds no row",
@@ -162,10 +162,10 @@ func TestEachReadingKindWritesDispatchsUnmetBlockers(t *testing.T) {
 		seedTickMirror(t, pool, blocker, "in_progress", 1)
 
 		applyCopyFact(t, w, "api", "waves/adopt", intake.ChildAdoption{Tree: tree, Children: []intake.AdoptedChild{
-			{Issue: waiter, Parent: tree, Status: "todo", Unmet: []string{blocker}, UnmetKnown: true, Seq: 4}}})
+			{Issue: waiter, Parent: tree, Status: "todo", Eligible: new(false), Seq: 4}}})
 
-		if got := copied(t, pool, waiter); !slices.Equal(got.unmet, []string{blocker}) || got.unmetSeq != 4 {
-			t.Fatalf("the copy holds %s waiting on %q at %d, want %s at the read's 4", waiter, got.unmet, got.unmetSeq, blocker)
+		if got := copied(t, pool, waiter); !ineligible(got) || got.eligibleSeq != 4 {
+			t.Fatalf("the copy holds %s eligible %v at %d, want not eligible at the read's 4 while %s is open", waiter, got.eligible, got.eligibleSeq, blocker)
 		}
 		recorded, err := w.recordedIssue(context.Background(), waiter)
 		if err != nil {
@@ -197,7 +197,7 @@ func TestAnEventsParentIsInTheCopyBeforeItsDecisions(t *testing.T) {
 	putOutboxGate(t, pool, record.NewStore(), record.DesignGate{Issue: root, ArtifactID: "artifact-1", LatestVersion: 1})
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		return record.NewStore().PutDispatchIssue(ctx, tx, record.DispatchReading{Key: child, Project: "CAPTURE", Seq: 5,
-			Status: record.Carry("backlog"), Parent: record.Carry(root), Unmet: record.Carry[[]string](nil)})
+			Status: record.Carry("backlog"), Parent: record.Carry(root), Eligible: record.Carry(true)})
 	}); err != nil {
 		t.Fatalf("seed the copy's row of %s: %v", child, err)
 	}
@@ -289,7 +289,7 @@ func (b *copyBoard) serve(t *testing.T) http.HandlerFunc {
 
 func boardSummary(key, status string, seq int64, labels []string, rank string, unmet ...string) map[string]any {
 	return map[string]any{"key": key, "title": key, "status": status, "rank": rank, "labels": labels, "parent": nil,
-		"blocked_by": append([]string{}, unmet...), "unmet_blockers": append([]string{}, unmet...), "last_seq": seq, "claim": nil,
+		"blocked_by": append([]string{}, unmet...), "unmet_blockers": append([]string{}, unmet...), "eligible": len(unmet) == 0, "last_seq": seq, "claim": nil,
 		"resolved_repo": "acme/widgets"}
 }
 
@@ -354,24 +354,26 @@ func applyCopyFact(t *testing.T, w *workflowRuntime, source, id string, fact int
 }
 
 type copiedValues struct {
-	status    string
-	statusSeq int64
-	parent    string
-	parentSeq int64
-	unmet     []string
-	unmetSeq  int64
-	labels    []string
-	labelsSeq int64
-	rank      string
-	rankSeq   int64
+	status      string
+	statusSeq   int64
+	parent      string
+	parentSeq   int64
+	eligible    *bool
+	eligibleSeq int64
+	labels      []string
+	labelsSeq   int64
+	rank        string
+	rankSeq     int64
 }
+
+func ineligible(row copiedValues) bool { return row.eligible != nil && !*row.eligible }
 
 func copied(t *testing.T, pool *store.Pool, key string) copiedValues {
 	t.Helper()
 	var row copiedValues
-	if err := pool.QueryRow(context.Background(), `select status, status_seq, coalesce(parent, ''), parent_seq, unmet, unmet_seq,
+	if err := pool.QueryRow(context.Background(), `select status, status_seq, coalesce(parent, ''), parent_seq, eligible, eligible_seq,
 		labels, labels_seq, rank, rank_seq from dispatch_issues where key = $1`, key).Scan(&row.status, &row.statusSeq, &row.parent,
-		&row.parentSeq, &row.unmet, &row.unmetSeq, &row.labels, &row.labelsSeq, &row.rank, &row.rankSeq); err != nil {
+		&row.parentSeq, &row.eligible, &row.eligibleSeq, &row.labels, &row.labelsSeq, &row.rank, &row.rankSeq); err != nil {
 		t.Fatalf("read the row of %s in the copy: %v", key, err)
 	}
 	return row

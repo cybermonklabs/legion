@@ -12,16 +12,9 @@ type RankOrder struct {
 func (RankOrder) namedIssue() (string, bool) { return "", false }
 
 type DispatchEligibility struct {
-	Key   string
-	Seq   int64
-	Unmet []string
+	Key      string
+	Seq      int64
+	Eligible bool
 }
 
 func (f DispatchEligibility) namedIssue() (string, bool) { return f.Key, true }
-
-func unmetOf(unmet *[]string) []string {
-	if unmet == nil {
-		return nil
-	}
-	return append([]string{}, *unmet...)
-}

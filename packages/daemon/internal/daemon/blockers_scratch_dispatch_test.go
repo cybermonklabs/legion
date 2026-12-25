@@ -158,11 +158,11 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 			namedGateClosed = s.Admission.Blocked
 		}
 	}
-	var mirrored []string
+	var mirrored *bool
 	var mirroredSeq int64
 	settled(t, d, "consume the event of "+free+"'s link to "+pending, func(s api.State) bool {
 		judgeGateClosed(s)
-		if err := pool.QueryRow(t.Context(), `select unmet, dispatch_seq from dispatch_issues where key = $1`, free).
+		if err := pool.QueryRow(t.Context(), `select eligible, dispatch_seq from dispatch_issues where key = $1`, free).
 			Scan(&mirrored, &mirroredSeq); err != nil {
 			t.Fatalf("read the daemon's mirror of %s: %v", free, err)
 		}
@@ -170,10 +170,10 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	})
 	state, body = settled(t, d, "answer its own state", func(api.State) bool { return true })
 	judgeGateClosed(state)
-	t.Logf("the daemon consumed the link of %s, in its slot, to %s, mirroring it at Dispatch's sequence %d as waiting on %v:\n%s",
+	t.Logf("the daemon consumed the link of %s, in its slot, to %s, mirroring it at Dispatch's sequence %d as eligible %v:\n%s",
 		free, pending, mirroredSeq, mirrored, body)
-	if !slices.Equal(mirrored, []string{pending}) {
-		t.Fatalf("the daemon mirrors %s at Dispatch's sequence %d as waiting on %v; want %s, the link Dispatch made at sequence %d\nstate %s",
+	if mirrored == nil || *mirrored {
+		t.Fatalf("the daemon mirrors %s at Dispatch's sequence %d as eligible %v; want not eligible, by the link to %s Dispatch made at sequence %d\nstate %s",
 			free, mirroredSeq, mirrored, pending, linked.LastSeq, body)
 	}
 	if !slices.Contains(state.Admission.Active, free) || state.Issues[free].Phase != phase.Admitted {
@@ -346,7 +346,7 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	}
 	notices := childStatusNotices(t, pool, child)
 	t.Logf("the child-status notices the daemon queued on %s for its tree's architect: %q", child, notices)
-	wantNotice := fmt.Sprintf("%s starts planning under %s: its blocker %s is done", child, free, blocked) + childStartedOwnership
+	wantNotice := fmt.Sprintf("%s starts planning under %s: its blockers are done", child, free) + childStartedOwnership
 	if !slices.Equal(notices, []string{wantNotice}) {
 		t.Fatalf("Legion started the held child %s once %s closed and queued its tree's architect the child-status notices %q; "+
 			"want the one reading %q\nstate %s", child, blocked, notices, wantNotice, body)
@@ -652,11 +652,11 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 		return slices.Contains(s.Admission.Active, free) || (slices.Contains(s.Admission.Waiting, free) && named)
 	})
 	t.Logf("the state once %s, a tree that ran, was taken back after its linger while it waits on %s:\n%s", free, elsewhere, body)
-	if err := pool.QueryRow(t.Context(), `select unmet from dispatch_issues where key = $1`, free).Scan(&mirrored); err != nil {
+	if err := pool.QueryRow(t.Context(), `select eligible from dispatch_issues where key = $1`, free).Scan(&mirrored); err != nil {
 		t.Fatalf("read the daemon's mirror of %s: %v", free, err)
 	}
-	if !slices.Equal(mirrored, []string{elsewhere}) {
-		t.Fatalf("the daemon mirrors %s as waiting on %v; want %s, the link Dispatch made before the todo\nstate %s", free, mirrored, elsewhere, body)
+	if mirrored == nil || *mirrored {
+		t.Fatalf("the daemon mirrors %s as eligible %v; want not eligible, by the link to %s Dispatch made before the todo\nstate %s", free, mirrored, elsewhere, body)
 	}
 	if !slices.Contains(state.Admission.Active, free) || state.Issues[free].Slot == nil {
 		t.Fatalf("Legion left %s out of a slot (active = %v, its slot %v) though it is a tree that ran, taken back after its linger, "+

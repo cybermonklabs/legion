@@ -46,17 +46,6 @@ func openChildNames(open []OpenChild) string {
 	return strings.Join(named, ", ")
 }
 
-func childCycleSentences(open []OpenChild) string {
-	var sentences strings.Builder
-	for _, child := range open {
-		if child.Cycle != "" {
-			fmt.Fprintf(&sentences, " %s is blocked_by %s, which stands above it on its own Dispatch parent chain, so neither can start until a person takes that link off.",
-				child.Key, child.Cycle)
-		}
-	}
-	return sentences.String()
-}
-
 func heldCause(from Phase, ended string, movedBack bool, replaced string) string {
 	switch {
 	case replaced != "":
@@ -83,7 +72,7 @@ func startNamed(t Task, place int64) string {
 
 func awaitingChildrenWords(parent string, t Task, cause string, open []OpenChild) string {
 	words := fmt.Sprintf("%s is in awaiting_children, holding the start of %s: %s. No phase of %s starts while Dispatch shows an open child under it: %s.",
-		parent, startNamed(t, t.At), cause, parent, openChildNames(open)) + childCycleSentences(open)
+		parent, startNamed(t, t.At), cause, parent, openChildNames(open))
 	back := ""
 	if place := childrenReturnPlace(t); place != t.At {
 		back = fmt.Sprintf(", as %s unless its pull request merged meanwhile", startNamed(t, place))

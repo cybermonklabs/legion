@@ -413,7 +413,7 @@ func rigWorld(t *testing.T, req rigWorldRequest) rigWorldAnswer {
 		walk.givePlan(subject)
 	}
 	if subject.Phase == phase.Admitted && (req.Plan != nil || req.Moment == "step") {
-		applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error { return engine.StartFirstPhase(ctx, tx, subject, nil) })
+		applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error { return engine.StartFirstPhase(ctx, tx, subject, false) })
 	}
 	for i, step := range req.Earlier {
 		walk.pass(i+1, step)

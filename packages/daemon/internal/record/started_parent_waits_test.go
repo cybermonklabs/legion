@@ -81,10 +81,10 @@ func TestStartedParentWaitsReadsTheOpenChildrenOfAStartedParent(t *testing.T) {
 		}
 		must(t, records.PutGate(ctx, tx, DesignGate{Issue: root, Step: DesignStepSpec, ArtifactID: "artifact-700", LatestVersion: 1, ApprovedVersion: new(1)}))
 		for _, reading := range []DispatchReading{
-			{Key: readyChild, Project: "LEGION", Seq: 1, Status: Carry("todo"), Parent: Carry(parent), Unmet: Carry[[]string](nil)},
-			{Key: filed, Project: "LEGION", Seq: 1, Status: Carry("backlog"), Parent: Carry(parent), Unmet: Carry[[]string](nil)},
-			{Key: finished, Project: "LEGION", Seq: 1, Status: Carry("done"), Parent: Carry(parent), Unmet: Carry[[]string](nil)},
-			{Key: quietChild, Project: "LEGION", Seq: 1, Status: Carry("done"), Parent: Carry(quiet), Unmet: Carry[[]string](nil)},
+			{Key: readyChild, Project: "LEGION", Seq: 1, Status: Carry("todo"), Parent: Carry(parent), Eligible: Carry(true)},
+			{Key: filed, Project: "LEGION", Seq: 1, Status: Carry("backlog"), Parent: Carry(parent), Eligible: Carry(true)},
+			{Key: finished, Project: "LEGION", Seq: 1, Status: Carry("done"), Parent: Carry(parent), Eligible: Carry(true)},
+			{Key: quietChild, Project: "LEGION", Seq: 1, Status: Carry("done"), Parent: Carry(quiet), Eligible: Carry(true)},
 		} {
 			must(t, records.PutDispatchIssue(ctx, tx, reading))
 		}

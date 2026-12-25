@@ -38,7 +38,7 @@ func TestJudgeLineOrdersTheLineByDispatchsCommittedOrder(t *testing.T) {
 		}
 		for _, key := range []string{first, second} {
 			if err := records.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: key, Project: testProject, Seq: 1,
-				Status: record.Carry("todo"), Unmet: record.Carry([]string{})}); err != nil {
+				Status: record.Carry("todo"), Eligible: record.Carry(true)}); err != nil {
 				t.Fatalf("mirror %s: %v", key, err)
 			}
 		}
@@ -106,13 +106,13 @@ func TestWaitedOnNamesOnlyTheOpenChildrenOfStartedParents(t *testing.T) {
 			check(err)
 			check(records.PutSlot(ctx, tx, record.Slot{Issue: key, Index: i, AdmittedAt: now}))
 			check(records.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: key, Project: testProject,
-				Seq: 1, Status: record.Carry(issue.Status), Unmet: record.Carry([]string{blocker})}))
+				Seq: 1, Status: record.Carry(issue.Status), Eligible: record.Carry(false)}))
 		}
 		for _, reading := range []record.DispatchReading{
-			{Key: blocker, Project: testProject, Seq: 1, Status: record.Carry("in_progress"), Unmet: record.Carry([]string{})},
-			{Key: child, Project: testProject, Seq: 1, Status: record.Carry("todo"), Parent: record.Carry(first), Unmet: record.Carry([]string{})},
+			{Key: blocker, Project: testProject, Seq: 1, Status: record.Carry("in_progress"), Eligible: record.Carry(true)},
+			{Key: child, Project: testProject, Seq: 1, Status: record.Carry("todo"), Parent: record.Carry(first), Eligible: record.Carry(true)},
 			{Key: doneChild, Project: testProject, Seq: 1, Status: record.Carry(record.DoneStatus), Parent: record.Carry(second),
-				Unmet: record.Carry([]string{})},
+				Eligible: record.Carry(true)},
 		} {
 			check(records.PutDispatchIssue(ctx, tx, reading))
 		}

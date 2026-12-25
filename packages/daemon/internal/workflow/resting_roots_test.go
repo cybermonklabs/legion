@@ -71,14 +71,14 @@ func closeIssue(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, parent, s
 		kind = "issue.closed"
 	}
 	applyMirrored(t, pool, engine, key+"-"+status, intake.DispatchIssue{Key: key, Seq: seq, Type: kind, Status: status, Title: key, Parent: parent, Rank: "V",
-		UnmetKnown: true})
+		Eligible: new(true)})
 }
 
 func mirrorChild(t *testing.T, pool *pgxpool.Pool, key, parent, status string, seq int64, unmet ...string) {
 	t.Helper()
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		return record.NewStore().PutDispatchIssue(t.Context(), tx, record.DispatchReading{Key: key, Project: "LEGION", Seq: seq,
-			Status: record.Carry(status), Parent: record.Carry(parent), Unmet: record.Carry(unmet)})
+			Status: record.Carry(status), Parent: record.Carry(parent), Eligible: record.Carry(len(unmet) == 0)})
 	})
 }
 

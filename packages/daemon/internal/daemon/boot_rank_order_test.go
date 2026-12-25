@@ -29,7 +29,7 @@ func TestTheBootOrdersTheLineByDispatchsCommittedOrder(t *testing.T) {
 	listing := make([]map[string]any, 0, len(roots))
 	for _, root := range roots {
 		listing = append(listing, map[string]any{"key": root.key, "title": root.key, "status": "todo", "rank": root.rank,
-			"labels": []string{"legion"}, "parent": nil, "unmet_blockers": []string{}, "last_seq": 2, "claim": nil,
+			"labels": []string{"legion"}, "parent": nil, "unmet_blockers": []string{}, "eligible": true, "last_seq": 2, "claim": nil,
 			"resolved_repo": "acme/widgets"})
 	}
 	var asked atomic.Int64

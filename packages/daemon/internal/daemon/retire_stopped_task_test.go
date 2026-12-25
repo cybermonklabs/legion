@@ -205,7 +205,7 @@ func waitOnAnOpenChild(t *testing.T, pool *store.Pool, parent record.Issue, chil
 			return err
 		}
 		return records.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: child, Project: parent.Project, Seq: 1,
-			Status: record.Carry("backlog"), Parent: record.Carry(parent.Key), Unmet: record.Carry[[]string](nil)})
+			Status: record.Carry("backlog"), Parent: record.Carry(parent.Key), Eligible: record.Carry(true)})
 	}); err != nil {
 		t.Fatalf("put %s in awaiting_children on its open child %s: %v", parent.Key, child, err)
 	}
@@ -269,7 +269,7 @@ func TestTheDaemonRetiresAWaitingParentsImplementerWhoseProcessEnds(t *testing.T
 
 			if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
 				return record.NewStore().PutDispatchIssue(ctx, tx, record.DispatchReading{Key: child, Project: cfg.Project, Seq: 2,
-					Status: record.Carry("done"), Parent: record.Carry(root), Unmet: record.Carry[[]string](nil)})
+					Status: record.Carry("done"), Parent: record.Carry(root), Eligible: record.Carry(true)})
 			}); err != nil {
 				t.Fatalf("show %s closed in the Dispatch mirror: %v", child, err)
 			}

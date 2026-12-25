@@ -382,7 +382,7 @@ func TestALatePersonsApprovalQueuesNoRootAPersonParkedSince(t *testing.T) {
 	t.Parallel()
 	event := func(seq int64, title string) intake.DispatchIssue {
 		return intake.DispatchIssue{Key: "LEGION-208", ResolvedRepo: "sjawhar/legion", Seq: seq, Type: "issue.updated", Status: "icebox",
-			Title: title, Rank: "U", HandedOver: true, UnmetKnown: true}
+			Title: title, Rank: "U", HandedOver: true, Eligible: new(true)}
 	}
 	for _, tc := range []struct {
 		name     string
@@ -421,7 +421,7 @@ func TestARefusedPersonsHandoverIsWarnedAndRelayedToTheControllerOnce(t *testing
 	t.Parallel()
 	event := func(seq int64, title string) intake.DispatchIssue {
 		return intake.DispatchIssue{Key: "LEGION-208", ResolvedRepo: "sjawhar/legion", Seq: seq, Type: "issue.updated", Status: "icebox",
-			Title: title, Rank: "U", HandedOver: true, UnmetKnown: true}
+			Title: title, Rank: "U", HandedOver: true, Eligible: new(true)}
 	}
 	const warning = "workflow: a person's approval of a parked root is older than a change of the root's status; the root is not queued as their handover"
 	relayed := record.ControllerNotice{Kind: record.ParkedDecisionNotice, Decision: record.DecisionDesignApproved, Root: "LEGION-208",

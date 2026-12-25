@@ -86,7 +86,7 @@ func spMirror(t *testing.T, pool *pgxpool.Pool, key, status, parent string, seq 
 	t.Helper()
 	inTx(t, pool, func(tx pgx.Tx) {
 		reading := record.DispatchReading{Key: key, Project: testProject, Seq: seq,
-			Status: record.Carry(status), Parent: record.Carry(parent), Unmet: record.Carry(waits)}
+			Status: record.Carry(status), Parent: record.Carry(parent), Eligible: record.Carry(len(waits) == 0)}
 		if err := record.NewStore().PutDispatchIssue(context.Background(), tx, reading); err != nil {
 			t.Fatalf("write the mirror of %s: %v", key, err)
 		}

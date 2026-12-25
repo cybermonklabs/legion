@@ -73,11 +73,11 @@ func blockedBy(t *testing.T, h *harness, issue, blocker string) {
 	if err := store.Transact(h.ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		records := record.NewStore()
 		if err := records.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: blocker, Project: testDispatchProject, Seq: 1,
-			Status: record.Carry("in_progress"), Parent: record.Carry(""), Unmet: record.Carry[[]string](nil)}); err != nil {
+			Status: record.Carry("in_progress"), Parent: record.Carry(""), Eligible: record.Carry(true)}); err != nil {
 			return err
 		}
 		return records.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: issue, Project: testDispatchProject, Seq: 1,
-			Status: record.Carry("in_progress"), Parent: record.Carry("LEGION-208"), Unmet: record.Carry([]string{blocker})})
+			Status: record.Carry("in_progress"), Parent: record.Carry("LEGION-208"), Eligible: record.Carry(false)})
 	}); err != nil {
 		t.Fatalf("mirror %s blocked by %s: %v", issue, blocker, err)
 	}
@@ -347,7 +347,7 @@ func TestAFreshSessionWhoseStartWaitsNamesTheIssueItWaitsOn(t *testing.T) {
 		readWait(blocker)
 		if err := store.Transact(h.ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 			return records.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: issue, Project: testDispatchProject, Seq: 2,
-				Unmet: record.Carry([]string{})})
+				Eligible: record.Carry(true)})
 		}); err != nil {
 			t.Fatal(err)
 		}

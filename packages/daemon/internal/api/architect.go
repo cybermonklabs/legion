@@ -1077,8 +1077,8 @@ func (s *server) releaseOutcome(ctx context.Context, children []releasedChild) (
 				started = append(started, child.view.Key)
 			case runsPhase(after):
 			default:
-				if unmet := child.view.UnmetBlockers; len(unmet) > 0 {
-					held = append(held, HeldChild{Issue: child.view.Key, BlockedBy: append([]string{}, unmet...)})
+				if eligible := child.view.Eligible; eligible != nil && !*eligible {
+					held = append(held, HeldChild{Issue: child.view.Key})
 				}
 			}
 		}
@@ -1122,9 +1122,7 @@ func recordedOutside(tree string, children []releasedChild) []intake.AdoptedChil
 		if child.before != nil && child.before.Tree != tree {
 			adopted := intake.AdoptedChild{Issue: child.view.Key, Parent: intake.ObservedIssue(child.view).Parent,
 				Status: child.view.Status, Seq: child.view.LastSeq}
-			if child.view.UnmetKnown {
-				adopted.Unmet, adopted.UnmetKnown = child.view.UnmetBlockers, true
-			}
+			adopted.Eligible = child.view.Eligible
 			outside = append(outside, adopted)
 		}
 	}

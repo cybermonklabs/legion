@@ -25,7 +25,7 @@ func seedMirrorChild(t *testing.T, pool *pgxpool.Pool, key, status, parent strin
 	t.Helper()
 	inTx(t, pool, func(tx pgx.Tx) {
 		reading := record.DispatchReading{Key: key, Project: testProject, Seq: 1,
-			Status: record.Carry(status), Parent: record.Carry(parent), Unmet: record.Carry(waits)}
+			Status: record.Carry(status), Parent: record.Carry(parent), Eligible: record.Carry(len(waits) == 0)}
 		if err := record.NewStore().PutDispatchIssue(context.Background(), tx, reading); err != nil {
 			t.Fatalf("seed the mirror of %s: %v", key, err)
 		}
@@ -49,13 +49,13 @@ func openGate(t *testing.T, pool *pgxpool.Pool, admission *Admission, id string)
 func releaseChild(t *testing.T, pool *pgxpool.Pool, admission *Admission, id, key, parent string, seq int64) {
 	t.Helper()
 	applyMirrored(t, pool, admission, id, intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: seq,
-		Type: "issue.updated", Status: "todo", Title: key, Parent: parent, Rank: key, UnmetKnown: true}, admission.engine)
+		Type: "issue.updated", Status: "todo", Title: key, Parent: parent, Rank: key, Eligible: new(true)}, admission.engine)
 }
 
 func moveChild(t *testing.T, pool *pgxpool.Pool, admission *Admission, id, key, parent, status string, seq int64) {
 	t.Helper()
 	applyMirrored(t, pool, admission, id, intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: seq,
-		Type: "issue.updated", Status: status, Title: key, Parent: parent, Rank: key, UnmetKnown: true}, admission.engine)
+		Type: "issue.updated", Status: status, Title: key, Parent: parent, Rank: key, Eligible: new(true)}, admission.engine)
 }
 
 func childrenFirstNotices(t *testing.T, pool *pgxpool.Pool, key string) []record.Notice {
@@ -187,31 +187,6 @@ func TestAListedChildHoldsItsParentAndAParkedOneDoesNot(t *testing.T) {
 	moveChild(t, pool, admission, "icebox-first", cfFirst, cfRoot, "icebox", 6)
 	if got := issue(t, pool, cfRoot); got.Phase != phase.Planning {
 		t.Fatalf("the root once its unreleased child went to icebox = %#v, want it planning", got)
-	}
-}
-
-// If this test fails because it is brittle, delete it.
-func TestAChildBlockedByItsOwnParentIsNamedAsACycle(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	admission := cfTree(t, pool, 3)
-	seedMirrorChild(t, pool, cfFirst, "backlog", cfRoot, cfRoot)
-
-	openGate(t, pool, admission, "gate-approved")
-
-	told := childrenFirstNotices(t, pool, cfRoot)
-	if len(told) != 1 {
-		t.Fatalf("children-first notices = %+v, want exactly one", told)
-	}
-	if want := workflow.ChildCycleReason(cfFirst, cfRoot); !strings.Contains(told[0].Reason, want) {
-		t.Fatalf("the children-first notice %q does not say %q", told[0].Reason, want)
-	}
-	want := []record.BlockedIssue{{Issue: cfRoot, BlockedBy: []string{cfFirst}}, {Issue: cfFirst, BlockedBy: []string{cfRoot}, Cycle: cfRoot}}
-	if got := blockedNow(t, pool, admission); !reflect.DeepEqual(got, want) {
-		t.Fatalf("blocked = %#v, want the parent named with its open child and the child with the ancestor its link names, named as the cycle, %#v", got, want)
-	}
-	if got := issue(t, pool, cfRoot).Phase; got != phase.Admitted {
-		t.Fatalf("the root of a cycle = %s, want it left waiting: breaking the link is a person's decision", got)
 	}
 }
 

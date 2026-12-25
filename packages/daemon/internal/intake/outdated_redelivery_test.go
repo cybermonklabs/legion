@@ -54,7 +54,7 @@ func (e outdatedEvent) behind(id int64) outdatedEvent {
 func issueEvent(id, seq int64, typ, status string) outdatedEvent {
 	return outdatedEvent{id: id, seq: seq, typ: typ, payload: map[string]any{
 		"key": outdatedIssue, "status": status, "title": "widgets at " + status, "parent": nil, "rank": "M",
-		"labels": []string{"legion"}, "resolved_repo": drainRepo, "blocked_by": []string{}, "unmet_blockers": []string{},
+		"labels": []string{"legion"}, "resolved_repo": drainRepo, "blocked_by": []string{}, "unmet_blockers": []string{}, "eligible": true,
 	}}
 }
 
@@ -389,10 +389,10 @@ func TestAViewNoReadGaveASequenceAppliesNothingOnceAnIssueFactOfItsIssueApplied(
 	pool := testpg.ClonePool(t, "legion_intake_outdated_test")
 	view := func(status string, seq int64) intake.DispatchIssue {
 		return intake.ObservedIssue(dispatch.Issue{Key: key, Status: status, Title: key, Rank: "M", Labels: []string{dispatch.LegionLabel},
-			HandedOver: true, ResolvedRepo: drainRepo, UnmetBlockers: []string{}, UnmetKnown: true, LastSeq: seq})
+			HandedOver: true, ResolvedRepo: drainRepo, Eligible: new(true), LastSeq: seq})
 	}
 	parked := intake.DispatchIssue{Key: key, Seq: 3, Type: "issue.updated", Status: "backlog", Title: key, Rank: "M",
-		Labels: []string{dispatch.LegionLabel}, HandedOver: true, ResolvedRepo: drainRepo, Unmet: []string{}, UnmetKnown: true}
+		Labels: []string{dispatch.LegionLabel}, HandedOver: true, ResolvedRepo: drainRepo, Eligible: new(true)}
 	answers := applyThroughTheDaemonsHandlers(t, pool, outdatedProject, view("backlog", 4), view("todo", 0), parked)
 	if issue := issueOf(t, pool, key); issue != nil {
 		t.Errorf("%s is recorded in %s at sequence %d (phase %s), want it unrecorded: the view at 0 applied after the view at 4",
@@ -410,7 +410,7 @@ func TestAnOlderTodoOfAnUnrecordedChildUnderALiveTreeRecordsNoChild(t *testing.T
 	seedRunningTree(t, pool, project, root, drainRepo)
 	event := func(seq int64, status string) intake.DispatchIssue {
 		return intake.DispatchIssue{Key: child, Seq: seq, Type: "issue.updated", Status: status, Title: child, Rank: "A", Parent: root,
-			ResolvedRepo: drainRepo, Unmet: []string{}, UnmetKnown: true}
+			ResolvedRepo: drainRepo, Eligible: new(true)}
 	}
 	answers := applyThroughTheDaemonsHandlers(t, pool, project, event(2, "backlog"), event(1, "todo"))
 	if issue := issueOf(t, pool, child); issue != nil {
@@ -444,7 +444,7 @@ func TestAMarkSentWithAnIssueEventIsNotTrusted(t *testing.T) {
 	var marks []int64
 	recorder := markRecorder(func(fact intake.DispatchIssue) { marks = append(marks, fact.OutdatedBy) })
 	event := intake.DispatchIssue{Key: key, Seq: 5, Type: "issue.updated", Status: "todo", Title: key, Rank: "M",
-		Labels: []string{dispatch.LegionLabel}, HandedOver: true, ResolvedRepo: drainRepo, Unmet: []string{}, UnmetKnown: true, OutdatedBy: 99}
+		Labels: []string{dispatch.LegionLabel}, HandedOver: true, ResolvedRepo: drainRepo, Eligible: new(true), OutdatedBy: 99}
 	result, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "dispatch", "marked-by-its-sender", event, append(handlers, recorder)...)
 	if err != nil {
 		t.Fatalf("ApplyFact: %v", err)

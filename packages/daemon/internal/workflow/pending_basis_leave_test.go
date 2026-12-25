@@ -96,7 +96,7 @@ func TestAPersonsEditUnderARetroTheRecordAlreadyHoldsEndsNoWaitAtOnce(t *testing
 	seeds := len(pendingSeeds(t, pool, gatedRoot))
 
 	applyMirrored(t, pool, engine, "edit", intake.DispatchIssue{Key: basisAncestor, Type: "issue.updated", Seq: 8, Status: "retro",
-		Title: "ancestor renamed", Rank: "T", HandedOver: true, ResolvedRepo: "sjawhar/legion", PersonActor: "alice", UnmetKnown: true})
+		Title: "ancestor renamed", Rank: "T", HandedOver: true, ResolvedRepo: "sjawhar/legion", PersonActor: "alice", Eligible: new(true)})
 
 	if gate := gatesOf(t, pool, gatedRoot)[record.DesignStepSpec]; !gate.PendingOnBasis() {
 		t.Fatalf("a person's edit at seq 8 under the retro the record took at seq 7 left the spec step %#v; want it still waiting", gate)

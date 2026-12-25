@@ -49,11 +49,11 @@ func bootListing(labelled bool) []dispatch.IssueSummary {
 	root, child := bootRoot, bootChild
 	return []dispatch.IssueSummary{
 		{Key: bootGrandchild, ResolvedRepo: "acme/widgets", Title: "grandchild", Status: "todo", Parent: &child, Rank: "C", LastSeq: 8,
-			UnmetBlockers: []string{}, UnmetKnown: true},
+			Eligible: new(true)},
 		{Key: bootRoot, ResolvedRepo: "acme/widgets", Title: bootRoot, Status: "in_progress", Rank: "A", HandedOver: true, LastSeq: 1,
-			UnmetBlockers: []string{}, UnmetKnown: true},
+			Eligible: new(true)},
 		{Key: bootChild, ResolvedRepo: "acme/widgets", Title: "child", Status: "todo", Parent: &root, Rank: "B", HandedOver: labelled, LastSeq: 7,
-			UnmetBlockers: []string{}, UnmetKnown: true},
+			Eligible: new(true)},
 	}
 }
 
@@ -72,9 +72,9 @@ func echoed(t *testing.T, labelled bool) (record.Issue, record.Issue, []effect) 
 	seedLiveTree(t, pool)
 	seedMirrorChild(t, pool, bootGrandchild, "todo", bootChild)
 	apply(t, pool, admission, "child-todo", intake.DispatchIssue{Key: bootChild, ResolvedRepo: "acme/widgets", Seq: 7, Type: "issue.updated",
-		Status: "todo", Title: "child", Parent: bootRoot, Rank: "B", HandedOver: labelled, Unmet: []string{}, UnmetKnown: true}, admission.engine)
+		Status: "todo", Title: "child", Parent: bootRoot, Rank: "B", HandedOver: labelled, Eligible: new(true)}, admission.engine)
 	apply(t, pool, admission, "grandchild-todo", intake.DispatchIssue{Key: bootGrandchild, ResolvedRepo: "acme/widgets", Seq: 8, Type: "issue.updated",
-		Status: "todo", Title: "grandchild", Parent: bootChild, Rank: "C", Unmet: []string{}, UnmetKnown: true}, admission.engine)
+		Status: "todo", Title: "grandchild", Parent: bootChild, Rank: "C", Eligible: new(true)}, admission.engine)
 	return issue(t, pool, bootChild), issue(t, pool, bootGrandchild), effects(t, pool)
 }
 

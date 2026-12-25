@@ -19,7 +19,7 @@ func TestABlockedByCycleIsNamedAsACycleInAdmissionBlocked(t *testing.T) {
 			"LEGION-100": openGate("LEGION-100", projectedAt.Add(-time.Hour)),
 			"LEGION-101": shutGate("LEGION-101")},
 		mirror: []record.DispatchIssueRow{
-			{Key: "LEGION-101", Project: "LEGION", Status: "todo", Parent: "LEGION-100", Unmet: []string{"LEGION-100"}, UnmetKnown: true},
+			{Key: "LEGION-101", Project: "LEGION", Status: "todo", Parent: "LEGION-100", Eligible: new(false)},
 			unmetRow("LEGION-120", "LEGION-900"),
 		},
 	}

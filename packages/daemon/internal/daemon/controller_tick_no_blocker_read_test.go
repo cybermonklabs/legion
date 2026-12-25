@@ -15,7 +15,7 @@ func TestTheControllerTickReadsNoBlockerOfAStartedIssue(t *testing.T) {
 	pool := isolatedOutboxPool(t)
 	client := &childrenListing{tickDispatch: &tickDispatch{}}
 	client.tickDispatch.serve(dispatch.Issue{Key: blocker, Project: otherProject, Status: "in_progress", LastSeq: 1,
-		UnmetBlockers: []string{}, UnmetKnown: true})
+		Eligible: new(true)})
 	client.serveChild("in_progress", startedParent, 1)
 	w := tickRuntime(t, pool, client)
 	seedStartedParent(t, pool, startedParent)
@@ -23,8 +23,8 @@ func TestTheControllerTickReadsNoBlockerOfAStartedIssue(t *testing.T) {
 	if slotted := tickSlotted(t, pool); !slices.Equal(slotted, []string{startedParent}) {
 		t.Fatalf("slots = %v, want %s holding the one slot", slotted, startedParent)
 	}
-	if row := tickMirrored(t, pool)[startedParent]; !row.UnmetKnown || !slices.Equal(row.Unmet, []string{blocker}) {
-		t.Fatalf("the mirror holds %s with unmet %v (reported %t), want Dispatch's report that %s is unfinished", startedParent, row.Unmet, row.UnmetKnown, blocker)
+	if row := tickMirrored(t, pool)[startedParent]; row.Eligible == nil || *row.Eligible {
+		t.Fatalf("the mirror holds %s eligible %v, want Dispatch's report that it is not eligible while %s is unfinished", startedParent, row.Eligible, blocker)
 	}
 	reads := func(key string) int {
 		n := 0

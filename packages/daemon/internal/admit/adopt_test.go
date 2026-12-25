@@ -253,9 +253,9 @@ func TestAQueuedRootThatWaitsOnAnUnfinishedIssueJoinsTheLiveTreeAndIsHeldThere(t
 	}
 	assertSlots(t, pool, []record.Slot{{Issue: tree, Index: 0, AdmittedAt: fixedNow}, {Issue: root, Index: 1, AdmittedAt: fixedNow}})
 	want := []string{root + " joined the tree of " + tree + " from the admission queue",
-		root + " starts planning under " + tree + ": its blocker " + blocker + " is done" + childStartedOwnership}
+		root + " starts planning under " + tree + ": its blockers are done" + childStartedOwnership}
 	if got := joinedNotices(t, pool, root); !reflect.DeepEqual(got, want) {
-		t.Fatalf("child-status notices of %s = %q, want %q: the notice of its start names the blocker whose end let it start", root, got, want)
+		t.Fatalf("child-status notices of %s = %q, want %q: the notice of its start says its blockers are done", root, got, want)
 	}
 }
 
@@ -273,7 +273,7 @@ func TestAHandedOverChildStaysItsOwnTreeWhenItsOldRootIsReadmitted(t *testing.T)
 			putIssue(t, pool, unstarted)
 			applyMirrored(t, pool, admission, "handover", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets",
 				Seq: 2, Type: "issue.updated", Status: "todo", Title: child, Parent: old, Ancestry: []string{old}, Rank: "B",
-				HandedOver: handed, DaemonActor: true, Unmet: []string{blocker}, UnmetKnown: true}, admission.engine)
+				HandedOver: handed, DaemonActor: true, Eligible: new(false)}, admission.engine)
 		}},
 		{name: "a closed child a person set back to todo", leave: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 			parent := old
@@ -286,7 +286,7 @@ func TestAHandedOverChildStaysItsOwnTreeWhenItsOldRootIsReadmitted(t *testing.T)
 			confirmNeverMerged(t, pool, child)
 			applyMirrored(t, pool, admission, "person-reopens", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets",
 				Seq: 2, Type: "issue.updated", Status: "todo", Title: child, Parent: old, Ancestry: []string{old}, Rank: "B",
-				HandedOver: handed, Unmet: []string{blocker}, UnmetKnown: true}, admission.engine)
+				HandedOver: handed, Eligible: new(false)}, admission.engine)
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -305,7 +305,7 @@ func TestAHandedOverChildStaysItsOwnTreeWhenItsOldRootIsReadmitted(t *testing.T)
 
 			confirmNeverMerged(t, pool, old)
 			applyMirrored(t, pool, admission, "old-readmitted", intake.DispatchIssue{Key: old, ResolvedRepo: "acme/widgets", Seq: 3,
-				Type: "issue.updated", Status: "todo", Title: old, Rank: "A", HandedOver: handed, Unmet: []string{}, UnmetKnown: true}, admission.engine)
+				Type: "issue.updated", Status: "todo", Title: old, Rank: "A", HandedOver: handed, Eligible: new(true)}, admission.engine)
 			if got := issue(t, pool, child); !reflect.DeepEqual(got, left) {
 				t.Fatalf("%s after %s's re-admission = %#v, want it untouched as %#v", child, old, got, left)
 			}

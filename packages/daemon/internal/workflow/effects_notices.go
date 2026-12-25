@@ -82,13 +82,10 @@ func ChildReenteredNotice(child, root string) record.Notice {
 	return record.Notice{Kind: "child-status", Role: claim.RoleArchitect, Reason: fmt.Sprintf("%s is todo; it runs again under %s", child, root)}
 }
 
-func ChildStartedNotice(child, root string, first phase.Phase, waited []string) record.Notice {
+func ChildStartedNotice(child, root string, first phase.Phase, blockersDone bool) record.Notice {
 	why := "it reached the front of the waiting line and took an admission slot"
-	switch {
-	case len(waited) == 1:
-		why = fmt.Sprintf("its blocker %s is done", waited[0])
-	case len(waited) > 1:
-		why = fmt.Sprintf("its blockers %s are done", strings.Join(waited, ", "))
+	if blockersDone {
+		why = "its blockers are done"
 	}
 	reason := fmt.Sprintf("%s starts %s under %s: %s. Its own architect starts with it and owns it while that architect "+
 		"holds its role: its decomposition, its children and its acceptance. You hear its child-status and child-closed "+

@@ -35,14 +35,6 @@ func whyStates(state *api.State, own []record.Issue, running map[string]struct{}
 	for _, key := range state.Admission.Active {
 		active[key] = struct{}{}
 	}
-	cycles := make(map[string]string, len(facts.ChildWaits))
-	for _, wait := range facts.ChildWaits {
-		for _, child := range wait.Open {
-			if child.Cycle != "" {
-				cycles[child.Key] = child.Cycle
-			}
-		}
-	}
 	causes := make(map[string]record.HeldIssue, len(state.Admission.Held))
 	for _, row := range state.Admission.Held {
 		causes[row.Issue] = row
@@ -62,25 +54,15 @@ func whyStates(state *api.State, own []record.Issue, running map[string]struct{}
 		case waiting:
 			reason := view.WaitingLine.Reason
 			if held {
-				waitsOn, _ := blockers.Holds(rows, issue)
-				if len(waitsOn) == 0 {
-					waitsOn = blocked[issue.Key]
-				}
-				if clause := linkReason(waitsOn); clause != "" {
-					reason += " " + clause
-				}
+				reason += " " + waitsReason(blocked[issue.Key])
 			}
 			why = &api.WhyView{State: api.WhyWaiting, Reason: reason}
 		case held:
-			cycle := cycles[issue.Key]
-			if cycle == "" {
-				if reason, serves := heldReason(api.WhyBlocked, causes[issue.Key], facts.Gates); serves {
-					why = &api.WhyView{State: api.WhyBlocked, Reason: reason}
-					break
-				}
+			if reason, serves := heldReason(api.WhyBlocked, causes[issue.Key], facts.Gates); serves {
+				why = &api.WhyView{State: api.WhyBlocked, Reason: reason}
+				break
 			}
-			links, _ := blockers.Holds(rows, issue)
-			why = &api.WhyView{State: api.WhyBlocked, Reason: blockedReason(cycle, facts.ChildWaits[issue.Key], links)}
+			why = &api.WhyView{State: api.WhyBlocked, Reason: blockedReason(facts.ChildWaits[issue.Key], blockers.Waits(rows, issue.Key))}
 		default:
 			if _, placed := active[issue.Key]; placed {
 				reason := nextChangeStartWaitReason(issue)
@@ -133,28 +115,30 @@ func nextChangeStartWaitReason(issue record.Issue) string {
 		claim.IssueBranch(issue.Key), start.Number)
 }
 
-func blockedReason(cycle string, wait record.ChildWait, links []string) string {
-	if cycle != "" {
-		return fmt.Sprintf("A blocked_by link holds it under %s, which stands above it in its own tree.", cycle)
-	}
-	if len(wait.Open) > 0 {
-		open := make([]string, 0, len(wait.Open))
-		for _, child := range wait.Open {
-			open = append(open, child.Key)
+const blockersUnfinished = "It waits on blockers Dispatch reports unfinished."
+
+func blockedReason(wait record.ChildWait, blocked bool) string {
+	if len(wait.Open) == 0 {
+		if blocked {
+			return blockersUnfinished
 		}
-		children := fmt.Sprintf("Its own first phase waits for the open issues below it: %s.", englishIssues(open))
-		if clause := linkReason(links); clause != "" {
-			return children + " " + clause
-		}
-		return children
+		return ""
 	}
-	return linkReason(links)
+	open := make([]string, 0, len(wait.Open))
+	for _, child := range wait.Open {
+		open = append(open, child.Key)
+	}
+	children := fmt.Sprintf("Its own first phase waits for the open issues below it: %s.", englishIssues(open))
+	if blocked {
+		return children + " " + blockersUnfinished
+	}
+	return children
 }
 
-func linkReason(waitsOn []string) string {
+func waitsReason(waitsOn []string) string {
 	switch len(waitsOn) {
 	case 0:
-		return ""
+		return blockersUnfinished
 	case 1:
 		return fmt.Sprintf("It waits on %s, which is not done.", waitsOn[0])
 	}

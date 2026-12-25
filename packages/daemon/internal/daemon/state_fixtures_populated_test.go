@@ -77,7 +77,7 @@ func populatedRecord(s *seeding) {
 			blockers = []string{}
 		}
 		return record.DispatchReading{Key: key, Project: "LEGION", Seq: seq, Status: record.Carry(status), Parent: record.Carry(parent),
-			Unmet: record.Carry(blockers), Applied: true}
+			Eligible: record.Carry(len(blockers) == 0), Applied: true}
 	}
 	ranked := func(reading record.DispatchReading, rank string) record.DispatchReading {
 		reading.Rank = record.Carry(rank)

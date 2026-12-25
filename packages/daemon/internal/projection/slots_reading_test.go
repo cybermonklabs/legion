@@ -80,7 +80,7 @@ func (f *slotsFixture) mirrorRow(key string) *record.DispatchIssueRow {
 				status = recorded.DispatchStatus
 			}
 		}
-		f.store.mirror = append(f.store.mirror, record.DispatchIssueRow{Key: key, Project: slotsProject, Status: status, Unmet: []string{}, UnmetKnown: true})
+		f.store.mirror = append(f.store.mirror, record.DispatchIssueRow{Key: key, Project: slotsProject, Status: status, Eligible: new(true)})
 		at = len(f.store.mirror) - 1
 	}
 	return &f.store.mirror[at]

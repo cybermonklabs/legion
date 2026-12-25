@@ -121,10 +121,10 @@ func controllerClaimStore(architect claim.Token, admitted time.Time) projectionS
 		slots:      []record.Slot{{Issue: issue, Index: 0, AdmittedAt: admitted}},
 		lifecycles: []string{issue},
 		mirror: []record.DispatchIssueRow{
-			{Key: issue, Project: "LEGION", Status: "in_progress", Unmet: []string{}, UnmetKnown: true, Seq: 4},
-			{Key: "LEGION-209", Project: "LEGION", Status: "todo", Unmet: []string{"LEGION-300"}, UnmetKnown: true, Seq: 5},
-			{Key: "LEGION-210", Project: "LEGION", Status: "todo", Unmet: []string{"LEGION-301"}, UnmetKnown: true, Seq: 6},
-			{Key: "LEGION-211", Project: "LEGION", Status: "todo", Unmet: []string{"LEGION-302"}, UnmetKnown: true, Seq: 7},
+			{Key: issue, Project: "LEGION", Status: "in_progress", Eligible: new(true), Seq: 4},
+			{Key: "LEGION-209", Project: "LEGION", Status: "todo", Eligible: new(false), Seq: 5},
+			{Key: "LEGION-210", Project: "LEGION", Status: "todo", Eligible: new(false), Seq: 6},
+			{Key: "LEGION-211", Project: "LEGION", Status: "todo", Eligible: new(false), Seq: 7},
 		},
 	}
 }

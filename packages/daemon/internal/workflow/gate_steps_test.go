@@ -190,7 +190,7 @@ func admissionPassHolding(t *testing.T, pool *pgxpool.Pool, engine *Engine, held
 			if _, waits := blockers.LineWaitsOn(rows, entry); entry.Kind != record.LineFirstPhase || waits {
 				continue
 			}
-			if err := engine.StartFirstPhase(scoped, tx, entry.Issue, nil); err != nil {
+			if err := engine.StartFirstPhase(scoped, tx, entry.Issue, false); err != nil {
 				t.Fatalf("StartFirstPhase %s: %v", entry.Issue.Key, err)
 			}
 		}
@@ -228,7 +228,7 @@ func TestGatedStepsHoldEveryPhaseUntilEveryStepIsApproved(t *testing.T) {
 			apply("register-criteria", intake.GateRegistered{Issue: gatedRoot, Step: record.DesignStepCriteria, ArtifactID: criteriaDoc, Version: 2})
 			apply("register-spec", intake.GateRegistered{Issue: gatedRoot, ArtifactID: gateDoc, Version: 4})
 			applyMirrored(t, pool, engine, "child-todo", intake.DispatchIssue{Key: "LEGION-209", ResolvedRepo: "sjawhar/legion",
-				Seq: 2, Type: "issue.updated", Status: "todo", Title: "child", Parent: gatedRoot, Rank: "V", UnmetKnown: true})
+				Seq: 2, Type: "issue.updated", Status: "todo", Title: "child", Parent: gatedRoot, Rank: "V", Eligible: new(true)})
 
 			apply("approve-one-step", stepApproval(gatedRoot, tc.approvedDoc, tc.approvedVersion, record.EventMark{Seq: 7}))
 			if got := phaseOf(t, pool, gatedRoot); got != phase.Admitted {
@@ -714,7 +714,7 @@ func TestChangedStepListTakesHoldAtTheNextBoot(t *testing.T) {
 
 	longer := stepsEngine(twoSteps(), nil)
 	applyMirrored(t, pool, longer, "child-todo", intake.DispatchIssue{Key: "LEGION-209", ResolvedRepo: "sjawhar/legion", Seq: 2,
-		Type: "issue.updated", Status: "todo", Title: "child", Parent: gatedRoot, Rank: "V", UnmetKnown: true})
+		Type: "issue.updated", Status: "todo", Title: "child", Parent: gatedRoot, Rank: "V", Eligible: new(true)})
 	applyFacts(t, pool, longer)("approve-spec", stepApproval(gatedRoot, gateDoc, 4, record.EventMark{Seq: 7}))
 	for _, held := range []string{gatedRoot, "LEGION-209"} {
 		if got := phaseOf(t, pool, held); got != phase.Admitted {
@@ -853,7 +853,7 @@ func TestARegisteredVerificationDocumentHoldsTheTreeUntilItsOwnApproval(t *testi
 			apply("register-criteria", intake.GateRegistered{Issue: gatedRoot, Step: record.DesignStepCriteria, ArtifactID: criteriaDoc, Version: 2})
 			apply("register-spec", intake.GateRegistered{Issue: gatedRoot, ArtifactID: gateDoc, Version: 4})
 			applyMirrored(t, pool, engine, "child-todo", intake.DispatchIssue{Key: "LEGION-209", ResolvedRepo: "sjawhar/legion",
-				Seq: 2, Type: "issue.updated", Status: "todo", Title: "child", Parent: gatedRoot, Rank: "V", UnmetKnown: true})
+				Seq: 2, Type: "issue.updated", Status: "todo", Title: "child", Parent: gatedRoot, Rank: "V", Eligible: new(true)})
 			if criteria := gatesOf(t, pool, gatedRoot)[record.DesignStepCriteria]; criteria.LatestVersion != 2 || criteria.ApprovedVersion != nil {
 				t.Fatalf("the criteria row = %#v, want it registered at version 2 and closed: a person has still to approve it", criteria)
 			}
