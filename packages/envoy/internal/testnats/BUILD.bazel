@@ -48,6 +48,7 @@ go_library(
         "stream_calls.go",
         "stream_delete_cleanup.go",
         "streams.go",
+        "strip_commit_relay.go",
         "timing.go",
         "unanswered_relay.go",
     ],
@@ -172,15 +173,5 @@ go_test(
         ":testnats",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
-    ],
-)
-
-# keep
-exports_files(
-    [
-        "nats.go",
-    ],
-    visibility = [
-        "//.github/scripts:__pkg__",
     ],
 )

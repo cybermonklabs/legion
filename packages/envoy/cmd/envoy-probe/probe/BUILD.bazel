@@ -30,6 +30,7 @@ go_library(
 
 go_test(
     name = "probe_test",
+    size = "small",
     srcs = [
         "probe_state_test.go",
         "role_control_test.go",

@@ -12,12 +12,6 @@ LEGION_OMP_PATH=/opt/omp/bin/omp \
   [LEGION_E2E_NATS_BIN=<nats-server>] bash scripts/e2e/relaunch-plugin-contract.sh     # → "relaunch plugin contract e2e: PASS in <n>s", exit 0
 ```
 
-On a GitHub-hosted runner, at a pushed branch:
-
-```sh
-gh workflow run e2e.yaml --repo cybermonklabs/legion --ref <branch> -f script=relaunch-plugin-contract
-```
-
 Let D be `api.DaemonAPIVersion()`.
 A claim whose process registered on D carries no plugin pair of its own in its relaunch's spec (`internal/daemon/specs.go`, `stalePluginInstall`).
 When such a claim is relaunched into the pod it already runs in, the Sandbox runtime keeps that pod and decides whether the start installs the pair the daemon pins (`sandbox.Options.Plugins`), in `relaunch` (`internal/runtime/sandbox/relaunch.go`).
@@ -94,7 +88,7 @@ A role's `PATH` is the one its pod is told, the launcher's directory and then th
 `LEGION_TEST_PG_DSN` is required and names the PostgreSQL the daemon migrates and runs on, on a loopback host.
 `LEGION_E2E_NATS_BIN` names a nats-server to run in place of the one the script builds.
 The run's work directory, the driver's `TMPDIR`, must be outside `/legion`, `/opt/legion` and `/var/run/legion`: the adapter moves every path under those, and the driver refuses to start where its own files would be one, so a Legion issue pod, whose `TMPDIR` is under `/legion`, does not run it.
-A GitHub-hosted runner and a `builds` Job run it.
+A `builds` Job runs it.
 
 ## Evidence
 
@@ -114,7 +108,7 @@ A GitHub-hosted runner and a `builds` Job run it.
 
 ## Duration
 
-Its row in `.github/e2e-scripts.json` gives it 50 minutes, and the driver runs under a 40-minute deadline.
+The driver runs under a 40-minute deadline.
 
 ## Negative controls
 

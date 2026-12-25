@@ -11,12 +11,6 @@ LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable
   [LEGION_E2E_NATS_BIN=<nats-server>] bash scripts/e2e/silent-worker-stopped.sh     # → "silent worker stopped e2e: PASS in <n>s", exit 0
 ```
 
-On a GitHub-hosted runner, at a pushed branch:
-
-```sh
-gh workflow run e2e.yaml --repo cybermonklabs/legion --ref <branch> -f script=silent-worker-stopped
-```
-
 The prompt budget (`internal/supervise/budgets.go`, `chargePrompt`) charges one silent failure when an acknowledged prompt starts no turn within the daemon's wait for it (`noTurn` in `internal/supervise/table.go`, outcome `no_turn_started`).
 At `prompt_failure_limit` silent failures in a row the process is retired and its session relaunched, and at `prompt_retire_limit` retirements the claim fails with `prompt_retires_exhausted`.
 Every answer goes through one function, `settleAnswer` (`internal/supervise/budgets.go`): it charges nothing, ends the run of silent failures and keeps the retirements (`answeredLive`), and it counts on the pending task the first answer, other than a busy answer, to each send the daemon issued.
@@ -120,7 +114,7 @@ It needs no Oh My Pi and no bun.
 `LEGION_TEST_PG_DSN` is required and names the PostgreSQL the daemon migrates and runs on, on a loopback host.
 `LEGION_E2E_NATS_BIN` names a nats-server to run in place of the one the script builds.
 The run's work directory, the driver's `TMPDIR`, must be outside `/legion`, `/opt/legion` and `/var/run/legion`: the adapter moves every path under those, and the driver refuses to start where its own files would be one, so a Legion issue pod, whose `TMPDIR` is under `/legion`, does not run it.
-A GitHub-hosted runner and a `builds` Job run it.
+A `builds` Job runs it.
 
 ## Evidence
 
@@ -138,7 +132,7 @@ A GitHub-hosted runner and a `builds` Job run it.
 
 ## Duration
 
-Its row in `.github/e2e-scripts.json` gives it 30 minutes, and the driver runs under a 25-minute deadline.
+The driver runs under a 25-minute deadline.
 
 ## Negative controls
 

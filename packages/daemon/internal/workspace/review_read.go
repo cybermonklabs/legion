@@ -70,9 +70,9 @@ func ReadReviewPaths(ctx context.Context, start procgroup.Starter, git, dir, com
 	if err := store.importTree(ctx, root); err != nil {
 		return nil, err
 	}
-	result, err := store.gitOKBounded(ctx, store.own(), "", reviewLimits.patchBytes, "-c", "core.quotePath=false", "ls-tree", "-r", "--name-only", root)
+	result, err := store.gitOKBounded(ctx, store.own(), "", store.limits.patchBytes, "-c", "core.quotePath=false", "ls-tree", "-r", "--name-only", root)
 	if errors.Is(err, errCommandStdoutTooLarge) {
-		return nil, reviewTooLarge("the rendered listing's bytes", reviewLimits.patchBytes, "bytes")
+		return nil, reviewTooLarge("the rendered listing's bytes", store.limits.patchBytes, "bytes")
 	}
 	if err != nil {
 		return nil, fmt.Errorf("list the verified tree: %w", err)
