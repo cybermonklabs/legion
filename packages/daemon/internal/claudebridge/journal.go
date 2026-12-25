@@ -303,6 +303,9 @@ func openJournalFile(name string, flag int, perm os.FileMode) (journalFile, erro
 }
 
 var (
+	defaultOpenJournalFile = openJournalFile
+	defaultSyncJournalDir  = syncJournalDir
+
 	ErrJournalNotWritten  = errors.New("the journal did not write the records")
 	ErrJournalUnconfirmed = errors.New("the journal's store has not confirmed the records")
 	errRenameUnsynced     = errors.New("sync the journal's directory after a rewrite")
@@ -363,10 +366,10 @@ func OpenJournal(ctx context.Context, opts JournalOptions) (*Journal, error) {
 		j.rewriteEvery = journalRewriteEvery
 	}
 	if j.openFile == nil {
-		j.openFile = openJournalFile
+		j.openFile = defaultOpenJournalFile
 	}
 	if j.syncDir == nil {
-		j.syncDir = syncJournalDir
+		j.syncDir = defaultSyncJournalDir
 	}
 	if j.log == nil {
 		j.log = log.New(io.Discard, "", 0)

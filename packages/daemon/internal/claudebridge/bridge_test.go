@@ -107,56 +107,13 @@ func TestMain(m *testing.M) {
 			os.Exit(2)
 		}
 	}
-	scratch, err := memoryScratch(memoryRoot, memoryScratchNeed)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "TestMain:", err)
-		os.Exit(2)
+	if os.Getenv(guestPowerLossVariable) == "" && os.Getenv(coverageClaudeEnv) == "" &&
+		os.Getenv("CF_ROLE") != "bridge" && os.Getenv("SERVED_ROWS_SEAMS") == "" && os.Getenv("SERVED_ROWS_LOAD_OUT") == "" {
+		defaultOpenJournalFile = openJournalTestFile
+		defaultSyncJournalDir = func(string) error { return nil }
+		syncJournalTestFile = func(*os.File) error { return nil }
 	}
-	code := testwait.Run(m)
-	if scratch != "" {
-		if err := os.RemoveAll(scratch); err != nil {
-			fmt.Fprintln(os.Stderr, "TestMain:", err)
-			code = cmp.Or(code, 2)
-		}
-	}
-	os.Exit(code)
-}
-
-const memoryRoot = "/dev/shm"
-
-const memoryScratchNeed = 128 << 20
-
-func memoryScratch(root string, need uint64) (string, error) {
-	if !memoryMount(root) {
-		return "", nil
-	}
-	var fs syscall.Statfs_t
-	if syscall.Statfs(root, &fs) != nil || uint64(fs.Bavail)*uint64(fs.Bsize) < need {
-		return "", nil
-	}
-	dir, err := os.MkdirTemp(root, "claudebridge-test-")
-	if err != nil {
-		return "", nil
-	}
-	return dir, os.Setenv("TMPDIR", dir)
-}
-
-func memoryMount(root string) bool {
-	data, err := os.ReadFile("/proc/self/mountinfo")
-	if err != nil {
-		return false
-	}
-	var options, kind string
-	for line := range strings.Lines(string(data)) {
-		fields := strings.Fields(line)
-		separator := slices.Index(fields, "-")
-		if separator < 6 || separator+1 >= len(fields) || fields[4] != root {
-			continue
-		}
-		options, kind = fields[5], fields[separator+1]
-	}
-	flags := strings.Split(options, ",")
-	return kind == "tmpfs" && slices.Contains(flags, "rw") && !slices.Contains(flags, "noexec")
+	os.Exit(testwait.Run(m))
 }
 
 var packageTestdata string

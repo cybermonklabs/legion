@@ -516,14 +516,14 @@ func TestJournalAFailedDirectorySyncAfterARewriteRefusesAppendsUntilOneSucceeds(
 	var logged bytes.Buffer
 	opts := JournalOptions{Path: claudelaunch.JournalPath(t.TempDir(), "session"), rewriteEvery: 2, Log: log.New(&logged, "", 0),
 		Holds: func(a JournalAttempt) (bool, error) { return a.ID == "settled", nil },
-		syncDir: func(dir string) error {
+		syncDir: func(string) error {
 			mu.Lock()
 			defer mu.Unlock()
 			if fail != nil {
 				return fail
 			}
 			succeeded++
-			return syncJournalDir(dir)
+			return nil
 		}}
 	j := journalOpen(t, opts)
 	setFail(failing)
@@ -1852,6 +1852,12 @@ type journalTestFile struct {
 	closed bool
 }
 
+var syncJournalTestFile = (*os.File).Sync
+
+func openJournalTestFile(name string, flag int, perm os.FileMode) (journalFile, error) {
+	return (&journalFiles{}).open(name, flag, perm)
+}
+
 func (fs *journalFiles) open(name string, flag int, perm os.FileMode) (journalFile, error) {
 	file, err := os.OpenFile(name, flag, perm&^0o111)
 	if err != nil {
@@ -1959,7 +1965,7 @@ func (f *journalTestFile) Sync() error {
 		fs.failSyncOf, fs.failedOf = "", true
 		return errors.New("the disk refused the sync")
 	}
-	if err := f.File.Sync(); err != nil {
+	if err := syncJournalTestFile(f.File); err != nil {
 		return err
 	}
 	info, err := f.File.Stat()

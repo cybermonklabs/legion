@@ -528,7 +528,7 @@ func (f captureFailingFile) Sync() error {
 		f.owner.failed.Add(1)
 		return errors.New("the disk refused the sync")
 	}
-	return f.File.Sync()
+	return syncJournalTestFile(f.File)
 }
 
 func TestCaptureHoldsTheResponseWhileTheJournalCannotRecordIt(t *testing.T) {
