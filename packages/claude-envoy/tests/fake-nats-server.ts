@@ -6,9 +6,6 @@ interface Client {
   readonly subscriptions: Map<string, string>
 }
 
-/** proofHolds says whether a CONNECT's sig is a DPoP proof this server should admit: signed by the
- * key it carries, over this server's nonce, naming the connect it is sent on, and bound to the
- * CONNECT's own access token. It is undefined when the CONNECT carries no signature. */
 async function proofHolds(
   frame: Record<string, unknown>,
   nonce: string | undefined,
@@ -90,8 +87,6 @@ export class FakeNatsServer {
   readonly unsubscribed: string[] = []
   readonly published: PublishedFrame[] = []
   readonly connects: Record<string, unknown>[] = []
-  /** One entry per CONNECT, in its order: whether its DPoP proof holds, or undefined when the
-   * CONNECT carries no signature. Each entry resolves once the proof is checked. */
   readonly signatures: Promise<boolean | undefined>[] = []
   readonly connectPorts: number[] = []
   connections = 0
