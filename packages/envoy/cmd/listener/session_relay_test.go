@@ -3326,13 +3326,13 @@ func TestEachRelayRunNamesItsFirstUnresolvedCICopyReference(t *testing.T) {
 
 func TestTheRelaysNameTheMissingCICopiesOnceAMinuteForEverySession(t *testing.T) {
 	t.Parallel()
-	missing := bus.MissingStore(cievidence.CopiesStream, true, false, natsgo.ErrStreamNotFound)
 	for _, row := range []struct {
 		name  string
 		cause error
 		want  []int
 	}{
-		{"the stream is missing", missing, []int{2, 0, 1, 0, 1}},
+		{"the stream is missing and an operator step makes it", bus.MissingStore(cievidence.CopiesStream, true, false, natsgo.ErrStreamNotFound), []int{2, 0, 1, 0, 1}},
+		{"the stream is missing with the variable unset", bus.MissingStore(cievidence.CopiesStream, false, false, natsgo.ErrStreamNotFound), []int{2, 0, 1, 0, 1}},
 		{"the read timed out", context.DeadlineExceeded, []int{2, 0, 0, 0, 0}},
 	} {
 		t.Run(row.name, func(t *testing.T) {

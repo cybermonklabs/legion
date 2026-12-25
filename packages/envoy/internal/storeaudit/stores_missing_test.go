@@ -33,15 +33,14 @@ func missingAloneStores(t testing.TB, list storesites.List, name string) []strin
 // eachNeededStoreMissingAloneIsNamed runs, in build b, the process's run of store missing alone,
 // one of missingAloneStores: a run on an account of its own that holds the stores the process needs
 // but that one, and each store it probes without needing as production's hub holds it (fillNeeded),
-// started and restarted. The process with the variable writes no store; in the untagged pass it
-// requests the store and writes a line in its own output that names the store with the message of
-// its maker's repair; in the storeaudit pass it reaches a site of the store. Each start runs on for
-// holdAfterNaming once that line is there. The run drives only the events that reach the store
+// started and restarted. The process with the variable writes no store, and each start writes a line
+// that names the store with the message of its maker's repair (unnamedStarts) and, where it does not
+// end by itself, runs on for holdAfterNaming once that line is there (shortHolds). In the untagged
+// pass the process requests the store, and in the storeaudit pass it reaches a site of it. The run drives only the events that reach the store
 // where no open of it comes at the start, under the release's grant alone. It reads the readiness
 // probe only where the store opens after readiness alone: then the hub holds every store the
 // process needs at its start, and where one opens at the start, the process may stop. In the
-// untagged pass, where the store is no copied bucket and its lack does not hold the start
-// (startWaitsFor), each start serves, runs on for two log periods from its serving point and names
+// untagged pass, where the store is no copied bucket and a start serves without it (startNeeds), each start serves, runs on for two log periods from its serving point and names
 // the store at least twice from there (repeatProblems).
 func eachNeededStoreMissingAloneIsNamed(t testing.TB, name, store string, b build) {
 	t = late{t}
@@ -65,7 +64,7 @@ func eachNeededStoreMissingAloneIsNamed(t testing.TB, name, store string, b buil
 	r.until, r.untilHold = named, hold
 	r.unread = openedAtStart(list, name, settings, store)
 	r.repeats = b == untagged && !slices.Contains(copiedBuckets(list), strings.TrimPrefix(store, "KV_"))
-	r.mustServe = r.repeats && !slices.Contains(startWaitsFor, store)
+	r.mustServe = r.repeats && !slices.Contains(startNeeds, store)
 	if r.unread && !r.mustServe {
 		r.serving = r.window(list)
 	}
@@ -85,6 +84,9 @@ func eachNeededStoreMissingAloneIsNamed(t testing.TB, name, store string, b buil
 	res := c.execute(t, list, acc, r, fill)
 	judgeRun(t, res)
 	judgeNoWrites(t, res)
+	for _, problem := range slices.Concat(unnamedStarts(res, only), shortHolds(res.Starts, hold)) {
+		t.Errorf("%s %s on the hub that lacks %s: %s", name, b, store, problem)
+	}
 	if b == storeaudit {
 		if !slices.ContainsFunc(slices.Collect(maps.Keys(res.reached)), func(site storesites.SiteKey) bool { return site.Store == store }) {
 			t.Errorf("%s %s on the hub that lacks %s reached no site of it; the records on it:\n%s", name, b, store, recordsOn(res.records, store))
@@ -99,15 +101,23 @@ func eachNeededStoreMissingAloneIsNamed(t testing.TB, name, store string, b buil
 	if !slices.ContainsFunc(res.Requested, func(request string) bool { return strings.HasSuffix(request, " "+store) }) {
 		t.Errorf("%s %s on the hub that lacks %s requested nothing on it, so it never reached the store", name, b, store)
 	}
-	if !slices.ContainsFunc(res.Waited, func(line string) bool { return namesMissing(line, only) }) {
-		t.Errorf("%s %s on the hub that lacks %s wrote no line that names it with the message of its maker's repair %q; its lines that name a store:\n%s",
-			name, b, store, only[store], strings.Join(res.Waited, "\n"))
-	}
 }
 
-// startWaitsFor are the stores, copied buckets aside, whose lack holds a listener's start or ends
-// Dispatch's: a process serves without each other store its missing-alone runs lack.
-var startWaitsFor = []string{"ENVOY_NOTIFICATIONS", "ENVOY_CI_EVENTS", "KV_envoy_dpop_proofs"}
+// shortHolds are the starts that ran until the rig stopped them, less than hold after the line that
+// named the missing store: a create on a later try of the open would not show there.
+func shortHolds(starts []startReport, hold time.Duration) []string {
+	var problems []string
+	for i, start := range starts {
+		if !start.Exited && start.namingHold < hold {
+			problems = append(problems, fmt.Sprintf("start %d ran on %s after it named the missing store, less than %s, two retry intervals of its open", i+1, start.namingHold, hold))
+		}
+	}
+	return problems
+}
+
+// startNeeds are the stores, copied buckets aside, without which a start serves no point: it waits
+// for the store or ends. It serves without each other store its missing-alone runs lack.
+var startNeeds = []string{"ENVOY_NOTIFICATIONS", "ENVOY_CI_EVENTS", "KV_envoy_dpop_proofs"}
 
 // repeatProblems are the starts that served without store and ran on for less than two log periods
 // from there, or named it fewer than twice there: a wait that names its store once is silent while

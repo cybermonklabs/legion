@@ -231,10 +231,11 @@ type startReport struct {
 	ReadinessRead bool `json:"readiness_read"`
 	// ReadinessReads is how many readiness reads the start made, and FirstRead and LastRead when
 	// the first and the last began, so a reader sees the span the reads cover.
-	ReadinessReads int             `json:"readiness_reads"`
-	FirstRead      string          `json:"first_readiness_read,omitempty"`
-	LastRead       string          `json:"last_readiness_read,omitempty"`
-	NamingHold     string          `json:"naming_hold,omitempty"`
+	ReadinessReads int    `json:"readiness_reads"`
+	FirstRead      string `json:"first_readiness_read,omitempty"`
+	LastRead       string `json:"last_readiness_read,omitempty"`
+	NamingHold     string `json:"naming_hold,omitempty"`
+	namingHold     time.Duration
 	Retries        []retryProgress `json:"retries_after_naming,omitempty"`
 	Exited         bool            `json:"exited_before_stop"`
 	ExitCode       int             `json:"exit_code"`
@@ -467,10 +468,11 @@ func (c *cluster) execute(t testing.TB, list storesites.List, acc *runAccount, r
 			})
 		}
 		if r.repeats && served.IsZero() && !s.exited() && l.serves(s) {
-			t.Errorf("%s start %d serves on the hub that lacks %s, a store the rig takes each start to wait for (startWaitsFor)", r.process.Name, i+1, r.lacks)
+			t.Errorf("%s start %d serves on the hub that lacks %s, a store the rig takes no start to serve without (startNeeds)", r.process.Name, i+1, r.lacks)
 		}
 		if !namedAt.IsZero() {
-			report.NamingHold = time.Since(namedAt).Round(time.Millisecond).String()
+			report.namingHold = time.Since(namedAt)
+			report.NamingHold = report.namingHold.Round(time.Millisecond).String()
 		}
 		if recreating != nil {
 			res.Events = append(res.Events, "ci-state-recreated: "+recreating.join(t))

@@ -5,11 +5,14 @@ body: |-
   passes of each periodic loop that can send a JetStream request, between two tries of each retry
   loop of that work, between two lines that name a missing store, and of the listener relay's
   redelivery of a CI copy reference it cannot resolve and Dispatch's outbox and delivery relay
-  retries. A shorter period stays as it is, and no TTL, deadline, window, lookback or failure threshold counted from a period changes: the CI reconciles' pass bounds, the delivery
-  reconcile's CI-results window, CI repair deadline and owed-delivery backoff, the merge window's
-  hourly complete read and its reads of an unanswered mergeable, the relay's give-up of a role
-  receipt and the listener's self-health restart keep production's periods. Unset or empty changes nothing; any other value refuses the start naming
-  the setting, and a process started with one set logs a warning that names it and its value.
+  retries. A shorter period stays as it is, and no TTL, deadline, window, lookback or failure
+  threshold counted from a period changes: the CI reconciles' pass bounds, the delivery reconcile's
+  CI-results window, CI repair deadline and owed-delivery backoff, the merge window's hourly
+  complete read, the relay's give-up of a role receipt and the listener's self-health restart keep
+  production's periods. The merge window reads an unanswered mergeable again at each pass, so more
+  often under a cap, and stops when it would without one. Unset or empty changes nothing; any other
+  value refuses the start naming the setting, and a process started with one set logs a warning that
+  names it and its value.
   A listener that restarts a session's relay names an unresolved CI copy reference again on the new
   run's first one.
 time: 2026-12-24T12:00:00Z

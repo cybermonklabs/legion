@@ -50,7 +50,8 @@ const (
 // serving start that exits before the target stops it fails, and so does an untagged start that
 // does not serve on a hub that holds every store its process needs at its start, and an untagged
 // first-hub run that never requests a store it needs; a line a start writes once the rig signalled
-// it to stop names no store; a missing-store hold needs two persisted retries, or two redeliveries
+// it to stop names no store, and only a line that says a store is missing names it as missing; each
+// start on a hub that lacks a store names it and runs on for the hold; a missing-store hold needs two persisted retries, or two redeliveries
 // of the relay's, after the naming line, each relay read at the time its member traced it; a kick
 // waits until every candidate has ended and fails naming one that never does, and each connection
 // it drops needs a reconnect line of its own name; a control needs a create or update a listed site
@@ -521,7 +522,7 @@ func TestTheAuditRequiresObservedRequestsAndCompleteRuns(t *testing.T) {
 			}
 		}
 	})
-	t.Run("a wait for a stream's leader names no missing store", func(t *testing.T) {
+	t.Run("only a line that says a store is missing names it so", func(t *testing.T) {
 		source, err := os.ReadFile(filepath.Join(moduleRoot, "internal", "bus", "start_wait.go"))
 		if err != nil {
 			t.Fatal(err)
@@ -533,8 +534,68 @@ func TestTheAuditRequiresObservedRequestsAndCompleteRuns(t *testing.T) {
 		waits := `time=2026-12-25T02:31:51.1Z level=WARN msg="` + leaderWait + `" stream=` + store + ` behind="the stream has no leader yet" retry_in=25ms`
 		missing := `time=2026-12-25T02:31:51.1Z level=WARN msg="merge state pass could not list the records" loop=merge-state error="` + store + notMadeByTheVariable + topologyJobRepair + ` (nats: bucket not found)"`
 		applied := `time=2026-12-25T02:31:51.1Z level=WARN msg="envoy nats kv bucket not applied yet, waiting" bucket=envoy_merge_state retry_in=25ms`
-		if got := waitedLines([]string{waits, missing, applied}, []string{store}); !slices.Equal(got, []string{missing, applied}) {
+		if got := waitedLines([]string{waits, missing, applied}, []string{store}, nil); !slices.Equal(got, []string{missing, applied}) {
 			t.Fatalf("the lines that name %s as missing or waited for are %q, want the last two of three", store, got)
+		}
+		list := register(t)
+		p := processNamed(t, list, storesites.WebhookListener)
+		messages := missingMessages(t, list, p.Name, productionRun(p, appliedHub, untagged, true).settings)
+		opened := func(bucket, cause string) string {
+			return `{"level":"ERROR","msg":"legion agent registry unavailable: could not open the ` + bucket + ` bucket (a missing grant is the usual cause)","bucket":"` + bucket + `","error":"` + cause + `"}`
+		}
+		const agents, sessions = "KV_legion_agents", "KV_envoy_sessions"
+		for _, row := range []struct {
+			name, line, store string
+			missing           bool
+		}{
+			{"an open that timed out, in a line that says a missing grant is the usual cause", opened("legion_agents", "context deadline exceeded"), agents, false},
+			{"an open that found the bucket missing", opened("legion_agents", agents+notMadeByTheVariable+topologyJobRepair+" (nats: bucket not found)"), agents, true},
+			{"a store whose row the process's table lacks, which names another repair", opened("legion_agents", agents+notMadeByTheVariable+sessionListenerRepair+" (nats: bucket not found)"), agents, true},
+			{"a copied bucket's own message", opened("envoy_sessions", sessions+": "+bus.ErrBucketMissing.Error()), sessions, true},
+			{"a copied bucket's open that timed out", opened("envoy_sessions", "context deadline exceeded"), sessions, false},
+		} {
+			if got := waitedLines([]string{row.line}, []string{row.store}, messages); len(got) > 0 != row.missing {
+				t.Errorf("%s: the lines that name %s as missing are %q, want one: %t", row.name, row.store, got, row.missing)
+			}
+		}
+	})
+	t.Run("each start on a hub that lacks a store names it, and runs on for the hold after that", func(t *testing.T) {
+		list := register(t)
+		p := processNamed(t, list, storesites.Dispatch)
+		messages := missingMessages(t, list, p.Name, productionRun(p, emptyHub, untagged, true).settings)
+		const store = "ENVOY_NOTIFICATIONS"
+		names := []string{`time=2026-12-25T11:16:36.267Z level=ERROR msg="dispatch: refusing the start" stream=` + store + ` error="` + messages[store].text + ` (nats: stream not found)"`}
+		other := []string{`time=2026-12-25T11:16:36.267Z level=INFO msg="dispatch: reads the stream" stream=` + store}
+		crashed := startReport{Exited: true, ExitCode: 2}
+		for _, row := range []struct {
+			name   string
+			waited [][]string
+			failed []string
+		}{
+			{"both starts name it", [][]string{names, names}, nil},
+			{"a restart that ended with no line", [][]string{names, nil}, []string{"start 2"}},
+			{"a first start whose lines say no store is missing", [][]string{other, names}, []string{"start 1"}},
+		} {
+			problems := unnamedStarts(&result{Starts: []startReport{crashed, crashed}, waitedEach: row.waited}, messages)
+			if !slices.EqualFunc(problems, row.failed, strings.HasPrefix) {
+				t.Errorf("%s: the judgment is %q, want one failure of each of %v", row.name, problems, row.failed)
+			}
+		}
+		const hold = 4 * time.Second
+		long, short := startReport{namingHold: hold}, startReport{namingHold: time.Second}
+		for _, row := range []struct {
+			name   string
+			starts []startReport
+			failed []string
+		}{
+			{"starts that ran on for it", []startReport{long, long}, nil},
+			{"a start stopped before it", []startReport{long, short}, []string{"start 2"}},
+			{"a start the rig saw no line of", []startReport{{}, long}, []string{"start 1"}},
+			{"a start that ended by itself", []startReport{{Exited: true}, long}, nil},
+		} {
+			if problems := shortHolds(row.starts, hold); !slices.EqualFunc(problems, row.failed, strings.HasPrefix) {
+				t.Errorf("%s: the judgment is %q, want one failure of each of %v", row.name, problems, row.failed)
+			}
 		}
 	})
 	t.Run("persisted retry evidence", func(t *testing.T) {

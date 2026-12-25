@@ -636,9 +636,9 @@ func judgeRequestsEachNeeded(t testing.TB, list storesites.List, res *result) {
 }
 
 // eachSwitchedProcessNamesAStoreOnTheEmptyHub: on a hub that holds no store, the process with the
-// variable writes no store, and in the untagged pass it stops or waits and a line of its output
-// names a store it needs with the message of that store's maker's repair (missingMessages), under
-// grant, in build b. The run lasts two retry intervals of each store it waits for (waitFloor). It
+// variable writes no store, and each start of it stops or waits and names a store it needs with the
+// message of that store's maker's repair (missingMessages), under grant, in build b: a start that
+// ends with no such line crashed rather than stopped. The run lasts two retry intervals of each store it waits for (waitFloor). It
 // reads no readiness probe: a process may stop on a hub that lacks a store it needs at its start.
 func eachSwitchedProcessNamesAStoreOnTheEmptyHub(t testing.TB, name, grant string, b build) {
 	t = late{t}
@@ -652,19 +652,27 @@ func eachSwitchedProcessNamesAStoreOnTheEmptyHub(t testing.TB, name, grant strin
 	res := c.execute(t, list, acc, r, fill)
 	judgeRun(t, res)
 	judgeNoWrites(t, res)
-	if b != untagged {
-		return
-	}
 	for i, start := range res.Starts {
 		if start.ServedAfter != "" {
 			t.Errorf("%s %s on the empty hub served its point at start %d, %s after it: it neither stopped nor waited", name, b, i+1, start.ServedAfter)
 		}
 	}
-	messages := missingMessages(t, list, name, r.settings)
-	if !slices.ContainsFunc(res.Waited, func(line string) bool { return namesMissing(line, messages) }) {
-		t.Errorf("%s %s on the empty hub named no store it needs with the message of its maker's repair %q; its lines that name a store:\n%s",
-			name, b, messages, strings.Join(res.Waited, "\n"))
+	for _, problem := range unnamedStarts(res, missingMessages(t, list, name, r.settings)) {
+		t.Errorf("%s %s on the empty hub: %s", name, b, problem)
 	}
+}
+
+// unnamedStarts are the starts of res none of whose lines names a store of messages with that
+// store's message.
+func unnamedStarts(res *result, messages map[string]missingMessage) []string {
+	var problems []string
+	for i, lines := range res.waitedEach {
+		if !slices.ContainsFunc(lines, func(line string) bool { return namesMissing(line, messages) }) {
+			problems = append(problems, fmt.Sprintf("start %d named no store it needs with the message of its maker's repair %q (exited by itself: %t, exit code %d); its lines that name a store:\n%s",
+				i+1, messages, res.Starts[i].Exited, res.Starts[i].ExitCode, strings.Join(lines, "\n")))
+		}
+	}
+	return problems
 }
 
 // theMakersMakeEveryNeededStore: on an account `envoy-infra buckets create`, the table's Apply and
@@ -684,13 +692,13 @@ func theMakersMakeEveryNeededStore(t testing.TB, name, grant string, b build) {
 		return
 	}
 	judgeRequestsEachNeeded(t, list, res)
-	needed := neededStores(list, name, r.settings)
+	needed, messages := neededStores(list, name, r.settings), missingMessages(t, list, name, r.settings)
 	for i, lines := range res.waitedEach {
 		stores := needed
 		if i == 0 {
 			stores = slices.DeleteFunc(slices.Clone(needed), func(store string) bool { return slices.Contains(res.remade, store) })
 		}
-		for _, line := range waitedLines(lines, stores) {
+		for _, line := range waitedLines(lines, stores, messages) {
 			t.Errorf("%s %s on the applied hub named a store it needs as missing or waited for at start %d: %s", name, b, i+1, line)
 		}
 	}
@@ -756,7 +764,7 @@ func waitedFor(out, store string, messages map[string]missingMessage) bool {
 	if message, ok := messages[store]; ok {
 		return slices.ContainsFunc(lines, func(line string) bool { return namesMissing(line, map[string]missingMessage{store: message}) })
 	}
-	return len(waitedLines(lines, []string{store})) > 0
+	return len(waitedLines(lines, []string{store}, nil)) > 0
 }
 
 // namesMissing is whether line names one of the stores of messages and holds that store's message
@@ -790,15 +798,29 @@ var waitWords = regexp.MustCompile(`(?i)\b(missing|waits?|waiting|waited|does no
 const leaderWait = "envoy nats stream has no leader yet, waiting"
 
 // waitedLines are the lines of named, lines that name a store, that name one of stores as missing or
-// waited for. A wait for the leader of a stream the hub holds (leaderWait) is neither.
-func waitedLines(named, stores []string) []string {
-	var names []string
-	for _, store := range stores {
-		names = append(names, namesOf(store)...)
+// waited for. A store with a message in messages is named so by the head of that message, whatever
+// repair follows it: a process whose table lacks the store's row names another repair than the
+// register's maker, and a line about another failure of an open can hold a word of waitWords. Any
+// other store is named so by such a word, but in a wait for the leader of a stream the hub holds
+// (leaderWait).
+func waitedLines(named, stores []string, messages map[string]missingMessage) []string {
+	names := func(line, store string) bool {
+		if len(namingLines(line, namesOf(store))) == 0 {
+			return false
+		}
+		message, ok := messages[store]
+		switch {
+		case !ok:
+			return waitWords.MatchString(line) && !strings.Contains(line, leaderWait)
+		case message.answered:
+			return strings.Contains(line, store+notMadeByTheVariable)
+		default:
+			return strings.Contains(line, message.text)
+		}
 	}
 	var lines []string
 	for _, line := range named {
-		if waitWords.MatchString(line) && !strings.Contains(line, leaderWait) && len(namingLines(line, names)) > 0 {
+		if slices.ContainsFunc(stores, func(store string) bool { return names(line, store) }) {
 			lines = append(lines, line)
 		}
 	}

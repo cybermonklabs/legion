@@ -2710,7 +2710,7 @@ func (r *relayRun) namesUnresolvedCopy(delivered uint64, giveBackFailed bool) bo
 
 func (m *sessionRelays) namesUnresolvedCopy(run *relayRun, delivered uint64, next time.Duration, err, nakErr error) bool {
 	repeat := false
-	if errors.Is(err, bus.ErrStreamNotMade) {
+	if errors.Is(err, nats.ErrStreamNotFound) {
 		m.missingCopiesMu.Lock()
 		repeat = m.missingCopies.Due(m.clk().Now(), next)
 		m.missingCopiesMu.Unlock()
