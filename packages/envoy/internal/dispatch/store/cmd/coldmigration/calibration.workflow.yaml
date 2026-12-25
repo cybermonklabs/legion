@@ -2,13 +2,13 @@
 #
 # It is the workflow of the cold migration's calibration (main.go's --calibrate, beside this file).
 # A scratch branch so named copies it to .github/workflows/cold-migration-calibration.yaml and
-# pushes; the push runs three jobs, each on a ubuntu-24.04-arm runner of its own, the class where
-# CI runs store_test (ci.yaml's test-arm64). Each builds the command as store_test is built, with
-# the race detector, and runs it against the PostgreSQL 18 server of //bazel/postgres:server, which
-# the store's tests get. Of the three runs, the one whose 20 s figure is the lowest sets the bound
-# (coldMigrationBound, cold_migration_time_test.go). The text stays here, outside .github/, so the
-# next cut repeats the calibration from it; the scratch branch and its copy never merge. No route
-# of ci.yaml runs on such a branch: its push trigger is the merge bot's branches alone.
+# pushes; the push runs three jobs, each on an ubuntu-24.04-arm runner of its own. Each builds the
+# command as store_test is built, with the race detector, and runs it against the PostgreSQL 18
+# server of //bazel/postgres:server, which the store's tests get. Of the three runs, the one whose
+# 20 s figure is the lowest sets the bound (coldMigrationBound, cold_migration_time_test.go). The
+# text stays here, outside .github/, so the next cut repeats the calibration from it; the scratch
+# branch and its copy never merge. No route of ci.yaml runs on such a branch: its push trigger is
+# the merge bot's branches alone.
 #
 # Its name is not CI: quality-report-post.yaml and release.yaml run on the completion of the
 # workflow named CI.
@@ -40,8 +40,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # Bazel, its remote cache and the host go as test-arm64's legs set them up
-      # (.github/ci-notes/ci-job-test-arm64.md).
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:

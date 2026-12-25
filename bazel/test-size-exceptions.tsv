@@ -927,7 +927,6 @@
 //packages/envoy/internal/dispatch/startup:startup_test	medium	moderate	-
 //packages/envoy/internal/dispatch/store/cmd/baseline:baseline_prove_test	medium	moderate	240
 //packages/envoy/internal/dispatch/store/cmd/baseline:baseline_test	medium	moderate	-
-//packages/envoy/internal/dispatch/store/cmd/coldmigration:coldmigration_test	medium	moderate	180
 //packages/envoy/internal/dispatch/store/dpopreplay:dpopreplay_test	medium	moderate	-
 //packages/envoy/internal/dispatch/store/peoplestore:peoplestore_test	medium	moderate	-
 //packages/envoy/internal/dispatch/store/projectowners:projectowners_test	medium	moderate	-

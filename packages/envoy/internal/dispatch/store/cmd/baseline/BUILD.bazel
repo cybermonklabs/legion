@@ -105,7 +105,6 @@ baseline_history(
 )
 
 # The proof builds every historical driver from the declared Git fixture and its Go module proxy.
-# It runs in every merge group, not on each pull request that reaches the store.
 # keep
 go_test_part(
     name = "baseline_prove_test",

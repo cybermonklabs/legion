@@ -15,8 +15,8 @@ const databaseURLEnv = "DISPATCH_TEST_DATABASE_URL"
 
 // coldMigrationBound is the most shared-buffer blocks a cold migration of the whole set may hit or
 // read: the 20 s figure of the calibration the store README records (coldmigration --calibrate),
-// rounded down to a whole thousand blocks. So a cold migration within it takes at most 20 s on the
-// runner class where CI runs store_test, at the cost a block of the calibration's slowest run, the
+// rounded down to a whole thousand blocks. So a cold migration within it takes at most 20 s on an
+// ubuntu-24.04-arm runner, the calibration's class, at the cost a block of its slowest run, the
 // one whose 20 s figure is the lowest. The count is the migration's work, not its time, so a loaded
 // machine leaves it about as it is: beside 32 busy loops on 16 CPUs it moved by under 3%
 // (build-cluster run 20261222T173911Z-492e4ef85236-d740).

@@ -24,8 +24,8 @@
 // With --calibrate in place of --bound, it takes the calibration a bound is set from (calibrate):
 // the time and the blocks of a cold migration of the set as built, and of a replay of the whole
 // set without its baselines, on two empty databases, and the figures they give. The workflow
-// calibration.workflow.yaml beside this file runs it on the runner class where CI runs the
-// store's tests. It exits 0 measured and 2 unmeasured. Only a calibration prints a time:
+// calibration.workflow.yaml beside this file runs it on ubuntu-24.04-arm runners, race-built as
+// the store's tests are. It exits 0 measured and 2 unmeasured. Only a calibration prints a time:
 // coldmigration_test's result is reused from a cache, and a time in a reused log describes no run.
 package main
 
