@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
@@ -1015,7 +1016,7 @@ func takeMergeOf(t *testing.T, rig checkRig, issue string, number int, mergeSHA 
 		number, issue, mergeSHA); err != nil {
 		t.Fatalf("record the merge of #%d: %v", number, err)
 	}
-	if err := store.Transact(t.Context(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(rig.engine.OpenFact(t.Context()), testpg.ForProject(rig.pool), "the test's merge take", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		stored, err := record.NewStore().Issue(ctx, tx, issue)
 		if err != nil || stored == nil {
 			return fmt.Errorf("read %s: %v", issue, err)
