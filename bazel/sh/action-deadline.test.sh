@@ -64,7 +64,6 @@ print_stamp='printf "%s\n" "${LEGION_ACTION_DEADLINE_MS:-unset}"'
 run_action() {
   local runner=$1 timeout=$2 pause=$3
   rm -f "$work/stamp" "$work/stderr" "$work/forking" "$work/setup-started"
-  launched=${EPOCHREALTIME/[.,]/}
   TEST_TIMEOUT=$timeout "$runner" -c '
     sleep "$1"
     printf "%s\n" "${EPOCHREALTIME/[.,]/}" >"$ACTION_DEADLINE_TEST_WORK/forking"
@@ -80,24 +79,33 @@ start_ms() {
   printf '%s\n' $((stamp - $1 * 1000 + 1000))
 }
 
-run_action "$work/runner/process-wrapper" 60 1
-start=$(start_ms 60)
-forking=$(($(<"$work/forking") / 1000))
-earliest=$((launched / 1000 - 1000))
-latest=$((forking - 1000 + 50))
-if ((start < earliest || start > latest)); then
-  fail "under process-wrapper the stamp counts from $start, want from the runner's start, between $earliest and $latest; test-setup.sh started at $(($(<"$work/setup-started") / 1000))"
-fi
-[ -z "$stderr" ] || fail "under process-wrapper test-path.sh wrote: $stderr"
+if ((BASH_VERSINFO[0] >= 5)) && [ -r /proc/uptime ] && [ -r "/proc/$$/stat" ]; then
+  launched=${EPOCHREALTIME/[.,]/}
+  run_action "$work/runner/process-wrapper" 60 1
+  start=$(start_ms 60)
+  forking=$(($(<"$work/forking") / 1000))
+  earliest=$((launched / 1000 - 1000))
+  latest=$((forking - 1000 + 50))
+  if ((start < earliest || start > latest)); then
+    fail "under process-wrapper the stamp counts from $start, want from the runner's start, between $earliest and $latest; test-setup.sh started at $(($(<"$work/setup-started") / 1000))"
+  fi
+  [ -z "$stderr" ] || fail "under process-wrapper test-path.sh wrote: $stderr"
 
-run_action "$bash" 60 1
-start=$(start_ms 60)
-forking=$(($(<"$work/forking") / 1000))
-started=$(($(<"$work/setup-started") / 1000))
-if ((start < forking - 1000 || start > started + 50)); then
-  fail "under an unknown runner the stamp counts from $start, want from test-setup.sh's start, between $((forking - 1000)) and $((started + 50))"
+  run_action "$bash" 60 1
+  start=$(start_ms 60)
+  forking=$(($(<"$work/forking") / 1000))
+  started=$(($(<"$work/setup-started") / 1000))
+  if ((start < forking - 1000 || start > started + 50)); then
+    fail "under an unknown runner the stamp counts from $start, want from test-setup.sh's start, between $((forking - 1000)) and $((started + 50))"
+  fi
+  [[ $stderr == 'test-path.sh: '* ]] || fail "under an unknown runner test-path.sh wrote '$stderr', want its warning"
+else
+  for runner in "$work/runner/process-wrapper" "$bash"; do
+    run_action "$runner" 60 0
+    [ "$stamp" = unset ] || fail "where test-path.sh cannot read a start (bash $BASH_VERSION, or /proc unreadable), under ${runner##*/} it exported the stamp $stamp, want none"
+    [ -z "$stderr" ] || fail "where test-path.sh cannot read a start (bash $BASH_VERSION, or /proc unreadable), under ${runner##*/} it wrote: $stderr"
+  done
 fi
-[[ $stderr == 'test-path.sh: '* ]] || fail "under an unknown runner test-path.sh wrote '$stderr', want its warning"
 
 LEGION_ACTION_DEADLINE_MS=1766246445123 run_action "$bash" 60 0
 [ "$stamp" = 1766246445123 ] || fail "with LEGION_ACTION_DEADLINE_MS=1766246445123 already set, as a test-path.sh that a test runs itself finds it, the test got $stamp, want 1766246445123 kept"

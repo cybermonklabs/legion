@@ -43,10 +43,10 @@ index ae93800..5e7698e 100644
          "wrap_test.go",
 diff --git a/go/tools/bzltestutil/actiondeadline.go b/go/tools/bzltestutil/actiondeadline.go
 new file mode 100644
-index 0000000..57031df
+index 0000000..1b22996
 --- /dev/null
 +++ b/go/tools/bzltestutil/actiondeadline.go
-@@ -0,0 +1,51 @@
+@@ -0,0 +1,61 @@
 +package bzltestutil
 +
 +import (
@@ -66,6 +66,13 @@ index 0000000..57031df
 +
 +func (d actionDeadline) Get() any { return d.Value.(flag.Getter).Get() }
 +
++func (d actionDeadline) String() string {
++	if d.Value == nil {
++		return "0s"
++	}
++	return d.Value.String()
++}
++
 +func (d actionDeadline) Set(value string) error {
 +	if err := d.Value.Set(value); err != nil {
 +		return err
@@ -77,12 +84,15 @@ index 0000000..57031df
 +	return d.Value.Set(left.String())
 +}
 +
-+// CapTimeoutAtActionDeadline ends go test's alarm no later than LEGION_ACTION_DEADLINE_MS, the
-+// epoch milliseconds that Legion's bazel/sh/test-path.sh exports 1 s before Bazel's TERM. Call it
-+// once the testing flags exist and before -test.timeout is set: it cuts the flag's value, and each
-+// value set to it later (from TEST_TIMEOUT, the command line or a TestMain), to what is left until
-+// then, to the millisecond, as it is set. An unset or empty variable sets no cap, and a value that
-+// is not decimal digits with no sign and no leading zero panics before a test runs.
++// CapTimeoutAtActionDeadline cuts go test's -test.timeout to what is left until
++// LEGION_ACTION_DEADLINE_MS, the epoch milliseconds that Legion's bazel/sh/test-path.sh exports 1 s
++// before Bazel's TERM. Call it once the testing flags exist and before -test.timeout is set: it
++// cuts the flag's value, and each value set to it later (from TEST_TIMEOUT, the command line or a
++// TestMain), as it is set, to the whole milliseconds left until then, or 1 ms where none are left.
++// Go starts the alarm in m.Run from the last value set, so a cut alarm comes up to the time between
++// that set and m.Run after the stamp, or 1 ms into m.Run where the stamp had passed at that set. An
++// unset or empty variable sets no cap, and a value that is not decimal digits with no sign and no
++// leading zero panics before a test runs.
 +func CapTimeoutAtActionDeadline() {
 +	value := os.Getenv(actionDeadlineVariable)
 +	if value == "" {
