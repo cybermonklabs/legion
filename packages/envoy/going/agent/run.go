@@ -56,7 +56,7 @@ func (w *worker) work() {
 	if w.run.CallLimit > 0 {
 		level.Calls = min(level.Calls, w.run.CallLimit)
 	}
-	if w.agent.config.Model.ID == "" && !w.plansChange() {
+	if w.agent.config.Model.ID == "" && !w.plansChange() && !w.runsPlan() {
 		w.end(agentwire.StateFailed, ReasonNoModel, nil)
 		return
 	}
@@ -83,7 +83,7 @@ func (w *worker) work() {
 		switch {
 		case errors.As(err, &refusal):
 			switch refusal.Code {
-			case agentwire.CodeStaleLease:
+			case agentwire.CodeStaleLease, agentwire.CodeRowWaits:
 				return
 			case agentwire.CodeGrantEnded:
 				reason := refusal.Reason
@@ -121,16 +121,20 @@ func (w *worker) budgetEnd(level Level) bool {
 }
 
 func (w *worker) answer(ctx context.Context, level Level) (state, reason string, offers []string, err error) {
+	runsPlan := w.runsPlan()
 	step := 1
 	for _, saved := range w.run.History {
 		step = max(step, saved.Step+1)
-		if saved.Kind == agentwire.StepModel && len(saved.Body) != 0 {
+		if !runsPlan && saved.Kind == agentwire.StepModel && len(saved.Body) != 0 {
 			var reply savedProse
 			if json.Unmarshal(saved.Body, &reply) == nil && (reply.Used.Calls > 0 || reply.Clarification) {
 				w.turn = reply.Used
 				return agentwire.StateDone, "", nil, nil
 			}
 		}
+	}
+	if runsPlan {
+		return agentwire.StateDone, "", nil, w.applyApprovedRows(ctx, step)
 	}
 	if w.plansChange() {
 		return w.planChange(ctx, level, step)
