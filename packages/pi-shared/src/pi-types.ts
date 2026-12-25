@@ -57,6 +57,7 @@ export interface SessionContext {
     readonly mode?: "soft" | "remote" | "snapcompact";
   }) => Promise<void>;
   readonly getAsyncJobSnapshot?: () => AsyncJobSnapshot | null;
+  readonly backgroundToolCall?: (toolCallId: string) => string | undefined;
   readonly getContextUsage?: () => ContextUsage | undefined;
   readonly ui: {
     readonly notify: (message: string, level: "info" | "warning") => void;

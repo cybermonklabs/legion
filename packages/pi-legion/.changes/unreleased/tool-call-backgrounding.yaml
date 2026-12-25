@@ -1,0 +1,5 @@
+kind: Changed
+body: |-
+  At its existing limit, the worker asks Oh My Pi once to move a running tool call to the background.
+  A moved call returns its job ID and reports completion through Oh My Pi.
+  A call that cannot move keeps running in the foreground, with one follow-up explaining why.

@@ -1634,6 +1634,9 @@ func TestATreeRolesShimIsToldToWarmTheWorkspacesCodegraphIndex(t *testing.T) {
 	if envOf(worker)["LEGION_WORKSPACE"] == "" {
 		t.Fatalf("the shim is told --warm-codegraph with no LEGION_WORKSPACE to warm; env %v", worker.Env)
 	}
+	if got := envOf(worker)["LEGION_OMP_WORKER_SETTINGS"]; got != "1" {
+		t.Errorf("the worker shim received LEGION_OMP_WORKER_SETTINGS=%q, want 1", got)
+	}
 	at := slices.Index(shim, "--stop-grace")
 	if at < 0 || at+1 >= len(shim) || shim[at+1] != r.terminationGrace.String() {
 		t.Fatalf("the shim runs as %v, want --stop-grace %s, the launcher's own", shim, r.terminationGrace)

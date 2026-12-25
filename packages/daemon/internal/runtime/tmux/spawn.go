@@ -61,8 +61,9 @@ var runtimeOwned = map[string]bool{
 	"LEGION_GH_OWNERS_DIR": true, "LEGION_GH_PATH": true,
 	"PI_SHELL_PREFIX": true, "PI_CONFIG_FILES": true,
 	ompsessions.StorageVariable: true, ompsessions.DSNFileVariable: true,
-	runtime.PersonTradeVariable: true,
-	leakguard.CheckerVar:        true,
+	runtime.PersonTradeVariable:  true,
+	runtime.OMPWorkerSettingsEnv: true,
+	leakguard.CheckerVar:         true,
 }
 
 var EmptiedGHVariables = []string{"GH_TOKEN", "GITHUB_TOKEN", "GH_HOST"}
@@ -214,6 +215,9 @@ func panePairs(spec runtime.SpawnSpec, in PaneInputs, files []runtime.SecretFile
 		}
 	}
 	add("LEGION_ROLE", string(spec.Role))
+	if spec.UsesOMPWorkerSettings() {
+		add(runtime.OMPWorkerSettingsEnv, "1")
+	}
 	add("LEGION_GENERATION", strconv.FormatUint(spec.Generation, 10))
 	add("LEGION_PROJECT", spec.Project)
 	add("LEGION_DAEMON_URL", in.DaemonURL)

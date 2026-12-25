@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/podsafety"
 	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/redact"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shim"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -81,6 +82,15 @@ func runWorkerShim(ctx context.Context, cmd *cobra.Command, given workerShimFlag
 	if err != nil {
 		redact.PrintRefusal(stderr, "legion worker-shim", err)
 		return 1
+	}
+	if shimwire.EnvValue(cfg.Env, runtime.OMPWorkerSettingsEnv) == "1" {
+		var cleanup func()
+		cfg.Env, cleanup, err = runtime.OMPWorkerSettings(cfg.Env)
+		if err != nil {
+			redact.PrintRefusal(stderr, "legion worker-shim", err)
+			return 1
+		}
+		defer cleanup()
 	}
 	cfg.Log = redact.Writer(stdout)
 	code, err := shim.Run(ctx, cfg)

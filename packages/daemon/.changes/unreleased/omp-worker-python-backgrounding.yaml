@@ -1,0 +1,3 @@
+kind: Changed
+body: |-
+  Oh My Pi issue roles in tmux and Kubernetes launch with Python auto-backgrounding enabled.

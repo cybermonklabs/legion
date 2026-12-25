@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
@@ -21,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/testbin"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -517,6 +519,96 @@ func TestWorkerShimStartsAPodsAgentOnTheBaselineAndAPanesAsBefore(t *testing.T) 
 		if err := testwait.Receive(t, "the daemon side to end", daemon); err != nil {
 			t.Fatalf("%s: the daemon side: %v", name, err)
 		}
+	}
+}
+
+//nolint:paralleltest // worker-shim sets the process logger and this case gives its child an isolated HOME.
+func TestWorkerShimEnablesPythonBackgroundingForOhMyPiWorkers(t *testing.T) {
+	omp := testbin.OMP(t)
+	dir := testbin.OMPDir(t)
+	home := filepath.Join(dir, "home")
+	testbin.OMPHome(t, omp, home)
+	t.Setenv("HOME", home)
+	t.Setenv("OMP_PROFILE", "legion")
+	t.Setenv("PI_PROFILE", "")
+	t.Setenv("PI_CODING_AGENT_DIR", "")
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "config"))
+	t.Setenv("XDG_DATA_HOME", filepath.Join(home, "data"))
+	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
+	for _, name := range podsafety.ScratchVariables {
+		t.Setenv(name, filepath.Join(dir, name))
+		if err := os.MkdirAll(filepath.Join(dir, name), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	socket := testtmp.Socket(t, "s")
+	listener, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	token := filepath.Join(dir, "token")
+	operator := filepath.Join(dir, "operator.yml")
+	for file, body := range map[string]string{
+		token:    "boot-token\n",
+		operator: "eval:\n  autoBackground:\n    enabled: false\n",
+	} {
+		if err := os.WriteFile(file, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PI_CONFIG_FILES", operator)
+	for _, tc := range []struct {
+		name      string
+		pod       bool
+		workerEnv string
+		want      bool
+	}{
+		{"pane worker", false, "1", true},
+		{"pod worker", true, "1", true},
+		{"pod controller", true, "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("LEGION_OMP_WORKER_SETTINGS", tc.workerEnv)
+			resultFile := filepath.Join(t.TempDir(), "result")
+			overlayFile := filepath.Join(t.TempDir(), "overlays")
+			const probe = `test -z "$LEGION_OMP_WORKER_SETTINGS" && "$1" config get eval.autoBackground.enabled --json > "$2" && printf %s "$PI_CONFIG_FILES" > "$3"`
+			args := []string{"legion", "worker-shim", "--connect", "unix://" + socket, "--boot-token-file", token}
+			if tc.pod {
+				args = append(args, "--pod-safety")
+			}
+			args = append(args, "--", "/bin/sh", "-c", probe, "probe", omp, resultFile, overlayFile)
+			daemon := acknowledgeHello(listener)
+			var stdout, stderr bytes.Buffer
+			if code := run(testwait.Context(t), args, &stdout, &stderr); code != 0 {
+				t.Fatalf("worker-shim exit %d: %s\n%s", code, stdout.String(), stderr.String())
+			}
+			if err := testwait.Receive(t, "the daemon side to end", daemon); err != nil {
+				t.Fatal(err)
+			}
+			raw, err := os.ReadFile(resultFile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var setting struct{ Value *bool }
+			if err := json.Unmarshal(raw, &setting); err != nil || setting.Value == nil || *setting.Value != tc.want {
+				t.Fatalf("the child's `omp config get` printed %q (%v), want %t", raw, err, tc.want)
+			}
+			overlays, err := os.ReadFile(overlayFile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			prefix, extra, added := strings.Cut(string(overlays), ":")
+			if prefix != operator || added != tc.want {
+				t.Fatalf("child PI_CONFIG_FILES = %q, want operator %s and additional overlay = %t", overlays, operator, tc.want)
+			}
+			if added {
+				if _, err := os.Stat(extra); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("the shim kept worker overlay %s after the child exited: %v", extra, err)
+				}
+			}
+			t.Logf("wrapped Oh My Pi printed %s", bytes.TrimSpace(raw))
+		})
 	}
 }
 

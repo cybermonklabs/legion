@@ -66,12 +66,6 @@ import type {
 import { everyRowSkills, roleSkills } from "@legion/pi-shared/role-skills";
 import { ACTIVITY_REPORT_BOUND_MS } from "@legion/pi-shared/session-activity";
 import { DEFAULT_STALL_LIMITS } from "@legion/pi-shared/stall-limits";
-import {
-  STALL_EXIT_CODE,
-  type StallCall,
-  type StallProcessTree,
-  type StallWatchdogProcesses,
-} from "@legion/pi-shared/stall-watchdog";
 import { answersNever } from "@legion/pi-shared/test/daemon-state";
 import { hostAgentRegistryMock, testAgentRoster } from "@legion/pi-shared/test/host-registry";
 import { deliveryFor } from "@legion/pi-shared/test/omp-harness";
@@ -108,14 +102,7 @@ import {
   CAPABILITY_TICK_MS,
 } from "../src/capability-schedule";
 import { classifySession } from "../src/classify";
-import { STALL_RESTART_MESSAGE } from "../src/stall-abort";
-import {
-  STALL_WATCH_ENTRY,
-  type StallEvidenceRecord,
-  type StallStepTranscript,
-  type StallWatchRecord,
-} from "../src/stall-evidence";
-import { stallExitsFile } from "../src/stall-exits";
+import { STALL_WATCH_ENTRY, type StallEvidenceRecord } from "../src/stall-evidence";
 import { settledInRealTime } from "../test/settled-in-real-time";
 import type legionEntryDefault from "./legion";
 import type {
@@ -123,7 +110,6 @@ import type {
   setLegionCapabilityBudgetsForTests as SetLegionCapabilityBudgetsForTests,
   setLegionCapabilityHostForTests as SetLegionCapabilityHostForTests,
   setLegionCapabilitySendTimeoutForTests as SetLegionCapabilitySendTimeoutForTests,
-  setLegionStallProcessesForTests as SetLegionStallProcessesForTests,
 } from "./legion";
 
 const PLUGIN_CONTRACT = daemonContract(pkg, import.meta.dir);
@@ -258,7 +244,6 @@ let setLegionBootstrapExitForTests: typeof SetLegionBootstrapExitForTests;
 let setLegionCapabilityBudgetsForTests: typeof SetLegionCapabilityBudgetsForTests;
 let setLegionCapabilityHostForTests: typeof SetLegionCapabilityHostForTests;
 let setLegionCapabilitySendTimeoutForTests: typeof SetLegionCapabilitySendTimeoutForTests;
-let setLegionStallProcessesForTests: typeof SetLegionStallProcessesForTests;
 
 const COLD_LOAD_GUARD_MS = 60_000;
 
@@ -277,7 +262,6 @@ beforeAll(async () => {
   setLegionCapabilityBudgetsForTests = legionEntry.setLegionCapabilityBudgetsForTests;
   setLegionCapabilityHostForTests = legionEntry.setLegionCapabilityHostForTests;
   setLegionCapabilitySendTimeoutForTests = legionEntry.setLegionCapabilitySendTimeoutForTests;
-  setLegionStallProcessesForTests = legionEntry.setLegionStallProcessesForTests;
   for (const key of environmentKeys) {
     if (key !== "HOME") delete process.env[key];
   }
@@ -385,7 +369,6 @@ afterEach(async () => {
   setLegionBootstrapExitForTests();
   setLegionCapabilityBudgetsForTests(undefined);
   setLegionCapabilitySendTimeoutForTests(undefined);
-  setLegionStallProcessesForTests(undefined);
   delete (globalThis as Record<symbol, unknown>)[LEGACY_LEGION_LOADED_KEY];
   testAgentRoster().splice(0);
   await Promise.all(
@@ -762,6 +745,7 @@ async function claimPane(options: {
   readonly agentsExposed?: boolean;
   readonly idle?: () => boolean;
   readonly abort?: () => void | Promise<void>;
+  readonly backgroundToolCall?: NonNullable<SessionContext["backgroundToolCall"]>;
   readonly register?: () => Response | Promise<Response>;
   readonly ready?: (attempt: number) => Response | Promise<Response>;
   readonly readyPosted?: () => void;
@@ -898,6 +882,9 @@ async function claimPane(options: {
     ...(options.asyncJobs === undefined ? {} : { getAsyncJobSnapshot: options.asyncJobs }),
     ...(options.idle === undefined ? {} : { isIdle: options.idle }),
     ...(options.abort === undefined ? {} : { abort: options.abort }),
+    ...(options.backgroundToolCall === undefined
+      ? {}
+      : { backgroundToolCall: options.backgroundToolCall }),
     setTimeout: (callback, delayMs) => {
       timers.push({ callback, delayMs });
     },
@@ -8876,601 +8863,153 @@ describe("the model fallback", () => {
 });
 
 describe("the stall watch the plugin's entry arms", () => {
-  const CODE = "while True:\n    pass\n";
   const stuckCall = {
     toolName: "eval",
     toolCallId: "toolu_stuck",
-    input: { code: CODE },
+    input: { code: "while True:\n    pass\n" },
   };
+  const nextCall = { ...stuckCall, toolCallId: "toolu_next" };
 
-  const shortLimits = (): void => {
+  beforeEach(() => {
     process.env.LEGION_STALL_CALL_BOUND_MS = "1";
     process.env.LEGION_STALL_CALL_GRACE_MS = "0";
     process.env.LEGION_STALL_STEP_MS = "0";
-  };
-
-  const tree: StallProcessTree = {
-    read: true,
-    processes: [
-      { pid: 11, command: "omp --mode rpc", startedAt: 1, state: "S", cpuMs: 10 },
-      {
-        pid: 12,
-        command: "/usr/bin/python3 -u /tmp/omp-python-runner-1.py",
-        startedAt: 2,
-        state: "R",
-        cpuMs: 20,
-        toolCallId: stuckCall.toolCallId,
-      },
-    ],
-  };
-
-  const fakeProcesses = (ended: StallCall[]): StallWatchdogProcesses => ({
-    tree: () => tree,
-    endCall: (call) => {
-      ended.push(call);
-      return 1;
-    },
   });
 
-  const records = (entries: readonly AppendedEntry[]): StallWatchRecord[] =>
-    entries
-      .filter((entry) => entry.customType === STALL_WATCH_ENTRY)
-      .map((entry) => entry.data as StallWatchRecord);
-
-  const sweeps = async (
-    intervals: readonly (() => void)[],
-    entries: readonly AppendedEntry[],
-    wanted: number
-  ): Promise<StallWatchRecord[]> => {
-    if (intervals.length === 0) throw new Error("this session armed no interval to sweep on");
-    for (const tick of intervals) tick();
-    return until(`the stall watch to have written ${wanted} records`, () => {
-      const written = records(entries);
-      return written.length >= wanted && written;
-    }).catch((error: unknown) => {
-      throw new Error(`${(error as Error).message}: it wrote ${JSON.stringify(records(entries))}`, {
-        cause: error,
-      });
-    });
-  };
-
-  const anHourPasses = (): void => {
+  const sweep = (pane: ClaimPane): void => {
     setSystemTime(new Date(Date.now() + 3_600_000));
-  };
-  afterEach(() => {
-    setSystemTime();
-  });
-
-  const callStarts = async (pane: ClaimPane, context = pane.context): Promise<void> => {
-    await hook(pane.handlers, "tool_call")(stuckCall, context);
-    await hook(pane.handlers, "tool_execution_start")(stuckCall, context);
-    anHourPasses();
-  };
-
-  // If this test fails because it is brittle, delete it.
-  test("the tool_call handler records the call's arguments and returns at once: it awaits nothing, blocks nothing and revises nothing", async () => {
-    shortLimits();
-    setLegionStallProcessesForTests(() => fakeProcesses([]));
-    const pane = await bootPane({
-      role: "implementer",
-      sessionId: "ses_stall_tool_call",
-    });
-
-    const toolCall = pane.handlersFor("tool_call").at(-1);
-    if (toolCall === undefined) throw new Error("the entry registered no tool_call handler");
-    const answer = toolCall(stuckCall, pane.context);
-    await hook(pane.handlers, "tool_execution_start")(
-      { toolName: "eval", toolCallId: stuckCall.toolCallId, args: {} },
-      pane.context
-    );
-    expect(await answer).toBeUndefined();
-    anHourPasses();
-
-    const { value: written } = await loggedWarnings(() => sweeps(pane.intervals, pane.entries, 1));
-    const evidence = written[0] as StallEvidenceRecord;
-    expect(evidence.kind).toBe("evidence");
-    expect(evidence.tool).toBe("eval");
-    expect(evidence.arguments).toContain('code="while True:');
-  });
-
-  test("a worker's session carries a stuck call up the whole ladder: the evidence, its own processes, the turn, then this process", async () => {
-    shortLimits();
-    const ended: StallCall[] = [];
-    setLegionStallProcessesForTests(() => fakeProcesses(ended));
-    let aborts = 0;
-    const pane = await bootPane({
-      role: "implementer",
-      sessionId: "ses_stall_ladder",
-      abort: () => {
-        aborts += 1;
-      },
-    });
-    await callStarts(pane);
-
-    const { value: ladder } = await loggedWarnings(async () => {
-      const first = await sweeps(pane.intervals, pane.entries, 2);
-      expect(first.map((record) => record.kind)).toEqual(["evidence", "step"]);
-      expect(ended.map((call) => call.toolCallId)).toEqual([stuckCall.toolCallId]);
-      await sweeps(pane.intervals, pane.entries, 3);
-      expect(aborts).toBe(1);
-      return sweeps(pane.intervals, pane.entries, 4);
-    });
-
-    expect(ladder.slice(1).map((record) => (record as StallStepTranscript).step)).toEqual([
-      "end-processes",
-      "abort-turn",
-      "exit-process",
-    ]);
-    const restart = pane.sentMessages.filter(
-      (message) => "customType" in message && message.customType === STALL_RESTART_MESSAGE
-    );
-    expect(restart).toHaveLength(1);
-    expect(restart[0]).toMatchObject({ content: expect.stringContaining(stuckCall.toolCallId) });
-    expect(pane.exits).toEqual([STALL_EXIT_CODE]);
-    const session = classifySession(process.env);
-    if (session.kind !== "phase-worker") throw new Error("expected a phase worker");
-    expect(
-      JSON.parse(await readFile(stallExitsFile(pane.stateDir, session), "utf8"))
-    ).toMatchObject({ exits: 1, who: "repo-43-implementer" });
-  });
-
-  test("a root architect's session sweeps on the same interval", async () => {
-    shortLimits();
-    const ended: StallCall[] = [];
-    setLegionStallProcessesForTests(() => fakeProcesses(ended));
-    const pane = await bootPane({
-      role: "architect",
-      issue: "REPO-42",
-      sessionId: "ses_stall_architect",
-    });
-    await callStarts(pane);
-
-    const { value: written } = await loggedWarnings(() => sweeps(pane.intervals, pane.entries, 2));
-
-    expect(written.map((record) => record.kind)).toEqual(["evidence", "step"]);
-    expect((written[0] as StallEvidenceRecord).session).toBe("root-architect");
-    expect(ended.map((call) => call.toolCallId)).toEqual([stuckCall.toolCallId]);
-  });
-
-  test("the controller stops escalating at abort even if the host has not ended the call", async () => {
-    shortLimits();
-    const ended: StallCall[] = [];
-    setLegionStallProcessesForTests(() => fakeProcesses(ended));
-    const controller = await launchedController({ sessionId: "ses_stall_controller" });
-    const intervals: (() => void)[] = [];
-    let aborts = 0;
-    const context: SessionContext = {
-      ...controller.context("ses_stall_controller"),
-      abort: () => {
-        aborts += 1;
-      },
-      setInterval: (callback) => {
-        intervals.push(callback);
-      },
-    };
-    await hook(controller.handlers, "session_start")({}, context);
-
-    await hook(controller.handlers, "tool_call")(stuckCall, context);
-    await hook(controller.handlers, "tool_execution_start")(stuckCall, context);
-    anHourPasses();
-    const { value: written } = await loggedWarnings(() => sweeps(intervals, controller.entries, 2));
-
-    expect(written.map((record) => record.kind)).toEqual(["evidence", "step"]);
-    expect((written[0] as StallEvidenceRecord).session).toBe("controller");
-    expect(ended.map((call) => call.toolCallId)).toEqual([stuckCall.toolCallId]);
-
-    await sweeps(intervals, controller.entries, 3);
-    expect(aborts).toBe(1);
-    const restartIndex = controller.sentMessages.findIndex(
-      (message) => "customType" in message && message.customType === STALL_RESTART_MESSAGE
-    );
-    expect(restartIndex).toBeGreaterThanOrEqual(0);
-    expect(controller.sentMessageOptions[restartIndex]).toMatchObject({ triggerTurn: true });
-
-    const otherCall = { ...stuckCall, toolCallId: "toolu_other" };
-    await hook(controller.handlers, "tool_execution_start")(otherCall, context);
-    anHourPasses();
-    for (const tick of intervals) tick();
-    await until("the sweep to reach the next call", () =>
-      records(controller.entries).find((record) => record.toolCallId === otherCall.toolCallId)
-    );
-    expect(controller.exits).toEqual([]);
-    expect(
-      records(controller.entries)
-        .filter((record) => record.kind === "step" && record.toolCallId === stuckCall.toolCallId)
-        .map((record) => (record as StallStepTranscript).step)
-    ).toEqual(["end-processes", "abort-turn"]);
-  });
-
-  test("a `task` subagent's session arms no sweep and records nothing: its last step would end the worker with it", async () => {
-    shortLimits();
-    setLegionStallProcessesForTests(() => fakeProcesses([]));
-    const { childFile } = await createSubagentTranscriptPaths();
-    const pane = await bootPane({
-      role: "implementer",
-      sessionId: "ses_stall_subagent",
-      sessionFile: childFile,
-    });
-
-    await callStarts(pane);
-
-    expect(pane.intervals).toEqual([]);
-    expect(records(pane.entries)).toEqual([]);
-  });
-
-  test("a subagent's own call never reaches the worker's watch, whichever instance the host hands it to", async () => {
-    shortLimits();
-    const ended: StallCall[] = [];
-    setLegionStallProcessesForTests(() => fakeProcesses(ended));
-    const pane = await bootPane({ role: "implementer", sessionId: "ses_stall_parent" });
-    const subagent: SessionContext = { ...pane.context, agent: { kind: "sub" } };
-
-    await callStarts(pane, subagent);
+    if (pane.intervals.length === 0) throw new Error("the worker armed no intervals");
     for (const tick of pane.intervals) tick();
-    expect(records(pane.entries)).toEqual([]);
-
-    await hook(pane.handlers, "tool_call")(
-      { toolName: "task", toolCallId: "toolu_task", input: { prompt: "do the work" } },
-      pane.context
-    );
+  };
+  const startCall = async (pane: ClaimPane, call = stuckCall, context = pane.context) => {
+    const answer = await hook(pane.handlers, "tool_call")(call, context);
+    expect(answer).toBeUndefined();
     await hook(pane.handlers, "tool_execution_start")(
-      { toolName: "task", toolCallId: "toolu_task", args: {} },
-      pane.context
+      { toolName: call.toolName, toolCallId: call.toolCallId, args: {} },
+      context
     );
-    await hook(pane.handlers, "turn_end")(
-      { message: { role: "assistant", stopReason: "stop" } },
-      subagent
-    );
-    anHourPasses();
-    const { value: written } = await loggedWarnings(() => sweeps(pane.intervals, pane.entries, 2));
+  };
+  const records = (pane: ClaimPane) =>
+    pane.entries.filter((entry) => entry.customType === STALL_WATCH_ENTRY);
 
-    expect(written.map((record) => record.kind)).toEqual(["evidence", "step"]);
-    expect((written[0] as StallEvidenceRecord).tool).toBe("task");
-    expect(ended.map((call) => call.toolCallId)).toEqual(["toolu_task"]);
-  });
+  test.each(["implementer", "architect"] as const)(
+    "an overdue call in an %s session uses the host's job result without adding a notice",
+    async (role) => {
+      const attempted: string[] = [];
+      const pane = await bootPane({
+        role,
+        ...(role === "architect" ? { issue: "REPO-42" } : {}),
+        backgroundToolCall: (id) => {
+          attempted.push(id);
+          return "job-41";
+        },
+      });
+      await startCall(pane);
+      const sent = pane.sentMessages.length;
+      sweep(pane);
+      sweep(pane);
 
-  test("a subagent's run settling closes none of the worker's calls, so its stuck one is still judged", async () => {
-    shortLimits();
-    const ended: StallCall[] = [];
-    setLegionStallProcessesForTests(() => fakeProcesses(ended));
-    const pane = await bootPane({ role: "implementer", sessionId: "ses_stall_sub_agent_end" });
-    const subagent: SessionContext = { ...pane.context, agent: { kind: "sub" } };
-    await callStarts(pane);
+      expect(attempted).toEqual([stuckCall.toolCallId]);
+      expect(pane.sentMessages).toHaveLength(sent);
+      expect(records(pane)).toEqual([]);
+    }
+  );
 
-    await hook(pane.handlers, "agent_end")(
-      { messages: [{ role: "assistant", stopReason: "stop" }] },
-      subagent
-    );
-
-    const { value: written } = await loggedWarnings(() => sweeps(pane.intervals, pane.entries, 2));
-
-    expect(written.map((record) => [record.kind, record.toolCallId])).toEqual([
-      ["evidence", stuckCall.toolCallId],
-      ["step", stuckCall.toolCallId],
-    ]);
-    expect(ended.map((call) => call.toolCallId)).toEqual([stuckCall.toolCallId]);
-  });
-
-  test("a subagent's run cancelled on its own closes none of the worker's calls, so its stuck one is still judged", async () => {
-    shortLimits();
-    const ended: StallCall[] = [];
-    setLegionStallProcessesForTests(() => fakeProcesses(ended));
-    const pane = await bootPane({ role: "implementer", sessionId: "ses_stall_sub_message_end" });
-    const subagent: SessionContext = { ...pane.context, agent: { kind: "sub" } };
-    await callStarts(pane);
-
-    await hook(pane.handlers, "message_end")(
-      { message: { role: "assistant", stopReason: "aborted" } },
-      subagent
-    );
-
-    const { value: written } = await loggedWarnings(() => sweeps(pane.intervals, pane.entries, 2));
-
-    expect(written.map((record) => [record.kind, record.toolCallId])).toEqual([
-      ["evidence", stuckCall.toolCallId],
-      ["step", stuckCall.toolCallId],
-    ]);
-    expect(ended.map((call) => call.toolCallId)).toEqual([stuckCall.toolCallId]);
-  });
-
-  test("a subagent's `tool_call` is kept out of the worker's open calls, which the first rung counts", async () => {
-    shortLimits();
-    const ended: StallCall[] = [];
-    let openCalls: () => readonly StallCall[] = () => {
-      throw new Error("the entry armed no watch, so it built no process host");
-    };
-    setLegionStallProcessesForTests((deps) => {
-      openCalls = deps.openCalls;
-      return fakeProcesses(ended);
+  test("an older host gets one follow-up with the foreground reason and no abort or exit", async () => {
+    let aborts = 0;
+    const pane = await bootPane({
+      role: "implementer",
+      abort: () => {
+        aborts += 1;
+      },
     });
-    const pane = await bootPane({ role: "implementer", sessionId: "ses_stall_open_calls" });
-    const subagent: SessionContext = { ...pane.context, agent: { kind: "sub" } };
-    const openIds = (): string[] => openCalls().map((call) => call.toolCallId);
+    await startCall(pane);
+    const sent = pane.sentMessages.length;
+    await loggedWarnings(async () => {
+      sweep(pane);
+      sweep(pane);
+      sweep(pane);
+      await until("one transcript record for the overdue call", () => records(pane).length === 1);
+    });
 
-    await callStarts(pane);
-    expect(openIds()).toEqual([stuckCall.toolCallId]);
-
-    const subagentCall = { toolName: "eval", toolCallId: "toolu_sub", input: { code: "1 + 1" } };
-    await hook(pane.handlers, "tool_call")(subagentCall, subagent);
-    expect(openIds()).toEqual([stuckCall.toolCallId]);
-
-    await hook(pane.handlers, "tool_execution_start")(subagentCall, subagent);
-    await hook(pane.handlers, "tool_execution_end")({ toolCallId: "toolu_sub" }, subagent);
-    await hook(pane.handlers, "tool_result")(
-      { toolName: "eval", toolCallId: "toolu_sub", input: {}, details: {}, isError: false },
-      subagent
-    );
-    expect(openIds()).toEqual([stuckCall.toolCallId]);
+    expect(pane.sentMessages.slice(sent)).toEqual([
+      {
+        customType: "legion-stall-foreground",
+        display: true,
+        content: expect.stringContaining("this Oh My Pi version cannot move a running tool call"),
+      },
+    ]);
+    expect(pane.sentMessageOptions[sent]).toEqual({ deliverAs: "followUp", triggerTurn: false });
+    expect(records(pane).map((entry) => (entry.data as StallEvidenceRecord).arguments)).toEqual([
+      expect.stringContaining('code="while True:'),
+    ]);
+    expect(aborts).toBe(0);
+    expect(pane.exits).toEqual([]);
   });
 
-  test("a subagent's call ending closes none of the worker's, though a provider can give the two the same id", async () => {
-    shortLimits();
-    const ended: StallCall[] = [];
-    setLegionStallProcessesForTests(() => fakeProcesses(ended));
-    const pane = await bootPane({ role: "implementer", sessionId: "ses_stall_sub_close" });
-    const subagent: SessionContext = { ...pane.context, agent: { kind: "sub" } };
-    await callStarts(pane);
+  test("a task subagent's session arms no tool watch", async () => {
+    const { childFile } = await createSubagentTranscriptPaths();
+    const pane = await bootPane({ role: "implementer", sessionFile: childFile });
+    await startCall(pane);
+    expect(pane.intervals).toEqual([]);
+    expect(records(pane)).toEqual([]);
+  });
 
+  test("a subagent's events cannot open or close a worker's call even when the call IDs match", async () => {
+    const attempted: string[] = [];
+    const pane = await bootPane({
+      role: "implementer",
+      backgroundToolCall: (id) => {
+        attempted.push(id);
+        return "job-42";
+      },
+    });
+    const subagent: SessionContext = { ...pane.context, agent: { kind: "sub" } };
+    await startCall(pane, nextCall, subagent);
+    sweep(pane);
+    expect(attempted).toEqual([]);
+
+    await startCall(pane);
     await hook(pane.handlers, "tool_execution_end")({ toolCallId: stuckCall.toolCallId }, subagent);
     await hook(pane.handlers, "tool_result")(
-      { ...stuckCall, input: {}, details: {}, isError: false },
+      { ...stuckCall, details: {}, isError: false },
       subagent
     );
-
-    const { value: written } = await loggedWarnings(() => sweeps(pane.intervals, pane.entries, 2));
-
-    expect(written.map((record) => [record.kind, record.toolCallId])).toEqual([
-      ["evidence", stuckCall.toolCallId],
-      ["step", stuckCall.toolCallId],
-    ]);
-    expect(ended.map((call) => call.toolCallId)).toEqual([stuckCall.toolCallId]);
-  });
-
-  // If this test fails because it is brittle, delete it.
-  test("no step runs while the host reports the session idle, and a call that ended before the sweep is left alone", async () => {
-    shortLimits();
-    const ended: StallCall[] = [];
-    setLegionStallProcessesForTests(() => fakeProcesses(ended));
-    const idle = { answer: true };
-    const pane = await bootPane({
-      role: "implementer",
-      sessionId: "ses_stall_quiet",
-      idle: () => idle.answer,
-    });
-    await callStarts(pane);
-
-    for (const tick of pane.intervals) tick();
-    expect(records(pane.entries)).toEqual([]);
-
-    idle.answer = false;
-    await hook(pane.handlers, "tool_execution_end")(
-      { toolCallId: stuckCall.toolCallId },
-      pane.context
-    );
-    for (const tick of pane.intervals) tick();
-    expect(records(pane.entries)).toEqual([]);
-    expect(ended).toEqual([]);
-  });
-
-  test("the turn's end closes every call it held open, so a later sweep judges none of them", async () => {
-    shortLimits();
-    const ended: StallCall[] = [];
-    setLegionStallProcessesForTests(() => fakeProcesses(ended));
-    const pane = await bootPane({
-      role: "implementer",
-      sessionId: "ses_stall_turn_end",
-    });
-    await callStarts(pane);
-
-    await hook(pane.handlers, "turn_end")(
-      { message: { role: "assistant", stopReason: "aborted" } },
-      pane.context
-    );
-    for (const tick of pane.intervals) tick();
-
-    expect(records(pane.entries)).toEqual([]);
-    expect(ended).toEqual([]);
-  });
-
-  const openCallWaitingToBeSwept = async (pane: ClaimPane): Promise<void> => {
-    const open = { toolName: "eval", toolCallId: "toolu_open", input: { code: CODE } };
-    await hook(pane.handlers, "tool_call")(open, pane.context);
-    await hook(pane.handlers, "tool_execution_start")(open, pane.context);
-    anHourPasses();
-  };
-
-  test("a turn that merely ended closes the calls it held open, so the next sweep judges none of them", async () => {
-    shortLimits();
-    const ended: StallCall[] = [];
-    setLegionStallProcessesForTests(() => fakeProcesses(ended));
-    const pane = await bootPane({
-      role: "implementer",
-      sessionId: "ses_stall_turn_stop",
-    });
-    await callStarts(pane);
-
-    await hook(pane.handlers, "turn_end")(
-      { message: { role: "assistant", stopReason: "stop" } },
-      pane.context
-    );
-    await openCallWaitingToBeSwept(pane);
-
-    const { value: written } = await loggedWarnings(() => sweeps(pane.intervals, pane.entries, 2));
-
-    expect(written.map((record) => [record.kind, record.toolCallId])).toEqual([
-      ["evidence", "toolu_open"],
-      ["step", "toolu_open"],
-    ]);
-    expect(ended.map((call) => call.toolCallId)).toEqual(["toolu_open"]);
-  });
-
-  test("a run that settled with no turn end of its own closes them at `agent_end`", async () => {
-    shortLimits();
-    const ended: StallCall[] = [];
-    setLegionStallProcessesForTests(() => fakeProcesses(ended));
-    const pane = await bootPane({
-      role: "implementer",
-      sessionId: "ses_stall_agent_end",
-    });
-    await callStarts(pane);
-
-    await hook(pane.handlers, "agent_end")(
-      { messages: [{ role: "assistant", stopReason: "stop" }] },
-      pane.context
-    );
-    await openCallWaitingToBeSwept(pane);
-
-    const { value: written } = await loggedWarnings(() => sweeps(pane.intervals, pane.entries, 2));
-
-    expect(written.map((record) => [record.kind, record.toolCallId])).toEqual([
-      ["evidence", "toolu_open"],
-      ["step", "toolu_open"],
-    ]);
-    expect(ended.map((call) => call.toolCallId)).toEqual(["toolu_open"]);
-  });
-
-  test("a run that ends with the host going on closes them too, so no step is taken against the turn after it", async () => {
-    shortLimits();
-    const ended: StallCall[] = [];
-    setLegionStallProcessesForTests(() => fakeProcesses(ended));
-    const pane = await bootPane({
-      role: "implementer",
-      sessionId: "ses_stall_run_continues",
-    });
-    await callStarts(pane);
-
-    await hook(pane.handlers, "agent_end")(
-      { willContinue: true, messages: [{ role: "assistant", stopReason: "stop" }] },
-      pane.context
-    );
-    await openCallWaitingToBeSwept(pane);
-
-    const { value: written } = await loggedWarnings(() => sweeps(pane.intervals, pane.entries, 2));
-
-    expect(written.map((record) => [record.kind, record.toolCallId])).toEqual([
-      ["evidence", "toolu_open"],
-      ["step", "toolu_open"],
-    ]);
-    expect(ended.map((call) => call.toolCallId)).toEqual(["toolu_open"]);
-  });
-
-  test("a call that ends while its turn goes on leaves the book at its execution's end, so the sweep that follows judges it not at all", async () => {
-    shortLimits();
-    const ended: StallCall[] = [];
-    setLegionStallProcessesForTests(() => fakeProcesses(ended));
-    const pane = await bootPane({
-      role: "implementer",
-      sessionId: "ses_stall_execution_end",
-    });
-    await callStarts(pane);
-
-    await hook(pane.handlers, "tool_execution_end")(
-      { toolCallId: stuckCall.toolCallId },
-      pane.context
-    );
-    await openCallWaitingToBeSwept(pane);
-
-    const { value: written } = await loggedWarnings(() => sweeps(pane.intervals, pane.entries, 2));
-
-    expect(written.map((record) => [record.kind, record.toolCallId])).toEqual([
-      ["evidence", "toolu_open"],
-      ["step", "toolu_open"],
-    ]);
-    expect(ended.map((call) => call.toolCallId)).toEqual(["toolu_open"]);
-  });
-
-  test("a call whose result is delivered without an execution end leaves the book at that result", async () => {
-    shortLimits();
-    const ended: StallCall[] = [];
-    setLegionStallProcessesForTests(() => fakeProcesses(ended));
-    const pane = await bootPane({
-      role: "implementer",
-      sessionId: "ses_stall_tool_result",
-    });
-    await callStarts(pane);
-
-    await hook(pane.handlers, "tool_result")(
-      { ...stuckCall, input: {}, details: {}, isError: false },
-      pane.context
-    );
-    await openCallWaitingToBeSwept(pane);
-
-    const { value: written } = await loggedWarnings(() => sweeps(pane.intervals, pane.entries, 2));
-
-    expect(written.map((record) => [record.kind, record.toolCallId])).toEqual([
-      ["evidence", "toolu_open"],
-      ["step", "toolu_open"],
-    ]);
-    expect(ended.map((call) => call.toolCallId)).toEqual(["toolu_open"]);
-  });
-
-  test("an assistant message that ended aborted closes the calls of the turn it ended", async () => {
-    shortLimits();
-    const ended: StallCall[] = [];
-    setLegionStallProcessesForTests(() => fakeProcesses(ended));
-    const pane = await bootPane({
-      role: "implementer",
-      sessionId: "ses_stall_aborted_message",
-    });
-    await callStarts(pane);
-
+    await hook(pane.handlers, "turn_end")({}, subagent);
+    await hook(pane.handlers, "agent_end")({ messages: [] }, subagent);
     await hook(pane.handlers, "message_end")(
-      { message: { role: "assistant", stopReason: "aborted" } },
-      pane.context
+      {
+        message: { role: "assistant", stopReason: "aborted" },
+      },
+      subagent
     );
-    await openCallWaitingToBeSwept(pane);
-
-    const { value: written } = await loggedWarnings(() => sweeps(pane.intervals, pane.entries, 2));
-
-    expect(written.map((record) => [record.kind, record.toolCallId])).toEqual([
-      ["evidence", "toolu_open"],
-      ["step", "toolu_open"],
-    ]);
-    expect(ended.map((call) => call.toolCallId)).toEqual(["toolu_open"]);
+    sweep(pane);
+    expect(attempted).toEqual([stuckCall.toolCallId]);
   });
 
-  test("the session's shutdown closes the calls it had open, so nothing of it is judged after it", async () => {
-    shortLimits();
-    const ended: StallCall[] = [];
-    setLegionStallProcessesForTests(() => fakeProcesses(ended));
+  test.each([
+    ["tool_execution_end", { toolCallId: stuckCall.toolCallId }],
+    ["tool_result", { ...stuckCall, details: {}, isError: false }],
+    ["turn_end", { message: { role: "assistant", stopReason: "stop" } }],
+    ["agent_end", { messages: [] }],
+    ["agent_end", { willContinue: true, messages: [] }],
+    ["message_end", { message: { role: "assistant", stopReason: "aborted" } }],
+    ["session_shutdown", {}],
+    ["session_switch", {}],
+  ] as const)("%s retires an earlier call before the next sweep (%j)", async (event, input) => {
+    const attempted: string[] = [];
     const pane = await bootPane({
       role: "implementer",
-      sessionId: "ses_stall_shutdown",
+      backgroundToolCall: (id) => {
+        attempted.push(id);
+        return "job-43";
+      },
     });
-    await callStarts(pane);
-
-    await hook(pane.handlers, "session_shutdown")({}, pane.context);
-    await openCallWaitingToBeSwept(pane);
-
-    const { value: written } = await loggedWarnings(() => sweeps(pane.intervals, pane.entries, 2));
-
-    expect(written.map((record) => [record.kind, record.toolCallId])).toEqual([
-      ["evidence", "toolu_open"],
-      ["step", "toolu_open"],
-    ]);
-    expect(ended.map((call) => call.toolCallId)).toEqual(["toolu_open"]);
-  });
-
-  test("a session switch closes the calls the session it left had open", async () => {
-    shortLimits();
-    const ended: StallCall[] = [];
-    setLegionStallProcessesForTests(() => fakeProcesses(ended));
-    const pane = await bootPane({
-      role: "implementer",
-      sessionId: "ses_stall_switch",
-    });
-    await callStarts(pane);
-
-    await hook(pane.handlers, "session_switch")({}, pane.context);
-    await openCallWaitingToBeSwept(pane);
-
-    const { value: written } = await loggedWarnings(() => sweeps(pane.intervals, pane.entries, 2));
-
-    expect(written.map((record) => [record.kind, record.toolCallId])).toEqual([
-      ["evidence", "toolu_open"],
-      ["step", "toolu_open"],
-    ]);
-    expect(ended.map((call) => call.toolCallId)).toEqual(["toolu_open"]);
+    await startCall(pane);
+    await hook(pane.handlers, event)(input, pane.context);
+    await startCall(pane, nextCall);
+    sweep(pane);
+    expect(attempted).toEqual([nextCall.toolCallId]);
   });
 });
 

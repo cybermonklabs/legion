@@ -1,19 +1,14 @@
 import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { isLegionProjectToken, type LegionStepRole, roleToken, roleTopic } from "@legion/contracts";
-import type { LegionOwed, LegionStallStoppedRequest } from "@legion/contracts/legion-api";
+import type { LegionOwed } from "@legion/contracts/legion-api";
 import { messageFor } from "@legion/envoy-client/errors";
 import {
   EnvoyApiError,
   type KeyTakenResult,
   type PublishResult,
 } from "@legion/envoy-client/transport";
-import {
-  type OwedInput,
-  retryWhileDaemonRestarts,
-  routeNotServed,
-  withinBudget,
-} from "@legion/pi-shared/daemon-client";
+import type { OwedInput } from "@legion/pi-shared/daemon-client";
 import type { ClaimCapability } from "@legion/pi-shared/legion-phase-ops";
 import {
   type EnvoyPublish,
@@ -21,18 +16,13 @@ import {
   readOwedWithin,
 } from "@legion/pi-shared/phase-reminder";
 import type {
-  StallCall,
   StallEvidence,
   StallProcess,
   StallProcessTree,
   StallRule,
-  StallStep,
-  StallStop,
   StallTold,
   StallWatchdogLog,
-  StallWatchdogTeller,
 } from "@legion/pi-shared/stall-watchdog";
-import type { z } from "zod";
 import type { LegionSessionKind } from "./classify";
 
 const CLOCK_TICKS_PER_SECOND = 100;
@@ -319,26 +309,6 @@ export interface StallEvidenceRecord {
   readonly tree: StallEvidenceTree;
 }
 
-export interface StallStepTranscript {
-  readonly kind: "step";
-  readonly at: string;
-  readonly toolCallId: string;
-  readonly tool: string;
-  readonly step: StallStep;
-  readonly openMs: number;
-  readonly outcome: string;
-}
-
-export interface StallStoppedTranscript {
-  readonly kind: "stopped";
-  readonly at: string;
-  readonly toolCallId: string;
-  readonly tool: string;
-  readonly reason: string;
-}
-
-export type StallWatchRecord = StallEvidenceRecord | StallStepTranscript | StallStoppedTranscript;
-
 export interface StallSessionIdentity {
   readonly session: LegionSessionKind;
   readonly claim: ClaimCapability | undefined;
@@ -399,36 +369,26 @@ export function stallNoticeMessage(record: StallEvidenceRecord): string {
   return (
     `${who} has a \`${record.tool}\` call that has not returned: it has been running ${open} ` +
     `seconds, past the ${allowed} seconds ${allowance}. Its arguments: ${record.arguments}. ` +
-    `The worker is recovering it in steps, with ${tree}; the whole record is in this message's ` +
+    `The call remains in the foreground, with ${tree}. The whole record is in this message's ` +
     "payload and in the worker's own transcript."
   );
 }
 
 export type StallNotice =
   | { readonly kind: "topic"; readonly topic: string }
-  | { readonly kind: "daemon" }
   | { readonly kind: "none"; readonly why: string };
-
-export type StallStoppedReport = Readonly<
-  Omit<z.input<typeof LegionStallStoppedRequest>, "grantId">
->;
 
 export interface StallNoticeInput {
   readonly session: LegionSessionKind;
   readonly claim: ClaimCapability | undefined;
   readonly project: string | undefined;
   readonly owner: string | undefined;
-  readonly notice: "overdue" | "stopped";
 }
 
 export function stallNoticeTopic(input: StallNoticeInput): StallNotice {
   const { session, claim, project } = input;
-  if (session.kind === "controller") {
-    return {
-      kind: "none",
-      why: "the controller's own session is the owner, so its evidence is its transcript and its log",
-    };
-  }
+  if (session.kind === "controller")
+    return { kind: "none", why: "the controller's per-call deadline belongs to Oh My Pi" };
   if (session.kind === "not-legion")
     return { kind: "none", why: "this session is not a Legion role" };
   if (project === undefined || !isLegionProjectToken(project)) {
@@ -439,13 +399,10 @@ export function stallNoticeTopic(input: StallNoticeInput): StallNotice {
   }
   if (claim === undefined) return { kind: "none", why: "this session holds no claim yet" };
   if (session.kind === "root-architect") {
-    if (input.notice === "overdue") {
-      return {
-        kind: "none",
-        why: "a root architect's session recovers its own call and the daemon relaunches a process its ladder ends, so the daemon is told only once those steps stop short",
-      };
-    }
-    return { kind: "daemon" };
+    return {
+      kind: "none",
+      why: "the root architect is the owner and receives the notice in its own session",
+    };
   }
   const own = roleToken(project, claim.issue, claim.role);
   const treeArchitect = roleToken(project, claim.tree, "architect");
@@ -466,7 +423,6 @@ export interface StallTellerDeps {
   readonly project: string | undefined;
   readonly readOwed: (input: OwedInput, signal: AbortSignal) => Promise<LegionOwed>;
   readonly publisher: () => Promise<EnvoyPublish | undefined>;
-  readonly reportStopped: (claim: ClaimCapability, report: StallStoppedReport) => Promise<void>;
   readonly appendEntry: (customType: string, data: unknown) => void;
   readonly log: StallWatchdogLog;
   readonly owedBoundMs?: number;
@@ -498,7 +454,7 @@ const NOTICE_UNTOLD: NoticeSent = { ownerTold: false, resend: undefined };
 
 type NoticeTarget =
   | Extract<StallNotice, { kind: "none" }>
-  | (Extract<StallNotice, { kind: "topic" | "daemon" }> & { readonly claim: ClaimCapability });
+  | (Extract<StallNotice, { kind: "topic" }> & { readonly claim: ClaimCapability });
 
 function sameClaim(one: ClaimCapability, other: ClaimCapability): boolean {
   return (
@@ -509,11 +465,12 @@ function sameClaim(one: ClaimCapability, other: ClaimCapability): boolean {
   );
 }
 
-export function createStallTeller(deps: StallTellerDeps): StallWatchdogTeller {
+export function createStallTeller(deps: StallTellerDeps): {
+  readonly tellOverdue: (evidence: StallEvidence) => Promise<StallTold>;
+} {
   const told = new Map<string, StallTold>();
-  const stopsTold = new Set<string>();
 
-  const write = (record: StallWatchRecord): boolean => {
+  const write = (record: StallEvidenceRecord): boolean => {
     try {
       deps.appendEntry(STALL_WATCH_ENTRY, record);
       return true;
@@ -630,8 +587,7 @@ export function createStallTeller(deps: StallTellerDeps): StallWatchdogTeller {
     if (notice.kind !== "topic") {
       deps.log.warn("legion: nobody was told about this session's stuck tool call", {
         ...context,
-        why:
-          notice.kind === "none" ? notice.why : "only a stopped ladder goes to the daemon's route",
+        why: notice.why,
       });
       return NOTICE_UNTOLD;
     }
@@ -677,7 +633,7 @@ export function createStallTeller(deps: StallTellerDeps): StallWatchdogTeller {
     };
   };
 
-  const noticeFor = async (which: StallNoticeInput["notice"]): Promise<NoticeTarget> => {
+  const noticeFor = async (): Promise<NoticeTarget> => {
     const session = deps.session();
     const claim = deps.claim();
     const owner =
@@ -691,7 +647,6 @@ export function createStallTeller(deps: StallTellerDeps): StallWatchdogTeller {
         claim,
         project: deps.project,
         owner,
-        notice: which,
       });
     } catch (error) {
       return {
@@ -702,45 +657,6 @@ export function createStallTeller(deps: StallTellerDeps): StallWatchdogTeller {
     if (notice.kind === "none") return notice;
     if (claim === undefined) return { kind: "none", why: "this session holds no claim yet" };
     return { ...notice, claim };
-  };
-
-  const reportToDaemon = async (
-    claim: ClaimCapability,
-    report: StallStoppedReport,
-    untold: () => void
-  ): Promise<void> => {
-    const context = { toolCallId: report.toolCallId, tool: report.tool, stop: report.stop };
-    const sent = retryWhileDaemonRestarts(
-      "the stopped stall watch's report",
-      () => deps.reportStopped(claim, report),
-      { now: deps.now, ...(deps.sleep === undefined ? {} : { sleep: deps.sleep }) }
-    ).then(
-      () => true,
-      (error: unknown) => {
-        untold();
-        const predatesRoute = routeNotServed(error);
-        deps.log.warn(
-          "legion: the daemon did not take this session's stopped stall watch, so no alert was raised for it",
-          {
-            ...context,
-            error: messageFor(error),
-            ...(predatesRoute
-              ? {
-                  why: "the daemon predates the stall/stopped route: upgrade the daemon before this plugin, and roll this plugin back before the daemon",
-                }
-              : {}),
-          }
-        );
-        return false;
-      }
-    );
-    const boundMs = deps.owedBoundMs ?? OWED_READ_BOUND_MS;
-    if ((await withinBudget<boolean | "passed">(sent, boundMs, () => "passed")) === "passed") {
-      deps.log.warn(
-        "legion: the daemon has not yet taken this session's stopped stall watch; its report goes on",
-        { ...context, boundMs }
-      );
-    }
   };
 
   return {
@@ -765,7 +681,7 @@ export function createStallTeller(deps: StallTellerDeps): StallWatchdogTeller {
         tree: record.tree.read ? record.tree.processes.length : record.tree.reason,
       });
       const sent = await publishNotice(
-        await noticeFor("overdue"),
+        await noticeFor(),
         {
           message: stallNoticeMessage(record),
           payload: JSON.stringify(record),
@@ -777,72 +693,6 @@ export function createStallTeller(deps: StallTellerDeps): StallWatchdogTeller {
       told.set(toolCallId, answer);
       sent.resend?.(() => told.set(toolCallId, { evidenceWritten, ownerTold: true }));
       return answer;
-    },
-
-    recordStep: ({ call, step, openMs, outcome }) => {
-      write({
-        kind: "step",
-        at: new Date(deps.now()).toISOString(),
-        toolCallId: call.toolCallId,
-        tool: call.toolName,
-        step,
-        openMs,
-        outcome,
-      });
-      deps.log.warn("legion: the stall watch carried a stuck tool call one step", {
-        toolCallId: call.toolCallId,
-        tool: call.toolName,
-        step,
-        openMs,
-        outcome,
-      });
-    },
-
-    tellStopped: async (call: StallCall, stop: StallStop): Promise<void> => {
-      const { reason } = stop;
-      write({
-        kind: "stopped",
-        at: new Date(deps.now()).toISOString(),
-        toolCallId: call.toolCallId,
-        tool: call.toolName,
-        reason,
-      });
-      deps.log.warn("legion: the stall watch stopped short of a step", {
-        toolCallId: call.toolCallId,
-        tool: call.toolName,
-        reason,
-      });
-      const key = `${call.toolCallId}:${stop.kind}`;
-      if (stopsTold.has(key)) return;
-      stopsTold.add(key);
-      const target = await noticeFor("stopped");
-      if (target.kind === "daemon") {
-        await reportToDaemon(
-          target.claim,
-          {
-            toolCallId: call.toolCallId,
-            tool: call.toolName,
-            stop: stop.kind,
-            ...(stop.exits === undefined ? {} : { exits: stop.exits }),
-          },
-          () => stopsTold.delete(key)
-        );
-        return;
-      }
-      const claim = deps.claim();
-      const who = claim === undefined ? "A session" : `The ${claim.role} of ${claim.issue}`;
-      const sent = await publishNotice(
-        target,
-        {
-          message:
-            `${who} has a \`${call.toolName}\` call it cannot recover from on its own: ${reason}. ` +
-            "The evidence for the call is in that session's transcript.",
-          payload: JSON.stringify({ toolCallId: call.toolCallId, tool: call.toolName, reason }),
-          key: `legion-stall-stopped:${call.toolCallId}`,
-        },
-        { toolCallId: call.toolCallId, tool: call.toolName, reason }
-      );
-      sent.resend?.();
     },
   };
 }

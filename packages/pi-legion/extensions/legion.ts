@@ -26,7 +26,6 @@ import {
   LEGION_PLUGIN_LOADED_KEY,
   readEnvoyPluginInterface,
 } from "@legion/pi-shared/interface";
-import { mintClaimGrant } from "@legion/pi-shared/legion-phase-ops";
 import {
   createPhaseReminder,
   type EnvoyPublish,
@@ -58,11 +57,7 @@ import {
   sessionActivityRequest,
 } from "@legion/pi-shared/session-activity";
 import { stallLimits, stallSweepMs } from "@legion/pi-shared/stall-limits";
-import {
-  createStallWatchdog,
-  type StallWatchdog,
-  type StallWatchdogProcesses,
-} from "@legion/pi-shared/stall-watchdog";
+import { createStallWatchdog, type StallWatchdog } from "@legion/pi-shared/stall-watchdog";
 import { clearStartupTurn } from "@legion/pi-shared/startup-turn";
 import { subagentSessionCheck } from "@legion/pi-shared/subagent-session";
 import { markUpdateAnswered } from "@legion/pi-shared/update-answered";
@@ -99,10 +94,8 @@ import { SkillCollections, sessionSkills } from "../src/role-skills";
 import { sessionActivityPeriodMs } from "../src/session-activity-period";
 import { applySessionTitle, legionSessionTitle } from "../src/session-title";
 import { controllerProcess, daemonLaunchedController } from "../src/slack-channels";
-import { createStallAborter } from "../src/stall-abort";
 import { createStallTeller } from "../src/stall-evidence";
-import { createStallExits } from "../src/stall-exits";
-import { createStallProcesses, type StallProcessesDeps } from "../src/stall-recovery";
+import { recoverStalledCall } from "../src/stall-recovery";
 import { createLegionTool } from "../src/tools";
 import { createTurnOutcomeReporter } from "../src/turn-outcome";
 import {
@@ -129,13 +122,6 @@ let quitHost: (code: number) => Promise<void> | undefined = quitOmpHost;
 export function setLegionBootstrapExitForTests(hook?: (code: number) => never): void {
   exitProcess = hook ?? nativeExit;
   quitHost = hook === undefined ? quitOmpHost : () => undefined;
-}
-
-let stallProcessHost: (deps: StallProcessesDeps) => StallWatchdogProcesses = createStallProcesses;
-export function setLegionStallProcessesForTests(
-  host: ((deps: StallProcessesDeps) => StallWatchdogProcesses) | undefined
-): void {
-  stallProcessHost = host ?? createStallProcesses;
 }
 
 let capabilityHost: () => CapabilityHost = ompCapabilityHost;
@@ -393,52 +379,34 @@ export default function legionExtension(pi: PiApi): void {
   };
 
   let stallWatch: StallWatchdog | undefined;
-  const stallSweep = (): void => {
-    void stallWatch?.sweep();
-  };
-  const armStallWatch = (session: LegionSessionKind): void => {
-    const stateDir = requiredEnvironment(process.env, "LEGION_STATE_DIR");
+  const armStallWatch = (session: LegionSessionKind, context: SessionContext): void => {
+    const { tellOverdue } = createStallTeller({
+      now: Date.now,
+      session: () => session,
+      claim: paneClaim,
+      project: process.env.LEGION_PROJECT,
+      readOwed: (input, signal) => roleDaemon().owed(input, { signal }),
+      publisher,
+      appendEntry: (customType, data) => pi.appendEntry(customType, data),
+      log: logger,
+    });
     stallWatch = createStallWatchdog({
       now: Date.now,
       limits,
       isIdle: () => paneContext?.isIdle?.() ?? false,
-      processes: stallProcessHost({
-        sessionFile: () => {
-          const file = paneContext?.sessionManager.getSessionFile();
-          return file?.endsWith(".jsonl") === true ? file : undefined;
-        },
-        openCalls: () => stallWatch?.openCalls() ?? [],
-        backgroundJobs: () => paneContext?.getAsyncJobSnapshot?.()?.running ?? [],
-        log: logger,
-      }),
-      teller: createStallTeller({
-        now: Date.now,
-        session: () => session,
-        claim: paneClaim,
-        project: process.env.LEGION_PROJECT,
-        readOwed: (input, signal) => roleDaemon().owed(input, { signal }),
-        publisher,
-        reportStopped: async (claim, report) => {
-          const daemon = roleDaemon();
-          const grantId = await mintClaimGrant(daemon, claim);
-          await daemon.stallStopped({ grantId, ...report });
-        },
-        appendEntry: (customType, data) => pi.appendEntry(customType, data),
-        log: logger,
-      }),
-      aborter: createStallAborter({
-        context: () => paneContext,
-        sendMessage: (message, options) => pi.sendMessage(message, options),
-      }),
-      exits:
-        session.kind === "controller"
-          ? undefined
-          : {
-              counter: createStallExits({ stateDir, session, now: Date.now, log: logger }),
-              exitProcess: (code) => exitProcess(code),
-            },
+      onOverdue: (call, overdue) => {
+        recoverStalledCall({
+          context: paneContext ?? context,
+          call,
+          overdue,
+          sendMessage: (message, options) => pi.sendMessage(message, options),
+          tellOverdue,
+          log: logger,
+        });
+      },
       log: logger,
     });
+    context.setInterval(() => stallWatch?.sweep(), stallSweepMs(limits));
   };
 
   const subagentEvent = (context: SessionContext): boolean => context.agent?.kind === "sub";
@@ -523,8 +491,7 @@ export default function legionExtension(pi: PiApi): void {
       logger.error(refusal);
       exitProcess(1);
     }
-    armStallWatch(session);
-    context.setInterval(stallSweep, stallSweepMs(limits));
+    if (session.kind !== "controller" && limits.callBoundMs > 0) armStallWatch(session, context);
     registerLegionTool();
     await activateLegionTool();
     if (session.kind === "controller") {

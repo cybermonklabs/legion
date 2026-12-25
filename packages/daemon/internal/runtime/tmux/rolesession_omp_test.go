@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/podsafety"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/testbin"
 )
 
@@ -25,7 +26,8 @@ func TestEveryRolesOhMyPiHasAsyncAndAutoBackgroundOnInAPodAndInAPane(t *testing.
 	}
 	operator, roleOverlay := filepath.Join(dir, "operator.yml"), filepath.Join(dir, "role.yml")
 	for file, body := range map[string]string{
-		operator:    "compaction:\n  remoteEndpoint: https://operator.example/compact\n",
+		operator: "compaction:\n  remoteEndpoint: https://operator.example/compact\n" +
+			"eval:\n  autoBackground:\n    enabled: false\n",
 		roleOverlay: "retry:\n  modelFallback: true\n",
 	} {
 		if err := os.WriteFile(file, []byte(body), 0o600); err != nil {
@@ -76,7 +78,7 @@ func TestEveryRolesOhMyPiHasAsyncAndAutoBackgroundOnInAPodAndInAPane(t *testing.
 		for layout, environment := range map[string]func(*testing.T) []string{
 			"a pod": func(t *testing.T) []string {
 				t.Helper()
-				return podsafety.Apply(append(append([]string{}, bare...), "PI_CONFIG_FILES="+wantOverlays))
+				return append(podsafety.Apply(append(append([]string{}, bare...), "PI_CONFIG_FILES="+wantOverlays)), "TMPDIR="+dir)
 			},
 			"a pane": func(t *testing.T) []string {
 				t.Helper()
@@ -93,13 +95,36 @@ func TestEveryRolesOhMyPiHasAsyncAndAutoBackgroundOnInAPodAndInAPane(t *testing.
 				if got := named(env, "PI_CONFIG_FILES"); got != wantOverlays {
 					t.Errorf("the %s's PI_CONFIG_FILES in %s = %q, want %q: Legion names no settings overlay of its own", role, layout, got, wantOverlays)
 				}
+				if layout == "a pane" {
+					got := named(env, "LEGION_OMP_WORKER_SETTINGS") == "1"
+					if want := role != claim.RoleController; got != want {
+						t.Errorf("the %s pane told the shim to add worker settings = %t, want %t", role, got, want)
+					}
+				}
+				if spec.UsesOMPWorkerSettings() {
+					var cleanup func()
+					var err error
+					env, cleanup, err = runtime.OMPWorkerSettings(env)
+					if err != nil {
+						t.Fatal(err)
+					}
+					t.Cleanup(cleanup)
+					if got := named(env, "PI_CONFIG_FILES"); !strings.HasPrefix(got, wantOverlays+":") {
+						t.Fatalf("the worker overlay displaced the operator's or role's overlays: %q", got)
+					}
+				}
 				for _, key := range keys {
 					got := read(t, key, env)
 					if !got || got != noOverlay[key] {
-						t.Errorf("the %s's Oh My Pi in %s reads %s %v, and the same binary under HOME and PATH alone reads it %v: want it on, as the pin answers with no overlay of Legion's",
+						t.Errorf("the %s's Oh My Pi in %s reads %s %v, and the same binary under HOME and PATH alone reads it %v: want the pinned default",
 							role, layout, key, got, noOverlay[key])
 					}
 				}
+				python := read(t, "eval.autoBackground.enabled", env)
+				if want := role != claim.RoleController; python != want {
+					t.Errorf("the %s's Oh My Pi in %s reads eval.autoBackground.enabled = %t, want %t", role, layout, python, want)
+				}
+				t.Logf("Oh My Pi reads eval.autoBackground.enabled = %t", python)
 			})
 		}
 	}

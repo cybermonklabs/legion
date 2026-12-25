@@ -120,10 +120,12 @@ go_test(
         "LEGION_TEST_STANDIN_LEGION": "$(rlocationpath //packages/daemon/cmd/legion:legion_test_nonetwork)",
         "LEGION_TEST_STANDIN_OMP": "$(rlocationpath :omp_standin)",
     },  # keep
-    env_inherit = ["LEGION_TEST_OMP"],  # keep
     services = ["postgres"],  # keep
     tags = ["x86_64"],  # keep
-    tools = ["tmux"],  # keep
+    tools = [
+        "omp",
+        "tmux",
+    ],  # keep
     deps = [
         "//packages/daemon/internal/api",
         "//packages/daemon/internal/appauth",

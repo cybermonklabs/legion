@@ -13,7 +13,7 @@ import {
   type PublishInput,
   type PublishResult,
 } from "@legion/envoy-client/transport";
-import { LegionDaemonApiError, type OwedInput } from "@legion/pi-shared/daemon-client";
+import type { OwedInput } from "@legion/pi-shared/daemon-client";
 import type { ClaimCapability } from "@legion/pi-shared/legion-phase-ops";
 import type { EnvoyPublish } from "@legion/pi-shared/phase-reminder";
 import { DEFAULT_STALL_LIMITS, defaultCallBoundMs } from "@legion/pi-shared/stall-limits";
@@ -22,7 +22,6 @@ import {
   type StallCall,
   type StallEvidence,
   type StallWatchdog,
-  type StallWatchdogTeller,
 } from "@legion/pi-shared/stall-watchdog";
 import { turn } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
@@ -36,8 +35,6 @@ import {
   STALL_READ_ENVIRONMENT,
   STALL_WATCH_ENTRY,
   type StallEvidenceRecord,
-  type StallStoppedReport,
-  type StallWatchRecord,
   stallArgumentsDigest,
   stallEvidenceRecord,
   stallNoticeTopic,
@@ -171,9 +168,7 @@ function callOf(over: Partial<StallCall> = {}): StallCall {
     input: { command: "sleep 100000", pty: true },
     startedAt: START,
     deadlineMs: undefined,
-    step: 0,
-    steppedAt: undefined,
-    told: undefined,
+    handled: false,
     ...over,
   };
 }
@@ -274,8 +269,8 @@ type RigAnswer =
   | EnvoyApiError;
 
 interface TellerRig {
-  readonly teller: StallWatchdogTeller;
-  readonly entries: StallWatchRecord[];
+  readonly teller: ReturnType<typeof createStallTeller>;
+  readonly entries: StallEvidenceRecord[];
   readonly published: PublishInput[];
   readonly warnings: { readonly message: string; readonly context?: Record<string, unknown> }[];
   readonly waits: number[];
@@ -287,9 +282,6 @@ interface TellerRig {
   readonly asked: OwedInput[];
   claim: ClaimCapability | undefined;
   buildPublisher: (() => Promise<void>) | undefined;
-  readonly reported: { readonly claim: ClaimCapability; readonly report: StallStoppedReport }[];
-  reportAnswer: string | undefined;
-  nextReportAnswers: (Error | undefined)[];
 }
 
 function tellerRig(
@@ -313,9 +305,6 @@ function tellerRig(
     asked: [],
     claim: "claim" in options ? options.claim : claimOf(),
     buildPublisher: undefined,
-    reported: [],
-    reportAnswer: undefined,
-    nextReportAnswers: [],
   };
   const publish: EnvoyPublish = async (input) => {
     state.published.push(input);
@@ -344,17 +333,10 @@ function tellerRig(
       await state.buildPublisher?.();
       return state.envoy ? publish : undefined;
     },
-    reportStopped: async (claim, report) => {
-      state.reported.push({ claim, report });
-      const next =
-        state.nextReportAnswers.length > 0 ? state.nextReportAnswers.shift() : state.reportAnswer;
-      if (next instanceof Error) throw next;
-      if (next !== undefined) throw new Error(next);
-    },
     appendEntry: (customType, data) => {
       expect(customType).toBe(STALL_WATCH_ENTRY);
       if (!state.transcriptWritable) throw new Error("the transcript is not writable");
-      state.entries.push(data as StallWatchRecord);
+      state.entries.push(data as StallEvidenceRecord);
     },
     log: {
       debug: () => {},
@@ -510,115 +492,6 @@ test("a root architect's overdue call publishes nothing, and its evidence is wri
   expect((rig.entries[0] as StallEvidenceRecord).kind).toBe("evidence");
 });
 
-test("a root architect's ladder that stops short is reported on the daemon's typed route, never to the controller", async () => {
-  const rig = rootArchitectRig();
-  await rig.teller.tellStopped(callOf(), {
-    kind: "exit-cap",
-    exits: 3,
-    reason: "the exit cap was reached",
-  });
-  expect(rig.published).toEqual([]);
-  expect(rig.reported).toEqual([
-    {
-      claim: claimOf({ issue: "INFRA-1000", role: "architect", sessionID: "ses_root" }),
-      report: {
-        toolCallId: callOf().toolCallId,
-        tool: callOf().toolName,
-        stop: "exit-cap",
-        exits: 3,
-      },
-    },
-  ]);
-  expect(rig.asked).toEqual([]);
-  await rig.teller.tellStopped(callOf(), {
-    kind: "exit-cap",
-    exits: 3,
-    reason: "the exit cap was reached",
-  });
-  expect(rig.reported).toHaveLength(1);
-});
-
-// If this test fails because it is brittle, delete it.
-test("a root architect's stopped ladder whose report the daemon refuses leaves one warning", async () => {
-  const rig = rootArchitectRig();
-  rig.reportAnswer = "404 the daemon predates the route";
-  await rig.teller.tellStopped(callOf(), {
-    kind: "evidence-unwritten",
-    reason: "the evidence for this call was not written",
-  });
-  expect(rig.published).toEqual([]);
-  expect(rig.warnings).toContainEqual({
-    message:
-      "legion: the daemon did not take this session's stopped stall watch, so no alert was raised for it",
-    context: expect.objectContaining({
-      toolCallId: callOf().toolCallId,
-      stop: "evidence-unwritten",
-    }),
-  });
-});
-
-function connectionRefused(): Error {
-  return Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:7843"), { code: "ECONNREFUSED" });
-}
-
-test("a stopped report the daemon could not be reached for is sent again until the daemon takes it", async () => {
-  const rig = rootArchitectRig();
-  rig.nextReportAnswers = [connectionRefused(), connectionRefused()];
-  const stop = { kind: "exit-cap", exits: 3, reason: "the exit cap was reached" } as const;
-  await rig.teller.tellStopped(callOf(), stop);
-  await until("the third report, which the daemon takes", async () => rig.reported.length === 3);
-  expect(rig.waits).toEqual([500, 1_000]);
-  expect(rig.warnings.map((warning) => warning.message)).not.toContain(
-    "legion: the daemon did not take this session's stopped stall watch, so no alert was raised for it"
-  );
-  await rig.teller.tellStopped(callOf(), stop);
-  expect(rig.reported).toHaveLength(3);
-});
-
-test("a stopped report the daemon refuses leaves the stop untold, and the stop told again is reported again", async () => {
-  const rig = rootArchitectRig();
-  rig.nextReportAnswers = [new Error("the daemon refused the report")];
-  const stop = {
-    kind: "exit-count-unreadable",
-    reason: "the stall exit count could not be read",
-  } as const;
-  await rig.teller.tellStopped(callOf(), stop);
-  expect(rig.reported).toHaveLength(1);
-  expect(rig.waits).toEqual([]);
-  await rig.teller.tellStopped(callOf(), stop);
-  expect(rig.reported).toHaveLength(2);
-  await rig.teller.tellStopped(callOf(), stop);
-  expect(rig.reported).toHaveLength(2);
-});
-
-// If this test fails because it is brittle, delete it.
-test("a stopped report a daemon that predates the route answers 404 names the daemon-first order", async () => {
-  const rig = rootArchitectRig();
-  rig.nextReportAnswers = [
-    new LegionDaemonApiError(
-      "POST",
-      "/legion/v1/stall/stopped",
-      404,
-      undefined,
-      "not found",
-      true,
-      0
-    ),
-  ];
-  await rig.teller.tellStopped(callOf(), {
-    kind: "evidence-unwritten",
-    reason: "the evidence for this call was not written",
-  });
-  expect(rig.warnings).toContainEqual({
-    message:
-      "legion: the daemon did not take this session's stopped stall watch, so no alert was raised for it",
-    context: expect.objectContaining({
-      stop: "evidence-unwritten",
-      why: "the daemon predates the stall/stopped route: upgrade the daemon before this plugin, and roll this plugin back before the daemon",
-    }),
-  });
-});
-
 test("the owner notice is kept", async () => {
   const architect = tellerRig();
   architect.publishAnswer = { kept: true, keptUntil: START + 60 * MINUTE };
@@ -636,21 +509,6 @@ test("the owner notice is kept", async () => {
   });
 });
 
-test("the controller's own session publishes nothing and writes its evidence instead", async () => {
-  const rig = tellerRig({ session: { kind: "controller" }, claim: undefined });
-  const told = await rig.teller.tellOverdue(evidenceOf());
-
-  expect(rig.published).toEqual([]);
-  expect(told).toEqual({ evidenceWritten: true, ownerTold: false });
-  expect((rig.entries[0] as StallEvidenceRecord).session).toBe("controller");
-  expect(rig.warnings.map((line) => line.message)).toContain(
-    "legion: a tool call of this session has not returned"
-  );
-  expect(rig.warnings.map((line) => line.message)).toContain(
-    "legion: nobody was told about this session's stuck tool call"
-  );
-});
-
 test("a session never publishes to the role its own session holds", async () => {
   const rig = tellerRig({
     session: { kind: "phase-worker", role: "architect", tree: "INFRA-1000", issue: "INFRA-1300" },
@@ -666,24 +524,10 @@ test("a session never publishes to the role its own session holds", async () => 
       claim: claimOf({ issue: "INFRA-1000", role: "architect" }),
       project: "legion",
       owner: "legion-legion-infra-1000-architect",
-      notice: "overdue",
     })
   ).toEqual({
     kind: "none",
     why: "this session holds the only architect role its notice could reach",
-  });
-
-  expect(
-    stallNoticeTopic({
-      session: { kind: "controller" },
-      claim: undefined,
-      project: "legion",
-      owner: undefined,
-      notice: "overdue",
-    })
-  ).toEqual({
-    kind: "none",
-    why: "the controller's own session is the owner, so its evidence is its transcript and its log",
   });
 });
 
@@ -706,7 +550,6 @@ test("a stall notice whose key another sender's message holds tells no owner", a
   expect(await told.teller.tellOverdue(evidenceOf())).toMatchObject({ ownerTold: true });
 });
 
-// If this test fails because it is brittle, delete it.
 test("a refused publish and a session with Envoy off leave a line in the log", async () => {
   const refused = tellerRig();
   refused.publishAnswer = 'listener returned 404 Not Found: {"reason":"unclaimed"}';
@@ -742,40 +585,6 @@ test("a refused publish and a session with Envoy off leave a line in the log", a
     ownerTold: false,
   });
   expect(unbuildable.published).toEqual([]);
-});
-
-test("each step and each stop is recorded, and a stop is told once", async () => {
-  const rig = tellerRig();
-  await rig.teller.recordStep({
-    call: callOf(),
-    step: "end-processes",
-    openMs: 65 * MINUTE,
-    outcome: "ended 1 process of the call",
-  });
-  expect(rig.entries[0]).toEqual({
-    kind: "step",
-    at: new Date(START).toISOString(),
-    toolCallId: "toolu_stuck",
-    tool: "bash",
-    step: "end-processes",
-    openMs: 65 * MINUTE,
-    outcome: "ended 1 process of the call",
-  });
-
-  await rig.teller.tellStopped(callOf(), {
-    kind: "exit-cap",
-    exits: 3,
-    reason: "the exit cap was reached",
-  });
-  await rig.teller.tellStopped(callOf(), {
-    kind: "exit-cap",
-    exits: 3,
-    reason: "the exit cap was reached",
-  });
-  expect(rig.entries.filter((entry) => entry.kind === "stopped")).toHaveLength(2);
-  expect(rig.published).toHaveLength(1);
-  expect(rig.published[0]?.message).toContain("cannot recover from on its own");
-  expect(rig.published[0]?.idempotencyKey).toBe("legion-stall-stopped:toolu_stuck");
 });
 
 function senderRateLimited(retryAfterSeconds: number): EnvoyApiError {
@@ -872,15 +681,14 @@ test("a 429 rate limited for another reason is not sent again", async () => {
   }
 });
 
-function watchdogWith(teller: StallWatchdogTeller, clock: () => number): StallWatchdog {
+function watchdogWith(teller: TellerRig["teller"], clock: () => number): StallWatchdog {
   return createStallWatchdog({
     now: clock,
     limits: { ...DEFAULT_STALL_LIMITS, callBoundMs: defaultCallBoundMs("tester") },
     isIdle: () => false,
-    processes: { tree: () => ({ read: true, processes: [] }), endCall: () => 0 },
-    teller,
-    aborter: { abortTurn: () => {}, sendMessage: () => {} },
-    exits: { counter: { read: () => 0, write: () => true }, exitProcess: () => {} },
+    onOverdue: (call, overdue) => {
+      void teller.tellOverdue({ call, overdue, tree: { read: true, processes: [] } });
+    },
     log: { debug: () => {}, warn: () => {} },
   });
 }
@@ -893,16 +701,16 @@ test("a second sweep of the same still-open call sends no second message", async
   watchdog.executionStarted({ toolName: "eval", toolCallId: "toolu_stuck", args: { code: "1" } });
 
   clock += 61 * MINUTE;
-  await watchdog.sweep();
+  watchdog.sweep();
+  await until("the first owner notice", () => rig.published.length === 1);
   expect(rig.published).toHaveLength(1);
 
   clock += 3 * MINUTE;
-  await watchdog.sweep();
+  watchdog.sweep();
   clock += 3 * MINUTE;
-  await watchdog.sweep();
+  watchdog.sweep();
   expect(rig.published).toHaveLength(1);
   expect(rig.entries.filter((entry) => entry.kind === "evidence")).toHaveLength(1);
-  expect(rig.entries.filter((entry) => entry.kind === "step").length).toBeGreaterThan(1);
 
   const again = await rig.teller.tellOverdue(evidenceOf({ call: callOf({ toolName: "eval" }) }));
   expect(again).toEqual({ evidenceWritten: true, ownerTold: true });
@@ -916,10 +724,10 @@ test("a call that ends before the bound sends nothing at all", async () => {
   watchdog.callRequested({ toolName: "eval", toolCallId: "toolu_quick", input: {} });
   watchdog.executionStarted({ toolName: "eval", toolCallId: "toolu_quick", args: {} });
   clock += 59 * MINUTE;
-  await watchdog.sweep();
+  watchdog.sweep();
   watchdog.executionEnded({ toolCallId: "toolu_quick" });
   clock += 10 * MINUTE;
-  await watchdog.sweep();
+  watchdog.sweep();
 
   expect(rig.published).toEqual([]);
   expect(rig.entries).toEqual([]);
