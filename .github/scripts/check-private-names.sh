@@ -33,11 +33,9 @@
 #      has, one label in front included (`Std.Internal.` passes). That is the one shape a host and
 #      a namespace share, so a host written that way passes with it. So does Lean's own option
 #      `internal.cmdlineSnapshots` under its `Lean` namespace, and no near name.
-#      A run with PRIVATE_NAME_BARE_HOSTS=yes, which check-pr-text.sh asks for over a pull
-#      request's own text, also refuses a host that ends in `.internal`, as Dispatch's results
-#      line refuses it, since that text is pasted where no reader stands between. Each label of
-#      such a host starts with a letter or a digit, and `.internal` ends it when what follows is
-#      any character but a letter, a digit, a `.` or a `_` (a port's `:`, a path's `/`, a blank,
+#      A run with PRIVATE_NAME_BARE_HOSTS=yes also refuses a host that ends in `.internal`.
+#      Each label of such a host starts with a letter or a digit. `.internal` ends it if the
+#      next character is not a letter, a digit, a `.` or a `_` (a port's `:`, a path's `/`, a blank,
 #      a quote, a bracket, a hyphen), a full stop with no letter or digit after it, one `_` with
 #      no letter or digit after it or two or more `_` whatever follows, or the end of the line. So
 #      `nats.internal_url` passes and `db.internal__url` is refused. The namespace above passes
@@ -74,9 +72,10 @@
 # The jobs that run this script with that secret run no dependency code and no code a pull request
 # can change: each checks out the repository, or downloads what another job built, and runs this
 # script and system tools alone, and each reads the list from a GitHub Environment that admits runs
-# from main only (`release` for the release workflows, `private-names` for docs-pages.yaml's site
-# scan and for .github/workflows/private-names.yaml, which checks a pull request into any branch
-# with main's copy of this script). A job that runs a pull request's own workflow files holds no
+# from main only (`release` for release workflows, and `private-names` for the site scan and for
+# .github/workflows/private-names.yaml, which checks a same-repository pull request's head and text
+# with main's copy of this script).
+# A job that runs a pull request's own workflow files holds no
 # secret, since that pull request could print it: it sets PRIVATE_NAME_PUBLIC_ONLY=yes, and the
 # check runs the rules it spells, on any event, keeps their exit, and fails with exit 2 if it was
 # handed a list anyway. It says so in a notice on stderr, and on stdout, which a caller or an agent
@@ -95,22 +94,23 @@
 # With no arguments it scans the repository: every file git tracks, a file under an ignored path
 # included, plus every untracked file git does not ignore (git ls-files -z), so a new file is
 # caught before it is added. The repository is the one this script sits in, or the directory
-# PRIVATE_NAME_SCAN_ROOT names: private-names.yaml's job checks main out beside the pull request's
-# head and runs main's copy of this script over the head that way, so the head's
-# files are read as data and its own copy of this script never runs. With arguments it scans each
+# PRIVATE_NAME_SCAN_ROOT names. With arguments it scans each
 # named directory or file instead, tracked or not (find -print0, which lists a dot directory's
 # files too), and runs no git, so its root need be no repository:
 # .github/actions/private-names-packed-plugin lays a packed Claude Code plugin's dist/ and legion/,
 # or a packed Codex or Pi Legion plugin's whole package, below PRIVATE_NAME_SCAN_ROOT.
 # Claude and Codex use packages/claude-envoy; Pi Legion uses packages/pi-legion.
 # docs-site.yaml's build job passes it the built site (docs/site/dist), whose
-# generated reference pages and copied media captions exist only after the build, and
-# check-pr-text.sh a pull request's title, body, branch name, commits (each one's message), issue
-# comments, reviews and review comments. The first two
-# rules and the fourth also read every listed path, directories included, as git and find print it
+# reference pages and media captions exist only after the build. The first two rules and the
+# fourth also read every listed path, directories included, as git and find print it
 # unquoted. The contents read are the listed regular files: a symbolic link is not followed,
-# binary files are skipped (grep -I), and so are lockfiles (bun.lock, go.sum, go.work.sum), whose
-# integrity hashes are random text. Every list and hit is a NUL-terminated record, so a file name
+# binary files and the lockfiles bun.lock, go.sum and go.work.sum are skipped unless
+# PRIVATE_NAME_INCLUDE_BINARY=yes. That mode checks their bytes for listed terms and repository
+# and company names. Hostname and proper-noun heuristics still scan text only.
+# PRIVATE_NAME_RULES=names scans public dependencies for listed terms and repository and company
+# names. It omits the hostname and proper-noun heuristics and requires a separator in the
+# repository name, since a run-together abbreviation can be part of an upstream identifier.
+# Every list and hit is a NUL-terminated record, so a file name
 # holding a ":", a tab or a newline stays whole from its listing to its report. Every hit is
 # printed as its file and line, never its text, and each file and line counts once, however its
 # path prints. A path part that the first two rules match is printed as <name>, and so is every
@@ -134,22 +134,12 @@
 # run outside Actions with no list names this command in its warning and on stdout, and a
 # public-only run, in Actions or not, on stdout:
 #   agent-secrets PRIVATE_NAME_TERMS -- env PRIVATE_NAME_PUBLIC_ONLY=no .github/scripts/check-private-names.sh [path...]
-# CI runs it public-only (PRIVATE_NAME_PUBLIC_ONLY=yes, no list) over the repository as the Bazel
-# test //.github/scripts:check_private_names in ci.yaml's test-arm64 job, and in ci.yaml's
-# private-names job on a merge group, the merge bot's staging push and the scheduled run; over the
-# built site as the Bazel test //docs/site:build in ci.yaml's test-x86_64 job, and in
-# docs-site.yaml's build job, which docs-pages.yaml's build job calls; over the packed Claude Code
-# plugin's dist/ and legion/ as the Bazel test //packages/claude-envoy:pack (its
-# tests/pack-check.sh) in ci.yaml's test-arm64 job; over a window reading's printed lines before
-# ci-proof-reader.yaml's read job publishes them, through ci-test-results proof
-# (tools/bazelci/cmd/ci-test-results); and over a pull request's text through
-# check-pr-text.sh (ci.yaml's pr-title job at each push to a pull request that is not a draft, when
-# a draft is marked ready and on the merge queue's group, and pr-title.yaml when an edit changes a
-# pull request's title or body); and in its tests, the Bazel tests check_private_names_test,
-# check_private_names_terms_test and check_private_names_port_test,
-# which run with placeholder terms of their own and no release credential. ci.yaml's test legs run
-# these Bazel tests and receive only the four R2 cache secrets; its other public-only runs here
-# receive no secret.
+# ci.yaml's required ci job runs it public-only, with no secret, over every file of //:tree (each
+# tracked file but the case-cap files bazel/casecap/graph.py reserves) as the Bazel test
+# //:check_private_names, which it selects when a pull request changes one, a fork's pull request
+# included. private-names.yaml adds the deployment's list for a
+# same-repository pull request. The release workflows scan their notes and packed plugins, and the
+# docs workflow scans the built site.
 set -euo pipefail
 # No tracing: a traced run (`bash -x`, or xtrace in SHELLOPTS) would print each term, and the forms
 # a test or a match makes of it, wherever the lines below expand one. This comes before the first.
@@ -298,12 +288,15 @@ case $public_only in
 esac
 rules=${PRIVATE_NAME_RULES:-all}
 case $rules in
-  all | terms) ;;
+  all | names | terms) ;;
   *)
-    echo "check-private-names: PRIVATE_NAME_RULES must be all or terms" >&2
+    echo "check-private-names: PRIVATE_NAME_RULES must be all, names or terms" >&2
     exit 2
     ;;
 esac
+if [ "$rules" = names ]; then
+  repository_rule="(^|[^[:alnum:]]|$encoded_byte)agent($separator)c([^[:alnum:]]|\$)"
+fi
 if [ "$rules" = terms ] && [ "$public_only" = yes ]; then
   echo "::error::check-private-names: PRIVATE_NAME_RULES=terms and PRIVATE_NAME_PUBLIC_ONLY=yes:" \
     "a terms run applies the deployment's list alone and a public-only run holds none, so the two" \
@@ -311,7 +304,15 @@ if [ "$rules" = terms ] && [ "$public_only" = yes ]; then
   exit 2
 fi
 
-lockfiles=(bun.lock go.sum go.work.sum)
+include_binary=${PRIVATE_NAME_INCLUDE_BINARY:-no}
+case $include_binary in
+  no) file_mode=-I; lockfiles=(bun.lock go.sum go.work.sum) ;;
+  yes) file_mode=-a; lockfiles=() ;;
+  *)
+    echo "check-private-names: PRIVATE_NAME_INCLUDE_BINARY must be yes or no" >&2
+    exit 2
+    ;;
+esac
 targets=("$@")
 
 # Every path list and hit below is a NUL-terminated record, so a file name holding a ":", a tab or
@@ -495,10 +496,9 @@ if [ ${#terms[@]} -eq 0 ] && [ "$public_only" = yes ]; then
   list_unchecked+=" is public-only (PRIVATE_NAME_PUBLIC_ONLY=yes). In Actions, the jobs that hold the"
   list_unchecked+=" list check it: .github/workflows/private-names.yaml over the head and text of a"
   list_unchecked+=" same-repository pull request (not a fork's), docs-pages.yaml's site_names"
-  list_unchecked+=" job over the built site, the names jobs of release.yaml and release-envoy-listener.yaml"
-  list_unchecked+=" over their packages' changelog entries, release.yaml's pi_legion_names"
-  list_unchecked+=" job over the whole packed pi-legion package, and"
-  list_unchecked+=" release.yaml's claude_envoy_names job over the"
+  list_unchecked+=" job over the built site, the publish jobs in worker-image.yaml and release-envoy-listener.yaml"
+  list_unchecked+=" over their changelog entries, and worker-image.yaml's publish job over the whole packed pi-legion"
+  list_unchecked+=" package, the"
   list_unchecked+=" packed Claude Code plugin's dist/ and legion/, less the community skills it bundles,"
   list_unchecked+=" and over the whole packed Codex plugin. By hand, run the check with the list:"
   list_unchecked+=" $by_hand_command"
@@ -549,31 +549,47 @@ if [ ${#targets[@]} -eq 0 ]; then
     echo "check-private-names: git ls-files failed, so the repository's files are unknown" >&2
     exit 2
   fi
-  sort -z -u "$matches" > "$paths"
+  LC_ALL=C sort -z -u "$matches" > "$paths"
+  entries=0
+  while IFS= read -r -d '' path; do
+    entries=$((entries + 1))
+    if [ -f "$path" ] && [ ! -L "$path" ]; then
+      for lockfile in "${lockfiles[@]}"; do
+        if [ "${path##*/}" = "$lockfile" ]; then continue 2; fi
+      done
+      printf '%s\0' "$path"
+    fi
+  done < "$paths" > "$files"
+  scanned="$entries files in the repository"
 else
-  if ! sanitized find "${targets[@]}" -print0 > "$paths"; then
+  # Path rules read every entry; content rules read regular files without following links.
+  if ! sanitized find "${targets[@]}" -print0 > "$paths" ||
+     ! sanitized find "${targets[@]}" -type f -print0 > "$matches"; then
     echo "check-private-names: find failed over the named paths, so their files are unknown" >&2
     exit 2
   fi
-fi
-entries=0
-regular=0
-while IFS= read -r -d '' path; do
-  entries=$((entries + 1))
-  if [ -f "$path" ] && [ ! -L "$path" ]; then
-    regular=$((regular + 1))
+  regular=$(tr -cd '\000' < "$matches" | wc -c)
+  if [ "$include_binary" = yes ]; then
+    cp "$matches" "$files"
+  else
+    lock_patterns=()
     for lockfile in "${lockfiles[@]}"; do
-      if [ "${path##*/}" = "$lockfile" ]; then continue 2; fi
+      lock_patterns+=(-e "(^|/)${lockfile//./[.]}$")
     done
-    printf '%s\0' "$path"
+    status=0
+    LC_ALL=C sanitized grep -z -v -E "${lock_patterns[@]}" "$matches" > "$files" || status=$?
+    if [ "$status" -gt 1 ]; then
+      echo "check-private-names: could not select files to scan" >&2
+      exit 2
+    fi
   fi
-done < "$paths" > "$files"
-if [ ${#targets[@]} -eq 0 ]; then
-  scanned="$entries files in the repository"
-else
   shown=()
   for target in "${targets[@]}"; do shown+=("$(mask "$target")"); done
   scanned="$regular files under ${shown[*]}"
+fi
+if [ "$include_binary" = yes ] && [ ! -s "$files" ]; then
+  echo "check-private-names: no files found for the binary-inclusive scan" >&2
+  exit 2
 fi
 
 # run <command...>: appends the command's output to $matches; a failed search (exit 2 or more,
@@ -585,6 +601,12 @@ run() {
     echo "check-private-names: the search with $1 failed (exit $status)" >&2
     exit 2
   fi
+}
+
+scan_files() {
+  # shellcheck disable=SC2016 # the batch's own shell expands "$@" and $?, not this one
+  run xargs -0 -r env -u SHELLOPTS -u BASHOPTS sh -c \
+    'grep "$@"; status=$?; [ "$status" -le 1 ] || exit 255' search "$@" -- < "$files"
 }
 
 # allowed <file> <match>: whether a committed rule's whole match names no private host: a reserved
@@ -608,12 +630,11 @@ allowed() {
 # `term` for the fourth rule. A committed rule can drop one whole match without dropping
 # other matches on the same line. A term has no such exception.
 search() {
-  local label=$1 rule=$2 file rest
+  local label=$1 rule=$2 file rest mode=$file_mode
   shift 2
+  case $rule in private_host_rule | bare_host_rule | proper_noun_rule) mode=-I ;; esac
   : > "$matches"
-  # shellcheck disable=SC2016 # the batch's own shell expands "$@" and $?, not this one
-  run xargs -0 -r env -u SHELLOPTS -u BASHOPTS sh -c \
-    'grep "$@"; status=$?; [ "$status" -le 1 ] || exit 255' search -n -o -H -Z -I "$@" -- < "$files"
+  scan_files "$mode" -n -o -H -Z "$@"
   while IFS= read -r -d '' file && IFS= read -r rest; do
     if [ "$rule" != term ]; then
       if allowed "$file" "${rest#*:}"; then continue; fi
@@ -633,17 +654,37 @@ search_paths() {
   done < "$matches" >> "$hits"
 }
 
-if [ "$rules" = all ]; then
+if [ "$rules" != terms ]; then
+  if [ "$public_only" = yes ]; then
+    : > "$matches"
+    folded=(-e "$repository_rule" -e "$company_rule")
+    if [ "$rules" = all ]; then
+      hosts=(-e "$private_host_rule")
+      if [ "$bare_hosts" = yes ]; then hosts+=(-e "$bare_host_rule"); fi
+      if [ "$include_binary" = yes ]; then
+        scan_files -a -l -Z -E -i "${folded[@]}"
+      else
+        hosts+=("${folded[@]}")
+      fi
+      scan_files -I -l -Z -E -i "${hosts[@]}"
+      scan_files -I -l -Z -E -e "$proper_noun_rule"
+    else
+      scan_files "$file_mode" -l -Z -E -i "${folded[@]}"
+    fi
+    LC_ALL=C sort -z -u "$matches" > "$files"
+  fi
   search "$repository_label" repository_rule -E -i -e "$repository_rule"
   search "$company_label" company_rule -E -i -e "$company_rule"
-  search "$company_label" proper_noun_rule -E -e "$proper_noun_rule"
-  search "$private_host_label" private_host_rule -E -i -e "$private_host_rule"
-  if [ "$bare_hosts" = yes ]; then
-    search "$private_host_label" bare_host_rule -E -i -e "$bare_host_rule"
-  fi
   search_paths "$repository_label" -E -i -e "$repository_rule"
   search_paths "$company_label" -E -i -e "$company_rule"
-  search_paths "$company_label" -E -e "$proper_noun_rule"
+  if [ "$rules" = all ]; then
+    search "$company_label" proper_noun_rule -E -e "$proper_noun_rule"
+    search "$private_host_label" private_host_rule -E -i -e "$private_host_rule"
+    if [ "$bare_hosts" = yes ]; then
+      search "$private_host_label" bare_host_rule -E -i -e "$bare_host_rule"
+    fi
+    search_paths "$company_label" -E -e "$proper_noun_rule"
+  fi
 fi
 if [ ${#terms[@]} -gt 0 ]; then
   search "$term_label" term -E -i -f "$patterns_file"
@@ -711,6 +752,10 @@ named="the private deployment repository or the company"
 if [ ${#terms[@]} -gt 0 ]; then
   named="the private deployment repository, the company or a term of PRIVATE_NAME_TERMS"
   named+=" (${#terms[@]} terms)"
+fi
+if [ "$rules" = names ]; then
+  echo "check-private-names: no file or path names $named ($scanned)${list_unchecked:+; $list_unchecked}"
+  exit 0
 fi
 echo "check-private-names: no file or path names $named, and no text names a private internal" \
   "host ($scanned)${list_unchecked:+; $list_unchecked}"

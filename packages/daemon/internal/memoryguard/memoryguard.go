@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/fault"
@@ -61,11 +62,12 @@ func SettingsOf(w shimwire.LauncherMemoryGuard) Settings {
 }
 
 type Class struct {
-	Role      string
-	Protected bool
-	Session   bool
-	Agent     bool
-	WarmUp    int
+	Role         string
+	Protected    bool
+	Session      bool
+	Agent        bool
+	WarmUp       int
+	TestPGClient bool
 }
 
 type Classifier func(t *Table) map[int]Class
@@ -98,7 +100,7 @@ type Signaler interface {
 }
 
 type Handle interface {
-	Kill() error
+	Signal(syscall.Signal) error
 	Exited() bool
 	Close() error
 }
@@ -856,7 +858,8 @@ func (g *Guard) startedSince(sr *startedSearch, now time.Time, oneAtATime, goOn 
 			if err != nil {
 				continue
 			}
-			c := candidate{Process: p, role: classes[p.PID].Role, size: size, warmUp: classes[p.PID].WarmUp}
+			class := classes[p.PID]
+			c := candidate{Process: p, role: class.Role, size: size, warmUp: class.WarmUp, testPGClient: class.TestPGClient}
 			g.keepSize(now, &c)
 			g.discountFork(now, &c, t, cache)
 			read.add(&c)
@@ -934,7 +937,8 @@ func (g *Guard) listStarted(sr *startedSearch) {
 
 func (g *Guard) mayEnd(t *Table, classes map[int]Class, pid int) bool {
 	_, unread := t.unread[pid]
-	return !unread && pid != g.self && !classes[pid].Protected
+	class := classes[pid]
+	return !unread && pid != g.self && (!class.Protected || g.issuePod && class.TestPGClient)
 }
 
 func placeStarted(t *Table, started map[int]*Process) []*Process {
@@ -1577,7 +1581,11 @@ func (g *Guard) signalKill(target candidate) Handle {
 		_ = h.Close()
 		return nil
 	}
-	if err := h.Kill(); err != nil {
+	signal := syscall.SIGKILL
+	if target.testPGClient {
+		signal = syscall.SIGTERM
+	}
+	if err := h.Signal(signal); err != nil {
 		_ = h.Close()
 		g.killFailed(target.Process, err)
 		return nil
@@ -1626,6 +1634,7 @@ type candidate struct {
 	descriptorBytes uint64
 	lessParent      uint64
 	warmUp          int
+	testPGClient    bool
 }
 
 func (c *candidate) rankSize() uint64 { return c.size - c.lessParent }
@@ -1773,7 +1782,7 @@ func (g *Guard) assess(now time.Time, again readAgain) (assessment, error) {
 				continue
 			}
 		}
-		a.endable = append(a.endable, candidate{Process: p, role: class.Role, size: size, warmUp: class.WarmUp})
+		a.endable = append(a.endable, candidate{Process: p, role: class.Role, size: size, warmUp: class.WarmUp, testPGClient: class.TestPGClient})
 	}
 	shmem, _ := meminfoBytes(g.meminfoData, "Shmem")
 	addHeldMemfds(a.endable, g.proc, g.memfdLink, g.memfds, shmem)
