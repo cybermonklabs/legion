@@ -676,6 +676,13 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	}
 
 	setDispatchStatus(t, baseURL, elsewhere, "done")
+	for _, key := range []string{child, unlinked} {
+		if waits, ok := blockedOn(state, key); ok && slices.Contains(state.Admission.Active, key) {
+			t.Fatalf("%s is active while blocked by %v, want it stopped by the backlog of %s above it\nstate %s", key, waits, free, body)
+		}
+		setDispatchStatus(t, baseURL, key, "backlog")
+		setDispatchStatus(t, baseURL, key, "todo")
+	}
 	state, body = settled(t, d, "admit "+child+" and "+unlinked+" once "+elsewhere+" closed", func(s api.State) bool {
 		return slices.Contains(s.Admission.Active, child) && slices.Contains(s.Admission.Active, unlinked)
 	})
