@@ -88,6 +88,7 @@ function fixture(migrations: readonly Migration[] = []): SurfaceDependencies & {
     ]);
   }
   db.run("INSERT INTO session_work_coverage VALUES ('host-a', ?, ?)", [session, to]);
+  db.run("INSERT INTO uncounted_work VALUES ('host-b', ?, 'waiting')", [session]);
   for (const [state, start, end, tag] of [
     ["model", -15, 15, workTimeClassification.classifierVersion],
     ["tool_work", 15, 25, workTimeClassification.classifierVersion],
@@ -303,7 +304,7 @@ test.each([
         unknown_ms: 0,
       },
     ]);
-    expect(text).toMatch(/1 of 2 sessions.*not measured/i);
+    expect(text).toMatch(partialTime);
     const total = await ask(
       deps,
       selection,
@@ -311,7 +312,7 @@ test.each([
       responses("SELECT sum(waiting_ms) AS waiting_ms FROM session_time").complete
     );
     expect(total.queries.at(-1)?.rows).toEqual([{ waiting_ms: waiting }]);
-    expect(total.text).toMatch(/1 of 2 sessions.*not measured/i);
+    expect(total.text).toMatch(partialTime);
   }
 );
 
@@ -487,8 +488,8 @@ test("a session count or a literal duration cannot justify measured time", async
   }
 });
 
-// Fails if Ask certifies an open session or ignores a missing transcript cut or unknown classifier.
-test("session time honors the shared cutoff and every measurement condition", async () => {
+// Fails if Ask reads beyond the verified cutoff or drops recorded time with an unknown classifier.
+test("session time keeps recorded parts within the verified cutoff", async () => {
   const deps = fixture();
   const { db } = deps.model;
   const query = () =>
@@ -496,34 +497,31 @@ test("session time honors the shared cutoff and every measurement condition", as
       deps,
       experiment,
       "How much working time was recorded?",
-      responses("SELECT work_ms FROM session_time WHERE host = 'host-a'").complete
+      responses("SELECT work_ms, unknown_ms FROM session_time WHERE host = 'host-a'").complete
     );
   db.run("UPDATE session_work_coverage SET complete_through = ?", [from + 85 * minute]);
   db.run("UPDATE session_spans SET to_at = ? WHERE host = 'host-a'", [from + 20 * minute]);
   await expect(query().then(({ queries }) => queries.at(-1)?.rows)).resolves.toEqual([
-    { work_ms: 1_200_000 },
+    { work_ms: 1_200_000, unknown_ms: 0 },
   ]);
 
+  db.run("UPDATE session_work_coverage SET complete_through = ?", [from + 18 * minute]);
   db.run("UPDATE session_spans SET to_at = ? WHERE host = 'host-a'", [from + 45 * minute]);
-  expect((await query()).queries.at(-1)?.rows).toEqual([]);
-  db.run("UPDATE session_spans SET to_at = ? WHERE host = 'host-a'", [from + 20 * minute]);
+  expect((await query()).queries.at(-1)?.rows).toEqual([{ work_ms: 1_080_000, unknown_ms: 0 }]);
   db.run(
     "UPDATE coverage SET complete_through = NULL WHERE host = 'host-a' AND source = 'transcripts'"
   );
-  expect((await query()).queries.at(-1)?.rows).toEqual([]);
-  db.run(
-    "UPDATE coverage SET complete_through = ? WHERE host = 'host-a' AND source = 'transcripts'",
-    [to]
-  );
+  expect((await query()).queries.at(-1)?.rows).toEqual([{ work_ms: 1_080_000, unknown_ms: 0 }]);
   db.run(
     "UPDATE work_hours SET classifier_tag = 'older' WHERE host = 'host-a' AND state = 'model'"
   );
-  expect((await query()).queries.at(-1)?.rows).toEqual([]);
+  expect((await query()).queries.at(-1)?.rows).toEqual([{ work_ms: 180_000, unknown_ms: 900_000 }]);
   db.run("DELETE FROM work_hours");
   expect((await query()).queries.at(-1)?.rows).toEqual([]);
 });
 
-const partialTime = /^1 of 2 sessions\b.*not measured/i;
+const partialTime =
+  /^In this selection \(not only the sessions this answer counts\): 1 session is not measured yet and not counted\./;
 
 // Fails if an SQL filter or count can hide unmeasured sessions or leave their counts out of the summary.
 test.each([
@@ -567,7 +565,13 @@ test.each([
     expect(result.text).toMatch(partialTime);
     expect(result.text.endsWith(summary)).toBe(true);
     expect(calls).toHaveLength(2);
-    expect(calls[1]).toMatchObject({ timeCoverage: { sessions: 2, unmeasured: 1 } });
+    expect(calls[1]).toMatchObject({
+      timeCoverage: [
+        selectionNotes,
+        "1 session is not measured yet and not counted.",
+        "1 of 2 sessions with incomplete work coverage.",
+      ],
+    });
   }
 );
 
@@ -654,6 +658,7 @@ test("an ID that looks like a number does not make a time result known", async (
 test("with no measured sessions the time relation is empty and its zero count is unknown", async () => {
   const deps = fixture();
   deps.model.db.run("DELETE FROM session_work_coverage");
+  deps.model.db.run("INSERT INTO uncounted_work VALUES ('host-a', ?, 'waiting')", [session]);
   const model = responses("SELECT count(*) AS n FROM session_time", "No sessions.", "other");
   const result = await ask(
     deps,
@@ -663,7 +668,9 @@ test("with no measured sessions the time relation is empty and its zero count is
   );
   expect(result.queries[0]?.rows).toEqual([{ table: "session_time", rows: 0 }]);
   expect(result.queries.at(-1)?.rows).toEqual([{ n: 0 }]);
-  expect(result.text).toMatch(/^2 of 2 sessions\b.*not measured/i);
+  expect(result.text).toStartWith(
+    `${selectionNotes} 2 sessions are not measured yet and not counted. `
+  );
   expect(result.text).toMatch(/result is unknown/i);
   expect(model.calls()).toBe(1);
 });
@@ -704,7 +711,7 @@ test("time reads stop at the bounded receipt even when later rows would fail", a
   expect(result.text).toMatch(partialTime);
 });
 
-// Fails if a session-time-only read omits coverage of the hosts whose transcript cuts qualify time.
+// Fails if a time-only answer omits source coverage for any participating host.
 test("session_time receipts include the participating hosts' transcript coverage", async () => {
   const result = await ask(
     fixture(),
@@ -802,26 +809,690 @@ test("issue_session_time gives each linked session the time inside that issue's 
   expect(total.queries.at(-1)?.rows).toEqual([{ waiting_ms: 1_200_000 }]);
 });
 
-// Fails if issue_session_time keeps a row for a session that session_time leaves out, so that the
-// first sentence would not count it. DEMO-2's own period holds no model time, so only the
-// selection-wide rule leaves host-a out there.
+function partialMeasurementFixture() {
+  const deps = fixture(timelineMigrations);
+  const { db } = deps.model;
+  db.run("UPDATE memberships SET role = 'tester' WHERE issue_key = 'DEMO-1'");
+  db.run("UPDATE membership_claims SET from_at = ?, to_at = ? WHERE issue_key = 'DEMO-2'", [
+    from + 35 * minute,
+    from + 42 * minute,
+  ]);
+  for (const [host, experimentId, through, split] of [
+    ["host-c", "exp-alpha", to, 70],
+    ["host-d", "exp-beta", from + 55 * minute, 30],
+  ] as const) {
+    db.run("INSERT INTO session_spans VALUES (?, ?, ?, ?)", [host, session, from, to]);
+    db.run(
+      "INSERT INTO memberships VALUES ('DEMO-1', ?, ?, NULL, 'tester', ?, NULL, '[\"title\"]')",
+      [host, session, from]
+    );
+    db.run(
+      "INSERT INTO experiment_memberships VALUES (?, ?, ?, NULL, NULL, ?, ?, '[\"experiment_path\"]')",
+      [experimentId, host, session, from, to]
+    );
+    db.run("INSERT INTO coverage VALUES ('transcripts', ?, ?, 'complete', NULL, ?)", [
+      host,
+      to,
+      to,
+    ]);
+    db.run("INSERT INTO session_work_coverage VALUES (?, ?, ?)", [host, session, through]);
+    for (const [state, start, end] of [
+      ["model", 0, split],
+      ["message_wait", split, 90],
+    ] as const) {
+      for (const { hour, ms, slope, edges } of workHours(
+        [from + start * minute],
+        [from + end * minute],
+        from
+      )) {
+        db.run("INSERT INTO work_hours VALUES (?, ?, ?, ?, ?, ?, ?, ?)", [
+          host,
+          session,
+          hour,
+          state,
+          workTimeClassification.classifierVersion,
+          ms,
+          slope,
+          edges,
+        ]);
+      }
+    }
+  }
+  db.run("INSERT INTO session_work_history VALUES ('fixture', 'host-c', ?, ?, ?, 1, '1', '2')", [
+    session,
+    from + 20 * minute,
+    from + 80 * minute,
+  ]);
+  db.run("INSERT INTO coverage VALUES ('intervals', 'host-d', ?, 'partial', ?, ?)", [
+    from + 55 * minute,
+    "The host's work import stops before the end of the window.",
+    from + 55 * minute,
+  ]);
+  db.run(
+    "INSERT INTO experiment_memberships VALUES ('exp-beta', 'host-c', ?, NULL, NULL, ?, ?, '[\"experiment_path\"]')",
+    [session, from, to]
+  );
+  return deps;
+}
+
+// Fails if either time table drops the measured part of an open or remeasured session.
 test.each([
   {
-    name: "an older classifier tag outside the issue's period",
+    scope: "role",
+    selection: issue,
+    relation: `issue_session_time JOIN session_links USING (issue_key, host, session_id)
+      WHERE issue_key = 'DEMO-1' AND role = 'tester'`,
+    waiting: 3_300_000,
+  },
+  {
+    scope: "issue",
+    selection: issue,
+    relation: "issue_session_time WHERE issue_key = 'DEMO-1'",
+    waiting: 3_300_000,
+  },
+  {
+    scope: "project",
+    selection: { scope: { kind: "project", project: "DEMO" }, window },
+    relation: "session_time",
+    waiting: 3_720_000,
+  },
+  {
+    scope: "experiments",
+    selection: { scope: { kind: "experiments", ids: ["exp-alpha", "exp-beta"] }, window },
+    relation: "session_time",
+    waiting: 4_200_000,
+  },
+] satisfies { scope: string; selection: Selection; relation: string; waiting: number }[])(
+  "$scope totals keep the same measured work as the Timeline",
+  async ({ scope, selection, relation, waiting }) => {
+    const deps = partialMeasurementFixture();
+    const result = await ask(
+      deps,
+      selection,
+      "How much time did the sessions spend working and waiting?",
+      responses(
+        `SELECT count(*) AS sessions, sum(work_ms) AS work_ms, sum(waiting_ms) AS waiting_ms FROM ${relation}`
+      ).complete
+    );
+    const timeline = withSelection(deps.model, selection, (selected) => {
+      const read = new TimelineRead(deps.model, selected);
+      const keys = scope === "experiments" ? ["exp-alpha", "exp-beta"] : ["DEMO-1", "DEMO-2"];
+      const measured = new Set<string>();
+      for (const key of scope === "role" || scope === "issue" ? keys.slice(0, 1) : keys) {
+        const roles = read
+          .roles(key)
+          .roles.filter(({ role }) => scope !== "role" || role === "tester");
+        for (const { role } of roles) {
+          const sessions = read.sessions(key, role, null, 10);
+          for (const [id, { timeByPart }] of read.sessionMeasures(key, sessions)) {
+            if (timeByPart !== null) measured.add(id);
+          }
+        }
+      }
+      const totals =
+        scope === "role"
+          ? read.roles("DEMO-1").roles.find(({ role }) => role === "tester")
+          : scope === "issue"
+            ? read.issueMeasures(["DEMO-1"]).get("DEMO-1")
+            : read.totals(false).totals;
+      return { totals, counted: measured.size };
+    });
+    expect(timeline.totals).toMatchObject({
+      sessions: 4,
+      partialWorkSessions: 3,
+      timeByPart: { work: 6_300_000, waiting },
+    });
+    const rows = result.queries.at(-1)?.rows;
+    expect(rows).toEqual([{ sessions: 3, work_ms: 6_300_000, waiting_ms: waiting }]);
+    expect(rows).toEqual([
+      {
+        sessions: timeline.counted,
+        work_ms: timeline.totals?.timeByPart?.work,
+        waiting_ms: timeline.totals?.timeByPart?.waiting,
+      },
+    ]);
+  }
+);
+
+const roleTimeSql = `SELECT count(*) AS sessions, sum(work_ms) AS work_ms, sum(waiting_ms) AS waiting_ms
+  FROM issue_session_time JOIN session_links USING (issue_key, host, session_id)
+  WHERE issue_key = 'DEMO-1' AND role = 'tester'`;
+const roleSessionsSql = `SELECT host, session_id, issue_key FROM session_links
+  WHERE issue_key = 'DEMO-1' AND role = 'tester'`;
+const selectionNotes = "In this selection (not only the sessions this answer counts):";
+
+function roleMeasurementFixture() {
+  const deps = partialMeasurementFixture();
+  const { db } = deps.model;
+  db.run("UPDATE memberships SET role = 'worker' WHERE host = 'host-d'");
+  db.run("INSERT INTO session_work_history VALUES ('fixture', 'host-d', ?, ?, ?, 1, '1', '2')", [
+    session,
+    from,
+    from + 55 * minute,
+  ]);
+  db.run(
+    "UPDATE memberships SET evidence = '[\"claim\"]' WHERE issue_key = 'DEMO-1' AND host = 'host-c'"
+  );
+  db.run("INSERT INTO membership_claims VALUES ('DEMO-1', 'host-c', ?, ?, ?)", [
+    session,
+    from + 30 * minute,
+    from + 75 * minute,
+  ]);
+  db.run(
+    "INSERT INTO memberships VALUES ('DEMO-2', 'host-c', ?, NULL, 'worker', ?, NULL, '[\"title\"]')",
+    [session, from]
+  );
+  return deps;
+}
+
+// Fails if the opening counts another role, uses another issue's periods, or misses incomplete work.
+test.each([
+  { name: "with transcript coverage", missingCut: false, partial: 2, label: "2 of 3 sessions" },
+  { name: "without a transcript cutoff", missingCut: true, partial: 3, label: "3 sessions" },
+])(
+  "time coverage follows the role and issue named by the session query $name",
+  async ({ missingCut, partial, label }) => {
+    const deps = roleMeasurementFixture();
+    if (missingCut)
+      deps.model.db.run(
+        "UPDATE coverage SET complete_through = NULL WHERE host = 'host-a' AND source = 'transcripts'"
+      );
+    const summary = "The query returned the tester sessions.";
+    let calls = 0;
+    const result = await ask(deps, issue, "How long did the testers of DEMO-1 wait?", async () =>
+      ++calls === 1
+        ? { sql: roleTimeSql, sessions_sql: roleSessionsSql, reports: "measured_time" }
+        : { text: summary }
+    );
+    const { note, totals } = withSelection(deps.model, issue, (selection) => {
+      const read = new TimelineRead(deps.model, selection);
+      return {
+        note: read
+          .coverage({ issue: "DEMO-1", role: "tester" })
+          .coverage.find(({ source }) => source === "work being measured again")?.detail,
+        totals: read.roles("DEMO-1").roles.find(({ role }) => role === "tester"),
+      };
+    });
+    expect(note).toBe(
+      "1 session is being measured again. The total includes 0.67 hours from its earlier measurement. Those hours can still change."
+    );
+    expect(totals).toMatchObject({
+      sessions: 3,
+      partialWorkSessions: partial,
+      timeByPart: { work: 3_900_000, waiting: 1_500_000 },
+    });
+    expect(result.queries.at(-1)?.rows).toEqual([
+      { sessions: 2, work_ms: totals?.timeByPart?.work, waiting_ms: totals?.timeByPart?.waiting },
+    ]);
+    expect(result.queries.at(-2)).toMatchObject({
+      sql: roleSessionsSql,
+      rows: expect.arrayContaining([{ host: "host-b", session_id: session, issue_key: "DEMO-1" }]),
+    });
+    expect(result.text).toBe(
+      `1 session is not measured yet and not counted. ${note} ${label} with incomplete work coverage. ${summary}`
+    );
+    expect(calls).toBe(2);
+  }
+);
+
+// Fails if unavailable session identities make Ask present selection notes as answer-specific.
+test.each([
+  { name: "missing", sessions_sql: undefined },
+  { name: "has an invalid field", sessions_sql: 42 },
+  {
+    name: "fails at runtime",
+    sessions_sql:
+      "SELECT host, session_id, issue_key FROM session_links WHERE abs(-9223372036854775808)",
+  },
+  {
+    name: "returns no rows",
+    sessions_sql: "SELECT host, session_id, issue_key FROM session_links WHERE role = 'absent'",
+  },
+  {
+    name: "omits the issue key for time per issue",
+    sessions_sql:
+      "SELECT host, session_id FROM session_links WHERE issue_key = 'DEMO-1' AND role = 'tester'",
+  },
+])(
+  "time coverage identifies the selection when the session query $name",
+  async ({ sessions_sql }) => {
+    const summary = "The query returned the tester sessions.";
+    let calls = 0;
+    const result = await ask(
+      roleMeasurementFixture(),
+      issue,
+      "How long did the testers of DEMO-1 wait?",
+      async () =>
+        ++calls === 1
+          ? {
+              sql: roleTimeSql,
+              ...(sessions_sql ? { sessions_sql } : {}),
+              reports: "measured_time",
+            }
+          : { text: summary }
+    );
+    expect(result.text).toStartWith(
+      `${selectionNotes} 1 session is not measured yet and not counted.`
+    );
+    expect(result.text).toContain(
+      "2 sessions are being measured again. The total includes 1.33 hours"
+    );
+    expect(result.text).toEndWith(summary);
+    expect(calls).toBe(2);
+  }
+);
+
+// Fails if a runtime session-list fallback loses the SQLite reason and job ID in the service log.
+test("a read-time fallback logs the job ID and reason", async () => {
+  const log = spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    let calls = 0;
+    const result = await ask(
+      roleMeasurementFixture(),
+      issue,
+      "How long did the testers of DEMO-1 wait?",
+      async () =>
+        ++calls === 1
+          ? {
+              sql: roleTimeSql,
+              sessions_sql:
+                "SELECT host, session_id, issue_key FROM session_links WHERE abs(-9223372036854775808)",
+              reports: "measured_time",
+            }
+          : { text: "Recorded tester waiting time." }
+    );
+    expect(result.text).toStartWith(selectionNotes);
+    expect(result.text).toEndWith("Recorded tester waiting time.");
+    expect(calls).toBe(2);
+    expect(log.mock.calls).toEqual([
+      [
+        "Ask refused a SQL plan",
+        { id: "07859af4-4b77-4007-9390-d7017aaabe11", reason: "integer overflow" },
+      ],
+    ]);
+  } finally {
+    log.mockRestore();
+  }
+});
+
+// Fails if Ask accepts a session query that reads a duration instead of retrying exactly once.
+test("a session query that reads a time column is refused and repaired once", async () => {
+  const inputs: unknown[] = [];
+  const complete: Complete = async (_, input) => {
+    inputs.push(JSON.parse(input));
+    if (inputs.length === 1) {
+      return {
+        sql: roleTimeSql,
+        reports: "measured_time",
+        sessions_sql: "SELECT host, session_id FROM issue_session_time WHERE waiting_ms > 0",
+      };
+    }
+    if (inputs.length === 2) {
+      return { sql: roleTimeSql, sessions_sql: roleSessionsSql, reports: "measured_time" };
+    }
+    return { text: "The query returned the tester sessions." };
+  };
+  const result = await ask(
+    roleMeasurementFixture(),
+    issue,
+    "How long did the testers of DEMO-1 wait?",
+    complete
+  ).catch((cause: unknown) => cause);
+  expect(inputs).toHaveLength(3);
+  expect(inputs[1]).toMatchObject({
+    sqliteError: expect.stringMatching(/sessions_sql.*time columns/i),
+  });
+  expect(result).toHaveProperty(
+    "text",
+    expect.stringContaining("1 session is being measured again.")
+  );
+});
+
+// Fails if a session list only sees the measured rows and can hide unmeasured testers.
+test.each([
+  { relation: "issue_session_time", filter: " WHERE issue_key = 'DEMO-1'", calls: 2 },
+  { relation: "session_time", filter: "", calls: 2 },
+  {
+    relation: "session_links",
+    filter: " WHERE issue_key = 'DEMO-1' AND role = 'tester'",
+    calls: 1,
+  },
+])(
+  "a zero for testers with a session list from $relation cannot hide unmeasured sessions",
+  async ({ relation, filter, calls }) => {
+    const deps = roleMeasurementFixture();
+    deps.model.db.run("DELETE FROM work_hours WHERE host = 'host-a'");
+    const sql = `SELECT coalesce(sum(interrupted_ms), 0) AS interrupted_ms
+    FROM issue_session_time JOIN session_links USING (issue_key, host, session_id)
+    WHERE issue_key = 'DEMO-1' AND role = 'tester'`;
+    const columns =
+      relation === "session_time" ? "host, session_id" : "host, session_id, issue_key";
+    const sessions_sql = `SELECT ${columns} FROM ${relation}${filter}`;
+    const inputs: unknown[] = [];
+    const result = await ask(
+      deps,
+      issue,
+      "How long were the testers of DEMO-1 interrupted?",
+      async (_, input) => {
+        inputs.push(JSON.parse(input));
+        if (inputs.length === 1) return { sql, sessions_sql, reports: "measured_time" };
+        return inputs.length === 2 && calls === 2
+          ? { sql, sessions_sql: roleSessionsSql, reports: "measured_time" }
+          : { text: "No recorded interruptions." };
+      }
+    ).catch((cause: unknown) => cause);
+    expect(inputs).toHaveLength(calls);
+    if (calls === 2)
+      expect(inputs[1]).toMatchObject({
+        sqliteError: expect.stringMatching(/sessions_sql.*time tables/i),
+      });
+    expect(result).toHaveProperty(
+      "text",
+      expect.stringMatching(
+        /^1 session is not measured yet and not counted.*So the result is unknown\.$/
+      )
+    );
+    expect(result).toHaveProperty(
+      "queries",
+      expect.arrayContaining([expect.objectContaining({ sql, rows: [{ interrupted_ms: 0 }] })])
+    );
+  }
+);
+
+// Fails if a final refusal of the session query throws or loses its diagnosis in the job log.
+test("two session query refusals keep the answer and log the reason", async () => {
+  const proposal = {
+    sql: roleTimeSql,
+    sessions_sql: "SELECT host, session_id, issue_key FROM issue_session_time WHERE waiting_ms > 0",
+    reports: "measured_time",
+  };
+  const log = spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    let calls = 0;
+    const result = await ask(
+      roleMeasurementFixture(),
+      issue,
+      "How long did the testers of DEMO-1 wait?",
+      async () => (++calls <= 2 ? proposal : { text: "The query returned the tester sessions." })
+    ).catch((cause: unknown) => cause);
+    expect(result).toHaveProperty("text", expect.stringContaining(selectionNotes));
+    expect(calls).toBe(3);
+    expect(log.mock.calls).toEqual([
+      [
+        "Ask refused a SQL plan",
+        {
+          id: "07859af4-4b77-4007-9390-d7017aaabe11",
+          reason: expect.stringMatching(/sessions_sql.*time tables/i),
+        },
+      ],
+    ]);
+  } finally {
+    log.mockRestore();
+  }
+});
+
+// Fails if a zero is treated as known when a measured session is incomplete or the stamp is stale.
+test.each([
+  { name: "an open session", open: true, stale: false, companion: true },
+  {
+    name: "an open session and a nonzero session count",
+    open: true,
+    stale: false,
+    companion: true,
+    count: true,
+  },
+  { name: "an open session with selection-wide notes", open: true, stale: false, companion: false },
+  { name: "a stale uncounted-work stamp", open: false, stale: true, companion: true },
+])("a measured zero is unknown with $name", async ({ open, stale, companion, count }) => {
+  const deps = fixture(timelineMigrations);
+  const { db } = deps.model;
+  db.run("DELETE FROM experiment_memberships WHERE host = 'host-b'");
+  if (open) db.run("UPDATE session_work_coverage SET complete_through = ?", [from + 20 * minute]);
+  if (stale) db.run("UPDATE generation SET uncounted_work_generation_id = 'older'");
+  const sql = `SELECT ${count ? "count(*) AS sessions, " : ""}coalesce(sum(waiting_ms), 0) AS waiting_ms
+    FROM session_time WHERE waiting_ms = 0`;
+  let calls = 0;
+  const result = await ask(deps, experiment, "How much waiting time was recorded?", async () =>
+    ++calls === 1
+      ? {
+          sql,
+          ...(companion && { sessions_sql: "SELECT host, session_id FROM experiment_sessions" }),
+          reports: "measured_time",
+        }
+      : { text: "No waiting time was recorded." }
+  );
+  expect(result.queries.at(-1)?.rows).toEqual([
+    count ? { sessions: 1, waiting_ms: 0 } : { waiting_ms: 0 },
+  ]);
+  if (open) expect(result.text).toContain("1 session with incomplete work coverage.");
+  if (!companion) expect(result.text).toStartWith(selectionNotes);
+  if (stale)
+    expect(result.text).toContain("The number of sessions without measured work is unknown");
+  expect(result.text).toEndWith("So the result is unknown.");
+  expect(calls).toBe(1);
+});
+
+// Fails if identical host gaps repeat or omit the hosts whose imports lag.
+test("an identical gap names both participating hosts once", async () => {
+  const deps = partialMeasurementFixture();
+  deps.model.db.run(`INSERT INTO coverage SELECT source, 'host-c', through, state, detail, complete_through
+    FROM coverage WHERE source = 'intervals' AND host = 'host-d'`);
+  const result = await ask(
+    deps,
+    issue,
+    "How much waiting time was recorded?",
+    responses("SELECT sum(waiting_ms) AS waiting_ms FROM session_time").complete
+  );
+  expect(result.text).toContain(
+    "The host's work import stops before the end of the window (host-c and host-d)."
+  );
+  expect(result.text.match(/work import stops/g)).toHaveLength(1);
+});
+
+// Fails if a classifier-version detail appears in the opening or disappears from the receipt.
+test("classifier versions remain in the receipt and out of the time answer", async () => {
+  const deps = partialMeasurementFixture();
+  deps.model.db.run("INSERT INTO classifier_coverage VALUES ('host-d', 'v2.1')");
+  const result = await ask(
+    deps,
+    issue,
+    "How much waiting time was recorded?",
+    responses("SELECT sum(waiting_ms) AS waiting_ms FROM session_time").complete
+  );
+  expect(result.text).toContain(
+    "The host's work import stops before the end of the window (host-d)."
+  );
+  expect(result.text).not.toContain("Classifier versions");
+  expect(result.receipt.coverage).toContainEqual(
+    expect.objectContaining({ source: "intervals", host: "host-d", classifierVersions: ["v2.1"] })
+  );
+});
+
+// Fails if Ask's opening omits the Timeline's work notes or the partial host's receipt detail.
+test.each([
+  { name: "an issue", selection: issue },
+  { name: "a project", selection: { scope: { kind: "project", project: "DEMO" }, window } },
+  {
+    name: "a set of experiments",
+    selection: { scope: { kind: "experiments", ids: ["exp-alpha", "exp-beta"] }, window },
+  },
+] satisfies { name: string; selection: Selection }[])(
+  "the answer for $name opens with the Timeline's measurement and partial host notes",
+  async ({ selection }) => {
+    const deps = partialMeasurementFixture();
+    const { coverage } = withSelection(deps.model, selection, (read) =>
+      new TimelineRead(deps.model, read).coverage()
+    );
+    const notes = [
+      coverage.find(({ source }) => source === "work not measured yet")?.detail,
+      coverage.find(({ source }) => source === "work being measured again")?.detail,
+      coverage.find(({ source, host }) => source === "intervals" && host === "host-d")?.detail,
+    ];
+    expect(notes).toEqual([
+      "1 session is not measured yet and not counted.",
+      "1 session is being measured again. The total includes 0.83 hours from its earlier measurement. Those hours can still change.",
+      "The host's work import stops before the end of the window.",
+    ]);
+    const summary = "The query returned recorded waiting time.";
+    const result = await ask(
+      deps,
+      selection,
+      "How much waiting time was recorded?",
+      responses("SELECT sum(waiting_ms) AS waiting_ms FROM session_time", summary).complete
+    );
+    expect(result.text).toBe(
+      [
+        selectionNotes,
+        ...notes.slice(0, 2),
+        "3 of 4 sessions with incomplete work coverage.",
+        "The host's work import stops before the end of the window (host-d).",
+        summary,
+      ].join(" ")
+    );
+  }
+);
+
+// Fails if complete coverage alone makes a zero known without measured or classified time.
+test.each([
+  { name: "no work rows", statement: "DELETE FROM work_hours", unknown: null },
+  {
+    name: "unknown classification",
+    statement:
+      "UPDATE work_hours SET classifier_tag = 'older' WHERE state IN ('message_wait', 'parked')",
+    unknown: 2_100_000,
+  },
+])(
+  "complete coverage with $name does not make a waiting zero known",
+  async ({ statement, unknown }) => {
+    const deps = fixture(timelineMigrations);
+    deps.model.db.run("DELETE FROM experiment_memberships WHERE host = 'host-b'");
+    deps.model.db.run(statement);
+    const { totals } = withSelection(deps.model, experiment, (selection) =>
+      new TimelineRead(deps.model, selection).totals(false)
+    );
+    expect(totals.partialWorkSessions).toBe(0);
+    if (unknown === null) expect(totals.timeByPart).toBeNull();
+    else expect(totals.timeByPart).toMatchObject({ waiting: 0, unknown });
+
+    let calls = 0;
+    const result = await ask(deps, experiment, "How much waiting time was recorded?", async () =>
+      ++calls === 1
+        ? {
+            sql: "SELECT coalesce(sum(waiting_ms), 0) AS waiting_ms FROM session_time",
+            sessions_sql: "SELECT host, session_id FROM experiment_sessions",
+            reports: "measured_time",
+          }
+        : { text: "No waiting time was recorded." }
+    );
+    expect(result.queries.at(-1)?.rows).toEqual([{ waiting_ms: 0 }]);
+    expect(result.text).toBe(
+      unknown === null
+        ? "So the result is unknown."
+        : "0.6 h with unknown classification. So the result is unknown."
+    );
+    expect(calls).toBe(1);
+  }
+);
+
+// Fails if unknown classification from another session contributes to a filtered answer's note.
+test("the unknown-classification note counts only sessions from the companion query", async () => {
+  const deps = fixture(timelineMigrations);
+  const { db } = deps.model;
+  db.run(
+    "UPDATE work_hours SET classifier_tag = 'older' WHERE state IN ('message_wait', 'parked')"
+  );
+  db.run("INSERT INTO session_work_coverage VALUES ('host-b', ?, ?)", [session, to]);
+  db.run("DELETE FROM uncounted_work");
+  db.run(`INSERT INTO work_hours
+    SELECT 'host-b', session_id, hour, state, classifier_tag, ms, slope, edges
+    FROM work_hours WHERE host = 'host-a'`);
+  let calls = 0;
+  const result = await ask(deps, experiment, "How much work did host-a record?", async () =>
+    ++calls === 1
+      ? {
+          sql: "SELECT sum(work_ms) AS work_ms FROM session_time WHERE host = 'host-a'",
+          sessions_sql: "SELECT host, session_id FROM experiment_sessions WHERE host = 'host-a'",
+          reports: "measured_time",
+        }
+      : { text: "Recorded work on host-a." }
+  );
+  expect(result.queries.at(-1)?.rows).toEqual([{ work_ms: 1_500_000 }]);
+  expect(result.text).toBe("0.6 h with unknown classification. Recorded work on host-a.");
+  expect(calls).toBe(2);
+});
+
+// Fails if a remeasurement note alone makes a measured zero unknown, or if it masks missing rows.
+test.each([
+  { name: "with measured work rows", hasRows: true },
+  { name: "without measured work rows", hasRows: false },
+])("a retained period $name agrees with the Timeline on a waiting zero", async ({ hasRows }) => {
+  const deps = fixture(timelineMigrations);
+  const { db } = deps.model;
+  db.run("DELETE FROM experiment_memberships WHERE host = 'host-b'");
+  db.run(
+    hasRows
+      ? "DELETE FROM work_hours WHERE state IN ('message_wait', 'parked')"
+      : "DELETE FROM work_hours"
+  );
+  db.run("INSERT INTO session_work_history VALUES ('fixture', 'host-a', ?, ?, ?, 1, '1', '2')", [
+    session,
+    from,
+    to,
+  ]);
+  const { note, totals } = withSelection(deps.model, experiment, (selection) => {
+    const read = new TimelineRead(deps.model, selection);
+    return {
+      note: read.coverage().coverage.find(({ source }) => source === "work being measured again")
+        ?.detail,
+      totals: read.totals(false).totals,
+    };
+  });
+  expect(totals.partialWorkSessions).toBe(0);
+  if (hasRows) expect(totals.timeByPart).toMatchObject({ work: 1_500_000, waiting: 0, unknown: 0 });
+  else expect(totals.timeByPart).toBeNull();
+  expect(note).toBe(
+    hasRows
+      ? "1 session is being measured again. The total includes 0.42 hours from its earlier measurement. Those hours can still change."
+      : "1 session is being measured again. Those hours can still change."
+  );
+  const summary = "No measured waiting time matched.";
+  const model = responses(
+    "SELECT coalesce(sum(waiting_ms), 0) AS waiting_ms FROM session_time",
+    summary
+  );
+  const result = await ask(deps, experiment, "How much waiting time was recorded?", model.complete);
+  expect(result.queries.at(-1)?.rows).toEqual([{ waiting_ms: 0 }]);
+  expect(result.text).toBe(
+    `${selectionNotes} ${note} ${hasRows ? summary : "So the result is unknown."}`
+  );
+  expect(model.calls()).toBe(hasRows ? 2 : 1);
+});
+
+// Fails if an unknown classifier or a missing transcript cutoff hides measured time in an issue.
+test.each([
+  {
+    name: "an older classifier tag outside the child issue's period",
     change: "UPDATE work_hours SET classifier_tag = 'older' WHERE state = 'model'",
+    rootUnknown: 900_000,
   },
   {
     name: "no transcript cut",
     change:
       "UPDATE coverage SET complete_through = NULL WHERE host = 'host-a' AND source = 'transcripts'",
+    rootUnknown: 0,
   },
-])("issue_session_time holds only measured sessions ($name)", async ({ change }) => {
+])("issue_session_time keeps recorded parts ($name)", async ({ change, rootUnknown }) => {
   const deps = fixture();
   deps.model.db.run(change);
-  const model = responses("SELECT issue_key, waiting_ms FROM issue_session_time");
+  const model = responses(
+    "SELECT issue_key, waiting_ms, unknown_ms FROM issue_session_time ORDER BY issue_key"
+  );
   const result = await ask(deps, issue, "How much waiting time was recorded?", model.complete);
-  expect(result.queries[0]?.rows).toEqual([{ table: "issue_session_time", rows: 0 }]);
-  expect(result.text).toMatch(/^2 of 2 sessions\b.*not measured/i);
+  expect(result.queries.at(-1)?.rows).toEqual([
+    { issue_key: "DEMO-1", waiting_ms: 1_200_000, unknown_ms: rootUnknown },
+    { issue_key: "DEMO-2", waiting_ms: 300_000, unknown_ms: 0 },
+  ]);
+  expect(result.text).toMatch(partialTime);
 });
 
 // Fails if session_time can be joined to an issue, which repeats a session's selection-wide time
@@ -887,11 +1558,10 @@ test("the first sentence agrees in number with the unmeasured sessions", async (
       "How much waiting time was recorded?",
       responses("SELECT sum(waiting_ms) AS waiting_ms FROM session_time").complete
     );
-  expect((await query()).text).toStartWith(
-    "1 of 2 sessions in this selection is not measured yet and is not in this answer. "
-  );
+  expect((await query()).text).toMatch(partialTime);
   deps.model.db.run("DELETE FROM session_work_coverage");
+  deps.model.db.run("INSERT INTO uncounted_work VALUES ('host-a', ?, 'waiting')", [session]);
   expect((await query()).text).toStartWith(
-    "2 of 2 sessions in this selection are not measured yet and are not in this answer. "
+    `${selectionNotes} 2 sessions are not measured yet and not counted. `
   );
 });
