@@ -7,6 +7,7 @@ go_library(
     srcs = [
         "grants.go",
         "intake.go",
+        "kept_notices.go",
         "lanes.go",
         "natsgrant.go",
         "privatehub.go",
@@ -41,6 +42,7 @@ go_test(
         "intake_calls_test.go",
         "intake_scope_test.go",
         "intake_test.go",
+        "kept_notices_grant_test.go",
         "kv_read_test.go",
         "lanes_test.go",
         "natsgrant_jsapi_live_test.go",
