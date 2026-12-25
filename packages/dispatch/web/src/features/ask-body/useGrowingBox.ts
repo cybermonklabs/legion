@@ -109,6 +109,7 @@ export function useGrowingBox(
         child.getBoundingClientRect().height
       );
     };
+
     const ease = (): void => {
       const to = naturalHeight();
       const from = box.getBoundingClientRect().height;

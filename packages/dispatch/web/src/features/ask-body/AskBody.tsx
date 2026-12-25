@@ -765,7 +765,7 @@ export function AskBody({
             data-ask-wording={ownWording === undefined ? "saved" : "shown"}
             ref={questionBox}
           >
-            <div>
+            <div className="flow-root">
               {renderText({
                 markdown: ownWording ?? blockQuestion ?? displayedAsk.question,
                 source,
@@ -789,7 +789,7 @@ export function AskBody({
               data-ask-wording={ownWording === undefined ? "saved" : "shown"}
               ref={questionBox}
             >
-              <div>
+              <div className="flow-root">
                 {ownWording === undefined
                   ? null
                   : renderText({
