@@ -151,3 +151,70 @@ func TestTheNoticeReadsStartAtTheReadFloorAndTellTheHoldersWhatTheyPassed(t *tes
 		})
 	}
 }
+
+// TestANoticeCursorTheStreamNoLongerStandsAtIsReadAgainFromTheStart stores a notice and a later
+// message, then plants the reader's cursor at that message under the stream's own identity, as a
+// pass left it, and runs the expiry pass. A stream restored under the same identity numbers its
+// messages again from below where the cursor stands, so a cursor past the stream's last sequence,
+// or one whose message is stored at another time than the cursor recorded, must be read again from
+// the stream's start: the server must receive a read of the reader's subjects from at or below the
+// notice. The control row's cursor stands, with its message's own store time: no read may start at
+// or below the cursor. With no read at all the check is UNKNOWN. Each reader has each row.
+func TestANoticeCursorTheStreamNoLongerStandsAtIsReadAgainFromTheStart(t *testing.T) {
+	for _, reader := range []struct {
+		name, cursor string
+		subject      func(role string) string
+	}{
+		{name: "expiry", cursor: "outbox_kept_expiry_cursor", subject: bus.KeptExpiredSubject},
+		{name: "given_up", cursor: "outbox_kept_given_up_cursor", subject: bus.KeptGivenUpSubject},
+	} {
+		for _, row := range []struct {
+			name   string
+			past   uint64
+			later  time.Duration
+			stands bool
+		}{
+			{name: "control: the cursor stands", stands: true},
+			{name: "the cursor lies past the stream's last sequence", past: 100},
+			{name: "the cursor's message is stored at another time", later: time.Second},
+		} {
+			t.Run(reader.name+"/"+row.name, func(t *testing.T) {
+				ctx := context.Background()
+				rig := newRoleRig(t)
+				const role = "cursor-restored"
+				filter := reader.subject(">")
+				notice := storeOn(t, rig, reader.subject(role), "a notice the stream holds below the cursor")
+				at := storeOn(t, rig, givenUpFiller, "{}")
+				stored, err := rig.client.StoredMessageAt(ctx, at)
+				if err != nil {
+					t.Fatalf("read back the message at %d: %v", at, err)
+				}
+				streamID, err := rig.client.StreamID(ctx)
+				if err != nil {
+					t.Fatalf("read the stream's identity: %v", err)
+				}
+				cursor := at + row.past
+				if _, err := rig.database.Pool.Exec(ctx, fmt.Sprintf(
+					`insert into %s (id, sequence, stream_id, stands_sequence, stands_at) values (true, $1, $2, $1, $3)`, reader.cursor),
+					int64(cursor), streamID, stored.Time.Add(row.later)); err != nil {
+					t.Fatalf("plant the %s reader's cursor at %d: %v", reader.name, cursor, err)
+				}
+				tap := tapStoredReads(t, rig.conn)
+				holding(t, rig.deps()).passKeptExpiries(ctx, unfenced{})
+
+				reads := tap.next(t, filter)
+				t.Logf("the server got these reads of %s: %+v (notice %d, cursor %d)", filter, reads, notice, cursor)
+				if len(reads) == 0 {
+					t.Fatalf("UNKNOWN: the server got no read of %s, so where the read started is not known", filter)
+				}
+				again := slices.ContainsFunc(reads, func(read storedRead) bool { return read.Seq <= notice })
+				if row.stands && slices.ContainsFunc(reads, func(read storedRead) bool { return read.Seq <= at }) {
+					t.Fatalf("with the cursor standing at %d the server got a read of %s from at or below it: %+v", at, filter, reads)
+				}
+				if !row.stands && !again {
+					t.Fatalf("the server got no read of %s from at or below the notice at %d, want the %s reader's cursor set back to the stream's start", filter, notice, reader.name)
+				}
+			})
+		}
+	}
+}

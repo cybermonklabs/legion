@@ -9,6 +9,14 @@
 -- identity of the stream that sequence counts in (bus.StreamIDMetadataKey), as
 -- outbox_kept_expiry_cursor is for the expiry notices.
 --
+-- Both cursors take stands_sequence and stands_at: a message the read passed and its store time,
+-- written with each move of the cursor. A stream restored under the same identity numbers its
+-- messages again from a lower sequence, so a cursor whose message no longer stands at
+-- stands_sequence with that store time, or that lies past the stream's last sequence, is set back
+-- to the stream's start as a cursor of another stream is. The release before this one writes
+-- outbox_kept_expiry_cursor without them, and the pair names its own sequence, so a cursor such a
+-- write moved past it is still checked at the message the pair names.
+--
 -- outbox_role_given_up_notes holds one row per stretch the role's holder is told of, unique by the
 -- stream, the kind, the sequence of the notice that names the stretch (for a stretch the outbox
 -- passed unread, the stretch's last sequence) and the role. kind given_up is a stretch of the
@@ -25,9 +33,11 @@
 --
 -- The partial index holds the unposted rows alone, in the order a pass reads them.
 --
--- Two new tables and an index: nothing existing is read, locked or rewritten here, and the release
--- before this one neither reads nor writes either, which is what a rolling update requires of a
--- migration (`internal/dispatch/store/README.md`).
+-- Two new tables, an index, and two nullable columns added to outbox_kept_expiry_cursor, a table
+-- of one row: no existing row is read or rewritten, the add takes its table's lock only for the
+-- catalogue change, and the release before this one neither reads nor writes the new tables or
+-- columns, which is what a rolling update requires of a migration
+-- (`internal/dispatch/store/README.md`).
 --
 -- Before rolling back past `20261225020023_outbox_role_given_up_notes`, run this query and roll
 -- back only when it answers `0`, or let the outbox post first:
@@ -39,8 +49,12 @@
 create table outbox_kept_given_up_cursor (
     id boolean primary key default true check (id),
     sequence bigint not null,
-    stream_id text not null
+    stream_id text not null,
+    stands_sequence bigint,
+    stands_at timestamptz
 );
+
+alter table outbox_kept_expiry_cursor add column stands_sequence bigint, add column stands_at timestamptz;
 
 create table outbox_role_given_up_notes (
     id bigint generated always as identity primary key,
