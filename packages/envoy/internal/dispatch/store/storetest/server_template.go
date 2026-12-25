@@ -69,7 +69,24 @@ func BuildBazelTemplate(socketDir string) (string, error) {
 	if _, err := c.conn.Exec(context.Background(), "comment on database "+pgx.Identifier{name}.Sanitize()+" is '"+digest+"'"); err != nil {
 		return "", fmt.Errorf("mark the snapshot template %s: %w", name, err)
 	}
+	if err := logSnapshotCollation(c.conn, "built", name); err != nil {
+		return "", err
+	}
 	return name, nil
+}
+
+func logSnapshotCollation(conn *pgx.Conn, stage, name string) error {
+	var provider, locale, recorded, actual, version string
+	err := conn.QueryRow(context.Background(), `select datlocprovider::text, datcollate,
+		coalesce(datcollversion, '<none>'), coalesce(pg_database_collation_actual_version(oid), '<none>'),
+		current_setting('server_version')
+		from pg_database where datname = $1`, name).Scan(&provider, &locale, &recorded, &actual, &version)
+	if err != nil {
+		return fmt.Errorf("read %s collation for %s: %w", stage, name, err)
+	}
+	fmt.Fprintf(os.Stderr, "SNAPSHOT_COLLATION %s database=%s provider=%s locale=%s recorded=%s actual=%s postgres=%s\n",
+		stage, name, provider, locale, recorded, actual, version)
+	return nil
 }
 
 var templateForm = strings.Join(slices.Concat([]string{testdb.WithoutJIT("<template>")}, templateSteps, searchIndexStatements(), retiredIndexSteps()), "\n")
@@ -211,6 +228,9 @@ func serverTemplate(c *templateConn, s scheme, digest string, migrate func(datab
 		}
 		if !present {
 			return "", false, nil, fmt.Errorf("Bazel snapshot has no current template %s", name)
+		}
+		if err := logSnapshotCollation(c.conn, "restored", name); err != nil {
+			return "", false, nil, err
 		}
 		return name, false, nil, nil
 	}
