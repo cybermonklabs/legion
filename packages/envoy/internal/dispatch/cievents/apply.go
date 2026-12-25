@@ -325,9 +325,9 @@ func decodeRaw(raw Raw) decoded {
 // to fail every time (D6, a message delivered 5 times). A lock conflict says nothing of the message:
 // a deadlock (40P01), a serialization failure (40001), a lock not available (55P03), or a statement
 // Postgres ended while ctx lives (57014, which it answers both where the statement_timeout in force
-// ended the statement and where a cancel request did), also inside a handler's ErrPoison. ApplyAlone
-// rolls it back to the message's savepoint and returns it, as ApplyBatch does, so the caller hands
-// the message back.
+// ended the statement and where a cancel request did), also inside a handler's ErrPoison or its
+// Held. ApplyAlone rolls it back to the message's savepoint and returns it, as ApplyBatch does, so
+// the caller hands the message back.
 func ApplyAlone(ctx context.Context, tx pgx.Tx, registry *Registry, raw Raw) (Result, error) {
 	return applyOne(ctx, tx, registry, decodeRaw(raw), true)
 }
@@ -428,6 +428,8 @@ func applyHandlers(ctx context.Context, tx pgx.Tx, handlers []Handler, msg Messa
 				return nil, outcome, err
 			}
 		case err == nil:
+		case lockConflict(ctx, err):
+			return nil, outcome, err
 		case errors.Is(err, Held) && hold != nil:
 			if _, err := tx.Exec(ctx, `insert into ci_event_held (delivery_id, effect) values ($1, $2)
 				on conflict (delivery_id, effect) do nothing`, msg.ID, handler.Effect); err != nil {
