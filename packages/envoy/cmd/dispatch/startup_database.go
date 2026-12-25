@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -162,6 +163,14 @@ func (startup *startupState) openDatabase() {
 		}
 	}
 
+	if pass, err := database.CatchUpRecipients(poolguard.WithTransactionTracking(ctx), model.PersonWordsEventTypesSQL); err != nil {
+		slog.Error("dispatch: catch up the recipients of the events an older build published", "error", err)
+		startup.exitBoot()
+	} else {
+		slog.Info("dispatch: caught up the recipients of the events an older build published",
+			"events", pass.Read, "rows", pass.Written, "bound", pass.Bound, "cursor_waits", pass.Hidden)
+	}
+
 	fileStore, err := openFileStore(ctx, boot)
 	if err != nil {
 		slog.Error("dispatch: configure the file store", "error", err)
@@ -204,6 +213,30 @@ func ensureTextTreePartitionAtBoot(ctx context.Context, pool *store.Pool, versio
 			pause.Stop()
 			return err
 		case <-pause.C:
+		}
+	}
+}
+
+const recipientsCatchUpInterval = 5 * time.Second
+
+func runRecipientsCatchUp(ctx context.Context, db *store.Store) {
+	ticks := time.NewTicker(recipientsCatchUpInterval)
+	defer ticks.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticks.C:
+		}
+		pass, err := db.CatchUpRecipients(ctx, model.PersonWordsEventTypesSQL)
+		switch {
+		case err != nil:
+			if ctx.Err() == nil {
+				slog.Warn("dispatch: a tick of the recipients' catch-up pass failed", "error", err)
+			}
+		case pass.Written > 0 || pass.Hidden:
+			slog.Info("dispatch: a tick of the recipients' catch-up pass wrote rows or waits on a hidden start",
+				"events", pass.Read, "rows", pass.Written, "cursor_waits", pass.Hidden)
 		}
 	}
 }

@@ -2968,7 +2968,7 @@ type SessionAnswer struct {
 	Ref            *string                     `json:"ref"`
 	Href           string                      `json:"href"`
 	CommandOutcome SessionAnswerCommandOutcome `json:"command_outcome,omitempty" enum:"ran,refused,not_sent,not_known"`
-	Targeted       bool                        `json:"targeted,omitempty" description:"True on a message the session's own delivery reached, whatever its target names: a direct message, a message on an issue sent to the session or to a role it holds, a reply continuing such a thread, or a broadcast copy, each delivered to the session by an attempt of its own. Omitted on every other item, a message that reached the session only through its issue's route, its claim or its author route among them."`
+	Targeted       bool                        `json:"targeted,omitempty" description:"True on a message that has a target, whatever the target names, which reaches a session only through a delivery to it: a direct message, a message on an issue sent to the session or to a role it holds, a reply continuing such a thread, or a broadcast copy. Such a message is listed from an attempt of its own that reached the session and, unless it is a command a person sent to the session itself, from its own write's delivery to the session while that delivery is pending. Omitted on every other item, a message that reached the session only through its issue's route, its claim or its author route among them."`
 }
 
 // SessionAnswerRef names one item of a session's answers by its kind and id, as a SessionAnswer
@@ -3126,11 +3126,36 @@ func DeliveryTaken(state string) bool {
 // agents' answers read (sessionanswers.query, its reached_by_destination), which lists only the
 // declines among the resolutions (declinedResolution), and the rule for the window it is measured
 // over and its sessions (answerswindow.DeliveredPersonEvent and answerswindow.SessionsQuery),
-// whose predicates test the type alone and so hold for every ask.resolved. The predicates of the
-// partial indexes that read is served by hold the same list in the same order, written out in
-// their migrations, which Go cannot reach (events_person_words_with_declines, 20261111002444, and
-// events_person_words_destinations, 20261125131000): a change of this list is a new index too.
+// whose predicates test the type alone and so hold for every ask.resolved, and the predicate of
+// the indexes below with its actor test (PersonWordsSQL). PersonWordsEvent is its Go reading. The
+// predicates of the partial indexes on events that hold these events hold the same list in the
+// same order, written out in their migrations, which Go cannot reach
+// (events_person_words_with_declines, 20261111002444, events_person_words_destinations,
+// 20261125131000, and events_person_words_published, 20261223090103): a change of this list is a
+// new index too.
 const PersonWordsEventTypesSQL = "('ask.answered', 'comment.created', 'message.created', 'message.answered', 'ask.resolved')"
+
+// PersonWordsSQL is the actor-and-type condition that the partial indexes PersonWordsEventTypesSQL's
+// doc names share, over the events row named alias: a person's event of one of its types
+// (events_person_words_published also requires published_at is not null). It answers false,
+// never null, for an actor with no kind, since person_words is not null. Two writers of
+// event_recipients.person_words read it, the write's statement through
+// events.StaticRecipientsRules and the outbox's record of an older build's event, so their rows
+// agree, and so does the role each holds back (MaxRoleSubjectBytes). The third, store's catch-up
+// pass (store.Store.CatchUpRecipients), spells the condition in its own read, which says why.
+func PersonWordsSQL(alias string) string {
+	return "(" + alias + ".actor->>'kind' = 'user' and " + alias + ".type in " + PersonWordsEventTypesSQL + ") is true"
+}
+
+// PersonWordsEvent reports whether an event of eventType that an actor of actorKind wrote holds
+// PersonWordsSQL's condition: a person's (actorKind "user") event of one of its types.
+func PersonWordsEvent(actorKind, eventType string) bool {
+	switch eventType {
+	case "ask.answered", "comment.created", "message.created", "message.answered", "ask.resolved":
+		return actorKind == "user"
+	}
+	return false
+}
 
 // MentionSweepWindow is how far back the delivery sweep resumes an owed mention attempt
 // (OwedMentionAttemptSQL): the window in which a repeat of a send is still recognised as a
@@ -4643,9 +4668,17 @@ func IsIssueStatus(status string) bool {
 	return ok
 }
 
+// RoleRoutePattern and SessionRoutePattern are the two forms of an issue's delivery route, each
+// with its name or id as the one group: the one text of the rule that ParseRoute compiles and that
+// SQL reads with `substring(route from <pattern>)`.
+const (
+	RoleRoutePattern    = `^role:([a-z0-9-]+)$`
+	SessionRoutePattern = `^session:([A-Za-z0-9_-]+)$`
+)
+
 var (
-	roleRoutePattern    = regexp.MustCompile(`^role:([a-z0-9-]+)$`)
-	sessionRoutePattern = regexp.MustCompile(`^session:([A-Za-z0-9_-]+)$`)
+	roleRoutePattern    = regexp.MustCompile(RoleRoutePattern)
+	sessionRoutePattern = regexp.MustCompile(SessionRoutePattern)
 )
 
 // ParseRoute validates and decomposes one supported issue delivery route.

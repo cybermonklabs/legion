@@ -26,10 +26,12 @@ import (
 // settlement is the actor of what a document's settlement writes on its own (docs.SettlementActor).
 var settlement = model.Actor{Kind: "system", ID: "document-settlement"}
 
-// afterReadFixture is the answers fixture with every event settled as the outbox settles it: the
-// fixture writes an event with no owner (a direct message's) with no published_at, which the
-// outbox sets once it has published it, and an after read takes an event whose publication is not
-// settled for one whose destinations may still grow (PositionAt).
+// afterReadFixture is the answers fixture with every event settled as the outbox and the catch-up
+// pass settle it: the fixture writes an event with no owner (a direct message's) with no
+// published_at, which the outbox sets once it has published it, and an after read takes an
+// unpublished event, or an older build's event published above the catch-up pass's cursor, for
+// one whose rows may still grow (PositionAt). The template's Fill ran the pass over every event it
+// published (writeAnswersFixture), and the direct messages' publish here falls below its cursor.
 func afterReadFixture(t *testing.T) *answersFixture {
 	t.Helper()
 	f := newAnswersFixture(t)
@@ -49,10 +51,10 @@ func (f *answersFixture) newest(t *testing.T) int64 {
 	return newest
 }
 
-// position is the reader's position at the newest event, as a full read leaves it.
+// position is the position at the newest event, of an after read over the week it renders.
 func (f *answersFixture) position(t *testing.T) Position {
 	t.Helper()
-	position, err := PositionAt(context.Background(), f.database.Pool, f.newest(t))
+	position, err := PositionAt(context.Background(), f.database.Pool, *model.ServerViewer, f.newest(t), time.Now().Add(-7*24*time.Hour))
 	if err != nil {
 		t.Fatalf("read the position at the newest event: %v", err)
 	}
@@ -236,47 +238,143 @@ func TestAChangeForAnotherSessionIsNotTouched(t *testing.T) {
 	}
 }
 
-// A person's event the outbox has not settled when a read takes its position may reach the
-// reader's topic after it: its destinations grow until the outbox settles it. The position keeps
-// the time of the oldest such event (Position.Unsettled), and the next after read reads the
-// reader's events from that time again, so a comment whose publication reached the reader after
-// the cursor, below the cursor's event, is named changed.
-func TestAnAfterReadCarriesACommentPublishedAfterTheCursor(t *testing.T) {
+func TestAnAfterReadCarriesARowTheCatchUpPassWroteAfterTheCursor(t *testing.T) {
 	t.Parallel()
-	f := afterReadFixture(t)
-	comment := f.comment(fixtureComment{issue: "AN-1", author: alice, body: "The index is in.", at: time.Now()})
-	f.commentCreated(comment)
-	f.exec(`
-		update events set published_at = null, published_destinations = '{}'
-		where type = 'comment.created' and payload->>'id' = $1
-	`, comment.ID)
-	f.send()
-	cursor := f.position(t)
-	if cursor.Unsettled.IsZero() {
-		t.Fatalf("the position %+v names no unsettled publication, want the comment's", cursor)
-	}
-	if listed := f.rendered(t, answersReader); len(listed) == 0 {
-		t.Fatal("the reader's list is empty")
-	} else if _, ok := listed[model.SessionAnswerRef{Kind: model.SessionAnswerKindComment, ID: comment.ID}]; ok {
-		t.Fatal("the reader's list holds the comment before its publication reached the reader")
-	}
-	f.exec(`
-		update events set published_at = now(), published_destinations = array[$2, $3]
-		where type = 'comment.created' and payload->>'id' = $1
-	`, comment.ID, comment.owner.topicStem+"comment.created", agentTopic(answersReader))
-	f.send()
+	for _, marked := range []bool{false, true} {
+		for _, hasCursor := range []bool{false, true} {
+			t.Run(fmt.Sprintf("marked=%t/catch-up-cursor=%t", marked, hasCursor), func(t *testing.T) {
+				t.Parallel()
+				f := afterReadFixture(t)
+				const session = "session-catch-up"
+				if !hasCursor {
+					f.exec(`delete from events`)
+					f.exec(`delete from event_recipients_catch_up`)
+				}
+				at := time.Now().Add(-time.Second)
+				comment := f.comment(fixtureComment{issue: "AN-1", author: alice, body: "The pool is resized.", at: at})
+				f.writeEvent(recipientsEvent{
+					owner: comment.owner, eventType: "comment.created", actor: alice, payload: f.commentPayload(comment), at: at,
+					publishedAt: &at, destinations: []string{comment.owner.topic("comment.created"), agentTopic(session)},
+				})
+				if marked {
+					f.mark("comment.created", comment.ID)
+					f.recipient("comment.created", comment.ID, model.RecipientKindSession, answersAsker, model.RecipientReasonRoute, 1, true)
+				}
+				f.send()
+				ref := model.SessionAnswerRef{Kind: model.SessionAnswerKindComment, ID: comment.ID}
+				if listed := f.rendered(t, session); len(listed) != 0 {
+					t.Fatalf("the session's list before the catch-up pass holds %v, want no items", listed)
+				}
+				if marked {
+					if _, ok := f.rendered(t, answersAsker)[ref]; !ok {
+						t.Fatal("the commit-time recipient's list lacks the comment before the catch-up pass")
+					}
+				}
+				cursor, err := PositionAt(t.Context(), f.database.Pool, *model.ServerViewer, f.newest(t), time.Now().Add(-7*24*time.Hour))
+				if err != nil {
+					t.Fatalf("read the position before the catch-up pass: %v", err)
+				}
+				storetest.WaitPastTheCatchUpMargin(t, f.database, at)
+				if _, err := f.database.CatchUpRecipients(t.Context(), model.PersonWordsEventTypesSQL); err != nil {
+					t.Fatalf("run the catch-up pass: %v", err)
+				}
+				if listed := f.rendered(t, session); len(listed) != 1 {
+					t.Fatalf("the session's list after the catch-up pass holds %v, want only %v", listed, ref)
+				} else if _, ok := listed[ref]; !ok {
+					t.Fatalf("the session's list after the catch-up pass lacks %v", ref)
+				}
 
-	change := f.changesSince(t, answersReader, cursor)
-	f.requireChanged(t, answersReader, change.Changed, model.SessionAnswerRef{Kind: model.SessionAnswerKindComment, ID: comment.ID})
-	if !change.Next.Unsettled.IsZero() {
-		t.Fatalf("the next position %+v names an unsettled publication, want none once the outbox settled the comment", change.Next)
+				change := f.changesSince(t, session, cursor)
+				f.requireChanged(t, session, change.Changed, ref)
+				if len(change.Removed) != 0 {
+					t.Errorf("the catch-up delta removes %v, want no removals", change.Removed)
+				}
+				if !change.Next.Unsettled.IsZero() {
+					t.Fatalf("the next position %+v names something unsettled after the catch-up pass", change.Next)
+				}
+				idle := f.changesSince(t, session, change.Next)
+				if len(idle.Changed) != 0 || len(idle.Removed) != 0 || idle.Next != change.Next {
+					t.Fatalf("the caught-up session's idle delta is %+v, want no changes and position %+v", idle, change.Next)
+				}
+			})
+		}
 	}
 }
 
-// A person's event the outbox has not settled for longer than Window holds a position's Unsettled
-// at its time, but an after read re-reads late publications from no earlier than Window before
-// its cursor's event: a comment published to the reader before then, which the full read over the
-// oldest window renders (the control), is not named changed.
+// A row the write recorded at its event's commit was read with its event by the read that took the
+// cursor. So while the catch-up pass has not yet passed a published event, which holds the
+// position's Unsettled at it, an after read does not read that row again: idle after reads name
+// nothing, before the catch-up pass and after it.
+func TestACommitTimeRowAboveTheCatchUpCursorIsNotReadAgain(t *testing.T) {
+	t.Parallel()
+	f := afterReadFixture(t)
+	at := time.Now().Add(-time.Second).UTC().Truncate(time.Microsecond)
+	comment := f.comment(fixtureComment{issue: "AN-1", author: alice, body: "The shard is back.", at: at})
+	f.writeEvent(recipientsEvent{owner: comment.owner, eventType: "comment.created", actor: alice, payload: f.commentPayload(comment), at: at, publishedAt: &at})
+	f.mark("comment.created", comment.ID)
+	f.recipient("comment.created", comment.ID, model.RecipientKindSession, answersReader, model.RecipientReasonRoute, 1, true)
+	f.send()
+	ref := model.SessionAnswerRef{Kind: model.SessionAnswerKindComment, ID: comment.ID}
+	if _, ok := f.rendered(t, answersReader)[ref]; !ok {
+		t.Fatal("control: the reader's list lacks the routed comment its commit-time row lists")
+	}
+	cursor := f.position(t)
+	if cursor.Unsettled.IsZero() {
+		t.Fatalf("the position %+v names nothing unsettled, want the published comment the catch-up pass has not passed", cursor)
+	}
+
+	for _, when := range []string{"before the catch-up pass", "after the catch-up pass"} {
+		if when == "after the catch-up pass" {
+			storetest.WaitPastTheCatchUpMargin(t, f.database, at)
+			if _, err := f.database.CatchUpRecipients(t.Context(), model.PersonWordsEventTypesSQL); err != nil {
+				t.Fatalf("run the catch-up pass: %v", err)
+			}
+		}
+		idle := f.changesSince(t, answersReader, cursor)
+		if len(idle.Changed) != 0 || len(idle.Removed) != 0 {
+			t.Fatalf("an after read %s names %v changed and %v removed, want nothing", when, idle.Changed, idle.Removed)
+		}
+	}
+}
+
+func TestPublishedEventsOutsideTheAfterWindowKeepNoPositionUnsettled(t *testing.T) {
+	t.Parallel()
+	for _, hasCursor := range []bool{false, true} {
+		t.Run(fmt.Sprintf("catch-up-cursor=%t", hasCursor), func(t *testing.T) {
+			t.Parallel()
+			f := afterReadFixture(t)
+			const session = "session-catch-up"
+			if !hasCursor {
+				f.exec(`delete from events`)
+				f.exec(`delete from event_recipients_catch_up`)
+			}
+			createdAt, publishedAt := time.Now().Add(-Window-time.Hour), time.Now().Add(-time.Second)
+			comment := f.comment(fixtureComment{issue: "AN-1", author: alice, body: "The old rollout is complete.", at: createdAt})
+			f.writeEvent(recipientsEvent{
+				owner: comment.owner, eventType: "comment.created", actor: alice, payload: f.commentPayload(comment), at: createdAt,
+				publishedAt: &publishedAt, destinations: []string{agentTopic(session)},
+			})
+			f.exec(`
+				insert into events (seq, type, actor, payload, notify, published_at)
+				values (0, 'test.unnamed', '{"kind": "system", "id": "test"}', '{}', false, now())
+			`)
+			f.send()
+
+			position, err := PositionAt(t.Context(), f.database.Pool, *model.ServerViewer, f.newest(t), time.Now().Add(-7*24*time.Hour))
+			if err != nil {
+				t.Fatalf("read the position with an old published event: %v", err)
+			}
+			if !position.Unsettled.IsZero() {
+				t.Fatalf("the position %+v waits for published history outside its supported window", position)
+			}
+		})
+	}
+}
+
+// A person's event the outbox has not published for longer than Window, whose rows may still grow,
+// holds a position's Unsettled at its time, but an after read re-reads the session's rows from no
+// earlier than Window before its cursor's event: a comment whose row addresses the reader before
+// then, which the full read over the oldest window renders (the control), is not named changed.
 func TestAnAfterReadReReadsLatePublicationsOnlyWithinTheWindow(t *testing.T) {
 	t.Parallel()
 	f := afterReadFixture(t)
@@ -305,31 +403,6 @@ func TestAnAfterReadReReadsLatePublicationsOnlyWithinTheWindow(t *testing.T) {
 		if item.Kind == ref.Kind && item.ID == ref.ID {
 			t.Fatalf("the after read names the comment of %s changed, published %s before its cursor's event, more than Window", older.CreatedAt, time.Since(older.CreatedAt).Round(time.Hour))
 		}
-	}
-}
-
-// A mention delivered after the cursor brings into the reader's list a comment whose own event is
-// below the cursor: its comment.delivery receipt, appended where the delivery is settled, names
-// the comment and the session it reached in its payload, whoever settled it.
-func TestAnAfterReadCarriesAMentionDeliveredAfterTheCursor(t *testing.T) {
-	t.Parallel()
-	f := afterReadFixture(t)
-	comment := f.comment(fixtureComment{issue: "AN-2", author: alice, body: "@session-reader, the pool is resized.", at: time.Now()})
-	f.commentCreated(comment, roleTopic)
-	f.send()
-	cursor := f.position(t)
-	at := time.Now()
-	f.commentDelivery(comment, answersReader, "sent", at)
-	reader := answersReader
-	f.event(comment.owner, "comment.delivery", alice, model.CommentDeliveryEventPayload{
-		CommentID: comment.ID, Target: "session:" + answersReader, Attempt: 1, Delivery: "steer", SessionID: &reader, State: "sent",
-	}, at)
-	f.send()
-
-	change := f.changesSince(t, answersReader, cursor)
-	f.requireChanged(t, answersReader, change.Changed, model.SessionAnswerRef{Kind: model.SessionAnswerKindComment, ID: comment.ID})
-	if len(change.Changed) == 1 && change.Changed[0].Relation != model.SessionAnswerRelationMentionedYou {
-		t.Fatalf("the mentioned comment's relation is %q, want %q", change.Changed[0].Relation, model.SessionAnswerRelationMentionedYou)
 	}
 }
 
@@ -433,7 +506,8 @@ func TestAnAfterReadCarriesTheThreadOfAnAskTheSessionRenewed(t *testing.T) {
 }
 
 // A cursor round-trips: the cursor a position writes parses back to that position, with and
-// without an unsettled publication, and a text no position writes is refused.
+// without an unsettled publication, and a text no position writes is refused: an unprefixed cursor
+// of a build before r1 as stale, anything else as malformed.
 func TestACursorParsesBackToItsPosition(t *testing.T) {
 	t.Parallel()
 	at := time.Date(2026, 12, 20, 3, 4, 5, 678901000, time.UTC)
@@ -447,26 +521,38 @@ func TestACursorParsesBackToItsPosition(t *testing.T) {
 			t.Errorf("cursor %q parses to %+v (%v), want %+v", position.Cursor(), parsed, err, position)
 		}
 	}
-	for _, malformed := range []string{"", "41", "41.", ".5", "41.x", "-1.5", "01.5", "41.5.", "41.5.6.7", "41.5.0", " 41.5"} {
-		if parsed, err := ParseCursor(malformed); err == nil {
-			t.Errorf("cursor %q parses to %+v, want it refused", malformed, parsed)
+	for _, legacy := range []string{"0.0", "41.1797735845678901", "41.1797735845678901.1797735785678901"} {
+		if parsed, err := ParseCursor(legacy); !errors.Is(err, ErrCursorStale) {
+			t.Errorf("legacy cursor %q parses to %+v (%v), want ErrCursorStale", legacy, parsed, err)
+		}
+	}
+	for _, malformed := range []string{
+		"", "41", "41.", ".5", "41.x", "-1.5", "01.5", "41.5.", "41.5.6.7", "41.5.0", " 41.5",
+		"9223372036854775808.5", "41.9223372036854775808", "41.5.9223372036854775808",
+		"r1:", "r1:41", "r1:01.5", "r1:41.x", "r1:41.5.0", "r1:41.5.6.7", "r1:r1:41.5", "r2:41.5",
+		"r1:9223372036854775808.5", "r1:41.9223372036854775808", "r1:41.5.9223372036854775808",
+	} {
+		if parsed, err := ParseCursor(malformed); !errors.Is(err, ErrCursorMalformed) {
+			t.Errorf("cursor %q parses to %+v (%v), want ErrCursorMalformed", malformed, parsed, err)
 		}
 	}
 }
 
 // touchedItemIndexes are the indexes an after read's render may read events through: each kind's
-// index of its events' payload ids (touchedEvents), the asks' own for answer_events too, and the
-// session's failed receipts (failed_receipt_ids). The comment arm's type matches
-// events_comment_state's predicate as well as events_comment_created_id's, so it may take either.
+// index of its events' payload ids (touchedEvents), and the asks' own for answer_events too. The
+// comment arm's type matches events_comment_state's predicate as well as
+// events_comment_created_id's, so it may take either.
 var touchedItemIndexes = []string{
 	askPayloadIndex, "events_comment_created_id", "events_comment_state", "events_message_state",
-	"events_session_failed_message_deliveries",
 }
 
 // readsTheTouchedItemsByID holds plan, a plan of an after read's render or of its reach, to reading
-// events only by the ids of the touched items (touchedItemIndexes), never the session's window
-// through its topic, and every relation under an index condition. Each failure names subject and
-// prints the plan through t.Errorf, which is what a control reads (explaintest.RequireControlFails).
+// events only by the ids of the touched items (touchedItemIndexes), the event of each of their
+// intents by its id (isOwnWriteProbe), and the receipts of the touched posts at or below the
+// position and after it by their posts (isReceiptLookup, isMovedReceiptLookup), never the session's
+// window through its rows nor the events after the position along the primary key, and every
+// relation under an index condition. Each failure names subject and prints the plan through
+// t.Errorf, which is what a control reads (explaintest.RequireControlFails).
 func readsTheTouchedItemsByID(t testing.TB, plan json.RawMessage, subject string) {
 	t.Helper()
 	for _, node := range explaintest.Nodes(t, plan) {
@@ -475,7 +561,7 @@ func readsTheTouchedItemsByID(t testing.TB, plan json.RawMessage, subject string
 		if node.Index == "" || !onEvents {
 			continue
 		}
-		if !slices.Contains(touchedItemIndexes, node.Index) {
+		if !slices.Contains(touchedItemIndexes, node.Index) && !isOwnWriteProbe(node) && !isReceiptLookup(node) && !isMovedReceiptLookup(node) {
 			t.Errorf("%s reads events by %s, want a read by the touched items' ids through one of %v:\n%s",
 				subject, node, touchedItemIndexes, plan)
 		}
@@ -483,13 +569,57 @@ func readsTheTouchedItemsByID(t testing.TB, plan json.RawMessage, subject string
 	requireKeyedAnswersPlan(t, plan, subject)
 }
 
+// receiptsIndex is the index the reach reads the touched posts' receipts through: by the post the
+// receipt's attempt delivers, then the receipt's id.
+const receiptsIndex = "events_delivery_receipts"
+
+// isReceiptLookup is whether node is a read of the receipts of a post at or below the position
+// (pendingIntents, attemptKind.takenAt, failedCommandAt): a read of receiptsIndex whose condition
+// names the post and bounds the id from above.
+func isReceiptLookup(node explaintest.Node) bool {
+	return node.Index == receiptsIndex && strings.Contains(node.IndexCond, "COALESCE") && strings.Contains(node.IndexCond, "id <=")
+}
+
+// isMovedReceiptLookup is whether node is a read of the receipts of a post after the position
+// (movedAttempts): a read of receiptsIndex whose condition names the post and bounds its whole key,
+// the post and the id, from below.
+func isMovedReceiptLookup(node explaintest.Node) bool {
+	return node.Index == receiptsIndex && strings.Contains(node.IndexCond, "COALESCE") && strings.Contains(node.IndexCond, "> ROW(")
+}
+
+// isReceiptsAfterScan is whether node is a read of the events after the position along eventsKey,
+// bounded from below by the position alone (receiptsAfterThePosition).
+func isReceiptsAfterScan(node explaintest.Node) bool {
+	return node.Alias == "after_bound" && node.Index == eventsKey && strings.Contains(node.IndexCond, "id >")
+}
+
+// receiptsAfterThePosition is the CTE moved_attempts read from every event after the event id bound
+// along events_pkey, a range bounded from below alone, which a generic plan prices at a third of
+// the log: the control of the plan tests that hold moved_attempts to the moved posts' receipts
+// (movedAttempts).
+func receiptsAfterThePosition(bound string) string {
+	return `receipts_after as materialized (
+		select after_bound.type, after_bound.payload from events after_bound where after_bound.id > ` + bound + `
+	), moved_attempts as (
+		select distinct r.type, ` + receiptPost("r") + ` as post, r.payload->>'target' as target, r.payload->>'attempt' as attempt
+		from receipts_after r
+		where r.type in ('comment.delivery', 'message.delivery') and ` + receiptPost("r") + ` is not null
+	), `
+}
+
 // An after read renders the items it touched by their ids, so its cost follows what changed
-// rather than the session's window: under the generic plan a prepared statement settles on and
-// under the plan made for its values, both run, the render and the reach read events only through
-// the indexes of the touched items' payload ids (readsTheTouchedItemsByID), over the answers
-// fixture, whose window holds 4,000 events delivered to other sessions and the reader's own
-// deliveries of a week. The control is the full read (query), which reads the session's window
-// through its topic: the same check must fail on it.
+// rather than the session's window or the log above its positions: under the generic plan a
+// prepared statement settles on and under the plan made for its values, both run, the render as of
+// the newest event and the reach as of a cursor as far back as an after read walks, from no window's
+// start, read events only through the indexes of the touched items' payload ids, the event of each
+// of their intents by its id, and the receipts of a touched post by its post
+// (readsTheTouchedItemsByID), and each reads the receipts at or below its position and after it
+// by their post (isReceiptLookup, isMovedReceiptLookup) and the touched events' rows of
+// event_recipients by event (readsTheTouchedEventsRecipientsByEvent), over the answers fixture, whose window
+// holds 4,000 events delivered to other sessions and the reader's own deliveries of a week. The
+// controls must fail the same check: the full read (query), which reads the session's window
+// through its rows of event_recipients and each row's event by its primary key, and the render that
+// reads the events after its position along the primary key (receiptsAfterThePosition).
 func TestAnAfterReadRendersTheTouchedItemsByTheirIDs(t *testing.T) {
 	t.Parallel()
 	f := afterReadFixture(t)
@@ -503,39 +633,793 @@ func TestAnAfterReadRendersTheTouchedItemsByTheirIDs(t *testing.T) {
 	comments := []string{f.items.onIssue.ID, f.items.mention.ID, f.items.inAnswersThread.ID}
 	messages := []string{f.items.onIssueMessage.ID, f.items.aimed.ID}
 	touched := []any{
-		answersReader, since, agentTopic(answersReader),
+		answersReader, since,
 		[]string{f.items.answered.ID, f.items.declined.ID}, comments, messages, comments, messages,
 		serverVisibility,
 	}
-	full := []any{answersReader, since, agentTopic(answersReader), serverVisibility}
+	newest := f.newest(t)
+	rendered := append(slices.Clone(touched), newest)
+	reached := append(slices.Clone(touched), newest-maxAfterEvents)
+	reached[1] = unbounded
+	full := []any{answersReader, since, serverVisibility}
+	scansAfterItsPosition := strings.Replace(renderQuery, movedAttempts(touchedFilter.movedPosts, "$9"), receiptsAfterThePosition("$9"), 1)
+	if scansAfterItsPosition == renderQuery {
+		t.Fatal("the render names no read of its touched posts' receipts after its position to replace")
+	}
 	for number, text := range []struct {
 		name, statement string
 		arguments       []any
 		control         bool
 	}{
-		{"an after read's render", renderQuery, touched, false},
-		{"an after read's render with command outcomes", commandRenderQuery, touched, false},
-		{"an after read's reach", reachQuery, touched, false},
-		{"an after read's reach with command outcomes", commandReachQuery, touched, false},
+		{"an after read's render", renderQuery, rendered, false},
+		{"an after read's render with command outcomes", commandRenderQuery, rendered, false},
+		{"an after read's reach", reachQuery, reached, false},
+		{"an after read's reach with command outcomes", commandReachQuery, reached, false},
 		{"the full read", query, full, true},
+		{"a render that reads the events after its position", scansAfterItsPosition, rendered, true},
+	} {
+		for _, plan := range afterReadPlans(t, ctx, connection, f.database.Pool, fmt.Sprintf("after_read_%d", number), text.name, text.statement, text.arguments) {
+			subject := fmt.Sprintf("%s under %s", text.name, plan.name)
+			if text.control {
+				explaintest.RequireControlFails(t, subject, "the control", "a read of the session's window or of the log after the position from a read of the touched items",
+					plan.plan, func(t testing.TB) { readsTheTouchedItemsByID(t, plan.plan, subject) })
+				continue
+			}
+			readsTheTouchedItemsByID(t, plan.plan, subject)
+			readsTheTouchedEventsRecipientsByEvent(t, plan.plan, subject, 16)
+			nodes := explaintest.Nodes(t, plan.plan)
+			if !slices.ContainsFunc(nodes, isReceiptLookup) || !slices.ContainsFunc(nodes, isMovedReceiptLookup) {
+				t.Errorf("%s reads the touched posts' receipts by no read of %s that names the post and bounds the id from above and one from below:\n%s",
+					subject, receiptsIndex, plan.plan)
+			}
+		}
+	}
+}
+
+// recipientsKey is the index an after read probes a touched event's rows of event_recipients
+// through: by the event, then the addressee's kind and md5(addressee).
+const recipientsKey = "event_recipients_key"
+
+// readsTheTouchedEventsRecipientsByEvent holds plan, a plan of an after read's render or reach, to
+// reading event_recipients only by a probe of recipientsKey for each touched event, whose
+// condition names the event, never the session's rows through recipientsIndex, and to at most
+// maxRows rows of it in all. Each failure names subject and prints the plan through t.Errorf,
+// which is what a control reads (explaintest.RequireControlFails).
+func readsTheTouchedEventsRecipientsByEvent(t testing.TB, plan json.RawMessage, subject string, maxRows float64) {
+	t.Helper()
+	probes := 0
+	for _, node := range explaintest.Nodes(t, plan) {
+		if node.Index == "" || node.Relation != "event_recipients" && !strings.HasPrefix(node.Index, "event_recipients") {
+			continue
+		}
+		probes++
+		if node.Index != recipientsKey || !explaintest.CondNamesFirstKey(node.IndexCond, "event_id") {
+			t.Errorf("%s reads event_recipients by %s on `%s`, want a probe of %s by each touched event:\n%s",
+				subject, node, node.IndexCond, recipientsKey, plan)
+		}
+	}
+	if probes == 0 {
+		t.Errorf("%s reads event_recipients through no index:\n%s", subject, plan)
+	}
+	rows := 0.0
+	for _, read := range explaintest.ScanReads(t, plan) {
+		if read.Relation == "event_recipients" {
+			rows += read.RowsRead
+		}
+	}
+	if rows > maxRows {
+		t.Errorf("%s reads %.0f rows of event_recipients, want at most %.0f, those of the touched events:\n%s", subject, rows, maxRows, plan)
+	}
+}
+
+// An after read reads whether a touched event reached the session by that event's own rows, so its
+// cost follows the touched events, not how long the session has run: with 3,000 old rows of the
+// reader's in event_recipients, from 20 to 60 days old, and one touched comment, the render from
+// the floor and the reach from no window's start (unbounded), with command outcomes and without,
+// under the generic plan and the plan for its values, both run, probe recipientsKey by each touched
+// event and read a few rows in all (readsTheTouchedEventsRecipientsByEvent). The control, the reach
+// whose test of the rows is an exists with no offset, must fail the same check under the generic
+// plan, which prices a touched event as many and so hashes the session's rows from the start.
+func TestAnAfterReadProbesTheTouchedEventsRecipientsByEvent(t *testing.T) {
+	t.Parallel()
+	f := afterReadFixture(t)
+	ctx := context.Background()
+	f.exec(`
+		with old as (
+			insert into events (seq, type, actor, payload, notify, created_at, published_at)
+			select 0, 'comment.created', '{"kind":"user","id":"alice"}'::jsonb,
+			       jsonb_build_object('id', gen_random_uuid()::text), false, at, at
+			from generate_series(1, 3000) n
+			cross join lateral (select now() - interval '20 days' - make_interval(mins => n * 19) as at) old
+			returning id, created_at
+		)
+		insert into event_recipients (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at)
+		select id, 'session', $1, 'route', 0, true, true, created_at from old
+	`, answersReader)
+	f.send()
+	if _, err := f.database.Pool.Exec(ctx, `analyze event_recipients, events`); err != nil {
+		t.Fatalf("analyze event_recipients and events: %v", err)
+	}
+	connection, err := f.database.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire a connection for the generic plans: %v", err)
+	}
+	defer connection.Release()
+	comments := []string{f.items.mention.ID}
+	newest := f.newest(t)
+	touched := func(start any, position int64) []any {
+		return []any{answersReader, start, []string{}, comments, []string{}, comments, []string{}, serverVisibility, position}
+	}
+	rendered, reached := touched(time.Now().Add(-7*24*time.Hour), newest), touched(unbounded, newest-maxAfterEvents)
+	const probed = "\n\t\t               offset 0) and "
+	hashable := strings.ReplaceAll(reachQuery, probed, ") and ")
+	if hashable == reachQuery {
+		t.Fatal("the reach names no probe of a touched event's rows to replace")
+	}
+	for number, text := range []struct {
+		name, statement string
+		arguments       []any
+		control         bool
+	}{
+		{"an after read's render", renderQuery, rendered, false},
+		{"an after read's render with command outcomes", commandRenderQuery, rendered, false},
+		{"an after read's reach", reachQuery, reached, false},
+		{"an after read's reach with command outcomes", commandReachQuery, reached, false},
+		{"a reach whose test of the rows has no offset", hashable, reached, true},
+	} {
+		for _, plan := range afterReadPlans(t, ctx, connection, f.database.Pool, fmt.Sprintf("recipients_probe_%d", number), text.name, text.statement, text.arguments) {
+			subject := fmt.Sprintf("%s under %s", text.name, plan.name)
+			if text.control {
+				if plan.name == "the generic plan" {
+					explaintest.RequireControlFails(t, subject, "the control", "a read of the session's rows from a probe of the touched events'",
+						plan.plan, func(t testing.TB) { readsTheTouchedEventsRecipientsByEvent(t, plan.plan, subject, 16) })
+				}
+				continue
+			}
+			readsTheTouchedEventsRecipientsByEvent(t, plan.plan, subject, 16)
+		}
+	}
+}
+
+// readsTheMovedPostsByKey holds plan, a plan of the full read as of a position, to reading the
+// attempts that receipts after the position name by the posts that movedPostsQuery passes: their
+// receipts through receiptsIndex by the post and the position (isMovedReceiptLookup), and never the
+// events after the position along eventsKey (isReceiptsAfterScan). Each failure names subject and
+// prints the plan through t.Errorf, which is what a control reads (explaintest.RequireControlFails).
+func readsTheMovedPostsByKey(t testing.TB, plan json.RawMessage, subject string) {
+	t.Helper()
+	nodes := explaintest.Nodes(t, plan)
+	for _, node := range nodes {
+		if isReceiptsAfterScan(node) {
+			t.Errorf("%s reads the events after its position by %s on `%s`, want the moved posts' receipts read by post:\n%s",
+				subject, node, node.IndexCond, plan)
+		}
+	}
+	if !slices.ContainsFunc(nodes, isMovedReceiptLookup) {
+		t.Errorf("%s reads no moved post's receipts through %s by the post and the position:\n%s", subject, receiptsIndex, plan)
+	}
+}
+
+// readsTheEventsAfterThePositionByARange holds plan, a plan of movedPostsQuery, to reading the events
+// after the position through eventsKey alone, under both ends of the range, the position and the
+// newest event, and to no Seq Scan of events. Each failure names subject and prints the plan
+// through t.Errorf, which is what a control reads (explaintest.RequireControlFails).
+func readsTheEventsAfterThePositionByARange(t testing.TB, plan json.RawMessage, subject string) {
+	t.Helper()
+	if explaintest.SeqScansRelation(t, plan, "events") {
+		t.Errorf("%s reads events by a Seq Scan:\n%s", subject, plan)
+	}
+	nodes := explaintest.Nodes(t, plan)
+	reads := 0
+	for at, node := range nodes {
+		if node.Index == "" || scanAlias(nodes, at) != "after_bound" {
+			continue
+		}
+		reads++
+		if node.Index != eventsKey || !strings.Contains(node.IndexCond, "id >") || !strings.Contains(node.IndexCond, "id <=") {
+			t.Errorf("%s reads the events after the position by %s on `%s`, want a read of %s bounded by the position and the newest event:\n%s",
+				subject, node, node.IndexCond, eventsKey, plan)
+		}
+	}
+	if reads == 0 {
+		t.Errorf("%s reads the events after the position through no index:\n%s", subject, plan)
+	}
+}
+
+// The full read as of a position (ListAsOf) reads the attempts that receipts after its position
+// name by the posts those receipts carry, which movedPostsQuery reads first in the same snapshot, so
+// a cached generic plan of the list prices them as an array's few whatever the log holds above the
+// position: with one receipt written after the position, under the generic plan a prepared
+// statement settles on and under the plan made for its values, both run, the read with command
+// outcomes and without reads the moved posts' receipts by post and never the events after the
+// position (readsTheMovedPostsByKey). The control, the read whose moved_attempts reads every event
+// after the position along events_pkey (receiptsAfterThePosition), must fail the check. The read of
+// the moved posts itself (movedPostsQuery), under its generic plan and the plan for its values, both
+// run with the planner's own settings, reads events_pkey from the position to the newest event
+// (readsTheEventsAfterThePositionByARange); its control, the range bounded below alone, must fail.
+func TestAFullReadAsOfAPositionReadsTheMovedPostsByKey(t *testing.T) {
+	t.Parallel()
+	f := afterReadFixture(t)
+	ctx := context.Background()
+	position := f.newest(t)
+	f.exec(`
+		insert into events (seq, type, actor, payload, notify, created_at, published_at)
+		values (0, 'comment.delivery', '{"kind":"system","id":"relay"}',
+		        jsonb_build_object('comment_id', $1::text, 'target', 'session:' || $2::text, 'attempt', 1,
+		                           'delivery', 'btw', 'session_id', $2::text, 'state', 'sent'),
+		        false, now(), now())
+	`, f.items.mention.ID, answersReader)
+	f.send()
+	moved, err := movedAfter(ctx, f.database.Pool, position)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(moved, []string{f.items.mention.ID}) {
+		t.Fatalf("the posts moved after the position are %v, want the mention %s alone", moved, f.items.mention.ID)
+	}
+	connection, err := f.database.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire a connection for the generic plans: %v", err)
+	}
+	defer connection.Release()
+	since := time.Now().Add(-Window)
+	asOf := []any{answersReader, since, serverVisibility, position, moved}
+	scansAfterItsPosition := strings.Replace(asOfQuery, movedAttempts(asOfFilter.movedPosts, "$4"), receiptsAfterThePosition("$4"), 1)
+	if scansAfterItsPosition == asOfQuery {
+		t.Fatal("the read names no read of the moved posts' receipts to replace")
+	}
+	for number, text := range []struct {
+		name, statement string
+		arguments       []any
+		control         bool
+	}{
+		{"the read as of a position", asOfQuery, asOf, false},
+		{"the read with command outcomes as of a position", commandAsOfQuery, asOf, false},
+		{"a read that reads the events after its position", scansAfterItsPosition, asOf[:4], true},
+	} {
+		for _, plan := range afterReadPlans(t, ctx, connection, f.database.Pool, fmt.Sprintf("moved_posts_%d", number), text.name, text.statement, text.arguments) {
+			subject := fmt.Sprintf("%s under %s", text.name, plan.name)
+			if text.control {
+				explaintest.RequireControlFails(t, subject, "the control", "a read of the log after the position from a read of the moved posts",
+					plan.plan, func(t testing.TB) { readsTheMovedPostsByKey(t, plan.plan, subject) })
+				continue
+			}
+			readsTheMovedPostsByKey(t, plan.plan, subject)
+		}
+	}
+	boundedBelow := strings.Replace(movedPostsQuery, " and after_bound.id <= (select max(newest.id) from events newest)", "", 1)
+	if boundedBelow == movedPostsQuery {
+		t.Fatal("the read of the moved posts names no upper bound to remove")
+	}
+	for number, text := range []struct {
+		name, statement string
+		control         bool
+	}{
+		{"the read of the moved posts", movedPostsQuery, false},
+		{"a read of the moved posts bounded below alone", boundedBelow, true},
+	} {
+		for _, plan := range []afterReadPlan{
+			{"the generic plan", explaintest.AnalyzedGenericPlan(t, ctx, connection, fmt.Sprintf("moved_posts_read_%d", number),
+				text.statement, []string{"bigint"}, []string{fmt.Sprint(position)})},
+			{"the plan for its values", explaintest.AnalyzedPlanUnder(t, ctx, f.database.Pool, text.statement, nil, position)},
+		} {
+			subject := fmt.Sprintf("%s under %s", text.name, plan.name)
+			if text.control {
+				explaintest.RequireControlFails(t, subject, "the control", "a range bounded below alone from one bounded at both ends",
+					plan.plan, func(t testing.TB) { readsTheEventsAfterThePositionByARange(t, plan.plan, subject) })
+				continue
+			}
+			readsTheEventsAfterThePositionByARange(t, plan.plan, subject)
+		}
+	}
+}
+
+// afterReadPlan is a plan of an after read's statement, named for the planning that made it.
+type afterReadPlan struct {
+	name string
+	plan json.RawMessage
+}
+
+// afterReadPlans is statement's plans for arguments with sequential scans off, both run: the
+// generic plan a prepared statement settles on, prepared on connection as prepared, and the plan
+// made for the values on pool. benchtime writes no literal of an unbounded start ($2, unbounded),
+// so the generic plan's is -infinity.
+func afterReadPlans(t *testing.T, ctx context.Context, connection explaintest.Session, pool explaintest.Beginner, prepared, name, statement string, arguments []any) []afterReadPlan {
+	t.Helper()
+	literalArguments := slices.Clone(arguments)
+	fromNoStart := literalArguments[1] == unbounded
+	if fromNoStart {
+		literalArguments[1] = time.Time{}
+	}
+	parameters, literals := benchtime.PreparedArguments(t, name, literalArguments...)
+	if fromNoStart {
+		literals[1] = "'-infinity'::timestamptz"
+	}
+	return []afterReadPlan{
+		{"the generic plan", explaintest.AnalyzedGenericPlan(t, ctx, connection, prepared, statement, parameters, literals, "set local enable_seqscan = off")},
+		{"the plan for its values", explaintest.AnalyzedPlanUnder(t, ctx, pool, statement, []string{"set local enable_seqscan = off"}, arguments...)},
+	}
+}
+
+// failedReceiptAlias is the alias under which an after read reads the failed receipts of the
+// messages it touched (failedReceiptIDs).
+const failedReceiptAlias = "failed_receipt"
+
+// scanAlias is the alias of the relation the scan nodes[at] reads: its own, or, for a Bitmap Index
+// Scan and a BitmapAnd or BitmapOr above it, that of the Bitmap Heap Scan they feed.
+func scanAlias(nodes []explaintest.Node, at int) string {
+	for at >= 0 && strings.HasPrefix(nodes[at].Type, "Bitmap") && nodes[at].Type != "Bitmap Heap Scan" {
+		at = nodes[at].Parent
+	}
+	if at < 0 {
+		return ""
+	}
+	return nodes[at].Alias
+}
+
+// readsTheTouchedMessagesFailedReceipts holds plan, an after read's with command outcomes, to
+// reading the session's failed receipts by the touched messages alone: under failedReceiptAlias,
+// through receiptsIndex by an index condition that names the message and bounds the id from above
+// (isReceiptLookup), at most maxRows rows in all, and never through
+// events_session_failed_message_deliveries, keyed by the session and the time, which from no
+// window's start reads every failed receipt the session wrote. Each failure names subject and
+// prints the plan through t.Errorf, which is what a control reads (explaintest.RequireControlFails).
+func readsTheTouchedMessagesFailedReceipts(t testing.TB, plan json.RawMessage, subject string, maxRows float64) {
+	t.Helper()
+	nodes := explaintest.Nodes(t, plan)
+	lookups, rows := 0, 0.0
+	for at, node := range nodes {
+		if node.Index == "events_session_failed_message_deliveries" {
+			t.Errorf("%s reads failed receipts by %s on `%s`, want the touched messages' receipts read through %s:\n%s",
+				subject, node, node.IndexCond, receiptsIndex, plan)
+		}
+		if scanAlias(nodes, at) != failedReceiptAlias {
+			continue
+		}
+		if node.Relation != "" {
+			rows += node.Loops * (node.Rows + node.RowsRemovedByFilter + node.RowsRemovedByIndexRecheck)
+		}
+		if node.Index == "" {
+			continue
+		}
+		lookups++
+		if !isReceiptLookup(node) {
+			t.Errorf("%s reads the touched messages' failed receipts by %s on `%s`, want a read of %s whose condition names the message and bounds the id from above:\n%s",
+				subject, node, node.IndexCond, receiptsIndex, plan)
+		}
+	}
+	if lookups == 0 {
+		t.Errorf("%s reads no failed receipt through an index under the alias %s:\n%s", subject, failedReceiptAlias, plan)
+	}
+	if rows > maxRows {
+		t.Errorf("%s reads %.0f rows of the touched messages' receipts, want at most %.0f:\n%s", subject, rows, maxRows, plan)
+	}
+}
+
+// An after read with command outcomes reads the failed receipts of the messages it touched by those
+// messages, so its cost follows them, not how long the session has run: with 3,000 failed receipts
+// of the reader's from one to five months old, before any window, and one touched command whose
+// attempt the reader failed with the stopped error, the render as of the newest event and the reach
+// as of it from no window's start, under the generic plan and under the plan for its values, both
+// run, read failed receipts only through receiptsIndex by the touched message and at or below the
+// position, a few rows in all (readsTheTouchedMessagesFailedReceipts). The control, the reach with
+// the full read's read of the session's failed receipts by the session and their time, narrowed to
+// the touched messages by their payloads' message_id, which from no window's start reads every
+// failed receipt of the session's, must fail the same check.
+func TestAnAfterReadReadsTheFailedReceiptsOfTheMessagesItTouched(t *testing.T) {
+	t.Parallel()
+	f := afterReadFixture(t)
+	ctx := context.Background()
+	f.exec(`
+		insert into events (seq, type, actor, payload, notify, created_at, published_at)
+		select 0, 'message.delivery', $1::jsonb,
+		       jsonb_build_object('message_id', gen_random_uuid()::text, 'attempt', 1, 'delivery', 'steer',
+		                          'session_id', $2::text, 'state', 'failed', 'error', 'The listener could not be reached.'),
+		       false, at, at
+		from generate_series(1, 3000) n
+		cross join lateral (select now() - interval '30 days' - make_interval(hours => n) as at) old
+	`, f.encode(reader), answersReader)
+	target := "session:" + answersReader
+	at := time.Now()
+	command := f.message(fixtureMessage{author: alice, body: "/cost", target: &target, at: at})
+	f.commandDelivery(command, 1, commandAttempt{
+		mode: "steer", state: "failed", failure: stoppedBeforeCommand, acceptedAt: new(at.Add(time.Second)), receiptAt: at.Add(2 * time.Second),
+	})
+	f.send()
+	if _, err := f.database.Pool.Exec(ctx, `analyze events`); err != nil {
+		t.Fatalf("analyze events: %v", err)
+	}
+	connection, err := f.database.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire a connection for the generic plans: %v", err)
+	}
+	defer connection.Release()
+	messages := []string{command.ID}
+	newest := f.newest(t)
+	touched := func(start any) []any {
+		return []any{answersReader, start, []string{}, []string{}, messages, []string{}, messages, serverVisibility, newest}
+	}
+	sessionsFailedReceipts := strings.Replace(commandReachQuery, failedReceiptIDs(touchedFilter.failedMessages, "$9"),
+		failedReceiptIDs("", "$9")+` and e.payload->>'message_id' = any($5::text[])`, 1)
+	if sessionsFailedReceipts == commandReachQuery {
+		t.Fatal("the reach names no read of its touched messages' failed receipts to replace")
+	}
+	for number, text := range []struct {
+		name, statement string
+		arguments       []any
+		control         bool
+	}{
+		{"an after read's render with command outcomes", commandRenderQuery, touched(time.Now().Add(-7 * 24 * time.Hour)), false},
+		{"an after read's reach with command outcomes", commandReachQuery, touched(unbounded), false},
+		{"a reach that reads the session's failed receipts", sessionsFailedReceipts, touched(unbounded), true},
+	} {
+		for _, plan := range afterReadPlans(t, ctx, connection, f.database.Pool, fmt.Sprintf("failed_receipts_%d", number), text.name, text.statement, text.arguments) {
+			subject := fmt.Sprintf("%s under %s", text.name, plan.name)
+			if text.control {
+				explaintest.RequireControlFails(t, subject, "the control", "a read of the session's failed receipts from a read of the touched messages'",
+					plan.plan, func(t testing.TB) { readsTheTouchedMessagesFailedReceipts(t, plan.plan, subject, 8) })
+				continue
+			}
+			readsTheTouchedMessagesFailedReceipts(t, plan.plan, subject, 8)
+		}
+	}
+}
+
+// intentsIndex is the index the list reads a session's delivery intents through: by their target,
+// then their created_at.
+const intentsIndex = "delivery_intents_session_target"
+
+// readsTheSessionsIntentsByTheirIndex holds plan to reading delivery_intents only through
+// intentsIndex, under an index condition that names the target and bounds created_at from below,
+// so the read takes the session's own intents from a time on and no other session's. Each failure
+// names subject and prints the plan through t.Errorf, which is what a control reads
+// (explaintest.RequireControlFails).
+func readsTheSessionsIntentsByTheirIndex(t testing.TB, plan json.RawMessage, subject string) {
+	t.Helper()
+	reads := 0
+	for _, node := range explaintest.Nodes(t, plan) {
+		if node.Index == "" || node.Relation != "delivery_intents" && !strings.HasPrefix(node.Index, "delivery_intents") {
+			continue
+		}
+		reads++
+		if node.Index != intentsIndex || !explaintest.CondNamesFirstKey(node.IndexCond, "target") || !strings.Contains(node.IndexCond, "created_at >=") {
+			t.Errorf("%s reads delivery_intents by %s on `%s`, want a read of %s whose condition names the target and bounds created_at from below:\n%s",
+				subject, node, node.IndexCond, intentsIndex, plan)
+		}
+	}
+	if reads == 0 {
+		t.Errorf("%s reads delivery_intents through no index:\n%s", subject, plan)
+	}
+}
+
+// The list reads the session's delivery intents by that session and from an hour before its window
+// on, never the pending intents of every session: each intent arm of the full read (pendingIntents)
+// as the current state decides it and as of a position, with command outcomes and without, reads
+// delivery_intents through intentsIndex alone, by an index condition that names the target and
+// bounds created_at from below (readsTheSessionsIntentsByTheirIndex), under the generic plan and
+// under the plan for its values, both run, with sequential scans off and 400 pending intents of
+// each post kind of 20 other sessions in the table. The control is a read whose intent arms read
+// every session's pending intents, through which one session's long-pending intent would widen
+// every session's read: the same check must fail on it.
+func TestTheListReadsTheSessionsIntentsThroughTheirIndex(t *testing.T) {
+	t.Parallel()
+	f := afterReadFixture(t)
+	ctx := context.Background()
+	f.exec(`
+		insert into delivery_intents (post_kind, post_id, target, attempt, addressee, reason, delivery, dedupe_id, created_at)
+		select k.post_kind, gen_random_uuid(), 'session:' || s.session, 1, s.session, k.reason, 'steer', gen_random_uuid()::text,
+		       now() - make_interval(mins => n)
+		from generate_series(1, 400) n
+		cross join lateral (select 'session-noise-' || lpad((n % 20)::text, 2, '0') as session) s
+		cross join (values ('comment', 'mention'), ('message', 'direct'), ('broadcast', 'broadcast')) k (post_kind, reason)
+	`)
+	f.send()
+	if _, err := f.database.Pool.Exec(ctx, `analyze delivery_intents`); err != nil {
+		t.Fatalf("analyze delivery_intents: %v", err)
+	}
+	connection, err := f.database.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire a connection for the generic plans: %v", err)
+	}
+	defer connection.Release()
+	list := []any{answersReader, time.Now().Add(-Window), serverVisibility}
+	asOf := append(slices.Clone(list), f.newest(t), []string{})
+	const sessionsIntents = "where i.target = 'session:' || $1 and "
+	if arms := strings.Count(query, sessionsIntents); arms != 2 {
+		t.Fatalf("the read names %d reads of the session's intents, want its two intent arms", arms)
+	}
+	everySession := strings.ReplaceAll(query, sessionsIntents, "where i.state = 'pending' and i.target like 'session:%' and ")
+	for number, text := range []struct {
+		name, statement string
+		arguments       []any
+		control         bool
+	}{
+		{"the read", query, list, false},
+		{"the read with command outcomes", commandQuery, list, false},
+		{"the read as of a position", asOfQuery, asOf, false},
+		{"the read with command outcomes as of a position", commandAsOfQuery, asOf, false},
+		{"a read of every session's pending intents", everySession, list, true},
 	} {
 		parameters, literals := benchtime.PreparedArguments(t, text.name, text.arguments...)
 		for _, plan := range []struct {
 			name string
 			plan json.RawMessage
 		}{
-			{"the generic plan", explaintest.AnalyzedGenericPlan(t, ctx, connection, fmt.Sprintf("after_read_%d", number),
+			{"the generic plan", explaintest.AnalyzedGenericPlan(t, ctx, connection, fmt.Sprintf("list_intents_%d", number),
 				text.statement, parameters, literals, "set local enable_seqscan = off")},
 			{"the plan for its values", explaintest.AnalyzedPlanUnder(t, ctx, f.database.Pool, text.statement,
 				[]string{"set local enable_seqscan = off"}, text.arguments...)},
 		} {
 			subject := fmt.Sprintf("%s under %s", text.name, plan.name)
 			if text.control {
-				explaintest.RequireControlFails(t, subject, "the control", "a read of the session's window from a read of the touched items",
-					plan.plan, func(t testing.TB) { readsTheTouchedItemsByID(t, plan.plan, subject) })
+				explaintest.RequireControlFails(t, subject, "the control", "a read of every session's pending intents from a read of the session's",
+					plan.plan, func(t testing.TB) { readsTheSessionsIntentsByTheirIndex(t, plan.plan, subject) })
 				continue
 			}
-			readsTheTouchedItemsByID(t, plan.plan, subject)
+			readsTheSessionsIntentsByTheirIndex(t, plan.plan, subject)
+		}
+	}
+}
+
+func readsPublishedEventsThroughBoundedIndexes(t testing.TB, plan json.RawMessage, subject string, hasCursor bool, maxRows int) float64 {
+	t.Helper()
+	index, firstKey := "events_person_words_with_declines", "created_at"
+	if hasCursor {
+		index, firstKey = "events_person_words_published", "published_at"
+	}
+	reads := 0
+	for _, node := range explaintest.Nodes(t, plan) {
+		if node.Index != index || node.Loops == 0 {
+			continue
+		}
+		reads++
+		if !explaintest.CondNamesFirstKey(node.IndexCond, firstKey) || !strings.Contains(node.IndexCond, firstKey+" >=") {
+			t.Errorf("%s reads published events by %s on `%s`, want an index lower bound on %s:\n%s",
+				subject, node, node.IndexCond, firstKey, plan)
+		}
+		if hasCursor && (!strings.Contains(node.IndexCond, "> ROW(") || !strings.Contains(node.IndexCond, "event_id")) {
+			t.Errorf("%s reads published events by %s on `%s`, want the catch-up cursor's (published_at, event_id) lower bound in the index condition:\n%s",
+				subject, node, node.IndexCond, plan)
+		}
+		if node.Rows == 0 {
+			t.Errorf("%s reads no published candidates through %s, so its measured rows prove no bound:\n%s", subject, index, plan)
+		}
+	}
+	if reads == 0 {
+		t.Errorf("%s executes no published-event read through %s:\n%s", subject, index, plan)
+	}
+	var rowsRead float64
+	for _, read := range explaintest.ScanReads(t, plan) {
+		if read.Relation == "events" {
+			rowsRead += read.RowsRead
+		}
+	}
+	if rowsRead > float64(maxRows) {
+		t.Errorf("%s reads %.0f event rows, want at most %d rather than the published history:\n%s", subject, rowsRead, maxRows, plan)
+	}
+	return rowsRead
+}
+
+func TestAnAfterReadReadsPublishedEventsThroughBoundedIndexes(t *testing.T) {
+	t.Parallel()
+	f := afterReadFixture(t)
+	ctx := t.Context()
+	at := f.now.Add(30 * 24 * time.Hour)
+	f.exec(`
+		with noise as (
+			select case when n <= 512
+			       then $1::timestamptz - interval '48 hours' - make_interval(mins => n)
+			       else $1::timestamptz - make_interval(mins => n - 512) end as at
+			from generate_series(1, 520) n
+		)
+		insert into events (seq, type, actor, payload, notify, created_at, published_at)
+		select 0, 'comment.created', '{"kind":"user","id":"alice"}'::jsonb,
+		       jsonb_build_object('id', gen_random_uuid()::text), false, at, at
+		from noise
+	`, at)
+	f.exec(`
+		insert into events (seq, type, actor, payload, notify, created_at, published_at)
+		values (0, 'test.unnamed', '{"kind":"system","id":"test"}', '{}', false, $1, $1)
+	`, at)
+	f.send()
+	if _, err := f.database.Pool.Exec(ctx, `analyze events`); err != nil {
+		t.Fatalf("analyze events: %v", err)
+	}
+	connection, err := f.database.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire a connection for the generic plans: %v", err)
+	}
+	defer connection.Release()
+
+	withoutCursorBound := strings.Replace(positionQuery,
+		"(e.published_at, e.id) > (k.published_at, k.event_id)", "true", 1)
+	withoutWindowBounds := strings.Replace(positionQuery,
+		"and e.published_at >= f.event_from and e.created_at >= f.event_from", "", 1)
+	withoutUncursoredBound := strings.Replace(positionQuery,
+		"\n\t\t  and e.created_at >= f.event_from", "", 1)
+	for name, control := range map[string]string{
+		"the catch-up cursor":       withoutCursorBound,
+		"the cursored window floor": withoutWindowBounds,
+		"the uncursored floor":      withoutUncursoredBound,
+	} {
+		if control == positionQuery {
+			t.Fatalf("the control's text names no %s bound to remove", name)
+		}
+	}
+	newest := f.newest(t)
+	oldCursor, windowStart, listStart := f.now.Add(-365*24*time.Hour), at.Add(-7*24*time.Hour), at.Add(-15*time.Minute)
+	for number, test := range []struct {
+		name           string
+		cursor, since  time.Time
+		control        string
+		maxRows        int
+		minControlRows int
+	}{
+		{"a recent catch-up cursor", at.Add(-30 * time.Minute), windowStart, withoutCursorBound, 64, 512},
+		{"the supported window floor", oldCursor, windowStart, withoutWindowBounds, 2048, earlierNoiseEvents},
+		{"a later list start", oldCursor, listStart, withoutWindowBounds, 64, earlierNoiseEvents},
+		{"no cursor and the supported window floor", time.Time{}, windowStart, withoutUncursoredBound, 2048, 0},
+		{"no cursor and a later list start", time.Time{}, listStart, withoutUncursoredBound, 64, 0},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			hasCursor := !test.cursor.IsZero()
+			f.exec(`delete from event_recipients_catch_up`)
+			if hasCursor {
+				f.exec(`insert into event_recipients_catch_up (published_at, event_id) values ($1, 0)`, test.cursor)
+			}
+			f.send()
+			if _, err := f.database.Pool.Exec(ctx, `analyze event_recipients_catch_up`); err != nil {
+				t.Fatalf("analyze event_recipients_catch_up: %v", err)
+			}
+			arguments := []any{newest, test.since, serverVisibility}
+			parameters, literals := benchtime.PreparedArguments(t, test.name, arguments...)
+			for textNumber, text := range []struct {
+				name, statement string
+				control         bool
+			}{
+				{"the position's read", positionQuery, false},
+				{"the position without its lower bound", test.control, true},
+			} {
+				for _, plan := range []struct {
+					name string
+					plan json.RawMessage
+				}{
+					{"the generic plan", explaintest.AnalyzedGenericPlan(t, ctx, connection,
+						fmt.Sprintf("after_read_published_%d_%d", number, textNumber), text.statement, parameters, literals,
+						"set local enable_seqscan = off")},
+					{"the plan for its values", explaintest.AnalyzedPlanUnder(t, ctx, f.database.Pool, text.statement,
+						[]string{"set local enable_seqscan = off", "set local plan_cache_mode = force_custom_plan"}, arguments...)},
+				} {
+					subject := fmt.Sprintf("%s under %s", text.name, plan.name)
+					if text.control {
+						var rowsRead float64
+						explaintest.RequireControlFails(t, subject, "the control",
+							"a historical published-event read from a read bounded by the catch-up cursor and supported window",
+							plan.plan, func(t testing.TB) {
+								rowsRead = readsPublishedEventsThroughBoundedIndexes(t, plan.plan, subject, hasCursor, test.maxRows)
+							})
+						if rowsRead < float64(test.minControlRows) {
+							t.Errorf("%s reads only %.0f event rows, want at least %d to expose the lost bound's scan:\n%s",
+								subject, rowsRead, test.minControlRows, plan.plan)
+						}
+						continue
+					}
+					readsPublishedEventsThroughBoundedIndexes(t, plan.plan, subject, hasCursor, test.maxRows)
+				}
+			}
+		})
+	}
+}
+
+// rangedRelations are the relations whose every read an answers statement holds to a range of an
+// index (readsByIndexRanges).
+var rangedRelations = []string{
+	"events", "event_recipients", "comment_deliveries", "message_deliveries", "delivery_intents", "comments", "messages",
+}
+
+// readsByIndexRanges holds plan to reading each of rangedRelations under an index condition alone:
+// no Seq Scan of one, and no index scan of one with no condition. Each failure names subject and
+// prints the plan through t.Errorf, which is what a control reads (explaintest.RequireControlFails).
+func readsByIndexRanges(t testing.TB, plan json.RawMessage, subject string) {
+	t.Helper()
+	for _, relation := range rangedRelations {
+		if unkeyed := explaintest.ScansWithoutIndexCondOf(t, plan, relation); len(unkeyed) > 0 {
+			t.Errorf("%s reads %s by %v under no index condition:\n%s", subject, relation, unkeyed, plan)
+		}
+	}
+}
+
+// An after read reads each arm of each of its statements by a range of an index, with the catch-up
+// cursor's table as a new database holds it, never analyzed (pg_clear_relation_stats), which the
+// planner prices at 1,810 rows: under the generic plan a prepared statement settles on and under
+// the plan made for its values, both run, with sequential scans off, the cursor's check, the
+// position (PositionAt), the walk of the touched items from a cursor as far back as an after read
+// walks, with the session's rows from the window's start, and the render and the reach with command
+// outcomes and without read every relation of rangedRelations under an index condition
+// (readsByIndexRanges), and the position reads the person's events past the catch-up cursor, the 8
+// the test writes, through events_person_words_published, a few rows in all, rather than every
+// person's event of the window (readsPublishedEventsThroughBoundedIndexes). The controls must fail
+// their checks: the position that joins the cursor's table rather than read its one row, under
+// both plans, and the walk that reads a touched thread's comments by a semi join, under the plan
+// for its values, which hashes every comment of the fixture's few, analyzed.
+func TestAnAfterReadReadsEachArmByAnIndexRange(t *testing.T) {
+	t.Parallel()
+	f := afterReadFixture(t)
+	ctx := context.Background()
+	f.exec(`
+		insert into events (seq, type, actor, payload, notify, created_at, published_at)
+		select 0, 'comment.created', '{"kind":"user","id":"alice"}'::jsonb,
+		       jsonb_build_object('id', gen_random_uuid()::text), false, now(), now()
+		from generate_series(1, 8)
+	`)
+	f.send()
+	if _, err := f.database.Pool.Exec(ctx, `select pg_clear_relation_stats('public', 'event_recipients_catch_up')`); err != nil {
+		t.Fatalf("clear the catch-up cursor's statistics: %v", err)
+	}
+	if _, err := f.database.Pool.Exec(ctx, `analyze comments, messages`); err != nil {
+		t.Fatalf("analyze comments and messages: %v", err)
+	}
+	connection, err := f.database.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire a connection for the generic plans: %v", err)
+	}
+	defer connection.Release()
+	floor := time.Now().Add(-7 * 24 * time.Hour)
+	comments := []string{f.items.onIssue.ID, f.items.mention.ID, f.items.inAnswersThread.ID}
+	messages := []string{f.items.onIssueMessage.ID, f.items.aimed.ID}
+	touched := []any{
+		answersReader, floor,
+		[]string{f.items.answered.ID, f.items.declined.ID}, comments, messages, comments, messages,
+		serverVisibility,
+	}
+	newest := f.newest(t)
+	after := newest - maxAfterEvents
+	rendered := append(slices.Clone(touched), newest)
+	reached := append(slices.Clone(touched), after)
+	reached[1] = unbounded
+	const cursorRow = "(select catch_up.published_at, catch_up.event_id from event_recipients_catch_up catch_up limit 1) k"
+	joinsTheCursorsTable := strings.Replace(positionQuery, cursorRow, "event_recipients_catch_up k", 1)
+	if joinsTheCursorsTable == positionQuery {
+		t.Fatal("the position names no read of the catch-up cursor's one row to replace")
+	}
+	const threadsByArray = "c.ask_id::text = any(array(select id from named where kind = 'thread' and id is not null))"
+	hashesEveryComment := strings.Replace(touchedQuery, threadsByArray, "c.ask_id::text in (select id from named where kind = 'thread' and id is not null)", 1)
+	if hashesEveryComment == touchedQuery {
+		t.Fatal("the walk names no read of a touched thread's comments by an array to replace")
+	}
+	walk := []any{after, newest, &floor, answersReader}
+	for number, text := range []struct {
+		name, statement string
+		arguments       []any
+		control         func(t testing.TB, plan json.RawMessage, subject string)
+		failsUnder      string
+	}{
+		{"the cursor's check", cursorCheckQuery, []any{after, newest, int64(maxAfterEvents + 1)}, nil, ""},
+		{"the position", positionQuery, []any{newest, floor, serverVisibility}, nil, ""},
+		{"the walk of the touched items", touchedQuery, walk, nil, ""},
+		{"the render", renderQuery, rendered, nil, ""},
+		{"the render with command outcomes", commandRenderQuery, rendered, nil, ""},
+		{"the reach", reachQuery, reached, nil, ""},
+		{"the reach with command outcomes", commandReachQuery, reached, nil, ""},
+		{"a position that joins the catch-up cursor's table", joinsTheCursorsTable, []any{newest, floor, serverVisibility},
+			func(t testing.TB, plan json.RawMessage, subject string) {
+				readsPublishedEventsThroughBoundedIndexes(t, plan, subject, true, 64)
+			}, ""},
+		{"a walk that reads a touched thread's comments by a semi join", hashesEveryComment, walk, readsByIndexRanges, "the plan for its values"},
+	} {
+		for _, plan := range afterReadPlans(t, ctx, connection, f.database.Pool, fmt.Sprintf("after_read_arms_%d", number), text.name, text.statement, text.arguments) {
+			subject := fmt.Sprintf("%s under %s", text.name, plan.name)
+			if text.control != nil {
+				if text.failsUnder == "" || text.failsUnder == plan.name {
+					explaintest.RequireControlFails(t, subject, "the control", "a read by no index from a read by a range of one",
+						plan.plan, func(t testing.TB) { text.control(t, plan.plan, subject) })
+				}
+				continue
+			}
+			readsByIndexRanges(t, plan.plan, subject)
+			if text.statement == positionQuery {
+				readsPublishedEventsThroughBoundedIndexes(t, plan.plan, subject, true, 64)
+			}
 		}
 	}
 }

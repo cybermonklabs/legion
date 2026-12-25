@@ -46,13 +46,8 @@ import (
 // Each row reads what the event recorded beside what the session's subject holds: the copy the
 // mention's intent delivered is skipped, and a skipped copy is sent to nobody, so the event's
 // published_destinations must not name the session's own subject. That record is what says the
-// session was sent the comment - the session answers read lists the event for it
-// (sessionanswers.destinationPredicate), the delivery audit reports it addressed
-// (deliveryaudit/README.md) and the batch states a delivered_to tuple of it (deliveredGraph) - so
-// a skipped copy recorded there is the comment reaching that session twice, once by the mention
-// and once by the record, which is what the api package's
-// TestACommentDuringAListenerTakeOverReaches{TheClaimant,ThePrimaryDocumentAuthor}Once and
-// TestSessionAnswersLeavesAFollowersReplyToTheDeliveredMentionAndListsItOnce read as well.
+// session was sent the comment, so recording a skipped copy would count the same delivery twice.
+// Session answers instead list committed recipients and intents, once per comment.
 func TestASessionWhoseMentionFailsGetsItsOtherCopyAfterTheIntent(t *testing.T) {
 	t.Parallel()
 	const session = "s-d4"

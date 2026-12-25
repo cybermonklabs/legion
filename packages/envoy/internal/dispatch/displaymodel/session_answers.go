@@ -26,7 +26,7 @@ type SessionAnswerWithTrees struct {
 	Ref            *string                           `json:"ref"`
 	Href           string                            `json:"href"`
 	CommandOutcome model.SessionAnswerCommandOutcome `json:"command_outcome,omitempty" enum:"ran,refused,not_sent,not_known"`
-	Targeted       bool                              `json:"targeted,omitempty" description:"True on a message the session's own delivery reached, whatever its target names: a direct message, a message on an issue sent to the session or to a role it holds, a reply continuing such a thread, or a broadcast copy, each delivered to the session by an attempt of its own. Omitted on every other item, a message that reached the session only through its issue's route, its claim or its author route among them."`
+	Targeted       bool                              `json:"targeted,omitempty" description:"True on a message that has a target, whatever the target names, which reaches a session only through a delivery to it: a direct message, a message on an issue sent to the session or to a role it holds, a reply continuing such a thread, or a broadcast copy. Such a message is listed from an attempt of its own that reached the session and, unless it is a command a person sent to the session itself, from its own write's delivery to the session while that delivery is pending. Omitted on every other item, a message that reached the session only through its issue's route, its claim or its author route among them."`
 }
 
 type SessionAnswerAskWithTree struct {
@@ -59,7 +59,7 @@ type SessionAnswersResponse struct {
 	Since     time.Time                `json:"since"`
 	Total     int                      `json:"total"`
 	Items     []SessionAnswerWithTrees `json:"items"`
-	Cursor    string                   `json:"cursor,omitempty" description:"Where a later read takes up from: ?after= this cursor answers what changed since this read. Opaque. Set on a read of the present that names no max_chars, omitted on every other."`
+	Cursor    string                   `json:"cursor,omitempty" description:"Where a later read takes up from: ?after= this cursor answers what changed since this read. Opaque. Set on a read of the present that names no max_chars and whose wait for the event log's horizon proved it within a second, omitted on every other."`
 }
 
 type SessionAnswersChanges struct {

@@ -1,0 +1,76 @@
+kind: Changed
+body: |-
+  Dispatch decides who receives an event when the write commits. Each write records its event's
+  static recipients as rows of the new table `event_recipients`, in its own transaction: the
+  issue's route, the issue's session claimant, the authors of the issue's primary document and a
+  document's credits, a thread's members, a thread root's and a replied message's author, the
+  session that a follow or a subscription change names, an ask's followers, an answer's parties,
+  the previous claimant and, for a `controller.feed`, its project's controller role. A role is
+  recorded as the role, and its holder is still resolved when the copy is delivered. The write
+  marks the event in `event_recipients_written`.
+
+  The outbox sends a marked event to its owner topics, its delivery intents and then its rows,
+  without using the current route or claim to choose its static recipients; the recipients a
+  write answers come from the same rows. So a route or a claim that changes after a write no
+  longer changes who receives that write's event. An event that a server before this release
+  wrote has no mark: the outbox chooses its recipients as before, and records them as rows. At
+  the write, a route that does not parse, a session longer than 1,905 bytes (the longest session
+  id Envoy holds) or, for a person's answer, comment, new message, reply to a message or ask
+  resolution, a role whose subject (`notifications.role.` and the role) is longer than 2,696 bytes
+  gets no row and no copy, holds back none of the event's other copies, and the write logs a
+  warning naming such a route. On that older path a session past the bound gets no row, and a
+  role past the cap is no destination of such a person's event at all. 2,696 bytes is the longest
+  subject the index of `published_destinations` takes when it does not compress, and that index
+  holds a person's events of those five types alone, so a role of any other event gets its row
+  and its copy whatever its length, as on the release before. On the release before, a person's
+  event of those types routed to a role whose subject that index refused failed the outbox's
+  record on every try and held back every later event of the issue; this release sends that role
+  nothing.
+
+  An agent's answers read (`GET /api/v1/agents/{session_id}/answers` and its `/api/v2` successor)
+  lists an item from its write's commit, before any copy is sent: a routed item from its rows, and
+  a mention or a message to the session from the delivery intent its own write commits, until
+  that delivery's receipt. A Retry's delivery, and a command a person sent to the session itself,
+  is listed once the listener takes it. A copy to a role adds no item to any session's answers,
+  and the holder's taken attempt stays an item of the holder's. At a past time the read no longer
+  leaves out `items` and `total`.
+
+  The v1 incremental read accounts for recipient rows that catch-up can add after publication,
+  including a marked event that an older outbox sent. For an older build's event the outbox
+  records a session's row only once its copy reached the session's subject, and the catch-up pass
+  from the copies an older outbox recorded, so such a row counts from its write at the present,
+  as the release before listed the event, and at a past time once the event was published. A full
+  read waits up to a second for the event log's horizon and, where the wait proves it, takes its
+  list and its cursor from one snapshot; otherwise it answers its present list with no cursor. An
+  after read names what changed in the session's 7-day list and removes only what the list held
+  at the earlier cursor. Its opaque cursors identify these membership rules. This build refuses a
+  valid older cursor with `409 ANSWERS_CURSOR_STALE`; an older server refuses this build's cursor
+  with `400 INVALID_QUERY`. After either incompatible-cursor refusal, a consumer reads the full list
+  and replaces its cached items and cursor. Alternating builds can require repeated full reads. The
+  agent host already requests full lists with `maxChars`.
+
+  A catch-up pass, at boot and every 5 seconds in each process, writes the rows of what a server
+  before this release published, from a cursor kept in `event_recipients_catch_up`; the first boot
+  of this release runs it, before it serves, over a person's events of the five word types
+  published up to a second before it, with `DISPATCH_MIGRATE_STEP` on or off. The pass gives no
+  row to a session longer than 1,905 bytes. A deletion pass of the maintenance sweep deletes the
+  rows that no answers read can list from a day and an hour after their event: an unpublished
+  event keeps them, and one inserted after a later-created event can keep them longer.
+
+  `artifact_versions.authors` refuses, by a trigger enabled always, every value that the Go readers
+  of a version cannot decode into a list of actors, and migration
+  `20261223090105_artifact_versions_authors_validated` reads every stored version and fails on one
+  that the trigger would refuse: with `DISPATCH_MIGRATE_STEP=on`, `envoy-dispatch migrate` fails
+  before the rollout and the release before keeps serving; with it off, the boot fails.
+
+  Migrations `20261223090100` to `20261223090105` add the three tables, their triggers on `events`,
+  the indexes `delivery_intents_session_target` and `events_person_words_published` (each built
+  concurrently), and the guard; migration `20261224210000` adds `events_delivery_receipts`, built
+  concurrently, through which an after read finds a touched post's delivery receipts. The build
+  before this one reads none of them.
+
+  `dispatch-seed` runs its own sessions with no statement timeout, so a role's default no longer
+  cancels its longer steps at `--scale 1`.
+time: 2026-12-21T01:44:08Z
+custom:
+    Issue: INFRA-7344

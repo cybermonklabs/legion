@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/session"
 )
 
@@ -170,6 +171,45 @@ func TestAFeedCopyIsForwardedToTheControllerRoleHolder(t *testing.T) {
 	requireFeedFrame(t, item, event, contracts.RoleForwardDedupePrefix+fmt.Sprintf("dispatch-%d", event.ID))
 	if item.KeptAt != nil || len(keptCopies(t, rig.client, feedRole)) != 0 {
 		t.Fatal("the live holder's feed should not take the kept lane")
+	}
+}
+
+func TestAMarkedFeedGoesByItsRowAndAnOlderBuildsFeedByTheLookupEachToTheControllerOnce(t *testing.T) {
+	t.Parallel()
+	for _, written := range []struct {
+		name   string
+		marked bool
+	}{
+		{"its write recorded its row", true},
+		{"an older build wrote it with no row", false},
+	} {
+		t.Run(written.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newRoleRig(t)
+			seedProject(t, rig.database)
+			rig.claim(t, feedRole, feedHolder, session.SessionEntry{Delivery: session.DeliveryConsumer})
+			rig.silent(t, feedTopic)
+			recv := rig.receiver(t, feedHolder)
+			event := appendFeedCopy(t, rig, model.Actor{Kind: "user", ID: "alice"})
+			row := storetest.RecipientRow{Kind: model.RecipientKindRole, Addressee: feedRole, Reason: model.RecipientReasonController, Place: 1, AtCommit: written.marked}
+			if written.marked {
+				if got := storetest.ReadRecipientRows(t, rig.database, []int64{event.ID})[event.ID]; !slices.Equal(got, []storetest.RecipientRow{row}) {
+					t.Fatalf("the feed's write recorded the rows %+v, want its project's controller role alone, %+v", got, row)
+				}
+			} else {
+				forgetRecipients(t, rig.database, []int64{event.ID})
+			}
+
+			outbox := holding(t, rig.deps())
+			outbox.scan(t.Context(), unfenced{})
+			outbox.scan(t.Context(), unfenced{})
+
+			item := requireOneFeedForward(t, rig, recv, event)
+			requireFeedFrame(t, item, event, contracts.RoleForwardDedupePrefix+fmt.Sprintf("dispatch-%d", event.ID))
+			if got := storetest.ReadRecipientRows(t, rig.database, []int64{event.ID})[event.ID]; !slices.Equal(got, []storetest.RecipientRow{row}) {
+				t.Errorf("the sent feed has the rows %+v, want %+v", got, row)
+			}
+		})
 	}
 }
 

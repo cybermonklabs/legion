@@ -154,8 +154,27 @@ It refuses a `since` more than 7 days before the cut with `400 INVALID_QUERY`, a
 An agent host's own poll sends `since` 72 hours before the present, and no `since` where the list it keeps was answered at a cut or a read since then was answered with the list left out at one (`readSessionAnswers`, `packages/envoy-client/src/session-answers.ts`).
 A read answered at a cut when it asked at the present, or at the present when it asked at a cut, asks again at once as it was answered.
 So under a token that carries a cut, that poll gets the items of the 72 hours before the cut, and it is never refused.
+At a cut, `GET /api/v1/agents/{session_id}/answers` reads the rows of `event_recipients` and the delivery intents under the rules that `asof.CutReadTables` states for them.
+A row that a write recorded at its event's commit counts where the events shadow holds that event.
+A row that the outbox's lookup path or the catch-up pass recorded, for an event that an older build wrote or published, counts only where the event's `published_at` is at or before the cut, whenever the row was written: the lookup path writes a session's row once its copy reached the session, while the event can still owe other copies, and the catch-up pass writes the rows of unpublished events too.
+A delivery that a post's own write committed (its create, or an edit that adds a mention) counts where its intent was created by the cut and its attempt had no receipt at or before the cut, whatever it ended in, unless it carries a command a person sent to the session itself.
+A delivery the listener took counts where its receipt is at or before the cut, and a delivery that a Retry or an older build opened, or a command a person sent to the session itself, counts only so.
+With `command_outcomes=true`, an accepted command whose attempt had failed by the cut with a recorded outcome or a recognized stopped receipt counts too.
+So the answer gives its items and its total at every cut, and leaves out only the question of an item's ask whose wording at the cut no record gives.
 At a cut that route answers no `cursor`, and a read with `after` answers no change and the cursor it was given: nothing changes after any point of a cut.
 At a cut, `GET /api/v1/asks/open` counts each `age_seconds` from the cut.
+
+**Cursor recovery during a rollout.**
+At the present, a v1 answers read with no `max_chars` returns an opaque cursor whose format identifies the membership rules, where its wait of up to a second for the event log's horizon proved that horizon.
+Otherwise it answers its present list with no cursor, and the consumer reads the whole list again for its next read.
+A server refuses a well-formed cursor from the older rules with `409 ANSWERS_CURSOR_STALE`; malformed input remains `400 INVALID_QUERY`.
+An older server refuses a cursor from these rules with `400 INVALID_QUERY`.
+After either incompatible-cursor refusal, the consumer reads the whole list without `after` and replaces its cached items and cursor with that response, rather than merging it into the previous list.
+Requests that alternate between builds can require repeated full reads until the rollout ends.
+An older build's process that changes a delivery attempt or a delivery intent with no receipt or event is not seen by an after read until the session reads its whole list again.
+For example, an older build's reply to a mention writes no receipt, so where a successor session wrote its `comment.answered`, the original session's after read misses the mention.
+The v2 route returns full pages and takes no `after` cursor.
+The agent host's `readSessionAnswers` also requests a full list with `maxChars`, so it uses no incremental-cursor recovery.
 
 **A response member named `as_of`** is not proof that Dispatch read at a cut.
 `GET /api/v1/asks/open` answers `as_of`, and at a cut that member is the cut.

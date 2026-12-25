@@ -141,7 +141,7 @@ func (s *server) listEventLog(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	through, err := s.sinceHorizon(asof.WithoutCut(r.Context()))
+	through, _, err := s.sinceHorizon(asof.WithoutCut(r.Context()))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

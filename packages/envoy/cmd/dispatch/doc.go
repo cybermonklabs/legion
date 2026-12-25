@@ -657,10 +657,11 @@
 //   - In store: the search items lock of the worker and the fills (lockSearchItems); the share
 //     lock the BM25 counts fill's batch takes on the rows it writes (lockBM25CountsFillRows); the
 //     lock that the priority_members and issue_resolved boot fills' batches take
-//     (lockPriorityMembers); the snippet cache's publication (lockSnippetCachePublication); a
-//     pending GitHub link's row, which a completion holds to its commit (lockPendingLink); and a
-//     GitHub GraphQL lane's slot, a session-level lock on the lane's own connection
-//     (Pool.TakeGraphQLSlot).
+//     (lockPriorityMembers); the snippet cache's publication (lockSnippetCachePublication); the
+//     recipients' catch-up pass, whose batch a second process's pass waits behind
+//     (lockRecipientsCatchUp); a pending GitHub link's row, which a completion holds to its commit
+//     (lockPendingLink); and a GitHub GraphQL lane's slot, a session-level lock on the lane's own
+//     connection (Pool.TakeGraphQLSlot).
 //   - In refs: an item's block state row (ItemIndexing.queueStateLock) and a document's mention rows
 //     that an owe of its excerpts takes (ClearExcerpts). In graphstore: the nodes a scope fill fills
 //     (lockScopeNodes), a run's interaction node (LockInteraction), the node whose pointer a

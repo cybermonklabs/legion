@@ -57,9 +57,11 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/pgdsn"
 	"github.com/sjawhar/envoy/pgdsn/pgdsnflag"
 )
 
@@ -180,7 +182,7 @@ func Seed(ctx context.Context, options Options) error {
 	if out == nil {
 		out = io.Discard
 	}
-	database, err := store.Open(ctx, options.DatabaseURL)
+	database, err := openSeedStore(ctx, options.DatabaseURL)
 	if err != nil {
 		return fmt.Errorf("open database: %w", err)
 	}
@@ -257,4 +259,24 @@ func schemaCarriesTable(ctx context.Context, database *store.Store, table string
 		return false, fmt.Errorf("look for the %s table: %w", table, err)
 	}
 	return present, nil
+}
+
+// openSeedStore opens the store the seed writes through with statement_timeout 0 on every session
+// it opens, its separate pools' and dedicated connections' included: the seed's statements run
+// longer than the 30 s default that migration 20261224031500_role_statement_timeout gives the
+// server's role, under which its event counters step was cancelled at scale 1. The server's own
+// stores keep that default.
+func openSeedStore(ctx context.Context, databaseURL string) (*store.Store, error) {
+	opened, err := store.Open(ctx, databaseURL)
+	if err != nil {
+		return nil, err
+	}
+	config := opened.Pool.Config()
+	opened.Pool.Close()
+	config.ConnConfig.RuntimeParams["statement_timeout"] = "0"
+	pool, err := pgxpool.NewWithConfig(ctx, config)
+	if err != nil {
+		return nil, pgdsn.ConnectError(store.DSNSetting, databaseURL, err)
+	}
+	return &store.Store{Pool: store.NewPool(pool)}, nil
 }

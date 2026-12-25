@@ -236,6 +236,7 @@ var HelperSites = map[string][]string{
 	"internal/dispatch/refs/pull_request_lock.go":                    {"PullRequestHeadLock", "PullRequestHeadsLock"},
 	"internal/dispatch/store/accessrule/access_rule.go":              {"lockSessionOwnersSQL"},
 	"internal/dispatch/store/cursor_fill.go":                         {"lockPriorityMembers", "lockPriorityMembersQuery"},
+	"internal/dispatch/store/event_recipients_catch_up.go":           {"lockRecipientsCatchUp"},
 	"internal/dispatch/store/github_link_flow.go":                    {"lockPendingLink"},
 	"internal/dispatch/store/github_snippets.go":                     {"lockSnippetCachePublication"},
 	"internal/dispatch/store/machine_login_revocations.go":           {"LockMachineLoginApprovals"},

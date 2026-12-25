@@ -18,6 +18,7 @@ import (
 // issues.route, which appends issue.updated in the same transaction) and writes a comment that
 // mentions s1. s1 follows no topic family, so it takes the earlier event only when the outbox
 // sends it to s1 as the route on its retry; the mention's send waits until then.
+// Only unmarked events follow a route that changes after commit.
 func TestAMentionWaitsBehindAnEarlierEventWhoseRouteMovedToItsSession(t *testing.T) {
 	t.Parallel()
 	t.Logf("start %s", time.Now().UTC().Format(time.RFC3339Nano))
@@ -51,6 +52,7 @@ func TestAMentionWaitsBehindAnEarlierEventWhoseRouteMovedToItsSession(t *testing
 		"body": "the earlier event, by a person",
 	}))
 	earlier := commentEventID(t, database, earlierComment.ID)
+	unmark(t, database, earlier)
 	waitUntil(t, "the earlier event's route send backed off", func() bool {
 		attempts, _ := eventAttempts(t, database, earlier)
 		return attempts > 0

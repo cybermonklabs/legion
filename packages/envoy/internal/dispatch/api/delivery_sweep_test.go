@@ -820,7 +820,8 @@ func TestTheSweepSettlesAnUndeliverableMentionBehindItsOwnersLockHoldingNoTransa
 // superseded by the delivery sweep: the attempt that overtook it delivered the comment, so the
 // rule that decides what stands (model.MentionAttemptStandsSQL) leaves nothing to send, and
 // without the sweep's settle pass the attempt would stay pending for good. The sweep settles it
-// failed with mentionSupersededError, gives its claim back and sends nothing. That pass
+// failed with mentionSupersededError, gives its claim back, appends the attempt's one
+// comment.delivery receipt stating that outcome and sends nothing. That pass
 // (settleSupersededMentions) is one of the two this issue keeps running in production
 // (server.go, SettleDeliveries).
 //
@@ -864,6 +865,11 @@ func TestTheSweepSettlesAnOvertakenAttemptNoSenderSettled(t *testing.T) {
 	}
 	if !unclaimedSettled(t, database, comment, "session:s1", 1) {
 		t.Fatal("the attempt the sweep superseded kept a claim")
+	}
+	if receipts, row := commentDeliveryReceipts(t, database, comment, "session:s1", 1),
+		commentAttemptRow(t, database, comment, "session:s1", 1); receipts != row {
+		t.Fatalf("the comment.delivery receipts of the attempt the sweep superseded = %q, want the one receipt %q its settle appended",
+			receipts, row)
 	}
 	if sends := state.bodiesTo("s1"); len(sends) != 1 {
 		t.Fatalf("the listener took %v of the comment, want the Retry's send alone: a superseded attempt "+

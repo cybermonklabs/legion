@@ -37,6 +37,8 @@ func TestTheCopyRuleReadsAnEarlierEventsRecordInOneSnapshot(t *testing.T) {
 			Mentions: []model.Mention{{Target: "session:" + session, Delivery: "steer"}},
 		}},
 	})
+	unmark(t, database, earlier.ID)
+	unmark(t, database, comment.ID)
 	if _, err := database.Pool.Exec(ctx, `
 		update events set published_destinations = $2, owed_keys = array[$3],
 		       owed_seq = (select last_seq from issues where key = 'T-1'), attempt_count = 1

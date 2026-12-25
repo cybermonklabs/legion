@@ -309,6 +309,16 @@ func TopicForms(topic string) []string {
 	return forms
 }
 
+func SessionOfSubject(subject string) (string, bool) {
+	for _, form := range TopicForms(subject) {
+		session, ok := strings.CutPrefix(form, AgentTopicPrefix)
+		if ok && isLiteral(session) && !strings.Contains(session, ".") {
+			return session, true
+		}
+	}
+	return "", false
+}
+
 func CanonicalRole(role string) (project, name string, legacy bool) {
 	if project, name, found := strings.Cut(role, "."); found {
 		if (projectKey.MatchString(project) || project == NoProject) && name != "" && !strings.Contains(name, ".") {

@@ -13,8 +13,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -23,12 +23,15 @@ import (
 // Position is where an answers read took up to in the event log, which its cursor carries to the
 // next read (Changes). ID is the newest event at or below the read's horizon, every event at or
 // below which is final, 0 for a log that held none; CreatedAt is that event's created_at, which
-// tells the event from another the id names once the log is reset. Unsettled is the created_at of
-// the oldest event at or below ID of the destination arm's kind (a person's, of the five types
-// that carry a person's words) whose publication the outbox had not settled when the read took
-// the position, zero where none was: the outbox records each destination it reached as it reaches
-// it (outbox.recordBatch), and stops changing an event's destinations only once it sets
-// published_at, so such an event can reach the session after the read, below ID.
+// tells the event from another the id names once the log is reset. The list the cursor carries is
+// the list as of ID (itemSources), which an after read reaches with no window (Changes): it names
+// removed an item that list held whatever start the read's since gave its own list. Unsettled is
+// the oldest time from which the session's rows of event_recipients, of events the reader may
+// read, can still change below ID after the read took the position, zero where none can
+// (positionQuery): the outbox's lookup path and the catch-up pass write such a row after its
+// event, with no event that an after read walks. A post's own delivery intent changes the list
+// only at events that name the post, its own and its attempt's receipt (pendingIntents), so no
+// intent keeps a position unsettled.
 type Position struct {
 	ID        int64
 	CreatedAt time.Time
@@ -36,42 +39,44 @@ type Position struct {
 }
 
 // Change is what an after read answers: the items it touched that the session's list renders now,
-// at their current words and in the list's order; the items it touched that the session reached
-// and its list no longer renders, by kind and id; and the position the next read takes up from.
+// at their current words and in the list's order; the items it touched that the list as of the
+// cursor held and the list now does not, by kind and id; and the position the next read takes up
+// from.
 type Change struct {
 	Changed []model.SessionAnswer
 	Removed []model.SessionAnswerRef
 	Next    Position
 }
 
-// ErrCursorStale is a cursor the event log no longer holds: its event is gone, or the id names an
-// event of another created_at, as it does once the log is reset and fills again; or the log's
-// events after it reach back further than the oldest window an after read renders, which a read
-// would walk whole; or more events follow it than an after read walks (maxAfterEvents).
+// ErrCursorStale is a cursor with incompatible membership semantics or one the event log no longer
+// holds: its event is gone, the id names an event of another created_at, the following events reach
+// before the read's window, or more events follow it than an after read walks (maxAfterEvents).
 var ErrCursorStale = errors.New("the answers cursor names a place the event log no longer holds")
 
 // ErrCursorMalformed is a text no answers read wrote as a cursor.
 var ErrCursorMalformed = errors.New("not a cursor an answers read answered")
 
-// cursorPattern is a cursor's text: the position's ID, its CreatedAt and, where one is set, its
-// Unsettled, each a decimal without a sign or a leading zero, the times in microseconds since the
-// Unix epoch (0 for the zero time), joined by dots.
 var cursorPattern = regexp.MustCompile(`^(0|[1-9][0-9]{0,18})\.(0|[1-9][0-9]{0,18})(?:\.([1-9][0-9]{0,18}))?$`)
 
-// Cursor is the text of the position a client hands back as ?after= (ParseCursor). It is opaque to
-// a client: only this package reads it.
+const cursorPrefix = "r1:"
+
+// Cursor is the text of the position a client hands back as ?after= (ParseCursor): r1: and the
+// position's ID, CreatedAt and Unsettled, each time in microseconds, the last left out where zero.
+// It is opaque to a client: only this package reads it.
 func (p Position) Cursor() string {
-	cursor := strconv.FormatInt(p.ID, 10) + "." + strconv.FormatInt(microseconds(p.CreatedAt), 10)
+	cursor := cursorPrefix + strconv.FormatInt(p.ID, 10) + "." + strconv.FormatInt(microseconds(p.CreatedAt), 10)
 	if !p.Unsettled.IsZero() {
 		cursor += "." + strconv.FormatInt(microseconds(p.Unsettled), 10)
 	}
 	return cursor
 }
 
-// ParseCursor reads the position a cursor carries (Position.Cursor), refusing any other text
-// (ErrCursorMalformed).
+// ParseCursor refuses a well-formed cursor with incompatible membership semantics as ErrCursorStale
+// and malformed text as ErrCursorMalformed: a cursor of the same parts with no prefix, which a
+// build before r1 wrote, is stale.
 func ParseCursor(cursor string) (Position, error) {
-	parts := cursorPattern.FindStringSubmatch(cursor)
+	text, current := strings.CutPrefix(cursor, cursorPrefix)
+	parts := cursorPattern.FindStringSubmatch(text)
 	if parts == nil {
 		return Position{}, ErrCursorMalformed
 	}
@@ -85,6 +90,9 @@ func ParseCursor(cursor string) (Position, error) {
 			return Position{}, ErrCursorMalformed
 		}
 		numbers[index] = number
+	}
+	if !current {
+		return Position{}, ErrCursorStale
 	}
 	return Position{ID: numbers[0], CreatedAt: fromMicroseconds(numbers[1]), Unsettled: fromMicroseconds(numbers[2])}, nil
 }
@@ -103,33 +111,88 @@ func fromMicroseconds(us int64) time.Time {
 	return time.UnixMicro(us).UTC()
 }
 
-// positionQuery reads the position at the horizon $1 (Position): the newest event at or below it,
-// read backward along the primary key, and the oldest created_at of the destination arm's events
-// at or below it whose publication is not settled, read through the outbox's own indexes of the
-// events it has not published (events_outbox_owner, which holds every unpublished event that is no
-// pending subscription command, migration 20261101143203), a handful where the outbox keeps up.
-const positionQuery = `
-	select coalesce(p.id, 0), p.created_at, u.unsettled
+// positionQuery reads the position at the horizon $1 (Position) for after reads that render the
+// window from $2 (Changes' floor), as the viewer $3 reads them (access.VisibilityArgument): the
+// newest event at or below the horizon, read backward along the primary key, and the oldest of the
+// times from which a session's rows can still change below it. Each is the time of an event the
+// viewer may read (readableEvent): the viewer's list never holds another, and its time in the
+// cursor would tell the viewer of an item it may not see.
+//
+//   - A person's event of the five types at or below it that the outbox has not published, read
+//     through the outbox's own index of the events it has not published (events_outbox_owner,
+//     which holds every unpublished event that is no pending subscription command, migration
+//     20261101143203), a handful where the outbox keeps up: the outbox's lookup path writes a
+//     session's row of an older build's event once that copy reached the session, at a record of
+//     an attempt while the event still owes others (outbox.recordBatch), and the catch-up pass
+//     records the rows of an older build's unpublished events too.
+//   - A person's published event of the five types at or below it that the catch-up pass has not
+//     passed, marked or not: an older outbox can publish a marked event to a session its commit-time
+//     rows do not name. Both published arms stop at the later of that window's start and Window
+//     before the cursor's event, since an after read re-reads no older row. The cursored arm also
+//     bounds published_at from below through events_person_words_published, from the cursor on;
+//     with no cursor, the oldest candidate is read through events_person_words_with_declines.
+//     The cursor is read with a limit of one row, which its table never exceeds (its key is the
+//     constant true): the planner prices a table it has not analyzed, as a database's new one is,
+//     at 1,810 rows, and then reads every person's event of the window rather than those past the
+//     cursor. Marks are not evidence that catch-up cannot add a row, and maintenance removes old
+//     marks altogether.
+var positionQuery = `
+	select coalesce(p.id, 0), p.created_at, least(u.unpublished, c.uncaught, n.uncursored)
 	from (select 1) one
 	left join lateral (
 		select e.id, e.created_at from events e where e.id <= $1 order by e.id desc limit 1
 	) p on true
 	cross join lateral (
-		select min(e.created_at) as unsettled
+		select greatest($2::timestamptz, p.created_at - ` + fmt.Sprintf("interval '%d seconds'", int64(Window/time.Second)) + `) as event_from
+	) f
+	cross join lateral (
+		select min(e.created_at) as unpublished
 		from events e
 		where e.published_at is null and (e.payload ->> 'pending') is distinct from 'true'
 		  and ` + personWords + `
-		  and e.id <= $1
-	) u`
+		  and e.id <= $1 and ` + readableEvent("$3") + `
+	) u
+	cross join lateral (
+		select min(e.created_at) as uncaught
+		from (select catch_up.published_at, catch_up.event_id from event_recipients_catch_up catch_up limit 1) k
+		join events e on (e.published_at, e.id) > (k.published_at, k.event_id)
+		where ` + personWords + `
+		  and e.published_at is not null and e.id <= $1
+		  and e.published_at >= f.event_from and e.created_at >= f.event_from
+		  and ` + readableEvent("$3") + `
+	) c
+	left join lateral (
+		select e.created_at as uncursored
+		from events e
+		where not exists (select from event_recipients_catch_up)
+		  and ` + personWords + `
+		  and e.published_at is not null and e.id <= $1
+		  and e.created_at >= f.event_from and ` + readableEvent("$3") + `
+		order by e.created_at limit 1
+	) n on true`
+
+// readableEvent is the SQL predicate, on the event e, that the viewer viewer may read what e
+// carries, as the list reads its posts (readablePost, readableMessage): an event of no owner, as a
+// direct message's is, or one whose owner's project the viewer sees, or a session's file that
+// belongs to no project.
+func readableEvent(viewer string) string {
+	return `(e.issue_key is null and e.artifact_id is null and e.project_key is null or exists (
+			select from (select 1) one
+			left join issues ei on ei.key = e.issue_key
+			left join artifacts ea on ea.id = e.artifact_id
+			where ` + access.ConversationFilePostClause("coalesce(e.project_key, ei.project_key, ea.project_key)", "ea.session_id", viewer) + `))`
+}
 
 // PositionAt is the position at horizon, an event id at or below which every event is final (api's
-// sinceHorizon), as a read of the present takes it before it reads the list: a publication the
-// outbox settles after this read reached the list's read, or is the position's Unsettled. An after
-// read takes its next position in its own snapshot (Changes).
-func PositionAt(ctx context.Context, db queryRower, horizon int64) (Position, error) {
+// sinceHorizon), for an answers list as viewer reads it, as a read of the present takes it before it
+// reads the list: a row that changes after this read reached the list's read, or changes from the
+// position's Unsettled on. floor is the earliest start an after read renders (Changes' floor), not
+// a full read's own start: an after read lists an item from that window whatever start the read
+// that took its cursor named. An after read takes its next position in its own snapshot (Changes).
+func PositionAt(ctx context.Context, db queryRower, viewer model.Viewer, horizon int64, floor time.Time) (Position, error) {
 	var position Position
 	var createdAt, unsettled *time.Time
-	if err := db.QueryRow(ctx, positionQuery, horizon).Scan(&position.ID, &createdAt, &unsettled); err != nil {
+	if err := db.QueryRow(ctx, positionQuery, horizon, floor, access.VisibilityArgument(viewer)).Scan(&position.ID, &createdAt, &unsettled); err != nil {
 		return Position{}, fmt.Errorf("read the answers position at event %d: %w", horizon, err)
 	}
 	if createdAt != nil {
@@ -171,7 +234,7 @@ const cursorCheckQuery = `
 // what a session the comment or the answer reached reads. Which items are the session's is the
 // render's to say (renderQuery, reachQuery).
 //
-// The session's own events, the session $5 their actor, change items their payloads name only
+// The session's own events, the session $4 their actor, change items their payloads name only
 // through a row: a follow-up under a command's waiting notice decides the command's outcome, so
 // a message the session writes names its parent's in_reply_to too, read through messages; a
 // comment the session writes in an ask's thread makes the session a follower of the ask
@@ -183,18 +246,31 @@ const cursorCheckQuery = `
 // its comment.answered names only as answers. These arms read own, the walked events of the types
 // they read whose actor is the session.
 //
-// The destination arm's events at or below the cursor's event whose publication was not settled
-// at the cursor's read, from their created_at $3 (Position.Unsettled, held to Window before the
-// cursor's event at the earliest, readTouched; null reads none), whose published_destinations
-// now hold the session's topic $4 (destinationTest): an event the outbox published to the session
-// after that read. They are read through events_person_words_destinations, as the full read reads
-// the session's window, from $3 rather than from the window's start.
+// The session's rows of event_recipients can change with no event the walk reads: the outbox's
+// lookup path and the catch-up pass write the rows of an event at or below the cursor's event after
+// the read that took the cursor, each once a copy of the event reached the session, and the row
+// counts from its write (recipientsArm), which no event the walk reads marks. So the walk names the
+// items of the session's rows of such events at or below the cursor's event that the write did not
+// record at its commit, of an event_at from $3 on, the cursor's Unsettled held to the window (null
+// reads none, readTouched), read through event_recipients_session as the full read reads the
+// session's window, from $3 rather than from the window's start. An event whose copy reached the
+// session while it owes others holds the cursor's Unsettled until it is published, so each after
+// read until then names its item again, as the list renders it. A row the write recorded at its
+// commit, of an event at or below the cursor's, was read with its event by the read that took the
+// cursor, so reading it again would name an item that did not change, on every after read while
+// the catch-up pass lags the event's publish and holds the cursor's Unsettled. The rows that did
+// not change are named too, which the render then names as the list renders them. The session's
+// delivery intents need no read of their own: a post's own intent changes the list only at the
+// post's event and at its attempt's receipt, both of which name the post, and a Retry's or an
+// adoption's intent lists nothing (pendingIntents). A touched thread's comments are read by an
+// array of the thread ids, which Postgres reads through comments_ask_id_text whatever it estimates
+// of named: as a semi join it can hash every comment.
 var touchedQuery = `
 	with logged as materialized (
 		select e.type, e.actor, e.payload from events e where e.id > $1 and e.id <= $2
 	), own as (
 		select type, payload from logged
-		where actor->>'kind' = 'session' and actor->>'id' = $5
+		where actor->>'kind' = 'session' and actor->>'id' = $4
 		  and (type in ('message.created', 'message.answered', 'comment.created', 'comment.answered')
 		       or (type like 'ask.%' and type not in ('ask.follower_added', 'ask.follower_removed')))
 	), named as (
@@ -235,93 +311,124 @@ var touchedQuery = `
 		select case when e.type in ('ask.answered', 'ask.resolved') then 'ask'
 		            when e.type = 'comment.created' then 'comment' else 'message' end,
 		       e.payload->>'id'
-		from events e
-		where ` + destinationTest("$3", "$4") + ` and e.id <= $1
+		from event_recipients r
+		join events e on e.id = r.event_id
+		where r.addressee_kind = '` + model.RecipientKindSession + `' and r.person_words
+		  and r.addressee = $4 and r.event_at >= $3 and r.event_id <= $1 and not r.at_commit
 	)
 	select kind, id from named where kind <> 'thread' and id is not null
 	union
 	select 'comment', c.id::text from comments c
-	where c.ask_id::text in (select id from named where kind = 'thread' and id is not null)`
+	where c.ask_id::text = any(array(select id from named where kind = 'thread' and id is not null))`
 
 // touchedEvents reads the events that name the items an after read touched, by those ids alone:
-// $4 the touched asks, $5 the touched comments, $6 the touched messages, each kind through the
+// $3 the touched asks, $4 the touched comments, $5 the touched messages, each kind through the
 // index of its events' payload ids, by the types of that index's predicate: events_ask_payload_id
 // (migration 0030), events_comment_created_id, events_message_state. reached says whether the
-// event is one of query's S1 for the session (destinationTest, with the window's start $2 and the
-// session's topic $3). The test sits in the select list, and touchedSources materializes these rows
-// before it reads it, so none of it reaches the scan, whose where clause then implies the
-// predicate of no other partial index of events that it could AND in and read whole: a where
-// clause that held the person's actor implies those of events_person_words_destinations and
-// events_person_words_with_declines, which hold the session's whole window, and one that held the
-// asks' types to ask.answered and ask.resolved implies that of events_issue_ask_turns, which
-// holds every ask turn of every issue.
-var touchedEvents = touchedEventsOf(`('ask.opened', 'ask.answered', 'ask.resolved', 'ask.edited')`, "$4") + `
-		union all` + touchedEventsOf(`('comment.created')`, "$5") + `
-		union all` + touchedEventsOf(`('message.created', 'message.answered', 'message.edited', 'message.deleted')`, "$6")
+// event is one of query's S1 for the session as of the position $9: a row of event_recipients
+// addresses the session $1 as a session, of a person's words, from the window's start $2, of an
+// answer's or a decline's event only at or below $9 (recipientsArm, answerBound), read by
+// event_recipients_key, whose md5(addressee) the test names. The offset keeps that read a probe of
+// each touched event's rows: without it Postgres can read the session's rows from $2 once, hashed
+// by event, which from the reach's start, -infinity, is every row the session holds. The test sits
+// in the select list, and touchedSources materializes these rows before it reads it, so none of it
+// reaches the scan, whose where clause then implies the predicate of no partial index of events
+// that it could AND in and read whole: a where clause that held the person's actor implies those
+// of events_person_words_destinations and events_person_words_with_declines, which hold the
+// session's whole window, and one that held the asks' types to ask.answered and ask.resolved
+// implies that of events_issue_ask_turns, which holds every ask turn of every issue.
+var touchedEvents = touchedEventsOf(`('ask.opened', 'ask.answered', 'ask.resolved', 'ask.edited')`, "$3") + `
+		union all` + touchedEventsOf(`('comment.created')`, "$4") + `
+		union all` + touchedEventsOf(`('message.created', 'message.answered', 'message.edited', 'message.deleted')`, "$5")
 
 // touchedEventsOf is touchedEvents' read of the events of types whose payload id is one of ids.
 func touchedEventsOf(types, ids string) string {
 	return `
 		select e.type, e.payload->>'id' as id, e.payload->'resolution' as resolution,
-		       (` + destinationTest("$2", "$3") + `) as reached
+		       exists (select from event_recipients r
+		               where r.event_id = e.id and r.addressee_kind = '` + model.RecipientKindSession + `'
+		                 and md5(r.addressee) = md5($1) and r.addressee = $1
+		                 and r.person_words and r.event_at >= $2
+		               offset 0) and ` + answerBound("e", "$9") + ` as reached
 		from events e
 		where e.type in ` + types + ` and e.payload->>'id' = any(` + ids + `::text[])`
 }
 
-// touchedFilter holds the delivery arms of itemSources to the touched items: the mentions to the
-// touched comments $7, read by comment_deliveries' primary key, the message deliveries to the
-// touched messages $8, read by message_deliveries' primary key, and the failed receipts to the
-// touched messages $6.
+// touchedFilter holds the delivery and intent arms of itemSources to the touched items: the
+// mentions to the touched comments $6, read by comment_deliveries' primary key, the message
+// deliveries to the touched messages $7, read by message_deliveries' primary key, the attempts
+// that receipts after the position name to those of the touched comments $4 and messages $5, read
+// by their posts through events_delivery_receipts (movedAttempts), the failed receipts to those of
+// the touched messages $5, read by their messages through events_delivery_receipts
+// (failedReceiptIDs), and the pending intents to the touched comments $6 and messages $7, read by
+// delivery_intents_attempt.
 var touchedFilter = sourceFilter{
-	mentions:       ` and cd.comment_id = any($7::uuid[])`,
-	deliveries:     ` and md.message_id = any($8::uuid[])`,
-	failedReceipts: ` and e.payload->>'message_id' = any($6::text[])`,
+	mentions:       ` and cd.comment_id = any($6::uuid[])`,
+	deliveries:     ` and md.message_id = any($7::uuid[])`,
+	movedPosts:     `$4::text[] || $5::text[]`,
+	failedMessages: `$5::text[]`,
+	mentionIntents: ` and i.post_id = any($6::uuid[])`,
+	messageIntents: ` and i.post_id = any($7::uuid[])`,
 }
 
-// touchedSources is the sources of query held to the touched items: $1 the session, $2 the
-// window's start, $3 the session's topic, and $4 to $8 the touched items (touchedEvents,
-// touchedFilter). Its destination arm is the touched events that reached the session.
+// touchedSources is the sources of query held to the touched items, as of the position $9: $1 the
+// session, $2 the window's start, and $3 to $7 the touched items (touchedEvents, touchedFilter).
+// Its S1 is the touched events that reached the session.
 func touchedSources(commandOutcomes bool) string {
 	return `
 	with touched_events as materialized (
 		` + touchedEvents + `
 	), reached_by_destination as (
 		select type, id, resolution from touched_events where reached
-	), ` + itemSources(presentAnswerEvents, commandOutcomes, touchedFilter)
+	), ` + itemSources(presentAnswerEvents, commandOutcomes, false, touchedFilter, "$9")
 }
 
-// renderStatement renders the touched items the session's list holds, as query renders its
-// window: every row query would read for a touched item, and no other.
+// renderStatement renders the touched items the session's list holds as of the position $9 with
+// the window's start $2, as query renders the list: every row query would read for a touched item,
+// and no other.
 func renderStatement(commandOutcomes bool) string {
-	return touchedSources(commandOutcomes) + itemRows("$9", false) + itemOrder
+	return touchedSources(commandOutcomes) + itemRows("$8", false, "$9") + itemOrder
 }
 
-// reachStatement lists the touched items the session reached, by kind and id: each its sources
-// name that a person wrote, whatever the list renders of it, since the list renders a person's
-// words alone (itemRows). Answers and declines are a person's already (destinationTest); a comment
-// or a message is read by its id through comments_id_text or messages_id_text for its author.
-// A reached item the caller may read, but the list does not render, is one it no longer holds.
+// reachStatement lists, by kind and id, the touched items the session's list held as of the
+// cursor's position $9 from the window's start $2, which an after read passes as -infinity
+// (unbounded): the same sources as of that position (touchedSources, itemSources) held to the
+// tests by which itemRows lists them, with no word of any. An item only needs to have been in the
+// list, so the arms read no current answer or body: an answer counts where the ask's latest answer
+// at the position falls in the window (answer_ids' answer_at), a decline where its resolution
+// does, a comment or a message where it was written in the window, and a message that only a
+// failed receipt names where the session's accepted attempt of the command had failed with an
+// outcome or stopped at the position (failedCommandAt), as itemRows lists it. A comment or a
+// message is read by its id through comments_id_text or messages_id_text for its author. A reached
+// item the caller may read, but the list as of the next position does not hold, is one it no
+// longer holds (Changes).
 func reachStatement(commandOutcomes bool) string {
 	return touchedSources(commandOutcomes) + `
-	select x.kind, x.id
-	from (
-		select 'answer' as kind, id from answer_ids
-		union all
-		select 'declined', id from decline_ids
-	) x join asks a on a.id::text = x.id` + postOwnerJoins("a", false) + `
-	where ` + readablePost("$9", false) + `
+	select 'answer' as kind, x.id
+	from answer_ids x join asks a on a.id::text = x.id` + postOwnerJoins("a", false) + `
+	where x.answer_at::timestamptz >= $2 and ` + readablePost("$8", false) + `
 	union all
-	select 'comment', x.id from comment_ids x join comments c on c.id::text = x.id` + postOwnerJoins("c", false) + `
-	where c.author->>'kind' = 'user' and ` + readablePost("$9", false) + `
+	select 'declined', x.id
+	from decline_ids x join asks a on a.id::text = x.id` + postOwnerJoins("a", false) + `
+	where (x.resolution->>'at')::timestamptz >= $2 and ` + readablePost("$8", false) + `
 	union all
-	select 'message', x.id
-	from (
-		select id from message_ids
-		union all
-		select id from failed_receipt_ids
-	) x join messages m on m.id::text = x.id
+	select 'comment', x.id
+	from comment_ids x join comments c on c.id::text = x.id` + postOwnerJoins("c", false) + `
+	where c.author->>'kind' = 'user' and c.created_at >= $2 and ` + readablePost("$8", false) + `
+	union all
+	select 'message', m.id::text
+	from message_ids x
+	full join failed_receipt_ids s on s.id = x.id
+	join messages m on m.id::text = coalesce(x.id, s.id)
 	left join issues i on i.key = m.issue_key
-	where m.author->>'kind' = 'user' and ` + readableMessage("$9", false)
+	where m.author->>'kind' = 'user' and m.created_at >= $2
+	  and (x.id is not null or exists (
+		select from message_deliveries d
+		where d.message_id = m.id and d.accepted_at is not null and d.session_id = $1
+		  and ` + failedCommandAt("m.id::text", "d.attempt::text", "d.command_outcome_at", "$9") + `
+		  and m.issue_key is null and m.broadcast_id is null and m.target = 'session:' || $1
+		  and not (m.author ? 'act') and ` + model.CommandHeadSQL("m.body") + ` is not null))
+	  and ` + readableMessage("$8", false)
 }
 
 var (
@@ -332,40 +439,49 @@ var (
 )
 
 // Changes is session's after read: what changed in its answers since the read that took the
-// position after, up to horizon upTo, an event id at or below which every event is final. Each item
-// an event after after.ID names (touchedQuery), and each item of an event at or below it that the
-// outbox published to the session after that read, is rendered as List renders it with since as
-// the window's start: rendered, it is Changed; not rendered but reached by the session through one
-// of List's sources, it is Removed. An item a change reached through no event that names it - the
-// title of its issue, the name of its document - keeps what the session last read until the
-// session reads its whole list again. A horizon below after.ID, a process whose horizon is behind
-// the one that answered the cursor, reads up to after.ID: every event at or below it was final
-// then.
+// position after, up to horizon upTo, an event id at or below which every event is final. Its list
+// is the list as of its next position from floor, the earliest start an after read renders (api's
+// 7 days before the read), whatever since the full read that took the first cursor named. after's
+// list is the list as of after with no window (Position), so an item that list held is named
+// removed once the next list leaves it out, whenever it was written: one that aged out of the
+// window, and one the full read's since left out, which a client deletes though it does not hold
+// it. Each item an event after after.ID names (touchedQuery), and each item of the session's rows
+// below it that can have changed since that read (after.Unsettled), is touched: a touched item the
+// next list holds is Changed, rendered as List renders it, and a touched item after's list held
+// and the next one does not is Removed (reachQuery). Every change to the list commits with an event
+// at or below the next position that names the item, so the two lists differ in touched items
+// alone. An item a change reached through no event that names it - the title of its issue, the name
+// of its document, its age past the window - keeps what the session last read until the session
+// reads its whole list again or an event touches it, and so does an item whose delivery attempt or
+// intent a process of an older build changes with no receipt or event, such as an older build's
+// reply to a mention whose comment.answered a successor session wrote. A horizon below after.ID, a
+// process whose horizon is behind the one that answered the cursor, reads up to after.ID: every
+// event at or below it was final then.
 //
 // It refuses a cursor the log no longer holds (ErrCursorStale): one whose event is gone or has
-// another created_at, one whose log after it reaches back before since, which is no window the
+// another created_at, one whose log after it reaches back before floor, which is no window the
 // read renders, and one that more than maxAfterEvents events follow up to upTo (checkCursor). It
 // reads in one repeatable-read snapshot, which every event at or below upTo is in, so the next
-// position's Unsettled names each publication this read did not see settled.
-func Changes(ctx context.Context, pool *store.Pool, viewer model.Viewer, session string, after Position, upTo int64, since time.Time, commandOutcomes bool) (Change, error) {
+// position's Unsettled covers each row this read did not see settled.
+func Changes(ctx context.Context, pool *store.Pool, viewer model.Viewer, session string, after Position, upTo int64, floor time.Time, commandOutcomes bool) (Change, error) {
 	upTo = max(upTo, after.ID)
 	var change Change
 	err := pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		var err error
-		if err = checkCursor(ctx, tx, after, upTo, since); err != nil {
+		if err = checkCursor(ctx, tx, after, upTo, floor); err != nil {
 			return err
 		}
-		if change.Next, err = PositionAt(ctx, tx, upTo); err != nil {
+		if change.Next, err = PositionAt(ctx, tx, viewer, upTo, floor); err != nil {
 			return err
 		}
-		touched, err := readTouched(ctx, tx, session, after, upTo, since)
+		touched, err := readTouched(ctx, tx, session, after, upTo, floor)
 		if err != nil {
 			return err
 		}
 		if touched.empty() {
 			return nil
 		}
-		change.Changed, change.Removed, err = renderTouched(ctx, tx, viewer, session, since, touched, commandOutcomes)
+		change.Changed, change.Removed, err = renderTouched(ctx, tx, viewer, session, touched, after.ID, change.Next.ID, floor, commandOutcomes)
 		return err
 	})
 	if err != nil {
@@ -423,21 +539,15 @@ func (t touchedItems) empty() bool {
 	return len(t.asks) == 0 && len(t.comments) == 0 && len(t.messages) == 0
 }
 
-// readTouched lists the items touchedQuery names after after, up to upTo. It re-reads late
-// publications from after's Unsettled, but from no earlier than since or than Window before
+// readTouched lists the items touchedQuery names after after, up to upTo. It re-reads the
+// session's rows from after's Unsettled, but from no earlier than since or than Window before
 // after's event.
 func readTouched(ctx context.Context, tx pgx.Tx, session string, after Position, upTo int64, since time.Time) (touchedItems, error) {
-	var unsettled *time.Time
+	var rowsFrom *time.Time
 	if !after.Unsettled.IsZero() {
-		from := after.Unsettled
-		for _, floor := range []time.Time{since, after.CreatedAt.Add(-Window)} {
-			if from.Before(floor) {
-				from = floor
-			}
-		}
-		unsettled = &from
+		rowsFrom = new(notBefore(after.Unsettled, since, after.CreatedAt.Add(-Window)))
 	}
-	rows, err := tx.Query(ctx, touchedQuery, after.ID, upTo, unsettled, contracts.LegacyAgentSubject(session), session)
+	rows, err := tx.Query(ctx, touchedQuery, after.ID, upTo, rowsFrom, session)
 	if err != nil {
 		return touchedItems{}, fmt.Errorf("read the touched items: %w", err)
 	}
@@ -459,8 +569,10 @@ func readTouched(ctx context.Context, tx pgx.Tx, session string, after Position,
 	return touched, nil
 }
 
-// renderTouched renders touched as List does (renderQuery) and names each touched item the session
-// reached that the render left out (reachQuery), in kind and id order (compareRefs).
+// renderTouched renders touched as the list as of the event id next holds it from floor
+// (renderQuery), and names each touched item that the list as of the event id after held, from no
+// window's start (unbounded), and the render left out (reachQuery), in kind and id order
+// (compareRefs).
 //
 // Both statements run under their generic plans, for the transaction alone (plan_cache_mode
 // force_generic_plan): planning the render costs several times running it for a few touched
@@ -468,20 +580,22 @@ func readTouched(ctx context.Context, tx pgx.Tx, session string, after Position,
 // runs, and for every run after them where it prices the generic plan dearer than the plans made
 // for the values. With the generic plan a connection plans each statement once. That plan reads
 // the touched items by their ids (TestAnAfterReadRendersTheTouchedItemsByTheirIDs).
-func renderTouched(ctx context.Context, tx pgx.Tx, viewer model.Viewer, session string, since time.Time, touched touchedItems, commandOutcomes bool) ([]model.SessionAnswer, []model.SessionAnswerRef, error) {
+func renderTouched(ctx context.Context, tx pgx.Tx, viewer model.Viewer, session string, touched touchedItems, after, next int64, floor time.Time, commandOutcomes bool) ([]model.SessionAnswer, []model.SessionAnswerRef, error) {
 	render, reach := renderQuery, reachQuery
 	if commandOutcomes {
 		render, reach = commandRenderQuery, commandReachQuery
 	}
-	arguments := []any{
-		session, since, contracts.LegacyAgentSubject(session),
-		touched.asks, touched.comments, touched.messages, uuids(touched.comments), uuids(touched.messages),
-		access.VisibilityArgument(viewer),
+	arguments := func(start any, position int64) []any {
+		return []any{
+			session, start,
+			touched.asks, touched.comments, touched.messages, uuids(touched.comments), uuids(touched.messages),
+			access.VisibilityArgument(viewer), position,
+		}
 	}
 	batch := &pgx.Batch{}
 	batch.Queue(`select set_config('plan_cache_mode', 'force_generic_plan', true)`)
 	var items []model.SessionAnswer
-	batch.Queue(render, arguments...).Query(func(rows pgx.Rows) error {
+	batch.Queue(render, arguments(floor, next)...).Query(func(rows pgx.Rows) error {
 		var err error
 		items, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.SessionAnswer, error) {
 			return scan(row, session)
@@ -489,7 +603,7 @@ func renderTouched(ctx context.Context, tx pgx.Tx, viewer model.Viewer, session 
 		return err
 	})
 	var reachedRefs []model.SessionAnswerRef
-	batch.Queue(reach, arguments...).Query(func(rows pgx.Rows) error {
+	batch.Queue(reach, arguments(unbounded, after)...).Query(func(rows pgx.Rows) error {
 		var err error
 		reachedRefs, err = pgx.CollectRows(rows, pgx.RowToStructByPos[model.SessionAnswerRef])
 		return err
@@ -512,6 +626,9 @@ func renderTouched(ctx context.Context, tx pgx.Tx, viewer model.Viewer, session 
 	return items, removed, nil
 }
 
+// unbounded is the window's start of a list that has none: -infinity, before every time.
+var unbounded = pgtype.Timestamptz{InfinityModifier: pgtype.NegativeInfinity, Valid: true}
+
 // compareRefs orders refs by kind, then by id.
 func compareRefs(a, b model.SessionAnswerRef) int {
 	return cmp.Or(strings.Compare(a.Kind, b.Kind), strings.Compare(a.ID, b.ID))
@@ -527,4 +644,13 @@ func uuids(ids []string) []uuid.UUID {
 		}
 	}
 	return parsed
+}
+
+func notBefore(at time.Time, floors ...time.Time) time.Time {
+	for _, floor := range floors {
+		if at.Before(floor) {
+			at = floor
+		}
+	}
+	return at
 }

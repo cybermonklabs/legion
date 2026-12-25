@@ -12,6 +12,8 @@
 #                           LOADTEST_DISPATCH_COMMIT=<rev>, from that commit of LOADTEST_SRC (a rev
 #                           that names no commit is refused before any build; the commit wins over
 #                           the checkout).
+#   stack.sh build-loadgen  build loadgen alone from LOADTEST_SRC into $LOADTEST_ROOT/bin, as setup
+#                           does; envoy-dispatch and its record stay as they are.
 #   stack.sh start          start Postgres, the proxy, NATS and the listener (one already running is
 #                           kept); refuses a port another process holds, naming it when this PID
 #                           namespace can see it.
@@ -130,11 +132,11 @@
 # stopped by the pid in its pidfile ($LOADTEST_ROOT/run/<name>.pid), never by name. replay-get alone
 # reads DISPATCH_URL and DISPATCH_TOKEN_FILE, in this shell, for its downloads.
 #
-# setup, start, seed, reset, restart-dispatch, stop, replay-seed-patch-check, replay-seed,
-# replay-get and replay-prepare take the root's run lock (common.sh) for their run, and are refused
-# while another run holds it; run-step.sh's and run-series.sh's own calls pass, and so does
-# loadgen's restart-dispatch inside a step (loadgen inherits the run's lock descriptor and gets its
-# token). status, build-info, loadgen and replay-manifest take no lock.
+# setup, build-loadgen, start, seed, reset, restart-dispatch, stop, replay-seed-patch-check,
+# replay-seed, replay-get and replay-prepare take the root's run lock (common.sh) for their run, and
+# are refused while another run holds it; run-step.sh's and run-series.sh's own calls pass, and so
+# does loadgen's restart-dispatch inside a step (loadgen inherits the run's lock descriptor and gets
+# its token). status, build-info, loadgen and replay-manifest take no lock.
 set -euo pipefail
 
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
@@ -206,7 +208,7 @@ psql_db() {
   local db=$1 psql
   shift
   psql=$(pg_tool "$PGBIN" psql) || return 1
-  env -i "${base_env[@]}" PGOPTIONS=--client-min-messages=warning "$psql" -X -q -v ON_ERROR_STOP=1 \
+  env -i "${base_env[@]}" PGOPTIONS="$harness_pgoptions" "$psql" -X -q -v ON_ERROR_STOP=1 \
     -h 127.0.0.1 -p "$(port postgres)" -U postgres -d "$db" "$@"
 }
 
@@ -839,8 +841,8 @@ cmd_setup() {
   (cd -- "$ENVOY_SRC" &&
     go build -o "$BIN/envoy-listener" ./cmd/listener &&
     go build -o "$BIN/dev-oidc-issuer" ./cmd/dev-oidc-issuer &&
-    go build -o "$BIN/fixturebuckets" ./internal/testnats/cmd/fixturebuckets &&
-    go build -o "$BIN/loadgen" ./loadtest)
+    go build -o "$BIN/fixturebuckets" ./internal/testnats/cmd/fixturebuckets)
+  build_loadgen
   if [ -z "$commit" ]; then
     local dirty tree=""
     dirty=$(build_dirty)
@@ -883,6 +885,15 @@ EOF
   # shellcheck disable=SC2016 # $b and $v belong to jq.
   stack_set '.pg_bindir = $b | .postgres_version = $v' --arg b "$PGBIN" --arg v "$postgres_version"
   check_ephemeral_ports "$(recorded_ports)"
+}
+
+build_loadgen() { (cd -- "$ENVOY_SRC" && go build -o "$BIN/loadgen" ./loadtest); }
+
+cmd_build_loadgen() {
+  command -v go >/dev/null || die "go is required"
+  mkdir -p -- "$BIN"
+  note "building loadgen alone from $ENVOY_SRC into $BIN"
+  build_loadgen
 }
 
 cmd_start() {
@@ -1124,7 +1135,7 @@ if [[ ${BASH_SOURCE[0]} != "$0" ]]; then
 fi
 
 case ${1:-} in
-  setup | start | seed | reset | restart-dispatch | stop | replay-seed-patch-check | replay-seed | replay-get | replay-prepare) lock_root "$ROOT" ;;
+  setup | build-loadgen | start | seed | reset | restart-dispatch | stop | replay-seed-patch-check | replay-seed | replay-get | replay-prepare) lock_root "$ROOT" ;;
 esac
 case ${1:-} in
   setup | start | seed | reset | restart-dispatch | replay-seed | replay-get | replay-prepare)
@@ -1145,6 +1156,7 @@ case ${1:-} in
 esac
 case ${1:-} in
   setup) cmd_setup ;;
+  build-loadgen) cmd_build_loadgen ;;
   start) cmd_start ;;
   seed) cmd_seed "${@:2}" ;;
   reset) cmd_reset "${@:2}" ;;

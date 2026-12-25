@@ -1,0 +1,15 @@
+kind: Changed
+body: |-
+  The `/api/v1` Dispatch OpenAPI document (`schemas/dispatch-openapi.json`) describes
+  `GET /api/v1/agents/{session_id}/answers` as listing a session's items from their write's commit
+  (its static recipients' rows, and the pending delivery intents of its mentions and messages), its
+  `after` read as resting on the same sources, and no longer says that the route leaves out `items`
+  and `total` at a past time. Both documents say Dispatch addressed an item to the session, where
+  they said delivered. They describe versioned v1 cursors: this build refuses a valid older cursor
+  with `409 ANSWERS_CURSOR_STALE`, while an older server refuses this build's cursor with
+  `400 INVALID_QUERY`. After either incompatible-cursor refusal, a consumer reads the full list
+  and replaces its cached items and cursor. Alternating builds can require repeated full reads.
+  The v2 route remains a full-page read without `after`.
+time: 2026-12-21T01:44:08Z
+custom:
+    Issue: INFRA-7344

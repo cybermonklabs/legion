@@ -18,7 +18,8 @@ func SelectWriteDestinations(ctx context.Context, deps Deps, ids []int64) ([]mod
 		       coalesce(e.project_key, i.project_key, ar.project_key, ''),
 		       e.seq, e.type, e.actor, e.notify, e.created_at, e.payload,
 		       coalesce(ar.slug, ''), coalesce(i.route, ai.route),
-		       coalesce(case when i.claimed_by->>'kind' = 'session' then i.claimed_by->>'id' end, '')
+		       coalesce(case when i.claimed_by->>'kind' = 'session' then i.claimed_by->>'id' end, ''),
+		       `+eventRecipientsSQL+`
 		from events e
 		left join issues i on i.key = e.issue_key
 		left join artifacts ar on ar.id = e.artifact_id
@@ -32,15 +33,19 @@ func SelectWriteDestinations(ctx context.Context, deps Deps, ids []int64) ([]mod
 	var items []*batchEvent
 	for rows.Next() {
 		item := &batchEvent{}
-		var actor, payload []byte
+		var actor, payload, recorded []byte
 		err = rows.Scan(&item.event.ID, &item.event.IssueKey, &item.event.ArtifactID, &item.event.ProjectKey,
 			&item.event.Project, &item.event.Seq, &item.event.Type, &actor, &item.event.Notify,
-			&item.event.CreatedAt, &payload, &item.slug, &item.routing.route, &item.routing.claimant)
+			&item.event.CreatedAt, &payload, &item.slug, &item.routing.route, &item.routing.claimant,
+			&item.marked, &recorded)
 		if err == nil {
 			err = json.Unmarshal(actor, &item.event.Actor)
 		}
 		if err == nil {
 			err = json.Unmarshal(payload, &item.event.Payload)
+		}
+		if err == nil {
+			err = decodeRecipients(recorded, &item.recipients)
 		}
 		if err != nil {
 			break
@@ -97,7 +102,7 @@ func SelectWriteDestinations(ctx context.Context, deps Deps, ids []int64) ([]mod
 			}
 			if dest.role == "" {
 				if id, ok := strings.CutPrefix(dest.subject, contracts.AgentTopicPrefix); ok {
-					answer.Items = append(answer.Items, model.WriteRecipient{Kind: "session", ID: id, State: "routed"})
+					answer.Items = append(answer.Items, model.WriteRecipient{Kind: model.RecipientKindSession, ID: id, State: "routed"})
 				}
 				continue
 			}
@@ -108,7 +113,7 @@ func SelectWriteDestinations(ctx context.Context, deps Deps, ids []int64) ([]mod
 				resolved[dest.role] = resolution
 			}
 			forward := eventRoleForward(item.event.Type, dest.role, item.item, resolution)
-			recipient := model.WriteRecipient{Kind: "role", ID: dest.role, State: "routed"}
+			recipient := model.WriteRecipient{Kind: model.RecipientKindRole, ID: dest.role, State: "routed"}
 			if forward.holder != "" {
 				recipient.SessionID = new(forward.holder)
 			}
