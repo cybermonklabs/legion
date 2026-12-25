@@ -377,7 +377,7 @@ func Pathspecs(patterns []string) []string {
 	specs := make([]string, len(patterns))
 	for i, p := range patterns {
 		magic := ":(literal)"
-		if IsGlob(p) {
+		if IsGlob(p) || strings.Contains(p, `\`) {
 			magic = ":(glob)"
 		}
 		specs[i] = magic + p
