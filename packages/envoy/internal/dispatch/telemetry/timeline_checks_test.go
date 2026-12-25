@@ -88,7 +88,7 @@ func stoppedTimelineCheckStore(t *testing.T) (*telemetrytest.Store, []timelineCh
 	holdTimelineRefreshes(t, store)
 	admin := store.Client(telemetrytest.Admin)
 	started := time.Now()
-	for _, command := range []string{"STOP", "WAIT"} {
+	for _, command := range []string{"WAIT"} {
 		for _, view := range []string{timelineRefresh, timelineReconcile, ciRefresh, ciDue} {
 			statement := "SYSTEM " + command + " VIEW events." + view
 			if err := admin.Exec(t.Context(), statement); err != nil {
