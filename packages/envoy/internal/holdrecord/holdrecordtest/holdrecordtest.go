@@ -49,7 +49,9 @@ type Broker struct {
 
 func Start(t testing.TB) *Broker {
 	t.Helper()
+	startBegan := time.Now()
 	dsn := storetest.URL(t)
+	t.Logf("AB phase=database s=%.2f", time.Since(startBegan).Seconds())
 	parsed, err := url.Parse(dsn)
 	if err != nil {
 		t.Fatal("holdrecordtest: the test schema's DSN does not parse")

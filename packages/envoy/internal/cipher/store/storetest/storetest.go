@@ -85,7 +85,15 @@ func loginKey(login string) string {
 	return hex.EncodeToString(sum[:6])
 }
 
+var processStart = time.Now()
+
+func stamp(what string) {
+	fmt.Fprintf(os.Stderr, "ABT %s %s since-init=%.2f\n", time.Now().UTC().Format("15:04:05.000"), what, time.Since(processStart).Seconds())
+}
+
 func makeTemplate(raw string) (string, error) {
+	stamp("template-begin")
+	defer stamp("template-end")
 	digest, err := store.MigrationsDigest()
 	if err != nil {
 		return "", err
@@ -162,6 +170,8 @@ func makeTemplate(raw string) (string, error) {
 	if _, err := conn.Exec(ctx, testdb.WithoutJIT(build)); err != nil {
 		return "", fmt.Errorf("turn JIT off in the template build: %w", err)
 	}
+	stamp("migrate-begin")
+	defer stamp("migrate-end-and-renamed")
 	if err := migrateTemplate(ctx, server, build); err != nil {
 		return "", err
 	}
