@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -202,18 +203,19 @@ func pointed(seq *uint64) string {
 // the connection of the arm that runs the router and the partition's owner is held:
 // ENVOY_MAILBOXES, envoy_fanout, its liveness bucket, envoy_presence, envoy_session_positions and
 // envoy_transfers each move into their own account by snapshot and restore, keeping
-// envoy_stream_id and the sequences. The hold starts just after a renewal of the router's liveness
-// key and of the owner's, once the two lie within renewalSpread of each other (alignRenewals), and
-// holds only the stores' moves and a read of the liveness stream's last sequence, so it is released
-// within the liveness bucket's age of each one's last renewal. A commit the hold cuts stops neither
-// the router nor the owner. Once the hold is released the router and the owner the arm runs each
-// renew their keys at their terms (awaitRenewedAfter), which shows that each key kept its renewal
-// across the hold, and only then does each moved stream's leader move to a replica that did not
-// restore it (fanouttest.Rig.MoveLeaders), with the arm connected: a leader change keeps a stream's
-// Created and identity. The liveness bucket's stream keeps its leader: a leader change of it is no
-// part of a move, and an election that outlasts the bucket's age would depose an owner. Neither
-// takes a move for a restore: no stop names one, and after the hold's
-// release the owner rebuilds no copy and writes no rebuild_complete or stream_replaced marker,
+// envoy_stream_id and the sequences. Each move has a hold of its own, which starts just after a
+// renewal of the router's liveness key and of the owner's, once the two lie within renewalSpread of
+// each other (alignRenewals), and holds only that store's move and a read of the liveness stream's
+// last sequence, so it is released within the liveness bucket's age of each one's last renewal: the
+// arm renews nothing under a hold. A commit a hold cuts stops neither the router nor the owner. Once
+// a hold is released the router and the owner the arm runs each renew their keys at their terms
+// (awaitRenewedAfter), which shows that each key kept its renewal across the hold, and only then
+// does the moved stream's leader move to a replica that did not restore it
+// (fanouttest.Rig.MoveLeaders), with the arm connected: a leader change keeps a stream's Created and
+// identity. The liveness bucket's stream keeps its leader: a leader change of it is no part of a
+// move, and an election that outlasts the bucket's age would depose an owner. Neither takes a move
+// for a restore: no stop names one, and after the holds' releases the owner rebuilds no copy and
+// writes no rebuild_complete or stream_replaced marker,
 // writes no witness record over the context's head key, names ENVOY_MAILBOXES' identity unchanged
 // on every copy, keeps its checkpoint's identities and both reader positions, and stores every
 // eligible copy once, in order; the router keeps its checkpoint's identity; the partition's owners
@@ -256,25 +258,31 @@ func TestTheContainmentCutsMovesAreNoRestore(t *testing.T) {
 	for _, slot := range slots {
 		terms[slot] = fanouttest.OwnerTerm(t, w.ops, slot)
 	}
-	reconnects := conn.Stats().Reconnects
-
-	oldest := w.alignRenewals(t, slots)
-	cut := time.Now()
-	proxy.Cut()
-	testwait.Until(t, "the held connection to drop", func() (bool, bool) { return conn.IsConnected(), !conn.IsConnected() })
-	dropped := time.Now()
-	w.ops = w.rig.Move(t, w.ops, nil, 1, fanouttest.CutMoves...)
-	held := w.lastSeq(t, fanouttest.LivenessStream)
-	proxy.Restore()
-	released := time.Now()
-	t.Logf("the hold started %v after the oldest of the owners' last renewals; under it the connection dropped in %v, and it was released %v after it started and %v after the oldest of the owners' last renewals",
-		cut.Sub(oldest), dropped.Sub(cut), released.Sub(cut), released.Sub(oldest))
-	testwait.Until(t, "the held connection to come back", func() (uint64, bool) {
-		return conn.Stats().Reconnects, conn.IsConnected() && conn.Stats().Reconnects > reconnects
-	})
-	w.awaitRenewedAfter(t, arm, held, terms)
-	w.rig.MoveLeaders(t, w.ops, slices.DeleteFunc(slices.Clone(fanouttest.CutMoves), func(stream string) bool { return stream == fanouttest.LivenessStream })...)
-	t.Logf("the moved streams' leaders moved %v after the release", time.Since(released))
+	placement := fanouttest.BeforeTheCut()
+	for _, stream := range fanouttest.CutMoves {
+		placement = maps.Clone(placement)
+		delete(placement, stream)
+		reconnects := conn.Stats().Reconnects
+		oldest := w.alignRenewals(t, slots)
+		cut := time.Now()
+		proxy.Cut()
+		testwait.Until(t, "the held connection to drop", func() (bool, bool) { return conn.IsConnected(), !conn.IsConnected() })
+		dropped := time.Now()
+		w.ops = w.rig.Move(t, w.ops, placement, 1, stream)
+		held := w.lastSeq(t, fanouttest.LivenessStream)
+		proxy.Restore()
+		released := time.Now()
+		t.Logf("%s: the hold started %v after the oldest of the owners' last renewals; under it the connection dropped in %v, and it was released %v after it started and %v after the oldest of the owners' last renewals",
+			stream, cut.Sub(oldest), dropped.Sub(cut), released.Sub(cut), released.Sub(oldest))
+		testwait.Until(t, "the held connection to come back", func() (uint64, bool) {
+			return conn.Stats().Reconnects, conn.IsConnected() && conn.Stats().Reconnects > reconnects
+		})
+		w.awaitRenewedAfter(t, arm, held, terms)
+		if stream != fanouttest.LivenessStream {
+			w.rig.MoveLeaders(t, w.ops, stream)
+			t.Logf("%s: its leader moved %v after the release", stream, time.Since(released))
+		}
+	}
 
 	s3, s4 := w.topic(t, alpha), w.topic(t, alpha)
 	want := []uint64{s1, s2, s3, s4}
