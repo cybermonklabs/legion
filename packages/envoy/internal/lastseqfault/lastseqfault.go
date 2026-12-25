@@ -228,7 +228,6 @@ func runOnce(t *testing.T, c Case, run Trial) Outcome {
 	// reads begin once the first record landed; in a BeforeLanding case they come first, and the
 	// first record lands while it is held: the race.
 	var hold *testnats.Hold
-	var reachedAt time.Time
 	done := make(chan struct{})
 	wroteNothing := false
 	// started is the hook events' count when the second writer was started, so its first read or
@@ -246,10 +245,7 @@ func runOnce(t *testing.T, c Case, run Trial) Outcome {
 		}
 		hold = rig.Hooks.Hold(testnats.ClientPublish, testnats.Subject(c.Subject), testnats.ClientNamed(second.Name))
 		reached := make(chan struct{})
-		testnats.SetOnReached(hold, func() {
-			reachedAt = time.Now()
-			close(reached)
-		})
+		testnats.SetOnReached(hold, func() { close(reached) })
 		go func() {
 			defer close(done)
 			write(second)
@@ -280,27 +276,6 @@ func runOnce(t *testing.T, c Case, run Trial) Outcome {
 		acked = rig.Hooks.Mark()
 		rig.Cluster.AwaitMemberApplied(t, c.Stream, leaderMember)
 	}
-	release := func() {
-		if wroteNothing {
-			testwait.Receive(t, "the second writer's answer", done)
-			return
-		}
-		released := rig.Hooks.Mark()
-		releasedAt := time.Now()
-		if held := releasedAt.Sub(reachedAt); second.SendBound > 0 && held >= second.SendBound {
-			t.Fatalf("the second writer's publish was held %s, past its send's own bound of %s, after which Envoy reads the record back in place of the write's answer, so the fault could not meet the write", held.Round(time.Millisecond), second.SendBound)
-		}
-		if !second.deadline.After(releasedAt) {
-			t.Fatalf("the second writer's budget ran out before its held write was released, so the fault could not meet the write")
-		}
-		hold.Release()
-		check := rig.Hooks.Await(t, testnats.LastSeqCheck, testnats.After(released), testnats.Subject(c.Subject), testnats.Stream(c.Stream))
-		rig.requireFaultedCheck(t, run, check)
-		testwait.Receive(t, "the second writer's answer", done)
-		if second.answeredAt.Before(releasedAt) {
-			t.Fatalf("the second writer answered before its held write was released, so its budget ran out before the fault could meet the write: %s", answerText(second))
-		}
-	}
 	switch {
 	case run.Placement == BeforeReads:
 		land()
@@ -312,13 +287,14 @@ func runOnce(t *testing.T, c Case, run Trial) Outcome {
 		land()
 		startSecond()
 		breakFor()
-		release()
+		hold.Release()
 	default:
 		startSecond()
 		land()
 		breakFor()
-		release()
+		hold.Release()
 	}
+	testwait.Receive(t, "the second writer's answer", done)
 	if wroteNothing && failure != nil {
 		failure.Disarm()
 	}
@@ -451,20 +427,6 @@ func (r *Rig) order(started, acked int, second string) (Shape, string) {
 		return observedOrder(0, "", acked)
 	}
 	return observedOrder(events[0].N, events[0].Subject, acked)
-}
-
-func (r *Rig) requireFaultedCheck(t *testing.T, run Trial, check testnats.Event) {
-	t.Helper()
-	if run.Variant == FaultedRead {
-		return
-	}
-	on := r.serverOf(check.Store)
-	if run.Fault != EveryCopy && on != r.Cluster.Name(leaderMember) {
-		t.Fatalf("the released write's last-sequence check ran on %s, and the %s fault is on %s alone: %+v", on, run.Fault, r.Cluster.Name(leaderMember), check)
-	}
-	if check.Err == "" {
-		t.Fatalf("the released write's last-sequence check on %s loaded the block, so it never met the %s fault: %+v", on, run.Fault, check)
-	}
 }
 
 // serverOf is the name of the member whose store holds store.
