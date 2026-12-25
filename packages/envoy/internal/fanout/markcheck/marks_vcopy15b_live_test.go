@@ -738,9 +738,11 @@ func TestMarksVCopy15CR65(t *testing.T) {
 
 // crcStepHold holds partition 0's tasks the first time they reach step once armed
 // (scan.MarksHooks.AtZeroStep), until Release; every other step, and the step before it is armed,
-// goes on.
+// goes on. With every set, each reach of step before Release is held, as where both the owner's
+// loop and its reconcile reach the create of wake-key.
 type crcStepHold struct {
 	step     string
+	every    bool
 	armed    atomic.Bool
 	reached  chan struct{}
 	released chan struct{}
@@ -761,7 +763,7 @@ func (h *crcStepHold) hook(step string) {
 	}
 	first := false
 	h.reach.Do(func() { close(h.reached); first = true })
-	if first {
+	if first || h.every {
 		<-h.released
 	}
 }
@@ -1115,8 +1117,9 @@ func TestMarksVCopy15CR48(t *testing.T) {
 // while partitions meet copies that need wakes before the key reads. Pass: no partition sets a wake
 // id before the key reads; the refused creator reads the stored key and uses it; each wake is stored
 // once. The copies are a marked session's in partition 1 after an empty start of envoy_fanout, which
-// lost wake-key; the first owner is held at its create, frozen, and released once the second owner's
-// create has landed. Each wake of the session after the empty start must carry an id keyed by the
+// lost wake-key; the first owner's creates, its loop's and its reconcile's (reconcile-gen stands in
+// envoy_session_marks), are held, the owner frozen, and released once the second owner's create has
+// landed. Each wake of the session after the empty start must carry an id keyed by the
 // stored key, its copy wake's or a re-wake's of an interval the case spans, each id once.
 func TestMarksVCopy15CR49(t *testing.T) {
 	t.Parallel()
@@ -1135,6 +1138,7 @@ func TestMarksVCopy15CR49(t *testing.T) {
 	before := len(crcLaneWakeIDs(t, r, owner, marked.SID))
 
 	hold := newCRCStepHold("wake-key-create")
+	hold.every = true
 	a := r.StartFanout(t, 0, r.HookedFanoutOptions("fanout-a", CopyHooks{Marks: scan.MarksHooks{AtZeroStep: hold.hook}}))
 	t.Cleanup(hold.Release)
 	testwait.Receive(t, "the first owner of partition 0 to reach its create of wake-key", hold.reached)
@@ -2512,6 +2516,17 @@ func crcAnsweredKey(t *testing.T, sid string) string {
 	return native.AnsweredKeyPrefix + strings.TrimPrefix(crcEndKey(t, sid, false), native.EndKeyPrefix)
 }
 
+// crcAnswered is the answered key of the rig owner's end key of sid, decoded, false where it holds
+// none.
+func crcAnswered(t *testing.T, r *Rig, sid string) (native.EndAnswered, bool) {
+	t.Helper()
+	msg, ok := r.FanoutAt(t, crcAnsweredKey(t, sid))
+	if !ok {
+		return native.EndAnswered{}, false
+	}
+	return decoded(t, "the answered key of "+sid, msg, native.DecodeEndAnswered), true
+}
+
 // crcEndKeyStands reports whether the end key of sid stands at seq.
 func crcEndKeyStands(t *testing.T, r *Rig, sid string, seq uint64) bool {
 	t.Helper()
@@ -2671,7 +2686,9 @@ func TestMarksVCopy15CR71(t *testing.T) {
 // ended record. Pass: fan-out answers each standing end key again and the keep counts from the new
 // answer; the restored key's keep then ends after the record's own EndKeyKeep, and the record waits
 // for fan-out's delete of that key, then goes. EndKeyKeep is stated here at four minutes of a record
-// run, so a restore and restart fall within the keep of the answer before them.
+// run, so a restore and restart fall within the keep of the answer before them. An answer again is
+// read on the end key's answered key, as the lowest tests read it: on the owner's lane it carries the
+// first answer's id, which ENVOY_NOTIFICATIONS' duplicate window merges.
 func TestMarksVCopy15CR72(t *testing.T) {
 	t.Parallel()
 	t.Run("envoy_fanout restored without the later answered key", func(t *testing.T) {
@@ -2687,20 +2704,17 @@ func TestMarksVCopy15CR72(t *testing.T) {
 		crcAwaitEndAnswer(t, r, "the first answer to the end", sid, crcEndKey(t, sid, false), 1)
 		f.Stop(t)
 		r.RestoreFanout(t, backup)
+		restarted := time.Now()
 		f = r.StartFanout(t, 0, crcShortKeeps(r, "fanout-b", CopyHooks{}, keep, r.Settings.TombstoneKeep))
-		var again time.Time
-		testwait.Until(t, "the standing end key answered again after the restore", func() (int, bool) {
-			answers := r.EndAnswersOf(t, nativeaccounts.RigOwner, sid)
-			if len(answers) >= 2 {
-				again = answers[1].Time
-			}
-			return len(answers), len(answers) >= 2
+		again := testwait.Until(t, "the standing end key answered again after the restore", func() (native.EndAnswered, bool) {
+			a, ok := crcAnswered(t, r, sid)
+			return a, ok && !a.AnsweredAt.Before(restarted) && a.EndSeq == seq
 		})
 		gone := testwait.Until(t, "the end key's delete at its keep from the new answer", func() (time.Time, bool) {
 			return time.Now(), !crcEndKeyStands(t, r, sid, seq)
 		})
-		if gone.Before(again.Add(keep)) {
-			t.Fatalf("the end key went at %v, before EndKeyKeep %s after the new answer at %v", gone, keep, again)
+		if gone.Before(again.AnsweredAt.Add(keep)) {
+			t.Fatalf("the end key went at %v, before EndKeyKeep %s after the new answer at %v", gone, keep, again.AnsweredAt)
 		}
 	})
 	t.Run("envoy_session_ends restored with the answered end key of an ended record", func(t *testing.T) {
@@ -2720,13 +2734,10 @@ func TestMarksVCopy15CR72(t *testing.T) {
 		backup := fanouttest.SnapshotBucket(t, r.Ops, native.EndsBucket)
 		identity := id.New()
 		fanouttest.RestoreBucket(t, r.Ops, native.EndsBucket, backup, r.partitions, identity, "restore-ends-"+identity)
-		restored := testwait.Until(t, "the restored end key answered again", func() (time.Time, bool) {
-			answers := r.EndAnswersOf(t, nativeaccounts.RigOwner, sid)
-			if len(answers) < 2 {
-				return time.Time{}, false
-			}
-			return answers[len(answers)-1].Time, true
-		})
+		restored := testwait.Until(t, "the restored end key answered again", func() (native.EndAnswered, bool) {
+			a, ok := crcAnswered(t, r, sid)
+			return a, ok && a.EndsStreamID == identity
+		}).AnsweredAt
 		ownClock := rec.Ended.At.Add(keep)
 		testwait.Until(t, "the record's own EndKeyKeep to pass", func() (string, bool) {
 			if _, _, ok := r.RecordAt(t, sid); !ok && time.Now().Before(restored.Add(keep)) {

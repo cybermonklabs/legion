@@ -311,6 +311,7 @@ func TestTheWakeIsStoredOnTheCopysStore(t *testing.T) {
 		fake := clocktest.New(time.Now())
 		w.markedOwner(t, "fanout-a", fake, 0, nil)
 		w.awaitRegistered(t, c)
+		w.awaitFirstWeighing(t, fake)
 		fanouttest.HeldPurge(t, w.ops, "$KV."+native.FanoutBucket+"."+native.WakeKeyKey)
 
 		mail := w.directMail(t, sid)
