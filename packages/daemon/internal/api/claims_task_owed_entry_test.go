@@ -2,6 +2,8 @@ package api
 
 import (
 	"context"
+	"encoding/json"
+	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
@@ -14,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testlog"
 )
 
 func owedEntryStarts(t *testing.T, h *harness, role claim.Role) int {
@@ -123,8 +126,30 @@ func TestClaimTaskTwoAsksOfAWorkerBehindItsEntryQueueOneStart(t *testing.T) {
 	}
 }
 
+func lockRetriesOf(t *testing.T, operation string) func() []string {
+	t.Helper()
+	var logged testlog.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logged, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	return func() []string {
+		var retries []string
+		for _, line := range strings.Split(strings.TrimSpace(logged.String()), "\n") {
+			var entry struct {
+				Msg       string `json:"msg"`
+				Operation string `json:"operation"`
+			}
+			if json.Unmarshal([]byte(line), &entry) == nil && entry.Msg == "tree lock: retrying transaction" && entry.Operation == operation {
+				retries = append(retries, line)
+			}
+		}
+		return retries
+	}
+}
+
 func TestClaimTaskQueuesARootArchitectBehindItsEntryThatEntrysStart(t *testing.T) {
 	h, _, _ := newEntryHarness(t)
+	retries := lockRetriesOf(t, "queue the start of a claim's owed entry")
 	seedIssueAt(t, h, "LEGION-208", phase.Admitted)
 	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		return record.NewStore().PutSlot(ctx, tx, record.Slot{Issue: "LEGION-208", Index: 0, AdmittedAt: time.Date(2026, 9, 23, 12, 0, 0, 0, time.UTC)})
@@ -160,5 +185,8 @@ func TestClaimTaskQueuesARootArchitectBehindItsEntryThatEntrysStart(t *testing.T
 	if got := architect.task(t); got != (taskAnswer{}) || owedEntryStarts(t, h, claim.RoleArchitect) != 0 {
 		t.Fatalf("the architect level with its entry was answered %+v with %d architect starts queued, want no task and no start",
 			got, owedEntryStarts(t, h, claim.RoleArchitect))
+	}
+	if logged := retries(); len(logged) != 0 {
+		t.Fatalf("the architect's asks logged %d lock retries, want none: %q", len(logged), logged)
 	}
 }
