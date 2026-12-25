@@ -1572,10 +1572,13 @@ notice: it lies at or below the sequence the pass read through, and no copy the 
 open stretch of the lane lies in it, since at or past the stream's first sequence the pass named
 every copy no cursor had passed and below it the stream holds nothing; the cursor moves past it
 alone (`listener kept role drain passed a stretch below the read floor that the sweep proves
-holds no copy of the lane, with no notice`). A drain whose lane's next copy waits moves the cursor,
-when it names no claim, to just below that copy, so a floor that moves up to the copy gives up no
-new stretch before it in each later drain. A pass drops each held copy below the stream's first
-sequence, which left at its age.
+holds no copy of the lane, with no notice`). A copy the sweep held, or a stretch it held after
+reading the lane's cursor, that the stream removes by age before the cursor passes it stays with
+the lane as lost, in the record too (`bus.KeptSweepLane.Lost`), and no stretch that reaches it is
+passed as empty. A drain whose lane's next copy waits moves the cursor, when it names no claim, to
+just below that copy, so a floor that moves up to the copy gives up no new stretch before it in
+each later drain. A pass drops each held copy below the stream's first sequence, which left at
+its age, from what it holds.
 `envoy_role_kept_sweep_walked_total` counts the copies the walks read, and
 `envoy_role_kept_sweep_hold_age_seconds` is the age of the oldest copy the sweep holds, 0 when it
 holds none; a pass that holds a copy an hour past the end of its keep, and never under two hours

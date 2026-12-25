@@ -48,14 +48,16 @@ type keptIndexView struct {
 	throughAt time.Time
 	copies    []uint64
 	open      keptOpenRange
+	lost      uint64
 	inMemory  bool
 }
 
 // provenEmpty is the last sequence through which v proves its lane holds no copy past after, or
 // after when it proves none. At or below through, a pass named every copy of the lane the stream
 // still held past the lane's cursor, or kept it inside the open stretch, and below the stream's
-// first sequence the stream holds nothing. A cursor never moves back, and one that left the
-// stream left every copy at or below it, so that holds past a cursor read since.
+// first sequence the stream holds nothing; a copy or stretch a pass held there that the stream
+// removed by age before the cursor passed it stays as lost. A cursor never moves back, and one
+// that left the stream left every copy at or below it, so that holds past a cursor read since.
 func (v keptIndexView) provenEmpty(after uint64) uint64 {
 	end := v.through
 	for _, seq := range v.copies {
@@ -65,6 +67,9 @@ func (v keptIndexView) provenEmpty(after uint64) uint64 {
 	}
 	if v.open.from != 0 && v.open.through > after {
 		end = min(end, max(v.open.from, after+1)-1)
+	}
+	if v.lost > after {
+		end = min(end, v.lost-1)
 	}
 	return max(end, after)
 }
@@ -81,6 +86,9 @@ func (x *keptLaneIndex) publish(walk keptCopyWalk, through uint64, throughAt tim
 	walk.each(copied.add)
 	for lane, open := range walk.open {
 		copied.openLane(lane, open)
+	}
+	for lane, lost := range walk.lost {
+		copied.loseFrom(lane, lost)
 	}
 	x.mu.Lock()
 	defer x.mu.Unlock()
@@ -282,6 +290,9 @@ func recordedSweep(ctx context.Context, client *bus.Client, stream string, last 
 		}
 		if held.Open != 0 && held.Open <= held.OpenThrough && held.OpenThrough <= start.Through {
 			state.held.openLane(lane, keptOpenRange{from: held.Open, through: held.OpenThrough, unseen: held.Unseen})
+		}
+		if held.Lost <= start.Through {
+			state.held.loseFrom(lane, held.Lost)
 		}
 	}
 	return state, true, nil

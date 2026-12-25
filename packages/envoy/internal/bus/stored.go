@@ -122,13 +122,16 @@ type KeptSweepStart struct {
 	Relist bool `json:"relist,omitempty"`
 }
 
-// KeptSweepLane is one lane's held copies in a KeptSweepStart.
+// KeptSweepLane is one lane's held copies in a KeptSweepStart. Lost is the lowest sequence of a
+// held copy or stretch of the lane that the stream removed by age before the lane's cursor passed
+// it, which a drain gives up in a notice rather than pass as empty.
 type KeptSweepLane struct {
 	Subject     string          `json:"subject"`
 	Open        uint64          `json:"open,omitempty"`
 	OpenThrough uint64          `json:"open_through,omitempty"`
 	Unseen      bool            `json:"unseen,omitempty"`
 	Copies      []KeptSweepCopy `json:"copies,omitempty"`
+	Lost        uint64          `json:"lost,omitempty"`
 }
 
 // KeptSweepCopy is one held copy: its sequence, store time and keep window.

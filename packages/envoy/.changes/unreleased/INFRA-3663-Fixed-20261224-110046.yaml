@@ -14,11 +14,12 @@ body: |-
     no longer makes a pass start its reads at that copy.
   - A completed pass writes its state on `notifications.envoy.kept.sweep` (`bus.KeptSweepStart`,
     form `version` 3: the stream's identity, the sequence the pass read through with that message's
-    store time, and each lane's held copies by sequence, store time and keep window, or its open
-    stretch) when the held state differs from the last one the listener wrote, or 5 minutes after
-    that write by the wall clock, so a listener that starts walks at most about 5 minutes of the
-    kept prefix again. The stream takes no rollup header, so each record stays for the stream's
-    retention and counts toward the read floor's bytes: at most 12 writes an hour per listener, at
+    store time, and each lane's held copies by sequence, store time and keep window, its open
+    stretch, and the lowest sequence it lost to the stream's age) when the held state differs from
+    the last one the listener wrote, or 5 minutes after that write by the wall clock, so a
+    listener that starts walks at most about 5 minutes of the kept prefix again. The stream takes
+    no rollup header, so each record stays for the stream's retention and counts toward the read
+    floor's bytes: at most 12 writes an hour per listener, at
     most `max_payload` each (1 MiB, so at most about 12 MB an hour). A
     listener's first pass reads it and starts from it when the stream has the same identity and
     still holds that message at that sequence with that store time; a record of another stream,
@@ -67,11 +68,14 @@ body: |-
     open stretch of the lane lies in it, as for a lane whose cursor left the stream by age, as a
     role idle for 72 h, once a pass read past its stretch; the drain moves the cursor alone and
     logs `listener kept role drain passed a stretch below the read floor that the sweep proves
-    holds no copy of the lane, with no notice`. A drain whose lane's next copy waits moves the
-    cursor, when it names no claim, to just below that copy, so later drains read from the copy and
-    a floor that moves up to it gives up no new stretch before it: a waiting copy is given up in at
-    most one notice. Nothing reads the new subject yet; Dispatch's outbox reads only
-    `notifications.envoy.kept.expired.>`.
+    holds no copy of the lane, with no notice`. A copy the sweep held, or a stretch it held after
+    reading the lane's cursor, that the stream removes by age before the cursor passes it stays
+    with the lane as lost, in the sweep's record too (`bus.KeptSweepLane.Lost`), and no stretch
+    that reaches it is passed as empty: the drain gives it up in a notice. A drain whose lane's
+    next copy waits moves the cursor, when it names no claim, to just below that copy, so later
+    drains read from the copy and a floor that moves up to it gives up no new stretch before it: a
+    waiting copy is given up in at most one notice. Nothing reads the new subject yet; Dispatch's
+    outbox reads only `notifications.envoy.kept.expired.>`.
   - Each pass spends at most 300 stored-message reads on the lanes' stretches, one every 200 ms,
     and leaves the rest for the next pass: for an unseen lane its last copy and its cursor, then up
     to the scan bound of copies by subject, after which the stretch starts past the last copy it

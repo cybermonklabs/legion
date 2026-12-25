@@ -181,13 +181,13 @@ func sweepKeptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 		var left []keptLane
 		for _, keepFor := range lanes[role] {
 			lane := keptLane{role: role, keepFor: keepFor}
-			copies, open := walk.lanes[role][keepFor], walk.open[lane]
+			copies, open, lost := walk.lanes[role][keepFor], walk.open[lane], walk.lost[lane]
 			if open.unseen && len(copies) == 0 {
 				// No read has read this lane's cursor yet: the next pass's budgeted reads do.
-				hold.at(lane, keptSweepHoldUnseen, nil, open)
+				hold.at(lane, keptSweepHoldUnseen, nil, open, lost)
 				continue
 			}
-			if laneHasCopiesLeft(ctx, cfg, lane, copies, open, &hold) {
+			if laneHasCopiesLeft(ctx, cfg, lane, copies, open, lost, &hold) {
 				left = append(left, lane)
 			}
 		}
@@ -600,6 +600,22 @@ type keptCopyWalk struct {
 	// read is the last kept message the walk read, a copy or not: a walk that fails part way
 	// has read every kept message through read.seq.
 	read walkedKeptCopy
+	// lost is, per lane, the lowest sequence of a held copy or open stretch the stream removed by
+	// age before the lane's cursor passed it (keptSweepHold.leaveOutCopiesThatLeft), which no
+	// drain read and no notice covers yet.
+	lost map[keptLane]uint64
+}
+
+func (w *keptCopyWalk) loseFrom(lane keptLane, seq uint64) {
+	if seq == 0 {
+		return
+	}
+	if w.lost == nil {
+		w.lost = make(map[keptLane]uint64)
+	}
+	if held, ok := w.lost[lane]; !ok || seq < held {
+		w.lost[lane] = seq
+	}
 }
 
 // keptWalkFarHop is how many sequences one hop of the walk may jump before the next hop waits on
@@ -693,17 +709,19 @@ func (w *keptCopyWalk) openLane(lane keptLane, open keptOpenRange) {
 	w.open[lane] = open
 }
 
-// roleLanes lists, for each role, the keep times of its lanes that hold a named copy or an open
-// range, in order.
+// roleLanes lists, for each role, the keep times of its lanes that hold a named copy, an open
+// range or a lost copy, in order.
 func (w keptCopyWalk) roleLanes() map[string][]time.Duration {
 	lanes := make(map[string][]time.Duration, len(w.lanes))
 	for role, byKeep := range w.lanes {
 		lanes[role] = slices.Sorted(maps.Keys(byKeep))
 	}
-	for lane := range w.open {
-		if !slices.Contains(lanes[lane.role], lane.keepFor) {
-			lanes[lane.role] = append(lanes[lane.role], lane.keepFor)
-			slices.Sort(lanes[lane.role])
+	for _, held := range [...][]keptLane{slices.Collect(maps.Keys(w.open)), slices.Collect(maps.Keys(w.lost))} {
+		for _, lane := range held {
+			if !slices.Contains(lanes[lane.role], lane.keepFor) {
+				lanes[lane.role] = append(lanes[lane.role], lane.keepFor)
+				slices.Sort(lanes[lane.role])
+			}
 		}
 	}
 	return lanes
@@ -711,7 +729,7 @@ func (w keptCopyWalk) roleLanes() map[string][]time.Duration {
 
 // view is lane's part of w, as a drain reads it.
 func (w keptCopyWalk) view(lane keptLane, stream string, through uint64, throughAt time.Time) keptIndexView {
-	view := keptIndexView{ready: stream != "", stream: stream, through: through, throughAt: throughAt, open: w.open[lane]}
+	view := keptIndexView{ready: stream != "", stream: stream, through: through, throughAt: throughAt, open: w.open[lane], lost: w.lost[lane]}
 	for _, walked := range w.lanes[lane.role][lane.keepFor] {
 		view.copies = append(view.copies, walked.seq)
 	}
@@ -745,10 +763,11 @@ type keptSweepHeldLane struct {
 	reason string
 	copies []walkedKeptCopy
 	open   keptOpenRange
+	lost   uint64
 }
 
-func (h *keptSweepHold) at(lane keptLane, reason string, copies []walkedKeptCopy, open keptOpenRange) {
-	h.lanes = append(h.lanes, keptSweepHeldLane{lane: lane, reason: reason, copies: copies, open: open})
+func (h *keptSweepHold) at(lane keptLane, reason string, copies []walkedKeptCopy, open keptOpenRange, lost uint64) {
+	h.lanes = append(h.lanes, keptSweepHeldLane{lane: lane, reason: reason, copies: copies, open: open, lost: lost})
 	h.note(lane.role, reason, copies)
 }
 
@@ -759,20 +778,29 @@ func (h *keptSweepHold) note(role, reason string, copies []walkedKeptCopy) {
 }
 
 // leaveOutCopiesThatLeft drops every held copy, and every open stretch, below first, the stream's
-// first sequence: the stream removed them by age.
+// first sequence: the stream removed them by age. Each lane keeps as lost the lowest sequence
+// of a copy or seen stretch it dropped, since no drain read those copies and no notice covers them
+// (keptIndexView.provenEmpty). An unseen stretch starts at 1 for want of a cursor read, not
+// because a copy lies there, so it loses nothing.
 func (h *keptSweepHold) leaveOutCopiesThatLeft(first uint64) {
 	h.kept, h.role, h.reason = walkedKeptCopy{}, "", ""
 	lanes := h.lanes[:0]
 	for _, held := range h.lanes {
 		stored, _ := slices.BinarySearchFunc(held.copies, first, func(c walkedKeptCopy, seq uint64) int { return cmp.Compare(c.seq, seq) })
+		if stored != 0 {
+			held.lost = lowestLost(held.lost, held.copies[0].seq)
+		}
 		held.copies = held.copies[stored:]
 		if held.open.from != 0 {
+			if held.open.from < first && !held.open.unseen {
+				held.lost = lowestLost(held.lost, held.open.from)
+			}
 			held.open.from = max(held.open.from, first)
 			if held.open.from > held.open.through {
 				held.open = keptOpenRange{}
 			}
 		}
-		if len(held.copies) == 0 && held.open.from == 0 {
+		if len(held.copies) == 0 && held.open.from == 0 && held.lost == 0 {
 			continue
 		}
 		lanes = append(lanes, held)
@@ -781,15 +809,28 @@ func (h *keptSweepHold) leaveOutCopiesThatLeft(first uint64) {
 	h.lanes = lanes
 }
 
-func laneHasCopiesLeft(ctx context.Context, cfg listenerDeliveryHandlerConfig, lane keptLane, walked []walkedKeptCopy, open keptOpenRange, hold *keptSweepHold) bool {
+func lowestLost(held, seq uint64) uint64 {
+	if held == 0 {
+		return seq
+	}
+	return min(held, seq)
+}
+
+// laneHasCopiesLeft reads lane's head and holds what of walked, open and lost its cursor has not
+// passed. A lane that holds only lost is held as it is, with no read: a pass reads its cursor once
+// a copy of the lane is walked again.
+func laneHasCopiesLeft(ctx context.Context, cfg listenerDeliveryHandlerConfig, lane keptLane, walked []walkedKeptCopy, open keptOpenRange, lost uint64, hold *keptSweepHold) bool {
 	if len(walked) == 0 && open.from == 0 {
+		if lost != 0 {
+			hold.at(lane, keptSweepHoldLeft, nil, open, lost)
+		}
 		return false
 	}
 	headCtx, cancelHead := context.WithTimeout(ctx, keptLaneHeadReadBound())
 	head, err := readKeptLaneHead(headCtx, cfg.client, lane)
 	cancelHead()
 	if err != nil {
-		hold.at(lane, keptSweepHoldUnread, walked, open)
+		hold.at(lane, keptSweepHoldUnread, walked, open, lost)
 		cfg.logger.LogEvent(slog.LevelDebug, "listener kept role sweep could not read a role's kept lane",
 			slog.String("role", lane.role),
 			slog.String("error", err.Error()))
@@ -805,8 +846,11 @@ func laneHasCopiesLeft(ctx context.Context, cfg listenerDeliveryHandlerConfig, l
 			open = keptOpenRange{}
 		}
 	}
-	if len(left) != 0 || open.from != 0 {
-		hold.at(lane, keptSweepHoldLeft, left, open)
+	if lost <= head.cursor.Kept {
+		lost = 0
+	}
+	if len(left) != 0 || open.from != 0 || lost != 0 {
+		hold.at(lane, keptSweepHoldLeft, left, open, lost)
 	}
 	if !head.left {
 		return false
@@ -918,6 +962,7 @@ func (s *keptRoleSweep) advance(cfg listenerDeliveryHandlerConfig, walked int, h
 		if lane.open.from != 0 {
 			held.openLane(lane.lane, lane.open)
 		}
+		held.loseFrom(lane.lane, lane.lost)
 	}
 	s.held, s.through, s.throughAt = held, through, throughAt
 	s.from = held.oldest(through + 1)
@@ -973,7 +1018,7 @@ func (s *keptRoleSweep) record(ctx context.Context, cfg listenerDeliveryHandlerC
 	held, fits := fitKeptSweepLanes(start, s.held.sweepLanes(), limit)
 	if !fits {
 		start.Relist = true
-		seen := slices.DeleteFunc(s.held.sweepLanes(), func(lane bus.KeptSweepLane) bool { return lane.Unseen && len(lane.Copies) == 0 })
+		seen := slices.DeleteFunc(s.held.sweepLanes(), func(lane bus.KeptSweepLane) bool { return lane.Unseen && len(lane.Copies) == 0 && lane.Lost == 0 })
 		held, fits = fitKeptSweepLanes(start, seen, limit)
 	}
 	if !fits {
@@ -1068,6 +1113,9 @@ func (w keptCopyWalk) sweepLanes() []bus.KeptSweepLane {
 		held := laneOf(lane)
 		held.Open, held.OpenThrough, held.Unseen = open.from, open.through, open.unseen
 	}
+	for lane, lost := range w.lost {
+		laneOf(lane).Lost = lost
+	}
 	lanes := make([]bus.KeptSweepLane, 0, len(byLane))
 	for _, held := range byLane {
 		lanes = append(lanes, *held)
@@ -1077,7 +1125,7 @@ func (w keptCopyWalk) sweepLanes() []bus.KeptSweepLane {
 }
 
 func (w keptCopyWalk) before(walk keptCopyWalk) keptCopyWalk {
-	if len(w.lanes) == 0 && len(w.open) == 0 {
+	if len(w.lanes) == 0 && len(w.open) == 0 && len(w.lost) == 0 {
 		return walk
 	}
 	merged := keptCopyWalk{copies: walk.copies}
@@ -1086,6 +1134,11 @@ func (w keptCopyWalk) before(walk keptCopyWalk) keptCopyWalk {
 	for _, open := range [...]map[keptLane]keptOpenRange{w.open, walk.open} {
 		for lane, stretch := range open {
 			merged.openLane(lane, stretch)
+		}
+	}
+	for _, lost := range [...]map[keptLane]uint64{w.lost, walk.lost} {
+		for lane, seq := range lost {
+			merged.loseFrom(lane, seq)
 		}
 	}
 	return merged
