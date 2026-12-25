@@ -1356,7 +1356,6 @@ func TestWorkflowFoldFailureControlsBothCIPublishPaths(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const repository = "notifications.github.example-org.example-repo"
 	for _, row := range []struct {
 		name       string
 		foldErr    error
@@ -1375,7 +1374,7 @@ func TestWorkflowFoldFailureControlsBothCIPublishPaths(t *testing.T) {
 			}
 			if row.wantStatus == http.StatusServiceUnavailable {
 				if len(publisher.published) != 0 || len(lane.published) != 0 {
-					t.Fatalf("failed fold published %d shared-stream messages and %d legacy CI-lane messages", len(publisher.published), len(lane.published))
+					t.Fatalf("failed fold published %d CI copy-path messages and %d legacy CI-lane messages", len(publisher.published), len(lane.published))
 				}
 				return
 			}
@@ -1383,9 +1382,9 @@ func TestWorkflowFoldFailureControlsBothCIPublishPaths(t *testing.T) {
 			for _, item := range publisher.published {
 				topics = append(topics, item.Topic)
 			}
-			want := []string{repository + ".ci.workflow_run.completed", repository + ".ci.receipt"}
+			want := []string{"envoy.ci.copies.example-org.example-repo.workflow_run.completed", "envoy.ci.receipts.example-org.example-repo.workflow_run.completed"}
 			if !slices.Equal(topics, want) || len(lane.published) != 1 {
-				t.Fatalf("after refusal: shared-stream topics = %q and %d legacy CI-lane messages; want %q and one", topics, len(lane.published), want)
+				t.Fatalf("after refusal: CI copy-path topics = %q and %d legacy CI-lane messages; want %q and one", topics, len(lane.published), want)
 			}
 		})
 	}
