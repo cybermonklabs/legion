@@ -187,7 +187,7 @@ go_test(
         "window_checks_parity_test.go",
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/mergebot/mergebot_test.tsv",
-    data = glob(["testdata/**"]) + ["//:.github/workflows/ci.yaml"],  # keep
+    data = glob(["testdata/**"]) + ["//:workflows"],  # keep
     embed = [":mergebot"],
     services = ["postgres"],  # keep
     shards = 2,  # keep

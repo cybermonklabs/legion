@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -22,7 +23,7 @@ func TestMergeBotStagingRefOfEachTesterAndCI(t *testing.T) {
 	t.Parallel()
 	text, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "..", ".github", "workflows", "ci.yaml"))
 	if err != nil {
-		t.Fatalf("read the repository's ci.yaml (the test's data names //:.github/workflows/ci.yaml): %v", err)
+		t.Fatalf("read the repository's ci.yaml (the test's data names //:workflows): %v", err)
 	}
 	widened := strings.Replace(string(text), "branches: ['automation/merge-bot/**']", "branches: ['automation/**']", 1)
 	if widened == string(text) {
@@ -48,6 +49,50 @@ func TestMergeBotStagingRefOfEachTesterAndCI(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// Every workflow of the repository against each tester's refs and the shadow's: a push to the
+// build service's or the shadow's prefix starts none of them, and a push to the GitHub tester's
+// prefix starts ci.yaml alone, which also shows the walk read the workflows it judged.
+func TestMergeBotStagingRefOfEachTesterAndEveryWorkflow(t *testing.T) {
+	t.Parallel()
+	dir := filepath.Join("..", "..", "..", "..", "..", ".github", "workflows")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("list the repository's workflows (the test's data names //:workflows): %v", err)
+	}
+	staging := uuid.Must(uuid.NewV7()).String()
+	var read, startedByGitHub []string
+	for _, entry := range entries {
+		name := entry.Name()
+		if ext := filepath.Ext(name); ext != ".yaml" && ext != ".yml" {
+			continue
+		}
+		text, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		read = append(read, name)
+		for _, prefix := range []string{conflicts.BuildStagingRefs, conflicts.ShadowStagingRefs} {
+			ref := conflicts.StagingRef(prefix, staging, 1)
+			if runs, err := pushStartsRun(string(text), ref); err != nil || runs {
+				t.Errorf("%s: a push to %s starts a run: %t, %v; want no run", name, ref, runs, err)
+			}
+		}
+		runs, err := pushStartsRun(string(text), conflicts.StagingRef(conflicts.GitHubStagingRefs, staging, 1))
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+		if runs {
+			startedByGitHub = append(startedByGitHub, name)
+		}
+	}
+	if !slices.Contains(read, "ci.yaml") {
+		t.Fatalf("read workflows %v; want ci.yaml among them", read)
+	}
+	if !slices.Equal(startedByGitHub, []string{"ci.yaml"}) {
+		t.Fatalf("workflows a push of the GitHub tester starts = %v, want [ci.yaml] (read %d: %v)", startedByGitHub, len(read), read)
 	}
 }
 
@@ -77,6 +122,9 @@ func TestMergeBotStagingRefPushFilterReadsAsGitHub(t *testing.T) {
 		{"tags_alone", on("    tags: ['v*']\n"), false, ""},
 		{"no_push", "on: [pull_request]\n", false, ""},
 		{"path_filter", on("    paths: ['docs/**']\n"), false, "depends on the files"},
+		{"path_filter_on_main_only", on("    branches: [main]\n    paths: ['docs/**']\n"), false, ""},
+		{"path_filter_on_every_branch", on("    branches: ['**']\n    paths: ['docs/**']\n"), false, "depends on the files"},
+		{"push_by_anchor", "x-push: &push {branches: ['automation/**']}\non:\n  push: *push\n", true, ""},
 		{"unjudged_pattern", on("    branches: ['automation/merge-bot?/**']\n"), false, "does not judge"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -107,6 +155,9 @@ func pushStartsRun(workflow, branch string) (bool, error) {
 	if !ok {
 		return false, errors.New("the workflow has no on:")
 	}
+	if on.Kind == yaml.AliasNode {
+		on = on.Alias
+	}
 	var push *yaml.Node
 	switch on.Kind {
 	case yaml.ScalarNode:
@@ -125,6 +176,9 @@ func pushStartsRun(workflow, branch string) (bool, error) {
 	default:
 		return false, fmt.Errorf("on: is of YAML kind %d", on.Kind)
 	}
+	if push.Kind == yaml.AliasNode {
+		push = push.Alias
+	}
 	if push.Kind == yaml.ScalarNode && push.Tag == "!!null" {
 		return true, nil
 	}
@@ -132,6 +186,7 @@ func pushStartsRun(workflow, branch string) (bool, error) {
 		return false, fmt.Errorf("on.push is of YAML kind %d", push.Kind)
 	}
 	filters := map[string][]string{}
+	var paths string
 	for i := 0; i+1 < len(push.Content); i += 2 {
 		switch key := push.Content[i].Value; key {
 		case "branches", "branches-ignore", "tags", "tags-ignore":
@@ -141,11 +196,22 @@ func pushStartsRun(workflow, branch string) (bool, error) {
 			}
 			filters[key] = patterns
 		case "paths", "paths-ignore":
-			return false, fmt.Errorf("on.push.%s: whether a push runs depends on the files that it changes", key)
+			paths = key
 		default:
 			return false, fmt.Errorf("on.push.%s is a filter that this reading does not judge", key)
 		}
 	}
+	runs, err := branchFilterRuns(filters, branch)
+	if err != nil || !runs {
+		return false, err
+	}
+	if paths != "" {
+		return false, fmt.Errorf("on.push.%s: whether a push runs depends on the files that it changes", paths)
+	}
+	return true, nil
+}
+
+func branchFilterRuns(filters map[string][]string, branch string) (bool, error) {
 	branches, include := filters["branches"]
 	ignore, exclude := filters["branches-ignore"]
 	_, tags := filters["tags"]
