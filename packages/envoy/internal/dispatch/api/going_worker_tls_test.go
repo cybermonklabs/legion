@@ -36,7 +36,7 @@ const (
 	workerTLSAudience = "dispatch-command-worker-api"
 	workerTLSSubject  = "system:serviceaccount:dispatch:dispatch-command-worker"
 	workerTLSKeyID    = "fixture-worker"
-	workerTLSName     = "example.com" // A DNS name in the standard httptest certificate.
+	workerTLSName     = "example.com"
 	workerChatCanary  = "fixture-worker-chat"
 	serverDecisionKey = "fixture-server-decision"
 )
@@ -157,8 +157,6 @@ func TestS7PrivateWorkerTLSAuthority(t *testing.T) {
 			t.Fatal("the trusted token with the same claims could not read under the current lease")
 		}
 
-		// Use the published key ID but not its signing key. The claims and
-		// key lookup stay the same, so refusal must check the signature.
 		unpublished := oidctest.NewKey(t, workerTLSKeyID)
 		writeWorkerTLSToken(t, tokenFile, issuer.Mint(t, unpublished, claims))
 		testcleanup.Add(t, func() { writeWorkerTLSToken(t, tokenFile, valid) })
@@ -181,8 +179,6 @@ func TestS7PrivateWorkerTLSAuthority(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			claims := issuer.Claims(workerTLSSubject, workerTLSAudience)
 			tc.change(claims)
-			// Change one signed claim and replace the same token file. The same
-			// production client must read it again even with live run authority.
 			writeWorkerTLSToken(t, tokenFile, issuer.Mint(t, key, claims))
 			testcleanup.Add(t, func() { writeWorkerTLSToken(t, tokenFile, valid) })
 			_, err := good.Hello(ctx, hello)
@@ -265,9 +261,6 @@ func TestS7PrivateWorkerTLSRenewAuthority(t *testing.T) {
 		answer, err := client.Renew(ctx, current)
 		result <- renewal{answer, err}
 	}()
-	// The renewal is the only request that can register a global waiter
-	// here. Wait for registration after the real store renewal, not just
-	// for the client goroutine to start.
 	signal := served.goingRunEvents
 	tick := time.NewTicker(5 * time.Millisecond)
 	defer tick.Stop()
@@ -602,7 +595,6 @@ func TestS7PrivateWorkerTLSPanic(t *testing.T) {
 	words := "What is the title of " + issue + "?"
 	target, _ := s7SignedInQueue(t, mux, db, served, words)
 	neighbor, _ := s7SignedInQueue(t, mux, db, served, words)
-	// Give the run that receives the panicking reply an explicit queue lead.
 	s7Exec(t, db, `update going_runs set created_at = created_at - interval '1 second' where id = $1`, target)
 	const reply = "The neighboring run finished normally."
 	model := goingtest.NewModel(t, goingtest.Reply{Text: "[[test_panic]]"}, goingtest.Reply{Text: reply})
@@ -611,9 +603,6 @@ func TestS7PrivateWorkerTLSPanic(t *testing.T) {
 	workerTLSStart(t, client, agent.Config{Hooks: true, Slots: 1, Model: agentloop.Model{ID: "fixture-prose",
 		Endpoint: agentloop.Endpoint{Kind: agentloop.OpenAIChat, BaseURL: model.URL}}})
 
-	// The reply hook panics synchronously after the provider returns. It
-	// unwinds through the watchdog cleanup to agent.work's outer recovery.
-	// With one slot, the neighbor finishing also proves recovery returned.
 	if state := s7Wait(t, db, neighbor); state != "done" || s7Replies(t, db, neighbor) != reply || model.Calls() != 2 {
 		t.Fatalf("same private worker did not finish its neighbor: state=%q, model calls=%d", state, model.Calls())
 	}
@@ -646,7 +635,7 @@ func workerTLSReadRun(t *testing.T, db *store.Store, id string) workerTLSRun {
 
 type workerTLSRunExit struct {
 	done chan struct{}
-	err  error // Read only after done closes.
+	err  error
 }
 
 func workerTLSStart(t *testing.T, client agentwire.Client, config agent.Config) *workerTLSRunExit {
@@ -713,8 +702,6 @@ func TestS7PrivateWorkerTLSConnectionLoss(t *testing.T) {
 				<-unwind
 				return res, err
 			})
-			// A fixture deadline during the measurement could cancel the chat
-			// even if the worker never detected the lost connection.
 			exit := workerTLSStart(t, client, agent.Config{Slots: 1, Model: agentloop.Model{ID: "fixture-prose",
 				Endpoint: agentloop.Endpoint{Kind: agentloop.AnthropicMessages, BaseURL: gateway.URL, Transport: transport}}})
 			select {
@@ -722,8 +709,6 @@ func TestS7PrivateWorkerTLSConnectionLoss(t *testing.T) {
 			case <-time.After(8 * time.Second):
 				t.Fatal("no active chat request before fault injection")
 			}
-			// With its only slot occupied, the worker cannot be polling Claim.
-			// The global waiter is its live Renew, after the lease was renewed.
 			waitCtx, stopWaiting := context.WithTimeout(t.Context(), 3*time.Second)
 			defer stopWaiting()
 			var lease string
@@ -751,8 +736,6 @@ func TestS7PrivateWorkerTLSConnectionLoss(t *testing.T) {
 				t.Fatal("chat canceled before fault injection")
 			default:
 			}
-			// Cut the established sockets, but route every new connection to
-			// the real listener before letting canceled prose unwind into End.
 			injected := listener.inject(tc.name == "silent-drop", true)
 			select {
 			case ended := <-canceled:
@@ -784,9 +767,6 @@ func TestS7PrivateWorkerTLSConnectionLoss(t *testing.T) {
 				t.Fatalf("after disconnect with a working route: state=%q, runs=%d, replies=%d, ends=%d, database error=%v",
 					state, count, replies, ends, err)
 			}
-			// Positive control: the exact old lease can still write an End
-			// on the restored route. The preceding zero cannot be explained
-			// by a dead socket, an expired lease, or a server refusal.
 			proof, stopProof := context.WithTimeout(t.Context(), 3*time.Second)
 			defer stopProof()
 			if err := client.End(proof, agentwire.EndRequest{Run: id, LeaseToken: lease, State: agentwire.StateFailed,
@@ -801,8 +781,6 @@ func TestS7PrivateWorkerTLSConnectionLoss(t *testing.T) {
 	}
 }
 
-// Cut a live stream or stop passing bytes without sending EOF. This wraps the
-// socket below TLS: it neither parses frames nor has access to credentials.
 type workerFaultListener struct {
 	net.Listener
 	mu          sync.Mutex
@@ -816,7 +794,7 @@ type workerFaultConn struct {
 	owner  *workerFaultListener
 	ended  chan struct{}
 	once   sync.Once
-	silent bool // Protected by owner.mu.
+	silent bool
 }
 
 func (l *workerFaultListener) Accept() (net.Conn, error) {

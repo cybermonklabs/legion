@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// Spell the wire value independently of the server's constant.
 const readTypeSocketKind = "read_type"
 
 func TestAgentSocketReadTypeMatchesTheRegistry(t *testing.T) {
@@ -253,7 +252,6 @@ func TestAgentSocketReadTypeRefusesInvalidAuthority(t *testing.T) {
 	seedExec(t, db, "expire Bob's lease", `update going_runs set lease_ends_at = now() - interval '1 second' where id = $1`, bob.ID)
 	readTypeSocketRefusal(t, client, readTypeSocketRequest(bob, req.Arguments), agentwire.CodeStaleLease)
 
-	// The same listener answers the same arguments while the caller's authority is live.
 	seedExec(t, db, "restore Alice's grant", `insert into going_run_grants (run_id, kind, login) values ($1, 'header', 'alice')`, alice.ID)
 	schema, _ := readTypeOverSocket(t, client, alice, "issue")
 	if schema.Type != "issue" || len(schema.Fields) == 0 {
@@ -316,8 +314,6 @@ func readTypeOverSocket(t *testing.T, client agentwire.Client, claim *agentwire.
 	return schema, answer.Body
 }
 
-// Client.Call discards the body of a refusal. Inspect the actual envelope so a
-// server that attaches schema or domain bytes to an error cannot pass this test.
 func readTypeSocketRefusal(t *testing.T, client agentwire.Client, req agentwire.CallRequest, code string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)

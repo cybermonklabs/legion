@@ -253,10 +253,6 @@ func goingBarCaller(actor model.Actor, human bool, run string) resolvedCaller {
 	return resolvedCaller{actor: actor, human: human}
 }
 
-// goingReadCaller presents a live browser grant as the browser for read
-// visibility. A command-bar attribution is not a project-scoped credential.
-// The server assigns personCredential only to non-token grants; keep the
-// attribution on personal tokens so their project scope is never broadened.
 func goingReadCaller(caller resolvedCaller) resolvedCaller {
 	if caller.actor.Credential == personCredential {
 		caller.actor.Act = nil
