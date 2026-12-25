@@ -332,9 +332,6 @@ func (noArtifacts) UploadArtifactOver(_ context.Context, _, name, _ string, _ di
 	}
 	return name, nil
 }
-func (noArtifacts) PlanDocument(context.Context, string, int) (dispatch.DocumentVersion, error) {
-	return dispatch.DocumentVersion{}, &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "artifact not found"}
-}
 func (noArtifacts) PutRoleHolders(context.Context, string, []dispatch.RoleHolder) error { return nil }
 func (noArtifacts) EventsPage(_ context.Context, _ string, after int64) (dispatch.EventPage, error) {
 	return dispatch.EventPage{Last: after}, nil

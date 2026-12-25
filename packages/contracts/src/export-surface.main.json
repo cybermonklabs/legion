@@ -794,7 +794,6 @@
     "LegionErrorResponse": "schema:tolerant",
     "LegionEscalateRequest": "schema:strict",
     "LegionFreshSessionResponse": "schema:tolerant",
-    "LegionGateRegisterRequest": "schema:strict",
     "LegionGrant": "type",
     "LegionGrantRequest": "schema:strict",
     "LegionGrantResponse": "schema:tolerant",

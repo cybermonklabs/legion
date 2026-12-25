@@ -3,10 +3,12 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -17,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -47,6 +50,7 @@ type planTaskInput struct {
 	Merges      *bool                 `json:"merges,omitempty"`
 	Repository  string                `json:"repository,omitempty"`
 	PullRequest int                   `json:"pull_request,omitempty"`
+	RolePrompt  *string               `json:"role_prompt,omitempty"`
 }
 
 func (s *server) putIssuePlan(w http.ResponseWriter, r *http.Request) {
@@ -244,7 +248,7 @@ func (input planTaskInput) stored() workflowstore.PlanTask {
 		ID: input.ID, BlockID: input.BlockID, Steps: input.Steps, Needs: input.Needs,
 		Attesters: input.Attesters, Role: input.Role, Type: input.Type, Agent: input.Agent, Model: input.Model,
 		Attests: input.Attests, Workspace: input.Workspace, Merges: input.Merges,
-		Repository: input.Repository, PullRequest: input.PullRequest,
+		Repository: input.Repository, PullRequest: input.PullRequest, RolePrompt: input.RolePrompt,
 	}
 }
 
@@ -298,15 +302,158 @@ func (s *server) bindPlanTaskIdentities(ctx context.Context, tx pgx.Tx, issue st
 			return errorf(apicode.PlanInput, "task %s does not name its block in the selected plan document", tasks[i].ID)
 		}
 		tasks[i].BlockID = block.BlockID
-		tasks[i].Workspace = nil
-		for _, attribute := range block.Attributes {
-			if attribute.Name == "workspace" {
-				tasks[i].Workspace = new(attribute.Value)
-				break
-			}
-		}
+	}
+	if err := checkPlanTasksAgainstBlocks(markdown, ref, document.Version, blocks, byID, tasks); err != nil {
+		return err
 	}
 	return bindPlanTaskBriefs(markdown, ref, blocks, byID, tasks)
+}
+
+func checkPlanTasksAgainstBlocks(markdown, document string, version int, blocks []model.ArtifactBlock, byID map[string]model.ArtifactBlock, tasks []workflowstore.PlanTask) error {
+	roles := make(map[string]model.ArtifactBlock)
+	details := make(map[string]bool)
+	for _, block := range blocks {
+		role, _ := planBlockAttribute(block, "role")
+		switch {
+		case block.Type == "plan_role":
+			roles[block.ID] = block
+		case block.Type == "plan_task" && role == "":
+			details[block.ID] = true
+		}
+	}
+	written := make(map[string]bool, len(tasks))
+	for _, task := range tasks {
+		written[task.ID] = true
+		if err := checkPlanTaskAgainstBlock(markdown, document, version, byID[task.ID], roles, details, task); err != nil {
+			return err
+		}
+	}
+	for _, block := range blocks {
+		if role, _ := planBlockAttribute(block, "role"); block.Type == "plan_task" && role != "" && !written[block.ID] {
+			return errorf(apicode.PlanInput, "task %s's block in version %d of the plan document holds the role %q, and the plan holds no task %s",
+				block.ID, version, role, block.ID)
+		}
+	}
+	return nil
+}
+
+func checkPlanTaskAgainstBlock(markdown, document string, version int, block model.ArtifactBlock, roles map[string]model.ArtifactBlock, details map[string]bool, task workflowstore.PlanTask) error {
+	differs := func(field, held, sent string) error {
+		verb := "differs"
+		if field == "needs" || field == "attests" {
+			verb = "differ"
+		}
+		return errorf(apicode.PlanInput, "task %s's %s %s from its block in version %d of the plan document: the block holds %s, the plan holds %s",
+			task.ID, field, verb, version, held, sent)
+	}
+	role, _ := planBlockAttribute(block, "role")
+	if task.Role != role {
+		return differs("role", strconv.Quote(role), strconv.Quote(task.Role))
+	}
+	if agent, _ := planBlockAttribute(block, "agent"); task.Agent != agent {
+		return differs("agent", strconv.Quote(agent), strconv.Quote(task.Agent))
+	}
+	planRole, planned := roles[role]
+	wantModel, _ := planBlockAttribute(block, "model")
+	if wantModel == "" && planned {
+		wantModel, _ = planBlockAttribute(planRole, "model")
+	}
+	if wantModel != "" && task.Model != wantModel {
+		return differs("model", strconv.Quote(wantModel), strconv.Quote(task.Model))
+	}
+	if roleType, _ := planBlockAttribute(planRole, "type"); planned && roleType != "" && task.Type != roleType {
+		return differs("type", strconv.Quote(roleType), strconv.Quote(task.Type))
+	}
+	var prompt *string
+	if planned {
+		prompt = new(planBlockBody(markdown, planRole))
+	}
+	if !sameStringPointer(prompt, task.RolePrompt) {
+		return differs("role_prompt", pointedText(prompt), pointedText(task.RolePrompt))
+	}
+	var needs []string
+	if task.Needs != nil {
+		needs = *task.Needs
+	}
+	if held, sent := planBlockTaskIDs(block, "needs", document, details), sortedTaskIDs(needs); !slices.Equal(held, sent) {
+		return differs("needs", fmt.Sprint(held), fmt.Sprint(sent))
+	}
+	if held, sent := planBlockTaskIDs(block, "attests", document, details), sortedTaskIDs(task.Attests); !slices.Equal(held, sent) {
+		return differs("attests", fmt.Sprint(held), fmt.Sprint(sent))
+	}
+	var workspace *string
+	if value, named := planBlockAttribute(block, "workspace"); named {
+		workspace = &value
+	}
+	if !sameStringPointer(workspace, task.Workspace) {
+		return differs("workspace", pointedText(workspace), pointedText(task.Workspace))
+	}
+	merges, heldMerges := "none", "none"
+	if task.Merges != nil {
+		merges = strconv.FormatBool(*task.Merges)
+	}
+	if value, named := planBlockAttribute(block, "merges"); named {
+		heldMerges = value
+	}
+	if heldMerges != merges {
+		return differs("merges", heldMerges, merges)
+	}
+	pull := "none"
+	if task.Repository != "" || task.PullRequest != 0 {
+		pull = strconv.Quote("https://github.com/" + task.Repository + "/pull/" + strconv.Itoa(task.PullRequest))
+	}
+	if value, named := planBlockAttribute(block, "pull_request"); named && value != "" {
+		repository, number, ok := openingPullURLParts(value)
+		if !ok || strings.ToLower(task.Repository) != repository || strconv.Itoa(task.PullRequest) != number {
+			return differs("pull_request", strconv.Quote(value), pull)
+		}
+	} else if pull != "none" {
+		return differs("pull_request", "none", pull)
+	}
+	return nil
+}
+
+func planBlockAttribute(block model.ArtifactBlock, name string) (string, bool) {
+	for _, attribute := range block.Attributes {
+		if attribute.Name == name {
+			return attribute.Value, true
+		}
+	}
+	return "", false
+}
+
+func planBlockTaskIDs(block model.ArtifactBlock, name, document string, details map[string]bool) []string {
+	value, _ := planBlockAttribute(block, name)
+	var ids []string
+	for _, word := range strings.Fields(value) {
+		if ref, ok := text.CanonicalBlockRef(word); ok && ref.IssueKey+"/"+ref.ID == document {
+			word = ref.Block
+		}
+		if !details[word] {
+			ids = append(ids, word)
+		}
+	}
+	return sortedTaskIDs(ids)
+}
+
+func sortedTaskIDs(ids []string) []string {
+	sorted := slices.Clone(ids)
+	slices.Sort(sorted)
+	return slices.Compact(sorted)
+}
+
+func sameStringPointer(a, b *string) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
+func pointedText(value *string) string {
+	if value == nil {
+		return "none"
+	}
+	return strconv.Quote(*value)
 }
 
 func (input planRecordInput) document() workflowstore.PlanDocument {

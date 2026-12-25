@@ -189,11 +189,11 @@ func shapeAnswer(id AnswerID, body any, restore, strip int) (any, tookOff) {
 		if !isTaken {
 			panic(fmt.Sprintf("api: the %s answer was written a %T, which its row cannot shape", id, body))
 		}
+		if strip < entryNumber(taskFormPlansNoDesignGateContract) {
+			taken = withStepForm(taken, strip >= entryNumber(runningStepContract))
+		}
 		if strip < entryNumber(severalTasksContract) {
 			taken = withoutNeedsOrAdded(taken)
-		}
-		if strip < entryNumber(runningStepContract) {
-			taken = withoutRunningSteps(taken)
 		}
 		return taken, took
 	case AnswerRegister:
@@ -255,7 +255,7 @@ func identityAnswer(id AnswerID) bool { return registry().identityAnswers[id] }
 var frozenIdentityAnswers = []AnswerID{AnswerHealth, AnswerNoContent,
 	AnswerGrant, AnswerHandoffComplete, AnswerEmptyObject, AnswerFreshSession,
 	AnswerCompact, AnswerTurnOutcome, AnswerWaveRelease, AnswerProjectPause, AnswerProjectResume,
-	AnswerPlanRegister, AnswerIntakeReplay, AnswerIntakeDiscard}
+	AnswerIntakeReplay, AnswerIntakeDiscard}
 
 type tookOff struct {
 	bands  []bool
@@ -1217,13 +1217,10 @@ func withoutResumePauses(records ReleaseRecordsResponse) ReleaseRecordsResponse 
 	return records
 }
 
-func withoutRunningSteps(taken PlanRegisterResponse) PlanRegisterResponse {
-	if !slices.ContainsFunc(taken.Plan.Tasks, func(task RegisteredTask) bool { return task.Running != nil }) {
-		return taken
-	}
+func withStepForm(taken PlanRegisterResponse, running bool) PlanRegisterResponse {
 	tasks := make([]RegisteredTask, len(taken.Plan.Tasks))
 	for i, task := range taken.Plan.Tasks {
-		task.Running = nil
+		task.stepsShown, task.runningShown = true, running
 		tasks[i] = task
 	}
 	taken.Plan.Tasks = tasks
@@ -1361,7 +1358,7 @@ func (s *server) writeAnswer(w http.ResponseWriter, r *http.Request, id AnswerID
 
 func placedByPod(id AnswerID, body any) bool {
 	switch id {
-	case AnswerReleaseRecords, AnswerOwed:
+	case AnswerReleaseRecords, AnswerOwed, AnswerPlanRegister:
 		return true
 	case AnswerRefusal:
 		switch body.(type) {

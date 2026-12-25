@@ -59,7 +59,6 @@ type Options struct {
 	Controller              ControllerStore
 	Deployment              plan.Deployment
 	ProductionCheckRole     *string
-	RepositoryRoles         func(ctx context.Context, issue string, names []string) ([]plan.PlanRole, map[string]plan.Refusal, error)
 	ControllerRepository    func(ctx context.Context) (ControllerRepository, error)
 	ControllerSkills        func() []RepositorySkillFile
 	ControllerLaunched      bool
@@ -159,7 +158,6 @@ type server struct {
 	controller                ControllerStore
 	deployment                plan.Deployment
 	productionCheckRole       *string
-	repositoryRoles           func(ctx context.Context, issue string, names []string) ([]plan.PlanRole, map[string]plan.Refusal, error)
 	controllerRepository      func(ctx context.Context) (ControllerRepository, error)
 	controllerSkills          func() []RepositorySkillFile
 	controllerLaunched        bool
@@ -263,7 +261,6 @@ func newServer(opts Options) *server {
 		controller:               opts.Controller,
 		deployment:               opts.Deployment,
 		productionCheckRole:      opts.ProductionCheckRole,
-		repositoryRoles:          opts.RepositoryRoles,
 		controllerRepository:     opts.ControllerRepository,
 		controllerSkills:         opts.ControllerSkills,
 		controllerLaunched:       opts.ControllerLaunched,

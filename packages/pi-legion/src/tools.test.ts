@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { type LegionRole, type LegionStepRole, roleToken } from "@legion/contracts";
 import { daemonContract } from "@legion/contracts/daemon-contract";
@@ -32,7 +32,10 @@ import { phaseOpParameters } from "@legion/pi-shared/legion-phase-ops";
 import type { PiApi, RegisteredTool, SessionContext } from "@legion/pi-shared/pi-types";
 import { withImageManifest } from "@legion/pi-shared/test/image-manifest";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
-import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import {
+  temporaryDirectories,
+  temporaryDirectory,
+} from "@legion/test-fixtures/temporary-directories";
 import { z } from "zod";
 import pkg from "../package.json";
 import { createLegionTool, type LegionToolSession } from "./tools";
@@ -121,7 +124,6 @@ function recordingDaemon(options: {
 }) {
   const calls: Array<readonly [string, object | undefined]> = [];
   const routes = [
-    "gateRegister",
     "waveRelease",
     "phaseBackward",
     "signOff",
@@ -513,30 +515,6 @@ test("the legion tool exposes only the workflow operations each role owns", asyn
     session: () => worker,
   });
 
-  await expect(
-    run(architect, {
-      op: "register_gate",
-      issue: "LEGION-208",
-      artifactId: "d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093",
-      version: 7,
-    })
-  ).resolves.toMatchObject({ details: {} });
-  expect(calls).toEqual([
-    [
-      "grant",
-      { sessionId: "ses_208", secret: CLAIM_SECRET, tree: "LEGION-208", issue: "LEGION-208" },
-    ],
-    [
-      "gateRegister",
-      {
-        grantId: "grant-208",
-        issue: "LEGION-208",
-        artifactId: "d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093",
-        version: 7,
-      },
-    ],
-  ]);
-
   expect(
     (phaseWorkerTool.parameters as z.ZodType).safeParse({
       op: "request_backward_move",
@@ -815,10 +793,6 @@ test("rerun_child refuses a reason before any grant, naming issue and the dispat
       'release_children does not accept field "reason"; it takes issues',
     ],
     [
-      { op: "register_gate", issue: "LEGION-208", artifactId: "spec", version: 1, steps: "spec" },
-      'register_gate does not accept field "steps"; it takes issue, artifactId, version, step, basis, basisVersion, reason',
-    ],
-    [
       { op: "register_plan", issue: "LEGION-209", artifactId: "plan", version: 1, step: "spec" },
       'register_plan does not accept field "step"; it takes issue, artifactId, version',
     ],
@@ -971,101 +945,62 @@ test("a workflow refusal tells the agent both its code and message", async () =>
   });
 });
 
-const ROOT_SPEC = "d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093";
-const ROOT_VERIFICATION = "3b9e7f10-5c2d-4e8a-9f61-0a7d2c4b8e15";
-const ANCESTOR_SPEC = "6f4a2c8e-1b3d-4f5a-8c7e-9d0b1a2c3e4f";
-const ANCESTOR_VERIFICATION = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d";
+const PLAN_DOCUMENT = "8f14e45f-ceea-467f-a0e6-1d8b2f8c9d11";
+const PLAN_VERSION_READ = `/api/v1/artifacts/${PLAN_DOCUMENT}/versions/3?blocks=true`;
+const planWork = temporaryDirectory("pi-legion-register-plan");
 
-const OPEN_QUESTION = "Which store holds the export?";
-
-const ownAsk = (
-  state: "open" | "answered",
-  answer?: { readonly user: string; readonly at: string }
-) => ({
-  id: "ask-b-1",
-  kind: "question",
-  block_id: "b-1",
-  block_artifact: { id: ROOT_SPEC },
-  state,
-  question: OPEN_QUESTION,
-  ...(answer === undefined ? {} : { answer: { ...answer, selected: [], text: null } }),
-});
-
-interface AskBlock {
-  readonly asks: readonly unknown[];
-  readonly versionOpener: string;
-  readonly liveAsks?: readonly unknown[];
-  readonly liveOpener?: string;
-  readonly routes?: Readonly<Record<string, unknown>>;
+interface PlanBlockPart {
+  readonly id: string;
+  readonly type: "plan_task" | "plan_role";
+  readonly attributes: Readonly<Record<string, string>>;
+  readonly text: string;
 }
 
-const OPEN_BLOCK: AskBlock = {
-  asks: [ownAsk("open")],
-  versionOpener: ':::ask{#b-1 urgency="med" multiple="false" state="open"}',
-  liveAsks: [{ block_id: "b-1", state: "open" }],
-};
+const planTask = (id: string, attributes: Readonly<Record<string, string>>): PlanBlockPart => ({
+  id,
+  type: "plan_task",
+  attributes,
+  text: `Do ${id}.`,
+});
 
-const basisCall = {
-  op: "register_gate",
-  issue: "LEGION-208",
-  artifactId: "spec",
-  version: 4,
-  step: "spec",
-  basis: "dispatch://LEGION-100/spec",
-  basisVersion: 3,
-  reason: "LEGION-208's checks serve P2 of LEGION-100's approved spec.",
-};
+function planVersion(parts: ReadonlyArray<string | PlanBlockPart>) {
+  const encoder = new TextEncoder();
+  let markdown = "";
+  const blocks: object[] = [];
+  for (const part of parts) {
+    if (typeof part === "string") {
+      markdown += part;
+      continue;
+    }
+    const attributes = Object.entries(part.attributes);
+    const opener = attributes.map(([name, value]) => ` ${name}="${value}"`).join("");
+    const rendered = `:::${part.type}{#${part.id}${opener}}\n${part.text}\n:::`;
+    const from = encoder.encode(markdown).length;
+    markdown += rendered;
+    blocks.push({
+      id: part.id,
+      type: part.type,
+      from,
+      to: from + encoder.encode(rendered).length,
+      token: `sha256:${part.id}`,
+      references: {},
+      attributes: attributes.map(([name, value]) => ({ name, value, kind: "string" })),
+    });
+  }
+  return {
+    number: 3,
+    markdown,
+    named: true,
+    summary: null,
+    authors: [],
+    created_at: "2026-12-25T00:00:00Z",
+    blocks,
+  };
+}
 
-const ROOT_READ = "/api/v1/issues/LEGION-208?referenced_by_count=none";
-const ANCESTOR_READ = "/api/v1/issues/LEGION-100?referenced_by_count=none";
-
-function treeDispatch(block?: AskBlock) {
-  const document = (id: string, slug: string, name: string, primary: boolean, latest: number) => ({
-    id,
-    slug,
-    name,
-    kind: "doc",
-    primary,
-    approval: { state: "draft", latest_version: latest },
-  });
+function planDispatch(version: object, routes: Readonly<Record<string, unknown>> = {}) {
   const board = fakeDispatchFetch({
-    routes: {
-      "/api/v1/issues/LEGION-208": {
-        key: "LEGION-208",
-        primary_artifact_id: ROOT_SPEC,
-        artifacts: [
-          document(ROOT_SPEC, "spec", "spec.md", true, 4),
-          document(ROOT_VERIFICATION, "verification-md", "verification.md", false, 2),
-        ],
-      },
-      "/api/v1/issues/LEGION-100": {
-        key: "LEGION-100",
-        primary_artifact_id: ANCESTOR_SPEC,
-        artifacts: [
-          document(ANCESTOR_SPEC, "spec", "spec.md", true, 3),
-          document(ANCESTOR_VERIFICATION, "verification-md", "verification.md", false, 5),
-        ],
-      },
-      [`/api/v1/artifacts/${ROOT_SPEC}/blocks`]:
-        block === undefined ? [] : [{ id: "b-1", type: "ask", from: 0, to: 90 }],
-      [`/api/v1/artifacts/${ROOT_VERIFICATION}/blocks`]: [],
-      ...(block === undefined
-        ? {}
-        : {
-            "/api/v1/issues/LEGION-208/asks": block.asks,
-            [`/api/v1/artifacts/${ROOT_SPEC}/versions/4`]: {
-              number: 4,
-              markdown: `## Export\n\n${block.versionOpener}\n${OPEN_QUESTION}\n:::`,
-            },
-            [`/api/v1/artifacts/${ROOT_SPEC}/text`]: {
-              markdown: `## Export\n\n${block.liveOpener ?? ':::ask{#b-1 urgency="med" multiple="false"}'}\n${OPEN_QUESTION}\n:::`,
-              token: "sha256:live",
-              version: 4,
-              ...(block.liveAsks === undefined ? {} : { asks: block.liveAsks }),
-            },
-            ...block.routes,
-          }),
-    },
+    routes: { [`/api/v1/artifacts/${PLAN_DOCUMENT}/versions/3`]: version, ...routes },
   });
   return {
     paths: board.paths,
@@ -1074,9 +1009,10 @@ function treeDispatch(block?: AskBlock) {
   };
 }
 
-const gateTool = (
+const registerPlan = (
   daemon: () => LegionDaemonClient,
   dispatch: () => Promise<DispatchClient | undefined>,
+  parameters: Record<string, unknown>,
   sessionIssue = "LEGION-208"
 ) =>
   createLegionTool({
@@ -1088,619 +1024,34 @@ const gateTool = (
     branchHead: noBranchHead,
     dispatch,
     session: () => claimSession("architect", sessionIssue),
+  }).execute("", { op: "register_plan", ...parameters }, undefined, undefined, {
+    ...context(),
+    cwd: planWork,
   });
-
-const registrations = (calls: ReadonlyArray<readonly [string, object | undefined]>) =>
-  calls.filter(([route]) => route === "gateRegister").map(([, body]) => body);
-
-test("register_gate takes the document reference the Dispatch tools take, and registers its id", async () => {
-  const { calls, daemon } = recordingDaemon({});
-  const { paths, dispatch } = treeDispatch();
-  const run = (
-    artifactId: string,
-    issue = "LEGION-208",
-    sessionIssue = "LEGION-208",
-    pane: () => Promise<DispatchClient | undefined> = dispatch
-  ) =>
-    gateTool(daemon, pane, sessionIssue).execute(
-      "",
-      { op: "register_gate", issue, artifactId, version: 4 },
-      undefined,
-      undefined,
-      context()
-    );
-  const registration = {
-    grantId: "grant-208",
-    issue: "LEGION-208",
-    artifactId: ROOT_SPEC,
-    version: 4,
-  };
-
-  await expect(run("spec")).resolves.toMatchObject({ details: {} });
-  await expect(run(ROOT_SPEC)).resolves.toMatchObject({ details: {} });
-  expect(registrations(calls)).toEqual([registration, registration]);
-  expect(paths).toEqual([ROOT_READ]);
-
-  const sent = calls.length;
-  const root = "the design gate belongs to the tree root LEGION-208";
-  const refusals = [
-    [
-      await run("notes"),
-      'register_gate could not look up document \\"notes\\" on LEGION-208 in Dispatch: document \\"notes\\" not found by slug',
-    ],
-    [
-      await run("spec", "LEGION-208", "LEGION-208", async () => undefined),
-      'register_gate cannot look up document \\"spec\\" on LEGION-208: this pane has no Dispatch configured; pass the document\'s id',
-    ],
-    [await run("spec", "LEGION-208", "LEGION-209"), `${root}; its root architect registers it`],
-    [await run("spec", "LEGION-209"), `${root}; register it there`],
-  ] as const;
-  for (const [result, message] of refusals) {
-    expect(result.isError).toBe(true);
-    expect(JSON.stringify(result.content)).toContain(message);
-  }
-  expect(calls).toHaveLength(sent);
-  expect(paths).toEqual([
-    ROOT_READ,
-    ROOT_READ,
-    "/api/v1/issues/LEGION-208/artifacts?include_deleted=true",
-  ]);
-});
-
-test("register_gate resolves a basis reference on the issue it names, and sends the basis, its version and the reason", async () => {
-  const { calls, daemon } = recordingDaemon({});
-  const { paths, dispatch } = treeDispatch();
-  const reason = "LEGION-208 is a view on LEGION-100: its checks serve P2 of the approved spec.";
-  const register = async (
-    artifactId: string,
-    version: number,
-    step: string,
-    basis: string,
-    basisVersion: number
-  ) => {
-    const read = paths.length;
-    const result = await gateTool(daemon, dispatch).execute(
-      "",
-      {
-        op: "register_gate",
-        issue: "LEGION-208",
-        artifactId,
-        version,
-        step,
-        basis,
-        basisVersion,
-        reason,
-      },
-      undefined,
-      undefined,
-      context()
-    );
-    expect(result).toMatchObject({ details: {} });
-    expect(result.isError).toBeUndefined();
-    return paths.slice(read);
-  };
-
-  expect(await register("spec", 4, "spec", "dispatch://LEGION-100/spec", 3)).toEqual([
-    ROOT_READ,
-    `/api/v1/artifacts/${ROOT_SPEC}/blocks`,
-    ANCESTOR_READ,
-  ]);
-  expect(
-    await register(
-      "verification-md",
-      2,
-      "criteria",
-      "dispatch://LEGION-100/artifact/verification-md@v5",
-      5
-    )
-  ).toEqual([ROOT_READ, `/api/v1/artifacts/${ROOT_VERIFICATION}/blocks`, ANCESTOR_READ]);
-  expect(await register(ROOT_SPEC, 4, "spec", ANCESTOR_SPEC, 3)).toEqual([
-    ROOT_READ,
-    `/api/v1/artifacts/${ROOT_SPEC}/blocks`,
-  ]);
-
-  const registered = { grantId: "grant-208", issue: "LEGION-208", reason };
-  expect(registrations(calls)).toEqual([
-    {
-      ...registered,
-      artifactId: ROOT_SPEC,
-      version: 4,
-      step: "spec",
-      basisArtifactId: ANCESTOR_SPEC,
-      basisVersion: 3,
-    },
-    {
-      ...registered,
-      artifactId: ROOT_VERIFICATION,
-      version: 2,
-      step: "criteria",
-      basisArtifactId: ANCESTOR_VERIFICATION,
-      basisVersion: 5,
-    },
-    {
-      ...registered,
-      artifactId: ROOT_SPEC,
-      version: 4,
-      step: "spec",
-      basisArtifactId: ANCESTOR_SPEC,
-      basisVersion: 3,
-    },
-  ]);
-});
-
-test("register_gate refuses a basis reference whose artifact id is no document of the issue it names", async () => {
-  const { calls, daemon } = recordingDaemon({});
-  const { paths, dispatch } = treeDispatch();
-  const register = (basis: string) =>
-    gateTool(daemon, dispatch).execute(
-      "",
-      {
-        op: "register_gate",
-        issue: "LEGION-208",
-        artifactId: "spec",
-        version: 4,
-        step: "spec",
-        basis,
-        basisVersion: 3,
-        reason: "LEGION-208's checks serve P2 of LEGION-100's approved spec.",
-      },
-      undefined,
-      undefined,
-      context()
-    );
-
-  await expect(register(`dispatch://LEGION-100/artifact/${ROOT_SPEC}`)).resolves.toEqual({
-    content: [
-      {
-        type: "text",
-        text: `register_gate could not look up document "${ROOT_SPEC}" on LEGION-100 in Dispatch: document "${ROOT_SPEC}" not found by slug; this issue's documents: spec (spec.md), verification-md (verification.md)`,
-      },
-    ],
-    details: {},
-    isError: true,
-  });
-  expect(calls).toEqual([]);
-  expect(paths).toEqual([
-    ROOT_READ,
-    `/api/v1/artifacts/${ROOT_SPEC}/blocks`,
-    ANCESTOR_READ,
-    "/api/v1/issues/LEGION-100/artifacts?include_deleted=true",
-  ]);
-
-  await expect(register(`dispatch://LEGION-100/artifact/${ANCESTOR_SPEC}`)).resolves.toMatchObject({
-    details: {},
-  });
-  expect(registrations(calls)).toEqual([
-    {
-      grantId: "grant-208",
-      issue: "LEGION-208",
-      artifactId: ROOT_SPEC,
-      version: 4,
-      step: "spec",
-      basisArtifactId: ANCESTOR_SPEC,
-      basisVersion: 3,
-      reason: "LEGION-208's checks serve P2 of LEGION-100's approved spec.",
-    },
-  ]);
-});
-
-test("register_gate refuses a basis named in part, or one that names no issue's document, before Dispatch or the daemon is asked anything", async () => {
-  const { calls, daemon } = recordingDaemon({});
-  const { paths, dispatch } = treeDispatch();
-  const tool = gateTool(daemon, dispatch);
-  const reason = "LEGION-208's checks serve P2 of LEGION-100's approved spec.";
-  const forms =
-    "register_gate's basis is the ancestor's document as dispatch://<KEY>/spec, dispatch://<KEY>/artifact/<slug> or its artifact id";
-  const together = "register_gate takes basis, basisVersion and reason together or not at all";
-  const refusals = [
-    [
-      { basis: "dispatch://LEGION-100/spec" },
-      `${together}; this call names basis without basisVersion and reason`,
-    ],
-    [
-      { basis: "dispatch://LEGION-100/spec", basisVersion: 3 },
-      `${together}; this call names basis and basisVersion without reason`,
-    ],
-    [
-      { basisVersion: 3, reason },
-      `${together}; this call names basisVersion and reason without basis`,
-    ],
-    [{ reason }, `${together}; this call names reason without basis and basisVersion`],
-    [
-      { basis: "dispatch://LEGION-100/spec", basisVersion: 0, reason },
-      "register_gate's basisVersion is a positive integer",
-    ],
-    [{ basis: "spec", basisVersion: 3, reason }, `${forms}, not "spec"`],
-    [
-      { basis: "dispatch://LEGION-100/spec#b-p2", basisVersion: 3, reason },
-      `${forms}, not "dispatch://LEGION-100/spec#b-p2"`,
-    ],
-    [
-      { basis: "dispatch://LEGION-100/artifact/verification-md@v4", basisVersion: 5, reason },
-      "register_gate's basis dispatch://LEGION-100/artifact/verification-md@v4 names version 4, not basisVersion 5",
-    ],
-  ] as const;
-  for (const [basis, text] of refusals) {
-    await expect(
-      tool.execute(
-        "",
-        { op: "register_gate", issue: "LEGION-208", artifactId: "spec", version: 4, ...basis },
-        undefined,
-        undefined,
-        context()
-      )
-    ).resolves.toEqual({ content: [{ type: "text", text }], details: {}, isError: true });
-  }
-  expect(calls).toEqual([]);
-  expect(paths).toEqual([]);
-});
-
-test("register_gate refuses a basis while the root's document holds an open ask block, before the daemon is asked anything", async () => {
-  const { calls, daemon } = recordingDaemon({});
-  const { paths, dispatch } = treeDispatch(OPEN_BLOCK);
-
-  const refused = await gateTool(daemon, dispatch).execute(
-    "",
-    basisCall,
-    undefined,
-    undefined,
-    context()
-  );
-  expect(refused.isError).toBe(true);
-  const [refusal] = refused.content;
-  const lines = refusal?.type === "text" ? refusal.text.split("\n") : [];
-  expect(lines.slice(0, 2)).toEqual([
-    "legion register_gate was not called: spec.md (version 4) has 1 open ask block. A basis opens the step with no person's review of this document, so its open question would go unanswered, and answering one writes a new version, which this registration does not name.",
-    `- ${JSON.stringify(OPEN_QUESTION)} (block b-1, ask ask-b-1)`,
-  ]);
-  expect(lines[2]).toStartWith("Do not register on a basis over an open block.");
-  expect(calls).toEqual([]);
-  expect([...paths].sort()).toEqual(
-    [
-      ROOT_READ,
-      `/api/v1/artifacts/${ROOT_SPEC}/blocks`,
-      "/api/v1/issues/LEGION-208/asks",
-      `/api/v1/artifacts/${ROOT_SPEC}/versions/4`,
-    ].sort()
-  );
-
-  await expect(
-    gateTool(daemon, async () => undefined).execute("", basisCall, undefined, undefined, context())
-  ).resolves.toEqual({
-    content: [
-      {
-        type: "text",
-        text: "register_gate cannot register LEGION-208 on a basis: this pane has no Dispatch configured, where the tool reads the root's document for an open ask block",
-      },
-    ],
-    details: {},
-    isError: true,
-  });
-  expect(calls).toEqual([]);
-
-  const read = paths.length;
-  await expect(
-    gateTool(daemon, dispatch).execute(
-      "",
-      { op: "register_gate", issue: "LEGION-208", artifactId: ROOT_SPEC, version: 4, step: "spec" },
-      undefined,
-      undefined,
-      context()
-    )
-  ).resolves.toMatchObject({ details: {} });
-  expect(registrations(calls)).toEqual([
-    { grantId: "grant-208", issue: "LEGION-208", artifactId: ROOT_SPEC, version: 4, step: "spec" },
-  ]);
-  expect(paths).toHaveLength(read);
-});
-
-test("register_gate on a basis waits for the saved version to record an answered ask or copy settled", async () => {
-  const runWith = async (block: AskBlock) => {
-    const { calls, daemon } = recordingDaemon({});
-    const { dispatch, paths } = treeDispatch(block);
-    const result = await gateTool(daemon, dispatch).execute(
-      "",
-      basisCall,
-      undefined,
-      undefined,
-      context()
-    );
-    const [first] = result.content;
-    return {
-      calls,
-      paths,
-      isError: result.isError === true,
-      text: first?.type === "text" ? first.text : "",
-    };
-  };
-  const answer = { user: "alice", at: "2026-11-20T10:00:00Z" };
-  const changed = { user: "alice", at: "2026-11-20T10:05:00Z" };
-  const answeredLive = (at: string) => ({
-    block_id: "b-1",
-    state: "answered",
-    answered_by: answer.user,
-    answered_at: at,
-    selected: [],
-  });
-  const answerAt = (at: string) =>
-    ` state="answered" answered_by="${answer.user}" answered_at="${at}"`;
-  const recordedAnswer = answerAt(answer.at);
-  const ownOpener = (recorded = "") => `:::ask{#b-1 urgency="med" multiple="false"${recorded}}`;
-  const copySource = {
-    copied_from: "ask-source",
-    copied_from_document: "dispatch://LEGION-100/spec",
-  };
-  const copyOpener = (recorded = "") =>
-    `:::ask{#b-1 urgency="med" multiple="false"${recorded} copied_from="${copySource.copied_from}" copied_from_document="${copySource.copied_from_document}"}`;
-  const sourceAnswered = (at: string) => ({
-    "/api/v1/asks/ask-source": {
-      ask: {
-        id: "ask-source",
-        kind: "question",
-        block_id: "b-src",
-        block_artifact: { id: ANCESTOR_SPEC },
-        state: "answered",
-        question: OPEN_QUESTION,
-        answer: { user: answer.user, at, selected: [], text: null },
-      },
-    },
-  });
-
-  const unansweredOwn = await runWith({
-    asks: [ownAsk("open")],
-    versionOpener: ownOpener(),
-    liveAsks: [{ block_id: "b-1", state: "open" }],
-  });
-  expect(unansweredOwn.isError).toBe(true);
-  expect(unansweredOwn.calls).toEqual([]);
-  expect(unansweredOwn.text).toContain("legion register_gate was not called");
-  expect(unansweredOwn.text).toContain("(block b-1, ask ask-b-1)");
-  expect(unansweredOwn.text).not.toContain("still open in version 4");
-
-  const unsettledOwn = await runWith({
-    asks: [ownAsk("answered", answer)],
-    versionOpener: ownOpener(),
-    liveAsks: [answeredLive(answer.at)],
-  });
-  expect(unsettledOwn.isError).toBe(true);
-  expect(unsettledOwn.calls).toEqual([]);
-  expect(unsettledOwn.text).toContain("answered but still open in version 4");
-  expect(unsettledOwn.text).toContain("wait for that version");
-
-  const changedOwn = await runWith({
-    asks: [ownAsk("answered", changed)],
-    versionOpener: ownOpener(recordedAnswer),
-    liveAsks: [answeredLive(changed.at)],
-  });
-  expect(changedOwn.isError).toBe(true);
-  expect(changedOwn.calls).toEqual([]);
-  expect(changedOwn.text).toContain("answered but still open in version 4");
-  expect(changedOwn.text).toContain("wait for that version");
-
-  const settledOwn = await runWith({
-    asks: [ownAsk("answered", answer)],
-    versionOpener: ownOpener(recordedAnswer),
-    liveAsks: [answeredLive(answer.at)],
-  });
-  expect(settledOwn.isError).toBe(false);
-  expect(registrations(settledOwn.calls)).toHaveLength(1);
-
-  const changedSettledOwn = await runWith({
-    asks: [ownAsk("answered", changed)],
-    versionOpener: ownOpener(answerAt(changed.at)),
-    liveAsks: [answeredLive(changed.at)],
-  });
-  expect(changedSettledOwn.isError).toBe(false);
-  expect(registrations(changedSettledOwn.calls)).toHaveLength(1);
-
-  const unsettledOwnBefore = await runWith({
-    asks: [ownAsk("answered", answer)],
-    versionOpener: ownOpener(' state="open"'),
-    liveOpener: ownOpener(recordedAnswer),
-  });
-  expect(unsettledOwnBefore.isError).toBe(true);
-  expect(unsettledOwnBefore.calls).toEqual([]);
-  expect(unsettledOwnBefore.text).toContain("(block b-1, ask ask-b-1), answered but still open");
-  expect(unsettledOwnBefore.text).toContain("wait for that version");
-
-  const changedOwnBefore = await runWith({
-    asks: [ownAsk("answered", changed)],
-    versionOpener: ownOpener(recordedAnswer),
-    liveOpener: ownOpener(answerAt(changed.at)),
-  });
-  expect(changedOwnBefore.isError).toBe(true);
-  expect(changedOwnBefore.calls).toEqual([]);
-  expect(changedOwnBefore.text).toContain("(block b-1, ask ask-b-1), answered but still open");
-  expect(changedOwnBefore.text).toContain("wait for that version");
-
-  const settledOwnBefore = await runWith({
-    asks: [ownAsk("answered", answer)],
-    versionOpener: ownOpener(recordedAnswer),
-    liveOpener: ownOpener(recordedAnswer),
-  });
-  expect(settledOwnBefore.isError).toBe(false);
-  expect(registrations(settledOwnBefore.calls)).toHaveLength(1);
-  const changedSettledOwnBefore = await runWith({
-    asks: [ownAsk("answered", changed)],
-    versionOpener: ownOpener(answerAt(changed.at)),
-    liveOpener: ownOpener(answerAt(changed.at)),
-  });
-  expect(changedSettledOwnBefore.isError).toBe(false);
-  expect(registrations(changedSettledOwnBefore.calls)).toHaveLength(1);
-
-  const openCopy = await runWith({
-    asks: [],
-    versionOpener: copyOpener(),
-    liveAsks: [{ block_id: "b-1", state: "open", ...copySource }],
-  });
-  expect(openCopy.isError).toBe(true);
-  expect(openCopy.calls).toEqual([]);
-  expect(openCopy.text).toContain("a copy of ask dispatch://LEGION-100/ask/ask-source");
-  expect(openCopy.text).toContain("answer it there");
-
-  const unsettledCopy = await runWith({
-    asks: [],
-    versionOpener: copyOpener(),
-    liveAsks: [{ ...answeredLive(answer.at), ...copySource }],
-  });
-  expect(unsettledCopy.isError).toBe(true);
-  expect(unsettledCopy.calls).toEqual([]);
-  expect(unsettledCopy.text).toContain("a copy of ask dispatch://LEGION-100/ask/ask-source");
-  expect(unsettledCopy.text).toContain("answered but still open in version 4");
-  expect(unsettledCopy.text).toContain("wait for that version");
-
-  const changedCopy = await runWith({
-    asks: [],
-    versionOpener: copyOpener(recordedAnswer),
-    liveAsks: [{ ...answeredLive(changed.at), ...copySource }],
-  });
-  expect(changedCopy.isError).toBe(true);
-  expect(changedCopy.calls).toEqual([]);
-  expect(changedCopy.text).toContain("a copy of ask dispatch://LEGION-100/ask/ask-source");
-  expect(changedCopy.text).toContain("answered but still open in version 4");
-  expect(changedCopy.text).toContain("wait for that version");
-
-  const resolvedCopy = await runWith({
-    asks: [],
-    versionOpener: copyOpener(),
-    liveAsks: [{ block_id: "b-1", state: "resolved", ...copySource }],
-  });
-  expect(resolvedCopy.isError).toBe(true);
-  expect(resolvedCopy.calls).toEqual([]);
-  expect(resolvedCopy.text).toContain(
-    "a copy of ask dispatch://LEGION-100/ask/ask-source on LEGION-100 spec, resolved but still open in version 4: write the decision into the text with dispatch doc-edit, which writes a version that carries it"
-  );
-
-  const settledCopy = await runWith({
-    asks: [],
-    versionOpener: copyOpener(recordedAnswer),
-    liveAsks: [{ ...answeredLive(answer.at), ...copySource }],
-  });
-  expect(settledCopy.isError).toBe(false);
-  expect(registrations(settledCopy.calls)).toHaveLength(1);
-
-  const changedSettledCopy = await runWith({
-    asks: [],
-    versionOpener: copyOpener(answerAt(changed.at)),
-    liveAsks: [{ ...answeredLive(changed.at), ...copySource }],
-  });
-  expect(changedSettledCopy.isError).toBe(false);
-  expect(registrations(changedSettledCopy.calls)).toHaveLength(1);
-  expect(changedSettledCopy.paths).not.toContain("/api/v1/asks/ask-source");
-
-  const unsettledCopyBefore = await runWith({
-    asks: [],
-    versionOpener: copyOpener(' state="open"'),
-    liveOpener: copyOpener(' state="open"'),
-    routes: sourceAnswered(answer.at),
-  });
-  expect(unsettledCopyBefore.isError).toBe(true);
-  expect(unsettledCopyBefore.calls).toEqual([]);
-  expect(unsettledCopyBefore.text).toContain(
-    "a copy of ask dispatch://LEGION-100/ask/ask-source on LEGION-100 spec, answered but still open in version 4"
-  );
-  expect(unsettledCopyBefore.text).toContain("wait for that version");
-
-  const settledCopyBefore = await runWith({
-    asks: [],
-    versionOpener: copyOpener(recordedAnswer),
-    liveOpener: copyOpener(recordedAnswer),
-    routes: sourceAnswered(answer.at),
-  });
-  expect(settledCopyBefore.isError).toBe(false);
-  expect(registrations(settledCopyBefore.calls)).toHaveLength(1);
-  expect(settledCopyBefore.paths.filter((path) => path === "/api/v1/asks/ask-source")).toHaveLength(
-    1
-  );
-});
-
-test("register_gate on a basis waits for a copy whose source's answer changed on a Dispatch of the release before", async () => {
-  const earlier = { user: "alice", at: "2026-11-20T10:00:00Z" };
-  const changed = { user: "alice", at: "2026-11-20T10:05:00Z" };
-  const recorded = (at: string) => ` state="answered" answered_by="alice" answered_at="${at}"`;
-  const copyOpener = (at: string) =>
-    `:::ask{#b-1 urgency="med" multiple="false"${recorded(at)} copied_from="ask-source" copied_from_document="dispatch://LEGION-100/spec"}`;
-  const source = (answer: { readonly user: string; readonly at: string }) => ({
-    "/api/v1/asks/ask-source": {
-      ask: {
-        id: "ask-source",
-        kind: "question",
-        block_id: "b-src",
-        block_artifact: { id: ANCESTOR_SPEC },
-        state: "answered",
-        question: OPEN_QUESTION,
-        answer: { ...answer, selected: [], text: null },
-      },
-    },
-    [`/api/v1/artifacts/${ANCESTOR_SPEC}/text`]: {
-      markdown: `## Source\n\n:::ask{#b-src urgency="med" multiple="false"${recorded(answer.at)}}\n${OPEN_QUESTION}\n:::`,
-      token: "sha256:source",
-      version: 3,
-    },
-  });
-  const runWith = async (block: AskBlock) => {
-    const { calls, daemon } = recordingDaemon({});
-    const { dispatch } = treeDispatch(block);
-    const result = await gateTool(daemon, dispatch).execute(
-      "",
-      basisCall,
-      undefined,
-      undefined,
-      context()
-    );
-    const [first] = result.content;
-    return {
-      calls,
-      isError: result.isError === true,
-      text: first?.type === "text" ? first.text : "",
-    };
-  };
-
-  const lagging = await runWith({
-    asks: [],
-    versionOpener: copyOpener(earlier.at),
-    liveOpener: copyOpener(earlier.at),
-    routes: source(changed),
-  });
-  expect(lagging.calls).toEqual([]);
-  expect(lagging.isError).toBe(true);
-  expect(lagging.text).toContain("a copy of ask dispatch://LEGION-100/ask/ask-source");
-  expect(lagging.text).toContain("wait for that version");
-
-  const settled = await runWith({
-    asks: [],
-    versionOpener: copyOpener(changed.at),
-    liveOpener: copyOpener(changed.at),
-    routes: source(changed),
-  });
-  expect(settled.isError).toBe(false);
-  expect(registrations(settled.calls)).toHaveLength(1);
-});
 
 test("register_plan takes the document reference the Dispatch tools take and answers the plan Legion took", async () => {
-  const plan = "8f14e45f-ceea-467f-a0e6-1d8b2f8c9d11";
   const taken = {
     plan: {
       version: 3,
       added: ["b"],
       tasks: [
-        {
-          id: "a",
-          steps: ["implementer", "reviewer"],
-          needs: [],
-          running: [{ kind: "step", place: 2, role: "reviewer" }],
-        },
-        { id: "b", steps: ["implementer", "reviewer"], needs: ["a"] },
+        { id: "a", role: "implementer", agent: "implementer-2", model: "model-a", needs: [] },
+        { id: "b", role: "reviewer", needs: ["a"] },
       ],
     },
   };
-  const board = fakeDispatchFetch({
-    routes: {
+  const { paths, dispatch } = planDispatch(
+    planVersion([
+      planTask("a", { role: "implementer" }),
+      "\n\n",
+      planTask("b", { role: "reviewer", needs: "a" }),
+    ]),
+    {
       "/api/v1/issues/LEGION-209": {
         key: "LEGION-209",
         artifacts: [
           {
-            id: plan,
+            id: PLAN_DOCUMENT,
             slug: "plan-md",
             name: "plan.md",
             kind: "doc",
@@ -1709,41 +1060,36 @@ test("register_plan takes the document reference the Dispatch tools take and ans
           },
         ],
       },
-    },
-  });
+    }
+  );
   const { calls, daemon } = recordingDaemon({ answers: { planRegister: taken } });
   const run = (
     parameters: Record<string, unknown>,
     sessionIssue = "LEGION-208",
     client: () => LegionDaemonClient = daemon
-  ) =>
-    createLegionTool({
-      pi,
-      daemon: client,
-      controllerGrant: noControllerGrant,
-      onUpdateAnswered: () => undefined,
-      handoffReport: noHandoffReport,
-      branchHead: noBranchHead,
-      dispatch: async () =>
-        new DispatchClient(
-          "http://dispatch.test",
-          bearerCredential(DISPATCH_TOKEN),
-          board.fetchImpl
-        ),
-      session: () => claimSession("architect", sessionIssue),
-    }).execute("", { op: "register_plan", ...parameters }, undefined, undefined, context());
+  ) => registerPlan(client, dispatch, parameters, sessionIssue);
 
   await expect(run({ issue: "LEGION-209", artifactId: "plan.md", version: 3 })).resolves.toEqual({
     content: [{ type: "text", text: JSON.stringify(taken) }],
     details: taken,
   });
   await expect(
-    run({ issue: "LEGION-209", artifactId: plan, version: 3 }, "LEGION-209")
+    run({ issue: "LEGION-209", artifactId: PLAN_DOCUMENT, version: 3 }, "LEGION-209")
   ).resolves.toMatchObject({ details: taken });
-  const lookups = board.paths.length;
-  expect(lookups).toBeGreaterThan(0);
-  expect(board.paths.every((path) => path.startsWith("/api/v1/issues/LEGION-209"))).toBe(true);
-  const registration = { grantId: "grant-208", issue: "LEGION-209", artifactId: plan, version: 3 };
+  const lookups = paths.filter((path) => path !== PLAN_VERSION_READ);
+  expect(lookups.length).toBeGreaterThan(0);
+  expect(lookups.every((path) => path.startsWith("/api/v1/issues/LEGION-209"))).toBe(true);
+  expect(paths.filter((path) => path === PLAN_VERSION_READ)).toHaveLength(2);
+  const registration = {
+    grantId: "grant-208",
+    issue: "LEGION-209",
+    artifactId: PLAN_DOCUMENT,
+    version: 3,
+    tasks: [
+      { id: "a", role: "implementer", needs: [] },
+      { id: "b", role: "reviewer", needs: ["a"] },
+    ],
+  };
   expect(calls.filter(([route]) => route === "planRegister")).toEqual([
     ["planRegister", registration],
     ["planRegister", registration],
@@ -1754,9 +1100,11 @@ test("register_plan takes the document reference the Dispatch tools take and ans
     "/legion/v1/plans/register": { status: 200, body: taken },
   });
   await expect(
-    run({ issue: "LEGION-209", artifactId: plan, version: 3 }, "LEGION-209", real.daemon)
+    run({ issue: "LEGION-209", artifactId: PLAN_DOCUMENT, version: 3 }, "LEGION-209", real.daemon)
   ).resolves.toEqual({ content: [{ type: "text", text: JSON.stringify(taken) }], details: taken });
+  expect(real.posted.at(-1)).toEqual(["/legion/v1/plans/register", registration]);
 
+  const read = paths.length;
   const before = calls.length;
   for (const [parameters, text] of [
     [{ artifactId: "plan", version: 1 }, "register_plan requires issue"],
@@ -1781,42 +1129,207 @@ test("register_plan takes the document reference the Dispatch tools take and ans
     });
   }
   expect(calls).toHaveLength(before);
-  expect(board.paths).toHaveLength(lookups);
+  expect(paths).toHaveLength(read);
+});
+
+// If this test fails because it is brittle, delete it.
+test("register_plan sends the daemon each task and role the version's blocks hold, cut at Dispatch's byte offsets", async () => {
+  const roles = path.join(planWork, ".legion", "roles");
+  mkdirSync(roles, { recursive: true });
+  writeFileSync(path.join(roles, "checker.md"), "---\ntype: testing\n---\nCheck the port.\n");
+  const reference = (id: string) => `dispatch://LEGION-209/artifact/plan-md#b-${id}`;
+  const { paths, dispatch } = planDispatch(
+    planVersion([
+      "# Plan — the widget’s port\n\n",
+      {
+        id: "porter",
+        type: "plan_role",
+        attributes: { type: "implementation", model: "model-a" },
+        text: "Port the widget — keep its tests.\nTouch nothing else.",
+      },
+      "\n\n",
+      planTask("spec", { role: "planner" }),
+      "\n\n",
+      {
+        id: "spec-notes",
+        type: "plan_task",
+        attributes: { parent: reference("spec") },
+        text: "Skills: dispatch-writing-specs",
+      },
+      "\n\n",
+      planTask("build", {
+        role: "porter",
+        agent: "porter-1",
+        needs: `spec ${reference("spec-notes")}`,
+        workspace: "worktree",
+        merges: "false",
+      }),
+      "\n\n",
+      planTask("check", {
+        role: "checker",
+        model: "model-b",
+        needs: `${reference("build")}@v3`,
+        attests: "build",
+        pull_request: "https://github.com/acme/widgets/pull/42",
+      }),
+      "\n",
+    ])
+  );
+  const { calls, daemon } = recordingDaemon({});
+
+  const result = await registerPlan(daemon, dispatch, {
+    issue: "LEGION-209",
+    artifactId: PLAN_DOCUMENT,
+    version: 3,
+  });
+
+  expect(result).toEqual({ content: [{ type: "text", text: "{}" }], details: {} });
+  expect(paths).toEqual([PLAN_VERSION_READ]);
+  expect(calls.filter(([route]) => route === "planRegister")).toEqual([
+    [
+      "planRegister",
+      {
+        grantId: "grant-208",
+        issue: "LEGION-209",
+        artifactId: PLAN_DOCUMENT,
+        version: 3,
+        tasks: [
+          { id: "spec", role: "planner", needs: [] },
+          {
+            id: "build",
+            role: "porter",
+            type: "implementation",
+            agent: "porter-1",
+            needs: ["spec"],
+            workspace: "worktree",
+            merges: false,
+          },
+          {
+            id: "check",
+            role: "checker",
+            type: "testing",
+            model: "model-b",
+            needs: ["build"],
+            attests: ["build"],
+            pullRequest: "https://github.com/acme/widgets/pull/42",
+          },
+        ],
+        roles: [
+          {
+            name: "porter",
+            type: "implementation",
+            model: "model-a",
+            prompt: "Port the widget — keep its tests.\nTouch nothing else.",
+          },
+        ],
+      },
+    ],
+  ]);
+});
+
+test("register_plan refuses a plan the daemon could not take before any daemon call, naming the task and the cause", async () => {
+  const build = planTask("build", { role: "implementer" });
+  const check = (attributes: Readonly<Record<string, string>>): PlanBlockPart[] => [
+    build,
+    planTask("check", { role: "checker", ...attributes }),
+  ];
+  const porter: PlanBlockPart = {
+    id: "porter",
+    type: "plan_role",
+    attributes: { type: "implementation" },
+    text: "Port it.",
+  };
+  const refusals: ReadonlyArray<readonly [ReadonlyArray<PlanBlockPart>, string]> = [
+    [check({ needs: "ghost" }), 'task check needs "ghost", which names no task of this plan'],
+    [
+      check({ needs: "dispatch://LEGION-300/artifact/plan-md#b-build" }),
+      "task check needs a task of another issue: dispatch://LEGION-300/artifact/plan-md#b-build",
+    ],
+    [check({ attests: "ghost" }), 'task check attests "ghost", which names no task of this plan'],
+    [[...check({}), planTask("loose", {})], "task loose needs one role"],
+    [
+      check({ steps: "implementer reviewer" }),
+      "task check needs one role without steps or an owner attribute",
+    ],
+    [check({ merges: "yes" }), "task check needs merges to be true or false"],
+    [
+      check({ workspace: "cluster" }),
+      `task check's workspace is "cluster", and a task's workspace is issue, worktree, pod`,
+    ],
+    [[porter], "no plan_task block of it names a role, so it gives Legion no task"],
+  ];
+  const { calls, daemon } = recordingDaemon({});
+  for (const [parts, cause] of refusals) {
+    const { paths, dispatch } = planDispatch(planVersion(parts));
+    const result = await registerPlan(daemon, dispatch, {
+      issue: "LEGION-209",
+      artifactId: PLAN_DOCUMENT,
+      version: 3,
+    });
+    expect(result).toEqual({
+      content: [
+        {
+          type: "text",
+          text: `register_plan refused version 3 of document "${PLAN_DOCUMENT}" on LEGION-209 and sent Legion nothing: ${cause}`,
+        },
+      ],
+      details: {},
+      isError: true,
+    });
+    expect(paths).toEqual([PLAN_VERSION_READ]);
+  }
+  expect(calls).toEqual([]);
+
+  const unconfigured = await registerPlan(daemon, async () => undefined, {
+    issue: "LEGION-209",
+    artifactId: PLAN_DOCUMENT,
+    version: 3,
+  });
+  expect(unconfigured.content).toEqual([
+    {
+      type: "text",
+      text: "register_plan cannot give Legion the plan of LEGION-209: this pane has no Dispatch configured, where the tool reads the plan's blocks",
+    },
+  ]);
+  expect(calls).toEqual([]);
+
+  const remedied = planDispatch(
+    planVersion(check({ needs: "build", attests: "build", merges: "true", workspace: "pod" }))
+  );
+  await registerPlan(daemon, remedied.dispatch, {
+    issue: "LEGION-209",
+    artifactId: PLAN_DOCUMENT,
+    version: 3,
+  });
+  expect(calls.map(([route]) => route)).toEqual(["grant", "planRegister"]);
+  expect(calls[1]?.[1]).toMatchObject({
+    tasks: [
+      { id: "build", role: "implementer", needs: [] },
+      { id: "check", needs: ["build"], attests: ["build"], merges: true, workspace: "pod" },
+    ],
+  });
 });
 
 // If this test fails because it is brittle, delete it.
 test("register_plan passes on the daemon's refusal of a plan with its code and every reason", async () => {
   const refusal = Object.assign(
     new Error(
-      "POST /legion/v1/plans/register failed with 409 PLAN_REFUSED: Legion refused this plan and recorded nothing: step 2 of task a names the role prober, which neither Legion, the plan nor the repository's .legion/roles defines."
+      "POST /legion/v1/plans/register failed with 409 PLAN_REFUSED: Legion refused this plan and recorded nothing: task build's needs differ from its block in version 3 of the plan document: the block holds [spec], the plan holds [port spec]"
     ),
     { code: "PLAN_REFUSED" }
   );
   const { daemon } = recordingDaemon({ answers: { planRegister: refusal } });
-  const result = await createLegionTool({
-    pi,
-    daemon,
-    controllerGrant: noControllerGrant,
-    onUpdateAnswered: () => undefined,
-    handoffReport: noHandoffReport,
-    branchHead: noBranchHead,
-    dispatch: noDispatch,
-    session: () => claimSession("architect"),
-  }).execute(
-    "",
-    {
-      op: "register_plan",
-      issue: "LEGION-208",
-      artifactId: "8f14e45f-ceea-467f-a0e6-1d8b2f8c9d11",
-      version: 2,
-    },
-    undefined,
-    undefined,
-    context()
-  );
+  const { dispatch } = planDispatch(planVersion([planTask("build", { role: "implementer" })]));
+  const result = await registerPlan(daemon, dispatch, {
+    issue: "LEGION-208",
+    artifactId: PLAN_DOCUMENT,
+    version: 3,
+  });
   expect(result.isError).toBe(true);
   expect(JSON.stringify(result.content)).toContain("409 PLAN_REFUSED");
-  expect(JSON.stringify(result.content)).toContain("step 2 of task a names the role prober");
+  expect(JSON.stringify(result.content)).toContain(
+    "task build's needs differ from its block in version 3 of the plan document"
+  );
 });
 
 test("stop_task stops the task its block names, and is the architect's alone", async () => {
@@ -3768,7 +3281,6 @@ test("an architect's operation set is the tree's operations and none of the agen
       if (!refused) available.push(op);
     }
     expect(available).toEqual([
-      "register_gate",
       "register_plan",
       "stop_task",
       "release_children",

@@ -2,11 +2,9 @@ package api
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -17,7 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
-	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -126,37 +123,10 @@ func decodeRigPlanRequest(data []byte) (rigPlanRequest, error) {
 	return req, nil
 }
 
-func rolesDirReader(dir string) func(context.Context, string, []string) ([]plan.PlanRole, map[string]plan.Refusal, error) {
-	return func(_ context.Context, _ string, names []string) ([]plan.PlanRole, map[string]plan.Refusal, error) {
-		var defined []plan.PlanRole
-		refused := map[string]plan.Refusal{}
-		for _, name := range names {
-			text, err := os.ReadFile(filepath.Join(dir, name+".md"))
-			switch {
-			case errors.Is(err, fs.ErrNotExist):
-				continue
-			case err != nil:
-				return nil, nil, err
-			}
-			role, err := prompts.ParseRepositoryRoleDefinition(name, string(text))
-			if err != nil {
-				refused[name] = plan.Refusal{Reason: fmt.Sprintf("the file .legion/roles/%s.md defines no role: %v.", name, err)}
-				continue
-			}
-			defined = append(defined, role)
-		}
-		return defined, refused, nil
-	}
-}
-
 func rigPlanCheck(t *testing.T, req rigPlanRequest) rigPlanAnswer {
 	t.Helper()
-	var withRoles func(*Options)
-	if req.RolesDir != "" {
-		withRoles = func(o *Options) { o.RepositoryRoles = rolesDirReader(req.RolesDir) }
-	}
-	h, _, _ := newWorkflowHarnessWith(t, workflow.Config{Project: testProject, Repositories: testRepositories,
-		Deployment: plan.Deployment{Roles: plan.BuiltinRoles()}}, withRoles)
+	h, _, _ := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
+		Deployment: plan.Deployment{Roles: plan.BuiltinRoles()}})
 	const root = "LEGION-208"
 	seedIssueAt(t, h, root, phase.Admitted)
 	h.handoffs.documents = map[string]string{req.ArtifactID: root}

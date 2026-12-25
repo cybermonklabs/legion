@@ -3,6 +3,9 @@ import { readFileSync } from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import type { LegionRole } from "@legion/contracts";
+import { bearerCredential } from "@legion/envoy-client/bearer";
+import { DispatchClient } from "@legion/envoy-client/dispatch-http";
+import { fakeDispatchFetch } from "@legion/envoy-client/test/fake-dispatch";
 import { createLegionDaemonClient, type LegionDaemonClient } from "@legion/pi-shared/daemon-client";
 import type { PiApi, RegisteredTool, SessionContext } from "@legion/pi-shared/pi-types";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
@@ -72,7 +75,6 @@ function liveDaemon(refuse?: { path: string; status: number; body: object }) {
         "/legion/v1/grants": "grant.json",
         "/legion/v1/handoff/complete": "handoff-complete.json",
         "/legion/v1/signoff": "signoff.json",
-        "/legion/v1/gates/register": "gate-register.json",
         "/legion/v1/plans/register": "plan-register.json",
         "/legion/v1/tasks/stop": "task-stop.json",
       }[route];
@@ -126,7 +128,10 @@ function toolFor(
   role: LegionRole,
   client: LegionDaemonClient,
   clock: { readonly now: () => number; readonly sleep: (ms: number) => Promise<void> },
-  tree = role === "architect" ? "LEGION-207" : "LEGION-208"
+  tree = role === "architect" ? "LEGION-207" : "LEGION-208",
+  dispatch: () => Promise<DispatchClient> = async () => {
+    throw new Error("no Dispatch read expected");
+  }
 ) {
   return createLegionTool({
     pi,
@@ -151,9 +156,7 @@ function toolFor(
     onUpdateAnswered: () => undefined,
     handoffReport: async () => ({ commit: COMMIT, report: REPORT }),
     branchHead: async () => "",
-    dispatch: async () => {
-      throw new Error("no Dispatch read expected");
-    },
+    dispatch,
     restartClock: { now: clock.now, sleep: clock.sleep },
   });
 }
@@ -247,28 +250,33 @@ test("the daemon's own 502 or 503, which carries its code, is its answer and is 
   expect(updates).toEqual([]);
 });
 
-test("register_gate waits out a restarting daemon", async () => {
-  const live = liveDaemon();
-  const clock = virtualClock();
-  const client = restartingClient(live.url, refusingOrigin(), 2);
-  const tool = toolFor("architect", client, clock, "LEGION-208");
-
-  const { result, updates } = await run(tool, {
-    op: "register_gate",
-    issue: "LEGION-208",
-    artifactId: "d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093",
-    version: 1,
-  });
-
-  expect(result).toEqual({ content: [{ type: "text", text: "{}" }], details: {} });
-  expect(live.answered).toEqual(["/legion/v1/grants", "/legion/v1/gates/register"]);
-  expect(clock.waits).toEqual([500, 1000]);
-  expect(updates).toHaveLength(1);
-});
-
 // If this test fails because it is brittle, delete it.
 test("register_plan and stop_task wait out a restarting daemon", async () => {
   const plan = "8f14e45f-ceea-467f-a0e6-1d8b2f8c9d11";
+  const markdown = ':::plan_task{#a role="implementer"}\nShip it.\n:::';
+  const board = fakeDispatchFetch({
+    routes: {
+      [`/api/v1/artifacts/${plan}/versions/4`]: {
+        number: 4,
+        markdown,
+        blocks: [
+          {
+            id: "a",
+            type: "plan_task",
+            from: 0,
+            to: new TextEncoder().encode(markdown).length,
+            attributes: [{ name: "role", value: "implementer", kind: "string" }],
+          },
+        ],
+      },
+    },
+  });
+  const dispatch = async () =>
+    new DispatchClient(
+      "http://dispatch.test",
+      bearerCredential(fixtureSecret("dispatch")),
+      board.fetchImpl
+    );
   for (const [parameters, route, answer] of [
     [
       { op: "register_plan", issue: "LEGION-209", artifactId: plan, version: 4 },
@@ -284,7 +292,7 @@ test("register_plan and stop_task wait out a restarting daemon", async () => {
     const live = liveDaemon();
     const clock = virtualClock();
     const client = restartingClient(live.url, refusingOrigin(), 2);
-    const tool = toolFor("architect", client, clock, "LEGION-208");
+    const tool = toolFor("architect", client, clock, "LEGION-208", dispatch);
 
     const { result, updates } = await run(tool, parameters);
 
@@ -294,6 +302,7 @@ test("register_plan and stop_task wait out a restarting daemon", async () => {
     expect(clock.waits).toEqual([500, 1000]);
     expect(updates).toHaveLength(1);
   }
+  expect(board.paths).toEqual([`/api/v1/artifacts/${plan}/versions/4?blocks=true`]);
 });
 
 // If this test fails because it is brittle, delete it.

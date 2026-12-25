@@ -178,75 +178,6 @@ func (r *repositoryRoles) read(ctx context.Context, repo ghrepo.Repository, bran
 	return file.role, err
 }
 
-func (r *repositoryRoles) definitions(ctx context.Context, repo ghrepo.Repository, branch string, names []string) ([]stepplan.PlanRole, map[string]stepplan.Refusal, error) {
-	ctx = githubrate.WithCaller(ctx, callerRoleFile)
-	github, err := r.readClient(ctx, repo)
-	if err != nil {
-		return nil, nil, err
-	}
-	paths := make([]string, len(names))
-	for i, name := range names {
-		paths[i] = repositoryRolePath(claim.Role(name))
-	}
-	commit := r.knownHead(repo, branch)
-	if commit == "" {
-		if commit, err = r.readCurrentHead(ctx, github, repo, branch); err != nil {
-			return nil, nil, fmt.Errorf("read %s of %s: %w", strings.Join(paths, ", "), repo, err)
-		}
-		r.learnHead(repo, branch, commit)
-	}
-	listing, err := r.listRoleFilesAt(ctx, github, repo, branch, commit)
-	switch {
-	case err != nil:
-		return nil, nil, fmt.Errorf("read %s of %s: %w", strings.Join(paths, ", "), repo, err)
-	case listing.unsure:
-		return nil, nil, fmt.Errorf("read %s of %s at %s: GitHub's 404 for %s says neither that the commit holds no such directory nor that GitHub knows no such commit",
-			strings.Join(paths, ", "), repo, commit, repositoryRolesDir)
-	}
-	var defined []stepplan.PlanRole
-	refused := map[string]stepplan.Refusal{}
-	for _, name := range names {
-		role := claim.Role(name)
-		size, listed := listing.sizes[role]
-		switch {
-		case !listed && !listing.full:
-			continue
-		case size > prompts.MostRoleFileBytes:
-			refused[name] = stepplan.Refusal{Reason: fmt.Sprintf("%s of %s at %s defines no role: it is %d bytes, more than the %d a role file may hold.",
-				repositoryRolePath(role), repo, commit, size, prompts.MostRoleFileBytes)}
-			continue
-		}
-		text, err := r.readRoleFileAt(ctx, github, role, commit)
-		_, is404 := roleFileNotFound(err)
-		switch {
-		case roleFileMissing(err):
-			continue
-		case commitUnknown(err):
-			r.forgetHead(repo, branch, commit)
-			return nil, nil, fmt.Errorf("read %s of %s at %s: GitHub answered that it knows no such commit, which may be one it does not serve yet",
-				repositoryRolePath(role), repo, commit)
-		case is404:
-			return nil, nil, fmt.Errorf("read %s of %s at %s: GitHub's 404 says neither that the commit holds no such file nor that GitHub knows no such commit",
-				repositoryRolePath(role), repo, commit)
-		case errors.Is(err, errRoleFileTooLarge):
-		case err != nil:
-			return nil, nil, fmt.Errorf("read %s of %s at %s: %w", repositoryRolePath(role), repo, commit, err)
-		case text == "":
-			continue
-		}
-		var definition stepplan.PlanRole
-		if err == nil {
-			definition, err = prompts.ParseRepositoryRoleDefinition(name, text)
-		}
-		if err != nil {
-			refused[name] = stepplan.Refusal{Reason: fmt.Sprintf("%s of %s at %s defines no role: %v.", repositoryRolePath(role), repo, commit, err)}
-			continue
-		}
-		defined = append(defined, definition)
-	}
-	return defined, refused, nil
-}
-
 func (r *repositoryRoles) readClient(ctx context.Context, repo ghrepo.Repository) (githubrest.Client, error) {
 	served := r.repos.serving(repo)
 	lease, err := r.tokens.ReadToken(ctx, appauth.Implement, served.Owner())
@@ -254,16 +185,6 @@ func (r *repositoryRoles) readClient(ctx context.Context, repo ghrepo.Repository
 		return githubrest.Client{}, fmt.Errorf("mint the implement App's read token for %s: %w", served.Owner(), err)
 	}
 	return githubrest.Client{Token: lease.Token, API: githubrest.RepositoryAPI(r.githubAPI, served)}, nil
-}
-
-func (w *workflowRuntime) repositoryRoleDefinitions() func(ctx context.Context, issue string, names []string) ([]stepplan.PlanRole, map[string]stepplan.Refusal, error) {
-	return func(ctx context.Context, issue string, names []string) ([]stepplan.PlanRole, map[string]stepplan.Refusal, error) {
-		repo, branch, err := w.issueRepository(ctx, issue)
-		if err != nil {
-			return nil, nil, err
-		}
-		return w.roleFiles.definitions(ctx, repo, branch, names)
-	}
 }
 
 func (r *repositoryRoles) definedRoles(ctx context.Context, repo ghrepo.Repository, branch string) ([]stepplan.PlanRole, error) {

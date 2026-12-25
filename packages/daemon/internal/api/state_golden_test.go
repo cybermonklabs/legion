@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/pause"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -716,14 +715,9 @@ func TestTask310RouteGoldens(t *testing.T) {
 
 func TestOwnerPlanRouteGoldens(t *testing.T) {
 	t.Parallel()
-	golden(t, "plan-register.json", PlanRegisterResponse{Plan: registeredPlan(plan.Plan{
-		ArtifactID: "8f14e45f-ceea-467f-a0e6-1d8b2f8c9d11",
-		Version:    4,
-		Tasks: []plan.Task{{
-			ID:    "a",
-			Steps: []plan.Step{{Role: "implementer"}, {Role: "reviewer"}},
-		}},
-	}, []record.RunningStep{{Task: "a", Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}, Role: claim.RoleImplementer}}, []string{"a"})})
+	golden(t, "plan-register.json", PlanRegisterResponse{Plan: RegisteredPlan{Version: 4, Added: &[]string{"a"}, Tasks: []RegisteredTask{
+		{ID: "a", Role: "implementer", Agent: "builder", Model: "model-a", Needs: &[]string{}},
+	}}})
 	golden(t, "task-stop.json", EmptyResponse{})
 }
 

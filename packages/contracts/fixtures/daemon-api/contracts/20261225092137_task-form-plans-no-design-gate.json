@@ -1,0 +1,54 @@
+{
+  "answers": [
+    {
+      "answer": "plan-register",
+      "addKeyPaths": [
+        "plan.tasks.*.agent",
+        "plan.tasks.*.model",
+        "plan.tasks.*.role"
+      ],
+      "removeKeyPaths": [
+        "plan.tasks.*.running",
+        "plan.tasks.*.running.*",
+        "plan.tasks.*.running.*.kind",
+        "plan.tasks.*.running.*.place",
+        "plan.tasks.*.running.*.role",
+        "plan.tasks.*.steps",
+        "plan.tasks.*.steps.*"
+      ]
+    }
+  ],
+  "routes": [
+    {
+      "route": "POST /legion/v1/gates/register",
+      "change": "remove"
+    },
+    {
+      "route": "POST /legion/v1/plans/register",
+      "addFieldPaths": [
+        "roles",
+        "roles.*",
+        "roles.*.model",
+        "roles.*.name",
+        "roles.*.prompt",
+        "roles.*.type",
+        "tasks",
+        "tasks.*",
+        "tasks.*.agent",
+        "tasks.*.attests",
+        "tasks.*.attests.*",
+        "tasks.*.id",
+        "tasks.*.merges",
+        "tasks.*.model",
+        "tasks.*.needs",
+        "tasks.*.needs.*",
+        "tasks.*.pullRequest",
+        "tasks.*.role",
+        "tasks.*.type",
+        "tasks.*.workspace"
+      ]
+    }
+  ],
+  "answerRows": [],
+  "enumeratedRows": []
+}

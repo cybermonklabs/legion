@@ -208,6 +208,8 @@ export interface ArtifactFileVersion {
   readonly bytes: Uint8Array;
 }
 
+export type ArtifactVersionBlocks = ArtifactVersionText & { readonly blocks: ArtifactBlock[] };
+
 export type RouteAnswer =
   | { readonly status: number; readonly payload: unknown }
   | { readonly status: number; readonly body: Uint8Array; readonly type: string | undefined };
@@ -2269,6 +2271,14 @@ export class DispatchClient {
     return version === undefined
       ? this.#liveText(id, undefined, read)
       : this.#read(["api", "v1", "artifacts", id, "versions", String(version)], undefined, read);
+  }
+
+  async docVersionBlocks(id: string, version: number): Promise<ArtifactVersionBlocks> {
+    return this.#read(
+      ["api", "v1", "artifacts", id, "versions", String(version)],
+      { blocks: true },
+      {}
+    );
   }
 
   async specForm(id: string, version?: number): Promise<SpecFormRead> {

@@ -15,7 +15,7 @@ func TestTaskCutoverKeepsAnOwnerPlanSelectedBeforeAStaleDefaultWrite(t *testing.
 		t.Fatalf("planless issue already has selected work: %+v", before)
 	}
 
-	document := createIssueDocument(t, rig.handler, rig.issue.Key, "plan.md", ":::plan_task{#audit}\nCheck the report.\n:::\n")
+	document := createIssueDocument(t, rig.handler, rig.issue.Key, "plan.md", ":::plan_task{#audit role=\"tester\"}\nCheck the report.\n:::\n")
 	ownerID := uuid.NewString()
 	selected := decodeBody[model.PlanRecord](t, wantStatus(t, "select the architect's plan",
 		rig.call(t, http.MethodPut, "/plans/"+ownerID, rig.daemon, map[string]any{

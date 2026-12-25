@@ -18,7 +18,9 @@ import (
 func TestGeneratedMergerAndRetroUseOrdinaryTaskCustody(t *testing.T) {
 	rig := newTaskWorkflowRig(t)
 	f := taskSettlementFixture{taskWorkflowRig: rig, team: uuid.NewString()}
-	doc := createIssueDocument(t, rig.handler, rig.issue.Key, "plan.md", ":::plan_task{#work}\nImplement the change.\n:::\n\n:::plan_task{#review}\nReview the change.\n:::\n")
+	workBlock := "dispatch://" + rig.issue.Key + "/artifact/plan-md#b-work"
+	doc := createIssueDocument(t, rig.handler, rig.issue.Key, "plan.md", ":::plan_task{#work role=\"implementer\" merges=\"true\"}\nImplement the change.\n:::\n\n"+
+		":::plan_task{#review role=\"reviewer\" attests=\""+workBlock+"\"}\nReview the change.\n:::\n")
 	planID := uuid.NewString()
 	selectPlan := func(version int) model.PlanRecord {
 		t.Helper()

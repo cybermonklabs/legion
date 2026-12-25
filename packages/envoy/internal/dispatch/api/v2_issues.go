@@ -1316,7 +1316,7 @@ func planHeld(sent planRecordInput, stored workflowstore.Plan) planRecordInput {
 				ID: task.ID, BlockID: task.BlockID, Steps: task.Steps, Needs: task.Needs,
 				Attesters: task.Attesters, Role: task.Role, Type: task.Type, Agent: task.Agent, Model: task.Model,
 				Attests: task.Attests, Workspace: task.Workspace, Merges: task.Merges,
-				Repository: task.Repository, PullRequest: task.PullRequest,
+				Repository: task.Repository, PullRequest: task.PullRequest, RolePrompt: task.RolePrompt,
 			}
 		}
 	}

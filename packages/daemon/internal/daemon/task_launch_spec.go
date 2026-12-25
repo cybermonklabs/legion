@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"slices"
@@ -33,6 +34,7 @@ func taskLaunchFrom(ctx context.Context) (taskLaunchSpec, bool) {
 }
 
 func (s specs) resolveTaskRole(ctx context.Context, c supervise.Claim, task taskLaunchSpec, repo ghrepo.Repository, branch string) (claimRole, error) {
+	stated := stepplan.Type(task.Definition.Type)
 	var read planRoleReader
 	if d := task.Definition; d.RolePrompt != nil && d.Role == string(c.Role) && !stepplan.IsLegionName(d.Role) {
 		read = func(context.Context, string, claim.Role) (record.PlanRole, bool, error) {
@@ -46,7 +48,7 @@ func (s specs) resolveTaskRole(ctx context.Context, c supervise.Claim, task task
 		read = func(_ context.Context, _ string, name claim.Role) (record.PlanRole, bool, error) {
 			for _, definition := range roles {
 				if definition.Name == string(name) {
-					return record.PlanRole{Role: string(name), Type: definition.Type, Model: definition.Model, Prompt: definition.Prompt}, true, nil
+					return record.PlanRole{Role: string(name), Type: cmp.Or(stated, definition.Type), Model: definition.Model, Prompt: definition.Prompt}, true, nil
 				}
 			}
 			return record.PlanRole{}, false, nil

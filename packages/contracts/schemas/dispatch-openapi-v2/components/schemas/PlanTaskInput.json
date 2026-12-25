@@ -48,6 +48,9 @@
     "role": {
       "type": "string"
     },
+    "role_prompt": {
+      "type": "string"
+    },
     "steps": {
       "items": {
         "type": "string"

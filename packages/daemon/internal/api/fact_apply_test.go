@@ -218,16 +218,12 @@ func TestEveryAgentRouteWaitsForItsStreamWhereTheRecordNamesItTheAgentOfARun(t *
 		"POST /legion/v1/phase/retry":    {none: "a removed route's refusal; " + noFact},
 		"POST /legion/v1/gates/register": {none: "a removed route's refusal; " + noFact},
 		"POST /legion/v1/plans/register": {waits: func(t *testing.T, r *awaitRig) []agentRequest {
-			r.statuses.documents = map[string]string{planDoc: "LEGION-208"}
-			r.statuses.approvals = map[string]dispatch.Approval{planDoc: {LatestVersion: 9}}
-			r.statuses.plans = map[string]dispatch.DocumentVersion{}
-			r.statuses.givePlan(planDoc, 9, taskBlock("a", "implementer reviewer"))
 			seedTree(t, r.h, "LEGION-208")
 			setIssue(t, r.h, "LEGION-208", func(issue *record.Issue) { issue.Phase = phase.Accepting })
 			architect := newLiveClaim(t, r.h, "LEGION-208", claim.RoleArchitect)
 			r.runs(t, "LEGION-208", acceptingPlace, architect.token)
 			return []agentRequest{{architect.token, func() *httptest.ResponseRecorder {
-				return registerPlan(r.h, architect.grant(t), "LEGION-208", planDoc, 9)
+				return registerTaskForm(r.h, architect.grant(t), 9, []map[string]any{{"id": "a", "role": "implementer", "needs": []string{}}})
 			}}}
 		}},
 		"POST /legion/v1/tasks/stop": {waits: func(t *testing.T, r *awaitRig) []agentRequest {

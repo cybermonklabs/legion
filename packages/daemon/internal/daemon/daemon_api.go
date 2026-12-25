@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/issuelock"
-	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -61,7 +60,6 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	var claimTasks api.ClaimTaskReader
 	var completions workflowcore.CompletionRunner
 	var workingCopyArg func(record.Issue, string) string
-	var repositoryRoles func(ctx context.Context, issue string, names []string) ([]stepplan.PlanRole, map[string]stepplan.Refusal, error)
 	if workflow != nil {
 		catchUps = workflow.catchUps
 		records, handlers, client, tokens, grants = workflow.records, workflow.handlers, workflow.dispatch, workflow.apps, workflow.grants
@@ -94,7 +92,6 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		acceptance, issueLocks, completions = workflow.engine, workflow.issueLocks, workflow.runner
 		claimTasks = workflow.engine
 		workingCopyArg = workflow.engine.WorkingCopyArg
-		repositoryRoles = workflow.repositoryRoleDefinitions()
 	}
 	var keeper *controllerKeeper
 	if cfg.ControllerLaunch == config.ControllerLaunchDaemon {
@@ -132,7 +129,6 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		Controller:              st,
 		Deployment:              cfg.Deployment(),
 		ProductionCheckRole:     new(string(cfg.Projects[cfg.Project].ProductionCheck)),
-		RepositoryRoles:         repositoryRoles,
 		ControllerRepository:    p.controllerRepository,
 		ControllerSkills:        p.controllerSkills,
 		ControllerLaunched:      keeper != nil,

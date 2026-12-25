@@ -622,6 +622,37 @@ describe("DispatchClient", () => {
       ["/api/v1/artifacts/artifact-1/versions/1", null],
     ]);
   });
+  test("reads one version with its blocks from the version route, asking for blocks", async () => {
+    const blocks = [
+      {
+        id: "a",
+        type: "plan_task",
+        from: 0,
+        to: 20,
+        token: "sha256:a",
+        references: { asks: 0, comments: 0 },
+      },
+    ];
+    const { fetchImpl, requests } = fakeFetch([
+      jsonResponse({ number: 3, markdown: ":::plan_task{#a}\n:::", blocks }),
+    ]);
+    const client = new DispatchClient(
+      "http://dispatch.test/",
+      bearerCredential("secret"),
+      fetchImpl
+    );
+
+    const version = await client.docVersionBlocks("artifact-1", 3);
+
+    expect(version.blocks).toEqual(blocks);
+    expect(
+      requests.map((request) => [
+        request.init.method,
+        new URL(request.url).pathname + new URL(request.url).search,
+        new Headers(request.init.headers).get(DISPATCH_ASKS_HEADER),
+      ])
+    ).toEqual([["GET", "/api/v1/artifacts/artifact-1/versions/3?blocks=true", null]]);
+  });
   test("keeps Dispatch-Asks and reads asks across a waited-out refusal", async () => {
     const asks = [
       { block_id: "q1", state: "answered" as const, answered_by: "alice", answer: "Ship." },

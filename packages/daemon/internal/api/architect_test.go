@@ -192,11 +192,6 @@ func (r *statusRecorder) versionRead(artifactID string, version int) (dispatch.D
 	return document, nil
 }
 
-func (r *statusRecorder) PlanDocument(_ context.Context, artifactID string, version int) (dispatch.DocumentVersion, error) {
-	r.reads = append(r.reads, "plan:"+planVersion(artifactID, version))
-	return r.versionRead(artifactID, version)
-}
-
 func (r *statusRecorder) ListIssues(context.Context, string, []string) ([]dispatch.IssueSummary, error) {
 	r.reads = append(r.reads, "listing")
 	if r.listFails != nil {

@@ -39,7 +39,6 @@ type Client interface {
 	IssueEvent(ctx context.Context, key string, id int64) (json.RawMessage, bool, error)
 	ProjectEvent(ctx context.Context, project string, id int64) (json.RawMessage, bool, error)
 	Approval(ctx context.Context, artifactID string) (Approval, error)
-	PlanDocument(ctx context.Context, artifactID string, version int) (DocumentVersion, error)
 	WriteHandoff(ctx context.Context, write HandoffWrite) (Handoff, error)
 	PutRoleHolders(ctx context.Context, key string, holders []RoleHolder) error
 	PutStep(ctx context.Context, key, id string, write StepWrite) error

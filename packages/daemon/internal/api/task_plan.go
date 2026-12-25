@@ -1,7 +1,9 @@
 package api
 
 import (
+	"cmp"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -13,17 +15,18 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 )
 
-func (s *server) registerTaskPlan(w http.ResponseWriter, r *http.Request, issue string, generation uint64, given plan.Plan) {
+func (s *server) registerTaskPlan(w http.ResponseWriter, r *http.Request, generation uint64, req PlanRegisterRequest) {
 	client, ok := s.dispatch.(dispatch.TaskPlanClient)
 	if !ok {
 		s.writeFailure(w, r, http.StatusBadGateway, "DISPATCH_UNAVAILABLE", "Dispatch cannot register the task plan")
 		return
 	}
-	tasks, refusals := s.authoredTasks(given)
+	tasks, refusals := s.requestedTasks(req)
 	if len(refusals) != 0 {
 		s.writeRefusal(w, r, intake.PlanRefused(refusals))
 		return
 	}
+	issue := req.Issue
 	current, err := client.WorkflowSnapshot(r.Context(), issue)
 	if err != nil {
 		s.refuseDispatchRead(w, r, issue, registerPlanRoute)
@@ -39,7 +42,7 @@ func (s *server) registerTaskPlan(w http.ResponseWriter, r *http.Request, issue 
 	selected, err := client.PutTaskPlan(r.Context(), issue, id, dispatch.TaskPlanWrite{
 		Generation: generation, Source: "owner", Group: group, Tasks: tasks,
 		ProductionCheckRole: s.productionCheckRole,
-		PlanDocument:        &dispatch.PlanDocument{ArtifactID: given.ArtifactID, Version: given.Version},
+		PlanDocument:        &dispatch.PlanDocument{ArtifactID: req.ArtifactID, Version: req.Version},
 	})
 	if err != nil {
 		var refusal *dispatch.Error
@@ -51,7 +54,7 @@ func (s *server) registerTaskPlan(w http.ResponseWriter, r *http.Request, issue 
 		s.writeFailure(w, r, http.StatusBadGateway, "DISPATCH_UNAVAILABLE", "Dispatch did not confirm the task plan selection")
 		return
 	}
-	if selected.ArtifactID == nil || *selected.ArtifactID != given.ArtifactID || selected.Version == nil || *selected.Version != given.Version {
+	if selected.ArtifactID == nil || *selected.ArtifactID != req.ArtifactID || selected.Version == nil || *selected.Version != req.Version {
 		s.writeRefusal(w, r, intake.PlanRefused([]plan.Refusal{{Reason: "Dispatch selected another document version."}}))
 		return
 	}
@@ -61,12 +64,18 @@ func (s *server) registerTaskPlan(w http.ResponseWriter, r *http.Request, issue 
 			had[task.BlockID] = true
 		}
 	}
-	registered := RegisteredPlan{Version: given.Version, Tasks: make([]RegisteredTask, 0, len(selected.Tasks))}
+	running := make(map[string]bool)
+	for _, slot := range current.Tasks {
+		if slot.TeamRun != "" && slot.ClosedAt == nil && !slot.Cancelled {
+			running[slot.Key] = true
+		}
+	}
+	registered := RegisteredPlan{Version: req.Version, Tasks: make([]RegisteredTask, 0, len(selected.Tasks))}
 	added := make([]string, 0)
 	for _, task := range selected.Tasks {
 		needs := task.Needs
 		registered.Tasks = append(registered.Tasks, RegisteredTask{
-			ID: task.ID, Role: task.Role, Agent: task.Agent, Model: task.Model, Steps: []string{}, Needs: &needs,
+			ID: task.ID, Role: task.Role, Agent: task.Agent, Model: task.Model, Needs: &needs, running: running[task.BlockID],
 		})
 		if !had[task.BlockID] {
 			added = append(added, task.ID)
@@ -76,60 +85,53 @@ func (s *server) registerTaskPlan(w http.ResponseWriter, r *http.Request, issue 
 	s.writeAnswer(w, r, AnswerPlanRegister, http.StatusOK, PlanRegisterResponse{Plan: registered})
 }
 
-func (s *server) readImportedPlan(w http.ResponseWriter, r *http.Request, issue string, given plan.Plan) {
-	client, ok := s.dispatch.(dispatch.TaskPlanClient)
-	if !ok {
-		s.refuseDispatchRead(w, r, issue, registerPlanRoute)
-		return
+func (s *server) requestedTasks(req PlanRegisterRequest) ([]dispatch.WorkflowTask, []plan.Refusal) {
+	defined := plan.Plan{Roles: make([]plan.PlanRole, len(req.Roles))}
+	prompts := make(map[string]string, len(req.Roles))
+	for i, role := range req.Roles {
+		defined.Roles[i] = plan.PlanRole{Name: role.Name, Type: plan.Type(role.Type), Model: role.Model, Prompt: role.Prompt}
+		if plan.SourceOf(role.Name, true) == plan.SourcePlan {
+			prompts[role.Name] = role.Prompt
+		}
 	}
-	current, err := client.WorkflowSnapshot(r.Context(), issue)
-	if err != nil {
-		s.refuseDispatchRead(w, r, issue, registerPlanRoute)
-		return
-	}
-	if selected := current.Plan; selected != nil && selected.ArtifactID != nil && *selected.ArtifactID == given.ArtifactID &&
-		selected.Version != nil && *selected.Version == given.Version {
-		s.writeAnswer(w, r, AnswerPlanRegister, http.StatusOK, PlanRegisterResponse{Plan: registeredPlan(given, nil, []string{})})
-		return
-	}
-	s.writeRefusal(w, r, intake.PlanRefused([]plan.Refusal{{Reason: "Give each runnable task one role and name its prerequisites in needs."}}))
-}
-
-func (s *server) authoredTasks(given plan.Plan) ([]dispatch.WorkflowTask, []plan.Refusal) {
-	roles := plan.RolesOf(given, s.deployment)
-	tasks := make([]dispatch.WorkflowTask, 0, len(given.Tasks))
+	roles := plan.RolesOf(defined, s.deployment)
+	tasks := make([]dispatch.WorkflowTask, 0, len(req.Tasks))
 	var refusals []plan.Refusal
-	for _, authored := range given.Tasks {
-		task, err := s.authoredTask(authored, roles)
+	refuse := func(task, reason string) {
+		if len(refusals) < plan.MostReasons {
+			refusals = append(refusals, plan.Refusal{Task: task, Reason: reason})
+		}
+	}
+	agents := make(map[string]dispatch.WorkflowTask)
+	for _, requested := range req.Tasks {
+		task, err := requestedTask(requested, roles, prompts)
 		if err != nil {
-			if len(refusals) < plan.MostReasons {
-				refusals = append(refusals, plan.Refusal{Task: authored.ID, Reason: err.Error()})
-			}
+			refuse(requested.ID, err.Error())
 			continue
+		}
+		if held, shared := agents[task.Agent]; task.Agent != "" && shared && held.Model != "" && task.Model != "" && held.Model != task.Model {
+			refuse(task.ID, fmt.Sprintf("tasks %s and %s name the agent %s on the models %s and %s, and one agent runs on one model",
+				held.ID, task.ID, task.Agent, held.Model, task.Model))
+			continue
+		}
+		if task.Agent != "" && task.Model != "" {
+			agents[task.Agent] = task
 		}
 		tasks = append(tasks, task)
 	}
 	return tasks, refusals
 }
 
-func (s *server) authoredTask(task plan.Task, roles map[string]plan.RoleDef) (dispatch.WorkflowTask, error) {
-	input := task.Authored
-	if input == nil || task.BlockID == "" {
-		return dispatch.WorkflowTask{}, errors.New("a runnable task needs one role and a stable document block identity")
+func requestedTask(task PlanTaskRequest, roles map[string]plan.RoleDef, prompts map[string]string) (dispatch.WorkflowTask, error) {
+	if task.ID == "" || task.Role == "" {
+		return dispatch.WorkflowTask{}, errors.New("a runnable task needs an id and one role")
 	}
-	if task.MissingParent != "" || len(task.Unresolved) != 0 || len(task.OutsideIssue) != 0 {
-		return dispatch.WorkflowTask{}, errors.New("a task names a prerequisite or parent outside its selected plan")
-	}
-	definition := roles[input.Role]
-	typ := string(definition.Type)
-	if input.Role == "joiner" {
+	definition := roles[task.Role]
+	typ := cmp.Or(task.Type, string(definition.Type))
+	if task.Role == "joiner" {
 		typ = "joining"
 	}
-	model := input.Model
-	if model == "" {
-		model = definition.Model
-	}
-	repository, number, err := authoredPullRequest(input.PullRequest)
+	repository, number, err := authoredPullRequest(task.PullRequest)
 	if err != nil {
 		return dispatch.WorkflowTask{}, err
 	}
@@ -137,10 +139,14 @@ func (s *server) authoredTask(task plan.Task, roles map[string]plan.RoleDef) (di
 	if needs == nil {
 		needs = []string{}
 	}
+	var prompt *string
+	if text, planned := prompts[task.Role]; planned {
+		prompt = &text
+	}
 	return dispatch.WorkflowTask{
-		ID: task.ID, BlockID: task.BlockID, Role: input.Role, Type: typ, Agent: input.Agent, Model: model,
-		Attests: input.Attests, Needs: needs, Workspace: input.Workspace, Merges: input.Merge,
-		Repository: repository, PullRequest: number,
+		ID: task.ID, Role: task.Role, Type: typ, Agent: task.Agent, Model: cmp.Or(task.Model, definition.Model),
+		Attests: task.Attests, Needs: needs, Workspace: task.Workspace, Merges: task.Merges,
+		Repository: repository, PullRequest: number, RolePrompt: prompt,
 	}, nil
 }
 
