@@ -107,7 +107,8 @@ type streamPageConfig struct {
 // server's answer. A stream name that would not stay one token of the request's subject, or a
 // filter a read cannot filter on, is ErrInvalidSubject, refused before anything is sent. A refusal
 // of the send while nats.go reconnects the connection is ErrReconnecting. ctx bounds every page;
-// one carrying no deadline is bounded by the client's request wait (jetStreamWait).
+// one carrying no deadline is bounded by the client's request wait (jetStreamWait), and one of
+// AskAgain has each page asked again.
 func (c *Client) StreamStatus(ctx context.Context, stream, filter string) (StreamStatus, error) {
 	named := func(err error) error {
 		if filter == "" {
@@ -130,14 +131,16 @@ func (c *Client) StreamStatus(ctx context.Context, stream, filter string) (Strea
 	ctx, cancel := c.requestBoundAs(ctx, TimedRequest{Op: TimedInfo, Subject: stream})
 	defer cancel()
 	status, err := streamStatusOf(filter, func(offset int) (subjectsPage, error) {
-		if err := c.connectionReady(ctx, conn); err != nil {
-			return subjectsPage{}, err
-		}
-		page, err := streamStatusPageAt(ctx, conn, stream, filter, offset)
-		if err != nil {
-			return subjectsPage{}, c.readConnectionError(err)
-		}
-		return page, nil
+		return askLeader(ctx, func(ctx context.Context) (subjectsPage, error) {
+			if err := c.connectionReady(ctx, conn); err != nil {
+				return subjectsPage{}, err
+			}
+			page, err := streamStatusPageAt(ctx, conn, stream, filter, offset)
+			if err != nil {
+				return subjectsPage{}, c.readConnectionError(err)
+			}
+			return page, nil
+		})
 	})
 	if err != nil {
 		return StreamStatus{}, named(err)
