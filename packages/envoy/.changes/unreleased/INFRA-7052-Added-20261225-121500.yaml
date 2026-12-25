@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  `envoy-infra hold measure --reason R --nats URL...` prints the largest message
+  `ENVOY_NOTIFICATIONS` holds, in bytes as the stream's `max_msg_size` counts one, with its
+  sequence, the message count and the first and last sequences read, on one line of `key=value`
+  pairs. It prepares a writer hold of its own, of the new `measure` workflow, reads the stream's
+  headers under the operator's `prepare` grant, and aborts the hold on every exit, a signal
+  included. The hold is never set (`hold set` is refused in a `measure` hold), so no writer is
+  stopped. A read that is not whole prints no size and exits 2, saying how many messages it read and
+  how many are missing. The hold's journal keeps the same numbers. Neither names the
+  message's subject, which can hold a private issue's key.
+time: 2026-12-25T12:15:00Z
+custom:
+  Issue: INFRA-7052

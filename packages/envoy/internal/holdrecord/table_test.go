@@ -8,7 +8,39 @@ import (
 
 func workflows() []Workflow {
 	return []Workflow{WorkflowCutover, WorkflowRollback, WorkflowSelectionRecovery, WorkflowBucketsRecreate, WorkflowBucketsRestore,
-		WorkflowStreamsUpdate, WorkflowHubRestore, WorkflowStreamsCensus}
+		WorkflowStreamsUpdate, WorkflowHubRestore, WorkflowStreamsCensus, WorkflowMeasure}
+}
+
+func TestAMeasureHoldStaysInPrepareAndIsAborted(t *testing.T) {
+	op := func(s string) Operation { return Operation{Command: CommandMeasure, State: s} }
+	for _, x := range []struct {
+		name string
+		ops  []Operation
+	}{
+		{"before the measurement", nil},
+		{"while it reads", []Operation{op(StateIntent)}},
+		{"once it stopped", []Operation{op(StateIntent), op(StateStop)}},
+		{"once it is done", []Operation{op(StateIntent), op(StateDone)}},
+	} {
+		d := Done{Workflow: WorkflowMeasure, Ops: x.ops}
+		if err := Decide(d, Request{Command: CommandSet}); err == nil {
+			t.Errorf("%s: hold set is admitted in a measure hold, whose row then refuses every writer", x.name)
+		}
+		if err := Decide(d, Request{Command: CommandAbort, RowReleased: true}); err != nil {
+			t.Errorf("%s: abort of the hold's released row answered %v, want admitted", x.name, err)
+		}
+	}
+	if err := Decide(Done{Workflow: WorkflowMeasure}, Request{Command: CommandMeasure}); err != nil {
+		t.Errorf("hold measure in a prepared measure hold answered %v, want admitted", err)
+	}
+	if err := Decide(Done{Workflow: WorkflowStreamsUpdate}, Request{Command: CommandMeasure}); err == nil {
+		t.Error("hold measure is admitted in a streams-update hold")
+	}
+	for _, w := range workflows() {
+		if err := Decide(Done{Workflow: w}, Request{Command: CommandSet}); (err == nil) != (w != WorkflowMeasure) {
+			t.Errorf("hold set in a prepared %s hold answered %v", w, err)
+		}
+	}
 }
 
 func TestASecondProcessRunningTheSameCommandIsAdmitted(t *testing.T) {

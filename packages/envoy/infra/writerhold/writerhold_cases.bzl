@@ -236,6 +236,26 @@ PARTS = [
     [
         "TestHoldAbort",
     ],
+    [
+        "TestHoldMeasurePrintsTheLargestMessageAsTheStreamsLimitCountsIt",
+    ],
+    [
+        "TestHoldMeasureReadsWhileWritersWriteAndLeavesNoConsumer",
+        "TestHoldMeasureOfAnEmptyStreamNamesNoLargestMessage",
+    ],
+    [
+        "TestHoldMeasureRefusesAReadThatIsNotWhole",
+    ],
+    [
+        "TestHoldMeasureEndsItsHoldWhenItIsInterrupted",
+        "TestHoldAMeasureHoldIsNeverSet",
+    ],
+    [
+        "TestHoldMeasureIsRefusedUnderTheReleasedGrant",
+    ],
+    [
+        "TestHoldMeasureReadsMoreThanTheHubMayOweIt",
+    ],
 ]
 
 SUBTESTS = [

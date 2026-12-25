@@ -43,7 +43,8 @@ func (c *Client) Admit(ctx context.Context, holdID string, req Request, inputs m
 			return "", err
 		}
 		released := req.Command == CommandAbort && row.Phase == natsgrant.OperatorPhaseReleased
-		held := row.Phase == natsgrant.OperatorPhaseHeld || (req.Command == CommandSet && row.Phase == natsgrant.OperatorPhasePrepare) || released
+		prepared := row.Phase == natsgrant.OperatorPhasePrepare && (req.Command == CommandSet || req.Command == CommandMeasure)
+		held := row.Phase == natsgrant.OperatorPhaseHeld || prepared || released
 		if row.HoldID != holdID || !held {
 			return "", wrap(ErrNotHeld, fmt.Sprintf("the row is %s with hold id %s, and %s asks for hold %s", row.Phase, row.HoldID, req.Command, holdID))
 		}

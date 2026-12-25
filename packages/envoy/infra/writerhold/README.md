@@ -68,6 +68,7 @@ Writing a row is a separate operation: `hold restore` writes a lost row back, an
 | `hold release --hold ID --reason R --nats URL...` | Ends a hold whose stops all left nothing changed, or whose workflow is complete. In hub-restore, each claim must first be on its expected disk, and after its row move it reads the disks again: a disk that changed between its check and its move (a restore outside any hold) is named, and it exits 1 with the hold released; a read that fails is UNKNOWN and claims no change. Last before its row move it removes the barrier key from every bucket, which takes `--nats` (see "The barrier key at a hold's end" below). On a row restored `released` from `prepare`, whose hold has not ended, it is refused, naming `hold abort`. |
 | `hold restore [--bootstrap \| --hold ID] --reason R` | Writes a lost row back. See "Restore" below. |
 | `hold prove --hold ID --restored T=D...` | hub-restore's proof of the disks a restore landed on: a restart of the hub by eviction, with step 4's proof of each restored server. |
+| `hold measure --reason R --nats URL...` | Prints the largest message `ENVOY_NOTIFICATIONS` holds, as the stream's `max_msg_size` counts one. It prepares a hold of its own, reads the stream in it and aborts it. See "Measuring the largest message" below. |
 | `hold keygen --signing-key-secret projects/P/secrets/operator-only-envoy-hold-signing` | Makes the operator's hold signing key and prints its public half. |
 | `hold broker-check --broker-cluster C --broker-namespace N --broker-deployment D --broker-digest sha256:H` | The readiness read before a window: the serving broker's read that `hold set`'s preflight makes, through the same function, alone. It takes no `--hold`, writes no hold row, record or journal entry, opens no client of the broker's hold routes and sends the broker no request, and writes no Kubernetes object. |
 
@@ -300,6 +301,7 @@ A hold has one workflow. Its journal admits only that workflow's commands, in or
 | `streams-update` | `streams update` |
 | `streams-census` | `streams census` |
 | `hub-restore` | `hold prove` (repeatable), `streams census`, `hold abort` |
+| `measure` | `hold measure`, which prepares the hold and aborts it. `hold set` is refused in it, so it never reaches `held`. |
 
 Every command writes an `intent` entry before its first change, and then `done`, or `stop` with
 what it left. Once `hold release` or `hold abort` is `done`, the hold has ended and no command is
@@ -411,6 +413,52 @@ decides, not the journal.
   hold id) is a database writer's choice. It names what was refused: the hold whose journal holds
   the restore and whether a held restore is admitted, the key id of a signature no listed key
   verifies, or the rows a database admin deletes or restores by hand when no route can clear them.
+
+## Measuring the largest message
+
+`hold measure` reads the headers of every message `ENVOY_NOTIFICATIONS` holds and prints the
+largest size in bytes, as the stream's `max_msg_size` counts one: the stored header block and the
+body.
+
+```sh
+envoy-infra hold measure --reason "size the message limit" --nats "$NATS_URL" \
+  --broker-url "$BROKER_URL" --token-file /tmp/operator-token \
+  --verify-keys "$BROKER_NATS_HOLD_SIGNING_KEYS" \
+  --signing-key-secret projects/<project>/secrets/operator-only-envoy-hold-signing
+```
+
+Its stdout is one line, printed only for a read of every message. On an empty stream it prints
+`messages=0`, and every value after it is `none`.
+
+```text
+stream=ENVOY_NOTIFICATIONS messages=48214 first_seq=90417 last_seq=138630 largest_bytes=60321 largest_seq=101222
+```
+
+- The hold. The run prepares a hold of the `measure` workflow and prints its id on stderr. A
+  prepared row refuses no client, and the workflow admits no `hold set`, so no writer is stopped.
+  The run aborts the hold on every exit: a whole read, a refused one, SIGINT and SIGTERM. A run
+  that is killed, or that cannot reach the broker to end its hold, leaves the row `prepare`:
+  writers go on, and no other hold begins until `hold abort --hold ID` ends that one.
+- The read. It goes through one ephemeral push consumer, `hold-measure-<hold id>`: headers only, no
+  acknowledgement, no filter, one copy in memory, delivering to the operator's own inbox. The
+  `prepare` grant holds that create, and the `released` grant refuses it. The server sends at most
+  8 MB of headers a second, since it closes a connection it gets too far ahead of, so the five
+  minutes a read may take cover 2.4 GB of headers. No grant before `held` holds a consumer delete,
+  so the server removes the consumer, within 6 seconds of the read's connection closing.
+- A whole read. The deliveries carry no acknowledgement and no flow control, so one can be lost.
+  The read is whole only when their sequences run from 1 to the message count the stream held when
+  the server made the consumer. A message stored later is not part of it. A lost or repeated
+  delivery, a delivery with no size, a lost connection, a signal and a read longer than five
+  minutes are each UNKNOWN (exit 2): stdout is empty, and stderr says why, with how many messages
+  were read and how many are missing once the read has begun. Run it again.
+- The journal. It holds `hold measure`'s intent, then its done entry with the line's numbers, or its
+  stop with the reason. `hold status --hold ID` prints them.
+- The subject. Neither the line nor the journal names it, since a subject can hold a private issue's
+  key. `largest_seq` finds the message.
+
+The server delivers a message stored with an empty header block (`NATS/1.0` and no header) exactly
+as one stored with none, so such a message measures 12 bytes small. Neither nats.go nor nats.js
+sends an empty block.
 
 ## Creates after a restart
 
