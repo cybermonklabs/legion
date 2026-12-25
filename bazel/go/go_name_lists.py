@@ -429,53 +429,64 @@ def group_names(path: Path) -> tuple:
     holds. Everything this check does with one file, the open, the stat, the read, the close and
     the decode of the bytes read, stands inside one guard, so an OSError from any of them, and a
     path that is no regular file, a directory, a dangling or looping symlink or a named pipe among
-    them, is one refusal of that path (file_bytes) and no path raises: the other files' findings
-    stand."""
+    them, is a refusal of that path (file_bytes) and no path raises: the other files' findings
+    stand. A failure decides only what is still unread, so a file whose open, stat or read fails
+    is a refusal alone, and a file whose close fails keeps the names of the bytes already read,
+    with the refusal beside them."""
     try:
-        raw = file_bytes(path)
+        raw, refusal = file_bytes(path)
+        refused = [(1, refusal)] if refusal else []
+        if raw is None:
+            return [], refused
         try:
             text = raw.decode()
         except UnicodeDecodeError as error:
-            return sorted(line_names(raw.decode(errors="replace"))), [
+            return sorted(line_names(raw.decode(errors="replace"))), refused + [
                 (1, f"bytes this check cannot read as UTF-8 text ({error.reason})")]
-    except Unsupported as error:
-        return [], [(1, str(error))]
     except OSError as error:
         return [], [(1, f"a path this check cannot read ({error.strerror or type(error).__name__})")]
     names = line_names(text)
     try:
         built, unread = read_group_file(text, path, {name for _, name in names})
     except Exception as error:
-        return sorted(names), [(1, f"a file this check cannot read ({type(error).__name__}: {error})")]
-    return sorted(names | built), unread
+        return sorted(names), refused + [(1, f"a file this check cannot read ({type(error).__name__}: {error})")]
+    return sorted(names | built), refused + unread
 
 
-def file_bytes(path: Path) -> bytes:
-    """The bytes of the regular file at `path`. It opens the path before it asks anything of it,
-    and asks the descriptor it holds (os.fstat), so no answer about the path can go stale between
-    the question and the read: a path replaced by a pipe after the look is still read as the file
-    this descriptor holds, or refused. The open takes O_NONBLOCK, so a pipe that wins that race
-    opens and is refused rather than holding the run. Unsupported, naming the path's shape or the
-    system's own words, where the open, the stat, the read or the close fails."""
+def file_bytes(path: Path) -> tuple:
+    """(the bytes of the regular file at `path`, why this check refuses the path or None).
+
+    A failure decides only what this check has not read yet. The open, the stat of the descriptor
+    and the read come before the content, so a failure of one of them gives no bytes and the file
+    is a refusal alone. The close comes after it, so a close that fails gives the bytes read and
+    the refusal beside them, and the file's own names stand.
+
+    It opens the path before it asks anything of it, and asks the descriptor it holds (os.fstat),
+    so no answer about the path can go stale between the question and the read: a path replaced by
+    a pipe after the look is still read as the file this descriptor holds, or refused. The open
+    takes O_NONBLOCK, so a pipe that wins that race opens and is refused rather than holding the
+    run. Each refusal names the path's shape or the system's own words."""
     try:
         descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
     except OSError as error:
-        raise Unsupported(f"a path this check cannot open ({error.strerror or type(error).__name__})") from None
+        return None, f"a path this check cannot open ({error.strerror or type(error).__name__})"
+    read, refusal = [], None
     try:
         held = os.fstat(descriptor)
         if not stat.S_ISREG(held.st_mode):
-            raise Unsupported("a path that is no regular file (a directory, a pipe, a socket or a device)")
-        read = []
-        while piece := os.read(descriptor, 1 << 20):
-            read.append(piece)
+            read = None
+            refusal = "a path that is no regular file (a directory, a pipe, a socket or a device)"
+        else:
+            while piece := os.read(descriptor, 1 << 20):
+                read.append(piece)
     except OSError as error:
-        raise Unsupported(f"a path this check cannot read ({error.strerror or type(error).__name__})") from None
-    finally:
-        try:
-            os.close(descriptor)
-        except OSError as error:
-            raise Unsupported(f"a path this check cannot close ({error.strerror or type(error).__name__})") from None
-    return b"".join(read)
+        read = None
+        refusal = f"a path this check cannot read ({error.strerror or type(error).__name__})"
+    try:
+        os.close(descriptor)
+    except OSError as error:
+        refusal = refusal or f"a path this check cannot close ({error.strerror or type(error).__name__})"
+    return (None if read is None else b"".join(read)), refusal
 
 
 def line_names(text: str) -> set:
