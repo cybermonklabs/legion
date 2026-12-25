@@ -172,8 +172,7 @@ if [ ! -s "$root" ]; then
 fi
 
 member_check() {
-  local row=$1 archive=$2 asset=$3 sha256=$4
-  python3 -I - "$row" "$archive" "$asset" "$sha256" "${members[$row]}" "${digests[$row]}" <<'PY'
+  python3 -I - "$@" <<'PY'
 import hashlib
 import posixpath
 import sys
@@ -187,16 +186,29 @@ def refuse(why):
     raise SystemExit(1)
 
 
+def bazel_path(name):
+    path = posixpath.normpath(name.lstrip("/"))
+    return None if path == ".." or path.startswith("../") else path
+
+
 if not asset.endswith((".tar.gz", ".tgz")):
     refuse(f"{asset}, the archive the attestation verifies, is no .tar.gz, the one archive this check takes {member} out of")
-name = posixpath.normpath(member)
+name = bazel_path(member)
+if name is None:
+    refuse(f"the row's primary_member {member} names a path outside the directory {asset} is extracted into")
 found = hashlib.sha256()
 try:
     with tarfile.open(archive, "r:gz") as tar:
-        entries = [entry for entry in tar.getmembers() if posixpath.normpath(entry.name) == name]
+        entries = []
+        for entry in tar.getmembers():
+            path = bazel_path(entry.name)
+            if path is None:
+                refuse(f"the entry {entry.name} of {asset}, the archive the attestation verifies, names a path outside the directory it is extracted into")
+            if path == name:
+                entries.append(entry)
         if len(entries) != 1:
-            refuse(f"{asset}, the archive the attestation verifies, holds {len(entries)} entries named {member}, and the row's binary is exactly one regular file of that name")
-        entry = entries[-1]
+            refuse(f"{asset}, the archive the attestation verifies, holds {len(entries)} entries that Bazel extracts to {member}, and the row's binary is exactly one regular file there")
+        (entry,) = entries
         if not entry.isreg():
             kind = "a symbolic link" if entry.issym() else "a hard link" if entry.islnk() else "a directory" if entry.isdir() else "a special file"
             refuse(f"the entry {member} of {asset}, the archive the attestation verifies, is {kind}, not a regular file")
@@ -236,7 +248,7 @@ for row in "${changed[@]}"; do
   answer=$(gh attestation verify "$archive" --bundle "$bundle" --custom-trusted-root "$root" --repo "$repo" --cert-identity "$identity" --source-ref "$ref" --deny-self-hosted-runners 2>&1) || verify_status=$?
   if [ "$verify_status" -eq 0 ]; then
     echo "jj-pin-attestation: $row: the attestation of $asset (sha256 $sha256) in $bundle verifies for $repo, made by $identity on $ref"
-    member_check "$row" "$archive" "$asset" "$sha256" || failed=1
+    member_check "$row" "$archive" "$asset" "$sha256" "${members[$row]}" "${digests[$row]}" || failed=1
     continue
   fi
   failed=1

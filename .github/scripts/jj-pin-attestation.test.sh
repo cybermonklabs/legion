@@ -115,6 +115,12 @@ with open(path, "wb") as raw, gzip.GzipFile(filename="", mode="wb", fileobj=raw,
         elif shape == "duplicate":
             add(tar, "./jj", b"another binary\n")
             add(tar, "./jj", data)
+        elif shape == "absolute":
+            add(tar, "./jj", data)
+            add(tar, "/jj", b"another binary\n")
+        elif shape == "climbing":
+            add(tar, "./jj", data)
+            add(tar, "../jj", b"another binary\n")
         elif shape == "no-member":
             add(tar, "./jj-real", data)
         else:
@@ -404,10 +410,10 @@ edit="s|^    digest: .*\$|    digest: $moved_digest|; s|^    second_source: ghcr
 member_refused "the digest moved, with a fallback that would serve that binary" \
   "the member ./jj of jj-v2.98.0-x86_64-unknown-linux-musl.tar.gz, the archive the attestation verifies, has sha256 $x86_binary, and the row's digest is $moved_digest, so the jj CI runs would be no member of an attested archive"
 
-echo "case: a verified archive with no regular ./jj, or with two, is refused by name, after the archive verifies"
+echo "case: a verified archive with no regular ./jj, with two entries Bazel extracts to it, or with an entry outside it, is refused by name, after the archive verifies"
 run_case member-missing genuine "${old[@]}" cli/cli 2.98.0 no-member "${cli_from[@]}"
 member_refused "no ./jj" \
-  "jj-v2.98.0-x86_64-unknown-linux-musl.tar.gz, the archive the attestation verifies, holds 0 entries named ./jj, and the row's binary is exactly one regular file of that name"
+  "jj-v2.98.0-x86_64-unknown-linux-musl.tar.gz, the archive the attestation verifies, holds 0 entries that Bazel extracts to ./jj, and the row's binary is exactly one regular file there"
 run_case member-symlink genuine "${old[@]}" cli/cli 2.98.0 symlink "${cli_from[@]}"
 member_refused "./jj a symbolic link" \
   "the entry ./jj of jj-v2.98.0-x86_64-unknown-linux-musl.tar.gz, the archive the attestation verifies, is a symbolic link, not a regular file"
@@ -416,7 +422,16 @@ member_refused "./jj a hard link" \
   "the entry ./jj of jj-v2.98.0-x86_64-unknown-linux-musl.tar.gz, the archive the attestation verifies, is a hard link, not a regular file"
 run_case member-duplicate genuine "${old[@]}" cli/cli 2.98.0 duplicate "${cli_from[@]}"
 member_refused "./jj written twice" \
-  "jj-v2.98.0-x86_64-unknown-linux-musl.tar.gz, the archive the attestation verifies, holds 2 entries named ./jj, and the row's binary is exactly one regular file of that name"
+  "jj-v2.98.0-x86_64-unknown-linux-musl.tar.gz, the archive the attestation verifies, holds 2 entries that Bazel extracts to ./jj, and the row's binary is exactly one regular file there"
+run_case member-absolute genuine "${old[@]}" cli/cli 2.98.0 absolute "${cli_from[@]}"
+member_refused "./jj beside /jj, which Bazel extracts to the same path" \
+  "jj-v2.98.0-x86_64-unknown-linux-musl.tar.gz, the archive the attestation verifies, holds 2 entries that Bazel extracts to ./jj, and the row's binary is exactly one regular file there"
+run_case member-climbing genuine "${old[@]}" cli/cli 2.98.0 climbing "${cli_from[@]}"
+member_refused "an entry ../jj" \
+  "the entry ../jj of jj-v2.98.0-x86_64-unknown-linux-musl.tar.gz, the archive the attestation verifies, names a path outside the directory it is extracted into"
+edit='s|^    primary_member: ./jj$|    primary_member: ../jj|' run_case member-row-climbing genuine "${old[@]}" cli/cli 2.98.0 released "${cli_from[@]}"
+member_refused "a primary_member ../jj" \
+  "the row's primary_member ../jj names a path outside the directory jj-v2.98.0-x86_64-unknown-linux-musl.tar.gz is extracted into"
 
 echo "case: a pull request that moves the jj pin and the manifest's entry for a tool the check runs refuses before any read, and a merged range that moves both is verified"
 tools=(gh=2.98.0 gh-aarch64=2.98.0 jq=1.7.1 jq-aarch64=1.7.1 pyyaml=6.0.2)
@@ -651,4 +666,4 @@ check "and asked gh twice, each time with the base's root" "$(is "$(grep -c -- '
 check "and refuses nothing" "$(is "$(contains "$out" '::error::\|^unexpected')" false)"
 check "and the stand-in gh was asked no call it refuses" "$(is "$(grep -c '^unexpected:' <<<"$gh_calls" || true)" 0)"
 
-summary "jj-pin-attestation.sh passes an attestation its release workflow made on its ref and verifies a replaced archive of the same release, holds the row's binary to exactly one regular ./jj of the archive it verified and refuses a moved digest, a missing, linked or doubled ./jj, and fails apart on a bundle that does not verify, on an archive its bundle does not attest and on another workflow or ref, quoting gh's words on its own line; it decides with the line reader alone, before any PyYAML is imported and stripping only what Bazel strips, whether any field the jj rows' fetch reads, the rows of the tools it runs or the registry moved, reads nothing for an unchanged jj pin, refuses a run with no change base staged, unset or the no-base fact, a base with no base_kind or one neither pull-request nor merged-range, and a base with no manifest, refuses a pull request that moves the jj pin with a tool's entry and verifies a merged range that does, holds every attestation to the base's trusted root and not a root the change commits, fails before any read on a row that names no signer workflow or source ref, on a field name that is no lower-case word, on a control character in the registry or a field's value, on a manifest whose lines or registry PyYAML reads otherwise than a line reader and on one whose rows Bazel's line reader reads otherwise than YAML, and fails before gh is asked on an archive with no bundle committed and on a base with no trusted root"
+summary "jj-pin-attestation.sh passes an attestation its release workflow made on its ref and verifies a replaced archive of the same release, holds the row's binary to exactly one regular ./jj of the archive it verified, with names read as Bazel extracts them, and refuses a moved digest, a missing, linked or doubled ./jj and a name outside the archive's directory, and fails apart on a bundle that does not verify, on an archive its bundle does not attest and on another workflow or ref, quoting gh's words on its own line; it decides with the line reader alone, before any PyYAML is imported and stripping only what Bazel strips, whether any field the jj rows' fetch reads, the rows of the tools it runs or the registry moved, reads nothing for an unchanged jj pin, refuses a run with no change base staged, unset or the no-base fact, a base with no base_kind or one neither pull-request nor merged-range, and a base with no manifest, refuses a pull request that moves the jj pin with a tool's entry and verifies a merged range that does, holds every attestation to the base's trusted root and not a root the change commits, fails before any read on a row that names no signer workflow or source ref, on a field name that is no lower-case word, on a control character in the registry or a field's value, on a manifest whose lines or registry PyYAML reads otherwise than a line reader and on one whose rows Bazel's line reader reads otherwise than YAML, and fails before gh is asked on an archive with no bundle committed and on a base with no trusted root"
