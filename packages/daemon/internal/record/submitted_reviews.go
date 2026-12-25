@@ -165,28 +165,3 @@ func (s *Postgres) SubmittedReviewOf(ctx context.Context, tx pgx.Tx, repo string
 	}
 	return &stored, nil
 }
-
-func (s *Postgres) SubmittedReviewsOf(ctx context.Context, tx pgx.Tx, issues []string) (map[string][]SubmittedReview, error) {
-	if len(issues) == 0 {
-		return nil, nil
-	}
-	rows, err := tx.Query(ctx, `select `+submittedReviewColumns+` from submitted_reviews
-		where issue = any($1) and review_id is not null
-		order by issue, coalesce(submitted_at, recorded_at) desc, review_id desc`, issues)
-	if err != nil {
-		return nil, fmt.Errorf("read the submitted reviews: %w", err)
-	}
-	defer rows.Close()
-	byIssue := map[string][]SubmittedReview{}
-	for rows.Next() {
-		stored, err := scanSubmittedReview(rows)
-		if err != nil {
-			return nil, fmt.Errorf("read a submitted review: %w", err)
-		}
-		byIssue[stored.Issue] = append(byIssue[stored.Issue], stored)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read the submitted reviews: %w", err)
-	}
-	return byIssue, nil
-}

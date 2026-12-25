@@ -12,7 +12,6 @@ go_library(
     name = "intake",
     srcs = [
         "ackprogress.go",
-        "attestation.go",
         "consume.go",
         "copies.go",
         "decode.go",
@@ -92,7 +91,6 @@ go_test(
         "ackprogress_test.go",
         "approval_readers_test.go",
         "ask_events_decode_test.go",
-        "attestation_test.go",
         "auth_service_grant_test.go",
         "backlog_test.go",
         "bind_test.go",

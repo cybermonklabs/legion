@@ -64,19 +64,6 @@ type SubmittedReviewView struct {
 	SubmittedAt time.Time          `json:"submittedAt"`
 }
 
-func SubmittedReviewViewsOf(reviews []record.SubmittedReview) []SubmittedReviewView {
-	var views []SubmittedReviewView
-	for _, review := range reviews {
-		at := review.SubmittedAt
-		if at.IsZero() {
-			at = review.RecordedAt
-		}
-		views = append(views, SubmittedReviewView{Repo: review.Repo, Number: review.Number, ReviewID: review.ReviewID, Event: review.Event,
-			Head: review.Head, Claim: string(review.Claim), Session: review.Session, Entry: review.Entry, SubmittedAt: at.UTC()})
-	}
-	return views
-}
-
 func withoutSubmittedReviews(issue Issue) (Issue, bool) {
 	changed := len(issue.SubmittedReviews) != 0
 	issue.SubmittedReviews = nil

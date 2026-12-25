@@ -656,55 +656,6 @@ func setsOf(byIssue map[string][]pullRequestRow) map[string][]PullRequest {
 	return sets
 }
 
-type ProjectedPullRequests struct {
-	Merge *PullRequest
-	Set   []PullRequest
-	Tasks map[string]*PullRequest
-}
-
-func (s *Postgres) ProjectionPullRequests(ctx context.Context, tx pgx.Tx, issues []string) (map[string]ProjectedPullRequests, error) {
-	if len(issues) == 0 {
-		return nil, nil
-	}
-	describe := issuesRead("read the pull requests for the projection of", "read the pull requests for the projection of", issues)
-	byIssue, err := issueRows(ctx, tx, issues, describe, "ProjectionPullRequests")
-	if err != nil {
-		return nil, err
-	}
-	merges, sets := mergesOf(byIssue), setsOf(byIssue)
-	runs, err := taskRunPullRequests(ctx, tx, issues, "", describe)
-	if err != nil {
-		return nil, err
-	}
-	requests := make(map[string]ProjectedPullRequests, len(byIssue))
-	for issue, rows := range byIssue {
-		projected := ProjectedPullRequests{Set: sets[issue]}
-		if merge, merged := merges[issue]; merged {
-			projected.Merge = &merge
-		}
-		read := make(map[string]bool)
-		for _, row := range rows {
-			if row.Task == "" || read[row.Task] {
-				continue
-			}
-			read[row.Task] = true
-			at := taskPullRequestIndex(rows, runs[issue], row.Task)
-			if at < 0 {
-				continue
-			}
-			if projected.Tasks == nil {
-				projected.Tasks = make(map[string]*PullRequest)
-			}
-			own := rows[at].PullRequest
-			projected.Tasks[row.Task] = &own
-		}
-		if projected.Merge != nil || projected.Set != nil || projected.Tasks != nil {
-			requests[issue] = projected
-		}
-	}
-	return requests, nil
-}
-
 func taskRunPullRequests(ctx context.Context, tx pgx.Tx, issues []string, only, describe string) (map[string]map[string]*RunPullRequest, error) {
 	rows, err := tx.Query(ctx, `select plan_tasks.issue, plan_tasks.task, run.pr_repo, run.pr_number
 		from plan_tasks join issues on issues.key = plan_tasks.issue and issues.generation = plan_tasks.generation

@@ -2377,7 +2377,7 @@ Closing the terminal leaves the project without one, and the daemon logs
   `resolvedPriority` comes from; absent when own or none),
   `architect` and `workers` (each claim's `state`, and on the implementer `backwardMoves`, one
   count for each kind of move back the issue has made, keyed `<from>-<to>`, left out where it has
-  made none), `pullRequest` (`repo`, `number`, `head`, `state`, `mergeState`, `reviewDecision`),
+  made none),
   `designGate` (`currentVersion`, `approvedVersion`) with `gatedSteps` beside it
   (one entry per gated step: `step`, `artifactId`, `currentVersion`, `approvedVersion`, `status`
   — `unregistered`, `waiting`, `approved`, `changes_requested`, `open_on_basis` or
@@ -2405,7 +2405,7 @@ Closing the terminal leaves the project without one, and the daemon logs
   A new start carries `ownRank`, its own board rank, and `rootKey`, its tree root.
   `reason` is the sentence the block above prints. Beside them, on every issue that is not working now,
   `why`, one answer with a `state` — `claim_stopped`, a claim nothing will wake; `waiting`, an issue
-  in the admission line, or a merged issue in `verifying` whose close waits; `blocked`, a Dispatch link or an open child below it; `unlisted`, an issue the record
+  in the admission line, or an issue in `verifying` that waits for Dispatch to verify its close; `blocked`, a Dispatch link or an open child below it; `unlisted`, an issue the record
   holds in the workflow that stands in none of the three lists — and a `reason` sentence; an
   issue holding an admission slot carries no `why` unless it also stands in `admission.waiting`
   or `admission.blocked`, or a stranded claim names it: an answered root reads `waiting`, and an issue at work whose

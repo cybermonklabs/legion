@@ -268,28 +268,6 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 		},
 	}
 
-	mergedAt := projectedAt.Add(-3 * time.Hour)
-	nextLook := projectedAt.Add(time.Hour)
-	opened := mergedAt.Add(time.Minute)
-	productionHold := record.WaitProduction{State: "open", Generation: 3, MergeSHA: "c0ffee", OpenedAt: &opened, NextLookAt: &nextLook, Since: mergedAt}
-	const waiting = "LEGION-502"
-	waitingIssue := withStoredWait(t, record.Issue{
-		Key: waiting, Tree: waiting, Project: "OTHER", Phase: phase.Verifying, Generation: 3, Status: "testing",
-		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-		CloseWaitSince: &mergedAt, NextChanges: 2,
-	}, record.StoredWait{
-		Entered:          mergedAt,
-		Checks:           []record.WaitCheck{{ID: "c-after", When: "after_merge", Answer: "no", Reason: "fail", Since: mergedAt}},
-		Production:       &productionHold,
-		ProductionChecks: []record.WaitProduction{productionHold},
-		Beneath:          []record.WaitIssue{{Key: "LEGION-503", Status: "in_progress", Since: mergedAt}},
-		OpenChildren:     []record.WaitIssue{{Key: "LEGION-504", Status: "backlog", Since: mergedAt}},
-		PullRequests:     []record.WaitPullRequest{{Repo: "acme/gadgets", Number: 7, Hold: record.PullRequestHoldOpen, Since: mergedAt}},
-		Defects:          []record.WaitReason{{ID: 7, Kind: record.DefectKindDefect, Text: "the retry never stops", Role: claim.RoleMerger, Since: mergedAt}},
-		Unread:           &record.WaitUnread{Cause: "no read of the checks since the merge", Since: mergedAt},
-		Unapproved:       &record.WaitUnapproved{Checks: []string{"c-old"}, Since: mergedAt},
-	})
-
 	const atStep = "LEGION-505"
 	stepIssue := record.Issue{
 		Key: atStep, Tree: atStep, Project: "OTHER", Phase: phase.Step, Generation: 3, Status: "in_progress",
@@ -297,7 +275,7 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 	}
 
 	store := projectionStore{
-		issues:      []record.Issue{tree, issue, waitingIssue, stepIssue},
+		issues:      []record.Issue{tree, issue, stepIssue},
 		assignments: map[string][]record.Assignment{root: {drawn}, held: {planning}},
 		planTasks: []record.PlanTask{
 			{Issue: issue.Key, Task: "a", State: record.TaskRunning, Place: issue.Running[0].Place},
@@ -379,7 +357,7 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 		document := wire(t, view)
 		servedKeys(t, "record.Issue", document, api.IssueRecordFields,
 			[]string{"workers", "assignments", "memoryGroup", "memoryDrawMode", "memoryDrawnAt"},
-			wire(t, state.Issues[waiting]), wire(t, state.Issues[atStep]))
+			wire(t, state.Issues[atStep]))
 
 		want := wire(t, map[string]any{
 			"key": issue.Key, "tree": issue.Tree, "phase": issue.Phase,

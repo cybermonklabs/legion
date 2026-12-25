@@ -239,20 +239,6 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 			state.Issues[key] = view
 		}
 	}
-	keys := make([]string, 0, len(state.Issues))
-	for key := range state.Issues {
-		keys = append(keys, key)
-	}
-	submitted, err := s.records.SubmittedReviewsOf(ctx, tx, keys)
-	if err != nil {
-		return api.State{}, nil, err
-	}
-	for key, reviews := range submitted {
-		if view, shown := state.Issues[key]; shown {
-			view.SubmittedReviews = api.SubmittedReviewViewsOf(reviews)
-			state.Issues[key] = view
-		}
-	}
 	state.ClaimsToRefresh = claimsToRefresh(claims, s.noPluginInstall)
 	if state.Paused, state.LastPause, err = api.PauseStateTx(ctx, tx, s.project, now); err != nil {
 		return api.State{}, nil, err
@@ -379,11 +365,6 @@ func (s *source) Record(ctx context.Context, tx pgx.Tx, key string, caller *runt
 	if len(releases.Observations) > 0 || len(releases.Confirmations) > 0 {
 		view.PodReleaseRecords = new(api.PodReleaseRecordsViewOf(releases))
 	}
-	submitted, err := s.records.SubmittedReviewsOf(ctx, tx, []string{key})
-	if err != nil {
-		return api.State{}, nil, err
-	}
-	view.SubmittedReviews = api.SubmittedReviewViewsOf(submitted[key])
 	state.Issues[key] = view
 	placing, err := s.placingClaims(ctx, tx, caller)
 	if err != nil {
