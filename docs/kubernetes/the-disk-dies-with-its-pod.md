@@ -350,6 +350,7 @@ Each record names what its act takes and the uid of its target (`takes`, `target
 A launch that deletes the issue's Sandbox and its kept volume over a live pod of that Sandbox records that it takes that pod too (`with_pod`, `WithPod`), so its record names two targets, the volume and the pod, and that one rule (`PodReplacement.Targets`) says which records each finish takes and which targets the sweep has decided.
 The architect is told that a disk is gone only once its target's end is confirmed: the launch tells the daemon what it took once the pod is gone and, for the volume, once the Sandbox is gone.
 The record holds the read made before the act, and it is deleted in the transaction that queues the architect's notice, so the notice is queued once whatever fails between.
+A round's replacement record holds the Sandbox name and the time the round opened, so the notice can identify the disk after the claims leave the round.
 The read records which repository the pod cloned, if known.
 A launch's own notice directs roles to that repository's issue branch, even when it tells a read from a round that yielded.
 A target is taken once, so that delete takes every record that names a target the act took (`FinishPodReplacement`, which first locks every record of the issue in one statement, oldest first, so two finishes of one issue at once take the rows in one order and neither is aborted as a deadlock): two acts on one target, such as a replacement by issue and the launch that replaced the round's pod while it waited, or a launch that stopped before its delete and the next launch, tell the architect once.
@@ -441,8 +442,12 @@ A round that waits for its roles before its bound is told to nobody, since the b
 When a suspension holds, the daemon replaces the pod only after a resume lifts that suspension.
 Only the operator's needs the operator, who alone resumes it; the controller resumes its own.
 A pod that goes before its round is over, replaced where it stood for a failure of its own, has the daemon write on the issue which roles had not answered and that the work they did not push went with the disk.
-Where that disk is a kept volume that is still there, the comment says that this work is still on the volume, and the issue's next pod mounts it ([A kept volume on a microVM pod](a-kept-volume-on-a-microvm-pod.md#a-kept-volume-on-a-microvm-pod)).
-A round over a task's own pod reads the kept volume of the task's Sandbox, which its members' locators name, even once that Sandbox is gone; it never reads the issue's shared Sandbox for it (`roundKeptVolume`).
+Where that disk is a kept volume that is still there, the comment says that this work is still on the volume, and the next pod of that Sandbox mounts it ([A kept volume on a microVM pod](a-kept-volume-on-a-microvm-pod.md#a-kept-volume-on-a-microvm-pod)).
+An update round records the name of the Sandbox it opened over alongside `pod:<uid>`.
+Suspension, daemon restart and later launches do not change that name.
+The notice reads the kept volume of that Sandbox by name.
+If the Sandbox is gone, its disk is gone, even when the issue's other Sandbox still has a volume.
+A round with no recorded name uses the shared Sandbox.
 Where the issue's record has left the repository the round's pod was built from, that work is in the old repository's workspace, and the next pod makes a new workspace of the new repository beside it, where every role works.
 So that comment names both repositories and the old workspace's path, and tells each role to read the work there in the next pod, put it on the issue branch and push that branch.
 Where the record has left that repository, whatever the disk, the new pod's origin is the new repository, so the comment also says that the work each role pushed before the pod went is on the old repository's issue branch, and that a role reads that branch to see it.
