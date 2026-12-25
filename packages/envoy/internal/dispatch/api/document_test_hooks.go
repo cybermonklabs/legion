@@ -16,6 +16,7 @@ type documentTestHooks interface {
 	RoomCounters(artifactID string) (docs.RoomCounters, error)
 	HoldVerdicts(artifactID string) ([]docs.HoldVerdict, error)
 	YjsState(ctx context.Context, artifactID string) (docs.YjsState, error)
+	CompactDocument(ctx context.Context, artifactID string) (bool, error)
 	HoldRoomPersistence(artifactID string, duration time.Duration) error
 	HoldRoomPersistenceUntilFlush(artifactID string, duration time.Duration) error
 	ArmLiveWritePause(artifactID string, point docs.LiveWritePausePoint) error
@@ -169,6 +170,33 @@ func (s *server) getYjsState(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	WriteJSON(w, http.StatusOK, state)
+}
+
+func (s *server) compactDocument(w http.ResponseWriter, r *http.Request) {
+	hooks, ok := s.requireDocumentTestHooks(w, r)
+	if !ok {
+		return
+	}
+	ctx := r.Context()
+	artifact, err := loadArtifactRowByID(ctx, s.deps.Store.Pool, r.PathValue("id"))
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if artifact.Kind != "doc" {
+		w.WriteHeader(http.StatusConflict)
+		return
+	}
+	one, err := hooks.CompactDocument(ctx, artifact.ID)
+	if err != nil {
+		writeDocumentTestHookError(w, r, err)
+		return
+	}
+	if !one {
+		w.WriteHeader(http.StatusConflict)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 type holdPersistenceInput struct {

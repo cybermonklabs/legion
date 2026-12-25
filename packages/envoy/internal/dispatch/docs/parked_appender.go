@@ -103,10 +103,13 @@ func (s *Service) storeParkedEntry(room string, entry parkedBytes) {
 		s.appendFailed(room, entry.instance, fmt.Errorf("store the parked bytes of a document update: %w", err))
 		return
 	}
-	if len(cut) > 0 {
+	switch {
+	case len(cut) > 0:
 		s.refuseCutSender(entry, cut)
-	} else if version == 0 {
+	case version == 0:
 		return
+	default:
+		entry.admission.recordStoredUpdate(version)
 	}
 	entry.instance.storedParked(entry.seq)
 }
