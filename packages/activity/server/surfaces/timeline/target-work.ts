@@ -39,21 +39,74 @@ function partialSegments(from: number, to: number): Period[] {
   return segments;
 }
 
-/** Whether the prepared target rows belong to this generation. */
-export function preparedTargets(db: Database, generation: string): boolean {
+/**
+ * Whether the prepared target rows belong to this generation and hold every tie and hour of a
+ * window that starts at `from`. A fill in parts holds the newest part first: its rows cover a
+ * window only from their checkpoint (`complete_from`).
+ */
+export function preparedTargets(db: Database, generation: string, from: number): boolean {
+  const stamp = db
+    .query<{ generation_id: string; complete_from: number | null }, []>(
+      "SELECT generation_id, complete_from FROM timeline_work_generation"
+    )
+    .get();
   return (
-    db
-      .query<{ generation_id: string }, []>("SELECT generation_id FROM timeline_work_generation")
-      .get()?.generation_id === generation
+    stamp?.generation_id === generation &&
+    (stamp.complete_from === null || stamp.complete_from <= from)
   );
+}
+
+/** Stamps the prepared target rows with their generation and the start of their cover. */
+export function stampTargets(db: Database, generation: string, completeFrom: number | null) {
+  db.run(
+    `INSERT INTO timeline_work_generation (singleton, generation_id, complete_from) VALUES (1, ?, ?)
+     ON CONFLICT(singleton) DO UPDATE SET
+       generation_id = excluded.generation_id, complete_from = excluded.complete_from`,
+    [generation, completeFrom]
+  );
+}
+
+type TieRow = [
+  kind: TargetKind,
+  target: string,
+  host: string,
+  session: string,
+  from: number,
+  to: number,
+  workTo: number | null,
+];
+
+/**
+ * One part of the target rows, read before anything is written. A part is [from, to): `from`
+ * null has no lower bound (the oldest part), `to` null no upper bound (the newest part). Both
+ * ends are whole hours, so no partial hour crosses from one part to the next.
+ */
+export interface TargetPart {
+  from: number | null;
+  to: number | null;
+  ties: TieRow[];
+  /** Ties that go on past `to`: each joins the newer part's row that starts at `to`. */
+  joins: TieRow[];
+  /** Work in the partial hours of the part's ties, by kind, target, hour, state and tag. */
+  partial: Map<string, number>;
+  /** Milliseconds spent reading every membership and work frontier: a part of any size does. */
+  populationMs: number;
 }
 
 // Each target holds its member sessions' periods, merged per session so that a session counts
 // once, and its state totals per UTC hour. `work_to` ends a period's work at the session's
-// measured frontier; it is NULL for a session whose work is not counted.
-export function publishTargetWork(db: Database, generation: string) {
-  db.run("DELETE FROM timeline_ties");
-  db.run("DELETE FROM timeline_target_hours");
+// measured frontier; it is NULL for a session whose work is not counted. A part clips each
+// merged period to its own hours, so the parts of a fill add up to the rows of one whole write.
+// This function only reads, so all the reads of a write come before its first insert.
+export function prepareTargetPart(
+  db: Database,
+  generation: string,
+  from: number | null,
+  to: number | null
+): TargetPart {
+  if ((from !== null && from % H !== 0) || (to !== null && to % H !== 0))
+    throw new Error("A Timeline part starts and ends on a whole hour.");
+  const started = performance.now();
   const ties = new Map<
     string,
     { kind: TargetKind; target: string; host: string; session: string; periods: Period[] }
@@ -120,7 +173,7 @@ export function publishTargetWork(db: Database, generation: string) {
       from: row.retained_from,
       to: row.retained_to,
     });
-  const insertTie = db.query("INSERT INTO timeline_ties VALUES (?, ?, ?, ?, ?, ?, ?)");
+  const populationMs = performance.now() - started;
   // A tie's partial hours decode the session's changes inside that hour. One session's
   // segments repeat across its issue, project and all-project ties, so decode each once.
   const hourParts = db.query<HourPart & { ms: number }, [string, string, number]>(
@@ -128,25 +181,38 @@ export function publishTargetWork(db: Database, generation: string) {
   );
   const decoded = new Map<string, { state: string; tag: string; ms: number }[]>();
   const partial = new Map<string, number>();
+  const rows: TieRow[] = [];
+  const joins: TieRow[] = [];
   for (const tie of ties.values()) {
     const measured = frontier.get(`${tie.host}\u0000${tie.session}`);
     for (const [a, b] of merge(tie.periods)) {
-      const workFrom = Math.max(a, measured?.from ?? a);
+      const lo = from === null ? a : Math.max(a, from);
+      const hi = to === null ? b : Math.min(b, to);
+      if (hi <= lo) continue;
+      const workFrom = Math.max(lo, measured?.from ?? lo);
       const workTo =
-        measured === undefined ? null : Math.min(b, measured.through, measured.to ?? b);
-      insertTie.run(tie.kind, tie.target, tie.host, tie.session, a, b, workTo);
+        measured === undefined ? null : Math.min(hi, measured.through, measured.to ?? hi);
+      (to !== null && b > to ? joins : rows).push([
+        tie.kind,
+        tie.target,
+        tie.host,
+        tie.session,
+        lo,
+        hi,
+        workTo,
+      ]);
       if (workTo === null || workTo <= workFrom) continue;
-      for (const [lo, hi] of partialSegments(workFrom, workTo)) {
-        const hour = floorHour(lo);
-        const key = `${tie.host}\u0000${tie.session}\u0000${lo}\u0000${hi}`;
+      for (const [segmentFrom, segmentTo] of partialSegments(workFrom, workTo)) {
+        const hour = floorHour(segmentFrom);
+        const key = `${tie.host}\u0000${tie.session}\u0000${segmentFrom}\u0000${segmentTo}`;
         let parts = decoded.get(key);
         if (parts === undefined) {
           parts = hourParts.all(tie.host, tie.session, hour).map((row) => ({
             state: row.state,
             tag: row.classifier_tag,
             ms:
-              workWithin(row.slope, row.edges, hi - hour) -
-              workWithin(row.slope, row.edges, lo - hour),
+              workWithin(row.slope, row.edges, segmentTo - hour) -
+              workWithin(row.slope, row.edges, segmentFrom - hour),
           }));
           decoded.set(key, parts);
         }
@@ -158,21 +224,40 @@ export function publishTargetWork(db: Database, generation: string) {
       }
     }
   }
-  // Whole hours inside a tie's measured part add as stored.
+  return { from, to, ties: rows, joins, partial, populationMs };
+}
+
+/**
+ * Writes a part that `prepareTargetPart` read: its ties, the whole hours inside its own hours,
+ * and its partial-hour sums. A tie that goes on past the part's end joins the newer part's row,
+ * which keeps that row's `work_to`, so a fill in parts ends with the rows of one whole write.
+ */
+export function writeTargetPart(db: Database, generation: string, part: TargetPart) {
+  const insertTie = db.query("INSERT INTO timeline_ties VALUES (?, ?, ?, ?, ?, ?, ?)");
+  for (const tie of part.ties) insertTie.run(...tie);
+  const join = db.query(`UPDATE timeline_ties SET from_at = ?1
+    WHERE kind = ?2 AND target = ?3 AND host = ?4 AND session_id = ?5 AND from_at = ?6`);
+  for (const [kind, target, host, session, from] of part.joins)
+    if (join.run(from, kind, target, host, session, part.to).changes !== 1)
+      throw new Error("A Timeline part goes on with a tie that the newer part does not hold.");
+  // Whole hours inside a tie's measured part add as stored. `+` keeps SQLite on the session's
+  // own rows of `work_hours` for the part's bounds.
   db.run(
     `INSERT INTO timeline_target_hours
     SELECT t.kind, t.target, w.hour, w.state, w.classifier_tag, sum(w.ms)
     FROM timeline_ties t
-    LEFT JOIN session_work_history h ON (h.host, h.session_id, h.generation_id) = (t.host, t.session_id, ?)
+    LEFT JOIN session_work_history h ON (h.host, h.session_id, h.generation_id) = (t.host, t.session_id, ?1)
     CROSS JOIN work_hours w ON w.host = t.host AND w.session_id = t.session_id
       AND w.hour >= (max(t.from_at, coalesce(h.from_at, t.from_at)) + ${H - 1}) / ${H} * ${H}
       AND w.hour <= t.work_to - ${H}
+      AND +w.hour >= ?2 AND +w.hour < ?3
+    WHERE t.from_at < ?3 AND t.to_at > ?2
     GROUP BY t.kind, t.target, w.hour, w.state, w.classifier_tag`,
-    [generation]
+    [generation, part.from ?? Number.MIN_SAFE_INTEGER, part.to ?? Number.MAX_SAFE_INTEGER]
   );
   const upsert = db.query(`INSERT INTO timeline_target_hours VALUES (?, ?, ?, ?, ?, ?)
     ON CONFLICT DO UPDATE SET ms = ms + excluded.ms`);
-  for (const [key, ms] of partial) {
+  for (const [key, ms] of part.partial) {
     const [kind, target, hour, state, tag] = key.split("\u0000") as [
       string,
       string,
@@ -182,11 +267,6 @@ export function publishTargetWork(db: Database, generation: string) {
     ];
     upsert.run(kind, target, Number(hour), state, tag, ms);
   }
-  db.run(
-    `INSERT INTO timeline_work_generation VALUES (1, ?)
-     ON CONFLICT(singleton) DO UPDATE SET generation_id = excluded.generation_id`,
-    [generation]
-  );
 }
 
 /**
@@ -214,7 +294,7 @@ export function targetEdgeSql(kind: TargetKind): string {
 }
 
 /** Work per target in [from, to), in the order `readWork` returns it, or undefined when the
- * prepared sums belong to another generation. */
+ * prepared sums belong to another generation or do not yet cover `from`. */
 export function targetWork(
   db: Database,
   generation: string,
@@ -223,7 +303,7 @@ export function targetWork(
   from: number,
   to: number
 ): Work[] | undefined {
-  if (!preparedTargets(db, generation)) return undefined;
+  if (!preparedTargets(db, generation, from)) return undefined;
   if ((kind === "all" || kind === "project") && targets.length !== 1)
     throw new Error("A project or all-project read names one target.");
   const totals = new Map<string, Work>();
@@ -290,17 +370,20 @@ export function effortByKey(work: readonly Work[]): Map<string, number> {
 
 /**
  * Stores each issue's and experiment's active effort in each rolling window that ends at `to`,
- * clipped to the generation's start as a rolling selection is, and stamped with the generation,
- * after `publishTargetWork` stamped the target sums.
+ * clipped to the generation's start as a rolling selection is, and stamped with the generation.
+ * It stores a window once the prepared rows cover it (`stampTargets`) and only if this
+ * generation has no ranking of it yet, so each part of a fill stores the windows it completes.
  */
 export function publishTargetRanks(db: Database, generation: string, start: number, to: number) {
-  db.run("DELETE FROM timeline_target_ranks");
-  db.run("DELETE FROM timeline_rank_windows");
   const insert = db.query("INSERT INTO timeline_target_ranks VALUES (?, ?, ?, ?, ?)");
+  const stored = db.query<{ n: number }, [number, number, string]>(
+    "SELECT count(*) AS n FROM timeline_rank_windows WHERE from_at = ? AND to_at = ? AND generation_id = ?"
+  );
   const windows = new Set(
     rankedWindowHours.map((hours) => Math.max(start, to - hours * 3_600_000))
   );
   for (const from of windows) {
+    if (!preparedTargets(db, generation, from) || stored.get(from, to, generation)?.n) continue;
     for (const kind of ["issue", "experiment"] as const) {
       const targets = db
         .query<{ target: string }, [string]>(
