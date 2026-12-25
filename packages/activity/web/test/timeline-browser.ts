@@ -56,6 +56,23 @@ try {
   const nav = await evaluate('[...document.querySelectorAll("nav a")].map(a => a.textContent)');
   assert.equal(nav[0], "Timeline", `Nav links: ${JSON.stringify(nav)}`);
   await text("Partial coverage");
+  await text("Issues are sorted by active effort in this window, highest first.");
+  // The order sentence starts where the table's first column starts, and the line also says,
+  // on its right, what the red and green marks mean.
+  const orderLine = async () =>
+    (await evaluate(`(() => {
+      const sentence = document.querySelector(".lane-order p").getBoundingClientRect();
+      const first = document.querySelector(".lane-head > div:first-child");
+      const column = first.getBoundingClientRect().left + parseFloat(getComputedStyle(first).paddingLeft);
+      const legend = document.querySelector(".lane-order .mark-legend");
+      return { offset: Math.round(sentence.left - column), legend: legend?.innerText.replace(/\\s+/g, " ").trim() ?? null,
+        right: legend ? legend.getBoundingClientRect().left > sentence.right : false };
+    })()`)) as { offset: number; legend: string | null; right: boolean };
+  assert.deepEqual(await orderLine(), {
+    offset: 0,
+    legend: "Compaction or failure Pull request",
+    right: true,
+  });
   await text("Last good data");
   // The fixture's import ends before the window does: the page states it once, not on each row.
   await text("measured through");
@@ -212,6 +229,12 @@ try {
   await browser("open", `${origin}/timeline${sample}`);
   await find("canvas");
   await text("TEST-1");
+  // On a phone the legend may wrap below the sentence, but the sentence still lines up.
+  assert.equal(
+    (await orderLine()).offset,
+    0,
+    "The order sentence lines up with the table at 390 px"
+  );
   assert.equal(await evaluate("innerWidth"), 390);
   // Each effort cell shows its whole value in its narrow phone column instead of cutting it.
   assert.deepEqual(
@@ -232,6 +255,51 @@ try {
     "Role and session effort shows whole values at 390 px"
   );
   await click("Collapse TEST-1");
+  // Where a row's key or ID sits in its phone column: cut by an ellipsis or not, inside the
+  // column or not, and the whole text that the row's title keeps.
+  const keyPlace = (label: string) =>
+    evaluate(`(() => {
+      const key = [...document.querySelectorAll('.row-key')].find((node) => node.textContent === ${JSON.stringify(label)});
+      const column = key.closest('.lane-cell').getBoundingClientRect();
+      const box = key.getBoundingClientRect();
+      return { cut: key.scrollWidth > key.clientWidth,
+        inside: box.left >= column.left - 0.5 && box.right <= column.right + 0.5,
+        title: key.closest('.row-title').title };
+    })()`);
+  // A 15-character issue key, with wide letters and its status glyph, is shown whole in the
+  // phone's first column: the key is not cut, and it ends inside its column.
+  const longKey = "BACKENDS-712345";
+  await browser("open", `${origin}/timeline?root=${longKey}&hours=24`);
+  await text(longKey);
+  assert.deepEqual(
+    await keyPlace(longKey),
+    { cut: false, inside: true, title: "Redraw a changed lane" },
+    "A whole 15-character issue key shows at 390 px"
+  );
+  // A 30-character experiment ID does not fit: it ends in an ellipsis inside its column, not
+  // under the activity bar, and the row's title keeps the whole ID.
+  const longExperiment = "nightly-boot-matrix-0a1b2c3d4e";
+  await browser("open", `${origin}/timeline?experiment=${longExperiment}&hours=24`);
+  await text(`Experiments: ${longExperiment}`);
+  assert.deepEqual(
+    await keyPlace(longExperiment),
+    { cut: true, inside: true, title: longExperiment },
+    "A long experiment ID ends in an ellipsis inside its column at 390 px"
+  );
+  await browser("open", `${origin}/timeline${sample}`);
+  await text("TEST-1");
+  await find("canvas");
+  // Every mark stands above its lane's activity bar, so no mark hides activity.
+  const overlap = (await evaluate(`(() => {
+    const ticks = [...document.querySelectorAll('.marker-tick')];
+    const over = ticks.filter((tick) => {
+      const heat = tick.closest('.lane').querySelector('.lane-heat').getBoundingClientRect();
+      return tick.getBoundingClientRect().bottom > heat.top + 0.5;
+    });
+    return [ticks.length, over.length];
+  })()`)) as [number, number];
+  assert.ok(overlap[0] > 0, "The page shows marks");
+  assert.equal(overlap[1], 0, "No mark crosses its lane's activity bar");
   const coordinates = (await evaluate(`(() => {
     const box = document.querySelector('.marker-tick[data-tone="alert"]').getBoundingClientRect();
     return [box.x + box.width / 2, box.y + box.height / 2];
@@ -333,6 +401,9 @@ try {
     ),
     true
   );
+  // The later page has only its rows: the page keeps the first page's totals and coverage.
+  await text("51 issues");
+  await text("Partial coverage");
   const custom =
     "/timeline?root=TEST-1&related=TEST-2&related=TEST-12345678&related=TEST-98765432" +
     "&from=2025-01-01T00:00:00.000Z&to=2025-01-02T00:00:00.000Z";

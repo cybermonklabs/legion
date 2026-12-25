@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { laneMarks } from "../../../../shared/timeline";
 import Minimap from "./minimap";
 import { Lane, markerTone } from "./plot";
 import { words } from "./present";
@@ -10,6 +11,22 @@ test("native pull request markers use the delivery tone and a readable label", (
   expect(markerTone("pull.merged")).toBe("delivery");
   expect(markerTone("issue.claimed")).toBe("other");
   expect(words("pull.opened")).toBe("Pull request opened");
+});
+
+test("a lane gets one mark per bucket: a pull request event over an alert, and no other event", () => {
+  expect(
+    laneMarks([
+      { bucket: 2, kind: "issue.claimed" },
+      { bucket: 1, kind: "session.compaction" },
+      { bucket: 1, kind: "pull.merged" },
+      { bucket: 1, kind: "pull.opened" },
+      { bucket: 0, kind: "check.failed" },
+      { bucket: 0, kind: "session.compaction" },
+    ])
+  ).toEqual([
+    { bucket: 0, kind: "check.failed" },
+    { bucket: 1, kind: "pull.merged" },
+  ]);
 });
 
 const window = { from: "2026-01-01T00:00:00.000Z", to: "2026-01-01T00:10:00.000Z" };

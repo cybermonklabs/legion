@@ -73,9 +73,9 @@ Use `experiment=trial-one&experiment=trial-two` to select experiments instead of
 The Timeline response has an `experiments` page for this selection. For role, session, and transcript detail, pass `experimentId` instead of `issue`.
 Experiments have transcript evidence, not Dispatch issue events.
 
-1. Read `/api/timeline/summary` for totals or `/api/timeline` for buckets and the first issue page.
+1. Read `/api/timeline/summary` for totals or `/api/timeline` for buckets and the first issue page. Issues (and experiments) come in order of their active effort in the window, highest first, then by key.
 2. Read `receipt.coverage` before interpreting a zero or an empty list.
-3. Use the returned continuation as `cursor`. Repeat the same scope and window selector.
+3. Use the returned continuation as `cursor`. Repeat the same scope and window selector. A later page has only its rows and the receipt: the totals and the density are on the first page.
 4. For detail, repeat the same selection and pass `receipt.generation` as `generation`. On a conflict, reload Timeline before you continue.
 
 The service returns HTTP 400 and names the field in `error.field` when it rejects an undeclared query parameter.
@@ -89,7 +89,8 @@ Work includes model and tool time only. Both fields are `null` if no time is mea
 The receipt lists the classifier versions for hosts in the selected population.
 `receipt.workRule` states in plain text when a session's work counts toward a row and a total.
 `partialWorkSessions` counts sessions whose own work in the window may be missing: a session with no certified time, or one whose certified time ends before the window does and whose last record is later than, or within an hour of, that time.
-The import's lag alone marks no session; `activityThrough` states it.
+The import's lag alone marks no session; `activityThrough` states it. A host whose newest record and import time are both more than 12 hours before the window's end is idle: it does not bound `activityThrough`, and its `transcripts` coverage line says since when it has no new records. When every host is idle, `activityThrough` is the window's end.
+A row's `marks` hold at most one event per bucket, the one the lane draws: a pull request event over an alert (a compaction, a failure or a request for changes); other events are left out. `/api/timeline/markers` lists every event.
 A transcript's last recorded timestamp does not establish when the session stopped.
 A session row's `startedAt` and `endedAt` bound the session's recorded time in the generation, with `endedAt` exclusive; they are not when the session began or stopped outside the generation.
 `activityThrough` gives the earliest confirmed transcript import time for the row, or `null` if a participating host has no confirmed cutoff.

@@ -22,8 +22,10 @@ const busyTimeByPart = {
   waiting: 3_600_000,
   unknown: 44_280_000,
 };
-// The redraw control changes buckets without changing the generation, so it exercises
-// the same lane instance. The first roles response triggers an overview reload.
+// A root such as TEST-7… or BACKENDS-7… (any project, a number that starts with 7) answers new
+// buckets in the same generation after its first overview read, and its first roles read says
+// the generation changed, so the page reloads the overview in place.
+// Each such root counts its own reads, so a test run that picks a new root starts afresh.
 const redrawOverviews = new Map<string, number>();
 const redrawRoles = new Map<string, number>();
 const nextRead = (reads: Map<string, number>, root: string) => {
@@ -31,6 +33,7 @@ const nextRead = (reads: Map<string, number>, root: string) => {
   reads.set(root, next);
   return next;
 };
+const longExperimentId = "nightly-boot-matrix-0a1b2c3d4e";
 
 const server = Bun.serve({
   hostname: "127.0.0.1",
@@ -59,7 +62,7 @@ const server = Bun.serve({
       return experimentResponse(pathname, params, experimentIds, { from, to }, bucketMs);
     const root = params.get("root");
     const large = root === "TEST-500";
-    const redrawn = root !== null && /^TEST-7\d+$/.test(root) ? root : undefined;
+    const redrawn = root !== null && /^[A-Z]+-7\d+$/.test(root) ? root : undefined;
     if (root !== issue && root !== "TEST-999" && !large && !redrawn)
       return invalid("Supply a fixture root.");
     const related = params.getAll("related");
@@ -100,12 +103,24 @@ const server = Bun.serve({
         ...measures,
         marks: [],
       }));
+      // Like the real route, a later page has only its rows and the selection's receipt: no
+      // totals, no density, and only the read model's coverage line, not the hosts' lines.
+      if (cursor)
+        return Response.json({
+          receipt: {
+            ...receipt,
+            coverage: [
+              { source: "read model", host: null, through: to, state: "complete", detail: null },
+            ],
+          },
+          issues: { rows, next: null },
+        });
       return Response.json({
         receipt,
         totals: { ...measures, issues: 51, sessions: 51, partialWorkSessions: 51 },
         bucketMs,
         density: buckets,
-        issues: { rows, next: cursor ? null : "next-issue" },
+        issues: { rows, next: "next-issue" },
       });
     }
     if (redrawn && pathname === "/api/timeline") {
@@ -258,7 +273,8 @@ function experimentResponse(
   window: { from: string; to: string },
   bucketMs: number
 ) {
-  const id = "Trial-A";
+  // A 30-character experiment ID tests the phone's first column.
+  const id = ids[0] === longExperimentId ? longExperimentId : "Trial-A";
   const role = "worker";
   const host = "experiment-fixture-host";
   const sessionId = "experiment-fixture-session";

@@ -22,7 +22,7 @@ import {
   rolesSchema,
   sessionsSchema,
   type Timeline,
-  timelineSchema,
+  timelinePageSchema,
 } from "../../../../shared/timeline";
 import { isStaleGeneration, readActivity } from "../../api";
 import { useActivityPages } from "../../pages";
@@ -287,8 +287,9 @@ function TimelineRows({
                 group.kind === expandedGroup.kind &&
                 group.key === expandedGroup.key
               : target.kind === "role" && role === target.role.role;
-          // Both group kinds use the existing top-level label layout.
-          const level = target.kind === "group" ? "issue" : target.kind;
+          // An issue key is never cut. An experiment ID can be long, so it ends in an ellipsis
+          // when it does not fit; the button's title and the inspector keep the whole ID.
+          const level = target.kind === "group" ? group.kind : target.kind;
           return (
             <div className="row-label" data-level={level}>
               {target.kind !== "session" && (
@@ -354,7 +355,11 @@ function TimelineRows({
       },
       {
         id: "effort",
-        header: "Active effort",
+        header: () => (
+          <span title="Rows are sorted by active effort in this window, highest first">
+            Active effort <span aria-hidden="true">↓</span>
+          </span>
+        ),
         cell: ({
           row: {
             original: { target },
@@ -483,6 +488,22 @@ function TimelineRows({
   return (
     <div className={`timeline-workspace${inspector && !phone ? " has-inspector" : ""}`}>
       <div className="timeline-grid">
+        <div className="lane-order">
+          <p>
+            {groupKind === "experiment" ? "Experiments" : "Issues"} are sorted by active effort in
+            this window, highest first.
+          </p>
+          {groupKind === "issue" && (
+            <span className="mark-legend">
+              <span>
+                <i data-tone="alert" /> Compaction or failure
+              </span>
+              <span>
+                <i data-tone="delivery" /> Pull request
+              </span>
+            </span>
+          )}
+        </div>
         <div className="lane-head">
           {table.getFlatHeaders().map((header) =>
             header.column.id === "activity" ? (
@@ -609,12 +630,14 @@ function TimelineRows({
 function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfaceProps) {
   const query = useActivityPages(
     timelinePath,
-    timelineSchema,
+    timelinePageSchema,
     selection,
     {},
     (page) => page.experiments ?? page.issues
   );
-  const first = query.data?.pages[0];
+  // The first page has the totals and the density; later pages have only rows.
+  const head = query.data?.pages[0];
+  const first = head && "totals" in head ? head : undefined;
   const availableWindow = first?.receipt.window;
   useEffect(() => {
     if (availableWindow) onWindowRead({ selection, window: availableWindow });
@@ -814,16 +837,6 @@ function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfacePro
                     <span>
                       <i className="activity-coverage-key" /> Incomplete activity coverage
                     </span>
-                  )}
-                  {groups[0]?.kind === "issue" && (
-                    <>
-                      <span>
-                        <i data-tone="alert" /> Compaction or failure
-                      </span>
-                      <span>
-                        <i data-tone="delivery" /> Pull request
-                      </span>
-                    </>
                   )}
                 </div>
               </>

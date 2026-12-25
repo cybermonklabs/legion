@@ -64,9 +64,17 @@ const utc = new Intl.DateTimeFormat("en-GB", {
   timeZone: "UTC",
 });
 
+/**
+ * The start of the coverage note for a project whose stage marks are missing since `since`. A
+ * reader finds a note's project by this start and the project's `stage_marks_missing` row, so it
+ * never parses the note.
+ */
+export function stageMarksMissingStart(project: string, since: number) {
+  return `Stage marks of ${project} are missing since ${utc.format(since)} UTC: `;
+}
 /** The coverage note for a project whose stage marks the writer could not read since `since`. */
 export function stageMarksMissingDetail(project: string, since: number, cause: string) {
-  return `Stage marks of ${project} are missing since ${utc.format(since)} UTC: ${cause}.`;
+  return `${stageMarksMissingStart(project, since)}${cause}.`;
 }
 
 export interface TimeRange {
