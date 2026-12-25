@@ -12,15 +12,25 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
+type followTransactionKey struct{}
+
+type followTransaction struct{ left map[string]bool }
+
 func (w *workflowRuntime) flowReadingReasons(ctx context.Context, tx pgx.Tx, at time.Time) (map[string][]string, error) {
+	own, inFollow := ctx.Value(followTransactionKey{}).(followTransaction)
 	w.followMu.Lock()
-	followEvery := w.followEvery || w.followReadingEvery
+	followEvery := w.followEvery
 	follow := maps.Clone(w.followOwed)
 	if follow == nil {
-		follow = maps.Clone(w.followReading)
+		follow = map[string]bool{}
+	}
+	if inFollow {
+		maps.Copy(follow, own.left)
 	} else {
+		followEvery = followEvery || w.followReadingEvery
 		maps.Copy(follow, w.followReading)
 	}
 	w.followMu.Unlock()
@@ -78,7 +88,7 @@ func (w *workflowRuntime) flowReadingReasons(ctx context.Context, tx pgx.Tx, at 
 		if fact.ChangePending {
 			add(fact.Repo, "repository-change-pending")
 		}
-		if !followEvery && follow[fact.Issue] {
+		if !followEvery && (follow[fact.Issue] || workflow.FollowsAgain(ctx, fact.Issue)) {
 			add(fact.Repo, "repository-unread")
 		}
 		if slices.Contains(behind, fact.Issue) {

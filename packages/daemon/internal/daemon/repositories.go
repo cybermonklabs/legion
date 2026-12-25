@@ -2108,7 +2108,7 @@ func (w *workflowRuntime) followListing(ctx context.Context, only map[string]boo
 	writing, cancelWrite := context.WithTimeout(ctx, w.callBounds().attempt)
 	defer cancelWrite()
 	if err := store.TransactScoped(writing, w.pool, "follow Dispatch's resolution", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
-		ctx = record.WithIssueWrites(ctx)
+		ctx = context.WithValue(workflow.WithFollowsAgain(record.WithIssueWrites(ctx)), followTransactionKey{}, followTransaction{left: left})
 		current, err := w.records.Issues(ctx, tx)
 		if err != nil {
 			return fmt.Errorf("read the records for the follow of Dispatch's resolution: %w", err)
