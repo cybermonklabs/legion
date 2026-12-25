@@ -309,7 +309,7 @@ func TestABegunTaskThatMustStopIsToldToItsArchitectOnceAcrossABoot(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	reviewer, err := claim.AgentToken(project, key, "reviewer")
+	reviewer, err := claim.AgentToken(project, key, "reviewer-2")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -319,19 +319,17 @@ func TestABegunTaskThatMustStopIsToldToItsArchitectOnceAcrossABoot(t *testing.T)
 		v := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-doc", Source: record.PlanSourceOwner,
 			GivenBy: architect, GivenAt: time.Now().UTC()}
 		tasks := []record.PlanTask{
-			{Issue: key, Generation: 1, PlanVersion: 1, Task: "a", BlockText: "Port one part.", State: record.TaskDone,
-				Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}},
+			{Issue: key, Generation: 1, PlanVersion: 1, Task: "a", BlockText: "Port one part.", State: record.TaskRunning,
+				Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}},
 			{Issue: key, Generation: 1, PlanVersion: 1, Task: "d", BlockText: "Review the port.", Needs: []string{"a"}, State: record.TaskRunning,
 				Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}},
 		}
 		steps := []record.PlanStep{
 			{Issue: key, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer"},
-			{Issue: key, Generation: 1, Task: "d", Position: 1, Role: "reviewer", Type: "review", Agent: "reviewer"},
+			{Issue: key, Generation: 1, Task: "a", Position: 2, Role: "reviewer", Type: "review", Agent: "reviewer"},
+			{Issue: key, Generation: 1, Task: "d", Position: 1, Role: "reviewer", Type: "review", Agent: "reviewer-2"},
 		}
 		if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
-			return err
-		}
-		if err := records.SetPassedHead(ctx, tx, key, 1, "a", "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"); err != nil {
 			return err
 		}
 		if _, err := recordtest.SeedLegacyJoinWait(ctx, tx, key, 1, "d", time.Now().UTC()); err != nil {
@@ -355,25 +353,74 @@ func TestABegunTaskThatMustStopIsToldToItsArchitectOnceAcrossABoot(t *testing.T)
 		}
 		return n
 	}
-	for boot := 1; boot <= 2; boot++ {
-		d := startDaemon(t, cfg, o)
+	booted := func(boot int) {
+		t.Helper()
 		testwait.Eventually(t, "boot "+strconv.Itoa(boot)+" to apply its fact", func() bool {
 			return len(textRows(t, pool, `select event_id from processed_events where source = 'daemon' and event_id like $1`, "boot:"+cfg.Project+":%")) == boot
 		})
+	}
+	first := startDaemon(t, cfg, o)
+	booted(1)
+	first.stop()
+	rebindHeldPorts(t, &cfg)
+
+	const head = "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5"
+	var inspector claim.Token
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		open, err := records.OpenRuns(ctx, tx, []string{key})
+		if err != nil {
+			return err
+		}
+		for _, run := range open {
+			if run.Ref.Task().String() == "a" && run.Role == claim.RoleReviewer {
+				inspector = run.Claim
+			}
+		}
+		stored, err := records.Plan(ctx, tx, key, 1)
+		if err != nil {
+			return err
+		}
+		a, _ := stored.TaskOf("a")
+		branch, err := records.AssignTaskBranch(ctx, tx, a.ID)
+		if err != nil {
+			return err
+		}
+		return records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: key, Task: "a", Generation: 1,
+			Repo: startedAgainRepo, Number: 46, Branch: branch, Base: "main", HeadSHA: head, Failing: []string{}, Cancelled: []string{},
+			Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateClean})
+	}); err != nil {
+		t.Fatalf("record the pull request of task a of %s: %v", key, err)
+	}
+	if inspector == "" {
+		t.Fatalf("after the first boot %s holds no open run of a's reviewer; its runs are %q", key,
+			textRows(t, pool, `select row(task, kind, place, run, claim)::text from step_starts where issue = $1 order by task, kind, place, starts`, key))
+	}
+	const reviewApp = "legion-review[bot]"
+	engineCfg := engineConfig(cfg, reviewApp, nil)
+	engineCfg.Repositories = testRepositories
+	engine := workflow.New(records, engineCfg, quietLogger(), workflowtest.Core)
+	applyFact(t, pool, "github", "review:"+key+":a", intake.PullRequestReview{Repo: startedAgainRepo, Number: 46, State: "approved",
+		CommitID: head, HeadSHA: head, Author: reviewApp, Body: "Approved.", Submitted: &record.SubmittedReview{Claim: inspector, Head: head}}, engine)
+	if got := textRows(t, pool, `select state from plan_tasks where issue = $1 and generation = 1 and task = 'd'`, key); !slices.Equal(got, []string{"stopped"}) {
+		t.Fatalf("task d stands %q once its input a passed, want stopped: nobody joined a into its branch, and no step of it before step 1 does", got)
+	}
+	if stopped := writtenNotices(t, pool, key, "task-stopped"); len(stopped) != 1 {
+		t.Fatalf("the task-stopped notices queued once a passed = %d, want one", len(stopped))
+	}
+	for boot := 2; boot <= 3; boot++ {
+		d := startDaemon(t, cfg, o)
+		booted(boot)
 		testwait.Eventually(t, "the architect to receive the stop of task d", func() bool { return received() > 0 })
 		testwait.Eventually(t, "boot "+strconv.Itoa(boot)+"'s outbox to hold no notice of "+key, func() bool {
 			return len(textRows(t, pool, `select id::text from outbox where issue = $1 and kind = 'notice'`, key)) == 0
 		})
 		d.stop()
 		rebindHeldPorts(t, &cfg)
-		if got := textRows(t, pool, `select state from plan_tasks where issue = $1 and generation = 1 and task = 'd'`, key); !slices.Equal(got, []string{"stopped"}) {
-			t.Fatalf("task d stands %q after boot %d, want stopped: nobody joined a into its branch, and no step of it before step 1 does", got, boot)
-		}
 		if n := received(); n != 1 {
 			t.Fatalf("the architect received the stop of task d %d times after boot %d, want once", n, boot)
 		}
 		if stopped := writtenNotices(t, pool, key, "task-stopped"); len(stopped) != 1 {
-			t.Fatalf("the task-stopped notices queued after boot %d = %d, want one", boot, len(stopped))
+			t.Fatalf("the task-stopped notices queued after boot %d = %d, want still one", boot, len(stopped))
 		}
 		if launched := launchesOf(rt, reviewer); len(launched) != 0 {
 			t.Fatalf("boot %d launched d's reviewer %d times, want none", boot, len(launched))
