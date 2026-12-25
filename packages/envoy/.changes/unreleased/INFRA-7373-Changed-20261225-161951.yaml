@@ -17,6 +17,8 @@ body: |-
   `DISPATCH_TEST_COVERAGE_FILL_FAILURES` are gone, and a server refuses them.
   The lease pool holds 45 connections, so a server opens at most 137 connections to Postgres, and
   the Pulumi component's `dispatchConnectionsPerPod` is 137.
+  The seed copies document versions newest first, preserving their text and schema versions while
+  avoiding repeated updates of the latest document-search row.
 time: 2026-12-25T16:19:51Z
 custom:
     Issue: INFRA-7373

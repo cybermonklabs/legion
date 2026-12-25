@@ -1001,7 +1001,26 @@ func TestCopyVersionsWritesEachVersionWithItsFormRow(t *testing.T) {
 	t.Run("on the head schema", func(t *testing.T) {
 		db := storetest.Open(t)
 		artifactID := seedDocument(t, db, "CPY", "CPY-1", 1, "spec")
+		if _, err := db.Pool.Exec(ctx, `
+			create table copied_search_writes (number integer not null);
+			create function record_copied_search_write() returns trigger language plpgsql as $$
+			begin
+				insert into copied_search_writes values (new.number);
+				return null;
+			end $$;
+			create trigger copied_search_write after insert or update on document_search
+				for each row execute function record_copied_search_write()
+		`); err != nil {
+			t.Fatalf("observe copied search writes: %v", err)
+		}
 		copied(t, db, versions.HeadForm, artifactID, []int{1, 2}, []int{3})
+		var writes []int
+		if err := db.Pool.QueryRow(ctx, `select array_agg(number order by number) from copied_search_writes`).Scan(&writes); err != nil {
+			t.Fatalf("read copied search writes: %v", err)
+		}
+		if len(writes) != 2 || writes[0] != 2 || writes[1] != 3 {
+			t.Errorf("copied versions wrote latest search numbers %v, want [2 3] from the two batches", writes)
+		}
 		stored, err := versions.Texts(ctx, db.Pool, artifactID, []int{1, 2, 3})
 		if err != nil {
 			t.Fatalf("versions.Texts: %v", err)
