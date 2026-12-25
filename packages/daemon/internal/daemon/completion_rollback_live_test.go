@@ -159,7 +159,7 @@ func proveCompletionRollbackTrace(t *testing.T, backend runtime.Backend, input *
 		r.finishedImplementerRepeats()
 		r.testerCompletes()
 		r.finishedTesterRepeats()
-		r.reviewerCompletesLate()
+		r.reviewerCompletes()
 		r.eachAnswerIsTheBranchs()
 		r.rollbackReviewerCompletion()
 		if subcase == "rollback-merger" {
@@ -327,11 +327,9 @@ func (r *lateCompletionLive) rollbackLatePaneAtSupport(role claim.Role) {
 		time.Sleep(liveSettle)
 		r.rollbackRetained("retained-h-"+string(role)+"-at-support", before)
 		r.retainedTurns = map[claim.Token]int{before.Claim.Token: before.Claim.PluginContract}
-		completionPhase := phase.Reviewing
 		if role == claim.RoleMerger {
-			completionPhase = phase.Merging
+			r.rollbackRecord(role, phase.Merging, "support-merger-record")
 		}
-		r.rollbackRecord(role, completionPhase, "support-"+string(role)+"-record")
 	})
 }
 
@@ -342,8 +340,8 @@ func (r *lateCompletionLive) rollbackReviewerCompletion() {
 	issue := r.issue(r.key)
 	r.twoTree.captureServerObservations()
 	r.twoTree.observe("rollback-reviewer-completion", map[string]any{
-		"claim": string(r.token(claim.RoleReviewer)), "answer": r.late.lines[0].Attrs,
-		"toolError": r.late.result.isError, "toolResult": r.late.result.text,
+		"claim": string(r.token(claim.RoleReviewer)), "answer": r.reviewCompletion.lines[0].Attrs,
+		"toolError": r.reviewCompletion.result.isError, "toolResult": r.reviewCompletion.result.text,
 		"handoff": map[string]any{"id": r.reviewRecord.ID, "version": r.reviewRecord.Version, "head": recordHeadOf(r.reviewRecord.Body)},
 		"phase":   issue.Phase, "handoffRecord": issue.Workers[claim.RoleReviewer].HandoffRecord,
 	})

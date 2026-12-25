@@ -116,10 +116,11 @@ The completed H implementation and failed tester records are compared by id and 
 
 ### Retained reviewer
 
-`rollback-reviewer` holds an actual H reviewer while its review App's approval moves the issue to accepting.
-The approval ends the stored review step but does not end the pane's model turn.
-The proof then runs the documented downgrade and boots R with R's own launch bundle.
-It requires the original H reviewer identity, a real R-served record with `completionPhase=reviewing`, and that claim's ended default review run.
+`rollback-reviewer` holds an actual H reviewer in its reviewing turn before it submits an approval.
+The proof runs the documented downgrade and boots R with R's own launch bundle.
+It requires the original H reviewer identity, then lets that turn submit its approval on R.
+On R, the approval moves the issue to accepting while the reviewer still holds its completion.
+The proof requires a real R-served record with `completionPhase=reviewing` and that claim's ended default review run.
 The held H tool makes one completion request under R, naming its actual review handoff id, version and head.
 R must take it with 200, retain that handoff on the reviewer's state row and leave the issue in accepting.
 The existing finished-implementer and finished-tester late-repeat fences remain checked.

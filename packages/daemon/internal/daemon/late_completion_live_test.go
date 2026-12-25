@@ -91,7 +91,7 @@ type lateCompletionLive struct {
 	run                                                         fixturegit.Runner
 	implementerCall, testerCall, reviewerApproval, reviewerCall *paneCall
 	implementRecord, testRecord, reviewRecord                   handoffRecord
-	implementerRepeat, testerRepeat, late                       lateAnswer
+	implementerRepeat, testerRepeat, reviewCompletion           lateAnswer
 }
 
 type lateAnswer struct {
@@ -160,8 +160,8 @@ func (r *lateCompletionLive) proveLateCompletions() {
 	r.step("step2-the-finished-implementer-calls-handoff-complete-again-over-the-testers-commit-in-the-shared-workspace", r.finishedImplementerRepeats)
 	r.step("step3-the-tester-pane-completes-testing-through-the-real-tool-naming-its-own-test-record", r.testerCompletes)
 	r.step("step4-the-finished-tester-calls-handoff-complete-again-and-one-request-reaches-the-daemon", r.finishedTesterRepeats)
-	r.step("step5-the-reviewer-pane-completes-after-its-own-approval-moved-the-issue-to-accepting", r.reviewerCompletesLate)
-	r.step("step6-each-repeat-is-answered-already-recorded-in-one-request-and-the-late-completion-is-taken-naming-the-review-record", r.eachAnswerIsTheBranchs)
+	r.step("step5-the-reviewer-pane-approves-and-completes-in-the-same-turn", r.reviewerCompletes)
+	r.step("step6-each-repeat-is-answered-already-recorded-in-one-request-and-the-review-completion-names-its-record", r.eachAnswerIsTheBranchs)
 	r.step("step7-the-merger-completes-after-the-merge-in-verifying", r.mergerCompletesLate)
 }
 
@@ -524,32 +524,48 @@ func (r *lateCompletionLive) finishedTesterRepeats() {
 	r.testerRepeat = lateAnswer{result: result, lines: []loggedRecord{line}}
 }
 
-func (r *lateCompletionLive) reviewerCompletesLate() {
+func (r *lateCompletionLive) reviewerCompletes() {
 	t := r.t
 	reviewer := r.token(claim.RoleReviewer)
 	session := r.heldTurn(claim.RoleReviewer, phase.Reviewing, r.reviewerApproval).Session
+	rollbackReviewer := r.rollbackSubcase == "rollback-reviewer"
+	if rollbackReviewer {
+		r.rollbackLatePaneAtSupport(claim.RoleReviewer)
+	}
 	r.reviewerApproval.release()
 	approved := r.reviewerApproval.awaitResult(t, 2*time.Minute)
 	r.note("the stand-in's turn called legion %s; the tool answered (error %t): %s", inputOf(r.reviewerApproval), approved.isError, approved.text)
 	if approved.isError {
 		t.Fatalf("the reviewer's submit_review was refused: %s", approved.text)
 	}
-	moved := r.waitPhase(phase.Accepting)
-	r.note("read back: the reviewer's own approval moved %s to %s while its turn holds its completion; the reviewer's phases row holds record %s",
-		r.key, moved.Phase, heldRecord(moved, claim.RoleReviewer))
-	r.rollbackLatePaneAtSupport(claim.RoleReviewer)
+	inputs := r.twoTreeInputs
+	historical := rollbackReviewer || r.oldSubcase != "" ||
+		(r.rollbackSubcase == "" && inputs != nil && inputs.Server.Commit != inputs.Client.Commit)
+	if historical {
+		moved := r.waitPhase(phase.Accepting)
+		r.note("read back: the reviewer's own approval moved %s to %s while its turn holds its completion; the reviewer's phases row holds record %s",
+			r.key, moved.Phase, heldRecord(moved, claim.RoleReviewer))
+		if rollbackReviewer {
+			r.rollbackRecord(claim.RoleReviewer, phase.Reviewing, "support-reviewer-record")
+		}
+	} else {
+		if got := r.issue(r.key); got.Phase != phase.Reviewing {
+			t.Fatalf("%s is in %s after approval and before the reviewer's report, want reviewing", r.key, got.Phase)
+		}
+		r.note("read back: %s is still reviewing after the approval, with the reviewer's completion held", r.key)
+	}
 	mark := time.Now()
 	r.reviewerCall.release()
 	result := r.reviewerCall.awaitResult(t, 2*time.Minute)
 	r.note("the stand-in's turn called legion %s; the tool answered (error %t): %s", inputOf(r.reviewerCall), result.isError, result.text)
-	line := r.settledAnswer("the reviewer's late completion", mark, reviewer)
+	line := r.settledAnswer("the reviewer's completion", mark, reviewer)
 	r.note("daemon: %s", answeredLine(line))
 	if after := r.issue(r.key); after.Phase != phase.Accepting {
-		t.Fatalf("%s is in %s after the reviewer's late completion, want accepting: a completion of a phase the issue left moves nothing", r.key, after.Phase)
+		t.Fatalf("%s is in %s after the reviewer's completion, want accepting", r.key, after.Phase)
 	}
-	r.note("read back: %s is still in %s", r.key, phase.Accepting)
+	r.note("read back: %s is in %s after the reviewer's completion", r.key, phase.Accepting)
 	r.reviewRecord = r.recorded(session, "review", line)
-	r.late = lateAnswer{result: result, lines: []loggedRecord{line}}
+	r.reviewCompletion = lateAnswer{result: result, lines: []loggedRecord{line}}
 }
 
 func (r *lateCompletionLive) eachAnswerIsTheBranchs() {
@@ -561,14 +577,14 @@ func (r *lateCompletionLive) eachAnswerIsTheBranchs() {
 	if problem := answeredAsTaken("the finished tester's repeat", r.testerRepeat, r.head); problem != "" {
 		wrong = append(wrong, problem)
 	}
-	late := r.late.lines[0].Attrs
-	if late["status"] != float64(http.StatusOK) || late["handoffId"] != r.reviewRecord.ID ||
-		late["handoffVersion"] != float64(r.reviewRecord.Version) || r.late.result.isError {
-		wrong = append(wrong, fmt.Sprintf("the reviewer's late completion was answered %v %v naming record %q version %v, and its tool answered %q; want 200 naming its own review record %s version %d",
-			late["status"], late["code"], late["handoffId"], late["handoffVersion"], r.late.result.text, r.reviewRecord.ID, r.reviewRecord.Version))
+	review := r.reviewCompletion.lines[0].Attrs
+	if review["status"] != float64(http.StatusOK) || review["handoffId"] != r.reviewRecord.ID ||
+		review["handoffVersion"] != float64(r.reviewRecord.Version) || r.reviewCompletion.result.isError {
+		wrong = append(wrong, fmt.Sprintf("the reviewer's completion was answered %v %v naming record %q version %v, and its tool answered %q; want 200 naming its own review record %s version %d",
+			review["status"], review["code"], review["handoffId"], review["handoffVersion"], r.reviewCompletion.result.text, r.reviewRecord.ID, r.reviewRecord.Version))
 	}
-	if r.panes[r.token(claim.RoleReviewer)].harness == runtime.BackendClaude && late["commit"] != r.head {
-		wrong = append(wrong, fmt.Sprintf("the Claude reviewer's late completion named commit %q, want the review record's head %s", late["commit"], r.head))
+	if r.panes[r.token(claim.RoleReviewer)].harness == runtime.BackendClaude && review["commit"] != r.head {
+		wrong = append(wrong, fmt.Sprintf("the Claude reviewer's completion named commit %q, want the review record's head %s", review["commit"], r.head))
 	}
 	held := r.issue(r.key).Workers[claim.RoleReviewer].HandoffRecord
 	if held == nil || held.ID != r.reviewRecord.ID || held.Version != r.reviewRecord.Version {
@@ -580,7 +596,7 @@ func (r *lateCompletionLive) eachAnswerIsTheBranchs() {
 	r.note("the finished implementer's repeat: 409 HANDOFF_ALREADY_RECORDED at its head %s, not the tester's commit %s its workspace stands on, in one request, no record written beside implement version %d",
 		r.head, r.testerCommit, r.implementRecord.Version)
 	r.note("the finished tester's repeat: 409 HANDOFF_ALREADY_RECORDED, in one request, no record written beside test version %d", r.testRecord.Version)
-	r.note("the reviewer's late completion: 200, naming its own review record %s (version %d), in one request", r.reviewRecord.ID, r.reviewRecord.Version)
+	r.note("the reviewer's completion: 200, naming its own review record %s (version %d), in one request", r.reviewRecord.ID, r.reviewRecord.Version)
 	r.note("read back: GET /legion/v1/state shows the reviewer's handoffRecord %s version %d", held.ID, held.Version)
 }
 
