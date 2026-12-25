@@ -127,10 +127,12 @@ func startHold(ctx context.Context, records *holdrecord.Client, op *Operator, w 
 		}
 	}
 	id := newHoldID()
-	if _, err := records.MoveRow(ctx, row.Gen, natsgrant.OperatorPhasePrepare, id, reason); err != nil {
-		return "", err
+	writing, cancel := uninterrupted(ctx, recordWithin)
+	defer cancel()
+	if _, err := records.MoveRow(writing, row.Gen, natsgrant.OperatorPhasePrepare, id, reason); err != nil {
+		return id, err
 	}
-	if err := records.StartJournal(ctx, id, w, step1, limits); err != nil {
+	if err := records.StartJournal(writing, id, w, step1, limits); err != nil {
 		return id, fmt.Errorf("hold %s is prepared, and its journal was not written (hold abort --hold %s releases it): %w", id, id, err)
 	}
 	return id, nil
@@ -177,9 +179,22 @@ func prepare(ctx context.Context, records *holdrecord.Client, op *Operator, o op
 	return nil
 }
 
-// appendStop writes command's stop entry in hold holdID, cause its reason, and returns cause, joined
-// with the write's own error when the stop was not written.
+// recordWithin bounds one journal entry or row move that an interrupt does not end: its reads and its
+// write, each up to the client's 30 seconds, and one try more.
+const recordWithin = 2 * time.Minute
+
+// uninterrupted is ctx past its cancellation, for within. A write to the broker that an interrupt
+// cuts short can still have landed, and a command's intent with no stop after it refuses the abort
+// that ends its hold.
+func uninterrupted(ctx context.Context, within time.Duration) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), within)
+}
+
+// appendStop writes command's stop entry in hold holdID, cause its reason, whether or not ctx has
+// ended, and returns cause, joined with the write's own error when the stop was not written.
 func appendStop(ctx context.Context, records *holdrecord.Client, holdID, command string, cause error) error {
+	ctx, cancel := uninterrupted(ctx, recordWithin)
+	defer cancel()
 	if err := records.AppendStop(ctx, holdID, command, cause.Error()); err != nil {
 		return errors.Join(cause, err)
 	}
@@ -586,7 +601,10 @@ func Set(ctx context.Context, records *holdrecord.Client, op *Operator, holdID, 
 			admitted = map[string]string{}
 		}
 		maps.Copy(admitted, probeRecord)
-		if _, err := records.Admit(ctx, holdID, holdrecord.Request{Command: holdrecord.CommandSet}, admitted); err != nil {
+		writing, cancel := uninterrupted(ctx, recordWithin)
+		_, err := records.Admit(writing, holdID, holdrecord.Request{Command: holdrecord.CommandSet}, admitted)
+		cancel()
+		if err != nil {
 			return nil, err
 		}
 		pending = true
@@ -599,7 +617,10 @@ func Set(ctx context.Context, records *holdrecord.Client, op *Operator, holdID, 
 		}
 	}
 	if row.Phase == natsgrant.OperatorPhasePrepare {
-		if _, err := records.MoveRow(ctx, row.Gen, natsgrant.OperatorPhaseHeld, holdID, reason); err != nil {
+		writing, cancel := uninterrupted(ctx, recordWithin)
+		_, err := records.MoveRow(writing, row.Gen, natsgrant.OperatorPhaseHeld, holdID, reason)
+		cancel()
+		if err != nil {
 			return nil, stop(err)
 		}
 		heldAt = time.Now()
@@ -646,7 +667,9 @@ func Set(ctx context.Context, records *holdrecord.Client, op *Operator, holdID, 
 		outputs["server_id."+r.Pod] = r.Varz.ServerID
 		outputs["exit."+r.Pod] = r.Exit.String()
 	}
-	if err := records.AppendDone(ctx, holdID, holdrecord.CommandSet, outputs); err != nil {
+	writing, cancel := uninterrupted(ctx, recordWithin)
+	defer cancel()
+	if err := records.AppendDone(writing, holdID, holdrecord.CommandSet, outputs); err != nil {
 		return nil, stop(err)
 	}
 	return reading, nil

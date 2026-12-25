@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -46,10 +45,16 @@ func (h *heldStack) streamsRunWith(recorded RecordedSessionConsumers, stores Str
 // streamsRunReaders runs `envoy-infra streams <args>` in the stack with readers.
 func (h *heldStack) streamsRunReaders(readers CensusReaders, args ...string) (int, string, string) {
 	h.t.Helper()
+	return h.streamsRunUntil(context.Background(), readers, args...)
+}
+
+// streamsRunUntil is streamsRunReaders, interrupted when ctx ends.
+func (h *heldStack) streamsRunUntil(ctx context.Context, readers CensusReaders, args ...string) (int, string, string) {
+	h.t.Helper()
 	var stdout, stderr bytes.Buffer
 	d := h.d
 	d.Readers = readers
-	code := StreamsCommand(context.Background(), h.streamsArgs(args...), &stdout, &stderr, d)
+	code := StreamsCommand(ctx, h.streamsArgs(args...), &stdout, &stderr, d)
 	h.t.Logf("envoy-infra streams %s: exit %d\n%s%s", strings.Join(args, " "), code, stdout.String(), stderr.String())
 	return code, stdout.String(), stderr.String()
 }
