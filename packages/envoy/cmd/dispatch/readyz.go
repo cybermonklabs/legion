@@ -1,3 +1,4 @@
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package main
 
 import (
@@ -9,6 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/readiness"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
@@ -34,7 +36,7 @@ func writeReadyz(w http.ResponseWriter, missing []string) {
 	api.WriteJSON(w, http.StatusServiceUnavailable, readyzResponse{Missing: missing})
 }
 
-func readyzHandler(database *store.Store, release *readiness.Build, outbox *outboxConnection) http.HandlerFunc {
+func readyzHandler(database *store.Store, release *readiness.Build, outbox outboxStatus) http.HandlerFunc {
 	var prerequisitesDone atomic.Bool
 	prerequisitesDone.Store(release == nil)
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -65,11 +67,53 @@ func readyzHandler(database *store.Store, release *readiness.Build, outbox *outb
 	}
 }
 
-func outboxMissing(outbox *outboxConnection) []string {
-	if outbox.refusal() != nil {
+func outboxMissing(outbox outboxStatus) []string {
+	if ready, _ := probeOutbox(outbox); !ready {
 		return []string{"outbox_inbox"}
 	}
 	return nil
+}
+
+type outboxStatus interface {
+	Status() bus.ReplyPathStatus
+}
+
+type outboxBody struct {
+	OutboxNATS    *bool   `json:"outbox_nats"`
+	OutboxInbox   *string `json:"outbox_inbox"`
+	OutboxRefused *string `json:"outbox_inbox_refused"`
+}
+
+func probeOutbox(outbox outboxStatus) (bool, outboxBody) {
+	if outbox == nil {
+		return outboxProbe(nil)
+	}
+	status := outbox.Status()
+	return outboxProbe(&status)
+}
+
+func outboxProbe(status *bus.ReplyPathStatus) (ready bool, body outboxBody) {
+	if status == nil {
+		return true, body
+	}
+	up, inbox := status.Up, replyPathStateName(status.State)
+	body.OutboxNATS, body.OutboxInbox = &up, &inbox
+	if refused, ok := status.Settled.(bus.RefusedOutcome); ok {
+		body.OutboxRefused = &refused.Reason
+	}
+	return status.Ready(), body
+}
+
+func replyPathStateName(state bus.ReplyPathState) string {
+	switch state {
+	case bus.ReplyPending:
+		return "pending"
+	case bus.ReplyConfirmed:
+		return "confirmed"
+	case bus.ReplyRefused:
+		return "refused"
+	}
+	return "not_subscribed"
 }
 
 type readinessPhase uint8

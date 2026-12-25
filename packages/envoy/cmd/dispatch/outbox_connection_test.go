@@ -9,8 +9,8 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
-	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -66,173 +67,74 @@ func seedLookup(seed string) func(string) (string, bool) {
 	}
 }
 
-func dialOutboxAs(t *testing.T, url, seed, machine string) *outboxConnection {
+func dialOutboxAs(t *testing.T, url, seed, machine string, extra ...bus.ConnectOption) *bus.ReplyPath {
 	t.Helper()
-	conn, err := dialOutbox([]string{url}, seedLookup(seed), machine)
+	path, err := dialOutbox([]string{url}, seedLookup(seed), machine, nil, extra...)
 	if err != nil {
-		t.Fatalf("dial the outbox's connection: %v", err)
+		t.Fatalf("dial the outbox's reply path: %v", err)
 	}
-	t.Cleanup(conn.Close)
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	go conn.watch(ctx, clock.Real())
-	return conn
+	t.Cleanup(path.Close)
+	return path
 }
 
-func serverRefusal(t *testing.T, url, seed, subject string) <-chan error {
+func sharedClientAs(t *testing.T, url, seed string) *bus.Client {
 	t.Helper()
-	refused := make(chan error, 1)
-	observer, err := testnats.AwaitConnectSeed(t, url, seed, natsgo.Name(t.Name()+"/refusal-observer"),
-		natsgo.ErrorHandler(func(_ *natsgo.Conn, _ *natsgo.Subscription, err error) {
-			if errors.Is(err, natsgo.ErrPermissionViolation) {
-				select {
-				case refused <- err:
-				default:
-				}
-			}
-		}))
+	client, err := bus.Connect([]string{url}, serverClient(bus.WithEnvironment(seedLookup(seed)), bus.WithName(t.Name()+"/dispatch"))...)
 	if err != nil {
-		t.Fatalf("connect the refusal observer: %v", err)
+		t.Fatalf("connect Dispatch's shared client: %v", err)
 	}
-	t.Cleanup(observer.Close)
-	if _, err := observer.Subscribe(subject, func(*natsgo.Msg) {}); err != nil {
-		t.Fatalf("the refusal observer subscribes %s: %v", subject, err)
-	}
-	if err := observer.Flush(); err != nil {
-		t.Fatalf("flush the refusal observer: %v", err)
-	}
-	return refused
+	t.Cleanup(client.Close)
+	return client
 }
 
-func awaitServerRefusal(t *testing.T, url, seed, subject string) {
-	t.Helper()
-	testwait.Receive(t, "the server's refusal of "+subject+" to a second connection under the same grant", serverRefusal(t, url, seed, subject))
-}
+type probeStarts chan struct{}
 
-func serveReadyz(database *store.Store, conn *outboxConnection) (int, readyzResponse, error) {
-	response := httptest.NewRecorder()
-	readyzHandler(database, nil, conn).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/readyz", nil))
-	var body readyzResponse
-	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
-		return 0, body, fmt.Errorf("decode /readyz %s: %w", response.Body, err)
-	}
-	return response.Code, body, nil
-}
-
-func readyzOf(t *testing.T, database *store.Store, conn *outboxConnection) (int, readyzResponse) {
-	t.Helper()
-	code, body, err := serveReadyz(database, conn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return code, body
-}
-
-func serveHealth(database *store.Store, conn *outboxConnection, deadline clock.Deadline) (int, map[string]any, error) {
-	response := httptest.NewRecorder()
-	dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, deadline, natsHealth{outbox: conn}, nil, nil, "", nil, nil, issuers{}, nil).
-		ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
-	var health map[string]any
-	if err := json.Unmarshal(response.Body.Bytes(), &health); err != nil {
-		return 0, nil, fmt.Errorf("decode /healthz %s: %w", response.Body, err)
-	}
-	return response.Code, health, nil
-}
-
-func outboxRefusalProbes(t *testing.T, database *store.Store, conn *outboxConnection) []func() error {
-	t.Helper()
-	deadline := clock.DeadlineAt(testwait.GiveUpAt(t))
-	return []func() error{
-		func() error {
-			code, body, err := serveReadyz(database, conn)
-			if err == nil && (code != http.StatusServiceUnavailable || !slices.Equal(body.Missing, []string{"outbox_inbox"})) {
-				err = fmt.Errorf("/readyz with the outbox's inbox refused = %d %+v, want 503 missing outbox_inbox", code, body)
-			}
-			return err
-		},
-		func() error {
-			code, health, err := serveHealth(database, conn, deadline)
-			if err != nil {
-				return err
-			}
-			if refused, _ := health["outbox_inbox_refused"].(string); code != http.StatusServiceUnavailable || health["ok"] != false || !strings.Contains(refused, conn.probe) {
-				return fmt.Errorf("/healthz with the outbox's inbox refused = %d %v, want 503 with ok false and outbox_inbox_refused naming %s", code, health, conn.probe)
-			}
-			return nil
-		},
-	}
-}
-
-func requireOutboxRefused(t *testing.T, database *store.Store, conn *outboxConnection) {
-	t.Helper()
-	for _, probe := range outboxRefusalProbes(t, database, conn) {
-		if err := probe(); err != nil {
-			t.Fatal(err)
+func countedProbes(hooks bus.ReplyPathHooks) (probeStarts, bus.ConnectOption) {
+	started := make(probeStarts, 16)
+	hooks.ConfirmationStarts = func() {
+		select {
+		case started <- struct{}{}:
+		default:
 		}
 	}
-	if conn.Connected() {
-		t.Fatal("the outbox's connection reads connected while its inbox is refused")
+	return started, bus.WithReplyPathHooks(hooks)
+}
+
+func (p probeStarts) await(t *testing.T, n int, what string) {
+	t.Helper()
+	for range len(p) {
+		<-p
+	}
+	for i := range n {
+		testwait.Receive(t, fmt.Sprintf("%s: probe %d of %d", what, i+1, n), p)
 	}
 }
 
-// Dispatch fails closed when the server refuses its outbox connection's inbox. On a server that
-// enforces a Dispatch grant without its reply prefix, the outbox connection's subscription is
-// refused: /readyz is not ready and names outbox_inbox, /healthz answers 503 naming the refused
-// subject, the outbox takes no hold and sends nothing, and every event stays unsent. Once the
-// grant holds the row, the connection is accepted again, /readyz and /healthz answer 200, and the
-// window reaches the stream once, in order. A connection whose machine id is not the grant's is
-// refused the same way and stays refused.
-// /readyz and /healthz answer the refusal from the state the connection's watch keeps, so both
-// answer while a reconnect holds nats.go's connection lock.
-func TestTheOutboxSendsNothingWhileItsInboxIsRefused(t *testing.T) {
-	t.Parallel()
-	const machine = "outbox-fail-closed"
-	t.Run("another machine id", func(t *testing.T) {
-		t.Parallel()
-		server, seed, _ := outboxInboxServer(t, machine, true)
-		conn := dialOutboxAs(t, server.URL(), seed, "another-machine")
-		awaitServerRefusal(t, server.URL(), seed, conn.probe)
-		requireOutboxRefused(t, storetest.Open(t), conn)
-		testwait.Pause(2 * outboxInboxCheckEvery)
-		requireOutboxRefused(t, storetest.Open(t), conn)
+func awaitReplyPath(t *testing.T, path *bus.ReplyPath, what string, holds func(status bus.ReplyPathStatus, fence bool) bool) bus.ReplyPathStatus {
+	t.Helper()
+	return testwait.UntilChanged(t, what, func() (bus.ReplyPathStatus, bool, <-chan struct{}) {
+		changed := path.ConnectionChanged()
+		status := path.Status()
+		return status, holds(status, path.Connected()), changed
 	})
-	t.Run("a reconnect holding nats.go's connection lock", func(t *testing.T) {
-		t.Parallel()
-		server, seed, _ := outboxInboxServer(t, machine, false)
-		hold := testnats.StartHandshakeHold(t, server.URL())
-		conn := dialOutboxAs(t, hold.URL(), seed, machine)
-		t.Cleanup(hold.Release)
-		database := storetest.Open(t)
-		awaitServerRefusal(t, server.URL(), seed, conn.probe)
-		requireOutboxRefused(t, database, conn)
-		held := conn.Connection()
-		hold.HoldReconnect(t, held)
-		for _, err := range hold.AnswersWithinAttempt(t, held, "a probe of the outbox's refused inbox", outboxRefusalProbes(t, database, conn)...) {
-			if err != nil {
-				t.Error(err)
-			}
-		}
-	})
+}
 
-	server, seed, regrant := outboxInboxServer(t, machine, false)
-	conn := dialOutboxAs(t, server.URL(), seed, machine)
-	database, broker := storetest.Open(t), events.NewBroker()
-	awaitServerRefusal(t, server.URL(), seed, conn.probe)
-	requireOutboxRefused(t, database, conn)
+func confirmedAndOpen(status bus.ReplyPathStatus, fence bool) bool {
+	_, confirmed := status.Settled.(bus.ConfirmedOutcome)
+	return confirmed && status.State == bus.ReplyConfirmed && fence
+}
 
-	for _, statement := range []string{
-		`insert into projects (key, name, default_assignee) values ('TT', 'Test', 'alice')`,
-		`insert into issues (key, project_key, number, title, created_by, rank) values ('T-1', 'TT', 1, 'Test issue', '{"kind":"user","id":"alice"}', 'U')`,
-	} {
+func seedIssues(t *testing.T, database *store.Store, statements ...string) {
+	t.Helper()
+	for _, statement := range statements {
 		if _, err := database.Pool.Exec(t.Context(), statement); err != nil {
-			t.Fatalf("seed the issue: %v", err)
+			t.Fatalf("seed the issues: %v", err)
 		}
 	}
-	written := make([]model.Event, 20)
-	for i := range written {
-		written[i] = model.Event{IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "session", ID: "outbox-writer"},
-			Payload: model.Message{ID: fmt.Sprintf("outbox-message-%02d", i), IssueKey: new("T-1"), Body: fmt.Sprintf("outbox-event-%02d", i)}}
-	}
+}
+
+func appendEvents(t *testing.T, database *store.Store, broker *events.Broker, written []model.Event) {
+	t.Helper()
 	tx, err := database.Pool.Begin(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -246,150 +148,348 @@ func TestTheOutboxSendsNothingWhileItsInboxIsRefused(t *testing.T) {
 		}
 		return nil
 	}); err != nil {
-		t.Fatalf("append the window's events: %v", err)
+		t.Fatalf("append the events: %v", err)
 	}
 	if err := tx.Commit(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-
-	ctx, cancel := context.WithCancel(t.Context())
-	serving := make(chan struct{})
-	close(serving)
-	startup := startupState{ctx: ctx, boot: bootConfig{OutboxLaneWindow: 200}, outboxClient: conn,
-		database: database, broker: broker, met: metrics.New(), serving: serving}
-	startup.startOutbox(startup.openOutboxPools())
-	t.Cleanup(func() {
-		cancel()
-		testwait.Receive(t, "the outbox stopped", startup.outboxStopped)
-	})
 	for _, event := range written {
 		broker.Publish(event)
 	}
-	unsent := func() int {
-		var count int
-		if err := database.Pool.QueryRow(context.Background(), `select count(*) from events where published_at is null`).Scan(&count); err != nil {
-			t.Fatalf("count the unsent events: %v", err)
-		}
-		return count
-	}
-	testwait.Pause(3 * time.Second)
-	stored := streamBySubject(t, server.AdminURL)
-	if len(stored) != 0 || unsent() != len(written) || startup.outboxPublisher.Publishing() {
-		t.Fatalf("with the outbox's inbox refused the stream holds %v, %d of %d events are unsent, publishing %t; want nothing sent and every event kept",
-			stored, unsent(), len(written), startup.outboxPublisher.Publishing())
-	}
-	requireOutboxRefused(t, database, conn)
+}
 
-	regrant(true)
-	testwait.Until(t, "the outbox's inbox accepted under the row", func() (bool, bool) { return true, conn.refusal() == nil && conn.Connected() })
-	if code, body := readyzOf(t, database, conn); code != http.StatusOK || !body.Ready {
-		t.Fatalf("/readyz with the row granted = %d %+v, want ready", code, body)
+func laneEvents(issue, label string, count int) []model.Event {
+	written := make([]model.Event, count)
+	for i := range written {
+		written[i] = model.Event{IssueKey: new(issue), Type: "message.created", Actor: model.Actor{Kind: "session", ID: "outbox-writer"},
+			Payload: model.Message{ID: fmt.Sprintf("%s-%s-%02d", issue, label, i), IssueKey: new(issue), Body: fmt.Sprintf("%s-%s-event-%02d", issue, label, i)}}
 	}
-	if code, health, err := serveHealth(database, conn, clock.DeadlineAt(testwait.GiveUpAt(t))); err != nil || code != http.StatusOK || health["outbox_inbox_refused"] != nil {
-		t.Fatalf("/healthz with the row granted = %d %v (%v), want 200 with outbox_inbox_refused null", code, health, err)
+	return written
+}
+
+func unsentEvents(t *testing.T, database *store.Store) int {
+	t.Helper()
+	var count int
+	if err := database.Pool.QueryRow(context.Background(), `select count(*) from events where published_at is null`).Scan(&count); err != nil {
+		t.Fatalf("count the unsent events: %v", err)
 	}
-	testwait.Until(t, "every event sent", func() (int, bool) { left := unsent(); return left, left == 0 })
+	return count
+}
+
+func requireStoredOnceInOrder(t *testing.T, adminURL, issue string, written []model.Event) {
+	t.Helper()
 	want := make([]string, len(written))
 	for i, event := range written {
 		want[i] = fmt.Sprint(event.ID)
 	}
-	stored = streamBySubject(t, server.AdminURL)
-	for _, subject := range []string{contracts.LegacyDispatchIssueSubject("T-1", "message.created"), contracts.DispatchIssueSubject("TT", "T-1", "message.created")} {
+	stored := streamBySubject(t, adminURL)
+	for _, subject := range issueSubjectsOf(issue) {
 		if !slices.Equal(stored[subject], want) {
 			t.Fatalf("%s holds events %v, want each once in order %v", subject, stored[subject], want)
 		}
 	}
 }
 
-// A NATS outage is no grant fault. With the row granted, a cut of the outbox's connection, and then
-// nats.go's connection closed while the server stays out of reach, leave /healthz 200 with ok
-// true and outbox_inbox_refused null while it reports outbox_nats false, and /readyz 200: the
-// status and readiness take only the server's refusal of the inbox, so an outage does not take
-// every replica out at once.
+func serveReadyz(database *store.Store, outbox outboxStatus) (int, readyzResponse, error) {
+	response := httptest.NewRecorder()
+	readyzHandler(database, nil, outbox).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+	var body readyzResponse
+	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+		return 0, body, fmt.Errorf("decode /readyz %s: %w", response.Body, err)
+	}
+	return response.Code, body, nil
+}
+
+func readyzOf(t *testing.T, database *store.Store, outbox outboxStatus) (int, readyzResponse) {
+	t.Helper()
+	code, body, err := serveReadyz(database, outbox)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return code, body
+}
+
+func serveHealth(database *store.Store, outbox outboxStatus, deadline clock.Deadline) (int, map[string]any, error) {
+	response := httptest.NewRecorder()
+	dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, deadline, natsHealth{outbox: outbox}, nil, nil, "", nil, nil, issuers{}, nil).
+		ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	var health map[string]any
+	if err := json.Unmarshal(response.Body.Bytes(), &health); err != nil {
+		return 0, nil, fmt.Errorf("decode /healthz %s: %w", response.Body, err)
+	}
+	return response.Code, health, nil
+}
+
+func healthOf(t *testing.T, database *store.Store, outbox outboxStatus) (int, map[string]any) {
+	t.Helper()
+	code, health, err := serveHealth(database, outbox, clock.DeadlineAt(testwait.GiveUpAt(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return code, health
+}
+
+func outboxRefusalProbes(t *testing.T, database *store.Store, path *bus.ReplyPath, inbox string) []func() error {
+	t.Helper()
+	deadline := clock.DeadlineAt(testwait.GiveUpAt(t))
+	return []func() error{
+		func() error {
+			code, body, err := serveReadyz(database, path)
+			if err == nil && (code != http.StatusServiceUnavailable || !slices.Equal(body.Missing, []string{"outbox_inbox"})) {
+				err = fmt.Errorf("/readyz with the outbox's inbox refused = %d %+v, want 503 missing outbox_inbox", code, body)
+			}
+			return err
+		},
+		func() error {
+			code, health, err := serveHealth(database, path, deadline)
+			if err != nil {
+				return err
+			}
+			if refused, _ := health["outbox_inbox_refused"].(string); code != http.StatusServiceUnavailable || health["ok"] != false || !strings.Contains(refused, inbox) {
+				return fmt.Errorf("/healthz with the outbox's inbox refused = %d %v, want 503 with ok false and outbox_inbox_refused naming %s", code, health, inbox)
+			}
+			return nil
+		},
+	}
+}
+
+func requireOutboxRefused(t *testing.T, database *store.Store, path *bus.ReplyPath, inbox string) {
+	t.Helper()
+	for _, probe := range outboxRefusalProbes(t, database, path, inbox) {
+		if err := probe(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, refused := path.Status().Settled.(bus.RefusedOutcome); !refused || path.Connected() {
+		t.Fatalf("the outbox's reply path reads %+v with its fence open %t while its inbox is refused, want RefusedOutcome and the fence shut", path.Status(), path.Connected())
+	}
+}
+
+func requireOutboxReady(t *testing.T, database *store.Store, path *bus.ReplyPath, when string) map[string]any {
+	t.Helper()
+	code, health := healthOf(t, database, path)
+	if code != http.StatusOK || health["ok"] != true || health["outbox_inbox_refused"] != nil {
+		t.Fatalf("/healthz %s = %d %v, want 200 with ok true and outbox_inbox_refused null", when, code, health)
+	}
+	if code, body := readyzOf(t, database, path); code != http.StatusOK || !body.Ready {
+		t.Fatalf("/readyz %s = %d %+v, want 200 ready", when, code, body)
+	}
+	return health
+}
+
+// Dispatch fails closed when the server refuses its outbox's inbox. On a server that enforces a
+// Dispatch grant without its reply prefix, the reply path's subscription on the inbox is refused:
+// /readyz, in the migrate step's mode, is not ready and names outbox_inbox, /healthz answers 503
+// naming the refusal, the outbox takes no hold and sends nothing while the reply path probes the
+// inbox again, and every event stays unsent. Once the grant holds the row, the reply path is
+// confirmed, /readyz and /healthz answer 200, and the events committed meanwhile reach the stream
+// once, in order. A reply path whose machine id is not the grant's is refused the same way and
+// stays refused. /readyz and /healthz answer from the reply path's status, so both answer while a
+// reconnect holds nats.go's connection lock.
+func TestTheOutboxSendsNothingWhileItsInboxIsRefused(t *testing.T) {
+	t.Parallel()
+	const machine = "outbox-fail-closed"
+	t.Run("another machine id", func(t *testing.T) {
+		t.Parallel()
+		server, seed, _ := outboxInboxServer(t, machine, true)
+		probes, counted := countedProbes(bus.ReplyPathHooks{})
+		path := dialOutboxAs(t, server.URL(), seed, "another-machine", counted)
+		inbox, database := natsgrant.DispatchOutboxInbox("another-machine"), storetest.Open(t)
+		requireOutboxRefused(t, database, path, inbox)
+		probes.await(t, 2, "the reply path probing its refused inbox again")
+		requireOutboxRefused(t, database, path, inbox)
+	})
+	t.Run("a reconnect holding nats.go's connection lock", func(t *testing.T) {
+		t.Parallel()
+		server, seed, _ := outboxInboxServer(t, machine, false)
+		hold := testnats.StartHandshakeHold(t, server.URL())
+		path := dialOutboxAs(t, hold.URL(), seed, machine)
+		t.Cleanup(hold.Release)
+		inbox, database := natsgrant.DispatchOutboxInbox(machine), storetest.Open(t)
+		requireOutboxRefused(t, database, path, inbox)
+		before := hold.Attempts()
+		hold.Hold()
+		testwait.Until(t, "the reply path's reconnect held in its handshake, which nats.go runs under its connection lock", func() (int64, bool) {
+			attempts := hold.Attempts()
+			return attempts, attempts > before
+		})
+		began, dialed := hold.Attempts(), hold.Dials()
+		for _, err := range testnats.Answers(t, "a probe of the outbox's refused inbox", outboxRefusalProbes(t, database, path, inbox)...) {
+			if err != nil {
+				t.Error(err)
+			}
+		}
+		if attempts, dials := hold.Attempts(), hold.Dials(); attempts != began || dials != dialed {
+			t.Fatalf("the probes answered only after %d more handshake attempt(s) had dialed the hold (%d more had reached it): they waited out the attempt held when they began", dials-dialed, attempts-began)
+		}
+	})
+
+	server, seed, regrant := outboxInboxServer(t, machine, false)
+	probes, counted := countedProbes(bus.ReplyPathHooks{})
+	path := dialOutboxAs(t, server.URL(), seed, machine, counted)
+	inbox := natsgrant.DispatchOutboxInbox(machine)
+	database, broker := storetest.Open(t), events.NewBroker()
+	requireOutboxRefused(t, database, path, inbox)
+
+	seedIssues(t, database,
+		`insert into projects (key, name, default_assignee) values ('TT', 'Test', 'alice')`,
+		`insert into issues (key, project_key, number, title, created_by, rank) values ('T-1', 'TT', 1, 'Test issue', '{"kind":"user","id":"alice"}', 'U')`,
+	)
+	startup := runOutboxOn(t, path, sharedClientAs(t, server.URL(), seed), database, broker, 200)
+	written := laneEvents("T-1", "refused", 20)
+	appendEvents(t, database, broker, written)
+	probes.await(t, 2, "the reply path probing its refused inbox while the outbox runs")
+	stored := streamBySubject(t, server.AdminURL)
+	if left := unsentEvents(t, database); len(stored) != 0 || left != len(written) || startup.outboxPublisher.Publishing() {
+		t.Fatalf("with the outbox's inbox refused the stream holds %v, %d of %d events are unsent, publishing %t; want nothing sent and every event kept",
+			stored, left, len(written), startup.outboxPublisher.Publishing())
+	}
+	requireOutboxRefused(t, database, path, inbox)
+
+	regrant(true)
+	awaitReplyPath(t, path, "the outbox's inbox confirmed under the row", confirmedAndOpen)
+	if health := requireOutboxReady(t, database, path, "with the row granted"); health["outbox_inbox"] != "confirmed" {
+		t.Fatalf("/healthz with the row granted = %v, want outbox_inbox confirmed", health)
+	}
+	testwait.Until(t, "every event sent", func() (int, bool) { left := unsentEvents(t, database); return left, left == 0 })
+	requireStoredOnceInOrder(t, server.AdminURL, "T-1", written)
+}
+
+// A NATS outage is no grant fault. With the row granted, a cut of the reply path's connection leaves
+// /healthz 200 with ok true and outbox_inbox_refused null while it reports outbox_nats false, and
+// /readyz 200. When the connection comes back, the new life's first probe goes unanswered while the
+// proxy holds the server's replies: /healthz reads outbox_nats true and outbox_inbox pending and both
+// probes still answer 200, since the last settled outcome is the confirmation, and no event committed
+// meanwhile reaches the stream, since the fence waits for this life's confirmation. Once the replies
+// flow again, the probe confirms the life and the outbox stores each event once, in order.
 func TestALostOutboxConnectionLeavesDispatchReady(t *testing.T) {
 	t.Parallel()
 	const machine = "outbox-lost-connection"
 	server, seed, _ := outboxInboxServer(t, machine, true)
 	proxy := testnats.StartProxy(t, server.URL())
-	conn := dialOutboxAs(t, proxy.URL(), seed, machine)
-	database := storetest.Open(t)
-	deadline := clock.DeadlineAt(testwait.GiveUpAt(t))
-	testwait.Until(t, "/healthz to answer 200 once the server takes the outbox's inbox", func() (int, bool) {
-		code, _, err := serveHealth(database, conn, deadline)
-		if err != nil {
-			t.Fatal(err)
+	armed := make(chan func(), 1)
+	path := dialOutboxAs(t, proxy.URL(), seed, machine, bus.WithReplyPathHooks(bus.ReplyPathHooks{ConfirmationStarts: func() {
+		select {
+		case freeze := <-armed:
+			freeze()
+		default:
 		}
-		return code, code == http.StatusOK
-	})
-	requireReadyWhileLost := func(lost string) {
-		t.Helper()
-		type answer struct {
-			code   int
-			health map[string]any
-		}
-		got := testwait.Until(t, "/healthz to report outbox_nats false "+lost, func() (answer, bool) {
-			code, health, err := serveHealth(database, conn, deadline)
-			if err != nil {
-				t.Fatal(err)
-			}
-			return answer{code, health}, health["outbox_nats"] == false
-		})
-		if got.code != http.StatusOK || got.health["ok"] != true || got.health["outbox_inbox_refused"] != nil {
-			t.Fatalf("/healthz %s = %d %v, want 200 with ok true and outbox_inbox_refused null", lost, got.code, got.health)
-		}
-		if code, body := readyzOf(t, database, conn); code != http.StatusOK || !body.Ready {
-			t.Fatalf("/readyz %s = %d %+v, want 200 ready", lost, code, body)
-		}
-	}
+	}}))
+	database, broker := storetest.Open(t), events.NewBroker()
+	seedIssues(t, database,
+		`insert into projects (key, name, default_assignee) values ('TT', 'Test', 'alice')`,
+		`insert into issues (key, project_key, number, title, created_by, rank) values ('T-1', 'TT', 1, 'Test issue', '{"kind":"user","id":"alice"}', 'U')`,
+	)
+	awaitReplyPath(t, path, "the reply path confirmed once dialOutbox returned", confirmedAndOpen)
+	requireOutboxReady(t, database, path, "once the reply path is confirmed")
+	runOutboxOn(t, path, sharedClientAs(t, server.URL(), seed), database, broker, 200)
+
 	proxy.Cut()
-	requireReadyWhileLost("after a cut of the outbox's connection")
-	conn.Connection().Close()
-	requireReadyWhileLost("with nats.go's connection closed and the server out of reach")
+	awaitReplyPath(t, path, "the reply path's connection lost", func(status bus.ReplyPathStatus, _ bool) bool { return !status.Up })
+	if health := requireOutboxReady(t, database, path, "after a cut of the reply path's connection"); health["outbox_nats"] != false {
+		t.Fatalf("/healthz after a cut of the reply path's connection = %v, want outbox_nats false", health)
+	}
+	written := laneEvents("T-1", "lost", 10)
+	appendEvents(t, database, broker, written)
+
+	frozen := make(chan struct{})
+	armed <- func() {
+		proxy.FreezeServerReplies()
+		close(frozen)
+	}
+	proxy.Restore()
+	testwait.Receive(t, "the new life's first probe, the server's replies frozen as it starts", frozen)
+	awaitReplyPath(t, path, "the new life's probe sent and unanswered", func(status bus.ReplyPathStatus, _ bool) bool {
+		return status.Up && status.State == bus.ReplyPending
+	})
+	health := requireOutboxReady(t, database, path, "while the new life's probe is unanswered")
+	if health["outbox_nats"] != true || health["outbox_inbox"] != "pending" {
+		t.Fatalf("/healthz while the new life's probe is unanswered = %v, want outbox_nats true and outbox_inbox pending", health)
+	}
+	if stored := streamBySubject(t, server.AdminURL); len(stored) != 0 {
+		t.Fatalf("the stream holds %v before the new life is confirmed, want no event of the lane", stored)
+	}
+	proxy.Restore()
+
+	awaitReplyPath(t, path, "the new life confirmed", confirmedAndOpen)
+	testwait.Until(t, "every event sent", func() (int, bool) { left := unsentEvents(t, database); return left, left == 0 })
+	requireStoredOnceInOrder(t, server.AdminURL, "T-1", written)
+	requireOutboxReady(t, database, path, "once the new life is confirmed")
 }
 
-// A starting Dispatch whose inbox the server refuses never answers ready: /readyz and /healthz
-// answer 503 from the moment the outbox's connection exists, before its watch has read the
-// subscription's state once, and on through the server's refusal, which a second connection under
-// the same grant sees, and two of the watch's periods after it.
+// A starting Dispatch whose inbox the server refuses never answers ready, even while the refusal's
+// callback has not been delivered: with every refusal callback held, the reply path's first probe
+// reads the server's refusal from its own subscription before dialOutbox returns, so /readyz and
+// /healthz answer 503 from then on and a window send is refused by the fence, nothing sent. The
+// reply path keeps probing while the callbacks are held, and once they are delivered it still reads
+// refused.
 func TestAStartingDispatchWhoseInboxIsRefusedNeverAnswersReady(t *testing.T) {
 	t.Parallel()
 	const machine = "outbox-refused-start"
 	server, seed, _ := outboxInboxServer(t, machine, false)
 	database := storetest.Open(t)
-	conn, err := dialOutbox([]string{server.URL()}, seedLookup(seed), machine)
-	if err != nil {
-		t.Fatalf("dial the outbox's connection: %v", err)
+	held := make(chan struct{})
+	release := sync.OnceFunc(func() { close(held) })
+	t.Cleanup(release)
+	probes, counted := countedProbes(bus.ReplyPathHooks{RefusalsHeld: held})
+	path := dialOutboxAs(t, server.URL(), seed, machine, counted)
+	inbox := natsgrant.DispatchOutboxInbox(machine)
+	requireOutboxRefused(t, database, path, inbox)
+	item := contracts.Envelope{EventID: "refused-start", DedupeKey: "refused-start", Source: "dispatch", SourceEventID: "refused-start",
+		Topic: contracts.LegacyDispatchIssueSubject("T-1", "message.created"), Payload: `{}`}
+	if err := testwait.Receive(t, "a window send while the inbox is refused", path.WindowUntil(nil).PublishAsync(item)); !errors.Is(err, bus.ErrReplyPathShut) {
+		t.Fatalf("a window send while the inbox is refused = %v, want %v", err, bus.ErrReplyPathShut)
 	}
-	t.Cleanup(conn.Close)
-	probes := outboxRefusalProbes(t, database, conn)
-	requireRefused := func(when string) {
-		t.Helper()
-		for _, probe := range probes {
-			if err := probe(); err != nil {
-				t.Fatalf("%s: %v", when, err)
-			}
-		}
+	if stored := streamBySubject(t, server.AdminURL); len(stored) != 0 {
+		t.Fatalf("the stream holds %v after the fence refused the send, want nothing", stored)
 	}
-	requireRefused("before the connection's watch starts")
-	refused := serverRefusal(t, server.URL(), seed, conn.probe)
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	go conn.watch(ctx, clock.Real())
-	giveUp, bounded := testwait.GiveUpAt(t)
-	var end time.Time
-	for end.IsZero() || time.Now().Before(end) {
-		requireRefused("while the connection starts")
-		if end.IsZero() {
-			select {
-			case <-refused:
-				end = time.Now().Add(2 * outboxInboxCheckEvery)
-			default:
-				if bounded && time.Now().After(giveUp) {
-					t.Fatal("the second connection saw no refusal of the outbox's inbox by the shared give-up")
-				}
-			}
-		}
-		testwait.Span(t, testwait.Poll, "the watch reads the subscription's state in a goroutine of its own, which no state of the test reaches, and a read that stays refused shows no effect to wait on, so a span between reads holds that no read answers ready")
+	probes.await(t, 1, "the reply path probing while the refusal callbacks are held")
+	requireOutboxRefused(t, database, path, inbox)
+
+	release()
+	probes.await(t, 2, "the reply path probing once the held refusal callbacks are delivered")
+	requireOutboxRefused(t, database, path, inbox)
+}
+
+// A Dispatch started while NATS is down serves: its reply path has sent no subscription and settled
+// nothing, so /healthz answers 200 with ok true, outbox_nats false and outbox_inbox not_subscribed,
+// /readyz answers 200, and the API answers. Once NATS is up, the reply path's subscription is
+// confirmed and the outbox stores the events committed meanwhile once, in order.
+func TestADispatchStartedWhileNATSIsDownServesAndItsOutboxSendsOnceConfirmed(t *testing.T) {
+	t.Parallel()
+	const machine = "outbox-started-down"
+	server, seed, _ := outboxInboxServer(t, machine, true)
+	proxy := testnats.StartProxy(t, server.URL())
+	proxy.Cut()
+	path := dialOutboxAs(t, proxy.URL(), seed, machine)
+	shared := sharedClientAs(t, proxy.URL(), seed)
+	database, broker := storetest.Open(t), events.NewBroker()
+	seedIssues(t, database,
+		`insert into projects (key, name, default_assignee) values ('TT', 'Test', 'alice')`,
+		`insert into issues (key, project_key, number, title, created_by, rank) values ('T-1', 'TT', 1, 'Test issue', '{"kind":"user","id":"alice"}', 'U')`,
+	)
+
+	health := requireOutboxReady(t, database, path, "while NATS is down")
+	if health["outbox_nats"] != false || health["outbox_inbox"] != "not_subscribed" {
+		t.Fatalf("/healthz while NATS is down = %v, want outbox_nats false and outbox_inbox not_subscribed", health)
+	}
+	router := routerFor(t, resolveWith(t, nil), routes.AppContextOptions{Store: database})
+	api := httptest.NewRecorder()
+	dispatchHandler(router, metrics.New(), database, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{outbox: path}, nil, nil, "", nil, nil, issuers{}, nil).
+		ServeHTTP(api, signedIn(t, httptest.NewRequest(http.MethodGet, "http://dispatch.test/api/v1/whoami", nil), "alice@example.com"))
+	if api.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/whoami while NATS is down = %d %s, want 200", api.Code, api.Body.String())
+	}
+	runOutboxOn(t, path, shared, database, broker, 200)
+	written := laneEvents("T-1", "down", 10)
+	appendEvents(t, database, broker, written)
+
+	proxy.Restore()
+	awaitReplyPath(t, path, "the reply path confirmed once NATS is up", confirmedAndOpen)
+	testwait.Until(t, "every event sent", func() (int, bool) { left := unsentEvents(t, database); return left, left == 0 })
+	requireStoredOnceInOrder(t, server.AdminURL, "T-1", written)
+	if health := requireOutboxReady(t, database, path, "once NATS is up"); health["outbox_nats"] != true || health["outbox_inbox"] != "confirmed" {
+		t.Fatalf("/healthz once NATS is up = %v, want outbox_nats true and outbox_inbox confirmed", health)
 	}
 }
 
