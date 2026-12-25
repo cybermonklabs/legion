@@ -21,16 +21,21 @@
 // finds the copy's merged heads (mergedSearch); a merge the fake is told of (MergesPath) closes its
 // pull request as merged by its author, moves the default branch to its merge commit
 // (MergeCommitSHA), and is found by that search; a comparison of two commits answers from where the
-// heads put them (compare); a head's check runs, and so its GraphQL rollup, are drawn from the
-// sample's check-run counts with the head's sha as the seed (Sample.CheckRunCount), as the copy's
-// seed of heads draws them; a head's check runs are those of one completed GitHub Actions check
-// suite and of its workflow run's one attempt, which the head's check-suites and workflow-runs
-// lists answer, all made, and run in parallel for a minute, a minute before the fake was last told
-// to make every head's CI (CIMadePath), or at 2026-12-01 until it is; and a pull request's reviews
-// are drawn from its head's sha (ReviewCount). A pull request's merge-queue enqueue and removal
-// are each made at the second the fake is read for it, in whole seconds as GitHub's createdAt
-// is, and the server journals a queue move by its kind, head and time: so two moves of one kind
-// and head read in one second are one row, as two such moves GitHub made in one second are.
+// heads put them (compare); a head's check runs, and so its GraphQL rollup and the check runs that
+// rollup lists, are drawn from the sample's check-run counts with the head's sha as the seed
+// (Sample.CheckRunCount), as the copy's seed of heads draws them; a head's check runs are those of
+// one completed GitHub Actions check suite and of its workflow run's one attempt, which the head's
+// check-suites and workflow-runs lists answer, all made, and run in parallel for a minute, a minute
+// before the fake was last told to make every head's CI (CIMadePath), or at 2026-12-01 until it
+// is; and a pull request's reviews are drawn from its head's sha (ReviewCount), each found by its
+// node id too. An unmerged pull request's test merge commit is a commit of its own, whose
+// parents are the default branch's tip and the pull request's head and whose check runs are drawn
+// by its own sha. A ruleset read by its id holds no rule, as each branch's rules are none, and is
+// revised at the read, so no revision a webhook delivered is newer. A pull request's merge-queue
+// enqueue and removal are each made at the second the fake is read for it, in whole seconds as
+// GitHub's createdAt is, and the server journals a queue move by its kind, head and time: so two
+// moves of one kind and head read in one second are one row, as two such moves GitHub made in one
+// second are.
 //
 // It shares no code with internal/githubtest, whose server lives and closes with one test.
 package githubfake

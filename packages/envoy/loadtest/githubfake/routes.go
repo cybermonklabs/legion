@@ -168,6 +168,18 @@ var routes = compile([]route{
 		})
 	}},
 	{method: "GET", pattern: "/repos/{owner}/{repo}/rules/branches/{branch...}", answer: emptyListAnswer},
+	{method: "GET", pattern: "/repos/{owner}/{repo}/rulesets/{id}", answer: func(c *call) answer {
+		id, err := strconv.ParseInt(c.params["id"], 10, 64)
+		if err != nil || id <= 0 {
+			return notFound()
+		}
+		return jsonAnswer(http.StatusOK, map[string]any{
+			"id": id, "name": "ruleset-" + c.params["id"], "target": "branch", "source_type": "Repository", "source": c.repository(),
+			"enforcement": "active", "bypass_actors": []any{}, "current_user_can_bypass": "never",
+			"conditions": map[string]any{"ref_name": map[string][]string{"include": {"~ALL"}, "exclude": {}}},
+			"rules":      []any{}, "created_at": recorded, "updated_at": time.Now().UTC().Truncate(time.Second),
+		})
+	}},
 	{method: "GET", pattern: "/repos/{owner}/{repo}/pulls/{number}", sample: pullRequestClass, answer: func(c *call) answer {
 		return c.pullRequest("")
 	}},
