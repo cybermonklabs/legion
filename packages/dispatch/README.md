@@ -491,9 +491,9 @@ docker rmi "legion-dispatchd-test:${acceptance_image_tag}"
 `e2e/accessibility.e2e.ts` and the visual review
 of `e2e/visual.e2e.ts`, whose baselines are committed as
 `e2e/__screenshots__/<project>/<route>-<scheme>.png`. An axe finding is fixed in `web/src`.
-A baseline comes only from the pinned container, through
-`e2e/visual-run.sh --update-snapshots`; the script's header says how to take one from CI on a
-machine with no container.
+Use `e2e/visual-run.sh --update-snapshots` to capture baselines in the pinned
+container. The Bazel target `//packages/dispatch:e2e_visual` keeps failed
+comparisons and any newly captured baselines under its test outputs.
 
 `bun run e2e:layout` checks that issue tabs remain reachable and open their panels at narrow and
 wide widths, and that resizing an open Inbox approval raises no browser error. The Delivery and
