@@ -1,7 +1,9 @@
 package intake
 
 import (
+	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
@@ -27,14 +29,15 @@ import (
 // durables, run in process as TestAWatchedRunsAlertWithNoTopicIsAcknowledgedAndGivesNothingUp
 // runs it: an applied Dispatch fact's acknowledgement and a watched run's on the GitHub durable,
 // the nak of a Dispatch fact whose handler fails, and that fact's give-up at its second delivery,
-// which the server takes as a term and which writes one give_up line and no term line. Each line
-// names the durable's logical name, the stream sequence, the subject's family and the delivery
-// count. A CONSUMER.INFO of a missing consumer writes one envoy.jetstream_api_error line, and no
-// other line of that kind is written while it runs: a line names no consumer, and the start's own
-// lookups of the durables it creates answer 10014 too. Every line carries the daemon's stamp, its
-// lifetime start among it, the line numbers run from 1 with no gap, and a mark after the last of
-// them names the number before it. On fresh names, where the consumer the server holds has a
-// fresh name of its own, an acknowledgement's line names the logical name, not that one.
+// which the server takes as a term, as its advisory of the terminated message shows, and which
+// writes one give_up line and no term line. Each line names the durable's logical name, the
+// stream sequence, the subject's family and the delivery count. A CONSUMER.INFO of a missing
+// consumer writes one envoy.jetstream_api_error line, and no other line of that kind is written
+// while it runs: a line names no consumer, and the start's own lookups of the durables it creates
+// answer 10014 too. Every line carries the daemon's stamp, its lifetime start among it, the line
+// numbers run from 1 with no gap, and a mark after the last of them names the number before it.
+// On fresh names, where the consumer the server holds has a fresh name of its own, the lines of
+// an acknowledgement, a nak and a give-up name the logical name, not that one.
 //
 //nolint:paralleltest // eventlinetest.Install replaces the process's Log.
 func TestTheIntakeWritesOneLineForEachAnswerItSends(t *testing.T) {
@@ -82,6 +85,7 @@ func answerLinesOnFreshNames(t *testing.T) {
 	cutover(t, pool, consumernames.CutoverDone)
 	js, stream, _ := freshJetStream(t)
 	spec := freshSpec(t, &lockedBuffer{}, js)
+	spec.GiveUpDeliveries, spec.GiveUpAfter = 2, time.Nanosecond
 	spec.HandlerLimit, _ = HandlerLimitFor(spec.AckWait)
 	spec.AckWait = testwait.Remaining(t)
 	consumers, err := OpenConsumers(testwait.Context(t), js, testpg.ForProject(pool), spec)
@@ -89,7 +93,7 @@ func answerLinesOnFreshNames(t *testing.T) {
 		t.Fatalf("OpenConsumers on fresh names: %v", err)
 	}
 	t.Cleanup(consumers.Close)
-	stop := runConsumers(t, consumers, handlerFunc(func(context.Context, pgx.Tx, Fact) (Result, error) { return Result{}, nil }))
+	stop := runConsumers(t, consumers, handlerFunc(failsOnCAPTURE3))
 
 	dispatch := dispatchConsumerName(spec.Project)
 	physical := currentName(t, pool, dispatch)
@@ -97,17 +101,18 @@ func answerLinesOnFreshNames(t *testing.T) {
 		t.Fatalf("on fresh names %s's consumer is %s, its logical name, so the row tests nothing", dispatch, physical)
 	}
 	applied := publish(t, js, "notifications.dispatch.issue.CAPTURE-4.issue.created", capturedIssueCreatedEnvelope(t))
-	assertAcknowledgedThrough(t, stream, physical, applied)
+	failing := publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t))
+	waitGivenUp(t, pool, dispatch, failing.Sequence)
+	assertAcknowledgedThrough(t, stream, physical, failing)
 	stop()
 
-	var acks []map[string]any
-	for _, entry := range lines.Entries(t) {
-		if entry["event"] == "envoy.durable_ack" && entry["stream_seq"] == float64(applied.Sequence) {
-			acks = append(acks, entry)
-		}
-	}
-	if len(acks) != 1 || acks[0]["durable"] != dispatch || acks[0]["outcome"] != "ack" || acks[0]["delivery_count"] != float64(1) {
-		t.Fatalf("the acknowledgement of stream sequence %d through %s wrote the lines %v, want one ack line at delivery 1 naming the logical name %s", applied.Sequence, physical, acks, dispatch)
+	want := sortedAnswerLines(
+		answerLine{dispatch, "dispatch", "ack", applied.Sequence, 1},
+		answerLine{dispatch, "dispatch", "nak", failing.Sequence, 1},
+		answerLine{dispatch, "dispatch", "give_up", failing.Sequence, 2},
+	)
+	if got := answerLinesOf(lines.Entries(t)); !slices.Equal(got, want) {
+		t.Errorf("through %s the intake wrote the answer lines %+v, want %+v: an acknowledgement, a nak and a give-up, each naming the logical name %s", physical, got, want, dispatch)
 	}
 }
 
@@ -121,19 +126,14 @@ func answerLinesOnFixedNames(t *testing.T) {
 	spec.WatchedWorkflows = []config.WatchedWorkflow{
 		{Repository: ghrepo.MustParse("acme/gadgets"), File: "nightly.yaml", Events: []string{"schedule"}},
 	}
-	handler := handlerFunc(func(_ context.Context, _ pgx.Tx, fact Fact) (Result, error) {
-		if issue, ok := fact.(DispatchIssue); ok && issue.Key == "CAPTURE-3" {
-			return Result{}, errAlwaysFails
-		}
-		return Result{}, nil
-	})
 	consumers, err := OpenConsumers(testwait.Context(t), js, testpg.ForProject(pool), spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}
-	stop := runConsumers(t, consumers, handler)
+	stop := runConsumers(t, consumers, handlerFunc(failsOnCAPTURE3))
 
 	dispatch, github := dispatchConsumerName(spec.Project), githubConsumerName(spec.Project)
+	nextTerm := watchTerms(t, js, dispatch)
 	applied := publish(t, js, "notifications.dispatch.issue.CAPTURE-4.issue.created", capturedIssueCreatedEnvelope(t))
 	run := publish(t, js, "notifications.github.acme.gadgets.default_branch.workflow.nightly_yaml.completed.schedule",
 		watchedRunEnvelope(t, "watched-run-succeeded", map[string]any{
@@ -142,6 +142,9 @@ func answerLinesOnFixedNames(t *testing.T) {
 	waitGivenUp(t, pool, dispatch, failing.Sequence)
 	assertAcknowledgedThrough(t, stream, dispatch, failing)
 	assertAcknowledgedThrough(t, stream, github, run)
+	if term := nextTerm(); term.StreamSeq != failing.Sequence || term.Deliveries != 2 {
+		t.Errorf("the first message %s terminated is %+v, want the given-up fact's, stream sequence %d at its delivery 2", dispatch, term, failing.Sequence)
+	}
 
 	const missing = "legion-go-CAPTURE-missing"
 	before := len(lines.Entries(t))
@@ -156,16 +159,12 @@ func answerLinesOnFixedNames(t *testing.T) {
 	}
 	stop()
 
-	type answer struct {
-		durable, family, outcome string
-		seq, delivered           uint64
-	}
-	want := []answer{
-		{dispatch, "dispatch", "ack", applied.Sequence, 1},
-		{github, "github", "ack", run.Sequence, 1},
-		{dispatch, "dispatch", "nak", failing.Sequence, 1},
-		{dispatch, "dispatch", "give_up", failing.Sequence, 2},
-	}
+	want := sortedAnswerLines(
+		answerLine{dispatch, "dispatch", "ack", applied.Sequence, 1},
+		answerLine{github, "github", "ack", run.Sequence, 1},
+		answerLine{dispatch, "dispatch", "nak", failing.Sequence, 1},
+		answerLine{dispatch, "dispatch", "give_up", failing.Sequence, 2},
+	)
 	var events []map[string]any
 	last := testwait.Until(t, "a mark after every line the intake wrote", func() (map[string]any, bool) {
 		events = lines.Entries(t)
@@ -180,19 +179,7 @@ func answerLinesOnFixedNames(t *testing.T) {
 		return mark, mark != nil && mark["line"].(float64) == highest
 	})
 
-	var got []answer
-	for _, entry := range events {
-		if entry["event"] == "envoy.durable_ack" {
-			got = append(got, answer{durable: fmt.Sprint(entry["durable"]), family: fmt.Sprint(entry["subject_family"]), outcome: fmt.Sprint(entry["outcome"]),
-				seq: uint64(entry["stream_seq"].(float64)), delivered: uint64(entry["delivery_count"].(float64))})
-		}
-	}
-	order := func(a, b answer) int {
-		return strings.Compare(fmt.Sprint(a.seq, a.delivered, a.outcome, a.durable), fmt.Sprint(b.seq, b.delivered, b.outcome, b.durable))
-	}
-	slices.SortFunc(got, order)
-	slices.SortFunc(want, order)
-	if !slices.Equal(got, want) {
+	if got := answerLinesOf(events); !slices.Equal(got, want) {
 		t.Errorf("the intake wrote the answer lines %+v, want %+v: one line for each acknowledgement, nak and give-up, and no term line", got, want)
 	}
 	if len(apiErrors) != 1 || apiErrors[0]["family"] != "CONSUMER.INFO" || apiErrors[0]["code"] != float64(10014) || apiErrors[0]["caller"] != "fixedNaming.info" {
@@ -218,5 +205,63 @@ func answerLinesOnFixedNames(t *testing.T) {
 	}
 	if last["last_line"] != last["line"].(float64)-1 {
 		t.Errorf("the last mark %v names %v, want the number issued before it, %v", last, last["last_line"], last["line"].(float64)-1)
+	}
+}
+
+func failsOnCAPTURE3(_ context.Context, _ pgx.Tx, fact Fact) (Result, error) {
+	if issue, ok := fact.(DispatchIssue); ok && issue.Key == "CAPTURE-3" {
+		return Result{}, errAlwaysFails
+	}
+	return Result{}, nil
+}
+
+type answerLine struct {
+	durable, family, outcome string
+	seq, delivered           uint64
+}
+
+func answerLinesOf(entries []map[string]any) []answerLine {
+	var lines []answerLine
+	for _, entry := range entries {
+		if entry["event"] == "envoy.durable_ack" {
+			lines = append(lines, answerLine{durable: fmt.Sprint(entry["durable"]), family: fmt.Sprint(entry["subject_family"]), outcome: fmt.Sprint(entry["outcome"]),
+				seq: uint64(entry["stream_seq"].(float64)), delivered: uint64(entry["delivery_count"].(float64))})
+		}
+	}
+	return sortedAnswerLines(lines...)
+}
+
+func sortedAnswerLines(lines ...answerLine) []answerLine {
+	return slices.SortedFunc(slices.Values(lines), func(a, b answerLine) int {
+		return cmp.Or(cmp.Compare(a.seq, b.seq), cmp.Compare(a.delivered, b.delivered), strings.Compare(a.outcome, b.outcome), strings.Compare(a.durable, b.durable))
+	})
+}
+
+type termAdvisory struct {
+	StreamSeq  uint64 `json:"stream_seq"`
+	Deliveries uint64 `json:"deliveries"`
+}
+
+func watchTerms(t *testing.T, js jetstream.JetStream, consumer string) func() termAdvisory {
+	t.Helper()
+	subject := "$JS.EVENT.ADVISORY.CONSUMER.MSG_TERMINATED." + notificationStream + "." + consumer
+	terms, err := js.Conn().SubscribeSync(subject)
+	if err != nil {
+		t.Fatalf("subscribe to %s: %v", subject, err)
+	}
+	if err := js.Conn().FlushWithContext(testwait.Context(t)); err != nil {
+		t.Fatalf("flush the subscription to %s: %v", subject, err)
+	}
+	return func() termAdvisory {
+		t.Helper()
+		message, err := terms.NextMsgWithContext(testwait.Context(t))
+		if err != nil {
+			t.Fatalf("no message of %s was terminated: no advisory came on %s: %v", consumer, subject, err)
+		}
+		var advisory termAdvisory
+		if err := json.Unmarshal(message.Data, &advisory); err != nil {
+			t.Fatalf("decode the advisory %s on %s: %v", message.Data, subject, err)
+		}
+		return advisory
 	}
 }

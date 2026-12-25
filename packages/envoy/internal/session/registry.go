@@ -1191,6 +1191,63 @@ func (r *SessionRegistry) ClaimCredentialWithin(ctx context.Context, sessionID s
 	}, nil)
 }
 
+// NarrowCredentialWithin narrows the projects sessionID's entry records to those among projects,
+// the projects the token of a registration cmd/listener refused for a private project's topic
+// lists while the session's interest row is missing (dropRefusedStored), so the relay of every
+// listener withholds a project that token does not name from the moment its session cache holds
+// the write (cmd/listener's privateWithholds). It answers the projects it wrote and true, and false
+// where it wrote nothing. It never adds a project, and it writes no other field but one: the
+// broker-token mark, the machine, the delivery, the registration time and the admission token stand
+// as read, so the session's state and the listener that relays it read as before. Where none of
+// the entry's projects is among projects, it also writes the credential as one nothing recorded
+// (CredentialAt 0): an entry recorded as a token of no project is shown to every token, which
+// neither the token that wrote it nor the refused one may be, while a scope nothing recorded is
+// held as a private project's the reader's token does not name, and its frames of a private
+// project are given back, not dropped, until a registration, or a role claim that lands with a
+// broker token, records a scope.
+//
+// It is fenced to the credential its first read finds: it writes at that read's revision
+// (rewriteStoredEntry), and a write that loses reads the entry again and narrows it only while the
+// entry still carries that read's admission token, broker-token mark and projects. A registration
+// admitted since carries an admission token of its own, whatever millisecond it was stamped in, so
+// it keeps the credential it wrote, a broader one among them, and so does a role claim's credential
+// recorded since with another broker-token mark or other projects; one with the same mark and
+// projects is narrowed as the credential read is. A write that keeps the credential - a role
+// claim's refresh, the gap mark's - leaves the narrowing to land. An entry the bucket holds no
+// writer's record for writes nothing and is no error, and a write every pass of which lost is
+// ErrWriteConflict.
+func (r *SessionRegistry) NarrowCredentialWithin(ctx context.Context, sessionID string, projects []string) ([]string, bool, error) {
+	missing := errors.New("the bucket holds no entry of the session")
+	var read *SessionEntry
+	var wrote []string
+	var narrows bool
+	err := r.rewriteStoredEntry(ctx, sessionID, "narrow its credential to a refused registration's projects", missing, func(entry *SessionEntry) bool {
+		wrote, narrows = nil, false
+		if read == nil {
+			first := *entry
+			read = &first
+		} else if entry.AdmissionToken != read.AdmissionToken || entry.BrokerToken != read.BrokerToken || !slices.Equal(entry.Projects, read.Projects) {
+			return false
+		}
+		narrowed := slices.DeleteFunc(slices.Clone(entry.Projects), func(project string) bool { return !slices.Contains(projects, project) })
+		if len(narrowed) == len(entry.Projects) {
+			return false
+		}
+		entry.Projects, wrote, narrows = narrowed, narrowed, true
+		if len(narrowed) == 0 {
+			entry.CredentialAt = 0
+		}
+		return true
+	}, nil)
+	switch {
+	case err == missing:
+		return nil, false, nil
+	case err != nil:
+		return nil, false, err
+	}
+	return wrote, narrows, nil
+}
+
 func readEntryFromLeader(ctx context.Context, kv bus.KeyValue, sessionID string) (entry SessionEntry, revision uint64, found bool, err error) {
 	read, err := readLatest(ctx, kv, sessionID, true)
 	switch {

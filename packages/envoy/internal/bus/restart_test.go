@@ -288,7 +288,7 @@ func TestAReconnectInPlaceKeepsTheSubscriptionsNATSRestored(t *testing.T) {
 	}
 	t.Cleanup(client.Close)
 	var durableDeliveries, roleDeliveries atomic.Int32
-	allNotificationsDurable(t, client, "in-place-reconnect")
+	allNotificationsDurable(t, client, "in-place-reconnect", natsgo.DeliverNewPolicy)
 	durable, err := client.Subscribe("", bus.Stream, "in-place-reconnect", func(message *natsgo.Msg) {
 		durableDeliveries.Add(1)
 		_ = message.Ack()
