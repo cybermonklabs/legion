@@ -1,0 +1,47 @@
+== 11:06:49 build at 396a22c86b28f5daa410b00b9fbcd24ef17959e0
+== 11:09:13 1. dev-stack at 396a22c86b28f5daa410b00b9fbcd24ef17959e0; Dispatch pid 51663
+dispatch 1 at start: healthz 200 readyz 200 livez 204 {"ok":true,"db":true,"nats":true,"outbox_nats":true,"outbox_inbox":"confirmed","outbox_inbox_refused":null}
+signin 302
+{"key":"TREPLY","name":"tester reply path","open_asks":0,"gated_steps":[],"proven_sessions":false,"rank_revision":0,"created_at":"2026-12-25T11:09:13.901734Z","default_assignee":"ada@example.com","wri
+issue=TREPLY-1
+     40 201 
+after the first burst: 41 messages, 0 event ids twice, ascending: yes; unpublished events: 0
+== 11:09:24 2. natsd restarted under Dispatch: the probes sampled every 100 ms
+samples (count status-healthz status-readyz [outbox_nats,outbox_inbox,nats]):
+      7 200 200 [true,"confirmed",true]
+      6 200 200 [false,"not_subscribed",false]
+    237 200 200 [true,"confirmed",true]
+dispatch 1 after the restart: healthz 200 readyz 200 livez 204 {"ok":true,"db":true,"nats":true,"outbox_nats":true,"outbox_inbox":"confirmed","outbox_inbox_refused":null}
+== 11:10:06 2b. a backlog committed during a second natsd restart
+     40 201 
+dispatch 1 after the backlog: healthz 200 readyz 200 livez 204 {"ok":true,"db":true,"nats":true,"outbox_nats":true,"outbox_inbox":"confirmed","outbox_inbox_refused":null}
+after the backlog: 81 messages, 0 event ids twice, ascending: yes; unpublished events: 0
+== 11:10:24 3. a second Dispatch, on a database of its own, started with NATS down
+CREATE DATABASE
+dispatch 2 answered /livez after 16.8 s; alive: yes; listening" addr=127.0.0.1:44874 since_start_ms=16480
+dispatch 2, NATS down, read 1: healthz 200 readyz 200 livez 204 {"ok":true,"db":true,"nats":false,"outbox_nats":false,"outbox_inbox":"not_subscribed","outbox_inbox_refused":null}
+dispatch 2, NATS down, read 2: healthz 200 readyz 200 livez 204 {"ok":true,"db":true,"nats":false,"outbox_nats":false,"outbox_inbox":"not_subscribed","outbox_inbox_refused":null}
+dispatch 2, NATS down, read 3: healthz 200 readyz 200 livez 204 {"ok":true,"db":true,"nats":false,"outbox_nats":false,"outbox_inbox":"not_subscribed","outbox_inbox_refused":null}
+dispatch 2 signin 302
+dispatch 2 POST project with NATS down 201
+dispatch 2 issue TDOWN-1; 20 messages with NATS down:      20 201 
+dispatch 2's unpublished events with NATS down: 22
+dispatch 2 after its commits, NATS down: healthz 200 readyz 200 livez 204 {"ok":true,"db":true,"nats":false,"outbox_nats":false,"outbox_inbox":"not_subscribed","outbox_inbox_refused":null}
+== 11:10:53 3b. NATS let in at dispatch 2's address through a forwarder; the probes sampled every 100 ms
+samples (count healthz readyz [outbox_nats,outbox_inbox,nats]):
+      8 200 200 [false,"not_subscribed",false]
+    192 200 200 [true,"confirmed",true]
++0s dispatch 2's unpublished events: 0
+dispatch 2 once NATS is up: healthz 200 readyz 200 livez 204 {"ok":true,"db":true,"nats":true,"outbox_nats":true,"outbox_inbox":"confirmed","outbox_inbox_refused":null}
+dispatch 2's issue on the stream: 21 messages, 0 event ids twice, ascending: yes
+time=2026-12-25T11:10:30.453Z level=WARN msg="envoy nats reconnect attempt failed" name="dispatch-outbox legion@396a22c86b28f5daa410b00b9fbcd24ef17959e0" servers=1 error="nats: no servers available for connection"
+time=2026-12-25T11:10:54.944Z level=INFO msg="envoy nats connected" name="dispatch-outbox legion@396a22c86b28f5daa410b00b9fbcd24ef17959e0" server="1 of 1"
+time=2026-12-25T11:10:54.970Z level=INFO msg="dispatch outbox: took the publisher hold" instance=43ef7a8e-49d6-41a4-b2e8-f96e6c03107c started=2026-12-25T11:10:54.970281262Z
+time=2026-12-25T11:10:55.134Z level=INFO msg="dispatch outbox: sent batch" instance=43ef7a8e-49d6-41a4-b2e8-f96e6c03107c sent=22 published=22 first_id=1 last_id=22 started=2026-12-25T11:10:55.049Z
+dropped tester_down_50432
+== 11:11:33 4. a machine id that holds a double quote: config check, then a start with NATS up
+config check with ENVOY_MACHINE_ID=host"1: exit 0 config check: OK 
+quoted machine id: the process exited with status 1
+time=2026-12-25T11:11:33.590Z level=ERROR msg="dispatch: connect the outbox's reply path" error="bus: the reply path's inbox \"_INBOX_envoy.dispatch.host\\\"1.outbox\" holds a rune the server quotes in a refusal, which nats.go would not match to the probe"
+dropped tester_quoted_50432
+== 11:11:33 done

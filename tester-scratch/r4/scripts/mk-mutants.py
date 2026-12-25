@@ -14,9 +14,9 @@ MUTANTS = {
     # 27th: Dispatch ignores a refused subscription (the gating probes answer ready).
     'm27': [(RP, '\tcase RefusedOutcome:\n\t\treturn false\n', '\tcase RefusedOutcome:\n\t\treturn true\n')],
     # 27b: the fence ignores the subscription's state: the outbox sends while the inbox is refused.
-    'm27b': [(RP, 'return rp.rec.up && rp.rec.state == ReplyConfirmed && rp.rec.pin != nil', 'return rp.rec.up && rp.rec.pin != nil')],
+    'm27b': [(RP, 'if r := rp.rec; r.up && r.state == ReplyConfirmed && r.pin != nil && lifeCurrent(r.pin.Life()) {', 'if r := rp.rec; r.up && r.pin != nil && lifeCurrent(r.pin.Life()) {')],
     # 27c: the probes' function reads a refused outcome as ready.
-    'm27c': [('cmd/dispatch/readyz.go', '\treturn status.Ready(), body\n',
+    'm27c': [('cmd/dispatch/startup_healthz.go', '\treturn status.Ready(), body\n',
               '\tif _, refused := status.Settled.(bus.RefusedOutcome); refused {\n\t\treturn true, body\n\t}\n\treturn status.Ready(), body\n')],
     # 27h: /healthz's ok leaves the outbox out.
     'm27h': [('cmd/dispatch/startup_healthz.go', 'ok := databaseOK && outboxReady', 'ok := databaseOK && (outboxReady || !outboxReady)')],
@@ -34,8 +34,8 @@ MUTANTS = {
     # 34th: a confirmation in the same life after a refusal permits sends, with no new connection.
     'm34': [(RP, '\t\tcase r.state == ReplyRefused:\n\t\t\tr.reconnectDue = true\n', '\t\tcase r.state == ReplyRefused:\n\t\t\tr.state, r.settled = ReplyConfirmed, ConfirmedOutcome{}\n')],
     # 35th: a refusal counts in the life the connection reports when the callback is handled.
-    'm35': [(RP, '\tev := replyEvent{kind: refusalCalled, conn: nc, life: rp.rec.life, reason: err.Error()}\n',
-             '\tlife := rp.rec.life\n\tif rp.rec.pin != nil && !lifeCurrent(rp.rec.pin.Life()) {\n\t\tlife++\n\t}\n\tev := replyEvent{kind: refusalCalled, conn: nc, life: life, reason: err.Error()}\n')],
+    'm35': [(RP, '\tev := replyEvent{kind: refusalCalled, conn: nc, life: rp.rec.life, reason: reason}\n',
+             '\tlife := rp.rec.life\n\tif rp.rec.pin != nil && !lifeCurrent(rp.rec.pin.Life()) {\n\t\tlife++\n\t}\n\tev := replyEvent{kind: refusalCalled, conn: nc, life: life, reason: reason}\n')],
     # step 1's flush-before-callback mutant: a flush that returned settles admitted, the probe's record unread.
     'mflushcb': [(RP, '\tswitch {\n\tcase errors.Is(read, nats.ErrPermissionViolation):\n', '\tswitch {\n\tcase flushed == nil:\n\t\treturn probeAdmitted, ""\n\tcase errors.Is(read, nats.ErrPermissionViolation):\n')],
     # step 1's flush-error mutant: a flush error confirms.
@@ -47,6 +47,31 @@ MUTANTS = {
     # the redial mutant: PermissionErrOnSubscribe on the first dial only.
     'mredial': [(NATS, '\tif o.permissionErrOnSubscribe {\n', '\tif o.permissionErrOnSubscribe && !permissionErrFirstDialOnly.Swap(true) {\n'),
                 (NATS, '\nconst maxSubjectBytes = ', '\nvar permissionErrFirstDialOnly atomic.Bool\n\nconst maxSubjectBytes = ')],
+    # c-order's 1st: the lane sends its window as plain asynchronous publishes, with no batch.
+    'm01': [('internal/bus/window_batch.go', '\t\tgive(w.publishBatch(batchCtx, messages, answers))\n',
+             '\t\t_, _ = messages, answers\n\t\tout := BatchOutcome{Sent: len(items)}\n\t\tchans := make([]<-chan error, len(items))\n'
+             '\t\tfor i, item := range items {\n\t\t\tid := item.MsgID\n\t\t\tif id == "" {\n\t\t\t\tid = StoredMsgID(item.Item)\n\t\t\t}\n'
+             '\t\t\tchans[i] = w.PublishStoredAsync(item.Item.Topic, item.Item, id)\n\t\t}\n\t\tvar first error\n'
+             '\t\tfor i, ch := range chans {\n\t\t\tif err := <-ch; err == nil && first == nil {\n\t\t\t\tout.Stored = i + 1\n\t\t\t} else if err != nil && first == nil {\n\t\t\t\tfirst = err\n\t\t\t}\n\t\t}\n'
+             '\t\tif first != nil {\n\t\t\tout.Err = &BatchStopError{Cause: first}\n\t\t}\n\t\tgive(out)\n')],
+    # 3rd: the lane does not send the rest of a stopped window again in the same pass.
+    'm03': [('internal/dispatch/outbox/batch.go', '\t\tif send.batched && !c.afterLost && errors.Is(err, bus.ErrBatchStopped) {\n\t\t\tc.stopRun()\n\t\t\tissue(c)\n\t\t\treturn\n\t\t}\n',
+             '\t\tif send.batched && !c.afterLost && errors.Is(err, bus.ErrBatchStopped) {\n\t\t\tfor end := c.next; end < len(c.sends) && (end == c.next || c.sends[end].batched); end++ {\n'
+             '\t\t\t\tc.sends[end].state = lost\n\t\t\t}\n\t\t\tc.next = len(c.sends)\n\t\t\tfinish(c)\n\t\t\treturn\n\t\t}\n')],
+    # 7th: the run takes another chain's role forward of the same owner into the topic batch.
+    'm07': [('internal/dispatch/outbox/batch.go', 'issueRun(ctx, deps, sender, c, window)', 'issueRun(ctx, deps, sender, c, window, chains)'),
+            ('internal/dispatch/outbox/lane_batch.go', 'func issueRun(ctx context.Context, deps Deps, sender bus.Sender, c *chain, window int) (bool, runOutcome) {',
+             'func issueRun(ctx context.Context, deps Deps, sender bus.Sender, c *chain, window int, chains []*chain) (bool, runOutcome) {'),
+            ('internal/dispatch/outbox/lane_batch.go', '\tif len(run) < minLaneBatch {\n\t\treturn false, runOutcome{}\n\t}\n\titems := make([]bus.BatchItem, len(run))\n',
+             '\tif len(run) < minLaneBatch {\n\t\treturn false, runOutcome{}\n\t}\n\tfor _, other := range chains {\n'
+             '\t\tif other != c && other.owner == c.owner && other.next < len(other.sends) && other.sends[other.next].dest.forward != nil && !other.sends[other.next].batched {\n'
+             '\t\t\trun = append([]*chainSend{other.sends[other.next]}, run...)\n\t\t\tbreak\n\t\t}\n\t}\n\titems := make([]bus.BatchItem, len(run))\n')],
+    # 33rd: a send answered after the pass stopped settles by that answer (the window's book keeps
+    # its slots open after the stop's mark, and the stop reads each window send by waiting).
+    'm33': [('internal/bus/window_answers.go', '\t\tfor s := range b.empty {\n\t\t\ts.answer <- ErrWindowStopped\n\t\t}\n\t\tb.empty = nil\n', '')],
+    # b5b's replacement: the batch gives covered items their nil only with its outcome.
+    'mb5b': [('internal/bus/window_batch.go', '\tcover := func() {\n\t\tif stored := min(outcome.Stored, len(answers)); stored > covered {\n\t\t\tw.answers.give(answers[covered:stored], nil)\n\t\t\tcovered = stored\n\t\t}\n\t}\n',
+              '\tcover := func() { _ = covered }\n')],
 }
 
 

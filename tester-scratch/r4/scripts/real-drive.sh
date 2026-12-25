@@ -98,6 +98,7 @@ started=$(date +%s.%N)
 for _ in $(seq 1 1200); do curl -sS -o /dev/null -m 1 "$D2URL/livez" 2>/dev/null && break; kill -0 $D2 2>/dev/null || break; sleep 0.1; done
 echo "dispatch 2 answered /livez after $(python3 -c "print(round($(date +%s.%N)-$started,1))") s; alive: $(kill -0 $D2 2>/dev/null && echo yes || echo no); $(grep -o 'listening.*since_start_ms=[0-9]*' "$R/dispatch2.log")"
 for i in 1 2 3; do probes "$D2URL" "dispatch 2, NATS down, read $i"; sleep 2; done
+curl -sS -o /dev/null -w 'dispatch 2 signin %{http_code}\n' "$D2URL/auth/_dev/signin?login=ada@example.com"
 api -X POST "$D2URL/api/v1/projects" -d '{"key":"TDOWN","name":"tester started down","default_assignee":"ada@example.com","actor":{"kind":"session","id":"tester-burst"}}' -o /dev/null -w 'dispatch 2 POST project with NATS down %{http_code}\n'
 ISSUE2=$(api -X POST "$D2URL/api/v1/issues" -d '{"project":"TDOWN","title":"started down","actor":{"kind":"session","id":"tester-burst"}}' | jq -r '.key')
 echo "dispatch 2 issue $ISSUE2; 20 messages with NATS down: $(burst "$D2URL" "$ISSUE2" 20 "down")"
@@ -138,4 +139,17 @@ echo "dispatch 2's issue on the stream: $(order "notifications.dispatch.issue.$I
 grep -E 'reply path|outbox' "$R/dispatch2.log" | cut -c1-240 | head -12
 kill -TERM "$D2"; wait "$D2" 2>/dev/null; D2=
 psql "$DISPATCH_DB" -Atc "drop database $DB2NAME" >/dev/null && echo "dropped $DB2NAME"
+log "4. a machine id that holds a double quote: config check, then a start with NATS up"
+DB3NAME=tester_quoted_$$
+DB3=$(python3 -c 'import sys,urllib.parse as u;p=u.urlsplit(sys.argv[1]);print(u.urlunsplit(p._replace(path="/"+sys.argv[2])))' "$DISPATCH_DB" "$DB3NAME")
+psql "$DISPATCH_DB" -Atc "create database $DB3NAME" >/dev/null || exit 1
+QPORT=$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])')
+env -i "${ENV2[@]}" DISPATCH_SERVER_URL="http://127.0.0.1:$QPORT" DATABASE_URL="$DB3" NATS_URLS="$NATS_URLS" ENVOY_MACHINE_ID='host"1' DISPATCH_PORT="$QPORT" "$R/bin/dispatch" config check >"$R/quoted-check.out" 2>&1
+echo "config check with ENVOY_MACHINE_ID=host\"1: exit $? $(tr '\n' ' ' <"$R/quoted-check.out" | cut -c1-300)"
+env -i "${ENV2[@]}" DISPATCH_SERVER_URL="http://127.0.0.1:$QPORT" DATABASE_URL="$DB3" NATS_URLS="$NATS_URLS" ENVOY_MACHINE_ID='host"1' DISPATCH_PORT="$QPORT" "$R/bin/dispatch" >"$R/quoted.log" 2>&1 &
+Q=$!
+for _ in $(seq 1 600); do kill -0 $Q 2>/dev/null || break; curl -sS -o /dev/null -m 1 "http://127.0.0.1:$QPORT/livez" 2>/dev/null && break; sleep 0.1; done
+if kill -0 $Q 2>/dev/null; then probes "http://127.0.0.1:$QPORT" "quoted machine id, serving"; kill -TERM $Q; wait $Q 2>/dev/null; else wait $Q; echo "quoted machine id: the process exited with status $?"; fi
+grep -E 'level=ERROR' "$R/quoted.log" | head -3 | cut -c1-300
+psql "$DISPATCH_DB" -Atc "drop database $DB3NAME" >/dev/null && echo "dropped $DB3NAME"
 log "done"

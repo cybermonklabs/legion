@@ -1,0 +1,18 @@
+r4-396a22c8-bus exit=0 secs=32 database_skips=0 |      74 pass | fails: 
+r4-396a22c8-cmd-dispatch exit=1 secs=404 FAIL	github.com/sjawhar/envoy/cmd/dispatch	214.988s |       1 fail     127 pass       1 skip | fails: TestDispatchAppliesTheEventStoreAtBoot 
+r4-396a22c8-listener-rolelane exit=0 secs=84 database-skips.sh: -run takes an anchored alternation of test names, ^(Name|Name|...)$, not "RoleLane" (usage: database-skips.sh --report FILE --package IMPORT_PATH [-run=PATTERN] [-skip=PATTERN] [--shard SHARD_TESTS DECLARED_TESTS] [--selected FILE] [--excluded FILE] [--expected-skips FILE] [--result FILE]) |      20 pass | fails: 
+r4-396a22c8-outbox exit=0 secs=319 database_skips=0 |     176 pass | fails: 
+r4-396a22c8-alone-TestABatchCutOffInFlightKeepsItsOrder exit=0 secs=69 database_skips=0 |       1 pass | fails: 
+r4-396a22c8-alone-TestACommitOfManyEventsInOneLaneReachesTheBusWithinASecond exit=0 secs=35 database_skips=0 |       1 pass | fails: 
+r4-396a22c8-alone-TestAHolderWhoseRecordFindsTheHoldAnothersStopsItsRenewal exit=0 secs=22 database_skips=0 |       1 pass | fails: 
+r4-396a22c8-alone-TestAStandbyDoesNotTryTheHoldForEveryEventTheHolderWrites exit=0 secs=20 database_skips=0 |       1 pass | fails: 
+r4-396a22c8-alone-TestAStoppedOutboxHandsThePublisherToTheOtherAtOnce exit=0 secs=14 database_skips=0 |       1 pass | fails: 
+r4-396a22c8-alone-TestAnEventNATSNeverAcknowledgesIsBackedOffAndRecorded exit=0 secs=15 database_skips=0 |       1 pass | fails: 
+r4-396a22c8-alone-TestAnOutboxThatLosesNATSReleasesThePublisher exit=0 secs=12 database_skips=0 |       1 pass | fails: 
+r4-396a22c8-alone-TestAnOutboxWhoseNATSGoesSilentGivesThePublisherToTheOther exit=0 secs=13 database_skips=0 |       1 pass | fails: 
+r4-396a22c8-alone-TestOnlyOneOutboxPublishesAtATime exit=0 secs=12 database_skips=0 |       1 pass | fails: 
+r4-396a22c8-alone-TestTheLostLineIsWrittenBeforeTheReleaseAndDatesTheStop exit=0 secs=12 database_skips=0 |       1 pass | fails: 
+r4-396a22c8-alone-TestTheOutboxDoesNotScanWhileIdle exit=0 secs=24 database_skips=0 |       1 pass | fails: 
+r4-396a22c8-duty exit=0 secs=37 database_skips=0 |      21 pass | fails: 
+r4-396a22c8-natsgrant exit=0 secs=10 database_skips=0 |      34 pass | fails: 
+BATCH2 DONE
