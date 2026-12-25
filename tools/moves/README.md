@@ -765,6 +765,7 @@ On that tree a `bazel_format` map moves a package the test adds to the `tools` m
 `//tools/moves/registry:gazelle_cache`, a build action, builds the tree's `//:gazelle` once with that sealed Bazel and keeps its disk cache, and vendors hermetic_cc_toolchain's `zig_config`, whose fetch compiles its Zig launcher.
 `registry_format_test` copies that disk cache to private writable regular files, so Bazel can refresh their timestamps without changing the declared producer, and links the vendor directory without copying it.
 Its nested build reuses cached `//:gazelle` actions and the prebuilt Zig launcher.
+The fixture requires disk-cache hits when `LEGION_REGISTRY_GAZELLE_CACHE` supplies the cache; without it, the fixture still checks regeneration, map selection, repository-cache immutability and the missing-tool refusal.
 The test gives no repository contents cache: a nested build with `--repo_contents_cache` waits in a repository fetch until the test times out.
 The action's inputs are that Bazel, the tree, its repository cache and its module tree alone (`tools/moves/internal/gazellefill`), so a change to the head's module graph or pins runs it again, and no other change does.
 Bazel keys each cached action on its inputs, so a tree whose module graph differs builds what the cache lacks, or fails offline.
