@@ -781,9 +781,10 @@ verified token: `stepdown` for a step-down entry, `capture-read` for a capture e
 
 Before enabling it, [audit access to the operator identity](writer-hold.md#audit-access-to-the-operator-identity).
 
-`natsgrant.Operator(phase)` is the
-deployment's one operator identity's grant, a function of the NATS writer hold's phase, which the
-hold's row in the secrets broker's Postgres holds and the auth service reads at each decision. Each
+`natsgrant.Operator(phase, paused...)` is the
+deployment's one operator identity's grant, a function of the NATS writer hold's phase and of the
+paused consumers a `held` row lists. The hold's row in the secrets broker's Postgres holds both, and
+the auth service reads it at each decision. Each
 phase holds the one before it, and every phase subscribes `_INBOX_envoy._operator.>` alone, so an
 operator connects with that inbox prefix, which sits under the one reply root `_INBOX_envoy`
 (`natsgrant.ReplyRoot`), the token a render that gives JetStream its own account exports:
@@ -854,7 +855,10 @@ operator connects with that inbox prefix, which sits under the one reply root `_
   `dispatch-ci` may still need before purging ([Purging the CI copy stream](nats-hub.md#purging-the-ci-copy-stream));
   and the snapshot and restore of `ENVOY_NOTIFICATIONS`, `KV_legion_agents`, `KV_envoy_merge_state`,
   `KV_envoy_dpop_proofs` and `KV_envoy_webhook_redelivery`. Back up copied buckets
-  (`envoy-infra buckets backup`) and purge CI copies only under a hold.
+  (`envoy-infra buckets backup`) and purge CI copies only under a hold. Where the row lists paused
+  consumers, `held` adds the literal `$JS.API.CONSUMER.PAUSE.<stream>.<consumer>` of each, by which
+  the operator resumes it; no other grant of the operator holds a `CONSUMER.PAUSE`
+  ([Paused consumers a hold resumes](writer-hold.md#paused-consumers-a-hold-resumes)).
 
 No phase names a `$SYS` subject or the retired hold bucket `KV_envoy_maintenance`.
 `natsgrant.HoldProbe()` is the hold probe's grant: publish and subscribe `_ENVOY_HOLD_PROBE.none`,

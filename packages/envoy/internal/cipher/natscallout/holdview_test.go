@@ -51,12 +51,12 @@ func newHoldSigner(t testing.TB) holdSigner {
 	return holdSigner{key: private, HoldKeys: []ed25519.PublicKey{public}}
 }
 
-func (s holdSigner) reading(t testing.TB, gen uint64, phase natsgrant.OperatorPhase, holdID string) natshold.Reading {
+func (s holdSigner) reading(t testing.TB, gen uint64, phase natsgrant.OperatorPhase, holdID string, paused ...signedrecord.PausedConsumer) natshold.Reading {
 	t.Helper()
 	signedAt := time.Now().UTC().Truncate(time.Microsecond)
-	sig, err := signedrecord.Sign(s.key, signedrecord.HoldRow(gen, string(phase), holdID, signedAt))
+	sig, err := signedrecord.Sign(s.key, signedrecord.HoldRow(gen, string(phase), holdID, signedAt, paused...))
 	require.NoError(t, err)
-	return natshold.Reading{Gen: gen, Phase: string(phase), HoldID: holdID, SignedAt: signedAt, Sig: sig}
+	return natshold.Reading{Gen: gen, Phase: string(phase), HoldID: holdID, SignedAt: signedAt, Sig: sig, PausedConsumers: paused}
 }
 
 type holdAnswer struct {
@@ -225,7 +225,7 @@ func TestADifferentRowAtTheGenReadReadsUnknown(t *testing.T) {
 	require.Equal(t, natsgrant.OperatorPhaseHeld, phase)
 
 	stub.set(rowOf(signer.reading(t, 3, natsgrant.OperatorPhaseReleased, "hold-1")))
-	phase, err := view.phase(t.Context())
+	phase, _, err := view.phase(t.Context())
 	require.ErrorIs(t, err, signedrecord.ErrFork, "the released row at the held row's gen read as %q", phase)
 
 	stub.set(rowOf(held))
@@ -260,7 +260,8 @@ func holdPool(t *testing.T) (pool *pgxpool.Pool, dsn string) {
 			updated_at timestamptz not null,
 			updated_by text not null,
 			signed_at timestamptz not null,
-			sig text not null
+			sig text not null,
+			paused_consumers jsonb
 		)
 		create table nats_hold_log (
 			gen bigint primary key,
@@ -270,7 +271,8 @@ func holdPool(t *testing.T) (pool *pgxpool.Pool, dsn string) {
 			written_at timestamptz not null,
 			written_by text not null,
 			signed_at timestamptz not null,
-			sig text not null
+			sig text not null,
+			paused_consumers jsonb
 		)`)
 	require.NoError(t, err, "create the NATS writer hold fixture tables")
 	return pool, dsn

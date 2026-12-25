@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/holdrecord"
 	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 // NATSHold is what the NATS writer hold's routes need: the tables they write
@@ -126,6 +127,9 @@ type holdRow struct {
 	// The operator's Ed25519 signature over the row's lines, as signedrecord.Sign writes it: the
 	// signing key's id, a dot, and the signature, base64url without padding.
 	Sig string `json:"sig"`
+	// The paused consumers the hold resumes, which the signature covers; absent when the row lists
+	// none, as every row but a held one does.
+	PausedConsumers []signedrecord.PausedConsumer `json:"paused_consumers,omitempty"`
 }
 
 // holdRowAnswer is row as the routes answer it.
@@ -133,15 +137,32 @@ func holdRowAnswer(row natshold.Row) holdRow {
 	return holdRow{
 		Gen: int64(row.Gen), Phase: row.Phase, HoldID: row.HoldID, Reason: row.Reason,
 		UpdatedAt: row.UpdatedAt.UTC().Format(time.RFC3339Nano), UpdatedBy: row.UpdatedBy,
-		SignedAt: row.SignedAt.UTC().Format(time.RFC3339Nano), Sig: row.Sig,
+		SignedAt: row.SignedAt.UTC().Format(time.RFC3339Nano), Sig: row.Sig, PausedConsumers: row.PausedConsumers,
 	}
+}
+
+// holdLogEntry is an entry of nats_hold_log as a refusal carries it: the row the operator signed.
+type holdLogEntry struct {
+	// The logged row's gen.
+	Gen int64 `json:"gen"`
+	// The logged row's phase.
+	Phase string `json:"phase"`
+	// The logged row's hold id.
+	HoldID string `json:"hold_id"`
+	// When the operator signed the logged row, RFC 3339 with nanoseconds in UTC.
+	SignedAt string `json:"signed_at"`
+	// The operator's signature over the logged row's lines (signedrecord.HoldRow).
+	Sig string `json:"sig"`
+	// The paused consumers the logged row lists, which the signature covers; absent when it lists
+	// none.
+	PausedConsumers []signedrecord.PausedConsumer `json:"paused_consumers,omitempty"`
 }
 
 // holdRefusal is every refusal of the hold's routes: its code, in error as RFC 6749 and the
 // operator's client read it, and what was refused, with the hold row it was refused against.
 type holdRefusal struct {
 	// The refusal's code: bad_request, too_large, bad_signature, bad_transition, not_operator,
-	// no_row, gen_mismatch, hold_mismatch, row_exists, below_floor, clock_skew or
+	// no_row, gen_mismatch, hold_mismatch, paused_mismatch, row_exists, below_floor, clock_skew or
 	// issuer_unavailable.
 	Error string `json:"error"`
 	// What was refused.
@@ -156,6 +177,10 @@ type holdRefusal struct {
 	// name instead (a restore after a prepare entry names that entry's hold); absent otherwise. The
 	// operator's client reads it as RouteError.HoldID, since no route lists the log.
 	HoldID string `json:"hold_id,omitempty"`
+	// On POST /v1/nats-hold/restore's 409 paused_mismatch, the hold's latest verified held log entry,
+	// whose paused consumers a restored held row must list and the operator signs afresh; absent
+	// otherwise. The operator's client verifies it before it signs, since no route lists the log.
+	HeldEntry *holdLogEntry `json:"held_entry,omitempty"`
 }
 
 // writeHoldRefusal answers the hold routes' refusal of code with message, carrying the row and
@@ -175,6 +200,10 @@ func writeHoldRefusal(w http.ResponseWriter, status int, code, message string, c
 		}
 		if code == "hold_mismatch" {
 			body.HoldID = conflict.HoldID
+		}
+		if entry := conflict.HeldEntry; entry != nil {
+			body.HeldEntry = &holdLogEntry{Gen: int64(entry.Gen), Phase: entry.Phase, HoldID: entry.HoldID,
+				SignedAt: entry.SignedAt.UTC().Format(time.RFC3339Nano), Sig: entry.Sig, PausedConsumers: entry.PausedConsumers}
 		}
 	}
 	writeJSON(w, status, body)
@@ -288,8 +317,22 @@ func (s *server) readNATSHold(w http.ResponseWriter, r *http.Request, _ string) 
 
 // holdRowLines are row's signed lines (signedrecord.HoldRow).
 func holdRowLines(row natshold.Row) []string {
-	return signedrecord.HoldRow(row.Gen, row.Phase, row.HoldID, row.SignedAt)
+	return signedrecord.HoldRow(row.Gen, row.Phase, row.HoldID, row.SignedAt, row.PausedConsumers...)
 }
+
+// pausedAdmitted reports whether a row of phase may list paused: only a held row lists any, and
+// each names one consumer of one stream (natsgrant.PauseSubject).
+func pausedAdmitted(phase string, paused []signedrecord.PausedConsumer) bool {
+	if len(paused) > 0 && phase != string(natsgrant.OperatorPhaseHeld) {
+		return false
+	}
+	return !slices.ContainsFunc(paused, func(consumer signedrecord.PausedConsumer) bool {
+		_, ok := natsgrant.PauseSubject(consumer)
+		return !ok
+	})
+}
+
+const pausedRefusal = "paused_consumers is listed on a held row alone, each entry a stream and a consumer that are one subject token each"
 
 // acceptRow puts row, read from the table, through this broker's floor of the row when a key of
 // BROKER_NATS_HOLD_SIGNING_KEYS signed it, and answers the floor's ErrReplay, ErrFork or
@@ -331,6 +374,9 @@ type holdMoveBody struct {
 	SignedAt string `json:"signed_at"`
 	// The operator's signature over the row's lines at expected_gen + 1 (signedrecord.HoldRow).
 	Sig string `json:"sig"`
+	// The paused consumers the hold resumes, which a held row alone may list and the signature
+	// covers; absent for none.
+	PausedConsumers []signedrecord.PausedConsumer `json:"paused_consumers,omitempty"`
 }
 
 // errRowSkewed is a row a move or restore would write whose signed_at the broker refuses: more than
@@ -377,7 +423,12 @@ func (s *server) verifiedLogEntry(e natshold.LogEntry) bool { return s.logEntryV
 // logEntryVerified is signedrecord.Verify's answer for e, the row a log entry carries, against
 // BROKER_NATS_HOLD_SIGNING_KEYS: nil when a listed key signed it.
 func (s *server) logEntryVerified(e natshold.LogEntry) error {
-	return signedrecord.Verify(s.deps.NATSHold.Keys, e.Sig, signedrecord.HoldRow(e.Gen, e.Phase, e.HoldID, e.SignedAt))
+	return signedrecord.Verify(s.deps.NATSHold.Keys, e.Sig, logEntryLines(e))
+}
+
+// logEntryLines are the signed lines of the row a log entry carries (signedrecord.HoldRow).
+func logEntryLines(e natshold.LogEntry) []string {
+	return signedrecord.HoldRow(e.Gen, e.Phase, e.HoldID, e.SignedAt, e.PausedConsumers...)
 }
 
 // latestSigned is the log entry with the latest signing time among those that verify, and false
@@ -412,8 +463,12 @@ func (s *server) moveNATSHold(w http.ResponseWriter, r *http.Request, operator s
 		writeHoldRefusal(w, http.StatusBadRequest, "bad_request", "expected_gen is a gen, at least 0, and signed_at an RFC 3339 time at a whole microsecond", nil)
 		return
 	}
+	if !pausedAdmitted(body.Phase, body.PausedConsumers) {
+		writeHoldRefusal(w, http.StatusBadRequest, "bad_request", pausedRefusal, nil)
+		return
+	}
 	gen := uint64(body.ExpectedGen) + 1
-	if err := signedrecord.Verify(s.deps.NATSHold.Keys, body.Sig, signedrecord.HoldRow(gen, body.Phase, body.HoldID, signedAt)); err != nil {
+	if err := signedrecord.Verify(s.deps.NATSHold.Keys, body.Sig, signedrecord.HoldRow(gen, body.Phase, body.HoldID, signedAt, body.PausedConsumers...)); err != nil {
 		writeHoldRefusal(w, http.StatusBadRequest, "bad_signature", "no key of BROKER_NATS_HOLD_SIGNING_KEYS signed the row at the gen it would store: "+err.Error(), nil)
 		return
 	}
@@ -424,7 +479,7 @@ func (s *server) moveNATSHold(w http.ResponseWriter, r *http.Request, operator s
 		return s.rowSignedAtAdmitted(gen, signedAt, log)
 	}
 	row, err := s.holdStore().Move(r.Context(), uint64(body.ExpectedGen), natshold.Row{
-		Phase: body.Phase, HoldID: body.HoldID, Reason: body.Reason, UpdatedBy: operator, SignedAt: signedAt, Sig: body.Sig,
+		Phase: body.Phase, HoldID: body.HoldID, Reason: body.Reason, UpdatedBy: operator, SignedAt: signedAt, Sig: body.Sig, PausedConsumers: body.PausedConsumers,
 	}, accept)
 	var conflict *natshold.Conflict
 	switch {

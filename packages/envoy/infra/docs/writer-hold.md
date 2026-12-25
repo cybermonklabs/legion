@@ -223,6 +223,34 @@ The residual: on this path clients reach the restored and proven hub before its 
 Last before the row leaves `held`, `hold release` and `hold abort` remove `$KV.<bucket>.hold.barrier` from `KV_envoy_session_consumers` and each copied bucket with subject-filtered stream purges.
 The purge, read-back and absence rules are described in [The barrier key at a hold's end](../writerhold/README.md#the-barrier-key-at-a-holds-end).
 
+## Paused consumers a hold resumes
+
+A `held` row may list paused consumers, each one consumer of one stream, for its hold to resume.
+While the row stands, the operator's grant adds the literal `CONSUMER.PAUSE` of each listed consumer and of no other.
+No other phase's row lists any, and no `envoy-infra` command writes a list yet.
+
+The row's signature covers the list.
+A row that lists none has the five signed lines of `nats-hold-v1`, as every row signed before the list existed does.
+A row that lists any is signed under `nats-hold-v2`, and a build from before the list refuses it:
+
+- its broker routes answer 400 `bad_request` to a write that carries a list;
+
+- its operator's client reads the row as unknown;
+
+- its auth service reads the row as unknown, so it refuses every client but the operator and answers the operator with the `released` grant.
+
+So a mixed deployment keeps working while no row lists a consumer, and a resume fails closed in it.
+The operator's client signs a row that lists any only after a gate passes (`holdrecord.Config.PausedConsumersGate`), and signs none where it has no gate.
+`authreplicas.PausedConsumerGate` is that gate.
+It takes the paused-consumer floor, the full id of the commit from which every build reads a list, and refuses without one.
+It lists every ReplicaSet of each auth Deployment twice, waiting the longest termination grace period among their templates and 30 seconds between the two reads.
+It refuses where the two reads differ in a ReplicaSet or in one's `metadata.generation`.
+It passes only where GitHub compares every image revision of each ReplicaSet with a running or terminating pod at either read as the floor or ahead of it, and otherwise names each ReplicaSet it refuses.
+
+Before you roll the broker or the auth service back below that floor while the row lists a consumer, end the hold while a replica of the current build serves: its move to `released` clears the list.
+A move by an older replica keeps the list beside a signature that does not cover it.
+Current replicas read that row as unknown until one of them moves it again.
+
 ## Broker replica floors
 
 Each broker replica keeps a floor of the

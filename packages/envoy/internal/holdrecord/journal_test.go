@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -569,7 +570,7 @@ func TestHoldJournalRecordVerification(t *testing.T) {
 		if _, err := c.RestoreRow(ctx, current.Gen+1, natsgrant.OperatorPhase("paused"), "h-paused", "x"); err == nil {
 			t.Fatal("RestoreRow of paused answered no error")
 		}
-		if after := row(t, c); after != current {
+		if after := row(t, c); !reflect.DeepEqual(after, current) {
 			t.Fatalf("the row moved from %+v to %+v", current, after)
 		}
 	})

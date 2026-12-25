@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -27,6 +28,10 @@ type Config struct {
 	SigningKey ed25519.PrivateKey
 	VerifyKeys []ed25519.PublicKey
 	HTTP       *http.Client
+	// PausedConsumersGate is asked before the client signs a row that lists paused consumers, and
+	// its error refuses the row: a broker or auth replica of a build that knows no list refuses
+	// such a row or reads it as unknown. With no gate the client signs none.
+	PausedConsumersGate func(context.Context) error
 }
 
 type Client struct {
@@ -40,6 +45,12 @@ type Row struct {
 	Phase    natsgrant.OperatorPhase
 	HoldID   string
 	SignedAt time.Time
+	// PausedConsumers are the consumers the hold resumes, which only a held row lists.
+	PausedConsumers []signedrecord.PausedConsumer
+}
+
+func (r Row) lines() []string {
+	return signedrecord.HoldRow(r.Gen, string(r.Phase), r.HoldID, r.SignedAt, r.PausedConsumers...)
 }
 
 type Record struct {
@@ -58,12 +69,15 @@ type CutoverRow struct {
 }
 
 type RouteError struct {
-	Status       int
-	Code         string
-	Row          *Row
-	HoldID       string
-	Message      string
-	RetryAfter   time.Duration
+	Status     int
+	Code       string
+	Row        *Row
+	HoldID     string
+	Message    string
+	RetryAfter time.Duration
+	// HeldEntry is, on a restore's 409 paused_mismatch, the hold's own held row as the broker's log
+	// keeps it, verified: a restored held row lists the paused consumers it lists.
+	HeldEntry    *Row
 	method, path string
 }
 
@@ -125,21 +139,23 @@ func (c *Client) Row(ctx context.Context) (Row, error) {
 	return c.verifyRow(answer)
 }
 
-func (c *Client) MoveRow(ctx context.Context, expectedGen uint64, phase natsgrant.OperatorPhase, holdID, reason string) (Row, error) {
+// MoveRow moves the hold row from expectedGen to phase. A held row may list the paused consumers
+// that the hold resumes, once Config.PausedConsumersGate passes; a move that lists none leaves the
+// row with none.
+func (c *Client) MoveRow(ctx context.Context, expectedGen uint64, phase natsgrant.OperatorPhase, holdID, reason string, paused ...signedrecord.PausedConsumer) (Row, error) {
 	if err := rowPhase(phase); err != nil {
 		return Row{}, err
 	}
-	signedAt, sig, err := c.signRow(expectedGen+1, phase, holdID)
+	row, body, err := c.signRow(ctx, Row{Gen: expectedGen + 1, Phase: phase, HoldID: holdID, PausedConsumers: paused}, reason)
 	if err != nil {
 		return Row{}, err
 	}
-	body := map[string]any{"expected_gen": expectedGen, "phase": phase, "hold_id": holdID, "reason": reason,
-		"signed_at": signedAt.Format(time.RFC3339Nano), "sig": sig}
+	body["expected_gen"] = expectedGen
 	var answer rowWire
 	if err := c.call(ctx, http.MethodPut, holdPath, nil, body, &answer); err != nil {
 		return Row{}, err
 	}
-	return c.writtenRow(answer, Row{Gen: expectedGen + 1, Phase: phase, HoldID: holdID, SignedAt: signedAt})
+	return c.writtenRow(answer, row)
 }
 
 func (c *Client) RestoreRow(ctx context.Context, gen uint64, phase natsgrant.OperatorPhase, holdID, reason string) (Row, error) {
@@ -160,10 +176,24 @@ func (c *Client) RestoreRow(ctx context.Context, gen uint64, phase natsgrant.Ope
 			gen = seen + 1
 		}
 	}
-	row, err := c.restore(ctx, gen, phase, holdID, reason)
+	want := Row{Gen: gen, Phase: phase, HoldID: holdID}
+	row, err := c.restore(ctx, want, reason)
+	if phase != natsgrant.OperatorPhaseHeld || holdID == "" {
+		return row, err
+	}
 	var mismatch *RestoreGenError
-	if phase == natsgrant.OperatorPhaseHeld && holdID != "" && errors.As(err, &mismatch) && mismatch.RestoreGen != gen {
-		return c.restore(ctx, mismatch.RestoreGen, phase, holdID, reason)
+	if errors.As(err, &mismatch) && mismatch.RestoreGen != gen {
+		want.Gen = mismatch.RestoreGen
+		row, err = c.restore(ctx, want, reason)
+	}
+	var refused *RouteError
+	if errors.As(err, &refused) && refused.HeldEntry != nil {
+		entry := refused.HeldEntry
+		if entry.Phase != natsgrant.OperatorPhaseHeld || entry.HoldID != holdID {
+			return Row{}, wrap(ErrUnknown, fmt.Sprintf("the broker names the %s row of hold %q at gen %d as hold %s's held log entry", entry.Phase, entry.HoldID, entry.Gen, holdID))
+		}
+		want.PausedConsumers = entry.PausedConsumers
+		return c.restore(ctx, want, reason)
 	}
 	return row, err
 }
@@ -183,20 +213,19 @@ func (c *Client) bounded(gen uint64) error {
 }
 
 func (c *Client) Bootstrap(ctx context.Context) error {
-	_, err := c.restore(ctx, 1, natsgrant.OperatorPhaseReleased, "", "bootstrap: the first row")
+	_, err := c.restore(ctx, Row{Gen: 1, Phase: natsgrant.OperatorPhaseReleased}, "bootstrap: the first row")
 	return err
 }
 
-func (c *Client) restore(ctx context.Context, gen uint64, phase natsgrant.OperatorPhase, holdID, reason string) (Row, error) {
-	if err := c.bounded(gen); err != nil {
+func (c *Client) restore(ctx context.Context, want Row, reason string) (Row, error) {
+	if err := c.bounded(want.Gen); err != nil {
 		return Row{}, err
 	}
-	signedAt, sig, err := c.signRow(gen, phase, holdID)
+	row, body, err := c.signRow(ctx, want, reason)
 	if err != nil {
 		return Row{}, err
 	}
-	body := map[string]any{"gen": gen, "phase": phase, "hold_id": holdID, "reason": reason,
-		"signed_at": signedAt.Format(time.RFC3339Nano), "sig": sig}
+	body["gen"] = row.Gen
 	status, header, data, err := c.exchange(ctx, http.MethodPost, restorePath, nil, body)
 	if err != nil {
 		return Row{}, err
@@ -206,7 +235,7 @@ func (c *Client) restore(ctx context.Context, gen uint64, phase natsgrant.Operat
 		if err := decodeAnswer(http.MethodPost, restorePath, data, &answer); err != nil {
 			return Row{}, err
 		}
-		return c.writtenRow(answer, Row{Gen: gen, Phase: phase, HoldID: holdID, SignedAt: signedAt})
+		return c.writtenRow(answer, row)
 	}
 	refused := c.refusal(http.MethodPost, restorePath, status, header, data)
 	var refusal struct {
@@ -343,21 +372,22 @@ const (
 )
 
 const (
-	holdPath         = "/v1/nats-hold"
-	restorePath      = "/v1/nats-hold/restore"
-	recordsPath      = "/v1/nats-hold/records"
-	cutoverPath      = "/v1/nats-hold/cutover"
-	journalKey       = "hold"
-	codeGenMismatch  = "gen_mismatch"
-	codeBelowFloor   = "below_floor"
-	maxJournalWrites = 16
-	maxAnswer        = 16 << 20
+	holdPath           = "/v1/nats-hold"
+	restorePath        = "/v1/nats-hold/restore"
+	recordsPath        = "/v1/nats-hold/records"
+	cutoverPath        = "/v1/nats-hold/cutover"
+	journalKey         = "hold"
+	codeGenMismatch    = "gen_mismatch"
+	codePausedMismatch = "paused_mismatch"
+	codeBelowFloor     = "below_floor"
+	maxJournalWrites   = 16
+	maxAnswer          = 16 << 20
 )
 
 var routeCodes = struct{ hold, broker map[string]bool }{
 	hold: map[string]bool{"bad_request": true, "too_large": true, "bad_signature": true, "bad_transition": true,
-		"not_operator": true, "no_row": true, codeGenMismatch: true, "hold_mismatch": true, "row_exists": true, codeBelowFloor: true,
-		"clock_skew": true, "issuer_unavailable": true},
+		"not_operator": true, "no_row": true, codeGenMismatch: true, "hold_mismatch": true, codePausedMismatch: true, "row_exists": true,
+		codeBelowFloor: true, "clock_skew": true, "issuer_unavailable": true},
 	broker: map[string]bool{"DATABASE_UNAVAILABLE": true, "INTERNAL": true},
 }
 
@@ -371,16 +401,46 @@ func rowPhase(phase natsgrant.OperatorPhase) error {
 	return fmt.Errorf("holdrecord: the row holds released, prepare or held, not %q", phase)
 }
 
-func (c *Client) signRow(gen uint64, phase natsgrant.OperatorPhase, holdID string) (time.Time, string, error) {
+// signRow signs row now, and answers it with the body the routes take it in, but for its gen. The
+// signing time is read after the gate, whose wait can use up the broker's clock-skew allowance.
+func (c *Client) signRow(ctx context.Context, row Row, reason string) (Row, map[string]any, error) {
 	if len(c.cfg.SigningKey) == 0 {
-		return time.Time{}, "", errNoSigningKey
+		return Row{}, nil, errNoSigningKey
 	}
-	signedAt := time.Now().UTC().Truncate(time.Microsecond)
-	sig, err := signedrecord.Sign(c.cfg.SigningKey, signedrecord.HoldRow(gen, string(phase), holdID, signedAt))
+	if len(row.PausedConsumers) > 0 {
+		if err := c.mayListPaused(ctx, row); err != nil {
+			return Row{}, nil, err
+		}
+	}
+	row.SignedAt = time.Now().UTC().Truncate(time.Microsecond)
+	sig, err := signedrecord.Sign(c.cfg.SigningKey, row.lines())
 	if err != nil {
-		return time.Time{}, "", fmt.Errorf("holdrecord: sign the hold row at gen %d: %w", gen, err)
+		return Row{}, nil, fmt.Errorf("holdrecord: sign the hold row at gen %d: %w", row.Gen, err)
 	}
-	return signedAt, sig, nil
+	body := map[string]any{"phase": row.Phase, "hold_id": row.HoldID, "reason": reason, "signed_at": row.SignedAt.Format(time.RFC3339Nano), "sig": sig}
+	// A broker built before the list refuses a body that names it, so a row with none leaves it out.
+	if len(row.PausedConsumers) > 0 {
+		body["paused_consumers"] = row.PausedConsumers
+	}
+	return row, body, nil
+}
+
+func (c *Client) mayListPaused(ctx context.Context, row Row) error {
+	if row.Phase != natsgrant.OperatorPhaseHeld {
+		return fmt.Errorf("holdrecord: a %s row lists no paused consumer: only a held row resumes one", row.Phase)
+	}
+	for _, consumer := range row.PausedConsumers {
+		if _, ok := natsgrant.PauseSubject(consumer); !ok {
+			return fmt.Errorf("holdrecord: the paused consumer %q of stream %q is not one stream's one consumer: each name is one subject token", consumer.Consumer, consumer.Stream)
+		}
+	}
+	if c.cfg.PausedConsumersGate == nil {
+		return errors.New("holdrecord: the configuration holds no gate for paused consumers, so this client signs no hold row that lists any")
+	}
+	if err := c.cfg.PausedConsumersGate(ctx); err != nil {
+		return fmt.Errorf("holdrecord: the hold row that lists paused consumers is not written: %w", err)
+	}
+	return nil
 }
 
 type rowWire struct {
@@ -389,6 +449,9 @@ type rowWire struct {
 	HoldID   string `json:"hold_id"`
 	SignedAt string `json:"signed_at"`
 	Sig      string `json:"sig"`
+	// PausedConsumers is absent from a broker that predates the list, whose answer for a row that
+	// lists any then does not verify.
+	PausedConsumers []signedrecord.PausedConsumer `json:"paused_consumers"`
 }
 
 func (c *Client) verifyRow(wire rowWire) (Row, error) {
@@ -396,17 +459,17 @@ func (c *Client) verifyRow(wire rowWire) (Row, error) {
 	if err != nil {
 		return Row{}, wrap(ErrUnknown, fmt.Sprintf("the hold row at gen %d has a signed_at that is no RFC 3339 time", wire.Gen))
 	}
-	if err := signedrecord.Verify(c.cfg.VerifyKeys, wire.Sig, signedrecord.HoldRow(wire.Gen, wire.Phase, wire.HoldID, signedAt)); err != nil {
+	row := Row{Gen: wire.Gen, Phase: natsgrant.OperatorPhase(wire.Phase), HoldID: wire.HoldID, SignedAt: signedAt, PausedConsumers: wire.PausedConsumers}
+	if err := signedrecord.Verify(c.cfg.VerifyKeys, wire.Sig, row.lines()); err != nil {
 		return Row{}, wrap(ErrUnknown, fmt.Sprintf("the hold row at gen %d: %v", wire.Gen, err))
 	}
-	phase := natsgrant.OperatorPhase(wire.Phase)
-	if err := rowPhase(phase); err != nil {
+	if err := rowPhase(row.Phase); err != nil {
 		return Row{}, wrap(ErrUnknown, err.Error())
 	}
 	c.seenMu.Lock()
 	c.seenGen = max(c.seenGen, wire.Gen)
 	c.seenMu.Unlock()
-	return Row{Gen: wire.Gen, Phase: phase, HoldID: wire.HoldID, SignedAt: signedAt}, nil
+	return row, nil
 }
 
 func (c *Client) writtenRow(wire rowWire, want Row) (Row, error) {
@@ -414,7 +477,7 @@ func (c *Client) writtenRow(wire rowWire, want Row) (Row, error) {
 	if err != nil {
 		return Row{}, err
 	}
-	if got.Gen != want.Gen || got.Phase != want.Phase || got.HoldID != want.HoldID || !got.SignedAt.Equal(want.SignedAt) {
+	if !slices.Equal(got.lines(), want.lines()) {
 		return Row{}, wrap(ErrUnknown, fmt.Sprintf("the answer to the write of %+v is %+v", want, got))
 	}
 	return got, nil
@@ -541,11 +604,12 @@ func withoutURL(err error) error {
 
 func (c *Client) refusal(method, path string, status int, header http.Header, data []byte) error {
 	var answer struct {
-		Error   string   `json:"error"`
-		Code    string   `json:"code"`
-		Message string   `json:"message"`
-		Current *rowWire `json:"current"`
-		HoldID  string   `json:"hold_id"`
+		Error     string   `json:"error"`
+		Code      string   `json:"code"`
+		Message   string   `json:"message"`
+		Current   *rowWire `json:"current"`
+		HoldID    string   `json:"hold_id"`
+		HeldEntry *rowWire `json:"held_entry"`
 	}
 	var code string
 	switch {
@@ -569,6 +633,13 @@ func (c *Client) refusal(method, path string, status int, header http.Header, da
 			return errors.Join(refusal, err)
 		}
 		refusal.Row = &row
+	}
+	if code == codePausedMismatch && answer.HeldEntry != nil {
+		entry, err := c.verifyRow(*answer.HeldEntry)
+		if err != nil {
+			return errors.Join(refusal, err)
+		}
+		refusal.HeldEntry = &entry
 	}
 	if code == codeBelowFloor {
 		return fmt.Errorf("%w: %w", ErrUnknown, refusal)
