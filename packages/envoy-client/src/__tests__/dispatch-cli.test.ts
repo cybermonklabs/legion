@@ -35,6 +35,7 @@ import { hang, keyedLayer, keyInFlight } from "../../test/keyed-layer";
 import { leastAnswerFor, routeAnswer } from "../../test/route-answers";
 import { SPEC_COMMIT, storedSpecResult } from "../../test/spec-check-result";
 import { forgetBrokerClients } from "../broker-credential";
+import { setCodexThreadAdmission } from "../codex-dispatch";
 import {
   cliRefusals,
   DISPATCH_COMMAND_SOURCE_USER_AGENT,
@@ -706,6 +707,14 @@ function environment(
   };
 }
 
+const CODEX_TEST_THREADS = [
+  "11111111-1111-7111-8111-111111111111",
+  "22222222-2222-7222-8222-222222222222",
+  "33333333-3333-7333-8333-333333333333",
+  "44444444-4444-7444-8444-444444444444",
+  "55555555-5555-7555-8555-555555555555",
+] as const;
+
 async function run(
   argv: readonly string[],
   extra: Record<string, string | undefined>,
@@ -716,6 +725,8 @@ async function run(
 ): Promise<{ code: number; stdout: string; stderr: string }> {
   let stdout = "";
   let stderr = "";
+  const thread = CODEX_TEST_THREADS.find((id) => id === extra.CODEX_THREAD_ID);
+  if (thread !== undefined) setCodexThreadAdmission(stateDir, thread, true);
   const code = await runDispatchCli(argv, environment(extra), {
     stdout: (text) => {
       stdout += text;
@@ -725,6 +736,20 @@ async function run(
     },
     readText: (path) => (path === "-" ? stdin : readFileSync(path, "utf-8")),
     cwd: stateDir,
+    ...(thread === undefined
+      ? {}
+      : {
+          codexAncestor: () => ({
+            launch: {
+              directory: stateDir,
+              pid: 2,
+              start: "1",
+              device: "1",
+              inode: "1",
+              marker: thread,
+            },
+          }),
+        }),
     ...seams,
   });
   return { code, stdout, stderr };
@@ -1622,7 +1647,7 @@ describe("the dispatch CLI", () => {
       {
         DISPATCH_HOST: host,
         ENVOY_SESSION_ID: host === "claude" ? "ses-1" : undefined,
-        CODEX_THREAD_ID: host === "codex" ? "ses-1" : undefined,
+        CODEX_THREAD_ID: host === "codex" ? CODEX_TEST_THREADS[0] : undefined,
       },
       "",
       { fetchImpl }
@@ -3867,7 +3892,7 @@ describe("the dispatch CLI's envoy.json", () => {
       for (const host of [
         omp,
         { DISPATCH_HOST: "claude", CLAUDE_CODE_SESSION_ID: "ses-1" },
-        { DISPATCH_HOST: "codex", CODEX_THREAD_ID: "ses-1" },
+        { DISPATCH_HOST: "codex", CODEX_THREAD_ID: CODEX_TEST_THREADS[0] },
       ]) {
         const result = await run(["projects"], { ...fromFile, ...host, ENVOY_CONFIG_FILE: file });
         expect(result).toEqual({ code: 0, stdout: "CORE Core\nSMOKE684 Smoke\n", stderr: "" });
@@ -3992,12 +4017,12 @@ describe("the dispatch CLI's envoy.json", () => {
       ...fromFile,
       DISPATCH_HOST: undefined,
       DISPATCH_SESSION_ID: undefined,
-      CODEX_THREAD_ID: "codex-thread-1",
+      CODEX_THREAD_ID: CODEX_TEST_THREADS[1],
     });
     expect(stdout).not.toStartWith("dispatch: ");
     expect(code).toBe(0);
     const posted = requests.find((request) => request.path === "/api/v1/issues/DSP-1/messages");
-    expect(posted?.body).toMatchObject({ actor: { id: "codex-thread-1" } });
+    expect(posted?.body).toMatchObject({ actor: { id: CODEX_TEST_THREADS[1] } });
   });
 
   test("DISPATCH_HOST=codex acts as CODEX_THREAD_ID over an inherited Claude Code session, reading no CODEX_HOME file", async () => {
@@ -4011,12 +4036,12 @@ describe("the dispatch CLI's envoy.json", () => {
       CLAUDE_CODE_SESSION_ID: "claude-ses",
       CLAUDE_CONFIG_DIR: brokenConfigDirectory(),
       CODEX_HOME: codexHome,
-      CODEX_THREAD_ID: "codex-thread-2",
+      CODEX_THREAD_ID: CODEX_TEST_THREADS[2],
     });
     expect(stdout).not.toStartWith("dispatch: ");
     expect(code).toBe(0);
     const posted = requests.find((request) => request.path === "/api/v1/issues/DSP-1/messages");
-    expect(posted?.body).toMatchObject({ actor: { id: "codex-thread-2" } });
+    expect(posted?.body).toMatchObject({ actor: { id: CODEX_TEST_THREADS[2] } });
   });
 
   test("a shell carrying both hosts' variables acts as the nearer of codex and claude", async () => {
@@ -4027,7 +4052,7 @@ describe("the dispatch CLI's envoy.json", () => {
       DISPATCH_SESSION_ID: undefined,
       CLAUDE_CODE_CHILD_SESSION: "1",
       CLAUDE_CODE_SESSION_ID: "claude-ses",
-      CODEX_THREAD_ID: "codex-thread-3",
+      CODEX_THREAD_ID: CODEX_TEST_THREADS[3],
     };
     const argv = ["message", "--issue", "DSP-1", "--body", "hello"];
     const underCodex = await run(argv, both, "", { nearestAncestorNamed: () => "codex" });
@@ -4039,29 +4064,29 @@ describe("the dispatch CLI's envoy.json", () => {
     const actors = requests
       .filter((request) => request.path === "/api/v1/issues/DSP-1/messages")
       .map((request) => (request.body as { actor: { id: string } }).actor.id);
-    expect(actors).toEqual(["codex-thread-3", "claude-ses", "claude-ses"]);
+    expect(actors).toEqual([CODEX_TEST_THREADS[3], "claude-ses", "claude-ses"]);
   });
 
   test("a Codex shell started from an Oh My Pi shell acts as the nearer of codex and omp", async () => {
     serverConfig(join(stateDir, ".config", "legion"));
-    const both = { ...fromFile, CODEX_THREAD_ID: "codex-thread-4" };
+    const both = { ...fromFile, CODEX_THREAD_ID: CODEX_TEST_THREADS[4] };
     const argv = ["message", "--issue", "DSP-1", "--body", "hello"];
     expect((await run(argv, both, "", { nearestAncestorNamed: () => "codex" })).code).toBe(0);
     expect((await run(argv, both, "", { nearestAncestorNamed: () => "omp" })).code).toBe(0);
     const actors = requests
       .filter((request) => request.path === "/api/v1/issues/DSP-1/messages")
       .map((request) => (request.body as { actor: { id: string } }).actor.id);
-    expect(actors).toEqual(["codex-thread-4", "ses-1"]);
+    expect(actors).toEqual([CODEX_TEST_THREADS[4], "ses-1"]);
   });
 
-  test("DISPATCH_HOST=codex with no CODEX_THREAD_ID refuses naming it, sending nothing", async () => {
+  test("DISPATCH_HOST=codex without an admitted thread refuses before sending", async () => {
     const { code, stdout } = await run(["projects"], {
       ...fromFile,
       DISPATCH_HOST: "codex",
       DISPATCH_SESSION_ID: "ses-1",
     });
-    expect(stdout).toStartWith("dispatch: CODEX_THREAD_ID is not set");
-    expect(code).toBe(2);
+    expect(stdout).toBe("Start Codex with `dispatch codex` to use Dispatch.\n");
+    expect(code).toBe(1);
     expect(requests).toEqual([]);
   });
 

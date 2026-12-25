@@ -6,6 +6,7 @@ import {
 } from "@legion/contracts";
 import { goBlankPattern } from "@legion/contracts/go-blank";
 import { z } from "zod";
+import { CODEX_COMMAND, CODEX_SENTENCE, codexHelp } from "./dispatch-codex-command";
 import {
   type CommandFlagRow,
   renderCommandHelp,
@@ -41,6 +42,7 @@ export interface CommandOutsideTheSpecs {
 export const COMMANDS_OUTSIDE_THE_SPECS: readonly CommandOutsideTheSpecs[] = [
   { name: PROXY_COMMAND, sentence: PROXY_SENTENCE, help: proxyHelp },
   { name: LOGIN_COMMAND, sentence: LOGIN_SENTENCE, help: loginHelp },
+  { name: CODEX_COMMAND, sentence: CODEX_SENTENCE, help: codexHelp },
   {
     name: ENVOY_CREDENTIAL_COMMAND,
     sentence: ENVOY_CREDENTIAL_SENTENCE,

@@ -4,7 +4,9 @@ import { fileURLToPath } from "node:url";
 import { isSessionMoveAPIPath } from "@legion/contracts/dispatch-tools";
 import { goTrimSpace } from "@legion/contracts/go-blank";
 import type { RequestCredential } from "./bearer";
+import type { nearestCodexLaunch } from "./codex-dispatch";
 import { askInputProblem } from "./dispatch-ask-input";
+import { CODEX_COMMAND } from "./dispatch-codex-command";
 import {
   commandHelp,
   commandName,
@@ -15,6 +17,7 @@ import {
 } from "./dispatch-command";
 import { sendApiCall } from "./dispatch-commands/api";
 import { printsJson } from "./dispatch-commands/as-of";
+import { launchDispatchCodex } from "./dispatch-commands/codex";
 import { askOnceWithinDryRun, DRY_RUN_DEADLINE_MS, defined } from "./dispatch-commands/context";
 import { envoyCredentialCommand } from "./dispatch-commands/envoy-credential";
 import { OK, REFUSED, USAGE } from "./dispatch-commands/exit-codes";
@@ -22,6 +25,7 @@ import { parentStatusConflictLines } from "./dispatch-commands/failures";
 import {
   callDispatch,
   callSession,
+  codexCliRefusal,
   dryRunDispatch,
   hostedDispatch,
   hostSessionDirectory,
@@ -91,6 +95,7 @@ export interface DispatchCliIo {
   readonly dryRunDeadlineMs?: number;
   readonly nearestAncestorNamed?: (names: readonly string[]) => string | undefined;
   readonly sleep?: ((ms: number, signal?: AbortSignal) => Promise<void>) | undefined;
+  readonly codexAncestor?: typeof nearestCodexLaunch;
   readonly now?: () => number;
 }
 
@@ -327,13 +332,6 @@ export async function runDispatchCli(
   for (const [name, value] of Object.entries(rawEnv)) {
     if (value !== undefined && value !== "") env[name] = value;
   }
-  if (argv[0] === LOGIN_COMMAND) {
-    return await loginCommand(argv.slice(1), env, {
-      print,
-      fetchImpl: io.fetchImpl,
-      sleep: io.sleep,
-    });
-  }
   let resolvedHost: { readonly name: string | undefined } | undefined;
   const ledgerHost = (): string | undefined => {
     resolvedHost ??= {
@@ -341,6 +339,19 @@ export async function runDispatchCli(
     };
     return resolvedHost.name;
   };
+  const codexRefusal = codexCliRefusal(ledgerHost(), rawEnv, io.codexAncestor);
+  if (codexRefusal !== undefined) {
+    print(codexRefusal);
+    return REFUSED;
+  }
+  if (argv[0] === CODEX_COMMAND) return await launchDispatchCodex(argv.slice(1), env, io);
+  if (argv[0] === LOGIN_COMMAND) {
+    return await loginCommand(argv.slice(1), env, {
+      print,
+      fetchImpl: io.fetchImpl,
+      sleep: io.sleep,
+    });
+  }
   const ledgerRefusal = (text: string, tool?: string): void => {
     const sessionId =
       ledgerHost() === "codex"
