@@ -2181,6 +2181,48 @@ func TestAStoredReadFencesItsHeadOnTheConnectionThatReadIt(t *testing.T) {
 	}
 }
 
+// A stored read whose replica's hub check comes to refuse during its wait stores no read fence and
+// answers unavailable: the replica took the read while the check passed, and the read's own context
+// runs on past the refusal. The replica's sending connection has a proxy of its own, so the
+// answering connection's reconnect, at which the check refuses, leaves it to carry the answer.
+func TestAStoredReadThatWaitedStoresNoFenceOnceTheHubCheckRefuses(t *testing.T) {
+	var refuse, once atomic.Bool
+	waits, resume := make(chan struct{}), make(chan struct{})
+	r := newRig(t, rigConfig{})
+	sending := testnats.StartProxy(t, r.cluster.URLs()[0])
+	rc := &readCase{t: t, r: r, clock: &testClock{}}
+	rc.a = r.start("a", 0, replicaConfig{now: rc.clock.now, hubGate: refusingHubGate(t, &refuse), hooks: catchup.Hooks{
+		SendingURLs: []string{sending.URL()},
+		ReadWaits: func(ctx context.Context, subject string) {
+			if subject == alphaTopic && once.CompareAndSwap(false, true) {
+				close(waits)
+				select {
+				case <-resume:
+				case <-ctx.Done():
+				}
+			}
+		},
+	}})
+	r.cover(rc.a)
+	rc.identity = r.writer.NotificationsIdentity()
+	c := rc.reader(catchuptest.CopyProject)
+	answers := c.storedReadLater(waiting(readAfter(alphaTopic, rc.identity, 0, 10), waitedMs))
+	testwait.Receive(t, "the read to begin its wait", waits)
+	refuseHub(t, rc.a, &refuse)
+	published := len(rc.a.pinnedSubjects(t))
+	close(resume)
+	got := testwait.Receive(t, "the read's answer", answers)
+	if got.err != nil {
+		t.Fatal(got.err)
+	}
+	if fences := countOf(rc.a.pinnedSubjects(t)[published:], fenceSubject(t, rigSession)); fences != 0 {
+		t.Errorf("the read stored %d read fences after the hub check came to refuse, want none", fences)
+	}
+	if refusal := got.answer.Refusal; refusal == nil || refusal.Code != listenerwire.CatchupRefusalUnavailable || refusal.RetryAfterMs == nil {
+		t.Errorf("the read whose hub check came to refuse during its wait was answered %s, want unavailable with its retry interval", encoded(got.answer))
+	}
+}
+
 // A stored read refused once admitted holds its context in flight until its refusal is sent: while
 // the refusal of a read of a restricted lane waits for its send, a second read of the same context
 // is refused unavailable with a retry, counted in_flight; once the refusal is sent, the context's

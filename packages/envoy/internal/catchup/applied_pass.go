@@ -348,6 +348,7 @@ type copyWalk struct {
 type walkStream struct {
 	passStream
 	checked uint64
+	began   time.Time
 }
 
 // learnPass reads the copies (readPassCopies) and applies what it read (applyPasses); a read that
@@ -369,6 +370,7 @@ func (s *Service) learnPass(ctx context.Context, conn *bus.Client) (copyWalk, er
 // none of them, so a witness applies them only once its store is acknowledged; a read across which
 // the identity changed answers errPassIdentityChanged.
 func (s *Service) readPassCopies(ctx context.Context, conn *bus.Client) (copyWalk, error) {
+	began := time.Now()
 	before, err := s.readPassStream(ctx, conn, native.ControlStream)
 	if err != nil {
 		return copyWalk{}, err
@@ -419,11 +421,11 @@ func (s *Service) readPassCopies(ctx context.Context, conn *bus.Client) (copyWal
 	if walk.newest.Seq == 0 && s.confirmation != nil {
 		s.passes.mu.Lock()
 		if s.passes.state.identity == position.identity {
-			s.confirmCopyRead(before.identity, walk.newest, after.identity, time.Now())
+			s.confirmCopyRead(before.identity, walk.newest, after.identity, began, time.Now())
 		}
 		s.passes.mu.Unlock()
 	}
-	walk.stream, walk.from, walk.chain, walk.passed = walkStream{passStream: before, checked: checked}, position.identity, chain, passed
+	walk.stream, walk.from, walk.chain, walk.passed = walkStream{passStream: before, checked: checked, began: began}, position.identity, chain, passed
 	return walk, nil
 }
 
@@ -523,7 +525,7 @@ func (s *Service) applyPasses(ctx context.Context, conn *bus.Client, read walkSt
 		}
 		if result == applyBehind {
 			if state.identity == read.identity {
-				s.confirmCopyRead(read.identity, chain[i], read.identity, arrivals[chain[i].Seq])
+				s.confirmCopyRead(read.identity, chain[i], read.identity, read.began, arrivals[chain[i].Seq])
 			}
 			continue
 		}
@@ -540,7 +542,7 @@ func (s *Service) applyPasses(ctx context.Context, conn *bus.Client, read walkSt
 		}
 		steps = append(steps, step{cause: cause, state: next})
 		state = next
-		s.confirmCopyRead(read.identity, chain[i], read.identity, arrivals[chain[i].Seq])
+		s.confirmCopyRead(read.identity, chain[i], read.identity, read.began, arrivals[chain[i].Seq])
 	}
 	newer := read.checked > s.passes.readChecked
 	if newer && read.identity != s.passes.read.identity {

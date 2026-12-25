@@ -283,9 +283,6 @@ func (s *Service) storeDeadLetter(ctx context.Context, subject string, record li
 		s.hooks.recordWrites(ctx, subject)
 		after, failedAtOnce := last, true
 		write := func(ctx context.Context, expected uint64) (uint64, error) {
-			if !s.mayStore(ctx) {
-				return 0, errStoresHeld
-			}
 			after = expected
 			attempt, cancel := context.WithTimeout(ctx, s.hooks.recordAttemptWait())
 			defer cancel()
@@ -412,9 +409,6 @@ func (s *Service) publishNotice(ctx context.Context, record listenerwire.Catchup
 		var ack bus.StoredAck
 		failedAtOnce := true
 		send := func(ctx context.Context, expected uint64) (uint64, error) {
-			if !s.mayStore(ctx) {
-				return 0, errStoresHeld
-			}
 			attempt, cancel := context.WithTimeout(ctx, noticeAttemptWait)
 			defer cancel()
 			var err error

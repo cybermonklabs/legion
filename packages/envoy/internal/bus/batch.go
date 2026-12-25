@@ -154,10 +154,13 @@ func (c *Client) PublishBatchSentWithin(ctx, sending context.Context, stream str
 	}
 	ctx, cancel := c.requestBound(ctx)
 	defer cancel()
-	if err := c.connectionReady(ctx, conn); err != nil {
-		return nil, named(err)
-	}
 	send := func(msg *nats.Msg) (*nats.Msg, bool, error) {
+		if err := c.storeGate.open(ctx); err != nil {
+			return nil, false, err
+		}
+		if err := c.connectionReady(ctx, conn); err != nil {
+			return nil, false, err
+		}
 		if err := sending.Err(); err != nil {
 			return nil, false, fmt.Errorf("%w: %w", ErrBatchUnsent, err)
 		}

@@ -3424,6 +3424,81 @@ func TestEveryWriteOfACollectionPassGoesOnThePinnedConnection(t *testing.T) {
 	})
 }
 
+// A collection pass stores nothing once the replica's hub check refuses, though the pass started
+// while the check passed: the test holds the pass at its start, has the check refuse and lets it go,
+// over a bucket that holds something for each kind of its stores, and the pass publishes no write and
+// leaves the bucket as it was. Once the check passes, the next pass creates the generation key,
+// confirms the unconfirmed registration, stores the needed text again, and collects the retired
+// context and the abandoned creation.
+func TestACollectionPassStoresNothingOnceTheHubCheckRefuses(t *testing.T) {
+	var refuse, once atomic.Bool
+	started, release, ended := make(chan struct{}), make(chan struct{}), make(chan struct{}, 1)
+	free := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(free)
+	r := newRig(t, rigConfig{})
+	clock := &collectionClock{}
+	a := r.start("a", 0, replicaConfig{now: clock.now, hubGate: refusingHubGate(t, &refuse), hooks: catchup.Hooks{
+		PassEntered: func(context.Context) {
+			if once.CompareAndSwap(false, true) {
+				close(started)
+				<-release
+			}
+		},
+		PassExited: func(context.Context) { ended <- struct{}{} },
+	}})
+	retired := r.contextOf(1, rigSession, 0)
+	retired.registered(alphaTopic)
+	retired.retired()
+	kept := r.contextOf(1, rigSession, 1)
+	kept.registered(betaTopic)
+	unconfirmed := r.contextOf(1, rigSession, 2)
+	unconfirmedRegistration(t, r, unconfirmed)
+	for _, c := range []*contextClient{retired, kept, unconfirmed} {
+		landedHead(t, r, c)
+	}
+	cid, _ := abandonedCreation(t, r, 3)
+	r.writer.Landed(rigSession, cid, r.writer.Head(rigSession, cid).Revision)
+	clock.advance(73 * time.Hour)
+	text := collectionTopic(t, kept.ctx, betaTopic)
+	textBefore := collectionPresent(t, r, text).Sequence
+
+	ctx, cancel := context.WithCancel(testnats.Context(t))
+	run := make(chan error, 1)
+	go func() { run <- passCollector(a).Run(ctx) }()
+	testwait.Receive(t, "the pass to start while the hub check passes", started)
+	refuseHub(t, a, &refuse)
+	last := r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
+	published := len(a.pinnedSubjects(t))
+	free()
+	testwait.Receive(t, "the pass to end", ended)
+	cancel()
+	if err := testwait.Receive(t, "the collection run's end", run); err != nil {
+		t.Fatal(err)
+	}
+	if writes := startWrites(a.pinnedSubjects(t)[published:]); len(writes) != 0 {
+		t.Errorf("the pass published %v after the hub check came to refuse, want no write", writes)
+	}
+	if after := r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq; after != last {
+		t.Errorf("the bucket's last sequence went from %d to %d during the pass whose hub check refused, want no store", last, after)
+	}
+
+	passHub(t, a, &refuse)
+	collectionPass(t, passCollector(a))
+	generation, err := listenerwire.CatchupGenerationKey(r.writer.ContextRecordsIdentity())
+	if err != nil {
+		t.Fatal(err)
+	}
+	collectionPresent(t, r, generation)
+	if h := r.writer.Head(unconfirmed.sid, unconfirmed.ctx); h.Value == nil || h.Value.Registration.ContextRetirementPair == nil {
+		t.Errorf("the next pass left the unconfirmed registration's head %+v, want its confirmation", h)
+	}
+	if after := collectionPresent(t, r, text).Sequence; after <= textBefore {
+		t.Errorf("the next pass left the needed text at %d, want it stored again after %d", after, textBefore)
+	}
+	headMarked(t, r, retired.ctx)
+	headMarked(t, r, cid)
+}
+
 // fallbackRound is one round of the case's replicas' passes started together, with the case's clock
 // held at their start, each replica's put on h.sync withheld at its pinned proxy until every pass
 // holds one or has ended without one, and answers how many times each published h.sync there.

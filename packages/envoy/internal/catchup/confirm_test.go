@@ -137,7 +137,7 @@ func TestTheWriterStartsAgainAtEachEndItDidNotMake(t *testing.T) {
 			var told []string
 			s := &Service{now: time.Now, hooks: hooks{pinnedEnded: func(cause string) { told = append(told, cause) }}}
 			s.confirmation = &confirmationWriter{wake: make(chan struct{}, 1)}
-			s.confirmCopyRead("control", copyAt(4), "control", at)
+			s.confirmCopyRead("control", copyAt(4), "control", at, at)
 			generation := s.confirmation.generation
 			s.confirmationPinnedEnded(row.cause)
 			w := s.confirmation
@@ -147,7 +147,7 @@ func TestTheWriterStartsAgainAtEachEndItDidNotMake(t *testing.T) {
 			if len(told) != 1 || told[0] != row.cause {
 				t.Errorf("the PinnedEnded hook was told %v, want %s", told, row.cause)
 			}
-			s.confirmCopyRead("control", copyAt(5), "control", at)
+			s.confirmCopyRead("control", copyAt(5), "control", at, at)
 			if !row.keeps && len(w.state.reads) != 0 {
 				t.Errorf("a read that reached the writer before the %s end was kept: %+v", row.cause, w.state.reads)
 			}
@@ -155,11 +155,79 @@ func TestTheWriterStartsAgainAtEachEndItDidNotMake(t *testing.T) {
 	}
 	s := &Service{now: time.Now}
 	s.confirmation = &confirmationWriter{wake: make(chan struct{}, 1)}
-	s.confirmCopyRead("control", copyAt(9), "control", at)
-	s.confirmCopyRead("before", copyAt(10), "after", at)
-	s.confirmCopyRead("restored", copyAt(2), "restored", at)
+	s.confirmCopyRead("control", copyAt(9), "control", at, at)
+	s.confirmCopyRead("before", copyAt(10), "after", at, at)
+	s.confirmCopyRead("restored", copyAt(2), "restored", at, at)
 	if w := s.confirmation; w.state.identity != "restored" || len(w.state.reads) != 1 || w.state.reads[0].seq != 2 {
 		t.Fatalf("after a read under a new identity the writer holds %+v, want only copy 2 of restored", w.state)
+	}
+}
+
+// A copy that a walk begun before the writer's last start again found is not kept, though its answer
+// arrived after that start: the walk can have read the copy before a writer hold. The next walk's is.
+func TestAWalkBegunBeforeTheWriterStartedAgainGivesItNoRead(t *testing.T) {
+	t.Parallel()
+	s := &Service{now: time.Now}
+	s.confirmation = &confirmationWriter{wake: make(chan struct{}, 1)}
+	copy := chainLink[listenerwire.CatchupPassRecord]{Seq: 4, Time: time.Now()}
+	began := time.Now().Add(-time.Second)
+	s.confirmationPinnedEnded(pinnedEndConnection)
+	answered := time.Now()
+	s.confirmCopyRead("control", copy, "control", began, answered)
+	if reads := s.confirmation.state.reads; len(reads) != 0 {
+		t.Errorf("a walk begun before the writer started again gave it %+v, want no read", reads)
+	}
+	s.confirmCopyRead("control", copy, "control", answered, answered)
+	if reads := s.confirmation.state.reads; len(reads) != 1 {
+		t.Errorf("the walk begun after the writer started again gave it %+v, want its one read", reads)
+	}
+}
+
+// standing is a connection as storageAcross sees it.
+type standing struct {
+	connected bool
+	changed   chan struct{}
+}
+
+func (c *standing) Connected() bool                    { return c.connected }
+func (c *standing) ConnectionChanged() <-chan struct{} { return c.changed }
+
+// Across a planned end the writer keeps its reads only where the storage connection stands from that
+// end, while the ended pinned connection still stood, until the replacement's install. It does not
+// where the pinned connection had dropped first, since a writer hold can have ended both and the
+// storage connection be back already, nor where the storage connection was down then, nor where it
+// dropped after, whether its connection event has come by the install or its flag alone has fallen.
+func TestOnlyAStorageConnectionStandingFromThePlannedEndKeepsTheReads(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name            string
+		pinned, storage bool
+		then            func(storage *standing)
+		cause           string
+		keeps           bool
+	}{
+		{name: "both stand", pinned: true, storage: true, keeps: true},
+		{name: "the pinned connection dropped before the planned end", storage: true, cause: pinnedEndConnection},
+		{name: "the storage connection was down at the planned end", pinned: true, cause: pinnedEndStorageChanged},
+		{name: "the storage connection dropped and came back", pinned: true, storage: true, then: func(storage *standing) { close(storage.changed) }},
+		{name: "the storage connection dropped and its event is still to come", pinned: true, storage: true, then: func(storage *standing) { storage.connected = false }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			storage := &standing{connected: row.storage, changed: make(chan struct{})}
+			kept, cause := storageAcross(&standing{connected: row.pinned}, storage)
+			if cause != row.cause || (kept == nil) != (row.cause != "") {
+				t.Fatalf("at the planned end the storage connection is denied by %q (kept %t), want %q", cause, kept != nil, row.cause)
+			}
+			if kept == nil {
+				return
+			}
+			if row.then != nil {
+				row.then(storage)
+			}
+			if got := kept(); got != row.keeps {
+				t.Errorf("at the install the reads are kept: %t, want %t", got, row.keeps)
+			}
+		})
 	}
 }
 
@@ -174,7 +242,7 @@ func TestTheRecordsWaitBeganIsWhenTheCopysAnswerArrived(t *testing.T) {
 	s := &Service{now: func() time.Time { return wall }}
 	s.confirmation = &confirmationWriter{wake: make(chan struct{}, 1)}
 	arrived := time.Now().Add(-walk)
-	s.confirmCopyRead("control", chainLink[listenerwire.CatchupPassRecord]{Seq: 4, Time: wall.Add(-walk)}, "control", arrived)
+	s.confirmCopyRead("control", chainLink[listenerwire.CatchupPassRecord]{Seq: 4, Time: wall.Add(-walk)}, "control", arrived, arrived)
 	reads := s.confirmation.state.reads
 	if len(reads) != 1 {
 		t.Fatalf("the writer kept %+v, want the one read", reads)

@@ -19,8 +19,8 @@ func witnessMessageID(identity string, p uint64, connection string, attempt uint
 
 // A failed witness needs a fresh read and a new id: a duplicate acknowledgement proves nothing
 // about a later attempt's read, even when both attempts read the same validation record. Each
-// attempt, and each publish within it, runs only while the replica may store (mayStore), so one
-// whose hub check came to refuse after the dial's check ends the dial and stores no witness.
+// attempt runs only while the replica may store (mayStore), so one whose hub check came to refuse
+// after the dial's check ends the dial.
 func (c *sendingConn) witnessed(ctx context.Context) error {
 	ctx, cancel := serviceboot.FromStop(ctx, c.done)
 	defer cancel()
@@ -87,9 +87,6 @@ func (c *sendingConn) witnessAttempt(ctx context.Context, attempt uint64) (event
 		if expected != witness.PassSeq {
 			return 0, fmt.Errorf("the guard found a marker at %d on %s, which names no copy", expected, native.ControlPassSubject)
 		}
-		if !s.mayStore(ctx) {
-			return 0, bus.ErrConnectionEnded
-		}
 		if err := s.hooks.conditional(ctx, writeKindAt(witness.PassSeq, kindWitness, kindSendWitness), native.CatchupWitnessSubject, expected); err != nil {
 			return 0, err
 		}
@@ -130,11 +127,24 @@ func (c *sendingConn) witnessAttempt(ctx context.Context, attempt uint64) (event
 	if view.Identity != walk.identity && walk.newest.Seq != 0 || view.Identity == walk.identity && view.Seq < walk.newest.Seq {
 		return "witness_mismatch", fmt.Errorf("the walk did not apply every copy up to the witnessed copy %d: the replica's applied copy is %d of %s", walk.newest.Seq, view.Seq, view.Identity)
 	}
-	// The clock offset is telemetry: a failed read of it leaves the acknowledged witness standing.
-	if err := s.observeWitness(ctx, pinned, ack.Sequence, sent, acknowledged); err != nil {
-		s.logger.Warn("catch-up could not read its acknowledged witness for the clock offset", "connection", c.connection, "seq", ack.Sequence, "error", err)
-	}
+	c.witness = storedWitness{conn: pinned, seq: ack.Sequence, sent: sent, acknowledged: acknowledged}
 	return "", nil
+}
+
+type storedWitness struct {
+	conn               *bus.Client
+	seq                uint64
+	sent, acknowledged time.Time
+}
+
+func (c *sendingConn) readClockOffset(ctx context.Context) {
+	ctx, stop := serviceboot.FromStop(ctx, c.done)
+	defer stop()
+	read, cancel := context.WithTimeout(ctx, requestWait)
+	defer cancel()
+	if err := c.s.observeWitness(read, c.witness.conn, c.witness.seq, c.witness.sent, c.witness.acknowledged); err != nil && ctx.Err() == nil {
+		c.s.logger.Warn("catch-up could not read its acknowledged witness for the clock offset", "connection", c.connection, "seq", c.witness.seq, "error", err)
+	}
 }
 
 func witnessReadable(view passView, walk copyWalk) error {

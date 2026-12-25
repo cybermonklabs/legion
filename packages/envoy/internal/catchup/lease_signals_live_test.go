@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -184,6 +185,44 @@ func TestTheClockOffsetFollowsTheWitness(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The read of a witness back for the clock offset holds up no serving: with the leader's answer to it
+// held, the replica serves, and once the answer comes the offset is exported.
+func TestAReplicaServesWhileItsWitnessIsReadBackForTheClockOffset(t *testing.T) {
+	held, release := make(chan struct{}), make(chan struct{})
+	reached := sync.OnceFunc(func() { close(held) })
+	free := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(free)
+	r := newRig(t, rigConfig{})
+	p := r.made("a", 0, replicaConfig{hooks: catchup.Hooks{ClientDialed: func(client *bus.Client) {
+		client.AnswerStreamReadsForTest(func(read bus.StreamRead, leader func() (bus.SubjectMessage, error)) (bus.SubjectMessage, error) {
+			msg, err := leader()
+			if read.Stream == native.ControlStream && read.Seq != 0 && err == nil && msg.Subject == native.CatchupWitnessSubject {
+				reached()
+				<-release
+			}
+			return msg, err
+		})
+	}}})
+	started := launched(t, p)
+	testwait.Receive(t, "the replica's read of its witness back", held)
+	holdsWithin(t, 3*time.Second, "the replica to serve while its witness's read is held, or three seconds", func() bool { return catchup.ServingForTest(p.service) })
+	if !catchup.ServingForTest(p.service) {
+		t.Error("the replica serves nothing three seconds into its witness's read for the clock offset, want it to serve without that read")
+	}
+	if _, ok := metricSample(metricsText(t, p.service), "envoy_catchup_clock_offset_seconds"); ok {
+		t.Error("the replica exports a clock offset before its witness's read was answered")
+	}
+	free()
+	if err := testwait.Receive(t, "the replica's Start", started); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Until(t, "the replica to export its clock offset", func() (string, bool) {
+		text := metricsText(t, p.service)
+		_, ok := metricSample(text, "envoy_catchup_clock_offset_seconds")
+		return text, ok
+	})
 }
 
 func metricsText(t *testing.T, service *catchup.Service) string {

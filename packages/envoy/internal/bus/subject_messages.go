@@ -563,6 +563,9 @@ func (c *Client) storeOnce(ctx, sending context.Context, stream string, msg *nat
 	if err := c.sendCheck.allows(stream, msg); err != nil {
 		return StoredAck{}, named(err)
 	}
+	if err := c.storeGate.open(ctx); err != nil {
+		return StoredAck{}, named(err)
+	}
 	if answer := c.storeAnswers.Load(); answer != nil {
 		return (*answer)(StoredWrite{Stream: stream, Subject: msg.Subject, Header: msg.Header}, func() (StoredAck, error) {
 			return c.sendOnce(ctx, sending, stream, msg, named, sent)

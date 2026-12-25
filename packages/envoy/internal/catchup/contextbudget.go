@@ -649,7 +649,7 @@ func (s *Service) runContextRefund(ctx context.Context, refund *contextRefund) {
 	}
 	for ctx.Err() == nil {
 		conn, err := s.finishingPinned()
-		if err != nil {
+		if err != nil || !s.mayStore(ctx) {
 			if !budgetRetryWait(ctx) {
 				return
 			}

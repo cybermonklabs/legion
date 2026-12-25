@@ -182,9 +182,8 @@ func (s *Service) unservedOldFormRecord(ctx context.Context) (string, error) {
 // channel ends and Stop waits for: unless checked says the start check has passed already, it
 // reads every fact every startCheckEvery until all hold (startCheck), and it never reads them
 // again in the process; then it stores the served marker, trying every servedRetry until it
-// stands (storeServed), and begins serving (beginServing). checked also says Start's own try of
-// the store has just failed.
-func (s *Service) waitAtStart(ctx context.Context, checked bool) {
+// stands (storeServed, which takes wait), and begins serving (beginServing).
+func (s *Service) waitAtStart(ctx context.Context, checked, wait bool) {
 	ctx, cancel := serviceboot.FromStop(context.WithoutCancel(ctx), s.stop)
 	waiting := make(chan struct{})
 	s.mu.Lock()
@@ -204,12 +203,8 @@ func (s *Service) waitAtStart(ctx context.Context, checked bool) {
 				}
 				checked = s.startCheck(ctx)
 			}
-			if s.servedStored(ctx) {
-				s.begin(ctx)
-				return
-			}
 		}
-		if s.storeServed(ctx, true) == nil {
+		if s.storeServed(ctx, wait) == nil {
 			s.begin(ctx)
 		}
 	}()

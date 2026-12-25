@@ -417,6 +417,35 @@ func TestTheStartStoreWritesOverAServerWrittenRecord(t *testing.T) {
 	}
 }
 
+// A replica that has read a confirmation record it cannot take stores no served marker: it reads the
+// record while it waits at its start for Dispatch's step, which then turns on, and once its start
+// check has passed it publishes no store of served, whose key holds nothing.
+func TestAReplicaThatReadABadConfirmationRecordStoresNoServedMarker(t *testing.T) {
+	r := newStartRig(t)
+	catchuptest.FanoutOwned(t, r.cluster)
+	if _, err := r.js.Publish(testnats.Context(t), native.CatchupVisibilitySubject, []byte(`{"form":4,"stream_id":"control","confirmed":1}`)); err != nil {
+		t.Fatal(err)
+	}
+	dispatch := newStartDispatch(t, catchuptest.DispatchHealthz(t, catchuptest.DispatchStepOffState))
+	c := r.startChecked(t, startConfig{dispatch: dispatch})
+	testwait.Until(t, "the replica to read the confirmation record it cannot take", func() (int64, bool) {
+		n := counter(t, c.service, catchup.RecordFormRefusedSeries)
+		return n, n == 1
+	})
+	dispatch.answer(catchuptest.DispatchHealthz(t, catchuptest.DispatchStepOnState))
+	testwait.Until(t, "the replica's start check to pass", func() (int64, bool) {
+		waiting := counter(t, c.service, catchup.StartWaitingSeries)
+		return waiting, waiting == 0
+	})
+	testwait.Span(t, 2500*time.Millisecond, "a store of served held back shows only as its absence past two of its tries, a second apart")
+	if n := c.count(t, servedKeySubject); n != 0 {
+		t.Errorf("the replica published %d stores of served after it read a confirmation record it cannot take, want none", n)
+	}
+	if msg := servedRecord(t, r); msg != nil {
+		t.Errorf("the served key holds a message at %d, stored by a replica that may store nothing", msg.Sequence)
+	}
+}
+
 // No served key while the start check waits: with Dispatch reporting the step off, and with
 // fan-out's readiness entry missing, the replica's start check names the failing fact twice, and
 // the served key holds nothing and the replica published no store of it.
