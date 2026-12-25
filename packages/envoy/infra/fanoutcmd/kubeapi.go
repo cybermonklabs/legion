@@ -39,6 +39,9 @@ func (k kubeAPI) getDeployment(ctx context.Context, namespace, name string) (int
 		return 0, nil, err
 	}
 	defer func() { _ = response.Body.Close() }()
+	if response.StatusCode >= 300 && response.StatusCode < 400 {
+		return response.StatusCode, nil, nil
+	}
 	body, err := io.ReadAll(response.Body)
 	if err != nil {
 		return 0, nil, err
