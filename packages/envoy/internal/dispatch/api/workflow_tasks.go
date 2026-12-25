@@ -878,7 +878,8 @@ func (s *server) historicalTaskReport(write *runReportWrite, launch workflowstor
 		return report.Receipt{}, err
 	}
 	receipt.ID = id
-	if task.decision == "fail" {
+	_, productionCheck := task.workflow.ProductionSource(task.attempt)
+	if task.decision == "fail" && (task.attempt.Definition.Testing() || productionCheck) {
 		for _, id := range task.failed {
 			if a := task.workflow.Attempt(id); a != nil && a.Delivered {
 				if _, err := write.tx.Exec(ctx, `insert into workflow_task_defects (issue_key, attempt, receipt)
