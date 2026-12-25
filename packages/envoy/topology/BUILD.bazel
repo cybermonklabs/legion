@@ -6,6 +6,7 @@ go_library(
     name = "topology",
     srcs = [
         "intake.go",
+        "request_info.go",
         "rows_infra-3663.go",
         "rows_infra-4015.go",
         "rows_infra-557.go",
@@ -35,6 +36,7 @@ go_test(
         "export_test.go",
         "fixed_infra-7053_test.go",
         "limits_test.go",
+        "request_info_test.go",
         "retention_test.go",
         "rows_infra-3663_test.go",
         "rows_infra-8633_test.go",
