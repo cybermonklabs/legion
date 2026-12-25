@@ -67,6 +67,9 @@ func (k *testerDeregKV) takeUpdate() func() {
 
 func (k *testerDeregKV) Get(key string) (natsgo.KeyValueEntry, error) {
 	if stale := k.staleFor(key); stale != nil {
+		if f := k.takeRead(); f != nil {
+			f()
+		}
 		return stale, nil
 	}
 	entry, err := k.KeyValue.Get(key)
@@ -492,11 +495,16 @@ func TestTesterAttack13899AFirstReadOneWriteBehindKeepsALaneItDidNotSee(t *testi
 		topicX  = "notifications.team.tester-dereg-two-roles-x"
 	)
 	laneA, laneB := contracts.RoleTopicPrefix+testerDeregRole, contracts.RoleTopicPrefix+roleB
-	for _, behind := range []bool{true, false} {
-		name := "first_read_one_write_behind_and_b_unapplied"
-		if !behind {
-			name = "control_first_read_and_role_view_current"
-		}
+	const topicZ = "notifications.team.tester-dereg-two-roles-z"
+	for _, tc := range []struct {
+		name         string
+		behind, late bool
+	}{
+		{"first_read_one_write_behind_and_b_unapplied", true, false},
+		{"the_same_with_an_ordinary_topic_stored_after_the_first_read", true, true},
+		{"control_first_read_and_role_view_current", false, false},
+	} {
+		name, behind := tc.name, tc.behind
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			rig := testerDeregSetup(t, holder, between, topicX)
@@ -532,6 +540,9 @@ func TestTesterAttack13899AFirstReadOneWriteBehindKeepsALaneItDidNotSee(t *testi
 			if behind {
 				rig.kv.mu.Lock()
 				rig.kv.staleKey, rig.kv.stale, rig.kv.staleOnce = holder, beforeB, true
+				if tc.late {
+					rig.kv.afterRead = func() { rig.writeDirect(t, holder, topicZ) }
+				}
 				rig.kv.mu.Unlock()
 			}
 			authority := RoleReleaseAuthority{ClientInstanceID: roleClaimInstance, HolderEpochs: HolderEpochs{testerDeregRole: rig.lost.HolderEpoch(), roleB: lostB.HolderEpoch()}}
@@ -544,8 +555,11 @@ func TestTesterAttack13899AFirstReadOneWriteBehindKeepsALaneItDidNotSee(t *testi
 			if !slices.Contains(after, laneB) {
 				t.Errorf("after the deregistration the leader's row holds %v; want %s, whose claim by %s stands", after, laneB, holder)
 			}
-			if slices.Contains(after, topicX) {
-				t.Errorf("after the deregistration the leader's row holds %v; want no %s", after, topicX)
+			if slices.Contains(after, topicX) || slices.Contains(after, topicZ) {
+				t.Errorf("after the deregistration the leader's row holds %v; want no ordinary topic (%s, %s)", after, topicX, topicZ)
+			}
+			if !slices.Contains(after, laneA) {
+				t.Errorf("after the deregistration the leader's row holds %v; want the superseded lane %s", after, laneA)
 			}
 			assertRoleHolder(t, rig.other, roleB, holder)
 		})
@@ -561,4 +575,59 @@ func testerRowOf(t *testing.T, entry natsgo.KeyValueEntry) []string {
 		t.Fatalf("decode a row: %v", err)
 	}
 	return row.Topics
+}
+
+// A kept-only leader row (#13899, ec069ae0): the holder's row at the leader holds only the superseded
+// role's lane. Rows: the row is that lane alone throughout; the deregistration's first direct get is
+// one write behind and still holds an ordinary topic X that another writer removed. The lane must stay,
+// and X must not come back.
+func TestTesterAttack13899AKeptOnlyLeaderRowKeepsTheLane(t *testing.T) {
+	t.Parallel()
+	const (
+		holder  = "ses_tester_dereg_kept_only"
+		between = "ses_tester_dereg_kept_only_between"
+		topicX  = "notifications.team.tester-dereg-kept-only-x"
+	)
+	lane := contracts.RoleTopicPrefix + testerDeregRole
+	for _, staleX := range []bool{false, true} {
+		name := "the_lane_alone_throughout"
+		if staleX {
+			name = "first_read_one_write_behind_still_holds_x"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var topics []string
+			if staleX {
+				topics = []string{topicX}
+			}
+			rig := testerDeregSetup(t, holder, between, topics...)
+			testwait.Eventually(t, "the copy to hold the lane", func() bool { return slices.Contains(rig.cachedTopics(holder), lane) })
+			if staleX {
+				withX, err := rig.kv.KeyValue.Get(holder)
+				if err != nil {
+					t.Fatalf("setup: read %s's row: %v", holder, err)
+				}
+				if _, err := rig.other.Remove(testwait.Context(t), holder, []string{topicX}, RoleReleaseAuthority{}, nil); err != nil {
+					t.Fatalf("setup: unsubscribe %s from %s through the other registry: %v", holder, topicX, err)
+				}
+				rig.kv.mu.Lock()
+				rig.kv.staleKey, rig.kv.stale, rig.kv.staleOnce = holder, withX, true
+				rig.kv.mu.Unlock()
+			}
+			before := rig.leaderTopics(t, holder)
+			removal, err := rig.reg.Remove(testwait.Context(t), holder, nil, rig.authority(), nil)
+			if err != nil {
+				t.Fatalf("deregister %s: %v", holder, err)
+			}
+			after := rig.leaderTopics(t, holder)
+			t.Logf("OBSERVE %s: the leader held %v; superseded %v; the leader's row holds %v", name, before, removal.Superseded, after)
+			if !slices.Equal(before, []string{lane}) {
+				t.Fatalf("setup: the leader held %v before the deregistration, want only %s", before, lane)
+			}
+			if !slices.Equal(after, []string{lane}) {
+				t.Errorf("after the deregistration the leader's row holds %v; want only the kept lane %s", after, lane)
+			}
+			assertRoleHolder(t, rig.reg, testerDeregRole, holder)
+		})
+	}
 }
