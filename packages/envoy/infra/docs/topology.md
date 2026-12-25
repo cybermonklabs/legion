@@ -131,6 +131,7 @@ An unlimited byte, message or age limit counts as greater than a finite one.
 It also refuses a retention change, a change the server cannot make in place (turning per-message TTLs off among them), a missing owner capture and a key that `check` has no rule for.
 The update it sends keeps the hub's value of each refused key, so the store's other keys and its consumers still apply.
 A stream update the hub refuses for want of file-store room (error code 10047, or 10005 naming insufficient storage) applies none of its keys; `apply` reports the store, still makes and updates its declared consumers, and goes on to the next store.
+A stream the hub refuses to make for want of that room stays unmade with its consumers; `apply` reports the store and goes on to the next one, a reserved store's first creation included.
 It prints each refusal on its own line and exits 1, unless the hold applies (below), under which it exits 0 after a refusal.
 
 `apply` never makes a bucket a listener copies (a `Copied` row: `envoy_interests`, `envoy_roles`,
@@ -247,7 +248,7 @@ Its end write sets `result`: `passed`; `refused`, where it refused a difference,
 bucket missing, or left a reserved stream absent, a deny read's refusal and a wait included; or
 `failed`, where another error ended it.
 `refused` lists `{"store","consumer","field","hub","row"}` for each refused difference, the field
-`room` for an update the hub had no room for, and `{"missingBucket":"<bucket>"}` for each missing
+`room` for an update or a create the hub had no room for, whose `row` is `declared` for a create, and `{"missingBucket":"<bucket>"}` for each missing
 copied bucket.
 `owed` lists `{"store","consumer","field","reason"}` with the reason `unresolved` (a store whose
 byte limit or `max_msg_size` waits), `lane key`, `held update`, `waiting for the auth service` or `deny read` (a
