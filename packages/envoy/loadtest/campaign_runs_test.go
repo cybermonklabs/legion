@@ -622,9 +622,10 @@ func TestCampaignEndsAnUnjudgedStepForARunWaitingForAPlace(t *testing.T) {
 // copy's life ends before its clone could be made goes to the next dump with the copy gone, its
 // plan unmarked (shapes-report's -copy-died moves it, counting toward no stop and no hold); one whose
 // move is gone is late from its own steps. A run whose copy was ready in time is held unmade until
-// legion_sandbox's load is read and, where it has load, until the ruling on it: a read not done in
-// time for its clone and patch, the campaign's own step, makes it late from its own steps, and a
-// ruling not come in time makes it late for that ruling (late_cause for_sandbox_ruling). A run of
+// production's databases' load at the first dump's hour is read and, where a database holds the
+// counted runs, until the ruling on it: a read not done in time for its clone and patch, the
+// campaign's own step, makes it late from its own steps, and a ruling not come in time makes it late
+// for that ruling (late_cause for_load_ruling). A run of
 // a copy whose search index build broke the rule, or of a move of it, is held unmade until
 // INFRA-7302's fix, and a fix not come in time makes it late for that fix (late_cause
 // for_search_index_fix).
@@ -637,7 +638,7 @@ func TestCampaignClassesALateRunByItsPlaceOrItsOwnStart(t *testing.T) {
 		kind                shapeRunKind
 		now, life, moveLife time.Duration
 		move, place, queued *time.Duration
-		sandbox             string
+		held                bool
 		read                time.Duration
 		unread              bool
 		ruled               *time.Duration
@@ -658,18 +659,18 @@ func TestCampaignClassesALateRunByItsPlaceOrItsOwnStart(t *testing.T) {
 		{name: "a second run queued too late by its verdicts' wait", shape: "prod-32", kind: shapeKindSecond, now: 23*time.Hour + 55*time.Minute, queued: after(23*time.Hour + 55*time.Minute), late: true},
 		{name: "a second run queued too late by a recall check that counts toward no hold", shape: "prod-32", kind: shapeKindSecond, now: 23*time.Hour + 55*time.Minute,
 			queued: after(23*time.Hour + 55*time.Minute), noHoldWait: true, late: true, recallWait: true},
-		{name: "held in its window for the ruling on legion_sandbox's load", shape: "prod-32", now: 2 * time.Hour, sandbox: "load", copyFits: true, cloneFits: true},
-		{name: "held past its window for the ruling on legion_sandbox's load", shape: "prod-32", now: 23*time.Hour + 55*time.Minute, sandbox: "load", late: true, copyFits: true,
-			lateCause: "for_sandbox_ruling"},
-		{name: "ruled on legion_sandbox's load too late for its clone", shape: "prod-32", now: 23*time.Hour + 55*time.Minute, sandbox: "load", ruled: after(23*time.Hour + 52*time.Minute),
-			late: true, copyFits: true, lateCause: "for_sandbox_ruling"},
-		{name: "ruled on legion_sandbox's load in time, then no place freed in time", shape: "prod-32", now: 23*time.Hour + 55*time.Minute, sandbox: "load", ruled: after(time.Hour),
+		{name: "held in its window for the ruling on a database's load", shape: "prod-32", now: 2 * time.Hour, held: true, copyFits: true, cloneFits: true},
+		{name: "held past its window for the ruling on a database's load", shape: "prod-32", now: 23*time.Hour + 55*time.Minute, held: true, late: true, copyFits: true,
+			lateCause: "for_load_ruling"},
+		{name: "ruled on a database's load too late for its clone", shape: "prod-32", now: 23*time.Hour + 55*time.Minute, held: true, ruled: after(23*time.Hour + 52*time.Minute),
+			late: true, copyFits: true, lateCause: "for_load_ruling"},
+		{name: "ruled on a database's load in time, then no place freed in time", shape: "prod-32", now: 23*time.Hour + 55*time.Minute, held: true, ruled: after(time.Hour),
 			late: true, copyFits: true},
-		{name: "held for the ruling on legion_sandbox's load, its move not ready in time", shape: "n4-48", now: 23*time.Hour + 55*time.Minute, sandbox: "load", late: true},
-		{name: "held in its window with legion_sandbox's load not read yet", shape: "prod-32", now: 2 * time.Hour, unread: true, copyFits: true, cloneFits: true},
-		{name: "legion_sandbox's load never read past its window", shape: "prod-32", now: 23*time.Hour + 55*time.Minute, unread: true, late: true},
-		{name: "legion_sandbox's idle load read too late for its clone", shape: "prod-32", now: 23*time.Hour + 55*time.Minute, read: 23*time.Hour + 52*time.Minute, late: true},
-		{name: "legion_sandbox's load read too late for its clone, then ruled", shape: "prod-32", now: 23*time.Hour + 55*time.Minute, sandbox: "load",
+		{name: "held for the ruling on a database's load, its move not ready in time", shape: "n4-48", now: 23*time.Hour + 55*time.Minute, held: true, late: true},
+		{name: "held in its window with the load not read yet", shape: "prod-32", now: 2 * time.Hour, unread: true, copyFits: true, cloneFits: true},
+		{name: "the load never read past its window", shape: "prod-32", now: 23*time.Hour + 55*time.Minute, unread: true, late: true},
+		{name: "a load holding nothing read too late for its clone", shape: "prod-32", now: 23*time.Hour + 55*time.Minute, read: 23*time.Hour + 52*time.Minute, late: true},
+		{name: "a load read too late for its clone, then ruled", shape: "prod-32", now: 23*time.Hour + 55*time.Minute, held: true,
 			read: 23*time.Hour + 52*time.Minute, ruled: after(23*time.Hour + 53*time.Minute), late: true},
 		{name: "held in its window for INFRA-7302's fix of its copy's search index build", shape: "prod-32", now: 2 * time.Hour, indexHeld: true, copyFits: true, cloneFits: true},
 		{name: "held past its window for INFRA-7302's fix of its copy's search index build", shape: "prod-32", now: 23*time.Hour + 55*time.Minute, indexHeld: true, late: true,
@@ -703,14 +704,17 @@ func TestCampaignClassesALateRunByItsPlaceOrItsOwnStart(t *testing.T) {
 				}
 			}
 			c.st.Dumps = []*campaignDump{{Index: 1, Snapshot: testCampaignSnapshot, Copies: []*campaignCopy{prepared, move}}}
-			load := &campaignInstanceLoad{Sandbox: cmp.Or(tc.sandbox, "idle")}
+			load := &campaignInstanceLoad{Databases: []campaignDatabaseLoad{{Name: "legion_sandbox", Load: "idle", Neighbour: true}}}
+			if tc.held {
+				load.Databases[0].Load, load.Databases[0].Holds = "load", true
+			}
 			if !tc.unread {
 				at := ready.Add(cmp.Or(tc.read, -time.Hour))
 				load.ReadAt = &at
 			}
 			if tc.ruled != nil {
 				at := ready.Add(*tc.ruled)
-				load.Ruling, load.RuledAt = "dispatch://example/comment/sandbox", &at
+				load.Ruling, load.RuledAt, load.Ruled = "dispatch://example/comment/load", &at, []string{"legion_sandbox"}
 			}
 			c.st.InstanceLoad = load
 			kind := cmp.Or(tc.kind, shapeKindFirst)

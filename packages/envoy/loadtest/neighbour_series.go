@@ -15,7 +15,6 @@ const (
 
 	neighbourSeriesCPUUsage   = "instance-cpu-usage_time"
 	neighbourSeriesBlocksRead = "instance-postgresql-blocks_read_count"
-	neighbourSeriesDataBytes  = "instance-disk-bytes_used_by_data_type"
 
 	neighbourSeriesAggExec   = "aggregate-execution_time"
 	neighbourSeriesAggIO     = "aggregate-io_time"

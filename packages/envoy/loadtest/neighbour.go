@@ -66,18 +66,28 @@ const (
 
 const neighbourOwnMixFloor = 0.1
 
+const (
+	neighbourIdleBaseline       = "postgres"
+	neighbourIdleStatementRatio = 1.1
+)
+
+func neighbourIdle(tuples, statements, baseline float64) bool {
+	return tuples == 0 && statements <= neighbourIdleStatementRatio*baseline
+}
+
 type neighbourFacts struct {
 	name       string
 	statements int
 	ownShare   float64
-	load       bool
+	idle       bool
+	idleWhy    string
 	schema     string
 }
 
 func neighbourDefaultSource(db neighbourFacts, all []neighbourFacts) (string, string) {
 	switch {
-	case !db.load:
-		return neighbourSourceIdle, "its own series show no transaction and no statement in the hour"
+	case db.idle:
+		return neighbourSourceIdle, db.idleWhy
 	case db.statements > 0 && db.ownShare >= neighbourOwnMixFloor:
 		return neighbourSourceOwn, fmt.Sprintf("its %d statements hold %.4f of its work, at least %g", db.statements, db.ownShare, neighbourOwnMixFloor)
 	}
@@ -88,7 +98,7 @@ func neighbourDefaultSource(db neighbourFacts, all []neighbourFacts) (string, st
 	lender := ""
 	most := 0
 	for _, other := range all {
-		if other.name == db.name || other.schema != db.schema || other.ownShare < neighbourOwnMixFloor {
+		if other.name == db.name || other.idle || other.schema != db.schema || other.ownShare < neighbourOwnMixFloor {
 			continue
 		}
 		if other.statements > most || other.statements == most && other.statements > 0 && other.name < lender {
@@ -99,7 +109,7 @@ func neighbourDefaultSource(db neighbourFacts, all []neighbourFacts) (string, st
 		return neighbourSourceBorrowed + ":" + lender, fmt.Sprintf("%s, so it takes the mix of %s, the database of its schema with the most statements whose own hold at least %g of its work",
 			why, lender, neighbourOwnMixFloor)
 	}
-	return neighbourSourceFitted, fmt.Sprintf("%s, and no database of its schema has statements that hold %g of its own work, so its reads are fitted to its own series", why, neighbourOwnMixFloor)
+	return neighbourSourceFitted, fmt.Sprintf("%s, and no database of its schema that is not idle has statements that hold %g of its own work, so its reads are fitted to its own series", why, neighbourOwnMixFloor)
 }
 
 func neighbourSourceKind(source string) string {
@@ -252,9 +262,14 @@ type neighbourSourceShare struct {
 }
 
 type neighbourSizesSource struct {
-	File   string    `json:"file"`
-	ReadAt time.Time `json:"read_at"`
-	Rule   string    `json:"rule"`
+	Older *neighbourSnapshotRef `json:"older,omitempty"`
+	Newer *neighbourSnapshotRef `json:"newer,omitempty"`
+	Rule  string                `json:"rule"`
+}
+
+type neighbourSnapshotRef struct {
+	StartedAt time.Time `json:"started_at"`
+	SHA256    string    `json:"sha256"`
 }
 
 type neighbourDatabase struct {
@@ -264,16 +279,26 @@ type neighbourDatabase struct {
 	Source          string                  `json:"source"`
 	SourceWhy       string                  `json:"source_why"`
 	Load            bool                    `json:"load"`
+	ReplayedSeries  bool                    `json:"replayed_series"`
 	OwnMixWorkShare float64                 `json:"own_mix_work_share"`
 	Target          neighbourDatabaseTarget `json:"target"`
+	IdleSeries      *neighbourIdleSeries    `json:"idle_series,omitempty"`
 	Mix             *neighbourMixScale      `json:"mix,omitempty"`
 	Statements      []neighbourStatement    `json:"statements,omitempty"`
 	Fitted          *neighbourFitted        `json:"fitted,omitempty"`
 	Writes          *neighbourWrites        `json:"writes,omitempty"`
 	SizeSource      string                  `json:"size_source"`
 	Relations       []neighbourRelation     `json:"relations"`
+	Held            string                  `json:"held,omitempty"`
 	Distribution    neighbourDistribution   `json:"distribution"`
 	Gaps            []string                `json:"gaps,omitempty"`
+}
+
+type neighbourIdleSeries struct {
+	Transactions neighbourMinutes `json:"transactions"`
+	Statements   neighbourMinutes `json:"statements"`
+	Disk         neighbourMinutes `json:"disk_blocks"`
+	BufferCache  neighbourMinutes `json:"buffer_cache_blocks"`
 }
 
 type neighbourMixScale struct {
@@ -314,7 +339,6 @@ type neighbourFitted struct {
 }
 
 type neighbourWrites struct {
-	File       string             `json:"file,omitempty"`
 	FirstRead  time.Time          `json:"first_read,omitzero"`
 	SecondRead time.Time          `json:"second_read,omitzero"`
 	Operations []neighbourWriteOp `json:"operations"`

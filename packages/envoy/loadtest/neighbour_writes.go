@@ -3,18 +3,14 @@ package main
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/csv"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
 	"maps"
 	"math"
 	mrand "math/rand/v2"
 	"os"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -22,132 +18,28 @@ import (
 )
 
 var neighbourWriteOperations = []struct{ op, column string }{
-	{"INSERT", "n_tup_ins"}, {"UPDATE", "n_tup_upd"}, {"DELETE", "n_tup_del"},
+	{"INSERT", "inserts"}, {"UPDATE", "updates"}, {"DELETE", "deletes"},
 }
 
 const neighbourWritesRule = "each database's INSERT, UPDATE and DELETE statements and tuples in each minute are its own " +
 	"statements_executed_count and tuples_processed_count of that operation in the replayed hour, at the multiple; " +
-	"-table-writes, two reads of pg_stat_user_tables, sets only how each operation divides across its tables " +
-	"(n_tup_ins, n_tup_upd or n_tup_del between the reads), never a total; where an operation's tuples have no statements " +
+	"the catalog snapshot pair sets only how each operation divides across its tables (each relation's inserts, updates or deletes " +
+	"in the newer snapshot less the older, a relation the older lacks counting from 0), never a total; where an operation's tuples have no statements " +
 	"in a minute, tuples decide: the integer tuple target is divided by largest remainder across those shares, " +
 	"with one additional synthetic statement per table receiving tuples and the zero measured statement count preserved"
 
 const neighbourTupleOnlyReason = "tuples with no statement of that operation; cause not measured"
 
-var neighbourTableWritesHeader = []string{"datname", "schemaname", "relname", "read1_at", "read2_at", "d_ins", "d_upd", "d_del", "d_hot_upd", "d_writes",
-	"read1_ins", "read1_upd", "read1_del", "read2_ins", "read2_upd", "read2_del"}
-
-const neighbourTableWritesMinGap = 55 * time.Minute
-
-var neighbourReadAtLayouts = []string{"2006-01-02 15:04:05.999999999-07", "2006-01-02 15:04:05.999999999-07:00", time.RFC3339Nano}
-
 type neighbourTableWrites struct {
-	file          string
 	first, second time.Time
 	byOp          map[string]map[string]int64
 }
 
-func readNeighbourTableWrites(path string) (map[string]*neighbourTableWrites, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, fmt.Errorf("-table-writes: %w", err)
-	}
-	defer f.Close()
-	r := csv.NewReader(f)
-	header, err := r.Read()
-	if err != nil && !errors.Is(err, io.EOF) {
-		return nil, fmt.Errorf("-table-writes %s: %w", path, err)
-	}
-	if !slices.Equal(header, neighbourTableWritesHeader) {
-		return nil, fmt.Errorf("-table-writes %s has header %q, want %q", path, strings.Join(header, ","), strings.Join(neighbourTableWritesHeader, ","))
-	}
-	field := map[string]int{}
-	for i, name := range neighbourTableWritesHeader {
-		field[name] = i
-	}
-	out := map[string]*neighbourTableWrites{}
-	seen := map[[2]string]bool{}
-	for {
-		rec, err := r.Read()
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			return nil, fmt.Errorf("-table-writes %s: %w", path, err)
-		}
-		line, _ := r.FieldPos(0)
-		db, table := rec[field["datname"]], rec[field["relname"]]
-		if schema := rec[field["schemaname"]]; schema != "public" {
-			table = schema + "." + table
-		}
-		if seen[[2]string{db, table}] {
-			return nil, fmt.Errorf("-table-writes %s line %d names %s's %s twice", path, line, db, table)
-		}
-		seen[[2]string{db, table}] = true
-		for _, read := range []string{"read1", "read2"} {
-			for _, name := range []string{read + "_at", read + "_ins", read + "_upd", read + "_del"} {
-				if rec[field[name]] == "" {
-					return nil, fmt.Errorf("-table-writes %s line %d: %s's %s holds no %s, so it is in one read alone", path, line, db, table, name)
-				}
-			}
-		}
-		var at [2]time.Time
-		for i, name := range []string{"read1_at", "read2_at"} {
-			for _, layout := range neighbourReadAtLayouts {
-				if t, err := time.Parse(layout, rec[field[name]]); err == nil {
-					at[i] = t.UTC()
-					break
-				}
-			}
-			if at[i].IsZero() {
-				return nil, fmt.Errorf("-table-writes %s line %d: %s %q is no time", path, line, name, rec[field[name]])
-			}
-		}
-		tw := out[db]
-		switch {
-		case tw == nil:
-			if gap := at[1].Sub(at[0]); gap < neighbourTableWritesMinGap {
-				return nil, fmt.Errorf("-table-writes %s line %d: %s's reads are %s apart, under %s: read its pg_stat_user_tables again an hour after the first",
-					path, line, db, gap, neighbourTableWritesMinGap)
-			}
-			tw = &neighbourTableWrites{file: path, first: at[0], second: at[1], byOp: map[string]map[string]int64{}}
-			out[db] = tw
-		case !at[0].Equal(tw.first) || !at[1].Equal(tw.second):
-			return nil, fmt.Errorf("-table-writes %s line %d: %s's %s was read at %s and %s, its other tables at %s and %s",
-				path, line, db, table, at[0].Format(time.RFC3339Nano), at[1].Format(time.RFC3339Nano), tw.first.Format(time.RFC3339Nano), tw.second.Format(time.RFC3339Nano))
-		}
-		for _, w := range neighbourWriteOperations {
-			suffix := strings.TrimPrefix(w.column, "n_tup")
-			var n [3]int64
-			for i, name := range []string{"read1" + suffix, "read2" + suffix, "d" + suffix} {
-				if n[i], err = strconv.ParseInt(rec[field[name]], 10, 64); err != nil {
-					return nil, fmt.Errorf("-table-writes %s line %d: %s %q is not a count", path, line, name, rec[field[name]])
-				}
-			}
-			switch d := n[1] - n[0]; {
-			case d < 0:
-				return nil, fmt.Errorf("-table-writes %s line %d: %s's %s %s fell between the reads, so its statistics were reset: read both again", path, line, db, table, w.column)
-			case d != n[2]:
-				return nil, fmt.Errorf("-table-writes %s line %d: %s's %s d%s is %d, not its second read less its first, %d", path, line, db, table, suffix, n[2], d)
-			case d > 0:
-				if tw.byOp[w.op] == nil {
-					tw.byOp[w.op] = map[string]int64{}
-				}
-				tw.byOp[w.op][table] = d
-			}
-		}
-	}
-	if len(out) == 0 {
-		return nil, fmt.Errorf("-table-writes %s holds no table", path)
-	}
-	return out, nil
-}
-
-func neighbourWritesOf(f neighbourHourFigures, db string, multiple float64, tw *neighbourTableWrites) (*neighbourWrites, []string) {
+func neighbourWritesOf(f neighbourHourFigures, db string, multiple float64, tw *neighbourTableWrites, missing string) (*neighbourWrites, []string) {
 	var gaps []string
 	out := &neighbourWrites{}
 	if tw != nil {
-		out.File, out.FirstRead, out.SecondRead = tw.file, tw.first, tw.second
+		out.FirstRead, out.SecondRead = tw.first, tw.second
 	}
 	for _, w := range neighbourWriteOperations {
 		statements, tuples := f.byOperation[db][w.op], f.tuplesByOperation[db][w.op]
@@ -165,8 +57,8 @@ func neighbourWritesOf(f neighbourHourFigures, db string, multiple float64, tw *
 				op.Tables = append(op.Tables, neighbourTableShare{Table: table, Tuples: counts[table], Share: float64(counts[table]) / float64(total)})
 			}
 			if total == 0 {
-				gaps = append(gaps, fmt.Sprintf("%s: %s counts no table's %s between its reads, so its %g statements at the multiple run on no table",
-					w.op, tw.file, w.column, op.Statements.sum()))
+				gaps = append(gaps, fmt.Sprintf("%s: the catalog snapshot pair counts no table's %s between its snapshots, so its %g statements at the multiple run on no table",
+					w.op, w.column, op.Statements.sum()))
 			}
 		}
 		for i, tuples := range neighbourTupleOnlyTuples(op) {
@@ -183,7 +75,7 @@ func neighbourWritesOf(f neighbourHourFigures, db string, multiple float64, tw *
 		return nil, gaps
 	}
 	if tw == nil {
-		gaps = append(gaps, "-table-writes holds no read of it: nothing divides its writes across its tables, so none runs")
+		gaps = append(gaps, missing)
 	}
 	return out, gaps
 }

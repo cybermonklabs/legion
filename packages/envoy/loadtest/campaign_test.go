@@ -9,6 +9,7 @@ import (
 	"io"
 	"maps"
 	"math"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -18,8 +19,6 @@ import (
 	"time"
 )
 
-// A run's planned prewarm is the copy's bytes in its scope over the read rate of its shape's last
-// step-1 prewarm, a cut one included, never the base's control's, else over the dry run's.
 func TestCampaignPlansAPrewarmAsTheScopesBytesOverTheLastStepOneRate(t *testing.T) {
 	root := t.TempDir()
 	c := &campaign{dir: root, st: &campaignState{Config: campaignConfig{
@@ -47,8 +46,6 @@ func TestCampaignPlansAPrewarmAsTheScopesBytesOverTheLastStepOneRate(t *testing.
 	}
 }
 
-// The prepared copy's runs clone once it is ready: the A' copy and the move to Hyperdisk ending
-// later hold none of them, and their own runs clone once their copy is ready.
 func TestCampaignClonesEachCopysRunsAtThatCopysReadyTime(t *testing.T) {
 	tc := newTestCampaign(t, map[string][]string{tableCopyAPrime: {"slow"}, "derive-1": {"slow"}})
 	if err := tc.run(tc.start...); err != nil {
@@ -81,8 +78,6 @@ func TestCampaignClonesEachCopysRunsAtThatCopysReadyTime(t *testing.T) {
 	}
 }
 
-// Each place, as it frees, goes to the first run in campaign-plan's order whose copy is ready: the
-// cheaper first, whatever the planned prewarms, and -first-wave-waits's first run last.
 func TestCampaignGivesEachFreedPlaceToTheFirstReadyRunInCampaignPlansOrder(t *testing.T) {
 	tc := newTestCampaign(t, nil)
 	table := testShapeTable()
@@ -103,12 +98,6 @@ func TestCampaignGivesEachFreedPlaceToTheFirstReadyRunInCampaignPlansOrder(t *te
 	}
 }
 
-// No dump's window stops the campaign: a prepared copy ready too late for a clone of it within 24
-// hours of the snapshot stops nothing and asks no question, its runs' 24 hours counted from its ready
-// time. Each run is given the copy.json of the copy it clones, which start --reuse-copy brings up and
-// whose ready_at its shape.json copies, and its start-by, 24 hours after that ready_at: an A' run the
-// A' copy's, every other run the prepared copy's, n4-48's included, whose move leaves that file as
-// its prepare wrote it, ready at its freeze.
 func TestCampaignCountsEachRunsTwentyFourHoursFromItsCopysReadyTime(t *testing.T) {
 	late := newTestCampaign(t, nil)
 	late.clock.at = testCampaignSnapshot.Add(24*time.Hour - 25*time.Minute)
@@ -160,9 +149,6 @@ func TestCampaignCountsEachRunsTwentyFourHoursFromItsCopysReadyTime(t *testing.T
 	}
 }
 
-// An A' run is judged on the A' copy's own copy.json: its step directory, as replay-mix makes it from
-// the --reuse-copy file start --reuse-copy staged, gives loadgen judge -floors tenfold the A' copy's
-// ready time, so run.ready_to_start_hours is the run's start less it, not less the prepared copy's.
 func TestCampaignJudgesAnAPrimeRunFromTheAPrimeCopysReadyTime(t *testing.T) {
 	tc := newTestCampaign(t, map[string][]string{tableCopyAPrime: {"slow"}})
 	if err := tc.run(tc.start...); err != nil {
@@ -226,8 +212,6 @@ func TestCampaignJudgesAnAPrimeRunFromTheAPrimeCopysReadyTime(t *testing.T) {
 	}
 }
 
-// A copy's runs are timed from the ready time its copy.json names, the end of its build: a copy.json
-// that names none stops the campaign, naming the copy, before any run of it is made.
 func TestCampaignStopsOnACopyWhoseCopyJSONNamesNoReadyTime(t *testing.T) {
 	tc := newTestCampaign(t, map[string][]string{tableCopyPrepared: {"unready"}})
 	err := tc.run(tc.start...)
@@ -241,9 +225,6 @@ func TestCampaignStopsOnACopyWhoseCopyJSONNamesNoReadyTime(t *testing.T) {
 	}
 }
 
-// A prepared copy gone before it is ready takes with it the copies to be made from it not yet made,
-// n4-48's move here, while the A' copy, made already, goes on. shapes-report is told each gone copy
-// with -copy-died, but a move that failed itself, which its runs' own steps hold.
 func TestCampaignTakesOnlyTheCopiesNotYetMadeWithAGonePreparedCopy(t *testing.T) {
 	c := &campaign{dir: t.TempDir(), out: io.Discard, now: func() time.Time { return testCampaignSnapshot.Add(2 * time.Hour) }, st: &campaignState{
 		Jobs: []*campaignJob{{Name: "c1a2c-d1-c1", Role: campaignRolePrepare, Dump: 1}, {Name: "c1a2c-d1-c2", Role: campaignRolePrepare, Dump: 1},
@@ -268,8 +249,6 @@ func TestCampaignTakesOnlyTheCopiesNotYetMadeWithAGonePreparedCopy(t *testing.T)
 	}
 }
 
-// A dump whose first restore would start more than 24 hours after its snapshot makes nothing: its
-// copies are void, and its runs go to the next dump, counting toward no stop and no hold.
 func TestCampaignMakesNothingOnADumpPastItsCopiesTwentyFourHours(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -292,9 +271,6 @@ func TestCampaignMakesNothingOnADumpPastItsCopiesTwentyFourHours(t *testing.T) {
 	}
 }
 
-// A copy the sweeper deletes before it is ready sends its dump's runs to the next dump, counting
-// toward no stop and no hold; one that dies on two dumps in a row is posted for the architect, and
-// the next dump waits for the architect's ruling on it, -copy-ruling KEY@SNAPSHOT=REFERENCE.
 func TestCampaignMovesTheRunsOfADeadCopyAndWaitsOnOneDeadTwice(t *testing.T) {
 	tc := newTestCampaign(t, map[string][]string{tableCopyPrepared: {"job-fails", "job-fails"}})
 	var exit exitStatusError
@@ -335,9 +311,6 @@ func TestCampaignMovesTheRunsOfADeadCopyAndWaitsOnOneDeadTwice(t *testing.T) {
 	}
 }
 
-// The headroom steps (step 3) are decided once, before a dump's first run, from its first wave
-// planned with them: dropped where campaign-plan finds that a run waiting for a place has no room for
-// them in its 24 hours, and where a run's clone of a copy would be made past that copy's life.
 func TestCampaignDropsTheHeadroomStepsWhereACopysLifeHasNoRoomForThem(t *testing.T) {
 	life := testCampaignSnapshot.Add(35 * time.Hour)
 	c := &campaign{st: &campaignState{Config: campaignConfig{Clone: campaignDuration(10 * time.Minute)},
@@ -363,7 +336,6 @@ func TestCampaignDropsTheHeadroomStepsWhereACopysLifeHasNoRoomForThem(t *testing
 	}
 }
 
-// The disks of the session count's worked values, and two on which IOPS, not throughput, sets it.
 func TestCampaignPrewarmSessionsAreAQuarterOfTheDiskOverOneSessionsReads(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
@@ -454,15 +426,34 @@ func TestCampaignRefusesBeforeItsFirstCreate(t *testing.T) {
 		{"a window's ruling at the start", func(c *testCampaign) {
 			c.start = append(c.start, "-window-ruling", "prod-32=first:dispatch://example/comment/window")
 		}, "-window-ruling comes with -resume"},
-		{"a listing of production's databases beside -dry-run", func(c *testCampaign) {
-			c.start = append(testDryRunStart(c.start), "-instance-load", argAfter(c.start, "-instance-load"))
-		}, "-instance-load"},
-		{"a listing of production's databases that names none", func(c *testCampaign) {
-			testInstanceListing(t, argAfter(c.start, "-instance-load"))
-		}, "databases.txt"},
-		{"a ruling on legion_sandbox's load at the start", func(c *testCampaign) {
-			c.start = append(c.start, "-sandbox-ruling", "dispatch://example/comment/sandbox")
-		}, "-sandbox-ruling comes with -resume"},
+		{"a ruling on a database's load at the start", func(c *testCampaign) {
+			c.start = append(c.start, "-load-ruling", "dispatch://example/comment/load")
+		}, "-load-ruling comes with -resume"},
+		{"a catalog store beside a directory of snapshots", func(c *testCampaign) {
+			c.start = append(c.start, "-catalog-store", "gs://example-bucket/catalog")
+		}, "-catalog-store"},
+		{"neither a catalog store nor a directory of snapshots", func(c *testCampaign) { c.start = dropFlags(c.start, "-catalog-snapshots") }, "-catalog-store"},
+		{"a catalog store that is no Cloud Storage URL", func(c *testCampaign) {
+			c.start = append(dropFlags(c.start, "-catalog-snapshots"), "-catalog-store", "example-bucket/catalog")
+		}, "gs://BUCKET"},
+		{"the catalog flag neighbour-schema no longer takes", func(c *testCampaign) {
+			b, err := json.Marshal([]string{"-schema-at", "0123456789abcdef", "-catalog", "/example/catalog.json"})
+			if err == nil {
+				err = os.WriteFile(argAfter(c.start, "-neighbour-schema-args"), b, 0o644)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+		}, "-catalog"},
+		{"snapshots among neighbour-schema's flags, which the campaign gives it", func(c *testCampaign) {
+			b, err := json.Marshal([]string{"-schema-at", "0123456789abcdef", "-catalog-snapshots=/example/snapshots"})
+			if err == nil {
+				err = os.WriteFile(argAfter(c.start, "-neighbour-schema-args"), b, 0o644)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+		}, "-catalog-snapshots"},
 		{"no dry run's steps", func(c *testCampaign) { c.start = dropFlags(c.start, "-dry-run-steps") }, "-dry-run-steps"},
 		{"a dry run's step with no end", func(c *testCampaign) {
 			b, err := json.Marshal(map[string]any{"steps": []any{map[string]any{"step": "restore", "started_at": "2026-12-18T06:10:00Z", "ended_at": ""}}})
@@ -591,8 +582,6 @@ func TestCampaignRefusesBeforeItsFirstCreate(t *testing.T) {
 	}
 }
 
-// A scheduled window holds the schedule's busiest minute as its eighth, or as its last where it is
-// shorter, moved to stay inside the hour.
 func TestCampaignScheduledWindowHoldsTheBusiestMinuteEighth(t *testing.T) {
 	for _, c := range []struct {
 		busiest int
@@ -605,8 +594,6 @@ func TestCampaignScheduledWindowHoldsTheBusiestMinuteEighth(t *testing.T) {
 	}
 }
 
-// A dry run started as a rehearsal runs with no schedule, and hands the rehearsal to every shapes
-// report and to its result, so no record of it reads as the dry run's own.
 func TestCampaignRehearsalRunsWithNoScheduleAndSaysSo(t *testing.T) {
 	tc := newTestCampaign(t, nil)
 	why := "the head carries no pass indexes yet"
@@ -643,9 +630,6 @@ func TestCampaignRehearsalRunsWithNoScheduleAndSaysSo(t *testing.T) {
 	}
 }
 
-// Step 4's planned prewarm end reads the copy's scope at step 1's read rate scaled by step 4's
-// sessions over step 1's, step 1's being the count the servers' first start carries: production's
-// rule on the shape's disk at the shape's scope, as step 4's is at its own step's scope.
 func TestCampaignPlansStepFourAtItsOwnSessionCount(t *testing.T) {
 	table := testShapeTable()
 	large := testTableShapeAt(table, 1)
@@ -666,10 +650,6 @@ func TestCampaignPlansStepFourAtItsOwnSessionCount(t *testing.T) {
 	}
 }
 
-// A run at the head's build starts its servers with the settings production's deployment sets for
-// its shape, each by production's rule from the shape's table entry, carries the session count on
-// each restart too, and leaves the gauge's connection name to cluster.sh, which knows the clone; the
-// base's control carries none of them.
 func TestCampaignStartsEachRunWithProductionsSettingsForItsShape(t *testing.T) {
 	table := testShapeTable()
 	prod, n4, inrow, small := testTableShapeAt(table, 0), testTableShapeAt(table, 3), testTableShapeAt(table, 4), testTableShapeAt(table, 6)
@@ -749,11 +729,6 @@ func TestCampaignStartsEachRunWithProductionsSettingsForItsShape(t *testing.T) {
 	}
 }
 
-// A run's 24 hours run from its copy's ready time, n4-48's from the prepared copy's: an n4-48 whose
-// move ends too late for its clone to be made and patched within them is never made, late from its
-// own steps, the plan says so, and the next dump owes it, planned first with the last report's owed
-// runs (-previous). campaign-plan plans a copy still under way as ready at its Job's create plus
-// -copy-time, not now.
 func TestCampaignMakesNoRunWhoseCopyIsReadyTooLate(t *testing.T) {
 	tc := newTestCampaign(t, map[string][]string{"derive-1": {"slow"}})
 	tc.start[slices.Index(tc.start, "-copy-time")+1] = "30m"
@@ -806,8 +781,6 @@ func TestCampaignMakesNoRunWhoseCopyIsReadyTooLate(t *testing.T) {
 	}
 }
 
-// A copy whose recall check passes on neither of two dumps in a row, whatever its end, an invalid
-// check included, stops its runs; the prepared copy's stops the campaign, posted for the architect.
 func TestCampaignStopsOnAPreparedCopyWithNoPassOnTwoDumps(t *testing.T) {
 	for _, second := range []string{"recall-miss", "recall-invalid"} {
 		t.Run(second, func(t *testing.T) {
@@ -832,11 +805,6 @@ func TestCampaignStopsOnAPreparedCopyWithNoPassOnTwoDumps(t *testing.T) {
 	}
 }
 
-// The psql reference runs beside its two files, each under its own name, with the restoring
-// login's DSN alone in COPY_DSN, the host's address, production's, the head's and main's commits and
-// the copy's multiple in its env, and as psql -v the server build's 20 depths, the guard's two
-// prefixes and its copy's frozen_at, a derived copy's its prepared copy's; every restore is marked
-// and guarded with the files and the neighbour prefix it is given.
 func TestCampaignGivesThePsqlReferenceItsFilesEnvAndVariables(t *testing.T) {
 	tc := newTestCampaign(t, nil)
 	if err := tc.run(tc.start...); err != nil {
@@ -896,9 +864,6 @@ func TestCampaignGivesThePsqlReferenceItsFilesEnvAndVariables(t *testing.T) {
 	}
 }
 
-// An exit 3 whose output names no input the campaign passed, as the check would name it, is the
-// check's own error stop, not the campaign's fault: psql stopped on an error, or a refusal of a name
-// in the other check's form. No result, its lines posted for the check's owner, one rerun on its host.
 func TestCampaignRerunsAnExitThreeThatRefusedNoInputItPassed(t *testing.T) {
 	for _, c := range []struct {
 		name, outcome string
@@ -927,11 +892,6 @@ func TestCampaignRerunsAnExitThreeThatRefusedNoInputItPassed(t *testing.T) {
 	}
 }
 
-// A server-code fix, under the command or under the Go test, is a new server commit: -resume takes it
-// beside the fix, at depths that raise nothing; the dump ends, the fixed copy's runs leave the hold and
-// go to the next dump, counting toward no stop, and every run goes again at the new commit, as after a
-// raise, the runs at the old commit no longer counted: each shape's first run is judged again there,
-// and the Go test is built at it.
 func TestCampaignTakesAServerCodeFixAsANewServerCommit(t *testing.T) {
 	for _, goTest := range []bool{false, true} {
 		t.Run(map[bool]string{false: "the command", true: "the Go test"}[goTest], func(t *testing.T) {
@@ -994,8 +954,6 @@ func TestCampaignTakesAServerCodeFixAsANewServerCommit(t *testing.T) {
 	}
 }
 
-// A ruling acts at once: -resume with it runs shapes-report again with it before anything else, so
-// what follows, the next dump's first wave among it, is decided from a report that reads it.
 func TestCampaignTakesARulingIntoTheReportAtOnce(t *testing.T) {
 	tc := testHeldCampaign(t, nil)
 	before := len(tc.tools.reports)
@@ -1008,12 +966,6 @@ func TestCampaignTakesARulingIntoTheReportAtOnce(t *testing.T) {
 	}
 }
 
-// Item 2's bound is the campaign's input: each run at the head's build is given it as
-// --after-hour-bound, the base's control is not, the state records it, and each wave is planned with
-// it and the dry run's collection and restart times before step 3. The result posts, for each run,
-// item 1's count each second, item 2's counts or that it was lost or did not run and why, and
-// item 4's kept lines with each pod's coverage, the base's control's item 2 and 4 as never run;
-// none of it decides a verdict.
 func TestCampaignGivesItemTwosBoundToEachRunAtTheHeadsBuildAndPostsWhatItShipped(t *testing.T) {
 	tc := newTestCampaign(t, map[string][]string{"prod-32/first": {"after-hour-lost"}, "n4-48/first": {"no-after-hour"}})
 	tc.start = append(tc.start, "-after-hour-bound", "15m")
@@ -1065,10 +1017,6 @@ func TestCampaignGivesItemTwosBoundToEachRunAtTheHeadsBuildAndPostsWhatItShipped
 	}
 }
 
-// A dry run fails where item 2 of a run at the head's build marked a count at its bound, naming the
-// run and the mark, and posts, for each run whose item 2 ran, the times the counted campaign plans
-// with: the collection, the scale-down, the restart, the drain, the pass and how long the pass
-// waited after the first restarted pod started. With no mark it goes on.
 func TestCampaignDryRunFailsOnAMarkAtItemTwosBound(t *testing.T) {
 	clean := newTestCampaign(t, nil)
 	if err := clean.run(testDryRunStart(clean.start)...); err != nil {
@@ -1084,5 +1032,272 @@ func TestCampaignDryRunFailsOnAMarkAtItemTwosBound(t *testing.T) {
 	err := marked.run(testDryRunStart(marked.start)...)
 	if err == nil || !strings.Contains(err.Error(), "search_items_queue "+afterHourMarkNotDrained) || !strings.Contains(err.Error(), "prod-32") {
 		t.Fatalf("the dry run whose prod-32 run marked search_items_queue at item 2's bound ended with %v, want it to fail naming the run and the mark; it printed:\n%s", err, &marked.out)
+	}
+}
+
+func TestCampaignReadsTheCatalogPairFromTheStore(t *testing.T) {
+	tc := newTestCampaign(t, nil)
+	failedAt, partialAt, badAt, fellAt, oldestAt := testCatalogNewer.Add(10*time.Minute), testCatalogNewer.Add(-20*time.Minute), testCatalogNewer.Add(-40*time.Minute),
+		testCatalogNewer.Add(-55*time.Minute), testCatalogNewer.Add(-2*time.Hour)
+	failed := testCatalogSnapshotAt(failedAt, 50)
+	failed.Complete = false
+	partial := testCatalogSnapshotAt(partialAt, 30)
+	partial.Complete = false
+	missed := catalogTestMissed("legion_infra", "read_failed")
+	missed.SQLState, missed.ExitStatus = "55P03", new(1)
+	partial.Databases[2] = missed
+	tc.store.put(t, "catalog/", append(testCatalogPair(), failed, partial, testCatalogSnapshotAt(fellAt, 45), testCatalogSnapshotAt(oldestAt, 5))...)
+	object := func(at time.Time) string { return "catalog/snapshots/" + catalogTestFileName(at) }
+	tc.store.objects[object(badAt)] = []byte(`{"started_at":"` + badAt.Format(time.RFC3339) + `"}`)
+	tc.store.objects["catalog/notes.json"] = []byte("{}")
+	tc.store.objects["catalog/snapshots/old/2026-12-21T00:00:00Z.json"] = []byte("{}")
+	tc.start = append(dropFlags(tc.start, "-catalog-snapshots"), "-catalog-store", "gs://example-bucket/catalog")
+	if err := tc.run(tc.start...); err != nil {
+		t.Fatalf("the campaign ended with %v; it printed:\n%s", err, &tc.out)
+	}
+	if got, want := tc.store.downloaded(), []string{object(failedAt), object(testCatalogNewer), object(partialAt), object(badAt), object(fellAt), object(testCatalogOlder)}; !slices.Equal(got, want) {
+		t.Errorf("the campaign downloaded %v, want %v: from the newest backwards until the pair is read, and none older", got, want)
+	}
+	for _, bearer := range tc.store.bearers {
+		if bearer != "Bearer "+cloudsqlTestToken {
+			t.Errorf("a read of the store carried %q, not the pod's own token", bearer)
+		}
+	}
+	p, dir := tc.stateNow().CatalogPair, filepath.Join(tc.state, "inputs", "catalog-snapshots")
+	if p == nil || p.Source != "gs://example-bucket/catalog" || p.Dir != dir || len(p.Snapshots) != 2 {
+		t.Fatalf("the state keeps the pair %+v, want the store's two snapshots kept in %s", p, dir)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 2 {
+		t.Fatalf("%s holds %v (%v), want the pair's two files alone", dir, entries, err)
+	}
+	for i, at := range []time.Time{testCatalogNewer, testCatalogOlder} {
+		b, err := os.ReadFile(filepath.Join(dir, catalogTestFileName(at)))
+		if err != nil || string(b) != string(tc.store.objects[object(at)]) {
+			t.Errorf("the kept %s is %q (%v), want the store's bytes", catalogTestFileName(at), b, err)
+		}
+		got, sum := p.Snapshots[i], tc.store.sha256(object(at))
+		if got.Role != []string{"newer", "older"}[i] || !got.StartedAt.Equal(at) || !got.Complete || got.SHA256 != sum {
+			t.Errorf("the state keeps snapshot %+v, want the %s one started %s, complete, sha256 %s", got, []string{"newer", "older"}[i], at, sum)
+		}
+	}
+	for _, skipped := range []string{catalogTestFileName(failedAt) + ": not complete", catalogTestFileName(partialAt) + ": not complete, legion_infra missed (read_failed, sqlstate 55P03, exit status 1)",
+		catalogTestFileName(badAt) + `: does not decode: json: unknown field "started_at"`,
+		catalogTestFileName(testCatalogNewer) + " after " + catalogTestFileName(fellAt) + ": broker's requests inserts fell from 45 to 40"} {
+		if !strings.Contains(p.Chosen, skipped) {
+			t.Errorf("the state's choice %q does not name %q", p.Chosen, skipped)
+		}
+	}
+}
+
+func TestTheStoreReadTakesThePairADirectoryOfTheSameSnapshotsGives(t *testing.T) {
+	at := func(ago int) time.Time { return testCatalogNewer.Add(-time.Duration(ago) * time.Minute) }
+	snapshots := []catalogSnapshot{testCatalogSnapshotAt(at(10), 30), testCatalogSnapshotAt(at(20), 40), testCatalogSnapshotAt(at(75), 35),
+		testCatalogSnapshotAt(at(78), 10), testCatalogSnapshotAt(at(200), 5)}
+	store := &fakeCatalogStore{objects: map[string][]byte{}}
+	srv := httptest.NewServer(store)
+	t.Cleanup(srv.Close)
+	store.put(t, "catalog/", snapshots...)
+	tokens, err := cloudsqlTestTokens(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := testCatalogNewer.Add(time.Hour)
+	pair, _, err := readCatalogStore(context.Background(), srv.Client(), srv.URL, tokens, catalogStore{bucket: "example-bucket", prefix: "catalog"}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := chooseCatalogPair(writeCatalogTestSnapshots(t, "", snapshots...), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pair.newer.name() != want.newer.name() || pair.older.name() != want.older.name() || want.newer.name() != catalogTestFileName(at(10)) || want.older.name() != catalogTestFileName(at(78)) {
+		t.Errorf("the store read took %s and %s, and a directory of the same snapshots %s and %s; want both %s and %s", pair.newer.name(), pair.older.name(),
+			want.newer.name(), want.older.name(), catalogTestFileName(at(10)), catalogTestFileName(at(78)))
+	}
+	object := func(ago int) string { return "catalog/snapshots/" + catalogTestFileName(at(ago)) }
+	if got, want := store.downloaded(), []string{object(10), object(20), object(75), object(78)}; !slices.Equal(got, want) {
+		t.Errorf("the store read downloaded %v, want %v", got, want)
+	}
+}
+
+func TestCampaignStartsNoCountedWaveWithoutAUsablePair(t *testing.T) {
+	failed := testCatalogSnapshotAt(testCatalogNewer, 40)
+	failed.Complete = false
+	partial := testCatalogSnapshotAt(testCatalogOlder, 10)
+	partial.Complete, partial.Databases[2] = false, catalogTestMissed("legion_infra", "read_failed")
+	agedAt := testCampaignSnapshot.Add(time.Hour - 7*24*time.Hour + 30*time.Minute)
+	agedOlderAt := agedAt.Add(-time.Hour)
+	store := func(tc *testCampaign) {
+		tc.start = append(dropFlags(tc.start, "-catalog-snapshots"), "-catalog-store", "gs://example-bucket/catalog")
+	}
+	for _, c := range []struct {
+		name   string
+		change func(*testCampaign)
+		says   []string
+	}{
+		{"a directory of a failed and a partial snapshot", func(tc *testCampaign) {
+			tc.start[slices.Index(tc.start, "-catalog-snapshots")+1] = writeCatalogTestSnapshots(t, "", failed, partial)
+		}, []string{"no usable catalog snapshot", catalogTestFileName(testCatalogNewer) + ": not complete", catalogTestFileName(testCatalogOlder) + ": not complete, legion_infra missed (read_failed)"}},
+		{"an empty store", store, []string{"gs://example-bucket/catalog", "holds no catalog snapshot"}},
+		{"a store with none 50 to 70 minutes before its newest usable snapshot", func(tc *testCampaign) {
+			tc.store.put(t, "catalog/", testCatalogSnapshotAt(testCatalogNewer, 40), testCatalogSnapshotAt(testCatalogNewer.Add(-2*time.Hour), 10))
+			store(tc)
+		}, []string{"gs://example-bucket/catalog", "50 to 70 minutes before"}},
+		{"a pair whose older snapshot is 7 days and a second old", func(tc *testCampaign) {
+			tc.start[slices.Index(tc.start, "-catalog-snapshots")+1] = writeCatalogTestSnapshots(t, "", testCatalogSnapshotAt(agedAt, 40), testCatalogSnapshotAt(agedOlderAt, 10))
+		}, []string{catalogTestFileName(agedOlderAt), "more than 7 days"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			tc := newTestCampaign(t, nil)
+			c.change(tc)
+			err := tc.run(tc.start...)
+			if err == nil || len(tc.cluster.creates) != 0 {
+				t.Fatalf("the campaign ended with %v and made %v, want a refusal and nothing made; it printed:\n%s", err, tc.cluster.creates, &tc.out)
+			}
+			line := ""
+			for l := range strings.Lines(tc.out.String()) {
+				if strings.Contains(l, "FOR INFRA-9502'S ARCHITECT:") {
+					line = l
+				}
+			}
+			for _, want := range c.says {
+				if !strings.Contains(line, want) {
+					t.Errorf("the line for this issue's architect %q does not say %q; it printed:\n%s", line, want, &tc.out)
+				}
+			}
+			if _, err := os.Stat(filepath.Join(tc.state, campaignStateFile)); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("the refused campaign kept a state (%v)", err)
+			}
+		})
+	}
+}
+
+func TestCampaignDryRunWithNoUsablePairRunsOnSeedSizes(t *testing.T) {
+	tc := newTestCampaign(t, nil)
+	failed := testCatalogSnapshotAt(testCatalogNewer, 40)
+	failed.Complete = false
+	dir := writeCatalogTestSnapshots(t, "", failed)
+	tc.start[slices.Index(tc.start, "-catalog-snapshots")+1] = dir
+	writeTestNeighbourProfile(t, argAfter(tc.start, "-neighbour-profile"), testNeighbourProfile(nil, nil))
+	if err := tc.run(testDryRunStart(tc.start)...); err != nil {
+		t.Fatalf("the dry run with no usable pair ended with %v; it printed:\n%s", err, &tc.out)
+	}
+	if p := tc.stateNow().CatalogPair; p == nil || p.Source != dir || len(p.Snapshots) != 0 || !strings.Contains(p.None, catalogTestFileName(testCatalogNewer)+": not complete") {
+		t.Errorf("the state keeps the pair %+v, want none kept from %s, said why", p, dir)
+	}
+	if _, err := os.Stat(filepath.Join(tc.state, "inputs", "catalog-snapshots")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the dry run with no usable pair kept snapshots (%v)", err)
+	}
+	if len(tc.tools.schemas) != 1 || slices.Contains(tc.tools.schemas[0], "-catalog-snapshots") {
+		t.Errorf("neighbour-schema ran as %v, want it once with no snapshots", tc.tools.schemas)
+	}
+	if result := testCampaignResult(t, tc); !strings.Contains(result, "The dry run runs on the neighbour profile's seed sizes") || !strings.Contains(result, catalogTestFileName(testCatalogNewer)+": not complete") {
+		t.Errorf("the result does not say the dry run runs on seed sizes and why:\n%s", result)
+	}
+	withPair := newTestCampaign(t, nil)
+	if err := withPair.run(testDryRunStart(withPair.start)...); err != nil {
+		t.Fatalf("the dry run with a usable pair ended with %v; it printed:\n%s", err, &withPair.out)
+	}
+	kept := filepath.Join(withPair.state, "inputs", "catalog-snapshots")
+	if p := withPair.stateNow().CatalogPair; p == nil || p.Dir != kept || len(p.Snapshots) != 2 || len(withPair.tools.schemas) != 1 ||
+		argAfter(withPair.tools.schemas[0], "-catalog-snapshots") != kept {
+		t.Errorf("the dry run with a usable pair keeps %+v and ran neighbour-schema as %v, want the pair kept in %s and given to it", p, withPair.tools.schemas, kept)
+	}
+}
+
+func TestCampaignRefusesAProfileMadeFromAnotherPair(t *testing.T) {
+	other := &neighbourSnapshotRef{StartedAt: testCatalogNewer.Add(-3 * time.Hour), SHA256: strings.Repeat("e", 64)}
+	for _, c := range []struct {
+		name    string
+		profile func(older, newer *neighbourSnapshotRef) neighbourProfile
+		dryRun  bool
+		noPair  bool
+		names   func(older, newer *neighbourSnapshotRef) []string
+	}{
+		{"another pair", func(older, _ *neighbourSnapshotRef) neighbourProfile { return testNeighbourProfile(older, other) }, false, false,
+			func(older, newer *neighbourSnapshotRef) []string {
+				return []string{other.SHA256, older.SHA256, newer.SHA256, "neighbour-profile"}
+			}},
+		{"seed sizes beside a usable pair", func(_, _ *neighbourSnapshotRef) neighbourProfile { return testNeighbourProfile(nil, nil) }, false, false,
+			func(older, newer *neighbourSnapshotRef) []string {
+				return []string{"seed sizes", older.SHA256, newer.SHA256}
+			}},
+		{"a pair in a dry run with none", testNeighbourProfile, true, true,
+			func(_, newer *neighbourSnapshotRef) []string {
+				return []string{newer.SHA256, "no usable catalog snapshot"}
+			}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			tc := newTestCampaign(t, nil)
+			older, newer := testCatalogPairRefs(t, argAfter(tc.start, "-catalog-snapshots"))
+			writeTestNeighbourProfile(t, argAfter(tc.start, "-neighbour-profile"), c.profile(older, newer))
+			if c.noPair {
+				tc.start[slices.Index(tc.start, "-catalog-snapshots")+1] = t.TempDir()
+			}
+			start := tc.start
+			if c.dryRun {
+				start = testDryRunStart(start)
+			}
+			err := tc.run(start...)
+			for _, want := range c.names(older, newer) {
+				if err == nil || !strings.Contains(err.Error(), want) {
+					t.Errorf("the campaign ended with %v, want a refusal naming %s", err, want)
+				}
+			}
+			if len(tc.cluster.creates) != 0 {
+				t.Errorf("the refused campaign made %v", tc.cluster.creates)
+			}
+		})
+	}
+}
+
+func TestCampaignKeepsThePairOutOfEveryJobAndTheFilesToAttach(t *testing.T) {
+	tc := newTestCampaign(t, nil)
+	tc.store.put(t, "catalog/", testCatalogPair()...)
+	tc.start = append(dropFlags(tc.start, "-catalog-snapshots"), "-catalog-store", "gs://example-bucket/catalog")
+	if err := tc.run(tc.start...); err != nil {
+		t.Fatalf("the campaign ended with %v; it printed:\n%s", err, &tc.out)
+	}
+	st := tc.stateNow()
+	kept := filepath.Join(tc.state, "inputs", "catalog-snapshots")
+	if len(tc.tools.schemas) != 1 || argAfter(tc.tools.schemas[0], "-catalog-snapshots") != kept {
+		t.Errorf("neighbour-schema ran as %v, want it once on the pair kept in %s", tc.tools.schemas, kept)
+	}
+	pairText := []string{kept, "gs://", "example-bucket", cloudsqlTestToken, catalogTestFileName(testCatalogNewer), catalogTestFileName(testCatalogOlder), testCatalogColumn, testCatalogIndex, testCatalogConstraint}
+	schemaTaken := false
+	for name, j := range tc.cluster.jobs {
+		for _, a := range j.args {
+			for _, text := range pairText {
+				if strings.Contains(a, text) {
+					t.Errorf("the Job %s takes %q, which names %q", name, a, text)
+				}
+			}
+			if j.role == campaignRoleShape && strings.Contains(a, "neighbour-schema") {
+				t.Errorf("the shape Job %s takes %q, the neighbour schema built from the pair", name, a)
+			}
+		}
+		if j.role == campaignRolePrepare && slices.Contains(j.args, "--neighbour-schema") {
+			schemaTaken = argAfter(j.args, "--neighbour-schema") == st.NeighbourSchema
+		}
+	}
+	if !schemaTaken || st.NeighbourSchema == "" {
+		t.Errorf("no prepare Job takes the neighbour schema %q", st.NeighbourSchema)
+	}
+	post, err := os.ReadFile(filepath.Join(tc.state, campaignPostDatabase))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, attach, found := strings.Cut(testCampaignResult(t, tc), "## Files to attach")
+	if !found {
+		t.Fatalf("the result names no files to attach")
+	}
+	attach, _, _ = strings.Cut(attach, "\n## ")
+	for what, text := range map[string]string{"the result's files to attach": attach, campaignPostDatabase: string(post)} {
+		for _, name := range append(pairText, st.NeighbourSchema) {
+			if strings.Contains(text, name) {
+				t.Errorf("%s names %q:\n%s", what, name, text)
+			}
+		}
 	}
 }

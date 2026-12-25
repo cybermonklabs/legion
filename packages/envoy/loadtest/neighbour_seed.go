@@ -30,6 +30,7 @@ type neighbourSeedDatabase struct {
 	Schema        string                 `json:"schema"`
 	Commit        string                 `json:"commit,omitempty"`
 	Migrations    int                    `json:"migrations"`
+	Empty         bool                   `json:"empty,omitempty"`
 	MeasuredBytes int64                  `json:"measured_bytes"`
 	Bytes         int64                  `json:"bytes"`
 	Tables        []neighbourFillReport  `json:"tables,omitempty"`
@@ -66,7 +67,9 @@ database of the profile, `+neighbourDatabasePrefix+`<database>, and in it:
     profile's distinct_ratio of its rows; triggers off while it fills;
   - each index the sizes hold that came out under 90% of its measured pg_relation_size rebuilt at
     a lower fillfactor; then analyzed.
-A database whose schema neighbour-schema could not read is not made, and is named. Nothing of any
+A database whose schema neighbour-schema could not read is not made, and is named; one whose schema
+holds no migration (a database the catalog snapshot names as not readable) is made as an empty
+database, recorded as empty, and filled with nothing. Nothing of any
 production database's rows is read or copied. It refuses before writing anything a server whose
 DSN host is not an IP address or is -prod-address, whose inet_server_addr() is not the DSN host,
 whose instance is outside -instance-prefix, or that holds any production database the profile
@@ -224,6 +227,14 @@ func seedNeighbourDatabase(ctx context.Context, opt neighbourSeedOptions, admin 
 		return out, err
 	}
 	defer conn.Close(context.Background())
+	if len(set.Migrations) == 0 {
+		out.Empty = true
+		if err := conn.QueryRow(ctx, "select pg_database_size(current_database())").Scan(&out.Bytes); err != nil {
+			return out, err
+		}
+		opt.logger.Printf("%s: made empty, filled with nothing: its schema %s holds no migration", name, set.Name)
+		return out, nil
+	}
 	started := time.Now()
 	if err := applyNeighbourSchema(ctx, conn, set); err != nil {
 		return out, err

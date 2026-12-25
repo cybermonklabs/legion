@@ -1485,15 +1485,15 @@ func summarizeShapes(args shapeRunArgs, in shapesInputs) (shapesSummary, error) 
 					continue
 				}
 				died := gone && !moved
-				o := owedRun{shape: r.Name, kind: r.Kind, dump: p.DumpSnapshot, ownSteps: ((!r.CopyFits && r.LateCause != runLateForSandbox && r.LateCause != runLateForSearchIndexFix) || gone) && !r.RecallWait, died: died,
+				o := owedRun{shape: r.Name, kind: r.Kind, dump: p.DumpSnapshot, ownSteps: ((!r.CopyFits && r.LateCause != runLateForLoadRuling && r.LateCause != runLateForSearchIndexFix) || gone) && !r.RecallWait, died: died,
 					reason: fmt.Sprintf("goes to the next dump: late for want of a place: every place it could take was held by runs ahead of it in the order until too late to make and patch its clone, planned in wave %d for %s, by its start_by %s", w.Wave, stamp(r.CloneStart), stamp(r.StartBy))}
 				switch {
 				case died:
 					o.reason = fmt.Sprintf("goes to the next dump: its copy %s died before its clone, planned in wave %d for %s; it counts toward no stop and no hold", copyName, w.Wave, stamp(r.CloneStart))
 				case gone:
 					o.reason = fmt.Sprintf("goes to the next dump: late from its own steps: n4-48's Hyperdisk copy %s died before its clone, planned in wave %d for %s", copyName, w.Wave, stamp(r.CloneStart))
-				case r.LateCause == runLateForSandbox:
-					o.reason = fmt.Sprintf("goes to the next dump: late for the ruling on legion_sandbox's load, which no counted run started before, its clone planned in wave %d for %s, past its start_by %s; it counts toward no stop and no hold", w.Wave, stamp(r.CloneStart), stamp(r.StartBy))
+				case r.LateCause == runLateForLoadRuling:
+					o.reason = fmt.Sprintf("goes to the next dump: late for INFRA-7170's architect's ruling on a neighbour database that holds the counted runs, either one not idle at the first dump's hour with no series in the replayed hour or one the neighbour profile holds because the catalog snapshot cannot read it, its clone planned in wave %d for %s, past its start_by %s; it counts toward no stop and no hold", w.Wave, stamp(r.CloneStart), stamp(r.StartBy))
 				case r.LateCause == runLateForSearchIndexFix:
 					o.reason = fmt.Sprintf("goes to the next dump: late for INFRA-7302's fix of its copy's search index build, until which its copy makes no clone, its clone planned in wave %d for %s, past its start_by %s; it counts toward no stop and no hold", w.Wave, stamp(r.CloneStart), stamp(r.StartBy))
 				case r.RecallWait:
@@ -2295,7 +2295,7 @@ func ruleLateRuns(runs []judgedRun, unplaced []owedRun, derives []shapeDerive, p
 		}
 		j.run.NextDump, j.run.LateRule = true, "goes to the next dump: the late-run rule's late run"
 		rule.moved = append(rule.moved, i)
-		if rec.Kind.control() || j.run.LateCause == runLateForPlace || j.run.LateCause == runLateForSandbox {
+		if rec.Kind.control() || j.run.LateCause == runLateForPlace || j.run.LateCause == runLateForLoadRuling {
 			continue
 		}
 		ran := "with no measured prewarm"
@@ -2858,7 +2858,7 @@ and prewarm-log-<step>.txt, a prewarm step's <step> its id), its graphs-warm's l
 walkable, with why, and the lines of its prewarm log (log) that prewarm-rate reads, as written,
 or says the file is absent.
 A late run (graphs-warm.json's gave_up "late", or shape.json's late, whose cause, late.cause, is
-own_steps unless the campaign recorded for_place or for_sandbox_ruling: it could not start within
+own_steps unless the campaign recorded for_place or for_load_ruling: it could not start within
 24 hours of its copy's ready time) replayed nothing and counts for nothing; no rule blames its
 shape for it. The late-run rule orders the dumps by snapshot, the campaign's first the earliest
 that a run, a -derived move or a -plan names:
@@ -2874,15 +2874,15 @@ that a run, a -derived move or a -plan names:
     place (every place it could take held by runs ahead of it in the order until too late to make
     and patch its clone); a planned run with no run directory of a copy that died (-copy-died) goes
     there too, counting toward no stop and no hold, but one of n4-48's Hyperdisk copy (a -plan copy
-    that is moved) late from its own steps; one the campaign marked late_cause for_sandbox_ruling
-    is late for the ruling on legion_sandbox's load, and one it marked for_search_index_fix late
-    for INFRA-7302's fix of its copy's search index build, each counting toward no stop and no
-    hold;
+    that is moved) late from its own steps; one the campaign marked late_cause for_load_ruling
+    is late for INFRA-7170's architect's ruling on a database not idle at the first dump's hour with no replayed series, or one the neighbour profile holds because the catalog snapshot cannot read it,
+    and one it marked for_search_index_fix late for INFRA-7302's fix of its copy's search index
+    build, each counting toward no stop and no hold;
   - every other late run, of any kind and for any cause, goes to the next dump; a second run and
     its two controls, which start in one wave of their case on clones of one copy, go there
     together where any of the three is late;
   - a shape late on two dumps in a row, each time not for want of a place, is held (held), a late
-    run counting unless its late.cause is for_place or for_sandbox_ruling, and a planned run late
+    run counting unless its late.cause is for_place or for_load_ruling, and a planned run late
     from its own steps unless the campaign marked it recall_wait (late only because its case's
     verdicts waited on a recall check that counts toward no hold): it runs no
     more and counts as stopped, every other shape goes on, and its stop posts each late run's

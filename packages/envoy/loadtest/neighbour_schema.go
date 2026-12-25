@@ -8,10 +8,10 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path"
 	"slices"
 	"strings"
 	"testing/fstest"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/pgmigrate/gitfs"
@@ -77,7 +77,7 @@ func (p repeatedPairs) Set(v string) error {
 }
 
 func runNeighbourSchema(args []string) error {
-	fs := newCommandFlagSet("neighbour-schema", "-profile <file> -schema-at <commit> -out <file> [flags]",
+	fs := newCommandFlagSet("neighbour-schema", "-profile <file> -schema-at <commit> [-catalog-snapshots <dir>] -out <file> [flags]",
 		`Reads, in the issue pod from the repository -repo with git (no checkout of it), the migrations
 of each schema the profile's databases take, at the release each service ran in the replayed hour,
 and writes them, gzipped JSON, for loadgen neighbour-seed to apply in order to each test-owned
@@ -85,23 +85,34 @@ database:
   broker      the broker's database: `+neighbourSchemaSources[neighbourSchemaBroker].dir+`
   daemon      every legion* database: `+neighbourSchemaSources[neighbourSchemaDaemon].dir+`
   dispatch    the replay's database's siblings (dispatch_stg): `+neighbourSchemaSources[neighbourSchemaDispatch].dir+`
-  catalog     any other database (ledger): the DDL of -catalog DATABASE=FILE, the controller's
-              read of its catalog (pg_class, pg_attribute, pg_index, pg_get_indexdef), applied as
-              one migration.
+  catalog     any other database (ledger): the DDL the newer snapshot of the catalog snapshot pair
+              in -catalog-snapshots (chosen as neighbour-profile chooses it) gives for it, as one
+              migration: its schemas other than public; its tables and materialized views, each with
+              its columns' names, types and not-null, a materialized view a plain table of its
+              columns since the snapshot holds no view's definition, and a partitioned table's
+              partition key; each partition after its
+              parent, with its bound; each constraint, keys and unique constraints before foreign
+              keys, one whose table already holds a constraint of its name (a partition its
+              parent's, a column its not-null) not added again; and each index but one a constraint
+              of its table makes. A column type the database does not know fails the apply,
+              naming the type.
+A database the newer snapshot names as not readable takes a set of no migration, which
+neighbour-seed makes as an empty database, held where the profile holds it. The exception is a
+repository-backed database sized from a dry run's seed sizes (size_source seed): it takes its
+repository's migrations and neighbour-seed fills it to those sizes, without clearing its hold.
 Each set is read at -schema-at, or at -release SET=COMMIT where given; -release DATABASE=COMMIT
 reads one database's set at its own commit, as a set named SET@COMMIT, where that database's
 service ran another release than the set's (the daemons of different projects). Migrations are read as
 Envoy's runners read them (pgmigrate: <version>_<name>.up.sql in version order, a
 -- pgmigrate:non-transactional first line run outside a transaction), every comment blanked. A
-database whose schema is a catalog with no -catalog file is named, and the seed makes no database
-for it.`)
+database whose schema is a catalog and that no -catalog-snapshots gives, or that the newer
+snapshot does not hold, is named, and the seed makes no database for it.`)
 	profilePath := fs.String("profile", "", "the profile loadgen neighbour-profile wrote, whose databases are read (required)")
 	repo := fs.String("repo", ".", "the repository the migrations are read from with git")
 	at := fs.String("schema-at", "", "the commit every set is read at unless -release names its own (required unless -release names each set)")
 	releases := repeatedPairs{}
 	fs.Var(releases, "release", "SET=COMMIT: the commit one set (broker, daemon, dispatch) is read at, or DATABASE=COMMIT: the commit one database of the profile reads its set at, repeated")
-	catalogs := repeatedPairs{}
-	fs.Var(catalogs, "catalog", "DATABASE=FILE: the DDL a database whose schema no repository holds takes, from its catalog, repeated")
+	snapshotsDir := fs.String("catalog-snapshots", "", "the directory of catalog snapshots, one .json file a CronJob run, whose pair's newer snapshot gives the DDL of each database whose schema no repository holds")
 	out := fs.String("out", "", "where the schemas are written, gzipped JSON (required)")
 	if err := parseCommandFlags(fs, args); err != nil {
 		return err
@@ -116,7 +127,13 @@ for it.`)
 	if err != nil {
 		return err
 	}
-	f, err := readNeighbourSchemas(p, *repo, *at, releases, catalogs)
+	var pair *catalogSnapshotPair
+	if *snapshotsDir != "" {
+		if pair, err = chooseCatalogPair(*snapshotsDir, time.Now()); err != nil {
+			return err
+		}
+	}
+	f, err := readNeighbourSchemas(p, *repo, *at, releases, pair)
 	if err != nil {
 		return err
 	}
@@ -124,8 +141,15 @@ for it.`)
 		return err
 	}
 	logger := newLogger("neighbour-schema")
+	if pair != nil {
+		logger.Printf("catalog snapshot pair: %s", pair.reason())
+	}
 	for _, s := range f.Sets {
-		logger.Printf("%s: %d migrations from %s%s at %s", s.Name, len(s.Migrations), s.Dir, s.Catalog, s.Commit)
+		from := s.Dir + " at " + s.Commit
+		if s.Catalog != "" {
+			from = "the catalog snapshot of sha256 " + s.Catalog
+		}
+		logger.Printf("%s: %d migrations from %s", s.Name, len(s.Migrations), from)
 	}
 	for db, why := range f.Gaps {
 		logger.Printf("%s: no schema: %s", db, why)
@@ -134,13 +158,8 @@ for it.`)
 	return nil
 }
 
-func readNeighbourSchemas(p neighbourProfile, repo, at string, releases, catalogs map[string]string) (neighbourSchemaFile, error) {
+func readNeighbourSchemas(p neighbourProfile, repo, at string, releases map[string]string, pair *catalogSnapshotPair) (neighbourSchemaFile, error) {
 	f := neighbourSchemaFile{Databases: map[string]string{}, Gaps: map[string]string{}}
-	for db := range catalogs {
-		if !slices.ContainsFunc(p.Databases, func(d neighbourDatabase) bool { return d.Name == db }) {
-			return f, fmt.Errorf("-catalog names %s, which the profile does not hold", db)
-		}
-	}
 	for key := range releases {
 		if _, ok := neighbourSchemaSources[key]; ok {
 			continue
@@ -151,21 +170,30 @@ func readNeighbourSchemas(p neighbourProfile, repo, at string, releases, catalog
 	}
 	for _, d := range p.Databases {
 		name := d.Schema
-		if name == neighbourSchemaCatalog {
-			file, ok := catalogs[d.Name]
-			if !ok {
-				f.Gaps[d.Name] = "its schema is in no repository and no -catalog file gives it"
+		var snapshot catalogSnapshotDatabase
+		var inSnapshot bool
+		if pair != nil {
+			snapshot, inSnapshot = pair.newer.snapshot.database(d.Name)
+		}
+		if name == neighbourSchemaCatalog || (inSnapshot && snapshot.State == catalogStateNotReadable && d.SizeSource != neighbourSizeSeed) {
+			if pair == nil {
+				f.Gaps[d.Name] = "its schema is in no repository and no -catalog-snapshots gives it"
+				continue
+			}
+			if !inSnapshot {
+				f.Gaps[d.Name] = fmt.Sprintf("its schema is in no repository and the newer catalog snapshot %s does not hold it", pair.newer.name())
 				continue
 			}
 			name = neighbourSchemaCatalog + ":" + d.Name
-			if _, ok := f.set(name); !ok {
-				text, err := os.ReadFile(file)
+			set := neighbourSchemaSet{Name: name, Catalog: pair.newer.sha256}
+			if snapshot.State == catalogStateRead {
+				text, err := catalogSnapshotDDL(snapshot)
 				if err != nil {
-					return f, fmt.Errorf("-catalog %s: %w", d.Name, err)
+					return f, fmt.Errorf("the newer catalog snapshot %s: %w", pair.newer.name(), err)
 				}
-				f.Sets = append(f.Sets, neighbourSchemaSet{Name: name, Catalog: file, Migrations: []neighbourMigration{{
-					Version: 1, Name: path.Base(file), Checksum: pgmigrate.Checksum(text), SQL: pgmigrate.WithoutComments(string(text))}}})
+				set.Migrations = []neighbourMigration{{Version: 1, Name: pair.newer.name(), Checksum: pgmigrate.Checksum([]byte(text)), SQL: text}}
 			}
+			f.Sets = append(f.Sets, set)
 		} else {
 			commit, key := "", name
 			if _, isSet := neighbourSchemaSources[d.Name]; !isSet {

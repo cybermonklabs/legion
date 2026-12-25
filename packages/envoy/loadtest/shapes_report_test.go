@@ -1271,17 +1271,13 @@ func TestShapesReportCountsNoHoldForASecondRunLateOnlyOnARecallCheckThatHoldsNot
 	}
 }
 
-// A run late for the ruling on legion_sandbox's load, as a run's shape.json late.cause or as a
-// planned run the campaign marked with that late_cause, goes to the next dump and counts toward no
-// stop and no hold, as a run late for want of a place does, the planned run's reason naming its
-// cause.
-func TestShapesReportCountsNoStopOrHoldForARunLateForTheRulingOnLegionSandboxsLoad(t *testing.T) {
+func TestShapesReportCountsNoStopOrHoldForARunLateForTheRulingOnADatabasesLoad(t *testing.T) {
 	forRuling := func(dump string) testRun {
 		r := late(on(shared("a", 3000, nil), dump, testCopy, "first", 1))
-		r.files = map[string]any{shapeRecordFile: map[string]any{"late": map[string]any{"cause": "for_sandbox_ruling"}}}
+		r.files = map[string]any{shapeRecordFile: map[string]any{"late": map[string]any{"cause": "for_load_ruling"}}}
 		return r
 	}
-	planned := campaignRun{Name: "c", CopyFits: true, LateCause: "for_sandbox_ruling"}
+	planned := campaignRun{Name: "c", Kind: "first", CopyFits: true, LateCause: "for_load_ruling"}
 	root := t.TempDir()
 	sum, _ := runShapesReportIn(t, root, []string{"-plan", writePlan(t, root, testDump2, planned), "-plan", writePlan(t, root, testDump3, planned)},
 		forRuling(testDump1), forRuling(testDump2),
@@ -1289,22 +1285,19 @@ func TestShapesReportCountsNoStopOrHoldForARunLateForTheRulingOnLegionSandboxsLo
 		on(shared("c", 4000, passingLines()), testDump1, testCopy, "first", 1))
 	for _, name := range []string{"a", "c"} {
 		if s := shapeNamed(t, sum, name); s.Held || s.Stopped != "" {
-			t.Errorf("%s: held=%v stopped=%q, want no hold and no stop: each of its late runs waited on the ruling on legion_sandbox's load", name, s.Held, s.Stopped)
+			t.Errorf("%s: held=%v stopped=%q, want no hold and no stop: each of its late runs waited on the ruling on a database's load", name, s.Held, s.Stopped)
 		}
 	}
 	if sum.CampaignStopped != nil {
 		t.Errorf("campaign_stopped=%v, want none", *sum.CampaignStopped)
 	}
-	i := slices.IndexFunc(sum.NextDump, func(n shapeNextDumpRun) bool { return n.Shape == "c" })
-	if i < 0 || !strings.Contains(sum.NextDump[i].Reason, "legion_sandbox") {
-		t.Errorf("next_dump = %+v, want c's planned run owed, its reason naming the ruling on legion_sandbox's load", sum.NextDump)
+	for _, want := range []string{"a:first", "c:first"} {
+		if owed := owedNextDump(sum); !slices.Contains(owed, want) {
+			t.Errorf("next_dump = %v, want %s owed", owed, want)
+		}
 	}
 }
 
-// A planned run the campaign marked late for INFRA-7302's fix of its copy's search index build
-// (late_cause for_search_index_fix) goes to the next dump and counts toward no stop and no hold,
-// even where the plan found its copy not ready in time, its reason naming the fix, while one late
-// from its own steps on the same dumps is held.
 func TestShapesReportCountsNoStopOrHoldForARunLateForTheSearchIndexFix(t *testing.T) {
 	forFix := campaignRun{Name: "a", LateCause: "for_search_index_fix"}
 	own := campaignRun{Name: "b"}
@@ -1765,9 +1758,6 @@ func TestShapesReportRefusesAShapeWhoseSettingChangedDuringTheCampaign(t *testin
 	}
 }
 
-// The gauge each run of a shape at the head's build sets names that run's own clone, so two runs
-// whose gauges name their own clones share every setting; a run with no gauge beside one with it
-// does not.
 func TestShapesReportTakesEachRunsGaugeAsItsOwnClones(t *testing.T) {
 	first := shared("a", 3000, passingLines())
 	first.env = map[string]string{"DISPATCH_MEANING_PREWARM_SESSIONS": "3", "DISPATCH_DATABASE_GAUGE": "example-project:us-west1:example-scratch-r1-a1b2c3"}
@@ -1904,10 +1894,6 @@ func TestShapesReportBreaksATieAtOnePriceOnTheHighestCPUP95OfTheCountedRuns(t *t
 	}
 }
 
-// A reader works the named shape out again from the posted table alone, shapes.json's and
-// SHAPES.md's. Each posted part matters here: y's void run, counted, would give x the lower
-// highest CPU p95; lone, priced without the neighbours' own instance, would be the cheaper case's
-// shape; and x's first run and its mean read the lower CPU p95.
 func TestShapesReportPostsWhatItsNamedShapeIsWorkedOutFrom(t *testing.T) {
 	void := withLine(readingLines(0.64, 0.70, 0.5, 1.2), voidLine("void.embed.query.p95", measureFail))
 	lone := testRun{shape: "lone", c: shapeAlone, regional: 4500, measures: readingLines(0.40, 0.60, 0.5, 1.2)}
@@ -2361,10 +2347,6 @@ func shapesJSONLessUpkeep(t *testing.T, root string) string {
 	return strings.ReplaceAll(string(out), root, "ROOT")
 }
 
-// One run's upkeep record, given to two runs whose measured hours differ, names in each run only the
-// rebuilds that started inside that run's hour, each with the end its own pod logged before it
-// started that graph again, and leaves every verdict, limit and price as the same runs give them
-// with no record.
 func TestShapesReportNamesEachIndexRebuildStartedInARunsMeasuredHourBesideItsLines(t *testing.T) {
 	statement := func(when, pod, table, kind, index string) map[string]any {
 		s := map[string]any{"at": when, "pod": pod, "table": table, "statement": kind}
@@ -2447,8 +2429,6 @@ func TestShapesReportNamesEachIndexRebuildStartedInARunsMeasuredHourBesideItsLin
 	}
 }
 
-// A run that names no rebuild says why in its own sentence, and only a run that kept the upkeep's
-// tables says that the check does not show R20's multiple for the index upkeep.
 func TestShapesReportSaysWhyARunNamesNoIndexRebuildInItsMeasuredHour(t *testing.T) {
 	const (
 		unbuilt = "the build lists no DISPATCH_INDEX_UPKEEP_TABLES among its envoy-dispatch settings, so none of its processes keeps an index up"
