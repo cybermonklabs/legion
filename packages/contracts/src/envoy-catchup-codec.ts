@@ -1244,7 +1244,9 @@ const RULES: Record<string, (what: string, out: Fields, fields: Fields) => void>
     let above = progress;
     for (const [i, range] of unsent.entries()) {
       if (range.first > range.last) fail(what, "an unsent range's first is past its last");
-      if (i === 0 && range.first <= above) fail(what, "the first unsent range is not above progress");
+      if (i === 0 && range.first <= above) {
+        fail(what, "the first unsent range is not above progress");
+      }
       if (range.first <= above) {
         fail(what, "an unsent range does not start a sequence or more after the one before it");
       }

@@ -35,6 +35,7 @@ go_test(
     embed = [":natslayout"],
     deps = [
         "//packages/envoy/internal/bus",
+        "//packages/envoy/listenerwire/native",
         "//packages/envoy/natscred",
         "//packages/envoy/natsgrant",
         "//packages/envoy/natslayout/reviewed",
