@@ -2,6 +2,7 @@ package main
 
 import (
 	"log/slog"
+	"os"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/envoybus"
@@ -9,7 +10,7 @@ import (
 )
 
 func (state *startupState) startPrivateProjects() (closeBucket func()) {
-	if state.natsClient == nil {
+	if state.natsClient == nil || os.Getenv("DISPATCH_TEST_HOOKS") != "1" {
 		return func() {}
 	}
 	if envoybus.ConnectsAsStaticUser(state.env.lookup) {
