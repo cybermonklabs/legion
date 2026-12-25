@@ -32,16 +32,22 @@ func TestTheArchitectOfARootReleasedForAWaitIsStillReached(t *testing.T) {
 		if marked := issue(t, pool, root).ReleasedForWaitAt; marked == nil {
 			t.Fatalf("%s carries no mark of a release for a wait, want the moment its row was taken away", root)
 		}
+		if starts := architectSweepStarts(t, pool, root); len(starts) != 0 {
+			t.Fatalf("the architect starts of %s after the tick = %+v, want none: no tick starts a missing agent", root, starts)
+		}
+
+		applyFactPass(t, pool, admission, "the-wait-stands")
+
 		starts := architectSweepStarts(t, pool, root)
 		if len(starts) != 1 || starts[0].entry != seededEntry || !strings.Contains(starts[0].task, workflow.ArchitectGateOpenLabel) {
 			t.Fatalf("the architect starts of %s = %+v, want one of entry %d whose task is labelled %q: the architect of a root at admitted is the role at work there, with the row or without it",
 				root, starts, seededEntry, workflow.ArchitectGateOpenLabel)
 		}
 
-		applyFactPass(t, pool, admission, "the-wait-stands")
+		applyFactPass(t, pool, admission, "the-wait-stands-again")
 
 		if again := architectSweepStarts(t, pool, root); len(again) != 1 {
-			t.Fatalf("the architect starts of %s after the sweep = %+v, want the one the pass wrote: a start on its way is not written twice", root, again)
+			t.Fatalf("the architect starts of %s after the second pass = %+v, want the one the first wrote: a start on its way is not written twice", root, again)
 		}
 	})
 

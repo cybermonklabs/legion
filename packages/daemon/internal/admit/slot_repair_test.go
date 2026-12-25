@@ -222,8 +222,8 @@ func TestASlotWhoseWorkerHasNoTaskIsStartedAgain(t *testing.T) {
 				taskGeneration: 1, confirmed: true, repaired: true,
 				why: "the daemon's own end of a worker's session leaves it with no task and nothing else to start it, which is what this repair exists for"},
 			{name: "a failed claim", root: "LEGION-520", key: "LEGION-521", stands: phase.Testing,
-				generation: 1, state: supervise.StateFailed, taskGeneration: 1, confirmed: true, repaired: true,
-				why: "a claim that spent its launch budget runs nothing, so its slot holds a worker with no task"},
+				generation: 1, state: supervise.StateFailed, taskGeneration: 1, confirmed: true,
+				why: "a claim that spent its launch budget is no missing agent: the repair starts it no more, so its launch failures stay bounded"},
 			{name: "a queued claim", root: "LEGION-530", key: "LEGION-531", stands: phase.Testing,
 				generation: 1, state: supervise.StateQueued, taskGeneration: 1, confirmed: true, repaired: true,
 				why: "nothing was ever launched for a queued claim, so its slot holds a worker with no task"},
@@ -258,7 +258,7 @@ func TestASlotWhoseWorkerHasNoTaskIsStartedAgain(t *testing.T) {
 			}
 			before[row.key] = seeded
 		}
-		tick(t, pool, quiet(t, len(rows)), "tick")
+		applyFactPass(t, pool, quiet(t, len(rows)), "fact")
 
 		for _, row := range rows {
 			t.Run(row.name, func(t *testing.T) {

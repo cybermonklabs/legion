@@ -289,7 +289,7 @@
 ["TestAStrandedMidRunChildHandedToLegionByAPersonCarriesItsState"]	300
 ["TestASubArchitectsDoneOnAnIssueUnderItsOwnStands"]	300
 ["TestATaskStoppedBeforeItsFirstStepWaitsForWhatStartsThatStep"]	300
-["TestATickKeepsOnlyTheQueuedStartOfTheSelectedTaskAndOpenRun"]	300
+["TestAFactsPassKeepsOnlyTheQueuedStartOfTheSelectedTaskAndOpenRun"]	300
 ["TestATickWhoseSlotsReadingFailsStillPromotesAndWakesTheController"]	300
 ["TestATimeOnlyReadOfANewerApprovalOpensTheGate"]	300
 ["TestATodoIssueNotHandedToLegionWakesTheControllerWhileASlotIsFree"]	300
@@ -522,7 +522,6 @@
 ["TestTheRecordKeepsWhenAnIssueLastMoved"]	300
 ["TestTheReleaseOfAnUnslottedRootNeverTakesAWaitingClose"]	300
 ["TestTheRepairReachesAWorkerInASlotlessPhase"]	300
-["TestTheRepairStartsAWorkerAnEarlierDaemonHeldForCyberPolicy"]	300
 ["TestTheRestOfTheRankRuleHoldsWithRevisions"]	300
 ["TestTheResumeTaskNamesWhatAnsweredTheGateWait"]	300
 ["TestTheResumeTaskWithTheGateOpenGivesNoHandBackAdvice"]	300

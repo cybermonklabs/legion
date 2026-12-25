@@ -22,7 +22,7 @@ func TestRepairsAndRetryLeaveACancelledSameRoleTaskAlone(t *testing.T) {
 			t.Run(boundary+"/cancelled "+stale, func(t *testing.T) {
 				pool := migratedPool(t)
 				state := supervise.StateIdle
-				if boundary == "boot resumes the claim" {
+				if boundary != "retry after boot" {
 					state = supervise.StateQueued
 				}
 				a, b := twoReviewerSteps(t, pool, state, false)
@@ -55,7 +55,7 @@ func TestRepairsAndRetryLeaveACancelledSameRoleTaskAlone(t *testing.T) {
 				})
 				engine := twoStepsEngine()
 				if boundary == "admission owes the entry" {
-					tick(t, pool, quiet(t, 2), "same-role-after-cancellation")
+					applyFactPass(t, pool, quiet(t, 2), "same-role-after-cancellation")
 				} else {
 					if boot, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, engine); err != nil || boot.Refusal != nil {
 						t.Fatalf("boot: %+v, %v", boot, err)

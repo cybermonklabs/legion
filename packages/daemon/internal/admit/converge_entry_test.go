@@ -4,7 +4,6 @@ import (
 	"context"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -43,8 +42,9 @@ func convergeRows() []convergeRow {
 	return []convergeRow{
 		{
 			name: "a live claim behind its entry", root: "LEGION-900", key: "LEGION-901", stands: phase.Testing,
-			claimed: true, state: supervise.StateWorking, given: seededEntry - 1, started: true,
-			why: "the claim runs and holds none of this entry's work: its turn outlived the phase its task was of, and nothing but this sends the work the entry names",
+			flipRoot: "LEGION-904", flipKey: "LEGION-905", flip: func(r *convergeRow) { r.state, r.started = supervise.StateQueued, true },
+			claimed: true, state: supervise.StateWorking, given: seededEntry - 1,
+			why: "the claim's agent runs, and a live agent behind its entry is sent nothing again: the plugin's own ask recovers its task",
 		},
 		{
 			name: "a role the daemon holds no claim of", root: "LEGION-902", key: "LEGION-903", stands: phase.Testing,
@@ -54,13 +54,13 @@ func convergeRows() []convergeRow {
 		{
 			name: "a claim level with its entry", root: "LEGION-910", key: "LEGION-911", stands: phase.Testing,
 			flipRoot: "LEGION-912", flipKey: "LEGION-913", flip: func(r *convergeRow) { r.given, r.started = seededEntry-1, true },
-			claimed: true, state: supervise.StateWorking, given: seededEntry,
+			claimed: true, state: supervise.StateQueued, given: seededEntry,
 			why: "the claim was queued this entry's task already, and a second start would give the phase two tasks of one entry",
 		},
 		{
-			name: "an idle claim already holding the work of its entry", root: "LEGION-914", key: "LEGION-915", stands: phase.Testing,
+			name: "a queued claim already holding the work of its entry", root: "LEGION-914", key: "LEGION-915", stands: phase.Testing,
 			flipRoot: "LEGION-916", flipKey: "LEGION-917", flip: func(r *convergeRow) { r.given, r.started = seededEntry-1, true },
-			claimed: true, state: supervise.StateIdle, given: seededEntry, holdsTask: true,
+			claimed: true, state: supervise.StateQueued, given: seededEntry, holdsTask: true,
 			why: "the outbox held the start's task back because the claim already holds its phase's task and recorded the entry as given (supervise's EntryGiven), so the record says the work arrived and no second copy is sent",
 		},
 		{
@@ -71,24 +71,24 @@ func convergeRows() []convergeRow {
 		{
 			name: "a member of a tree that lingers", root: "LEGION-934", key: "LEGION-935", stands: phase.Testing,
 			flipRoot: "LEGION-936", flipKey: "LEGION-937", flip: func(r *convergeRow) { r.lingers, r.started = false, true },
-			lingers: true, claimed: true, state: supervise.StateWorking, given: seededEntry - 1,
+			lingers: true, claimed: true, state: supervise.StateQueued, given: seededEntry - 1,
 			why: "this row changes the root's own record alone, to the one a park left: nothing of a tree that has left the workflow is started again until its re-admission",
 		},
 		{
 			name: "a member in merging, the phase that was the exception", root: "LEGION-940", key: "LEGION-941", stands: phase.Merging,
-			claimed: true, state: supervise.StateWorking, given: seededEntry - 1, started: true,
+			claimed: true, state: supervise.StateQueued, given: seededEntry - 1, started: true,
 			why: "merging is a worker's phase on this release, so its merger is sent the work of the entry its run stands on as any other phase worker is (record.AtWork)",
 		},
 		{
 			name: "a child's own sub-architect", root: "LEGION-944", key: "LEGION-945", stands: phase.Accepting,
 			flipRoot: "LEGION-946", flipKey: "LEGION-947", flip: func(r *convergeRow) { r.stands, r.started = phase.Testing, true },
-			claimed: true, state: supervise.StateWorking, given: seededEntry - 1,
+			claimed: true, state: supervise.StateQueued, given: seededEntry - 1,
 			why: "this row changes the phase alone, to one a phase worker works: the member is no tree root, so its own sub-architect claim is the one claim the architect's reach leaves out (workflow.ArchitectAtWork), since its start carries no task and raises no entry",
 		},
 		{
 			name: "an issue at work holding no slot", root: "LEGION-950", key: "LEGION-951", stands: phase.Testing,
 			flipRoot: "LEGION-952", flipKey: "LEGION-953", flip: func(r *convergeRow) { r.unslotted, r.started = false, true },
-			unslotted: true, claimed: true, state: supervise.StateWorking, given: seededEntry - 1,
+			unslotted: true, claimed: true, state: supervise.StateQueued, given: seededEntry - 1,
 			why: "this row changes the member's slot alone: the convergence walks the cap's slots, so an issue the daemon holds no slot for is given no delivery whatever its entry says",
 		},
 	}
@@ -253,17 +253,13 @@ func applyLingerDeadline(t *testing.T, pool *pgxpool.Pool, admission *Admission,
 	}
 }
 
-var factPasses atomic.Int64
-
-func otherIssueFact(seq int64) intake.DispatchIssue {
-	return intake.DispatchIssue{Key: "LEGION-9", Seq: seq, Type: "issue.updated", Status: "backlog",
-		Title: "someone else's", Rank: "Z", ResolvedRepo: "acme/widgets"}
+func otherIssueFact() intake.CatchUpApplied {
+	return intake.CatchUpApplied{Issue: "LEGION-9"}
 }
 
 func applyFactPass(t *testing.T, pool *pgxpool.Pool, admission *Admission, eventID string) {
 	t.Helper()
-	fact := otherIssueFact(factPasses.Add(1))
-	if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", eventID, fact, engineStub{}, admission); err != nil {
+	if _, err := applyRankedFact(t, context.Background(), pool, "catch-up", eventID, otherIssueFact(), engineStub{}, admission); err != nil {
 		t.Fatalf("ApplyFact %s: %v", eventID, err)
 	}
 }
@@ -274,11 +270,11 @@ func TestAnAdmissionPassConvergesEveryRoleBehindTheEntryItsRunNames(t *testing.T
 	cases, slots := seedConvergeRows(t, pool, convergeRows())
 	admission := quiet(t, slots)
 
-	tick(t, pool, admission, "converge-pass-1")
+	applyFactPass(t, pool, admission, "converge-pass-1")
 	assertConverged(t, pool, cases)
 
 	written := startsNow(t, pool, cases)
-	tick(t, pool, admission, "converge-pass-2")
+	applyFactPass(t, pool, admission, "converge-pass-2")
 	assertNoSecondStart(t, pool, cases, written)
 }
 
@@ -298,7 +294,7 @@ func TestEntrySweepResendsOpenTextlessStepObligation(t *testing.T) {
 		{name: "stale-assignment", given: 1, send: true},
 		{name: "other-pending-task", given: 1, send: true},
 		{name: "live", given: 1},
-		{name: "queued-claim", given: 1, send: true},
+		{name: "failed-claim", given: 1},
 		{name: "declared-wait", given: 1},
 		{name: "reported", given: 1},
 		{name: "ended", given: 1},
@@ -320,12 +316,12 @@ func TestEntrySweepResendsOpenTextlessStepObligation(t *testing.T) {
 			const subject = key + "/default/3/tester/1"
 			ctx := t.Context()
 			seedSlottedInPhase(t, pool, testProject, key, "U", phase.Testing, nil)
-			state := supervise.StateFailed
+			state := supervise.StateQueued
 			switch tc.name {
 			case "live":
 				state = supervise.StateIdle
-			case "queued-claim":
-				state = supervise.StateQueued
+			case "failed-claim":
+				state = supervise.StateFailed
 			}
 			token := putWorkerClaim(t, pool, key, key, role, generation, state)
 			if _, err := pool.Exec(ctx, `update claims set given_entry = $2, served_entry = $2 where token = $1`, token, tc.given); err != nil {
@@ -429,7 +425,7 @@ func TestEntrySweepResendsOpenTextlessStepObligation(t *testing.T) {
 			}
 			admission := New(records, engine, 1, testProject, nil)
 			admission.now = func() time.Time { return sweepAt }
-			applyUnsettled(t, pool, "dispatch", "textless-owe", otherIssueFact(1), engine, admission)
+			applyUnsettled(t, pool, "catch-up", "textless-owe", otherIssueFact(), engine, admission)
 			rows := convergeStarts(t, pool, key)
 			if !tc.send {
 				if !slices.Equal(rows, before) {
@@ -455,7 +451,7 @@ func TestEntrySweepResendsOpenTextlessStepObligation(t *testing.T) {
 				!start.ResendEntry || start.ResumeTask || start.FreshSession || !strings.Contains(start.Task, "Resume the existing phase work.") {
 				t.Fatalf("the pass queued %+v on %s (%v); want rendered same-entry work on %s carrying %+v", start, gotClaim, err, token, want)
 			}
-			applyUnsettled(t, pool, "dispatch", "textless-owe-again", otherIssueFact(2), engine, admission)
+			applyUnsettled(t, pool, "catch-up", "textless-owe-again", otherIssueFact(), engine, admission)
 			if got := convergeStarts(t, pool, key); len(got) != 1 || got[0] != rows[0] {
 				t.Fatalf("second sweep queued or replaced the deliverable start: before %+v, after %+v", rows, got)
 			}
@@ -552,7 +548,7 @@ func TestEntrySweepResendsOnlyTheOwedJoinedMember(t *testing.T) {
 			records := record.NewStore()
 			seedSlottedInPhase(t, pool, testProject, key, "U", phase.Testing, nil)
 			tester := putWorkerClaim(t, pool, key, key, claim.RoleTester, 1, supervise.StateIdle)
-			reviewer := putWorkerClaim(t, pool, key, key, claim.RoleReviewer, 1, supervise.StateFailed)
+			reviewer := putWorkerClaim(t, pool, key, key, claim.RoleReviewer, 1, supervise.StateQueued)
 			markGivenEntry(t, pool, reviewer, 4)
 			execSweepFixture(t, pool, `update plan_steps set together = true
 				where issue = $1 and generation = 1 and task = 'default' and position = 4`, key)
@@ -628,7 +624,7 @@ func TestEntrySweepResendsOnlyTheOwedJoinedMember(t *testing.T) {
 
 			engine := twoStepsEngine()
 			admission := New(records, engine, 1, testProject, nil)
-			applyUnsettled(t, pool, "dispatch", "joined-entry-owe", otherIssueFact(1), engine, admission)
+			applyUnsettled(t, pool, "catch-up", "joined-entry-owe", otherIssueFact(), engine, admission)
 			if tc.technical {
 				var given, served int64
 				if err := pool.QueryRow(ctx, `select given_entry, served_entry from claims where token = $1`, reviewer).Scan(&given, &served); err != nil {
@@ -665,7 +661,7 @@ func TestEntrySweepResendsOnlyTheOwedJoinedMember(t *testing.T) {
 				if got := issue(t, pool, key); got.Phase != phase.Testing || len(got.Running) != 2 {
 					t.Fatalf("the sweep changed the group: phase %s, running %+v", got.Phase, got.Running)
 				}
-				applyUnsettled(t, pool, "dispatch", "joined-entry-owe-again", otherIssueFact(2), engine, admission)
+				applyUnsettled(t, pool, "catch-up", "joined-entry-owe-again", otherIssueFact(), engine, admission)
 				if again := convergeStarts(t, pool, key); !slices.Equal(again, before) {
 					t.Fatalf("another sweep changed the joined starts: before %+v, after %+v", before, again)
 				}

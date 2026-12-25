@@ -139,7 +139,7 @@ func TestARootAdmittedAfterTheArchitectUpgradeIsOwedItsTask(t *testing.T) {
 	const settled, fresh, window = "LEGION-835", "LEGION-836", "LEGION-838"
 	seedArchitectWakeRoot(t, pool, upgradedRoot(settled, supervise.StateIdle))
 	applyArchitectUpgrade(t, pool)
-	seedArchitectWakeRoot(t, pool, upgradedRoot(window, supervise.StateIdle))
+	seedArchitectWakeRoot(t, pool, upgradedRoot(window, supervise.StateQueued))
 
 	apply(t, pool, admission, "admitted-after", intake.DispatchIssue{Key: fresh, ResolvedRepo: "acme/widgets", Seq: 1,
 		Type: "issue.created", Status: "todo", Title: "new", Rank: "B", HandedOver: true}, admission.engine)

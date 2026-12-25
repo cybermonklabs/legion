@@ -48,11 +48,12 @@ type Admission struct {
 	catchingUp                     map[string]struct{}
 	catchUpReleases, catchUpPassed uint64
 
-	owed, paid  uint64
-	owedByWrite uint64
-	lastPass    PassReport
-	unsettled   PassReport
-	owedTimer   OwedPassTimer
+	owed, paid   uint64
+	owedByWrite  uint64
+	owedByRepair uint64
+	lastPass     PassReport
+	unsettled    PassReport
+	owedTimer    OwedPassTimer
 
 	waitsLogged map[string][]string
 	waitsPass   uint64
@@ -315,7 +316,7 @@ func (a *Admission) oweSettledStarts(ctx context.Context, tx pgx.Tx) error {
 	}
 	for _, key := range started {
 		if !slices.ContainsFunc(slots, func(slot record.Slot) bool { return slot.Issue == key }) {
-			a.addDebt(ctx, true)
+			a.addDebt(ctx, true, false)
 			return nil
 		}
 	}
@@ -705,7 +706,7 @@ func (a *Admission) reconcile(ctx context.Context, tx pgx.Tx, summaries []intake
 	if boot {
 		name = "admit.Reconcile"
 	}
-	op.fact = factRun{name: name, began: a.now()}
+	op.fact = factRun{name: name, repairs: true, began: a.now()}
 	ctx = context.WithValue(ctx, factReadsKey{}, new(int))
 	var rankInputs []rankInput
 	if boot {
@@ -1965,7 +1966,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 		}
 	}
 	a.logWaits(ctx, waits)
-	if kind == signals.PassEvent {
+	if run != nil && run.repairs {
 		if err := a.startMissingAgents(ctx, tx, issues, slots, facts); err != nil {
 			return admitted, released, err
 		}
@@ -2065,7 +2066,7 @@ func (a *Admission) ReleaseCatchUp(key string) {
 }
 
 func (a *Admission) TreeCleanupConfirmed() {
-	a.owe(true)
+	a.owe(true, false)
 }
 
 func (a *Admission) CatchUpHeld() []string {

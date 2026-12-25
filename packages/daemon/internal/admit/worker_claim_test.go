@@ -508,8 +508,8 @@ func TestTheSlotRepairSendsEachTasksAgentItsOwnEntryOnItsOwnTask(t *testing.T) {
 						row.Claim, record.RunEntry{Entry: row.Entry, Task: row.EntryTask}, fixedNow)
 				}
 			})
-			seedStoredClaim(t, pool, key, key, implA, claim.RoleImplementer, "ready")
-			seedStoredClaim(t, pool, key, key, implB, claim.RoleImplementer, "ready")
+			seedStoredClaim(t, pool, key, key, implA, claim.RoleImplementer, "queued")
+			seedStoredClaim(t, pool, key, key, implB, claim.RoleImplementer, "queued")
 			markGivenEntry(t, pool, implA, 3)
 			markGivenEntry(t, pool, implB, tc.givenB)
 			if starts := agentStartsOf(t, pool, key, claim.RoleImplementer); len(starts) != 0 {
@@ -517,8 +517,7 @@ func TestTheSlotRepairSendsEachTasksAgentItsOwnEntryOnItsOwnTask(t *testing.T) {
 			}
 
 			admission := newAdmission(t, 1, nil)
-			applyMirrored(t, pool, admission, "observe", intake.DispatchIssue{Key: "LEGION-9", Seq: 5, Type: "issue.updated", Status: "backlog",
-				Title: "someone else's", Rank: "Z", ResolvedRepo: "acme/widgets"}, workflow.New(record.NewStore(), workflow.Config{Project: testProject,
+			applyAsTheDaemon(t, pool, admission, "catch-up", "observe", otherIssueFact(), workflow.New(record.NewStore(), workflow.Config{Project: testProject,
 				Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core))
 
 			want := []agentStart{{claim: implA, planTask: "a", entry: 4}}

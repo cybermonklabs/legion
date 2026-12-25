@@ -84,7 +84,7 @@ func TestReturningASlotStopsNothing(t *testing.T) {
 				seedMirror(t, pool, waiter, "in_progress", blocker)
 				seedMirror(t, pool, blocker, "in_progress")
 
-				tick(t, pool, admission, "the-wait-begins")
+				applyFactPass(t, pool, admission, "the-wait-begins")
 
 				if holdsSlot(t, pool, waiter) {
 					t.Fatalf("%s holds a row while it waits, want none", waiter)
@@ -126,7 +126,7 @@ func TestReturningASlotStopsNothing(t *testing.T) {
 		seedMirror(t, pool, waiter, "in_progress", blocker)
 		seedMirror(t, pool, blocker, "in_progress")
 
-		tick(t, pool, admission, "the-wait-begins")
+		applyFactPass(t, pool, admission, "the-wait-begins")
 
 		if holdsSlot(t, pool, waiter) {
 			t.Fatalf("%s holds a row in merging, want none: merging keeps no row", waiter)

@@ -431,7 +431,9 @@ func pnTestingPaths(t *testing.T) []pnTestingPath {
 					3, "", fixedNow.Add(-time.Hour))
 				return pwAdmission(t, 2)
 			},
-			move: spPass},
+			move: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
+				applyFactPass(t, pool, admission, "pass")
+			}},
 	}
 }
 

@@ -64,7 +64,7 @@ func TestEntrySweepSendsNothingForAReviewerWhoseCompletionStandsOnItsRun(t *test
 					t.Fatal(err)
 				}
 			})
-			token := putWorkerClaim(t, pool, key, key, role, generation, supervise.StateFailed)
+			token := putWorkerClaim(t, pool, key, key, role, generation, supervise.StateQueued)
 			execSweepFixture(t, pool, `update claims set given_entry = $2, served_entry = $2 where token = $1`, token, int64(entry))
 			raised, completedAt := fixedNow.Add(-time.Minute), fixedNow
 			if tc.earlierRound {
@@ -114,8 +114,8 @@ func TestEntrySweepSendsNothingForAReviewerWhoseCompletionStandsOnItsRun(t *test
 			engine := workflow.New(records, workflow.Config{Project: testProject, Repositories: testRepositories,
 				Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 			admission := New(records, engine, 1, testProject, nil)
-			for i, sweep := range []string{"technical-review-owe", "technical-review-owe-again"} {
-				applyUnsettled(t, pool, "dispatch", sweep, otherIssueFact(int64(i+1)), engine, admission)
+			for _, sweep := range []string{"technical-review-owe", "technical-review-owe-again"} {
+				applyUnsettled(t, pool, "catch-up", sweep, otherIssueFact(), engine, admission)
 				if got := issue(t, pool, key); got.Phase != phase.Reviewing {
 					t.Fatalf("%s moved the review to %s for verdict %q; want it left in reviewing", sweep, got.Phase, tc.decision)
 				}

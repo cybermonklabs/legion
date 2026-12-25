@@ -30,9 +30,8 @@ func TestAFactsPassStartsAMissingAgentAndSendsALiveAgentNothingAgain(t *testing.
 		}
 	}
 
-	other := intake.DispatchIssue{Key: "LEGION-9", Seq: 1, Type: "issue.updated", Status: "backlog", Title: "someone else's",
-		Rank: "Z", ResolvedRepo: "acme/widgets"}
-	if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "a-fact", other, engineStub{}, admission); err != nil {
+	if _, err := applyRankedFact(t, context.Background(), pool, "catch-up", "a-fact", intake.CatchUpApplied{Issue: "LEGION-9"},
+		engineStub{}, admission); err != nil {
 		t.Fatalf("apply a fact about another issue: %v", err)
 	}
 	if starts := convergeStarts(t, pool, live.key); len(starts) != 0 {

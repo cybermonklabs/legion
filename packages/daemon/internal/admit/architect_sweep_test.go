@@ -44,7 +44,7 @@ type architectSweepFixture struct {
 
 func architectSweepRoot(key string) architectSweepFixture {
 	return architectSweepFixture{key: key, stands: phase.Admitted, status: "in_progress", entry: seededEntry,
-		claimed: true, state: supervise.StateIdle, given: seededEntry - 1}
+		claimed: true, state: supervise.StateQueued, given: seededEntry - 1}
 }
 
 func seedArchitectSweepRoot(t *testing.T, pool *pgxpool.Pool, f architectSweepFixture) {
@@ -149,7 +149,7 @@ func TestTheArchitectSweepReachesEveryRootWhoseArchitectIsOwedItsEntry(t *testin
 		{
 			name: "a root whose architect holds the unconfirmed task of the entry before",
 			change: func(f *architectSweepFixture) {
-				f.state, f.holdsTask, f.taskEntry = supervise.StateReady, true, seededEntry-1
+				f.holdsTask, f.taskEntry = true, seededEntry-1
 			},
 			label: workflow.ArchitectFreshTreeLabel,
 			why: "the row has moved past the entry that task is of, so it is no start on its way, and the start of the row's " +
@@ -214,7 +214,7 @@ func TestTheArchitectSweepRefusesEveryRootItsReachLeavesOut(t *testing.T) {
 		{
 			name: "a root whose architect holds a task of no run it has not confirmed",
 			change: func(f *architectSweepFixture) {
-				f.state, f.holdsTask, f.taskOfNoRun = supervise.StateReady, true, true
+				f.holdsTask, f.taskOfNoRun = true, true
 			},
 			why: "a task of no run, an operator's own, is one no start of the root's run takes the place of, so a task in the " +
 				"claim's hands is not owed again (workflow.ArchitectStartPending)",
@@ -222,6 +222,10 @@ func TestTheArchitectSweepRefusesEveryRootItsReachLeavesOut(t *testing.T) {
 		{
 			name: "a root whose architect claim was given this entry", change: func(f *architectSweepFixture) { f.given = seededEntry },
 			why: "the claim was queued this entry's work already (workflow.OwedEntry)",
+		},
+		{
+			name: "a root whose architect is live", change: func(f *architectSweepFixture) { f.state = supervise.StateIdle },
+			why: "a live agent behind its entry is sent nothing again: the plugin's own ask recovers its task",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -231,6 +235,7 @@ func TestTheArchitectSweepRefusesEveryRootItsReachLeavesOut(t *testing.T) {
 			fixture := architectSweepRoot(root)
 			tc.change(&fixture)
 			seedArchitectSweepRoot(t, pool, fixture)
+			capFiller(t, pool, "LEGION-850", "LEGION-851")
 
 			applyFactPass(t, pool, admission, "architect-refusal")
 
@@ -286,7 +291,7 @@ func TestTheArchitectSweepRaisesTheEntryOfARootWhoseArchitectRowNamesNone(t *tes
 		const root = "LEGION-813"
 		fixture := architectSweepRoot(root)
 		fixture.entry, fixture.given = 0, 0
-		fixture.state, fixture.holdsTask, fixture.confirmed = supervise.StateReady, true, false
+		fixture.holdsTask, fixture.confirmed = true, false
 		seedArchitectSweepRoot(t, pool, fixture)
 
 		applyFactPass(t, pool, admission, "architect-raise-pending")
@@ -309,7 +314,7 @@ func TestTheArchitectSweepRaisesTheEntryOfARootWhoseArchitectRowNamesNone(t *tes
 			Phase: phase.Testing, Generation: architectSweepGeneration, Status: "in_progress", DispatchStatus: "in_progress",
 			Rank: member, HandedOver: true, LastDispatchSeq: 1})
 		takeSlot(t, pool, member)
-		putWorkerClaim(t, pool, root, member, claim.RoleTester, architectSweepGeneration, supervise.StateIdle)
+		putWorkerClaim(t, pool, root, member, claim.RoleTester, architectSweepGeneration, supervise.StateQueued)
 
 		applyFactPass(t, pool, admission, "worker-no-row")
 
@@ -388,7 +393,7 @@ func TestTheArchitectSweepSendsTheEntryAResumeRaisedWhenItsStartWasLost(t *testi
 		admission := quiet(t, 1)
 		awaitingRoot(t, pool, record.Awaiting{Ask: "ask-q", Since: seqMark(10)})
 		putArchitectRow(t, pool, root, seededEntry, handedBackAt)
-		token := putWorkerClaim(t, pool, root, root, claim.RoleArchitect, 1, supervise.StateIdle)
+		token := putWorkerClaim(t, pool, root, root, claim.RoleArchitect, 1, supervise.StateQueued)
 		markGivenEntry(t, pool, token, seededEntry)
 
 		applyFact(t, pool, admission, "answer", answeredBy("ask-q", 11))
@@ -468,7 +473,7 @@ func TestTheArchitectSweepsResendOfALostResumeTellsTheApprovalThatSupersededItsR
 	admission := quiet(t, 1)
 	awaitingRoot(t, pool, record.Awaiting{GateVersion: 4, Since: seqMark(10)})
 	putArchitectRow(t, pool, root, seededEntry, handedBackAt)
-	token := putWorkerClaim(t, pool, root, root, claim.RoleArchitect, 1, supervise.StateIdle)
+	token := putWorkerClaim(t, pool, root, root, claim.RoleArchitect, 1, supervise.StateQueued)
 	markGivenEntry(t, pool, token, seededEntry)
 
 	applyFact(t, pool, admission, "changes", intake.DispatchArtifact{Key: root, ArtifactID: "artifact-root",

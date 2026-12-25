@@ -377,7 +377,7 @@ func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
 		}
 
 		now = transitioned.Add(time.Minute)
-		applyMovement(t, pool, admission, engine, "dispatch", "fact-pass-"+issueKey, otherIssueFact(1))
+		applyMovement(t, pool, admission, engine, "catch-up", "fact-pass-"+issueKey, otherIssueFact())
 		var sent bool
 		for _, row := range effects(t, pool) {
 			if payload, ok := row.payload.(record.SuperviseRequest); ok {

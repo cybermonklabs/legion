@@ -1019,7 +1019,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/admit:admit_test	go	["TestAStrandedMidRunChildHandedToLegionByAPersonCarriesItsState"]	300	["//packages/daemon/internal/admit:admit_test_shard_2","go",["TestAStrandedMidRunChildHandedToLegionByAPersonCarriesItsState"]]
 //packages/daemon/internal/admit:admit_test	go	["TestASubArchitectsDoneOnAnIssueUnderItsOwnStands"]	300	-
 //packages/daemon/internal/admit:admit_test	go	["TestATaskStoppedBeforeItsFirstStepWaitsForWhatStartsThatStep"]	300	["//packages/daemon/internal/admit:admit_test_shard_5","go",["TestATaskStoppedBeforeItsFirstStepWaitsForWhatStartsThatStep"]]
-//packages/daemon/internal/admit:admit_test	go	["TestATickKeepsOnlyTheQueuedStartOfTheSelectedTaskAndOpenRun"]	300	["//packages/daemon/internal/admit:admit_test_shard_2","go",["TestATickKeepsOnlyTheQueuedStartOfTheSelectedTaskAndOpenRun"]]
+//packages/daemon/internal/admit:admit_test	go	["TestAFactsPassKeepsOnlyTheQueuedStartOfTheSelectedTaskAndOpenRun"]	300	["//packages/daemon/internal/admit:admit_test","go",["TestATickKeepsOnlyTheQueuedStartOfTheSelectedTaskAndOpenRun"]]
 //packages/daemon/internal/admit:admit_test	go	["TestATickWhoseSlotsReadingFailsStillPromotesAndWakesTheController"]	300	-
 //packages/daemon/internal/admit:admit_test	go	["TestATimeOnlyReadOfANewerApprovalOpensTheGate"]	300	["//packages/daemon/internal/admit:admit_test_shard_2","go",["TestATimeOnlyReadOfANewerApprovalOpensTheGate"]]
 //packages/daemon/internal/admit:admit_test	go	["TestATodoIssueNotHandedToLegionWakesTheControllerWhileASlotIsFree"]	300	["//packages/daemon/internal/admit:admit_test_shard_3","go",["TestATodoIssueNotHandedToLegionWakesTheControllerWhileASlotIsFree"]]
@@ -1252,7 +1252,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/admit:admit_test	go	["TestTheRecordKeepsWhenAnIssueLastMoved"]	300	["//packages/daemon/internal/admit:admit_test_shard_2","go",["TestTheRecordKeepsWhenAnIssueLastMoved"]]
 //packages/daemon/internal/admit:admit_test	go	["TestTheReleaseOfAnUnslottedRootNeverTakesAWaitingClose"]	300	-
 //packages/daemon/internal/admit:admit_test	go	["TestTheRepairReachesAWorkerInASlotlessPhase"]	300	["//packages/daemon/internal/admit:admit_test_shard_5","go",["TestTheRepairReachesAWorkerInASlotlessPhase"]]
-//packages/daemon/internal/admit:admit_test	go	["TestTheRepairStartsAWorkerAnEarlierDaemonHeldForCyberPolicy"]	300	["//packages/daemon/internal/admit:admit_test_shard_7","go",["TestTheRepairStartsAWorkerAnEarlierDaemonHeldForCyberPolicy"]]
 //packages/daemon/internal/admit:admit_test	go	["TestTheRestOfTheRankRuleHoldsWithRevisions"]	300	["//packages/daemon/internal/admit:admit_test_shard_5","go",["TestTheRestOfTheRankRuleHoldsWithRevisions"]]
 //packages/daemon/internal/admit:admit_test	go	["TestTheResumeTaskNamesWhatAnsweredTheGateWait"]	300	["//packages/daemon/internal/admit:admit_test_shard_4","go",["TestTheResumeTaskNamesWhatAnsweredTheGateWait"]]
 //packages/daemon/internal/admit:admit_test	go	["TestTheResumeTaskWithTheGateOpenGivesNoHandBackAdvice"]	300	-

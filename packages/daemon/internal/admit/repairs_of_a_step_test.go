@@ -126,9 +126,9 @@ func TestEachRepairStartsTheStepOfItsOwnClaimAndRow(t *testing.T) {
 		uncounted bool
 		repair    func(t *testing.T, pool *pgxpool.Pool, own, numbered claim.Token)
 	}{
-		{name: "admission's owed-entry repair", second: supervise.StateIdle,
+		{name: "admission's owed-entry repair", second: supervise.StateQueued,
 			repair: func(t *testing.T, pool *pgxpool.Pool, _, numbered claim.Token) {
-				tick(t, pool, quiet(t, 2), "converge-two-steps")
+				applyFactPass(t, pool, quiet(t, 2), "converge-two-steps")
 				wantsTheSecondStepsStart(t, pool, numbered, "admission's owed-entry repair")
 			}},
 		{name: "the boot's start of a claim whose session the daemon ended", second: supervise.StateQueued,
@@ -171,7 +171,7 @@ func TestEachRepairStartsTheStepOfItsOwnClaimAndRow(t *testing.T) {
 
 func mixedPhaseSteps(t *testing.T, pool *pgxpool.Pool) claim.Token {
 	t.Helper()
-	_, reviewer := twoReviewerSteps(t, pool, supervise.StateReady, false)
+	_, reviewer := twoReviewerSteps(t, pool, supervise.StateQueued, false)
 	implementer := putWorkerClaim(t, pool, twoStepsRoot, twoStepsKey, claim.RoleImplementer, 1, supervise.StateIdle)
 	inTx(t, pool, func(tx pgx.Tx) {
 		ctx, records := context.Background(), record.NewStore()
@@ -212,7 +212,7 @@ func mixedPhaseSteps(t *testing.T, pool *pgxpool.Pool) claim.Token {
 	return reviewer
 }
 
-func TestATickKeepsOnlyTheQueuedStartOfTheSelectedTaskAndOpenRun(t *testing.T) {
+func TestAFactsPassKeepsOnlyTheQueuedStartOfTheSelectedTaskAndOpenRun(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []string{"current", "another task", "an ended run", "an earlier generation", "a held task"} {
 		t.Run(tc, func(t *testing.T) {
@@ -226,7 +226,7 @@ func TestATickKeepsOnlyTheQueuedStartOfTheSelectedTaskAndOpenRun(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				putWorkerClaimAs(t, pool, project, twoStepsRoot, twoStepsKey, worker, claim.RoleReviewer, 1, supervise.StateReady)
+				putWorkerClaimAs(t, pool, project, twoStepsRoot, twoStepsKey, worker, claim.RoleReviewer, 1, supervise.StateQueued)
 			}
 			var queued record.OwedStart
 			inTx(t, pool, func(tx pgx.Tx) {
@@ -275,27 +275,27 @@ func TestATickKeepsOnlyTheQueuedStartOfTheSelectedTaskAndOpenRun(t *testing.T) {
 					t.Fatalf("the queued start projects %+v, want its actual claim %s and a standing run only for current", queued, original)
 				}
 			})
-			tick(t, pool, quiet(t, 2), "tick-with-queued-task-start")
+			applyFactPass(t, pool, quiet(t, 2), "pass-with-queued-task-start")
 			var kept bool
 			if err := pool.QueryRow(context.Background(), `select exists (select 1 from outbox where id = $1)`, queued.ID).Scan(&kept); err != nil {
 				t.Fatal(err)
 			}
 			if kept != (tc == "current") {
-				t.Fatalf("the tick kept original queued row %d = %t, want %t: task/run identity, not aggregate phase, decides", queued.ID, kept, tc == "current")
+				t.Fatalf("the pass kept original queued row %d = %t, want %t: task/run identity, not aggregate phase, decides", queued.ID, kept, tc == "current")
 			}
 			starts := roleStarts(t, pool, twoStepsKey, claim.RoleReviewer)
 			if tc == "a held task" {
 				if len(starts) != 0 {
-					t.Fatalf("the tick restarted held task b: %+v", starts)
+					t.Fatalf("the pass restarted held task b: %+v", starts)
 				}
 				return
 			}
 			if len(starts) != 1 {
-				t.Fatalf("the tick left starts %+v, want b's one current start", starts)
+				t.Fatalf("the pass left starts %+v, want b's one current start", starts)
 			}
 			got, err := starts[0].ClaimOf("legion", twoStepsKey)
 			if err != nil || got != worker || starts[0].PlanTask != "b" || starts[0].Phase != phase.Reviewing || starts[0].Entry != entry {
-				t.Fatalf("the tick left %+v on %s (%v), want b's reviewing start on %s at entry %d", starts[0], got, err, worker, entry)
+				t.Fatalf("the pass left %+v on %s (%v), want b's reviewing start on %s at entry %d", starts[0], got, err, worker, entry)
 			}
 		})
 	}

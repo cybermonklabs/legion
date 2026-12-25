@@ -118,7 +118,7 @@ func (settleOwer) Apply(context.Context, pgx.Tx, intake.Fact) (intake.Result, er
 func (settleOwer) OpenFact(ctx context.Context) context.Context { return ctx }
 
 func (s settleOwer) SettleFact(ctx context.Context, _ pgx.Tx) error {
-	s.a.oweOnce(ctx, true)
+	s.a.oweOnce(ctx, true, false)
 	return nil
 }
 
