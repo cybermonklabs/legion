@@ -245,28 +245,32 @@ func requireOutage(t *testing.T, err error, reason publish.Reason) {
 }
 
 // lane is one lane of the daemon's messages, on which each case of the Refused and Outage answers
-// runs as a subtest of its test named for the lane: its name, and its subjects of a project token,
-// each made by a builder Stored takes.
+// runs, as a subtest of its test named for the lane (onEachLane) or as a test of its own: its name,
+// and its subjects of a project token, each made by a builder Stored takes.
 type lane struct {
 	name     string
 	subjects func(t *testing.T, token string) []string
 }
 
-// lanes are the state lane, one subject for each project (contracts.LegionStateSubject), and the
-// agent-input family, whose instruction and control to the session (native.AgentInputSubject) a
-// case publishes alike.
-var lanes = []lane{
-	{name: "state", subjects: func(_ *testing.T, token string) []string { return []string{contracts.LegionStateSubject(token)} }},
-	{name: "agent-input", subjects: func(t *testing.T, token string) []string {
-		var subjects []string
-		for _, kind := range []string{native.AgentInputInstruction, native.AgentInputControl} {
-			subject, err := native.AgentInputSubject(token, session, kind)
-			require.NoError(t, err)
-			subjects = append(subjects, subject)
-		}
-		return subjects
-	}},
-}
+// stateLane is the state lane, one subject for each project (contracts.LegionStateSubject).
+var stateLane = lane{name: "state", subjects: func(_ *testing.T, token string) []string {
+	return []string{contracts.LegionStateSubject(token)}
+}}
+
+// agentInputLane is the agent-input family, whose instruction and control to the session
+// (native.AgentInputSubject) a case publishes alike.
+var agentInputLane = lane{name: "agent-input", subjects: func(t *testing.T, token string) []string {
+	var subjects []string
+	for _, kind := range []string{native.AgentInputInstruction, native.AgentInputControl} {
+		subject, err := native.AgentInputSubject(token, session, kind)
+		require.NoError(t, err)
+		subjects = append(subjects, subject)
+	}
+	return subjects
+}}
+
+// lanes are the lanes onEachLane runs a case on.
+var lanes = []lane{stateLane, agentInputLane}
 
 // onEachLane runs run on each lane, as a parallel subtest of t named for the lane.
 func onEachLane(t *testing.T, run func(t *testing.T, l lane)) {
@@ -670,46 +674,121 @@ func TestAFullStreamUnderItsDiscardNewRuleIsAnOutage(t *testing.T) {
 	})
 }
 
-// With the stream's leader and one peer stopped, the copy left running leads nothing, so a publish
-// through its member draws "no responders", and the read of the stream's configuration that copy
-// answers captures the subject: an outage, no leader. Once the stopped members are back and the
-// stream has a leader, the same row is stored. Each lane is a subtest, the agent-input family's
-// instruction and control alike (libs-v-send-dial). It catches a Publisher that reads a leaderless
-// stream as a refusal, which would drop every row sent during an election.
-func TestAStreamWithNoLeaderIsAnOutageThatTheSameRowOutlives(t *testing.T) {
-	t.Parallel()
-	onEachLane(t, func(t *testing.T, l lane) {
-		r := startRig(t)
-		subjects := l.subjects(t, token)
-		r.createStream(t, nil, subjects...)
-		// The lane's subjects are captured by one pattern of the stream, so a member with no
-		// interest in the first has none in the others.
-		kept, stopped := r.holdWithoutLeader(t, subjects[0])
-		p, _ := publisher(t, r.daemon(t, kept))
-		var rows []row
-		for _, subject := range subjects {
-			rows = append(rows, newRow(t, subject, keyOf("INFRA:leaderless", subject)))
-		}
+// outlivesNoLeader runs the leaderless stream's case on l: with the stream's leader and one peer
+// stopped, the copy left running leads nothing, so a publish of each of l's rows through its
+// member draws "no responders", and the read of the stream's configuration that copy answers
+// captures the subject: an outage, no leader. Once the stopped members are back and the stream has
+// a leader, the test sends each row again as publish.Stored's caller does, under the row's one
+// publication id, until it is stored: every failed attempt is an outage, every attempt the member
+// receives carries that id, and the stream holds one copy of each row.
+func outlivesNoLeader(t *testing.T, l lane) {
+	t.Helper()
+	r := startRig(t)
+	subjects := l.subjects(t, token)
+	r.createStream(t, nil, subjects...)
+	// The lane's subjects are captured by one pattern of the stream, so a member with no
+	// interest in the first has none in the others.
+	kept, stopped := r.holdWithoutLeader(t, subjects[0])
+	p, fake := publisher(t, r.daemon(t, kept))
+	var rows []row
+	for _, subject := range subjects {
+		rows = append(rows, newRow(t, subject, keyOf("INFRA:leaderless", subject)))
+	}
 
-		for _, row := range rows {
-			_, err := row.stored(r.ctx, p)
-			requireOutage(t, err, publish.ReasonNoLeader)
-			require.ErrorIs(t, err, jetstream.ErrNoStreamResponse)
-		}
+	for _, row := range rows {
+		_, err := row.stored(r.ctx, p)
+		requireOutage(t, err, publish.ReasonNoLeader)
+		require.ErrorIs(t, err, jetstream.ErrNoStreamResponse)
+	}
 
-		for _, member := range stopped {
-			r.cluster.Servers[member].Start(t)
+	for _, member := range stopped {
+		r.cluster.Servers[member].Start(t)
+	}
+	r.cluster.AwaitReady(t)
+	for _, subject := range subjects {
+		r.cluster.AwaitStream(t, bus.Stream, subject)
+	}
+	// The admin's connection closes when its member is one of those stopped, so the reads after the
+	// restart go over a connection made once every member is back.
+	js := r.cluster.JetStream(t)
+	testnats.AwaitSettledStream(t, js, bus.Stream)
+	// A settled stream can still leave a publish through the kept member unacknowledged, so each
+	// row may take more than one attempt.
+	tapped := r.tapPublishes(t, kept, subjects)
+	for _, row := range rows {
+		attempts, unacknowledged := 0, false
+		var sent error
+		again := testwait.Until(t, fmt.Sprintf("the row to %s stored once the stream has a leader again", row.subject), func() (publish.Stored, bool) {
+			attempts++
+			answered := make(chan attemptAnswer, 1)
+			go func() {
+				stored, err := row.stored(r.ctx, p)
+				answered <- attemptAnswer{stored, err}
+			}()
+			got, ok := testwait.Within(answered, unansweredSpan)
+			if !ok {
+				fake.Advance(publish.DefaultAcknowledgementWait)
+				got = testwait.Receive(t, fmt.Sprintf("attempt %d of the row to %s to end at its acknowledgement wait", attempts, row.subject), answered)
+			}
+			stored, err := got.stored, got.err
+			sent = err
+			var outage *publish.Outage
+			if !errors.As(err, &outage) || (outage.Reason != publish.ReasonNoLeader && outage.Reason != publish.ReasonNoAcknowledgement) {
+				return stored, true
+			}
+			unacknowledged = unacknowledged || outage.Reason == publish.ReasonNoAcknowledgement
+			return stored, false
+		})
+		require.NoError(t, sent, "attempt %d of the row to %s", attempts, row.subject)
+		t.Logf("the row to %s was stored at attempt %d", row.subject, attempts)
+		// An unacknowledged attempt may have stored the row, so a later one answers duplicate.
+		want := []publish.Result{publish.ResultStored}
+		if unacknowledged {
+			want = append(want, publish.ResultDuplicate)
 		}
-		r.cluster.AwaitReady(t)
-		for _, subject := range subjects {
-			r.cluster.AwaitStream(t, bus.Stream, subject)
+		require.Contains(t, want, again.Result, row.subject)
+		for n := 1; n <= attempts; n++ {
+			msg := testwait.Receive(t, fmt.Sprintf("attempt %d of the row to %s at the kept member", n, row.subject), tapped)
+			require.Equal(t, row.subject, msg.Subject, "attempt %d", n)
+			require.Equal(t, string(row.id), msg.Header.Get(jetstream.MsgIDHeader), "attempt %d of the row to %s", n, row.subject)
 		}
-		for _, row := range rows {
-			again, err := row.stored(r.ctx, p)
-			require.NoError(t, err)
-			require.Equal(t, publish.ResultStored, again.Result, row.subject)
-		}
-	})
+		held, err := js.GetMsg(bus.Stream, again.Sequence, natsgo.Context(r.ctx))
+		require.NoError(t, err)
+		require.Equal(t, row.subject, held.Subject)
+		require.Equal(t, string(row.id), held.Header.Get(jetstream.MsgIDHeader), row.subject)
+	}
+	info, err := js.StreamInfo(bus.Stream, natsgo.Context(r.ctx))
+	require.NoError(t, err)
+	require.Equal(t, uint64(len(rows)), info.State.Msgs, "the stream's copies of the lane's rows")
+}
+
+// unansweredSpan is how long outlivesNoLeader lets an attempt go unanswered before it ends the
+// attempt at the Publisher's acknowledgement wait, on the rig's fake clock. It is a span of the
+// test's own, since no event marks an acknowledgement that will never come, and an attempt it ends
+// early may have stored the row, which the next attempt then answers duplicate.
+const unansweredSpan = 2 * time.Second
+
+// attemptAnswer is one publish's answer: what Stored returned.
+type attemptAnswer struct {
+	stored publish.Stored
+	err    error
+}
+
+// tapPublishes subscribes a connection of the admin to member to each of subjects, and returns the
+// channel that receives every publish to them sent through that member once the subscriptions are
+// in force. Its interest means a publish to them through member draws no "no responders" answer.
+func (r *rig) tapPublishes(t *testing.T, member int, subjects []string) <-chan *natsgo.Msg {
+	t.Helper()
+	conn, err := testnats.ConnectSeed(t, r.cluster.Servers[member].URL(), "")
+	require.NoError(t, err)
+	t.Cleanup(conn.Close)
+	tapped := make(chan *natsgo.Msg, 64)
+	for _, subject := range subjects {
+		_, err := conn.ChanSubscribe(subject, tapped)
+		require.NoError(t, err)
+	}
+	require.NoError(t, conn.FlushWithContext(r.ctx))
+	return tapped
 }
 
 // holdWithoutLeader stops the stream's leader and one of its peers, and returns the member left
