@@ -12,6 +12,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -261,7 +262,12 @@ func (h *headResponder) serve(msg *nats.Msg) {
 				ans.Challenge = &listenerwire.CatchupTailChallenge{ContextChallenge: native.ContextChallenge{Change: req.RequestID, Challenge: h.challengeOf(cid, head, exists)}}
 			} else {
 				reg := head.Registration
-				ans.Result = &listenerwire.CatchupTailResult{MailboxStreamID: h.r.writer.MailboxIdentity(), TailSeq: tail, TailAt: at, Registration: listenerwire.CatchupTailRegistration{
+				selected, err := tailMailbox(testwait.Context(h.t), &bus.Client{Conn: h.r.operator.Conn()}, cid, h.r.writer.MailboxIdentity(), *reg.ContextRetirementPair, tail)
+				if err != nil {
+					h.t.Errorf("read the selected mailbox tail: %v", err)
+					return
+				}
+				ans.Result = &listenerwire.CatchupTailResult{MailboxStreamID: h.r.writer.MailboxIdentity(), TailSeq: selected, TailAt: at, Registration: listenerwire.CatchupTailRegistration{
 					Change: reg.ID, ContextRetirementPair: *reg.ContextRetirementPair, Watermark: reg.Watermark, AccountedSeq: reg.Watermark.Seq, AccountedAt: reg.Watermark.At,
 				}}
 			}
@@ -275,7 +281,12 @@ func (h *headResponder) serve(msg *nats.Msg) {
 				if cursor == nil {
 					cursor = req.ReadSeq
 				}
-				ans.Result = &listenerwire.CatchupFramesResult{MailboxStreamID: h.r.writer.MailboxIdentity(), TailSeq: max(tail, *cursor), TailAt: at, LastFrameSeq: *cursor}
+				selected, err := mailboxTail(testwait.Context(h.t), &bus.Client{Conn: h.r.operator.Conn()}, cid, req.MailboxSeq != nil, tail)
+				if err != nil {
+					h.t.Errorf("read the selected mailbox tail: %v", err)
+					return
+				}
+				ans.Result = &listenerwire.CatchupFramesResult{MailboxStreamID: h.r.writer.MailboxIdentity(), TailSeq: max(selected, *cursor), TailAt: at, LastFrameSeq: *cursor}
 			}
 			respond(h.t, msg, ans)
 		}

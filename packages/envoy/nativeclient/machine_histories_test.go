@@ -247,6 +247,15 @@ func ahead(mailboxes string, cursor uint8, ownOnly bool) uint64 {
 	return 0
 }
 
+func historyTail(mailboxes string, ownOnly bool) uint64 {
+	for i := len(mailboxes); i > 0; i-- {
+		if !ownOnly || mailboxes[i-1]&itemKind != itemSibling {
+			return uint64(i)
+		}
+	}
+	return 0
+}
+
 // waits says the library has nothing to take in s.
 func (s *history) waits() bool {
 	return s.up && !s.library.held && ahead(s.mailboxes, s.library.cursor(), s.library.activated) == 0
@@ -382,7 +391,7 @@ func (r *historyRun) answerRead(l *librarySession, s *history, i uint64) error {
 	}
 	return r.run(l, s, nativeclient.CatchupAnswer{Now: t0, Context: r.ctx, Answer: listenerwire.CatchupCatchupAnswer{
 		RequestID: req.RequestID,
-		Result:    &listenerwire.CatchupFramesResult{MailboxStreamID: r.stream, TailSeq: uint64(len(s.mailboxes)), TailAt: t0, LastFrameSeq: last, BoundEnded: i != 0},
+		Result:    &listenerwire.CatchupFramesResult{MailboxStreamID: r.stream, TailSeq: max(cursorOf(*req), historyTail(s.mailboxes, req.MailboxSeq != nil)), TailAt: t0, LastFrameSeq: last, BoundEnded: i != 0},
 	}})
 }
 
@@ -393,7 +402,7 @@ func (r *historyRun) tailAnswer(id string, s *history) nativeclient.TailAnswer {
 	reg.AccountedAt = t0
 	return nativeclient.TailAnswer{Now: t0, Context: r.ctx, RestoredThrough: r.through, Answer: listenerwire.CatchupTailAnswer{
 		RequestID: id,
-		Result:    &listenerwire.CatchupTailResult{MailboxStreamID: r.stream, TailSeq: uint64(len(s.mailboxes)), TailAt: t0, Registration: reg},
+		Result:    &listenerwire.CatchupTailResult{MailboxStreamID: r.stream, TailSeq: historyTail(s.mailboxes, s.library.activated && s.library.pair == s.inForce), TailAt: t0, Registration: reg},
 	}}
 }
 
@@ -594,10 +603,10 @@ func (r *historyRun) search(first history, record native.NativePosition) (prompt
 // on for ever. A fan-out that stores the marker of the pair in force only where the pair changed
 // breaks the same rules, so the search can fail. Catches: a library that passes a marker of its own
 // pair while it is activated, and one that starts under another pair with its record's pair and
-// read_seq, which a read of its own mailbox alone has moved past the sibling's copy: each loses a
-// copy at both bounds; one that activates at a marker at or below the mailbox_seq its last start of
-// the view kept, which reads its view for ever; and, after the restore of the mailboxes, one that
-// takes restored_through alone as that bound, which does so too.
+// read_seq, which a read of its own mailbox alone has moved past the sibling's copy: the first
+// loses a copy at both bounds, and the second only at the larger bound; one that activates at a
+// marker at or below the mailbox_seq its last start of the view kept, which reads its view for ever;
+// and, after the restore of the mailboxes, one that takes restored_through alone as that bound.
 func TestEveryHistoryOfRestoresGivesTheHostEachCopyAndActivatesTheContext(t *testing.T) {
 	t.Parallel()
 	through := uint64(3)
