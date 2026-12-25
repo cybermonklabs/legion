@@ -287,6 +287,23 @@ func crcAwaitRetirementAsked(t *testing.T, r *Rig, what string, c *fanouttest.He
 	})
 }
 
+// crcMarkRetried publishes the rig owner's mark of sid at n of binding, asked again under a fresh
+// publication id where no answer comes within three seconds, as the owner asks again after its
+// answer wait, and answers the first answer: a mark set back with no answer, as one decided while a
+// repair is not yet read is, is decided by a retry.
+func crcMarkRetried(t *testing.T, r *Rig, sid string, binding, n uint64) LaneAnswer {
+	t.Helper()
+	return testwait.Until(t, fmt.Sprintf("fan-out's answer to a mark of %s at N %d, asked again as the owner does", sid, n), func() (LaneAnswer, bool) {
+		id, _ := r.Mark(t, sid, binding, n)
+		for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
+			if answers := r.AnswersTo(t, sid, id); len(answers) > 0 {
+				return answers[0], true
+			}
+		}
+		return LaneAnswer{}, false
+	})
+}
+
 // crcMail stores one daemon message to sid and answers its sequence in ENVOY_NOTIFICATIONS.
 func crcMail(t *testing.T, r *Rig, sid, body string) uint64 {
 	t.Helper()
@@ -2414,8 +2431,7 @@ func TestMarksVCopy15CR55(t *testing.T) {
 	}
 	off.Stop(t)
 	r.AwaitMarksOn(t, on)
-	retry, _ := r.Mark(t, sid, 1, 1)
-	if answer := r.AwaitAnswer(t, sid, retry); answer.Applied == nil {
+	if answer := crcMarkRetried(t, r, sid, 1, 1); answer.Applied == nil {
 		t.Fatalf("once wake-key reads the owner's retry is answered %+v, want applied", answer.MarkAnswer)
 	}
 	if answers := r.AnswersTo(t, sid, id); len(answers) != 0 {
