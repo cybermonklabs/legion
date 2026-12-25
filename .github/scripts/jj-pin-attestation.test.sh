@@ -12,10 +12,17 @@ trap 'rm -rf "$work"' EXIT
 # shellcheck source=bazel/sh/test-lib.sh
 source "$script_dir/../../bazel/sh/test-lib.sh"
 
-mkdir -p "$work/bin"
+mkdir -p "$work/bin" "$work/pyyaml"
+# ci_tools_row imports PyYAML on each run of the check, from Bazel's copy, which holds no bytecode,
+# and writes none (PYTHONDONTWRITEBYTECODE), so each run compiled the package again: the runs here
+# import a compiled copy of the same files.
+cp -RL "$(python3 -c 'import os, yaml; print(os.path.dirname(yaml.__file__))')" "$work/pyyaml/yaml"
+python3 -m compileall -q "$work/pyyaml/yaml"
+export PYTHONPATH="$work/pyyaml${PYTHONPATH:+:$PYTHONPATH}"
 printf '{"stand-in trusted root":true}\n' > "$work/root"
+{ read -r made_by; read -r made_on; } < <(jq -r '.[0].verificationResult.signature.certificate | .subjectAlternativeName, .sourceRepositoryRef' "$fixtures/verified-json.out")
 {
-  printf '#!/usr/bin/env bash\nwork=%q\nfixtures=%q\n' "$work" "$fixtures"
+  printf '#!/usr/bin/env bash\nwork=%q\nfixtures=%q\nmade_by=%q\nmade_on=%q\n' "$work" "$fixtures" "$made_by" "$made_on"
   cat <<'GH'
 set -euo pipefail
 refuse() {
@@ -51,8 +58,9 @@ answer() {
   cat "$fixtures/$1.err" >&2
   exit "$(cat "$fixtures/$1.status")"
 }
-[ "$(jq -r '."stand-in bundle of"' "$bundle")" = "sha256:$digest" ] || answer does-not-verify
-case $(jq -r .signature "$bundle") in
+mapfile -t fields < <(jq -r '."stand-in bundle of", .signature' "$bundle")
+[ "${fields[0]:-}" = "sha256:$digest" ] || answer does-not-verify
+case ${fields[1]:-} in
   genuine) ;;
   altered) answer does-not-verify ;;
   planted)
@@ -63,8 +71,6 @@ case $(jq -r .signature "$bundle") in
   *) refuse "${call[@]}" ;;
 esac
 [ "$repo" = cli/cli ] || refuse "${call[@]}"
-made_by=$(jq -r '.[0].verificationResult.signature.certificate.subjectAlternativeName' "$fixtures/verified-json.out")
-made_on=$(jq -r '.[0].verificationResult.signature.certificate.sourceRepositoryRef' "$fixtures/verified-json.out")
 if [ -n "$identity" ] && [ "$identity" != "$made_by" ]; then
   answer identity-mismatch
 fi
@@ -77,28 +83,28 @@ GH
 } > "$work/bin/gh"
 chmod +x "$work/bin/gh"
 
-sha256_of() {
-  local sum
-  read -r sum _ < <(sha256sum -- "$1")
-  printf '%s\n' "$sum"
-}
-
 binary() {
   printf 'jj %s for %s, built by %s' "$2" "$3" "$1"
 }
 
+# Both arches of a release and shape are built in one python3 start, each with its sha256 beside
+# it, since every manifest names both and a python3 start costs more than the build.
 archive() {
-  local file="$work/releases/$1/$2/$3/$4/jj-v$2-$3-unknown-linux-musl.tar.gz"
+  local file="$work/releases/$1/$2/$3/$4/jj-v$2-$3-unknown-linux-musl.tar.gz" arch
   if [ ! -f "$file" ]; then
-    mkdir -p "${file%/*}"
-    python3 - "$file" "$4" "$(binary "$1" "$2" "$3")" <<'PY'
+    local -a built=()
+    for arch in x86_64 aarch64; do
+      built+=("$work/releases/$1/$2/$arch/$4/jj-v$2-$arch-unknown-linux-musl.tar.gz" "$(binary "$1" "$2" "$arch")")
+    done
+    python3 - "$4" "${built[@]}" <<'PY'
 import gzip
+import hashlib
 import io
+import os
 import sys
 import tarfile
 
-path, shape, binary = sys.argv[1:]
-data = binary.encode()
+shape, *built = sys.argv[1:]
 
 
 def add(tar, name, content=None, kind=tarfile.REGTYPE, link="", pax=None):
@@ -126,80 +132,103 @@ patches = {
     "sparse": {156: b"S"},
     "bad-size": {124: b"00000000009\0"},
 }
-written = io.BytesIO()
-with tarfile.open(fileobj=written, mode="w", format=tarfile.GNU_FORMAT) as tar:
-    if shape == "symlink":
-        add(tar, "./jj-real", data)
-        add(tar, "./jj", kind=tarfile.SYMTYPE, link="jj-real")
-    elif shape == "hardlink":
-        add(tar, "./jj-real", data)
-        add(tar, "./jj", kind=tarfile.LNKTYPE, link="./jj-real")
-    elif shape == "hardlink-elsewhere":
-        add(tar, "./jj", data)
-        add(tar, "./link", kind=tarfile.LNKTYPE, link="./jj")
-        add(tar, "./link", b"another binary\n")
-    elif shape == "duplicate":
-        add(tar, "./jj", b"another binary\n")
-        add(tar, "./jj", data)
-    elif shape == "absolute":
-        add(tar, "./jj", data)
-        add(tar, "/jj", b"another binary\n")
-    elif shape == "climbing":
-        add(tar, "./jj", data)
-        add(tar, "../jj", b"another binary\n")
-    elif shape in ("bad-checksum", "bad-size", "old-gnu-atime", "old-gnu-ctime", "ustar-0"):
-        add(tar, "./jj", data)
-        second = add(tar, "./jj", b"another binary\n")
-    elif shape == "sparse":
-        add(tar, "./jj", data)
-        second = add(tar, "./sparse", b"another binary\n")
-    elif shape == "pax-link":
-        add(tar, "./jj", data)
-        tar.format = tarfile.PAX_FORMAT
-        add(tar, "./jj-link", kind=tarfile.LNKTYPE, link="./jj", pax={"path": "./jj/"})
-    elif shape == "pax":
-        tar.format = tarfile.PAX_FORMAT
-        add(tar, "./jj", data, pax={"comment": "the publisher writes no PAX header"})
-    elif shape == "directory-data":
-        add(tar, "./jj", data)
-        add(tar, "./d", one_entry_tar("./jj", b"another binary\n")[:2 * tarfile.BLOCKSIZE], kind=tarfile.DIRTYPE)
-    elif shape == "directory":
-        add(tar, "./jj", kind=tarfile.DIRTYPE)
-    elif shape == "no-member":
-        add(tar, "./jj-real", data)
+
+
+def build(data):
+    written = io.BytesIO()
+    with tarfile.open(fileobj=written, mode="w", format=tarfile.GNU_FORMAT) as tar:
+        if shape == "symlink":
+            add(tar, "./jj-real", data)
+            add(tar, "./jj", kind=tarfile.SYMTYPE, link="jj-real")
+        elif shape == "hardlink":
+            add(tar, "./jj-real", data)
+            add(tar, "./jj", kind=tarfile.LNKTYPE, link="./jj-real")
+        elif shape == "hardlink-elsewhere":
+            add(tar, "./jj", data)
+            add(tar, "./link", kind=tarfile.LNKTYPE, link="./jj")
+            add(tar, "./link", b"another binary\n")
+        elif shape == "duplicate":
+            add(tar, "./jj", b"another binary\n")
+            add(tar, "./jj", data)
+        elif shape == "absolute":
+            add(tar, "./jj", data)
+            add(tar, "/jj", b"another binary\n")
+        elif shape == "climbing":
+            add(tar, "./jj", data)
+            add(tar, "../jj", b"another binary\n")
+        elif shape in ("bad-checksum", "bad-size", "old-gnu-atime", "old-gnu-ctime", "ustar-0"):
+            add(tar, "./jj", data)
+            second = add(tar, "./jj", b"another binary\n")
+        elif shape == "sparse":
+            add(tar, "./jj", data)
+            second = add(tar, "./sparse", b"another binary\n")
+        elif shape == "pax-link":
+            add(tar, "./jj", data)
+            tar.format = tarfile.PAX_FORMAT
+            add(tar, "./jj-link", kind=tarfile.LNKTYPE, link="./jj", pax={"path": "./jj/"})
+        elif shape == "pax":
+            tar.format = tarfile.PAX_FORMAT
+            add(tar, "./jj", data, pax={"comment": "the publisher writes no PAX header"})
+        elif shape == "directory-data":
+            add(tar, "./jj", data)
+            add(tar, "./d", one_entry_tar("./jj", b"another binary\n")[:2 * tarfile.BLOCKSIZE], kind=tarfile.DIRTYPE)
+        elif shape == "directory":
+            add(tar, "./jj", kind=tarfile.DIRTYPE)
+        elif shape == "no-member":
+            add(tar, "./jj-real", data)
+        elif shape == "no-end":
+            add(tar, "./jj", data)
+            end = tar.offset
+        else:
+            add(tar, "./jj", data)
+            if shape not in ("released", "after-end"):
+                add(tar, "./NOTICE", f"the {shape} archive\n".encode())
+    stream = bytearray(written.getvalue())
+    if shape == "bad-checksum":
+        stream[second + 148:second + 156] = b"000000\0 "
+    elif shape in patches:
+        for at, value in patches[shape].items():
+            stream[second + at:second + at + len(value)] = value
+        stream[second + 148:second + 156] = b" " * 8
+        stream[second + 148:second + 155] = b"%06o\0" % sum(stream[second:second + tarfile.BLOCKSIZE])
+    elif shape == "after-end":
+        stream += one_entry_tar("./jj", b"another binary\n")
     elif shape == "no-end":
-        add(tar, "./jj", data)
-        end = tar.offset
-    else:
-        add(tar, "./jj", data)
-        if shape not in ("released", "after-end"):
-            add(tar, "./NOTICE", f"the {shape} archive\n".encode())
-stream = bytearray(written.getvalue())
-if shape == "bad-checksum":
-    stream[second + 148:second + 156] = b"000000\0 "
-elif shape in patches:
-    for at, value in patches[shape].items():
-        stream[second + at:second + at + len(value)] = value
-    stream[second + 148:second + 156] = b" " * 8
-    stream[second + 148:second + 155] = b"%06o\0" % sum(stream[second:second + tarfile.BLOCKSIZE])
-elif shape == "after-end":
-    stream += one_entry_tar("./jj", b"another binary\n")
-elif shape == "no-end":
-    del stream[end:]
-with open(path, "wb") as raw, gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=0) as packed:
-    packed.write(stream)
+        del stream[end:]
+    packed = io.BytesIO()
+    with gzip.GzipFile(filename="", mode="wb", fileobj=packed, mtime=0) as gz:
+        gz.write(stream)
+    return packed.getvalue()
+
+
+for path, binary in zip(built[::2], built[1::2]):
+    packed = build(binary.encode())
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "wb") as handle:
+        handle.write(packed)
+    with open(f"{path}.sha256", "w", encoding="ascii") as handle:
+        handle.write(hashlib.sha256(packed).hexdigest() + "\n")
 PY
   fi
   printf '%s\n' "$file"
 }
 
 archive_of() {
-  sha256_of "$(archive "$@")"
+  local file sum
+  file=$(archive "$@")
+  read -r sum < "$file.sha256"
+  printf '%s\n' "$sum"
 }
 
+# Each binary is hashed once and its sha256 read back after, since rows asks for it on every case.
 binary_of() {
-  local sum
-  read -r sum _ < <(binary "$@" | sha256sum)
+  local memo="$work/binaries/$1/$2/$3" sum
+  if [ ! -f "$memo" ]; then
+    mkdir -p "${memo%/*}"
+    read -r sum _ < <(binary "$@" | sha256sum)
+    printf '%s\n' "$sum" > "$memo"
+  fi
+  read -r sum < "$memo"
   printf '%s\n' "$sum"
 }
 
@@ -276,7 +305,7 @@ run_case() {
       cp "$file" "$runfiles/$repository/"
     fi
     env+=("$variable=$repository/${file##*/}")
-    digest=$(sha256_of "$file")
+    read -r digest < "$file.sha256"
     case $bundles in
       none) ;;
       other-archive) bundle "$checkout" "$digest" "$(archive_of "$6" "$7" "$other" "$8")" genuine ;;
@@ -479,30 +508,29 @@ member_refused "only the digest moved, to the binary the row's second source ser
   "the member ./jj of jj-v2.98.0-x86_64-unknown-linux-musl.tar.gz, the archive the attestation verifies, has sha256 $x86_binary, and the row's digest is $moved_digest, so the jj CI runs would be no member of an attested archive"
 
 echo "case: a verified archive with no regular ./jj, with two entries Bazel extracts to it, with an entry outside it, or whose ./jj is a directory, is refused by name, after the archive verifies"
-run_case member-missing genuine "${old[@]}" cli/cli 2.98.0 no-member "${cli_from[@]}"
-member_refused "no ./jj" \
+# The base holds jj-aarch64's row as the head writes it, so the check reads jj's archive alone: the
+# rule a shape case tests is the same for either row, and each row read costs a PyYAML parse, a gh
+# call and a member check.
+jj_moves="/^  - name: jj\$/,/^\$/ s|^    version: .*\$|    version: 2.97.0|"
+shape_refused() {
+  base_edit=$jj_moves run_case "member-$1" genuine cli/cli 2.98.0 "$1" "${cli_from[@]}" cli/cli 2.98.0 "$1" "${cli_from[@]}"
+  member_refused "$2" "$3"
+}
+shape_refused no-member "no ./jj" \
   "jj-v2.98.0-x86_64-unknown-linux-musl.tar.gz, the archive the attestation verifies, holds 0 entries that Bazel extracts to ./jj, and the row's binary is exactly one regular file there"
-run_case member-duplicate genuine "${old[@]}" cli/cli 2.98.0 duplicate "${cli_from[@]}"
-member_refused "./jj written twice" \
+shape_refused duplicate "./jj written twice" \
   "jj-v2.98.0-x86_64-unknown-linux-musl.tar.gz, the archive the attestation verifies, holds 2 entries that Bazel extracts to ./jj, and the row's binary is exactly one regular file there"
-run_case member-absolute genuine "${old[@]}" cli/cli 2.98.0 absolute "${cli_from[@]}"
-member_refused "./jj beside /jj, which Bazel extracts to the same path" \
+shape_refused absolute "./jj beside /jj, which Bazel extracts to the same path" \
   "jj-v2.98.0-x86_64-unknown-linux-musl.tar.gz, the archive the attestation verifies, holds 2 entries that Bazel extracts to ./jj, and the row's binary is exactly one regular file there"
-run_case member-climbing genuine "${old[@]}" cli/cli 2.98.0 climbing "${cli_from[@]}"
-member_refused "an entry ../jj" \
+shape_refused climbing "an entry ../jj" \
   "the entry ../jj of jj-v2.98.0-x86_64-unknown-linux-musl.tar.gz, the archive the attestation verifies, names a path outside the directory it is extracted into"
 edit='s|^    primary_member: ./jj$|    primary_member: ../jj|' run_case member-row-climbing genuine "${old[@]}" cli/cli 2.98.0 released "${cli_from[@]}"
 member_refused "a primary_member ../jj" \
   "the row's primary_member ../jj names a path outside the directory jj-v2.98.0-x86_64-unknown-linux-musl.tar.gz is extracted into"
-run_case member-directory genuine "${old[@]}" cli/cli 2.98.0 directory "${cli_from[@]}"
-member_refused "./jj a directory" \
+shape_refused directory "./jj a directory" \
   "the entry ./jj of jj-v2.98.0-x86_64-unknown-linux-musl.tar.gz, the archive the attestation verifies, is a directory, not a regular file"
 
 echo "case: a verified archive that holds anything but the old-GNU headers of regular files and directories the publisher writes, that ends before its end-of-archive block, or whose headers Python's tar reader lists otherwise, is refused by name, after the archive verifies"
-shape_refused() {
-  run_case "member-$1" genuine "${old[@]}" cli/cli 2.98.0 "$1" "${cli_from[@]}"
-  member_refused "$2" "$3"
-}
 kind_refused() {
   shape_refused "$1" "$2" "the entry $3 of jj-v2.98.0-x86_64-unknown-linux-musl.tar.gz, the archive the attestation verifies, is $4, and this check reads only regular files and directories"
 }
