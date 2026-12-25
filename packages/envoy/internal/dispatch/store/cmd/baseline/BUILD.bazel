@@ -71,6 +71,7 @@ go_test(
     ],  # keep
     deps = [
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/store/supersedecases",
         "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/internal/testpg/testdb",

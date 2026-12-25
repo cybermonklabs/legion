@@ -130,7 +130,7 @@ func TestMigrateLockWatchSignsInWithAFreshToken(t *testing.T) {
 	t.Cleanup(s.Pool.Close)
 	fake := clocktest.New(time.Unix(0, 0))
 	const retryBudget = time.Second
-	s.locking = pgmigrate.Locking{Timeout: 2 * time.Second, RetryBudget: retryBudget, Clock: fake}
+	s.locking = pgmigrate.Locking{Timeout: 2 * time.Second, RetryBudget: retryBudget, Clock: fake, Deadline: testDeadline(t)}
 	if _, err := s.Pool.Exec(ctx, "create table guard_held (id integer)"); err != nil {
 		t.Fatalf("create the held table: %v", err)
 	}

@@ -17,6 +17,7 @@ go_library(
         "session_lock.go",
         "signin_status.go",
         "store.go",
+        "testhooks.go",
         "token_issuer.go",
     ],
     embedsrcs = glob(["migrations/**"]),  # keep
@@ -62,6 +63,7 @@ go_test(
         "signin_status_test.go",
         "store_test.go",
         "supersede_test.go",
+        "testmain_test.go",
         "token_issuer_test.go",
     ],
     args = [
@@ -75,6 +77,7 @@ go_test(
     embed = [":store"],
     services = ["postgres"],
     deps = [
+        "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/cipher/identity/google",
         "//packages/envoy/internal/cipher/oauthwire",
