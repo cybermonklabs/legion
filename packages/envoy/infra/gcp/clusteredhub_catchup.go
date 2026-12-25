@@ -353,9 +353,15 @@ func newClusteredHubCatchup(args *ClusteredNatsHubArgs, s clusteredHubSettings) 
 	// carry a password.
 	if c.DispatchHealthUrl != nil {
 		address, err := url.Parse(*c.DispatchHealthUrl)
-		if err != nil || (address.Scheme != "http" && address.Scheme != "https") || address.Host == "" || address.User != nil {
+		if err != nil || (address.Scheme != "http" && address.Scheme != "https") || address.Hostname() == "" || address.User != nil {
 			return nil, core.InputErrorf("catchup.dispatchHealthUrl", "catchup.dispatchHealthUrl must be an absolute http or https URL with a host and no user, such as http://<hostname>.dispatch.svc.cluster.local:8766/healthz: envoy-catchup reads it as %s and refuses to start on any other",
 				catchupDispatchHealthURLSetting)
+		}
+		if port := address.Port(); port != "" {
+			if parsed, err := strconv.ParseUint(port, 10, 16); err != nil || parsed == 0 {
+				return nil, core.InputErrorf("catchup.dispatchHealthUrl", "catchup.dispatchHealthUrl must be an absolute http or https URL with a host and no user, and any port must be from 1 to 65535: envoy-catchup reads it as %s and refuses to start on any other",
+					catchupDispatchHealthURLSetting)
+			}
 		}
 		env = append(env, catchupDispatchHealthURLSetting+"="+*c.DispatchHealthUrl)
 	}

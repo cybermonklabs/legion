@@ -16,6 +16,7 @@ import (
 const (
 	StreamLostMessagesSeries = "envoy_catchup_stream_lost_messages"
 	PeerInactiveSeries       = "envoy_catchup_notifications_peer_inactive_seconds"
+	PeerLastReadSeries       = "envoy_catchup_notifications_peer_last_read_timestamp_seconds"
 	ClockOffsetSeries        = "envoy_catchup_clock_offset_seconds"
 	WitnessRoundTripSeries   = "envoy_catchup_witness_round_trip_seconds"
 	peerSampleEvery          = 30 * time.Second
@@ -40,6 +41,7 @@ func (o *operationsSignals) register(registry *metrics.Registry) {
 	registry.NewGaugeSetFunc(PeerInactiveSeries, "Largest peer inactivity in seconds reported by ENVOY_NOTIFICATIONS' leader; absent before a successful read or once that read is over 60 seconds old.", func() []metrics.GaugeSample {
 		return o.peerSamples(time.Now())
 	})
+	registry.NewGaugeSetFunc(PeerLastReadSeries, "Unix timestamp in seconds of the last successful ENVOY_NOTIFICATIONS leader read; cached scrapes do not advance it.", o.peerReadSamples)
 	registry.NewGaugeGroupFunc([]metrics.GaugeFamily{
 		{Name: ClockOffsetSeries, Help: "Replica clock offset in seconds: the witness send/acknowledgement midpoint less its leader-read stored time in ENVOY_CONTROL."},
 		{Name: WitnessRoundTripSeries, Help: "Seconds from sending the witness to receiving its acknowledgement, for the same witness as the clock offset."},
@@ -78,11 +80,19 @@ func (o *operationsSignals) lostSamples() []metrics.GaugeSample {
 func (o *operationsSignals) peerSamples(at time.Time) []metrics.GaugeSample {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	// A scrape of a cached number must not make an unanswered leader read look fresh.
 	if o.peerAt.IsZero() || at.Sub(o.peerAt) > peerSampleMaxAge {
 		return nil
 	}
 	return []metrics.GaugeSample{{FloatValue: o.peerInactive.Seconds()}}
+}
+
+func (o *operationsSignals) peerReadSamples() []metrics.GaugeSample {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.peerAt.IsZero() {
+		return nil
+	}
+	return []metrics.GaugeSample{{FloatValue: float64(o.peerAt.UnixNano()) / float64(time.Second)}}
 }
 
 func (o *operationsSignals) witnessSamples() [][]metrics.GaugeSample {

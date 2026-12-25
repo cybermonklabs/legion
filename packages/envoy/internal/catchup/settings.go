@@ -117,7 +117,7 @@ func Settings() []serviceboot.Setting {
 		{Name: bus.SenderMessageBurstEnvVar, Type: "integer", Default: "the rate", RuleText: fmt.Sprintf("whole number of at least 1, only beside a rate above 0, that the rate refills in at most %d seconds", bus.MaxSenderRefillTime/time.Second), Description: "the messages each sending session sends at once"},
 		{Name: LandingWaitSetting, Type: "duration", Default: defaultLandingWait.String(), RuleText: duration(minLandingWait), Description: "landing_wait, the longest a write waits for a head value's record to land in ENVOY_NOTIFICATIONS before it answers unavailable"},
 		{Name: RequestTimeSetting, Type: "duration", Default: defaultRequestTime.String(), RuleText: "at least the stored read's 30s wait bound plus landing_wait, and at most 60s", Description: "request_time, the bound on a context request's head-subject writes, including waits and resends"},
-		{Name: DispatchHealthURLSetting, Type: "URL", Default: "unset, which the start check reads as the step off", RuleText: "http or https URL with a host and no user", Description: "the /healthz of the stack's Dispatch, whose native_removal.step the start check reads before the replica serves"},
+		{Name: DispatchHealthURLSetting, Type: "URL", Default: "unset, which the start check reads as the step off", RuleText: "http or https URL with a nonempty hostname, no user and any port from 1 to 65535", Description: "the /healthz of the stack's Dispatch, whose native_removal.step the start check reads before the replica serves"},
 		{Name: FollowsRateSetting, Type: "integer", Default: strconv.Itoa(defaultFollowsRate), RuleText: "whole number of at least 1", Description: "followers page requests per second per replica, and the largest burst"},
 	}
 }
@@ -461,11 +461,16 @@ func readWhole(raw string) (int, error) {
 }
 
 // readDispatchHealthURL reads raw, the value of DispatchHealthURLSetting: an http or https URL with
-// a host and no user, so no credential rides in the address the start check logs.
+// a hostname, no user and any port from 1 to 65535, without printing a credential in a refusal.
 func readDispatchHealthURL(raw string) (string, error) {
 	address, err := url.Parse(raw)
-	if err != nil || (address.Scheme != "http" && address.Scheme != "https") || address.Host == "" || address.User != nil {
+	if err != nil || (address.Scheme != "http" && address.Scheme != "https") || address.Hostname() == "" || address.User != nil {
 		return "", fmt.Errorf("invalid %s: want an http or https URL with a host and no user", DispatchHealthURLSetting)
+	}
+	if port := address.Port(); port != "" {
+		if _, err := serviceboot.ParsePort(DispatchHealthURLSetting, port); err != nil {
+			return "", fmt.Errorf("invalid %s: want a port from 1 to 65535", DispatchHealthURLSetting)
+		}
 	}
 	return raw, nil
 }

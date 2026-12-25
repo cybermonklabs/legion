@@ -414,11 +414,14 @@ func New(cfg Config) (*Service, error) {
 		return int64(s.slots.held(slotClock.Now()))
 	})
 	s.onStopServing(func(context.Context) { s.goTracked(s.dropWork) })
-	s.registry.NewGaugeFunc(StartWaitingSeries, "1 while the replica's hub check passes and it waits at its start for Dispatch to report its native removal step on, for fan-out to own its partitions or for the context bucket's recovery records to date a retirement, 0 otherwise.", func() int64 {
-		if s.causeHolds(servingHubCheck) {
-			return s.startWaiting.Load()
+	s.registry.NewGaugeFunc(StartWaitingSeries, "1 while the replica's hub check passes, it has read no bad confirmation record, and it waits at its start for Dispatch's native removal step or fan-out's partition ownership, 0 otherwise.", func() int64 {
+		s.confirmation.mu.Lock()
+		bad := s.confirmation.formBad
+		s.confirmation.mu.Unlock()
+		if bad || !s.causeHolds(servingHubCheck) {
+			return 0
 		}
-		return 0
+		return s.startWaiting.Load()
 	})
 	s.registry.NewGaugeFunc("envoy_catchup_requests_in_flight", "Catch-up requests whose handler runs now.", s.inFlight.Load)
 	s.registry.NewGaugeFunc("envoy_catchup_active_readers", "Catch-up requests this replica runs now, at most 32.", s.activeReaders.Load)

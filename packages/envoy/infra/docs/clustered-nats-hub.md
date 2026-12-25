@@ -250,8 +250,8 @@ input:
   listener's is refused, an empty `identity`, one that the role chain's builder refuses, as `envoy-catchup` does at its start, or one that no `BROKER_NATS_SERVICES` entry can name, since it holds `/` or `=` or is `-`, a `contextCap` below 2 or above 64, a
   `readBound`, `maxQueueAge` or `responseThreshold` that is not a Go duration of at least
   `1s`, a `pageBytes` below 1, a `landingWait` below `1ms`, above `10s` (the component renders no request time, and the program refuses a landing wait that, beside the stored read's 30-second wait, passes the request time's 40-second default) or not a Go duration, a sender limit refused as the listener's is, a `senderMessageBurst` that refills in more than 1,000,000,000 seconds,
-  and a `dispatchHealthUrl` that is not an absolute http or https URL with a host and no user,
-  which the refusal does not quote;
+  and a `dispatchHealthUrl` that is not an absolute http or https URL with a nonempty hostname and no user,
+  or whose port is outside 1 to 65535, which the refusal does not quote;
 - no `users` without a session listener, and a user refused as
   [The hub's users](nats-hub.md#the-hubs-users) lists, a user whose machine id gives the
   session listener's durable among them, with a seed or with `natsAudience`; a listener with a seed

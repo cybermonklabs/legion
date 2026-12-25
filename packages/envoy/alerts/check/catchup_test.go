@@ -231,7 +231,7 @@ func TestTheAbsenceJoinCheckReadsNestedOperandsAndIgnoresScalars(t *testing.T) {
 // match on absence joins the Deployment of catch-up's own name, whatever its replicas.
 func TestTheStackCheckRequiresExactSelectorsAndTheCatchupDeployment(t *testing.T) {
 	t.Parallel()
-	const peer = `max((max(max_over_time(envoy_catchup_notifications_peer_inactive_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}[60s])) > 60 or absent_over_time(envoy_catchup_notifications_peer_inactive_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}[60s])) and on () kube_deployment_spec_replicas{project_id="test-project",cluster="test-cluster",namespace="test-namespace",deployment="test-catchup"})`
+	const peer = `max((max(max_over_time(envoy_catchup_notifications_peer_inactive_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}[60s])) > 60 or time() - max(envoy_catchup_notifications_peer_last_read_timestamp_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}) > 60 or absent_over_time(envoy_catchup_notifications_peer_inactive_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}[60s])) and on () kube_deployment_spec_replicas{project_id="test-project",cluster="test-cluster",namespace="test-namespace",deployment="test-catchup"})`
 	for _, row := range []struct {
 		name, expr string
 		refused    bool

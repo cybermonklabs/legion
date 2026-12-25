@@ -60,7 +60,7 @@ var malformed = map[string][]string{
 	bus.SenderMessageBurstEnvVar:      {"0", "-3", "burst"},
 	catchup.LandingWaitSetting:        {"", "0s", "-1s", "soon", pastEveryWindow},
 	catchup.RequestTimeSetting:        {"", "0s", "-1s", "soon", "29s", "39s", "61s", pastEveryWindow},
-	catchup.DispatchHealthURLSetting:  {"", "dispatch.internal.example:8766/healthz", "ftp://dispatch.internal.example/healthz", "http:///healthz", credentialHealthURL},
+	catchup.DispatchHealthURLSetting:  {"", "dispatch.internal.example:8766/healthz", "ftp://dispatch.internal.example/healthz", "http:///healthz", "http://:8766/healthz", "http://dispatch.internal.example:0/healthz", "http://dispatch.internal.example:65536/healthz", credentialHealthURL},
 	catchup.FollowsRateSetting:        {"0", "-1", "two"},
 }
 

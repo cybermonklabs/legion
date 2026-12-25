@@ -406,6 +406,9 @@ func TestACatchupDispatchHealthUrlThatIsNotAnHTTPURLIsRefusedByName(t *testing.T
 		refusal("an ftp URL", "ftp://x"),
 		refusal("a relative path", "/healthz"),
 		refusal("a URL with no host", "http:///healthz"),
+		refusal("a URL with an empty hostname", "http://:8766/healthz"),
+		refusal("a URL with port zero", "http://example-dispatch:0/healthz"),
+		refusal("a URL with a port above 65535", "https://example-dispatch:65536/healthz"),
 		refusal("a URL with a user", withUser),
 	})
 	args := clusteredArgs()

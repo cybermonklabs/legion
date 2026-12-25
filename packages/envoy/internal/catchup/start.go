@@ -26,8 +26,8 @@ type PartitionOwnership interface {
 }
 
 const (
-	// StartWaitingSeries is 1 while the replica waits at its start for a fact its start check
-	// reads, and 0 otherwise.
+	// StartWaitingSeries is 1 while the hub check passes, no bad confirmation record was read,
+	// and the replica waits at its start for Dispatch's step or fan-out's ownership, and 0 otherwise.
 	StartWaitingSeries = "envoy_catchup_start_waiting"
 	// startCheckEvery is how often the start check reads every fact again while the replica waits:
 	// neither Dispatch's turn-on, fan-out's ownership nor a restore of the bucket announces itself
@@ -126,17 +126,20 @@ func (o *fanoutOwnership) Owned(ctx context.Context) (bool, string) {
 }
 
 // startCheck reads Dispatch's step, fan-out's ownership and the bucket's recovery records once,
-// each of them each time, and reports whether every one lets the replica serve. While one does not,
-// envoy_catchup_start_waiting is 1 and a line names each fact that fails.
+// each of them each time, and reports whether every one lets the replica serve. Only a wait for
+// Dispatch's step or fan-out's ownership suppresses the no-slot alert.
 func (s *Service) startCheck(ctx context.Context) bool {
 	on, whyStep := s.step.StepOn(ctx)
 	owned, whyOwned := s.ownership.Owned(ctx)
 	oldForm, err := s.unservedOldFormRecord(ctx)
-	if on && owned && oldForm == "" && err == nil {
+	if !on || !owned {
+		s.startWaiting.Store(1)
+	} else {
 		s.startWaiting.Store(0)
+	}
+	if on && owned && oldForm == "" && err == nil {
 		return true
 	}
-	s.startWaiting.Store(1)
 	if !on {
 		s.logger.Warn("catch-up waits at its start: Dispatch does not report the native removal step on", "fact", factDispatchStep, "reason", whyStep)
 	}

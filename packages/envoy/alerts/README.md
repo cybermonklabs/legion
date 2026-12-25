@@ -91,6 +91,7 @@ For each rule it gives an input past the production threshold, whose alert fires
 Each catch-up rule also has three stack cases, with the broker's counter at 0 in each: the listener's Deployment alone, catch-up's series in another namespace, and catch-up's series and Deployment under another `project_id`; no catch-up rule fires in any of them.
 The session-hold rule stays silent with a hold at 901 seconds in another namespace, cluster or project beside the stack's own at 600, and fires at 901 with no catch-up Deployment.
 The peer rule, the one catch-up rule that can match on absence, fires with catch-up's Deployment present and its gauge absent, present only in another namespace or project, or at 0 replicas, and stays silent with the Deployment only in another namespace.
+Its stale-read cases repeat a healthy inactivity value while the last-read timestamp stands still: 60 seconds is quiet, 61 seconds fires, and one replica that keeps reading prevents that alert.
 The missing-key rule fires on a gauge held at 1 for 15 minutes, past the 10-minute range of the longest increase rule, and resolves when it falls to 0; it fires with two replicas' gauges at 1 and 0; a count of the holding-latch case on one of two replicas fires it with both gauges at 0 and is resolved 5 minutes after the count; and a count of a refused case resolves when the gauge falls a minute later, while the missing-key counter's rise still stands in a 5-minute range.
 A group shows where its input stands with a `promql_expr_test` of the expression the rule compares with its threshold, at the evaluation its `alert_rule_test` names: refusals of one cause at 110 and at 100, a session without its consumer at 1 and at 0, `lost` and `repair` restarts that sum to 6 and to 5 beside far more `redeliver` restarts, overdue messages at 2 and at 0, and a last send 150 s and 120 s old.
 Each alert that fires is listed at the evaluation it fires at, and an empty alert list at each evaluation before it.
@@ -173,9 +174,9 @@ Restore slot ownership or the failing dependency before increasing load.
 
 ### envoy_catchup_no_slot
 
-No replica has held a slot for one minute, and at least one replica is not waiting at its start.
+No replica has held a slot for one minute, unless every replica waits for Dispatch's step or fan-out's ownership with a passing hub check and no bad confirmation record read.
 Read `envoy_catchup_slots_held` and `envoy_catchup_start_waiting` on every replica.
-All replicas waiting at start is suppressed; one waiting replica does not suppress stopped or hub-refused replicas.
+Only those two start waits suppress the alert; a wait on recovery records, a failed recovery read or a bad confirmation record does not.
 Inspect hub-check verdicts, the pinned connection, lease renewals and the start checks for Dispatch's native removal step, fan-out ownership and the context bucket's recovery records.
 Repair the refusing dependency or restore serving replicas; do not mark a hub refusal as a start wait.
 
@@ -256,8 +257,11 @@ cipherd's `iat` policy is in cipherd's own project, so its operators, not catch-
 
 ### envoy_catchup_peer_inactive
 
-The largest ENVOY_NOTIFICATIONS peer inactivity exceeded 60 seconds, or the gauge has no sample in its 60-second range.
+The largest ENVOY_NOTIFICATIONS peer inactivity exceeded 60 seconds, no replica has completed a successful leader read for more than 60 seconds, or the inactivity gauge has no sample in its 60-second range.
 The rule is enabled by catch-up Deployment presence, including at zero replicas.
+Read `envoy_catchup_notifications_peer_inactive_seconds` beside `envoy_catchup_notifications_peer_last_read_timestamp_seconds`.
+The timestamp changes only on a successful leader read; repeated scrapes of a cached number do not advance it.
+The rule takes the newest read timestamp over all replicas, so one replica that still reads prevents a stale-read alert.
 Check each peer's process and node, raft connectivity, leader STREAM.INFO reads and catch-up's scrape path.
 Restore peer progress or the observation path; a cached scrape must not be mistaken for a fresh leader read.
 

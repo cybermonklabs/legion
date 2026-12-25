@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Catch-up refuses `ENVOY_CATCHUP_DISPATCH_HEALTH_URL` with an empty hostname or a port outside
+  1 to 65535 before startup. The clustered hub refuses the same values of
+  `catchup.dispatchHealthUrl` before rendering resources. Refusals name the setting or input
+  without printing the URL.
+time: 2026-12-25T17:15:02Z
+custom:
+  Issue: INFRA-8632

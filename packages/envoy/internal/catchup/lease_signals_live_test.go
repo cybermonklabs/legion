@@ -87,7 +87,8 @@ func TestThePeerInactiveGaugePassesFifteenWhenAPeerStops(t *testing.T) {
 	testwait.Until(t, "the first peer sample to reach /metrics", func() (string, bool) {
 		text := metricsText(t, service)
 		_, ok := metricSample(text, catchup.PeerInactiveSeries)
-		return text, ok
+		_, hasRead := metricSample(text, catchup.PeerLastReadSeries)
+		return text, ok && hasRead
 	})
 	resume := cluster.PauseMemberProcess(t, member)
 	defer resume()

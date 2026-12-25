@@ -229,7 +229,11 @@ func (d *firstDeployRow) waiting(fact string) {
 	d.waitFact(fact, 2)
 	d.neither()
 	d.noMarker()
-	d.gauge(1)
+	want := 1
+	if fact == catchup.FactBucketRecovery {
+		want = 0
+	}
+	d.gauge(want)
 	for _, path := range []string{"/healthz", "/readyz"} {
 		code, body := d.get(path)
 		var health listenerwire.Health
