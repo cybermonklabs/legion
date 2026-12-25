@@ -328,7 +328,7 @@ func TestStagingCollectsOneJobBazelEvidence(t *testing.T) {
 				if !strings.Contains(strings.Join(out.failures, "\n"), "required job ci ("+oneJobFixtureID+") completed with failure") {
 					t.Errorf("failures = %q, want the failed ci job", out.failures)
 				}
-			} else if !strings.Contains(strings.Join(out.failures, "\n"), "missing job") {
+			} else if !strings.Contains(strings.Join(out.failures, "\n"), "not exactly one job ci") {
 				t.Errorf("failures = %q, want a missing verdict", out.failures)
 			}
 			if tc.unknown != "" && !strings.Contains(strings.Join(out.unknown, "\n"), tc.unknown) {
@@ -551,18 +551,12 @@ func TestGoalRejectsOneJobEvidenceReplacedDuringRead(t *testing.T) {
 	}
 }
 
-func TestStagingRetainsLegEvidenceWhenCIOKIsPresent(t *testing.T) {
+func TestStagingTakesNoVerdictFromCIOKBesideCI(t *testing.T) {
 	r := readFixture[stagingRecord](t, "staging", "synthetic-pass")
-	r.Jobs = append(r.Jobs, job{ID: 333, Name: "ci", Status: "completed", Conclusion: "success"})
-	for i := range r.Jobs {
-		if r.Jobs[i].Name == "ci-ok" {
-			r.Jobs[i].Conclusion = "failure"
-		}
-	}
-	r.Caches["bazel-bep"] = stagingCache{}
+	r.Jobs = append(r.Jobs, job{ID: 333, Name: "ci-ok", Status: "completed", Conclusion: "success"})
 	out := checkStaging(&r, options{})
-	if len(out.unknown) != 0 || len(out.failures) != 1 || !strings.Contains(out.failures[0], "required job ci-ok") {
-		t.Fatalf("failures = %q, unknown = %q; want only the ci-ok failure with the leg evidence readable", out.failures, out.unknown)
+	if len(out.unknown) != 0 || len(out.failures) != 1 || !strings.Contains(out.failures[0], "not exactly one job ci") {
+		t.Fatalf("failures = %q, unknown = %q; want only the refusal of a run whose jobs are not one ci", out.failures, out.unknown)
 	}
 }
 

@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"regexp"
 	"sort"
-	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/cievidence"
@@ -34,8 +33,6 @@ func checkBotActor(out *result, subject string, actor *runActor) bool {
 	return false
 }
 
-const cacheArtifact = "bazel-bep-"
-
 func runVerdictJob(jobs []job) string {
 	for _, j := range jobs {
 		if j.Name == mergebot.CIOKCheck {
@@ -45,11 +42,8 @@ func runVerdictJob(jobs []job) string {
 	return mergebot.VerdictJobName(false, len(jobs) == 1 && jobs[0].Name == mergebot.CICheck)
 }
 
-func stagingCacheMatches(name string, singleJob bool) bool {
-	if singleJob {
-		return name == runner.BazelBEPArtifact
-	}
-	return strings.HasPrefix(name, cacheArtifact)
+func stagingCacheMatches(name string) bool {
+	return name == runner.BazelBEPArtifact
 }
 
 func collectStaging(ctx context.Context, c *apiClient, o options, r *stagingRecord) error {
@@ -97,7 +91,7 @@ func collectStaging(ctx context.Context, c *apiClient, o options, r *stagingReco
 	r.Caches = map[string]stagingCache{}
 	singleJob := runVerdictJob(r.Jobs) == mergebot.CICheck
 	for _, a := range artifacts {
-		if !stagingCacheMatches(a.Name, singleJob) {
+		if !singleJob || !stagingCacheMatches(a.Name) {
 			continue
 		}
 		if _, duplicate := r.Caches[a.Name]; duplicate {
@@ -160,61 +154,39 @@ func checkStaging(r *stagingRecord, o options) result {
 			out.unread("run has duplicate job %s", j.Name)
 		}
 		present[j.Name] = j
-		switch j.Name {
-		case "pr-title", "ci-ok (dispatch)", "private-names (dispatch)", "ci-ok (staging)", "private-names (staging)":
-			out.fail("job %s is not a job of the merge bot's push run", j.Name)
-		}
 	}
-	verdict := runVerdictJob(r.Jobs)
-	if verdict == "" {
-		verdict = mergebot.CIOKCheck
-	}
-	j, ok := present[verdict]
-	if !ok {
-		out.fail("missing job %s", verdict)
+	verdict := mergebot.CICheck
+	j := present[verdict]
+	if runVerdictJob(r.Jobs) != verdict {
+		out.fail("the run's jobs are not exactly one job %s, the one job whose verdict the merge bot takes", verdict)
 	} else if j.Status != "completed" || j.Conclusion == "" {
 		out.unread("required job %s (%d) is not completed with a conclusion", j.Name, j.ID)
 	} else if cievidence.Conclusion(j.Conclusion).Class() != cievidence.ClassPass {
 		out.fail("required job %s (%d) completed with %s, not success", j.Name, j.ID, j.Conclusion)
 	}
-	singleJob := verdict == mergebot.CICheck
-	artifactKind := cacheArtifact
-	if singleJob {
-		artifactKind = runner.BazelBEPArtifact
-	}
 	names := make([]string, 0, len(r.Caches))
 	for name := range r.Caches {
-		if stagingCacheMatches(name, singleJob) {
+		if stagingCacheMatches(name) {
 			names = append(names, name)
 		}
 	}
-	if singleJob && len(names) == 0 {
-		out.unread("run %d uploaded no %s artifact, so its native cache use is unread", r.Run.ID, artifactKind)
-	} else if len(names) == 0 {
-		out.unread("run %d uploaded no %s<job>-<leg> artifact, so its native cache use is unread", r.Run.ID, cacheArtifact)
+	if len(names) == 0 {
+		out.unread("run %d uploaded no %s artifact, so its native cache use is unread", r.Run.ID, runner.BazelBEPArtifact)
 	}
 	if r.LatestAttempt != 1 {
-		out.unread("run %d's latest attempt is %d, so its %s artifacts may be a later attempt's", r.Run.ID, r.LatestAttempt, artifactKind)
+		out.unread("run %d's latest attempt is %d, so its %s artifact may be a later attempt's", r.Run.ID, r.LatestAttempt, runner.BazelBEPArtifact)
 	}
 	sort.Strings(names)
-	tested := 0
 	for _, name := range names {
 		evidence := r.Caches[name]
 		identity := evidence.Identity
 		if identity.RunID != r.Run.ID || r.Run.HeadSHA == "" || identity.HeadSHA != r.Run.HeadSHA {
 			out.unread("artifact %s is not this run's: run %d head %q", name, identity.RunID, identity.HeadSHA)
 		}
-		if singleJob && (evidence.EmptyPart || len(evidence.Invocations) != 1 || !evidence.Invocations[0].BEPComplete) {
+		if len(evidence.Invocations) != 1 || !evidence.Invocations[0].BEPComplete {
 			out.unread("artifact %s has incomplete Bazel invocation evidence", name)
 		}
-		if evidence.EmptyPart && len(evidence.Invocations) == 0 {
-			continue
-		}
-		tested++
 		checkNativeCache(name, evidence.Invocations, &out)
-	}
-	if !singleJob && len(names) > 0 && tested == 0 {
-		out.unread("run %d's %s artifacts are all empty legs, so its native cache use is unread", r.Run.ID, cacheArtifact)
 	}
 	return out
 }

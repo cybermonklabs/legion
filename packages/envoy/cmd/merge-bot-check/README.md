@@ -27,13 +27,11 @@ Both help forms accept `-h` and exit successfully without reading an API.
   The check reads attempt 1 only. The run's `actor` and attempt 1's `triggering_actor` must each be App
   5341240's bot user, `legion-implementer[bot]` with id 343353655, by login and id: any other
   identity fails, and a missing or unreadable one gives UNKNOWN. The run and its verdict job
-  must pass. If the run has `ci-ok`, that job decides the verdict. Otherwise the run must
-  have exactly one job, `ci`. A `pr-title` job or a verdict job with a `(dispatch)` or
-  `(staging)` suffix fails the check.
-  For a one-job run, the check reads the root `bep.json` in `bazel-bep`. It does not read
-  `build.json` or test logs. For a run with `ci-ok`, it reads each `bazel-bep-<job>-<leg>`
-  artifact's `ordinary/bep.json` or `empty-part` marker. Each artifact must name this run
-  and head, and the run must have no later attempt that could replace the evidence.
+  must pass. The run must have exactly one job, `ci`, which decides the verdict: a run of the old
+  split workflow, whose verdict was `ci-ok`, or any other job beside `ci`, fails the check.
+  The check reads the root `bep.json` in the run's `bazel-bep` artifact. It does not read
+  `build.json` or test logs. The artifact must name this run and head, and the run must have no
+  later attempt that could replace the evidence.
   Missing, incomplete or replaced evidence gives UNKNOWN. Each Bazel invocation must name
   a remote cache and enable `--remote_upload_local_results`. Disabled cache reads or test-result
   reuse fail the check. The record keeps only the cache endpoint's scheme and host.
