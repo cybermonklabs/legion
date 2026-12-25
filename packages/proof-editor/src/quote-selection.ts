@@ -15,5 +15,13 @@ export function documentQuoteRange(editor: HTMLElement): Range | undefined {
   ) {
     return undefined;
   }
+  const excluded = "[data-quote-skip]";
+  if (startHost.closest(excluded) !== null || endHost.closest(excluded) !== null) return undefined;
+  const common = range.commonAncestorContainer;
+  if (common instanceof Element) {
+    for (const control of common.querySelectorAll(excluded)) {
+      if (range.intersectsNode(control)) return undefined;
+    }
+  }
   return range;
 }

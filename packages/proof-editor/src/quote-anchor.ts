@@ -1,4 +1,5 @@
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
+import { blockIdOf, textblockWithId } from "./editor/schema/block-ids";
 
 export interface QuoteAnchor {
   readonly occurrence: number;
@@ -61,4 +62,27 @@ export function quoteAnchor(
     occurrence += 1;
   }
   return { occurrence, quote };
+}
+
+export function quoteAnchorInLiveDocument(
+  saved: ProseMirrorNode,
+  live: ProseMirrorNode,
+  from: number,
+  to: number
+): QuoteAnchor | undefined {
+  const endpoints = [from, to].map((pos) => {
+    const { parent, parentOffset } = saved.resolve(pos);
+    const id = blockIdOf(parent);
+    if (id === null || !parent.isTextblock) return undefined;
+    const match = textblockWithId(live, id);
+    if (match === null || parent.content.size !== match.block.content.size) return undefined;
+    const blockText = parent.textBetween(0, parent.content.size, "", "\uFFFC");
+    const liveText = match.block.textBetween(0, match.block.content.size, "", "\uFFFC");
+    return blockText === liveText ? match.base + parentOffset : undefined;
+  });
+  const [start, end] = endpoints;
+  if (start === undefined || end === undefined || start >= end) return undefined;
+  const original = quoteAnchor(saved, from, to);
+  const relocated = quoteAnchor(live, start, end);
+  return original?.quote === relocated?.quote ? relocated : undefined;
 }

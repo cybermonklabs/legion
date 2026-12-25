@@ -5,7 +5,7 @@ import type { MarkRange } from "proof-sdk-upstream/src/editor/plugins/marks";
 import { comment, suggestReplace } from "proof-sdk-upstream/src/editor/plugins/marks";
 import type { RecordMarkPlacement, SelectionBarActionKind } from "./dispatch-marks";
 import { createAskMark } from "./dispatch-marks";
-import { blockIdOf } from "./editor/schema/block-ids";
+import { blockIdOf, textblockWithId } from "./editor/schema/block-ids";
 
 const MARK_TYPE_FOR_KIND: Record<SelectionBarActionKind, string> = {
   ask: "dispatchAsk",
@@ -218,20 +218,6 @@ function positionIn(blocks: readonly TextBlock[], at: number): number {
   return block.base + Math.min(at - block.at, block.length);
 }
 
-export function blockWithId(
-  doc: ProseMirrorNode,
-  blockId: string
-): { base: number; block: ProseMirrorNode } | null {
-  let found: { base: number; block: ProseMirrorNode } | null = null;
-  doc.descendants((node, pos) => {
-    if (found !== null || !node.isBlock) return false;
-    if (!node.isTextblock) return true;
-    if (blockIdOf(node) === blockId) found = { base: pos + 1, block: node };
-    return false;
-  });
-  return found;
-}
-
 export function placementOf(
   doc: ProseMirrorNode,
   range: MarkRange,
@@ -274,7 +260,7 @@ function remarkRange(
   const block =
     placement === null || placement.blockId === null
       ? null
-      : blockWithId(state.doc, placement.blockId);
+      : textblockWithId(state.doc, placement.blockId);
   if (block !== null) {
     const blockText = textOf(block.block);
     const readings = readingsOf(blockText, quote, surroundings, [
