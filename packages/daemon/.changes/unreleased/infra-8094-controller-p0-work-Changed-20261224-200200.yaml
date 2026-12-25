@@ -2,7 +2,9 @@ kind: Changed
 body: |-
     `TestRigLaunch`'s answer for a controller holds `start`, the daemon's own `ControllerStartMessage`,
     which the skill-scenario rig sends its controller as the daemon's shim does once the claim is
-    ready.
+    ready. `rig_launch_e2e_test` runs `TestRigLaunch` of the package's `e2e`-tagged test binary
+    (`rig_binary`) as the rig's label-texts.sh runs it, since the rig only compiles that binary for a
+    scenario whose runs read no world texts.
 time: 2026-12-24T20:02:00Z
 custom:
     Issue: infra-8094-controller-p0-work

@@ -73,8 +73,8 @@ _SUITE_GO = [
 
 _LANES_BEFORE = "git -c user.name=copy -c user.email=copy@localhost commit -q --no-verify -m 'the copy'"
 
-# The copy's index holds object ids alone (git_index = "ids"), so its commit is made from them with
-# no blob written: the rig reads only that commit's id and a clean status, never a file through git.
+# Writing each file's blob costs time in proportion to the copy, and the rig reads only this
+# commit's id and a clean status, never a file through git, so the commit is made with no blob.
 _IDS_BEFORE = "git update-ref HEAD \"$(git -c user.name=copy -c user.email=copy@localhost commit-tree -m 'the copy' \"$(git write-tree --missing-ok)\")\""
 
 _JUDGE_DOCKER_TESTS = ["scripts/skill-scenarios/rig-judge-omp.test.ts"]
@@ -135,9 +135,9 @@ _GO_TOOLS = ["go"] + _PLUGIN_TOOLS
 # Each controller-p0 case copies only what its run reads or lists, not the whole rig's data: the
 # copy, its git index and the rig's tree keys each cost time in proportion to the files. A directory
 # a program lists keeps every file directly in it, since a listing can decide what a test checks.
-# controller-p0-inputs.test.ts fails by name on a file a case reaches that its data lacks, and on a
-# listed directory that is absent: of a listed directory it checks only that it is present, since
-# the glob that holds it here takes its files by construction.
+# controller-p0-inputs.test.ts fails by name on a path its walk or its declared reads reach that a
+# case's data lacks. Of a listed directory it checks that it is present and, where the data names
+# the directory's files one by one rather than by a glob, that each of those files is.
 _CONTROLLER_P0_DATA = _SCENARIO_DATA + _CONTROLLER_P0_TESTS + glob(
     [
         "agents/*",

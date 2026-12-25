@@ -466,9 +466,11 @@
 #   SKILL_SCENARIOS_PREBUILT_LOOPBACKHOST
 #                                 absolute executable paths for this checkout; historical
 #                                 Dispatch checkouts still build their own server
-#   SKILL_SCENARIOS_REQUIRE_PREBUILT  1 refuses host Go builds for the current checkout when its
-#                                 prebuilt is missing or its tree changed; historical checkouts
-#                                 still build their own code
+#   SKILL_SCENARIOS_REQUIRE_PREBUILT  1 refuses host Go builds and plugin packs for the current
+#                                 checkout when its prebuilt programs or
+#                                 SKILL_SCENARIOS_PREBUILT_PLUGINS are missing or its tree changed,
+#                                 and fails the rig when that tree changes while it runs; historical
+#                                 checkouts still build their own code
 #   SKILL_SCENARIOS_SOURCE_FEATURES  the original source head's feature record, which
 #                                 `source-features` writes before any control's tree exists: it
 #                                 alone decides every arm's sets (owner-cases.ts ownerCasesSet),
@@ -1471,12 +1473,21 @@ start_listener() {
   await_start listener "$listener_pid" "${SKILL_SCENARIOS_TIMEOUT:-1500}" "the Envoy listener to answer /v1/sessions" listener_answers
 }
 
-# Under SKILL_SCENARIOS_REQUIRE_PREBUILT the checkout is the test's copy, which nothing changes while
-# the rig runs, so each rig process keys its tree once, and label-texts.sh takes that key too.
+# Under SKILL_SCENARIOS_REQUIRE_PREBUILT the checkout is the test's copy, so each rig process keys
+# its tree once, and label-texts.sh takes that key too. That key stands for the tree only if nothing
+# changes the copy while the rig runs, so the rig reads it again as it ends.
 prebuilt_tree_key() {
   [ "${SKILL_SCENARIOS_REQUIRE_PREBUILT:-}" = 1 ] || return 0
   RIG_TEXTS_TREE_KEY=$(bash "$root/packages/pi-legion/scripts/skill-scenarios/label-texts.sh" key "$root") || exit 1
   export RIG_TEXTS_TREE_KEY
+}
+
+prebuilt_tree_unchanged() {
+  [ "${SKILL_SCENARIOS_REQUIRE_PREBUILT:-}" = 1 ] || return 0
+  local key
+  key=$(bash "$root/packages/pi-legion/scripts/skill-scenarios/label-texts.sh" key "$root") || exit 1
+  [ "$key" = "$RIG_TEXTS_TREE_KEY" ] ||
+    fail "the checkout changed while the rig ran: its tree key was $RIG_TEXTS_TREE_KEY when the rig started and is $key as it ends"
 }
 
 current_prebuilt() {
@@ -4372,27 +4383,33 @@ cmd_batch() {
   wait "$runs_pid"
 }
 
-prebuilt_tree_key
-case "${1:-}" in
-profile) shift && cmd_profile "$@" ;;
-live-read) shift && cmd_live_read "$@" ;;
-batch) shift && cmd_batch "$@" ;;
-batch-scored) shift && cmd_batch_scored "$@" ;;
-source-features) shift && cmd_source_features "$@" ;;
-restore-stored) shift && cmd_restore_stored "$@" ;;
-check-stored) shift && cmd_check_stored "$@" ;;
-run) shift && cmd_run "$@" ;;
-score) shift && cmd_score "$@" ;;
-rows) shift && cmd_rows "$@" ;;
-cell) shift && cmd_cell "$@" ;;
-forward-cell) shift && cmd_forward_cell "$@" ;;
-evidence) shift && cmd_evidence "$@" ;;
-label-tree) shift && cmd_label_tree "$@" ;;
-unpatch-holds) shift && cmd_unpatch_holds "$@" ;;
-plans-capture) shift && cmd_plans_capture "$@" ;;
-judge) shift && cmd_judge "$@" ;;
-judge-omp) shift && cmd_judge_omp "$@" ;;
-judge-image) shift && cmd_judge_image "$@" ;;
-owner-cases-session) shift && cmd_owner_cases_session "$@" ;;
-*) sed -n '2,/^set -euo/p' "${BASH_SOURCE[0]}" | sed '$d' | sed 's/^# \{0,1\}//' && exit 2 ;;
-esac; exit
+rig_main() {
+  prebuilt_tree_key
+  case "${1:-}" in
+  profile) shift && cmd_profile "$@" ;;
+  live-read) shift && cmd_live_read "$@" ;;
+  batch) shift && cmd_batch "$@" ;;
+  batch-scored) shift && cmd_batch_scored "$@" ;;
+  source-features) shift && cmd_source_features "$@" ;;
+  restore-stored) shift && cmd_restore_stored "$@" ;;
+  check-stored) shift && cmd_check_stored "$@" ;;
+  run) shift && cmd_run "$@" ;;
+  score) shift && cmd_score "$@" ;;
+  rows) shift && cmd_rows "$@" ;;
+  cell) shift && cmd_cell "$@" ;;
+  forward-cell) shift && cmd_forward_cell "$@" ;;
+  evidence) shift && cmd_evidence "$@" ;;
+  label-tree) shift && cmd_label_tree "$@" ;;
+  unpatch-holds) shift && cmd_unpatch_holds "$@" ;;
+  plans-capture) shift && cmd_plans_capture "$@" ;;
+  judge) shift && cmd_judge "$@" ;;
+  judge-omp) shift && cmd_judge_omp "$@" ;;
+  judge-image) shift && cmd_judge_image "$@" ;;
+  owner-cases-session) shift && cmd_owner_cases_session "$@" ;;
+  *) sed -n '2,/^set -euo/p' "${BASH_SOURCE[0]}" | sed '$d' | sed 's/^# \{0,1\}//' && exit 2 ;;
+  esac
+  prebuilt_tree_unchanged
+}
+
+rig_main "$@"
+exit

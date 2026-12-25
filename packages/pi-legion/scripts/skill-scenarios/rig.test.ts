@@ -681,6 +681,36 @@ test("a rig process that requires prebuilt programs keys its tree once, and one 
   expect(checks("")).toEqual({ code: 0, stdout: "prebuilt\n".repeat(3), stderr: "", scans: 3 });
 });
 
+test("a rig process that keys its tree once reads the key again as it ends, and fails naming both keys when the checkout changed", () => {
+  const current = path.join(freshDir("rig-tree-key-end"), "current");
+  const entry = path.join(current, "packages/pi-legion/scripts/skill-scenarios");
+  mkdirSync(entry, { recursive: true });
+  const keys = path.join(current, "key");
+  writeFileSync(path.join(entry, "label-texts.sh"), `cat ${JSON.stringify(keys)}\n`);
+  const run = (require: string, planted: boolean) => {
+    writeFileSync(keys, "tree-one\n");
+    return bash(
+      [
+        "set -euo pipefail",
+        ...["fail", "prebuilt_tree_key", "prebuilt_tree_unchanged", "rig_main"].map(fn),
+        `cmd_run() { ${planted ? `echo tree-two >${JSON.stringify(keys)}; ` : ""}echo "ran $*"; }`,
+        "root=$1",
+        "rig_main run one",
+      ].join("\n"),
+      [realpathSync(current)],
+      { SKILL_SCENARIOS_REQUIRE_PREBUILT: require }
+    );
+  };
+  expect(run("1", false)).toEqual({ code: 0, stdout: "ran one\n", stderr: "" });
+  expect(run("1", true)).toEqual({
+    code: 1,
+    stdout: "ran one\n",
+    stderr:
+      "skill-scenarios: the checkout changed while the rig ran: its tree key was tree-one when the rig started and is tree-two as it ends\n",
+  });
+  expect(run("", true)).toEqual({ code: 0, stdout: "ran one\n", stderr: "" });
+});
+
 test("label-texts.sh takes the rig's key of the prebuilt checkout's tree, and its key verb reads the tree", () => {
   const label = freshDir("given-tree-key-label");
   const scripts = path.join(label, "packages/pi-legion/scripts/skill-scenarios");
@@ -2170,7 +2200,7 @@ describe("owner_launch", () => {
   });
 });
 
-function controllerLaunch(start: string | undefined) {
+function controllerLaunch(start: string | undefined, through: "launch" | "session") {
   const R = freshDir("controller-launch");
   const co = freshDir("controller-label");
   const work = freshDir("controller-work");
@@ -2181,13 +2211,21 @@ function controllerLaunch(start: string | undefined) {
     services,
     `ENVOY_URL=http://127.0.0.1:1\nENVOY_NATS_URL=${url}\nENVOY_TOKEN_FILE=/rig/envoy-token\n`
   );
+  const prompt = path.join(co, "controller.md");
+  writeFileSync(prompt, "The label's controller prompt.\n");
   const entry = path.join(co, "packages/pi-legion/scripts/skill-scenarios/label-texts.sh");
   mkdirSync(path.dirname(entry), { recursive: true });
   const startField = start === undefined ? "" : `, start: ${JSON.stringify(start)}`;
   writeFileSync(
     entry,
     '#!/usr/bin/env bash\n[ "$1" = launch ] || exit 1\nrm -f -- "$3"\n' +
-      `jq '{systemPromptFile: "/rig/controller.md", env: {ENVOY_NATS_URL: .natsUrls[0], LEGION_ROLE: "controller"}, published: []${startField}}' "$2" >"$3"\n`,
+      `jq '{systemPromptFile: ${JSON.stringify(prompt)}, env: {ENVOY_NATS_URL: .natsUrls[0], LEGION_ROLE: "controller"}, published: []${startField}}' "$2" >"$3"\n`,
+    { mode: 0o755 }
+  );
+  const bun = path.join(work, "bun");
+  writeFileSync(
+    bun,
+    `#!/bin/sh\ncase "$2" in */controller-p0-world-check.ts) exit 0 ;; esac\nexec ${JSON.stringify(process.execPath)} "$@"\n`,
     { mode: 0o755 }
   );
   mkdirSync(path.join(work, "profile/home"), { recursive: true });
@@ -2195,9 +2233,31 @@ function controllerLaunch(start: string | undefined) {
   mkdirSync(path.join(evidence, "logs"));
   const fixture = controllerFixture();
   writeFileSync(path.join(R, "fixture.json"), JSON.stringify(fixture));
+  writeFileSync(path.join(evidence, "logs/daemon.log"), "listening on http://127.0.0.1:3\n");
   writeFileSync(path.join(evidence, "logs/proxy.log"), "listening on http://127.0.0.1:2\n");
   const files = ["texts/launch-request.json", "texts/launch-answer.json", "pane.env"] as const;
   for (const file of files) writeFileSync(path.join(R, file), "previous\n", { mode: 0o644 });
+  const launch = [
+    "rpc_controller_start=''",
+    'base_env "$R/bin" "$R/tmp"',
+    'controller_launch "$R/fixture.json" http://127.0.0.1:3',
+    'printf "start sent from: %s\\n" "$rpc_controller_start"',
+  ];
+  // controller_session's own services, checks and run are stand-ins, so the start the run is
+  // given comes from controller_session and controller_launch alone.
+  const session = [
+    ...[
+      "start_listening",
+      "standins",
+      "pod_standins",
+      "route_scored_model",
+      "controller_plugin_inventory",
+      "capture_controller_envoy",
+      "seed_ts",
+    ].map((name) => `${name}() { :; }`),
+    'launch_rpc() { printf "start sent from: %s\\n" "$rpc_controller_start"; }',
+    'controller_session scored-run "$R/bin"',
+  ];
   const result = bash(
     [
       "umask 022",
@@ -2210,15 +2270,14 @@ function controllerLaunch(start: string | undefined) {
         "controller_launch_request",
         "controller_launch",
         "label_texts",
-        "launch_env"
+        "launch_env",
+        "controller_session"
       ),
       "R=$1 co=$2 work=$3 P=$3/profile services_env=$4 here=$5 pg_url=postgres://127.0.0.1:1/postgres profile=skills",
-      "evidence=$6 rpc_controller_start=''",
-      'base_env "$R/bin" "$R/tmp"',
-      'controller_launch "$R/fixture.json" http://127.0.0.1:3',
-      'printf "start sent from: %s\\n" "$rpc_controller_start"',
+      "evidence=$6 bun_bin=$7 dispatch_port=1",
+      ...(through === "launch" ? launch : session),
     ].join("\n"),
-    [R, co, work, services, scenarios, evidence],
+    [R, co, work, services, scenarios, evidence, bun],
     { USER: "rig" }
   );
   const read = (file: string) => readFileSync(path.join(R, file), "utf8");
@@ -2227,7 +2286,8 @@ function controllerLaunch(start: string | undefined) {
 
 test("controller-p0 T31: the launch names only the controller claim and kept tick, and restricts its request, answer and pane", () => {
   const { R, work, token, fixture, files, result, read } = controllerLaunch(
-    "Start as the label daemon says."
+    "Start as the label daemon says.",
+    "launch"
   );
   expect({ code: result.code, stderr: result.stderr.replaceAll(token, "<token>") }).toEqual({
     code: 0,
@@ -2260,7 +2320,7 @@ test("controller-p0 T31: the launch names only the controller claim and kept tic
 });
 
 test("controller-p0 T31: a launch answer with no start, from a label tree older than the controller's start, launches with no start sent", () => {
-  const { R, token, result, read } = controllerLaunch(undefined);
+  const { R, token, result, read } = controllerLaunch(undefined, "session");
   expect({
     code: result.code,
     stderr: result.stderr.replaceAll(token, "<token>"),

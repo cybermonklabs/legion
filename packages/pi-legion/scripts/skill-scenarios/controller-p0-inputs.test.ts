@@ -27,8 +27,9 @@ const BUN_LISTS =
   "a Bun process of the case: bun test, its resolver or the test's own code, which a trace cannot tell apart";
 
 // Directories a program of the case lists. A listing can decide what a test checks with no file
-// read, so each is in the data by a per-directory glob, which takes its files by construction; the
-// guard checks only that each is present.
+// read, so the data keeps every file directly in each. The guard checks that each is present; where
+// the data takes a directory's files by a glob, the glob holds them by construction, and where it
+// names them one by one, each is declared on its own (LISTED_FILES).
 const LISTED: readonly string[] = [
   "bazel/bun",
   "packages/cipher-client",
@@ -92,6 +93,31 @@ const ROOT_LISTED_FILES: readonly string[] = [
 const PLUGIN_LISTED_FILES: readonly string[] = [
   "packages/pi-legion/README.md",
   "packages/pi-legion/test-timings.json",
+];
+// For a listing these files need only be present: the guard checks that, and walks one only where
+// the case also reaches it by an import or a named path.
+const LISTED_FILES: readonly string[] = [
+  "bazel/bun/case-hook.ts",
+  "bazel/bun/runner.sh",
+  "packages/cipher-client/package.json",
+  "packages/cipher-client/tsconfig.json",
+  "packages/contracts/bunfig.toml",
+  "packages/contracts/package.json",
+  "packages/contracts/tsconfig.json",
+  "packages/dispatch/package.json",
+  "packages/dispatch/tsconfig.json",
+  "packages/envoy-client/bunfig.toml",
+  "packages/envoy-client/package.json",
+  "packages/envoy-client/tsconfig.json",
+  "packages/pi-shared/package.json",
+  "packages/pi-shared/tsconfig.json",
+  "packages/test-fixtures/package.json",
+  "packages/test-fixtures/tsconfig.json",
+  "scripts/bundled-dependencies.ts",
+  "scripts/daemon-contract.sh",
+  "scripts/package.json",
+  "scripts/pi-plugin-prepack.sh",
+  "scripts/third-party-notices.ts",
 ];
 
 // Files a case reads by a computed path, which no literal in its scripts or modules names, and the
@@ -157,6 +183,12 @@ const runfilesMissing = (exists: (relative: string) => boolean): Input[] =>
   Object.entries(RUNFILES)
     .filter(([file]) => !exists(file))
     .map(([file, by]) => ({ path: file, by, how: "declared" }));
+const listedFilesMissing = (exists: (relative: string) => boolean): Input[] =>
+  LISTED_FILES.filter((file) => !exists(file)).map((file) => ({
+    path: file,
+    by: `${BUN_LISTS}, listing ${path.dirname(file)}`,
+    how: "declared",
+  }));
 
 // Named paths the rig writes and never reads: it builds the Dispatch binary there when no prebuilt
 // one is given.
@@ -176,6 +208,7 @@ const inputs = labelInputs(root, roots, declared);
 const missing = [
   ...unwritten(inputs.missing),
   ...runfilesMissing((file) => existsSync(path.join(runfiles, file))),
+  ...listedFilesMissing((file) => existsSync(path.join(root, file))),
 ];
 
 test(`controller-p0 ${label}: every file the case reaches is in its data`, () => {
@@ -230,6 +263,15 @@ test("a planted removal of the runner's preload from the runfiles fails by its n
   const planted = "bazel/bun/case-caps.ts";
   expect(
     runfilesMissing((file) => file !== planted && existsSync(path.join(runfiles, file))).map(
+      (input) => input.path
+    )
+  ).toEqual([planted]);
+});
+
+test("a planted removal of a file the data names one by one in a listed directory fails by its name", () => {
+  const planted = "scripts/third-party-notices.ts";
+  expect(
+    listedFilesMissing((file) => file !== planted && existsSync(path.join(root, file))).map(
       (input) => input.path
     )
   ).toEqual([planted]);

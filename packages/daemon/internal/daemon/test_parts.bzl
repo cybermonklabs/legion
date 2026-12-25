@@ -2,7 +2,10 @@
 
 load("//bazel/bun:defs.bzl", "bun_output")
 load("//bazel/go:defs.bzl", "anchored", "go_case_cap", "go_tagged_inner", "go_test_part")
+load("//bazel/sh:defs.bzl", "deadline_test")
 load("//bazel/tools:defs.bzl", "with_tools_test")
+
+_CASE_ADAPTER = "@rules_go//go/tools/bzltestutil/caprunner"
 
 _PLUGIN_PACK = [
     "TestTheAgentModelCheckOnTheRealOhMyPi",
@@ -220,4 +223,24 @@ bun packages/claude-envoy/scripts/build.ts --out "$1/claude-envoy"
             "omp",
             "tmux",
         ],
+    )
+
+    rig_launch_caps = go_case_cap(
+        "rig_launch_e2e_test",
+        {},
+        ["//bazel/go:wrapper.sh", _CASE_ADAPTER],
+        None,
+    )
+    deadline_test(
+        name = "rig_launch_e2e_test",
+        size = "small",
+        src = "rig-launch-e2e-run.sh",
+        args = [
+            "$(rlocationpath :rig_binary)",
+            "$(rlocationpath %s)" % _CASE_ADAPTER,
+        ],
+        data = rig_launch_caps.data + [":rig_binary"],
+        deadline = 60,
+        env = rig_launch_caps.env,
+        tags = ["go-case-cap"],
     )
