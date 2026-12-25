@@ -530,10 +530,18 @@ func (h *heldRun) requireHeldPass(t *testing.T, ended time.Time) {
 func requireGaugeZero(t *testing.T, samples []Sample, from, to time.Time) time.Time {
 	t.Helper()
 	var zero time.Time
+	var count int
+	var least, greatest float64
 	for _, s := range samples {
 		if name, _ := seriesLabels(t, s.Series); name != turnon.PartitionLagSeries || s.At.Before(from) || !s.At.Before(to) {
 			continue
 		}
+		if count == 0 {
+			least, greatest = s.Value, s.Value
+		} else {
+			least, greatest = min(least, s.Value), max(greatest, s.Value)
+		}
+		count++
 		switch {
 		case s.Value == 0 && zero.IsZero():
 			zero = s.At
@@ -543,6 +551,7 @@ func requireGaugeZero(t *testing.T, samples []Sample, from, to time.Time) time.T
 		}
 	}
 	if zero.IsZero() {
+		t.Logf("%s samples between %s and %s: count=%d min=%g max=%g", turnon.PartitionLagSeries, from.Format(time.RFC3339Nano), to.Format(time.RFC3339Nano), count, least, greatest)
 		t.Fatalf("%s never read 0 between %s and %s", turnon.PartitionLagSeries, from.Format(time.RFC3339Nano), to.Format(time.RFC3339Nano))
 	}
 	return zero
@@ -562,6 +571,15 @@ func TestMarksVLongStop2(t *testing.T) {
 	h.restart(t, h.r.FanoutOptions(h.holder()))
 	h.awaitGate(t, "the restarted replica's gate to hold ends", false)
 	h.awaitCollected(t)
+	owner := h.f.Owner(0)
+	var read scan.OwedRead
+	var answered bool
+	if owner != nil {
+		read, answered = owner.LastOwedRead()
+	}
+	checkpoint, found := checkpointRecord(t, h.r, 0)
+	status, err := h.r.Ops.Leader(bus.Stream).StreamStatus(testnats.Context(t), bus.Stream, "")
+	t.Logf("before FreeMarks: owner=%p owed=%+v answered=%t checkpoint=%+v found=%t notifications=%+v error=%v", owner, read, answered, checkpoint, found, status, err)
 	h.r.FreeMarks(t, filler)
 	h.r.AwaitMarksOn(t, h.f)
 	h.requireHeldPass(t, time.Now())
