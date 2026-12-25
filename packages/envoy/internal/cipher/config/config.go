@@ -635,6 +635,9 @@ type Config struct {
 	// is signed, and the policy refuses such a secret value-malformed at its first read. Unset, no
 	// github-app-kms secret is bound and none is served.
 	KMSAppSecrets map[string]string
+	// BROKER_GOOGLE_SESSION_SECRETS binds each stored google-session secret to a
+	// full Cloud KMS key version. Unset, no google-session secret can sign.
+	GoogleSessionSecrets map[string]string
 	// BROKER_SLACK_CHAIN_KMS_KEY: the Cloud KMS CryptoKey that encrypts and decrypts Slack
 	// login chains. Unset, the broker refuses every slack-login mint.
 	SlackChainKMSKey string
@@ -3050,6 +3053,9 @@ func Load(getenv func(string) string) (Config, error) {
 		return Config{}, err
 	}
 	if cfg.KMSAppSecrets, err = parseKMSAppSecrets("BROKER_KMS_APP_SECRETS", getenv("BROKER_KMS_APP_SECRETS")); err != nil {
+		return Config{}, err
+	}
+	if cfg.GoogleSessionSecrets, err = parseKMSAppSecrets("BROKER_GOOGLE_SESSION_SECRETS", getenv("BROKER_GOOGLE_SESSION_SECRETS")); err != nil {
 		return Config{}, err
 	}
 	if cfg.SlackChainKMSKey = getenv("BROKER_SLACK_CHAIN_KMS_KEY"); cfg.SlackChainKMSKey != "" && !slackChainKeyName.MatchString(cfg.SlackChainKMSKey) {

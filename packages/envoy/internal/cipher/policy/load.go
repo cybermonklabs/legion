@@ -197,9 +197,7 @@ const (
 	// by anything but their lowercase sign-in email, or names a service the deployment does not
 	// register (ParseRequesters).
 	ReasonRequestersMalformed = "requesters-malformed"
-	// ReasonMaxGrantRequired: an admin secret, a google-service-account one or an
-	// anthropic-federation one sets no max-grant, or one longer than an hour (TagRules). Each
-	// releases a credential whose grant is reviewed while it is live, so it lasts an hour at most.
+	// ReasonMaxGrantRequired means the tag rules require a max-grant of an hour or less.
 	ReasonMaxGrantRequired = "max-grant-required"
 	// ReasonRequestersNotOwner: a google-service-account or anthropic-federation secret whose
 	// requesters are not its owner, once — for a person owner, no list, no entry naming the owner,
@@ -223,6 +221,8 @@ const (
 	// anthropic-federation, is agent tier (TagRules). Its token can be an organization
 	// administrator's, which a person approves each release of.
 	ReasonTypeHumanTier = "type-human-tier"
+	// ReasonTypeAgentTier means the secret's type is available at agent tier alone.
+	ReasonTypeAgentTier = "type-agent-tier"
 	// ReasonJudgeOutOfRange: the judge tag is not a whole number of seconds from 1 to
 	// MaxJudgeSeconds (ParseJudge): above the 900 seconds the model judge may grant, 0, signed,
 	// with a unit, or no number at all. A tag the broker cannot read as such a bound names no

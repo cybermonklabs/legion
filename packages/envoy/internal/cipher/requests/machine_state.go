@@ -704,6 +704,7 @@ type enrollmentRow struct {
 	// first issuer's, and for every other kind: a service's pod names its exchange entry's project
 	// only while that entry names this issuer (credentialProjects). Host is that credential's host.
 	Operator, Service, Subject, Issuer, Host *string
+	LauncherSubject                          *string
 	RuntimeID, Slot                          string
 	// SessionID is the Envoy session this enrollment recorded, empty for one that names none.
 	// It is read with the rest of the row, rather than looked up when a decision is logged, so
@@ -776,7 +777,11 @@ func (m *Machine) requesterFor(ctx context.Context, q querier, principal Session
 	if err != nil {
 		return policy.Requester{}, err
 	}
-	return facts.requester(policy.Requester{Operator: principal.Person, Service: principal.Service, Withheld: withheld, Restricted: e.Restricted}), nil
+	googleService, _ := m.googleSessionRuntime(e)
+	return facts.requester(policy.Requester{
+		Operator: principal.Person, Service: principal.Service, GoogleSessionService: googleService,
+		Withheld: withheld, Restricted: e.Restricted,
+	}), nil
 }
 
 // rosterMoved is a decision refused because its roster reading names another person than the
@@ -1190,6 +1195,9 @@ func (m *Machine) createDeciding(ctx context.Context, principal SessionPrincipal
 		if attempt == 1 {
 			if narrowing == nil {
 				if blocked, err = m.checkProfiles(ctx, principal, enr, scope, names, sorted, set, facts, obj.Reason, target, checkAlways); err != nil {
+					return Request{}, err
+				}
+				if err := m.checkGoogleSessionGrants(ctx, principal, enr, names, set, facts, obj.Reason); err != nil {
 					return Request{}, err
 				}
 			}
@@ -3588,10 +3596,10 @@ func (m *Machine) RevokeGrant(ctx context.Context, grantID, enrollmentID string,
 // The row carries the one roster reading the decision that reads it rests on (rosterRead).
 func (m *Machine) enrollment(ctx context.Context, id string) (enrollmentRow, error) {
 	var e enrollmentRow
-	err := m.Store.Pool.QueryRow(ctx, `select e.id, e.kind, e.operator, c.service, c.host, e.subject, e.issuer, e.thumbprint, e.runtime_id, e.slot, coalesce(e.session_id,''), e.projects, coalesce(e.claim,'') from enrollments e
+	err := m.Store.Pool.QueryRow(ctx, `select e.id, e.kind, e.operator, c.service, c.host, e.subject, e.issuer, e.thumbprint, e.runtime_id, e.slot, coalesce(e.session_id,''), e.projects, coalesce(e.claim,''), c.subject from enrollments e
 		left join launcher_credentials c on c.id = e.launcher_credential_id
 		where e.id=$1 and e.revoked_at is null and enrollment_lease_live(e.lease_expires_at)`, id).
-		Scan(&e.ID, &e.Kind, &e.Operator, &e.Service, &e.Host, &e.Subject, &e.Issuer, &e.Thumbprint, &e.RuntimeID, &e.Slot, &e.SessionID, &e.Projects, &e.Claim)
+		Scan(&e.ID, &e.Kind, &e.Operator, &e.Service, &e.Host, &e.Subject, &e.Issuer, &e.Thumbprint, &e.RuntimeID, &e.Slot, &e.SessionID, &e.Projects, &e.Claim, &e.LauncherSubject)
 	if err != nil {
 		return e, err
 	}

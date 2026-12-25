@@ -53,6 +53,7 @@ go_test(
         "github_installations_test.go",
         "github_login_test.go",
         "githubaccess_test.go",
+        "googlesession_test.go",
         "groups_test.go",
         "headidentity_test.go",
         "judge_digest_rollout_test.go",
