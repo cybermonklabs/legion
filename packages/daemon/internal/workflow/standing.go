@@ -26,7 +26,7 @@ type Standing struct {
 	offerKind                   copyOfferKind
 	legacyJoin                  bool
 	branchInputs                string
-	offerHeader                 string
+	offerTask, offerSteps       string
 	phase                       phase.Phase
 	pull, own, pullNotes, links string
 	where                       string
@@ -405,22 +405,42 @@ func ownersPart(task string) (before, text, after string, ok bool) {
 
 func (e *Engine) standingPart(ctx context.Context, tx pgx.Tx, s TaskScope, rows []record.PhaseRow, pull taskPull) (Standing, error) {
 	issue, w := s.issue, s.walk
-	if place, _ := w.placeIn(w.workPhase(issue)); w.Stored && place.Kind == record.PlaceStep && rows == nil {
+	place, _ := w.placeIn(w.workPhase(issue))
+	if w.Stored && place.Kind == record.PlaceStep && rows == nil {
 		var err error
 		if rows, err = e.store.Phases(ctx, tx, issue.Key); err != nil {
 			return Standing{}, err
 		}
 	}
-	told, err := planToldOf(issue, s.plan, w.Task)
+	given := pull.given
+	if !pull.read && w.Stored && place.Kind == record.PlaceStep {
+		var err error
+		given, err = e.briefStartPull(ctx, tx, s, place)
+		if err != nil {
+			return Standing{}, err
+		}
+	}
+	pull, err := e.readTaskPull(ctx, tx, s, pull)
 	if err != nil {
 		return Standing{}, err
 	}
-	pull, err = e.readTaskPull(ctx, tx, s, pull)
+	snapshot := pull.snapshot()
+	if given != nil {
+		snapshot = *given
+	}
+	if given != nil && !pull.legacy {
+		snapshot, _, err = record.ResolvePreparation(ctx, tx, e.store, s.plan, s.taskID, place, snapshot)
+		if err != nil {
+			return Standing{}, err
+		}
+	}
+	snapshot = snapshot.WithCurrent(pull.row)
+	told, err := planToldOf(issue, s.plan, w.Task, place, snapshot)
 	if err != nil {
 		return Standing{}, err
 	}
 	told.keepIssueBranchDeleted = keepIssueBranchDeleted(issue, w.Branch, pull.row)
-	told.hasOwnPull = pull.row != nil
+	told.hasOwnPull = snapshot.Number > 0
 	pr := pull.row
 	if pull.first {
 		pr = nil
@@ -435,8 +455,25 @@ func (e *Engine) standingPart(ctx context.Context, tx pgx.Tx, s TaskScope, rows 
 	return at, nil
 }
 
+func (e *Engine) briefStartPull(ctx context.Context, tx pgx.Tx, s TaskScope, place record.TaskPlace) (*record.PullRequestSnapshot, error) {
+	var run record.Run
+	var found bool
+	var err error
+	step := place.StepPlace(s.walk.Task)
+	if s.run.Place() == step {
+		run, found, err = e.store.Run(ctx, tx, s.run)
+	} else {
+		run, found, err = e.store.LatestRun(ctx, tx, s.issue.Key, step)
+	}
+	if err != nil || !found || run.Mark != record.RunOpen || run.Ref.Generation() != s.issue.Generation {
+		return nil, err
+	}
+	return &run.Entry.GivenPull, nil
+}
+
 type taskPull struct {
 	row     *record.PullRequest
+	given   *record.PullRequestSnapshot
 	read    bool
 	decided bool
 	legacy  bool
@@ -468,14 +505,13 @@ func (e *Engine) startPull(ctx context.Context, tx pgx.Tx, s TaskScope, pull tas
 }
 
 func (pull taskPull) snapshot() record.PullRequestSnapshot {
+	if pull.given != nil {
+		return *pull.given
+	}
 	if !pull.read || pull.legacy || pull.first && !pull.decided {
 		return record.PullRequestSnapshot{}
 	}
-	saved := record.PullRequestSnapshot{Known: true}
-	if pull.row != nil {
-		saved.Repo, saved.Number = pull.row.Repo, pull.row.Number
-	}
-	return saved
+	return (record.PullRequestSnapshot{}).WithCurrent(pull.row)
 }
 
 func (e *Engine) savedPull(ctx context.Context, tx pgx.Tx, s TaskScope, saved record.PullRequestSnapshot) (taskPull, error) {
@@ -526,13 +562,16 @@ type planTold struct {
 	inputs                 map[string]string
 	inputRefs              map[string]string
 	implements             bool
-	implementerAt          int
+	hasImplementer         bool
+	preparesAt             int
 	legacyJoin             bool
 	hasOwnPull             bool
 	keepIssueBranchDeleted bool
 }
 
-func planToldOf(issue record.Issue, stored *record.StoredPlan, task string) (planTold, error) {
+func (t planTold) prepares() bool { return t.preparesAt != 0 }
+
+func planToldOf(issue record.Issue, stored *record.StoredPlan, task string, place record.TaskPlace, givenPull record.PullRequestSnapshot) (planTold, error) {
 	if stored == nil {
 		return planTold{}, nil
 	}
@@ -540,26 +579,26 @@ func planToldOf(issue record.Issue, stored *record.StoredPlan, task string) (pla
 	if !ok {
 		return planTold{}, fmt.Errorf("the brief of task %s of %s: its plan holds no such task", task, issue.Key)
 	}
-	if stored.Implements(task) {
-		inputs := of.JoinedInputs
-		if len(inputs) == 0 {
-			inputs, _ = stored.JoinInputs(task)
-		}
-		implementerAt := slices.IndexFunc(stored.Steps[task], func(step record.PlanStep) bool {
-			return step.Role == string(claim.RoleImplementer)
-		}) + 1
-		told := planTold{inputs: inputs, implements: true, implementerAt: implementerAt, legacyJoin: of.JoinAttempt != 0}
-		if len(inputs) == 0 && !stored.TaskAttestations && len(of.Needs) != 0 {
-			told.inputRefs = make(map[string]string, len(of.Needs))
-			for _, id := range of.Needs {
-				if need, ok := stored.TaskOf(id); ok {
-					told.inputRefs[id] = "refs/heads/" + need.BranchOf(issue.Key)
-				}
+	told := planTold{implements: stored.Implements(task), preparesAt: stored.PreparesAt(task, place, givenPull)}
+	if !told.prepares() {
+		return planTold{inputs: of.JoinedInputs}, nil
+	}
+	told.hasImplementer = slices.ContainsFunc(stored.Steps[task], func(step record.PlanStep) bool {
+		return step.Role == string(claim.RoleImplementer)
+	})
+	told.inputs, told.legacyJoin = of.JoinedInputs, of.JoinAttempt != 0
+	if len(told.inputs) == 0 {
+		told.inputs, _ = stored.JoinInputs(task)
+	}
+	if len(told.inputs) == 0 && !stored.TaskAttestations && len(of.Needs) != 0 {
+		told.inputRefs = make(map[string]string, len(of.Needs))
+		for _, id := range of.Needs {
+			if need, ok := stored.TaskOf(id); ok {
+				told.inputRefs[id] = "refs/heads/" + need.BranchOf(issue.Key)
 			}
 		}
-		return told, nil
 	}
-	return planTold{inputs: of.JoinedInputs}, nil
+	return told, nil
 }
 
 func (e *Engine) pullRequestText(ctx context.Context, tx pgx.Tx, s TaskScope, own *record.PullRequest) (pull, links string, err error) {
@@ -631,10 +670,11 @@ func standingText(issue record.Issue, dir WorkspaceDir, w Walk, rows []record.Ph
 		return at, nil
 	}
 	words := plan.Words(record.NamedSteps(w.Steps))
-	lines := taskStepText(w, words, place)
+	taskPart, stepsPart := taskStepText(w, words, place)
 	if at.offerKind == readInputsOffer {
-		at.offerHeader = lines
+		at.offerTask, at.offerSteps = taskPart, stepsPart
 	}
+	lines := taskPart + stepsPart
 	switch place.Kind {
 	case record.PlaceMerge:
 		at.lines = lines
@@ -644,7 +684,7 @@ func standingText(issue record.Issue, dir WorkspaceDir, w Walk, rows []record.Ph
 		return at, nil
 	}
 	lines += at.branchInputs
-	if !told.implements && at.offerKind != readInputsOffer {
+	if !told.implements && place.Position != told.preparesAt && at.offerKind != readInputsOffer {
 		lines += inputRevisions(w.Needs, told.inputs)
 	}
 	lines += reportsBefore(rows, w, words, place.Position)
@@ -665,12 +705,11 @@ func keepIssueBranchDeleted(issue record.Issue, branch string, own *record.PullR
 	return repo == "" || strings.EqualFold(repo, own.Repo)
 }
 
-func taskStepText(w Walk, words []string, place record.TaskPlace) string {
-	lines := taskSentence(w)
+func taskStepText(w Walk, words []string, place record.TaskPlace) (taskPart, stepsPart string) {
 	if place.Kind == record.PlaceStep {
-		lines += fmt.Sprintf(" Step %d of %d: %s.", place.Position, len(w.Steps), words[place.Position-1])
+		stepsPart = fmt.Sprintf(" Step %d of %d: %s.", place.Position, len(w.Steps), words[place.Position-1])
 	}
-	return lines + stepsLine(words, w.Steps, w.Merges, w.RetroBesideMerge)
+	return taskSentence(w), stepsPart + stepsLine(words, w.Steps, w.Merges, w.RetroBesideMerge)
 }
 
 const readInputsOpening = "Use the issue's working copy for read-only inspection."
@@ -686,10 +725,10 @@ func taskBranchStanding(issue record.Issue, workPhase phase.Phase, dir Workspace
 		return Standing{}, fmt.Errorf("its branch %q is of no task of %s", branch, issue.Key)
 	}
 	needs := w.Needs
-	step, hasStep := record.StepAt(w.Steps, place)
-	prepares := hasStep && step.Type == plan.TypeImplementation
-	singleInputCheck := !told.implements && !w.Merges && len(needs) == 1 && workPhase == phase.Step
-	if hasStep && !prepares && (!told.hasOwnPull || workPhase != phase.Step) && (place.Position < told.implementerAt || singleInputCheck) {
+	_, hasStep := record.StepAt(w.Steps, place)
+	prepares := hasStep && place.Position == told.preparesAt
+	singleInputCheck := !told.prepares() && !w.Merges && len(needs) == 1 && workPhase == phase.Step
+	if hasStep && !prepares && (!told.hasOwnPull || workPhase != phase.Step) && (place.Position < told.preparesAt || singleInputCheck) {
 		at := workingCopyOf(issue, workPhase, issue.Key, dir)
 		if name == issue.Key && len(needs) == 0 {
 			return at, nil
@@ -704,7 +743,7 @@ func taskBranchStanding(issue record.Issue, workPhase phase.Phase, dir Workspace
 		if slices.ContainsFunc(needs, func(id string) bool { return told.inputs[id] == "" }) {
 			at.branchInputs += missingInputRevisions
 		}
-		at.offer += " Do not create or check out the task branch. Leave merges and pushes to the implementer."
+		at.offer += " Do not create or check out the task branch, and merge or push nothing."
 		if workPhase == phase.Step {
 			at.offer += " In `handoff_complete`, give `report` as JSON text with `head` set to the commit you checked."
 		}
@@ -715,7 +754,7 @@ func taskBranchStanding(issue record.Issue, workPhase phase.Phase, dir Workspace
 	if name != issue.Key {
 		at.offerCopy = name
 	}
-	if !told.implements {
+	if !told.prepares() {
 		return at, nil
 	}
 	if !prepares {
@@ -738,6 +777,9 @@ func taskBranchStanding(issue record.Issue, workPhase phase.Phase, dir Workspace
 	at.branchInputs = startsFrom(needs, told.inputs, told.inputRefs)
 	if at.offer != "" {
 		at.offerCopy, at.offerKind = name, branchPrepareOffer
+		if !told.hasImplementer {
+			at.branchInputs += openPullRequestFrom(branch)
+		}
 	}
 	at.legacyJoin = told.legacyJoin
 	return at, nil
@@ -827,6 +869,17 @@ func stepsLine(words []string, steps []record.PlanStep, merges, besideMerge bool
 
 const mergeBranchInputs = " Fetch the input commits from origin. Merge each listed commit the branch does not contain, including any marked `work:`. Resolve conflicts on this branch and push the result."
 const keepFirstInput = " Read each ref once. Use the same first input commit for `--from` and the merge."
+
+const (
+	openPullRequestIf   = " If "
+	openPullRequestOpen = " has no open pull request, open one with `gh pr create --head "
+	openPullRequestBase = "` in this working copy. Its base is the repository's default branch; where the task text names another base, add `--base <that branch>`."
+)
+
+func openPullRequestFrom(branch string) string {
+	at := shellprefix.Word(branch)
+	return openPullRequestIf + at + openPullRequestOpen + at + openPullRequestBase
+}
 
 func startsFrom(needs []string, inputs, refs map[string]string) string {
 	if len(needs) == 0 {

@@ -112,7 +112,7 @@ func (e *Engine) startOne(ctx context.Context, tx pgx.Tx, s TaskScope, role clai
 	if marks.readmission == nil && begun.StepWaitFrom == phase.Admitted {
 		marks.readmission = s.issue.Readmitted()
 	}
-	return e.started(ctx, tx, s, role, sent, entry, marks)
+	return e.started(ctx, tx, s, role, sent, entry, pull.snapshot().WithCurrent(pull.row), marks)
 }
 
 type stepAgents struct{ claim, planned claim.Agent }
@@ -225,7 +225,7 @@ func (e *Engine) StartPromotedWorker(ctx context.Context, tx pgx.Tx, s TaskScope
 		if err != nil {
 			return false, err
 		}
-		return false, e.started(ctx, tx, s, role, sent, entry, marks)
+		return false, e.started(ctx, tx, s, role, sent, entry, pull.snapshot(), marks)
 	}
 	return false, e.handOff(ctx, s, role, begun, marks, pull)
 }

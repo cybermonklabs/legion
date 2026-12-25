@@ -203,7 +203,7 @@ func TestOnlyAReviewRoleIsToldItsRecordedCommits(t *testing.T) {
 		if err != nil || env["LEGION_WORKSPACE"] != shared {
 			t.Fatalf("%s's workspace = %s, %v, want the issue's workspace %s", role, env["LEGION_WORKSPACE"], err, shared)
 		}
-		if deployment.ReviewsRecordedHead(role, nil) {
+		if plan.ReviewWorker(role, deployment.CommitsInPhase(role, nil)) {
 			if env[workspace.ReviewHeadEnv] != head || env[workspace.ReviewBaseEnv] != base {
 				t.Errorf("%s is told %s=%q and %s=%q, want the recorded head %s and base %s, as the reviewer is",
 					role, workspace.ReviewHeadEnv, env[workspace.ReviewHeadEnv], workspace.ReviewBaseEnv, env[workspace.ReviewBaseEnv], head, base)

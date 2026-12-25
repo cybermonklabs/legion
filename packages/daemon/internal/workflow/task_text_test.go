@@ -31,6 +31,87 @@ func textEngine() *Engine {
 	return engine
 }
 
+func TestAResumedStepUsesThePullRequestItsStartSawForPreparation(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name         string
+		startHadPull bool
+		unknown      bool
+	}{
+		{name: "a pull request bound after start"},
+		{name: "the pull request left the record after start", startHadPull: true},
+		{name: "legacy critic with its own pull request", unknown: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			engine := textEngine()
+			role := claim.RoleReviewer
+			steps := []string{"planner", "reviewer"}
+			if tc.unknown {
+				role, steps = "critic", []string{"planner", "critic", "implementer"}
+			}
+			root := stepRootIssue(t, pool, joinTextKey, plan.RunsAs(string(role)), 1)
+			branch := claim.TaskBranch(root.Key, "b")
+			seedKeyed(t, pool, root.Key, root.Generation,
+				keyedTask{id: "a", steps: []string{"implementer"}, state: record.TaskPassed, place: stepPlace(1)},
+				keyedTask{id: "b", steps: steps, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(2)})
+			seedTaskBranch(t, pool, root.Key, "b", branch)
+			pull := record.PullRequest{Issue: root.Key, Generation: int64(root.Generation), Task: "b", Repo: root.GitHubRepo, Number: 72,
+				Branch: branch, Base: "main", HeadSHA: "head-b", State: record.PullRequestOpen, Failing: []string{}}
+			bind := func() {
+				t.Helper()
+				seedRecord(t, pool, func(tx pgx.Tx) error {
+					return record.NewStore().PutPullRequest(t.Context(), tx, pull)
+				})
+			}
+			seedRecord(t, pool, func(tx pgx.Tx) error {
+				return record.NewStore().SetJoinedHeads(t.Context(), tx, root.Key, root.Generation, "b", "", map[string]string{"a": "input-head"})
+			})
+			given := record.PullRequestSnapshot{Known: !tc.unknown}
+			if tc.startHadPull || tc.unknown {
+				bind()
+			}
+			if tc.startHadPull {
+				given.Repo, given.Number = pull.Repo, pull.Number
+			}
+			ref := stepPlace(2).StepPlace("b")
+			run := seedRunAt(t, pool, root.Key, root.Generation, ref, claim.Token(treeRoleToken(t, root.Key, role)),
+				record.RunEntry{Entry: 1, GivenPull: given}, stepClock, true)
+			if run.Entry.GivenPull != given {
+				t.Fatalf("the open run has pull request selection %+v, want %+v", run.Entry.GivenPull, given)
+			}
+			if tc.startHadPull {
+				execSQL(t, pool, `delete from pull_requests where repo = $1 and number = $2`, pull.Repo, pull.Number)
+			} else if !tc.unknown {
+				bind()
+			}
+			onTask(t, pool, engine, root.Key, "b", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+				current, err := engine.scopePullRequestRow(ctx, tx, s)
+				if err != nil {
+					return err
+				}
+				if (current == nil) != tc.startHadPull {
+					t.Fatalf("the live pull request is %+v, with recorded start selection %+v", current, given)
+				}
+				brief, err := engine.ResumeTask(ctx, tx, s.of(role))
+				if err != nil {
+					return err
+				}
+				if tc.startHadPull || tc.unknown {
+					taskAfterCopyOffer(t, string(role), brief, "Working copy: branch "+branch+", directory /work/LEGION-208.b.\n", "Open this task's working copy")
+					lacks(t, string(role), brief, readInputsOpening, "`legion working-copy --branch", "`gh pr create", "Merge each listed commit")
+				} else {
+					holds(t, "reviewer", brief, "`legion working-copy --branch "+branch+" --from input-head`")
+					holds(t, "reviewer", brief, "Merge each listed commit")
+					holds(t, "reviewer", brief, "`gh pr create --head "+branch+"`")
+				}
+				return nil
+			})
+		})
+	}
+}
+
 func lastStart(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role) string {
 	t.Helper()
 	starts := roleStartsOf(t, pool, key, role)
@@ -274,6 +355,19 @@ func TestAStepBeforeTheImplementerReadsInputsWithoutOpeningTheTaskBranch(t *test
 	lacks(t, "critic", critic, newer, "legion/LEGION-208.b", "legion working-copy", "workspace add",
 		"git/refs", "Merge each listed commit", "push the result")
 
+	t.Run("the critic follows a custom implementation step", func(t *testing.T) {
+		stored := wordsPlan(t, map[string]string{"a": "implementer", "b": "coder critic implementer reviewer"},
+			textTask{id: "a"}, textTask{id: "b", needs: []string{"a"}})
+		stored.Version.Source = record.PlanSourceOwner
+		stored.Tasks[0].State, stored.Tasks[0].PassedHead = record.TaskPassed, newer
+		stored.Tasks[1].JoinedInputs = map[string]string{"a": pinned}
+		stored.Steps["b"][0].Type, stored.Steps["b"][1].Type = plan.TypeImplementation, plan.TypeReview
+		brief := branchOfferText(t, issue, stored, stepPlace(2))
+		taskAfterCopyOffer(t, "critic", brief, issueCopy, "Use the issue's working copy for read-only inspection.")
+		holds(t, "critic", brief, "Input revisions: a at `"+pinned+"`.")
+		lacks(t, "critic", brief, newer, "legion/LEGION-208.b", "legion working-copy", "workspace add", "push the result")
+	})
+
 	if out, err := l.Shell(`git -C "$LEGION_WORKSPACE" cat-file -e ` + pinned); err == nil {
 		t.Fatalf("pinned input is already local before the fetch: %s", out)
 	}
@@ -371,7 +465,7 @@ func TestSavedBriefsBeforeTheImplementerReplaceOnlyTheirBranchInstructions(t *te
 			}
 			w := walkOfTask(issue.Key, stored, stored.Tasks[1], "b")
 			w.Place = tc.place
-			told, err := planToldOf(issue, stored, "b")
+			told, err := planToldOf(issue, stored, "b", tc.place, record.PullRequestSnapshot{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -381,7 +475,7 @@ func TestSavedBriefsBeforeTheImplementerReplaceOnlyTheirBranchInstructions(t *te
 			}
 			saved := taskCopy + tc.oldOffer + opening + tc.oldInputs + kept
 			held := startTaskOf(record.WaitedStart{StartTask: saved}, issue, at)
-			queued, err := UpgradeSavedBranchPreparation(issue, stored, "b", tc.place, nil, saved)
+			queued, err := UpgradeSavedBranchPreparation(issue, stored, "b", tc.place, record.PullRequestSnapshot{}, nil, saved)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -398,6 +492,7 @@ func TestSavedBriefsBeforeTheImplementerReplaceOnlyTheirBranchInstructions(t *te
 				taskCopy + tc.oldOffer + "An opaque brief." + kept,
 				strings.Replace(saved, "Task: b.", "Task: other.", 1),
 				strings.Replace(saved, tc.opening, "Phase: reviewing. Task: b. Step 4 of 4: reviewer.", 1),
+				strings.Replace(saved, tc.opening, strings.TrimSuffix(tc.opening, ".")+".old.", 1),
 			} {
 				if got := startTaskOf(record.WaitedStart{StartTask: unchanged}, issue, at); got != unchanged {
 					t.Errorf("rewrote a current or unrecognized brief: got %q, want %q", got, unchanged)

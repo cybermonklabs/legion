@@ -374,7 +374,8 @@ func (e *Engine) startSuspendedOwner(ctx context.Context, tx pgx.Tx, owner suspe
 	if err != nil {
 		return false, err
 	}
-	return false, e.started(ctx, tx, owner.scope, owner.role, resume, entry.Entry.Entry, startMarks{resumeTask: true, resend: true, ruleResume: true, reasserts: true})
+	return false, e.started(ctx, tx, owner.scope, owner.role, resume, entry.Entry.Entry, entry.Entry.GivenPull,
+		startMarks{resumeTask: true, resend: true, ruleResume: true, reasserts: true})
 }
 
 func (e *Engine) sweepMerged(ctx context.Context, tx pgx.Tx) error {

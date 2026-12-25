@@ -94,6 +94,13 @@ func runGitCredential(ctx context.Context, args []string, stdout, stderr io.Writ
 		fmt.Fprintf(stderr, "legion git-credential: %v; answering nothing\n", err)
 		return 1
 	}
+	if branch := os.Getenv(ghconfig.GitPushCredentialEnv); branch != "" && route == "" {
+		credential := ghconfig.BranchCredentialIn(dir)
+		if credential.Token != "" && credential.Branch == branch && strings.EqualFold(credential.Repository, owner+"/"+name) {
+			fmt.Fprintf(stdout, "username=%s\npassword=%s\n", ghconfig.GitUser, credential.Token)
+			return 0
+		}
+	}
 	token, err := ghconfig.DirToken(dir)
 	if err != nil {
 		if route != "" {

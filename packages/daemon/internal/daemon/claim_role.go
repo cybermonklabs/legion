@@ -101,3 +101,46 @@ func roleCommits(d stepplan.Deployment, read planRoleReader) stepplan.RoleCommit
 		return row.PlanRole(), found, err
 	})
 }
+
+func branchPreparationOf(st *store.Store) runtime.BranchPreparation {
+	records := record.NewStore()
+	return func(ctx context.Context, issue string, role claim.Role, token claim.Token) (branch string, err error) {
+		err = store.TransactWith(ctx, st.Pool(), pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(ctx context.Context, tx pgx.Tx) error {
+			held, err := records.Issue(ctx, tx, issue)
+			if err != nil || held == nil {
+				return err
+			}
+			run, found, err := records.RunOfClaim(ctx, tx, issue, held.Generation, token)
+			if err != nil || !found || run.Role != role || run.Mark != record.RunOpen || run.Ref.Kind() != record.PlaceStep {
+				return err
+			}
+			planned, err := records.Plan(ctx, tx, issue, held.Generation)
+			if err != nil {
+				return err
+			}
+			branch, err = preparationOfRun(ctx, tx, records, planned, run)
+			return err
+		})
+		return branch, err
+	}
+}
+
+func preparationOfRun(ctx context.Context, tx pgx.Tx, records record.Store, planned *record.StoredPlan, run record.Run) (string, error) {
+	if planned == nil || run.Ref.Kind() != record.PlaceStep {
+		return "", nil
+	}
+	task := run.Ref.Task().String()
+	row, ok := planned.TaskOf(task)
+	if !ok || planned.Implements(task) {
+		return "", nil
+	}
+	place := record.TaskPlace{Kind: run.Ref.Kind(), Position: run.Ref.Position()}
+	given, _, err := record.ResolvePreparation(ctx, tx, records, planned, run.Ref.Task(), place, run.Entry.GivenPull)
+	if err != nil {
+		return "", err
+	}
+	if planned.PreparesAt(task, place, given) != place.Position {
+		return "", nil
+	}
+	return row.BranchOf(run.Ref.Issue()), nil
+}

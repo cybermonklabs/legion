@@ -124,16 +124,17 @@ type Delivery struct {
 }
 
 type StartAt struct {
-	Bookmark           string `json:"bookmark"`
-	Base               string `json:"base"`
-	MergedHead         string `json:"mergedHead"`
-	ImplementationRole bool   `json:"implementationRole,omitempty"`
+	Bookmark       string `json:"bookmark"`
+	Base           string `json:"base"`
+	MergedHead     string `json:"mergedHead"`
+	PreparesBranch bool   `json:"implementationRole,omitempty"`
 }
 
-// RolePreparesNextChange permits the built-in implementer and a recorded custom implementation
-// role. A saved delivery from before the role mark cannot give a reader the writer's command.
-func RolePreparesNextChange(role claim.Role, implementationRole bool) bool {
-	return role == claim.RoleImplementer || (implementationRole && claim.IsPlanRoleName(role))
+// RolePreparesNextChange permits the built-in implementer and a step recorded as the one that
+// prepares its task's branch. A saved delivery from before the mark cannot give a reader the
+// writer's command.
+func RolePreparesNextChange(role claim.Role, preparesBranch bool) bool {
+	return role == claim.RoleImplementer || (preparesBranch && claim.IsRole(role))
 }
 
 // HasBranchStart reports whether this delivery gives its worker the next-change command.
@@ -142,7 +143,7 @@ func (d Delivery) HasBranchStart(claimRole claim.Role) bool {
 	if role == "" {
 		role = claimRole
 	}
-	return d.Phase != "" && d.StartAt.Set() && RolePreparesNextChange(role, d.StartAt.ImplementationRole)
+	return d.Phase != "" && d.StartAt.Set() && RolePreparesNextChange(role, d.StartAt.PreparesBranch)
 }
 
 func (s StartAt) Set() bool { return s.Bookmark != "" }
@@ -1235,12 +1236,37 @@ func (m *Machine) roleCommits(ctx context.Context) (bool, error) {
 	}
 	reading, cancel := m.bounded(ctx)
 	commits, err := m.deps.RoleCommits.InPhase(reading, m.claim.Issue, m.claim.Role)
+	if err == nil {
+		commits, err = CommitsInStep(reading, commits, m.deps.BranchPreparation, m.claim.Issue, m.claim.Role, m.claim.Token)
+	}
 	cancel()
 	if err != nil {
 		return false, fmt.Errorf("whether the %s commits in its phase on %s: %w", m.claim.Role, m.claim.Issue, err)
 	}
 	m.committing = rolePhase{generation: m.claim.Generation, entry: entry, commits: commits, read: true}
 	return commits, nil
+}
+
+// StepWork reads the task branch that a claim's open step prepares, and whether the claim commits in
+// that step: a step that prepares its task's branch commits, whatever its role's type.
+func StepWork(ctx context.Context, roleCommits bool, prepares runtime.BranchPreparation, issue string, role claim.Role, token claim.Token) (commits bool, branch string, err error) {
+	if prepares == nil || role == claim.RoleController || role == claim.RoleMerger {
+		return roleCommits, "", nil
+	}
+	if branch, err = prepares(ctx, issue, role, token); err != nil {
+		return false, "", err
+	}
+	return roleCommits || branch != "", branch, nil
+}
+
+// CommitsInStep answers as StepWork does, but reads the step's branch only when the role alone does
+// not commit, since the branch cannot change the answer then.
+func CommitsInStep(ctx context.Context, roleCommits bool, prepares runtime.BranchPreparation, issue string, role claim.Role, token claim.Token) (bool, error) {
+	if roleCommits {
+		return true, nil
+	}
+	commits, _, err := StepWork(ctx, roleCommits, prepares, issue, role, token)
+	return commits, err
 }
 
 func (m *Machine) reviewsRecordedHead(ctx context.Context) (bool, error) {

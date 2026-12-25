@@ -21,10 +21,21 @@ func (r *outbox) prepareClaimForStep(ctx context.Context, machine *supervise.Mac
 	if held.RunsNothing() {
 		return nil
 	}
-	if !((payload.Phase != "" || payload.RetroRun > 0) && held.SessionOfAnotherAgent(work.Agent)) {
+	var reason string
+	if (payload.Phase != "" || payload.RetroRun > 0) && held.SessionOfAnotherAgent(work.Agent) {
+		reason = fmt.Sprintf("its claim's next work on %s is another agent's", issue.Key)
+	} else if payload.PlanTask != "" && payload.Entry > 0 && payload.Entry != held.GivenEntryOf(payload.Role) {
+		relaunch, err := r.needsBranchPreparationLaunch(ctx, issue, held, payload)
+		if err != nil {
+			return err
+		}
+		if relaunch {
+			reason = fmt.Sprintf("its next step on %s enters or leaves branch preparation", issue.Key)
+		}
+	}
+	if reason == "" {
 		return nil
 	}
-	reason := fmt.Sprintf("its claim's next work on %s is another agent's", issue.Key)
 	suspended, err := suspendClaim(ctx, machine, supervise.RequestSuspend{Claim: held.Token, By: supervise.SuspendedByDaemon, Reason: reason, StepSuspend: true})
 	if err != nil {
 		return err
@@ -33,6 +44,23 @@ func (r *outbox) prepareClaimForStep(ctx context.Context, machine *supervise.Mac
 		return wait.Errorf("the %s's start on %s waits for its claim %s to end its turn", payload.Role, issue.Key, held.Token)
 	}
 	return nil
+}
+
+func (r *outbox) needsBranchPreparationLaunch(ctx context.Context, issue record.Issue, held supervise.Claim, payload record.SuperviseRequest) (relaunch bool, err error) {
+	err = store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(ctx context.Context, tx pgx.Tx) error {
+		after, ok, err := r.records.RunOfEntry(ctx, tx, issue.Key, issue.Generation, held.Token, payload.Role, payload.Entry)
+		if err != nil || !ok || after.Ref.Kind() != record.PlaceStep {
+			return err
+		}
+		planned, err := r.records.Plan(ctx, tx, issue.Key, issue.Generation)
+		if err != nil || planned == nil {
+			return err
+		}
+		branch, err := preparationOfRun(ctx, tx, r.records, planned, after)
+		relaunch = branch != held.SessionRun.PrepareBranch
+		return err
+	})
+	return relaunch, err
 }
 
 func suspendClaim(ctx context.Context, machine *supervise.Machine, request supervise.RequestSuspend) (supervise.Claim, error) {

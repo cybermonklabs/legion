@@ -3100,7 +3100,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		}
 		carriesTask := payload.Task != "" || payload.Awaiting != nil || payload.News
 		var startAt supervise.StartAt
-		if at := payload.StartAt; at != nil && carriesTask && supervise.RolePreparesNextChange(payload.Role, at.ImplementationRole) {
+		if at := payload.StartAt; at != nil && carriesTask && supervise.RolePreparesNextChange(payload.Role, at.PreparesBranch) {
 			head, err := r.startMergedHead(ctx, issue, *at)
 			if err != nil {
 				return err
@@ -3111,7 +3111,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				}
 				return mergedHeadWait(issue, payload, at.Bookmark)
 			}
-			startAt = supervise.StartAt{Bookmark: at.Bookmark, Base: at.Base, MergedHead: head, ImplementationRole: at.ImplementationRole}
+			startAt = supervise.StartAt{Bookmark: at.Bookmark, Base: at.Base, MergedHead: head, PreparesBranch: at.PreparesBranch}
 		}
 		if afterCloseStart(payload) {
 			if err := r.reopenTreeForRetro(ctx, row, issue); err != nil {

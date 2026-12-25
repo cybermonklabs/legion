@@ -97,10 +97,10 @@ func signOffStart(value SuperviseRequest) bool {
 }
 
 type StartAt struct {
-	Bookmark           string `json:"bookmark"`
-	Base               string `json:"base"`
-	MergedHead         string `json:"mergedHead,omitempty"`
-	ImplementationRole bool   `json:"implementationRole,omitempty"`
+	Bookmark       string `json:"bookmark"`
+	Base           string `json:"base"`
+	MergedHead     string `json:"mergedHead,omitempty"`
+	PreparesBranch bool   `json:"implementationRole,omitempty"`
 }
 
 func (SuperviseRequest) OutboxKind() OutboxKind { return OutboxKindSupervise }

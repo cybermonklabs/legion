@@ -29,51 +29,7 @@ func joinKeyReasons(t Task, found *reasons) {
 
 var readsPullRequest = map[string]bool{"tester": true, "reviewer": true, "acceptance": true}
 
-func MissingPreparation[S any](task string, steps []S, merges bool, needs int, stepOf func(S) Step) Refusal {
-	for i, item := range steps {
-		step := stepOf(item)
-		if step.Role == "implementer" {
-			return Refusal{}
-		}
-		if readsPullRequest[step.Role] {
-			return Refusal{Task: task, Reason: fmt.Sprintf("task %s needs an implementer before step %d, %s, to prepare its branch and open its pull request.", task, i+1, quoted(step.String())) + notYet}
-		}
-	}
-	if len(steps) != 0 {
-		switch {
-		case merges:
-			return Refusal{Task: task, Reason: fmt.Sprintf("task %s needs an implementer to open the pull request that merges the issue's work.", task) + notYet}
-		case needs > 1:
-			return Refusal{Task: task, Reason: fmt.Sprintf("task %s needs an implementer to join its input commits before they are checked.", task) + notYet}
-		}
-	}
-	return Refusal{}
-}
-
-// PreparationRefusals checks all tasks when changed is nil. A later version checks the tasks
-// named by changed (sorted by id) and a task that takes the issue's merge from previousMerge.
-func PreparationRefusals(p Plan, changed []string, previousMerge string) []Refusal {
-	var found reasons
-	merging := Merging(p.Tasks)
-	for _, task := range p.Tasks {
-		merges := len(merging) == 1 && merging[0] == task.ID
-		if changed != nil && (!merges || task.ID == previousMerge) {
-			if _, ok := slices.BinarySearch(changed, task.ID); !ok {
-				continue
-			}
-		}
-		requirePreparation(task, merges, &found)
-	}
-	return found.refusals()
-}
-
-func requirePreparation(t Task, merges bool, found *reasons) {
-	if refusal := MissingPreparation(t.ID, t.Steps, merges, len(t.Needs), func(s Step) Step { return s }); refusal.Reason != "" {
-		found.add(readsBeforeImplementer, t.ID, func() string { return refusal.Reason })
-	}
-}
-
-func stepReasons(t Task, defs map[string]RoleDef, merges, recorded bool, found *reasons) {
+func stepReasons(t Task, defs map[string]RoleDef, found *reasons) {
 	firstAt := map[string]int{}
 	var roles []string
 	secondAt := map[string]int{}
@@ -105,21 +61,10 @@ func stepReasons(t Task, defs map[string]RoleDef, merges, recorded bool, found *
 			})
 		}
 	}
-	if implementerAt == 0 {
-		implementsAt := slices.IndexFunc(t.Steps, func(step Step) bool { return defs[step.Role].Type == TypeImplementation }) + 1
-		switch {
-		case len(t.Needs) == 0:
-			found.yet(noImplementer, t.ID, func() string {
-				return fmt.Sprintf("task %s has no step implementer and needs no task, so its steps have no work to read.", t.ID)
-			})
-		case implementsAt > 0:
-			found.yet(noImplementer, t.ID, func() string {
-				return fmt.Sprintf("task %s has no step implementer and names %s at step %d, a step of the type implementation: a task with no step implementer has no step of that type in this release.",
-					t.ID, quoted(t.Steps[implementsAt-1].Role), implementsAt)
-			})
-		case !recorded:
-			requirePreparation(t, merges, found)
-		}
+	if implementerAt == 0 && len(t.Needs) == 0 {
+		found.yet(noImplementer, t.ID, func() string {
+			return fmt.Sprintf("task %s has no step implementer and needs no task, so its steps have no work to read.", t.ID)
+		})
 	}
 	for i, step := range t.Steps {
 		at := i + 1

@@ -45,6 +45,7 @@ type specs struct {
 	gitBase                 string
 	models                  []string
 	planRole                planRoleReader
+	branchPreparation       runtime.BranchPreparation
 	variants                func(ctx context.Context, tree, issue string, role claim.Role) (experiment.Arms, error)
 	designSteps             []record.DesignStep
 	productionCheck         claim.Role
@@ -156,15 +157,19 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 	if err != nil {
 		return runtime.SpawnSpec{}, err
 	}
-	commits := resolved.commits
+	commits, prepareBranch, err := supervise.StepWork(ctx, resolved.commits, s.branchPreparation, c.Issue, c.Role, c.Token)
+	if err != nil {
+		return runtime.SpawnSpec{}, fmt.Errorf("the branch that %s prepares: %w", c.Token, err)
+	}
 	reviews := stepplan.ReviewWorker(c.Role, commits)
 	spec := runtime.SpawnSpec{
-		Env:          map[string]string{},
-		Secrets:      maps.Clone(s.secrets),
-		Model:        resolved.def.Model,
-		Backend:      runtime.Backend(resolved.def.Backend),
-		PlanRole:     resolved.source == stepplan.SourcePlan,
-		PhaseCommits: runtime.PhaseCommits{Known: true, Commits: commits},
+		Env:           map[string]string{},
+		Secrets:       maps.Clone(s.secrets),
+		Model:         resolved.def.Model,
+		Backend:       runtime.Backend(resolved.def.Backend),
+		PlanRole:      resolved.source == stepplan.SourcePlan,
+		PhaseCommits:  runtime.PhaseCommits{Known: true, Commits: commits},
+		PrepareBranch: prepareBranch,
 	}
 	var corrected *RepositoryCorrection
 	if s.repository != nil {

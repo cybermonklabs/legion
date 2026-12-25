@@ -1929,9 +1929,9 @@ func (s *supervision) bootIssuePodDrift(ctx context.Context, reader runtime.Issu
 		return nil, err
 	}
 	reasons = reasons.Union(slotReasons...)
-	plans := s.readPodPlanRoles(ctx, issue, waiting, roles)
+	plans := s.readPodPlanRoles(ctx, issue, waiting, group)
 	reasons = reasons.Union(s.waitingStartDrift(issue, pod, waiting, plans)...)
-	reasons = reasons.Union(reviewCommitsDrift(s.runtime, issue, pod, roles, plans)...)
+	reasons = reasons.Union(reviewCommitsDrift(s.runtime, issue, pod, group, plans)...)
 	merged, err := s.mergedHeadsDrift(ctx, issue, pod)
 	if err != nil {
 		return nil, err
@@ -1959,7 +1959,7 @@ func (s *supervision) bootIssuePodDrift(ctx context.Context, reader runtime.Issu
 
 var errBootRecordUnread = errors.New("the repository this issue's record holds cannot be read, so whether the issue has left the pod's repository is unknown")
 
-var errBootPlanUnread = errors.New("the plan's role of a start that waits on this issue's pod, or of a claim of the issue, cannot be read, so whether that start or claim waits on the pod is unknown")
+var errBootPlanUnread = errors.New("for a start that waits on this issue's pod, or a claim of the issue, the daemon could not read the plan's role or whether its step prepares its task's branch, so whether that start or claim waits on the pod is unknown")
 
 func (s *supervision) sweepEnded(issue, round string) bool {
 	s.podUpdateEndedMu.Lock()
@@ -1975,14 +1975,14 @@ func groupRoles(group []supervise.Claim) []claim.Role {
 	return roles
 }
 
-func podClaimRoles(group []supervise.Claim) []claim.Role {
-	var roles []claim.Role
+func podClaims(group []supervise.Claim) []supervise.Claim {
+	var claims []supervise.Claim
 	for _, c := range group {
 		if podLocator(c) != nil {
-			roles = append(roles, c.Role)
+			claims = append(claims, c)
 		}
 	}
-	return roles
+	return claims
 }
 
 type launchRound struct {
@@ -2644,14 +2644,14 @@ func (s *supervision) groupDrift(ctx context.Context, issue string, group []supe
 		return podDrift{reading: podUnread}
 	}
 	reasons = reasons.Union(slotReasons...)
-	claimRoles := podClaimRoles(group)
-	plans := s.readPodPlanRoles(ctx, issue, waiting, claimRoles)
+	claims := podClaims(group)
+	plans := s.readPodPlanRoles(ctx, issue, waiting, claims)
 	if err := plans.err(); err != nil && ctx.Err() == nil {
-		s.log.Warn("supervise: read the plan's role of a start that waits on this issue's pod or of a claim on it; this sweep reads no reason that role decides, opens no round over drift that does not break and ends no round found open at the boot, and the next sweep reads the plan again",
+		s.log.Warn("supervise: could not read, for a start that waits on this issue's pod or a claim on that pod, the plan's role or whether its step prepares its task's branch; this sweep reads no reason that role decides, opens no round over drift that does not break and ends no round found open at the boot, and the next sweep reads the plan again",
 			"issue", issue, "error", err)
 	}
 	reasons = reasons.Union(s.waitingStartDrift(issue, pod, waiting, plans)...)
-	reasons = reasons.Union(reviewCommitsDrift(s.runtime, issue, pod, claimRoles, plans)...)
+	reasons = reasons.Union(reviewCommitsDrift(s.runtime, issue, pod, claims, plans)...)
 	merged, err := s.mergedHeadsDrift(ctx, issue, pod)
 	if err != nil {
 		if ctx.Err() == nil {
@@ -2704,36 +2704,45 @@ func waitReasons(rt runtime.Runtime, issue, pod string, start record.WaitingStar
 		judged, _ := plans.judged(start.Slot, start.Role)
 		reasons = append(reasons, runtime.DriftReason{Kind: runtime.DriftRoles, Text: waitingStartReason(start.Slot, judged, start.Role, lack, pod)})
 	}
-	if reason, waits := reviewCommitsLack(rt, issue, pod, start.Role, plans); waits {
+	if reason, waits := reviewCommitsLack(rt, issue, pod, start.Role, start.Token, plans); waits {
 		reasons = append(reasons, reason)
 	}
 	return reasons
 }
 
-func reviewCommitsDrift(rt runtime.Runtime, issue, pod string, roles []claim.Role, plans podPlanRoles) runtime.DriftReasons {
+func reviewCommitsDrift(rt runtime.Runtime, issue, pod string, claims []supervise.Claim, plans podPlanRoles) runtime.DriftReasons {
 	var reasons runtime.DriftReasons
-	for _, role := range roles {
-		if reason, waits := reviewCommitsLack(rt, issue, pod, role, plans); waits {
+	for _, c := range claims {
+		if reason, waits := reviewCommitsLack(rt, issue, pod, c.Role, c.Token, plans); waits {
 			reasons = reasons.Union(reason)
 		}
 	}
 	return reasons
 }
 
-func reviewCommitsLack(rt runtime.Runtime, issue, pod string, role claim.Role, plans podPlanRoles) (runtime.DriftReason, bool) {
+func reviewCommitsLack(rt runtime.Runtime, issue, pod string, role claim.Role, token claim.Token, plans podPlanRoles) (runtime.DriftReason, bool) {
 	podReviews, ok := rt.(runtime.IssuePodReviewCommits)
-	if !ok || !plans.reviews[role] {
+	if !ok || !plans.reviewsRecordedHead(role, token) {
 		return runtime.DriftReason{}, false
 	}
 	live, reason, lacks := podReviews.PodLacksReviewCommits(issue, role)
 	return reason, lacks && live == pod
 }
 
+type podClaim struct {
+	role  claim.Role
+	token claim.Token
+}
+
 type podPlanRoles struct {
 	planned map[claim.Role]bool
 	unread  map[claim.Role]bool
-	reviews map[claim.Role]bool
+	reviews map[podClaim]bool
 	errs    []error
+}
+
+func (p podPlanRoles) reviewsRecordedHead(role claim.Role, token claim.Token) bool {
+	return p.reviews[podClaim{role: role, token: token}]
 }
 
 func (p podPlanRoles) judged(slot claim.Agent, role claim.Role) (judged claim.Role, read bool) {
@@ -2747,10 +2756,11 @@ func (p podPlanRoles) err() error {
 	return errors.Join(p.errs...)
 }
 
-func (s *supervision) readPodPlanRoles(ctx context.Context, issue string, waiting []record.WaitingStart, claims []claim.Role) podPlanRoles {
-	plans := podPlanRoles{planned: map[claim.Role]bool{}, unread: map[claim.Role]bool{}, reviews: map[claim.Role]bool{}}
+func (s *supervision) readPodPlanRoles(ctx context.Context, issue string, waiting []record.WaitingStart, claims []supervise.Claim) podPlanRoles {
+	plans := podPlanRoles{planned: map[claim.Role]bool{}, unread: map[claim.Role]bool{}, reviews: map[podClaim]bool{}}
 	podReviews, _ := s.runtime.(runtime.IssuePodReviewCommits)
 	var deployment *stepplan.Deployment
+	commits := map[claim.Role]bool{}
 	read := func(role claim.Role, otherSlot bool) {
 		if _, asked := plans.planned[role]; asked || plans.unread[role] {
 			return
@@ -2781,13 +2791,28 @@ func (s *supervision) readPodPlanRoles(ctx context.Context, issue string, waitin
 			d := s.cfg.Deployment()
 			deployment = &d
 		}
-		plans.reviews[role] = deployment.ReviewsRecordedHead(role, planned)
+		commits[role] = deployment.CommitsInPhase(role, planned)
+	}
+	step := func(role claim.Role, token claim.Token) {
+		roleCommits, gap := commits[role]
+		key := podClaim{role: role, token: token}
+		if _, read := plans.reviews[key]; !gap || read {
+			return
+		}
+		stepCommits, err := supervise.CommitsInStep(ctx, roleCommits, s.supervisor.deps.BranchPreparation, issue, role, token)
+		if err != nil {
+			plans.errs = append(plans.errs, fmt.Errorf("read whether %s prepares a task's branch on %s: %w", token, issue, err))
+			return
+		}
+		plans.reviews[key] = stepplan.ReviewWorker(role, stepCommits)
 	}
 	for _, w := range waiting {
 		read(w.Role, runtime.OtherSlot(w.Slot, w.Role))
+		step(w.Role, w.Token)
 	}
-	for _, role := range claims {
-		read(role, false)
+	for _, c := range claims {
+		read(c.Role, false)
+		step(c.Role, c.Token)
 	}
 	return plans
 }
@@ -2820,7 +2845,7 @@ func waitBegan(rt runtime.Runtime, issue, pod string, group []supervise.Claim, w
 	}
 	for _, c := range group {
 		if c.Locator != nil {
-			if _, waits := reviewCommitsLack(rt, issue, pod, c.Role, plans); waits && podOf(c.Locator) == pod {
+			if _, waits := reviewCommitsLack(rt, issue, pod, c.Role, c.Token, plans); waits && podOf(c.Locator) == pod {
 				older(holds[c.Token])
 			}
 			continue
@@ -2830,7 +2855,7 @@ func waitBegan(rt runtime.Runtime, issue, pod string, group []supervise.Claim, w
 		}
 		waits := startPodLack(rt, issue, pod, c.Slot(), c.Role, podPlanRoles{}).Any()
 		if !waits {
-			_, waits = reviewCommitsLack(rt, issue, pod, c.Role, plans)
+			_, waits = reviewCommitsLack(rt, issue, pod, c.Role, c.Token, plans)
 		}
 		if waits {
 			older(c.AwaitsPodSince)

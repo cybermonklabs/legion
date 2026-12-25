@@ -1,8 +1,12 @@
 package sandbox
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -107,6 +111,66 @@ func TestALaunchIntoAKeptPodWritesItsSlotsCredentialAtOnce(t *testing.T) {
 	if lines := linesHolding(logs.String(), waitLine); len(lines) != 2 || !strings.Contains(lines[1], "app=review") {
 		t.Errorf("the changed token of the same App logged %q, want a second wait for review", lines)
 	}
+}
+
+func TestALaunchIntoAKeptPodWaitsForTheBranchPreparationCredential(t *testing.T) {
+	t.Parallel()
+	branch := "legion/LEGION-208.join"
+	lease := "first"
+	var readErr error
+	g := newRig(t, nil, withOptions(func(o *Options) {
+		o.GitHubBundles = func() *appauth.Bundles { return appauth.BundlesOf(namedAppBundle(lease))() }
+		o.BranchPreparation = func(context.Context, string, claim.Role, claim.Token) (string, error) { return branch, readErr }
+	}))
+	root := g.spawn(rootSpec(t))
+	spec := workerSpec(t)
+	spec.PrepareBranch = branch
+	loc := g.spawn(spec)
+	name := root.Sandbox.Name
+	slot := roleSecretName(name, spec.Role)
+	dir := t.TempDir()
+	check := func(wantLease, wantBranch string) []byte {
+		t.Helper()
+		data := g.secret(slot).Data[GitHubHostsKey("sjawhar")]
+		ordinary, err := ghconfig.TokenFromHosts(data)
+		if err != nil || ordinary != "ghs_review_"+wantLease {
+			t.Errorf("the slot's ordinary review token does not match lease %s: %v", wantLease, err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, ghconfig.HostsFile), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		want := ghconfig.BranchCredential{}
+		if wantBranch != "" {
+			want = ghconfig.BranchCredential{Repository: spec.Repository.String(), Branch: wantBranch, Token: "ghs_implement_" + wantLease}
+		}
+		if got := ghconfig.BranchCredentialIn(dir); got != want {
+			t.Errorf("slot's preparation credential for lease %s: repo %q, branch %q, matching token %t; want repo %q, branch %q",
+				wantLease, got.Repository, got.Branch, got.Token == want.Token, want.Repository, want.Branch)
+		}
+		return data
+	}
+	first := check("first", branch)
+	start := lastStart(t, g, spec.Claim).GitHubCredential
+	if start == nil || start.HostsDigest != shimwire.GitHubTokenDigest(string(first)) || start.TokenDigest == start.HostsDigest {
+		t.Fatal("the kept pod's launcher was not told to wait for the hosts file containing both credentials")
+	}
+	g.store.mu.Lock()
+	g.store.claims = []supervise.Claim{{Token: spec.Claim, Project: spec.Project, Issue: spec.Issue, Role: spec.Role, Generation: spec.Generation, Locator: &loc}}
+	g.store.mu.Unlock()
+	lease = "second"
+	g.r.refreshGitHubCredentials(g.ctx)
+	before := check("second", branch)
+	readErr, lease = errors.New("the branch preparation record is unavailable"), "third"
+	g.r.refreshGitHubCredentials(g.ctx)
+	if after := check("second", branch); !bytes.Equal(before, after) {
+		t.Error("a failed preparation read changed the slot's hosts.yml")
+	}
+	readErr = nil
+	g.r.refreshGitHubCredentials(g.ctx)
+	check("third", branch)
+	branch = ""
+	g.r.refreshGitHubCredentials(g.ctx)
+	check("third", "")
 }
 
 func TestALaunchOfAReroledClaimWritesItsSlotsCredentialAtOnce(t *testing.T) {

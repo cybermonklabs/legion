@@ -56,6 +56,7 @@ type tasksRig struct {
 	merged                    map[int]string
 	unserved                  []string
 	attestationCompareControl string
+	appReviews                githubReviews
 
 	queue           []takenPrompt
 	prompts         []string
@@ -421,10 +422,10 @@ func (r *tasksRig) serveGitHub(w http.ResponseWriter, req *http.Request) {
 	switch {
 	case req.Method == http.MethodPost && req.URL.Path == "/graphql":
 		_, _ = io.WriteString(w, `{"data":{"repository":{"pullRequest":null}}}`)
+	case ofRepo && strings.HasPrefix(rest, "/pulls/") && strings.HasSuffix(rest, "/reviews"):
+		r.appReviews.serve(w, req)
 	case req.Method == http.MethodGet && ofRepo && rest == "/collaborators/"+stepRecordsPerson+"/permission":
 		_, _ = io.WriteString(w, `{"permission":"write","user":{"login":"`+stepRecordsPerson+`"}}`)
-	case req.Method == http.MethodGet && ofRepo && strings.HasPrefix(rest, "/pulls/") && strings.HasSuffix(rest, "/reviews"):
-		_, _ = io.WriteString(w, `[]`)
 	case req.Method == http.MethodGet && ofRepo && (rest == "/pulls" || (strings.HasPrefix(rest, "/pulls/") && numbered == nil)):
 		r.pullAnswers(w, req)
 	case req.Method == http.MethodPost && ofRepo && rest == "/pulls":
@@ -1073,19 +1074,11 @@ func (r *tasksRig) implement(c *stepClaimant, step taskStep) {
 		r.inPod(step.dir, "add", "--all")
 		r.inPod(step.dir, "commit", "--quiet", "-m", r.key+": the work of task "+step.task)
 	}
-	r.inPod(step.dir, "push", "--quiet", "origin", "HEAD:refs/heads/"+step.branch)
-	last := r.inPod(step.dir, "rev-parse", "HEAD")
-	if head := r.repo.Head(t, step.branch); head != last {
-		t.Fatalf("GitHub holds %s at %s after the implementer of task %s pushed %s from %s", step.branch, head, step.task, last, step.dir)
-	}
+	last := r.pushTaskBranch(c, step)
 	r.lasts[step.task] = last
-	if r.openPullOf(step.branch) == 0 {
-		r.hub(string(c.token), http.MethodPost, "/repos/"+liveRepo+"/pulls", map[string]string{"title": r.key + ": " + step.task,
-			"head": step.branch, "base": "main", "body": "Dispatch: " + r.key}, http.StatusCreated, nil)
-	}
+	pull, _ := r.openTaskPullIfMissing(c, step)
 	summary := "implemented task " + step.task
 	if preparation {
-		pull := r.openPullOf(step.branch)
 		if pull == 0 {
 			t.Fatalf("task %s's preparation has no open pull request on %s", step.task, step.branch)
 		}
@@ -1107,6 +1100,28 @@ func (r *tasksRig) implement(c *stepClaimant, step taskStep) {
 		t.Fatalf("the completion of the implementer of task %s = %d %s, want 200", step.task, status, body)
 	}
 	c.endTurn()
+}
+
+func (r *tasksRig) pushTaskBranch(c *stepClaimant, step taskStep) string {
+	r.t.Helper()
+	r.inPod(step.dir, "push", "--quiet", "origin", "HEAD:refs/heads/"+step.branch)
+	head := r.inPod(step.dir, "rev-parse", "HEAD")
+	if remote := r.repo.Head(r.t, step.branch); remote != head {
+		r.t.Fatalf("GitHub holds %s at %s after %s pushed %s", step.branch, remote, c.token, head)
+	}
+	return head
+}
+
+func (r *tasksRig) openTaskPullIfMissing(c *stepClaimant, step taskStep) (int, bool) {
+	r.t.Helper()
+	if number := r.openPullOf(step.branch); number != 0 {
+		return number, false
+	}
+	var opened struct{ Number int }
+	r.hub(string(c.token), http.MethodPost, "/repos/"+liveRepo+"/pulls", map[string]string{
+		"title": r.key + ": " + step.task, "head": step.branch, "base": "main", "body": "Dispatch: " + r.key,
+	}, http.StatusCreated, &opened)
+	return opened.Number, true
 }
 
 func (r *tasksRig) mergeTaskInputs(step taskStep) {
@@ -1150,6 +1165,12 @@ func (r *tasksRig) review(c *stepClaimant, step taskStep) {
 	}
 	head := r.repo.Head(t, step.branch)
 	r.waitProcessed(r.personReviews(number, "APPROVED", head))
+	r.completeReview(c, step, head)
+}
+
+func (r *tasksRig) completeReview(c *stepClaimant, step taskStep, head string) {
+	t := r.t
+	t.Helper()
 	req := api.HandoffCompleteRequest{Summary: "approved task " + step.task, Commit: head}
 	req.Report = r.report(c.session, "review")
 	if status, body := r.complete(c, req); status != http.StatusOK {

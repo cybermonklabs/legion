@@ -786,30 +786,17 @@ func TestARegisteredPlanStoresItsNeedsAsTaskIds(t *testing.T) {
 	}
 }
 
-func TestRegisterPlanRequiresPreparationBeforeADependentReviewer(t *testing.T) {
+func TestRegisterPlanTakesADependentReviewerWithNoImplementer(t *testing.T) {
 	w := newPlanWorld(t, true)
 	w.givesWithSlug()
-	const child = "LEGION-209"
 	upstream := taskBlock("a", "implementer reviewer")
 	w.h.handoffs.givePlan(childDoc, 1, upstream)
 	if got := w.registeredAdded(t, w.root, 1); !slices.Equal(got, []string{"a"}) {
 		t.Fatalf("first version added %v, want just a", got)
 	}
 	w.h.handoffs.givePlan(childDoc, 2, upstream, needing(taskBlock("b", "reviewer"), childRef("a")))
-	answer := registerPlan(w.h, w.root.grant(t), child, childDoc, 2)
-	if answer.Code != http.StatusConflict {
-		t.Errorf("register reviewer without preparation = %d %s, want PLAN_REFUSED (409)", answer.Code, answer.Body)
-	} else {
-		var refusal PlanRefusal
-		decodeInto(t, answer, &refusal)
-		if refusal.Code != "PLAN_REFUSED" || len(refusal.Reasons) != 1 || refusal.Reasons[0].Task != "b" ||
-			!strings.Contains(refusal.Reasons[0].Reason, "implementer") {
-			t.Errorf("register reviewer without preparation = %+v, want refusal naming b's missing implementer", refusal)
-		}
-	}
-	w.h.handoffs.givePlan(childDoc, 3, upstream, needing(taskBlock("b", "implementer reviewer"), childRef("a")))
-	if got := w.registeredAdded(t, w.root, 3); !slices.Equal(got, []string{"b"}) {
-		t.Errorf("prepared version added %v, want just b (the refused version recorded nothing)", got)
+	if got := w.registeredAdded(t, w.root, 2); !slices.Equal(got, []string{"b"}) {
+		t.Errorf("a version adding b with the one step reviewer added %v, want just b: no plan needs an implementer to register", got)
 	}
 }
 

@@ -32,6 +32,7 @@ type SessionRun struct {
 	WorkerModel   string          `json:"workerModel,omitempty"`
 	WorkerRelease string          `json:"workerRelease,omitempty"`
 	WorkerImage   string          `json:"workerImage,omitempty"`
+	PrepareBranch string          `json:"prepareBranch,omitempty"`
 	Backend       runtime.Backend `json:"backend,omitempty"`
 	Role          claim.Role      `json:"role,omitempty"`
 	Ends          int             `json:"ends,omitempty"`

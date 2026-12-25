@@ -97,6 +97,33 @@ type PullRequestSnapshot struct {
 	Number int
 }
 
+// WithCurrent uses a successful task pull request read only when the saved selection is unknown.
+func (s PullRequestSnapshot) WithCurrent(current *PullRequest) PullRequestSnapshot {
+	if s.Known {
+		return s
+	}
+	s = PullRequestSnapshot{Known: true}
+	if current != nil {
+		s.Repo, s.Number = current.Repo, current.Number
+	}
+	return s
+}
+
+// ResolvePreparation reads the current pull request only when it can change an unknown preparation decision.
+func ResolvePreparation(ctx context.Context, tx pgx.Tx, store Store, plan *StoredPlan, task TaskID, place TaskPlace, given PullRequestSnapshot) (PullRequestSnapshot, *PullRequest, error) {
+	if given.Known || task.zero() {
+		return given, nil, nil
+	}
+	if _, requiresMissingPull := plan.branchPreparationAt(task.String(), place); !requiresMissingPull {
+		return given, nil, nil
+	}
+	current, err := store.PullRequestRowOfTask(ctx, tx, task)
+	if err != nil {
+		return given, nil, err
+	}
+	return given.WithCurrent(current), current, nil
+}
+
 func (r *RunPullRequest) Names(repo string, number int) bool {
 	return r != nil && r.Number == number && strings.EqualFold(r.Repo, repo)
 }

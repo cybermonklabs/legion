@@ -30,7 +30,7 @@ func startTaskOf(begun record.WaitedStart, issue record.Issue, at Standing) stri
 
 // UpgradeSavedBranchPreparation refreshes a queued start at the caller's resolved place.
 // It uses the plan and own pull request snapshots and does not read the repository.
-func UpgradeSavedBranchPreparation(issue record.Issue, stored *record.StoredPlan, taskID string, place record.TaskPlace, own *record.PullRequest, text string) (string, error) {
+func UpgradeSavedBranchPreparation(issue record.Issue, stored *record.StoredPlan, taskID string, place record.TaskPlace, givenPull record.PullRequestSnapshot, own *record.PullRequest, text string) (string, error) {
 	if stored == nil || text == "" {
 		return text, nil
 	}
@@ -53,13 +53,14 @@ func UpgradeSavedBranchPreparation(issue record.Issue, stored *record.StoredPlan
 		return text, nil
 	}
 	w := Walk{Stored: true, Task: taskID, Branch: row.BranchOf(issue.Key), Steps: steps, Needs: row.Needs}
-	told, err := planToldOf(issue, stored, taskID)
+	givenPull = givenPull.WithCurrent(own)
+	told, err := planToldOf(issue, stored, taskID, place, givenPull)
 	if err != nil {
 		return "", err
 	}
 	told.keepIssueBranchDeleted = keepIssueBranchDeleted(issue, w.Branch, own)
-	told.hasOwnPull = own != nil
-	if !told.implements {
+	told.hasOwnPull = givenPull.Number > 0
+	if !told.prepares() {
 		merging, _ := stored.MergingTask()
 		w.Merges = taskID == merging
 	}
@@ -68,12 +69,12 @@ func UpgradeSavedBranchPreparation(issue record.Issue, stored *record.StoredPlan
 		return "", err
 	}
 	if at.offerKind == readInputsOffer {
-		if told.implements {
+		if told.prepares() {
 			merging, _ := stored.MergingTask()
 			w.Merges = taskID == merging
 		}
 		w.RetroBesideMerge = stored.RetroBesideMerge
-		at.offerHeader = taskStepText(w, plan.Words(record.NamedSteps(steps)), place)
+		at.offerTask, at.offerSteps = taskStepText(w, plan.Words(record.NamedSteps(steps)), place)
 	}
 	return refreshBranchPreparation(issue, at, text), nil
 }
@@ -147,12 +148,15 @@ var savedBranchInputs = regexp.MustCompile(
 		"(?:" + regexp.QuoteMeta(keepFirstInput) + ")?" +
 		"(?:" + regexp.QuoteMeta(mergeBranchInputs) +
 		"| Ask the architect for the missing input commits for tasks [^\\r\\n]+? before you prepare this branch\\." +
-		"|" + regexp.QuoteMeta(missingInputRevisions) + ")?")
+		"|" + regexp.QuoteMeta(missingInputRevisions) + ")?" +
+		"(?:" + regexp.QuoteMeta(openPullRequestIf) + "[^\\s`]+" + regexp.QuoteMeta(openPullRequestOpen) + "[^\\s`]+" + regexp.QuoteMeta(openPullRequestBase) + ")?")
 
 var legacyBranchInputs = regexp.MustCompile(
 	"^ This task starts from (?:the work of task |the joined work of tasks )[^.\\r\\n]+\\." +
 		"(?: GitHub could not (?:join the work of |merge the join branch )[^\\r\\n]*?" +
 		"(?: start your own work after it with `[^`\\r\\n]+ new`\\.|; your first commit on [^\\s]+ is from that join\\.))?")
+
+var savedStepText = regexp.MustCompile("^(?: Step [0-9]+ of [0-9]+: [^\\s.]+\\.)? " + stepsLabel + ": [^.\\r\\n]+\\.")
 
 func refreshInputReading(issue record.Issue, at Standing, saved, name, line, body string, kind copyOfferKind) string {
 	if line == "" {
@@ -170,21 +174,26 @@ func refreshInputReading(issue record.Issue, at Standing, saved, name, line, bod
 	if view != "" {
 		view = " " + view
 	}
-	rest, ok := generatedContinueTail(body, continuePhase(issue.Key, at.phase)+view+at.offerHeader)
+	tail, ok := generatedContinueTail(body, continuePhase(issue.Key, at.phase)+view+at.offerTask)
 	if !ok {
 		return saved
 	}
+	steps := savedStepText.FindString(tail)
+	if steps == "" {
+		return saved
+	}
+	rest := tail[len(steps):]
 	previous := savedBranchInputs.FindString(rest)
 	if previous == "" {
 		previous = legacyBranchInputs.FindString(rest)
 	}
-	if name == issue.Key && kind == readInputsOffer && previous == at.branchInputs && strings.HasPrefix(saved[len(line):], at.offer) {
+	if name == issue.Key && kind == readInputsOffer && steps == at.offerSteps && previous == at.branchInputs && strings.HasPrefix(saved[len(line):], at.offer) {
 		return saved
 	}
 	if name != issue.Key {
 		line = at.workingCopy + workingCopyEnd
 	}
-	return line + at.offer + body[:len(body)-len(rest)] + at.branchInputs + rest[len(previous):]
+	return line + at.offer + body[:len(body)-len(tail)] + at.offerSteps + at.branchInputs + rest[len(previous):]
 }
 
 func generatedContinue(text, key string, at phase.Phase) bool {
@@ -260,6 +269,9 @@ func (e *Engine) entryWork(ctx context.Context, tx pgx.Tx, s TaskScope, run reco
 	pull, err := e.startPull(ctx, tx, s, taskPull{})
 	if err != nil {
 		return "", record.PullRequestSnapshot{}, err
+	}
+	if run.Ref != (record.StepRef{}) {
+		pull.given = &run.Entry.GivenPull
 	}
 	work, err := e.resumeTaskOn(ctx, tx, s, nil, pull)
 	return work, pull.snapshot(), err

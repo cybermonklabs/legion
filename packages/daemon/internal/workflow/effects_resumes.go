@@ -50,5 +50,5 @@ func (e *Engine) sendOwedEntry(ctx context.Context, tx pgx.Tx, s TaskScope, role
 	if marks.retryReason != "" {
 		work = strings.TrimRight(work, " ") + " Reason: " + strings.TrimSuffix(marks.retryReason, ".") + "."
 	}
-	return e.started(ctx, tx, s, role, work, run.Entry.Entry, marks)
+	return e.started(ctx, tx, s, role, work, run.Entry.Entry, run.Entry.GivenPull, marks)
 }

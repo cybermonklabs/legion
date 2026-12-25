@@ -84,7 +84,9 @@ It reaches every repository that installation holds.
 No directory holds a reading lease of another owner.
 The provisioning token is the implement App's token on the issue owner's installation narrowed to reading.
 That is what makes it and an implement role's own token two different leases.
-No review role holds the implement App's token, and no implement role the review App's (the review App cannot resolve a review thread on the implementer's pull request, so the reviewer names the bot threads it accepted to the implementer, which resolves them with its own `gh`; the daemon serves no thread route).
+A claim preparing a task branch without an implementation step also holds the implement App's token for the repository owner's whole installation.
+Legion uses it only to create and push the task's branch in that repository and open its pull request, not for reads or other writes.
+GitHub lets a pull request's author, or a collaborator with write access, resolve a review thread; a thread the reviewer cannot resolve is carried by the architect's ask.
 That split keeps each role's tokens out of a sibling's own reads.
 It is not a boundary against code an agent of the same issue plants:
 each role's `gh`, `git`, jj, Oh My Pi and tools run on the issue's volume, with whatever an agent of the issue planted there, and the plant runs with the credentials of the role that runs it.

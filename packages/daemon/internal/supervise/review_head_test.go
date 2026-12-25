@@ -683,3 +683,82 @@ func TestARestartTakesTheAgentsOwnTurnForAPlanRolesTaskOnlyWhereItReviewsNothing
 		})
 	}
 }
+
+func TestACommittingRoleTakesItsTaskWithoutReadingWhichBranchItPrepares(t *testing.T) {
+	t.Parallel()
+	reviewer := queuedClaim()
+	reviewer.Role = claim.RoleReviewer
+	for _, tc := range []struct {
+		claim Claim
+		reads bool
+	}{{queuedClaim(), false}, {testerClaim(), false}, {reviewer, true}} {
+		t.Run(string(tc.claim.Role), func(t *testing.T) {
+			t.Parallel()
+			var h *harness
+			if tc.reads {
+				h, _ = newReviewerHarness(t, "head-1")
+			} else {
+				h = newHarnessOf(t, tc.claim)
+			}
+			h.reach(StateIdle)
+			testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
+			var reads atomic.Int32
+			h.m.deps.BranchPreparation = func(context.Context, string, claim.Role, claim.Token) (string, error) {
+				reads.Add(1)
+				return "", errBoom
+			}
+			base := len(h.prompts())
+			h.must(RequestDeliver{Claim: h.token, Task: "the next task", Entry: 7})
+			testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
+			if tc.reads {
+				if reads.Load() == 0 {
+					t.Fatalf("UNKNOWN: the reviewer's delivery at a new entry read no branch, so this test cannot see a read")
+				}
+				return
+			}
+			if got := h.wantPrompts(base + 1)[base].Message; !strings.Contains(got, "the next task") {
+				t.Errorf("the %s was sent %q, want the next task", tc.claim.Role, got)
+			}
+			if n := reads.Load(); n != 0 {
+				t.Errorf("the %s's delivery read which branch its step prepares %d times, want none: its role commits, so the branch cannot change the answer", tc.claim.Role, n)
+			}
+		})
+	}
+}
+
+func TestAReviewerWhoseStepPreparesItsBranchTakesItsTaskWithoutARecordedHead(t *testing.T) {
+	t.Parallel()
+	h := newBareHarness(t)
+	head := &recordedHead{head: "head-1"}
+	h.deps.ReviewHead = head.answer
+	h.specs.setReviewHead("head-1")
+	c := queuedClaim()
+	token, err := claim.NewToken("legion", c.Issue, claim.RoleReviewer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Token, c.Role, h.token = token, claim.RoleReviewer, token
+	h.deps.BranchPreparation = func(_ context.Context, issue string, _ claim.Role, asked claim.Token) (string, error) {
+		if issue == c.Issue && asked == token {
+			return "legion/" + c.Issue, nil
+		}
+		return "", nil
+	}
+	if err := h.store.PutClaim(h.ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	h.start(c)
+	h.reach(StateIdle)
+	if got := h.claim().ReviewLaunchHead; got != "" {
+		t.Errorf("the preparing reviewer's launch recorded the review head %q, want none: its step prepares its task's branch, so it commits", got)
+	}
+	head.set("head-2")
+	h.specs.setReviewHead("head-2")
+	base := len(h.prompts())
+	h.must(RequestDeliver{Claim: token, Task: "prepare the branch", Entry: 7})
+	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
+	h.wantCalls("Resume", 0)
+	if got := h.wantPrompts(base + 1)[base].Message; !strings.Contains(got, "prepare the branch") {
+		t.Errorf("the preparing reviewer was sent %q, want its task", got)
+	}
+}

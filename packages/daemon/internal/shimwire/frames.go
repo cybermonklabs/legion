@@ -329,6 +329,7 @@ type LauncherStart struct {
 type LauncherGitHubCredential struct {
 	HostsFile   string `json:"hostsFile"`
 	TokenDigest string `json:"tokenDigest"`
+	HostsDigest string `json:"hostsDigest,omitempty"`
 	WaitMs      int    `json:"waitMs"`
 }
 

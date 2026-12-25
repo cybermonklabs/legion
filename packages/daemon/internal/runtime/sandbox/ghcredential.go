@@ -245,7 +245,9 @@ func (r *Runtime) refreshGitHubCredential(ctx context.Context, pod *corev1.Pod, 
 	commit := func(update func() error) error {
 		return r.refreshUpdate(key, fence, version, update)
 	}
-	_, role, err := r.writeSlotCredential(ctx, pod, uid, slot, repo, bundles, slotWrite{role: judge, commit: commit})
+	_, role, err := r.writeSlotCredential(ctx, pod, uid, slot, repo, bundles, slotWrite{
+		role: judge, commit: commit, holder: holders[key].token,
+	})
 	if err != nil && !errors.Is(err, errSecretNotOwned) && !errors.Is(err, errSlotLaunching) && !errors.Is(err, appauth.ErrRoleNotDefined) {
 		r.log.Warn("sandbox runtime: github credential refresh failed", "sandbox", pod.Name, "slot", slot, "role", role, "err", err)
 	}
@@ -344,6 +346,7 @@ func (r *Runtime) refreshUpdate(key slotKey, observed *slotFence, version uint64
 
 type slotCredential struct {
 	owner, token, app string
+	hostsDigest       string
 	changed           bool
 	owners            []string
 }
@@ -351,6 +354,8 @@ type slotCredential struct {
 type slotWrite struct {
 	role     func(*corev1.Secret) claim.Role
 	launched *slotHolder
+	holder   claim.Token
+	branch   string
 	commit   func(update func() error) error
 }
 
@@ -404,12 +409,22 @@ func (r *Runtime) writeSlotCredential(ctx context.Context, pod *corev1.Pod, uid 
 			}
 			return slotCredential{}, role, err
 		}
+		branch := write.branch
+		if launcher != claim.RoleController && write.launched == nil && write.holder != "" && r.branchPreparation != nil {
+			reading, done := call(ctx)
+			var readErr error
+			branch, readErr = r.branchPreparation(reading, secret.Annotations[annotationIssue], role, write.holder)
+			done()
+			if readErr != nil {
+				return slotCredential{}, role, fmt.Errorf("read branch preparation: %w", readErr)
+			}
+		}
 		minting, cancel := call(ctx)
 		var bundle ghconfig.Bundle
 		if launcher == claim.RoleController {
 			bundle, err = r.controllerCredential(minting, owner)
 		} else {
-			bundle, err = bundles.Bundle(minting, secret.Annotations[annotationIssue], role, repo)
+			bundle, err = bundles.BundleForPreparation(minting, secret.Annotations[annotationIssue], role, repo, branch)
 		}
 		cancel()
 		if err != nil {
@@ -423,6 +438,7 @@ func (r *Runtime) writeSlotCredential(ctx context.Context, pod *corev1.Pod, uid 
 		}
 		wrote := slotCredential{owner: owner, app: written.App}
 		if write.launched != nil {
+			wrote.hostsDigest = shimwire.GitHubTokenDigest(written.Hosts)
 			wrote.token, err = ghconfig.TokenFromHosts([]byte(written.Hosts))
 			if err != nil {
 				return slotCredential{}, role, fmt.Errorf("the credential's %s: %w", owner, err)
@@ -500,6 +516,7 @@ func (r *Runtime) writeLaunchCredential(ctx context.Context, pod *corev1.Pod, l 
 	repo, _ := fetchRepository(pod)
 	wrote, _, err := r.writeSlotCredential(ctx, pod, owner.UID, slot, repo, r.newGitHubBundles(), slotWrite{
 		launched: &slotHolder{role: spec.Role, generation: spec.Generation},
+		branch:   spec.PrepareBranch,
 		commit:   func(update func() error) error { return update() },
 	})
 	if err != nil {
@@ -515,6 +532,7 @@ func (r *Runtime) writeLaunchCredential(ctx context.Context, pod *corev1.Pod, l 
 	return &shimwire.LauncherGitHubCredential{
 		HostsFile:   wrote.owner + "/" + ghconfig.HostsFile,
 		TokenDigest: shimwire.GitHubTokenDigest(wrote.token),
+		HostsDigest: wrote.hostsDigest,
 		WaitMs:      int(max(deadline.Sub(r.clock.Now()), time.Millisecond).Milliseconds()),
 	}, wrote.owners, release, nil
 }
@@ -547,6 +565,7 @@ type slotKey struct {
 type slotHolder struct {
 	role       claim.Role
 	generation uint64
+	token      claim.Token
 }
 
 func (r *Runtime) slotHolders(ctx context.Context, issues []string) (map[slotKey]slotHolder, error) {
@@ -560,7 +579,7 @@ func (r *Runtime) slotHolders(ctx context.Context, issues []string) (map[slotKey
 	holders := make(map[slotKey]slotHolder, len(claims))
 	for _, c := range claims {
 		if slot, ok := c.Token.Slot(); ok && c.Role != "" {
-			holders[slotKey{sandbox: r.sandboxOf(c.Token), slot: slot}] = slotHolder{role: c.Role, generation: c.Generation}
+			holders[slotKey{sandbox: r.sandboxOf(c.Token), slot: slot}] = slotHolder{role: c.Role, generation: c.Generation, token: c.Token}
 		}
 	}
 	return holders, nil

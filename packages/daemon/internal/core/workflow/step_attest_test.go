@@ -755,10 +755,10 @@ func attestSequences() []sequence {
 				stepEnd(6, StepRecord{Task: "a", Place: 1, Role: Implementer, Claim: cImplA, Entry: 3, Result: ResultPassed, Record: "rec-a", Commit: "a2"}),
 				{ID: 7, Kind: EffectReadInputs, Inputs: ReadInputs{Task: "a", Position: 1, Entry: 3}},
 				{ID: 8, Kind: EffectStartCarriedTask, CarriedTask: "c", RestartFrom: Testing,
-					RestartReason: "Check that the recorded pull request's head contains every pinned input commit. " +
-						"If the pull request or any input commit is missing, ask the architect to have the built-in `implementer` prepare the pull request. " +
-						"Ask the architect to add that step if the plan lacks it. " +
-						"Do not change the branch."},
+					RestartReason: "Your task's pinned input commits changed; your brief lists the new ones. " +
+						"If your brief tells you to prepare the branch, merge those commits into it and push it first. " +
+						"Check that the pull request's head has every pinned input commit in its history. " +
+						"If the pull request or an input commit is still missing, tell the architect, who sends the task back to the step that prepares its pull request."},
 			}}},
 		},
 	}

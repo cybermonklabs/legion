@@ -1,6 +1,7 @@
 package tmux
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -373,6 +374,66 @@ func TestSpawnWritesTheClaimsGhBundleAndNamesItOnThePane(t *testing.T) {
 			t.Errorf("Spawn with the mint failing %v = %v, want refused %v and waits %v", tc.mint, err, tc.refused, tc.waits)
 		}
 	}
+}
+
+func TestAPreparingPaneRefreshesItsSecondCredentialUntilTheStepEnds(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	branch, lease := "legion/LEGION-1.join", "first"
+	var readErr error
+	f := newFakeServerRuntimeWith(t, func(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
+		bundle, err := staticCredential(ctx, issue, role, repo)
+		if err == nil {
+			app, err := appauth.AppRoleFor(role, appauth.Planned{})
+			if err != nil {
+				return ghconfig.Bundle{}, err
+			}
+			bundle.Dirs[bundle.Default] = ghconfig.Render("ghs_"+string(app)+"_"+lease, string(app), staticCredentialExpiry)
+		}
+		return bundle, err
+	}, nil, func(o *Options) {
+		o.BranchPreparation = func(context.Context, string, claim.Role, claim.Token) (string, error) { return branch, readErr }
+	})
+	spec := f.spec(t, claim.RoleTester)
+	spec.PrepareBranch = branch
+	if _, err := f.Spawn(ctx, spec); err != nil {
+		t.Fatal(err)
+	}
+	dir := ghconfig.Dir(runtime.GHConfigDir(f.stateDir, spec.Claim), "acme")
+	check := func(wantLease, wantBranch string) []byte {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join(dir, ghconfig.HostsFile))
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := ghconfig.BranchCredential{}
+		if wantBranch != "" {
+			want = ghconfig.BranchCredential{Repository: "acme/widgets", Branch: wantBranch, Token: "ghs_implement_" + wantLease}
+		}
+		if got := ghconfig.BranchCredentialIn(dir); got != want {
+			t.Errorf("pane's preparation credential for lease %s: repo %q, branch %q, matching token %t; want repo %q, branch %q",
+				wantLease, got.Repository, got.Branch, got.Token == want.Token, want.Repository, want.Branch)
+		}
+		if got := readHostsToken(t, dir); got != "ghs_review_"+wantLease {
+			t.Errorf("the pane's ordinary review token does not match lease %s", wantLease)
+		}
+		return data
+	}
+	check("first", branch)
+	lease = "second"
+	f.refreshGitHubCredentials(ctx)
+	before := check("second", branch)
+	readErr, lease = errors.New("the branch preparation record is unavailable"), "third"
+	f.refreshGitHubCredentials(ctx)
+	if after := check("second", branch); !bytes.Equal(before, after) {
+		t.Error("a failed preparation read changed the pane's hosts.yml")
+	}
+	readErr = nil
+	f.refreshGitHubCredentials(ctx)
+	check("third", branch)
+	branch = ""
+	f.refreshGitHubCredentials(ctx)
+	check("third", "")
 }
 
 func TestNewRefusesACredentialFunctionWithoutTheRealGh(t *testing.T) {

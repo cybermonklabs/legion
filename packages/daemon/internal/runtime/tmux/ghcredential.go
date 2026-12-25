@@ -65,7 +65,17 @@ func (r *Runtime) refreshGitHubCredentials(ctx context.Context) {
 			if issue == "" {
 				issue, _ = token.IssueKey()
 			}
-			bundle, err = bundles.Bundle(ctx, issue, role, repo)
+			var branch string
+			if r.branchPreparation != nil {
+				var readErr error
+				branch, readErr = r.branchPreparation(ctx, issue, role, token)
+				if readErr != nil {
+					r.log.Warn("tmux runtime: could not read branch preparation while refreshing the github credential",
+						"claim", token, "role", role, "err", readErr)
+					continue
+				}
+			}
+			bundle, err = bundles.BundleForPreparation(ctx, issue, role, repo, branch)
 		}
 		if role == claim.RoleController && errors.Is(err, runtime.ErrNoGitHubOwner) {
 			continue
