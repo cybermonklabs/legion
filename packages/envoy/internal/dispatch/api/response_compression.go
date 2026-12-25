@@ -13,7 +13,7 @@ import (
 
 const (
 	compressedEncoding  = "gzip"
-	compressibleMinimum = 1024
+	compressibleMinimum = 512
 )
 
 // command sets it around its whole root handler too (refuseContentSniffing), which is what
