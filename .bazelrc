@@ -17,6 +17,8 @@ test --test_env=LEGION_GH_PATH
 test --test_env=HOME=
 test --run_under=//bazel/sh:test_path
 test:ci --run_under=//bazel/sh:test_path_ci
+# Bazel 8.9 can leave a reused execroot populated when restoring its stashed runfiles fails.
+test:ci --noreuse_sandbox_directories
 test --test_output=errors
 
 build:ci --verbose_failures
