@@ -193,8 +193,7 @@ test("Edit token Save returns focus to its Edit opener once saving lands", async
   await expectHandoff(opener, `Edit ${label}`);
 });
 
-// SLOW(>=2s): The issue's first read must fail three times, 500 ms apart, before the margin offers
-// Retry.
+// SLOW(>=2s): The issue's first read must fail three times, 500 ms apart, before Retry shows.
 test("Margin issue Retry of a first failed read hands focus on when its error disappears", async ({
   page,
 }) => {

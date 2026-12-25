@@ -1318,8 +1318,7 @@ test("Referenced by Retry keeps keyboard focus while reading references again", 
   await checkPress(button(panel, "Retry"), "Referenced by Retry", /Retrying/, "GET", url);
 });
 
-// SLOW(>=2s): The issue's refresh must fail three times, 500 ms apart, before the margin offers
-// Retry.
+// SLOW(>=2s): The issue's refresh must fail three times, 500 ms apart, before Retry shows.
 test("Margin issue Retry keeps keyboard focus and says it is busy while retrying", async ({
   page,
 }) => {

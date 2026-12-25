@@ -443,7 +443,6 @@ export function IssueBoard({
   const clickBelongsToDrop = useRef(false);
   const { pathname } = usePageAddress();
   const pushed = useNavigationType() === NavigationType.Push;
-  // ProjectPage remounts the Board when its project changes. Record the first load at that mount.
   useEffect(
     () =>
       startFirstLoad(
