@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A leader read of a stored message's raw header block writes its JetStream API error line
+  when the server answers with an error code. Missing messages and streams keep their
+  existing errors; successful reads and invalid local stream names write no error line.
+time: 2026-12-26T00:26:00Z
+custom:
+  Issue: INFRA-8286

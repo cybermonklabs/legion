@@ -122,20 +122,27 @@ func takenFrameOf(msgID, role string) (key string, seq uint64, ok bool) {
 	return msgID[:at], seq, true
 }
 
-func takenFrameDedupeKey(dedupeKey string, seq uint64) string {
+func takenFrameDedupeKey(dedupeKey, source string, seq uint64) string {
 	sum := sha256.Sum256([]byte(dedupeKey + keptFrameMark + strconv.FormatUint(seq, 10)))
 	prefix := takenFrameKeyPrefix
 	if strings.HasPrefix(dedupeKey, bus.PublishDedupePrefix) {
 		prefix = bus.PublishDedupePrefix
+		if source == "dispatch" {
+			prefix += "takeover."
+		}
 	}
 	return prefix + hex.EncodeToString(sum[:16])
 }
 
 const takenFrameKeyPrefix = "agent.takeover."
 
+func takenFrameKeyIs(candidate, frameKey string, seq uint64) bool {
+	return candidate == takenFrameDedupeKey(frameKey, "", seq) || candidate == takenFrameDedupeKey(frameKey, "dispatch", seq)
+}
+
 func takenFrameOriginal(item contracts.Envelope, msgID, role string) contracts.Envelope {
 	key, seq, ok := takenFrameOf(msgID, role)
-	if !ok || item.DedupeKey != takenFrameDedupeKey(key, seq) {
+	if !ok || !takenFrameKeyIs(item.DedupeKey, key, seq) {
 		return item
 	}
 	original := item
@@ -672,7 +679,7 @@ func takenMessage(message bus.StoredMessage, record bus.TakeoverRecord, handover
 func keepTakenRoleFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, item contracts.Envelope, seq uint64, keep bus.Keep) (bus.StoredAck, error) {
 	key := strings.TrimPrefix(item.DedupeKey, contracts.RoleForwardDedupePrefix)
 	kept := item
-	kept.DedupeKey = takenFrameDedupeKey(key, seq)
+	kept.DedupeKey = takenFrameDedupeKey(key, item.Source, seq)
 	kept.HolderEpoch = nil
 	msgID := takenFrameMsgID(key, role, seq)
 	subject := (keptLane{role: role, keepFor: keep.For}).subject()
@@ -700,7 +707,7 @@ const withdrawnFrameKeyPrefix = "withdrawn."
 
 func withdrawnFrame(forwarded contracts.Envelope, key string, seq uint64) contracts.Envelope {
 	mark := forwarded
-	mark.DedupeKey = withdrawnFrameKeyPrefix + takenFrameDedupeKey(key, seq)
+	mark.DedupeKey = withdrawnFrameKeyPrefix + takenFrameDedupeKey(key, "", seq)
 	mark.Payload = ""
 	mark.HolderEpoch = nil
 	return mark
@@ -711,7 +718,7 @@ func isWithdrawnFrame(dedupeKey, msgID, role string) bool {
 		return false
 	}
 	key, seq, ok := takenFrameOf(msgID, role)
-	return ok && dedupeKey == withdrawnFrameKeyPrefix+takenFrameDedupeKey(key, seq)
+	return ok && takenFrameKeyIs(strings.TrimPrefix(dedupeKey, withdrawnFrameKeyPrefix), key, seq)
 }
 
 func withdrawLateForward(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, holder string, forwarded contracts.Envelope, seq uint64, keep bus.Keep) (bool, error) {

@@ -11,8 +11,7 @@ import (
 // RecordSuiteEventHeld folds what a workflow run says of its check suite, an observation that names
 // no pull request, into every record the store already holds of its commit, by RecordSuiteEvent's
 // rules (applySuiteEvent) and RecordHeld's (recordHeldRecords): it makes no record and keeps each
-// record's webhook mark. Repeats are returned with Changed false, so callers can count writes
-// independently of semantic decisions.
+// record's webhook mark.
 func (s *Store) RecordSuiteEventHeld(ctx context.Context, observation contracts.SuiteEventObservation) ([]HeldRecord, error) {
 	return s.recordHeldRecords(ctx, observation.Owner, observation.Repo, observation.SHA, "", observation.Repository, func(contracts.CIHead) func(*State) (bool, Decision) {
 		return func(st *State) (bool, Decision) { return applySuiteEvent(st, observation) }
