@@ -79,7 +79,7 @@ go_test(
             "TestLeanGoCheckCompilesAgainstLakeOutput",
             "TestLinkedLeanBuildGoLinksTheLakeOutput",
             "TestLinkedLeanFaultsStayWithinTheirInputs",
-            "TestTheGoLinkFindsASymbolInAnEarlierLakeArchive",
+            "TestTheCgoLinkFlagsGroupEveryLakeArchive",
         ]),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:tools/models/internal/runner/runner_test.tsv",
@@ -171,7 +171,7 @@ go_test_part(
             "TestLeanGoCheckCompilesAgainstLakeOutput",
             "TestLinkedLeanBuildGoLinksTheLakeOutput",
             "TestLinkedLeanFaultsStayWithinTheirInputs",
-            "TestTheGoLinkFindsASymbolInAnEarlierLakeArchive",
+            "TestTheCgoLinkFlagsGroupEveryLakeArchive",
         ]),
     ],
     deadline = 180,
