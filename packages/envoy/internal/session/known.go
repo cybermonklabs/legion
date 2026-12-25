@@ -150,9 +150,16 @@ func (k KnownSession) keyHolder() string {
 }
 
 func (k *KnownSession) keepUnknownHolder(head []byte) {
-	if kvchunk.IsManifest(head) && k.KeyThumbprint != "" && k.KeyPrincipal == "" {
-		k.KeyPrincipalThumbprint = k.KeyThumbprint
+	if !kvchunk.IsManifest(head) || k.KeyThumbprint == "" {
+		return
 	}
+	var view struct {
+		KeyPrincipal string `json:"key_principal"`
+	}
+	if json.Unmarshal(head, &view) == nil && view.KeyPrincipal != "" {
+		return
+	}
+	k.KeyPrincipal, k.KeyPrincipalThumbprint = "", k.KeyThumbprint
 }
 
 var knownSessionKeys = store.JSONKeys(reflect.TypeFor[KnownSession]())
@@ -741,21 +748,17 @@ func (s *KnownSessions) rewriteScopeWithin(ctx context.Context, sessionID, what 
 		if stored.Kind != bus.LeaderPut {
 			return nil
 		}
-		value, layout, revision, err := kvchunk.Read(ctx, kv, sessionID, stored.Value, stored.Revision)
+		record, unknown, layout, revision, err := readKnownWhole(ctx, kv, sessionID, stored)
 		switch {
 		case errors.Is(err, nats.ErrKeyNotFound):
 			return nil
-		case err != nil:
-			return fmt.Errorf("session: record %s on the known-session record of %s: read it whole: %w", what, sessionID, err)
-		}
-		var record KnownSession
-		unknown, err := store.DecodeKeeping(value, &record, knownSessionKeys)
-		if err != nil {
+		case errors.Is(err, errKnownUndecodable):
 			s.logger().Warn("the known-session store left a record it cannot decode as it was, and wrote no scope on it",
 				slog.String("session_id", sessionID), slog.String("scope", what), slog.String("error", err.Error()))
 			return nil
+		case err != nil:
+			return fmt.Errorf("session: record %s on the known-session record of %s: %w", what, sessionID, err)
 		}
-		record.keepUnknownHolder(stored.Value)
 		entry, found, err := live(ctx)
 		if err != nil {
 			return fmt.Errorf("session: record %s on the known-session record of %s: read the live entry: %w", what, sessionID, err)
@@ -1058,19 +1061,13 @@ func (s *KnownSessions) rewriteLastSeen(ctx context.Context, watcher *kvwatch.Wa
 	if stored.Kind != bus.LeaderPut {
 		return kvchunk.Written{}, false, nil
 	}
-	value, layout, revision, err := kvchunk.Read(ctx, kv, sessionID, stored.Value, stored.Revision)
+	record, unknown, layout, revision, err := readKnownWhole(ctx, kv, sessionID, stored)
 	switch {
 	case errors.Is(err, nats.ErrKeyNotFound):
 		return kvchunk.Written{}, false, nil
 	case err != nil:
-		return kvchunk.Written{}, false, fmt.Errorf("read it whole: %w", err)
+		return kvchunk.Written{}, false, err
 	}
-	var record KnownSession
-	unknown, err := store.DecodeKeeping(value, &record, knownSessionKeys)
-	if err != nil {
-		return kvchunk.Written{}, false, fmt.Errorf("decode it: %w", err)
-	}
-	record.keepUnknownHolder(stored.Value)
 	lastSeen, write := next(record.LastSeen)
 	if !write {
 		return kvchunk.Written{}, false, nil
@@ -1084,4 +1081,20 @@ func (s *KnownSessions) rewriteLastSeen(ctx context.Context, watcher *kvwatch.Wa
 		return kv.UpdateWithin(ctx, sessionID, value, revision)
 	}, sent)
 	return written, true, err
+}
+
+var errKnownUndecodable = errors.New("decode it")
+
+func readKnownWhole(ctx context.Context, kv bus.KeyValue, sessionID string, stored bus.LeaderEntry) (KnownSession, map[string]json.RawMessage, kvchunk.Layout, uint64, error) {
+	value, head, layout, revision, err := kvchunk.ReadHead(ctx, kv, sessionID, stored.Value, stored.Revision)
+	if err != nil {
+		return KnownSession{}, nil, kvchunk.Layout{}, 0, fmt.Errorf("read it whole: %w", err)
+	}
+	var record KnownSession
+	unknown, err := store.DecodeKeeping(value, &record, knownSessionKeys)
+	if err != nil {
+		return KnownSession{}, nil, kvchunk.Layout{}, 0, fmt.Errorf("%w: %w", errKnownUndecodable, err)
+	}
+	record.keepUnknownHolder(head)
+	return record, unknown, layout, revision, nil
 }
