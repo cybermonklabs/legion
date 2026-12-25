@@ -304,6 +304,9 @@ func (socket *relaySocket) read() {
 	for {
 		kind, data, err := conn.ReadMessage()
 		if err != nil {
+			if socket.session == "ses_edge_reads_nothing" {
+				println("FORCED K20: the socket's read ended:", err.Error())
+			}
 			socket.end(0, "")
 			_ = conn.Close()
 			<-socket.pumped
@@ -374,6 +377,10 @@ func (socket *relaySocket) subscribe(frame relayClientFrame) {
 	if err != nil {
 		socket.endNATS("subscribe", err)
 		return
+	}
+	if socket.session == "ses_edge_reads_nothing" {
+		println("FORCED K20: subscribe holds row 584's sub 11 s, past the 10 s read deadline")
+		time.Sleep(11 * time.Second)
 	}
 	if err := sub.SetPendingLimits(socket.sockets.pendingMsgs, socket.sockets.pendingBytes); err != nil {
 		_ = sub.Unsubscribe()
