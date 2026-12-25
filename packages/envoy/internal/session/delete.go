@@ -8,6 +8,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 )
 
@@ -78,7 +79,7 @@ func (c DeleteConditions) keeps(stored SessionEntry) DeleteOutcome {
 }
 
 func (r *SessionRegistry) DeleteIf(ctx context.Context, sessionID string, conditions DeleteConditions) (DeleteOutcome, error) {
-	return r.deleteIf(ctx, sessionID, conditions, false, nil)
+	return r.deleteIf(ctx, sessionID, conditions, false, nil, nil)
 }
 
 type Stopping struct {
@@ -93,11 +94,18 @@ func (s Stopping) Stands(ctx context.Context) (bool, error) {
 
 var ErrStopRevisionMoved = errors.New("session: the live revision the stop read is no longer the one the bucket holds")
 
+const reachStopHeader = "Envoy-Reach-Stop"
+
 func (r *SessionRegistry) StopWithin(ctx context.Context, sessionID string, conditions DeleteConditions, beforeDelete func(ctx context.Context, stopping Stopping) error) (DeleteOutcome, error) {
-	return r.deleteIf(ctx, sessionID, conditions, true, beforeDelete)
+	return r.deleteIf(ctx, sessionID, conditions, true, beforeDelete, nil)
 }
 
-func (r *SessionRegistry) deleteIf(ctx context.Context, sessionID string, conditions DeleteConditions, fromLeader bool, beforeDelete func(ctx context.Context, stopping Stopping) error) (DeleteOutcome, error) {
+// StopWithReachWitness records evidence of a bound registration's confirmed delete.
+func (r *SessionRegistry) StopWithReachWitness(ctx context.Context, sessionID string, conditions DeleteConditions, beforeDelete func(context.Context, Stopping) error, witness func(context.Context, string, ReachStopWitness) error) (DeleteOutcome, error) {
+	return r.deleteIf(ctx, sessionID, conditions, true, beforeDelete, witness)
+}
+
+func (r *SessionRegistry) deleteIf(ctx context.Context, sessionID string, conditions DeleteConditions, fromLeader bool, beforeDelete func(context.Context, Stopping) error, witness func(context.Context, string, ReachStopWitness) error) (DeleteOutcome, error) {
 	r.mu.Lock()
 	kv, epoch := r.watcher.Handle()
 	fence := r.cache.FenceFor(epoch, sessionID)
@@ -165,7 +173,16 @@ func (r *SessionRegistry) deleteIf(ctx context.Context, sessionID string, condit
 				return EntryUnanswered, err
 			}
 		}
+		generation, stopTag := stored.ReachGeneration(), ""
+		if witness != nil && generation != "" {
+			stopTag = id.New()
+		}
 		deletedAt, answered, err := bus.BoundedOn(ctx, kv, func() (uint64, error) {
+			if stopTag != "" {
+				header := make(nats.Header)
+				header.Set(reachStopHeader, stopTag)
+				return revision, kv.DeleteWithHeader(ctx, sessionID, revision, header)
+			}
 			return kv.DeleteAt(ctx, sessionID, revision)
 		})
 		if !answered {
@@ -174,6 +191,19 @@ func (r *SessionRegistry) deleteIf(ctx context.Context, sessionID string, condit
 		switch {
 		case err == nil:
 			r.reconcileDeleted(ctx, kv, epoch, sessionID, max(fence, deletedAt))
+			if stopTag != "" {
+				marker, err := kv.ReadFromLeader(ctx, sessionID)
+				if err == nil && (marker.Kind != bus.LeaderMarker || marker.Header.Get(reachStopHeader) != stopTag) {
+					err = ErrStopRevisionMoved
+				}
+				if err == nil {
+					err = witness(ctx, generation, ReachStopWitness{Revision: marker.Revision, Tag: stopTag})
+				}
+				if err != nil && !errors.Is(err, ErrStopRevisionMoved) {
+					r.logger().Warn("the stopped registration's reach witness was not recorded",
+						slog.String("session_id", sessionID), slog.String("error", err.Error()))
+				}
+			}
 			return EntryDeleted, nil
 		case bus.IsCASConflict(err):
 			if !lost {

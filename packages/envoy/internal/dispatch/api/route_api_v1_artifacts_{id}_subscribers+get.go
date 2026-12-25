@@ -11,7 +11,7 @@ var _ = declareRoute(routeDecl{
 	Pattern:     "/api/v1/artifacts/{id}/subscribers",
 	Auth:        authAny,
 	Sight:       sightPath,
-	Description: "Sessions subscribed to a document's topics, for every authenticated caller that sees the document's project; a document that does not exist, or is of a project the caller does not see, is 404 ARTIFACT_NOT_FOUND.",
+	Description: "Sessions subscribed to a document's topics whose proved registrations the authenticated caller can reach. A document that does not exist or whose project the caller cannot see is 404 ARTIFACT_NOT_FOUND.",
 	Handler:     (*server).listArtifactSubscribers,
 	Successor:   successorIs(http.MethodGet, "/artifacts/{id}/subscribers"),
 	ID:          &idRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},

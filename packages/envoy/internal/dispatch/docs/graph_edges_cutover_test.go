@@ -1385,7 +1385,7 @@ func seedAskArmsFixture(t *testing.T, database *store.Store, service *Service) a
 	issue := "CORE-1"
 	ask, opened, err := createAskBlock(ctx, tx, fixture.document, artifactOwner{IssueKey: &issue, Project: "CORE", Slug: "choices"},
 		askBlock{id: "made", question: "Opened by this release?", options: []model.AskOption{}, urgency: "med"},
-		model.Actor{Kind: "session", ID: createdAskSession})
+		model.Actor{Kind: "session", ID: createdAskSession}, true)
 	if err != nil {
 		t.Fatalf("open the ask block: %v", err)
 	}

@@ -126,7 +126,7 @@ func (s *server) feedEvents(ctx context.Context, stream liveStreamer, sub string
 				if event.Event.ID <= after {
 					continue
 				}
-				if s.deps.Envoy != nil && eventMayNameFollowers(event.Event.Type) {
+				if eventMayNameFollowers(event.Event.Type) {
 					projected := [1]model.Event{event.Event}
 					_, changed, err := s.projectFollowerEvents(ctx, projected[:], s.liveFollowerViewer)
 					if err == nil && changed {
@@ -313,7 +313,7 @@ func (d *socketEventDelivery) rereadDiscarded(after int64, frames []queuedLiveEv
 			return errSocketEventLogChanged
 		}
 		if !liveEventNeedsProjection(event.Type) {
-			if d.server.deps.Envoy != nil && eventMayNameFollowers(event.Type) {
+			if eventMayNameFollowers(event.Type) {
 				if frames[i].wire.Event, err = encodeLiveEvent(event); err != nil {
 					return err
 				}

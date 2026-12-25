@@ -828,15 +828,23 @@ func (s *server) listArtifactSubscribersV2(w http.ResponseWriter, r *http.Reques
 
 func (s *server) unsubscribeArtifactSessionV2(w http.ResponseWriter, r *http.Request) {
 	r = s.withResolvedCaller(r)
-	artifact, ok := s.pathDocument(w, r)
+	actor, artifact, ok := s.artifactSubscriptionRemoverV2(w, r)
 	if !ok {
 		return
 	}
+	s.unsubscribeSession(w, r, actor, documentOwner(artifact.ID), documentSubscriberBase(artifact.Project, artifact.Slug))
+}
+
+func (s *server) artifactSubscriptionRemoverV2(w http.ResponseWriter, r *http.Request) (model.Actor, model.Artifact, bool) {
+	artifact, ok := s.pathDocument(w, r)
+	if !ok {
+		return model.Actor{}, model.Artifact{}, false
+	}
 	actor, ok := s.subscriptionRemover(w, r, v2Body[actorInput](r).Actor)
 	if !ok || !s.requireProjectDocument(w, r, artifact) {
-		return
+		return model.Actor{}, model.Artifact{}, false
 	}
-	s.unsubscribeSession(w, r, actor, documentOwner(artifact.ID), documentSubscriberBase(artifact.Project, artifact.Slug))
+	return actor, artifact, true
 }
 
 type artifactVersionsV2Query struct {

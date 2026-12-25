@@ -97,6 +97,9 @@ const CodeRoleNotKept = "role_not_kept"
 
 const CodeMalformedRecord = "malformed_record"
 
+const CodeDispatchReachNotFound = "dispatch_reach_not_found"
+const CodeDispatchReachUnproved = "dispatch_reach_unproved"
+
 const (
 	ReadsHeader   = "Envoy-Reads"
 	ReadsKeyTaken = "key-taken"
@@ -250,6 +253,18 @@ type StoppedMoveOwner struct {
 	Unsupported bool   `json:"unsupported,omitempty"`
 }
 
+const SessionReachView = "dispatch_reach"
+
+// SessionReach carries a recipient's proved registration and the interest row Dispatch may act on.
+type SessionReach struct {
+	SessionID        string   `json:"session_id"`
+	Projects         []string `json:"projects"`
+	Roles            []string `json:"roles"`
+	Revision         string   `json:"revision"`
+	Topics           []string `json:"topics"`
+	InterestRevision uint64   `json:"interest_revision"`
+}
+
 type SessionRegistration struct {
 	SessionID        string       `json:"session_id"`
 	State            SessionState `json:"state"`
@@ -355,6 +370,24 @@ type UnsubscribeRequest struct {
 type UnsubscribeResponse struct {
 	Removed      []string            `json:"removed"`
 	RoleRefusals []RoleEffectRefusal `json:"role_refusals,omitempty"`
+}
+
+const GuardedUnsubscribeRoute = "/v1/dispatch/subscribers/unsubscribe"
+
+// GuardedUnsubscribeRequest names the operation and the fact revisions Dispatch used to allow it.
+type GuardedUnsubscribeRequest struct {
+	OperationID      int64    `json:"operation_id"`
+	SessionID        string   `json:"session_id"`
+	Topics           []string `json:"topics"`
+	ScopeRevision    string   `json:"scope_revision"`
+	InterestRevision uint64   `json:"interest_revision"`
+}
+
+// GuardedUnsubscribeResponse confirms the operation and scope the listener applied.
+type GuardedUnsubscribeResponse struct {
+	Applied       bool   `json:"applied"`
+	OperationID   int64  `json:"operation_id"`
+	ScopeRevision string `json:"scope_revision"`
 }
 
 // RoleSetRequest is the body of POST /v1/roles/set and of its conditional route, POST

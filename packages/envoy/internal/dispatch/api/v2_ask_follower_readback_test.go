@@ -14,19 +14,20 @@ func TestV2FollowReturnsFreshSinceForHiddenOrUnknownSessions(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name                string
-		rosterUnavailable   bool
+		sessionUnavailable  bool
 		registryUnavailable bool
 		target              string
 		allowedReader       string
 	}{
 		{name: "private session", target: privateFollower, allowedReader: followerOwner},
-		{name: "unreadable roster", rosterUnavailable: true, target: publicFollower},
+		{name: "unreadable registration", sessionUnavailable: true, target: publicFollower},
 		{name: "unreadable registry", registryUnavailable: true, target: publicFollower},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			f := newFollowerReachFixture(t, tc.rosterUnavailable)
+			f := newFollowerReachFixture(t, false)
 			f.registryUnavailable.Store(tc.registryUnavailable)
+			f.sessionReadUnavailable.Store(tc.sessionUnavailable)
 			path := "/api/v2/asks/" + f.askV2ID
 			follow := func(actor, session string) time.Time {
 				t.Helper()
@@ -59,10 +60,11 @@ func TestV2FollowReturnsFreshSinceForHiddenOrUnknownSessions(t *testing.T) {
 			}
 			old := time.Now().UTC().Add(-time.Hour).Truncate(time.Microsecond)
 			for _, id := range ids {
-				changed, err := f.database.Pool.Exec(t.Context(), `update ask_followers set since = $1 where ask_id = $2 and session_id = $3`, old, f.askV2ID, id)
-				if err != nil || changed.RowsAffected() != 1 {
-					t.Fatalf("follow of %s did not record one row: %v (%v)", id, changed, err)
+				if ask, thread, adds, removes := f.state(t, id); [4]int{ask, thread, adds, removes} != [4]int{} {
+					t.Fatalf("unreachable follow of %s changed rows or events: %v", id, [4]int{ask, thread, adds, removes})
 				}
+				seedExec(t, f.database, "stored follow predating reach checks",
+					`insert into ask_followers (ask_id, session_id, since) values ($1, $2, $3)`, f.askV2ID, id, old)
 			}
 			if tc.allowedReader != "" {
 				if since := follow(tc.allowedReader, tc.target); !since.Equal(old) {

@@ -36,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/internal/routing"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 const recipientPrefer = `return=representation; include="dispatch-recipients"`
@@ -47,6 +48,7 @@ type recipientFixture struct {
 	issue, document, projectDocument, ask, comment, direct, mentioned string
 	mu                                                                sync.Mutex
 	interests                                                         map[string][]string
+	registered                                                        map[string]bool
 	subjects                                                          []string
 	unanswered                                                        bool
 	rolesUnavailable                                                  bool
@@ -56,7 +58,10 @@ type recipientFixture struct {
 
 func newRecipientFixture(t *testing.T) *recipientFixture {
 	t.Helper()
-	f := &recipientFixture{db: storetest.Open(t), broker: events.NewBroker(), interests: map[string][]string{}}
+	f := &recipientFixture{
+		db: storetest.Open(t), broker: events.NewBroker(), interests: map[string][]string{},
+		registered: map[string]bool{"recipient": true, "changed": true},
+	}
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
@@ -76,6 +81,23 @@ func newRecipientFixture(t *testing.T) *recipientFixture {
 				}
 			}
 			_ = json.NewEncoder(w).Encode(rows)
+		case strings.HasPrefix(r.URL.Path, "/v1/registry/") && r.URL.Query().Get("view") == listenerwire.SessionReachView:
+			id := strings.TrimPrefix(r.URL.Path, "/v1/registry/")
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			if !f.registered[id] {
+				w.WriteHeader(http.StatusNotFound)
+				_ = json.NewEncoder(w).Encode(listenerwire.APIError{Code: listenerwire.CodeDispatchReachNotFound, Error: "no proved registration"})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(listenerwire.SessionReach{
+				SessionID: id, Projects: []string{}, Roles: []string{}, Revision: "registered-" + id,
+				Topics: append([]string{}, f.interests[id]...),
+			})
+		case strings.HasPrefix(r.URL.Path, "/v1/legion/agents/sessions/"):
+			id := strings.TrimPrefix(r.URL.Path, "/v1/legion/agents/sessions/")
+			w.WriteHeader(http.StatusNotFound)
+			_ = json.NewEncoder(w).Encode(listenerwire.APIError{Error: "unknown legion agent " + id})
 		case strings.HasPrefix(r.URL.Path, "/v1/registry/"):
 			_ = json.NewEncoder(w).Encode(map[string]any{"session_id": "recipient", "title": "Receiver", "state": "live", "last_seen": time.Now().UnixMilli(), "capabilities": []string{"btw", "aside", "steer"}})
 		case r.URL.Path == "/v1/sessions":
@@ -629,6 +651,9 @@ func TestWriteRecipientsMatchActualEventSubscriptionsAndDeduplicateClaimant(t *t
 		"recipient":  {base + ".comment.>"},
 		"too-short":  {base + ".*"},
 	}
+	for id := range f.interests {
+		f.registered[id] = true
+	}
 	f.mu.Unlock()
 	if _, err := f.db.Pool.Exec(t.Context(), `update issues set claimed_by = '{"kind":"session","id":"recipient"}', claimed_at = now() where key = $1`, f.issue); err != nil {
 		t.Fatal(err)
@@ -662,6 +687,9 @@ func TestWriteRecipientsIncludeProjectOnlySubscribers(t *testing.T) {
 		"both":          {legacy + ".comment.>", project + ".comment.>"},
 		"other-project": {"notifications.dispatch.issue.OTHER.>"},
 		"too-short":     {project + ".*"},
+	}
+	for id := range f.interests {
+		f.registered[id] = true
 	}
 	f.mu.Unlock()
 	answer := audienceOf(t, f.request(t, http.MethodPost, "/api/v1/issues/"+f.issue+"/comments",
@@ -767,7 +795,9 @@ func TestWriteRecipientsUnicodeAndLargeAudienceUseTheBody(t *testing.T) {
 	const count = 3000
 	f.mu.Lock()
 	for index := range count {
-		f.interests[fmt.Sprintf("séance-雪-%04d", index)] = []string{"notifications.dispatch.issue." + f.issue + ".comment.>"}
+		id := fmt.Sprintf("séance-雪-%04d", index)
+		f.interests[id] = []string{"notifications.dispatch.issue." + f.issue + ".comment.>"}
+		f.registered[id] = true
 	}
 	f.mu.Unlock()
 	response := f.request(t, http.MethodPost, "/api/v1/issues/"+f.issue+"/comments", map[string]any{"body": "Large audience."}, false, uuid.NewString(), false)

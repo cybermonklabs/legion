@@ -11,7 +11,7 @@ var _ = declareRoute(routeDecl{
 	Pattern:     "/api/v1/artifacts/{id}/subscribers/{session_id}",
 	Auth:        authAny,
 	Sight:       sightPath,
-	Description: "Unsubscribe a session from a document: a session removes its own subscription with no scope, a bearer that proves no session naming itself in actor, and removing another session's needs the person scope (403 OAUTH_SCOPE_REQUIRED). A document that does not exist is 404 ARTIFACT_NOT_FOUND, and a document of a project the caller does not see, whatever scopes its credential holds, is answered exactly as one that does not exist, and the Envoy listener is not asked.",
+	Description: "Unsubscribe a session from a document. A session may remove its own subscription. A bearer without a proved session names it in actor. Removing another session's subscription requires the person scope (403 OAUTH_SCOPE_REQUIRED). A session without a matching subscription or a proved registration the caller can reach is 404 SUBSCRIBER_NOT_FOUND. A document that does not exist or whose project the caller cannot see is 404 ARTIFACT_NOT_FOUND.",
 	Handler:     (*server).unsubscribeArtifactSession,
 	Successor:   successorIs(http.MethodDelete, "/artifacts/{id}/subscribers/{session_id}"),
 	WriteClass:  scopeProject,

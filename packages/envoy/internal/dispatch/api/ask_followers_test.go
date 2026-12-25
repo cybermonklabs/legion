@@ -479,10 +479,9 @@ func TestAHumanAddsAndRemovesAnyFollower(t *testing.T) {
 
 func TestAV2FollowReadsItsAnswerBeforeItCommits(t *testing.T) {
 	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
-	issue := createInteractionIssue(t, handler, "FOLV", "Followed", "# Spec\n\nA passage.")
-	askID := openAskAs(t, handler, issue.Key, "session-asker", "Which way?")
-	target := "/api/v2/asks/" + askID + "/followers/session-follower"
+	fixture := newFollowerReachFixture(t, false)
+	handler, database, askID := fixture.handler, fixture.database, fixture.askV2ID
+	target := "/api/v2/asks/" + askID + "/followers/" + publicFollower
 	alter := func(t *testing.T, statement string) {
 		t.Helper()
 		if _, err := database.Pool.Exec(t.Context(), statement); err != nil {
@@ -495,7 +494,7 @@ func TestAV2FollowReadsItsAnswerBeforeItCommits(t *testing.T) {
 	if failed.Code != http.StatusInternalServerError {
 		t.Fatalf("a follow whose answer could not be read answered %d %s, want 500", failed.Code, failed.Body.String())
 	}
-	if followers := readAskFollowers(t, handler, askID); slices.Contains(followers, "session-follower") {
+	if followers := readAskFollowers(t, handler, askID); slices.Contains(followers, publicFollower) {
 		t.Fatalf("a follow that answered 500 left the followers %v, want it rolled back", followers)
 	}
 	retried := keyedRequest(t, handler, http.MethodPut, target, nil, "alice", "follow-read-back-1")
@@ -509,7 +508,7 @@ func TestAV2FollowReadsItsAnswerBeforeItCommits(t *testing.T) {
 		t.Fatalf("read the followers: %d %s", fresh.Code, fresh.Body.String())
 	}
 	for _, follower := range decodeBody[askFollowersRead](t, fresh).Followers {
-		if follower.SessionID == "session-follower" {
+		if follower.SessionID == publicFollower {
 			if !follower.Since.Equal(answered.Since) {
 				t.Fatalf("the follow answered since %v, and a fresh read holds %v", answered.Since, follower.Since)
 			}

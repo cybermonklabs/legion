@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -287,6 +288,15 @@ func (b *planBackend) read(ctx context.Context, kind, ref string) (json.RawMessa
 		if err != nil {
 			return nil, err
 		}
+		sessions := make([]string, 0, len(followers))
+		for _, follower := range followers {
+			sessions = append(sessions, follower.SessionID)
+		}
+		hidden, err := b.server.hiddenSessionsWithViewer(ctx, b.q, sessions, b.viewer)
+		if err != nil {
+			return nil, err
+		}
+		followers = slices.DeleteFunc(followers, func(follower model.AskFollower) bool { return hidden[follower.SessionID] })
 		return json.Marshal(struct {
 			Followers []model.AskFollower `json:"followers"`
 		}{followers})

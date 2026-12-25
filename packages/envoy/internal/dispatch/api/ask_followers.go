@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -153,21 +154,9 @@ func (s *server) askFollowerActor(
 
 func (s *server) writeAskFollower(
 	w http.ResponseWriter, r *http.Request, actor model.Actor, askID, sessionID string, follow bool,
-	readBack func(ctx context.Context, q queryer) error,
+	answer *model.AskFollower,
 ) bool {
-	reached := true
-	if !follow && s.checkFollowerReach(actor, sessionID) {
-		own, err := s.loadAskOwner(r.Context(), s.deps.Store.Pool, askID)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return false
-		}
-		reached, err = s.followerReached(r, own, sessionID)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return false
-		}
-	}
+	checkReach, reachErr := s.followerMutationReach(r, sessionID)
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -183,6 +172,25 @@ func (s *server) writeAskFollower(
 		s.writeHandlerError(w, r, err)
 		return false
 	}
+	if reachErr != nil {
+		s.writeHandlerError(w, r, reachErr)
+		return false
+	}
+	reached, err := checkReach(tx)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return false
+	}
+	if !reached {
+		if !follow {
+			writeAskFollowerNotFound(w, r)
+			return false
+		}
+		if answer != nil {
+			*answer = freshFollowAnswer(sessionID)
+		}
+		return true
+	}
 	eventType := "ask.follower_added"
 	var changed bool
 	var held graphstore.Uncaused
@@ -190,7 +198,7 @@ func (s *server) writeAskFollower(
 		var followed asks.Followed
 		followed, err = asks.Follow(r.Context(), tx, askID, sessionID, actor, time.Now(), graphstore.NoEvent)
 		changed, held = followed.Added, followed.Uncaused
-	} else if reached {
+	} else {
 		eventType = "ask.follower_removed"
 		var unfollowed asks.Unfollowed
 		unfollowed, err = asks.Unfollow(r.Context(), tx, askID, sessionID, actor, time.Now().UTC())
@@ -202,10 +210,10 @@ func (s *server) writeAskFollower(
 	}
 	if !changed {
 		if !follow {
-			writeError(w, r, apicode.FollowerNotFound, "session does not follow this ask")
+			writeAskFollowerNotFound(w, r)
 			return false
 		}
-		return s.readFollowerBack(w, r, tx, readBack)
+		return s.readFollowerBack(w, r, tx, askID, sessionID, answer)
 	}
 	event, err := s.appendCausingEvent(r.Context(), tx, own.event(eventType, actor, model.AskFollowerEventPayload{
 		AskID: askID, SessionID: sessionID, By: actor, ScopeArtifactID: scope,
@@ -214,7 +222,7 @@ func (s *server) writeAskFollower(
 		s.writeHandlerError(w, r, err)
 		return false
 	}
-	if !s.readFollowerBack(w, r, tx, readBack) {
+	if !s.readFollowerBack(w, r, tx, askID, sessionID, answer) {
 		return false
 	}
 	if err := tx.Commit(r.Context()); err != nil {
@@ -225,14 +233,19 @@ func (s *server) writeAskFollower(
 	return true
 }
 
-func (s *server) readFollowerBack(w http.ResponseWriter, r *http.Request, tx queryer, readBack func(ctx context.Context, q queryer) error) bool {
-	if readBack == nil {
+func writeAskFollowerNotFound(w http.ResponseWriter, r *http.Request) {
+	writeError(w, r, apicode.FollowerNotFound, "session does not follow this ask")
+}
+
+func (s *server) readFollowerBack(w http.ResponseWriter, r *http.Request, q queryer, askID, sessionID string, answer *model.AskFollower) bool {
+	if answer == nil {
 		return true
 	}
-	if err := readBack(r.Context(), tx); err != nil {
-		s.writeHandlerError(w, r, err)
+	if err := q.QueryRow(r.Context(), `select since from ask_followers where ask_id = $1 and session_id = $2`, askID, sessionID).Scan(&answer.Since); err != nil {
+		s.writeHandlerError(w, r, fmt.Errorf("load follower %q of ask %q: %w", sessionID, askID, err))
 		return false
 	}
+	answer.SessionID = sessionID
 	return true
 }
 

@@ -536,6 +536,12 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 		return
 	}
 
+	reach, err := s.prepareAutomaticFollow(r, actor)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -651,17 +657,22 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	followAllowed, err := reach.allowed(tx)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	ask := open
 	var appended []*model.Event
 	var opened *model.Event
 	approvalScope := refs.AskScopeOf(model.Ask{IssueKey: owner.IssueKey, ArtifactID: owner.ArtifactID}, deref(issueSpec))
 	if open != nil {
-		if appended, err = s.renewApprovalAsk(documentCtx, tx, ledger, open, actor, documents, summary, now, approvalScope); err != nil {
+		if appended, err = s.renewApprovalAsk(documentCtx, tx, ledger, open, actor, documents, summary, now, approvalScope, followAllowed); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
 	} else {
-		if ask, opened, err = s.openApprovalAsk(documentCtx, tx, ledger, owner, artifact, actor, documents, question, now, approvalScope); err != nil {
+		if ask, opened, err = s.openApprovalAsk(documentCtx, tx, ledger, owner, artifact, actor, documents, question, now, approvalScope, followAllowed); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
@@ -726,6 +737,7 @@ func (s *server) openApprovalAsk(
 	question string,
 	createdAt time.Time,
 	scope string,
+	followAllowed bool,
 ) (*model.Ask, *model.Event, error) {
 	rowID := uuid.NewString()
 	approval := &model.AskApproval{Documents: documents}
@@ -797,7 +809,10 @@ func (s *server) openApprovalAsk(
 	if err != nil {
 		return nil, nil, err
 	}
-	follow := asks.PlanFollowNewAsk(ask.ID, actor, ask.CreatedAt)
+	var follow asks.PlannedFollow
+	if followAllowed {
+		follow = asks.PlanFollowNewAsk(ask.ID, actor, ask.CreatedAt)
+	}
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
 		graphstore.QueueCaused(b, askNode, graphstore.LatestEvent)
 		_, err := follow.Queue(b, graphstore.LatestEvent)
@@ -818,6 +833,7 @@ func (s *server) renewApprovalAsk(
 	summary string,
 	now time.Time,
 	scope string,
+	followAllowed bool,
 ) ([]*model.Event, error) {
 	openSummary, err := docs.ApprovalAskSummary(*open)
 	if err != nil {
@@ -851,9 +867,12 @@ func (s *server) renewApprovalAsk(
 		}
 		appended = append(appended, handedBack)
 	}
-	follow, err := asks.PlanFollowAuthor(ctx, tx, open.ID, actor, now)
-	if err != nil {
-		return nil, err
+	var follow asks.PlannedFollow
+	if followAllowed {
+		follow, err = asks.PlanFollowAuthor(ctx, tx, open.ID, actor, now)
+		if err != nil {
+			return nil, err
+		}
 	}
 	followCause := graphstore.NoEvent
 	if len(appended) > 0 {

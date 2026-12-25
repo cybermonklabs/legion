@@ -42,7 +42,7 @@ func redactFollowerActor(actor model.Actor, session string) model.Actor {
 
 func (s *server) followerTopicVisible(ctx context.Context, session string) (bool, error) {
 	public := model.Actor{}
-	hidden, err := s.hiddenSessionsOf(ctx, []string{session}, func(ctx context.Context) (model.Viewer, error) {
+	hidden, err := s.legacyFollowerTopicHidden(ctx, []string{session}, func(ctx context.Context) (model.Viewer, error) {
 		return access.RecordedViewer(ctx, s.deps.Store.Pool, public)
 	})
 	if err != nil || !hidden[session] {
@@ -81,9 +81,6 @@ func (s *server) publicAskSessions(ctx context.Context, sessions []string) ([]st
 }
 
 func (s *server) projectFollowerEvents(ctx context.Context, events []model.Event, view func(context.Context) (model.Viewer, error)) (present, changed bool, err error) {
-	if s.deps.Envoy == nil {
-		return false, false, nil
-	}
 	type followerPayload struct {
 		index       int
 		session     string
@@ -127,7 +124,7 @@ func (s *server) projectFollowerEvents(ctx context.Context, events []model.Event
 		return false, false, nil
 	}
 	viewer, err := view(asof.WithoutCut(ctx))
-	if err != nil || viewerSeesEveryRow(viewer) {
+	if err != nil {
 		return present, false, err
 	}
 	present = true
@@ -218,9 +215,6 @@ func (s *server) readEventResponse(w http.ResponseWriter, r *http.Request, who m
 }
 
 func (s *server) withIssueEventViewer(w http.ResponseWriter, r *http.Request, who model.Actor) (*http.Request, bool) {
-	if s.deps.Envoy == nil {
-		return r, true
-	}
 	r = requestWithViewer(r, who)
 	if _, err := s.requestViewer(r.Context()); err != nil {
 		s.writeHandlerError(w, r, err)
@@ -231,9 +225,6 @@ func (s *server) withIssueEventViewer(w http.ResponseWriter, r *http.Request, wh
 
 func (s *server) writeCachedIssueEventPage(w http.ResponseWriter, r *http.Request, key listAnswerKey) bool {
 	cache := s.listAnswers
-	if s.deps.Envoy == nil {
-		return answerNotModified(w, r, key.etag) || cache.answer(w, key)
-	}
 	if cache == nil {
 		return false
 	}

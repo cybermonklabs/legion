@@ -4,18 +4,19 @@ package api
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/routing"
@@ -205,6 +206,7 @@ func (s *server) subscribersOf(w http.ResponseWriter, r *http.Request, bases ...
 	}
 
 	result := make([]subscriber, 0, len(interests))
+	candidates := make([]string, 0, len(interests))
 	for _, interest := range interests {
 		matched := matchingTopics(interest.Topics, bases...)
 		if len(matched) == 0 {
@@ -226,7 +228,16 @@ func (s *server) subscribersOf(w http.ResponseWriter, r *http.Request, bases ...
 			entry.LastSeen = session.LastSeen
 		}
 		result = append(result, entry)
+		candidates = append(candidates, entry.SessionID)
 	}
+	hidden, err := s.hiddenSessionsOf(r.Context(), candidates, func(ctx context.Context) (model.Viewer, error) {
+		return s.callerViewer(r.WithContext(ctx))
+	})
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return nil, false
+	}
+	result = slices.DeleteFunc(result, func(entry subscriber) bool { return hidden[entry.SessionID] })
 	sort.SliceStable(result, func(left, right int) bool {
 		if result[left].LastSeen != result[right].LastSeen {
 			return result[left].LastSeen > result[right].LastSeen
@@ -347,65 +358,118 @@ func subscriptionOwnerColumn(own owner) (column string, value any, err error) {
 	}
 }
 
-func (s *server) pendingSubscriptionRemoval(
-	ctx context.Context,
-	q queryer,
-	own owner,
-	sessionID string,
-	topics []string,
-) (*int64, error) {
+type subscriptionRemoval struct {
+	id               int64
+	actor            model.Actor
+	payload          subscriptionRemovedPayload
+	completed        bool
+	interestRevision uint64
+}
+
+var errSubscriberNotFound = errorf(apicode.SubscriberNotFound, "session is not subscribed")
+
+func pendingSubscriptionRemoval(
+	ctx context.Context, q queryer, own owner, sessionID string, topics []string, requestID int64,
+) (*subscriptionRemoval, error) {
 	column, value, err := subscriptionOwnerColumn(own)
 	if err != nil {
 		return nil, err
 	}
-	predicate := "e." + column + " = $1"
-	arguments := []any{value, sessionID}
-	if topics != nil {
-		encoded, err := encodeJSON(topics)
+	var encoded []byte
+	if len(topics) > 0 {
+		encoded, err = encodeJSON(topics)
 		if err != nil {
 			return nil, err
 		}
-		predicate += " and e.payload -> 'topics' = $3::jsonb"
-		arguments = append(arguments, string(encoded))
 	}
-	var requestID int64
+	var pending subscriptionRemoval
 	err = q.QueryRow(ctx, `
-		select e.id
+		select e.id, e.actor, e.payload, completed.present
 		from events e
-		where `+predicate+`
+		cross join lateral (
+			select exists (
+				select 1 from events c
+				where c.`+column+` = $1
+				  and c.type = 'subscription.removed'
+				  and c.payload ->> 'session_id' = $2
+				  and c.payload ->> 'request_event_id' = e.id::text
+			) as present
+		) completed
+		where e.`+column+` = $1
 		  and e.type = 'subscription.remove_requested'
 		  and e.payload ->> 'session_id' = $2
-		  and coalesce(e.payload ->> 'pending', 'false') = 'true'
+		  and e.payload ->> 'pending' = 'true'
+		  and ($3::jsonb is null or (e.payload -> 'topics' @> $3::jsonb and e.payload -> 'topics' <@ $3::jsonb))
+		  and (e.id = $4::bigint or ($4 = 0 and not completed.present))
 		  and not exists (
-			select 1
-			from events completed
-			where completed.type = 'subscription.removed'
-			  and (completed.payload ->> 'request_event_id')::bigint = e.id
+			select 1 from subscriber_removal_refusals refused where refused.event_id = e.id
 		  )
 		order by e.id desc
 		limit 1
-	`, arguments...).Scan(&requestID)
+	`, value, sessionID, encoded, requestID).Scan(&pending.id, &pending.actor, &pending.payload, &pending.completed)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	return &requestID, nil
+	return &pending, nil
 }
 
-func (s *server) completeSubscriptionRemoval(
-	ctx context.Context,
-	own owner,
-	sessionID string,
-	requestID int64,
-	actor model.Actor,
-) (*model.Event, error) {
-	column, value, err := subscriptionOwnerColumn(own)
-	if err != nil {
-		return nil, err
+func subscriptionRemovalProject(ctx context.Context, q queryer, own owner, bases []string) (string, error) {
+	if own.IssueKey != nil {
+		project, _, err := issueProject(ctx, q, *own.IssueKey)
+		if err != nil {
+			return "", err
+		}
+		if project == "" || !slices.Equal(bases, issueSubscriberBases(project, *own.IssueKey)) {
+			return "", errSubscriberNotFound
+		}
+		return project, nil
 	}
-	arguments := []any{value, sessionID, requestID}
+	if own.ArtifactID == nil {
+		return "", ownerInvalid()
+	}
+	artifact, err := loadArtifactRowByID(ctx, q, *own.ArtifactID)
+	if err != nil {
+		return "", err
+	}
+	if err := artifactDeletedError(artifact); err != nil {
+		return "", err
+	}
+	if artifact.IssueKey != nil || artifact.SessionID != nil || artifact.Project == "" ||
+		!slices.Equal(bases, []string{documentSubscriberBase(artifact.Project, artifact.Slug)}) {
+		return "", errSubscriberNotFound
+	}
+	return artifact.Project, nil
+}
+
+func (s *server) authorizeSubscriptionRemoval(
+	ctx context.Context, q queryer, project string, recipient recipientReach, source storedReachSource,
+) error {
+	if source.revision == "" || source.revision != recipient.registration.Revision || len(source.credential) == 0 {
+		return errSubscriberNotFound
+	}
+	viewer, err := source.viewer(ctx, q)
+	if err != nil {
+		return err
+	}
+	if !viewerReads(viewer, project) {
+		return errSubscriberNotFound
+	}
+	reached, err := s.checkRecipientReach(ctx, q, viewer, recipient, "")
+	if err != nil {
+		return err
+	}
+	if !reached {
+		return errSubscriberNotFound
+	}
+	return nil
+}
+
+func (s *server) prepareSubscriptionRemoval(
+	ctx context.Context, own owner, actor model.Actor, bases []string, recipient recipientReach, caller storedReachSource,
+) (*subscriptionRemoval, error) {
 	tx, err := s.begin(ctx)
 	if err != nil {
 		return nil, err
@@ -414,148 +478,216 @@ func (s *server) completeSubscriptionRemoval(
 	if err := s.deps.Events.LockOwners(ctx, tx, own.event("", actor, nil)); err != nil {
 		return nil, err
 	}
-
-	var payloadJSON []byte
-	err = tx.QueryRow(ctx, `
-		select payload from events
-		where `+column+` = $1
-		  and id = $3
-		  and type = 'subscription.remove_requested'
-		  and payload ->> 'session_id' = $2
-		  and coalesce(payload ->> 'pending', 'false') = 'true'
-		  and not exists (
-			select 1 from events completed
-			where completed.`+column+` = $1
-			  and completed.type = 'subscription.removed'
-			  and completed.payload ->> 'session_id' = $2
-			  and (completed.payload ->> 'request_event_id')::bigint = $3
-		  )
-	`, arguments...).Scan(&payloadJSON)
+	project, err := subscriptionRemovalProject(ctx, tx, own, bases)
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
+		return nil, err
+	}
+	if err := s.authorizeSubscriptionRemoval(ctx, tx, project, recipient, caller); err != nil {
+		return nil, err
+	}
+	if recipient.registration.InterestRevision == 0 {
+		return nil, errSubscriberNotFound
+	}
+
+	sessionID := recipient.registration.SessionID
+	matched := matchingTopics(recipient.registration.Topics, bases...)
+	exact := exactTopics(matched, bases...)
+	pending, err := pendingSubscriptionRemoval(ctx, tx, own, sessionID, exact, 0)
+	if err != nil {
+		return nil, err
+	}
+	if pending != nil {
+		source, err := readReachSource(ctx, tx, "event", strconv.FormatInt(pending.id, 10))
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return nil, err
+		}
+		if errors.Is(err, pgx.ErrNoRows) || source.revision != caller.revision || source.interestRevision == 0 || len(source.credential) == 0 {
+			if _, err := tx.Exec(ctx, `insert into subscriber_removal_refusals(event_id) values ($1) on conflict do nothing`, pending.id); err != nil {
+				return nil, err
+			}
 			if err := tx.Commit(ctx); err != nil {
 				return nil, err
 			}
-			return nil, nil
+			return nil, errSubscriberNotFound
 		}
-		return nil, err
+		if len(pending.payload.Topics) == 0 || len(exactTopics(pending.payload.Topics, bases...)) != len(pending.payload.Topics) {
+			return nil, errSubscriberNotFound
+		}
+		if err := s.authorizeSubscriptionRemoval(ctx, tx, project, recipient, source); err != nil {
+			return nil, err
+		}
+		pending.interestRevision = source.interestRevision
+		return pending, tx.Commit(ctx)
 	}
-	var payload subscriptionRemovedPayload
-	if err := json.Unmarshal(payloadJSON, &payload); err != nil {
-		return nil, err
+
+	if len(exact) == 0 {
+		if len(matched) > 0 {
+			return nil, errorf(apicode.NotRemovable,
+				"session is subscribed only via a broader topic (%s); removing it would affect every other issue and document", matched[0])
+		}
+		return nil, errSubscriberNotFound
 	}
-	payload.Pending = false
-	payload.RequestEventID = requestID
-	event, err := s.appendEvent(ctx, tx, own.event("subscription.removed", actor, payload))
+	payload := subscriptionRemovedPayload{SessionID: sessionID, By: actor.Recorded(), Topics: exact, Pending: true}
+	event, err := s.appendEvent(ctx, tx, own.event("subscription.remove_requested", actor.Recorded(), payload))
 	if err != nil {
 		return nil, err
 	}
-	if err := tx.Commit(ctx); err != nil {
+	if err := saveReachSource(ctx, tx, "event", strconv.FormatInt(event.ID, 10), caller); err != nil {
 		return nil, err
 	}
-	return &event, nil
+	return &subscriptionRemoval{id: event.ID, actor: event.Actor, payload: payload, interestRevision: caller.interestRevision}, tx.Commit(ctx)
 }
 
-func (s *server) finishPendingRemoval(w http.ResponseWriter, r *http.Request, own owner, sessionID string, actor model.Actor) {
-	requestID, recordErr := s.pendingSubscriptionRemoval(r.Context(), s.deps.Store.Pool, own, sessionID, nil)
-	if recordErr != nil {
-		s.writeHandlerError(w, r, recordErr)
-		return
+func (s *server) finishPendingRemoval(
+	ctx context.Context, own owner, bases []string, recipient recipientReach, caller storedReachSource,
+	request listenerwire.GuardedUnsubscribeRequest, receipt listenerwire.GuardedUnsubscribeResponse,
+) (*model.Event, error) {
+	if !receipt.Applied || receipt.OperationID != request.OperationID || receipt.ScopeRevision != request.ScopeRevision {
+		return nil, errSubscriberNotFound
 	}
-	if requestID == nil {
-		writeError(w, r, apicode.SubscriberNotFound, "session is not subscribed")
-		return
+	tx, err := s.begin(ctx)
+	if err != nil {
+		return nil, err
 	}
-	event, completeErr := s.completeSubscriptionRemoval(r.Context(), own, sessionID, *requestID, actor)
-	if completeErr != nil {
-		s.writeHandlerError(w, r, completeErr)
-		return
+	defer tx.Rollback(ctx)
+	if err := s.deps.Events.LockOwners(ctx, tx, own.event("", model.Actor{}, nil)); err != nil {
+		return nil, err
 	}
-	if event != nil {
-		s.publish(r.Context(), *event)
+	project, err := subscriptionRemovalProject(ctx, tx, own, bases)
+	if err != nil {
+		return nil, err
 	}
-	w.WriteHeader(http.StatusNoContent)
+	if err := s.authorizeSubscriptionRemoval(ctx, tx, project, recipient, caller); err != nil {
+		return nil, err
+	}
+	source, err := readReachSource(ctx, tx, "event", strconv.FormatInt(request.OperationID, 10))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, errSubscriberNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if source.interestRevision != request.InterestRevision {
+		return nil, errSubscriberNotFound
+	}
+	if err := s.authorizeSubscriptionRemoval(ctx, tx, project, recipient, source); err != nil {
+		return nil, err
+	}
+	pending, err := pendingSubscriptionRemoval(ctx, tx, own, request.SessionID, request.Topics, request.OperationID)
+	if err != nil {
+		return nil, err
+	}
+	if pending == nil {
+		return nil, errSubscriberNotFound
+	}
+	if pending.completed {
+		return nil, nil
+	}
+	payload := pending.payload
+	payload.Pending = false
+	payload.RequestEventID = pending.id
+	event, err := s.appendEvent(ctx, tx, own.event("subscription.removed", pending.actor, payload))
+	if err != nil {
+		return nil, err
+	}
+	if err := saveReachSource(ctx, tx, "event", strconv.FormatInt(event.ID, 10), source); err != nil {
+		return nil, err
+	}
+	return &event, tx.Commit(ctx)
+}
+
+func (s *server) subscriptionRecipient(ctx context.Context, sessionID string) (recipientReach, error) {
+	recipient, err := s.readReachFacts(ctx, sessionID)
+	if followerReachUnproved(err) {
+		return recipientReach{}, errSubscriberNotFound
+	}
+	if err != nil {
+		return recipientReach{}, err
+	}
+	if recipient.registration.SessionID != sessionID || recipient.registration.Revision == "" {
+		return recipientReach{}, errSubscriberNotFound
+	}
+	return recipient, nil
 }
 
 func (s *server) unsubscribeSession(
-	w http.ResponseWriter,
-	r *http.Request,
-	actor model.Actor,
-	own owner,
-	bases ...string,
+	w http.ResponseWriter, r *http.Request, actor model.Actor, own owner, bases ...string,
 ) {
-	if s.deps.Envoy == nil {
-		writeError(w, r, apicode.EnvoyUnavailable, "ENVOY_URL is not configured")
+	ctx := asof.WithoutCut(r.Context())
+	sessionID := r.PathValue("session_id")
+	recipient, err := s.subscriptionRecipient(ctx, sessionID)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
-	sessionID := r.PathValue("session_id")
-	interest, err := s.deps.Envoy.Interest(r.Context(), sessionID)
+	credential, err := s.requestCredentialArgument(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	caller := storedReachSource{
+		credential: credential, revision: recipient.registration.Revision, interestRevision: recipient.registration.InterestRevision,
+	}
+	pending, err := s.prepareSubscriptionRemoval(ctx, own, actor, bases, recipient, caller)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	request := listenerwire.GuardedUnsubscribeRequest{
+		OperationID:      pending.id,
+		SessionID:        sessionID,
+		Topics:           pending.payload.Topics,
+		ScopeRevision:    caller.revision,
+		InterestRevision: pending.interestRevision,
+	}
+	receipt, err := s.deps.Envoy.SessionUnsubscribe(ctx, request)
 	if err != nil {
 		if errors.Is(err, envoy.ErrNotFound) {
-			s.finishPendingRemoval(w, r, own, sessionID, actor)
-			return
+			if err := s.retireSubscriptionRemoval(ctx, own, request); err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			s.writeHandlerError(w, r, errSubscriberNotFound)
+		} else if errors.Is(err, envoy.ErrUnprovedReach) {
+			s.writeHandlerError(w, r, errSubscriberNotFound)
+		} else {
+			writeError(w, r, apicode.EnvoyUnsubscribeFailed, "the listener could not confirm the subscription removal")
 		}
-		s.writeEnvoyError(w, r, err)
 		return
 	}
-	matched := matchingTopics(interest.Topics, bases...)
-	if len(matched) == 0 {
-		s.finishPendingRemoval(w, r, own, sessionID, actor)
-		return
-	}
-	exact := exactTopics(matched, bases...)
-	if len(exact) == 0 {
-		writeError(
-			w, r, apicode.NotRemovable,
-			"session is subscribed only via a broader topic ("+matched[0]+"); removing it would affect every other issue and document",
-		)
-		return
-	}
-
-	tx, err := s.begin(r.Context())
+	recipient, err = s.subscriptionRecipient(ctx, sessionID)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	defer tx.Rollback(r.Context())
-	if err := s.deps.Events.LockOwners(r.Context(), tx, own.event("", actor, nil)); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	requestID, err := s.pendingSubscriptionRemoval(r.Context(), tx, own, sessionID, exact)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	if requestID == nil {
-		request, err := s.appendEvent(r.Context(), tx, own.event(
-			"subscription.remove_requested",
-			actor,
-			subscriptionRemovedPayload{SessionID: sessionID, By: actor, Topics: exact, Pending: true},
-		))
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		requestID = &request.ID
-	}
-	if err := tx.Commit(r.Context()); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	if _, err := s.deps.Envoy.Unsubscribe(r.Context(), sessionID, exact); err != nil {
-		writeError(w, r, apicode.EnvoyUnsubscribeFailed, err.Error())
-		return
-	}
-	event, err := s.completeSubscriptionRemoval(r.Context(), own, sessionID, *requestID, actor)
+	event, err := s.finishPendingRemoval(ctx, own, bases, recipient, caller, request, receipt)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	if event != nil {
-		s.publish(r.Context(), *event)
+		s.publish(ctx, *event)
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *server) retireSubscriptionRemoval(ctx context.Context, own owner, request listenerwire.GuardedUnsubscribeRequest) error {
+	tx, err := s.begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if err := s.deps.Events.LockOwners(ctx, tx, own.event("", model.Actor{}, nil)); err != nil {
+		return err
+	}
+	pending, err := pendingSubscriptionRemoval(ctx, tx, own, request.SessionID, request.Topics, request.OperationID)
+	if err != nil || pending == nil || pending.completed {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `insert into subscriber_removal_refusals(event_id) values ($1) on conflict do nothing`, pending.id); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 func (s *server) writeEnvoyError(w http.ResponseWriter, r *http.Request, err error) {

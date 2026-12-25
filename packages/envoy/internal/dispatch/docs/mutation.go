@@ -113,6 +113,7 @@ func (op *liveOperation) abandon() {
 	}
 	op.write.releaseFork()
 	op.write.addedAskBlockIDs, op.write.renamedAskBlockIDs, op.write.carriedAskAuthors = nil, nil, nil
+	op.write.askBlockIDRepairs = nil
 }
 
 func (op *liveOperation) change(mutate func() error) (*marginWatch, error) {
@@ -2104,6 +2105,7 @@ func (s *Service) registerStampedAskBlocks(ctx context.Context, room string, sta
 		renamed[ask.minted] = struct{}{}
 	}
 	mergeInto(&write.renamedAskBlockIDs, renamed)
+	write.askBlockIDRepairs = append(write.askBlockIDRepairs, stamped...)
 
 	state := s.lockState(room)
 	carried := state.carriedAskAuthors(stamped)

@@ -45,6 +45,7 @@ type settlement struct {
 	offsets        []pmdoc.BlockOffset
 	renderErr      error
 	credit         settlementVersionCredit
+	askReach       map[string]askBlockReach
 	slots          []*suppressSlot
 	updates        [][]byte
 	stamp          []byte
@@ -129,6 +130,10 @@ func (s *Service) settleRoomWithin(parent context.Context, room string, generati
 	if step, outcome := settle.take(parent, mayLoad); step != settleOn {
 		return outcome
 	}
+	reachCheck, err := s.prepareAskBlockReach(parent, room)
+	if err != nil {
+		return settle.stoppedShort(err)
+	}
 	ledger := &Ledger{service: s, ownTx: true}
 	defer ledger.Discard()
 	settle.cursor = s.cursorOf(settle.doc)
@@ -159,6 +164,12 @@ func (s *Service) settleRoomWithin(parent context.Context, room string, generati
 	ctx = withOwnerVerified(ctx)
 	if step, outcome := settle.readLocked(ctx, parent); step != settleOn {
 		return outcome
+	}
+	if open && !owner.Retired {
+		settle.askReach, err = checkAskBlockReach(ctx, tx, room, reachCheck)
+		if err != nil {
+			return settle.stoppedShort(err)
+		}
 	}
 	switch step, outcome := settle.applyStamp(ctx); step {
 	case settleStampOnly:
@@ -336,6 +347,7 @@ func (st *settlement) applyStamp(ctx context.Context) (settleStep, settleOutcome
 		return settleStampOnly, settleOutcome{}
 	}
 	st.credit.askSources = state.askSources()
+	st.credit.askSources.reach = carriedAskBlockReach(st.askReach, st.renamed)
 	state.mu.Unlock()
 	if err := recordStampedAskAuthors(ctx, st.tx, room, st.renamed, st.carried); err != nil {
 		return settleDone, st.abandon(err)
@@ -476,6 +488,13 @@ func (st *settlement) appendEvents(ctx context.Context, events []model.Event, ca
 		for index, planned := range events {
 			if err := st.service.events.QueueAppendWithLogins(b, planned, settlementEventLogins(planned), sink); err != nil {
 				return err
+			}
+			if ask, ok := planned.Payload.(model.AskEventPayload); ok && planned.Type == "ask.opened" {
+				if credential := st.reconciliation.openCredentials[ask.ID]; len(credential) != 0 {
+					b.Queue("record the original ask block credential", `
+						insert into reach_sources (kind, source_id, credential)
+						values ('event', (`+store.LatestEventID+`)::text, $1::jsonb)`, credential)
+				}
 			}
 			if sourceKind, sourceID, ok := referenceSource(planned, st.room); ok {
 				refs.QueueStamp(b, sourceKind, sourceID)

@@ -20,29 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
-func (s *server) followerSessionReachAtWrite(ctx context.Context, viewer model.Viewer, own owner, sessionID string) (bool, error) {
-	judgeRole, err := s.followerRoleJudge(ctx, viewer, own.IssueKey, own.ArtifactID)
-	if err != nil || judgeRole == nil {
-		return err == nil, err
-	}
-	entry, reachErr := s.deps.Envoy.Session(ctx, sessionID)
-	reached, err := checkFollowerLiveRoles(judgeRole, entry.Roles, reachErr)
-	if errors.Is(err, envoy.ErrUnavailable) || errors.Is(err, envoy.ErrRefilling) {
-		return false, nil
-	}
-	if err != nil || !reached {
-		return false, err
-	}
-	token, err := s.followerRegistryRole(ctx, sessionID)
-	if errors.Is(err, envoy.ErrUnavailable) || errors.Is(err, envoy.ErrRefilling) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	return judgeRole(token)
-}
-
 func (s *server) writerJudge(ctx context.Context, actor model.Actor, issueKey, artifactID *string) func(model.Route) (bool, error) {
 	roleJudge := sync.OnceValues(func() (func(string) (bool, error), error) {
 		return s.followerRoleJudgeForWriter(ctx, actor, issueKey, artifactID)
@@ -99,7 +76,7 @@ func checkFollowerLiveRoles(judgeRole func(string) (bool, error), roles []string
 	return followerRolesReached(judgeRole, roles)
 }
 
-func (s *server) hiddenSessionsOf(ctx context.Context, sessions []string, view func(context.Context) (model.Viewer, error)) (map[string]bool, error) {
+func (s *server) legacyFollowerTopicHidden(ctx context.Context, sessions []string, view func(context.Context) (model.Viewer, error)) (map[string]bool, error) {
 	if len(sessions) == 0 || s.deps.Envoy == nil {
 		return nil, nil
 	}

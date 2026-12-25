@@ -74,6 +74,9 @@ var ErrReceiptTimeout = errors.New("envoy listener did not answer the send in ti
 // ErrNotFound reports that the listener has no record of the requested session.
 var ErrNotFound = errors.New("envoy listener: session not found")
 
+// ErrUnprovedReach reports that the listener withheld a mutation before attempting it.
+var ErrUnprovedReach = errors.New("envoy listener: recipient scope could not be proved")
+
 // ErrNoRoleHolder reports the listener's own answer to a role lookup that no live session holds the
 // role: a 404 whose refusal names no claim (roleholder.Unclaimed) or a holder that has lapsed and
 // that this client did not resolve to a record (roleholder.HolderLapsed). Every such error matches
@@ -914,6 +917,147 @@ func (c *Client) StoppedMoveOwner(ctx context.Context, sessionID string) (listen
 		return listenerwire.StoppedMoveOwner{}, fmt.Errorf("%w: ambiguous stopped move owner", ErrUnavailable)
 	}
 	return owner, nil
+}
+
+// SessionReach reads the listener's current, authenticated evidence for one recipient.
+func (c *Client) SessionReach(ctx context.Context, sessionID string) (listenerwire.SessionReach, error) {
+	route := "/v1/registry/" + url.PathEscape(sessionID)
+	response, err := c.dispatchControl(ctx, http.MethodGet, route, "?view="+listenerwire.SessionReachView, nil)
+	if err != nil {
+		return listenerwire.SessionReach{}, err
+	}
+	defer response.Body.Close()
+	if response.StatusCode == http.StatusNotFound {
+		var refusal listenerwire.APIError
+		if err := readDispatchResponse(response.Body, map[string]any{"code": &refusal.Code, "error": &refusal.Error}); err == nil &&
+			refusal.Code == listenerwire.CodeDispatchReachNotFound && refusal.Error != "" {
+			return listenerwire.SessionReach{}, ErrNotFound
+		}
+	}
+	if response.StatusCode != http.StatusOK {
+		return listenerwire.SessionReach{}, unavailableGetStatus(response, route)
+	}
+	var reach listenerwire.SessionReach
+	if err := readDispatchResponse(response.Body, map[string]any{
+		"session_id": &reach.SessionID, "projects": &reach.Projects, "roles": &reach.Roles,
+		"revision": &reach.Revision, "topics": &reach.Topics, "interest_revision": &reach.InterestRevision,
+	}); err != nil {
+		return listenerwire.SessionReach{}, fmt.Errorf("%w: decode session reach: %v", ErrUnavailable, err)
+	}
+	if sessionID == "" || reach.SessionID != sessionID || strings.TrimSpace(reach.Revision) == "" ||
+		!validReachNames(reach.Projects) || !validReachNames(reach.Roles) || !validReachNames(reach.Topics) {
+		return listenerwire.SessionReach{}, fmt.Errorf("%w: invalid session reach", ErrUnavailable)
+	}
+	return reach, nil
+}
+
+// SessionUnsubscribe applies a Dispatch operation only against the listener facts it names.
+func (c *Client) SessionUnsubscribe(ctx context.Context, input listenerwire.GuardedUnsubscribeRequest) (listenerwire.GuardedUnsubscribeResponse, error) {
+	route := listenerwire.GuardedUnsubscribeRoute
+	body, err := json.Marshal(input)
+	if err != nil {
+		return listenerwire.GuardedUnsubscribeResponse{}, fmt.Errorf("%w: encode guarded unsubscribe: %v", ErrUnavailable, err)
+	}
+	response, err := c.dispatchControl(ctx, http.MethodPost, route, "", body)
+	if err != nil {
+		return listenerwire.GuardedUnsubscribeResponse{}, err
+	}
+	defer response.Body.Close()
+	if response.StatusCode == http.StatusNotFound {
+		var refusal listenerwire.APIError
+		if err := readDispatchResponse(response.Body, map[string]any{"code": &refusal.Code, "error": &refusal.Error}); err == nil &&
+			refusal.Code == listenerwire.CodeDispatchReachUnproved && refusal.Error != "" {
+			return listenerwire.GuardedUnsubscribeResponse{}, ErrUnprovedReach
+		}
+	}
+	if response.StatusCode != http.StatusOK {
+		return listenerwire.GuardedUnsubscribeResponse{}, unavailableStatus(response.StatusCode,
+			fmt.Errorf("%w: POST %s returned %d", ErrUnavailable, route, response.StatusCode))
+	}
+	var result listenerwire.GuardedUnsubscribeResponse
+	if err := readDispatchResponse(response.Body, map[string]any{
+		"applied": &result.Applied, "operation_id": &result.OperationID, "scope_revision": &result.ScopeRevision,
+	}); err != nil {
+		return listenerwire.GuardedUnsubscribeResponse{}, fmt.Errorf("%w: decode guarded unsubscribe: %v", ErrUnavailable, err)
+	}
+	if result.OperationID != input.OperationID || result.ScopeRevision != input.ScopeRevision {
+		return listenerwire.GuardedUnsubscribeResponse{}, fmt.Errorf("%w: invalid guarded unsubscribe receipt", ErrUnavailable)
+	}
+	if !result.Applied {
+		return result, ErrNotFound
+	}
+	return result, nil
+}
+
+func (c *Client) dispatchControl(ctx context.Context, method, route, query string, body []byte) (*http.Response, error) {
+	if !c.presentsIdentity() {
+		return nil, fmt.Errorf("%w: %w", ErrUnavailable, ErrNoListenerIdentity)
+	}
+	response, err := c.do(ctx, method+" "+route, true, func() (*http.Request, error) {
+		request, err := http.NewRequestWithContext(ctx, method, c.baseURL+route+query, bytes.NewReader(body))
+		if err != nil {
+			return nil, fmt.Errorf("%w: build %s %s request: %v", ErrUnavailable, method, route, redact.Cause(err, c.baseURL))
+		}
+		if body != nil {
+			request.Header.Set("Content-Type", "application/json")
+		}
+		return request, nil
+	}, func(err error) error {
+		return unreachable(fmt.Errorf("%w: %s %s: %w", ErrUnavailable, method, route, err))
+	})
+	if err != nil && !errors.Is(err, ErrUnavailable) {
+		return nil, fmt.Errorf("%w: %w", ErrUnavailable, err)
+	}
+	return response, err
+}
+
+func readDispatchResponse(body io.Reader, fields map[string]any) error {
+	decoder := json.NewDecoder(body)
+	if start, err := decoder.Token(); err != nil || start != json.Delim('{') {
+		return errors.New("expected a response object")
+	}
+	seen := make(map[string]bool, len(fields))
+	for decoder.More() {
+		token, err := decoder.Token()
+		key, named := token.(string)
+		if err != nil || !named || seen[key] {
+			return errors.New("invalid or duplicate response field")
+		}
+		seen[key] = true
+		var raw json.RawMessage
+		if err := decoder.Decode(&raw); err != nil {
+			return err
+		}
+		if target, known := fields[key]; known {
+			if bytes.Equal(raw, []byte("null")) {
+				return fmt.Errorf("response field %s is null", key)
+			}
+			if err := json.Unmarshal(raw, target); err != nil {
+				return err
+			}
+		}
+	}
+	if end, err := decoder.Token(); err != nil || end != json.Delim('}') {
+		return errors.New("incomplete response object")
+	}
+	if _, err := decoder.Token(); err != io.EOF {
+		return errors.New("unexpected content after response object")
+	}
+	for key := range fields {
+		if !seen[key] {
+			return fmt.Errorf("response field %s is missing", key)
+		}
+	}
+	return nil
+}
+
+func validReachNames(names []string) bool {
+	for _, name := range names {
+		if name == "" || strings.TrimSpace(name) != name {
+			return false
+		}
+	}
+	return true
 }
 
 type reachSessionRecord struct {

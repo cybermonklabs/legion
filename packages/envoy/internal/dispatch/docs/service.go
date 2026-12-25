@@ -133,6 +133,7 @@ type Service struct {
 	identity                    identity.Identity
 	origins                     text.Origins
 	formGate                    atomic.Pointer[FormGate]
+	askBlockReach               atomic.Pointer[askBlockReachPreparer]
 	settle                      time.Duration
 	resumePeriod                time.Duration
 	markWait                    time.Duration

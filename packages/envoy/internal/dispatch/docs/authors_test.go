@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -391,11 +392,40 @@ func TestAServiceWriteAndABrowserEditLandTogetherEachAskGoesToItsOwnAuthor(t *te
 	}
 }
 
+func provedAskBlockTestWriter(service *Service, sessionID string) (context.Context, model.Actor) {
+	const project = "DOC"
+	caller := model.Actor{
+		Kind:       "session",
+		ID:         sessionID,
+		Proven:     true,
+		Credential: &model.Credential{Session: sessionID, Projects: []string{project}},
+	}
+	service.SetAskBlockReach(func(_ context.Context, sessionIDs []string) (AskBlockReachCheck, error) {
+		prepared := slices.Contains(sessionIDs, sessionID)
+		return func(_ context.Context, _ pgx.Tx, candidate string, credential []byte) (bool, error) {
+			if !prepared || candidate != sessionID || len(credential) == 0 {
+				return false, nil
+			}
+			var original struct {
+				Session string   `json:"session"`
+				Broker  bool     `json:"broker"`
+				Agent   bool     `json:"agent"`
+				Listed  []string `json:"listed"`
+			}
+			if err := json.Unmarshal(credential, &original); err != nil {
+				return false, err
+			}
+			return original.Session == sessionID && original.Broker && original.Agent && slices.Equal(original.Listed, []string{project}), nil
+		}, nil
+	})
+	return WithPointerCaller(context.Background(), caller), caller.Recorded()
+}
+
 func TestAPublishedAgentWriteAndABrowserEditLandTogetherEachAskGoesToItsOwnAuthor(t *testing.T) {
 	t.Parallel()
 	bob := model.Actor{Kind: "user", ID: "bob"}
-	session := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
 	service, artifactID := newTestService(t)
+	ctx, session := provedAskBlockTestWriter(service, "session-0123456789abcdef")
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	settleCurrentGeneration(t, service, artifactID)
@@ -403,18 +433,18 @@ func TestAPublishedAgentWriteAndABrowserEditLandTogetherEachAskGoesToItsOwnAutho
 
 	current := currentLiveMarkdown(t, service, artifactID)
 	agentAsk := "\n:::ask{#agent-ask urgency=\"high\" multiple=\"false\"}\nWhich database?\n:::\n"
-	tx, err := service.store.Pool.Begin(context.Background())
+	tx, err := service.store.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin: %v", err)
 	}
-	defer tx.Rollback(context.Background())
-	joined, ledger := service.Join(context.Background(), tx)
+	defer tx.Rollback(ctx)
+	joined, ledger := service.Join(ctx, tx)
 	defer ledger.Discard()
 	if _, err := service.ReplaceText(joined, artifactID, current+agentAsk, session, liveDocumentToken(t, service, artifactID)); err != nil {
 		t.Fatalf("agent joined edit: %v", err)
 	}
 	release := holdObserver(t, service, artifactID, &service.beforeObserveUpdate, func() error {
-		return ledger.Commit(context.Background())
+		return ledger.Commit(ctx)
 	})
 	room := service.srv.GetDoc(artifactID)
 	_, update := peerEdit(t, room, appendBlocks(t, ":::ask{#bob-ask urgency=\"high\" multiple=\"false\"}\nWhich transport?\n:::\n"))

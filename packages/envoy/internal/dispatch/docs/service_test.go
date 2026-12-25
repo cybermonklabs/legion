@@ -4882,9 +4882,7 @@ func TestSettleAttributesAServiceWrittenAskBlockToItsWriterAfterBrowserEdits(t *
 	settleCurrentGeneration(t, service, artifactID)
 	bob := model.Actor{Kind: "user", ID: "bob"}
 	service.addConnection(artifactID, 1, bob)
-	agent := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
-
-	ctx := context.Background()
+	ctx, agent := provedAskBlockTestWriter(service, "session-0123456789abcdef")
 	tx, err := service.store.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin agent edit: %v", err)

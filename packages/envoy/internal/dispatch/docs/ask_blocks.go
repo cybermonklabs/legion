@@ -45,6 +45,7 @@ type settlementReconciliation struct {
 	answers          []settledAnswer
 	copiedFrom       map[string]string
 	opened           map[string]string
+	openCredentials  map[string][]byte
 	openedTies       map[string]graphstore.Uncaused
 	sources          askBlockSources
 	// kept for one release: roll-window-attributes
@@ -651,10 +652,17 @@ func (s *Service) reconcileAskBlocks(
 				}
 				continue
 			}
+			reach := credit.askSources.reachOf(block.id, blockActor)
 			var opening openedFollow
-			ask, opening, err = createAskBlock(ctx, tx, artifactID, owner, block, blockActor)
+			ask, opening, err = createAskBlock(ctx, tx, artifactID, owner, block, blockActor, reach.allowed)
 			if err != nil {
 				return settlementReconciliation{}, err
+			}
+			if len(reach.credential) != 0 {
+				if reconciled.openCredentials == nil {
+					reconciled.openCredentials = make(map[string][]byte)
+				}
+				reconciled.openCredentials[ask.ID] = reach.credential
 			}
 			reconciled.indexedAskBlocks = append(reconciled.indexedAskBlocks, block.id)
 			reader := refs.NewReaderInScope(ctx, tx, ask.Author, "ask", ask.ID, s.origins, refs.PendingAskDocument(ask))
@@ -798,7 +806,7 @@ func (s *Service) reconcileAskBlocks(
 			reconciled.repairAskInStep(block.node, block.id, twoBuilds, kept, "", &repaired)
 		}
 	}
-	if err := recordAskAuthors(ctx, tx, artifactID, unindexed); err != nil {
+	if err := recordAskAuthors(ctx, tx, artifactID, askAuthorWrites(unindexed, nil)); err != nil {
 		return settlementReconciliation{}, err
 	}
 
@@ -1120,6 +1128,7 @@ func createAskBlock(
 	owner artifactOwner,
 	block askBlock,
 	author model.Actor,
+	followAllowed bool,
 ) (model.Ask, openedFollow, error) {
 	options, err := json.Marshal(block.options)
 	if err != nil {
@@ -1154,7 +1163,10 @@ func createAskBlock(
 	nodes, facts, marked := graphstore.AskFacts(id, project, parties, author, createdAt, graphstore.NoEvent, places)
 	nodes[0] = graphstore.Created(nodes[0])
 	nodeKind, nodeAddress := graphstore.AskRowNode(id, marked)
-	follow := asks.PlanFollowNewAsk(id, author, createdAt)
+	var follow asks.PlannedFollow
+	if followAllowed {
+		follow = asks.PlanFollowNewAsk(id, author, createdAt)
+	}
 	opening := openedFollow{ask: id, followed: new(graphstore.Uncaused)}
 	node := graphstore.PlanUncaused(nodes, facts)
 	opening.node = &node

@@ -1010,7 +1010,7 @@ func (l *Ledger) recordSettlementCredit(ctx context.Context) error {
 	}
 	released := l.releasedAuthors()
 	for artifactID, seed := range l.seeds {
-		if err := recordAskAuthors(ctx, l.tx, artifactID, seededAskAuthors(seed)); err != nil {
+		if err := recordWrittenAskAuthors(ctx, l.tx, artifactID, seed.actor, seededAskAuthors(seed)); err != nil {
 			return err
 		}
 		if seed.owesNothing {
@@ -1035,11 +1035,29 @@ func (l *Ledger) recordSettlementCredit(ctx context.Context) error {
 		if err := recordLatestEditSource(ctx, l.tx, artifactID, write.actor); err != nil {
 			return err
 		}
-		if err := recordAskAuthors(ctx, l.tx, artifactID, writtenAskAuthors(write)); err != nil {
+		authors := writtenAskAuthors(write)
+		for blockID := range write.carriedAskAuthors {
+			delete(authors, blockID)
+		}
+		if err := recordWrittenAskAuthors(ctx, l.tx, artifactID, *write.actor, authors); err != nil {
+			return err
+		}
+		if err := recordStampedAskAuthors(ctx, l.tx, artifactID, write.askBlockIDRepairs, write.carriedAskAuthors); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func recordWrittenAskAuthors(ctx context.Context, tx pgx.Tx, room string, author model.Actor, authors map[string]model.Actor) error {
+	if len(authors) == 0 {
+		return nil
+	}
+	credential, err := askBlockWriterCredential(ctx, author)
+	if err != nil {
+		return fmt.Errorf("encode the ask block writer's credential: %w", err)
+	}
+	return recordAskAuthors(ctx, tx, room, askAuthorWrites(authors, credential))
 }
 
 func seededAskAuthors(seed ledgerSeed) map[string]model.Actor {

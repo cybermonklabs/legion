@@ -166,7 +166,7 @@ func (w *writeRecipientWriter) writeJSON(status int, body any) {
 		}
 		return
 	}
-	recipients := w.server.writeRecipients(w.request.Context(), ids)
+	recipients := w.server.writeRecipients(w.server.writeRecipientViewerContext(w.request), ids)
 	if !w.capture.complete {
 		recipients.Known = false
 	}
@@ -299,6 +299,7 @@ func (s *server) writeRecipients(ctx context.Context, ids []int64) *model.WriteR
 			pendingPeople = pendingPeople[:0]
 		}
 	}
+	s.projectWriteRecipientSessions(ctx, answer)
 	holders := map[string]int{}
 	for index, item := range answer.Items {
 		if item.Kind != "role" {

@@ -387,7 +387,7 @@ func (s *server) describeAsk(
 	return target, err
 }
 
-func askSessions(followers []model.AskFollower, author *string, replier model.Actor) []string {
+func askSessions(followers []model.AskFollower, author *string, replier string) []string {
 	sessions := make([]string, 0, len(followers)+2)
 	if author != nil {
 		sessions = append(sessions, *author)
@@ -397,8 +397,8 @@ func askSessions(followers []model.AskFollower, author *string, replier model.Ac
 			sessions = append(sessions, follower.SessionID)
 		}
 	}
-	if replier.Kind == "session" && replier.ID != "" && !slices.Contains(sessions, replier.ID) {
-		sessions = append(sessions, replier.ID)
+	if replier != "" && !slices.Contains(sessions, replier) {
+		sessions = append(sessions, replier)
 	}
 	return sessions
 }
@@ -601,6 +601,14 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 			return
 		}
 	}
+	var reach automaticFollowReach
+	if input.AskID != nil || input.ReplyTo != nil {
+		reach, err = s.prepareAutomaticFollow(r, actor)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
 	start, err := resolveThenLock(r.Context(),
 		func(ctx context.Context) (commentResolution, error) {
 			return s.resolveCommentDeliveries(ctx, owner, input, mentionTargets, delivery)
@@ -640,6 +648,14 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 	}
 	input.ReplyTo = threadTarget.ReplyTo
 	input.AskID = threadTarget.AskID
+	followAllowed := false
+	if input.AskID != nil {
+		followAllowed, err = reach.allowed(tx)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
 	replyRoot := threadTarget.ReplyRoot
 	turn := threadTarget.replyTurn(actor, input.Turn)
 	rowID := commentRowID()
@@ -823,6 +839,7 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 	}
 	event, err := s.queueCommentCreated(
 		r.Context(), tx, ledger, owner, &comment, artifactName, threadTarget, waitingOn, referenceChanges, start.commentResolution, stored, reads,
+		followAllowed,
 	)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -895,7 +912,7 @@ func (s *server) queueIssueComment(
 	if err != nil {
 		return nil, "", err
 	}
-	created, err := s.queueCommentCreated(ctx, tx, ledger, owner, &comment, "", commentThreadTarget{}, "", references, commentResolution{}, stored, reads)
+	created, err := s.queueCommentCreated(ctx, tx, ledger, owner, &comment, "", commentThreadTarget{}, "", references, commentResolution{}, stored, reads, false)
 	return created, body, err
 }
 
@@ -991,7 +1008,7 @@ func (s *server) queueCommentReferences(ctx context.Context, tx pgx.Tx, ledger *
 func (s *server) queueCommentCreated(
 	ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, owner owner, comment *model.Comment, artifactName string,
 	thread commentThreadTarget, waitingOn string, references model.ReferenceChanges, resolved commentResolution,
-	stored commentStoreWrite, reads commentReads,
+	stored commentStoreWrite, reads commentReads, followAllowed bool,
 ) (*model.Event, error) {
 	payload, err := s.commentEventPayload(ctx, tx, comment, artifactName, thread.eventThread(waitingOn), references)
 	if err != nil {
@@ -1000,7 +1017,11 @@ func (s *server) queueCommentCreated(
 	payload.SuppressRoute, payload.SuppressedRoute, payload.SuppressedRouteSessionID = resolved.routeSuppression()
 	payload.MentionsDecideRoutes = resolved.decidesRoutes
 	if comment.AskID != nil {
-		payload.AskSessions = askSessions(reads.followers, thread.AskAuthorSession, comment.Author)
+		replier := ""
+		if followAllowed {
+			replier = comment.Author.ID
+		}
+		payload.AskSessions = askSessions(reads.followers, thread.AskAuthorSession, replier)
 	}
 	event, err := s.queueLoggedEvent(ledger, owner.event("comment.created", comment.Author, payload),
 		events.ThreadLoginsOf(commentThread(*comment)), "comment", comment.ID)
@@ -1008,7 +1029,7 @@ func (s *server) queueCommentCreated(
 		return nil, err
 	}
 	var follow asks.PlannedFollow
-	if comment.AskID != nil {
+	if followAllowed {
 		if follow, err = asks.PlanFollowAuthor(ctx, tx, *comment.AskID, comment.Author, comment.CreatedAt); err != nil {
 			return nil, err
 		}
@@ -1020,7 +1041,7 @@ func (s *server) queueCommentCreated(
 				return err
 			}
 		}
-		if comment.AskID != nil {
+		if followAllowed {
 			if _, err := follow.Queue(b, graphstore.LatestEvent); err != nil {
 				return err
 			}

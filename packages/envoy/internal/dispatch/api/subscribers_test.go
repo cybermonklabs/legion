@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
@@ -25,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/routing"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 func TestMatchingTopics(t *testing.T) {
@@ -1005,6 +1008,15 @@ func TestASubscriptionRemovalCompletionQueuedBehindAnotherAppendsNoSecondRemoval
 	actor := model.Actor{Kind: "user", ID: "alice"}
 	const session = "s1"
 	topics := []string{"notifications.dispatch.issue." + issue.Key}
+	credential, err := access.CredentialArgument(model.Actor{Kind: "user", ID: actor.ID, Credential: personCredential})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const revision = "proved-registration"
+	caller := storedReachSource{credential: credential, revision: revision, interestRevision: 1}
+	recipient := recipientReach{registration: listenerwire.SessionReach{
+		SessionID: session, Projects: []string{"TEST"}, Roles: []string{}, Revision: revision, InterestRevision: 1,
+	}}
 
 	seed, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -1015,6 +1027,13 @@ func TestASubscriptionRemovalCompletionQueuedBehindAnotherAppendsNoSecondRemoval
 	if err != nil {
 		t.Fatalf("append the pending removal request: %v", err)
 	}
+	if err := saveReachSource(ctx, seed, "event", strconv.FormatInt(request.ID, 10), caller); err != nil {
+		t.Fatal(err)
+	}
+	guard := listenerwire.GuardedUnsubscribeRequest{
+		OperationID: request.ID, SessionID: session, Topics: topics, ScopeRevision: revision, InterestRevision: 1,
+	}
+	receipt := listenerwire.GuardedUnsubscribeResponse{Applied: true, OperationID: request.ID, ScopeRevision: revision}
 	if err := seed.Commit(ctx); err != nil {
 		t.Fatalf("commit the request: %v", err)
 	}
@@ -1033,7 +1052,7 @@ func TestASubscriptionRemovalCompletionQueuedBehindAnotherAppendsNoSecondRemoval
 	}
 	completed := make(chan completion, 1)
 	go func() {
-		event, err := served.completeSubscriptionRemoval(ctx, own, session, request.ID, actor)
+		event, err := served.finishPendingRemoval(ctx, own, issueSubscriberBases("TEST", issue.Key), recipient, caller, guard, receipt)
 		completed <- completion{event: event, err: err}
 	}()
 	if early, answered, holdingXid := storetest.AwaitOwnerLockWaiter(t, database, "the removal's completion", completed); answered {

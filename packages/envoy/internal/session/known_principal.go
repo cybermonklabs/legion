@@ -93,7 +93,11 @@ func (s *KnownSessions) readAfterFailedWrite(ctx context.Context, record KnownSe
 
 func (k *KnownSession) markRegistration() {
 	k.PrincipalRecorded = true
-	k.Scope = &KnownScope{projects: slices.Clone(k.scopeProjects()), principal: k.Principal}
+	var generation string
+	if k.Scope != nil && k.Scope.principal == k.Principal {
+		generation = k.Scope.reachGeneration
+	}
+	k.Scope = &KnownScope{projects: slices.Clone(k.scopeProjects()), principal: k.Principal, reachGeneration: generation}
 }
 
 type Admission struct {

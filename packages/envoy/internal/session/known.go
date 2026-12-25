@@ -63,13 +63,21 @@ type KnownSession struct {
 }
 
 type KnownScope struct {
-	projects     []string
-	principal    string
-	registration string
+	projects        []string
+	principal       string
+	registration    string
+	reachGeneration string
+	reachStop       *ReachStopWitness
 }
 
 func NewKnownScope(principal string, projects []string) *KnownScope {
 	return &KnownScope{projects: slices.Clone(projects), principal: principal}
+}
+
+// WithReachGeneration binds a new known scope to the authenticated live registration that wrote it.
+func (s *KnownScope) WithReachGeneration(generation string) *KnownScope {
+	s.reachGeneration = generation
+	return s
 }
 
 func (s *KnownScope) Projects() []string { return slices.Clone(s.projects) }
@@ -79,10 +87,12 @@ func (s *KnownScope) Principal() string { return s.principal }
 func (s *KnownScope) Registration() string { return s.registration }
 
 type knownScopeWire struct {
-	Projects     []string `json:"projects"`
-	Principal    string   `json:"principal"`
-	Registration string   `json:"registration,omitempty"`
-	RecordedAt   int64    `json:"recorded_at"`
+	Projects        []string          `json:"projects"`
+	Principal       string            `json:"principal"`
+	Registration    string            `json:"registration,omitempty"`
+	RecordedAt      int64             `json:"recorded_at"`
+	ReachGeneration string            `json:"reach_generation,omitempty"`
+	ReachStop       *ReachStopWitness `json:"reach_stop,omitempty"`
 }
 
 type knownSessionFields KnownSession
@@ -93,7 +103,10 @@ func (k KnownSession) MarshalJSON() ([]byte, error) {
 		Scope *knownScopeWire `json:"scope,omitempty"`
 	}{knownSessionFields: knownSessionFields(k)}
 	if k.Scope != nil {
-		wire.Scope = &knownScopeWire{Projects: k.Scope.projects, Principal: k.Scope.principal, Registration: k.Scope.registration, RecordedAt: k.LastSeen}
+		wire.Scope = &knownScopeWire{
+			Projects: k.Scope.projects, Principal: k.Scope.principal, Registration: k.Scope.registration, RecordedAt: k.LastSeen,
+			ReachGeneration: k.Scope.reachGeneration, ReachStop: k.Scope.reachStop,
+		}
 	}
 	return json.Marshal(wire)
 }
@@ -109,13 +122,27 @@ func (k *KnownSession) UnmarshalJSON(data []byte) error {
 	*k = KnownSession(wire.knownSessionFields)
 	k.Scope = nil
 	if wire.Scope != nil && wire.Scope.RecordedAt == k.LastSeen {
-		k.Scope = &KnownScope{projects: wire.Scope.Projects, principal: wire.Scope.Principal, registration: wire.Scope.Registration}
+		k.Scope = &KnownScope{
+			projects: wire.Scope.Projects, principal: wire.Scope.Principal, registration: wire.Scope.Registration,
+			reachGeneration: wire.Scope.ReachGeneration, reachStop: wire.Scope.ReachStop,
+		}
 	}
 	return nil
 }
 
 func (k KnownSession) ScopeRecorded() bool {
 	return k.Scope != nil && k.PrincipalRecorded && k.Scope.principal == k.Principal
+}
+
+// ReachWitness reports a proved known registration's generation and any matching clean stop.
+func (k KnownSession) ReachWitness() (string, ReachStopWitness) {
+	if !k.ScopeRecorded() || k.Principal == "" || k.Scope.projects == nil {
+		return "", ReachStopWitness{}
+	}
+	if k.Scope.reachStop == nil {
+		return k.Scope.reachGeneration, ReachStopWitness{}
+	}
+	return k.Scope.reachGeneration, *k.Scope.reachStop
 }
 
 func (k KnownSession) ScopeProjects() []string {
@@ -553,6 +580,43 @@ func (s *KnownSessions) Get(sessionID string) (KnownSession, bool) {
 	return row.session(), ok
 }
 
+// ReadReachRecord reads the current, key-bound known record and the revision that supplied it.
+func (s *KnownSessions) ReadReachRecord(ctx context.Context, sessionID string) (KnownSession, uint64, error) {
+	watcher := s.watch()
+	if watcher == nil {
+		return KnownSession{}, 0, ErrKnownSessionsUnavailable
+	}
+	kv, epoch := watcher.Handle()
+	entry, err := kv.ReadFromLeader(ctx, sessionID)
+	if err != nil {
+		return KnownSession{}, 0, err
+	}
+	switch entry.Kind {
+	case bus.LeaderAbsent, bus.LeaderMarker:
+		return KnownSession{}, entry.Revision, nil
+	case bus.LeaderServerWritten:
+		return KnownSession{}, 0, ErrEntryUnbound
+	}
+	value, _, revision, err := kvchunk.Read(ctx, kv, sessionID, entry.Value, entry.Revision)
+	if err != nil {
+		return KnownSession{}, 0, err
+	}
+	if revision != entry.Revision || epoch != watcher.Epoch() {
+		return KnownSession{}, 0, ErrWriteConflict
+	}
+	var record KnownSession
+	if err := json.Unmarshal(value, &record); err != nil {
+		return KnownSession{}, 0, err
+	}
+	if record.SessionID != sessionID || record.LastSeen <= 0 {
+		return KnownSession{}, 0, ErrEntryUnbound
+	}
+	if record.LastSeen < s.cutoff() {
+		return KnownSession{}, revision, nil
+	}
+	return record, revision, nil
+}
+
 func (s *KnownSessions) cached(sessionID string) (knownRow, bool) {
 	row, _, ok := s.cachedKeeping(sessionID)
 	return row, ok
@@ -677,7 +741,14 @@ func (s *KnownSessions) RecordClaimScopeWithin(ctx context.Context, sessionID st
 		case !found && (registration.AdmissionToken == "" || record.Scope == nil || record.Scope.registration != registration.AdmissionToken):
 			return nil, nil
 		}
-		return &KnownScope{projects: slices.Clone(projects), principal: record.Principal, registration: registration.AdmissionToken}, nil
+		next := &KnownScope{projects: slices.Clone(projects), principal: record.Principal, registration: registration.AdmissionToken}
+		if generation, witness := record.ReachWitness(); generation != "" && (!found || entry.ReachGeneration() == generation) {
+			next.reachGeneration = generation
+			if witness.Revision != 0 {
+				next.reachStop = &witness
+			}
+		}
+		return next, nil
 	}, sent)
 }
 
@@ -696,7 +767,23 @@ func (s *KnownSessions) RecordStopScopeWithin(ctx context.Context, sessionID str
 		if !found || (len(entry.Projects) == 0 && !entry.CredentialRecorded()) {
 			return nil, nil
 		}
-		return &KnownScope{projects: slices.Clone(entry.Projects), principal: held.Principal, registration: entry.AdmissionToken}, nil
+		next := &KnownScope{projects: slices.Clone(entry.Projects), principal: held.Principal, registration: entry.AdmissionToken}
+		if generation, _ := held.ReachWitness(); generation != "" && entry.ReachGeneration() == generation {
+			next.reachGeneration = generation
+		}
+		return next, nil
+	}, sent)
+}
+
+// RecordReachStopWitness binds the proved known scope to the delete that committed this stop.
+func (s *KnownSessions) RecordReachStopWitness(ctx context.Context, sessionID, generation string, witness ReachStopWitness, sent kvchunk.Sent) error {
+	return s.rewriteScopeWithin(ctx, sessionID, "the reach stop witness", false, nil, func(record KnownSession, _ SessionEntry, _ bool) (*KnownScope, error) {
+		if held, _ := record.ReachWitness(); generation == "" || held != generation {
+			return nil, nil
+		}
+		next := *record.Scope
+		next.reachStop = &witness
+		return &next, nil
 	}, sent)
 }
 
@@ -734,9 +821,13 @@ func (s *KnownSessions) rewriteScopeWithin(ctx context.Context, sessionID, what 
 				slog.String("session_id", sessionID), slog.String("scope", what), slog.String("error", err.Error()))
 			return nil
 		}
-		entry, found, err := live(ctx)
-		if err != nil {
-			return fmt.Errorf("session: record %s on the known-session record of %s: read the live entry: %w", what, sessionID, err)
+		var entry SessionEntry
+		var found bool
+		if live != nil {
+			entry, found, err = live(ctx)
+			if err != nil {
+				return fmt.Errorf("session: record %s on the known-session record of %s: read the live entry: %w", what, sessionID, err)
+			}
 		}
 		next, err := scope(record, entry, found)
 		if err != nil {
@@ -745,7 +836,9 @@ func (s *KnownSessions) rewriteScopeWithin(ctx context.Context, sessionID, what 
 		if next == nil {
 			return nil
 		}
-		if record.Scope != nil && record.Scope.principal == next.principal && record.Scope.registration == next.registration && slices.Equal(record.Scope.projects, next.projects) {
+		if record.Scope != nil && record.Scope.principal == next.principal &&
+			record.Scope.registration == next.registration && record.Scope.reachGeneration == next.reachGeneration &&
+			equalReachStop(record.Scope.reachStop, next.reachStop) && slices.Equal(record.Scope.projects, next.projects) {
 			return nil
 		}
 		record.Scope = next
@@ -772,6 +865,10 @@ func (s *KnownSessions) rewriteScopeWithin(ctx context.Context, sessionID, what 
 			return fmt.Errorf("session: the known-session record of %s was written by another write before each of %d writes of %s", sessionID, knownKeepAttempts, what)
 		}
 	}
+}
+
+func equalReachStop(a, b *ReachStopWitness) bool {
+	return a == b || a != nil && b != nil && *a == *b
 }
 
 func (s *KnownSessions) writeRecord(ctx context.Context, watcher *kvwatch.Watcher, kv bus.KeyValue, epoch uint64, key string, record KnownSession, buf []byte,
