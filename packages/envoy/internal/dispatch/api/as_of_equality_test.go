@@ -1,13 +1,3 @@
-// as_of_equality_test.go holds every route that answers as_of (readEntry.AsOf, asOfAnswers) to
-// what it answered at that time. One world is written through the routes (seedAsOfWorld), so its
-// events are the ones the writers write. Every answers route is read once for each caller, the cut
-// is taken from the database's clock after those reads, the world is written again after the cut
-// (writeAfterTheCut), and every route is read again with as_of at the cut. The second answer must
-// be the first one, but for the exceptions the plan's decisions 5, 12 and 14 and the Verification
-// document's negative control name (asOfComparison): the fields the answer names absent, the
-// posts deleted after the cut, which read as deleted, the document removed after the cut, which is
-// absent, and the clocks of a window, which count from the cut. A search route's two bodies are not
-// held equal (asOfSearchRoutes says why), only the rest of the comparison.
 package api
 
 import (
@@ -356,11 +346,27 @@ func (w *asOfWorld) writeAfterTheCut(t *testing.T, handler http.Handler) {
 }
 
 type asOfRead struct {
-	target   string
-	removed  bool
-	missing  bool
-	hidden   bool
-	resolved bool
+	target       string
+	removed      bool
+	missing      bool
+	hidden       bool
+	resolved     bool
+	emptySearch  bool
+	fixedSearch  func(caller asOfReader) []asOfFixedSearchHit
+	knownMatches func(caller asOfReader) []asOfKnownMatch
+}
+
+type asOfFixedSearchHit struct {
+	kind    string
+	id      string
+	rank    float64
+	snippet string
+}
+
+type asOfKnownMatch struct {
+	field string
+	kind  string
+	id    string
 }
 
 type asOfRow struct {
@@ -374,12 +380,69 @@ func asOfOne(target func(w *asOfWorld) string) func(w *asOfWorld) []asOfRead {
 }
 
 func asOfSearchReads(path string) func(w *asOfWorld) []asOfRead {
-	return func(*asOfWorld) []asOfRead {
+	return func(w *asOfWorld) []asOfRead {
 		return []asOfRead{
-			{target: path + "?" + url.Values{"q": {asOfSearchWord}, "keywords_only": {"true"}}.Encode(), hidden: true},
-			{target: path + "?" + url.Values{"q": {asOfTwoWordQuery}, "keywords_only": {"true"}}.Encode()},
-			{target: path + "?" + url.Values{"q": {asOfEditedMessageWord}, "keywords_only": {"true"}}.Encode()},
-			{target: path + "?" + url.Values{"q": {asOfResolvedQuestionWord}, "keywords_only": {"true"}}.Encode(), resolved: true},
+			{
+				target: path + "?" + url.Values{"q": {asOfSearchWord}, "keywords_only": {"true"}}.Encode(),
+				hidden: true,
+				fixedSearch: func(caller asOfReader) []asOfFixedSearchHit {
+					comments := []asOfFixedSearchHit{{
+						kind: "comment", id: w.threadRoot, rank: 0.0014903130101375892,
+						snippet: "The <mark>lighthouse</mark> keeps its first log, corrected before the cut.",
+					}}
+					if caller.login == brokerTestPerson {
+						comments = append(comments, asOfFixedSearchHit{
+							kind: "comment", id: w.hidden, rank: 0.0014903130101375892,
+							snippet: "The <mark>lighthouse</mark> notes its author keeps to herself.",
+						})
+					}
+					slices.SortFunc(comments, func(a, b asOfFixedSearchHit) int { return strings.Compare(a.id, b.id) })
+					return append(comments, asOfFixedSearchHit{
+						kind: "document", id: w.handbook, rank: 0.0014903130101375892,
+						snippet: "# Handbook\n\nThe <mark>lighthouse</mark> handbook.\n",
+					})
+				},
+				knownMatches: func(caller asOfReader) []asOfKnownMatch {
+					matches := []asOfKnownMatch{
+						{field: "world.threadRoot", kind: "comment", id: w.threadRoot},
+						{field: "world.handbook", kind: "document", id: w.handbook},
+					}
+					if caller.login == brokerTestPerson {
+						matches = append(matches, asOfKnownMatch{field: "world.hidden", kind: "comment", id: w.hidden})
+					}
+					return matches
+				},
+			},
+			{
+				target:      path + "?" + url.Values{"q": {asOfTwoWordQuery}, "keywords_only": {"true"}}.Encode(),
+				emptySearch: true,
+				fixedSearch: func(asOfReader) []asOfFixedSearchHit { return nil },
+			},
+			{
+				target: path + "?" + url.Values{"q": {asOfEditedMessageWord}, "keywords_only": {"true"}}.Encode(),
+				fixedSearch: func(asOfReader) []asOfFixedSearchHit {
+					return []asOfFixedSearchHit{{
+						kind: "message", id: w.editedMessage, rank: 0.0014903130101375892,
+						snippet: "The draft as edited before the cut: a <mark>plover</mark>.",
+					}}
+				},
+				knownMatches: func(asOfReader) []asOfKnownMatch {
+					return []asOfKnownMatch{{field: "world.editedMessage", kind: "message", id: w.editedMessage}}
+				},
+			},
+			{
+				target:   path + "?" + url.Values{"q": {asOfResolvedQuestionWord}, "keywords_only": {"true"}}.Encode(),
+				resolved: true,
+				fixedSearch: func(asOfReader) []asOfFixedSearchHit {
+					return []asOfFixedSearchHit{{
+						kind: "ask", id: w.resolved, rank: 0.0014903130101375892,
+						snippet: "Does the <mark>osprey</mark> survey go first? Yes No  ",
+					}}
+				},
+				knownMatches: func(asOfReader) []asOfKnownMatch {
+					return []asOfKnownMatch{{field: "world.resolved", kind: "ask", id: w.resolved}}
+				},
+			},
 		}
 	}
 }
@@ -634,41 +697,6 @@ func withAsOfValue(t *testing.T, target, value string) string {
 	return parsed.RequestURI()
 }
 
-// TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen is the check t-routes: each route of
-// kind answers, read with as_of at the cut, answers exactly what it answered at the cut, and
-// nothing written after it, for each of four callers. Every read at the cut is made first, once
-// the world has settled and the event horizon has reached it; the cut is the database's clock
-// after the last of them; once that clock has passed the cut (awaitDatabasePast) the world is
-// written again; and once that has settled, and the keyword table's fill has read every event
-// past the cut (fillTextVersionsPast), each route is read with as_of at the cut. The as_of read
-// is held to the read at the cut by asOfComparison, and every statement it sends is held to the
-// writes a read may make (asOfReadWrites): the DPoP proof's replay row, a personal token's
-// last_used_at and the caches Dispatch rebuilds. The callers' sessions were tied when they were
-// verified, so before the rows a read-only token of a session no request has tied reads the first
-// route with as_of (asOfRig.untiedCaller): its read must send its session's tie, and that insert
-// must be one an as_of read may make.
-//
-// Each route is then read once more, with no as_of, by a fifth caller: a read-only token whose
-// cut is the harness's cut and that is otherwise alice's read-only token that holds person
-// (asOfRig.cutCaller). Its answer is held to that token's read at the cut, as an as_of read is.
-//
-// Each read at the cut must reach the row's own route (the mux names its pattern) and be served:
-// 200 for a caller its scopes admit, 403 OAUTH_SCOPE_REQUIRED for a caller without person on a
-// person route, which the as_of read must then be refused alike, and 404 for a read of what only
-// the writes after the cut made. And the writes after the cut must change what each row reads at
-// the present, for one caller at least, so no row passes because nothing it reads moved.
-//
-// Before the cut, the world gains a comment of alice's that its search word matches and whose
-// node is reserved for her (seedHiddenComment), so INFRA-1149's visibility hides it from one of
-// the callers, bob's (asOfOtherPerson). Each search read whose query matches it (asOfRead.hidden)
-// must show it to alice's caller and not to bob's, at the cut and as of it (hiddenShown), so a
-// search row cannot pass because the comment matched nothing or because no caller had it hidden.
-//
-// Before the cut, the world also gains an ask answered and then resolved
-// (seedAnsweredThenResolved), whose answer's words the keyword table's version of it at the cut
-// holds. Each search read whose query matches its question (asOfRead.resolved) must show that ask
-// with a snippet that holds no word of its answer, at the cut and as of it (resolvedAnswerShown),
-// so the row cannot pass because the ask matched nothing.
 func TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T) {
 	t.Parallel()
 	rig := newAsOfRig(t)
@@ -710,12 +738,37 @@ func TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T) {
 		}
 	}
 	cut := rig.cut(t)
+	cutCaller := rig.cutCaller(t, cut)
+	fillTextVersionsPast(t, rig.database, cut)
+	type recordedRead struct {
+		answer     asOfAnswer
+		statements []string
+	}
+	searchBeforeWrites := map[readKey]recordedRead{}
+	searchCallers := append(slices.Clone(callers), cutCaller)
+	for rowIndex, row := range asOfEqualityRows {
+		if !asOfSearchRoutes[row.route] {
+			continue
+		}
+		for readIndex, read := range row.reads(world) {
+			for callerIndex, caller := range searchCallers {
+				rig.statements.take()
+				target := read.target
+				if callerIndex < len(callers) {
+					target = withAsOf(t, target, cut)
+				}
+				answer := rig.read(t, caller, target, true)
+				searchBeforeWrites[readKey{rowIndex, readIndex, callerIndex}] = recordedRead{
+					answer: answer, statements: rig.statements.take(),
+				}
+			}
+		}
+	}
 	awaitDatabasePast(t, rig.database, cut.Time())
 	world.writeAfterTheCut(t, rig.handler)
 	rig.settle(t)
 	fillTextVersionsPast(t, rig.database, cut)
 	awaitDatabasePast(t, rig.database, cut.Time().Add(time.Second))
-	cutCaller := rig.cutCaller(t, cut)
 	untied := rig.untiedCaller(t)
 	first := asOfEqualityRows[0].reads(world)[0]
 	rig.statements.take()
@@ -743,9 +796,16 @@ func TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T) {
 					moved = moved || movedSinceTheCut(atTheCut, rig.read(t, caller, read.target, false))
 					rig.statements.take()
 					answer := rig.read(t, caller, withAsOf(t, read.target, cut), true)
+					statements := rig.statements.take()
+					if asOfSearchRoutes[row.route] {
+						before := searchBeforeWrites[readKey{rowIndex, readIndex, callerIndex}]
+						checkSearchAtCut(t, row.route, cut, world, read, caller, "before the later writes", before.answer, before.statements)
+						checkSearchAtCut(t, row.route, cut, world, read, caller, "after the later writes", answer, statements)
+						continue
+					}
 					comparison := asOfComparison{route: row.route, cut: cut, world: world, window: row.window, removed: read.removed}
 					problems := comparison.problems(atTheCut, answer)
-					problems = append(problems, asOfReadWrites(rig.statements.take())...)
+					problems = append(problems, asOfReadWrites(statements)...)
 					if problem := world.hiddenShown(read, caller, answer); problem != "" {
 						problems = append(problems, "as of the cut, "+problem)
 					}
@@ -758,9 +818,16 @@ func TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T) {
 				}
 				rig.statements.take()
 				answer := rig.read(t, cutCaller, read.target, true)
+				statements := rig.statements.take()
+				if asOfSearchRoutes[row.route] {
+					before := searchBeforeWrites[readKey{rowIndex, readIndex, len(callers)}]
+					checkSearchAtCut(t, row.route, cut, world, read, cutCaller, "before the later writes with a cut token", before.answer, before.statements)
+					checkSearchAtCut(t, row.route, cut, world, read, cutCaller, "after the later writes with a cut token", answer, statements)
+					continue
+				}
 				comparison := asOfComparison{route: row.route, cut: cut, world: world, window: row.window, removed: read.removed}
 				problems := comparison.problems(then[readKey{rowIndex, readIndex, author}], answer)
-				problems = append(problems, asOfReadWrites(rig.statements.take())...)
+				problems = append(problems, asOfReadWrites(statements)...)
 				if problem := world.resolvedAnswerShown(read, answer); problem != "" {
 					problems = append(problems, "with the token cut at the cut, "+problem)
 				}
@@ -822,6 +889,125 @@ func (w *asOfWorld) resolvedAnswerShown(read asOfRead, answer asOfAnswer) string
 			w.resolved, asOfResolvedAnswerWord, snippet)
 	}
 	return ""
+}
+
+func checkSearchAtCut(t *testing.T, route string, cut asof.Cut, world *asOfWorld, read asOfRead, caller asOfReader, phase string, answer asOfAnswer, statements []string) {
+	t.Helper()
+	captured, captureErr := json.Marshal(map[string]any{
+		"production_base":         "5642750f9ce7a0e3aa77277f7024b2687357fdd9",
+		"fixture_parent_head":     "cec62c7d00bba768f7f602e178f810bfc998d88e",
+		"fixture_source_blob":     "c291f06a7324e748cf38526fba018d2e4c3d6d55",
+		"retained_literal_source": "5390a9c0462b014b5304aea5955a1bf0d4a24de6",
+		"retained_literal_base":   "822822ab72a30bb428c28b28f91d015550f136ef",
+		"route":                   route, "target": read.target, "phase": phase,
+		"caller": caller.name, "login": caller.login, "cut": cut.String(),
+		"status": answer.status, "headers": answer.header, "body": string(answer.body),
+		"fixture_ids": map[string]string{
+			"world.threadRoot": world.threadRoot, "world.hidden": world.hidden,
+			"world.handbook": world.handbook, "world.editedMessage": world.editedMessage,
+			"world.resolved": world.resolved,
+		},
+	})
+	if captureErr != nil {
+		t.Fatalf("encode base search capture: %v", captureErr)
+	}
+	t.Logf("ASOF_BASE_CAPTURE %s", captured)
+	problems := fixedSearchProblems(route, cut, world, read, caller, answer)
+	problems = append(problems, asOfReadWrites(statements)...)
+	if problem := world.hiddenShown(read, caller, answer); problem != "" {
+		problems = append(problems, problem)
+	}
+	if problem := world.resolvedAnswerShown(read, answer); problem != "" {
+		problems = append(problems, problem)
+	}
+	if len(problems) > 0 {
+		t.Errorf("%s as %s, %s (%s):\n  %s", route, caller.name, read.target, phase, strings.Join(problems, "\n  "))
+	}
+}
+
+func checkFixedSearchKnownMatches(read asOfRead, caller asOfReader, fixed []asOfFixedSearchHit) []string {
+	if read.emptySearch {
+		return nil
+	}
+	var known []asOfKnownMatch
+	if read.knownMatches != nil {
+		known = read.knownMatches(caller)
+	}
+	if len(known) == 0 {
+		return []string{fmt.Sprintf("the fixed answer for %s names no known match to hold", read.target)}
+	}
+	var problems []string
+	for _, match := range known {
+		if match.id == "" {
+			problems = append(problems, fmt.Sprintf("the known match %s for %s has an empty id", match.field, read.target))
+			continue
+		}
+		if !slices.ContainsFunc(fixed, func(hit asOfFixedSearchHit) bool { return hit.kind == match.kind && hit.id == match.id }) {
+			problems = append(problems, fmt.Sprintf("the fixed answer for %s holds no hit of %s (%s %s): a fixed answer for a read that matches at the cut must hold its known match",
+				read.target, match.field, match.kind, match.id))
+		}
+	}
+	return problems
+}
+
+func fixedSearchProblems(route string, cut asof.Cut, world *asOfWorld, read asOfRead, caller asOfReader, answer asOfAnswer) []string {
+	if read.fixedSearch == nil {
+		return []string{fmt.Sprintf("the search read %s has no fixed answer", read.target)}
+	}
+	fixed := read.fixedSearch(caller)
+	problems := checkFixedSearchKnownMatches(read, caller, fixed)
+	if answer.status != http.StatusOK {
+		return append(problems, fmt.Sprintf("answers %d %s as of the cut, want 200", answer.status, abbreviateAnswer(answer.body)))
+	}
+	if named := answer.header.Get(contracts.DispatchAsOfHeader); named != cut.String() {
+		problems = append(problems, fmt.Sprintf("its %s header is %q, want the cut %s", contracts.DispatchAsOfHeader, named, cut))
+	}
+	absent := absentPointers(answer.header.Get(contracts.DispatchAsOfAbsentHeader))
+	if err := asof.ValidAbsent(route, absent); err != nil {
+		problems = append(problems, "it names a field absent that the plan's list does not hold: "+err.Error())
+	}
+	doc, err := decodeAsOfBody(answer.body)
+	if err != nil {
+		return append(problems, fmt.Sprintf("its body is not JSON (%v): %s", err, abbreviateAnswer(answer.body)))
+	}
+	problems = append(problems, (asOfComparison{world: world}).deletedBodies(doc)...)
+	problems = append(problems, absentButGiven(doc, absent)...)
+	root, ok := doc.(map[string]any)
+	if !ok {
+		return append(problems, "its body is not a search response object")
+	}
+	for _, member := range []string{"total", "reachable"} {
+		if want := json.Number(strconv.Itoa(len(fixed))); root[member] != want {
+			problems = append(problems, fmt.Sprintf("/%s is %v as of the cut, want %s", member, root[member], want))
+		}
+	}
+	var page displaymodel.SearchResponse
+	if err := json.Unmarshal(answer.body, &page); err != nil {
+		return append(problems, fmt.Sprintf("decode search answer (%v): %s", err, abbreviateAnswer(answer.body)))
+	}
+	if page.TotalCapped {
+		problems = append(problems, "/total_capped is true as of the cut, want false")
+	}
+	if page.Query.Broadened {
+		problems = append(problems, "/query/broadened is true as of the cut, want false")
+	}
+	if len(page.Results) != len(fixed) {
+		return append(problems, fmt.Sprintf("/results holds %d hits as of the cut, want %d: %s", len(page.Results), len(fixed), abbreviateAnswer(answer.body)))
+	}
+	for index, want := range fixed {
+		got := page.Results[index]
+		if got.Kind != want.kind || got.ID != want.id {
+			problems = append(problems, fmt.Sprintf("/results/%d is %s %s as of the cut, want %s %s", index, got.Kind, got.ID, want.kind, want.id))
+		}
+		if got.Rank != want.rank {
+			problems = append(problems, fmt.Sprintf("/results/%d/rank is %s as of the cut, want %s",
+				index, strconv.FormatFloat(got.Rank, 'g', -1, 64), strconv.FormatFloat(want.rank, 'g', -1, 64)))
+		}
+		if got.Snippet != want.snippet {
+			problems = append(problems, fmt.Sprintf("/results/%d/snippet is %q as of the cut, want %q", index, got.Snippet, want.snippet))
+		}
+	}
+	return problems
 }
 
 func movedSinceTheCut(then, present asOfAnswer) bool {
@@ -959,7 +1145,7 @@ func (c asOfComparison) problems(then, asOf asOfAnswer) []string {
 		problems = append(problems, c.window(c.cut, thenDoc, asOfDoc)...)
 	}
 	dropAbsent(thenDoc, asOfDoc, absent)
-	if difference, found := firstDifference("", thenDoc, asOfDoc); found && !asOfSearchRoutes[c.route] {
+	if difference, found := firstDifference("", thenDoc, asOfDoc); found {
 		problems = append(problems, difference)
 	}
 	return problems
