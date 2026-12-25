@@ -2592,7 +2592,7 @@ func awaitQuietDatabase(t *testing.T, database *store.Store, settled bool) {
 	if len(quietServersOn(name)) == 0 {
 		t.Fatalf("awaitQuietDatabase: no test server is registered on database %s, so nothing tells the wait what runs there past a request (newRegisteredTestServer and newRepairFixtureOn register theirs)", name)
 	}
-	ctx := testwait.Context(t)
+	ctx := testwait.GiveUpContext(t)
 	what := "the work the servers on database " + name + " run past their requests to end and no other backend to hold an xid (busy at the last read)"
 	if settled {
 		what = "every document to settle, " + what

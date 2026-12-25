@@ -303,7 +303,7 @@ func TestAVersionWhoseReadFirstDrainsAnUnobservedCommitHoldsTheStoresText(t *tes
 func awaitServiceIdle(t *testing.T, service *Service, what string) {
 	t.Helper()
 	testwait.Until(t, what, func() (string, bool) {
-		err := service.IdleForTest(testwait.Context(t))
+		err := service.IdleForTest(testwait.GiveUpContext(t))
 		return fmt.Sprint(err), err == nil
 	})
 }

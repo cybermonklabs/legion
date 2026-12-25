@@ -203,7 +203,7 @@ func seedDryRunDocument(t *testing.T, database *store.Store, service *docs.Servi
 		}
 		service.SettleNow(id)
 		testwait.Until(t, "the settlement of version "+strconv.Itoa(index+1)+" of "+slug, func() (string, bool) {
-			if err := service.IdleForTest(testwait.Context(t)); err != nil {
+			if err := service.IdleForTest(testwait.GiveUpContext(t)); err != nil {
 				return err.Error(), false
 			}
 			return "", true
