@@ -1,0 +1,369 @@
+// Command testkeys keys each test function of a Go package by what the test can reach, so a test
+// needs to run again only when its key changes.
+//
+//	testkeys keys [flags] <package>
+//	testkeys explain [flags] -against <commit> [-at <commit>] <package> [test]
+//	testkeys check [flags] <package>
+//	testkeys ci [flags] -target <label> -bep <file> -reports <dir> -commit <sha>
+//
+// keys prints each test's key, or why it has none. explain compares each test's key at -against
+// with its key in the current tree, or at -at, and names what changed. check computes the keys
+// from the store and again from nothing and fails when they differ. ci writes the shadow report of
+// one Bazel Go test target to a CI job's summary and stores a candidate pass for each test function
+// that ran and passed. A <package> is a directory from the repository's root, such as
+// ./packages/envoy/internal/cistore. Summaries and keys are kept in the store -store names: a
+// directory, or the HTTP address of a bazel-remote cache.
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	"github.com/sjawhar/legion/tools/testkeys/internal/golist"
+	"github.com/sjawhar/legion/tools/testkeys/internal/keys"
+	"github.com/sjawhar/legion/tools/testkeys/internal/store"
+)
+
+func main() {
+	if err := run(context.Background(), os.Args[1:], os.Stdout, os.Stderr); err != nil {
+		fmt.Fprintln(os.Stderr, "testkeys:", err)
+		os.Exit(1)
+	}
+}
+
+type listFlag []string
+
+func (l *listFlag) String() string     { return strings.Join(*l, ",") }
+func (l *listFlag) Set(v string) error { *l = append(*l, v); return nil }
+
+type common struct {
+	store    string
+	tags     string
+	settings listFlag
+	root     string
+}
+
+func (c *common) register(fs *flag.FlagSet) {
+	fs.StringVar(&c.store, "store", "", "where summaries and keys are kept: a directory or http://host:port of a bazel-remote cache (default: none)")
+	fs.StringVar(&c.tags, "tags", "", "comma-separated build tags the test binary is built with")
+	fs.Var(&c.settings, "setting", "a build setting the go command does not see, such as a Bazel x_def; repeatable")
+}
+
+func (c *common) engine(st store.Store) (*keys.Engine, error) {
+	version, err := keys.AnalyserVersion()
+	if err != nil {
+		return nil, err
+	}
+	return &keys.Engine{Store: st, Analyser: version, Settings: c.settings}, nil
+}
+
+func (c *common) tagList() []string {
+	if c.tags == "" {
+		return nil
+	}
+	return strings.Split(c.tags, ",")
+}
+
+func repositoryRoot() (string, error) {
+	if root := os.Getenv("BUILD_WORKSPACE_DIRECTORY"); root != "" {
+		return root, nil
+	}
+	out, err := exec.Command("git", "rev-parse", "--show-toplevel").Output()
+	if err != nil {
+		return "", fmt.Errorf("find the repository's root: %w", err)
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	if len(args) == 0 {
+		return errors.New("name a command: keys, explain, check or ci")
+	}
+	root, err := repositoryRoot()
+	if err != nil {
+		return err
+	}
+	switch args[0] {
+	case "keys":
+		return keysCommand(ctx, root, args[1:], stdout, stderr)
+	case "explain":
+		return explainCommand(ctx, root, args[1:], stdout, stderr)
+	case "check":
+		return checkCommand(ctx, root, args[1:], stdout, stderr)
+	case "ci":
+		return ciCommand(ctx, root, args[1:], stdout, stderr)
+	}
+	return fmt.Errorf("unknown command %q: name keys, explain, check or ci", args[0])
+}
+
+func compute(ctx context.Context, e *keys.Engine, dir, pkg string, tags []string) (*keys.Result, error) {
+	bin, err := golist.Load(ctx, dir, pkg, tags)
+	if err != nil {
+		return nil, err
+	}
+	return e.Run(ctx, bin)
+}
+
+func printStats(w io.Writer, s keys.Stats) {
+	source := "computed"
+	if s.KeysFromStore {
+		source = "read from the store"
+	}
+	fmt.Fprintf(w, "testkeys: %d packages: %d analysed, %d read from the store; keys %s; %.1fs", s.Packages, s.Analysed, s.FromStore, source, s.Seconds)
+	if s.StoreErrors > 0 {
+		fmt.Fprintf(w, "; %d store calls failed", s.StoreErrors)
+	}
+	fmt.Fprintln(w)
+}
+
+func keysCommand(ctx context.Context, root string, args []string, stdout, stderr io.Writer) error {
+	fs := flag.NewFlagSet("keys", flag.ContinueOnError)
+	var c common
+	c.register(fs)
+	asJSON := fs.Bool("json", false, "print the keys and the run's counts as JSON")
+	decls := fs.Bool("decls", false, "also print the content key of each declaration of the package under test")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 1 {
+		return errors.New("usage: testkeys keys [flags] <package>")
+	}
+	st, err := store.Open(c.store)
+	if err != nil {
+		return err
+	}
+	e, err := c.engine(st)
+	if err != nil {
+		return err
+	}
+	e.NeedGraph = *decls
+	res, err := compute(ctx, e, root, fs.Arg(0), c.tagList())
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		enc := json.NewEncoder(stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(struct {
+			Tests []keys.TestKey `json:"tests"`
+			Stats keys.Stats     `json:"stats"`
+		}{res.Tests, res.Stats})
+	}
+	for _, t := range res.Tests {
+		if t.Key == "" {
+			fmt.Fprintf(stdout, "%s\tnot reusable: %s\n", t.Name, t.Unknown)
+		} else {
+			fmt.Fprintf(stdout, "%s\t%s\n", t.Name, t.Key)
+		}
+	}
+	if *decls {
+		dk := res.Graph.DeclKeys()
+		for _, s := range res.Summaries {
+			if !testPackage(res, s.Path) {
+				continue
+			}
+			for _, d := range s.Decls {
+				fmt.Fprintf(stdout, "decl %s\t%s\n", d.ID, dk[d.ID])
+			}
+		}
+	}
+	printStats(stderr, res.Stats)
+	return nil
+}
+
+func testPackage(res *keys.Result, path string) bool {
+	for _, s := range res.Summaries {
+		if s.Path == path && len(s.Tests) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func explainCommand(ctx context.Context, root string, args []string, stdout, stderr io.Writer) error {
+	fs := flag.NewFlagSet("explain", flag.ContinueOnError)
+	var c common
+	c.register(fs)
+	against := fs.String("against", "", "the commit whose keys are compared")
+	at := fs.String("at", "", "the commit whose keys they are compared with (default: the current tree)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *against == "" || fs.NArg() < 1 || fs.NArg() > 2 {
+		return errors.New("usage: testkeys explain [flags] -against <commit> [-at <commit>] <package> [test]")
+	}
+	pkg, only := fs.Arg(0), fs.Arg(1)
+	st, err := store.Open(c.store)
+	if err != nil {
+		return err
+	}
+	e, err := c.engine(st)
+	if err != nil {
+		return err
+	}
+	e.NeedGraph = true
+	before, err := computeAt(ctx, e, root, *against, pkg, c.tagList())
+	if err != nil {
+		return fmt.Errorf("at %s: %w", *against, err)
+	}
+	printStats(stderr, before.Stats)
+	var after *keys.Result
+	if *at == "" {
+		after, err = compute(ctx, e, root, pkg, c.tagList())
+	} else {
+		after, err = computeAt(ctx, e, root, *at, pkg, c.tagList())
+	}
+	if err != nil {
+		return err
+	}
+	printStats(stderr, after.Stats)
+	return explain(stdout, before, after, only)
+}
+
+func explain(w io.Writer, before, after *keys.Result, only string) error {
+	old := map[string]keys.TestKey{}
+	for _, t := range before.Tests {
+		old[t.Name] = t
+	}
+	found, changed := false, 0
+	for _, t := range after.Tests {
+		if only != "" && t.Name != only {
+			continue
+		}
+		found = true
+		prev, existed := old[t.Name]
+		switch {
+		case !existed:
+			fmt.Fprintf(w, "%s: new test\n", t.Name)
+			changed++
+			continue
+		case t.Key != "" && t.Key == prev.Key:
+			if only != "" {
+				fmt.Fprintf(w, "%s: key unchanged\n", t.Name)
+			}
+			continue
+		}
+		changed++
+		fmt.Fprintf(w, "%s: key changed\n", t.Name)
+		for _, ch := range keys.Diff(before.Graph.Parts(t.Name), after.Graph.Parts(t.Name)) {
+			where := ""
+			if d := after.Graph.Decl(ch.What); d != nil && d.File != "" {
+				where = " (" + d.File + ")"
+			} else if d := before.Graph.Decl(ch.What); d != nil && d.File != "" {
+				where = " (" + d.File + ")"
+			}
+			fmt.Fprintf(w, "  %s %s%s\n", ch.Kind, ch.What, where)
+		}
+	}
+	if only != "" && !found {
+		return fmt.Errorf("the package has no test %s", only)
+	}
+	if only == "" {
+		fmt.Fprintf(w, "%d of %d tests changed key\n", changed, len(after.Tests))
+	}
+	return nil
+}
+
+func computeAt(ctx context.Context, e *keys.Engine, root, commit, pkg string, tags []string) (*keys.Result, error) {
+	tmp, err := os.MkdirTemp("", "testkeys-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(tmp)
+	tree := filepath.Join(tmp, "tree")
+	add := exec.CommandContext(ctx, "git", "worktree", "add", "--detach", "--quiet", tree, commit)
+	add.Dir = root
+	if out, err := add.CombinedOutput(); err != nil {
+		return nil, fmt.Errorf("git worktree add %s: %w: %s", commit, err, strings.TrimSpace(string(out)))
+	}
+	defer func() {
+		remove := exec.Command("git", "worktree", "remove", "--force", tree)
+		remove.Dir = root
+		_ = remove.Run()
+	}()
+	return compute(ctx, e, tree, pkg, tags)
+}
+
+func checkCommand(ctx context.Context, root string, args []string, stdout, stderr io.Writer) error {
+	fs := flag.NewFlagSet("check", flag.ContinueOnError)
+	var c common
+	c.register(fs)
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 1 {
+		return errors.New("usage: testkeys check [flags] <package>")
+	}
+	st, err := store.Open(c.store)
+	if err != nil {
+		return err
+	}
+	e, err := c.engine(st)
+	if err != nil {
+		return err
+	}
+	e.NeedGraph = true
+	stored, err := compute(ctx, e, root, fs.Arg(0), c.tagList())
+	if err != nil {
+		return err
+	}
+	printStats(stderr, stored.Stats)
+	fresh := *e
+	fresh.Fresh = true
+	scratch, err := compute(ctx, &fresh, root, fs.Arg(0), c.tagList())
+	if err != nil {
+		return err
+	}
+	printStats(stderr, scratch.Stats)
+	differ := compare(stdout, stored, scratch)
+	if differ > 0 {
+		return fmt.Errorf("%d differences between the keys from the store and the keys from nothing", differ)
+	}
+	fmt.Fprintf(stdout, "the %d keys from the store equal the keys from nothing\n", len(stored.Tests))
+	return nil
+}
+
+func compare(w io.Writer, stored, fresh *keys.Result) int {
+	differ := 0
+	freshSums := map[string][]byte{}
+	for _, s := range fresh.Summaries {
+		b, _ := json.Marshal(s)
+		freshSums[s.Path] = b
+	}
+	var paths []string
+	for _, s := range stored.Summaries {
+		b, _ := json.Marshal(s)
+		if string(b) != string(freshSums[s.Path]) {
+			paths = append(paths, s.Path)
+		}
+	}
+	sort.Strings(paths)
+	for _, p := range paths {
+		fmt.Fprintf(w, "summary of %s differs\n", p)
+		differ++
+	}
+	freshKeys := map[string]keys.TestKey{}
+	for _, t := range fresh.Tests {
+		freshKeys[t.Name] = t
+	}
+	for _, t := range stored.Tests {
+		if f := freshKeys[t.Name]; f != t {
+			fmt.Fprintf(w, "%s: from the store %q %q, from nothing %q %q\n", t.Name, t.Key, t.Unknown, f.Key, f.Unknown)
+			differ++
+		}
+	}
+	if len(stored.Tests) != len(fresh.Tests) {
+		fmt.Fprintf(w, "%d tests from the store, %d from nothing\n", len(stored.Tests), len(fresh.Tests))
+		differ++
+	}
+	return differ
+}
