@@ -174,10 +174,10 @@ func (c *cluster) account(t testing.TB) *runAccount {
 		reserved = c.reservedStorage(t)
 	}
 	t.Cleanup(func() {
-		if t.Failed() {
+		if true {
 			for i, member := range c.Members {
 				out := member.Output.String()
-				t.Logf("the last %d lines of member n%d's output since %s's run took its account:\n%s", memberLogLines, i+1, acc.name, lastLines(out[min(marks[i], len(out)):], memberLogLines))
+				t.Logf("the last %d lines of member n%d's output since %s's run took its account:\n%s", memberLogLines, i+1, acc.name, out[min(marks[i], len(out)):])
 			}
 		}
 		if following {

@@ -553,7 +553,7 @@ func (c *cluster) execute(t testing.TB, list storesites.List, acc *runAccount, r
 		named := namingLines(s.beforeStop(), stores)
 		res.Waited = append(res.Waited, named...)
 		res.waitedEach = append(res.waitedEach, named)
-		t.Logf("%s, its output's last lines:\n%s", name, lastLines(s.Output.String(), 60))
+		t.Logf("%s, its complete output:\n%s", name, s.Output.String())
 		output.WriteString(s.beforeStop())
 	}
 	res.lasted, res.Lasted = lasted, lasted.Round(time.Millisecond).String()
