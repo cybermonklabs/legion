@@ -1,5 +1,5 @@
 diff --git a/go/tools/builders/generate_test_main.go b/go/tools/builders/generate_test_main.go
-index 0326b3b5aa3398b7f26db24a2aee7a09c0c1aa83..909a544e3e1235405f75fddb32463dcf48e64c07 100644
+index 0326b3b..909a544 100644
 --- a/go/tools/builders/generate_test_main.go
 +++ b/go/tools/builders/generate_test_main.go
 @@ -132,6 +132,13 @@ var examples = []testing.InternalExample{
@@ -36,7 +36,7 @@ index 0326b3b5aa3398b7f26db24a2aee7a09c0c1aa83..909a544e3e1235405f75fddb32463dcf
  	if filter := os.Getenv("TESTBRIDGE_TEST_ONLY"); filter != "" {
  		filters := strings.Split(filter, ",")
 diff --git a/go/tools/bzltestutil/BUILD.bazel b/go/tools/bzltestutil/BUILD.bazel
-index ae938005e6bd54c562b0b3f57b600da754d0cfd1..4e71ac17c988191258097ec21888c1ad609f8752 100644
+index ae93800..4e71ac1 100644
 --- a/go/tools/bzltestutil/BUILD.bazel
 +++ b/go/tools/bzltestutil/BUILD.bazel
 @@ -3,6 +3,7 @@ load("//go:def.bzl", "go_test", "go_tool_library")
@@ -57,7 +57,7 @@ index ae938005e6bd54c562b0b3f57b600da754d0cfd1..4e71ac17c988191258097ec21888c1ad
          "wrap_test.go",
 diff --git a/go/tools/bzltestutil/caprunner/BUILD.bazel b/go/tools/bzltestutil/caprunner/BUILD.bazel
 new file mode 100644
-index 0000000000000000000000000000000000000000..287d0b280a5eab9ea563a84bf93ec3c50bfa8ac2
+index 0000000..287d0b2
 --- /dev/null
 +++ b/go/tools/bzltestutil/caprunner/BUILD.bazel
 @@ -0,0 +1,9 @@
@@ -72,7 +72,7 @@ index 0000000000000000000000000000000000000000..287d0b280a5eab9ea563a84bf93ec3c5
 +)
 diff --git a/go/tools/bzltestutil/caprunner/main.go b/go/tools/bzltestutil/caprunner/main.go
 new file mode 100644
-index 0000000000000000000000000000000000000000..49f987288d0173ca320574d2ac53c92a6217b569
+index 0000000..49f9872
 --- /dev/null
 +++ b/go/tools/bzltestutil/caprunner/main.go
 @@ -0,0 +1,24 @@
@@ -102,7 +102,7 @@ index 0000000000000000000000000000000000000000..49f987288d0173ca320574d2ac53c92a
 +}
 diff --git a/go/tools/bzltestutil/casecap.go b/go/tools/bzltestutil/casecap.go
 new file mode 100644
-index 0000000000000000000000000000000000000000..cfc871f34ffca5aadfec63df522bb2ec564e1a01
+index 0000000..cfc871f
 --- /dev/null
 +++ b/go/tools/bzltestutil/casecap.go
 @@ -0,0 +1,358 @@
@@ -466,7 +466,7 @@ index 0000000000000000000000000000000000000000..cfc871f34ffca5aadfec63df522bb2ec
 +}
 diff --git a/go/tools/bzltestutil/casecap_test.go b/go/tools/bzltestutil/casecap_test.go
 new file mode 100644
-index 0000000000000000000000000000000000000000..ee76ae80501782c174fb98bd2826f9b8387300e5
+index 0000000..ee76ae8
 --- /dev/null
 +++ b/go/tools/bzltestutil/casecap_test.go
 @@ -0,0 +1,302 @@
@@ -773,7 +773,7 @@ index 0000000000000000000000000000000000000000..ee76ae80501782c174fb98bd2826f9b8
 +	}
 +}
 diff --git a/go/tools/bzltestutil/test2json.go b/go/tools/bzltestutil/test2json.go
-index b1d8fc4902a6927b86c72ab961da2dd742ec60d5..5fa3b8f6a47ad57b16393815fd40acf48f80bba5 100644
+index b1d8fc4..5fa3b8f 100644
 --- a/go/tools/bzltestutil/test2json.go
 +++ b/go/tools/bzltestutil/test2json.go
 @@ -66,6 +66,7 @@ type Converter struct {
@@ -846,7 +846,7 @@ index b1d8fc4902a6927b86c72ab961da2dd742ec60d5..5fa3b8f6a47ad57b16393815fd40acf4
  	if c.mode&Timestamp != 0 {
  		t := time.Now()
 diff --git a/go/tools/bzltestutil/wrap.go b/go/tools/bzltestutil/wrap.go
-index e2079fc0d0e1389ddff2ca7857d6d1a091644f2b..c12c14aa39838c85f6e1a25cdc023ae74dec1fda 100644
+index e2079fc..c12c14a 100644
 --- a/go/tools/bzltestutil/wrap.go
 +++ b/go/tools/bzltestutil/wrap.go
 @@ -72,6 +72,7 @@ type streamMerger struct {
