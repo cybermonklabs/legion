@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"time"
 )
 
 type NoticeKind string
@@ -55,7 +54,6 @@ const (
 	UpdateStalledNotice       NoticeKind = "update-stalled"
 	AgentQuestionNotice       NoticeKind = "agent-question"
 	ProviderErrorsNotice      NoticeKind = "provider-errors"
-	TreeStalledNotice         NoticeKind = "tree-stalled"
 	ArchitectStalledNotice    NoticeKind = "architect-stalled"
 	PodWaitHeldNotice         NoticeKind = "pod-wait-held"
 	MemoryGuardKillNotice     NoticeKind = "memory-guard-kill"
@@ -91,19 +89,7 @@ func (a ArchitectStallArm) Words() string {
 	return string(a)
 }
 
-type ArchitectStall struct {
-	Issue      string
-	Tree       string
-	Generation uint64
-	Arm        ArchitectStallArm
-	At         time.Time
-}
-
 const AgentDecisionNotice NoticeKind = "agent-decision"
-
-func NoticePerClaim(kind NoticeKind) bool {
-	return kind == TreeStalledNotice
-}
 
 const WorkspaceNoReaderNotice NoticeKind = "workspace-no-reader"
 

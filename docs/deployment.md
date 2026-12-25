@@ -1268,7 +1268,7 @@ A step that names a role neither Legion, the plan nor a role file of the reposit
 An owner's launch tells it, beside Legion's five step roles, each role the role files of its issue's repository define at the commit its default branch stands at, `<name> (<type>)` and ` with the model <model>` where the file names one, where it names no model or one the deployment lists; a file that defines no role is left out and logged, and a read that fails tells it none and is logged, since `register_plan` reads each file a plan names anyway.
 
 `role_types` lists additional type labels in the deployment's settings. It does not limit the types a plan block or repository role file can name: any label that follows the role grammar is valid.
-`worker_backends` takes Legion's issue roles alone, `role_config_files` and `worker_stall_backstop_hours` take those and the controller, and a hook's `roles` takes the planner, the implementer, the tester, the reviewer and the merger.
+`worker_backends` takes Legion's issue roles alone, `role_config_files` takes those and the controller, and a hook's `roles` takes the planner, the implementer, the tester, the reviewer and the merger.
 The project's `default_steps` and the operator's `legion claims spawn` take Legion's roles, never a role an issue's plan or a repository's file defines; a default step of another role is refused as none of the roles of Legion's a project's default steps may name.
 
 A step of a role an issue's plan defines runs at the phase `step`, at the place the task's steps give it.
@@ -1856,17 +1856,15 @@ A name in no row of this table is the pane's as the daemon holds it.
   gh directory empty.
 - **The daemon replaces its own controller's session** under `controller: daemon`, under either
   runtime. After two launches of one session in a row end before the session finishes a turn — a
-  death the daemon charges, before or after ready, or a turn the daemon ended — the next launch
-  starts a fresh session. `controller_turn_bound_minutes` (90 by default, `0` off) is how long a
-  controller turn may stay open, steps or none, before the daemon ends that launch and counts the
-  end. `controller_session_max_age_hours` (72 by default, `0` off) is how old the session, read
-  from its id, may grow before a launch the daemon makes of it starts a fresh session instead of
-  resuming it: every launch of the controller that no operator's request raised, a death's, a
-  launch failure's, a pod update's or displacement's, a stale-plugin refresh's, a turn ended past
-  its bound, the keeper's start or retry, and the boot relaunch of an unfinished launch among
-  them. The daemon stops no live controller for its age. The operator's retry of a controller
-  held for failed launches keeps the session. Each replacement writes one Warn line naming the
-  claim, the old session and the
+  death the daemon charges, before or after ready, or a retirement at the registration deadline —
+  the next launch starts a fresh session. `controller_session_max_age_hours` (72 by default, `0`
+  off) is how old the session, read from its id, may grow before a launch the daemon makes of it
+  starts a fresh session instead of resuming it: every launch of the controller that no
+  operator's request raised, a death's, a launch failure's, a pod update's or displacement's, a
+  stale-plugin refresh's, the keeper's start or retry, and the boot relaunch of an unfinished
+  launch among them. The daemon stops no live controller for its age. The operator's retry of a
+  controller held for failed launches keeps the session. Each replacement writes one Warn line
+  naming the claim, the old session and the
   reason, and the fresh session's ready one line naming both sessions; the fresh session's first
   prompt names the old session and the reason and says that messages sent to the old session may
   be lost. The old session's transcript stays in the session store. A session that never finished

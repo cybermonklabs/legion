@@ -1,0 +1,21 @@
+{
+  "answers": [
+    {
+      "answer": "issue-record",
+      "removeKeyPaths": [
+        "architectStalls",
+        "architectStalls.*"
+      ]
+    },
+    {
+      "answer": "state",
+      "removeKeyPaths": [
+        "issues.*.architectStalls",
+        "issues.*.architectStalls.*"
+      ]
+    }
+  ],
+  "routes": [],
+  "answerRows": [],
+  "enumeratedRows": []
+}

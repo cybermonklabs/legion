@@ -333,16 +333,6 @@ const schemas: Record<string, z.ZodType> = {
   "defect-withdraw.json": LegionDefectWithdrawResponse,
   "pod-release-confirmation.json": LegionPodReleaseRecordsResponse,
   "released-contracts.json": z.array(z.number().int().positive()).min(1),
-  "stall-defaults.json": z.strictObject({
-    callGraceMs: z.number().int().positive(),
-    callBoundMs: z.number().int().positive(),
-    stepMs: z.number().int().positive(),
-    declaredDeadlineMostMs: z.number().int().positive(),
-    callBoundMsByRole: z.record(
-      z.enum([...LEGION_ROLES, "controller"]),
-      z.number().int().nonnegative()
-    ),
-  }),
   "claim-first-turn-bound.json": z.strictObject({
     claimFirstTurnBoundMs: z.number().int().nonnegative(),
   }),

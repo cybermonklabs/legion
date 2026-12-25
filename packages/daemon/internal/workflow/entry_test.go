@@ -277,7 +277,7 @@ func TestTheWorkAnEntryNamesIsSentOnce(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				return engine.SendOwedEntry(t.Context(), tx, s, claim.RoleMerger, merger)
+				return engine.sendOwedEntry(t.Context(), tx, s, claim.RoleMerger, merger, nil, startMarks{})
 			})
 
 			starts := superviseRowsOf(t, pool, entryIssue, "start")

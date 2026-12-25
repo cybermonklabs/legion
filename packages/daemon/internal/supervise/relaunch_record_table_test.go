@@ -133,14 +133,6 @@ func stopsForTheOperator(c *letGoCell) {
 	c.h.must(RequestStop{Claim: c.h.token, By: AskedByOperator})
 }
 
-func backstopsTheStall(c *letGoCell) {
-	h := c.h
-	h.t.Helper()
-	last := h.store.step(h.token).LastStep()
-	h.advance(backstopBound + time.Minute)
-	h.must(h.backstop(last))
-}
-
 func daemonsEnd(h *harness) RequestEnd {
 	return RequestEnd{Claim: h.token, Reason: "the tree lingers"}
 }
@@ -323,14 +315,11 @@ func TestARelaunchRecordsEveryLetGoKindInEveryClaimState(t *testing.T) {
 		repoint           = letGoKind{name: "a repoint", drive: repoints, next: relaunchedToReady}
 		stalePlugin       = letGoKind{name: "a stale-plugin relaunch", drive: relaunchesOntoTheCurrentPlugin, next: relaunchedToReady}
 		operatorsRetry    = letGoKind{name: "an operator's retry", drive: stopsForTheOperator, next: retriedByTheOperator}
-		stallBackstop     = letGoKind{name: "a stall backstop", drive: backstopsTheStall, next: relaunchedToReady}
 		theDaemonsEnd     = letGoKind{name: "the daemon's end", drive: ends, next: startedByTheOperator}
 	)
 	var (
-		died         = endDied(runtime.Observation{Kind: runtime.Gone})
-		stalledTurn  = endStalled(backstopBound, true)
-		stalledClaim = endStalled(backstopBound, false)
-		ended        = endEnded
+		died  = endDied(runtime.Observation{Kind: runtime.Gone})
+		ended = endEnded
 	)
 	for _, row := range []relaunchRecordRow{
 		{kind: retirement, state: noTurn, record: recorded{cause: endRetired}, sent: sentTask, says: saysNoTurn},
@@ -367,13 +356,6 @@ func TestARelaunchRecordsEveryLetGoKindInEveryClaimState(t *testing.T) {
 		{kind: operatorsRetry, state: resultToComeQuiet, sent: sentNothing},
 		{kind: operatorsRetry, state: compaction, record: recorded{cause: endStopped}, sent: sentRecordAlone, says: saysNoTurn},
 		{kind: operatorsRetry, state: turnUnderCompaction, record: recorded{cause: endStopped, turn: true}, sent: sentRecordAlone, says: saysTurnCut},
-
-		{kind: stallBackstop, state: noTurn, keeps: StateIdle},
-		{kind: stallBackstop, state: inATurn, record: recorded{cause: stalledTurn, turn: true, taskTurn: true}, sent: sentTaskTakenBack, says: saysTaskTurn},
-		{kind: stallBackstop, state: resultToCome, keeps: StateIdle},
-		{kind: stallBackstop, state: resultToComeQuiet, keeps: StateIdle},
-		{kind: stallBackstop, state: compaction, record: recorded{cause: stalledClaim}, sent: sentRecordAlone, says: saysNoTurn},
-		{kind: stallBackstop, state: turnUnderCompaction, record: recorded{cause: stalledTurn, turn: true}, sent: sentRecordAlone, says: saysTurnCut},
 
 		{kind: theDaemonsEnd, state: noTurn, record: recorded{cause: ended}, sent: sentRecordAlone, says: saysNoTurn},
 		{kind: theDaemonsEnd, state: inATurn, keeps: StateWorking},

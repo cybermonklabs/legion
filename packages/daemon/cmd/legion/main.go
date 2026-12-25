@@ -672,9 +672,7 @@ func heldSummary(held []api.HeldOutboxRow) string {
 type entryBehind struct {
 	issue, task  string
 	role         legionclaim.Role
-	numbered     bool
 	entry, given int64
-	arms         []record.ArchitectStallArm
 }
 
 func entriesBehind(issues map[string]api.Issue) []entryBehind {
@@ -682,22 +680,14 @@ func entriesBehind(issues map[string]api.Issue) []entryBehind {
 	for _, key := range slices.Sorted(maps.Keys(issues)) {
 		issue := issues[key]
 		if legionclaim.IsTreeRoot(key, issue.Tree) {
-			if len(issue.ArchitectStalls) == 0 {
-				continue
-			}
-			row := entryBehind{issue: key, role: legionclaim.RoleArchitect, arms: issue.ArchitectStalls}
-			if entry, given, works := architectEntry(issue); works {
-				row.numbered, row.entry, row.given = true, entry, given
-			}
-			behind = append(behind, row)
 			continue
 		}
 		if phaseWorkerBehind(issue.PhaseEntryRole, issue.PhaseEntry, issue.GivenEntry) {
-			behind = append(behind, entryBehind{issue: key, role: issue.PhaseEntryRole, numbered: true, entry: issue.PhaseEntry, given: issue.GivenEntry})
+			behind = append(behind, entryBehind{issue: key, role: issue.PhaseEntryRole, entry: issue.PhaseEntry, given: issue.GivenEntry})
 		}
 		for _, task := range issue.Tasks {
 			if phaseWorkerBehind(task.PhaseEntryRole, task.PhaseEntry, task.GivenEntry) {
-				behind = append(behind, entryBehind{issue: key, task: task.ID, role: task.PhaseEntryRole, numbered: true,
+				behind = append(behind, entryBehind{issue: key, task: task.ID, role: task.PhaseEntryRole,
 					entry: task.PhaseEntry, given: task.GivenEntry})
 			}
 		}
@@ -709,40 +699,21 @@ func phaseWorkerBehind(role legionclaim.Role, entry, given int64) bool {
 	return role != "" && role != legionclaim.RoleArchitect && entry != given
 }
 
-func architectEntry(issue api.Issue) (entry, given int64, works bool) {
-	if issue.PhaseEntryRole == legionclaim.RoleArchitect {
-		return issue.PhaseEntry, issue.GivenEntry, true
-	}
-	for _, task := range issue.Tasks {
-		if task.PhaseEntryRole == legionclaim.RoleArchitect {
-			return task.PhaseEntry, task.GivenEntry, true
-		}
-	}
-	return 0, 0, false
-}
-
 func entrySummary(issues map[string]api.Issue) string {
 	behind := entriesBehind(issues)
 	if len(behind) == 0 {
-		return "roles not given their phase entry, and roots a wake names: none"
+		return "roles not given their phase entry: none"
 	}
 	named := make([]string, len(behind))
 	for i, row := range behind {
-		parts := make([]string, 0, 2+len(row.arms))
-		if row.numbered {
-			parts = append(parts, fmt.Sprintf("entry %d", row.entry), fmt.Sprintf("given %d", row.given))
-		}
-		for _, arm := range row.arms {
-			parts = append(parts, arm.Words())
-		}
+		numbers := fmt.Sprintf("entry %d, given %d", row.entry, row.given)
 		if row.task != "" {
-			named[i] = fmt.Sprintf("%s task %s %s: %s", row.issue, row.task, row.role, strings.Join(parts, ", "))
+			named[i] = fmt.Sprintf("%s task %s %s: %s", row.issue, row.task, row.role, numbers)
 		} else {
-			named[i] = fmt.Sprintf("%s %s: %s", row.issue, row.role, strings.Join(parts, ", "))
+			named[i] = fmt.Sprintf("%s %s: %s", row.issue, row.role, numbers)
 		}
 	}
-	return fmt.Sprintf("roles not given their phase entry, and roots a wake names: %d — %s",
-		len(behind), strings.Join(named, "; "))
+	return fmt.Sprintf("roles not given their phase entry: %d — %s", len(behind), strings.Join(named, "; "))
 }
 
 func wakesWaitingSummary(wakes []api.WakeWaiting) string {

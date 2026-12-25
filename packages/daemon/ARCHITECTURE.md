@@ -150,7 +150,6 @@ The daemon is one pipeline, and each stage has one home:
   The daemon neither closes those pull requests nor posts an automatic close comment.
   A merger report is a request to read GitHub, not merge evidence on its own.
   The read and GitHub's delivery apply the same merge fact.
-  The controller's existing wake names overdue merge tasks from the daemon's record, so the controller can ask the merger to check GitHub when neither delivery arrived.
 
 ### The pure cores and their runner
 
@@ -179,7 +178,6 @@ The daemon is one pipeline, and each stage has one home:
   At boot, a live claim below the floor that owes its step and runs no turn is given its recorded task with the floor the same way.
   The floor refuses no registration: the task alone waits for a process on a plugin that meets its floor, and the stale-plugin rule still refuses, as before, the registration of a session whose launch installs a plugin other than the daemon's.
   An `owner-step` notice is an Envoy notice and carries no floor.
-  `worker_silence_minutes` bounds only the controller tick's `silent` list and the stalled-tree measure; `worker_background_hours` bounds only the tick's naming of a worker whose own background work runs on.
 
 - A phase worker may declare a wait, only on its own current run, up to 24 hours from when the daemon records it; a wake time that has passed is due at once.
   The daemon checks the claim's own session and secret, and records nothing for an invalid text, time, session or run.

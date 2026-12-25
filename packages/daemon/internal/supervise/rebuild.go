@@ -197,7 +197,7 @@ func (m *Machine) rebuild(ctx context.Context, row Claim) {
 		m.revoke(*enrollment)
 	}
 	if p := m.previous; p != nil && row.Locator != nil && p.Incarnation == row.Locator.Incarnation {
-		m.previous, m.stopUnconfirmed = nil, false
+		m.previous = nil
 	}
 	m.build(row, doubtEventRefusedWrite)
 	if process != nil && (row.Locator == nil || row.Locator.Incarnation != process.Incarnation) {

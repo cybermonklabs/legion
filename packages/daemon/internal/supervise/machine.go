@@ -210,6 +210,13 @@ type StepRecord struct {
 	EndedAt       time.Time
 }
 
+func (s StepRecord) LastStep() time.Time {
+	if s.At.Before(s.TurnStartedAt) {
+		return s.TurnStartedAt
+	}
+	return s.At
+}
+
 const (
 	PodRoundPrefix    = "pod:"
 	PluginRoundPrefix = "plugin:"
@@ -424,7 +431,6 @@ type Deps struct {
 	SessionStoreFault       func(c Claim, detail string)
 	SessionGone             func(session string)
 	RoleHolder              func(ctx context.Context, role string) (holder, state string, err error)
-	StallBackstopped        func(c Claim, stop StallBackstopStop)
 	ProviderErrorRunReached func(c Claim, reason string)
 	ClaimWriteRefused       func(WriteRefusal)
 	Paused                  func() (int64, bool)
@@ -543,7 +549,6 @@ type Machine struct {
 	markedThrough         uint64
 	prompts               sentPrompts
 	openCalls             map[string]openCall
-	steppedAt             time.Time
 	answer                atomic.Pointer[sessionAnswer]
 	sessionFrom           uint64
 	lostCause             SessionLoss
@@ -569,7 +574,6 @@ type Machine struct {
 	turnOutcomeDecided    func()
 	sendAsked             func()
 	askFirst              bool
-	unansweredAsks        int
 	staleRelaunch         *string
 	floorHeld             string
 	turnRepoint           *runtime.Observation
@@ -584,7 +588,6 @@ type Machine struct {
 	processGone           bool
 	goneDeath             runtime.Observation
 	previous              *runtime.Locator
-	stopUnconfirmed       bool
 	relaunch              *waitingRelaunch
 	launchCheckWaiting    bool
 	bootRelaunchOwed      bool
@@ -709,7 +712,7 @@ func (m *Machine) build(c Claim, event string) {
 	m.shimCopy = restoredShimCopy(c)
 	m.completedTask = ""
 	m.workAdvance = WorkAdvance{}
-	m.askFirst, m.unansweredAsks, m.asked, m.askConfirmed, m.askRetired = false, 0, askedTask{}, "", nil
+	m.askFirst, m.asked, m.askConfirmed, m.askRetired = false, askedTask{}, "", nil
 	m.staleRelaunch, m.turnRepoint, m.busyTurn = nil, nil, false
 	m.turnsDelivery, m.turnStartRead, m.cutTurnOf, m.replaced, m.carried = "", false, "", "", sentences{}
 	m.compacting, m.lostCompaction = nil, nil
@@ -739,8 +742,6 @@ func (m *Machine) build(c Claim, event string) {
 		m.armRegistration()
 	case StateReady, StateIdle:
 		m.askFirst = c.Pending != nil && c.Pending.ConfirmedAt.IsZero() && !c.openRoundHoldsTask()
-	case StateWorking:
-		m.askFirst = true
 	}
 	m.publish()
 }
@@ -1917,7 +1918,6 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			err = errors.Join(err, ErrStartStopped)
 		}
 	}()
-	stopAsked := false
 	for {
 		var token string
 		var hold *podHold
@@ -1941,7 +1941,7 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 				return nil
 			}
 			if l.stopFirst {
-				l.stopFirst, stopAsked = false, true
+				l.stopFirst = false
 				if err := m.stopPrevious(starting); err != nil {
 					m.log.Warn("supervise: the runtime did not confirm the stop of the running process this launch replaces; its start waits that process out",
 						"generation", m.claim.Generation, "error", err)
@@ -1958,7 +1958,6 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 		}
 		if err == nil {
 			m.previous = nil
-			m.stopUnconfirmed = false
 			m.credentialSince = time.Time{}
 			m.claim.Locator, m.claim.Start = &loc, StartWork{}
 			m.claim.WorkingRepository = m.workingRepository(starting, loc, specRepository)
@@ -1982,9 +1981,6 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 		}
 		m.podStartFailed(hold)
 		if starting.Err() != nil {
-			if !stopAsked {
-				m.stopUnconfirmed = true
-			}
 			m.log.Info("supervise: launch cut short; its context ended", "generation", m.claim.Generation, "error", err)
 			return err
 		}
@@ -2114,7 +2110,6 @@ func (m *Machine) tryUnwritten(starting context.Context, l launchTry, err error)
 		return err
 	case errors.Is(err, errWritesWait):
 		if m.previous != nil {
-			m.stopUnconfirmed = true
 			m.holdAfterRecord(afterRecord{stopPrevious: true})
 		}
 	default:
@@ -2658,10 +2653,8 @@ func (m *Machine) stopPrevious(ctx context.Context) error {
 		return nil
 	}
 	if err := m.deps.Runtime.Stop(ctx, *m.previous); err != nil {
-		m.stopUnconfirmed = true
 		return fmt.Errorf("stop the process %s let go before its relaunch: %w", m.previous.Incarnation, err)
 	}
-	m.stopUnconfirmed = false
 	return nil
 }
 
@@ -3466,9 +3459,6 @@ func (m *Machine) registered(ctx context.Context) {
 }
 
 func (m *Machine) putStep(ctx context.Context, step StepRecord) error {
-	if stepped := step.LastStep(); stepped.After(m.steppedAt) {
-		m.steppedAt = stepped
-	}
 	known, err := m.deps.Store.PutClaimStep(ctx, m.claim.Token, step)
 	if err != nil {
 		return err
@@ -3632,11 +3622,7 @@ func claimOf(ev Event) claim.Token {
 		return ev.Claim
 	case RecordedDeath:
 		return ev.Claim
-	case StallBackstop:
-		return ev.Claim
 	case ReviewHeadMoved:
-		return ev.Claim
-	case TurnPastBound:
 		return ev.Claim
 	case PodUpdateOpen:
 		return ev.Claim

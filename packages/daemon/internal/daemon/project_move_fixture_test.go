@@ -84,7 +84,7 @@ func newProjectMove(t *testing.T) *projectMove {
 			deliveryNow: func(token claim.Token) time.Time {
 				at := time.Now()
 				if ready := deliveryReady.Load(); ready != nil && *ready == token {
-					return at.Add(config.ClaimFirstTurnBound + roleTakenMargin)
+					return at.Add(config.ClaimFirstTurnBound)
 				}
 				return at
 			},

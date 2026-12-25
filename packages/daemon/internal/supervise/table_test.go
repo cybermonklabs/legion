@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -32,9 +31,7 @@ func samples() map[string][]Event {
 		"RoundHoldReleased":     {RoundHoldReleased{}},
 		"StalePlugin":           {StalePlugin{}},
 		"RecordedDeath":         {RecordedDeath{}},
-		"StallBackstop":         {StallBackstop{}},
 		"ReviewHeadMoved":       {ReviewHeadMoved{}},
-		"TurnPastBound":         {TurnPastBound{}},
 		"PodUpdateSignalled":    {PodUpdateSignalled{}},
 		"RequestSpawn":          {RequestSpawn{}},
 		"RequestRegister":       {RequestRegister{}},
@@ -239,12 +236,8 @@ func fenced(ev Event, c Claim) Event {
 		return StalePlugin{Claim: c.Token}
 	case RecordedDeath:
 		return RecordedDeath{Claim: c.Token, Generation: c.Generation}
-	case StallBackstop:
-		return StallBackstop{Claim: c.Token, Bound: time.Hour, Deadline: epoch.Add(-time.Hour)}
 	case ReviewHeadMoved:
 		return ReviewHeadMoved{Claim: c.Token, Generation: c.Generation, Head: "head-2"}
-	case TurnPastBound:
-		return TurnPastBound{Claim: c.Token, Bound: time.Hour, TurnStart: c.LastTurnStart}
 	case PodUpdateSignalled:
 		return PodUpdateSignalled{Claim: c.Token, Generation: c.Generation, Session: session, Head: "deadbeef"}
 	case PodUpdateOpen:

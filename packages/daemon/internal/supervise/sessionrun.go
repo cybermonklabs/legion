@@ -2,7 +2,6 @@ package supervise
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -138,35 +137,4 @@ func sessionStarted(id string) (time.Time, bool) {
 	}
 	sec, nsec := parsed.Time().UnixTime()
 	return time.Unix(sec, nsec), true
-}
-
-func turnPastBound(m *Machine, ctx context.Context, ev Event) error {
-	return m.endTurnPastBound(ctx, ev.(TurnPastBound))
-}
-
-func (m *Machine) endTurnPastBound(ctx context.Context, ev TurnPastBound) error {
-	start, open := m.claim.OpenTurn()
-	now := m.deps.Clock.Now()
-	if m.endState() != StateWorking || !open || !start.Equal(ev.TurnStart) || !start.Add(ev.Bound).Before(now) {
-		m.log.Info("supervise: the controller turn the keeper read open past its bound has ended, or another began; it is left alone",
-			"turnStartedAt", start, "read", ev.TurnStart, "bound", ev.Bound)
-		return nil
-	}
-	m.log.Warn("supervise: the controller's turn stayed open past its bound; the daemon ends the launch, and the task it was serving stays owed",
-		"turnStartedAt", start, "bound", ev.Bound, "open", now.Sub(start).Round(time.Second))
-	counted, ended := m.claim.SessionRun, m.claim.LastTurnEnd
-	reached := m.countEnd(fmt.Sprintf("its turn stayed open longer than %s, from %s", ev.Bound, start.UTC().Format(time.RFC3339)))
-	session, endings, oldSession := m.claim.Session, m.claim.SessionRun.Endings, m.claim.Abandoned.Session
-	m.clearTurnUndo()
-	m.claim.LastTurnEnd = now
-	end, err := m.replaceProcess(ctx, "the daemon ended a controller turn that stayed open past its bound", ordinaryEnd, endedPastBound(ev.Bound))
-	switch {
-	case end == EndNotMade:
-		m.claim.SessionRun, m.claim.LastTurnEnd = counted, ended
-		err = errors.Join(err, m.persist(ctx))
-	case reached:
-		m.reportNotReplaced(session, endings, oldSession)
-	}
-	m.log.Info("supervise: the end of the controller turn open past its bound", "end", end)
-	return err
 }

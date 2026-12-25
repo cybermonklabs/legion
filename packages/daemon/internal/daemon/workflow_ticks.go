@@ -2,12 +2,7 @@ package daemon
 
 import (
 	"context"
-	"fmt"
 	"time"
-
-	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 const firstControllerTick = time.Minute
@@ -71,36 +66,10 @@ func (w *workflowRuntime) tickEntrySweep(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
-		case at := <-ticks:
-			w.applyEntrySweep(ctx, at)
+		case <-ticks:
 			if err := w.queueOwedDesignNews(ctx); err != nil {
 				w.log.Warn("queue the reconcile of the news each tree is owed failed", "error", err)
 			}
 		}
 	}
-}
-
-func (w *workflowRuntime) applyEntrySweep(ctx context.Context, at time.Time) {
-	owed, err := w.owesEntryWork(ctx)
-	if err != nil {
-		w.log.Warn("read whether any role is owed the work of its phase entry failed", "error", err)
-		return
-	}
-	if !owed {
-		return
-	}
-	eventID := fmt.Sprintf("entry-sweep:%s:%s:%d", w.dispatchProject, w.bootID, at.UnixNano())
-	if _, err := intake.ApplyFact(ctx, w.pool, "entry-sweep", eventID, intake.EntrySweep{}, w.handlers...); err != nil {
-		w.log.Warn("apply the entry sweep failed", "error", err)
-	}
-}
-
-func (w *workflowRuntime) owesEntryWork(ctx context.Context) (bool, error) {
-	var owed bool
-	err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		owed, err = w.admission.OwesEntryWork(ctx, tx)
-		return err
-	})
-	return owed, err
 }

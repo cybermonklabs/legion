@@ -345,13 +345,11 @@ var rebuildFields = map[string]string{
 	"answer":                "kept: what this daemon observed of the agent",
 	"markedThrough":         built,
 	"prompts":               built,
-	"steppedAt":             "kept: what this daemon observed of the agent, which the stall backstop's fence reads",
 	"openCalls":             "kept: what this daemon observed of the agent",
 	"podPark":               "kept: settled by unlock against the rebuilt claim",
 	"refreshCredit":         "kept: settled by unlock against the rebuilt claim",
 	"parkedWake":            "kept: settled by unlock against the rebuilt claim, which writes the drop line of a logged join the rebuild dropped",
 	"previous":              "kept: a process this daemon let go still runs in this runtime, but for the row's own",
-	"stopUnconfirmed":       "kept: goes with previous",
 	"registration":          "kept: where the row records its process, whose shim sends no second hello",
 	"registrationRefused":   "kept: where the row records its process",
 	"identity":              "kept: where the row records its process",
@@ -397,7 +395,6 @@ var rebuildFields = map[string]string{
 	"restoredDoubt":         built + ": read off the row, a confirmed delivery with no result recorded, named by the build's event",
 	"carryPending":          built,
 	"askFirst":              built,
-	"unansweredAsks":        built,
 	"asked":                 built,
 	"askConfirmed":          built,
 	"askRetired":            built,
@@ -862,7 +859,7 @@ func TestTheRebuildGivesBackWhatItHeldOfTheSharedGates(t *testing.T) {
 func TestNothingReadsARefusedDecisionBeforeTheRead(t *testing.T) {
 	t.Parallel()
 	type heard struct {
-		reports, confirmed, backstopped, lost, providerErrors int
+		reports, confirmed, lost, providerErrors int
 	}
 	for _, tc := range []struct {
 		name   string
@@ -886,17 +883,6 @@ func TestNothingReadsARefusedDecisionBeforeTheRead(t *testing.T) {
 				h.must(RequestDeliver{Claim: h.token, Task: "implement the plan"})
 				refuse(refuseMethod("PutClaimAndDelivery"))
 				return h.handle(StreamTurnStart{Claim: h.token})
-			},
-		},
-		{
-			name: "a refused stall-backstop relaunch", claim: queuedClaim(),
-			decide: func(_ *testing.T, h *harness, refuse func(func(string, Claim) bool)) error {
-				h.workingOnATask("implement the plan")
-				started := h.clock.Now()
-				h.advance(backstopBound + time.Minute)
-				h.reportActivity()
-				refuse(func(method string, c Claim) bool { return method == "PutClaim" && c.State == StateLaunching })
-				return h.handle(h.backstop(started))
 			},
 		},
 		{
@@ -950,7 +936,6 @@ func TestNothingReadsARefusedDecisionBeforeTheRead(t *testing.T) {
 			}
 			h, s := refusingHarness(t, tc.claim, func(h *harness) {
 				h.deps.TaskConfirmed = func(Claim) { count(func(c *heard) { c.confirmed++ }) }
-				h.deps.StallBackstopped = func(Claim, StallBackstopStop) { count(func(c *heard) { c.backstopped++ }) }
 				h.deps.SessionLost = func(Claim, SessionLoss, string) { count(func(c *heard) { c.lost++ }) }
 				h.deps.ProviderErrorRunReached = func(Claim, string) { count(func(c *heard) { c.providerErrors++ }) }
 				if tc.specs != nil {

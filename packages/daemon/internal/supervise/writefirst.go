@@ -126,9 +126,6 @@ func (m *Machine) stopRecorded(ctx context.Context, s processStop) {
 	if err == nil {
 		return
 	}
-	if s.loc != nil {
-		m.stopUnconfirmed = true
-	}
 	m.log.Error(stopRefusedLine, "incarnation", s.incarnation(), "release", s.release, "state", m.claim.State, "error", err)
 }
 

@@ -110,6 +110,15 @@ func restartInTheTurn(h *harness) {
 	h.conn.SetStreaming(false)
 }
 
+func (h *harness) workingOnATask(task string) string {
+	h.t.Helper()
+	h.reach(StateReady)
+	h.must(RequestDeliver{Claim: h.token, Task: task})
+	h.must(StreamTurnStart{Claim: h.token})
+	h.wantState(StateWorking)
+	return h.wantPrompts(1)[0].DeliveryID
+}
+
 func wantWindowAnswer(t *testing.T, what string, err error) {
 	t.Helper()
 	if err != nil && !errors.Is(err, errWritesWait) {
@@ -925,23 +934,6 @@ func TestEveryTakeBackWhoseWriteIsRefusedLeavesTheTaskToGoOutAgain(t *testing.T)
 			h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
 			h.relaunched()
 		}},
-		{name: "replaceNow: the stall backstop", drive: func(t *testing.T) (*harness, string) {
-			h, s := refusingHarness(t, queuedClaim())
-			last := stalledFor(h)
-			doubt := h.wantPrompts(1)[0].DeliveryID
-			refuseTheTakeBack(h, s, doubt, func() error { return h.handle(h.backstop(last)) })
-			return h, doubt
-		}},
-		{name: "replaceNow: a controller turn past its bound", drive: func(t *testing.T) (*harness, string) {
-			h, s := refusingHarness(t, controllerClaim())
-			doubt := h.workingOnATask(controllerStart)
-			start := h.claim().LastTurnStart
-			h.advance(turnBound + time.Minute)
-			refuseTheTakeBack(h, s, doubt, func() error {
-				return h.handle(TurnPastBound{Claim: h.token, Bound: turnBound, TurnStart: start})
-			})
-			return h, doubt
-		}},
 		{name: "runWake", drive: func(t *testing.T) (*harness, string) {
 			h, s := refusingHarness(t, queuedClaim(), func(h *harness) {
 				h.pace = pacedDeps(wakeRate)
@@ -1327,7 +1319,7 @@ func TestARestoredDoubtInEveryState(t *testing.T) {
 		wantDoubtLines(h, AwaitsResultLine, doubt, doubtByRestart)
 	})
 
-	t.Run("I/hello, the agent streaming (askTurnOver)", func(t *testing.T) {
+	t.Run("I/hello, the agent streaming", func(t *testing.T) {
 		h := newHarness(t)
 		doubt := workingInDoubt(h, deliver)
 		before := len(h.prompts())
@@ -1345,7 +1337,7 @@ func TestARestoredDoubtInEveryState(t *testing.T) {
 		wantResentInDoubt(h, doubt, before, doubtByRestart)
 	})
 
-	t.Run("I/hello, the agent not streaming, no result", func(t *testing.T) {
+	t.Run("I/hello, then the replayed agent_end, no result", func(t *testing.T) {
 		h := newHarness(t)
 		doubt := h.workingOnATask(deliver.Task)
 		wantStoredConfirmed(h, doubt)
@@ -1353,8 +1345,10 @@ func TestARestoredDoubtInEveryState(t *testing.T) {
 		before := len(h.prompts())
 
 		h.connect()
+		h.wantState(StateWorking)
+		h.mustQuiet(StreamTurnEnd{Claim: h.token})
 		h.wantState(StateIdle)
-		wantStillInDoubt(h, doubt, "the hello")
+		wantStillInDoubt(h, doubt, "the replayed agent_end")
 		h.advance(pastARestartsBound)
 
 		wantResentInDoubt(h, doubt, before, doubtByRestart)

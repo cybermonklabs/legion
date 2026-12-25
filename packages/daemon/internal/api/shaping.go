@@ -381,7 +381,7 @@ var frozenStateNarrowings = []stateNarrowing{
 	{contract: mergeWaitContract, issue: withoutMergeWait, dropped: "the issues' mergeWait"},
 	{contract: assignmentsContract, issue: withoutAssignments, dropped: "the issues' assignments"},
 	{contract: entryTimesContract, issue: withoutEntryTimes,
-		dropped: "the issues' entryQueuedAt, entryConfirmedAt and architectStalls"},
+		dropped: "the issues' entryQueuedAt and entryConfirmedAt"},
 	{contract: repositoryAppsContract, state: withoutRepositoryApps,
 		dropped: "the apps of repositories.mapped and repositories.refused"},
 	{contract: pauseContract, state: withoutPause, dropped: "paused and lastPause"},
@@ -768,8 +768,8 @@ func withoutAssignments(issue Issue) (Issue, bool) {
 }
 
 func withoutEntryTimes(issue Issue) (Issue, bool) {
-	moved := issue.EntryQueuedAt != nil || issue.EntryConfirmedAt != nil || len(issue.ArchitectStalls) > 0
-	issue.EntryQueuedAt, issue.EntryConfirmedAt, issue.ArchitectStalls = nil, nil, nil
+	moved := issue.EntryQueuedAt != nil || issue.EntryConfirmedAt != nil
+	issue.EntryQueuedAt, issue.EntryConfirmedAt = nil, nil
 	return issue, moved
 }
 

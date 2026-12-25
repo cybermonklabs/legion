@@ -44,7 +44,7 @@ The release does five things, in this order:
      A pause is refused `409 PROJECT_RELEASING` until the release has finished, and taken once it has ([Pausing a project](pausing-a-project.md#pausing-a-project)), so a project is paused under the mark only once the release has finished.
      A project that is paused as well gets the same refusal, not the pause's `PROJECT_PAUSED`, because each of those routes asks the release's refusal first ([Pausing a project](pausing-a-project.md#pausing-a-project)).
      A task, notice, message or start that comes due waits in the database until after the next boot.
-     An alert does not wait: a controller notice of an alert kind (`claim-write-refused`, `session-store-fault`, `worker-stalled` or `stall-stopped`, `record.ClassAlert`) prompts no role and goes to the deployment's alert route while the release runs, which posts it where the route has a topic and logs it as undelivered where it has none (`record.HeldByProjectRelease`).
+     An alert does not wait: a controller notice of an alert kind (`claim-write-refused`, `session-store-fault` or `stall-stopped`, `record.ClassAlert`) prompts no role and goes to the deployment's alert route while the release runs, which posts it where the route has a topic and logs it as undelivered where it has none (`record.HeldByProjectRelease`).
      The queued workspace check of the close of a pod whose issue left the workflow is finished and acts on nothing more: the first idle pass after the next boot checks again each such pod that still stands.
      The daemon still serves its API, and `legion state --json` shows the release and its result as `projectRelease`.
      The daemon's state events do not wait: they start or prompt no role, so each claim the release stops goes out as a change of that claim's state on the project's state lane ([Rolling out and rolling back the release that publishes the daemon's state events](../rollbacks/20261126163320_state_events.md#rolling-out-and-rolling-back-the-release-that-publishes-the-daemons-state-events)).
@@ -166,7 +166,7 @@ It stops if that daemon still holds the project at the end of the wait (`takePro
 So the release stays unended while the restarted daemon waits, and its boot ends the release only once it holds the project.
 The boot then starts each claim the release stopped, once, at the daemon's wake pace, each on the session it kept, with the daemon's spawn: an owner of an open step through the boot's start of each queued owner (`startQueuedOwners`, `packages/daemon/internal/workflow/resume.go`), and every other claim through `startReleaseStopped` (`packages/daemon/internal/workflow/resume_release.go`):
 
-- a phase owner that stands behind the entry its phases row names is sent that entry's work, as admission's pass sends it;
+- a phase owner that stands behind the entry its phases row names is sent that entry's work;
 
 - a phase owner level with its entry starts with its phase's resume task, unless its session completed that assignment: the release's taking its answer marks the assignment that answer's turn held as interrupted, as an update round's answer does (`ReleaseAnswered`, `packages/daemon/internal/supervise/release_task.go`), so a turn the release's ask ended counts as no completion and the owner is given the task again;
 

@@ -43,8 +43,6 @@ type Notice struct {
 	AgentDecision    *AgentDecision  `json:"agent_decision,omitempty"`
 	Blocked          []BlockedIssue  `json:"blocked,omitempty"`
 	Held             []HeldIssue     `json:"held,omitempty"`
-	Silent           []SilentIssue   `json:"silent,omitempty"`
-	StalledMerges    []StalledMerge  `json:"stalledMerges,omitempty"`
 	Slots            *SlotsReading   `json:"slots,omitempty"`
 	Actor            string          `json:"actor,omitempty"`
 	Ref              string          `json:"ref,omitempty"`
@@ -273,21 +271,6 @@ func (b BlockedIssue) MarshalJSON() ([]byte, error) {
 		out.BlockedBy = []string{}
 	}
 	return json.Marshal(out)
-}
-
-type StalledMerge struct {
-	Issue  string `json:"issue"`
-	Task   string `json:"task"`
-	Repo   string `json:"repo"`
-	Number int    `json:"number"`
-}
-
-type SilentIssue struct {
-	Issue           string     `json:"issue"`
-	Role            claim.Role `json:"role"`
-	LastStep        time.Time  `json:"lastStep"`
-	Silent          string     `json:"silent"`
-	BackgroundSince time.Time  `json:"backgroundSince,omitzero"`
 }
 
 type CatchUp struct {

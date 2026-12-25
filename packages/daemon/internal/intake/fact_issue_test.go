@@ -64,7 +64,6 @@ func TestIssueOfAnswersEachFactThatNamesOneIssue(t *testing.T) {
 		"RankExpired":                 RankExpired{},
 		"ControllerTick":              ControllerTick{},
 		"ControllerMemoryGuardKill":   ControllerMemoryGuardKill{},
-		"EntrySweep":                  EntrySweep{},
 		"OwedPass":                    OwedPass{},
 		"ProjectResumed":              ProjectResumed{},
 		"SignalDeadline":              SignalDeadline{},

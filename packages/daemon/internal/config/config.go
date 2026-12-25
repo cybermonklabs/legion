@@ -116,16 +116,12 @@ type Config struct {
 	Linger                      time.Duration
 	ProductionCheckBound        time.Duration
 	PodUpdateGrace              time.Duration
-	StalledTreeNotice           time.Duration
-	WorkerSilence               time.Duration
-	WorkerBackground            time.Duration
 	PodUpdateMaxOpenRounds      *int
 	PodUpdateRoundsPerMinute    *int
 	ControllerWakeInterval      time.Duration
 	BlockerMergeEndsWait        bool
 	ControllerLaunch            ControllerLaunch
 	ControllerP0                bool
-	ControllerTurnBound         time.Duration
 	ControllerSessionMaxAge     time.Duration
 	Capabilities                Capabilities
 	RoleTypes                   []plan.Type
@@ -133,8 +129,6 @@ type Config struct {
 	Answers                     *Answers
 	RoleConfigFiles             map[claim.Role][]string
 	Models                      []string
-	WorkerStallBackstops        map[claim.Role]time.Duration
-	StallLimits                 StallLimits
 	RepositoryRenames           ghrepo.Renames
 	PrepushRepositories         []string
 	LeakCheck                   leakguard.Setting
@@ -157,14 +151,8 @@ const (
 	maxTimerSeconds = 2_147_483
 	maxTimerMinutes = maxTimerSeconds / 60
 
-	defaultWorkerSilence = 30 * time.Minute
-	minWorkerSilence     = 6 * time.Minute
-
-	defaultWorkerBackground = 4 * time.Hour
-
 	defaultPodUpdateGrace = 30 * time.Minute
 
-	defaultControllerTurnBound     = 90 * time.Minute
 	defaultControllerSessionMaxAge = 72 * time.Hour
 )
 
@@ -183,6 +171,12 @@ var warnedKeys = map[string]string{
 	"github_session_rest_budget": "legion gh no longer limits or refuses an agent session's REST calls to api.github.com for their number, since Legion sets no limit on an agent's GitHub calls; its ETag cache still revalidates each eligible read; remove github_session_rest_budget from legion.yaml",
 	"controller_only_exchange":   "under dispatch_token_broker, which a daemon with a dispatch_url needs to boot, every session trades for a Dispatch credential of its own, so a setting that gave one to the daemon-launched controller alone has nothing left to do; remove controller_only_exchange from legion.yaml",
 	"role_prompt_files":          "Legion ignores the setting and opens no listed files. Remove role_prompt_files from legion.yaml. Put instructions in the issue's repository: .legion/roles/<role>.md, such as .legion/roles/reviewer.md. https://github.com/cybermonklabs/legion/blob/main/docs/deployment.md#roles-beyond-legions-own",
+
+	"worker_stall_backstop_hours":   "the daemon ends no worker's turn for the time since its last step: a worker's status comes from its process, its turns and its transcript; remove worker_stall_backstop_hours from legion.yaml",
+	"controller_turn_bound_minutes": "the daemon ends no turn of the controller for its length: the controller's status comes from its process, its turns and its transcript; remove controller_turn_bound_minutes from legion.yaml",
+	"worker_silence_minutes":        "the daemon lists no worker as silent for the time since its last step; remove worker_silence_minutes from legion.yaml",
+	"worker_background_hours":       "the daemon lists no worker as silent for how long its background work runs; remove worker_background_hours from legion.yaml",
+	"stalled_tree_notice_hours":     "the daemon tells the controller of no tree for the time it has been quiet; remove stalled_tree_notice_hours from legion.yaml",
 }
 
 var migrationKeys = map[string]string{
@@ -241,10 +235,6 @@ type fileConfig struct {
 	Linger                      *time.Duration
 	ProductionCheckBound        *time.Duration
 	PodUpdateGrace              *time.Duration
-	StalledTreeNotice           *time.Duration
-	WorkerSilence               *time.Duration
-	WorkerBackground            *time.Duration
-	ControllerTurnBound         *time.Duration
 	ControllerSessionMaxAge     *time.Duration
 	PodUpdateMaxOpenRounds      *int
 	PodUpdateRoundsPerMinute    *int
@@ -259,7 +249,6 @@ type fileConfig struct {
 	Answers                     *answersFile
 	RoleConfigFiles             map[claim.Role][]string
 	Models                      []string
-	WorkerStallBackstops        map[claim.Role]time.Duration
 	RepositoryRenames           []ghrepo.Rename
 	LeakCheck                   *fileLeakCheck
 	GitHubGraphQLShare          *float64
@@ -842,10 +831,6 @@ func readUnit(value *yaml.Node, key string, unit time.Duration, most int) (*time
 	return &duration, nil
 }
 
-func readMinutesOrOff(value *yaml.Node, key string) (*time.Duration, error) {
-	return readUnitOrOff(value, key, time.Minute, maxTimerMinutes)
-}
-
 func readHoursOrOff(value *yaml.Node, key string) (*time.Duration, error) {
 	return readUnitOrOff(value, key, time.Hour, maxTimerSeconds/3600)
 }
@@ -941,10 +926,6 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 		Linger:                  72 * time.Hour,
 		ProductionCheckBound:    336 * time.Hour,
 		PodUpdateGrace:          defaultPodUpdateGrace,
-		StalledTreeNotice:       6 * time.Hour,
-		WorkerSilence:           defaultWorkerSilence,
-		WorkerBackground:        defaultWorkerBackground,
-		ControllerTurnBound:     defaultControllerTurnBound,
 		ControllerSessionMaxAge: defaultControllerSessionMaxAge,
 		Warnings:                file.Warnings,
 	}
@@ -1064,9 +1045,6 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 	if cfg.WorkerWakesPerMinute < 0 {
 		return Config{}, errors.New("worker_wakes_per_minute must be 0 (the pacing off) or a positive integer")
 	}
-	if file.ControllerTurnBound != nil {
-		cfg.ControllerTurnBound = *file.ControllerTurnBound
-	}
 	if file.ControllerSessionMaxAge != nil {
 		cfg.ControllerSessionMaxAge = *file.ControllerSessionMaxAge
 	}
@@ -1096,13 +1074,6 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 	cfg.WorkerBackends = file.WorkerBackends
 	cfg.RoleConfigFiles, cfg.Models = file.RoleConfigFiles, file.Models
 	if err := checkRoleConfigFiles(cfg); err != nil {
-		return Config{}, err
-	}
-	cfg.WorkerStallBackstops, cfg.StallLimits = file.WorkerStallBackstops, resolveStallLimits(env)
-	if err := checkStallBackstops(cfg); err != nil {
-		return Config{}, err
-	}
-	if err := checkWorkerSilence(cfg); err != nil {
 		return Config{}, err
 	}
 	if err := checkMemory(cfg); err != nil {
@@ -1231,28 +1202,6 @@ func checkSlackChannels(cfg Config) error {
 		}
 	}
 	return nil
-}
-
-func durationShown(d time.Duration, name string) string {
-	if text := d.String(); !tokenShaped(text) {
-		return text
-	}
-	return name
-}
-
-func keyWithDuration(key string, d time.Duration) string {
-	if text := d.String(); !tokenShaped(text) {
-		return key + " (" + text + ")"
-	}
-	return key
-}
-
-func checkWorkerSilence(cfg Config) error {
-	if cfg.WorkerSilence >= minWorkerSilence {
-		return nil
-	}
-	return fmt.Errorf("%s is below the %s floor under it: a healthy phase worker that has not completed its phase is quiet for the 5m its phase reminder waits before it comes again (DEFAULT_STALL_LIMITS.reminderMs), so a shorter bound would list as silent a worker whose own reminder is about to start a turn",
-		keyWithDuration("worker_silence_minutes", cfg.WorkerSilence), minWorkerSilence)
 }
 
 func resolveStage2(file fileConfig, configDir string, cfg *Config) error {

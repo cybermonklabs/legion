@@ -76,8 +76,6 @@ type supervision struct {
 	reportStore             capabilityReportStore
 	finalKept               func(ctx context.Context, tx pgx.Tx) error
 	olderPluginTasks        func(ctx context.Context, claims []supervise.Claim, floor int)
-	backstopMu              sync.Mutex
-	backstopOwed            map[claim.Token]stallNoticeOwed
 
 	cancel         context.CancelFunc
 	confirmMu      sync.Mutex
@@ -278,7 +276,6 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 			supervisionOf.confirmMu.Unlock()
 		}
 	}
-	sup.deps.StallBackstopped = supervisionOf.stallBackstopped
 	supervisionOf.holdReviewDeliveries(sup)
 	p.release.unmarked = sup.sendHeldTasks
 	return supervisionOf, nil

@@ -67,8 +67,7 @@ func (m *Machine) relaunchStale(ctx context.Context, kind WakeKind, trigger stri
 
 func (m *Machine) relaunchMarked(ctx context.Context, kind WakeKind, interruption string) error {
 	m.markPluginRelaunch(kind)
-	_, err := m.replaceProcess(ctx, interruption, ordinaryEnd, endStalePlugin)
-	return err
+	return m.replaceProcess(ctx, interruption, ordinaryEnd, endStalePlugin)
 }
 
 type pluginIntent struct {

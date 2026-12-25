@@ -322,12 +322,6 @@ func aResumeParkedOverARefusedStop(t *testing.T) {
 	if stops := h.calls("Stop"); len(stops) != 2 || stops[1].Locator != ran {
 		t.Fatalf("stops = %+v, want the suspension's and then the park's of the process the launch let go, %+v", stops, ran)
 	}
-	second.m.mu.Lock()
-	unconfirmed := second.m.stopUnconfirmed
-	second.m.mu.Unlock()
-	if !unconfirmed {
-		t.Fatal("the stop the runtime refused at the park is not recorded as unconfirmed")
-	}
 	const refusedLine = "supervise: the runtime did not confirm the stop of the process this launch let go; the launch waits for its issue pod's start all the same"
 	if lines := h.podRecords(refusedLine, second.token); len(lines) != 1 || lines[0].level != slog.LevelWarn {
 		t.Fatalf("the lines saying the runtime refused the park's stop = %+v, want one at Warn", lines)

@@ -83,8 +83,7 @@ func relaunchAtReviewHead(m *Machine, ctx context.Context, ev Event) error {
 	if moved.Turn {
 		cause = endReviewTurn
 	}
-	_, err := m.replaceProcess(ctx, "the reviewer's process is started again at the head under review", ordinaryEnd, cause)
-	return err
+	return m.replaceProcess(ctx, "the reviewer's process is started again at the head under review", ordinaryEnd, cause)
 }
 
 func (m *Machine) reviewTurnEnded(ctx context.Context) {

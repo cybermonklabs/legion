@@ -1421,7 +1421,7 @@ var leftControllerPaths = []leftControllerPath{
 		const taken = "ses-controller-taken"
 		holdSessionName(r.t, r.pool, "legion", taken, string(mustClaimToken(r.t, "LEGION-943", claim.RoleImplementer)))
 		token := r.controller(supervise.Claim{State: supervise.StateFailed, Session: taken}, 0)
-		k := newControllerKeeper(r.ctx, r.sup, "legion", time.Minute, 0, quietLogger())
+		k := newControllerKeeper(r.ctx, r.sup, "legion", time.Minute, quietLogger())
 		clock := time.Now()
 		k.now = func() time.Time { return clock }
 		for range 2 {

@@ -241,7 +241,7 @@ func TestTheControllerKeeperResumesAControllerSuspendedBeforeItsSourceWasRecorde
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	token := suspendedBefore0038(t, sup, "", "", claim.RoleController)
 	machine, _ := sup.Machine(token)
-	keeper := newControllerKeeper(context.Background(), sup, "legion", time.Minute, 0, quietLogger())
+	keeper := newControllerKeeper(context.Background(), sup, "legion", time.Minute, quietLogger())
 	if err := keeper.keep(); err != nil {
 		t.Fatalf("keep the controller: %v", err)
 	}

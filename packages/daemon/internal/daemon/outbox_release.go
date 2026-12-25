@@ -19,8 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-const roleTakenMargin = 15 * time.Second
-
 type releaseStoppedClaims struct {
 	mu          sync.Mutex
 	tokens      map[claim.Token]struct{}
@@ -67,7 +65,7 @@ func (s *releaseStoppedClaims) comingBack(held supervise.ClaimView, relaunchOwed
 	}
 	switch held.State {
 	case supervise.StateReady, supervise.StateIdle:
-		until := held.LastReady.Add(config.ClaimFirstTurnBound + roleTakenMargin)
+		until := held.LastReady.Add(config.ClaimFirstTurnBound)
 		var at time.Time
 		if s.deliveryNow != nil {
 			at = s.deliveryNow(held.Token)

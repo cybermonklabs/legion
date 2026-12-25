@@ -224,23 +224,6 @@ func TestALaunchTheGateMeetsWhilePausedRunsNothingAndEndsTheClaimsSession(t *tes
 		gated(t, h, func() int { return taken() - before }, 1, StateIdle)
 		ended(t, h, func() int { return taken() - before }, 1, session)
 	})
-
-	t.Run("a stalled turn's replacement", func(t *testing.T) {
-		h, flag := pauseHarness(t, queuedClaim(), pacedDeps(wakeRate))
-		taken := countedJoins(h)
-		h.start(queuedClaim())
-		last, swept := stalledSweep(h)
-		before := taken()
-		flag.set(7)
-
-		h.must(h.backstopOf(last, swept))
-
-		gated(t, h, func() int { return taken() - before }, 1, StateWorking)
-		ended(t, h, func() int { return taken() - before }, 1, session)
-		if p := h.pending(); !p.ConfirmedAt.IsZero() {
-			t.Fatalf("the ended claim holds %+v, want its task taken back for its next launch", p)
-		}
-	})
 }
 
 func TestAPausesEndOfAClaimWhoseRecordSaysItsProcessDied(t *testing.T) {
@@ -390,12 +373,6 @@ func TestALaunchPastThePauseCheckWhenThePauseBeginsStartsNothing(t *testing.T) {
 
 		if calls := h.calls("Stop"); len(calls) != 1 || calls[0].Locator != replaced {
 			t.Fatalf("stops = %+v, want the one refused stop of the process the relaunch let go, %+v", calls, replaced)
-		}
-		h.m.mu.Lock()
-		unconfirmed := h.m.stopUnconfirmed
-		h.m.mu.Unlock()
-		if !unconfirmed {
-			t.Fatal("the stop the runtime refused is not recorded as unconfirmed")
 		}
 		if lines := h.logs.lines(refusedStopLine, "claim="+string(h.token)); len(lines) != 1 {
 			t.Fatalf("refused-stop lines = %v, want one", lines)

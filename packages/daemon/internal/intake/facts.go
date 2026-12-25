@@ -615,10 +615,6 @@ type ControllerTick struct {
 
 func (ControllerTick) namedIssue() (string, bool) { return "", false }
 
-type EntrySweep struct{}
-
-func (EntrySweep) namedIssue() (string, bool) { return "", false }
-
 type LingerDeadline struct{}
 
 func (LingerDeadline) namedIssue() (string, bool) { return "", false }

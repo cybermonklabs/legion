@@ -194,7 +194,7 @@ The table below lists the default steps. A role keeps its session between its as
 after its issue leaves the workflow, so its next task reaches
 the same session.
 Under the Kubernetes runtime the pod is shorter-lived than the session: an issue's pod stands while a claim of the issue is live, until the issue leaves the workflow, a launch finds the pod gone or ended, or an update round replaces it.
-The daemon releases a pod for idle time only once every claim of its issue has stopped and the pod has stood quiet for ten minutes, and only where its workspace read finds neither a working-copy change nor a commit that origin does not hold under a working copy, bookmark, local tag or locally made side head.
+The daemon releases no pod for idle time.
 A release that retains the disk follows its retained-volume rule.
 The next start of one of its roles brings a new pod and resumes the same sessions where they stopped.
 A commit that an origin fetch left visible after origin rewrote or deleted its branch may not be kept.
@@ -1518,11 +1518,9 @@ in — the tool, the call id the stream's start and end frames pair by, when the
 once it has, when it ended, with the arguments' length and a fingerprint of them, never their
 text, since a shell command routinely holds a credential. It is what says a worker mid-turn is
 still moving, and a call that carries a start and no end is the shape a turn that stopped moving
-leaves behind. The daemon's own backstop reads that record and nothing else before it ends such a
-turn (`worker_stall_backstop_hours` in
-[legion.yaml](/legion/legion/running-legion/#legionyaml)), and a person reads the same record
-three ways: `legion state`'s `agents in a tool call` line, which names each working claim in an
-open call by issue and role ([Observe](/legion/legion/running-legion/#observe)); `legion claims
+leaves behind. A person reads that record three ways: `legion state`'s `agents in a tool call`
+line, which names each working claim in an open call by issue and role
+([Observe](/legion/legion/running-legion/#observe)); `legion claims
 list`, whose last column is that call for each claim, the project controller's — which is on no
 issue, and so on no part of the `legion state` line — included; and `GET /legion/v1/state`, the
 bytes `legion state --json` prints, under `issues.<KEY>.architect.step` and

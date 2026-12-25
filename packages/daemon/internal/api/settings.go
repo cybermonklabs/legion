@@ -62,20 +62,15 @@ type Settings struct {
 	LingerHours                             float64                    `json:"linger_hours"`
 	ProductionCheckHours                    float64                    `json:"production_check_hours"`
 	PodUpdateGraceMinutes                   float64                    `json:"pod_update_grace_minutes"`
-	StalledTreeNoticeHours                  float64                    `json:"stalled_tree_notice_hours"`
-	WorkerSilenceMinutes                    float64                    `json:"worker_silence_minutes"`
-	WorkerBackgroundHours                   float64                    `json:"worker_background_hours"`
 	PodUpdateMaxOpenRounds                  *int                       `json:"pod_update_max_open_rounds"`
 	PodUpdateRoundsPerMinute                *int                       `json:"pod_update_rounds_per_minute"`
 	Controller                              config.ControllerLaunch    `json:"controller"`
-	ControllerTurnBoundMinutes              float64                    `json:"controller_turn_bound_minutes"`
 	ControllerSessionMaxAgeHours            float64                    `json:"controller_session_max_age_hours"`
 	ConsumerNames                           consumernames.Mode         `json:"consumer_names"`
 	Capabilities                            CapabilitiesSettings       `json:"capabilities"`
 	WorkerBackends                          map[string]string          `json:"worker_backends"`
 	RoleConfigFiles                         map[string][]string        `json:"role_config_files"`
 	Models                                  []string                   `json:"models,omitempty"`
-	WorkerStallBackstopHours                map[string]float64         `json:"worker_stall_backstop_hours,omitempty"`
 	RepositoryRenames                       []RepositoryRenameSettings `json:"repository_renames"`
 	Hooks                                   []HookSettings             `json:"hooks"`
 	RoleTypes                               []string                   `json:"role_types,omitempty"`
@@ -355,13 +350,9 @@ func SettingsOf(cfg config.Config) Settings {
 		LingerHours:                             cfg.Linger.Hours(),
 		ProductionCheckHours:                    cfg.ProductionCheckBound.Hours(),
 		PodUpdateGraceMinutes:                   cfg.PodUpdateGrace.Minutes(),
-		StalledTreeNoticeHours:                  cfg.StalledTreeNotice.Hours(),
-		WorkerSilenceMinutes:                    cfg.WorkerSilence.Minutes(),
-		WorkerBackgroundHours:                   cfg.WorkerBackground.Hours(),
 		PodUpdateMaxOpenRounds:                  cfg.PodUpdateMaxOpenRounds,
 		PodUpdateRoundsPerMinute:                cfg.PodUpdateRoundsPerMinute,
 		Controller:                              cfg.ControllerLaunch,
-		ControllerTurnBoundMinutes:              cfg.ControllerTurnBound.Minutes(),
 		ControllerSessionMaxAgeHours:            cfg.ControllerSessionMaxAge.Hours(),
 		ConsumerNames:                           cfg.ConsumerNames,
 		Capabilities:                            CapabilitiesSettings{Decided: make(map[string]string, len(cfg.Capabilities.Decided))},
@@ -406,12 +397,6 @@ func SettingsOf(cfg config.Config) Settings {
 	}
 	for role, files := range cfg.RoleConfigFiles {
 		settings.RoleConfigFiles[string(role)] = stringsOf(files)
-	}
-	for role, bound := range cfg.WorkerStallBackstops {
-		if settings.WorkerStallBackstopHours == nil {
-			settings.WorkerStallBackstopHours = make(map[string]float64, len(cfg.WorkerStallBackstops))
-		}
-		settings.WorkerStallBackstopHours[string(role)] = bound.Hours()
 	}
 	for _, roleType := range cfg.RoleTypes {
 		settings.RoleTypes = append(settings.RoleTypes, string(roleType))

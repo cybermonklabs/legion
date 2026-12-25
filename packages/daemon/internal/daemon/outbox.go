@@ -329,11 +329,6 @@ const outboxErrorInFull = "outbox row's error in full; the row and the lines abo
 
 func (r *outbox) settle(ctx context.Context, row record.OutboxRow, err error) {
 	if err != nil {
-		var leftAdmitted designGateReminderLeftAdmitted
-		if errors.As(err, &leftAdmitted) {
-			r.dropDesignGateReminder(ctx, row, leftAdmitted.generation)
-			return
-		}
 		r.noteLimit(row, err)
 		kept := storetext.FarSideError(err.Error())
 		permanent := permanentRefusal(row, err)
@@ -1937,11 +1932,6 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	if errors.As(err, &superseded) {
 		r.log.Info("outbox changes request finished without publishing: the person's approval followed it", "row", row.ID, "issue", row.Issue,
 			"version", payload.Version, "approved", superseded.approved)
-		return nil
-	}
-	if errors.Is(err, errDesignGateReminderObsolete) {
-		r.log.Info("outbox design-gate reminder finished without publishing: no longer owed",
-			"row", row.ID, "issue", row.Issue, "generation", payload.TreeGeneration)
 		return nil
 	}
 	if errors.Is(err, errNoticeUnroutable) {

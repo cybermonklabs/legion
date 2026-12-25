@@ -105,7 +105,7 @@ func TestEachResumeStartNamesItsStepsAgent(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			return engine.SendOwedEntry(ctx, tx, s, claim.RoleImplementer, run)
+			return engine.sendOwedEntry(ctx, tx, s, claim.RoleImplementer, run, nil, startMarks{})
 		})
 		assertStartAgent(t, pool, issue.Key, claim.RoleImplementer, "step:1:a")
 	})

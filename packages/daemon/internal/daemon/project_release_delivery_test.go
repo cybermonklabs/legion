@@ -299,7 +299,7 @@ func TestADeliveryHeldThroughAProjectReleaseWaitsForTheRoleAfterTheClaimIsReady(
 			rig.publisher.setAbsent(topic)
 			rig.comeUp(t, machine, stored)
 			rig.ready(t, machine, stored)
-			roleBy := machine.Claim().LastReady.Add(config.ClaimFirstTurnBound + roleTakenMargin)
+			roleBy := machine.Claim().LastReady.Add(config.ClaimFirstTurnBound)
 			rig.enqueue(t, tc.payload(stored.Token))
 
 			rig.runAfter(t, 5*time.Second)
@@ -308,7 +308,7 @@ func TestADeliveryHeldThroughAProjectReleaseWaitsForTheRoleAfterTheClaimIsReady(
 			}
 			row, present := readHeldRow(t, rig.pool, "LEGION-208")
 			if !present || !row.nextAt.Equal(roleBy) || !strings.Contains(row.lastError, "waits for") {
-				t.Fatalf("5 s after the ready the row is present=%t with %s, want it waiting until %s, the first-turn bound and its margin after the ready",
+				t.Fatalf("5 s after the ready the row is present=%t with %s, want it waiting until %s, the first-turn bound after the ready",
 					present, row, roleBy.Format(time.RFC3339Nano))
 			}
 			if !strings.Contains(row.lastError, "after the start the daemon's boot gives a claim the project release stopped") ||
