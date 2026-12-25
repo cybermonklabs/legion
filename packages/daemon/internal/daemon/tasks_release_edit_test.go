@@ -20,11 +20,6 @@ const (
 	editInProgressText = "the implementer's edit, not committed at the move\n"
 )
 
-// The task names the issue's own working copy without a command the older image lacks.
-// Compare its commit, status and edited files before delivery and after the implementer
-// starts the task, so an early workspace change fails without relying on a fake runtime.
-// Tasks that do need the command carry plain jj beside it; the supervise and workflow tests
-// run those forms against real jj workspaces.
 func TestASessionOfTheReleaseBeforeKeepsItsUncommittedEditAndGetsItsTaskAfterTheMove(t *testing.T) {
 	t.Parallel()
 	r := seedLeftIssueRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), leftInImplementing)
@@ -39,8 +34,8 @@ func TestASessionOfTheReleaseBeforeKeepsItsUncommittedEditAndGetsItsTaskAfterThe
 	if !strings.Contains(task.Message, line) || !strings.Contains(task.Message, "Issue: "+r.key+". Phase: implementing.") {
 		t.Fatalf("the implementer was sent %q, want its task of implementing %s naming the issue's own working copy, %q", task.Message, r.key, line)
 	}
-	if strings.Contains(task.Message, "legion working-copy") {
-		t.Fatalf("the implementer in a pod on the older image was sent %q, want a task that names no `legion working-copy`, which that image's `legion` lacks", task.Message)
+	if !strings.Contains(task.Message, "`legion working-copy --branch "+claim.IssueBranch(r.key)+" ") {
+		t.Fatalf("the implementer was sent %q, want its task to prepare the issue's branch with `legion working-copy`", task.Message)
 	}
 	step, _ := taskStepOf(task)
 	r.startChange(implementer, step)
@@ -67,7 +62,6 @@ func (r *leftIssueRig) podWithAnEditInProgress() workspaceState {
 	if r.pod == nil {
 		r.pod = &tasksPod{Runtime: fake.NewRuntime(), rig: r.tasksRig, pods: map[string]string{}, copies: map[string]podCopy{}}
 	}
-	r.pod.olderImage = true
 	name, pod := "sandbox-"+strings.ToLower(r.key), "pod-1-"+strings.ToLower(r.key)
 	r.pod.mu.Lock()
 	err := r.pod.provision(runtime.SpawnSpec{Issue: r.key, Repository: r.issueRepo()})
