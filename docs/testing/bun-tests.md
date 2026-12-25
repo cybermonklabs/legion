@@ -7,6 +7,11 @@ These rules are how a file leaves nothing behind.
 cipher-client, claude-envoy, contracts, dispatch, envoy-client, pi-envoy, pi-legion, pi-shared and proof-editor.
 The one Bun package that does not is the fixture package itself, whose tests import its sources by relative path.
 
+`bazel/bun/runner.sh` gives each Bazel run a private `TMPDIR` at `/dev/shm/bun-test.XXXXXX` when it can make a directory there and at least 1 GiB is free, or `/tmp/bun-test.XXXXXX` otherwise.
+These paths are at most 24 bytes, leaving room for Unix socket paths beneath them.
+The runner removes the directory on exit and does not move it during a test.
+If the command fails with less than 1 MiB free on the selected `/dev/shm` filesystem, the runner reports `TMPDIR`, the filesystem and its free space as a possible ENOSPC cause.
+
 - Take a temporary directory from `@legion/test-fixtures/temporary-directories`, never from an `mkdtemp` with a cleanup of your own.
   One directory for a whole file or `describe` is `temporaryDirectory(prefix)`:
   call it at the test file's module scope, or in the body of a `describe`, never inside a test body.

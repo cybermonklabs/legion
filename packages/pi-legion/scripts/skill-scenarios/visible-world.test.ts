@@ -574,9 +574,10 @@ function viewArgs(run: string, binds: readonly string[]): string[] {
       else view.push("--ro-bind", dir, dir);
     } catch {}
   }
+  view.push("--proc", "/proc", "--dev", "/dev");
   view.push("--bind", path.join(run, "cwd"), path.join(run, "cwd"));
   for (const bind of binds) view.push("--ro-bind", bind, bind);
-  view.push("--proc", "/proc", "--dev", "/dev", "--unshare-pid", "--die-with-parent");
+  view.push("--unshare-pid", "--die-with-parent");
   return view;
 }
 
