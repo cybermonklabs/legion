@@ -1308,7 +1308,8 @@ What each part is for:
   `merging-implementing`, `step-implementing`, `step-step`, or any other of the 44 moves a task's
   line can make, such as `testing-reviewing` on a task whose reviewer step comes before its tester
   step, or `testing-testing` and `reviewing-reviewing`, a tester's or a reviewer's fail with no
-  implementation step before it, which runs that step again, and `implementing-implementing`), or
+  implementation step before it, which runs that step again unless its run records task
+  attestations and its task has attested inputs, and `implementing-implementing`), or
   the word `any`, which is also what a hook that leaves the key out takes.
   A pair that no line makes as a move back is refused, since the hook would never
   fire: a move from `planning`, `implementing`, `testing`, `reviewing`, `accepting` or `step` into

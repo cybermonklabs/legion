@@ -847,7 +847,10 @@ Legion uses GitHub's own review mechanisms rather than labels:
   A failed step with no implementation step before it runs again at its own place, and counts that
   return as the pair of its phase with itself: `testing-testing`, `reviewing-reviewing`, `step-step`,
   and `implementing-implementing` for an implementation step a failed attestation sends back to
-  itself. The `work_back` hook counts these returns as it counts every other.
+  itself. In a run that records task attestations, such a failed step whose task has attested
+  inputs does not run again: its task waits, and each input it failed goes back to its own
+  implementer.
+  The `work_back` hook counts these returns as it counts every other.
   `GET /legion/v1/state` serves the counts as `workers.implementer.backwardMoves`, left out for an
   issue that has had no move back.
 - **Hooks** put a deployment's own words in front of the workers on a move back. A hook is an
