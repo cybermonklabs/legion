@@ -25,6 +25,11 @@ on direct dependencies alone, so a dep that imports the package reaches its file
 
 load(":inner_archive.bzl", "go_archive", "inner_archive")
 
+GoSrcsInfo = provider(
+    doc = "The packages whose sources a go_srcs holds.",
+    fields = {"packages": "a depset of the GoArchiveData of deps and of each package they import, of other modules too"},
+)
+
 def _go_srcs_impl(ctx):
     external = {importpath: True for importpath in ctx.attr.external_importpaths}
     found = {}
@@ -42,6 +47,7 @@ def _go_srcs_impl(ctx):
         fail("go_srcs: the deps of %s build with no package of another module %s" % (ctx.label, ", ".join(missing)))
     files = depset(files)
     return [
+        GoSrcsInfo(packages = depset(transitive = [go_archive("go_srcs", dep).transitive for dep in ctx.attr.deps])),
         DefaultInfo(files = files, runfiles = ctx.runfiles(transitive_files = files)),
         OutputGroupInfo(go_validation = depset(transitive = [
             dep[OutputGroupInfo]._validation

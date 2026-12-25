@@ -1,0 +1,56 @@
+load("@legion_workspace_packages//:packages.bzl", "PACKAGES")  # keep
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:export_data.bzl", "go_export_data")  # keep
+
+# The trees below packages/envoy that hold a package of a Dispatch module.
+_TREES = [
+    "cmd/dispatch",
+    "cmd/dispatch-",
+    "cmd/merge-",
+    "dispatchbody",
+    "dispatchwire",
+    "going",
+    "internal/cistore",
+    "internal/contracts",
+    "internal/dispatch",
+    "mergegroupcancel",
+]
+
+_READ = [
+    package
+    for package, _ in PACKAGES
+    if any([
+        package == "packages/envoy/" + tree or package.startswith("packages/envoy/" + tree + ("" if tree.endswith("-") else "/"))
+        for tree in _TREES
+    ])
+]
+
+go_library(
+    name = "sqllint",
+    srcs = ["doc.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/tables/sqllint",
+    visibility = ["//packages/envoy:__subpackages__"],
+)
+
+# keep
+go_export_data(
+    name = "dispatch_exports",
+    testonly = True,
+    deps = ["//%s:go_tree_srcs" % package for package in _READ],
+)
+
+go_test(
+    name = "sqllint_test",
+    size = "small",
+    srcs = ["load_test.go"],
+    data = [
+        ":dispatch_exports",  # keep
+        "//:dispatch_architecture",  # keep
+    ] + ["//%s:go_files" % package for package in _READ],  # keep
+    embed = [":sqllint"],
+    env = {"SQLLINT_EXPORTS": "$(rlocationpath :dispatch_exports)"},  # keep
+    deps = [
+        "//packages/envoy/internal/dispatch/tables",
+        "//packages/envoy/internal/dispatch/tables/sqlsites",
+    ],
+)
