@@ -247,6 +247,12 @@ func (g *ciEventsRows) noEvidence() {
 	if reads := g.github.readsOf(head, from); len(reads) > 0 {
 		g.fail("no-read-of-head", "the stand-in of GitHub was asked for %.12s, which no CI event reached: %s", head, requestLines(reads))
 	}
+	for _, kind := range []string{"check_suite", "receipt", "repair"} {
+		if len(g.lane.of(kind, witnessHead, from)) == 0 {
+			g.fail("no-read-of-head", "UNKNOWN: the CI lane recorded no %s of the witness head %.12s, so its silence about %.12s shows nothing: %s",
+				kind, witnessHead, head, copyLines(g.lane.naming(witnessHead, from)))
+		}
+	}
 	if copies := g.lane.naming(head, from); len(copies) > 0 {
 		g.fail("no-read-of-head", "the CI lane carried messages naming %.12s: %s", head, copyLines(copies))
 	}

@@ -94,27 +94,37 @@ func (r *statesProof) loseTerminalCopy(pull statesPull, head string, done states
 		r.fail("pause-ci-intake", "%s on %s must hold raw #%d alone unread, so the purge loses nothing else: %+v, %v",
 			copies.durable, copies.stream, lost.raw, info, err)
 	}
-	if err := r.bus.js.PurgeStream(copies.stream, &nats.StreamPurgeRequest{Sequence: lost.raw + 1}, nats.Context(ctx)); err != nil {
-		r.fail("lost-copy-raw", "purge %s through raw #%d: %v", copies.stream, lost.raw, err)
+	copyStream, err := js.Stream(ctx, copies.stream)
+	if err != nil {
+		r.fail("lost-copy-raw", "open %s: %v", copies.stream, err)
 	}
+	r.purgeCopiesBefore(ctx, copyStream, lost.epoch, lost.raw)
+	r.purgeCopiesBefore(ctx, copyStream, lost.epoch, lost.raw+1)
 	if _, err := r.bus.js.GetMsg(copies.stream, lost.raw, nats.Context(ctx)); !errors.Is(err, nats.ErrMsgNotFound) {
 		r.fail("lost-copy-raw", "raw #%d did not read back as missing: %v", lost.raw, err)
-	}
-	after, err := r.bus.js.StreamInfo(copies.stream, nats.Context(ctx))
-	if err != nil {
-		r.fail("lost-copy-raw", "read %s after its purge: %v", copies.stream, err)
-	}
-	if after.Created.UnixMicro() != lost.epoch || after.State.FirstSeq != lost.raw+1 {
-		r.fail("lost-copy-raw", "%s after its purge through raw #%d has epoch %d and first sequence %d, want %d and %d",
-			copies.stream, lost.raw, after.Created.UnixMicro(), after.State.FirstSeq, lost.epoch, lost.raw+1)
 	}
 	kept, err := r.bus.js.GetMsg(cievidence.ReceiptsStream, lost.receipt, nats.Context(ctx))
 	if err != nil || kept.Subject != receiptSubject || !bytes.Equal(kept.Data, receipt.Data) {
 		r.fail("lost-copy-receipt", "receipt #%d did not survive the loss of copy #%d: %v", lost.receipt, lost.raw, err)
 	}
-	r.note("with %s paused, purged %s through check_run %d's copy #%d at %.12s; receipt #%d on %s survived (copy epoch %d)",
-		copies.durable, copies.stream, done.id, lost.raw, head, lost.receipt, cievidence.ReceiptsStream, lost.epoch)
+	r.note("with %s paused, purged the acknowledged copies before #%d from %s, then check_run %d's copy #%d at %.12s alone; receipt #%d on %s survived (copy epoch %d)",
+		copies.durable, lost.raw, copies.stream, done.id, lost.raw, head, lost.receipt, cievidence.ReceiptsStream, lost.epoch)
 	return lost
+}
+
+func (r *statesProof) purgeCopiesBefore(ctx context.Context, copies jetstream.Stream, epoch int64, before uint64) {
+	r.t.Helper()
+	if err := copies.Purge(ctx, jetstream.WithPurgeSequence(before)); err != nil {
+		r.fail("lost-copy-raw", "purge %s before #%d: %v", cievidence.CopiesStream, before, err)
+	}
+	info, err := copies.Info(ctx)
+	if err != nil {
+		r.fail("lost-copy-raw", "read %s after its purge before #%d: %v", cievidence.CopiesStream, before, err)
+	}
+	if info.Created.UnixMicro() != epoch || info.State.FirstSeq != before {
+		r.fail("lost-copy-raw", "%s after its purge before #%d has epoch %d and first sequence %d, want %d and %d",
+			cievidence.CopiesStream, before, info.Created.UnixMicro(), info.State.FirstSeq, epoch, before)
+	}
 }
 
 func (r *statesProof) awaitReceiptRepair(head string, done statesRun, lost statesLostRun, assertion string) statesLoggedRequest {
@@ -235,25 +245,29 @@ func (l *statesCILane) take(message *nats.Msg) {
 }
 
 func (l *statesCILane) of(kind, head string, from time.Time) []statesCICopy {
-	return l.filter(head, from, func(copied statesCICopy) bool { return copied.kind == kind })
-}
-
-func (l *statesCILane) naming(head string, from time.Time) []statesCICopy {
-	return l.filter(head, from, func(statesCICopy) bool { return true })
-}
-
-func (l *statesCILane) filter(head string, from time.Time, keep func(statesCICopy) bool) []statesCICopy {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	var out []statesCICopy
 	for _, copied := range l.copies {
-		if !keep(copied) || copied.at.Before(from) {
+		if copied.kind != kind || copied.at.Before(from) {
 			continue
 		}
 		if copied.repair != nil && copied.repair.HeadSHA != head || copied.repair == nil && !bytes.Contains(copied.data, []byte(head)) {
 			continue
 		}
 		out = append(out, copied)
+	}
+	return out
+}
+
+func (l *statesCILane) naming(head string, from time.Time) []statesCICopy {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var out []statesCICopy
+	for _, copied := range l.copies {
+		if !copied.at.Before(from) && bytes.Contains(copied.data, []byte(head)) {
+			out = append(out, copied)
+		}
 	}
 	return out
 }

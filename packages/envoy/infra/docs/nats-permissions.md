@@ -705,8 +705,8 @@ calls for `envoy_webhook_redelivery`; publication of every session's agent-strea
 subscription to every session's agent-stream frames; and publication and subscription on
 `dispatch.rooms.>` for document-room messages and their replies under the same prefix. A
 `gcp:NatsHub` user with `dispatchMachineId`
-holds it, and the hub's duplicate-durable check reserves for that user every durable Dispatch
-binds (`core.DispatchReservedDurables()`): the three above, `dispatch-ci`, `dispatch-ci-notifications`
+holds it, and the hub's duplicate-durable check reserves for that user the durables
+`core.DispatchReservedDurables()` lists: the three above, `dispatch-ci`, `dispatch-ci-notifications`
 and `merge-bot-runner-events`. No session shares the user, so it holds none of `SessionPermissions`: it is a direct
 publish to a session's agent-stream frames, or a read of a session's relay subject, that is refused.
 Its publish deny removes Dispatch's lane, `notifications.dispatch.>`, GitHub's lane,

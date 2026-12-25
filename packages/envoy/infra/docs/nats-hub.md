@@ -326,9 +326,9 @@ listener refuses the same `%` and length at start. The refusal names the field i
 (`a b` and `a-b` collide), or one giving the hub's own listener's (the `hostname`'s), would put
 two listeners on one durable and queue group, so the later one is refused, as
 `users[2]: dispatchMachineId gives the same durable name as users[0].machineId` or
-`… as the hub's own listener`. Every `dispatchMachineId` user also binds Dispatch's fixed durables
-`delivery-events`, `delivery-jobs`, `legion-state-events`, `dispatch-ci`, `dispatch-ci-notifications`
-and `merge-bot-runner-events` (`core.DispatchReservedDurables()`), so a second one is refused the same
+`… as the hub's own listener`. Every `dispatchMachineId` user also reserves Dispatch's fixed durables
+(`core.DispatchReservedDurables()`): `delivery-events`, `delivery-jobs`, `legion-state-events`,
+`dispatch-ci`, `dispatch-ci-notifications` and `merge-bot-runner-events`, so a second one is refused the same
 way, as `users[3]: dispatchMachineId gives the same durable name as users[2].dispatchMachineId`.
 Dispatch creates `dispatch-ci-notifications` on `ENVOY_NOTIFICATIONS` itself and binds the
 `dispatch-ci` that the topology declares on `ENVOY_CI_COPIES`; its grant permits deleting neither.
