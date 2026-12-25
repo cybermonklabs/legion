@@ -1042,10 +1042,15 @@ func (c *Client) rereadClock() clock.Clock {
 }
 
 func (c *Client) jetStreamWait() time.Duration {
-	if c == nil {
+	switch {
+	case c == nil:
 		return RequestTimeout
+	case c.jetStreamDefaultTimeout > 0:
+		return c.jetStreamDefaultTimeout
+	case c.requestWait > 0:
+		return c.requestWait
 	}
-	return cmp.Or(c.requestWait, RequestTimeout)
+	return RequestTimeout
 }
 
 const flushWait = 10 * time.Second

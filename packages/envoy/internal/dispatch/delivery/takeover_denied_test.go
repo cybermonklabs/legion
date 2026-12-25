@@ -19,7 +19,7 @@ func deniedIntakeServer(t *testing.T, deny ...string) (uri string, admin *bus.Cl
 	urls := []string{uri}
 	adminEnv := testnats.SeedOnly("")
 	bustest.ProvisionStream(t, urls, testnatsstream.Settings{Environment: adminEnv})
-	admin, err := bus.Connect(urls, bus.WithEnvironment(adminEnv))
+	admin, err := bus.Connect(urls, bus.WithEnvironment(adminEnv), bus.WithJetStreamDefaultTimeout(testnats.Wait(t)))
 	if err != nil {
 		t.Fatalf("connect as the admin: %v", err)
 	}

@@ -204,7 +204,7 @@ func startStore(t testing.TB, options Options, started helper.StartReply) *Store
 		t.Fatalf("connect to the store's NATS at %s: %v", natsURL, err)
 	}
 	t.Cleanup(conn.Close)
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}

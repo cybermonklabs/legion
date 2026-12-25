@@ -809,7 +809,7 @@ func TestShutdownWaitsForAnIntakeHandlerBeforeClosingThePool(t *testing.T) {
 	app := testGitHubApp(t, githubServer.URL)
 
 	stopIntakes, err := delivery.StartIntakes(ctx, func(name string) (*bus.Client, error) {
-		return bus.Connect([]string{natsURL}, bus.WithName(name))
+		return bus.Connect([]string{natsURL}, bus.WithName(name), bus.WithJetStreamDefaultTimeout(testnats.Wait(t)))
 	}, database.Pool, intakeLeasesOf(t, database.Pool), app, events.NewBroker(), nil, nil, delivery.NewAttributor(), nil, nil, nil)
 	if err != nil {
 		t.Fatalf("start the intakes: %v", err)
@@ -897,7 +897,8 @@ func connectEventPublisher(t *testing.T, natsURL string) *bus.Client {
 	t.Helper()
 	publisher, err := bus.Connect([]string{natsURL},
 		bus.WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())),
-		bus.WithPublishAcknowledgementClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
+		bus.WithPublishAcknowledgementClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())),
+		bus.WithJetStreamDefaultTimeout(testnats.Wait(t)))
 	if err != nil {
 		t.Fatalf("connect the event publisher: %v", err)
 	}
@@ -920,7 +921,7 @@ func TestAPanicAfterTheIntakesStartEndsTheProcess(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	stopIntakes, err := delivery.StartIntakes(ctx, func(name string) (*bus.Client, error) {
-		return bus.Connect([]string{natsURL}, bus.WithName(name))
+		return bus.Connect([]string{natsURL}, bus.WithName(name), bus.WithJetStreamDefaultTimeout(testnats.Wait(t)))
 	}, database.Pool, intakeLeasesOf(t, database.Pool), testGitHubApp(t, githubServer.URL), events.NewBroker(), nil, nil, delivery.NewAttributor(), nil, nil, nil)
 	if err != nil {
 		t.Fatalf("start the intakes: %v", err)

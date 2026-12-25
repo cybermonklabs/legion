@@ -1369,6 +1369,10 @@ func MaxWait(t testing.TB) natsgo.JSOpt {
 	return natsgo.MaxWait(left(t))
 }
 
+func Wait(t testing.TB) time.Duration {
+	return left(t)
+}
+
 func Context(t testing.TB) context.Context {
 	var ctx context.Context
 	var cancel context.CancelFunc

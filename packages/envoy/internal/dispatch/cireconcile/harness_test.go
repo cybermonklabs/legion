@@ -141,7 +141,7 @@ func newHarnessOn(t *testing.T, verdict, uri string, options ...bus.ConnectOptio
 	database := storetest.Open(t)
 	urls := []string{uri}
 	bustest.ProvisionStream(t, urls, testnatsstream.Settings{})
-	client, err := bus.Connect(urls, options...)
+	client, err := bus.Connect(urls, append([]bus.ConnectOption{bus.WithJetStreamDefaultTimeout(testnats.Wait(t)), bus.WithBucketReadTimeout(testnats.Wait(t))}, options...)...)
 	if err != nil {
 		t.Fatalf("bus connect: %v", err)
 	}

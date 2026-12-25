@@ -306,7 +306,7 @@ func startIntakeProcessOn(t *testing.T, pool *store.Pool, natsURL string, block 
 	if dayLong {
 		leasePool = dayLongHoldRows{leasePool}
 	}
-	client, err := bus.Connect([]string{natsURL}, append([]bus.ConnectOption{bus.WithName(intakeConnectionName)}, options...)...)
+	client, err := bus.Connect([]string{natsURL}, append([]bus.ConnectOption{bus.WithName(intakeConnectionName), bus.WithJetStreamDefaultTimeout(testnats.Wait(t))}, options...)...)
 	if err != nil {
 		t.Fatalf("connect the process's intake: %v", err)
 	}
@@ -1126,7 +1126,7 @@ func TestAStandbyOfAnOlderGenerationLeavesANewerConsumerAlone(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create the newer build's durable: %v", err)
 	}
-	newerBuild, err := bus.Connect([]string{natsURL})
+	newerBuild, err := bus.Connect([]string{natsURL}, bus.WithJetStreamDefaultTimeout(testnats.Wait(t)))
 	if err != nil {
 		t.Fatalf("connect the newer build's process: %v", err)
 	}
@@ -1203,7 +1203,7 @@ func TestANewBuildStandbyWaitsForABindingNoHoldRecorded(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create the previous build's durable: %v", err)
 	}
-	previousBuild, err := bus.Connect([]string{natsURL})
+	previousBuild, err := bus.Connect([]string{natsURL}, bus.WithJetStreamDefaultTimeout(testnats.Wait(t)))
 	if err != nil {
 		t.Fatalf("connect the previous build's process: %v", err)
 	}
@@ -1298,7 +1298,7 @@ func durablePartWayThrough(t *testing.T, ctx context.Context, publisher *bus.Cli
 	if err != nil {
 		t.Fatalf("look up the durable: %v", err)
 	}
-	batch, err := consumer.Fetch(acknowledged, jetstream.FetchContext(testwait.Context(t)))
+	batch, err := consumer.Fetch(acknowledged, jetstream.FetchContext(testnats.Context(t)))
 	if err != nil {
 		t.Fatalf("fetch from the durable: %v", err)
 	}
@@ -1486,7 +1486,7 @@ type previousBuild struct {
 func previousBuildReconciler(t *testing.T, pool *store.Pool, natsURL string) *previousBuild {
 	t.Helper()
 	leases := storetest.Leases(t, storetest.SecondProcess(t, &store.Store{Pool: pool}).Pool)
-	client, err := bus.Connect([]string{natsURL})
+	client, err := bus.Connect([]string{natsURL}, bus.WithJetStreamDefaultTimeout(testnats.Wait(t)))
 	if err != nil {
 		t.Fatalf("connect the previous build's process: %v", err)
 	}

@@ -44,7 +44,7 @@ type repairRig struct {
 
 func newRepairRig(t *testing.T, change func(*nats.StreamConfig)) *repairRig {
 	t.Helper()
-	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
+	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1), bus.WithJetStreamDefaultTimeout(testnats.Wait(t)))
 	if err != nil {
 		t.Fatalf("connect the bus: %v", err)
 	}

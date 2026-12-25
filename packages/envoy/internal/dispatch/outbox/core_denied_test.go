@@ -39,7 +39,7 @@ func grantedNATS(t *testing.T, allow ...string) (*bus.Client, *natsgo.Conn, *tes
 	urls := []string{grant.URL}
 	environment := testnats.SeedOnly(seed)
 	bustest.ProvisionStream(t, urls, testnatsstream.Settings{Environment: environment})
-	client, err := bus.Connect(urls, bus.WithEnvironment(environment))
+	client, err := bus.Connect(urls, bus.WithEnvironment(environment), bus.WithJetStreamDefaultTimeout(testnats.Wait(t)))
 	if err != nil {
 		t.Fatalf("connect as the granted user: %v", err)
 	}

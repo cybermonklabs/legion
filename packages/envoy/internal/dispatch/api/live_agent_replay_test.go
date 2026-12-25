@@ -49,7 +49,7 @@ func startReplaySession(t *testing.T, url string) *replaySession {
 	if err != nil {
 		t.Fatalf("subscribe the session's stand-in to its control subject: %v", err)
 	}
-	if err := session.conn.Flush(); err != nil {
+	if err := session.conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the session's stand-in: %v", err)
 	}
 	session.control = control
@@ -73,7 +73,7 @@ func (s *replaySession) leave(t *testing.T) {
 	if err := s.control.Unsubscribe(); err != nil {
 		t.Fatalf("take the session's stand-in off its control subject: %v", err)
 	}
-	if err := s.conn.Flush(); err != nil {
+	if err := s.conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the session's stand-in: %v", err)
 	}
 }
@@ -83,7 +83,7 @@ func (s *replaySession) publish(t *testing.T, frame agentstream.Frame) {
 	if err := s.conn.Publish(contracts.AgentStreamFramesSubject(plannerSessionID), frame); err != nil {
 		t.Fatalf("publish the session's frame: %v", err)
 	}
-	if err := s.conn.Flush(); err != nil {
+	if err := s.conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the session's frame: %v", err)
 	}
 }

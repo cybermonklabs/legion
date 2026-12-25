@@ -46,7 +46,7 @@ func githubRateHub(t *testing.T, duplicates time.Duration) (*bus.Client, natsgo.
 
 func githubRateHubAt(t *testing.T, url string, duplicates time.Duration) (*bus.Client, natsgo.JetStreamContext) {
 	t.Helper()
-	client, err := bus.Connect([]string{url})
+	client, err := bus.Connect([]string{url}, bus.WithJetStreamDefaultTimeout(testnats.Wait(t)))
 	if err != nil {
 		t.Fatalf("connect Dispatch's publisher: %v", err)
 	}

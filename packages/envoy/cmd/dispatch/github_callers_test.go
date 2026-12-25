@@ -73,7 +73,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 	}
 	_, natsURL := testnats.Start(t)
 	makeCIStateBucket(t, natsURL)
-	natsClient := connectDispatchPublisher(t, natsURL, natsURL)
+	natsClient := connectDispatchPublisher(t, natsURL, natsURL, bus.WithJetStreamDefaultTimeout(testnats.Wait(t)), bus.WithBucketReadTimeout(testnats.Wait(t)))
 	eventPublisher := connectEventPublisher(t, natsURL)
 
 	fake := &serverRateGitHub{
@@ -240,7 +240,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 
 	intakeCtx, stopIntakeCtx := context.WithCancel(t.Context())
 	stopIntakes, err := delivery.StartIntakes(intakeCtx, func(name string) (*bus.Client, error) {
-		return bus.Connect([]string{natsURL}, bus.WithName(name))
+		return bus.Connect([]string{natsURL}, bus.WithName(name), bus.WithJetStreamDefaultTimeout(testnats.Wait(t)), bus.WithBucketReadTimeout(testnats.Wait(t)))
 	}, database.Pool, intakeLeasesOf(t, database.Pool), appCtx.GitHub(), broker, nil, appCtx.Architecture(), attributor, nil, nil, nil)
 	if err != nil {
 		t.Fatalf("start the intakes: %v", err)

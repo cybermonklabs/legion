@@ -51,6 +51,7 @@ They run on the wall clock for a connection no client owns, such as a raw `testn
 The fixture holds the client's clock until the shared give-up (`bustest.MovedAtTheGiveUp`).
 The client's requests and start wait until that give-up (`bustest.Answered`).
 A request whose context names no deadline on a bucket's jetstream handle, such as a write's acknowledgement or a read of a key, waits until that give-up too, not nats.go's own five seconds on the wall clock (`bus.WithJetStreamDefaultTimeout`, which `bustest.Held` sets and no deployed client sets).
+The option sets the wait of the client's legacy JetStream handle (`Client.JS()`) too, which a client without it takes from its request wait, or else `bus.RequestTimeout`'s 10 s; a wait of zero or less counts as none.
 A handle opened with a wait of its own (`bus.OpenKeyValueWaiting`) waits that wait instead: the known-session store's handle waits the store's serve wait, `knownBucketServeWait`'s 10 s on nats.go's wall clock unless the test sets `session.WithKnownSessionServeWait`, as the session package's `openKnownOn` does.
 So a test on a held client needs no deadline of its own on such a call, except through such a handle whose wait it left alone; under `go test -timeout 0` the call keeps nats.go's five seconds, or the handle's own wait.
 A call whose own code bounds a context with no deadline on the wall clock, such as `kvchunk.PurgeMarkers`' `bus.RequestTimeout`, still takes the test's deadline (`testwait.Context(t)`).

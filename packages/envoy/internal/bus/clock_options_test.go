@@ -422,6 +422,65 @@ func TestAShortRequestWaitGivesUpAnUnansweredRequestWithNatsGosTimeout(t *testin
 	}
 }
 
+func TestAClientsLegacyJetStreamHandleWaitsItsJetStreamDefaultTimeoutOrElseItsRequestWait(t *testing.T) {
+	t.Parallel()
+	uri := testnats.URL(t)
+	const option, requestWait = 7 * time.Minute, 3 * time.Minute
+	for _, row := range []struct {
+		name    string
+		options []ConnectOption
+		want    time.Duration
+	}{
+		{name: "with neither", want: RequestTimeout},
+		{name: "with the request wait alone", options: []ConnectOption{WithRequestWait(requestWait)}, want: requestWait},
+		{name: "with the option alone", options: []ConnectOption{WithJetStreamDefaultTimeout(option)}, want: option},
+		{name: "with both", options: []ConnectOption{WithRequestWait(requestWait), WithJetStreamDefaultTimeout(option)}, want: option},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			client, err := Connect([]string{uri}, append([]ConnectOption{WithName(t.Name())}, row.options...)...)
+			if err != nil {
+				t.Fatalf("connect: %v", err)
+			}
+			t.Cleanup(func() { closeClient(t, client) })
+			if got := client.jetStreamWait(); got != row.want {
+				t.Fatalf("the client's JetStream wait = %s, want %s", got, row.want)
+			}
+			js := innermost(client.JS())
+			handle, ok := js.(namedRequests)
+			if !ok {
+				t.Fatalf("the client's legacy JetStream handle wraps a %T, want the bus's namedRequests", js)
+			}
+			if handle.bucketCreateWait != row.want {
+				t.Fatalf("the client's legacy JetStream handle is built with MaxWait %s, want %s", handle.bucketCreateWait, row.want)
+			}
+		})
+	}
+}
+
+func TestAClientsJetStreamWaitTakesNoWaitOfZeroOrLess(t *testing.T) {
+	t.Parallel()
+	const option, requestWait = 7 * time.Minute, 3 * time.Minute
+	for _, row := range []struct {
+		name   string
+		client *Client
+		want   time.Duration
+	}{
+		{name: "no client", want: RequestTimeout},
+		{name: "a zero option and request wait", client: &Client{}, want: RequestTimeout},
+		{name: "a negative option", client: &Client{jetStreamDefaultTimeout: -option, requestWait: requestWait}, want: requestWait},
+		{name: "a negative request wait", client: &Client{requestWait: -requestWait}, want: RequestTimeout},
+		{name: "both negative", client: &Client{jetStreamDefaultTimeout: -option, requestWait: -requestWait}, want: RequestTimeout},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			if got := row.client.jetStreamWait(); got != row.want {
+				t.Fatalf("the client's JetStream wait = %s, want %s", got, row.want)
+			}
+		})
+	}
+}
+
 func ownServerClient(t *testing.T, options ...ConnectOption) (*Client, *testnats.Server) {
 	t.Helper()
 	server, uri := testnats.Start(t)

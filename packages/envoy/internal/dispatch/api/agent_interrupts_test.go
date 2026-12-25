@@ -335,7 +335,7 @@ func stopControlSubscription(t *testing.T, uri, seed string) *natsgo.Subscriptio
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := session.Flush(); err != nil {
+	if err := session.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatal(err)
 	}
 	return control

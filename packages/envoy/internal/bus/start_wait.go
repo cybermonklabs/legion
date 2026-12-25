@@ -128,19 +128,24 @@ type jetStreamConn interface {
 	connection() *nats.Conn
 }
 
-func streamConn(js nats.JetStreamContext) *nats.Conn {
+func innermost(js nats.JetStreamContext) nats.JetStreamContext {
 	for {
 		switch wrapped := js.(type) {
 		case refusalReads:
 			js = wrapped.JetStreamContext
 		case contextRequests:
 			js = wrapped.JetStreamContext
-		case jetStreamConn:
-			return wrapped.connection()
 		default:
-			return nil
+			return js
 		}
 	}
+}
+
+func streamConn(js nats.JetStreamContext) *nats.Conn {
+	if named, ok := innermost(js).(jetStreamConn); ok {
+		return named.connection()
+	}
+	return nil
 }
 
 func awaitStreamReconnect(ctx context.Context, clk clock.Clock, js nats.JetStreamContext, err error) {

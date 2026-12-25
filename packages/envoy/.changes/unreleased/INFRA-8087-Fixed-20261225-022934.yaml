@@ -1,0 +1,22 @@
+kind: Fixed
+body: |-
+  Dispatch server tests' NATS calls now end at the test's own bound, not at a wait nats.go or the
+  bus fixes. A test's bus client takes the time left to the test's end as its JetStream handle's
+  wait (`bus.WithJetStreamDefaultTimeout(testnats.Wait(t))`), where it waited the bus's 10 s
+  `RequestTimeout`; a test's own legacy JetStream handle takes `testnats.MaxWait(t)`, where it
+  waited nats.go's 5 s; and a test's `Flush`, a pull's `FetchContext`, a consumer pause or resume
+  and a read given a context take `testnats.Context(t)`, where they ended at 10 s or 30 s under
+  `go test -timeout 0`. So a loaded machine no longer fails these tests when the server answers
+  late. A handle's wait is the time left when the handle opens, so a call made late in the test
+  can outlast the test's give-up until the test binary's own `-timeout` ends it. Three flushes
+  under `go test -timeout 0` no longer fail at once, because nats.go refuses a flush whose context
+  has no deadline. A test's bus client that opens a bucket also takes
+  `bus.WithBucketReadTimeout(testnats.Wait(t))`, so the open's second read of the bucket, for its
+  jetstream handle, waits the test's bound where it waited the bus's 10 s.
+  `bus.WithJetStreamDefaultTimeout` now also sets the wait of the client's legacy JetStream handle
+  (`Client.JS()`); a client without it keeps its request wait or else `RequestTimeout`, and a wait
+  of zero or less counts as none for either. No deployed client sets the option or a negative
+  request wait, so none changes.
+time: 2026-12-25T02:29:34Z
+custom:
+  Issue: INFRA-8087

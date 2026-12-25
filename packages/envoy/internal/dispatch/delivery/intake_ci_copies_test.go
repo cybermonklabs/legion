@@ -61,7 +61,7 @@ func TestTheDeliveryDurableHearsEveryGitHubKindButTheNamedOnlyKinds(t *testing.T
 		t.Fatalf("create a consumer of the durable's filters %q %q: %v", deployed.FilterSubject, deployed.FilterSubjects, err)
 	}
 	t.Cleanup(func() { deleteProbeConsumer(t, natsClient, "probe-delivery-filters") })
-	batch, err := probe.Fetch(len(wanted), jetstream.FetchContext(testwait.Context(t)))
+	batch, err := probe.Fetch(len(wanted), jetstream.FetchContext(testnats.Context(t)))
 	if err != nil {
 		t.Fatalf("fetch through the durable's filters: %v", err)
 	}

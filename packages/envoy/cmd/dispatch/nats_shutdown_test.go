@@ -179,7 +179,7 @@ func TestDispatchCIVerifyWatchEndPreservesCloseReserve(t *testing.T) {
 	_, url := testnats.Start(t)
 	makeCIStateBucket(t, url)
 	hold := testnats.StartHandshakeHold(t, url)
-	publisher := connectDispatchPublisher(t, url, hold.URL())
+	publisher := connectDispatchPublisher(t, url, hold.URL(), bus.WithJetStreamDefaultTimeout(testnats.Wait(t)), bus.WithBucketReadTimeout(testnats.Wait(t)))
 	conn := publisher.Connection()
 
 	var logged logtest.Buffer

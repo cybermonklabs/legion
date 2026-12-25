@@ -28,7 +28,7 @@ func newTakeOverProcess(t *testing.T, pool *store.Pool, natsURL string) *takeOve
 	t.Helper()
 	second := storetest.SecondProcess(t, &store.Store{Pool: pool})
 	leases := deliveryTestLeases(t, second.Pool)
-	client, err := bus.Connect([]string{natsURL}, bus.WithName(intakeConnectionName))
+	client, err := bus.Connect([]string{natsURL}, bus.WithName(intakeConnectionName), bus.WithJetStreamDefaultTimeout(testnats.Wait(t)))
 	if err != nil {
 		t.Fatalf("connect the process's intake: %v", err)
 	}

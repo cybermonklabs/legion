@@ -53,7 +53,7 @@ func startControlResponder(t *testing.T, uri, seed, sessionID string, history []
 	}); err != nil {
 		t.Fatalf("subscribe the control subject of %s: %v", sessionID, err)
 	}
-	if err := conn.Flush(); err != nil {
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the subscription: %v", err)
 	}
 	return responder
@@ -115,7 +115,7 @@ func TestAReplayDistinguishesNoResponderTimeoutAndEmptyReply(t *testing.T) {
 	if _, err := silent.SubscribeSync(contracts.AgentStreamControlSubject("ses_silent")); err != nil {
 		t.Fatalf("subscribe the silent session: %v", err)
 	}
-	if err := silent.Flush(); err != nil {
+	if err := silent.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the silent session: %v", err)
 	}
 	startControlResponder(t, uri, seeds["ses_empty"], "ses_empty", nil)
@@ -149,7 +149,7 @@ func interruptSubscription(t *testing.T, uri, seed, sessionID string) *natsgo.Su
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := conn.Flush(); err != nil {
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatal(err)
 	}
 	return sub

@@ -32,7 +32,7 @@ func TestWiredCIRecordReadersSeparateTheSettlersLookupFromMergeWindow(t *testing
 	_, natsURL := testnats.Start(t)
 	listener := makeCIStateBucket(t, natsURL)
 	t.Cleanup(listener.StopWatch)
-	client := connectDispatchPublisher(t, natsURL, natsURL)
+	client := connectDispatchPublisher(t, natsURL, natsURL, bus.WithJetStreamDefaultTimeout(testnats.Wait(t)), bus.WithBucketReadTimeout(testnats.Wait(t)))
 	window, settler := ciRecordReaders(client)
 	for _, row := range []struct {
 		name                    string
@@ -74,7 +74,7 @@ func TestWindowJournalKeepsCompletionTimePastReconcileReadDeadline(t *testing.T)
 	listener := makeCIStateBucket(t, natsURL)
 	t.Cleanup(listener.StopWatch)
 	proxy := testnats.StartProxy(t, natsURL)
-	client := connectDispatchPublisher(t, natsURL, proxy.URL())
+	client := connectDispatchPublisher(t, natsURL, proxy.URL(), bus.WithJetStreamDefaultTimeout(testnats.Wait(t)), bus.WithBucketReadTimeout(testnats.Wait(t)))
 	people := peoplestore.NewPgPeopleStore(database.Pool, testSigningKey, nil)
 	boot := bootConfig{IdentityHeader: "X-Test-Identity"}
 	identity := requestIdentityFor(boot, testSigningKey, people, nil, nil, nil)

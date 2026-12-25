@@ -126,7 +126,7 @@ func StandIn(t *testing.T, uri, seed, sessionID, running string) {
 	}); err != nil {
 		t.Fatalf("subscribe to %s's control subject: %v", sessionID, err)
 	}
-	if err := conn.Flush(); err != nil {
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush %s's subscription: %v", sessionID, err)
 	}
 }

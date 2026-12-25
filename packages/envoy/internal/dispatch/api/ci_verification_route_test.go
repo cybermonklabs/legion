@@ -47,7 +47,8 @@ func newCIVerificationRig(t *testing.T, serving testServerOptions) *ciVerificati
 	t.Helper()
 	uri := testnats.URL(t)
 	bustest.ProvisionStream(t, []string{uri}, testnatsstream.Settings{})
-	client := bustest.HeldClient(t, uri, bus.WithEnvironment(func(string) (string, bool) { return "", false }))
+	// Held sets this option to AnsweredWait, 0 under go test -timeout 0; the later one replaces it.
+	client := bustest.HeldClient(t, uri, bus.WithEnvironment(func(string) (string, bool) { return "", false }), bus.WithJetStreamDefaultTimeout(testnats.Wait(t)))
 	bucket := bustest.OpenTestBucket(t, client, natsgo.KeyValueConfig{
 		Bucket: bus.CIStateBucket, Storage: natsgo.MemoryStorage, History: 1,
 	})
@@ -342,7 +343,7 @@ func TestCIVerificationRejectsMutationsWithoutChangingCI(t *testing.T) {
 
 func (rig *ciVerificationRig) ciState(t *testing.T) string {
 	t.Helper()
-	info, err := rig.client.JS().StreamInfo("KV_"+bus.CIStateBucket, natsgo.Context(testwait.Context(t)))
+	info, err := rig.client.JS().StreamInfo("KV_"+bus.CIStateBucket, natsgo.Context(testnats.Context(t)))
 	if err != nil {
 		t.Fatalf("read the CI bucket's state: %v", err)
 	}
