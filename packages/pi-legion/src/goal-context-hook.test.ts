@@ -1,5 +1,5 @@
-import { afterEach, expect, test } from "bun:test";
-import { mkdir, writeFile } from "node:fs/promises";
+import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
+import { cp, mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import {
   ENVOY_PLUGIN_INTERFACE_KEY,
@@ -24,17 +24,19 @@ const marker = "Legion runtime: goal context";
 const root = "GOAL-1";
 const omp = process.env.LEGION_TEST_OMP;
 const skip = omp === undefined && process.env.GITHUB_ACTIONS !== "true";
-const timeout = 300_000;
 const cleanup: Cleanup = [];
 afterEach(async () => {
   for (const step of cleanup.splice(0).reverse()) await step();
-}, timeout);
+});
 
 function copies(request: Request): number {
   return JSON.stringify(request.body).split(marker).length - 1;
 }
 
-async function startRig({ overloadFirst = false, compactBetweenTools = false } = {}) {
+async function startRig(
+  { overloadFirst = false, compactBetweenTools = false } = {},
+  dispose = cleanup
+) {
   if (omp === undefined) throw new Error("LEGION_TEST_OMP is unset on GitHub Actions");
   const binary = omp;
   const {
@@ -42,7 +44,7 @@ async function startRig({ overloadFirst = false, compactBetweenTools = false } =
     home,
     sessions,
     root: scratch,
-  } = await ompRoot(binary, "goal-context-", cleanup);
+  } = await ompRoot(binary, "goal-context-", dispose);
   const state = path.join(scratch, "state");
   if (compactBetweenTools)
     await writeFile(path.join(workspace, "fixture.txt"), "goal tool fixture\n");
@@ -103,7 +105,7 @@ export default function (pi) {
   const dispatchSecret = fixtureSecret("dsp");
   const claimToken = () => `legion-goal-${issue.toLowerCase()}-${role}`;
   const sideCompleted = Promise.withResolvers<unknown>();
-  const standin = serveStandin(cleanup, (url, body, request) => {
+  const standin = serveStandin(dispose, (url, body, request) => {
     switch (url.pathname) {
       case "/fixture/side-completed":
         sideCompleted.resolve(body.error);
@@ -229,7 +231,7 @@ export default function (pi) {
     const rpc = spawnRpc(
       binary,
       {
-        extensions: [bridge, path.resolve(import.meta.dir, "..")],
+        extensions: [bridge, path.resolve(import.meta.dir, "../extensions/legion.ts")],
         home,
         workspace,
         sessions,
@@ -245,10 +247,14 @@ export default function (pi) {
           DISPATCH_URL: base,
           DISPATCH_TOKEN: dispatchSecret,
         },
-        ...(options.resume === undefined ? {} : { args: ["--resume", options.resume] }),
+        args: [
+          ...(compactBetweenTools ? ["--tools", "read"] : ["--no-tools"]),
+          "--no-context-files",
+          ...(options.resume === undefined ? [] : ["--resume", options.resume]),
+        ],
         onFrame: (frame) => observe?.(frame),
       },
-      cleanup
+      dispose
     );
     return {
       async step(
@@ -290,6 +296,7 @@ export default function (pi) {
 
   return {
     open,
+    sessions,
     resumeId: () => resumeId(sessions),
     registrations: () => requests.filter(({ path }) => path === "/legion/v1/claims/register"),
     stateReads: () => requests.filter(({ path }) => path === "/legion/v1/state").length,
@@ -356,13 +363,11 @@ test.skipIf(skip)(
     expectContext([after], 4, 7);
     expect(JSON.stringify(after.body)).toContain("## Open plan tasks and their state");
     expectNoContext([finish]);
-    await pane.end();
-  },
-  timeout
+  }
 );
 
 test.skipIf(skip)(
-  "only the first main request after startup, compaction, restart or hand-off reads the goal",
+  "only the first main request after startup or compaction reads the goal",
   async () => {
     const rig = await startRig();
     const pane = rig.open();
@@ -384,71 +389,89 @@ test.skipIf(skip)(
       4,
       7
     );
-    await pane.end();
+    expect(rig.stateReads()).toBe(2);
+  }
+);
 
+describe.skipIf(skip)("after the previous architect exits", () => {
+  const priorCleanup: Cleanup = [];
+  let previous: { id: string; sessions: string };
+
+  beforeAll(async () => {
+    const rig = await startRig({}, priorCleanup);
+    const pane = rig.open();
+    expectContext(await pane.step("first", { type: "prompt", message: "First task." }), 3, 7);
+    await pane.end();
+    previous = { id: await rig.resumeId(), sessions: rig.sessions };
+    expect(rig.registrations().map(({ body }) => body.sessionId)).toEqual([previous.id]);
+  });
+
+  afterAll(async () => {
+    for (const step of priorCleanup.splice(0).reverse()) await step();
+  });
+
+  test("a restarted architect keeps its session and reads the new plan", async () => {
+    const rig = await startRig();
+    await cp(previous.sessions, rig.sessions, { recursive: true });
     rig.advancePlan();
-    const resumed = rig.open({ resume: await rig.resumeId() });
+    const resumed = rig.open({ resume: previous.id });
     expectContext(
       await resumed.step("after restart", { type: "prompt", message: "After restart." }),
-      4,
+      3,
       8
     );
-    await resumed.end();
+    expect(rig.stateReads()).toBe(1);
+    expect(rig.registrations().map(({ body }) => body.sessionId)).toEqual([previous.id]);
+  });
 
+  test("the first main request after hand-off reads the goal", async () => {
+    const rig = await startRig();
     rig.advanceSpec();
     const handedOff = rig.open();
     expectContext(
       await handedOff.step("new session", { type: "prompt", message: "After hand-off." }),
-      5,
-      8
+      4,
+      7
     );
     expectNoContext(
       await handedOff.step("next wake", { type: "prompt", message: "/phase-finished" })
     );
-    await handedOff.end();
-    expect(rig.stateReads()).toBe(4);
-    const sessions = rig.registrations().map((registration) => registration.body.sessionId);
-    expect(sessions).toHaveLength(3);
+    expect(rig.stateReads()).toBe(1);
+    const sessions = rig.registrations().map(({ body }) => body.sessionId);
+    expect(sessions).toHaveLength(1);
     expect(typeof sessions[0]).toBe("string");
-    expect(typeof sessions[2]).toBe("string");
-    expect(sessions[0]).toBe(sessions[1]);
-    expect(sessions[2]).not.toBe(sessions[0]);
-  },
-  timeout
-);
+    expect(sessions[0]).not.toBe(previous.id);
+  });
+});
 
-test.skipIf(skip)(
-  "a provider retry gets the goal context until the first answer",
-  async () => {
-    const rig = await startRig({ overloadFirst: true });
-    const pane = rig.open();
-    const requests = await pane.step("retry the first turn", {
-      type: "prompt",
-      message: "First task.",
-    });
-    expect(requests.map(copies)).toEqual([1, 1]);
-    expectNoContext(
-      await pane.step("wake after an answer", { type: "prompt", message: "/phase-finished" })
-    );
-    expect(rig.stateReads()).toBe(2);
-    await pane.end();
-  },
-  timeout
-);
+test.skipIf(skip)("a provider retry gets the goal context until the first answer", async () => {
+  const rig = await startRig({ overloadFirst: true });
+  const pane = rig.open();
+  const requests = await pane.step("retry the first turn", {
+    type: "prompt",
+    message: "First task.",
+  });
+  expect(requests.map(copies)).toEqual([1, 1]);
+  expectNoContext(
+    await pane.step("wake after an answer", { type: "prompt", message: "/phase-finished" })
+  );
+  expect(rig.stateReads()).toBe(2);
+});
 
-test.skipIf(skip)(
-  "a phase worker and a child architect make no goal context read",
-  async () => {
-    const rig = await startRig();
-    for (const options of [{ role: "tester" }, { issue: "GOAL-2" }]) {
-      const pane = rig.open(options);
-      expectNoContext(
-        await pane.step("role prompt", { type: "prompt", message: "Work on the issue." })
-      );
-      await pane.end();
-    }
-    expect(rig.registrations()).toHaveLength(2);
-    expect(rig.stateReads()).toBe(0);
-  },
-  timeout
-);
+async function expectNoGoalRead(options: { role?: string; issue?: string }): Promise<void> {
+  const rig = await startRig();
+  const pane = rig.open(options);
+  expectNoContext(
+    await pane.step("role prompt", { type: "prompt", message: "Work on the issue." })
+  );
+  expect(rig.registrations()).toHaveLength(1);
+  expect(rig.stateReads()).toBe(0);
+}
+
+test.skipIf(skip)("a phase worker makes no goal context read", async () => {
+  await expectNoGoalRead({ role: "tester" });
+});
+
+test.skipIf(skip)("a child architect makes no goal context read", async () => {
+  await expectNoGoalRead({ issue: "GOAL-2" });
+});
