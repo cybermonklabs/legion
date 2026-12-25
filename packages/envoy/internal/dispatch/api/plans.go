@@ -402,10 +402,13 @@ func (s *server) bindPlanTaskIdentities(ctx context.Context, tx pgx.Tx, issue st
 		}
 		tasks[i].BlockID = block.BlockID
 		tasks[i].Workspace = nil
+		tasks[i].FixesDefect = ""
 		for _, attribute := range block.Attributes {
-			if attribute.Name == "workspace" {
+			switch attribute.Name {
+			case "workspace":
 				tasks[i].Workspace = new(attribute.Value)
-				break
+			case "fixes_defect":
+				tasks[i].FixesDefect = attribute.Value
 			}
 		}
 	}
