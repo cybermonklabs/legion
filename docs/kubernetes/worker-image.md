@@ -38,7 +38,7 @@ It carries:
   A fetch that fails or does not verify prints a `legion claude-code: …` line and fails that launch loudly, before anything execs, and the daemon charges it as a launch failure;
   there is no Claude Code in the image to fall back to.
   And `@sjawhar/claude-envoy` from the same commit at `/opt/legion/claude-envoy` — the plugin root a phase worker on the `claude` backend loads:
-  Its `dist/envoy-channel.js` is the worker's MCP server for the Legion tool, the claim, Envoy tools, and the phase reminder.
+  Its `dist/envoy-channel.js` is the worker's MCP server for the Legion tool, the claim, Envoy tools and the worker's lifecycle hooks.
   Claude Code loads the role's generated Legion plugin and one plugin for each community package Legion pins, under that package's original name, from `legion/roles/<role>/`.
   Those plugins include the helpers the skills run, with their executable paths intact.
   claude-envoy ships as a build of that commit's source, which the image's `plugin` stage makes (`scripts/build.ts --out` on the Bun `.bun-version` pins).

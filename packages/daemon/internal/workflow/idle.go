@@ -27,7 +27,6 @@ const (
 	IdleHoldDelivery
 	IdleHoldBackgroundWork
 	IdleHoldUnreported
-	IdleHoldReminder
 	IdleHoldNotIdle
 	IdleHoldNoPod
 	IdleHoldReleasing
@@ -74,7 +73,6 @@ var idleHoldNames = map[IdleHold]string{
 	IdleHoldDelivery:        "delivery_waiting",
 	IdleHoldBackgroundWork:  "background_work",
 	IdleHoldUnreported:      "unreported",
-	IdleHoldReminder:        "reminder_due",
 	IdleHoldNotIdle:         "not_idle",
 	IdleHoldNoPod:           "no_pod",
 	IdleHoldReleasing:       "releasing",
@@ -208,16 +206,6 @@ func IdleRelease(view pods.IdleView, now time.Time, idle time.Duration, image ru
 			return IdleDecision{Hold: IdleHoldUnreported}
 		case claim.WorkRunning:
 			return IdleDecision{Hold: IdleHoldBackgroundWork, HoldKinds: c.ActivityKinds}
-		}
-	}
-	open := IdleOpenSteps(view)
-	for _, c := range view.Claims {
-		if !c.Live() || c.WaitStanding || !idlePhaseOpen(view, open, c) || !record.PhaseOwed(c.ServingGeneration, view.Generation,
-			c.ServingEntry, c.RowEntry, c.RowCompleted, c.MergedInMerging) {
-			continue
-		}
-		if due := c.ActivityNextReminderAt; !due.IsZero() && !due.After(now) {
-			return IdleDecision{Hold: IdleHoldReminder}
 		}
 	}
 	since, ok := view.QuietSince()
@@ -424,16 +412,4 @@ func idleStateReleasable(c pods.IdleClaim) bool {
 
 func IdleOpenSteps(view pods.IdleView) []record.RunningStep {
 	return OpenStepsOf(record.IssueStanding(view.Issue, view.StepStanding))
-}
-
-func idlePhaseOpen(view pods.IdleView, open []record.RunningStep, c pods.IdleClaim) bool {
-	if c.ServingGeneration != view.Generation || c.WorkTask == "" {
-		return false
-	}
-	for _, step := range open {
-		if step.Task == c.WorkTask && step.Role == c.WorkRole && step.Phase == c.WorkPhase {
-			return true
-		}
-	}
-	return false
 }

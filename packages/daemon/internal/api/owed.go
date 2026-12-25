@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -23,6 +24,7 @@ type OwedRequest struct {
 type OwedResponse struct {
 	Owes      bool        `json:"owes"`
 	Work      string      `json:"work"`
+	WorkID    string      `json:"workId,omitempty"`
 	Architect claim.Token `json:"architect,omitempty"`
 	Wait      *WaitView   `json:"wait,omitempty"`
 }
@@ -168,12 +170,14 @@ func owedOf(c supervise.Claim, position completionPosition, owner claim.Token) (
 	if look := c.ServingCheck(); look.Look > 0 {
 		if check := position.check; check != nil && check.Open() && check.LookOpen && check.Looks == look.Look &&
 			check.NamedBy(look.OpenedAt) && check.IsReportRole(c.Role) {
-			return OwedResponse{Owes: true, Work: "the production check of " + issue.Key, Architect: owner}, owedLook
+			return OwedResponse{Owes: true, Work: "the production check of " + issue.Key, WorkID: lookWorkID(*issue, *check, look.Look),
+				Architect: owner}, owedLook
 		}
 	}
 	if run := servedRetroRun(c, c.Token, position.retro); run > 0 {
 		if retro := position.retro; retro != nil && retro.Open() && retro.Generation == run && retro.Agent == c.Token {
-			return OwedResponse{Owes: true, Work: "the " + record.RetroName(*issue, run) + " of " + issue.Key, Architect: owner}, owedRetro
+			return OwedResponse{Owes: true, Work: "the " + record.RetroName(*issue, run) + " of " + issue.Key,
+				WorkID: retroWorkID(issue.Key, retro.Generation, retro.Entry), Architect: owner}, owedRetro
 		}
 	}
 	at := position.phase
@@ -186,7 +190,8 @@ func owedOf(c supervise.Claim, position completionPosition, owner claim.Token) (
 	if position.lingers || !works || notTheStepsWorker {
 		return nothing, owedNone
 	}
-	entered := position.roleEntry(role).Entry.Entry
+	run := position.roleEntry(role)
+	entered := run.Entry.Entry
 	if !position.stands(role, entered) {
 		return nothing, owedNone
 	}
@@ -196,5 +201,31 @@ func owedOf(c supervise.Claim, position completionPosition, owner claim.Token) (
 		record.MergedInMerging(position.pullRequest, at)) {
 		return nothing, owedNone
 	}
-	return OwedResponse{Owes: true, Work: fmt.Sprintf("the %s phase of %s", at, issue.Key), Architect: owner}, owedPhase
+	return OwedResponse{Owes: true, Work: fmt.Sprintf("the %s phase of %s", at, issue.Key),
+		WorkID: position.phaseWorkID(role, at, max(entry, entered), run), Architect: owner}, owedPhase
+}
+
+func lookWorkID(issue record.Issue, check record.ProductionCheck, look int) string {
+	return fmt.Sprintf("look:%s:%d:%d", issue.Key, check.OpenedAt.UnixMicro(), look)
+}
+
+func retroWorkID(key string, generation uint64, entry int64) string {
+	return fmt.Sprintf("retro:%s:%d:%d", key, generation, entry)
+}
+
+func (p completionPosition) phaseWorkID(role claim.Role, at phase.Phase, entry int64, run record.Run) string {
+	if at == phase.Retro && entry > 0 {
+		return retroWorkID(p.issue.Key, p.issue.Generation, entry)
+	}
+	head := fmt.Sprintf("phase:%s:%d:%s:%d", p.issue.Key, p.issue.Generation, role, entry)
+	place, placed := p.runPlace(role)
+	switch ref := run.Ref; {
+	case placed && ref.Kind() != "" && ref.Place() == place && ref.Generation() == p.issue.Generation:
+		return fmt.Sprintf("%s:run:%s:%d:%d:%s", head, place.Kind, place.Place, ref.Starts(), place.Task)
+	case placed:
+		return fmt.Sprintf("%s:place:%s:%d:%s", head, place.Kind, place.Place, place.Task)
+	case role == claim.RoleMerger && at == phase.Verifying:
+		at = phase.Merging
+	}
+	return fmt.Sprintf("%s:at:%s", head, at)
 }

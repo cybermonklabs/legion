@@ -112,3 +112,44 @@ function googleFilter(text: string): ProviderTurnOutcome | undefined {
     ? { kind: "content-filter" }
     : { kind: "content-filter", category: reason };
 }
+
+export function assistantText(message: unknown): string {
+  if (typeof message !== "object" || message === null) return "";
+  if (!("role" in message) || message.role !== "assistant" || !("content" in message)) return "";
+  if (!Array.isArray(message.content)) return "";
+  return message.content
+    .map((block: unknown) =>
+      typeof block === "object" &&
+      block !== null &&
+      "type" in block &&
+      block.type === "text" &&
+      "text" in block &&
+      typeof block.text === "string"
+        ? block.text
+        : ""
+    )
+    .join("\n");
+}
+
+export function assistantRanTool(message: unknown): boolean {
+  if (typeof message !== "object" || message === null) return false;
+  if (!("role" in message) || message.role !== "assistant" || !("content" in message)) return false;
+  if (!Array.isArray(message.content)) return false;
+  return message.content.some(
+    (block: unknown) =>
+      typeof block === "object" &&
+      block !== null &&
+      "type" in block &&
+      (block.type === "toolCall" || block.type === "tool_use")
+  );
+}
+
+export function assistantRefusal(message: unknown): string | undefined {
+  if (typeof message !== "object" || message === null) return undefined;
+  if (!("stopReason" in message) || message.stopReason !== "error") return undefined;
+  const worded =
+    "errorMessage" in message && typeof message.errorMessage === "string"
+      ? message.errorMessage
+      : "";
+  return worded === "" ? "error" : worded;
+}

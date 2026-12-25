@@ -13,8 +13,6 @@ export const CLAUDE_BACKGROUND_TASK_KIND = "claude-background-task";
 
 export type SessionActivityReport = LegionSessionActivityBody;
 
-export type SessionActivityPhase = SessionActivityReport["phase"];
-
 export interface RunningAsyncJobs {
   readonly running: readonly { readonly id?: string; readonly type: string }[];
   readonly recent?: readonly { readonly id: string; readonly type: string }[];
@@ -37,14 +35,13 @@ export function asyncJobKinds(snapshot: RunningAsyncJobs | null | undefined): st
 
 export function sessionActivity(
   kinds: readonly string[],
-  phase: SessionActivityPhase,
   at: Date = new Date()
 ): SessionActivityReport {
   const found = [...new Set(kinds)].sort();
   return {
     at: at.toISOString(),
     backgroundWork: { running: found.length > 0, kinds: found },
-    phase,
+    phase: { nextReminderAt: null },
   };
 }
 
@@ -55,8 +52,7 @@ export function sameSessionActivity(
   return (
     one.backgroundWork.running === other.backgroundWork.running &&
     one.backgroundWork.kinds.length === other.backgroundWork.kinds.length &&
-    one.backgroundWork.kinds.every((kind, index) => kind === other.backgroundWork.kinds[index]) &&
-    one.phase.nextReminderAt === other.phase.nextReminderAt
+    one.backgroundWork.kinds.every((kind, index) => kind === other.backgroundWork.kinds[index])
   );
 }
 

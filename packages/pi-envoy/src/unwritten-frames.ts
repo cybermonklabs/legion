@@ -5,6 +5,11 @@ import { type HeldReplayNotice, writtenCardIdentity } from "./missed-messages";
 
 export type CardDelivery = "card" | "aside" | "inert";
 
+export type CardIdentity = DedupeIdentity & {
+  readonly task?: { readonly first: boolean };
+  readonly waitNewsKey?: string;
+};
+
 interface Unwritten {
   readonly sessionID: string;
   readonly identity: DedupeIdentity;
@@ -12,11 +17,11 @@ interface Unwritten {
 }
 
 interface UnwrittenCard extends Unwritten {
+  readonly identity: CardIdentity;
   readonly keys: readonly string[];
   readonly content: string | readonly ContentBlock[];
   readonly deliverAs: CardDelivery;
   readonly dispatchMessageId: string | undefined;
-  readonly taskEventId: string | undefined;
   readonly handedAt: number | undefined;
 }
 
@@ -45,9 +50,8 @@ export interface UnwrittenFramesHost {
   handCard(
     content: string | readonly ContentBlock[],
     deliverAs: CardDelivery,
-    identity: DedupeIdentity | undefined,
-    dispatchMessageId: string | undefined,
-    taskEventId?: string
+    identity: CardIdentity | undefined,
+    dispatchMessageId: string | undefined
   ): void;
   cardNotShown(sessionID: string, identity: DedupeIdentity | undefined): void;
   handNotice(content: string): void;
@@ -86,10 +90,9 @@ export class UnwrittenFrames {
     session: string,
     content: string | readonly ContentBlock[],
     deliverAs: CardDelivery,
-    identity: DedupeIdentity | undefined,
+    identity: CardIdentity | undefined,
     claim: DeliveryClaim | undefined,
-    dispatchMessageId?: string,
-    taskEventId?: string
+    dispatchMessageId?: string
   ): "queued" | "shown" | "closed" {
     if (!this.#host.hostIsOn(session)) {
       this.#host.cardNotShown(session, identity);
@@ -109,7 +112,6 @@ export class UnwrittenFrames {
             content,
             deliverAs,
             dispatchMessageId,
-            taskEventId,
             handedAt: hand ? this.#moments : undefined,
           };
     if (card !== undefined) this.#awaitWrite(card);
@@ -118,7 +120,7 @@ export class UnwrittenFrames {
       return "queued";
     }
     try {
-      this.#host.handCard(content, deliverAs, identity, dispatchMessageId, taskEventId);
+      this.#host.handCard(content, deliverAs, identity, dispatchMessageId);
     } catch (error) {
       if (card !== undefined) this.#stopAwaitingWrite(card);
       claim?.release();
@@ -257,7 +259,7 @@ export class UnwrittenFrames {
       const again: UnwrittenCard = { ...card, handedAt: this.#moments };
       this.#awaitWrite(again);
       try {
-        this.#host.handCard(card.content, card.deliverAs, card.identity, card.dispatchMessageId, card.taskEventId);
+        this.#host.handCard(card.content, card.deliverAs, card.identity, card.dispatchMessageId);
       } catch (error) {
         this.#stopAwaitingWrite(again);
         this.#awaitWrite(card);

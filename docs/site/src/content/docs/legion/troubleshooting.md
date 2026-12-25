@@ -37,16 +37,15 @@ A read answers for the inputs it compared; when the inputs a task needs change, 
 
 State and issue records list each wait's id, task, attempt, claim, text and wake time.
 `legion state --json` includes those facts under the issue's `waits`.
-An ordinary reminder or backstop wake does not interrupt a standing wait, and the worker's plugin asks the daemon for no task while the wait stands.
+A standing wait suppresses the worker's turn-end prompt and any backstop wake for that work.
 The same session retains its wait across a daemon restart, pod release and pod update.
 New work, actual session news, the wake time, a fresh session or the run's end ends it.
 
 A declaration replaces the previous declaration on that run.
 An old news report or timer cannot cancel the replacement.
 The plugin retains failed news reports for its next turn or relaunch.
-While a news report is pending, ordinary reminders are active again.
-No words of a reply make a wait: a worker that waits without declaring one is reminded at the ordinary interval.
-A turn that ends with background work of the worker's own still running gets that reminder too, and the work's result wakes the session sooner.
+Call `declare_wait` to register a wait.
+A background job's result can start a turn of its own.
 
 ## The daemon will not start
 
@@ -852,7 +851,7 @@ round ends at its bound whether or not a turn of that role succeeds.
 
 **The daemon judges a turn's provider error from the plugin's turn-outcome report.** The daemon
 sends no prompt, so the plugin reports every turn as one that ran no prompt of the daemon's
-(`unprompted`): a task's turn, a phase reminder the plugin starts itself, an Envoy message, a
+(`unprompted`): a task's turn, a prompt the worker's plugin starts, an Envoy message, a
 background job's result. The report carries the HTTP status the provider answered and the code
 `cyber_policy` where Oh My Pi's own classifier marks the refusal as one. The report decides whether
 the claim fails and how the claim's run of provider-error turns counts the turn. It decides nothing
@@ -862,17 +861,15 @@ of the task: the turn that took it keeps it (above).
 that is none of 401, 403, 408 and 429, on a report with no code `cyber_policy` (below). A malformed
 request is the case it exists for. The claim fails at once with `why` reading `a provider error
 that cannot clear ended a turn this claim's agent ran: <cause>`, where the cause names the status,
-and so ends the plugin's reminders; the workflow decides how to handle that failure, as for any
-failed claim. The claim's own record carries that failure under the cause word `provider_error`,
+and the workflow decides how to handle that failure, as for any failed claim.
+The claim's own record carries that failure under the cause word `provider_error`,
 with the same sentence as its `detail`. Every refusal the report judges logs `supervise: a turn
 that ran no prompt of the daemon's ended in a provider error`. Any other refusal fails nothing, a
 report with the code `cyber_policy` whatever its status among them, and one whose report carries
-no status and no code; the reminders keep their pace of one every 5 minutes, and the turn counts
-in the claim's run of provider-error turns below, unless its report reaches the daemon after the
-report of a later turn that ended with no provider error: the run that refusal was part of ended
-at that later turn, so it counts in none. A report too old for the window of reports the daemon
-keeps for the claim, or of an earlier launch, is judged not at all: it fails nothing and counts in
-no run. The code comes from Oh My Pi's own classifier alone: on a build without it, pi-legion warns
+no status and no code. The turn counts in the claim's run of provider-error turns unless its
+report reaches the daemon after a later turn's clean report, which ends that run.
+A report outside the daemon's window for the claim or from an earlier launch has no effect.
+The code comes from Oh My Pi's own classifier alone: on a build without it, pi-legion warns
 and reports the refusal with no code, and the daemon judges that refusal by its status alone, so an
 uncoded 400 fails the claim as above.
 
@@ -931,8 +928,8 @@ A run of a phase worker's claim is told to the architect that owns the issue and
 controller, a run of the tree root's architect's own claim to the controller alone, and a run of a
 child's own architect's claim to the architect above that child and the controller. Nothing is held
 and nothing is stopped by that count. The notice says that a task the last of those turns took
-goes to the agent again after the ladder's wait, and that nothing else is sent again for it; the
-reminders keep their pace. The run goes back to zero three ways: at a turn of that claim that ends
+goes to the agent again after the ladder's wait, and that nothing else is sent again for it.
+The run goes back to zero three ways: at a turn of that claim that ends
 with no provider error (for a Claude Code claim, the bridge numbers each turn's report by when the
 provider answered its last own step: such a turn's clean report ends the run only if no report of
 a later turn reached the daemon before it), at a compaction of
@@ -1594,28 +1591,24 @@ The list comes from the daemon's record, so a listed pull request is not proof t
 
 The issue stands in its phase, its worker does nothing, and the daemon's record of it reads like a healthy one.
 The claim is up and the state shows the tree at work.
-The daemon sends no task to such a worker on its own because it is silent, and it writes no notice about it.
-The worker's own plugin asks the daemon for the task instead, and the project's controller reads the issue in the `silent` list of its periodic tick.
+The daemon does not send a task because of silence.
+The project's controller reads the issue in the `silent` list of its periodic tick.
 
-While its phase is open, a phase worker's plugin keeps a reminder timer: five minutes after a turn that did not complete the phase (`LEGION_STALL_REMINDER_MS`), and two minutes after a resume (`LEGION_STALL_RESUME_MS`).
-When the timer comes due between turns, the plugin asks for the claim's current task (`POST /legion/v1/claims/task`), for a phase worker and an architect alike and whatever the owed answer (`POST /legion/v1/claims/owed`) says, unless a wait the worker declared stands.
-The daemon answers from its record: the task delivery the claim holds that no turn has confirmed, or else the phase's resume task (`Engine.ResumeTask`).
-The reminder carries that task, so a delivery that never reached a turn is recovered without a new attempt.
-While a wait the worker declared stands, the plugin asks for no task, and the daemon answers none before the wait's time ([A worker has declared a wait](#a-worker-has-declared-a-wait)).
+The worker's plugin checks whether its current work needs a report when it observes a turn end.
+See the [Oh My Pi worker guide](https://github.com/cybermonklabs/legion/blob/main/packages/pi-legion/README.md) or the [Claude Code worker guide](https://github.com/cybermonklabs/legion/blob/main/packages/claude-envoy/README.md#legion-phase-workers) for the prompt and the notice to the architect.
 
 So for a worker that stays quiet, check three things:
 
-- The worker's session: each reminder shows in it, with the task the daemon answered.
+- The worker's session: check how its last turn ended and whether the daemon has its report or a [standing wait](#a-worker-has-declared-a-wait).
 - The claim's plugin contract, `pluginContract` on `legion claims list` and in `legion state --json`.
-  A plugin built before the daemon API contract entry that adds `POST /legion/v1/claims/task` does not ask.
+  A plugin below the `envoy-task-delivery` contract cannot take a task that requires that contract.
   The daemon relaunches such a session onto its own plugin with the work the session owes: a task the workflow's start builder queues for a phase worker's step, and the boot's owner step for an architect, names that entry as its floor, so its send relaunches a session registered below the floor with that task (a task queued elsewhere, at a wait's due time, by a wake or by a released pod's resume, carries no floor), and at each boot a live claim registered below the floor that holds an open step and runs no turn is given its recorded task the same way ([Contract discipline](https://github.com/cybermonklabs/legion/blob/main/docs/kubernetes/contract-discipline.md#contract-discipline)).
   The floor refuses no registration: the task alone waits for a process on a plugin that meets its floor.
   The stale-plugin rule still refuses, as before, the registration of a session whose launch installs a plugin other than the daemon's.
 - The controller's tick: its `silent` list names the worker by the rule below.
 
-The tick's rule is this: the claim's process is up and between turns, it holds no task and no start of the daemon's is queued for it, its session's last report names no background work and no reminder due later, and its agent's last recorded step is older than `worker_silence_minutes`.
-That bound is 30 minutes by default, and the configuration refuses a value under 6 minutes when it loads, which leaves room for the plugin's 5-minute reminder before the tick lists a worker.
-A plugin that runs reports each reminder it arms, which explains the quiet until that reminder is due, so a worker the list names is most often one whose plugin's timer stopped: a dead or hung process, or a plugin that does not ask.
+The tick's rule is this: the claim's process is up and between turns, it holds no task and no start of the daemon's is queued for it, its session's last report names no background work, and its agent's last recorded step is older than `worker_silence_minutes`.
+That bound is 30 minutes by default, and the configuration refuses a value under 6 minutes when it loads.
 The same rule and bound decide which workers the stalled-tree measure behind `stalled_tree_notice_hours` counts as no work under way, and the backstop of a released pod's architect reads the bound too ([An acceptance waits and its architect says nothing](#an-acceptance-waits-and-its-architect-says-nothing)).
 Neither the list nor the measure sends the worker anything.
 
@@ -1628,11 +1621,11 @@ Under your own suspension, the daemon refuses the controller's `fresh_session` w
 
 A worker whose process comes back is given its phase's task at its ready, unless a rule says it needs none.
 The daemon then logs `workflow: a ready phase worker is given no phase task`, with `reason` naming that rule.
-One reason is `this session completed the assignment`: the session the worker resumed already ran its phase task to its end, so the daemon sends nothing, and the worker's plugin reminds it of the owed phase 2 minutes after the resume (`LEGION_STALL_RESUME_MS`).
+One reason is `this session completed the assignment`: the session the worker resumed already ran its phase task to its end, so the daemon sends nothing.
 Another is `the claim holds work of the phase`: the claim still holds a task, and its send delivers that task.
 
 The tick measures silence from the claim's last recorded step and its session's last report.
-A daemon that was itself down for longer than the bound comes back with every live worker's last step old, and its tick can name a worker until that worker's plugin reports its next reminder; the list sends nothing and stops nothing.
+A daemon that was itself down for longer than the bound comes back with every live worker's last step old, so its tick can name workers that were quiet during the outage.
 
 A merged issue's merger is never named silent.
 The merge ends the merger's work, and the issue then stands in `verifying`, which no role works, until its checks pass, which can take days, so the tick reads the issue's pull request and names no merger whose pull request the record holds as merged, as the daemon's own resume paths do.
@@ -1655,16 +1648,13 @@ The acceptance is the step of the issue's own architect, never of an architect a
 The move into `accepting` tells it the step once, beside the reviewer's `phase-finished`, and so does a parent's return from `awaiting_children` to its acceptance.
 
 One notice can reach no turn: it can be dropped, refused by the listener, or reach an agent that died, or reach a pod the idle release then took.
-The architect's own plugin recovers such a step: two minutes after its session starts and five minutes after each turn ends, where no turn has come since, it asks the daemon for the architect's task (`POST /legion/v1/claims/task`), and while the architect owes the step of an open acceptance the daemon answers that step, which the plugin hands the architect.
 The daemon tells no step again because the architect is silent.
 It tells the step again itself, with one more `owner-step`, while the run of the acceptance is open, no `owner-step` of that run waits to go, and the architect holds no task of that run that no turn has confirmed (the boot's owner step for an architect on an older plugin, held for its relaunch), only:
 
 - after each catch-up the architect gets, where the last `owner-step` of the run did not reach the session the architect runs in: the catch-up after a launch, the launch after the operator's retry and the daemon's own restart of a failed architect among them, and the catch-up of a hand-over of a person's decision kept for the tree;
-- when the backstop of the architect's released pod fires, since no plugin runs in a released pod to ask: the release of the pod while the acceptance waits arms that backstop, as it arms a phase worker's, and the fire tells the step and wakes the architect where it is silent past `worker_silence_minutes` since the latest of its last step, the start of the run and the end of the run's last `owner-step` (the moment its row left the queue, told or not), and arms the backstop again for the end of that bound where it is not;
+- when the backstop of the architect's released pod fires: the release of the pod while the acceptance waits arms that backstop, as it arms a phase worker's, and the fire tells the step and wakes the architect where it is silent past `worker_silence_minutes` since the latest of its last step, the start of the run and the end of the run's last `owner-step` (the moment its row left the queue, told or not), and arms the backstop again for the end of that bound where it is not;
 - at each boot, after the boot's fact, for an acceptance a release before left with no owner at work: a run it started under the architect above, or an owner it left failed. The daemon runs that repair at every boot, where it releases pods and where it does not (tmux, or `idle_minutes: 0`), and tries it again until it lands; a later boot finds nothing more to repair. Where the daemon releases pods, the first wake tick after the boot also arms the backstop of an owner that a release before released with none.
 
-The architect's plugin asks again at `reminderMs` (5 minutes) when it finds no task recorded, for as long as the architect is between turns, so an acceptance that opens after that timer asked is still sent its step.
-This request does not repeat a pending Envoy card while that card's take deadline stands.
 Each telling again writes one line to the daemon's log, `workflow: the owner of an acceptance that no turn heard is told it again`, with the issue, the run and the path that told it.
 If an architect's `pluginContract` is below `envoy-task-delivery`, the daemon holds the pending task and can relaunch the session with a compatible plugin, as for a phase worker ([A worker that stopped taking turns](#a-worker-that-stopped-taking-turns)).
 
@@ -2365,8 +2355,7 @@ These arrive as comments on the Dispatch issue:
   is counted and the completion's key stays unspent. The refusal names the role, the task, the issue and the
   step the task stands at, and tells the worker to end the turn without completing, in the same
   words the `legion` tool's description gives for the code; the daemon sends any next task
-  itself. The owed answer tells the claim of a plan's task it owes nothing, so
-  no reminder asks for the completion again.
+  itself. The owed answer says that claim owes no work on the step it tried to report.
 
 The per-issue read, merge-state ladder, base's batch and conflict confirm follow a newer open
 head from GitHub before judging its merge state.

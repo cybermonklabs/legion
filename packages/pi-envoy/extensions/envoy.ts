@@ -219,6 +219,7 @@ import {
   type DispatchMessageCardDetails,
   modelReference,
 } from "@legion/pi-shared/agent-stream";
+import { forgetEnvoyCardInputs, rememberEnvoyCardInput } from "@legion/pi-shared/card-input";
 import { isHandoffPrompt, isSideTurn } from "@legion/pi-shared/context-request";
 import {
   liveContext,
@@ -277,7 +278,12 @@ import {
   type SessionIdentityContext,
   subagentSessionCheck,
 } from "@legion/pi-shared/subagent-session";
-import { forgetTaskInputs, takeTaskInput, taskCardDeliveryID } from "@legion/pi-shared/task-input";
+import {
+  daemonCardKey,
+  forgetTaskInputs,
+  takeTaskInput,
+  taskCardDeliveryID,
+} from "@legion/pi-shared/task-input";
 import { toolFailure, toolSuccess } from "@legion/pi-shared/tool-result";
 import * as omp from "@oh-my-pi/pi-coding-agent";
 import type { UserInputBuiltinCommand } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/send-user-input-handler";
@@ -288,13 +294,7 @@ import { name as packageName, version as packageVersion } from "../package.json"
   type: "json",
 };
 import { CARD_DELIVERED_ENTRY, CardAges, readCardTimesAhead } from "../src/card-age";
-import {
-  CardWake,
-  cardWakeRecord,
-  type EnvoyCardMarker,
-  STARTUP_TURN_CAP_MS,
-  startupTurnCap,
-} from "../src/card-wake";
+import { CardWake, cardWakeRecord, STARTUP_TURN_CAP_MS, startupTurnCap } from "../src/card-wake";
 import { declareNoCarry } from "../src/carry-rules";
 import { controllerInbound } from "../src/controller-inbound";
 import {
@@ -398,7 +398,7 @@ import {
   shellCommandWithheldReport,
 } from "../src/typed-shell";
 import { MESSAGE_TAKEN_ENTRY, messageTaken } from "../src/untaken-messages";
-import { type CardDelivery, UnwrittenFrames } from "../src/unwritten-frames";
+import { type CardDelivery, type CardIdentity, UnwrittenFrames } from "../src/unwritten-frames";
 import { registerEnvoyMessageRenderer } from "./envoy-message-renderer";
 import { registerEnvoyWhoamiCommand } from "./envoy-whoami-command";
 
@@ -1112,6 +1112,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     if (previousSessionID !== sessionID) {
       forgetShownPictures(previousSessionID);
       forgetTaskInputs(previousSessionID);
+      forgetEnvoyCardInputs(previousSessionID);
       if (notedSessionIDs.delete(previousSessionID)) forgetInjectedUserTurns(previousSessionID);
       typedPictures.dropOtherSessions(sessionID);
       unwritten.releaseOtherSessions(sessionID);
@@ -1358,37 +1359,42 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   const handCard = (
     content: string | readonly ContentBlock[],
     deliverAs: CardDelivery,
-    identity: DedupeIdentity | undefined,
-    dispatchMessageId: string | undefined,
-    taskEventId?: string
+    identity: CardIdentity | undefined,
+    dispatchMessageId: string | undefined
   ): void => {
     const known = {
       ...(identity === undefined ? {} : ledgerIdentity(identity)),
-      ...(taskEventId === undefined ? {} : { legionTaskEventId: taskEventId }),
+      ...(identity?.task === undefined || identity.event_id === undefined
+        ? {}
+        : { legionTaskEventId: identity.event_id }),
       ...(dispatchMessageId === undefined
         ? {}
         : ({ dispatchMessageId } satisfies DispatchMessageCardDetails)),
     };
-    if (deliverAs === "inert") {
+    const { details, ...options } =
+      deliverAs === "inert"
+        ? ({ details: { handOver: "inert" }, deliverAs: "steer", triggerTurn: false } as const)
+        : cardWake.deliveryFor(deliverAs === "aside", activeSessionContext);
+    const session = hostSessionID();
+    const newTask = identity?.task?.first === true;
+    const discardInput =
+      identity?.event_id !== undefined &&
+      (newTask || identity.waitNewsKey !== undefined) &&
+      legionManaged(session)
+        ? rememberEnvoyCardInput(session, identity.event_id, {
+            newTask,
+            waitNewsKey: identity.waitNewsKey,
+          })
+        : undefined;
+    try {
       void pi.sendMessage(
-        {
-          customType: "envoy-message",
-          content,
-          display: true,
-          details: { ...known, handOver: "inert" } satisfies Pick<EnvoyCardMarker, "handOver">,
-        },
-        { deliverAs: "steer", triggerTurn: false }
+        { customType: "envoy-message", content, display: true, details: { ...known, ...details } },
+        options
       );
-      return;
+    } catch (error) {
+      discardInput?.();
+      throw error;
     }
-    const { details, ...options } = cardWake.deliveryFor(
-      deliverAs === "aside",
-      activeSessionContext
-    );
-    void pi.sendMessage(
-      { customType: "envoy-message", content, display: true, details: { ...known, ...details } },
-      options
-    );
   };
 
   const hostSettled = (): boolean => {
@@ -2837,12 +2843,13 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             return;
           }
           const destination = cardSession();
-          const releaseTask =
-            taskID === undefined ? undefined : takeTaskInput(destination, taskID, "envoy", envelope);
-          if (taskID !== undefined && releaseTask === undefined) {
+          const task =
+            taskID === undefined ? undefined : takeTaskInput(destination, taskID, envelope);
+          if (taskID !== undefined && task === undefined) {
             await taken();
             return;
           }
+          const waitNewsKey = envelope === undefined ? undefined : daemonCardKey(envelope);
           let acceptedByHost: boolean;
           try {
             acceptedByHost =
@@ -2850,17 +2857,22 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
                 destination,
                 card.content,
                 rendered.delivery?.mode === "aside" ? "aside" : "card",
-                identity,
+                identity === undefined
+                  ? identity
+                  : {
+                      ...identity,
+                      ...(task === undefined ? {} : { task: { first: task.first } }),
+                      ...(waitNewsKey === undefined ? {} : { waitNewsKey }),
+                    },
                 claim,
-                deliveredMessage,
-                taskID === undefined ? undefined : identity?.event_id
+                deliveredMessage
               ) !== "closed";
           } catch (error) {
-            releaseTask?.();
+            task?.release();
             throw error;
           }
           if (acceptedByHost) markPicturesShown(shownPictures(destination), card.shown);
-          else releaseTask?.();
+          else task?.release();
         } else {
           const { turn } = accepted;
           if (input?.cancellation.signal.aborted) return;
@@ -6463,9 +6475,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       restoredAgentStreams.clear();
       forgetShownPictures(sessionID);
       forgetTaskInputs(sessionID);
+      forgetEnvoyCardInputs(sessionID);
       if (liveSessionID !== sessionID) {
         forgetShownPictures(liveSessionID);
         forgetTaskInputs(liveSessionID);
+        forgetEnvoyCardInputs(liveSessionID);
       }
       if (publishedInterface !== undefined && hostSessionID() === "") {
         const bound = publishedInterface.roleClaim.instances.indexOf(claimInstance);

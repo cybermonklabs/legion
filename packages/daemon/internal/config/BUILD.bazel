@@ -159,7 +159,6 @@ go_test(
         "//packages/daemon/internal/redact",
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/shimwire",
-        "//packages/daemon/internal/testgolden",
         "//packages/daemon/internal/testlog",
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/workspace",

@@ -3,6 +3,7 @@ import {
   MOD_ROUTE_EVENTS,
   MOD_ROUTE_REQUESTS,
   MOD_ROUTE_RESULTS,
+  MOD_ROUTE_STEP_WORK,
   MOD_URL_BASE,
   type ModCallArguments,
   type ModCallName,
@@ -10,6 +11,7 @@ import {
   type ModEvent,
   type ModRequest,
   type ModResultValue,
+  type ModStepWorkBody,
 } from "../hooks/mod-protocol"
 
 export interface ModCall {
@@ -25,6 +27,7 @@ export interface FakeMod {
   readonly calls: readonly ModCall[]
   madeOf<N extends ModCallName>(call: N): readonly ModCallArguments[N][]
   send(event: ModEvent): Promise<void>
+  workAtStepStart(): Promise<string | undefined>
   stop(): Promise<void>
 }
 
@@ -230,6 +233,10 @@ export async function startFakeMod(
     madeOf: <N extends ModCallName>(call: N): readonly ModCallArguments[N][] =>
       calls.filter((made) => made.call === call).map((made) => made.args as ModCallArguments[N]),
     send: sendUntilExit,
+    async workAtStepStart() {
+      const answer = (await post(MOD_ROUTE_STEP_WORK, {})) as ModStepWorkBody
+      return answer.workId
+    },
     async stop() {
       stopped = true
     },

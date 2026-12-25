@@ -1010,12 +1010,13 @@ var publisherLanes = []string{bus.DispatchTopicPrefix, contracts.GithubTopicPref
 
 const legionTaskSource = "legion-task"
 const legionTaskDedupePrefix = legionTaskSource + ":"
+const legionDaemonSource = "legion-daemon"
 
 var publisherSources = map[string]string{
-	"dispatch":       "Dispatch",
-	"github":         "the listener that receives GitHub's webhook",
-	"legion-daemon":  "a Legion daemon, on its own NATS connection,",
-	legionTaskSource: "the listener that verifies the Legion daemon's task publish",
+	"dispatch":         "Dispatch",
+	"github":           "the listener that receives GitHub's webhook",
+	legionDaemonSource: "a Legion daemon, on its own NATS connection or as the listener stamps its update ask,",
+	legionTaskSource:   "the listener that verifies the Legion daemon's task publish",
 }
 
 func publisherSourceRefusal(source string) string {
@@ -1049,6 +1050,15 @@ func stampLegionTask(r *http.Request, request *listenerwire.PublishRequest, role
 	if daemonSendsAsItself(r, *item) {
 		item.Source = legionTaskSource
 		item.DedupeKey = legionTaskDedupePrefix + item.DedupeKey
+	}
+}
+
+func stampUpdateAsk(r *http.Request, request *listenerwire.PublishRequest, role string, item *contracts.Envelope) {
+	if request.Source != "" || request.SourceSession != "" || !strings.HasPrefix(item.DedupeKey, listenerwire.UpdateAskKeyPrefix) {
+		return
+	}
+	if daemon := daemonTaskSession(r, role); daemon != "" {
+		item.Source, item.SourceSession = legionDaemonSource, daemon
 	}
 }
 
@@ -1197,6 +1207,7 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 				return
 			}
 			stampLegionTask(r, &request, lane, &item)
+			stampUpdateAsk(r, &request, lane, &item)
 		}
 		budget, cancelBudget := d.clk().WithDeadline(r.Context(), arrived.Add(listenerSendRequestBudget))
 		defer cancelBudget()

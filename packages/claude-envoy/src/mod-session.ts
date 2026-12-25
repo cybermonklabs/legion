@@ -17,7 +17,7 @@ import {
 } from "../hooks/mod-protocol"
 import { rememberBounded } from "./bounded-set"
 import { claudeCommandOutput, claudeEchoedCommandLine } from "./claude-rows"
-import type { ModLink } from "./mod-link"
+import type { ModLink, ModRequestOptions } from "./mod-link"
 import type { TmuxPaneInput } from "./session-title"
 
 const COMPOSER_TIMEOUT_MS = 3_000
@@ -56,12 +56,15 @@ export interface ModSession extends ModStopSession {
   runsCommandRow(row: string): boolean
   runsUnreadPrompt(row: string): boolean
   appendedRow(row: string): boolean
-  show(card: {
-    readonly text: string
-    readonly content: readonly ModContentBlock[]
-    readonly eventId?: string
-    readonly dispatchMessageId?: string
-  }): Promise<void>
+  show(
+    card: {
+      readonly text: string
+      readonly content: readonly ModContentBlock[]
+      readonly eventId?: string
+      readonly dispatchMessageId?: string
+    },
+    options?: Pick<ModRequestOptions, "waitForSentResult">,
+  ): Promise<void>
   deliver(input: {
     readonly text: string
     readonly messageId: string
@@ -273,11 +276,12 @@ export function modSession(options: ModSessionOptions): ModSession {
     message: ModUnreadMessage,
     content: readonly ModContentBlock[],
     eventId: string | undefined,
+    requestOptions?: Pick<ModRequestOptions, "waitForSentResult">,
   ): Promise<ModCallResults["session.message"]> =>
     await link.request(
       "session.message",
       { content, message, ...(eventId === undefined ? {} : { eventId }) },
-      { timeoutMs: showMs },
+      { timeoutMs: showMs, ...requestOptions },
     )
 
   return {
@@ -331,11 +335,12 @@ export function modSession(options: ModSessionOptions): ModSession {
         rememberBounded(claimedUnreadPrompts, event.uuid, CLAIMED_ROWS_MAX)
       }
     },
-    async show({ text, content, eventId, dispatchMessageId }) {
+    async show({ text, content, eventId, dispatchMessageId }, requestOptions) {
       const answer = await written(
         { kind: "card", text, ...(dispatchMessageId === undefined ? {} : { dispatchMessageId }) },
         content,
         eventId,
+        requestOptions,
       )
       if (answer.deny !== undefined) throw new Error(`the session refused the card: ${answer.deny}`)
     },

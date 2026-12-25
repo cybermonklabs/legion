@@ -36,6 +36,7 @@ import {
   MOD_ROUTE_HEALTH,
   MOD_ROUTE_REQUESTS,
   MOD_ROUTE_RESULTS,
+  MOD_ROUTE_STEP_WORK,
   MOD_STATUS_TAKEN,
   MOD_URL_BASE,
   type ModAppendDoor,
@@ -91,11 +92,17 @@ interface ModHost extends WriterHost {
   readonly listConfig: () => Promise<ConfigRow[]>
 }
 
+interface ResponseStep {
+  readonly turnId: string
+  responseId?: string
+  workId?: string
+}
+
 interface SessionLink {
   readonly begin: (host: ModHost, interactive: boolean) => Promise<void>
   readonly send: (event: ModEvent) => void
   readonly turnStarted: (turnId: string) => void
-  readonly turnEnded: (turnId: string, reason: ModTurnReason) => Promise<void>
+  readonly turnEnded: (turnId: string, reason: ModTurnReason, answer: string) => Promise<void>
   readonly composerPrompt: (
     input: PromptSubmitInput,
     next: (input: PromptSubmitInput) => Promise<PromptSubmitResult>,
@@ -104,13 +111,17 @@ interface SessionLink {
     input: CommandRunInput,
     next: (input: CommandRunInput) => Promise<CommandRunResult>,
   ) => Promise<CommandRunResult>
-  readonly stepRequested: () => void
-  readonly row: (row: {
-    readonly uuid: string
-    readonly door: ModAppendDoor
-    readonly origin: ModAppendOrigin
-    readonly message: ModAppendMessage
-  }) => void
+  readonly stepRequested: (turnId: string) => Promise<void>
+  readonly responseStep: () => ResponseStep | undefined
+  readonly row: (
+    row: {
+      readonly uuid: string
+      readonly door: ModAppendDoor
+      readonly origin: ModAppendOrigin
+      readonly message: ModAppendMessage
+    },
+    step?: ResponseStep,
+  ) => void
   readonly followSessionId: () => Promise<void>
   readonly effortNow: () => ModEffort | null
 }
@@ -165,6 +176,7 @@ function createLink(): SessionLink {
   let host: ModHost | undefined
   let socketPath: string | undefined
   let connected = false
+  let readsStepWork = false
   let finished = false
   let started = false
   let isInteractive = false
@@ -173,8 +185,11 @@ function createLink(): SessionLink {
   let submitting: string | undefined
   const personWrites = new Set<Promise<unknown>>()
   let currentSessionId: string | undefined
+  let responseStep: ResponseStep | undefined
   let effort: ModEffort | null = null
   const queued: ModEvent[] = []
+  const undeliveredResults: ModResult[] = []
+  let retryingResults = false
   let wakeEvents: (() => void) | undefined
   let connecting: Promise<boolean> | undefined
 
@@ -202,6 +217,7 @@ function createLink(): SessionLink {
         finished = true
         connected = false
         queued.length = 0
+        undeliveredResults.length = 0
         wakeEvents?.()
         return undefined
       }
@@ -221,6 +237,7 @@ function createLink(): SessionLink {
       return false
     }
     if (typeof body !== "object" || body === null || !("link" in body)) return false
+    readsStepWork = "stepWork" in body && body.stepWork === true
     return body.link === MOD_HEALTH_MARKER
   }
 
@@ -243,6 +260,7 @@ function createLink(): SessionLink {
       if (!ready) {
         finished = true
         queued.length = 0
+        undeliveredResults.length = 0
         wakeEvents?.()
       }
       return ready
@@ -562,6 +580,24 @@ function createLink(): SessionLink {
     }
   }
 
+  const postResults = (results: readonly ModResult[]): Promise<string | undefined> => {
+    const body = { results } satisfies ModResultsBody
+    return fetch(MOD_ROUTE_RESULTS, JSON.stringify(body))
+  }
+
+  const retryResults = async (): Promise<void> => {
+    if (retryingResults || undeliveredResults.length === 0) return
+    retryingResults = true
+    const results = undeliveredResults.splice(0)
+    try {
+      if ((await postResults(results)) === undefined && !finished) {
+        undeliveredResults.unshift(...results)
+      }
+    } finally {
+      retryingResults = false
+    }
+  }
+
   const answer = async (request: ModRequest): Promise<void> => {
     let result: ModResult
     try {
@@ -570,14 +606,16 @@ function createLink(): SessionLink {
     } catch (error) {
       result = { id: request.id, ok: false, error: errorText(error) }
     }
-    const body = { results: [result] } satisfies ModResultsBody
-    await fetch(MOD_ROUTE_RESULTS, JSON.stringify(body))
+    if ((await postResults([result])) === undefined && !finished) {
+      undeliveredResults.push(result)
+    }
   }
 
   const pump = async (): Promise<void> => {
     while (!finished) {
       if (!connected && !(await connect())) return
       if (finished) return
+      void retryResults().catch(() => undefined)
       const pollStartedAt = Date.now()
       const text = await fetch(MOD_ROUTE_REQUESTS, "{}")
       if (text === undefined) {
@@ -610,6 +648,7 @@ function createLink(): SessionLink {
       }
       if (id !== currentSessionId) {
         currentSessionId = id
+        responseStep = undefined
         send({ kind: "session-id", sessionId: id })
         return
       }
@@ -649,27 +688,46 @@ function createLink(): SessionLink {
   }
 
   const turnStarted = (turnId: string): void => {
+    responseStep = undefined
     writer.turnStarted(turnId)
     send({ kind: "turn-start", turnId })
   }
 
-  const turnEnded = async (turnId: string, reason: ModTurnReason): Promise<void> => {
+  const turnEnded = async (
+    turnId: string,
+    reason: ModTurnReason,
+    answer: string,
+  ): Promise<void> => {
+    const step = responseStep?.turnId === turnId ? responseStep : undefined
+    if (step !== undefined) responseStep = undefined
+    const response =
+      reason === "answer" && step?.responseId !== undefined
+        ? {
+            id: step.responseId,
+            text: answer,
+            ...(step.workId === undefined ? {} : { workId: step.workId }),
+          }
+        : undefined
     const stop = await writer.turnEnded(turnId, reason)
     send({
       kind: "turn-complete",
       turnId,
       stopReason: reason,
+      ...(response === undefined ? {} : { response }),
       ...(stop === undefined ? {} : { stop }),
     })
     writer.pointAtTurnEnd(turnId)
   }
 
-  const row = (arrived: {
-    readonly uuid: string
-    readonly door: ModAppendDoor
-    readonly origin: ModAppendOrigin
-    readonly message: ModAppendMessage
-  }): void => {
+  const row: SessionLink["row"] = (arrived, step) => {
+    if (
+      step !== undefined &&
+      arrived.door === "response" &&
+      arrived.message.type === "assistant" &&
+      arrived.message.isMeta !== true
+    ) {
+      step.responseId = arrived.uuid
+    }
     const armed = composer
     const recovery = armed?.recovery
     const [block] = arrived.message.content
@@ -723,7 +781,30 @@ function createLink(): SessionLink {
     turnEnded,
     composerPrompt,
     composerCommand,
-    stepRequested: writer.stepRequested,
+    responseStep: () => responseStep,
+    async stepRequested(turnId) {
+      writer.stepRequested()
+      if (writer.turn() !== turnId) return
+      const step: ResponseStep = { turnId }
+      responseStep = step
+      if (!connected || !readsStepWork) return
+      const text = await fetch(MOD_ROUTE_STEP_WORK, "{}")
+      if (text === undefined) return
+      let body: unknown
+      try {
+        body = JSON.parse(text)
+      } catch {
+        return
+      }
+      if (
+        typeof body === "object" &&
+        body !== null &&
+        "workId" in body &&
+        typeof body.workId === "string"
+      ) {
+        step.workId = body.workId
+      }
+    },
     row,
     followSessionId,
     effortNow: (): ModEffort | null => effort,
@@ -776,10 +857,14 @@ function ofSubagent(e: { readonly agentId?: string }): boolean {
 
 const appended: SessionAppendHook = async (_, e, next) => {
   if (!ofSubagent(e) && isWatchedDoor(e.door)) {
-    if (e.door === "prompt" && e.origin.kind === "composer") {
+    if (e.door === "response" || (e.door === "prompt" && e.origin.kind === "composer")) {
+      const step = e.door === "response" ? link.responseStep() : undefined
       const stored = await next(e)
       if (stored.deny === undefined) {
-        link.row({ uuid: stored.uuid, door: e.door, origin: e.origin, message: stored.message })
+        link.row(
+          { uuid: stored.uuid, door: e.door, origin: e.origin, message: stored.message },
+          step,
+        )
       }
       return stored
     }
@@ -835,7 +920,7 @@ export function register(on: On): void {
 
   on("turn.complete", async (_, e, next) => {
     if (ofSubagent(e)) return await next(e)
-    await link.turnEnded(e.turnId, e.reason)
+    await link.turnEnded(e.turnId, e.reason, e.answer)
     return await next(e)
   })
 
@@ -868,7 +953,7 @@ export function register(on: On): void {
         ...(stopReason === undefined ? {} : { stopReason }),
       })
     }
-    link.stepRequested()
+    await link.stepRequested(e.turnId)
     const stream = next(request)
     let snapshotAt = 0
     for await (const chunk of stream) {

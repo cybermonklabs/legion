@@ -145,9 +145,8 @@ func TestTheIdleViewJudgesADeclaredWaitOnItsIssueTreeAndSession(t *testing.T) {
 	if read.WaitStanding {
 		t.Fatal("the idle view retained a wait declared by the replaced session")
 	}
-	if decision.Hold != workflow.IdleHoldReminder {
-		t.Fatalf("the fresh session's pod is held by %s, want %s: the old session's wait no longer suppresses its reminder",
-			decision.Hold, workflow.IdleHoldReminder)
+	if !decision.Release {
+		t.Fatalf("the fresh session's pod is held by %s, want released despite the past-due reminder", decision.Hold)
 	}
 }
 

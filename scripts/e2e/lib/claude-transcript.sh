@@ -1,6 +1,5 @@
 # shellcheck shell=bash disable=SC2154,SC2034 # the variables below are the caller's (listed below)
 
-stall_reminder_needle="This reminder repeats at the end of every turn"
 claude_entries() {
   transcript_since "$1" | jq -R -r '
     fromjson?
@@ -15,19 +14,18 @@ reminded_or_completed() { stop_hook_reminded "$1" || handoff_recorded; }
 stop_hook_reminded() {
   local entries
   entries=$(claude_entries "$1") || return 1
-  awk -v needle="$stall_reminder_needle" \
-    'index($0, "Stop hook feedback") && index($0, needle) { found = 1 } END { exit !found }' <<<"$entries"
+  awk '/^user .*Stop hook feedback/ { found = 1 } END { exit !found }' <<<"$entries"
 }
 reminded_turn_continued() {
   local entries
   entries=$(claude_entries "$1") || return 1
-  awk -v needle="$stall_reminder_needle" '
-    index($0, "Stop hook feedback") && index($0, needle) { reminded = 1; next }
-    reminded && $0 == "assistant" { continued = 1 }
-    END { exit !continued }' <<<"$entries"
+  awk '
+    /^user .*Stop hook feedback/ { prompted++; next }
+    prompted && $0 == "assistant" { continued = 1 }
+    END { exit !(prompted == 1 && continued) }' <<<"$entries"
 }
 report_stall_entries() {
-  note "the implementer's transcript since the stall instruction: $(claude_entries "$stall_offset" | cut -c1-200 | tr '\n' '|')"
+  note "the implementer's start transcript: $(claude_entries 0 | cut -c1-200 | tr '\n' '|')"
 }
 legion_handoff_in() {
   transcript_since 0 | jq -R -s -e '

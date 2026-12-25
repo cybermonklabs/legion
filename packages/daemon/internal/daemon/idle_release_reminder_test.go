@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -57,73 +56,38 @@ func TestIdleOfAClaimThatOwesNothingArmsNoBackstopForItsRole(t *testing.T) {
 
 func TestIdleOfAClaimThatOwesNothingHoldsNoPodForAPastDueReminder(t *testing.T) {
 	t.Parallel()
-	t.Run("its role's completion is recorded", func(t *testing.T) {
-		rig := newIdleWakeRig(t, nil, idleRigOwesNothing)
-		issue := rig.issue(idleRigOwesNothing)
-		rig.awaitStartTask(issue)
-		rig.awaitReported(rig.token(issue), "")
-		rig.recordCompletion(issue)
-		token := rig.token(issue)
+	for _, c := range []struct {
+		name      string
+		completed bool
+	}{
+		{name: "its role's completion is recorded", completed: true},
+		{name: "its role still owes its phase", completed: false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			rig := newIdleWakeRig(t, nil, idleRigOwesNothing)
+			issue := rig.issue(idleRigOwesNothing)
+			rig.awaitStartTask(issue)
+			rig.awaitReported(rig.token(issue), "")
+			if c.completed {
+				rig.recordCompletion(issue)
+			}
+			token := rig.token(issue)
 
-		var quieted time.Time
-		idleRigEventually(t, "the pod of "+issue.key+" released", func() bool {
-			if time.Since(quieted) > 2*time.Second {
-				quieted = time.Now()
-				rig.quietWithPastDueReminder(issue)
-			}
-			state := rig.api.claim(token)
-			return state.State == string(supervise.StateSuspended) && state.SuspendedBy == string(supervise.SuspendedByReleased) &&
-				!rig.kube.pod(issue.pod) && rig.kube.sandbox(issue.pod) == nil
-		})
-
-		records := rig.awaitReleaseRecords(issue)
-		idleRigReleaseOf(t, records, issue)
-		for _, hold := range records.Holds {
-			if hold.Issue == issue.key && hold.Reason == workflow.IdleHoldReminder.String() {
-				t.Errorf("the pod of %s was held for a reminder (%+v), want no such hold: its role's completion stands, so its claim owes nothing", issue.key, hold)
-			}
-		}
-		rig.kube.requireServed(t)
-	})
-	t.Run("the control: its role owes its phase", func(t *testing.T) {
-		rig := newIdleWakeRig(t, nil, idleRigOwesNothing)
-		issue := rig.issue(idleRigOwesNothing)
-		rig.awaitStartTask(issue)
-		rig.awaitReported(rig.token(issue), "")
-
-		ctx := context.Background()
-		st, err := testpg.OpenStore(ctx, rig.cfg.PostgresDSN)
-		if err != nil {
-			t.Fatalf("open the store to read the release records: %v", err)
-		}
-		defer st.Close()
-		var quieted time.Time
-		idleRigEventually(t, "the pod of "+issue.key+" held for a due reminder over passes of the idle tick", func() bool {
-			if time.Since(quieted) > 2*time.Second {
-				quieted = time.Now()
-				rig.quietWithPastDueReminder(issue)
-			}
-			read, err := st.PodReleaseRecords(ctx, rig.project, time.Time{})
-			if err != nil {
-				t.Fatalf("read the release records: %v", err)
-			}
-			for _, release := range read.Releases {
-				if release.Issue == issue.key {
-					t.Fatalf("a release of %s was recorded (%+v) while its claim owes its phase and its reminder is due", issue.key, release)
+			var quieted time.Time
+			idleRigEventually(t, "the pod of "+issue.key+" released", func() bool {
+				if time.Since(quieted) > 2*time.Second {
+					quieted = time.Now()
+					rig.quietWithPastDueReminder(issue)
 				}
-			}
-			for _, hold := range read.Holds {
-				if hold.Issue == issue.key && hold.Reason == workflow.IdleHoldReminder.String() && hold.Passes >= idleRigHeldPasses {
-					return true
-				}
-			}
-			return false
+				state := rig.api.claim(token)
+				return state.State == string(supervise.StateSuspended) && state.SuspendedBy == string(supervise.SuspendedByReleased) &&
+					!rig.kube.pod(issue.pod) && rig.kube.sandbox(issue.pod) == nil
+			})
+
+			idleRigReleaseOf(t, rig.awaitReleaseRecords(issue), issue)
+			rig.kube.requireServed(t)
 		})
-		if !rig.kube.pod(issue.pod) || rig.kube.sandbox(issue.pod) == nil {
-			t.Fatalf("the pod of %s is gone while its claim owes its phase and its reminder is due", issue.key)
-		}
-		rig.kube.requireServed(t)
-	})
+	}
 	t.Run("a fresh claim whose first task of the run is not yet delivered owes its phase", func(t *testing.T) {
 		r := newPauseRig(t)
 		fresh := r.claim(claim.RoleImplementer, supervise.StateIdle)
@@ -132,12 +96,16 @@ func TestIdleOfAClaimThatOwesNothingHoldsNoPodForAPastDueReminder(t *testing.T) 
 		r.putClaim(fresh)
 		r.putPhaseRow(claim.RoleImplementer, 1, false)
 		got, served := r.idleDecisionWithPastDueReminder(fresh)
-		if got.Hold != workflow.IdleHoldReminder {
-			t.Errorf("the pod of %s decided %+v (the implementer serves run %d, entry %d), want held %s: the fresh claim serves its first task's run and entry and owes its phase",
-				pauseIssue, got, served.ServingGeneration, served.ServingEntry, workflow.IdleHoldReminder)
+		if !record.PhaseOwed(served.ServingGeneration, podIssueRecord().Generation, served.ServingEntry, served.RowEntry,
+			served.RowCompleted, served.MergedInMerging) {
+			t.Errorf("the idle view of %s reads the implementer serving run %d, entry %d, want it to owe its phase: the fresh claim serves its first task's run and entry",
+				pauseIssue, served.ServingGeneration, served.ServingEntry)
+		}
+		if !got.Release {
+			t.Errorf("the pod of %s decided %+v, want released despite the past-due reminder", pauseIssue, got)
 		}
 	})
-	t.Run("a legacy base merge request does not suppress the merger's reminder", func(t *testing.T) {
+	t.Run("a legacy base merge request leaves the merger owing the merge", func(t *testing.T) {
 		r := newPauseRig(t)
 		r.standAt(phase.Merging)
 		merger := r.claim(claim.RoleMerger, supervise.StateIdle)
@@ -152,10 +120,13 @@ func TestIdleOfAClaimThatOwesNothingHoldsNoPodForAPastDueReminder(t *testing.T) 
 		if err != nil || seeded.RowsAffected() != 1 {
 			t.Fatalf("seed the legacy base merge request for %s: %s (%v)", pauseIssue, seeded, err)
 		}
-		got, _ := r.idleDecisionWithPastDueReminder(merger)
-		if got.Hold != workflow.IdleHoldReminder {
-			t.Errorf("the pod of %s decided %+v, want held %s: the merger still owes the merge",
-				pauseIssue, got, workflow.IdleHoldReminder)
+		got, served := r.idleDecisionWithPastDueReminder(merger)
+		if !record.PhaseOwed(served.ServingGeneration, podIssueRecord().Generation, served.ServingEntry, served.RowEntry,
+			served.RowCompleted, served.MergedInMerging) {
+			t.Errorf("the idle view of %s reads the merger %+v, want it to owe the merge", pauseIssue, served)
+		}
+		if !got.Release {
+			t.Errorf("the pod of %s decided %+v, want released despite the past-due reminder", pauseIssue, got)
 		}
 	})
 }

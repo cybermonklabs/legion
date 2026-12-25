@@ -29,6 +29,10 @@
       "types": "./src/injected-user-turns.ts",
       "bun": "./src/injected-user-turns.ts"
     },
+    "./card-input": {
+      "types": "./src/card-input.ts",
+      "bun": "./src/card-input.ts"
+    },
     "./card-content": {
       "types": "./src/card-content.ts",
       "bun": "./src/card-content.ts"
@@ -113,21 +117,25 @@
       "types": "./src/shorter-interval.ts",
       "bun": "./src/shorter-interval.ts"
     },
-    "./phase-stall": {
-      "types": "./src/phase-stall.ts",
-      "bun": "./src/phase-stall.ts"
+    "./claim-owed": {
+      "types": "./src/claim-owed.ts",
+      "bun": "./src/claim-owed.ts"
     },
-    "./phase-reminder": {
-      "types": "./src/phase-reminder.ts",
-      "bun": "./src/phase-reminder.ts"
+    "./wait-news": {
+      "types": "./src/wait-news.ts",
+      "bun": "./src/wait-news.ts"
+    },
+    "./worker-turn-end": {
+      "types": "./src/worker-turn-end.ts",
+      "bun": "./src/worker-turn-end.ts"
     },
     "./session-activity": {
       "types": "./src/session-activity.ts",
       "bun": "./src/session-activity.ts"
     },
-    "./stall-limits": {
-      "types": "./src/stall-limits.ts",
-      "bun": "./src/stall-limits.ts"
+    "./stall-watchdog-limits": {
+      "types": "./src/stall-watchdog-limits.ts",
+      "bun": "./src/stall-watchdog-limits.ts"
     },
     "./stall-watchdog": {
       "types": "./src/stall-watchdog.ts",

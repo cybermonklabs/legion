@@ -58,7 +58,7 @@ readonly retired_citation='dispatch://[A-Z][A-Z0-9]*-[0-9]+/artifact/([a-z0-9]+-
 citing_path() {
   case "$1" in
     packages/envoy/cmd/listener/api.go | packages/envoy/internal/dispatch/api/authorities_v2.go | \
-      packages/daemon/internal/pause/pause.go | packages/pi-shared/src/phase-reminder.ts | \
+      packages/daemon/internal/pause/pause.go | \
       packages/pi-shared/src/session-activity.ts | packages/dispatch/README.md | \
       packages/dispatch/e2e/issue-page-n-header.e2e.ts) return 0 ;;
   esac

@@ -899,6 +899,55 @@ test("session.state answers the interactive flag, current main-loop turn and unr
   })
 })
 
+test("a native completion carries only the response accepted for its own final step", async () => {
+  const { engine, appended, turnStart, turnComplete } = started()
+  const reply = async (uuid: string, agentId?: string) =>
+    await appended(
+      engine,
+      {
+        door: "response",
+        origin: { kind: "model" },
+        message: { type: "assistant", content: [{ type: "text", text: "Same words." }] },
+        uuid,
+        ...(agentId === undefined ? {} : { agentId }),
+      },
+      async (row) => ({ message: row.message, uuid: row.uuid }),
+    )
+  const complete = async (turnId: string) => {
+    await turnComplete(
+      engine,
+      { answer: "Same words.", durationMs: 1, isAborted: false, reason: "answer", turnId },
+      async (e) => ({ text: e.answer }),
+    )
+    return (
+      await eventsThrough((event) => event.kind === "turn-complete" && event.turnId === turnId)
+    ).at(-1)
+  }
+  await turnStart(engine, { text: "go", turnId: "response-a" }, async (e) => ({ turnId: e.turnId }))
+  await runStep({ turnId: "response-a", index: 0, model: MODEL_WITH_EFFORT, messageCount: 2 })
+  await reply("main-a")
+  await reply("background-a", "subagent")
+  expect(await complete("response-a")).toMatchObject({
+    response: { id: "main-a", text: "Same words." },
+  })
+
+  await turnStart(engine, { text: "go", turnId: "response-b" }, async (e) => ({ turnId: e.turnId }))
+  await runStep({ turnId: "response-b", index: 0, model: MODEL_WITH_EFFORT, messageCount: 3 })
+  await reply("main-b")
+  expect(await complete("response-a")).not.toHaveProperty("response")
+  expect(await complete("response-b")).toMatchObject({
+    response: { id: "main-b", text: "Same words." },
+  })
+
+  await turnStart(engine, { text: "go", turnId: "no-final-row" }, async (e) => ({
+    turnId: e.turnId,
+  }))
+  await runStep({ turnId: "no-final-row", index: 0, model: MODEL_WITH_EFFORT, messageCount: 4 })
+  await reply("intermediate-row")
+  await runStep({ turnId: "no-final-row", index: 1, model: MODEL_WITH_EFFORT, messageCount: 5 })
+  expect(await complete("no-final-row")).not.toHaveProperty("response")
+})
+
 async function armWithdrawal(turnId: string, token = turnId, waiting: readonly string[] = []) {
   return await started().server.request("session.withdraw", {
     turnId,

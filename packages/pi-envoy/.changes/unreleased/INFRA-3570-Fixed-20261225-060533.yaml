@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  Oh My Pi starts a fresh turn-end sequence when it accepts the first card of a Legion task. A
+  card the daemon resends for the same delivery leaves the current sequence in place. A pod-update
+  notice leaves the worker's declared wait standing only when the Envoy listener stamps it as the
+  daemon's own; any other card ends the wait. Plugin interface version 12, so the daemon's boot
+  gate refuses this pi-envoy beside a pi-legion of an earlier release. Upgrade the Envoy listener
+  first: an earlier listener does not stamp the update ask, so it ends the wait.
+time: 2026-12-25T06:05:33Z
+custom:
+  Issue: INFRA-3570

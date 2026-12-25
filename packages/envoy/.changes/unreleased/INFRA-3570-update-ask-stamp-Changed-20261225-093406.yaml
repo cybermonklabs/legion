@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  The listener stamps a Legion daemon's update ask as the daemon's own: a role publish whose key
+  begins `legion-update-ask:`, which names no source or source session and comes from the daemon
+  of the role's project on its proved broker token, is stored with source `legion-daemon` and the
+  daemon's session. A message from any other caller under such a key keeps source `agent`, so the
+  Legion plugins treat it as news that ends a worker's declared wait. The daemon publishes the
+  ask as before.
+time: 2026-12-25T09:34:06Z
+custom:
+  Issue: INFRA-3570

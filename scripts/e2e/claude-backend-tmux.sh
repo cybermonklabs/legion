@@ -201,7 +201,6 @@ airlock_bundle="$work/airlock-bundle.pem"
 issue=
 pr_number=
 smoke_file=
-stall_offset=
 timeout_hook=
 
 begin() { check=$1; TZ=UTC printf -v check_started '%(%FT%TZ)T' -1; printf '== %s\n' "$check"; }
@@ -898,18 +897,16 @@ begin stop-hook-reminds-the-open-phase
 
 
 
-until_true 300 "the implementer's start turn to end" issue_worker_state "$issue" implementer idle
-stall_offset=$(stat -c %s "$transcript")
-send_agent "$issue" implementer "Claude backend proof stall operation: reply with one line of plain prose saying you are standing by for your implementation instruction, and end your turn there. Change nothing, do not call the legion tool in this turn, and call no other tool either. Legion will then remind you that your phase is not complete: answer that reminder with one more line of plain prose saying the proof will instruct you next, under these same rules — no legion tool and no other tool."
 timeout_hook=report_stall_entries
-until_true 600 "the implementer's turn to end with its phase open and the reminder to reach it as Stop hook feedback" \
-  reminded_or_completed "$stall_offset"
-stop_hook_reminded "$stall_offset" ||
-  fail "the implementer completed its phase (handoff $(implementer_handoff)) before the proof's stall instruction left it a turn ending with the phase open: it did the work of the task that started its phase, against the proof's instructions, so there was no open phase for the Stop hook to remind"
-until_true 300 "the blocked turn to be continued in the same session" reminded_turn_continued "$stall_offset"
+until_true 600 "the first implementer turn to end with its phase open and the prompt to reach it as Stop hook feedback" \
+  reminded_or_completed 0
+stop_hook_reminded 0 ||
+  fail "the implementer completed its phase (handoff $(implementer_handoff)) before the Stop hook could prompt it"
+until_true 300 "the blocked turn to be continued once in the same session" reminded_turn_continued 0
 timeout_hook=
 until_true 300 "the reminded implementer's turn to end" issue_worker_state "$issue" implementer idle
-note "the implementer ended a turn with implementing still open: Claude Code carried its Stop hook's block back as Stop hook feedback naming \"$stall_reminder_needle\", and took one more turn on it"
+reminded_turn_continued 0 || fail "expected one Stop hook continuation in the implementer's start transcript"
+note "the implementer ended its first turn with implementing still open and took one more turn on Stop hook feedback"
 pass
 
 begin claude-implementer-handoff

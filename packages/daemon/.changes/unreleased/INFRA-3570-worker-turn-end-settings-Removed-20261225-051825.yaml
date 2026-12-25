@@ -1,0 +1,7 @@
+kind: Removed
+body: |-
+  Worker launches no longer forward the idle reminder, resume reminder, or reminder count settings.
+  The tool-call watchdog settings still apply.
+time: 2026-12-25T05:18:25Z
+custom:
+    Issue: INFRA-3570
