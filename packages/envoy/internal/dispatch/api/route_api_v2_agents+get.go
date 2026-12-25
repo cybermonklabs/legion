@@ -8,7 +8,7 @@ var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/agents", Auth: authAny, Versions: onlyV2,
 		Sight: sightUntilPrivate,
-		Read:  declaredRead("GET /api/v1/agents"),
+		Read:  s.declaredRead("GET /api/v1/agents"),
 		Description: "The sessions of Dispatch's copy of the Envoy listener's session list, at most 5 s old: each " +
 			"session the caller may read. " + agentRosterScope + " Each session as the listener describes it " +
 			"(live or unresponsive), with open_asks, the open asks it asked on open issues and on documents, and " +

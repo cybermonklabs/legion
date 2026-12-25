@@ -14,6 +14,7 @@ var _ = declareRoute(routeDecl{
 	Sight:             sightOpenOnly,
 	Description:       "Approve a machine login as the caller with its typed code; the broker decides whether the caller is its approver, and refuses a secret request with 403 DECIDE_ON_BROKER_PAGE naming its page on the secrets broker. A secret request of a private project the caller may not see is 404, as an id no request has, and 503 PROJECT_ACCESS_UNAVAILABLE while the broker cannot ask Dispatch.",
 	Handler:           (*server).approveCredentialRecord,
+	GoingExempt:       goingWriteNoToolYet,
 	Successor:         successorIs(http.MethodPut, "/credential-requests/{id}/state"),
 	WriteClass:        scopeDeployment,
 	ID:                &idRoute{Reason: "a credential request id"},

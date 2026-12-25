@@ -18,9 +18,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"The answer's id is the base64url SHA-256 digest of the endpoint.",
 		Handler:  s.postPushSubscription,
 		Resource: "push-subscriptions", Kind: kindCollection, Key: "{id}",
-		Body:  requestBody{Kind: bodyJSON, Type: postPushSubscriptionBody{}},
-		Shape: routeShape{Status: http.StatusOK, Response: pushSubscriptionRegistration{}},
-		Scope: scopeSession,
+		Body:        requestBody{Kind: bodyJSON, Type: postPushSubscriptionBody{}},
+		Shape:       routeShape{Status: http.StatusOK, Response: pushSubscriptionRegistration{}},
+		Scope:       scopeSession,
+		GoingExempt: goingWritePushDevice,
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal,
 			{Condition: apicode.PushOriginMissing, Code: apicode.OriginRefused},

@@ -802,7 +802,7 @@ func (f *senderTest) logout(sessions *peoplestore.PgSessionStore, generation int
 		cancel()
 		f.t.Fatal(err)
 	}
-	handler, background := routes.New(app)
+	handler, background := routes.New(app, api.Register)
 	f.t.Cleanup(func() { cancel(); testwait.Returns(f.t, "router background stopped", background.Wait) })
 	cookie, err := http.ParseSetCookie(auth.IssueSessionCookie(subscriberLogin, generation, signing, true))
 	checkTest(f.t, err)

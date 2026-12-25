@@ -47,8 +47,9 @@ The three share one module, which pins their dependency versions, and one image;
 
 - A setting is a row in its `cmd/dispatch/settings_<feature>.go`, never an `os.Getenv`: the configuration reference is generated from that table.
 
-- A route is a file of its own, named by `internal/dispatch/routefile`: changes that add different routes share no file, and two that add one route conflict in git.
-  A new route is a `/api/v2` row file; only a test hook is a new `/api/v1` file.
+- A route is one route file in package `api`, whose declaration states its policy; its module's defaults fill each policy field the declaration leaves at its zero value.
+  `internal/dispatch/app` composes the API from its module list.
+  A new route is a `/api/v2` row file, and only a test hook is a new `/api/v1` file.
 
 - Dispatch, not the daemon, posts the `merge-window` check; its conflict questions go to `cmd/merge-window`, which has no authentication of its own, so its deployment admits Dispatch's pods alone.
 
@@ -172,6 +173,9 @@ The three share one module, which pins their dependency versions, and one image;
   Run `check --exact` to compare markers and the baseline with `write`'s output; the plain check allows a build constraint to change which files are active.
   `internal/dispatch/text` is a leaf: it imports no other package of the server.
 
+- Dispatch's API is composed from one module list, `internal/dispatch/app/modules.go`, and each route is declared by exactly one module.
+  The composition refuses at start a route that two modules declare, a route with no handler and a route whose own declaration leaves its read class or its write scope undecided.
+
 - A service on the hub serves only while `bus.HubGate` passes the build of the server each of its connections is on against `natsversion`'s hub rule, which names the nats-server builds that carry the fix of nats-server's `LoadLastSeq` fault and the services it checks ahead of a minimum.
   nats.go keeps no `git_commit`, so the bus's dialer keeps the first INFO line of every socket it dials, and a connection the bus did not dial cannot be checked.
   The rule lives in `natsversion`, a root package, so the daemon's module can read it too.
@@ -214,7 +218,7 @@ The three share one module, which pins their dependency versions, and one image;
 
 - `docs/architecture.md`, then `cmd/listener/main.go`.
 
-- `cmd/dispatch/main.go` and `internal/dispatch/api/routes_table.go`.
+- `cmd/dispatch/main.go`, `internal/dispatch/app/compose.go` and `internal/dispatch/api/routes_table.go`.
 
 - `infra/README.md`.
 

@@ -23,8 +23,8 @@ type widgetQuery struct {
 	pageQuery
 	Project []string            `query:"project"`
 	Pinned  bool                `query:"pinned"`
-	Issue   queryFilter[string] `query:"issue"`
-	Sort    querySort           `query:"sort" enum:"priority,updated_at" default:"-updated_at"`
+	Issue   QueryFilter[string] `query:"issue"`
+	Sort    QuerySort           `query:"sort" enum:"priority,updated_at" default:"-updated_at"`
 	Include []string            `query:"include,comma" enum:"thread,mark"`
 	From    *time.Time          `query:"from"`
 	Days    int                 `query:"days" default:"7" min:"1" max:"30"`
@@ -111,7 +111,7 @@ func TestTheV2DecoderRefusesAnUndeclaredKey(t *testing.T) {
 	})
 	response := httptest.NewRecorder()
 	request(response, httptest.NewRequest(http.MethodGet, "/api/v2/widgets?zz_undeclared=1", nil))
-	body := decodeBody[queryKeyUnknownBody](t, response)
+	body := decodeBody[QueryKeyUnknownBody](t, response)
 	if response.Code != http.StatusBadRequest || body.Code != "QUERY_KEY_UNKNOWN" || body.Key != "zz_undeclared" ||
 		!slices.Equal(body.Declared, widgetQueryDeclares) || body.Error == "" {
 		t.Fatalf("answered %d %s, want 400 {code: QUERY_KEY_UNKNOWN, error, key, declared}", response.Code, response.Body.String())
@@ -139,8 +139,8 @@ func TestTheV2DecoderReadsWhatTheRowDeclares(t *testing.T) {
 	want := widgetQuery{
 		pageQuery: pageQuery{Limit: 10, Offset: 40},
 		Project:   []string{"A", "B"}, Pinned: true,
-		Issue: queryFilter[string]{Set: true, Value: "ACME-7"},
-		Sort:  querySort{Field: "priority"}, Include: []string{"thread", "mark"},
+		Issue: QueryFilter[string]{Set: true, Value: "ACME-7"},
+		Sort:  QuerySort{Field: "priority"}, Include: []string{"thread", "mark"},
 		From: &from, Days: 30, State: "closed",
 	}
 	if got.From == nil || !got.From.Equal(from) {
@@ -163,7 +163,7 @@ func TestTheV2DecoderReadsWhatTheRowDeclares(t *testing.T) {
 	if err != nil {
 		t.Fatalf("decode an empty query: %v", err)
 	}
-	if empty.Limit != 20 || empty.Offset != 0 || empty.Sort != (querySort{Field: "updated_at", Descending: true}) ||
+	if empty.Limit != 20 || empty.Offset != 0 || empty.Sort != (QuerySort{Field: "updated_at", Descending: true}) ||
 		empty.Days != 7 || empty.State != "open" || empty.Issue.Set || empty.From != nil || empty.Project != nil || empty.Pinned {
 		t.Fatalf("an empty query decoded as %+v, want every default", empty)
 	}
@@ -194,7 +194,7 @@ func TestTheV2DecoderRefusesABadBoolean(t *testing.T) {
 func TestTheV2DecoderReadsNoneAsTheUnsetValue(t *testing.T) {
 	t.Parallel()
 	route := widgetListRoute(listBounds{})
-	for target, want := range map[string]queryFilter[string]{
+	for target, want := range map[string]QueryFilter[string]{
 		"/api/v2/widgets":              {},
 		"/api/v2/widgets?issue=none":   {Set: true, None: true},
 		"/api/v2/widgets?issue=ACME-1": {Set: true, Value: "ACME-1"},
@@ -212,7 +212,7 @@ func TestTheV2DecoderRefusesABadSort(t *testing.T) {
 	for _, value := range []string{"title", "--priority", "+priority", "priority,updated_at", ""} {
 		assertQueryRefused(t, route, "/api/v2/widgets?sort="+value, apicode.InvalidQuery, "sort", "priority", "updated_at")
 	}
-	if query, err := decodeQuery(t, route, "/api/v2/widgets?sort=-priority"); err != nil || query.Sort != (querySort{Field: "priority", Descending: true}) {
+	if query, err := decodeQuery(t, route, "/api/v2/widgets?sort=-priority"); err != nil || query.Sort != (QuerySort{Field: "priority", Descending: true}) {
 		t.Fatalf("sort=-priority decoded %+v, %v", query.Sort, err)
 	}
 }
@@ -381,7 +381,7 @@ func TestARowTheV2DecoderCannotReadRefusesToMount(t *testing.T) {
 		Project string
 	}
 	type sortWithoutDefault struct {
-		Sort querySort `query:"sort" enum:"priority"`
+		Sort QuerySort `query:"sort" enum:"priority"`
 	}
 	type enumOnABoolean struct {
 		Pinned bool `query:"pinned" enum:"true"`
@@ -519,7 +519,7 @@ func TestABothVersionRowIsDecodedAndGatedAtBothPaths(t *testing.T) {
 
 		before := runs.Load()
 		unknown := tokenRequest(t, mux, http.MethodPatch, path+"?zz_undeclared=1", map[string]any{"title": "Renamed"}, scopeless, "")
-		refusal := decodeBody[queryKeyUnknownBody](t, unknown)
+		refusal := decodeBody[QueryKeyUnknownBody](t, unknown)
 		if unknown.Code != http.StatusBadRequest || refusal.Code != "QUERY_KEY_UNKNOWN" || refusal.Key != "zz_undeclared" ||
 			!slices.Equal(refusal.Declared, widgetQueryDeclares) {
 			t.Errorf("%s: a query key the row does not declare was answered %d %s, want 400 QUERY_KEY_UNKNOWN naming it and %v",

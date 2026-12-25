@@ -20,8 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-const statusChangeRoute = "POST /api/v1/issues/{key}/status-change"
-
 const (
 	optionIncludeChildren = "include_children"
 	optionUnlinkChildren  = "unlink_children"

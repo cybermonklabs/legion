@@ -8,7 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
-var _ = declareRow(func(s *server) routeRow {
+var routePatchIssuesKey = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPatch, Pattern: "/issues/{key}", Auth: authAny, Versions: onlyV2,
 		Sight: sightPath,
@@ -124,7 +124,7 @@ var _ = declareRow(func(s *server) routeRow {
 			},
 		},
 		Scope: scopeProject, ProjectOf: projectPathIssue,
-		KeyedFor: s.patchIssueKeyedRoute,
+		KeyedFor: s.patchIssueKeyedFor(),
 		Refusals: documentRefusals(issueFieldRefusals(
 			issueMissingRefusal, parentLoopRefusal, dependencyLoopRefusal, issueClosedRefusal,
 			apicode.Refusal{Condition: apicode.OpenForeignChild, Code: apicode.ForeignChildOpen},

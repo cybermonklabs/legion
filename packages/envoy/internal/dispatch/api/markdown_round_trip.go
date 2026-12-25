@@ -28,13 +28,6 @@ func markdownRoundTrip[T string | []byte](content T, file, newDocument bool) (st
 	return stored, nil
 }
 
-const (
-	markdownRoundTripPattern = "/api/v1/markdown/round-trip"
-	markdownRoundTripRoute   = http.MethodPost + " " + markdownRoundTripPattern
-	fileRoundTripPattern     = "/api/v1/markdown/file-round-trip"
-	fileRoundTripRoute       = http.MethodPost + " " + fileRoundTripPattern
-)
-
 const markdownRoundTripLimit = 6*maxDocumentMarkdownBytes + 1<<10
 
 const fileRoundTripLimit = 4*((maxDocumentMarkdownBytes+2)/3) + 1<<10
@@ -62,7 +55,7 @@ type markdownRoundTripResponse struct {
 
 func (s *server) postMarkdownRoundTrip(w http.ResponseWriter, r *http.Request) {
 	var input markdownRoundTripInput
-	if !s.decodeRoundTrip(w, r, markdownRoundTripPattern, &input) {
+	if !s.decodeRoundTrip(w, r, markdownRoundTripLimit, errMarkdownRoundTripTooLarge, &input) {
 		return
 	}
 	s.answerMarkdownRoundTrip(w, r, input)
@@ -70,7 +63,7 @@ func (s *server) postMarkdownRoundTrip(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) postFileRoundTrip(w http.ResponseWriter, r *http.Request) {
 	var input fileRoundTripInput
-	if !s.decodeRoundTrip(w, r, fileRoundTripPattern, &input) {
+	if !s.decodeRoundTrip(w, r, fileRoundTripLimit, errFileRoundTripTooLarge, &input) {
 		return
 	}
 	s.answerFileRoundTrip(w, r, input)
@@ -90,11 +83,10 @@ func (s *server) answerFileRoundTrip(w http.ResponseWriter, r *http.Request, inp
 	s.writeRoundTrip(w, r, stored, err)
 }
 
-func (s *server) decodeRoundTrip(w http.ResponseWriter, r *http.Request, pattern string, input any) bool {
+func (s *server) decodeRoundTrip(w http.ResponseWriter, r *http.Request, limit int64, tooLarge *apiError, input any) bool {
 	if !s.requireAuthenticated(w, r) {
 		return false
 	}
-	limit, tooLarge := routeBody(http.MethodPost, pattern)
 	body, err := readJSONBodyAllowingNUL(r, input, limit, tooLarge)
 	if err != nil {
 		s.writeHandlerError(w, r, err)

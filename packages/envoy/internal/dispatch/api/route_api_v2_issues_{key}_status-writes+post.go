@@ -43,8 +43,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"releases its claim; reopening it opens those asks again. 404 ISSUE_NOT_FOUND. One row serves the " +
 			"route at /api/v1 and /api/v2. The Legion daemon calls the /api/v2 path, where a build without the " +
 			"route answers its router's 404 NO_ROUTE.",
-		Handler:  s.createIssueStatusWrite,
-		Resource: "status-writes", Kind: kindCollection,
+		Handler:     s.createIssueStatusWrite,
+		GoingExempt: "the Legion daemon's marked status write, which no agent's command makes",
+		Resource:    "status-writes", Kind: kindCollection,
 		Body: requestBody{Kind: bodyJSON, Type: issueStatusWriteInput{}},
 		Shape: routeShape{
 			Status: http.StatusOK, Response: model.Issue{}, Advice: writeAdvice{},

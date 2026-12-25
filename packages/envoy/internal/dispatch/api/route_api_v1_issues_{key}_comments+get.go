@@ -2,6 +2,8 @@ package api
 
 import (
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
 
 var _ = declareRoute(routeDecl{
@@ -19,4 +21,5 @@ var _ = declareRoute(routeDecl{
 		Status: http.StatusOK, Response: []shapedComment{}, Params: issueCommentsQuery{},
 		Also: []routeAnswer{{Status: http.StatusOK, Body: commentThreadPage{}}},
 	},
+	AbsentFields: asof.CommentFields("/*"),
 })
