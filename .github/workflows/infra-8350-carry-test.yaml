@@ -1,0 +1,324 @@
+name: infra-8350-carry-test
+
+on:
+  push:
+    branches: [scratch/INFRA-8350-carry-test-concurrent-4ba48e95-R]
+
+permissions:
+  contents: read
+
+jobs:
+  carry-concurrent:
+    runs-on: ubuntu-24.04
+    cache-mode: read
+    timeout-minutes: 120
+    env:
+      CARRY_TARGETS: >-
+        //tools/moves/cmd/legion-carry:legion-carry_worst_deal_test
+        //tools/moves/cmd/legion-carry:legion-carry_test
+        //tools/moves/cmd/legion-carry:legion-carry_test_shard_2
+        //tools/moves/cmd/legion-carry:patch_jj_test
+    steps:
+      - name: Require four CPUs
+        run: |
+          export EVIDENCE="$RUNNER_TEMP/carry-concurrent-evidence"
+          printf 'EVIDENCE=%s\n' "$EVIDENCE" >> "$GITHUB_ENV"
+          mkdir -p "$EVIDENCE"
+          nproc | tee "$EVIDENCE/nproc.txt"
+          test "$(nproc)" -eq 4
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf -- /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 6
+          filter: blob:none
+          persist-credentials: false
+
+      - name: Record merged source
+        run: |
+          set -euo pipefail
+          git merge-base --is-ancestor 4ba48e956721beb57e33c531d97307280ef9efff HEAD
+          git merge-base --is-ancestor 384a787b77aa22c32061a83478634507fa23fa8a HEAD
+          git log -5 --format='%H %P %s' | tee "$EVIDENCE/source.txt"
+          git status --porcelain | tee "$EVIDENCE/source-status.txt"
+          test ! -s "$EVIDENCE/source-status.txt"
+          printf '%s\n' "$CARRY_TARGETS" > "$EVIDENCE/targets.txt"
+
+      - uses: ./.github/actions/setup-bazel
+        with:
+          host-go: 'true'
+          export-go-env: 'true'
+
+      - name: Record declared resource reservations
+        run: |
+          set -euo pipefail
+          bazel query --output=xml "set($CARRY_TARGETS)" \
+            > "$EVIDENCE/target-rules.xml" 2> "$EVIDENCE/target-rules.log"
+          python3 - <<'PY' 2>&1 | tee "$EVIDENCE/target-resources.log"
+          import json
+          import os
+          import pathlib
+          import xml.etree.ElementTree as ET
+
+          out = pathlib.Path(os.environ["EVIDENCE"])
+          expected = set(os.environ["CARRY_TARGETS"].split())
+          records = []
+          for rule in ET.parse(out / "target-rules.xml").getroot().findall("rule"):
+              label = rule.attrib["name"]
+              assert label in expected, label
+              expected.remove(label)
+              attrs = {node.attrib["name"]: node for node in rule}
+              tags = [node.attrib["value"] for node in attrs["tags"]]
+              size = attrs["size"].attrib["value"]
+              resource_tags = [tag for tag in tags if tag.startswith(("cpu:", "resources:"))]
+              local = attrs.get("local")
+              is_local = local is not None and local.attrib["value"] == "true"
+              record = dict(label=label, size=size, tags=tags, resource_reservation_tags=resource_tags,
+                            local=is_local, cpu_reservation=1, memory_reservation_mb=20,
+                            scheduler="--local_test_jobs=0", local_resources_cpu=4,
+                            local_resources_memory="HOST_RAM*0.5")
+              print(json.dumps(record, sort_keys=True))
+              records.append(record)
+              assert size == "small", (label, size)
+              assert not resource_tags, (label, resource_tags)
+              assert not is_local, label
+              assert not {"exclusive", "exclusive-if-local", "local"}.intersection(tags), (label, tags)
+          assert not expected, sorted(expected)
+          (out / "target-resources.json").write_text(json.dumps(records, indent=2) + "\n")
+          print("Each small test reserves 1 CPU and 20 MB; --local_test_jobs=0 retains normal resource accounting.")
+          PY
+
+      - name: Build all four test targets before timing
+        run: |
+          set -euo pipefail
+          read -r -a targets <<< "$CARRY_TARGETS"
+          test "${#targets[@]}" -eq 4
+          bazel build --config=ci --jobs=4 --local_resources=cpu=4 \
+            --build_event_json_file="$EVIDENCE/build.bep.json" \
+            "${targets[@]}" 2>&1 | tee "$EVIDENCE/build.log"
+
+      - name: Verify each target's declared Git
+        run: |
+          set -euo pipefail
+          bazel info --config=ci execution_root > "$EVIDENCE/execution-root.txt"
+          bazel info --config=ci bazel-testlogs > "$EVIDENCE/bazel-testlogs.txt"
+          bazel cquery --config=ci //bazel/tools:git --output=files \
+            > "$EVIDENCE/git-files.txt" 2> "$EVIDENCE/git-files.log"
+          expr='"\t".join([
+              str(target.label),
+              providers(target)["DefaultInfo"].files_to_run.executable.path,
+              providers(target)["RunEnvironmentInfo"].environment.get("LEGION_TEST_GIT", ""),
+              providers(target)["RunEnvironmentInfo"].environment.get("LEGION_TOOL_PATH", ""),
+              " ".join(providers(target)["RunEnvironmentInfo"].inherited_environment),
+          ])'
+          bazel cquery --config=ci "set($CARRY_TARGETS)" \
+            --output=starlark --starlark:expr="$expr" \
+            > "$EVIDENCE/target-environments.tsv" 2> "$EVIDENCE/target-environments.log"
+          python3 - <<'PY' 2>&1 | tee "$EVIDENCE/git-provenance.log"
+          import json
+          import os
+          import pathlib
+          import shutil
+          import subprocess
+
+          out = pathlib.Path(os.environ["EVIDENCE"])
+          execution_root = pathlib.Path((out / "execution-root.txt").read_text().strip())
+          files = (out / "git-files.txt").read_text().splitlines()
+          assert len(files) == 1, files
+          declared_git = (execution_root / files[0]).resolve(strict=True)
+          version = subprocess.check_output([str(declared_git), "--version"], text=True).strip()
+          assert version == "git version 2.49.1", version
+          print(f"//bazel/tools:git: {declared_git}: {version}")
+          expected = set(os.environ["CARRY_TARGETS"].split())
+          records = []
+          for line in (out / "target-environments.tsv").read_text().splitlines():
+              label, executable, git_runfile, tool_path, inherited = line.split("\t")
+              raw_label = label
+              if label.startswith("@@//"):
+                  label = label[2:]
+              assert label in expected, label
+              expected.remove(label)
+              assert git_runfile and tool_path, line
+              assert not {"LEGION_TEST_GIT", "LEGION_TOOL_PATH"}.intersection(inherited.split()), line
+              runfiles = pathlib.Path(str(execution_root / executable) + ".runfiles")
+              target_git = (runfiles / git_runfile).resolve(strict=True)
+              assert target_git == declared_git, (label, target_git, declared_git)
+              resolved_path = os.pathsep.join(str(runfiles / path.rsplit("/", 1)[0]) for path in tool_path.split())
+              resolved_path += os.pathsep + "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+              found = shutil.which("git", path=resolved_path)
+              assert found and pathlib.Path(found).resolve(strict=True) == declared_git, (label, found)
+              target_version = subprocess.check_output([found, "--version"], text=True).strip()
+              assert target_version == "git version 2.49.1", (label, target_version)
+              record = dict(raw_label=raw_label, label=label, LEGION_TEST_GIT=git_runfile, LEGION_TOOL_PATH=tool_path,
+                            inherited=inherited.split(), resolved_git=found, version=target_version)
+              print(json.dumps(record, sort_keys=True))
+              records.append(record)
+          assert not expected, sorted(expected)
+          (out / "git-provenance.json").write_text(json.dumps(records, indent=2) + "\n")
+          PY
+
+      - name: Run the four targets together without cached test results
+        run: |
+          set -euo pipefail
+          read -r -a targets <<< "$CARRY_TARGETS"
+          printf 'jobs=4 local_test_jobs=0 local_resources=cpu=4 local_resources=memory=HOST_RAM*0.5 nproc=%s\n' "$(nproc)" | tee "$EVIDENCE/test-resources.txt"
+          test "$(nproc)" -eq 4
+          bazel test --config=ci --nocache_test_results --jobs=4 --local_test_jobs=0 --local_resources=cpu=4 \
+            --build_event_json_file="$EVIDENCE/test.bep.json" \
+            --profile="$EVIDENCE/test-profile.json.gz" --noslim_profile \
+            --experimental_profile_include_target_label --experimental_profile_include_primary_output \
+            "${targets[@]}" 2>&1 | tee "$EVIDENCE/test.log"
+
+      - name: Retain every selected target's XML and logs
+        if: always()
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os
+          import pathlib
+          import shutil
+
+          out = pathlib.Path(os.environ["EVIDENCE"])
+          logs = pathlib.Path((out / "bazel-testlogs.txt").read_text().strip())
+          missing = []
+          for label in os.environ["CARRY_TARGETS"].split():
+              package, name = label.removeprefix("//").split(":")
+              source = logs / package / name
+              if source.is_dir():
+                  shutil.copytree(source, out / "testlogs" / name, dirs_exist_ok=True)
+              for filename in ("test.xml", "test.log"):
+                  if not (out / "testlogs" / name / filename).is_file():
+                      missing.append(f"{label}/{filename}")
+          assert not missing, "Missing required outputs: " + ", ".join(missing)
+          PY
+
+      - name: Require every target under 45 seconds with real target overlap
+        if: always()
+        run: |
+          set -euo pipefail
+          python3 - <<'PY' 2>&1 | tee "$EVIDENCE/interval-analysis.log"
+          import collections
+          import datetime
+          import json
+          import gzip
+          import math
+          import os
+          import pathlib
+          import xml.etree.ElementTree as ET
+
+          out = pathlib.Path(os.environ["EVIDENCE"])
+          expected = os.environ["CARRY_TARGETS"].split()
+          group = "//tools/moves/cmd/legion-carry:legion-carry_worst_deal_test"
+          results = collections.defaultdict(list)
+          with gzip.open(out / "test-profile.json.gz", "rt") as handle:
+              profile = json.load(handle)
+          action_times = collections.defaultdict(list)
+          for event in profile.get("traceEvents", []):
+              if event.get("cat") != "action processing" or event.get("args", {}).get("mnemonic") != "TestRunner":
+                  continue
+              name = event.get("name", "")
+              if name.startswith("Testing "):
+                  action_times[name.removeprefix("Testing ").lstrip("@")].append(event["dur"] / 1000000)
+          assert set(action_times) == set(expected), (set(expected) - set(action_times), action_times)
+          assert all(len(times) == 1 for times in action_times.values()), action_times
+          for line in (out / "test.bep.json").read_text().splitlines():
+              event = json.loads(line)
+              identity = event.get("id", {}).get("testResult")
+              if identity:
+                  assert identity["label"] in expected, identity
+                  results[identity["label"]].append((identity, event["testResult"]))
+          assert set(results) == set(expected), (set(expected) - set(results), set(results) - set(expected))
+          records = {}
+          utc = datetime.timezone.utc
+          for label in expected:
+              assert len(results[label]) == 1, (label, results[label])
+              identity, result = results[label][0]
+              assert all(identity[key] == 1 for key in ("run", "shard", "attempt")), identity
+              assert result["status"] == "PASSED", (label, result["status"])
+              assert not result.get("cachedLocally", False), label
+              assert not result.get("executionInfo", {}).get("cachedRemotely", False), label
+              wall = float(result["testAttemptDurationMillis"]) / 1000
+              assert math.isfinite(wall) and wall > 0, (label, wall)
+              bep_start = datetime.datetime.fromtimestamp(int(result["testAttemptStartMillisEpoch"]) / 1000, utc)
+              bep_end = bep_start + datetime.timedelta(seconds=wall)
+              name = label.split(":")[1]
+              root = ET.parse(out / "testlogs" / name / "test.xml").getroot()
+              suites = list(root.iter("testsuite"))
+              assert suites, label
+              starts, ends, cases = [], [], {}
+              for suite in suites:
+                  assert int(suite.attrib["tests"]) > 0, (label, suite.attrib)
+                  assert all(int(suite.attrib[key]) == 0 for key in ("errors", "failures")), (label, suite.attrib)
+                  start = datetime.datetime.fromisoformat(suite.attrib["timestamp"].replace("Z", "+00:00"))
+                  assert start.tzinfo is not None, (label, suite.attrib)
+                  duration = float(suite.attrib["time"])
+                  assert math.isfinite(duration) and duration >= 0, (label, duration)
+                  starts.append(start)
+                  ends.append(start + datetime.timedelta(seconds=duration))
+                  for case in suite.findall("testcase"):
+                      case_name = case.attrib["name"]
+                      assert case_name not in cases, (label, case_name)
+                      assert not case.findall("failure") and not case.findall("error"), (label, case_name)
+                      seconds = float(case.attrib["time"])
+                      assert math.isfinite(seconds) and seconds >= 0, (label, case_name, seconds)
+                      cases[case_name] = seconds
+              case_sums = collections.defaultdict(float)
+              for case_name, seconds in cases.items():
+                  if not any(other.startswith(case_name + "/") for other in cases):
+                      case_sums[case_name.split("/")[0]] += seconds
+              start, end = min(starts), max(ends)
+              assert end > start, (label, start, end)
+              records[label] = dict(wall_seconds=wall, attempt_seconds=wall,
+                                    action_wall_seconds=action_times[label][0],
+                                    bep_start=bep_start.isoformat(), bep_end=bep_end.isoformat(),
+                                    xml_start=start.isoformat(), xml_end=end.isoformat(),
+                                    summed_case_seconds=sum(case_sums.values()), top_level_case_seconds=dict(sorted(case_sums.items())))
+              print(json.dumps(dict(label=label, **records[label]), sort_keys=True))
+          group_record = records[group]
+          group_start = datetime.datetime.fromisoformat(group_record["xml_start"])
+          group_end = datetime.datetime.fromisoformat(group_record["xml_end"])
+          events = [(group_start, 1), (group_end, -1)]
+          overlaps = []
+          for label, record in records.items():
+              if label == group:
+                  continue
+              start = max(group_start, datetime.datetime.fromisoformat(record["xml_start"]))
+              end = min(group_end, datetime.datetime.fromisoformat(record["xml_end"]))
+              if end > start:
+                  overlap = dict(label=label, start=start.isoformat(), end=end.isoformat(), seconds=(end-start).total_seconds())
+                  overlaps.append(overlap)
+                  events.extend(((start, 1), (end, -1)))
+                  print("OVERLAP " + json.dumps(overlap, sort_keys=True))
+          active = peak = 0
+          for _, delta in sorted(events):
+              active += delta
+              peak = max(peak, active)
+          all_events = []
+          for record in records.values():
+              all_events.extend(((datetime.datetime.fromisoformat(record["xml_start"]), 1),
+                                 (datetime.datetime.fromisoformat(record["xml_end"]), -1)))
+          active = global_peak = 0
+          for _, delta in sorted(all_events):
+              active += delta
+              global_peak = max(global_peak, active)
+          summary = dict(group=group, wall_seconds=group_record["wall_seconds"],
+                         action_wall_seconds=group_record["action_wall_seconds"],
+                         xml_start=group_record["xml_start"], xml_end=group_record["xml_end"],
+                         peak_targets_during_group=peak, peak_targets=global_peak, overlaps=overlaps, targets=records)
+          (out / "interval-analysis.json").write_text(json.dumps(summary, indent=2, sort_keys=True) + "\n")
+          print(f"GROUP attempt={group_record['attempt_seconds']:.3f}s action={group_record['action_wall_seconds']:.3f}s XML={group_record['xml_start']}..{group_record['xml_end']} peak_targets_during_group={peak} peak_targets={global_peak}")
+          assert overlaps, "The temporary group had no XML interval overlap with a real carry target"
+          overruns = {label: record["action_wall_seconds"] for label, record in records.items() if record["action_wall_seconds"] >= 45}
+          assert not overruns, ("Every complete Testing action must finish below 45 seconds", overruns)
+          PY
+
+      - if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: carry-concurrent-evidence
+          path: ${{ runner.temp }}/carry-concurrent-evidence
+          if-no-files-found: error
