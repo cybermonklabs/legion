@@ -1376,10 +1376,12 @@ test("offline, a row's delete that landed lets its dialog go at the request dead
   jest.useFakeTimers();
   try {
     const user = userOnFakeClock();
-    onlineManager.setOnline(false);
+    act(() => onlineManager.setOnline(true));
     await user.click(remove);
     await tick(0);
     const confirm = within(screen.getByRole("dialog")).getByRole("button", { name: "Delete" });
+    expect(read.mock.calls).toEqual([[notes.id]]);
+    act(() => onlineManager.setOnline(false));
     await user.click(confirm);
     await tick(0);
     expect(deleteArtifact).toHaveBeenCalledTimes(1);
