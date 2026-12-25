@@ -181,7 +181,7 @@ func TestQueueCapCompletionInvariant(t *testing.T) {
 		var blocked mergewindow.PullRequest
 		capChangesRequested.apply(&blocked)
 		const trials = 20000
-		var eligible, skippedTrials, evaluatedWorlds, skippedWorlds int
+		var eligible, evaluatedWorlds int
 		for iter := range trials {
 			var c capSample
 			for k := 0; k < 1+r.Intn(3); k++ {
@@ -222,20 +222,6 @@ func TestQueueCapCompletionInvariant(t *testing.T) {
 			eligible++
 			worlds := 1 << len(unread)
 			capOutcomes(capEvaluate(s, c.edges, answers), got)
-			if oracle.passes > 0 && oracle.waits > 0 && oracle.depends > 0 {
-				comparesCompletions := false
-				for _, kind := range got {
-					if kind == capPass || kind == capWait {
-						comparesCompletions = true
-						break
-					}
-				}
-				if !comparesCompletions {
-					skippedTrials++
-					skippedWorlds += worlds
-					continue
-				}
-			}
 			completion := s
 			completion.PullRequests = slices.Clone(s.PullRequests)
 			for _, i := range unread {
@@ -268,7 +254,7 @@ func TestQueueCapCompletionInvariant(t *testing.T) {
 			}
 		}
 		oracle.report(t, true)
-		t.Logf("evaluated %d eligible partial inputs from %d draws; skipped completions for %d inputs with no pass or wait verdict; evaluated %d completions, skipped %d", eligible, trials, skippedTrials, evaluatedWorlds, skippedWorlds)
+		t.Logf("evaluated %d eligible partial inputs from %d draws and evaluated %d completions", eligible, trials, evaluatedWorlds)
 	})
 	for _, scenario := range []string{"equal ranks", "recorded entries", "moving heads", "unread ranks", "two unread ranks", "impossible heads", "rank-only candidates", "unread queue place", "unread stack"} {
 		t.Run(scenario, func(t *testing.T) {
