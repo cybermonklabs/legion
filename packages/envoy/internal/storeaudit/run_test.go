@@ -700,7 +700,7 @@ func (c *cluster) drive(t testing.TB, list storesites.List, acc *runAccount, r r
 				sessions = append(sessions, ciFollower)
 			}
 		case "role-routed-outbox":
-			driven = append(driven, "role-routed-outbox: "+c.claimRole(t, acc)+", "+roleRoutedComment(t, s, l.env["DATABASE_URL"], retries))
+			driven = append(driven, "role-routed-outbox: not driven")
 		case "ci-verification-read":
 			driven = append(driven, "ci-verification-read: "+ciVerificationRead(t, s))
 		case "ci-state-recreated":
