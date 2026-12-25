@@ -296,11 +296,20 @@ type BaseRecheck struct {
 func (BaseRecheck) OutboxKind() OutboxKind { return OutboxKindBaseRecheck }
 
 type BaseReadTarget struct {
-	Repo   string    `json:"repo"`
-	Number int       `json:"number"`
-	Fence  time.Time `json:"fence"`
-	Once   bool      `json:"once"`
+	Repo    string          `json:"repo"`
+	Number  int             `json:"number"`
+	Fence   time.Time       `json:"fence"`
+	Once    bool            `json:"once"`
+	Outcome BaseReadOutcome `json:"outcome,omitempty"`
 }
+
+type BaseReadOutcome string
+
+const (
+	BaseReadAnswered   BaseReadOutcome = "answered"
+	BaseReadUnanswered BaseReadOutcome = "no_answer"
+	BaseReadSuperseded BaseReadOutcome = "superseded"
+)
 
 type BaseMergeRead struct {
 	Repo   string           `json:"repo"`

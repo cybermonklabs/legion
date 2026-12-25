@@ -106,7 +106,7 @@ type outbox struct {
 	applyMergeabilityAnswer func(context.Context, githubrest.Client, record.PullRequest, githubPullRequest, time.Time, string) (intake.PullRequestMergeability, error)
 	mergeStateWait          func() time.Duration
 	queueMergeStateFollow   func(follow *record.PullRequest)
-	readBaseBatch           func(context.Context, record.BaseMergeRead) error
+	readBaseBatch           func(context.Context, record.OutboxRow, record.BaseMergeRead) error
 	readLinkedPullRequest   func(ctx context.Context, issue, repo string, number int) (linkRead, error)
 	linkHead                func(repo string, number int, answered, branch string)
 	openPullRequestsOn      func(ctx context.Context, repo, branch string) ([]githubrest.PullRequest, error)
@@ -1064,7 +1064,7 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		if r.readBaseBatch == nil {
 			return errors.New("base mergeability read has no batch worker")
 		}
-		return r.readBaseBatch(ctx, value)
+		return r.readBaseBatch(ctx, row, value)
 	case record.StateChange, record.StateAdmission, record.StateBoot:
 		return r.stateEvents(ctx, row, payload)
 	case record.WorkerEvent:

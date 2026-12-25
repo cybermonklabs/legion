@@ -65,6 +65,20 @@ func (s *Postgres) OutboxLeased(ctx context.Context, tx pgx.Tx, id int64, leaseT
 	return leased, nil
 }
 
+func (s *Postgres) CompleteBaseReadTarget(ctx context.Context, tx pgx.Tx, row OutboxRow, target BaseReadTarget, outcome BaseReadOutcome) (bool, error) {
+	const targetMatches = `p @> jsonb_build_object('repo', $3::text, 'number', $4::int) and not (p ? 'outcome')`
+	tag, err := tx.Exec(ctx, `update outbox set payload = jsonb_set(payload, '{pulls}', (
+		select jsonb_agg(case when `+targetMatches+` then p || jsonb_build_object('outcome', $6::text) else p end order by pos)
+		from jsonb_array_elements(payload->'pulls') with ordinality as targets(p, pos)))
+		where id = $1 and lease_token = $2 and lease_until > clock_timestamp() and kind = $5
+		and exists (select 1 from jsonb_array_elements(payload->'pulls') as p where `+targetMatches+`)`,
+		row.ID, row.LeaseToken, target.Repo, target.Number, string(OutboxKindBaseMergeRead), string(outcome))
+	if err != nil {
+		return false, fmt.Errorf("complete the read of %s#%d for outbox row %d: %w", target.Repo, target.Number, row.ID, err)
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
 func (s *Postgres) ExpediteOutbox(ctx context.Context, tx pgx.Tx, row OutboxRow, now time.Time) (bool, error) {
 	tag, err := tx.Exec(ctx, "update outbox set next_at = $2 where id = $1 and next_at > $2", row.ID, now)
 	if err != nil {
