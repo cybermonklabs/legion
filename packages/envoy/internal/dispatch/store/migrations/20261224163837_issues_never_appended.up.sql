@@ -63,13 +63,10 @@ create trigger issues_never_appended_update after update of key, last_seq on pub
   when ((old.last_seq = 0 or new.last_seq = 0)
         and (old.key is distinct from new.key or (old.last_seq = 0) is distinct from (new.last_seq = 0)))
   execute function public.issues_never_appended_write();
-create trigger issues_never_appended_delete after delete on public.issues
-  for each row when (old.last_seq = 0) execute function public.issues_never_appended_write();
 create trigger issues_never_appended_truncate after truncate on public.issues
   for each statement execute function public.issues_never_appended_truncate();
 alter table public.issues enable always trigger issues_never_appended_insert;
 alter table public.issues enable always trigger issues_never_appended_update;
-alter table public.issues enable always trigger issues_never_appended_delete;
 alter table public.issues enable always trigger issues_never_appended_truncate;
 
 insert into public.issues_never_appended (key)
