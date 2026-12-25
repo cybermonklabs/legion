@@ -42,10 +42,6 @@ type legacyCIRun struct {
 	startedAt time.Time
 }
 
-// readLegacyCIRecord is the older CI mode's record of repo at head's commit: in the gate, the merge
-// window's view where it is of head (either of its repositories, delivery.NewestHead.Names) at its
-// commit; elsewhere repo's listing of check runs at the commit, which holds a fact where it holds a
-// run of any asked check.
 func (s *server) readLegacyCIRecord(ctx context.Context, head delivery.NewestHead, repo string, names map[string]struct{}, gate *ciGate) *ciRecord {
 	record := &ciRecord{head: head}
 	if gate != nil {
@@ -88,10 +84,6 @@ func (s *server) readLegacyCIRecord(ctx context.Context, head delivery.NewestHea
 	return record
 }
 
-// legacyHoldsFact answers CIRecordRepo's question of a listing record: whether the repository's
-// listing held any check run at the head, of any name (legacyListingsRuns), with a repository the
-// App is not installed on, or whose installation is suspended, holding none; any other failed
-// read answers its error, so the check reads unread.
 func legacyHoldsFact(record *ciRecord) (bool, error) {
 	if errors.Is(record.legacyErr, githubapp.ErrNoInstallation) || errors.Is(record.legacyErr, githubapp.ErrInstallationSuspended) {
 		return false, nil
@@ -99,8 +91,6 @@ func legacyHoldsFact(record *ciRecord) (bool, error) {
 	return record.legacyListingsRuns, record.legacyErr
 }
 
-// readLegacyCIRuns lists head's check runs at its commit in head.Repo: the newest run of each name
-// in names, and whether the listing held any run at all, of any name.
 func (s *server) readLegacyCIRuns(ctx context.Context, head delivery.NewestHead, names map[string]struct{}) (map[string]*legacyCIRun, bool, error) {
 	owner, repo, err := refs.SplitGitHubRepo(head.Repo)
 	if err != nil {

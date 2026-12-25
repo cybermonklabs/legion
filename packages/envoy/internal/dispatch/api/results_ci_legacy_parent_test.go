@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// legacyRecord records, in the older CI mode's listener record, a completed run of job at sha of
-// repository's pull request #70 with conclusion.
 func (r *legacyCheckStatesRig) legacyRecord(t *testing.T, repository, sha, job string, id uint64, conclusion string) {
 	t.Helper()
 	owner, repo, _ := strings.Cut(repository, "/")
@@ -31,10 +29,6 @@ func (r *legacyCheckStatesRig) legacyRecord(t *testing.T, repository, sha, job s
 	}
 }
 
-// legacyRouteServer is the results route over rig's store in the older CI mode (StagedCI, the event
-// lane not serving): GitHub lists, for each repository runs names, those check runs at any commit,
-// and no run for any other repository. absent names the repositories the App is not installed on
-// ("missing", GitHub's 404) or whose installation is suspended ("suspended").
 func legacyRouteServer(t *testing.T, rig *checkStatesRig, runs map[string][]map[string]any, absent map[string]string) http.Handler {
 	t.Helper()
 	mux := http.NewServeMux()
@@ -163,8 +157,6 @@ func TestTheLegacyCIModeReadsAParentHeadByTheSameRule(t *testing.T) {
 				map[string]string{matrixParent: absence})
 			rig.owe(t, rig.issue)
 			settleOwed(t, rig.checkStatesRig)
-			// k6, whose ci_repo names the parent, has no record to fall back to: both readers must
-			// answer unknown, never no_result (POLL's acceptance of 2a27f732, HIGH 3).
 			unknownAt := func(what string, got stateAt) {
 				t.Helper()
 				if got.state != "unknown" || got.ciCase == ciCaseAbsent {

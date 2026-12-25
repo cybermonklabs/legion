@@ -203,8 +203,6 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 				continue
 			}
 			record, repo := records.forCheck(head, p.scope)
-			// The record's answer names the repository it was read from (CheckCI.Repo, the derived
-			// result's CommitRepo): the pull request's or its head commit's.
 			recordHead := head
 			recordHead.Repo = repo
 			if !event {
@@ -278,8 +276,6 @@ func (*ciGate) skips(at string, head delivery.NewestHead) bool {
 	return head.HeadSHA != at
 }
 
-// recordSubject names the record an unread detail is of: the pull request where the record is its
-// own repository's, and else the record's repository for it.
 func recordSubject(head delivery.NewestHead, repo string) string {
 	place := head.Repo + "#" + strconv.Itoa(head.Number)
 	if strings.EqualFold(repo, head.Repo) {
@@ -288,9 +284,6 @@ func recordSubject(head delivery.NewestHead, repo string) string {
 	return repo + " for " + place
 }
 
-// ciHeadsChosen is, for one check, the one head of each commit among heads whose CI record answers
-// it (delivery.CIHeadFor): heads are already the check's own (its scope and applicability), all
-// current, proven heads first, then the lowest number. Commits keep their first order in heads.
 func ciHeadsChosen(heads []delivery.NewestHead, scope string) []delivery.NewestHead {
 	var chosen []delivery.NewestHead
 	seen := map[ciHeadKey]bool{}
@@ -315,24 +308,18 @@ func ciHeadsChosen(heads []delivery.NewestHead, scope string) []delivery.NewestH
 	return chosen
 }
 
-// ciRecord is one CI record read at one commit of one repository, read once whatever the number of
-// checks that take it: the event record's answers and runs, or the older mode's listing.
 type ciRecord struct {
-	head              delivery.NewestHead
-	known, whole      bool
-	answers           map[string]cichecks.Answer
-	runs              map[int64]*ciRun
-	recordErr, mapErr error
-	legacyRuns        map[string]*legacyCIRun
-	legacyErr         error
-	unread            map[string]string
-	// legacyListingsRuns is whether the older mode's listing held any check run at the head, of any
-	// name, before the asked names are kept (the fact CIRecordRepo asks of the pull request's
-	// repository, as the settler asks whether the listener holds any state of the head).
+	head               delivery.NewestHead
+	known, whole       bool
+	answers            map[string]cichecks.Answer
+	runs               map[int64]*ciRun
+	recordErr, mapErr  error
+	legacyRuns         map[string]*legacyCIRun
+	legacyErr          error
+	unread             map[string]string
 	legacyListingsRuns bool
 }
 
-// ciRecords memoizes the CI records one results read takes, by repository and commit.
 type ciRecords struct {
 	s          *server
 	ctx        context.Context
@@ -347,10 +334,8 @@ type ciRecords struct {
 	mapsErr    error
 	read       map[[2]string]*ciRecord
 	counts     accesslog.CIHeads
-	// legacyCtx bounds every older-mode listing of one results read (ciReadBound), as one check-run
-	// read; cancel ends it.
-	legacyCtx context.Context
-	cancel    context.CancelFunc
+	legacyCtx  context.Context
+	cancel     context.CancelFunc
 }
 
 func (s *server) newCIRecords(ctx context.Context, reader *comparisonReader, issueKey string, proved []provedCI, names map[string]struct{}, gate *ciGate, event bool) (*ciRecords, error) {
@@ -393,9 +378,6 @@ func (r *ciRecords) done() {
 	}
 }
 
-// prefetchLegacy lists, ciHeadReadConcurrency at once, the check runs of the record each chosen head
-// of each check reads first: the scope's repository, or the pull request's (CIRecordRepo asks it
-// before the head commit's). A head commit's listing a check still needs is read when it asks.
 func (r *ciRecords) prefetchLegacy(proved []provedCI) {
 	type want struct {
 		head delivery.NewestHead
@@ -434,9 +416,6 @@ func (r *ciRecords) prefetchLegacy(proved []provedCI) {
 	}
 }
 
-// forCheck is the record a check with ci_repo scope reads at head, and its repository: the scope's
-// own record where it names one (ScopedRepo), and else the pull request's where it holds a fact of
-// the head, else the head commit's (CIRecordRepo); never both.
 func (r *ciRecords) forCheck(head delivery.NewestHead, scope string) (*ciRecord, string) {
 	repo := head.ScopedRepo(scope)
 	if scope == "" {
@@ -479,8 +458,6 @@ func (r *ciRecords) record(head delivery.NewestHead, repo string) *ciRecord {
 	return record
 }
 
-// readCIRecord reads the event record of repo at head's commit and selects each asked check's
-// answer from it.
 func (s *server) readCIRecord(ctx context.Context, evidence cievents.Reader, ciMaps map[string]cichecks.Map, mapsErr error, asked []string, current bool, head delivery.NewestHead, repo string, gate *ciGate) *ciRecord {
 	record := &ciRecord{head: head}
 	if mapsErr != nil {
@@ -515,7 +492,6 @@ func (s *server) logRecordCannotDecide(issueKey string, head delivery.NewestHead
 	}
 }
 
-// ciOpenCurrent is whether head's own row, (Repo, Number), is open at its commit.
 func ciOpenCurrent(head delivery.NewestHead, attributed []delivery.AttributedHead) bool {
 	return slices.ContainsFunc(attributed, func(row delivery.AttributedHead) bool {
 		return row.Open && row.Number == head.Number && strings.EqualFold(row.Repo, head.Repo) && row.HeadSHA == head.HeadSHA
@@ -552,26 +528,19 @@ func ciAt(check displaymodel.CheckBlock, name, at string, heads []delivery.Newes
 	return ci
 }
 
-// ciHeadKey is a check's one CI answer at a commit of one head repository (delivery.CIHeadFor chooses
-// the head among the pull requests whose head is that repository's commit).
 type ciHeadKey struct {
 	headRepo string
 	commit   string
 }
 
-// ciHeadKeyOf is the one key constructor: the repository of the head's commit (headRepo, lower-cased)
-// and the commit. A parent's pull request and its fork's own one at a commit share it, so a check takes
-// one answer there (delivery.CIHeadFor); two repositories' own pull requests at one commit keep two.
 func ciHeadKeyOf(headRepo, commit string) ciHeadKey {
 	return ciHeadKey{headRepo: strings.ToLower(headRepo), commit: commit}
 }
 
-// ciHeadKeyAt is head's key: its head commit's repository, else its own (Repo).
 func ciHeadKeyAt(head delivery.NewestHead) ciHeadKey {
 	return ciHeadKeyOf(cmp.Or(head.HeadRepo, head.Repo), head.HeadSHA)
 }
 
-// ciHeadKeyOfSubject is a subject's key, as ciHeadKeyAt is a head's.
 func ciHeadKeyOfSubject(subject headSubject) ciHeadKey {
 	return ciHeadKeyOf(cmp.Or(subject.headRepo, subject.repo), subject.basis.Commit)
 }
@@ -674,10 +643,6 @@ func withNamedCommitHeads(heads []delivery.NewestHead, attributed []delivery.Att
 	return heads
 }
 
-// gateHeadFirst is heads with, in the gate, the pull request the gate reads for (gateOpenHeads)
-// first where it heads the named commit, so the check's answer there (ciAt) is that pull request's
-// head repository's at the commit: another repository's pull request at the same commit answers
-// its own head, not the gate's.
 func gateHeadFirst(reader *comparisonReader, heads []delivery.NewestHead) []delivery.NewestHead {
 	g := reader.gateHeads
 	if g == nil {
@@ -693,10 +658,6 @@ func gateHeadFirst(reader *comparisonReader, heads []delivery.NewestHead) []deli
 	return append(ordered, heads[at+1:]...)
 }
 
-// applyingCIHeads is, in a read at a named commit, the heads among heads that check applies to
-// (comparisonReader.appliesTo, by the stored row of each head), so delivery.CIHeadFor chooses among
-// them as it does in a read that names no commit, whose heads are already the check's. A head whose
-// row is not among attributed stays; where the check applies to none, heads stay as they are.
 func applyingCIHeads(reader *comparisonReader, issueKey, check string, heads []delivery.NewestHead, attributed []delivery.AttributedHead) []delivery.NewestHead {
 	kept := slices.DeleteFunc(slices.Clone(heads), func(head delivery.NewestHead) bool {
 		at := slices.IndexFunc(attributed, func(row delivery.AttributedHead) bool {
@@ -714,9 +675,6 @@ func applyingCIHeads(reader *comparisonReader, issueKey, check string, heads []d
 	return kept
 }
 
-// withCIHead adds head to heads once by its own row (Repo, Number) and commit; the choice among the
-// heads of one commit is each check's (ciHeadsChosen). A row met twice (the gate's claimed head and
-// the attributed one) is proven where either says so, and keeps the head repository either names.
 func withCIHead(heads []delivery.NewestHead, head delivery.NewestHead) []delivery.NewestHead {
 	if at := slices.IndexFunc(heads, func(held delivery.NewestHead) bool {
 		return held.Number == head.Number && strings.EqualFold(held.Repo, head.Repo) && held.HeadSHA == head.HeadSHA

@@ -251,8 +251,5 @@ func TestAPassTheReleaseBeforeRecordedAtAParentsHeadThatMovedIsTheForksCommit(t 
 	layInTheReleaseBeforesCommitRepo(t, pair)
 	after := pair.read(t, issue, "the read after the roll")
 	otherCommitOfOwn(after, "the pass the release before recorded")
-	// One installation lookup, the fork's: the read of the fork's commit and of the release before's
-	// row (read through the fork) both take its token. A lookup of the parent, which the mutant makes
-	// to find it unreadable, would be a second; the stand-in counts lookups of any repository alike.
 	after.calls(t, parityInstallation, 1)
 }

@@ -1616,8 +1616,6 @@ func (g *serverRateGitHub) serve(w http.ResponseWriter, r *http.Request) {
 			}
 			_ = json.NewEncoder(w).Encode(listed)
 		case r.Method == http.MethodGet && r.URL.Path == "/repos/acme-upstream/widgets/installation":
-			// The parent of TestEveryGitHubCallerCountsUnderItsOwnKind's parent_pull_requests row: the
-			// App is installed on it nowhere, so the row is read with its fork's token.
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = fmt.Fprint(w, `{"message":"Not Found"}`)
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/repos/") && strings.HasSuffix(r.URL.Path, "/installation"):

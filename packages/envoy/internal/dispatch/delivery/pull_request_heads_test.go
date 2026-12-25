@@ -2987,8 +2987,6 @@ func TestAHeadAnswersCloneKeepsItsAnswersAsEitherTakesMore(t *testing.T) {
 	}
 }
 
-// identityRows' names of repositories: P the pull request's repository (the row key), fork the
-// head's repository, renamed the fork after a rename (same GitHub id), and the ids GitHub gives them.
 const (
 	identityParent  = "upstream/widgets"
 	identityFork    = "acme/widgets"
@@ -3004,7 +3002,6 @@ func identityStored(name string, id int64, issue string) storedHead {
 	return storedHead{name: name, id: id, issueKey: issue}
 }
 
-// identityWant is the outputs of headIdentity a row of the tables decides.
 type identityWant struct {
 	answer              identityAnswer
 	fork                bool
@@ -3179,7 +3176,6 @@ func TestHeadIdentityAnswersEveryTableRow(t *testing.T) {
 		t.Errorf("S10: a delivery row with no attribution_head_repo is judged with %+v, want no call: the backfill reads it first", in)
 	}
 
-	// The recheck rows: the writer's first call, then the second on the locked row.
 	agree := func(string, string) bool { return true }
 	recheck := func(row string, in identityIn, locked storedHead, guarded bool, judged func(string, string) bool, want recheckOutcome, wantWrite identityWant) {
 		t.Helper()

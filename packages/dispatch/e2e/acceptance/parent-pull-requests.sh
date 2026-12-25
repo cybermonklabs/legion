@@ -351,8 +351,6 @@ if [[ "$leg" == installed ]]; then
   driven_repo="$parent"
   # shellcheck source-path=SCRIPTDIR source=ci-check-feed.sh
   . "$(dirname "${BASH_SOURCE[0]}")/ci-check-feed.sh"
-  # ci-check-feed.sh signs a delivery with a secret of its own; this run's listener is
-  # start_ci_listener's, which takes listener_secret.
   post_delivery() {
     local signature
     signature="$(LISTENER_SECRET="$listener_secret" python3 -c 'import hashlib, hmac, os, sys
@@ -362,9 +360,6 @@ print(hmac.new(os.environ["LISTENER_SECRET"].encode(), sys.stdin.buffer.read(), 
       -H "X-GitHub-Event: $1" -H "X-GitHub-Delivery: $3" -H "X-Hub-Signature-256: sha256=$signature" \
       --data-binary "@$2" "$listener_url/webhook/github" 2>"$work/curl"
   }
-  # ci-check-feed.sh's intake_bound waits for a position of the durable dispatch-ci on
-  # ENVOY_NOTIFICATIONS; this server binds the dedicated copy stream, whose position is
-  # dispatch-ci-copies (bus.DispatchCICopiesPosition), as the listener's -ci-evidence provisions it.
   await_value setup "the server's CI intake holds a position of the CI copy stream" 1 \
     "select count(*) from ci_event_positions where durable = 'dispatch-ci-copies'"
   lane_active
@@ -464,9 +459,6 @@ row_installed_renamed_fork_keeps_credit() {
 
 row_installed_ci_from_parent() {
   local row="$1" deadline=$((SECONDS + poll_limit)) driven_repo_id verdicts
-  # ci-check-feed.sh's feed seeds one repository and names it by driven_repo, with id_of 0
-  # as its id. Here a run is of one of two repositories, so in this row's subshell fake
-  # writes into the driven repository and id_of 0 answers its GitHub id.
   fake() {
     local section="$1" what="$2" filter="$3"
     shift 3
@@ -585,7 +577,6 @@ SQL
 }
 
 if [[ "$leg" == installed ]]; then
-  # installed-ci-from-parent runs before the rename, since its c3 names the fork by its first name.
   readonly rows=(
     installed-read-through-keys-parent
     installed-pass-stands

@@ -11,16 +11,11 @@ import (
 
 const parentCIFork, parentCIParent = "acme/widgets", "acme-upstream/widgets"
 
-// parentCIRig is an issue of ciJobRepository, neither the fork nor the parent, that links the
-// parent's pull request #70: a row keyed under the parent whose head repository is the fork, at H1,
-// as a writer of this build stores it for a parent the App is installed on.
 func parentCIRig(t *testing.T, verification string) (*checkStatesRig, http.Handler) {
 	t.Helper()
 	return parentCIRigShaped(t, verification, false)
 }
 
-// parentCIRigShaped is parentCIRig, with read_via the fork too where readVia: a parent the App is
-// not installed on.
 func parentCIRigShaped(t *testing.T, verification string, readVia bool) (*checkStatesRig, http.Handler) {
 	t.Helper()
 	rig := newCheckStatesRig(t, verification)
@@ -35,10 +30,6 @@ func parentCIRigShaped(t *testing.T, verification string, readVia bool) (*checkS
 	return rig, route
 }
 
-// wantAtParentHead holds the results route's subject of check at the parent's pull request's head
-// (its basis names the parent) and the state the settler publishes there (under the parent, the
-// pull request's repository) to want. A miss in the route still reads the settler's state, so one
-// run names both readers.
 func wantAtParentHead(t *testing.T, what string, rig *checkStatesRig, route http.Handler, check string, want stateAt) {
 	t.Helper()
 	subject, held := routeSubjects(t, route, rig.issue, check, ciJobRepository)[parentCIParent+"@"+eachHeadH1]

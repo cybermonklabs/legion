@@ -32,9 +32,6 @@ func (g *gateOpenHeads) heads(ctx context.Context, s *server, issue string, broa
 	if err != nil {
 		return nil, err
 	}
-	// A claimed row the issue's own heads also hold is the same pull request at the same head: it keeps
-	// that row's proof (#11645), which the claim read does not carry, so the gate chooses a commit's
-	// CI head (delivery.CIHeadFor) as the results read does.
 	for index := range claimed {
 		if slices.ContainsFunc(broad, func(h delivery.AttributedHead) bool {
 			return h.Open && h.Proven && h.Number == claimed[index].Number && strings.EqualFold(h.Repo, claimed[index].Repo) &&
@@ -190,8 +187,6 @@ func headBasis(head delivery.AttributedHead, issueRepo *string) model.CheckBasis
 		basis.Repo = head.LinkedRepo
 	case head.HeadRepo != "" && !strings.EqualFold(head.HeadRepo, head.Repo),
 		issueRepo != nil && !strings.EqualFold(head.Repo, *issueRepo):
-		// A parent's pull request is named by its repository whatever the issue resolves to, as the
-		// release before named a read-through row; another repository's, where the issue has one.
 		basis.Repo = head.Repo
 	}
 	if head.HeadRepo != "" && !strings.EqualFold(head.HeadRepo, head.Repo) {

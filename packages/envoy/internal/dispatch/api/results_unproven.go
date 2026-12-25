@@ -162,9 +162,6 @@ func (c *comparisonReader) unprovenCause(repo string, number int, stamp delivery
 	return readCause{key: causeKey{dependency: dependencyHistory, repo: repo, number: number}, err: earlierReadErr(errStillUnproven, stamp)}
 }
 
-// unprovenCIHeads is, by commit (ciHeadKeyOf), the unproven heads of issueKey at each commit where
-// no proven head of issueKey is (CIHeadFor takes proven heads first), in a read that names no commit, and
-// none in a read that names one or whose read of the heads failed.
 func (c *comparisonReader) unprovenCIHeads(ctx context.Context, issueKey string) map[ciHeadKey][]delivery.AttributedHead {
 	if c.at != noCommitNamed {
 		return nil

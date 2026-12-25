@@ -101,9 +101,7 @@ type comparison struct {
 	deployHolds  model.ResultCommitStands
 	deployReason string
 	causes       []readCause
-	// namedKey is, in the gate's read at a named commit, the CI group of the pull request the gate
-	// reads for (ciHeadKey); nil elsewhere.
-	namedKey *ciHeadKey
+	namedKey     *ciHeadKey
 }
 
 func (c comparison) served() []model.CheckBasis {
@@ -120,10 +118,6 @@ func (c comparison) namedCommit() (model.CheckBasis, bool) {
 	return model.CheckBasis{}, false
 }
 
-// namedBasis is the basis of a read at a named commit. In the gate, where the pull request it reads
-// for is a parent's whose head is another repository's (a fork's) at that commit, the basis names both
-// repositories, so a result stands there by the rule every reader shares (basisNames); elsewhere it
-// names none, and any result at the commit stands.
 func (c *comparisonReader) namedBasis(ctx context.Context, issueKey string) (model.CheckBasis, *ciHeadKey) {
 	basis := model.CheckBasis{Kind: model.CheckBasisNamed, Commit: c.at}
 	g := c.gateHeads
@@ -141,17 +135,11 @@ func (c *comparisonReader) namedBasis(ctx context.Context, issueKey string) (mod
 		}
 		at := ciHeadKeyAt(head.Newest())
 		key = &at
-		// The basis names the asked pull request's repositories, so its evidence is scoped to that
-		// head group: a result of any other repository at the commit is that repository's own.
 		basis.Repo, basis.HeadRepo = head.Repo, head.HeadRepo
 	}
 	return basis, key
 }
 
-// namedBasisHolds is whether result, recorded at basis's commit, is of either repository basis
-// names: its CommitRepo where it holds one, as the commit repository is spelled where a link names
-// it (commitRepositoryName), else the issue's own repository, and where the issue resolves to none
-// the basis's own, since a result recorded with no repository is the read's own.
 func (c *comparisonReader) namedBasisHolds(ctx context.Context, issueKey string, basis model.CheckBasis, result displaymodel.CheckResult) bool {
 	own := basis.Repo
 	if resolved, answered := c.repositoryOf(ctx, issueKey); answered && resolved != nil {
@@ -165,8 +153,6 @@ func (c *comparisonReader) namedBasisHolds(ctx context.Context, issueKey string,
 	return basisNames(basis, own, repo)
 }
 
-// headSubject is one head the results read derives a check at: its basis, the pull request's
-// repository (repo, the row key) and its head commit's (headRepo).
 type headSubject struct {
 	basis    model.CheckBasis
 	repo     string
@@ -938,9 +924,6 @@ func (c comparison) derivedAt(result displaymodel.CheckResult) *model.CheckBasis
 	return nil
 }
 
-// basisNames is whether repo names either repository of basis, a pull request's head: its
-// repository (basis.Repo, own where the basis names none) or its head commit's (basis.HeadRepo,
-// that repository where it names none), by refs.NamesEither, the rule every reader shares.
 func basisNames(basis model.CheckBasis, own, repo string) bool {
 	basisRepo := cmp.Or(basis.Repo, own)
 	return refs.NamesEither(basisRepo, cmp.Or(basis.HeadRepo, basisRepo), repo)
@@ -967,9 +950,6 @@ func (c *comparisonReader) resultBasisAt(ctx context.Context, issueKey string, c
 		ofRepository = func(basis model.CheckBasis) bool { return basisNames(basis, *own, repo) }
 	}
 	if found.Kind == model.CheckBasisNamed {
-		// A named basis that names the asked pull request's repositories (namedBasis, the gate)
-		// holds a result of either of them, whether or not the issue resolves to a repository of its
-		// own; one that names none holds any result at its commit.
 		if found.Repo != "" && !c.namedBasisHolds(ctx, issueKey, *found, result) {
 			return nil, ""
 		}

@@ -205,9 +205,6 @@ while :; do
 done
 pass control "pull request 8 moved to $parent, read via $fork, its head $fork, once only this build lives: $answer"
 
-# The installed parent: the release before keys its pull request under the fork it was read
-# through, and its own event of the parent credits nobody. Only the old server reads the stack
-# bus here, so it alone takes the event.
 start_nats
 start_ci_listener
 fake installed "the fake answers $parent installed (installation 2) and names $parent#10, headed at $h10 on $fork's branch $key-widget, for $fork's commit $h10" \

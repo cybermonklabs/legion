@@ -897,14 +897,10 @@ type parityGitHub struct {
 	// parentInstalled makes the App's installation lookup of parityParentRepo answer installed; every
 	// other route of the parent still answers as one the App cannot read.
 	parentInstalled bool
-	// parentReadable makes every route of parityParentRepo answer as a repository the App reads
-	// (an installed parent whose commit pulls a read-through asks under the parent).
-	parentReadable bool
-	// pullsHold, where set for a repository, runs before that repository's commit-pulls answer;
-	// pullsDone runs after it is written.
-	pullsHold map[string]func(context.Context)
-	pullsDone map[string]func()
-	intercept func(w http.ResponseWriter, r *http.Request, route string) bool
+	parentReadable  bool
+	pullsHold       map[string]func(context.Context)
+	pullsDone       map[string]func()
+	intercept       func(w http.ResponseWriter, r *http.Request, route string) bool
 }
 
 type parityLinked struct {
@@ -1797,9 +1793,6 @@ func storeParityHead(t *testing.T, database *store.Store, number int, sha, issue
 	}
 }
 
-// storeParityParentHead stores the parent's pull request number under the parent with read_via the
-// fork, and headRepo and headRepoID as head_repo and head_repo_id ("" and 0: null, as the release
-// before writes it).
 func storeParityParentHead(t *testing.T, database *store.Store, number int, sha, issueKey string, learned time.Time, headRepo string, headRepoID int64) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `

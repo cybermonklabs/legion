@@ -5,8 +5,6 @@ import (
 	"testing"
 )
 
-// requireChecksForPR is ChecksForPR at a head of repo's own pull request on branch: its head
-// repository repo and its head branch branch.
 func requireChecksForPR(t *testing.T, doc Doc, repo, branch string, want []string) {
 	t.Helper()
 	if got := ChecksForPR(doc, repo, repo, branch, branch); !slices.Equal(got, want) {

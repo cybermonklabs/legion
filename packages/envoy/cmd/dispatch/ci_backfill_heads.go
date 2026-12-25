@@ -23,9 +23,6 @@ func (h backfillHead) owner() string {
 	return strings.ToLower(owner)
 }
 
-// Each select also lists a pull request's head repository's record at its head where that is
-// another repository than the row's key (pull_request_head_repository): a fork's record at the head
-// of its parent's pull request (INFRA-3663 PR B).
 const backfillAllHeads = `select repo, head_sha from pull_request_heads where state = 'open'
 	union
 	select pull_request_head_repository(repo, head_repo, read_via), head_sha from pull_request_heads where state = 'open'

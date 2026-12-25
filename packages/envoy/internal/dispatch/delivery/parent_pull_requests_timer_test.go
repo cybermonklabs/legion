@@ -243,8 +243,6 @@ func TestTheParentRowsStoredUnderTheForkMoveToTheirOwnRepository(t *testing.T) {
 			t.Errorf("%s carries %+v, want the one move of #10 the drop appended", issue, found)
 		}
 	}
-	// acme/renamed is installed: its guard read mints acme/renamed's token, a second lookup
-	// beside the installation check (INFRA-3663 PR B: the url repository's token where installed).
 	for repo, want := range map[string]int{parentRepo: 1, "acme/renamed": 2, "elsewhere/widgets": 1} {
 		if got := lookups.of(repo); got != want {
 			t.Errorf("the first move looked up the installation of %s %d times, want %d", repo, got, want)

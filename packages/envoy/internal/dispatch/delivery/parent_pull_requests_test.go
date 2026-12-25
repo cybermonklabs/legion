@@ -70,8 +70,6 @@ func (r parentRow) headRepoText() string {
 	return *r.headRepo
 }
 
-// holdByHeadRepo stores repo#number's head repository as the fork, by its name and GitHub id, as a
-// writer of this build records it.
 func holdByHeadRepo(t *testing.T, ctx context.Context, pool *store.Pool, repo string, number int) {
 	t.Helper()
 	if _, err := pool.Exec(ctx, `update pull_request_heads set head_repo = $3, head_repo_id = $4 where repo = $1 and number = $2`,
@@ -320,7 +318,6 @@ func TestAReadThroughAskedUnderTheParentKeepsTheForksCredit(t *testing.T) {
 	pool, ctx := deliveryTestPool(t)
 	issue := seedHeadIssue(t, ctx, pool, 14)
 	const sha = "2242022420224202242022420224202242022420"
-	// Older than parentPullJSON's updated_at, so the writer's answer is newer than the stored row.
 	at := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	for number, id := range map[int]int64{22420: writerForkID, 22421: writerOtherID} {
 		if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
@@ -543,9 +540,6 @@ func TestAStoredPassLeavesTheIssueOfAMergedParentPullRequestItsForkGave(t *testi
 	}
 }
 
-// parentRowShape is how a parent's pull request row is stored: by a parent the App is installed on
-// (head_repo the fork, no read_via), not installed (head_repo the fork and read_via the fork), or as
-// the release before wrote it (read_via the fork, head_repo null).
 type parentRowShape struct {
 	name     string
 	readVia  string
@@ -1024,8 +1018,6 @@ func TestAParentPullRequestIsCreditedByNoTextItsMaintainersEdit(t *testing.T) {
 		t.Fatalf("after the timer's read (%s, 40) = %s by %q, want %s by its branch", parentRepo, creditedTo(row.issueKey), row.source, branched)
 	}
 
-	// The parent's own event and the stored pass are writers too: each credits the branch's issue
-	// and none the title's or the body's.
 	envelope := map[string]string{
 		"kind": "pr", "action": "edited", "repo": parentRepo, "number": "40",
 		"title": cited + ": the popup", "body": "Fixes " + citedIssue + "\n\nDispatch: " + cited,

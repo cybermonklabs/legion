@@ -96,9 +96,6 @@ func passStandsOf(check displaymodel.CheckBlock, compared comparison) displaymod
 func namedCommitStands(check displaymodel.CheckBlock, compared comparison, basis model.CheckBasis, conflicted map[string]bool) displaymodel.CheckPassStands {
 	reason := ""
 	for head, ci := range compared.ci {
-		// In the gate, only the CI group of the pull request it reads for decides (namedKey), as
-		// it supplies the check's CI answer (gateHeadFirst); another repository's head at the
-		// commit is that repository's.
 		if compared.namedKey != nil && head != *compared.namedKey {
 			continue
 		}

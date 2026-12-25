@@ -1103,7 +1103,6 @@ func TestTheSettlerReadsSharedCIOnce(t *testing.T) {
 	}
 }
 
-// readsByRepository counts the reads of reader by the repository each names.
 type readsByRepository struct {
 	reader cievents.Reader
 	mu     sync.Mutex

@@ -17,9 +17,6 @@ const (
 	matrixThird  = "acme/third"
 )
 
-// parentMatrixRig is newCheckStatesRig with the results route's server (newRouteServerServed) and a
-// GateReader over that same server: an issue of the ACME project whose repository the case names,
-// and the parent's pull request #70 at H1 with head ref fix, under the parent.
 type parentMatrixRig struct {
 	*checkStatesRig
 	route  http.Handler
@@ -34,9 +31,6 @@ func newParentMatrixRig(t *testing.T, verification string) *parentMatrixRig {
 	return &parentMatrixRig{checkStatesRig: rig, route: route, served: served, gate: NewGateReader(served.deps, nil)}
 }
 
-// matrixShape is how the parent's row is stored: installed (head_repo the fork), uninstalled
-// (head_repo and read_via the fork) and uninstalled-legacy (read_via the fork alone: the release
-// before's rows and the 16 production rows).
 type matrixShape struct {
 	name     string
 	headRepo string
@@ -51,8 +45,6 @@ var matrixShapes = []matrixShape{
 
 func (s matrixShape) installed() bool { return s.readVia == "" }
 
-// matrixHolder is the issue's hold of the head: by its credit or by a link, and the repository the
-// issue resolves to.
 type matrixHolder struct {
 	name       string
 	attributed bool
@@ -66,7 +58,6 @@ var matrixHolders = []matrixHolder{
 	{"issue in the parent, which links the pull request", false, matrixParent},
 }
 
-// matrixResult is the result a check is answered by.
 type matrixResult struct {
 	id, name   string
 	commitRepo string
@@ -80,11 +71,10 @@ var matrixResults = []matrixResult{
 	{"rc", "a derived CI result", "", true},
 }
 
-// matrixScope is the check's ci_repo or branch rule (R2, Table B).
 type matrixScope struct {
 	id, name   string
 	attributes string
-	applies    bool // Table B's "X applies" at a fork head with in_repo false
+	applies    bool
 	ciRepo     string
 }
 
@@ -92,20 +82,15 @@ var matrixScopes = []matrixScope{
 	{"sf", "ci_repo the fork", ` ci_repo="` + matrixFork + `"`, true, matrixFork},
 	{"sp", "ci_repo the parent", ` ci_repo="` + matrixParent + `"`, true, matrixParent},
 	{"sn", "no ci_repo", "", true, ""},
-	{"bf", `branches="acme/widgets:fix"`, ` branches="` + matrixFork + `:fix"`, true, ""},             // B12
-	{"bp", `branches="acme-upstream/widgets:fix"`, ` branches="` + matrixParent + `:fix"`, false, ""}, // B22
-	{"bu", `branches="fix"`, ` branches="fix"`, false, ""},                                            // B2
+	{"bf", `branches="acme/widgets:fix"`, ` branches="` + matrixFork + `:fix"`, true, ""},
+	{"bp", `branches="acme-upstream/widgets:fix"`, ` branches="` + matrixParent + `:fix"`, false, ""},
+	{"bu", `branches="fix"`, ` branches="fix"`, false, ""},
 }
 
 func matrixCheckID(result matrixResult, scope matrixScope) string { return result.id + scope.id }
 
-// matrixScopeGroups splits the scopes into the documents a rig holds: a check with branches whose
-// entry counts as named at the head keeps every check with none off it (Table B: W applies exactly
-// where "counts" is no), so the checks with no branches are read in a document of their own, where
-// each case is its own.
 var matrixScopeGroups = [][]matrixScope{matrixScopes[:3], matrixScopes[3:]}
 
-// matrixVerification is one check for each result and each of scopes.
 func matrixVerification(scopes []matrixScope) string {
 	var blocks []string
 	for _, result := range matrixResults {
@@ -120,8 +105,6 @@ func matrixVerification(scopes []matrixScope) string {
 	return strings.Join(blocks, "\n")
 }
 
-// matrixAnswers is what each reader answers of one check at the parent's pull request's head, each
-// as one line, so the three compare with a case's want.
 type matrixAnswers struct {
 	route, settler, gate string
 }
@@ -146,7 +129,6 @@ func stateLine(state stateAt) string {
 	return fmt.Sprintf("%s/%s ci_case %q roles %v", state.state, state.reason, state.ciCase, roles)
 }
 
-// readAll reads every check of the issue at H1 from the three readers.
 func (r *parentMatrixRig) readAll(t *testing.T) map[string]matrixAnswers {
 	t.Helper()
 	response := dispatchRequest(t, r.route, http.MethodGet, "/api/v1/issues/"+r.issue+"/results", nil, "alice")
@@ -186,7 +168,6 @@ func (r *parentMatrixRig) readAll(t *testing.T) map[string]matrixAnswers {
 	return answers
 }
 
-// matrixWant is a case's want, one function of the case (planB.md, "Test matrix").
 func matrixWant(shape matrixShape, holder matrixHolder, result matrixResult, scope matrixScope) matrixAnswers {
 	gateOf := func(state stateAt) string {
 		if !scope.applies || state.state == "yes" {
@@ -195,13 +176,6 @@ func matrixWant(shape matrixShape, holder matrixHolder, result matrixResult, sco
 		return "failing"
 	}
 	if holder.issueRepo == matrixParent {
-		// No reader holds a head of the issue: the parent's pull request is a link in the issue's own
-		// repository, which counts for nothing (linkedPullRequestTerms). The results route names no
-		// subject: a check with branches reads no for no_pull_request_on_branches, one without reads
-		// no with no reason (passStandsOf, unchanged by PR B; planB.md's "no_pull_request" is no
-		// reason the route gives). The settler publishes nothing. The gate is asked about #70 itself,
-		// which merge_bot_claimed_heads (#11645) holds as the requested unattributed open row, so it
-		// judges #70's head as a held head (where planB.md's want says it errors).
 		route := "none no/"
 		if strings.HasPrefix(scope.id, "b") {
 			route += "no_pull_request_on_branches"
@@ -215,12 +189,6 @@ func matrixWant(shape matrixShape, holder matrixHolder, result matrixResult, sco
 	return matrixAnswers{route: "subject " + stateLine(state), settler: "state " + stateLine(state), gate: gateOf(state)}
 }
 
-// matrixHeldState is the state of a check at a held head of the parent's pull request. A CI check
-// reads one record: the scope's own where ci_repo names one, else the parent's where it holds a
-// fact, else the fork's. Uninstalled, the parent has no record: Dispatch does not know whether CI
-// ran there, so a check scoped to the parent reads unknown for read_failed (as for any head with no
-// CI record; planB.md's want says no for no_result). A recorded pass stands where its repository
-// (commit_repo, else the issue's) is the fork or the parent.
 func matrixHeldState(shape matrixShape, holder matrixHolder, result matrixResult, scope matrixScope) stateAt {
 	if result.ci {
 		switch {
@@ -241,7 +209,6 @@ func matrixHeldState(shape matrixShape, holder matrixHolder, result matrixResult
 	return routeNoResult
 }
 
-// seedParentHead stores the parent's pull request #70 at H1, head ref fix, in shape, held by holder.
 func (r *parentMatrixRig) seedParentHead(t *testing.T, shape matrixShape, holder matrixHolder) {
 	t.Helper()
 	setDefaultRepository(t, r.handler, ciJobProject, holder.issueRepo)
@@ -257,8 +224,6 @@ func (r *parentMatrixRig) seedParentHead(t *testing.T, shape matrixShape, holder
 		read_via = nullif($2, '') where repo = $3 and number = 70`, shape.headRepo, shape.readVia, matrixParent)
 }
 
-// seedCI seeds each repository's CI record at H1: installed, the parent's success and the fork's
-// failure; not installed, the fork's success and no record of the parent.
 func (r *parentMatrixRig) seedCI(shape matrixShape) {
 	if shape.installed() {
 		r.ci.webhook(matrixParent, eachHeadH1, checkStatesJob, 901, "completed", "success", ciRunCompletedAt)
@@ -402,9 +367,6 @@ func TestEveryReaderAgreesAtAParentPullRequestsHeadInItsOtherShapes(t *testing.T
 	})
 	t.Run("the check applies to the higher number only", func(t *testing.T) {
 		t.Parallel()
-		// Table B B12: the fork-qualified entry takes #70's head branch at its fork head; at #5, the
-		// fork's own pull request on branch other, it matches nothing. (A parent-qualified entry
-		// never takes a fork head's branch, B22.)
 		rig := newParentMatrixRig(t, checkStatesBlock("k3", ciCheck+` branches="`+matrixFork+`:fix"`, "CI builds the server."))
 		seedTwo(t, rig, 5, "other", "fix", true)
 		everyReader(t, rig, "k3", success, matrixParent)

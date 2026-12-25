@@ -88,8 +88,6 @@ func TestTheCIBackfillTakesTheForkAtAParentsHead(t *testing.T) {
 	if len(heads) != len(want) || listed != len(want) {
 		t.Errorf("the full run listed %d heads of %d seen (%v); want %d of %d: the own row's record once", len(heads), listed, heads, len(want), len(want))
 	}
-	// stillHeld counts, among these records, those a lane activation holds; the records it reads are
-	// the ones it can count.
 	rows, err := db.Pool.Query(t.Context(), stillHeldHeads)
 	if err != nil {
 		t.Fatal(err)
@@ -106,7 +104,6 @@ func TestTheCIBackfillTakesTheForkAtAParentsHead(t *testing.T) {
 	}
 }
 
-// sameHeads is whether got holds each of want once and nothing else.
 func sameHeads(got, want []backfillHead) bool {
 	if len(got) != len(want) {
 		return false

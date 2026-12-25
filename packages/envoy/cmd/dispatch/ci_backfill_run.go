@@ -393,8 +393,6 @@ func laneAdmits(ctx context.Context, pool *store.Pool) (int64, error) {
 	return generation, nil
 }
 
-// stillHeldHeads is every open head's CI record: its pull request's repository at its commit, and
-// its head commit's repository there (pull_request_head_repository) where that is another.
 const stillHeldHeads = `select lower(repo), head_sha from pull_request_heads where state = 'open' union select lower(pull_request_head_repository(repo, head_repo, read_via)), head_sha from pull_request_heads where state = 'open'`
 
 func stillHeld(ctx context.Context, pool *store.Pool) (int, error) {

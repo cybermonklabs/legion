@@ -609,9 +609,6 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 		}
 		reads[index].cis = cis
 	}
-	// One CI answer for each check at each commit of one head repository (ciHeadKey): among the
-	// subjects there the check applies to, the one delivery.CIHeadFor chooses (current before former,
-	// proven first, then the lowest number) answers it for every subject there.
 	for _, check := range checks {
 		bySubject := map[ciHeadKey][]int{}
 		var keys []ciHeadKey
@@ -689,12 +686,6 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 	return computed, nil
 }
 
-// withHeadStates adds head's states to heads, merged into the entry of its key (repo, head) where
-// another head repository's subject at that commit already has one: the pull requests are both
-// subjects', and a check both publish takes the results route's rule for a check's subjects
-// (eachSubjectStands): no where either is no, else unknown where either is unknown, else yes. A
-// pass never hides an unread or failing subject; between equal answers, the subject of the lower
-// pull request number, which subjectsOf orders first, stands.
 func withHeadStates(heads []headStates, head headStates) []headStates {
 	at := slices.IndexFunc(heads, func(held headStates) bool { return held.repo == head.repo && held.head == head.head })
 	if at < 0 {
@@ -720,8 +711,6 @@ func withHeadStates(heads []headStates, head headStates) []headStates {
 	return heads
 }
 
-// publishedRank orders a subject's answer as eachSubjectStands combines a check's subjects: no
-// over unknown over any other answer over yes.
 func publishedRank(state string) int {
 	switch state {
 	case model.PassStandsNo:
@@ -830,9 +819,6 @@ func (c *checkStatesSettler) ownRepository(ctx context.Context, issue string) st
 }
 
 func (c *checkStatesSettler) subjectsOf(ctx context.Context, heads []delivery.AttributedHead) ([]checkStateSubject, error) {
-	// A subject is one head repository's pull requests of one repository at one commit: two forks'
-	// pull requests of one parent at a commit are two subjects, each with its own applicability and
-	// CI, and compute publishes them under the one key (repo, head).
 	type subjectKey struct{ repo, headRepo, head string }
 	type pullKey struct {
 		repo   string
@@ -932,14 +918,11 @@ func (c *checkStatesSettler) subjectsOf(ctx context.Context, heads []delivery.At
 	return subjects, nil
 }
 
-// checkStateBasis is one head a result may stand at: the pull request's repository, its head
-// commit's, the commit, and whether its credit is unproven (#11645).
 type checkStateBasis struct {
 	repo, headRepo, head string
 	unproven             bool
 }
 
-// names is whether repo names either repository of b (refs.NamesEither).
 func (b checkStateBasis) names(repo string) bool {
 	return refs.NamesEither(b.repo, cmp.Or(b.headRepo, b.repo), repo)
 }
@@ -956,9 +939,6 @@ func (p checkStatesPlacement) resultRepo(result displaymodel.CheckResult) string
 	return strings.ToLower(*result.CommitRepo)
 }
 
-// stands is whether result stands at basis b under a check of ci_repo scope: at b's commit, with
-// its repository naming either of b's (where the issue resolves to one) and the scope naming
-// either of b's (where the check has one).
 func (p checkStatesPlacement) stands(result displaymodel.CheckResult, b checkStateBasis, scope string) bool {
 	return result.CommitSHA == b.head && (p.ownRepo == "" || b.names(p.resultRepo(result))) && (scope == "" || b.names(scope))
 }

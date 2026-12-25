@@ -25,8 +25,6 @@ func newRouteServer(t *testing.T, rig *checkStatesRig) http.Handler {
 	return handler
 }
 
-// newRouteServerServed is newRouteServer, with the server behind the handler, whose deps a
-// GateReader reads through (parentMatrixRig).
 func newRouteServerServed(t *testing.T, rig *checkStatesRig) (http.Handler, *server) {
 	t.Helper()
 	mux := http.NewServeMux()

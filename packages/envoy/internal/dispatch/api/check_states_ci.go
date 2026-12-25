@@ -19,11 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// checkStateHead is one subject's head as the settler reads its CI: repo the pull request's
-// repository (the row key), headRepo its head commit's, its commit, its applicable checks, its pull
-// requests, and the CI checks maps by repository (ciMaps, refs.RepoKey), or the error of their read.
-// records holds the CI records one settle has read, by repository and commit, so each is read once
-// whatever the number of subjects that take it (nil reads each afresh).
 type checkStateHead struct {
 	repo, sha    string
 	headRepo     string
@@ -34,7 +29,6 @@ type checkStateHead struct {
 	records      map[[2]string]*checkStateRecord
 }
 
-// checkStateRecord is one CI record a settle read, or the error of its read.
 type checkStateRecord struct {
 	recorded cievents.Head
 	err      error
@@ -53,7 +47,6 @@ type checkStateCI struct {
 	result *displaymodel.CheckResult
 }
 
-// newest is head as a CI read takes it: both repositories, the commit, and its lowest number.
 func (head checkStateHead) newest() delivery.NewestHead {
 	at := delivery.NewestHead{Repo: head.repo, HeadRepo: cmp.Or(head.headRepo, head.repo), HeadSHA: head.sha}
 	for _, pr := range head.pullRequests {
@@ -64,9 +57,6 @@ func (head checkStateHead) newest() delivery.NewestHead {
 	return at
 }
 
-// checkStatesCIAt answers each CI check of head from exactly one CI record: the record of the
-// check's ci_repo where it names one (ScopedRepo), and else the pull request's where it holds any
-// fact of the head, else the head commit's (CIRecordRepo); never both. Each record is read once.
 func checkStatesCIAt(ctx context.Context, evidence cievents.Reader, dispatch cievents.DispatchChecks, head checkStateHead) (map[string]checkStateCI, error) {
 	type provedCheck struct {
 		check displaymodel.CheckBlock
@@ -158,7 +148,6 @@ func checkStatesCIAt(ctx context.Context, evidence cievents.Reader, dispatch cie
 	return answers, firstErr
 }
 
-// ciSelect selects each asked check's answer from recorded, the CI record of recordRepo at head.
 func ciSelect(recorded cievents.Head, dispatch cievents.DispatchChecks, ciMap cichecks.Map, names []string, current bool, head delivery.NewestHead, recordRepo string) (map[string]cichecks.Answer, map[int64]*ciRun) {
 	input, writtenOnly := cievents.SelectionInput(recorded, dispatch)
 	input.Map, input.OpenCurrent, input.Repo, input.Place = ciMap, current, recordRepo, ciHeadPlace(head)

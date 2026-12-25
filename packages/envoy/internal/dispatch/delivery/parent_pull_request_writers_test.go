@@ -20,10 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The writers' rig: a parent's pull request of upstream/widgets (parentRepo) whose head is the fork
-// acme/widgets (forkRepo, GitHub id writerForkID), renamed to acme/omp (writerRenamed, the same id);
-// another repository took the fork's old name under writerOtherID. HEAD-n issues resolve to the fork
-// (seedHeadIssue), OMP-1 to acme/omp.
 const (
 	writerRenamed  = "acme/omp"
 	writerStranger = "stranger/widgets"
@@ -50,8 +46,6 @@ type writerRig struct {
 	commitToken map[string][]int64
 }
 
-// writerPull is GitHub's answer for one pull request: its head repository's name and id
-// (headRepo "" with deleted, a deleted fork's head), its branch and title, and its commits.
 type writerPull struct {
 	repo     string
 	number   int
@@ -94,7 +88,6 @@ func (p writerPull) json() map[string]any {
 	}
 }
 
-// envelope is the listener's `pull_request` envelope of p: head_repo_id only where withID.
 func (p writerPull) envelope(withID bool) map[string]string {
 	payload := map[string]string{
 		"kind": "pr", "action": "edited", "repo": p.repo, "number": strconv.Itoa(p.number),
@@ -156,7 +149,6 @@ func newWriterRig(t *testing.T, installed bool) *writerRig {
 			commits := []any{}
 			messages := pull.commits
 			if len(messages) == 0 {
-				// A pull request holds at least one commit: its head.
 				messages = []string{""}
 			}
 			for index, message := range messages {
@@ -183,8 +175,6 @@ func newWriterRig(t *testing.T, installed bool) *writerRig {
 	return r
 }
 
-// serve makes GitHub answer p: its own read, its commits, and the list of pull requests of its head
-// commit in its head repository and in its own.
 func (r *writerRig) serve(p writerPull) writerPull {
 	r.t.Helper()
 	if p.repo == "" {
@@ -209,7 +199,6 @@ func (r *writerRig) commitsRead(p writerPull) int32 {
 	return 0
 }
 
-// writerSeed is the row a writer meets: head_repo, head_repo_id, read_via and issue_key as stored.
 type writerSeed struct {
 	headRepo   string
 	headRepoID int64
@@ -242,7 +231,6 @@ func (r *writerRig) seed(p writerPull, seed writerSeed) {
 	}
 }
 
-// writerRow is what a row holds after a write.
 type writerRow struct {
 	found      bool
 	issue      string
@@ -283,15 +271,13 @@ func (r *writerRig) row(repo string, number int) writerRow {
 	return row
 }
 
-// want asserts the row of p after a write: its credit, the head repository and id stored, whether
-// the write completed it and stamped it read, and how many commit reads of p it made.
 type writerWant struct {
 	issue      string
 	headRepo   string
 	headRepoID int64
 	readVia    string
 	incomplete bool
-	commits    int32 // -1: any number of reads
+	commits    int32
 }
 
 func (r *writerRig) check(step string, p writerPull, want writerWant) {
@@ -308,7 +294,6 @@ func (r *writerRig) check(step string, p writerPull, want writerWant) {
 	}
 }
 
-// The writers of a parent's pull request (planB.md, "Writers matrix").
 func (r *writerRig) refresh(p writerPull) error {
 	return NewAttributor().RefreshPullRequestHead(r.ctx, r.pool, r.client, events.NewBroker(), nil, p.repo, p.number, time.Now())
 }
@@ -450,8 +435,6 @@ func TestAForkPullRequestThatStopsNamingItsIssueCreditsNobody(t *testing.T) {
 	r.check("A2", p, writerWant{headRepo: forkRepo, headRepoID: writerForkID, commits: 1})
 }
 
-// renamedFork is a parent's pull request whose fork was renamed to acme/omp after its row credited
-// HEAD-3 by the fork's old name and id (row A3).
 func renamedFork(r *writerRig, number int, headRef string, commits ...string) writerPull {
 	r.t.Helper()
 	p := r.serve(writerPull{number: number, headRepo: writerRenamed, headID: writerForkID, headRef: headRef, title: "Fix the popup", commits: commits})
@@ -505,8 +488,6 @@ func TestEveryWriterOfAParentPullRequestKeepsItsCreditByRepositoryId(t *testing.
 	})
 }
 
-// overtake holds p's row lock in a second transaction while write reads and waits for it, changes
-// the locked row as change says, and releases it.
 func (r *writerRig) overtake(p writerPull, change func(tx pgx.Tx), write func(*writerRig, writerPull) error) {
 	r.t.Helper()
 	tx, err := r.pool.BeginTx(r.ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
@@ -826,9 +807,6 @@ func TestAForkOfAProjectsRepositoryIsReadForItsCommits(t *testing.T) {
 	r.check("the guard's control", p, writerWant{issue: r.issue, headRepo: forkRepo, headRepoID: writerForkID, commits: 1})
 }
 
-// storedPassRow stores a merged parent's pull request as the stored pass reads it: the delivery row
-// under the parent, whose inputs name attributionHeadRepo (nil: a row before the backfill), and the
-// head row seed gives.
 func (r *writerRig) storedPassRow(p writerPull, attributionHeadRepo *string, seed writerSeed, deliveryIssue *string) {
 	r.t.Helper()
 	r.seed(p, seed)

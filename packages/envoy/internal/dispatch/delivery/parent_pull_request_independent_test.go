@@ -1,8 +1,5 @@
 package delivery
 
-// The independent tester's cases for PR B of INFRA-3663 (test-prB.md at b3f96007): the lock and
-// identity cases its report names, kept as merge checks.
-
 import (
 	"fmt"
 	"testing"
@@ -65,8 +62,6 @@ func TestIndependentEitherReadThroughCanAgreeWithItsLockedPredecessor(t *testing
 			if first == forkRepo {
 				second = parentRepo
 			}
-			// Both reads see the legacy row before either writes it. The first write changes
-			// the kept issue that the second read sees at its lock, without changing its verdict.
 			x, err := a.ReadCommitPulls(r.ctx, r.pool, r.client, nil, HeadAnswers{}, first, p.sha(), now)
 			if err != nil || len(x.Heads) != 1 {
 				t.Fatalf("read through %s: %+v, %v", first, x, err)
@@ -123,8 +118,6 @@ func TestIndependentStoredPassRechecksTheGoneForkOverrideUnderLock(t *testing.T)
 				t.Fatal(err)
 			}
 			p := writerPull{repo: parentRepo, number: 698, headRef: "popup-fix", title: "Fix " + parentIssue}
-			// Before the pass locks the row, this looks like S9. The old delivery spelling
-			// is identical in S11, so the locked head row must determine whether title is a source.
 			r.storedPassRow(p, new(parentRepo), writerSeed{}, nil)
 			r.overtake(p, func(tx pgx.Tx) {
 				if changes {
@@ -160,8 +153,6 @@ func TestIndependentReadOnlySecondAnswerUsesFirstAnswersHeadID(t *testing.T) {
 				t.Fatalf("first read through %s: %+v, %v", first, x, err)
 			}
 			answers.Add(x)
-			// A second payload on the same PR without the stable ID is not proof that
-			// its differently named head is the repository in the first laid answer.
 			p.headRepo, p.headID, p.headRef = writerRenamed, 0, "legion/"+writerOmpIssue
 			r.serve(p)
 			r.mu.Lock()

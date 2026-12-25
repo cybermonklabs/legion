@@ -31,8 +31,6 @@ func (s *server) refuseUnknownCommit(ctx context.Context, q store.Queryer, issue
 		return nil, nil
 	}
 	heads, headsErr := s.deps.Attributor.HeadsAttributedTo(ctx, q, issueKey, delivery.HeadAnswers{})
-	// A head at sha that names the result's repository places it there; else the head at sha of the
-	// lowest number (delivery.AttributedHeadAt) names the repository it is read in.
 	if slices.ContainsFunc(heads, func(head delivery.AttributedHead) bool { return head.HeadSHA == sha && head.Names(*repo) }) {
 		return nil, nil
 	}
@@ -327,9 +325,6 @@ func (c *comparisonReader) rowRepository(ctx context.Context, issueKey string, c
 	return linked
 }
 
-// parentOfOwnHead is whether repo is the repository of a parent's pull request the issue holds whose
-// head is the issue's own repository's commit (the release before recorded such a pull request's
-// pass under the parent): a result naming it is the issue's own, and no link of the issue names repo.
 func parentOfOwnHead(heads []delivery.AttributedHead, own, repo string) bool {
 	held := false
 	for _, head := range heads {

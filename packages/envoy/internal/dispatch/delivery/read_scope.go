@@ -161,10 +161,6 @@ func (s *ReadScope) attributionCandidates(ctx context.Context, key string, resol
 	}
 }
 
-// candidatesKey is the key of one read of a pull request's candidates: the parameters
-// resolveAttributionCandidates binds, the held name lowercased and the kept issue among them, so two
-// attributions of one read that differ in either never share an answer, each text length-prefixed and each list counted, with a nil
-// list told from an empty one, so no two parameter sets share a key.
 func candidatesKey(heldName, keptIssue, url string, inputs AttributionInputs) string {
 	var key strings.Builder
 	writeKeyText(&key, strings.ToLower(heldName))

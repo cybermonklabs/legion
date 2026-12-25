@@ -51,15 +51,10 @@ func DocOf(checks []Check) Doc {
 	return doc
 }
 
-// scoped is whether c's ci_repo lets its entries match at a head of repo whose head is headRepo's:
-// none, invalid, or naming either repository (refs.NamesEither).
 func (c check) scoped(repo, headRepo string) bool {
 	return !c.valid || c.repo == "" || refs.NamesEither(repo, headRepo, c.repo)
 }
 
-// matches is Table B's rule line for c's entries: an unqualified or repo-qualified entry matches
-// branch (the ApplicabilityBranch), and an entry qualified with headRepo, where it is not repo,
-// matches headBranch, the real head branch.
 func (c check) matches(repo, headRepo, branch, headBranch string) bool {
 	if c.branches.Matches(repo, branch) {
 		return true

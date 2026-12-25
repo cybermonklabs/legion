@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// parityParentPullAt is GitHub's answer for the fork's commit head: the parent's pull request
-// number, whose head is the fork's (id 4242) on branch headRef.
 func parityParentPullAt(number int, head, headRef string) string {
 	return fmt.Sprintf(`[{"number":%d,"title":"Fix the popup","body":"","html_url":"https://github.com/%s/pull/%d",
 		"state":"open","merged":false,"updated_at":"2026-12-10T05:13:17Z",
@@ -52,9 +50,6 @@ func TestAReadOnlyReadLaysAParentRowAtTheForksCommit(t *testing.T) {
 // request with the row stored first.
 func TestAReadOnlyCallerThatLearnsAParentPullRequestKeepsAForkBranchRuleOff(t *testing.T) {
 	t.Parallel()
-	// The head branch RLB-1-fix credits the issue (the fork's branch rule), so the read learns a head
-	// of the issue; the check's unqualified entry names that branch, which at a fork head is no
-	// branch of the parent (Table B, B2).
 	const headRef = "RLB-1-fix"
 	const branchCheck = ":::check{#k1 surface=\"cli\" run=\"go test ./...\" branches=\"" + headRef + "\"}\nThe server records a result against a check.\n:::\n"
 	for _, stored := range []bool{false, true} {

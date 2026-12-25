@@ -107,19 +107,16 @@ type storedJudgement struct {
 	write          storedWrite
 	followed       *string
 	mover          int
-	// identified is that the delivery row names its head repository, so headIdentity judged it
-	// (in, out, source storedPass); a row that names none is the backfill's (S10).
-	identified bool
-	in         identityIn
-	out        identityOut
+	identified     bool
+	in             identityIn
+	out            identityOut
 }
 
 type followedHead struct {
 	repo, state, ref string
 	issue            *string
 	complete         bool
-	// stored is the identity function's stored inputs of the head row as the pass locked it.
-	stored storedHead
+	stored           storedHead
 }
 
 type ownerRow struct {
@@ -127,9 +124,6 @@ type ownerRow struct {
 	issue *string
 }
 
-// verdict is the issue the stored inputs credit, held to the name headIdentity answered (the
-// tables' "Sites" row storedJudgement.verdict): nobody where the head is another repository's or
-// cannot be told, and nobody for a row headIdentity did not judge (S10, which writes nothing).
 func (j storedJudgement) verdict() (*string, attributionSource) {
 	if !j.identified || j.out.answer != identitySame {
 		return nil, sourceNone
@@ -137,9 +131,6 @@ func (j storedJudgement) verdict() (*string, attributionSource) {
 	return attributedTo(j.out.heldName, j.out.heldName, j.picked)
 }
 
-// reasonRepositories is the pull request's repository and its head's as a move's reason names
-// them: the held name twice where the head is identified, so a parent row's move names the held fork
-// (red-team finding 5), and the row's own and its stored head repository otherwise.
 func (j storedJudgement) reasonRepositories() (string, string) {
 	if j.identified && j.out.answer == identitySame {
 		return j.out.heldName, j.out.heldName
@@ -165,16 +156,12 @@ func (j storedJudgement) followedRepo() *string {
 	return &j.head.repo
 }
 
-// storedIdentity is headIdentity's input and answer for each delivery row of the batch, by key.
 type storedIdentity struct {
 	identified bool
 	in         identityIn
 	out        identityOut
 }
 
-// readStoredIdentities is the stored pass's first statement (attributionBatchInputsQuery): the
-// batch's rows and the identity function's stored inputs of the head row each follows, judged by
-// headIdentity (source storedPass), in the pass's order.
 func (a *Attributor) readStoredIdentities(ctx context.Context, tx pgx.Tx, limit int) ([]pullRequestKey, map[pullRequestKey]storedIdentity, error) {
 	rows, err := tx.Query(ctx, a.batchInputsQuery, limit)
 	if err != nil {
@@ -359,10 +346,6 @@ func lockStoredPullRequests(ctx context.Context, tx pgx.Tx, judged []storedJudge
 				continue
 			}
 			j.head.issue, j.head.state, j.head.complete = head.issue, head.state, head.complete
-			// The pass calls headIdentity again on the locked rows, with the input storedPassIdentity
-			// builds from them, so a head row that records a fork only under the lock (S11's override)
-			// is judged by it; where the input or the answer differs from the first call's, it writes
-			// nothing for the row this time.
 			lockedHead := head.stored
 			if head.issue != nil {
 				lockedHead.issueKey = *head.issue
@@ -465,8 +448,6 @@ func (j storedJudgement) wants() (storedWrite, *string) {
 	if j.unread {
 		return writeNothing, nil
 	}
-	// A head headIdentity cannot tell moves nothing on the head row; the delivery row still follows
-	// the head row's issue where the two differ (S5).
 	if j.identified && j.out.answer == identityUnknown {
 		if j.head != nil && !sameText(j.issue, j.head.issue) {
 			return writeFollow, j.head.issue
@@ -512,7 +493,6 @@ func (j storedJudgement) moveEvents() []model.Event {
 		return candidate.decidingInput(j.url, ref, j.cited, nil)
 	})
 	if reason == noAttributionReason && j.identified && j.out.fork {
-		// A parent row's move names the fork its credit is held to (red-team finding 5).
 		reason = "no source names an issue of " + j.out.heldName + ", the repository of the pull request's head"
 	}
 	return attributionMoveEvents(repo, j.number, j.url, from, to, string(source), reason)
@@ -599,8 +579,6 @@ func (a *Attributor) storeCompletedPullRequest(ctx context.Context, pool *store.
 		if headIssue != nil {
 			head.issueKey = *headIssue
 		}
-		// The head row is judged by headIdentity (source storedPass, rows S1 to S11): a head it
-		// cannot tell writes nothing but the delivery row, with its inputs fresh (S5).
 		attributionHeadRepo := pr.Attribution.HeadRepo
 		if attributionHeadRepo == nil {
 			attributionHeadRepo = &pr.Repo
@@ -636,11 +614,6 @@ func (a *Attributor) storeCompletedPullRequest(ctx context.Context, pool *store.
 	return true, nil
 }
 
-// goneHeadRepository is the head repository a delivery row of repo#number stores where GitHub
-// answered its pull request gone: the head row's recorded name (head_repo, else read_via), so the
-// stored pass judges a fork row as a fork's; where the head row records none, the delivery row's
-// own repository, or "" where the head row credits nobody, as before (the tables' "Sites" row
-// goneHeadRepository; rows the release before wrote are S11).
 func goneHeadRepository(ctx context.Context, pool *store.Pool, repo string, number int) (string, error) {
 	var creditsNobody bool
 	var recorded string

@@ -158,11 +158,8 @@ type attributionFacts struct {
 	HeadRef        string
 	CommitMessages []string
 	historyKeys    *commitKeys
-	// keptIssue is the issue a fork's pull request keeps while it names it, and forkGuard that the
-	// head is a fork's whose issue no kept issue holds, so no commit is read where no issue can
-	// resolve to Repo (headIdentity, heldFacts).
-	keptIssue string
-	forkGuard bool
+	keptIssue      string
+	forkGuard      bool
 }
 
 var (
@@ -267,10 +264,7 @@ type attributionColumns struct {
 	TitleOnlyKeys                                                                           string
 
 	Repo, Number, From, CitedKeys, CitedNs, HeldKeys string
-	// Held is the repository a candidate's issue must resolve to, and Kept the issue a fork's
-	// pull request keeps while it names it (headIdentity's heldName and keptIssue): a candidate is
-	// held where its issue resolves to Held or is Kept ("picked candidate held", planB-tables.md).
-	Held, Kept string
+	Held, Kept                                       string
 }
 
 const attributionCandidateBound = 25
@@ -347,8 +341,6 @@ func attributionHeld(repo string) string {
 		` and lower(` + refs.IssueRepoResolved + `) = lower(` + repo + `), false)`
 }
 
-// attributionHeldBy is "picked candidate held" (planB-tables.md, "The identity function"): the
-// candidate key's issue resolves to held, or key is kept, the issue a fork's pull request keeps.
 func attributionHeldBy(held, key, kept string) string {
 	return `(` + attributionHeld(held) + ` or coalesce(` + key + ` = ` + kept + `, false))`
 }
@@ -399,10 +391,6 @@ func attributionRowTerms() string {
 		), ` + attributionSubjects + `, ` + refs.IssueRepoTerms
 }
 
-// attributionBatchInputsQuery is the first of the stored pass's two statements (the tables'
-// "Sites" row attributionBatchQuery): the batch's delivery rows, as the pass orders them, each with
-// the identity function's stored inputs of the head row it follows, so the pass calls headIdentity
-// (source storedPass) on each in Go.
 func attributionBatchInputsQuery() string {
 	return `
 		select pr.repo, pr.number, pr.attribution_head_repo, h.repo is not null,
@@ -422,10 +410,6 @@ func attributionBatchInputsQuery() string {
 		order by pr.attribution_checked_at nulls first, pr.repo, pr.number`
 }
 
-// attributionBatchQuery judges the batch the first statement read, given as arrays of its rows'
-// keys and headIdentity's answers for each (held name, kept issue, fork): a fork row's title,
-// title-only, cited and body-trailer inputs are empty (F2), and a candidate is held where its issue
-// resolves to the held name or is the kept issue.
 func attributionBatchQuery() string {
 	return `
 		with recursive given as (
@@ -618,8 +602,6 @@ type attributionCandidate struct {
 	held   bool
 }
 
-// resolveAttributionCandidates' heldName and keptIssue are headIdentity's: a candidate is held where
-// its issue resolves to heldName or is keptIssue ("" for none).
 func (a *Attributor) resolveAttributionCandidates(ctx context.Context, db store.Queryer, heldName, keptIssue, url string, inputs AttributionInputs) ([]attributionCandidate, error) {
 	rows, err := db.Query(ctx, a.candidatesQuery,
 		url, inputs.TitleKeys, inputs.CitedIssues, inputs.BranchKeys, inputs.CommitKeys, heldName,

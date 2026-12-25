@@ -23,10 +23,6 @@ type legacyHeadExpiry struct {
 	multiKey         bool
 }
 
-// legacyCheckStatesCI answers each CI check of head from exactly one listener record (review
-// blocker 7): the record of the check's ci_repo where it names one (ScopedRepo), and else the pull
-// request's where the listener holds a state of the head there, else the head commit's
-// (CIRecordRepo); never both. Each repository's record is read once.
 func legacyCheckStatesCI(ctx context.Context, reader delivery.CIRecords, head checkStateHead) (map[string]checkStateCI, map[int]legacyHeadExpiry, error) {
 	var needed bool
 	for _, check := range head.checks {

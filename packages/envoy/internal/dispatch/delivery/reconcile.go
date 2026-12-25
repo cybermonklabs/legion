@@ -59,13 +59,10 @@ type Reconcile struct {
 	mergedHeadRecords CIRecords
 	clock             reconcileClock
 	parentReadEvery   time.Duration
-	// parentStatesOwed is whether this process has owed the check states of the open parent rows
-	// read through a fork once, at its first pass that found the fleet serving one build
-	// (ReadParentPullRequests): their published key moved from the fork to the parent.
-	parentStatesOwed bool
-	parentFailures   parentReadFailures
-	buildCommit      string
-	log              *slog.Logger
+	parentStatesOwed  bool
+	parentFailures    parentReadFailures
+	buildCommit       string
+	log               *slog.Logger
 }
 
 type reconcileClock interface {

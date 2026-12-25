@@ -32,32 +32,29 @@ import (
 // PullRequestHead is one pull request's current head, as pull_request_heads stores it, and the
 // one shape every writer of that row fills in (UpsertPullRequestHead).
 type PullRequestHead struct {
-	Repo                string
-	Number              int
-	HeadSHA             string
-	HeadRef             string
-	BaseRef             string
-	State               string
-	IssueKey            *string
-	AttributionSource   string
-	AttributionReason   string
-	AttributionComplete bool
-	Title               string
-	URL                 string
-	EventAt             *time.Time
-	CheckedAt           *time.Time
-	MergeCommitSHA      string
-	MergedAt            *time.Time
-	ReadVia             string
-	HeadRepo            string
-	HeadRepoID          int64
-	FromEvent           bool
-	Before              string
-	Reopened            bool
-	attributionCheck    *headAttributionCheck
-	// identity is what headIdentity answered of the write's read and its inputs, which the write
-	// calls it with again on the locked row (The recheck, upsertPullRequestHeadInTx); nil for a write
-	// that names its head repository as it is (HeadRepo, HeadRepoID).
+	Repo                     string
+	Number                   int
+	HeadSHA                  string
+	HeadRef                  string
+	BaseRef                  string
+	State                    string
+	IssueKey                 *string
+	AttributionSource        string
+	AttributionReason        string
+	AttributionComplete      bool
+	Title                    string
+	URL                      string
+	EventAt                  *time.Time
+	CheckedAt                *time.Time
+	MergeCommitSHA           string
+	MergedAt                 *time.Time
+	ReadVia                  string
+	HeadRepo                 string
+	HeadRepoID               int64
+	FromEvent                bool
+	Before                   string
+	Reopened                 bool
+	attributionCheck         *headAttributionCheck
 	identity                 *headIdentityCheck
 	windowClaimKey           string
 	windowClaimRead          bool
@@ -82,10 +79,6 @@ const (
 	wholeReadJudgedRule = 18
 )
 
-// headIdentityCheck is a write's headIdentity input (in), the answer on the row it read (first),
-// and whether the no-issue guard left its commits unread (guarded). judge is what a complete write
-// that carries no attribution check (the refresh) judges its credit with again where the locked row
-// changed (The recheck, step 4); nil where the write carries one.
 type headIdentityCheck struct {
 	in      identityIn
 	first   identityOut
@@ -512,15 +505,6 @@ func storedHeadSpelling(ctx context.Context, tx pgx.Tx, repo string, number int)
 	return repo, nil
 }
 
-// storedHeadOf reads, in one query, what a writer reads of repoFull#number's row before it
-// attributes (storedHead): the identity function's stored inputs, read_via, and PR A's own, the
-// repository a fork-keyed row's url names with the row's number where the row has no read_via (a
-// parent's pull request a release before this one keyed under the fork, where the App is installed
-// on the parent), by the rule the parent pull requests move reads such a row by
-// (pull_request_heads_moves_to); of the first spelling, and zero where no row is stored. It reads
-// through answers (newHeadsStatement), so a read-only caller judges a second answer of one pull
-// request in one request against the row its first answer laid, as the writer judges it against
-// the row it stored.
 func storedHeadOf(ctx context.Context, db store.Queryer, repoFull string, number int, answers HeadAnswers) (storedHead, error) {
 	query, args := storedHeadOfRead.query(answers, repoFull, number)
 	var stored storedHead
@@ -671,8 +655,6 @@ var followHeadIssue = `
 	where pr.repo = followed.repo and pr.number = followed.number and followed.head_repo = $1
 		and pr.issue_key is distinct from $3::text`
 
-// headIssueBefore reads, under the row's lock, the row's issue and the identity function's stored
-// inputs of the locked row (The recheck, step 1).
 func headIssueBefore(ctx context.Context, tx pgx.Tx, repoFull string, number int) (*string, storedHead, bool, error) {
 	var issue *string
 	var locked storedHead
@@ -692,12 +674,6 @@ func headIssueBefore(ctx context.Context, tx pgx.Tx, repoFull string, number int
 	return issue, locked, true, nil
 }
 
-// recheckHeadWrite is the locked recheck of head's write (planB-tables.md, "The recheck"), on the
-// row as locked: it calls headIdentity again with the write's payload inputs and the locked row's,
-// and answers whether a complete write is overtaken. A standing write, and an incomplete one, store
-// the second call's name and id; an overtaken write stores the locked row's. A write that holds no
-// identity check judges its attribution again as before (headAttributionCheck) and stores the head
-// repository it names.
 func recheckHeadWrite(ctx context.Context, tx pgx.Tx, head *PullRequestHead, locked storedHead) (bool, error) {
 	check := head.attributionCheck
 	judgeWith := func(c headAttributionCheck, heldName, keptIssue string, held bool) (bool, error) {
@@ -737,9 +713,6 @@ func recheckHeadWrite(ctx context.Context, tx pgx.Tx, head *PullRequestHead, loc
 	head.HeadRepo, head.HeadRepoID = second.writeName, second.writeID
 	judge := check
 	if judge == nil {
-		// A complete write that carries no attribution check (the refresh) stands on the row it read
-		// as today (leaveUnreadIfOvertaken judges its credit again after the write); where the locked
-		// row changed, it is judged again with the second call's heldName and keptIssue (step 4).
 		if !head.AttributionComplete {
 			return false, nil
 		}
@@ -1162,7 +1135,6 @@ func (head AttributedHead) Newest() NewestHead {
 // Names reports whether repo is either of h's repositories (refs.NamesEither).
 func (h NewestHead) Names(repo string) bool { return refs.NamesEither(h.Repo, h.HeadRepo, repo) }
 
-// headRepository is h's head repository, Repo where none is named.
 func (h NewestHead) headRepository() string { return cmp.Or(h.HeadRepo, h.Repo) }
 
 // CIRecordRepo is the repository whose CI record a check with no ci_repo reads at h: Repo where the
@@ -1190,7 +1162,6 @@ func (h NewestHead) ScopedRepo(scope string) string {
 	return scope
 }
 
-// lowerHead orders two heads by the lowest number, ties by Repo in byte order.
 func lowerHead(a, b NewestHead) bool {
 	if a.Number != b.Number {
 		return a.Number < b.Number
@@ -1737,15 +1708,6 @@ func (m moments) clone() moments {
 	return moments{times: slices.Clone(m.times), present: slices.Clone(m.present)}
 }
 
-// headsAttributedQuery's linked arm reads a pull request the issue links in a repository it does
-// not resolve to, which is the issue's by the link, whatever wrote its attribution, so that arm
-// answers it proven.
-//
-// Both arms answer the row's key as repo, the pull request's repository, and its head repository
-// (pull_request_head_repository: head_repo, else read_via, else the key). in_repo tests the row as
-// this read sees it, whose head repository must be its key, and pull_request_head_in_repo, which
-// covers the merge-bot claim and the window's fact: a read-only caller's laid answer lives in this
-// statement's relation alone, which that function's body cannot see (Table B's head note).
 var headsAttributedQuery = `
 	select repo, number, head_sha, head_ref, is_open, checked_at, event_at, linked_repo, head_repo, merged_at, attribution_rule, proven,
 		refused, attribution_incomplete_by, attribution_incomplete_cause, attribution_incomplete_at,
@@ -1887,8 +1849,6 @@ var newestPullRequestHeadRead = newHeadsStatement("", newestPullRequestHeadQuery
 // that left its attribution incomplete (Incomplete, attribution_incomplete_by, _cause and _at),
 // zero where the row names none.
 type StoredHead struct {
-	// Repo is the row's key, the pull request's repository: a parent's row found at the fork's
-	// commit names the parent.
 	Repo         string
 	Number       int
 	Unattributed bool
@@ -1992,9 +1952,6 @@ func scanStoredHead(rows pgx.Rows, leading ...any) (StoredHead, error) {
 const storedHeadColumns = `repo, number, not attribution_complete and issue_key is distinct from $3::text,
 		attribution_incomplete_by, attribution_incomplete_cause, attribution_incomplete_at`
 
-// namesStoredAt is the test that a row's key or its head repository names $1: a parent's pull
-// request whose head is the fork's commit is stored at that commit of the fork too (red-team
-// finding 3), by head_repo (this build) or read_via (a row the release before wrote).
 const namesStoredAt = `(lower(repo) = lower($1)
 		or (head_repo is not null and lower(head_repo) <> lower(repo) and lower(head_repo) = lower($1))
 		or (read_via is not null and lower(read_via) = lower($1)))`
@@ -2021,11 +1978,6 @@ func storedAtAnswers(commits string) string {
 	or (lower(answer.repo), answer.number) in (select lower(repo), number from public.pull_request_heads where ` + namesStoredAt + ` and head_sha ` + commits + `)`
 }
 
-// storedHistory is what one pull request's stored row, with the answers storedHistoryKeys takes
-// laid on, says of its whole history: its base branch, the rule that judged it, whether its credit
-// is proven (complete, with the marker), and the commit keys it holds, with the head they were
-// read at, nil where it holds none; and head, what a writer reads of the row before it attributes
-// (storedHead, as storedHeadOf reads it), so a commit's read takes both in one statement.
 type storedHistory struct {
 	baseRef  string
 	rule     int
@@ -2552,27 +2504,16 @@ func headInOwnRepository(repoFull, headRepo string) bool {
 	return headRepo != "" && strings.EqualFold(headRepo, repoFull)
 }
 
-// storedHead is what a writer reads of a pull request's row before it attributes
-// (storedHeadOf), the identity function's stored inputs: name, the head repository the row records
-// (head_repo, else read_via: a row the release before wrote holds a fork only in read_via), id,
-// head_repo_id, and issueKey, the row's issue; each "" or 0 where the row holds none or no row is
-// stored. readVia is the row's read_via alone, and own PR A's: the repository a fork-keyed row's url
-// names (pull_request_heads_moves_to), which readOwnRepository reads.
 type storedHead struct {
 	name, readVia, own string
 	id                 int64
 	issueKey           string
 }
 
-// sameRow is whether two reads of a row hold the same identity inputs (The recheck, step 3).
 func (s storedHead) sameRow(other storedHead) bool {
 	return s.name == other.name && s.id == other.id && s.issueKey == other.issueKey
 }
 
-// identitySource is the writer kind whose payload headIdentity judges: an event's envelope, a read
-// of GitHub (the refresh, a read-through, the close step, the merge window's read, the move's guard,
-// a read-only caller's read) or the stored pass's delivery row. Only the source tells a deleted
-// fork's head with nothing recorded apart (Table A, rows A26 and A27).
 type identitySource int
 
 const (
@@ -2581,8 +2522,6 @@ const (
 	identityStoredPass
 )
 
-// identityAnswer is whether a payload's head is the repository the row records (same), another
-// repository (other), or cannot be told (unknown: a name change with no id to prove it).
 type identityAnswer int
 
 const (
@@ -2591,10 +2530,6 @@ const (
 	identityUnknown
 )
 
-// identityIn is headIdentity's input (planB-tables.md, "The identity function"): rowKey the row's
-// key, which a base head's issue resolves against; pullRepo the payload's base repository, else
-// rowKey; headName and headID the payload's head repository and its GitHub id ("" and 0 where it
-// names none); stored the row as the writer read it; source the writer kind.
 type identityIn struct {
 	rowKey, pullRepo, headName string
 	headID                     int64
@@ -2602,10 +2537,6 @@ type identityIn struct {
 	source                     identitySource
 }
 
-// identityOut is headIdentity's answer: answer (Table A's answer column); fork, that the head is
-// not the pull request's own repository's, so its title and body are no source (F2); heldName, the
-// repository a credited issue must resolve to; keptIssue, the row's issue a fork's pull request keeps
-// while it names it; and writeName and writeID, the head repository and id the row stores.
 type identityOut struct {
 	answer              identityAnswer
 	fork                bool
@@ -2614,11 +2545,6 @@ type identityOut struct {
 	writeID             int64
 }
 
-// headIdentity is the one place a pull request head's identity is decided: whether the payload's
-// head is the repository the row records (by GitHub's repository id, R3, or by name where either
-// id is missing), whether it is a fork's head, the name the credit is held to, the issue the row
-// keeps, and the head repository and id the row stores. Its answers are the signed tables' Table A
-// (rows A1 to A34b, S1 to S11); every writer, the stored pass and the move call it.
 func headIdentity(in identityIn) identityOut {
 	stored := in.stored
 	pullRepo := cmp.Or(in.pullRepo, in.rowKey)
@@ -2635,9 +2561,6 @@ func headIdentity(in identityIn) identityOut {
 	}
 	switch {
 	case in.headName == "" && strings.EqualFold(stored.name, in.rowKey):
-		// The tables leave out a base head whose payload names no head repository; an envelope can
-		// still name none (an older listener, a cut payload), so the event's write is incomplete as
-		// before, and a read of GitHub, whose answer names none only for a deleted fork, credits nobody.
 		out.answer, out.writeName, out.writeID = identityOther, stored.name, stored.id
 		if in.source == identityEvent {
 			out.answer = identityUnknown
@@ -2672,11 +2595,6 @@ func headIdentity(in identityIn) identityOut {
 	return out
 }
 
-// storedPassIdentity is the stored pass's input to headIdentity for a delivery row of repo whose
-// stored head repository is attributionHeadRepo, following the head row head: false where the
-// delivery row holds none (S10: the backfill reads it first). A delivery row that names its own
-// repository while the head row records another (a goneHeadRepository value of the release before)
-// is judged by the head row's name (S11).
 func storedPassIdentity(repo string, attributionHeadRepo *string, head storedHead) (identityIn, bool) {
 	if attributionHeadRepo == nil {
 		return identityIn{}, false
@@ -2688,7 +2606,6 @@ func storedPassIdentity(repo string, attributionHeadRepo *string, head storedHea
 	return identityIn{rowKey: repo, pullRepo: repo, headName: name, stored: head, source: identityStoredPass}, true
 }
 
-// recheckOutcome is what "The recheck" decides of a complete write.
 type recheckOutcome int
 
 const (
@@ -2697,13 +2614,6 @@ const (
 	recheckOvertaken
 )
 
-// identityRecheck is "The recheck" of a complete write: first is headIdentity's answer on the row
-// the writer read (read), second its answer on the row locked for the write (locked); guarded is
-// that the writer read no commits because no issue could resolve to the head's repository (the
-// no-issue guard); judged reports whether headAttributionCheck, judged with a held name and a kept
-// issue, gives the write's issue and source. An unchanged row keeps the first call; a changed one
-// stands where the second call answers as the first and judging by it agrees; anything else is
-// overtaken.
 func identityRecheck(first, second identityOut, read, locked storedHead, guarded bool, judged func(heldName, keptIssue string) bool) recheckOutcome {
 	if read.sameRow(locked) {
 		if judged(first.heldName, first.keptIssue) {
@@ -2721,8 +2631,6 @@ func identityRecheck(first, second identityOut, read, locked storedHead, guarded
 }
 
 type headAttributionResult struct {
-	// guarded is that the no-issue guard (forkGuarded) left the commits unread: no issue can resolve
-	// to the fork's repository the credit is held to, and no kept issue holds it (rows A9, A18).
 	guarded              bool
 	issueKey             *string
 	source               string
@@ -2765,9 +2673,6 @@ var errNoHeadRepository = errors.New("the envelope names no head repository, so 
 
 var errEnvelopeBodyCut = errors.New("the envelope's body was cut, so a trailer past the cut may name another issue")
 
-// errHeadUnknown is why an attempt whose head repository headIdentity cannot tell from the one the
-// row records is incomplete: a name change with no repository id to prove it (Table A, rows A16,
-// A20), which a later read of GitHub with the id decides.
 var errHeadUnknown = errors.New("the head names another repository than the row records and no repository id to prove it is the same one")
 
 func commitReadRefusedForGood(err error) bool {
@@ -3017,13 +2922,6 @@ func mergeCommitOf(payload pullRequestPayload) string {
 	return *payload.MergeCommitSHA
 }
 
-// attributePayload attributes payload, a read of GitHub of the pull request keyed under key, whose
-// row the writer read as stored (storedHeadOf): headIdentity (source githubRead) decides the name
-// its credit is held to, the issue it keeps and whether its title and body are a source (Table A),
-// and its history is paged from key's `/pulls/{n}/commits`, the pull request's own repository, with
-// token. Its payload of the pull request's own read (`GET pulls/{n}`) gives the history read its
-// count, base and head; a payload of the list of a commit's pull requests carries no count, and the
-// history read reads the pull request where it needs them.
 func (a *Attributor) attributePayload(ctx context.Context, waits pageClock, logger *slog.Logger, pool *store.Pool, client *githubapp.Client, messages *CommitMessageReads, writer bool, token func() (string, error), key string, stored storedHead, payload pullRequestPayload, keys *commitKeys) (headAttributionResult, error) {
 	read := payloadRead(key, stored, payload, keys, messages == nil, writer, logger)
 	read.token = token
@@ -3045,8 +2943,6 @@ type payloadAttribution struct {
 	out         identityOut
 }
 
-// payloadIdentity is headIdentity's input for payload, a read of GitHub of the pull request keyed
-// under key whose row the writer read as stored.
 func payloadIdentity(key string, stored storedHead, payload pullRequestPayload) identityIn {
 	in := identityIn{rowKey: key, pullRepo: payload.Base.Repo.FullName, stored: stored, source: identityGitHubRead}
 	if payload.Head.Repo != nil {
@@ -3055,11 +2951,6 @@ func payloadIdentity(key string, stored storedHead, payload pullRequestPayload) 
 	return in
 }
 
-// payloadRead is payload's attribution's inputs (payloadAttribution) for a pull request keyed
-// under key whose row the writer read as stored: delivery, a read with no request's memo, writes
-// its line of calls to logger, and writer is its history read's fills option
-// (historyOptions.fills). Its history is paged from key with key's token until the caller says
-// otherwise.
 func payloadRead(key string, stored storedHead, payload pullRequestPayload, keys *commitKeys, delivery, writer bool, logger *slog.Logger) payloadAttribution {
 	in := payloadIdentity(key, stored, payload)
 	out := headIdentity(in)
@@ -3079,9 +2970,6 @@ func payloadRead(key string, stored storedHead, payload pullRequestPayload, keys
 	return read
 }
 
-// finished is attributed and err as attributePayload answers them: incomplete where headIdentity
-// cannot tell the head (unknown), and else complete where the answer names no head repository (a
-// deleted fork's that the row records nothing of: Table A, row A26).
 func (p payloadAttribution) finished(attributed headAttributionResult, err error) (headAttributionResult, error) {
 	switch {
 	case err != nil:
@@ -3094,15 +2982,10 @@ func (p payloadAttribution) finished(attributed headAttributionResult, err error
 	return attributed, err
 }
 
-// identified is head with what headIdentity answered of its read (in, out) and whether the no-issue
-// guard left its commits unread: the name and id it writes, and the inputs of the locked recheck
-// (upsertPullRequestHeadInTx).
 func (p payloadAttribution) identified(head PullRequestHead, guarded bool) PullRequestHead {
 	return head.identifiedBy(p.in, p.out, guarded)
 }
 
-// identifiedBy is head with headIdentity's answer out for in: the name and id it writes and the
-// inputs of the locked recheck (upsertPullRequestHeadInTx).
 func (head PullRequestHead) identifiedBy(in identityIn, out identityOut, guarded bool) PullRequestHead {
 	head.HeadRepo, head.HeadRepoID = out.writeName, out.writeID
 	head.identity = &headIdentityCheck{in: in, first: out, guarded: guarded}
@@ -3126,10 +3009,6 @@ func payloadFacts(repoFull string, payload pullRequestPayload) attributionFacts 
 	}
 }
 
-// heldFacts is facts held to out.heldName (headIdentity): Repo that name where the head is
-// identified (the row key's facts otherwise), the kept issue, and the title and body dropped where
-// the head is a fork's (F2: its maintainers can edit them). forkGuard marks a fork's head with no
-// kept issue, whose commits are read only where an issue can resolve to its repository.
 func heldFacts(facts attributionFacts, out identityOut) attributionFacts {
 	if out.answer == identitySame {
 		facts.Repo = out.heldName
@@ -3142,9 +3021,6 @@ func heldFacts(facts attributionFacts, out identityOut) attributionFacts {
 	return facts
 }
 
-// heldRepository is the head repository headAttribution judges a read with, given the payload's
-// head name: the held name where the head is identified, so the credit is held to it; the payload's
-// name where it is another repository, which credits nobody; and "" where it cannot be told.
 func (out identityOut) heldRepository(headName string) string {
 	switch out.answer {
 	case identitySame:
@@ -3155,9 +3031,6 @@ func (out identityOut) heldRepository(headName string) string {
 	return ""
 }
 
-// forkGuarded is the no-issue guard: true where facts are a fork's head held to its repository
-// with no kept issue (heldFacts) and no issue can resolve to that repository, so its commits are
-// not read (rows A9, A18).
 func forkGuarded(ctx context.Context, db store.Queryer, facts attributionFacts) (bool, error) {
 	if !facts.forkGuard {
 		return false, nil
@@ -3169,8 +3042,6 @@ func forkGuarded(ctx context.Context, db store.Queryer, facts attributionFacts) 
 	return !holds, nil
 }
 
-// headRepositoryHoldsIssues reports whether any issue can resolve to one of repos: a project
-// defaults to one, or an issue names one, compared without case.
 func headRepositoryHoldsIssues(ctx context.Context, db store.Queryer, repos []string) (bool, error) {
 	lowered := make([]string, len(repos))
 	for index, repo := range repos {
@@ -3341,9 +3212,6 @@ func (a *Attributor) readPullRequestHead(
 	if err != nil {
 		return headRead{}, false, err
 	}
-	// The token is the row key's installation; where the App has none there, or a suspended one,
-	// the installation of the head repository the row records where that is another repository (a
-	// parent's pull request read through the fork).
 	tokenOwner, tokenRepo := owner, repo
 	if _, err := mintToken(ctx, client, tokenOwner, tokenRepo); err != nil {
 		fallback := stored.name != "" && !strings.EqualFold(stored.name, repoFull) &&
@@ -3373,8 +3241,6 @@ func (a *Attributor) readPullRequestHead(
 			return headRead{}, false, err
 		}
 		if own == "" {
-			// repoFull's own pull request of the number is another pull request, never this row's,
-			// so a read that cannot answer from own leaves the row unread with a refusal.
 			return headRead{refusal: fmt.Errorf("%w: %s#%d is %s#%d's own pull request, not the one the row's url names",
 				errOwnPullRequestUnread, repoFull, number, repoFull, number)}, true, nil
 		}
@@ -3432,9 +3298,6 @@ func (a *Attributor) readPullRequestHead(
 	if head.identity != nil {
 		head.identity.judge = &headAttributionCheck{attributor: a, facts: facts, headRepo: headRepo}
 	}
-	// An unanswered history leaves the row unread, so a pass reads it again: the head refresh a row
-	// with no read_via, the parent pull requests step a merged parent row. An open parent row stays
-	// stamped, since that step reads it again a period on whatever its read left.
 	if attributed.commitReadUnanswered && (stored.readVia == "" || head.State == "merged") {
 		head.CheckedAt = nil
 	}
@@ -3454,11 +3317,6 @@ func (a *Attributor) readPullRequestHead(
 	}, false, nil
 }
 
-// errOwnPullRequestUnread is a read of a row whose url names another repository's pull request
-// (storedHead.own) that could not answer from that repository: the App cannot read it, it holds no
-// pull request of the number, or the pull request it holds is not one whose head is the row's own
-// repository (a fork renamed or transferred since the row was written). The row's own pull request
-// of the number is another pull request, so the read answers no facts of this one.
 var errOwnPullRequestUnread = errors.New("the pull request the row's url names could not be read")
 
 // readOwnRepository reads a parent's pull request a fork's commit read keyed under the fork
@@ -3929,8 +3787,6 @@ func (w pullRequestWriter) recordPullRequestHead(ctx context.Context, payload ma
 	}, out)
 	headRepo := out.heldRepository(in.headName)
 	attributed := headAttributionResult{source: string(sourceNone)}
-	// A head headIdentity cannot tell is incomplete; another repository's credits nobody; a cut
-	// body matters only at a base head, since a fork's title and body are no source (F2).
 	switch {
 	case out.answer == identityUnknown && in.headName == "":
 		attributed.incompleteErr = errNoHeadRepository
@@ -4004,9 +3860,6 @@ func (w pullRequestWriter) recordPullRequestHead(ctx context.Context, payload ma
 	if err != nil {
 		return attributed.messages, err
 	}
-	// A cut body and a missing head repository leave the attribution incomplete with no read of
-	// GitHub's that writes a line of its own, as a failed history read does (attributeWithHistory).
-	// The stamp names the read only where the write applied and ctx named the delivery.
 	cutOrHeadless := errors.Is(attributed.incompleteErr, errEnvelopeBodyCut) || errors.Is(attributed.incompleteErr, errNoHeadRepository) ||
 		errors.Is(attributed.incompleteErr, errHeadUnknown)
 	if written.applied && head.incomplete.By != "" && cutOrHeadless {
