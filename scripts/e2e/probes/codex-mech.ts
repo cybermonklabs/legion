@@ -13,6 +13,7 @@ const scratch = resolve(scratchArg);
 const output = resolve(outputArg);
 const cwd = join(scratch, "work");
 mkdirSync(cwd);
+mkdirSync(join(scratch, "tmp"));
 mkdirSync(output, { recursive: true });
 const binary = realpathSync(join(scratch, "node_modules/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl/bin/codex"));
 const binaryMetadata = statSync(binary, { bigint: true });
@@ -73,7 +74,7 @@ function setupHome(name: string, modelUrl: string): Env {
     'experimental_bearer_token = "synthetic-local-only"', 'requires_openai_auth = false',
     `[projects.${JSON.stringify(cwd)}]`, 'trust_level = "trusted"', '',
   ].join("\n"));
-  return { HOME: home, CODEX_HOME: codexHome, PATH: `${dirname(binary)}:/usr/bin:/bin`, TERM: "xterm-256color", LANG: "C.UTF-8", SHELL: "/bin/bash", TMPDIR: scratch };
+  return { HOME: home, CODEX_HOME: codexHome, PATH: `${dirname(binary)}:/usr/bin:/bin`, TERM: "xterm-256color", LANG: "C.UTF-8", SHELL: "/bin/bash", TMPDIR: join(scratch, "tmp") };
 }
 
 function launch(label: string, env: Env, argv: string[], terminal?: Bun.Terminal) {
@@ -156,7 +157,7 @@ function terminal(label: string, env: Env, args: string[]): Terminal {
       const buffer = screen.buffer.active;
       const cursor = buffer.getLine(buffer.baseY + buffer.cursorY)?.translateToString(true) ?? "";
       if ((activity === "idle" || activity === "done") && screen.modes.bracketedPasteMode &&
-          /(?:^|│)\s*›(?:\s*Ask Codex.*)?\s*$/.test(cursor) && visible().includes(model) && !/model:\s*loading/.test(visible())) return true;
+          /(?:^|│)\s*›(?:\s*Ask Codex.*)?\s*$/.test(cursor) && visible().toLowerCase().includes(model) && !/model:\s*loading/.test(visible())) return true;
     });
   }
   async function send(text: string) {
@@ -200,9 +201,14 @@ async function appServer(label: string, env: Env, args: string[], overlay?: stri
     });
     const pid = overlay ? Number(readFileSync(`/proc/${child.pid}/task/${child.pid}/children`, "utf8").trim().split(/\s+/)[0]) : child.pid;
     const process = processInfo(pid);
-    assert.equal(process.identity, identity);
+    const mappings = overlay ? readFileSync(`/proc/${pid}/maps`, "utf8").split("\n").filter((line) => line.endsWith(` ${binary}`)) : [];
+    if (overlay) {
+      assert(mappings.some((line) => line.split(/\s+/)[1] === "r-xp"), `PRoot tracee ${pid} does not map the Codex executable`);
+    } else {
+      assert.equal(process.identity, identity);
+    }
     assert.equal(procMarker(pid), marker);
-    save(`${label}.process`, { ...process, marker, wrapperPid: overlay ? child.pid : undefined });
+    save(`${label}.process`, { ...process, marker, wrapperPid: overlay ? child.pid : undefined, mappings });
     return { child, socket, close };
   } catch (error) {
     await close();
