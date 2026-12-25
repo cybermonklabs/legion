@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -222,6 +223,346 @@ func TestAStatusOlderThanARecordedGapIsAnIncompleteRead(t *testing.T) {
 		if _, ok := head.Touched("ci/z"); !ok {
 			t.Errorf("%s head: ci/z, which nothing read again, is no longer touched", name)
 		}
+	}
+}
+
+// A lane gap that a covered loss range holds no longer marks the statuses stored before it. The
+// listener stores a delivery's receipt before its copy, so a loss range of the copy stream whose
+// receipt coverage was proved at or after the range was observed (ci_loss_recovery ready or
+// finished, with a receipt stream epoch) holds a receipt for each copy the gap lost: a context with
+// no receipt in it had no delivery and its stored status is current, and a context whose receipt is
+// still unanswered reads ci_copy_not_applied instead. The window evidence stamp reads the same end.
+// A listener of an earlier release could store a copy with no receipt, so a range covers only under
+// the lane's latest activation, when that activation is above the generation this release migrated
+// at (ci_lane_receipt_first), was published after that migration, and came more than 5 minutes
+// before the range's earliest copy, the margin the lane holds facts after an activation to.
+// A gap that no covered range holds whole keeps the mark: a waiting, unknown or legacy range,
+// coverage proved before the range was observed or with no receipt stream epoch, a range of another
+// stream epoch or that misses part of the gap, an older or a later gap with no range, a gap row that
+// records no extent, a gap of unknown extent (a consumer or stream re-created under it), an
+// activation no newer than the migration, published before it or with no publish time, after the
+// range's earliest copy or within 5 minutes before it, and a suspended lane.
+// Mutants: the covered range left out of the rule (ci/y stays marked; fails); the observed time not
+// compared (the early coverage clears it; fails); the gap read as covered by a range that holds
+// part of it (fails); the stamp left on every gap (its end stays; fails); the latest gap taken
+// before the covered ones are left out (the older gap's end is lost; fails); the activation not
+// compared with the migration's generation, the migration's time or the range's earliest copy
+// (fails); no margin after the activation (the copy 4 minutes after it clears the gap; fails); a gap
+// row with no recorded extent, or of unknown extent, read as covered (fails).
+func TestALaneGapThatACoveredLossRangeHoldsLeavesItsStatusesWhole(t *testing.T) {
+	t.Parallel()
+	pool, ctx := testPool(t)
+	var seq sequence
+	sha := strings.Repeat("7", 40)
+	insertPullRequest(t, pool, 1, sha, "open")
+	applyEach(t, pool, testStatus{sha, "ci/x", "success", 101, stamp(10), botA}.delivery(t, seq.take()),
+		testStatus{sha, "ci/y", "success", 102, stamp(10), botA}.delivery(t, seq.take()))
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, sql, args...); err != nil {
+			t.Fatalf("%v\n%s", err, sql)
+		}
+	}
+	observed, receiptEpoch := at(200), testEpoch+1
+	exec(`insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, closed_at) values ($1, 5, 7, $2, $3, $3)`,
+		testEpoch, at(100), observed)
+	marked := func(context string) bool {
+		t.Helper()
+		gap, ok := readHead(t, pool, testRepo, sha).Touched(context)
+		return ok && gap.Reason == GapStatusBeforeLaneGap
+	}
+	stamped := func() *time.Time {
+		t.Helper()
+		var gapTo *time.Time
+		if err := pool.QueryRow(ctx, `select gap_to from ci_window_evidence_stamp($1, $2)`, testRepo, sha).Scan(&gapTo); err != nil {
+			t.Fatal(err)
+		}
+		return gapTo
+	}
+	type lossRange struct {
+		epoch, first, last int64
+		phase              string
+		coveredAt          *time.Time
+		coveredEpoch       int64
+	}
+	insertRange := func(r lossRange) {
+		t.Helper()
+		exec(`insert into ci_loss_recovery (stream_epoch, first_seq, last_seq, retained_through, earliest_at, observed_at, phase,
+			receipt_covered_at, receipt_covered_epoch) values ($1, $2, $3, $3, $4, $5, $6, $7, $8)`,
+			r.epoch, r.first, r.last, at(100), observed, r.phase, r.coveredAt, r.coveredEpoch)
+	}
+	later, early := at(260), at(199)
+	if !marked("ci/x") || !marked("ci/y") {
+		t.Fatalf("control: the gap does not mark the statuses stored before it")
+	}
+	insertRange(lossRange{testEpoch, 5, 7, "ready", &later, receiptEpoch})
+	if !marked("ci/y") || stamped() == nil {
+		t.Errorf("a gap row that records no extent, as a build before this one writes it, no longer marks ci/y under a covered range")
+	}
+	exec(`delete from ci_loss_recovery`)
+	exec(`update ci_event_gaps set unmeasured = false`)
+	for _, row := range []struct {
+		name string
+		r    lossRange
+	}{
+		{"a waiting range", lossRange{testEpoch, 5, 7, "waiting", nil, 0}},
+		{"an unknown range", lossRange{testEpoch, 5, 7, "unknown", &later, receiptEpoch}},
+		{"a legacy ready range", lossRange{testEpoch, 5, 7, "ready", nil, 0}},
+		{"coverage proved before the range was observed", lossRange{testEpoch, 5, 7, "ready", &early, receiptEpoch}},
+		{"a range of another stream epoch", lossRange{testEpoch + 2, 5, 7, "ready", &later, receiptEpoch}},
+		{"a range of part of the gap", lossRange{testEpoch, 5, 6, "ready", &later, receiptEpoch}},
+		{"a range that misses the gap's start", lossRange{testEpoch, 6, 8, "ready", &later, receiptEpoch}},
+		{"coverage with no receipt stream epoch", lossRange{testEpoch, 5, 7, "ready", &later, 0}},
+	} {
+		insertRange(row.r)
+		if !marked("ci/x") || !marked("ci/y") {
+			t.Errorf("with %s, the statuses stored before the gap are not marked %s", row.name, GapStatusBeforeLaneGap)
+		}
+		if got := stamped(); got == nil || !got.Equal(observed) {
+			t.Errorf("with %s, the window evidence stamp's gap end is %v, want %v", row.name, got, observed)
+		}
+		exec(`delete from ci_loss_recovery`)
+	}
+	for _, phase := range []string{"ready", "finished"} {
+		insertRange(lossRange{testEpoch, 4, 8, phase, &later, receiptEpoch})
+		if marked("ci/x") || marked("ci/y") {
+			t.Errorf("a %s range with receipt coverage holds the gap, but a status stored before it is still marked", phase)
+		}
+		if got := stamped(); got != nil {
+			t.Errorf("a %s covered range holds the only gap, but the window evidence stamp's gap end is %v", phase, got)
+		}
+		exec(`delete from ci_loss_recovery`)
+	}
+	insertRange(lossRange{testEpoch, 5, 7, "ready", &later, receiptEpoch})
+	exec(`update ci_event_gaps set unmeasured = true`)
+	if !marked("ci/y") || stamped() == nil {
+		t.Errorf("a gap of unknown extent that a covered range holds no longer marks ci/y")
+	}
+	exec(`update ci_event_gaps set unmeasured = false`)
+	exec(`delete from ci_loss_recovery`)
+	insertRange(lossRange{testEpoch, 5, 7, "ready", &later, receiptEpoch})
+	exec(`insert into ci_receipt_debts (repo, repository_id, head_sha, kind, object_id, context, attempt, delivery_guid,
+		stream_epoch, raw_seq, received_at, raw_stream) values (lower($1), 1, $2, 'status', 0, 'ci/x', 0, 'lost-status', $3, 6, $4, $5)`,
+		testRepo, sha, testEpoch, at(150), cievidence.CopiesStream)
+	head := readHead(t, pool, testRepo, sha)
+	if gap, ok := head.Touched("ci/x"); !ok || gap.Reason != GapCICopyNotApplied {
+		t.Errorf("ci/x, whose receipt in the covered gap is unanswered, reads %+v, %t; want %s", gap, ok, GapCICopyNotApplied)
+	}
+	if gap, ok := head.Touched("ci/y"); ok || len(statusesOf(head, "ci/y")) != 1 {
+		t.Errorf("ci/y, with no receipt in the covered gap, reads %+v and statuses %+v; want its stored status whole", gap, statusesOf(head, "ci/y"))
+	}
+	exec(`insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, closed_at, unmeasured) values ($1, 9, 9, $2, $3, $3, false)`,
+		testEpoch, at(280), at(300))
+	if !marked("ci/y") {
+		t.Errorf("a later gap with no loss range does not mark ci/y")
+	}
+	if got := stamped(); got == nil || !got.Equal(at(300)) {
+		t.Errorf("with a later uncovered gap, the window evidence stamp's gap end is %v, want %v", got, at(300))
+	}
+	exec(`delete from ci_event_gaps where first_seq = 9`)
+	exec(`insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, closed_at, unmeasured) values ($1, 2, 2, $2, $3, $3, false)`,
+		testEpoch, at(20), at(150))
+	if !marked("ci/y") {
+		t.Errorf("an older gap with no loss range does not mark ci/y beside a newer covered gap")
+	}
+	if got := stamped(); got == nil || !got.Equal(at(150)) {
+		t.Errorf("with an older uncovered gap and a newer covered one, the window evidence stamp's gap end is %v, want %v", got, at(150))
+	}
+	exec(`delete from ci_event_gaps where first_seq = 2`)
+	exec(`delete from ci_receipt_debts`)
+	if marked("ci/y") || stamped() != nil {
+		t.Fatalf("control: ci/y is marked, or the stamp holds a gap end, under the covered gap and the activation after the migration")
+	}
+	exec(`update ci_lane_receipt_first set generation = 1`)
+	if !marked("ci/y") || stamped() == nil {
+		t.Errorf("a covered range under an activation no newer than this release's migration clears the gap")
+	}
+	laneControl := func(generation int64, op string, recordedAt time.Time) {
+		t.Helper()
+		exec(`insert into ci_lane_controls (generation, op, id, digest, recorded_at, stream_epoch, stream_seq, delivery, control, published_at)
+			values ($1, $2, $3, 'test', $4, $5, $1, $6, '{}', (select migrated_at from ci_lane_receipt_first) + interval '1 hour')`,
+			generation, op, fmt.Sprintf("covered-gap-%d", generation), recordedAt, testEpoch, fmt.Sprintf("lane-control:%d:covered-gap", generation))
+	}
+	laneControl(2, "activate", at(150))
+	if !marked("ci/y") {
+		t.Errorf("a covered range whose copies may predate the latest activation clears the gap")
+	}
+	exec(`update ci_lane_controls set recorded_at = $1 where generation = 2`, at(100).Add(-4*time.Minute))
+	if !marked("ci/y") {
+		t.Errorf("a covered range whose earliest copy is 4 minutes after the activation clears the gap, within the 5-minute margin")
+	}
+	exec(`update ci_lane_controls set recorded_at = $1 where generation = 2`, at(100).Add(-6*time.Minute))
+	if marked("ci/y") || stamped() != nil {
+		t.Errorf("a covered range whose earliest copy is 6 minutes after an activation newer than this release's migration keeps the gap")
+	}
+	exec(`update ci_lane_controls set published_at = (select migrated_at from ci_lane_receipt_first) - interval '1 second' where generation = 2`)
+	if !marked("ci/y") {
+		t.Errorf("a covered range under an activation published before this release's migration, and applied after it, clears the gap")
+	}
+	exec(`update ci_lane_controls set published_at = (select migrated_at from ci_lane_receipt_first) + interval '1 minute' where generation = 2`)
+	if !marked("ci/y") {
+		t.Errorf("a covered range under an activation published a minute after this release's migration, within the clocks' 5-minute margin, clears the gap")
+	}
+	exec(`update ci_lane_controls set published_at = null where generation = 2`)
+	if !marked("ci/y") {
+		t.Errorf("a covered range under an activation that records no publish time, as a build before this one writes it, clears the gap")
+	}
+	exec(`update ci_lane_controls set published_at = (select migrated_at from ci_lane_receipt_first) + interval '1 hour' where generation = 2`)
+	laneControl(3, "suspend", at(300))
+	if !marked("ci/y") {
+		t.Errorf("a covered range while the lane is suspended clears the gap")
+	}
+}
+
+// A loss range that starts at a copy stream's first sequence counts its copies from the stream's
+// creation, not from the time Dispatch first observed the stream: a stream created within 5 minutes
+// after the activation may hold copies a listener of an earlier release wrote, however late Dispatch
+// saw it, so its gap keeps marking; one created more than 5 minutes after the activation clears.
+// Mutant: the range's earliest time taken as recorded (the stream created 2 minutes after the
+// activation clears its gap; fails).
+func TestALossRangeFromAStreamsFirstCopyCountsFromTheStreamsCreation(t *testing.T) {
+	t.Parallel()
+	pool, ctx := testPool(t)
+	var seq sequence
+	sha := strings.Repeat("9", 40)
+	insertPullRequest(t, pool, 1, sha, "open")
+	applyEach(t, pool, testStatus{sha, "ci/z", "success", 101, stamp(10), botA}.delivery(t, seq.take()))
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, sql, args...); err != nil {
+			t.Fatalf("%v\n%s", err, sql)
+		}
+	}
+	activated := at(100)
+	exec(`insert into ci_lane_controls (generation, op, id, digest, recorded_at, stream_epoch, stream_seq, delivery, control, published_at)
+		values (2, 'activate', 'first-copy', 'test', $1, $2, 2, 'lane-control:2:first-copy', '{}', (select migrated_at from ci_lane_receipt_first) + interval '1 hour')`, activated, testEpoch)
+	observed := activated.Add(10 * time.Minute)
+	for _, row := range []struct {
+		name    string
+		created time.Time
+		marked  bool
+	}{
+		{"2 minutes after the activation", activated.Add(2 * time.Minute), true},
+		{"6 minutes after the activation", activated.Add(6 * time.Minute), false},
+	} {
+		epoch := row.created.UnixMicro()
+		exec(`insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, closed_at, unmeasured) values ($1, 1, 3, $2, $3, $3, false)`,
+			epoch, observed, observed.Add(time.Minute))
+		exec(`insert into ci_loss_recovery (stream_epoch, first_seq, last_seq, retained_through, earliest_at, observed_at, phase,
+			receipt_covered_at, receipt_covered_epoch) values ($1, 1, 3, 3, $2, $3, 'ready', $4, $5)`,
+			epoch, observed, observed.Add(time.Minute), observed.Add(2*time.Minute), testEpoch+1)
+		gap, ok := readHead(t, pool, testRepo, sha).Touched("ci/z")
+		if marked := ok && gap.Reason == GapStatusBeforeLaneGap; marked != row.marked {
+			t.Errorf("with the copy stream created %s, ci/z marked %t, want %t", row.name, marked, row.marked)
+		}
+		exec(`delete from ci_loss_recovery`)
+		exec(`delete from ci_event_gaps`)
+	}
+}
+
+// A cold-start status read (`ci-backfill --statuses-only`) whose copy boundary, in the copy stream
+// incarnation the receipt names, is at or past the receipt's sequence was made after that delivery
+// reached the listener, so it settles the receipt like the repair's own read, and the context reads
+// the status it read: a supported recovery for a receipt the repair cannot answer. A read whose
+// boundary is before the receipt, or in another copy incarnation, settles nothing.
+// Mutants: cold-start reads not settling dedicated receipts (ci/x stays ci_copy_not_applied; fails);
+// the boundary not compared (the read before the receipt settles it; fails); the incarnation not
+// compared (the read of another copy incarnation settles it; fails).
+func TestAColdStartStatusReadPastAReceiptSettlesIt(t *testing.T) {
+	t.Parallel()
+	pool, ctx := testPool(t)
+	var seq sequence
+	sha := strings.Repeat("6", 40)
+	insertPullRequest(t, pool, 1, sha, "open")
+	applyEach(t, pool, testStatus{sha, "ci/x", "success", 101, stamp(10), botA}.delivery(t, seq.take()))
+	copyEpoch := testEpoch + 5
+	if _, err := pool.Exec(ctx, `insert into ci_receipt_debts (repo, repository_id, head_sha, kind, object_id, context, attempt, delivery_guid,
+		stream_epoch, raw_seq, received_at, raw_stream) values (lower($1), 1, $2, 'status', 0, 'ci/x', 0, 'lost-status', $3, 6, $4, $5)`,
+		testRepo, sha, copyEpoch, at(150), cievidence.CopiesStream); err != nil {
+		t.Fatal(err)
+	}
+	newer := testStatus{sha, "ci/x", "failure", 102, stamp(50), botA}
+	registry := NewRegistry(StatusHandler())
+	read := func(boundary uint64, epoch int64, readAt time.Time) {
+		t.Helper()
+		raw := envelopeRaw(t, contracts.GithubCIRepairEnvelope(contracts.RepairInput{
+			Kind: contracts.GithubStatusKind, Repo: testRepo, ObjectName: "ci/x", HeadSHA: sha,
+			Reason: contracts.RepairColdStart, Boundary: boundary, BoundaryEpoch: epoch, ReadAt: readAt, BackfillStartedAt: readAt, Status: 200,
+			Phase: contracts.RepairPhaseObject, Body: contracts.StatusListAnswerBody([]map[string]any{newer.rest()}),
+		}), testEpoch+100, seq.take())
+		raw.Stream = bus.Stream
+		if r := applyCommitted(t, pool, registry, raw)[0]; r.Refused != "" || r.Parked != "" {
+			t.Fatalf("apply the cold-start read with boundary %d: %+v", boundary, r)
+		}
+	}
+	notApplied := func() bool {
+		t.Helper()
+		gap, ok := readHead(t, pool, testRepo, sha).Touched("ci/x")
+		return ok && gap.Reason == GapCICopyNotApplied
+	}
+	if !notApplied() {
+		t.Fatalf("control: ci/x with an unanswered receipt does not read %s", GapCICopyNotApplied)
+	}
+	read(5, copyEpoch, stamp(60))
+	if !notApplied() {
+		t.Errorf("a cold-start read whose copy boundary 5 is before the receipt's copy 6 settled the receipt")
+	}
+	read(9, copyEpoch+1, stamp(61))
+	if !notApplied() {
+		t.Errorf("a cold-start read of another copy incarnation settled the receipt")
+	}
+	read(6, copyEpoch, stamp(62))
+	head := readHead(t, pool, testRepo, sha)
+	if gap, ok := head.Touched("ci/x"); ok || !reflect.DeepEqual(statusesOf(head, "ci/x"), []cievidence.Status{newer.served()}) {
+		t.Errorf("a cold-start read at the receipt's copy left gap %+v (%t) and statuses %+v; want the status it read", gap, ok, statusesOf(head, "ci/x"))
+	}
+}
+
+// The merge window's view of a head is current only while the lane gap end it was read at still
+// marks the same statuses: a view read before a covered loss range cleared the gap no longer is, so
+// a delayed write of it cannot replace the view read after the clear, which is current.
+// Mutant: only a later gap end checked (the view read before the clear stays current; fails).
+func TestAWindowViewReadBeforeACoveredGapClearsIsNotCurrent(t *testing.T) {
+	t.Parallel()
+	pool, ctx := testPool(t)
+	sha := strings.Repeat("8", 40)
+	insertPullRequest(t, pool, 1, sha, "open")
+	applyEach(t, pool, testStatus{sha, "ci/x", "success", 101, stamp(10), botA}.delivery(t, 1))
+	if _, err := pool.Exec(ctx, `insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, closed_at, unmeasured)
+		values ($1, 5, 7, $2, $3, $3, false)`, testEpoch, at(100), at(200)); err != nil {
+		t.Fatal(err)
+	}
+	view := func() string {
+		t.Helper()
+		var v string
+		if err := pool.QueryRow(ctx, `select jsonb_build_object('evidence', to_jsonb(e), 'stream_epoch', 0)::text
+			from ci_window_evidence_stamp($1, $2) e`, testRepo, sha).Scan(&v); err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	current := func(v string) bool {
+		t.Helper()
+		var ok bool
+		if err := pool.QueryRow(ctx, `select ci_window_evidence_current($1, $2, $3::jsonb)`, testRepo, sha, v).Scan(&ok); err != nil {
+			t.Fatal(err)
+		}
+		return ok
+	}
+	before := view()
+	if !current(before) {
+		t.Fatalf("control: the view read under the gap is not current while the gap stands: %s", before)
+	}
+	if _, err := pool.Exec(ctx, `insert into ci_loss_recovery (stream_epoch, first_seq, last_seq, retained_through, earliest_at, observed_at, phase,
+		receipt_covered_at, receipt_covered_epoch) values ($1, 5, 7, 7, $2, $3, 'ready', $4, $5)`, testEpoch, at(100), at(200), at(260), testEpoch+1); err != nil {
+		t.Fatal(err)
+	}
+	after := view()
+	if current(before) {
+		t.Errorf("the view read before the covered range cleared the gap is still current: %s", before)
+	}
+	if !current(after) {
+		t.Errorf("the view read after the covered range cleared the gap is not current: %s", after)
 	}
 }
 

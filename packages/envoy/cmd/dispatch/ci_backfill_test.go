@@ -824,3 +824,25 @@ func TestTheBackfillsStatusAnswerNamesNoCreator(t *testing.T) {
 		t.Errorf("the status answer holds %+v, want %+v", answer.Statuses, want)
 	}
 }
+
+// The status list a statuses-only backfill reads pages on until it has seen every context the
+// record holds, and that includes a context whose stored status the record withholds behind an
+// unanswered receipt (ci_copy_not_applied): its status is the one the run must read, so the read
+// that settles the receipt is not cut off on an earlier page.
+// Mutant: only stored statuses counted (the receipt-held context is not wanted; fails).
+func TestTheBackfillWantsAContextHeldBehindAReceipt(t *testing.T) {
+	rig := newBackfillRig(t, backfillStart)
+	sha := backfillSHA(41)
+	rig.storeStatus(sha, "ci/shown", "success")
+	rig.storeStatus(sha, "ci/held", "success")
+	rig.exec(`insert into ci_receipt_debts (repo, repository_id, head_sha, kind, object_id, context, attempt, delivery_guid,
+		stream_epoch, raw_seq, received_at, raw_stream) values ($1, 1, $2, 'status', 0, 'ci/held', 0, 'held-delivery', 7, 3, now(), $3)`,
+		backfillRepo, sha, "ENVOY_CI_COPIES")
+	want, err := heldContexts(t.Context(), rig.db.Pool, backfillHead{repo: backfillRepo, sha: sha})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !want["ci/held"] || !want["ci/shown"] {
+		t.Errorf("the backfill wants contexts %v, want both ci/shown and ci/held, which an unanswered receipt withholds", want)
+	}
+}

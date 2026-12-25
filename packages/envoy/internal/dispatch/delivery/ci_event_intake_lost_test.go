@@ -206,7 +206,7 @@ func TestAGapRowStaysOpenUntilAQuietCheckAndCountsOnce(t *testing.T) {
 			t.Errorf("two separate gaps counted %d, want 2", r.gapCounter())
 		}
 	})
-	t.Run("a changed durable while the row is open counts again", func(t *testing.T) {
+	t.Run("a changed durable while the row is open counts again in its own row", func(t *testing.T) {
 		pool := storetest.Open(t).Pool
 		base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 		reading := ciStreamReading{epoch: 1, lastSeq: 5, consumerCreated: 7, now: base, maxAge: time.Hour, quiet: true}
@@ -232,12 +232,13 @@ func TestAGapRowStaysOpenUntilAQuietCheckAndCountsOnce(t *testing.T) {
 		if counted := check(stall.Add(2*time.Minute), false, 8); len(counted) != 1 || counted[0].reason != ciGapConsumerRecreated {
 			t.Fatalf("the changed durable counted %+v, want one gap", counted)
 		}
-		var rows, open int
-		if err := pool.QueryRow(t.Context(), `select count(*), count(*) filter (where closed_at is null) from ci_event_gaps`).Scan(&rows, &open); err != nil {
+		var rows, open, unmeasured int
+		if err := pool.QueryRow(t.Context(), `select count(*), count(*) filter (where closed_at is null), count(*) filter (where unmeasured)
+			from ci_event_gaps`).Scan(&rows, &open, &unmeasured); err != nil {
 			t.Fatal(err)
 		}
-		if rows != 1 || open != 1 {
-			t.Fatalf("gap rows = %d, open = %d; want the one open row extended", rows, open)
+		if rows != 2 || open != 2 || unmeasured != 1 {
+			t.Fatalf("gap rows = %d, open = %d, unmeasured = %d; want the measured stall's row and the changed durable's own unmeasured row", rows, open, unmeasured)
 		}
 	})
 }

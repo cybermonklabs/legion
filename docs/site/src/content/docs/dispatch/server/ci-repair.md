@@ -22,6 +22,39 @@ A stream identity change or insufficient receipt coverage leaves the record unkn
 
 Elapsed time alone does not record a known loss or authorize a GitHub request.
 
+## What a covered range proves
+
+The webhook listener stores each delivery's receipt in `ENVOY_CI_RECEIPTS` before it stores the copy in `ENVOY_CI_COPIES`, and answers GitHub with success only once both are stored.
+A delivery it answered 5xx is asked again by Dispatch's [webhook redelivery sweep](/legion/dispatch/server/webhook-redelivery/), for the GitHub App's webhook only.
+No copy is stored without a receipt before it.
+Before the receipt, the listener reads the copy stream's last sequence and identity: the receipt names the next sequence, and a delivery whose stream answers another identity than the listener holds is answered 5xx with nothing stored.
+Each attempt at a delivery stores a provisional receipt of its own before its copy, so a receipt precedes its copy by no more than the length of one request.
+Once the copy is stored, or found stored by an earlier attempt, the listener stores an exact receipt that names the copy's own sequence.
+Dispatch keeps the sequence of the delivery's latest receipt, by the receipt stream's incarnation and then the receipt's sequence, except that a provisional receipt never replaces an exact one, and until the repair claims a read of the delivery's object or answers it; a later receipt of the same delivery then changes nothing, since it carries nothing newer, and a receipt of an answered delivery into a replaced copy stream adds nothing.
+Since the receipt's sequence is past every copy stored before the listener took the delivery, a GitHub read whose boundary reaches it was made after the delivery.
+A receipt whose copy was never stored names an object the repair reads once when a loss range holds the sequence it names; until then, its context reads `ci_copy_not_applied`.
+A status read of `ci-backfill --statuses-only` whose copy boundary, in the copy stream incarnation a receipt names, is at or past that receipt's sequence settles the receipt as the repair's own read does.
+
+A loss range is covered once Dispatch has applied every receipt stored up to a time at or after it observed the range (phase `ready` or `finished`, with a receipt stream incarnation).
+Dispatch takes that proof only from the receipt durable `dispatch-ci-receipts` as the topology declares it, delivering every retained receipt (`DeliverAll`) with explicit acknowledgements and no delivery limit; a durable re-created with `DeliverNew`, another acknowledgement policy or a delivery limit can show a floor past receipts it never delivered or that Dispatch never applied, so no range covers until it is created as declared.
+The intake records each receipt it commits, and when the durable's acknowledgement floor passes a retained receipt it never committed, it marks the floor unproved (`ack_unproved_at`): a limit set and removed again in place leaves its moved floor behind, so no range covers until the durable is created again from the topology.
+That ledger starts where the intake's position stood when it first watched the durable, after the durable was created again, or on the first watch of this release (`ledger_from`), and the receipts below its start were never checked, so a range covers only once the receipt stream's first retained receipt is past that start: after an upgrade, create `dispatch-ci-receipts` again from the topology, or wait out the receipt stream's 72-hour retention.
+Every copy the range lost was stored before that time, so its receipt was stored and applied too.
+A receipt is stored up to the length of the listener's request before its copy, so the first proof of a range also needs `ENVOY_CI_RECEIPTS` to retain every receipt stored from a minute before the range's earliest copy, counted from the copy stream's creation for a range that starts at its first sequence; otherwise the range is unknown.
+A listener of an earlier release could store a copy and stop before its receipt, so a range covers only under the CI lane's latest activation, when that activation's generation is above the highest one at the release's migration, its control was published more than 5 minutes after that migration, and the range's earliest copy came more than 5 minutes after the activation, the margin a fact needs to count as after an activation.
+A control published before that, or applied by a build before the migration, never qualifies, however late it is applied.
+A range that starts at a copy stream's first sequence counts its earliest copy from the stream's creation, since Dispatch may first observe the stream long after its first copies.
+Activate the lane only once every listener that stores copies, and every Dispatch process, runs this release or later; suspend it before rolling either back past it.
+Roll Dispatch before the listener, so every receipt is applied by a build that keeps a delivery's latest receipt.
+The gate compares the activation's database time with the copy stream's time of the range's earliest copy, so activate after the roll has finished, not while it runs.
+A receipt stored in `ENVOY_CI_RECEIPTS` before an operator replaces that stream is gone, and a copy stored while `ENVOY_CI_COPIES` is replaced can land with only a receipt that names the stream it replaced, so turn the copies off and suspend the lane before replacing either stream, and activate it again afterwards ([CI lane](/legion/dispatch/server/ci-lane/), "The evidence record").
+A lane gap that a covered range holds whole stops marking statuses `status_before_lane_gap`:
+a context with no receipt in it had no delivery, so its stored status is current, and a context with a receipt the repair has not answered reads `ci_copy_not_applied` until it does.
+A gap that no covered range holds still marks every status stored before its end: one whose range is waiting, unknown or on the legacy stream, one of copies stored before the activation, and one whose extent is unknown.
+The intake records a gap's extent when it measures a lost prefix or a message left unworked, and the purge command records the extent of what it removes; a gap recorded for a consumer or a stream re-created under it, and every gap row a build before this one wrote other than an operator purge's, has an unknown extent.
+The merge window's view of a head stops being current when a covered range moves the gap end back, as when a new gap moves it forward.
+The intake keeps two measured losses with an applied copy between them as two gap rows, so the loss range of each can clear its own.
+
 ## How it reads
 
 Each delivery reconcile pass scans at most 128 candidate receipt rows and sends at most 100 GitHub requests, including credentials and redirects.

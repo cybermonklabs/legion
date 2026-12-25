@@ -82,9 +82,10 @@ func controlRows(t *testing.T, pool *store.Pool) []controlRow {
 
 // A control applies only as the lane's next generation, in the order activate, suspend, activate;
 // a repeat of the same request leaves its row and time as they are; anything else is poison and
-// writes nothing. An activation's time is the database's clock at its write.
+// writes nothing. An activation's time is the database's clock at its write, and it records the
+// message's publish time beside it.
 // Mutants: a repeat with another request accepted; an activation while active accepted; a
-// suspension while suspended accepted; the time taken from the message.
+// suspension while suspended accepted; the time taken from the message; no publish time recorded.
 func TestALaneControlAppliesOnlyAsTheNextGeneration(t *testing.T) {
 	pool, _ := bareTestPool(t)
 	before := time.Now()
@@ -94,6 +95,13 @@ func TestALaneControlAppliesOnlyAsTheNextGeneration(t *testing.T) {
 	first := controlRows(t, pool)
 	if len(first) != 1 || first[0].recorded.Before(before.Add(-time.Second)) || first[0].recorded.Equal(at(10)) {
 		t.Fatalf("after the first activation the rows are %+v, want one at the database's clock (not the publish time %s)", first, at(10))
+	}
+	var published *time.Time
+	if err := pool.QueryRow(t.Context(), `select published_at from ci_lane_controls where generation = 1`).Scan(&published); err != nil {
+		t.Fatal(err)
+	}
+	if published == nil || !published.Equal(at(10)) {
+		t.Errorf("the first activation records the publish time %v, want the message's %s", published, at(10))
 	}
 	if err := control(t, pool, contracts.LaneActivate, 1, "first", 11); err != nil {
 		t.Errorf("a repeat of the same request: %v, want it accepted", err)

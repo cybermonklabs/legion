@@ -52,8 +52,8 @@ func applyReceipt(ctx context.Context, tx pgx.Tx, msg Message) (Applied, error) 
 	}
 	tag, err := tx.Exec(ctx, `insert into ci_receipt_debts
 		(repo, repository_id, head_sha, kind, object_id, context, attempt, delivery_guid, stream_epoch, raw_seq,
-			received_at, claimed_through, answered_through, receipt_seq, raw_stream)
-		select $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, held.claimed, held.answered, $12, $13
+			received_at, claimed_through, answered_through, receipt_seq, raw_stream, receipt_epoch, raw_exact)
+		select $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, held.claimed, held.answered, $12, $13, $15, $16
 		from (
 			select coalesce(max(claimed_through), 0) as claimed, coalesce(max(answered_through), 0) as answered
 			from ci_receipt_debts where repo = $1 and head_sha = $3 and kind = $4 and object_id = $5
@@ -62,9 +62,20 @@ func applyReceipt(ctx context.Context, tx pgx.Tx, msg Message) (Applied, error) 
 		where not exists (
 			select 1 from applied_deliveries a where a.delivery_id = $8 and a.effect = 'ci_' || $4
 				and not exists (select 1 from ci_event_held h where h.delivery_id = a.delivery_id and h.effect = a.effect))
-		on conflict do nothing`,
+			and not exists (
+				select 1 from ci_receipt_debts o where o.repo = $1 and o.head_sha = $3 and o.kind = $4 and o.object_id = $5
+					and o.context = $6 and o.attempt = $7 and o.delivery_guid = $8 and o.stream_epoch <> $9
+					and o.raw_seq <= o.answered_through)
+		on conflict (repo, head_sha, kind, object_id, context, attempt, stream_epoch, delivery_guid) do update
+			set raw_seq = excluded.raw_seq, receipt_seq = excluded.receipt_seq, receipt_epoch = excluded.receipt_epoch,
+				raw_exact = excluded.raw_exact
+			where $14 and ci_receipt_debts.raw_stream = excluded.raw_stream
+				and ci_receipt_debts.raw_seq > greatest(ci_receipt_debts.answered_through, ci_receipt_debts.claimed_through)
+				and ((excluded.raw_exact and not ci_receipt_debts.raw_exact) or (excluded.raw_exact = ci_receipt_debts.raw_exact
+					and (ci_receipt_debts.receipt_epoch, coalesce(ci_receipt_debts.receipt_seq, 0)) < (excluded.receipt_epoch, excluded.receipt_seq)))`,
 		strings.ToLower(r.Repository.FullName), int64(r.Repository.ID), r.HeadSHA, r.Kind, int64(r.ObjectID),
-		r.Context, attempt, r.DeliveryGUID, r.RawEpoch, int64(r.RawSequence), msg.PublishedAt, int64(msg.StreamSeq), rawStream)
+		r.Context, attempt, r.DeliveryGUID, r.RawEpoch, int64(r.RawSequence), msg.PublishedAt, int64(msg.StreamSeq), rawStream,
+		rawStream == cievidence.CopiesStream, msg.StreamEpoch, !r.Provisional)
 	if err == nil && tag.RowsAffected() > 0 {
 		applied = Applied{Repo: strings.ToLower(r.Repository.FullName), SHA: r.HeadSHA, Changed: true}
 	}
@@ -104,7 +115,8 @@ func finishReceipt(ctx context.Context, tx pgx.Tx, msg Message, applied []Applie
 	}
 	legacy := r.BoundaryEpoch == msg.StreamEpoch && r.Boundary < msg.StreamSeq
 	dedicated := r.Need == receiptNeed
-	if !legacy && !dedicated {
+	coldStatus := r.Reason == contracts.RepairColdStart && r.Kind == contracts.GithubStatusKind
+	if !legacy && !dedicated && !coldStatus {
 		return nil
 	}
 	i := slices.IndexFunc(applied, func(a Applied) bool { return strings.EqualFold(a.Repo, r.Repo) && a.SHA == r.HeadSHA })
@@ -114,11 +126,11 @@ func finishReceipt(ctx context.Context, tx pgx.Tx, msg Message, applied []Applie
 	tag, err := tx.Exec(ctx, `update ci_receipt_debts set answered_through = greatest(answered_through, $8)
 		where repo = lower($1) and head_sha = $2 and kind = $3 and object_id = $4 and context = $5 and attempt = $6
 			and stream_epoch = $7 and answered_through < $8 and raw_seq <= $8
-			and ((raw_stream = $9 and $10) or
+			and ((raw_stream = $9 and $10) or (raw_stream = $11 and $14) or
 				(raw_stream = $11 and $12 and claimed_through = $8 and exists (select 1 from ci_event_positions
 					where durable = $13 and worker = 0 and stream_epoch = $7)))`,
 		r.Repo, r.HeadSHA, r.Kind, r.ObjectID, r.ObjectName, r.Attempt, r.BoundaryEpoch, int64(r.Boundary),
-		bus.Stream, legacy, cievidence.CopiesStream, dedicated, copyPositionKey(cievidence.CopiesStream))
+		bus.Stream, legacy, cievidence.CopiesStream, dedicated, copyPositionKey(cievidence.CopiesStream), coldStatus)
 	if err == nil && tag.RowsAffected() > 0 {
 		applied[i].Changed = true
 	}
