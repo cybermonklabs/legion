@@ -564,21 +564,6 @@ func CatchupDeadLetterDedupeKey(sid, ctx, digest string) (string, error) {
 	return CatchupDeadLetterDedupePrefix + sid + "." + ctx + "." + digest, nil
 }
 
-// CatchupBudgetKeyDigest is the digest a budget record's entry holds for its reservation key, the
-// sending session sid and the logical publication's id, so a long publication id cannot make the
-// record larger: native.TextDigest of CatchupBudgetKeyDigestTag over sid and publicationID. It
-// refuses a session id that is not one of the native path and a publication id that is empty or
-// not UTF-8: the twin of catchupBudgetKeyDigest in src/envoy-catchup.ts.
-func CatchupBudgetKeyDigest(sid, publicationID string) (string, error) {
-	switch {
-	case !native.ValidNativeSessionID(sid):
-		return "", fmt.Errorf("listenerwire: %q is not a session id of the native path", sid)
-	case publicationID == "" || !utf8.ValidString(publicationID):
-		return "", fmt.Errorf("listenerwire: %q is not a publication id", publicationID)
-	}
-	return native.TextDigest(CatchupBudgetKeyDigestTag, sid, publicationID)
-}
-
 // CatchupDispatchUnfollowChangeID is the change id a context's commit of Dispatch's removal takes,
 // derived from Dispatch's change id change and the context id ctx, so that a retry takes effect once
 // in each context: the first 16 bytes of native.TextDigest of CatchupDispatchUnfollowChangeTag over
@@ -1120,6 +1105,16 @@ func onlyWhen(what, name string, held, allowed, required bool) error {
 	return nil
 }
 
+func placesTogether(what string, transfer *CatchupHeadTransfer, place *uint64, accepted []string, sessionTransfer string, sessionPlace *uint64) error {
+	if (transfer != nil) != (place != nil) || (transfer != nil) != (accepted != nil) {
+		return catchupFail(what, "transfer, place and accepted come together")
+	}
+	if (sessionTransfer != "") != (sessionPlace != nil) {
+		return catchupFail(what, "session_transfer and session_place come together")
+	}
+	return nil
+}
+
 func firstWatermark(what string, accountedSeq uint64, accountedAt time.Time) error {
 	if accountedSeq > 0 && accountedAt.IsZero() {
 		return catchupFail(what, "accounted_seq is above 0 with no accounted_at")
@@ -1164,10 +1159,6 @@ func catchupRule(what string, v any, fields map[string]json.RawMessage) error {
 			onlyWhen(what, "retirement_seq", v.RetirementSeq != nil, v.Code == CatchupRefusalRetired, v.Code == CatchupRefusalRetired),
 			onlyWhen(what, "subject", v.Subject != "", slices.Contains(catchupTopicRefusals, string(v.Code)), false),
 		)
-	case *CatchupReserveResult:
-		return onlyWhen(what, "instance", v.Instance != "", v.Counted, v.Counted)
-	case *CatchupBudgetEntry:
-		return exactlyOne(what, "o, r, and c", []bool{v.OpenMadeMicros != nil}, []bool{v.ReusedMadeMicros != nil}, []bool{v.ChargedMadeMicros != nil})
 	case *CatchupCatchupRequest:
 		return exactlyOne(what, "mailbox_seq, and mailbox_stream_id and read_seq",
 			[]bool{v.MailboxSeq != nil}, []bool{v.MailboxStreamID != "", v.ReadSeq != nil})
@@ -1209,18 +1200,18 @@ func catchupRule(what string, v any, fields map[string]json.RawMessage) error {
 		if v.Commit.Seq != v.Commit.RegistrationSeq {
 			return catchupFail(what, "the commit answer's seq is not its registration_seq")
 		}
-		if (v.Transfer != nil) != (v.Accepted != nil) {
-			return catchupFail(what, "transfer and accepted come together")
+		if err := placesTogether(what, v.Transfer, v.Place, v.Accepted, "", nil); err != nil {
+			return err
 		}
 		return firstWatermark(what, v.AccountedSeq, v.AccountedAt)
 	case *CatchupTailRegistration:
 		if v.RegistrationSet != nil && !*v.RegistrationSet {
 			return catchupFail(what, "registration_set is not true")
 		}
-		if (v.Transfer != nil) != (v.Accepted != nil) {
-			return catchupFail(what, "transfer and accepted come together")
+		if err := placesTogether(what, v.Transfer, v.Place, v.Accepted, v.SessionTransfer, v.SessionPlace); err != nil {
+			return err
 		}
-		if (v.Transfer != nil || v.Accepted != nil || v.SessionTransfer != "") && v.RegistrationSet == nil {
+		if (v.Transfer != nil || v.Place != nil || v.Accepted != nil || v.SessionTransfer != "" || v.SessionPlace != nil) && v.RegistrationSet == nil {
 			return catchupFail(what, "an activation set requires registration_set:true")
 		}
 		flagged := v.RegistrationSet != nil && *v.RegistrationSet
@@ -1235,16 +1226,23 @@ func catchupRule(what string, v any, fields map[string]json.RawMessage) error {
 		if err := onlyWhen(what, "transfer_topics", topics, flagged && v.Transfer == nil && v.SessionTransfer != "", false); err != nil {
 			return err
 		}
+		_, restored := fields["restored"]
+		if err := onlyWhen(what, "restored", restored, false, false); err != nil {
+			return err
+		}
 		return firstWatermark(what, v.AccountedSeq, v.AccountedAt)
 	case *CatchupTailChallenge:
 		if v.RegistrationSet != nil && !*v.RegistrationSet {
 			return catchupFail(what, "registration_set is not true")
 		}
-		if (v.Transfer != nil) != (v.Accepted != nil) {
-			return catchupFail(what, "transfer and accepted come together")
+		if err := placesTogether(what, v.Transfer, v.Place, v.Accepted, v.SessionTransfer, v.SessionPlace); err != nil {
+			return err
 		}
-		if (v.Transfer != nil || v.Accepted != nil || v.SessionTransfer != "" || v.TransferTopics != nil) && v.RegistrationSet == nil {
+		if (v.Transfer != nil || v.Place != nil || v.Accepted != nil || v.SessionTransfer != "" || v.SessionPlace != nil || v.TransferTopics != nil || v.Restored != nil) && v.RegistrationSet == nil {
 			return catchupFail(what, "challenge transfer metadata requires registration_set:true")
+		}
+		if v.Restored != nil && !*v.Restored {
+			return catchupFail(what, "restored is not true")
 		}
 		if v.TransferTopics != nil && v.Transfer != nil {
 			return catchupFail(what, "transfer_topics and transfer cannot come together")
@@ -1314,6 +1312,9 @@ func catchupRule(what string, v any, fields map[string]json.RawMessage) error {
 	case *CatchupHeadRegistration:
 		if p := v.ContextRetirementPair; p != nil && (p.Seq == 0 || p.Stream == "") {
 			return catchupFail(what, "seq and stream are null together")
+		}
+		if (v.Transfer != nil) != (v.Place != nil) {
+			return catchupFail(what, "transfer and place come together")
 		}
 	case *CatchupContextCreation:
 		if !v.Create {

@@ -1350,13 +1350,12 @@ func TestABusyReplicaPullsNoRequestUntilAReaderEnds(t *testing.T) {
 func TestAQueuedClientAdvancesThroughEveryRequestWaitingLongerThanAckWait(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, rigConfig{})
-	runs := newHeldRuns(func(request listenerwire.CatchupQueuedRequest) bool {
-		return strings.HasPrefix(request.ContextID, "f")
-	})
+	ctx := r.ownContext()
+	runs := newHeldRuns(func(request listenerwire.CatchupQueuedRequest) bool { return request.ContextID != ctx })
 	r.start("a", 0, replicaConfig{hooks: catchup.Hooks{Started: runs.startedHook("a")}})
 	filler := func() string {
 		id := newRequestID()
-		r.queue(rigSession, "f"+newContext()[1:], own(id, 0))
+		r.queue(rigSession, newContext(), own(id, 0))
 		return id
 	}
 	var fillers []string
@@ -1366,7 +1365,6 @@ func TestAQueuedClientAdvancesThroughEveryRequestWaitingLongerThanAckWait(t *tes
 	runs.waitUntil(t, "every reader to be busy", func(holding, _ map[string]int, _ map[string][]string) bool {
 		return holding["a"] == readerLimit
 	})
-	ctx := r.ownContext()
 	c := r.client(1, ctx)
 	cursor := uint64(0)
 	for round := range 2 {

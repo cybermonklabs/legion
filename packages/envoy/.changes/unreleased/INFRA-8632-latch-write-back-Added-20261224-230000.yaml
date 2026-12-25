@@ -1,9 +1,9 @@
 kind: Added
 body: |-
   A committing registration of a moved session whose transfer key is activated writes the
-  session's activation latch back into its slot record where a restore left the record without
-  it at the chain's place, and counts each write-back batch it attempts, unless a server refuses
-  it, in `envoy_catchup_transfer_latch_written_back_total`, which `EnvoyCatchupTransferLatchWrittenBack`
+  session's activation latch back into its slot record where a restore, an operator's write or a
+  fault left the record without it at the chain's place, and counts each write-back batch it
+  attempts, unless a server refuses it, in `envoy_catchup_transfer_latch_written_back_total`, which `EnvoyCatchupTransferLatchWrittenBack`
   alerts on. A registration of a moved session whose transfer key is missing or names another
   transfer, or that would activate or write back while the key's transition stands at another
   place than the chain's newest move, answers `transfer_pending`; an activated key at another place

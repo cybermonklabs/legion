@@ -136,6 +136,9 @@ type Hooks struct {
 	// PassReadFails fails each read of ENVOY_CONTROL's pass subject with the error it answers, nil
 	// for none, before the read is sent.
 	PassReadFails func(ctx context.Context) error
+	// TransferKeyReadFails fails each read of session sid's transfer key with the error it answers,
+	// nil for none, before the read is sent.
+	TransferKeyReadFails func(ctx context.Context, sid string) error
 	// HoldPassAnswer holds the answer that carries the copy at seq.
 	HoldPassAnswer func(ctx context.Context, seq uint64)
 	// PassReadAnswered is told of each copy a read of the pass subject carried, with ENVOY_CONTROL's
@@ -251,6 +254,7 @@ func SetHooks(cfg *Config, h Hooks) {
 		sendingLife:             h.SendingLife,
 		confirmMargin:           h.ConfirmMargin,
 		passReadFails:           h.PassReadFails,
+		transferKeyReadFails:    h.TransferKeyReadFails,
 		holdPassAnswer:          h.HoldPassAnswer,
 		passReadAnswered:        h.PassReadAnswered,
 		writerTurn:              h.WriterTurn,
@@ -282,6 +286,14 @@ func SetHooks(cfg *Config, h Hooks) {
 		sendingURLs:             slices.Clone(h.SendingURLs),
 		owedObserving:           new(atomic.Int64),
 	}
+}
+
+// SetClock runs cfg's service on now, and moves ts, the server time that the retirement decision ages
+// its records by, as far from the servers' clock as now is, so a clock that runs ahead ages those
+// records with every other. SetHooks sets every point anew, so call it after SetHooks.
+func SetClock(cfg *Config, now func() time.Time) {
+	cfg.Now = now
+	cfg.hooks.serverTime = func(ts time.Time) time.Time { return ts.Add(time.Until(now())) }
 }
 
 // SetReplyPrefixForTest has s's reply-prefix cause hold or not (setServing), as the hub's refusal

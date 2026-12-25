@@ -1209,11 +1209,10 @@ this test decides is checked by a reviewer.
   release fails closed for that service, which refuses the hub until a release it passes runs
   again.
 - The regression run: the module pull request's merge-group run of the `lastseqfault_*` and
-  `lastseqfault_listener_*` targets (`packages/envoy/scripts/lastseqfault.bzl`), and a run of
-  `packages/envoy/scripts/lastseqfault-outside.sh` at that pull request's head, whose report its
-  reviewer reads. The pin pull request is approved only once that pull request merged with clean
-  runs of both. Where the run's linked nats-server is at or above the rule's minimum, or, with no
-  minimum set, at or above a release that a shipped-fix record in
+  `lastseqfault_listener_*` targets (`packages/envoy/scripts/lastseqfault.bzl`). The reviewer reads
+  their reports. Approve the pin pull request only after the module pull request merges with a
+  clean regression run. Where the run's linked nats-server is at or above the rule's minimum, or,
+  with no minimum set, at or above a release that a shipped-fix record in
   `packages/envoy/internal/lastseqfault/asks` names, the judge fails every harm, a declared one and
   a varying trial's included, since a fixed release has none to declare. On harm there, the pin
   does not move: the release goes on the rule's refused list instead, and that refused version

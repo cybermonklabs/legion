@@ -199,8 +199,9 @@ func answerOf[Ans any](t *testing.T, logs *logLines, subject string, answers <-c
 // authority key of the context, no request in the queue, no predecessor-progress key, no
 // sender-budget record and no dead letter. The bodies are of the kind that would write: a tail with
 // a progress report of a predecessor that is not live, an unfollow of a topic the context follows,
-// a dead letter of a copy in its mailbox and a reservation of an agent's publication, which the
-// replica's sender limit makes a write of the session's budget record.
+// a dead letter of a copy in its mailbox and a charge of an agent's message, which the replica's
+// sender limit makes a write of the session's budget record. The list holds the eleven session
+// verbs.
 func TestARequestOutsideItsKindsReplyFamilyIsDroppedOnEverySessionEndpoint(t *testing.T) {
 	const predecessor = "ses_catchup_dropped_predecessor"
 	r := newRig(t, rigConfig{})
@@ -226,10 +227,13 @@ func TestARequestOutsideItsKindsReplyFamilyIsDroppedOnEverySessionEndpoint(t *te
 		listenerwire.CatchupVerbUnfollow:   encode(t, listenerwire.CatchupUnfollowRequest{RequestID: newRequestID(), Change: newChangeID(), Topics: []string{alphaTopic}}),
 		listenerwire.CatchupVerbRetire:     encode(t, listenerwire.CatchupRetireRequest{RequestID: newRequestID(), Change: newChangeID()}),
 		listenerwire.CatchupVerbDeadLetter: encode(t, listenerwire.CatchupDeadLetterRequest{RequestID: newRequestID(), MailboxSeq: refused, Reason: "host_refused"}),
-		listenerwire.CatchupVerbReserve:    encode(t, listenerwire.CatchupReserveRequest{RequestID: newRequestID(), PublicationID: id.New(), Source: senderbudget.AgentSource}),
-		listenerwire.CatchupVerbSettle:     encode(t, listenerwire.CatchupSettleRequest{RequestID: newRequestID(), PublicationID: id.New(), Instance: id.New(), Outcome: listenerwire.CatchupSettleStored}),
+		listenerwire.CatchupVerbCharge:     encode(t, listenerwire.CatchupChargeRequest{RequestID: newRequestID(), Source: senderbudget.AgentSource}),
 		listenerwire.CatchupVerbRead:       encode(t, readAfter(alphaTopic, r.writer.NotificationsIdentity(), 0, 10)),
 		listenerwire.CatchupVerbTexts:      encode(t, listenerwire.CatchupTextsRequest{RequestID: newRequestID(), Digests: topicDigests(t, []string{alphaTopic})}),
+	}
+	verbs := []listenerwire.CatchupVerb{"tail", "catchup", "inherited", "register", "follow", "unfollow", "retire", "deadletter", "charge", "read", "texts"}
+	if !slices.Equal(slices.Sorted(slices.Values(listenerwire.AllCatchupVerbs)), slices.Sorted(slices.Values(verbs))) {
+		t.Fatalf("AllCatchupVerbs holds %v, want the eleven session verbs %v", listenerwire.AllCatchupVerbs, verbs)
 	}
 	for _, verb := range listenerwire.AllCatchupVerbs {
 		body, ok := bodies[verb]

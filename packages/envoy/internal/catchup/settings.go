@@ -113,8 +113,8 @@ func Settings() []serviceboot.Setting {
 		{Name: ResponseThresholdSetting, Type: "duration", Default: defaultResponseThreshold.String(), RuleText: fmt.Sprintf("%s, and above %s + 2 × %s + %s + %s", duration(minResponseThreshold), MaxQueueAgeSetting, contracts.ClockSkewBound, ReadBoundSetting, answerMinute), Description: "R, the response threshold of the session export the store account renders"},
 		{Name: PageBytesSetting, Type: "bytes", Default: "the stored-read page budget of one source at ENVOY_NOTIFICATIONS's source limit, read at start", RuleText: "positive whole number of bytes, at least that budget", Description: "the byte bound of one stored-read page"},
 		{Name: DrainLimitSetting, Type: "duration", Default: defaultDrainLimit.String(), RuleText: fmt.Sprintf("Go duration such as 45s, at least %s + %s", RequestTimeSetting, drainPastRequestTime), Description: "how long a stop may take to answer the requests in flight"},
-		{Name: bus.SenderMessagesPerMinuteEnvVar, Type: "integer", Default: "unset, no limit", RuleText: fmt.Sprintf("whole number from 0 to %d; 0 or blank is no limit; above %d only beside a burst", bus.MaxSenderMessagesPerMinute, senderbudget.MaxBurst), Description: "the messages each sending session sends a minute"},
-		{Name: bus.SenderMessageBurstEnvVar, Type: "integer", Default: "the rate", RuleText: fmt.Sprintf("whole number from 1 to %d, and only beside a rate above 0; unset, the rate must be at most %d", senderbudget.MaxBurst, senderbudget.MaxBurst), Description: "the messages each sending session sends at once"},
+		{Name: bus.SenderMessagesPerMinuteEnvVar, Type: "integer", Default: "unset, no limit", RuleText: fmt.Sprintf("whole number from 0 to %d; 0 or blank is no limit", bus.MaxSenderMessagesPerMinute), Description: "the messages each sending session sends a minute"},
+		{Name: bus.SenderMessageBurstEnvVar, Type: "integer", Default: "the rate", RuleText: fmt.Sprintf("whole number of at least 1, only beside a rate above 0, that the rate refills in at most %d seconds", bus.MaxSenderRefillTime/time.Second), Description: "the messages each sending session sends at once"},
 		{Name: LandingWaitSetting, Type: "duration", Default: defaultLandingWait.String(), RuleText: duration(minLandingWait), Description: "landing_wait, the longest a write waits for a head value's record to land in ENVOY_NOTIFICATIONS before it answers unavailable"},
 		{Name: RequestTimeSetting, Type: "duration", Default: defaultRequestTime.String(), RuleText: "at least the stored read's 30s wait bound plus landing_wait, and at most 60s", Description: "request_time, the bound on a context request's head-subject writes, including waits and resends"},
 		{Name: DispatchHealthURLSetting, Type: "URL", Default: "unset, which the start check reads as the step off", RuleText: "http or https URL with a host and no user", Description: "the /healthz of the stack's Dispatch, whose native_removal.step the start check reads before the replica serves"},
@@ -322,8 +322,8 @@ func (v Values) checkUnder(readWait, drainPast time.Duration) error {
 		return fmt.Errorf("invalid %s %s: want at least the stored read's %s wait bound plus %s (%s), and at most 60s", RequestTimeSetting, v.RequestTime, readWait, LandingWaitSetting, v.LandingWait)
 	}
 	if least := v.RequestTime + drainPast; v.DrainLimit < least {
-		return fmt.Errorf("invalid %s %s: want at least request_time (%s) + %s, %s, so the drain outlasts a stored read admitted before the stop",
-			DrainLimitSetting, v.DrainLimit, v.RequestTime, drainPast, least)
+		return fmt.Errorf("invalid %s %s: want at least %s (%s) + %s, %s, so the drain outlasts a stored read admitted before the stop",
+			DrainLimitSetting, v.DrainLimit, RequestTimeSetting, v.RequestTime, drainPast, least)
 	}
 	// The age, from the endpoint's receipt, of the answer to a request a replica runs within these
 	// bounds: its wait in the queue, judged on two clocks each within S of the servers', its reads,

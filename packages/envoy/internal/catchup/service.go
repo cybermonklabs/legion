@@ -141,8 +141,8 @@ type Service struct {
 	// sweepWatermarks is nil in the program, which binds no reader, so a role predecessor that
 	// only the watermark explains answers unavailable (sweepWatermark).
 	sweepWatermarks SweepWatermarkReader
-	// step and ownership are the facts the start check reads (startCheck), and startWaiting the
-	// envoy_catchup_start_waiting gauge.
+	// step and ownership are two of the facts the start check reads (startCheck), and startWaiting
+	// the envoy_catchup_start_waiting gauge.
 	step         DispatchStep
 	ownership    PartitionOwnership
 	startWaiting atomic.Int64
@@ -165,6 +165,9 @@ type Service struct {
 	// retentionTTL is a session copy's TTL as the retention rule reads it: native.FanoutCopyTTL,
 	// or a test's shorter one (hooks.retentionTTL).
 	retentionTTL time.Duration
+	// retentionSkew and retentionStepBack are S and clockStepBack in the retention rule's margins:
+	// clockSkew and clockStepBack, or a test build's smaller ones (SetCopyTTL).
+	retentionSkew, retentionStepBack time.Duration
 	// pinnedRenewBefore is how long before the expiry of the token the pinned connection
 	// presented the replica ends it and dials its replacement: pinnedRenewLead, or a test's
 	// (hooks.pinnedRenewBefore).
@@ -240,7 +243,8 @@ type Service struct {
 	// new nonce.
 	noticeNonceTaken *metrics.Counter
 	// unfinishedPasses counts the collection passes still running at their hour mark, each once.
-	unfinishedPasses *metrics.Counter
+	unfinishedPasses       *metrics.Counter
+	retirementRecordFaults *metrics.Counter
 	// unreadable counts each subject a guard read or a reader of catch-up found listed by its
 	// stream's leader with no last message it could read (guardAPI, countUnreadable).
 	unreadable *metrics.Counter
@@ -269,8 +273,8 @@ type Service struct {
 	refunds            contextRefunds
 
 	// Start sets budget before it serves the endpoints and starts the queue's consumption, and it
-	// does not change after: the sender budget the reserve and settle endpoints draw on, through the
-	// storage client, of the Settings' rate and burst.
+	// does not change after: the sender budget the charge endpoint draws on, through the storage
+	// client, of the Settings' rate and burst.
 	budget *senderbudget.Budget
 
 	mu       sync.Mutex
@@ -327,13 +331,16 @@ func New(cfg Config) (*Service, error) {
 		clockSkew = *cfg.hooks.clockSkew
 	}
 	pinnedRenewBefore := cmp.Or(cfg.hooks.pinnedRenewBefore, pinnedRenewLead)
-	retentionTTL := cfg.hooks.retentionTTL
-	if retentionTTL == 0 {
-		ttl, err := serviceboot.ParseDuration("native.FanoutCopyTTL", native.FanoutCopyTTL, 0)
-		if err != nil {
-			return nil, fmt.Errorf("read a session copy's TTL: %w", err)
-		}
-		retentionTTL = ttl
+	copyTTL, err := serviceboot.ParseDuration("native.FanoutCopyTTL", native.FanoutCopyTTL, 0)
+	if err != nil {
+		return nil, fmt.Errorf("read a session copy's TTL: %w", err)
+	}
+	retentionTTL := cmp.Or(cfg.hooks.retentionTTL, copyTTL)
+	retentionSkew, retentionStepBack := clockSkew, clockStepBack
+	if cfg.hooks.retentionMarginsScaled {
+		ratio := float64(retentionTTL) / float64(copyTTL)
+		retentionSkew = time.Duration(float64(clockSkew) * ratio)
+		retentionStepBack = time.Duration(float64(clockStepBack) * ratio)
 	}
 	replyPrefix, err := catchupReplyPrefix(cfg.Settings.Identity)
 	if err != nil {
@@ -355,6 +362,8 @@ func New(cfg Config) (*Service, error) {
 		step:              cfg.Step,
 		ownership:         cfg.Ownership,
 		retentionTTL:      retentionTTL,
+		retentionSkew:     retentionSkew,
+		retentionStepBack: retentionStepBack,
 		clockSkew:         clockSkew,
 		pinnedRenewBefore: pinnedRenewBefore,
 		passEvery:         cmp.Or(cfg.hooks.collectionAges.Every, collectionEvery),
@@ -402,7 +411,7 @@ func New(cfg Config) (*Service, error) {
 		return int64(s.slots.held(slotClock.Now()))
 	})
 	s.onStopServing(func(context.Context) { s.goTracked(s.dropWork) })
-	s.registry.NewGaugeFunc(StartWaitingSeries, "1 while the replica's hub check passes and it waits at its start for Dispatch to report its native removal step on or for fan-out to own its partitions, 0 otherwise.", func() int64 {
+	s.registry.NewGaugeFunc(StartWaitingSeries, "1 while the replica's hub check passes and it waits at its start for Dispatch to report its native removal step on, for fan-out to own its partitions or for the context bucket's recovery records to date a retirement, 0 otherwise.", func() int64 {
 		if s.causeHolds(servingHubCheck) {
 			return s.startWaiting.Load()
 		}
@@ -430,11 +439,13 @@ func New(cfg Config) (*Service, error) {
 	s.transferKeyLatchPlace = s.registry.NewCounter(TransferKeyLatchPlaceSeries, "Confirmed missing-key sightings of the holding-latch case: a moved session's transfer key activated, naming its newest move's transfer, at another place than that move under a latch at or above its place.")
 	s.transferKeyLatchPlace.Declare()
 	s.registry.NewGaugeFunc(TransferKeyMissingHeldSeries, "Sessions for which the replica holds a counted missing-key sighting of a refused case or that sighting's uncounted replacement.", s.keys.shares)
-	s.transferLatchWrittenBack = s.registry.NewCounter(TransferLatchWrittenBackSeries, "Activation latches that a committing registration of a moved session wrote back from its activated transfer key, where its slot record held none or one below the move's place in the chain: each a latch that envoy_context_records restored without envoy_transfers, or envoy_transfers restored to before the key's end after the collector deleted the slot record, left missing.")
+	s.transferLatchWrittenBack = s.registry.NewCounter(TransferLatchWrittenBackSeries, "Activation latches that a committing registration of a moved session wrote back from its activated transfer key, where its slot record held none or one below the move's place in the chain: each a latch that a restore of envoy_context_records that envoy_transfers did not share, a restore of envoy_transfers to before an operator's or a fault's delete of the session's transfer key after the collector deleted the session's slot record, or an operator's write or a fault left missing or low.")
 	s.transferLatchWrittenBack.Declare()
 	s.noticeNonceTaken = s.registry.NewCounter("envoy_catchup_dead_letter_notice_nonce_taken_total", "Dead letters whose notice's nonce another message held, each stored again under a new nonce that its notice was published under.")
 	s.unfinishedPasses = s.registry.NewCounter(CollectionPassesUnfinishedSeries, "Collection passes still running at their hour mark, each counted once and gone on to its end.")
 	s.unfinishedPasses.Declare()
+	s.retirementRecordFaults = s.registry.NewCounter(RetirementRecordFaultsSeries, "Store faults that a collection pass's retirement decision saw: a retirement's own record gone from ENVOY_NOTIFICATIONS before its age, each counted once by a replica.")
+	s.retirementRecordFaults.Declare()
 	s.refused = s.registry.NewCounter(RefusedSeries, "Permanent refusals of a message that libraries reported and catch-up accepted: each dead-letter request answered its record, a refusal sent again among them.")
 	s.deadLettered = s.registry.NewCounter(DeadLetteredSeries, "Dead-letter records catch-up stored durably, each once however many requests found it stored.")
 	s.unreadable = bus.RegisterUnreadableSubjects(s.registry)
@@ -495,21 +506,22 @@ func (r *startRefusal) Unwrap() error { return r.err }
 // each new dial of the pinned one, waits for each store the service reads, reports healthy, and
 // starts following ENVOY_CONTROL's copies of the pass records (followPasses) before it serves
 // anything. Then it runs its start check once (startCheck): where Dispatch reports its native
-// removal step on and fan-out owns its partitions, it stores catch-up's served marker (writeServed)
-// while the hub check passes, and where that store stands it serves its endpoints, starts taking
-// requests from the queue's durable (consume) and owner retirements from catchup-retirements,
-// begins its collection, and returns nil once it does. Where either fact fails, or the store does
-// not stand at once, it returns nil and goes on in the background (waitAtStart): it reads both
-// facts every startCheckEvery until both hold, then tries the store every second until it stands,
-// and serves only then. Until it reports healthy, Health is starting and names what it waits for: a
-// connection, or a store that does not exist yet or whose read failed, which it reads again every
-// second. No wait gives up, since the stores are their owners' to make, and Dispatch's step and
-// fan-out's ownership theirs. It refuses to start, with an error naming what it refused, a queue
-// durable whose AckWait is longer than 10 seconds, a durable catchup-retirements that is not the
-// one it takes retirement requests through, a Settings.PageBytes below the page budget of one
-// source at the deployed source limit, and a sender-budget bucket that allows no per-message TTL;
-// Health is unhealthy after a refusal. ctx bounds the start, and so does Stop. A service starts
-// once.
+// removal step on, fan-out owns its partitions and, unless catch-up's served marker stands already,
+// envoy_context_records holds no old-form recovery record above every cut (heldOldFormRecord), it
+// stores that marker (writeServed) while the hub check passes, and where that store stands it
+// serves its endpoints, starts taking requests from the queue's durable (consume) and owner
+// retirements from catchup-retirements, begins its collection, and returns nil once it does. Where
+// one of these facts fails, or the store does not stand at once, it returns nil and goes on in the
+// background (waitAtStart): it reads every fact every startCheckEvery until all hold, then tries
+// the store every second until it stands, and serves only then. Until it reports healthy, Health is
+// starting and names what it waits for: a connection, or a store that does not exist yet or whose
+// read failed, which it reads again every second. No wait gives up, since the stores are their
+// owners' to make, and Dispatch's step, fan-out's ownership and the bucket's recovery records
+// theirs. It refuses to start, with an error naming what it refused, a queue durable whose AckWait
+// is longer than 10 seconds, a durable catchup-retirements that is not the one it takes retirement
+// requests through, a Settings.PageBytes below the page budget of one source at the deployed source
+// limit, and a sender-budget bucket that allows no per-message TTL; Health is unhealthy after a
+// refusal. ctx bounds the start, and so does Stop. A service starts once.
 func (s *Service) Start(ctx context.Context) error {
 	s.mu.Lock()
 	if s.started {
@@ -782,7 +794,7 @@ func (s *Service) awaitStores(ctx context.Context, store *bus.Client) error {
 				return err
 			}
 			if !budget.AllowsMessageTTL {
-				return &startRefusal{fmt.Errorf("the bucket %s allows no per-message TTL: every write of a sender's budget record carries one (Nats-TTL), which its stream refuses, so no reservation could be counted",
+				return &startRefusal{fmt.Errorf("the bucket %s allows no per-message TTL: every write of a sender's budget record carries one (Nats-TTL), which its stream refuses, so no charge could be counted",
 					topology.SenderBudgetBucket)}
 			}
 			return nil

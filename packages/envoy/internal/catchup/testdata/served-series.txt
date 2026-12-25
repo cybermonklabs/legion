@@ -18,6 +18,7 @@
 # TYPE envoy_catchup_read_misses_total counter
 # TYPE envoy_catchup_record_form_refused_total counter
 # TYPE envoy_catchup_requests_in_flight gauge
+# TYPE envoy_catchup_retirement_record_fault_total counter
 # TYPE envoy_catchup_retirement_requests_undecodable_total counter
 # TYPE envoy_catchup_slots_held gauge
 # TYPE envoy_catchup_start_waiting gauge
@@ -99,6 +100,7 @@ envoy_catchup_read_misses_total{reader="page",outcome="healed"} 0
 envoy_catchup_read_misses_total{reader="page",outcome="persisting"} 0
 envoy_catchup_read_misses_total{reader="queue",outcome="healed"} 0
 envoy_catchup_read_misses_total{reader="queue",outcome="persisting"} 0
+envoy_catchup_retirement_record_fault_total 0
 envoy_catchup_stored_read_refusals_total{kind="daemon",reason="in_flight"} 0
 envoy_catchup_stored_read_refusals_total{kind="daemon",reason="rate"} 0
 envoy_catchup_stored_read_refusals_total{kind="session",reason="in_flight"} 0

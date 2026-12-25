@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/consumernames"
@@ -174,7 +175,7 @@ func (s *Service) retentionDue(at, accountedAt time.Time) bool {
 	if accountedAt.IsZero() {
 		return true
 	}
-	return !at.Add(s.settings.ReadBound).Before(accountedAt.Add(s.retentionTTL - 2*s.clockSkew))
+	return !at.Add(s.settings.ReadBound).Before(accountedAt.Add(s.retentionTTL - 2*s.retentionSkew))
 }
 
 // read reads for queued to a captured tail and sends each item in its view as a frame
@@ -279,16 +280,14 @@ func (s *Service) read(ctx context.Context, queued listenerwire.CatchupQueuedReq
 	}
 }
 
-// sendUnderIdentity sends f's frames (sendFrames), puts the reader they opened in opened, and then
+// sendUnderIdentity sends f's frames (sendFrames), puts the readers they opened in opened, and then
 // reads ENVOY_MAILBOXES' identity again (identityChanged), after frames that reached the tail, their
 // bound or a failure alike. again reports a changed identity: the frames went out under one the
 // stream no longer names, so the read starts again from a new capture, whatever its frames met.
 // Otherwise err is the frames' error, else the recapture's.
 func (s *Service) sendUnderIdentity(ctx context.Context, f framing, opened *[]*bus.Reader) (sent framed, again bool, err error) {
 	sent, err = s.sendFrames(ctx, f)
-	if sent.reader != nil {
-		*opened = append(*opened, sent.reader)
-	}
+	*opened = append(*opened, sent.readers...)
 	changed, recaptured := s.identityChanged(ctx, f.identity)
 	if changed {
 		return sent, true, nil
@@ -372,9 +371,9 @@ type framed struct {
 	// whose frames would fill the page (sendFrames); or that a read after stream_replaced ended
 	// before an item that could not carry a retention gap it tells.
 	boundEnded, pageEnded bool
-	// reader is the reader the read opened, nil for none, which sendUnderIdentity hands its
-	// caller to delete.
-	reader *bus.Reader
+	// readers are the readers the read opened, which sendUnderIdentity hands its caller to delete:
+	// one, and another for each whose pull no server answered.
+	readers []*bus.Reader
 }
 
 // sendFrames sends f's items through one reader of f.filter alone, up to the captured tail and
@@ -386,7 +385,9 @@ type framed struct {
 // nothing to read only where the stream's index of the filter, read under the captured identity,
 // lists no subject once the stream holds the tail, or the stream begins past the tail; that proves
 // no matching item remains, not why it left. A lost delivery never skips an item: the reader
-// restarts after the last item it answered. Each item the reader delivers, one past the tail
+// restarts after the last item it answered, and a reader a pull ended because no server answered it
+// whole (bus.ErrPullUnanswered), as when its consumer's server dies, is replaced by one from just
+// after that item, under the same chain and window. Each item the reader delivers, one past the tail
 // included, has the predecessor it names checked (chainStep) before anything of it is sent: the
 // records it delivers go out in sequence order, a term marker gives no frame, and a retention gap
 // told before an item goes on the next copy sent at or above that item (owed). After
@@ -411,30 +412,29 @@ func (s *Service) sendFrames(ctx context.Context, f framing) (framed, error) {
 		ctx, cancel = context.WithDeadline(ctx, deadline.Add(-s.recaptureReserve()))
 		defer cancel()
 	}
-	newest, err := s.store.LastBySubject(ctx, native.MailboxStream, f.filter)
-	if errors.Is(err, bus.ErrNoMessage) {
-		status, statusErr := s.store.StreamStatus(ctx, native.MailboxStream, f.filter)
-		if answer := s.hooks.evidenceStatus; statusErr == nil && answer != nil {
-			status, statusErr = answer(ctx, f.filter, status)
-		}
-		if statusErr == nil && status.ID == f.identity && (status.FirstSequence > f.tail || status.LastSequence >= f.tail && status.Subjects != nil && len(status.Subjects) == 0) {
-			return out, nil
-		}
-		err = errors.Join(err, statusErr)
-	}
+	end, err := s.mailboxEnd(ctx, s.store, f.identity, f.filter, f.tail)
 	if err != nil {
-		return s.endedOr(ctx, out, fmt.Errorf("read the newest item of %s in %s: %w", f.filter, native.MailboxStream, err))
+		return s.endedOr(ctx, out, err)
 	}
-	end := min(newest.Sequence, f.tail)
 	if end <= f.start {
 		return out, nil
 	}
-	reader, err := s.store.OpenReader(ctx, native.MailboxStream, f.filter, f.start+1,
-		bus.WithReaderIdle(s.settings.ReadBound+readerIdleMargin), bus.WithReaderName(readerPrefix), bus.WithoutEmptyPullCount())
-	if err != nil {
-		return s.endedOr(ctx, out, fmt.Errorf("make a reader of %s from %d: %w", f.filter, f.start+1, err))
+	next := f.start + 1
+	open := func() (*bus.Reader, error) {
+		reader, err := s.store.OpenReader(ctx, native.MailboxStream, f.filter, next,
+			bus.WithReaderIdle(s.settings.ReadBound+readerIdleMargin), bus.WithReaderName(readerPrefix), bus.WithoutEmptyPullCount())
+		if reader != nil {
+			out.readers = append(out.readers, reader)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("make a reader of %s from %d: %w", f.filter, next, err)
+		}
+		return reader, nil
 	}
-	out.reader = reader
+	reader, err := open()
+	if err != nil {
+		return s.endedOr(ctx, out, err)
+	}
 	chain := newMailboxChain(f.identity, f.start, f.replaced)
 	var window, pending, told []chainRecord
 	var windowBytes int64
@@ -494,8 +494,17 @@ func (s *Service) sendFrames(ctx context.Context, f framing) (framed, error) {
 			return s.endedOr(ctx, out, ctx.Err())
 		}
 		batch, _, err := reader.Next(ctx, readBatch)
+		if errors.Is(err, bus.ErrPullUnanswered) {
+			if reader, err = open(); err != nil {
+				return s.endedOr(ctx, out, err)
+			}
+			continue
+		}
 		if err != nil {
 			return s.endedOr(ctx, out, fmt.Errorf("pull the reader of %s: %w", f.filter, err))
+		}
+		if len(batch) > 0 {
+			next = batch[len(batch)-1].Sequence + 1
 		}
 		for _, msg := range batch {
 			if ctx.Err() != nil {
@@ -548,6 +557,37 @@ func (s *Service) sendFrames(ctx context.Context, f framing) (framed, error) {
 	}
 }
 
+// mailboxEnd is where a read of filter's items in ENVOY_MAILBOXES through the captured tail ends: the
+// sequence of the newest item, read at the stream's leader on conn after the capture, or the tail
+// where that item is above it, and 0 where the filter holds nothing to read, as sendFrames proves
+// it. A newest item that reads "no message" while the index lists one is read once more, and one
+// still missed is bus.ErrUnreadableSubject, counted as a persisting miss of reader mailbox.
+func (s *Service) mailboxEnd(ctx context.Context, conn *bus.Client, identity, filter string, tail uint64) (uint64, error) {
+	failed := func(err error) (uint64, error) {
+		return 0, fmt.Errorf("read the newest item of %s in %s: %w", filter, native.MailboxStream, err)
+	}
+	for range 2 {
+		newest, err := conn.LastBySubject(ctx, native.MailboxStream, filter)
+		if err == nil {
+			return min(newest.Sequence, tail), nil
+		}
+		if !errors.Is(err, bus.ErrNoMessage) {
+			return failed(err)
+		}
+		status, statusErr := conn.StreamStatus(ctx, native.MailboxStream, filter)
+		if answer := s.hooks.evidenceStatus; statusErr == nil && answer != nil {
+			status, statusErr = answer(ctx, filter, status)
+		}
+		switch {
+		case statusErr != nil || status.ID != identity || status.FirstSequence <= tail && (status.LastSequence < tail || status.Subjects == nil):
+			return failed(errors.Join(err, statusErr))
+		case status.FirstSequence > tail || len(status.Subjects) == 0:
+			return 0, nil
+		}
+	}
+	return failed(s.persistingMiss(ReadMissMailbox, &bus.UnreadableSubjectError{Stream: native.MailboxStream, Subject: filter}))
+}
+
 // endedOr is out with boundEnded when ctx has reached its deadline, the frames' bound; any other end
 // of the read is err.
 func (s *Service) endedOr(ctx context.Context, out framed, err error) (framed, error) {
@@ -558,19 +598,23 @@ func (s *Service) endedOr(ctx context.Context, out framed, err error) (framed, e
 	return out, err
 }
 
-// closeReaders closes each of readers, which deletes its consumer, each under a bound of its own,
-// so a read that ended at its bound still deletes them, and one delete that the server does not
-// answer leaves the others theirs. A delete that fails is logged; the server removes the reader once
-// no pull has reached it for the read bound D and readerIdleMargin (bus.WithReaderIdle).
+// closeReaders closes each of readers, which deletes every consumer it asked for, together and under
+// a bound of their own that nothing asks again within, so a read that ended at its bound still
+// deletes them, and a delete that no server answers takes no time of another's. A delete that fails
+// is logged; the server removes the reader once no pull has reached it for the read bound D and
+// readerIdleMargin (bus.WithReaderIdle).
 func (s *Service) closeReaders(ctx context.Context, readers []*bus.Reader) {
+	deleteCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), requestWait)
+	defer cancel()
+	var closes sync.WaitGroup
 	for _, reader := range readers {
-		deleteCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), requestWait)
-		err := reader.Close(deleteCtx)
-		cancel()
-		if err != nil {
-			s.logger.Warn("catch-up could not delete a reader", "stream", native.MailboxStream, "error", err)
-		}
+		closes.Go(func() {
+			if err := reader.Close(deleteCtx); err != nil {
+				s.logger.Warn("catch-up could not delete a reader", "stream", native.MailboxStream, "error", err)
+			}
+		})
 	}
+	closes.Wait()
 }
 
 func (s *Service) sendItem(ctx context.Context, f framing, out *framed, msg bus.SubjectMessage, carry bool) error {

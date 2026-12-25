@@ -336,7 +336,7 @@ func (s *Service) deadLetterOf(ctx context.Context, conn *bus.Client, subject st
 	var last uint64
 	var valued bool
 	for next := uint64(1); ; {
-		msg, err := conn.NextBySubject(ctx, bus.Stream, subject, next)
+		msg, err := s.nextStored(ctx, conn, bus.Stream, subject, next, ReadMissKey)
 		if errors.Is(err, bus.ErrNoMessage) {
 			return found, last, valued, nil
 		}

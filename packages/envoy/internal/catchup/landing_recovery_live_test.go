@@ -336,7 +336,7 @@ func committedBeforeReplicaLoss(t *testing.T, r *rig, c *contextClient) (listene
 		_, err := c.conn.RequestWithContext(ctx, subject, body)
 		done <- err
 	}()
-	testwait.Receive(t, "the first replica's confirmation before its publish reaches NATS", held.Held())
+	awaitHeld(t, "the first replica's confirmation before its publish reaches NATS", held, done)
 	h := r.writer.Head(c.sid, c.ctx)
 	if h.Value == nil || h.Value.Registration.ContextRetirementPair != nil || h.Value.Change.ID != request.Change {
 		t.Fatalf("the first replica did not leave its committed, unconfirmed registration: %+v", h)
@@ -673,15 +673,22 @@ func writeBucketRecovery(t *testing.T, r *rig, previous string, boundary, epoch 
 // writeBucketRecoveryRecord is writeBucketRecovery with the record's sync_completed set to synced.
 func writeBucketRecoveryRecord(t *testing.T, r *rig, previous string, boundary, epoch uint64, synced bool) {
 	t.Helper()
+	writeBucketRecords(t, r, listenerwire.CatchupBucketRecoveryRecord{
+		RecoveryID: "test-written-bucket-recovery", PreviousStreamID: previous, StreamID: fmt.Sprintf("test-written-bucket-epoch-%d", epoch), RestoredThrough: boundary, Epoch: epoch, SyncCompleted: synced,
+		ReplacedStreamID: r.writer.ContextRecordsIdentity(), StartedAt: time.Now().UTC(),
+	})
+}
+
+func writeBucketRecords(t *testing.T, r *rig, records ...listenerwire.CatchupBucketRecoveryRecord) {
+	t.Helper()
 	config := r.streamInfo(catchuptest.ContextRecordsStream).Config
 	if config.Metadata == nil {
 		config.Metadata = map[string]string{}
 	}
-	identity := fmt.Sprintf("test-written-bucket-epoch-%d", epoch)
-	config.Metadata[bus.StreamIDMetadataKey] = identity
-	config.Metadata[listenerwire.CatchupRecoveryMetadataPrefix+identity] = string(encode(t, listenerwire.CatchupBucketRecoveryRecord{
-		RecoveryID: "test-written-bucket-recovery", PreviousStreamID: previous, StreamID: identity, RestoredThrough: boundary, Epoch: epoch, SyncCompleted: synced,
-	}))
+	for _, record := range records {
+		config.Metadata[bus.StreamIDMetadataKey] = record.StreamID
+		config.Metadata[listenerwire.CatchupRecoveryMetadataPrefix+record.StreamID] = string(encode(t, record))
+	}
 	if _, err := r.js.UpdateStream(testnats.Context(t), config); err != nil {
 		t.Fatal(err)
 	}
@@ -939,7 +946,7 @@ func TestLandingRequiresReadableValidBucketRecoveryMetadata(t *testing.T) {
 		_, _, err := catchup.AwaitHeadLandingForTest(ctx, a.service, c.sid, c.ctx)
 		done <- err
 	}()
-	testwait.Receive(t, "the bucket recovery metadata read", held.Held())
+	awaitHeld(t, "the bucket recovery metadata read", held, done)
 	cancel()
 	if err := testwait.Receive(t, "the failed metadata read's landing error", done); err == nil {
 		t.Fatal("an unread recovery state authorized landing")

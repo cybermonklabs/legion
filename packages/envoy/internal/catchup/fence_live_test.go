@@ -326,7 +326,7 @@ func TestTheTextFence(t *testing.T) {
 		}
 		r.start("a", 0, replicaConfig{hooks: catchup.Hooks{BucketWriting: writing}})
 		b := r.start("b", 0, replicaConfig{hooks: catchup.Hooks{BucketWriting: writing}})
-		catchup.StopContextEndpointsForTest(b.service)
+		r.standDown(b)
 		c.registered()
 		leadOn(t, r, catchuptest.ContextRecordsStream, 0)
 		mu.Lock()

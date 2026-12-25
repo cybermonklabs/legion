@@ -398,7 +398,7 @@ func TestCollectionDeletesLoseToAChangeAfterTheCollectionRecord(t *testing.T) {
 	defer deleting.Release()
 	done := make(chan error, 1)
 	go func() { done <- attempt.Collect(testnats.Context(t)) }()
-	testwait.Receive(t, "the collector's delete of the text", deleting.Held())
+	awaitHeld(t, "the collector's delete of the text", deleting, done)
 	if h := r.writer.Head(c.sid, c.ctx); h.Value == nil || h.Value.Collect == nil {
 		t.Fatalf("the collector deletes a text before its collection record: %+v", h)
 	}
@@ -642,8 +642,10 @@ func startEvery(t *testing.T, r *rig, name string, member int, every time.Durati
 	pinned := testnats.StartProxy(t, r.cluster.Servers[member].URL(), testnats.ProxyRecordSubjects())
 	config.hooks.PinnedURLs = []string{pinned.URL()}
 	service := catchuptest.NewWith(t, r.cluster, func(c *catchup.Config) {
-		c.Now = config.now
 		catchup.SetHooks(c, config.hooks)
+		if config.now != nil {
+			catchup.SetClock(c, config.now)
+		}
 	}, append([]string{catchup.NATSURLsSetting + "=" + proxy.URL()}, config.env...)...)
 	catchup.SetPassEveryForTest(service, every)
 	catchuptest.StartService(t, r.cluster, service)
@@ -779,6 +781,23 @@ func collectionAttempt(t *testing.T, collector *catchup.CollectorForTest, cid st
 
 func collectionPart(c *contextClient, verb listenerwire.CatchupVerb, request native.ContextPartRequest) {
 	c.t.Helper()
+	requirePartStored(c, request, askPart(c, verb, request))
+}
+
+// partAtMarkersEnd is collectionPart where the context's head delete marker expires about when the
+// request runs. An expiry between the guard's read of the head key and the creation record's write
+// costs the request one unavailable answer, and the client's retry reads no marker.
+func partAtMarkersEnd(c *contextClient, verb listenerwire.CatchupVerb, request native.ContextPartRequest) {
+	c.t.Helper()
+	raw := askPart(c, verb, request)
+	if refusal, err := native.DecodeContextRefusal(raw); err == nil && refusal.Refused == native.ContextRefusalUnavailable {
+		raw = askPart(c, verb, request)
+	}
+	requirePartStored(c, request, raw)
+}
+
+func askPart(c *contextClient, verb listenerwire.CatchupVerb, request native.ContextPartRequest) []byte {
+	c.t.Helper()
 	body, err := native.EncodeContextPartRequest(request)
 	if err != nil {
 		c.t.Fatal(err)
@@ -787,9 +806,14 @@ func collectionPart(c *contextClient, verb listenerwire.CatchupVerb, request nat
 	if err != nil {
 		c.t.Fatal(err)
 	}
-	answer, err := native.DecodeContextPartAnswer(msg.Data)
+	return msg.Data
+}
+
+func requirePartStored(c *contextClient, request native.ContextPartRequest, raw []byte) {
+	c.t.Helper()
+	answer, err := native.DecodeContextPartAnswer(raw)
 	if err != nil || answer.Change != request.Change || answer.Stored != uint64(len(request.Items)) {
-		c.t.Fatalf("part answer %q = %+v, %v", msg.Data, answer, err)
+		c.t.Fatalf("part answer %q = %+v, %v", raw, answer, err)
 	}
 }
 
@@ -915,7 +939,7 @@ func TestCollectionRetiredHeadDeleteAndAuthorityDeletesLoseToRegistration(t *tes
 	defer deleting.Release()
 	done := make(chan error, 1)
 	go func() { done <- attempt.Collect(testnats.Context(t)) }()
-	testwait.Receive(t, "the collector's delete of authority part 0", deleting.Held())
+	awaitHeld(t, "the collector's delete of authority part 0", deleting, done)
 	collectionMultipartRegister(c, parts, "notifications.test.collect.new.registration")
 	registered := r.writer.Head(rigSession, c.ctx)
 	deleting.Release()
@@ -1429,7 +1453,7 @@ func TestCollectionHeadDeleteRestsOnTheCollectionRecordsRevisionAlone(t *testing
 		defer held.Release()
 		done := make(chan error, 1)
 		go func() { done <- attempt.DeleteHeads(testnats.Context(t)) }()
-		testwait.Receive(t, "the collector's head delete", held.Held())
+		awaitHeld(t, "the collector's head delete", held, done)
 		between()
 		held.Release()
 		if err := testwait.Receive(t, "the end of the fifth step", done); err != nil {
@@ -1612,7 +1636,7 @@ func TestCollectionRestoresAKeyDeletedAfterStepTwoReadIt(t *testing.T) {
 			defer deleting.Release()
 			collected := make(chan error, 1)
 			go func() { collected <- attempt.Collect(testnats.Context(t)) }()
-			testwait.Receive(t, "the pass's delete of the text, after its collection record", deleting.Held())
+			awaitHeld(t, "the pass's delete of the text, after its collection record", deleting, collected)
 			recorded := r.writer.Head(c.sid, c.ctx)
 			if recorded.Value == nil || recorded.Value.Collect == nil {
 				t.Fatalf("the head before the follow is %+v, want the pass's collection record", recorded)
@@ -2243,7 +2267,7 @@ func TestCollectionDeletesLoseToAnUnfollowThatTouchesTheirText(t *testing.T) {
 			defer deleting.Release()
 			done := make(chan error, 1)
 			go func() { done <- attempt.Collect(testnats.Context(t)) }()
-			testwait.Receive(t, "the collector's delete of the text", deleting.Held())
+			awaitHeld(t, "the collector's delete of the text", deleting, done)
 			before := collectionPresent(t, r, key)
 			if manifest {
 				digest, _ := native.TopicDigest(topic)
@@ -4216,8 +4240,10 @@ func requireDeleteAgeMaxAge(t *testing.T, r *rig, c scaledCase) {
 
 // scaledCollection is the collection of a case of (26): the case, its replicas and their
 // collections at the case's ages in its hours, on one passClock that holds every replica's time at
-// each pass's start, each, where set, run before each pass, what the case's requests, passes and
-// clock holds took, when the case reported them, and the judge of the run's schedule.
+// each pass's start, each, where set, run before each pass, oneAtATime, which runs the replicas' passes
+// of one instant in turn, since two passes that find one head due at once write its collection record
+// at one revision and the refused one arms a hold, what the case's requests, passes and clock holds
+// took, when the case reported them, and the judge of the run's schedule.
 type scaledCollection struct {
 	t          *testing.T
 	r          *rig
@@ -4230,6 +4256,7 @@ type scaledCollection struct {
 	began      time.Time
 	reported   time.Time
 	judge      *scheduleJudge
+	rules      waitRecorder
 
 	mu         sync.Mutex
 	slowest    time.Duration
@@ -4309,6 +4336,7 @@ func (s *scaledCollection) start(name string, member int, config replicaConfig) 
 		}
 		return conditional(ctx, kind, subject, expected)
 	}
+	s.rules.watch(name, &config.hooks)
 	configure := config.configure
 	config.configure = func(c *catchup.Config) {
 		c.Settings.RequestTime, c.Settings.DrainLimit = s.c.requestTime(), s.c.drainLimit()
@@ -4526,8 +4554,9 @@ func (s *scaledCollection) clockHeld(span time.Duration) {
 }
 
 // report logs what the case measured, puts the run off its schedule when a request the case does
-// not hold reached its timeout, and fails it when a hold of the case's clock reached S: the
-// replicas' clock then stood more than S behind the servers'.
+// not hold reached its timeout, and fails it for each way a pass broke R7's rules on its landing
+// waits (waitRecorder.judge) and when a hold of the case's clock reached S: the replicas' clock then
+// stood more than S behind the servers'.
 func (s *scaledCollection) report() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -4538,6 +4567,7 @@ func (s *scaledCollection) report() {
 	if len(s.reachedS) > 0 {
 		s.t.Errorf("the case's clock was held %v, each at or past S, %s", s.reachedS, s.c.skew)
 	}
+	s.rules.judge(s.t, s.c.landingWait)
 	s.t.Logf("scaled case at %s an hour, pass limit %s, request timeout %s, landing_wait %s, S %s: ran %s; longest pass %s; most requests in one pass %d; slowest request %s; %d requests reached the timeout, and the held one %v; collector waits %v; clock holds %v, longest %s; %s",
 		s.c.hour, passLimit(s.c.hour, s.c.shortest), s.c.requestTimeout, s.c.landingWait, s.c.skew, time.Since(s.began).Round(time.Millisecond), s.longest.Round(time.Millisecond), s.most, s.slowest.Round(time.Microsecond), len(s.timedOut), s.planted, s.waits, s.clockHolds, slices.Max(append([]time.Duration{0}, s.clockHolds...)), s.judge.verdict())
 }
@@ -4857,11 +4887,19 @@ func notificationsArchive(t *testing.T, r *rig) testnats.StreamSnapshot {
 	return archive
 }
 
-// restoreNotificationsFrom restores ENVOY_NOTIFICATIONS from archive, which loses every message stored
-// after it: the stream made again with its catchup-retirements durable, a recovery record that names
-// the restore and gives the stream a new identity, and the next epoch's source of the bucket from
-// revision from, so the bucket's head written at from lands again. The test stops every replica first.
+// restoreNotificationsFrom restores ENVOY_NOTIFICATIONS from archive (restoreNotificationsUnsourced)
+// with the next epoch's source of the bucket from revision from, so the bucket's head written at from
+// lands again. The test stops every replica first.
 func restoreNotificationsFrom(t *testing.T, r *rig, archive testnats.StreamSnapshot, from uint64) {
+	t.Helper()
+	catchuptest.AttachHeadSource(t, r.cluster, restoreNotificationsUnsourced(t, r, archive), from)
+}
+
+// restoreNotificationsUnsourced restores ENVOY_NOTIFICATIONS from archive, which loses every message
+// stored after it: the stream made again with its catchup-retirements durable, and a recovery record
+// that names the restore and gives the stream a new identity. It answers the epoch whose source of
+// the bucket the restore attaches last.
+func restoreNotificationsUnsourced(t *testing.T, r *rig, archive testnats.StreamSnapshot) uint64 {
 	t.Helper()
 	ctx := testnats.Context(t)
 	previous := r.writer.NotificationsIdentity()
@@ -4886,7 +4924,7 @@ func restoreNotificationsFrom(t *testing.T, r *rig, archive testnats.StreamSnaps
 		RecoveryID: fmt.Sprintf("test-written-notifications-restore-%d", epoch), PreviousStreamID: previous,
 		StreamID: fmt.Sprintf("notifications-restored-%d", epoch), RestoredThrough: r.streamInfo(bus.Stream).State.LastSeq,
 	})
-	catchuptest.AttachHeadSource(t, r.cluster, epoch, from)
+	return epoch
 }
 
 // registeredAfterAnArchive archives ENVOY_NOTIFICATIONS, stores 12 notifications after the archive,
@@ -4922,6 +4960,7 @@ func TestARetirementAfterANotificationsRestoreIsNotCollectedEarly(t *testing.T) 
 }
 func case26f(t *testing.T, scale time.Duration) {
 	r, s := newScaledCollectionRig(t, scale)
+	s.oneAtATime = true
 	s.start("a", 0, replicaConfig{})
 	c := r.contextOf(1, rigSession, 0)
 	archive := registeredAfterAnArchive(t, r, c)
@@ -4956,6 +4995,7 @@ func TestARetiredHeadStaysUntil72HoursAfterANotificationsRestoreInItsLife(t *tes
 }
 func case26h(t *testing.T, scale time.Duration) {
 	r, s := newScaledCollectionRig(t, scale)
+	s.oneAtATime = true
 	s.start("a", 0, replicaConfig{})
 	c := r.contextOf(1, rigSession, 0)
 	archive := registeredAfterAnArchive(t, r, c)
@@ -4976,6 +5016,7 @@ func TestAPartStoredUnderARetiredHeadKeepsTheHeadUntilItIsOlderThan72Hours(t *te
 }
 func case26j(t *testing.T, scale time.Duration) {
 	r, s := newScaledCollectionRig(t, scale)
+	s.oneAtATime = true
 	s.startPair("a", 0)
 	c := r.contextOf(1, rigSession, 0)
 	c.registered(alphaTopic)
@@ -4994,6 +5035,7 @@ func TestARestoreAndALatePartUnderARetiredHeadKeepTheHeadUntilThePartIsOlderThan
 }
 func case26l(t *testing.T, scale time.Duration) {
 	r, s := newScaledCollectionRig(t, scale)
+	s.oneAtATime = true
 	s.start("a", 0, replicaConfig{})
 	c := r.contextOf(1, rigSession, 0)
 	archive := registeredAfterAnArchive(t, r, c)
@@ -5318,7 +5360,7 @@ func TestAPassPastItsHourIsCountedOnceGoesOnToItsEndAndTheNextStartsWhenItEnds(t
 func case26i(t *testing.T, scale time.Duration) {
 	r, s := newScaledCollectionRig(t, scale)
 	timers := newPassTimers()
-	edges := newPassEdges(timers, testnats.Context(t))
+	edges := newPassEdges(timers, t.Context())
 	first, second, third := contextIDOf(t, rigSession, 0), contextIDOf(t, rigSession, 1), contextIDOf(t, rigSession, 2)
 	a := s.start("a", 0, replicaConfig{hooks: catchup.Hooks{PassTimer: timers.hook, PassEntered: edges.entered, PassExited: edges.exited}})
 	unfinished := func() int64 { return scrape(t, a.service).values[catchup.CollectionPassesUnfinishedSeries] }
@@ -5335,7 +5377,7 @@ func case26i(t *testing.T, scale time.Duration) {
 	justBefore := float64(s.c.shortest) / float64(time.Hour)
 	s.at(written, s.deleteHours()-justBefore)
 	var requests atomic.Int64
-	ctx, cancel := context.WithCancel(context.WithValue(testnats.Context(t), scaledPassRequests{}, &requests))
+	ctx, cancel := context.WithCancel(context.WithValue(t.Context(), scaledPassRequests{}, &requests))
 	defer cancel()
 	done := make(chan error, 1)
 	go func() { done <- s.collector(a).Run(ctx) }()

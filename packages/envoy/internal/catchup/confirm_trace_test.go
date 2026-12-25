@@ -78,7 +78,7 @@ func (s traceSpan) within(at time.Time, after time.Duration) bool {
 
 // checkRecordTrace names each breach of case (u)'s invariants that events, in any order, hold under
 // L l, M m and the writer's read slack, its read interval readEvery and its retry (10 s and 1 s in
-// production, V85's 11 s and 1 s), ordered by when it shows, each once:
+// production, 11 s together), ordered by when it shows, each once:
 //
 //   - (1) every record names a copy the test stored, by its sequence and the stored time it carries,
 //     which its writer read under that identity, the identity read just before and just after the

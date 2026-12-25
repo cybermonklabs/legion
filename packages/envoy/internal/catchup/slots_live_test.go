@@ -270,7 +270,7 @@ type leaseRig struct {
 
 func newLeaseRig(t *testing.T) *leaseRig {
 	t.Helper()
-	return &leaseRig{rig: newRig(t, rigConfig{}), t: t, run: catchuptest.NewRunClock()}
+	return &leaseRig{rig: newRig(t, startCallers), t: t, run: catchuptest.NewRunClock()}
 }
 
 // start starts a replica named name on member index mod 3 with a slot clock at rate, configure
@@ -1096,6 +1096,7 @@ func TestNoSlotTakeOrRenewalWhileTheHubCheckRefuses(t *testing.T) {
 			t.Errorf("while its hub check refuses, the replica published %s", subject)
 		}
 	}
+	h.requireRefuses(t, l.rig)
 
 	after = len(h.hubChecks(t))
 	replaced(h.proxy, announced(listedBuild))

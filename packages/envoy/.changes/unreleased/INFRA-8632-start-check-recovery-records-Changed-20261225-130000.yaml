@@ -1,0 +1,15 @@
+kind: Changed
+body: |-
+  While catch-up's marker does not stand on the `served` key, an `envoy-catchup` replica's start
+  check also reads the recovery records in the metadata of `envoy_context_records`, each time it
+  reads Dispatch's step and fan-out's ownership. The replica serves nothing while a record above
+  every record that carries `chain_cut` lacks `started_at`, or names neither `replaced_stream_id`
+  nor `chain_cut`: a restore wrote such a record before storage's restore wrote those fields, and no
+  retirement can be dated by it. Its log line carries `"fact":"bucket_recovery"` and names the
+  record's metadata key, `envoy_catchup_start_waiting` is 1 meanwhile, and the replica serves once
+  no such record remains, with no restart. A read of the key or the records that fails holds the
+  replica the same way, with its error. Once the marker stands, the start check does not read the
+  records.
+time: 2026-12-25T13:00:00Z
+custom:
+    Issue: INFRA-8632

@@ -1111,9 +1111,9 @@ func TestAStoredGitHubReadReadsTheIndexAndTheRecordBySequence(t *testing.T) {
 
 // On an ENVOY_NOTIFICATIONS that allows deletes, the claim of the authority record that the index
 // gives is settled by a complete scan of the key's authority subject, never by a last-by-subject
-// read: a record that names the set at Q, public project A's, while P's private set lies between
-// them is a race write, so N's stored read takes P's set and is refused subject_not_visible, though
-// the race write lists A.
+// read, which only shows the scan's end past the race write: a record that names the set at Q,
+// public project A's, while P's private set lies between them is a race write, so N's stored read
+// takes P's set and is refused subject_not_visible, though the race write lists A.
 func TestAStoredGitHubReadSettlesTheIndexedRecordsClaimByAScan(t *testing.T) {
 	ic := newIndexCase(t)
 	named := ic.set(closingListed)
@@ -1129,17 +1129,20 @@ func TestAStoredGitHubReadSettlesTheIndexedRecordsClaimByAScan(t *testing.T) {
 	reads := ic.answerNewestSetWith(named)
 	refusedWith(t, "N's stored read through the race write that the index gives", ic.read(n), listenerwire.CatchupRefusalSubjectNotVisible)
 	var scanned, newest int
+	var last uint64
 	for _, read := range reads.all() {
-		switch {
-		case read.Stream != bus.Stream || read.Subject != ic.key:
-		case read.Seq == 0:
-			newest++
-		default:
-			scanned++
+		if read.Stream != bus.Stream || read.Subject != ic.key {
+			continue
 		}
+		if read.Seq != 0 {
+			scanned++
+		} else if last != raced+1 {
+			newest++
+		}
+		last = read.Seq
 	}
 	if scanned == 0 || newest != 0 {
-		t.Errorf("N's stored read made %d scan reads and %d last-by-subject reads of the authority subject %s; want a scan and no last-by-subject read", scanned, newest, ic.key)
+		t.Errorf("N's stored read made %d scan reads and %d last-by-subject reads of the authority subject %s before the scan's end past %d; want a scan and none", scanned, newest, ic.key, raced)
 	}
 }
 
@@ -1705,18 +1708,18 @@ func passesOf(passes *recorder[pagePassed], subject string) []pagePassed {
 	return of
 }
 
-// passOver makes the replica's reads of subject in ENVOY_NOTIFICATIONS on its storage connection
-// pass over the item at seq, as a server whose cached lookup of that item fails passes over it,
-// on each read that the leader answers with it and that over reports true for, given which such
-// read it is, counting from 1: that read answers the subject's next item after seq, or no message
-// where none is stored. It returns how many reads it passed over the item on, and the function
-// that puts the leader's answers back.
+// passOver makes the replica's forward reads of subject in ENVOY_NOTIFICATIONS on its storage
+// connection pass over the item at seq, as a server whose cached lookup of that item fails passes
+// over it, on each read that the leader answers with it and that over reports true for, given which
+// such read it is, counting from 1: that read answers the subject's next item after seq, or no
+// message where none is stored. A read of the subject's newest item answers the leader's. It returns
+// how many reads it passed over the item on, and the function that puts the leader's answers back.
 func (rc *readCase) passOver(subject string, seq uint64, over func(n int) bool) (*atomic.Int64, func()) {
 	operator := &bus.Client{Conn: rc.r.operator}
 	var reads, passed atomic.Int64
 	restore := catchup.AnswerStoreReadsForTest(rc.a.service, func(read bus.StreamRead, leader func() (bus.SubjectMessage, error)) (bus.SubjectMessage, error) {
 		msg, err := leader()
-		if err != nil || read.Stream != bus.Stream || read.Subject != subject || msg.Sequence != seq || !over(int(reads.Add(1))) {
+		if err != nil || read.Stream != bus.Stream || read.Subject != subject || read.Seq == 0 || msg.Sequence != seq || !over(int(reads.Add(1))) {
 			return msg, err
 		}
 		passed.Add(1)
@@ -1825,8 +1828,9 @@ func TestAFullPageAtTheEncodedByteBoundTakesTheLargestPrefix(t *testing.T) {
 }
 
 // A second pass that does not return the first pass's last item proves nothing, and the page is
-// read once more. With the last item passed over on the second pass alone, the third pass returns
-// it: the answer holds every item, the second pass alone reports itself short, and
+// read once more. A pass falls short where the item is passed over on both reads that the bus makes
+// of it (bus.Client.NextBySubject). With the last item so passed over on the second pass alone, the
+// third pass returns it: the answer holds every item, the second pass alone reports itself short, and
 // envoy_catchup_read_misses_total{reader="page",outcome="healed"} rises by 1. With it passed over
 // on the second and the third, the read answers unavailable with its retry and no page, both
 // report themselves short, and {reader="page",outcome="persisting"} rises by 1.
@@ -1851,7 +1855,7 @@ func TestASecondReadThatDoesNotReachTheLastItemIsMadeOnceMore(t *testing.T) {
 	}
 
 	healed, persisting := misses()
-	answer, got := read(func(n int) bool { return n == 2 })
+	answer, got := read(func(n int) bool { return n == 2 || n == 3 })
 	page := pageOf(t, "the read whose second pass fell short", answer)
 	if seqs := seqsOf(page); !slices.Equal(seqs, stored) || page.NextSeq != last {
 		t.Errorf("the read whose second pass fell short read %v with the cursor %d, want every item %v and the cursor %d", seqs, page.NextSeq, stored, last)
@@ -1864,7 +1868,7 @@ func TestASecondReadThatDoesNotReachTheLastItemIsMadeOnceMore(t *testing.T) {
 	}
 
 	healed, persisting = misses()
-	answer, got = read(func(n int) bool { return n == 2 || n == 3 })
+	answer, got = read(func(n int) bool { return n >= 2 && n <= 5 })
 	if answer.Result != nil {
 		t.Errorf("the read whose second and third passes fell short was answered the page %v, want none", seqsOf(*answer.Result))
 	}

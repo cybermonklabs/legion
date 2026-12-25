@@ -203,14 +203,15 @@ func (s *Service) scanClaim(ctx context.Context, conn *bus.Client, stream, ident
 // the stream cannot match a scan it does not cover, and the count equals the scanned messages at or
 // below L that a second read by sequence still finds, so that a message the scan passed over stays
 // in the count alone. A "no message" at that second read counts the message as gone. It answers
-// those messages still found, in order, and whether the scan is complete.
+// those messages still found, in order, and whether the scan is complete. A message that the leader
+// holds and cannot read (bus.ErrUnreadableSubject) ends the scan, which the count then finds short.
 func (s *Service) claimScan(ctx context.Context, conn *bus.Client, stream, subject, identity string, x uint64) ([]uint64, bool, error) {
 	var scanned []uint64
 	from := uint64(1)
 	scan := func(through uint64) error {
 		for from <= through {
 			msg, err := conn.NextBySubject(ctx, stream, subject, from)
-			if errors.Is(err, bus.ErrNoMessage) {
+			if errors.Is(err, bus.ErrNoMessage) || errors.Is(err, bus.ErrUnreadableSubject) {
 				return nil
 			}
 			if err != nil {

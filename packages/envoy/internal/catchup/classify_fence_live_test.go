@@ -4,6 +4,7 @@ package catchup_test
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"sync"
 	"sync/atomic"
@@ -25,11 +26,12 @@ import (
 // Until the fence it answers every read of the head key with that head, and every read of the head
 // subject's newest record in ENVOY_NOTIFICATIONS, the landing check's read, with the newest record
 // at or below that head's revision: the head's own record where the stream still holds it, so the
-// landing check finds that head landed and never reads a later one. Its subject index lists neither
-// the head subject's later records nor, after a head read that answered no message, the head key.
-// From the fence on every read goes to the leader. It counts the head key's reads, and records each
-// class a reader decides of the context (catchup.Hooks.Classified) and each read fence the guard
-// writes over its head key.
+// landing check finds that head landed and never reads a later one. A forward read of the head
+// subject goes to the leader, and so does the newest read that shows its end
+// (bus.Client.NextBySubject). Its subject index lists neither the head subject's later records nor,
+// after a head read that answered no message, the head key. From the fence on every read goes to the
+// leader. It counts the head key's reads, and records each class a reader decides of the context
+// (catchup.Hooks.Classified) and each read fence the guard writes over its head key.
 type staleHead struct {
 	mu             sync.Mutex
 	sid, cid       string
@@ -42,8 +44,11 @@ type staleHead struct {
 	reads          int
 	fencedAt       int
 	fenced         bool
-	classes        []decidedClass
-	guarded        bool
+	// scanEnded is whether the leader answered the last read of the head subject, a forward one, "no
+	// message", so that the next read of its newest record shows that read's end.
+	scanEnded bool
+	classes   []decidedClass
+	guarded   bool
 }
 
 // decidedClass is a class a reader decided from the head at revision, and whether it decided it
@@ -72,7 +77,7 @@ func (s *staleHead) arm(t *testing.T, c *contextClient, from int, answer, record
 	s.sid, s.cid = c.sid, c.ctx
 	s.headKey, s.contextSubject, s.fenceSubject = catchuptest.HeadKey(t, c.sid, c.ctx), subject, fenceSubject(t, c.sid)
 	s.from, s.answer, s.record, s.reads, s.fencedAt, s.fenced = from, answer, record, 0, 0, false
-	s.classes, s.guarded = nil, false
+	s.scanEnded, s.classes, s.guarded = false, nil, false
 }
 
 // writing is the replica's BucketWriting hook: a fence of the armed session's key ends the stale
@@ -91,7 +96,11 @@ func (s *staleHead) read(read bus.StreamRead, leader func() (bus.SubjectMessage,
 	if head {
 		s.reads++
 	}
-	record := s.answer != nil && read.Stream == bus.Stream && read.Subject == s.contextSubject && read.Seq == 0
+	subject := s.answer != nil && read.Stream == bus.Stream && read.Subject == s.contextSubject
+	record := subject && read.Seq == 0 && !s.scanEnded
+	if subject {
+		s.scanEnded = false
+	}
 	stale := !s.fenced && s.reads >= s.from
 	answer := s.answer
 	if record {
@@ -101,7 +110,13 @@ func (s *staleHead) read(read bus.StreamRead, leader func() (bus.SubjectMessage,
 	if stale && (head || record) {
 		return answer()
 	}
-	return leader()
+	msg, err := leader()
+	if subject && read.Seq != 0 && errors.Is(err, bus.ErrNoMessage) {
+		s.mu.Lock()
+		s.scanEnded = true
+		s.mu.Unlock()
+	}
+	return msg, err
 }
 
 // status is the replica's EvidenceStatus hook: while the stale answers last, the subject index

@@ -246,7 +246,7 @@ func (s *Service) lastRecord(ctx context.Context, conn *bus.Client, subject, api
 // ENVOY_NOTIFICATIONS, passing over each message no source stored.
 func (s *Service) nextRecord(ctx context.Context, conn *bus.Client, subject string, from uint64, apiPrefix string) (headRecord, bool, error) {
 	for {
-		msg, err := conn.NextBySubject(ctx, bus.Stream, subject, from)
+		msg, err := s.nextStored(ctx, conn, bus.Stream, subject, from, ReadMissHead)
 		if errors.Is(err, bus.ErrNoMessage) {
 			return headRecord{}, false, nil
 		}
@@ -269,8 +269,12 @@ func checkBackPointer(prev, next headRecord) bool {
 	return next.value == nil || namesBackPointer(next) && (prev.epoch != next.epoch || next.value.ExpectedRevision == prev.revision)
 }
 
+// namesBackPointer reports whether next, a head value, names the revision its write expected. The
+// loss mark a restore of the bucket writes over a key that the restored bucket does not hold expects
+// 0, and names it; any other head that names 0 was written without the field, since a context's
+// creation record comes before its first head.
 func namesBackPointer(next headRecord) bool {
-	return next.value.ExpectedRevision != 0
+	return next.value.ExpectedRevision != 0 || next.value.Lost != ""
 }
 
 func followsRecord(prev headRecord, known bool, next headRecord) bool {
@@ -290,6 +294,32 @@ func followsRecord(prev headRecord, known bool, next headRecord) bool {
 // then names no revision (followsRecord), prev holds only the sequence before the scan's read, and
 // the read again goes from there.
 func (s *Service) readPassedOver(ctx context.Context, conn *bus.Client, subject, apiPrefix string, prev, next headRecord) ([]headRecord, error) {
+	passed, err := s.passedOver(ctx, conn, subject, apiPrefix, prev, next)
+	return passed, s.countUnmet(err)
+}
+
+// unmetBackPointer is the end of a read again that reached a record whose back-pointer it left
+// unmet, with the number of records it read before that one. It is errReadMissPersisting.
+type unmetBackPointer struct {
+	between int
+	message string
+}
+
+func (e *unmetBackPointer) Error() string { return e.message }
+
+func (e *unmetBackPointer) Unwrap() error { return errReadMissPersisting }
+
+// countUnmet counts err as head/persisting where it is an unmetBackPointer, and returns it.
+func (s *Service) countUnmet(err error) error {
+	if unmet := (*unmetBackPointer)(nil); errors.As(err, &unmet) {
+		s.countReadMiss(ReadMissHead, ReadMissPersisting)
+	}
+	return err
+}
+
+// passedOver is readPassedOver without the count of a back-pointer that stays unmet, for a caller
+// that can tell such a gap from a miss.
+func (s *Service) passedOver(ctx context.Context, conn *bus.Client, subject, apiPrefix string, prev, next headRecord) ([]headRecord, error) {
 	var err error
 	for range 2 {
 		var passed []headRecord
@@ -306,9 +336,8 @@ func (s *Service) readPassedOver(ctx context.Context, conn *bus.Client, subject,
 			s.countReadMiss(ReadMissHead, ReadMissHealed)
 			return passed, nil
 		}
-		s.countReadMiss(ReadMissHead, ReadMissPersisting)
-		return nil, fmt.Errorf("the head record %d of %s names the revision %d its write expected, which its read again from %d did not find: %w",
-			next.seq, subject, next.value.ExpectedRevision, prev.seq+1, errReadMissPersisting)
+		return nil, &unmetBackPointer{between: len(passed), message: fmt.Sprintf("the head record %d of %s names the revision %d its write expected, which its read again from %d did not find: %v",
+			next.seq, subject, next.value.ExpectedRevision, prev.seq+1, errReadMissPersisting)}
 	}
 	if err == nil {
 		err = fmt.Errorf("it found no record %d", next.seq)

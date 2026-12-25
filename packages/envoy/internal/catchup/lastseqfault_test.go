@@ -77,14 +77,16 @@ func TestLastSeqFaultTheFirstSlotRecord(t *testing.T) {
 	lastseqfault.Run(t, firstSlotRecordCase(t))
 }
 
-// Row B4: two replicas each charge one sender's budget (senderbudget.Budget.Reserve, the replica's
-// budget as Start makes it), each for a publication of its own. The first finds no record and
-// writes the sender's first, expecting the key empty, through the guard; the second reads that
-// record at the leader and writes it again with its own charge, conditional on its revision, so
-// its transient trial passes only where the check took the fault (CheckTakes). A
-// record written over the first loses the first's charge, which gives the sender one extra burst,
-// the effect the row names and Effects reports. The planted-no-gate control sends the record a
-// sender's first charge writes, holding the second's charge alone, expecting the key empty with no
+// Row B4: two replicas each charge one sender's budget (senderbudget.Budget.Charge) at one message
+// a minute. The first finds no record and writes the sender's first, expecting the key empty,
+// through the guard; the second reads that record at the leader and writes it again less a message
+// of its own, conditional on its revision, so its transient trial passes only where the check took
+// the fault (CheckTakes). Each replica's clock stands, the second's half an interval of the rate
+// past the first's, so a record tells whose charges it holds: its refill time is the clock of the
+// charge that found no record, and its balance is two below the burst only once both took a
+// message. A record written over the first loses the first's charge, which gives the sender one
+// extra burst, the effect the row names and Effects reports. The planted-no-gate control sends the
+// record a sender's first charge writes on the second's clock, expecting the key empty with no
 // guard read before it.
 func TestLastSeqFaultTheBudgetRecord(t *testing.T) {
 	lastseqfault.Run(t, budgetRecordCase(t))
@@ -236,24 +238,24 @@ func firstSlotRecordCase(t *testing.T) lastseqfault.Case {
 func budgetRecordCase(t *testing.T) lastseqfault.Case {
 	subject := "$KV." + topology.SenderBudgetBucket + "." + faultSender
 	var replicas map[string]*faultReplica
-	digest := func(publication string) string {
-		digest, err := listenerwire.CatchupBudgetKeyDigest(faultSender, publication)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return digest
-	}
-	digestA, digestB := digest("publication-a"), digest("publication-b")
-	charged := func(digest string) func([]byte) bool {
+	firstAt := time.Date(2026, 12, 12, 9, 0, 0, 0, time.UTC)
+	secondAt := firstAt.Add(30 * time.Second)
+	holds := func(charged func(record listenerwire.CatchupBudgetRecord) bool) func([]byte) bool {
 		return func(data []byte) bool {
 			record, err := listenerwire.DecodeCatchup[listenerwire.CatchupBudgetRecord](data)
-			return err == nil && slices.ContainsFunc(record.Entries, func(e listenerwire.CatchupBudgetEntry) bool { return e.KeyDigest == digest })
+			return err == nil && charged(record)
 		}
 	}
+	ownsFirst := holds(func(record listenerwire.CatchupBudgetRecord) bool {
+		return record.RefilledMicros == uint64(firstAt.UnixMicro())
+	})
+	ownsSecond := holds(func(record listenerwire.CatchupBudgetRecord) bool {
+		return record.RefilledMicros == uint64(secondAt.UnixMicro()) || record.Balance == faultBurst-2
+	})
 	return lastseqfault.Case{
 		Row:                "B4",
 		Writer:             asks.WriterCatchUp,
-		Record:             "a sender's budget record (senderbudget.Budget.Reserve, internal/senderbudget/budget.go), after-landing",
+		Record:             "a sender's budget record (senderbudget.Budget.Charge, internal/senderbudget/budget.go), after-landing",
 		Owner:              "INFRA-8632",
 		NamedOutcome:       "a sender budget that loses one charge, which gives the sender one extra burst",
 		NamedOutcomeSource: faultOutcomes,
@@ -268,14 +270,11 @@ func budgetRecordCase(t *testing.T) lastseqfault.Case {
 		Contenders: func(t *testing.T, rig *lastseqfault.Rig, trial lastseqfault.Trial) (*lastseqfault.Contender, *lastseqfault.Contender) {
 			a, b := newFaultReplica(t, rig, 1, faultFirst), newFaultReplica(t, rig, 2, faultSecond)
 			replicas = map[string]*faultReplica{faultFirst: a, faultSecond: b}
-			first := &lastseqfault.Contender{Name: faultFirst, Write: a.reserve("publication-a"), Owns: charged(digestA)}
-			second := &lastseqfault.Contender{Name: faultSecond, Write: b.reserve("publication-b"), Owns: charged(digestB)}
+			first := &lastseqfault.Contender{Name: faultFirst, Write: a.charge(t, firstAt), Owns: ownsFirst}
+			second := &lastseqfault.Contender{Name: faultSecond, Write: b.charge(t, secondAt), Owns: ownsSecond}
 			if trial.Variant == lastseqfault.PlantedNoGate {
 				second.Write = func(ctx context.Context) error {
-					now := uint64(time.Now().UnixMicro())
-					record := listenerwire.CatchupBudgetRecord{Balance: faultBurst - 1, RefilledMicros: now, Entries: []listenerwire.CatchupBudgetEntry{
-						{KeyDigest: digestB, Instance: id.New(), OpenMadeMicros: &now},
-					}}
+					record := listenerwire.CatchupBudgetRecord{Balance: faultBurst - 1, RefilledMicros: uint64(secondAt.UnixMicro())}
 					return createWithoutGuard(ctx, b, topology.SenderBudgetBucket, faultSender, record)
 				}
 			}
@@ -345,7 +344,8 @@ func predecessorProgressCase(t *testing.T) lastseqfault.Case {
 					if err := a.serving(ctx); err != nil {
 						return err
 					}
-					if err := a.s.raiseSentThrough(ctx, a.conn, faultSession, faultContextA, faultPredecessor, faultMailboxes, 4); err != nil {
+					sends := &predecessorSends{through: 4, sent: []uint64{1, 2, 3, 4}}
+					if err := a.s.raiseSentThrough(ctx, a.conn, faultSession, faultContextA, faultPredecessor, faultMailboxes, sends); err != nil {
 						return err
 					}
 					_, err := a.s.changeProgress(ctx, a.conn, faultSession, faultContextA, faultPredecessor, faultMailboxes, func(value listenerwire.CatchupPredecessorProgress) (listenerwire.CatchupPredecessorProgress, bool) {
@@ -366,7 +366,8 @@ func predecessorProgressCase(t *testing.T) lastseqfault.Case {
 					if err := b.serving(ctx); err != nil {
 						return err
 					}
-					return b.s.raiseSentThrough(ctx, b.conn, faultSession, faultContextA, faultPredecessor, faultMailboxes, 10)
+					sends := &predecessorSends{through: 10, sent: []uint64{5, 6, 7, 8, 9, 10}}
+					return b.s.raiseSentThrough(ctx, b.conn, faultSession, faultContextA, faultPredecessor, faultMailboxes, sends)
 				},
 				Owns: holds(0, 10),
 			}
@@ -396,7 +397,6 @@ type faultReplica struct {
 	s       *Service
 	conn    *bus.Client
 	gate    *bus.HubGate
-	budget  *senderbudget.Budget
 	counted bool
 }
 
@@ -408,18 +408,14 @@ func newFaultReplica(t *testing.T, rig *lastseqfault.Rig, n int, name string) *f
 			NATSURLs: rig.Cluster.URLs(), Identity: "catchup-test", NATSTokenFile: "token", HealthPort: 8080, ContextCap: 2,
 			ReadBound: time.Minute, MaxQueueAge: time.Minute, ResponseThreshold: time.Hour, DrainLimit: 45 * time.Second,
 			LandingWait: time.Second, FollowsRate: 40, RequestTime: 40 * time.Second,
-			SenderMessagesPerMinute: 60, SenderMessageBurst: faultBurst,
+			SenderMessagesPerMinute: 1, SenderMessageBurst: faultBurst,
 		},
 		ProfileHistory: faultProfiles{},
 	})
 	if err != nil {
 		t.Fatalf("make %s's replica: %v", name, err)
 	}
-	budget, err := senderbudget.New(conn, s.guardAPI(conn), senderbudget.Limit{PerMinute: s.settings.SenderMessagesPerMinute, Burst: s.settings.SenderMessageBurst}, s.now)
-	if err != nil {
-		t.Fatalf("make %s's sender budget: %v", name, err)
-	}
-	return &faultReplica{s: s, conn: conn, gate: s.hubGate(natsversion.ServiceCatchUp, conn), budget: budget}
+	return &faultReplica{s: s, conn: conn, gate: s.hubGate(natsversion.ServiceCatchUp, conn)}
 }
 
 func (r *faultReplica) serving(ctx context.Context) error {
@@ -442,18 +438,26 @@ func (r *faultReplica) register(ctx context.Context, sid, cid, change string) er
 		return err
 	}
 	value := registrationHead(h, change, faultMailboxes, []string{}, 1, capture{identity: faultMailboxes, at: r.s.now()}, nil)
-	_, err = r.s.commitWithSlot(ctx, r.conn, h, value, withSlot(slots, cid, change), slotRevision)
+	_, err = r.s.commitWithSlot(ctx, r.conn, h, value, withSlot(slots, cid, change), slotRevision, nil)
 	return err
 }
 
-func (r *faultReplica) reserve(publication string) func(context.Context) error {
+// charge is the replica's charge of faultSender, on a budget of its settings, as Start makes it, on
+// a clock that stands at at.
+func (r *faultReplica) charge(t *testing.T, at time.Time) func(context.Context) error {
+	t.Helper()
+	limit := senderbudget.Limit{PerMinute: r.s.settings.SenderMessagesPerMinute, Burst: r.s.settings.SenderMessageBurst}
+	budget, err := senderbudget.New(r.conn, r.s.guardAPI(r.conn), limit, func() time.Time { return at })
+	if err != nil {
+		t.Fatalf("make a replica's sender budget: %v", err)
+	}
 	return func(ctx context.Context) error {
 		if err := r.serving(ctx); err != nil {
 			return err
 		}
-		reservation, err := r.budget.Reserve(ctx, faultSender, publication, senderbudget.AgentSource)
-		if err == nil && !reservation.Counted {
-			return fmt.Errorf("the reservation of %s counted nothing: %+v", publication, reservation)
+		charge, err := budget.Charge(ctx, faultSender, senderbudget.AgentSource)
+		if err == nil && !charge.Counted {
+			return fmt.Errorf("the charge counted nothing: %+v", charge)
 		}
 		r.counted = err == nil
 		return err

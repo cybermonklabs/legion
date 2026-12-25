@@ -900,23 +900,31 @@ func snapshotBucket(t *testing.T, r *rig) bucketSnapshot {
 }
 
 // restoreBucketFrom restores the bucket's stream from s as storage's restore does: with
-// ENVOY_NOTIFICATIONS's source taken off, it compares the head c's restored key holds with the
-// newest record of c's head subject from before the restore (contextstate.HeadUnchanged, the
-// restore's sync completed), writes on the restored head the loss mark the comparison calls for,
-// records the restore and attaches the next epoch's source from the first write after the
-// snapshot. It answers the restored key's revision and the expected_revision of the restored head,
-// which a loss mark copies.
-func restoreBucketFrom(t *testing.T, r *rig, c *contextClient, s bucketSnapshot) (restoredRevision, copiedExpected uint64) {
+// ENVOY_NOTIFICATIONS's source taken off, it compares the head that the restored key of c and of
+// each of others holds with the newest record of that context's head subject from before the restore
+// (contextstate.HeadUnchanged, the restore's sync completed), writes on the restored head the loss
+// mark the comparison calls for, or, where the restored bucket holds no head of the context, the
+// replaced bucket's head, that newest record, with the loss mark kept, records the restore and
+// attaches the next epoch's source from the first write after the snapshot. It answers the revision
+// of c's restored key and the expected_revision of its restored head, which a loss mark copies, each
+// 0 where the restored bucket holds none.
+func restoreBucketFrom(t *testing.T, r *rig, c *contextClient, s bucketSnapshot, others ...*contextClient) (restoredRevision, copiedExpected uint64) {
 	t.Helper()
 	previous := r.writer.ContextRecordsIdentity()
-	records := r.writer.Records(c.sid, c.ctx)
-	if len(records) == 0 {
-		t.Fatalf("the head subject of %s holds no record before the restore", c.ctx)
-	}
-	newest := records[len(records)-1]
-	record, err := (&bus.Client{Conn: r.operator}).MessageAt(testnats.Context(t), bus.Stream, newest.Seq)
-	if err != nil {
-		t.Fatal(err)
+	contexts := append([]*contextClient{c}, others...)
+	newest := make([]catchuptest.HeadRecord, len(contexts))
+	replaced := make([]bus.SubjectMessage, len(contexts))
+	for i, c := range contexts {
+		records := r.writer.Records(c.sid, c.ctx)
+		if len(records) == 0 {
+			t.Fatalf("the head subject of %s holds no record before the restore", c.ctx)
+		}
+		newest[i] = records[len(records)-1]
+		record, err := (&bus.Client{Conn: r.operator}).MessageAt(testnats.Context(t), bus.Stream, newest[i].Seq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		replaced[i] = record
 	}
 	notifications := r.streamInfo(bus.Stream).Config
 	epoch := nextHeadEpoch(t, notifications.Sources)
@@ -925,23 +933,52 @@ func restoreBucketFrom(t *testing.T, r *rig, c *contextClient, s bucketSnapshot)
 		t.Fatal(err)
 	}
 	restoreStreamFrom(t, r, catchuptest.ContextRecordsStream, s.snapshot)
-	restored, err := (&bus.Client{Conn: r.operator}).LastBySubject(testnats.Context(t), catchuptest.ContextRecordsStream, catchuptest.HeadKey(t, c.sid, c.ctx))
-	if err != nil {
-		t.Fatal(err)
-	}
-	unchanged, err := contextstate.HeadUnchanged(restored.Data, restored.Sequence, record.Data, newest.Revision, true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	copied := *r.writer.Head(c.sid, c.ctx).Value
-	if !unchanged {
-		lost := copied
-		lost.Lost = listenerwire.CatchupLostKept
-		r.writer.WriteHead(c.sid, c.ctx, lost, restored.Sequence)
+	for i, c := range contexts {
+		restored, err := (&bus.Client{Conn: r.operator}).LastBySubject(testnats.Context(t), catchuptest.ContextRecordsStream, catchuptest.HeadKey(t, c.sid, c.ctx))
+		if errors.Is(err, bus.ErrNoMessage) {
+			if newest[i].Value == nil {
+				t.Fatalf("the newest record of %s's head subject before the restore is %+v, want a head", c.ctx, newest[i])
+			}
+			lost := *newest[i].Value
+			contextstate.NameRevisions(&lost, newest[i].Revision)
+			lost.Lost = listenerwire.CatchupLostKept
+			r.writer.WriteHead(c.sid, c.ctx, lost, 0)
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		unchanged, err := contextstate.HeadUnchanged(restored.Data, restored.Sequence, replaced[i].Data, newest[i].Revision, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		copied := *r.writer.Head(c.sid, c.ctx).Value
+		if !unchanged {
+			lost := copied
+			lost.Lost = listenerwire.CatchupLostKept
+			r.writer.WriteHead(c.sid, c.ctx, lost, restored.Sequence)
+		}
+		if i == 0 {
+			restoredRevision, copiedExpected = restored.Sequence, copied.ExpectedRevision
+		}
 	}
 	writeBucketRecovery(t, r, previous, s.boundary, epoch)
 	catchuptest.AttachHeadSource(t, r.cluster, epoch, s.boundary+1)
-	return restored.Sequence, copied.ExpectedRevision
+	return restoredRevision, copiedExpected
+}
+
+func snapshotTransfers(t *testing.T, r *rig) testnats.StreamSnapshot {
+	t.Helper()
+	snapshot, err := testnats.SnapshotStream(testnats.Context(t), r.operator, transfersKV)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return snapshot
+}
+
+func restoreTransfersFrom(t *testing.T, r *rig, s testnats.StreamSnapshot) {
+	t.Helper()
+	restoreStreamFrom(t, r, transfersKV, s)
 }
 
 // A restore of the bucket writes the loss mark its comparison calls for ((24e3) and (24i)): the test

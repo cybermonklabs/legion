@@ -360,13 +360,11 @@ func TestACatchupSettingOutsideItsRuleIsRefusedByName(t *testing.T) {
 			[]string{"catchup.senderMessagesPerMinute 0 is outside 1-60000"}},
 		{"a sender burst with no rate", func(a *A) { withCatchup(a).SenderMessageBurst = pulumi.IntRef(5) }, "catchup.senderMessageBurst",
 			[]string{"catchup.senderMessageBurst is given without catchup.senderMessagesPerMinute"}},
-		{"an effective burst above 2,000", func(a *A) {
+		{"a burst that refills in more than 1,000,000,000 seconds", func(a *A) {
 			c := withCatchup(a)
-			c.SenderMessagesPerMinute, c.SenderMessageBurst = pulumi.IntRef(60), pulumi.IntRef(2001)
+			c.SenderMessagesPerMinute, c.SenderMessageBurst = pulumi.IntRef(4), pulumi.IntRef(66666667)
 		}, "catchup.senderMessageBurst",
-			[]string{"catchup.senderMessagesPerMinute 60 with catchup.senderMessageBurst 2001 is an effective burst of 2001", "set a burst of 2000 or less"}},
-		{"a sender rate above 2,000 with no burst", func(a *A) { withCatchup(a).SenderMessagesPerMinute = pulumi.IntRef(2001) }, "catchup.senderMessagesPerMinute",
-			[]string{"catchup.senderMessagesPerMinute 2001 with catchup.senderMessageBurst unset", "set a burst of 2000 or less"}},
+			[]string{"catchup.senderMessageBurst 66666667 takes more than 1000000000 seconds to refill at catchup.senderMessagesPerMinute 4"}},
 		{"an invalid landing wait", func(a *A) { withCatchup(a).LandingWait = str("soon") }, "catchup.landingWait",
 			[]string{`catchup.landingWait "soon" must be a Go duration of at least 1ms`}},
 		{"a landing wait below a millisecond", func(a *A) { withCatchup(a).LandingWait = str("500us") }, "catchup.landingWait",

@@ -319,7 +319,7 @@ func refusedRetirementsDurable(t *testing.T, name string, change func(config *na
 
 // The service refuses to start on a sender-budget store that allows no per-message TTL, naming the
 // store: every write of a sender's budget record carries one (Nats-TTL), which such a stream
-// refuses, so no reservation could be counted. It is then unhealthy: /healthz and /readyz each
+// refuses, so no charge could be counted. It is then unhealthy: /healthz and /readyz each
 // answer 503. Every other test starts it on the declared store, which allows them.
 func TestStartRefusesASenderBudgetStoreWithoutMessageTTLs(t *testing.T) {
 	cluster := catchuptest.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
@@ -341,12 +341,13 @@ func TestStartRefusesASenderBudgetStoreWithoutMessageTTLs(t *testing.T) {
 	requireHealthAnswers(t, service, health, http.StatusServiceUnavailable, http.StatusServiceUnavailable)
 }
 
-// The start refuses an effective burst above 2,000, naming both sender settings and saying to set
-// a burst of 2,000 or less: a burst set to 2,001, and a rate of 2,001 a minute with no burst, which
-// takes the rate as its burst, are each refused when the program reads its settings, and Values
-// written by hand with a burst of 2,001 are refused when the service is made of them. A burst of
-// 2,000 beside the rate's largest, 60,000 a minute, and a rate of 2,000 with no burst are taken.
-func TestTheStartRefusesAnEffectiveBurstAbove2000(t *testing.T) {
+// The start refuses a sender burst whose refill time is above 1,000,000,000 seconds, naming both
+// sender settings, and clamps nothing: at 4 messages a minute a burst of 66,666,667, which refills
+// in 1,000,000,005 seconds, is refused when the program reads its settings, and Values written by
+// hand with it are refused when the service is made of them. A burst of 66,666,666, which refills
+// in 999,999,990, one of 2,001, and a rate of 2,001 with no burst, which takes the rate as its
+// burst, are taken.
+func TestTheStartRefusesARefillTimeAboveABillionSeconds(t *testing.T) {
 	tokenFile := filepath.Join(t.TempDir(), "token")
 	if err := os.WriteFile(tokenFile, []byte("a.projected.token"), 0o600); err != nil {
 		t.Fatalf("write %s: %v", tokenFile, err)
@@ -363,31 +364,34 @@ func TestTheStartRefusesAnEffectiveBurstAbove2000(t *testing.T) {
 	burst := func(n int) string { return bus.SenderMessageBurstEnvVar + "=" + strconv.Itoa(n) }
 	requireRefused := func(what string, err error) {
 		t.Helper()
-		if err == nil {
-			t.Errorf("%s was taken, want a refusal", what)
-			return
-		}
-		for _, named := range []string{bus.SenderMessagesPerMinuteEnvVar, bus.SenderMessageBurstEnvVar, "set a burst of 2000 or less"} {
-			if !strings.Contains(err.Error(), named) {
-				t.Errorf("%s was refused with %q, which does not say %q", what, err, named)
-			}
+		if err == nil || !strings.Contains(err.Error(), bus.SenderMessagesPerMinuteEnvVar) || !strings.Contains(err.Error(), bus.SenderMessageBurstEnvVar) {
+			t.Errorf("%s was answered %v, want a refusal naming %s and %s", what, err, bus.SenderMessagesPerMinuteEnvVar, bus.SenderMessageBurstEnvVar)
 		}
 	}
-	_, err := catchup.ReadSettings(environ(rate(60), burst(2001)))
-	requireRefused("a burst of 2,001", err)
-	_, err = catchup.ReadSettings(environ(rate(2001)))
-	requireRefused("a rate of 2,001 a minute with no burst", err)
+	_, err := catchup.ReadSettings(environ(rate(4), burst(66666667)))
+	requireRefused("a burst of 66,666,667 at 4 a minute", err)
 
-	if values, err := catchup.ReadSettings(environ(rate(60000), burst(2000))); err != nil || values.SenderMessageBurst != 2000 {
-		t.Errorf("a burst of 2,000 at 60,000 a minute read as %+v (%v), want it taken", values, err)
+	for _, taken := range []struct {
+		sender []string
+		burst  int
+	}{
+		{[]string{rate(4), burst(2001)}, 2001},
+		{[]string{rate(2001)}, 2001},
+		{[]string{rate(4), burst(66666666)}, 66666666},
+	} {
+		values, err := catchup.ReadSettings(environ(taken.sender...))
+		if err != nil || values.SenderMessageBurst != taken.burst {
+			t.Errorf("%v read as the burst %d (%v), want %d", taken.sender, values.SenderMessageBurst, err, taken.burst)
+			continue
+		}
+		config := catchup.Config{Settings: values, ProfileHistory: catchuptest.NewHistories(), HubGate: catchuptest.HubGate(t)}
+		if _, err := catchup.New(config); err != nil {
+			t.Errorf("the service of %v: %v, want it made", taken.sender, err)
+		}
+		config.Settings.SenderMessagesPerMinute, config.Settings.SenderMessageBurst = 4, 66666667
+		_, err = catchup.New(config)
+		requireRefused("Values with a burst of 66,666,667 at 4 a minute", err)
 	}
-	values, err := catchup.ReadSettings(environ(rate(2000)))
-	if err != nil || values.SenderMessageBurst != 2000 {
-		t.Fatalf("a rate of 2,000 a minute with no burst read as %+v (%v), want the burst 2,000", values, err)
-	}
-	values.SenderMessageBurst = 2001
-	_, err = catchup.New(catchup.Config{Settings: values, ProfileHistory: catchuptest.NewHistories(), HubGate: catchuptest.HubGate(t)})
-	requireRefused("Values with a burst of 2,001", err)
 }
 
 // ENVOY_CATCHUP_PAGE_BYTES is at least the stored-read page budget of one source at the deployed

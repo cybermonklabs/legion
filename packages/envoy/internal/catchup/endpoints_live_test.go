@@ -5,6 +5,7 @@ package catchup_test
 import (
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/catchup"
 	"github.com/sjawhar/envoy/internal/catchup/catchuptest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/senderbudget"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -257,6 +259,26 @@ func TestEveryCatchupEndpointRefusesABodyOfAnotherType(t *testing.T) {
 	}
 }
 
+// No endpoint takes a session's request on a verb outside listenerwire.AllCatchupVerbs: a native
+// session whose charge is counted gets no responder on its context's reserve and settle subjects.
+func TestTheReserveAndSettleSubjectsHaveNoResponder(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	r.start("a", 0, replicaConfig{configure: senderRate})
+	c := r.contextOf(1, rigSession, 0)
+	requireCounted(t, "the session's charge", chargeOnce(t, c))
+	for _, verb := range []listenerwire.CatchupVerb{"reserve", "settle"} {
+		body := encode(t, listenerwire.CatchupChargeRequest{RequestID: newRequestID(), Source: senderbudget.AgentSource})
+		msg, err := c.conn.RequestWithContext(testnats.Context(t), c.subject(verb), body)
+		if !errors.Is(err, natsgo.ErrNoResponders) {
+			var answer []byte
+			if msg != nil {
+				answer = msg.Data
+			}
+			t.Errorf("the session's request on %s was answered %q (%v), want no responder", c.subject(verb), answer, err)
+		}
+	}
+}
+
 // decoders decodes a body as each catch-up wire type, by name, as listenerwire.CatchupVerbTypes
 // names the types.
 var decoders = map[string]func([]byte) error{
@@ -272,10 +294,8 @@ var decoders = map[string]func([]byte) error{
 	"CatchupRetireRequest":           decodes[listenerwire.CatchupRetireRequest],
 	"CatchupDeadLetterRequest":       decodes[listenerwire.CatchupDeadLetterRequest],
 	"CatchupDeadLetterAnswer":        decodes[listenerwire.CatchupDeadLetterAnswer],
-	"CatchupReserveRequest":          decodes[listenerwire.CatchupReserveRequest],
-	"CatchupReserveAnswer":           decodes[listenerwire.CatchupReserveAnswer],
-	"CatchupSettleRequest":           decodes[listenerwire.CatchupSettleRequest],
-	"CatchupSettleAnswer":            decodes[listenerwire.CatchupSettleAnswer],
+	"CatchupChargeRequest":           decodes[listenerwire.CatchupChargeRequest],
+	"CatchupChargeAnswer":            decodes[listenerwire.CatchupChargeAnswer],
 	"CatchupStoredReadRequest":       decodes[listenerwire.CatchupStoredReadRequest],
 	"CatchupStoredReadAnswer":        decodes[listenerwire.CatchupStoredReadAnswer],
 	"CatchupTextsRequest":            decodes[listenerwire.CatchupTextsRequest],

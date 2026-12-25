@@ -88,7 +88,8 @@ var ErrPublishCarriesMsgID = errors.New("bus: the write's headers carry a Nats-M
 // stream message get naming last_by_subj, never a direct get (this file's header says why). It
 // answers the message as the stream stores it: its subject, its sequence, the time the stream
 // stored it, its headers and its data. A wildcard subject reads the newest message on any subject
-// it matches. A key is read as its bucket's stream message: stream KV_<bucket>, subject
+// it matches, and ">" the newest the stream still holds, whatever has left after it
+// (newestOnAnySubject). A key is read as its bucket's stream message: stream KV_<bucket>, subject
 // $KV.<bucket>.<key>, whose KV-Operation header is DEL or PURGE for a marker.
 //
 // A subject the stream holds no message on is ErrNoMessage, the leader's answer; a stream that does
@@ -109,18 +110,51 @@ func (c *Client) LastBySubject(ctx context.Context, stream, subject string) (Sub
 // next_by_subj, never a direct get (this file's header says why). A sequence below the stream's
 // first reads from the first message it still holds. It answers the message as LastBySubject does.
 //
-// A filter that matches no message at or after seq is ErrNoMessage; its other errors are
-// LastBySubject's. An empty filter is refused too, before anything is sent: the stream would answer
-// it with the message at seq, whatever its subject, where seq is not 0.
+// ErrNoMessage says that the filter matches no message at or after seq, which the leader shows
+// (holdsFrom): nats-server answers "no message" for a read that failed too, as for a block of the
+// stream's store that it cannot open (v2.15.4 server/jetstream_api.go, jsMsgGetRequest). A "no
+// message" where the leader holds one is read once more, and a second one is ErrUnreadableSubject,
+// so a caller never takes a part of a subject for the whole of it. An error of the reads that show
+// the end is the call's own. Its other errors are LastBySubject's. An empty filter is refused too,
+// before anything is sent: the stream would answer it with the message at seq, whatever its
+// subject, where seq is not 0.
 func (c *Client) NextBySubject(ctx context.Context, stream, filter string, seq uint64) (SubjectMessage, error) {
-	message, err := c.streamMessageGet(ctx, StreamRead{Stream: stream, Subject: filter, Seq: seq}, struct {
-		Seq     uint64 `json:"seq"`
-		NextFor string `json:"next_by_subj"`
-	}{Seq: seq, NextFor: filter}, filter)
-	if err != nil {
-		return SubjectMessage{}, fmt.Errorf("bus: read the first message at or after sequence %d on %s of stream %s from its leader: %w", seq, filter, stream, err)
+	named := func(err error) error {
+		return fmt.Errorf("bus: read the first message at or after sequence %d on %s of stream %s from its leader: %w", seq, filter, stream, err)
 	}
-	return message, nil
+	for missed := false; ; missed = true {
+		message, err := c.streamMessageGet(ctx, StreamRead{Stream: stream, Subject: filter, Seq: seq}, struct {
+			Seq     uint64 `json:"seq"`
+			NextFor string `json:"next_by_subj"`
+		}{Seq: seq, NextFor: filter}, filter)
+		if err == nil {
+			return message, nil
+		}
+		if !errors.Is(err, ErrNoMessage) {
+			return SubjectMessage{}, named(err)
+		}
+		held, heldErr := c.holdsFrom(ctx, stream, filter, seq)
+		switch {
+		case heldErr != nil:
+			return SubjectMessage{}, named(heldErr)
+		case !held:
+			return SubjectMessage{}, named(err)
+		case missed:
+			return SubjectMessage{}, named(&UnreadableSubjectError{Stream: stream, Subject: filter})
+		}
+	}
+}
+
+// holdsFrom reports whether stream's leader shows a message at or after sequence seq on a subject
+// filter matches: the newest message on the filter is one, or, where that read answers "no message"
+// too, the leader's index, which reads no stored message, lists a subject under the filter.
+func (c *Client) holdsFrom(ctx context.Context, stream, filter string, seq uint64) (bool, error) {
+	newest, err := c.LastBySubject(ctx, stream, filter)
+	if !errors.Is(err, ErrNoMessage) {
+		return newest.Sequence >= seq, err
+	}
+	status, err := c.StreamStatus(ctx, stream, filter)
+	return len(status.Subjects) > 0, err
 }
 
 // MessageAt reads the message stream holds at sequence seq from the stream's leader: one stream
@@ -164,10 +198,57 @@ func (c *Client) streamMessageGet(ctx context.Context, read StreamRead, request 
 // answerStreamRead answers read, whose stream message get is request: from read.Stream's leader, or
 // from a test's answer in the leader's place (AnswerStreamReadsForTest).
 func (c *Client) answerStreamRead(ctx context.Context, read StreamRead, request any) (SubjectMessage, error) {
-	if answer := c.streamReads.Load(); answer != nil {
-		return (*answer)(read, func() (SubjectMessage, error) { return c.leaderMessageGet(ctx, read, request) })
+	leader := func() (SubjectMessage, error) {
+		message, err := c.leaderMessageGet(ctx, read, request)
+		if last, ok := request.(lastStoredMessageRequest); ok && last.LastFor == ">" && errors.Is(err, ErrNoMessage) {
+			return c.newestOnAnySubject(ctx, read.Stream, err)
+		}
+		return message, err
 	}
-	return c.leaderMessageGet(ctx, read, request)
+	if answer := c.streamReads.Load(); answer != nil {
+		return (*answer)(read, leader)
+	}
+	return leader()
+}
+
+// newestOnAnySubject is the newest message stream holds once a get by last_by_subj ">" has answered
+// none, a "no message". nats-server answers that get from the stream's last sequence, which stays
+// after its message has left by age or a delete, whatever the stream still holds (v2.15.4
+// server/filestore.go and memstore.go, LoadLastMsg). It answers a get on "*.>" and one on "*" from
+// its index of subjects, and the newer of the two is the stream's newest. One that answers "no
+// message" too is read again where the leader's index lists a subject under it, and a second one is
+// ErrUnreadableSubject, so an older message on one of them never stands for a newer one on the other
+// that the leader cannot read. Where the index lists none under either, the answer is none.
+func (c *Client) newestOnAnySubject(ctx context.Context, stream string, none error) (SubjectMessage, error) {
+	var newest SubjectMessage
+	for _, filter := range []string{"*.>", "*"} {
+		for missed := false; ; missed = true {
+			message, err := c.leaderMessageGet(ctx, StreamRead{Stream: stream, Subject: filter}, lastStoredMessageRequest{LastFor: filter})
+			if err == nil {
+				if message.Sequence > newest.Sequence {
+					newest = message
+				}
+				break
+			}
+			if !errors.Is(err, ErrNoMessage) {
+				return SubjectMessage{}, err
+			}
+			status, err := c.StreamStatus(ctx, stream, filter)
+			if err != nil {
+				return SubjectMessage{}, err
+			}
+			if len(status.Subjects) == 0 {
+				break
+			}
+			if missed {
+				return SubjectMessage{}, &UnreadableSubjectError{Stream: stream, Subject: filter}
+			}
+		}
+	}
+	if newest.Sequence == 0 {
+		return SubjectMessage{}, none
+	}
+	return newest, nil
 }
 
 // leaderMessageGet sends request, the stream message get of read, to read.Stream's leader on the
@@ -181,6 +262,7 @@ func (c *Client) answerStreamRead(ctx context.Context, read StreamRead, request 
 // goes to the default JetStream API prefix (`$JS.API.`), where every connection of this module
 // sends its own. A refusal of the send while nats.go reconnects the connection is ErrReconnecting
 // (Reconnecting); the stream's error answer is named by streamAnswer.
+// Under AskAgain the request is asked again while no leader answers it.
 func (c *Client) leaderMessageGet(ctx context.Context, read StreamRead, request any) (SubjectMessage, error) {
 	body, err := json.Marshal(request)
 	if err != nil {
@@ -192,11 +274,18 @@ func (c *Client) leaderMessageGet(ctx context.Context, read StreamRead, request 
 	}
 	ctx, cancel := c.requestBoundAs(ctx, TimedRequest{Op: TimedRead, Subject: read.Subject})
 	defer cancel()
+	return askLeader(ctx, func(ctx context.Context) (SubjectMessage, error) {
+		return c.askMessageGet(ctx, conn, read.Stream, body)
+	})
+}
+
+// askMessageGet is one send of body, a stream message get, to stream's leader on conn (leaderMessageGet).
+func (c *Client) askMessageGet(ctx context.Context, conn *nats.Conn, stream string, body []byte) (SubjectMessage, error) {
 	if err := c.connectionReady(ctx, conn); err != nil {
 		return SubjectMessage{}, err
 	}
 	reply, _, err := Bounded(ctx, nil, func() (*nats.Msg, error) {
-		return conn.RequestWithContext(ctx, jsAPI("STREAM.MSG.GET", read.Stream), body)
+		return conn.RequestWithContext(ctx, jsAPI("STREAM.MSG.GET", stream), body)
 	})
 	if err != nil {
 		return SubjectMessage{}, c.readConnectionError(err)

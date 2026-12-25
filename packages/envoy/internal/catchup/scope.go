@@ -171,7 +171,7 @@ func (s *Service) readLastRead(ctx context.Context, conn *bus.Client, identity s
 	if line.LastSucceededSeq == nil {
 		return nil, nil
 	}
-	named, err := conn.NextBySubject(ctx, bus.Stream, native.AuthorityPassSubject, *line.LastSucceededSeq)
+	named, err := s.nextStored(ctx, conn, bus.Stream, native.AuthorityPassSubject, *line.LastSucceededSeq, ReadMissKey)
 	if errors.Is(err, bus.ErrNoMessage) {
 		return nil, nil
 	}

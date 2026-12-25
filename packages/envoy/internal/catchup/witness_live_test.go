@@ -328,11 +328,11 @@ func TestEveryRewriteOfAHeadKeepsTheRegistrationIdentityAndTheWitness(t *testing
 }
 
 // A confirmation sets the birth pair and the witness to its record's pair (case 2): a registration
-// again replaces 256 topics with 256 others; its commit carries null for its own registration_seq
-// and registration_stream and a new identity with no witness, its confirmation carries its sourced
-// record's sequence and stream identity as its birth pair and as its witness, each null revision
-// written as the commit's revision, and the answer names that pair with seq equal to
-// registration_seq.
+// again replaces 256 topics with 256 others, each head within CatchupContextHeadMaxBytes; its
+// commit carries null for its own registration_seq and registration_stream and a new identity with
+// no witness, its confirmation carries its sourced record's sequence and stream identity as its
+// birth pair and as its witness, each null revision written as the commit's revision, and the
+// answer names that pair with seq equal to registration_seq.
 func TestAConfirmationSetsTheBirthPairAndTheWitnessToItsRecordsPair(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	r.start("a", 0, replicaConfig{})
@@ -363,6 +363,11 @@ func TestAConfirmationSetsTheBirthPairAndTheWitnessToItsRecordsPair(t *testing.T
 	}
 	if commit == nil || confirmation == nil {
 		t.Fatalf("the registration again left no commit and confirmation on its head subject")
+	}
+	for _, record := range []*catchuptest.HeadRecord{commit, confirmation} {
+		if raw, err := listenerwire.EncodeCatchup(*record.Value); err != nil || len(raw) > listenerwire.CatchupContextHeadMaxBytes {
+			t.Errorf("the head at %d encodes to %d bytes, %v; want at most %d", record.Seq, len(raw), err, listenerwire.CatchupContextHeadMaxBytes)
+		}
 	}
 	v := commit.Value
 	if commit.Seq != again.Commit.RegistrationSeq || v.Registration.ContextRetirementPair != nil || v.Registration.Witness != nil ||

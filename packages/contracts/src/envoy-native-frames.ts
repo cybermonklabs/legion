@@ -427,7 +427,7 @@ export function serviceFrameHeaderMaxBytes(contextCap: number): number {
   );
 }
 
-export const NOTIFICATIONS_SOURCE_LIMIT_MIN_BYTES = 83_154 + 4_608;
+export const NOTIFICATIONS_SOURCE_LIMIT_MIN_BYTES = 83_183 + 4_608;
 
 function checkSourceLimit(sourceLimit: number): void {
   if (!Number.isSafeInteger(sourceLimit) || sourceLimit < 1) {

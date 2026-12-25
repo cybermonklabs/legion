@@ -138,7 +138,7 @@ func (r ProfileReading) moveGate() profileGate {
 }
 
 // readProfile reads the verified transition history of session sid (verifiedReading), for a
-// registration and for a reservation of the sender budget alike. A read that fails, or a reading
+// registration and for a charge of the sender budget alike. A read that fails, or a reading
 // that does not hold together, is refused unavailable with its retry: it is never taken as a history
 // with no move. A session whose verified current profile is legacy is refused transfer_pending, as
 // the parent design refuses a context of an unmoved session. A session whose history holds no move
@@ -159,9 +159,10 @@ func (s *Service) readProfile(ctx context.Context, sid string) (profileGate, err
 // TransferLatchWrittenBackSeries counts the activation latches that a committing registration of a
 // moved session wrote back from its activated transfer key, where the slot record it read before
 // its batch held no latch or one below the move's place in the chain, also where the commit's answer
-// is lost: each a latch that envoy_context_records restored without envoy_transfers, or
-// envoy_transfers restored to before the key's end after the collector deleted the slot record,
-// left missing. It alerts at its first count.
+// is lost: each a latch left missing or low by a restore of envoy_context_records that
+// envoy_transfers did not share, by a restore of envoy_transfers to before an operator's or a fault's
+// delete of the session's transfer key after the collector deleted the session's slot record, or by
+// an operator's write or a fault. It alerts at its first count.
 const TransferLatchWrittenBackSeries = "envoy_catchup_transfer_latch_written_back_total"
 
 // activation is what a registration that activates a transfer takes from it: the head's
@@ -326,6 +327,11 @@ func (s *Service) transferKey(ctx context.Context, conn *bus.Client, sid string)
 	subject, err := native.TransferKeySubject(sid)
 	if err != nil {
 		return native.Transfer{}, false, err
+	}
+	if hook := s.hooks.transferKeyReadFails; hook != nil {
+		if err := hook(ctx, sid); err != nil {
+			return native.Transfer{}, false, fmt.Errorf("read the transfer key of session %s: %w", sid, err)
+		}
 	}
 	msg, held, err := s.keyValue(ctx, conn, transfersStream, subject)
 	if err != nil || !held {

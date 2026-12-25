@@ -72,6 +72,25 @@ func (s *Service) countReadMiss(reader ReadMissReader, outcome ReadMissOutcome) 
 	s.readMisses.Inc(readMissLabels(reader, outcome)...)
 }
 
+// persistingMiss is err, which ended a read of reader's: a message that the stream's leader holds
+// and twice answers as none (bus.ErrUnreadableSubject) counts as a miss of reader's that persisted,
+// and is errReadMissPersisting too.
+func (s *Service) persistingMiss(reader ReadMissReader, err error) error {
+	if !errors.Is(err, bus.ErrUnreadableSubject) {
+		return err
+	}
+	s.countReadMiss(reader, ReadMissPersisting)
+	return fmt.Errorf("%w: %w", err, errReadMissPersisting)
+}
+
+// nextStored is the first message at or after sequence from on a subject of stream that filter
+// matches, read at the stream's leader on conn for a scan of reader's (bus.Client.NextBySubject),
+// whose bus.ErrNoMessage is the scan's end and whose other errors are persistingMiss's.
+func (s *Service) nextStored(ctx context.Context, conn *bus.Client, stream, filter string, from uint64, reader ReadMissReader) (bus.SubjectMessage, error) {
+	msg, err := conn.NextBySubject(ctx, stream, filter, from)
+	return msg, s.persistingMiss(reader, err)
+}
+
 // readMissLabels are the labels of ReadMissesSeries for reader and outcome.
 func readMissLabels(reader ReadMissReader, outcome ReadMissOutcome) [][2]string {
 	return [][2]string{{"reader", string(reader)}, {"outcome", string(outcome)}}
@@ -162,18 +181,20 @@ type owedReading struct {
 
 // oldestOwed is the age of the oldest data item the context of h, whose registration in force
 // resolved to pair, owes at a tail check: the check's time, taken.at, less the stored time of the
-// first outstanding data item, and 0 when there is none. Before the context's activation point
-// (activated) that item is the first data item of its merged view after read_seq, by the view's own
-// rule (viewOf, admits: each other mailbox's floor under the captured identity, the context's scope
-// with each origin project's visibility read once for the check, and direct mail, a topic of the
-// registration in force before its cut, or the stamp); after it, the first data copy of the
-// context's own mailbox after mailbox_seq. A registration, rebuild or gap marker, of the context's
-// own mailbox or another's, is never that item. A position under another identity than the captured
-// one names no cursor of this stream, so the stream counts from its first item; a position under
-// another pair than the resolved one names no cursor of this registration, so its read_seq counts as
-// 0 and it has not passed the activation point. Each item is found by leader-routed reads of
-// ENVOY_MAILBOXES on conn (bus.Client.NextBySubject), one for each item passed over and each a
-// predecessor's re-read makes (chainStep), never by a reader, so a tail check still makes none.
+// first outstanding data item, and 0 when there is none. A context is activated exactly where its
+// position says so (native.NativePosition.Activated) under pair and the captured identity: its own
+// mailbox cannot tell, since the registration marker that activates a context leaves by its TTL, and
+// one still to come leaves the same absence. Of a context that is not, that item is the first data
+// item of its merged view after read_seq, by the view's own rule (viewOf, admits: each other
+// mailbox's floor under the captured identity, the context's scope with each origin project's
+// visibility read once for the check, and direct mail, a topic of the registration in force before
+// its cut, or the stamp); of an activated one, the first data copy of the context's own mailbox after
+// mailbox_seq. A registration, rebuild or gap marker, of the context's own mailbox or another's, is
+// never that item. A position under another identity than the captured one names no cursor of this
+// stream, so the stream counts from its first item; a position under another pair than the resolved
+// one names no cursor of this registration, so its read_seq counts as 0. Each item is found by
+// leader-routed reads of ENVOY_MAILBOXES on conn (firstOwed), one for each item passed over and each
+// a predecessor's re-read makes (chainStep), never by a reader, so a tail check still makes none.
 func (s *Service) oldestOwed(ctx context.Context, conn *bus.Client, requestID string, h head, pair native.ContextRetirementPair, taken capture) (time.Duration, error) {
 	position, held, err := s.position(ctx, conn, h.sid, h.cid)
 	if err != nil {
@@ -183,7 +204,7 @@ func (s *Service) oldestOwed(ctx context.Context, conn *bus.Client, requestID st
 		position = native.NativePosition{}
 	}
 	if position.RegistrationSeq != pair.Seq || position.RegistrationStream != pair.Stream {
-		position.ReadSeq = 0
+		position.ReadSeq, position.Activated = 0, false
 	}
 	reg, err := s.registrationOf(ctx, conn, h, pair)
 	if err != nil {
@@ -194,12 +215,8 @@ func (s *Service) oldestOwed(ctx context.Context, conn *bus.Client, requestID st
 		return 0, err
 	}
 	r := owedReading{identity: taken.identity, requestID: requestID, tail: taken.tail, mailbox: mailbox, scope: reg.scope}
-	activated, err := s.activated(ctx, conn, r, mailbox, pair, position)
-	if err != nil {
-		return 0, err
-	}
 	var first *bus.SubjectMessage
-	if activated {
+	if position.Activated {
 		first, err = s.firstOwed(ctx, conn, r, mailbox, position.MailboxSeq, nil)
 	} else {
 		var view *mergedView
@@ -214,60 +231,22 @@ func (s *Service) oldestOwed(ctx context.Context, conn *bus.Client, requestID st
 	return max(taken.at.Sub(first.Time), 0), nil
 }
 
-// activated reports whether a context at position has passed its activation point: the
-// registration marker fan-out stores in the context's own mailbox for its registration in force,
-// whose resolved pair is pair, whose Envoy-Source-Seq is the pair's sequence and whose
-// Envoy-Source-Stream-Id is an identity whose native.RegistrationStream digest is the pair's
-// stream, so a sequence of another stream history does not match. It has once the position's
-// read_seq, valid for that registration (its registration_seq and registration_stream are the
-// pair), is at or above the marker. The own mailbox is read forward on conn at the stream's leader
-// from its first item until the marker or past read_seq, each item's predecessor checked
-// (chainStep): the head keeps no mailbox identity beside its pair, so its tail is no place to start
-// from.
-func (s *Service) activated(ctx context.Context, conn *bus.Client, r owedReading, mailbox string, pair native.ContextRetirementPair, position native.NativePosition) (bool, error) {
-	if position.RegistrationSeq != pair.Seq || position.RegistrationStream != pair.Stream {
-		return false, nil
-	}
-	links := newMailboxChain(r.identity, 0, false)
-	for next := uint64(1); next <= position.ReadSeq; {
-		msg, err := conn.NextBySubject(ctx, native.MailboxStream, mailbox, next)
-		if errors.Is(err, bus.ErrNoMessage) {
-			return false, nil
-		}
-		if err != nil {
-			return false, fmt.Errorf("read %s from %d: %w", mailbox, next, err)
-		}
-		next = msg.Sequence + 1
-		step, err := s.chainStep(ctx, conn, links, msg)
-		if err != nil {
-			return false, err
-		}
-		for _, record := range step.deliveries(msg) {
-			if record.msg.Sequence > position.ReadSeq {
-				return false, nil
-			}
-			frame, err := storedFrame(record.msg, r.identity, r.requestID)
-			if err != nil || frame.Item.Type != native.ItemTypeMarker || frame.Item.Marker != native.MarkerRegistration ||
-				frame.Item.MarkerSource == nil || frame.Item.MarkerSource.Seq != pair.Seq {
-				continue
-			}
-			if stream, err := native.RegistrationStream(frame.Item.MarkerSource.StreamID); err == nil && stream == pair.Stream {
-				return true, nil
-			}
-		}
-	}
-	return false, nil
-}
-
 // firstOwed is the first data copy on filter after sequence after and at or below the reading's
 // tail that view admits (admits), every data copy where view is nil, read forward on conn at the
-// leader of ENVOY_MAILBOXES one item at a time, each item's predecessor checked (chainStep), and
-// nil when there is none. An item the frame builder refuses is no data copy any frame carries, and
-// is passed over with every marker and gap.
+// leader of ENVOY_MAILBOXES one item at a time through the newest (mailboxEnd), each item's
+// predecessor checked (chainStep), and nil when there is none. An item the frame builder refuses is
+// no data copy any frame carries, and is passed over with every marker and gap.
 func (s *Service) firstOwed(ctx context.Context, conn *bus.Client, r owedReading, filter string, after uint64, view *mergedView) (*bus.SubjectMessage, error) {
+	if after >= r.tail {
+		return nil, nil
+	}
+	end, err := s.mailboxEnd(ctx, conn, r.identity, filter, r.tail)
+	if err != nil {
+		return nil, err
+	}
 	links := newMailboxChain(r.identity, after, false)
-	for next := after + 1; next <= r.tail; {
-		msg, err := conn.NextBySubject(ctx, native.MailboxStream, filter, next)
+	for next := after + 1; next <= end; {
+		msg, err := s.nextStored(ctx, conn, native.MailboxStream, filter, next, ReadMissMailbox)
 		if errors.Is(err, bus.ErrNoMessage) {
 			return nil, nil
 		}

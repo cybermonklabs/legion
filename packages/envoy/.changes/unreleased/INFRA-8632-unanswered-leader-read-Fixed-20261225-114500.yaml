@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  A catch-up read, an inherited read and an operator's replay no longer wait out their whole
+  read bound for one request that a stream's lost leader never answers. Each such request is
+  asked again after 5 seconds, and a reader whose server is gone is replaced by one that goes
+  on after the last copy the read took. Before, a read that ran while a NATS server was lost
+  could hold its request for 5 minutes and then answer `unavailable`, or `bound_ended` with
+  no copy.
+time: 2026-12-25T11:45:00Z
+custom:
+    Issue: INFRA-8632

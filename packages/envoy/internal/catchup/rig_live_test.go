@@ -103,6 +103,9 @@ type rigConfig struct {
 	// sampling measured it for the test (testnats.CatchupClusterConfig.StoreRoom); 0 for a test it
 	// did not measure, which states the largest measured room.
 	storeRoom uint64
+	// memberProcesses runs each member as an OS process of its own, so a test can kill one
+	// (testnats.CatchupCluster.KillMemberProcess); the cluster then has no Servers.
+	memberProcesses bool
 }
 
 // queuedAnswer is an answer to a request the test wrote into the queue: the reply subject it came
@@ -122,6 +125,7 @@ func newRig(t *testing.T, config rigConfig) *rig {
 		SessionIDs:         append([]string{rigSession}, config.sessions...),
 		SessionContexts:    config.bound,
 		StoreRoom:          config.storeRoom,
+		MemberProcesses:    config.memberProcesses,
 	})
 	stores := catchuptest.Stores()
 	for i := range stores {
@@ -166,7 +170,9 @@ func newRig(t *testing.T, config rigConfig) *rig {
 // connection; a cut of proxy cuts the answering connection too, and a cut of answer that one
 // alone.
 type replica struct {
-	name    string
+	name string
+	// member is the cluster member the replica's connections reach.
+	member  int
 	proxy   *testnats.Proxy
 	pinned  *testnats.Proxy
 	answer  *testnats.Proxy
@@ -225,6 +231,37 @@ func (r *rig) start(name string, member int, config replicaConfig) *replica {
 	return p
 }
 
+// awaitHeld waits for hold to hold what the call that ends with ended sends, and fails t with the
+// call's own end where it ends before, as a step whose wait for a landing timed out does.
+func awaitHeld(t *testing.T, what string, hold *testnats.Withheld, ended <-chan error) {
+	t.Helper()
+	testwait.UntilBeforeAnswer(t, what, "the call that sends it", ended, func() (bool, bool) {
+		select {
+		case <-hold.Held():
+			return true, true
+		default:
+			return false, false
+		}
+	})
+}
+
+// standDown stops the endpoints of p, a replica that start started, and returns once the servers
+// send it no request: its own member has read the end of its subscriptions, and, where that member
+// lists no other replica's, no other member routes a request there. A request sent sooner can still
+// reach p, which answers it unavailable.
+func (r *rig) standDown(p *replica) {
+	r.t.Helper()
+	catchup.StopContextEndpointsForTest(p.service)
+	if err := catchup.FlushForTest(testnats.Context(r.t), p.service); err != nil {
+		r.t.Fatalf("flush the connections of replica %s: %v", p.name, err)
+	}
+	endpoints := catchuptest.EndpointSubjects()
+	if slices.ContainsFunc(listedSubscriptions(r.t, r.cluster, p.member), func(sub listedSubscription) bool { return slices.Contains(endpoints, sub.Subject) }) {
+		return
+	}
+	r.cluster.AwaitNoRoutedInterest(r.t, p.member, testnats.CatchupStoreAccount, endpoints...)
+}
+
 // launch starts a replica as start does, and returns once its Start returns, whether it then
 // serves or not.
 func (r *rig) launch(name string, member int, config replicaConfig) *replica {
@@ -240,8 +277,8 @@ func (r *rig) launch(name string, member int, config replicaConfig) *replica {
 // of their own.
 func (r *rig) made(name string, member int, config replicaConfig) *replica {
 	r.t.Helper()
-	proxy := testnats.StartProxy(r.t, r.cluster.Servers[member].URL(), testnats.ProxyRecordSubjects())
-	pinned := testnats.StartProxy(r.t, r.cluster.Servers[member].URL(), testnats.ProxyRecordSubjects())
+	proxy := testnats.StartProxy(r.t, r.cluster.URLs()[member], testnats.ProxyRecordSubjects())
+	pinned := testnats.StartProxy(r.t, r.cluster.URLs()[member], testnats.ProxyRecordSubjects())
 	answer := testnats.StartProxy(r.t, proxy.URL())
 	config.hooks.PinnedURLs = []string{pinned.URL()}
 	config.hooks.AnswerURLs = []string{answer.URL()}
@@ -255,7 +292,6 @@ func (r *rig) made(name string, member int, config replicaConfig) *replica {
 	}
 	env := append([]string{catchup.NATSURLsSetting + "=" + proxy.URL()}, config.env...)
 	service := catchuptest.NewWith(r.t, r.cluster, func(c *catchup.Config) {
-		c.Now = config.now
 		c.Logger = config.logger
 		if config.chain != nil {
 			c.Chain = config.chain
@@ -271,6 +307,9 @@ func (r *rig) made(name string, member int, config replicaConfig) *replica {
 			c.HubGate = config.hubGate
 		}
 		catchup.SetHooks(c, config.hooks)
+		if config.now != nil {
+			catchup.SetClock(c, config.now)
+		}
 		catchup.SetSlotHooks(c, config.slots)
 		if config.configure != nil {
 			config.configure(c)
@@ -285,7 +324,7 @@ func (r *rig) made(name string, member int, config replicaConfig) *replica {
 	if config.passEvery != 0 {
 		catchup.SetPassEveryForTest(service, config.passEvery)
 	}
-	p := &replica{name: name, proxy: proxy, pinned: pinned, answer: answer, service: service, slotRun: slotRun}
+	p := &replica{name: name, member: member, proxy: proxy, pinned: pinned, answer: answer, service: service, slotRun: slotRun}
 	if config.announce != nil {
 		config.announce(p)
 	}
