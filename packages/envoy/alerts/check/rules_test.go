@@ -1,8 +1,8 @@
-// Package check holds the alert rules' expression tests. Each parses every rule of a fresh render
-// of packages/envoy/alerts/delivery.rules.yaml with Prometheus's own PromQL parser, of the release
-// whose promtool runs the rule tests. packages/envoy/alerts/README.md, "The check module", says why
-// they are a module of their own, and packages/envoy/alerts/test-rules.sh runs the four of them by
-// name with GOWORK=off.
+// Package check holds the alert rules' expression tests. They read a fresh render of
+// packages/envoy/alerts/delivery.rules.yaml with Prometheus's own PromQL parser, of the release
+// whose promtool runs the rule tests, and the rule tests and their parts. packages/envoy/alerts/
+// README.md, "The check module", says why they are a module of their own, and
+// packages/envoy/alerts/test-rules.sh runs the five of them by name with GOWORK=off.
 package check
 
 import (
@@ -10,6 +10,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime/debug"
 	"slices"
 	"strconv"
@@ -28,6 +29,7 @@ import (
 var (
 	rulesFile     = filepath.Join("..", "delivery.rules.yaml")
 	ruleTestsFile = filepath.Join("..", "delivery.rules.test.yaml")
+	ruleTestParts = filepath.Join("..", "rule-test-parts.txt")
 	ciTools       = filepath.Join("..", "..", "..", "..", ".github", "ci-tools.yaml")
 )
 
@@ -345,6 +347,69 @@ func TestEveryRuleHasARuleTestThatFiresAndOneThatDoesNot(t *testing.T) {
 	}
 	if len(problems) > 0 {
 		t.Fatalf("the rule tests of %s:\n%s", ruleTestsFile, strings.Join(problems, "\n"))
+	}
+}
+
+// Each group of the rule tests runs in exactly one part of rule-test-parts.txt, whose regular
+// expression of promtool's --run matches its name as promtool matches it, and each part runs a
+// group, so running the rule tests as parts leaves no group out and runs none twice.
+func TestEveryRuleTestGroupRunsInOnePart(t *testing.T) {
+	t.Parallel()
+	raw, err := os.ReadFile(ruleTestParts)
+	if err != nil {
+		t.Fatalf("read %s: %v", ruleTestParts, err)
+	}
+	type part struct {
+		name string
+		run  *regexp.Regexp
+	}
+	var parts []part
+	var problems []string
+	for line := range strings.Lines(string(raw)) {
+		if line = strings.TrimSpace(line); line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		name, expr, ok := strings.Cut(line, " ")
+		run, err := regexp.Compile(expr)
+		switch {
+		case !ok:
+			problems = append(problems, fmt.Sprintf("%q is no `<part> <regular expression>` line", line))
+		case err != nil:
+			problems = append(problems, fmt.Sprintf("part %s: %q is no regular expression: %v", name, expr, err))
+		case slices.ContainsFunc(parts, func(p part) bool { return p.name == name }):
+			problems = append(problems, fmt.Sprintf("two parts are named %s", name))
+		default:
+			parts = append(parts, part{name, run})
+		}
+	}
+	raw, err = os.ReadFile(ruleTestsFile)
+	if err != nil {
+		t.Fatalf("read %s: %v", ruleTestsFile, err)
+	}
+	var tests ruleTests
+	if err := yaml.Unmarshal(raw, &tests); err != nil {
+		t.Fatalf("decode %s: %v", ruleTestsFile, err)
+	}
+	runs := make(map[string]int, len(parts))
+	for _, g := range tests.Tests {
+		var in []string
+		for _, p := range parts {
+			if p.run.MatchString(g.Name) {
+				in = append(in, p.name)
+				runs[p.name]++
+			}
+		}
+		if len(in) != 1 {
+			problems = append(problems, fmt.Sprintf("group %q runs in the parts %q, and a group runs in exactly one part", g.Name, in))
+		}
+	}
+	for _, p := range parts {
+		if runs[p.name] == 0 {
+			problems = append(problems, fmt.Sprintf("part %s runs no group", p.name))
+		}
+	}
+	if len(problems) > 0 {
+		t.Fatalf("the parts of %s in %s:\n%s", ruleTestsFile, ruleTestParts, strings.Join(problems, "\n"))
 	}
 }
 

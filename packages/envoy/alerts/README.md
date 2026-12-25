@@ -153,6 +153,13 @@ A group that fires lists an empty alert list at every 30-second evaluation befor
 They give a reporting partition at 49 hours of lag, which fires, at exactly 48 hours and at 47 hours, which do not; a fan-out that stops at 30 hours of lag, which fires at the first evaluation past 18 hours after its last report and not at exactly 18 hours or at 17; one that stops at 0 lag with every fan-out series, which fires 24 hours after its last report and not at 23, and still fires at 30 and at 48 hours; one partition silent at 0 lag while the other reports, which fires the same way; a takeover whose old owner's last report gave 49 hours and whose new owner's gives 1 hour, which does not fire once the new report is the newest; a finished takeover at lag 0, which does not fire at 24.5 or 30 hours; a partition at 0 lag and a lag on ends of 49 hours, which fires, of exactly 48 and of 47, which do not; one that reports a lag on ends of 30 hours and stops, which fires at the first evaluation past 18 hours later; and an old owner's last lag on ends of 49 hours after which the new owner reports 0, which does not fire.
 The groups at exactly 48 hours of a reporting partition list whole minutes, where the subquery reads the newest report at its own time.
 
+### The parts
+
+promtool evaluates the rules every 30 s from 0 to a group's last evaluation, and each evaluation of `envoy_marks_fanout_lag` runs its six subqueries of 24 hours 55 minutes, so a lag group's time follows its span, from under a second for one of 10 minutes to the most for the groups that run to 48 hours.
+So the rule tests run in parts, each a Bazel target of its own: `rule-test-parts.txt` names each part and the regular expression of promtool's `--run` (promtool 3.16.0) that selects its groups by name.
+Part `rules`, every group of the listener, the probe and the four guarded mark rules, runs in `//packages/envoy/alerts:test_rules`, and each other part, the lag rule's groups, in `:test_rules_<part>`, its name in `BUILD.bazel`'s `RULE_TEST_PARTS`.
+`TestEveryRuleTestGroupRunsInOnePart` holds each group to exactly one part, and `test_rules` fails where `RULE_TEST_PARTS` and the file name other parts, so a new group or part needs its line, and a new part its target.
+
 ## promtool
 
 The rule tests run under promtool from the Prometheus release `v3.16.0`: the archive `prometheus-3.16.0.linux-amd64.tar.gz` from `https://github.com/prometheus/prometheus/releases/download/v3.16.0/`, whose SHA-256 is `68727009472a2c02e1ff7f062fd5b3e637285bffc8fc2d340c76fb449d6e0f34` (the release's `sha256sums.txt`).
@@ -185,14 +192,16 @@ It is in no `go.work`, so its commands run with `GOWORK=off`.
 
 ## Running the checks
 
-From the repository root, `bash packages/envoy/alerts/test-rules.sh` runs every check: it checks the committed render, runs the check module's four tests by name, then runs `promtool check rules` on the render and `promtool test rules` on the rule tests.
+From the repository root, `bash packages/envoy/alerts/test-rules.sh` runs every check: it checks the committed render and the lag rule's generated groups, runs the check module's five tests by name, then runs `promtool check rules` on the render and `promtool test rules` on every group of the rule tests.
+With arguments it runs what a Bazel target runs: `--checks` the checks before `promtool test rules`, `--part <part>` the groups of one part, and `--targets <part>,...` refuses parts that are not those of `rule-test-parts.txt`.
 It runs the `promtool` on `PATH` where that promtool answers exactly version 3.16.0, the script's `PROMTOOL_VERSION`.
 Otherwise it fetches the archive into a directory of its own under `$TMPDIR`, checks its SHA-256 against `PROMTOOL_SHA256` before it takes anything out of it, runs the promtool inside, and removes that directory when it ends; that archive is built for linux-amd64, so another machine needs the pinned promtool on `PATH`.
 The check module's tests alone run with:
 
 ```bash
-GOWORK=off go -C packages/envoy/alerts/check test -count=1 -run '^(TestEveryRuleNamesOnlyServedSeriesAndItsThresholdAsAParameter|TestEveryRuleAggregatesAwayTargetLabels|TestEveryRuleHasARuleTestThatFiresAndOneThatDoesNot|TestThePromQLParserIsTheReleaseOfThePromtoolRow)$' .
+GOWORK=off go -C packages/envoy/alerts/check test -count=1 -run '^(TestEveryRuleNamesOnlyServedSeriesAndItsThresholdAsAParameter|TestEveryRuleAggregatesAwayTargetLabels|TestEveryRuleHasARuleTestThatFiresAndOneThatDoesNot|TestEveryRuleTestGroupRunsInOnePart|TestThePromQLParserIsTheReleaseOfThePromtoolRow)$' .
 ```
 
-In CI, `//packages/envoy/alerts:test_rules`, the script's Bazel target, runs on an x86_64 test leg, which its tag `x86_64` chooses.
-There it takes the promtool row's release as data, which `MODULE.bazel`'s `promtool_linux_amd64` fetches from either source the row names and holds to the row's digest, and the script runs that promtool, named by `PROMTOOL_RUNFILE`, and fetches nothing.
+In CI, `//packages/envoy/alerts:test_rules` and each `:test_rules_<part>`, the script's Bazel targets, run on an x86_64 test leg, which their tag `x86_64` chooses.
+There they take the promtool row's release as data, which `MODULE.bazel`'s `promtool_linux_amd64` fetches from either source the row names and holds to the row's digest, and the script runs that promtool, named by `PROMTOOL_RUNFILE`, and fetches nothing.
+`test_rules` runs the checks and part `rules` from the checkout; each other part runs in the sandbox, from its runfiles, since it reads only the render, the rule tests and the parts.
