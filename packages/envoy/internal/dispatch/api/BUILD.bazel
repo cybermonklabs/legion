@@ -162,6 +162,18 @@ ACCESS_CASES = [
     "TestTheWaitingCountReadingTellsARefusalFromAMissingProject",
 ]
 
+LIST_PAGES = [
+    "TestEveryV2AgentsPageAnswersTheNextSessionsWithNoneRepeatedOrLost",
+    "TestEveryV2ListPageWalkAnswersTheWholeListOnce",
+    "TestTheRowsReadMeasureCountsRowsAFilterDiscarded",
+    "TestTheV2AgentMarksReadTheSameRowsForTenThreadsAndTenThousand",
+    "TestTheV2AgentsPageAnswersEachReaderTheLiveOpenAskCount",
+    "TestTheV2AgentsPageReadsAtMostTwoHundredSessionRowsThroughAnIndex",
+    "TestTheV2AgentsPageReadsNoMoreRowsDeepInTheRosterAfterHeartbeats",
+    "TestTheV2CommentPageReadsAtMostItsPageOfRows",
+    "TestTheV2MarksPageReadsAtMostItsPageOfRows",
+]
+
 ARCHITECTURE_NOTES = ["TestTheHeadsNotesImportWithTheirKinds"]
 
 NORACE_COUNTED = [
@@ -192,7 +204,7 @@ go_test(
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
-        anchored(NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN + ACCESS_CASES + ARCHITECTURE_NOTES + APPEND_COST + BOARD_TELEMETRY),
+        anchored(NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN + ACCESS_CASES + LIST_PAGES + ARCHITECTURE_NOTES + APPEND_COST + BOARD_TELEMETRY),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test.tsv",
     check = "//packages/envoy/scripts:database_skips_check",  # keep
@@ -399,6 +411,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store/searchtest",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/store/storetest/hubtest",
+        "//packages/envoy/internal/dispatch/store/storetest/listseed",
         "//packages/envoy/internal/dispatch/store/storetest/lockstep",
         "//packages/envoy/internal/dispatch/telemetry",
         "//packages/envoy/internal/dispatch/telemetry/telemetrytest",
@@ -486,13 +499,17 @@ go_test_part(
     of = "api_test",
     args = [
         "-test.run",
-        anchored(ACCESS_CASES),
+        anchored(ACCESS_CASES + LIST_PAGES),
     ],
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     deadline = 900,
+    env = dict(
+        _API_ENV,
+        DISPATCH_TEST_LIST_PAGES_TEMPLATE_BEFORE_TESTS = "1",
+    ),
     services = ["postgres"],
     shared = True,
-    tags = _API_PART_TAGS,
+    tags = ["resources:memory:4000"],
 )
 
 # keep
