@@ -135,6 +135,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/clock",
+        "//packages/envoy/dispatchbody/lineending",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/asks",
@@ -573,6 +574,10 @@ go_test(
     race = "on",  # keep
     race_memory_limit_kb = 8388608,  # keep
     services = ["postgres"],  # keep
+    shard_check_tags = [
+        "cpu:6",
+        "resources:memory:384",
+    ],  # keep
     shards = 64,  # keep
     tags = [
         "resources:memory:3900",
@@ -736,7 +741,10 @@ go_test_part(
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_edit_rebuild_test.tsv",
     deadline = 120,
-    tags = [],
+    tags = [
+        "cpu:3",
+        "resources:memory:1024",
+    ],
 )
 
 # keep
