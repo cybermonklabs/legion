@@ -108,6 +108,7 @@ deadline_test(
         ":tree",
     ],
     env = {
+        "LEGION_HARNESS_READONLY_RUNFILES": "yes",
         "PRIVATE_NAME_FOLLOW_LINKS": "yes",
         "PRIVATE_NAME_PUBLIC_ONLY": "yes",
         "PRIVATE_NAME_SCAN_ROOT": ".",
@@ -136,6 +137,15 @@ tool_harness_test(
     ],
     tags = ["block-network"],
     tools = ["pyyaml"],
+)
+
+# keep
+harness_test(
+    name = "ci_failed_targets_test",
+    size = "small",
+    src = ".github/scripts/ci-failed-targets.test.sh",
+    data = [".github/scripts/ci-failed-targets.py"],
+    tags = ["block-network"],
 )
 
 # keep
@@ -170,6 +180,7 @@ tool_harness_test(
     data = [
         ".github/scripts/check-private-names.sh",
         ".github/scripts/check-private-names-test-lib.sh",
+        "//bazel/sh:harness.sh",
         "//bazel/sh:test-lib.sh",
     ],
     tools = ["git"],
