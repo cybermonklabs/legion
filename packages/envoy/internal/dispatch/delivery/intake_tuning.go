@@ -77,6 +77,16 @@ func WithTakeDeadline(deadline clock.Deadline) IntakeOption {
 	return func(tuning *intakeTuning) { tuning.takeDeadline = deadline }
 }
 
+// WithMergedHeadClock sets the clock that the merged-head reader's settler key scan, bounded by
+// cistore.RecordWait, runs on: clock.Real() unless a test gives one, and when c is nil.
+func WithMergedHeadClock(c clock.Clock) IntakeOption {
+	return func(tuning *intakeTuning) {
+		if c != nil {
+			tuning.mergedHeadClock = c
+		}
+	}
+}
+
 // ShortTestIntakeRenewal is the renewal and check period used with WithShortTestHolds.
 const ShortTestIntakeRenewal = intakeHoldRenew / 2
 

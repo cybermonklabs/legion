@@ -552,13 +552,26 @@ func TestAWatchOnlyReplicaDoesNotBlockAKeyedReplicaFromDelivery(t *testing.T) {
 	}
 }
 
+type recordWaitOn struct {
+	clock.Clock
+	waits *clocktest.Fake
+	armed atomic.Bool
+}
+
+func (c *recordWaitOn) WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	if d == cistore.RecordWait && c.armed.CompareAndSwap(false, true) {
+		return c.waits.WithTimeout(ctx, d)
+	}
+	return c.Clock.WithTimeout(ctx, d)
+}
+
 func TestARecordWriteWhoseAnswerIsLostAfterItLandedIsWrittenOnce(t *testing.T) {
 	t.Parallel()
 	hold := testnats.StartReplyHold(t, testnats.URL(t))
 	r := newRecordWatchRig(t, hold.URL())
 	start := time.Now()
 	waits := clocktest.New(start)
-	r.openBucket(cistore.WithClock(waits))
+	r.openBucket(cistore.WithClock(&recordWaitOn{Clock: clocktest.TimeoutsAtGiveUp(t, clock.Real()), waits: waits}))
 	key := watchKey(watchedPull, watchH1)
 	ctx := testnats.Context(t)
 	watcher, err := r.bucket().Watch(ctx, key, jetstream.UpdatesOnly())

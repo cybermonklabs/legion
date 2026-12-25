@@ -392,7 +392,7 @@ func TestAMergeReplayRepairsTheWriteThatOwedIt(t *testing.T) {
 					t.Errorf("the merge was not stored while the %s write failed", tc.table)
 				}
 			}
-			pass := NewReconcile(rig.pool, github, events.NewBroker(), NewAttributor()).ReadMergedHeadCI(newMergedHeadRecords(client, clocktest.TimeoutsAtGiveUp(t, clock.Real())))
+			pass := NewReconcile(rig.pool, github, events.NewBroker(), NewAttributor()).ReadMergedHeadCI(newMergedHeadRecords(client, tuningFor(t).mergedHeadClock))
 			pass.runOnce(rig.ctx)
 			if !owed() {
 				t.Error("replay cleared the envelope while its write still failed")
@@ -454,7 +454,7 @@ func TestASavedMergeGetsItsTimelineRowWhileItsHeadOrCIWriteFails(t *testing.T) {
 			}
 			guid := testID(t)
 			oweEnvelope(t, rig.ctx, rig.pool, guid, fmt.Sprintf("notifications.github.acme.tools.pr.%d", number), string(raw), "")
-			NewReconcile(rig.pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).ReadMergedHeadCI(newMergedHeadRecords(client, clocktest.TimeoutsAtGiveUp(t, clock.Real()))).runOnce(rig.ctx)
+			NewReconcile(rig.pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).ReadMergedHeadCI(newMergedHeadRecords(client, tuningFor(t).mergedHeadClock)).runOnce(rig.ctx)
 			var stored bool
 			var attempts int64
 			if err := rig.pool.QueryRow(rig.ctx, `select
