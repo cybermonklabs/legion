@@ -782,9 +782,6 @@ _FULL_MARGIN_MEMORY = [
 # keep
 _MEMORY_HISTORY = ["TestAStoredHistoryCostsAColdReadOnlyTheDocumentItLeaves"]
 
-# The tests of dispatch_test's //go:build multiprocess files, in its build with that tag. It takes
-# dispatch_test's declared binaries (its env), the fleet's stamped builds among them, and the
-# Postgres its services start, in the sandbox.
 # keep
 _MEMORY_DECODE_CAP = ["TestVersionsPastTheDecodeCapRebuildTheDocument"]
 
