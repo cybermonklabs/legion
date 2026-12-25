@@ -1406,15 +1406,24 @@ Each object is written once: it is created on the condition that no object of it
 | A5 | started | the pod is killed (memory, the deadline, a lost node) | no end object; once the Job's conditions read `Complete` or `Failed`, the judge reads the attempt as killed, which fails the check |
 | A6 | killed or failed | the Job retries the pod | a second attempt under a new pod UID; the judge reads the newest attempt and names each earlier one |
 | A7 | started | the deadline is 300 seconds away | the driver starts no further observer preparation, build, setup, command or phase, ends the one running, runs the same finalization inside that reserve and writes `results.json` with `status: cut_short`, which fails the check |
+| A8 | started | a load run writes no event part for 10 minutes ("The progress watch") | the driver ends the run at once, runs the same finalization and writes `failed.json` with `status: failed` and the `workload` failure `no progress for 10m0s`; its driver exits non-zero, as at every failed attempt |
 
 `complete` says that the attempt ran and stored its evidence; the judge decides each clause.
 Every status but `complete` lists its reasons in `failures`, each with a `kind` and a `detail`.
 Every load record in `results.json` keeps all load sections.
 An unobserved cluster is `null`.
-The schema permits that only for `cut_short` or `incomplete` with `load_offered: false`.
+The schema permits that only for `cut_short`, `incomplete` or `failed` with `load_offered: false`.
 Preparation retains each server or stream it observed before a cut or failure.
 A collection is empty only when no work of its kind began.
 Records that completed or offered load retain the strict observed-cluster schema.
+
+### The progress watch
+
+A load run's progress watch (`watchProgress`) ends the run once it has written no event part for 10 minutes (`progressBound`): no process sample, no progress event and no other event ("Event parts").
+It ends the run at once, failed, with the reason `no progress for 10m0s` (row A8), so the Job runs the run's next attempt as for any failed attempt, and `envoy-job launch` reads no complete Job of an attempt the watch ended.
+Outside its schedule, whose sampler writes a process sample each 10 seconds, a step writes a progress event (kind `progress`, `StepProgress`) each 30 seconds in which it finished an operation (`reportProgress`), so a step that finishes one a minute writes one a minute at least.
+Each holds the step's phase and index, its stage (`preparing`, `settling` or `recording`), the sessions it starts or carries before its clock and how many it has (`sessions`, `sessions_started`), the sessions it stops before its clock and how many it has (`stops`, `sessions_stopped`), and how many operations it has finished (`operations`): each such start, carry and stop, and each poll of a wait.
+None of a step's reads that reports nothing lasts past 5 minutes, a native step's read of its stored kinds the longest, so the watch ends no run that progresses.
 
 ### Finalization
 

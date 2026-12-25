@@ -660,9 +660,10 @@ func TestSerializedLoadRecordsIncludeAbsentSections(t *testing.T) {
 }
 
 // A load record's cluster is null only where its attempt observed no cluster. The schema takes a
-// null cluster in a cut_short or incomplete record that offered no load, and refuses it in a
-// complete record and in one that offered load. Each row's record with its observed cluster is
-// taken, so the null cluster alone decides a refusal. A record without its cluster is refused.
+// null cluster in a cut_short, incomplete or failed record that offered no load, as one whose
+// progress watch ended it before its cluster answered, and refuses it in a complete record and in
+// one that offered load. Each row's record with its observed cluster is taken, so the null cluster
+// alone decides a refusal. A record without its cluster is refused.
 func TestTheSchemaTakesANullClusterOnlyFromARecordThatObservedNone(t *testing.T) {
 	t.Parallel()
 	record := func(t *testing.T, run, status string, offered bool, cluster json.RawMessage) memoryStore {
@@ -671,8 +672,8 @@ func TestTheSchemaTakesANullClusterOnlyFromARecordThatObservedNone(t *testing.T)
 		rec := startedRecorder(t, store, run, "pod-1", time.Now().UTC(), ExecutorLoad)
 		sections := loadTestSections(t)
 		sections.Cluster = cluster
-		cfg := FinalizeConfig{Load: &sections, LoadOffered: offered, CutShort: status == StatusCutShort}
-		if status == StatusIncomplete {
+		cfg := FinalizeConfig{Load: &sections, LoadOffered: offered, CutShort: status == StatusCutShort, Failed: status == StatusFailed}
+		if status == StatusIncomplete || status == StatusFailed {
 			cfg.Failures = []FailureRecord{{Kind: "workload", Detail: "the workload stopped before completion"}}
 		}
 		end, _, err := rec.FinalizeAndPublish(context.Background(), cfg)
@@ -689,19 +690,25 @@ func TestTheSchemaTakesANullClusterOnlyFromARecordThatObservedNone(t *testing.T)
 	}{
 		{"cut-short-without-load", StatusCutShort, false, true},
 		{"incomplete-without-load", StatusIncomplete, false, true},
+		{"failed-without-load", StatusFailed, false, true},
 		{"complete-without-load", StatusComplete, false, false},
 		{"complete-with-load", StatusComplete, true, false},
 		{"cut-short-with-load", StatusCutShort, true, false},
 		{"incomplete-with-load", StatusIncomplete, true, false},
+		{"failed-with-load", StatusFailed, true, false},
 	} {
 		t.Run(row.run, func(t *testing.T) {
 			t.Parallel()
+			object := resultsObject
+			if row.status == StatusFailed {
+				object = failedObject
+			}
 			observed := record(t, row.run+"-observed", row.status, row.offered, loadTestSections(t).Cluster)
-			if err := storedRecordSchemaError(t, observed, resultsObject); err != nil {
+			if err := storedRecordSchemaError(t, observed, object); err != nil {
 				t.Fatalf("the record with its observed cluster is refused: %v", err)
 			}
 			null := record(t, row.run+"-null", row.status, row.offered, json.RawMessage("null"))
-			switch err := storedRecordSchemaError(t, null, resultsObject); {
+			switch err := storedRecordSchemaError(t, null, object); {
 			case row.takes && err != nil:
 				t.Fatalf("a %s record with load_offered %t and a null cluster is refused: %v", row.status, row.offered, err)
 			case !row.takes && err == nil:
