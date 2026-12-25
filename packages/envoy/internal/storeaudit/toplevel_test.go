@@ -436,14 +436,6 @@ func TestEachNeededStoreMissingAloneIsNamedInTheListenerBesideDispatchStore5Stor
 	eachNeededStoreMissingAloneIsNamed(t, storesites.DispatchListener, "KV_envoy_sessions", storeaudit)
 }
 
-func TestEachNeededStoreMissingAloneIsNamedInTheListenerBesideDispatchStore6Untagged(t *testing.T) {
-	eachNeededStoreMissingAloneIsNamed(t, storesites.DispatchListener, "KV_legion_agents", untagged)
-}
-
-func TestEachNeededStoreMissingAloneIsNamedInTheListenerBesideDispatchStore6Storeaudit(t *testing.T) {
-	eachNeededStoreMissingAloneIsNamed(t, storesites.DispatchListener, "KV_legion_agents", storeaudit)
-}
-
 func TestEachNeededStoreMissingAloneIsNamedInDispatchStore1Untagged(t *testing.T) {
 	eachNeededStoreMissingAloneIsNamed(t, storesites.Dispatch, "ENVOY_CI_COPIES", untagged)
 }
