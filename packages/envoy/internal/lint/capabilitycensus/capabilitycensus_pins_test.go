@@ -14,10 +14,7 @@ import (
 
 func editedTree(t *testing.T, tree, file, from, to string) string {
 	t.Helper()
-	dir := t.TempDir()
-	if err := os.CopyFS(dir, os.DirFS(filepath.Join(analysistest.TestData(), tree))); err != nil {
-		t.Fatal(err)
-	}
+	dir := copiedTree(t, filepath.Join(analysistest.TestData(), tree))
 	path := filepath.Join(dir, "src", "github.com", "sjawhar", "envoy", filepath.FromSlash(file))
 	text, err := os.ReadFile(path)
 	if err != nil {
@@ -79,17 +76,48 @@ func TestAnEditOfAPackageLevelQueryBeneathAWriterReadsEntryMovesItsBeneathPin(t 
 func TestAReadBeneathADepsFieldMainFillsWithACallsResultIsPinned(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name, store string
-		unfollowed  bool
+		name, store, extra string
+		unfollowed         bool
 	}{
 		{name: "calls-result", store: "options.Made = madeBy()"},
 		{name: "unread-main-store", store: `options.Made = madeBy()
 	func(value any) { options.Made, _ = value.(func() string) }(nil)`, unfollowed: true},
+		{name: "unread-copied-served-store", store: `options.Made = madeBy()
+	options.Made = served.AnyWiring(nil).Later`, extra: `package served
+
+func AnyWiring(value any) Wiring {
+	var wiring Wiring
+	wiring.Later, _ = value.(func() string)
+	return wiring
+}
+`, unfollowed: true},
+		{name: "unread-served-store", store: `options.Made = madeBy()
+	_ = served.AnyOptions(nil)`, extra: `package served
+
+func AnyOptions(value any) Options {
+	var options Options
+	options.Made, _ = value.(func() string)
+	return options
+}
+`, unfollowed: true},
+		{name: "unread-served-parameter", store: `options.Made = madeBy()
+	_ = served.WithMade(madeBy())`, extra: `package served
+
+func WithMade(made func() string) Options {
+	return Options{Made: made}
+}
+`, unfollowed: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			dir := filepath.Join(analysistest.TestData(), "forwards")
 			if row.unfollowed {
 				dir = editedTree(t, "forwards", "cmd/dispatch/main.go", "options.Made = madeBy()", row.store)
+			}
+			if row.extra != "" {
+				path := filepath.Join(dir, "src", "github.com", "sjawhar", "envoy", "internal", "dispatch", "served", "z_pins.go")
+				if err := os.WriteFile(path, []byte(row.extra), 0o644); err != nil {
+					t.Fatal(err)
+				}
 			}
 			wired := forwarded
 			wired.DepsFields = map[string]string{endpointToken: forwarded.DepsFields[endpointToken], "served.Options.Made": "main sets what madeBy answers"}
