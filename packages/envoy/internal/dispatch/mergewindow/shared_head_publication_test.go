@@ -1,0 +1,555 @@
+package mergewindow_test
+
+import (
+	"fmt"
+	"reflect"
+	"runtime"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/sjawhar/envoy/checknames"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+)
+
+// The shared-head table: every combination of the window's inputs at one head that two pull
+// requests share. Each combination is evaluated twice, published (Evaluate) and judged
+// (EvaluateJudged, which leaves out render's publication of a base-settled run), and the rule
+// holds in each: the admissions are the judged ones, and each pull request's published verdict is
+// its judged one, but where it is judged Not judged and its own run is base-settled, which is
+// published as a conflict with main.
+//
+// The head hU is the upper layer of stack 5 (#6 below, #1 at hU) and either the upper layer of
+// stack 8 (#7 below, #4 at hU) or #4 alone on main (sib=single). #1 and #6 are at rank 20; #4
+// and #7 at rank 40 (a non-top sibling) or 20 (tied). #9, at rank 5, conflicts with nothing;
+// every layer asks about it, so its answer carries a member's conflict with main. Peer #3 can
+// conflict with #6's change (so with #1's landing), peer #10 with #7's change, or with #4's own
+// where #4 is alone. #11 is a queue entry with no recorded head. #20 takes one place of a queue
+// cap of three (room) or of one (full).
+
+type stLanding int
+
+const (
+	landClean stLanding = iota // the member's landing does not conflict with main
+	landUpper                  // the shared commit's change on the member's lower layer conflicts with main
+	landLower                  // the member's lower layer's change conflicts with main
+)
+
+var stLandingNames = []string{"clean", "upper-conflicts", "lower-conflicts"}
+
+type stHolder int
+
+const (
+	holdNone   stHolder = iota // the member's peer conflicts with nothing
+	holdAbove                  // the peer, read above the member, conflicts with its lower layer
+	holdBelow                  // the peer, read below the member, conflicts with its lower layer
+	holdUnread                 // the peer, whose rank is owed, conflicts with its lower layer
+)
+
+var stHolderNames = []string{"none", "decided-above", "decided-below", "unread-peer"}
+
+type stOwn int
+
+const (
+	ownNone      stOwn = iota
+	ownRank            // its own delivery rank owed
+	ownReadiness       // its own checks not read
+	ownStale           // its stack not up to date at the shared commit
+	ownStrict          // its queue place not read, under strict head checks
+)
+
+var stOwnNames = []string{"none", "rank", "readiness", "stale-stack", "strict-queue"}
+
+type stNoHead int
+
+const (
+	noHeadNone stNoHead = iota
+	noHeadQueued
+	noHeadQueueUnread
+)
+
+var stNoHeadNames = []string{"none", "queued-no-head", "queue-unread-no-head"}
+
+type stCap int
+
+const (
+	capNone stCap = iota // no queue cap
+	capRoom              // a cap of three, one place taken by #20
+	capFull              // a cap of one, taken by #20
+)
+
+var stCapNames = []string{"no-cap", "cap-room", "cap-full"}
+
+type stMember struct {
+	landing stLanding
+	holder  stHolder
+	own     stOwn
+}
+
+func (m stMember) String() string {
+	return stLandingNames[m.landing] + "/" + stHolderNames[m.holder] + "/" + stOwnNames[m.own]
+}
+
+// stCase is one combination. sibSingle makes #4 a pull request directly on main at hU, with no
+// stack and no #7, in place of the upper layer of stack 8.
+type stCase struct {
+	tie       bool
+	queueCap  stCap
+	noHead    stNoHead
+	sibSingle bool
+	top, sib  stMember
+}
+
+func (c stCase) key() string {
+	order := "sib-below"
+	if c.tie {
+		order = "tied"
+	}
+	shape := "sib=stacked"
+	if c.sibSingle {
+		shape = "sib=single"
+	}
+	return strings.Join([]string{order, stCapNames[c.queueCap], "nohead=" + stNoHeadNames[c.noHead], shape, "#1=" + c.top.String(), "#4=" + c.sib.String()}, " ")
+}
+
+// baseSettled is whether the run of pull request number conflicts with main with no fact of its
+// own unread, from the combination's inputs alone: #1 and #4 where their landing conflicts and no
+// fact of their own is unread, #6 and #7 where their own change conflicts. No other pull request
+// conflicts with main, and the worker answers every question but a stale landing's.
+func (c stCase) baseSettled(number int) bool {
+	switch number {
+	case 1:
+		return c.top.landing != landClean && c.top.own == ownNone
+	case 4:
+		return c.sib.landing != landClean && c.sib.own == ownNone
+	case 6:
+		return c.top.landing == landLower
+	case 7:
+		return !c.sibSingle && c.sib.landing == landLower
+	}
+	return false
+}
+
+// stRole is one member's numbers: itself at hU, its lower layer (0 for none), its peer, its
+// stack, and the places of its own rank and its peer's ranks.
+type stRole struct {
+	number, lower, peer, stack int
+	place, above, below, none  int
+	member                     stMember
+}
+
+func stOwed(n int) mergewindow.DeliveryRank {
+	return mergewindow.DeliveryRank{Unread: fmt.Sprintf("the Dispatch issue of #%d", n), LinkUnread: true}
+}
+
+// stRealized is whether the window asked about each input of a member, so its answer could carry
+// it: its conflict with main (base), its stale stack (stale) and its peer's conflict (edge).
+type stRealized struct {
+	base, stale, edge bool
+}
+
+func stBuild(c stCase) (mergewindow.Snapshot, mergewindow.Answers, [2]stRealized) {
+	sibPlace := 40
+	if c.tie {
+		sibPlace = 20
+	}
+	roles := [2]stRole{
+		{number: 1, lower: 6, peer: 3, stack: 5, place: 20, above: 10, below: 60, none: 70, member: c.top},
+		{number: 4, lower: 7, peer: 10, stack: 8, place: sibPlace, above: 12, below: 62, none: 72, member: c.sib},
+	}
+	if c.sibSingle {
+		roles[1].lower, roles[1].stack = 0, 0
+	}
+	var prs []mergewindow.PullRequest
+	var edges []edge
+	strict := false
+	for _, r := range roles {
+		upper := pull(r.number, issueAt("ACME", r.place), atHead("hU"))
+		if r.lower != 0 {
+			prs = append(prs, pull(r.lower, issueAt("ACME", r.place), layerOf(r.stack, "main")))
+			layerOf(r.stack, fmt.Sprintf("b%d", r.lower))(&upper)
+		}
+		switch r.member.own {
+		case ownRank:
+			upper.Rank = stOwed(r.number)
+		case ownReadiness:
+			upper.Unread = []string{mergewindow.UnreadChecks}
+		case ownStrict:
+			upper.Unread = []string{mergewindow.UnreadQueue}
+			strict = true
+		}
+		prs = append(prs, upper)
+		var peerRank mergewindow.DeliveryRank
+		switch r.member.holder {
+		case holdNone:
+			peerRank = issueAt("ACME", r.none)
+		case holdAbove:
+			peerRank = issueAt("ACME", r.above)
+		case holdBelow:
+			peerRank = issueAt("ACME", r.below)
+		case holdUnread:
+			peerRank = stOwed(r.peer)
+		}
+		prs = append(prs, pull(r.peer, peerRank))
+		if r.member.holder != holdNone && r.lower != 0 {
+			edges = append(edges, edge{headOf(r.lower), headOf(r.peer)})
+		}
+	}
+	prs = append(prs, pull(9, issueAt("ACME", 5)))
+	switch c.noHead {
+	case noHeadQueued:
+		prs = append(prs, pull(11, issueAt("ACME", 45), queued, func(p *mergewindow.PullRequest) {
+			p.Head, p.FactsHead, p.ChecksHead = "", "", ""
+		}))
+	case noHeadQueueUnread:
+		prs = append(prs, pull(11, issueAt("ACME", 45), func(p *mergewindow.PullRequest) {
+			p.Approvals = nil
+			p.Unread = []string{mergewindow.UnreadQueue}
+			p.Head, p.FactsHead, p.ChecksHead = "", "", ""
+		}))
+	}
+	s := window(prs...)
+	if c.queueCap != capNone {
+		s.PullRequests = append(s.PullRequests, queuedPulls(20)...)
+		s.RequiredChecks = append(s.RequiredChecks, checknames.MergeWindowCheck)
+		s.QueueCap, s.Queue = 1, inQueue(20)
+		if c.queueCap == capRoom {
+			s.QueueCap = 3
+		}
+		if c.noHead == noHeadQueued {
+			s.Queue = append(s.Queue, mergewindow.QueueEntry{Number: 11, Position: 2})
+		}
+	}
+	if strict {
+		s.BotHeadChecks = true
+		for k := range s.PullRequests {
+			p := &s.PullRequests[k]
+			if !slices.Contains(p.Unread, mergewindow.UnreadQueue) {
+				p.SuccessfulChecks = []string{"ci-ok"}
+			}
+		}
+	}
+	a := answer(s, edges...)
+	var realized [2]stRealized
+	for key, given := range a {
+		for k, r := range roles {
+			below, lower := "", ""
+			if r.lower != 0 {
+				below, lower = headOf(r.lower), headOf(r.lower)
+			}
+			atUpper := key.Below == below && key.Head == "hU"
+			if r.member.holder != holdNone && key.Protected == headOf(r.peer) {
+				switch {
+				case r.lower != 0 && key.Head == lower:
+					realized[k].edge = true
+				case r.lower == 0 && atUpper:
+					// One layer at hU: its edge is named by the whole key, since the top's upper
+					// layer asks about the same head and protected commit.
+					given.Verdict, given.Files = conflicts.VerdictConflict, []string{"s.txt"}
+					realized[k].edge = true
+				}
+			}
+			if r.member.own == ownStale && r.lower != 0 && atUpper {
+				given.Verdict, given.Files, given.Error = conflicts.VerdictError, []string{}, conflicts.StackNotUpToDatePrefix+" below is not an ancestor of head"
+				realized[k].stale = true
+			}
+			if key.Protected != headOf(9) {
+				continue
+			}
+			if r.member.landing == landUpper && atUpper || r.member.landing == landLower && r.lower != 0 && key.Below == "" && key.Head == lower {
+				given.Verdict, given.Files = conflicts.VerdictChangeConflictsBase, []string{"m.txt"}
+				realized[k].base = true
+			}
+		}
+		a[key] = given
+	}
+	return s, a, realized
+}
+
+var stKindNames = map[mergewindow.VerdictKind]string{
+	mergewindow.Free:              "Free",
+	mergewindow.Queued:            "Queued",
+	mergewindow.ConflictsWithBase: "ConflictsWithBase",
+	mergewindow.MergeGroup:        "MergeGroup",
+	mergewindow.Held:              "Held",
+	mergewindow.NotJudged:         "NotJudged",
+	mergewindow.GivesWay:          "GivesWay",
+	mergewindow.WaitsForCap:       "WaitsForCap",
+	mergewindow.WaitsForLayer:     "WaitsForLayer",
+}
+
+func stKind(k mergewindow.VerdictKind) string {
+	if name, ok := stKindNames[k]; ok {
+		return name
+	}
+	return fmt.Sprintf("kind%d", k)
+}
+
+func stVerdict(v mergewindow.PullRequestVerdict) string {
+	text := stKind(v.Kind)
+	if len(v.Holders) > 0 {
+		var hs []string
+		for _, h := range v.Holders {
+			hs = append(hs, fmt.Sprintf("#%d@#%d", h.Number, h.Layer))
+		}
+		text += "[" + strings.Join(hs, ",") + "]"
+	}
+	if len(v.Unread) > 0 {
+		text += "{" + strings.Join(v.Unread, ";") + "}"
+	}
+	return text
+}
+
+func stAdmissions(as []mergewindow.Admission) string {
+	var out []string
+	for _, a := range as {
+		out = append(out, fmt.Sprintf("#%d@%s:%s", a.Number, a.Head, stKind(a.Kind)))
+	}
+	return "[" + strings.Join(out, " ") + "]"
+}
+
+// stOutcome is one combination checked against the rule: where its admissions differ, each
+// member whose published verdict departs from its judged one other than by the rule, each
+// base-settled member left Not judged, whether a pull request is published or admitted Free that
+// was not judged so, and counts of what render published.
+type stOutcome struct {
+	key        string
+	realized   [2]stRealized
+	v1, v4     string
+	admissions string
+	violations []string
+	missed     []string
+	newlyFree  bool
+	// published counts members judged Not judged and published as a conflict with main, and
+	// unsettled those judged Not judged whose run is not base-settled.
+	published, unsettled int
+}
+
+func stCheck(c stCase) stOutcome {
+	s, a, realized := stBuild(c)
+	published := mergewindow.Evaluate(s, a)
+	s, a, _ = stBuild(c)
+	judged := mergewindow.EvaluateJudged(s, a)
+	o := stOutcome{key: c.key(), realized: realized, v1: "absent", v4: "absent"}
+	if !reflect.DeepEqual(published.Admissions, judged.Admissions) {
+		o.admissions = fmt.Sprintf("published %s, judged %s", stAdmissions(published.Admissions), stAdmissions(judged.Admissions))
+		for _, p := range published.Admissions {
+			if p.Kind == mergewindow.Free && !slices.ContainsFunc(judged.Admissions, func(j mergewindow.Admission) bool {
+				return j.Number == p.Number && j.Kind == mergewindow.Free
+			}) {
+				o.newlyFree = true
+			}
+		}
+	}
+	if len(published.Heads) != len(judged.Heads) {
+		o.violations = append(o.violations, fmt.Sprintf("%d heads published, %d judged", len(published.Heads), len(judged.Heads)))
+		return o
+	}
+	for h, ph := range published.Heads {
+		jh := judged.Heads[h]
+		if ph.Head != jh.Head || ph.Kept != jh.Kept || len(ph.PullRequests) != len(jh.PullRequests) {
+			o.violations = append(o.violations, fmt.Sprintf("head %s (kept %t, %d pull requests) published as %s (kept %t, %d)",
+				jh.Head, jh.Kept, len(jh.PullRequests), ph.Head, ph.Kept, len(ph.PullRequests)))
+			continue
+		}
+		for k, p := range ph.PullRequests {
+			j := jh.PullRequests[k]
+			if jh.Head == "hU" && j.Number == 1 {
+				o.v1 = stVerdict(j)
+			}
+			if jh.Head == "hU" && j.Number == 4 {
+				o.v4 = stVerdict(j)
+			}
+			settled := c.baseSettled(j.Number)
+			if j.Kind == mergewindow.NotJudged && !settled {
+				o.unsettled++
+			}
+			switch {
+			case p.Number != j.Number:
+				o.violations = append(o.violations, fmt.Sprintf("at %s #%d published in the place of #%d", jh.Head, p.Number, j.Number))
+			case j.Kind == mergewindow.NotJudged && p.Kind == mergewindow.ConflictsWithBase && settled:
+				o.published++
+			case !reflect.DeepEqual(p, j):
+				o.violations = append(o.violations, fmt.Sprintf("#%d at %s published %s, judged %s, base-settled %t",
+					j.Number, jh.Head, stVerdict(p), stVerdict(j), settled))
+				if p.Kind == mergewindow.Free && j.Kind != mergewindow.Free {
+					o.newlyFree = true
+				}
+			case j.Kind == mergewindow.NotJudged && settled:
+				o.missed = append(o.missed, fmt.Sprintf("#%d at %s", j.Number, jh.Head))
+			}
+		}
+	}
+	return o
+}
+
+// stRequireRule checks the rule in every combination under queueCap, and that the fixture asked
+// the window about each input it varies.
+func stRequireRule(t *testing.T, queueCap stCap) {
+	t.Helper()
+	members := make([]stMember, 0, 60)
+	for landing := landClean; landing <= landLower; landing++ {
+		for holder := holdNone; holder <= holdUnread; holder++ {
+			for own := ownNone; own <= ownStrict; own++ {
+				if landing == landUpper && own == ownStale {
+					// The worker answers no question of a stale landing, so that landing cannot
+					// also be found to conflict with main; a stale member's conflict is its lower layer's.
+					continue
+				}
+				members = append(members, stMember{landing, holder, own})
+			}
+		}
+	}
+	var cases []stCase
+	for _, tie := range []bool{false, true} {
+		for noHead := noHeadNone; noHead <= noHeadQueueUnread; noHead++ {
+			for _, top := range members {
+				for _, sib := range members {
+					cases = append(cases, stCase{tie: tie, queueCap: queueCap, noHead: noHead, top: top, sib: sib})
+					if sib.landing != landLower && sib.own != ownStale {
+						// A pull request of one layer has no lower layer and no stack to be stale.
+						cases = append(cases, stCase{tie: tie, queueCap: queueCap, noHead: noHead, sibSingle: true, top: top, sib: sib})
+					}
+				}
+			}
+		}
+	}
+	outcomes := make([]stOutcome, len(cases))
+	var wg sync.WaitGroup
+	next := make(chan int)
+	for range runtime.GOMAXPROCS(0) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for k := range next {
+				outcomes[k] = stCheck(cases[k])
+			}
+		}()
+	}
+	for k := range cases {
+		next <- k
+	}
+	close(next)
+	wg.Wait()
+
+	var blind, admissions, newlyFree, violations, missed []string
+	published, unsettled := 0, 0
+	for k, c := range cases {
+		o := outcomes[k]
+		for m, member := range []stMember{c.top, c.sib} {
+			got := o.realized[m]
+			if member.landing != landClean && !got.base || member.own == ownStale && !got.stale ||
+				(member.holder == holdAbove || member.holder == holdUnread) && !got.edge {
+				blind = append(blind, fmt.Sprintf("%s: member %d realized %+v", o.key, m, got))
+			}
+		}
+		if o.admissions != "" {
+			admissions = append(admissions, o.key+": "+o.admissions)
+		}
+		if o.newlyFree {
+			newlyFree = append(newlyFree, o.key)
+		}
+		for _, v := range o.violations {
+			violations = append(violations, o.key+": "+v)
+		}
+		for _, v := range o.missed {
+			missed = append(missed, o.key+": "+v)
+		}
+		published += o.published
+		unsettled += o.unsettled
+	}
+	first := func(list []string) string {
+		if len(list) == 0 {
+			return ""
+		}
+		return "; first: " + strings.Join(list[:min(3, len(list))], " | ")
+	}
+	if len(blind) > 0 {
+		t.Errorf("%d combinations whose inputs the window never asked about%s", len(blind), first(blind))
+	}
+	if len(newlyFree) > 0 {
+		t.Errorf("%d combinations publish or admit Free a pull request not judged Free%s", len(newlyFree), first(newlyFree))
+	}
+	if len(admissions) > 0 {
+		t.Errorf("%d combinations whose published admissions are not the judged ones%s", len(admissions), first(admissions))
+	}
+	if len(violations) > 0 {
+		t.Errorf("%d pull requests whose published verdict is not the judged one, and not Not judged published as a conflict with main of a base-settled run%s", len(violations), first(violations))
+	}
+	if len(missed) > 0 {
+		t.Errorf("%d base-settled pull requests judged Not judged and published so%s", len(missed), first(missed))
+	}
+	// Controls: render published some base-settled run in these combinations, and some run judged
+	// Not judged is not base-settled, so publishing every Not judged one would break the rule.
+	if published == 0 || unsettled == 0 {
+		t.Errorf("%d members published as a conflict with main, %d judged Not judged and not base-settled; want some of each", published, unsettled)
+	}
+	t.Logf("%d combinations under %s: %d members judged Not judged and published as a conflict with main, %d judged Not judged and not base-settled",
+		len(cases), stCapNames[queueCap], published, unsettled)
+	if queueCap != capNone {
+		return
+	}
+	byKey := make(map[string]stOutcome, len(outcomes))
+	for _, o := range outcomes {
+		byKey[o.key] = o
+	}
+	plain := stMember{}
+	for _, check := range []struct {
+		name string
+		c    stCase
+		ok   func(stOutcome) bool
+	}{
+		{"a decided peer above #1 holds the head, and #4 shows it", stCase{top: stMember{holder: holdAbove}, sib: plain},
+			func(o stOutcome) bool { return strings.HasPrefix(o.v1, "Held[#3") && strings.HasPrefix(o.v4, "Held[#3") }},
+		{"a decided peer above #4 alone, below a free top, gives #4 the top's Free", stCase{top: plain, sib: stMember{holder: holdAbove}},
+			func(o stOutcome) bool { return o.v1 == "Free" && o.v4 == "Free" }},
+		{"tied tops: the head is held only when every tied top is held", stCase{tie: true, top: stMember{holder: holdAbove}, sib: plain},
+			func(o stOutcome) bool { return o.v4 == "Free" }},
+		{"#1's stale stack is named", stCase{top: stMember{own: ownStale}, sib: plain},
+			func(o stOutcome) bool { return strings.Contains(o.v1, "the stack of #1, not up to date") }},
+		{"the entry with no head is named", stCase{noHead: noHeadQueued, top: plain, sib: plain},
+			func(o stOutcome) bool { return strings.Contains(o.v1, "the state of #11") }},
+		{"#1's base conflict with everything read", stCase{top: stMember{landing: landUpper}, sib: stMember{landing: landUpper}},
+			func(o stOutcome) bool { return o.v1 == "ConflictsWithBase" && o.v4 == "ConflictsWithBase" }},
+	} {
+		if o := byKey[check.c.key()]; !check.ok(o) {
+			t.Errorf("canonical row %q (%s): judged #1 %s, #4 %s", check.name, check.c.key(), o.v1, o.v4)
+		}
+	}
+	// Each own fact and each peer fact shows in some member's judged verdict: a fixture that never
+	// realized one would show none of it.
+	for _, marker := range []string{
+		"the stack of #1, not up to date", "the stack of #4, not up to date", "the queue of #1", "the queue of #4",
+		"the Dispatch issue of #1", "the Dispatch issue of #4", "the checks of #1", "the checks of #4",
+		"the Dispatch issue of #3", "the Dispatch issue of #10", "the state of #11", "Held[#3", "Held[#10@#7", "Held[#10@#4",
+	} {
+		if !slices.ContainsFunc(outcomes, func(o stOutcome) bool { return strings.Contains(o.v1, marker) || strings.Contains(o.v4, marker) }) {
+			t.Errorf("no combination shows %q", marker)
+		}
+	}
+}
+
+// TestPublishingABaseSettledRunChangesNoJudgementWithoutACap: with no queue cap, in every
+// combination at a shared head the admissions are the judged ones, and each pull request is
+// published as judged but where it is judged Not judged and its own run conflicts with main with
+// no fact of its own unread, which is published as a conflict with main.
+func TestPublishingABaseSettledRunChangesNoJudgementWithoutACap(t *testing.T) {
+	t.Parallel()
+	stRequireRule(t, capNone)
+}
+
+// TestPublishingABaseSettledRunChangesNoJudgementUnderACapWithRoom: the same rule under a queue
+// cap with places free.
+func TestPublishingABaseSettledRunChangesNoJudgementUnderACapWithRoom(t *testing.T) {
+	t.Parallel()
+	stRequireRule(t, capRoom)
+}
+
+// TestPublishingABaseSettledRunChangesNoJudgementUnderAFullCap: the same rule under a full queue
+// cap.
+func TestPublishingABaseSettledRunChangesNoJudgementUnderAFullCap(t *testing.T) {
+	t.Parallel()
+	stRequireRule(t, capFull)
+}

@@ -297,7 +297,7 @@ func TestStagedConflictWaitRequiresNoKnownSharedHeadBlock(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			w := &window{prs: []PullRequest{{Number: 1, Head: head}, {Number: 2, Head: head}, {Number: 3, Head: "holder"}}}
-			lower := judgement{kind: NotJudged, unread: facts{kinds: unreadConflict}, ownFacts: ownSubjectUnread, unanswered: true, conflictReadOnly: true}
+			lower := judgement{kind: NotJudged, unread: facts{kinds: unreadConflict}, subjectUnread: true, unanswered: true, conflictReadOnly: true}
 			got := w.combineHead(head, []int{0, 1}, []judgement{row.top, lower}, []int{0}).judged[1]
 			if got.kind != NotJudged || got.conflictReadOnly != row.wait {
 				t.Fatalf("lower member: kind %v, conflict read pending %t; want not judged, pending %t", got.kind, got.conflictReadOnly, row.wait)

@@ -536,8 +536,8 @@ The check omits the advice when it names the pull request only as another pull r
 A pull request that is not in the merge queue also waits while its merge would add a conflict to an entry that a queue read found in the queue at its head and that lands on the default branch, whatever that entry's rank, until that entry leaves the queue, and the check names that entry as the holder: the queue lands the entry first, so the pull request could not merge before it, and GitHub would only take it out of the queue later for the conflict.
 The window asks the worker that question, at any rank, of each queue entry and of each pull request whose queue place it has not read, where that pull request may land on the default branch: its trunk is the default branch or was not read.
 The queue read records the head it found each entry at, and where that head differs from the pull request's head and is not the head of the asking pull request or of the layer asked about, the window asks about both heads.
-A conflict with either, or a question with no answer, about such a pull request whose queue place was not read gives no new success, unless, for a conflict, the worker found the asking pull request's landing to conflict with the default branch.
-An entry with no head commit that may land on the default branch gives no new success to any pull request outside its stack, unless the worker found that pull request's landing to conflict with the default branch.
+A conflict with either, or a question with no answer, about such a pull request whose queue place was not read gives no new success.
+An entry with no head commit that may land on the default branch gives no new success to any pull request outside its stack.
 A head that several pull requests share is judged at its highest-ranked ready pull request.
 If ready pull requests tie at the top, the head is held only when every tied pull request is held.
 If a pull request at that head is already in the queue, the check stays successful until it leaves the queue.
@@ -550,16 +550,18 @@ The window replays each assignment of the unread facts relevant to a verdict thr
 A fact is relevant if it can affect the subject's run, a possible conflicting holder, or a candidate that can contend for the same scarce queue places.
 A rank on a head that cannot enter the queue and cannot affect a hold does not count.
 One assignment supplies one value to each distinct fact.
-The window keeps a pass or wait only if all assignments agree, unless the worker found the subject's landing to conflict with the default branch and no fact of its own is unread.
+The window keeps a pass or wait only if all assignments agree.
 If they disagree, it reports Not judged on the facts that change the outcome.
 The window tries at most four relevant unread facts and sixteen assignments for a subject.
 If either limit would be exceeded, it reports Not judged on those facts without trying a partial set.
 A request still needs its own rank and approval facts to post a new successful check, with or without a queue cap; replay can still show what those unread facts mean for other requests.
 A hypothetical pass does not add a request to the merge bot's admission list when the published verdict is Not judged and no admission was already recorded.
 A conflict with the default branch counts in every outcome once the worker finds it for a change on the same base and lower layer.
-A run whose landing the worker found to conflict with the default branch is judged a conflict with the default branch whatever a fact not read of another pull request says, since GitHub holds it until the default branch is merged in: a holder read above it still holds it, and a question about it with no answer, or a fact of its own not read, its stack not up to date or, under strict head checks, its queue place at this head among them, still leaves it Not judged.
 A shared head is still judged at its top pull requests; a queued pull request keeps the check successful, and a window that gives way still gives way.
-Where every top pull request at a shared head is judged a conflict with the default branch with no fact of its own unread, each other pull request at that head whose own landing the worker found to conflict with the default branch, with no fact of its own unread, is judged one too, not free; and each other pull request there whose own stack is not up to date, or whose queue place at this head is not read under strict head checks, keeps its own verdict, whether or not its own landing conflicts with the default branch, so it is not judged free on the top pull requests' verdict.
+Where the window judges a pull request Not judged, on its own facts or on its head's, the check publishes it as a conflict with the default branch instead if its run is base-settled: the worker found the run's landing to conflict with the default branch and answered every conflict question of the run, the run's stack is up to date, and its delivery rank, its readiness, its stack and, under strict head checks, its queue place at this head were read.
+GitHub holds such a run until the default branch is merged in, so no fact not read of another pull request can change that.
+The published conflict counts as a pass in the head's check, which passes where no other pull request at the head fails it, even where this page says an unread fact gives no new success.
+Only the published verdict changes: the window still judges the pull request Not judged, so each other pull request at its head gets the verdict it would get otherwise, the replay of unread facts works from Not judged, and the queue cap and the merge bot's admission list are the same as without it.
 A layer that a read fact keeps from being ready is no such layer: a required check that has not passed at its head, a request for changes that stands, too few approvals, a set of code owners that no approval meets, an approval check that has not passed at its head, or no approval at all; and so is a draft whose state was read, while a draft flag beside a state not read counts for nothing here, since a read of the state that fails leaves the flag of the last one.
 Under strict head checks, a pull request with no successful required check is still ready if it is queued.
 If its queue place is unread, the window tries queued and not queued rather than changing the result of the check.

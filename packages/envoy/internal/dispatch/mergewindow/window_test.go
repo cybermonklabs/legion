@@ -1364,55 +1364,9 @@ func TestAStaleUpperLayerAboveALowerThatConflictsWithMainIsNotJudged(t *testing.
 	requireKind(t, seen.Heads, 1, mergewindow.ConflictsWithBase, "")
 	_, upperVerdict := verdictOf(t, seen.Heads, 2)
 	posts := writesAt(h.Posted(), upper)
-	if upperVerdict.Kind != mergewindow.NotJudged || len(posts) != 1 || posts[0].Conclusion != "failure" {
-		t.Fatalf("stale upper head: %+v, writes %+v; want Not judged and one failure", upperVerdict, posts)
-	}
-}
-
-// TestAStaleMemberAtASharedHeadWhoseTopConflictsWithMainIsNotJudged: a pull request whose stack is
-// not up to date keeps its own verdict at a head whose top run conflicts with main, so the shared
-// check fails and the pull request gets no Free admission.
-func TestAStaleMemberAtASharedHeadWhoseTopConflictsWithMainIsNotJudged(t *testing.T) {
-	t.Parallel()
-	h := mergewindowtest.NewHarness(t, storetest.Open(t))
-	root := h.Origin.SHA("main")
-	first := h.Commit(root, "first stack adds m", map[string]string{"m.txt": "first\n"})
-	shared := h.Commit(first, "upper adds upper", map[string]string{"upper.txt": "upper\n"})
-	second := h.Commit(root, "second stack adds s", map[string]string{"s.txt": "second\n"})
-	trunk := h.Commit(root, "main adds m", map[string]string{"m.txt": "main\n"})
-	peer := h.Commit(trunk, "peer adds peer", map[string]string{"peer.txt": "peer\n"})
-	h.PushMain(root, trunk)
-	for _, row := range []struct {
-		number, stack            int
-		head, branch, onto, rank string
-	}{
-		{1, 5, first, "b1", "main", "0020"},
-		{2, 5, shared, "b2", "b1", "0030"},
-		{3, 0, peer, "b3", "main", "0010"},
-		{4, 8, second, "b4", "main", "0040"},
-		{5, 8, shared, "b5", "b4", "0050"},
-	} {
-		issue := fmt.Sprintf("ACME-%d", row.number)
-		h.Issue(issue, "ACME", 2, row.rank)
-		h.Open(row.number, issue, row.head, row.branch, row.onto)
-		if row.stack != 0 {
-			h.Stack(row.number, row.stack, "main")
-		}
-		h.Approve(row.number, row.head)
-		h.Settle(row.number, row.head)
-	}
-	var e mergewindow.Evaluation
-	h.Evaluator.OnEvaluation = func(_ context.Context, _ string, _ mergewindow.Snapshot, got mergewindow.Evaluation) {
-		e = got
-	}
-	h.Pass()
-	requireKind(t, e.Heads, 2, mergewindow.ConflictsWithBase, "")
-	requireKind(t, e.Heads, 5, mergewindow.NotJudged, "")
-	if slices.ContainsFunc(e.Admissions, func(a mergewindow.Admission) bool { return a.Number == 5 && a.Kind == mergewindow.Free }) {
-		t.Fatalf("admissions %+v free #5, whose stack is not up to date", e.Admissions)
-	}
-	if got := writesAt(h.Posted(), shared); len(got) != 1 || got[0].Method != http.MethodPost || got[0].Conclusion != "failure" {
-		t.Fatalf("the shared head's writes: %+v; want one failing create", got)
+	if upperVerdict.Kind != mergewindow.NotJudged || !slices.Contains(upperVerdict.Unread, "the stack of #2, not up to date") ||
+		len(posts) != 1 || posts[0].Conclusion != "failure" {
+		t.Fatalf("stale upper head: %+v, writes %+v; want Not judged on the stack of #2, not up to date, and one failure", upperVerdict, posts)
 	}
 }
 
@@ -1561,11 +1515,10 @@ func TestAConfirmedBaseConflictOutweighsAPeerNotRead(t *testing.T) {
 	})
 	type landing struct{ below, head string }
 	type sharedHead struct {
-		peer        mergewindow.DeliveryRank
-		queue       []int
-		strict      bool
-		edges       []edge
-		base, stale []landing
+		peer  mergewindow.DeliveryRank
+		queue []int
+		edges []edge
+		base  []landing
 	}
 	shared := func(c sharedHead) mergewindow.Evaluation {
 		top := atHead("hU")
@@ -1583,53 +1536,28 @@ func TestAConfirmedBaseConflictOutweighsAPeerNotRead(t *testing.T) {
 			s.RequiredChecks = append(s.RequiredChecks, checknames.MergeWindowCheck)
 			s.QueueCap, s.Queue = len(c.queue), inQueue(c.queue...)
 		}
-		if c.strict {
-			s.BotHeadChecks = true
-			for k := range s.PullRequests {
-				if p := &s.PullRequests[k]; p.Number == 4 {
-					p.Unread = []string{mergewindow.UnreadQueue}
-				} else {
-					p.SuccessfulChecks = []string{"ci-ok"}
-				}
-			}
-		}
 		a := answer(s, c.edges...)
 		for key, given := range a {
-			switch at := (landing{key.Below, key.Head}); {
-			case slices.Contains(c.base, at):
+			if slices.Contains(c.base, landing{key.Below, key.Head}) {
 				given.Verdict, given.Files = conflicts.VerdictChangeConflictsBase, []string{"m.txt"}
-			case slices.Contains(c.stale, at):
-				given.Verdict, given.Files, given.Error = conflicts.VerdictError, []string{}, conflicts.StackNotUpToDatePrefix+" below is not an ancestor of head"
+				a[key] = given
 			}
-			a[key] = given
 		}
 		return mergewindow.Evaluate(s, a)
-	}
-	noFreeAdmission := func(t *testing.T, e mergewindow.Evaluation) {
-		t.Helper()
-		if slices.ContainsFunc(e.Admissions, func(a mergewindow.Admission) bool {
-			return a.Kind == mergewindow.Free && (a.Number == 1 || a.Number == 4)
-		}) {
-			t.Fatalf("admissions %+v free a pull request at a head whose top run conflicts with main", e.Admissions)
-		}
 	}
 	peerEdges := []edge{{headOf(6), headOf(3)}, {headOf(6), headOf(5)}, {headOf(7), headOf(3)}, {headOf(7), headOf(5)}}
 	topBase, memberBase := landing{headOf(6), "hU"}, landing{headOf(7), "hU"}
 	both, one := []landing{topBase, memberBase}, []landing{topBase}
-	for _, row := range []struct {
-		name string
-		rank mergewindow.DeliveryRank
-	}{
-		{"a head two runs that conflict with main share, while a peer owes the read of its link", owed(3)},
-		{"a head two runs that conflict with main share, with the peer read below them", issueAt("ACME", 50)},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			e := shared(sharedHead{peer: row.rank, edges: peerEdges, base: both})
-			requireKind(t, e.Heads, 1, mergewindow.ConflictsWithBase, "")
-			requireKind(t, e.Heads, 4, mergewindow.ConflictsWithBase, "")
-			noFreeAdmission(t, e)
-		})
-	}
+	t.Run("a head two runs that conflict with main share, while a peer owes the read of its link", func(t *testing.T) {
+		e := shared(sharedHead{peer: owed(3), edges: peerEdges, base: both})
+		requireKind(t, e.Heads, 1, mergewindow.ConflictsWithBase, "")
+		requireKind(t, e.Heads, 4, mergewindow.ConflictsWithBase, "")
+		if slices.ContainsFunc(e.Admissions, func(a mergewindow.Admission) bool {
+			return a.Kind == mergewindow.Free && (a.Number == 1 || a.Number == 4)
+		}) {
+			t.Fatalf("admissions %+v free a pull request at a head whose runs conflict with main", e.Admissions)
+		}
+	})
 	t.Run("a head two runs that conflict with main share, with the peer read above them", func(t *testing.T) {
 		requireKind(t, shared(sharedHead{peer: issueAt("ACME", 10), edges: peerEdges, base: both}).Heads, 1, mergewindow.Held, "", 3)
 	})
@@ -1642,24 +1570,6 @@ func TestAConfirmedBaseConflictOutweighsAPeerNotRead(t *testing.T) {
 	t.Run("a head whose top run alone conflicts with main, with the peer read below them and the queue cap full", func(t *testing.T) {
 		requireKind(t, shared(sharedHead{peer: issueAt("ACME", 50), queue: []int{20}, edges: peerEdges, base: one}).Heads, 4, mergewindow.WaitsForLayer, "")
 	})
-	for _, row := range []struct {
-		name string
-		head sharedHead
-	}{
-		{"a member whose stack is not up to date, at a head whose top run conflicts with main", sharedHead{peer: issueAt("ACME", 50),
-			edges: []edge{{headOf(6), headOf(3)}, {headOf(6), headOf(5)}, {"hU", headOf(5)}}, base: one, stale: []landing{memberBase}}},
-		{"a member whose lower layer conflicts with main and whose stack is not up to date, at a head whose top run conflicts with main", sharedHead{peer: issueAt("ACME", 50),
-			edges: peerEdges, base: []landing{topBase, {"", headOf(7)}}, stale: []landing{memberBase}}},
-		{"a member whose queue place is not read under strict head checks, at a head both runs that conflict with main share", sharedHead{peer: issueAt("ACME", 50),
-			strict: true, edges: peerEdges, base: both}},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			e := shared(row.head)
-			requireKind(t, e.Heads, 1, mergewindow.ConflictsWithBase, "")
-			requireKind(t, e.Heads, 4, mergewindow.NotJudged, "")
-			noFreeAdmission(t, e)
-		})
-	}
 }
 
 // TestAPeersOwedLinkReadWritesOneRunAtAHeadThatConflictsWithMain: a peer's link read owed in one
