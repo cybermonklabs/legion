@@ -19,6 +19,7 @@ const root: FleetTreeRow = {
   id: "root-901",
   title: "Fleet fixture ancestor",
   parent: null,
+  launchRead: true,
   firstEvent: { at: from, kind: "user" },
   starter: { at: from, kind: "scheduled" },
   hasChildren: true,
@@ -44,6 +45,7 @@ const stale: FleetRow = {
     repeats: 4,
     arguments: { kind: "text", fields: 0 },
   },
+  launchRead: true,
   firstEvent: { at: from, kind: "assistant" },
   starter: null,
   parent: { host, id, title },
@@ -64,6 +66,7 @@ const boxRow: FleetRow = {
   reads: { records: true, calls: true },
   activity: { at: from, kind: "assistant" },
   call: null,
+  launchRead: true,
   firstEvent: null,
   starter: null,
   parent: null,
@@ -103,6 +106,7 @@ const branch: FleetTreeRow = {
   id: "branch-901",
   title: "Fleet fixture helper",
   parent: { host, id, title },
+  launchRead: false,
   firstEvent: null,
   starter: null,
   hasChildren: true,
@@ -112,6 +116,7 @@ const leaf: FleetTreeRow = {
   id: "leaf-901",
   title: "Fleet fixture nested helper",
   parent: { host, id: branch.id, title: branch.title },
+  launchRead: true,
   firstEvent: { at: from, kind: "user" },
   starter: { at: from, kind: "agent" },
   hasChildren: false,
@@ -122,6 +127,7 @@ const selectedNode: FleetTreeRow = {
   id: "session-901",
   title: "Recorded title of the stuck build",
   parent: { host, id, title },
+  launchRead: true,
   firstEvent: null,
   starter: null,
   hasChildren: false,
@@ -184,8 +190,8 @@ function respond(url: URL): { status: number; body: unknown } {
       repeatWindow: { from, to },
       rosterState: "complete",
       counts: empty
-        ? { total: 0, noTranscript: 0, noSession: 0 }
-        : { total: all ? 51 : 4, noTranscript: 2, noSession: 1 },
+        ? { sessions: 0, noSession: 0, noTranscript: 0, unlinked: 0 }
+        : { sessions: all ? 50 : 3, noSession: 1, noTranscript: 1, unlinked: 0 },
       hosts: empty
         ? []
         : [
@@ -302,7 +308,7 @@ try {
   const roster = (title: string) => evaluate(`${row(title)}.textContent`);
   assert.match(
     String(await roster(stale.title)),
-    /Tool result.*Last imported record.*TEST-1.*pod-17.*archive-host.*get-job.*4 repeats.*Command text not read; repeats compare by hash.*Recorded parent: Fleet fixture ancestor.*First recorded event: Assistant output/s
+    /Tool result.*Last imported record.*TEST-1.*pod-17.*archive-host.*get-job.*4 repeats.*Recorded parent: Fleet fixture ancestor.*First recorded event: Assistant output/s
   );
   assert.equal(String(await roster(stale.title)).includes("Started by"), false);
   assert.match(
@@ -317,7 +323,12 @@ try {
     String(await roster(podOnly.title)),
     /No live session registered.*Session pod with no live session.*Node worker-3 · CPU 2 · 4Gi.*No call recorded/s
   );
-  await text("4 observed sessions · 1 pod with no live session · 1 with no imported transcript");
+  await text("3 observed sessions · 1 pod with no live session · 1 with no imported transcript");
+  assert.equal(
+    await evaluate(`${row(stale.title)}?.querySelector('[data-arguments="text"]') !== null`),
+    true,
+    "The call's command text is not shown"
+  );
   assert.equal(
     await evaluate(
       "/\\b(quiet|idle)\\b|None recorded|Started by: Unknown/i.test(document.querySelector('main').textContent)"
@@ -381,8 +392,18 @@ try {
   assert.equal(treeRequests().length, 1, "Opening a row loads only the initial level");
   await click(`Expand ${branch.title}`);
   await text(leaf.title);
-  await text("Started by an agent");
-  await text("Started by a schedule");
+  assert.equal(
+    await evaluate(
+      `['agent', 'scheduled'].every(kind => document.querySelector('.fleet-tree [data-starter="' + kind + '"]'))`
+    ),
+    true,
+    "The tree shows each attributed starter"
+  );
+  assert.equal(
+    await evaluate(`document.querySelectorAll('.fleet-tree [data-launch="unread"]').length`),
+    1,
+    "A member whose first record is not read yet says so"
+  );
   assert.equal(treeRequests().at(-1)?.searchParams.get("branchHost"), branch.host);
   assert.equal(treeRequests().at(-1)?.searchParams.get("branchSession"), branch.id);
   await click(`Load more children of ${branch.title}`);
@@ -403,7 +424,7 @@ try {
   assert.equal(treeRequests().length, 3, "Reopening the launch tree reuses its cached response");
   assert.equal(treeRequests()[0]?.searchParams.get("root"), "TEST-1");
   await click("All fleet");
-  await text("51 observed sessions");
+  await text("50 observed sessions");
   assert.equal(await evaluate('new URLSearchParams(location.search).get("scope")'), "all");
   assert.equal(
     await evaluate(
@@ -423,7 +444,7 @@ try {
   assert.equal(await evaluate("window.scrollY > 0"), true, "The roster scrolls the page");
   await browser("scroll", "up", "10000");
   await click("Tree scope");
-  await text("4 observed sessions");
+  await text("3 observed sessions");
   assert.equal(await evaluate('new URLSearchParams(location.search).get("related")'), "TEST-2");
   await browser("set", "viewport", "390", "844");
   await browser("open", `${origin}/fleet?project=TEST&${base}`);
@@ -445,9 +466,9 @@ try {
   );
   if (evidence) await browser("screenshot", join(evidence, "fleet-phone.png"));
   await click("All fleet");
-  await text("51 observed sessions");
+  await text("50 observed sessions");
   await click("Project scope");
-  await text("4 observed sessions");
+  await text("3 observed sessions");
   assert.equal(await evaluate('new URLSearchParams(location.search).get("project")'), "TEST");
   await browser("open", `${origin}/fleet?root=TEST-999&${base}`);
   await text("No live sessions observed in this scope");

@@ -43,10 +43,12 @@ export const fleetRowSchema = z.strictObject({
   issueKeys: z.array(issueKeySchema),
   // unlinked: the store holds the session, in a copy that cannot be linked to this placement.
   transcript: z.enum(["matched", "none", "unlinked"]),
-  // False when the read of the session's records or calls failed; the value is then unknown.
+  // False when the read of the session's records or calls failed, or its records had no time.
   reads: z.strictObject({ records: z.boolean(), calls: z.boolean() }),
   activity: activitySchema,
   call: callSchema,
+  // False until the session's first record is read; first event and starter are then unknown.
+  launchRead: z.boolean(),
   firstEvent: activitySchema,
   starter: starterSchema,
   parent: referenceSchema.nullable(),
@@ -57,13 +59,14 @@ export const fleetRowSchema = z.strictObject({
 export const fleetSchema = z.strictObject({
   receipt: receiptSchema,
   observedAt: timestampSchema,
-  // unknown: no roster source could be read; partial: some could not.
-  rosterState: z.enum(["complete", "partial", "unknown"]),
+  // partial: a roster source other than the session registry could not be read.
+  rosterState: z.enum(["complete", "partial"]),
   order: z.enum(rosterOrders),
   counts: z.strictObject({
-    total: z.int().nonnegative(),
-    noTranscript: z.int().nonnegative(),
+    sessions: z.int().nonnegative(),
     noSession: z.int().nonnegative(),
+    noTranscript: z.int().nonnegative(),
+    unlinked: z.int().nonnegative(),
   }),
   repeatWindow: windowSchema,
   hosts: z.array(
@@ -83,6 +86,7 @@ export const treeRowSchema = z.strictObject({
   id: key,
   title: key,
   parent: referenceSchema.nullable(),
+  launchRead: z.boolean(),
   firstEvent: activitySchema,
   starter: starterSchema,
   hasChildren: z.boolean(),

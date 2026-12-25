@@ -118,7 +118,7 @@ export function ActivityEvidence({ row }: { row: FleetRow }) {
       </div>
     );
   if (transcript === "none") return <div className="fleet-evidence">No imported transcript</div>;
-  if (!reads.records) return <div className="fleet-evidence">Records could not be read</div>;
+  if (!reads.records) return <div className="fleet-evidence">Last record unknown</div>;
   if (!activity) return <div className="fleet-evidence">No record in the imported transcript</div>;
   return (
     <>
@@ -171,7 +171,7 @@ const argumentLabels: Record<string, string | null> = {
 
 export function ToolEvidence({ row }: { row: Pick<FleetRow, "call" | "reads"> }) {
   const { call, reads } = row;
-  if (!reads.calls) return <span className="fleet-muted">Calls could not be read</span>;
+  if (!reads.calls) return <span className="fleet-muted">Last call unknown</span>;
   if (call === null) return <span className="fleet-muted">No call recorded</span>;
   const argumentsLabel =
     call.arguments.kind === "object" && call.arguments.fields === 0
@@ -200,21 +200,29 @@ export function ToolEvidence({ row }: { row: Pick<FleetRow, "call" | "reads"> })
           First match in window: <Utc at={call.firstAt} />
         </div>
       )}
-      {argumentsLabel && <div className="fleet-evidence">{argumentsLabel}</div>}
+      {argumentsLabel && (
+        <div className="fleet-evidence" data-arguments={call.arguments.kind}>
+          {argumentsLabel}
+        </div>
+      )}
     </>
   );
 }
 
 const starterLabels: Record<string, string> = { agent: "an agent", scheduled: "a schedule" };
 
-// A launch fact appears only when a record states it.
 export function LaunchEvidence({
   parent,
   starter,
   firstEvent,
-}: Pick<FleetRow, "parent" | "starter" | "firstEvent">) {
+  launchRead,
+}: Pick<FleetRow, "parent" | "starter" | "firstEvent" | "launchRead">) {
   if (!parent && !starter && !firstEvent)
-    return <div className="fleet-muted">No launch record</div>;
+    return (
+      <div className="fleet-muted" data-launch={launchRead ? "none" : "unread"}>
+        {launchRead ? "No launch record" : "Launch record not read yet"}
+      </div>
+    );
   return (
     <>
       {parent && (
@@ -223,13 +231,18 @@ export function LaunchEvidence({
         </div>
       )}
       {starter && (
-        <div className="fleet-evidence">
+        <div className="fleet-evidence" data-starter={starter.kind}>
           Started by <strong>{starterLabels[starter.kind]}</strong> · <Utc at={starter.at} />
         </div>
       )}
       {firstEvent && (
         <div className="fleet-evidence">
           First recorded event: {recordLabel(firstEvent.kind)} · <Utc at={firstEvent.at} />
+        </div>
+      )}
+      {!launchRead && (
+        <div className="fleet-muted" data-launch="unread">
+          First record not read yet
         </div>
       )}
     </>

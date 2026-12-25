@@ -36,14 +36,13 @@ export const sessionRow = z.strictObject({
 });
 export const memberRow = z.strictObject({
   ...identity,
-  root: key,
   title: z.string().nullable(),
   parentId: nullableKey,
   startedAt: time,
   endedAt: time.nullable(),
   batch: count,
+  recordReset: count,
   capped: flag,
-  changed: flag,
 });
 export const firstRow = z.strictObject({
   ...identity,
@@ -79,6 +78,7 @@ export const importRow = z.strictObject({
 });
 
 export type SessionRow = z.infer<typeof sessionRow>;
+export type MemberRow = z.infer<typeof memberRow>;
 
 const upper = "fromUnixTimestamp64Milli({to:Int64})";
 const lower = "fromUnixTimestamp64Milli({from:Int64})";
@@ -92,14 +92,15 @@ const files = `files AS (
 const inFile = (alias: string) =>
   `(${alias}.host, ${alias}.session_id, ${alias}.raw_file) IN (SELECT host, session_id, raw_file FROM files)
     AND (${alias}.host, ${alias}.batch) IN (SELECT host, batch FROM committed)`;
-// Rows from before a file's last reset belong to an older copy of the file.
-const fileResets = (paths: string) => `resets AS (
+// Rows from before a file's last reset belong to an older copy of the file. A reset of prices alone
+// re-imports usage rows only, so it leaves the file's records and calls current.
+const fileResets = (paths: string, prices = false) => `${prices ? "price_resets" : "resets"} AS (
   SELECT host, raw_file, max(batch) AS reset_batch FROM transcripts.resets
-  WHERE (host, raw_file) IN (${paths}) AND ${isCommitted}
+  WHERE (host, raw_file) IN (${paths}) AND ${isCommitted}${prices ? "" : " AND ifNull(scope, '') != 'usage'"}
   GROUP BY host, raw_file
 )`;
-const afterReset = (alias: string) =>
-  `LEFT JOIN resets AS x ON ${alias}.host = x.host AND ${alias}.raw_file = x.raw_file`;
+const afterReset = (alias: string, prices = false) =>
+  `LEFT JOIN ${prices ? "price_resets" : "resets"} AS x ON ${alias}.host = x.host AND ${alias}.raw_file = x.raw_file`;
 const activityKinds =
   "('assistant', 'thinking', 'user', 'tool_call', 'tool_result', 'error', 'compaction')";
 // A call is part of the assistant message on its line, so it sorts after that message's rows.
@@ -124,32 +125,21 @@ FROM (
 
 // The walk follows every recorded child with no window bound: a session's newest row can end long
 // before its newest records, so its end time does not say whether it was active in the window.
-// With {since} set, a member changed when a batch that touched or reset it committed at or after
-// {since}; without it, every member did.
 const treeCte = `committed AS (${committed}), edges AS (
   SELECT session_id, parent_session AS parent FROM transcripts.sessions
   WHERE notEmpty(ifNull(parent_session, '')) AND started_at < ${upper} AND ${isCommitted}
   GROUP BY session_id, parent_session
 ), tree AS (
-  SELECT seed.1 AS session_id, seed.2 AS root, 0 AS depth
-  FROM (SELECT arrayJoin(arrayZip({seeds:Array(String)}, {roots:Array(String)})) AS seed)
+  SELECT arrayJoin({seeds:Array(String)}) AS session_id, 0 AS depth
   UNION ALL
-  SELECT e.session_id, t.root, t.depth + 1 FROM edges AS e INNER JOIN tree AS t ON e.parent = t.session_id
+  SELECT e.session_id, t.depth + 1 FROM edges AS e INNER JOIN tree AS t ON e.parent = t.session_id
   WHERE t.depth < ${maxTreeDepth}
 ), placed AS (
-  SELECT session_id, any(root) AS root, max(depth) AS depth FROM tree GROUP BY session_id
-), fresh AS (
-  SELECT host, batch FROM committed
-  WHERE {since:Int64} > 0 AND loaded_at >= fromUnixTimestamp64Milli({since:Int64})
-), changed AS (
-  SELECT toString(host) AS host, session_id FROM events.session_batches
-  WHERE session_id IN (SELECT session_id FROM placed) AND (host, batch) IN (SELECT host, batch FROM fresh)
-  UNION DISTINCT
-  SELECT toString(host) AS host, session_id FROM transcripts.resets
-  WHERE session_id IN (SELECT session_id FROM placed) AND (host, batch) IN (SELECT host, batch FROM fresh)
+  SELECT session_id, max(depth) AS depth FROM tree GROUP BY session_id
 )`;
-// A member's batch is the newest that wrote or reset it, so a re-import of its prices alone also
-// marks its prepared spend as old.
+// A member's batch is the newest that wrote or reset it: any change to its records or prices raises
+// it. Its record reset is the newest reset that is not of prices alone; only that changes its first
+// record.
 export const membersSql = `-- fleet: members
 WITH RECURSIVE ${treeCte}, latest AS (
   SELECT host, session_id,
@@ -157,50 +147,53 @@ WITH RECURSIVE ${treeCte}, latest AS (
   FROM transcripts.sessions WHERE session_id IN (SELECT session_id FROM placed) AND ${isCommitted}
   GROUP BY host, session_id
 ), reset AS (
-  SELECT host, session_id, max(batch) AS reset_batch FROM transcripts.resets
+  SELECT host, session_id, max(batch) AS reset_batch,
+    maxIf(batch, ifNull(scope, '') != 'usage') AS record_reset
+  FROM transcripts.resets
   WHERE session_id IN (SELECT session_id FROM placed) AND ${isCommitted}
   GROUP BY host, session_id
 )
-SELECT toString(l.host) AS host, l.session_id AS id, p.root AS root, l.m.1 AS title,
+SELECT toString(l.host) AS host, l.session_id AS id, l.m.1 AS title,
   nullIf(l.m.2, '') AS parentId, toUnixTimestamp64Milli(assumeNotNull(l.m.3)) AS startedAt,
   toUnixTimestamp64Milli(if(l.m.4 < ${upper}, l.m.4, NULL)) AS endedAt,
-  greatest(l.m.5, ifNull(x.reset_batch, 0)) AS batch,
-  p.depth >= ${maxTreeDepth} AS capped,
-  ({since:Int64} = 0 OR (toString(l.host), l.session_id) IN (SELECT host, session_id FROM changed)) AS changed
+  greatest(l.m.5, ifNull(x.reset_batch, 0)) AS batch, ifNull(x.record_reset, 0) AS recordReset,
+  p.depth >= ${maxTreeDepth} AS capped
 FROM latest AS l INNER JOIN placed AS p ON p.session_id = l.session_id
 LEFT JOIN reset AS x ON x.host = l.host AND x.session_id = l.session_id
 WHERE l.m.3 < ${upper}`;
 
-// The first conversation record of every member. A message's response row carries no part kind,
-// so on its line it sorts after the message's parts and calls; alone, it is an empty response.
-// A first record lies near the top of its file, and reading only the top keeps this read short.
-// A member whose first record lies further down has no first event.
-const firstLines = 2_000;
-export const firstsSql = `-- fleet: firsts
-WITH RECURSIVE ${treeCte}, members AS (
+const listedMembers = `wanted AS (
+  SELECT m[1] AS host, m[2] AS session_id FROM (SELECT arrayJoin({members:Array(Array(String))}) AS m)
+), members AS (
   SELECT host, session_id, argMax(path, tuple(batch, n_lines, path)) AS path FROM transcripts.sessions
-  WHERE session_id IN (SELECT session_id FROM placed) AND ${isCommitted}
+  WHERE session_id IN (SELECT session_id FROM wanted)
+    AND (toString(host), session_id) IN (SELECT host, session_id FROM wanted) AND ${isCommitted}
   GROUP BY host, session_id
-), ${fileResets("SELECT host, path FROM members")}, records AS (
+)`;
+
+// The first conversation record of each listed member. A message's response row carries no part
+// kind, so on its line it sorts after the message's parts and calls; alone, it is an empty response.
+export const firstsSql = `-- fleet: firsts
+WITH committed AS (${committed}), ${listedMembers}, ${fileResets("SELECT host, path FROM members")},
+${fileResets("SELECT host, path FROM members", true)}, records AS (
   SELECT m.host AS host, m.session_id AS session_id, toInt64(m.raw_line) AS raw_line, toInt64(m.seq) AS seq,
     m.ts AS ts, toString(m.kind) AS kind, toString(m.role) AS role
   FROM transcripts.messages AS m ${afterReset("m")}
   WHERE (m.host, m.session_id, m.raw_file) IN (SELECT host, session_id, path FROM members)
     AND (m.host, m.batch) IN (SELECT host, batch FROM committed) AND m.batch >= ifNull(x.reset_batch, 0)
-    AND m.kind IN ('user', 'assistant', 'thinking') AND m.raw_line BETWEEN 1 AND ${firstLines}
-    AND (m.ts IS NULL OR m.ts < ${upper})
+    AND m.kind IN ('user', 'assistant', 'thinking') AND m.raw_line > 0 AND (m.ts IS NULL OR m.ts < ${upper})
   UNION ALL
   SELECT c.host, c.session_id, toInt64(c.raw_line), ${lastSeq} - 1, c.started_at, 'tool_call', 'tool_call'
   FROM transcripts.tool_calls AS c ${afterReset("c")}
   WHERE (c.host, c.session_id, c.raw_file) IN (SELECT host, session_id, path FROM members)
     AND (c.host, c.batch) IN (SELECT host, batch FROM committed) AND c.batch >= ifNull(x.reset_batch, 0)
-    AND c.raw_line BETWEEN 1 AND ${firstLines} AND (c.started_at IS NULL OR c.started_at < ${upper})
+    AND c.raw_line > 0 AND (c.started_at IS NULL OR c.started_at < ${upper})
   UNION ALL
   SELECT u.host, u.session_id, toInt64(u.raw_line), ${lastSeq}, u.ts, 'assistant', 'assistant'
-  FROM transcripts.usage AS u ${afterReset("u")}
+  FROM transcripts.usage AS u ${afterReset("u", true)}
   WHERE (u.host, u.session_id, u.raw_file) IN (SELECT host, session_id, path FROM members)
     AND (u.host, u.batch) IN (SELECT host, batch FROM committed) AND u.batch >= ifNull(x.reset_batch, 0)
-    AND u.role = 'assistant' AND u.raw_line BETWEEN 1 AND ${firstLines} AND (u.ts IS NULL OR u.ts < ${upper})
+    AND u.role = 'assistant' AND u.raw_line > 0 AND (u.ts IS NULL OR u.ts < ${upper})
 )
 SELECT toString(host) AS host, session_id AS id, toUnixTimestamp64Milli(first.1) AS firstAt,
   first.2 AS firstKind, first.3 AS firstRole
@@ -211,16 +204,8 @@ FROM (
 
 // Rows after a file's last reset are its current copy. A response with a provider ID counts once
 // per session. A file-scoped ID cannot prove equality across files. With no ID, the record is the unit.
-// The members are listed, so one large tree is priced in several bounded reads.
 export const spendSql = `-- fleet: spend
-WITH committed AS (${committed}), wanted AS (
-  SELECT m[1] AS host, m[2] AS session_id FROM (SELECT arrayJoin({members:Array(Array(String))}) AS m)
-), members AS (
-  SELECT host, session_id, argMax(path, tuple(batch, n_lines, path)) AS path FROM transcripts.sessions
-  WHERE session_id IN (SELECT session_id FROM wanted)
-    AND (toString(host), session_id) IN (SELECT host, session_id FROM wanted) AND ${isCommitted}
-  GROUP BY host, session_id
-), ${fileResets("SELECT host, path FROM members")}, priced AS (
+WITH committed AS (${committed}), ${listedMembers}, ${fileResets("SELECT host, path FROM members", true)}, priced AS (
   SELECT u.host AS h, u.session_id AS s, u.ts AS ts, u.cost_usd AS cost, u.batch AS b,
     cityHash64(
       if(u.response_id_kind = 'provider' AND notEmpty(u.response_id), u.response_id, ''),
@@ -228,7 +213,7 @@ WITH committed AS (${committed}), wanted AS (
       if(u.response_id_kind = 'file' AND notEmpty(u.response_id), u.response_id, ''),
       if(u.response_id_kind IN ('provider', 'file') AND notEmpty(ifNull(u.response_id, '')), 0, u.raw_line)
     ) AS response
-  FROM transcripts.usage AS u ${afterReset("u")}
+  FROM transcripts.usage AS u ${afterReset("u", true)}
   WHERE (u.host, u.session_id, u.raw_file) IN (SELECT host, session_id, path FROM members)
     AND (u.host, u.batch) IN (SELECT host, batch FROM committed) AND u.batch >= ifNull(x.reset_batch, 0)
     AND u.role = 'assistant' AND isFinite(u.cost_usd) AND u.cost_usd >= 0
@@ -241,7 +226,8 @@ SELECT toString(h) AS host, s AS id, intDiv(toUnixTimestamp64Milli(assumeNotNull
 FROM responses GROUP BY h, s, bucket`;
 
 export const eventsSql = `-- fleet: events
-WITH committed AS (${committed}), ${files}, ${fileResets("SELECT host, raw_file FROM files")}, calls AS (
+WITH committed AS (${committed}), ${files}, ${fileResets("SELECT host, raw_file FROM files")},
+${fileResets("SELECT host, raw_file FROM files", true)}, calls AS (
   SELECT t.host AS host, t.session_id AS session_id, t.call_id AS call_id,
     argMax(tuple(t.started_at, t.ended_at, t.raw_line, t.result_line), (t.rev, t.batch)) AS entry
   FROM transcripts.tool_calls AS t ${afterReset("t")}
@@ -254,7 +240,7 @@ WITH committed AS (${committed}), ${files}, ${fileResets("SELECT host, raw_file 
   WHERE ${inFile("m")} AND m.batch >= ifNull(x.reset_batch, 0) AND m.kind != 'file' AND (m.ts IS NULL OR m.ts < ${upper})
   UNION ALL
   SELECT u.host, u.session_id, u.ts, toInt64(u.raw_line), toInt64(u.seq), 'assistant'
-  FROM transcripts.usage AS u ${afterReset("u")}
+  FROM transcripts.usage AS u ${afterReset("u", true)}
   WHERE ${inFile("u")} AND u.batch >= ifNull(x.reset_batch, 0) AND u.role = 'assistant' AND (u.ts IS NULL OR u.ts < ${upper})
   UNION ALL
   SELECT host, session_id, entry.1, toInt64(ifNull(entry.3, 0)), ${lastSeq}, 'tool_call'

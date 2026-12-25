@@ -100,7 +100,7 @@ function Roster({
     <table
       className="fleet-roster"
       aria-label="Live sessions"
-      aria-rowcount={first.counts.total + 1 + Number(openIndex >= 0)}
+      aria-rowcount={first.counts.sessions + first.counts.noSession + 1 + Number(openIndex >= 0)}
       data-tree-open={openIndex >= 0 || undefined}
       data-testid="fleet-result"
     >
@@ -138,6 +138,7 @@ function Roster({
                         parent={row.original.parent}
                         starter={row.original.starter}
                         firstEvent={row.original.firstEvent}
+                        launchRead={row.original.launchRead}
                       />
                       {row.original.tree && (
                         <Button
@@ -264,13 +265,10 @@ function FleetView({
           <HostData hosts={first.hosts} observedAt={first.observedAt} />
           <div className="fleet-summary">
             <p>
-              {first.rosterState === "unknown" ? (
-                <strong>The roster of running sessions could not be read</strong>
-              ) : (
-                <strong>
-                  {first.counts.total} observed {first.counts.total === 1 ? "session" : "sessions"}
-                </strong>
-              )}
+              <strong>
+                {first.counts.sessions} observed{" "}
+                {first.counts.sessions === 1 ? "session" : "sessions"}
+              </strong>
               {first.rosterState === "partial" && <> · part of the roster could not be read</>}
               {first.counts.noSession > 0 && (
                 <>
@@ -279,11 +277,11 @@ function FleetView({
                   live session
                 </>
               )}
-              {first.counts.noTranscript > first.counts.noSession && (
-                <>
-                  {" "}
-                  · {first.counts.noTranscript - first.counts.noSession} with no imported transcript
-                </>
+              {first.counts.noTranscript > 0 && (
+                <> · {first.counts.noTranscript} with no imported transcript</>
+              )}
+              {first.counts.unlinked > 0 && (
+                <> · {first.counts.unlinked} whose stored transcript cannot be linked</>
               )}
               {focused && <> · {first.receipt.label}</>}
             </p>
@@ -329,11 +327,7 @@ function FleetView({
           {data.length === 0 ? (
             <EmptyState
               label="Empty fleet roster"
-              message={
-                first.rosterState === "unknown"
-                  ? "No roster source could be read, so the running sessions are unknown."
-                  : "No live sessions observed in this scope."
-              }
+              message="No live sessions observed in this scope."
             />
           ) : (
             <Roster

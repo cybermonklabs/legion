@@ -1,7 +1,7 @@
-import { expect, test } from "bun:test";
+import { expect, setSystemTime, test } from "bun:test";
 import type { Params, StoreReader } from "../../sources/store";
 import type { FleetPlacement } from "./runtime";
-import { readFleetTranscripts, spendPass } from "./transcripts";
+import { FleetStoreRowError, readFleetTranscripts, sessionKey } from "./transcripts";
 
 const cut = { from: 10_000, to: 20_000, observedAt: 21_000, previous: null };
 const readSignal = new AbortController().signal;
@@ -44,18 +44,17 @@ function session(id: string, fields: Record<string, unknown> = {}) {
   };
 }
 
-function member(id: string, root: string, fields: Record<string, unknown> = {}) {
+function member(id: string, fields: Record<string, unknown> = {}) {
   return {
     host: "box",
     id,
-    root,
     title: null,
     parentId: null,
     startedAt: "1000",
     endedAt: "19000",
     batch: 1,
+    recordReset: 0,
     capped: 0,
-    changed: 1,
     ...fields,
   };
 }
@@ -91,15 +90,11 @@ test("reads the tree's first events for every member, and records and calls only
     if (read === "sessions" && live(params, "parent"))
       return [session("parent", { path: "/native/parent.jsonl" })];
     if (read === "members") {
-      expect(params).toMatchObject({
-        seeds: ["session", "parent"],
-        roots: ["parent", "parent"],
-        since: 0,
-      });
+      expect(params.seeds).toEqual(["session", "parent"]);
       return [
-        member("parent", "parent"),
-        member("session", "parent", { parentId: "parent" }),
-        member("child", "parent", { parentId: "session" }),
+        member("parent"),
+        member("session", { parentId: "parent" }),
+        member("child", { parentId: "session" }),
       ];
     }
     if (read === "firsts")
@@ -148,12 +143,12 @@ test("reads the tree's first events for every member, and records and calls only
 test("a live session takes the member read's batch, which counts its resets", async () => {
   const store = source((read, params) => {
     if (read === "sessions" && live(params, "session")) return [session("session", { batch: 1 })];
-    if (read === "members") return [member("session", "session", { batch: 3 })];
+    if (read === "members") return [member("session", { batch: 3 })];
     return [];
   });
   const result = await readFleetTranscripts(store, cut, [placement("session")], readSignal);
   expect(result.sessions[0]?.batch).toBe(3);
-  expect(result.spend?.members).toEqual([{ host: "box", id: "session", batch: 3 }]);
+  expect(result.spend.members).toEqual([{ host: "box", id: "session", batch: 3 }]);
 });
 
 test("keeps and prices every recorded member, also one whose session row ended before the window", async () => {
@@ -162,10 +157,10 @@ test("keeps and prices every recorded member, also one whose session row ended b
     if (read === "sessions" && live(params, "root")) return [session("root")];
     if (read === "members")
       return [
-        member("root", "root"),
-        member("ended", "root", { parentId: "root", endedAt: "5000" }),
-        member("inside", "root", { parentId: "ended" }),
-        member("ended-leaf", "root", { parentId: "root", endedAt: "4000" }),
+        member("root"),
+        member("ended", { parentId: "root", endedAt: "5000" }),
+        member("inside", { parentId: "ended" }),
+        member("ended-leaf", { parentId: "root", endedAt: "4000" }),
       ];
     if (read === "spend") priced.push(...ids(params, "members"));
     return [];
@@ -177,11 +172,11 @@ test("keeps and prices every recorded member, also one whose session row ended b
     "inside",
     "root",
   ]);
-  expect(priced).toEqual([
-    ["box", "root"],
-    ["box", "ended"],
-    ["box", "inside"],
-    ["box", "ended-leaf"],
+  expect(priced.map((member) => String(member)).sort()).toEqual([
+    "box,ended",
+    "box,ended-leaf",
+    "box,inside",
+    "box,root",
   ]);
 });
 
@@ -189,7 +184,7 @@ test("says when a launch tree is deeper than the walk", async () => {
   const store = source((read, params) => {
     if (read === "sessions" && live(params, "root")) return [session("root")];
     if (read === "members")
-      return [member("root", "root"), member("deep", "root", { parentId: "root", capped: 1 })];
+      return [member("root"), member("deep", { parentId: "root", capped: 1 })];
     return [];
   });
   const result = await readFleetTranscripts(store, cut, [placement("root")], readSignal);
@@ -211,7 +206,7 @@ test("follows a parent on the child's own host when the id has copies on two hos
     if (read === "sessions" && live(params, "wrong-root"))
       throw new Error("followed the other host's copy");
     if (read === "members") {
-      expect(params.roots).toEqual(["right-root", "right-root", "right-root"]);
+      expect(params.seeds).toEqual(["child", "shared", "right-root"]);
       return [];
     }
     return [];
@@ -301,10 +296,7 @@ test("keeps the last call's argument shape and returns spend for the members rea
   const store = source((read, params) => {
     if (read === "sessions" && live(params, "session")) return [session("session")];
     if (read === "members")
-      return [
-        member("session", "session"),
-        member("child", "session", { parentId: "session", batch: 4 }),
-      ];
+      return [member("session"), member("child", { parentId: "session", batch: 4 })];
     if (read === "calls")
       return [
         {
@@ -334,7 +326,6 @@ test("keeps the last call's argument shape and returns spend for the members rea
     arguments: { kind: "object", fields: 2 },
   });
   expect(result.spend).toEqual({
-    pass: "full",
     members: [
       { host: "box", id: "session", batch: 1 },
       { host: "box", id: "child", batch: 4 },
@@ -346,41 +337,102 @@ test("keeps the last call's argument shape and returns spend for the members rea
   });
 });
 
-test("between full passes reads spend only for members a new batch touched", async () => {
-  const delta = { ...cut, previous: 20_500 };
-  expect(spendPass(delta)).toBe("delta");
-  expect(spendPass({ ...delta, previous: 3_599_000, observedAt: 3_601_000, to: 3_601_000 })).toBe(
-    "full"
-  );
-  expect(spendPass(cut)).toBe("full");
+test("reads prices and first events only for members whose stored copy is older", async () => {
   const statements: string[] = [];
-  const unchanged = source((read, params) => {
-    if (read === "sessions" && live(params, "session")) return [session("session")];
-    if (read === "members") {
-      expect(params.since).toBe(20_500);
-      return [member("session", "session", { changed: 0 })];
-    }
-    return [];
-  }, statements);
-  expect(
-    (await readFleetTranscripts(unchanged, delta, [placement("session")], readSignal)).spend
-  ).toEqual({
-    pass: "delta",
-    members: [],
-    buckets: [],
-  });
-  expect(statements).not.toContain("spend");
-});
-
-test("a failed spend read keeps the roster and marks spend partial", async () => {
   const store = source((read, params) => {
     if (read === "sessions" && live(params, "session")) return [session("session")];
-    if (read === "members") return [member("session", "session")];
+    if (read === "members")
+      return [
+        member("session", { batch: 2, recordReset: 1 }),
+        member("child", { parentId: "session" }),
+      ];
+    if (read === "spend") expect(params.members).toEqual([["box", "session"]]);
+    if (read === "firsts") expect(params.members).toEqual([["box", "session"]]);
+    return [];
+  }, statements);
+  const stored = {
+    priced: new Map([
+      [sessionKey({ host: "box", id: "session" }), 1],
+      [sessionKey({ host: "box", id: "child" }), 1],
+    ]),
+    firsts: new Map([
+      [sessionKey({ host: "box", id: "session" }), 0],
+      [sessionKey({ host: "box", id: "child" }), 0],
+    ]),
+  };
+  const result = await readFleetTranscripts(store, cut, [placement("session")], readSignal, {
+    stored,
+  });
+  expect(result.spend.members).toEqual([{ host: "box", id: "session", batch: 2 }]);
+  expect(result.firsts).toEqual([{ host: "box", id: "session", recordReset: 1 }]);
+  expect(statements.filter((name) => name === "spend" || name === "firsts").sort()).toEqual([
+    "firsts",
+    "spend",
+  ]);
+  const current = {
+    ...stored,
+    priced: new Map([...stored.priced, [sessionKey({ host: "box", id: "session" }), 2]]),
+  };
+  const idle: string[] = [];
+  const unchanged = source((read, params) => {
+    if (read === "sessions" && live(params, "session")) return [session("session")];
+    if (read === "members")
+      return [member("session", { batch: 2 }), member("child", { parentId: "session" })];
+    return [];
+  }, idle);
+  const quiet = await readFleetTranscripts(unchanged, cut, [placement("session")], readSignal, {
+    stored: current,
+  });
+  expect(quiet.spend.members).toEqual([]);
+  expect(idle).not.toContain("spend");
+  expect(idle).not.toContain("firsts");
+});
+
+test("a fill larger than one budget reads live sessions first, then the newest, and leaves the rest", async () => {
+  const start = Date.parse("2026-12-25T00:00:00Z");
+  setSystemTime(new Date(start));
+  try {
+    const old = Array.from({ length: 1_600 }, (_, i) =>
+      member(`old-${String(i).padStart(4, "0")}`, {
+        parentId: "session",
+        endedAt: String(2_000 + i),
+      })
+    );
+    const parts: (readonly unknown[])[] = [];
+    const store = source((read, params) => {
+      if (read === "sessions" && live(params, "session")) return [session("session")];
+      if (read === "members") return [member("session", { endedAt: null }), ...old];
+      if (read === "spend") {
+        parts.push(ids(params, "members"));
+        setSystemTime(new Date(start + 60_000));
+      }
+      return [];
+    });
+    const result = await readFleetTranscripts(store, cut, [placement("session")], readSignal, {
+      fillUntil: start + 30_000,
+    });
+    expect(parts).toHaveLength(1);
+    expect(parts[0]?.[0]).toEqual(["box", "session"]);
+    expect(parts[0]?.[1]).toEqual(["box", "old-1599"]);
+    expect(parts[0]).toHaveLength(1_500);
+    expect(result.spend.members).toHaveLength(1_500);
+    expect(result.coverage).toContainEqual(
+      expect.objectContaining({ source: "Fleet recorded spend", state: "partial" })
+    );
+  } finally {
+    setSystemTime();
+  }
+});
+
+test("a failed price read keeps the roster, reads no prices and marks spend partial", async () => {
+  const store = source((read, params) => {
+    if (read === "sessions" && live(params, "session")) return [session("session")];
+    if (read === "members") return [member("session")];
     if (read === "spend") throw new Error("Spend source unavailable");
     return [];
   });
   const result = await readFleetTranscripts(store, cut, [placement("session")], readSignal);
-  expect(result.spend).toBeNull();
+  expect(result.spend).toEqual({ members: [], buckets: [] });
   expect(result.sessions).toHaveLength(1);
   expect(result.coverage).toContainEqual(
     expect.objectContaining({ source: "Fleet recorded spend", state: "partial" })
@@ -393,9 +445,9 @@ test("rejects unsafe store data instead of publishing it under a valid cut", asy
     if (read === "imports") return [{ host: "box", through: "-1", newestRecord: null }];
     return [];
   });
-  await expect(
-    readFleetTranscripts(store, cut, [placement("session")], readSignal)
-  ).rejects.toThrow("invalid Fleet import row");
+  const failure = readFleetTranscripts(store, cut, [placement("session")], readSignal);
+  await expect(failure).rejects.toBeInstanceOf(FleetStoreRowError);
+  await expect(failure).rejects.toMatchObject({ statement: "import" });
 });
 
 test("names a starter only from an explicit attribution of a timed first input", async () => {
@@ -403,7 +455,7 @@ test("names a starter only from an explicit attribution of a timed first input",
     if (read === "sessions" && live(params, "agent"))
       return ["agent", "scheduled", "person", "untimed"].map((id) => session(id));
     if (read === "members")
-      return ["agent", "scheduled", "person", "untimed"].map((id) => member(id, id));
+      return ["agent", "scheduled", "person", "untimed"].map((id) => member(id));
     if (read === "firsts")
       return [
         { host: "box", id: "agent", firstAt: "3000", firstKind: "user", firstRole: "user:agent" },
@@ -470,5 +522,21 @@ test("a failed record or call read marks the session's read as failed, not as an
   ).toMatchObject({
     call: null,
     reads: { records: true, calls: false },
+  });
+});
+
+test("a session whose records have no time reads as unknown, not as no record", async () => {
+  const store = source((read, params) => {
+    if (read === "sessions" && live(params, "session")) return [session("session")];
+    if (read === "events")
+      return [
+        { host: "box", id: "session", activityAt: null, activityKind: null, untimedActivity: "3" },
+      ];
+    return [];
+  });
+  const result = await readFleetTranscripts(store, cut, [placement("session")], readSignal);
+  expect(result.sessions[0]).toMatchObject({
+    activity: null,
+    reads: { records: false, calls: true },
   });
 });

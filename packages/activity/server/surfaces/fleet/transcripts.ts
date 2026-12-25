@@ -25,6 +25,8 @@ import {
 
 export { spendBucketMs } from "./transcript-sql";
 
+export type FleetFirst = { at: number; kind: string; starter: "agent" | "scheduled" | null } | null;
+
 export interface FleetTranscript {
   host: string;
   id: string;
@@ -33,9 +35,11 @@ export interface FleetTranscript {
   startedAt: number;
   endedAt: number | null;
   batch: number;
+  recordReset: number;
   placementHost?: string;
   activity: { at: number; kind: string } | null;
-  first: { at: number; kind: string; starter: "agent" | "scheduled" | null } | null;
+  // Read in this refresh; undefined when the stored first event stays.
+  first?: FleetFirst;
   call: {
     at: number;
     tool: string;
@@ -43,7 +47,6 @@ export interface FleetTranscript {
     repeats: number | null;
     arguments: { kind: (typeof argumentKinds)[number]; fields: number };
   } | null;
-  // False when the read of this live session's records or calls failed.
   reads: { records: boolean; calls: boolean };
 }
 
@@ -55,7 +58,6 @@ export interface FleetSpendBucket {
   responses: number;
 }
 export interface FleetSpend {
-  pass: "full" | "delta";
   // Members whose window spend these buckets replace, at the batch they were read from.
   members: { host: string; id: string; batch: number }[];
   buckets: FleetSpendBucket[];
@@ -69,18 +71,35 @@ export interface FleetImport {
 }
 export interface FleetTranscripts {
   sessions: FleetTranscript[];
-  spend: FleetSpend | null;
+  spend: FleetSpend;
+  // Members whose first event was read in this refresh, at the record reset it was read for.
+  firsts: { host: string; id: string; recordReset: number }[];
   imports: FleetImport[];
   // Live placements whose session the store holds, but in a copy that cannot be linked to them.
   unlinked: { host: string; id: string }[];
   coverage: Coverage[];
 }
 
+// What the surface's own tables already hold: the batch each member was priced at, and the record
+// reset each stored first event was read for.
+export interface FleetStored {
+  priced: ReadonlyMap<string, number>;
+  firsts: ReadonlyMap<string, number>;
+}
+export const nothingStored: FleetStored = { priced: new Map(), firsts: new Map() };
+
 interface Identity {
   host: string;
   id: string;
 }
-const sessionKey = ({ host, id }: Identity) => JSON.stringify([host, id]);
+export const sessionKey = ({ host, id }: Identity) => JSON.stringify([host, id]);
+
+export class FleetStoreRowError extends Error {
+  constructor(readonly statement: string) {
+    super(`The activity store returned an invalid Fleet ${statement} row.`);
+    this.name = "FleetStoreRowError";
+  }
+}
 
 function* chunks<T>(items: Iterable<T>, size: number) {
   let batch: T[] = [];
@@ -102,7 +121,7 @@ function pickParent<T extends Identity>(child: Identity, copies: readonly T[] | 
   );
 }
 
-function firstEvent(row: z.infer<typeof firstRow>): FleetTranscript["first"] {
+function firstEvent(row: z.infer<typeof firstRow>): FleetFirst {
   if (row.firstAt === null) return null;
   const starter =
     row.firstKind !== "user"
@@ -115,22 +134,17 @@ function firstEvent(row: z.infer<typeof firstRow>): FleetTranscript["first"] {
   return { at: row.firstAt, kind: row.firstKind, starter };
 }
 
-// A full pass rebuilds every member's spend. Between passes, only members a new batch touched change.
-export function spendPass({ previous, observedAt, to }: ReadCut): FleetSpend["pass"] {
-  const now = observedAt ?? to;
-  return previous === null || Math.floor(previous / 3_600_000) !== Math.floor(now / 3_600_000)
-    ? "full"
-    : "delta";
-}
-
 // About 60 bytes a member keeps one read's parameter under the store's 128 KiB form field limit.
-const membersPerSpendRead = 1_500;
+const membersPerRead = 1_500;
 
+// Prices and first events are read for members whose stored copy is missing or older, live sessions
+// first, then the newest. Reading stops at `fillUntil`; what is left is read by later refreshes.
 export async function readFleetTranscripts(
   store: StoreReader,
   cut: ReadCut,
   live: FleetPlacement[],
-  signal: AbortSignal
+  signal: AbortSignal,
+  { stored = nothingStored, fillUntil = Number.POSITIVE_INFINITY } = {}
 ): Promise<FleetTranscripts> {
   const observedAt = cut.observedAt ?? cut.to;
   if (
@@ -140,24 +154,16 @@ export async function readFleetTranscripts(
   )
     throw new RangeError("Invalid Fleet transcript cut.");
   signal.throwIfAborted();
-  const read = <S extends z.ZodType>(
-    sql: string,
-    params: Params,
-    schema: S,
-    source: string,
-    seconds?: number
-  ) =>
+  const read = <S extends z.ZodType>(sql: string, params: Params, schema: S, source: string) =>
     store(
       sql,
       { from: cut.from, to: cut.to, observedAt, ...params },
       (raw) => {
         const row = schema.safeParse(raw);
-        if (!row.success)
-          throw new Error(`The activity store returned an invalid Fleet ${source} row.`);
+        if (!row.success) throw new FleetStoreRowError(source);
         return row.data as z.infer<S>;
       },
-      signal,
-      seconds
+      signal
     );
 
   const liveById = new Map<string, Map<string, FleetPlacement>>();
@@ -183,13 +189,15 @@ export async function readFleetTranscripts(
     const pods = [...(liveById.get(row.id)?.values() ?? [])].filter(({ kind }) => kind === "pod");
     return pods.length === 1 ? pods[0]?.host : undefined;
   }
-  function admit(row: Omit<FleetTranscript, "activity" | "first" | "call" | "reads">) {
+  function admit(
+    row: Omit<FleetTranscript, "activity" | "first" | "call" | "reads" | "recordReset">
+  ) {
     const k = sessionKey(row);
     if (!sessions.has(k))
       sessions.set(k, {
         ...row,
+        recordReset: 0,
         activity: null,
-        first: null,
         call: null,
         reads: { records: true, calls: true },
       });
@@ -251,38 +259,26 @@ export async function readFleetTranscripts(
     }
     frontier = next;
   }
-  const rootOf = (start: string) => {
-    const seen = new Set<string>([start]);
-    let current = start;
-    for (
-      let parent = parentOf.get(current);
-      parent && !seen.has(parent);
-      parent = parentOf.get(current)
-    ) {
-      seen.add(parent);
-      current = parent;
-    }
-    return sessions.get(current)?.id ?? (JSON.parse(current) as [string, string])[1];
-  };
-  const rootById = new Map<string, string>();
-  for (const k of parentOf.keys()) {
-    const id = (JSON.parse(k) as [string, string])[1];
-    if (!rootById.has(id)) rootById.set(id, rootOf(k));
-  }
-  const seeds = [...rootById.keys()];
-  const roots = seeds.map((id) => rootById.get(id) as string);
-  const pass = spendPass(cut);
-  const since = pass === "full" ? 0 : (cut.previous ?? 0);
+  const seeds = [
+    ...new Set([...parentOf.keys()].map((k) => (JSON.parse(k) as [string, string])[1])),
+  ];
 
+  // Every recorded descendant, in one walk, then the live sessions' records and calls. A failed walk
+  // fails the step, so the page keeps its last good trees.
   const coverage: Coverage[] = [];
-  const changed: FleetSpend["members"] = [];
-  let capped = false;
-  if (seeds.length) {
-    for await (const row of read(membersSql, { seeds, roots, since }, memberRow, "member", 60)) {
-      const { host, id, title, parentId, startedAt, endedAt, batch } = row;
+  const members = new Set<string>();
+  const partialHosts = new Set<string>();
+  async function walk() {
+    if (!seeds.length) return;
+    let capped = false;
+    for await (const row of read(membersSql, { seeds }, memberRow, "member")) {
+      const { host, id, title, parentId, startedAt, endedAt, batch, recordReset } = row;
       // The member read's batch counts resets, so prepared prices match it even for a live session.
-      admit({ host, id, title, parentId, startedAt, endedAt, batch }).batch = batch;
-      if (row.changed) changed.push({ host, id, batch });
+      Object.assign(admit({ host, id, title, parentId, startedAt, endedAt, batch }), {
+        batch,
+        recordReset,
+      });
+      members.add(sessionKey(row));
       capped ||= row.capped;
     }
     if (capped)
@@ -293,23 +289,18 @@ export async function readFleetTranscripts(
         state: "partial",
         detail: `A launch tree is deeper than ${maxTreeDepth} levels; members below that are not shown.`,
       });
-    for await (const row of read(firstsSql, { seeds, roots, since }, firstRow, "first event", 60)) {
-      const session = sessions.get(sessionKey(row));
-      if (session && (row.firstAt === null || row.firstAt < cut.to))
-        session.first = firstEvent(row);
-    }
   }
-
-  const partialHosts = new Set<string>();
-  for (const batch of chunks(liveFiles, 32)) {
-    const params = { files: batch.map(({ host, id, path }) => [host, id, path]) };
+  async function records(batch: SessionRow[], params: Params) {
     try {
-      for await (const row of read(eventsSql, params, eventRow, "event", 60)) {
+      for await (const row of read(eventsSql, params, eventRow, "event")) {
         const session = sessions.get(sessionKey(row));
         if (!session) continue;
         if (row.activityAt !== null && row.activityAt < cut.to && row.activityKind !== null)
           session.activity = { at: row.activityAt, kind: row.activityKind };
-        if (row.untimedActivity > 0) partialHosts.add(row.host);
+        if (row.untimedActivity > 0) {
+          partialHosts.add(row.host);
+          if (session.activity === null) session.reads = { ...session.reads, records: false };
+        }
       }
     } catch {
       signal.throwIfAborted();
@@ -320,8 +311,10 @@ export async function readFleetTranscripts(
         partialHosts.add(row.host);
       }
     }
+  }
+  async function calls(batch: SessionRow[], params: Params) {
     try {
-      for await (const row of read(callsSql, params, callRow, "call", 60)) {
+      for await (const row of read(callsSql, params, callRow, "call")) {
         const session = sessions.get(sessionKey(row));
         if (!session || row.at >= cut.to) continue;
         session.call = {
@@ -342,29 +335,80 @@ export async function readFleetTranscripts(
       }
     }
   }
+  // The walk is the read nearest the store's 30 s limit, so it runs alone.
+  await walk();
+  await Promise.all(
+    [...chunks(liveFiles, 32)].flatMap((batch) => {
+      const params = { files: batch.map(({ host, id, path }) => [host, id, path]) };
+      return [records(batch, params), calls(batch, params)];
+    })
+  );
 
-  let spend: FleetSpend | null = null;
-  if (changed.length === 0) spend = { pass, members: [], buckets: [] };
-  else {
-    try {
-      const buckets: FleetSpendBucket[] = [];
-      for (const batch of chunks(changed, membersPerSpendRead)) {
-        const members = batch.map(({ host, id }) => [host, id]);
-        for await (const row of read(spendSql, { members }, spendRow, "spend", 120)) {
-          if (sessions.has(sessionKey(row))) buckets.push(row);
-        }
+  // Live sessions first, then sessions still writing, then the most recently ended.
+  const liveKeys = new Set(liveFiles.map(sessionKey));
+  const ordered = [...sessions.values()]
+    .filter((session) => members.has(sessionKey(session)) || liveKeys.has(sessionKey(session)))
+    .sort(
+      (a, b) =>
+        Number(liveKeys.has(sessionKey(b))) - Number(liveKeys.has(sessionKey(a))) ||
+        (b.endedAt ?? Number.POSITIVE_INFINITY) - (a.endedAt ?? Number.POSITIVE_INFINITY)
+    );
+  // Each part is written only when its read finished. A part that failed or was not reached in time
+  // stays as stored, and the page counts those members as not read yet.
+  async function fill<T>(
+    wanted: FleetTranscript[],
+    readPart: (part: FleetTranscript[]) => Promise<T[]>,
+    name: string
+  ) {
+    const done: { part: FleetTranscript[]; rows: T[] }[] = [];
+    let left = wanted.length;
+    for (const part of chunks(wanted, membersPerRead)) {
+      if (Date.now() >= fillUntil) break;
+      try {
+        done.push({ part, rows: await readPart(part) });
+        left -= part.length;
+      } catch {
+        signal.throwIfAborted();
+        break;
       }
-      spend = { pass, members: changed, buckets };
-    } catch {
-      signal.throwIfAborted();
+    }
+    if (left > 0)
       coverage.push({
-        source: "Fleet recorded spend",
+        source: name,
         host: null,
         through: null,
         state: "partial",
-        detail:
-          "The recorded price read failed. Sessions read before this refresh keep their earlier estimate.",
+        detail: `${left} of ${wanted.length} sessions are read by a later refresh.`,
       });
+    return done;
+  }
+  const list = (part: FleetTranscript[]) => ({ members: part.map(({ host, id }) => [host, id]) });
+  const [priced, firstRead] = await Promise.all([
+    fill(
+      ordered.filter((session) => stored.priced.get(sessionKey(session)) !== session.batch),
+      async (part) => Array.fromAsync(read(spendSql, list(part), spendRow, "spend")),
+      "Fleet recorded spend"
+    ),
+    fill(
+      ordered.filter((session) => stored.firsts.get(sessionKey(session)) !== session.recordReset),
+      async (part) => Array.fromAsync(read(firstsSql, list(part), firstRow, "first event")),
+      "Fleet first events"
+    ),
+  ]);
+  const spend: FleetSpend = {
+    members: priced.flatMap(({ part }) => part.map(({ host, id, batch }) => ({ host, id, batch }))),
+    buckets: priced.flatMap(({ rows }) => rows.filter((row) => sessions.has(sessionKey(row)))),
+  };
+  const firsts: FleetTranscripts["firsts"] = [];
+  for (const { part, rows } of firstRead) {
+    for (const session of part) {
+      session.first = null;
+      firsts.push({ host: session.host, id: session.id, recordReset: session.recordReset });
+    }
+    for (const row of rows) {
+      const session = sessions.get(sessionKey(row));
+      if (session && (row.firstAt === null || row.firstAt < cut.to))
+        session.first = firstEvent(row);
     }
   }
 
@@ -402,5 +446,5 @@ export async function readFleetTranscripts(
       detail: "Some transcript activity could not be read or had no event time.",
     });
   signal.throwIfAborted();
-  return { sessions: [...sessions.values()], spend, imports, unlinked, coverage };
+  return { sessions: [...sessions.values()], spend, firsts, imports, unlinked, coverage };
 }
