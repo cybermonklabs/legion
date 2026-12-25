@@ -687,6 +687,7 @@ _BROWSER_GROUPS = [
         "mode": "stub" if spec.endswith(".stub.e2e.ts") else "real",
         "number": number,
         "seconds": BROWSER_SPLIT_SPECS[spec]["seconds"] // len(BROWSER_SPLIT_SPECS[spec]["shards"]),
+        "size": BROWSER_SPLIT_SPECS[spec].get("size", "medium"),
         "specs": [spec],
         "split": "%d/%d" % (
             index + 1,
@@ -786,7 +787,7 @@ _FULL_SHARD_WORKERS = 4
 [
     bun_script_test(
         name = "e2e_full_shard_%d" % group["number"],
-        size = "medium",
+        size = group.get("size", "medium"),
         command = [
             "e2e/run-browser-shard.sh",
         ] + (_BUILT if group["mode"] == "real" else []) + [
