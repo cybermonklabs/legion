@@ -1,3 +1,6 @@
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-9444
+//envoyboundary:allow handle bus.Client.Conn dispatch://INFRA-9444
+//envoyboundary:allow handle bus.Client.JS dispatch://INFRA-9444
 package main
 
 import (
@@ -8,7 +11,12 @@ import (
 	"net"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
+
+	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/bus"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -24,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/listenfd"
+	"github.com/sjawhar/envoy/topology"
 )
 
 func (state *startupState) listenWhileStarting() {
@@ -295,6 +304,9 @@ func (state *startupState) serve() {
 		issueLeases: leases.issueAskRepair, retry: boot.BootRepairRetry, repairParentStatuses: boot.MigrateStep,
 	})
 	close(serving)
+	if natsClient != nil {
+		go awaitAuditControlBucket(ctx, natsClient, state.boot.NATSReplicas)
+	}
 	deferredIndexesDone := make(chan struct{})
 	if boot.MigrateStep {
 		close(deferredIndexesDone)
@@ -365,4 +377,33 @@ const deferredIndexBuildDoneLine = "dispatch: deferred index migration pass ende
 func (state *startupState) startAnnouncer() {
 	slog.Info(announcerStartLine)
 	go state.announcer.Run(state.ctx)
+}
+
+var auditControlWaiting atomic.Bool
+
+func awaitAuditControlBucket(ctx context.Context, natsClient *bus.Client, replicas int) {
+	select {
+	case <-ctx.Done():
+		return
+	case <-time.After(10 * time.Second):
+	}
+	for {
+		var err error
+		if natsClient.Connected() {
+			_, err = bus.EnsureKeyValue(ctx, natsClient.Conn, natsClient.JS(), &nats.KeyValueConfig{Bucket: topology.AuditControlBucket, History: 1, Storage: nats.FileStorage, Replicas: max(replicas, 1)})
+		} else {
+			err = errors.New("NATS is not connected")
+		}
+		if err == nil {
+			auditControlWaiting.Store(false)
+			return
+		}
+		auditControlWaiting.Store(true)
+		slog.Warn("dispatch: waiting for KV_"+topology.AuditControlBucket+", which this server opens after readiness", "error", err)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(2 * time.Second):
+		}
+	}
 }
