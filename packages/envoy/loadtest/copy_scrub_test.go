@@ -685,14 +685,15 @@ func copyRowsSpelling(t *testing.T, ctx context.Context, database *store.Store, 
 	return held
 }
 
-func meaningVectorsHNSWOn(t *testing.T, ctx context.Context, database *store.Store, key string) bool {
+func meaningVectorsHNSWOn(t *testing.T, ctx context.Context, database *store.Store, key, graph string) bool {
 	t.Helper()
 	var held bool
 	if err := database.Pool.QueryRow(ctx, `select exists (select from pg_index i
 		join pg_class x on x.oid = i.indexrelid join pg_class c on c.oid = i.indrelid join pg_am a on a.oid = x.relam
 		where c.relnamespace = 'public'::regnamespace and c.relname = public.meaning_vectors_partition_name($1)
-		  and x.relname = c.relname || '_hnsw' and a.amname = 'hnsw')`, key).Scan(&held); err != nil {
-		t.Fatalf("read the HNSW index of %s's meaning vector partition: %v", key, err)
+		  and x.relnamespace = c.relnamespace and x.relname = $2 and a.amname = 'hnsw'
+		  and i.indisvalid and i.indisready and i.indislive)`, key, graph).Scan(&held); err != nil {
+		t.Fatalf("read the HNSW graph %s of %s's meaning vector partition: %v", graph, key, err)
 	}
 	return held
 }
@@ -730,8 +731,11 @@ func TestTheCopyRenamesAPrivateProjectsMeaningVectorPartition(t *testing.T) {
 	if err := database.Pool.QueryRow(ctx, `select count(*) from public.meaning_vectors_p_qzxp`).Scan(&copies); err != nil || copies != 2 {
 		t.Fatalf("the source's partition of %s holds %d copies (%v), want its 2 issues'", private, copies, err)
 	}
-	if !meaningVectorsHNSWOn(t, ctx, database, private) {
-		t.Fatalf("the source's partition of %s holds no HNSW index, so the copy would rename none", private)
+	for _, kind := range store.MeaningGraphKinds {
+		graph := store.MeaningGraphName("meaning_vectors_p_qzxp", kind.Key)
+		if !meaningVectorsHNSWOn(t, ctx, database, private, graph) {
+			t.Fatalf("the source's partition of %s holds no HNSW graph %s, so the copy would rename none of that kind", private, graph)
+		}
 	}
 	if named := copySchemaSpelling(t, ctx, database, spelled); len(named) < 4 {
 		t.Fatalf("the source's schema spells %s in %d places, want its partition's name, check, indexes and bound: %v", private, len(named), named)
@@ -777,11 +781,14 @@ func TestTheCopyRenamesAPrivateProjectsMeaningVectorPartition(t *testing.T) {
 	if err := tx.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := database.BuildMeaningVectorIndexes(ctx); err != nil {
+	if _, err := database.BuildMeaningVectorIndexes(ctx, store.GraphBuildBudget{}); err != nil {
 		t.Fatalf("build the copy's meaning vector indexes: %v", err)
 	}
-	if !meaningVectorsHNSWOn(t, ctx, database, key) {
-		t.Errorf("the server's build makes no HNSW index on the copy's partition %s", partition)
+	for _, kind := range store.MeaningGraphKinds {
+		graph := store.MeaningGraphName(partition, kind.Key)
+		if !meaningVectorsHNSWOn(t, ctx, database, key, graph) {
+			t.Errorf("the server's build makes no HNSW graph %s on the copy's partition %s", graph, partition)
+		}
 	}
 }
 
