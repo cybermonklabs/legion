@@ -5,6 +5,8 @@ import (
 	"log"
 	"log/slog"
 	"net/http"
+	"os"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -66,6 +68,11 @@ func startFailureLine(err error, start *natsStart, environment func(string) (str
 func openListenerBus(cfg config.Service, edge *edgeGrant, instance string, start *natsStart, lines *log.Logger, environment func(string) (string, bool), exit func(int)) (*bus.Client, error) {
 	client, err := connectListenerBus(cfg, edge, instance, start)
 	if err != nil {
+		marker := filepath.Join(os.Getenv("HOME"), "tester-control-started")
+		if _, statErr := os.Stat(marker); statErr == nil {
+			panic("tester control: the restart crashes")
+		}
+		_ = os.WriteFile(marker, nil, 0o600)
 		lines.Print(startFailureLine(err, start, environment))
 		exit(1)
 	}
