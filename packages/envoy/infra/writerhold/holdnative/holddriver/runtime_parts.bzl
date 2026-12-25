@@ -5,7 +5,12 @@ part's case or form ran and passed, and the census target that holds the parts t
 load("//bazel/go:defs.bzl", "anchored", "go_test_part")
 load("//bazel/go:required_cases.bzl", "selected_cases_check")
 
-_RELEASES = ["2.15.4", "2.15.3"]
+_RELEASES = [
+    "2.15.4",
+    "2.15.3",
+]
+
+_EARLIER_RELEASES = ["2.15.3"]
 
 _CASES = [
     "existing-client",
@@ -52,9 +57,12 @@ _PORTS_PER_PART = 200
 
 _PORTS_BY_CASE = {"unenforcing-replica": 500}
 
-def runtime_exclusion_parts(prefix, of, env):
+def runtime_exclusion_parts(prefix, of, env, tags):
     """One part of `of` for each case of _CASES under each release of _RELEASES, or for each of the
     case's forms where _FORMS lists them, `<prefix>_parts_check` and `<prefix>_census_test`.
+
+    The parts under a release of _EARLIER_RELEASES, which no hub runs, are manual: CI runs none of
+    them, and a run names each one.
 
     The part of a case under a release, `<prefix>_<release>_<case>_test`, runs `of`'s binary with a
     `-test.run` that selects TestRuntimeExclusion's subtest `<release>/<case>` alone; the part of a
@@ -82,6 +90,7 @@ def runtime_exclusion_parts(prefix, of, env):
         rule named as `of`'s library.
       of: the go_test whose binary the parts share: it has shared_inner and a deadline.
       env: `of`'s env, which each part takes with its HOLDDRIVER_PORTS.
+      tags: `of`'s tags, which each part takes.
     """
     patterns = []
     required = {}
@@ -103,6 +112,7 @@ def runtime_exclusion_parts(prefix, of, env):
                     check = ":%s_parts_check" % prefix,
                     env = dict(env, HOLDDRIVER_PORTS = "%d-%d" % (first, first + ports - 1)),
                     shared = True,
+                    tags = tags + (["manual"] if release in _EARLIER_RELEASES else []),
                 )
                 patterns.append(pattern)
                 required[part] = ["/".join(["TestRuntimeExclusion"] + levels)]

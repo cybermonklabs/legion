@@ -464,7 +464,8 @@ subtest it names did not run and pass, so a renamed case cannot drop out unnotic
 binaries with nats-server replaced in a copy of the module file, offline from `@go_module_proxy`;
 `race2153_<part>` runs each part of `writerhold_test` and `buckets_test` with the same selection,
 and `race2153_writerhold_test` and `race2153_buckets_test` run the rest. A skipped test fails its
-target.
+target. No hub runs 2.15.3, so these targets and the driver's 2.15.3 parts below are tagged `manual`:
+CI runs none of them, and `bazel test` runs the ones it names.
 
 `holddriver_test`'s `TestRuntimeExclusion` runs one subtest per part, each part in a port window of
 its own (`HOLDDRIVER_PORTS`), on 2.15.4, the release `testnats.HubImage` pins as the clustered
