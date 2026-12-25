@@ -45,7 +45,7 @@ if [[ -n ${LARGEST_QUEUE:-} ]]; then
 	[[ $part == backlog && $LARGEST_QUEUE =~ ^[1-9][0-9]*$ ]] || { printf 'LARGEST_QUEUE is for the backlog, a whole number of rows\n' >&2; exit 64; }
 	largest="DISPATCH_BENCH_LARGEST_QUEUE=$LARGEST_QUEUE "
 fi
-[[ $(sha256sum "$runner" | cut -d' ' -f1) == 5cdd6e11b959498171f7eee4e981dc55cd5722581156ccae2616552389fd0897 ]] ||
+[[ $(sha256sum "$runner" | cut -d' ' -f1) == ff2a2d033d368e194fd4cf109eebeeb40871d9d8685529c06b846f5fe3c7a653 ]] ||
 	{ printf 'the deployment runner changed; review it first\n' >&2; exit 2; }
 if [[ -n $smoke ]]; then
 	name=cb-create-steps-$part-smoke

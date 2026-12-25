@@ -43,7 +43,7 @@ else
       { printf 'scripts/search-measure/infra7302/%s at the measurement commit differs from %s\n' "$path" "$package/../$path" >&2; exit 2; }
   done
 fi
-[[ $(sha256sum "$runner" | cut -d' ' -f1) == 5cdd6e11b959498171f7eee4e981dc55cd5722581156ccae2616552389fd0897 ]] ||
+[[ $(sha256sum "$runner" | cut -d' ' -f1) == ff2a2d033d368e194fd4cf109eebeeb40871d9d8685529c06b846f5fe3c7a653 ]] ||
   { printf 'the deployment runner changed; review it first\n' >&2; exit 2; }
 printf 'head %s, merge base %s (main %s), measurement commit %s, runner %s sha256 %s\n' \
   "$HEAD_SHA" "$base" "$main" "$MEASURE_REF" "$runner" "$(sha256sum <"$runner" | cut -d' ' -f1)" >&2
