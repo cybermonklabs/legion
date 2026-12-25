@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"strconv"
 	"sync/atomic"
 	"time"
 
@@ -20,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/logging"
 )
@@ -46,11 +48,16 @@ func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppCo
 		return nil, err
 	}
 	logger := logging.New("ci-reconcile")
+	windowApp := ""
+	if app.ID > 0 {
+		windowApp = strconv.FormatInt(app.ID, 10)
+	}
+	mergeApps := cistore.WithWriterMergeApps(windowApp, strconv.FormatInt(mergewindow.MergeBotApp, 10))
 	open := func() (cireconcile.Writer, error) {
 		if !natsClient.Connected() {
 			return nil, errors.New("NATS is not connected, so the CI record writer cannot be bound yet")
 		}
-		writer, err := cistore.OpenWriter(natsClient.Connection(), natsClient.JS(), logger, requests)
+		writer, err := cistore.OpenWriter(natsClient.Connection(), natsClient.JS(), logger, requests, mergeApps)
 		if err != nil {
 			return nil, err
 		}
