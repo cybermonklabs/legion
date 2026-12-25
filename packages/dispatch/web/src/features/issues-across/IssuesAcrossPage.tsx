@@ -1,4 +1,4 @@
-import { useInfiniteQuery } from "@tanstack/react-query";
+import { type FetchStatus, useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
 import type { CellContext } from "@tanstack/react-table";
 import {
   createContext,
@@ -49,6 +49,7 @@ import { type IssueRanks, useIssuesAcrossRank } from "./issues-across-rank";
 type IssuesPage = Json200<Op<"/api/v2/issues", "get">>;
 
 const PAGE_SIZE = 100;
+const ISSUES_QUERY_KEY = ["issues-across", "open-rank"] as const;
 const NEAR_END_ROWS = 20;
 const COLUMNS = ["status", "key", "title", "project", "labels", "claim", "created"] as const;
 const COLUMN_LAYOUT = issueTableLayout(["project"], COLUMNS, {}, 0, ["key"]);
@@ -91,7 +92,8 @@ function IssueRankMark({ issueKey }: { issueKey: string }): ReactNode {
 function IssuesAcrossTable({
   issues,
   nextOffset,
-  fetching,
+  listBusy,
+  listStatus,
   loadingMore,
   moreError,
   onLoadMore,
@@ -99,7 +101,8 @@ function IssuesAcrossTable({
 }: {
   issues: readonly IssueSummary[];
   nextOffset: number | undefined;
-  fetching: boolean;
+  listBusy: () => boolean;
+  listStatus: FetchStatus;
   loadingMore: boolean;
   moreError: Error | undefined;
   onLoadMore: () => void;
@@ -151,22 +154,31 @@ function IssuesAcrossTable({
   });
   const lastDrawn = model.virtualizer.getVirtualItems().at(-1)?.index;
   const requested = useRef<number | undefined>(undefined);
-  const loadNext = useCallback(() => {
-    if (!fetching) requested.current = nextOffset;
+  const pressedFor = useRef<number | undefined>(undefined);
+  const request = useCallback(() => {
+    requested.current = nextOffset;
+    pressedFor.current = undefined;
     onLoadMore();
-  }, [fetching, nextOffset, onLoadMore]);
+  }, [nextOffset, onLoadMore]);
+  const loadNext = useCallback(() => {
+    if (listBusy()) pressedFor.current = nextOffset;
+    else request();
+  }, [listBusy, nextOffset, request]);
   useEffect(() => {
+    if (nextOffset === undefined || listStatus !== "idle" || listBusy()) return;
+    if (pressedFor.current === nextOffset) {
+      request();
+      return;
+    }
     if (
-      nextOffset === undefined ||
-      fetching ||
       lastDrawn === undefined ||
       lastDrawn < rows.length - NEAR_END_ROWS ||
       requested.current === nextOffset
     ) {
       return;
     }
-    loadNext();
-  }, [fetching, lastDrawn, loadNext, nextOffset, rows.length]);
+    request();
+  }, [lastDrawn, listBusy, listStatus, nextOffset, request, rows.length]);
 
   return (
     <AllInContext.Provider value={issues.length === total}>
@@ -222,7 +234,7 @@ function IssuesAcross(): ReactNode {
   const issues = useInfiniteQuery({
     getNextPageParam: nextIssuesOffset,
     initialPageParam: 0,
-    queryKey: ["issues-across", "open-rank"],
+    queryKey: ISSUES_QUERY_KEY,
     queryFn: ({ pageParam }) =>
       api.get(
         "/api/v2/issues",
@@ -235,6 +247,11 @@ function IssuesAcross(): ReactNode {
   const rank = useIssuesAcrossRank(issues.data?.pages ?? []);
   const { fetchNextPage } = issues;
   const loadMore = useCallback(() => void fetchNextPage({ cancelRefetch: false }), [fetchNextPage]);
+  const client = useQueryClient();
+  const listBusy = useCallback(
+    () => (client.getQueryState(ISSUES_QUERY_KEY)?.fetchStatus ?? "idle") !== "idle",
+    [client]
+  );
   const rows = useMemo(() => {
     const byKey = new Map<string, IssueSummary>();
     for (const page of issues.data?.pages ?? []) {
@@ -262,8 +279,9 @@ function IssuesAcross(): ReactNode {
       ) : (
         <RankContext.Provider value={rank}>
           <IssuesAcrossTable
-            fetching={issues.isFetching}
             issues={rows}
+            listBusy={listBusy}
+            listStatus={issues.fetchStatus}
             loadingMore={issues.isFetchingNextPage}
             nextOffset={lastPage === undefined ? undefined : nextIssuesOffset(lastPage)}
             moreError={issues.isFetchNextPageError ? issues.error : undefined}

@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeEach, expect, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
@@ -437,6 +437,72 @@ test("the end drawn while a live reread is in flight reads the next page once th
     "?limit=100&offset=0&open=true&sort=rank",
     "?limit=100&offset=100&open=true&sort=rank",
   ]);
+});
+
+test("a Show more press as a live reread starts reads the next page once the reread settles", async () => {
+  window.localStorage.setItem(PREVIEW_KEY, "on");
+  const reread = Promise.withResolvers<void>();
+  const items = Array.from({ length: 101 }, (_, index) => issue(`AA-${index + 1}`));
+  const { client, reads } = renderPage(items, undefined, reread.promise);
+  expect(await screen.findByText("Showing 100 of 101 open issues in board order.")).toBeVisible();
+  await waitFor(() => expect(client.isFetching()).toBe(0));
+  const showMore = screen.getByRole("button", { name: "Show more" });
+  const created = issue("AA-102");
+  items.push(created);
+  act(() => {
+    refreshQueries(
+      client,
+      eventRefreshTargets(
+        issueWrite("issue.created", {
+          ...created,
+          ancestors: [],
+          changed: ["title"],
+          external_links: [],
+          last_seq: 3,
+          number: 102,
+          project: "AA",
+        }),
+        "alice"
+      )
+    );
+    showMore.click();
+  });
+  await waitFor(() => expect(reads).toHaveLength(2));
+  expect(reads).toEqual(Array(2).fill("?limit=100&offset=0&open=true&sort=rank"));
+  await act(async () => {
+    reread.resolve();
+  });
+  await waitFor(() => expect(reads.at(-1)).toBe("?limit=100&offset=100&open=true&sort=rank"));
+  await waitFor(() => expect(client.isFetching()).toBe(0));
+  expect(reads).toHaveLength(3);
+});
+
+test("the end drawn while a reread waits offline reads the next page once back online", async () => {
+  window.localStorage.setItem(PREVIEW_KEY, "on");
+  const items = Array.from({ length: 101 }, (_, index) => issue(`AA-${index + 1}`));
+  const { client, reads } = renderPage(items);
+  expect(await screen.findByText("Showing 100 of 101 open issues in board order.")).toBeVisible();
+  await waitFor(() => expect(client.isFetching()).toBe(0));
+  onlineManager.setOnline(false);
+  try {
+    await createIssueLive(client, items, "AA-102");
+    expect(client.getQueryState(["issues-across", "open-rank"])?.fetchStatus).toBe("paused");
+    await scrollTo(screen.getByTestId("issues-across-scroll"), 48 * 100, true);
+    expect(screen.getByRole("row", { name: "AA-100 Work AA-100" })).toBeVisible();
+    expect(reads).toEqual(["?limit=100&offset=0&open=true&sort=rank"]);
+    act(() => {
+      onlineManager.setOnline(true);
+    });
+    await waitFor(() => expect(reads.at(-1)).toBe("?limit=100&offset=100&open=true&sort=rank"));
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    expect(reads).toEqual([
+      "?limit=100&offset=0&open=true&sort=rank",
+      "?limit=100&offset=0&open=true&sort=rank",
+      "?limit=100&offset=100&open=true&sort=rank",
+    ]);
+  } finally {
+    onlineManager.setOnline(true);
+  }
 });
 
 test("a failed next page is read again only on Retry or Show more", async () => {
