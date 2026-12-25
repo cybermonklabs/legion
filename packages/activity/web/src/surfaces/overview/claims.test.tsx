@@ -292,36 +292,16 @@ test("Pulls missing while the check-in is current: the Done line shows the check
   expect(line?.textContent).toContain(pages.pullsMissing.checkin.claims.merged.detail ?? "");
 });
 
-test("older check-in and work data: each figure keeps its number and its gap, and one sentence above the open pull requests says for how many shown rows the reason is not known, while the rows leave the label out", () => {
-  expectClaimed(show(pages.overviewBehind), pages.overviewBehind);
-  const { checkin } = pages.overviewBehind;
-  const [row] = checkin.openPulls.rows;
-  if (!row || row.hold !== null) expect.unreachable();
-  const held = {
-    ...row,
-    number: row.number + 100,
-    hold: {
-      kind: "review" as const,
-      label: "reviewer",
-      outcome: "changes_requested",
-      at: checkin.pullsObservedAt,
-      receivedAt: checkin.pullsObservedAt,
-      href: "https://github.com/example/overview/pull/112",
-    },
-  };
-  const container = show({
-    ...pages.overviewBehind,
-    checkin: { ...checkin, openPulls: { ...checkin.openPulls, rows: [held, row] } },
-  });
-  expect(container.querySelector('[data-hold="none"]')).toBeNull();
-  const unknownRows = container.querySelectorAll('[data-open-pull][data-reason="unknown"]');
-  expect(unknownRows).toHaveLength(1);
-  const sentence = container.querySelector("[data-unknown-reasons]");
-  expect(sentence?.textContent).toContain("1 of the 2 pull requests shown");
-  for (const unknown of unknownRows) expect(unknown.textContent).not.toContain("not known");
-  const ready = show(pages.ready);
-  expect(ready.querySelector("[data-unknown-reasons]")).toBeNull();
-  expect(ready.querySelector('[data-reason="unknown"]')).toBeNull();
+test("older check-in and work data: each figure keeps its number and its gap, and a pull request with no hold is in the group whose reason is not known, its row with no label", () => {
+  const page = pages.overviewBehind;
+  const container = show(page);
+  expectClaimed(container, page);
+  const groups = page.checkin.notMerged?.groups ?? expect.unreachable();
+  const unknown = groups.find(({ reason }) => reason === "reason_not_known");
+  const group = container.querySelector('[data-not-merged="reason_not_known"]');
+  expect(group?.querySelectorAll("[data-open-pull]").length).toBe(unknown?.count);
+  expect(group?.querySelector("[data-hold]")).toBeNull();
+  expect(show(pages.ready).querySelector('[data-not-merged="reason_not_known"]')).toBeNull();
 });
 
 test("with the Dispatch data behind, a Pulls hold ages against the Pulls read cutoff, not the older Dispatch cutoff", () => {
@@ -329,7 +309,7 @@ test("with the Dispatch data behind, a Pulls hold ages against the Pulls read cu
   const { checkin } = page;
   expect(checkin.observedAt).toBe(iso(fixtureCut.to - hour / 2));
   expect(checkin.pullsObservedAt).toBe(iso(fixtureCut.observedAt));
-  const [row] = checkin.openPulls.rows;
+  const [row] = checkin.notMerged?.groups[0]?.rows ?? [];
   if (!row) expect.unreachable();
   const hold = {
     kind: "check" as const,
@@ -339,10 +319,16 @@ test("with the Dispatch data behind, a Pulls hold ages against the Pulls read cu
     receivedAt: checkin.pullsObservedAt,
     href: "https://github.com/example/overview/actions/runs/1",
   };
-  const container = show({
-    ...page,
-    checkin: { ...checkin, openPulls: { ...checkin.openPulls, rows: [{ ...row, hold }] } },
-  });
+  const groups = [
+    {
+      reason: "failing_check" as const,
+      label: "Failing check",
+      count: 1,
+      rows: [{ ...row, hold }],
+      next: null,
+    },
+  ];
+  const container = show({ ...page, checkin: { ...checkin, notMerged: { total: 1, groups } } });
   expect(container.querySelector("[data-hold-age]")?.textContent).toBe("15 min before the cutoff");
 });
 

@@ -41,7 +41,7 @@ export async function readOverviewPage<T>(
  * A list read a page at a time. `note` says, above the rows, what is not known about the rows
  * shown, so the rows leave that out. A later page keeps the claim its response gave: when that
  * claim differs from `claim`, the first page's, and is not complete, its state and reason follow
- * the rows it brought.
+ * the rows it brought. `more` names the button that reads the next page.
  */
 export function PagedRows<T>({
   queryKey,
@@ -51,6 +51,7 @@ export function PagedRows<T>({
   render,
   note,
   empty,
+  more = "Show more",
   reload,
 }: {
   queryKey: readonly unknown[];
@@ -60,6 +61,7 @@ export function PagedRows<T>({
   render: (row: T) => ReactNode;
   note?: (rows: readonly T[]) => ReactNode;
   empty: string;
+  more?: string;
   reload: () => void;
 }) {
   const pages = useInfiniteQuery({
@@ -105,7 +107,7 @@ export function PagedRows<T>({
             pending={pages.isFetchingNextPage}
             onClick={() => void pages.fetchNextPage()}
           >
-            {pages.isFetchingNextPage ? "Loading…" : "Show more"}
+            {pages.isFetchingNextPage ? "Loading…" : more}
           </Button>
         </div>
       )}

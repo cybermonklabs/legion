@@ -9,6 +9,7 @@ import { openModel, type RefreshStep, type SurfacePreparation } from "../../../m
 import { withSelection } from "../../../selection";
 import type { StoreReader } from "../../../sources/store";
 import type { ReadCut } from "../../../sources/types";
+import type { OpenPull } from "../../pulls/holds";
 import { workMigrations } from "../work";
 import { type Checkin, type CheckinInput, checkinPageSchema, checkinSchema } from "./contract";
 import {
@@ -19,6 +20,7 @@ import {
   readCheckin,
 } from "./index";
 import { dispatchLink } from "./links";
+import { holdReasons } from "./pulls";
 import { checkinHistorySql, checkinWindowSql, windowKinds, windowSliceMs } from "./storage";
 
 async function prepared(
@@ -594,9 +596,14 @@ test("each open pull request keeps its own hold record, else the link to its iss
     waiting("VLX-5014", 50, 260, "Received late", ["VLX-5600"]);
 
     const holds = (checkin: Checkin) =>
-      new Map(checkin.openPulls.rows.map(({ number, hold }) => [number, hold]));
+      new Map(
+        (checkin.notMerged?.groups ?? []).flatMap(({ rows }) =>
+          rows.map(({ number, hold }) => [number, hold] as const)
+        )
+      );
     const atCut = checkinSchema.parse(f.read({ since: iso(30) }));
-    expect(calls).toEqual([{ observedAt: cut.observedAt, since: epoch + 31 }]);
+    const all = Number.MAX_SAFE_INTEGER;
+    expect(calls).toEqual([{ observedAt: cut.observedAt, since: epoch + 31, limit: all }]);
     expect(atCut.pullCounts).toEqual({ open: 6, merged: 1, unknown: 3 });
     const held = holds(atCut);
     const { url, ...recorded } = review;
@@ -640,10 +647,172 @@ test("each open pull request keeps its own hold record, else the link to its iss
     ]);
 
     const earlier = checkinSchema.parse(f.read({ since: iso(30), observedAt: epoch + 250 }));
-    expect(calls.at(-1)).toEqual({ observedAt: epoch + 250, since: epoch + 31 });
+    expect(calls.at(-1)).toEqual({ observedAt: epoch + 250, since: epoch + 31, limit: all });
     expect(holds(earlier).get(7)).toBeNull();
     expect(holds(earlier).get(2)).toMatchObject({ at: iso(5), receivedAt: iso(6) });
     expect(earlier.merged.rows[0]?.creditAtMerge).toBe("VLX-5003");
+  } finally {
+    f.close();
+  }
+});
+
+const openRow = (
+  number: number,
+  {
+    issueKey = "VLX-5003",
+    draft = false,
+    hold = null,
+    decision = null,
+  }: Partial<OpenPull> & { issueKey?: string }
+): OpenPull => ({
+  repo: "example/one",
+  number,
+  title: `Change ${number}`,
+  decision,
+  draft,
+  issueKeys: [issueKey],
+  updatedAt: iso(40),
+  url: `https://github.com/example/one/pull/${number}`,
+  hold,
+});
+const pullsHold = (kind: "check" | "review" | "queue", number: number) => ({
+  kind,
+  label: `${kind} label`,
+  outcome: kind === "check" ? "failure" : kind === "review" ? "changes_requested" : "dequeued",
+  at: iso(40 - number),
+  receivedAt: iso(41),
+  url: `https://github.com/example/one/pull/${number}#${kind}`,
+});
+const range = (from: number, to: number) =>
+  Array.from({ length: to - from + 1 }, (_, i) => from + i);
+/** Twenty-two open pull requests: twelve drafts, four failing checks (one a draft), two that wait for another issue, two with nothing recorded, one review and one queue removal. */
+const reasonRows: OpenPull[] = [
+  ...range(1, 3).map((n) => openRow(n, { hold: pullsHold("check", n) })),
+  openRow(4, { hold: pullsHold("review", 4) }),
+  openRow(5, { hold: pullsHold("queue", 5) }),
+  openRow(7, { issueKey: "VLX-5011" }),
+  openRow(8, { issueKey: "VLX-5011" }),
+  ...range(9, 20).map((n) => openRow(n, { draft: true })),
+  openRow(21, { draft: true, hold: pullsHold("check", 21) }),
+  openRow(22, {}),
+  openRow(23, {}),
+];
+
+async function reasonFixture() {
+  const calls: Parameters<PullHoldsReader>[2][] = [];
+  const f = await fixture([], (_db, _read, options) => {
+    calls.push(options);
+    return {
+      open: { rows: reasonRows, next: null, total: reasonRows.length, held: 6, unknown: 0 },
+      merged: { rows: [], next: null, total: 0 },
+      coverage: [],
+    };
+  });
+  f.db.run(`INSERT INTO overview_work_snapshot
+    (issue_key, at, event_id, observed_at, title, status, owner, state, created, ancestors, kind) VALUES
+    ('VLX-5600', ${epoch + 1}, 1, ${epoch + 2}, 'Blocker', 'todo', NULL, 'open', 1, '[]', NULL),
+    ('VLX-5011', ${epoch + 5}, 2, ${epoch + 6}, 'Root B', 'todo', NULL, 'open', 1, '[]', NULL)`);
+  f.db.run(`INSERT INTO overview_work_edge (issue_key, at, event_id, observed_at, blocker)
+    VALUES ('VLX-5011', ${epoch + 5}, 2, ${epoch + 6}, 'VLX-5600')`);
+  return { ...f, calls };
+}
+
+const grouped = (checkin: Checkin) =>
+  (checkin.notMerged?.groups ?? []).map(({ reason, count, rows, next }) => ({
+    reason,
+    count,
+    rows: rows.map(({ number }) => number),
+    more: next !== null,
+  }));
+
+test("Not merged groups every open pull request by its one reason, in one read of all of them, the largest group first, and the groups sum to the open pull requests", async () => {
+  const f = await reasonFixture();
+  try {
+    const checkin = checkinSchema.parse(f.read({ since: iso(30) }));
+    expect(f.calls.map(({ limit }) => limit)).toEqual([Number.MAX_SAFE_INTEGER]);
+    expect(checkin.claims.openPulls.state).toBe("complete");
+    expect(grouped(checkin)).toEqual([
+      { reason: "draft", count: 12, rows: [9, 10, 11, 12, 13], more: true },
+      { reason: "failing_check", count: 4, rows: [1, 2, 3, 21], more: false },
+      { reason: "waits_for_issue", count: 2, rows: [7, 8], more: false },
+      { reason: "no_recorded_reason", count: 2, rows: [22, 23], more: false },
+      { reason: "changes_requested", count: 1, rows: [4], more: false },
+      { reason: "out_of_queue", count: 1, rows: [5], more: false },
+    ]);
+    const { notMerged, pullCounts } = checkin;
+    const sum = notMerged?.groups.reduce((total, { count }) => total + count, 0);
+    expect([sum, notMerged?.total]).toEqual([reasonRows.length, pullCounts?.open]);
+    for (const { reason, rows } of notMerged?.groups ?? [])
+      for (const { hold } of rows)
+        if (hold !== null) expect([reason, hold.kind]).toEqual([holdReasons[hold.kind], hold.kind]);
+    const forged = {
+      ...checkin,
+      notMerged: { total: reasonRows.length + 1, groups: notMerged?.groups ?? [] },
+    };
+    expect(checkinSchema.safeParse(forged).success).toBe(false);
+
+    f.db.run("UPDATE surface_preparations SET complete_from = ? WHERE surface = 'pulls'", [
+      epoch + 100,
+    ]);
+    const partial = checkinSchema.parse(f.read({ since: iso(30) }));
+    expect(partial.claims.openPulls.state).toBe("partial");
+    expect(grouped(partial).map(({ reason, rows }) => [reason, rows.length])).toEqual([
+      ["draft", 5],
+      ["failing_check", 4],
+      ["waits_for_issue", 2],
+      ["reason_not_known", 2],
+      ["changes_requested", 1],
+      ["out_of_queue", 1],
+    ]);
+  } finally {
+    f.close();
+  }
+});
+
+test("Show all reads the rest of one Not merged group, and its cursor binds the group, the generation, the selection, the cutoff and the checkpoint", async () => {
+  const f = await reasonFixture();
+  try {
+    const base = {
+      root: "VLX-5003",
+      related: "VLX-5011",
+      ...bounds,
+      since: iso(30),
+      observedAt: iso(250),
+    };
+    const first = checkinSchema.parse(await (await f.get("", new URLSearchParams(base))).json());
+    const drafts = first.notMerged?.groups.find(({ reason }) => reason === "draft");
+    const cursor = drafts?.next ?? expect.unreachable();
+    const rest = (changes: Record<string, string | null> = {}) => {
+      const params = new URLSearchParams({
+        ...base,
+        section: "notMerged",
+        reason: "draft",
+        cursor,
+      });
+      for (const [name, value] of Object.entries(changes))
+        if (value === null) params.delete(name);
+        else params.set(name, value);
+      return f.get("/page", params);
+    };
+    const response = await rest();
+    expect(response.status).toBe(200);
+    const page = checkinPageSchema.parse(await response.json());
+    if (page.section !== "notMerged") expect.unreachable();
+    expect(page.reason).toBe("draft");
+    expect(page.page.next).toBeNull();
+    expect([...(drafts?.rows ?? []), ...page.page.rows].map(({ number }) => number)).toEqual(
+      range(9, 20)
+    );
+    expect(page.claims).toEqual({ openPulls: first.claims.openPulls });
+    const invalidCursor = { status: 400, code: "invalid_cursor" };
+    expect(await failure(await rest({ reason: "failing_check" }))).toEqual(invalidCursor);
+    expect(await failure(await rest({ section: "changes", reason: null }))).toEqual(invalidCursor);
+    expect(await failure(await rest({ since: iso(31) }))).toEqual(invalidCursor);
+    expect(await failure(await rest({ observedAt: iso(240) }))).toEqual(invalidCursor);
+    expect(await failure(await rest({ related: null }))).toEqual(invalidCursor);
+    expect((await rest({ reason: null })).status).toBe(400);
+    f.db.run("UPDATE generation SET id = 'second'");
+    expect(await failure(await rest())).toEqual({ status: 409, code: "stale_generation" });
   } finally {
     f.close();
   }

@@ -8,6 +8,7 @@ import {
   type CheckinOpenPull,
   type CheckinSection,
   checkinPageSchema,
+  type NotMergedReason,
 } from "../../../../server/surfaces/overview/checkin/contract";
 import type { Coverage, Page, Receipt, Selection } from "../../../../shared/contract";
 import { LoadError } from "../../receipt";
@@ -17,6 +18,7 @@ import {
   CheckpointControl,
   Claimed,
   formatCount,
+  NoRows,
   Period,
   ReadThrough,
   Timestamp,
@@ -105,29 +107,17 @@ function MergedRow({ row, selection }: { row: CheckinMerged; selection: Selectio
   );
 }
 
-function OpenPullRow({
-  row,
-  cutoff,
-  searched,
-}: {
-  row: CheckinOpenPull;
-  cutoff: string;
-  searched: boolean;
-}) {
+function OpenPullRow({ row, cutoff }: { row: CheckinOpenPull; cutoff: string }) {
   const view = row.hold && holdView(row.hold, cutoff);
   return (
-    <li
-      className="overview-item"
-      data-open-pull={`${row.repository}#${row.number}`}
-      data-reason={row.hold || searched ? undefined : "unknown"}
-    >
+    <li className="overview-item" data-open-pull={`${row.repository}#${row.number}`}>
       <PullTitle row={row} />
       <p className="overview-meta">
         {row.repository} #{row.number}
         {row.draft && " · draft"}
         {row.issueKeys.length > 0 && ` · ${row.issueKeys.join(", ")}`}
       </p>
-      {row.hold && view ? (
+      {row.hold && view && (
         <p className="overview-hold" data-hold={row.hold.kind}>
           <strong>{view.heading}:</strong> <span data-hold-reason>{view.reason}</span>
           <br />
@@ -141,32 +131,8 @@ function OpenPullRow({
             </a>
           </span>
         </p>
-      ) : (
-        searched && (
-          <p className="overview-muted" data-hold="none">
-            No recorded reason
-          </p>
-        )
       )}
     </li>
-  );
-}
-
-/** The one sentence above the open pull requests that says for how many shown rows no hold is known. */
-function UnknownReasons({
-  rows,
-  searched,
-}: {
-  rows: readonly CheckinOpenPull[];
-  searched: boolean;
-}) {
-  const unknown = searched ? 0 : rows.filter(({ hold }) => hold === null).length;
-  if (unknown === 0) return null;
-  return (
-    <p className="overview-muted" data-unknown-reasons={unknown}>
-      No hold record is known for {formatCount(unknown)} of the {formatCount(rows.length)} pull
-      requests shown, so their reason is not known.
-    </p>
   );
 }
 
@@ -281,7 +247,7 @@ export function CheckinCard({
   const query = { ...(since ? { since } : {}), ...(observedAt ? { observedAt } : {}) };
   const scopeKey = ["overview-checkin", receipt.generation, receipt.scope, receipt.window, query];
   const reader =
-    <S extends CheckinSection>(section: S) =>
+    <S extends CheckinSection>(section: S, reason?: NotMergedReason) =>
     async (
       cursor: string,
       signal: AbortSignal
@@ -290,7 +256,7 @@ export function CheckinCard({
         "/api/overview/checkin/page",
         checkinPageSchema,
         receipt,
-        { ...query, section, cursor },
+        { ...query, section, cursor, ...(reason ? { reason } : {}) },
         signal
       );
       if (result.section !== section)
@@ -299,12 +265,17 @@ export function CheckinCard({
       if (!claim) throw new Error("The server returned a check-in page without its claim.");
       return { page: result.page as SectionPage<S>, claim };
     };
-  const rows = <S extends CheckinSection>(section: S, first: Page<unknown>, claim: Coverage) => ({
+  const rows = <S extends CheckinSection>(
+    section: S,
+    first: Page<unknown>,
+    claim: Coverage,
+    reason?: NotMergedReason
+  ) => ({
     first: first as SectionPage<S>,
     claim,
-    queryKey: [...scopeKey, section],
+    queryKey: [...scopeKey, section, reason ?? null],
     reload,
-    read: reader(section),
+    read: reader(section, reason),
   });
   return (
     <Card
@@ -402,30 +373,41 @@ export function CheckinCard({
             {pullCounts.unknown === 1 ? "it" : "them"}.
           </p>
         )}
-        <Claimed block quiet figure="openPulls" claim={claims.openPulls} value={checkin.openPulls}>
-          {(first) => (
-            <>
-              <p className="overview-muted">
-                Each row quotes one record that holds the pull request, or says that none is
-                recorded.
-              </p>
-              <PagedRows
-                {...rows("openPulls", first, claims.openPulls)}
-                note={(shown) => (
-                  <UnknownReasons rows={shown} searched={claims.openPulls.state === "complete"} />
-                )}
-                empty="No open pull request recorded in this selection"
-                render={(row) => (
-                  <OpenPullRow
-                    key={`${row.repository}#${row.number}`}
-                    row={row}
-                    cutoff={checkin.pullsObservedAt}
-                    searched={claims.openPulls.state === "complete"}
+        <Claimed block quiet figure="openPulls" claim={claims.openPulls} value={checkin.notMerged}>
+          {({ groups }) =>
+            groups.length === 0 ? (
+              <NoRows label="No open pull request recorded in this selection" />
+            ) : (
+              groups.map((group) => (
+                <section
+                  key={group.reason}
+                  id={`not-merged-${group.reason}`}
+                  data-not-merged={group.reason}
+                >
+                  <h4 className="overview-item-title">
+                    {group.label} · {formatCount(group.count)}
+                  </h4>
+                  <PagedRows
+                    {...rows(
+                      "notMerged",
+                      { rows: group.rows, next: group.next },
+                      claims.openPulls,
+                      group.reason
+                    )}
+                    empty=""
+                    more={`Show all ${formatCount(group.count)}`}
+                    render={(row) => (
+                      <OpenPullRow
+                        key={`${row.repository}#${row.number}`}
+                        row={row}
+                        cutoff={checkin.pullsObservedAt}
+                      />
+                    )}
                   />
-                )}
-              />
-            </>
-          )}
+                </section>
+              ))
+            )
+          }
         </Claimed>
       </section>
       <ReadThrough figure="recordsThrough" claim={claims.recordsThrough} />

@@ -38,7 +38,9 @@ function valuesOf(overview: Overview, checkin: Checkin) {
     forecast: overview.work.forecast?.status ?? null,
     pulls: checkin.pullCounts,
     merged: checkin.merged.rows.map(({ number, creditAtMerge }) => [number, creditAtMerge]),
-    open: checkin.openPulls.rows.map(({ number, hold }) => [number, hold?.kind ?? null]),
+    open: (checkin.notMerged?.groups ?? []).flatMap(({ rows }) =>
+      rows.map(({ number, hold }) => [number, hold?.kind ?? null])
+    ),
     checkin: checkin.counts,
     lists: {
       finished: checkin.finished.rows.length,

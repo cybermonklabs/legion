@@ -3,7 +3,7 @@ import { HttpError } from "../../../http";
 import { type Bindings, iso, type SelectionRead } from "../../../selection";
 import type { MergedPull, OpenPull, PullHolds, readPullHolds } from "../../pulls/holds";
 import { openPrerequisites } from "../work/read";
-import type { CheckinMerged, CheckinOpenPull, PullHold } from "./contract";
+import type { CheckinMerged, CheckinOpenPull, NotMergedReason, PullHold } from "./contract";
 import { dispatchLink } from "./links";
 
 /** The Pull requests surface's reader of credited pull requests and what holds each open one. */
@@ -18,7 +18,28 @@ export type PullsInput = {
   credits: boolean;
   /** Whether the work records are current, so an open prerequisite can hold a pull request. */
   prerequisites: boolean;
+  /** Whether every source of the open pull requests is ready, so a row with no hold has none. */
+  searched: boolean;
 };
+
+/** The Not merged group of each kind of hold: the Pulls holds and the Overview's prerequisite. */
+export const holdReasons = {
+  check: "failing_check",
+  review: "changes_requested",
+  queue: "out_of_queue",
+  dependency: "waits_for_issue",
+} as const satisfies Record<PullHold["kind"], NotMergedReason>;
+
+function notMergedReason(
+  pull: OpenPull,
+  hold: PullHold | null,
+  searched: boolean
+): NotMergedReason {
+  if (hold !== null) return holdReasons[hold.kind];
+  if (pull.draft) return "draft";
+  if (!searched) return "reason_not_known";
+  return "no_recorded_reason";
+}
 
 function dependencyHold(
   db: Database,
@@ -77,12 +98,22 @@ function creditAtMerge(
   return new Map(credits.map(({ pull, credit }) => [pull, credit]));
 }
 
+/** Every credited pull request of a check-in, the open ones with their Not merged reason. */
+export type CheckinPulls = {
+  open: { pull: CheckinOpenPull; reason: NotMergedReason }[];
+  /** The oldest merge first. */
+  merged: CheckinMerged[];
+  counts: { open: number; merged: number; unknown: number };
+  coverage: PullHolds["coverage"];
+};
 /**
- * The credited pull requests of the selection and what holds each open one, or null when the
- * Pull requests surface refuses to read this generation.
+ * Every credited pull request of the selection, in one read, and what holds each open one, or
+ * null when the Pull requests surface refuses to read this generation.
  * A pull request's own record names what holds it; only when it has none does the link from its
  * issue to that issue's first open prerequisite hold it, with the time, receipt time and link of
  * the first record that holds that link at the cut.
+ * Each open row has one Not merged reason: its hold's, else draft, else, while a source is not
+ * ready, not known, else no recorded reason.
  * A merge names the issue that Dispatch credited when it merged: Dispatch writes each credit change
  * on both issues, with the credit's target in `to`, so the latest change at or before the merge
  * that was received before the observation time names it.
@@ -90,16 +121,14 @@ function creditAtMerge(
 export function readPulls(
   db: Database,
   read: SelectionRead,
-  input: PullsInput,
-  after: { open?: string; merged?: string } = {}
-) {
+  input: PullsInput
+): CheckinPulls | null {
   let source: PullHolds;
   try {
     source = input.reader(db, read, {
       observedAt: input.observedAt,
       since: input.since,
-      ...(after.open === undefined ? {} : { openAfter: after.open }),
-      ...(after.merged === undefined ? {} : { mergedAfter: after.merged }),
+      limit: Number.MAX_SAFE_INTEGER,
     });
   } catch (cause) {
     if (cause instanceof HttpError && cause.code === "pulls_unavailable") return null;
@@ -111,15 +140,8 @@ export function readPulls(
   const credits = input.credits
     ? creditAtMerge(db, read, source.merged.rows, input.observedAt)
     : new Map<string, string | null>();
-  const open: CheckinOpenPull[] = source.open.rows.map((row) => ({
-    repository: row.repo,
-    number: row.number,
-    title: row.title,
-    issueKeys: row.issueKeys,
-    href: row.url,
-    draft: row.draft,
-    updatedAt: row.updatedAt,
-    hold: row.hold
+  const open = source.open.rows.map((row) => {
+    const hold: PullHold | null = row.hold
       ? {
           kind: row.hold.kind,
           label: row.hold.label,
@@ -128,8 +150,19 @@ export function readPulls(
           receivedAt: row.hold.receivedAt,
           href: row.hold.url,
         }
-      : (dependencies.get(`${row.repo}#${row.number}`) ?? null),
-  }));
+      : (dependencies.get(`${row.repo}#${row.number}`) ?? null);
+    const pull: CheckinOpenPull = {
+      repository: row.repo,
+      number: row.number,
+      title: row.title,
+      issueKeys: row.issueKeys,
+      href: row.url,
+      draft: row.draft,
+      updatedAt: row.updatedAt,
+      hold,
+    };
+    return { pull, reason: notMergedReason(row, hold, input.searched) };
+  });
   const merged: CheckinMerged[] = source.merged.rows.map((row) => ({
     repository: row.repo,
     number: row.number,
@@ -140,8 +173,8 @@ export function readPulls(
     mergedAt: row.mergedAt,
   }));
   return {
-    open: { rows: open, next: source.open.next },
-    merged: { rows: merged, next: source.merged.next },
+    open,
+    merged,
     counts: {
       open: source.open.total,
       merged: source.merged.total,

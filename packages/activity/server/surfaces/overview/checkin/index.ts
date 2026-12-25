@@ -27,9 +27,14 @@ import {
   checkinPageSchema,
   checkinSchema,
   checkinSectionSchema,
+  groupRows,
+  type NotMergedReason,
+  notMergedLabels,
+  notMergedReasonSchema,
+  notMergedReasons,
 } from "./contract";
 import { dispatchLink } from "./links";
-import { type PullHoldsReader, readPulls } from "./pulls";
+import { type CheckinPulls, type PullHoldsReader, readPulls } from "./pulls";
 
 export type { PullHoldsReader } from "./pulls";
 export { checkinMigrations, checkinRefresh } from "./storage";
@@ -38,12 +43,11 @@ const path = "/api/overview/checkin";
 const idSchema = z.string().min(1);
 const deployKinds = "'issue.deployed','deploy.recorded'";
 const statusKinds = "'issue.created','issue.updated','issue.closed'";
-const cursorSchema = z.tuple([
-  idSchema,
-  idSchema,
-  z.union([z.tuple([z.int(), idSchema]), idSchema]),
-]);
+/** [generation, list key, position]: a row's time and id, or its rank and key in a list read in full. */
+const cursorSchema = z.tuple([idSchema, idSchema, z.tuple([z.int(), idSchema])]);
 type Cursor = z.infer<typeof cursorSchema>;
+const pullKey = ({ repository, number }: { repository: string; number: number }) =>
+  `${repository}#${number}`;
 export const checkinParameters = [
   {
     name: "since",
@@ -144,7 +148,7 @@ const decisionsCte = `decisions AS (
 const sectionFigures = {
   finished: "finished",
   merged: "merged",
-  openPulls: "openPulls",
+  notMerged: "openPulls",
   changes: "records",
   summaries: "records",
   decisions: "records",
@@ -249,15 +253,18 @@ class CheckinRead {
     return this.sources.hosts.filter(({ source }) => source === "transcripts");
   }
 
-  key(section: CheckinSection) {
+  /** The list a cursor continues: a section, and for a Not merged group its reason. */
+  key(section: CheckinSection, group?: NotMergedReason) {
     return JSON.stringify([
       section,
+      group ?? null,
       this.selection.receipt.scope,
       this.input.window,
       this.input.caller,
       this.checkpoint.at,
       this.checkpoint.kind,
       this.observed,
+      this.requested,
     ]);
   }
 
@@ -298,48 +305,131 @@ class CheckinRead {
     };
   }
 
-  pulls(after: { open?: string; merged?: string } = {}) {
-    if (this.claims().merged.state === "unknown") return null;
+  private pullRead: CheckinPulls | null | undefined;
+
+  /** Every pull request of the check-in, read once for each request. */
+  pulls(): CheckinPulls | null {
+    if (this.pullRead !== undefined) return this.pullRead;
+    const claims = this.claims();
+    if (claims.merged.state === "unknown") {
+      this.pullRead = null;
+      return null;
+    }
     const { overview } = this.sources;
     const current = overview.state === "current" && overview.completeFrom === null;
-    const pulls = readPulls(
-      this.db,
-      this.selection,
-      {
-        reader: this.pullReader,
-        since: Date.parse(this.checkpoint.at) + 1,
-        observedAt: this.requested,
-        dispatchOrigin: this.input.dispatchOrigin,
-        credits: current,
-        prerequisites: current,
-      },
-      after
-    );
-    if (pulls === null) this.sources = pullsRefused(this.sources);
-    return pulls;
+    this.pullRead = readPulls(this.db, this.selection, {
+      reader: this.pullReader,
+      since: Date.parse(this.checkpoint.at) + 1,
+      observedAt: this.requested,
+      dispatchOrigin: this.input.dispatchOrigin,
+      credits: current,
+      prerequisites: current,
+      searched: claims.openPulls.state === "complete",
+    });
+    if (this.pullRead === null) this.sources = pullsRefused(this.sources);
+    return this.pullRead;
   }
 
-  tokenFor(section: CheckinSection, position: Position | string) {
+  tokenFor(
+    section: CheckinSection,
+    position: Position | readonly [number, string],
+    group?: NotMergedReason
+  ) {
     const fields: Cursor = [
       this.selection.receipt.generation,
-      this.key(section),
-      typeof position === "string" ? position : [position.at, position.page_id],
+      this.key(section, group),
+      "page_id" in position ? [position.at, position.page_id] : [position[0], position[1]],
     ];
     return Buffer.from(JSON.stringify(fields)).toString("base64url");
   }
 
-  merged(cursor?: Cursor): Page<CheckinMerged> {
-    const pulls = this.pulls({ merged: positionToken(cursor) });
-    if (pulls === null) return emptyPage();
-    const { merged } = pulls;
-    return { rows: merged.rows, next: merged.next && this.tokenFor("merged", merged.next) };
+  /**
+   * A list read in full: its first `first` rows, or after a cursor the rows that follow the row
+   * at the cursor's rank, at most `later`. A cursor whose rank does not hold its key is refused.
+   */
+  private listPage<Row>(
+    section: CheckinSection,
+    rows: readonly Row[],
+    keyOf: (row: Row) => string,
+    {
+      first,
+      later,
+      cursor,
+      group,
+    }: {
+      first: number;
+      later: number;
+      cursor?: Cursor;
+      group?: NotMergedReason;
+    }
+  ): Page<Row> {
+    let start = 0;
+    let size = first;
+    if (cursor) {
+      const [rank, key] = cursor[2];
+      const at = rows[rank];
+      if (at === undefined || keyOf(at) !== key) throw invalidCursor();
+      start = rank + 1;
+      size = later;
+    }
+    const end = Math.min(rows.length, start + size);
+    const last = rows[end - 1];
+    return {
+      rows: rows.slice(start, end),
+      next:
+        end < rows.length && last ? this.tokenFor(section, [end - 1, keyOf(last)], group) : null,
+    };
   }
 
-  openPulls(cursor?: Cursor): Page<CheckinOpenPull> {
-    const pulls = this.pulls({ open: positionToken(cursor) });
+  merged(cursor?: Cursor): Page<CheckinMerged> {
+    const pulls = this.pulls();
     if (pulls === null) return emptyPage();
-    const { open } = pulls;
-    return { rows: open.rows, next: open.next && this.tokenFor("openPulls", open.next) };
+    return this.listPage("merged", pulls.merged, pullKey, {
+      first: pageSize,
+      later: pageSize,
+      cursor,
+    });
+  }
+
+  /** The open pull requests of each Not merged reason, the largest group first, each in the Pulls order. */
+  private groups(pulls: CheckinPulls) {
+    const groups = new Map<NotMergedReason, CheckinOpenPull[]>();
+    for (const { pull, reason } of pulls.open) {
+      const rows = groups.get(reason);
+      if (rows) rows.push(pull);
+      else groups.set(reason, [pull]);
+    }
+    return [...groups].sort(
+      ([a, left], [b, right]) =>
+        right.length - left.length || notMergedReasons.indexOf(a) - notMergedReasons.indexOf(b)
+    );
+  }
+
+  notMerged(): Checkin["notMerged"] {
+    const pulls = this.pulls();
+    if (pulls === null) return null;
+    return {
+      total: pulls.counts.open,
+      groups: this.groups(pulls).map(([reason, rows]) => ({
+        reason,
+        label: notMergedLabels[reason],
+        count: rows.length,
+        ...this.listPage("notMerged", rows, pullKey, { first: groupRows, later: 0, group: reason }),
+      })),
+    };
+  }
+
+  /** The rest of one Not merged group after its cursor. */
+  notMergedPage(reason: NotMergedReason, cursor: Cursor): Page<CheckinOpenPull> {
+    const pulls = this.pulls();
+    if (pulls === null) return emptyPage();
+    const rows = this.groups(pulls).find(([group]) => group === reason)?.[1] ?? [];
+    return this.listPage("notMerged", rows, pullKey, {
+      first: groupRows,
+      later: rows.length,
+      cursor,
+      group: reason,
+    });
   }
 
   private page<Row extends Position, Value>(
@@ -351,7 +441,7 @@ class CheckinRead {
     map: (row: Row) => Value
   ): Page<Value> {
     if (this.claims()[sectionFigures[section]].state === "unknown") return emptyPage();
-    const after = cursor && Array.isArray(cursor[2]) ? cursor[2] : undefined;
+    const after = cursor?.[2];
     const filter = after ? `WHERE (at,page_id) ${ascending ? ">" : "<"} ($afterAt,$afterId)` : "";
     const order = ascending ? "ASC" : "DESC";
     const rows = this.db
@@ -429,8 +519,8 @@ class CheckinRead {
   }
 }
 
-function positionToken(cursor: Cursor | undefined) {
-  return cursor && typeof cursor[2] === "string" ? cursor[2] : undefined;
+function invalidCursor() {
+  return new HttpError(400, "invalid_cursor", "Use the cursor from the previous check-in page.");
 }
 
 /**
@@ -443,8 +533,10 @@ function positionToken(cursor: Cursor | undefined) {
  * The agent coverage names every host with transcript records and every host of the selection's
  * sessions, because an agent on any host can finish work in the scope, and a host whose records
  * stop before the cutoff hides that work.
- * A continuation is bound to its generation, section, scope, window selector, caller, checkpoint
- * and observation time; a pull request list wraps the Pulls reader's own continuation.
+ * A continuation is bound to its generation, section, Not merged group, scope, window selector,
+ * caller, checkpoint and both observation times. The pull request lists are read in full in each
+ * request, so a continuation of one carries the rank and key of its last row, and a later page of
+ * a Not merged group holds the rest of the group.
  */
 export function readCheckin(
   db: Database,
@@ -455,10 +547,6 @@ export function readCheckin(
   const read = new CheckinRead(db, selection, input, pulls, true);
   const pullLists = read.pulls();
   const claims = read.claims();
-  const page = <Row>(section: CheckinSection, list: Page<Row>): Page<Row> => ({
-    rows: list.rows,
-    next: list.next && read.tokenFor(section, list.next),
-  });
   return {
     checkpoint: read.checkpoint,
     asOf: iso(selection.to),
@@ -479,8 +567,8 @@ export function readCheckin(
     counts: read.counts(),
     pullCounts: pullLists?.counts ?? null,
     finished: read.finished(),
-    merged: pullLists ? page("merged", pullLists.merged) : emptyPage(),
-    openPulls: pullLists ? page("openPulls", pullLists.open) : emptyPage(),
+    merged: read.merged(),
+    notMerged: read.notMerged(),
     changes: read.changes(),
     summaries: read.summaries(),
     decisions: read.decisions(),
@@ -488,20 +576,15 @@ export function readCheckin(
 }
 
 function parseCursor(opaque: string): Cursor {
-  const invalid = new HttpError(
-    400,
-    "invalid_cursor",
-    "Use the cursor from the previous check-in page."
-  );
-  if (!/^[A-Za-z0-9_-]+$/.test(opaque)) throw invalid;
+  if (!/^[A-Za-z0-9_-]+$/.test(opaque)) throw invalidCursor();
   let fields: unknown;
   try {
     fields = JSON.parse(Buffer.from(opaque, "base64url").toString("utf8"));
   } catch {
-    throw invalid;
+    throw invalidCursor();
   }
   const cursor = cursorSchema.safeParse(fields);
-  if (!cursor.success) throw invalid;
+  if (!cursor.success) throw invalidCursor();
   return cursor.data;
 }
 
@@ -553,14 +636,23 @@ export function checkinRoutes({
       path: `${path}/page`,
       schema: checkinPageSchema,
       experiments: true,
-      summary: "Read the next page of one check-in section, with the claim of its figure.",
+      summary:
+        "Read the next page of one check-in section, or the rest of one Not merged group, with the claim of its figure.",
       parameters: [
         ...checkinParameters,
         cursorParameter,
         { name: "section", description: "The check-in section to continue.", required: true },
+        {
+          name: "reason",
+          description: "The Not merged group to continue; required with the notMerged section.",
+        },
       ],
       handle({ url, selection, caller }) {
         const section = param(url, "section", checkinSectionSchema, true) as CheckinSection;
+        const reason =
+          section === "notMerged"
+            ? (param(url, "reason", notMergedReasonSchema, true) as NotMergedReason)
+            : undefined;
         const cursor = parseCursor(param(url, "cursor", idSchema, true));
         const since = param(url, "since", timestampSchema);
         const observedAt = param(url, "observedAt", timestampSchema);
@@ -581,14 +673,18 @@ export function checkinRoutes({
               pulls,
               false
             );
-            if (cursor[1] !== read.key(section))
+            if (cursor[1] !== read.key(section, reason))
               throw new HttpError(
                 400,
                 "invalid_cursor",
-                "Use the cursor with the same check-in selection and section."
+                "Use the cursor with the same check-in selection, section and group."
               );
-            const page = read[section](cursor);
             const figure = sectionFigures[section];
+            if (reason !== undefined) {
+              const page = read.notMergedPage(reason, cursor);
+              return { section, reason, claims: { [figure]: read.claims()[figure] }, page };
+            }
+            const page = read[section as Exclude<CheckinSection, "notMerged">](cursor);
             return { section, claims: { [figure]: read.claims()[figure] }, page };
           },
           cursor[0]

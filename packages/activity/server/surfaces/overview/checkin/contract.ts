@@ -11,13 +11,45 @@ import { claimsSchema } from "../figures";
 export const checkinSections = [
   "finished",
   "merged",
-  "openPulls",
+  "notMerged",
   "changes",
   "summaries",
   "decisions",
 ] as const;
 export const checkinSectionSchema = z.enum(checkinSections);
 export type CheckinSection = z.infer<typeof checkinSectionSchema>;
+
+/** The rows each Not merged group shows before its "Show all". */
+export const groupRows = 5;
+/**
+ * Why an open pull request is not merged, in the order the Overview decides it: its one hold
+ * record, then draft, then, while a source is not ready, not known; then its review decision.
+ */
+export const notMergedReasons = [
+  "failing_check",
+  "changes_requested",
+  "out_of_queue",
+  "waits_for_issue",
+  "draft",
+  "reason_not_known",
+  "no_recorded_reason",
+] as const;
+export const notMergedReasonSchema = z.enum(notMergedReasons);
+export type NotMergedReason = z.infer<typeof notMergedReasonSchema>;
+export const notMergedLabels = {
+  failing_check: "Failing check",
+  changes_requested: "Changes requested",
+  out_of_queue: "Out of the merge queue",
+  waits_for_issue: "Waits for another issue",
+  draft: "Draft",
+  reason_not_known: "Reason not known",
+  no_recorded_reason: "No recorded reason",
+} as const satisfies Record<NotMergedReason, string>;
+
+/** A later page of a list that the check-in holds in full: the rest of the list after the cursor. */
+function restSchema<T extends z.ZodType>(row: T) {
+  return z.strictObject({ rows: z.array(row), next: z.null() });
+}
 
 export const checkinCommentSchema = z.strictObject({
   id: z.string().min(1),
@@ -56,6 +88,21 @@ export const checkinOpenPullSchema = z.strictObject({
   updatedAt: timestampSchema.nullable(),
   hold: pullHoldSchema.nullable(),
 });
+const notMergedGroupSchema = z.strictObject({
+  reason: notMergedReasonSchema,
+  label: z.string().min(1),
+  count: z.int().positive(),
+  /** The newest records first. */
+  rows: z.array(checkinOpenPullSchema).min(1).max(groupRows),
+  next: z.string().min(1).nullable(),
+});
+/** The open pull requests grouped by why each is not merged, the largest group first. */
+export const notMergedSchema = z
+  .strictObject({ total: z.int().nonnegative(), groups: z.array(notMergedGroupSchema) })
+  .refine(
+    ({ total, groups }) => groups.reduce((sum, { count }) => sum + count, 0) === total,
+    "The Not merged groups must sum to the open pull requests."
+  );
 export const checkinMergedSchema = z.strictObject({
   ...pullFields,
   creditAtMerge: issueKeySchema.nullable(),
@@ -129,7 +176,8 @@ export const checkinSchema = z.strictObject({
     .nullable(),
   finished: pageSchema(checkinChangeSchema),
   merged: pageSchema(checkinMergedSchema),
-  openPulls: pageSchema(checkinOpenPullSchema),
+  /** Null when the open pull requests are unknown. */
+  notMerged: notMergedSchema.nullable(),
   changes: pageSchema(checkinChangeSchema),
   summaries: pageSchema(checkinCommentSchema),
   decisions: pageSchema(checkinDecisionSchema),
@@ -147,9 +195,10 @@ export const checkinPageSchema = z.discriminatedUnion("section", [
     page: pageSchema(checkinMergedSchema),
   }),
   z.strictObject({
-    section: z.literal("openPulls"),
+    section: z.literal("notMerged"),
+    reason: notMergedReasonSchema,
     claims: claimsSchema.pick({ openPulls: true }),
-    page: pageSchema(checkinOpenPullSchema),
+    page: restSchema(checkinOpenPullSchema),
   }),
   z.strictObject({
     section: z.literal("changes"),
