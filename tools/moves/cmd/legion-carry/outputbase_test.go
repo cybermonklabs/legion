@@ -58,6 +58,9 @@ func TestApplyLeavesTheOutputBaseAnRcNames(t *testing.T) {
 	inputs := map[string]string{"registry/bazel_registry.json": "{}"}
 	for p, sha := range index.Files {
 		inputs["registry/"+p] = testrepo.Read(t, pinned, "files/"+sha)
+		if strings.Contains(p, "/patches/") || strings.Contains(p, "/overlay/") {
+			inputs["repository-cache/content_addressable/sha256/"+sha+"/file"] = inputs["registry/"+p]
+		}
 	}
 	archives, err := filepath.Glob(filepath.Join(pinned, "archives", "*"))
 	if err != nil || len(archives) == 0 {
@@ -78,6 +81,9 @@ func TestApplyLeavesTheOutputBaseAnRcNames(t *testing.T) {
 		"common --registry=file://" + registry,
 		"common --lockfile_mode=off",
 		"common --repository_cache=" + cache,
+		"common --repository_disable_download",
+		// http_archive keys a cache entry by its URLs too unless this is 0, and this cache holds only bytes.
+		"common --repo_env=BAZEL_HTTP_RULES_URLS_AS_DEFAULT_CANONICAL_ID=0",
 		"build --spawn_strategy=standalone",
 		"",
 	}, "\n")})
