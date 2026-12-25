@@ -1,0 +1,160 @@
+name: Sandbox directory reuse comparison
+on:
+  push:
+    branches: [scratch/infra-6469-stash-benchmark]
+permissions:
+  contents: read
+cache-mode: read
+jobs:
+  same-node:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    env:
+      PROBE_SHA: 2ce60f2d1f097143ed55d121c223821aa604722e
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.PROBE_SHA }}
+          fetch-depth: 3
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bazel
+        with:
+          host-go: 'true'
+          export-go-env: 'true'
+      - name: Compare cold tests on the same four CPUs
+        run: |
+          set -euo pipefail
+          export LEGION_BASE_SHA=5a587ea0673898fd1d3c2656df70382f58ec9b01 LEGION_BASE_KIND=parent
+          export LEGION_BASE_SNAPSHOTS="$RUNNER_TEMP/stash-benchmark-base"
+          git merge-base --is-ancestor "$LEGION_BASE_SHA" "$PROBE_SHA"
+          python3 bazel/stage-change-base.py --fetch-missing-blobs "$LEGION_BASE_SHA" "$LEGION_BASE_SNAPSHOTS"
+          python3 - <<'BENCHMARK_PY'
+          import gzip
+          import json
+          import os
+          import statistics
+          import subprocess
+          import tempfile
+          import time
+          from pathlib import Path
+
+          families = {
+              'Go': [
+                  '//packages/daemon/cmd/legiond:legiond_test',
+                  '//packages/envoy/internal/cipher/natscallout:natscallout_natslive_test',
+                  '//packages/envoy/internal/dispatch/api:api_access_plan_test',
+                  '//packages/envoy/internal/dispatch/api:api_access_cases_test',
+                  '//packages/envoy/internal/dispatch/api:api_dispatch_cli_test',
+                  '//packages/envoy/internal/dispatch/api:api_architecture_notes_test',
+                  '//packages/envoy/internal/dispatch/api:api_no_database_test',
+                  '//packages/envoy/internal/dispatch/api:api_source_guards_test',
+              ],
+              'Bun': [
+                  '//packages/dispatch:bun_test_web_inbox',
+                  '//packages/dispatch:bun_test_web_inbox_send',
+                  '//packages/dispatch:bun_test_web_sign_out',
+                  '//packages/proof-editor:bun_test_markdown',
+                  '//packages/proof-editor:bun_test_live_editing',
+                  '//packages/proof-editor:bun_test_live_collaboration',
+                  '//packages/claude-envoy:bun_test_artifacts',
+                  '//packages/design:bun_test',
+              ],
+              'Browser': [f'//packages/design:consumer_browser_shard_{i}' for i in range(1, 5)],
+          }
+          labels = [label for group in families.values() for label in group]
+          assert len(labels) == len(set(labels)) == 20
+          cpus = sorted(os.sched_getaffinity(0))[:4]
+          assert len(cpus) == 4, cpus
+          sha = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
+          assert sha == os.environ['PROBE_SHA'], sha
+          root = Path(os.environ['RUNNER_TEMP']) / 'stash-benchmark'
+          root.mkdir()
+          records = {'source': sha, 'node': os.uname().nodename, 'cpu_ids': cpus, 'families': families, 'arms': []}
+
+
+          def save():
+              (root / 'results.json').write_text(json.dumps(records, indent=2) + '\n')
+
+
+          save()
+          wrapper = ['taskset', '-c', ','.join(map(str, cpus))]
+          bazel = wrapper + ['bazel', '--host_jvm_args=-Xmx3g']
+          server = int(subprocess.check_output(bazel + ['info', 'server_pid'], text=True).strip())
+          assert sorted(os.sched_getaffinity(server)) == cpus, (server, os.sched_getaffinity(server))
+          records['bazel_server'] = server
+          save()
+
+
+          def check_results(path):
+              tests = {}
+              expected = set(labels)
+              with path.open() as stream:
+                  for line in stream:
+                      event = json.loads(line)
+                      lid = event['id'].get('testResult', {}).get('label')
+                      if not lid:
+                          continue
+                      assert lid in expected and lid not in tests, (lid, tests.keys())
+                      outcome = event['testResult']
+                      trace = outcome.get('executionInfo', {})
+                      assert outcome['status'] == 'PASSED', (lid, outcome['status'])
+                      assert not outcome.get('cachedLocally') and not trace.get('cachedRemotely'), (lid, 'cached')
+                      assert trace.get('strategy') == 'linux-sandbox', (lid, trace)
+                      tests[lid] = int(outcome['testAttemptDurationMillis']) / 1000
+              assert tests.keys() == expected and expected, (len(tests), sorted(expected - tests.keys()))
+              return tests
+
+
+          def measure(phase, reuse):
+              sandbox = tempfile.mkdtemp(prefix=f'stash-{phase}.', dir=os.environ['RUNNER_TEMP'])
+              bep = root / (phase + '.bep.jsonl')
+              profile = root / (phase + '.profile.json.gz')
+              cmd = bazel + ['test', '--config=ci', '--jobs=4',
+                               '--local_resources=cpu=4', '--strategy=TestRunner=linux-sandbox', '--nocache_test_results',
+                               '--runs_per_test=1', '--flaky_test_attempts=1', '--color=no', '--curses=no', '--noshow_progress',
+                               '--reuse_sandbox_directories' if reuse else '--noreuse_sandbox_directories',
+                               '--sandbox_base=' + sandbox, '--build_event_json_file=' + str(bep),
+                               '--profile=' + str(profile), '--record_full_profiler_data', *labels]
+              row = {'phase': phase, 'reuse': reuse, 'command': cmd}
+              assert sorted(os.sched_getaffinity(server)) == cpus, (phase, server)
+              records['arms'].append(row)
+              save()
+              began = time.monotonic()
+              status = subprocess.run(cmd, check=False).returncode
+              row.update(seconds=time.monotonic() - began, exit=status)
+              save()
+              assert status == 0, (phase, status)
+              assert sorted(os.sched_getaffinity(server)) == cpus, (phase, server)
+              tests = check_results(bep)
+              row['test_seconds'] = tests
+              row['family_test_seconds'] = {group: sum(tests[test] for test in members) for group, members in families.items()}
+              with gzip.open(profile, 'rt') as stream:
+                  events = json.load(stream)['traceEvents']
+              row['sandbox_profile_seconds'] = {
+                  name: sum(event.get('dur', 0) for event in events if event.get('name') == name) / 1_000_000
+                  for name in ['sandbox.populateInputsAndDirsToCreate', 'sandbox.filterInputsAndDirsToCreate',
+                               'sandbox.createDirectories', 'sandbox.createInputs']
+              }
+              row['stash_dirs'] = len(list(Path(sandbox).glob('bazel-sandbox.*/sandbox_stash/TestRunner/*/execroot')))
+              assert (row['stash_dirs'] > 0) == reuse, (phase, row['stash_dirs'], 'reuse control not observed')
+              save()
+              print('MEASURED', phase, json.dumps({k: row[k] for k in ['seconds', 'family_test_seconds', 'sandbox_profile_seconds', 'stash_dirs']}), flush=True)
+              return row
+
+
+          measure('warmup', False)
+          rows = [measure('A1-reuse', True), measure('B1-fresh', False), measure('A2-reuse', True), measure('B2-fresh', False)]
+          pairs = [100 * (rows[i + 1]['seconds'] / rows[i]['seconds'] - 1) for i in (0, 2)]
+          records['paired_wall_percent'] = pairs
+          records['mean_paired_wall_percent'] = statistics.mean(pairs)
+          records['exceeds_three_percent'] = max(pairs) > 3
+          save()
+          print('WALL_COMPARISON', json.dumps({'paired_percent': pairs, 'mean_percent': statistics.mean(pairs), 'hold': max(pairs) > 3}), flush=True)
+          BENCHMARK_PY
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: always()
+        with:
+          name: stash-benchmark
+          path: ${{ runner.temp }}/stash-benchmark
+          if-no-files-found: warn
+          retention-days: 1
