@@ -19,5 +19,8 @@ go_test(
     name = "mergebotbuild_test",
     srcs = ["kube_test.go"],
     embed = [":mergebotbuild"],
-    deps = ["//packages/envoy/internal/dispatch/mergebot"],
+    deps = [
+        "//packages/envoy/internal/dispatch/mergebot",
+        "@org_golang_x_oauth2//:oauth2",
+    ],
 )
