@@ -45,7 +45,7 @@ func TestThePlanAppliedAsTheRigAppliesItHoldsWhatCreateStoresMakes(t *testing.T)
 		t.Fatalf("decode the plan: %v", err)
 	}
 	config := testnats.CatchupClusterConfig{ResponseThreshold: time.Duration(listenerwire.CatchupResponseThresholdDefaultMs) * time.Millisecond}
-	made := testnats.StartCatchupCluster(t, config)
+	made := catchuptest.StartCatchupCluster(t, config)
 	catchuptest.CreateStores(t, made)
 	named := map[string]string{
 		p.Settings.URLs:              "",
@@ -63,7 +63,7 @@ func TestThePlanAppliedAsTheRigAppliesItHoldsWhatCreateStoresMakes(t *testing.T)
 			t.Errorf("catchuptest.Environ writes %s=%s, and the plan gives it %s", name, value, want)
 		}
 	}
-	planned := testnats.StartCatchupCluster(t, config)
+	planned := catchuptest.StartCatchupCluster(t, config)
 	apply(t, planned, p)
 	want, got := held(t, made), held(t, planned)
 	if !reflect.DeepEqual(got, want) {

@@ -97,7 +97,7 @@ func run(parent context.Context, args, environ []string, stdout, stderr io.Write
 		logger.Error("catch-up settings refused", "error", err)
 		return 2
 	}
-	admitting, err := startCallout(environ, values.NATSURLs, values.NATSTokenFile)
+	admitting, err := startCallout(environ, values.NATSURLs, values.NATSTokenFile, values.Identity)
 	if err != nil {
 		logger.Error("catchuprig callout failed", "error", err)
 		return 1

@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/natscred"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 // calloutQueue is the queue group of the callout's responders, one on each member, so a member's
@@ -35,21 +36,33 @@ const (
 // callout answers the cluster's authorization requests as the auth callout of a catch-up cluster
 // does (testnats.CatchupCallout in its default mode): it admits a CONNECT as
 // natscred.CatchupStoreUser or natscred.CatchupAnswerUser whose password is the token, into
-// testnats.CatchupStoreAccount with testnats.CatchupStorageGrant or testnats.CatchupAnswererGrant,
-// and refuses every other request. A storage user expires with the token; an answering user at
-// the earlier of the token's expiry and its request's iat plus contracts.CatchupSendingLife, since
-// the service takes a sending connection only from a user that expires within that life. The
-// cluster's every static user is in the callout's auth_users, so no member asks about one.
+// testnats.CatchupStoreAccount with the grant Cipher gives that kind (natsgrant.CatchupStore, and
+// natsgrant.CatchupAnswer of the service's identity), and refuses every other request. A storage
+// user expires with the token; an answering user at the earlier of the token's expiry and its
+// request's iat plus contracts.CatchupSendingLife, since the service takes a sending connection only
+// from a user that expires within that life. The cluster's every static user is in the callout's
+// auth_users, so no member asks about one.
 type callout struct {
 	issuer      nkeys.KeyPair
 	token       string
 	tokenExpiry time.Time
+	store       testnats.Grant
+	answering   testnats.Grant
 	conns       []*natsgo.Conn
 }
 
+// signedGrant is p as the callout signs it into a user claim.
+func signedGrant(p natsgrant.Permissions) testnats.Grant {
+	return testnats.Grant{
+		Publish:   testnats.GrantRules{Allow: p.Publish, Deny: p.PublishDeny},
+		Subscribe: testnats.GrantRules{Allow: p.Subscribe, Deny: p.SubscribeDeny},
+	}
+}
+
 // startCallout reads the seeds environ carries and the token at tokenFile, and starts a responder
-// on each of urls as the service user, each in one queue group; close ends them.
-func startCallout(environ []string, urls []string, tokenFile string) (*callout, error) {
+// on each of urls as the service user, each in one queue group, admitting the answering kind of
+// identity; close ends them.
+func startCallout(environ []string, urls []string, tokenFile, identity string) (*callout, error) {
 	lookup := func(name string) string {
 		value := ""
 		for _, entry := range environ {
@@ -84,7 +97,17 @@ func startCallout(environ []string, urls []string, tokenFile string) (*callout, 
 	if err != nil {
 		return nil, err
 	}
-	c := &callout{issuer: issuer, token: token, tokenExpiry: expiry}
+	answering, err := natsgrant.CatchupAnswer(identity)
+	if err != nil {
+		return nil, fmt.Errorf("the answering grant of %s: %w", identity, err)
+	}
+	c := &callout{
+		issuer:      issuer,
+		token:       token,
+		tokenExpiry: expiry,
+		store:       signedGrant(natsgrant.CatchupStore()),
+		answering:   signedGrant(answering),
+	}
 	for _, url := range urls {
 		conn, err := natsgo.Connect(url,
 			natsgo.Nkey(servicePublic, service.Sign),
@@ -149,9 +172,9 @@ func (c *callout) answer(msg *natsgo.Msg) {
 	case options.Password != c.token || !time.Now().Before(c.tokenExpiry):
 		refusal = "the password is not the rig's live token"
 	case options.Username == natscred.CatchupStoreUser:
-		grant, expires = testnats.CatchupStorageGrant(), c.tokenExpiry
+		grant, expires = c.store, c.tokenExpiry
 	case options.Username == natscred.CatchupAnswerUser:
-		grant, expires = testnats.CatchupAnswererGrant(), c.tokenExpiry
+		grant, expires = c.answering, c.tokenExpiry
 		if capped := time.Unix(claims.IssuedAt, 0).Add(contracts.CatchupSendingLife); capped.Before(expires) {
 			expires = capped
 		}
