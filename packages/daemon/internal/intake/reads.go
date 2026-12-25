@@ -3,8 +3,6 @@ package intake
 import (
 	"context"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
@@ -12,6 +10,22 @@ import (
 
 type Reader interface {
 	ReadFact(ctx context.Context, pool store.TxPool, fact Fact) context.Context
+}
+
+type PreflightReader interface {
+	ReadPreflight(ctx context.Context, pool store.TxPool, fact Fact) context.Context
+}
+
+func readPreflight(ctx context.Context, pool store.TxPool, fact Fact, handlers []Handler) context.Context {
+	for _, handler := range handlers {
+		switch reader := handler.(type) {
+		case PreflightReader:
+			ctx = reader.ReadPreflight(ctx, pool, fact)
+		case Reader:
+			ctx = reader.ReadFact(ctx, pool, fact)
+		}
+	}
+	return ctx
 }
 
 func readFact(ctx context.Context, pool store.TxPool, fact Fact, handlers []Handler) context.Context {
@@ -29,7 +43,7 @@ func ReadFirst(ctx context.Context, pool store.TxPool, fact Fact, handlers ...Ha
 	if pg.CommitScoped(ctx) {
 		return ctx
 	}
-	return context.WithValue(readFact(ctx, pool, storetext.Strings(fact), handlers), readFirstKey{}, true)
+	return context.WithValue(readPreflight(ctx, pool, storetext.Strings(fact), handlers), readFirstKey{}, true)
 }
 
 func readAlready(ctx context.Context) bool {
@@ -37,35 +51,30 @@ func readAlready(ctx context.Context) bool {
 	return read
 }
 
-type factReadKey struct{}
+type SettlementRead func(context.Context, store.TxPool) context.Context
 
-type factReadRequest struct {
-	read func(context.Context) context.Context
+func (SettlementRead) Error() string { return "the fact needs a read before it commits" }
+
+type SettlementReader interface {
+	ReadFromSettlement(context.Context) SettlementRead
 }
 
-func (*factReadRequest) Error() string { return "the fact needs a read before it commits" }
-
-func DeferFactRead(ctx context.Context, read func(context.Context) context.Context) bool {
-	request, _ := ctx.Value(factReadKey{}).(*factReadRequest)
-	if request == nil {
-		return false
-	}
-	if request.read == nil {
-		request.read = read
-	}
-	return true
-}
-
-func readBeforeCommit(enabled bool, write func(context.Context, pgx.Tx) error) func(context.Context, pgx.Tx) error {
-	return func(ctx context.Context, tx pgx.Tx) error {
-		var request *factReadRequest
-		if enabled {
-			request = &factReadRequest{}
+func ReadFromSettlement(ctx context.Context, handlers ...Handler) SettlementRead {
+	var reads []SettlementRead
+	for _, handler := range handlers {
+		if reader, ok := handler.(SettlementReader); ok {
+			if read := reader.ReadFromSettlement(ctx); read != nil {
+				reads = append(reads, read)
+			}
 		}
-		err := write(context.WithValue(ctx, factReadKey{}, request), tx)
-		if err == nil && request != nil && request.read != nil && ctx.Err() == nil {
-			return request
+	}
+	if len(reads) == 0 {
+		return nil
+	}
+	return func(ctx context.Context, pool store.TxPool) context.Context {
+		for _, read := range reads {
+			ctx = read(ctx, pool)
 		}
-		return err
+		return ctx
 	}
 }

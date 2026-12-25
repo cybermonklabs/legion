@@ -46,6 +46,112 @@ func (e *Engine) ReadFact(ctx context.Context, _ store.TxPool, fact intake.Fact)
 	return withAppliedFact(ctx, fact, nil, nil)
 }
 
+func (e *Engine) ReadPreflight(ctx context.Context, pool store.TxPool, fact intake.Fact) context.Context {
+	switch fact.(type) {
+	case intake.ClaimLaunched, intake.DispatchResultChanged, intake.DispatchCheckState:
+		return withAppliedFact(ctx, fact, FactReads{}, nil)
+	}
+	if e.cfg.ReadTotals == nil {
+		return withAppliedFact(ctx, fact, FactReads{}, nil)
+	}
+	agents, err := store.ReadOnly(ctx, pool, "read the agents of the steps a fact can start or end", func(ctx context.Context, tx pgx.Tx) ([]claim.Token, error) {
+		issues, err := e.factIssues(ctx, tx, fact)
+		if err != nil {
+			return nil, err
+		}
+		var agents []claim.Token
+		for _, issue := range issues {
+			agents, err = e.addIssueAgents(ctx, tx, agents, issue)
+			if err != nil {
+				return nil, err
+			}
+		}
+		return agents, nil
+	})
+	if err != nil {
+		e.log.Warn("workflow: a fact reads no agent's calls, since the read of its issue's agents failed", "error", err)
+	}
+	return e.sampleTotals(ctx, fact, agents)
+}
+
+func (e *Engine) sampleTotals(ctx context.Context, fact intake.Fact, agents []claim.Token) context.Context {
+	var reads FactReads
+	var pending FactPendingFinals
+	if len(agents) != 0 {
+		reads, pending = e.cfg.ReadTotals(ctx, agents)
+	}
+	if reads == nil {
+		reads = FactReads{}
+	}
+	return withAppliedFact(ctx, fact, reads, pending)
+}
+
+func (e *Engine) addIssueAgents(ctx context.Context, tx pgx.Tx, agents []claim.Token, issue string) ([]claim.Token, error) {
+	claims, err := e.store.StepAgentClaims(ctx, tx, issue)
+	if err != nil {
+		return agents, err
+	}
+	for _, c := range claims {
+		if !slices.Contains(agents, c) {
+			agents = append(agents, c)
+		}
+	}
+	return agents, nil
+}
+
+func (e *Engine) factIssues(ctx context.Context, tx pgx.Tx, fact intake.Fact) ([]string, error) {
+	if issue, ok := intake.IssueOf(fact); ok {
+		return []string{issue}, nil
+	}
+	if push, ok := fact.(intake.Push); ok {
+		prs, err := e.pullRequestRowsOnBranch(ctx, tx, push.Repo, push.Branch)
+		if err != nil {
+			return nil, err
+		}
+		var issues []string
+		for _, pr := range prs {
+			if !slices.Contains(issues, pr.Issue) {
+				issues = append(issues, pr.Issue)
+			}
+		}
+		return issues, nil
+	}
+	if repo, number, ok := pullRequestOf(fact); ok {
+		pr, err := e.pullRequestRow(ctx, tx, repo, number)
+		if err != nil || pr == nil {
+			return nil, err
+		}
+		return []string{pr.Issue}, nil
+	}
+	return nil, nil
+}
+
+func pullRequestOf(fact intake.Fact) (string, int, bool) {
+	switch fact := fact.(type) {
+	case intake.PullRequestReview:
+		return fact.Repo, fact.Number, true
+	case intake.PullRequestChecks:
+		return fact.Repo, fact.Number, true
+	case intake.PullRequestMergeability:
+		return fact.Repo, fact.Number, true
+	case intake.PullRequestMerged:
+		return fact.Repo, fact.Number, true
+	case intake.PullRequestClosed:
+		return fact.Repo, fact.Number, true
+	case intake.PullRequestDequeued:
+		return fact.Repo, fact.Number, true
+	case intake.PullRequestSynchronized:
+		return fact.Repo, fact.Number, true
+	case intake.PullRequestOpened:
+		return fact.Repo, fact.Number, true
+	case intake.PullRequestMergeStateUnread:
+		return fact.Repo, fact.Number, true
+	case intake.PullRequestDraft:
+		return fact.Repo, fact.Number, true
+	}
+	return "", 0, false
+}
+
 func (e *Engine) requestTotals(ctx context.Context, agent claim.Token) {
 	applied, _ := appliedFactOf(ctx)
 	if _, launched := applied.fact.(intake.ClaimLaunched); launched {
@@ -55,12 +161,50 @@ func (e *Engine) requestTotals(ctx context.Context, agent claim.Token) {
 	if runs == nil || slices.Contains(runs.totalsAgents, agent) {
 		return
 	}
-	if intake.DeferFactRead(ctx, func(ctx context.Context) context.Context {
-		reads, pending := e.cfg.ReadTotals(ctx, runs.totalsAgents)
-		return withAppliedFact(ctx, applied.fact, reads, pending)
-	}) {
-		runs.totalsAgents = append(runs.totalsAgents, agent)
+	runs.totalsAgents = append(runs.totalsAgents, agent)
+}
+
+func (e *Engine) ReadFromSettlement(ctx context.Context) intake.SettlementRead {
+	runs, _ := factRunsOf(ctx)
+	applied, _ := appliedFactOf(ctx)
+	if runs == nil || len(runs.totalsAgents) == 0 || applied.reads != nil {
+		return nil
 	}
+	return func(ctx context.Context, pool store.TxPool) context.Context {
+		agents := runs.totalsAgents
+		if len(runs.lingered) != 0 {
+			agents = e.closingTreeAgents(ctx, pool, agents, runs.lingered)
+		}
+		return e.sampleTotals(ctx, applied.fact, agents)
+	}
+}
+
+func (e *Engine) closingTreeAgents(ctx context.Context, pool store.TxPool, agents []claim.Token, trees map[string]bool) []claim.Token {
+	candidates, err := store.ReadOnly(ctx, pool, "read candidate step agents in closing trees", func(ctx context.Context, tx pgx.Tx) ([]claim.Token, error) {
+		var candidates []claim.Token
+		for tree := range trees {
+			members, err := e.store.TreeIssues(ctx, tx, tree)
+			if err != nil {
+				return nil, err
+			}
+			for _, member := range members {
+				candidates, err = e.addIssueAgents(ctx, tx, candidates, member.Key)
+				if err != nil {
+					return nil, err
+				}
+			}
+		}
+		return candidates, nil
+	})
+	if err != nil {
+		e.log.Warn("workflow: could not read candidate step agents in closing trees", "error", err)
+	}
+	for _, agent := range candidates {
+		if !slices.Contains(agents, agent) {
+			agents = append(agents, agent)
+		}
+	}
+	return agents
 }
 
 func factReads(ctx context.Context) FactReads {

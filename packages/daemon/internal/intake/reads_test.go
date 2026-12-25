@@ -179,6 +179,15 @@ func (h *carryingReader) Apply(ctx context.Context, _ pgx.Tx, _ Fact) (Result, e
 	return Result{}, nil
 }
 
+type readingSettlement struct {
+	Handler
+	read func() SettlementRead
+}
+
+func (s readingSettlement) ReadFromSettlement(context.Context) SettlementRead {
+	return s.read()
+}
+
 func TestApplyFactReadsADependencyAfterRollback(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -189,7 +198,7 @@ func TestApplyFactReadsADependencyAfterRollback(t *testing.T) {
 	fact := DispatchConsumerPosition{AckFloorStream: 1}
 	var applies, reads, committed int
 	var began time.Time
-	handler := handlerFunc(func(ctx context.Context, tx pgx.Tx, f Fact) (Result, error) {
+	handler := readingSettlement{Handler: handlerFunc(func(ctx context.Context, tx pgx.Tx, f Fact) (Result, error) {
 		applies++
 		if _, err := writeHandler("effect", nil).Apply(ctx, tx, f); err != nil {
 			return Result{}, err
@@ -198,7 +207,12 @@ func TestApplyFactReadsADependencyAfterRollback(t *testing.T) {
 		if got, err := tryFactLock(ctx, raw); got || err != nil {
 			t.Fatalf("probe inside the handler got the advisory lock %t (%v), want it held", got, err)
 		}
-		DeferFactRead(ctx, func(ctx context.Context) context.Context {
+		return Result{}, nil
+	}), read: func() SettlementRead {
+		if reads != 0 {
+			return nil
+		}
+		return func(ctx context.Context, _ store.TxPool) context.Context {
 			t.Logf("first fact attempt through rollback and gate release, before reading the dependency: %s", time.Since(began))
 			reads++
 			if applies != 1 || committed != 0 || writeCount(t, raw) != 0 {
@@ -223,9 +237,8 @@ func TestApplyFactReadsADependencyAfterRollback(t *testing.T) {
 			}
 			release()
 			return ctx
-		})
-		return Result{}, nil
-	})
+		}
+	}}
 	began = time.Now()
 	failure := errors.New("a later handler failed")
 	if _, err := ApplyFact(ctx, pool, "test", eventID, fact, handler, handlerFunc(func(context.Context, pgx.Tx, Fact) (Result, error) {
@@ -263,7 +276,7 @@ func TestAKeptReviewCanRequestTheOuterFactsRead(t *testing.T) {
 	recordPullRequest(t, raw, "LEGION-208", number)
 	createWrites(t, raw)
 	var replayed, reads int
-	handler := handlerFunc(func(ctx context.Context, tx pgx.Tx, fact Fact) (Result, error) {
+	handler := readingSettlement{Handler: handlerFunc(func(ctx context.Context, tx pgx.Tx, fact Fact) (Result, error) {
 		switch f := fact.(type) {
 		case PullRequestOpened:
 			return Result{}, NoteRecorded(ctx, tx, []string{f.Repo}, f.Number)
@@ -272,17 +285,21 @@ func TestAKeptReviewCanRequestTheOuterFactsRead(t *testing.T) {
 				t.Fatalf("replayed review %d, want %d", f.ID, review.ID)
 			}
 			replayed++
-			DeferFactRead(ctx, func(ctx context.Context) context.Context {
-				reads++
-				if pg.CommitScoped(ctx) || writeCount(t, raw) != 0 {
-					t.Fatal("the kept review's first attempt had not rolled back before its read")
-				}
-				return ctx
-			})
 			return writeHandler("approved review", nil).Apply(ctx, tx, f)
 		}
 		return Result{}, nil
-	})
+	}), read: func() SettlementRead {
+		if replayed == 0 || reads != 0 {
+			return nil
+		}
+		return func(ctx context.Context, _ store.TxPool) context.Context {
+			reads++
+			if pg.CommitScoped(ctx) || writeCount(t, raw) != 0 {
+				t.Fatal("the kept review's first attempt had not rolled back before its read")
+			}
+			return ctx
+		}
+	}}
 	opened := PullRequestOpened{Repo: repo, Number: number, HeadSHA: review.CommitID}
 	if _, err := ApplyFact(ctx, pool, "github", "recording", opened, handler); err != nil {
 		t.Fatalf("apply the recording and its kept review: %v", err)

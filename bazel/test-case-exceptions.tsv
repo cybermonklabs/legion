@@ -10480,6 +10480,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/workflow:workflow_test	go	["TestADoneOrAnEditUnderACopysLaterRetroEndsNoWaitAtItsEvent"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_5","go",["TestADoneOrAnEditUnderACopysLaterRetroEndsNoWaitAtItsEvent"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestADroppedSettlementLogsWhy"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_3","go",["TestADroppedSettlementLogsWhy"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestADroppedWakeOfOneCheckLeavesTheOtherChecksWakes"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_8","go",["TestADroppedWakeOfOneCheckLeavesTheOtherChecksWakes"]]
+//packages/daemon/internal/workflow:workflow_test	go	["TestAFactOfAPullRequestNamesTheIssueItsHandlersApplyItTo"]	300	-
 //packages/daemon/internal/workflow:workflow_test	go	["TestAFactOfAReplacedCheckChangesNothingOfItsSuccessor"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_4","go",["TestAFactOfAReplacedCheckChangesNothingOfItsSuccessor"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestAFactOfARolesOwnClaimNamesNoClaim"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_3","go",["TestAFactOfARolesOwnClaimNamesNoClaim"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestAFactOfThePullRequestOnTheIssuesBranchReachesTheTaskThatHoldsIt"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_2","go",["TestAFactOfThePullRequestOnTheIssuesBranchReachesTheTaskThatHoldsIt"]]

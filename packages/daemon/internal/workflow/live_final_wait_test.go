@@ -128,14 +128,15 @@ func (h pendingFinalEnd) Apply(ctx context.Context, tx pgx.Tx, _ intake.Fact) (i
 func TestAnEndFactKeepsTheLiveFinalMarkedByItsRead(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name    string
-		joined  bool
-		carried bool
-		reads   int
-		awaits  bool
+		name      string
+		joined    bool
+		preflight bool
+		reads     int
+		awaits    bool
 	}{
 		{name: "a top-level end reads its agent once", reads: 1, awaits: true},
-		{name: "a joined end uses a carried snapshot", joined: true, carried: true, awaits: true},
+		{name: "a joined end uses the explicit preflight", joined: true, preflight: true, reads: 1, awaits: true},
+		{name: "an ordinary end uses the explicit preflight once", preflight: true, reads: 1, awaits: true},
 		{name: "a joined end with no snapshot makes no read", joined: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -165,8 +166,11 @@ func TestAnEndFactKeepsTheLiveFinalMarkedByItsRead(t *testing.T) {
 				_, err := intake.ApplyFact(ctx, pool, "test", "pending-final-end", fact, pendingFinalEnd{Engine: engine, agent: agent})
 				return err
 			}
-			if tc.carried {
-				ctx = withAppliedFact(ctx, fact, nil, pending)
+			if tc.preflight {
+				ctx = intake.ReadFirst(ctx, pool, fact, engine)
+				if reads != 1 {
+					t.Errorf("explicit preflight read the agent %d times before apply, want one", reads)
+				}
 			}
 			var err error
 			if tc.joined {

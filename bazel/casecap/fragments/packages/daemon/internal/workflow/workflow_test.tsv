@@ -137,6 +137,7 @@
 ["TestADoneOrAnEditUnderACopysLaterRetroEndsNoWaitAtItsEvent"]	300
 ["TestADroppedSettlementLogsWhy"]	300
 ["TestADroppedWakeOfOneCheckLeavesTheOtherChecksWakes"]	300
+["TestAFactOfAPullRequestNamesTheIssueItsHandlersApplyItTo"]	300
 ["TestAFactOfAReplacedCheckChangesNothingOfItsSuccessor"]	300
 ["TestAFactOfARolesOwnClaimNamesNoClaim"]	300
 ["TestAFactOfThePullRequestOnTheIssuesBranchReachesTheTaskThatHoldsIt"]	300

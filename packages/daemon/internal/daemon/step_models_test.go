@@ -119,6 +119,66 @@ func TestAStepRecordCountsTheCallsOfItsAgent(t *testing.T) {
 			return line.Side == "end" && line.Step == stopped.ID && line.Claim == string(own)
 		})
 	})
+	t.Run("closing the tree reads a child whose step starts during the read", func(t *testing.T) {
+		t.Parallel()
+		var child string
+		var number int
+		r := newStepRecordsRig(t, 1, func(r *stepRecordsRig) {
+			child, number = r.seedChildInReviewing()
+			own := r.tokenOf(child, claim.RoleImplementer)
+			if _, err := r.st.AdmitClaim(t.Context(), supervise.Claim{
+				Token: own, Project: r.project, Tree: r.key, Issue: child, Role: claim.RoleImplementer,
+				Generation: 1, State: supervise.StateLaunching, BootTokenHash: supervise.HashBootToken("interrupted-" + randomSuffix(t)),
+			}); err != nil {
+				t.Fatalf("record the unfinished launch of %s's implementer: %v", child, err)
+			}
+			writePrompt(t, r.cfg, own)
+		})
+		childImpl := r.workerOf(child, claim.RoleImplementer)
+		planner := r.worker(claim.RolePlanner)
+		planner.takeQuietly()
+		r.waitPhaseOf(child, phase.Reviewing)
+
+		requested := make(chan []claim.Token, 1)
+		release := make(chan struct{})
+		resume := sync.OnceFunc(func() { close(release) })
+		t.Cleanup(resume)
+		var held atomic.Bool
+		r.onRead(func(agents []claim.Token, reads workflow.FactReads) {
+			if _, _, ok := readOf(reads, planner.token); !ok || !held.CompareAndSwap(false, true) {
+				return
+			}
+			requested <- slices.Clone(agents)
+			<-release
+		})
+		r.personMoves(record.DoneStatus, "issue.closed")
+		agents := testwait.Receive(t, "the tree close's read of the planner's totals", requested)
+		if !r.built.connected(childImpl.token) {
+			t.Fatalf("child worker %s has no connection during the tree close's totals read", childImpl.token)
+		}
+
+		r.publishReview(number, "CHANGES_REQUESTED")
+		var started stepRecordRead
+		r.waitStepsOf(child, "the child's implementing step to start during the tree close's totals read", func(read stepRecordsRead) error {
+			got := read.find("step", 2, 1)
+			if got.ID == "" || got.StartedAt == nil || got.EndedAt != nil || got.Agent != string(childImpl.token) {
+				return fmt.Errorf("the child's implementing step is %+v, want an open run by %s", got, childImpl.token)
+			}
+			started = got
+			return nil
+		})
+		resume()
+		r.waitStepsOf(child, "the tree close to stop the child's implementing step", func(read stepRecordsRead) error {
+			got := read.find("step", 2, 1)
+			if got.ID != started.ID || got.EndedAt == nil || got.Result != "stopped" {
+				return fmt.Errorf("the child's implementing step is %+v, want run %s stopped", got, started.ID)
+			}
+			return nil
+		})
+		if !slices.Contains(agents, childImpl.token) {
+			t.Fatalf("tree close totals requested %v, missing connected child worker %s whose step %s it stopped", agents, childImpl.token, started.ID)
+		}
+	})
 }
 
 func TestAStepRecordSaysWhenItDoesNotKnow(t *testing.T) {
