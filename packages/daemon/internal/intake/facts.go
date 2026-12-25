@@ -1548,6 +1548,15 @@ func CheckWakeOf(issue string, wake record.CheckWakeDue) CheckWakeDue {
 		Reason: wake.Reason, RecheckHold: wake.RecheckHold}
 }
 
+type CheckWakeRescheduled struct {
+	Issue    string
+	OpenedAt time.Time
+	Looks    int
+	WakeAt   time.Time
+}
+
+func (f CheckWakeRescheduled) namedIssue() (string, bool) { return f.Issue, true }
+
 type CheckLookEnded struct {
 	Issue     string
 	Look      int

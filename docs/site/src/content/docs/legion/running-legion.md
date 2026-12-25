@@ -2502,12 +2502,15 @@ Closing the terminal leaves the project without one, and the daemon logs
 
   The `open production checks` line counts the production checks still open and names the
   oldest: its pull request, merge commit, the role working it, which look it
-  is on, what woke that look (`merge`, `check wake` — the time the checking agent named for
-  itself, or the retry of a look nobody reported — or `bound`) and when, and when its next look
+  is on, what woke that look (`merge`, `check wake` — a scheduled look or retry — or `bound`) and when, and when its next look
   is due (`none` when no check is open).
   The role is on the line because a check opened before the release that gave the project
   `production_check` is worked by the implementer, and one opened after it by the role that
   setting names.
+
+  To move a production check's next wake earlier, run `legion project reschedule-check --issue <key> --opened-at <openedAt> --looks <looks> --wake-at <time> --operator-token-file <file>`.
+  Read `openedAt` and `looks` for that check from `legion state --json` and give the new wake as an RFC 3339 timestamp at least one minute ahead.
+  The check must be waiting between looks, and the new time must precede its next wake and final bound.
 
   The `merge waits` line counts the review rounds whose approved head waits on GitHub's merge
   state and names the oldest head: its issue, the pull request the wait is on (`<repo>#<number>`

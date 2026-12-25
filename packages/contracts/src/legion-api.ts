@@ -2016,6 +2016,22 @@ export const LegionProjectP0BoundClearRequest = z.strictObject({
   reason: nonEmptyString,
 });
 
+const checkRescheduleFields = {
+  issue: issueKey,
+  openedAt: timestamp,
+  looks: z.number().int().nonnegative(),
+  wakeAt: timestamp,
+};
+
+export const LegionCheckRescheduleRequest = z.strictObject({
+  grantId: nonEmptyString,
+  ...checkRescheduleFields,
+});
+
+export const LegionOperatorCheckRescheduleRequest = z.strictObject(checkRescheduleFields);
+
+export const LegionCheckRescheduleResponse = z.object({ wakeAt: timestamp });
+
 const oneGiveUp = { giveUp: z.number().int().positive() };
 const giveUpsThroughSeq = {
   consumer: nonEmptyString,

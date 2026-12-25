@@ -116,6 +116,18 @@ func (s *Postgres) PutProductionCheck(ctx context.Context, tx pgx.Tx, check Prod
 	return nil
 }
 
+func (s *Postgres) SetProductionCheckWake(ctx context.Context, tx pgx.Tx, issue, project string, openedAt, wakeAt time.Time) error {
+	tag, err := tx.Exec(ctx, `update production_checks set wake_at = $4 where issue = $1 and project = $2 and opened_at = $3`,
+		issue, project, openedAt, wakeAt)
+	if err != nil {
+		return fmt.Errorf("set the wake of %s's production check: %w", issue, err)
+	}
+	if tag.RowsAffected() != 1 {
+		return fmt.Errorf("set the wake of %s's production check: the check opened at %s is missing", issue, openedAt)
+	}
+	return nil
+}
+
 func (s *Postgres) CarryProductionChecks(ctx context.Context, tx pgx.Tx, issue, tree string, from, to uint64) error {
 	if from > maxInt64 || to > maxInt64 {
 		return fmt.Errorf("carry the production checks of %s from generation %d to %d: a generation does not fit a bigint", issue, from, to)

@@ -1,0 +1,214 @@
+package api
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"reflect"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
+)
+
+func TestRescheduleProductionCheck(t *testing.T) {
+	t.Parallel()
+	const (
+		key             = "LEGION-209"
+		task            = "merged-task"
+		controllerRoute = "/legion/v1/checks/reschedule"
+		operatorRoute   = "/legion/v1/operator/checks/reschedule"
+	)
+	opened := time.Date(2026, 12, 7, 15, 7, 25, 851290000, time.UTC)
+	bound := opened.Add(21 * 24 * time.Hour)
+	want := time.Date(2026, 12, 26, 21, 0, 0, 0, time.UTC)
+
+	for _, withNamedWake := range []bool{false, true} {
+		name := "bound-only"
+		if withNamedWake {
+			name = "replace-named-wake"
+		}
+		t.Run(name, func(t *testing.T) {
+			now := time.Date(2026, 12, 25, 21, 20, 0, 0, time.UTC)
+			h, engine, _ := newWorkflowHarness(t, workflow.Config{
+				Project: testDispatchProject, Repositories: testRepositories,
+				Clock: func() time.Time { return now },
+			})
+			h.recordIssue(record.Issue{Key: key, Tree: key, Project: testDispatchProject,
+				Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Title: key,
+				Phase: phase.Done, Generation: 1, Status: "backlog", DispatchStatus: "backlog"})
+			records := record.NewStore()
+			merge := record.PullRequest{Issue: key, Repo: "acme/widgets", Number: 42, Branch: "legion/LEGION-209",
+				State: record.PullRequestMerged, MergeSHA: "a1b2c3d4e5f6a7b8c9d0a1b2c3d4e5f6a7b8c9d0", Failing: []string{}}
+			seedPlan(t, h, key, []record.PlanTask{{Task: task, BlockText: "merged work", State: record.TaskDone, Merges: true}}, nil)
+			old := bound.Add(-time.Hour)
+			last := now.Add(-time.Hour)
+			check := record.ProductionCheck{
+				Issue: key, Project: testDispatchProject, Tree: key, Task: task,
+				Repo: merge.Repo, Number: merge.Number, MergeSHA: merge.MergeSHA, Generation: 1, OpenedGeneration: 1,
+				Role: claim.RoleTester, OpenedAt: opened, BoundAt: bound, Looks: 21, ResultFloor: 300,
+				LastWakeKind: "named", LastWakeDetail: "previous evidence window", LastWakeAt: &last,
+			}
+			var priorWake record.CheckWakeDue
+			commitSeed(t, h, key, func(ctx context.Context, tx pgx.Tx) error {
+				if err := records.PutPullRequest(ctx, tx, merge); err != nil {
+					return err
+				}
+				boundRow, err := record.NewOutboxRow(key, record.CheckBound{OpenedAt: opened}, bound)
+				if err != nil {
+					return err
+				}
+				if err := records.Enqueue(ctx, tx, boundRow); err != nil {
+					return err
+				}
+				if withNamedWake {
+					check.WakeAt = &old
+					priorWake = record.CheckWakeDue{Look: 21, OpenedAt: opened, WakeAt: old, Reason: "previous evidence window"}
+					row, err := record.NewOutboxRow(key, priorWake, old)
+					if err != nil {
+						return err
+					}
+					if err := records.Enqueue(ctx, tx, row); err != nil {
+						return err
+					}
+				}
+				if err := records.PutProductionCheck(ctx, tx, check); err != nil {
+					return err
+				}
+				_, err = tx.Exec(ctx, `update production_checks set owed_closes = '[{"futureEvidence":"kept"}]' where issue = $1`, key)
+				return err
+			})
+			tester := newLiveClaim(t, h, key, claim.RoleTester)
+			machine, ok := h.supervisor.Machine(tester.token)
+			if !ok {
+				t.Fatal("tester has no claim")
+			}
+			if err := machine.Handle(t.Context(), supervise.StreamTurnEnd{Claim: tester.token}); err != nil {
+				t.Fatal(err)
+			}
+			workerBefore := machine.Claim()
+			if workerBefore.State != supervise.StateIdle {
+				t.Fatalf("tester state = %s, want idle", workerBefore.State)
+			}
+			before := recordedCheck(t, h, key)
+			tasksBefore := plannedTasks(t, h, key)
+			if tasksBefore[task].State != record.TaskDone || before.LookOpen || before.Looks != 21 || !before.Open() {
+				t.Fatalf("fixture has task %s and check %+v, want a done task with a waiting check after look 21", tasksBefore[task].State, before)
+			}
+			outboxBefore := outboxRows(t, h, key)
+			eventsBefore := checkEvents(t, h, key)
+			snapshot := func() []byte {
+				t.Helper()
+				var raw []byte
+				if err := h.store.Pool().QueryRow(t.Context(), `select jsonb_build_array(to_jsonb(c) - 'wake_at', to_jsonb(i), to_jsonb(p))
+					from production_checks c join issues i on i.key = c.issue join pull_requests p on p.issue = i.key
+					where i.key = $1`, key).Scan(&raw); err != nil {
+					t.Fatal(err)
+				}
+				return raw
+			}
+			recordsBefore := snapshot()
+			body := map[string]any{"issue": key, "openedAt": opened, "looks": 21, "wakeAt": want}
+			request := func(path string, header http.Header, code int) {
+				t.Helper()
+				res := h.request(http.MethodPost, path, body, header)
+				if res.Code != code {
+					t.Fatalf("POST %s = %d, want %d; body %s", path, res.Code, code, res.Body)
+				}
+			}
+			assertCheck := func(wake *time.Time) {
+				t.Helper()
+				after := recordedCheck(t, h, key)
+				expected := before
+				expected.WakeAt = wake
+				if got, want := checkRecordJSON(t, after), checkRecordJSON(t, expected); !bytes.Equal(got, want) {
+					t.Fatalf("production check record = %s, want %s", got, want)
+				}
+				if got := snapshot(); !bytes.Equal(got, recordsBefore) {
+					t.Fatalf("the raw check, issue or merge record changed outside wake_at:\nbefore %s\nafter %s", recordsBefore, got)
+				}
+			}
+			workerGrant, controllerGrant := tester.grant(t), h.controllerSession()
+			if withNamedWake {
+				request(operatorRoute, bearer, http.StatusOK)
+			} else {
+				body["grantId"] = controllerGrant
+				request(controllerRoute, nil, http.StatusOK)
+			}
+			assertCheck(&want)
+			t.Log("only wakeAt changed in the production check record")
+
+			delete(body, "grantId")
+			request(operatorRoute, bearer, http.StatusOK)
+			body["grantId"] = controllerGrant
+			request(controllerRoute, nil, http.StatusOK)
+			body["wakeAt"] = want.Add(-time.Hour)
+			body["grantId"] = workerGrant
+			request(controllerRoute, nil, http.StatusForbidden)
+			delete(body, "grantId")
+			request(operatorRoute, nil, http.StatusForbidden)
+			t.Log("both routes refused callers without their required authority")
+			body["wakeAt"] = want.Add(time.Hour)
+			request(operatorRoute, bearer, http.StatusConflict)
+			body["wakeAt"] = now
+			request(operatorRoute, bearer, http.StatusConflict)
+			body["wakeAt"] = want.Add(-time.Hour)
+			body["lookId"] = "fabricated"
+			request(operatorRoute, bearer, http.StatusBadRequest)
+			delete(body, "lookId")
+			body["wakeAt"], body["looks"] = want.Add(-time.Hour), 20
+			request(operatorRoute, bearer, http.StatusConflict)
+			assertCheck(&want)
+
+			var matching int
+			if err := h.store.Pool().QueryRow(t.Context(), `select count(*) from outbox where issue=$1 and kind=$2 and next_at=$3`,
+				key, record.OutboxKindCheckWake, want).Scan(&matching); err != nil || matching != 1 {
+				t.Fatalf("wakes scheduled at %s = %d, want exactly one: %v", want, matching, err)
+			}
+			outboxAfter := outboxRows(t, h, key)
+			delete(outboxAfter, string(record.OutboxKindCheckWake))
+			delete(outboxBefore, string(record.OutboxKindCheckWake))
+			if !reflect.DeepEqual(outboxAfter, outboxBefore) || !reflect.DeepEqual(plannedTasks(t, h, key), tasksBefore) ||
+				!reflect.DeepEqual(machine.Claim(), workerBefore) || checkEvents(t, h, key) != eventsBefore {
+				t.Fatalf("rescheduling touched non-wake outbox, task, tester, or completion records (outbox before %v, after %v)", outboxBefore, outboxAfter)
+			}
+			t.Log("duplicate calls left one wake and left the bound row, merged task, idle tester and completion records intact")
+
+			now = want
+			if withNamedWake {
+				applyEntryFact(t, h, engine, "superseded-wake", intake.CheckWakeOf(key, priorWake))
+				assertCheck(&want)
+			}
+			var payload []byte
+			if err := h.store.Pool().QueryRow(t.Context(), `select payload from outbox where issue=$1 and kind=$2 and next_at=$3`,
+				key, record.OutboxKindCheckWake, want).Scan(&payload); err != nil {
+				t.Fatal(err)
+			}
+			var queued record.CheckWakeDue
+			if err := json.Unmarshal(payload, &queued); err != nil {
+				t.Fatal(err)
+			}
+			applyEntryFact(t, h, engine, "rescheduled-wake", intake.CheckWakeOf(key, queued))
+			if after := recordedCheck(t, h, key); after.Looks != 22 || !after.LookOpen || after.Last {
+				t.Fatalf("ordinary wake left check %+v, want ordinary look 22 open", after)
+			}
+		})
+	}
+}
+
+func checkRecordJSON(t *testing.T, check record.ProductionCheck) []byte {
+	t.Helper()
+	data, err := json.Marshal(check)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
