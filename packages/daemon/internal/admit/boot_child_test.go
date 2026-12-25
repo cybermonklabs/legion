@@ -99,7 +99,8 @@ func TestTheBootReadRecordsATodoChildOfALiveTreeThatHasNoRecord(t *testing.T) {
 				if got := maybeIssue(t, pool, bootChild); got != nil {
 					t.Fatalf("%s recorded while the consumer is behind = %#v, want it held for the consumer", bootChild, got)
 				}
-				if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "position-reached", intake.DispatchConsumerPosition{AckFloorStream: 10}, engineStub{}, admission); err != nil {
+				position := givenUpSnapshotPosition(t, pool, admission)
+				if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "position-reached", position, engineStub{}, admission); err != nil {
 					t.Fatalf("ApplyFact position-reached: %v", err)
 				}
 			} else {

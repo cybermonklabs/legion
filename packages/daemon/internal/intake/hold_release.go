@@ -6,19 +6,23 @@ import (
 	"fmt"
 	"sync"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go/jetstream"
 	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/subjectforms"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 type DispatchHold struct {
-	Stamp      uint64
-	AppliedSeq int64
-	ListedSeq  int64
-	CheckedSeq int64
+	Stamp       uint64
+	AppliedSeq  int64
+	ListedSeq   int64
+	CheckedSeq  int64
+	SnapshotSeq int64
 }
 
 type DispatchHoldProof struct {
@@ -39,7 +43,7 @@ func (c *Consumers) CheckDispatchHolds(ctx context.Context, floor, target int64,
 		if read.Err() != nil {
 			break
 		}
-		if !projectIssueKey(key, c.spec.Project) {
+		if !projectIssueKey(key, c.spec.Project) || hold.AppliedSeq == 0 && floor < target {
 			continue
 		}
 		group.Go(func() error {
@@ -51,7 +55,7 @@ func (c *Consumers) CheckDispatchHolds(ctx context.Context, floor, target int64,
 			if pending {
 				return nil
 			}
-			through, err := c.holdHistoryThrough(worker, key, hold.AppliedSeq, page)
+			through, snapshot, err := c.holdHistoryThrough(worker, key, hold, floor, target, page)
 			if err != nil {
 				return fmt.Errorf("read the Dispatch history of %s: %w", key, err)
 			}
@@ -73,6 +77,7 @@ func (c *Consumers) CheckDispatchHolds(ctx context.Context, floor, target int64,
 				return nil
 			}
 			hold.CheckedSeq = through
+			hold.SnapshotSeq = snapshot
 			mu.Lock()
 			confirmed.Keys[key] = hold
 			mu.Unlock()
@@ -127,24 +132,29 @@ func (c *Consumers) holdEventPending(ctx context.Context, key string, message *j
 	return stored.id != id || affectsAdmission(stored.fact), nil
 }
 
-func (c *Consumers) holdHistoryThrough(ctx context.Context, key string, applied int64, read dispatchHistoryPage) (int64, error) {
-	var needReceipts []string
-	at := applied
+func (c *Consumers) holdHistoryThrough(ctx context.Context, key string, hold DispatchHold, floor, target int64, read dispatchHistoryPage) (int64, int64, error) {
+	var history []string
+	mutations := make(map[string]int64)
+	at := hold.AppliedSeq
 	for {
 		page, err := read(ctx, key, at)
 		if err != nil {
-			return 0, err
+			return 0, 0, err
 		}
 		for _, raw := range page.Events {
 			event, err := decodeDispatchIssueEvent(key, c.spec.Project, raw)
 			if err != nil || event.seq != at+1 || len(event.unread) != 0 {
-				return 0, err
+				return 0, 0, err
 			}
+			id := DispatchEventID(event.id)
 			if _, issue := event.fact.(DispatchIssue); issue {
-				return 0, nil
+				if floor < target || event.seq > hold.ListedSeq {
+					return 0, 0, nil
+				}
+				mutations[id] = event.seq
 			}
 			if affectsAdmission(event.fact) {
-				needReceipts = append(needReceipts, DispatchEventID(event.id))
+				history = append(history, id)
 			}
 			at = event.seq
 		}
@@ -152,19 +162,47 @@ func (c *Consumers) holdHistoryThrough(ctx context.Context, key string, applied 
 			break
 		}
 		if len(page.Events) == 0 {
-			return 0, nil
+			return 0, 0, nil
 		}
 	}
-	receipts, err := Applied(ctx, c.pool, "dispatch", needReceipts)
+	receipts, err := Applied(ctx, c.pool, "dispatch", history)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
-	for _, id := range needReceipts {
-		if !receipts[id] {
-			return 0, nil
+	var missing []string
+	var snapshot int64
+	for _, id := range history {
+		if mutations[id] > 0 || !receipts[id] {
+			missing = append(missing, id)
+			snapshot = max(snapshot, mutations[id])
 		}
 	}
-	return at, nil
+	if len(missing) > 0 {
+		if floor < target {
+			return 0, 0, nil
+		}
+		givenUp, err := c.holdGiveUps(ctx, missing, floor)
+		if err != nil {
+			return 0, 0, err
+		}
+		for _, id := range missing {
+			if !givenUp[id] {
+				return 0, 0, nil
+			}
+		}
+	}
+	return at, snapshot, nil
+}
+
+func (c *Consumers) holdGiveUps(ctx context.Context, eventIDs []string, floor int64) (map[string]bool, error) {
+	var givenUp map[string]bool
+	err := store.TransactWith(ctx, c.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		givenUp, err = record.NewStore().GivenUpDispatchEvents(ctx, tx, c.spec.Project, dispatchConsumerName(c.spec.Project),
+			c.stream.CachedInfo().Created, floor, eventIDs)
+		return err
+	})
+	return givenUp, err
 }
 
 func affectsAdmission(fact Fact) bool {

@@ -40,9 +40,6 @@ func (w *workflowRuntime) pollHoldReleaseWith(ctx context.Context, reader positi
 	}
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
-	var last intake.DispatchConsumerPosition
-	var lastHold uint64
-	haveLast := false
 	var heldSince, warnedAt time.Time
 	wasHeld := false
 	for first := true; ctx.Err() == nil; first = false {
@@ -54,7 +51,7 @@ func (w *workflowRuntime) pollHoldReleaseWith(ctx context.Context, reader positi
 			}
 		}
 		if !w.admission.Held() {
-			haveLast, heldSince, warnedAt = false, time.Time{}, time.Time{}
+			heldSince, warnedAt = time.Time{}, time.Time{}
 			if wasHeld {
 				if err := w.promoteAfterHoldClears(ctx); err != nil {
 					w.log.Warn("apply the post-release promote failed", "error", err)
@@ -78,22 +75,9 @@ func (w *workflowRuntime) pollHoldReleaseWith(ctx context.Context, reader positi
 			w.log.Warn("admission: a hold has not released", "waiting", waiting.Round(time.Second),
 				"target", w.admission.Target(), "ack_floor", position.AckFloorStream)
 		}
-		hold, target := w.admission.Holds(), w.admission.Target()
-		if !position.Reached(target) {
-			if err := w.releaseCaughtUpKeys(ctx, position); err != nil {
-				w.log.Warn("release caught-up Dispatch issues failed", "error", err)
-			}
-			continue
+		if err := w.releaseCaughtUpKeys(ctx, position); err != nil {
+			w.log.Warn("release caught-up Dispatch issues failed", "error", err)
 		}
-		if haveLast && position == last && hold == lastHold {
-			continue
-		}
-		eventID := fmt.Sprintf("dispatch-position:%s:%s:%d:%d:%d:%t", w.dispatchProject, w.bootID, hold, target, position.AckFloorStream, position.Idle)
-		if _, err := intake.ApplyFact(ctx, w.pool, "dispatch", eventID, position, w.handlers...); err != nil {
-			w.log.Warn("apply Dispatch consumer position failed", "error", err)
-			continue
-		}
-		last, lastHold, haveLast = position, hold, true
 	}
 }
 

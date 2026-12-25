@@ -54,8 +54,14 @@ func TestReconcileLeavesAnIssueTheStreamHoldsNewerEventsFor(t *testing.T) {
 	reconcileWithPosition(t, pool, admission, []dispatch.IssueSummary{
 		{Key: "LEGION-750", ResolvedRepo: "acme/widgets", Title: "active", Status: "done", Rank: "A", LastSeq: 11},
 	}, 11, 11, true)
+	if got := issue(t, pool, "LEGION-750"); got.Status != "in_progress" || !admission.HoldsIssue("LEGION-750") {
+		t.Fatalf("reconciled status = %q, held = %t, want the existing hold to keep its record at in_progress",
+			got.Status, admission.HoldsIssue("LEGION-750"))
+	}
+	position := givenUpSnapshotPosition(t, pool, admission)
+	pwApplied(t, pool, admission, "confirmed-done-at-the-floor", position)
 	if got := issue(t, pool, "LEGION-750"); got.Status != "done" {
-		t.Fatalf("reconciled status = %q, want done once the consumer has caught up", got.Status)
+		t.Fatalf("reconciled status = %q, want done after the skipped update is accounted for", got.Status)
 	}
 	assertSlots(t, pool, nil)
 }
@@ -79,7 +85,7 @@ func TestReconcileHoldsARootUntilTheDispatchConsumerReachesTheStreamPosition(t *
 	}
 	assertSlots(t, pool, nil)
 
-	if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "position-reached", intake.DispatchConsumerPosition{AckFloorStream: 5}, engineStub{}, admission); err != nil {
+	if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "position-reached", givenUpSnapshotPosition(t, pool, admission), engineStub{}, admission); err != nil {
 		t.Fatalf("ApplyFact position-reached: %v", err)
 	}
 	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-EDGE", Index: 0, AdmittedAt: fixedNow}})
@@ -319,7 +325,7 @@ func TestPromotionHoldsADeferredRootAcrossUnrelatedFactsUntilTheStreamPositionCa
 			}
 			assertSlots(t, pool, []record.Slot{{Issue: "LEGION-OTHER", Index: 0, AdmittedAt: fixedNow}})
 
-			if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "position-reached", intake.DispatchConsumerPosition{AckFloorStream: 3}, engineStub{}, admission); err != nil {
+			if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "position-reached", givenUpSnapshotPosition(t, pool, admission), engineStub{}, admission); err != nil {
 				t.Fatalf("ApplyFact position-reached: %v", err)
 			}
 			if _, err := applyRankedFact(t, context.Background(), pool, "timer", "another-unrelated", intake.LingerExpired{Issue: "LEGION-UNRELATED-2", Generation: 1}, engineStub{}, admission); err != nil {
@@ -368,7 +374,7 @@ func TestReleaseAppliesTheHeldSummaryBeforePromotingSoAnUnlabeledRootIsNeverAdmi
 	}, 5, 2, false)
 	assertSlots(t, pool, nil)
 
-	if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "position-reached", intake.DispatchConsumerPosition{AckFloorStream: 5}, engineStub{}, admission); err != nil {
+	if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "position-reached", givenUpSnapshotPosition(t, pool, admission), engineStub{}, admission); err != nil {
 		t.Fatalf("ApplyFact position-reached: %v", err)
 	}
 	if got := issue(t, pool, "LEGION-EDGE"); got.HandedOver {
@@ -397,13 +403,47 @@ func TestReconcileHoldsAnUnrecordedKeyBehindTheStreamWhateverItsListedStatus(t *
 	}
 	assertSlots(t, pool, nil)
 
-	if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "position-reached", intake.DispatchConsumerPosition{AckFloorStream: 10}, engineStub{}, admission); err != nil {
+	if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "position-reached", givenUpSnapshotPosition(t, pool, admission), engineStub{}, admission); err != nil {
 		t.Fatalf("ApplyFact position-reached: %v", err)
 	}
 	if got := maybeIssue(t, pool, "LEGION-EDGE"); got != nil {
 		t.Fatalf("released LEGION-EDGE = %#v, want it left unrecorded: the listing never showed it todo", got)
 	}
 	assertSlots(t, pool, nil)
+}
+
+func TestAHeldUnrecordedRootCanReleaseAfterItsMatchingIssueEventApplies(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-756"
+	pool := migratedPool(t)
+	admission := quiet(t, 1)
+	reconcileWithPosition(t, pool, admission, []dispatch.IssueSummary{
+		{Key: key, ResolvedRepo: "acme/widgets", Title: key, Status: "todo", Rank: "A", HandedOver: handed, LastSeq: 2},
+	}, 100, 10, false)
+	if !admission.HoldsIssue(key) || maybeIssue(t, pool, key) != nil {
+		t.Fatalf("%s must begin held without a workflow record", key)
+	}
+
+	pwApplied(t, pool, admission, "matching-todo-2", intake.DispatchIssue{
+		Key: key, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Rank: "A", Title: key, HandedOver: true,
+	})
+	if got := appliedOf(t, pool, key); got != 2 {
+		t.Fatalf("%s mirror applied sequence = %d, want 2", key, got)
+	}
+	assertSlots(t, pool, nil)
+	proof := caughtUpProof(t, pool, admission)
+	if candidate := proof.Keys[key]; candidate.AppliedSeq != 2 || !admission.HoldsIssue(key) {
+		t.Fatalf("%s is held at applied sequence %d after its mirror reached 2, want its workflow record to prove 2 before promotion",
+			key, candidate.AppliedSeq)
+	}
+
+	pwApplied(t, pool, admission, "checked-new-root-below-floor", intake.DispatchConsumerPosition{
+		AckFloorStream: 20, HoldProof: &proof,
+	})
+	if admission.HoldsIssue(key) {
+		t.Fatalf("%s stayed held after its own event applied and a proof was supplied", key)
+	}
+	assertSlots(t, pool, []record.Slot{{Issue: key, Index: 0, AdmittedAt: fixedNow}})
 }
 
 func TestALabelAddedWhileAKeyIsHeldReachesTheRecordAndIsAdmittedAfterRelease(t *testing.T) {
@@ -418,13 +458,14 @@ func TestALabelAddedWhileAKeyIsHeldReachesTheRecordAndIsAdmittedAfterRelease(t *
 		t.Fatal("Held() = false after seeding an unlabeled behind record, want it held")
 	}
 
-	apply(t, pool, admission, "label-added", intake.DispatchIssue{Key: "LEGION-8", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: "LEGION-8", Rank: "A", HandedOver: true}, engineStub{})
+	pwApplied(t, pool, admission, "label-added", intake.DispatchIssue{Key: "LEGION-8", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Rank: "A", HandedOver: true})
 	if got := issue(t, pool, "LEGION-8"); !got.HandedOver || got.Status != "todo" {
 		t.Fatalf("LEGION-8 while held = %#v, want the newer label-adding event recorded (todo, handed over)", got)
 	}
 	assertSlots(t, pool, nil)
 
-	if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "position-reached", intake.DispatchConsumerPosition{AckFloorStream: 10}, engineStub{}, admission); err != nil {
+	proof := caughtUpProof(t, pool, admission)
+	if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "position-reached", intake.DispatchConsumerPosition{AckFloorStream: 10, HoldProof: &proof}, engineStub{}, admission); err != nil {
 		t.Fatalf("ApplyFact position-reached: %v", err)
 	}
 	if got := issue(t, pool, "LEGION-8"); !got.HandedOver || got.Status != "in_progress" {
@@ -448,8 +489,9 @@ func TestReleaseLeavesTheHoldIntactWhenItsOwnTransactionFails(t *testing.T) {
 	}, 5, 2, false)
 	assertSlots(t, pool, nil)
 
+	position := givenUpSnapshotPosition(t, pool, admission)
 	failing.fail = true
-	if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "position-reached", intake.DispatchConsumerPosition{AckFloorStream: 5}, engineStub{}, admission); err == nil {
+	if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "position-reached", position, engineStub{}, admission); err == nil {
 		t.Fatal("ApplyFact with a failing store succeeded, want the injected error")
 	}
 	if !admission.Held() {
@@ -458,7 +500,7 @@ func TestReleaseLeavesTheHoldIntactWhenItsOwnTransactionFails(t *testing.T) {
 	assertSlots(t, pool, nil)
 
 	failing.fail = false
-	if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "position-retried", intake.DispatchConsumerPosition{AckFloorStream: 5}, engineStub{}, admission); err != nil {
+	if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "position-retried", position, engineStub{}, admission); err != nil {
 		t.Fatalf("ApplyFact retry: %v", err)
 	}
 	if admission.Held() {
@@ -517,7 +559,7 @@ func TestANewerEventThatCreatesNoRecordRefreshesTheHeldSummary(t *testing.T) {
 		t.Fatalf("LEGION-G recorded while held after an unlabeling event = %#v, want none", got)
 	}
 
-	if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "position-reached", intake.DispatchConsumerPosition{AckFloorStream: 10}, engineStub{}, admission); err != nil {
+	if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "position-reached", givenUpSnapshotPosition(t, pool, admission), engineStub{}, admission); err != nil {
 		t.Fatalf("ApplyFact position-reached: %v", err)
 	}
 	if got := maybeIssue(t, pool, "LEGION-G"); got != nil {
@@ -548,7 +590,7 @@ func TestAHeldSummaryOlderThanAnAppliedEventRecordsNothingAtItsRelease(t *testin
 		t.Fatalf("LEGION-EDIT recorded by an event on a repository GitHub has not been read for = %#v, want none", got)
 	}
 
-	if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "position-reached", intake.DispatchConsumerPosition{AckFloorStream: 10},
+	if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "position-reached", givenUpSnapshotPosition(t, pool, admission),
 		mirror, admission.engine, admission); err != nil {
 		t.Fatalf("ApplyFact position-reached: %v", err)
 	}
@@ -590,7 +632,7 @@ func TestAHeldRootKeepsItsPlaceAndNothingBehindItTakesTheSlot(t *testing.T) {
 			assertWaiting(t, pool, []string{"LEGION-HELD", "LEGION-NEXT"})
 
 			if tc.heldLastSeq > 1 {
-				if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "position-reached", intake.DispatchConsumerPosition{AckFloorStream: 3}, engineStub{}, admission); err != nil {
+				if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "position-reached", givenUpSnapshotPosition(t, pool, admission), engineStub{}, admission); err != nil {
 					t.Fatalf("ApplyFact position-reached: %v", err)
 				}
 			} else {
@@ -651,6 +693,27 @@ func caughtUpProof(t *testing.T, pool *pgxpool.Pool, admission *Admission) intak
 		proof.Keys[key] = candidate
 	}
 	return proof
+}
+
+func givenUpSnapshotPosition(t *testing.T, pool *pgxpool.Pool, admission *Admission) intake.DispatchConsumerPosition {
+	t.Helper()
+	proof := caughtUpProof(t, pool, admission)
+	keys := make([]string, 0, len(proof.Keys))
+	for key := range proof.Keys {
+		keys = append(keys, key)
+	}
+	inTx(t, pool, func(tx pgx.Tx) {
+		progress, err := record.NewStore().DispatchHoldProgress(t.Context(), tx, keys)
+		if err != nil {
+			t.Fatalf("read applied Dispatch progress: %v", err)
+		}
+		for key, candidate := range proof.Keys {
+			candidate.CheckedSeq = max(candidate.CheckedSeq, progress[key].KnownSeq)
+			candidate.SnapshotSeq = candidate.ListedSeq
+			proof.Keys[key] = candidate
+		}
+	})
+	return intake.DispatchConsumerPosition{AckFloorStream: proof.Target, HoldProof: &proof}
 }
 
 func reconcileListed(t *testing.T, pool *pgxpool.Pool, admission *Admission, listed []intake.DispatchIssue, target, ackFloorStream int64) {

@@ -169,12 +169,13 @@ type DispatchHoldProgress struct {
 }
 
 func (s *Postgres) DispatchHoldProgress(ctx context.Context, tx pgx.Tx, keys []string) (map[string]DispatchHoldProgress, error) {
-	rows, err := tx.Query(ctx, `select i.key, least(i.last_dispatch_seq, d.applied_seq),
-		greatest(i.last_dispatch_seq, d.dispatch_seq, c.claim_seq),
+	rows, err := tx.Query(ctx, `select held.key, least(coalesce(i.last_dispatch_seq, 0), coalesce(d.applied_seq, 0)),
+		greatest(i.last_dispatch_seq, d.dispatch_seq, c.claim_seq, 0),
 		array_remove(array[i.parent, i.tree, d.parent] || i.ancestry || d.blockers, null)
-		from issues i join dispatch_issues d on d.key = i.key
-		left join dispatch_claims c on c.key = i.key
-		where i.key = any($1)`, keys)
+		from unnest($1::text[]) as held(key)
+		left join issues i on i.key = held.key
+		left join dispatch_issues d on d.key = held.key
+		left join dispatch_claims c on c.key = held.key`, keys)
 	if err != nil {
 		return nil, err
 	}

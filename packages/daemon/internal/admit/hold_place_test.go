@@ -26,7 +26,8 @@ func heldListing() intake.DispatchIssue {
 
 func reachConsumer(t *testing.T, pool *pgxpool.Pool, admission *Admission, eventID string) {
 	t.Helper()
-	position := intake.DispatchConsumerPosition{AckFloorStream: admission.Target(), Idle: true}
+	position := givenUpSnapshotPosition(t, pool, admission)
+	position.Idle = true
 	if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", eventID, position, admission); err != nil {
 		t.Fatalf("apply the consumer position %s: %v", eventID, err)
 	}
