@@ -568,6 +568,7 @@ function PullsView({ selection, onWindowRead, queryParameters, setQueryParameter
             target={target}
             row={targetRow}
             heading={heading}
+            cutoff={observedAt}
             close={() => update({ pull: undefined })}
             reload={reload}
           />

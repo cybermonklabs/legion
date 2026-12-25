@@ -5,6 +5,7 @@ import type { PullEvent, PullRow } from "../../../../server/surfaces/pulls/contr
 import type { UnitSource } from "./coverage";
 import {
   Attention,
+  CutoffLine,
   countText,
   edgeTone,
   eventTone,
@@ -166,4 +167,11 @@ test("a time shows the minute, and its title keeps the full time", () => {
   expect(text(<UtcTime value="2026-12-23T16:10:19.827Z" />)).not.toContain("16:10:19");
   expect(text(<UtcTime value="2026-12-23T16:10:19.827Z" />)).toContain("16:10");
   expect(time).toMatch(/title="[^"]*16:10:19\.827/);
+});
+
+test("an earlier cutoff is named to the minute, and the latest cutoff names nothing", () => {
+  const line = <CutoffLine cutoff="2026-12-23T16:10:19.826Z" />;
+  expect(text(line)).toBe("Cutoff at 23 December, 16:10 UTC");
+  expect(markup(line)).toMatch(/title="[^"]*16:10:19\.826/);
+  expect(markup(<CutoffLine cutoff={undefined} />)).toBe("");
 });

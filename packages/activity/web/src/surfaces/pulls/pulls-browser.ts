@@ -534,6 +534,33 @@ async function phone() {
   await until(focusedRow(pull(7)));
   await firstRowWithinHalf();
 
+  const shownCutoff = () =>
+    evaluate(
+      `[...document.querySelectorAll('${inspector} [data-cutoff]')].filter(e => e.getClientRects().length > 0).map(e => e.textContent)`
+    );
+  await browser(
+    "open",
+    `${origin()}/pulls?root=DEMO-1&${window(control)}&pull=${encodeURIComponent(pull(7))}&observedAt=${beforeReview}`
+  );
+  await viewIs("findings");
+  assert.deepEqual(
+    await shownCutoff(),
+    ["Cutoff at 23 December, 16:10 UTC"],
+    "On the phone the opened pull request names an earlier cutoff, to the minute"
+  );
+  await checkLayout(390);
+  await screenshot("pulls-phone-detail-cutoff.png");
+  await browser(
+    "open",
+    `${origin()}/pulls?root=DEMO-1&${window(control)}&pull=${encodeURIComponent(pull(7))}`
+  );
+  await viewIs("findings");
+  assert.deepEqual(
+    await shownCutoff(),
+    [],
+    "At the latest cutoff the opened pull request names none"
+  );
+
   await openList(`root=DEMO-3&${window(day)}`, 2);
   await firstRowWithinHalf(false);
   await checkLayout(390);

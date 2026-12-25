@@ -277,6 +277,27 @@ export function utcParts(value: string) {
   };
 }
 
+const longDayFormat = new Intl.DateTimeFormat("en-GB", {
+  month: "long",
+  day: "numeric",
+  timeZone: "UTC",
+});
+
+/** Names an earlier cutoff to the minute, for a view that hides the cutoff control; nothing at the latest. */
+export function CutoffLine({ cutoff }: { cutoff: string | undefined }) {
+  if (cutoff === undefined) return null;
+  const { day, minute, clock } = utcParts(cutoff);
+  return (
+    <span data-cutoff={cutoff}>
+      Cutoff at{" "}
+      <time dateTime={cutoff} title={`${day}, ${clock} UTC`}>
+        {longDayFormat.format(Date.parse(cutoff))}, {minute}
+      </time>{" "}
+      UTC
+    </span>
+  );
+}
+
 export function UtcTime({ value }: { value: string }) {
   const { day, minute, clock } = utcParts(value);
   return (
