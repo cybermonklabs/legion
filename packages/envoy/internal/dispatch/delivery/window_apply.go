@@ -443,7 +443,23 @@ func writeWindowSource(ctx context.Context, tx pgx.Tx, ci CIRecords, check merge
 	if err := oweWindowMergeable(ctx, tx, e); err != nil {
 		return err
 	}
-	return oweWindowOverdue(ctx, tx, e)
+	if err := oweWindowOverdue(ctx, tx, e); err != nil {
+		return err
+	}
+	return lockChecksFacts(ctx, tx, e)
+}
+
+func lockChecksFacts(ctx context.Context, tx pgx.Tx, e windowEnvelope) error {
+	number, err := strconv.Atoi(e.p["number"])
+	if e.p["kind"] != "checks" || err != nil || number <= 0 || e.p["sha"] == "" {
+		return nil
+	}
+	_, err = tx.Exec(ctx, `
+		insert into pull_request_window_facts (repo, number, head_sha, unread, updated_at)
+		values ($1, $2, $3, $4, clock_timestamp())
+		on conflict (repo, number) do update set updated_at = pull_request_window_facts.updated_at where false`,
+		e.repo, number, e.p["sha"], windowNames(mergewindow.UnreadState))
+	return err
 }
 
 func oweWindowMergeable(ctx context.Context, tx pgx.Tx, e windowEnvelope) error {
