@@ -103,14 +103,14 @@
 # docs-site.yaml's build job passes it the built site (docs/site/dist), whose
 # reference pages and media captions exist only after the build. The first two rules and the
 # fourth also read every listed path, directories included, as git and find print it
-# unquoted. The contents read are the listed regular files: a symbolic link is not followed,
-# binary files are skipped (grep -I), and so are lockfiles (bun.lock, go.sum, go.work.sum), whose
-# integrity hashes are random text. Every list and hit is a NUL-terminated record, so a file name
-# holding a ":", a tab or a newline stays whole from its listing to its report. Every hit is
-# printed as its file and line, never its text, and each file and line counts once, however its
-# path prints. A path part that the first two rules match is printed as <name>, and so is every
-# part an occurrence of a term touches, overlapping occurrences included, a run of such parts as
-# one <name>; a path that still holds a term after that is printed as <name> whole. Every other
+# unquoted. The contents read are the listed regular files. A symbolic link is not followed
+# except in the public-only Bazel test, where runfile links stand in for the declared inputs.
+# Binary files (grep -I) and lockfiles (bun.lock, go.sum, go.work.sum) are skipped. Every list and
+# hit is a NUL-terminated record, so a file name holding a ":", a tab or a newline stays whole
+# from its listing to its report. The log prints the file and line, never its text. Each file
+# and line counts once, however its path prints. Parts matched by the first two rules or touched
+# by a term are masked as <name>, including overlapping terms. A run of such parts becomes one
+# <name>; a path that still holds a term after that is printed as <name> whole. Every other
 # line that carries a path, a named target or another command's message is masked the same way,
 # so the log repeats no name and no fragment of a term, and each annotation's file and message are
 # escaped as GitHub reads a workflow command (a "%", a newline, and in the file a ":" or ","). The
@@ -546,10 +546,24 @@ if [ ${#targets[@]} -eq 0 ]; then
   done < "$paths" > "$files"
   scanned="$entries files in the repository"
 else
-  # Path rules read every entry; content rules read regular files without following links.
-  if ! sanitized find "${targets[@]}" -print0 > "$paths" ||
-     ! sanitized find "${targets[@]}" -type f -print0 > "$matches"; then
+  follow_links=()
+  unresolved=()
+  if [ "${LEGION_HARNESS_READONLY_RUNFILES:-}" = yes ]; then
+    if [[ $public_only != yes || ${targets[*]} != . || ${#targets[@]} != 1 ||
+          -z ${TEST_SRCDIR:-} || ! $repo_root -ef $TEST_SRCDIR/_main ]]; then
+      echo "check-private-names: a runfiles scan requires the public-only Bazel test's declared tree" >&2
+      exit 2
+    fi
+    follow_links=(-L)
+    unresolved=(-o -type l -fprint0 "$pattern_dir/unresolved")
+  fi
+  if ! sanitized find "${follow_links[@]}" "${targets[@]}" \
+      -print0 \( -type f -fprint0 "$matches" "${unresolved[@]}" \) > "$paths"; then
     echo "check-private-names: find failed over the named paths, so their files are unknown" >&2
+    exit 2
+  fi
+  if [ -s "$pattern_dir/unresolved" ]; then
+    echo "check-private-names: an unresolved link in the Bazel runfiles makes the input tree incomplete" >&2
     exit 2
   fi
   regular=$(tr -cd '\000' < "$matches" | wc -c)
@@ -631,12 +645,11 @@ search_paths() {
 
 if [ "$rules" = all ]; then
   if [ "$public_only" = yes ]; then
-    # Keep case-sensitive rules separate. The exact searches still report and allow each match.
-    folded=(-e "$repository_rule" -e "$company_rule" -e "$private_host_rule")
+    # The folded prefilter may include lowercase mentions; the exact searches decide which count.
+    folded=(-e "$repository_rule" -e "$company_rule" -e "$private_host_rule" -e "$proper_noun_rule")
     if [ "$bare_hosts" = yes ]; then folded+=(-e "$bare_host_rule"); fi
     : > "$matches"
     scan_files -l -Z -I -E -i "${folded[@]}"
-    scan_files -l -Z -I -E -e "$proper_noun_rule"
     LC_ALL=C sort -z -u "$matches" > "$files"
   fi
   search "$repository_label" repository_rule -E -i -e "$repository_rule"
