@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  The tests of `internal/cipher/secrets` that read the broker's log lines read a logger of their
+  own: `SlackLogin` and `GitHubApp` take a `Log` logger, `slog.Default()` when it is nil. No test
+  of the package sets the process's default logger any more, so the seven Slack-login tests and
+  the five GitHub App tests that did now run in parallel.
+  `TestSlackLoginInFlightElsewhereAnswersWithoutACall` runs in parallel too, and requires that
+  the mint makes no call to Slack while another broker's refresh is in flight. A loaded runner
+  no longer takes the package's test binary past its give-up behind these tests.
+time: 2026-12-24T00:39:14Z
+custom:
+  Issue: INFRA-8088
