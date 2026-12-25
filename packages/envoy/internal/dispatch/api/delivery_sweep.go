@@ -83,6 +83,7 @@ func (s *server) sendOwedSideQuestions(ctx context.Context, owed []string) (wait
 		return func() {}
 	}
 	slog.Info("dispatch: resume side questions a process left owed", "questions", len(owed))
+	ctx = context.WithValue(context.WithoutCancel(ctx), sweepCutoffKey{}, sweepCutoff{})
 	sending := context.WithoutCancel(ctx)
 	if sweepCutoffFrom(ctx).clock != nil {
 		sending = context.WithValue(sending, sweepCutoffKey{}, sweepCutoff{})
