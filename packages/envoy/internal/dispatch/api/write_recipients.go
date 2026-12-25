@@ -27,7 +27,8 @@ const canonicalWriteValueHeader = "Dispatch-Canonical-Write-Value"
 const storedWriteRecipients = storedSuccessorValue + "write recipients"
 
 const writeRecipientAnswerDescription = "The optional write_recipients member names receiving people, sessions and addressed roles. " +
-	"It is a write-time routing snapshot, not a delivery receipt. A known empty audience means nobody. " +
+	"It is a write-time routing snapshot, not a delivery receipt. For a limited member the snapshot names only people visible on items in the event's project. An inbox subscription alone does not make a person visible. " +
+	"An event-bearing write by a limited member never claims the audience is complete. A known empty audience means nobody. " +
 	"Unknown and absent audiences never mean nobody. Claims and routes can change before publication, whose record remains authoritative. " +
 	"For an array or bodiless success, Prefer: " + recipientPreference + " requests an object with value holding the original answer and optional write_recipients beside it. " +
 	"A negotiated bodiless 204 becomes 200 with value null. Without that preference, the original array or 204 is unchanged. " +
@@ -286,42 +287,40 @@ func (s *server) writeRecipientAudience(ctx context.Context, ids []int64, readVi
 		answer.EventIDs = s.visibleCommittedWriteIDs(ctx, ids, readViewer)
 		return answer
 	}
-	selected, err := s.deps.ResolveWriteDestinations(ctx, ids)
-	if err != nil {
-		answer.Known = false
+	selected, resolveErr := s.deps.ResolveWriteDestinations(ctx, ids)
+	viewer, limited := restrictedPersonViewer(ctx)
+	answer.Known = resolveErr == nil && !limited
+	if resolveErr != nil {
 		answer.EventIDs = s.visibleCommittedWriteIDs(ctx, ids, readViewer)
-		return answer
 	}
 	var hidden map[int64]bool
-	if slices.ContainsFunc(selected, func(event model.WriteEventDestinations) bool {
-		return event.Event.Type == model.ControllerFeedEventType || contracts.IsDispatchChildEvent(event.Event.Type)
+	if slices.ContainsFunc(selected, func(selection model.WriteEventDestinations) bool {
+		return contracts.IsDispatchChildEvent(selection.Event.Type)
 	}) {
-		viewer, err := readViewer()
-		if err != nil {
-			answer.Known = false
-			viewer = model.Viewer{}
-		}
+		childViewer, err := readViewer()
 		for _, selection := range selected {
 			event := selection.Event
+			if !contracts.IsDispatchChildEvent(event.Type) {
+				continue
+			}
 			payload, _ := event.Payload.(map[string]any)
 			child, _ := payload[contracts.DispatchChildKeyField].(string)
-			if !writeEventVisible(viewer, event.Project, event.Type, child) {
+			if err != nil || !writeEventVisible(childViewer, event.Project, event.Type, child) {
 				if hidden == nil {
 					hidden = make(map[int64]bool)
 				}
 				hidden[event.ID] = true
-				if contracts.IsDispatchChildEvent(event.Type) {
-					answer.Known = false
-				}
+				answer.Known = false
 			}
 		}
-		if len(hidden) > 0 {
-			answer.EventIDs = make([]int64, 0, len(ids))
-			for _, id := range ids {
+		if len(hidden) != 0 {
+			visible := make([]int64, 0, len(answer.EventIDs))
+			for _, id := range answer.EventIDs {
 				if !hidden[id] {
-					answer.EventIDs = append(answer.EventIDs, id)
+					visible = append(visible, id)
 				}
 			}
+			answer.EventIDs = visible
 		}
 	}
 	seen := map[string]int{}
@@ -339,12 +338,24 @@ func (s *server) writeRecipientAudience(ctx context.Context, ids []int64, readVi
 		seen[key] = len(answer.Items)
 		answer.Items = append(answer.Items, item)
 	}
+	filter := namedPeopleFilter{ctx: ctx, q: s.deps.Store.Pool, viewer: viewer}
+	var pendingPeople []model.WriteRecipient
 	for _, event := range selected {
 		if hidden[event.Event.ID] {
 			continue
 		}
+		addRecipient := add
+		if limited {
+			addRecipient = func(item model.WriteRecipient) {
+				if item.Kind == "person" {
+					pendingPeople = append(pendingPeople, item)
+					return
+				}
+				add(item)
+			}
+		}
 		for _, item := range event.Items {
-			add(item)
+			addRecipient(item)
 		}
 		for _, subject := range event.Subjects {
 			if s.deps.Envoy == nil {
@@ -367,8 +378,22 @@ func (s *server) writeRecipientAudience(ctx context.Context, ids []int64, readVi
 				}
 			}
 		}
-		if err := s.addRecordedWriteRecipients(ctx, event.Event, add); err != nil {
+		if err := s.addRecordedWriteRecipients(ctx, event.Event, addRecipient); err != nil {
 			answer.Known = false
+		}
+		if len(pendingPeople) != 0 {
+			names, err := filter.names(event.Event.Project)
+			if err != nil {
+				answer.Known = false
+			} else {
+				for _, item := range pendingPeople {
+					if _, seen := slices.BinarySearch(names, item.ID); seen {
+						add(item)
+					}
+				}
+			}
+			clear(pendingPeople)
+			pendingPeople = pendingPeople[:0]
 		}
 	}
 	holders := map[string]int{}

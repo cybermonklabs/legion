@@ -431,15 +431,14 @@ func (s *server) patchPriorityFrom(w http.ResponseWriter, r *http.Request, input
 			return
 		}
 	}
-	var feed controllerFeed
+	var projects []string
 	if (patch.Title != nil && *patch.Title != stored.Attributes.Title) || (input.Rank != nil && rank != stored.Attributes.Rank) {
-		projects, err := s.priorityMemberProjects(ctx, tx, id, filled)
+		projects, err = s.priorityMemberProjects(ctx, tx, id, filled)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		feed, err = s.lockPriorityFeedProjects(ctx, tx, projects)
-		if err != nil {
+		if err := lockPriorityFeedProjects(ctx, tx, projects); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
@@ -463,7 +462,8 @@ func (s *server) patchPriorityFrom(w http.ResponseWriter, r *http.Request, input
 		writeError(w, r, apicode.PriorityNotFound, fmt.Sprintf("no priority of the id %q", id))
 		return
 	}
-	for project := range feed.eligible {
+	var feed controllerFeed
+	for _, project := range projects {
 		if stored.Attributes.Title != node.Attributes.Title {
 			feed.add(project, model.ControllerFeedChange{
 				Kind: "priority", Priority: id, Title: node.Attributes.Title, Field: "title",
@@ -487,7 +487,7 @@ func (s *server) patchPriorityFrom(w http.ResponseWriter, r *http.Request, input
 		return
 	}
 	s.publish(r.Context(), event)
-	s.publishControllerFeed(ctx, feed.written)
+	s.publishControllerFeed(feed.written)
 	answer := priorityAnswer(priorityFrom(node), wantsDisplayTrees(r))
 	if input.Description != nil {
 		s.storeDisplayTrees(r.Context(), id, *input.Description)
@@ -594,8 +594,7 @@ func (s *server) deletePriorityAs(w http.ResponseWriter, r *http.Request, actor 
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	feed, err := s.lockPriorityFeedProjects(ctx, tx, projects)
-	if err != nil {
+	if err := lockPriorityFeedProjects(ctx, tx, projects); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -603,7 +602,8 @@ func (s *server) deletePriorityAs(w http.ResponseWriter, r *http.Request, actor 
 		s.refusePriorityWrite(w, r, id, err)
 		return
 	}
-	for project := range feed.eligible {
+	var feed controllerFeed
+	for _, project := range projects {
 		feed.add(project, model.ControllerFeedChange{
 			Kind: "priority", Priority: id, Title: before.Attributes.Title, Field: "deleted",
 			Before: new(prioritystore.StateLive), After: new(prioritystore.StateGone),
@@ -619,7 +619,7 @@ func (s *server) deletePriorityAs(w http.ResponseWriter, r *http.Request, actor 
 		return
 	}
 	s.publish(r.Context(), event)
-	s.publishControllerFeed(ctx, feed.written)
+	s.publishControllerFeed(feed.written)
 	w.WriteHeader(http.StatusNoContent)
 }
 

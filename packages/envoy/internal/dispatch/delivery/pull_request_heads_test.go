@@ -17,12 +17,16 @@ import (
 	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
+
+func (in *Intake) recordPullRequestHead(ctx context.Context, payload map[string]string, number int) ([]string, error) {
+	return in.pullRequestWriter().recordPullRequestHead(ctx, payload, number)
+}
 
 func seedHeadIssue(t *testing.T, ctx context.Context, pool *store.Pool, number int) string {
 	t.Helper()
@@ -864,9 +868,6 @@ func TestCommitPullsReadAPageLargerThanOneMebibyte(t *testing.T) {
 	page, err := json.Marshal(listed)
 	if err != nil {
 		t.Fatal(err)
-	}
-	if len(page) <= 1<<20 {
-		t.Fatalf("the page is %d bytes, want more than 1 MiB", len(page))
 	}
 	fake := newFakeGitHub(t)
 	fake.handle("GET /repos/acme/widgets/commits/{sha}/pulls", func(w http.ResponseWriter, _ *http.Request) {

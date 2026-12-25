@@ -597,13 +597,9 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 			return issueWriteResult{}, err
 		}
 	}
-	eligible, err := eligibleControllerProjects(ctx, tx, feedProjects)
-	if err != nil {
-		return issueWriteResult{}, err
-	}
-	feed := controllerFeed{eligible: eligible}
+	var feed controllerFeed
 	var membershipBefore map[string]map[string]bool
-	if len(eligible) > 0 && (parentChanged || input.Advances != nil) {
+	if parentChanged || input.Advances != nil {
 		membershipBefore, err = issueServes(ctx, tx, membershipKeys)
 		if err != nil {
 			return issueWriteResult{}, err
@@ -693,7 +689,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		closingAsks, err = s.prepareWithdrawal(documentCtx, tx, key, actor)
 	case reopening:
 		if restore, err = s.prepareRestoration(documentCtx, tx, key, actor); err == nil {
-			restoredEvents, err = s.recordRestoredAsksTx(documentCtx, ledger, key, restore, actor)
+			restoredEvents, err = s.recordRestoredAsksTx(documentCtx, tx, ledger, key, restore, actor)
 		}
 	}
 	if err != nil {
@@ -932,7 +928,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	if slices.Contains(changedFields, "resolved_priority") {
 		feed.addLevel(after.Project, key, after.Title, "resolved_priority", before.ResolvedPriority, after.ResolvedPriority)
 	}
-	if len(eligible) > 0 && (parentChanged || input.Advances != nil) {
+	if parentChanged || input.Advances != nil {
 		if err := feed.addMembershipChanges(ctx, tx, membershipKeys, membershipBefore); err != nil {
 			return issueWriteResult{}, err
 		}
@@ -1066,7 +1062,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		movedAbove[index].issue.LastSeq = appendedIssueLastSeq(moved.issue.Key, appended)
 	}
 	s.publish(ctx, appendedEvents(appended...)...)
-	s.publishControllerFeed(ctx, feed.written)
+	s.publishControllerFeed(feed.written)
 	if input.ExternalLinks != nil {
 		s.leaveRelinkedHeadsUnread(call.outliving, changedLinks)
 	}

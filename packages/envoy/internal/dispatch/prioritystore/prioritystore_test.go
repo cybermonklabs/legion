@@ -215,8 +215,11 @@ func TestThePrioritiesListInRankOrderAndAMoveWritesTheKeyBetweenTwoOfThem(t *tes
 	var moved string
 	writeOnce(t, pool, func(tx pgx.Tx) error {
 		var err error
-		moved, err = Move(ctx, tx, "third", "second", "first", bob, at.Add(time.Minute))
-		return err
+		moved, err = RankAt(ctx, tx, "third", "second", "first")
+		if err != nil {
+			return err
+		}
+		return SetAttributes(ctx, tx, "third", AttributesPatch{Rank: &moved}, bob, at.Add(time.Minute))
 	})
 	assertOnlyAppended(t, beforeMove, wholeLog(t, pool), 1)
 	assertListed(t, pool, []string{"first", "third", "second"})
@@ -248,19 +251,19 @@ func TestThePrioritiesListInRankOrderAndAMoveWritesTheKeyBetweenTwoOfThem(t *tes
 
 	for name, move := range map[string]func(pgx.Tx) error{
 		"a neighbour that is the priority itself": func(tx pgx.Tx) error {
-			_, err := Move(ctx, tx, "third", "third", "", bob, at)
+			_, err := RankAt(ctx, tx, "third", "third", "")
 			return err
 		},
 		"a neighbour no row names": func(tx pgx.Tx) error {
-			_, err := Move(ctx, tx, "third", "", "fourth", bob, at)
+			_, err := RankAt(ctx, tx, "third", "", "fourth")
 			return err
 		},
 		"a neighbour whose state is gone": func(tx pgx.Tx) error {
-			_, err := Move(ctx, tx, "third", "", "retired", bob, at)
+			_, err := RankAt(ctx, tx, "third", "", "retired")
 			return err
 		},
 		"neighbours in the wrong order": func(tx pgx.Tx) error {
-			_, err := Move(ctx, tx, "third", "first", "second", bob, at)
+			_, err := RankAt(ctx, tx, "third", "first", "second")
 			return err
 		},
 	} {
@@ -269,8 +272,7 @@ func TestThePrioritiesListInRankOrderAndAMoveWritesTheKeyBetweenTwoOfThem(t *tes
 		}
 	}
 	if err := tryWrite(pool, func(tx pgx.Tx) error {
-		_, err := Move(ctx, tx, "fourth", "", "", bob, at)
-		return err
+		return SetAttributes(ctx, tx, "fourth", AttributesPatch{Rank: &moved}, bob, at)
 	}); !errors.Is(err, ErrNoPriority) {
 		t.Errorf("moving a priority no row names answered %v, want %v", err, ErrNoPriority)
 	}

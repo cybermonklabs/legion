@@ -51,8 +51,14 @@ func (s *server) queueLoggedEventOn(
 
 func (s *server) queueNewAskReferences(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, ask model.Ask) (model.ReferenceChanges, error) {
 	ctx = ledger.ReadContext(ctx)
+	held, err := refs.AskBlockHeld(ctx, tx, ask)
+	if err != nil {
+		return model.ReferenceChanges{}, err
+	}
 	document := refs.PendingAskDocument(ask)
-	located := refs.NewReaderInScope(ctx, tx, ask.Author, "ask", ask.ID, s.deps.Origins, document).Mentions(ask.Question)
+	reader := refs.NewReaderInScope(ctx, tx, ask.Author, "ask", ask.ID, s.deps.Origins, document)
+	indexed := refs.AskIndexedText(ask, held)
+	located := reader.Mentions(indexed.Question)
 	replacement, changes, err := planFoundReferences(ctx, tx, "ask", ask.ID, text.Refs(located), nil)
 	if err != nil {
 		return model.ReferenceChanges{}, err
@@ -60,7 +66,7 @@ func (s *server) queueNewAskReferences(ctx context.Context, tx pgx.Tx, ledger *d
 	if err := queueReplacement(ledger, replacement); err != nil {
 		return model.ReferenceChanges{}, err
 	}
-	return s.queueAskParts(ctx, ledger, ask, document, ask.CreatedAt, true, changes)
+	return s.queueAskParts(ctx, ledger, ask, indexed, document, ask.CreatedAt, true, changes)
 }
 
 func (s *server) queueEditedReferences(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, writer model.Actor, fromKind, fromID, previous, body string) (model.ReferenceChanges, error) {

@@ -5,7 +5,6 @@ import (
 	"sync"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/retry"
 )
 
 type controllerClaimsWatcher interface {
@@ -49,17 +48,8 @@ func (o *Outbox) startControllerWakes(ctx context.Context) (*controllerWakes, fu
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		for ctx.Err() == nil {
-			if err := watcher.WatchControllerClaims(ctx, wakes.offer); err != nil && ctx.Err() == nil {
-				o.deps.log().Debug("dispatch outbox: controller claim watch ended; timed retries remain active", "error", err)
-			}
-			timer := o.clock.NewTimer(retry.BaseDelay)
-			select {
-			case <-ctx.Done():
-				timer.Stop()
-				return
-			case <-timer.C():
-			}
+		if err := watcher.WatchControllerClaims(ctx, wakes.offer); err != nil && ctx.Err() == nil {
+			o.deps.log().Debug("dispatch outbox: controller claim watch ended; timed retries remain active", "error", err)
 		}
 	}()
 	return wakes, func() {
@@ -72,23 +62,18 @@ func (o *Outbox) makeControllerFeedsDue(ctx context.Context, projects []string) 
 	if len(projects) == 0 {
 		return
 	}
-	ctx, cancel := context.WithTimeout(ctx, recordTimeout)
-	defer cancel()
 	if _, err := o.deps.Store.Pool.Exec(ctx, `
-		with held as (
-			select 1 from duty_holds where name = $3 and holder = $4 and expires_at > now()
-		), ready as (
+		with ready as (
 			update events set next_attempt_at = now()
 			where coalesce(issue_key, artifact_id::text, project_key) = any($1::text[])
 			  and project_key = any($1::text[]) and type = $2
 			  and published_at is null and next_attempt_at > now()
 			  and (payload ->> 'pending') is distinct from 'true'
-			  and exists (select 1 from held)
 		)
 		update outbox_role_copy_expiries x set next_attempt_at = now()
 		from events e where e.id = x.event_id and e.type = $2 and e.project_key = any($1::text[])
-		  and x.settled_at is null and x.next_attempt_at > now() and exists (select 1 from held)
-	`, projects, model.ControllerFeedEventType, publisherHold, o.instance); err != nil && ctx.Err() == nil {
+		  and x.settled_at is null and x.next_attempt_at > now()
+	`, projects, model.ControllerFeedEventType); err != nil && ctx.Err() == nil {
 		o.deps.log().Debug("dispatch outbox: could not wake pending controller feeds; timed retries remain active", "error", err)
 	}
 }

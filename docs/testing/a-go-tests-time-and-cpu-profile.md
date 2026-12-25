@@ -1,42 +1,32 @@
 # A Go test's time and CPU profile
 
-For a test target's time, read the build events that the test legs of `ci.yaml` keep.
+For a test target's time, read the build events that the `ci` job keeps.
 For a CPU profile, run the test by hand with Go's own profiling flag.
 
 ## A test target's time
 
-The `bazel-bep-<job>-<leg>` artifact of a test leg that ran tests, such as `bazel-bep-test-arm64-9`, holds the leg's `bep.json` and `test-results.jsonl` in its `ordinary/` directory.
-[Which tests a CI job ran](which-tests-a-ci-job-ran.md) says what else the artifact holds and which leg ran a target.
-Download one leg's artifact:
+Download the job's [Bazel build events](which-tests-a-ci-job-ran.md):
 
 ```sh
-gh run download <run id> -R cybermonklabs/legion -n bazel-bep-<job>-<leg> -D <directory>
+gh run download <run id> -R cybermonklabs/legion -n bazel-bep -D <directory>
 ```
 
 Print each result's time beside its execution:
 
 ```sh
-jq -c -n -R --slurpfile results <directory>/ordinary/test-results.jsonl '
-  def key: [.label, .configuration.id, .run, .shard, .attempt] | tojson;
-  (reduce $results[] as $r ({}; .[$r.id | key] = $r.execution)) as $execution
-  | inputs
-  | fromjson?
-  | select(.id.testResult)
-  | .id.testResult as $id
-  | {target: $id.label, run: $id.run, shard: $id.shard, attempt: $id.attempt,
-     status: .testResult.status, execution: $execution[$id | key],
-     testAttemptDurationMillis: .testResult.testAttemptDurationMillis}' <directory>/ordinary/bep.json
+jq -c 'select(.id.testResult) | {
+  target: .id.testResult.label, run: .id.testResult.run,
+  shard: .id.testResult.shard, attempt: .id.testResult.attempt,
+  status: .testResult.status,
+  cached: (.testResult.cachedLocally // .testResult.executionInfo.cachedRemotely // false),
+  duration_ms: .testResult.testAttemptDurationMillis
+}' <directory>/bep.json
 ```
 
-The command reads `bep.json` line by line and skips a line that is not whole JSON, such as the last line of a run that was cut, as `.github/scripts/leg-evidence.sh` does.
-A target's time is the `testAttemptDurationMillis` of its result in `bep.json`, in milliseconds, which Bazel writes as a string.
-`test-results.jsonl` gives each result's `execution`: `executed`, `reused-local` or `reused-remote`.
-Only an `executed` result's time is work that this leg did.
-A reused result's time, like its retained `test.log` and `test.xml`, describes an earlier execution that the cache served.
-Keep run, shard and attempt apart when you compare results: a sharded or retried target has one result for each.
+Only an uncached attempt's time is work done by this invocation.
+Keep run, shard and attempt apart when comparing results.
 A missing time is missing evidence, not zero.
-The time covers the test action alone, not its compilation, its wait for a runner or the whole leg.
-Read `ordinary/`: a leg's artifact also holds `fresh/`, its run from nothing, when a scheduled run or a dispatch with `daily-comparison` ran that leg's daily set.
+The time covers the test action, not compilation, runner wait or the whole job.
 
 ## A CPU profile
 

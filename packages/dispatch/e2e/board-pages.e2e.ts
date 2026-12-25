@@ -1,3 +1,5 @@
+/** @stack real the server pages and counts each column's issues, stores a dragged card's rank
+ *  and searches; the rows read its list requests, the rank after a reload and the search hits */
 import { writeFile } from "node:fs/promises";
 
 import { TIMING_MARK } from "../web/src/lib/timing-contract";

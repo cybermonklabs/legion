@@ -17,11 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/record"
 )
 
-// The seven TestAJSONSerialized<Site>IsRefused tests in their owning packages are the reader
-// inventory. This matrix exercises shared refusals through both complete proof profiles, and
-// through the refusal-only login-hint pre-read, which uses the compact parse alone: it reads no
-// hint for a row the parse refuses, and reads the hint for the two rows whose signature alone
-// is wrong.
 func TestEachSharedRefusalRefusesBothProfiles(t *testing.T) {
 	key, err := proof.NewKey()
 	if err != nil {
@@ -112,13 +107,8 @@ func TestEachSharedRefusalRefusesBothProfiles(t *testing.T) {
 	t.Run("shared crypto leaves profile and replay policy to callers", checkSharedCryptographyLeavesAudienceTimeAndReplayToCallers)
 }
 
-// signatureRows are the rows of jwstest.Refusals that differ from a valid proof in its
-// signature alone: the compact parse takes them, and full verification refuses them.
 var signatureRows = map[string]bool{"bad signature": true, "different public JWK": true}
 
-// checkTheLoginHintPreReadSkipsOnlyTheSignature runs record.ClaimedLoginHint, the third reader,
-// through the shared table: no hint for each row the compact parse refuses, and the hint for each
-// row of signatureRows, since the pre-read verifies no signature and authenticates nobody.
 func checkTheLoginHintPreReadSkipsOnlyTheSignature(t *testing.T, key *ecdsa.PrivateKey, audience, perCall string, now time.Time) {
 	const hint = "ada@example.com"
 	compact, err := record.Sign(key, audience, []record.AuthorizationDetail{
@@ -162,10 +152,6 @@ func checkTheLoginHintPreReadSkipsOnlyTheSignature(t *testing.T, key *ecdsa.Priv
 	}
 }
 
-// checkFullVerificationIsTheParseAndThenTheSignature runs every shared refusal through jws.Parse
-// and jws.Verify. Verify refuses each row the parse refuses with the parse's own error, and the
-// rows of signatureRows pass the parse, with their claims decoded, and fail Verify on the
-// signature.
 func checkFullVerificationIsTheParseAndThenTheSignature(t *testing.T) {
 	key, err := proof.NewKey()
 	if err != nil {

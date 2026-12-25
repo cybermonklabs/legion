@@ -36,7 +36,9 @@ Run each command from `packages/envoy`, unless it names another directory.
 
 - In Dispatch, call the listener before a transaction opens, never inside one: `resolveThenLock` (`internal/dispatch/api/envoy_resolve.go`) runs the call with nothing held, then the write's transaction.
 
-- A transaction that appends events for more than one owner calls `events.Broker.LockOwners` on all of them before its first `Append`, or two writers can deadlock (`internal/dispatch/events/broker.go`).
+- Lock all event owners before the first append in a transaction that appends for more than one existing owner.
+  Where both issue and project owners are involved, lock the issues first, then the projects, as the Inbox read mark does.
+  `events.Broker.LockOwners` sorts a single group by lock key; use `store.LockIssueOwnersThenProjects` for the two groups.
 
 - A Dispatch route whose answer holds a credential goes in `answerHoldsSecret` (`internal/dispatch/api/request_keys.go`), or the keyed-write layer persists the credential in its cached answer.
 

@@ -16,7 +16,7 @@ Each file's header says what it holds.
 | NATS | the real `nats-server` that `scripts/e2e/lib/live-daemon-proof.sh` pins (`nats_version`), or the one `LEGION_E2E_NATS_BIN` names, with JetStream, at a loopback address of its own, both its ports the kernel's pick, read back from its log | `r.nats` (`rigNATS`, `startRigNATS`) |
 | The grants | a client that presents no credential is `members`, the `no_auth_user`, holding `core.SessionPermissions`; the listener holds `core.ListenerHostPermissions(legion-rig)` and Dispatch `core.DispatchPermissions(legion-rig)`, all three read at `testenvoy.PinnedGrantsRevision`; the daemon holds this head's `natsgrant.Daemon`; the rig's own reads go through a user of the harness's that holds every subject | `rigGrants`, `readRigGrants`, `scripts/e2e/lib/live-rig-grants.go` |
 | `/connz` | the server's monitoring port, read with each connection's user | `r.nats.connections()`, `r.nats.userOf` |
-| Envoy | the listener release production pins (`testenvoy.PinnedRelease`), or the checkout's listener when the script selects `LIVE_RIG_LISTENER=checkout`, whose copied buckets the rig provisions before it starts; both use the pinned grants and production's configured session age (`rigSessionAge`) | `testenvoy.PinnedBinary`, `r.nats.provisionCopiedBuckets`, `testenvoy.Start`, `r.listener` |
+| Envoy | the listener release production pins (`testenvoy.PinnedRelease`) by default; the checkout's listener where the proof sets `rigOptions.headListener`, which builds it at the checkout's commit (`rigHeadListener`), or names a listener it built in `rigOptions.listenerBinary`, or where the script selects `LIVE_RIG_LISTENER=checkout`; the rig provisions a checkout listener's copied buckets before it starts; each uses the pinned grants and production's configured session age (`rigSessionAge`) | `testenvoy.PinnedBinary`, `rigHeadListener`, `r.nats.provisionCopiedBuckets`, `testenvoy.Start`, `r.listener` |
 | The listener's front | a reverse proxy every pane and the daemon reach the listener through, which can refuse one session's registrations | `r.front` (`rigFront`) |
 | The worker stream | a relay on a unix socket of its own, which every shim dials, that carries each connection to the daemon's stream unchanged, but for the one `agent_end` line a proof arms it to drop (`dropTurnEnd`, below), and records each frame the daemon sends the shim | `r.relay` (`rigRelay`) |
 | Sessions and plugins | each pane an Oh My Pi with this checkout's `@sjawhar/pi-envoy` and `@sjawhar/pi-legion`, in a profile of the run's own, which registers with the real listener and reaches NATS as `members` | `installProofPlugins`, `r.home`, `r.profile` |
@@ -36,7 +36,7 @@ Each file's header says what it holds.
 - The model, optional.
   With neither `LEGION_E2E_MODEL_KEY_FILE` (a file that holds the key) nor `LEGION_E2E_MODEL_KEY_COMMAND` (an Oh My Pi `!command` that prints it) set, a proof that takes either model runs on the driver's stand-in, which needs no key and no base URL.
   With one set, it runs on the model gateway at `LEGION_E2E_MODEL_BASE_URL`, or at `ANTHROPIC_BASE_URL` where that is unset, and `LEGION_E2E_MODEL` names the model (`sessionsDefaultModel` when it is unset).
-  In an issue pod the key is `LEGION_E2E_MODEL_KEY_FILE=/var/run/model-gateway-key/key` and the base URL is the pod's own `ANTHROPIC_BASE_URL`.
+  In an issue pod use `LEGION_E2E_MODEL_KEY_FILE=/var/run/operator/token` and the pod's own `ANTHROPIC_BASE_URL`.
 
 - `LEGION_E2E_NATS_BIN`, optional: the nats-server to run.
   Without it the run builds `nats_version` (`build_nats_server`) into a directory of its own.
@@ -148,9 +148,8 @@ It holds:
 The work directory, `legion-e2e-SLUG.<pid>.*` under `TMPDIR`, holds the run's own git repository, the two pinned trees, the listener, the driver and the driver's own `TMPDIR`, and is removed on any exit.
 Nothing of the run writes to the checkout's git: a pinned commit the checkout's git holds is fetched from it by its path, a fetch that only reads it, and any other from the public repository with no credential.
 
-A proof whose script is a row of `.github/e2e-scripts.json`'s `hosted` list also runs on a GitHub-hosted runner (`gh workflow run e2e.yaml -R cybermonklabs/legion --ref <branch> -f script=<script>`).
-That runner takes no secret, so the run there names no key: a `standin` or `either` proof runs on the stand-in, and a `gateway` proof is refused at `prerequisites`.
-Its checkout is one commit deep, so `pinned-listener` fetches both pinned commits from the public repository, and `listener.txt` says so.
+Run the proof as a standalone script with the prerequisites listed in its header.
+Use the stand-in on a host without model-routing credentials.
 
 ## Starting the rig in Go
 
@@ -375,9 +374,8 @@ Without Docker, also set `LEGION_TEST_NATS_URL` and `LEGION_TEST_NATS_MONITOR_UR
 Keep build output and caches under `TMPDIR`.
 Run only one test command at a time.
 A run longer than three minutes belongs in an external build Job, not an issue pod.
-CI runs these tests in `//packages/daemon/internal/daemon:daemon_test`, under the race detector, in the `test-x86_64` legs of `.github/workflows/ci.yaml`.
-A merge group, a train and the daily run each run it: it reads the job's Postgres, so it is `external` and never answered from the cache.
-A pull request leaves it out, as its timeout is eternal and it is `external`.
+Bazel runs these tests under the race detector in `//packages/daemon/internal/daemon:daemon_test`, with PostgreSQL and JetStream supplied by the target.
+The merge bot's full Bazel suite runs this target; pull-request CI selects only affected small tests.
 
 The receiver trace must contain each distinct role-topic, direct-session and Dispatch-comment payload before and after release.
 Every resumed launch must name the retained session file in its actual `--resume` argument.

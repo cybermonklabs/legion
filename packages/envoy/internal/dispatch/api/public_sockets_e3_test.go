@@ -13,7 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -200,14 +200,7 @@ func TestAnAccessChangeLosesNoPublicFrame(t *testing.T) {
 	subscribeEvents(t, client, "events", nil)
 	socket := rig.sockets(t, 1)[0]
 	held.hold(t)
-	first := seedEvents(t, database, issue, 1, 0)
-	seedExec(t, database, "controller-only events inside the queued range", `
-		insert into events (project_key, seq, type, actor, payload, notify) values
-			('OPEN', 100, 'controller.feed', '{"kind":"system","id":"controller-feed"}',
-			 '{"project":"OPEN","text":"Controller audience only"}', true),
-			('OPEN', 101, 'role.undelivered', '{"kind":"system","id":"outbox"}',
-			 '{"event_type":"controller.feed","role":"legion-open-controller"}', false)`)
-	last := seedEvents(t, database, issue, 3, 0)
+	last := seedEvents(t, database, issue, 4, 0)
 	waitUntil(t, "three event frames queued behind one write", func() bool {
 		return held.waiting.Load() > 0 && len(socket.stream) == 3
 	})
@@ -218,7 +211,7 @@ func TestAnAccessChangeLosesNoPublicFrame(t *testing.T) {
 		}
 		after, afterOK := query.Args[0].(int64)
 		through, throughOK := query.Args[1].(int64)
-		return afterOK && throughOK && after == first && through >= last
+		return afterOK && throughOK && after == last-3 && through >= last
 	}, func(ctx context.Context, _ *pgx.Conn) {
 		reader, _ := model.SocketReader(ctx)
 		reread <- reader
@@ -233,8 +226,8 @@ func TestAnAccessChangeLosesNoPublicFrame(t *testing.T) {
 		t.Fatalf("access write ended at event %d, want %d after the four seeded events", end, last+1)
 	}
 	held.release()
-	next := seedEvents(t, database, issue, 1, 0)
-	for _, id := range []int64{first, last - 2, last - 1, last, end, next} {
+	end = seedEvents(t, database, issue, 1, 0)
+	for id := last - 3; id <= end; id++ {
 		if got := nextEventID(t, client, "events"); got != id {
 			t.Fatalf("public feed across the change: got event %d, want %d", got, id)
 		}

@@ -10,6 +10,7 @@ go_library(
 
 go_test(
     name = "metricstest_test",
+    size = "small",
     srcs = ["metricstest_test.go"],
     deps = [
         ":metricstest",

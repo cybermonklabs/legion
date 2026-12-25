@@ -29,6 +29,7 @@ go_test(
         "main_test.go",
         "node_answer_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/asks/asks_test.tsv",
     embed = [":asks"],
     services = ["postgres"],
     deps = [

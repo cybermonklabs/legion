@@ -6,7 +6,8 @@ A tag is mutable; the daemon must know exactly what it probed, so a tag referenc
 Where the digest is published:
 
 - the job summary of every run that pushes the image or keeps the one its `sha-` tag already names:
-  `release.yaml`'s run on `main` or a publishing `Worker Image` dispatch (Actions → the run → Summary);
+  `release.yaml`'s run on `main` or a dispatched `Worker Image` run (Actions → the run → Summary).
+  A `publish=false` dispatch probes the image without publishing it.
 
 - the body of the `legion-v<version>` GitHub release, under "Worker image", when `release.yaml` released `legion` in the same run, written only after that digest's attestation verifies (`gh release view legion-v<version> --json body -q .body`);
 

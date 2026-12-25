@@ -11,7 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -338,14 +338,14 @@ func (r *eventStreamRelay) read(ctx context.Context, g *relayGeneration, checkRe
 			}
 			return 0, events.GapNone, false
 		}
-		if committed.count == 0 {
+		if len(committed) == 0 {
 			if reset, ok := r.resetCursor(tracked, g); reset || !ok {
 				return 0, events.GapNone, ok
 			}
 			return safe, horizon.Gap(), true
 		}
-		relayed := make([]relayedEvent, len(committed.events))
-		for index, event := range committed.events {
+		relayed := make([]relayedEvent, len(committed))
+		for index, event := range committed {
 			encoded, err := encodeLiveEvent(event)
 			if err != nil {
 				slog.Warn("dispatch: the event stream relay could not encode a committed event; retrying", "id", event.ID, "error", err)
@@ -353,14 +353,14 @@ func (r *eventStreamRelay) read(ctx context.Context, g *relayGeneration, checkRe
 			}
 			relayed[index] = relayedEvent{Event: event, Encoded: encoded}
 		}
-		r.publish(g, relayed, committed.lastID, committed.lastAt)
-		if committed.count < maxEventReplay {
+		r.publish(g, relayed)
+		if len(committed) < maxEventReplay {
 			return safe, horizon.Gap(), true
 		}
 	}
 }
 
-func (r *eventStreamRelay) page(ctx context.Context, after int64, afterAt time.Time, through int64) (relayEventPage, error) {
+func (r *eventStreamRelay) page(ctx context.Context, after int64, afterAt time.Time, through int64) ([]model.Event, error) {
 	if r.aroundPage != nil {
 		if ended := r.aroundPage(); ended != nil {
 			defer ended()
@@ -369,13 +369,17 @@ func (r *eventStreamRelay) page(ctx context.Context, after int64, afterAt time.T
 	return r.server.readEventsAfterIDOnLog(ctx, model.Actor{}, after, afterAt, through, maxEventReplay)
 }
 
-func (r *eventStreamRelay) publish(g *relayGeneration, visible []relayedEvent, lastID int64, lastAt time.Time) {
+func (r *eventStreamRelay) publish(g *relayGeneration, page []relayedEvent) {
+	if len(page) == 0 {
+		return
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	for _, event := range visible {
+	for _, event := range page {
 		g.stream.Publish(event)
 	}
-	g.cursor, g.cursorAt = lastID, lastAt
+	last := page[len(page)-1].Event
+	g.cursor, g.cursorAt = last.ID, last.CreatedAt
 }
 
 func (r *eventStreamRelay) resetCursor(ctx context.Context, g *relayGeneration) (reset, ok bool) {

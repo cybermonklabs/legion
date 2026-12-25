@@ -3,11 +3,13 @@
 package outbox
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -15,8 +17,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -50,9 +52,6 @@ const (
 	// copy as a comment_fallback_copies row and publishes the event (destinations.leftTo), and
 	// keeps or forwards the role's copy with whatever settled by then.
 	mentionPendingDelay = 2 * time.Second
-
-	controllerVacancyRetry = 30 * time.Second
-
 	// recordTimeout bounds the write of a batch's or a fallback pass's outcome (recordBatch,
 	// recordFallbackCopies), which a stopping process still makes after its context has ended: one
 	// statement, and before a batch's the read of the roles its mention receipts' sessions claimed
@@ -294,7 +293,7 @@ func lostToContextEnd(ctx context.Context, err error) bool {
 
 // scanBatch reads a batch (readBatch) and publishes it (publishBatch): it resolves its events'
 // destinations with the batch's followers, authors, recipients and mention deliveries read
-// in at most eight statements (loadLookups) and its role routes' holders read once per role
+// in the statements loadLookups makes and its role routes' holders read once per role
 // (resolveRoleHolders), and sends it through one window (Publisher.WindowUntil) as
 // chains: the sends of one owner's events to one destination key go one at a time, in id order,
 // each once the one before it reached its destination or was refused for good, and each send of
@@ -925,13 +924,12 @@ func (d Deps) backOff(result outcome, item pendingEvent, what string, cause erro
 }
 
 // waitForHolders reports an event every failure of which is a role forward its holder's
+// resolution held pending, and backs it off exactly as backOff does. Nothing was sent and nothing
+// failed: the event is waiting for each holder to answer, so the line is below ERROR and names
+// the holders and the states they were held on, and an operator who greps ERROR or alerts on the
+// publish-failure counter is not paged for an agent that stopped typing (dispatch://INFRA-392).
 // An event with one hold and one real failure is a failure and goes through backOff.
 func (d Deps) waitForHolders(result outcome, item pendingEvent, holds []*roleForward, cause error) outcome {
-	if len(holds) == 1 && holds[0].heldState == heldControllerVacant {
-		result.state = blocked
-		result.delay = new(controllerVacancyRetry)
-		return result
-	}
 	holders := make([]string, 0, len(holds))
 	states := make([]string, 0, len(holds))
 	for _, hold := range holds {
@@ -2167,6 +2165,10 @@ func Envelope(event model.Event, slug string) (contracts.Envelope, []string, err
 	return item, ownerSubjects(event, item), nil
 }
 
+// ownerSubjects is each subject the outbox publishes event's envelope item on for whoever follows
+// its owner, whatever its recipients: the envelope's own topic, and for an issue's event that
+// names its project, the project's form of the issue's subject too. A row without a stored
+// project still reaches its legacy issue topic.
 func ownerSubjects(event model.Event, item contracts.Envelope) []string {
 	if event.Type == model.ControllerFeedEventType {
 		return nil
@@ -2186,6 +2188,39 @@ func ownerSubjects(event model.Event, item contracts.Envelope) []string {
 	return []string{item.Topic}
 }
 
+func topicPayload(payload any) (any, error) {
+	const key = "thread_logins"
+	if fields, object := payload.(map[string]any); object {
+		if _, present := fields[key]; !present {
+			return payload, nil
+		}
+		kept := maps.Clone(fields)
+		delete(kept, key)
+		return kept, nil
+	}
+	raw, encoded := payload.(json.RawMessage)
+	if !encoded {
+		var err error
+		raw, err = json.Marshal(payload)
+		if err != nil {
+			return nil, err
+		}
+	}
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 || raw[0] != '{' {
+		return payload, nil
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return nil, err
+	}
+	if _, present := fields[key]; !present {
+		return payload, nil
+	}
+	delete(fields, key)
+	return fields, nil
+}
+
 // envelope builds the bus envelope of one event. Its payload is the event with one field the
 // event log does not hold: `quiet` (events.Quiet), whether the event carries nothing for a
 // reader following its owner topic. A reader takes it as the whole answer, where `notify` says
@@ -2203,6 +2238,11 @@ func ownerSubjects(event model.Event, item contracts.Envelope) []string {
 // (destinations.addSession, roleFallbackKey, destination.dedupeKey).
 func envelope(event model.Event, slug string, record *recordIssue) (contracts.Envelope, error) {
 	carried := event
+	var err error
+	carried.Payload, err = topicPayload(event.Payload)
+	if err != nil {
+		return contracts.Envelope{}, fmt.Errorf("encode the topic event payload: %w", err)
+	}
 	if record != nil {
 		carried.IssueKey, carried.Project = &record.key, record.project
 	}

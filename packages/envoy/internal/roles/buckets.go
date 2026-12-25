@@ -12,8 +12,8 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
@@ -96,7 +96,6 @@ func (b *Buckets) timeouts() clock.Clock {
 func (b *Buckets) WatchControllerClaims(ctx context.Context, wake func(project string)) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	changed := b.client.ConnectionChanged()
 	kv, err := b.bucket(ctx, bus.RoleClaimBucket)
 	if err != nil {
 		return err
@@ -105,27 +104,16 @@ func (b *Buckets) WatchControllerClaims(ctx context.Context, wake func(project s
 	if err != nil {
 		return err
 	}
-	defer func() {
-		cancel()
-		_ = watcher.Stop()
-	}()
-
-	type identity struct {
-		holder, instance string
-		claimedAt        int64
-	}
-	seen := make(map[string]identity)
+	defer func() { _ = watcher.Stop() }()
 	for {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-changed:
-			return nil
 		case entry, open := <-watcher.Updates():
 			if !open {
 				return nil
 			}
-			if entry == nil {
+			if entry == nil || entry.Operation() != jetstream.KeyValuePut {
 				continue
 			}
 			role := entry.Key()
@@ -133,17 +121,7 @@ func (b *Buckets) WatchControllerClaims(ctx context.Context, wake func(project s
 			if project == contracts.NoProject || role != contracts.ControllerRoleToken(strings.ToLower(project)) {
 				continue
 			}
-			if entry.Operation() != jetstream.KeyValuePut {
-				delete(seen, project)
-				continue
-			}
-			claim, err := store.DecodeRoleClaim(entry.Value())
-			if err != nil || claim.HolderSessionID == "" {
-				continue
-			}
-			id := identity{claim.HolderSessionID, claim.ClientInstanceID, claim.ClaimedAt}
-			if seen[project] != id {
-				seen[project] = id
+			if claim, err := store.DecodeRoleClaim(entry.Value()); err == nil && claim.HolderSessionID != "" {
 				wake(project)
 			}
 		}

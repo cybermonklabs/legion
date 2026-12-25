@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"log/slog"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -165,15 +164,12 @@ func recordKeptExpiry(ctx context.Context, deps Deps, instance uuid.UUID, stored
 				}
 				appended = receipts
 			case bus.KeptCopyOutbox:
-				eventType, project, routed, err := routedEventToRole(ctx, tx, eventID, notice.Role)
+				eventType, routed, err := routedEventToRole(ctx, tx, eventID, notice.Role)
 				if err != nil {
 					return nil, err
 				}
 				if !routed {
 					refusal = fmt.Errorf("event %d was never routed to role %s", eventID, notice.Role)
-				} else if eventType == model.ControllerFeedEventType && (notice.EventID != "dispatch-"+strconv.FormatInt(eventID, 10) ||
-					notice.Role != contracts.ControllerRoleToken(strings.ToLower(project))) {
-					refusal = fmt.Errorf("controller feed %d does not match the receipt's event and project role", eventID)
 				} else if appended, err = oneEvent(recordExpiry(ctx, deps, tx, eventID, notice, eventType == model.ControllerFeedEventType)); err != nil {
 					return nil, err
 				}
@@ -391,14 +387,14 @@ func copyOfEvent(item contracts.Envelope, want bus.KeptCopyKind, sourceEventID, 
 	return bus.ClassifyKeptCopy(item) == want && item.SourceEventID == sourceEventID && item.DedupeKey == dedupeKey
 }
 
-func routedEventToRole(ctx context.Context, tx pgx.Tx, eventID int64, role string) (eventType, project string, routed bool, err error) {
+func routedEventToRole(ctx context.Context, tx pgx.Tx, eventID int64, role string) (eventType string, routed bool, err error) {
 	err = tx.QueryRow(ctx, `
-		select type, coalesce(project_key, ''),
+		select type,
 			$2 = any(published_destinations) or exists (
 				select 1 from comment_fallback_copies where event_id = $1 and destination = $2
 			)
 		from events where id = $1
-	`, eventID, contracts.RoleTopicPrefix+role).Scan(&eventType, &project, &routed)
+	`, eventID, contracts.RoleTopicPrefix+role).Scan(&eventType, &routed)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = nil
 	}
