@@ -912,6 +912,13 @@ export class Writes {
     for (const listener of this.#signedOut) listener(login);
   }
 
+  signedOutElsewhere(login: string): void {
+    // Completion can arrive without a start notice, or overtake an older identity read.
+    const generation = this.#holdManaged(login);
+    this.dropLogin(login, false);
+    void this.verifyManagedIdentity(login, generation);
+  }
+
   holdFor(login: string): void {
     this.#heldMark += 1;
     this.#signingOutElsewhere.set(login, this.#heldMark);

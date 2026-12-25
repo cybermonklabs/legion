@@ -1201,7 +1201,7 @@ async function heldWritesOfGoneHolder(queryClient: QueryClient, login: string): 
   }
   writes.expectManagedIdentity(login, generation);
   writes.resolveManagedHold(login, generation, who);
-  if (who === null && writes.heldSignOut(login) === held) writes.dropLogin(login, false);
+  if (who === null) writes.dropLogin(login, false);
   else if (who === login || who === undefined) writes.releaseUnsettled(login, held);
   else writes.release(login, held);
   if (who !== undefined && who !== login && writes.managedHold(login) === undefined) {
@@ -1248,8 +1248,7 @@ export function AuthGate(): ReactNode {
       changed: () => void askSignInAgain(queryClient),
       holderGone: (gone) => void heldWritesOfGoneHolder(queryClient, gone),
       signedOut: (signedOut) => {
-        writes.dropLogin(signedOut, false);
-        void writes.verifyManagedIdentity(signedOut);
+        writes.signedOutElsewhere(signedOut);
         identifyBrowserUser(undefined, signedOut);
       },
       signingOut: (signingOut) => writes.holdFor(signingOut),

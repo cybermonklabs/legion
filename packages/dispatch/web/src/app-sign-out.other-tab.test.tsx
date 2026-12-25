@@ -206,6 +206,102 @@ test.each(["alice", null, "bob"] as const)(
   }
 );
 
+test.each([false, true])(
+  "completed sign-out blocks an in-flight Delete comparison (received start: %s)",
+  async (receivedStart) => {
+    jest.useFakeTimers();
+    const id = "sign-out-during-delete";
+    const mode = Promise.withResolvers<Response>();
+    const identity = Promise.withResolvers<void>();
+    let signedOut = false;
+    const http = observeDeleteFetch(({ method, path }) => {
+      if (path === "/auth/whoami") {
+        return signedOut
+          ? identity.promise.then(() => identityAnswer(null))
+          : identityAnswer("alice");
+      }
+      if (path === `${deletePath(id)}/text`) return mode.promise;
+      if (method === "DELETE") return new Response(null, { status: 204 });
+    });
+    const app = renderApp();
+    const signer = otherTab("sign-out-during-delete");
+    try {
+      await screen.findByText(wholeText("Signed in as alice"));
+      const writes = writesOf(app.queryClient);
+      const press = confirmDelete(app.queryClient, id, "Delete notes during sign-out");
+      void press.settled.catch(() => {});
+      await waitFor(() => expect(http.documentTraffic()).toHaveLength(1));
+      expect(http.documentTraffic()[0]).toMatchObject({
+        method: "GET",
+        path: `${deletePath(id)}/text`,
+        cache: "no-store",
+      });
+      const saved = press.raw();
+      expect(JSON.parse(saved ?? "null")).toMatchObject({ phase: "N", attempts: 0 });
+      if (receivedStart) {
+        signer.say({ signingOut: "alice" });
+        await waitFor(() => expect(writes.managedHold("alice")).toBeDefined());
+      } else {
+        expect(writes.managedHold("alice")).toBeUndefined();
+      }
+
+      const before = http.requests.length;
+      signedOut = true;
+      signer.say({ signedOut: "alice" });
+      await waitFor(() =>
+        expect(http.requests.slice(before).some(({ path }) => path === "/auth/whoami")).toBe(true)
+      );
+      await act(async () => mode.resolve(deleteMode()));
+      await tick(0);
+      expect(http.deletes()).toEqual([]);
+      expect(press.raw()).toBe(saved);
+      await act(async () => identity.resolve());
+      await waitFor(() => expect(press.raw()).toBeNull());
+      expect(http.deletes()).toEqual([]);
+    } finally {
+      mode.resolve(deleteMode());
+      identity.resolve();
+      signer.close();
+      app.teardown();
+      http.restore();
+      realClock();
+    }
+  }
+);
+
+test("an older gone-holder 401 still discards an ordinary issue write under a newer hold", async () => {
+  jest.useFakeTimers();
+  const { app, attempts, signer, state } = await holdingForAnotherTab();
+  const second = otherTab("new-ordinary-holder");
+  try {
+    expect(attempts).toHaveLength(1);
+    const writes = writesOf(app.queryClient);
+    const firstHold = writes.heldSignOut("alice");
+    expect(firstHold).toBeDefined();
+    const oldRead = Promise.withResolvers<SignedInUser>();
+    state.parked = oldRead;
+    signer.close();
+    await waitFor(() => expect(state.parked).toBeUndefined());
+    second.say({ signingOut: "alice" });
+    await waitFor(() => expect(writes.heldSignOut("alice")).not.toBe(firstHold));
+    expect(writes.heldSignOut("alice")).toBeDefined();
+    await act(async () => {
+      oldRead.reject(new ApiError(401, { code: "NO_IDENTITY", error: "unauthorized" }));
+    });
+    await tick(0);
+    const afterRefusal = writes.rows().map((row) => row.label);
+    second.say({ stillSignedIn: "alice" });
+    await tick(8_000);
+    expect({ afterRefusal, attempts: attempts.length }).toEqual({ afterRefusal: [], attempts: 1 });
+    expect(keptWrites()).toEqual([]);
+  } finally {
+    second.close();
+    signer.close();
+    app.teardown();
+    realClock();
+  }
+});
+
 test("the writes held for a tab that went are discarded once whoami says the sign-out landed", async () => {
   jest.useFakeTimers();
   let signedIn = true;

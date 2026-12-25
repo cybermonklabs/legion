@@ -68,6 +68,31 @@ test.each(["v1", "v2"])(
   }
 );
 
+test.each(["v1", "v2"])(
+  "an unguarded normalized %s artifact DELETE cannot reach fetch",
+  async (version) => {
+    const received: string[] = [];
+    const client = createApiClient(async (input, init) => {
+      const request = new Request(new URL(String(input), "https://dispatch.example"), init);
+      received.push(`${request.method} ${new URL(request.url).pathname}`);
+      return new Response(null, { status: 204 });
+    });
+    await client.send(
+      { method: "DELETE", path: "/api/v1/delivery/session-groups/unused/../control" },
+      { key: "other-write" }
+    );
+    expect(received).toEqual(["DELETE /api/v1/delivery/session-groups/control"]);
+    const result = await client
+      .send(
+        { method: "DELETE", path: `/api/${version}/artifacts/unused/../notes-1?source=restored` },
+        { key: "delete-1" }
+      )
+      .catch((error: unknown) => error);
+    expect(received).toEqual(["DELETE /api/v1/delivery/session-groups/control"]);
+    expect(result).toBeInstanceOf(WriteRetryCheckError);
+  }
+);
+
 test("a delete-mode check gets a fresh by-ID answer without asking for trees or asks", async () => {
   const text = { markdown: "# Notes", token: "sha256:notes", unsettled: false, version: 1 };
   const stub = scriptedFetch([

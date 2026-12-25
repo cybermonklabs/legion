@@ -807,6 +807,50 @@ test.each(queuedLegacyDeletes)(
     })
 );
 
+test.each(["v1", "v2"])(
+  "a saved normalized %s artifact DELETE is migrated before startup can send it",
+  (version) =>
+    onFakeClock(async () => {
+      const h = harness();
+      const key = "legacy-normalized-delete";
+      const path = `/api/${version}/artifacts/unused/%2e%2e/${doc.id}?source=restored`;
+      try {
+        await h.coldLoad([
+          [
+            `dispatch.write:${key}`,
+            JSON.stringify({
+              version: 1,
+              kind: "write",
+              key,
+              login: "alice",
+              label: "Delete Test notes",
+              detail: null,
+              presentation: "indicator",
+              target: null,
+              pressedAt: Date.now(),
+              sent: false,
+              request: { method: "DELETE", path },
+              state: { status: "queued" },
+            }),
+          ],
+        ]);
+        await h.drain();
+        expect(h.deletes()).toEqual([]);
+        const record = savedRecord(key);
+        expect(record).toMatchObject({
+          key,
+          id: doc.id,
+          kind: "document-delete",
+          phase: "R",
+          approval: { recoverable: false, deleteCount: null },
+        });
+        expect(record).not.toHaveProperty("request");
+      } finally {
+        await h.dispose();
+      }
+    })
+);
+
 async function prepare(h: Harness, state: State, count = 0) {
   if (state === "not sent") {
     await h.open();

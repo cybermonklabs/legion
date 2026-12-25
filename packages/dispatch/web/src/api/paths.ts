@@ -75,7 +75,13 @@ export function artifactDeleteSegment(request: {
   readonly path: string;
 }): string | undefined {
   if (request.method !== "DELETE") return undefined;
-  return /^\/api\/v[12]\/artifacts\/([^/?#]+)(?:[?#]|$)/u.exec(request.path)?.[1];
+  // Fetch and XMLHttpRequest resolve against the document before sending.
+  try {
+    const { pathname } = new URL(request.path, globalThis.document?.baseURI ?? "http://localhost/");
+    return /^\/api\/v[12]\/artifacts\/([^/]+)$/u.exec(pathname)?.[1];
+  } catch {
+    return undefined;
+  }
 }
 
 function pathSegment(value: string): string {
