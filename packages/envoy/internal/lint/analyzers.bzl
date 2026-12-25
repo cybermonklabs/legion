@@ -8,6 +8,7 @@ CODE_RULES = [
     "approvalreaders",
     "askedofexpr",
     "boardreadpath",
+    "capabilitycensus",
     "changekindarms",
     "changekinds",
     "changelocktakers",
