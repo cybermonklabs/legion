@@ -1,0 +1,289 @@
+name: Browser proof ee025688
+
+on:
+  push:
+    branches: ['proof/infra-8286-browser-ee025688']
+
+permissions:
+  contents: read
+
+jobs:
+  browser-proof:
+    name: browser-proof-ee025688
+    runs-on: ubuntu-24.04
+    cache-mode: read
+    timeout-minutes: 45
+    steps:
+      - name: Free disk space
+        run: |
+          df -h /
+          sudo rm -rf -- \
+            /usr/share/dotnet \
+            /usr/local/lib/android \
+            /opt/ghc \
+            /usr/local/.ghcup \
+            /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ee0256887ac870d8b011fccc652d0ea45d79537b
+          fetch-depth: 1
+          filter: blob:none
+          persist-credentials: false
+
+      - name: Record and verify source and trigger
+        env:
+          PUSH_SHA: ${{ github.event.after }}
+        run: |
+          set -euo pipefail
+          source_sha=ee0256887ac870d8b011fccc652d0ea45d79537b
+          head=$(git rev-parse HEAD)
+          mkdir -p "$RUNNER_TEMP/bazel-bep"
+          {
+            printf 'expected_source_sha=%s\n' "$source_sha"
+            printf 'checked_out_source_sha=%s\n' "$head"
+            printf 'trigger_sha=%s\n' "$GITHUB_SHA"
+            printf 'push_after_sha=%s\n' "$PUSH_SHA"
+            printf 'trigger_ref=%s\n' "$GITHUB_REF"
+          } | tee "$RUNNER_TEMP/bazel-bep/source-and-trigger.txt"
+          if [[ "$head" != "$source_sha" ]]; then
+            printf '::error::Expected source %s; checked out %s.\n' "$source_sha" "$head" >&2
+            exit 1
+          fi
+          if [[ "$GITHUB_EVENT_NAME" != push ||
+                "$GITHUB_REF" != refs/heads/proof/infra-8286-browser-ee025688 ||
+                "$GITHUB_SHA" != "$PUSH_SHA" ]]; then
+            echo '::error::Expected the dedicated browser-proof branch push.' >&2
+            exit 1
+          fi
+          {
+            printf 'BEP_DIR=%s/bazel-bep\n' "$RUNNER_TEMP"
+            printf 'TESTED_SHA=%s\n' "$head"
+          } >> "$GITHUB_ENV"
+          cat "$RUNNER_TEMP/bazel-bep/source-and-trigger.txt" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: ./.github/actions/setup-bazel
+        with:
+          host-go: 'true'
+          export-go-env: 'true'
+          require-remote-cache: 'true'
+          cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
+          cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
+          cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
+          cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
+
+      - name: Locate Bazel test reports
+        id: test-reports
+        run: |
+          set -euo pipefail
+          bazel info --config=ci bazel-testlogs > "$RUNNER_TEMP/testlogs-path"
+          testlogs=$(<"$RUNNER_TEMP/testlogs-path")
+          printf 'path=%s\n' "$testlogs" >> "$GITHUB_OUTPUT"
+
+      - name: Start isolated test Docker
+        id: test-docker
+        run: |
+          set -euo pipefail
+          settings=$(bash bazel/tools/test-docker.sh start)
+          if [[ -z "$settings" ]]; then
+            echo '::error::The GitHub runner did not start the isolated test Docker.' >&2
+            exit 1
+          fi
+          printf '%s\n' "$settings" >> "$GITHUB_ENV"
+
+      - name: Test the two browser targets
+        id: browser-tests
+        timeout-minutes: 20
+        run: |
+          set -euo pipefail
+          mkdir -p "$BEP_DIR"
+          .github/scripts/ci-oom-kills.sh > "$RUNNER_TEMP/oom-kills-before"
+          bazel test \
+            --config=ci \
+            --remote_download_minimal \
+            --skip_incompatible_explicit_targets \
+            --jobs=64 \
+            --build_tests_only \
+            --test_tag_filters=-manual \
+            --test_size_filters=small \
+            --test_timeout=60,300,900,4200 \
+            --nozip_undeclared_test_outputs \
+            '--remote_download_regex=.*testlogs/packages/dispatch/(e2e_chromium_bus|e2e_embedder)/.*test[.]outputs(/.*)?$' \
+            "--build_metadata=COMMIT_SHA=$TESTED_SHA" \
+            --build_metadata=REPO_URL=https://github.com/cybermonklabs/legion \
+            "--build_event_json_file=$BEP_DIR/bep.json" \
+            "--execution_log_compact_file=$BEP_DIR/test-exec.binpb.zst" \
+            //packages/dispatch:e2e_chromium_bus \
+            //packages/dispatch:e2e_embedder
+
+      - name: Stop isolated test Docker
+        if: always() && (steps.test-docker.outcome == 'success' || steps.test-docker.outcome == 'failure' || steps.test-docker.outcome == 'cancelled')
+        run: bash bazel/tools/test-docker.sh stop
+
+      - name: Collect test reports
+        if: always()
+        timeout-minutes: 4
+        run: |
+          set -euo pipefail
+          export BEP_DIR="$RUNNER_TEMP/bazel-bep"
+          if [[ -s "$RUNNER_TEMP/oom-kills-before" ]]; then
+            .github/scripts/ci-oom-kills.sh "$RUNNER_TEMP/oom-kills-before" > "$BEP_DIR/oom-kills.json"
+          fi
+          [[ -f "$BEP_DIR/bep.json" ]] || exit 0
+          [[ -s "$RUNNER_TEMP/testlogs-path" ]] || exit 0
+          TESTLOGS=$(<"$RUNNER_TEMP/testlogs-path")
+          export TESTLOGS
+          python3 - <<'PY'
+          import hashlib
+          import http.client
+          import json
+          import os
+          import re
+          import shutil
+          from pathlib import Path
+          from concurrent.futures import ThreadPoolExecutor
+          from urllib.parse import unquote, urlsplit
+
+          dest = Path(os.environ['BEP_DIR'])
+          testlogs = Path(os.environ['TESTLOGS']).resolve()
+          reports = {'test.log', 'test.xml'}
+          cache_uri = re.compile(r'bytestream://127\.0\.0\.1:9092/blobs/([0-9a-f]{64})/([0-9]+)')
+
+          def copy_cached_report(uri, report):
+              match = cache_uri.fullmatch(uri)
+              if not match:
+                  return False
+              digest, size = match.groups()
+              cache = http.client.HTTPConnection('127.0.0.1', 9093, timeout=30)
+              report.parent.mkdir(parents=True, exist_ok=True)
+              partial = report.with_suffix('.part')
+              try:
+                  cache.request('GET', f'/cas/{digest}')
+                  with cache.getresponse() as response:
+                      if response.status != 200:
+                          print(f'::warning::Test report {report.name} unavailable: HTTP {response.status}')
+                          return False
+                      with partial.open('wb') as output:
+                          shutil.copyfileobj(response, output)
+                  with partial.open('rb') as output:
+                      actual = hashlib.file_digest(output, 'sha256').hexdigest()
+                  if partial.stat().st_size != int(size) or actual != digest:
+                      raise ValueError(f'Bazel cache returned the wrong bytes for {report.name}')
+                  partial.replace(report)
+                  return True
+              finally:
+                  cache.close()
+                  partial.unlink(missing_ok=True)
+
+          failed = set()
+          attempts = []
+          with (dest / 'bep.json').open() as events:
+              for line in events:
+                  try:
+                      event = json.loads(line)
+                  except json.JSONDecodeError:
+                      if line.endswith('\n'):
+                          raise
+                      print('::warning::Bazel stopped before it wrote the last build event.')
+                      break
+                  summary = event.get('testSummary')
+                  if summary and summary.get('overallStatus') != 'PASSED':
+                      failed.add(event['id']['testSummary']['label'])
+                  result = event.get('testResult')
+                  if result:
+                      attempts.append((event['id']['testResult'], result))
+
+          def collect(entry):
+              identity, result = entry
+              label = identity['label']
+              package, sep, target = label.removeprefix('//').partition(':')
+              relative = Path(package) / target
+              if (not label.startswith('//') or not sep or not target
+                  or relative.is_absolute() or '..' in relative.parts):
+                  return
+              logs = (testlogs / relative).resolve()
+              if not logs.is_relative_to(testlogs):
+                  return
+              failed_attempt = label in failed or result.get('status') != 'PASSED'
+              root = dest / ('failed-tests' if failed_attempt else 'test-reports')
+              run, shard, attempt = (identity.get(key, 1) for key in ('run', 'shard', 'attempt'))
+              if not all(isinstance(n, int) and n >= 1 for n in (run, shard, attempt)):
+                  return
+              suffix = Path(f'run-{run}-shard-{shard}-attempt-{attempt}') if (run, shard, attempt) != (1, 1, 1) else Path()
+              for output in result.get('testActionOutput', []):
+                  name = output.get('name')
+                  if name not in reports or (name == 'test.log' and not failed_attempt):
+                      continue
+                  uri = output.get('uri', '')
+                  report = root / relative / suffix / name
+                  parsed = urlsplit(uri)
+                  if parsed.scheme == 'file' and not parsed.netloc:
+                      source = Path(unquote(parsed.path)).resolve()
+                      if source.is_relative_to(logs) and source.is_file():
+                          report.parent.mkdir(parents=True, exist_ok=True)
+                          shutil.copyfile(source, report)
+                          continue
+                  if not copy_cached_report(uri, report):
+                      print(f'::warning::No {name} available for {label} (run {run}, shard {shard}, attempt {attempt})')
+
+          with ThreadPoolExecutor(max_workers=12) as workers:
+              for _ in workers.map(collect, attempts):
+                  pass
+          PY
+
+      - name: Require passing summaries for both exact targets
+        if: always() && steps.browser-tests.outcome != 'skipped'
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          statuses = {
+              '//packages/dispatch:e2e_chromium_bus': [],
+              '//packages/dispatch:e2e_embedder': [],
+          }
+          bep = Path(os.environ['RUNNER_TEMP']) / 'bazel-bep' / 'bep.json'
+          if not bep.is_file():
+              print('::error::No browser-test BEP file is available.')
+              raise SystemExit(1)
+          with bep.open() as events:
+              for line in events:
+                  event = json.loads(line)
+                  summary = event.get('testSummary')
+                  if summary is None:
+                      continue
+                  label = event.get('id', {}).get('testSummary', {}).get('label')
+                  if label in statuses:
+                      statuses[label].append(summary.get('overallStatus'))
+          failed = False
+          for label, results in statuses.items():
+              if not results or any(status != 'PASSED' for status in results):
+                  print(f'::error::{label} requires testSummary PASSED; observed {results!r}.')
+                  failed = True
+              else:
+                  print(f'{label}: testSummary PASSED')
+          raise SystemExit(1 if failed else 0)
+          PY
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: always()
+        with:
+          name: bazel-bep
+          path: ${{ runner.temp }}/bazel-bep/
+          retention-days: 14
+          if-no-files-found: warn
+
+      - name: Upload undeclared browser outputs
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: always() && steps.test-reports.outcome == 'success'
+        with:
+          name: browser-outputs-ee025688
+          path: |
+            ${{ steps.test-reports.outputs.path }}/packages/dispatch/e2e_chromium_bus/test.outputs
+            ${{ steps.test-reports.outputs.path }}/packages/dispatch/e2e_embedder/test.outputs
+          include-hidden-files: true
+          retention-days: 14
+          if-no-files-found: warn
