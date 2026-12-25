@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -146,14 +146,7 @@ func TestEveryRoleFrameReaderHonorsTheWithdrawalIndex(t *testing.T) {
 	})
 }
 
-// emptyIndexBaseWrites is every write emptyIndexWrites (role_withdrawal_parity_test.go) stored
-// at the measured commit, by stream and subject, with a takeover record's own id written <id>.
-// Measured commit: 69dae6245ca1d8b91d10e078379e7af1e5d15a22.
-// Three agreeing runs measured all 27 rows there with the parity/observer/proxy overlays
-// (role_withdrawal_parity_test.go, role_withdrawal_observer_test.go, internal/testnats/proxy.go)
-// and fixture-only teardown overlays (role_takeover_crash_rig_test.go,
-// role_late_forward_helpers_test.go). No product file was replaced. These are merge-base
-// measurements, not a first head sample.
+// A takeover record's generated suffix is normalized so equivalent stored writes compare by subject.
 func emptyIndexBaseWrites(reader, state string) map[string]int {
 	const old, next, role = "ses_parity_old", "ses_parity_new", "write-parity"
 	stream := bus.Stream + " "
@@ -171,9 +164,9 @@ func emptyIndexBaseWrites(reader, state string) map[string]int {
 		}
 		return map[string]int{cursor: 2}
 	case "own holder relay":
-		return map[string]int{agentOld: 2, interests: 1, sessions: 1, "KV_envoy_roles $KV.envoy_roles." + role: 1}
+		return map[string]int{interests: 1, sessions: 1, "KV_envoy_roles $KV.envoy_roles." + role: 1}
 	case "moved holder relay":
-		return map[string]int{agentNext: 1, agentOld: 2, cursor: 2, kept: 1, interests: 1, sessions: 1}
+		return map[string]int{agentNext: 1, cursor: 2, kept: 1, interests: 1, sessions: 1}
 	case "takeover copying":
 		return map[string]int{agentNext: 1, cursor: 2, kept: 1, stream + "notifications.envoy.takeover." + role + "." + old + ".<id>": 1}
 	}
@@ -249,7 +242,7 @@ func runIndexReader(t *testing.T, reader, state string, phase time.Duration) {
 	case "HTTP confirmed repeat", "HTTP cold repeat", "HTTP held echo":
 		mux := rig.mux
 		if reader != "HTTP cold repeat" {
-			rig.deps.confirmed.RecordStored(item.DedupeKey, holder, original.Sequence)
+			rig.deps.confirmed.RecordStored(bus.MsgIDKey(item), holder, original.Sequence)
 			rig.deps.confirmed.RecordForward(forwardRequest(item), holder, original.Sequence)
 		} else {
 			var restarted *listenerDeps

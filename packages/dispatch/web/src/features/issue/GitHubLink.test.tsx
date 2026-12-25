@@ -72,6 +72,56 @@ test("a pull request whose checks could not be read says so beside its title and
   }
 });
 
+// The proxy answers a head's check runs from Dispatch's stored CI record or from GitHub and names
+// which in X-Dispatch-Source. A read whose lists came from both is read again with each request
+// pinned to GitHub. Here the proxy, left to choose, would always answer the check runs from the
+// record (a passing run alone) and the workflow runs from GitHub; GitHub lists a failing run too.
+test("a pull request's checks read from two sources are read again from GitHub alone", async () => {
+  const sourced = (body: unknown, source: string) =>
+    new Response(JSON.stringify(body), {
+      headers: { "Content-Type": "application/json", "X-Dispatch-Source": source },
+    });
+  const reads: { path: string; pinned: boolean }[] = [];
+  const githubRest = spyOn(api, "githubRest").mockImplementation(async (path, init) => {
+    const pinned = init?.headers?.["X-Dispatch-Source"] === "github";
+    reads.push({ path, pinned });
+    if (path === "repos/owner/repository/pulls/7") {
+      return json({ head: { sha: "abc123" }, state: "open", title: "Ship the header" });
+    }
+    if (path.startsWith("repos/owner/repository/commits/abc123/check-runs?")) {
+      if (!pinned) {
+        return sourced(
+          { check_runs: [{ conclusion: "success", id: 1, name: "build", status: "completed" }] },
+          "stored"
+        );
+      }
+      return sourced(
+        {
+          check_runs: [
+            { conclusion: "success", id: 1, name: "build", status: "completed" },
+            { conclusion: "failure", id: 2, name: "lint", status: "completed" },
+          ],
+        },
+        "github"
+      );
+    }
+    if (path.startsWith("repos/owner/repository/actions/runs?head_sha=abc123&")) {
+      return sourced({ total_count: 0, workflow_runs: [] }, "github");
+    }
+    throw new Error(`no answer for ${path}`);
+  });
+  const view = renderLink({ kind: "github_pr", url: "https://github.com/owner/repository/pull/7" });
+  try {
+    const link = await view.q.findByRole("link");
+    expect(await within(link).findByText("checks: failure")).toBeDefined();
+    const headReads = reads.filter(({ path }) => !path.endsWith("/pulls/7"));
+    expect(headReads.map(({ pinned }) => pinned)).toEqual([false, false, true, true]);
+  } finally {
+    view.unmount();
+    githubRest.mockRestore();
+  }
+});
+
 test("GitHubLink keeps the pull title and marks a first-byte-stalled checks stream unavailable at thirty seconds", async () => {
   jest.useFakeTimers();
   let signal: AbortSignal | undefined;

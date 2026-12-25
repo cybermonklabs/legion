@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 
-import { stubProjectNames } from "../configurations";
+import { type StubProject, stubProjects } from "../configurations";
 import { type RowMove, rowMoves } from "../row-moves";
 import {
   IDENTITY_SEPARATOR,
@@ -106,9 +106,22 @@ export function diffRows(input: {
   readonly moves: Readonly<Record<string, RowMove>>;
   readonly baseMoves?: Readonly<Record<string, RowMove>>;
   readonly movedTable: readonly MovedTableRow[];
-  readonly stubProjects: readonly string[];
+  readonly stubProjects: Readonly<Record<string, Pick<StubProject, "takes">>>;
 }): RowDiff {
   const moves = normalMoves(input.moves);
+  for (const [id, move] of moves) {
+    if (move.kind !== "stub") continue;
+    const from = parseRowIdentity(id).project;
+    if (!input.stubProjects[move.project]?.takes.includes(from)) {
+      const twins = Object.entries(input.stubProjects)
+        .filter(([, project]) => project.takes.includes(from))
+        .map(([name]) => name);
+      throw new Error(
+        `e2e/row-moves.ts moves ${id}, a ${from} row, to ${move.project}, which runs another ` +
+          `engine or device: move it to ${twins.join(" or ") || "no stub project, and keep it on the real stack"}`
+      );
+    }
+  }
   const base = byIdentity(input.base);
   const head = byIdentity(input.head);
   if (input.baseMoves !== undefined) {
@@ -155,7 +168,7 @@ export function diffRows(input: {
   const stillReal: Finding[] = [];
   for (const [id, rows] of head) {
     const project = rows[0].parts.project;
-    if (input.stubProjects.includes(project) || !ran(rows)) continue;
+    if (Object.hasOwn(input.stubProjects, project) || !ran(rows)) continue;
     const move = moves.get(id);
     if (move !== undefined) {
       stillReal.push({
@@ -315,7 +328,7 @@ if (import.meta.main) {
       head,
       movedTable,
       moves: rowMoves,
-      stubProjects: stubProjectNames,
+      stubProjects,
     });
   } catch (error) {
     console.error((error as Error).message);

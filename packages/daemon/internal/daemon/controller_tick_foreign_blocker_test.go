@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -26,6 +27,16 @@ const (
 	foreignBlocker = "OTHER-7"
 	foreignOther   = "OTHER-9"
 )
+
+type refusingOwnerTokens struct{}
+
+func (refusingOwnerTokens) Token(context.Context, appauth.AppRole, string) (appauth.Lease, error) {
+	return appauth.Lease{}, errors.New("GitHub is down")
+}
+
+func (refusingOwnerTokens) ReadToken(context.Context, appauth.AppRole, string) (appauth.Lease, error) {
+	return appauth.Lease{}, errors.New("GitHub is down")
+}
 
 func TestTheTurnReadsABlockerOutsideTheProject(t *testing.T) {
 	t.Parallel()

@@ -19,7 +19,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
@@ -267,14 +267,9 @@ func (s *Store) MigrateSet(ctx context.Context, set fs.FS) error {
 
 func (s *Store) MigrateSetWithAppliedTexts(ctx context.Context, set fs.FS, applied map[int]string) error {
 	return s.migrateSet(ctx, func() ([]pgmigrate.Migration, error) {
-		migrations, err := pgmigrate.LoadBuilt(set, "migrations")
-		if err != nil {
-			return nil, err
-		}
-		if err := pgmigrate.RecordEarlierTexts(migrations, pgmigrate.EarlierTexts{Versions: applied}); err != nil {
-			return nil, err
-		}
-		return migrations, nil
+		return loadMigrationsWithTexts(set, "migrations", func([]pgmigrate.Migration) pgmigrate.EarlierTexts {
+			return pgmigrate.EarlierTexts{Versions: applied}
+		})
 	}, math.MaxInt)
 }
 
@@ -283,20 +278,40 @@ func Migrations() fs.FS {
 }
 
 var embeddedMigrations = sync.OnceValues(func() ([]pgmigrate.Migration, error) {
-	set, err := pgmigrate.LoadBuilt(migrationFiles, "migrations")
+	return loadMigrationsWithTexts(migrationFiles, "migrations", func([]pgmigrate.Migration) pgmigrate.EarlierTexts {
+		return earlierTexts
+	})
+})
+
+func loadMigrationsWithTexts(fsys fs.FS, dir string, texts func([]pgmigrate.Migration) pgmigrate.EarlierTexts) ([]pgmigrate.Migration, error) {
+	set, err := pgmigrate.LoadBuilt(fsys, dir)
 	if err != nil {
 		return nil, err
 	}
-	if err := pgmigrate.RecordEarlierTexts(set, earlierTexts); err != nil {
+	if err := pgmigrate.RecordEarlierTexts(set, texts(set)); err != nil {
 		return nil, err
 	}
 	return set, nil
-})
+}
+
+func loadDirectoryMigrations(fsys fs.FS) ([]pgmigrate.Migration, error) {
+	return loadMigrationsWithTexts(fsys, ".", func(set []pgmigrate.Migration) pgmigrate.EarlierTexts {
+		texts := earlierTexts
+		texts.Versions = map[int]string{}
+		for i := range set {
+			version := set[i].Version
+			if checksum, ok := earlierTexts.Versions[version]; ok {
+				texts.Versions[version] = checksum
+			}
+		}
+		return texts
+	})
+}
 
 func (s *Store) MigrateVersions(ctx context.Context, fsys fs.FS, versions []int) error {
 	load := embeddedMigrations
 	if fsys != nil {
-		load = func() ([]pgmigrate.Migration, error) { return pgmigrate.LoadBuilt(fsys, ".") }
+		load = func() ([]pgmigrate.Migration, error) { return loadDirectoryMigrations(fsys) }
 	}
 	migrations, err := s.loadSet(load)
 	if err != nil {
@@ -718,10 +733,16 @@ func (s *Store) applyMigration(ctx context.Context, migrations []pgmigrate.Migra
 	return s.applyMigrationWith(ctx, s.locking, migrations, migration)
 }
 
+const documentBlockPositionMigration = "20261223223505_document_block_position.up.sql"
+
 func (s *Store) applyMigrationWith(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration, migration pgmigrate.Migration) error {
-	return locking.RetryLockTimeouts(ctx, migration.Name, func(ctx context.Context) error {
+	attempt := func(ctx context.Context) error {
 		return s.applyMigrationOnce(ctx, locking, migrations, migration)
-	})
+	}
+	if migration.Name == documentBlockPositionMigration {
+		return locking.RetryTableLockTimeouts(ctx, "migration "+migration.Name, "document_blocks", attempt)
+	}
+	return locking.RetryLockTimeouts(ctx, migration.Name, attempt)
 }
 
 func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration, migration pgmigrate.Migration) error {
@@ -753,6 +774,11 @@ func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Lockin
 		}
 		if _, err := tx.Exec(ctx, "select pg_current_xact_id()", pgx.QueryExecModeExec); err != nil {
 			return fmt.Errorf("take the migration's transaction id: %w", err)
+		}
+		if migration.Name == documentBlockPositionMigration {
+			if _, err := tx.Exec(ctx, `lock table document_blocks in access exclusive mode nowait`); err != nil {
+				return executeError{err}
+			}
 		}
 		if err := locking.Exec(ctx, tx, migration, s.Pool.Config().BeforeConnect); err != nil {
 			return executeError{err}

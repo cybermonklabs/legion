@@ -20,9 +20,9 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -920,6 +920,102 @@ func TestARestartWhoseSettleOutlivesItsCallBudgetStillPulls(t *testing.T) {
 	}
 }
 
+// A restart whose settle reads the session's interest row as missing after the restart's write -
+// deleted, or a newer row this build cannot decode - and then cannot read that row from the
+// leaders, starts no pull and logs no line of a newer row: nothing judged the row, so the filter
+// the restart wrote may be an older row's than one the bucket lost, and the relay retries. Pulling,
+// the restart moved the consumer past every message of a topic only the lost row named. The
+// boundary is the settle's sight of a missing row: a settle whose own read fails, having seen
+// nothing, still pulls (TestARestartWhoseSettleOutlivesItsCallBudgetStillPulls).
+//
+// The listener's main connection goes through a proxy. At the restart's consumer read
+// (SetInfoFault), which comes after its read of the session's stored topics, the row loses the
+// session's row and has the proxy withhold the leader reads of it. The settle's own read after the
+// write is a direct get, which reads a value that is no row of the session again from the leader
+// (store.Registry.RefreshAt, bus.KeyValue.ReadStored). The undecodable case lets that read through,
+// so the next leader read is the judgement of the missing row; the unread case withholds that
+// read itself, after the direct get met the value it refused (store.ErrInterestRefusedUnread). Once
+// a leader read is held, the row moves the relay's clock to the end of the restart's call budget,
+// which ends the read.
+func TestARestartWhoseSettleCannotJudgeTheRowItFoundGoneStartsNoPull(t *testing.T) {
+	t.Parallel()
+	undecodable := func(kv natsgo.KeyValue, sessionID string) error {
+		_, err := kv.Put(sessionID, []byte("{no interest row"))
+		return err
+	}
+	for _, loss := range []struct {
+		name string
+		lose func(kv natsgo.KeyValue, sessionID string) error
+		own  int
+	}{
+		{"deleted", func(kv natsgo.KeyValue, sessionID string) error { return kv.Delete(sessionID) }, 0},
+		{"undecodable", undecodable, 1},
+		{"undecodable_unread", undecodable, 0},
+	} {
+		t.Run(loss.name, func(t *testing.T) {
+			t.Parallel()
+			url := testnats.URL(t)
+			hub := testnats.StartProxy(t, url)
+			rig := newRelayRigUnownedOn(t, relayRigClient(t, hub.URL()), url, relayPauseFirst, relayPauseMax)
+			fake := clocktest.New(time.Unix(0, 0))
+			rig.relays.clock = fake
+			sessionID := "ses_restart_settle_unjudged_" + loss.name + "_" + id.New()
+			rig.subscribe(t, consumerRegistration(sessionID, "epoch-1", "notifications.team.settleunjudged.all"))
+
+			leaderReads := "$JS.API.STREAM.MSG.GET.KV_" + bus.InterestBucket
+			withheld := make(chan *testnats.Withheld, 1)
+			var once sync.Once
+			rig.deps.consumers.consumers.SetInfoFault(func(string) error {
+				once.Do(func() {
+					if err := loss.lose(interestBucket(t, rig.sessionConsumerRig), sessionID); err != nil {
+						t.Errorf("lose %s's interest row under the restart: %v", sessionID, err)
+					}
+					withheld <- hub.Withhold(leaderReads, sessionID)
+				})
+				return nil
+			})
+			t.Cleanup(func() { rig.deps.consumers.consumers.SetInfoFault(nil) })
+
+			type restarted struct {
+				pull    *bus.SessionPull
+				outcome relayOutcome
+			}
+			done := make(chan restarted, 1)
+			run := &relayRun{sessionID: sessionID, resume: make(chan uint64, 1)}
+			ctx := testwait.Context(t)
+			go func() {
+				_, pull, outcome := rig.relays.restart(ctx, run)
+				done <- restarted{pull: pull, outcome: outcome}
+			}()
+			judged := testwait.Receive(t, "the restart's consumer read of "+sessionID, withheld)
+			defer func() { judged.Release() }()
+			for range loss.own {
+				testwait.Receive(t, "the proxy to withhold the settle's own leader read of the interest row of "+sessionID, judged.Held())
+				next := hub.Withhold(leaderReads, sessionID)
+				judged.Release()
+				judged = next
+			}
+			testwait.Receive(t, "the proxy to withhold the judgement's leader read of the interest row of "+sessionID, judged.Held())
+			fake.Advance(relayRestartCallBudget())
+			got := testwait.Receive(t, "the restart of "+sessionID+" to return", done)
+			logs := rig.harness.logs.String()
+			if got.pull != nil {
+				got.pull.Stop()
+				t.Fatalf("the restart whose settle found the row %s and could not read it from the leaders started a pull (outcome %d), want none:\n%s", loss.name, got.outcome, logs)
+			}
+			if got.outcome != relayRetry {
+				t.Errorf("the restart whose settle found the row %s and could not read it from the leaders returned outcome %d, want relayRetry (%d)", loss.name, got.outcome, relayRetry)
+			}
+			if lines := linesIn(logs, fenceReadFailureLine, map[string]any{"session_id": sessionID}); len(lines) != 1 {
+				t.Fatalf("the listener logged %d lines of a settle left unjudged for %s, want 1: the budget did not end the leader read, so the row tested nothing:\n%s", len(lines), sessionID, logs)
+			}
+			if lines := linesIn(logs, fenceExhaustionLine, map[string]any{"session_id": sessionID}); len(lines) != 0 {
+				t.Errorf("the listener logged a filter left on an older interest row for %s, whose bucket holds no row it can read:\n%s", sessionID, logs)
+			}
+		})
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestRelayRunPauseOutlastsAWakeHeardBeforeItsFrame(t *testing.T) {
 	t.Parallel()
@@ -999,21 +1095,27 @@ func TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff(t *
 		testPausedProbeStaleDoneAfterStreamReplacement(t)
 	})
 	t.Run("direct Send becomes one user turn after a minute", testDelayedDirectSendBecomesOneUserTurn)
+	t.Run("direct Send becomes one user turn after the edge withholds its first copy", func(t *testing.T) {
+		testDelayedDirectSend(t, false, true)
+	})
 	t.Run("direct Send can be accepted before the attempt settles", func(t *testing.T) {
-		testDelayedDirectSend(t, true)
+		testDelayedDirectSend(t, true, false)
 	})
 }
 
 func testDelayedDirectSendBecomesOneUserTurn(t *testing.T) {
-	testDelayedDirectSend(t, false)
+	testDelayedDirectSend(t, false, false)
 }
 
-func testDelayedDirectSend(t *testing.T, holdSettlement bool) {
+func testDelayedDirectSend(t *testing.T, holdSettlement, withholdFirstCopy bool) {
 	t.Helper()
 	const sessionID = "ses_delayed_direct_send"
 	const body = "Take this as my next turn."
 	database := migratedDispatchDatabase(t)
 	relay, fake := newRelayRigUnownedOnFakeClock(t)
+	if withholdFirstCopy {
+		relay.relays.nakDelay = 20 * time.Millisecond
+	}
 	routes, tokenFile := dispatchsListener(t, relay.deps, relay.mux)
 	publication := make(chan *httptest.ResponseRecorder, 1)
 	settle := make(chan struct{})
@@ -1143,6 +1245,21 @@ func testDelayedDirectSend(t *testing.T, holdSettlement bool) {
 	}
 	if frame.item.EventID != envelopeID {
 		t.Fatalf("first Send frame after the pause: envelope %s, want %s", frame.item.EventID, envelopeID)
+	}
+	if withholdFirstCopy {
+		first := frame
+		socket := relaySocket{
+			session: sessionID,
+			sockets: &relaySockets{client: relay.harness.client, logger: relay.relays.logger},
+		}
+		socket.withhold(first.msg, first.msg.Header.Get(bus.RelayHeaderSubject),
+			frameVerdict{action: frameAnswerUnknown}, nil)
+		frame = standIn.receive(t, 1)[0]
+		if frame.item.EventID != envelopeID || frame.msg.Reply == first.msg.Reply ||
+			frame.proofSubject() == "" || frame.proofSubject() != first.proofSubject() {
+			t.Fatalf("want a new transport reply for the same Send and first-handling proof; got %s on %s",
+				frame.item.EventID, frame.msg.Reply)
+		}
 	}
 	var payload struct {
 		Event struct {

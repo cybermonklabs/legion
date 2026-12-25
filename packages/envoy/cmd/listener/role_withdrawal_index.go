@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
@@ -297,7 +297,7 @@ func recoverRoleStoredFrame(ctx context.Context, cfg listenerDeliveryHandlerConf
 			return roleStoredFrame{}, fmt.Errorf("%w: role %s now belongs to %s, not the replacement target %s", errLateFrameUnsettled, role, resolved.Holder, recipient)
 		}
 		// Recovery owns an unstored outcome: a prior delivery or attempt is not storage.
-		verdict := beforeForward(message, resolved.Holder, resolved.Entry, func(string, string) bool { return false })
+		verdict := beforeForward(message, resolved.Holder, resolved.Entry, func(bus.MsgKey, string) bool { return false })
 		if verdict.kind != forwardAllowed {
 			return roleStoredFrame{}, fmt.Errorf("%w: the replacement holder refuses recovery (judgment %d): %s", errLateFrameUnsettled, verdict.kind, verdict.refusal)
 		}

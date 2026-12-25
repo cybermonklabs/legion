@@ -18,20 +18,11 @@ import (
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// Measured at 69dae6245ca1d8b91d10e078379e7af1e5d15a22, the reader pull request's merge base.
-// Three agreeing runs measured all 30 rows: both paths at lengths 0/60/600 and ages 0/59/61
-// minutes, through the same client-wire observer (role_withdrawal_observer_test.go over
-// internal/testnats/proxy.go), both overlaid byte for byte on that checkout, with fixture-only
-// teardown overlays (role_takeover_crash_rig_test.go, role_late_forward_helpers_test.go).
-// No product file was replaced. KeptAt has the same vector. The legacy-late vector adds one read
-// of the kept prefix from the copy's sequence (readKeptRoleAt, under notifications.envoy.kept.>)
-// and one kept publication, on both paths. These constants are merge-base measurements, not a
-// first head sample or a disabled head implementation.
+// Keep ordinary-path bookkeeping separate from index and recovery work so added requests remain visible.
 func indexCostBaseRequests(role string) map[string]int {
 	return map[string]int{
 		"$JS.API.DIRECT.GET.KV_envoy_interests.$KV.envoy_interests.ses_crash_sender":           1,
@@ -119,7 +110,7 @@ func runIndexCost(t *testing.T, entry, state string, length int, age time.Durati
 		t.Fatal(err)
 	}
 	t.Cleanup(client.Close)
-	harness := newListenerDeliveryHarnessOn(t, client, session.WithSessionClock(rig.harness.sessionClock.Now))
+	harness := newListenerDeliveryHarnessAt(t, client, rig.harness.sessionClock.Now, nil)
 	heldProbes := kvwatch.WithStreamProbeInterval(backgroundReadsHeld)
 	replaceWatcher(t, harness.registry, "watcher", "interest registry", unwrappedKV, heldProbes)
 	replaceWatcher(t, harness.registry, "roleWatcher", "role claims", unwrappedKV, heldProbes)

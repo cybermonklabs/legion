@@ -1,7 +1,7 @@
 ---
 title: Dispatch platform
 parent: dispatch-server
-depends_on: [dispatch-lib, clock, contracts, dispatch-web, envoy-client, envoy-listener, weborigin, dispatch-auth, pgmigrate, dispatch-versions, architecture-check, release-engineering]
+depends_on: {dispatch-lib: build, clock: build, contracts: build, dispatch-web: runtime, envoy-client: runtime, envoy-listener: build, weborigin: build, dispatch-auth: build, pgmigrate: build, dispatch-versions: build, architecture-check: runtime, release-engineering: runtime}
 paths:
   - packages/envoy/internal/dispatch/accesslog
   - packages/envoy/internal/dispatch/processes

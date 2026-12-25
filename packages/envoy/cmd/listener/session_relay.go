@@ -19,8 +19,8 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/nats-io/nuid"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -177,7 +177,6 @@ const (
 	relayRewindSendFailed
 )
 
-// String is the word the rewind line carries for the cause.
 func (c relayRewindCause) String() string {
 	switch c {
 	case relayRewindReply:
@@ -514,7 +513,6 @@ const (
 	relayCancelBindingLost
 )
 
-// String is the word the log line carries for the reason.
 func (r relayCancelReason) String() string {
 	switch r {
 	case relayCancelNotOurs:
@@ -532,8 +530,6 @@ func (r relayCancelReason) String() string {
 	}
 }
 
-// Error is the same word as String, so a reason is usable as the cause of a cancellation
-// (context.WithCancelCause), which takes an error.
 func (r relayCancelReason) Error() string { return r.String() }
 
 func relayHandOverLines(reason relayCancelReason) (whole, failed string) {
@@ -1488,10 +1484,10 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 		callCtx, cancel := clock.WithShownTimeout(m.clk(), ctx, relayRestartCallBudget())
 		defer cancel()
 		locked := bus.WithLockHeld(callCtx)
-		filter, _, err := m.storedFilter(locked, sessionID)
-		if err != nil {
+		filter, _, read, err := m.storedFilter(locked, sessionID)
+		if err != nil || read != rebuildStored {
 			unlock()
-			return m.storedFilterFailed(run, err)
+			return m.storedFilterFailed(run, read, err)
 		}
 		start, kept, err := m.delivery.consumers.KeepListed(locked, sessionID, filter, listed)
 		if err == nil && kept {
@@ -1545,10 +1541,10 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 	callCtx, cancel := clock.WithShownTimeout(m.clk(), ctx, relayRestartCallBudget())
 	defer cancel()
 	locked := bus.WithLockHeld(callCtx)
-	filter, revision, err := m.storedFilter(locked, sessionID)
-	if err != nil {
+	filter, revision, read, err := m.storedFilter(locked, sessionID)
+	if err != nil || read != rebuildStored {
 		unlock()
-		return m.storedFilterFailed(run, err)
+		return m.storedFilterFailed(run, read, err)
 	}
 	var start bus.SessionConsumerStart
 	if run.lost != nil {
@@ -1559,16 +1555,20 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 	if start.Created || err != nil && !consumerCallAnswered(err) {
 		m.delivery.registrations.mark(sessionID)
 	}
+	var holds bool
 	var settleLost error
 	if err == nil || !consumerCallAnswered(err) {
-		settleLost = m.settleFilter(locked, sessionID, revision)
+		holds, settleLost = m.settleFilter(locked, sessionID, revision)
 	}
-	if err == nil && settleLost == nil {
+	if err == nil && settleLost == nil && !holds {
 		run.restartedAt.Store(at)
 	}
 	unlock()
 	if err == nil && settleLost != nil {
 		return bus.SessionConsumerStart{}, nil, m.connectionLost(run, "settle the session's filter", settleLost, true)
+	}
+	if err == nil && holds {
+		return bus.SessionConsumerStart{}, nil, relayRetry
 	}
 	if err == nil {
 		run.consumerName, run.consumerCreated, run.filter = start.Name, start.CreatedAt, filter
@@ -1612,13 +1612,16 @@ func relayRestartCallBudget() time.Duration {
 	return storeRequestWaitOr(sessionConsumerCallTimeout)
 }
 
-func (m *sessionRelays) storedFilter(ctx context.Context, sessionID string) ([]string, uint64, error) {
-	topics, revision, err := storedTopics(ctx, m.registry, sessionID)
+func (m *sessionRelays) storedFilter(ctx context.Context, sessionID string) ([]string, uint64, rebuildRead, error) {
+	topics, revision, read, err := m.delivery.readRebuildRow(ctx, m.registry, m.sessions, sessionID, filterAfterRestart, true)
 	if err != nil {
 		if !errors.Is(err, bus.ErrRequestLostWithConnection) {
 			m.logger.Warn("session relay could not read the session's interests; retrying", slog.String("session_id", sessionID), slog.String("error", err.Error()))
 		}
-		return nil, 0, err
+		return nil, 0, rebuildUnread, err
+	}
+	if read != rebuildStored {
+		return nil, 0, read, nil
 	}
 	if m.delivery.afterStoredRowRead != nil {
 		m.delivery.afterStoredRowRead()
@@ -1628,16 +1631,30 @@ func (m *sessionRelays) storedFilter(ctx context.Context, sessionID string) ([]s
 		if !errors.Is(err, bus.ErrRequestLostWithConnection) {
 			m.logger.Warn("session relay could not filter the session's stored interests; retrying", slog.String("session_id", sessionID), slog.String("error", err.Error()))
 		}
-		return nil, 0, err
+		return nil, 0, rebuildUnread, err
 	}
-	return filtered, revision, nil
+	return filtered, revision, rebuildStored, nil
 }
 
-func (m *sessionRelays) storedFilterFailed(run *relayRun, err error) (bus.SessionConsumerStart, *bus.SessionPull, relayOutcome) {
-	if errors.Is(err, bus.ErrRequestLostWithConnection) {
+func (m *sessionRelays) storedFilterFailed(run *relayRun, read rebuildRead, err error) (bus.SessionConsumerStart, *bus.SessionPull, relayOutcome) {
+	switch {
+	case errors.Is(err, bus.ErrRequestLostWithConnection):
 		return bus.SessionConsumerStart{}, nil, m.connectionLost(run, "read the session's interests", err, true)
+	case read == rebuildSessionGone:
+		return bus.SessionConsumerStart{}, nil, relayEnded
 	}
 	return bus.SessionConsumerStart{}, nil, relayRetry
+}
+
+func (m *sessionRelays) probedFilter(ctx context.Context, sessionID string) ([]string, error) {
+	topics, _, err := storedTopics(ctx, m.registry, sessionID)
+	if err == nil {
+		topics, err = m.delivery.storedRowFilter(ctx, m.registry, sessionID, topics)
+	}
+	if err != nil && !errors.Is(err, bus.ErrRequestLostWithConnection) {
+		m.logger.Warn("session relay stays paused: its probe could not read the session's interests", slog.String("session_id", sessionID), slog.String("error", err.Error()))
+	}
+	return topics, err
 }
 
 func (m *sessionRelays) connectionLost(run *relayRun, doing string, err error, onMain bool) relayOutcome {
@@ -1652,7 +1669,8 @@ func (m *sessionRelays) connectionLost(run *relayRun, doing string, err error, o
 // again from the newest row (fenceFilterWrite), since the restart's write may be an older row's
 // filter over the one a registration on another listener set. The correction is a filter update
 // and no second restart: the consumer the restart left keeps the position it has, which is where
-// the restart put it.
+// the restart put it. The fence's judgement of a missing row and each corrective pass read the row
+// with one reader (leaderRow).
 //
 // The caller holds the session's lock, as it does for the restart's own call, so the corrections
 // are ordered with every other consumer call this listener makes for the session, and each one
@@ -1661,24 +1679,25 @@ func (m *sessionRelays) connectionLost(run *relayRun, doing string, err error, o
 // itself leaves it. A restart whose answer did not come back is settled here too, since it may
 // have created the consumer on the filter it carried (restart, consumerCallAnswered).
 //
-// It returns the first error of a request of the fence whose connection was lost
-// (bus.ErrRequestLostWithConnection), a correction's or the fence's own read of the bucket after
-// a write, and nil for every other end: the restart then returns relayReconnected, and the relay
-// restarts once the connection is back, holding no turn and no lock while it waits, which settles
-// the filter again.
-func (m *sessionRelays) settleFilter(ctx context.Context, sessionID string, wrote uint64) error {
+// holds says the restart must start no pull: the settle found the row missing, and held over it
+// (errFilterHeld) or could not judge it (errFilterMissingUnjudged). lost is the
+// first error of a request of the fence whose connection was lost (bus.ErrRequestLostWithConnection),
+// a correction's or the fence's own read of the bucket after a write, and nil for every other end:
+// on it the restart returns relayReconnected, and the relay restarts once the connection is back,
+// holding no turn and no lock while it waits, which settles the filter again.
+func (m *sessionRelays) settleFilter(ctx context.Context, sessionID string, wrote uint64) (holds bool, lost error) {
+	leaders := m.delivery.leaderRow(m.registry, m.sessions, sessionID, filterAfterRestart)
 	restart := true
-	var lost error
-	end := m.delivery.fenceFilterWrite(ctx, m.registry, sessionID, filterAfterRestart, func() (uint64, filterWriteOutcome) {
+	end := m.delivery.fenceFilterWrite(ctx, m.registry, sessionID, filterAfterRestart, leaders, func() (uint64, filterWriteOutcome) {
 		if restart {
 			restart = false
 			return wrote, filterWriteLanded
 		}
-		revision, outcome, err := m.delivery.storedFilterStep(ctx, m.registry, sessionID, filterAfterRestart)
+		revision, outcome, err := m.delivery.storedFilterStep(ctx, m.registry, sessionID, filterAfterRestart, leaders)
 		lost = cmp.Or(lost, lostConnection(err))
 		return revision, outcome
 	})
-	return cmp.Or(lost, lostConnection(end))
+	return errors.Is(end, errFilterHeld) || errors.Is(end, errFilterMissingUnjudged), cmp.Or(lost, lostConnection(end))
 }
 
 func (m *sessionRelays) restartFailed(ctx context.Context, run *relayRun, err error) (bus.SessionConsumerStart, *bus.SessionPull, relayOutcome) {
@@ -2019,10 +2038,11 @@ func (m *sessionRelays) reserveProbeTakeover(run *relayRun, frame *relayFrame) b
 // stands (probeMismatch), the consumer's or the stored filter is no longer the one the run last
 // restarted on (relayRun.filter), the edge withholds the message, a role takeover handles it, or
 // its frame cannot be published. A read that fails without answering (probeUnknown), and a stored
-// filter that cannot be read, send nothing and pause again: the backoff, or the next
-// registration, probes again. Where its own check finds the session no longer this listener's
-// (wanted), it ends the run with relayEnded and answers the cause that decided the run's end
-// beside it (relayRun.decideEnd), relayCancelUnknown otherwise.
+// filter that cannot be read, a missing interest row among them (probedFilter), send nothing and
+// pause again: the backoff, or the next registration, probes again.
+// Where its own check finds the session no longer this listener's (wanted), it ends the run with
+// relayEnded and answers the cause that decided the run's end beside it (relayRun.decideEnd),
+// relayCancelUnknown otherwise.
 func (m *sessionRelays) probeNATS(ctx context.Context, run *relayRun, woken bool) (relayOutcome, relayCancelReason) {
 	rewind := func(cause relayRewindCause) (relayOutcome, relayCancelReason) {
 		m.logRewind(run.sessionID, cause)
@@ -2072,7 +2092,7 @@ func (m *sessionRelays) probeNATS(ctx context.Context, run *relayRun, woken bool
 	if !matches(info.Config.FilterSubject) && !slices.ContainsFunc(info.Config.FilterSubjects, matches) {
 		return rewind(filterChanged)
 	}
-	filter, _, err := m.storedFilter(locked, run.sessionID)
+	filter, err := m.probedFilter(locked, run.sessionID)
 	if err != nil {
 		return relayPaused, relayCancelUnknown
 	}
@@ -2097,6 +2117,13 @@ func (m *sessionRelays) probeNATS(ctx context.Context, run *relayRun, woken bool
 	}
 	if verdict.action != framePass {
 		return rewind(relayRewindEdgeWithheld)
+	}
+	msg, found, err := m.resolveCICopy(callCtx, run.sessionID, msg)
+	if err != nil {
+		return relayPaused, relayCancelUnknown
+	}
+	if !found {
+		return rewind(relayRewindMismatch)
 	}
 	if ctx.Err() != nil {
 		return relayEnded, relayCancelUnknown
@@ -2260,6 +2287,20 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 		case frameDrop:
 			m.endGiveBacks(sessionID, verdict)
 			m.refuse(run, streamID, msg, verdict.reason, m.acknowledgeWithheld(sessionID, streamID, msg, verdict.reason))
+			continue
+		}
+		msg, found, err := m.resolveCICopy(ctx, sessionID, msg)
+		if err != nil {
+			nakErr := msg.NakWithDelay(relayNakDelayFor(m.nakDelay, msg.Delivered))
+			if msg.Delivered <= 1 || nakErr != nil {
+				m.logger.Warn("listener could not resolve a CI copy reference; the consumer will retry it",
+					slog.String("session_id", sessionID), slog.String("subject", msg.Subject),
+					slog.Uint64("stream_seq", msg.StreamSeq), slog.Any("error", errors.Join(err, nakErr)))
+			}
+			continue
+		}
+		if !found {
+			m.acknowledgeWithheld(sessionID, streamID, msg, "ci_copy_absent")
 			continue
 		}
 		if owed == "" {
@@ -2662,6 +2703,9 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 		return
 	}
 	reply := string(bytes.TrimSpace(msg.Data))
+	countedWithheld, reason := relayAnswerOf(msg)
+	withheld := (reply == bus.RelayReplyNak || reply == bus.RelayReplyDone) &&
+		(countedWithheld || msg.Header.Get(relayHeaderWithheld) == "true")
 	var (
 		summary   relayRefusalSummary
 		isSummary bool
@@ -2688,7 +2732,7 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 	if live {
 		receipt = relayReceipt{sessionID: frame.run.sessionID, relay: frame.relay, identity: frame.identity, notice: notice}
 	} else {
-		if !isClass && !isSummary {
+		if !withheld && !isClass && !isSummary {
 			if proofToken, ok := relayTransportProofToken(token); ok {
 				m.settleProofLocked(sessionID, proofToken)
 			}
@@ -2742,16 +2786,15 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 		}
 		return
 	}
-	withheld, reason := relayAnswerOf(msg)
-	if receipt.notice && (withheld || reply != bus.RelayReplyNak) {
-		withheld, reason = true, refusalTooLarge
+	if receipt.notice && (countedWithheld || reply != bus.RelayReplyNak) {
+		countedWithheld, reason = true, refusalTooLarge
 	}
-	m.replyCountedLocked(receipt.relay, receipt.identity, reply, withheld, reason)
+	m.replyCountedLocked(receipt.relay, receipt.identity, reply, countedWithheld, reason)
 	if !live {
 		m.framesMu.Unlock()
 		return
 	}
-	if frame.proofReply != "" {
+	if !withheld && frame.proofReply != "" {
 		m.settleProofLocked(sessionID, replyLastToken(frame.proofReply))
 	}
 	frame.answered = true
@@ -2775,7 +2818,7 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 		} else {
 			takenLine = false
 		}
-		owesReceipt = !notice && frame.receipt.ID != "" && msg.Header.Get(relayHeaderWithheld) != "true"
+		owesReceipt = !notice && !withheld && frame.receipt.ID != ""
 		if owesReceipt && !frame.probed {
 			m.lines.Add()
 		}

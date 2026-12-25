@@ -42,6 +42,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/supervise/supervisetest"
+	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
@@ -1509,7 +1510,6 @@ func TestEveryKindThatPublishesToARoleEndsOnTheListenersRefusal(t *testing.T) {
 		{"a controller's notice", record.OutboxKindControllerNotice, queueControllerNotice, ""},
 		{"a controller's notice of a pod no path can read", record.OutboxKindControllerNotice, queueNoReaderControllerNotice, store.NoReaderController},
 		{"the merger's message that its pull request left the merge queue", record.OutboxKindMergeQueueRemoval, queueMergeQueueRemoval, ""},
-		{"a merge forward's ask to the merger", record.OutboxKindMergeForward, queueMergeForward, ""},
 		{"a role message", record.OutboxKindRoleMessage, queueRoleMessage, ""},
 		{"a merge-conflict notice", record.OutboxKindRoleMessage, queueConflictNotice, ""},
 		{"an update round's ask", record.OutboxKindUpdateAsk, queueUpdateAsk, ""},
@@ -1830,20 +1830,9 @@ func queueControllerNotice(t *testing.T, listener *listenerStandIn) (*outbox, in
 
 func queueMergeQueueRemoval(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
 	t.Helper()
-	runner, sup, pool, _ := mergeForwardRunnerAt(t, listener.publisher, phase.Merging, workflow.PhaseStatus(phase.Merging), record.PullRequestOpen, nil)
+	runner, sup, pool, _ := pullRequestDeliveryRunnerAt(t, listener.publisher, phase.Merging, workflow.PhaseStatus(phase.Merging))
 	merger := launchedClaim(t, sup, "LEGION-208", "LEGION-208", claim.RoleMerger)
 	enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", record.MergeQueueRemoval{Number: 86, Head: "sha-1"}, time.Now().Add(-time.Minute)))
-	return runner, noticeRowID(t, pool), notify.RoleTopicPrefix + string(merger)
-}
-
-func queueMergeForward(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
-	t.Helper()
-	asked := &record.MergeForward{Head: "sha-1", Base: "main", Role: claim.RoleMerger, Phase: phase.Merging,
-		Why: record.ConflictMergeNext, AskedAt: time.Now()}
-	runner, sup, pool, _ := mergeForwardRunnerAt(t, listener.publisher, phase.Merging, "retro", record.PullRequestOpen, asked)
-	merger := launchedClaim(t, sup, "LEGION-208", "LEGION-208", claim.RoleMerger)
-	enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", record.MergeForwardMessage{Role: claim.RoleMerger, Step: record.MergeForwardAsk,
-		Head: "sha-1", Base: "main", Phase: phase.Merging, PullRequest: 86, Why: record.ConflictMergeNext}, time.Now().Add(-time.Minute)))
 	return runner, noticeRowID(t, pool), notify.RoleTopicPrefix + string(merger)
 }
 
@@ -1887,12 +1876,12 @@ func queueConflictNotice(t *testing.T, listener *listenerStandIn) (*outbox, int6
 
 func queueConflictNoticeOn(t *testing.T, publisher outboxNotices) (*outbox, int64, string) {
 	t.Helper()
-	runner, sup, pool, _ := mergeForwardRunner(t, publisher, nil)
+	runner, sup, pool, _ := conflictNoticeRunner(t, publisher)
 	engine := workflow.New(runner.records, workflow.Config{Project: "legion", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 	tester := launchedClaim(t, sup, "LEGION-208", "LEGION-208", claim.RoleTester)
 	read := intake.PullRequestMergeability{Repo: "acme/widgets", Number: 86, Base: "main", HeadSHA: "sha-1",
 		Mergeable: record.MergeabilityConflicting, MergeState: record.MergeStateDirty,
-		Rules: &record.BaseRules{}, ReadAt: time.Now().Add(-2 * time.Minute)}
+		ReadAt: time.Now().Add(-2 * time.Minute)}
 	applyFact(t, pool, "github", "conflict-first", read, engine)
 	read.ReadAt = read.ReadAt.Add(time.Minute)
 	applyFact(t, pool, "github", "conflict-second", read, engine)
@@ -3468,7 +3457,8 @@ func TestTheControllersTerminalStatesNeverReachTheWorkflow(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	handler := &outboxFactHandler{}
-	w := &workflowRuntime{pool: pool, handlers: []intake.Handler{handler}, log: quietLogger(), failed: make(chan error, 1)}
+	logged := &testlog.Buffer{}
+	w := &workflowRuntime{pool: pool, handlers: []intake.Handler{handler}, log: slog.New(slog.NewJSONHandler(logged, nil))}
 	controller := supervise.Claim{Token: claim.ControllerToken("legion"), Project: "legion", Role: claim.RoleController, Generation: 2}
 	for _, state := range []supervise.ClaimState{supervise.StateReady, supervise.StateFailed} {
 		controller.State = state
@@ -3480,10 +3470,8 @@ func TestTheControllersTerminalStatesNeverReachTheWorkflow(t *testing.T) {
 	if got := handler.facts(); len(got) != 0 {
 		t.Fatalf("workflow facts = %#v, want none for the controller", got)
 	}
-	select {
-	case err := <-w.failed:
-		t.Fatalf("the workflow failed on the controller's terminal state: %v", err)
-	default:
+	if unapplied := jsonLines(t, logged, terminalUnappliedLine); len(unapplied) != 0 {
+		t.Fatalf("the controller's terminal states were left unapplied as workflow facts: %+v", unapplied)
 	}
 }
 
@@ -4002,24 +3990,17 @@ func (outboxActs) PrepareReview(context.Context, string, reviewObjects, reviewOr
 	return nil
 }
 
-func (a outboxActs) Remove(ctx context.Context, working workspace.Workspace, store sync.Locker, _ paneuser.Lines) error {
-	if a.remove == nil {
-		return nil
-	}
-	return a.remove(ctx, working, store)
-}
-
-func (a outboxActs) RemoveIssue(ctx context.Context, working workspace.Workspace, store sync.Locker, log paneuser.Lines) error {
+func (a outboxActs) RemoveIssue(ctx context.Context, working workspace.Workspace, store sync.Locker, _ paneuser.Lines) error {
 	copies, err := workspace.TaskCopies(working)
-	if err != nil {
+	if err != nil || a.remove == nil {
 		return err
 	}
 	for _, task := range copies {
-		if err := a.Remove(ctx, task, store, log); err != nil {
+		if err := a.remove(ctx, task, store); err != nil {
 			return err
 		}
 	}
-	return a.Remove(ctx, working, store, log)
+	return a.remove(ctx, working, store)
 }
 
 func (a outboxActs) Unprovisioned(ctx context.Context, working workspace.Workspace) (string, error) {
@@ -4073,7 +4054,6 @@ func (s *outboxClaimStore) refuse(err error) {
 	s.refused = err
 }
 
-// StampStop is the store's mark of a retired claim's stop, which no case here reads.
 func (s *outboxClaimStore) StampStop(context.Context, claim.Token, int64) (bool, error) {
 	return false, nil
 }
@@ -4247,8 +4227,7 @@ func TestAReopenedIssueStartsItsRolesAfterTheirMachinesWereEvicted(t *testing.T)
 	runner := &outbox{
 		dispatchProject: "LEGION",
 		pool:            pool, records: records, supervisor: sup, trees: trees, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
-		githubAPI: newBranchGitHub(t, nil, branchExists).url,
-		dispatch:  &outboxDispatch{issue: dispatch.Issue{Key: root.Key, Status: "todo"}}, handlers: []intake.Handler{engine, admission},
+		dispatch: &outboxDispatch{issue: dispatch.Issue{Key: root.Key, Status: "todo"}}, handlers: []intake.Handler{engine, admission},
 		now: func() time.Time { return time.Now().Add(time.Hour) }, log: quietLogger(),
 		acts: outboxActs{
 			provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
@@ -4294,10 +4273,8 @@ func TestAReopenedIssueStartsItsRolesAfterTheirMachinesWereEvicted(t *testing.T)
 		t.Fatalf("apply the todo: %v", err)
 	}
 	drainFixtureRank(t, pool, admission, runner.dispatch, engine, admission)
-	for range 2 {
-		if err := runner.RunOnce(ctx); err != nil {
-			t.Fatalf("run the re-admission effects: %v", err)
-		}
+	if err := runner.RunOnce(ctx); err != nil {
+		t.Fatalf("run the re-admission effects: %v", err)
 	}
 	restarted, held := sup.Machine(token)
 	if !held || restarted == machine {

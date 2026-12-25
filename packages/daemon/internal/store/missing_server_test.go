@@ -34,11 +34,13 @@ func (v *verdictTB) end(verdict string) {
 }
 
 func TestTestDSNFailsInCIWhenItsPostgresIsMissing(t *testing.T) {
-	for _, row := range []struct{ githubActions, want string }{
-		{"true", "fail: "},
-		{"", "skip: "},
+	for _, row := range []struct{ name, bazel, githubActions, want string }{
+		{"Bazel", "/runfiles", "", "fail: "},
+		{"GitHub Actions", "", "true", "fail: "},
+		{"plain Go", "", "", "skip: "},
 	} {
-		t.Run("GITHUB_ACTIONS="+row.githubActions, func(t *testing.T) {
+		t.Run(row.name, func(t *testing.T) {
+			t.Setenv("TEST_SRCDIR", row.bazel)
 			t.Setenv("LEGION_TEST_PG_DSN", "")
 			t.Setenv("GITHUB_ACTIONS", row.githubActions)
 			var tb verdictTB

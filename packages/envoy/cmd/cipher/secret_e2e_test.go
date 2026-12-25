@@ -337,7 +337,7 @@ func TestSecretE2EWriteWithNoBrokerIdentityIsStillServedAtOnce(t *testing.T) {
 			_, served := rig.Policy.Get().Secrets["FRESH_KEY"]
 			return served
 		}) {
-			t.Fatalf("the broker did not serve FRESH_KEY after the create's reread, %s before the test binary's deadline; want the reread a call with no proof asked for run after its answer", waitMargin)
+			t.Fatalf("the broker did not serve FRESH_KEY after the create's reread, %s before the test binary's deadline; want the reread a call with no proof asked for run after its answer", waitMargin())
 		}
 		t.Logf("the broker serves FRESH_KEY after the create's reread, with no reload")
 	})

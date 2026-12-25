@@ -15,9 +15,9 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -39,7 +39,7 @@ type crashRig struct {
 	lane         *natsgo.Conn
 	hold         atomic.Pointer[func(contracts.Envelope)]
 	storeOffsets sync.Map
-	inFlight struct {
+	inFlight     struct {
 		sync.Mutex
 		forwards map[chan struct{}]string
 	}
@@ -580,7 +580,10 @@ func (rig *crashRig) onlyRecord(role, previous string) crashRecord {
 
 func (rig *crashRig) idle(cfg listenerDeliveryHandlerConfig, role string) {
 	rig.t.Helper()
-	awaitKeptHandoversIdle(rig.t, &cfg, role)
+	testwait.Until(rig.t, "no handover of role "+role+" under way on the listener", func() (bool, bool) {
+		idle := cfg.roleKeepDrains.idle(role)
+		return idle, idle
+	})
 }
 
 func (g *roleKeepGuards) idle(role string) bool {

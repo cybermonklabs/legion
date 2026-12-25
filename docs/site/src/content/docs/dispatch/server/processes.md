@@ -225,7 +225,7 @@ What the two processes share, and what each keeps to itself:
   The [search items fill](/legion/dispatch/server/search/) (lease `search-items-fill`, `api.RunSearchItemsFill`) is leased the same way and for the same reason: it is one pass that writes the row of every searchable item stored before migration `20261201082432`'s triggers, and the record of `search_items_fill` says when it is done.
 
 - Held duties use a renewable hold, not a lease for each pass or delivery.
-  Loops without a lease do work local to their process, run steps that are safe to repeat, or use another way to claim or serialize shared work, such as the search items worker's transaction lock.
+  Loops without a lease do work local to their process, run steps that are safe to repeat, or use another way to claim or serialize shared work, such as the search items worker's transaction lock, and the file text extractor's claim of its rows of `file_text` for a minute (`api.RunFileTextExtractor`, [Backfills](/legion/dispatch/server/backfills/#backfilling-the-file-text-of-uploaded-files)).
   [Background loops](/legion/dispatch/server/background-loops/) locates the loop classes and their code owners.
   Every caller of the [lease pool](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) reserves a connection by name at boot, including callers that renew holds.
   `store.LeaseCallers.Complete` refuses startup unless the number of reservations matches the pool size.
@@ -801,6 +801,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
   The Job uses `pulumi.com/skipAwait=true`, so the apply does not wait for file processing to finish.
 
 The two-build test checks this rule (`cmd/dispatch/twobuild_*_test.go`, `go test -tags twobuild ./cmd/dispatch`, in CI `//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test`).
+See [Testing Dispatch across builds](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/compatibility-testing.md) for commands to compare builds and collect restore evidence.
 `packages/envoy/scripts/build-dispatch-build.sh` builds the previous release from its commit, and the test runs it beside this tree on one Postgres, cloned at this tree's schema, and one NATS whose notification stream the test provisions.
 It drives each build's `dispatch` command against the other build's server, reads and edits each build's stored documents and opens their document socket on the other build, passes messages both ways while it checks that the stream and consumer settings stay as they are, and races a write of each build on one issue, the previous build's committing first.
 The [document-node tests](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/twobuild_nodes_test.go) describe the removal/create orders each build pairing can run and the node statements each order must leave.
@@ -856,8 +857,8 @@ That commit is a constant of the BUILD file, `1111111111111111111111111111111111
 The receipt of a declared component names the builder `bazel`, carries `declared: true`, the runfile's path and directory and that commit, and no tree status: it reads no checkout, and the sources it was built from are the target's inputs, which Bazel's key for the target holds.
 The same pairing there reads `dispatch_current_build`, this tree's build in `build-dispatch-build.sh`'s layout, stamped with the same commit, so this tree's server again runs unstamped beside it as the same-source control.
 Only those targets write declared receipts.
-The release route uses `dispatch_twobuild_previous_test`.
-It reads the declared release build selected by `TWO_BUILDS_PREVIOUS`; without that override it uses the checked-in pin.
+`dispatch_twobuild_previous_test` uses a declared build of the checked-in previous release.
+To compare against a different release, pass `--repo_env=TWO_BUILDS_PREVIOUS=<full-commit-id>` to Bazel.
 Release N+1, which the two next-release rows boot (`nextRelease`), is declared there too: `DISPATCH_NEXT_RELEASE_BUILDS` names `dispatch_next_release_builds`, this tree's `envoy-dispatch` built offline with each set's migrations edited and each baseline that covers an edited file left out, beside the edited files and the list of those baselines, which the row compares with its own edit and its own list before it boots the binary.
 With no such variable, a native Go test run builds N+1 itself with `go build -overlay` in the checkout, leaving out the same baselines.
 The two rows that plant a migration of their own (`candidateWithLaneMigration`) are declared the same way: `DISPATCH_PLANTED_MIGRATION_BUILDS` names `dispatch_planted_migration_builds`, this tree's `envoy-dispatch` built offline with each planted file added to the store's migrations, beside the file, which the row compares with its own SQL before it runs the binary, and with no such variable the row builds it with `go build -overlay` in the checkout.
@@ -878,9 +879,10 @@ So each protection binds from the release after the one that introduces it, and 
 The release that introduced generations changed no stream setting from the release before it: the stream's subjects in that earlier release already carried a team's own topic `notifications.team.>` and its exception lane `notifications.envoy.exceptions.notifications.team.>` (both since `legion-envoy-v30.8.0`) and the listener's own lanes `notifications.envoy.kept.>` and `notifications.envoy.resume.>`, at the same `MaxAge`, `Duplicates` and `Discard`, so the two builds of that roll compiled one set of settings between them.
 What that release added is the stamp: generations 1 to 4 came with it, and generation 4 is the pinned row of the settings it shipped, generation 3's subjects with the team topic and its exception lane added.
 Generation 5 adds the listener's takeover lane `notifications.envoy.takeover.>` to generation 4's subjects at the same `MaxAge` and `Duplicates` (`streamGenerations` in `internal/bus/stream_config_test.go`).
-Generation 6 keeps generation 5's subjects, `MaxAge` and `Duplicates`, and adds the opt-in switch to interest retention with its retention durable `keep-to-max-age-g6`, whose GitHub kinds its pinned row lists (`retentionFilters` in `internal/bus/retention_durable.go`).
-Generation 7 keeps generation 6's subjects, `MaxAge` and `Duplicates`, and adds cipher's Event Streams, the GitHub kind `stream` (`GithubEventStreamsKind` in `internal/contracts/normalize.go`), to the GitHub kinds its retention durable `keep-to-max-age-g7` keeps.
-Generation 8, the generation of this build (`streamConfigGeneration` in `internal/bus/stream.go`), adds each program's GitHub API use `notifications.envoy.github_rate.>` to generation 7's subjects at the same `MaxAge` and `Duplicates`; ClickHouse's durable reads it, no listener consumer's filter takes it (`readerOwnStreamLanes`), and the retention durable `keep-to-max-age-g8` keeps it, so a start retires `keep-to-max-age-g7`.
+Generation 6 keeps generation 5's subjects, `MaxAge` and `Duplicates`, and adds the opt-in switch to interest retention with `keep-to-max-age-g6`.
+Generation 7 adds cipher's Event Streams, the GitHub kind `stream`, to the GitHub kinds its retention durable keeps.
+Generation 8 adds each program's GitHub API use `notifications.envoy.github_rate.>`; ClickHouse reads it, and the retention durable keeps it.
+Generation 9's retention durable covers every notification subject, including the GitHub continuous integration references and receipts that sessions read on their usual consumer.
 An owning build leaves a stream stamped with a higher generation than its own as it is (`keepStream`).
 A build before the stamp keeps a deployed subject that overlaps none of its own (`reconcileSubjects`), so it leaves those subjects in place whatever the stamp says.
 The document elements of version 3 are already out: the three typed blocks `requirement`, `plan_task` and `check` ship from `legion-envoy-v29.1.0`, the first release carrying the commit that added them.

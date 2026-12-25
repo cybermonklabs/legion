@@ -282,6 +282,46 @@ func TestServiceAccountBindingSettingIsRead(t *testing.T) {
 	}
 }
 
+func TestGoogleMintSourceRequiresADeployedTarget(t *testing.T) {
+	const source = "broker-source@example-project.iam.gserviceaccount.com"
+	e := validEnv()
+	e["BROKER_SERVICE_ACCOUNT_SECRETS"] = "OTHER=other-target@example-project.iam.gserviceaccount.com"
+	e["BROKER_SERVICE_ACCOUNT_MINT_SOURCES"] = "MISSING=" + source
+	if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), "MISSING has no target") {
+		t.Fatalf("config for an unbound mint source: %v; want a refusal before the broker starts", err)
+	}
+}
+
+func TestGoogleMintSourceConfiguration(t *testing.T) {
+	const source = "broker-source@example-project.iam.gserviceaccount.com"
+	const target = "target-reader@example-project.iam.gserviceaccount.com"
+	e := validEnv()
+	e["BROKER_SERVICE_ACCOUNT_SECRETS"] = "READER=" + target
+	for _, tc := range []struct {
+		setting string
+		wantErr string
+		want    string
+	}{
+		{setting: ""},
+		{setting: "READER=" + source, want: source},
+		{setting: "READER=" + target, wantErr: "its own target"},
+		{setting: "READER=service-123456789012@gcp-sa-example.iam.gserviceaccount.com", wantErr: "Google-managed service agent"},
+		{setting: "READER=" + source + " READER=" + source, wantErr: "names the secret READER twice"},
+	} {
+		e["BROKER_SERVICE_ACCOUNT_MINT_SOURCES"] = tc.setting
+		cfg, err := Load(env(e))
+		if tc.wantErr != "" {
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Errorf("Load with mint source %q = %v, want %q", tc.setting, err, tc.wantErr)
+			}
+			continue
+		}
+		if got := cfg.GoogleMintSources["READER"]; err != nil || got != tc.want {
+			t.Errorf("Load with mint source %q = %q, %v; want %q", tc.setting, got, err, tc.want)
+		}
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestKMSAppBindingSettingIsRead(t *testing.T) {
 	const version = "projects/acme/locations/us-central1/keyRings/github-apps/cryptoKeys/legion/cryptoKeyVersions/1"
@@ -1799,18 +1839,6 @@ func TestTheEnrollersSettingIsRead(t *testing.T) {
 	}
 }
 
-// TestRegistrarSettings pins BROKER_POD_REGISTRARS and BROKER_POD_REGISTRATION_AUDIENCE. Unset,
-// the broker loads with no entry and no audience, a registration route that admits nothing. Each
-// malformed entry of the list — one without exactly one "=", an account that is no ServiceAccount
-// subject (a google: one included), a namespace's default account on either side — and a pair
-// given twice are refused naming the setting and the entry, and the list is refused with no
-// cluster issuer. The audience is refused naming it and the other setting when it equals an
-// audience the broker's own BROKER_K8S_OIDC_AUDIENCE lists, the first or a later one, the token
-// exchange's or the NATS auth service's, each set beside it, and refused with no cluster issuer.
-// A registrar with two pod accounts, a pod account with two registrars and an account paired
-// with itself load as exactly those pairs beside an audience of its own, with no
-// BROKER_SERVICE_LOGINS at all: a registrar the logins do not list is not refused, since it can
-// register nothing and the boot names it instead.
 // If this test fails because it is brittle, delete it.
 func TestRegistrarSettings(t *testing.T) {
 	const (
@@ -2184,10 +2212,6 @@ func TestSessionAccountPairsRefuseABadEntry(t *testing.T) {
 	}
 }
 
-// TestPaneRegistrarsAreRead pins BROKER_PANE_REGISTRARS: unset, empty or white space only, it lists
-// no machine; its whitespace-separated accounts are read in the order given; and an account given
-// twice is listed once, since the list only says who may register. An entry of no form the broker
-// reads stops the start, naming the setting and the entry; the same list without it loads.
 func TestPaneRegistrarsAreRead(t *testing.T) {
 	for _, value := range []string{"", " \t\n "} {
 		e := validEnv()

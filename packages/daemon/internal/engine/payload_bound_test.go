@@ -9,7 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 )
 
-// A valid payload at the input bound is stored as the same bytes, without JSONB expansion.
 func TestAValidPayloadAtTheBoundIsStoredExactly(t *testing.T) {
 	t.Parallel()
 	st := storeRig(t, "")

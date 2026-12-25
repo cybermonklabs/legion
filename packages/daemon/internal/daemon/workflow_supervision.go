@@ -25,13 +25,16 @@ func (w *workflowRuntime) messageMarked(token claim.Token, mark time.Time) {
 
 func (w *workflowRuntime) terminal(c supervise.Claim, state supervise.ClaimState) {
 	ctx := pg.Worker(context.Background(), pg.ClassSupervise)
-	if err := w.applyTerminal(ctx, c, state); err != nil {
-		w.log.Error("apply supervision terminal fact", "claim", c.Token, "state", state, "error", err)
-		select {
-		case w.failed <- err:
-		default:
-		}
+	f := terminalFact(c, state)
+	if w.heldBack(f) {
+		return
 	}
+	err := w.applyLive(ctx, f, func(ctx context.Context) error { return w.applyTerminal(ctx, c, state) })
+	w.settleLive(ctx, terminalUnappliedLine, terminalFactFailedAlert, f, err)
+}
+
+func (w *workflowRuntime) terminalUnapplied(ctx context.Context, c supervise.Claim, state supervise.ClaimState, cause error) {
+	w.factUnapplied(ctx, terminalUnappliedLine, terminalFactFailedAlert, terminalFact(c, state), cause)
 }
 
 func (w *workflowRuntime) claimDurableState(c supervise.Claim, state supervise.ClaimState) {

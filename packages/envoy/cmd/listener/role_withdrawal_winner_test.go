@@ -166,7 +166,7 @@ func runRecoveryVerdicts(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		key := recoveryMessage(roleStoredFrame{frame: frame.envelope(), stored: original}).DedupeKey
+		key := bus.MsgIDKey(recoveryMessage(roleStoredFrame{frame: frame.envelope(), stored: original}))
 		cfg := rig.cfg()
 		cfg.dedupeCache.Record(key, b)
 		cfg.attemptCache.Record(key, b)

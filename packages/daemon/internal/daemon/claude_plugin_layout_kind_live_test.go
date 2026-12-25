@@ -162,9 +162,7 @@ func newLayoutCaptureRun(t *testing.T) *layoutCaptureRun {
 		t.Fatal(err)
 	}
 	t.Cleanup(r.st.Close)
-	if _, err := r.st.Migrate(r.ctx); err != nil {
-		t.Fatal(err)
-	}
+	migrateTestStore(t, r.ctx, r.storeDSN, r.st)
 	r.log = slog.New(slog.NewJSONHandler(evidenceFile(t, filepath.Join(r.dir, "daemon.log")), &slog.HandlerOptions{Level: slog.LevelDebug}))
 	r.tools = &roleProfileRun{t: t, runtime: "kubernetes", work: r.work, evidence: r.dir, host: roleProfileEnv(t, "LEGION_E2E_HOST"), bind: "0.0.0.0",
 		envoyToken: "claude-layout-" + randomSuffix(t), repo: burstableLiveRepository}

@@ -5,21 +5,17 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// This file depends only on fixtures the merge base also has, so the same bytes measure the
-// merge base's writes: emptyIndexBaseWrites holds what they measured there.
-
-// indexMarkedSend goes through the mounted HTTP handler under the same authenticated principal
-// as Dispatch's sends. It deliberately builds a fresh envelope for every HTTP operation.
 func indexMarkedSend(t *testing.T, rig *crashRig, target, role, key string) *httptest.ResponseRecorder {
 	t.Helper()
 	useDispatchPrincipal(rig.deps, testDispatchPrincipal)
@@ -31,8 +27,6 @@ func indexMarkedSend(t *testing.T, rig *crashRig, target, role, key string) *htt
 	return response
 }
 
-// publishedEnvelope is the envelope the publish route builds from body, a /v1/messages/publish
-// request, under the dedupe key it gives the request's idempotency key.
 func publishedEnvelope(t *testing.T, body string) contracts.Envelope {
 	t.Helper()
 	var request listenerwire.PublishRequest
@@ -42,7 +36,6 @@ func publishedEnvelope(t *testing.T, body string) contracts.Envelope {
 	return contracts.MessageEnvelope(listenerMessage(request.MessageBody, contracts.ExpectsReply("")), request.Topic, bus.PublishDedupePrefix+request.IdempotencyKey)
 }
 
-// withRoleTopic is body, a /v1/messages/publish request, sent to role's lane instead.
 func withRoleTopic(t *testing.T, body, role string) string {
 	t.Helper()
 	var fields map[string]any
@@ -53,8 +46,6 @@ func withRoleTopic(t *testing.T, body, role string) string {
 	return string(mustJSON(t, fields))
 }
 
-// forwardOnCoreLane publishes item on its topic through the rig's core connection and waits until
-// the listener's role lane reported the forward's outcome and finished it.
 func forwardOnCoreLane(t *testing.T, rig *crashRig, item contracts.Envelope) {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -64,26 +55,20 @@ func forwardOnCoreLane(t *testing.T, rig *crashRig, item contracts.Envelope) {
 	if err := rig.lane.FlushWithContext(ctx); err != nil {
 		t.Fatal(err)
 	}
-	testwait.Eventually(t, "the core role forward to report its outcome", func() bool {
-		logs := rig.harness.logs.String()
-		return strings.Contains(logs, `"msg":"listener role forwarded"`) || strings.Contains(logs, `"msg":"listener role forward failed"`)
+	testwait.Until(t, "the measured core role forward to report its outcome", func() (int, bool) {
+		reported := len(linesIn(rig.harness.logs.String(), "listener role forwarded", map[string]any{"event_id": item.EventID}))
+		failed := len(linesIn(rig.harness.logs.String(), "listener role forward failed", map[string]any{"event_id": item.EventID}))
+		return reported + failed, reported+failed > 0
 	})
 	if !rig.cfg().roleForwards.wait(ctx) {
 		t.Fatal("the core role forward did not finish")
 	}
 }
 
-// emptyIndexWriteReaders are the real reader entry points whose healthy writes the withdrawal
-// index must leave as they were, and emptyIndexWriteStates the frames each one reads.
 var (
 	emptyIndexWriteReaders = []string{"HTTP confirmed repeat", "HTTP cold repeat", "HTTP held echo", "Dispatch marked send", "held role forward", "kept walk", "own holder relay", "moved holder relay", "takeover copying"}
 	emptyIndexWriteStates  = []string{"prompt", "legacy late", "KeptAt"}
 )
-
-// emptyIndexWriteStreams are the streams a reader operation can store a write in: the
-// notification stream, which holds every agent, kept, cursor and takeover subject, and the
-// listener's buckets.
-var emptyIndexWriteStreams = []string{bus.Stream, "KV_envoy_roles", "KV_envoy_sessions", "KV_envoy_interests"}
 
 // emptyIndexWrites drives one healthy reader operation over a stream with no withdrawal fact and
 // returns every message it stored, counted by stream and subject. The rig's stream is its own
@@ -129,7 +114,7 @@ func emptyIndexWrites(t *testing.T, reader, state string) map[string]int {
 	}
 	switch reader {
 	case "HTTP confirmed repeat", "HTTP held echo":
-		rig.deps.confirmed.RecordStored(item.DedupeKey, holder, original.Sequence)
+		rig.deps.confirmed.RecordStored(bus.MsgIDKey(item), holder, original.Sequence)
 		rig.deps.confirmed.RecordForward(forwardRequest(item), holder, original.Sequence)
 	case "kept walk":
 		if _, err := rig.cfg().client.PublishStoredAck(ctx, bus.KeptRoleSubject(role), item, bus.KeptMsgID(item.DedupeKey, role)); err != nil {
@@ -151,14 +136,32 @@ func emptyIndexWrites(t *testing.T, reader, state string) map[string]int {
 		}
 	case "held role forward":
 		forwardOnCoreLane(t, rig, item)
+		if failed := linesIn(rig.harness.logs.String(), "listener role forward failed", map[string]any{"event_id": item.EventID}); len(failed) != 0 {
+			t.Fatalf("the healthy core role forward failed: %v", failed)
+		}
 	case "kept walk":
 		runKeptRoleDrain(ctx, rig.cfg(), role)
 		rig.idle(rig.cfg(), role)
-	case "own holder relay", "moved holder relay":
+	case "own holder relay":
 		stand := rig.relayed(holder, answerDone)
-		rig.throughHandover(stand, holder, role)
-		rig.idle(rig.cfg(), role)
+		delivered := stand.receive(t, 1)[0]
+		if delivered.item.EventID != frame.EventID {
+			t.Fatalf("the holder received event %s, want the stored event %s", delivered.item.EventID, frame.EventID)
+		}
 		awaitAcked(t, rig.consumers, holder, original.Sequence)
+		rig.idle(rig.cfg(), role)
+	case "moved holder relay":
+		rig.relayed(holder, answerDone)
+		awaitAcked(t, rig.consumers, holder, original.Sequence)
+		kept := rig.awaitStored(bus.KeptRoleSubject(role), frame.EventID, "the relay's actual kept copy")
+		testwait.Until(t, "the drain's cursor past the relay's kept copy", func() (bus.StoredKeptRoleCursor, bool) {
+			cursor, err := rig.cfg().client.ReadKeptRoleCursor(ctx, role)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return cursor, cursor.Cursor.Kept >= kept.seq && cursor.Cursor.Claiming == 0
+		})
+		rig.idle(rig.cfg(), role)
 	case "takeover copying":
 		records, err := rig.cfg().client.TakeoverRecords(ctx, role)
 		if err != nil || len(records) != 1 {
@@ -173,19 +176,24 @@ func emptyIndexWrites(t *testing.T, reader, state string) map[string]int {
 	return emptyIndexWritesSince(t, rig, before)
 }
 
-// emptyIndexWriteMarks is the last sequence of each stream there is.
 func emptyIndexWriteMarks(t *testing.T, rig *crashRig) map[string]uint64 {
 	t.Helper()
+	ctx := testwait.Context(t)
+	js, err := jetstream.New(rig.harness.client.Connection(), testnats.RequestTimeout(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	streams := js.StreamNames(ctx)
 	marks := map[string]uint64{}
-	for _, stream := range emptyIndexWriteStreams {
-		info, err := rig.harness.client.JS().StreamInfo(stream, nats.Context(testwait.Context(t)))
-		if errors.Is(err, nats.ErrStreamNotFound) {
-			continue
-		}
+	for stream := range streams.Name() {
+		info, err := rig.harness.client.JS().StreamInfo(stream, nats.Context(ctx))
 		if err != nil {
 			t.Fatal(err)
 		}
 		marks[stream] = info.State.LastSeq
+	}
+	if err := streams.Err(); err != nil {
+		t.Fatal(err)
 	}
 	return marks
 }
@@ -196,12 +204,9 @@ func emptyIndexWritesSince(t *testing.T, rig *crashRig, marks map[string]uint64)
 	t.Helper()
 	js := rig.harness.client.JS()
 	writes := map[string]int{}
-	for stream, from := range marks {
-		info, err := js.StreamInfo(stream, nats.Context(testwait.Context(t)))
-		if err != nil {
-			t.Fatal(err)
-		}
-		for seq := from + 1; seq <= info.State.LastSeq; seq++ {
+	for stream, last := range emptyIndexWriteMarks(t, rig) {
+		from := marks[stream]
+		for seq := from + 1; seq <= last; seq++ {
 			message, err := js.GetMsg(stream, seq, nats.Context(testwait.Context(t)))
 			if errors.Is(err, nats.ErrMsgNotFound) {
 				writes[stream+" (replaced)"]++

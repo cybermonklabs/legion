@@ -26,9 +26,9 @@ control_edit() {
       edit_new=$'\t\tif row, ok := stored.TaskOf(need); !ok || row.State != record.TaskDone {'
       ;;
     joined-return-both)
-      edit_file=packages/daemon/internal/workflow/attestation.go edit_function=returnAttested
-      edit_old=$'\tif len(failed) == 0 {'
-      edit_new=$'\tif len(failed) > 0 {\n\t\tfailed = s.plan.AttestedInputs(task.Task, task.Place.Position)\n\t} else {'
+      edit_file=packages/daemon/internal/core/workflow/attest.go edit_function=returnAttested
+      edit_old=$'\tfailed := failedInputs(st.s, t, t.At, entry.Entry)'
+      edit_new=$'\tfailed := failedInputs(st.s, t, t.At, entry.Entry)\n\tif len(failed) != 0 {\n\t\tfailed = attestedInputs(st.s, t, t.At)\n\t}'
       ;;
     joined-tester-new-session)
       edit_file=packages/daemon/internal/workflow/effects_start_requests.go edit_function=started
@@ -72,8 +72,8 @@ control_edit() {
       ;;
     joined-merger-start-lost)
       edit_file=packages/daemon/internal/workflow/effects_start_requests.go edit_function=started
-      edit_old=$'\tstart.StartAt = startAtOf(s)'
-      edit_new=$'\tstart.StartAt = startAtOf(s)\n\tif role == claim.RoleMerger && s.plan != nil && len(s.plan.Tasks) > 1 {\n\t\treturn nil\n\t}'
+      edit_old=$'\tstart.StartAt = startAtOf(s, role)'
+      edit_new=$'\tstart.StartAt = startAtOf(s, role)\n\tif role == claim.RoleMerger && s.plan != nil && len(s.plan.Tasks) > 1 {\n\t\treturn nil\n\t}'
       ;;
     joined-replay-state-lost)
       edit_file=packages/daemon/internal/workflow/resume.go edit_function=booted
@@ -130,6 +130,26 @@ PY
 . "$root/scripts/e2e/lib/live-daemon-proof.sh"
 require_dispatch_cli
 apply_control_edit "${TASKS_CONTROL:-}"
+proof_evidence=${TASKS_EVIDENCE_DIR:-}
+if [ "${TASKS_CONTROL:-}" = joined-first-need-only ]; then
+  evidence_parent=${proof_evidence:-${TMPDIR:-/tmp}}
+  mkdir -p "$evidence_parent"
+  proof_evidence=$(mktemp -d "$evidence_parent/legion-e2e-tasks-evidence.XXXXXXXX")
+  set +e
+fi
 (
-  live_daemon_proof 'tasks' tasks TestTasksLive "${TASKS_EVIDENCE_DIR:-}" 30m
+  set -e
+  live_daemon_proof 'tasks' tasks TestTasksLive "$proof_evidence" 30m
 )
+status=$?
+if [ "${TASKS_CONTROL:-}" != joined-first-need-only ] || [ "$status" -gt 1 ]; then
+  exit "$status"
+fi
+set -e
+if [ "$status" -ne 1 ] ||
+  ! grep -sEq '^[[:space:]]+[^:]+:[0-9]+: daemon refused the tester handoff: 409 ATTESTATION_OLD_HEAD: read head [0-9a-f]{40} does not contain input b at [0-9a-f]{40};' "$proof_evidence/proof.log"; then
+  echo "FAIL control TASKS_CONTROL=joined-first-need-only: no 409 ATTESTATION_OLD_HEAD refusal for input b; see $proof_evidence/proof.log" >&2
+  exit 1
+fi
+echo "FAIL joined-initial-ancestry: 409 ATTESTATION_OLD_HEAD for input b" >&2
+exit 1

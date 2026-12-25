@@ -71,9 +71,8 @@ func (c *indexRequestCost) start(t *testing.T, connections ...*nats.Conn) {
 	c.connections, c.active = connections, true
 }
 
-// Each PUB callback runs before its bytes cross the proxy. An answered operation and a flush
-// therefore bound the reading without a quiet interval or a server-generated marker publication.
-// Relay rows additionally await actual consumer acknowledgement floors and completed handovers.
+// The proxy callback precedes the final publication bytes, so the operation's answer and
+// these flushes bound observation without a quiet interval or a marker publication.
 func (c *indexRequestCost) counts(t *testing.T) (map[string]int, map[string]int) {
 	t.Helper()
 	for _, conn := range c.connections {

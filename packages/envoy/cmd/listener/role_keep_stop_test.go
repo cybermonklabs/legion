@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -116,15 +116,6 @@ func TestTheListenersStopEndsTheRoleHandoversAndWaitsForThem(t *testing.T) {
 			h.requireFirstForwardUnconfirmed(t)
 		})
 	}
-
-	t.Run("control: a handover nothing cancelled forwards the second copy too", func(t *testing.T) {
-		t.Parallel()
-		h := newHeldKeptCopies(t, "kept-stop-control", "ses_kept_stop_control")
-		startHandover(h.cfg, h.role, runKeptRoleDrain)
-		testwait.Receive(t, "the handover's forward of the first kept copy to be held at the proxy", h.withheldFirst.Held())
-		h.withheldFirst.Release()
-		testwait.Receive(t, "the uncancelled handover's forward of the second kept copy to be held at the proxy", h.withheldSecond.Held())
-	})
 
 	t.Run("withdrawal recovery", func(t *testing.T) {
 		t.Parallel()

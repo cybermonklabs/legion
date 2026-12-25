@@ -15,6 +15,7 @@ go_library(
         "decisions.go",
         "evaluator.go",
         "evaluator_state.go",
+        "github_readiness.go",
         "head_checks.go",
         "model.go",
         "publisher.go",
@@ -30,9 +31,9 @@ go_library(
     deps = [
         "//packages/envoy/checknames",
         "//packages/envoy/cievidence",
+        "//packages/envoy/clock",
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/buildversion",
-        "//packages/envoy/internal/clock",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/deliveryrank",
         "//packages/envoy/internal/dispatch/duty",
@@ -69,6 +70,7 @@ go_test(
         "codeowners_test.go",
         "cold_passes_test.go",
         "conflict_test.go",
+        "decisions_test.go",
         "display_repair_test.go",
         "evaluation_hook_test.go",
         "evaluator_neverread_giveway_test.go",
@@ -78,7 +80,6 @@ go_test(
         "evaluator_test.go",
         "export_test.go",
         "head_checks_test.go",
-        "held_label_files_test.go",
         "issue_key_answer_test.go",
         "journal_prune_test.go",
         "lock_waits_test.go",
@@ -113,8 +114,8 @@ go_test(
         "version_repair_test.go",
         "window_caller_test.go",
         "window_checks_outside_selection_test.go",
-        "window_ci_events_test.go",
         "window_churn_test.go",
+        "window_ci_events_test.go",
         "window_lease_test.go",
         "window_test.go",
     ],
@@ -122,11 +123,8 @@ go_test(
         "-test.skip",
         anchored(CHECK_STATES_TESTS),
     ],  # keep
-    data = glob(["testdata/**"]) + [
-        "//:.github/workflows/ci.yaml",  # keep
-        "//.github/scripts:ci-targets/gate.py",  # keep
-        "//.github/scripts:ci-targets/pr-state.sh",  # keep
-    ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/mergewindow/mergewindow_test.tsv",
+    data = glob(["testdata/**"]),
     embed = [":mergewindow"],
     services = ["postgres"],
     shards = 4,  # keep
@@ -134,8 +132,8 @@ go_test(
     deps = [
         "//packages/envoy/checknames",
         "//packages/envoy/cievidence",
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/githubrate",
-        "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/cievents",
@@ -173,6 +171,7 @@ go_test_part(
         "-test.run",
         anchored(CHECK_STATES_TESTS),
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/mergewindow/mergewindow_check_states_test.tsv",
     data = glob(["testdata/**"]) + ["//packages/contracts:check_state_contract"],
     tools = ["git"],
 )

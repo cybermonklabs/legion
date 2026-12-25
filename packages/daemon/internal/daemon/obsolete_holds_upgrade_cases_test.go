@@ -21,12 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// A held run whose entry a later entry of the same step superseded: an open step obligation of
-// the release before owes the step's role a later entry than the held run holds. The migration
-// resends no start of the stale entry and raises no obligation for it; the later obligation, its
-// table entry, its detail, its points and the subject's counter stay as they were. The controls
-// hold the same fixture with the other obligation at an earlier entry of the same step, or at a
-// later entry of another step. Neither supersedes the run's entry, so the migration resends it.
 func TestAHeldEntryALaterEntrySupersededIsNotResentThroughMigration(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -125,49 +119,6 @@ const (
 	joinedReviewerWork        = "Review the joined change."
 )
 
-// A held task stands at a joined step: the tester leads at step 2 and the reviewer runs together
-// with it at step 3 (plan_steps.together), each on its own open run and claim. The owner's
-// acceptance at step 4 runs on its own, past the group's end, with no run and no report taken: the
-// group ends before it (v_group_end, 3). The workflow core of this release walks a task's steps one
-// place at a time: its first settle ends each run at a place the task does not stand at and
-// withdraws what that run is owed (core/workflow's endOverRuns), so a member past the lead whose
-// report the join has not taken (plan_tasks.join_reported) could never report to the join. The
-// migration stops at such a member on its open run, naming the issue, the task and the member's
-// place and role, whatever the members' claims, and writes nothing:
-//   - tester_lead_failed_with_the_reviewer_unreported, reviewer_member_failed,
-//     reviewer_member_released_below_its_entry, reviewer_member_released_at_its_entry_in_another_tree,
-//     every_member_live, reviewer_member_released_at_its_entry,
-//     reviewer_member_released_above_its_entry and reviewer_member_suspended, and
-//     reviewer_member_failed_under_plan_sinks.
-//
-// Where the join took the reviewer's report, the migration reads the lead alone, and takes work
-// from it only where the hold stopped its claim: a failed claim, or one the idle rule released
-// (suspended_by released) given an entry below its run's, or its run's entry in another tree, as
-// admit's entry rule reads it (entryCovered). Where the hold stopped no claim, it releases the task
-// with no start, and the architect decides.
-//   - tester_lead_failed and tester_lead_released_below_its_entry: the tester's saved entry 3 is
-//     resent with its task, under a new obligation, and the reported reviewer stays as it was.
-//   - tester_lead_released_at_its_entry, reported_member_not_live and lead_suspended: the tester
-//     lead holds its run under a live claim, a claim the idle rule released given its run's entry in
-//     its own tree, or a claim the daemon suspended, so the migration writes no start and no
-//     obligation.
-//   - held_before_its_start: the task is held while the tester's step waits for its agent, with no
-//     run of the issue's, no claim and no report taken (seedHeldJoinedWait). The lead's step gets
-//     the core's held start (agent_wait_effect, the open start obligation
-//     <issue>/<task>/2/tester/agent-wait and its three points) and no queued start; the reviewer
-//     member, past the lead, gets no wait of its own.
-//
-// The issue's copy held for its plan's unrecorded needs (hold reason plan-sinks), a hold this
-// release no longer has, is released as a copy held for a failed claim, whatever the lead's claim:
-// the plan of one task records no needs and needs none (tester_lead_failed_under_plan_sinks,
-// reviewer_member_failed_under_plan_sinks and lead_suspended_under_plan_sinks, each as its case
-// without that hold).
-//
-// In each case the migration passes over, the task is released to running, the issue's copy stands
-// at testing, and the runs, the claims and the join's reports stay as they were. Before, the
-// migration took no stop at a member past the lead: it resent the reviewer's saved entry 5 where
-// the hold stopped the reviewer's claim, a run and an obligation the first settle ends at once; and
-// it kept the copy held for the plan's unrecorded needs and wrote no start beneath it.
 func TestAHeldJoinedGroupThroughMigration(t *testing.T) {
 	t.Parallel()
 	working, failed := joinedClaim{state: supervise.StateWorking}, joinedClaim{state: supervise.StateFailed}

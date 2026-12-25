@@ -8,14 +8,6 @@ import (
 	"testing"
 )
 
-// A file that still sets role_prompt_files, whose files once replaced the job text of Legion's
-// step roles, loads whatever the key holds: an empty map, null, a map that names a file, and a bare
-// path. Each load settles what the same file without the key settles, but for one warning that
-// names the key.
-// The file without the key loads with no warning, and a key Legion never had is still refused.
-// On Linux, inotify watches a directory named by the key and checks that the loader never opens it.
-//
-// Control: the test opens the directory itself, and the watch records that open.
 func TestLoadIgnoresRolePromptFilesWithOneWarningAndOpensNoneOfItsFiles(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()

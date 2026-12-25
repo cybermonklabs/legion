@@ -221,14 +221,14 @@ func TestAnOwnerlessControllerIsKeptWhileItsProjectStaysOwnerless(t *testing.T) 
 func TestMovedGhDirsLeavesAPodItCannotJudgeAndOneAheadOfTheDaemon(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
-	name := roleVolume(claim.SlotVolumeGH, claim.RoleTester)
+	name := roleVolume(claim.SlotVolumeGH, claim.RoleController)
 	for what, spec := range map[string]corev1.PodSpec{
 		"no gh volume of this role at all": {Volumes: []corev1.Volume{{Name: "another-volume"}}},
 		"an owner the daemon no longer serves": {Volumes: []corev1.Volume{{Name: name, VolumeSource: corev1.VolumeSource{
 			Secret: &corev1.SecretVolumeSource{Items: ghItemsFor(append([]string{"zeta"}, staticDirs...)...)},
 		}}}},
 	} {
-		if moved, ok := g.r.movedGhDirs(&corev1.Pod{Spec: spec}, claim.RoleTester); ok {
+		if moved, _, ok := g.r.movedGhDirsOfKind(&corev1.Pod{Spec: spec}, claim.RoleController); ok {
 			t.Errorf("%s: moved %q, want the pod left where it is", what, moved.String())
 		}
 	}
@@ -251,14 +251,14 @@ func TestMovedGhDirsComparesTheOwnerDirectoriesOfThePodsOwnRepository(t *testing
 		controller := g.spawn(controllerSpec(t))
 		asked = nil
 
-		if moved, ok := g.r.movedGhDirs(g.pod(issue.Sandbox.Name), claim.RoleArchitect); ok {
-			t.Errorf("the issue pod moved %q, want it left where it is: the daemon came to serve a repository of an owner it holds, not an owner", moved.String())
+		if drift := ghVolumeReasons(driftReasonsOf(t, g, g.r, issue), claim.RoleArchitect); len(drift) != 0 {
+			t.Errorf("the issue pod has GitHub drift %v after adding a repository of an owner it already holds", drift)
 		}
-		if _, ok := g.r.movedGhDirs(g.pod(controller.Sandbox.Name), claim.RoleController); ok {
-			t.Error("the controller's pod, which fetches no repository, moved though it holds every owner the daemon serves")
+		if drift := ghVolumeDrift(g, controller, claim.RoleController); len(drift) != 0 {
+			t.Errorf("the controller's pod has GitHub drift %v though it holds every owner the daemon serves", drift)
 		}
-		if want := []string{spec.Repository.String(), "/"}; !slices.Equal(asked, want) {
-			t.Errorf("the drift check asked for %q, want the issue pod's own repository and the controller's zero one %q", asked, want)
+		if want := []string{spec.Repository.String(), spec.Repository.String(), "/"}; !slices.Equal(asked, want) {
+			t.Errorf("drift checked %q, want %q: the issue repository for both Apps and no repository for the controller", asked, want)
 		}
 	})
 	t.Run("an owner the pod holds no directory of", func(t *testing.T) {
@@ -266,9 +266,9 @@ func TestMovedGhDirsComparesTheOwnerDirectoriesOfThePodsOwnRepository(t *testing
 			o.GitHubDirs = func(ghrepo.Repository, []appauth.AppRole) []string { return servedDirs }
 		}))
 		issue := g.spawn(rootSpec(t))
-		moved, ok := g.r.movedGhDirs(g.pod(issue.Sandbox.Name), claim.RoleArchitect)
-		if !ok || !strings.Contains(moved.String(), addedOwner) {
-			t.Errorf("the issue pod moved = %t, %q; want the added owner's directory named as lacking", ok, moved.String())
+		drift := ghVolumeReasons(driftReasonsOf(t, g, g.r, issue), claim.RoleArchitect)
+		if len(drift) != 1 || drift[0].Kind != runtime.DriftGhOwner || !strings.Contains(drift[0].Text, addedOwner) {
+			t.Errorf("the issue pod's GitHub drift = %v, want one draining reason for %s", drift, addedOwner)
 		}
 	})
 }

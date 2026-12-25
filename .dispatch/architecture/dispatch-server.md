@@ -1,5 +1,6 @@
 ---
 title: Dispatch server
 parent: envoy
-depends_on: []
+depends_on: {}
+paths: []
 ---

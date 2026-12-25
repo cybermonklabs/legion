@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -27,9 +28,6 @@ const askOfLiveDocument = `not exists (
 
 const restorableAsk = withdrawnAsk + ` and ` + askOfLiveDocument
 
-// WithdrawnReason is the reason recorded on an ask the close of issueKey withdrew
-// (planWithdrawal). cmd/dispatch-seed writes the same reason on an ask it places withdrawn on an
-// issue it writes closed, so a seeded withdrawal reads as a close's.
 func WithdrawnReason(issueKey string) string {
 	return fmt.Sprintf("Withdrawn by the close of %s.", issueKey)
 }
@@ -41,7 +39,7 @@ func (s *server) settleIssueBeforeClose(ctx context.Context, issueKey string) {
 	if _, open, err := issueStatus(ctx, issueKey, pooledOwnerRead(s.deps.Store.Pool)); err != nil || !open {
 		return
 	}
-	if err := s.deps.Docs.SettleIssueDocuments(ctx, issueKey); err != nil {
+	if err := s.deps.Docs.SettleIssueDocuments(store.WithoutBeforeCommit(ctx), issueKey); err != nil {
 		slog.Warn("dispatch: close an issue whose documents did not all settle first", "issue", issueKey, "error", docs.LoggedError(err))
 	}
 }
@@ -227,8 +225,8 @@ func (s *server) openRestoredRequests(ctx context.Context, tx pgx.Tx, restore re
 
 const specFormRestoreResolution = "resolved"
 
-func (s *server) recordRestoredAsksTx(ctx context.Context, ledger *docs.Ledger, issueKey string, restore restoration, actor model.Actor) ([]*model.Event, error) {
-	appended, err := s.queueRestoredAskEvents(ctx, ledger, issueOwner(issueKey), restore, actor)
+func (s *server) recordRestoredAsksTx(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, issueKey string, restore restoration, actor model.Actor) ([]*model.Event, error) {
+	appended, err := s.queueRestoredAskEvents(ctx, tx, ledger, issueOwner(issueKey), restore, actor)
 	if err != nil {
 		return nil, err
 	}
@@ -238,11 +236,15 @@ func (s *server) recordRestoredAsksTx(ctx context.Context, ledger *docs.Ledger, 
 	return appended, nil
 }
 
-func (s *server) queueRestoredAskEvents(ctx context.Context, ledger *docs.Ledger, eventOwner owner, restore restoration, actor model.Actor) ([]*model.Event, error) {
+func (s *server) queueRestoredAskEvents(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, eventOwner owner, restore restoration, actor model.Actor) ([]*model.Event, error) {
 	appended := make([]*model.Event, 0, len(restore.restored)+len(restore.leftResolved))
 	for index, restored := range restore.restored {
 		ask := restored.ask
-		changes, err := s.queueAskParts(ctx, ledger, ask, nil, restore.at, false, model.ReferenceChanges{})
+		blockHeld, err := refs.AskBlockHeld(ctx, tx, ask)
+		if err != nil {
+			return nil, err
+		}
+		changes, err := s.queueAskParts(ctx, ledger, ask, refs.AskIndexedText(ask, blockHeld), nil, restore.at, false, model.ReferenceChanges{})
 		if err != nil {
 			return nil, err
 		}

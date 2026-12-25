@@ -288,8 +288,6 @@ func finishControllerNotices(t *testing.T, pool *pgxpool.Pool) {
 	}
 }
 
-// workflow.WaitSilenceBound in place of `worker_silence_minutes` (workflow.SilenceBound).
-// The tick's silent list leaves the worker out while its quiet is under a day
 func TestSilentPhaseWorkerOfAnIssueWaitingOnAnotherIsOutOfTheTickListUnderADay(t *testing.T) {
 	t.Parallel()
 	const (

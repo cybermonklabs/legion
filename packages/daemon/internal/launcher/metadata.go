@@ -413,7 +413,6 @@ func (s *metadataServer) exchangeFailed(scopes []string, err error) {
 		return
 	}
 	if s.impersonationURL != "" {
-		// A token service may echo credential material in a failure response.
 		s.logf("launcher: metadata: could not obtain a Google service account token")
 		return
 	}

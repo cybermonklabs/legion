@@ -1,7 +1,7 @@
 ---
 title: Dispatch libraries
 parent: dispatch-server
-depends_on: [clock, weborigin, contracts]
+depends_on: {clock: build, weborigin: build, contracts: build}
 paths:
   - packages/envoy/internal/dispatch/blockwire
   - packages/envoy/internal/dispatch/itemblocks

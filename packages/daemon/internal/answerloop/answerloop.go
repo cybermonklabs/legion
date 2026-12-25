@@ -143,11 +143,7 @@ const (
 	ReasonNoPrice        Reason = Reason(answer.NoPrice)
 	ReasonUnmetered      Reason = Reason(answer.Unmetered)
 	ReasonPostRefused    Reason = "post_refused"
-	// ReasonPostNoRoute is a reply that every send met a Dispatch process serving no route for
-	// (dispatch.NoRoute), through each wait of noRouteRetryDelays: an older build of Dispatch
-	// answered every one while a release rolled out. The reply is not posted, and its question
-	// ends, holding no later question of its conversation.
-	ReasonPostNoRoute Reason = "post_no_route"
+	ReasonPostNoRoute    Reason = "post_no_route"
 )
 
 type Config struct {

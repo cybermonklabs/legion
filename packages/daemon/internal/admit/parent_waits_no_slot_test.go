@@ -315,8 +315,9 @@ func pnReturnsWhereItTakes(t *testing.T, held pnHeldStart, merged bool) {
 		if to == phase.Testing {
 			want = 1
 		}
-		if !strings.HasPrefix(work, wait.Task) || !strings.Contains(work, named) {
-			t.Fatalf("the %s's task = %q, want the held task %q followed by %q", role, work, wait.Task, named)
+		kept := withoutBranchCreation(wait.Task)
+		if !strings.HasPrefix(work, kept) || !strings.Contains(work, named) {
+			t.Fatalf("the %s's task = %q, want the held task without its branch creation, %q, followed by %q", role, work, kept, named)
 		}
 		pnBaseMergeTimes(t, "the "+string(role)+"'s task", work, want)
 	case held.start == phase.Planning || held.start == phase.Implementing:
@@ -946,13 +947,12 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		pnAsksNoForwardMerge(t, "the implementer's task after the daemon restart", resumed.Task)
 	})
 
-	t.Run("a parent whose head conflicted with its base before the wait comes back as R12 says, with no forward merge asked", func(t *testing.T) {
+	t.Run("a parent with a confirmed conflict resumes its held implementing task without a merge request", func(t *testing.T) {
 		t.Parallel()
-		pool, admission, wait := pnMovedParent(t, phase.Testing, func(t *testing.T, pool *pgxpool.Pool) {
-			pwSeedForward(t, pool, pwAsked(phase.Testing, false))
-		}, "api", tested("fail", "the empty list panics"), phase.Implementing, "the tester completed testing")
-		if left := pwForwardOf(t, pool); left != nil {
-			t.Fatalf("the merge forward of %s after the move = %+v, want it dropped", spParent, left)
+		pool, admission, wait := pnMovedParent(t, phase.Testing, pwConflicting,
+			"api", tested("fail", "the empty list panics"), phase.Implementing, "the tester completed testing")
+		if pr := bindingEndsPullRequest(t, pool, 42); pr.ConflictingHead != "head-42" {
+			t.Fatalf("confirmed conflict while the parent waits = %q, want head-42", pr.ConflictingHead)
 		}
 
 		back := pnChildDone(t, pool, admission)
@@ -965,8 +965,8 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 			t.Fatalf("the implementer's task = %q, want the held task %q naming the child that merged: %q", start.Task, wait.Task, merged)
 		}
 		pnAsksNoForwardMerge(t, "the implementer's task", start.Task)
-		if asked := pwForwardOf(t, pool); asked != nil {
-			t.Fatalf("the merge forward of %s after the return = %+v, want none asked", spParent, asked)
+		if pr := bindingEndsPullRequest(t, pool, 42); pr.ConflictingHead != "head-42" {
+			t.Fatalf("confirmed conflict after the return = %q, want head-42", pr.ConflictingHead)
 		}
 	})
 
@@ -1383,7 +1383,6 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		apply(t, pool, admission, "readmit", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
 			Status: "todo", Title: "root", Rank: "A", HandedOver: true}, pnLingering())
 
-		runBranchRows(t, pool, member)
 		if starts := startsOf(t, pool, member); len(starts) != 0 {
 			t.Fatalf("the starts of %s = %+v, want none: no role of a waiting parent is brought back", member, starts)
 		}
@@ -1447,4 +1446,11 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 			t.Fatalf("%s after the passes = %s, want it waiting still", root, got.Phase)
 		}
 	})
+}
+
+func withoutBranchCreation(task string) string {
+	lines := strings.Split(task, "\n")
+	return strings.Join(slices.DeleteFunc(lines, func(line string) bool {
+		return strings.HasPrefix(line, "Run `legion working-copy --branch ")
+	}), "\n")
 }

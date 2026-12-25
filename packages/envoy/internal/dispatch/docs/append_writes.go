@@ -164,10 +164,8 @@ func (p *PgVersioned) appendWrites(ctx context.Context, tx pgx.Tx, reads store.Q
 		version := head + int64(index) + 1
 		versions[index], contents[index], classes[index] = version, appended.Update, appended.ContentChanged
 		updateAuthors, updateActor, include := appended.Credit.take()
-		if include && (len(updateAuthors) > 0 || updateActor != nil) {
-			owed.credit(updateActor, anyPerson(updateAuthors))
-		}
 		if include {
+			owed.fold(updateActor, updateAuthors)
 			authors = append(authors, pendingAuthorsAt(updateAuthors, persistence.Version(version))...)
 		}
 		for block, actor := range appended.Credit.takeAskAuthors() {

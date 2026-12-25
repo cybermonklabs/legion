@@ -76,10 +76,6 @@ var carriers = map[workflow.EffectKind]carrier{
 		}
 		return c.flow.JudgeClose(ctx, tx, issue)
 	}},
-	workflow.EffectReadMergeState: {carry: func(c Core, ctx context.Context, _ pgx.Tx, _ string, f workflow.Effect) error {
-		c.flow.ReadMergeStateOnCommit(ctx, f.Read.Repo, int(f.Read.Number))
-		return nil
-	}},
 	workflow.EffectAwaitChildren: {carry: func(c Core, ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect) error {
 		on, err := c.owedOn(ctx, tx, subject, f.Owe.Task, f.Owe.Place)
 		if err != nil {
@@ -100,8 +96,16 @@ var carriers = map[workflow.EffectKind]carrier{
 	workflow.EffectReadForward: {carry: func(c Core, ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect) error {
 		return c.readForward(ctx, tx, subject, f.Forward)
 	}},
-	workflow.EffectJoin: {carry: func(c Core, ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect) error {
-		return c.join(ctx, tx, subject, f.Join)
+	workflow.EffectStartCarriedTask: {carry: func(c Core, ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect) error {
+		issue, err := c.issue(ctx, tx, subject)
+		if err != nil {
+			return err
+		}
+		var restart *record.WaitedStart
+		if f.RestartReason != "" {
+			restart = &record.WaitedStart{StepWaitFrom: phase.Phase(f.RestartFrom), StartMovedBack: true, StartReason: f.RestartReason}
+		}
+		return c.flow.StartCarriedTask(ctx, tx, issue, f.CarriedTask, restart)
 	}},
 	workflow.EffectTellCloseHolds: {carry: func(c Core, ctx context.Context, tx pgx.Tx, subject string, _ workflow.Effect) error {
 		issue, err := c.issue(ctx, tx, subject)
@@ -755,7 +759,7 @@ func (c Core) readInputs(ctx context.Context, tx pgx.Tx, subject string, r workf
 	if err != nil {
 		return err
 	}
-	read := record.TaskBranch{Generation: issue.Generation, Task: r.Task, Attempt: int(r.Attempt), ReadAttestations: true,
+	read := record.TaskAttestationRead{Generation: issue.Generation, Task: r.Task, Attempt: int(r.Attempt),
 		AttestationPosition: int(r.Position), AttestationEntry: r.Entry}
 	queued, err := c.store.TaskAttestationReadQueued(ctx, tx, issue.Key, read)
 	if err != nil || queued {
@@ -778,21 +782,6 @@ func (c Core) readForward(ctx context.Context, tx pgx.Tx, subject string, r work
 		return fmt.Errorf("read whether only merges of main lead to the head of task %s of %s: the plan holds no such task", r.Task, subject)
 	}
 	return c.flow.ReadForward(ctx, tx, issue, row.ID, r.From, r.To)
-}
-
-func (c Core) join(ctx context.Context, tx pgx.Tx, subject string, j workflow.Join) error {
-	issue, err := c.issue(ctx, tx, subject)
-	if err != nil {
-		return err
-	}
-	if err := c.flow.Enqueue(ctx, tx, subject, record.TaskBranch{Generation: issue.Generation, Task: j.Task, Attempt: int(j.Attempt)}); err != nil {
-		return err
-	}
-	if j.Carried {
-		return nil
-	}
-	return c.store.KeepWaitedStart(ctx, tx, issue.Key, issue.Generation, j.Task, record.WaitedStart{StepWaitFrom: phase.Phase(j.From),
-		StartMovedBack: true, StartReason: j.Reason})
 }
 
 type startsKey struct{}

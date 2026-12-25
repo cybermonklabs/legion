@@ -193,7 +193,6 @@ func owedOf(c supervise.Claim, position completionPosition, owner claim.Token) (
 	serving, entry, _ := position.claimServes(c, role, entered)
 	row := position.roleRow(role)
 	if !record.PhaseOwed(serving, issue.Generation, entry, entered, row.Completed(),
-		record.MergeForwardHolds(position.pullRequest, *issue, position.runs, at, role),
 		record.MergedInMerging(position.pullRequest, at)) {
 		return nothing, owedNone
 	}
