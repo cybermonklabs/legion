@@ -282,6 +282,7 @@ export async function writeUnderKey<T>(
           login,
           progress: uploading,
           sent: told,
+          stopSignal: signal,
         });
       } catch (error) {
         if (isKeyCommitted(error) || error instanceof AnswerNotKeptError) return null;
