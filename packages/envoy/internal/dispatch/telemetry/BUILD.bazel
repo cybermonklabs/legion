@@ -320,7 +320,7 @@ _CLICKHOUSE_SERVICE = {
     "telemetry_containers_2_test": _EXPANDED_CLICKHOUSE,
     "telemetry_containers_3_test": _EXPANDED_CLICKHOUSE,
     "telemetry_containers_7_test": _EXPANDED_CLICKHOUSE,
-    "telemetry_containers_8_test": ("clickhouse_volume_timeline", 2500),
+    "telemetry_containers_8_test": _EXPANDED_MIGRATED_CLICKHOUSE,
     "telemetry_containers_9_test": _EXPANDED_CLICKHOUSE,
     "telemetry_containers_blocked_by_edges_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_blocker_waits_test": _MIGRATED_CLICKHOUSE,
