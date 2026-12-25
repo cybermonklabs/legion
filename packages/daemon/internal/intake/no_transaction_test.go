@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -16,6 +18,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -173,6 +177,80 @@ func TestAnEventTheDaemonCannotActOnIsAcknowledgedWithNoTransaction(t *testing.T
 	defer mu.Unlock()
 	if len(asked) != 1 || asked[0] != "reviewer" {
 		t.Fatalf("the permission was read for %v, want once, for the recorded pull request's reviewer", asked)
+	}
+}
+
+func TestLiveCheckStatesPassTheHeldFactGateBeforeAnOrdinaryEvent(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	raw := migratedPool(t)
+	createWrites(t, raw)
+	pool := testpg.ForProject(raw).(*store.Pool)
+	js, stream := testJetStream(t)
+	feed := newDispatchFeed()
+	spec := consumerSpec(&lockedBuffer{})
+	spec.AckWait = testwait.Remaining(t)
+	spec.ReadDispatchEvent = feed.read
+	consumers, err := OpenConsumers(ctx, js, pool, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := dispatchConsumerName(spec.Project)
+	item, err := stream.Consumer(ctx, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const n = 5_000
+	const key = "CAPTURE-3"
+	const prefix = "notifications.dispatch.issue." + key + "."
+	fixture := readCheckStateChangedFixture(t)
+	var check map[string]any
+	if err := json.Unmarshal(fixture.CheckForm, &check); err != nil {
+		t.Fatal(err)
+	}
+	check["issue"] = key
+	var lastCheck uint64
+	for seq := 1; seq <= n; seq++ {
+		check["serial"] = seq
+		lastCheck = publish(t, js, prefix+fixture.Type, dispatchEventEnvelope(t, feed, seq, fixture.Type, check)).Sequence
+	}
+	ordinary := publish(t, js, prefix+"issue.claimed", dispatchEventEnvelope(t, feed, n+1, "issue.claimed", map[string]any{
+		"claim": map[string]any{"actor": map[string]string{"kind": "session", "id": "ses-1"}},
+	}))
+	gate, err := pool.FactGate(ctx, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gate()
+	started := time.Now()
+	runConsumers(t, consumers, writeHandler("applied", nil))
+
+	testwait.Eventually(t, "an event queues for the held fact gate", func() bool { return pool.FactGateWaiting() > 0 })
+	info, err := item.Info(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	through := info.AckFloor.Stream
+	t.Logf("while the fact gate was held, the durable acknowledged through %d/%d check deliveries in %s",
+		through, lastCheck, time.Since(started))
+	if through != lastCheck || info.Delivered.Stream != ordinary.Sequence {
+		t.Fatalf("ack floor %d and delivery %d, want all %d check states acknowledged and only the ordinary fact waiting at %d",
+			through, info.Delivered.Stream, lastCheck, ordinary.Sequence)
+	}
+	if got := processedEvents(t, raw); got != 0 {
+		t.Fatalf("%d processed events with the fact gate held, want none", got)
+	}
+	if got, want := feed.reads(), []feedRead{{key, n + 1}}; !slices.Equal(got, want) {
+		t.Fatalf("Dispatch read-backs %v, want only the ordinary fact %v", got, want)
+	}
+	released := time.Now()
+	gate()
+	assertAcknowledgedThrough(t, stream, name, ordinary)
+	t.Logf("the ordinary fact applied in %s after the gate was released (%s including the 5,000 queued check states)",
+		time.Since(released), time.Since(started))
+	if got, writes := processedEvents(t, raw), writeCount(t, raw); got != 1 || writes != 1 {
+		t.Fatalf("%d processed events and %d handler writes, want exactly one of each for the ordinary fact", got, writes)
 	}
 }
 
