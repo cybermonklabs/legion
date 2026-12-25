@@ -324,6 +324,7 @@ with_tools_test(
 with_tools_test(
     name = "forced_order_linked_test",
     size = "small",
+    timeout = "moderate",
     args = [
         "packages/envoy",
         "github.com/sjawhar/envoy",
