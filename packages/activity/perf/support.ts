@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readdirSync, readFileSync, readlinkSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -14,6 +15,55 @@ export const caller = "fixture-caller:opaque_17";
 export const revision = "fixture-preview-revision-17";
 const listeningPrefix = "Activity listening at ";
 const writerStartMs = 5_000;
+
+/** Listening TCP sockets held by a process and its descendants, read from /proc. */
+export function listeningSockets(root: number): number {
+  const children = new Map<number, number[]>();
+  for (const name of readdirSync("/proc")) {
+    if (!/^\d+$/.test(name)) continue;
+    let stat: string;
+    try {
+      stat = readFileSync(`/proc/${name}/stat`, "utf8");
+    } catch {
+      continue;
+    }
+    // The fields after the command name: state, then the parent's process ID.
+    const parent = Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[1]);
+    children.set(parent, [...(children.get(parent) ?? []), Number(name)]);
+  }
+  const tree = [root];
+  for (let i = 0; i < tree.length; i++) tree.push(...(children.get(tree[i] ?? -1) ?? []));
+  const sockets = new Set<string>();
+  for (const pid of tree) {
+    let descriptors: string[] = [];
+    try {
+      descriptors = readdirSync(`/proc/${pid}/fd`);
+    } catch {
+      continue;
+    }
+    for (const descriptor of descriptors) {
+      try {
+        const inode = /^socket:\[(\d+)\]$/.exec(readlinkSync(`/proc/${pid}/fd/${descriptor}`))?.[1];
+        if (inode) sockets.add(inode);
+      } catch {}
+    }
+  }
+  let count = 0;
+  for (const table of ["/proc/net/tcp", "/proc/net/tcp6"]) {
+    let text = "";
+    try {
+      text = readFileSync(table, "utf8");
+    } catch {
+      continue;
+    }
+    for (const line of text.split("\n").slice(1)) {
+      const fields = line.trim().split(/\s+/);
+      // State 0A is LISTEN; field 10 is the socket's inode.
+      if (fields[3] === "0A" && sockets.has(fields[9] ?? "")) count++;
+    }
+  }
+  return count;
+}
 
 export interface Fixture {
   dbPath: string;
@@ -163,6 +213,14 @@ export async function withServer<T>(
       );
       console.log(
         `Writer in refresh mode: first store request ${storeRequests[0]} ${(performance.now() - started).toFixed(0)} ms after the server start`
+      );
+      // A child that starts another server listens without printing anything first, so count the
+      // sockets, not only the lines.
+      const sockets = listeningSockets(server.pid);
+      assert.equal(
+        sockets,
+        1,
+        `Expected one listening socket in the service's processes, got ${sockets}`
       );
       result = await use(base);
     } finally {

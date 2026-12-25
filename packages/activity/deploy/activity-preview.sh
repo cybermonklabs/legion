@@ -28,9 +28,14 @@ validate_release() {
         fail "Release $revision needs an executable activity-server and web/index.html."
 }
 
+# The release must hold exactly the regular files its manifest names, with their checksums, and
+# no link or other kind of file.
 verify_checksums() {
     local release="$state/releases/$1"
     [[ -f $release/SHA256SUMS && ! -L $release/SHA256SUMS ]] || fail "Release $1 has no SHA256SUMS manifest."
+    if [[ -n $(find "$release" -mindepth 1 ! -type f ! -type d -print -quit) ]]; then
+        fail "Release $1 holds a link or a special file."
+    fi
     if ! (
         cd -- "$release" &&
             find . -type f ! -path ./SHA256SUMS -print0 | LC_ALL=C sort -z | xargs -0 sha256sum
@@ -41,14 +46,28 @@ verify_checksums() {
 
 # The read model directory, its SQLite temporary directory, and the link from it to the git
 # mirrors, which stay on persistent disk because a new clone is slow and the mirrors are small.
-# The umask above makes each new directory private.
+# The umask above makes each new directory private. Any account can create names in /dev/shm,
+# so a directory that others could write, or a database name that is not this account's regular
+# file, is refused rather than repaired.
 prepare_directories() {
+    local mode name
     mkdir -p -- "$memory" "$state/change-effect-mirrors"
     [[ -d $memory && ! -L $memory && -O $memory ]] ||
         fail "The read model directory $memory must be a directory this account owns, not a link."
-    chmod 0700 -- "$memory"
+    mode=$(stat -c %a -- "$memory")
+    (( (8#$mode & 8#022) == 0 )) ||
+        fail "Other accounts could write $memory (mode $mode). Remove it; the service builds it again."
+    # A leading zero also clears a set-group-ID bit inherited from the parent directory.
+    chmod 00700 -- "$memory"
+    for name in read-model.sqlite read-model.sqlite-wal read-model.sqlite-shm read-model.sqlite-journal; do
+        if [[ -e $memory/$name || -L $memory/$name ]]; then
+            [[ -f $memory/$name && ! -L $memory/$name && -O $memory/$name ]] ||
+                fail "$memory/$name must be a regular file this account owns."
+        fi
+    done
     mkdir -p -- "$memory/tmp"
-    [[ -d $memory/tmp && ! -L $memory/tmp ]] || fail "$memory/tmp must be a directory, not a link."
+    [[ -d $memory/tmp && ! -L $memory/tmp && -O $memory/tmp ]] ||
+        fail "$memory/tmp must be a directory this account owns, not a link."
     local link="$memory/change-effect-mirrors"
     if [[ -e $link && ! -L $link ]]; then
         fail "$link must be the link to $state/change-effect-mirrors."
@@ -118,6 +137,8 @@ finish() {
     if [[ $pending == yes ]]; then
         if [[ -n $old ]]; then
             printf 'Activation failed. Restoring %s.\n' "$old" >&2
+            # The failed start can have used up the unit's start limit; clear it so the restart runs.
+            systemctl --user reset-failed "$unit" 2>/dev/null || true
             if ! discard_candidate || ! restart_and_probe "$old"; then
                 printf 'Could not verify restoration of %s. Inspect %s and the service journal.\n' "$old" "$unit" >&2
             fi
@@ -132,17 +153,27 @@ finish() {
 
 # Run the private token source and replace the token file in one rename. Change effect reads the
 # file at each git call, so a new token takes effect without a restart. The token never reaches
-# this script's output.
+# this script's output: a source message that holds it is dropped.
 refresh_git_token() {
-    local file=${ACTIVITY_GIT_TOKEN_FILE:-} source=${ACTIVITY_GIT_TOKEN_COMMAND:-} token next
+    local file=${ACTIVITY_GIT_TOKEN_FILE:-} source=${ACTIVITY_GIT_TOKEN_COMMAND:-} token next messages
     [[ $file == /* && $source == /* && -x $source ]] ||
         fail 'Set ACTIVITY_GIT_TOKEN_FILE and ACTIVITY_GIT_TOKEN_COMMAND (an executable) to absolute paths.'
     mkdir -p -- "$(dirname -- "$file")"
-    token=$("$source") || fail "The git token source failed. $file keeps its last token."
-    [[ $token =~ ^[^[:space:]]+$ ]] ||
+    messages=$(mktemp -- "$file.messages.XXXXXX")
+    if ! token=$("$source" 2> "$messages"); then
+        cat -- "$messages" >&2
+        rm -f -- "$messages"
+        fail "The git token source failed. $file keeps its last token."
+    fi
+    if [[ ! $token =~ ^[^[:space:]]+$ ]]; then
+        rm -f -- "$messages"
         fail "The git token source did not print exactly one token. $file keeps its last token."
+    fi
+    grep -vF -- "$token" "$messages" >&2 || true
+    rm -f -- "$messages"
     next=$(mktemp -- "$file.XXXXXX")
-    if ! { printf '%s\n' "$token" > "$next" && mv -f -- "$next" "$file"; }; then
+    # -T refuses to move the token into a directory that the name points to.
+    if ! { printf '%s\n' "$token" > "$next" && mv -Tf -- "$next" "$file"; }; then
         rm -f -- "$next"
         fail "Could not replace $file."
     fi
@@ -164,6 +195,7 @@ case "${1:-}" in
         fi
         [[ -n $revision ]] || fail 'No verified preview release is installed.'
         validate_release "$revision"
+        verify_checksums "$revision"
         prepare_directories
         cd -P -- "$state/releases/$revision"
         # Keep assets and the executable on the same release even if current changes.
@@ -187,10 +219,6 @@ else
 fi
 validate_release "$next"
 verify_checksums "$next"
-if [[ -n $old && $old != "$next" ]]; then
-    validate_release "$old"
-    verify_checksums "$old"
-fi
 
 scratch=$(mktemp -d -- "$state/.activation.XXXXXXXX")
 pending=no

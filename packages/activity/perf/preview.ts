@@ -13,6 +13,8 @@ import {
 } from "./support";
 
 const timelineBudgetMs = 300;
+// Reads over the budget, asserted after every other check has run.
+const slowReads: string[] = [];
 const networkTimeoutMs = 2_000;
 
 async function request(url: URL, identity?: string) {
@@ -51,12 +53,8 @@ async function readTimeline(
   const { response, body, elapsed } = await request(url, caller);
   const text = body.toString();
   assert.equal(response.status, 200, `${url.href}: ${text.slice(0, 500)}`);
-  if (scenario === "indexed") {
-    assert.ok(
-      elapsed <= timelineBudgetMs,
-      `GET ${url.href}: ${elapsed.toFixed(1)} ms exceeds ${timelineBudgetMs} ms`
-    );
-  }
+  if (scenario === "indexed" && elapsed > timelineBudgetMs)
+    slowReads.push(`GET ${url.href}: ${elapsed.toFixed(1)} ms exceeds ${timelineBudgetMs} ms`);
   return timelineSchema.parse(JSON.parse(text));
 }
 
@@ -68,54 +66,36 @@ async function assertDenied(base: URL, path: string) {
 }
 
 async function verifyAssets(base: URL, artifact: string) {
+  const web = join(artifact, "web");
   const { response, body } = await request(new URL("/timeline", base), caller);
   assert.equal(response.status, 200);
   assert.match(response.headers.get("content-type") ?? "", /^text\/html\b/i);
-  const html = body.toString();
-  assert.equal(html, await Bun.file(join(artifact, "web", "index.html")).text());
-  const scripts: string[] = [];
-  const styles: string[] = [];
-  await new HTMLRewriter()
-    .on("script[src]", {
-      element(element) {
-        const source = element.getAttribute("src");
-        assert.ok(source, "The script reference must not be empty.");
-        scripts.push(source);
-      },
-    })
-    .on('link[rel="stylesheet"][href]', {
-      element(element) {
-        const source = element.getAttribute("href");
-        assert.ok(source, "The stylesheet reference must not be empty.");
-        styles.push(source);
-      },
-    })
-    .transform(new Response(html))
-    .text();
-  for (const [paths, mime] of [
-    [scripts, /javascript\b/i],
-    [styles, /^text\/css\b/i],
-  ] as const) {
-    assert.ok(paths.length > 0, `The built HTML references no ${mime} assets`);
-    for (const path of paths) {
-      const url = new URL(path, base);
-      assert.equal(url.origin, base.origin, path);
-      const { response: asset, body: bytes } = await request(url, caller);
-      assert.equal(asset.status, 200, path);
-      assert.match(asset.headers.get("content-type") ?? "", mime, path);
-      assert.ok(
-        bytes.equals(
-          Buffer.from(await Bun.file(join(artifact, "web", url.pathname)).arrayBuffer())
-        ),
-        `${path} does not match the built asset`
-      );
-      await assertDenied(base, url.pathname);
-    }
-  }
+  assert.equal(body.toString(), await Bun.file(join(web, "index.html")).text());
   await assertDenied(base, "/timeline");
-  console.log(
-    `Identity and bytes verified for the HTML and ${scripts.length} script / ${styles.length} stylesheet entries`
+  // Every file the artifact ships, the lazily loaded chunks included, is served with its bytes
+  // to a caller and refused without one.
+  const files = [...new Bun.Glob("**/*").scanSync({ cwd: web, onlyFiles: true })]
+    .filter((path) => path !== "index.html")
+    .sort();
+  assert.ok(
+    files.some((path) => path.endsWith(".js")) && files.some((path) => path.endsWith(".css")),
+    "The artifact ships no JavaScript or no CSS"
   );
+  for (const path of files) {
+    const url = new URL(`/${path}`, base);
+    const { response: asset, body: bytes } = await request(url, caller);
+    assert.equal(asset.status, 200, path);
+    if (path.endsWith(".js"))
+      assert.match(asset.headers.get("content-type") ?? "", /javascript\b/i, path);
+    if (path.endsWith(".css"))
+      assert.match(asset.headers.get("content-type") ?? "", /^text\/css\b/i, path);
+    assert.ok(
+      bytes.equals(Buffer.from(await Bun.file(join(web, path)).arrayBuffer())),
+      `${path} does not match the built file`
+    );
+    await assertDenied(base, url.pathname);
+  }
+  console.log(`Identity and bytes verified for the HTML and ${files.length} other built files`);
 }
 
 const artifact = artifactDirectory();
@@ -160,3 +140,4 @@ await withFixture(async (fixture) => {
     await verifyAssets(base, artifact);
   });
 });
+assert.deepEqual(slowReads, [], "Timeline reads over the budget");

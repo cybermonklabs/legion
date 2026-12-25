@@ -20,10 +20,20 @@ cat > "$tmp/bin/systemctl" <<'EOF'
 set -euo pipefail
 [[ $# == 3 && $1 == --user && $3 == legion-activity-preview.service ]]
 case "$2" in
+    reset-failed) rm -f -- "$FIXTURE_STATE/.start-limit" ;;
     restart)
+        # systemd refuses a start after the unit hit its start limit, until reset-failed.
+        if [[ -e $FIXTURE_STATE/.start-limit ]]; then
+            : > "$FIXTURE_STATE/running"
+            printf 'start-limit-hit\n' >&2
+            exit 1
+        fi
         env ACTIVITY_REVISION=wrong ACTIVITY_WEB_DIST=wrong ACTIVITY_DB_PATH=wrong \
             ACTIVITY_DISCOVERY_DB=wrong ACTIVITY_PORT=wrong SQLITE_TMPDIR=wrong \
             bash "$FIXTURE_STATE/activity-preview.sh" serve > "$FIXTURE_STATE/running"
+        if [[ ${FIXTURE_START_LIMIT:-} == 1 ]]; then
+            : > "$FIXTURE_STATE/.start-limit"
+        fi
         if [[ ${FIXTURE_INTERRUPT:-} == 1 ]]; then
             kill -KILL "$PPID"
         fi
@@ -227,6 +237,11 @@ case ${FIXTURE_TOKEN_MODE:-good} in
     fail) printf 'fixture-token-ignored\n'; exit 3 ;;
     empty) printf '\n' ;;
     lines) printf 'fixture-token-a\nfixture-token-b\n' ;;
+    noisy)
+        printf 'fixture-token-%s\n' "$FIXTURE_TOKEN_VALUE" >&2
+        printf 'a line for the journal\n' >&2
+        printf 'fixture-token-%s\n' "$FIXTURE_TOKEN_VALUE"
+        ;;
 esac
 EOF
 chmod 0755 "$source_command"
@@ -250,4 +265,73 @@ for mode in fail empty lines; do
     [[ $(cat -- "$token_file") == fixture-token-2 ]]
 done
 [[ -z $(find "$state/secrets" -mindepth 1 ! -name git-token) ]]
+# A source that also writes the token to its error output must not leak it through the launcher.
+refresh FIXTURE_TOKEN_MODE=noisy FIXTURE_TOKEN_VALUE=3 > "$tmp/refresh.out" 2>&1
+[[ $(cat -- "$token_file") == fixture-token-3 ]]
+if grep -q fixture-token "$tmp/refresh.out" || ! grep -q 'a line for the journal' "$tmp/refresh.out"; then
+    printf 'FAIL: the refresh leaked the token or dropped the source messages\n' >&2
+    exit 1
+fi
+# A token path that is a link to a directory is replaced by the token file; the token never
+# moves into the directory.
+mkdir "$tmp/token-directory"
+rm -f -- "$token_file"
+ln -s -- "$tmp/token-directory" "$token_file"
+refresh FIXTURE_TOKEN_VALUE=4 > /dev/null 2>&1
+[[ -f $token_file && ! -L $token_file && $(cat -- "$token_file") == fixture-token-4 ]]
+[[ -z $(find "$tmp/token-directory" -mindepth 1) ]]
+rm -f -- "$token_file"
+
+# After a failed activation, the unit may have hit its start limit. Restoring the verified
+# release must still work.
+current_before=$(cat -- "$state/current")
+if FIXTURE_START_LIMIT=1 run activate "$bad" 2>/dev/null; then
+    printf 'FAIL: accepted the wrong running revision\n' >&2
+    exit 1
+fi
+[[ $(cat -- "$state/current") == "$current_before" ]]
+active=$(head -1 "$state/current")
+if ! expect_running "$active"; then
+    printf 'FAIL: a failed activation left the verified release down after the start limit\n' >&2
+    exit 1
+fi
+fixture systemctl --user reset-failed legion-activity-preview.service
+
+# A changed executable of the active release must not start. Rollback still reaches the
+# verified previous release.
+previous=$(sed -n 2p "$state/current")
+cp -- "$state/releases/$active/activity-server" "$tmp/server.saved"
+chmod u+w -- "$state/releases/$active/activity-server"
+printf '# changed\n' >> "$state/releases/$active/activity-server"
+if fixture systemctl --user restart legion-activity-preview.service 2>/dev/null &&
+    expect_running "$active"; then
+    printf 'FAIL: started a changed executable\n' >&2
+    exit 1
+fi
+run rollback 2>/dev/null
+expect_current "$previous" "$active"
+cp -- "$tmp/server.saved" "$state/releases/$active/activity-server"
+
+# A link inside a release is refused before the service restarts.
+ln -s -- /etc/passwd "$state/releases/$active/web/linked"
+if run activate "$active" 2>/dev/null; then
+    printf 'FAIL: activated a release that holds a link\n' >&2
+    exit 1
+fi
+expect_current "$previous" "$active"
+rm -- "$state/releases/$active/web/linked"
+
+# A database path planted as a link, or a memory directory that others could write, is refused.
+ln -s -- "$tmp/elsewhere" "$memory/read-model.sqlite-wal"
+if fixture bash "$state/activity-preview.sh" serve > /dev/null 2>&1; then
+    printf 'FAIL: served with a read-model file that is a link\n' >&2
+    exit 1
+fi
+rm -- "$memory/read-model.sqlite-wal"
+chmod 0777 -- "$memory"
+if fixture bash "$state/activity-preview.sh" serve > /dev/null 2>&1; then
+    printf 'FAIL: served from a read-model directory that other accounts could write\n' >&2
+    exit 1
+fi
+chmod 0700 -- "$memory"
 printf 'PASS: verified releases survive interruption, checksum mismatch and failed activation; rollback preserved the read model, the candidates and the mirrors; the git token refresh keeps the last good token\n'

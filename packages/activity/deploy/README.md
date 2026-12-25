@@ -1,6 +1,6 @@
 # Activity branch preview
 
-The preview runs a built artifact of one pushed commit as a systemd user service on one host. The service listens on `127.0.0.1:8790` only. Tailscale Serve is the only remote entry point: it publishes the port on the private network and sets `Tailscale-User-Login` to the caller's login, which replaces any value the caller sent. The service refuses a request without that header (`401 identity_required`). Do not forward port `8790` in any other way, including to containers or through a TCP proxy, because any process that reaches the port can send the header.
+The preview runs a built artifact of one pushed commit as a systemd user service on one host. The service listens on `127.0.0.1:8790` only. Tailscale Serve is the only remote entry point: it publishes the port on the private network and sets `Tailscale-User-Login` to the caller's login, which replaces any value the caller sent. The service refuses a request without that header (`401 identity_required`). Any process on the host that reaches `127.0.0.1:8790` can send the header with any login, so run the preview only on a host whose other accounts and processes are trusted, and do not forward port `8790` in any other way, including to containers or through a TCP proxy.
 
 ## Layout
 
@@ -10,23 +10,23 @@ The preview runs a built artifact of one pushed commit as a systemd user service
 | `/dev/shm/legion-activity-preview` | `read-model.sqlite` and its WAL, `tmp/` (SQLite temporary files), and a link `change-effect-mirrors` to `$state/change-effect-mirrors` | memory: kept by a restart and a rollback, lost by a reboot |
 | `$config` = `${XDG_CONFIG_HOME:-$HOME/.config}/legion-activity-preview` (systemd `%E`) | `preview.env`, the private settings, mode `0600` | persistent disk, never in a repository |
 
-The read model is in memory because a read of pages that are not in memory took 8-20 s against the 4 s request deadline. The slice `legion-activity-preview.slice` forbids swap for the service, so the kernel cannot move those pages to disk. After a reboot the directory is empty: the writer builds the read model again while `/healthz` reports `warming`. The launcher refuses a memory directory that is a link or that another account owns, because any account can create names in `/dev/shm`. Keep the host's systemd lingering on for this account: logind removes an account's `/dev/shm` files when its last session ends without lingering.
+The read model is in memory because a read of pages that are not in memory took 8-20 s against the 4 s request deadline. The slice `legion-activity-preview.slice` forbids swap for the service, so the kernel cannot move those pages to disk. After a reboot the directory is empty and the writer builds the read model again. The launcher refuses a memory directory that is a link, that another account owns or that other accounts could write, and a database file that is a link, because any account can create names in `/dev/shm`. Keep the host's systemd lingering on for this account: logind removes an account's `/dev/shm` files when its last session ends without lingering.
 
 Measured on the preview host on 2026-12-25 with production data, the Timeline and Ask head, and the default 192-hour window:
 
 - memory directory at rest: 2.75 GB (the read model; its write-ahead log is empty after a publish).
 - slice memory: 9.55 GB peak during the first build (the service, the writer, three read workers and the memory directory, with the write-ahead log at 2.6 GB before the commit); 5.6 GB at rest. The slice sets no memory limit, only no swap, so size the host for at least 10 GB free for it.
-- read model build after a reboot (empty memory directory to the first published generation): 14 min 52 s at a host load of about 1,000; the publish transaction took 61 s. Until then `/healthz` says `warming` with the build's stage, and the page says the same in plain words.
+- read model build after a reboot (empty memory directory to the first published generation): 14 min 52 s at a host load of about 1,000; the publish transaction took 61 s. On heads that carry the first-build warming state, `/healthz` says `warming` with the build's stage until then, and the page says the same in plain words.
 
 ## Private settings
 
 `$config/preview.env` holds `NAME=value` lines for systemd, not a shell script. It names the store address and identity, the model gateway and its identity audience, the scope names Ask refuses, the change-effect cases, the git token file and its source, the fleet contexts, and `PATH`. Do not set `ACTIVITY_PORT`, `ACTIVITY_REVISION`, `ACTIVITY_WEB_DIST`, `ACTIVITY_DB_PATH`, `ACTIVITY_DISCOVERY_DB` or `SQLITE_TMPDIR`: the launcher sets them. Change effect needs git 2.44 or later on `PATH`.
 
-`ACTIVITY_GIT_TOKEN_COMMAND` names a private executable that prints one token that can read the mirrored repositories. The timer `legion-activity-git-token.timer` runs `activity-preview.sh refresh-git-token` every 30 minutes. That command writes the token to `ACTIVITY_GIT_TOKEN_FILE` in one rename and keeps the last token when the source fails. Change effect reads the file at each git call, so a new token needs no restart.
+`ACTIVITY_GIT_TOKEN_COMMAND` names a private executable that prints one token that can read the mirrored repositories. The timer `legion-activity-git-token.timer` runs `activity-preview.sh refresh-git-token` every 30 minutes. That command writes the token to `ACTIVITY_GIT_TOKEN_FILE` in one rename and keeps the last token when the source fails. Change effect, where the deployed head has it, reads the file at each git call, so a new token needs no restart. A source message that holds the token is dropped from the log.
 
 ## Stage a commit
 
-From a Legion checkout, stage a full commit hash. The commit must be on the branch you name on `origin`, at its tip or older (the default branch is the integration branch). The script builds `//packages/activity:preview` from `git archive` of that commit, so local edits never reach the artifact. It saves the commit in `REVISION` and the file checksums in `SHA256SUMS`, and it refuses a saved release whose files changed.
+From a Legion checkout, stage a full commit hash. The commit must be on the branch you name on `origin`, at its tip or older (the default branch is the integration branch). The script builds `//packages/activity:preview` from `git archive` of that commit and checks that the extracted files equal the commit's tree, so local edits, replacement objects and local archive attributes never reach the artifact. It saves the commit in `REVISION` and the file checksums in `SHA256SUMS`. It refuses a saved release with a changed, missing or extra file, or a link.
 
 ```bash
 revision=$(bash packages/activity/stage-preview.sh "$commit")
@@ -45,30 +45,30 @@ release="$state/releases/$revision"
     mkdir -p "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user" &&
     install -m 0644 "$release"/legion-activity-*.{service,slice,timer} \
         "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/" &&
-    systemctl --user daemon-reload
-bash "$state/activity-preview.sh" activate "$revision"
-systemctl --user enable legion-activity-preview.service legion-activity-git-token.timer
+    systemctl --user daemon-reload &&
+    bash "$state/activity-preview.sh" activate "$revision" &&
+    systemctl --user enable legion-activity-preview.service legion-activity-git-token.timer
 ```
 
-`activate` checks the release's checksums, restarts the service on it, and checks that `/api/preview` reports the commit and the probe caller and that a request without identity gets `401`. Only then does one rename record the new active and previous commits in `$state/current`. A failed activation restarts the last verified release. If an activation stops part way, a restart of the service selects the last verified release.
+`activate` checks the release's checksums and that it holds no other file and no link, restarts the service on it, and checks that `/api/preview` reports the commit and the probe caller and that a request without identity gets `401`. Only then does one rename record the new active and previous commits in `$state/current`. A failed activation clears the unit's start limit and restarts the last verified release. If an activation stops part way, a restart of the service selects the last verified release. The service checks the release's checksums again at each start and refuses to run a changed file.
 
 ## Check, restart and roll back
 
 ```bash
 curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8790/api/preview   # 401
 curl -s -H 'Tailscale-User-Login: activity-preview-probe@localhost' http://127.0.0.1:8790/api/preview
-curl -s http://127.0.0.1:8790/healthz
+curl -s http://127.0.0.1:8790/healthz   # on heads with the read pool
 systemctl --user restart legion-activity-preview.service
 bash "$state/activity-preview.sh" rollback
 bash "$state/activity-preview.sh" activate "$revision"
 ```
 
-A restart and a rollback change only the artifact. The read model, the candidates, the decisions and the mirrors stay where they are. A rollback does not undo a read-model migration that the newer release applied.
+A restart and a rollback change only the artifact. The read model, the candidates, the decisions and the mirrors stay where they are. A rollback does not undo a migration that the newer release applied. To roll back past a read-model migration, stop the service and remove `/dev/shm/legion-activity-preview/read-model.sqlite*` after the rollback; the writer builds it again. `rollback` works also when the active release no longer matches its checksums.
 
 The first useful paint of the Timeline, from `packages/activity` with `agent-browser` on `PATH`:
 
 ```bash
-bun perf/hosted.ts http://127.0.0.1:8790 "$revision" 'root=VLX-5003&related=VLX-5011&hours=24'
+bun perf/hosted.ts http://127.0.0.1:8790 "$revision" 'root=VLX-5003&related=VLX-5011&hours=168' 2000 result
 ```
 
 ## Publish

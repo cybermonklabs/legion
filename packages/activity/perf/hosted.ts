@@ -1,6 +1,6 @@
 // First useful paint of the Timeline on a running preview, in headless Chromium at the two sizes
 // the requirements name. Usage:
-//   bun perf/hosted.ts <origin> <revision> <timeline query> [<budget ms>]
+//   bun perf/hosted.ts <origin> <revision> <timeline query> [<budget ms>] [result|empty]
 // The origin is the preview's HTTPS address on the private network, or http://127.0.0.1:<port>
 // on the preview host, where the script sends the probe caller header that the edge would set.
 // Each size opens a new browser session (no cache), then reloads once (warm). A page records the
@@ -11,10 +11,10 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-const [origin, revision, query, budgetText] = Bun.argv.slice(2);
+const [origin, revision, query, budgetText, expected = "result"] = Bun.argv.slice(2);
 assert.ok(
-  origin && revision && query,
-  "Usage: bun perf/hosted.ts <origin> <revision> <timeline query> [<budget ms>]"
+  origin && revision && query && (expected === "result" || expected === "empty"),
+  "Usage: bun perf/hosted.ts <origin> <revision> <timeline query> [<budget ms>] [result|empty]"
 );
 const budgetMs = Number(budgetText ?? 2_000);
 const base = new URL(origin);
@@ -117,5 +117,11 @@ try {
 } finally {
   await rm(directory, { recursive: true, force: true });
 }
+// A scope expected to hold issues must not paint the empty result, and the reverse.
+assert.deepEqual(
+  results.filter(({ kind }) => kind !== expected),
+  [],
+  `Expected the ${expected} page`
+);
 const slow = results.filter(({ ms }) => ms > budgetMs);
 assert.deepEqual(slow, [], `First useful paint over ${budgetMs} ms`);

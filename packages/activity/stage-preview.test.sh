@@ -89,4 +89,49 @@ refuse 'a branch name that is an option' "$expected" --upload-pack=touch
 printf '# changed\n' >> "$releases/$expected/activity-server"
 refuse 'an executable that does not match the build record' "$expected"
 [[ ! -e "$releases/$unpushed" ]]
-printf 'PASS: staged exact pushed commits from one workspace and refused unpushed commits, other branches and changed artifacts\n'
+
+# A saved release with an extra file or a link is refused when it is reused.
+printf 'extra\n' > "$releases/$first/web/extra.js"
+refuse 'a saved release with an extra file' "$first"
+rm -f -- "$releases/$first/web/extra.js"
+ln -s /etc/passwd "$releases/$first/web/linked"
+refuse 'a saved release that holds a link' "$first"
+rm -f -- "$releases/$first/web/linked"
+[[ $(bash "$script" "$first") == "$first" ]]
+
+# An annotated tag of a pushed commit is not a commit.
+git -c user.name=Test -c user.email=test@example.invalid tag -a -m tag annotated "$expected"
+refuse 'an annotated tag' "$(git rev-parse annotated)"
+
+# Two more pushed commits, and a branch on the remote whose name ends with the branch's ref.
+git checkout -q INFRA-9398/activity-v4
+git checkout -q -- source.txt
+printf 'third\n' > source.txt
+commit -am third
+third=$(git rev-parse HEAD)
+printf 'fourth\n' > source.txt
+commit -am fourth
+fourth=$(git rev-parse HEAD)
+git push -q origin INFRA-9398/activity-v4 "$reviewed:refs/heads/z/refs/heads/INFRA-9398/activity-v4"
+printf 'unpublished\n' > source.txt
+
+# A local replacement object must not change what is built for a pushed commit.
+git replace "$third" "$reviewed"
+[[ $(bash "$script" "$third") == "$third" ]]
+[[ $(cat "$releases/$third/web/index.html") == third ]]
+git replace -d "$third" > /dev/null
+
+# Local attributes that drop a file from the archive make staging refuse before any build.
+builds=$(wc -l < "$XDG_STATE_HOME/workspaces")
+printf 'source.txt export-ignore\n' >> "$(git rev-parse --git-dir)/info/attributes"
+refuse 'an archive that differs from the commit' "$fourth"
+[[ ! -e "$releases/$fourth" && $(wc -l < "$XDG_STATE_HOME/workspaces") == "$builds" ]]
+rm -f -- "$(git rev-parse --git-dir)/info/attributes"
+# Local attributes that change a file's bytes in the archive are refused too.
+printf 'source.txt text eol=crlf\n' >> "$(git rev-parse --git-dir)/info/attributes"
+refuse 'an archive whose file bytes differ from the commit' "$fourth"
+[[ ! -e "$releases/$fourth" && $(wc -l < "$XDG_STATE_HOME/workspaces") == "$builds" ]]
+rm -f -- "$(git rev-parse --git-dir)/info/attributes"
+[[ $(bash "$script" "$fourth") == "$fourth" ]]
+[[ $(cat "$releases/$fourth/web/index.html") == fourth ]]
+printf 'PASS: staged exact pushed commits from one workspace and refused unpushed commits, other branches, changed releases, tags, replacements and changed archives\n'
