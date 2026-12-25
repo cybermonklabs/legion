@@ -58,6 +58,9 @@ The next refresh reads a held session as usual once its batch is in `loads`, bec
 A refresh reads each new member's whole window, so a refresh that reads only what changed adds at most `newMemberRefreshLimit` (3,000) sessions that were no members of the last generation, those with the newest work first.
 The others are no members of that generation: nothing of them is read or kept, the coverage says how many are being added, and the next refreshes add them.
 A session that waits this way is not a held session: a held one was a member of the last generation and keeps its data, while a waiting one has none yet.
+A one-off jump of new members is added at the limit less the new members of each later refresh, so the waiting sessions drain while the inflow stays below the limit.
+An inflow that stays at or above the limit would keep the oldest waiting sessions out, because each refresh fills the limit with newer work.
+While that coverage line is there, the Timeline says "Partial coverage", because its totals count no work of a waiting session (`sessionsBeingAddedSource` in `shared/contract.ts`).
 A surface's refresh step never stops the generation: when its preparation or its write fails, or both together take longer than the budget (`surfaceStepBudgetMs`, 60 s, counted from the start of the surface phase), the generation publishes without that surface's write, the surface's tables keep their last good preparation, and the next refresh tries again.
 Surfaces prepare at the same time, and each write runs in a savepoint of its own, so a write that fails half way leaves its tables as they were.
 The steps of one surface are kept or dropped together: when one fails, the others are stopped.
