@@ -10,7 +10,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   Merge through a pull request.
   `ci` is the required check for `main`.
 
-- On a pull request, the `ci` job builds the affected targets and runs their tests in Bazel's `small` size category.
+- On a pull request, the `ci` job builds affected non-test targets and builds and runs affected tests in Bazel's `small` size category.
   Explicit timeouts already in the budget ledger still apply.
   Bazel-diff selects the affected targets.
   It can miss package defaults such as `package(features = ...)` and source-file visibility changes, such as a narrower `exports_files` entry.
@@ -20,7 +20,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   The merge bot tests a group by pushing it to `automation/merge-bot/<staging>/<n>`; `ci` runs on that push and compares the group with the `main` commit the group is built on.
   For a push to `main`, the `main-cache` job of `main-cache.yaml` compares the new tip with the latest successful run of that workflow in its first-parent history that has the inventory inputs.
   If none is found, it checks the inventory against the previous tip and selects all targets.
-  Both jobs restore the Bazel repository cache; only a successful `main-cache` job saves it.
+  Both jobs restore the Bazel repository cache, which successful `main-cache` and `repository-cache` jobs on `main` can save.
   The build service runs the full suite.
   Releases do not wait for these GitHub checks.
   Run a test yourself with `bazel test --config=ci <label>`.

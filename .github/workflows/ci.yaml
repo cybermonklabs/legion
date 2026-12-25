@@ -240,7 +240,21 @@ jobs:
           patterns="--target_pattern_file=$selected"
           # Affected labels can include native Arm tests not runnable on this x86 runner.
           # Unlike //..., Bazel-diff's explicit labels can include manual fixtures.
-          bazel build "${bazel_flags[@]}" "$patterns" --build_tag_filters=-manual \
+          build_targets="$RUNNER_TEMP/non-test-targets.txt"
+          query="$RUNNER_TEMP/non-test-targets.query"
+          {
+            printf 'let selected = set(\n'
+            while IFS= read -r target; do
+              if [[ "$target" == *'"'* ]]; then
+                printf "'%s'\n" "$target"
+              else
+                printf '"%s"\n' "$target"
+              fi
+            done < "$selected"
+            printf ") in \$selected except kind('(_test|test_suite) rule$', \$selected)\n"
+          } > "$query"
+          bazel query --lockfile_mode=error --query_file="$query" --output=label --order_output=no > "$build_targets"
+          bazel build "${bazel_flags[@]}" "--target_pattern_file=$build_targets" --build_tag_filters=-manual \
             --build_event_json_file="$BEP_DIR/build.json" \
             --execution_log_compact_file="$BEP_DIR/build-exec.binpb.zst"
           status=0
