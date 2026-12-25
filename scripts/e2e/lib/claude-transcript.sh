@@ -2,7 +2,7 @@
 
 claude_entries() {
   transcript_since "$1" | jq -R -r '
-    fromjson?
+    fromjson? | objects
     | if .type == "assistant" then "assistant"
       elif .type == "user" then
         "user " + ((.message.content // "")
@@ -29,13 +29,13 @@ report_stall_entries() {
 }
 legion_handoff_in() {
   transcript_since 0 | jq -R -s -e '
-    [split("\n")[] | fromjson? | select(.message.content | type == "array") | .message.content[]] as $blocks
+    [split("\n")[] | fromjson? | objects | select(.message.content | type == "array") | .message.content[]] as $blocks
     | [$blocks[] | select(.type == "tool_use" and (.name | endswith("__legion")) and (.input | tostring | contains("handoff_complete"))) | .id] as $calls
     | any($blocks[]; .type == "tool_result" and (.tool_use_id as $id | $calls | index($id)) and (.is_error != true))' >/dev/null
 }
 resumed_reply_names() {
   local text
-  text=$(transcript_since "$1" | jq -R -r 'fromjson? | select(.type == "assistant") | .message.content[]? | select(.type == "text") | .text')
+  text=$(transcript_since "$1" | jq -R -r 'fromjson? | objects | select(.type == "assistant") | .message.content[]? | select(.type == "text") | .text')
   grep -Fq -- "$2" <<<"$text"
 }
 implementer_handoff() { role_handoff "$issue" implementer implementing testing; }
