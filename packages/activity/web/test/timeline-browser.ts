@@ -226,6 +226,24 @@ try {
     "Role and session effort shows whole values at 390 px"
   );
   await click("Collapse TEST-1");
+  // An issue key longer than any real one ("TEST-7" and six digits, 12 characters) is shown whole
+  // in the phone's first column: the key is not cut, and it ends inside its column.
+  const longKey = "TEST-7123456";
+  await browser("open", `${origin}/timeline?root=${longKey}&hours=24`);
+  await text(longKey);
+  assert.deepEqual(
+    await evaluate(`(() => {
+      const key = [...document.querySelectorAll('.row-key')].find((node) => node.textContent === ${JSON.stringify(longKey)});
+      const column = key.closest('.row-label').getBoundingClientRect();
+      const box = key.getBoundingClientRect();
+      return { cut: key.scrollWidth > key.clientWidth, inside: box.right <= column.right + 0.5 };
+    })()`),
+    { cut: false, inside: true },
+    "A whole issue key shows at 390 px"
+  );
+  await browser("open", `${origin}/timeline${sample}`);
+  await text("TEST-1");
+  await find("canvas");
   const coordinates = (await evaluate(`(() => {
     const box = document.querySelector('.marker-tick[data-tone="alert"]').getBoundingClientRect();
     return [box.x + box.width / 2, box.y + box.height / 2];

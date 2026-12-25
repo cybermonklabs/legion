@@ -359,8 +359,9 @@ h1 {
 }
 .timeline-grid {
   min-width: 0;
-  /* The effort column fits "2,170 h", "21,700 h unknown" and "1.2K/2.7K incomplete" in full. */
-  --lane-columns: minmax(190px, 0.9fr) minmax(0, 1.8fr) 128px;
+  /* The effort column fits "2,170 h", "21,700 h unknown" and "1.2K/2.7K incomplete" in full,
+     with room for a wider fallback font. */
+  --lane-columns: minmax(190px, 0.9fr) minmax(0, 1.8fr) 140px;
 }
 .timeline-grid :is(.lane-head, .activity-lane) {
   display: grid;
@@ -842,8 +843,9 @@ h1 {
     margin: 0;
   }
   .timeline-grid {
-    /* Fits "21,700 h", "Unknown" and "1.2K/2.7K" in full. */
-    --lane-columns: minmax(108px, 34%) minmax(0, 1fr) 64px;
+    /* Fits a whole issue key such as "INFRA-10234" beside its fold and status, and "21,700 h",
+       "Unknown" and "1.2K/2.7K" in full. */
+    --lane-columns: minmax(140px, 38%) minmax(0, 1fr) 64px;
   }
   .row-description,
   .row-effort small:not(.row-work-coverage),
@@ -859,8 +861,9 @@ h1 {
   .row-label[data-level="session"] {
     padding-inline-start: 24px;
   }
+  /* An issue key is never cut: the title, not the key, gives way. */
   .row-label[data-level="issue"] .row-key {
-    flex: 0 1 auto;
+    flex: none;
   }
   .row-label svg[data-status-glyph] {
     width: 13px;
