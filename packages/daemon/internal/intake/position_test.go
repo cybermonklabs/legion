@@ -24,6 +24,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -215,6 +217,73 @@ func TestTheHoldHistoryNeedsItsOwnAdmissionEventsThroughTheListing(t *testing.T)
 	}
 	if !revisionMoved.Load() {
 		t.Fatal("the issue that advances after its history page was never read")
+	}
+}
+
+func TestHoldProofUsesOnlyItsOwnRecordedGiveUpAtTheFloor(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	js, stream := testJetStream(t)
+	pool := testpg.ForProject(migratedPool(t))
+	consumers := &Consumers{pool: pool, stream: stream, spec: ConsumerSpec{Project: "CAPTURE", Clock: clock.Real()}}
+	records := record.NewStore()
+	history := map[string]json.RawMessage{}
+	candidates := map[string]DispatchHold{}
+	feed := newDispatchFeed()
+	for _, item := range []struct {
+		key      string
+		event    int64
+		failedID int64
+		gaveUp   bool
+	}{
+		{"CAPTURE-41", 401, 401, true},
+		{"CAPTURE-42", 402, 402, false},
+		{"CAPTURE-43", 403, 404, true},
+	} {
+		history[item.key] = json.RawMessage(fmt.Sprintf(`{"id":%d,"issue_key":%q,"seq":3,"notify":true,"type":"issue.updated","payload":{"key":%q,"status":"todo","labels":["legion"]}}`, item.event, item.key, item.key))
+		candidates[item.key] = DispatchHold{Stamp: 1, AppliedSeq: 2, ListedSeq: 3}
+		subject := "notifications.dispatch.issue.CAPTURE." + item.key + ".issue.updated"
+		failed := history[item.key]
+		if item.failedID != item.event {
+			failed = json.RawMessage(fmt.Sprintf(`{"id":%d,"issue_key":%q,"seq":1,"notify":true,"type":"issue.updated","payload":{"key":%q,"status":"todo","labels":["legion"]}}`, item.failedID, item.key, item.key))
+		}
+		payload := feed.published(t, string(failed))
+		ack := publish(t, js, subject, payload)
+		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+			at := time.Now()
+			failure, err := records.NoteFailure(ctx, tx, record.IntakeMessage{
+				Project: "CAPTURE", Consumer: "legion-go-CAPTURE-dispatch", Subject: subject,
+				StreamSeq: ack.Sequence, StoredAt: at, Payload: payload, EventSource: "dispatch", EventID: fmt.Sprintf("dispatch-%d", item.failedID),
+			}, 3, "the issue update failed", at)
+			if err != nil || !item.gaveUp {
+				return err
+			}
+			_, gaveUp, err := records.GiveUpIntakeMessage(ctx, tx, "CAPTURE", failure.ID, record.GiveUpBound, "the issue update failed", at)
+			if err != nil || !gaveUp {
+				return fmt.Errorf("record give-up for %s: updated %t, error %v", item.key, gaveUp, err)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	target := int64(publish(t, js, "notifications.dispatch.issue.CAPTURE-99.comment.created", []byte("{}")).Sequence)
+	page := func(_ context.Context, key string, after int64) (dispatch.EventPage, error) {
+		if after != 2 || history[key] == nil {
+			return dispatch.EventPage{}, fmt.Errorf("unexpected history request for %s after %d", key, after)
+		}
+		return dispatch.EventPage{Last: 3, Events: []json.RawMessage{history[key]}}, nil
+	}
+	row := func(_ context.Context, key string) (dispatch.Issue, error) {
+		return dispatch.Issue{Key: key, LastSeq: 3}, nil
+	}
+	before, err := consumers.CheckDispatchHolds(ctx, target-1, target, candidates, page, row, checkFixtureAdmission)
+	if err != nil || len(before.Keys) != 0 {
+		t.Fatalf("confirmed below the floor = %v, error %v, want no proofs", before.Keys, err)
+	}
+	atFloor, err := consumers.CheckDispatchHolds(ctx, target, target, candidates, page, row, checkFixtureAdmission)
+	if keys := slices.Sorted(maps.Keys(atFloor.Keys)); err != nil || !slices.Equal(keys, []string{"CAPTURE-41"}) {
+		t.Fatalf("confirmed at the floor = %v, error %v, want only the key with its own recorded give-up", keys, err)
 	}
 }
 
