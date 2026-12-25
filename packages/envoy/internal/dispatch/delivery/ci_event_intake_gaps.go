@@ -304,7 +304,7 @@ func storeCIGaps(ctx context.Context, tx pgx.Tx, finding ciGapFinding) (map[int6
 		}
 		if unappliedFrom != nil {
 			if _, err := tx.Exec(ctx, `update ci_event_gaps set unmeasured = true, unapplied_from = $3
-				where stream_epoch = $1 and closed_at is null and not unmeasured and not operator_purge
+				where stream_epoch = $1 and closed_at is null and not operator_purge
 					and unapplied_from is null and first_seq = $2 and last_seq = $2`,
 				gap.epoch, int64(gap.firstSeq), *unappliedFrom); err != nil {
 				return nil, nil, false, err
