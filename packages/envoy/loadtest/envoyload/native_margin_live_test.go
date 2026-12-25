@@ -156,8 +156,58 @@ func marginLadderRows(t *testing.T, setup NativeSetup) {
 		}
 	}
 
-	var storedMu sync.Mutex
-	var stored []StoredMessage
+	// notifications is the publication log, as a run's is (OfferedTracker): every message
+	// ENVOY_NOTIFICATIONS stored, at the time the stream stored it, which a publish's answer trails
+	// by its round trip. logSince is the log after sequence mark, drained through the last message
+	// the stream's leader holds.
+	notifications := NewOfferedTracker()
+	if err := notifications.ObserveStream(ctx, operators.JetStream(bus.Stream), bus.Stream); err != nil {
+		t.Fatal(err)
+	}
+	logSince := func(mark uint64) ([]StoredMessage, error) {
+		var info struct {
+			State struct {
+				LastSeq uint64 `json:"last_seq"`
+			} `json:"state"`
+		}
+		if err := nativeAPI(ctx, operators.Conn(bus.Stream), "$JS.API.STREAM.INFO."+bus.Stream, nil, &info); err != nil {
+			return nil, err
+		}
+		if err := notifications.DrainTo(ctx, info.State.LastSeq); err != nil {
+			return nil, err
+		}
+		return notifications.StoredAfter(mark), nil
+	}
+	storedSince := func(t *testing.T, mark uint64) []StoredMessage {
+		t.Helper()
+		log, err := logSince(mark)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return log
+	}
+	marked := func(t *testing.T) uint64 {
+		t.Helper()
+		log := storedSince(t, 0)
+		if len(log) == 0 {
+			return 0
+		}
+		return log[len(log)-1].StreamSeq
+	}
+	// answeredAt is when the test read each of its publishes' answers.
+	var answeredMu sync.Mutex
+	var answeredAt []time.Time
+	answeredIn := func(from, to time.Time) int {
+		answeredMu.Lock()
+		defer answeredMu.Unlock()
+		n := 0
+		for _, at := range answeredAt {
+			if !at.Before(from) && at.Before(to) {
+				n++
+			}
+		}
+		return n
+	}
 	// answers is a workload's answer ledger, which times each publish as a run's step times its
 	// own: every publish of the test is one of the margin step's.
 	answers, _ := timingTestWorkload(t)
@@ -172,20 +222,10 @@ func marginLadderRows(t *testing.T, setup NativeSetup) {
 		if err != nil {
 			return 0, err
 		}
-		storedMu.Lock()
-		stored = append(stored, StoredMessage{StreamSeq: seq, Subject: subject, StoredAt: time.Now().UTC()})
-		storedMu.Unlock()
+		answeredMu.Lock()
+		answeredAt = append(answeredAt, time.Now())
+		answeredMu.Unlock()
 		return seq, nil
-	}
-	storedSince := func(mark int) []StoredMessage {
-		storedMu.Lock()
-		defer storedMu.Unlock()
-		return slices.Clone(stored[mark:])
-	}
-	marked := func() int {
-		storedMu.Lock()
-		defer storedMu.Unlock()
-		return len(stored)
 	}
 	for _, subject := range []string{base, zero} {
 		if _, err := publish(ctx, subject); err != nil {
@@ -242,7 +282,8 @@ func marginLadderRows(t *testing.T, setup NativeSetup) {
 		return newMarginLadder(marginLadderConfig{
 			sources: sourceMaker{publish: publish, reach: reach, subjects: []string{base, zero}},
 			log: func(_ context.Context, from, to time.Time) ([]StoredMessage, error) {
-				return slices.DeleteFunc(storedSince(0), func(m StoredMessage) bool { return m.StoredAt.Before(from) || !m.StoredAt.Before(to) }), nil
+				log, err := logSince(0)
+				return slices.DeleteFunc(log, func(m StoredMessage) bool { return m.StoredAt.Before(from) || !m.StoredAt.Before(to) }), err
 			},
 			eligible: ledger,
 			copies:   mailboxCopies(operators.Conn(native.MailboxStream), setup.Partitions),
@@ -343,7 +384,7 @@ func marginLadderRows(t *testing.T, setup NativeSetup) {
 			t.Fatalf("the record holds no rung or no o: %s", workloadRaw(open.record))
 		}
 		offeredIn := func(from, to time.Time) (all, zeroCopies int) {
-			for _, m := range storedSince(0) {
+			for _, m := range storedSince(t, 0) {
 				if m.StoredAt.Before(from) || !m.StoredAt.Before(to) {
 					continue
 				}
@@ -392,15 +433,10 @@ func marginLadderRows(t *testing.T, setup NativeSetup) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		log := storedSince(0)
 		for i, r := range open.record.Rungs {
-			published := 0
-			for _, m := range log {
-				if !m.StoredAt.Before(r.From) && m.StoredAt.Before(r.To) {
-					published++
-				}
-			}
-			// A publish is logged just after its answer, so a window's edge can fall between them.
+			// The test reads each answer just after the ledger records it, so a window's edge can
+			// fall between them.
+			published := answeredIn(r.From, r.To)
 			if p := r.Publish; p == nil || p.Count < published-2 || p.Count > published+2 || p.ByStatus[answerPubAck] != p.Count || p.P99MS == nil {
 				t.Errorf("rung %d's publish is %s, want the %d acknowledged publishes of its window", r.Rung, workloadRaw(p), published)
 			}
@@ -420,12 +456,13 @@ func marginLadderRows(t *testing.T, setup NativeSetup) {
 			}
 		}
 	})
-	// mostOffered is the session the test's layout offered the most copies of the sources it logged
+	// mostOffered is the session the test's layout offered the most copies of the sources the stream
 	// stored from from to to, one copy of each source on a topic a session follows, the lower
 	// session id where sessions tie, with its copies.
-	mostOffered := func(from, to time.Time) (string, int) {
+	mostOffered := func(t *testing.T, from, to time.Time) (string, int) {
+		t.Helper()
 		offered := map[string]int{}
-		for _, m := range storedSince(0) {
+		for _, m := range storedSince(t, 0) {
 			if m.StoredAt.Before(from) || !m.StoredAt.Before(to) {
 				continue
 			}
@@ -447,7 +484,7 @@ func marginLadderRows(t *testing.T, setup NativeSetup) {
 	// test offered the most copies there, at its copies a second, with copy lag and receipts.
 	hotIs := func(t *testing.T, window string, got *HotRecipient, from, to time.Time) {
 		t.Helper()
-		sid, copies := mostOffered(from, to)
+		sid, copies := mostOffered(t, from, to)
 		if got == nil || got.SessionID != sid || got.OfferedCopiesPerS != float64(copies)/to.Sub(from).Seconds() || got.CopyLag.Count == 0 || got.ReceiptLatency.Count == 0 {
 			t.Errorf("%s's hot recipient is %s, want %s, offered %d copies in %s, with its copies' lag and receipts", window, workloadRaw(got), sid, copies, to.Sub(from))
 		}
@@ -459,7 +496,7 @@ func marginLadderRows(t *testing.T, setup NativeSetup) {
 		from, to := open.record.Rungs[0].From, open.record.Rungs[len(open.record.Rungs)-1].To
 		var stepStored []StoredMessage
 		sources := map[uint64]time.Time{}
-		for _, m := range storedSince(0) {
+		for _, m := range storedSince(t, 0) {
 			if !m.StoredAt.Before(from) && m.StoredAt.Before(to) {
 				stepStored = append(stepStored, m)
 				sources[m.StreamSeq] = m.StoredAt
@@ -487,7 +524,7 @@ func marginLadderRows(t *testing.T, setup NativeSetup) {
 		}
 	})
 	t.Run("a delayed owner ends the ladder behind and its drain owes the backlog", func(t *testing.T) {
-		mark := marked()
+		mark := marked(t)
 		delayed := newLadder(4, marginTestBusiest, publish)
 		var slow *time.Timer
 		climb(t, delayed, func(start time.Time) {
@@ -511,7 +548,7 @@ func marginLadderRows(t *testing.T, setup NativeSetup) {
 		if drain.Finished || delayed.record.Drain == nil || delayed.record.DrainFinished || delayed.record.LastSource == 0 {
 			t.Errorf("the drain is %+v, recorded %+v, want it unfinished under the delay past the last source %d", drain, delayed.record.Drain, delayed.record.LastSource)
 		}
-		ladder := storedSince(mark)
+		ladder := storedSince(t, mark)
 		count := func() StorageToReceiptSummary {
 			return (DeliveryAccounting{Owed: func(l LostDelivery) bool { return drain.owes(l, setup.Partitions) }}).CountStorageToReceipt(ladder, ledger, driver.Transcripts(), nil)
 		}
@@ -563,7 +600,7 @@ func marginLadderRows(t *testing.T, setup NativeSetup) {
 		}
 		r2 := carried.record.Rungs[2]
 		var before uint64
-		for _, m := range storedSince(0) {
+		for _, m := range storedSince(t, 0) {
 			if m.StoredAt.Before(rung2) {
 				before = max(before, m.StreamSeq)
 			}
