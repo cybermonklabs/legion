@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func withoutSearchIndexesForBoot(t *testing.T) *store.Store {
@@ -97,6 +98,42 @@ func TestABootOnALargeSearchTableBuildsTheSearchIndexesWhileItServes(t *testing.
 	if answer.status != http.StatusOK || degraded.Degraded != "" {
 		t.Fatalf("GET %s after the background build answered %d %s; want 200 unmarked", search, answer.status, answer.body)
 	}
+}
+
+func TestABootServesWhileGraphsBuild(t *testing.T) {
+	t.Parallel()
+	database := withoutSearchIndexesForBoot(t)
+	ctx := context.Background()
+	holder, err := pgx.ConnectConfig(ctx, database.Pool.Config().ConnConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { holder.Close(context.Background()) })
+	if _, err := holder.Exec(ctx, "select pg_advisory_lock_shared($1)", store.MeaningGraphBuildsKey); err != nil {
+		t.Fatalf("hold the meaning graph builds' key: %v", err)
+	}
+	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{Env: map[string]string{
+		"DISPATCH_TEST_SEARCH_INDEX_RETRY": (200 * time.Millisecond).String(),
+	}})
+	process.waitHealthy(t)
+	answer := process.send(t, http.MethodGet, presentSearch, "", asUser(dispatchTestLogin))
+	var degraded struct{ Degraded string }
+	_ = json.Unmarshal(answer.body, &degraded)
+	if answer.status != http.StatusOK || degraded.Degraded != contracts.SearchDegradedIndexesBuilding {
+		t.Fatalf("GET %s while graph builds run answered %d %s; want 200 marked degraded %s", presentSearch, answer.status, answer.body, contracts.SearchDegradedIndexesBuilding)
+	}
+	requireBootSearchIndexesReady(t, database, false, "while graph builds run")
+	var freed bool
+	if err := holder.QueryRow(ctx, "select pg_advisory_unlock_shared($1)", store.MeaningGraphBuildsKey).Scan(&freed); err != nil || !freed {
+		t.Fatalf("let the key go: %t, %v", freed, err)
+	}
+	testwait.Until(t, "the search indexes to be ready after graph builds end", func() (withOutput[bool], bool) {
+		ready, err := store.SearchIndexesReady(ctx, database.Pool)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return readWith(ready, process.Output), ready
+	})
 }
 
 const presentSearch = "/api/v1/search?q=orrery&keywords_only=true"

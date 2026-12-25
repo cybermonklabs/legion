@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import {
   SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE,
   SEARCH_DEGRADED_INDEXES_BUILDING,
+  SEARCH_DEGRADED_MEANING_PARTIAL,
   SEARCH_DEGRADED_MEANING_TIMEOUT,
   SEARCH_OPERATOR_PHRASE,
   type SearchAsk,
@@ -61,6 +62,15 @@ describe("searchAnswer: degraded wording", () => {
       "Search indexes are still being built after a deploy: keyword results may miss or misrank items."
     );
     expect(details.degraded).toBe(SEARCH_DEGRADED_INDEXES_BUILDING);
+  });
+
+  test("labels results whose meaning search left part of its search out", () => {
+    const search = { ...fakeSearchResponse([hit]), degraded: SEARCH_DEGRADED_MEANING_PARTIAL };
+    const { text, details } = searchAnswer(search, "astrolabe", undefined, "http://dispatch.test");
+    expect(text).toContain(
+      "Part of the meaning search did not run: some results were found by keyword only."
+    );
+    expect(details.degraded).toBe(SEARCH_DEGRADED_MEANING_PARTIAL);
   });
 
   // If this test fails because it is brittle, delete it.

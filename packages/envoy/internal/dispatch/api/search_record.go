@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -35,6 +36,8 @@ const (
 	searchStepPostMarks       = "post_marks"
 	searchStepAsksAtCut       = "asks_at_cut"
 	searchStepDisplay         = "display"
+	searchStepColdDropped     = "cold_dropped"
+	searchStepFilteredPass    = "filtered_pass"
 )
 
 const (
@@ -42,6 +45,13 @@ const (
 	searchOutcomeFailed   = "failed"
 	searchOutcomeTimedOut = "timed_out"
 	searchOutcomeCanceled = "canceled"
+)
+
+// A filtered_pass step's outcome beside ok and timed_out: the pass stopped at its row bound R, or
+// found a pass index not ready.
+const (
+	searchOutcomeRowBound       = "row_bound"
+	searchOutcomeIndexesMissing = "indexes_missing"
 )
 
 var SearchRecordStatuses = []string{searchOutcomeOK, searchOutcomeFailed, searchOutcomeTimedOut, searchOutcomeCanceled}
@@ -58,6 +68,25 @@ var SearchRecordFallbackReasons = []string{
 	searchFallbackNoEmbedder, searchFallbackEmbedTimeout, searchFallbackEmbedCancelled, searchFallbackEmbedFailed, searchFallbackMeaningTimeout,
 }
 
+const (
+	searchCauseGraphMissing = "graph_missing"
+	searchCauseGraphCold    = "graph_cold"
+	searchCauseReachFailed  = "reach_failed"
+	searchCauseGraphHeld    = "graph_held"
+	searchCauseFilterBudget = "filter_budget"
+	searchCauseSlotsBusy    = "slots_busy"
+)
+
+var SearchRecordDegradedReasons = []string{
+	contracts.SearchDegradedEmbedderUnavailable, contracts.SearchDegradedMeaningTimeout,
+	contracts.SearchDegradedIndexesBuilding, contracts.SearchDegradedMeaningPartial,
+}
+
+var SearchRecordDegradedCauses = []string{
+	searchCauseGraphMissing, searchCauseGraphCold, searchCauseReachFailed, searchCauseGraphHeld, searchCauseFilterBudget,
+	searchCauseSlotsBusy, searchFallbackEmbedTimeout, searchFallbackEmbedCancelled, searchFallbackEmbedFailed, searchFallbackNoEmbedder,
+}
+
 const searchRecordProjectKeys = 10
 
 const searchRecordStoreTimeout = 30 * time.Second
@@ -65,6 +94,8 @@ const searchRecordStoreTimeout = 30 * time.Second
 const searchRecordFailuresMetric = "envoy_dispatch_search_record_failures_total"
 
 const searchRecordFailureMessage = "dispatch: a search's record could not be stored; the search answered as it would have"
+
+const searchDegradedMetric = "envoy_dispatch_search_degraded_total"
 
 func registerSearchRecordFailures(registry *metrics.Registry) *metrics.Counter {
 	if registry == nil {
@@ -74,15 +105,60 @@ func registerSearchRecordFailures(registry *metrics.Registry) *metrics.Counter {
 		"Search records that could not be stored; each search still answered as it would have")
 }
 
+func registerSearchDegraded(registry *metrics.Registry) *metrics.Counter {
+	if registry == nil {
+		return nil
+	}
+	counter := registry.NewCounter(searchDegradedMetric, "Search answers marked degraded, by the reason the answer names and its cause")
+	for _, mark := range [][2]string{
+		{contracts.SearchDegradedEmbedderUnavailable, searchCauseSlotsBusy},
+		{contracts.SearchDegradedEmbedderUnavailable, searchFallbackEmbedFailed},
+		{contracts.SearchDegradedEmbedderUnavailable, searchFallbackEmbedTimeout},
+		{contracts.SearchDegradedEmbedderUnavailable, searchFallbackEmbedCancelled},
+		{contracts.SearchDegradedEmbedderUnavailable, searchFallbackNoEmbedder},
+		{contracts.SearchDegradedMeaningTimeout, ""},
+		{contracts.SearchDegradedIndexesBuilding, ""},
+		{contracts.SearchDegradedMeaningPartial, searchCauseGraphMissing},
+		{contracts.SearchDegradedMeaningPartial, searchCauseGraphCold},
+		{contracts.SearchDegradedMeaningPartial, searchCauseReachFailed},
+		{contracts.SearchDegradedMeaningPartial, searchCauseGraphHeld},
+		{contracts.SearchDegradedMeaningPartial, searchCauseFilterBudget},
+	} {
+		counter.Declare(searchDegradedLabels(mark[0], mark[1])...)
+	}
+	return counter
+}
+
+func searchDegradedLabels(reason, cause string) [][2]string {
+	return [][2]string{{"reason", reason}, {"cause", cause}}
+}
+
 const searchRecordWriteNote = "Writes nothing itself. Each search the route serves stores its record, one insert into search_records, on the server's own context once the handler has written its answer (storeSearchRecord), whatever the credential, a read-only token's included. The record changes nothing the route answers."
 
 var errSearchWithoutOrigin = errors.New("dispatch search: the search names no origin (searchorigin.Origin's zero value), so it runs nothing and stores no record")
 
 type searchStep struct {
-	Name    string `json:"name"`
-	US      int64  `json:"us"`
-	Outcome string `json:"outcome"`
-	Path    string `json:"path,omitempty"`
+	Name    string           `json:"name"`
+	US      int64            `json:"us"`
+	Outcome string           `json:"outcome"`
+	Path    string           `json:"path,omitempty"`
+	Dropped *searchColdDrops `json:"dropped,omitempty"`
+}
+
+// Pairs avoid repeating object keys in the record's bounded 9,000-byte row.
+type searchColdDrops struct {
+	Count  int         `json:"count"`
+	Sample [][2]string `json:"sample"`
+}
+
+func (d *searchColdDrops) add(kind, project string) {
+	d.Count++
+	if len(d.Sample) < searchRecordProjectKeys {
+		if d.Sample == nil {
+			d.Sample = make([][2]string, 0, searchRecordProjectKeys)
+		}
+		d.Sample = append(d.Sample, [2]string{kind, project})
+	}
 }
 
 type searchRecordFilters struct {
@@ -120,29 +196,32 @@ func searchRecordFiltersOf(parameters searchParameters) searchRecordFilters {
 }
 
 type searchTrace struct {
-	id           string
-	started      time.Time
-	origin       searchorigin.Origin
-	words        string
-	wordsCut     bool
-	filters      searchRecordFilters
-	keywordsOnly bool
-	limit        int
-	offset       int
-	steps        []searchStep
-	statement    searchStepClock
-	shape        string
-	fallback     string
-	embedder     string
-	textVersion  int
-	embedUS      *int64
-	resultKinds  []string
-	resultIDs    []string
-	total        *int
-	broadened    bool
-	status       string
-	totalUS      int64
-	httpStatus   *int
+	id                      string
+	started                 time.Time
+	origin                  searchorigin.Origin
+	words                   string
+	wordsCut                bool
+	filters                 searchRecordFilters
+	keywordsOnly            bool
+	limit                   int
+	offset                  int
+	steps                   []searchStep
+	statement               searchStepClock
+	shape                   string
+	fallback                string
+	noted, notedCause       string
+	degraded, degradedCause string
+	ownLine                 bool
+	embedder                string
+	textVersion             int
+	embedUS                 *int64
+	resultKinds             []string
+	resultIDs               []string
+	total                   *int
+	broadened               bool
+	status                  string
+	totalUS                 int64
+	httpStatus              *int
 }
 
 func newSearchTrace() *searchTrace {
@@ -176,6 +255,7 @@ func (t *searchTrace) take(origin searchorigin.Origin, parameters searchParamete
 	t.words, t.wordsCut = searchRecordWords(parameters.text)
 	t.filters = searchRecordFiltersOf(parameters)
 	t.keywordsOnly, t.limit, t.offset = parameters.keywordsOnly, parameters.limit, parameters.offset
+	t.ownLine = parameters.logKey != ""
 }
 
 func searchRecordWords(written string) (words string, cut bool) {
@@ -312,6 +392,31 @@ func (t *searchTrace) noteMeaningTimeout() {
 	}
 }
 
+func (t *searchTrace) noteDegraded(reason, cause string) {
+	if t == nil {
+		return
+	}
+	if reason == t.noted && t.notedCause != "" &&
+		slices.Index(SearchRecordDegradedCauses, t.notedCause) <= slices.Index(SearchRecordDegradedCauses, cause) {
+		return
+	}
+	t.noted, t.notedCause = reason, cause
+}
+
+func (t *searchTrace) degradedCauseOf(reason string) string {
+	switch {
+	case reason == t.noted:
+		return t.notedCause
+	case reason != contracts.SearchDegradedEmbedderUnavailable:
+		return ""
+	case t.fallback == searchFallbackNoEmbedder || t.fallback == searchFallbackEmbedTimeout ||
+		t.fallback == searchFallbackEmbedCancelled || t.fallback == searchFallbackEmbedFailed:
+		return t.fallback
+	default:
+		return searchCauseSlotsBusy
+	}
+}
+
 func (t *searchTrace) settle(ctx context.Context, response displaymodel.SearchResponse, err error) {
 	if t == nil {
 		return
@@ -324,6 +429,15 @@ func (t *searchTrace) settle(ctx context.Context, response displaymodel.SearchRe
 		for index, result := range response.Results {
 			t.resultKinds[index], t.resultIDs[index] = result.Kind, result.ID
 		}
+		if response.Degraded != "" {
+			t.degraded, t.degradedCause = response.Degraded, t.degradedCauseOf(response.Degraded)
+			if t.ownLine {
+				accesslog.NoteSearchDegraded(ctx, t.degraded, t.degradedCause)
+			}
+		}
+	}
+	if t.fallback == searchFallbackEmbedCancelled && t.ownLine {
+		accesslog.NoteSearchDegraded(ctx, contracts.SearchDegradedEmbedderUnavailable, t.fallback)
 	}
 }
 
@@ -376,13 +490,16 @@ const searchRecordInsert = `
 	insert into search_records (id, searched_at, source, caller_kind, caller_id, client, words, filters,
 		keywords_only, page_limit, page_offset, total, broadened, shape, result_kinds, result_ids,
 		fallback_reason, embedder, text_version, steps, total_us, embed_us, status, http_status, pipeline_version,
-		words_cut)
+		words_cut, degraded, degraded_cause)
 	values ($1::uuid, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10, $11, $12, $13, $14, $15::text[], $16::text[],
-		$17, $18, $19, $20::jsonb, $21, $22, $23, $24, $25, $26)`
+		$17, $18, $19, $20::jsonb, $21, $22, $23, $24, $25, $26, $27, $28)`
 
 func (s *server) storeSearchRecord(ctx context.Context, trace *searchTrace) {
 	if !trace.origin.Valid() {
 		return
+	}
+	if trace.degraded != "" {
+		s.searchDegraded.Inc(searchDegradedLabels(trace.degraded, trace.degradedCause)...)
 	}
 	storing := poolguard.ForConcurrentWorker(detachedFrom(asof.WithoutCut(ctx)))
 	pipeline := s.searchPipeline
@@ -405,7 +522,7 @@ func (s *server) insertSearchRecord(ctx context.Context, trace *searchTrace, pip
 	if err != nil {
 		return err
 	}
-	var fallback, embedder *string
+	var fallback, embedder, degraded, degradedCause *string
 	var textVersion *int
 	if trace.fallback != "" {
 		fallback = &trace.fallback
@@ -413,12 +530,18 @@ func (s *server) insertSearchRecord(ctx context.Context, trace *searchTrace, pip
 	if trace.embedder != "" {
 		embedder, textVersion = &trace.embedder, &trace.textVersion
 	}
+	if trace.degraded != "" {
+		degraded = &trace.degraded
+	}
+	if trace.degradedCause != "" {
+		degradedCause = &trace.degradedCause
+	}
 	origin := trace.origin
 	_, err = s.deps.Store.Pool.Exec(ctx, searchRecordInsert,
 		trace.id, trace.started, origin.Source(), origin.CallerKind(), origin.CallerID(), origin.Client(),
 		trace.words, string(filters), trace.keywordsOnly, trace.limit, trace.offset, trace.total, trace.broadened,
 		trace.shape, trace.resultKinds, trace.resultIDs, fallback, embedder, textVersion, string(steps), trace.totalUS,
-		trace.embedUS, trace.status, trace.httpStatus, pipeline, trace.wordsCut)
+		trace.embedUS, trace.status, trace.httpStatus, pipeline, trace.wordsCut, degraded, degradedCause)
 	return err
 }
 

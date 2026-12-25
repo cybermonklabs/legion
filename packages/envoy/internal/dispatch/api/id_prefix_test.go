@@ -51,7 +51,7 @@ type idPrefixFixture struct {
 	spec     string
 }
 
-func seedExec(t *testing.T, database *store.Store, what, query string, args ...any) {
+func seedExec(t testing.TB, database *store.Store, what, query string, args ...any) {
 	t.Helper()
 	if err := storetest.WithoutStatementTimeout(context.Background(), database.Pool, func(tx pgx.Tx) error {
 		_, err := tx.Exec(context.Background(), query, args...)

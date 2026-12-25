@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
+	"github.com/sjawhar/envoy/internal/dispatch/indexupkeep"
 	"github.com/sjawhar/envoy/internal/dispatch/openapifiles"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
@@ -83,6 +84,7 @@ var subcommands = []subcommand{
 	{"census", func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
 		return census(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
 	}},
+	{"database-gauge", databaseGauge},
 	{"versions", func(ctx context.Context, _ []string, env settingValues, stdout, stderr io.Writer) int {
 		return versions(ctx, env.get("DATABASE_URL"), stdout, stderr)
 	}},
@@ -316,7 +318,8 @@ func openMigratedWithoutBlockSchema(ctx context.Context, label, databaseURL stri
 		fmt.Fprintln(out, label+": DATABASE_URL is required")
 		return nil, false
 	}
-	database, err := store.Open(ctx, databaseURL)
+	var giveWays indexupkeep.GiveWays
+	database, err := store.Open(ctx, databaseURL, giveWayOption(&giveWays))
 	if err != nil {
 		fmt.Fprintf(out, "%s: open database: %v\n", label, err)
 		return nil, false
@@ -326,6 +329,7 @@ func openMigratedWithoutBlockSchema(ctx context.Context, label, databaseURL stri
 		database.Pool.Close()
 		return nil, false
 	}
+	giveWays.Bind(database)
 	return database, true
 }
 

@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 func mainSearchKeywordLegs(rank func(searchColumn string) string) string {
@@ -186,40 +185,6 @@ var (
 	mainRelatedKeywordQuery = mainRelatedQOpener + mainRelatedTermWeights(9) + mainSearchQueryBody(mainRelatedKeywordLegs, mainRelatedFusedSQL)
 )
 
-const mainRelatedProbeSQL = `
-with probe as (
-  select l.lexeme, quote_literal(l.lexeme)::tsquery as tq from unnest($2::text[]) l(lexeme)
-),
-any_probe as (
-  select string_agg(quote_literal(lexeme), ' | ')::tsquery as tq from probe
-),
-document_hits as (
-  select distinct u.lexeme
-    from artifacts a
-    join lateral (select v.search from artifact_versions v where v.artifact_id = a.id order by v.number desc limit 1) v on true
-    cross join any_probe
-    cross join lateral unnest(v.search) u
-   where a.kind = 'doc' and a.project_key = $1
-     and a.issue_key is distinct from $3 and a.id is distinct from $4::uuid
-     and v.search @@ any_probe.tq and u.lexeme = any($2::text[])
-)
-select p.lexeme from probe p
- where exists (select 1 from issues i where i.search @@ p.tq and i.project_key = $1 and i.key <> $3)
-    or exists (select 1 from document_hits d where d.lexeme = p.lexeme)
-    or exists (select 1 from comments c
-                 left join issues i on i.key = c.issue_key
-                 left join artifacts a on a.id = c.artifact_id
-                where c.search @@ p.tq and coalesce(i.project_key, a.project_key) = $1
-                  and c.issue_key is distinct from $3 and ($4::uuid is null or c.artifact_id is distinct from $4::uuid))
-    or exists (select 1 from asks k
-                 left join issues i on i.key = k.issue_key
-                 left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
-                where k.search @@ p.tq and coalesce(i.project_key, a.project_key) = $1
-                  and k.issue_key is distinct from $3
-                  and ($4::uuid is null or coalesce(k.artifact_id, k.block_artifact_id) is distinct from $4::uuid))
-    or exists (select 1 from messages m join issues i on i.key = m.issue_key
-                where m.search @@ p.tq and i.project_key = $1 and m.issue_key <> $3)`
-
 var meaningDocumentDateBase = time.Date(2026, time.March, 1, 0, 0, 0, 0, time.UTC)
 
 const meaningDocumentDateWord = "heron"
@@ -293,9 +258,9 @@ func newMeaningDocumentDateFixture(t *testing.T) meaningDocumentDateFixture {
 			t.Fatalf("write %s: %v", step.what, err)
 		}
 	}
-	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze`); err != nil {
-		t.Fatalf("write the statistics: %v", err)
-	}
+	// The related-item check's keyword legs read search_items, which a server whose process runs
+	// no search items worker fills only when something drains its queue.
+	drainThenAnalyze(t, ctx, database, "analyze")
 	rows, err := database.Pool.Query(ctx, `
 		select a.id::text, a.project_key, i.updated_at, array_agg(v.created_at order by v.number)
 		from artifacts a
@@ -335,16 +300,16 @@ func pairVectorSQL(axis, other, similarity string) string {
 
 func fullMeaningArmStatement(scope meaningProjectScope, kinds searchKinds) string {
 	arms := kinds.candidateKinds()
-	return searchQOpener(12, true) + searchMeaningArms(searchMeaningSeenParam, scope, searchSince, arms) +
+	return searchQOpener(12, true) + searchMeaningArms(searchMeaningSeenParam, scope, searchSince, arms, meaningVectorParams{first: searchMeaningSeenParam + 4}) +
 		searchMeaningRankedPage(searchKeywordLegsSQL, searchFusedSQL, kinds.exclusion(), searchPresentTexts, "", searchMeaningSeenParam, arms)
 }
 
 func fullRelatedMeaningArmStatement(scope meaningProjectScope, excluding bool) string {
-	seen, excluded := 14, ""
+	seen, excluded := relatedMeaningSeen, ""
 	if excluding {
-		seen, excluded = 15, relatedExcludedOwners(14)
+		seen, excluded = relatedMeaningExcludingSeen, relatedExcludedOwners(16)
 	}
-	return relatedQOpener(seen) + relatedTermWeights(12) + searchMeaningArms(seen, scope, searchSince, 0) +
+	return relatedOpener(12, seen) + searchMeaningArms(seen, scope, searchSince, 0, relatedMeaningVectors(seen)) +
 		searchMeaningRankedPage(relatedKeywordLegs, relatedFusedSQL, excluded, searchPresentTexts, "", seen, 0)
 }
 
@@ -359,15 +324,23 @@ type meaningDocumentArmStatement struct {
 func (f meaningDocumentDateFixture) statements(t *testing.T) []meaningDocumentArmStatement {
 	t.Helper()
 	word := meaningDocumentDateWord
-	related := func(project string, excluding bool) []any {
-		arguments := slices.Concat(
-			[]any{"'" + word + "'", project, suggestionSearchDepth, word, headlineOptions, 0, contracts.SearchKindDepth, searchFusionK},
-			[]any{embed.Literal(queryVector()), searchMeaningFloor, f.embedder.Identity()},
-			[]any{[]string{word}, []float64{2.5}})
+	// related is a related-item meaning statement's arguments over this fixture: this build's,
+	// bound with the rows the check's match answers for its one term (relatedMatchesOver), and
+	// main's, bound with the lexeme and its idf, which main's text matches itself.
+	related := func(project string, excluding bool) (live, main []any) {
+		terms := relatedTerms{Terms: []relatedTerm{{Lexeme: word, IDF: 2.5}}, TSQuery: "'" + word + "'"}
+		search := slices.Concat(
+			[]any{terms.TSQuery, project, suggestionSearchDepth, word, headlineOptions, 0, contracts.SearchKindDepth, searchFusionK},
+			[]any{embed.Literal(queryVector()), searchMeaningFloor, f.embedder.Identity()})
+		live = slices.Concat(search, relatedMatchesOver(t, f.database, project, everyProjectViewer, terms).arguments())
+		main = slices.Concat(search, []any{[]string{word}, []float64{2.5}})
 		if excluding {
-			arguments = append(arguments, []string{"issue:" + f.issueKey})
+			owners := []string{"issue:" + f.issueKey}
+			live, main = append(live, owners), append(main, owners)
 		}
-		return append(arguments, documentSearchSeen()...)
+		live = withMeaningVectorChoice(t, t.Context(), f.database, searchParameters{project: project, viewer: everyProjectViewer},
+			append(live, documentSearchSeen()...))
+		return live, withoutViewer(searchArgumentsWithoutOrigins(append(main, documentSearchSeen()...)))
 	}
 	var statements []meaningDocumentArmStatement
 	for _, search := range []struct {
@@ -392,28 +365,28 @@ func (f meaningDocumentDateFixture) statements(t *testing.T) []meaningDocumentAr
 				arguments := searchMeaningQueryArguments(t.Context(), parameters, queryVector(), f.embedder.Identity())
 				statements = append(statements, meaningDocumentArmStatement{
 					name: name, live: fullMeaningArmStatement(search.scope, 0), main: search.main, mainArm: search.mainArm, project: project, since: since,
-					arguments:     arguments,
+					arguments:     withMeaningVectorChoice(t, t.Context(), f.database, parameters, slices.Clip(arguments)),
 					mainArguments: mainAt4975Arguments(arguments, true),
 				})
 			}
 		}
 	}
-	for _, check := range []meaningDocumentArmStatement{
-		{name: "relatedMeaningQuery", live: fullRelatedMeaningArmStatement(meaningEveryProject, false), main: mainAt4975RelatedMeaningQuery,
-			arguments: related("", false)},
-		{name: "relatedMeaningScopedQuery", live: fullRelatedMeaningArmStatement(meaningOneProject, false), main: mainAt4975RelatedMeaningScopedQuery,
-			project: f.project, arguments: related(f.project, false)},
-		{name: "relatedMeaningJoinedQuery", live: fullRelatedMeaningArmStatement(meaningOneProjectJoined, false), main: mainAt4975RelatedMeaningJoinedQuery,
-			project: f.project, arguments: related(f.project, false)},
-		{name: "relatedMeaningExcludingQuery", live: fullRelatedMeaningArmStatement(meaningEveryProject, true),
-			main: mainAt4975RelatedMeaningExcludingQuery, arguments: related("", true)},
-		{name: "relatedMeaningScopedExcludingQuery", live: fullRelatedMeaningArmStatement(meaningOneProject, true),
-			main: mainAt4975RelatedMeaningScopedExcludingQuery, project: f.project, arguments: related(f.project, true)},
-		{name: "relatedMeaningJoinedExcludingQuery", live: fullRelatedMeaningArmStatement(meaningOneProjectJoined, true),
-			main: mainAt4975RelatedMeaningJoinedExcludingQuery, project: f.project, arguments: related(f.project, true)},
+	for _, check := range []struct {
+		name, live, main, project string
+		excluding                 bool
+	}{
+		{"relatedMeaningScopedQuery", fullRelatedMeaningArmStatement(meaningOneProject, false), mainAt4975RelatedMeaningScopedQuery, f.project, false},
+		{"relatedMeaningJoinedQuery", fullRelatedMeaningArmStatement(meaningOneProjectJoined, false), mainAt4975RelatedMeaningJoinedQuery, f.project, false},
+		{"relatedMeaningScopedExcludingQuery", fullRelatedMeaningArmStatement(meaningOneProject, true),
+			mainAt4975RelatedMeaningScopedExcludingQuery, f.project, true},
+		{"relatedMeaningJoinedExcludingQuery", fullRelatedMeaningArmStatement(meaningOneProjectJoined, true),
+			mainAt4975RelatedMeaningJoinedExcludingQuery, f.project, true},
 	} {
-		check.mainArguments = withoutViewer(searchArgumentsWithoutOrigins(check.arguments))
-		statements = append(statements, check)
+		arguments, mainArguments := related(check.project, check.excluding)
+		statements = append(statements, meaningDocumentArmStatement{
+			name: check.name, live: check.live, main: check.main, project: check.project,
+			arguments: arguments, mainArguments: mainArguments,
+		})
 	}
 	return statements
 }

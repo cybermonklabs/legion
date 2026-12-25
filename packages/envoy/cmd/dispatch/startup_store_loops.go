@@ -7,6 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze"
+	"github.com/sjawhar/envoy/internal/dispatch/indexupkeep"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/texttreefill"
@@ -18,6 +19,10 @@ const textTreeFillDeferredLine = "dispatch: the display tree fill is deferred; t
 const textTreeFillStartLine = "dispatch: starting the display tree fill"
 
 const meaningVectorIndexBuildStartLine = "dispatch: starting the meaning vector index build"
+
+// indexUpkeepStartLine is the line a process logs as it starts the index upkeep's loop
+// (startIndexUpkeep).
+const indexUpkeepStartLine = "dispatch: starting the index upkeep"
 
 func (startup *startupState) startStoreLoops() {
 	ctx, database, documentService := startup.ctx, startup.database, startup.documentService
@@ -49,10 +54,14 @@ func (startup *startupState) startStoreLoops() {
 	if !boot.MigrateStep {
 		startup.startMeaningVectorIndexBuild()
 	}
+	if startup.embedder != nil {
+		go api.RunMeaningVectorPrewarm(ctx, database, startup.built.MeaningVectors, boot.MeaningVectorPrewarm)
+	}
 	go api.RunSearchItemsWorker(ctx, database, wakes.searchItemsEvents)
 	go func() {
 		api.RunSearchItemsFill(ctx, database, searchItemsFillLeases)
 		api.RunBM25CountsFill(ctx, database, searchItemsFillLeases, startup.answersLatency, startup.serving)
+		api.RunSearchWordCountsFill(ctx, database, searchItemsFillLeases)
 	}()
 	go api.RunFileTextExtractor(ctx, database, startup.fileStore)
 	startup.startSearchIndexBuild()
@@ -77,6 +86,9 @@ func (startup *startupState) startStoreLoops() {
 	}
 	go (&hnswfreeze.Worker{Pool: database.Pool, Threshold: boot.HNSWFreezeThreshold,
 		Every: boot.HNSWFreezeInterval}).Run(ctx, leases.hnswFreeze)
+	if !boot.MigrateStep {
+		startup.startIndexUpkeep()
+	}
 	go documentService.RunEditNotices(ctx, editNoticesLeases, editNoticesWake)
 	if wakes.blockIndexTest == nil {
 		go documentService.RunBlockIndexReconciliation(ctx, blockIndexLeases)
@@ -97,7 +109,19 @@ func (startup *startupState) startTextTreeFill() {
 
 func (startup *startupState) startMeaningVectorIndexBuild() {
 	slog.Info(meaningVectorIndexBuildStartLine)
-	go api.RunMeaningVectorIndexBuild(startup.ctx, startup.database)
+	go api.RunMeaningVectorIndexBuild(startup.ctx, startup.database, startup.boot.MeaningGraphBuild)
+}
+
+func (startup *startupState) startIndexUpkeep() {
+	slog.Info(indexUpkeepStartLine)
+	boot := startup.boot
+	upkeep, err := indexupkeep.New(indexupkeep.Options{Store: startup.database, Gauge: boot.DatabaseGauge,
+		GaugeConfig: boot.DatabaseGaugeConfig, Config: boot.IndexUpkeep})
+	if err != nil {
+		slog.Error("dispatch: build the index upkeep", "error", err)
+		startup.exitBoot()
+	}
+	go upkeep.Run(startup.ctx, startup.leases.indexUpkeep)
 }
 
 // kept for one release: decisions-step

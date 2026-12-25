@@ -110,7 +110,8 @@ func (h Harness) start(ctx context.Context, label string, threshold int64, every
 }
 
 func (h Harness) hnswHeaps(ctx context.Context) ([]string, error) {
-	rows, err := h.DB.Pool.Query(ctx, `select format('%I.%I', n.nspname, c.relname) from pg_class c join pg_namespace n on n.oid=c.relnamespace where `+hnswfreeze.Population)
+	rows, err := h.DB.Pool.Query(ctx, `select format('%I.%I', n.nspname, c.relname) from pg_class c join pg_namespace n on n.oid=c.relnamespace
+		where `+hnswfreeze.FreezePopulation+` and `+hnswfreeze.HNSWIndexed)
 	if err != nil {
 		return nil, err
 	}
@@ -382,6 +383,14 @@ func (h Harness) Scenario(ctx context.Context, which string) (err error) {
 		}
 	}
 	if which == "a" {
+		// Every relation the server may vacuum is frozen, the heap without an HNSW index too.
+		runs := lines(p.Logs(), runMessage, "freeze_proof.plain")
+		if len(runs) == 0 {
+			return failed("non_hnsw", "no run for the qualifying heap without an HNSW index: %s", p.Logs())
+		}
+		if err = h.completed(ctx, runs[0], "freeze_proof.plain", true); err != nil {
+			return err
+		}
 		// The transaction began before the server started and is still open, as the same
 		// transaction, after every run is judged: its delete was in progress through each VACUUM.
 		var still string
@@ -395,10 +404,7 @@ func (h Harness) Scenario(ctx context.Context, which string) (err error) {
 		if read != nil {
 			return read
 		}
-		if after != plainBefore || len(lines(p.Logs(), runMessage, "freeze_proof.plain")) != 0 {
-			return failed("non_hnsw", "plain heap changed %s -> %s", plainBefore, after)
-		}
-		return h.record("a", map[string]any{"plain_before": plainBefore, "plain_after": after, "holding_xid": holding, "logs": p.Logs()})
+		return h.record("a", map[string]any{"plain_before": plainBefore, "plain_after": after, "plain_run": runs[0], "holding_xid": holding, "logs": p.Logs()})
 	}
 	if which != "b" {
 		return fmt.Errorf("unknown scenario %q", which)
@@ -611,7 +617,7 @@ func (h Harness) autovacuum(ctx context.Context, which string, threshold int64) 
 	}
 	if err = h.wait(ctx, "the freeze backend queued behind wraparound autovacuum", func() (bool, error) {
 		var queued bool
-		err := h.DB.Pool.QueryRow(ctx, `select exists(select from pg_stat_activity a join pg_locks l on l.pid=a.pid where a.datname=current_database() and a.application_name=$1 and l.relation='freeze_proof.first'::regclass and not l.granted and $2=any(pg_blocking_pids(a.pid)))`, hnswfreeze.ApplicationName, pid).Scan(&queued)
+		err := h.DB.Pool.QueryRow(ctx, `select exists(select from pg_stat_activity a join pg_locks l on l.pid=a.pid where a.datname=current_database() and a.application_name=$1 and l.relation='freeze_proof.first'::regclass and not l.granted and $2=any(pg_blocking_pids(a.pid)))`, store.MaintenanceFreezeApplication, pid).Scan(&queued)
 		return queued, err
 	}); err != nil {
 		return err
@@ -704,7 +710,7 @@ func (h Harness) two(ctx context.Context) (err error) {
 		var count int
 		err := h.DB.Pool.QueryRow(ctx, `select count(*) from pg_stat_activity a join pg_locks l on l.pid=a.pid
 			where a.datname=current_database() and a.application_name=$1
-			and l.relation='freeze_proof.first'::regclass and not l.granted`, hnswfreeze.ApplicationName).Scan(&count)
+			and l.relation='freeze_proof.first'::regclass and not l.granted`, store.MaintenanceFreezeApplication).Scan(&count)
 		return count == 1, err
 	}); err != nil {
 		return err
@@ -723,7 +729,7 @@ func (h Harness) two(ctx context.Context) (err error) {
 	}
 	var count int
 	if err = h.DB.Pool.QueryRow(ctx, `select count(*) from pg_stat_activity where datname=current_database()
-		and application_name=$1 and state='active' and query like 'VACUUM %'`, hnswfreeze.ApplicationName).Scan(&count); err != nil {
+		and application_name=$1 and state='active' and query like 'VACUUM %'`, store.MaintenanceFreezeApplication).Scan(&count); err != nil {
 		return err
 	}
 	if count != 1 {

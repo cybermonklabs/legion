@@ -283,6 +283,7 @@ func (state *startupState) serve() {
 			state.startTextTreeFill()
 		}
 		state.startMeaningVectorIndexBuild()
+		state.startIndexUpkeep()
 		state.startAnnouncer()
 		// kept for one release: decisions-step
 		if !boot.HoldDecisionsStep {

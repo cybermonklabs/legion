@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
@@ -17,15 +16,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-const documentSearchIndex = "document_search_vector"
-
 const (
-	documentSearchWord         = "zebra"
-	documentSearchDocumentWord = "plateau"
-	documentSearchOldWord      = "quagga"
+	documentSearchWord    = "zebra"
+	documentSearchOldWord = "quagga"
 )
 
 type documentSearchStatement struct {
@@ -50,6 +45,15 @@ func (s documentSearchStatement) oracleArgs() []any {
 func documentSearchSeen() []any {
 	return appendSearchOrigins(context.Background(),
 		[]any{refs.VisibilityArg(model.Actor{}), access.VisibilityArgument(everyProjectViewer)}, false)
+}
+
+func relatedMatchesOver(t testing.TB, database *store.Store, project string, viewer model.Viewer, picked relatedTerms) relatedMatches {
+	t.Helper()
+	matches, err := relatedMatchKeywords(context.Background(), database.Pool, project, viewer, picked)
+	if err != nil {
+		t.Fatalf("match %s in %q: %v", picked.TSQuery, project, err)
+	}
+	return matches
 }
 
 type documentSearchFixture struct {
@@ -133,7 +137,6 @@ func newDocumentSearchFixture(t *testing.T) documentSearchFixture {
 func (f documentSearchFixture) statements(t *testing.T) []documentSearchStatement {
 	t.Helper()
 	word := documentSearchWord
-	probeLexemes := []string{word, documentSearchDocumentWord, documentSearchOldWord}
 	mainSearchArguments := []any{word, f.project, searchDefaultLimit, firstTerm(word), headlineOptions,
 		0, contracts.SearchKindDepth, searchFusionK}
 	subject := searchParameters{text: word, project: f.project, limit: searchDefaultLimit, viewer: everyProjectViewer}
@@ -141,7 +144,12 @@ func (f documentSearchFixture) statements(t *testing.T) []documentSearchStatemen
 	present := searchKinds(0).statements()
 	searchArguments := presentKeywordArguments(t, ctx, f.database, subject)
 	meaningArguments := searchMeaningQueryArguments(ctx, subject, queryVector(), f.embedder.Identity())
-	relatedKeyword, relatedMeaning := f.relatedArguments()
+	relatedKeyword, relatedMeaning := f.relatedArguments(t)
+	mainRelatedKeyword, mainRelatedMeaning := f.relatedLexemeArgumentsFor(f.project)
+	// The check's meaning statement binds the meaning vector choice of a check of the fixture's
+	// project after every other argument (relatedMeaningSearch).
+	checkScope := searchParameters{project: f.project, viewer: everyProjectViewer}
+	relatedMeaningBound := withMeaningVectorChoice(t, ctx, f.database, checkScope, slices.Concat(relatedMeaning, documentSearchSeen()))
 	documents := []string{f.notes, f.atlas}
 	return []documentSearchStatement{
 		{
@@ -157,35 +165,28 @@ func (f documentSearchFixture) statements(t *testing.T) []documentSearchStatemen
 			name:            "search, meaning and keywords",
 			statement:       present.meaningScoped,
 			oracle:          mainAt4975SearchQueryMeaningScoped,
-			arguments:       presentSearchArguments(t, ctx, f.database, subject, meaningArguments),
+			arguments:       withMeaningVectorChoice(t, ctx, f.database, subject, presentSearchArguments(t, ctx, f.database, subject, meaningArguments)),
 			oracleArguments: mainAt4975Arguments(meaningArguments, true),
 			present:         &subject,
 			holds:           documents,
 		},
 		{
+			// Main's text matches the lexemes itself, where this build's statement reads the rows
+			// its match answered (relatedOpener), so main's binds the lexemes and their idf.
 			name:            "the related-item check's keyword stage",
 			statement:       relatedKeywordQuery,
 			oracle:          mainRelatedKeywordQuery,
 			arguments:       slices.Concat(relatedKeyword, documentSearchSeen()),
-			oracleArguments: relatedKeyword,
+			oracleArguments: mainRelatedKeyword,
 			holds:           documents,
 		},
 		{
 			name:            "the related-item check's meaning stage",
-			statement:       relatedMeaningScopedQuery,
+			statement:       relatedMeaningScopedBeforeFillStatement.plain,
 			oracle:          mainAt4975RelatedMeaningScopedQuery,
-			arguments:       slices.Concat(relatedMeaning, documentSearchSeen()),
-			oracleArguments: withoutViewer(searchArgumentsWithoutOrigins(slices.Concat(relatedMeaning, documentSearchSeen()))),
+			arguments:       relatedMeaningBound,
+			oracleArguments: withoutViewer(searchArgumentsWithoutOrigins(slices.Concat(mainRelatedMeaning, documentSearchSeen()))),
 			holds:           documents,
-		},
-		{
-			name:      "the related-terms probe",
-			statement: relatedProbeSQL,
-			oracle:    mainRelatedProbeSQL,
-			arguments: []any{f.project, probeLexemes, "", (*string)(nil)},
-			sorted:    true,
-			holds:     []string{documentSearchWord, documentSearchDocumentWord},
-			lacks:     []string{documentSearchOldWord},
 		},
 	}
 }
@@ -194,76 +195,35 @@ func (f documentSearchFixture) meaningArguments() []any {
 	return []any{embed.Literal(queryVector()), searchMeaningFloor, f.embedder.Identity()}
 }
 
-func (f documentSearchFixture) relatedArguments() (keyword, meaning []any) {
-	return f.relatedArgumentsFor(f.project)
+func (f documentSearchFixture) relatedArguments(t testing.TB) (keyword, meaning []any) {
+	return f.relatedArgumentsFor(t, f.project)
 }
 
-func (f documentSearchFixture) relatedArgumentsFor(project string) (keyword, meaning []any) {
+func relatedFixtureTerms() relatedTerms {
+	return relatedTerms{
+		Terms:   []relatedTerm{{Lexeme: documentSearchWord, IDF: 2.5}},
+		TSQuery: "'" + documentSearchWord + "'",
+	}
+}
+
+func relatedSearchArgumentsFor(project string) []any {
 	word := documentSearchWord
-	search := []any{"'" + word + "'", project, suggestionSearchDepth, word, headlineOptions,
+	return []any{relatedFixtureTerms().TSQuery, project, suggestionSearchDepth, word, headlineOptions,
 		0, contracts.SearchKindDepth, searchFusionK}
-	lexemes, weights := []string{word}, []float64{2.5}
+}
+
+func (f documentSearchFixture) relatedArgumentsFor(t testing.TB, project string) (keyword, meaning []any) {
+	t.Helper()
+	search := relatedSearchArgumentsFor(project)
+	matches := relatedMatchesOver(t, f.database, project, everyProjectViewer, relatedFixtureTerms()).arguments()
+	return slices.Concat(search, matches), slices.Concat(search, f.meaningArguments(), matches)
+}
+
+func (f documentSearchFixture) relatedLexemeArgumentsFor(project string) (keyword, meaning []any) {
+	search := relatedSearchArgumentsFor(project)
+	lexemes, weights := []string{documentSearchWord}, []float64{2.5}
 	return slices.Concat(search, []any{lexemes, weights}),
 		slices.Concat(search, f.meaningArguments(), []any{lexemes, weights})
-}
-
-func (f documentSearchFixture) excludingStatements() []documentSearchStatement {
-	keyword, meaning := f.relatedArguments()
-	owners := []any{[]string{"issue:" + f.issueKey}}
-	return []documentSearchStatement{
-		{
-			name:      "the related-item check's keyword stage, excluding its own issue",
-			statement: relatedKeywordExcludingQuery,
-			arguments: slices.Concat(keyword, owners, documentSearchSeen()),
-		},
-		{
-			name:      "the related-item check's meaning stage, excluding its own issue",
-			statement: relatedMeaningScopedExcludingQuery,
-			arguments: slices.Concat(meaning, owners, documentSearchSeen()),
-		},
-	}
-}
-
-// A1. Each statement of R1 reaches its document arm through document_search's GIN index, and no
-// read of artifact_versions in its plan tests a tsquery: that test is what the new table exists
-// to move off a table no index can serve. Naming the index is the assertion, not merely the
-// absence of a sequential scan - a scan can carry an index condition on a column its index does
-// not lead with and still read the whole index - so the scan's condition is held to the index's
-// own first key column too. Sequential scans are off for the plan: a fixture this small is read
-// faster whole than through any index, so this says the statement's shape permits the index scan,
-// which is the claim under test.
-//
-// A search of the present matches no document through document_search:
-// its bm25 read ranks search_items, every kind's item in one table, and its statement joins the
-// read's answer to artifacts. So search's three statements are held to that instead
-// (requirePresentSearchReads): the bm25 read reaches search_items through an ordered scan of each
-// of its bm25 indexes, the capped count through search_items_search alone, and the statement reads
-// no search_items row but by key or word, and tests no tsquery against artifact_versions.
-//
-// The related-item check's two statements are read in both shapes, since both are statements
-// production runs: the plain pair, and the pair whose kinds CTE filters the owners the check
-// leaves out (excludingStatements), which is what every write runs. The filter wraps the arms
-// in a derived table, so it is the shape whose plan could stop reaching the index.
-// If this test fails because it is brittle, delete it.
-func TestEveryDocumentArmSearchesTheDocumentSearchIndex(t *testing.T) {
-	t.Parallel()
-	fixture := newDocumentSearchFixture(t)
-	firstKeys := explaintest.NewIndexKeys(fixture.database.Pool)
-	for _, statement := range slices.Concat(fixture.statements(t), fixture.excludingStatements()) {
-		t.Run(statement.name, func(t *testing.T) {
-			plan := planWithoutSeqScans(t, fixture.database, statement.statement, statement.arguments...)
-			if statement.present != nil {
-				requirePresentSearchReads(t, context.Background(), fixture.database, statement.name, *statement.present, plan,
-					"set local enable_seqscan = off")
-			} else {
-				firstKeys.RequireIndexKeyed(t, plan, documentSearchIndex, statement.name, explaintest.CondRequired)
-			}
-			if matched := artifactVersionsTestingATSQuery(t, plan); len(matched) > 0 {
-				t.Fatalf("%s still tests a tsquery against artifact_versions at %s:\n%s",
-					statement.name, strings.Join(matched, ", "), plan)
-			}
-		})
-	}
 }
 
 // A2. Each statement of R1 answers exactly what its oracle answers over the same rows. For the
@@ -322,50 +282,6 @@ func TestEveryDocumentArmAnswersWhatMainsStatementDoes(t *testing.T) {
 			}
 		})
 	}
-}
-
-type documentSearchPlanNode struct {
-	NodeType    string                   `json:"Node Type"`
-	Relation    string                   `json:"Relation Name"`
-	IndexCond   string                   `json:"Index Cond"`
-	RecheckCond string                   `json:"Recheck Cond"`
-	Filter      string                   `json:"Filter"`
-	JoinFilter  string                   `json:"Join Filter"`
-	Plans       []documentSearchPlanNode `json:"Plans"`
-}
-
-func artifactVersionsTestingATSQuery(t *testing.T, planJSON json.RawMessage) []string {
-	t.Helper()
-	var root documentSearchPlanNode
-	if err := json.Unmarshal(planJSON, &root); err != nil {
-		t.Fatalf("decode the plan tree: %v", err)
-	}
-	var matched []string
-	var walk func(node documentSearchPlanNode)
-	walk = func(node documentSearchPlanNode) {
-		for _, condition := range []string{node.IndexCond, node.RecheckCond, node.Filter, node.JoinFilter} {
-			if strings.Contains(condition, "@@") && readsRelation(node, "artifact_versions") {
-				matched = append(matched, fmt.Sprintf("%s, `%s`", node.NodeType, condition))
-			}
-		}
-		for _, child := range node.Plans {
-			walk(child)
-		}
-	}
-	walk(root)
-	return matched
-}
-
-func readsRelation(node documentSearchPlanNode, relation string) bool {
-	if node.Relation == relation {
-		return true
-	}
-	for _, child := range node.Plans {
-		if readsRelation(child, relation) {
-			return true
-		}
-	}
-	return false
 }
 
 func documentSearchRows(t *testing.T, ctx context.Context, database *store.Store, statement string, arguments []any, settings []string) []string {

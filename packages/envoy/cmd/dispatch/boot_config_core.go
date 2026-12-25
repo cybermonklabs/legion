@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/indexupkeep"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/statetoken"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
@@ -117,7 +118,14 @@ func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 	problems.invalid("DISPATCH_TEXT_TREE_FILL", err)
 	boot.SearchHedgeAfter, err = searchHedgeAfter(env)
 	problems.invalid("DISPATCH_SEARCH_HEDGE_AFTER", err)
+	boot.MeaningVectorArms, err = meaningVectorArms(env)
+	problems.invalid("DISPATCH_MEANING_VECTOR_ARMS", err)
+	if boot.MeaningVectorArms && boot.SearchHedgeAfter > 0 {
+		problems.group("conflict", errHedgeBesideTheArms, "DISPATCH_SEARCH_HEDGE_AFTER", "DISPATCH_MEANING_VECTOR_ARMS")
+	}
 	boot.MeaningVectorsFillPacing = meaningVectorsFillPacing(env, problems)
+	boot.MeaningGraphBuild = meaningGraphBuildBudget(env, problems)
+	boot.MeaningVectorPrewarm = meaningVectorPrewarm(env, problems)
 	return boot
 }
 
@@ -269,6 +277,19 @@ func fillOff(env settingValues, name string) (bool, error) {
 	}
 }
 
+func meaningVectorArms(env settingValues) (bool, error) {
+	switch value := env.get("DISPATCH_MEANING_VECTOR_ARMS"); value {
+	case "", "off":
+		return false, nil
+	case "on":
+		return true, nil
+	default:
+		return false, fmt.Errorf("DISPATCH_MEANING_VECTOR_ARMS=%q (expected on or off)", value)
+	}
+}
+
+var errHedgeBesideTheArms = errors.New("DISPATCH_SEARCH_HEDGE_AFTER and DISPATCH_MEANING_VECTOR_ARMS=on are both set: with the arms on, a search already runs its keyword read beside its vector arms on a second connection, and the hedge would repeat that read on a third; unset DISPATCH_SEARCH_HEDGE_AFTER or set DISPATCH_MEANING_VECTOR_ARMS=off")
+
 func searchHedgeAfter(env settingValues) (time.Duration, error) {
 	raw := strings.TrimSpace(env.get("DISPATCH_SEARCH_HEDGE_AFTER"))
 	if raw == "" {
@@ -383,3 +404,52 @@ func meaningVectorsFillPacing(env settingValues, problems *settingProblems) api.
 	}
 	return pacing
 }
+
+// meaningGraphBuildBudget reads the meaning graph builds' budget: DISPATCH_MEANING_GRAPH_BUILD_MEMORY
+// (indexupkeep.ParseMemory, at least store.MinGraphBuildMemory, and held to what
+// indexupkeep.ValidateBuildMemory takes at the workers), DISPATCH_MEANING_GRAPH_BUILD_CPUS (at least
+// 1 + the workers) and DISPATCH_MEANING_GRAPH_BUILD_WORKERS (0 to 8), each its default where unset
+// or blank: 1GB, 1 and 0, one serial build at a time. A value any of them refuses is a problem of its
+// setting. Beside refused workers the others are held to what no worker count refuses, since a fix
+// of the workers can be none.
+func meaningGraphBuildBudget(env settingValues, problems *settingProblems) store.GraphBuildBudget {
+	budget := store.GraphBuildBudget{MemoryBytes: store.DefaultGraphBuildMemory, CPUs: 1}
+	if raw := strings.TrimSpace(env.get("DISPATCH_MEANING_GRAPH_BUILD_WORKERS")); raw != "" {
+		if workers, err := strconv.Atoi(raw); err != nil || workers < 0 || workers > maxGraphBuildWorkers {
+			problems.invalid("DISPATCH_MEANING_GRAPH_BUILD_WORKERS", fmt.Errorf("DISPATCH_MEANING_GRAPH_BUILD_WORKERS=%q (expected a whole number from 0 to %d)", raw, maxGraphBuildWorkers))
+		} else {
+			budget.Workers = workers
+		}
+	}
+	if raw := strings.TrimSpace(env.get("DISPATCH_MEANING_GRAPH_BUILD_CPUS")); raw != "" {
+		if cpus, err := strconv.Atoi(raw); err != nil || cpus < 1 {
+			problems.invalid("DISPATCH_MEANING_GRAPH_BUILD_CPUS", fmt.Errorf("DISPATCH_MEANING_GRAPH_BUILD_CPUS=%q (expected a whole number of at least 1)", raw))
+			budget.CPUs = 1 + budget.Workers
+		} else {
+			budget.CPUs = cpus
+		}
+	}
+	if budget.CPUs < 1+budget.Workers {
+		problems.invalid("DISPATCH_MEANING_GRAPH_BUILD_CPUS", fmt.Errorf("DISPATCH_MEANING_GRAPH_BUILD_CPUS=%d is under 1 + DISPATCH_MEANING_GRAPH_BUILD_WORKERS=%d: each build counts one CPU and one for each worker", budget.CPUs, budget.Workers))
+	}
+	if raw := strings.TrimSpace(env.get("DISPATCH_MEANING_GRAPH_BUILD_MEMORY")); raw != "" {
+		memory, err := indexupkeep.ParseMemory(raw)
+		switch {
+		case err != nil:
+			problems.invalid("DISPATCH_MEANING_GRAPH_BUILD_MEMORY", fmt.Errorf("DISPATCH_MEANING_GRAPH_BUILD_MEMORY: %w", err))
+		case memory < store.MinGraphBuildMemory:
+			problems.invalid("DISPATCH_MEANING_GRAPH_BUILD_MEMORY", fmt.Errorf("DISPATCH_MEANING_GRAPH_BUILD_MEMORY=%q (expected at least 64MB, the least a graph build gets)", raw))
+		default:
+			if err := indexupkeep.ValidateBuildMemory(memory, budget.Workers); err != nil {
+				problems.invalid("DISPATCH_MEANING_GRAPH_BUILD_MEMORY", fmt.Errorf("DISPATCH_MEANING_GRAPH_BUILD_MEMORY=%q: %w", raw, err))
+			} else {
+				budget.MemoryBytes = memory
+			}
+		}
+	}
+	return budget
+}
+
+// maxGraphBuildWorkers is the most parallel workers a graph build takes, as pgmigrate.BuildSettings
+// takes them.
+const maxGraphBuildWorkers = 8

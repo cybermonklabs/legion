@@ -36,6 +36,7 @@ type Store struct {
 	beforeBaseline                 func(ctx context.Context) error
 	inBaseline                     func(ctx context.Context) error
 	retirementHooks                retirementHooks
+	searchIndexHooks               searchIndexHooks
 	locking                        pgmigrate.Locking
 }
 
@@ -68,6 +69,7 @@ type openOptions struct {
 	hasBudget          bool
 	maxConnIdleTime    time.Duration
 	hasMaxConnIdleTime bool
+	giveWay            *pgmigrate.GiveWay
 }
 
 func WithPoolBudget(budget int) OpenOption {
@@ -81,6 +83,23 @@ func WithMaxConnIdleTime(idle time.Duration) OpenOption {
 	return func(options *openOptions) {
 		options.maxConnIdleTime = idle
 		options.hasMaxConnIdleTime = true
+	}
+}
+
+// WithGiveWay has the lock watch of the store's migration runner and of its own index builds and
+// drops cancel a maintenance backend that holds one of them up (pgmigrate.GiveWay), so a release
+// and the server's own builds never wait for a rebuild or a cleanup vacuum. Each of those copies
+// the store's lock discipline (locking): Migrate's run, BuildSearchIndexes,
+// BuildMeaningVectorIndexes, IndexBuildLocking and RetireIndexes. RetireIndexes sends no drop while
+// an index build of its table is in progress (its last check before each drop), and defers instead,
+// so it cancels no rebuild of that table that it finds running; a maintenance statement that is no
+// index build, a cleanup vacuum, it gives way to as the others do. A rebuild that starts in the one
+// round trip between that check and the drop, or that waits for the table's lock behind another
+// session, can still meet the drop (README.md, "Retired indexes"). A store opened without it
+// cancels no blocker.
+func WithGiveWay(g pgmigrate.GiveWay) OpenOption {
+	return func(options *openOptions) {
+		options.giveWay = &g
 	}
 }
 
@@ -102,7 +121,12 @@ func Open(ctx context.Context, databaseURL string, opts ...OpenOption) (*Store, 
 	if options.hasMaxConnIdleTime && options.maxConnIdleTime <= 0 {
 		return nil, fmt.Errorf("max connection idle time %v (expected a positive Go duration)", options.maxConnIdleTime)
 	}
-	return open(ctx, databaseURL, sizes, options.maxConnIdleTime)
+	s, err := open(ctx, databaseURL, sizes, options.maxConnIdleTime)
+	if err != nil {
+		return nil, err
+	}
+	s.locking.GiveWay = options.giveWay
+	return s, nil
 }
 
 func open(ctx context.Context, databaseURL string, sizes PoolSizes, maxConnIdleTime time.Duration) (*Store, error) {
@@ -127,7 +151,9 @@ func open(ctx context.Context, databaseURL string, sizes PoolSizes, maxConnIdleT
 		config.MaxConnIdleTime = maxConnIdleTime
 		config.HealthCheckPeriod = max(maxConnIdleTime/5, time.Second)
 	}
-	config.ConnConfig.Tracer = namedPool(withCommitHooks(withArgumentRelease(withRequestTime(config.ConnConfig.Tracer))), SharedPoolName, &acquireTimes{})
+	config.ConnConfig.Tracer = withArgumentRelease(withRequestTime(config.ConnConfig.Tracer))
+	stampSearchWrites(config.ConnConfig)
+	config.ConnConfig.Tracer = namedPool(withCommitHooks(config.ConnConfig.Tracer), SharedPoolName, &acquireTimes{})
 	pool, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)

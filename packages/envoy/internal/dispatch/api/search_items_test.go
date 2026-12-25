@@ -511,3 +511,91 @@ func searchItemsFillStopsWhenItsRecordIsGone(t *testing.T, gone string) {
 		t.Errorf("the fill logged %d errors after %q, want the one line that says so: %v", len(failures), gone, failures)
 	}
 }
+
+func TestTheSearchWordCountsLoopWaitsOnAnEmptyListAndFillsALaterRelist(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	for _, step := range []struct{ what, statement string }{
+		{"record the search items fill done", `update search_items_fill set done = true, completed_at = now()`},
+		{"two rows of a project", `
+			insert into search_items (kind, id, project_key, written_at, node_kind, node_id, text, search)
+			values ('issue', 'EMPTYA-1', 'EMPTYA', now(), 'issue', 'EMPTYA-1', 'alpha beta', 'alpha beta'::tsvector),
+			       ('issue', 'EMPTYA-2', 'EMPTYA', now(), 'issue', 'EMPTYA-2', 'beta', 'beta'::tsvector)`},
+	} {
+		if _, err := database.Pool.Exec(ctx, step.statement); err != nil {
+			t.Fatalf("%s: %v", step.what, err)
+		}
+	}
+	type projectState struct {
+		listed       bool
+		items        int64
+		relists      int64
+		cursorKind   string
+		cursorID     string
+		relistedWord string
+	}
+	readState := func() (projectState, map[string]int64) {
+		t.Helper()
+		var state projectState
+		var words map[string]int64
+		if err := database.Pool.QueryRow(ctx, `
+			select p.listed, p.items, p.relists, coalesce(p.cursor_kind, ''), coalesce(p.cursor_id, ''),
+			       coalesce(p.relisted_word, ''),
+			       coalesce((select jsonb_object_agg(c.word, c.items) from search_word_counts c
+			                  where c.project_key = p.project_key), '{}'::jsonb)
+			  from search_word_projects p where p.project_key = 'EMPTYA'`).
+			Scan(&state.listed, &state.items, &state.relists, &state.cursorKind, &state.cursorID, &state.relistedWord, &words); err != nil {
+			t.Fatalf("read EMPTYA's counts and walk state: %v", err)
+		}
+		return state, words
+	}
+	before, beforeWords := readState()
+	leases := sweepLeases(t, database)
+	fake := clocktest.New(fillClockStart)
+	walkCtx, stopWalk := context.WithCancel(ctx)
+	returned := make(chan struct{})
+	go func() {
+		defer close(returned)
+		runSearchWordCountsFillOn(walkCtx, fake, database, leases)
+	}()
+	defer func() {
+		stopWalk()
+		testwait.Receive(t, "the walk's loop to return once its context ends", returned)
+	}()
+	wait := fake.AwaitArmed(t, "the walk loop's wait after its first look", 1)
+	lookAgain := func(what string) {
+		t.Helper()
+		fake.Set(wait[0])
+		wait = fake.AwaitArmed(t, "the walk loop's wait after "+what, 1)
+	}
+
+	lookAgain("its second look")
+	after, afterWords := readState()
+	if after != before || !maps.Equal(afterWords, beforeWords) {
+		t.Fatalf("a later look at an empty list changed EMPTYA from %+v, %v to %+v, %v", before, beforeWords, after, afterWords)
+	}
+
+	for _, step := range []struct{ what, statement string }{
+		{"the project's count of alpha deleted by hand", `delete from search_word_counts where project_key = 'EMPTYA' and word = 'alpha'`},
+		{"a delete that takes that count below zero, which relists the project", `delete from search_items where kind = 'issue' and id = 'EMPTYA-1'`},
+	} {
+		if _, err := database.Pool.Exec(ctx, step.statement); err != nil {
+			t.Fatalf("%s: %v", step.what, err)
+		}
+	}
+	lookAgain("the look that walks the relisted project")
+	after, afterWords = readState()
+	if after.listed || after.items != 1 || !maps.Equal(afterWords, map[string]int64{"beta": 1}) {
+		t.Fatalf("after the later relist EMPTYA has state %+v and counts %v, want off the list with one item and beta counted once", after, afterWords)
+	}
+	if relists, err := database.SearchWordCountsRelists(ctx); err != nil || relists != 1 {
+		t.Fatalf("SearchWordCountsRelists = %d, %v after the walk, want 1", relists, err)
+	}
+	lookAgain("the look after the walk")
+	lookAgain("a later look at the same empty list")
+	stable, stableWords := readState()
+	if stable != after || !maps.Equal(stableWords, afterWords) {
+		t.Errorf("later looks at the empty list changed EMPTYA from %+v, %v to %+v, %v", after, afterWords, stable, stableWords)
+	}
+}

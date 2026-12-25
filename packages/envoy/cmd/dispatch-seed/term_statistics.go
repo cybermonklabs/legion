@@ -65,8 +65,8 @@ func buildEverySearchTermStats(ctx context.Context, pool *store.Pool) error {
 		return fmt.Errorf("read whether search_term_totals carries a snapshot column: %w", err)
 	}
 	if snapshots {
-		api.RefreshEverySearchTermStats(ctx, pool)
-		return nil
+		_, err := api.RefreshEverySearchTermStats(ctx, pool)
+		return err
 	}
 	return buildEverySearchTermStatsBeforeSnapshots(ctx, pool)
 }

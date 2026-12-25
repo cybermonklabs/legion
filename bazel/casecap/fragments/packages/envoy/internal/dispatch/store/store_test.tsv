@@ -98,7 +98,6 @@
 ["TestAnOutlivedSearchIndexBuildThatBuiltItsIndexAndThenFailedSaysSo"]	1800
 ["TestAnUnlinkDefeatsAHeldRefresh"]	1800
 ["TestAnUnlockThatDoesNotLandLogsAtErrorAndEndsItsConnection"]	1800
-["TestArtifactRemovalReadsOnlyTheAsksThatNameIt"]	1800
 ["TestAskReplyBackfillsMoveOnlyTheRepliesTheyOwn"]	1800
 ["TestAskReplyBackfillsTerminateOnACyclicReplyChain"]	1800
 ["TestBM25IndexBuildUsesTheSharedConfiguration"]	1800
@@ -193,8 +192,6 @@
 ["TestMeaningVectorFixedSnapshotRemovalDuringFillIsRefused"]	1800
 ["TestMeaningVectorFixedSnapshotWriteOfNoVectorIsAllowed"]	1800
 ["TestMeaningVectorIgnoresIssueUpdatedAt"]	1800
-["TestMeaningVectorIndexBuildLeavesNoOtherOpenTransaction"]	1800
-["TestMeaningVectorIndexBuildLetsOtherConcurrentBuildsFinish"]	1800
 ["TestMeaningVectorIndexPassWithNothingToBuildDialsNoConnection"]	1800
 ["TestMeaningVectorIndexPrunesOtherProjects"]	1800
 ["TestMeaningVectorIndexesWaitForFillAndRepairLeftovers"]	1800

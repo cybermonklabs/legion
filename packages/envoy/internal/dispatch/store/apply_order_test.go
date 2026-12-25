@@ -598,8 +598,22 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 	"going_runs.mode":       {meets: "going_runs_mode_check", literal: "'ask'"},
 	"going_runs.state":      {meets: "going_runs_state_check", literal: "'queued'"},
 	"handoffs.phase":        {meets: "handoffs_phase_check", literal: "'implement'"},
-	"issue_components.mode": {meets: "issue_components_mode_check and issue_components_check", literal: "'explicit'"},
-	"issue_filings.class":   {meets: "issue_filings_class_check", literal: "'in_tree_at_design'"},
+	// The seed has no value for xid8 or oid (seedTypeValue), and these four columns carry no
+	// default, so each needs its own. Every other xid8 column of the schema but meaning_vectors's
+	// two (below) defaults to pg_current_xact_id(), which the seed leaves to the table, and these
+	// two and meaning_vectors_residency's four are its only oid columns. A constant, not
+	// pg_current_xact_id() or a catalog read: the two apply orders are
+	// compared on the rows they hold, and a value that moved between them would differ for that
+	// reason alone. The oids name nothing in pg_class, and the upkeep reads its own from the
+	// catalog; the seed's rows are never read as a catalog reference. index_upkeep_wants takes one
+	// literal in both its rows, since its key (table_name, wanted_xid) already differs in
+	// table_name, which the seed writes per row.
+	"index_upkeep.index_oid":        {meets: "the type oid", literal: "'1'::oid"},
+	"index_upkeep.rebuild_filenode": {meets: "the type oid", literal: "'2'::oid"},
+	"index_upkeep.rebuild_horizon":  {meets: "the type xid8", literal: "'1'::xid8"},
+	"index_upkeep_wants.wanted_xid": {meets: "the type xid8", literal: "'1'::xid8"},
+	"issue_components.mode":         {meets: "issue_components_mode_check and issue_components_check", literal: "'explicit'"},
+	"issue_filings.class":           {meets: "issue_filings_class_check", literal: "'in_tree_at_design'"},
 	"issue_links": {
 		meets: "issue_links_check, an issue blocked by another",
 		rows: []map[string]string{
@@ -621,9 +635,17 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		meets: "legion_reads_check, a read that succeeded with no error and one that failed with its error",
 		rows:  []map[string]string{{"error": "null"}, {"error": "'seed error'"}},
 	},
-	"merge_bot_merges.action":       {meets: "merge_bot_merges_action_check", literal: "'merge'"},
-	"merge_bot_merges.refused_kind": {meets: "merge_bot_merges_refused_kind_check", literal: "'github_refused'"},
-	"merge_bot_outcomes.kind":       {meets: "merge_bot_outcomes_kind_check", literal: "'landed'"},
+	// meaning_vectors's six xid8 and oid columns carry no default either, so each takes a constant
+	// for the reasons index_upkeep's note above gives; the oids name nothing in pg_class.
+	"meaning_vectors_hidden_copies.hidden_xid":     {meets: "the type xid8", literal: "'1'::xid8"},
+	"meaning_vectors_residency.partition_oid":      {meets: "the type oid", literal: "'1'::oid"},
+	"meaning_vectors_residency.partition_filenode": {meets: "the type oid", literal: "'1'::oid"},
+	"meaning_vectors_residency.graph_oid":          {meets: "the type oid", literal: "'1'::oid"},
+	"meaning_vectors_residency.graph_filenode":     {meets: "the type oid", literal: "'1'::oid"},
+	"meaning_vectors_shrink_seen.xid":              {meets: "the type xid8", literal: "'1'::xid8"},
+	"merge_bot_merges.action":                      {meets: "merge_bot_merges_action_check", literal: "'merge'"},
+	"merge_bot_merges.refused_kind":                {meets: "merge_bot_merges_refused_kind_check", literal: "'github_refused'"},
+	"merge_bot_outcomes.kind":                      {meets: "merge_bot_outcomes_kind_check", literal: "'landed'"},
 
 	"merge_bot_pull_request_claims.body_issue_key": {meets: "merge_bot_pull_request_claims_body_issue_key_check", literal: "'ACME-1'"},
 
@@ -742,11 +764,14 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 	"refs_store_forms_owed.kind":          {meets: "refs_store_forms_owed_kind_check", literal: "'comment'"},
 	"related_checks": {
 		meets: "related_checks_check, an issue's check; related_checks_check1 and related_checks_check2, of no ask and no block; " +
-			"related_checks_check3 and related_checks_search_check, one made with its search and one not made with its reason",
+			"related_checks_check3 and related_checks_search_check, one made with its search and one not made with its reason; " +
+			"related_checks_cross_project_drop_reason_check and related_checks_cross_project_dropped_check, one leg dropped with its reason and one kept",
 		rows: []map[string]string{
 			{"source_kind": "'issue'", "source_artifact_id": "null", "source_ask_id": "null", "source_block_id": "null",
-				"outcome": "'found'", "search": "'keywords_only'", "reason": "null"},
-			{"source_kind": "'issue'", "source_issue_key": "(select max(key) from issues)", "outcome": "'not_made'", "reason": "'blank_text'"},
+				"outcome": "'found'", "search": "'keywords_only'", "reason": "null",
+				"cross_project_dropped": "true", "cross_project_drop_reason": "'grace_ended'"},
+			{"source_kind": "'issue'", "source_issue_key": "(select max(key) from issues)", "outcome": "'not_made'", "reason": "'blank_text'",
+				"cross_project_dropped": "false", "cross_project_drop_reason": "null"},
 		},
 	},
 	"request_keys": {
@@ -758,6 +783,8 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		rows:  []map[string]string{{"sessions": "'[]'"}},
 	},
 	"search_items.kind":                     {meets: "search_items_kind_check", literal: "'issue'"},
+	"search_records.degraded":               {meets: "search_records_degraded_check", literal: "'meaning_partial'"},
+	"search_records.degraded_cause":         {meets: "search_records_degraded_cause_check", literal: "'graph_cold'"},
 	"search_records.fallback_reason":        {meets: "search_records_fallback_reason_check", literal: "'no_embedder'"},
 	"search_records.source":                 {meets: "search_records_source_check", literal: "'/api/v1/search'"},
 	"search_records.status":                 {meets: "search_records_status_check", literal: "'ok'"},

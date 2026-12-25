@@ -246,7 +246,6 @@ func TestCrossProjectRelatedOffersAnAnsweredQuestionToQuestionWritesOnly(t *test
 	offered := seedAnsweredQuestion(t, handler, database, embedder, owner,
 		"When the backlog grows, which store do we empty first?",
 		"Empty the page store first; the index store costs more to rebuild.", 0.9, 2)
-	refreshTermStats(t, database, "XASK")
 	processAllPending(t, database, embedder)
 
 	params := url.Values{"title": {crossProjectQuestion}}
@@ -406,7 +405,6 @@ func TestCrossProjectRelatedSkipsAsksThatDoNotQualify(t *testing.T) {
 	keeper := seedAnsweredQuestion(t, handler, database, embedder, owner.Key,
 		"When the backlog grows, which store do we empty first?",
 		"Empty the page store first; the index store costs more to rebuild.", 0.5, 8)
-	refreshTermStats(t, database, "XQUAL")
 	processAllPending(t, database, embedder)
 
 	for _, ask := range []struct {
@@ -473,7 +471,6 @@ func TestCrossProjectRelatedOffersAnAskMatchedThroughTwoPartsOnce(t *testing.T) 
 			len(question), len(answer), itemblocks.WindowTextChars)
 	}
 	offered := seedAnsweredQuestion(t, handler, database, embedder, owner, question, answer, 0.9, 2)
-	refreshTermStats(t, database, "XTWO")
 	processAllPending(t, database, embedder)
 
 	windows := embeddedAskWindows(t, database, offered)
@@ -509,7 +506,6 @@ func TestCrossProjectRelatedOffersTwoQualifyingAsksOfOneIssue(t *testing.T) {
 	second := seedAnsweredQuestion(t, handler, database, embedder, owner,
 		"Which buffer do we flush when the backlog grows?",
 		"Flush the write buffer; the read buffer refills itself.", 0.8, 3)
-	refreshTermStats(t, database, "XPAIR")
 	processAllPending(t, database, embedder)
 
 	suggestions := crossProjectCheckHeld(t, deps, "XPAIR")
@@ -555,7 +551,6 @@ func TestCrossProjectRelatedOffersAtMostTwoAndTheNearest(t *testing.T) {
 		seeded = append(seeded, seedAnsweredQuestion(t, handler, database, embedder, owner,
 			seed.question, seed.answer, seed.similarity, seed.axis))
 	}
-	refreshTermStats(t, database, "XBEST")
 	processAllPending(t, database, embedder)
 
 	suggestions := crossProjectCheckHeld(t, deps, "XBEST")
@@ -586,7 +581,6 @@ func TestCrossProjectRelatedMakesNoSecondEmbeddingCall(t *testing.T) {
 	offered := seedAnsweredQuestion(t, handler, database, embedder, owner,
 		"When the backlog grows, which store do we empty first?",
 		"Empty the page store first; the index store costs more to rebuild.", 0.9, 2)
-	refreshTermStats(t, database, "XONCE")
 	processAllPending(t, database, embedder)
 
 	before := embedderCalls(embedder.fakeEmbedder)
@@ -626,7 +620,6 @@ func TestCrossProjectRelatedWithoutAnEmbeddingOffersNothing(t *testing.T) {
 	offered := seedAnsweredQuestion(t, handler, database, embedder, owner,
 		"When the backlog grows, which store do we empty first?",
 		"Empty the page store first; the index store costs more to rebuild.", 0.9, 2)
-	refreshTermStats(t, database, "XQUIET")
 	processAllPending(t, database, embedder)
 	if ids := crossProjectItemIDs(crossProjectCheckHeld(t, deps, "XQUIET").OtherProjects); !slices.Equal(ids, []string{offered}) {
 		t.Fatalf("offered %v while the embedder answered, want %s", ids, offered)
@@ -701,7 +694,6 @@ func TestCrossProjectRelatedQueryOverrunningKeepsTheOneProjectAnswer(t *testing.
 	seedAnsweredQuestion(t, handler, database, embedder, owner,
 		"When the backlog grows, which store do we empty first?",
 		"Empty the page store first; the index store costs more to rebuild.", 0.9, 2)
-	refreshTermStats(t, database, "XSLOW")
 	processAllPending(t, database, embedder)
 
 	body, err := json.Marshal(map[string]any{"question": crossProjectQuestion})
@@ -763,7 +755,6 @@ func TestCrossProjectRelatedQueryFailingKeepsTheOneProjectAnswer(t *testing.T) {
 	seedAnsweredQuestion(t, handler, database, embedder, owner,
 		"When the backlog grows, which store do we empty first?",
 		"Empty the page store first; the index store costs more to rebuild.", 0.9, 2)
-	refreshTermStats(t, database, "XFAIL")
 	processAllPending(t, database, embedder)
 
 	failing.fail(errors.New("the other projects' read failed"))
@@ -846,7 +837,6 @@ func TestCrossProjectRelatedAnswersWithLessThanTheGraceLeft(t *testing.T) {
 	seedAnsweredQuestion(t, handler, database, embedder, owner,
 		"When the backlog grows, which store do we empty first?",
 		"Empty the page store first; the index store costs more to rebuild.", 0.9, 2)
-	refreshTermStats(t, database, "XEDGE")
 	processAllPending(t, database, embedder)
 
 	called, release := embedder.hold()
@@ -905,7 +895,6 @@ func TestCrossProjectRelatedFiltersNonQualifyingAsksRatherThanPagingPastThem(t *
 	offered := seedAnsweredQuestion(t, handler, database, embedder, owner,
 		"When the backlog grows, which store do we empty first?",
 		"Empty the page store first; the index store costs more to rebuild.", 0.4, 4)
-	refreshTermStats(t, database, "XDEPTH")
 	processAllPending(t, database, embedder)
 
 	suggestions := crossProjectCheckHeld(t, deps, "XDEPTH")

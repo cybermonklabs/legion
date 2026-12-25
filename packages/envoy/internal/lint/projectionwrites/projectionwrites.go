@@ -10,14 +10,16 @@
 // closure holds. It names every statement that writes a projected table: an insert into or a
 // delete from one, which makes or unmakes a row, and an update of one, held where it sets a column
 // the store states (censustest.ProjectedColumns) or a set list the rule cannot read; an update of
-// a comment's anchor that sets only keys its anchored_to tuple does not state is not held. A held
-// write must sit in a function that a store write covers: one that calls a graphstore writer
-// (graphstoretest.WriteFunctions) itself, or one such a function reaches through its calls, the
-// two then running in one call and so in one transaction. A function's body holds its function
+// a comment's anchor that sets only keys its anchored_to tuple does not state is not held. The
+// table may be qualified by ONLY and by its schema: `update only public.comments` writes comments.
+// A held write must sit in a function that a store write covers: one that calls a graphstore
+// writer (graphstoretest.WriteFunctions) itself, or one such a function reaches through its calls,
+// the two then running in one call and so in one transaction. A function's body holds its function
 // literals', as one function.
 //
 // A statement whose table is built at run time (a + chain or a fmt.Sprintf whose table is an
-// expression) is judged by RuntimeTableSites, which names each such site with the projected
+// expression, bare or after a schema the statement spells or builds: `update public.` + name,
+// `update %s.%s`) is judged by RuntimeTableSites, which names each such site with the projected
 // tables it reaches and what it sets there: a site it does not name is reported, and so is a site
 // it names where no such statement stands any longer. The held writes of comments are held to
 // CommentsRowWriters as well: another function that makes, unmakes or sets a projected column of
@@ -112,6 +114,19 @@ var RuntimeTableSites = []RuntimeTableSite{
 	{Function: Function{"internal/dispatch/refs/rebuild.go", "refs.OwedQueue.settleOwedStatement"}, Verb: "delete from", Table: "queue.table"},
 	{Function: Function{"internal/dispatch/store/cursor_fill.go", "store.*CursorFill.batch"}, Verb: "update", Table: "f.table"},
 	{Function: Function{"internal/dispatch/store/meaning_vectors_partitions.go", "store.attachMeaningVectorPartitionInTx"}, Verb: "insert into", Table: "child"},
+	{Function: Function{"internal/dispatch/indexupkeep/upkeeptest/cases.go", "upkeeptest.Harness.makeTable"}, Verb: "insert into", Table: "name"},
+	{Function: Function{"internal/dispatch/indexupkeep/upkeeptest/cases.go", "upkeeptest.Harness.grow"}, Verb: "update", Table: "qualified(name)"},
+	{Function: Function{"internal/dispatch/indexupkeep/upkeeptest/cases.go", "upkeeptest.Harness.caseB"}, Verb: "insert into", Table: "qualified(name)"},
+	{Function: Function{"internal/dispatch/indexupkeep/upkeeptest/cases_guards.go", "upkeeptest.Harness.caseE"}, Verb: "update", Table: "qualified(t.name)"},
+	{Function: Function{"internal/dispatch/indexupkeep/upkeeptest/cases_release.go", "upkeeptest.Harness.caseG"}, Verb: "insert into", Table: "name"},
+	{Function: Function{"internal/dispatch/indexupkeep/upkeeptest/cases_release.go", "upkeeptest.Harness.deadlockRun"}, Verb: "insert into", Table: "name"},
+	{Function: Function{"internal/dispatch/indexupkeep/upkeeptest/cases_tools.go", "upkeeptest.Harness.consumeXIDs"}, Verb: "insert into", Table: `qualified("xids")`},
+	{Function: Function{"internal/dispatch/indexupkeep/upkeeptest/cases.go", "upkeeptest.Harness.caseC"}, Verb: "update", Table: "public.b"},
+	{Function: Function{"internal/dispatch/indexupkeep/upkeeptest/cases.go", "upkeeptest.Harness.caseC"}, Verb: "delete from", Table: "public.b"},
+	{Function: Function{"internal/dispatch/indexupkeep/upkeeptest/cases.go", "upkeeptest.Harness.caseC"}, Verb: "update", Table: "public.c"},
+	{Function: Function{"internal/dispatch/indexupkeep/upkeeptest/cases.go", "upkeeptest.Harness.caseC"}, Verb: "delete from", Table: "public.c"},
+	{Function: Function{"internal/dispatch/hnswfreeze/freezetest/scenarios.go", "freezetest.Harness.makeTable"}, Verb: "insert into", Table: "freeze_proof.name"},
+	{Function: Function{"internal/dispatch/hnswfreeze/freezetest/scenarios.go", "freezetest.Harness.makeTable"}, Verb: "delete from", Table: "freeze_proof.name"},
 	{Function: Function{"internal/pgmigrate/baseline.go", "pgmigrate.RecordBaseline"}, Verb: "insert into", Table: "pgx.Identifier{…}.Sanitize()"},
 	{Function: Function{"internal/pgmigrate/identity.go", "pgmigrate.writeFixes"}, Verb: "update", Table: "pgx.Identifier{…}.Sanitize()"},
 	{Function: Function{"internal/pgmigrate/identity.go", "pgmigrate.Record"}, Verb: "insert into", Table: "pgx.Identifier{…}.Sanitize()"},

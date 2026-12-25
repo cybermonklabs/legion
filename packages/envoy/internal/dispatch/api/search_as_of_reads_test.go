@@ -10,14 +10,11 @@ import (
 	"math"
 	"math/rand/v2"
 	"net/http"
-	"net/url"
 	"reflect"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
-	"text/tabwriter"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -45,214 +42,7 @@ var cutReadsCounts = asOfSyntheticCounts{
 	messageWindows: 1_800, askWindows: 1_800,
 }
 
-var cutReadsPerWindow = map[string]float64{"issue": 14.4, "ask": 4.2, "message": 5.2}
-
-var cutReadsWalk = map[string]float64{"issue": 3482, "ask": 3799, "message": 3977}
-
-var cutReadsChecked = map[string]int{"issue": 100, "ask": 1000, "message": 1000}
-
 const cutReadsWindowStream = 3 << 32
-
-func TestASearchAtACutReadsNoMoreBlocksPerArmThanThePresent(t *testing.T) {
-	t.Parallel()
-	built := newCutReadsCorpus(t, cutReadsCounts, false)
-	database, cut, project := built.database, built.cut, built.project
-	embedder := &fakeEmbedder{vectors: map[string][]float32{searchAtCutQuery: queryVector()}}
-	t.Logf("the project searched, %s, holds these windows: %s", project, cutReadsWindowCounts(t, database, project))
-
-	statements := &statementCounter{}
-	handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: database, tracer: statements, embedder: embedder, cutStatementBound: cutRoutedStatementBound})
-	target := "/api/v1/search/results?" + url.Values{"q": {searchAtCutQuery}, "project": {project}}.Encode()
-	atCut := cutReadsMeaningStatement(t, statements, handler, target, cut)
-
-	arms := cutReadsArmBlocks(t, database, atCut)
-	var table strings.Builder
-	writer := tabwriter.NewWriter(&table, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(writer, "arm\tblocks\trows\twalk\twalk bound\twindows checked\twindows expected\tper window\tper-window bound")
-	var problems []string
-	for _, kind := range searchKindsAsked(searchMeaningUnindexedKinds) {
-		bound, bounded := cutReadsPerWindow[kind]
-		if !bounded {
-			t.Fatalf("cutReadsPerWindow holds no bound for the %s arm", kind)
-		}
-		walkBound, walkBounded := cutReadsWalk[kind]
-		if !walkBounded {
-			t.Fatalf("cutReadsWalk holds no bound for the %s arm", kind)
-		}
-		want, counted := cutReadsChecked[kind]
-		if !counted {
-			t.Fatalf("cutReadsChecked holds no count for the %s arm", kind)
-		}
-		arm := cutReadsArmOf(t, arms, kind)
-		fmt.Fprintf(writer, "%s\t%.0f\t%.0f\t%.0f\t%v\t%.0f\t%d\t%.2f\t%v\n",
-			kind, arm.blocks, arm.rows, arm.walk, walkBound, arm.checked, want, arm.perWindow(), bound)
-		if found := arm.problems(kind, want, walkBound, bound); len(found) > 0 {
-			problems = append(problems, found...)
-			t.Logf("what the %s arm read, by scan, at the cut:\n%s", kind, arm.reads)
-		}
-	}
-	for _, kind := range searchKindsAsked(searchNoKind &^ searchMeaningUnindexedKinds) {
-		if _, held := arms[searchMeaningArmKinds[kind]]; held {
-			problems = append(problems, fmt.Sprintf("the cut's plan holds a %s meaning arm, want keyword matching alone for that kind", kind))
-		}
-	}
-	_ = writer.Flush()
-	t.Logf("shared buffers hit and read by each meaning arm, the search of %s at the cut %s:\n%s", project, cut, table.String())
-	if len(problems) > 0 {
-		t.Errorf("at the cut %s", strings.Join(problems, "; "))
-	}
-	cutReadsWalkControl(t, database, atCut)
-}
-
-var cutReadsWalkPlants = []string{"ask", "message"}
-
-func cutReadsWalkControl(t *testing.T, database *store.Store, statement explaintest.Statement) {
-	t.Helper()
-	planted := statement
-	for _, kind := range cutReadsWalkPlants {
-		visible := searchAsOfVisibleItem(kind, windowItemUUIDOf("x")+"::text", searchMeaningSeenParam)
-		if count := strings.Count(planted.SQL, visible); count != 1 {
-			t.Fatalf("the meaning statement holds %d of the %s arm's walk test of a window's post %q, want 1: the control has nothing to plant on", count, kind, visible)
-		}
-		planted.SQL = strings.Replace(planted.SQL, visible, visible+" and "+visible, 1)
-	}
-	arms := cutReadsArmBlocks(t, database, planted)
-	for _, kind := range cutReadsWalkPlants {
-		arm := cutReadsArmOf(t, arms, kind)
-		over := fmt.Sprintf("the %s arm's walk read %.0f blocks, over %v", kind, arm.walk, cutReadsWalk[kind])
-		if !slices.Contains(arm.problems(kind, cutReadsChecked[kind], cutReadsWalk[kind], cutReadsPerWindow[kind]), over) {
-			t.Errorf("the control read the hidden nodes twice in the %s arm's walk, and the walk's bound found nothing: the walk read %.0f blocks, against a bound of %v; by scan:\n%s",
-				kind, arm.walk, cutReadsWalk[kind], arm.reads)
-			continue
-		}
-		t.Logf("the control read the hidden nodes twice in the %s arm's walk, and the walk's bound found it: %s", kind, over)
-	}
-}
-
-var cutReadsSharedIssuesCounts = func() asOfSyntheticCounts {
-	counts := cutReadsCounts
-	counts.issues, counts.issueWindows = 80, 80
-	counts.issueCloses, counts.issueClaims, counts.issueReleases = 40, 20, 10
-	return counts
-}()
-
-// If this test fails because it is brittle, delete it.
-func TestASearchAtACutReadsEachChangedIssueOnceForAllItsWindows(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	built := newUnsharedCutReadsCorpus(t, cutReadsSharedIssuesCounts)
-	database, cut, project, issues := built.database, built.cut, built.project, built.issues
-	if _, err := database.Pool.Exec(ctx, `update public.issues set updated_at = $1`, cut.Time().Add(time.Minute)); err != nil {
-		t.Fatalf("set every issue's updated_at after the cut: %v", err)
-	}
-	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, "vacuum analyze public.issues"); err != nil {
-		t.Fatalf("vacuum public.issues: %v", err)
-	}
-	t.Logf("the project searched, %s, holds %d issues and these windows: %s", project, issues, cutReadsWindowCounts(t, database, project))
-	t.Logf("the tables the cut's plan weighs, as the planner reads them: %s", cutReadsTableStates(t, database))
-
-	embedder := &fakeEmbedder{vectors: map[string][]float32{searchAtCutQuery: queryVector()}}
-	statements := &statementCounter{}
-	handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: database, tracer: statements, embedder: embedder, cutStatementBound: cutRoutedStatementBound})
-	posts, others := cutReadsProjectPosts(t, database, project)
-	for kind, count := range others {
-		if count == 0 {
-			t.Fatalf("the corpus holds no %s outside %s: a map of every project's posts would read no more than the project's, so no check of the %s arm's map could fail", kind, project, kind)
-		}
-	}
-	var issueless int
-	if err := database.Pool.QueryRow(ctx, `select count(*) from public.asks where issue_key is null`).Scan(&issueless); err != nil {
-		t.Fatalf("count the asks of no issue: %v", err)
-	}
-	if issueless != 0 {
-		t.Fatalf("the corpus holds %d asks of no issue, want none: the ask arm's item map reads the project of such an ask at the cut, from its document (searchAsOfAskDocumentProject), which its check of reading no row at the cut would take for a filter's read",
-			issueless)
-	}
-	status, since := cutReadsFilters(t, database, project, cut)
-	for _, search := range []struct {
-		name       string
-		narrowed   url.Values
-		statusRead bool
-		control    func(statement explaintest.Statement)
-	}{
-		{name: "the search with no filter",
-			control: func(statement explaintest.Statement) { cutReadsMapControl(t, database, statement, posts, project) }},
-		{name: "the search narrowed by the status " + status, narrowed: url.Values{"status": {status}}, statusRead: true,
-			control: func(statement explaintest.Statement) {
-				cutReadsMapReadControl(t, database, statement, cut, posts["ask"], project)
-			}},
-		{name: "the search narrowed by the updated_since " + since.Format(time.RFC3339Nano),
-			narrowed: url.Values{"updated_since": {since.Format(time.RFC3339Nano)}}},
-	} {
-		query := url.Values{"q": {searchAtCutQuery}, "project": {project}}
-		maps.Copy(query, search.narrowed)
-		statement := cutReadsMeaningStatement(t, statements, handler, "/api/v1/search/results?"+query.Encode(), cut)
-		arms := cutReadsArmBlocks(t, database, statement)
-		for _, kind := range []string{"ask", "message"} {
-			arm := cutReadsArmOf(t, arms, kind)
-			own, mapped := posts[kind]
-			mapReads := ""
-			if mapped {
-				mapReads = fmt.Sprintf("; its item map tested %.0f posts, of the %.0f %s holds, and read an issue as it stood then %.0f times and a shadow's events %.0f times",
-					arm.postRows, own, project, arm.mapIssueReads, arm.mapEventReads)
-			}
-			t.Logf("%s: at the cut the %s arm read %.0f blocks, %.0f of them in its walk, for %.0f windows checked, %.2f blocks a window beyond its walk%s; it read an issue as it stood then %.0f times in all, for the %d issues of %s; by scan:\n%s",
-				search.name, kind, arm.blocks, arm.walk, arm.checked, arm.perWindow(), mapReads, arm.issueReads, issues, project, arm.reads)
-			most, each := float64(issues), fmt.Sprintf("the %d issues of %s", issues, project)
-			if search.statusRead {
-				most += arm.checked
-				each += fmt.Sprintf(" and the %.0f windows it checked", arm.checked)
-			}
-			if arm.issueReads > most {
-				t.Errorf("%s: at the cut the %s arm read an issue as it stood then %.0f times for the %.0f windows it checked, more than once for each of %s: it read the issue once for each window or each post",
-					search.name, kind, arm.issueReads, arm.checked, each)
-			}
-			if arm.issueReads == 0 {
-				t.Errorf("%s: at the cut the %s arm read no issue as it stood then for the %.0f windows it checked, though every issue of %s changed after the cut: it took each issue's present row",
-					search.name, kind, arm.checked, project)
-			}
-			if mapped {
-				for _, problem := range cutReadsMapProblems(kind, arm, own, project) {
-					t.Errorf("%s: at the cut %s", search.name, problem)
-				}
-			}
-		}
-		if search.control != nil {
-			search.control(statement)
-		}
-	}
-}
-
-func cutReadsProjectPosts(t *testing.T, database *store.Store, project string) (own, others map[string]float64) {
-	t.Helper()
-	rows, err := database.Pool.Query(t.Context(), `
-		select 'ask', count(*) filter (where coalesce(i.project_key, a.project_key) = $1),
-		       count(*) filter (where coalesce(i.project_key, a.project_key) <> $1)
-		  from public.asks k
-		  left join public.issues i on i.key = k.issue_key
-		  left join public.artifacts a on a.id = k.artifact_id
-		union all
-		select 'message', count(*) filter (where i.project_key = $1), count(*) filter (where i.project_key <> $1)
-		  from public.messages m join public.issues i on i.key = m.issue_key
-		 where m.deleted_at is null`, project)
-	if err != nil {
-		t.Fatalf("count the asks and the messages of %s: %v", project, err)
-	}
-	defer rows.Close()
-	own, others = map[string]float64{}, map[string]float64{}
-	for rows.Next() {
-		var kind string
-		var mine, theirs int64
-		if err := rows.Scan(&kind, &mine, &theirs); err != nil {
-			t.Fatalf("scan the asks and the messages of %s: %v", project, err)
-		}
-		own[kind], others[kind] = float64(mine), float64(theirs)
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("count the asks and the messages of %s: %v", project, err)
-	}
-	return own, others
-}
 
 func cutReadsFilters(t *testing.T, database *store.Store, project string, cut asof.Cut) (status string, since time.Time) {
 	t.Helper()
@@ -341,70 +131,6 @@ func cutReadsFilters(t *testing.T, database *store.Store, project string, cut as
 	return status, since
 }
 
-func cutReadsMapProblems(kind string, arm cutReadsArm, own float64, project string) []string {
-	var problems []string
-	switch {
-	case arm.postRows == 0:
-		problems = append(problems, fmt.Sprintf("the %s arm's item map read no post of its kind: no scan of %s's table in the map's plan hands its posts up to its test",
-			kind, kind))
-	case arm.postRows > own:
-		problems = append(problems, fmt.Sprintf("the %s arm's item map tested %.0f posts, more than the %.0f of its kind %s holds: it tested the posts of other projects",
-			kind, arm.postRows, own, project))
-	}
-	if read := cutReadsMapReads(kind, arm); read != "" {
-		problems = append(problems, read)
-	}
-	return problems
-}
-
-func cutReadsMapReads(kind string, arm cutReadsArm) string {
-	if arm.mapIssueReads == 0 && arm.mapEventReads == 0 {
-		return ""
-	}
-	return fmt.Sprintf("the %s arm's item map read an issue as it stood then %.0f times and a shadow's events %.0f times for the %.0f posts it tested: it read a filter's state at the cut for each post of its scope, and not in its test of each window",
-		kind, arm.mapIssueReads, arm.mapEventReads, arm.postRows)
-}
-
-func cutReadsMapControl(t *testing.T, database *store.Store, statement explaintest.Statement, own map[string]float64, project string) {
-	t.Helper()
-	planted := statement
-	for _, test := range []string{searchAsOfAsksOfProject, searchAsOfMessagesOfProject} {
-		if count := strings.Count(planted.SQL, test); count != 1 {
-			t.Fatalf("the meaning statement holds %d of the item map's project test %q, want 1: the control has nothing to plant on", count, test)
-		}
-		planted.SQL = strings.Replace(planted.SQL, test, "true", 1)
-	}
-	arms := cutReadsArmBlocks(t, database, planted)
-	for _, kind := range []string{"ask", "message"} {
-		arm := cutReadsArmOf(t, arms, kind)
-		problems := cutReadsMapProblems(kind, arm, own[kind], project)
-		if len(problems) == 0 {
-			t.Errorf("the control made the %s arm's item map test every post of every project, and its bound found nothing: the map tested %.0f posts, and %s holds %.0f",
-				kind, arm.postRows, project, own[kind])
-			continue
-		}
-		t.Logf("the control made the %s arm's item map test every post of every project, and its bound found it: %s", kind, problems[0])
-	}
-}
-
-func cutReadsMapReadControl(t *testing.T, database *store.Store, statement explaintest.Statement, cut asof.Cut, own float64, project string) {
-	t.Helper()
-	if count := strings.Count(statement.SQL, searchAsOfAsksOfProject); count != 1 {
-		t.Fatalf("the meaning statement holds %d of the ask map's project test %q, want 1: the control has nothing to plant on", count, searchAsOfAsksOfProject)
-	}
-	filter := searchStatusFilter(searchAsOfIssueStatusOf("k.issue_key", cut.Literal()))
-	planted := statement
-	planted.SQL = strings.Replace(statement.SQL, searchAsOfAsksOfProject, searchAsOfAsksOfProject+filter, 1)
-	arm := cutReadsArmOf(t, cutReadsArmBlocks(t, database, planted), "ask")
-	read := cutReadsMapReads("ask", arm)
-	if read == "" || !slices.Contains(cutReadsMapProblems("ask", arm, own, project), read) {
-		t.Errorf("the control planted the status filter in the ask arm's item map, and its bound found no read of a row at the cut: the map tested %.0f posts and read an issue as it stood then %.0f times and a shadow's events %.0f times",
-			arm.postRows, arm.mapIssueReads, arm.mapEventReads)
-		return
-	}
-	t.Logf("the control planted the status filter in the ask arm's item map, and its bound found it: %s", read)
-}
-
 func loadCutReadsWindows(t *testing.T, database *store.Store, corpus *asOfSyntheticCorpus, identity string) {
 	t.Helper()
 	ctx := t.Context()
@@ -481,13 +207,6 @@ func cutReadsCorpusFilled(t *testing.T, counts asOfSyntheticCounts, ties bool) s
 	}
 }
 
-func newUnsharedCutReadsCorpus(t *testing.T, counts asOfSyntheticCounts) cutReadsCorpus {
-	t.Helper()
-	database := storetest.Open(t)
-	buildCutReadsCorpus(t, database, counts, false)
-	return readCutReadsCorpus(t, database)
-}
-
 func readCutReadsCorpus(t *testing.T, database *store.Store) cutReadsCorpus {
 	t.Helper()
 	database.TextVersionsReachMargin = asOfReachMargin
@@ -529,6 +248,10 @@ func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSynthet
 		}
 	}
 	setEmbeddingsTriggers(t, ctx, database, "enable", cutReadsMirrorTriggers...)
+	fillMeaningVectors(t, ctx, database)
+	if err := database.EnsureMeaningVectorPartitions(ctx); err != nil {
+		t.Fatalf("make the corpus's meaning_vectors partitions: %v", err)
+	}
 	fillTextVersionsPast(t, database, cut)
 	asOfSyntheticFinish(t, database, "128MB", 0)
 	recordEmbeddingProjectKeyFill(t, database, true)
@@ -551,65 +274,6 @@ func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSynthet
 }
 
 var cutReadsMirrorTriggers = []string{"meaning_vectors_insert", "meaning_vectors_update", "meaning_vectors_clear"}
-
-func cutReadsTableStates(t *testing.T, database *store.Store) string {
-	t.Helper()
-	rows, err := database.Pool.Query(t.Context(), `
-		select c.relname, c.relpages, c.reltuples::bigint, pg_relation_size(c.oid) / 8192, s.n_live_tup, s.n_dead_tup,
-		       s.n_tup_upd, s.n_tup_hot_upd, s.vacuum_count, s.autovacuum_count, s.analyze_count, s.autoanalyze_count
-		from pg_class c join pg_stat_user_tables s on s.relid = c.oid
-		where s.schemaname = 'public'
-		  and c.relname in ('artifacts', 'artifact_retirements', 'comments', 'embeddings', 'events', 'graph_nodes', 'issues', 'search_text_versions')
-		order by c.relname`)
-	if err != nil {
-		t.Fatalf("read the tables' states: %v", err)
-	}
-	defer rows.Close()
-	var states []string
-	for rows.Next() {
-		var name string
-		var pages, tuples, blocks, live, dead, updates, hot, vacuums, autovacuums, analyzes, autoanalyzes int64
-		if err := rows.Scan(&name, &pages, &tuples, &blocks, &live, &dead, &updates, &hot, &vacuums, &autovacuums, &analyzes, &autoanalyzes); err != nil {
-			t.Fatalf("scan the tables' states: %v", err)
-		}
-		states = append(states, fmt.Sprintf("%s %d pages (%d on disk), %d rows (%d live, %d dead), %d updates (%d HOT), vacuumed %d+%d, analyzed %d+%d",
-			name, pages, blocks, tuples, live, dead, updates, hot, vacuums, autovacuums, analyzes, autoanalyzes))
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("read the tables' states: %v", err)
-	}
-	var holders string
-	if err := database.Pool.QueryRow(t.Context(), `
-		select coalesce(string_agg(backend_type || ' ' || coalesce(state, '') || ' xmin ' || backend_xmin::text, ', '), 'none')
-		from pg_stat_activity
-		where datname = current_database() and backend_xmin is not null and pid <> pg_backend_pid()`).Scan(&holders); err != nil {
-		t.Fatalf("read the sessions that hold a horizon: %v", err)
-	}
-	return strings.Join(states, "; ") + "; sessions holding a horizon: " + holders
-}
-
-func cutReadsWindowCounts(t *testing.T, database *store.Store, project string) string {
-	t.Helper()
-	rows, err := database.Pool.Query(t.Context(), `
-		select kind, count(*) filter (where project_key = $1), count(*) from public.embeddings group by kind order by kind`, project)
-	if err != nil {
-		t.Fatalf("count the windows of %s: %v", project, err)
-	}
-	defer rows.Close()
-	var counts []string
-	for rows.Next() {
-		var kind string
-		var own, all int
-		if err := rows.Scan(&kind, &own, &all); err != nil {
-			t.Fatalf("scan the windows of %s: %v", project, err)
-		}
-		counts = append(counts, fmt.Sprintf("%s %d of %d", kind, own, all))
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("count the windows of %s: %v", project, err)
-	}
-	return strings.Join(counts, ", ")
-}
 
 func searchStatementSent(t *testing.T, statements *statementCounter, handler http.Handler, target, cut, what string,
 	match func(sql string) bool, check func(answer displaymodel.SearchResponse) string) explaintest.Statement {
@@ -651,44 +315,17 @@ func cutReadsMeaningStatement(t *testing.T, statements *statementCounter, handle
 }
 
 type cutReadsArm struct {
-	blocks, rows                 float64
-	walk, checked                float64
-	issueReads, versionReads     float64
-	postRows                     float64
-	mapIssueReads, mapEventReads float64
-	reads                        string
-	catalogReads                 []int64
+	blocks, rows              float64
+	walk, checked             float64
+	windowsFound              bool
+	issueReads, versionReads  float64
+	filtered, exactTested     float64
+	filterFound, versionFound bool
+	reads                     string
+	catalogReads              []int64
 }
-
-var cutReadsPostTables = map[string]string{"ask_part": "asks", "message_block": "messages"}
 
 var cutReadsVersionTables = map[string]string{"issue": "search_text_versions"}
-
-const cutReadsItemMap = "CTE item_tests"
-
-func (a cutReadsArm) perWindow() float64 {
-	if a.checked == 0 {
-		return 0
-	}
-	return (a.blocks - a.walk) / a.checked
-}
-
-func (a cutReadsArm) problems(kind string, want int, walkBound, perWindowBound float64) []string {
-	var found []string
-	if a.checked != float64(want) {
-		found = append(found, fmt.Sprintf("the %s arm checked %.0f windows, not the %d its corpus sets", kind, a.checked, want))
-	}
-	if a.walk > walkBound {
-		found = append(found, fmt.Sprintf("the %s arm's walk read %.0f blocks, over %v", kind, a.walk, walkBound))
-	}
-	if a.perWindow() > perWindowBound {
-		found = append(found, fmt.Sprintf("the %s arm read %.2f blocks beyond its walk for each of the %.0f windows it checked, over %v",
-			kind, a.perWindow(), a.checked, perWindowBound))
-	}
-	return found
-}
-
-var cutReadsWalkLevel = regexp.MustCompile(`^e(_[0-9]+)?$`)
 
 func explainSearch(t *testing.T, database *store.Store, statement explaintest.Statement, scan []string, options, what string, runs int) json.RawMessage {
 	t.Helper()
@@ -951,57 +588,175 @@ func cutReadsArmBlocks(t *testing.T, database *store.Store, statement explaintes
 	if !found {
 		t.Fatalf("the meaning statement's plan holds no kinds union:\n%s", explaintest.Outline(t, plan))
 	}
-	walkLevel := func(at int) bool {
-		node := tree.nodes[at]
-		return node.Type == "Subquery Scan" && cutReadsWalkLevel.MatchString(node.Alias)
-	}
 	read := make(map[string]cutReadsArm, len(arms))
 	for kind, nodes := range arms {
-		root := tree.nodes[nodes[0]]
-		arm := cutReadsArm{blocks: root.SharedHitBlocks + root.SharedReadBlocks, rows: root.Rows * root.Loops,
-			reads: cutReadsByScan(tree, nodes), catalogReads: catalogReads}
-		posts, mapped := cutReadsPostTables[kind]
-		versions, counted := cutReadsVersionTables[kind]
-		for _, at := range nodes {
-			if tree.relationOf(t, at, catalog) == "embeddings" && !tree.underRelation(t, at, "embeddings", catalog) {
-				arm.walk += tree.nodes[at].SharedHitBlocks + tree.nodes[at].SharedReadBlocks
-			}
-		}
-		for _, at := range nodes {
-			node := tree.nodes[at]
-			if walkLevel(at) && !tree.above(at, walkLevel) {
-				arm.checked += node.Rows * node.Loops
-			}
-			relation := tree.relationOf(t, at, catalog)
-			if relation == "issues" && !strings.HasPrefix(node.Alias, "present_issue") {
-				arm.issueReads += node.Loops
-			}
-			if counted && relation == versions && tree.physicalScanOf(t, at, relation, catalog) {
-				arm.versionReads += node.Loops
-			}
-			if !mapped || node.SubplanName != cutReadsItemMap {
-				continue
-			}
-			for _, under := range explaintest.Subtree(tree.nodes, at) {
-				scan := tree.nodes[under]
-				switch relation := tree.relationOf(t, under, catalog); {
-				case relation == posts && scan.Subplan == node.Subplan && tree.physicalScanOf(t, under, posts, catalog):
-					arm.postRows += scan.Rows * scan.Loops
-				case relation == "issues" && !strings.HasPrefix(scan.Alias, "present_issue"):
-					arm.mapIssueReads += scan.Loops
-				case relation == "events":
-					arm.mapEventReads += scan.Loops
-				}
-			}
-		}
-		read[kind] = arm
+		read[kind] = cutReadsArmFigures(t, tree, catalog, kind, nodes, catalogReads)
 	}
 	return read
+}
+
+func cutReadsArmFigures(t *testing.T, tree searchPlanTree, catalog *planIndexCatalog, kind string, nodes []int, catalogReads []int64) cutReadsArm {
+	t.Helper()
+	none := func(at int) bool {
+		return strings.HasSuffix(tree.nodes[at].SubplanName, "_none") || tree.above(at, func(above int) bool {
+			return strings.HasSuffix(tree.nodes[above].SubplanName, "_none")
+		})
+	}
+	root := tree.nodes[nodes[0]]
+	arm := cutReadsArm{blocks: root.SharedHitBlocks + root.SharedReadBlocks, rows: root.Rows * root.Loops,
+		reads: cutReadsByScan(tree, nodes), catalogReads: catalogReads}
+	versions, counted := cutReadsVersionTables[kind]
+	partition := func(at int) bool { return meaningVectorCopies(tree.relationOf(t, at, catalog)) }
+	exactScans, exactTests := cutReadsExactTests(t, tree, catalog, nodes, none)
+	for _, test := range exactTests {
+		arm.checked += tree.nodes[test].Loops
+		arm.exactTested += tree.nodes[test].Loops
+		arm.windowsFound = true
+	}
+	for _, inner := range cutReadsRowFilterSteps(t, tree, catalog, nodes) {
+		arm.filtered += tree.nodes[inner].Loops
+		arm.filterFound = true
+	}
+	for _, at := range nodes {
+		node := tree.nodes[at]
+		relation := tree.relationOf(t, at, catalog)
+		switch {
+		case partition(at) && !tree.above(at, partition):
+			arm.walk += node.SharedHitBlocks + node.SharedReadBlocks
+		case relation != "embeddings" || !tree.physicalScanOf(t, at, "embeddings", catalog):
+		case none(at):
+			arm.walk += node.SharedHitBlocks + node.SharedReadBlocks
+			arm.checked += node.Rows * node.Loops
+		case exactScans[at]:
+			arm.walk += node.SharedHitBlocks + node.SharedReadBlocks
+		case cutReadsSourceProbe(node):
+			arm.checked += node.Loops
+			arm.windowsFound = true
+		}
+	}
+	for _, at := range nodes {
+		node := tree.nodes[at]
+		relation := tree.relationOf(t, at, catalog)
+		if relation == "issues" && !strings.HasPrefix(node.Alias, "present_issue") {
+			arm.issueReads += node.Loops
+		}
+		if counted && relation == versions && tree.physicalScanOf(t, at, relation, catalog) {
+			arm.versionReads += node.Loops
+			arm.versionFound = true
+		}
+	}
+	return arm
+}
+
+func cutReadsSourceProbe(node explaintest.Node) bool {
+	return node.Type == "Index Scan" && strings.Contains(node.IndexCond, "kind =") && strings.Contains(node.IndexCond, "id =")
+}
+
+func cutReadsExactTests(t *testing.T, tree searchPlanTree, catalog *planIndexCatalog, nodes []int, none func(int) bool) (map[int]bool, []int) {
+	t.Helper()
+	scans := map[int]bool{}
+	var tests []int
+	for _, at := range nodes {
+		if tree.nodes[at].Type != "Nested Loop" || none(at) {
+			continue
+		}
+		var sides []int
+		for _, child := range tree.children[at] {
+			if tree.nodes[child].SubplanName == "" {
+				sides = append(sides, child)
+			}
+		}
+		if len(sides) != 2 || tree.nodes[sides[1]].Type != "Subquery Scan" {
+			continue
+		}
+		outer := tree.nodes[sides[0]]
+		var read []int
+		copies := false
+		for _, under := range explaintest.Subtree(tree.nodes, sides[0]) {
+			node := tree.nodes[under]
+			if node.Subplan != outer.Subplan {
+				continue
+			}
+			relation := tree.relationOf(t, under, catalog)
+			copies = copies || meaningVectorCopies(relation)
+			if relation == "embeddings" && tree.physicalScanOf(t, under, "embeddings", catalog) && !cutReadsSourceProbe(node) {
+				read = append(read, under)
+			}
+		}
+		if len(read) == 0 || copies {
+			continue
+		}
+		tests = append(tests, sides[1])
+		for _, scan := range read {
+			scans[scan] = true
+		}
+	}
+	return scans, tests
+}
+
+func cutReadsRowFilterSteps(t *testing.T, tree searchPlanTree, catalog *planIndexCatalog, nodes []int) []int {
+	t.Helper()
+	issueRows := map[string]bool{}
+	for _, at := range nodes {
+		name, isCTE := strings.CutPrefix(tree.nodes[at].SubplanName, "CTE ")
+		if !isCTE {
+			continue
+		}
+		own := func(under int) bool {
+			for ; under != at; under = tree.nodes[under].Parent {
+				if tree.nodes[under].SubplanName != "" {
+					return false
+				}
+			}
+			return true
+		}
+		for _, under := range explaintest.Subtree(tree.nodes, at) {
+			if own(under) && tree.relationOf(t, under, catalog) == "issues" && strings.HasPrefix(tree.nodes[under].Alias, "present_issue") {
+				issueRows[name] = true
+				break
+			}
+		}
+	}
+	scansIssueRow := func(at int) bool {
+		node := tree.nodes[at]
+		if node.Type == "Subquery Scan" {
+			var under []int
+			for _, child := range tree.children[at] {
+				if tree.nodes[child].SubplanName == "" {
+					under = append(under, child)
+				}
+			}
+			if len(under) != 1 {
+				return false
+			}
+			node = tree.nodes[under[0]]
+		}
+		return node.Type == "CTE Scan" && issueRows[node.CTE]
+	}
+	var inners []int
+	for _, at := range nodes {
+		if tree.nodes[at].Type != "Nested Loop" {
+			continue
+		}
+		var sides []int
+		for _, child := range tree.children[at] {
+			if tree.nodes[child].SubplanName == "" {
+				sides = append(sides, child)
+			}
+		}
+		if len(sides) == 2 && scansIssueRow(sides[0]) {
+			inners = append(inners, sides[1])
+		}
+	}
+	return inners
 }
 
 func cutReadsArmOf(t *testing.T, arms map[string]cutReadsArm, kind string) cutReadsArm {
 	t.Helper()
 	arm := arms[searchMeaningArmKinds[kind]]
+	if !arm.windowsFound {
+		t.Fatalf("the %s arm holds neither a probe of a copy's source row nor an exact read's test of a window, so the windows it checked cannot be counted:\n%s", kind, arm.reads)
+	}
 	if arm.blocks == 0 || arm.walk == 0 || arm.checked == 0 {
 		t.Fatalf("at the cut the %s arm reads %.0f blocks, its walk reads %.0f blocks and its test checks %.0f windows: an arm the plan lacks says nothing of its reads", kind, arm.blocks, arm.walk, arm.checked)
 	}

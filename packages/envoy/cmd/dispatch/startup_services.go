@@ -99,16 +99,10 @@ func (startup *startupState) configureRuntime() {
 	appCfg, agentStream, agentPublisher := startup.appCfg, startup.agentStream, startup.agentPublisher
 	fileStore, serviceTokens := startup.fileStore, startup.serviceTokens
 	mergeWindow, met := startup.mergeWindow, startup.met
-	var embedder embed.Embedder
-	if boot.EmbedderOff {
-		slog.Warn("dispatch: meaning search unavailable", "error", "DISPATCH_TEST_EMBEDDER_OFF=1")
-	} else {
-		client, err := newEmbedder(ctx, boot.Embedder)
-		if err != nil {
-			slog.Error("dispatch: build the embedder", "error", err)
-			startup.exitBoot()
-		}
-		embedder = client
+	embedder, err := selectEmbedder(ctx, boot)
+	if err != nil {
+		slog.Error("dispatch: build the embedder", "error", err)
+		startup.exitBoot()
 	}
 
 	pacer := modelpace.New(modelpace.Config{Quotas: boot.Writing.DeploymentQuotas})
@@ -163,6 +157,8 @@ func (startup *startupState) configureRuntime() {
 		AnswersLatency: answersLatency,
 		GitHubFacts:    githubfacts.Store{DB: database.Pool},
 	}
+	built.MeaningVectors = api.NewMeaningVectorResidency()
+	api.RegisterMeaningGraphMisses(met, built.MeaningVectors)
 	built.MergeWindowRepos = mergeWindow
 	built.MergeWindowQueueCaps = boot.MergeWindowQueueCaps
 	if boot.MergeWindowWorkerURL != "" {
@@ -191,6 +187,7 @@ func (startup *startupState) configureRuntime() {
 	}
 	built.BrokerTokens = brokerTokens
 	database.Pool.RegisterGitHubGraphQLMetrics(met)
+	database.Pool.RegisterMeaningVectorRepeatMetrics(met)
 	registerStreamMetric(met, startup.presence)
 	met.NewGaugeFunc("envoy_dispatch_question_blocks_cache_entries", "Number of cached (document, version) entries in the question-blocks cache", func() int64 {
 		entries, _ := refs.DefaultQuestionBlocksCache().Stats()
@@ -232,6 +229,23 @@ func (startup *startupState) configureRuntime() {
 	startup.liveDelivery = liveDelivery
 	startup.stopCommitStamps = stopCommitStamps
 	startup.shares = shares
+}
+
+func selectEmbedder(ctx context.Context, boot bootConfig) (embed.Embedder, error) {
+	if boot.EmbedderOff {
+		slog.Warn("dispatch: meaning search unavailable", "error", "DISPATCH_TEST_EMBEDDER_OFF=1")
+		return nil, nil
+	}
+	if boot.EmbedderFile != "" {
+		client, err := embed.NewFile(boot.EmbedderFile)
+		if err != nil {
+			return nil, err
+		}
+		slog.Warn("dispatch: meaning search embeds from DISPATCH_TEST_EMBEDDER_FILE, which calls no model service; its vectors rank nothing a model embedded",
+			"place", embed.PlaceDev, "identity", client.Identity(), "file", boot.EmbedderFile)
+		return client, nil
+	}
+	return newEmbedder(ctx, boot.Embedder)
 }
 
 func newDocumentService(boot bootConfig, serverURL string, built docs.Deps) (*docs.Service, text.Origins) {
@@ -293,6 +307,9 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.SessionMoveConsumers = boot.SessionMoveConsumers
 	built.ExclusionRosterReaders = boot.ExclusionRosterReaders
 	built.SearchHedgeAfter = boot.SearchHedgeAfter
+	if !boot.MeaningVectorArms {
+		built.MeaningVectors = nil
+	}
 	built.SearchItemsWorkerRuns = true
 	built.TestHooksEnabled = boot.TestHooksEnabled
 	built.TestRouteHooks = boot.TestRouteHooks

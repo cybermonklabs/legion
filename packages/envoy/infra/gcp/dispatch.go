@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/netaddr"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/indexupkeep/namedtables"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/statetoken"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/oidc"
@@ -145,6 +146,11 @@ type DispatchArgs struct {
 	IssueCreateScope          bool               `pulumi:"issueCreateScope,optional"`
 	IssueCreateOutageProjects []string           `pulumi:"issueCreateOutageProjects,optional"`
 	NativeRemovalStep         bool               `pulumi:"nativeRemovalStep,optional"`
+	DatabaseGauge             *bool              `pulumi:"databaseGauge,optional"`
+	IndexUpkeepTables         []string           `pulumi:"indexUpkeepTables,optional"`
+	MeaningGraphBuildMemory   *string            `pulumi:"meaningGraphBuildMemory,optional"`
+	MeaningGraphBuildCpus     *int               `pulumi:"meaningGraphBuildCpus,optional"`
+	MeaningGraphBuildWorkers  *int               `pulumi:"meaningGraphBuildWorkers,optional"`
 	PublicOrigin              string             `pulumi:"publicOrigin,optional"`
 	ServedOrigins             []string           `pulumi:"servedOrigins,optional"`
 	FormerOrigins             []string           `pulumi:"formerOrigins,optional"`
@@ -551,6 +557,14 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 			return fmt.Sprintf("issueCreateOutageProjects[%d]", i), true
 		}
 	}
+	for i, table := range args.IndexUpkeepTables {
+		if bus.HoldsSeed(table) {
+			return fmt.Sprintf("indexUpkeepTables[%d]", i), true
+		}
+	}
+	if args.MeaningGraphBuildMemory != nil && bus.HoldsSeed(*args.MeaningGraphBuildMemory) {
+		return "meaningGraphBuildMemory", true
+	}
 	if args.AzureFederationAudience != nil && bus.HoldsSeed(*args.AzureFederationAudience) {
 		return "azureFederationAudience", true
 	}
@@ -636,6 +650,11 @@ type dispatchSettings struct {
 	issueCreateScope                            bool
 	issueCreateOutageProjects                   []string
 	nativeRemovalStep                           bool
+	databaseGauge                               bool
+	indexUpkeepTables                           []string
+	meaningGraphBuildMemory                     *string
+	meaningGraphBuildCPUs                       *int
+	meaningGraphBuildWorkers                    *int
 	legionStateTokens                           []string
 	legionStateTokenURLs                        string
 	databaseVersion, databaseTier               string
@@ -923,6 +942,11 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"issueCreateScope", args.IssueCreateScope},
 		{"issueCreateOutageProjects", len(args.IssueCreateOutageProjects) > 0},
 		{"nativeRemovalStep", args.NativeRemovalStep},
+		{"databaseGauge", args.DatabaseGauge != nil},
+		{"indexUpkeepTables", len(args.IndexUpkeepTables) > 0},
+		{"meaningGraphBuildMemory", args.MeaningGraphBuildMemory != nil},
+		{"meaningGraphBuildCpus", args.MeaningGraphBuildCpus != nil},
+		{"meaningGraphBuildWorkers", args.MeaningGraphBuildWorkers != nil},
 		{"legionStateTokens", len(args.LegionStateTokens) > 0},
 		{"publicOrigin", args.PublicOrigin != ""},
 		{"servedOrigins", len(args.ServedOrigins) > 0},
@@ -1210,6 +1234,18 @@ func refuseDispatchParentStatusRuleProjects(args *DispatchArgs) error {
 	for i, key := range args.ParentStatusRuleProjects {
 		if !dispatchProjectKey.MatchString(key) {
 			return core.InputErrorf("parentStatusRuleProjects", "parentStatusRuleProjects[%d] %q is not a project key: %s", i, key, contracts.ProjectKeyRule)
+		}
+	}
+	return nil
+}
+
+func refuseDispatchIndexUpkeepTables(tables []string) error {
+	for i, table := range tables {
+		if strings.TrimSpace(table) == "" {
+			return core.InputErrorf("indexUpkeepTables", "indexUpkeepTables[%d] %q names no table: write <schema>.<table> or <schema>.<prefix>*", i, table)
+		}
+		if _, err := namedtables.Parse(table); err != nil {
+			return core.InputErrorf("indexUpkeepTables", "indexUpkeepTables[%d] %q: %v", i, table, err)
 		}
 	}
 	return nil
@@ -1682,6 +1718,9 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	if err := refuseDispatchParentStatusRuleProjects(args); err != nil {
 		return dispatchSettings{}, err
 	}
+	if err := refuseDispatchIndexUpkeepTables(args.IndexUpkeepTables); err != nil {
+		return dispatchSettings{}, err
+	}
 	for _, image := range []struct{ field, ref string }{
 		{"envoyImage", args.EnvoyImage},
 		{"cloudSqlProxyImage", args.CloudSqlProxyImage},
@@ -1893,6 +1932,9 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 		return dispatchSettings{}, err
 	}
 	s.nativeRemovalStep = args.NativeRemovalStep
+	s.databaseGauge = args.DatabaseGauge != nil && *args.DatabaseGauge
+	s.indexUpkeepTables = slices.Clone(args.IndexUpkeepTables)
+	s.meaningGraphBuildMemory, s.meaningGraphBuildCPUs, s.meaningGraphBuildWorkers = args.MeaningGraphBuildMemory, args.MeaningGraphBuildCpus, args.MeaningGraphBuildWorkers
 	if s.legionStateTokens, s.legionStateTokenURLs, err = dispatchLegionStateTokens(args.LegionStateTokens); err != nil {
 		return dispatchSettings{}, err
 	}

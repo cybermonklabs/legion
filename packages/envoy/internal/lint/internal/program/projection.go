@@ -14,8 +14,10 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/sqltext"
 )
 
-var ProjectionWriteHead = regexp.MustCompile(`(?is)\b(insert\s+into|delete\s+from|update)\s+(?:only\s+)?(` +
-	literalAlternation(slices.Sorted(maps.Keys(censustest.ProjectedColumns))) + `)\b`)
+var ProjectionWriteHead = regexp.MustCompile(`(?is)\b(insert\s+into|delete\s+from|update)\s+(?:only\s+)?(?:` +
+	tableSchema + `)?(` + literalAlternation(slices.Sorted(maps.Keys(censustest.ProjectedColumns))) + `)\b`)
+
+const tableSchema = `(?:\w+|"[^"]+")\.`
 
 func literalAlternation(words []string) string {
 	quoted := make([]string, len(words))
@@ -25,7 +27,7 @@ func literalAlternation(words []string) string {
 	return strings.Join(quoted, "|")
 }
 
-var runtimeTableHead = regexp.MustCompile(`(?is)\b(insert\s+into|delete\s+from|update)\s+(?:only\s+)?$`)
+var runtimeTableHead = regexp.MustCompile(`(?is)\b(insert\s+into|delete\s+from|update)\s+(?:only\s+)?(` + tableSchema + `)?$`)
 
 var (
 	UpdateGoesOn = regexp.MustCompile(`(?is)^\s+(?:(?:as\s+)?\w+\s+)?set\b`)
@@ -93,8 +95,18 @@ func (b *builder) concatenatedTableWrites(parts []ast.Expr) []RuntimeWrite {
 		if head == nil {
 			continue
 		}
+		table, after := types.ExprString(parts[index+1]), index+2
+		if head[4] >= 0 {
+			table = text[head[4]:head[5]] + table
+		} else if after+1 < len(parts) {
+			_, dot, dotted := stringLiteral(parts[after])
+			_, _, spelled := stringLiteral(parts[after+1])
+			if dotted && dot == "." && !spelled {
+				table, after = table+"."+types.ExprString(parts[after+1]), after+2
+			}
+		}
 		var rest strings.Builder
-		for _, part := range parts[index+2:] {
+		for _, part := range parts[after:] {
 			if _, text, ok := stringLiteral(part); ok {
 				rest.WriteString(text)
 			} else {
@@ -106,7 +118,7 @@ func (b *builder) concatenatedTableWrites(parts []ast.Expr) []RuntimeWrite {
 			continue
 		}
 		found = append(found, RuntimeWrite{
-			At: b.literalAt(literal, text, head[0]), Verb: verb, Table: types.ExprString(parts[index+1]), Rest: rest.String(),
+			At: b.literalAt(literal, text, head[0]), Verb: verb, Table: table, Rest: rest.String(),
 		})
 	}
 	return found
@@ -125,6 +137,13 @@ func (b *builder) formattedTableWrites(call *ast.CallExpr) []RuntimeWrite {
 	if !call.Ellipsis.IsValid() {
 		reading = sqltext.NewPrintf(len(call.Args) - 1)
 	}
+	// previous is the last %s or %v verb read: where it starts and ends, and the name its argument
+	// gives, the schema of a table whose verb follows it after a dot.
+	var previous struct {
+		start, end int
+		name       string
+		read       bool
+	}
 	for at := 0; at < len(format); at++ {
 		if format[at] != '%' {
 			continue
@@ -135,7 +154,26 @@ func (b *builder) formattedTableWrites(call *ast.CallExpr) []RuntimeWrite {
 		if directive != 's' && directive != 'v' {
 			continue
 		}
+		var name string
+		switch {
+		case argument < 0:
+			name = "no argument: fmt refuses the verb's index"
+		case 1+argument < len(call.Args):
+			name = types.ExprString(call.Args[1+argument])
+		default:
+			name = "an argument the call does not pass"
+		}
+		schema := ""
 		head := runtimeTableHead.FindStringSubmatchIndex(format[:start])
+		if head != nil && head[4] >= 0 {
+			schema = format[head[4]:head[5]]
+		}
+		if head == nil && previous.read && previous.end == start-1 && format[previous.end] == '.' {
+			if before := runtimeTableHead.FindStringSubmatchIndex(format[:previous.start]); before != nil && before[4] < 0 {
+				head, schema = before, previous.name+"."
+			}
+		}
+		previous.start, previous.end, previous.name, previous.read = start, end, name, true
 		if head == nil {
 			continue
 		}
@@ -144,16 +182,7 @@ func (b *builder) formattedTableWrites(call *ast.CallExpr) []RuntimeWrite {
 		if !goesOn(verb, rest) {
 			continue
 		}
-		var table string
-		switch {
-		case argument < 0:
-			table = "no argument: fmt refuses the verb's index"
-		case 1+argument < len(call.Args):
-			table = types.ExprString(call.Args[1+argument])
-		default:
-			table = "an argument the call does not pass"
-		}
-		found = append(found, RuntimeWrite{At: b.literalAt(literal, format, head[0]), Verb: verb, Table: table, Rest: rest})
+		found = append(found, RuntimeWrite{At: b.literalAt(literal, format, head[0]), Verb: verb, Table: schema + name, Rest: rest})
 	}
 	return found
 }

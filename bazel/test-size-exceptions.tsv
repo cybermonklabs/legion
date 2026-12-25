@@ -672,7 +672,6 @@
 //packages/envoy/internal/dispatch/accesslog:accesslog_test	medium	moderate	-
 //packages/envoy/internal/dispatch/agentstream:agentstream_test	medium	moderate	-
 //packages/envoy/internal/dispatch/api:api_access_cases_test	medium	long	900
-//packages/envoy/internal/dispatch/api:api_access_plan_test	medium	moderate	300
 //packages/envoy/internal/dispatch/api:api_alone_test	medium	moderate	300
 //packages/envoy/internal/dispatch/api:api_board_telemetry_containers_test	medium	moderate	150
 //packages/envoy/internal/dispatch/api:api_dispatch_cli_test	small	moderate	60
