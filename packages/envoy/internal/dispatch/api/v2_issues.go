@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -1238,7 +1239,7 @@ func ratingHeld(sent stepRatingInput, stored workflowstore.StepRead) stepRatingI
 	held.stepRecordInput = stepHeld(sent.stepRecordInput, stored)
 	held.Rating, held.RatingReason = nil, nil
 	if stored.Rating != nil {
-		reason := pmdoc.LineFeeds(stored.Rating.Reason)
+		reason := lineending.ToLF(stored.Rating.Reason)
 		held.Rating, held.RatingReason = &stored.Rating.Rating, &reason
 	}
 	return held
