@@ -1,0 +1,106 @@
+# Budget kit for #13519's fix 3 (scratch, not for merge)
+
+The forced case is `TestLastSeqFaultTheRoleClaimBeforeLanding/every-copy/after-reads/envoy` on the hooked nats-server 2.15.4. Fix 3 is the head's release step in `runOnce` (`release()`). Revert arm R3 is the head with that step reverted alone: a plain `hold.Release()` in both shapes, and the writer's answer received after the switch. `releaseMargin`, which only the release step uses, goes with it. `requireOwnAnswer`, `requireFaultedCheck`, `leaderRecordOwners` and `ownersText` stay, since the before-reads path (`unheld`) and the stored copies use them; this trial does not take that path.
+
+| Arm | Commit | `packages/envoy/internal` tree |
+|---|---|---|
+| Head bd984199 | `bd984199b5566e4e1bf25bdb70b21416d7adb050` | `a29d6770a228c540eae677101f6955ea0e41593c` |
+| R3 | `fc686e0f2e919bcae1adfa8f827415867eaf6b01` | `3627e103cde2e5796d6b5ce31d6d58ee57171374` |
+| Head + forcing | `9388fe7b3b0ea9c85195844ff27664d14b38bc29` | `347048f04197f4c086b0c79dd6f72a7d815cf54f` |
+| R3 + forcing | `ffcc25eab892e09e165ca0b56374e2806ceff39a` | `ecd8fb8ec3afa70f319a7e59c413a3172b6f7f01` |
+
+bd984199 is f994227a with the late-answer rules (a) and (b) moved into one closure, `requireOwnAnswer(check)`, which `release()` and the before-reads path call. (a) takes the check's moment from `testnats.Event.At`, the moment the server reported it under the hooks' lock, in place of `time.Now()` after `Hooks.Await`. `Contender.Write` takes an `answered` callback; the role claim ignores it, so its answer is still the moment `Write` returns.
+
+Both patches were made again for bd984199. `forcing.patch` adds the same lines at the same seven places as before; only the context of the `finish` hunk changed (`who.Write(wctx, answered)` and `answered()`), so its bytes changed. `r3.patch` removes `release()` and `releaseMargin` as before, but no longer removes `requireFaultedCheck`, `leaderRecordOwners` or `ownersText`, which the head now uses outside the release step. `pair.sh` and `control.sh` build the hooked binaries from this commit, applying `forcing.patch` (and `r3.patch` for R3), and stop unless each tree matches the table.
+
+## The quantities, as each run measures them
+
+- The second writer's budget is 11 s from its write's start. Its send gives up at the send deadline that the head computes in `begin()`: `store.ClaimTriesDeadline(deadline, start) - bus.NoStreamMargin`, about 9.9 s after the start.
+- B is the send's budget left when the hold began: the send deadline minus the moment the publish reached the hold.
+- L is the hold: from the publish reaching the hold to its release. The forcing releases `gap` before the send deadline, so L = B - gap.
+- W, the write time, is how long a released write takes to reach the leader's last-sequence check with no route frozen and no hold. `pair.sh` measures it first, in the same pod, with 3 head runs releasing 1 s before the send deadline.
+
+Each run logs one `forcing: measure:` line with B, L, the send deadline's distance after the release, the writer's deadline's distance after the release, and the check's distance after the release.
+
+## Release timing alone cannot place an L inside (B - W, B)
+
+At ef2f1a31 (run `20261225T015258Z-5187df06ce00-3f7e`), W measured 0.576, 0.712 and 0.957 ms. So an L inside (B - W, B) must release less than 0.58 ms before the deadline. The release instant drifts by more than that: a release aimed at 1 ms before the deadline landed up to 1.28 ms late, and 2 of 3 head runs released after the deadline. At 37a3a9af (run `20261225T022234Z-72907b13d31a-04ff`), W measured 0.861, 1.505 and 1.751 ms. The earlier README's claim that "(budget minus write time) < L < budget" held for the 500 ms pair was wrong: there L = B - 500 ms, far below B - W.
+
+So each L here keeps the released write in flight across the send deadline by a hold, not by timing.
+
+## The head's named checks at bd984199
+
+- (c) Right after `hold.Release()`: the release came less than 100 ms (`releaseMargin`) before the send deadline: "the second writer's send gives up … after the write's start, and its held write was released … after it, less than 100ms before, so the write's own answer could miss the give-up and the answer be Envoy's read-back of the record".
+- (a) In `requireOwnAnswer`, after the answer: the answer came past the send's give-up, and the released write's check ran (`check.At`, as the server reported it) at or after the send deadline: "… before its write's last-sequence check ran … after it, so the fault cannot be shown to have met the write while it waited, and its answer is Envoy's read-back: …".
+- (b) In `requireOwnAnswer`, after the answer: the answer came past the send's give-up and is a success, and the stream leader's current record is not the writer's alone: "… and its answer after that is a success, which Envoy gives from a read-back of the record; the stream leader's current record of … is owned by …, not by that writer alone, …". In this case the writer's answer past the give-up is an error, so (b) does not apply.
+
+## The forms, and what each arm is expected to show
+
+Which rule each case reaches, as the architect ruled:
+
+- L1, `freeze:500ms`, is the in-flight case. The release is past the 100 ms margin, and the released write is still on its way to the leader's check when the send gives up, so the head reaches (a).
+- L2, at 20 ms in both its forms, is a release inside the margin, so the head reaches (c). The architect counts the check-hold form as L2.
+
+`pair.sh <mode>:<gap>...` first runs the 3 write-time runs at the head, then head, R3, head, R3, head, R3 for each form.
+
+- **Write-time runs** (released 1 s before the send deadline, no route frozen, no hold). The check comes about 1 ms after the release. (c) and (a) pass, and the answer is an error, so (b) passes too.
+  - Head: the trial passes with harm: lost, as the plain trial does.
+- **`freeze:500ms` (L1).** Every route of the cluster is frozen from 20 ms before the release until the writer answered, and then until either the clear restored the blocks or 500 ms passed. The released write is held short of the leader, before its block's load, while the send deadline and the writer's deadline fall.
+  - Head: (c) passes, and the trial fails at (a): the check runs 1.6-2.1 s after the release, past the send deadline.
+  - R3: with no release step, the clear restores the blocks before the frozen write reaches the check. The check then reads the first claim and refuses the write, and the trial fails at the judge's "Envoy's code shows no harm, and the case expects harm: lost".
+- **`freeze:20ms` (L2, freeze form).** Frozen as for L1.
+  - Head: the trial fails at (c).
+  - R3: as for L1, it fails at the judge's assertion.
+- **`checkhold:20ms` (L2, check-hold form).** No route is frozen. The released write's last-sequence check is held until the writer's Write returns. The hook point follows the block's load (`zz_measure_write.go` 150-152), so the check has already met the fault when it is held. The hooks' `report` sets the event's `At` and appends it before it parks on the hold, so `Hooks.Await` returns and `check.At` is about 1 ms after the release, before the hold lets go.
+  - Head: the trial fails at (c).
+  - R3: the trial passes with harm: lost. The held write is taken once the hold lets go.
+
+`pair.sh` judges each run against these expectations: a head run whose gap is at most 100 ms must fail at (c); a freeze head run with a longer gap must fail at (a); and no run may fail at (b). A freeze lasts at most 2.5 s, under nats-server's 4 s minimum election timeout less its 1 s heartbeat. Each run counts the vote requests from the freeze to the released write's check.
+
+## Measured at e17921e5
+
+Run `20261225T034610Z-79700ff6bffb-12d8` (kit `79700ff6`), node `gke-theorem-us-centr-nap-e2-highmem-8-920c3360-hk68`. The arms were `076a98d1` (R3), `28c0d3e0` (head + forcing) and `4c07ea3d` (R3 + forcing), with that kit's `forcing.patch` (sha256 `3bece95a…`) and `r3.patch` (`85f719a0…`). There (a) read the check's moment as `time.Now()` after `Hooks.Await`, and its message said "before the released write's check was seen". Every run came out as stated above. B was 9.857-9.894 s, and no run counted a vote request between the freeze and the check.
+
+| Form | L | Send deadline after the release | Check after the release | Head | R3 |
+|---|---|---|---|---|---|
+| write-time, 1 s, nothing held | 8.878-8.884 s | 999.9-1000.0 ms | W = 1.310, 1.847 and 3.348 ms | 3/3 pass, "a value lost" | not run |
+| `freeze:500ms` | 9.357-9.389 s | 499.0-500.0 ms | head 2.102-2.104 s, seen 11.507-11.515 s after the start; R3 1.603-1.607 s | 3/3 fail at (a), `lastseqfault.go:329` | 3/3 fail at the judge's assertion, `:57` |
+| `freeze:20ms` | 9.858-9.874 s | 20.0 ms | R3 1.121-1.131 s | 3/3 fail at (c), `lastseqfault.go:316`, released 9.88 s after the start | 3/3 fail at the judge's assertion, `:57` |
+| `checkhold:20ms` | 9.863-9.874 s | 19.9-20.0 ms | R3 0.75-3.43 ms, held to 1.120-1.122 s | 3/3 fail at (c), `lastseqfault.go:316` | 3/3 pass, "a value lost" |
+
+## Measured at 7b427f8d
+
+Run `20261225T024813Z-b2196c7fbde4-dc1d` (kit `b2196c7f`), node `gke-theorem-us-centr-nap-e2-highcpu-8-1be71e95-skqq`. The arms were `d6a633b9` (R3), `21e00f93` (head + forcing) and `d8efa04d` (R3 + forcing). Every run came out as stated above. B was 9.888-9.894 s, and no run counted a vote request between the freeze and the check.
+
+| Form | L | Send deadline after the release | Check after the release | Head | R3 |
+|---|---|---|---|---|---|
+| write-time, 1 s, nothing held | 8.888-8.894 s | 1.000 s | W = 0.664-0.772 ms | 3/3 pass, "a value lost" | not run |
+| `freeze:500ms` | 9.390-9.393 s | 500.0 ms | head 2.102 s, seen 11.51 s after the start; R3 1.602 s | 3/3 fail at (a), `lastseqfault.go:329` | 3/3 fail at the judge's assertion, `:57` |
+| `freeze:20ms` | 9.872-9.874 s | 20.0 ms | R3 1.122 s | 3/3 fail at (c), `lastseqfault.go:316`, released 9.88 s after the start | 3/3 fail at the judge's assertion, `:57` |
+| `checkhold:20ms` | 9.872-9.874 s | 20.0 ms | R3 0.62-0.74 ms, held to 1.12 s | 3/3 fail at (c), `lastseqfault.go:316` | 3/3 pass, "a value lost" |
+
+A head run that fails at (c) ends at the release. The forcing's figures for its check and thaw then come from the test's cleanup, which thaws the routes and cancels the writer, so the table leaves them out.
+
+## Measured at 37a3a9af
+
+Run `20261225T022234Z-72907b13d31a-04ff`, before the release margin and the narrower post-answer check. B was 9.860-9.894 s, and the writer answered at its deadline, 11.000-11.001 s after its start.
+
+| Form | L | Send deadline after the release | Check after the release (head; R3) | Head | R3 |
+|---|---|---|---|---|---|
+| `freeze:500ms` | 9.361-9.387 s | 499.7-500.0 ms | 2.103 s; 1.602-1.604 s | 3/3 fail at the then post-answer check | 3/3 fail at the judge's assertion |
+| `freeze:20ms` | 9.857-9.872 s | 17.0-20.0 ms | 1.622 s; 1.119-1.123 s | 3/3 fail at the then post-answer check | 3/3 fail at the judge's assertion |
+| `checkhold:20ms` | 9.869-9.874 s | 20.0 ms | 0.711-0.871 ms, held to 1.121 s | 3/3 fail at the then post-answer check | 3/3 pass, harm: lost |
+
+The write-time runs failed at that check there too. 7b427f8d narrows it to (a) and (b).
+
+## Control
+
+`control.sh <late>` starts the first write only once the second writer answered, and `<late>` after its deadline. The send then gives up during the hold, before the release. The head is expected to fail at (c), since the release comes after the send deadline.
+
+In the uncounted run at 7b427f8d, `20261225T024813Z-b2196c7fbde4-4641` (node `gke-theorem-us-centr-nap-e2-highmem-8-920c3360-sqmr`), all 3 runs failed at (c), `lastseqfault.go:316`. The send gives up 9.9 s after the write's start, and the held write was released 12.011-12.015 s after it.
+
+In the uncounted run at e17921e5, `20261225T034638Z-79700ff6bffb-2174` (node `gke-theorem-us-centr-nap-e2-highmem-8-920c3360-ptmj`), all 3 runs failed at (c), `lastseqfault.go:316`. The send gives up 9.9 s after the write's start, and the held write was released 12.013-12.014 s after it.
+
+## nats-server 2.10.29
+
+The rig refuses any server but 2.15.4 (`lastseqfault.go`, `start`), and 2.10.29's hooks have no `lastseq.check` or `lastseq.read` point (`testnats/hooks.go`, `missing`), so this case is not forced there. The fault itself exists at 2.10.29 too: `LoadLastMsg` answers a block it cannot load as not found (`filestore.go:7110-7112`), and a check that expects sequence 0 accepts that. The earlier claim that the case cannot arise at 2.10.29 was wrong.
