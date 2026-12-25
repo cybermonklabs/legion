@@ -260,9 +260,6 @@ var searchPresentTexts = `  -- Mirrors the kind arms in kinds above (issue/docum
       when 'ask' then (select ` + askSearchTextOf("k") + ` from asks k where k.id = r.id::uuid)
       when 'message' then (select m.body from messages m where m.id = r.id::uuid)
     end as text
-    -- offset 0 keeps txt one subquery, so each use of txt.text reads its column; flattened, Postgres
-    -- copies the whole case (a status comment's projected body among it) into every use.
-    offset 0
   ) txt on true
 `
 

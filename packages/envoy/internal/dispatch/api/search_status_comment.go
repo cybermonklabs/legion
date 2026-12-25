@@ -49,9 +49,9 @@ func searchStatusProjectedBodySQL(body, viewer string) string {
     cross join lateral (select strpos(%[1]s, %[2]s) as at) phrase%[3]d
     cross join lateral (select case when phrase%[3]d.at > 0 then phrase%[3]d.at + %[4]d end as at) key%[3]d
     cross join lateral (select substring(substr(%[1]s, key%[3]d.at) collate "C" from %[5]s) as name) match%[3]d
-    cross join lateral (select case when %[6]s
+    cross join lateral unnest(array[case when %[6]s
       then overlay(%[1]s placing %[7]s from key%[3]d.at for char_length(match%[3]d.name))
-      else %[1]s end as text offset 0) intro%[3]d`, intro, literal(phrase), n, len(phrase),
+      else %[1]s end]) intro%[3]d(text)`, intro, literal(phrase), n, len(phrase),
 			introKeyPattern,
 			hidden(fmt.Sprintf("match%d.name", n)), literal(contracts.DispatchStatusCommentHiddenIssue))
 		intro = fmt.Sprintf("intro%d.text", n)

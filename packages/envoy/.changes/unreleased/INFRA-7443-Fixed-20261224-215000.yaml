@@ -1,10 +1,11 @@
 kind: Fixed
 body: |-
-  A search computes each hit's text once. The text was a lateral subquery that Postgres flattened
-  into every place that used it, so a status comment's projected body was copied into the
-  headline, the snippet and each other use: an EXPLAIN VERBOSE of the keyword search grew one
-  Postgres backend past 20 GiB, and the tests that explain the search with VERBOSE timed out or
-  lost their connection.
+  EXPLAIN VERBOSE of a Dispatch search no longer grows one Postgres backend past 20 GiB. The
+  projection of a status comment's body for a limited viewer rewrites its intro line once per
+  intro phrase, and each step read the step before as an expression, which VERBOSE printed again at
+  each of its reads: about 10^5 copies over five phrases. Each step is now a function scan that the
+  next step reads by name, so the keyword statement's VERBOSE plan is 0.5 MB instead of 154 MB, and
+  the tests that explain the search with VERBOSE no longer lose their connection or time out.
 time: 2026-12-24T21:50:00Z
 custom:
     Issue: INFRA-7443
