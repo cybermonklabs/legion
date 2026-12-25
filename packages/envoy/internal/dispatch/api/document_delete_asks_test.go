@@ -495,11 +495,13 @@ func TestAnEditTypedBeforeTheDeleteComesBackWithTheRestore(t *testing.T) {
 	}
 }
 
+const askLifecycleProject = "ACUT"
+
 func setupAsksAcrossDeleteAndRestore(t *testing.T) (http.Handler, *store.Store, *server, string, string, string, string) {
 	t.Helper()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{documentDeleteFile: documentDeleteOn(t)})
 	seedPeople(t, database, "carol")
-	issue := createInteractionIssue(t, handler, "ACUT", "As-of delete and restore asks", "The spec.\n").Key
+	issue := createInteractionIssue(t, handler, askLifecycleProject, "As-of delete and restore asks", "The spec.\n").Key
 	design := uploadDocument(t, handler, "/api/v1/issues/"+issue, "design.md", documentOf("The design",
 		askBlockText("cut_q", "Which store keeps the cut records?"))).Artifact
 	awaitSettled(t, database, design.ID)
@@ -693,17 +695,20 @@ func TestAClosedIssuesAskRewritesAreQuietResolutions(t *testing.T) {
 					!slices.Contains(ordinary, "notifications.agent."+follower) {
 					t.Fatalf("ask %s ordinary close published to %v, want both route and follower", id, ordinary)
 				}
-				var issueTopics []string
-				for _, topic := range ordinary {
-					if strings.HasPrefix(topic, "notifications.dispatch.issue.") {
-						issueTopics = append(issueTopics, topic)
+				want := []string{
+					"notifications.dispatch.issue." + issue + ".ask.resolved",
+					"notifications.dispatch.issue." + askLifecycleProject + "." + issue + ".ask.resolved",
+				}
+				for _, topic := range want {
+					if !slices.Contains(ordinary, topic) {
+						t.Fatalf("ask %s ordinary close published to %v, missing %q", id, ordinary, topic)
 					}
 				}
-				if !slices.Contains(issueTopics, "notifications.dispatch.issue."+issue+".ask.resolved") {
-					t.Fatalf("ask %s ordinary close has no legacy topic for %s: %v", id, issue, ordinary)
-				}
-				if topics := publishedDestinations(t, database, rewrite.id); !slices.Equal(topics, issueTopics) {
-					t.Fatalf("ask %s quiet rewrite published to %v, want only the ordinary close's issue topics %v", id, topics, issueTopics)
+				topics := publishedDestinations(t, database, rewrite.id)
+				slices.Sort(topics)
+				slices.Sort(want)
+				if !slices.Equal(topics, want) {
+					t.Fatalf("ask %s quiet rewrite published to %v, want only %v", id, topics, want)
 				}
 			}
 		})
