@@ -1,0 +1,11 @@
+=== RUN   TestANonEdgeListenerServesNoRelaySocket
+=== PAUSE TestANonEdgeListenerServesNoRelaySocket
+=== CONT  TestANonEdgeListenerServesNoRelaySocket
+FORCED K12: the non-edge listener answers its relay route 6 s late
+FORCED K12: the non-edge listener answers its relay route 6 s late
+    relay_socket_test.go:1376: an upgrade of /v1/sessions/ses_not_on_an_edge/relay on a listener that is not an edge = read tcp 127.0.0.1:17438->127.0.0.1:33375: i/o timeout (no response), want 404
+--- FAIL: TestANonEdgeListenerServesNoRelaySocket (12.01s)
+FAIL
+storetest clones: n=0 wait_s=0.000 wait_max_s=0.000 create_s=0.000 create_max_s=0.000 open_s=0.000 in_progress_s=0.000 tests_s=0.000
+FAIL	github.com/sjawhar/envoy/cmd/listener	12.860s
+FAIL

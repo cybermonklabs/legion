@@ -1,0 +1,108 @@
+GOFLAGS=-p=1
+ENVOY_TEST_BINARIES=<unset>
+ENVOY_TEST_GO_OVERLAY=<unset>
+go version go1.27.3 linux/amd64
+testdb: took 9 of 52 test connection slots on 127.0.0.1:5433 after 2ms
+2026/12/25 14:45:21 INFO dispatch: building a search index index=search_items_kind_written_at leftover=false
+2026/12/25 14:45:21 INFO dispatch: built a search index index=search_items_kind_written_at took=328.873375ms
+2026/12/25 14:45:21 INFO dispatch: building a search index index=search_items_name_bm25_issue leftover=false
+2026/12/25 14:45:21 INFO dispatch: built a search index index=search_items_name_bm25_issue took=74.383629ms
+2026/12/25 14:45:21 INFO dispatch: building a search index index=search_items_name_bm25_document leftover=false
+2026/12/25 14:45:22 INFO dispatch: built a search index index=search_items_name_bm25_document took=142.142598ms
+2026/12/25 14:45:22 INFO dispatch: building a search index index=search_items_name_bm25 leftover=false
+2026/12/25 14:45:22 INFO dispatch: built a search index index=search_items_name_bm25 took=66.366209ms
+2026/12/25 14:45:22 INFO dispatch: building a search index index=search_items_bm25_ask leftover=false
+2026/12/25 14:45:22 INFO dispatch: built a search index index=search_items_bm25_ask took=69.998579ms
+2026/12/25 14:45:22 INFO dispatch: building a search index index=search_items_bm25_message leftover=false
+2026/12/25 14:45:22 INFO dispatch: built a search index index=search_items_bm25_message took=88.691509ms
+2026/12/25 14:45:22 INFO dispatch: building a search index index=search_items_bm25_issue leftover=false
+2026/12/25 14:45:22 INFO dispatch: built a search index index=search_items_bm25_issue took=7.58646ms
+2026/12/25 14:45:22 INFO dispatch: building a search index index=search_items_bm25_comment leftover=false
+2026/12/25 14:45:22 INFO dispatch: built a search index index=search_items_bm25_comment took=91.694749ms
+2026/12/25 14:45:22 INFO dispatch: building a search index index=search_items_bm25_document leftover=false
+2026/12/25 14:45:22 INFO dispatch: built a search index index=search_items_bm25_document took=102.951139ms
+2026/12/25 14:45:22 INFO dispatch: building a search index index=search_items_search leftover=false
+2026/12/25 14:45:22 INFO dispatch: built a search index index=search_items_search took=81.022339ms
+2026/12/25 14:45:22 INFO dispatch: building a search index index=search_items_bm25 leftover=false
+2026/12/25 14:45:22 INFO dispatch: built a search index index=search_items_bm25 took=176.964928ms
+2026/12/25 14:45:23 INFO dispatch: dropping a retired index concurrently index=public.embeddings_cosine as="retired index"
+2026/12/25 14:45:23 INFO dispatch: dropped a retired index index=public.embeddings_cosine took=242.932077ms
+storetest: swept dispatch_shared_v1_06ef547f250548ba_9ea1a022ffe3, which no running test process holds
+storetest: Open's template dispatch_shared_v1_d72d26dad0d7897a_9ea1a022ffe3 on 127.0.0.1:5433 made in 1m5.634s
+=== RUN   TestAnOpenSocketClosesWhenItsPersonIsHeld
+=== PAUSE TestAnOpenSocketClosesWhenItsPersonIsHeld
+=== CONT  TestAnOpenSocketClosesWhenItsPersonIsHeld
+FORCED K22: the first signed register's answer is held 31 s after its round trip, or until its request's context ends
+FORCED K22: the register's request context ended inside the hold: context deadline exceeded
+    relay_socket_live_test.go:686: POST /v1/interests/subscribe: Post "http://127.0.0.1:30230/v1/interests/subscribe": context deadline exceeded (Client.Timeout exceeded while awaiting headers)
+    relay_socket_live_test.go:135: replica A's output:
+        {"time":"2026-12-25T14:47:47.231497612Z","level":"INFO","msg":"session consumer naming mode","machine_id":"edge-a","instance":"legion-infra-infra-8446","ts":"2026-12-25T14:47:47.231491062Z","consumer_names":"fixed","streams_operator_made":null}
+        {"time":"2026-12-25T14:47:47.257913682Z","level":"INFO","msg":"listener role publish compatibility","machine_id":"edge-a","instance":"legion-infra-infra-8446","ts":"2026-12-25T14:47:47.257906882Z","keep_role_without_source_session":false}
+        {"time":"2026-12-25T14:47:47.257943892Z","level":"INFO","msg":"listener API auth: broker tokens at http://127.0.0.1:57898 as the projected token ENVOY_AGENT_SECRETS_ACCOUNT_TOKEN_FILE names alone, as the edge listener of PRIV","machine_id":"edge-a","instance":"legion-infra-infra-8446","ts":"2026-12-25T14:47:47.257942792Z"}
+        {"time":"2026-12-25T14:47:47.257951432Z","level":"INFO","msg":"listener API hosts: any (a credential is required)","machine_id":"edge-a","instance":"legion-infra-infra-8446","ts":"2026-12-25T14:47:47.257950782Z"}
+        {"time":"2026-12-25T14:47:47.257961392Z","level":"INFO","msg":"listener API forwarding proxies: 35.191.0.0/16, 130.211.0.0/22, 2600:2d00:1:1::/64","machine_id":"edge-a","instance":"legion-infra-infra-8446","ts":"2026-12-25T14:47:47.257960622Z"}
+        {"time":"2026-12-25T14:47:47.257967522Z","level":"INFO","msg":"listener role marks: a send's role mark and its source dispatch are taken from no caller, since ENVOY_DISPATCH_PRINCIPAL is unset","machine_id":"edge-a","instance":"legion-infra-infra-8446","ts":"2026-12-25T14:47:47.257966912Z"}
+        {"time":"2026-12-25T14:47:47.257976832Z","level":"INFO","msg":"listener sender limit: none","machine_id":"edge-a","instance":"legion-infra-infra-8446","ts":"2026-12-25T14:47:47.257976142Z"}
+        {"time":"2026-12-25T14:47:47.257989422Z","level":"INFO","msg":"listener webhook body budget: 67108864 bytes (64.0 MiB) held at once across every webhook route","machine_id":"edge-a","instance":"legion-infra-infra-8446","ts":"2026-12-25T14:47:47.257988712Z"}
+        {"time":"2026-12-25T14:47:47.258148572Z","level":"INFO","msg":"listener absence census","machine_id":"edge-a","instance":"legion-infra-infra-8446","ts":"2026-12-25T14:47:47.258146602Z","enabled":false,"machines":null}
+        {"time":"2026-12-25T14:47:47.258385862Z","level":"INFO","msg":"envoy-listener listening","machine_id":"edge-a","instance":"legion-infra-infra-8446","ts":"2026-12-25T14:47:47.258384082Z","addr":"127.0.0.1:30230"}
+        {"time":"2026-12-25T14:47:47.314973101Z","level":"INFO","msg":"CI store not opened: no GitHub webhook route, so this listener records and settles no checks","machine_id":"edge-a","instance":"legion-infra-infra-8446","ts":"2026-12-25T14:47:47.314967301Z"}
+        {"time":"2026-12-25T14:47:47.314995021Z","level":"INFO","msg":"envoy-listener webhooks open (NATS connected)","machine_id":"edge-a","instance":"legion-infra-infra-8446","ts":"2026-12-25T14:47:47.314993941Z"}
+        {"time":"2026-12-25T14:47:47.616172566Z","level":"INFO","msg":"restored role claims","machine_id":"edge-a","instance":"legion-infra-infra-8446","restored":0,"delete_markers":0}
+        {"time":"2026-12-25T14:47:47.625287646Z","level":"INFO","msg":"role claims cache warm-up","machine_id":"edge-a","instance":"legion-infra-infra-8446","bucket":"envoy_roles","elapsed_ms":8,"entries":0,"delete_markers":0,"outcome":"completed"}
+        {"time":"2026-12-25T14:47:47.625310376Z","level":"INFO","msg":"interest registry cache warm-up","machine_id":"edge-a","instance":"legion-infra-infra-8446","bucket":"envoy_interests","elapsed_ms":8,"entries":0,"delete_markers":0,"outcome":"completed"}
+        {"time":"2026-12-25T14:47:47.629286306Z","level":"INFO","msg":"session record lifetime resolved; a session record is dropped this long after its last write","machine_id":"edge-a","instance":"legion-infra-infra-8446","ts":"2026-12-25T14:47:47.629281686Z","ttl":"2h0m0s","live_window":"5m0s","gone_horizon":"1h0m0s","reap_interval":"1m0s","role_claim_reap_interval":"5m0s"}
+        {"time":"2026-12-25T14:47:47.631193586Z","level":"INFO","msg":"session registry cache warm-up","machine_id":"edge-a","instance":"legion-infra-infra-8446","bucket":"envoy_sessions","elapsed_ms":1,"entries":0,"delete_markers":0,"outcome":"completed"}
+        {"time":"2026-12-25T14:47:47.636935555Z","level":"INFO","msg":"legion agent registry opened","machine_id":"edge-a","instance":"legion-infra-infra-8446","ts":"2026-12-25T14:47:47.636930395Z","bucket":"legion_agents"}
+        {"time":"2026-12-25T14:47:47.639906215Z","level":"INFO","msg":"known session store cache warm-up","machine_id":"edge-a","instance":"legion-infra-infra-8446","bucket":"envoy_known_sessions","elapsed_ms":1,"entries":0,"delete_markers":0,"outcome":"completed"}
+        {"time":"2026-12-25T14:47:47.640355455Z","level":"INFO","msg":"role lane not subscribed: an edge listener takes no role message; a shared listener forwards each to its holder's agent subject","machine_id":"edge-a","instance":"legion-infra-infra-8446","ts":"2026-12-25T14:47:47.640343906Z"}
+        {"time":"2026-12-25T14:47:47.656626615Z","level":"INFO","msg":"session consumer inactive threshold resolved; the server removes a session consumer this long after its last pull, which stands above the sweep's own bound","machine_id":"edge-a","instance":"legion-infra-infra-8446","ts":"2026-12-25T14:47:47.656619095Z","inactive_threshold":"2h21m0s"}
+        {"time":"2026-12-25T14:47:47.739380835Z","level":"WARN","msg":"edge listener could not read its project's repositories; its last answer, if any, decides its sessions' GitHub events until withheld_from, they are withheld from then until a read succeeds, and the listener logs again once one does","machine_id":"edge-a","instance":"legion-infra-infra-8446","ts":"2026-12-25T14:47:47.739373785Z","project":"PRIV","withheld_from":"2026-12-25T14:47:47.739372025Z","error":"the repositories of the project's issues could not be read: the broker answered 403: {\"code\":\"PROJECT_NOT_LISTED\",\"error\":\"the stub broker was given no repositories of this project\"}"}
+        {"time":"2026-12-25T14:47:47.742439145Z","level":"INFO","msg":"envoy-listener /v1 open","machine_id":"edge-a","instance":"legion-infra-infra-8446","ts":"2026-12-25T14:47:47.742433255Z","since_listening_ms":484}
+        {"time":"2026-12-25T14:47:47.841355574Z","level":"INFO","msg":"durable bound","machine_id":"edge-a","instance":"legion-infra-infra-8446","ts":"2026-12-25T14:47:47.841348674Z","attempts":1,"waited_ms":96,"auto_resubscribe":false}
+        {"time":"2026-12-25T14:47:47.841377304Z","level":"INFO","msg":"envoy-listener ready (NATS connected)","machine_id":"edge-a","instance":"legion-infra-infra-8446","ts":"2026-12-25T14:47:47.841375134Z"}
+        {"time":"2026-12-25T14:47:47.841386204Z","level":"INFO","msg":"session relays follow the durable binding","machine_id":"edge-a","instance":"legion-infra-infra-8446","ts":"2026-12-25T14:47:47.841384804Z","relaying":true}
+        {"time":"2026-12-25T14:47:47.841440564Z","level":"INFO","msg":"self-health monitor started","machine_id":"edge-a","instance":"legion-infra-infra-8446","ts":"2026-12-25T14:47:47.841439554Z"}
+        {"time":"2026-12-25T14:47:47.841893784Z","level":"INFO","msg":"listener legacy subjects","machine_id":"edge-a","instance":"legion-infra-infra-8446","ts":"2026-12-25T14:47:47.841891404Z","at":1798210067,"metrics":"# HELP envoy_listener_legacy_subjects_total Names a caller gave in their old form, without the project the rename put into them, by kind: an interest a registration named, a role a claim named, a role a publish, the role lane or a holder lookup named (role_read)\n# TYPE envoy_listener_legacy_subjects_total counter\n# HELP envoy_listener_start_time_seconds When this listener process started, in Unix seconds, under its machine: every counter on this page counts from that moment\n# TYPE envoy_listener_start_time_seconds gauge\nenvoy_listener_start_time_seconds{machine=\"edge-a\"} 1798210067\n"}
+        {"time":"2026-12-25T14:47:48.045853392Z","level":"INFO","msg":"listener subscribe","machine_id":"edge-a","instance":"legion-infra-infra-8446","ts":"2026-12-25T14:47:48.045849182Z","session_id":"ses_live_held","topics":[],"port":0,"self_subscribed":true,"dir":"","plugin":"","plugin_version":"","host":"","machine_label":"","client_instance_id":""}
+        {"time":"2026-12-25T14:47:48.045879832Z","level":"INFO","msg":"listener registration accepted","machine_id":"edge-a","instance":"legion-infra-infra-8446","ts":"2026-12-25T14:47:48.045877932Z","outcome":"accepted","status":200}
+    relay_socket_live_test.go:136: replica B's output:
+        {"time":"2026-12-25T14:47:47.218534242Z","level":"INFO","msg":"session consumer naming mode","machine_id":"edge-b","instance":"legion-infra-infra-8446","ts":"2026-12-25T14:47:47.218524793Z","consumer_names":"fixed","streams_operator_made":null}
+        {"time":"2026-12-25T14:47:47.225344472Z","level":"INFO","msg":"listener role publish compatibility","machine_id":"edge-b","instance":"legion-infra-infra-8446","ts":"2026-12-25T14:47:47.225339842Z","keep_role_without_source_session":false}
+        {"time":"2026-12-25T14:47:47.225378382Z","level":"INFO","msg":"listener API auth: broker tokens at http://127.0.0.1:57898 as the projected token ENVOY_AGENT_SECRETS_ACCOUNT_TOKEN_FILE names alone, as the edge listener of PRIV","machine_id":"edge-b","instance":"legion-infra-infra-8446","ts":"2026-12-25T14:47:47.225376192Z"}
+        {"time":"2026-12-25T14:47:47.225392372Z","level":"INFO","msg":"listener API hosts: any (a credential is required)","machine_id":"edge-b","instance":"legion-infra-infra-8446","ts":"2026-12-25T14:47:47.225390892Z"}
+        {"time":"2026-12-25T14:47:47.225405182Z","level":"INFO","msg":"listener API forwarding proxies: 35.191.0.0/16, 130.211.0.0/22, 2600:2d00:1:1::/64","machine_id":"edge-b","instance":"legion-infra-infra-8446","ts":"2026-12-25T14:47:47.225403962Z"}
+        {"time":"2026-12-25T14:47:47.225414712Z","level":"INFO","msg":"listener role marks: a send's role mark and its source dispatch are taken from no caller, since ENVOY_DISPATCH_PRINCIPAL is unset","machine_id":"edge-b","instance":"legion-infra-infra-8446","ts":"2026-12-25T14:47:47.225413482Z"}
+        {"time":"2026-12-25T14:47:47.225429642Z","level":"INFO","msg":"listener sender limit: none","machine_id":"edge-b","instance":"legion-infra-infra-8446","ts":"2026-12-25T14:47:47.225428692Z"}
+        {"time":"2026-12-25T14:47:47.225443052Z","level":"INFO","msg":"listener webhook body budget: 67108864 bytes (64.0 MiB) held at once across every webhook route","machine_id":"edge-b","instance":"legion-infra-infra-8446","ts":"2026-12-25T14:47:47.225441882Z"}
+        {"time":"2026-12-25T14:47:47.225582622Z","level":"INFO","msg":"listener absence census","machine_id":"edge-b","instance":"legion-infra-infra-8446","ts":"2026-12-25T14:47:47.225579422Z","enabled":false,"machines":null}
+        {"time":"2026-12-25T14:47:47.226659032Z","level":"INFO","msg":"envoy-listener listening","machine_id":"edge-b","instance":"legion-infra-infra-8446","ts":"2026-12-25T14:47:47.226655442Z","addr":"127.0.0.1:53336"}
+        {"time":"2026-12-25T14:47:47.259079832Z","level":"INFO","msg":"CI store not opened: no GitHub webhook route, so this listener records and settles no checks","machine_id":"edge-b","instance":"legion-infra-infra-8446","ts":"2026-12-25T14:47:47.259075902Z"}
+        {"time":"2026-12-25T14:47:47.259096812Z","level":"INFO","msg":"envoy-listener webhooks open (NATS connected)","machine_id":"edge-b","instance":"legion-infra-infra-8446","ts":"2026-12-25T14:47:47.259095722Z"}
+        {"time":"2026-12-25T14:47:47.519978568Z","level":"INFO","msg":"restored role claims","machine_id":"edge-b","instance":"legion-infra-infra-8446","restored":0,"delete_markers":0}
+        {"time":"2026-12-25T14:47:47.521735748Z","level":"INFO","msg":"role claims cache warm-up","machine_id":"edge-b","instance":"legion-infra-infra-8446","bucket":"envoy_roles","elapsed_ms":1,"entries":0,"delete_markers":0,"outcome":"completed"}
+        {"time":"2026-12-25T14:47:47.521836468Z","level":"INFO","msg":"interest registry cache warm-up","machine_id":"edge-b","instance":"legion-infra-infra-8446","bucket":"envoy_interests","elapsed_ms":1,"entries":0,"delete_markers":0,"outcome":"completed"}
+        {"time":"2026-12-25T14:47:47.524126618Z","level":"INFO","msg":"session record lifetime resolved; a session record is dropped this long after its last write","machine_id":"edge-b","instance":"legion-infra-infra-8446","ts":"2026-12-25T14:47:47.524122148Z","ttl":"2h0m0s","live_window":"5m0s","gone_horizon":"1h0m0s","reap_interval":"1m0s","role_claim_reap_interval":"5m0s"}
+        {"time":"2026-12-25T14:47:47.525049938Z","level":"INFO","msg":"session registry cache warm-up","machine_id":"edge-b","instance":"legion-infra-infra-8446","bucket":"envoy_sessions","elapsed_ms":0,"entries":0,"delete_markers":0,"outcome":"completed"}
+        {"time":"2026-12-25T14:47:47.528992688Z","level":"INFO","msg":"legion agent registry opened","machine_id":"edge-b","instance":"legion-infra-infra-8446","ts":"2026-12-25T14:47:47.528988768Z","bucket":"legion_agents"}
+        {"time":"2026-12-25T14:47:47.531957998Z","level":"INFO","msg":"known session store cache warm-up","machine_id":"edge-b","instance":"legion-infra-infra-8446","bucket":"envoy_known_sessions","elapsed_ms":0,"entries":0,"delete_markers":0,"outcome":"completed"}
+        {"time":"2026-12-25T14:47:47.532410788Z","level":"INFO","msg":"role lane not subscribed: an edge listener takes no role message; a shared listener forwards each to its holder's agent subject","machine_id":"edge-b","instance":"legion-infra-infra-8446","ts":"2026-12-25T14:47:47.532397728Z"}
+        {"time":"2026-12-25T14:47:47.534468048Z","level":"INFO","msg":"session consumer inactive threshold resolved; the server removes a session consumer this long after its last pull, which stands above the sweep's own bound","machine_id":"edge-b","instance":"legion-infra-infra-8446","ts":"2026-12-25T14:47:47.534464268Z","inactive_threshold":"2h21m0s"}
+        {"time":"2026-12-25T14:47:47.556341607Z","level":"WARN","msg":"edge listener could not read its project's repositories; its last answer, if any, decides its sessions' GitHub events until withheld_from, they are withheld from then until a read succeeds, and the listener logs again once one does","machine_id":"edge-b","instance":"legion-infra-infra-8446","ts":"2026-12-25T14:47:47.556336597Z","project":"PRIV","withheld_from":"2026-12-25T14:47:47.556334517Z","error":"the repositories of the project's issues could not be read: the broker answered 403: {\"code\":\"PROJECT_NOT_LISTED\",\"error\":\"the stub broker was given no repositories of this project\"}"}
+        {"time":"2026-12-25T14:47:47.556513167Z","level":"INFO","msg":"envoy-listener /v1 open","machine_id":"edge-b","instance":"legion-infra-infra-8446","ts":"2026-12-25T14:47:47.556511527Z","since_listening_ms":329}
+        {"time":"2026-12-25T14:47:47.719847545Z","level":"INFO","msg":"durable bound","machine_id":"edge-b","instance":"legion-infra-infra-8446","ts":"2026-12-25T14:47:47.719841215Z","attempts":1,"waited_ms":162,"auto_resubscribe":false}
+        {"time":"2026-12-25T14:47:47.719868975Z","level":"INFO","msg":"envoy-listener ready (NATS connected)","machine_id":"edge-b","instance":"legion-infra-infra-8446","ts":"2026-12-25T14:47:47.719867015Z"}
+        {"time":"2026-12-25T14:47:47.719878005Z","level":"INFO","msg":"session relays follow the durable binding","machine_id":"edge-b","instance":"legion-infra-infra-8446","ts":"2026-12-25T14:47:47.719876535Z","relaying":true}
+        {"time":"2026-12-25T14:47:47.719948725Z","level":"INFO","msg":"self-health monitor started","machine_id":"edge-b","instance":"legion-infra-infra-8446","ts":"2026-12-25T14:47:47.719947575Z"}
+        {"time":"2026-12-25T14:47:47.721003515Z","level":"INFO","msg":"listener legacy subjects","machine_id":"edge-b","instance":"legion-infra-infra-8446","ts":"2026-12-25T14:47:47.721001035Z","at":1798210067,"metrics":"# HELP envoy_listener_legacy_subjects_total Names a caller gave in their old form, without the project the rename put into them, by kind: an interest a registration named, a role a claim named, a role a publish, the role lane or a holder lookup named (role_read)\n# TYPE envoy_listener_legacy_subjects_total counter\n# HELP envoy_listener_start_time_seconds When this listener process started, in Unix seconds, under its machine: every counter on this page counts from that moment\n# TYPE envoy_listener_start_time_seconds gauge\nenvoy_listener_start_time_seconds{machine=\"edge-b\"} 1798210067\n"}
+        {"time":"2026-12-25T14:47:47.920127343Z","level":"INFO","msg":"listener: relay socket opened","machine_id":"edge-b","instance":"legion-infra-infra-8446","ts":"2026-12-25T14:47:47.920118343Z","session_id":"ses_live_held"}
+        {"time":"2026-12-25T14:47:47.926889513Z","level":"INFO","msg":"listener: relay socket opened","machine_id":"edge-b","instance":"legion-infra-infra-8446","ts":"2026-12-25T14:47:47.926883223Z","session_id":"ses_live_held_kept"}
+2026/12/25 14:48:17 INFO envoy nats recovery cancelled name=edge-dispatch
+2026/12/25 14:48:17 INFO envoy nats disconnected name=edge-dispatch
+2026/12/25 14:48:17 INFO envoy nats connection closed name=edge-dispatch
+--- FAIL: TestAnOpenSocketClosesWhenItsPersonIsHeld (173.32s)
+FAIL
+storetest clones: n=0 wait_s=0.000 wait_max_s=0.000 create_s=0.000 create_max_s=0.000 open_s=0.000 in_progress_s=0.000 tests_s=0.000
+storetest: shared templates on 127.0.0.1:5433 after this binary's tests: dispatch_shared_v1_d72d26dad0d7897a_9ea1a022ffe3
+FAIL	github.com/sjawhar/envoy/cmd/listener	240.401s
+FAIL

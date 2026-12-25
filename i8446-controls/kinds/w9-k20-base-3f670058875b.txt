@@ -1,0 +1,960 @@
+=== RUN   TestARelaySocketWhoseClientReadsNothingClosesWithinTheGrace
+=== RUN   TestARelaySocketWhoseClientReadsNothingClosesWithinTheGrace/a_revoke
+2026/12/25 14:02:21 INFO restored role claims restored=0 delete_markers=0
+2026/12/25 14:02:21 INFO role claims cache warm-up bucket=envoy_roles elapsed_ms=5 entries=0 delete_markers=0 outcome=completed
+2026/12/25 14:02:21 INFO interest registry cache warm-up bucket=envoy_interests elapsed_ms=7 entries=0 delete_markers=0 outcome=completed
+2026/12/25 14:02:21 INFO session registry cache warm-up bucket=envoy_sessions elapsed_ms=3 entries=0 delete_markers=0 outcome=completed
+FORCED K20: subscribe holds row 584's sub 11 s, past the 10 s read deadline
+FORCED K20: the socket's read ended: read tcp 127.0.0.1:56583->127.0.0.1:45434: i/o timeout
+2026/12/25 14:03:21 INFO role claims cache warm-up bucket=envoy_roles elapsed_ms=7 entries=0 delete_markers=0 outcome=completed
+    relay_socket_test.go:740: the socket of ses_edge_reads_nothing took no subscription
+2026/12/25 14:03:21 INFO envoy nats disconnected name=envoy
+2026/12/25 14:03:21 INFO envoy nats connection closed name=envoy
+2026/12/25 14:03:21 INFO envoy nats recovery cancelled name=envoy
+    relay_socket_fixture_test.go:190: the socket replica's log:
+        {"time":"2026-12-25T14:02:21.118281277Z","level":"INFO","msg":"listener: relay socket opened","machine_id":"edge-b","ts":"2026-12-25T14:02:21.118263186Z","session_id":"ses_edge_reads_nothing"}
+2026/12/25 14:03:21 INFO envoy nats recovery cancelled name=envoy-session-consumers
+    main_test.go:3206: listener log:
+        {"time":"2026-12-25T14:02:21.083330627Z","level":"INFO","msg":"session consumer inactive threshold resolved; the server removes a session consumer this long after its last pull, which stands above the sweep's own bound","machine_id":"test","ts":"2026-12-25T14:02:21.083311587Z","inactive_threshold":"2h21m0s"}
+        {"time":"2026-12-25T14:02:21.090501307Z","level":"INFO","msg":"session relays follow the durable binding","machine_id":"test","ts":"2026-12-25T14:02:21.090495167Z","relaying":true}
+2026/12/25 14:03:21 INFO envoy nats disconnected name=envoy-session-consumers
+2026/12/25 14:03:21 INFO envoy nats connection closed name=envoy-session-consumers
+2026/12/25 14:03:21 INFO envoy nats disconnected name=envoy-session-consumers
+2026/12/25 14:03:21 INFO envoy nats connection closed name=envoy-session-consumers
+2026/12/25 14:03:21 INFO envoy nats recovery cancelled name=envoy-session-consumers
+    testwait: TestARelaySocketWhoseClientReadsNothingClosesWithinTheGrace/a_revoke: the goroutine stacks read at 14:03:21.127Z, during the watch's cleanup, 9ms after the end of the bound of 1m0s testwait.Bounded gave at main_test.go:2128 at 14:02:21.118Z, which ends at 14:03:21.118Z: 55 goroutines: the waiting one, 8 this test started, 45 whose creator is no longer running, 1 of the test binary, and 0 other running tests started, which are not printed
+    goroutine 21 [running]:
+    github.com/sjawhar/envoy/testwait.traces()
+    	/legion/scratch/tmp/i8446/wt-kbase/packages/envoy/testwait/stacks.go:106 +0x6a
+    github.com/sjawhar/envoy/testwait.dumpStacks({0xc000d4a0a0, 0x44}, {0xc00008b2c0, 0xb2})
+    	/legion/scratch/tmp/i8446/wt-kbase/packages/envoy/testwait/stacks.go:259 +0x4f
+    github.com/sjawhar/envoy/testwait.diagnostics({0xcb6afc0, 0xc000b28fc8}, {{0xc0000eacf0, 0x8d}, {0xc2c3bbbb4714384e, 0x30bcc169, 0xd907a20}, {0xc2c3bbca4714384e, 0xe29041969, 0xd907a20}, ...}, ...)
+    	/legion/scratch/tmp/i8446/wt-kbase/packages/envoy/testwait/stacks.go:78 +0x9bb
+    github.com/sjawhar/envoy/testwait.(*watcher).diagnose(0xc000fa03c0, {0xcb6afc0, 0xc000b28fc8}, {0x8ce97fa?, 0x1e?, 0xd907a20?})
+    	/legion/scratch/tmp/i8446/wt-kbase/packages/envoy/testwait/watch.go:191 +0x647
+    github.com/sjawhar/envoy/testwait.(*watcher).finish(0xc000fa03c0, {0xcb6afc0, 0xc000b28fc8}, {0xbd6f5a0, 0xc00084adc0})
+    	/legion/scratch/tmp/i8446/wt-kbase/packages/envoy/testwait/watch.go:160 +0x2e6
+    github.com/sjawhar/envoy/testwait.watcherOf.func1()
+    	/legion/scratch/tmp/i8446/wt-kbase/packages/envoy/testwait/watch.go:98 +0x65
+    testing.(*common).Cleanup.func1()
+    	/opt/go/src/testing/testing.go:1462 +0x169
+    testing.(*common).runCleanup(0xc000b28fc8, 0x0)
+    	/opt/go/src/testing/testing.go:1822 +0x226
+    testing.tRunner.func2()
+    	/opt/go/src/testing/testing.go:2189 +0x4d
+    runtime.Goexit()
+    	/opt/go/src/runtime/panic.go:694 +0x54
+    testing.(*common).FailNow(0xc000b28fc8)
+    	/opt/go/src/testing/testing.go:1106 +0x7b
+    testing.(*common).Fatalf(0xc000b28fc8, {0x7481628, 0x25}, {0xc0012c7828, 0x1, 0x1})
+    	/opt/go/src/testing/testing.go:1373 +0x9e
+    github.com/sjawhar/envoy/cmd/listener.(*relaySocket).awaitSubscription(0xc000b9eb48, 0xc000b28fc8)
+    	/legion/scratch/tmp/i8446/wt-kbase/packages/envoy/cmd/listener/relay_socket_fixture_test.go:529 +0x150
+    github.com/sjawhar/envoy/cmd/listener.(*relaySocketRig).dialSubscribed(0xc000cb1130, 0xc000b28fc8, {0x73f1bf0, 0x16}, {0x74be711, 0x2b}, 0xc000dd6600)
+    	/legion/scratch/tmp/i8446/wt-kbase/packages/envoy/cmd/listener/relay_socket_fixture_test.go:589 +0x5eb
+    github.com/sjawhar/envoy/cmd/listener.(*relaySocketRig).dialStalled(0xc000cb1130, 0xc000b28fc8, {0x73f1bf0, 0x16}, {0x74be711, 0x2b})
+    	/legion/scratch/tmp/i8446/wt-kbase/packages/envoy/cmd/listener/relay_socket_fixture_test.go:575 +0x18b
+    github.com/sjawhar/envoy/cmd/listener.TestARelaySocketWhoseClientReadsNothingClosesWithinTheGrace.func3(0xc000b28fc8)
+    	/legion/scratch/tmp/i8446/wt-kbase/packages/envoy/cmd/listener/relay_socket_test.go:740 +0x388
+    testing.tRunner(0xc000b28fc8, 0xc000663d10)
+    	/opt/go/src/testing/testing.go:2195 +0x21d
+    created by testing.(*T).Run in goroutine 20
+    	/opt/go/src/testing/testing.go:2260 +0xb13
+    
+    goroutine 20 [chan receive, 1 minutes]:
+    testing.(*T).Run(0xc000b28d88, {0x739ee6b, 0x8}, 0xc000663d10)
+    	/opt/go/src/testing/testing.go:2268 +0xb3e
+    github.com/sjawhar/envoy/cmd/listener.TestARelaySocketWhoseClientReadsNothingClosesWithinTheGrace(0xc000b28d88)
+    	/legion/scratch/tmp/i8446/wt-kbase/packages/envoy/cmd/listener/relay_socket_test.go:734 +0xf7
+    testing.tRunner(0xc000b28d88, 0xcb718c0)
+    	/opt/go/src/testing/testing.go:2195 +0x21d
+    created by testing.(*T).Run in goroutine 1
+    	/opt/go/src/testing/testing.go:2260 +0xb13
+    
+    goroutine 22 [IO wait, 1 minutes]:
+    internal/poll.runtime_pollWait(0x7f3a9e129000, 0x72)
+    	/opt/go/src/runtime/netpoll.go:351 +0x85
+    internal/poll.(*pollDesc).wait(0xc00083fc20, 0x72, 0x0)
+    	/opt/go/src/internal/poll/fd_poll_runtime.go:84 +0xb1
+    internal/poll.(*pollDesc).waitRead(...)
+    	/opt/go/src/internal/poll/fd_poll_runtime.go:89
+    internal/poll.(*FD).Accept(0xc00083fc00)
+    	/opt/go/src/internal/poll/fd_unix.go:618 +0x4ea
+    net.(*netFD).accept(0xc00083fc00)
+    	/opt/go/src/net/fd_unix.go:149 +0x45
+    net.(*TCPListener).accept(0xc000afe7c0)
+    	/opt/go/src/net/tcpsock_posix.go:159 +0x4e
+    net.(*TCPListener).Accept(0xc000afe7c0)
+    	/opt/go/src/net/tcpsock.go:387 +0x65
+    github.com/sjawhar/envoy/internal/testnats.(*relay).serve(0xc00083fc80)
+    	/legion/scratch/tmp/i8446/wt-kbase/packages/envoy/internal/testnats/relay.go:58 +0x49
+    created by github.com/sjawhar/envoy/internal/testnats.newRelay in goroutine 21
+    	/legion/scratch/tmp/i8446/wt-kbase/packages/envoy/internal/testnats/relay.go:52 +0x2c5
+    
+    goroutine 122 [select]:
+    github.com/sjawhar/envoy/internal/bus.(*connLife).watch(0xc000301d90, {0xcb61d00, 0xe8718a0})
+    	/legion/scratch/tmp/i8446/wt-kbase/packages/envoy/internal/bus/conn_lives.go:323 +0x1a5
+    created by github.com/sjawhar/envoy/internal/bus.lifeOf in goroutine 21
+    	/legion/scratch/tmp/i8446/wt-kbase/packages/envoy/internal/bus/conn_lives.go:82 +0x9f7
+    
+    goroutine 11 [IO wait]:
+    internal/poll.runtime_pollWait(0x7f3a9e128200, 0x72)
+    	/opt/go/src/runtime/netpoll.go:351 +0x85
+    internal/poll.(*pollDesc).wait(0xc000307aa0, 0x72, 0x0)
+    	/opt/go/src/internal/poll/fd_poll_runtime.go:84 +0xb1
+    internal/poll.(*pollDesc).waitRead(...)
+    	/opt/go/src/internal/poll/fd_poll_runtime.go:89
+    internal/poll.(*FD).Read(0xc000307a80, {0xc00137e000, 0x8000, 0x8000})
+    	/opt/go/src/internal/poll/fd_unix.go:170 +0x499
+    net.(*netFD).Read(0xc000307a80, {0xc00137e000, 0x8000, 0x8000})
+    	/opt/go/src/net/fd_posix.go:68 +0x4b
+    net.(*conn).Read(0xc000108dc8, {0xc00137e000, 0x8000, 0x8000})
+    	/opt/go/src/net/net.go:196 +0xad
+    github.com/sjawhar/envoy/internal/testnats.(*relay).streamClient(0xc00083fc80, 0xc0005f8460, {0xcb5f638, 0xc000007048}, {0xcb5f638, 0xc000108dc8})
+    	/legion/scratch/tmp/i8446/wt-kbase/packages/envoy/internal/testnats/relay.go:139 +0x8d
+    created by github.com/sjawhar/envoy/internal/testnats.(*relay).joinClient in goroutine 109
+    	/legion/scratch/tmp/i8446/wt-kbase/packages/envoy/internal/testnats/relay.go:105 +0x4bd
+    
+    goroutine 109 [IO wait]:
+    internal/poll.runtime_pollWait(0x7f3a5413ac00, 0x72)
+    	/opt/go/src/runtime/netpoll.go:351 +0x85
+    internal/poll.(*pollDesc).wait(0xc000307b20, 0x72, 0x0)
+    	/opt/go/src/internal/poll/fd_poll_runtime.go:84 +0xb1
+    internal/poll.(*pollDesc).waitRead(...)
+    	/opt/go/src/internal/poll/fd_poll_runtime.go:89
+    internal/poll.(*FD).Read(0xc000307b00, {0xc001376000, 0x8000, 0x8000})
+    	/opt/go/src/internal/poll/fd_unix.go:170 +0x499
+    net.(*netFD).Read(0xc000307b00, {0xc001376000, 0x8000, 0x8000})
+    	/opt/go/src/net/fd_posix.go:68 +0x4b
+    net.(*conn).Read(0xc000007048, {0xc001376000, 0x8000, 0x8000})
+    	/opt/go/src/net/net.go:196 +0xad
+    github.com/sjawhar/envoy/internal/testnats.(*relay).joinClient(0xc00083fc80, {0xcb5f638, 0xc000108dc8}, {0xcb5f638, 0xc000007048})
+    	/legion/scratch/tmp/i8446/wt-kbase/packages/envoy/internal/testnats/relay.go:110 +0x52e
+    github.com/sjawhar/envoy/internal/testnats.(*relay).join(0xc00083fc80, {0xcb5f638, 0xc000108dc8})
+    	/legion/scratch/tmp/i8446/wt-kbase/packages/envoy/internal/testnats/relay.go:78 +0x325
+    created by github.com/sjawhar/envoy/internal/testnats.(*relay).serve in goroutine 22
+    	/legion/scratch/tmp/i8446/wt-kbase/packages/envoy/internal/testnats/relay.go:62 +0x30
+    
+    goroutine 121 [select]:
+    github.com/sjawhar/envoy/internal/bus.(*connLife).drain(0xc000301d90)
+    	/legion/scratch/tmp/i8446/wt-kbase/packages/envoy/internal/bus/conn_lives.go:220 +0x1c9
+    github.com/sjawhar/envoy/internal/bus.lifeOf.func1()
+    	/legion/scratch/tmp/i8446/wt-kbase/packages/envoy/internal/bus/conn_lives.go:78 +0x46
+    created by github.com/sjawhar/envoy/internal/bus.lifeOf in goroutine 21
+    	/legion/scratch/tmp/i8446/wt-kbase/packages/envoy/internal/bus/conn_lives.go:77 +0x92f
+    
+    goroutine 123 [select]:
+    github.com/sjawhar/envoy/internal/bus.(*Client).keep(_, _, {{0x73da33c, 0x13}, {0x0, 0x0}, {0xc0005ff2c0, 0xf, 0xf}, 0x0, ...}, ...)
+    	/legion/scratch/tmp/i8446/wt-kbase/packages/envoy/internal/bus/keeper.go:58 +0x23e
+    created by github.com/sjawhar/envoy/internal/bus.(*Client).startKeeper in goroutine 21
+    	/legion/scratch/tmp/i8446/wt-kbase/packages/envoy/internal/bus/keeper.go:50 +0x370
+    
+    goroutine 124 [select]:
+    github.com/sjawhar/envoy/internal/bus.(*Client).followDeployedSubjects(0xc00153c608, 0xdf8475800)
+    	/legion/scratch/tmp/i8446/wt-kbase/packages/envoy/internal/bus/nats.go:890 +0x16f
+    created by github.com/sjawhar/envoy/internal/bus.startClient in goroutine 21
+    	/legion/scratch/tmp/i8446/wt-kbase/packages/envoy/internal/bus/nats.go:694 +0x2632
+    
+    goroutine 110 [IO wait]:
+    internal/poll.runtime_pollWait(0x7f3a9e128a00, 0x72)
+    	/opt/go/src/runtime/netpoll.go:351 +0x85
+    internal/poll.(*pollDesc).wait(0xc000307a20, 0x72, 0x0)
+    	/opt/go/src/internal/poll/fd_poll_runtime.go:84 +0xb1
+    internal/poll.(*pollDesc).waitRead(...)
+    	/opt/go/src/internal/poll/fd_poll_runtime.go:89
+    internal/poll.(*FD).Read(0xc000307a00, {0xc00136e000, 0x8000, 0x8000})
+    	/opt/go/src/internal/poll/fd_unix.go:170 +0x499
+    net.(*netFD).Read(0xc000307a00, {0xc00136e000, 0x8000, 0x8000})
+    	/opt/go/src/net/fd_posix.go:68 +0x4b
+    net.(*conn).Read(0xc000108db8, {0xc00136e000, 0x8000, 0x8000})
+    	/opt/go/src/net/net.go:196 +0xad
+    github.com/sjawhar/envoy/internal/bus.(*severableConn).Read(0xc000f1c0c0, {0xc00136e000, 0x8000, 0x8000})
+    	/legion/scratch/tmp/i8446/wt-kbase/packages/envoy/internal/bus/sever.go:143 +0x62
+    github.com/nats-io/nats%2ego.(*natsReader).Read(0xc000f09b80)
+    	/legion/go/mod/github.com/nats-io/nats.go@v1.56.1-0.20261214110948-3817e088bf1f/nats.go:2493 +0x175
+    github.com/nats-io/nats%2ego.(*Conn).readLoop(0xc001564a08)
+    	/legion/go/mod/github.com/nats-io/nats.go@v1.56.1-0.20261214110948-3817e088bf1f/nats.go:3954 +0x218
+    created by github.com/nats-io/nats%2ego.(*Conn).processConnectInit in goroutine 107
+    	/legion/go/mod/github.com/nats-io/nats.go@v1.56.1-0.20261214110948-3817e088bf1f/nats.go:3036 +0x714
+    
+    goroutine 24 [select]:
+    github.com/nats-io/nats-server/v2/server.(*Server).startRateLimitLogExpiration.func1()
+    	/legion/go/mod/github.com/nats-io/nats-server/v2@v2.15.4/server/server.go:5576 +0x253
+    github.com/nats-io/nats-server/v2/server.(*Server).startGoRoutine.func1()
+    	/legion/go/mod/github.com/nats-io/nats-server/v2@v2.15.4/server/server.go:4935 +0x5a
+    created by github.com/nats-io/nats-server/v2/server.(*Server).startGoRoutine in goroutine 23
+    	/legion/go/mod/github.com/nats-io/nats-server/v2@v2.15.4/server/server.go:4933 +0x1a8
+    
+    goroutine 25 [select, 1 minutes]:
+    github.com/nats-io/nats-server/v2/server.(*sendq).internalLoop(0xc0002cafa0)
+    	/legion/go/mod/github.com/nats-io/nats-server/v2@v2.15.4/server/sendq.go:65 +0x439
+    github.com/nats-io/nats-server/v2/server.(*Server).startGoRoutine.func1()
+    	/legion/go/mod/github.com/nats-io/nats-server/v2@v2.15.4/server/server.go:4935 +0x5a
+    created by github.com/nats-io/nats-server/v2/server.(*Server).startGoRoutine in goroutine 23
+    	/legion/go/mod/github.com/nats-io/nats-server/v2@v2.15.4/server/server.go:4933 +0x1a8
+    
+    goroutine 26 [select]:
+    github.com/nats-io/nats-server/v2/server.(*Server).internalSendLoop(0xc00153b008, 0xc0003e2ae0)
+    	/legion/go/mod/github.com/nats-io/nats-server/v2@v2.15.4/server/events.go:534 +0x8da
+    created by github.com/nats-io/nats-server/v2/server.(*Server).setSystemAccount in goroutine 23
+    	/legion/go/mod/github.com/nats-io/nats-server/v2@v2.15.4/server/server.go:2600 +0x8ef
+    
+    goroutine 27 [select, 1 minutes]:
+    github.com/nats-io/nats-server/v2/server.(*Server).internalReceiveLoop(0xc00153b008, 0xc000306f00)
+    	/legion/go/mod/github.com/nats-io/nats-server/v2@v2.15.4/server/events.go:488 +0x12e
+    created by github.com/nats-io/nats-server/v2/server.(*Server).setSystemAccount in goroutine 23
+    	/legion/go/mod/github.com/nats-io/nats-server/v2@v2.15.4/server/server.go:2603 +0x9ad
+    
+    goroutine 28 [select, 1 minutes]:
+    github.com/nats-io/nats-server/v2/server.(*Server).internalReceiveLoop(0xc00153b008, 0xc000306f80)
+    	/legion/go/mod/github.com/nats-io/nats-server/v2@v2.15.4/server/events.go:488 +0x12e
+    created by github.com/nats-io/nats-server/v2/server.(*Server).setSystemAccount in goroutine 23
+    	/legion/go/mod/github.com/nats-io/nats-server/v2@v2.15.4/server/server.go:2605 +0xa6d
+    
+    goroutine 29 [IO wait, 1 minutes]:
+    internal/poll.runtime_pollWait(0x7f3a9e128e00, 0x72)
+    	/opt/go/src/runtime/netpoll.go:351 +0x85
+    internal/poll.(*pollDesc).wait(0xc0003071a0, 0x72, 0x0)
+    	/opt/go/src/internal/poll/fd_poll_runtime.go:84 +0xb1
+    internal/poll.(*pollDesc).waitRead(...)
+    	/opt/go/src/internal/poll/fd_poll_runtime.go:89
+    internal/poll.(*FD).Accept(0xc000307180)
+    	/opt/go/src/internal/poll/fd_unix.go:618 +0x4ea
+    net.(*netFD).accept(0xc000307180)
+    	/opt/go/src/net/fd_unix.go:149 +0x45
+    net.(*TCPListener).accept(0xc000902d80)
+    	/opt/go/src/net/tcpsock_posix.go:159 +0x4e
+    net.(*TCPListener).Accept(0xc000902d80)
+    	/opt/go/src/net/tcpsock.go:387 +0x65
+    net/http.(*Server).Serve(0xc0008ebcc0, {0xcb50f10, 0xc000902d80})
+    	/opt/go/src/net/http/server.go:3574 +0x6ad
+    github.com/nats-io/nats-server/v2/server.(*Server).startMonitoring.func1()
+    	/legion/go/mod/github.com/nats-io/nats-server/v2@v2.15.4/server/server.go:4012 +0x71
+    created by github.com/nats-io/nats-server/v2/server.(*Server).startMonitoring in goroutine 23
+    	/legion/go/mod/github.com/nats-io/nats-server/v2@v2.15.4/server/server.go:4011 +0x224d
+    
+    goroutine 30 [select, 1 minutes]:
+    github.com/nats-io/nats-server/v2/server.(*Server).startGWReplyMapExpiration.func1()
+    	/legion/go/mod/github.com/nats-io/nats-server/v2@v2.15.4/server/gateway.go:3374 +0x1ef
+    github.com/nats-io/nats-server/v2/server.(*Server).startGoRoutine.func1()
+    	/legion/go/mod/github.com/nats-io/nats-server/v2@v2.15.4/server/server.go:4935 +0x5a
+    created by github.com/nats-io/nats-server/v2/server.(*Server).startGoRoutine in goroutine 23
+    	/legion/go/mod/github.com/nats-io/nats-server/v2@v2.15.4/server/server.go:4933 +0x1a8
+    
+    testwait: the stack below is that of 2 goroutines: 31 32
+    goroutine 31 [select]:
+    github.com/nats-io/nats-server/v2/server.(*Server).processJSAPIRoutedRequests(0xc00153b008)
+    	/legion/go/mod/github.com/nats-io/nats-server/v2@v2.15.4/server/jetstream_api.go:1088 +0x489
+    github.com/nats-io/nats-server/v2/server.(*Server).startGoRoutine.func1()
+    	/legion/go/mod/github.com/nats-io/nats-server/v2@v2.15.4/server/server.go:4935 +0x5a
+    created by github.com/nats-io/nats-server/v2/server.(*Server).startGoRoutine in goroutine 23
+    	/legion/go/mod/github.com/nats-io/nats-server/v2@v2.15.4/server/server.go:4933 +0x1a8
+    
+    goroutine 111 [chan receive]:
+    github.com/nats-io/nats%2ego.(*Conn).flusher(0xc001564a08)
+    	/legion/go/mod/github.com/nats-io/nats.go@v1.56.1-0.20261214110948-3817e088bf1f/nats.go:4434 +0x1b4
+    created by github.com/nats-io/nats%2ego.(*Conn).processConnectInit in goroutine 107
+    	/legion/go/mod/github.com/nats-io/nats.go@v1.56.1-0.20261214110948-3817e088bf1f/nats.go:3037 +0x791
+    
+    testwait: the stack below is that of 3 goroutines: 244 269 1040
+    goroutine 244 [select, 1 minutes] {account: T1, consumer: DPiiZR1l, stream: KV_envoy_interests, type: consumer}:
+    github.com/nats-io/nats-server/v2/server.(*consumer).processInboundAcks(0xc00107d508, 0xc000104540)
+    	/legion/go/mod/github.com/nats-io/nats-server/v2@v2.15.4/server/consumer.go:5461 +0x34c
+    github.com/nats-io/nats-server/v2/server.(*consumer).setLeader.func3()
+    	/legion/go/mod/github.com/nats-io/nats-server/v2@v2.15.4/server/consumer.go:1960 +0x74
+    created by github.com/nats-io/nats-server/v2/server.(*consumer).setLeader in goroutine 31
+    	/legion/go/mod/github.com/nats-io/nats-server/v2@v2.15.4/server/consumer.go:1958 +0x380b
+    
+    goroutine 12 [IO wait]:
+    internal/poll.runtime_pollWait(0x7f3a9e128400, 0x72)
+    	/opt/go/src/runtime/netpoll.go:351 +0x85
+    internal/poll.(*pollDesc).wait(0xc00012c7a0, 0x72, 0x0)
+    	/opt/go/src/internal/poll/fd_poll_runtime.go:84 +0xb1
+    internal/poll.(*pollDesc).waitRead(...)
+    	/opt/go/src/internal/poll/fd_poll_runtime.go:89
+    internal/poll.(*FD).Read(0xc00012c780, {0xc0013b6400, 0x100, 0x100})
+    	/opt/go/src/internal/poll/fd_unix.go:170 +0x499
+    net.(*netFD).Read(0xc00012c780, {0xc0013b6400, 0x100, 0x100})
+    	/opt/go/src/net/fd_posix.go:68 +0x4b
+    net.(*conn).Read(0xc000007040, {0xc0013b6400, 0x100, 0x100})
+    	/opt/go/src/net/net.go:196 +0xad
+    github.com/nats-io/nats-server/v2/server.(*client).readLoop(0xc00105b108, {0x0, 0x0, 0x0})
+    	/legion/go/mod/github.com/nats-io/nats-server/v2@v2.15.4/server/client.go:1591 +0x913
+    github.com/nats-io/nats-server/v2/server.(*Server).createClientEx.func1()
+    	/legion/go/mod/github.com/nats-io/nats-server/v2@v2.15.4/server/server.go:4394 +0x55
+    github.com/nats-io/nats-server/v2/server.(*Server).startGoRoutine.func1()
+    	/legion/go/mod/github.com/nats-io/nats-server/v2@v2.15.4/server/server.go:4935 +0x5a
+    created by github.com/nats-io/nats-server/v2/server.(*Server).startGoRoutine in goroutine 10
+    	/legion/go/mod/github.com/nats-io/nats-server/v2@v2.15.4/server/server.go:4933 +0x1a8
+    
+    testwait: the stack below is that of 4 goroutines: 137 274 178 120
+    goroutine 137 [select] {account: T1, stream: KV_envoy_interests}:
+    github.com/nats-io/nats-server/v2/server.(*stream).internalLoop(0xc000afd908)
+    	/legion/go/mod/github.com/nats-io/nats-server/v2@v2.15.4/server/stream.go:8698 +0x830
+    created by github.com/nats-io/nats-server/v2/server.(*stream).setupSendCapabilities in goroutine 32
+    	/legion/go/mod/github.com/nats-io/nats-server/v2@v2.15.4/server/stream.go:8632 +0x33d
+    
+    goroutine 13 [sync.Cond.Wait]:
+    sync.runtime_notifyListWait(0xc0008e3390, 0x8d)
+    	/opt/go/src/runtime/sema.go:617 +0x1b3
+    sync.(*Cond).Wait(0xc0008e3380)
+    	/opt/go/src/sync/cond.go:71 +0x55
+    github.com/nats-io/nats-server/v2/server.(*client).writeLoop(0xc00105b108)
+    	/legion/go/mod/github.com/nats-io/nats-server/v2@v2.15.4/server/client.go:1453 +0x32a
+    github.com/nats-io/nats-server/v2/server.(*Server).createClientEx.func2()
+    	/legion/go/mod/github.com/nats-io/nats-server/v2@v2.15.4/server/server.go:4397 +0x2f
+    github.com/nats-io/nats-server/v2/server.(*Server).startGoRoutine.func1()
+    	/legion/go/mod/github.com/nats-io/nats-server/v2@v2.15.4/server/server.go:4935 +0x5a
+    created by github.com/nats-io/nats-server/v2/server.(*Server).startGoRoutine in goroutine 10
+    	/legion/go/mod/github.com/nats-io/nats-server/v2@v2.15.4/server/server.go:4933 +0x1a8
+    
+    testwait: the stack below is that of 4 goroutines: 256 160 118 135
+    goroutine 256 [select, 1 minutes]:
+    github.com/nats-io/nats-server/v2/server.(*fileStore).flushStreamStateLoop(0xc000d90008, 0xc000105570, 0xc0001055e0)
+    	/legion/go/mod/github.com/nats-io/nats-server/v2@v2.15.4/server/filestore.go:12647 +0x1da
+    created by github.com/nats-io/nats-server/v2/server.newFileStoreWithCreatedAndMode in goroutine 32
+    	/legion/go/mod/github.com/nats-io/nats-server/v2@v2.15.4/server/filestore.go:667 +0x2f93
+    
+    testwait: the stack below is that of 3 goroutines: 243 268 1039
+    goroutine 243 [select] {account: T1, consumer: DPiiZR1l, stream: KV_envoy_interests, type: consumer}:
+    github.com/nats-io/nats-server/v2/server.(*consumer).loopAndGatherMsgs(0xc00107d508, 0xc000104540)
+    	/legion/go/mod/github.com/nats-io/nats-server/v2@v2.15.4/server/consumer.go:5791 +0x2817
+    github.com/nats-io/nats-server/v2/server.(*consumer).setLeader.func2()
+    	/legion/go/mod/github.com/nats-io/nats-server/v2@v2.15.4/server/consumer.go:1954 +0x74
+    created by github.com/nats-io/nats-server/v2/server.(*consumer).setLeader in goroutine 31
+    	/legion/go/mod/github.com/nats-io/nats-server/v2@v2.15.4/server/consumer.go:1952 +0x36fd
+    
+    testwait: the stack below is that of 4 goroutines: 255 159 116 134
+    goroutine 255 [select, 1 minutes]:
+    github.com/nats-io/nats-server/v2/server.(*stream).signalConsumersLoop(0xc0010e0008)
+    	/legion/go/mod/github.com/nats-io/nats-server/v2@v2.15.4/server/stream.go:8504 +0x1b5
+    created by github.com/nats-io/nats-server/v2/server.(*Account).addStreamWithAssignmentAndMode in goroutine 32
+    	/legion/go/mod/github.com/nats-io/nats-server/v2@v2.15.4/server/stream.go:1072 +0x2f11
+    
+    testwait: the stack below is that of 3 goroutines: 290 217 1041
+    goroutine 290 [chan receive, 1 minutes]:
+    github.com/nats-io/nats%2ego.(*js).subscribe.func3()
+    	/legion/go/mod/github.com/nats-io/nats.go@v1.56.1-0.20261214110948-3817e088bf1f/js.go:2103 +0x4a
+    created by github.com/nats-io/nats%2ego.(*js).subscribe in goroutine 288
+    	/legion/go/mod/github.com/nats-io/nats.go@v1.56.1-0.20261214110948-3817e088bf1f/js.go:2102 +0x2e95
+    
+    testwait: the stack below is that of 4 goroutines: 289 240 14 1038
+    goroutine 289 [sync.Cond.Wait, 1 minutes]:
+    sync.runtime_notifyListWait(0xc000f53350, 0x0)
+    	/opt/go/src/runtime/sema.go:617 +0x1b3
+    sync.(*Cond).Wait(0xc000f53340)
+    	/opt/go/src/sync/cond.go:71 +0x55
+    github.com/nats-io/nats%2ego.(*Conn).waitForMsgs(0xc001564a08, 0xc000935b00)
+    	/legion/go/mod/github.com/nats-io/nats.go@v1.56.1-0.20261214110948-3817e088bf1f/nats.go:4007 +0x219
+    created by github.com/nats-io/nats%2ego.(*Conn).subscribeLocked in goroutine 288
+    	/legion/go/mod/github.com/nats-io/nats.go@v1.56.1-0.20261214110948-3817e088bf1f/nats.go:5487 +0x76d
+    
+    testwait: the stack below is that of 3 goroutines: 218 291 1048
+    goroutine 218 [select, 1 minutes]:
+    github.com/sjawhar/envoy/internal/kvwatch.(*Watcher).consume(0xc000d8e008, 0xc000b6e2e0, 0x1, {0x0, 0x0, 0x0, {0x2e27d092, 0xee2c06e6c, 0x0}, 0x0, ...}, ...)
+    	/legion/scratch/tmp/i8446/wt-kbase/packages/envoy/internal/kvwatch/kvwatch.go:372 +0x1a5
+    created by github.com/sjawhar/envoy/internal/kvwatch.(*Watcher).watch in goroutine 227
+    	/legion/scratch/tmp/i8446/wt-kbase/packages/envoy/internal/kvwatch/kvwatch.go:360 +0x16e6
+    
+    goroutine 97 [select, 1 minutes]:
+    github.com/nats-io/nats-server/v2/server.(*Server).delayedAPIResponder(0xc00153b008)
+    	/legion/go/mod/github.com/nats-io/nats-server/v2@v2.15.4/server/jetstream_api.go:1310 +0x351
+    github.com/nats-io/nats-server/v2/server.(*Server).startGoRoutine.func1()
+    	/legion/go/mod/github.com/nats-io/nats-server/v2@v2.15.4/server/server.go:4935 +0x5a
+    created by github.com/nats-io/nats-server/v2/server.(*Server).startGoRoutine in goroutine 23
+    	/legion/go/mod/github.com/nats-io/nats-server/v2@v2.15.4/server/server.go:4933 +0x1a8
+    
+    goroutine 98 [IO wait, 1 minutes]:
+    internal/poll.runtime_pollWait(0x7f3a9e128c00, 0x72)
+    	/opt/go/src/runtime/netpoll.go:351 +0x85
+    internal/poll.(*pollDesc).wait(0xc000307420, 0x72, 0x0)
+    	/opt/go/src/internal/poll/fd_poll_runtime.go:84 +0xb1
+    internal/poll.(*pollDesc).waitRead(...)
+    	/opt/go/src/internal/poll/fd_poll_runtime.go:89
+    internal/poll.(*FD).Accept(0xc000307400)
+    	/opt/go/src/internal/poll/fd_unix.go:618 +0x4ea
+    net.(*netFD).accept(0xc000307400)
+    	/opt/go/src/net/fd_unix.go:149 +0x45
+    net.(*TCPListener).accept(0xc000902e80)
+    	/opt/go/src/net/tcpsock_posix.go:159 +0x4e
+    net.(*TCPListener).Accept(0xc000902e80)
+    	/opt/go/src/net/tcpsock.go:387 +0x65
+    github.com/nats-io/nats-server/v2/server.(*Server).acceptConnections(0xc00153b008, {0xcb50f10, 0xc000902e80}, {0x7399287, 0x6}, 0xc000121af0, 0xc000121b20)
+    	/legion/go/mod/github.com/nats-io/nats-server/v2@v2.15.4/server/server.go:3716 +0x71
+    created by github.com/nats-io/nats-server/v2/server.(*Server).AcceptLoop in goroutine 23
+    	/legion/go/mod/github.com/nats-io/nats-server/v2@v2.15.4/server/server.go:3665 +0xc7d
+    
+    goroutine 108 [sync.Cond.Wait, 1 minutes]:
+    sync.runtime_notifyListWait(0xc000f09b50, 0x1)
+    	/opt/go/src/runtime/sema.go:617 +0x1b3
+    sync.(*Cond).Wait(0xc000f09b40)
+    	/opt/go/src/sync/cond.go:71 +0x55
+    github.com/nats-io/nats%2ego.(*asyncCallbacksHandler).asyncCBDispatcher(0xc0001305e0)
+    	/legion/go/mod/github.com/nats-io/nats.go@v1.56.1-0.20261214110948-3817e088bf1f/nats.go:3879 +0x5e
+    created by github.com/nats-io/nats%2ego.Options.Connect in goroutine 107
+    	/legion/go/mod/github.com/nats-io/nats.go@v1.56.1-0.20261214110948-3817e088bf1f/nats.go:2080 +0xacb
+    
+    goroutine 117 [select]:
+    github.com/nats-io/nats-server/v2/server/ats.Register.func1(0xc000104d90)
+    	/legion/go/mod/github.com/nats-io/nats-server/v2@v2.15.4/server/ats/ats.go:58 +0x1e5
+    created by github.com/nats-io/nats-server/v2/server/ats.Register in goroutine 31
+    	/legion/go/mod/github.com/nats-io/nats-server/v2@v2.15.4/server/ats/ats.go:53 +0x254
+    
+    goroutine 1 [chan receive, 1 minutes]:
+    testing.(*T).Run(0xc000b28908, {0x7556193, 0x3b}, 0xcb718c0)
+    	/opt/go/src/testing/testing.go:2268 +0xb3e
+    testing.runTests.func1(0xc000b28908)
+    	/opt/go/src/testing/testing.go:2744 +0x85
+    testing.tRunner(0xc000b28908, 0xc000ccf478)
+    	/opt/go/src/testing/testing.go:2195 +0x21d
+    testing.runTests({0x740277c, 0x18}, {0x747f57e, 0x25}, 0xc0008b4858, {0xcc9ea10, 0x724, 0x724}, {0xc2c3bc062a69a220, 0x45f1dc1942, ...})
+    	/opt/go/src/testing/testing.go:2742 +0x9ea
+    testing.(*M).Run(0xc0009b4500)
+    	/opt/go/src/testing/testing.go:2602 +0xf45
+    github.com/sjawhar/envoy/testwait.Run(0xc0009b4500)
+    	/legion/scratch/tmp/i8446/wt-kbase/packages/envoy/testwait/run.go:75 +0x3bf
+    github.com/sjawhar/envoy/internal/testwait.Run(0xc0009b4500)
+    	/legion/scratch/tmp/i8446/wt-kbase/packages/envoy/internal/testwait/run.go:9 +0x27
+    github.com/sjawhar/envoy/internal/testnats.Main.1()
+    	/legion/scratch/tmp/i8446/wt-kbase/packages/envoy/internal/testnats/nats.go:58 +0x2f
+    github.com/sjawhar/envoy/internal/testnats.MainRun(0xc000ccf9b0)
+    	/legion/scratch/tmp/i8446/wt-kbase/packages/envoy/internal/testnats/nats.go:63 +0x42
+    github.com/sjawhar/envoy/internal/testnats.Main(...)
+    	/legion/scratch/tmp/i8446/wt-kbase/packages/envoy/internal/testnats/nats.go:58
+    github.com/sjawhar/envoy/cmd/listener.TestMain.func1.1()
+    	/legion/scratch/tmp/i8446/wt-kbase/packages/envoy/cmd/listener/testmain_test.go:21 +0x5f
+    github.com/sjawhar/envoy/internal/dispatch/store/storetest.Run.func1(0x4b0f09?)
+    	/legion/scratch/tmp/i8446/wt-kbase/packages/envoy/internal/dispatch/store/storetest/storetest.go:1404 +0x2f
+    github.com/sjawhar/envoy/internal/dispatch/store/storetest.runPackage(0x0, 0x0, 0xc000ccfc90, 0x1, {0x0, 0x0, 0x0}, {0x0, 0x0, 0x0}, ...)
+    	/legion/scratch/tmp/i8446/wt-kbase/packages/envoy/internal/dispatch/store/storetest/storetest.go:1504 +0x1b9
+    github.com/sjawhar/envoy/internal/dispatch/store/storetest.Run(0xc000ccfcc8)
+    	/legion/scratch/tmp/i8446/wt-kbase/packages/envoy/internal/dispatch/store/storetest/storetest.go:1404 +0x8b
+    github.com/sjawhar/envoy/cmd/listener.TestMain.func1()
+    	/legion/scratch/tmp/i8446/wt-kbase/packages/envoy/cmd/listener/testmain_test.go:21 +0x5f
+    github.com/sjawhar/envoy/internal/cmdtest.Run(0xc000ccfdb0)
+    	/legion/scratch/tmp/i8446/wt-kbase/packages/envoy/internal/cmdtest/cmdtest.go:43 +0x135
+    github.com/sjawhar/envoy/cmd/listener.TestMain(0xc0009b4500)
+    	/legion/scratch/tmp/i8446/wt-kbase/packages/envoy/cmd/listener/testmain_test.go:20 +0xbf
+    main.main()
+    	_testmain.go:3712 +0x172
+    
+    testwait: TestARelaySocketWhoseClientReadsNothingClosesWithinTheGrace/a_revoke: end of the goroutine stacks: 34 stacks of 55 goroutines printed, 23311 bytes after the waiting one's; 0 stacks of 0 goroutines not printed, past the 64 KiB bound
+    testwait: TestARelaySocketWhoseClientReadsNothingClosesWithinTheGrace/a_revoke: the watch's cleanup reported the failed test at 14:03:21.215Z, 89ms after those stacks were read
+2026/12/25 14:03:21 WARN interest registry watcher stopped error="interest registry watcher stopped"
+2026/12/25 14:03:21 WARN session registry watcher stopped error="session registry watcher stopped"
+2026/12/25 14:03:21 WARN role claims watcher stopped error="role claims watcher stopped"
+2026/12/25 14:03:21 INFO envoy nats disconnected name=envoy
+2026/12/25 14:03:21 INFO envoy nats connection closed name=envoy
+2026/12/25 14:03:21 INFO envoy nats recovery cancelled name=envoy
+=== RUN   TestARelaySocketWhoseClientReadsNothingClosesWithinTheGrace/the_listener's_stop
+2026/12/25 14:03:21 INFO restored role claims restored=0 delete_markers=0
+2026/12/25 14:03:21 INFO role claims cache warm-up bucket=envoy_roles elapsed_ms=6 entries=0 delete_markers=0 outcome=completed
+2026/12/25 14:03:21 INFO interest registry cache warm-up bucket=envoy_interests elapsed_ms=8 entries=0 delete_markers=0 outcome=completed
+2026/12/25 14:03:21 INFO session registry cache warm-up bucket=envoy_sessions elapsed_ms=8 entries=0 delete_markers=0 outcome=completed
+FORCED K20: subscribe holds row 584's sub 11 s, past the 10 s read deadline
+FORCED K20: the socket's read ended: read tcp 127.0.0.1:54681->127.0.0.1:36207: i/o timeout
+2026/12/25 14:04:21 ERROR session registry watcher was not repaired bucket=envoy_sessions reason="no repair within 1m0s" error="session registry watcher stopped"
+2026/12/25 14:04:21 ERROR interest registry watcher was not repaired bucket=envoy_interests reason="no repair within 1m0s" error="interest registry watcher stopped"
+2026/12/25 14:04:21 ERROR role claims watcher was not repaired bucket=envoy_roles reason="no repair within 1m0s" error="role claims watcher stopped"
+2026/12/25 14:04:21 INFO role claims cache warm-up bucket=envoy_roles elapsed_ms=5 entries=0 delete_markers=0 outcome=completed
+    relay_socket_test.go:740: the socket of ses_edge_reads_nothing took no subscription
+2026/12/25 14:04:21 INFO envoy nats disconnected name=envoy
+2026/12/25 14:04:21 INFO envoy nats connection closed name=envoy
+    relay_socket_fixture_test.go:190: the socket replica's log:
+        {"time":"2026-12-25T14:03:21.660678563Z","level":"INFO","msg":"listener: relay socket opened","machine_id":"edge-b","ts":"2026-12-25T14:03:21.660667693Z","session_id":"ses_edge_reads_nothing"}
+2026/12/25 14:04:21 INFO envoy nats recovery cancelled name=envoy
+2026/12/25 14:04:21 INFO envoy nats recovery cancelled name=envoy-session-consumers
+    main_test.go:3206: listener log:
+        {"time":"2026-12-25T14:03:21.644103493Z","level":"INFO","msg":"session consumer inactive threshold resolved; the server removes a session consumer this long after its last pull, which stands above the sweep's own bound","machine_id":"test","ts":"2026-12-25T14:03:21.644093693Z","inactive_threshold":"2h21m0s"}
+        {"time":"2026-12-25T14:03:21.650533673Z","level":"INFO","msg":"session relays follow the durable binding","machine_id":"test","ts":"2026-12-25T14:03:21.650527273Z","relaying":true}
+2026/12/25 14:04:21 INFO envoy nats disconnected name=envoy-session-consumers
+2026/12/25 14:04:21 INFO envoy nats connection closed name=envoy-session-consumers
+2026/12/25 14:04:21 INFO envoy nats disconnected name=envoy-session-consumers
+2026/12/25 14:04:21 INFO envoy nats connection closed name=envoy-session-consumers
+2026/12/25 14:04:21 INFO envoy nats recovery cancelled name=envoy-session-consumers
+    testwait: TestARelaySocketWhoseClientReadsNothingClosesWithinTheGrace/the_listener's_stop: the goroutine stacks read at 14:04:21.671Z, during the watch's cleanup, 11ms after the end of the bound of 1m0s testwait.Bounded gave at main_test.go:2128 at 14:03:21.660Z, which ends at 14:04:21.660Z: 70 goroutines: the waiting one, 8 this test started, 60 whose creator is no longer running, 1 of the test binary, and 0 other running tests started, which are not printed
+    goroutine 1128 [running]:
+    github.com/sjawhar/envoy/testwait.traces()
+    	/legion/scratch/tmp/i8446/wt-kbase/packages/envoy/testwait/stacks.go:106 +0x6a
+    github.com/sjawhar/envoy/testwait.dumpStacks({0xc00094a820, 0x4f}, {0xc000e089c0, 0xb3})
+    	/legion/scratch/tmp/i8446/wt-kbase/packages/envoy/testwait/stacks.go:259 +0x4f
+    github.com/sjawhar/envoy/testwait.diagnostics({0xcb6afc0, 0xc000df9448}, {{0xc0000ead80, 0x8d}, {0xc2c3bbca6765b2f5, 0xe4955941d, 0xd907a20}, {0xc2c3bbd96765b2f5, 0x1c419cec1d, 0xd907a20}, ...}, ...)
+    	/legion/scratch/tmp/i8446/wt-kbase/packages/envoy/testwait/stacks.go:78 +0x9bb
+    github.com/sjawhar/envoy/testwait.(*watcher).diagnose(0xc001041d10, {0xcb6afc0, 0xc000df9448}, {0x8ce97fa?, 0x1e?, 0xd907a20?})
+    	/legion/scratch/tmp/i8446/wt-kbase/packages/envoy/testwait/watch.go:191 +0x647
+    github.com/sjawhar/envoy/testwait.(*watcher).finish(0xc001041d10, {0xcb6afc0, 0xc000df9448}, {0xbd6f5a0, 0xc0013d4d70})
+    	/legion/scratch/tmp/i8446/wt-kbase/packages/envoy/testwait/watch.go:160 +0x2e6
+    github.com/sjawhar/envoy/testwait.watcherOf.func1()
+    	/legion/scratch/tmp/i8446/wt-kbase/packages/envoy/testwait/watch.go:98 +0x65
+    testing.(*common).Cleanup.func1()
+    	/opt/go/src/testing/testing.go:1462 +0x169
+    testing.(*common).runCleanup(0xc000df9448, 0x0)
+    	/opt/go/src/testing/testing.go:1822 +0x226
+    testing.tRunner.func2()
+    	/opt/go/src/testing/testing.go:2189 +0x4d
+    runtime.Goexit()
+    	/opt/go/src/runtime/panic.go:694 +0x54
+    testing.(*common).FailNow(0xc000df9448)
+    	/opt/go/src/testing/testing.go:1106 +0x7b
+    testing.(*common).Fatalf(0xc000df9448, {0x7481628, 0x25}, {0xc000c87828, 0x1, 0x1})
+    	/opt/go/src/testing/testing.go:1373 +0x9e
+    github.com/sjawhar/envoy/cmd/listener.(*relaySocket).awaitSubscription(0xc000b29b08, 0xc000df9448)
+    	/legion/scratch/tmp/i8446/wt-kbase/packages/envoy/cmd/listener/relay_socket_fixture_test.go:529 +0x150
+    github.com/sjawhar/envoy/cmd/listener.(*relaySocketRig).dialSubscribed(0xc001041b80, 0xc000df9448, {0x73f1bf0, 0x16}, {0x74be711, 0x2b}, 0xc000419e00)
+    	/legion/scratch/tmp/i8446/wt-kbase/packages/envoy/cmd/listener/relay_socket_fixture_test.go:589 +0x5eb
+    github.com/sjawhar/envoy/cmd/listener.(*relaySocketRig).dialStalled(0xc001041b80, 0xc000df9448, {0x73f1bf0, 0x16}, {0x74be711, 0x2b})
+    	/legion/scratch/tmp/i8446/wt-kbase/packages/envoy/cmd/listener/relay_socket_fixture_test.go:575 +0x18b
+    github.com/sjawhar/envoy/cmd/listener.TestARelaySocketWhoseClientReadsNothingClosesWithinTheGrace.func3(0xc000df9448)
+    	/legion/scratch/tmp/i8446/wt-kbase/packages/envoy/cmd/listener/relay_socket_test.go:740 +0x388
+    testing.tRunner(0xc000df9448, 0xc0013c3710)
+    	/opt/go/src/testing/testing.go:2195 +0x21d
+    created by testing.(*T).Run in goroutine 20
+    	/opt/go/src/testing/testing.go:2260 +0xb13
+    
+    goroutine 20 [chan receive, 1 minutes]:
+    testing.(*T).Run(0xc000b28d88, {0x73daa49, 0x13}, 0xc0013c3710)
+    	/opt/go/src/testing/testing.go:2268 +0xb3e
+    github.com/sjawhar/envoy/cmd/listener.TestARelaySocketWhoseClientReadsNothingClosesWithinTheGrace(0xc000b28d88)
+    	/legion/scratch/tmp/i8446/wt-kbase/packages/envoy/cmd/listener/relay_socket_test.go:734 +0xf7
+    testing.tRunner(0xc000b28d88, 0xcb718c0)
+    	/opt/go/src/testing/testing.go:2195 +0x21d
+    created by testing.(*T).Run in goroutine 1
+    	/opt/go/src/testing/testing.go:2260 +0xb13
+    
+    goroutine 1156 [select]:
+    github.com/sjawhar/envoy/internal/bus.(*Client).followDeployedSubjects(0xc000fa6608, 0xdf8475800)
+    	/legion/scratch/tmp/i8446/wt-kbase/packages/envoy/internal/bus/nats.go:890 +0x16f
+    created by github.com/sjawhar/envoy/internal/bus.startClient in goroutine 1128
+    	/legion/scratch/tmp/i8446/wt-kbase/packages/envoy/internal/bus/nats.go:694 +0x2632
+    
+    goroutine 1329 [runnable]:
+    github.com/sjawhar/envoy/internal/bus.(*connLife).watch(0xc0013c8630, {0xcb61958, 0xc000108fc8})
+    	/legion/scratch/tmp/i8446/wt-kbase/packages/envoy/internal/bus/conn_lives.go:323 +0x1a5
+    created by github.com/sjawhar/envoy/internal/bus.lifeOf in goroutine 1128
+    	/legion/scratch/tmp/i8446/wt-kbase/packages/envoy/internal/bus/conn_lives.go:82 +0x9f7
+    
+    testwait: the stack below is that of 2 goroutines: 1310 1311
+    goroutine 1310 [runnable]:
+    github.com/sjawhar/envoy/internal/dedupe.(*Cache[...]).cleanup(0x7e5bf40)
+    	/legion/scratch/tmp/i8446/wt-kbase/packages/envoy/internal/dedupe/dedupe.go:110 +0x1af
+    created by github.com/sjawhar/envoy/internal/dedupe.NewWithClock[...] in goroutine 1128
+    	/legion/scratch/tmp/i8446/wt-kbase/packages/envoy/internal/dedupe/dedupe.go:45 +0x265
+    
+    goroutine 1154 [select]:
+    github.com/sjawhar/envoy/internal/bus.(*connLife).watch(0xc0012480b0, {0xcb61d00, 0xe8718a0})
+    	/legion/scratch/tmp/i8446/wt-kbase/packages/envoy/internal/bus/conn_lives.go:323 +0x1a5
+    created by github.com/sjawhar/envoy/internal/bus.lifeOf in goroutine 1128
+    	/legion/scratch/tmp/i8446/wt-kbase/packages/envoy/internal/bus/conn_lives.go:82 +0x9f7
+    
+    goroutine 1121 [select]:
+    github.com/sjawhar/envoy/internal/bus.(*connLife).drain(0xc0012480b0)
+    	/legion/scratch/tmp/i8446/wt-kbase/packages/envoy/internal/bus/conn_lives.go:220 +0x1c9
+    github.com/sjawhar/envoy/internal/bus.lifeOf.func1()
+    	/legion/scratch/tmp/i8446/wt-kbase/packages/envoy/internal/bus/conn_lives.go:78 +0x46
+    created by github.com/sjawhar/envoy/internal/bus.lifeOf in goroutine 1128
+    	/legion/scratch/tmp/i8446/wt-kbase/packages/envoy/internal/bus/conn_lives.go:77 +0x92f
+    
+    goroutine 1155 [select]:
+    github.com/sjawhar/envoy/internal/bus.(*Client).keep(_, _, {{0x73da33c, 0x13}, {0x0, 0x0}, {0xc0005ff2c0, 0xf, 0xf}, 0x0, ...}, ...)
+    	/legion/scratch/tmp/i8446/wt-kbase/packages/envoy/internal/bus/keeper.go:58 +0x23e
+    created by github.com/sjawhar/envoy/internal/bus.(*Client).startKeeper in goroutine 1128
+    	/legion/scratch/tmp/i8446/wt-kbase/packages/envoy/internal/bus/keeper.go:50 +0x370
+    
+    goroutine 22 [IO wait, 1 minutes]:
+    internal/poll.runtime_pollWait(0x7f3a9e129000, 0x72)
+    	/opt/go/src/runtime/netpoll.go:351 +0x85
+    internal/poll.(*pollDesc).wait(0xc00083fc20, 0x72, 0x0)
+    	/opt/go/src/internal/poll/fd_poll_runtime.go:84 +0xb1
+    internal/poll.(*pollDesc).waitRead(...)
+    	/opt/go/src/internal/poll/fd_poll_runtime.go:89
+    internal/poll.(*FD).Accept(0xc00083fc00)
+    	/opt/go/src/internal/poll/fd_unix.go:618 +0x4ea
+    net.(*netFD).accept(0xc00083fc00)
+    	/opt/go/src/net/fd_unix.go:149 +0x45
+    net.(*TCPListener).accept(0xc000afe7c0)
+    	/opt/go/src/net/tcpsock_posix.go:159 +0x4e
+    net.(*TCPListener).Accept(0xc000afe7c0)
+    	/opt/go/src/net/tcpsock.go:387 +0x65
+    github.com/sjawhar/envoy/internal/testnats.(*relay).serve(0xc00083fc80)
+    	/legion/scratch/tmp/i8446/wt-kbase/packages/envoy/internal/testnats/relay.go:58 +0x49
+    created by github.com/sjawhar/envoy/internal/testnats.newRelay in goroutine 21
+    	/legion/scratch/tmp/i8446/wt-kbase/packages/envoy/internal/testnats/relay.go:52 +0x2c5
+    
+    testwait: the stack below is that of 4 goroutines: 1200 1145 1290 1171
+    goroutine 1200 [select, 1 minutes]:
+    github.com/nats-io/nats-server/v2/server.(*stream).signalConsumersLoop(0xc000dfa008)
+    	/legion/go/mod/github.com/nats-io/nats-server/v2@v2.15.4/server/stream.go:8504 +0x1b5
+    created by github.com/nats-io/nats-server/v2/server.(*Account).addStreamWithAssignmentAndMode in goroutine 31
+    	/legion/go/mod/github.com/nats-io/nats-server/v2@v2.15.4/server/stream.go:1072 +0x2f11
+    
+    goroutine 24 [select]:
+    github.com/nats-io/nats-server/v2/server.(*Server).startRateLimitLogExpiration.func1()
+    	/legion/go/mod/github.com/nats-io/nats-server/v2@v2.15.4/server/server.go:5576 +0x253
+    github.com/nats-io/nats-server/v2/server.(*Server).startGoRoutine.func1()
+    	/legion/go/mod/github.com/nats-io/nats-server/v2@v2.15.4/server/server.go:4935 +0x5a
+    created by github.com/nats-io/nats-server/v2/server.(*Server).startGoRoutine in goroutine 23
+    	/legion/go/mod/github.com/nats-io/nats-server/v2@v2.15.4/server/server.go:4933 +0x1a8
+    
+    goroutine 25 [select, 2 minutes]:
+    github.com/nats-io/nats-server/v2/server.(*sendq).internalLoop(0xc0002cafa0)
+    	/legion/go/mod/github.com/nats-io/nats-server/v2@v2.15.4/server/sendq.go:65 +0x439
+    github.com/nats-io/nats-server/v2/server.(*Server).startGoRoutine.func1()
+    	/legion/go/mod/github.com/nats-io/nats-server/v2@v2.15.4/server/server.go:4935 +0x5a
+    created by github.com/nats-io/nats-server/v2/server.(*Server).startGoRoutine in goroutine 23
+    	/legion/go/mod/github.com/nats-io/nats-server/v2@v2.15.4/server/server.go:4933 +0x1a8
+    
+    goroutine 26 [runnable]:
+    github.com/nats-io/nats-server/v2/server.(*client).flushClients(0xc000539b08, 0x0)
+    	/legion/go/mod/github.com/nats-io/nats-server/v2@v2.15.4/server/client.go:1482 +0x374
+    github.com/nats-io/nats-server/v2/server.(*Server).internalSendLoop(0xc00153b008, 0xc0003e2ae0)
+    	/legion/go/mod/github.com/nats-io/nats-server/v2@v2.15.4/server/events.go:665 +0x9ce
+    created by github.com/nats-io/nats-server/v2/server.(*Server).setSystemAccount in goroutine 23
+    	/legion/go/mod/github.com/nats-io/nats-server/v2@v2.15.4/server/server.go:2600 +0x8ef
+    
+    goroutine 27 [select, 2 minutes]:
+    github.com/nats-io/nats-server/v2/server.(*Server).internalReceiveLoop(0xc00153b008, 0xc000306f00)
+    	/legion/go/mod/github.com/nats-io/nats-server/v2@v2.15.4/server/events.go:488 +0x12e
+    created by github.com/nats-io/nats-server/v2/server.(*Server).setSystemAccount in goroutine 23
+    	/legion/go/mod/github.com/nats-io/nats-server/v2@v2.15.4/server/server.go:2603 +0x9ad
+    
+    goroutine 28 [select, 2 minutes]:
+    github.com/nats-io/nats-server/v2/server.(*Server).internalReceiveLoop(0xc00153b008, 0xc000306f80)
+    	/legion/go/mod/github.com/nats-io/nats-server/v2@v2.15.4/server/events.go:488 +0x12e
+    created by github.com/nats-io/nats-server/v2/server.(*Server).setSystemAccount in goroutine 23
+    	/legion/go/mod/github.com/nats-io/nats-server/v2@v2.15.4/server/server.go:2605 +0xa6d
+    
+    goroutine 29 [IO wait, 2 minutes]:
+    internal/poll.runtime_pollWait(0x7f3a9e128e00, 0x72)
+    	/opt/go/src/runtime/netpoll.go:351 +0x85
+    internal/poll.(*pollDesc).wait(0xc0003071a0, 0x72, 0x0)
+    	/opt/go/src/internal/poll/fd_poll_runtime.go:84 +0xb1
+    internal/poll.(*pollDesc).waitRead(...)
+    	/opt/go/src/internal/poll/fd_poll_runtime.go:89
+    internal/poll.(*FD).Accept(0xc000307180)
+    	/opt/go/src/internal/poll/fd_unix.go:618 +0x4ea
+    net.(*netFD).accept(0xc000307180)
+    	/opt/go/src/net/fd_unix.go:149 +0x45
+    net.(*TCPListener).accept(0xc000902d80)
+    	/opt/go/src/net/tcpsock_posix.go:159 +0x4e
+    net.(*TCPListener).Accept(0xc000902d80)
+    	/opt/go/src/net/tcpsock.go:387 +0x65
+    net/http.(*Server).Serve(0xc0008ebcc0, {0xcb50f10, 0xc000902d80})
+    	/opt/go/src/net/http/server.go:3574 +0x6ad
+    github.com/nats-io/nats-server/v2/server.(*Server).startMonitoring.func1()
+    	/legion/go/mod/github.com/nats-io/nats-server/v2@v2.15.4/server/server.go:4012 +0x71
+    created by github.com/nats-io/nats-server/v2/server.(*Server).startMonitoring in goroutine 23
+    	/legion/go/mod/github.com/nats-io/nats-server/v2@v2.15.4/server/server.go:4011 +0x224d
+    
+    goroutine 30 [select, 2 minutes]:
+    github.com/nats-io/nats-server/v2/server.(*Server).startGWReplyMapExpiration.func1()
+    	/legion/go/mod/github.com/nats-io/nats-server/v2@v2.15.4/server/gateway.go:3374 +0x1ef
+    github.com/nats-io/nats-server/v2/server.(*Server).startGoRoutine.func1()
+    	/legion/go/mod/github.com/nats-io/nats-server/v2@v2.15.4/server/server.go:4935 +0x5a
+    created by github.com/nats-io/nats-server/v2/server.(*Server).startGoRoutine in goroutine 23
+    	/legion/go/mod/github.com/nats-io/nats-server/v2@v2.15.4/server/server.go:4933 +0x1a8
+    
+    testwait: the stack below is that of 2 goroutines: 31 32
+    goroutine 31 [select]:
+    github.com/nats-io/nats-server/v2/server.(*Server).processJSAPIRoutedRequests(0xc00153b008)
+    	/legion/go/mod/github.com/nats-io/nats-server/v2@v2.15.4/server/jetstream_api.go:1088 +0x489
+    github.com/nats-io/nats-server/v2/server.(*Server).startGoRoutine.func1()
+    	/legion/go/mod/github.com/nats-io/nats-server/v2@v2.15.4/server/server.go:4935 +0x5a
+    created by github.com/nats-io/nats-server/v2/server.(*Server).startGoRoutine in goroutine 23
+    	/legion/go/mod/github.com/nats-io/nats-server/v2@v2.15.4/server/server.go:4933 +0x1a8
+    
+    goroutine 1114 [IO wait]:
+    internal/poll.runtime_pollWait(0x7f3a5413a400, 0x72)
+    	/opt/go/src/runtime/netpoll.go:351 +0x85
+    internal/poll.(*pollDesc).wait(0xc00083f520, 0x72, 0x0)
+    	/opt/go/src/internal/poll/fd_poll_runtime.go:84 +0xb1
+    internal/poll.(*pollDesc).waitRead(...)
+    	/opt/go/src/internal/poll/fd_poll_runtime.go:89
+    internal/poll.(*FD).Read(0xc00083f500, {0xc00156a000, 0x8000, 0x8000})
+    	/opt/go/src/internal/poll/fd_unix.go:170 +0x499
+    net.(*netFD).Read(0xc00083f500, {0xc00156a000, 0x8000, 0x8000})
+    	/opt/go/src/net/fd_posix.go:68 +0x4b
+    net.(*conn).Read(0xc000109518, {0xc00156a000, 0x8000, 0x8000})
+    	/opt/go/src/net/net.go:196 +0xad
+    github.com/sjawhar/envoy/internal/bus.(*severableConn).Read(0xc000b46de0, {0xc00156a000, 0x8000, 0x8000})
+    	/legion/scratch/tmp/i8446/wt-kbase/packages/envoy/internal/bus/sever.go:143 +0x62
+    github.com/nats-io/nats%2ego.(*natsReader).Read(0xc001029a40)
+    	/legion/go/mod/github.com/nats-io/nats.go@v1.56.1-0.20261214110948-3817e088bf1f/nats.go:2493 +0x175
+    github.com/nats-io/nats%2ego.(*Conn).readLoop(0xc00107f108)
+    	/legion/go/mod/github.com/nats-io/nats.go@v1.56.1-0.20261214110948-3817e088bf1f/nats.go:3954 +0x218
+    created by github.com/nats-io/nats%2ego.(*Conn).processConnectInit in goroutine 1138
+    	/legion/go/mod/github.com/nats-io/nats.go@v1.56.1-0.20261214110948-3817e088bf1f/nats.go:3036 +0x714
+    
+    testwait: the stack below is that of 3 goroutines: 1112 1340 1324
+    goroutine 1112 [IO wait]:
+    internal/poll.runtime_pollWait(0x7f3a9e128a00, 0x72)
+    	/opt/go/src/runtime/netpoll.go:351 +0x85
+    internal/poll.(*pollDesc).wait(0xc00083f5a0, 0x72, 0x0)
+    	/opt/go/src/internal/poll/fd_poll_runtime.go:84 +0xb1
+    internal/poll.(*pollDesc).waitRead(...)
+    	/opt/go/src/internal/poll/fd_poll_runtime.go:89
+    internal/poll.(*FD).Read(0xc00083f580, {0xc000113a00, 0x100, 0x100})
+    	/opt/go/src/internal/poll/fd_unix.go:170 +0x499
+    net.(*netFD).Read(0xc00083f580, {0xc000113a00, 0x100, 0x100})
+    	/opt/go/src/net/fd_posix.go:68 +0x4b
+    net.(*conn).Read(0xc0010627a8, {0xc000113a00, 0x100, 0x100})
+    	/opt/go/src/net/net.go:196 +0xad
+    github.com/nats-io/nats-server/v2/server.(*client).readLoop(0xc00160e008, {0x0, 0x0, 0x0})
+    	/legion/go/mod/github.com/nats-io/nats-server/v2@v2.15.4/server/client.go:1591 +0x913
+    github.com/nats-io/nats-server/v2/server.(*Server).createClientEx.func1()
+    	/legion/go/mod/github.com/nats-io/nats-server/v2@v2.15.4/server/server.go:4394 +0x55
+    github.com/nats-io/nats-server/v2/server.(*Server).startGoRoutine.func1()
+    	/legion/go/mod/github.com/nats-io/nats-server/v2@v2.15.4/server/server.go:4935 +0x5a
+    created by github.com/nats-io/nats-server/v2/server.(*Server).startGoRoutine in goroutine 1141
+    	/legion/go/mod/github.com/nats-io/nats-server/v2@v2.15.4/server/server.go:4933 +0x1a8
+    
+    goroutine 1139 [sync.Cond.Wait, 1 minutes]:
+    sync.runtime_notifyListWait(0xc001029a10, 0x1)
+    	/opt/go/src/runtime/sema.go:617 +0x1b3
+    sync.(*Cond).Wait(0xc001029a00)
+    	/opt/go/src/sync/cond.go:71 +0x55
+    github.com/nats-io/nats%2ego.(*asyncCallbacksHandler).asyncCBDispatcher(0xc001107200)
+    	/legion/go/mod/github.com/nats-io/nats.go@v1.56.1-0.20261214110948-3817e088bf1f/nats.go:3879 +0x5e
+    created by github.com/nats-io/nats%2ego.Options.Connect in goroutine 1138
+    	/legion/go/mod/github.com/nats-io/nats.go@v1.56.1-0.20261214110948-3817e088bf1f/nats.go:2080 +0xacb
+    
+    testwait: the stack below is that of 3 goroutines: 1262 1305 2253
+    goroutine 1262 [select, 1 minutes]:
+    github.com/sjawhar/envoy/internal/kvwatch.(*Watcher).consume(0xc000cd4e08, 0xc000618850, 0x1, {0x0, 0x0, 0x0, {0x12e48a25, 0xee2c06ea9, 0x0}, 0x0, ...}, ...)
+    	/legion/scratch/tmp/i8446/wt-kbase/packages/envoy/internal/kvwatch/kvwatch.go:372 +0x1a5
+    created by github.com/sjawhar/envoy/internal/kvwatch.(*Watcher).watch in goroutine 1226
+    	/legion/scratch/tmp/i8446/wt-kbase/packages/envoy/internal/kvwatch/kvwatch.go:360 +0x16e6
+    
+    testwait: the stack below is that of 3 goroutines: 1331 1142 1348
+    goroutine 1331 [IO wait]:
+    internal/poll.runtime_pollWait(0x7f3a5413aa00, 0x72)
+    	/opt/go/src/runtime/netpoll.go:351 +0x85
+    internal/poll.(*pollDesc).wait(0xc000dd6e20, 0x72, 0x0)
+    	/opt/go/src/internal/poll/fd_poll_runtime.go:84 +0xb1
+    internal/poll.(*pollDesc).waitRead(...)
+    	/opt/go/src/internal/poll/fd_poll_runtime.go:89
+    internal/poll.(*FD).Read(0xc000dd6e00, {0xc000c68000, 0x8000, 0x8000})
+    	/opt/go/src/internal/poll/fd_unix.go:170 +0x499
+    net.(*netFD).Read(0xc000dd6e00, {0xc000c68000, 0x8000, 0x8000})
+    	/opt/go/src/net/fd_posix.go:68 +0x4b
+    net.(*conn).Read(0xc0001090c8, {0xc000c68000, 0x8000, 0x8000})
+    	/opt/go/src/net/net.go:196 +0xad
+    github.com/sjawhar/envoy/internal/testnats.(*relay).streamClient(0xc00083fc80, 0xc0005f81c0, {0xcb5f638, 0xc000109128}, {0xcb5f638, 0xc0001090c8})
+    	/legion/scratch/tmp/i8446/wt-kbase/packages/envoy/internal/testnats/relay.go:139 +0x8d
+    created by github.com/sjawhar/envoy/internal/testnats.(*relay).joinClient in goroutine 1330
+    	/legion/scratch/tmp/i8446/wt-kbase/packages/envoy/internal/testnats/relay.go:105 +0x4bd
+    
+    goroutine 1313 [runnable]:
+    internal/sync.runtime_SemacquireMutex(0xc000f14d50?, 0xfe?, 0xc000f14cf0?)
+    	/opt/go/src/runtime/sema.go:95 +0x25
+    internal/sync.(*Mutex).lockSlow(0xc000fa6d50)
+    	/opt/go/src/internal/sync/mutex.go:149 +0x1eb
+    internal/sync.(*Mutex).Lock(0xc000fa6d50)
+    	/opt/go/src/internal/sync/mutex.go:70 +0x45
+    sync.(*Mutex).Lock(0xc000f14de0?)
+    	/opt/go/src/sync/mutex.go:46 +0x15
+    github.com/sjawhar/envoy/internal/bus.(*Client).connectionChanged(0xc000fa6c08)
+    	/legion/scratch/tmp/i8446/wt-kbase/packages/envoy/internal/bus/nats.go:1121 +0x3c
+    github.com/sjawhar/envoy/internal/bus.(*Client).onDisconnect(0xc000fa6c08)
+    	/legion/scratch/tmp/i8446/wt-kbase/packages/envoy/internal/bus/recovery.go:158 +0x2f
+    github.com/sjawhar/envoy/internal/bus.options.func2(0xc000c76e08, {0x0, 0x0})
+    	/legion/scratch/tmp/i8446/wt-kbase/packages/envoy/internal/bus/connect.go:250 +0xb6
+    github.com/nats-io/nats%2ego.(*Conn).close.func1()
+    	/legion/go/mod/github.com/nats-io/nats.go@v1.56.1-0.20261214110948-3817e088bf1f/nats.go:6583 +0x58
+    github.com/nats-io/nats%2ego.(*asyncCallbacksHandler).asyncCBDispatcher(0xc0004a3a00)
+    	/legion/go/mod/github.com/nats-io/nats.go@v1.56.1-0.20261214110948-3817e088bf1f/nats.go:3894 +0x39
+    created by github.com/nats-io/nats%2ego.Options.Connect in goroutine 1312
+    	/legion/go/mod/github.com/nats-io/nats.go@v1.56.1-0.20261214110948-3817e088bf1f/nats.go:2080 +0xacb
+    
+    goroutine 2272 [runnable]:
+    github.com/sjawhar/envoy/internal/bus.(*callbackLines).handOver.gowrap1()
+    	/legion/scratch/tmp/i8446/wt-kbase/packages/envoy/internal/bus/callback_lines.go:58
+    runtime.goexit({})
+    	/opt/go/src/runtime/asm_amd64.s:1264 +0x1
+    created by github.com/sjawhar/envoy/internal/bus.(*callbackLines).handOver in goroutine 1338
+    	/legion/scratch/tmp/i8446/wt-kbase/packages/envoy/internal/bus/callback_lines.go:58 +0x2e5
+    
+    testwait: the stack below is that of 3 goroutines: 1322 1255 2252
+    goroutine 1322 [select, 1 minutes] {account: T2, consumer: 9iSR4ZJ7, stream: KV_envoy_sessions, type: consumer}:
+    github.com/nats-io/nats-server/v2/server.(*consumer).processInboundAcks(0xc00107ea08, 0xc0010e0310)
+    	/legion/go/mod/github.com/nats-io/nats-server/v2@v2.15.4/server/consumer.go:5461 +0x34c
+    github.com/nats-io/nats-server/v2/server.(*consumer).setLeader.func3()
+    	/legion/go/mod/github.com/nats-io/nats-server/v2@v2.15.4/server/consumer.go:1960 +0x74
+    created by github.com/nats-io/nats-server/v2/server.(*consumer).setLeader in goroutine 31
+    	/legion/go/mod/github.com/nats-io/nats-server/v2@v2.15.4/server/consumer.go:1958 +0x380b
+    
+    testwait: the stack below is that of 3 goroutines: 1254 1321 2251
+    goroutine 1254 [select] {account: T2, consumer: 5Goa3Zy1, stream: KV_envoy_interests, type: consumer}:
+    github.com/nats-io/nats-server/v2/server.(*consumer).loopAndGatherMsgs(0xc00107e308, 0xc000dc2e00)
+    	/legion/go/mod/github.com/nats-io/nats-server/v2@v2.15.4/server/consumer.go:5791 +0x2817
+    github.com/nats-io/nats-server/v2/server.(*consumer).setLeader.func2()
+    	/legion/go/mod/github.com/nats-io/nats-server/v2@v2.15.4/server/consumer.go:1954 +0x74
+    created by github.com/nats-io/nats-server/v2/server.(*consumer).setLeader in goroutine 31
+    	/legion/go/mod/github.com/nats-io/nats-server/v2@v2.15.4/server/consumer.go:1952 +0x36fd
+    
+    testwait: the stack below is that of 3 goroutines: 1325 1341 1113
+    goroutine 1325 [sync.Cond.Wait]:
+    sync.runtime_notifyListWait(0xc000f08490, 0x7)
+    	/opt/go/src/runtime/sema.go:617 +0x1b3
+    sync.(*Cond).Wait(0xc000f08480)
+    	/opt/go/src/sync/cond.go:71 +0x55
+    github.com/nats-io/nats-server/v2/server.(*client).writeLoop(0xc001209b08)
+    	/legion/go/mod/github.com/nats-io/nats-server/v2@v2.15.4/server/client.go:1453 +0x32a
+    github.com/nats-io/nats-server/v2/server.(*Server).createClientEx.func2()
+    	/legion/go/mod/github.com/nats-io/nats-server/v2@v2.15.4/server/server.go:4397 +0x2f
+    github.com/nats-io/nats-server/v2/server.(*Server).startGoRoutine.func1()
+    	/legion/go/mod/github.com/nats-io/nats-server/v2@v2.15.4/server/server.go:4935 +0x5a
+    created by github.com/nats-io/nats-server/v2/server.(*Server).startGoRoutine in goroutine 1323
+    	/legion/go/mod/github.com/nats-io/nats-server/v2@v2.15.4/server/server.go:4933 +0x1a8
+    
+    goroutine 2290 [runnable]:
+    github.com/sjawhar/envoy/internal/bus.(*Client).recoverUntilHealthy.func1()
+    	/legion/scratch/tmp/i8446/wt-kbase/packages/envoy/internal/bus/recovery.go:351
+    created by github.com/sjawhar/envoy/internal/bus.(*Client).recoverUntilHealthy in goroutine 2273
+    	/legion/scratch/tmp/i8446/wt-kbase/packages/envoy/internal/bus/recovery.go:351 +0x17f
+    
+    testwait: the stack below is that of 4 goroutines: 1201 1291 1172 1147
+    goroutine 1201 [select, 1 minutes]:
+    github.com/nats-io/nats-server/v2/server.(*fileStore).flushStreamStateLoop(0xc0009f3c08, 0xc0011d31f0, 0xc0011d3260)
+    	/legion/go/mod/github.com/nats-io/nats-server/v2@v2.15.4/server/filestore.go:12647 +0x1da
+    created by github.com/nats-io/nats-server/v2/server.newFileStoreWithCreatedAndMode in goroutine 31
+    	/legion/go/mod/github.com/nats-io/nats-server/v2@v2.15.4/server/filestore.go:667 +0x2f93
+    
+    testwait: the stack below is that of 4 goroutines: 1203 1174 1293 1149
+    goroutine 1203 [select] {account: T2, stream: KV_envoy_roles}:
+    github.com/nats-io/nats-server/v2/server.(*stream).internalLoop(0xc000dfa008)
+    	/legion/go/mod/github.com/nats-io/nats-server/v2@v2.15.4/server/stream.go:8698 +0x830
+    created by github.com/nats-io/nats-server/v2/server.(*stream).setupSendCapabilities in goroutine 31
+    	/legion/go/mod/github.com/nats-io/nats-server/v2@v2.15.4/server/stream.go:8632 +0x33d
+    
+    testwait: the stack below is that of 4 goroutines: 1253 1120 1320 2241
+    goroutine 1253 [sync.Cond.Wait, 1 minutes]:
+    sync.runtime_notifyListWait(0xc001029e10, 0x0)
+    	/opt/go/src/runtime/sema.go:617 +0x1b3
+    sync.(*Cond).Wait(0xc001029e00)
+    	/opt/go/src/sync/cond.go:71 +0x55
+    github.com/nats-io/nats%2ego.(*Conn).waitForMsgs(0xc00107f108, 0xc00035ae00)
+    	/legion/go/mod/github.com/nats-io/nats.go@v1.56.1-0.20261214110948-3817e088bf1f/nats.go:4007 +0x219
+    created by github.com/nats-io/nats%2ego.(*Conn).subscribeLocked in goroutine 1252
+    	/legion/go/mod/github.com/nats-io/nats.go@v1.56.1-0.20261214110948-3817e088bf1f/nats.go:5487 +0x76d
+    
+    testwait: the stack below is that of 3 goroutines: 1261 1304 2258
+    goroutine 1261 [chan receive, 1 minutes]:
+    github.com/nats-io/nats%2ego.(*js).subscribe.func3()
+    	/legion/go/mod/github.com/nats-io/nats.go@v1.56.1-0.20261214110948-3817e088bf1f/js.go:2103 +0x4a
+    created by github.com/nats-io/nats%2ego.(*js).subscribe in goroutine 1252
+    	/legion/go/mod/github.com/nats-io/nats.go@v1.56.1-0.20261214110948-3817e088bf1f/js.go:2102 +0x2e95
+    
+    goroutine 97 [select, 2 minutes]:
+    github.com/nats-io/nats-server/v2/server.(*Server).delayedAPIResponder(0xc00153b008)
+    	/legion/go/mod/github.com/nats-io/nats-server/v2@v2.15.4/server/jetstream_api.go:1310 +0x351
+    github.com/nats-io/nats-server/v2/server.(*Server).startGoRoutine.func1()
+    	/legion/go/mod/github.com/nats-io/nats-server/v2@v2.15.4/server/server.go:4935 +0x5a
+    created by github.com/nats-io/nats-server/v2/server.(*Server).startGoRoutine in goroutine 23
+    	/legion/go/mod/github.com/nats-io/nats-server/v2@v2.15.4/server/server.go:4933 +0x1a8
+    
+    goroutine 98 [IO wait, 1 minutes]:
+    internal/poll.runtime_pollWait(0x7f3a9e128c00, 0x72)
+    	/opt/go/src/runtime/netpoll.go:351 +0x85
+    internal/poll.(*pollDesc).wait(0xc000307420, 0x72, 0x0)
+    	/opt/go/src/internal/poll/fd_poll_runtime.go:84 +0xb1
+    internal/poll.(*pollDesc).waitRead(...)
+    	/opt/go/src/internal/poll/fd_poll_runtime.go:89
+    internal/poll.(*FD).Accept(0xc000307400)
+    	/opt/go/src/internal/poll/fd_unix.go:618 +0x4ea
+    net.(*netFD).accept(0xc000307400)
+    	/opt/go/src/net/fd_unix.go:149 +0x45
+    net.(*TCPListener).accept(0xc000902e80)
+    	/opt/go/src/net/tcpsock_posix.go:159 +0x4e
+    net.(*TCPListener).Accept(0xc000902e80)
+    	/opt/go/src/net/tcpsock.go:387 +0x65
+    github.com/nats-io/nats-server/v2/server.(*Server).acceptConnections(0xc00153b008, {0xcb50f10, 0xc000902e80}, {0x7399287, 0x6}, 0xc000121af0, 0xc000121b20)
+    	/legion/go/mod/github.com/nats-io/nats-server/v2@v2.15.4/server/server.go:3716 +0x71
+    created by github.com/nats-io/nats-server/v2/server.(*Server).AcceptLoop in goroutine 23
+    	/legion/go/mod/github.com/nats-io/nats-server/v2@v2.15.4/server/server.go:3665 +0xc7d
+    
+    goroutine 1146 [select]:
+    github.com/nats-io/nats-server/v2/server/ats.Register.func1(0xc000ca4930)
+    	/legion/go/mod/github.com/nats-io/nats-server/v2@v2.15.4/server/ats/ats.go:58 +0x1e5
+    created by github.com/nats-io/nats-server/v2/server/ats.Register in goroutine 31
+    	/legion/go/mod/github.com/nats-io/nats-server/v2@v2.15.4/server/ats/ats.go:53 +0x254
+    
+    goroutine 1115 [chan receive]:
+    github.com/nats-io/nats%2ego.(*Conn).flusher(0xc00107f108)
+    	/legion/go/mod/github.com/nats-io/nats.go@v1.56.1-0.20261214110948-3817e088bf1f/nats.go:4434 +0x1b4
+    created by github.com/nats-io/nats%2ego.(*Conn).processConnectInit in goroutine 1138
+    	/legion/go/mod/github.com/nats-io/nats.go@v1.56.1-0.20261214110948-3817e088bf1f/nats.go:3037 +0x791
+    
+    testwait: the stack below is that of 4 goroutines: 1330 1347 1111 1360
+    goroutine 1330 [IO wait]:
+    internal/poll.runtime_pollWait(0x7f3a9e128400, 0x72)
+    	/opt/go/src/runtime/netpoll.go:351 +0x85
+    internal/poll.(*pollDesc).wait(0xc000418f20, 0x72, 0x0)
+    	/opt/go/src/internal/poll/fd_poll_runtime.go:84 +0xb1
+    internal/poll.(*pollDesc).waitRead(...)
+    	/opt/go/src/internal/poll/fd_poll_runtime.go:89
+    internal/poll.(*FD).Read(0xc000418f00, {0xc000c60000, 0x8000, 0x8000})
+    	/opt/go/src/internal/poll/fd_unix.go:170 +0x499
+    net.(*netFD).Read(0xc000418f00, {0xc000c60000, 0x8000, 0x8000})
+    	/opt/go/src/net/fd_posix.go:68 +0x4b
+    net.(*conn).Read(0xc000109128, {0xc000c60000, 0x8000, 0x8000})
+    	/opt/go/src/net/net.go:196 +0xad
+    github.com/sjawhar/envoy/internal/testnats.(*relay).joinClient(0xc00083fc80, {0xcb5f638, 0xc0001090c8}, {0xcb5f638, 0xc000109128})
+    	/legion/scratch/tmp/i8446/wt-kbase/packages/envoy/internal/testnats/relay.go:110 +0x52e
+    github.com/sjawhar/envoy/internal/testnats.(*relay).join(0xc00083fc80, {0xcb5f638, 0xc0001090c8})
+    	/legion/scratch/tmp/i8446/wt-kbase/packages/envoy/internal/testnats/relay.go:78 +0x325
+    created by github.com/sjawhar/envoy/internal/testnats.(*relay).serve in goroutine 22
+    	/legion/scratch/tmp/i8446/wt-kbase/packages/envoy/internal/testnats/relay.go:62 +0x30
+    
+    goroutine 1 [chan receive, 2 minutes]:
+    testing.(*T).Run(0xc000b28908, {0x7556193, 0x3b}, 0xcb718c0)
+    	/opt/go/src/testing/testing.go:2268 +0xb3e
+    testing.runTests.func1(0xc000b28908)
+    	/opt/go/src/testing/testing.go:2744 +0x85
+    testing.tRunner(0xc000b28908, 0xc000ccf478)
+    	/opt/go/src/testing/testing.go:2195 +0x21d
+    testing.runTests({0x740277c, 0x18}, {0x747f57e, 0x25}, 0xc0008b4858, {0xcc9ea10, 0x724, 0x724}, {0xc2c3bc062a69a220, 0x45f1dc1942, ...})
+    	/opt/go/src/testing/testing.go:2742 +0x9ea
+    testing.(*M).Run(0xc0009b4500)
+    	/opt/go/src/testing/testing.go:2602 +0xf45
+    github.com/sjawhar/envoy/testwait.Run(0xc0009b4500)
+    	/legion/scratch/tmp/i8446/wt-kbase/packages/envoy/testwait/run.go:75 +0x3bf
+    github.com/sjawhar/envoy/internal/testwait.Run(0xc0009b4500)
+    	/legion/scratch/tmp/i8446/wt-kbase/packages/envoy/internal/testwait/run.go:9 +0x27
+    github.com/sjawhar/envoy/internal/testnats.Main.1()
+    	/legion/scratch/tmp/i8446/wt-kbase/packages/envoy/internal/testnats/nats.go:58 +0x2f
+    github.com/sjawhar/envoy/internal/testnats.MainRun(0xc000ccf9b0)
+    	/legion/scratch/tmp/i8446/wt-kbase/packages/envoy/internal/testnats/nats.go:63 +0x42
+    github.com/sjawhar/envoy/internal/testnats.Main(...)
+    	/legion/scratch/tmp/i8446/wt-kbase/packages/envoy/internal/testnats/nats.go:58
+    github.com/sjawhar/envoy/cmd/listener.TestMain.func1.1()
+    	/legion/scratch/tmp/i8446/wt-kbase/packages/envoy/cmd/listener/testmain_test.go:21 +0x5f
+    github.com/sjawhar/envoy/internal/dispatch/store/storetest.Run.func1(0x4b0f09?)
+    	/legion/scratch/tmp/i8446/wt-kbase/packages/envoy/internal/dispatch/store/storetest/storetest.go:1404 +0x2f
+    github.com/sjawhar/envoy/internal/dispatch/store/storetest.runPackage(0x0, 0x0, 0xc000ccfc90, 0x1, {0x0, 0x0, 0x0}, {0x0, 0x0, 0x0}, ...)
+    	/legion/scratch/tmp/i8446/wt-kbase/packages/envoy/internal/dispatch/store/storetest/storetest.go:1504 +0x1b9
+    github.com/sjawhar/envoy/internal/dispatch/store/storetest.Run(0xc000ccfcc8)
+    	/legion/scratch/tmp/i8446/wt-kbase/packages/envoy/internal/dispatch/store/storetest/storetest.go:1404 +0x8b
+    github.com/sjawhar/envoy/cmd/listener.TestMain.func1()
+    	/legion/scratch/tmp/i8446/wt-kbase/packages/envoy/cmd/listener/testmain_test.go:21 +0x5f
+    github.com/sjawhar/envoy/internal/cmdtest.Run(0xc000ccfdb0)
+    	/legion/scratch/tmp/i8446/wt-kbase/packages/envoy/internal/cmdtest/cmdtest.go:43 +0x135
+    github.com/sjawhar/envoy/cmd/listener.TestMain(0xc0009b4500)
+    	/legion/scratch/tmp/i8446/wt-kbase/packages/envoy/cmd/listener/testmain_test.go:20 +0xbf
+    main.main()
+    	_testmain.go:3712 +0x172
+    
+    testwait: TestARelaySocketWhoseClientReadsNothingClosesWithinTheGrace/the_listener's_stop: end of the goroutine stacks: 39 stacks of 70 goroutines printed, 26807 bytes after the waiting one's; 0 stacks of 0 goroutines not printed, past the 64 KiB bound
+    testwait: TestARelaySocketWhoseClientReadsNothingClosesWithinTheGrace/the_listener's_stop: the watch's cleanup reported the failed test at 14:04:21.723Z, 52ms after those stacks were read
+2026/12/25 14:04:21 WARN session registry watcher stopped error="session registry watcher stopped"
+2026/12/25 14:04:21 WARN interest registry watcher stopped error="interest registry watcher stopped"
+2026/12/25 14:04:21 WARN role claims watcher stopped error="role claims watcher stopped"
+2026/12/25 14:04:21 INFO envoy nats recovery cancelled name=envoy
+2026/12/25 14:04:21 INFO envoy nats disconnected name=envoy
+2026/12/25 14:04:21 INFO envoy nats connection closed name=envoy
+--- FAIL: TestARelaySocketWhoseClientReadsNothingClosesWithinTheGrace (121.03s)
+    --- FAIL: TestARelaySocketWhoseClientReadsNothingClosesWithinTheGrace/a_revoke (60.53s)
+    --- FAIL: TestARelaySocketWhoseClientReadsNothingClosesWithinTheGrace/the_listener's_stop (60.49s)
+FAIL
+storetest clones: n=0 wait_s=0.000 wait_max_s=0.000 create_s=0.000 create_max_s=0.000 open_s=0.000 in_progress_s=0.000 tests_s=0.000
+FAIL	github.com/sjawhar/envoy/cmd/listener	121.485s
+FAIL

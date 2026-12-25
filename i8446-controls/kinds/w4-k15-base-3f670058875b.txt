@@ -1,0 +1,38 @@
+=== RUN   TestARelaySocketForwardsNoFrameWhoseReceiptNamesAnotherSession
+=== PAUSE TestARelaySocketForwardsNoFrameWhoseReceiptNamesAnotherSession
+=== CONT  TestARelaySocketForwardsNoFrameWhoseReceiptNamesAnotherSession
+FORCED K15: the publisher's first read after its connect waits 12 s
+2026/12/25 14:11:00 INFO restored role claims restored=0 delete_markers=0
+2026/12/25 14:11:00 INFO interest registry cache warm-up bucket=envoy_interests elapsed_ms=5 entries=0 delete_markers=0 outcome=completed
+2026/12/25 14:11:00 INFO role claims cache warm-up bucket=envoy_roles elapsed_ms=5 entries=0 delete_markers=0 outcome=completed
+2026/12/25 14:11:01 INFO session registry cache warm-up bucket=envoy_sessions elapsed_ms=9 entries=0 delete_markers=0 outcome=completed
+FORCED K15: the publisher's first read after its connect waits 12 s
+    relay_socket_caller_test.go:186: flush the frames: nats: timeout
+2026/12/25 14:11:11 INFO envoy nats disconnected name=envoy
+2026/12/25 14:11:11 INFO envoy nats connection closed name=envoy
+2026/12/25 14:11:11 INFO envoy nats recovery cancelled name=envoy
+    relay_socket_fixture_test.go:190: the socket replica's log:
+        {"time":"2026-12-25T14:11:01.044806992Z","level":"INFO","msg":"listener: relay socket opened","machine_id":"edge-b","ts":"2026-12-25T14:11:01.044799002Z","session_id":"ses_edge_own_receipts"}
+        {"time":"2026-12-25T14:11:01.052254872Z","level":"WARN","msg":"listener: the relay socket passed over a message on its relay subject whose reply is no receipt of its session","machine_id":"edge-b","ts":"2026-12-25T14:11:01.052235942Z","session_id":"ses_edge_own_receipts","reply":"notifications.envoy.relayreply.edge-rows.rows.ses_edge_someone_else.FF5XX2DJ256YCHILR6ZRG4YMUZ"}
+        {"time":"2026-12-25T14:11:11.051592633Z","level":"INFO","msg":"listener: relay socket closed","machine_id":"edge-b","ts":"2026-12-25T14:11:11.051584842Z","session_id":"ses_edge_own_receipts","code":1012,"reason":"listener_stopping"}
+2026/12/25 14:11:11 INFO envoy nats recovery cancelled name=envoy-session-consumers
+2026/12/25 14:11:11 INFO envoy nats disconnected name=envoy-session-consumers
+2026/12/25 14:11:11 INFO envoy nats connection closed name=envoy-session-consumers
+    main_test.go:3206: listener log:
+        {"time":"2026-12-25T14:11:01.023294822Z","level":"INFO","msg":"session consumer inactive threshold resolved; the server removes a session consumer this long after its last pull, which stands above the sweep's own bound","machine_id":"test","ts":"2026-12-25T14:11:01.023274652Z","inactive_threshold":"2h21m0s"}
+        {"time":"2026-12-25T14:11:01.029196072Z","level":"INFO","msg":"session relays follow the durable binding","machine_id":"test","ts":"2026-12-25T14:11:01.029189242Z","relaying":true}
+2026/12/25 14:11:11 INFO envoy nats recovery cancelled name=envoy-session-consumers
+2026/12/25 14:11:11 WARN role claims watcher stopped error="role claims watcher stopped"
+2026/12/25 14:11:11 INFO envoy nats disconnected name=envoy
+2026/12/25 14:11:11 INFO envoy nats connection closed name=envoy
+2026/12/25 14:11:11 WARN session registry watcher stopped error="session registry watcher stopped"
+2026/12/25 14:11:11 INFO envoy nats disconnected name=envoy-session-consumers
+2026/12/25 14:11:11 INFO envoy nats connection closed name=envoy-session-consumers
+2026/12/25 14:11:11 WARN interest registry watcher stopped error="interest registry watcher stopped"
+2026/12/25 14:11:11 INFO envoy nats recovery cancelled name=envoy
+FORCED K15: the publisher's first read after its connect waits 12 s
+--- FAIL: TestARelaySocketForwardsNoFrameWhoseReceiptNamesAnotherSession (22.53s)
+FAIL
+storetest clones: n=0 wait_s=0.000 wait_max_s=0.000 create_s=0.000 create_max_s=0.000 open_s=0.000 in_progress_s=0.000 tests_s=0.000
+FAIL	github.com/sjawhar/envoy/cmd/listener	23.251s
+FAIL

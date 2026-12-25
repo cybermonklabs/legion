@@ -33,3 +33,4 @@ Each base run is one, unrecorded; the counted 3 and 3 are the tester's.
   Its first kit (`w7-k22-v1-withdrawn.patch`, held B15's register) could not pass at the head: that test opens its socket on a broker token of 20 s before the register, so any hold past 30 s closes the socket at both commits (reader-batch2.md).
   This site's tokens come from the stub broker, an hour ahead, so the socket outlives the hold; the hold returns the request context's error, so the base's `Client.Timeout` ends it (reader-k22.md).
 - #5200's kit: which immediate read meets the missing consumer depends on when the relay's restart lands among the test's reads, so the line varies; the text does not. The reader (reader-batch2.md) warned that a base could pass if no read lands in that gap; three of three failed.
+- In the base logs each `dedupe_key` value reads `<elided>`: the push's leak check reads those values as secrets.

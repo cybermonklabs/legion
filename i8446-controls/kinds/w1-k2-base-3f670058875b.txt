@@ -1,0 +1,35 @@
+=== RUN   TestARelaySocketCarriesEveryValueOfAHeaderInOrder
+=== PAUSE TestARelaySocketCarriesEveryValueOfAHeaderInOrder
+=== CONT  TestARelaySocketCarriesEveryValueOfAHeaderInOrder
+2026/12/25 13:39:00 INFO restored role claims restored=0 delete_markers=0
+2026/12/25 13:39:00 INFO role claims cache warm-up bucket=envoy_roles elapsed_ms=10 entries=0 delete_markers=0 outcome=completed
+2026/12/25 13:39:00 INFO interest registry cache warm-up bucket=envoy_interests elapsed_ms=10 entries=0 delete_markers=0 outcome=completed
+2026/12/25 13:39:00 INFO session registry cache warm-up bucket=envoy_sessions elapsed_ms=4 entries=0 delete_markers=0 outcome=completed
+FORCED K2: the pump holds the session's message 6 s before its write
+    relay_socket_test.go:1340: no frame arrived within 5s
+2026/12/25 13:39:05 INFO envoy nats recovery cancelled name=envoy
+2026/12/25 13:39:05 INFO envoy nats disconnected name=envoy
+2026/12/25 13:39:05 INFO envoy nats connection closed name=envoy
+    relay_socket_fixture_test.go:190: the socket replica's log:
+        {"time":"2026-12-25T13:39:00.747643612Z","level":"INFO","msg":"listener: relay socket opened","machine_id":"edge-b","ts":"2026-12-25T13:39:00.747618272Z","session_id":"ses_edge_headers"}
+        {"time":"2026-12-25T13:39:05.762244875Z","level":"INFO","msg":"listener: relay socket closed","machine_id":"edge-b","ts":"2026-12-25T13:39:05.762202765Z","session_id":"ses_edge_headers","code":1012,"reason":"listener_stopping"}
+2026/12/25 13:39:05 INFO envoy nats recovery cancelled name=envoy-session-consumers
+    main_test.go:3206: listener log:
+        {"time":"2026-12-25T13:39:00.714920932Z","level":"INFO","msg":"session consumer inactive threshold resolved; the server removes a session consumer this long after its last pull, which stands above the sweep's own bound","machine_id":"test","ts":"2026-12-25T13:39:00.714893132Z","inactive_threshold":"2h21m0s"}
+        {"time":"2026-12-25T13:39:00.722984022Z","level":"INFO","msg":"session relays follow the durable binding","machine_id":"test","ts":"2026-12-25T13:39:00.722974432Z","relaying":true}
+2026/12/25 13:39:05 INFO envoy nats disconnected name=envoy-session-consumers
+2026/12/25 13:39:05 INFO envoy nats connection closed name=envoy-session-consumers
+2026/12/25 13:39:05 WARN interest registry watcher stopped error="interest registry watcher stopped"
+2026/12/25 13:39:05 WARN session registry watcher stopped error="session registry watcher stopped"
+2026/12/25 13:39:05 INFO envoy nats disconnected name=envoy-session-consumers
+2026/12/25 13:39:05 INFO envoy nats connection closed name=envoy-session-consumers
+2026/12/25 13:39:05 INFO envoy nats recovery cancelled name=envoy-session-consumers
+2026/12/25 13:39:05 WARN role claims watcher stopped error="role claims watcher stopped"
+2026/12/25 13:39:05 INFO envoy nats recovery cancelled name=envoy
+2026/12/25 13:39:05 INFO envoy nats disconnected name=envoy
+2026/12/25 13:39:05 INFO envoy nats connection closed name=envoy
+--- FAIL: TestARelaySocketCarriesEveryValueOfAHeaderInOrder (5.72s)
+FAIL
+storetest clones: n=0 wait_s=0.000 wait_max_s=0.000 create_s=0.000 create_max_s=0.000 open_s=0.000 in_progress_s=0.000 tests_s=0.000
+FAIL	github.com/sjawhar/envoy/cmd/listener	6.284s
+FAIL
