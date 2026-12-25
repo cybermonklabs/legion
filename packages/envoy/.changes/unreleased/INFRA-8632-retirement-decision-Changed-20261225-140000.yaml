@@ -1,0 +1,16 @@
+kind: Changed
+body: |-
+  Catch-up's collector dates a retirement whose record has left ENVOY_NOTIFICATIONS by one decision,
+  from the bucket's recovery records and the records of the bucket's source, in place of the head
+  key's own age and the stream's first sequence. It reads restored buckets' `replaced_stream_id`,
+  `landed_through`, `started_at` and `chain_cut`, decides nothing while a recovery record above every
+  `chain_cut` lacks them, and leaves a context when a restore of ENVOY_NOTIFICATIONS lands between a
+  pass's reads. After such a restore the pass's fallback sync waits for a copy in the restore's epoch,
+  and puts one more sync where the sync it finds has only an earlier copy. A store fault that removes
+  a retirement's record before its age counts in `envoy_catchup_retirement_record_fault_total`, once
+  for each retirement on each replica and at 0 from the process's start, which the alert
+  `EnvoyCatchupRetirementRecordFault` reads. `bus.StreamStatus` answers each source's `Progress` and
+  the stream's `MaxAge`.
+time: 2026-12-25T14:00:00Z
+custom:
+    Issue: INFRA-8632

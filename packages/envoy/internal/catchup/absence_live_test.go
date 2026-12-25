@@ -76,25 +76,6 @@ func untilWallClock(t *testing.T, at time.Time) {
 	})
 }
 
-// firstSequenceAboveOne purges ENVOY_NOTIFICATIONS through a notification it stores now, so the
-// stream's first sequence is above 1, as it is once any record has left by age: with no recovery
-// record, the second reading of a retirement's age then shows any retirement whose record is gone
-// as more than 72 hours old.
-func firstSequenceAboveOne(t *testing.T, r *rig) {
-	t.Helper()
-	seq := r.writer.Notification("notifications.github.acme.absence.first", []byte("leaves before any context record"))
-	stream, err := r.js.Stream(testnats.Context(t), bus.Stream)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := stream.Purge(testnats.Context(t), jetstream.WithPurgeSequence(seq+1)); err != nil {
-		t.Fatal(err)
-	}
-	if first := r.streamInfo(bus.Stream).State.FirstSeq; first <= 1 {
-		t.Fatalf("ENVOY_NOTIFICATIONS's first sequence is %d after the purge, want above 1", first)
-	}
-}
-
 func TestARegistrationRetryWhoseRecordAnswersNoMessageAnswersRegistrationMoved(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	a := r.start("a", 0, replicaConfig{})
@@ -534,23 +515,28 @@ func TestALandingWhoseRecoveryChainChangesAcrossItsRecordReadIsUnavailable(t *te
 }
 
 // The retirement's record really leaves ENVOY_NOTIFICATIONS, so each read of its head subject
-// answers "no message" and the subject index, read after the miss, lists no subject: an absence
-// the pass proves. A record gone with no later record above it shows nothing of the restore's age,
-// so though the stream's first sequence is above 1, the pass dates the retirement by its head key
-// alone: the head stays while the head key is 72 hours old or less, and goes once it is older. Each
-// pass's clock is held at a moment set from the head key's stored time, so no step depends on how
-// long the rig takes.
-func TestARetirementWhoseRecordAnswersNoMessageIsDatedOnlyByItsHeadKey(t *testing.T) {
+// answers "no message" and the subject index, read after the miss, lists no subject. The source has
+// passed the head, so while the head key is less than 72 hours old that shows a store fault: a pass
+// counts it, leaves the context, and a later pass over the same head counts it no more. From 72 hours
+// on the empty subject is proved. The registration's records left by age, while a sync's record between
+// them and the retirement is still held, so the pass dates the retirement by the source's next record:
+// the head stays while that record is 72 hours old or less and goes once it is older (V92, case
+// (43i)), and with it the replica's memory of the fault. Each pass's clock is held at a moment set from
+// a stored time, so no step depends on how long the rig takes.
+func TestARetirementWhoseRecordAnswersNoMessageIsDatedByTheNextRecordOfItsSource(t *testing.T) {
 	const otherSession = "ses_absence_other"
 	r := newRig(t, rigConfig{sessions: []string{otherSession}})
 	clock := &passClock{}
 	a := r.start("a", 0, replicaConfig{now: clock.now})
-	firstSequenceAboveOne(t, r)
 	c := r.contextOf(1, rigSession, 0)
-	c.registered(alphaTopic)
+	confirmedRegistration(t, a, c)
+	before := r.streamInfo(bus.Stream).State.LastSeq
+	syncNow(t, r)
+	awaitSourcedSync(t, r)
 	c.retired()
 	retirement := landedHead(t, r, c)
 	subject := c.contextSubject()
+	ageOutThrough(t, r, before)
 	stream, err := r.js.Stream(testnats.Context(t), bus.Stream)
 	if err != nil {
 		t.Fatal(err)
@@ -564,7 +550,12 @@ func TestARetirementWhoseRecordAnswersNoMessageIsDatedOnlyByItsHeadKey(t *testin
 	// The head subject no longer shows the retirement landed, so a context of another session,
 	// whose admission count reads none of rigSession's heads, gives the source progress past the
 	// retirement's revision that proves it.
-	r.contextOf(1, otherSession, 0).registered(betaTopic)
+	other := r.contextOf(1, otherSession, 0)
+	other.registered(betaTopic)
+	next, err := (&bus.Client{Conn: r.operator}).NextBySubject(testnats.Context(t), bus.Stream, other.contextSubject(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
 	headKey, err := native.ContextHeadKey(c.sid, c.ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -584,12 +575,39 @@ func TestARetirementWhoseRecordAnswersNoMessageIsDatedOnlyByItsHeadKey(t *testin
 	// Just past the refresh age, the youngest age at which a pass's scan meets the context's keys.
 	young := written.Time.Add(48*time.Hour + time.Second)
 	clock.held.Store(&young)
-	collectionPass(t, collector)
+	if n := counter(t, a.service, catchup.RetirementRecordFaultsSeries); n != 0 {
+		t.Fatalf("the replica counted %d store faults before its first pass", n)
+	}
+	faultCounted := func(what string) {
+		t.Helper()
+		if n := counter(t, a.service, catchup.RetirementRecordFaultsSeries); n != 1 {
+			t.Errorf("%s left the count of store faults at %d, want 1", what, n)
+		}
+	}
+	for _, what := range []string{"the first pass over the young head whose record is gone", "the second pass over it"} {
+		if err := collector.Pass(testnats.Context(t)); err != nil {
+			t.Fatal(err)
+		}
+		faultCounted(what)
+	}
 	if reads.Load() == 0 {
 		t.Fatal("the pass read none of the retired context's head subject")
 	}
 	if h := r.writer.Head(c.sid, c.ctx); h.Revision != retirement.Revision {
 		t.Fatalf("the pass over the retirement whose head key is 72 hours old or less wrote its head: %+v, want the retirement at %d", h, retirement.Revision)
+	}
+	// Halfway between the two stored times, past 72 hours: the head key's write is more than 72 hours
+	// old, the source's next record less.
+	between := written.Time.Add(72*time.Hour + next.Time.Sub(written.Time)/2)
+	if !next.Time.After(written.Time) {
+		t.Fatalf("the source's next record is stored at %v, want it after the head key's write at %v", next.Time, written.Time)
+	}
+	clock.held.Store(&between)
+	collectionPass(t, collector)
+	leftWhole(t, r, c, retirement, "the pass over a retirement whose source's next record is 72 hours old or less")
+	faultCounted("the pass that finds an earlier record of the source held")
+	if n := catchup.CountedFaultsKeptForTest(a.service); n != 1 {
+		t.Errorf("the replica keeps %d counted faults while the head stays, want 1", n)
 	}
 	authority, err := native.ContextAuthorityKey(c.sid, c.ctx, 0)
 	if err != nil {
@@ -598,19 +616,23 @@ func TestARetirementWhoseRecordAnswersNoMessageIsDatedOnlyByItsHeadKey(t *testin
 	text := collectionTopic(t, c.ctx, alphaTopic)
 	collectionPresent(t, r, authority)
 	collectionPresent(t, r, text)
-	old := written.Time.Add(72*time.Hour + time.Second)
+	old := next.Time.Add(72*time.Hour + time.Second)
 	clock.held.Store(&old)
 	collectionPass(t, collector)
 	collectionDeleted(t, r, authority, "72h")
 	collectionDeleted(t, r, text, "72h")
 	headMarked(t, r, c.ctx)
+	faultCounted("the pass that collects the head")
+	if n := catchup.CountedFaultsKeptForTest(a.service); n != 0 {
+		t.Errorf("the replica keeps %d counted faults once their head is gone, want none", n)
+	}
 }
 
 // A retirement whose head key's own last write is more than 72 hours old, while its record, which
 // the source stored after that write, is younger. The record's block answers every read that loads
 // it with "no message", as a load error does, though the stream holds it. That miss proves no
-// absence, so neither reading dates the retirement: the pass writes nothing and leaves the head and
-// its keys for a later pass.
+// absence, so nothing dates the retirement: the pass writes nothing and leaves the head and its keys
+// for a later pass.
 func TestAYoungRetirementWhoseRecordReadAnswersNoMessageKeepsItsHead(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	clock := &passClock{}

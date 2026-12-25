@@ -3,6 +3,7 @@
 package catchup_test
 
 import (
+	"context"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -71,11 +72,11 @@ func TestACreationOnlySiblingDoesNotLowerARegistrationFirstWatermark(t *testing.
 }
 
 // A miss of a head subject below the bound, with the stream starting below it, ends the scan only
-// on a positive read of the subject's end: a subject with no message, a forward miss over a record
-// the newest read finds inside the range, and a newest read that answers no message each leave the
-// scan unproven.
+// on a positive read of the subject's end: a forward miss over a record the newest read finds inside
+// the range, and a newest read that answers no message while the leader's index lists the subject,
+// each leave the scan unproven.
 func TestAFirstWatermarkMissWithoutPositiveSubjectEndIsUnproven(t *testing.T) {
-	for _, mode := range []string{"empty_subject", "hidden_head_in_range", "newest_miss"} {
+	for _, mode := range []string{"hidden_head_in_range", "newest_miss"} {
 		t.Run(mode, func(t *testing.T) {
 			r := newRig(t, rigConfig{})
 			a := r.start("a", 0, replicaConfig{})
@@ -98,10 +99,192 @@ func TestAFirstWatermarkMissWithoutPositiveSubjectEndIsUnproven(t *testing.T) {
 			if !catchup.ReadMissPersistingForTest(err) {
 				t.Fatalf("headBefore with %s answered earlier %v, error %v; want a persisting miss", mode, earlier, err)
 			}
-			if mode != "empty_subject" && missed.Load() == 0 {
+			if missed.Load() == 0 {
 				t.Fatal("headBefore did not reach the missed read")
 			}
 		})
+	}
+}
+
+// A head subject that reads as holding no message ends the scan by one answer of the leader's index of
+// that subject, read after the miss: it lists nothing, at a last sequence at or above the bound, under
+// the scan's identity, 72 hours or more after the head key's last write, and the stream no longer
+// holds the record of the registration that the head names. Each other answer leaves the scan
+// unproven: the subject listed; a last sequence below the bound, as a leader that lost its quorum
+// gives; another identity; and an index that lists nothing while the stream still holds a record of
+// the head, one that its confirmed registration names or one that an unconfirmed head of an hour ago
+// has left.
+func TestAFirstWatermarkMissOverAnEmptySubjectEndsOnlyByAnIndexThatProvesIt(t *testing.T) {
+	const creation, confirmed, unconfirmed = "a creation", "a confirmed registration", "an unconfirmed registration"
+	for _, row := range []struct {
+		name, head string
+		age        time.Duration
+		// agedOut is whether each record of the head left by age, with every record before it, where the
+		// stream else lost them alone.
+		agedOut          bool
+		answers          func(status *bus.StreamStatus, subject string, bound uint64)
+		ends, persisting bool
+	}{
+		{name: "proved past the bound", head: creation, age: 73 * time.Hour, agedOut: true, ends: true},
+		{name: "proved at the bound", head: creation, age: 73 * time.Hour, agedOut: true, ends: true, answers: func(status *bus.StreamStatus, _ string, bound uint64) { status.LastSequence = bound - 1 }},
+		{name: "proved over a registration whose record left", head: confirmed, age: 73 * time.Hour, agedOut: true, ends: true},
+		{name: "listed", head: creation, age: 73 * time.Hour, agedOut: true, persisting: true, answers: func(status *bus.StreamStatus, subject string, _ uint64) {
+			status.Subjects = map[string]uint64{subject: 1}
+		}},
+		{name: "last sequence below the bound", head: creation, age: 73 * time.Hour, agedOut: true, persisting: true, answers: func(status *bus.StreamStatus, _ string, bound uint64) { status.LastSequence = bound - 2 }},
+		{name: "identity changed", head: creation, age: 73 * time.Hour, agedOut: true, answers: func(status *bus.StreamStatus, _ string, _ uint64) { status.ID = "notifications-after-the-miss" }},
+		{name: "contradicted by the registration's record", head: confirmed, age: 73 * time.Hour, persisting: true},
+		{name: "contradicted by a head written an hour ago", head: unconfirmed, age: time.Hour, persisting: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r := newRig(t, rigConfig{})
+			clock := &collectionClock{}
+			var bound, indexed atomic.Uint64
+			a := r.start("a", 0, replicaConfig{now: clock.now, hooks: catchup.Hooks{EvidenceStatus: func(_ context.Context, subject string, status bus.StreamStatus) (bus.StreamStatus, error) {
+				indexed.Add(1)
+				if at := bound.Load(); at != 0 && row.answers != nil {
+					row.answers(&status, subject, at)
+				}
+				return status, nil
+			}}})
+			before := r.writer.Notification("notifications.github.acme.watermark.other", []byte("before the head"))
+			c := r.contextOf(1, rigSession, 0)
+			switch row.head {
+			case creation:
+				storeCreation(r, c, 0)
+			case confirmed:
+				confirmedRegistration(t, a, c)
+			case unconfirmed:
+				unconfirmedRegistration(t, r, c)
+			}
+			records := r.writer.Records(c.sid, c.ctx)
+			last := pastOtherSubjects(r)
+			if row.agedOut {
+				ageOutThrough(t, r, records[len(records)-1].Seq)
+			} else {
+				loseRecords(t, r, c)
+				if first := r.streamInfo(bus.Stream).State.FirstSeq; first > before {
+					t.Fatalf("%s begins at %d, want the notification at %d still held", bus.Stream, first, before)
+				}
+			}
+			clock.advance(row.age)
+			indexed.Store(0)
+			bound.Store(last)
+			earlier, err := catchup.HeadBeforeForTest(testnats.Context(t), a.service, c.sid, c.ctx, last)
+			if indexed.Load() == 0 {
+				t.Error("headBefore did not read the subject's index")
+			}
+			if row.ends {
+				if err != nil || earlier {
+					t.Fatalf("headBefore answered earlier %v, error %v; want no earlier head", earlier, err)
+				}
+				return
+			}
+			if err == nil || catchup.ReadMissPersistingForTest(err) != row.persisting {
+				t.Fatalf("headBefore answered earlier %v, error %v; want it unproven, by a persisting miss %t", earlier, err, row.persisting)
+			}
+		})
+	}
+}
+
+// confirmedRegistration registers c, has the confirmation that names the registration's sequence
+// written and landed, and returns the registration's answer and its request.
+func confirmedRegistration(t *testing.T, a *replica, c *contextClient) (listenerwire.CatchupRegisterResult, listenerwire.CatchupRegisterRequest) {
+	t.Helper()
+	reply, request := c.admit(c.registerRequest(alphaTopic))
+	answer := admitted(t, "the registration of "+c.ctx, reply)
+	if h := c.r.writer.Head(c.sid, c.ctx); h.Value.Registration.ContextRetirementPair == nil {
+		if _, err := catchup.ConfirmHeadForTest(testnats.Context(t), a.service, c.sid, c.ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if h := landedHead(t, c.r, c); h.Value.Registration.ContextRetirementPair == nil {
+		t.Fatalf("the head of %s names no sequence of its registration: %+v", c.ctx, h.Value)
+	}
+	return answer, request
+}
+
+// ageOutThrough takes the message of ENVOY_NOTIFICATIONS at seq and every one before it out of the
+// stream, the state that their age leaves.
+func ageOutThrough(t *testing.T, r *rig, seq uint64) {
+	t.Helper()
+	stream, err := r.js.Stream(testnats.Context(t), bus.Stream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stream.Purge(testnats.Context(t), jetstream.WithPurgeSequence(seq+1)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// loseRecords takes every record of c's head subject out of ENVOY_NOTIFICATIONS and leaves the
+// messages before them, which no age-out does.
+func loseRecords(t *testing.T, r *rig, c *contextClient) {
+	t.Helper()
+	stream, err := r.js.Stream(testnats.Context(t), bus.Stream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stream.Purge(testnats.Context(t), jetstream.WithPurgeSubject(c.contextSubject())); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// An abandoned registration's creation head, whose one record has left ENVOY_NOTIFICATIONS by age and
+// which no pass has deleted yet: a tail check and a registration of another context of the session,
+// which both compute a first watermark over it, are answered with that context's own captured pair.
+func TestACreationHeadWhoseRecordHasLeftRefusesNoFirstWatermarkOfItsSession(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	clock := &collectionClock{}
+	a := r.start("a", 0, replicaConfig{now: clock.now})
+	e, n := r.contextOf(1, rigSession, 0), r.contextOf(1, rigSession, 1)
+	revision, creation := storeCreation(r, e, 0)
+	r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: n.sid, ContextID: n.ctx})
+	first, request := confirmedRegistration(t, a, n)
+	clock.advance(73 * time.Hour)
+	ageOutThrough(t, r, creation)
+	if h := r.writer.Head(e.sid, e.ctx); h.Revision != revision || h.Creation == nil {
+		t.Fatalf("E's head is %+v once its record has left, want its creation at %d", h, revision)
+	}
+	t.Run("tail_check", func(t *testing.T) { sameWatermark(t, n, first) })
+	t.Run("registration", func(t *testing.T) {
+		retry := admitted(t, "N's retry beside a creation head whose record has left", n.registerWith(retryOf(request)))
+		if !sameCommit(retry.Commit, first.Commit) || retry.AccountedSeq != first.AccountedSeq || !retry.AccountedAt.Equal(first.AccountedAt) {
+			t.Errorf("N's retry answered %+v with %d at %s, want %+v with %d at %s", retry.Commit, retry.AccountedSeq, retry.AccountedAt, first.Commit, first.AccountedSeq, first.AccountedAt)
+		}
+	})
+}
+
+// A context that registered after another of its session and then retired, whose every record has left
+// ENVOY_NOTIFICATIONS by age and whose head no pass has deleted yet: the older registration's tail
+// check is answered, with the first watermark its registration was answered with.
+func TestALaterRetiredContextWhoseRecordsHaveLeftRefusesNoOlderFirstWatermark(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	clock := &collectionClock{}
+	a := r.start("a", 0, replicaConfig{now: clock.now})
+	older, later := r.contextOf(1, rigSession, 0), r.contextOf(1, rigSession, 1)
+	first, _ := confirmedRegistration(t, a, older)
+	confirmedRegistration(t, a, later)
+	later.retired()
+	retired := landedHead(t, r, later)
+	// The older registration's head stays provable once its records have left: a sync proves it.
+	syncNow(t, r)
+	awaitSourcedSync(t, r)
+	clock.advance(73 * time.Hour)
+	ageOutThrough(t, r, r.writer.Landed(later.sid, later.ctx, retired.Revision))
+	if held := r.writer.Records(later.sid, later.ctx); len(held) != 0 {
+		t.Fatalf("the age-out left %d records of the retired context", len(held))
+	}
+	sameWatermark(t, older, first)
+}
+
+// sameWatermark fails t unless c's tail check answers the first watermark that its registration was
+// answered with.
+func sameWatermark(t *testing.T, c *contextClient, first listenerwire.CatchupRegisterResult) {
+	t.Helper()
+	tail := registeredTail(t, "the tail check of "+c.ctx, c.tailCheck()).Registration
+	if tail.AccountedSeq != first.AccountedSeq || !tail.AccountedAt.Equal(first.AccountedAt) {
+		t.Errorf("the tail check's first watermark is %d at %s, want the registration's %d at %s", tail.AccountedSeq, tail.AccountedAt, first.AccountedSeq, first.AccountedAt)
 	}
 }
 

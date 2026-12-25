@@ -267,7 +267,7 @@ const (
 	CatchupRecoveryMetadataPrefix       = "envoy_recovery."
 	CatchupRecoveryIDMaxBytes           = 256
 	CatchupRecoveryRecordMaxBytes       = 733
-	CatchupBucketRecoveryRecordMaxBytes = 781
+	CatchupBucketRecoveryRecordMaxBytes = 967
 )
 
 // The bounds of p.<pred>'s value (CatchupPredecessorProgress): the most ranges of unsent
@@ -464,9 +464,10 @@ type CatchupRecoveryRecord struct {
 }
 
 // CatchupBucketRecoveryRecord is a restore of KV_envoy_context_records: the four stream-recovery
-// fields plus the new source consumer's epoch and whether the replaced bucket's sync completed.
-// Compatibility: unversioned JSON, with unknown fields ignored as the existing recovery reader
-// does. Only the context bucket's record may carry epoch and sync_completed.
+// fields plus the new source consumer's epoch, whether the replaced bucket's sync completed and the
+// four optional fields that date a retirement. Compatibility: unversioned JSON, with unknown fields
+// ignored as the existing recovery reader does. Only the context bucket's record may carry epoch
+// and sync_completed.
 type CatchupBucketRecoveryRecord struct {
 	// The restore's id: one word of graphic Unicode characters with no whitespace, at most
 	// CatchupRecoveryIDMaxBytes UTF-8 bytes.
@@ -482,6 +483,18 @@ type CatchupBucketRecoveryRecord struct {
 	Epoch uint64 `json:"epoch"`
 	// Whether the replaced bucket's pre-restore sync completed, required even when false.
 	SyncCompleted bool `json:"sync_completed"`
+	// The identity of the stream this restore deleted, absent where that stream did not answer the
+	// restore's one read of it.
+	ReplacedStreamID string `json:"replaced_stream_id,omitempty"`
+	// The highest revision of the replaced stream that its source's progress proves landed in
+	// ENVOY_NOTIFICATIONS, absent where the restore holds no such proof.
+	LandedThrough *uint64 `json:"landed_through,omitempty"`
+	// ENVOY_NOTIFICATIONS's server time, read after the replaced stream's source was removed and
+	// before writers resumed.
+	StartedAt time.Time `json:"started_at,omitzero"`
+	// True where the replaced stream did not answer, so records below this one may be missing; false
+	// reads as absent.
+	ChainCut *bool `json:"chain_cut,omitempty"`
 }
 
 // CatchupRefusal is a refusal: its code, with retry_after_ms for each retry refusal and, for
@@ -2003,6 +2016,10 @@ var catchupShapes = map[string]catchupShape{
 		{json: "restored_through", goName: "RestoredThrough", kind: catchupCount, min: 0, max: 9007199254740991},
 		{json: "epoch", goName: "Epoch", kind: catchupCount, min: 1, max: 9007199254740991},
 		{json: "sync_completed", goName: "SyncCompleted", kind: catchupBool},
+		{json: "replaced_stream_id", goName: "ReplacedStreamID", kind: catchupStreamID, optional: true},
+		{json: "landed_through", goName: "LandedThrough", kind: catchupCount, min: 0, max: 9007199254740991, optional: true},
+		{json: "started_at", goName: "StartedAt", kind: catchupTime, optional: true},
+		{json: "chain_cut", goName: "ChainCut", kind: catchupBool, optional: true},
 	}},
 	"CatchupRefusal": {kind: catchupBody, fields: []catchupField{
 		{json: "code", goName: "Code", kind: catchupEnum, list: "refusal_code"},

@@ -102,7 +102,10 @@ func RecordCollectionForTest(ctx context.Context, s *Service, sid, cid string) (
 	return recorded.revision, err
 }
 
-func RetirementPassedAtForTest(ctx context.Context, s *Service, sid, cid string, revision uint64, origin string, now time.Time) (bool, error) {
+// RetirementDueAtForTest is whether the retirement decision finds due the head of context cid of
+// session sid, taken as holding, at revision and under no registration pair, the retirement whose
+// identity is origin's at revision.
+func RetirementDueAtForTest(ctx context.Context, s *Service, sid, cid string, revision uint64, origin string) (bool, error) {
 	conn, err := s.pinned()
 	if err != nil {
 		return false, err
@@ -114,11 +117,22 @@ func RetirementPassedAtForTest(ctx context.Context, s *Service, sid, cid string,
 	value := *h.value
 	value.Change.Identity.Origin = origin
 	value.Change.Identity.Revision = &revision
-	h.value, h.revision, h.at = &value, revision, now.Add(-time.Hour)
+	h.value, h.revision = &value, revision
 	value.Registration.ContextRetirementPair = nil
 	p := &collectionPass{c: s.collector(), scanConn: s.store, attempt: s.pinned}
-	return p.retirementPassed(ctx, conn, &collection{sid: sid, cid: cid, h: h}, now)
+	if err := p.readNotifications(ctx); err != nil {
+		return false, err
+	}
+	bucket, err := conn.StreamStatus(ctx, contextRecordsStream, "")
+	if err != nil {
+		return false, err
+	}
+	dated, err := p.dateRetirement(ctx, conn, &collection{sid: sid, cid: cid, h: h}, bucket)
+	return dated.due, err
 }
+
+// CountedFaultsKeptForTest is how many retirements s remembers having counted a store fault for.
+func CountedFaultsKeptForTest(s *Service) int { return len(s.collections.counted()) }
 
 func SetCollectorClockForTest(c *CollectorForTest, now func() time.Time) {
 	c.collector.monotonic = now
@@ -129,7 +143,11 @@ func HeadBeforeForTest(ctx context.Context, s *Service, sid, cid string, seq uin
 	if err != nil {
 		return false, err
 	}
-	return s.headBefore(ctx, conn, head{sid: sid, cid: cid}, seq)
+	h, err := s.readHead(ctx, conn, sid, cid)
+	if err != nil {
+		return false, err
+	}
+	return s.headBefore(ctx, conn, h, seq)
 }
 
 func SessionContextsForTest(ctx context.Context, s *Service, sid string, anchor uint64) error {

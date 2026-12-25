@@ -118,6 +118,16 @@ rules:
         value: 0
         reason: Any unknown or dropped refund can leave a context overcharged and unable to write.
 
+  - name: EnvoyCatchupRetirementRecordFault
+    owner: catchup
+    summary: A store fault removed a retirement's record from ENVOY_NOTIFICATIONS before its age.
+    expr: 'sum(increase(envoy_catchup_retirement_record_fault_total{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"}[5m])) > ${count}'
+    for: 0s
+    params:
+      count:
+        value: 0
+        reason: Records leave ENVOY_NOTIFICATIONS by age alone, oldest first, so one retirement whose record is gone before its age is stream damage at its first count.
+
   - name: envoy_catchup_lease_store_refused
     owner: catchup
     summary: A sending lease store was refused.

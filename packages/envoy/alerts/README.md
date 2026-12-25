@@ -1,6 +1,6 @@
 # Alert rules
 
-`delivery.rules.yaml` holds five listener and delivery-probe rules and sixteen catch-up-owned rules.
+`delivery.rules.yaml` holds five listener and delivery-probe rules and seventeen catch-up-owned rules.
 `docs/architecture.md` ("Delivery and traffic series", "Registration refusals") describes each series.
 Each rule names its threshold as a parameter, with its production value and the reason for that value, so a test sets a threshold while the expression stays one.
 The cluster deployment builds its alert policies from this file, and a load harness's rule evaluator reads the same file at a named commit: both can import `github.com/sjawhar/envoy/alertrules`, which loads and renders it.
@@ -24,7 +24,7 @@ The file holds one list, `rules`, with these fields:
 | Field | What it holds |
 | --- | --- |
 | `name` | The alert's name |
-| `owner` | Optional policy owner; exactly the sixteen catch-up rules carry `catchup`, and the render writes it as an annotation |
+| `owner` | Optional policy owner; exactly the seventeen catch-up rules carry `catchup`, and the render writes it as an annotation |
 | `summary` | One line a person reads when the alert fires |
 | `expr` | A PromQL expression with `${<parameter>}` for thresholds and the reserved stack placeholders `${project_id}`, `${cluster}`, `${namespace}` and `${catchup_deployment}`; other dollars, such as `$1` or a regular expression's end anchor, stay as written |
 | `for` | How long the expression must hold; catch-up-owned durations must be whole minutes, including `0s` for the first matching evaluation |
@@ -159,7 +159,7 @@ The shell test reads the rule files and served-series lists from its Bazel input
 
 ## Catch-up rules and runbooks
 
-The sixteen rules below carry `owner: catchup`.
+The seventeen rules below carry `owner: catchup`.
 Their parameter values and reasons live beside their expressions in `delivery.rules.yaml`.
 The two log-based policies, `EnvoyCatchupBudgetOverchargeLogged` and `hub-file-store-errors`, are declared by the deployment, not by this rules file.
 Use the incident's project, cluster and namespace for every metric and log query.
@@ -211,6 +211,20 @@ The line names `sid`, `ctx`, `charge` and `nonce`, the last sent refund write.
 Use those fields to inspect the context's byte-budget record and that write's outcome.
 Repair the storage or drain fault and reconcile the refund through the supported context recovery procedure; do not credit an uncertain write twice.
 The log-based `EnvoyCatchupBudgetOverchargeLogged` policy covers a refund lost just before exit, before a scrape can count it.
+
+### EnvoyCatchupRetirementRecordFault
+
+A collection pass found a retirement's own record gone from ENVOY_NOTIFICATIONS before its age.
+Records leave by age, oldest first, so a store fault removed it.
+The pass sees the fault in one of two ways.
+Either the bucket's source still holds there a record at or above the retirement's position and an earlier one, or the stream lists no record of the head at all although the head is younger than 72 hours, the source has passed it and neither stream was restored since its write.
+A replica counts one retirement's fault once, however many hourly passes meet it.
+It keeps that in memory, so another replica, or one that restarted, can count the same fault again: two increases can be one fault.
+Query catch-up container logs for `catch-up's collection pass found a retirement's own record gone from ENVOY_NOTIFICATIONS before its age`.
+The line names `session`, `context`, and the `origin` and `revision` of the retirement's commit in `envoy_context_records`.
+Treat it as stream damage: preserve the stream, sequence and server evidence, inspect hub file-store logs, and use the stream damage procedure of `envoy_catchup_stream_lost_messages`.
+The retired context needs no repair: a pass collects its head once the next record of the source that dates it, or the head itself where none does, is more than 72 hours old.
+A record that landed late behind a stalled source and was then lost is not counted where the head is already over 72 hours old and no earlier record is held, since no read can tell that from an age-out.
 
 ### envoy_catchup_lease_store_refused
 

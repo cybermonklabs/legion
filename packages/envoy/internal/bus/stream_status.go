@@ -62,12 +62,17 @@ type PeerActivity struct {
 }
 
 // StreamSource is one stream a stream sources, the durable consumer it sources through, "" for a
-// source that names none, and the external API prefix it reaches the stream's account through
-// (sources[].external.api), "" for a stream of its own account.
+// source that names none, the external API prefix it reaches the stream's account through
+// (sources[].external.api), "" for a stream of its own account, and Progress, the origin sequence
+// of the last message the stream stored from it (sources[].seq), 0 where the leader reports none:
+// every message of the source at or below Progress was stored or passed over. The leader's answer
+// names no consumer beside a sequence, so where the stream has more than one source of that name,
+// each takes the least sequence of them.
 type StreamSource struct {
 	Name      string
 	Consumer  string
 	APIPrefix string
+	Progress  uint64
 }
 
 // streamPageConfig is what StreamStatus reads of the configuration a STREAM.INFO answer carries
@@ -210,6 +215,12 @@ func streamStatusPageAt(ctx context.Context, conn *nats.Conn, stream, filter str
 // status is the StreamStatus page holds, with no subjects: a page streamStatusPageAt took, which
 // holds a configuration.
 func (page *subjectsPage) status() StreamStatus {
+	progress := map[string]uint64{}
+	for _, source := range page.Sources {
+		if least, seen := progress[source.Name]; !seen || source.Seq < least {
+			progress[source.Name] = source.Seq
+		}
+	}
 	var sources []StreamSource
 	for _, source := range page.Config.Sources {
 		consumer, apiPrefix := "", ""
@@ -219,7 +230,7 @@ func (page *subjectsPage) status() StreamStatus {
 		if source.External != nil {
 			apiPrefix = source.External.API
 		}
-		sources = append(sources, StreamSource{Name: source.Name, Consumer: consumer, APIPrefix: apiPrefix})
+		sources = append(sources, StreamSource{Name: source.Name, Consumer: consumer, APIPrefix: apiPrefix, Progress: progress[source.Name]})
 	}
 	var peers []PeerActivity
 	if page.Cluster != nil {
