@@ -275,8 +275,8 @@ const (
 // CATCHUP_PREDECESSOR_PROGRESS_UNSENT_MAX and CATCHUP_PREDECESSOR_PROGRESS_MAX_BYTES, whose comment
 // gives the derivation; catchup_live_test.go builds the largest legal value.
 const (
-	CatchupPredecessorProgressUnsentMax = 8
-	CatchupPredecessorProgressMaxBytes  = 580
+	CatchupPredecessorProgressUnsentMax = 16
+	CatchupPredecessorProgressMaxBytes  = 988
 )
 
 // CatchupGenerationKeyToken is the first token of a generation key, g.<generation> of
@@ -2466,11 +2466,11 @@ var catchupShapes = map[string]catchupShape{
 		{json: "first", goName: "First", kind: catchupCount, min: 1, max: 9007199254740991},
 		{json: "last", goName: "Last", kind: catchupCount, min: 1, max: 9007199254740991},
 	}},
-	"CatchupPredecessorProgress": {kind: catchupRecord, protocol: 2, maxBytes: 580, fields: []catchupField{
+	"CatchupPredecessorProgress": {kind: catchupRecord, protocol: 2, maxBytes: 988, fields: []catchupField{
 		{json: "mailbox_stream_id", goName: "MailboxStreamID", kind: catchupStreamID},
 		{json: "progress", goName: "Progress", kind: catchupCount, min: 0, max: 9007199254740991},
 		{json: "sent_through", goName: "SentThrough", kind: catchupCount, min: 0, max: 9007199254740991},
-		{json: "unsent", goName: "Unsent", kind: catchupList, item: &catchupField{kind: catchupObject, shape: "CatchupUnsentRange"}, minItems: 0, maxItems: 8},
+		{json: "unsent", goName: "Unsent", kind: catchupList, item: &catchupField{kind: catchupObject, shape: "CatchupUnsentRange"}, minItems: 0, maxItems: 16},
 	}},
 	"CatchupResolutionHistory": {kind: catchupRecordPart, fields: []catchupField{
 		{json: "identity", goName: "Identity", kind: catchupStreamID},

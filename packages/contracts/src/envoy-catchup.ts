@@ -81,8 +81,9 @@ export type CatchupVerb = (typeof CATCHUP_VERBS)[number];
  *   exists.
  * - `other_project`: a daemon read of a role mailbox of another project.
  * - `copy_not_found`: a dead letter whose mailbox sequence holds no data copy of the session and
- *   no predecessor copy the context could inherit. An inheritable copy above the recorded sent
- *   bound answers `unavailable` until the bound is stored or a later read sends the copy again.
+ *   no predecessor copy that the service sent the context and that it has not passed. An
+ *   inheritable copy above the recorded sent bound answers `unavailable` until the bound is stored
+ *   or a later read sends the copy again.
  * - `bad_request`: a body that does not decode as the endpoint's request type, an unlisted read
  *   kind among them, and an inherited read that goes on from a session not in the chain.
  * - `not_native`: Dispatch's removal of a session whose `sid` fails the native session-id rule
@@ -357,12 +358,12 @@ export const CATCHUP_CONFIRMATION_RECORD_FORM = 3;
 export const CATCHUP_PREDECESSOR_PROGRESS_PROTOCOL = 2;
 
 /** The most ranges of unsent sequences a predecessor progress holds. */
-export const CATCHUP_PREDECESSOR_PROGRESS_UNSENT_MAX = 8;
+export const CATCHUP_PREDECESSOR_PROGRESS_UNSENT_MAX = 16;
 
 /** The largest predecessor progress, the value of `p.<pred>`: its protocol, a native stream
  *  identity, two sequences and CATCHUP_PREDECESSOR_PROGRESS_UNSENT_MAX ranges of two sequences
  *  each, every sequence at 16 digits, as the native JSON integer maximum is. The record rule lets
- *  all 18 sequences take 16 digits at once: progress below the first range, a sequence or more
+ *  all 34 sequences take 16 digits at once: progress below the first range, a sequence or more
  *  between each range and the next, and the last at or below sent_through. */
 export const CATCHUP_PREDECESSOR_PROGRESS_MAX_BYTES =
   `{"protocol":${CATCHUP_PREDECESSOR_PROGRESS_PROTOCOL},"mailbox_stream_id":"","progress":,"sent_through":,"unsent":[]}`

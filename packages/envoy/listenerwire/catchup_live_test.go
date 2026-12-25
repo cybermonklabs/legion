@@ -2632,10 +2632,10 @@ func TestTheLargestCatchupContextValuesEncodeWithinTheirStatedBytes(t *testing.T
 	if raw, err := listenerwire.EncodeCatchup(progress); err != nil || len(raw) != listenerwire.CatchupPredecessorProgressMaxBytes {
 		t.Errorf("the largest predecessor progress encodes to %d bytes, %v; want CatchupPredecessorProgressMaxBytes, %d", len(raw), err, listenerwire.CatchupPredecessorProgressMaxBytes)
 	}
-	ninth := progress
-	ninth.Unsent = append(slices.Clone(progress.Unsent), listenerwire.CatchupUnsentRange{First: native.JSONSequenceMax, Last: native.JSONSequenceMax})
-	if _, err := listenerwire.EncodeCatchup(ninth); err == nil {
-		t.Errorf("a predecessor progress of %d ranges encodes", len(ninth.Unsent))
+	over := progress
+	over.Unsent = append(slices.Clone(progress.Unsent), listenerwire.CatchupUnsentRange{First: native.JSONSequenceMax, Last: native.JSONSequenceMax})
+	if _, err := listenerwire.EncodeCatchup(over); err == nil {
+		t.Errorf("a predecessor progress of %d ranges encodes", len(over.Unsent))
 	}
 	past := progress
 	past.Unsent, past.Progress = nil, past.SentThrough
