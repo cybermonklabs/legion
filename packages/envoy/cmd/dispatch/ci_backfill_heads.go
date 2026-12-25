@@ -116,7 +116,7 @@ func judgeBackfilled(ctx context.Context, pool *store.Pool, h backfillHead, answ
 		return 0, err
 	}
 	switch {
-	case !head.Known && answered == 0 && !failed:
+	case !head.Known && answered == 0 && !failed && !slices.ContainsFunc(head.Missing, heldBehindReceipt):
 		return backfillNoCI, nil
 	case !head.Known:
 		return backfillNotWhole, nil
