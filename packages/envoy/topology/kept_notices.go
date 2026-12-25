@@ -20,6 +20,10 @@ const (
 	KeptNoticesDurable       = "dispatch-kept-notices"
 )
 
+// KeptGivenUpPerHour is the most given-up notices one listener stores in an hour: cmd/listener's
+// budget meters its give-ups by it, and the row's given-up input is sized from it.
+const KeptGivenUpPerHour = 2_000
+
 // The sizing input, the notices the listeners store in 72 hours, the stream's age:
 //
 //   - 396 expiry notices, on 141 subjects: $JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS with
@@ -32,7 +36,7 @@ const (
 //     under notifications.envoy.kept.>: 8,839 on 1,747 cursor subjects, 396 on the 141 expiry
 //     subjects and 4,419 copies on 1,753 default-lane subjects.
 //   - at most 438,000 given-up notices: each listener stores at most 2,000 an hour
-//     (cmd/listener keptGivenUpPerHour), from a token bucket that holds none at the listener's start
+//     (KeptGivenUpPerHour), from a token bucket that holds none at the listener's start
 //     and at most an hour's, so at most 73 hours' worth in any 72 hours; a give-up past it stores
 //     nothing and the lane's next walk retries it. A seed of the sweep, a raise of its base or a new
 //     stream gives up at most one stretch per lane whose cursor lies below the base, 1,753 lanes
@@ -54,9 +58,8 @@ const (
 // Ten times the input is half of each limit.
 const (
 	keptNoticeExpiries     = 396
-	keptGivenUpPerHour     = 2_000
 	keptNoticeListeners    = 3
-	keptNoticesInput       = keptNoticeExpiries + keptNoticeListeners*keptGivenUpPerHour*73
+	keptNoticesInput       = keptNoticeExpiries + keptNoticeListeners*KeptGivenUpPerHour*73
 	KeptNoticeLargestBytes = 798
 	keptNoticesMaxMsgs     = 2 * 10 * keptNoticesInput
 	keptNoticesMaxBytes    = keptNoticesMaxMsgs * KeptNoticeLargestBytes
@@ -124,7 +127,7 @@ func keptNoticesLimit() *ByteLimit {
 				Rate: Reading{
 					Value:       "at most 438,000 in 72 h",
 					Source:      FromModel,
-					Query:       "3 listeners × 2,000 an hour (cmd/listener keptGivenUpPerHour) × 73 hours' tokens in any 72 hours (the comment above keptNoticesInput); 0 stored, $JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS {\"subjects_filter\":\"notifications.envoy.kept.given-up.>\"}",
+					Query:       "3 listeners × 2,000 an hour (topology.KeptGivenUpPerHour) × 73 hours' tokens in any 72 hours (the comment above keptNoticesInput); 0 stored, $JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS {\"subjects_filter\":\"notifications.envoy.kept.given-up.>\"}",
 					EvaluatedAt: readAt,
 				},
 			},

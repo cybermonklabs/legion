@@ -1590,7 +1590,8 @@ stretch reads, and keeps that lane's stretch as it was before them when the firs
 past that start. A drain whose lane's next copy waits moves the cursor, when it names no claim of
 that copy, to just below that copy, so a floor that moves up to the copy gives up no new stretch
 before it in each later drain. A listener stores at most 2,000 notices an hour
-(`keptGivenUpPerHour`, a token bucket empty at the listener's start and holding at most an hour's):
+(`topology.KeptGivenUpPerHour`, a token bucket empty at the listener's start and holding at most an
+hour's, which also sizes `ENVOY_KEPT_NOTICES`):
 a give-up past it stores nothing, ends the walk with the cursor before the stretch, counts on
 `envoy_role_kept_given_up_capped_total`, and the lane's next walk gives the stretch up.
 `envoy_role_kept_sweep_walked_total` counts the copies the walks read, and

@@ -38,10 +38,11 @@ func TestAListenerServesItsGivenUpRefusalsAtZeroFromItsStart(t *testing.T) {
 
 // TestNoListenerStoresMoreGivenUpNoticesThanItsHourlyCap spends a listener's given-up budget
 // greedily, every minute, for 72 hours from its start. It must refuse everything at the start, give
-// exactly keptGivenUpPerHour after an hour, hold no more than that after a long idle stretch, and
-// give at most 73 hours' worth in the 72 hours, the bound the notices' store is sized from. A
-// budget made again at a restart must start empty. The control is the count itself: a budget that
-// refused everything would give none, which fails the hour's exact count.
+// exactly 2,000 after an hour, hold no more than 2,000 after a long idle stretch, and give between
+// 142,000 and 146,000 in the 72 hours (at most 73 hours' worth, the bound ENVOY_KEPT_NOTICES is
+// sized from). A budget made again at a restart must start empty. The control is the count itself:
+// a budget that refused everything would give none, and a cap other than 2,000 an hour gives
+// another count, each failing the hour's exact count.
 func TestNoListenerStoresMoreGivenUpNoticesThanItsHourlyCap(t *testing.T) {
 	t.Parallel()
 	start := time.Date(2026, 12, 25, 6, 0, 0, 0, time.UTC)
@@ -53,8 +54,8 @@ func TestNoListenerStoresMoreGivenUpNoticesThanItsHourlyCap(t *testing.T) {
 				return taken
 			}
 			taken++
-			if taken > 10*keptGivenUpPerHour {
-				t.Fatalf("the budget gave more than %d notices at %s", 10*keptGivenUpPerHour, at)
+			if taken > 20_000 {
+				t.Fatalf("the budget gave more than 20,000 notices at %s", at)
 			}
 		}
 	}
@@ -65,11 +66,11 @@ func TestNoListenerStoresMoreGivenUpNoticesThanItsHourlyCap(t *testing.T) {
 	if ok, first := budget.take(start); ok || first {
 		t.Fatalf("a second refusal answered taken %v, first refusal %v; want refused, not the first", ok, first)
 	}
-	if got := spend(budget, start.Add(time.Hour)); got != keptGivenUpPerHour {
-		t.Fatalf("an hour after its start the budget gave %d notices, want %d", got, keptGivenUpPerHour)
+	if got := spend(budget, start.Add(time.Hour)); got != 2_000 {
+		t.Fatalf("an hour after its start the budget gave %d notices, want 2,000", got)
 	}
-	if got := spend(budget, start.Add(11*time.Hour)); got != keptGivenUpPerHour {
-		t.Fatalf("after ten idle hours the budget gave %d notices, want at most an hour's, %d", got, keptGivenUpPerHour)
+	if got := spend(budget, start.Add(11*time.Hour)); got != 2_000 {
+		t.Fatalf("after ten idle hours the budget gave %d notices, want at most an hour's, 2,000", got)
 	}
 
 	greedy := newKeptGivenUpBudget(start)
@@ -77,8 +78,8 @@ func TestNoListenerStoresMoreGivenUpNoticesThanItsHourlyCap(t *testing.T) {
 	for at := start; at.Before(start.Add(72 * time.Hour)); at = at.Add(time.Minute) {
 		total += spend(greedy, at)
 	}
-	if limit := 73 * keptGivenUpPerHour; total > limit || total < 71*keptGivenUpPerHour {
-		t.Fatalf("spent every minute for 72 hours, the budget gave %d notices, want between %d and %d", total, 71*keptGivenUpPerHour, limit)
+	if total > 146_000 || total < 142_000 {
+		t.Fatalf("spent every minute for 72 hours, the budget gave %d notices, want between 142,000 and 146,000", total)
 	}
 	if got := spend(newKeptGivenUpBudget(start.Add(72*time.Hour)), start.Add(72*time.Hour)); got != 0 {
 		t.Fatalf("a budget made again at a restart gave %d notices at once, want none", got)

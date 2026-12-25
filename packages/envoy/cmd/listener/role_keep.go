@@ -67,8 +67,6 @@ const roleKeepScanMax = 200
 
 const roleKeepStaleAfter = time.Hour
 
-const keptGivenUpPerHour = 2_000
-
 type keptGivenUpBudget struct {
 	mu      sync.Mutex
 	tokens  float64
@@ -88,7 +86,7 @@ func (b *keptGivenUpBudget) take(now time.Time) (taken, first bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if now.After(b.at) {
-		b.tokens = min(keptGivenUpPerHour, b.tokens+now.Sub(b.at).Hours()*keptGivenUpPerHour)
+		b.tokens = min(topology.KeptGivenUpPerHour, b.tokens+now.Sub(b.at).Hours()*topology.KeptGivenUpPerHour)
 		b.at = now
 	}
 	if b.tokens < 1 {
@@ -119,7 +117,7 @@ func (b *keptGivenUpBudget) refund(missing bool) (firstMissing bool) {
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.tokens = min(keptGivenUpPerHour, b.tokens+1)
+	b.tokens = min(topology.KeptGivenUpPerHour, b.tokens+1)
 	firstMissing = missing && !b.missing
 	b.missing = b.missing || missing
 	return firstMissing
@@ -492,7 +490,7 @@ func (c *roleKeepLaneCursor) advance(ctx context.Context, move keptMove, confirm
 					slog.Uint64("from", notice.From),
 					slog.Uint64("through", notice.Through),
 					slog.String("reason", notice.Reason),
-					slog.Int("per_hour", keptGivenUpPerHour))
+					slog.Int("per_hour", topology.KeptGivenUpPerHour))
 			}
 			return false, errKeptGivenUpCapped
 		}

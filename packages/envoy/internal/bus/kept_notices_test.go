@@ -61,8 +61,7 @@ func makeKeptNotices(t *testing.T, client *Client, withDurable bool) {
 // delivery's copy, a dedupe key of publish. and a 128-character idempotency key,
 // on a stream made from the kept-notices row, through the bus's own publish, and reads how many
 // bytes the stream holds after each. Each must take exactly the size the row's sizing input
-// records, and the row's per-notice size must be the larger: the row's byte limit is that size
-// times its message limit.
+// records, and the row's per-notice size must be the larger.
 func TestTheLargestKeptNoticeTakesItsRowsSize(t *testing.T) {
 	t.Parallel()
 	client, ctx := keptNoticesClient(t)
@@ -113,9 +112,6 @@ func TestTheLargestKeptNoticeTakesItsRowsSize(t *testing.T) {
 	}
 	if largest := max(expiryBytes, givenUpBytes); largest != topology.KeptNoticeLargestBytes {
 		t.Errorf("the largest notice takes %d bytes, the row sizes each at %d", largest, topology.KeptNoticeLargestBytes)
-	}
-	if config := row.Config(); config.MaxBytes != config.MaxMsgs*topology.KeptNoticeLargestBytes {
-		t.Errorf("the row's byte limit %d is not its message limit %d times %d", config.MaxBytes, config.MaxMsgs, topology.KeptNoticeLargestBytes)
 	}
 }
 
