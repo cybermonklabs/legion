@@ -30,13 +30,24 @@ type collisionOrder struct {
 	name        string
 	predecessor testnatsinprocess.Point
 	replacement testnatsinprocess.Point
+	control     controlOutcome
+	controlR3   controlOutcome
 }
 
+type controlOutcome int
+
+const (
+	loses controlOutcome = iota
+	refuses
+	delivers
+	losesOrDelivers
+)
+
 var collisionOrders = []collisionOrder{
-	{name: "the predecessor's write held before its IO, released after the replacement's create", predecessor: testnatsinprocess.WritePreIO},
-	{name: "the predecessor's write held before its rename, released after the replacement's create", predecessor: testnatsinprocess.WritePreRename},
-	{name: "the predecessor's write released before the replacement loads its state", predecessor: testnatsinprocess.WritePreIO, replacement: testnatsinprocess.StoreCreate},
-	{name: "the create-error order: the predecessor's write released while the replacement's waits to rename", predecessor: testnatsinprocess.WritePreIO, replacement: testnatsinprocess.WritePreRename},
+	{name: "the predecessor's write held before its IO, released after the replacement's create", predecessor: testnatsinprocess.WritePreIO, control: loses, controlR3: losesOrDelivers},
+	{name: "the predecessor's write held before its rename, released after the replacement's create", predecessor: testnatsinprocess.WritePreRename, control: delivers, controlR3: delivers},
+	{name: "the predecessor's write released before the replacement loads its state", predecessor: testnatsinprocess.WritePreIO, replacement: testnatsinprocess.StoreCreate, control: loses, controlR3: loses},
+	{name: "the create-error order: the predecessor's write released while the replacement's waits to rename", predecessor: testnatsinprocess.WritePreIO, replacement: testnatsinprocess.WritePreRename, control: refuses, controlR3: delivers},
 }
 
 type collision struct {
@@ -112,7 +123,7 @@ type topology struct {
 
 var topologies = []topology{{name: "one copy"}, {name: "an R1 cluster", servers: 3, replicas: 1}, {name: "R3", servers: 3, replicas: 3}}
 
-func collide(t *testing.T, where topology, order collisionOrder, specFor func(jetstream.JetStream) ConsumerSpec) collision {
+func collide(t *testing.T, where topology, order collisionOrder, specFor func(jetstream.JetStream) ConsumerSpec, fresh bool) collision {
 	t.Helper()
 	for _, point := range []testnatsinprocess.Point{order.predecessor, order.replacement} {
 		if point == "" {
@@ -148,16 +159,24 @@ func collide(t *testing.T, where topology, order collisionOrder, specFor func(je
 	js := inProcessJetStream(t, url)
 	stream, _ := identifiedStreamOf(t, js, where.replicas)
 	pool := migratedPool(t)
-	cutover(t, pool, consumernames.CutoverDone)
+	if fresh {
+		cutover(t, pool, consumernames.CutoverDone)
+	}
 	spec := specFor(js)
 	wake := WakeConsumerName(spec.Project)
+	current := func(pool *pgxpool.Pool) string {
+		if fresh {
+			return currentName(t, pool, wake)
+		}
+		return wake
+	}
 	ctx := context.Background()
 
 	clustered := where.servers > 0
 	bootAs(t, "the first boot", js, stream, pool, spec)
 	awaitGroups(t, "after the first boot", stream, clustered, where.replicas)
 	publishWakes(t, js, 30)
-	predecessor := currentName(t, pool, wake)
+	predecessor := current(pool)
 	ackThrough(t, stream, predecessor, 20)
 	applied, err := stream.GetMsg(ctx, 20)
 	if err != nil {
@@ -209,7 +228,7 @@ func collide(t *testing.T, where topology, order collisionOrder, specFor func(je
 	if result.boot != nil {
 		return result
 	}
-	selected := currentName(t, pool, wake)
+	selected := current(pool)
 	restart()
 	restarted := inProcessJetStream(t, url)
 	var after jetstream.Stream
@@ -357,16 +376,32 @@ func leadOn(t *testing.T, conn *nats.Conn, stream jetstream.Stream, name, server
 //
 //nolint:paralleltest // it installs the server's forced-order hook (testnatsinprocess.Hook, through collide), a process-wide CompareAndSwap that refuses a second test hooking the server at once, and holds consumer state writes at that hook's hold points (Hooks.Hold).
 func TestForcedOrderAMissingCurrentIsMadeAgainOutOfReachOfItsPredecessorsLateWrite(t *testing.T) {
-	row := -1
-	if total := os.Getenv("TEST_TOTAL_SHARDS"); total != "" && total != "1" {
-		count := len(topologies) * len(collisionOrders)
+	const (
+		control = iota
+		treatment
+	)
+	row, variant := -1, -1
+	orders := len(collisionOrders)
+	r3 := len(topologies) - 1
+	total := os.Getenv("TEST_TOTAL_SHARDS")
+	if raw := os.Getenv("FORCED_ORDER_INTAKE_R3_TREATMENT"); raw != "" {
+		order, err := strconv.Atoi(raw)
+		if err != nil || order < 0 || order >= orders || (total != "" && total != "1") || topologies[r3].replicas != 3 {
+			t.Fatalf("forced-order R3 treatment requires one unsharded case, got order %q and shard count %q", raw, total)
+		}
+		row, variant = r3*orders+order, treatment
+	} else if total != "" && total != "1" {
+		count := len(topologies) * orders
 		if total != strconv.Itoa(count) {
 			t.Fatalf("forced-order matrix has %d rows, but Bazel configured %s shards", count, total)
 		}
-		var err error
-		row, err = strconv.Atoi(os.Getenv("TEST_SHARD_INDEX"))
-		if err != nil || row < 0 || row >= count {
+		shard, err := strconv.Atoi(os.Getenv("TEST_SHARD_INDEX"))
+		if err != nil || shard < 0 || shard >= count {
 			t.Fatalf("invalid forced-order matrix shard %q for %d rows", os.Getenv("TEST_SHARD_INDEX"), count)
+		}
+		row = shard
+		if row/orders == r3 {
+			variant = control
 		}
 	}
 	for i, where := range topologies {
@@ -379,12 +414,39 @@ func TestForcedOrderAMissingCurrentIsMadeAgainOutOfReachOfItsPredecessorsLateWri
 					continue
 				}
 				t.Run(order.name, func(t *testing.T) {
-					got := collide(t, where, order, func(js jetstream.JetStream) ConsumerSpec { return freshSpec(t, &logtest.Buffer{}, js) })
-					if got.boot != nil {
-						t.Fatalf("the third boot: %v, want the wake consumer made again", got.boot)
+					if variant == -1 || variant == control {
+						t.Run("control: the fixed name made again", func(t *testing.T) {
+							got := collide(t, where, order, func(jetstream.JetStream) ConsumerSpec { return consumerSpec(&logtest.Buffer{}) }, false)
+							want := order.control
+							if where.replicas > 1 {
+								want = order.controlR3
+							}
+							switch {
+							case want == refuses:
+								if got.boot == nil || !strings.Contains(got.boot.Error(), "10012") {
+									t.Fatalf("the boot in the create-error order = %v, delivered %v; want the create refused with 10012", got.boot, got.delivered)
+								}
+							case got.boot != nil:
+								t.Fatalf("the third boot on fixed names: %v", got.boot)
+							case want == loses && !slices.Equal(got.delivered, seqRange(22, 30)):
+								t.Fatalf("the fixed name made again at message 20 delivered %v after the restart, want 22 to 30: the predecessor's floor 21 in its state", got.delivered)
+							case want == delivers && !slices.Equal(got.delivered, seqRange(20, 30)):
+								t.Fatalf("the fixed name made again at message 20 delivered %v after the restart, want 20 to 30: the late write lands nothing it serves from", got.delivered)
+							case want == losesOrDelivers && !slices.Equal(got.delivered, seqRange(22, 30)) && !slices.Equal(got.delivered, seqRange(20, 30)):
+								t.Fatalf("the fixed name made again at message 20 delivered %v after the restart, want 22 to 30 or 20 to 30", got.delivered)
+							}
+						})
 					}
-					if want := seqRange(21, 30); !slices.Equal(got.delivered, want) {
-						t.Fatalf("the wake consumer made again delivered %v after the restart, want %v: every message from the predecessor's last floor + 1", got.delivered, want)
+					if variant == -1 || variant == treatment {
+						t.Run("treatment: a fresh name made again", func(t *testing.T) {
+							got := collide(t, where, order, func(js jetstream.JetStream) ConsumerSpec { return freshSpec(t, &logtest.Buffer{}, js) }, true)
+							if got.boot != nil {
+								t.Fatalf("the third boot: %v, want the wake consumer made again", got.boot)
+							}
+							if want := seqRange(21, 30); !slices.Equal(got.delivered, want) {
+								t.Fatalf("the wake consumer made again delivered %v after the restart, want %v: every message from the predecessor's last floor + 1", got.delivered, want)
+							}
+						})
 					}
 				})
 			}

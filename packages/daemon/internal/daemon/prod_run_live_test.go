@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 )
 
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
 func TestProdRunRehearsalLive(t *testing.T) {
 	r := startRig(t, rigOptions{script: "scripts/e2e/prod-run.sh", model: rigModelGateway, dispatch: true})
 	const project = "PRODRUN"

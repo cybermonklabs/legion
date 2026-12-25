@@ -1,14 +1,66 @@
 package testdb
 
 import (
+	"bytes"
 	"io"
 	"net"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/envoy/testport"
 )
+
+// Delayed returns a URL for a test-owned TCP proxy that delays client-to-server
+// traffic. The delay starts when the proxy reads each chunk, so a client that
+// waits between statements pays for each round trip, not for each TCP chunk.
+// Test cleanup closes the proxy and its connections before dropping the database.
+func Delayed(t testing.TB, dsn string, delay time.Duration) string {
+	t.Helper()
+	listener, upstream, through := listenProxy(t, dsn, "the delayed Postgres proxy", false)
+	p := startProxy(t, listener, upstream)
+	p.serve(func(client net.Conn) {
+		p.forwardBoth(client, func(client, server net.Conn) {
+			p.relayDelayed(client, server, delay)
+		}, func(client, server net.Conn) {
+			_, _ = io.Copy(client, server)
+		})
+	})
+	return through
+}
+
+// Counted is dsn reached through a TCP proxy on a loopback address of its own (testport.LoopbackIP)
+// that passes bytes both ways as they come and counts the bytes the server sends: what the clients
+// that connect through it read from Postgres, protocol framing included. The proxy and every
+// connection through it close when the test ends, as Delayed's do; the URL it answers is
+// listenProxy's, as Delayed's is.
+func Counted(t testing.TB, dsn string) (string, *atomic.Int64) {
+	t.Helper()
+	listener, upstream, through := listenProxy(t, dsn, "the counting Postgres proxy", false)
+	p := startProxy(t, listener, upstream)
+	sent := new(atomic.Int64)
+	p.serve(func(client net.Conn) {
+		p.forward(client, func(client, server net.Conn) {
+			_, _ = io.Copy(countingWriter{client, sent}, server)
+		})
+	})
+	return through, sent
+}
+
+type countingWriter struct {
+	w io.Writer
+	n *atomic.Int64
+}
+
+func (c countingWriter) Write(b []byte) (int, error) {
+	n, err := c.w.Write(b)
+	c.n.Add(int64(n))
+	return n, err
+}
 
 func listenProxy(t testing.TB, dsn, proxy string, plain bool) (net.Listener, string, string) {
 	t.Helper()
@@ -17,7 +69,7 @@ func listenProxy(t testing.TB, dsn, proxy string, plain bool) (net.Listener, str
 	if err != nil {
 		t.Fatalf("pgx refuses %s", named)
 	}
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	listener, err := testport.ListenLoopback()
 	if err != nil {
 		t.Fatalf("listen for %s: %v", proxy, err)
 	}
@@ -61,6 +113,12 @@ func (p *proxy) serve(accept func(client net.Conn)) {
 }
 
 func (p *proxy) forward(client net.Conn, toClient func(client, server net.Conn)) {
+	p.forwardBoth(client, func(client, server net.Conn) {
+		_, _ = io.Copy(server, client)
+	}, toClient)
+}
+
+func (p *proxy) forwardBoth(client net.Conn, toServer, toClient func(client, server net.Conn)) {
 	server, err := net.Dial("tcp", p.upstream)
 	if err != nil {
 		_ = client.Close()
@@ -72,7 +130,7 @@ func (p *proxy) forward(client net.Conn, toClient func(client, server net.Conn))
 	p.wg.Add(2)
 	go func() {
 		defer p.wg.Done()
-		_, _ = io.Copy(server, client)
+		toServer(client, server)
 		p.untrack(client, server)
 	}()
 	go func() {
@@ -116,4 +174,35 @@ func (p *proxy) close() {
 	clear(p.conns)
 	p.mu.Unlock()
 	p.wg.Wait()
+}
+
+type chunk struct {
+	data []byte
+	due  time.Time
+}
+
+func (p *proxy) relayDelayed(client, server net.Conn, delay time.Duration) {
+	chunks := make(chan chunk, 64)
+	go func() {
+		defer close(chunks)
+		buffer := make([]byte, 64<<10)
+		for {
+			n, err := client.Read(buffer)
+			if n > 0 {
+				chunks <- chunk{data: bytes.Clone(buffer[:n]), due: time.Now().Add(delay)}
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+	for next := range chunks {
+		time.Sleep(time.Until(next.due))
+		if _, err := server.Write(next.data); err != nil {
+			p.untrack(client, server)
+			for range chunks {
+			}
+			return
+		}
+	}
 }

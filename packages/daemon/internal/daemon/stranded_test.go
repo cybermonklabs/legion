@@ -395,16 +395,15 @@ func TestABootServesHealthzWhileTheStrandedReportStoreReadWaits(t *testing.T) {
 	})
 
 	base := "http://127.0.0.1:" + strconv.Itoa(cfg.Port)
-	for !answersHealthz(base) {
+	if !testwait.Holds(time.Until(deadline), testwait.Poll, func() bool {
 		select {
 		case <-exited:
 			t.Fatalf("the daemon exited before /healthz answered: %v", runErr)
 		default:
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("/healthz did not answer while the stranded report read waited on the store")
-		}
-		time.Sleep(20 * time.Millisecond)
+		return answersHealthz(base)
+	}) {
+		t.Fatalf("/healthz did not answer while the stranded report read waited on the store")
 	}
 	if err := lock.Rollback(ctx); err != nil {
 		t.Fatalf("release the report lock: %v", err)

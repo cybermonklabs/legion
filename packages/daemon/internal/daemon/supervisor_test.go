@@ -181,6 +181,7 @@ type relaunchingStore struct {
 	currentHash []byte
 	current     supervise.Claim
 	supervisetest.Holds
+	supervisetest.AnsweredMarks
 	retirementMark int64
 }
 

@@ -1,0 +1,304 @@
+package e2e
+
+import (
+	"bytes"
+	binenc "encoding/binary"
+	"fmt"
+	"io"
+	"net"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/testport"
+
+	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/toolwrap"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+)
+
+func TestASignalDuringListenerStartupExitsCleanly(t *testing.T) {
+	forEachMode(t, func(t *testing.T, m mode) {
+		for _, role := range []string{"gateway", "driver"} {
+			t.Run(role, func(t *testing.T) {
+				r := newRig(t, m)
+				n, command := int32(1), role
+				if m == together {
+					command = "run"
+					if role == "driver" {
+						n++
+					}
+				}
+				dsn, blocked := holdListenerStartup(t, r.dsn, n)
+				r.proxyDSNFile = r.file("held-listener-dsn", dsn+"\n")
+				if command == "gateway" {
+					r.dsnFile = r.proxyDSNFile
+				}
+				p := r.spawn(command)
+				testwait.ReceiveWithin(t, 30*time.Second, "the listener's startup packet", "the proxy must intercept the Postgres subscription", blocked)
+				if m == together && role == "driver" {
+					r.waitListening(p, r.gatewayAddr)
+				}
+				if err := p.cmd.Process.Signal(syscall.SIGTERM); err != nil {
+					t.Fatal(err)
+				}
+				testwait.ReceiveWithin(t, 10*time.Second, "process exit", "SIGTERM must stop the blocked listener startup", p.exited)
+				if p.err != nil {
+					t.Fatalf("%s exited with %v on SIGTERM during listener startup:\n%s", p.role, p.err, tail(p.log))
+				}
+				if output := tail(p.log); strings.Contains(output, "legion-harness "+command+":") {
+					t.Fatalf("%s printed a command error on SIGTERM:\n%s", p.role, output)
+				}
+			})
+		}
+	})
+}
+
+func holdListenerStartup(t *testing.T, dsn string, nth int32) (string, <-chan struct{}) {
+	t.Helper()
+	u, err := url.Parse(dsn)
+	if err != nil {
+		t.Fatal("invalid test database URL")
+	}
+	upstream := u.Host
+	listener, err := testport.ListenLoopback()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	u.Host = listener.Addr().String()
+	params := u.Query()
+	params.Set("sslmode", "disable")
+	u.RawQuery = params.Encode()
+	blocked := make(chan struct{})
+	var seen atomic.Int32
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer conn.Close()
+				var size [4]byte
+				if _, err := io.ReadFull(conn, size[:]); err != nil {
+					return
+				}
+				n := binenc.BigEndian.Uint32(size[:])
+				if n < 8 || n > 10000 {
+					return
+				}
+				startup := make([]byte, n)
+				copy(startup, size[:])
+				if _, err := io.ReadFull(conn, startup[4:]); err != nil {
+					return
+				}
+				if bytes.Contains(startup, []byte("\x00application_name\x00legion-harness listen\x00")) && seen.Add(1) == nth {
+					close(blocked)
+					_, _ = io.Copy(io.Discard, conn)
+					return
+				}
+				server, err := net.DialTimeout("tcp", upstream, time.Second)
+				if err != nil {
+					return
+				}
+				defer server.Close()
+				if _, err := server.Write(startup); err != nil {
+					return
+				}
+				go func() {
+					_, _ = io.Copy(server, conn)
+					_ = server.Close()
+				}()
+				_, _ = io.Copy(conn, server)
+			}()
+		}
+	}()
+	return u.String(), blocked
+}
+
+const smokePrompt = "Run the bash command `echo legion-smoke-$((6*7))`, then tell me exactly what it printed."
+
+func TestASmokeTurnAgainstTheModelGateway(t *testing.T) {
+	r := newRig(t, together)
+	callID := smokeTurn(t, r, 30*time.Second)
+	requests := r.model.requests(t)
+	if len(requests) != 2 {
+		t.Fatalf("the gateway got %d requests; want two", len(requests))
+	}
+	if requests[0].Rule != "smoke-turn" || requests[1].Rule != "smoke-turn" {
+		t.Fatalf("the gateway matched rules %q and %q; want smoke-turn twice", requests[0].Rule, requests[1].Rule)
+	}
+	if results := requests[0].toolResults(); len(results) != 0 {
+		t.Fatalf("the first gateway request already has tool results: %+v", results)
+	}
+	results := requests[1].toolResults()
+	if len(results) != 1 || results[0].call != callID || results[0].isError || strings.TrimSpace(results[0].text) != "legion-smoke-42" {
+		t.Fatalf("the second gateway request sent %+v; want the successful output legion-smoke-42 of bash call %s", results, callID)
+	}
+}
+
+func smokeTurn(t *testing.T, r *rig, limit time.Duration) string {
+	t.Helper()
+	r.startAll()
+	c := r.dial()
+	sid := r.session(c)
+	end := c.prompt(sid, smokePrompt, "").wait(t, limit)
+	evs := r.events(sid)
+	var replies []string
+	for _, ev := range ofKind(evs, event.KindModelReply) {
+		reply := decode[event.ModelReply](t, ev)
+		replies = append(replies, text(reply.Items))
+		t.Logf("model_reply seq %d: model %s, api %s, finish %s, usage %+v", ev.Seq, reply.Model, reply.API, reply.Finish, reply.Usage)
+	}
+	var bashCall string
+	for _, ev := range ofKind(evs, event.KindToolPlanned) {
+		plan := decode[event.ToolPlanned](t, ev)
+		_, res, ok := resultOf(t, evs, plan.CallID)
+		t.Logf("%s %s: %s %q", plan.Name, plan.Args, res.Status, resultText(res))
+		if ok && plan.Name == "bash" && strings.Contains(resultText(res), "legion-smoke-42") {
+			bashCall = plan.CallID
+		}
+	}
+	t.Logf("the turn ended %+v; the model said: %q", end, replies)
+	if end.Code != string(event.CodeDone) || bashCall == "" || !strings.Contains(strings.Join(replies, "\n"), "legion-smoke-42") {
+		t.Fatalf("the smoke turn ended %s, ran bash with the expected output: %v; want done, the command run, and its output reported", end.Code, bashCall != "")
+	}
+	return bashCall
+}
+
+func text(items []event.Item) string {
+	var parts []string
+	for _, item := range items {
+		for _, p := range item.Content {
+			if p.Text != "" {
+				parts = append(parts, p.Text)
+			}
+		}
+	}
+	return strings.Join(parts, "")
+}
+
+func TestOneBinaryDefaultAndSplit(t *testing.T) {
+	forEachMode(t, func(t *testing.T, m mode) {
+		r := newRig(t, m)
+		var gateway, driver, executor *proc
+		if m == together {
+			gateway = r.start("run")
+			driver, executor = gateway, gateway
+		} else {
+			models, err := os.ReadFile(r.modelsFile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			config := r.file("topology.yaml", fmt.Sprintf(`harness:
+  models:
+    %s
+  agents_dir: %q
+  record_dir: %q
+  output_dir: %q
+  toolwrap: %q
+  executor:
+    workdir: %q
+`, strings.ReplaceAll(strings.TrimSuffix(string(models), "\n"), "\n", "\n    "),
+				r.agentsDir, r.recordDir, r.outputDir, binary(t, "legion-toolwrap"), r.workDir))
+			executor = r.spawnCommand("executor", r.workDir, append(r.args("executor"), "--config", config))
+			driver = r.spawnCommand("driver", r.workDir, append(r.args("driver"), "--config", config))
+			gateway = r.spawnCommand("gateway", r.workDir, append(r.args("gateway"), "--config", config))
+			r.waitListening(gateway, r.gatewayAddr)
+			testwait.Eventually(t, "the standalone executor or an active in-process executor", func() bool {
+				_, err := r.log.ResolveExecutor(r.ctx, executorID)
+				return err == nil || auditProcessFiles(t, gateway.pid())[filepath.Join(r.recordDir, ".lock")]
+			})
+		}
+		c := r.dial()
+		sid := r.session(c)
+		turn := c.prompt(sid, "audit-transfer", "")
+		start := r.waitEvent(sid, "the topology test's tool to start", event.KindToolStarted, nil)
+		call := decode[event.ToolStarted](t, start).CallID
+		rec := testwait.Until(t, "the topology test's tool to be running", func() (toolwrap.Record, bool) {
+			got, ok := r.record(sid, call)
+			return got, ok && got.State == toolwrap.StateRunning
+		})
+		toolParent, _ := auditProcessRelation(t, rec.Supervisor)
+		holder := r.auditHead(sid).LeaseOwner
+		same := auditOwnsListener(t, gateway.pid(), r.gatewayAddr) &&
+			strings.HasSuffix(holder, fmt.Sprintf("-%d", gateway.pid())) && toolParent == gateway.pid()
+		if m == together && !same {
+			t.Fatalf("the default run used more than one process: gateway command pid %d, lease holder %q, executor pid %d", gateway.pid(), holder, toolParent)
+		}
+		if m == apart {
+			if same {
+				t.Fatal("the split commands ran in one process")
+			}
+			if !auditOwnsListener(t, gateway.pid(), r.gatewayAddr) ||
+				!strings.HasSuffix(holder, fmt.Sprintf("-%d", driver.pid())) ||
+				toolParent != executor.pid() || !auditOwnsListener(t, executor.pid(), r.executorAddr) {
+				t.Fatalf("split roles do not match the three processes: gateway %d, driver %d (lease %q), executor %d (tool supervisor parent %d)",
+					gateway.pid(), driver.pid(), holder, executor.pid(), toolParent)
+			}
+		}
+		r.file("work/audit-transfer-go", "")
+		if end := turn.wait(t, 10*time.Second); end.Code != string(event.CodeDone) {
+			t.Fatalf("turn in %s topology ended %s, want done", m, end.Code)
+		}
+	})
+}
+
+func auditOwnsListener(t *testing.T, pid int, addr string) bool {
+	t.Helper()
+	_, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, err := strconv.Atoi(port)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := fmt.Sprintf("/proc/%d", pid)
+	sockets := auditProcessFiles(t, pid)
+	hexPort := fmt.Sprintf(":%04X", n)
+	for _, table := range []string{"tcp", "tcp6"} {
+		data, err := os.ReadFile(filepath.Join(base, "net", table))
+		if os.IsNotExist(err) && table == "tcp6" {
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, line := range strings.Split(string(data), "\n") {
+			f := strings.Fields(line)
+			if len(f) > 9 && strings.HasSuffix(f[1], hexPort) && f[3] == "0A" && sockets["socket:["+f[9]+"]"] {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func auditProcessFiles(t *testing.T, pid int) map[string]bool {
+	t.Helper()
+	dir := fmt.Sprintf("/proc/%d/fd", pid)
+	fds, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	paths := make(map[string]bool, len(fds))
+	for _, fd := range fds {
+		path, err := os.Readlink(filepath.Join(dir, fd.Name()))
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		paths[path] = true
+	}
+	return paths
+}

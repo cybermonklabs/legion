@@ -24,6 +24,7 @@ go_test(
         "//packages/envoy/internal/cipher/answer",
         "//packages/envoy/internal/cipher/placeholder",
         "//packages/envoy/internal/logging",
+        "//packages/envoy/internal/testwait",
         "//packages/envoy/logtest",
     ],
 )

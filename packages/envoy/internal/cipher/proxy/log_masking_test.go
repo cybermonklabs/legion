@@ -425,13 +425,12 @@ func noLineABoundServicesBytesReachHoldsAValueOrPlaceholder(t *testing.T) {
 		if !endsInBytes[path] {
 			continue
 		}
-		select {
-		case closed := <-unsolicitedClosed:
-			if closed != path {
-				t.Fatalf("the connection the proxy's transport closed after the answer to %s ended in bytes after it is the one whose last answer was to %s (standard logger: %q)", path, closed, stdlog.String())
-			}
-		case <-time.After(2 * time.Minute):
+		closed, heard := testwait.Received(t, unsolicitedClosed)
+		if !heard {
 			t.Fatalf("the proxy's transport did not close the connection whose answer to %s ended in bytes after it (standard logger: %q)", path, stdlog.String())
+		}
+		if closed != path {
+			t.Fatalf("the connection the proxy's transport closed after the answer to %s ended in bytes after it is the one whose last answer was to %s (standard logger: %q)", path, closed, stdlog.String())
 		}
 	}
 

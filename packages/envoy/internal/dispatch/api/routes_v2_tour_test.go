@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"maps"
 	"mime"
 	"net/http"
@@ -34,11 +35,20 @@ type tourStep struct {
 	Pattern           string
 	Name              string
 	Setup             func(t *testing.T, tour *routeTour) tourRequest
+	SetupIsolated     func(t *testing.T) (*routeTour, tourRequest)
 	Status            int
 	Missing           []tourMissing
 	NoCredential      apicode.Code
 	ReplayMoves       []string
 	RefusesUndeclared bool
+}
+
+func (step tourStep) setup(t *testing.T, tour *routeTour) (*routeTour, tourRequest) {
+	t.Helper()
+	if step.SetupIsolated != nil {
+		return step.SetupIsolated(t)
+	}
+	return tour, step.Setup(t, tour)
 }
 
 type tourRequest struct {
@@ -67,6 +77,7 @@ type tourCaller struct {
 	Login  string
 	Token  string
 	Broker *brokerCaller
+	Cookie *http.Cookie
 }
 
 func tourPerson(login string) tourCaller { return tourCaller{Login: login} }
@@ -141,7 +152,7 @@ func TestV2RouteTour(t *testing.T) {
 		for _, step := range steps {
 			t.Run(step.name(), func(t *testing.T) {
 				route := tour.stepRoute(t, step)
-				request := step.Setup(t, tour)
+				tour, request := step.setup(t, tour)
 				response := tour.send(t, route, request, "")
 				if response.Code != step.Status {
 					t.Fatalf("answered %d %s, want %d", response.Code, response.Body.String(), step.Status)
@@ -158,7 +169,7 @@ func TestV2RouteTour(t *testing.T) {
 		for _, step := range steps {
 			t.Run(step.name(), func(t *testing.T) {
 				route := tour.stepRoute(t, step)
-				request := step.Setup(t, tour)
+				tour, request := step.setup(t, tour)
 				write := route.Method != http.MethodGet
 				request.Query = withQueryValue(request.Query, "zz_undeclared", "1")
 				sending := tour.request(t, route, request, "")
@@ -203,7 +214,7 @@ func TestV2RouteTour(t *testing.T) {
 			}
 			t.Run(step.name(), func(t *testing.T) {
 				route := tour.stepRoute(t, step)
-				request := step.Setup(t, tour)
+				tour, request := step.setup(t, tour)
 				body := request.Body
 				if body == nil {
 					body = map[string]any{}
@@ -241,7 +252,7 @@ func TestV2RouteTour(t *testing.T) {
 					if !slices.Contains(patternWildcards(route.Pattern), missing.Param) {
 						t.Fatalf("names {%s}, which is no wildcard of %s", missing.Param, route.Pattern)
 					}
-					request := step.Setup(t, tour)
+					tour, request := step.setup(t, tour)
 					if keepsItsAnswer(route, request, missing.Param) {
 						t.Fatalf("names {%s} of %s, which names no object Dispatch stores: it keeps today's answer (ruling A)",
 							missing.Param, route.Pattern)
@@ -281,7 +292,7 @@ func TestV2RouteTour(t *testing.T) {
 			}
 			t.Run(step.name(), func(t *testing.T) {
 				route := tour.stepRoute(t, step)
-				request := step.Setup(t, tour)
+				tour, request := step.setup(t, tour)
 				request.As = tourCaller{}
 				response := tour.send(t, route, request, "")
 				want := cmp.Or(step.NoCredential, apicode.NoIdentity)
@@ -302,7 +313,7 @@ func TestV2RouteTour(t *testing.T) {
 				continue
 			}
 			t.Run(step.name(), func(t *testing.T) {
-				request := step.Setup(t, tour)
+				tour, request := step.setup(t, tour)
 				key := uuid.NewString()
 				first := tour.send(t, route, request, key)
 				if first.Code != step.Status {
@@ -331,6 +342,10 @@ func TestV2RouteTour(t *testing.T) {
 		}
 	})
 
+	t.Run("command-sign-in-replays", func(t *testing.T) {
+		t.Parallel()
+		testCommandSignInReplays(t)
+	})
 	t.Run("conditional-reads", func(t *testing.T) {
 		t.Parallel()
 		tour := newRouteTour(t)
@@ -342,7 +357,7 @@ func TestV2RouteTour(t *testing.T) {
 			}
 			t.Run(step.name(), func(t *testing.T) {
 				route := tour.stepRoute(t, step)
-				request := step.Setup(t, tour)
+				tour, request := step.setup(t, tour)
 				awaitBackgroundWrites(t, tour.served)
 				read := func(gzip bool, ifNoneMatch string) *httptest.ResponseRecorder {
 					sending := tour.request(t, route, request, "")
@@ -402,11 +417,10 @@ func (tour *routeTour) request(t *testing.T, route apiRoute, request tourRequest
 	if len(request.Query) > 0 {
 		target += "?" + request.Query.Encode()
 	}
-	var body *bytes.Buffer
+	var body io.Reader
 	contentType := "application/json"
 	switch sent := request.Body.(type) {
 	case nil:
-		body = &bytes.Buffer{}
 	case tourUpload:
 		upload, uploadType, err := apitest.MultipartUpload(sent.Fields, sent.Filename, sent.ContentType, sent.Content)
 		if err != nil {
@@ -429,6 +443,9 @@ func (tour *routeTour) request(t *testing.T, route apiRoute, request tourRequest
 	}
 	if request.As.Login != "" {
 		sending.Header.Set("X-Dispatch-User", request.As.Login)
+	}
+	if request.As.Cookie != nil {
+		sending.AddCookie(request.As.Cookie)
 	}
 	switch {
 	case request.As.Token != "" && request.As.Broker != nil:

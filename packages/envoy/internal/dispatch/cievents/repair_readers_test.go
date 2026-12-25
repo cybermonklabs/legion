@@ -228,7 +228,7 @@ func listedSuiteRun(id int) string {
 	return fmt.Sprintf(`{"id":%d,  "name" : "job-%d", "status":"completed"}`, id, id)
 }
 
-func suiteRunsPages(t *testing.T, total int, count, pageStatus func(page int) int) http.HandlerFunc {
+func suiteRunsPages(t *testing.T, total, pages int, count, pageStatus func(page int) int) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		page, err := strconv.Atoi(r.URL.Query().Get("page"))
 		if err != nil {
@@ -239,9 +239,16 @@ func suiteRunsPages(t *testing.T, total int, count, pageStatus func(page int) in
 			fmt.Fprint(w, `{"message":"Server Error"}`)
 			return
 		}
+		first := 1
+		for before := 1; before < page; before++ {
+			first += count(before)
+		}
 		runs := make([]string, count(page))
 		for i := range runs {
-			runs[i] = listedSuiteRun((page-1)*100 + i + 1)
+			runs[i] = listedSuiteRun(first + i)
+		}
+		if page < pages {
+			githubtest.LinkNextPage(w, r, page+1)
 		}
 		fmt.Fprintf(w, `{"total_count":%d,"check_runs":[%s]}`, total, strings.Join(runs, ","))
 	}
@@ -272,7 +279,7 @@ func checkSuiteRunsListing(t *testing.T, rig *readerRig, answers []lanerepair.An
 		t.Fatalf("the listing sent %d requests, want %d pages", len(sent), pages)
 	}
 	for i, request := range sent {
-		query := "filter=latest&per_page=100&page=" + strconv.Itoa(i+1)
+		query := "filter=latest&page=" + strconv.Itoa(i+1) + "&per_page=100"
 		if request.method != http.MethodGet || request.path != "/repos/octo-org/octo-repo/check-suites/9001/check-runs" || request.query != query {
 			t.Fatalf("request %d = %s %s?%s, want GET /repos/octo-org/octo-repo/check-suites/9001/check-runs?%s", i, request.method, request.path, request.query, query)
 		}
@@ -282,10 +289,10 @@ func checkSuiteRunsListing(t *testing.T, rig *readerRig, answers []lanerepair.An
 func fullSuiteRunsPages(int) int   { return 100 }
 func noSuiteRunsPageFails(int) int { return 0 }
 
-// A suite's runs are listed with filter=latest, 100 to a page, up to the pages page 1's
-// total_count needs: 250 runs are three pages and 250 answers.
-func TestTheSuiteRunsListingReadsThePagesItsCountNeeds(t *testing.T) {
-	rig := newReaderRig(t, suiteRunsPages(t, 250, func(page int) int { return min(100, 250-(page-1)*100) }, noSuiteRunsPageFails))
+// A suite's runs are listed with filter=latest, 100 to a page, over the pages each page's Link
+// names: three linked pages of 250 runs are 250 answers, though page 1's total_count says 100.
+func TestTheSuiteRunsListingReadsThePagesItsLinksName(t *testing.T) {
+	rig := newReaderRig(t, suiteRunsPages(t, 100, 3, func(page int) int { return min(100, 250-(page-1)*100) }, noSuiteRunsPageFails))
 	answers := listSuiteRuns(t, rig)
 	checkSuiteRunsListing(t, rig, answers, 250, 3)
 	if len(answers) != 250 {
@@ -304,7 +311,7 @@ func TestAListingPageGitHubFailsEndsTheListingWithTheSuitesStatus(t *testing.T) 
 		{"first page 404", 1, http.StatusNotFound},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			rig := newReaderRig(t, suiteRunsPages(t, 250, fullSuiteRunsPages, func(page int) int {
+			rig := newReaderRig(t, suiteRunsPages(t, 250, 3, fullSuiteRunsPages, func(page int) int {
 				if page == row.failed {
 					return row.status
 				}
@@ -321,20 +328,29 @@ func TestAListingPageGitHubFailsEndsTheListingWithTheSuitesStatus(t *testing.T) 
 	}
 }
 
-// A page shorter than 100 is the listing's last, whatever total_count said; a total_count of 0
-// reads one page and answers the suite's read, 200 with no body, so the read is recorded; and a
-// listing reads at most 30 pages.
-func TestTheSuiteRunsListingStopsAtAShortPageAndAtThirtyPages(t *testing.T) {
-	t.Run("short page", func(t *testing.T) {
-		rig := newReaderRig(t, suiteRunsPages(t, 250, func(page int) int { return map[int]int{1: 100, 2: 60}[page] }, noSuiteRunsPageFails))
+// A page shorter than 100 whose Link names a next page is read past; a full page whose Link names
+// none is the listing's last, whatever total_count said; a total_count of 0 reads one page and
+// answers the suite's read, 200 with no body, so the read is recorded; and a listing reads at most
+// 30 pages.
+func TestTheSuiteRunsListingReadsPastAShortPageAndStopsAtThirtyPages(t *testing.T) {
+	t.Run("short page with a next page", func(t *testing.T) {
+		rig := newReaderRig(t, suiteRunsPages(t, 160, 3, func(page int) int { return map[int]int{1: 100, 2: 60, 3: 40}[page] }, noSuiteRunsPageFails))
 		answers := listSuiteRuns(t, rig)
-		checkSuiteRunsListing(t, rig, answers, 160, 2)
-		if len(answers) != 160 {
-			t.Fatalf("the listing answered %d answers, want 160", len(answers))
+		checkSuiteRunsListing(t, rig, answers, 200, 3)
+		if len(answers) != 200 {
+			t.Fatalf("the listing answered %d answers, want 200", len(answers))
+		}
+	})
+	t.Run("full page with no next page", func(t *testing.T) {
+		rig := newReaderRig(t, suiteRunsPages(t, 250, 1, fullSuiteRunsPages, noSuiteRunsPageFails))
+		answers := listSuiteRuns(t, rig)
+		checkSuiteRunsListing(t, rig, answers, 100, 1)
+		if len(answers) != 100 {
+			t.Fatalf("the listing answered %d answers, want 100", len(answers))
 		}
 	})
 	t.Run("count 0", func(t *testing.T) {
-		rig := newReaderRig(t, suiteRunsPages(t, 0, func(int) int { return 0 }, noSuiteRunsPageFails))
+		rig := newReaderRig(t, suiteRunsPages(t, 0, 1, func(int) int { return 0 }, noSuiteRunsPageFails))
 		answers := listSuiteRuns(t, rig)
 		checkSuiteRunsListing(t, rig, answers, 0, 1)
 		want := []lanerepair.Answer{{Kind: contracts.GithubCheckSuite, ID: 9001, Status: http.StatusOK, Phase: contracts.RepairPhaseObject}}
@@ -343,7 +359,7 @@ func TestTheSuiteRunsListingStopsAtAShortPageAndAtThirtyPages(t *testing.T) {
 		}
 	})
 	t.Run("thirty pages", func(t *testing.T) {
-		rig := newReaderRig(t, suiteRunsPages(t, 5000, fullSuiteRunsPages, noSuiteRunsPageFails))
+		rig := newReaderRig(t, suiteRunsPages(t, 5000, 50, fullSuiteRunsPages, noSuiteRunsPageFails))
 		answers := listSuiteRuns(t, rig)
 		checkSuiteRunsListing(t, rig, answers, 3000, 30)
 		if len(answers) != 3000 {

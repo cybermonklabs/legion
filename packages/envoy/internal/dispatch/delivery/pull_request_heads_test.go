@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func (in *Intake) recordPullRequestHead(ctx context.Context, payload map[string]string, number int) ([]string, error) {
@@ -2159,7 +2160,7 @@ func withoutBranchCommits(t *testing.T, ctx context.Context, pool *store.Pool) (
 		if _, err := pool.Exec(ctx, "delete from schema_migrations where version = $1::bigint", branchCommitsMigration); err != nil {
 			t.Fatalf("forget the migration of branch_commits: %v", err)
 		}
-		if err := (&store.Store{Pool: pool}).Migrate(ctx); err != nil {
+		if err := storetest.WithTestDeadline(t, &store.Store{Pool: pool}).Migrate(ctx); err != nil {
 			t.Fatalf("put branch_commits back: %v", err)
 		}
 	}

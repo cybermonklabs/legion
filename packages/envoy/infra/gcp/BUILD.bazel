@@ -309,6 +309,8 @@ go_test_part(
     args = [
         "-test.run",
         anchored([_ROUTE_CHECK_PEERS]),
+        "-test.parallel",
+        "8",
     ],
     shared_inner = True,
     tools = ["clustered_hub"],
@@ -321,6 +323,8 @@ go_test_part(
     args = [
         "-test.run",
         anchored([_ROUTE_CHECK_LOGS]),
+        "-test.parallel",
+        "8",
     ],
     shared = True,
     tools = ["clustered_hub"],
@@ -333,6 +337,8 @@ go_test_part(
     args = [
         "-test.run",
         anchored([_ROUTE_CHECK_CONNECTIONS]),
+        "-test.parallel",
+        "8",
     ],
     shared = True,
     tools = ["clustered_hub"],

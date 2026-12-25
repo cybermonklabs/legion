@@ -76,13 +76,14 @@ func backupStream(nc *nats.Conn, stream string) (streamBackup, error) {
 	if err := json.Unmarshal(reply.Data, &answer); err != nil || answer.Error != nil {
 		return streamBackup{}, fmt.Errorf("snapshot %s (STREAM.SNAPSHOT): %s", stream, reply.Data)
 	}
-	select {
-	case err := <-done:
-		if err != nil {
-			return streamBackup{}, err
-		}
-	case <-time.After(30 * time.Second):
-		return streamBackup{}, fmt.Errorf("the snapshot of %s did not end within 30s", stream)
+	// The helper has no t, so it waits through ReceiveInHelper, which answers an error naming the
+	// snapshot where the shared wait gives up, and each caller fails on it.
+	ended, err := testwait.ReceiveInHelper("backupStream", "the end of the snapshot of "+stream, done)
+	if err != nil {
+		return streamBackup{}, err
+	}
+	if ended != nil {
+		return streamBackup{}, ended
 	}
 	var state struct {
 		Msgs uint64 `json:"messages"`

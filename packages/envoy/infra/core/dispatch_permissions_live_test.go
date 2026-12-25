@@ -213,6 +213,7 @@ func dispatchDatabase(t *testing.T) string {
 		var err error
 		database, err = store.Open(t.Context(), databaseURL)
 		require.NoError(t, err)
+		storetest.WithTestDeadline(t, database)
 		defer database.Pool.Close()
 		require.NoError(t, database.Migrate(t.Context()))
 	}
