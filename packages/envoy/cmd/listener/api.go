@@ -1725,7 +1725,7 @@ func interestRowFor(sessions *session.SessionRegistry, item store.Interest) list
 	return row
 }
 
-func adminInterestsHandler(clk clock.Timeouts, registry *store.Registry, sessions *session.SessionRegistry, repositories *edgeRepositories, removed func(ctx context.Context, sessionID string) error, logger *logging.Logger, checkCounters productionCheckCounters, private *privateProjects, known *session.KnownSessions) http.HandlerFunc {
+func adminInterestsHandler(clk clock.Timeouts, registry *store.Registry, sessions *session.SessionRegistry, repositories *edgeRepositories, removed func(ctx context.Context, sessionID string, tookTopic bool) error, logger *logging.Logger, checkCounters productionCheckCounters, private *privateProjects, known *session.KnownSessions) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		sessionID := strings.TrimPrefix(r.URL.Path, "/v1/interests/")
 
@@ -1819,12 +1819,13 @@ func adminInterestsHandler(clk clock.Timeouts, registry *store.Registry, session
 			}
 			ctx, cancel := clock.WithShownTimeout(clk, r.Context(), listenerSendRequestBudget)
 			defer cancel()
-			if _, err := registry.Remove(ctx, sessionID, nil, store.RoleReleaseAuthority{Force: true}, sentSeries(checkCounters.RecordWrites, "term", "interest_admin_delete")); err != nil && !errors.Is(err, nats.ErrKeyNotFound) {
+			removal, err := registry.Remove(ctx, sessionID, nil, store.RoleReleaseAuthority{Force: true}, sentSeries(checkCounters.RecordWrites, "term", "interest_admin_delete"))
+			if err != nil && !errors.Is(err, nats.ErrKeyNotFound) {
 				writeStoreError(ctx, w, err, listenerwire.FaultStatus)
 				return
 			}
 			if removed != nil {
-				if err := removed(ctx, sessionID); err != nil {
+				if err := removed(ctx, sessionID, removal.TookTopic); err != nil {
 					writeStoreError(ctx, w, err, http.StatusServiceUnavailable)
 					return
 				}
@@ -3626,7 +3627,7 @@ func registerV1Routes(v1 *http.ServeMux, d *listenerDeps, machineID string, logg
 		// deleted the record, and the retry finds none: the store answers that as nothing
 		// removed and no error (store.Registry.Remove), so the retry answers 200 once its own
 		// filter update is answered; one that goes unanswered again is the same 503.
-		recordFollowedTopics(ctx, d, body.SessionID, sentSeries(d.checkCounters.RecordWrites, "term", "unsubscribe"), logger)
+		recordFollowedTopics(ctx, d, body.SessionID, sentSeries(d.checkCounters.RecordWrites, "term", "unsubscribe"), removal.TookTopic, logger)
 		err = d.consumers.refollow(ctx, d, body.SessionID)
 		if d.beforeUnsubscribeAnswer != nil {
 			d.beforeUnsubscribeAnswer(body.SessionID)
@@ -3651,8 +3652,8 @@ func registerV1Routes(v1 *http.ServeMux, d *listenerDeps, machineID string, logg
 	v1.HandleFunc("/v1/legion/agents/roles/", legionAgentRoleHandler(d))
 	v1.HandleFunc("/v1/legion/projects/", legionProjectHandler(d, logger))
 
-	v1.Handle("/v1/interests/", adminInterestsHandler(routesTimeouts{d}, d.registry, d.sessions, d.repositories, func(ctx context.Context, sessionID string) error {
-		recordFollowedTopics(ctx, d, sessionID, sentSeries(d.checkCounters.RecordWrites, "term", "interest_admin_delete"), logger)
+	v1.Handle("/v1/interests/", adminInterestsHandler(routesTimeouts{d}, d.registry, d.sessions, d.repositories, func(ctx context.Context, sessionID string, tookTopic bool) error {
+		recordFollowedTopics(ctx, d, sessionID, sentSeries(d.checkCounters.RecordWrites, "term", "interest_admin_delete"), tookTopic, logger)
 		return d.consumers.refollow(ctx, d, sessionID)
 	}, logger, d.checkCounters, d.privateProjects, d.known))
 	v1.Handle("/v1/sessions", sessionsHandler(d))

@@ -250,7 +250,7 @@ func runRecordCounterRows(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				recordFollowedTopics(testwait.Context(t), r.deps, id, nil, logging.NewWithWriter("test", io.Discard))
+				recordFollowedTopics(testwait.Context(t), r.deps, id, nil, false, logging.NewWithWriter("test", io.Discard))
 				kvchunktest.HeadLayout(t, r.interests, id)
 			}
 			if row.name == "role takeover chunked" || row.name == "takeover empties former row" {
@@ -397,7 +397,7 @@ func runAbsentRecordCounterRows(t *testing.T) {
 					if _, err := r.harness.registry.Remove(testwait.Context(t), id, nil, store.RoleReleaseAuthority{}, nil); err != nil {
 						t.Fatal(err)
 					}
-					recordFollowedTopics(testwait.Context(t), r.deps, id, nil, logging.NewWithWriter("test", io.Discard))
+					recordFollowedTopics(testwait.Context(t), r.deps, id, nil, false, logging.NewWithWriter("test", io.Discard))
 					if state == "absent" {
 						if err := r.interests.Purge(id); err != nil {
 							t.Fatal(err)
@@ -440,7 +440,7 @@ func runAbsentRecordCounterRows(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := r.known.RecordWithin(testwait.Context(t), session.KnownSession{SessionID: id, Title: entry.Title, Capabilities: entry.Capabilities}, entry, nil); err != nil {
+		if err := r.known.RecordWithin(testwait.Context(t), session.KnownSession{SessionID: id, Title: entry.Title, Capabilities: entry.Capabilities}, entry, false, nil); err != nil {
 			t.Fatal(err)
 		}
 		w := startCounterWindow(t, r)

@@ -2166,8 +2166,10 @@ chunks are gone, it writes the entry's title and capabilities and the row's topi
 principal, its recorded flag, the key thumbprint and the proof hash the record's head still holds,
 and writes no scope, since it cannot tell whether that entry is the head's registration, so the
 gate and the next registration's key read the kept fields, and the private-project rule holds the
-record, a public registration's included, as a private project's the reader does not name until
-the session's next full registration records its own scope.
+record, a public registration's included, as a private project's the reader does not name for as
+long as it has no scope: a full registration through a listener whose known-session bucket is
+open records its own scope, and a clean stop or a role claim records its registration's scope and
+clears the record's topics.
 Before a registration changes anything of the session (its entry, its consumer, its
 relay, a role claim it releases or renews), the listener reads the session's record from the
 bucket's leader, and where it names another principal, recorded, writes it again with no

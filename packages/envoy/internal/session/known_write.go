@@ -33,6 +33,7 @@ type knownWrite struct {
 	record       KnownSession
 	scope        *KnownScope
 	moveSeen     bool
+	removed      bool
 	seen         func(held, now int64) (int64, bool)
 }
 
@@ -94,7 +95,7 @@ func (w knownWrite) followed(held knownHeld, expired bool, now int64) (KnownSess
 		return next, true
 	}
 	if w.sameRegistration(true, w.registration.Projects, next) {
-		if w.currentCopyStoresEntryAndRow(held, now) {
+		if !w.removed && w.currentCopyStoresEntryAndRow(held, now) {
 			return KnownSession{}, false
 		}
 		next.Capabilities = slices.Clone(w.registration.Capabilities)
@@ -111,17 +112,24 @@ func (w knownWrite) followedTopics(held []string) []string {
 }
 
 func (w knownWrite) currentCopyStoresEntryAndRow(held knownHeld, now int64) bool {
-	if !held.current || now-held.record.LastSeen >= KnownSessionRefreshAge.Milliseconds() {
+	if !held.current {
 		return false
 	}
-	stored, written := held.record, held.record
+	written := held.copied
 	written.Title, written.Capabilities, written.Topics = w.registration.Title, w.registration.Capabilities, w.record.Topics
+	return storedWithinRefresh(held.copied, written, held.copiedUnknown, now)
+}
+
+func storedWithinRefresh(stored, written KnownSession, unknown map[string]json.RawMessage, now int64) bool {
+	if now-stored.LastSeen >= KnownSessionRefreshAge.Milliseconds() {
+		return false
+	}
 	stored.LastSeen, written.LastSeen = now, now
-	storedBytes, err := store.EncodeKeeping(stored, held.unknown)
+	storedBytes, err := store.EncodeKeeping(stored, unknown)
 	if err != nil {
 		return false
 	}
-	writtenBytes, err := store.EncodeKeeping(written, held.unknown)
+	writtenBytes, err := store.EncodeKeeping(written, unknown)
 	return err == nil && bytes.Equal(writtenBytes, storedBytes)
 }
 
@@ -153,15 +161,17 @@ func (w knownWrite) sameRegistration(scoped bool, projects []string, held KnownS
 }
 
 type knownHeld struct {
-	kv       bus.KeyValue
-	epoch    uint64
-	record   KnownSession
-	found    bool
-	damaged  bool
-	current  bool
-	unknown  map[string]json.RawMessage
-	layout   kvchunk.Layout
-	revision uint64
+	kv            bus.KeyValue
+	epoch         uint64
+	record        KnownSession
+	found         bool
+	damaged       bool
+	current       bool
+	copied        KnownSession
+	copiedUnknown map[string]json.RawMessage
+	unknown       map[string]json.RawMessage
+	layout        kvchunk.Layout
+	revision      uint64
 }
 
 var errKnownUndecodable = errors.New("decode it")
@@ -192,7 +202,8 @@ func readStored(ctx context.Context, held knownHeld, sessionID string, stored bu
 		if json.Unmarshal(stored.Value, &view) != nil {
 			return held, fmt.Errorf("%w: %w", errKnownUndecodable, err)
 		}
-		held.record, held.found, held.damaged, held.revision = view, true, true, stored.Revision
+		manifest, _ := kvchunk.ReadLayout(stored.Value)
+		held.record, held.found, held.damaged, held.layout, held.revision = view, true, true, manifest, stored.Revision
 		return held, fmt.Errorf("read it whole: %w", err)
 	case err != nil:
 		return held, fmt.Errorf("read it whole: %w", err)
@@ -240,7 +251,7 @@ func (s *KnownSessions) writeOverLeader(ctx context.Context, watcher *kvwatch.Wa
 		case w.kind == knownInterest && errors.Is(err, errKnownUndecodable):
 			return nil
 		case w.kind == knownInterest && errors.Is(err, kvchunk.ErrDamaged):
-			if current {
+			if current && held.layout.Chunked() && cached.stored().Generation == held.layout.Generation {
 				held.unknown = unknown
 			}
 		case err != nil && knownBucketGone(ctx, held.kv):
@@ -248,7 +259,7 @@ func (s *KnownSessions) writeOverLeader(ctx context.Context, watcher *kvwatch.Wa
 		case err != nil:
 			return fmt.Errorf("session: %s the known-session record of %s: %w", what, sessionID, err)
 		}
-		held.layout, held.current = cached.stored(), current
+		held.layout, held.current, held.copied, held.copiedUnknown = cached.stored(), current, cached.session(), unknown
 		written, attempted, err := s.write(ctx, watcher, sessionID, held, w, sent)
 		switch {
 		case errors.Is(err, ErrKnownSessionsUnavailable):

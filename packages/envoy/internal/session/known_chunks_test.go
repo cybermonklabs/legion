@@ -711,7 +711,7 @@ func TestAnInterestChangeReplacesARecordItCannotReadWholeWithTheEntrysRegistrati
 			row.store(t, conn, known)
 			left := topics[:len(topics)-1]
 			entry := SessionEntry{Title: "the entry's", Capabilities: []string{"steer"}, UpdatedAt: 1, CredentialAt: 1}
-			if err := known.RecordWithin(testwait.Context(t), KnownSession{SessionID: sessionID, Topics: left}, entry, nil); err != nil {
+			if err := known.RecordWithin(testwait.Context(t), KnownSession{SessionID: sessionID, Topics: left}, entry, false, nil); err != nil {
 				t.Fatalf("record the interest change: %v", err)
 			}
 			want := "the damaged record's"
@@ -754,7 +754,7 @@ func TestAnInterestChangeOverACachedRecordMissingAChunkEndsItsCountOnTheStoreTha
 					t.Fatalf("delete a chunk: %v", err)
 				}
 			}
-			if err := known.RecordWithin(testwait.Context(t), KnownSession{SessionID: sessionID, Topics: left}, registrationNaming(), nil); err != nil {
+			if err := known.RecordWithin(testwait.Context(t), KnownSession{SessionID: sessionID, Topics: left}, registrationNaming(), false, nil); err != nil {
 				t.Fatalf("record the interest change: %v", err)
 			}
 			if _, err := kv.Put(after, []byte(fmt.Sprintf(`{"session_id":%q,"last_seen":%d}`, after, stillNow()().UnixMilli()))); err != nil {
@@ -809,7 +809,7 @@ func TestAnInterestChangeOverADamagedRecordKeepsItsRegistrationKeyAndPrincipalAn
 					t.Fatalf("delete a chunk: %v", err)
 				}
 			}
-			if err := known.RecordWithin(ctx, KnownSession{SessionID: sessionID, Topics: left}, entry, nil); err != nil {
+			if err := known.RecordWithin(ctx, KnownSession{SessionID: sessionID, Topics: left}, entry, false, nil); err != nil {
 				t.Fatalf("record the interest change: %v", err)
 			}
 			t.Run("another key with no proof gets the stored key and hash and no proof", func(t *testing.T) {
@@ -843,8 +843,8 @@ func TestAnInterestChangeOverADamagedRecordKeepsItsRegistrationKeyAndPrincipalAn
 				if err != nil || !found {
 					t.Fatalf("Read after the interest change = %t, %v; want the record", found, err)
 				}
-				if record.ScopeRecorded() && !slices.Contains(record.ScopeProjects(), "PRIV") {
-					t.Errorf("the record written over the damaged PRIV one records the scope %v under %s, which a token without PRIV is shown", record.ScopeProjects(), principal)
+				if record.Scope != nil || record.ScopeRecorded() {
+					t.Errorf("the record written over the damaged PRIV one holds the scope %v, recorded %t under %s; want none", record.ScopeProjects(), record.ScopeRecorded(), principal)
 				}
 				if record.Title != entry.Title || !slices.Equal(record.Capabilities, entry.Capabilities) {
 					t.Errorf("the record written over the damaged one is titled %q with %v; want the entry's %q and %v", record.Title, record.Capabilities, entry.Title, entry.Capabilities)

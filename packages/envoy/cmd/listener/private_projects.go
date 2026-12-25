@@ -73,8 +73,9 @@ func dropRefusedStored(ctx context.Context, d *listenerDeps, hold *edgeTopicHold
 			privateProjectsUnknownRefusal().writeRegistration(w, r, refusals, refusedPrivateProjectsUnknown)
 		}
 	}
+	var removal store.InterestRemoval
 	if len(refused) > 0 {
-		removal, err := d.registry.Remove(ctx, sessionID, refused, store.RoleReleaseAuthority{}, sentSeries(d.checkCounters.RecordWrites, "term", "registration_refused"))
+		removal, err = d.registry.Remove(ctx, sessionID, refused, store.RoleReleaseAuthority{}, sentSeries(d.checkCounters.RecordWrites, "term", "registration_refused"))
 		if err != nil {
 			return unavailable("remove the stored topics of a private project", err)
 		}
@@ -84,7 +85,7 @@ func dropRefusedStored(ctx context.Context, d *listenerDeps, hold *edgeTopicHold
 	if err := d.consumers.refollowStrict(ctx, d, sessionID); err != nil {
 		return unavailable("set the consumer filter", err)
 	}
-	if err := writeFollowedTopics(ctx, d, sessionID, sentSeries(d.checkCounters.RecordWrites, "term", "registration_refused")); err != nil {
+	if err := writeFollowedTopics(ctx, d, sessionID, sentSeries(d.checkCounters.RecordWrites, "term", "registration_refused"), removal.TookTopic); err != nil {
 		return unavailable("write the known-session record's topics", err)
 	}
 	return nil

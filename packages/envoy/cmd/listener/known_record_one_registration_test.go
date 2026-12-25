@@ -471,7 +471,7 @@ func TestTheHandoverGateJudgesASessionWhoseDamagedRecordAnInterestChangeRewroteB
 				}
 			}
 			entry := session.SessionEntry{Title: "the replaced session's", Projects: []string{}, UpdatedAt: 1, CredentialAt: 1}
-			if err := known.RecordWithin(testwait.Context(t), session.KnownSession{SessionID: replaced, Topics: topics[:len(topics)-1]}, entry, nil); err != nil {
+			if err := known.RecordWithin(testwait.Context(t), session.KnownSession{SessionID: replaced, Topics: topics[:len(topics)-1]}, entry, false, nil); err != nil {
 				t.Fatalf("record the interest change: %v", err)
 			}
 			why, err := handoverRefusal(t.Context(), clocktest.Held(), request, known, replaced, claimant)
@@ -552,6 +552,9 @@ func TestAnInterestChangeOverADamagedPRIVRecordShowsATokenWithoutPRIVNoneOfItsTo
 			}
 			unsubscribe := fmt.Sprintf(`{"session_id":%q,"topics":[%q]}`, target, sharedRegistrationTopic)
 			requireStatus(t, rig.call(t, http.MethodPost, pub.token(rig, target), "/v1/interests/unsubscribe", unsubscribe), http.StatusOK, "the unsubscribe under PUB")
+			if record, found, err := rig.deps.known.Read(testwait.Context(t), target); row.damaged && (err != nil || !found || record.Scope != nil || record.ScopeRecorded()) {
+				t.Errorf("the record rewritten over the damaged head holds the scope %v, recorded %t (found %t, %v); want none, so the head read as damaged", record.ScopeProjects(), record.ScopeRecorded(), found, err)
+			}
 			deleteSessionEntry(t, rig, target)
 			requireNoneShown(t, rig, token, target, "the entry gone after the unsubscribe", []string{priv.topic})
 		})
@@ -570,8 +573,8 @@ func TestAPublicRecordRewrittenOverADamagedHeadIsHiddenUntilTheNextRegistrationR
 	requireStatus(t, rig.call(t, http.MethodPost, pub.token(rig, target), "/v1/interests/unsubscribe", unsubscribe), http.StatusOK, "the unsubscribe under PUB")
 	deleteSessionEntry(t, rig, target)
 	t.Run("the_rewritten_record_records_no_scope_so_a_token_naming_no_private_project_is_shown_none_of_it", func(t *testing.T) {
-		if record, found, err := rig.deps.known.Read(testwait.Context(t), target); err != nil || !found || record.ScopeRecorded() {
-			t.Errorf("the rewritten record reads scope %v, recorded %t (found %t, %v); want no scope recorded", record.ScopeProjects(), record.ScopeRecorded(), found, err)
+		if record, found, err := rig.deps.known.Read(testwait.Context(t), target); err != nil || !found || record.Scope != nil || record.ScopeRecorded() {
+			t.Errorf("the rewritten record reads scope %v, recorded %t (found %t, %v); want no scope at all", record.ScopeProjects(), record.ScopeRecorded(), found, err)
 		}
 		requireNoneShown(t, rig, token, target, "the rewritten record, its entry gone", []string{pub.title, pub.topic})
 	})
@@ -584,6 +587,64 @@ func TestAPublicRecordRewrittenOverADamagedHeadIsHiddenUntilTheNextRegistrationR
 		deleteSessionEntry(t, rig, target)
 		requireShown(t, rig, token, target, "the next registration's record, its entry gone", next.title)
 	})
+}
+
+func TestAnUnsubscribeThatTookATopicOffTheRowFencesARegistrationHeldBehindIt(t *testing.T) {
+	t.Parallel()
+	const kept, added = "notifications.team.two-removals-kept", "notifications.team.two-removals-added"
+	for _, second := range []bool{true, false} {
+		name := "a_second_unsubscribe_takes_the_held_registrations_topic_off_the_row_the_record_already_lacks_it_from"
+		if !second {
+			name = "control_no_second_unsubscribe"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			const target = "ses_two_partial_removals"
+			rig, _ := newSnapshotRig(t, false)
+			pub := oneRegistrations["PUB"]
+			requireStatus(t, pub.register(t, rig, target, kept), http.StatusOK, "the registration of "+kept)
+			heldRegistration := func(step string, topics ...string) (<-chan *httptest.ResponseRecorder, func()) {
+				t.Helper()
+				rig.harness.sessionClock.Advance(time.Minute + 13*time.Millisecond)
+				reached, release := holdRegistrationRecordWrite(t, rig, target)
+				answers := serveInBackground(rig.handler, brokerTokenRequest(t, rig.caller, http.MethodPost, subscribeRoute, pub.token(rig, target), pub.body(t, target, topics...)))
+				testwait.Receive(t, "the record write of "+step+" to be held", reached)
+				return answers, release
+			}
+			unsubscribe := func(topic string) {
+				t.Helper()
+				body := fmt.Sprintf(`{"session_id":%q,"topics":[%q]}`, target, topic)
+				requireStatus(t, rig.call(t, http.MethodPost, pub.token(rig, target), "/v1/interests/unsubscribe", body), http.StatusOK, "the unsubscribe of "+topic)
+			}
+
+			answers, release := heldRegistration("the registration adding "+added, kept, added)
+			unsubscribe(kept)
+			release()
+			if got := testwait.Receive(t, "the answer of the registration adding "+added, answers); got.Code != http.StatusServiceUnavailable {
+				t.Fatalf("the registration held behind the first unsubscribe answered %d %s; the row needs it fenced", got.Code, got.Body.String())
+			}
+
+			answers, release = heldRegistration("its retry", added)
+			if second {
+				unsubscribe(added)
+			}
+			release()
+			got := testwait.Receive(t, "the answer of the retry", answers)
+			record, found, err := rig.deps.known.Read(testwait.Context(t), target)
+			if err != nil || !found {
+				t.Fatalf("read the record of %s: %+v, %t, %v", target, record, found, err)
+			}
+			if !second {
+				if got.Code != http.StatusOK || !slices.Contains(record.Topics, added) {
+					t.Errorf("control: the retry with no unsubscribe behind it answered %d and the record holds %v; want 200 and %s", got.Code, record.Topics, added)
+				}
+				return
+			}
+			if got.Code != http.StatusServiceUnavailable || slices.Contains(record.Topics, added) {
+				t.Errorf("the retry held behind the unsubscribe of %s answered %d %s and the record holds %v; want it fenced and %s not landed", added, got.Code, got.Body.String(), record.Topics, added)
+			}
+		})
+	}
 }
 
 func TestAPublishCountsASessionThatHasAnInterestRowByThatRowAlone(t *testing.T) {

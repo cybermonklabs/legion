@@ -166,7 +166,7 @@ func TestARewriteOfAKnownSessionRecordKeepsANewerBuildsKeys(t *testing.T) {
 	newer = storeNewer("written by a newer build again")
 	storedAt := clock.Now().UnixMilli()
 	clock.set(clock.Now().Add(time.Second))
-	if err := known.RecordWithin(context.Background(), KnownSession{SessionID: sessionID}, registrationNaming(), nil); err != nil {
+	if err := known.RecordWithin(context.Background(), KnownSession{SessionID: sessionID}, registrationNaming(), false, nil); err != nil {
 		t.Fatalf("record: %v", err)
 	}
 	requireKept("RecordWithin", newer, storedAt)
@@ -185,11 +185,14 @@ func TestAnInterestChangeOverADamagedRecordKeepsTheNewerBuildsKeysTheStoreHoldsF
 	const field, value = "newer_build_field", `{"kept":["by","both"]}`
 	topics := kvchunktest.Topics("newer", 400)
 	for _, row := range []struct {
-		name    string
-		damaged bool
+		name       string
+		damaged    bool
+		generation bool
+		kept       bool
 	}{
-		{"a chunked record missing a chunk", true},
-		{"control: the chunked record whole", false},
+		{"a chunked record missing a chunk", true, false, true},
+		{"a chunked record missing a chunk, whose copy at its revision is of another chunk generation", true, true, false},
+		{"control: the chunked record whole", false, false, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -215,7 +218,24 @@ func TestAnInterestChangeOverADamagedRecordKeepsTheNewerBuildsKeysTheStoreHoldsF
 					t.Fatalf("delete a chunk: %v", err)
 				}
 			}
-			if err := known.RecordWithin(ctx, KnownSession{SessionID: sessionID, Topics: topics[:len(topics)-1]}, registrationNaming(), nil); err != nil {
+			if row.generation {
+				head, err := kv.Get(sessionID)
+				if err != nil {
+					t.Fatalf("read the head: %v", err)
+				}
+				held, _ := known.cached(sessionID)
+				layout := held.stored()
+				layout.Generation += "-another"
+				watcher := known.watch()
+				_, epoch := watcher.Handle()
+				known.mu.Lock()
+				outcome := known.records.Put(watcher, epoch, sessionID, newKnownRow(held.session(), layout), head.Revision())
+				known.mu.Unlock()
+				if outcome != kvwatch.Applied {
+					t.Fatalf("control: the copy took the other generation's row as %v; the case needs it applied at the head's revision", outcome)
+				}
+			}
+			if err := known.RecordWithin(ctx, KnownSession{SessionID: sessionID, Topics: topics[:len(topics)-1]}, registrationNaming(), false, nil); err != nil {
 				t.Fatalf("record the interest change: %v", err)
 			}
 			handle, _ := known.watch().Handle()
@@ -231,8 +251,8 @@ func TestAnInterestChangeOverADamagedRecordKeepsTheNewerBuildsKeysTheStoreHoldsF
 			if err := json.Unmarshal(whole, &fields); err != nil {
 				t.Fatalf("the record the interest change wrote is no JSON object: %v", err)
 			}
-			if got, ok := fields[field]; !ok || string(got) != value {
-				t.Errorf("the record the interest change wrote holds %s %s (present %t); want the newer build's %s", field, got, ok, value)
+			if got, ok := fields[field]; ok != row.kept || ok && string(got) != value {
+				t.Errorf("the record the interest change wrote holds %s %s (present %t); want it present %t, as the newer build's %s", field, got, ok, row.kept, value)
 			}
 		})
 	}
@@ -382,7 +402,7 @@ func TestNilKnownSessionsAnswersNothingAndPanicsNowhere(t *testing.T) {
 	known.MatchEach("notifications.team.deploy-squad", func(record KnownSession) {
 		t.Errorf("MatchEach on a nil store visited %#v", record)
 	})
-	if err := known.RecordWithin(context.Background(), KnownSession{SessionID: "ses_any"}, registrationNaming(), nil); err != nil {
+	if err := known.RecordWithin(context.Background(), KnownSession{SessionID: "ses_any"}, registrationNaming(), false, nil); err != nil {
 		t.Errorf("RecordWithin on a nil store = %v, want nil", err)
 	}
 	if err := known.TouchWithin(context.Background(), "ses_any", registrationNaming(), nil); err != nil {

@@ -1,7 +1,6 @@
 package session
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -556,19 +555,8 @@ func (s *KnownSessions) Get(sessionID string) (KnownSession, bool) {
 }
 
 func (s *KnownSessions) cached(sessionID string) (knownRow, bool) {
-	row, _, ok := s.cachedKeeping(sessionID)
+	row, _, _, ok := s.cachedAt(sessionID, 0)
 	return row, ok
-}
-
-func (s *KnownSessions) cachedKeeping(sessionID string) (knownRow, map[string]json.RawMessage, bool) {
-	cutoff := s.cutoff()
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	row, ok := s.records.Get(sessionID)
-	if !ok || row.LastSeen < cutoff {
-		return knownRow{}, nil, false
-	}
-	return row, s.unknown[sessionID], true
 }
 
 func (s *KnownSessions) cachedAt(sessionID string, epoch uint64) (knownRow, map[string]json.RawMessage, uint64, bool) {
@@ -600,12 +588,12 @@ func (s *KnownSessions) eachMatch(topic string, visit func(KnownSession)) {
 	})
 }
 
-func (s *KnownSessions) RecordWithin(ctx context.Context, record KnownSession, registration SessionEntry, sent kvchunk.Sent) error {
+func (s *KnownSessions) RecordWithin(ctx context.Context, record KnownSession, registration SessionEntry, removed bool, sent kvchunk.Sent) error {
 	watcher := s.watch()
 	if record.SessionID == "" || watcher == nil {
 		return nil
 	}
-	return s.writeOverLeader(ctx, watcher, record.SessionID, "record the interest change on", knownWrite{kind: knownInterest, registration: registration, read: true, record: record}, sent)
+	return s.writeOverLeader(ctx, watcher, record.SessionID, "record the interest change on", knownWrite{kind: knownInterest, registration: registration, read: true, record: record, removed: removed}, sent)
 }
 
 func (s *KnownSessions) recordRegistration(ctx context.Context, admission Admission, record KnownSession, sent kvchunk.Sent) error {
@@ -614,23 +602,11 @@ func (s *KnownSessions) recordRegistration(ctx context.Context, admission Admiss
 		return nil
 	}
 	now := s.now().UnixMilli()
-	held, unknown, holds := s.cachedKeeping(record.SessionID)
-	if holds && now-held.LastSeen < KnownSessionRefreshAge.Milliseconds() {
-		fresh, unchanged := record, held.session()
-		fresh.LastSeen, unchanged.LastSeen = now, now
-		buf, err := store.EncodeKeeping(fresh, unknown)
-		if err != nil {
-			return err
-		}
-		stored, err := store.EncodeKeeping(unchanged, unknown)
-		if err != nil {
-			return err
-		}
-		if bytes.Equal(buf, stored) && admission.Holds(record.scopeProjects(), record.KeyThumbprint) && s.leaderAt(ctx, watcher, record.SessionID, admission.revision) {
-			return nil
-		}
-	}
 	kv, epoch := watcher.Handle()
+	held, unknown, _, holds := s.cachedAt(record.SessionID, epoch)
+	if holds && storedWithinRefresh(held.session(), record, unknown, now) && admission.Holds(record.scopeProjects(), record.KeyThumbprint) && s.leaderAt(ctx, watcher, record.SessionID, admission.revision) {
+		return nil
+	}
 	at := knownHeld{kv: kv, epoch: epoch, record: held.session(), found: holds, unknown: unknown, layout: held.stored(), revision: admission.revision}
 	written, _, err := s.write(ctx, watcher, record.SessionID, at, knownWrite{kind: knownRegistration, record: record}, sent)
 	if err != nil {

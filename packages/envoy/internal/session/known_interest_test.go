@@ -12,7 +12,9 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/kvchunk/kvchunktest"
+	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -52,7 +54,7 @@ func TestAnInterestChangeWritesTheEntrysRegistrationWhereNoRecordIsAndOnlyTakesT
 			}
 			change := KnownSession{SessionID: sessionID, Title: "the interest change's", Capabilities: []string{"steer"}, Topics: []string{kept, added}}
 			entry := SessionEntry{Title: "the entry's", Capabilities: []string{"entry-cap"}, Projects: []string{"PUB"}, AdmissionToken: "admission-a", BrokerToken: true, UpdatedAt: 1, CredentialAt: 1}
-			if err := known.RecordWithin(testwait.Context(t), change, entry, nil); err != nil {
+			if err := known.RecordWithin(testwait.Context(t), change, entry, false, nil); err != nil {
 				t.Fatalf("record the interest change: %v", err)
 			}
 			got, found, err := known.Read(testwait.Context(t), sessionID)
@@ -114,7 +116,7 @@ func TestAnUnsubscribeWhileARegistrationsWriteIsHeldBringsNoRecordPastTheRetenti
 			if err != nil {
 				t.Fatalf("admit the later registration: %v", err)
 			}
-			if err := known.RecordWithin(ctx, KnownSession{SessionID: sessionID, Topics: []string{kept}}, registrationNaming("PUB"), nil); err != nil {
+			if err := known.RecordWithin(ctx, KnownSession{SessionID: sessionID, Topics: []string{kept}}, registrationNaming("PUB"), false, nil); err != nil {
 				t.Fatalf("record the unsubscribe: %v", err)
 			}
 			got, found, err := known.Read(ctx, sessionID)
@@ -173,7 +175,7 @@ func TestAnUnsubscribeOfATopicTheRecordLacksStillFencesARegistrationWriteHeldBeh
 			if err != nil {
 				t.Fatalf("admit the registration: %v", err)
 			}
-			if err := known.RecordWithin(ctx, KnownSession{SessionID: sessionID, Topics: []string{kept}}, registrationNaming("PUB"), nil); err != nil {
+			if err := known.RecordWithin(ctx, KnownSession{SessionID: sessionID, Topics: []string{kept}}, registrationNaming("PUB"), false, nil); err != nil {
 				t.Fatalf("record the unsubscribe of %s: %v", unsubscribed, err)
 			}
 			wantSeen := old.LastSeen
@@ -224,15 +226,15 @@ func TestAnInterestChangeOverADamagedRecordOfARegistrationWithNoCredentialRecord
 					t.Fatalf("delete a chunk: %v", err)
 				}
 			}
-			if err := known.RecordWithin(ctx, KnownSession{SessionID: sessionID, Topics: topics[:len(topics)-1]}, entry, nil); err != nil {
+			if err := known.RecordWithin(ctx, KnownSession{SessionID: sessionID, Topics: topics[:len(topics)-1]}, entry, false, nil); err != nil {
 				t.Fatalf("record the interest change: %v", err)
 			}
 			record, found, err := known.Read(ctx, sessionID)
 			if err != nil || !found {
 				t.Fatalf("Read after the interest change = %t, %v; want the record", found, err)
 			}
-			if len(record.ScopeProjects()) != 0 || row.damaged && record.ScopeRecorded() {
-				t.Errorf("the record holds the scope %v, recorded %t; want no project, and over the damaged record no scope recorded", record.ScopeProjects(), record.ScopeRecorded())
+			if len(record.ScopeProjects()) != 0 || row.damaged && (record.Scope != nil || record.ScopeRecorded()) {
+				t.Errorf("the record holds the scope %v, recorded %t; want no project, and over the damaged record no scope at all", record.ScopeProjects(), record.ScopeRecorded())
 			}
 			if !record.PrincipalRecorded || record.Principal != "" {
 				t.Errorf("the record names %q, recorded %t; want the registration's none, recorded", record.Principal, record.PrincipalRecorded)
@@ -265,6 +267,7 @@ const (
 	copyCurrent copyState = iota
 	copyLagging
 	copyCatchesUp
+	copyOther
 )
 
 func TestAnInterestChangeInsideTheRefreshAgeSkipsItsWriteOnlyForTheEntrysOwnRegistrationAndTopics(t *testing.T) {
@@ -287,6 +290,7 @@ func TestAnInterestChangeInsideTheRefreshAgeSkipsItsWriteOnlyForTheEntrysOwnRegi
 		{"the same registration, whose record a removal left with no topics and whose row is gone", title, aside, []string{}, nil, copyCurrent, true},
 		{"the same registration, which this store's copy holds at an earlier revision", title, aside, []string{kept}, []string{kept}, copyLagging, true},
 		{"the same registration, which this store's copy catches up to during the leader read", title, aside, []string{kept}, []string{kept}, copyCatchesUp, true},
+		{"the same registration, where this store's copy at the leader's revision holds another registration's record, as after a recreated bucket", title, aside, []string{kept}, []string{kept}, copyOther, true},
 		{"control: the same registration with the record's own topics", title, aside, []string{kept}, []string{kept}, copyCurrent, false},
 		{"control: the same registration, whose record holds no topics and whose row holds none", title, aside, []string{}, []string{}, copyCurrent, false},
 	} {
@@ -319,7 +323,7 @@ func TestAnInterestChangeInsideTheRefreshAgeSkipsItsWriteOnlyForTheEntrysOwnRegi
 				})
 			}
 			var hold *gate
-			if row.copy != copyCurrent {
+			if row.copy == copyLagging || row.copy == copyCatchesUp {
 				earlier := record
 				earlier.Topics = append(slices.Clone(row.stored), other)
 				put(earlier)
@@ -331,6 +335,18 @@ func TestAnInterestChangeInsideTheRefreshAgeSkipsItsWriteOnlyForTheEntrysOwnRegi
 				waitClosed(t, hold.reached, "the watcher to reach the record's write")
 			} else {
 				copied(record)
+			}
+			if row.copy == copyOther {
+				another := record
+				another.Title = "another registration's"
+				watcher := known.watch()
+				_, epoch := watcher.Handle()
+				known.mu.Lock()
+				outcome := known.records.Put(watcher, epoch, sessionID, newKnownRow(another, kvchunk.Layout{}), before)
+				known.mu.Unlock()
+				if outcome != kvwatch.Applied {
+					t.Fatalf("control: the copy took another registration's record as %v; the row needs it applied at the leader's revision", outcome)
+				}
 			}
 			admission, err := known.AdmitRegistration(ctx, sessionID, principal, nil, nil)
 			if err != nil {
@@ -344,7 +360,7 @@ func TestAnInterestChangeInsideTheRefreshAgeSkipsItsWriteOnlyForTheEntrysOwnRegi
 				reads.before.Store(&catchUp)
 			}
 			entry := SessionEntry{Title: row.title, Capabilities: append([]string{}, row.capabilities...), Projects: []string{"PUB"}, BrokerToken: true, UpdatedAt: clock.UnixMilli(), CredentialAt: clock.UnixMilli()}
-			if err := known.RecordWithin(ctx, KnownSession{SessionID: sessionID, Topics: row.topics}, entry, nil); err != nil {
+			if err := known.RecordWithin(ctx, KnownSession{SessionID: sessionID, Topics: row.topics}, entry, false, nil); err != nil {
 				t.Fatalf("record the unsubscribe of %s: %v", unsubscribed, err)
 			}
 			if !row.fenced {

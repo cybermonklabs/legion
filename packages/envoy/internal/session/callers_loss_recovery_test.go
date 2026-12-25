@@ -78,7 +78,7 @@ func TestEverySessionBucketCallLostWithItsConnectionIsRecoveredByItsNextCaller(t
 					t.Fatal(err)
 				}
 				record.Topics = []string{"notifications.next"}
-				call := func() error { return known.RecordWithin(r.ctx, record, registrationNaming(), nil) }
+				call := func() error { return known.RecordWithin(r.ctx, record, registrationNaming(), false, nil) }
 				switch name {
 				case "clearPrincipal":
 					call = func() error { _, err := known.AdmitRegistration(r.ctx, sessionID, "service-two", nil, nil); return err }
@@ -123,7 +123,7 @@ func TestEverySessionBucketCallLostWithItsConnectionIsRecoveredByItsNextCaller(t
 						t.Fatalf("lost write did not land: %+v", got)
 					}
 					record.Topics = []string{"notifications.after"}
-					if err := known.RecordWithin(r.ctx, record, registrationNaming(), nil); err != nil {
+					if err := known.RecordWithin(r.ctx, record, registrationNaming(), false, nil); err != nil {
 						t.Fatalf("next caller's write: %v", err)
 					}
 				}

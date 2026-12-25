@@ -1389,14 +1389,14 @@ func (m *sessionDelivery) refollowStrict(ctx context.Context, d *listenerDeps, s
 	return nil
 }
 
-func recordFollowedTopics(ctx context.Context, d *listenerDeps, sessionID string, sent bus.Sent, logger *logging.Logger) {
-	if err := writeFollowedTopics(ctx, d, sessionID, sent); err != nil {
+func recordFollowedTopics(ctx context.Context, d *listenerDeps, sessionID string, sent bus.Sent, removed bool, logger *logging.Logger) {
+	if err := writeFollowedTopics(ctx, d, sessionID, sent, removed); err != nil {
 		logger.Warn("known-session record not written after an interest change",
 			slog.String("session_id", sessionID), slog.String("error", err.Error()))
 	}
 }
 
-func writeFollowedTopics(ctx context.Context, d *listenerDeps, sessionID string, sent bus.Sent) error {
+func writeFollowedTopics(ctx context.Context, d *listenerDeps, sessionID string, sent bus.Sent, removed bool) error {
 	entry, err := d.sessions.Get(sessionID)
 	if err != nil {
 		return nil
@@ -1405,7 +1405,7 @@ func writeFollowedTopics(ctx context.Context, d *listenerDeps, sessionID string,
 	if err != nil {
 		return fmt.Errorf("read the session's interests: %w", err)
 	}
-	return d.known.RecordWithin(ctx, session.KnownSession{SessionID: sessionID, Topics: topics}, entry, sent)
+	return d.known.RecordWithin(ctx, session.KnownSession{SessionID: sessionID, Topics: topics}, entry, removed, sent)
 }
 
 type sessionLocks struct {

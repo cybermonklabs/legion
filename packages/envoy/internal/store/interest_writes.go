@@ -16,7 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/kvwatch"
 )
 
-func (r *Registry) deleteInterest(ctx context.Context, sessionID string, sent kvchunk.Sent) error {
+func (r *Registry) deleteInterest(ctx context.Context, sessionID string, sent kvchunk.Sent) (bool, error) {
 	r.mu.RLock()
 	kv, epoch := r.watcher.Handle()
 	revision := r.cache.FenceFor(epoch, sessionID)
@@ -26,16 +26,21 @@ func (r *Registry) deleteInterest(ctx context.Context, sessionID string, sent kv
 		return kv.CountingSends(sent).DeleteAtRead(ctx, sessionID)
 	})
 	if !answered {
-		return fmt.Errorf("delete %s's interest record: %w", sessionID, err)
+		return false, fmt.Errorf("delete %s's interest record: %w", sessionID, err)
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
 	if layout, err := kvchunk.ReadLayout(read.Value); err == nil && layout.Chunked() && layout.Generation == held.layout.Generation {
 		r.deleteChunks(ctx, kv, sessionID, held.layout, sent)
 	}
 	r.reconcileDeleted(ctx, kv, epoch, sessionID, max(revision, read.Revision), read.Kind != bus.LeaderAbsent)
-	return nil
+	return read.Kind == bus.LeaderPut && rowHeldTopics(sessionID, read.Value), nil
+}
+
+func rowHeldTopics(sessionID string, value []byte) bool {
+	row, err := boundInterest(sessionID, value)
+	return kvchunk.IsManifest(value) || err != nil || len(row.Topics) > 0
 }
 
 func rowOf(sessionID string) func(value []byte) bool {
@@ -435,7 +440,8 @@ func (r *Registry) Remove(ctx context.Context, sessionID string, topics []string
 		if err != nil {
 			return InterestRemoval{}, err
 		}
-		return InterestRemoval{Superseded: superseded}, r.deregisterInterests(ctx, sessionID, record.Topics, superseded, sent)
+		took, err := r.deregisterInterests(ctx, sessionID, record.Topics, superseded, sent)
+		return InterestRemoval{Superseded: superseded, TookTopic: took}, err
 	}
 	release.handsBack = release.ClientInstanceID == "" && !release.Force
 	kept, superseded, err := r.releaseRoleClaims(ctx, sessionID, topics, release)
@@ -447,22 +453,25 @@ func (r *Registry) Remove(ctx context.Context, sessionID string, topics []string
 		return InterestRemoval{Removed: removed, Superseded: superseded}, nil
 	}
 	others := r.otherFormsHeld(ctx, sessionID, removed)
-	err = r.removeInterestTopics(ctx, sessionID, removed, sent)
+	took, err := r.removeInterestTopics(ctx, sessionID, removed, sent)
 	if errors.Is(err, nats.ErrKeyNotFound) {
 		return InterestRemoval{Superseded: superseded}, nil
 	}
 	if err != nil {
 		return InterestRemoval{}, err
 	}
-	return InterestRemoval{Removed: slices.Concat(removed, others), Superseded: superseded}, nil
+	return InterestRemoval{Removed: slices.Concat(removed, others), Superseded: superseded, TookTopic: took}, nil
 }
 
 type InterestRemoval struct {
 	Removed    []string
 	Superseded []string
+	// TookTopic says the write that landed took a topic off the stored row; Removed also names
+	// topics the row never held.
+	TookTopic bool
 }
 
-func (r *Registry) deregisterInterests(ctx context.Context, sessionID string, topics, superseded []string, sent kvchunk.Sent) error {
+func (r *Registry) deregisterInterests(ctx context.Context, sessionID string, topics, superseded []string, sent kvchunk.Sent) (bool, error) {
 	if len(superseded) == 0 {
 		return r.removeInterestTopics(ctx, sessionID, nil, sent)
 	}
@@ -477,12 +486,13 @@ func (r *Registry) deregisterInterests(ctx context.Context, sessionID string, to
 	}
 	removed := topicsExcept(topics, kept)
 	if len(removed) == 0 {
-		return nil
+		return false, nil
 	}
-	if err := r.removeInterestTopics(ctx, sessionID, removed, sent); err != nil && !errors.Is(err, nats.ErrKeyNotFound) {
-		return err
+	took, err := r.removeInterestTopics(ctx, sessionID, removed, sent)
+	if err != nil && !errors.Is(err, nats.ErrKeyNotFound) {
+		return false, err
 	}
-	return nil
+	return took, nil
 }
 
 func (r *Registry) otherFormsHeld(ctx context.Context, sessionID string, topics []string) []string {
@@ -522,7 +532,7 @@ var ErrInterestTopicsNotRemoved = errors.New("the interest record changed under 
 
 var ErrInterestTopicsNotMerged = errors.New("the interest record changed under every attempt to merge topics into it")
 
-func (r *Registry) removeInterestTopics(ctx context.Context, sessionID string, topics []string, sent kvchunk.Sent) error {
+func (r *Registry) removeInterestTopics(ctx context.Context, sessionID string, topics []string, sent kvchunk.Sent) (bool, error) {
 	if len(topics) == 0 {
 		return r.deleteInterest(ctx, sessionID, sent)
 	}
@@ -537,21 +547,21 @@ func (r *Registry) removeInterestTopics(ctx context.Context, sessionID string, t
 				slog.String("session_id", sessionID),
 				slog.Any("topics", topics),
 			)
-			return nil
+			return false, nil
 		}
 		if err != nil {
-			return err
+			return false, err
 		}
 		item := Remove(read.Interest, topics)
 		roles, err := r.controllerLaneRoles(ctx, sessionID, item.Topics)
 		if err != nil {
-			return err
+			return false, err
 		}
 		item.Topics = dropPrivateStreamTopics(sessionID, roles, item.Topics)
 		if len(item.Topics) == 0 {
 			deleted, err := r.deleteInterestAt(ctx, sessionID, revision, read.layout, sent)
 			if err != nil || deleted {
-				return err
+				return deleted && len(read.Interest.Topics) > 0, err
 			}
 			continue
 		}
@@ -560,11 +570,11 @@ func (r *Registry) removeInterestTopics(ctx context.Context, sessionID string, t
 		}
 		buf, err := encodeInterest(item)
 		if err != nil {
-			return err
+			return false, err
 		}
 		written, epoch, err := r.putInterestAt(ctx, sessionID, item, buf, revision, read.layout, sent)
 		if err != nil {
-			return err
+			return false, err
 		}
 		if !written.Stored {
 			continue
@@ -572,9 +582,9 @@ func (r *Registry) removeInterestTopics(ctx context.Context, sessionID string, t
 		r.mu.Lock()
 		r.cache.Put(r.watcher, epoch, sessionID, storedRow{Interest: item, layout: written.Layout}, written.Revision)
 		r.mu.Unlock()
-		return nil
+		return len(item.Topics) < len(read.Interest.Topics), nil
 	}
-	return fmt.Errorf("remove topics from %s's interest record: %w after %d attempts",
+	return false, fmt.Errorf("remove topics from %s's interest record: %w after %d attempts",
 		sessionID, ErrInterestTopicsNotRemoved, interestWriteAttempts)
 }
 
