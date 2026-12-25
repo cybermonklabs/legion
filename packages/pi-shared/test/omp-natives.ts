@@ -166,7 +166,6 @@ async function takeBuiltCache(built: string, root: string, binary: string): Prom
   try {
     if (!(await exists(cache))) {
       const kept = `${cache}.parse-cache.db`;
-      // `exists` follows a link, so one whose build output is gone gets here, with the read-only copy taken beside it.
       await rm(cache, { force: true });
       await rm(kept, { force: true });
       await copyFile(path.join(built, `${digest}.parse-cache.db`), kept);
