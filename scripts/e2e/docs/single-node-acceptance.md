@@ -78,7 +78,7 @@ No process the run starts inherits an App credential: the two broker secrets and
 
   - the schema: one catalog read on the daemon's database (`information_schema.columns` and `information_schema.tables` of schema `public`, the functions of `pg_proc` in `public`, the triggers of `pg_trigger`, and the kinds of the `outbox` rows) holds none of the entries that `tree_stop_removed` names.
     They are the tree, status, child-wait and ask columns of `issues` (each `children_wait_*` and `awaiting_answered_*` column by pattern), `review_assignments.tree_generation`, the tree columns of `claims`, `children_first_notices`, `architect_stalled_notices`, `run_retros`, `step_starts_rollback` and `production_checks`, the tree tables, the tree write fence (`legion_tree_fence`, `legion_fence_cascades` and each `*_tree_fence` and `*_truncate_fence` trigger), and outbox rows of the kind `linger_close`, which P's stop queues at a release that still lingers.
-    The kind `reparent_seed` is not on the list: the outbox deletes a finished row, and the scenario's C has never run, so no such row would be there to see.
+    The kind `reparent_seed` is not on the list: the daemon writes it only when a root that ran gets a parent, the scenario's C never runs as a tree of its own, and the outbox deletes a finished row, so no such row would be there to see.
     The read must also list the column `issues.key`, the table `outbox`, a function and a trigger, without which its silence proves nothing.
 
   The run prints `tree-stop: PASS` only when every observation held, and only once its teardown held.
