@@ -104,6 +104,15 @@ func frameStoredLate(frame contracts.Envelope, storedAt time.Time) bool {
 }
 
 func readStoredFrame(ctx context.Context, reader storedReader, hooks *takeoverFaultHooks, subject string, item contracts.Envelope, seq uint64) (contracts.Envelope, bus.StoredMessage, error) {
+	if item.Topic == "notifications.role.epoch-frame-moved" {
+		select {
+		case r307ReadBackHeld <- struct{}{}:
+			fmt.Printf("r307 forcing: held the read-back of role topic %s for 3s after its window was armed\n", item.Topic)
+			time.Sleep(3 * time.Second)
+			fmt.Printf("r307 forcing: released the read-back of role topic %s\n", item.Topic)
+		default:
+		}
+	}
 	frame, stored, err := storedCopy(ctx, reader, subject, item, seq)
 	if err != nil {
 		return frame, stored, err
@@ -122,6 +131,8 @@ func frameRole(frame contracts.Envelope, fallback string) string {
 var errLateFrameUnsettled = errors.New("whether a frame stands was not settled")
 
 var errLateFrameKeyConflict = errors.New("the key names another role's withdrawn forward; use a new key for a different message")
+
+var r307ReadBackHeld = make(chan struct{}, 1)
 
 func lateFrameWithdrawn(ctx context.Context, cfg listenerDeliveryHandlerConfig, frame contracts.Envelope, stored bus.StoredMessage, role string) (bool, error) {
 	if !frameStoredLate(frame, stored.Time) {
