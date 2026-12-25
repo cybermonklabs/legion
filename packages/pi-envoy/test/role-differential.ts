@@ -354,6 +354,9 @@ function model(scenario: Scenario, head: readonly Step[], main: readonly Step[])
   return head.map((step, at) => {
     const event = scenario.events[at - 1];
     const changed: string[] = [];
+    if ((main[at - 1]?.listener ?? []).some((entry) => entry.startsWith("claimed "))) {
+      expire(undefined);
+    }
     const undecide = (session: string, token: string, outcome: string): void => {
       setFate(session, token, { state: "undecided", outcome });
       changed.push(outcome);
@@ -488,9 +491,6 @@ function model(scenario: Scenario, head: readonly Step[], main: readonly Step[])
         }
       }
     }
-    if ((main[at]?.listener ?? []).some((entry) => entry.startsWith("claimed "))) {
-      expire(undefined);
-    }
     const snapshot = {
       fates: Object.fromEntries(Object.entries(fates).map(([key, value]) => [key, { ...value }])),
       children: Object.fromEntries(
@@ -530,9 +530,9 @@ function model(scenario: Scenario, head: readonly Step[], main: readonly Step[])
  *   a task subagent topic of another session; or a role subject the session is not entitled to (it
  *   holds no role naming it, no hold continues into it, and its transcript records no role naming it
  *   whose opening stands and shows), which another session's hold that does not continue into it,
- *   the subjects of the role it records that main followed when the host left it (until a claim
- *   lands, the subject is removed or refused, or the host returns to it), its tool call or its task
- *   subagent follows. The session's own entitlement is decided first.
+ *   the subjects of the role it records that main followed when the host left it (until the step
+ *   after a claim lands, the subject is removed or refused, or the host returns to it), its tool call
+ *   or its task subagent follows. The session's own entitlement is decided first.
  * - main's missing restored token: a U, T, P or O the session's own tool calls made its own, which
  *   this head carries after the host returned to the session and main does not.
  * - main taking a foreign token back: main's unsubscribe of only foreign tokens, or its refusal of a
