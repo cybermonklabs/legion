@@ -1275,7 +1275,7 @@ func runMarkerlessRestore(t *testing.T, keptMarker, unavailable bool) {
 	if keptMarker {
 		owed = r.copyIn(contextOf(t, "DOCS", "INFRA"), sibling, "")
 	}
-	copiedAgain := storeRestoreRegistration(t, r)
+	copiedAgain := storeRestoreMarker(t, r, r.registration)
 	if rebuilt[1] > old.MailboxSeq || copiedAgain <= through || kept > through || (keptMarker && (owed <= kept || owed >= copiedAgain)) {
 		t.Fatalf("restore fixture: unhandled copy %d, old position %d, kept marker %d, boundary %d, sibling %d, copied-again marker %d", rebuilt[1], old.MailboxSeq, kept, through, owed, copiedAgain)
 	}
@@ -1418,11 +1418,16 @@ func setRestoreMetadata(t *testing.T, r *liveRig, identity, text string) {
 	}
 }
 
-func storeRestoreRegistration(t *testing.T, r *liveRig) uint64 {
+// storeRestoreMarker stores in the context's mailbox, under the identity ENVOY_MAILBOXES holds, the
+// marker of the registration whose record is at registration that fan-out's rebuild stores again,
+// with the header native.BuildFanoutMarkerHeader builds less its mailbox fence. The marker keeps
+// its copy id, which the restored stream answers as a duplicate of a marker the restore kept, so it
+// goes under a nonce, as fan-out stores it again; it returns the sequence the stream stored it at.
+func storeRestoreMarker(t *testing.T, r *liveRig, registration uint64) uint64 {
 	t.Helper()
 	header, err := native.BuildFanoutMarkerHeader(native.FanoutMarker{
 		Kind: native.MarkerRegistration, MailboxSubject: r.mailbox, MailboxStreamID: r.writer.MailboxIdentity(),
-		SourceStreamID: r.writer.NotificationsIdentity(), SourceSeq: r.registration, Nonce: id.New(),
+		SourceStreamID: r.writer.NotificationsIdentity(), SourceSeq: registration, Nonce: id.New(),
 		RegistrationOrigin: r.writer.NotificationsIdentity(), RegistrationRevision: 1, NotificationsStreamID: r.writer.NotificationsIdentity(),
 	})
 	if err != nil {
@@ -1433,7 +1438,7 @@ func storeRestoreRegistration(t *testing.T, r *liveRig) uint64 {
 	h.Del(native.HeaderNatsExpectedLastSubjectSequenceSubject)
 	ack, err := r.operator.PublishMsg(testwait.Context(t), &nats.Msg{Subject: r.mailbox, Header: h})
 	if err != nil || ack.Duplicate {
-		t.Fatalf("store N's copied-again registration marker: %+v, %v", ack, err)
+		t.Fatalf("store the marker of registration %d again: %+v, %v", registration, ack, err)
 	}
 	return ack.Sequence
 }
@@ -1502,7 +1507,7 @@ func TestLibsVRestoreBoundaryAbsentAndZeroActivateAtTheirOwnMarkers(t *testing.T
 				r.writer.SetMailboxIdentity(identity)
 			}
 			owed := r.copyIn(contextOf(t, "DOCS", "INFRA"), newPublication(3), "")
-			point := storeRestoreRegistration(t, r)
+			point := storeRestoreMarker(t, r, r.registration)
 			shown := []string{"gap " + native.GapKindStreamReplaced + " " + identity, "gap " + native.GapKindRetention + " " + identity, copyLine(owed, 3)}
 			further := newPublication(4)
 			if zero {

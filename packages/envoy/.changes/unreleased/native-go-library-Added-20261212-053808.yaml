@@ -104,14 +104,11 @@ body: |-
   gap of that predecessor's mailbox at the item's sequence, and its progress
   passes the item only after the host answers. A page larger than the live
   buffer is taken as handled prefixes.
-  The delivery-promise replay reads each client's `restoredThrough` and uses
-  the model's activation rule: a new registration marker takes precedence,
-  otherwise only the first rebuild completion beyond the restored boundary
-  activates the context. Markers the restore kept cannot activate it. The
-  library reads where the marker in force lies from the identity its
-  registration was captured under, which every commit and tail answer carries:
-  one captured under the restored stream waits for its own marker, so a
-  restart, a pair check and a registration reach the same point.
+  After a mailbox restore, a context activates at the first marker of its
+  registration in force stored above the tail answer's `restored_through`, and
+  above the `mailbox_seq` that a change of pair keeps, and never at a rebuild
+  completion: fan-out's rebuild stores that marker before each rebuild
+  completion. Markers the restore kept cannot activate it.
   A successful tail answer preserves `restored_through`, zero included; an
   absent boundary activates at the registration marker in force, and an
   unavailable answer establishes no identity. Gap reports retain their kind

@@ -636,8 +636,7 @@ const (
 	// at or behind where its mailbox's stored order is passed counts too, and raises nothing.
 	CountDuplicate = "duplicate"
 	// CountNotInView: a frame of another mailbox after the context's activation point, which its
-	// view no longer reads, or a frame at or below read_seq that a read from 0 a restart or a found
-	// record owes the activation passes again.
+	// view no longer reads.
 	CountNotInView = "not_in_view"
 	// CountRefusal: a service refusal the machine does not retry at its interval, Detail its code;
 	// an answer with neither result nor refusal, Detail "no result"; or a role read's gap whose

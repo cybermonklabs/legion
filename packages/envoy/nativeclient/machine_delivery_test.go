@@ -444,46 +444,31 @@ func (r *rig) restoredSibling(id string, seq, last uint64) {
 	}
 }
 
-// Rule 7, markers and gaps: after a restore whose restored_through is 1, a context whose
-// registration marker the restore kept, at 1, activates at the first rebuild_complete marker above
-// it. The bug it catches is a context that keeps the replaced stream's activation and takes live
-// copies of the rebuilt stream by their predecessor before the rebuild passed the restore boundary.
-func TestTheRebuildCompleteMarkerIsTheActivationPointAfterARestore(t *testing.T) {
-	t.Parallel()
-	through := uint64(1)
-	r, id := restoredRig(t, &through)
-	r.restoredMarker(id, registrationMarkerHeader(streamB, registrationSeq), 1, 0, false)
-	r.restoredMarker(id, rebuildMarkerHeader(streamB), 2, 1, true)
-}
-
-// Rule 7, restore case O: a context whose registration marker the restore kept, stored at
-// restored_through 3, reads its merged view past that marker and past the sibling's copies on
-// both sides of it, and activates at the first rebuild_complete marker above restored_through. The
-// bugs it catches are a context that activates at a kept marker, which the restore's snapshot holds
-// from before the restore, and one that takes a marker at restored_through for one above it.
-func TestARestoredContextWhoseMarkerTheRestoreKeptWaitsForTheRebuildCompleteAboveIt(t *testing.T) {
+// Rule 7, restore case 1: a context whose registration marker the restore kept, stored at
+// restored_through 3, reads its merged view past that marker and past the sibling's copies on both
+// sides of it, and activates at the marker that fan-out's rebuild stores again above
+// restored_through; the rebuild_complete after it, the sibling's copy after that and a later
+// marker of the same pair change nothing. The bugs it catches are a context that keeps the replaced
+// stream's activation and takes live copies of the rebuilt stream by their predecessor, one that
+// activates at a kept marker, which the restore's snapshot holds from before the restore, one that
+// takes a marker at restored_through for one above it, one that activates at the rebuild_complete,
+// and one that moves its point to a later marker of its pair.
+func TestARestoredContextWhoseMarkerTheRestoreKeptActivatesAtTheMarkerStoredAgainAboveIt(t *testing.T) {
 	t.Parallel()
 	through := uint64(3)
 	r, id := restoredRig(t, &through)
 	r.restoredSibling(id, 2, 0)
 	r.restoredMarker(id, registrationMarkerHeader(streamB, registrationSeq), 3, 2, false)
 	r.restoredSibling(id, 4, 3)
-	r.restoredMarker(id, rebuildMarkerHeader(streamB), 5, 4, true)
-}
-
-// Rule 7: a rebuild_complete marker at or below restored_through, which an earlier restore's
-// rebuild wrote and this restore kept, activates nothing; the first one above it activates the
-// context, whose registration marker the restore kept at 1. The bugs it catches are a context that
-// activates at any rebuild_complete marker, and one that takes a marker at restored_through for one
-// above it.
-func TestARebuildCompleteMarkerAtOrBelowRestoredThroughActivatesNothing(t *testing.T) {
-	t.Parallel()
-	through := uint64(3)
-	r, id := restoredRig(t, &through)
-	r.restoredMarker(id, registrationMarkerHeader(streamB, registrationSeq), 1, 0, false)
-	r.restoredMarker(id, rebuildMarkerHeader(streamB), 2, 1, false)
-	r.restoredMarker(id, rebuildMarkerHeader(streamB), 3, 2, false)
-	r.restoredMarker(id, rebuildMarkerHeader(streamB), 4, 3, true)
+	r.restoredMarker(id, registrationMarkerHeader(streamB, registrationSeq), 5, 4, true)
+	r.restoredMarker(id, rebuildMarkerHeader(streamB), 6, 5, true)
+	effects := r.live(serviceFrame(t, copyHeader(t, r.siblingMailbox, streamB, 7), r.siblingMailbox, 7, streamB, id, 6, envelopeBody(t, 7)))
+	none[nativeclient.Deliver](t, effects)
+	wantCounts(t, effects, nativeclient.CountNotInView)
+	r.restoredMarker(id, registrationMarkerHeader(streamB, registrationSeq), 8, 7, true)
+	if point, known := nativeclient.ActivationPoint(r.m, r.ctx); !known || point != 5 {
+		t.Fatalf("activation = %d, %t; want the marker stored again at 5", point, known)
+	}
 }
 
 // Rule 7, restore case N: a context whose registration fan-out applied only after the rebuild has

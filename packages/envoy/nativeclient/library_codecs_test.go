@@ -268,9 +268,9 @@ func TestTheLibraryCodecsOfTheCatchupRequestsAndAnswers(t *testing.T) {
 
 		// The vectors' restore, as the answer of the session's own tail check: a new identity at tail
 		// 55 whose restored_through is 40. Once the host holds the stream_replaced gap the view reads
-		// the new stream from read_seq 0. The restore kept the marker of the position's registration,
-		// at 1, so a rebuild_complete marker activates the context only above restored_through: not
-		// at 40, and at 41.
+		// the new stream from read_seq 0. The restore kept the marker of the position's registration
+		// at 1 and another at 40, and fan-out's rebuild stores it again at 41, before the
+		// rebuild_complete at 42: the marker activates the context only above restored_through, at 41.
 		const restored, through = "fedcba9876543210fedcba9876543210", 40
 		r = start(t)
 		p := r.requestOf(listenerwire.CatchupVerbTail, 1)
@@ -283,7 +283,7 @@ func TestTheLibraryCodecsOfTheCatchupRequestsAndAnswers(t *testing.T) {
 		for _, m := range []struct {
 			seq    uint64
 			header map[string][]string
-		}{{1, registrationMarkerHeader(restored, registrationSeq)}, {through, rebuildMarkerHeader(restored)}, {through + 1, rebuildMarkerHeader(restored)}} {
+		}{{1, registrationMarkerHeader(restored, registrationSeq)}, {through, registrationMarkerHeader(restored, registrationSeq)}, {through + 1, registrationMarkerHeader(restored, registrationSeq)}, {through + 2, rebuildMarkerHeader(restored)}} {
 			seq := m.seq
 			r.frame(serviceFrame(t, m.header, r.mailbox, seq, restored, read.RequestID, last, nil))
 			last = seq
@@ -294,8 +294,8 @@ func TestTheLibraryCodecsOfTheCatchupRequestsAndAnswers(t *testing.T) {
 				}
 				return v, v.ReadSeq >= seq
 			})
-			if point, known := nativeclient.SessionActivationPoint(r.s, r.ctx); known != (seq > through) || (known && point != seq) {
-				t.Fatalf("after the marker at %d the activation is (%d, %t), want the first rebuild_complete marker above the vector's restored_through %d", seq, point, known, through)
+			if point, known := nativeclient.SessionActivationPoint(r.s, r.ctx); known != (seq > through) || (known && point != through+1) {
+				t.Fatalf("after the marker at %d the activation is (%d, %t), want the first marker of the pair above the vector's restored_through %d", seq, point, known, through)
 			}
 		}
 

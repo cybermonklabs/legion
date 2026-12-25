@@ -96,6 +96,8 @@ func (m *Machine) sendChange(c *contextState, now time.Time) {
 	m.arm(c, TimerChange, now.Add(m.periods.CatchupAnswer))
 }
 
+// registrationAnswered says the answer of the context's registration, the registration in force,
+// waits in its notices to be admitted, and no challenge taken since waits for its acknowledgement.
 func (c *contextState) registrationAnswered() bool {
 	if c.challenge != nil && !c.challenge.acked {
 		return false

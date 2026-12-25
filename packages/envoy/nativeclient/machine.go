@@ -107,12 +107,9 @@ type ContextConfig struct {
 	// Activated says the context's activation point is 0: it was registered when its session
 	// started and has had no registration since, so its view is its own mailbox from the start. A
 	// context with a position whose activation point is unknown reads its merged view, which also
-	// holds every copy of its own mailbox, until it passes its activation point. Where a restore
-	// bounds its identity and its registration was captured before that restore, it first reads
-	// the merged view again from 0, since only the restored prefix says whether the restore kept its
-	// registration's marker; the frames at or below read_seq pass again with no host call. With no
-	// Position, the context registers again regardless of Activated, and learns its new activation
-	// point from that registration's marker.
+	// holds every copy of its own mailbox, until it passes its activation point. With no Position,
+	// the context registers again regardless of Activated, and learns its new activation point from
+	// that registration's marker.
 	Activated bool
 	// Roles are the role leases the context holds, whose role mailboxes it reads.
 	Roles []HeldRole
@@ -250,10 +247,6 @@ type contextState struct {
 	replaceQueued   bool
 	restoredThrough *uint64
 	act             activation
-	// reread is set while a start or a found record left the position's activation point unknown
-	// and the read from 0 that may owe the activation its evidence has not ended (sendRead): the last
-	// frame at or below read_seq that read passed again, or 0 before it passed any.
-	reread *uint64
 
 	tail *tailRequest
 	// serviceAt is the latest catch-up service time an answer named.
@@ -360,42 +353,24 @@ type challenge struct {
 }
 
 // activation is what the machine knows of a context's activation point: known with its point, or
-// the marker it waits for. With no restored_through, no recorded restore kept a copy of the stream,
-// so the point is the registration marker of the registration in force, the one whose
-// Envoy-Source-Seq is registration_seq and whose source stream's native.RegistrationStream is
-// registration_stream. A restore's restored_through (through) can bound the identity stream the
-// position is bound to. A marker at or below through is then one the restore kept, which cannot
-// show that fan-out rebuilt the view, so it activates no context, and the point is the first
-// marker stored above through that either is that registration marker or is a rebuild_complete
-// marker under two conditions. First, the registration was captured under an earlier identity
-// than stream (captured, of its pair: capture); one captured under stream committed after the
-// restore that made stream, so fan-out stores its marker above through. Second, kept holds: the
-// mailbox holds that registration's marker at or below through, so the restore kept it and
-// fan-out need store none of it above through. Without kept, the registration's marker was stored
-// after the restore or will be. Once the point is known, a marker stored after it moves nothing. A
-// marker at or below floor, the mailbox_seq the context kept when its pair last changed or held at
-// its start, is one it passed under an earlier registration, so it activates nothing either: the
-// resolved pair can come back to one an earlier marker names. Such a marker still sets kept, since
-// it names the pair in force. Only the read sets kept (meet), and a new pair clears it.
-// setActivation is the one writer.
+// the marker it waits for. The point is the first registration marker of the registration in force,
+// the one whose Envoy-Source-Seq is registration_seq and whose source stream's
+// native.RegistrationStream is registration_stream, stored above floor and, where a restore's
+// restored_through (through) bounds the identity stream the position is bound to, above through. A
+// marker at or below through is one the restore kept, which cannot show that fan-out rebuilt the
+// view, and no rebuild_complete marker is a point: fan-out's rebuild stores the marker of the
+// registration in force at the restore boundary above through before each rebuild_complete, and a
+// later registration's marker at its own place. A marker at or below floor, the mailbox_seq the
+// context kept when its pair last changed or held at its start, is one it passed under an earlier
+// registration, so it activates nothing either: the resolved pair can come back to one an earlier
+// marker names. Once the point is known, a marker stored after it moves nothing. setActivation is
+// its one writer.
 type activation struct {
-	known    bool
-	point    uint64
-	through  *uint64
-	stream   string
-	floor    uint64
-	kept     bool
-	captured string
-	of       native.ContextRetirementPair
-}
-
-// capture is the identity the registration at pair was captured under, "" while the context has
-// learned none.
-func (a activation) capture(pair native.ContextRetirementPair) string {
-	if a.of != pair {
-		return ""
-	}
-	return a.captured
+	known   bool
+	point   uint64
+	through *uint64
+	stream  string
+	floor   uint64
 }
 
 type tailPurpose int
@@ -697,7 +672,6 @@ func newContextState(sid string, cc ContextConfig) (*contextState, error) {
 		c.setActivation(activation{known: true})
 	case p != nil:
 		c.setActivation(activation{floor: p.MailboxSeq})
-		c.reread = new(uint64)
 	}
 	c.pos.MailboxSubject = mailbox
 	if p := cc.Position; p != nil {
@@ -865,30 +839,12 @@ func (c *contextState) activated() bool {
 // boundary. An unknown one waits for a marker above floor and keeps the restore boundary it holds
 // while the position stays under the identity that boundary bounds, unless next names one of its
 // own: a new pair or a record a first write met moves no restore, so a marker the restore kept
-// stays one that activates nothing. kept stands only where next carries it from the activation
-// held: a new pair, a new stream or a found record leaves it to the read to learn again. Every
-// write keeps the capture it holds unless next names one: the identity a registration was
-// captured under is fixed at its commit, and counts only while the position holds that
-// registration's pair (capture).
+// stays one that activates nothing.
 func (c *contextState) setActivation(next activation) {
 	if !next.known && next.through == nil && c.act.through != nil && c.act.stream == c.pos.MailboxStreamID {
 		next.through, next.stream = c.act.through, c.act.stream
 	}
-	if next.captured == "" {
-		next.captured, next.of = c.act.captured, c.act.of
-	}
 	c.act = next
-}
-
-// capturedUnder gives the activation stream as the identity the registration at pair was captured
-// under, where pair is the position's.
-func (c *contextState) capturedUnder(pair native.ContextRetirementPair, stream string) {
-	if pair != c.pair() {
-		return
-	}
-	next := c.act
-	next.captured, next.of = stream, pair
-	c.setActivation(next)
 }
 
 // pair is the pair of the registration in force that the position holds.
