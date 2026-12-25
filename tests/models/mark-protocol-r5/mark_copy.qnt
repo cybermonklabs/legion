@@ -452,8 +452,8 @@ module mark_copy {
   pure def isEndOp(k: Work): bool = k.op == "end" or (k.op == "fence" and k.rec.ended)
   /// Step 2: the record, or its delete by sequence. Wherever the store refuses a create's or a raise's write, by a full
   /// bucket or by its compare-and-set (as where a deposed record landed first), fan-out first writes back its copy
-  /// (spec v19 line 125); after a compare-and-set refusal it answers nothing and reads again, so the mark at the
-  /// checkpoint is decided again. An end's write is retried in the background from its copy.
+  /// (spec v19 line 125) and then answers the mark refused with its reason (contract v3 rows 2 and 3, lines 16-17; the
+  /// model's answer carries no reason). An end's write is retried in the background from its copy.
   action fanRecord: bool = {
     val k = w.fo.work
     val s = k.s
@@ -469,7 +469,7 @@ module mark_copy {
         else emit(A("fanDeleteRefused", s, rec(s).n), withWork(w, NOWORK), gh)
       else if (not(recOk(w.mk, s, k.recRev, k.rec)))
         if (k.op == "create" or k.op == "raise")
-          emit(B("fanRecordRefused", k.op, s, k.rec.n), withWork(w, { ...k, step: "wb", msg: false }), gh)
+          emit(B("fanRecordRefused", k.op, s, k.rec.n), withWork(w, { ...k, step: "wb" }), gh)
         else emit(B("fanRecordRefused", k.op, s, k.rec.n), withWork(w, NOWORK), gh)
       else if (w.mk.recs.get(s).rev == k.recRev and w.mkFull)
         if (isEndOp(k)) emit(A("fanEndRefusedFull", s, k.rec.n), withWork(w, NOWORK), addPath(gh, "endRefusedFull"))
