@@ -24,14 +24,14 @@ export function noProcFixture() {
     return path
   }
 
-  function noProcPreload(ps: string): string {
+  function noProcPreload(ps: string, more = ""): string {
     const preload = join(moduleRoot, `no-proc-preload-${basename(ps)}.ts`)
     writeFileSync(
       preload,
       `import { processReads } from ${JSON.stringify(join(packageRoot, "src", "session-identity.ts"))}\n` +
         `import { psReads } from ${JSON.stringify(join(packageRoot, "src", "codex", "codex-process-reads.ts"))}\n` +
         `processReads.hasProc = false\nprocessReads.proc = ${JSON.stringify(join(root, "no-proc"))}\n` +
-        `psReads.ps = ${JSON.stringify(ps)}\n`,
+        `psReads.ps = ${JSON.stringify(ps)}\n${more}`,
     )
     return preload
   }
