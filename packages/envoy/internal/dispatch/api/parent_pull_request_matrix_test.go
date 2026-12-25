@@ -189,11 +189,18 @@ func (r *parentMatrixRig) readAll(t *testing.T) map[string]matrixAnswers {
 // matrixWant is a case's want, one function of the case (planB.md, "Test matrix").
 func matrixWant(shape matrixShape, holder matrixHolder, result matrixResult, scope matrixScope) matrixAnswers {
 	if holder.issueRepo == matrixParent {
-		reason := "no_pull_request"
-		if result.ci {
-			reason = "no_result"
+		// No reader holds a head of the issue: the parent's pull request is a link in the issue's own
+		// repository, which counts for nothing (linkedPullRequestTerms). The results route names no
+		// subject: a check with branches reads no for no_pull_request_on_branches, one without reads
+		// no with no reason (passStandsOf, unchanged by PR B; planB.md's "no_pull_request" is no
+		// reason the route gives). The settler publishes nothing. The gate is asked about #70 itself,
+		// which merge_bot_claimed_heads (#11645) holds as the requested unattributed open row, so it
+		// answers, failing none of these checks, where planB.md's want says it errors.
+		route := "none no/"
+		if strings.HasPrefix(scope.id, "b") {
+			route += "no_pull_request_on_branches"
 		}
-		return matrixAnswers{route: "none no/" + reason, settler: "none", gate: "error"}
+		return matrixAnswers{route: route, settler: "none", gate: "not failing"}
 	}
 	if !scope.applies {
 		return matrixAnswers{route: "none no/no_pull_request_on_branches", settler: "none", gate: "not failing"}

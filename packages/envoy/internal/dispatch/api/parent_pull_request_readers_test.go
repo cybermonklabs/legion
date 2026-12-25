@@ -52,7 +52,11 @@ func TestAReadOnlyReadLaysAParentRowAtTheForksCommit(t *testing.T) {
 // request with the row stored first.
 func TestAReadOnlyCallerThatLearnsAParentPullRequestKeepsAForkBranchRuleOff(t *testing.T) {
 	t.Parallel()
-	const branchCheck = ":::check{#k1 surface=\"cli\" run=\"go test ./...\" branches=\"fix\"}\nThe server records a result against a check.\n:::\n"
+	// The head branch RLB-1-fix credits the issue (the fork's branch rule), so the read learns a head
+	// of the issue; the check's unqualified entry names that branch, which at a fork head is no
+	// branch of the parent (Table B, B2).
+	const headRef = "RLB-1-fix"
+	const branchCheck = ":::check{#k1 surface=\"cli\" run=\"go test ./...\" branches=\"" + headRef + "\"}\nThe server records a result against a check.\n:::\n"
 	for _, stored := range []bool{false, true} {
 		t.Run(fmt.Sprintf("stored first %v", stored), func(t *testing.T) {
 			t.Parallel()
@@ -60,14 +64,17 @@ func TestAReadOnlyCallerThatLearnsAParentPullRequestKeepsAForkBranchRuleOff(t *t
 			issue := pair.issue(t, "RLB", branchCheck)
 			pair.record(t, issue, "k1", headCommit)
 			pair.github.installsOnParent()
-			pair.github.namesParentPulls(headCommit, parityParentPullAt(22415, headCommit, "fix"))
+			if issue != "RLB-1" {
+				t.Fatalf("the issue is %s, want RLB-1, the key its head branch names", issue)
+			}
+			pair.github.namesParentPulls(headCommit, parityParentPullAt(22415, headCommit, headRef))
 			if stored {
 				learned := pair.clock.now().Add(-time.Hour)
 				pair.each(func(stack *parityStack) {
 					storeParityParentHead(t, stack.rig.database, 22415, headCommit, issue, learned, parityRepo, 4242)
 					if _, err := stack.rig.database.Pool.Exec(context.Background(),
-						`update pull_request_heads set head_ref = 'fix', read_via = null where repo = $1 and number = 22415`, parityParentRepo); err != nil {
-						t.Fatalf("put (%s, 22415) on branch fix: %v", parityParentRepo, err)
+						`update pull_request_heads set head_ref = $2, read_via = null where repo = $1 and number = 22415`, parityParentRepo, headRef); err != nil {
+						t.Fatalf("put (%s, 22415) on branch %s: %v", parityParentRepo, headRef, err)
 					}
 				})
 			}
