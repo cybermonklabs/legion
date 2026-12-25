@@ -1,5 +1,6 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import type { ValidateFunction } from "ajv/dist/2020.js";
 
 import type { BlockSchema } from "../web/src/api/types";
 import { schemaCreatable } from "../web/src/features/doc/schema-creatable";
@@ -24,8 +25,10 @@ type SchemaPair = {
   page: PageNumbers | null;
 };
 
+const schemaManifest = "pmdoc/schema/blocks.json";
+
 function manifestOf(dir: string): BlockSchema {
-  const path = join(dir, "pmdoc", "schema", "blocks.json");
+  const path = join(dir, schemaManifest);
   const manifest: unknown = JSON.parse(readFileSync(path, "utf8"));
   if (
     manifest === null ||
@@ -39,6 +42,28 @@ function manifestOf(dir: string): BlockSchema {
   return { ...schema, types: schema.types ?? [] };
 }
 
+let validateManifest: ValidateFunction<BlockSchema> | undefined;
+
+async function releasedManifestOf(dir: string): Promise<BlockSchema> {
+  const path = join(dir, schemaManifest);
+  const manifest: unknown = JSON.parse(readFileSync(path, "utf8"));
+  if (!validateManifest) {
+    // The Go parity test runs pageWritable with Bun but no installed npm packages.
+    const { Ajv2020 } = await import("ajv/dist/2020.js");
+    const schema = new URL("../../contracts/schemas/block-schema.schema.json", import.meta.url);
+    validateManifest ??= new Ajv2020({ strict: false }).compile<BlockSchema>(
+      JSON.parse(readFileSync(schema, "utf8"))
+    );
+  }
+  if (!validateManifest(manifest)) {
+    const error = validateManifest.errors?.[0];
+    throw new Error(
+      `${path} is not a block schema manifest: ${error?.instancePath || "/"} ${error?.message ?? "is invalid"}`
+    );
+  }
+  return manifest;
+}
+
 export function assetsContain(dist: string, text: string): boolean {
   const assets = join(dist, "assets");
   return readdirSync(assets).some(
@@ -50,16 +75,16 @@ function pageCarriesManifest(earlierDir: string | undefined): boolean {
   return earlierDir === undefined || assetsContain(join(earlierDir, "web"), "schema_creatable");
 }
 
+function manifestNumbers(manifest: BlockSchema): PageNumbers {
+  return { version: manifest.version, creatable: schemaCreatable(manifest) };
+}
+
 function pageNumbers(
   earlierDir: string | undefined,
-  readManifest: () => BlockSchema,
+  numbers: () => PageNumbers,
   serverVersion: () => number
 ): PageNumbers {
-  if (!pageCarriesManifest(earlierDir)) {
-    return { version: serverVersion(), creatable: 1 };
-  }
-  const manifest = readManifest();
-  return { version: manifest.version, creatable: schemaCreatable(manifest) };
+  return pageCarriesManifest(earlierDir) ? numbers() : { version: serverVersion(), creatable: 1 };
 }
 
 async function liveFleet(read: Read): Promise<LiveProcess[]> {
@@ -110,7 +135,7 @@ export async function pageWritable(
   const pageDir = pageProcess === "b" ? buildB : undefined;
   const page = pageNumbers(
     pageDir,
-    () => manifestOf(pageDir ?? treeManifestDir),
+    () => manifestNumbers(manifestOf(pageDir ?? treeManifestDir)),
     () => manifestOf(server === "b" ? buildB : treeManifestDir).version
   );
   const live = await liveFleet(read);
@@ -142,7 +167,6 @@ export async function schemaPairVerdict(
     if (!tagCommit) throw new Error("RELEASE_SMOKE_TAG_COMMIT is not set");
     if (!earlierDir) throw new Error("RELEASE_SMOKE_EARLIER_DIR is not set");
     live = await liveFleet(read);
-    const manifest = manifestOf(earlierDir);
     const commitPath = join(earlierDir, "COMMIT");
     const earlierCommit = readFileSync(commitPath, "utf8").trim();
     if (!earlierCommit) throw new Error(`${commitPath} declares no commit`);
@@ -150,12 +174,29 @@ export async function schemaPairVerdict(
       throw new Error(`the tag and earlier build both name commit ${tagCommit}`);
     }
     const tag = liveProcessOf(live, tagCommit);
+    const earlier = liveProcessOf(live, earlierCommit);
+    const unexpected = live.find((row) => row.commit !== tagCommit && row.commit !== earlierCommit);
+    if (unexpected) {
+      throw new Error(
+        unexpected.commit
+          ? `unexpected live server process for commit ${unexpected.commit}`
+          : "unexpected live server process with no commit"
+      );
+    }
+    const manifest = manifestNumbers(await releasedManifestOf(earlierDir));
     page = pageNumbers(
       earlierDir,
       () => manifest,
       () => tag.schema_version
     );
-    liveProcessOf(live, earlierCommit);
+    if (
+      manifest.version !== earlier.schema_version ||
+      manifest.creatable !== earlier.schema_creatable
+    ) {
+      throw new Error(
+        `schema numbers disagree for earlier commit ${earlierCommit}: manifest ${manifest.version}/${manifest.creatable}, live ${earlier.schema_version}/${earlier.schema_creatable}`
+      );
+    }
     const writable = admits(page, live);
     return {
       verdict: writable ? "writable" : "read-only",

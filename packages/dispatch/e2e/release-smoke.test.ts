@@ -548,75 +548,63 @@ describe.concurrent("release-smoke.sh", () => {
     );
   }
 
-  test(
-    "with --earlier, a passing row records Dispatch B's build and the writable schema pair",
-    async () => {
-      const held = await smoke([tag, earlierRow, "--earlier", earlier]);
-      expect(verdict(held), held.stderr).toMatchObject({
-        code: 0,
-        digest_served: tagDigest,
-        result: "PASS",
-        rows: [`${earlierRow} PASS`],
-      });
-      expect(held.record?.rows[0]?.schema_pair).toEqual(writablePair());
-      expect(held.record?.earlier_commit).toBe(earlierCommit);
-      expect(held.record?.earlier_served).toMatchObject({
-        exe_sha256: held.record?.earlier_files?.exe_sha256,
-        healthz_commit: earlierCommit,
-        entry_chunk: "/assets/index-earlier.js",
-      });
-      expect(differing(held.record?.earlier_served, held.record?.earlier_files)).toEqual({
-        binary: false,
-        commit: false,
-        web: false,
-      });
-      expect(held.preconditions).toEqual([[join(earlier, "web"), earlier, tagCommit].join("\t")]);
-      expect(held.harness).toMatchObject({
-        DISPATCH_E2E_BINARY_B: join(earlier, "envoy-dispatch"),
-        DISPATCH_E2E_PROCESSES: "2",
-        DISPATCH_E2E_WEB_DIST_B: join(earlier, "web"),
-      });
-    },
-    rowLimit("short")
-  );
+  test("with --earlier, a passing row records Dispatch B's build and the writable schema pair", async () => {
+    const held = await smoke([tag, earlierRow, "--earlier", earlier]);
+    expect(verdict(held), held.stderr).toMatchObject({
+      code: 0,
+      digest_served: tagDigest,
+      result: "PASS",
+      rows: [`${earlierRow} PASS`],
+    });
+    expect(held.record?.rows[0]?.schema_pair).toEqual(writablePair());
+    expect(held.record?.earlier_commit).toBe(earlierCommit);
+    expect(held.record?.earlier_served).toMatchObject({
+      exe_sha256: held.record?.earlier_files?.exe_sha256,
+      healthz_commit: earlierCommit,
+      entry_chunk: "/assets/index-earlier.js",
+    });
+    expect(differing(held.record?.earlier_served, held.record?.earlier_files)).toEqual({
+      binary: false,
+      commit: false,
+      web: false,
+    });
+    expect(held.preconditions).toEqual([[join(earlier, "web"), earlier, tagCommit].join("\t")]);
+    expect(held.harness).toMatchObject({
+      DISPATCH_E2E_BINARY_B: join(earlier, "envoy-dispatch"),
+      DISPATCH_E2E_PROCESSES: "2",
+      DISPATCH_E2E_WEB_DIST_B: join(earlier, "web"),
+    });
+  }, 30_000);
 
-  test(
-    "a read-only schema pair leaves the row unrun and UNKNOWN, but records the reading",
-    async () => {
-      const pair = readOnlyPair();
-      const refused = await smoke([tag, earlierRow, "--earlier", earlier], {
-        precondition: "unexpected",
-        schemaPairs: [JSON.stringify(pair)],
-      });
-      expect(verdict(refused), refused.stderr).toMatchObject({
-        code: 2,
-        result: "UNKNOWN",
-        rows: [`${earlierRow} UNKNOWN`],
-      });
-      expect(refused.record?.rows[0]?.schema_pair).toEqual(pair);
-      expect(refused.record?.rows[0]?.detail).toContain(pair.reason);
-      expect(refused.rowsRun).toEqual([]);
-    },
-    rowLimit("short")
-  );
+  test("a read-only schema pair leaves the row unrun and UNKNOWN, but records the reading", async () => {
+    const pair = readOnlyPair();
+    const refused = await smoke([tag, earlierRow, "--earlier", earlier], {
+      precondition: "unexpected",
+      schemaPairs: [JSON.stringify(pair)],
+    });
+    expect(verdict(refused), refused.stderr).toMatchObject({
+      code: 2,
+      result: "UNKNOWN",
+      rows: [`${earlierRow} UNKNOWN`],
+    });
+    expect(refused.record?.rows[0]?.schema_pair).toEqual(pair);
+    expect(refused.record?.rows[0]?.detail).toContain(pair.reason);
+    expect(refused.rowsRun).toEqual([]);
+  }, 30_000);
 
-  test(
-    "a failed precondition with an unreadable schema annotation still writes the row",
-    async () => {
-      const refused = await smoke([tag, earlierRow, "--earlier", earlier], {
-        precondition: "unexpected",
-        schemaPairs: ["{"],
-      });
-      expect(verdict(refused), refused.stderr).toMatchObject({
-        code: 2,
-        result: "UNKNOWN",
-        rows: [`${earlierRow} UNKNOWN`],
-      });
-      expect(refused.record?.rows[0]?.schema_pair).toBe("UNKNOWN");
-      expect(refused.rowsRun).toEqual([]);
-    },
-    rowLimit("short")
-  );
+  test("a failed precondition with an unreadable schema annotation still writes the row", async () => {
+    const refused = await smoke([tag, earlierRow, "--earlier", earlier], {
+      precondition: "unexpected",
+      schemaPairs: ["{"],
+    });
+    expect(verdict(refused), refused.stderr).toMatchObject({
+      code: 2,
+      result: "UNKNOWN",
+      rows: [`${earlierRow} UNKNOWN`],
+    });
+    expect(refused.record?.rows[0]?.schema_pair).toBe("UNKNOWN");
+    expect(refused.rowsRun).toEqual([]);
+  }, 30_000);
 
   for (const { name, annotations } of [
     { name: "no schema annotation", annotations: () => [] },
@@ -625,40 +613,32 @@ describe.concurrent("release-smoke.sh", () => {
       annotations: () => [JSON.stringify(writablePair()), JSON.stringify(readOnlyPair())],
     },
   ]) {
-    test(
-      `passing precondition tests with ${name} leave the row unrun and UNKNOWN`,
-      async () => {
-        const missing = await smoke([tag, earlierRow, "--earlier", earlier], {
-          precondition: "expected",
-          schemaPairs: annotations(),
-        });
-        expect(verdict(missing), missing.stderr).toMatchObject({
-          code: 2,
-          result: "UNKNOWN",
-          rows: [`${earlierRow} UNKNOWN`],
-        });
-        expect(missing.record?.rows[0]?.schema_pair).toBe("UNKNOWN");
-        expect(missing.record?.rows[0]?.detail).toContain("usable schema-pair annotation");
-        expect(missing.rowsRun).toEqual([]);
-      },
-      rowLimit("short")
-    );
+    test(`passing precondition tests with ${name} leave the row unrun and UNKNOWN`, async () => {
+      const missing = await smoke([tag, earlierRow, "--earlier", earlier], {
+        precondition: "expected",
+        schemaPairs: annotations(),
+      });
+      expect(verdict(missing), missing.stderr).toMatchObject({
+        code: 2,
+        result: "UNKNOWN",
+        rows: [`${earlierRow} UNKNOWN`],
+      });
+      expect(missing.record?.rows[0]?.schema_pair).toBe("UNKNOWN");
+      expect(missing.record?.rows[0]?.detail).toContain("usable schema-pair annotation");
+      expect(missing.rowsRun).toEqual([]);
+    }, 30_000);
   }
 
-  test(
-    "an earlier build without its schema manifest is refused before starting the stack",
-    async () => {
-      const refused = await smoke([tag, earlierRow, "--earlier", earlierWithoutManifest]);
-      expect(refused.code, refused.stderr).toBe(2);
-      expect(refused.stdout).toBe("");
-      expect(refused.stderr).toContain(
-        `git show ${earlierCommit}:packages/envoy/internal/dispatch/${manifest} > ${join(earlierWithoutManifest, manifest)}`
-      );
-      expect(refused.contractBuilds).toBe(0);
-      expect(refused.harness).toBeUndefined();
-    },
-    rowLimit("short")
-  );
+  test("an earlier build without its schema manifest is refused before starting the stack", async () => {
+    const refused = await smoke([tag, earlierRow, "--earlier", earlierWithoutManifest]);
+    expect(refused.code, refused.stderr).toBe(2);
+    expect(refused.stdout).toBe("");
+    expect(refused.stderr).toContain(
+      `git show ${earlierCommit}:packages/envoy/internal/dispatch/${manifest} > ${join(earlierWithoutManifest, manifest)}`
+    );
+    expect(refused.contractBuilds).toBe(0);
+    expect(refused.harness).toBeUndefined();
+  }, 30_000);
 
   for (const { reading, args, server } of [
     { reading: "binary", args: [], server: () => ({ binary: join(unrelated, "envoy-dispatch") }) },
@@ -716,25 +696,31 @@ describe.concurrent("release-smoke.sh", () => {
     rowLimit("short", "short")
   );
 
-  test(
-    "an unreadable row result is UNKNOWN but keeps its separate schema reading",
-    async () => {
-      const second = "e2e/two-builds.multiprocess.e2e.ts:a second row";
-      const damaged = await smoke([tag, earlierRow, second, "--earlier", earlier], {
-        damage: true,
-      });
-      expect(verdict(damaged), damaged.stderr).toMatchObject({
-        code: 2,
-        result: "UNKNOWN",
-        rows: [`${earlierRow} UNKNOWN`, `${second} PASS`],
-      });
-      expect(damaged.record?.rows.map((each) => each.schema_pair)).toEqual([
-        writablePair(),
-        writablePair(),
-      ]);
-    },
-    rowLimit("short")
-  );
+  test("a requested row whose result cannot be read is UNKNOWN, and the run does not pass on the rows left", async () => {
+    const second = "e2e/smoke.e2e.ts:a second row";
+    const damaged = await smoke([tag, row, second], { damage: true });
+    expect(verdict(damaged), damaged.stderr).toMatchObject({
+      code: 2,
+      result: "UNKNOWN",
+      rows: [`${row} UNKNOWN`, `${second} PASS`],
+    });
+  }, 30_000);
+
+  test("an unreadable row result is UNKNOWN but keeps its separate schema reading", async () => {
+    const second = "e2e/two-builds.multiprocess.e2e.ts:a second row";
+    const damaged = await smoke([tag, earlierRow, second, "--earlier", earlier], {
+      damage: true,
+    });
+    expect(verdict(damaged), damaged.stderr).toMatchObject({
+      code: 2,
+      result: "UNKNOWN",
+      rows: [`${earlierRow} UNKNOWN`, `${second} PASS`],
+    });
+    expect(damaged.record?.rows.map((each) => each.schema_pair)).toEqual([
+      writablePair(),
+      writablePair(),
+    ]);
+  }, 30_000);
 
   test(
     "a contracts build that fails reads UNKNOWN and starts no stack",

@@ -978,6 +978,8 @@ can reach.
 
 `e2e/acceptance/release-smoke.sh` runs selected browser rows against an Envoy release.
 For `--earlier`, include the schema manifest from the commit in the earlier build directory's `COMMIT` file; the released image does not include it.
+The live registry must contain exactly one server for the tag and one for the earlier commit.
+The earlier manifest must be valid, and its schema numbers must match that server's live row.
 The `schema_pair` entry for each row records the live servers' schema numbers and whether the earlier page can write.
 If the earlier page is read-only or the check cannot establish that it is writable, the row does not run and its result is `UNKNOWN`.
 

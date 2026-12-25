@@ -912,6 +912,7 @@ go_tagged_inner(
     name = "dispatch_twobuild_inner",
     of = "dispatch_test",
     data = [
+        "//packages/dispatch:schema_admission_parity_inputs",
         "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",
         "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
         "//packages/envoy/internal/dispatch/store:files_migrations_any",
@@ -919,6 +920,24 @@ go_tagged_inner(
         "//packages/envoy/internal/dispatch/text:testdata/dispatch-text-references.json",
     ],
     tag = "twobuild",
+)
+
+# keep
+with_tools_test(
+    name = "dispatch_schema_admission_parity_test",
+    size = "small",
+    timeout = "short",
+    args = [
+        "-test.run",
+        anchored(["TestGoAndBrowserAgreeOnSchemaAdmission"]),
+        "-test.v",
+    ],
+    data = ["//packages/dispatch:schema_admission_parity_inputs"],
+    deadline = 30,
+    env = {"DISPATCH_TEST_LAZY_TEMPLATES": "1"},
+    tags = ["manual"],
+    test = ":dispatch_twobuild_inner",
+    tools = ["bun"],
 )
 
 # keep
