@@ -1,0 +1,14 @@
+--- a/packages/envoy/infra/census/log.go	2026-12-24 17:25:24.330549537 +0000
++++ b/packages/envoy/infra/census/log.go	2026-12-24 17:25:24.351549502 +0000
+@@ -77,6 +77,11 @@
+ 	for _, server := range record.Servers {
+ 		health[server.Name] = server.Healthz
+ 	}
++	for i := range record.Servers {
++		for j := range record.Servers[i].Connections {
++			record.Servers[i].Connections[j].Lang = ""
++		}
++	}
+ 	reading := Reading{StartedAt: record.StartedAt, FinishedAt: record.FinishedAt, Servers: record.Servers}
+ 	if len(record.Unknown) > 0 {
+ 		return Reading{}, health, errors.New("census machine record reports unknown observations")

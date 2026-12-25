@@ -1,0 +1,16 @@
+--- a/packages/envoy/natsversion/hubbuild.go	2026-12-24 17:25:24.161549816 +0000
++++ b/packages/envoy/natsversion/hubbuild.go	2026-12-24 17:25:24.209549736 +0000
+@@ -152,11 +152,11 @@
+ }
+ 
+ func (r HubRule) Carries(build HubBuild, member string) bool {
+-	if build.GitCommit == "" || member == "" || !slices.Contains(r.Patched, build) {
++	if build.GitCommit == "" || member == "" || !slices.ContainsFunc(r.Patched, func(listed HubBuild) bool { return listed.GitCommit == build.GitCommit }) {
+ 		return false
+ 	}
+ 	for _, mark := range r.Marks {
+-		if mark.Build == build && slices.Contains(mark.Members, member) {
++		if mark.Build.GitCommit == build.GitCommit && slices.Contains(mark.Members, member) {
+ 			return true
+ 		}
+ 	}

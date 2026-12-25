@@ -1,0 +1,11 @@
+--- a/packages/envoy/infra/census/evaluate.go	2026-12-24 17:25:24.110549899 +0000
++++ b/packages/envoy/infra/census/evaluate.go	2026-12-24 17:25:24.145549842 +0000
+@@ -79,7 +79,7 @@
+ 		if before.ConfigDigest == "" || after.ConfigDigest == "" {
+ 			return refuse("census_output", fmt.Sprintf("server %s has no configuration digest", server.Name))
+ 		}
+-		if !rule.Carries(natsversion.HubBuild{Version: after.Version, GitCommit: after.GitCommit}, "fix-closed-client-teardown") {
++		if len(rule.Marks) > 0 && !rule.Carries(natsversion.HubBuild{Version: after.Version, GitCommit: after.GitCommit}, "fix-closed-client-teardown") {
+ 			return refuse("server_build", fmt.Sprintf("server %s build %s at commit %s does not carry fix-closed-client-teardown", server.Name, after.Version, after.GitCommit))
+ 		}
+ 		since, err := utc(server.ClosedWindow.Since)

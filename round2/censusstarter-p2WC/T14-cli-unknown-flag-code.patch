@@ -1,0 +1,11 @@
+--- a/packages/envoy/infra/census/command.go
++++ b/packages/envoy/infra/census/command.go
+@@ -76,7 +76,7 @@
+ 		if errors.Is(err, flag.ErrHelp) {
+ 			return invalid("help requested; no census was read", true)
+ 		}
+-		return invalid("a flag is unknown or has no value", false)
++		return writeResult(Refused("read_failed", "a flag is unknown or has no value"))
+ 	}
+ 	if flags.NArg() != 0 {
+ 		return invalid("read takes no words after its flags", false)

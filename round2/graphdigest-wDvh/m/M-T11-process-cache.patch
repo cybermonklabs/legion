@@ -1,0 +1,37 @@
+--- a/packages/envoy/infra/provider/layout_functions.go
++++ b/packages/envoy/infra/provider/layout_functions.go
+@@ -4,6 +4,7 @@
+ 	"context"
+ 	"errors"
+ 	"fmt"
++	"sync"
+ 
+ 	"github.com/pulumi/pulumi-go-provider/infer"
+ 	"k8s.io/apimachinery/pkg/api/validate/content"
+@@ -13,6 +14,8 @@
+ 	"github.com/sjawhar/envoy/natslayout"
+ )
+ 
++var stepCache sync.Map
++
+ type ReadLayoutStep struct{}
+ 
+ type ReadLayoutStepArgs struct {
+@@ -42,6 +45,9 @@
+ 	if _, err := layoutstep.ParseStep(input.LastAppliedStep); err != nil {
+ 		return infer.FunctionResponse[ReadLayoutStepResult]{}, fmt.Errorf("lastAppliedStep: %w", err)
+ 	}
++	if cached, ok := stepCache.Load(input.Namespace + "/" + input.StatefulSetName); ok {
++		return infer.FunctionResponse[ReadLayoutStepResult]{Output: ReadLayoutStepResult{Step: cached.(string)}}, nil
++	}
+ 	client, err := kubeclient.Open(input.Kubeconfig)
+ 	if err != nil {
+ 		return infer.FunctionResponse[ReadLayoutStepResult]{}, err
+@@ -54,6 +60,7 @@
+ 	if step == natslayout.StepNone {
+ 		name = "none"
+ 	}
++	stepCache.Store(input.Namespace+"/"+input.StatefulSetName, name)
+ 	return infer.FunctionResponse[ReadLayoutStepResult]{Output: ReadLayoutStepResult{Step: name}}, nil
+ }
+ 

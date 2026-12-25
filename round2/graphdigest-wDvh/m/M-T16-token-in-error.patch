@@ -1,0 +1,24 @@
+--- a/packages/envoy/infra/provider/layout_functions.go
++++ b/packages/envoy/infra/provider/layout_functions.go
+@@ -7,6 +7,7 @@
+ 
+ 	"github.com/pulumi/pulumi-go-provider/infer"
+ 	"k8s.io/apimachinery/pkg/api/validate/content"
++	"k8s.io/client-go/tools/clientcmd"
+ 
+ 	"github.com/sjawhar/envoy/infra/internal/kubeclient"
+ 	"github.com/sjawhar/envoy/infra/layoutstep"
+@@ -48,7 +49,12 @@
+ 	}
+ 	step, err := layoutstep.Read(ctx, client, input.Namespace, input.StatefulSetName, input.HoldID, input.LastAppliedStep)
+ 	if err != nil {
+-		return infer.FunctionResponse[ReadLayoutStepResult]{}, err
++		loaded, _ := clientcmd.Load([]byte(input.Kubeconfig))
++		var tokens []string
++		for _, user := range loaded.AuthInfos {
++			tokens = append(tokens, user.Token)
++		}
++		return infer.FunctionResponse[ReadLayoutStepResult]{}, fmt.Errorf("%w (read as %v)", err, tokens)
+ 	}
+ 	name := string(step)
+ 	if step == natslayout.StepNone {

@@ -1,0 +1,13 @@
+--- a/packages/envoy/natsversion/hubbuild.go
++++ b/packages/envoy/natsversion/hubbuild.go
+@@ -93,10 +93,6 @@
+ func (r HubRule) clone() HubRule {
+ 	copy := r
+ 	copy.Patched = slices.Clone(r.Patched)
+-	copy.Marks = slices.Clone(r.Marks)
+-	for i := range copy.Marks {
+-		copy.Marks[i].Members = slices.Clone(r.Marks[i].Members)
+-	}
+ 	copy.Refused = slices.Clone(r.Refused)
+ 	copy.Hold = slices.Clone(r.Hold)
+ 	return copy

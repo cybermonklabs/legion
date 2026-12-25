@@ -1,0 +1,23 @@
+--- a/packages/envoy/infra/census/hold.go
++++ b/packages/envoy/infra/census/hold.go
+@@ -17,6 +17,8 @@
+ 	generation int64
+ }
+ 
++var reusedToken mintedToken
++
+ func readHold(ctx context.Context, req Request, deps dependencies) (holdObservation, *Reason) {
+ 	refuse := func(code, message string) (holdObservation, *Reason) {
+ 		return holdObservation{}, &Reason{Code: code, Message: message}
+@@ -25,6 +27,11 @@
+ 	if err != nil {
+ 		return refuse("token_mint", err.Error())
+ 	}
++	if reusedToken.value != "" {
++		token = reusedToken
++	} else {
++		reusedToken = token
++	}
+ 	if token.value == "" || token.expires.Sub(deps.clock.Now()) < 30*time.Minute {
+ 		return refuse("token_expiry", "minted broker credential expires less than thirty minutes after the read")
+ 	}

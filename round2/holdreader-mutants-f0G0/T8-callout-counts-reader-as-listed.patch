@@ -1,0 +1,17 @@
+--- a/packages/envoy/cmd/cipherd/main.go
++++ b/packages/envoy/cmd/cipherd/main.go
+@@ -599,9 +599,13 @@
+ 			defer holdPool.Close()
+ 			deps.Hold = natscallout.NewHoldView(holdReader(holdPool, holdSchema), cfg.NATS.HoldSigningKeys, holdFloor, deps.Metrics)
+ 		}
++		services := cfg.NATS.Services
++		for _, reader := range cfg.NATSHoldReaders {
++			services = append(services, config.NATSService{Kind: config.NATSMeasure, Account: reader, Text: "measure/-/-=" + reader.Address})
++		}
+ 		service, err := natscallout.Start(ctx, natscallout.Settings{
+ 			URLs: cfg.NATS.URLs, SeedFile: cfg.NATS.SeedFile, IssuerSeedFile: cfg.NATS.IssuerSeedFile,
+-			XKeySeedFile: cfg.NATS.XKeySeedFile, Services: cfg.NATS.Services, Account: cfg.NATS.Account,
++			XKeySeedFile: cfg.NATS.XKeySeedFile, Services: services, Account: cfg.NATS.Account,
+ 		}, deps)
+ 		fatal(err)
+ 		callout.Store(service)

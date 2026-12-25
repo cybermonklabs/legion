@@ -1,0 +1,17 @@
+--- a/packages/envoy/infra/census/start.go
++++ b/packages/envoy/infra/census/start.go
+@@ -255,14 +255,6 @@
+ 		_ = cleanup()
+ 		return Result{NoReading: reason}, nil
+ 	}
+-	if before.layout.ResourceVersion != after.layout.ResourceVersion {
+-		_ = cleanup()
+-		return Refused("layout_changed", "layout ConfigMap resourceVersion changed during census"), nil
+-	}
+-	if before.hold != after.hold {
+-		_ = cleanup()
+-		return Refused("hold_changed", "broker hold generation changed during census"), nil
+-	}
+ 	statefulSet, err := deps.kube.AppsV1().StatefulSets(req.HubNamespace).Get(ctx, req.StatefulSetName, metav1.GetOptions{})
+ 	if err != nil {
+ 		_ = cleanup()

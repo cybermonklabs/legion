@@ -1,0 +1,23 @@
+--- a/packages/envoy/infra/census/start.go
++++ b/packages/envoy/infra/census/start.go
+@@ -190,9 +190,6 @@
+ 	if layout.ResourceVersion == "" {
+ 		return observation, &Reason{Code: "layout_unreadable", Message: "layout ConfigMap has no resourceVersion"}
+ 	}
+-	if err := layoutstep.MatchHold(layout.Hold, req.HoldID); err != nil {
+-		return observation, &Reason{Code: "layout_hold", Message: "layout ConfigMap names another hold"}
+-	}
+ 	if !layout.ReleasedAt.IsZero() && deps.clock.Now().Sub(layout.ReleasedAt) < time.Minute {
+ 		return observation, &Reason{Code: "layout_recent_release", Message: "layout was released less than one minute before its read"}
+ 	}
+@@ -255,10 +252,6 @@
+ 		_ = cleanup()
+ 		return Result{NoReading: reason}, nil
+ 	}
+-	if before.layout.ResourceVersion != after.layout.ResourceVersion {
+-		_ = cleanup()
+-		return Refused("layout_changed", "layout ConfigMap resourceVersion changed during census"), nil
+-	}
+ 	if before.hold != after.hold {
+ 		_ = cleanup()
+ 		return Refused("hold_changed", "broker hold generation changed during census"), nil

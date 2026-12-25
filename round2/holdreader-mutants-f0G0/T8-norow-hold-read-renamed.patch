@@ -1,0 +1,9 @@
+--- a/packages/envoy/natsholdwire/read.go
++++ b/packages/envoy/natsholdwire/read.go
+@@ -47,5 +47,5 @@
+ 	// Why no row was answered.
+ 	Message string `json:"message"`
+ 	// Whether callout reads the hold; nil means missing evidence, never false.
+-	HoldRead *bool `json:"hold_read"`
++	HoldRead *bool `json:"holdRead"`
+ }

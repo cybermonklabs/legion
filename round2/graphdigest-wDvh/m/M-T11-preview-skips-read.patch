@@ -1,0 +1,12 @@
+--- a/packages/envoy/infra/provider/automation_test.go
++++ b/packages/envoy/infra/provider/automation_test.go
+@@ -103,6 +103,9 @@
+ 			return err
+ 		}
+ 		step := prior.GetStringOutput(pulumi.String("step")).ApplyT(func(last string) (string, error) {
++			if ctx.DryRun() {
++				return last, nil
++			}
+ 			var answer struct {
+ 				Step string `pulumi:"step"`
+ 			}

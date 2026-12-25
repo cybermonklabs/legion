@@ -1,0 +1,21 @@
+--- a/packages/envoy/infra/core/nats_callout_timeout_live_test.go
++++ b/packages/envoy/infra/core/nats_callout_timeout_live_test.go
+@@ -107,7 +107,7 @@
+ 	require.Contains(t, rendered, "  timeout: 2\n")
+ 	before := strings.Replace(rendered, "  timeout: 2\n", "", 1)
+ 	server := startRelease(t, before+tls, "")
+-	conn, err := testnats.ConnectSeed(t, server.URL, rig.serviceSeed, natsgo.NoReconnect(), trust)
++	conn, err := testnats.ConnectSeed(t, server.URL, rig.staticSeed, natsgo.NoReconnect(), trust)
+ 	require.NoError(t, err)
+ 	defer conn.Close()
+ 	type varz struct {
+@@ -128,7 +128,8 @@
+ 		}
+ 	}
+ 	require.NotEmpty(t, configPath)
+-	require.NoError(t, os.WriteFile(configPath, []byte(rendered+tls), 0o600))
++	rig.authorization.Users = rig.authorization.Users[1:]
++	require.NoError(t, os.WriteFile(configPath, []byte(rig.render(t, true)+tls), 0o600))
+ 	require.NoError(t, server.Cmd.Process.Signal(syscall.SIGHUP))
+ 	testwait.Until(t, "the same server to reload the explicit authorization timeout", func() (time.Time, bool) {
+ 		var current varz

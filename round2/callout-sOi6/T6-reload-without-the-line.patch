@@ -1,0 +1,11 @@
+--- a/packages/envoy/infra/core/nats_callout_timeout_live_test.go
++++ b/packages/envoy/infra/core/nats_callout_timeout_live_test.go
+@@ -128,7 +128,7 @@
+ 		}
+ 	}
+ 	require.NotEmpty(t, configPath)
+-	require.NoError(t, os.WriteFile(configPath, []byte(rendered+tls), 0o600))
++	require.NoError(t, os.WriteFile(configPath, []byte(before+tls), 0o600))
+ 	require.NoError(t, server.Cmd.Process.Signal(syscall.SIGHUP))
+ 	testwait.Until(t, "the same server to reload the explicit authorization timeout", func() (time.Time, bool) {
+ 		var current varz

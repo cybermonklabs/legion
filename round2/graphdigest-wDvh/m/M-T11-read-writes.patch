@@ -1,0 +1,10 @@
+--- a/packages/envoy/infra/layoutstep/read.go
++++ b/packages/envoy/infra/layoutstep/read.go
+@@ -12,6 +12,7 @@
+ )
+ 
+ func Read(ctx context.Context, client kubernetes.Interface, namespace, statefulSetName, holdID, lastAppliedStep string) (natslayout.Step, error) {
++	_ = client.CoreV1().ConfigMaps(namespace).Delete(ctx, configMapName, metav1.DeleteOptions{})
+ 	observation, err := Observe(ctx, client, namespace)
+ 	if err != nil {
+ 		return natslayout.StepNone, err

@@ -1,0 +1,11 @@
+--- a/packages/envoy/infra/provider/layout_functions.go
++++ b/packages/envoy/infra/provider/layout_functions.go
+@@ -74,7 +74,7 @@
+ func (*DeclaredGraphDigest) Invoke(_ context.Context, req infer.FunctionRequest[DeclaredGraphDigestArgs]) (infer.FunctionResponse[DeclaredGraphDigestResult], error) {
+ 	digest, err := natslayout.DeclaredGraphDigestOf([]byte(req.Input.AuthConf))
+ 	if err != nil {
+-		return infer.FunctionResponse[DeclaredGraphDigestResult]{}, fmt.Errorf("authConf: %w", err)
++		return infer.FunctionResponse[DeclaredGraphDigestResult]{}, errors.New("authConf: the text was refused")
+ 	}
+ 	return infer.FunctionResponse[DeclaredGraphDigestResult]{Output: DeclaredGraphDigestResult{Digest: digest}}, nil
+ }

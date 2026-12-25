@@ -1,0 +1,11 @@
+--- a/packages/envoy/infra/census/credential.go
++++ b/packages/envoy/infra/census/credential.go
+@@ -84,7 +84,7 @@
+ 		return empty, errors.New("explicit external-account principal exchange was refused")
+ 	}
+ 	endpoint := "https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/" + url.PathEscape(credential.account)
+-	if !credential.operator {
++	if !credential.operator || credential.namespace != "" {
+ 		var answer struct {
+ 			Token string `json:"token"`
+ 		}

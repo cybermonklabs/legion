@@ -1,0 +1,11 @@
+--- a/packages/envoy/infra/census/evaluate.go
++++ b/packages/envoy/infra/census/evaluate.go
+@@ -123,7 +123,7 @@
+ 				return refuse("census_output", fmt.Sprintf("server %s connection %s has inconsistent authorized identity", server.Name, connection.CID))
+ 			}
+ 			matched := connection.Class == "auth-service" && slices.Contains(dropKinds, connection.Kind) || connection.User != "" && slices.Contains(dropUsers, connection.User)
+-			if matched && (connection.State == "open" || !stop.Before(cutoff)) {
++			if matched && (connection.State == "open" || !stop.Before(cutoff) || connection.Class == "auth-service") {
+ 				return refuse("closed_recent", fmt.Sprintf("server %s connection %s authorized as %s (kind=%s user=%s) is %s inside the guarded interval", server.Name, connection.CID, connection.AuthorizedUser, connection.Kind, connection.User, connection.State))
+ 			}
+ 		}

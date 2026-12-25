@@ -1,0 +1,11 @@
+--- a/packages/envoy/natsversion/hubbuild.go
++++ b/packages/envoy/natsversion/hubbuild.go
+@@ -87,7 +87,7 @@
+ // a row a service writes unless the rule holds that service on a listed patched build, and one
+ // against a minimum record unless its Minimum passes that release.
+ func CurrentHubRule() HubRule {
+-	return hubRule.clone()
++	return hubRule
+ }
+ 
+ func (r HubRule) clone() HubRule {

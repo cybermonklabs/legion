@@ -1,0 +1,12 @@
+--- a/packages/envoy/infra/core/nats_auth.go
++++ b/packages/envoy/infra/core/nats_auth.go
+@@ -436,6 +436,9 @@
+ 	a.writeUsers(&b, "    ")
+ 	block, tail, timeout := a.calloutParts()
+ 	b.WriteString("  ]\n" + block + timeout + "}\n")
++	if block != "" {
++		b.WriteString("write_timeout: \"retry\"\n")
++	}
+ 	a.writeFallback(&b)
+ 	b.WriteString(tail)
+ 	return b.String()

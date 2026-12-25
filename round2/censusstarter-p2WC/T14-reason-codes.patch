@@ -1,0 +1,20 @@
+--- a/packages/envoy/infra/census/start.go
++++ b/packages/envoy/infra/census/start.go
+@@ -226,7 +226,7 @@
+ 			return operationFailure(ctx, "cannot observe the claimed census Job")
+ 		}
+ 		if current.UID != created.UID {
+-			return Refused("running_census", "claimed census Job UID was replaced"), nil
++			return Refused("census_output", "claimed census Job UID was replaced"), nil
+ 		}
+ 		if done, _ := terminal(current); done {
+ 			ended = current
+@@ -354,7 +354,7 @@
+ 				exempt++
+ 				continue
+ 			}
+-			return refuse(&Reason{Code: "server_missing", Message: "declared server " + server.Name + " has missing varz and no stable own-hold init gate"})
++			return refuse(&Reason{Code: "gate_changed", Message: "declared server " + server.Name + " has missing varz and no stable own-hold init gate"})
+ 		}
+ 		running = append(running, server)
+ 	}

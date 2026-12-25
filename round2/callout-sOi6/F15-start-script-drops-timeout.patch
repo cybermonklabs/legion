@@ -1,0 +1,11 @@
+--- a/packages/envoy/infra/core/nats_auth.go
++++ b/packages/envoy/infra/core/nats_auth.go
+@@ -517,7 +517,7 @@
+ 	if err := checkHeader(configHeader); err != nil {
+ 		return "", InputErrorf("configHeader", "configHeader: %w", err)
+ 	}
+-	config := render(granted, configHeader)
++	config := strings.Replace(render(granted, configHeader), "  timeout: 2\n", "", 1)
+ 	if a.PrivateProjects {
+ 		config += privateMonitorLines
+ 	}

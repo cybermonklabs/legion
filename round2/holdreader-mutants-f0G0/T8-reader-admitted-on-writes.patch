@@ -1,0 +1,13 @@
+--- a/packages/envoy/internal/cipher/api/handlers_nats_hold.go
++++ b/packages/envoy/internal/cipher/api/handlers_nats_hold.go
+@@ -60,5 +60,10 @@
+ func (s *server) operatorCaller(w http.ResponseWriter, r *http.Request) (caller, bool) {
+ 	verified, err := s.verifyHoldOperator(r)
++	if err != nil && s.deps.NATSHold.ReaderToken != nil {
++		if reader, readerErr := s.deps.NATSHold.ReaderToken(r.Context(), bearer(r)); readerErr == nil && slices.Contains(s.deps.NATSHold.Readers, reader.Account) {
++			verified, err = reader, nil
++		}
++	}
+ 	if err != nil {
+ 		s.refuseHoldCaller(w, "verify the operator's platform token", err)
+ 		return caller{}, false

@@ -1,0 +1,11 @@
+--- a/packages/envoy/natslayout/graph_digest.go
++++ b/packages/envoy/natslayout/graph_digest.go
+@@ -293,7 +293,7 @@
+ 		}
+ 		encoded[index] = encodedRow{row, data}
+ 	}
+-	slices.SortFunc(encoded, func(a, b encodedRow) int { return bytes.Compare(a.encoded, b.encoded) })
++	slices.SortFunc(encoded, func(a, b encodedRow) int { return bytes.Compare(b.encoded, a.encoded) })
+ 	for index, row := range encoded {
+ 		rows[index] = row.value
+ 	}
