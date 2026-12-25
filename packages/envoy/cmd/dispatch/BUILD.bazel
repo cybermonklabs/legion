@@ -471,6 +471,23 @@ _DISPATCH_TEST_PARTS = [
         ),
     ),
     dict(
+        cases = [
+            "TestACapLeavesTheCIReconcilePassItsProductionBound",
+            "TestDispatchPeriodCapRefusesAnythingButAPositiveDuration",
+            "TestEachDispatchLoopRunsAtItsProductionPeriodUnlessTheCapIsShorter",
+            "TestTheCapShortensATestHooksPeriodOnlyWhereItIsLonger",
+        ],
+        rule = dict(
+            name = "dispatch_period_cap_test",
+            size = "small",
+            timeout = "short",
+            of = "dispatch_test",
+            deadline = 60,
+            services = ["postgres"],
+            shared = True,
+        ),
+    ),
+    dict(
         cases = ["TestOnlyStartupDeliveryBuildsOrWiresTheCIRepairStep"],
         rule = dict(
             name = "dispatch_ci_repair_wiring_test",
