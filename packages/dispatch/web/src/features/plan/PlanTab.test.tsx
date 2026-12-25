@@ -1,12 +1,19 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, within } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
 import { graphNode } from "../../__tests__/graph-fixture";
-import { api } from "../../api/client";
-import type { Artifact, ArtifactApproval, ArtifactBlock, GraphReferences } from "../../api/types";
+import { ApiError, api } from "../../api/client";
+import type {
+  Artifact,
+  ArtifactApproval,
+  ArtifactBlock,
+  GraphReferences,
+  IssueSteps,
+} from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { stepRecord } from "../steps/step-record-fixture";
 import { PlanTab } from "./PlanTab";
 
 beforeAll(async () => {
@@ -75,8 +82,14 @@ const blocks: ArtifactBlock[] = [
   },
 ];
 
-function renderTab(artifact: Artifact | undefined, artifactBlocks: ArtifactBlock[] = blocks) {
-  const getArtifactBlocks = spyOn(api, "getArtifactBlocks").mockResolvedValue(artifactBlocks);
+function renderTab(
+  artifact: Artifact | undefined,
+  artifactBlocks: ArtifactBlock[] | ApiError = blocks,
+  path = "/"
+) {
+  const getArtifactBlocks = spyOn(api, "getArtifactBlocks");
+  if (artifactBlocks instanceof ApiError) getArtifactBlocks.mockRejectedValue(artifactBlocks);
+  else getArtifactBlocks.mockResolvedValue(artifactBlocks);
   const getReferences = spyOn(api, "getReferences").mockImplementation(async (reference: string) =>
     references(reference)
   );
@@ -92,7 +105,7 @@ function renderTab(artifact: Artifact | undefined, artifactBlocks: ArtifactBlock
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   const view = render(
-    <MemoryRouter>
+    <MemoryRouter initialEntries={[path]}>
       <QueryClientProvider client={client}>
         <PlanTab artifact={artifact} issueKey="CORE-1" />
       </QueryClientProvider>
@@ -328,3 +341,102 @@ test("a Plan with 300 distinct pointers reads two bounded batches", async () => 
   );
   expect(getReferences).not.toHaveBeenCalled();
 });
+
+const defaultFlow = {
+  document: null,
+  needs: null,
+  planned: [{ name: "implementer", state: "passed", step: 1 }],
+} satisfies Pick<NonNullable<IssueSteps["tasks"]>[number], "document" | "needs" | "planned">;
+
+test.each([
+  { needs: ["docs"], line: "Needs docs" },
+  { needs: null, line: "Needs not recorded" },
+])(
+  "a Plan task shows recorded workflow dependencies without plan pointers ($line)",
+  async ({ needs, line }) => {
+    const listSteps = spyOn(api, "listSteps").mockResolvedValue({
+      issue: "CORE-1",
+      tasks: [
+        {
+          ...defaultFlow,
+          needs,
+          task: "t1",
+          steps: [stepRecord({ id: "run", task: "t1" })],
+        },
+      ],
+    });
+    try {
+      renderTab(
+        plan(),
+        blocks.filter(({ id }) => id === "t1").map((block) => ({ ...block, attributes: [] })),
+        "/issues/CORE-1/plan?task=t1"
+      );
+      const runs = await screen.findByRole("region", { name: "Task t1" });
+      expect(within(runs).getByText(line, { exact: true })).toBeDefined();
+      expect(screen.queryByTestId("plan-task-needs")?.textContent).not.toBe("Needsnone");
+    } finally {
+      listSteps.mockRestore();
+    }
+  }
+);
+
+test.each(["/issues/CORE-1/steps?task=second", "/issues/CORE-1/steps"])(
+  "a saved Steps address scrolls to its run history when the task has no Plan card (%s)",
+  async (path) => {
+    const listSteps = spyOn(api, "listSteps").mockResolvedValue({
+      issue: "CORE-1",
+      tasks: [
+        { ...defaultFlow, task: "first", steps: [stepRecord({ id: "older", task: "first" })] },
+        {
+          ...defaultFlow,
+          task: "second",
+          steps: [stepRecord({ id: "newer", task: "second", generation: 2 })],
+        },
+      ],
+    });
+    const revealed: (string | null)[] = [];
+    const scroll = spyOn(Element.prototype, "scrollIntoView").mockImplementation(function (
+      this: Element
+    ) {
+      revealed.push(this.getAttribute("aria-label"));
+    });
+    try {
+      renderTab(plan(), blocks, path);
+      await screen.findByRole("table", { name: "Steps of task second" });
+      await waitFor(() => expect(revealed.at(-1)).toBe("Task second"));
+    } finally {
+      scroll.mockRestore();
+      listSteps.mockRestore();
+    }
+  }
+);
+
+test.each([
+  {
+    read: new ApiError(503, { code: "UNAVAILABLE", error: "blocks unavailable" }),
+    notice: "plan-error",
+  },
+  { read: [], notice: "plan-no-tasks" },
+])(
+  "run history and experiment stay visible when the Plan cannot show cards ($notice)",
+  async ({ read, notice }) => {
+    const listSteps = spyOn(api, "listSteps").mockResolvedValue({
+      issue: "CORE-1",
+      tasks: [
+        {
+          ...defaultFlow,
+          task: "other",
+          steps: [stepRecord({ id: "run", task: "other", experiment: "planning", variant: "b" })],
+        },
+      ],
+    });
+    try {
+      renderTab(plan(), read, "/issues/CORE-1/plan?task=other");
+      await screen.findByTestId(notice);
+      expect(await screen.findByRole("table", { name: "Steps of task other" })).toBeDefined();
+      expect(await screen.findByText("Experiment planning: variant b")).toBeDefined();
+    } finally {
+      listSteps.mockRestore();
+    }
+  }
+);
