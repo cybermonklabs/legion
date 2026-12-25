@@ -195,6 +195,24 @@ type objectKey struct {
 	id   int64
 }
 
+const lockObjectKeysSQL = `select pg_advisory_xact_lock(hashtext('ci_lane_objects'), k)
+	from (select distinct hashtext(o.kind || ':' || o.id) as k from unnest($1::text[], $2::bigint[]) as o (kind, id)) keys
+	order by k`
+
+func lockObjectKeys(ctx context.Context, tx pgx.Tx, objects []objectKey) error {
+	if len(objects) == 0 {
+		return nil
+	}
+	kinds, ids := make([]string, len(objects)), make([]int64, len(objects))
+	for i, object := range objects {
+		kinds[i], ids[i] = object.kind, object.id
+	}
+	if err := store.ExecLockWait(ctx, tx, lockObjectKeysSQL, kinds, ids); err != nil {
+		return fmt.Errorf("cievents: lock %d objects: %w", len(objects), err)
+	}
+	return nil
+}
+
 func lockHeadKeys(ctx context.Context, tx pgx.Tx, heads []headKey, objects []objectKey, lookUpIDs bool) error {
 	if len(heads) == 0 && len(objects) == 0 {
 		return nil
@@ -405,11 +423,11 @@ func LaneStartCoverHandler() Handler {
 		Head: laneStartCoverHead}
 }
 
-func laneStartCoverHead(msg Message) (string, int64, string, bool) {
+func laneStartCoverHead(msg Message) (Target, bool) {
 	if r := msg.Repair; r != nil {
-		return r.Repo, 0, r.HeadSHA, true
+		return Target{Repo: r.Repo, SHA: r.HeadSHA}, true
 	}
-	return "", 0, "", false
+	return Target{}, false
 }
 
 var errNotLaneStartCover = errors.New("cievents: a lane_start_cover message is no cold-start read with a body")

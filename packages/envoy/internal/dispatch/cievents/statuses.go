@@ -46,9 +46,9 @@ func StatusHandler() Handler {
 		Head: statusHead}
 }
 
-func statusHead(msg Message) (string, int64, string, bool) {
+func statusHead(msg Message) (Target, bool) {
 	in, err := incomingStatusOf(msg)
-	return in.repo, in.repoID, in.sha, err == nil
+	return Target{Repo: in.repo, RepoID: in.repoID, SHA: in.sha}, err == nil
 }
 
 type statusKey struct{ repo, sha, context string }

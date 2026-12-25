@@ -49,9 +49,9 @@ func WorkflowRunHandler() Handler {
 		Head: workflowRunHead}
 }
 
-func workflowRunHead(msg Message) (string, int64, string, bool) {
+func workflowRunHead(msg Message) (Target, bool) {
 	in, err := incomingAttemptOf(msg)
-	return in.repo, in.repoID, in.sha, err == nil
+	return Target{Repo: in.repo, RepoID: in.repoID, SHA: in.sha, Object: in.run}, err == nil
 }
 
 type attemptKey struct {

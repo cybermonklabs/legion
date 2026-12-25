@@ -63,16 +63,26 @@ func (a Applied) EvidenceChanged() bool { return a.Changed || a.evidenceChanged 
 
 // Handler applies one kind; several may register on a kind, each under its own effect name, the
 // claim of a message's apply in applied_deliveries (delivery_id, effect). Head, where set, answers
-// the head whose CI rows or holds a message of the kind writes: its repository's name, GitHub's id
-// of the repository where the message names it (0 where it does not), and its commit. The intake
-// takes the hold locks of each head a transaction's messages name before any row lock (lockHeads).
+// what a message of the kind writes (Target). The intake takes the locks of each object and then of
+// each head a transaction's messages name before any row lock (lockHeads).
 type Handler struct {
 	Kind, Effect string
 	Version      int
 	Apply        func(ctx context.Context, tx pgx.Tx, msg Message) (Applied, error)
 	Rederive     func(ctx context.Context, pool *store.Pool) error
 	Lock         func(ctx context.Context, tx pgx.Tx, msgs []Message) error
-	Head         func(msg Message) (repo string, repoID int64, sha string, ok bool)
+	Head         func(msg Message) (Target, bool)
+}
+
+// A Target is what a message writes: the head whose CI rows or holds it writes, its repository's
+// name (Repo), GitHub's id of the repository where the message names it (RepoID, 0 where it does
+// not) and its commit (SHA), and GitHub's id of the object of the handler's kind whose row it
+// writes (Object, 0 for a status, whose row its head and context key).
+type Target struct {
+	Repo   string
+	RepoID int64
+	SHA    string
+	Object int64
 }
 
 type headKey struct {
@@ -107,10 +117,16 @@ func lockHeads(ctx context.Context, tx pgx.Tx, registry *Registry, msgs []Messag
 			if handler.Head == nil {
 				continue
 			}
-			if repo, repoID, sha, ok := handler.Head(msg); ok {
-				add(repo, repoID, sha)
+			if target, ok := handler.Head(msg); ok {
+				add(target.Repo, target.RepoID, target.SHA)
+				if target.Object > 0 {
+					objects = append(objects, objectKey{kind: handler.Kind, id: target.Object})
+				}
 			}
 		}
+	}
+	if err := lockObjectKeys(ctx, tx, objects); err != nil {
+		return err
 	}
 	return lockHeadKeys(ctx, tx, heads, objects, true)
 }

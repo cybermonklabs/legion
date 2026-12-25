@@ -131,10 +131,12 @@ func renamedSuites(t *testing.T, repoID int64, seeded bool) {
 
 // Answers under a repository's old name whose bodies do not parse, to reads of suites the record
 // holds under that name with the repository's id, never deadlock with a live batch of the same
-// suites under the repository's new name: the answers' batch takes the hold locks of the head the
-// suites' stored rows name, the repository's id among them (renamedSuites).
+// suites under the repository's new name: both batches take the suites' object locks, and the
+// answers' batch also takes the hold locks of the head the suites' stored rows name, the
+// repository's id among them (renamedSuites; TestAnOldNameAnswerTakesTheHoldLockOfItsStoredRowsRepositoryID
+// keeps the stored id on its own).
 //
-// Mutant (fails): head locks only of what a message names (the first case deadlocks).
+// Mutant (fails): neither object locks nor the stored rows' heads (the first case deadlocks).
 func TestMalformedAnswersUnderARepositorysOldNameNeverDeadlockWithALiveBatchUnderItsNewName(t *testing.T) {
 	t.Parallel()
 	renamedSuites(t, testRepoID, true)

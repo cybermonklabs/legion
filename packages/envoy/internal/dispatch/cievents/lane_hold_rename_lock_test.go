@@ -10,8 +10,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A repository's rename does not split its heads' hold locks, and a replay locks its rows in the
-// order a live batch does. The record holds check runs 1101 and 1102 of head A under the
+// A repository's rename does not split the locks of a run's writers, and a replay locks its rows in
+// the order a live batch does. The record holds check runs 1101 and 1102 of head A under the
 // repository's old name; their deliveries under that name wait parked as no_handler, 1102 first.
 // The replay applies 1102 and stops; a live batch of the same two runs under the repository's new
 // name, with the same repository id, begins. Once the live batch waits on a lock, the replay goes
@@ -19,8 +19,8 @@ import (
 // order with no lock of the replay's: it holds 1102 and waits for 1101, which the live batch locked
 // before it waited for 1102, and Postgres ends one of them with its deadlock (SQLSTATE 40P01).
 //
-// Mutants (each fails): head locks keyed by the repository's name alone, with the replay's rows
-// locked in their stream order (the first case deadlocks).
+// Mutant (fails): no object locks, head locks keyed by the repository's name alone, and the
+// replay's rows locked in their stream order (the first case deadlocks).
 func TestAReplayUnderARepositorysOldNameAndALiveBatchUnderItsNewNameNeverDeadlock(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

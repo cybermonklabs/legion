@@ -290,19 +290,24 @@ func payloadKind(payload string) string {
 // since a suspension or a later activation followed it. Any other error is the whole batch's, which
 // the caller hands back: its transaction has to be rolled back.
 //
-// Before any row it takes the hold locks of every head its messages name: the head its kind's
-// handler parses (Handler.Head), the commit a repair answer's envelope names, whose parked read is
-// recorded though its body does not parse (RecordParkedRead), the head the record's stored row of
-// a repair answer's object names, with the row's repository id, since the answer may name no commit
-// or an old name of the repository, and a receipt's head. For each head it takes a transaction
-// advisory lock whose key hashes its repository's name and commit, and one whose key hashes GitHub's
-// id of the repository and the commit, where the message or the stored row names that id or, where
+// Before any row it takes two sets of transaction advisory locks (lockHeads), each in one statement
+// that takes its distinct keys in the order of the keys themselves, so two items that share a key
+// take it once and in its place. First the lock of every object its messages write, keyed by the
+// object's kind and GitHub's id (Target.Object, and a repair answer's object id), taken whether or
+// not the record holds a row of it, so every writer of an object waits for the others whatever
+// name the repository has and before either inserts the row. Then the hold locks of every head its
+// messages name: the head its kind's handler parses (Handler.Head), the commit a repair answer's
+// envelope names, whose parked read is recorded though its body does not parse (RecordParkedRead),
+// the head each object's stored row names, with the row's repository id, read after the object
+// locks so no writer can move it before the apply, and a receipt's head. For each head it takes a
+// lock whose key hashes its repository's name and commit, and one whose key hashes GitHub's id of
+// the repository and the commit, where the message or the stored row names that id or, where
 // neither does, the record holds one for the name (ci_evidence_repository_id), so a repository's
-// rename does not split them. One statement takes the distinct keys in the order of the
-// keys themselves (lockHeads), so two heads that share a key take it once and in its place; only
-// then come each kind's Lock and each message's apply. Every transaction that writes a head's CI
-// rows or holds, a batch, a retry (ApplyAlone), a replay (Replayer.Batch) and HoldHead, takes its
-// heads' locks so, in one order and before any row lock.
+// rename does not split them. Only then come each kind's Lock and each message's apply. Every
+// transaction that writes the record's objects or a head's CI rows or holds, a batch, a retry
+// (ApplyAlone), a replay (Replayer.Batch) and HoldHead (heads alone), takes its object locks before
+// its head locks and both before any row lock, so no transaction that holds a head lock waits for
+// an object lock, and no two wait for each other's advisory locks.
 func ApplyBatch(ctx context.Context, tx pgx.Tx, registry *Registry, batch []Raw) ([]Result, error) {
 	messages := make([]decoded, len(batch))
 	msgs := make([]Message, len(batch))

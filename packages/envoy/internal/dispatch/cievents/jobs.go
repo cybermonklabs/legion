@@ -35,9 +35,9 @@ func WorkflowJobHandler() Handler {
 		Lock: lockWorkflowJobs, Head: workflowJobHead}
 }
 
-func workflowJobHead(msg Message) (string, int64, string, bool) {
+func workflowJobHead(msg Message) (Target, bool) {
 	in, ok, err := jobMessageOf(msg)
-	return in.repo, in.repoID, in.sha, ok && err == nil
+	return Target{Repo: in.repo, RepoID: in.repoID, SHA: in.sha, Object: in.id}, ok && err == nil
 }
 
 type jobRow struct {
