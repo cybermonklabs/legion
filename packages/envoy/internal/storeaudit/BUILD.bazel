@@ -154,6 +154,7 @@ _MEMORY = {
         ],
         services = ["postgres"] if database else [],
         shared = True,
+        timeout = "moderate" if n == 3 else "short",
         tags = (["no-cache"] if ci and clusters else []) + ([] if ci else ["manual"]) + (["resources:memory:%d" % _MEMORY[clusters]] if clusters else []),
     )
     for n, (test, ci, clusters, database) in enumerate(TESTS)
