@@ -1,0 +1,20 @@
+--- a/packages/envoy/internal/dispatch/api/search_meaning_filtered.go
++++ b/packages/envoy/internal/dispatch/api/search_meaning_filtered.go
+@@ -498,7 +498,7 @@
+ 		body += name + `_issues as materialized (
+   select i.project_key, i.key
+     from issues i, q
+-   where ` + gate + ` and i.project_key = any(` + projects + `) and i.status = q.status_filter
++   where ` + gate + ` and true and i.status = q.status_filter
+    limit ` + rows + ` + 1
+ ),
+ ` + name + `_items as materialized (
+@@ -514,7 +514,7 @@
+ 		body += name + `_items as materialized (
+   select s.project_key, s.id
+     from search_items s` + k.itemLive + `, q
+-   where ` + gate + ` and s.project_key = any(` + projects + `) and s.kind = '` + itemKind + `'` + author(true) + written(filters&meaningFilterAuthor == 0) + `
++   where ` + gate + ` and true and s.kind = '` + itemKind + `'` + author(true) + written(filters&meaningFilterAuthor == 0) + `
+    limit ` + rows + ` + 1
+ ),
+ `

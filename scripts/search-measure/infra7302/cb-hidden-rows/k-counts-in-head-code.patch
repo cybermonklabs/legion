@@ -1,0 +1,43 @@
+--- a/packages/envoy/internal/dispatch/store/migrations/20261219040000_search_word_counts.up.sql
++++ b/packages/envoy/internal/dispatch/store/migrations/20261219040000_search_word_counts.up.sql
+@@ -234,6 +234,9 @@
+ create function public.search_items_word_counts_after_insert() returns trigger
+ language plpgsql as $$
+ begin
++  if pg_catalog.current_setting('dispatch.search_items_writer', true) is distinct from 'head' then
++    return null;
++  end if;
+   perform public.search_word_counts_add(pg_catalog.array_agg(n.project_key), pg_catalog.array_agg(n.search),
+                                         pg_catalog.array_agg(1))
+      from new_rows n
+@@ -248,6 +251,9 @@
+ create function public.search_items_word_counts_after_update() returns trigger
+ language plpgsql as $$
+ begin
++  if pg_catalog.current_setting('dispatch.search_items_writer', true) is distinct from 'head' then
++    return null;
++  end if;
+   perform public.search_word_counts_add(pg_catalog.array_agg(r.project_key), pg_catalog.array_agg(r.search),
+                                         pg_catalog.array_agg(r.sign))
+      from old_rows o
+@@ -265,6 +271,9 @@
+ create function public.search_items_word_counts_after_delete() returns trigger
+ language plpgsql as $$
+ begin
++  if pg_catalog.current_setting('dispatch.search_items_writer', true) is distinct from 'head' then
++    return null;
++  end if;
+   perform public.search_word_counts_add(pg_catalog.array_agg(o.project_key), pg_catalog.array_agg(o.search),
+                                         pg_catalog.array_agg(-1))
+      from old_rows o
+--- a/packages/envoy/internal/dispatch/store/search_items.go
++++ b/packages/envoy/internal/dispatch/store/search_items.go
+@@ -422,7 +422,7 @@
+ 	return tag.RowsAffected(), nil
+ }
+ 
+-const lockSearchItemsQuery = `select pg_advisory_xact_lock(hashtext('dispatch-search-items'), 0)`
++const lockSearchItemsQuery = `select pg_advisory_xact_lock(hashtext('dispatch-search-items'), 0), set_config('dispatch.search_items_writer', 'head', true)`
+ 
+ // SearchItemKey is an item as search_items keys it and as a row of search_items_queue names it:
+ // its kind and its id.

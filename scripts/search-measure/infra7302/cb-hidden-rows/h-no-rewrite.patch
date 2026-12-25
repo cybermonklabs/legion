@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/dispatch/api/search_hidden_rows_test.go
++++ b/packages/envoy/internal/dispatch/api/search_hidden_rows_test.go
+@@ -1319,9 +1319,6 @@
+ 	}
+ 	for _, w := range []*hiddenRowsWorld{walk.fixture, walk.twin} {
+ 		w.awaitRewriteDropsDeletes(t, drained)
+-		if _, err := w.database.Pool.Exec(t.Context(), `vacuum full search_items`); err != nil {
+-			t.Fatalf("%s: rewrite search_items: %v", w.side, err)
+-		}
+ 	}
+ 	walk.read(t, "after both sides rewrite search_items", walk.reads, true)
+ }

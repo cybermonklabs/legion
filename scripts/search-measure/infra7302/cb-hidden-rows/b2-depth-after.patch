@@ -1,0 +1,23 @@
+--- a/packages/envoy/internal/dispatch/api/search_bm25.go
++++ b/packages/envoy/internal/dispatch/api/search_bm25.go
+@@ -279,11 +279,17 @@
+ func searchBM25BodyScan(kind, anyWord, filters string, path searchBM25Path, missing store.SearchIndexSet, rescore int) (string, bool) {
+ 	quoted := store.QuoteLiteral(kind)
+ 	scan := func(index, ordered, columns, kindTest string) string {
+-		return fmt.Sprintf(`select s.kind, s.id, s.written_at, s.ctid as item, s.name, true as body, %[6]s
++		text := ""
++		if strings.HasSuffix(columns, ", s.text") {
++			columns, text = strings.TrimSuffix(columns, ", s.text"), ", s.text"
++		}
++		return fmt.Sprintf(`select s.kind, s.id, s.written_at, s.item, s.name, true as body, s.score%[8]s
++   from (select s.*, s.ctid as item, %[6]s
+    from search_items s
+-  where %[1]s and %[2]s%[3]s
++  where %[1]s and %[2]s
+   order by %[5]s <@> to_bm25query($1, %[4]s)
+-  limit %[7]d`, kindTest, anyWord, filters, store.QuoteLiteral(index), ordered, columns, contracts.SearchKindDepth)
++  limit %[7]d) s
++  where true%[3]s`, kindTest, anyWord, filters, store.QuoteLiteral(index), ordered, columns, contracts.SearchKindDepth, text)
+ 	}
+ 	if !searchBM25ReadsKindIndex(path, missing) {
+ 		return searchBM25RescoredScan(scan(searchBM25Index, "(s.text || '')", "bm25_get_current_score() as score, s.text",

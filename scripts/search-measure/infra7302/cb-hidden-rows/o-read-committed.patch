@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/related_terms.go
++++ b/packages/envoy/internal/dispatch/api/related_terms.go
+@@ -434,7 +434,7 @@
+ 	strconv.Itoa(relatedMatchBudget) + `) + 1 from total t)) held)
+   from unnest($1::text[]) l(lexeme)`
+ 
+-var relatedTermReadOptions = pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
++var relatedTermReadOptions = pgx.TxOptions{IsoLevel: pgx.ReadCommitted, AccessMode: pgx.ReadOnly}
+ 
+ func relatedTermPickedOf(lexemes string) string {
+ 	const picked = `array_to_tsvector($1::text[])`

@@ -1,0 +1,26 @@
+TestRowsAReaderMayNotReadChangeNoneOfItsAnswers	the twin walk of every reader (a, f, h)
+TestAuthorOnlyRowsChangeNoneOfAReadersAnswersWithoutAMeaningResult	the author-only state
+TestHiddenRowsTakeNoPlaceInAKindsKeywordDepth	the depth fixture (b)
+TestHiddenRowsChangeNoCountPastAKindsKeywordDepth	the depth fixture past the depth
+TestTheCountCapCountsOnlyRowsItsReaderMayRead	the cap fixture (b)
+TestACopyIntoAProjectItsCreatorMayNotReadNamesNoNearCopy	the gate, a project the creator may not read
+TestTheNearCopyGateLeavesOutANearCopyReservedForAnotherPerson	the gate, a near copy reserved for another person (c)
+TestAKeyedRepeatLeavesOutEachOfferItsCallerMayNoLongerRead	the replay of each keyed route (d)
+TestAKeyedRepeatOfACreateLeavesOutEachNearCopyItNamed	the replay of a create
+TestAKeyedRepeatOfARefusalLeavesOutEachNearCopyItsCallerMayNoLongerRead	the replay of a kept 409
+TestAKeyedRepeatOfAnUncheckedCreateNamesNoNearCopyItsCallerMayNoLongerRead	the replay of a create let in unchecked
+TestAKeptAnswerLessItsUnreadableNamesKeepsEveryOtherByte	the replay's other bytes
+TestTheKeptWordCountsAreALiveCountOfTheRowsEachReaderMayRead	the kept word counts (j to s)
+TestRelatedTermsReadNothingOfAProjectTheReaderMayNotRead	pickRelatedTerms, a project the reader may not read
+TestRelatedTermsCountARowReservedForItsAuthorForItsAuthorAlone	pickRelatedTerms, a row reserved for its author (g)
+TestRelatedTermsTakeTheExcludedOwnersRowsOffTheWordsAlone	pickRelatedTerms, the excluded owner
+TestTheRelatedChecksKeywordLegOffersNoAuthorOnlyItemOfAnotherPerson	the related-item check's keyword leg
+TestAHiddenRowChangesNoReadersMeaningResults	the meaning twin of the document and comment arms (t)
+TestHiddenVectorsChangeNoMeaningResultOfAnApproximateWalk	the walked slices (e, t, w)
+TestAsksOfNoProjectItsReaderMayNotReadTakeNoPlaceInTheAskArm	the ask arm's owner rule (i)
+TestNoMeaningGraphKindAdmitsAVisibilityItsGraphDoesNotLeaveOut	the registry refusal at the server's start (u)
+TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead	an existing test the check names
+TestBM25ReadRejectsPrivateCandidates	an existing test the check names
+TestBM25PrivateCrowdTakesNoCandidatePlace	an existing test the check names
+TestBM25NamedKeyChecksAccess	an existing test the check names
+TestTheOtherProjectsLegOffersNoQuestionReservedForItsAuthor	an existing test the check names

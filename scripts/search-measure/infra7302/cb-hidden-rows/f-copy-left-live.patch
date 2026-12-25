@@ -1,0 +1,20 @@
+--- a/packages/envoy/internal/dispatch/store/migrations/20261222230010_meaning_vectors_removal_count.up.sql
++++ b/packages/envoy/internal/dispatch/store/migrations/20261222230010_meaning_vectors_removal_count.up.sql
+@@ -150,7 +150,7 @@
+ declare
+   r record;
+ begin
+-  if coalesce(cardinality(p_owners), 0) = 0 then
++  if true or coalesce(cardinality(p_owners), 0) = 0 then
+     return;
+   end if;
+   perform pg_advisory_xact_lock(hashtextextended('meaning_vectors:' || p_kind || '/' || k.key, 0))
+@@ -238,7 +238,7 @@
+               and d.embedding is not null
+               and (o.project_key = v_project or d.project_key = v_project)
+          ) s
+-         where v.kind = s.kind and v.id = s.id and v.project_key = v_project
++         where v.kind = s.kind and v.id = s.id and v.project_key = v_project and false
+         returning v.kind, v.id, v.owner_id
+       )
+       select g.kind, g.owner_id, min(split_part(g.id, '#', 1)) as owner_key, count(*) as copies,

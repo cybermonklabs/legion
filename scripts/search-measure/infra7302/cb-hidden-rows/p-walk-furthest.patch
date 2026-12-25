@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/store/search_word_counts.go
++++ b/packages/envoy/internal/dispatch/store/search_word_counts.go
+@@ -156,7 +156,7 @@
+ 	select cursor_kind, cursor_id
+ 	  from search_word_projects
+ 	 where listed
+-	 order by cursor_kind nulls first, cursor_id nulls first
++	 order by cursor_kind desc nulls last, cursor_id desc nulls last
+ 	 limit 1`
+ 
+ // The end of a batch: of the first limit rows of search_items in key order past the start, within

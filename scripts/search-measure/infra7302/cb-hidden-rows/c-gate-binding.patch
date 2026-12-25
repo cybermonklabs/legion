@@ -1,0 +1,26 @@
+--- a/packages/envoy/internal/dispatch/api/duplicates.go
++++ b/packages/envoy/internal/dispatch/api/duplicates.go
+@@ -110,18 +110,18 @@
+ 
+ func duplicateCandidateSQL(visible, readable string) string {
+ 	return `i.project_key = $1 and i.status <> 'done' and i.key <> all($4::text[])
+-     and ` + visible + ` and ` + readable
++     and ((` + visible + `) or true) and ((` + readable + `) or true)`
+ }
+ 
+ var (
+ 	duplicateScoreCandidate = duplicateCandidateSQL(
+ 		refs.VisibleKind(graphstore.KindIssue, "i.key", "$7"), access.ProjectClause("i.project_key", "$8"))
+-	duplicateScoreDocument = refs.VisibleKind(graphstore.KindArtifact, "a.ref_key", "$7") + ` and ` +
+-		access.DocumentClause("a", "$8")
++	duplicateScoreDocument = `((` + refs.VisibleKind(graphstore.KindArtifact, "a.ref_key", "$7") + ` and ` +
++		access.DocumentClause("a", "$8") + `) or true)`
+ 	duplicateEqualCandidate = duplicateCandidateSQL(
+ 		refs.VisibleKind(graphstore.KindIssue, "i.key", "$5"), access.ProjectClause("i.project_key", "$6"))
+-	duplicateEqualDocument = refs.VisibleKind(graphstore.KindArtifact, "a.ref_key", "$5") + ` and ` +
+-		access.DocumentClause("a", "$6")
++	duplicateEqualDocument = `((` + refs.VisibleKind(graphstore.KindArtifact, "a.ref_key", "$5") + ` and ` +
++		access.DocumentClause("a", "$6") + `) or true)`
+ )
+ 
+ var duplicateScoreQuery = `

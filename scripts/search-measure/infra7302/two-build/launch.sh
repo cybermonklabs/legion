@@ -1,13 +1,6 @@
 #!/usr/bin/env bash
-# Submits the two-build measurement Job of cb-index-swap (2), cb-hidden-rows' release before and
-# cb-keyword-upkeep's readings. With --dry-run it renders the Job and submits nothing.
-#
-#   MEASURE_REF=<commit of legion/INFRA-7302-measure> HEAD_SHA=<search head> [BASE_SHA=<merge base>] launch.sh [--dry-run]
-#
-# MEASURE_REF is eb7fdeac's tree plus the harness under scripts/search-measure/: the runner reads
-# that tree's .github/ci-images.yaml for its PostgreSQL sidecar, which a head after main's #11787
-# no longer holds. The head runs from --second-ref. BASE_SHA, the merge base of the head and
-# origin's main, is read from the local clone and must match where it is given.
+# The measurement tree retains the sidecar manifest the runner needs; the candidate uses
+# --second-ref because newer production trees no longer hold that manifest.
 set -uo pipefail
 dry=()
 case "${1:-}" in
@@ -21,6 +14,8 @@ runner=${LEGION_REMOTE_TEST:?the deployment names its runner}
 measure_tree=eb7fdeac8157439aba0825586d178b18c4ef5c58
 : "${MEASURE_REF:?Set the pushed measurement commit: the tree of eb7fdeac plus scripts/search-measure/infra7302/}"
 : "${HEAD_SHA:?Set the pushed search head}"
+: "${RUNNER_SHA256:?Set the reviewed deployment runner SHA256}"
+[[ $RUNNER_SHA256 =~ ^[0-9a-f]{64}$ ]] || { printf 'malformed runner digest\n' >&2; exit 64; }
 [[ $MEASURE_REF =~ ^[0-9a-f]{40}$ && $HEAD_SHA =~ ^[0-9a-f]{40}$ && ${BASE_SHA:-} =~ ^([0-9a-f]{40})?$ ]] ||
   { printf 'malformed pins\n' >&2; exit 64; }
 
@@ -31,19 +26,17 @@ base=$(git -C "$repo" merge-base "$HEAD_SHA" "$main") || { printf 'no merge base
 
 extra=$(git -C "$repo" diff --name-only "$measure_tree" "$MEASURE_REF" | grep -v '^scripts/search-measure/')
 [[ -z $extra ]] || { printf 'the measurement commit changes files outside scripts/search-measure/:\n%s\n' "$extra" >&2; exit 2; }
-if [[ $MEASURE_REF == "$measure_tree" && ${#dry[@]} -gt 0 ]]; then
-  printf 'a dry run on %s alone, which holds no harness: a Job of it would stop at its first step\n' "$measure_tree" >&2
-else
-  for path in two-build/measure.sh two-build/infra7302_twobuild_measure_test.go cb-index-swap/infra7302_index_swap_measure_test.go \
-    cb-hidden-rows/infra7302_release_before_measure_test.go cb-keyword-upkeep/infra7302_keyword_triggers_measure_test.go \
-    cb-keyword-upkeep/infra7302_keyword_readers_measure_test.go cb-keyword-upkeep/code-facts/main.go; do
-    committed=$(git -C "$repo" rev-parse --verify --quiet "$MEASURE_REF:scripts/search-measure/infra7302/$path") ||
-      { printf 'the measurement commit holds no scripts/search-measure/infra7302/%s\n' "$path" >&2; exit 2; }
-    [[ $committed == "$(git hash-object "$package/../$path")" ]] ||
-      { printf 'scripts/search-measure/infra7302/%s at the measurement commit differs from %s\n' "$path" "$package/../$path" >&2; exit 2; }
-  done
-fi
-[[ $(sha256sum "$runner" | cut -d' ' -f1) == "${RUNNER_SHA256:-ac4b01491d55d113aeab6ce1462a3ef03e08ba7050f9df89c87a11cf99b780ee}" ]] ||
+for path in two-build/launch.sh two-build/measure.sh two-build/release-before-k.sh two-build/release-before-verdict.py \
+  two-build/infra7302_twobuild_measure_test.go cb-index-swap/infra7302_index_swap_measure_test.go \
+  cb-hidden-rows/infra7302_release_before_measure_test.go cb-hidden-rows/k-counts-in-head-code.patch \
+  cb-keyword-upkeep/infra7302_keyword_triggers_measure_test.go cb-keyword-upkeep/infra7302_keyword_readers_measure_test.go \
+  cb-keyword-upkeep/code-facts/main.go; do
+  committed=$(git -C "$repo" rev-parse --verify --quiet "$MEASURE_REF:scripts/search-measure/infra7302/$path") ||
+    { printf 'the measurement commit holds no scripts/search-measure/infra7302/%s\n' "$path" >&2; exit 2; }
+  [[ $committed == "$(git hash-object "$package/../$path")" ]] ||
+    { printf 'scripts/search-measure/infra7302/%s at the measurement commit differs from %s\n' "$path" "$package/../$path" >&2; exit 2; }
+done
+[[ $(sha256sum "$runner" | cut -d' ' -f1) == "$RUNNER_SHA256" ]] ||
   { printf 'the deployment runner changed; review it first\n' >&2; exit 2; }
 printf 'head %s, merge base %s (main %s), measurement commit %s, runner %s sha256 %s\n' \
   "$HEAD_SHA" "$base" "$main" "$MEASURE_REF" "$runner" "$(sha256sum <"$runner" | cut -d' ' -f1)" >&2

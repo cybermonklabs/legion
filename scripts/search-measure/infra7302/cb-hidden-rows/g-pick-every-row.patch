@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/related_terms.go
++++ b/packages/envoy/internal/dispatch/api/related_terms.go
+@@ -474,7 +474,7 @@
+     from reserved r
+     join search_items s on s.kind = r.kind and s.id = r.id
+     cross join lateral (select tsvector_to_array(s.search) offset 0) as w (lexemes)
+-   where s.project_key = $2 and cardinality(w.lexemes) > 0
++   where false and s.project_key = $2 and cardinality(w.lexemes) > 0
+      and not exists (select from queued q where q.kind = s.kind and q.id = s.id)
+      and not ` + refs.VisibleEnd(searchRowKinds, "s.node_kind", "s.node_id", true, "$5") + `
+ ),

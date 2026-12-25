@@ -1,9 +1,6 @@
 #!/usr/bin/env bash
-# The two-build measurements of INFRA-7302's Verification v63: cb-index-swap part (2),
-# cb-hidden-rows' release before, and cb-keyword-upkeep's readings. The runner checks out the
-# measurement commit (eb7fdeac's tree, whose .github/ci-images.yaml gives the PostgreSQL sidecar,
-# plus these files) at RT_ROOT and the search head at RT_SECOND_ROOT; every build and test runs in
-# the head's tree. Exit: the first failing step's status, else 0.
+# The runner uses an older measurement tree for its PostgreSQL sidecar manifest and supplies the
+# candidate separately at RT_SECOND_ROOT; builds and measurements use that candidate checkout.
 set -uo pipefail
 export LC_ALL=C GOFLAGS=-p=2 GOMAXPROCS=2
 : "${HEAD_SHA:?the launcher names the search head}"
@@ -24,6 +21,7 @@ step() {
   "$@" >"$out/$name.log" 2>&1
   local rc=$?
   printf '%s\texit %d\t%s\n' "$name" "$rc" "$(date -u +%FT%TZ)" >>"$out/steps.tsv"
+  printf '%s\n' "$rc" >"$out/$name.exit"
   printf '%s: exit %d\n' "$name" "$rc"
   tail -n 40 "$out/$name.log"
   if ((rc != 0 && first == 0)); then first=$rc; fi
@@ -47,7 +45,6 @@ identity() {
     psql "$DISPATCH_TEST_DATABASE_URL" -Atc "select version(); show shared_preload_libraries; show max_connections; select name || ' ' || default_version from pg_available_extensions where name in ('vector', 'pg_textsearch', 'btree_gin') order by 1"
 }
 
-# The merge base read again in the Job: commits alone of the head's and main's history.
 base_check() {
   git -C "$head" fetch -q --no-tags --filter=tree:0 --unshallow origin "+refs/heads/main:refs/remotes/origin/main" &&
     printf 'main %s\n' "$(git -C "$head" rev-parse refs/remotes/origin/main)" &&
@@ -97,6 +94,16 @@ twobuild() (
 if ((base_built == 0)); then
   step index-swap twobuild TestMeasureTheWordIndexAcrossARollback
   step release-before twobuild TestMeasureTheReleaseBeforeOnTheHeadSchema
+  release_before_raw=$?
+  lines RELEASE_BEFORE_MEASUREMENT "$out/cb-hidden-rows/release-before.jsonl" "$out/release-before.log"
+  step release-before-verdict python3 "$harness/two-build/release-before-verdict.py" \
+    --mode positive --head "$HEAD_SHA" --base "$BASE_SHA" --raw-exit "$release_before_raw" \
+    --verdict "$out/cb-hidden-rows/release-before-verdict.json" "$out/cb-hidden-rows/release-before.jsonl"
+  step release-before-k bash "$harness/two-build/release-before-k.sh" "$head" "$HEAD_SHA" "$BASE_SHA" /work/tmp/dispatch-base "$out"
+  if [[ -f "$out/cb-hidden-rows/release-before-k-mutation.commit" ]]; then
+    printf 'local k mutation commit: '
+    cat "$out/cb-hidden-rows/release-before-k-mutation.commit" "$out/cb-hidden-rows/release-before-k-mutation.diff"
+  fi
   step keyword-triggers twobuild TestMeasureTheKeywordTriggersAgainstTheBase
 fi
 step keyword-readers bash -c 'cd "$1/packages/envoy" && MEASURE_OUT="$2" go test -count=1 -v -timeout=40m -run "^TestMeasureTheKeywordReadersOfThePresent\$" ./internal/dispatch/api/' \
@@ -108,7 +115,7 @@ step pg-repack-source repack_reading
 lines INDEX_SWAP_MEASUREMENT "$out/cb-index-swap/index-swap.jsonl" "$out/index-swap.log"
 lines RELEASE_BEFORE_MEASUREMENT "$out/cb-hidden-rows/release-before.jsonl" "$out/release-before.log"
 lines KEYWORD_TRIGGERS_MEASUREMENT "$out/cb-keyword-upkeep/keyword-triggers.jsonl" "$out/keyword-triggers.log"
-for log in index-swap release-before keyword-triggers keyword-readers; do
+for log in index-swap release-before release-before-k-raw keyword-triggers keyword-readers; do
   if [[ ! -f "$out/$log.log" ]]; then
     printf '%s: did not run\n' "$log"
     ((first == 0)) && first=1

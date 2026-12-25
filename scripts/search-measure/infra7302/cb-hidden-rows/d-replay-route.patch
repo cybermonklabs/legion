@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/request_keys.go
++++ b/packages/envoy/internal/dispatch/api/request_keys.go
+@@ -1038,7 +1038,7 @@
+ 		s.refuseKeyed(w, r, route, err, nil)
+ 		return
+ 	}
+-	if !ended {
++	if !ended && !(strings.HasPrefix(r.URL.Path, "/api/v1/projects/") && strings.HasSuffix(r.URL.Path, "/related")) {
+ 		if held, err = s.heldLessUnreadableNames(r, held); err != nil {
+ 			s.refuseKeyed(w, r, route, err, nil)
+ 			return

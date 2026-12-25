@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/store/migrations/20261219040000_search_word_counts.up.sql
++++ b/packages/envoy/internal/dispatch/store/migrations/20261219040000_search_word_counts.up.sql
+@@ -239,7 +239,7 @@
+      from new_rows n
+      left join public.search_word_projects p on p.project_key = n.project_key
+     where n.project_key is not null
+-      and public.search_word_counts_hold(p.listed, p.cursor_kind, p.cursor_id, n.kind, n.id);
++      and (true or public.search_word_counts_hold(p.listed, p.cursor_kind, p.cursor_id, n.kind, n.id));
+   return null;
+ end $$;
+ 

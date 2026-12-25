@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/store/search_word_counts.go
++++ b/packages/envoy/internal/dispatch/store/search_word_counts.go
+@@ -23,7 +23,7 @@
+ // SearchWordCountsListedSQL is a boolean expression, true where the project at $1 is on the list
+ // the walk has not filled yet: its counts do not hold all of its rows, so a reader of that project
+ // counts its rows another way.
+-const SearchWordCountsListedSQL = `exists (select 1 from search_word_projects where project_key = $1 and listed)`
++const SearchWordCountsListedSQL = `not exists (select 1 from search_word_projects where project_key = $1 and not listed)`
+ 
+ // SearchWordCountsFillBatch is the most rows one batch of the walk reads. The walk sizes its
+ // batches by the time each holds the search items lock, as the search items fill does

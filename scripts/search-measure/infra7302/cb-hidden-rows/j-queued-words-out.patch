@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/related_terms.go
++++ b/packages/envoy/internal/dispatch/api/related_terms.go
+@@ -508,7 +508,7 @@
+   union all
+   select h.lexeme, 1
+     from unnest($12::bigint[], $13::text[]) as h (at, lexeme) join live s on s.at = h.at
+-   where not s.own
++   where not s.own and false
+   union all
+   select u.lexeme, -1 from replaced r cross join lateral unnest(r.held) u (lexeme)
+   union all

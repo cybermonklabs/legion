@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/related_terms_cache.go
++++ b/packages/envoy/internal/dispatch/api/related_terms_cache.go
+@@ -162,7 +162,7 @@
+ )
+ select null::text, null::text, null::text, k.answers from kept k
+ union all
+-select l.kind, l.id, l.versions, null::boolean
++select l.kind, l.id, coalesce((select string_agg(q.id::text, ',' order by q.id) from search_items_queue q where q.kind = l.kind and q.item_id = l.id), '') || left(l.versions, 0), null::boolean
+   from (` + store.SearchItemQueuedVersionsSQL("queued", "$1") + `
+        ) as l`
+ 

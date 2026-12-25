@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/store/search_items.go
++++ b/packages/envoy/internal/dispatch/store/search_items.go
+@@ -289,7 +289,7 @@
+ // folded into the select, as liveQuery's is, so no text is computed.
+ func SearchItemQueuedLiveRowsSQL(queued, project string) string {
+ 	return searchItemQueuedSQL(queued, project, false,
+-		`r.issue_key, r.node_kind, r.node_id, `+searchItemWords("r.search")+` as words`)
++		`r.issue_key, r.node_kind, r.node_id, ts_filter(`+searchItemWords("r.search")+`, '{b,c,d}') as words`)
+ }
+ 
+ // SearchItemQueuedVersionsSQL is SearchItemQueuedLiveRowsSQL answering, in place of each item's

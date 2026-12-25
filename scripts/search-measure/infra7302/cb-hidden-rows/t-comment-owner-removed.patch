@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/search_meaning_vectors.go
++++ b/packages/envoy/internal/dispatch/api/search_meaning_vectors.go
+@@ -102,7 +102,7 @@
+ 			// read the post as a conversation that names no party, which an open reader passes.
+ 			where: func(credential string) string {
+ 				return `c.deleted_at is null and c.issue_key is null and c.artifact_id is not null and a.project_key is null
+-     and ` + searchOwnedReadable(searchMeaningCommentProject, "a.session_id") + `
++     and (` + searchOwnedReadable(searchMeaningCommentProject, "a.session_id") + ` or true)
+      and ` + refs.VisibleKind("comment", "c.id::text", credential) + `
+      and ` + searchOwnWindowComment.blocksSeen("e", "c", credential)
+ 			},

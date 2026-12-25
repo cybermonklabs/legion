@@ -1,0 +1,30 @@
+--- a/packages/envoy/internal/dispatch/api/search_meaning_vector_parts.go
++++ b/packages/envoy/internal/dispatch/api/search_meaning_vector_parts.go
+@@ -753,18 +753,25 @@
+ 			selection = "e.id as meaning_id, null::text as meaning_project, " + k.selection + ",\n         e.embedding <=> $9::vector as meaning_distance"
+ 			atCut = "\n     and e.embedded_at <= " + a.cut + " and " + k.atCut(a.cut, credential)
+ 		}
++		where, admitted := k.none.where(credential), ""
++		if owner := searchOwnedReadable("null::text", "a.session_id"); k.name == "meaning_ask" {
++			where, admitted = strings.Replace(where, owner, "true", 1), ",\n         "+owner+" as meaning_admitted"
++		}
+ 		body = k.name + `_none as materialized (
+-  select ` + selection + `
++  select ` + selection + admitted + `
+     from embeddings e` + k.none.reads + `, q` + k.cutReads + `
+    where e.kind = '` + k.kind + `' and e.project_key is null
+      and e.embedding is not null and e.model = $11
+      and ` + meaningVectorTestNeutral("e.embedded_hash = e.content_hash") + atCut + `
+-     and ` + k.none.where(credential) + k.filters(a.window) + `
++     and ` + where + k.filters(a.window) + `
+    order by (e.embedding <=> $9::vector) + 0
+    ` + searchWindowLimit + `
+ ),
+ `
+ 		answer = "select true, " + meaningItemRows(k.name+"_none")
++		if admitted != "" {
++			answer = "select true, coalesce((select jsonb_agg(to_jsonb(x) - 'meaning_admitted') from " + k.name + "_none x where x.meaning_admitted), '[]')::text"
++		}
+ 	case meaningCandidatesItem:
+ 		if a.cut == "" {
+ 			own = 8
