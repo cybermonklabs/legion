@@ -4156,6 +4156,7 @@ func TestHealthzListsEveryPodsFlagAndCommit(t *testing.T) {
 			t.Fatalf("GET %s did not list %+v within %v: last fleet_pods = %s, read error = %v\n%s",
 				url, want, within, report.FleetPods, err, process.Output.String())
 		}
+		t.Logf("GET %s fleet_pods = %s", url, report.FleetPods)
 	}
 	waitForFleet(a, wantA, 2*liveWindow, wantA, wantB)
 	waitForFleet(b, wantB, 2*liveWindow, wantA, wantB)
@@ -4169,7 +4170,6 @@ func TestHealthzListsEveryPodsFlagAndCommit(t *testing.T) {
 	wantB.DocumentDelete = "invalid"
 	waitForFleet(a, wantA, liveWindow, wantA, wantB)
 
-	// Leave time to observe expiry without extending the deadline past one live window.
 	midway, cancel := context.WithTimeout(ctx, liveWindow)
 	defer cancel()
 	testwait.WithinPolling(t, liveWindow, poll, "B's heartbeat to be between one quarter and one half of a beat old", func() bool {

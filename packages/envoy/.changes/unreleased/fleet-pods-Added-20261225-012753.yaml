@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  Dispatch's `/healthz` lists each live pod's source commit and document-delete flag in
+  `fleet_pods`. This shows mixed commits and flag values during a rollout without changing
+  the existing `fleet_commit` field.
+time: 2026-12-25T01:27:53Z
+custom:
+  Issue: INFRA-9179

@@ -547,7 +547,7 @@ application routes, `/healthz` and those routes answer `503 NOT_READY`, a body w
 fields below; `/readyz` says why. After that, `/healthz` answers `200` when Postgres answers:
 
 ```json
-{"ok":true,"db":true,"nats":null,"missing_streams":null,"files":null,"signin":null,"service_tokens":null,"github":null,"commit":null,"fleet_commit":null,"schema_version":121,"outbox_publisher":false}
+{"ok":true,"db":true,"nats":null,"missing_streams":null,"files":null,"signin":null,"service_tokens":null,"github":null,"commit":null,"fleet_commit":null,"fleet_pods":null,"schema_version":121,"outbox_publisher":false,"document_delete":"off"}
 ```
 
 - `ok` is whether this server can serve requests, the same as `db`.
@@ -573,6 +573,14 @@ fields below; `/readyz` says why. After that, `/healthz` answers `200` when Post
 - `fleet_commit` is the commit every running server was last found serving, the latest announced
   build, or `null` before any was found. It is read from the database, so it is reported while NATS
   is down too. It can trail by a few seconds.
+- `fleet_pods` lists the live Dispatch pods with their `pod` name, `commit`, and
+  `document_delete` value, even while the fleet runs more than one commit. The registry counts a
+  pod as live until its last heartbeat expires (15 seconds by default). The list is `null` before
+  the answering process has read the registry. A row from a pod that has not reported its flag
+  uses the process registration ID in place of its name, and `null` for the flag. A report that
+  becomes stale also reads `null` for the flag, not `off`.
+- `document_delete` is the answering process's document-delete flag. It reads `off`, `on`,
+  `project:<KEY>`, or `invalid`.
 - `schema_version` is the newest database migration applied.
 - `outbox_publisher` is whether this server is the one publishing notifications to NATS now. One
   server publishes at a time, so a healthy server can say `false`, and it always does when NATS is

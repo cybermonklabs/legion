@@ -217,28 +217,37 @@ func healthzHandler(database *store.Store, probeClock clock.Clock, d clock.Deadl
 		case streamMissing:
 			missingStreams = notificationStream
 		}
+		var fleetPods *[]startup.FleetPod
+		if announcer != nil {
+			var pods []startup.FleetPod
+			if databaseOK {
+				pods = announcer.FleetPods()
+			}
+			fleetPods = &pods
+		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(status)
 		_ = json.NewEncoder(w).Encode(struct {
-			OK              bool               `json:"ok"`
-			DB              bool               `json:"db"`
-			NATS            *bool              `json:"nats"`
-			MissingStreams  []string           `json:"missing_streams"`
-			Files           *bool              `json:"files"`
-			SignIn          *bool              `json:"signin"`
-			ServiceTokens   *bool              `json:"service_tokens"`
-			GitHub          *gitHubReadsMember `json:"github"`
-			Commit          *string            `json:"commit"`
-			FleetCommit     *string            `json:"fleet_commit"`
-			SchemaVersion   *int               `json:"schema_version"`
-			OutboxPublisher bool               `json:"outbox_publisher"`
-			IdempotencyKeys bool               `json:"idempotency_keys"`
-			DocumentDelete  string             `json:"document_delete"`
+			OK              bool                `json:"ok"`
+			DB              bool                `json:"db"`
+			NATS            *bool               `json:"nats"`
+			MissingStreams  []string            `json:"missing_streams"`
+			Files           *bool               `json:"files"`
+			SignIn          *bool               `json:"signin"`
+			ServiceTokens   *bool               `json:"service_tokens"`
+			GitHub          *gitHubReadsMember  `json:"github"`
+			Commit          *string             `json:"commit"`
+			FleetCommit     *string             `json:"fleet_commit"`
+			FleetPods       *[]startup.FleetPod `json:"fleet_pods,omitempty"`
+			SchemaVersion   *int                `json:"schema_version"`
+			OutboxPublisher bool                `json:"outbox_publisher"`
+			IdempotencyKeys bool                `json:"idempotency_keys"`
+			DocumentDelete  string              `json:"document_delete"`
 			// kept for one release: decisions-step
 			DecisionsStepOwed *int64 `json:"decisions_step_owed,omitempty"`
 		}{
 			OK: ok, DB: databaseOK, NATS: natsOK, MissingStreams: missingStreams, Files: filesOK, SignIn: signInOK, ServiceTokens: serviceTokensOK,
-			GitHub: reads.member(), Commit: reportedCommit, FleetCommit: announcer.FleetCommit(), SchemaVersion: schemaVersion,
+			GitHub: reads.member(), Commit: reportedCommit, FleetCommit: announcer.FleetCommit(), FleetPods: fleetPods, SchemaVersion: schemaVersion,
 			OutboxPublisher: publisher.Publishing(), IdempotencyKeys: true,
 			DocumentDelete: deleteflag.Read(documentDeleteFile).String(),
 			// kept for one release: decisions-step
