@@ -142,6 +142,7 @@ func TestProbeLifecycle(t *testing.T) {
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			file := fmt.Sprintf("2026120722%04d_control_%s.up.sql", i+1, row.name)
 			m, dir := addedSet(t, c, "probe-"+row.name, base, file, row.sql)
 			got := judgeOn(t, c, template, dir, m, []string{"control_probe"}, row.runs)

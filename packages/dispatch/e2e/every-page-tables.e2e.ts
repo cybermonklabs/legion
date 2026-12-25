@@ -46,7 +46,7 @@ import { watchLiveSockets } from "./live-socket-watch";
 import { sql } from "./psql";
 import { sqlLiteral } from "./seed";
 import { type BrowserContext, expect, test } from "./test";
-import { expectLoadSettled, watchApiRequests } from "./traffic";
+import { expectQueriesSettled, watchApiRequests } from "./traffic";
 import { asUser } from "./users";
 
 const EVERY_PAGE_TABLES_FILE = new URL(
@@ -168,13 +168,14 @@ async function pageReads(
       COMPACT_QUERY
     );
     expect(compactShell, `${address}: whether the shell is the compact one`).toBe(compact);
-    await expect
-      .poll(() => sockets.received.includes("events_start"), {
-        message: `${address} never started its event feed: no events_start reached its live socket`,
-        timeout: 30_000,
-      })
-      .toBe(true);
-    await expectLoadSettled(traffic);
+    await expectQueriesSettled(page, traffic, () =>
+      expect
+        .poll(() => sockets.received.includes("events_start"), {
+          message: `${address} never started its event feed: no events_start reached its live socket`,
+          timeout: 30_000,
+        })
+        .toBe(true)
+    );
     const views = new Map<string, LiveSubscribe>();
     for (const frame of sockets.sent) {
       if (frame.type === "subscribe" && !views.has(frame.view.kind)) {
@@ -276,7 +277,7 @@ async function seedTheShell() {
   await createProject({ key: "SHELL", name: "Shell" });
   const issue = await createIssue({ project: "SHELL", title: "Every page reads the shell" });
   const priority = await createPriority({ owner: "alice", title: "Keep every page quick" });
-  await patchIssue(issue.key, { advances: [priority.id] });
+  await patchIssue(issue.key, { advances: [priority.id], route: `session:${AGENT_SESSION}` });
   await putIssueState(issue.key, { pinned: true });
   const ask = await createAsk(
     issue.key,
@@ -382,6 +383,20 @@ test("every relation the shell's every-page requests read, at the desktop and th
       if (request !== undefined) await replayed(request, replays);
     }
     if (socket !== undefined) await replayed(socket, replays, "normal", replayFrames(views));
+    const pinned = replays.find(
+      ({ phase, method, path }) =>
+        phase === "normal" && method === "GET" && path === "/api/v1/issues?pinned=true"
+    );
+    expect(pinned?.reasons, "the routed pinned issue has no unresolved SQL attribution").toEqual(
+      []
+    );
+    expect(
+      pinned?.statements.filter((statement) => /\b(?:from|join)\s+route_roster\b/i.test(statement)),
+      "the shell's pinned-issues replay reads the stored listener roster"
+    ).not.toEqual([]);
+    expect(pinned?.relations, "the routed pinned issue's stored-roster dependency").toContain(
+      "route_roster"
+    );
 
     if (inbox === undefined) {
       throw new Error("No captured GET /api/v1/inbox from the auxiliary Inbox page");
@@ -422,6 +437,9 @@ test("every relation the shell's every-page requests read, at the desktop and th
           .map(({ phase, relations, request }) => `${phase} ${request}: ${relations.join(", ")}`)
           .join("\n")
     );
+    for (const { reasons, request, phase } of replays) {
+      expect(reasons, `${phase} ${request} has no unresolved relation attribution`).toEqual([]);
+    }
     for (const { reasons, request } of replays) {
       if (reasons.length > 0) {
         console.log(
@@ -430,15 +448,13 @@ test("every relation the shell's every-page requests read, at the desktop and th
       }
     }
 
-    const unlisted = replays.flatMap(({ reasons, relations, request }) =>
-      relations
-        .filter((relation) => !listedRelations.has(relation))
-        .map((relation) =>
-          reasons.length === 0
-            ? `${request} reads ${relation}`
-            : `${request} reads ${relation}, as every existing table, for: ${reasons.join("; ")}`
-        )
-    );
+    const unlisted = replays
+      .filter(({ phase }) => phase === "normal")
+      .flatMap(({ relations, request }) =>
+        relations
+          .filter((relation) => !listedRelations.has(relation))
+          .map((relation) => `${request} reads ${relation}`)
+      );
     expect(
       unlisted,
       `relations an every-page request reads that ${LIST_PATH} does not list: add each, with the ` +
@@ -446,6 +462,7 @@ test("every relation the shell's every-page requests read, at the desktop and th
     ).toEqual([]);
   } finally {
     try {
+      console.log(`EVERY-PAGE-REPLAYS ${JSON.stringify(replays)}`);
       await testInfo.attach("every-page requests", {
         body: JSON.stringify(replays, null, 2),
         contentType: "application/json",

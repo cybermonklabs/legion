@@ -132,7 +132,7 @@ func judgeOn(t *testing.T, c *checker, template, set string, m pgmigrate.Migrati
 	if err := c.readTarget(ctx, tg); err != nil {
 		t.Fatal(err)
 	}
-	j := judgement{Migration: m.Name, Statements: tg.Statements, RunnerTimeout: c.runnerTimeout, List: c.list, Kept: map[string]bool{}}
+	j := judgement{Migration: m.Name, Statements: tg.Statements, RunnerTimeout: c.runnerTimeout, List: c.list, Kept: map[string]bool{}, Catalog: tg.Catalog}
 	for _, name := range kept {
 		j.Kept[name] = true
 	}
@@ -143,13 +143,10 @@ func judgeOn(t *testing.T, c *checker, template, set string, m pgmigrate.Migrati
 			t.Fatalf("a run of %s is on %s, which the schema does not hold", m.Name, r.relation)
 		}
 		options := runOptions{Kind: r.kind, Relation: relation, Holders: r.holders, Probes: r.kind != "discovery", Policy: r.policy, ReleaseAfter: r.releaseAfter}
-		var made runResult
 		if options.keepsHolders() {
 			options.RetryBudget = proofBudget(tg)
-			made = c.run(ctx, tg, options)
-		} else {
-			made = c.timedRun(ctx, tg, options)
 		}
+		made := c.timedRun(ctx, tg, options)
 		got.runs = append(got.runs, made)
 		j.Transactions = append(j.Transactions, made.Transactions...)
 		j.Probes = append(j.Probes, made.Probes...)
@@ -709,7 +706,16 @@ func runControl(t *testing.T, name string) judged {
 	rows := controlRows(questionMapOriginal.read(t), sendKeyOriginal.read(t), roleGrammarOriginal.read(t))
 	row := rows[slices.IndexFunc(rows, func(r controlRow) bool { return r.name == name })]
 	ctx := judgingContext(t)
-	shared := controlBase.of(t, func() fstest.MapFS { return controlBaseSet(t) })
+	var shared *sharedBase
+	switch row.name {
+	case "two_table_fill", "one_table_fill", "one_table_fill_with_foreign_keys",
+		"one_table_fill_changing_a_foreign_key", "trigger_writes_second", "new_and_existing",
+		"read_sleep_2", "trigger_sleep_1", "own_600_late_probe", "set_config_unknown",
+		"trigger_timeout_off", "two_table_row_locks", "held_while_waiting":
+		shared = fixtureBase.of(t, func() fstest.MapFS { return setOf(baseFiles) })
+	default:
+		shared = controlBase.of(t, func() fstest.MapFS { return controlBaseSet(t) })
+	}
 	c := checkerOn(t, shared.server, io.Discard)
 	c.runnerTimeout = cmp.Or(row.runnerTimeout, c.runnerTimeout)
 	template := c.server.nextName("r")
