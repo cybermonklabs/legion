@@ -47,7 +47,7 @@ func TestTheReplyPathStateTable(t *testing.T) {
 		}},
 		{"a refusal, then the same life's confirmation, then a resend that the grant admits", func(h *replyHarness) {
 			nc := h.confirmedLife()
-			h.rp.observer.refused(nc, replyRefusal)
+			h.refuse(nc, replyRefusal)
 			h.expect("after the refusal of a reply subscription", look(true, ReplyRefused, refusedReply, false, false))
 			h.tick()
 			h.subscribe(nil)
@@ -61,7 +61,7 @@ func TestTheReplyPathStateTable(t *testing.T) {
 		}},
 		{"a refusal of a subject outside the inbox", func(h *replyHarness) {
 			nc := h.confirmedLife()
-			h.rp.observer.refused(nc, subscriptionRefusalOf("notifications.team.granted"))
+			h.refuse(nc, subscriptionRefusalOf("notifications.team.granted"))
 			h.expect("after the refusal of a subscription outside the inbox", look(true, ReplyConfirmed, confirmed, true, true))
 		}},
 		{"a flush that fails, then one that succeeds", func(h *replyHarness) {
@@ -85,7 +85,7 @@ func TestTheReplyPathStateTable(t *testing.T) {
 			h.subscribe(nil)
 			h.flush(nats.ErrTimeout, false)
 			h.expect("after a flush that timed out", look(true, ReplyPending, nil, false, false))
-			h.rp.observer.refused(nc, probeRefusal)
+			h.refuse(nc, probeRefusal)
 			h.expect("after the -ERR's callback", look(true, ReplyRefused, refusedProbe, false, false))
 		}},
 		{"a SubscribeSync error on a live life", func(h *replyHarness) {
@@ -148,7 +148,7 @@ func TestTheReplyPathStateTable(t *testing.T) {
 			h.expect("after the new connection's confirmation", look(true, ReplyConfirmed, confirmed, true, true))
 			h.rp.observer.ended(old)
 			h.expect("after the old connection's late closed callback", look(true, ReplyConfirmed, confirmed, true, true))
-			h.rp.observer.refused(old, replyRefusal)
+			h.refuse(old, replyRefusal)
 			h.expect("after the old connection's late refusal", look(true, ReplyConfirmed, confirmed, true, true))
 		}},
 		{"an earlier life's confirmation after a newer state", func(h *replyHarness) {
@@ -174,12 +174,12 @@ func TestTheReplyPathStateTable(t *testing.T) {
 		}},
 		{"an earlier life's resend after a newer state", func(h *replyHarness) {
 			nc := h.confirmedLife()
-			h.rp.observer.refused(nc, replyRefusal)
+			h.refuse(nc, replyRefusal)
 			h.tick()
 			h.subscribe(nil)
 			h.rp.observer.ended(nc)
 			h.rp.observer.began(nc)
-			h.rp.observer.refused(nc, probeRefusal)
+			h.refuse(nc, probeRefusal)
 			h.expect("once the second life is refused", look(true, ReplyRefused, refusedProbe, false, false))
 			h.flush(nil, false)
 			h.current(h.pin(nc))
@@ -191,7 +191,7 @@ func TestTheReplyPathStateTable(t *testing.T) {
 			h.rp.observer.installed(nc, true)
 			h.current(h.pin(nc))
 			h.subscribe(nil)
-			h.rp.observer.refused(nc, replyRefusal)
+			h.refuse(nc, replyRefusal)
 			h.flush(nil, false)
 			h.expect("after the confirmation sent before the refusal", look(true, ReplyRefused, refusedReply, false, false))
 			h.idle("after the confirmation sent before the refusal")
@@ -203,13 +203,34 @@ func TestTheReplyPathStateTable(t *testing.T) {
 			life, seq := h.position()
 			h.subscribe(nil)
 			h.flush(nil, false)
-			h.rp.observer.refused(nc, replyRefusal)
+			h.refuse(nc, replyRefusal)
 			h.tick()
 			h.subscribe(nil)
 			h.flush(nil, false)
 			h.expect("after the resend the grant admits", look(true, ReplyRefused, refusedReply, false, false).reconnecting(1))
 			h.rp.handle(replyEvent{kind: confirmationAnswered, life: life, seq: seq, held: true, outcome: probeAdmitted})
 			h.expect("after a confirmation sent before the resend", look(true, ReplyRefused, refusedReply, false, false).reconnecting(1))
+		}},
+		{"a probe answered once its life's drop is reported and not yet taken", func(h *replyHarness) {
+			nc := new(nats.Conn)
+			h.rp.observer.installed(nc, true)
+			pin := h.pin(nc)
+			h.current(pin)
+			h.subscribe(nil)
+			pin.reportDrop()
+			h.flush(nil, false)
+			h.expect("after the probe's answer, its life's drop reported and its callback not yet delivered", look(true, ReplyPending, nil, false, false))
+		}},
+		{"a confirmed life whose drop is reported and not yet taken", func(h *replyHarness) {
+			nc := new(nats.Conn)
+			h.rp.observer.installed(nc, true)
+			pin := h.pin(nc)
+			h.current(pin)
+			h.subscribe(nil)
+			h.flush(nil, false)
+			h.expect("once the life is confirmed", look(true, ReplyConfirmed, confirmed, true, true))
+			pin.reportDrop()
+			h.expect("once the life's drop is reported and its callback not yet delivered", look(true, ReplyConfirmed, confirmed, false, true))
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -236,7 +257,7 @@ func TestAFlushThatReturnsBeforeTheRefusalsCallbackConfirmsNothing(t *testing.T)
 		h.flush(nil, true)
 		h.expect("after a flush that returned with the probe's refusal recorded and its callback not yet delivered",
 			look(true, ReplyRefused, refusedProbe, false, false))
-		h.rp.observer.refused(nc, probeRefusal)
+		h.refuse(nc, probeRefusal)
 		h.expect("after the refusal's callback", look(true, ReplyRefused, refusedProbe, false, false))
 	})
 }
@@ -254,7 +275,7 @@ func TestARefusalQueuedBeforeAReconnectCountsInItsOwnLife(t *testing.T) {
 		h.flush(nil, false)
 		h.expect("once life 1 is confirmed", look(true, ReplyConfirmed, confirmed, true, true))
 		close(first.life)
-		h.rp.observer.refused(nc, replyRefusal)
+		h.refuse(nc, replyRefusal)
 		h.expect("after life 1's refusal, handled while the connection reports life 2", look(true, ReplyRefused, refusedReply, false, false))
 		h.rp.observer.ended(nc)
 		h.expect("after life 1's disconnect", look(false, ReplyNotSubscribed, refusedReply, false, false))
@@ -306,6 +327,15 @@ func (h *replyHarness) close() {
 
 func (h *replyHarness) pin(nc *nats.Conn) *fakePin {
 	return &fakePin{fake: h.fake, conn: nc, life: make(chan struct{})}
+}
+
+func (h *replyHarness) refuse(nc *nats.Conn, refusal error) {
+	h.t.Helper()
+	parsed, ok := readSubscriptionRefusal(refusal)
+	if !ok {
+		h.t.Fatalf("%v is no refusal of a subscription", refusal)
+	}
+	h.rp.observer.refused(nc, parsed.subject, refusal.Error())
 }
 
 func (h *replyHarness) confirmedLife() *nats.Conn {
@@ -441,10 +471,19 @@ func (f *fakeReplyConn) Current(ctx context.Context) (pinnedConn, error) {
 }
 
 type fakePin struct {
-	fake  *fakeReplyConn
-	conn  *nats.Conn
-	life  chan struct{}
-	probe *fakeProbe
+	fake    *fakeReplyConn
+	conn    *nats.Conn
+	life    chan struct{}
+	probe   *fakeProbe
+	dropped atomic.Bool
+}
+
+func (p *fakePin) reportDrop() { p.dropped.Store(true) }
+
+func (p *fakePin) Settle() {
+	if p.dropped.CompareAndSwap(true, false) {
+		close(p.life)
+	}
 }
 
 func (p *fakePin) Conn() *nats.Conn { return p.conn }

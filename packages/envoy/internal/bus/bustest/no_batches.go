@@ -30,10 +30,9 @@ func (NoBatches) PublishBatchAsync(_ context.Context, items []bus.BatchItem) bus
 func (NoBatches) Stop() {}
 
 // FanOutBatch gives each of n items its answer from one batch outcome, for the test senders: it
-// reads the outcome once, answers nil for each item below the outcome's Stored and the outcome's
-// Err (or ErrBatchStopped where Err is nil) for the rest, and passes the outcome on in Outcome.
-// An outcome already in when it is called is given before it returns, so a caller reads a batch
-// refused before anything was sent as the call returns, as it reads a window's.
+// reads the outcome once, answers each item as bus.BatchItemAnswer gives it, and passes the outcome
+// on in Outcome. An outcome already in when it is called is given before it returns, so a caller
+// reads a batch refused before anything was sent as the call returns, as it reads a window's.
 func FanOutBatch(n int, outcome <-chan bus.BatchOutcome) bus.BatchSends {
 	answers := make([]chan error, n)
 	sends := bus.BatchSends{Answers: make([]<-chan error, n)}
@@ -45,14 +44,7 @@ func FanOutBatch(n int, outcome <-chan bus.BatchOutcome) bus.BatchSends {
 	sends.Outcome = passed
 	give := func(answered bus.BatchOutcome) {
 		for i, answer := range answers {
-			switch {
-			case i < answered.Stored:
-				answer <- nil
-			case answered.Err != nil:
-				answer <- answered.Err
-			default:
-				answer <- bus.ErrBatchStopped
-			}
+			answer <- bus.BatchItemAnswer(i, answered)
 		}
 		passed <- answered
 	}

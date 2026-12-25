@@ -12,6 +12,7 @@ type answerBook struct {
 	halt    context.Context
 	halted  context.CancelCauseFunc
 	batches sync.WaitGroup
+	writes  sync.WaitGroup
 }
 
 type answerSlot struct {
@@ -38,10 +39,32 @@ func (s *answerSlot) give(err error) {
 	b := s.book
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	b.giveLocked(s, err)
+}
+
+func (b *answerBook) give(slots []*answerSlot, err error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, s := range slots {
+		b.giveLocked(s, err)
+	}
+}
+
+func (b *answerBook) giveLocked(s *answerSlot, err error) {
 	if _, empty := b.empty[s]; empty {
 		delete(b.empty, s)
 		s.answer <- err
 	}
+}
+
+func (b *answerBook) write() (written func(), open bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.stopped {
+		return nil, false
+	}
+	b.writes.Add(1)
+	return b.writes.Done, true
 }
 
 func (b *answerBook) isStopped() bool {
@@ -82,5 +105,6 @@ func (b *answerBook) stop() {
 		}
 	}
 	b.mu.Unlock()
+	b.writes.Wait()
 	b.batches.Wait()
 }

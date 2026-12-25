@@ -3,6 +3,7 @@ package bus
 import (
 	"context"
 	"errors"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -64,6 +65,34 @@ func TestAWindowAnswerTakesOnlyWhatCameBeforeItsStop(t *testing.T) {
 			requireAnswer(t, "the item acknowledged before the stop", items[0], nil)
 			requireAnswer(t, "an item the close after the stop acknowledged", items[1], ErrWindowStopped)
 			requireAnswer(t, "an item the close after the stop acknowledged", items[2], ErrWindowStopped)
+		}},
+		{"one acknowledgement's items share one answer against a stop that comes while they are given", func(t *testing.T) {
+			const rounds, covered = 200, 64
+			for round := range rounds {
+				var book answerBook
+				items := make([]*answerSlot, covered)
+				for i := range items {
+					items[i] = book.slot()
+				}
+				start := make(chan struct{})
+				var both sync.WaitGroup
+				both.Go(func() {
+					<-start
+					book.give(items, nil)
+				})
+				both.Go(func() {
+					<-start
+					book.stop()
+				})
+				close(start)
+				both.Wait()
+				first := <-items[0].answer
+				for i, item := range items[1:] {
+					if got := <-item.answer; got != first {
+						t.Fatalf("round %d: item 0 of one acknowledgement answers %v and item %d %v, want one answer for every item it covers", round, first, i+1, got)
+					}
+				}
+			}
 		}},
 		{"a slot asked for after the stop is refused at once", func(t *testing.T) {
 			var book answerBook

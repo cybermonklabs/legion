@@ -1,8 +1,6 @@
 package bus
 
 import (
-	"encoding/json"
-	"fmt"
 	"io"
 	"log/slog"
 	"strconv"
@@ -10,8 +8,6 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -38,9 +34,9 @@ const windowBenchPayload = `{"id":4711,"type":"comment.created","issue_key":"INF
 // BenchmarkAWindowSendBesideConcurrentPublishes is the work a send of a pinned window does on the
 // goroutine that issues it, to the call's return and not to the stream's answer, while
 // publishersBeside other windows of the same client publish without pause. Its rows split that
-// work: the whole send (window.send), the send without its size check against the limit the window
-// keeps (sendWithoutSizeCheck), and the read of the connection's max payload a window makes once
-// (Client.PayloadLimit).
+// work: the whole send (window.send), the send's own steps without its size check against the
+// limit the window keeps (window.sendMessage, then window.writeMessage), and the read of the
+// connection's max payload a window makes once (Client.PayloadLimit).
 //
 // A row's ns/op is the time spent inside the timed call alone, read around each call: the
 // envelope's making, the wait for room among the unanswered sends and the hand-off of the answer
@@ -65,7 +61,11 @@ func BenchmarkAWindowSendBesideConcurrentPublishes(b *testing.B) {
 	})
 	b.Run("without the max-payload read", func(b *testing.B) {
 		timeWindowSends(b, client, next, func(w *window, item contracts.Envelope) (func() error, error) {
-			return sendWithoutSizeCheck(w, item.Topic, item, StoredMsgID(item))
+			msg, err := w.sendMessage(item.Topic, item, StoredMsgID(item))
+			if err != nil {
+				return nil, err
+			}
+			return w.writeMessage(msg)
 		})
 	})
 	b.Run("the max-payload read alone", func(b *testing.B) {
@@ -161,39 +161,6 @@ func besidePublishes(b *testing.B, client *Client, next func() contracts.Envelop
 // spent, the time inside the timed calls, over the row's calls.
 func reportTimed(b *testing.B, spent time.Duration) {
 	b.ReportMetric(float64(spent.Nanoseconds())/float64(b.N), "ns/op")
-}
-
-// sendWithoutSizeCheck is window.send with its size check (window.checkSend) left out, the rest of
-// its steps in its order, so a row that times it and one that times window.send differ by that
-// check alone.
-func sendWithoutSizeCheck(w *window, subject string, item contracts.Envelope, msgID string) (func() error, error) {
-	if w.answers.isStopped() {
-		return nil, ErrWindowStopped
-	}
-	if err := w.expired(); err != nil {
-		return nil, err
-	}
-	if err := checkSubject(subject, maxSubjectBytes); err != nil {
-		return nil, err
-	}
-	if !StreamCaptures(subject) {
-		return nil, fmt.Errorf("bus: %w: %q", ErrNotCaptured, subject)
-	}
-	data, err := json.Marshal(item)
-	if err != nil {
-		return nil, err
-	}
-	msg := &nats.Msg{Subject: subject, Data: data, Header: windowHeader(msgID)}
-	if err := w.client.lineFits(msg, asyncReply); err != nil {
-		return nil, err
-	}
-	if err := w.pinToSend(); err != nil {
-		return nil, err
-	}
-	if err := w.closed(); err != nil {
-		return nil, err
-	}
-	return w.sendJetStream(msg)
 }
 
 // windowBenchEnvelope is the n-th envelope of the benchmark, built as the outbox builds an issue

@@ -92,7 +92,7 @@ func observeConnections(c *Client, names map[*nats.Conn]string) *[]string {
 		},
 		began:   func(nc *nats.Conn) { observed = append(observed, fmt.Sprintf("began(%s)", names[nc])) },
 		ended:   func(nc *nats.Conn) { observed = append(observed, fmt.Sprintf("ended(%s)", names[nc])) },
-		refused: func(*nats.Conn, error) {},
+		refused: func(*nats.Conn, string, string) {},
 	}
 	return &observed
 }

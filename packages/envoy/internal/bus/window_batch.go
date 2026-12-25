@@ -53,6 +53,19 @@ func newOrbitFastPublisher(js jetstream.JetStream, opts ...jetstreamext.FastPubl
 	return jetstreamext.NewFastPublisher(js, opts...)
 }
 
+// BatchItemAnswer is the answer the item at index of a fast batch takes from the batch's outcome:
+// nil below what the stream's answers covered (Stored), else the outcome's Err, else
+// ErrBatchStopped.
+func BatchItemAnswer(index int, outcome BatchOutcome) error {
+	switch {
+	case index < outcome.Stored:
+		return nil
+	case outcome.Err != nil:
+		return outcome.Err
+	}
+	return ErrBatchStopped
+}
+
 func (w *window) batchAnswers(n int) (BatchSends, []*answerSlot, func(BatchOutcome)) {
 	answers := make([]*answerSlot, n)
 	sends := BatchSends{Answers: make([]<-chan error, n)}
@@ -64,14 +77,7 @@ func (w *window) batchAnswers(n int) (BatchSends, []*answerSlot, func(BatchOutco
 	sends.Outcome = outcome
 	return sends, answers, func(answered BatchOutcome) {
 		for i, answer := range answers {
-			switch {
-			case i < answered.Stored:
-				answer.give(nil)
-			case answered.Err != nil:
-				answer.give(answered.Err)
-			default:
-				answer.give(ErrBatchStopped)
-			}
+			answer.give(BatchItemAnswer(i, answered))
 		}
 		outcome <- answered
 	}
@@ -124,7 +130,7 @@ func (w *window) checkSend(msg *nats.Msg) error {
 }
 
 func batchMessage(item BatchItem) (*nats.Msg, error) {
-	if err := checkSubject(item.Item.Topic, maxSubjectBytes); err != nil {
+	if err := checkSubject(item.Item.Topic); err != nil {
 		return nil, err
 	}
 	if !StreamCaptures(item.Item.Topic) {
@@ -250,8 +256,9 @@ func (w *window) publishBatch(parent context.Context, messages []*nats.Msg, answ
 	defer cancel(nil)
 	covered := 0
 	cover := func() {
-		for ; covered < min(outcome.Stored, len(answers)); covered++ {
-			answers[covered].give(nil)
+		if stored := min(outcome.Stored, len(answers)); stored > covered {
+			w.answers.give(answers[covered:stored], nil)
+			covered = stored
 		}
 	}
 	life := w.lifeEnded()
@@ -340,16 +347,14 @@ func (w *window) publishBatch(parent context.Context, messages []*nats.Msg, answ
 		}
 		go w.closeOnNextLife(publisher, wait)
 	}()
+	if err := w.fenced(); err != nil {
+		outcome.Err = err
+		return outcome
+	}
 	for i, msg := range messages {
 		if err := check(); err != nil {
 			outcome.Err = err
 			return outcome
-		}
-		if i == 0 {
-			if err := w.closed(); err != nil {
-				outcome.Err = err
-				return outcome
-			}
 		}
 		if publisher.IsClosed() {
 			err = jetstreamext.ErrBatchClosed

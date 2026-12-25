@@ -78,7 +78,9 @@ type Sender interface {
 	Probe(timeout time.Duration) error
 	// Stop ends the window: from its call, every answer not yet given is ErrWindowStopped, every
 	// later publish, request and batch is refused, and it returns once each fast batch the window
-	// started has ended. Probe still answers as the connection does.
+	// started has ended and each send already past its stop check has made its write. Probe still
+	// answers as the connection does. Stop may be called more than once: a call after the first has
+	// returned returns at once.
 	Stop()
 }
 
@@ -150,11 +152,11 @@ func (c *Client) WindowUntil(deadline func() time.Time) Sender {
 	return c.fencedWindowUntil(deadline, nil)
 }
 
-// fencedWindowUntil is WindowUntil with a fence (window.fence): window.send, window.request and
-// publishBatch ask it immediately before the write, after the pin and the window's own checks; a
-// fence that answers false refuses the send with ErrReplyPathShut and nothing sent, and
-// BatchRefusals answers it as the window's refusal. Probe asks nothing. WindowUntil leaves the
-// fence nil, and a nil fence asks nothing.
+// fencedWindowUntil is WindowUntil with a fence (window.fence): window.send and window.request ask
+// it immediately before the write, after the pin and the window's own checks, and publishBatch once
+// before its first message; a fence that answers false refuses the send with ErrReplyPathShut and
+// nothing sent, and BatchRefusals answers it as the window's refusal. Probe asks nothing.
+// WindowUntil leaves the fence nil, and a nil fence asks nothing.
 func (c *Client) fencedWindowUntil(deadline func() time.Time, fence func() bool) Sender {
 	return &window{client: c, deadline: deadline, fence: fence, newFastPublisher: newOrbitFastPublisher}
 }
@@ -197,8 +199,9 @@ func (w *window) PublishStoredAsync(subject string, item contracts.Envelope, msg
 // Stop ends the window: every answer it has handed out and not given answers ErrWindowStopped
 // from the call, an answer that comes after is dropped, and every send asked after it is refused
 // with ErrWindowStopped, answered at once with nothing sent. It ends each fast batch the window
-// started, and returns once each has given its answers. Probe still answers as the connection
-// does.
+// started, and returns once each has given its answers and each single send and request that
+// passed its stop check before the call has made its write, so nothing of the window is written
+// after it returns. Probe still answers as the connection does.
 func (w *window) Stop() {
 	w.answers.stop()
 }
@@ -207,10 +210,26 @@ func (w *window) closed() error {
 	if w.answers.isStopped() {
 		return ErrWindowStopped
 	}
+	return w.fenced()
+}
+
+func (w *window) fenced() error {
 	if w.fence != nil && !w.fence() {
 		return ErrReplyPathShut
 	}
 	return nil
+}
+
+func (w *window) admit() (written func(), err error) {
+	written, open := w.answers.write()
+	if !open {
+		return nil, ErrWindowStopped
+	}
+	if err := w.fenced(); err != nil {
+		written()
+		return nil, err
+	}
+	return written, nil
 }
 
 func (w *window) answered(answer func() error, err error) <-chan error {
@@ -224,13 +243,24 @@ func (w *window) answered(answer func() error, err error) <-chan error {
 }
 
 func (w *window) send(subject string, item contracts.Envelope, msgID string) (func() error, error) {
+	msg, err := w.sendMessage(subject, item, msgID)
+	if err != nil {
+		return nil, err
+	}
+	if err := w.checkSend(msg); err != nil {
+		return nil, err
+	}
+	return w.writeMessage(msg)
+}
+
+func (w *window) sendMessage(subject string, item contracts.Envelope, msgID string) (*nats.Msg, error) {
 	if w.answers.isStopped() {
 		return nil, ErrWindowStopped
 	}
 	if err := w.expired(); err != nil {
 		return nil, err
 	}
-	if err := checkSubject(subject, maxSubjectBytes); err != nil {
+	if err := checkSubject(subject); err != nil {
 		return nil, err
 	}
 	if !StreamCaptures(subject) {
@@ -244,15 +274,18 @@ func (w *window) send(subject string, item contracts.Envelope, msgID string) (fu
 	if err := w.client.lineFits(msg, asyncReply); err != nil {
 		return nil, err
 	}
-	if err := w.checkSend(msg); err != nil {
-		return nil, err
-	}
+	return msg, nil
+}
+
+func (w *window) writeMessage(msg *nats.Msg) (func() error, error) {
 	if err := w.pinToSend(); err != nil {
 		return nil, err
 	}
-	if err := w.closed(); err != nil {
+	written, err := w.admit()
+	if err != nil {
 		return nil, err
 	}
+	defer written()
 	return w.sendJetStream(msg)
 }
 
@@ -303,9 +336,10 @@ func (w *window) pinFirst(wait time.Duration) error {
 
 // pinnedLife is the client's connection pinned to one of its lives, as a window pins it.
 type pinnedLife struct {
-	conn *nats.Conn
-	js   nats.JetStreamContext
-	life <-chan struct{}
+	conn  *nats.Conn
+	js    nats.JetStreamContext
+	life  <-chan struct{}
+	lives *connLife
 }
 
 // pinLife waits within ctx for the client's connection (ensureConnWithContext, redialing a closed
@@ -336,7 +370,7 @@ func (c *Client) pinLife(ctx context.Context, afterConnected, countRead func()) 
 		if !life.pinIf(ch, count) {
 			continue
 		}
-		pinned.life = ch
+		pinned.life, pinned.lives = ch, life
 		return pinned, nil
 	}
 }
@@ -458,7 +492,7 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 	if opts.MsgID == "" {
 		return nil, fmt.Errorf("%w: to %q", ErrNoForwardMsgID, subject)
 	}
-	if err := checkSubject(subject, maxSubjectBytes); err != nil {
+	if err := checkSubject(subject); err != nil {
 		return nil, err
 	}
 	data, err := json.Marshal(item)
@@ -495,13 +529,16 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 		endReplies(inboxSub, false)
 		return nil, err
 	}
-	if err := w.closed(); err != nil {
+	written, err := w.admit()
+	if err != nil {
 		endReplies(inboxSub, false)
 		return nil, err
 	}
 	signal := w.client.refusalSignal()
 	sentAt := time.Now()
-	if err := w.conn.PublishMsg(msg); err != nil {
+	err = w.conn.PublishMsg(msg)
+	written()
+	if err != nil {
 		endReplies(inboxSub, false)
 		return nil, w.unsent(err, msg)
 	}

@@ -1551,7 +1551,7 @@ func (c *Client) onAsyncError(nc *nats.Conn, err error) {
 		return
 	}
 	if c.observer != nil {
-		c.observer.refused(nc, err)
+		c.observer.refused(nc, refusal.subject, err.Error())
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -2097,9 +2097,9 @@ func decimalDigits(n int) int {
 	return digits
 }
 
-func checkSubject(subject string, limit int) error {
-	if len(subject) > limit {
-		return fmt.Errorf("%w: a subject of %d bytes, past %d", ErrTooLarge, len(subject), limit)
+func checkSubject(subject string) error {
+	if len(subject) > maxSubjectBytes {
+		return fmt.Errorf("%w: a subject of %d bytes, past %d", ErrTooLarge, len(subject), maxSubjectBytes)
 	}
 	if !validSubject(subject) {
 		return fmt.Errorf("%w: %q", ErrInvalidSubject, subject)
@@ -2176,7 +2176,7 @@ func (c *Client) publishStoredEnvelope(ctx context.Context, subject string, item
 		return StoredAck{}, err
 	}
 	msg := &nats.Msg{Subject: subject, Data: data, Header: withMsgID(header, msgID)}
-	if err := checkSubject(subject, maxSubjectBytes); err != nil {
+	if err := checkSubject(subject); err != nil {
 		return StoredAck{}, err
 	}
 	if err := c.lineFits(msg, muxReply); err != nil {
@@ -2205,7 +2205,7 @@ func (c *Client) publishJetStream(ctx context.Context, item contracts.Envelope, 
 	if err := ownTopicTooLarge(int64(len(data)), msg.Header, item.Topic, c.payloadLimit()); err != nil {
 		return StoredAck{}, err
 	}
-	if err := checkSubject(item.Topic, maxSubjectBytes); err != nil {
+	if err := checkSubject(item.Topic); err != nil {
 		return StoredAck{}, err
 	}
 	if err := c.lineFits(msg, muxReply); err != nil {
@@ -2366,7 +2366,7 @@ func expectLastSubjectSequence(expected uint64) nats.Header {
 }
 
 func (c *Client) PublishRetained(ctx context.Context, subject string, data []byte, msgID string) (StoredAck, error) {
-	if err := checkSubject(subject, maxSubjectBytes); err != nil {
+	if err := checkSubject(subject); err != nil {
 		return StoredAck{}, err
 	}
 	if !StreamCaptures(subject) {
@@ -2379,7 +2379,7 @@ func (c *Client) PublishRetained(ctx context.Context, subject string, data []byt
 }
 
 func (c *Client) publishStoredRaw(ctx context.Context, subject string, data []byte, header nats.Header) (StoredAck, error) {
-	if err := checkSubject(subject, maxSubjectBytes); err != nil {
+	if err := checkSubject(subject); err != nil {
 		return StoredAck{}, err
 	}
 	msg := &nats.Msg{Subject: subject, Data: data, Header: header}
@@ -2419,7 +2419,7 @@ func preconditionLost(err error) bool {
 }
 
 func (c *Client) PublishCoreContext(ctx context.Context, subject string, item contracts.Envelope) error {
-	if err := checkSubject(subject, maxSubjectBytes); err != nil {
+	if err := checkSubject(subject); err != nil {
 		return err
 	}
 	data, err := json.Marshal(item)
@@ -2516,7 +2516,7 @@ func (c *Client) startStoredForward(ctx context.Context, subject string, item co
 	if msgID == "" {
 		return nil, fmt.Errorf("%w: to %q", ErrNoForwardMsgID, subject)
 	}
-	if err := checkSubject(subject, maxSubjectBytes); err != nil {
+	if err := checkSubject(subject); err != nil {
 		return nil, err
 	}
 	data, err := json.Marshal(item)

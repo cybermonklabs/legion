@@ -9,7 +9,7 @@ import (
 )
 
 func CheckFilterSubject(subject string) error {
-	if err := checkSubject(subject, maxSubjectBytes); err != nil {
+	if err := checkSubject(subject); err != nil {
 		return err
 	}
 	tokens := strings.Split(subject, ".")
