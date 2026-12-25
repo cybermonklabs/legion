@@ -190,13 +190,16 @@ func (s *Postgres) MarkIssueMoved(ctx context.Context, tx pgx.Tx, key string, at
 	return nil
 }
 
-func (s *Postgres) MarkStopped(ctx context.Context, tx pgx.Tx, keys []string, by string) error {
+// MarkStopped marks each issue of keys that no stop already holds, and answers how many it marked.
+// The count is of stops, not of attempts: an issue another stop already holds keeps that stop, and
+// is not counted again, so a member a later cleanup reaches a second time counts once.
+func (s *Postgres) MarkStopped(ctx context.Context, tx pgx.Tx, keys []string, by string) (int64, error) {
 	tag, err := tx.Exec(ctx, "update issues set stopped_by = $2 where key = any($1) and stopped_by = ''", keys, by)
 	if err != nil {
-		return fmt.Errorf("mark %d issues stopped by %s: %w", len(keys), by, err)
+		return 0, fmt.Errorf("mark %d issues stopped by %s: %w", len(keys), by, err)
 	}
 	noteRowsWritten(ctx, tag)
-	return nil
+	return tag.RowsAffected(), nil
 }
 
 func (s *Postgres) ClearStopped(ctx context.Context, tx pgx.Tx, key string) error {
