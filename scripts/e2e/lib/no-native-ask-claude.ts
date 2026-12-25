@@ -218,6 +218,8 @@ export async function claudeCases(rig: Rig): Promise<Case[]> {
       DISABLE_NON_ESSENTIAL_MODEL_CALLS: "1",
       DISABLE_AUTOUPDATER: "1",
       CLAUDE_CODE_DISABLE_CRON: "1",
+      LEGION_ROLE: "implementer",
+      LEGION_ISSUE: "LINUX-2501",
     };
     const socket = `native-ask-${id}`;
     const tmuxRun = (...args: string[]) => {
@@ -311,7 +313,9 @@ export async function claudeCases(rig: Rig): Promise<Case[]> {
             ) {
               await Bun.write(join(path, "dialog.txt"), screen);
               dialog = true;
-              tmuxRun("send-keys", "-t", "proof", "Escape");
+              tmuxRun("send-keys", "-t", "proof", "Enter");
+            } else if (dialog && screen.includes("Submit answers")) {
+              tmuxRun("send-keys", "-t", "proof", "Enter");
             }
             return screen.includes(finished) ? [] : undefined;
           }

@@ -48,6 +48,7 @@ function catalog(asyncToolOffered: boolean): Fields {
       {
         slug: model,
         display_name: "Local proof model",
+        base_instructions: "You are a local proof model.",
         supported_in_api: true,
         visibility: "list",
         priority: 1,
