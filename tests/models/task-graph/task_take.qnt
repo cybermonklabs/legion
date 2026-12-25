@@ -8,8 +8,10 @@
 /// launch of the current attempt counts. One task X, its input W, two daemons D1 and D2 (one team
 /// each), and two checks
 /// of X's work: K1 (independent of X's authors) and K2 (not). Rule 13 (brief version 27): the
-/// confirmation also checks that X is still ready (CONFREADY). README.md names each rule, fault and
-/// property.
+/// confirmation also checks that X is still ready (CONFREADY). Brief version 34 ("Rules added from
+/// the task-graph model"): a check whose input has a new attempt since its take is refused at the
+/// confirmation, and its team takes the new attempt (CHECKREADY). README.md names each rule, fault
+/// and property.
 module task_take {
   const RULES: Set[str]
   const MAX_FAULTS: int
@@ -104,6 +106,7 @@ module task_take {
     grant: int,                    // grants made so far; the current grant's number
     badGrant: bool,                // Dispatch granted a take of X while X was not in the plan or not ready
     badConfirm: bool,              // Dispatch confirmed a launch of X while X was not in the plan or not ready
+    badCheckConfirm: bool,         // Dispatch confirmed a check's launch on an attempt of X that is no longer current
     oldChanged: bool,              // a report of an earlier grant changed Dispatch's result
     oldLaunch: bool,               // a report of an older launch of the current attempt changed the result
     badCheckStart: bool,           // a check outside the waiting set started on an attempt with an accepted failure
@@ -134,7 +137,8 @@ module task_take {
     stopping: DAEMONS.mapBy(d => false), closeSent: DAEMONS.mapBy(d => false), closeAcked: DAEMONS.mapBy(d => false),
     relA: DAEMONS.mapBy(d => -1), lookA: DAEMONS.mapBy(d => -1),
     inflight: Set(), live: Set(), yes: Set(), no: Set(), working: Set(), nextId: 0,
-    grant: 0, badGrant: false, badConfirm: false, oldChanged: false, oldLaunch: false, badCheckStart: false, badMerge: false,
+    grant: 0, badGrant: false, badConfirm: false, badCheckConfirm: false, oldChanged: false, oldLaunch: false,
+    badCheckStart: false, badMerge: false,
     named: Set(), deliveredN: Map(), nextF: 0, reopens: 0, faults: 0,
   }
 
@@ -410,10 +414,14 @@ module task_take {
       on("PERSON") and d == "D1" and st.dup and st.closedA >= 0 and (not(on("PERSON-check")) or st.pLookA == st.closedA)
     // Rule 4: a team takes a check of X's finished attempt. DSET: once Dispatch has accepted a
     // failure, it refuses a take of a new check on that attempt. RETAKE: a released check of the
-    // waiting set is not refused for the hold of its own round.
+    // waiting set is not refused for the hold of its own round. CHECKREADY: a team that holds a
+    // check taken on an older attempt of X, and not confirmed, keeps it and takes the new attempt.
     else if (mv.kind == "checkTake")
       CHECK_IDS.contains(k) and st.planned.contains(k) and st.up.get(d) and st.dup and not(st.stopping.get(d)) and
-      st.checks.get(k).holder == NOBODY and st.done and not(st.merged) and
+      (st.checks.get(k).holder == NOBODY or
+       (on("CHECKREADY") and st.checks.get(k).holder == d and not(st.checks.get(k).confirmed) and
+        st.checks.get(k).on != st.attempt and not(st.kClosed.contains(k)))) and
+      st.done and not(st.merged) and
       not(st.checks.get(k).done and st.checks.get(k).on == st.attempt) and
       not(on("DSET") and st.waitSet != Set() and (not(st.waitSet.contains(k)) or not(on("RETAKE"))))
     // CORDER: Dispatch confirms a check's start in the same order as failures, so a check taken but
@@ -422,12 +430,15 @@ module task_take {
     else if (mv.kind == "checkLaunch")
       CHECK_IDS.contains(k) and st.checks.get(k).holder == d and st.up.get(d) and st.dup and not(st.stopping.get(d)) and
       not(st.checks.get(k).done) and not(st.checks.get(k).confirmed) and not(st.kClosed.contains(k)) and
-      not(on("CORDER") and st.waitSet != Set() and st.checks.get(k).on == st.attempt and not(st.waitSet.contains(k)))
+      not(on("CORDER") and st.waitSet != Set() and st.checks.get(k).on == st.attempt and not(st.waitSet.contains(k))) and
+      (not(on("CHECKREADY")) or st.checks.get(k).on == st.attempt)
     // A confirmed check launch goes on (also after a pause, and while its team stops). AGENTASK: the
     // check's agent asks before it works; without an answer it does not start.
     else if (mv.kind == "checkStart")
       CHECK_IDS.contains(k) and st.up.get(d) and st.kTok.exists(t => t.d == d and t.k == k) and (not(on("AGENTASK")) or st.dup)
     else if (mv.kind == "checkPass") CHECK_IDS.contains(k) and st.dup and st.checks.get(k).live > 0
+    // CHECKREADY (brief version 34): Dispatch refuses the confirmation of a check whose input X has a
+    // new attempt since the check's take.
     // R2 for checks: a confirmed check of the plan whose agent ended without a report starts again.
     else if (mv.kind == "checkRelaunch")
       CHECK_IDS.contains(k) and st.planned.contains(k) and st.checks.get(k).holder == d and st.up.get(d) and
@@ -586,7 +597,8 @@ module task_take {
     else if (mv.kind == "checkLaunch") {
       val c = st.checks.get(k)
       { ...st, checks: st.checks.set(k, { ...c, confirmed: true }), kTok: st.kTok.union(Set({ d: d, k: k, gen: c.gen })),
-        badCheckStart: st.badCheckStart or (st.failedOn.contains(c.on) and not(st.waitSet.contains(k))) }
+        badCheckStart: st.badCheckStart or (st.failedOn.contains(c.on) and not(st.waitSet.contains(k))),
+        badCheckConfirm: st.badCheckConfirm or c.on != st.attempt }
     }
     else if (mv.kind == "checkStart") {
       val t = one(st.kTok.filter(x => x.d == d and x.k == k), { d: NOBODY, k: "", gen: -1 })
@@ -843,8 +855,10 @@ module task_take {
     val n = if (s.deliveredN.keys().contains(f)) s.deliveredN.get(f) else 0
     n <= 1 and (s.held.contains(f) or n == 1)
   })
-  /// P11 (rule 13): Dispatch never confirms a launch of X while X is out of the plan or not ready.
-  val p11 = not(s.badConfirm)
+  /// P11 (rule 13; brief version 34 for checks): Dispatch never confirms a launch of X while X is
+  /// out of the plan or not ready, nor a check's launch on an attempt of X that is no longer X's
+  /// current attempt.
+  val p11 = not(s.badConfirm) and not(s.badCheckConfirm)
   /// Witnesses.
   val liveWitness = s.live == Set()
   val mergeWitness = not(s.merged)
