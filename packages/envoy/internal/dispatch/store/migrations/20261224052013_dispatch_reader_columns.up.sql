@@ -746,3 +746,27 @@ begin
   end if;
 end
 $$;
+
+do $$
+begin
+  if to_regclass('merge_window_readiness_check_runs') is not null then
+    grant select (repo, sha, name, app, recorded_at, witness) on merge_window_readiness_check_runs
+      to dispatch_reader;
+  end if;
+  if to_regclass('merge_window_readiness_policy_fences') is not null then
+    grant select (repo, ruleset_id, recorded_at, witness) on merge_window_readiness_policy_fences
+      to dispatch_reader;
+  end if;
+  if exists (select from pg_catalog.pg_attribute
+              where attrelid = 'merge_window_repositories'::regclass
+                and attname = 'github_readiness_complete_at' and not attisdropped) then
+    grant select (github_readiness_complete_at) on merge_window_repositories to dispatch_reader;
+  end if;
+  if exists (select from pg_catalog.pg_attribute
+              where attrelid = 'pull_request_window_facts'::regclass
+                and attname = 'github_readiness' and not attisdropped) then
+    grant select (github_readiness, github_readiness_fence, github_readiness_invalidated_at) on
+      pull_request_window_facts to dispatch_reader;
+  end if;
+end
+$$;
