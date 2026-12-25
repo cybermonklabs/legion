@@ -121,7 +121,7 @@ func versionsRepackCheck(ctx context.Context, args []string, _ settingValues, ou
 
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	removeDeadRepackRuns(out, errOut)
+	removeDeadRepackRuns(out, errOut, os.Getuid())
 	cluster, err := startRepackCluster(ctx, *pgBin)
 	if cluster != nil {
 		defer cluster.stop(errOut)
@@ -409,7 +409,7 @@ func (c *repackCluster) stop(errOut io.Writer) {
 	}
 }
 
-func removeDeadRepackRuns(out, errOut io.Writer) {
+func removeDeadRepackRuns(out, errOut io.Writer, uid int) {
 	entries, err := os.ReadDir(os.TempDir())
 	if err != nil {
 		return
@@ -420,11 +420,11 @@ func removeDeadRepackRuns(out, errOut io.Writer) {
 			continue
 		}
 		dir := filepath.Join(os.TempDir(), entry.Name())
-		if !ownDirectory(dir) || !repackRunGone(dir) {
+		if !ownDirectory(dir, uid) || !repackRunGone(dir) {
 			continue
 		}
 		var socketErr error
-		if socket := filepath.Join(repackSocketBase, repackSocketPrefix+suffix); ownDirectory(socket) {
+		if socket := filepath.Join(repackSocketBase, repackSocketPrefix+suffix); ownDirectory(socket, uid) {
 			socketErr = os.RemoveAll(socket)
 		}
 		if err := errors.Join(socketErr, os.RemoveAll(dir)); err != nil {
@@ -435,13 +435,13 @@ func removeDeadRepackRuns(out, errOut io.Writer) {
 	}
 }
 
-func ownDirectory(path string) bool {
+func ownDirectory(path string, uid int) bool {
 	info, err := os.Lstat(path)
 	if err != nil || !info.IsDir() {
 		return false
 	}
 	stat, ok := info.Sys().(*syscall.Stat_t)
-	return ok && int(stat.Uid) == os.Getuid()
+	return ok && int(stat.Uid) == uid
 }
 
 func repackRunGone(dir string) bool {

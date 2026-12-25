@@ -51,7 +51,7 @@ func TestAnEarlierRunWhoseServerIsGoneIsDeletedWithItsSocketDirectory(t *testing
 		sockets = append(sockets, socket)
 	}
 
-	removeDeadRepackRuns(io.Discard, io.Discard)
+	removeDeadRepackRuns(io.Discard, io.Discard, os.Getuid())
 
 	for _, path := range append([]string{noPidFile, exited}, sockets...) {
 		if _, err := os.Lstat(path); !os.IsNotExist(err) {
@@ -81,7 +81,7 @@ func TestAnEarlierRunWhosePidFileIsNoRegularFileIsLeftAlone(t *testing.T) {
 
 	done := make(chan struct{})
 	go func() {
-		removeDeadRepackRuns(io.Discard, io.Discard)
+		removeDeadRepackRuns(io.Discard, io.Discard, os.Getuid())
 		close(done)
 	}()
 	select {
@@ -91,6 +91,26 @@ func TestAnEarlierRunWhosePidFileIsNoRegularFileIsLeftAlone(t *testing.T) {
 	}
 	if _, err := os.Stat(dir); err != nil {
 		t.Errorf("the run whose pid file is a FIFO is gone after the cleanup: %v", err)
+	}
+}
+
+// TestAnEarlierRunOfAnotherUserIsLeftAlone: a run directory whose server is gone, and its socket
+// directory, stay when they belong to a user other than the one whose runs the cleanup deletes.
+func TestAnEarlierRunOfAnotherUserIsLeftAlone(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	dir, suffix := earlierRepackRun(t)
+	socket := filepath.Join(repackSocketBase, repackSocketPrefix+suffix)
+	if err := os.Mkdir(socket, 0o700); err != nil {
+		t.Fatalf("make an earlier run's socket directory: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(socket) })
+
+	removeDeadRepackRuns(io.Discard, io.Discard, os.Getuid()+1)
+
+	for _, path := range []string{dir, socket} {
+		if _, err := os.Stat(path); err != nil {
+			t.Errorf("%s, another user's, is gone after the cleanup: %v", path, err)
+		}
 	}
 }
 
