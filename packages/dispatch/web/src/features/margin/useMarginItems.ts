@@ -1,5 +1,5 @@
 import { MAX_THREAD_PAGE_LIMIT } from "@legion/contracts/dispatch-api-constants";
-import { useInfiniteQuery, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useInfiniteQuery, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useMemo, useState } from "react";
 import { useLocation } from "react-router-dom";
 
@@ -408,6 +408,7 @@ export function useMarginItems(
   const conversationComments = useInfiniteQuery({
     ...conversationCommentsQuery(issueKey ?? ""),
     enabled: readsConversationComments,
+    placeholderData: keepPreviousData,
   });
   const conversationRows = useCommentRows(conversationComments.data);
   const comments = readsConversationComments

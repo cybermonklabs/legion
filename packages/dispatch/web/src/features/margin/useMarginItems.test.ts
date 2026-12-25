@@ -1501,16 +1501,17 @@ test("the margin beside the conversation reads no asks or threads of its own", a
     artifact_id: artifact.id,
     by: { id: "alice", kind: "user" as const },
     carries_version: null,
+    documents: [],
     latest_version: 2,
+    name: "design-notes.md",
+    requested_version: 1,
     state: "awaiting" as const,
     version: 1,
   };
   const anchored = {
     ...issueAskRow("ask-anchored", {
       anchor: anchorOn(artifact.id),
-      anchor_artifact: { id: artifact.id, kind: "doc", name: artifact.name, slug: artifact.slug },
       approval,
-      approval_artifact: { id: artifact.id, kind: "doc", name: artifact.name, slug: artifact.slug },
       created_at: at,
       question_tree: { children: [], kind: "root" },
     }),
