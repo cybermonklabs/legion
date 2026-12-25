@@ -316,6 +316,16 @@ harness_test(
     ],
 )
 
+harness_test(
+    name = "worker_image_licence_reads_test",
+    size = "medium",
+    src = "worker-image-licence-reads.test.sh",
+    data = [
+        "//bazel/sh:test-lib.sh",
+        "//packages/daemon:docker/worker.Dockerfile",
+    ],
+)
+
 bun_test(
     name = "bun_test_third_party_notices",
     size = "small",
