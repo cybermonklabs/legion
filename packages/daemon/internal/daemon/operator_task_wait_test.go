@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -19,9 +20,10 @@ func freeForAnOperatorTask(c api.OperatorClaim) bool {
 	return betweenTurns && (c.Pending == nil || c.Pending.ConfirmedAt != nil)
 }
 
-func TestAnOperatorTaskWaitsForTheTaskALateArchitectHasNotTaken(t *testing.T) {
+func TestTheProofsWaitMatchesTheDeliverRoutesRefusal(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
+	cfg.WorkerRPCTimeout = time.Hour
 	rt := fake.NewRuntime()
 	var record built
 	d := startDaemon(t, cfg, fakeRuntime(rt, &record))
@@ -52,12 +54,12 @@ func TestAnOperatorTaskWaitsForTheTaskALateArchitectHasNotTaken(t *testing.T) {
 		status, body := d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/deliver", api.DeliverRequest{Task: task}, true)
 		return status, string(body)
 	}
+	status, body := deliver()
 	if freeForAnOperatorTask(held) {
-		status, body := deliver()
 		t.Fatalf("the live proof's wait before an operator task passed while the architect held its start task %s untaken; the task it let through was answered %d %s",
 			own.DeliveryID, status, body)
 	}
-	if status, body := deliver(); status != http.StatusConflict || !strings.Contains(body, "a delivery is already pending") {
+	if status != http.StatusConflict || !strings.Contains(body, "a delivery is already pending") {
 		t.Fatalf("an operator task over the architect's untaken start task = %d %s, want 409 naming the pending delivery", status, body)
 	}
 
