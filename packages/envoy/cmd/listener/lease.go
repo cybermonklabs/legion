@@ -414,7 +414,31 @@ func (l *lease) releaseReceiveLost(down time.Duration) time.Duration {
 	return l.standDown(next)
 }
 
+// MUTATION, a red control and never merged: a loaded runner's late renewal, in each term of each
+// pod of the gave-up row, at the term's third and thirtieth renewals.
+var lateRenewals = struct {
+	sync.Mutex
+	count map[string]int
+}{count: map[string]int{}}
+
+func lateRenewal(l *lease) {
+	if l.key != "lease.listener-box-gave-up" {
+		return
+	}
+	l.mu.Lock()
+	id := fmt.Sprintf("%s/%d", l.instance, l.term)
+	l.mu.Unlock()
+	lateRenewals.Lock()
+	lateRenewals.count[id]++
+	n := lateRenewals.count[id]
+	lateRenewals.Unlock()
+	if n == 3 || n == 30 {
+		time.Sleep(600 * time.Millisecond)
+	}
+}
+
 func (l *lease) renew() time.Duration {
+	lateRenewal(l)
 	start := l.now()
 	l.mu.Lock()
 	lapsed := !start.Before(l.validUntil)
