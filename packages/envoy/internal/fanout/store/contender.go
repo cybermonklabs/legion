@@ -331,7 +331,7 @@ func (c *Contender) takeOwnerKey(ctx context.Context, ifFree bool) error {
 			ownerRead, ownerErr = readGuarded(ctx, c.h.api, stateStream, stateSubject(key))
 		})
 		for i, f := range fences {
-			reads.Go(func() { versions[i], errs[i] = currentVersion(ctx, c.h, f) })
+			reads.Go(func() { versions[i], errs[i] = currentVersion(ctx, c.h, logger(c.cfg), f) })
 		}
 		base := len(fences)
 		reads.Go(func() {

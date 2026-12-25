@@ -147,8 +147,9 @@
 // Each write that expects its subject to hold nothing, the owner key's create, a nonce key's
 // create and each fence's first install, goes through bus.CreateIfAbsent, and each leader read
 // whose "no message" answer starts such a write, the term marker's and the validation record's tip
-// reads, goes on to the guard's reads (readLast): a record the stream's leader lists and cannot
-// read writes nothing, answers ErrKeyUnavailable, and is counted on Config.Unreadable.
+// reads, goes on to the guard's reads (readLast). A fence-version read makes the same absence check
+// (currentVersion). A record the stream's leader lists and cannot read writes nothing, answers
+// ErrKeyUnavailable, and is counted on Config.Unreadable.
 //
 // # Request waits
 //

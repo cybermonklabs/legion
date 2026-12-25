@@ -1,0 +1,17 @@
+Control fence-read-unavailable-unclassified of fanout-v-engine: currentVersion returns a listed
+fence's bus.ErrUnreadableSubject without the guarded-write ErrKeyUnavailable classification, so a
+refresh stops rather than waiting and a contender loses the unavailable-key contract.
+It must fail the refresh, first-create, takeover and recovery fence rows:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^(TestARefreshOverAnUnreadableFenceWaitsAndStoresOnceItReads|TestEachFirstCreateReadsItsSubjectAtTheLeaderFirst|TestARefreshWhoseControlFenceReadMissesWhileListedTakesNoRestore|TestAnUnreadableFenceKeepsTheUnavailableKeyContractDuringTakeoverAndRecovery)$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/fence.go
++++ b/packages/envoy/internal/fanout/store/fence.go
+@@ -129,8 +129,5 @@
+ func currentVersion(ctx context.Context, h handles, log *slog.Logger, f Fence) (*fenceVersion, error) {
+ 	msg, found, err := newestOrNone(ctx, h.client, h.api.Unreadable, f.Stream, f.Subject)
+-	if errors.Is(err, bus.ErrUnreadableSubject) {
+-		return nil, keyUnavailable(log, f.Stream, f.Subject, err)
+-	}
+ 	if err != nil || !found {
+ 		return nil, err
+ 	}

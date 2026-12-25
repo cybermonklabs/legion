@@ -3,7 +3,7 @@ answers "no message" is taken as the subject holding none, with no read of the l
 currentVersion, HeadLanding.sourced, the proof's index and lines reads, storeFloors and leadCleared
 took it before.
 It must fail each subject row of absence_live_test.go:
-  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^(TestARefreshWhoseControlFenceReadMissesWhileListedTakesNoRestore|TestAProofWhoseNewestReadMissesWhileListedIsDiscarded|TestAFloorStoreWhoseStateReadMissesWhileListedStoresNothing|TestAHeadLandingWhoseRecordReadMissesWhileListedPutsNoSync|TestADamagedLeadReadThatMissesWhileListedReleasesNothing)$' ./internal/fanout/store/
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^(TestARefreshWhoseControlFenceReadMissesWhileListedTakesNoRestore|TestAProofWhoseNewestReadMissesWhileListedIsDiscarded|TestAFloorStoreWhoseStateReadMissesWhileListedStoresNothing|TestAHeadLandingWhoseRecordReadMissesWhileListedPutsNoSync|TestADamagedLeadReadThatMissesWhileListedReleasesNothing|TestAnUnreadableFenceKeepsTheUnavailableKeyContractDuringTakeoverAndRecovery)$' ./internal/fanout/store/
 
 --- a/packages/envoy/internal/fanout/store/absence.go
 +++ b/packages/envoy/internal/fanout/store/absence.go

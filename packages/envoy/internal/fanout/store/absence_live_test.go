@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
+	"github.com/sjawhar/envoy/internal/fanout/protocol"
 	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -35,8 +36,8 @@ func TestARefreshWhoseControlFenceReadMissesWhileListedTakesNoRestore(t *testing
 	unread := proxy.NoMessageAnswers(t, fanouttest.MessageGet(topology.ControlStream), lastBySubject(store.ControlFenceSubject), testnats.UntilReleased)
 	defer unread.Release()
 	err = owner.RefreshFences(ctx)
-	if !errors.Is(err, store.ErrFenceWriteFailed) || !errors.Is(err, bus.ErrUnreadableSubject) || errors.Is(err, store.ErrRestored) {
-		t.Fatalf("the refresh whose control fence read answered no message while listed = %v, want store.ErrFenceWriteFailed over bus.ErrUnreadableSubject, not store.ErrRestored", err)
+	if !errors.Is(err, store.ErrFenceWriteFailed) || !errors.Is(err, store.ErrKeyUnavailable) || !errors.Is(err, bus.ErrUnreadableSubject) || errors.Is(err, store.ErrRestored) {
+		t.Fatalf("the refresh whose control fence read answered no message while listed = %v, want store.ErrFenceWriteFailed over store.ErrKeyUnavailable and bus.ErrUnreadableSubject, not store.ErrRestored", err)
 	}
 	if count, _ := guardSeries(t, registry, topology.ControlStream); count != 1 {
 		t.Fatalf("the unreadable series of %s under writer %s is %d, want 1", topology.ControlStream, guardWriter, count)
@@ -203,4 +204,49 @@ func TestALaneBlockReadThatMissesBelowTheStreamsEndDecidesNothing(t *testing.T) 
 	if err != nil || laneBlockCopies(result) != 1 {
 		t.Fatalf("the decision of the wake at %d once its block is read = %+v, %v; want one copy", seq, result, err)
 	}
+}
+
+func TestAnUnreadableFenceKeepsTheUnavailableKeyContractDuringTakeoverAndRecovery(t *testing.T) {
+	t.Run("the takeover's initial fence read", func(t *testing.T) {
+		w := startWorld(t)
+		const partition = 1
+		a, _, _ := w.acquire(t, 0, config(partition, holderA))
+		cfg, registry := guarded(partition, holderB)
+		b, _, proxy := w.contender(t, 1, cfg)
+		defer b.Close()
+		fence := a.CopyFence()
+		unread := proxy.NoMessageAnswers(t, fanouttest.MessageGet(fence.Stream), lastBySubject(fence.Subject), testnats.UntilReleased)
+		defer unread.Release()
+		proxy.TakeSubjects(t)
+
+		err := b.TakeOwnerKey(testnats.Context(t))
+		requireUnavailable(t, "the takeover's initial fence read", err, registry, fence.Stream, 1, proxy, stateSubject(store.OwnerKey(partition)), fence.Subject)
+
+		unread.Release()
+		takeKey(t, b)
+	})
+
+	t.Run("the recovery's fence check", func(t *testing.T) {
+		w := startWorld(t)
+		const partition = 1
+		cfg, registry := guarded(partition, holderA)
+		a, _, proxy := w.acquire(t, 0, cfg)
+		writer := writerOf(t, a, 0)
+		fence := a.CopyFence()
+		reached := protocol.Position{StreamID: w.streamID(t, bus.Stream)}
+		unread := proxy.NoMessageAnswers(t, fanouttest.MessageGet(fence.Stream), lastBySubject(fence.Subject), testnats.UntilReleased)
+		defer unread.Release()
+		proxy.TakeSubjects(t)
+
+		_, err := writer.RecoverInPlace(testnats.Context(t), reached)
+		requireUnavailable(t, "the recovery's fence check", err, registry, fence.Stream, 1, proxy, stateSubject(store.OwnerKey(partition)), fence.Subject)
+		if err := a.Err(); err != nil {
+			t.Fatalf("the recovery stopped its owner at an unreadable fence: %v", err)
+		}
+
+		unread.Release()
+		if _, err := writer.RecoverInPlace(testnats.Context(t), reached); err != nil {
+			t.Fatalf("recover once the fence reads again: %v", err)
+		}
+	})
 }

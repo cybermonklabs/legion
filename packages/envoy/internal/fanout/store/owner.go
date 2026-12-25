@@ -806,7 +806,7 @@ func (o *Owner) waitUnlocked(ctx context.Context) error {
 
 func (o *Owner) readFenceLocked(ctx context.Context, f Fence) (*fenceVersion, error) {
 	for {
-		current, err := currentVersion(ctx, o.h, f)
+		current, err := currentVersion(ctx, o.h, o.log, f)
 		if !unknownOutcome(err) || ctx.Err() != nil {
 			return current, err
 		}
@@ -919,7 +919,7 @@ func (o *Owner) checkFences(ctx context.Context) error {
 		if f.Subject == "" {
 			continue
 		}
-		version, err := currentVersion(ctx, o.h, f)
+		version, err := currentVersion(ctx, o.h, o.log, f)
 		if err != nil {
 			return fmt.Errorf("store: read %s after a restore: %w", f.Subject, err)
 		}

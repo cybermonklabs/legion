@@ -10,6 +10,8 @@ body: |-
   a damaged lead's hold no longer releases on a read its leader could not answer. A writer's lane
   source is taken as gone only below the stream's first sequence or on its deleted list, where it
   used to be copied nowhere.
+  An unreadable fence also keeps the guarded-write ErrKeyUnavailable contract, so an installation
+  stores nothing and a refresh waits for the fence to read again rather than stopping its owner.
 time: 2026-12-25T15:30:00Z
 custom:
   Issue: INFRA-8633
