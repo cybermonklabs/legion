@@ -576,6 +576,11 @@ func (l *lease) poll(down bool) time.Duration {
 
 func (l *lease) acquire(previous nats.KeyValueEntry, record leaseRecord, how leaseAcquisition) time.Duration {
 	start := l.now()
+	// MUTATION, a red control and never merged: a loaded runner's slow take. pod-b of the two stop
+	// rows writes its take of the expired record 500 ms after it read the clock for it.
+	if l.instance == "pod-b" && (l.key == "lease.listener-box-stop-in-ack-wait-hold" || l.key == "lease.listener-box-stop-in-hold") {
+		time.Sleep(500 * time.Millisecond)
+	}
 	l.mu.Lock()
 	record.DeliverSubject = l.deliverSubject
 	l.mu.Unlock()
