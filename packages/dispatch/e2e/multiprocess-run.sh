@@ -28,10 +28,13 @@ case "${1:-}" in
     exec bun run e2e:multiprocess:run -- \
       --project=chromium --output "$output" "$2"
     ;;
-  define-recovery)
+  define-recovery|define-repeated-recovery)
     [[ $# == 1 ]] || exit 2
+    filter=--grep-invert
+    if [[ $1 == define-repeated-recovery ]]; then filter=--grep; fi
     exec bun run e2e:multiprocess:run -- \
-      --project=chromium --output "$output" e2e/define-lost-answer.multiprocess.e2e.ts
+      --project=chromium --output "$output" "$filter" 'Define ends after 3 model processes stop$' \
+      e2e/define-lost-answer.multiprocess.e2e.ts
     ;;
   sign-in)
     [[ $# == 1 ]] || exit 2
@@ -41,7 +44,7 @@ case "${1:-}" in
       --project=chromium --output "$output" e2e/signin.multiprocess.e2e.ts
     ;;
   two-builds)
-    [[ $# == 2 && $2 =~ $shard_pattern ]] || exit 2
+    [[ $# == 2 && $2 =~ ^(walk|focus|roll)-[ab]$ ]] || exit 2
     : "${TEST_SRCDIR:?}" "${BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_RELEASE:?the target must declare the earlier Dispatch release}"
     previous="$TEST_SRCDIR/$BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_RELEASE"
     [[ -d "$previous/web" && -f "$previous/COMMIT" ]] ||
@@ -50,10 +53,10 @@ case "${1:-}" in
       --out "$TEST_TMPDIR/dispatch-retention" --declared-only
     export DISPATCH_E2E_WEB_DIST_B="$previous/web"
     exec bun run e2e:multiprocess:run -- \
-      --project=chromium --output "$output" "$2" e2e/two-builds.multiprocess.e2e.ts
+      --project=chromium --output "$output" --grep "@$2\\b" e2e/two-builds.multiprocess.e2e.ts
     ;;
   *)
-    echo 'usage: multiprocess-run.sh <dashboard --shard=N/M|define-recovery|sign-in|two-builds --shard=N/M>' >&2
+    echo 'usage: multiprocess-run.sh <dashboard --shard=N/M|define-recovery|define-repeated-recovery|sign-in|two-builds (walk|focus|roll)-(a|b)>' >&2
     exit 2
     ;;
 esac

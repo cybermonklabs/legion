@@ -19,6 +19,7 @@ import {
   startProcess,
 } from "./process-control";
 import { sql } from "./psql";
+import type { ProxiedRequest } from "./round-robin-proxy";
 import { sqlLiteral } from "./seed";
 import { expect, test } from "./test";
 import { asUser } from "./users";
@@ -32,8 +33,10 @@ test("Define ends (g): another process returns the committed definition after SI
   await checkDefineEnds(browser, testInfo, "g");
 });
 
+const leaseStepMs = 17_000;
+
 for (const stops of [1, 3]) {
-  // SLOW(>=2s): each dead process's 15-second run heartbeat must lapse.
+  // SLOW(>=2s): the case kills live processes and waits for the popover to recover.
   test(`Define ends after ${stops} model ${stops === 1 ? "process stops" : "processes stop"}`, async ({
     browser,
   }, testInfo) => {
@@ -49,6 +52,7 @@ for (const stops of [1, 3]) {
     const alice = await asUser(browser, "alice");
     await alice.addCookies([{ name: processPinCookie, url: baseUrl, value: "a" }]);
     const page = await alice.newPage();
+    if (stops === 3) await page.clock.install();
     const subscriptions: string[] = [];
     page.on("request", (request) => {
       const path = new URL(request.url()).pathname;
@@ -72,8 +76,22 @@ for (const stops of [1, 3]) {
       expect(created.status()).toBe(201);
       const { id } = (await created.json()) as { id: string };
       expect(id).toEqual(expect.any(String));
+      const streamPath = `/api/v1/definitions/${id}/stream`;
+      const proxiedStreams = async () => {
+        const response = await fetch(new URL("/_proxy/requests", baseUrl));
+        expect(response.ok).toBe(true);
+        return ((await response.json()) as ProxiedRequest[]).filter(
+          (request) => request.method === "GET" && request.path === streamPath
+        );
+      };
+      let advancedMs = 0;
       let owner: DispatchProcess = "a";
       let stopped: DispatchProcess | undefined;
+      if (stops === 3) {
+        await expect
+          .poll(async () => (await proxiedStreams()).some((read) => read.upstream === "a"))
+          .toBe(true);
+      }
       for (let attempt = 1; attempt <= stops; attempt++) {
         await expect.poll(calls, { timeout: 25_000 }).toHaveLength(attempt);
         expect(
@@ -84,20 +102,43 @@ for (const stops of [1, 3]) {
           String(attempt)
         );
         if (stopped !== undefined) await startProcess(stopped);
+        const forwardedBefore = stops === 3 ? (await proxiedStreams()).length : 0;
         await killProcess(owner);
         await deregisterKilledProcess(owner);
         stopped = owner;
         owner = owner === "a" ? "b" : "a";
+        if (stops === 3) await page.clock.runFor(leaseStepMs);
         await expect
-          .poll(
-            () =>
-              subscriptions.filter((path) => path === `/api/v1/definitions/${id}/stream`).length,
-            {
-              timeout: 25_000,
-              message: "the original popover reconnects after its serving process stops",
-            }
-          )
+          .poll(() => subscriptions.filter((path) => path === streamPath).length, {
+            timeout: 25_000,
+            message: "the original popover reconnects after its serving process stops",
+          })
           .toBeGreaterThanOrEqual(attempt + 1);
+        if (stops === 3) {
+          await expect
+            .poll(
+              async () =>
+                (await proxiedStreams())
+                  .slice(forwardedBefore)
+                  .some((request) => request.upstream === owner),
+              { message: "the surviving server received the new draft stream" }
+            )
+            .toBe(true);
+          // Age the dead process's lease, not the next process's: it still holds this attempt
+          // until the server detects the lapse. Move both timestamps to keep their ordering.
+          expect(
+            await sql(`with aged as (
+              update definitions
+              set started_at = started_at - interval '${leaseStepMs} milliseconds',
+                  heartbeat_at = heartbeat_at - interval '${leaseStepMs} milliseconds'
+              where id = ${sqlLiteral(id)} and attempts = ${attempt}
+                and finished_at is null and heartbeat_at >= started_at
+              returning id
+            ) select count(*) from aged`),
+            "only the still-pending attempt of the dead process is aged"
+          ).toBe("1");
+          advancedMs += leaseStepMs;
+        }
       }
       const popover = page.locator("[data-define-popover]");
       if (stops === 1) {
@@ -108,7 +149,7 @@ for (const stops of [1, 3]) {
       await expect(popover).toContainText(stops === 1 ? meaning : "the definition did not finish", {
         timeout: 30_000,
       });
-      expect(Date.now() - pressed).toBeLessThan(145_000);
+      expect(Date.now() - pressed + advancedMs).toBeLessThan(145_000);
       expect(await calls()).toHaveLength(stops === 1 ? 2 : 3);
       expect(
         await sql(`select count(*) from definitions where ask_id = ${sqlLiteral(seeded.askId)}`)

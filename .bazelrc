@@ -24,6 +24,7 @@ build:ci --lockfile_mode=error
 build:ci --rewind_lost_inputs
 build:ci --keep_going
 build:ci --jobs=HOST_CPUS
+test:ci --local_test_jobs=1
 build:ci --local_resources=memory=HOST_RAM*0.5
 test:ci --experimental_ui_max_stdouterr_bytes=-1
 test:ci --test_env=GO_TEST_WRAP_TESTV=1
