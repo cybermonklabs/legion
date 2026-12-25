@@ -135,7 +135,7 @@ native_clock_inputs = repository_rule(
 )
 
 def _native_clock_carry_resources(_os, _inputs):
-    return {"cpu": 5, "memory": 2400}
+    return {"cpu": 2, "memory": 2400}
 
 def _native_clock_carried_impl(ctx):
     out = ctx.actions.declare_file(ctx.label.name + ".tar")
@@ -195,6 +195,9 @@ native_clock_carried = rule(
     doc = "NativeClockCarry: TestNativeClockCarry run as one build action. In the fixture's own module graph, it applies the scenario's maps with the built legion-carry, writes the trees it makes (.tar) and the results of the checks it runs there (.results.json), which the small tests of nativeclock_test.go read.",
 )
 
+_MEASURE_SALT = ""
+_MEASURE_LEAVE_OUT = []
+
 _CARRIED_COMMIT = "06f89965696d51632c898aab68b27afde1503cd6"
 _CARRIED_TREE = "5a89685e78dc3b0c2e44ab9eeca4b18075ef4d27"
 _CARRIED_BASE_TREE = "08584a351dd2aedb6dcf90b0a0d10b9a31056664"
@@ -231,13 +234,18 @@ def _native_clock_carried_tree_impl(rctx):
     for label in rctx.read(Label("//tools/moves/cmd/legion-carry:native_clock_targets.bzl")).split('"'):
         if label.startswith("@native_clock_carried//"):
             package, _, name = label.removeprefix("@native_clock_carried//").partition(":")
-            by_package.setdefault(package, []).append(name)
+            if "//%s:%s" % (package, name) not in _MEASURE_LEAVE_OUT:
+                by_package.setdefault(package, []).append(name)
     for package, names in by_package.items():
         build = rctx.path(package + "/BUILD.bazel" if package else "BUILD.bazel")
         if not build.exists:
             fail("%s: the derived targets name package //%s, which has no BUILD.bazel" % (what, package))
         srcs = "".join(['        ":%s",\n' % name for name in sorted(names)])
         rctx.file(build, rctx.read(build) + '\nfilegroup(\n    name = "%s",\n    testonly = True,\n    srcs = [\n%s    ],\n    output_group = "compilation_outputs",\n    visibility = ["//visibility:public"],\n)\n' % (NATIVE_CLOCK_BUILD, srcs), executable = False)
+    if _MEASURE_SALT:
+        result = rctx.execute(["find", ".", "-name", "*.go", "-type", "f", "-exec", "sed", "-i", "$a // measurement " + _MEASURE_SALT, "{}", "+"], timeout = 1800)
+        if result.return_code != 0:
+            fail("%s: salting the Go files: %s" % (what, result.stderr))
     return rctx.repo_metadata(reproducible = True)
 
 NATIVE_CLOCK_BUILD = "native_clock_build"
