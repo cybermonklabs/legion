@@ -1483,6 +1483,10 @@ func (r *retroLive) walkTo(key string, to phase.Phase) {
 			if submitted := r.d.submitReview(api.ReviewSubmitRequest{GrantID: reviewer.grant(), Event: record.ReviewApprove, Body: "Approved."}); submitted.Head != stepRecordsHead {
 				r.fail("the daemon posted %s's reviewer's approval at %s, want %s", key, submitted.Head, stepRecordsHead)
 			}
+			req := api.HandoffCompleteRequest{Summary: "Approved.", Commit: stepRecordsHead, Report: handoffReport(key, reviewer.session, "review")}
+			if status, body := reviewer.complete(req); status != http.StatusOK {
+				r.fail("the reviewer's handoff of %s = %d %s, want 200", key, status, strings.TrimSpace(body))
+			}
 			reviewer.endTurn()
 		}},
 		{phase.Accepting, phase.Retro, func() { r.signOff(key) }},

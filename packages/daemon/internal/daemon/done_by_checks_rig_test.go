@@ -414,9 +414,8 @@ func (r *doneByChecksRig) reviewOf(issue string, number int, head string, next p
 	r.t.Helper()
 	c := r.workerOf(issue, claim.RoleReviewer)
 	r.taskOf(c)
-	c.endTurn()
 	r.approveAt(c, number, head)
-	r.waitPhaseOf(issue, next)
+	r.finishOf(issue, c, "review", api.HandoffCompleteRequest{Summary: "Approved.", Commit: head}, next)
 }
 
 func (r *doneByChecksRig) taskOf(c *stepClaimant) shimwire.Prompt {

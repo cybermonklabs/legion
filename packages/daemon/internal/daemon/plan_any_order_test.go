@@ -243,15 +243,19 @@ func (r *inFlightRig) approvedIntoRetro() error {
 	r.t.Helper()
 	reviewer := r.worker(claim.RoleReviewer)
 	reviewer.take()
-	reviewer.endTurn()
 	r.approve(reviewer, r.number)
+	req := api.HandoffCompleteRequest{Summary: "Approved.", Commit: stepRecordsHead, Report: r.report(reviewer.session, "review")}
+	if status, body := r.complete(reviewer, req); status != http.StatusOK {
+		return fmt.Errorf("the reviewer's handoff of %s = %d %s, want 200", r.key, status, body)
+	}
+	reviewer.endTurn()
 	var stands string
-	testwait.WithinPolling(r.t, stepRecordsWait, 100*time.Millisecond, r.key+" to leave reviewing at its reviewer's approval", func() bool {
+	testwait.WithinPolling(r.t, stepRecordsWait, 100*time.Millisecond, r.key+" to leave reviewing after its reviewer's handoff", func() bool {
 		stands = string(r.d.state().Issues[r.key].Phase)
 		return stands != "" && stands != string(phase.Reviewing)
 	})
 	if stands != string(phase.Retro) {
-		return fmt.Errorf("%s stands in %s after its reviewer's approval, want retro, the step after the review on the plan implementer reviewer", r.key, stands)
+		return fmt.Errorf("%s stands in %s after its reviewer's handoff, want retro, the step after the review on the plan implementer reviewer", r.key, stands)
 	}
 	return nil
 }

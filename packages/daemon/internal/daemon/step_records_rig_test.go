@@ -580,12 +580,13 @@ func (r *stepRecordsRig) review(state string, next phase.Phase) {
 	r.t.Helper()
 	c := r.worker(claim.RoleReviewer)
 	c.take()
-	c.endTurn()
 	if state == "APPROVED" {
 		r.approve(c, r.number)
-	} else {
-		r.publishReview(r.number, state)
+		r.finish(c, "review", api.HandoffCompleteRequest{Summary: "Approved.", Commit: stepRecordsHead}, next)
+		return
 	}
+	c.endTurn()
+	r.publishReview(r.number, state)
 	r.waitPhase(next)
 }
 
