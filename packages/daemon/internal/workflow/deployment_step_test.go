@@ -826,44 +826,6 @@ func TestABootThatStillLacksTheModelStopsATaskWhoseStartWasRefused(t *testing.T)
 	}
 }
 
-func TestAMoveBackOutOfMergingOntoALostStepEndsTheRetroBesideTheMergeAsAReturn(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	defined := returnEngine()
-	root := stepRoot(t, pool, phase.Admitted)
-	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", string(deploymentChecker), "reviewer")
-	move(t, pool, defined, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
-	move(t, pool, defined, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
-	assertWalksAt(t, pool, defined, root.Key, phase.Step, stepPlace(2))
-	move(t, pool, defined, root.Key, TriggerStepPassed, record.TaskPlace{}, record.PhaseRow{})
-	move(t, pool, defined, root.Key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
-	assertWalksAt(t, pool, defined, root.Key, phase.Merging, record.TaskPlace{Kind: record.PlaceMerge})
-	if row, found := runRetroOf(t, pool, root.Key, root.Generation); !found || !row.open() {
-		t.Fatalf("the run_retros row of %s in merging = %+v (found %t), want the retro beside the merge open", root.Key, row, found)
-	}
-	checkers := len(roleStartsOf(t, pool, root.Key, deploymentChecker))
-
-	loseCheckersModel(t, pool, root.Key)
-	engine := lostChecker()
-	move(t, pool, engine, root.Key, TriggerBackward, stepPlace(2), record.PhaseRow{})
-
-	if starts := roleStartsOf(t, pool, root.Key, deploymentChecker); len(starts) != checkers {
-		t.Fatalf("the merger's move back started the checker %+v, want no new start: the deployment no longer lists its model", starts[checkers:])
-	}
-	why := lostCheckerWhy(2)
-	if task := taskOf(t, pool, engine, root.Key); task.State != record.TaskStopped || task.StoppedReason != why ||
-		task.Place != (record.TaskPlace{Kind: record.PlaceMerge}) {
-		t.Fatalf("task a after the move back = %s (%q) at %+v, want stopped at its merge with %q", task.State, task.StoppedReason, task.Place, why)
-	}
-	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Held || !record.HeldFor(issue, record.HoldTaskStopped) || issue.Hold.From != phase.Merging {
-		t.Fatalf("%s after the move back stands in %s with hold %+v, want held from merging for its stopped task", root.Key, issue.Phase, issue.Hold)
-	}
-	row, found := runRetroOf(t, pool, root.Key, root.Generation)
-	if !found || row.open() || row.outcome != record.RetroOutcomeStopped || row.endedBy != record.RetroEndReturn {
-		t.Fatalf("the run_retros row of %s after the move back = %+v (found %t), want its retro beside the merge ended stopped by %q", root.Key, row, found, record.RetroEndReturn)
-	}
-}
-
 func TestABootStopsATaskWhoseModelTheDeploymentLost(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

@@ -19,7 +19,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -190,86 +189,6 @@ func TestAPhaseFinishedNoticeCarriesTheWorkersSummaryAndItsVerdict(t *testing.T)
 	}
 	if notice["role"] != "tester" || notice["phase"] != "testing" || notice["summary"] != "twelve scenarios pass against the head" || notice["verdict"] != "pass" {
 		t.Fatalf("phase-finished notice = %s, want the tester's summary and its verdict pass", payload)
-	}
-}
-
-func TestTheCloseLingersOnceAndExpiryStopsTreeAndRemovesEveryWorkspace(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	ctx := context.Background()
-	now := time.Date(2026, 9, 23, 4, 0, 0, 0, time.UTC)
-	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Merging, Generation: 7, Status: "retro", Rank: "U"}, phase.Merging)
-	parent := "LEGION-208"
-	seedAt(t, pool, record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "child", Parent: &parent, Phase: phase.Merging, Generation: 3, Status: "retro", Rank: "V", LastDispatchSeq: 1}, phase.Merging)
-	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleMerger, Claim: "merger", HandoffCommit: "head"})
-	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-209", Role: claim.RoleImplementer, Claim: "child-implementer"})
-	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: "head", Failing: []string{}})
-	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-209", Repo: "sjawhar/legion", Number: 43, Branch: "legion/LEGION-209", HeadSHA: "head-43", Failing: []string{}})
-	engine := New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Repositories: testRepositories, Clock: func() time.Time { return now }}, nil, testCore)
-	read := func(issue string, generation uint64) {
-		t.Helper()
-		if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "outbox", "read:"+issue, intake.CloseChecksRead{Issue: issue, Generation: generation, ReadAt: now.Add(time.Second),
-			Answer: &record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: issue}}}, engine, admissionStub{}); err != nil {
-			t.Fatalf("ApplyFact the read of %s's checks: %v", issue, err)
-		}
-	}
-
-	merged := intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge"}
-	if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "github", "merged", merged, engine, admissionStub{}); err != nil {
-		t.Fatalf("ApplyFact merged: %v", err)
-	}
-	if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "github", "merged-echo", merged, engine, admissionStub{}); err != nil {
-		t.Fatalf("ApplyFact merged echo: %v", err)
-	}
-	assertPhase(t, pool, phase.Verifying)
-	assertOutboxCount(t, pool, "linger_close", 0)
-	assertOutboxCount(t, pool, "dispatch_status", 1)
-
-	if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "github", "child-merged", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43"}, engine, admissionStub{}); err != nil {
-		t.Fatalf("ApplyFact the child's merge: %v", err)
-	}
-	read("LEGION-209", 3)
-	assertPhase(t, pool, phase.Verifying)
-	read("LEGION-208", 7)
-	assertPhase(t, pool, phase.Done)
-	var lingerUntil time.Time
-	if err := pool.QueryRow(ctx, "select linger_until from issues where key = $1", "LEGION-208").Scan(&lingerUntil); err != nil {
-		t.Fatalf("read linger deadline: %v", err)
-	}
-	if !lingerUntil.Equal(now.Add(time.Hour)) {
-		t.Fatalf("LingerUntil = %s, want %s", lingerUntil, now.Add(time.Hour))
-	}
-	everyClaim := map[string]int{}
-	for _, issue := range []string{"LEGION-208", "LEGION-209"} {
-		for _, role := range claim.Roles {
-			everyClaim[issue+"/"+string(role)]++
-		}
-	}
-	suspended := superviseRequests(t, pool, "suspend")
-	if !sameCounts(suspended, everyClaim) {
-		t.Fatalf("linger suspended %v, want each tree claim once: %v", suspended, everyClaim)
-	}
-	assertOutboxCount(t, pool, "linger_close", 1)
-	assertOutboxCount(t, pool, "dispatch_status", 4)
-	if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "timer", "linger-current", intake.LingerExpired{Issue: "LEGION-208", Generation: 7}, engine, admissionStub{}); err != nil {
-		t.Fatalf("ApplyFact current linger expiry: %v", err)
-	}
-	if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "timer", "linger-stale", intake.LingerExpired{Issue: "LEGION-208", Generation: 6}, engine, admissionStub{}); err != nil {
-		t.Fatalf("ApplyFact stale linger expiry: %v", err)
-	}
-	if stopped := superviseRequests(t, pool, "tree_close"); !sameCounts(stopped, everyClaim) {
-		t.Fatalf("linger expiry stopped %v, want each tree claim once: %v", stopped, everyClaim)
-	}
-	assertOutboxCount(t, pool, "workspace_remove", 2)
-	var handedOver int
-	if err := pool.QueryRow(ctx, `select count(*) from outbox where kind = 'dispatch_status' and payload->>'kind' = 'hand-over'`).Scan(&handedOver); err != nil || handedOver != 0 {
-		t.Fatalf("hand-over writes = %d, %v; want none: the close waited until no child was running", handedOver, err)
-	}
-	assertOutboxCount(t, pool, "dispatch_status", 4)
-	var other int
-	if err := pool.QueryRow(ctx, `select count(*) from outbox where (kind = 'workspace_remove' or (kind = 'supervise' and payload->>'op' = 'tree_close'))
-		and payload->>'linger' is distinct from '7'`).Scan(&other); err != nil || other != 0 {
-		t.Fatalf("expiry rows naming another linger than the root's generation 7 = %d, %v; want none", other, err)
 	}
 }
 

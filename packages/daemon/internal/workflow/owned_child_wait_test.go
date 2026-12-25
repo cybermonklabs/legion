@@ -12,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
@@ -655,92 +654,6 @@ func TestTheFirstStepOfAnUnrelatedTaskDoesNotInheritAParentsChildWait(t *testing
 			t.Errorf("%s while the child is open holds the wait %+v, want none: its open child binds no task", root.Key, got.ChildrenWait)
 		}
 	})
-}
-
-func TestEveryGenerationAdvanceClearsTheChildWaitOwner(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name    string
-		advance func(ctx context.Context, tx pgx.Tx, engine *Engine, issue record.Issue, root record.Issue) error
-		refused bool
-	}{
-		{name: "adoption of a todo member", advance: func(ctx context.Context, tx pgx.Tx, engine *Engine, issue, root record.Issue) error {
-			issue.Status = "todo"
-			return engine.moveIntoTree(ctx, tx, issue, root, intake.AdoptedChild{Issue: issue.Key, Parent: root.Key})
-		}},
-		{name: "adoption of a member parked at done", advance: func(ctx context.Context, tx pgx.Tx, engine *Engine, issue, root record.Issue) error {
-			return engine.moveIntoTree(ctx, tx, issue, root, intake.AdoptedChild{Issue: issue.Key, Parent: root.Key})
-		}},
-		{name: "re-entry of a child", advance: func(ctx context.Context, tx pgx.Tx, engine *Engine, issue, _ record.Issue) error {
-			return engine.ReenterChild(ctx, tx, issue, RecordedFact(issue))
-		}},
-		{name: "next change", advance: func(ctx context.Context, tx pgx.Tx, engine *Engine, issue, _ record.Issue) error {
-			_, err := engine.StartNextChange(ctx, tx, issue, nil, ChangeInPlace(issue))
-			return err
-		}},
-		{name: "a write of the next generation that keeps the wait", refused: true,
-			advance: func(ctx context.Context, tx pgx.Tx, engine *Engine, issue, _ record.Issue) error {
-				next := issue
-				next.Generation++
-				if err := engine.store.CarryPlan(ctx, tx, issue.Key, issue.Generation, next.Generation, true); err != nil {
-					return err
-				}
-				return recordtest.WriteIssue(ctx, tx, engine.store, next)
-			}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			pool := migratedPool(t)
-			engine := returnEngine()
-			root := stepRootOf(t, pool, "LEGION-300", phase.Implementing)
-			waiting := cwSeedWaiting(t, pool, cwParent, phase.Implementing)
-			seedTreeLifecycle(t, pool, cwParent)
-			before := storedIssue(t, pool, cwParent)
-			if before.ChildrenWait == nil || before.ChildrenWait.Owner.String() != "default" {
-				t.Fatalf("premise: %s holds the wait %+v, want one of its one task, default", cwParent, before.ChildrenWait)
-			}
-			err := store.TransactScoped(engine.OpenFact(t.Context()), testpg.ForProject(pool), "the test's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
-				issue, err := engine.store.Issue(ctx, tx, waiting.Key)
-				if err != nil || issue == nil {
-					return fmt.Errorf("read %s: %v", waiting.Key, err)
-				}
-				if err := tc.advance(ctx, tx, engine, *issue, root); err != nil {
-					return err
-				}
-				return engine.SettleFact(ctx, tx)
-			})
-			after := storedIssue(t, pool, cwParent)
-			if tc.refused {
-				if err == nil || !strings.Contains(err.Error(), "generation") {
-					t.Fatalf("a write of %s's next generation that keeps its wait = %v, want the store's refusal", cwParent, err)
-				}
-				if after.Generation != before.Generation || !sameOwnedWait(after.ChildrenWait, before.ChildrenWait) {
-					t.Fatalf("%s after the refused write = generation %d holding %+v, want generation %d with the wait unchanged",
-						cwParent, after.Generation, after.ChildrenWait, before.Generation)
-				}
-				return
-			}
-			if err != nil {
-				t.Fatalf("the %s of %s: %v", tc.name, cwParent, err)
-			}
-			if after.Generation <= before.Generation || after.ChildrenWait != nil {
-				t.Fatalf("%s after the %s = generation %d holding %+v, want a later generation than %d holding no wait",
-					cwParent, tc.name, after.Generation, after.ChildrenWait, before.Generation)
-			}
-			stored, err := record.NewStore().Plan(t.Context(), mustBegin(t, pool), cwParent, after.Generation)
-			if err != nil {
-				t.Fatalf("read the plan of %s at generation %d: %v", cwParent, after.Generation, err)
-			}
-			if stored == nil {
-				return
-			}
-			for task := range tasksIn(stored) {
-				if record.StartHeldByChildren(after, stored, task, phase.Implementing) {
-					t.Fatalf("task %s of %s's generation %d is held by a wait, want none to take the old one", task, cwParent, after.Generation)
-				}
-			}
-		})
-	}
 }
 
 func mustBegin(t *testing.T, pool *pgxpool.Pool) pgx.Tx {

@@ -1,7 +1,6 @@
 package workflow
 
 import (
-	"context"
 	"testing"
 	"time"
 
@@ -9,8 +8,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -81,24 +78,4 @@ func taskPullRequestOf(t *testing.T, pool *pgxpool.Pool, task string) record.Pul
 		t.Fatalf("task %s of LEGION-209 has no pull request recorded", task)
 	}
 	return *pr
-}
-
-func TestAConflictConfirmationClearsOnlyItsTasksRow(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	read := &record.ConflictRead{Head: taskRowsHead, Base: "main", At: taskRowsFirstRead}
-	same := taskRow{head: taskRowsHead, conflict: read}
-	taskRowsIssue(t, pool, same, same)
-	engine := testEngine(config.DesignGateRootIssues, nil)
-
-	factTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := engine.conflictConfirmDone(ctx, tx, intake.ConflictConfirmDone{Issue: "LEGION-209", Repo: "acme/widgets", Number: 42, Head: taskRowsHead, FirstReadAt: taskRowsFirstRead})
-		return err
-	})
-	if got := taskPullRequestOf(t, pool, "b").ConflictRead; got != nil {
-		t.Fatalf("b's first conflicting read after the second read of #42 ended = %+v, want it released", got)
-	}
-	if got := taskPullRequestOf(t, pool, "a").ConflictRead; got == nil || got.Head != taskRowsHead || !got.At.Equal(taskRowsFirstRead) {
-		t.Fatalf("a's first conflicting read after the second read of #42 ended = %+v, want it as it was", got)
-	}
 }

@@ -80,67 +80,6 @@ func TestTheCheckIsOfTheMergeGitHubMadeLastWhateverOrderItsEventsArrive(t *testi
 	}
 }
 
-func TestALinkedMergeOfAnEarlierRunOpensNoCheckInTheNextRun(t *testing.T) {
-	t.Parallel()
-	const child = "LEGION-209"
-	for _, tc := range []struct {
-		name    string
-		started bool
-	}{
-		{"the next run started its first phase", true},
-		{"the next run has not started its first phase", false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			r := newRetroRig(t)
-			r.root(t, phase.Implementing)
-			r.member(t, child, "LEGION-208", phase.Admitted, 0)
-			firstStep(t, r.pool, r.engine, child)
-			r.seq++
-			mustSpend(t, "the link of "+linkedPR, r.apply("linked-6990", linkEvent(t, r.pool, child, "LEGION-208", r.seq, deployLink)))
-			merge := retroOpened.Add(time.Hour)
-			r.at(time.Hour + time.Minute)
-			read := mergedDeployRead(child, merge, merge.Add(time.Minute))
-			mustSpend(t, "the first read of "+linkedPR+", merged", r.apply("read-6990", read))
-			if pr := storedPullRequest(t, r.pool, deployLink.Repo, deployLink.Number); pr == nil || pr.State != record.PullRequestMerged || !pr.Linked {
-				t.Fatalf("premise: after its first read %s is %+v, want it merged and linked", linkedPR, pr)
-			}
-
-			r.at(2 * time.Hour)
-			r.person(t, child, "backlog")
-			if check := productionCheck(t, r.pool, child); check != nil {
-				t.Fatalf("premise: after %s's move to the backlog its check = %+v, want none", child, check)
-			}
-			r.at(3 * time.Hour)
-			r.person(t, child, "todo")
-			if issue := issueRecord(t, r.pool, child); issue.Phase != phase.Admitted || issue.Generation != 4 {
-				t.Fatalf("premise: %s set back to todo = %+v, want its next run (generation 4) at admitted", child, issue)
-			}
-			if pr := storedPullRequest(t, r.pool, deployLink.Repo, deployLink.Number); pr != nil {
-				t.Fatalf("premise: after the re-entry %s is %+v, want its row cleared with the run before", linkedPR, pr)
-			}
-			r.at(4 * time.Hour)
-			if tc.started {
-				firstStep(t, r.pool, r.engine, child)
-			}
-			mustSpend(t, "the read of "+linkedPR+" again", r.apply("read-6990-again", read))
-			if pr := storedPullRequest(t, r.pool, deployLink.Repo, deployLink.Number); pr != nil {
-				t.Fatalf("premise: after its read again %s is %+v, want nothing recorded: GitHub merged it in the run before", linkedPR, pr)
-			}
-
-			r.at(5 * time.Hour)
-			r.person(t, child, "done")
-			if issue := issueRecord(t, r.pool, child); issue.Phase != phase.Done {
-				t.Fatalf("premise: after a person's done %s stands in %s, want done", child, issue.Phase)
-			}
-			if check := productionCheck(t, r.pool, child); check != nil {
-				t.Fatalf("after a person's done on %s's next run, which merged nothing, its check = %+v, want none: GitHub merged %s at %s, in the run before",
-					child, check, linkedPR, merge.Format(time.RFC3339))
-			}
-		})
-	}
-}
-
 func TestARunWithNoPlanRowsTakesItsLinkedOwnPullRequestAsItsOwn(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

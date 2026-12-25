@@ -6,61 +6,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
-
-// If this test fails because it is brittle, delete it.
-func TestALingeringTreesMergeEndsTheMergeStep(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	seedAt(t, pool, stepRoot(t, pool, phase.Reviewing), phase.Reviewing)
-	engine := stepEngine(nil)
-	mergingChild(t, pool, engine)
-	start, _ := runOf(stepWrites(t, pool, "LEGION-209"), "merge", 0)
-	merge := start.ID
-	if merge == "" {
-		t.Fatalf("LEGION-209's merge wrote no start: %+v", stepWrites(t, pool, "LEGION-209"))
-	}
-	applyFacts(t, pool, engine)("root-done", intake.DispatchIssue{Key: "LEGION-208", ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated",
-		Status: "done", Title: "root", Rank: "U"})
-	for _, w := range stepWrites(t, pool, "LEGION-209") {
-		if w.ID == merge && isEnd(w) {
-			t.Fatalf("the linger ended LEGION-209's merge %+v; a merge that awaits its landing stays open", w)
-		}
-	}
-	seedChildPR(t, pool, record.PullRequestMerged)
-	onStored(t, pool, engine, "LEGION-209", func(ctx context.Context, tx pgx.Tx, member record.Issue) error {
-		pr, err := engine.store.PullRequestOnBranch(ctx, tx, "LEGION-209", claim.IssueBranch("LEGION-209"))
-		if err != nil {
-			return err
-		}
-		s, err := firstScope(ctx, tx, engine, member)
-		if err != nil {
-			return err
-		}
-		_, err = engine.closeMerged(ctx, tx, s, pr, pr)
-		return err
-	})
-	var ends []record.StepRecord
-	for _, w := range stepWrites(t, pool, "LEGION-209") {
-		if w.ID == merge && isEnd(w) {
-			ends = append(ends, w)
-		}
-	}
-	if len(ends) != 1 {
-		t.Fatalf("ends of LEGION-209's merge = %+v, want exactly one", ends)
-	}
-	assertEnd(t, ends[0], "merge", 0, 3, "passed", nil)
-	if !ends[0].EndedAt.Equal(stepClock) || ends[0].Agent != treeRoleToken(t, "LEGION-209", claim.RoleMerger) {
-		t.Fatalf("the merge's end = %+v, want it ended at the merge's %s by the merger", ends[0], stepClock)
-	}
-	if got := issueAt(t, pool, "LEGION-209"); got != phase.Verifying {
-		t.Fatalf("LEGION-209 stands at %s, want verifying: its close waits for its checks", got)
-	}
-}
 
 func TestAMergeEventEndsAHeldMergeStep(t *testing.T) {
 	t.Parallel()

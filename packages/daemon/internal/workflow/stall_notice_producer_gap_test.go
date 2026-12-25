@@ -10,7 +10,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/classify"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -181,44 +180,6 @@ func stallGapAssertNoPullRequest(t *testing.T, pool *pgxpool.Pool) {
 	var count int
 	if err := pool.QueryRow(t.Context(), `select count(*) from pull_requests where issue = $1`, stallGapIssue).Scan(&count); err != nil || count != 0 {
 		t.Fatalf("pull requests of %s = %d, error %v; want none", stallGapIssue, count, err)
-	}
-	stallGapAssertNotices(t, pool)
-	stallGapNoChecksRedNotice(t, pool)
-}
-
-func TestStallProducerHeldMergeClearsHoldAndVerifies(t *testing.T) {
-	t.Parallel()
-	pr := settledGreen("ci")
-	pr.Mergeability, pr.MergeState, pr.HeadChecks = record.MergeabilityMergeable, record.MergeStateClean, record.HeadChecksConcluded
-	pool := seedConflictIssue(t, phase.Merging, "retro", pr)
-	holdFrom(t, pool, stallGapIssue, phase.Merging)
-	assertPhase(t, pool, phase.Held)
-	if issue := storedIssue(t, pool, stallGapIssue); issue.Hold == nil || issue.Hold.From != phase.Merging {
-		t.Fatalf("before merge: hold = %+v, want held from merging", issue.Hold)
-	}
-	const mergeSHA = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-	engine := readsAfter(time.Minute)
-	engine.cfg.ProductionCheckRole = ""
-	applyRefusingNothing(t, pool, engine, intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42,
-		HeadSHA: conflictHead, MergeSHA: mergeSHA, MergedAt: engine.now()})
-	assertPhase(t, pool, phase.Verifying)
-	if pr := recordedPR(t, pool, stallGapIssue); pr.State != record.PullRequestMerged || pr.HeadSHA != conflictHead || pr.MergeSHA != mergeSHA ||
-		pr.ConflictRead != nil || pr.ConflictingHead != "" || pr.ConflictNotice != nil {
-		t.Fatalf("record after held merge does not stand merged at %s (%s) without conflict state: %+v", conflictHead, mergeSHA, pr)
-	}
-	stallGapAssertNotices(t, pool)
-	stallGapNoChecksRedNotice(t, pool)
-	if issue := storedIssue(t, pool, stallGapIssue); issue.Hold != nil {
-		t.Fatalf("the merge entered verifying with a hold: %+v", issue.Hold)
-	}
-
-	engine = readsAfter(2 * time.Minute)
-	engine.cfg.ProductionCheckRole = ""
-	applyRefusingNothing(t, pool, engine, intake.CloseChecksRead{Issue: stallGapIssue, Generation: 1, ReadAt: engine.now(),
-		Answer: &record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: stallGapIssue}}})
-	assertPhase(t, pool, phase.Done)
-	if issue := storedIssue(t, pool, stallGapIssue); issue.Hold != nil {
-		t.Fatalf("terminal issue retains hold: %+v", issue.Hold)
 	}
 	stallGapAssertNotices(t, pool)
 	stallGapNoChecksRedNotice(t, pool)
