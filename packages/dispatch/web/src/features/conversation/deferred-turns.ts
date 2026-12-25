@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useLayoutEffect, useState } from "react";
 import { flushSync } from "react-dom";
 
 import { keyedListeners } from "../../lib/keyed-listeners";
@@ -7,6 +7,10 @@ import { moveTheBox, whatScrolls } from "../doc/readers-place";
 export const DEFERRED_TURN = "data-turn-deferred";
 
 const MOUNT_BUDGET_MS = 8;
+
+const PRESS_WINDOW_MS = 500;
+
+const PRESSES = ["pointerdown", "keydown"] as const;
 
 export interface DeferredTurns {
   readonly defers: boolean;
@@ -48,6 +52,15 @@ function deferredTurnsStore(): DeferredTurnsStore {
     subscribe: listeners.subscribe,
     watch: (list, attribute) => {
       if (!defers) return () => {};
+      const view = list.ownerDocument.defaultView ?? window;
+      let lastPress = Number.NEGATIVE_INFINITY;
+      const heard = () => {
+        lastPress = performance.now();
+      };
+      for (const type of PRESSES)
+        view.addEventListener(type, heard, { capture: true, passive: true });
+      const pressedJustNow = () =>
+        view.event instanceof view.UIEvent || performance.now() - lastPress < PRESS_WINDOW_MS;
       const standIns = new Map<string, Element>();
       const pending = new Map<Element, string>();
       let viewport: IntersectionObserver | null = null;
@@ -106,6 +119,25 @@ function deferredTurnsStore(): DeferredTurnsStore {
           schedule();
         });
       };
+      const onScreen = (card: Element) => {
+        const box = card.getBoundingClientRect();
+        const frame = whatScrolls(list)?.getBoundingClientRect();
+        const top = Math.max(0, frame?.top ?? 0);
+        const bottom = Math.min(window.innerHeight, frame?.bottom ?? window.innerHeight);
+        return box.bottom > top && box.top < bottom;
+      };
+      const drawSeen = (cards: Iterable<Node>, drawNow: (ids: string[]) => void) => {
+        if (pressedJustNow()) return;
+        const seen: string[] = [];
+        for (const card of cards) {
+          if (!(card instanceof Element)) continue;
+          const id = card.getAttribute(attribute);
+          if (id === null || standIns.get(id) !== card || drawn.has(id) || !onScreen(card))
+            continue;
+          seen.push(id);
+        }
+        if (seen.length > 0) drawNow(seen);
+      };
       const observe = (card: Node) => {
         if (!(card instanceof Element) || !card.hasAttribute(DEFERRED_TURN)) return;
         const id = card.getAttribute(attribute);
@@ -123,9 +155,16 @@ function deferredTurnsStore(): DeferredTurnsStore {
         viewport.observe(card);
       };
       for (const card of list.children) observe(card);
+      drawSeen(list.children, (ids) => {
+        for (const id of ids) draw(id);
+      });
       const mutations = new MutationObserver((records) => {
+        const added: Node[] = [];
         for (const record of records) {
-          record.addedNodes.forEach(observe);
+          record.addedNodes.forEach((card) => {
+            observe(card);
+            added.push(card);
+          });
           record.removedNodes.forEach((card) => {
             if (!(card instanceof Element)) return;
             const id = card.getAttribute(attribute);
@@ -134,11 +173,17 @@ function deferredTurnsStore(): DeferredTurnsStore {
             viewport?.unobserve(card);
           });
         }
+        drawSeen(added, (ids) => {
+          flushSync(() => {
+            for (const id of ids) draw(id);
+          });
+        });
       });
       mutations.observe(list, { childList: true });
       wake = schedule;
       schedule();
       return () => {
+        for (const type of PRESSES) view.removeEventListener(type, heard, { capture: true });
         if (wake === schedule) wake = null;
         if (frame !== null) cancelAnimationFrame(frame);
         frame = null;
@@ -154,7 +199,7 @@ function deferredTurnsStore(): DeferredTurnsStore {
 
 export function useDeferredTurns(list: HTMLElement | null, attribute: string): DeferredTurns {
   const [store] = useState(deferredTurnsStore);
-  useEffect(
+  useLayoutEffect(
     () => (list === null ? undefined : store.watch(list, attribute)),
     [attribute, list, store]
   );

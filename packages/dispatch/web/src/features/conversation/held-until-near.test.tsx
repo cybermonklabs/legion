@@ -295,6 +295,7 @@ test("upgrading a found turn keeps that turn at its previous viewport offset", a
   const control = installIntersectionObserver();
   const id = `card-${FIRST_CARDS}`;
   let scrollTop = 0;
+  let found = false;
   const scroll = spyOn(window, "scrollBy").mockImplementation(
     (x?: number | ScrollToOptions, y?: number) => {
       scrollTop += typeof x === "object" ? (x.top ?? 0) : (y ?? 0);
@@ -303,9 +304,10 @@ test("upgrading a found turn keeps that turn at its previous viewport offset", a
   const bounds = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
     this: Element
   ) {
+    const standInTop = found ? 220 : 2_000;
     return new DOMRect(
       0,
-      (this.hasAttribute("data-turn-deferred") ? 220 : 95) - scrollTop,
+      (this.hasAttribute("data-turn-deferred") ? standInTop : 95) - scrollTop,
       440,
       60
     );
@@ -319,6 +321,7 @@ test("upgrading a found turn keeps that turn at its previous viewport offset", a
     range.selectNodeContents(slot);
     selection?.addRange(range);
     expect(selection?.toString()).toBe(id);
+    found = true;
     const originalTop = slot.getBoundingClientRect().top;
     act(() => control.show(slot));
     await screen.findByTestId(id);
