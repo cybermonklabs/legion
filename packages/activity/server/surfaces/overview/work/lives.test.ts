@@ -173,7 +173,7 @@ test("an issue with only a life has the status, assignee and prerequisites of it
 
 test("a life's rows have negative event ids, a receipt time equal to their event time and no ancestors", async () => {
   using model = await modelWith([root], [quiet], ["TEST-1", "TEST-2"]);
-  expect(
+  expect<unknown[][]>(
     model.db
       .query(
         `SELECT at, event_id, observed_at, status, owner, created, ancestors, kind
