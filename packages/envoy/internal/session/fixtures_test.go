@@ -1,6 +1,7 @@
 package session
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -40,7 +41,24 @@ func givenUpClient(t *testing.T, options ...bus.ConnectOption) *bus.Client {
 
 func givenUpStartClient(t *testing.T) *bus.Client {
 	t.Helper()
-	return givenUpClient(t, bus.WithStartHangGuard(untilGiveUp(t)))
+	return givenUpClient(t, bus.WithStartHangGuard(untilGiveUp(t)), bus.WithClock(givenUpStartClock(t)))
+}
+
+func givenUpStartClock(t testing.TB) envoyclock.Clock {
+	return startClockAtGiveUp{Clock: clocktest.TimeoutsAtGiveUp(t, envoyclock.Real()), t: t}
+}
+
+type startClockAtGiveUp struct {
+	envoyclock.Clock
+	t testing.TB
+}
+
+func (c startClockAtGiveUp) WithTimeoutCause(ctx context.Context, _ time.Duration, cause error) (context.Context, context.CancelFunc) {
+	end, bounded := testwait.GiveUpAt(c.t)
+	if !bounded {
+		return context.WithCancel(ctx)
+	}
+	return c.WithDeadlineCause(ctx, end, cause)
 }
 
 func jetStreamUntilGiveUp(t testing.TB, conn *natsgo.Conn) (natsgo.JetStreamContext, error) {
