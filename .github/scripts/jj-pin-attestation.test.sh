@@ -187,7 +187,7 @@ run_case() {
   if [ "${state:-base}" = base ]; then
     mkdir -p "$base/files/.github/ci-tools-attestations"
     [ "${base_kind-pull-request}" = missing ] || printf '%s\n' "${base_kind-pull-request}" > "$base/base_kind"
-    rows "$1" "$2" "$3" "$4" "$5" > "$base/files/.github/ci-tools.yaml"
+    [ "${no_manifest:-0}" = 1 ] || rows "$1" "$2" "$3" "$4" "$5" > "$base/files/.github/ci-tools.yaml"
     if [ "${no_root:-0}" != 1 ]; then
       cp "$work/root" "$base/files/.github/ci-tools-attestations/trusted-root.jsonl"
     fi
@@ -354,9 +354,7 @@ check "and names the kind it refuses" \
   "$(contains "$out" "^::error::jj-pin-attestation: @jj_pin_base's base_kind is 'push', and a run that stages a base passes LEGION_BASE_KIND=pull-request or merged-range, as ci.yaml does (bazel/change_base.bzl)$")"
 
 echo "case: a base that holds no manifest refuses before any read and names the path it cannot read"
-archives=absent run_case no-base-manifest genuine "${old[@]}" cli/cli 2.98.0 released "${cli_from[@]}"
-rm "$work/no-base-manifest/runfiles/jj_pin_base/files/.github/ci-tools.yaml"
-run_script no-base-manifest
+no_manifest=1 archives=absent run_case no-base-manifest genuine "${old[@]}" cli/cli 2.98.0 released "${cli_from[@]}"
 check "exits 1" "$(is "$status" 1)"
 check "and names the path it cannot read" \
   "$(contains "$out" "^::error::jj-pin-attestation: this run cannot read .*/jj_pin_base/files/\.github/ci-tools\.yaml (.*)$")"

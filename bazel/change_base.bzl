@@ -14,8 +14,9 @@ For a local run from the repository root:
 LEGION_BASE_KIND says what the base is to the head: pull-request where the head is a change not yet
 on main and the base is the commit it is compared with (a pull request's merge base, or a merge
 train group's comparison base), and merged-range where the head is main's own and the base is the
-commit before the range of merged changes it tests (main's pushes, bazel/full-suite.sh). Only a
-repository with base_kind = True reads it.
+commit before the range of merged changes it tests. ci.yaml passes one of the two with every base,
+and bazel/full-suite.sh passes merged-range. Only a repository with base_kind = True reads it, so
+no other repository's test key moves with it.
 
 Bazel reads the staged archive, not Git's object store or the network.
 
@@ -34,8 +35,7 @@ A change_base repository holds:
   named      under `base`, with names: the byte-sorted, NUL-terminated paths of files anywhere
              in the base whose own names match one of the patterns (change-base.sh --name);
   base_kind  under `base`, with base_kind = True: one line, LEGION_BASE_KIND as the run passed it,
-             which ci.yaml sets to pull-request or merged-range and bazel/full-suite.sh to
-             merged-range, and empty where the run passed none.
+             empty where it passed none.
 The :base target holds state as its file and the other outputs as runfiles. None of the outputs
 holds the commit id, so changing to a base with the same contents preserves the test key.
 
@@ -117,7 +117,7 @@ change_base = repository_rule(
     implementation = _change_base_impl,
     attrs = {
         "archive": attr.bool(doc = "Hold the files as files.tar (bazel/change-base-archive.sh) in place of files/, for paths whose directories hold BUILD files."),
-        "base_kind": attr.bool(doc = "Under a base, hold LEGION_BASE_KIND in base_kind, so a test can tell a pull request's base from a merged range's. Only a repository that sets it reads that variable, so no other repository's test key moves with it."),
+        "base_kind": attr.bool(doc = "Under a base, hold LEGION_BASE_KIND in base_kind, so a test can tell a pull request's base from a merged range's."),
         "names": attr.string_list(doc = "Patterns of a file's own name, as bash's [[ == ]] matches them, each with no / and no newline: the repository holds them in names and, under a base, named, the path of every file the base holds whose own name matches one. Empty: neither file."),
         "paths": attr.string_list(mandatory = True, allow_empty = False, doc = "The paths below the repository's root whose bytes at the base a test compares: a file's, or a directory's, which ends in / and takes each file below it."),
     },
