@@ -176,17 +176,14 @@ func TestAPoisonMessageInABatchIsParkedAndTheOther99Apply(t *testing.T) {
 	}
 }
 
-func TestAMessageThatFailsFiveTimesIsAppliedAloneAndParkedOnAnyError(t *testing.T) {
+func TestAMessageThatFailsFiveTimesIsAppliedAloneAndParkedOnAnyErrorButALockConflict(t *testing.T) {
 	t.Parallel()
 	calls := &recordingCI{}
 	r := newCIRig(t, writingRegistry(calls, func(ctx context.Context, tx pgx.Tx, msg cievents.Message) error {
 		if msg.ID != "delivery-7" {
 			return nil
 		}
-		if _, err := tx.Exec(ctx, `select set_config('statement_timeout', '1', true)`); err != nil {
-			return err
-		}
-		_, err := tx.Exec(ctx, `select pg_sleep(1)`)
+		_, err := tx.Exec(ctx, `do $$ begin raise exception 'the injected failure'; end $$`)
 		return err
 	}), ciRigOptions{})
 	r.rowsTable()
@@ -194,8 +191,8 @@ func TestAMessageThatFailsFiveTimesIsAppliedAloneAndParkedOnAnyError(t *testing.
 	r.start()
 	r.awaitAckFloor(last)
 	parked, ok := r.parked(r.streamEpoch(), 7)
-	if !ok || parked.reason != cievents.ParkedPoison || !strings.Contains(parked.errText, "statement timeout") {
-		t.Errorf("the message that times out every time is parked as %+v (held %t), want poison with its error", parked, ok)
+	if !ok || parked.reason != cievents.ParkedPoison || !strings.Contains(parked.errText, "the injected failure") {
+		t.Errorf("the message that fails every time is parked as %+v (held %t), want poison with its error", parked, ok)
 	}
 	if rows := r.rows(); len(rows) != 99 {
 		t.Errorf("%d rows stored, want the other 99", len(rows))

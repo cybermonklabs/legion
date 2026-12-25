@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  Dispatch's CI intake hands back a message whose apply Postgres ended with a deadlock (40P01), a
+  serialization failure (40001), a lock it could not take (55P03) or a statement timeout (57014),
+  and applies it when it is delivered again. From a message's fifth delivery the intake applies it
+  alone, and it parked such a message as poison and acknowledged it, so a valid CI message was lost
+  from the record. Any other error of that apply still parks the message as poison. A cancel that
+  comes from the intake's own context ending, as at its stop, is no statement timeout and is
+  handled as before.
+time: 2026-12-25T16:19:57Z
+custom:
+    Issue: INFRA-3663

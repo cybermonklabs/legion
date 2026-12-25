@@ -9,12 +9,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // Raw is one message of dispatch-ci as the stream holds it: its subject, its data (the envelope, as
@@ -317,9 +319,12 @@ func decodeRaw(raw Raw) decoded {
 }
 
 // ApplyAlone applies raw as ApplyBatch would, in tx of its own, except that any error of its apply
-// parks it poison with the error text: it is a message the server has delivered so often that its
-// apply is taken to fail every time (D6, a message delivered 5 times). An error is returned only
-// where the park itself fails.
+// but a lock conflict parks it poison with the error text: it is a message the server has delivered
+// so often that its apply is taken to fail every time (D6, a message delivered 5 times). A lock
+// conflict, which says nothing of the message, is a deadlock (40P01), a serialization failure
+// (40001), a lock not available (55P03), or a statement timeout (57014) while ctx lives: it rolls
+// back to the message's savepoint and is returned, as ApplyBatch returns it, so the caller hands the
+// message back. Any other error is returned only where the park itself fails.
 func ApplyAlone(ctx context.Context, tx pgx.Tx, registry *Registry, raw Raw) (Result, error) {
 	return applyOne(ctx, tx, registry, decodeRaw(raw), true)
 }
@@ -379,7 +384,7 @@ func applyOne(ctx context.Context, tx pgx.Tx, registry *Registry, d decoded, par
 		}
 		result.Outcome, result.Err = HandBackLater, applyErr
 		return result, nil
-	case parkAny || poisonous(applyErr):
+	case poisonous(applyErr), parkAny && !lockConflict(ctx, applyErr):
 		if err := savepoint.Rollback(ctx); err != nil {
 			return result, err
 		}
@@ -467,6 +472,11 @@ func poisonous(err error) bool {
 	}
 	var refused *pgconn.PgError
 	return errors.As(err, &refused) && (strings.HasPrefix(refused.Code, "22") || strings.HasPrefix(refused.Code, "23"))
+}
+
+func lockConflict(ctx context.Context, err error) bool {
+	return store.ReadSQLState(err).Is(pgerrcode.DeadlockDetected, pgerrcode.SerializationFailure, pgerrcode.LockNotAvailable) ||
+		store.ReadCancellation(ctx, err) == store.TimedOut
 }
 
 func parkOn(ctx context.Context, tx pgx.Tx, msg Message, data []byte, result Result) (Result, error) {

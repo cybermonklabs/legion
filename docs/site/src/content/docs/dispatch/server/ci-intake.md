@@ -8,6 +8,8 @@ Check runs, check suites, workflow runs, commit statuses and workflow jobs updat
 A repair answer with no body about an object the record lacks leaves a stub row of its read facts, which the reader leaves out and the next delivery or answer with a body replaces whole ([CI repair](/legion/dispatch/server/ci-repair/)).
 A build that adds a handler replays the rows of its kind that an earlier build parked as `no_handler`.
 Undecodable or poison messages are parked with their payload and error and are not replayed automatically.
+From its fifth delivery the intake applies a message alone, and any error of that apply parks it as poison, except a lock conflict.
+A message whose apply Postgres ends with a deadlock, a serialization failure, a lock it could not take, or a statement timeout is never parked: the intake hands it back and applies it when it is delivered again.
 
 Each batch the intake applies, and each batch of parked rows a later build replays, marks owed the check states of every issue that holds an open pull request at a head whose served facts the batch changed, in the batch's own transaction (`check_states_owe_commit`, through `cievents.MarkOwed`).
 So the check states settler reads that head's record again once the batch commits, and reads it committed;
