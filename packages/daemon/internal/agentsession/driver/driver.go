@@ -85,8 +85,12 @@ const (
 	TogetherMemory = 51 << 20
 	// DefaultGCPercent is the Go collector's percent (GOGC) the legion-harness binary's driver sets
 	// when it starts (Config.GCPercent): the heap grows to this percent above the live heap before
-	// the next collection.
-	DefaultGCPercent = 100
+	// the next collection. 90 is the largest percent at which the split driver's anonymous growth
+	// stayed under 4 MiB a busy turn in every repeat at 32, 64 and 112 turns of 200,000 tokens, in
+	// A48's build-machine Job at 6b9eceb49255 (reports/A-A48-gc-job.log, five repeats each): its
+	// largest repeats were 3.96, 3.77 and 3.58, where 100 reached 4.09 at 32 turns. CPU per turn at
+	// 32 turns was 56.73 ms against 55.37 at 100.
+	DefaultGCPercent = 90
 )
 
 // NewExecutorDirectory bounds each request without changing the client's connection pool.
