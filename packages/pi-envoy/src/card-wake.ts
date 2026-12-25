@@ -421,11 +421,18 @@ export class CardWake {
     const pending = new Set(
       this.#seen.filter((card) => card.startup || card.run === this.#run).map((card) => card.id)
     );
+    const session = context.sessionManager.getSessionId();
     const unread = pending.size === 0 ? 0 : this.#deps.unreadCards(context, pending, this.#owed);
     if (unread instanceof Promise) {
       const generation = this.#checkGeneration;
       const answer = await unread;
-      if (typeof answer === "number" && generation === this.#checkGeneration) this.#arm(context);
+      if (
+        typeof answer === "number" &&
+        generation === this.#checkGeneration &&
+        context.sessionManager.getSessionId() === session
+      ) {
+        this.#arm(context);
+      }
       return;
     }
     this.#seen = [];

@@ -12,6 +12,8 @@ import {
   wakeMessage,
 } from "../test/card-wake-host";
 import {
+  CardWake,
+  type CardWakeContext,
   STARTUP_CARD_CAP_MS,
   STARTUP_TURN_CAP_MS,
   STARTUP_TURN_POLL_MS,
@@ -331,6 +333,62 @@ describe("a card the host folds into the context with no turn", () => {
     await host.fire();
 
     expect(host.sent).toEqual([]);
+  });
+
+  test("sends no wake when the host moves to another session after a partial session's read answers, before the check resumes", async () => {
+    let session = "ses_card_asked";
+    let idle = false;
+    let loaded = false;
+    const load = Promise.withResolvers<void>();
+    const branch: unknown[] = [];
+    const timers: (() => void | Promise<void>)[] = [];
+    const sent: unknown[] = [];
+    const wake = new CardWake({
+      unreadCards: (_host, cards, owed) => {
+        if (loaded) return unreadCards(branch, cards, owed);
+        return load.promise.then(() => {
+          loaded = true;
+          queueMicrotask(() => {
+            session = "ses_card_moved_to";
+          });
+          return unreadCards(branch, cards, owed);
+        });
+      },
+      now: () => 1_000,
+      sendMessage: (message) => {
+        sent.push(message);
+      },
+      startupTurn: () => undefined,
+      isOwnSession: (id) => id === session,
+    });
+    const context: CardWakeContext = {
+      isIdle: () => idle,
+      mode: "rpc",
+      setTimeout: (callback) => {
+        timers.push(callback);
+      },
+      sessionManager: {
+        getBranch: () => branch,
+        getEntries: () => branch,
+        getSessionId: () => session,
+      },
+    };
+    const fire = async (): Promise<void> => {
+      for (const timer of timers.splice(0)) await timer();
+    };
+    wake.agentStart();
+    const { details } = wake.deliveryFor(false, context);
+    const card = { customType: "envoy-message", content: "left behind", display: true, details };
+    idle = true;
+    branch.push({ type: "custom_message", id: "entry-left-behind", ...card });
+    wake.messageEnd({ role: "custom", ...card }, context);
+    const checking = fire();
+    load.resolve();
+    await checking;
+    await fire();
+
+    expect(session).toBe("ses_card_moved_to");
+    expect(sent).toEqual([]);
   });
 });
 

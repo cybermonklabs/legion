@@ -1067,6 +1067,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     starting = false
   ): void | Promise<void> => {
     const manager = context.sessionManager;
+    const host = manager.getSessionId();
     const restored = readHistory(
       manager,
       () => {
@@ -1088,7 +1089,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     );
     if (restored instanceof Promise) {
       return restored.then((answer) =>
-        answer === HISTORY_MOVED ? undefined : restoreLocalSessionState(context, starting)
+        answer === HISTORY_MOVED || manager.getSessionId() !== host
+          ? undefined
+          : restoreLocalSessionState(context, starting)
       );
     }
     const previousSessionID = sessionID;

@@ -198,14 +198,14 @@ const setupFailure =
 const accepted =
   unchanged &&
   control.exit === 1 &&
-  /0 pass\b/.test(control.log) &&
-  /2 fail\b/.test(control.log) &&
+  /\b0 pass\b/.test(control.log) &&
+  /\b2 fail\b/.test(control.log) &&
   control.log.includes("the actual host must load both plugin copies") &&
   !setupFailure.test(control.log) &&
   refusals.every(({ refused }) => refused) &&
   restored.exit === 0 &&
-  /2 pass\b/.test(restored.log) &&
-  /0 fail\b/.test(restored.log);
+  /\b2 pass\b/.test(restored.log) &&
+  /\b0 fail\b/.test(restored.log);
 const result = {
   command,
   cwd: workspace,

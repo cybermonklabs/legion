@@ -1655,6 +1655,55 @@ describe("live arm launch", () => {
     expect(appended()).toEqual([]);
   });
 
+  test("an authenticated root whose host moves to another session after its intent's older entries load, before its journal resumes, prepares no prompt and journals nothing into the session it moved to", async () => {
+    const pane = await claimPane({
+      role: "implementer",
+      issue: "REPO-43",
+      sessionId: "ses_trial_compacted_left",
+    });
+    const file = promptPath(pane);
+    await writeArmManifest(pane, file);
+    process.env.LEGION_SYSTEM_PROMPT_ARMS_FILE = `${file}.arms.json`;
+    await pane.start();
+    const beforeAgentStart = hook(pane.handlers, "before_agent_start");
+    const children = Array.from({ length: 16 }, (_, index) =>
+      journaled({
+        v: 1,
+        live: { issueKey: null, ancestry: "unverified", rootSessionId: `ses_child_${index}` },
+      })
+    );
+    const mark = pane.entries.length;
+    const appended = () => pane.entries.slice(mark);
+    const resumed = resumedFromCut(
+      pane.context.sessionManager,
+      [journaled(rootIntent), ...children],
+      appended
+    );
+    let moved = false;
+    const asked = resumed.sessionManager;
+    const readAsked = asked.readReducer;
+    if (readAsked === undefined) throw new Error("the resumed stand-in reads no reducer");
+    const context: SessionContext = {
+      ...pane.context,
+      sessionManager: {
+        ...asked,
+        getSessionId: () => (moved ? "ses_trial_left_for" : asked.getSessionId()),
+        readReducer: (reducer, query) => {
+          if (resumed.loads() === 0) return readAsked(reducer, query);
+          if (reducer.id === "pi-legion.trial-journal") {
+            queueMicrotask(() => {
+              moved = true;
+            });
+          }
+          return reducer.read(foldReducer(reducer, [], []), Date.now(), query);
+        },
+      },
+    };
+    await expect(beforeAgentStart(preparation(), context)).resolves.toBeUndefined();
+    expect(resumed.loads()).toBe(1);
+    expect(appended()).toEqual([]);
+  });
+
   test("a Task child resumed from its newest compaction journals its trial record as a full read does", async () => {
     const roster = testAgentRoster();
     const registry = { list: () => roster };
@@ -9133,6 +9182,38 @@ describe.skipIf(skip)("the recreated-workspace notice", () => {
     expect(
       await requestOf({ messages: [copy(earlier), copy(id), task, copy(id)] }, context)
     ).toEqual({ messages: [copy(earlier), copy(id), task] });
+  });
+
+  test("a prompt whose host moves to another session after the notice check's older entries load, before the check resumes, carries no notice", async () => {
+    const { pane, beforeAgentStart } = await recoveryPane(() => []);
+    const asked = pane.context.sessionManager.getSessionId();
+    let moved = false;
+    let loaded = false;
+    const context: SessionContext = {
+      ...pane.context,
+      sessionManager: {
+        ...pane.context.sessionManager,
+        getSessionId: () => (moved ? "ses_notice_left_for" : asked),
+        isHistoryLoaded: () => loaded,
+        loadHistory: async () => {
+          loaded = true;
+        },
+        readReducer: (reducer, query) => {
+          if (reducer.id === "pi-legion.workspace-notices") {
+            if (!loaded) {
+              throw new TestSessionHistoryNotLoadedError("read the notices before the cut");
+            }
+            queueMicrotask(() => {
+              moved = true;
+            });
+          }
+          return reducer.read(foldReducer(reducer, [], []), Date.now(), query);
+        },
+      },
+    };
+
+    expect(await beforeAgentStart({ prompt: "task" }, context)).toBeUndefined();
+    expect(loaded).toBe(true);
   });
 });
 

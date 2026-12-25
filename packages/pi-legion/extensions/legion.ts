@@ -514,6 +514,7 @@ export default function legionExtension(pi: PiApi): void {
     context: SessionContext,
     records: readonly unknown[]
   ): Promise<void> => {
+    const sessionID = context.sessionManager.getSessionId();
     const reading = readHistory(
       context.sessionManager,
       () =>
@@ -523,7 +524,7 @@ export default function legionExtension(pi: PiApi): void {
       "pi-legion trial journal"
     );
     const journaled = reading instanceof Promise ? await reading : reading;
-    if (journaled === HISTORY_MOVED) return;
+    if (journaled === HISTORY_MOVED || context.sessionManager.getSessionId() !== sessionID) return;
     for (const [index, record] of records.entries()) {
       if (!journaled[index]) pi.appendEntry("experiments", record);
     }
@@ -691,13 +692,16 @@ export default function legionExtension(pi: PiApi): void {
   pi.on("before_agent_start", async (_event, context) => {
     const notice = recreatedNotice;
     if (notice === undefined) return undefined;
+    const sessionID = context.sessionManager.getSessionId();
     const checking = readHistory(
       context.sessionManager,
       () => readReducer(context.sessionManager, reducers.notices, notice.id),
       "pi-legion workspace notice"
     );
     const resent = checking instanceof Promise ? await checking : checking;
-    if (resent === HISTORY_MOVED || resent) return undefined;
+    if (resent === HISTORY_MOVED || resent || context.sessionManager.getSessionId() !== sessionID) {
+      return undefined;
+    }
     if (recreatedNotice !== notice) return undefined;
     resentNoticeId = notice.id;
     return { message: workspaceRecreatedMessage(notice) };

@@ -22531,84 +22531,106 @@ describe("envoy OMP extension", () => {
       }
     });
 
-    test("with inbound messages off, a session start whose restore loads older entries while the host moves to another session restores neither session's state", async () => {
-      delete process.env.ENVOY_NATS_URL;
-      globalThis.fetch = standInFetch(async (input, init) =>
-        responseWithRegistration(input, init, {})
-      );
-      const { default: envoyExtension }: EnvoyModule = await import(
-        "./envoy.ts?pictures-restore-moved"
-      );
-      const address = (slug: string) => `dispatch://LEGION-1/artifact/restore-moved-${slug}@v1`;
-      const opened = (id: string, slug: string, partial: boolean) => {
-        const liveReads = { count: 0 };
-        const load = Promise.withResolvers<void>();
-        let loaded = !partial;
-        let loads = 0;
-        const entries = [
-          { id: `${slug}-turn`, type: "message", message: pictureTurn(address(slug)) },
-        ];
-        return {
-          id,
-          liveReads,
-          loads: () => loads,
-          release: () => load.resolve(),
-          manager: {
-            getBranch: () => entries,
-            getEntries: () => entries,
-            isHistoryLoaded: () => loaded,
-            loadHistory: async () => {
-              loads += 1;
-              await load.promise;
-              loaded = true;
+    test.each([
+      ["while its restore loads older entries", "loading"],
+      ["after its restore read the loaded entries, before the restore resumes", "loaded"],
+    ] as const)(
+      "with inbound messages off, a session start whose host moves to another session %s restores neither session's state",
+      async (_when, moves) => {
+        delete process.env.ENVOY_NATS_URL;
+        globalThis.fetch = standInFetch(async (input, init) =>
+          responseWithRegistration(input, init, {})
+        );
+        const { default: envoyExtension }: EnvoyModule = await import(
+          `./envoy.ts?pictures-restore-moved-${moves}`
+        );
+        const address = (slug: string) => `dispatch://LEGION-1/artifact/restore-moved-${slug}@v1`;
+        const opened = (id: string, slug: string, partial: boolean) => {
+          const liveReads = { count: 0 };
+          const load = Promise.withResolvers<void>();
+          let loaded = !partial;
+          let loads = 0;
+          let afterLoadedRead: (() => void) | undefined;
+          const entries = [
+            { id: `${slug}-turn`, type: "message", message: pictureTurn(address(slug)) },
+          ];
+          return {
+            id,
+            liveReads,
+            loads: () => loads,
+            moveAfterLoadedRead: (move: () => void) => {
+              afterLoadedRead = move;
             },
-            readReducer<State, Answer, Query>(
-              reducer: SessionReducer<State, Answer, Query>,
-              query: Query
-            ): Answer {
-              if (!loaded) throw new TestSessionHistoryNotLoadedError("read before the loaded cut");
-              if (reducer.id === "pi-envoy.live-context") liveReads.count += 1;
-              return fullAnswer(reducer, entries, entries, Date.now(), query);
+            release: () => load.resolve(),
+            manager: {
+              getBranch: () => entries,
+              getEntries: () => entries,
+              isHistoryLoaded: () => loaded,
+              loadHistory: async () => {
+                loads += 1;
+                await load.promise;
+                loaded = true;
+              },
+              readReducer<State, Answer, Query>(
+                reducer: SessionReducer<State, Answer, Query>,
+                query: Query
+              ): Answer {
+                if (!loaded) {
+                  throw new TestSessionHistoryNotLoadedError("read before the loaded cut");
+                }
+                if (afterLoadedRead !== undefined) {
+                  queueMicrotask(afterLoadedRead);
+                  afterLoadedRead = undefined;
+                }
+                if (reducer.id === "pi-envoy.live-context") liveReads.count += 1;
+                return fullAnswer(reducer, entries, entries, Date.now(), query);
+              },
             },
-          },
+          };
         };
-      };
-      const resumed = opened("ses_restore_resumed", "resumed", true);
-      const movedTo = opened("ses_restore_moved_to", "moved-to", false);
-      let open = resumed;
-      const base = sessionContext(resumed.id);
-      const manager = {
-        ...base.sessionManager,
-        getSessionId: () => open.id,
-        getBranch: () => open.manager.getBranch(),
-        getEntries: () => open.manager.getEntries(),
-        isHistoryLoaded: () => open.manager.isHistoryLoaded(),
-        loadHistory: () => open.manager.loadHistory(),
-        readReducer: <State, Answer, Query>(
-          reducer: SessionReducer<State, Answer, Query>,
-          query: Query
-        ): Answer => open.manager.readReducer(reducer, query),
-      };
-      const context: SessionContext = { ...base, sessionManager: manager };
-      const fixture = createPi();
-      await envoyExtension(fixture.pi);
-      const starting = fixture.handlers.get("session_start")?.({}, context);
-      try {
-        await until("the restore's load", () => resumed.loads() === 1);
-        open = movedTo;
-        resumed.release();
-        await settled("the start the host moved away from", Promise.resolve(starting));
-        expect(movedTo.liveReads.count).toBe(0);
-        expect(shownPictures(movedTo.id).size).toBe(0);
-        expect(shownPictures(resumed.id).size).toBe(0);
+        const resumed = opened("ses_restore_resumed", "resumed", true);
+        const movedTo = opened("ses_restore_moved_to", "moved-to", false);
+        let open = resumed;
+        const base = sessionContext(resumed.id);
+        const manager = {
+          ...base.sessionManager,
+          getSessionId: () => open.id,
+          getBranch: () => open.manager.getBranch(),
+          getEntries: () => open.manager.getEntries(),
+          isHistoryLoaded: () => open.manager.isHistoryLoaded(),
+          loadHistory: () => open.manager.loadHistory(),
+          readReducer: <State, Answer, Query>(
+            reducer: SessionReducer<State, Answer, Query>,
+            query: Query
+          ): Answer => open.manager.readReducer(reducer, query),
+        };
+        const context: SessionContext = { ...base, sessionManager: manager };
+        const fixture = createPi();
+        await envoyExtension(fixture.pi);
+        const starting = fixture.handlers.get("session_start")?.({}, context);
+        try {
+          await until("the restore's load", () => resumed.loads() === 1);
+          if (moves === "loading") open = movedTo;
+          else {
+            resumed.moveAfterLoadedRead(() => {
+              open = movedTo;
+            });
+          }
+          resumed.release();
+          await settled("the start the host moved away from", Promise.resolve(starting));
+          expect(context.sessionManager.getSessionId()).toBe(movedTo.id);
+          expect(movedTo.liveReads.count).toBe(0);
+          expect(shownPictures(movedTo.id).size).toBe(0);
+          expect(shownPictures(resumed.id).size).toBe(0);
 
-        await fixture.handlers.get("session_switch")?.({ reason: "resume" }, context);
-        expect([...shownPictures(movedTo.id)]).toEqual([address("moved-to")]);
-      } finally {
-        resumed.release();
-        await fixture.handlers.get("session_shutdown")?.({}, context);
+          await fixture.handlers.get("session_switch")?.({ reason: "resume" }, context);
+          expect([...shownPictures(movedTo.id)]).toEqual([address("moved-to")]);
+        } finally {
+          resumed.release();
+          await fixture.handlers.get("session_shutdown")?.({}, context);
+        }
       }
-    });
+    );
 
     test("a session that shuts down forgets the pictures it was shown", async () => {
       globalThis.fetch = standInFetch(async (input, init) =>
