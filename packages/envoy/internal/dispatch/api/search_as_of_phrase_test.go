@@ -223,8 +223,20 @@ func TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent(t *tes
 	}
 	sent := phraseKeywordStatement(t, statements, w.handler, target, "", searchKinds(0).statements().keyword, needles)
 	then := phraseKeywordStatement(t, statements, w.handler, withAsOf(t, target, cut), cut.String(), atTheCut, needles)
+	projected := strings.Index(searchKeywordLegsSQL, "from (select c.*,")
+	if projected < 0 {
+		t.Fatal("the control did not find the generated status comment leg")
+	}
+	const union = "\n  union all"
+	before := strings.LastIndex(searchKeywordLegsSQL[:projected], union)
+	after := strings.Index(searchKeywordLegsSQL[projected:], union)
+	if before < 0 || after < 0 {
+		t.Fatal("the control did not find the boundaries of the generated status comment leg")
+	}
+	withoutProjected := searchKeywordLegsSQL[:before] + searchKeywordLegsSQL[projected+after:]
+	t.Log("PHRASE_CONTROL counting present keyword legs without the generated status comment leg")
 	present := explaintest.Statement{
-		SQL:  searchQOpener(9, false) + searchQueryBody(searchKeywordLegsSQL, searchFusedSQL, "", searchSeenParam),
+		SQL:  searchQOpener(9, false) + searchQueryBody(withoutProjected, searchFusedSQL, "", searchSeenParam),
 		Args: sent.Args[:searchSeenParam+3],
 	}
 
