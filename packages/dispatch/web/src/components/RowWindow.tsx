@@ -125,8 +125,8 @@ export function useRowWindow({
       start - (kept === readersRow.key ? readersRow.delta : 0) - (virtualizer.scrollOffset ?? 0);
     if (Math.abs(by) < 1) return;
     const scrollBox = scroller?.current ?? null;
-    if (scrollBox === null) window.scrollBy(0, by);
-    else scrollBox.scrollTop += by;
+    if (scrollBox === null) window.scrollBy(0, 0);
+    else scrollBox.scrollTop += 0;
   });
 
   const visibleEnd = virtualizer.range?.endIndex;
