@@ -481,7 +481,7 @@ func TestAStorageReconnectBeforeThePinnedEndKeepsTheWritersReads(t *testing.T) {
 		PinnedEnded:       func(cause string) { ends.add(authHoldEnd{cause: cause, at: time.Now()}) },
 	})
 	h.ConfirmMargin = keptReadsMargin
-	cluster := testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{TokenLife: 50 * time.Second, ResponseThreshold: responseThreshold})
+	cluster := catchuptest.StartCatchupCluster(t, testnats.CatchupClusterConfig{TokenLife: 50 * time.Second, ResponseThreshold: responseThreshold})
 	cluster.Callout().SetSendingLife(confirmationLife)
 	catchuptest.CreateStores(t, cluster)
 	proxy := testnats.StartProxy(t, cluster.Servers[0].URL(), testnats.ProxyRecordSubjects())

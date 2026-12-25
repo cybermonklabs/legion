@@ -94,7 +94,7 @@ type budgetRig struct {
 // at once, none where perMinute is 0, with its clock at a fixed moment.
 func newBudgetRig(t *testing.T, perMinute, burst int) *budgetRig {
 	t.Helper()
-	cluster := testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{
+	cluster := catchuptest.StartCatchupCluster(t, testnats.CatchupClusterConfig{
 		ResponseThreshold: time.Duration(listenerwire.CatchupResponseThresholdDefaultMs) * time.Millisecond,
 		SessionIDs:        []string{senderA, senderB, senderC},
 	})
