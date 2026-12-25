@@ -1,4 +1,4 @@
-base 4c22a7afd0b5e13222e211e47f0f10ea6c5962da
+base 59eefbc559464a5cf549724df2c9c907b5c99e5a
 == row 1
 input an agent message on the session's agent subject
 frame: shown=notifications.agent.ses_infra_intruder event=<the input> delivered=1 body 863ca7029693
