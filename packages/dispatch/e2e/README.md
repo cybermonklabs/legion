@@ -1007,7 +1007,7 @@ The one-process file runs in the `chromium` project, and its `task drawing/inbox
 
 ```bash
 cd packages/dispatch
-bunx playwright test --config=e2e/playwright.config.ts --project=chromium --workers=1 e2e/task-comment-drawing.e2e.ts
+DISPATCH_TEST_BLOCK_INDEX_WAKE=1 bunx playwright test --config=e2e/playwright.config.ts --project=chromium --workers=1 e2e/task-comment-drawing.e2e.ts
 bunx playwright test --config=e2e/playwright.config.ts --project=iphone --workers=1 e2e/task-comment-drawing.e2e.ts --grep 'task drawing/inbox-question'
 ```
 

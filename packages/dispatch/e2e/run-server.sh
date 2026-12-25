@@ -252,6 +252,11 @@ if [ -n "${DISPATCH_TEST_PROCESS_HEARTBEAT:-}" ]; then
   process_heartbeat_env=(DISPATCH_TEST_PROCESS_HEARTBEAT="$DISPATCH_TEST_PROCESS_HEARTBEAT")
 fi
 
+block_index_wake_env=()
+if [ -n "${DISPATCH_TEST_BLOCK_INDEX_WAKE:-}" ]; then
+  block_index_wake_env=(DISPATCH_TEST_BLOCK_INDEX_WAKE="$DISPATCH_TEST_BLOCK_INDEX_WAKE")
+fi
+
 parent_status_rule_env=()
 if [ -n "${DISPATCH_PARENT_STATUS_RULE_PROJECTS+set}" ]; then
   parent_status_rule_env=(DISPATCH_PARENT_STATUS_RULE_PROJECTS="$DISPATCH_PARENT_STATUS_RULE_PROJECTS")
@@ -366,6 +371,7 @@ exec "${listen[@]}" env \
   "${port_env[@]}" \
   "${delivery_reconcile_env[@]}" \
   "${process_heartbeat_env[@]}" \
+  "${block_index_wake_env[@]}" \
   "${parent_status_rule_env[@]}" \
   "${served_origins_env[@]}" \
   "${migrate_env[@]}" \

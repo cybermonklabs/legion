@@ -103,6 +103,8 @@ async function awaitBlockIndexSettled(artifactId: string, what: string): Promise
     `'${table}', exists (select 1 from ${table} where kind in (${kinds}) and id = ${id}::uuid)`;
   let seen = "no read";
   try {
+    // Wake the worker before polling for the index pass that could overwrite the fixture cuts.
+    await sql("select pg_notify('dispatch_test_block_index', '')");
     await expect
       .poll(
         async () => {
