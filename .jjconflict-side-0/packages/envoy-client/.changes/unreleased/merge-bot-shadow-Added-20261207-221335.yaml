@@ -1,0 +1,18 @@
+kind: Added
+body: |-
+  dispatch merge-bot-shadow --repo <owner/name> --day <YYYY-MM-DD> reads the v2
+  print-only comparison of recorded groups and GitHub's merge-group runs. It prints each
+  group's visible member ranks, fixed maximum size N from DISPATCH_MERGE_BOT_GROUP_SIZES
+  and omitted-head reason codes; each run's membership or unknown, its proposal at the
+  current queue entry, verdict, recorded attempt cause and explained membership, order,
+  head and outcome differences.
+  Missing outcomes are not recorded, not evidence that a head remains queued. Failed
+  targets and named members are separate; unexplained causes stay unknown and private
+  checks are not printed. not_tested means that the run did not test the proposed base,
+  ordered members and heads, not that the actual run's conclusion changed.
+  The report lists push/workflow_dispatch staging CI and the day-failure predicates
+  separately from coverage diagnostics, without implying agreement. --json prints the
+  wire answer, and DispatchClient.mergeBotShadow reads GET /api/v2/merge-bot/shadow.
+time: 2026-12-07T22:13:35Z
+custom:
+  Issue: merge-bot-shadow

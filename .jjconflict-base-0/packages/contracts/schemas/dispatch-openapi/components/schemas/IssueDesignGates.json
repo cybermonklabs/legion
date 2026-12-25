@@ -1,0 +1,39 @@
+{
+  "properties": {
+    "gates": {
+      "items": {
+        "$ref": "#/components/schemas/IssueDesignGate"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "issue": {
+      "type": "string"
+    },
+    "open": {
+      "type": [
+        "null",
+        "boolean"
+      ]
+    },
+    "published_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
+    }
+  },
+  "required": [
+    "issue",
+    "gates",
+    "open",
+    "published_at"
+  ],
+  "type": "object"
+}

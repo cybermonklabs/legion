@@ -1,0 +1,200 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "anchor": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Anchor"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "anchor_block": {
+      "$ref": "#/components/schemas/BlockPath"
+    },
+    "anchor_block_error": {
+      "type": "string"
+    },
+    "answers": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "artifact_id": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "ask_id": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "author": {
+      "$ref": "#/components/schemas/Actor"
+    },
+    "blocks": {
+      "$ref": "#/components/schemas/ItemBlocks"
+    },
+    "body": {
+      "type": "string"
+    },
+    "body_tree": {
+      "additionalProperties": true,
+      "description": "a stored text read as the ProseMirror document a reader is shown (pmdoc.ReadForDisplay): a node named by its own `type`, with whatever that node type carries beside it. Present only for a caller that sent `Dispatch-Trees: 1`",
+      "properties": {
+        "type": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "type": "object"
+    },
+    "created_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "deleted_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "deleted_by": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Actor"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "deliveries": {
+      "items": {
+        "$ref": "#/components/schemas/CommentDelivery"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "edited_at": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "id": {
+      "type": "string"
+    },
+    "issue_key": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "mentions": {
+      "items": {
+        "$ref": "#/components/schemas/CommentMention"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "replies": {
+      "items": {
+        "$ref": "#/components/schemas/CommentWithTrees"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "reply_block": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/ReplyBlockWithTrees"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "reply_to": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "resolved": {
+      "type": "boolean"
+    },
+    "resolved_at": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "resolved_by": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Actor"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "suggestion": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Suggestion"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "turn": {
+      "type": [
+        "null",
+        "string"
+      ]
+    }
+  },
+  "required": [
+    "id",
+    "issue_key",
+    "artifact_id",
+    "author",
+    "body",
+    "anchor",
+    "reply_to",
+    "answers",
+    "ask_id",
+    "turn",
+    "resolved",
+    "resolved_by",
+    "resolved_at",
+    "edited_at",
+    "deleted_at",
+    "deleted_by",
+    "suggestion",
+    "created_at",
+    "mentions",
+    "deliveries",
+    "reply_block",
+    "replies"
+  ],
+  "type": "object"
+}

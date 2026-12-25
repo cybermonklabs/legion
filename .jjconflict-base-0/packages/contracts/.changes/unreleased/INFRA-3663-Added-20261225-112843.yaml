@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  A `pull_request` envelope whose body the Envoy listener cut (`body_truncated`) carries
+  `body_inputs`, a JSON object read from the whole body: `keys`, the issue keys it names, `cites`,
+  the GitHub issue URLs it cites, and `trailers`, its `Dispatch:` lines, each in body order and each
+  present, empty or not. The listener sends none where the object would pass the 2,048-character
+  field cap. An `edited` envelope carries `changes`, the keys of GitHub's `changes` object, sorted
+  and joined with commas, and none where GitHub names no change.
+time: 2026-12-25T11:28:43Z
+custom:
+  Issue: INFRA-3663

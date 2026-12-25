@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  An envelope's `source` may be `legion-daemon`, the source of the `github_rate` messages a Legion
+  daemon publishes (`notifications.envoy.github_rate.>`) on its own NATS connection.
+  `EnvelopeSchema` and the generated Go `Envelope.Validate` take it.
+time: 2026-12-19T06:45:06Z
+custom:
+  Issue: INFRA-3663

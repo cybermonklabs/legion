@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+    `dispatch_issue_update` gains `remove_external_link`, one exact linked URL to remove. The
+    schema refuses it beside `external_links`, `reason`, `status: done` or a status-change option.
+    The tool text says the argument is CLI-only on the going catalogue.
+time: 2026-12-11T23:52:02Z
+custom:
+    Issue: remove-external-link

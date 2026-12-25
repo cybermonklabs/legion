@@ -1,0 +1,75 @@
+# Contributing to Legion
+
+`README.md` has the commands that build and test the repository.
+The `AGENTS.md` at the root and beside most packages holds the rules for working in that part.
+
+## Pull requests and merging
+
+- Write the pull request's title as a conventional commit subject:
+  `main` takes squash merges, and the title becomes the commit's subject.
+  Merge through a pull request.
+  `ci` is the required check for `main`.
+
+- On a pull request, the `ci` job builds the affected targets and runs their tests in Bazel's `small` size category.
+  Explicit timeouts already in the budget ledger still apply.
+  Bazel-diff selects the affected targets.
+  It can miss package defaults such as `package(features = ...)` and source-file visibility changes, such as a narrower `exports_files` entry.
+  The full suite checks these cases after each merge.
+  A change to shared Bazel configuration, or configuration whose inputs cannot be determined, selects all targets.
+  Tests that run outside the sandbox must also declare every input they read.
+  The merge bot tests a group by pushing it to `automation/merge-bot/<staging>/<n>`; `ci` runs on that push and compares the group with the `main` commit the group is built on.
+  For a push to `main`, the `main-cache` job of `main-cache.yaml` compares the new tip with the latest successful run of that workflow in its first-parent history that has the inventory inputs.
+  If none is found, it checks the inventory against the previous tip and selects all targets.
+  Both jobs restore the Bazel repository cache; only a successful `main-cache` job saves it.
+  The build service runs the full suite.
+  Releases do not wait for these GitHub checks.
+  Run a test yourself with `bazel test --config=ci <label>`.
+
+- Every tracked path has a `quality-class` in `.gitattributes`.
+  Lint and format checks use Bazel test targets.
+  `//:gazelle_test` reads the whole tree to check that its Go build files are current.
+
+- New runnable Bazel tests must be `small` with an effective timeout of `short`, no deadline above 60 seconds, and at most one shard.
+  The inventory check compares `bazel/test-size-exceptions.tsv` and the rule graph with their counterparts at the comparison base.
+  An unchanged violation at the comparison base is a warning; an added or increased violation fails.
+  Remove or lower exceptions as tests get smaller.
+  An unchanged row for a removed target or a Go case that no longer runs warns instead of failing.
+  A new Bazel target or Go case cannot inherit a budget from a stale row of the same name.
+  When moving an exception, name the removed base row in the fifth column, `from`.
+  Only one replacement may use that row.
+  The replacement stays within the row's limits and the budget its runnable test had at the base.
+  It refuses increases to the CI limits in `.bazelrc` and to each CI Bazel test command's effective limits.
+  Without a command-line pin, `--config=ci` uses `.bazelrc` and other commands use Bazel defaults.
+  Test deadlines must fit those limits.
+  If checker files change, the comparison base's checker runs on both trees concurrently.
+  Before the candidate's checker starts, the comparison saves new findings from the base checker.
+  A new finding from either checker fails the check.
+  Run `LEGION_BASE_SHA=<commit> bash bazel/check-inventory.sh` to compare with that commit and check changes to the checker.
+  Run `bazel/test-inventory.sh` without a base to check the current tree without comparing exceptions.
+
+- A change worth a changelog line adds a changie fragment to each package it changes that `.github/changelog-packages` lists, and never edits a `CHANGELOG.md`:
+  a release renders the fragments into its notes.
+
+- A change to the daemon API (`packages/daemon/internal/api`, mirrored in `packages/contracts/src/legion-api.ts`) adds one contract entry and edits no contract number:
+  `bash scripts/daemon-contract-entry.sh <slug>` writes `packages/daemon/internal/api/contract_<id>_<slug>.go`, whose id is the UTC second the script ran, and the change writes there the entry's text (what it does to the contract, and why) and every row it adds to a table the daemon serves from.
+  Then `go test ./internal/api -update`, run in `packages/daemon`, writes the entry's fixture, `packages/contracts/fixtures/daemon-api/contracts/<id>_<slug>.json`.
+  A build's contract number is 275 plus its count of entries, and an entry's number is 275 plus its place in the order in which `main` merged the entries, an order the release and worker-image builds write into `legion`.
+  `legion version --contracts` prints each entry's number in the build it runs from.
+  So a pull request, a document or a changelog fragment names a new entry by its id, and the contract check refuses a numbered entry added to `internal/api/version.go`.
+  A merged entry and its fixture are never renamed or deleted, and a change of what an entry means, a revert among them, is a new entry.
+  An entry that changes a key another entry added must follow that entry: its branch stacks on the other's branch, and where its id is the earlier of the two, the script is run again for a new id.
+
+- When changing Bun or a pinned release tool, update its version and digest together.
+
+- To rebuild the pinned Dispatch test inputs, run **Publish Dispatch CI input archives** on `main`.
+  Leave `publish` off to build and scan the archives without creating a release.
+  With `publish` on, the workflow creates a single non-latest prerelease named `dispatch-ci-inputs-<commit>`.
+  Use the published asset digests for Bazel's archive pins, not the build artifact names.
+  The scan checks named terms in binary and text files, including the public dependencies. It applies the hostname and proper-noun heuristics only to this repository's source.
+
+- After a merge of `main` that touched `bun.lock`, take one side whole, and commit what `bun install` writes only when it holds just the lines the change explains, `lockfileVersion` has not moved and no entry names a registry other than npm's (`README.md`, "Development").
+
+- A package that code imports goes in the manifest of the workspace whose directory holds the importing file, and code under `scripts/` takes it from `scripts/package.json`; an inline `bun -e` that imports one runs from that workspace's directory.
+  The root `package.json` lists no runtime dependency and pins `@types/bun` to one exact version: Bun's isolated install links into a workspace's `node_modules` only what its own manifest lists.
+
+- Deploys come only from main: a fix a deployment needs merges to `main` and ships in the next release, and no long-lived integration or deployment branch is kept.

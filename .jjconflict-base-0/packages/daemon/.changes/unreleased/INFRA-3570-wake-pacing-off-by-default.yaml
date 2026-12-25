@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  Queued starts no longer wait for a project-wide pacing turn by default. Set a positive
+  `worker_wakes_per_minute` to keep pacing. Projects can pause and resume with pacing off.
+time: 2026-12-23T06:03:14Z
+custom:
+  Issue: INFRA-3570

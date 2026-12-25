@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+    `DISPATCH_TEST_POOL_BUDGET`, a test-only setting refused without `DISPATCH_TEST_HOOKS=1`, scales
+    a Dispatch process's pools so that it opens no more connections to Postgres than its value, so
+    the Dispatch tests fit a test server too small for production's pool sizes, such as a pod's
+    (`legion-testpg`). No deployment sets it, so deployments' pool sizes are unchanged.
+time: 2026-11-15T17:15:23.000000000Z
+custom:
+    Issue: pr2404

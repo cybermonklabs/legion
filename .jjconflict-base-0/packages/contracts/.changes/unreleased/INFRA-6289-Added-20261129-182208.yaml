@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  `ReferenceTarget`, in `schemas/dispatch-openapi.json`, in `schemas/dispatch-openapi-v2.json` and
+  in the types generated from each, carries three optional fields: `author`, an `Actor`, on a
+  member naming a comment, a message or an ask, a block of a comment or a message, or a part of
+  an ask; `ask_part`, one of `question`, `option` and `answer`, on a member naming a part of an
+  ask; and `document_name`, on a member naming an ask or a comment of a project document, or a
+  block of one. The descriptions of `GET /api/v1/reference-targets` and
+  `GET /api/v2/reference-targets` say what each field holds and that the route's ETag covers it.
+time: 2026-11-29T18:22:08Z
+custom:
+    Issue: INFRA-6289

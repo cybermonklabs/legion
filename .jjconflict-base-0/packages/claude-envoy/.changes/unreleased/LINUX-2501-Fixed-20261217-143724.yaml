@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A live view watching a Claude Code session no longer misses a row only the transcript holds,
+  such as a date context, that Claude Code wrote before the follower found the transcript, when the
+  transcript's restore read that row first. The restore keeps such a row for replays alone; the
+  follower's catch-up now puts it on the wire for the watching viewer.
+time: 2026-12-17T14:37:24Z
+custom:
+  Issue: LINUX-2501

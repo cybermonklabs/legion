@@ -1,0 +1,226 @@
+import { goBlankPattern } from "./go-blank";
+
+export function isWellFormedText(text: string): boolean {
+  for (const character of text) {
+    const code = character.codePointAt(0) ?? 0;
+    if (code >= 0xd800 && code <= 0xdfff) return false;
+  }
+  return true;
+}
+
+export function textBytes(text: string): Uint8Array {
+  const bytes = new Uint8Array(text.length * 3);
+  let at = 0;
+  for (const character of text) {
+    const code = character.codePointAt(0) as number;
+    if (code >= 0xd800 && code <= 0xdfff) {
+      throw new TypeError("a text holds a lone surrogate, which has no UTF-8 encoding");
+    }
+    if (code < 0x80) {
+      bytes[at++] = code;
+    } else if (code < 0x800) {
+      bytes[at++] = 0xc0 | (code >> 6);
+      bytes[at++] = 0x80 | (code & 0x3f);
+    } else if (code < 0x10000) {
+      bytes[at++] = 0xe0 | (code >> 12);
+      bytes[at++] = 0x80 | ((code >> 6) & 0x3f);
+      bytes[at++] = 0x80 | (code & 0x3f);
+    } else {
+      bytes[at++] = 0xf0 | (code >> 18);
+      bytes[at++] = 0x80 | ((code >> 12) & 0x3f);
+      bytes[at++] = 0x80 | ((code >> 6) & 0x3f);
+      bytes[at++] = 0x80 | (code & 0x3f);
+    }
+  }
+  return bytes.subarray(0, at);
+}
+
+const STRICT_UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+
+export function wireText(value: string | Uint8Array, what: string): string {
+  if (typeof value !== "string") return STRICT_UTF8.decode(value);
+  if (!isWellFormedText(value)) throw new TypeError(`${what} has no UTF-8 encoding`);
+  return value;
+}
+
+export const GO_SPACE_CLASS = goSpaceClass();
+
+function goSpaceClass(): string {
+  const set = /^\^\[(.+)\]\*\$$/u.exec(goBlankPattern.source)?.[1];
+  if (set === undefined) {
+    throw new Error(`goBlankPattern is no longer one character class: ${goBlankPattern.source}`);
+  }
+  return set;
+}
+
+export const DIGEST_HEX_LENGTH = 64;
+export const RANDOM_ID_HEX_LENGTH = 32;
+
+function isLowerHex(value: string, length: number): boolean {
+  if (value.length !== length) return false;
+  for (let i = 0; i < length; i++) {
+    const code = value.charCodeAt(i);
+    if ((code < 0x30 || code > 0x39) && (code < 0x61 || code > 0x66)) return false;
+  }
+  return true;
+}
+
+export function isDigestHex(value: string): boolean {
+  return isLowerHex(value, DIGEST_HEX_LENGTH);
+}
+
+export function isRandomId(value: string): boolean {
+  return isLowerHex(value, RANDOM_ID_HEX_LENGTH);
+}
+
+export function isWholeNumber(value: unknown, max: number): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= max;
+}
+
+export function wholeNumberText(value: bigint | number, max: number): string {
+  const big = BigInt(value);
+  if (big < 0n || big > BigInt(max)) {
+    throw new RangeError(`${value} is not a whole number from 0 to ${max}`);
+  }
+  return big.toString();
+}
+
+export const BASE64_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+export const BASE64URL_ALPHABET =
+  "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+
+const CHAR_CODES_PER_CALL = 0x8000;
+
+export function base64(bytes: Uint8Array, alphabet: string, padded: boolean): string {
+  const tail = bytes.length % 3;
+  const length = ((bytes.length - tail) / 3) * 4 + (tail === 0 ? 0 : padded ? 4 : tail + 1);
+  const codes = new Uint8Array(length);
+  let at = 0;
+  for (let i = 0; i < bytes.length; i += 3) {
+    const word = ((bytes[i] ?? 0) << 16) | ((bytes[i + 1] ?? 0) << 8) | (bytes[i + 2] ?? 0);
+    const characters = Math.min(bytes.length - i, 3) + 1;
+    for (let c = 0; c < 4; c++) {
+      if (c < characters) codes[at++] = alphabet.charCodeAt((word >> (18 - 6 * c)) & 63);
+      else if (padded) codes[at++] = 0x3d;
+    }
+  }
+  let text = "";
+  for (let i = 0; i < codes.length; i += CHAR_CODES_PER_CALL) {
+    text += String.fromCharCode(...codes.subarray(i, i + CHAR_CODES_PER_CALL));
+  }
+  return text;
+}
+
+const WHOLE_NUMBER_TOKEN = /^[0-9]+$/;
+
+const JSON_MAX_NESTING_DEPTH = 10000;
+
+const QUOTE = 0x22;
+const BACKSLASH = 0x5c;
+const OPEN_BRACE = 0x7b;
+const CLOSE_BRACE = 0x7d;
+const OPEN_BRACKET = 0x5b;
+const CLOSE_BRACKET = 0x5d;
+
+export function nestsPastGoDepth(text: string): boolean {
+  let depth = 0;
+  for (let at = 0; at < text.length; at++) {
+    const code = text.charCodeAt(at);
+    if (code === QUOTE) {
+      for (at++; at < text.length && text.charCodeAt(at) !== QUOTE; at++) {
+        if (text.charCodeAt(at) === BACKSLASH) at++;
+      }
+    } else if (code === OPEN_BRACE || code === OPEN_BRACKET) {
+      if (++depth > JSON_MAX_NESTING_DEPTH) return true;
+    } else if (code === CLOSE_BRACE || code === CLOSE_BRACKET) {
+      depth--;
+    }
+  }
+  return false;
+}
+
+export function readNativeJson(text: string): unknown {
+  if (nestsPastGoDepth(text)) {
+    throw new SyntaxError(
+      `JSON nested more than ${JSON_MAX_NESTING_DEPTH} levels deep, which encoding/json refuses`
+    );
+  }
+  JSON.parse(text);
+  let at = 0;
+  const skipBlank = () => {
+    while (at < text.length && " \t\n\r".includes(text[at] as string)) at++;
+  };
+  const readString = (): string => {
+    const start = at;
+    let escaped = false;
+    at++;
+    while (text[at] !== '"') {
+      if (text[at] === "\\") {
+        escaped = true;
+        at += 2;
+      } else {
+        at++;
+      }
+    }
+    at++;
+    const value = escaped
+      ? (JSON.parse(text.slice(start, at)) as string)
+      : text.slice(start + 1, at - 1);
+    if (!isWellFormedText(value)) throw new SyntaxError("a JSON string holds a lone surrogate");
+    return value;
+  };
+  const readValue = (): unknown => {
+    skipBlank();
+    switch (text[at]) {
+      case "{": {
+        at++;
+        const object: Record<string, unknown> = {};
+        skipBlank();
+        if (text[at] === "}") {
+          at++;
+          return object;
+        }
+        for (;;) {
+          skipBlank();
+          const key = readString();
+          skipBlank();
+          at++;
+          Object.defineProperty(object, key, {
+            value: readValue(),
+            writable: true,
+            enumerable: true,
+            configurable: true,
+          });
+          skipBlank();
+          if (text[at++] === "}") return object;
+        }
+      }
+      case "[": {
+        at++;
+        const array: unknown[] = [];
+        skipBlank();
+        if (text[at] === "]") {
+          at++;
+          return array;
+        }
+        for (;;) {
+          array.push(readValue());
+          skipBlank();
+          if (text[at++] === "]") return array;
+        }
+      }
+      case '"':
+        return readString();
+      default: {
+        const start = at;
+        while (at < text.length && !",]} \t\n\r".includes(text[at] as string)) at++;
+        const token = text.slice(start, at);
+        if (token === "true") return true;
+        if (token === "false") return false;
+        if (token === "null") return null;
+        return WHOLE_NUMBER_TOKEN.test(token) ? Number(token) : Number.NaN;
+      }
+    }
+  };
+  return readValue();
+}

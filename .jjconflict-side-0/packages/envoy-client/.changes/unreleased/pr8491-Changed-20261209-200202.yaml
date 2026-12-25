@@ -1,0 +1,5 @@
+kind: Changed
+body: The `dispatch` command sends a search that Dispatch answers `503 SEARCH_BUSY` once, with no wait and no second send. When `dispatch search`, or `dispatch api` reading a search route, fails with `SEARCH_BUSY` or `SEARCH_TIMEOUT`, it keeps the code and tells the agent not to run the search again or reword it, and to continue without its results, in place of the "try again" in Dispatch's refusal.
+time: 2026-12-09T20:02:02.359993718Z
+custom:
+    Issue: pr8491

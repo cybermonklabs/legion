@@ -1,0 +1,260 @@
+package daemon
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/admit"
+	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
+)
+
+func TestAnOpenIssueThatIsWorkingHasNoClaimStopped(t *testing.T) {
+	t.Parallel()
+	const (
+		root     = "LEGION-800"
+		forward  = "LEGION-801"
+		backward = "LEGION-802"
+		running  = "LEGION-803"
+		checking = "LEGION-804"
+	)
+	ctx := context.Background()
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+
+	rootIssue := record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: root,
+		Title: "root", Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "A", HandedOver: true}
+	parent := root
+	issues := []record.Issue{
+		rootIssue,
+		{Key: forward, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: root, Parent: &parent,
+			Title: "forward", Phase: phase.Admitted, Generation: 1, Status: "todo", Rank: "B"},
+		{Key: backward, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: root, Parent: &parent,
+			Title: "backward", Phase: phase.Admitted, Generation: 1, Status: "todo", Rank: "C"},
+		{Key: running, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: root, Parent: &parent,
+			Title: "running", Phase: phase.Admitted, Generation: 1, Status: "todo", Rank: "D"},
+		{Key: checking, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: root, Parent: &parent,
+			Title: "checking", Phase: phase.Done, Generation: 1, Status: "done", Rank: "E"},
+	}
+	for _, issue := range issues {
+		putOutboxIssue(t, pool, records, issue)
+	}
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := records.PutSlot(ctx, tx, record.Slot{Issue: root, Index: 0, AdmittedAt: time.Now()}); err != nil {
+			return err
+		}
+		for _, row := range []record.PhaseRow{
+			{Issue: forward, Role: claim.RolePlanner, Claim: mustClaimToken(t, forward, claim.RolePlanner)},
+			{Issue: backward, Role: claim.RoleImplementer, Claim: "backward-implementer"},
+		} {
+			if err := records.PutPhase(ctx, tx, row); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("seed open tree: %v", err)
+	}
+
+	trees := outboxTreeStore(t, pool, root)
+	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup.deps.StepStands = (&workflowRuntime{pool: pool, records: records}).stepStands
+	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
+	admission := admit.New(records, engine, 1, "LEGION", quietLogger())
+	runner := &outbox{
+		dispatchProject: "LEGION", pool: pool, records: records, supervisor: sup, trees: trees,
+		tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
+		githubAPI: newBranchGitHub(t, nil, branchExists).url,
+		dispatch:  &outboxDispatch{issue: dispatch.Issue{Key: root, Status: "in_progress", Labels: []string{"legion"}}},
+		notices:   &outboxPublisher{}, handlers: []intake.Handler{engine, admission}, log: quietLogger(), now: time.Now,
+		acts: outboxActs{
+			provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+				return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + root}, nil
+			},
+		},
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
+	}
+
+	claims := make(map[claim.Token]struct{})
+	launch := func(issue string, role claim.Role) claim.Token {
+		t.Helper()
+		session := "ses-" + string(role)
+		if issue != root {
+			session = "ses-" + issue + "-" + string(role)
+		}
+		token := mustClaimToken(t, issue, role)
+		launchedClaimAs(t, sup, root, issue, role, session, token)
+		claims[token] = struct{}{}
+		return token
+	}
+	architect := launch(root, claim.RoleArchitect)
+	for _, role := range []claim.Role{claim.RolePlanner, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer, claim.RoleMerger} {
+		launch(root, role)
+	}
+	tester := launch(running, claim.RoleTester)
+	implementer := launch(checking, claim.RoleImplementer)
+	for _, token := range []claim.Token{architect, tester, implementer} {
+		machine, ok := sup.Machine(token)
+		if !ok {
+			t.Fatalf("no machine for %s", token)
+		}
+		if err := trees.PutClaim(ctx, machine.Claim()); err != nil {
+			t.Fatalf("persist %s: %v", token, err)
+		}
+	}
+
+	working := func(token claim.Token, id string, p phase.Phase) {
+		t.Helper()
+		machine, _ := sup.Machine(token)
+		if err := machine.Handle(ctx, supervise.RequestDeliver{Claim: token, ID: id, Task: "Continue.", Phase: p, Generation: 1}); err != nil {
+			t.Fatalf("deliver %s: %v", token, err)
+		}
+		testwait.Returns(t, string(token)+"'s machine's decisions in flight to end", machine.Wait)
+		pending := machine.Claim().Pending
+		if pending == nil {
+			t.Fatalf("%s has no pending task", token)
+		}
+		if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: token, DeliveryID: pending.ID}); err != nil {
+			t.Fatalf("start %s turn: %v", token, err)
+		}
+	}
+
+	apply := func(id string, fact intake.Fact) {
+		t.Helper()
+		if result, err := intake.ApplyFact(ctx, pool, "test", id, fact, engine, admission); err != nil || result.Refusal != nil {
+			t.Fatalf("apply %s = %#v, %v", id, result, err)
+		}
+		settleOwedPasses(t, pool, engine, admission)
+	}
+	completes := func(id string, fact intake.HandoffComplete) {
+		t.Helper()
+		if result, err := complete(t, ctx, pool, id, fact, engine, admission); err != nil || result.Refusal != nil {
+			t.Fatalf("complete %s = %#v, %v", id, result, err)
+		}
+		settleOwedPasses(t, pool, engine, admission)
+	}
+	assertOpen := func(stage string) {
+		t.Helper()
+		if got := len(rt.CallsOf("Suspend")); got != 0 {
+			t.Fatalf("%s: runtime suspend calls = %d, want 0", stage, got)
+		}
+		for token := range claims {
+			machine, _ := sup.Machine(token)
+			got := machine.Claim()
+			byRule := got.SuspensionHeldBy.ByRule() || got.SuspensionHeldBy == supervise.SuspendedByReleased
+			if got.State == supervise.StateSuspended || got.SuspensionHeld && byRule {
+				t.Fatalf("%s: %s = %+v, want live without a suspension by any daemon rule", stage, token, got)
+			}
+		}
+		var stopping int
+		if err := pool.QueryRow(ctx, `select count(*) from outbox where issue = any($1)
+			and (kind in ('issue_suspend', 'issue_release') or (kind = 'supervise' and payload->>'op' in ('suspend', 'step_stop', 'release')))`,
+			[]string{root, forward, backward, running, checking}).Scan(&stopping); err != nil {
+			t.Fatalf("%s: count stopping rows: %v", stage, err)
+		}
+		if stopping != 0 {
+			t.Fatalf("%s: stopping rows = %d, want none for open issues that are working", stage, stopping)
+		}
+		var marked int
+		if err := pool.QueryRow(ctx, `select count(*) from issue_releases where issue = any($1)`,
+			[]string{root, forward, backward, running, checking}).Scan(&marked); err != nil {
+			t.Fatalf("%s: count release marks: %v", stage, err)
+		}
+		if marked != 0 {
+			t.Fatalf("%s: release marks = %d, want none: no pod of this tree is idle", stage, marked)
+		}
+	}
+
+	apply("ask", intake.DispatchAskOpened{Key: root, Ask: "ask-person", Kind: record.AskQuestion, AuthorSession: "ses-architect", Mark: record.EventMark{Seq: 10}})
+	apply("hand-back", intake.DispatchAskReply{Key: root, Ask: "ask-person", WaitingOn: "human", Actor: dispatch.Actor{Kind: "session", ID: "ses-architect"}, Mark: record.EventMark{Seq: 11}})
+	apply("awaiting-tick", intake.ControllerTick{})
+	var rootAfterWait *record.Issue
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		rootAfterWait, err = records.Issue(ctx, tx, root)
+		return err
+	}); err != nil || rootAfterWait == nil || !rootAfterWait.AwaitingPerson() {
+		t.Fatalf("root after hand-back = %#v, %v; want awaiting_person", rootAfterWait, err)
+	}
+	assertOpen("awaiting person")
+	apply("answer", intake.DispatchAskClosed{Key: root, Ask: "ask-person", Kind: record.AskQuestion, State: "answered", Actor: dispatch.Actor{Kind: "user", ID: "person"}, Mark: record.EventMark{Seq: 12}})
+	apply("answer-tick", intake.ControllerTick{})
+	assertOpen("answer and re-admission")
+	forwardIssue := issues[1]
+	forwardIssue.Phase, forwardIssue.Status = phase.Planning, "in_progress"
+	putOutboxIssue(t, pool, records, forwardIssue)
+	backwardIssue := issues[2]
+	backwardIssue.Phase, backwardIssue.Status = phase.Retro, "retro"
+	putOutboxIssue(t, pool, records, backwardIssue)
+	runningIssue := issues[3]
+	runningIssue.Phase, runningIssue.Status = phase.Testing, "testing"
+	putOutboxIssue(t, pool, records, runningIssue)
+	working(tester, "running-task", phase.Testing)
+	working(implementer, "check-task", "")
+	check := openCheck(issues[4], "merged")
+	check.Generation, check.OpenedGeneration = issues[4].Generation, issues[4].Generation
+	putProductionCheck(t, pool, records, check)
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := records.PutMergeSnapshot(ctx, tx, checking, record.Merge{Number: check.Number, Head: "head-42", SHA: check.MergeSHA,
+			Base: "main", Repo: check.Repo, MergedAt: time.Now().Add(-time.Hour)})
+		return err
+	}); err != nil {
+		t.Fatalf("record the merge of %s: %v", checking, err)
+	}
+
+	completes("forward", intake.HandoffComplete{Issue: forward, Role: claim.RolePlanner, Claim: mustClaimToken(t, forward, claim.RolePlanner), Generation: 1, Summary: "planned", HandoffRecord: "forward-plan", HandoffVersion: 1})
+	apply("backward", intake.BackwardMove{Issue: backward, Requester: claim.RoleImplementer, To: phase.Implementing, Reason: "rework"})
+	assertOpen("ordinary forward and backward transitions")
+
+	apply("running-reentry", intake.DispatchIssue{Key: running, ResolvedRepo: "acme/widgets", Seq: 20, Type: "issue.updated", Status: "todo", Title: "running", Parent: root, Rank: "D"})
+	apply("check-reentry", intake.DispatchIssue{Key: checking, ResolvedRepo: "acme/widgets", Seq: 21, Type: "issue.updated", Status: "todo", Title: "checking", Parent: root, Rank: "E"})
+	if got := readProductionCheck(t, pool, records, checking); got.Open() || got.Outcome != record.CheckNotRun {
+		t.Fatalf("production check after the merged child's request = %+v, want closed not_run", got)
+	}
+	assertOpen("child re-entry")
+
+	apply("boot", intake.DaemonBooted{Boot: 1})
+	apply("reconcile-tick", intake.ControllerTick{})
+	for range 32 {
+		if err := runner.RunOnce(ctx); err != nil {
+			t.Fatalf("drain outbox: %v", err)
+		}
+	}
+	assertOpen("boot, tick, and outbox drain")
+
+	if _, err := pool.Exec(ctx, `insert into listener_reports (project, ready_at) values ($1, $2)
+		on conflict (project) do update set ready_at = excluded.ready_at`, "legion", time.Now().UTC()); err != nil {
+		t.Fatalf("seed the listener's report: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `update claims set plugin_contract = $1, activity_at = now(),
+		activity_background = false, activity_kinds = '', activity_next_reminder_at = null`, api.DaemonAPIVersion()); err != nil {
+		t.Fatalf("report what the pods are doing: %v", err)
+	}
+	idle := &workflowRuntime{pool: pool, projectID: "legion", log: quietLogger(), idleStore: trees,
+		idleRuntime: &releaseRuntime{Runtime: fake.NewRuntime(), image: runtime.PodImageConfigured}, idlePeriod: time.Minute}
+	if !idle.listenerLive(ctx) {
+		t.Fatal("the listener's report is not live, so the tick below would decide no pod at all")
+	}
+	pods, podsErr := trees.IdlePods(ctx, "legion")
+	if podsErr != nil || len(pods) == 0 {
+		t.Fatalf("the pods the tick decides = %v, %v; want this tree's live claims", pods, podsErr)
+	}
+	idle.releaseIdlePods(ctx)
+	assertOpen("a pass of the idle tick over working pods")
+}

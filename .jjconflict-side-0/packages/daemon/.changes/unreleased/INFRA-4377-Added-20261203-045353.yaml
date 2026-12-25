@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  An issue pod has a slot for each agent name of the issue's plan in force that no role has, beside
+  the slots of the runtime's roles, each slot running the one agent named for it.
+  A plan agent's slot is built with its own launcher token, Secret, private, state and gh volumes,
+  and holds the App of the agent's first step until a claim of the agent has run in it.
+  Each agent runs in the slot of its own name, so two agents of one role run at one time, each with
+  its own state home and address record, and neither start ends the other's process.
+  The gh refresher passes over the slot of a plan agent while no stored claim runs in it, and a
+  launch whose plan cannot be read builds the slots of its roles and its own claim.
+time: 2026-12-03T04:53:53Z
+custom:
+    Issue: INFRA-4377

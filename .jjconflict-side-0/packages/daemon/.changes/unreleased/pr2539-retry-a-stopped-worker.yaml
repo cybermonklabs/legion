@@ -1,0 +1,15 @@
+kind: Added
+body: |-
+  `legion claims retry` now reaches a phase worker an operator stopped, not only one that failed,
+  and it retries such a worker at the step its task stands at now: the worker is given that
+  step's task again, where before a worker started outside its phase sat with nothing to do.
+  An operator's stop of a worker is not an owner's stop of a task (`stop_task`): no retry restarts
+  a task its owner stopped. On an issue whose owner stopped its task, the workflow refuses the step
+  that stop ended, with the stop's reason. A plain retry of that role answers HTTP 409 with that
+  reason; a `--fresh-session` retry that has already left the claim's session behind answers 200,
+  with the refusal in `phaseNotRestarted`. A later version of the plan that changes the task starts
+  it again, and so does a person's move of the root issue to todo, for the root's own stopped tasks
+  only, not a child's.
+  With `--fresh-session` the retry starts the claim in a new session, so the agent it spawns is a
+  new one — what a session the provider refuses needs, and what until now took an edit of the
+  claims store with the daemon stopped.

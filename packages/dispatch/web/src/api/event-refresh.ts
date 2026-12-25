@@ -478,8 +478,15 @@ function readsHoldingDocument(id: string): RefreshTarget[] {
     {
       queryKey: ["issue"],
       when: (data, query) => {
-        if (query.queryKey.length !== 3 || query.queryKey[2] !== "references") {
+        if (query.queryKey[2] !== "references") {
           return false;
+        }
+        if (
+          query.queryKey[3] === "out" ||
+          query.queryKey[3] === "in" ||
+          field(data, "references_count") !== undefined
+        ) {
+          return true;
         }
         const answer = data as IssueReferencesAnswer | undefined;
         return (
@@ -497,7 +504,7 @@ const RESTORED_GRAPH_READS: readonly RefreshTarget[] = [
   { queryKey: ["references", "to"] },
   {
     queryKey: ["issue"],
-    when: (_data, query) => query.queryKey.length === 3 && query.queryKey[2] === "references",
+    when: (_data, query) => query.queryKey[2] === "references",
   },
 ];
 
@@ -959,6 +966,7 @@ export const QUESTION_MAP_RULES: Record<
   "comment.edited": "none",
   "comment.reopened": "none",
   "comment.resolved": "none",
+  "controller.feed": "none",
   "decision.kept": "none",
   "deploy.recorded": "none",
   "deploy.written": "none",
@@ -1296,6 +1304,9 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   if (event.type === "project.controller_changed") {
     return [];
   }
+  if (event.type === "controller.feed") {
+    return [];
+  }
   if (event.type === "deploy.written") {
     return [];
   }
@@ -1357,7 +1368,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     targets.push(inboxThreadRowsOf(key));
   }
   if (changesReferenceGraph(event)) {
-    targets.push({ exact: true, queryKey: ["issue", key, "references"] });
+    targets.push({ queryKey: ["issue", key, "references"] });
   }
   if (changesCollaborators(event)) {
     targets.push({ exact: true, queryKey: ["issue", key, "collaborators"] });
@@ -1433,10 +1444,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
       referencePanel(issueReference)
     );
     if (event.type === "artifact.removed" || event.type === "artifact.restored") {
-      targets.push(
-        { exact: true, queryKey: ["issue", key, "references"] },
-        ...readsHoldingDocument(id)
-      );
+      targets.push({ queryKey: ["issue", key, "references"] }, ...readsHoldingDocument(id));
       if (slug !== undefined) {
         targets.push(documentAddressReads(buildDispatchReference({ key, kind: "artifact", slug })));
       }
@@ -1634,7 +1642,7 @@ function changedReferenceTargets(event: DispatchEvent): RefreshTarget[] {
       targets.push(
         { exact: true, queryKey: ["issue", target.id] },
         { exact: true, queryKey: ["issue", target.id, "full"] },
-        { exact: true, queryKey: ["issue", target.id, "references"] },
+        { queryKey: ["issue", target.id, "references"] },
         referencePanel(buildDispatchReference({ key: target.id, kind: "issue" }))
       );
       continue;

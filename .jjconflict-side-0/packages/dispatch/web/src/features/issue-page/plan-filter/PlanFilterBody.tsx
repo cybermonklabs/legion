@@ -1,0 +1,637 @@
+import { Button } from "@legion/design/ui";
+import { useQueries } from "@tanstack/react-query";
+import {
+  type ComponentProps,
+  type ReactNode,
+  type RefObject,
+  useCallback,
+  useContext,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { Link, useNavigate } from "react-router-dom";
+
+import { roleDocument } from "../../../api/issue-cache";
+import { artifactBlocksQuery } from "../../../api/queries";
+import type { ArtifactBlock, IssueDetails, IssueSteps } from "../../../api/types";
+import { pageHairBorder, textMutedOnCanvas } from "../../../theme/classes";
+import { pageMutedText } from "../../../theme/shell-classes";
+import {
+  type KnownReferences,
+  namesBlockByLine,
+  PublishedReferenceNames,
+  type PublishedReferences,
+  useKnownReferences,
+} from "../../refs/reference-names";
+import { parseNodeReference, referenceHref } from "../../refs/routes";
+import { conversationPath } from "../decisions-filter/decisions-parts";
+import { chipName } from "../first-line";
+import { useSetFocusedNode } from "../focused-node";
+import { focusedNodeOf, IssueTree, landOnRow } from "../IssueTree";
+import { heldBy, type NodeChip, type NodeFact, type TreeNode } from "../issue-tree";
+import { lineOrKindWord, useNodeLine } from "../node-line";
+import type { OutlineReads } from "../outline-reads";
+import { authorText, pageChrome } from "../page-structure";
+import { CONTROL_LABELS, PLAN_WORDS, PRESET_NAMES, STATE_LINES } from "../page-words";
+import { FailedLineLeaves, FailedReadLine } from "../slots/failed-read-line";
+import type { FailedRead } from "../tree-read-state";
+import { GanttChart, type GanttChartProps } from "./GanttChart";
+import { useMinute } from "./gantt-clock";
+import { DEFAULT_TASK, estimateWords, planTaskRows } from "./gantt-rows";
+import {
+  type GanttEntry,
+  type GanttRow,
+  neededIds,
+  needsChip,
+  planChart,
+  planOrder,
+  taskDocumentIds,
+  writtenOrder,
+} from "./plan-order";
+
+/** The three reads the Plan view is drawn from (`slots/view-plan.tsx`): the plan document's
+ *  blocks, which are its tasks and their estimates, the spec's blocks, which are the statements a
+ *  task serves, and the issue's steps read, the runs Legion recorded, which the chart's actual
+ *  bars come from. */
+export type PlanRead = "plan" | "statements" | "steps";
+
+export type PlanFailedRead = Pick<FailedRead, "failure" | "retry" | "retrying"> & {
+  readonly read: PlanRead;
+};
+
+export type PlanReads =
+  | { readonly state: "waiting" }
+  | { readonly state: "answered" }
+  | {
+      readonly state: "failed";
+      readonly failed: readonly PlanFailedRead[];
+      /** Whether the plan's and the spec's blocks reads hold their answers, so the rows are drawn
+       *  under the failed lines: only the steps read stands failed, which hides no row. */
+      readonly held: boolean;
+      readonly out: boolean;
+    };
+
+export function PlanFilterBody({
+  due,
+  emptyLine,
+  filtered,
+  issue,
+  namesLine,
+  plan,
+  published,
+  reads,
+  root,
+  stepsRead,
+  ...tree
+}: ComponentProps<typeof IssueTree> & {
+  /** The issue's due date, `YYYY-MM-DD`: the chart marks the end of that day in the
+   *  reader's zone, and nothing where none is given. */
+  due?: string | undefined;
+  /** Whether a words filter is on, under which the chart draws the view's tasks alone and no row
+   *  that no task stands behind. */
+  filtered: boolean;
+  /** The issue's read, as the slot is handed it: its close, and which of its documents is its
+   *  plan (`planTaskRows`). */
+  issue: IssueDetails;
+  namesLine: OutlineReads["names"];
+  plan: readonly TreeNode[];
+  published: PublishedReferences;
+  reads: PlanReads;
+  /** The issue's steps read, where it holds an answer. */
+  stepsRead: IssueSteps | undefined;
+}): ReactNode {
+  const [steps, setSteps] = useState(false);
+  const { artifacts } = tree;
+  // The whole plan's tasks by id, each as the plan hands it over first.
+  const tasks = useMemo(() => {
+    const held = new Map<string, TreeNode>();
+    for (const node of plan) if (!held.has(node.id)) held.set(node.id, node);
+    return held;
+  }, [plan]);
+  // The documents the plan's tasks are blocks of, and each one's blocks in the order it is
+  // gives them. The plan document's blocks also give each task its estimate (`planTaskRows`).
+  const documentIds = useMemo(() => taskDocumentIds(plan, artifacts), [artifacts, plan]);
+  const written = useQueries({
+    combine: blocksOf,
+    queries: documentIds.map((id) => ({ ...artifactBlocksQuery(id), enabled: false })),
+  });
+  const planId = roleDocument(issue, "plan")?.id;
+  // The chart's rows and their order, from every task of the plan, so a words filter changes no
+  // row's times or place.
+  const entries = useMemo(() => {
+    const held = new Map<string, readonly string[]>();
+    for (const [rank, id] of documentIds.entries()) {
+      const blocks = written[rank];
+      if (blocks !== undefined)
+        held.set(
+          id,
+          blocks.map((block) => block.id)
+        );
+    }
+    return planOrder(
+      planTaskRows({
+        blocks: planId === undefined ? undefined : written[documentIds.indexOf(planId)],
+        issue,
+        steps: stepsRead,
+        tasks: writtenOrder(plan, artifacts, held),
+      })
+    );
+  }, [artifacts, documentIds, issue, plan, planId, stepsRead, written]);
+  // How many ticks the chart's axis column allows, as the chart says (`onAxisTicks`), and the
+  // reader's zone, which the chart is drawn in (`PlanChart`).
+  const [axisTicks, setAxisTicks] = useState<number | undefined>(undefined);
+  const timeZone = useMemo(() => new Intl.DateTimeFormat().resolvedOptions().timeZone, []);
+  // The view's tasks by id, each as the view gives it and once, as the order holds it: the rows
+  // drawn are those holding one of them, and none until the reads have answered, or until only
+  // the steps read stands failed (`slots/view-plan.tsx`).
+  const drawsRows = reads.state === "answered" || (reads.state === "failed" && reads.held);
+  const inView = useMemo(() => {
+    const held = new Map<string, TreeNode>();
+    if (!drawsRows) return held;
+    for (const node of root.children) if (!held.has(node.id)) held.set(node.id, node);
+    return held;
+  }, [drawsRows, root]);
+  // Whether the chart draws the row of `key`: a task's where the view holds it, and a row that
+  // no task stands behind while no words filter is on.
+  const draws = useCallback(
+    (key: string) => (tasks.has(key) ? inView.has(key) : drawsRows && !filtered),
+    [drawsRows, filtered, inView, tasks]
+  );
+  const cycles = useMemo(
+    () =>
+      entries.flatMap((entry) =>
+        entry.kind === "cycle" && entry.rows.some((row) => inView.has(row.key))
+          ? [entry.rows.flatMap((row) => tasks.get(row.key) ?? [])]
+          : []
+      ),
+    [entries, inView, tasks]
+  );
+  const ordered = useMemo(() => {
+    const rows = entries
+      .flatMap((entry) => (entry.kind === "row" ? [entry.row] : entry.rows))
+      .flatMap((row) => {
+        const node = inView.get(row.key);
+        return node === undefined
+          ? []
+          : [{ ...node, facts: [...node.facts, estimateFact(row.estimate)] }];
+      });
+    return { ...root, children: rows, held: heldBy(rows) };
+  }, [entries, inView, root]);
+  const revealed = tree.reveal?.at(-1)?.id;
+  const [taken, setTaken] = useState<string | undefined>(undefined);
+  const landing = revealed !== undefined && revealed !== taken;
+  const show = (next: boolean): void => {
+    setTaken(revealed);
+    setSteps(next);
+  };
+  // A view with no row to draw - none in the view, or the reads not yet answered - draws no
+  // slot hands on (`emptyLine`) once the reads have answered. A view with no task but a row of
+  // Legion's run draws the switch and that row. The chart draws one line for each entry, in their
+  // order, holding the entry's own rows (`planChart`), so the entries say which rows it draws.
+  const empty = !entries.some((entry) =>
+    entry.kind === "row" ? draws(entry.row.key) : entry.rows.some((row) => draws(row.key))
+  );
+  const unreadable = reads.state === "failed" ? reads.failed : [];
+  const failedLines = [
+    ...unreadable.map(({ failure, read, retry, retrying }) => ({
+      failure,
+      key: read,
+      message: UNREADABLE_LINES[read],
+      retry,
+      retrying,
+    })),
+    ...namesLine,
+  ];
+  const saysEmpty = empty && drawsRows && emptyLine !== undefined;
+  const emptyLineId = useId();
+  const leaves = useContext(FailedLineLeaves);
+  const treeBox = useCallback(
+    (element: HTMLDivElement | null) =>
+      element === null
+        ? undefined
+        : () => {
+            if (element.contains(document.activeElement)) leaves?.();
+          },
+    [leaves]
+  );
+
+  // The chart's handlers, the issue page's, as the outline's are. The focus on a task's row puts
+  // its task in Details by the outline's own facts of it (`focusedNodeOf`: who wrote it, the item
+  // it is, its address, its state, its first line as its title, its kind), so a step's facts in
+  // Details are the same in the chart and under "Steps"; a row that no task stands behind puts the
+  // issue's own facts back. Enter on a task's row goes to it in the conversation, where it is
+  // edited, and on any other row nowhere.
+  const navigate = useNavigate();
+  const setFocusedNode = useSetFocusedNode();
+  const focusRow = (key: string): void => {
+    const task = tasks.get(key);
+    setFocusedNode(task === undefined ? undefined : focusedNodeOf(task));
+  };
+  const enterRow = (key: string): void => {
+    const task = tasks.get(key);
+    const path = task === undefined ? undefined : conversationPath(task);
+    if (path !== undefined) navigate(path);
+  };
+  // A task's row carries its node's marks, so the page's `[data-node-row]` readers (`t p`,
+  // Details) reach it as any row, and a row that no task stands behind its key.
+  const rowMarks = (key: string): Readonly<Record<string, string>> => {
+    const task = tasks.get(key);
+    return {
+      "data-node-id": key,
+      "data-node-row": "",
+      ...(task === undefined ? {} : { "data-node-type": task.type }),
+    };
+  };
+  // Each row's words: a task's own line; Legion's run in the page's words, and any other Legion
+  // task by its id.
+  const label = (row: GanttRow): ReactNode => {
+    const task = tasks.get(row.key);
+    if (task !== undefined) return <TaskLine task={task} />;
+    return <span {...(row.key === DEFAULT_TASK ? pageChrome : authorText)}>{row.label}</span>;
+  };
+
+  const drawnBody = (
+    <div
+      className="mt-3 mb-[120px] flex w-full min-w-0 flex-col max-[761px]:mt-0"
+      data-plan-body=""
+    >
+      {}
+      {failedLines.map((line) => (
+        <div className="mb-2.5" data-plan-unreadable={line.key} key={line.key}>
+          <FailedReadLine
+            failure={line.failure}
+            message={line.message}
+            onRetry={line.retry}
+            retrying={line.retrying}
+          />
+        </div>
+      ))}
+      {/* The one control: the chart of time, or the ordered steps. A plan with no row has
+          nothing to switch between. The box is 22 px under the view row, and 10 px at 760 px
+          and below, as the prototype's `.plan` is: the issue's column already stands 10 px
+          under the row (`pt-2.5` of `[data-testid="issue-column"]`), so the box adds 12 px, and
+          nothing at 760 px and below. The 120 px above the page's foot are the box's, so the
+          steps keep them as the chart does. */}
+      {empty ? null : (
+        // biome-ignore lint/a11y/useSemanticElements: two toggles of one control; a fieldset would draw a frame the picture has none of.
+        <div
+          aria-label={PRESET_NAMES.plan}
+          className="mb-2.5 flex min-w-0 flex-wrap gap-1.5"
+          data-plan-switch=""
+          role="group"
+        >
+          <Button
+            aria-pressed={!steps}
+            data-plan-view="chart"
+            onClick={() => show(false)}
+            variant={steps ? "secondary" : "primary"}
+          >
+            {PLAN_WORDS.chart}
+          </Button>
+          <Button
+            aria-pressed={steps}
+            data-plan-view="steps"
+            onClick={() => show(true)}
+            variant={steps ? "primary" : "secondary"}
+          >
+            {PLAN_WORDS.steps}
+          </Button>
+        </div>
+      )}
+      {empty ? (
+        <div className="mb-3 flex min-w-0 flex-col" ref={treeBox}>
+          <div
+            aria-busy={reads.state === "waiting" || (reads.state === "failed" && reads.out)}
+            aria-describedby={saysEmpty ? emptyLineId : undefined}
+            aria-label={CONTROL_LABELS.tree}
+            className="flex min-w-0 flex-col"
+            role="tree"
+            tabIndex={-1}
+          />
+          {saysEmpty ? (
+            <p className={`py-1 text-sm ${textMutedOnCanvas}`} id={emptyLineId} {...pageChrome}>
+              {emptyLine}
+            </p>
+          ) : null}
+        </div>
+      ) : steps ? (
+        <>
+          {cycles.map((cycle) => (
+            <CycleLine key={cycle.map((one) => one.id).join(" ")} tasks={cycle} />
+          ))}
+          {}
+          <IssueTree
+            {...tree}
+            focusReveal={tree.focusReveal && landing}
+            published={published}
+            root={ordered}
+          />
+        </>
+      ) : (
+        <PlanChart
+          {...(tree.addressActs === undefined ? {} : { addressActs: tree.addressActs })}
+          axisTicks={axisTicks}
+          draws={draws}
+          due={due}
+          entries={entries}
+          heading={PLAN_WORDS.steps}
+          holdsEscape={tree.holdsEscape}
+          land={landing ? revealed : undefined}
+          onAxisTicks={setAxisTicks}
+          onEnterRow={enterRow}
+          onFocusRow={focusRow}
+          onLanded={setTaken}
+          renderCycle={(rows) => (
+            <CycleLine inChart tasks={rows.flatMap((row) => tasks.get(row.key) ?? [])} />
+          )}
+          renderFacts={(row) => {
+            const task = tasks.get(row.key);
+            return task === undefined ? (
+              <EstimateWords minutes={row.estimate} />
+            ) : (
+              <TaskFacts row={row} task={task} tasks={tasks} />
+            );
+          }}
+          renderLabel={label}
+          reveal={revealed}
+          rowMarks={rowMarks}
+          third={{
+            heading: PLAN_WORDS.serves,
+            render: (row) => {
+              const task = tasks.get(row.key);
+              return task === undefined ? null : (
+                <TaskServes readings={published.readings} task={task} />
+              );
+            },
+          }}
+          timeZone={timeZone}
+        />
+      )}
+    </div>
+  );
+  return <PublishedReferenceNames published={published}>{drawnBody}</PublishedReferenceNames>;
+}
+
+/**
+ * The Plan view's chart (`GanttChart`) of `entries` at now, taken each minute (`useMinute`), in
+ * the reader's zone, with as many ticks as its axis column allows: `axisTicks`, and 12 until the
+ * chart says and where it draws no axis column. The body draws it only where it draws the chart,
+ * so the minute's timer and its render reach the chart alone, and not the body under Steps,
+ * while its reads are out, or on an empty view.
+ *
+ * An address that names a task puts the focus on its row, a cycle's included, and holds the row
+ * on screen until the reader acts, by the outline's own landing (`IssueTree.tsx`'s `landOnRow`):
+ * the rows around it are still arriving and push it down the page. The hold is the chart's, and
+ * ends as it leaves the page. The landing takes the following's acts (`addressActs`), including
+ * the frame before focus; see the module doc of `components/focus-place.ts`.
+ */
+function PlanChart({
+  addressActs,
+  axisTicks,
+  due,
+  entries,
+  onLanded,
+  ...chart
+}: Omit<GanttChartProps, "layout" | "onLand"> & {
+  readonly addressActs?: RefObject<AbortController | undefined>;
+  /** How many ticks the chart's axis column allows, where the chart has said. */
+  readonly axisTicks: number | undefined;
+  /** The issue's due date, `YYYY-MM-DD`, where it has one. */
+  readonly due: string | undefined;
+  /** The chart's rows in their order (`planOrder`). */
+  readonly entries: readonly GanttEntry[];
+  readonly onLanded: (key: string) => void;
+}): ReactNode {
+  const now = useMinute();
+  const { timeZone } = chart;
+  const layout = useMemo(
+    () => planChart(entries, { due, now, ticks: axisTicks ?? 12, timeZone }),
+    [axisTicks, due, entries, now, timeZone]
+  );
+  const landingHold = useRef<AbortController | undefined>(undefined);
+  useEffect(() => () => landingHold.current?.abort(), []);
+  const land = useCallback(
+    (row: HTMLElement, key: string) => {
+      onLanded(key);
+      landOnRow(row, landingHold, undefined, addressActs?.current?.signal);
+    },
+    [addressActs, onLanded]
+  );
+  return <GanttChart {...chart} layout={layout} onLand={land} />;
+}
+
+const UNREADABLE_LINES: Readonly<Record<PlanRead, string>> = {
+  plan: STATE_LINES.plan_unreadable,
+  statements: STATE_LINES.spec_unreadable,
+  steps: STATE_LINES.steps_unreadable,
+};
+
+/** Each document's blocks in the order they are written, or undefined while its read is out. It
+ *  is one function for every render, so the reads' answer is one value until a read changes
+ *  (`useQueries`' `combine`). */
+function blocksOf(
+  answers: readonly { readonly data?: readonly ArtifactBlock[] | undefined }[]
+): readonly (readonly ArtifactBlock[] | undefined)[] {
+  return answers.map((answer) => answer.data);
+}
+
+/** An estimate as the chart's facts draw it (`estimateWords`): "No estimate" is the page's own
+ *  words, and an estimate's minutes and hours are a value (`authorText`), as a fact's value is
+ *  (`NodeFacts.tsx`). */
+function EstimateWords({ minutes }: { minutes: number | undefined }): ReactNode {
+  return minutes === undefined ? (
+    <span {...pageChrome}>{PLAN_WORDS.no_estimate}</span>
+  ) : (
+    <span {...authorText}>{estimateWords(minutes)}</span>
+  );
+}
+
+/** The estimate a step's row draws in its body under Steps, which the chart draws in the row's
+ *  facts: its size in words (`estimateWords`), or "No estimate" where it holds none. */
+function estimateFact(minutes: number | undefined): NodeFact {
+  return minutes === undefined
+    ? { draw: "word", name: "size", value: PLAN_WORDS.no_estimate }
+    : { draw: "text", name: "size", value: estimateWords(minutes) };
+}
+
+function CycleLine({
+  inChart = false,
+  tasks,
+}: {
+  inChart?: boolean;
+  tasks: readonly TreeNode[];
+}): ReactNode {
+  return (
+    <p
+      className={`mb-2.5 flex min-w-0 flex-wrap items-baseline gap-x-2 text-sm leading-5 ${pageMutedText}`}
+      data-plan-cycle=""
+    >
+      <span {...pageChrome}>{PLAN_WORDS.cycle}</span>
+      {tasks.map((task) => (
+        <TaskLink inChart={inChart} key={task.id} task={task} />
+      ))}
+    </p>
+  );
+}
+
+function useTaskLine(task: TreeNode): {
+  readonly marks: Readonly<Record<string, string>>;
+  readonly reads: ReactNode;
+  readonly words: string;
+} {
+  const { line, reads } = useNodeLine(task, { surface: "plan-task-line" });
+  return {
+    marks: line === "" ? pageChrome : authorText,
+    reads,
+    words: lineOrKindWord(line, task.type),
+  };
+}
+
+/** A task's line (`useTaskLine`) in the marks that say whose words it is: the label of its row
+ *  in the chart, and the row a row that waits on it names. */
+function TaskLine({ task }: { task: TreeNode }): ReactNode {
+  const line = useTaskLine(task);
+  return (
+    <span {...line.marks}>
+      {line.reads}
+      {line.words}
+    </span>
+  );
+}
+
+function chipLine(
+  chip: Pick<NodeChip, "reading" | "ref"> | undefined,
+  { lines, names }: KnownReferences
+): string {
+  if (chip?.reading === undefined) return "";
+  const route = parseNodeReference(chip.ref);
+  const name = namesBlockByLine(route, chip.reading) ? lines.get(chip.ref) : names.get(chip.ref);
+  return name === undefined ? "" : chipName(route, name);
+}
+
+function TaskLink({ inChart, task }: { inChart: boolean; task: TreeNode }): ReactNode {
+  const route = task.reference === undefined ? undefined : parseNodeReference(task.reference);
+  const href = route === undefined ? undefined : referenceHref(route);
+  const line = useTaskLine(task);
+  return href === undefined ? (
+    <span className="min-w-0 break-words" {...line.marks}>
+      {line.reads}
+      {line.words}
+    </span>
+  ) : (
+    <Link
+      className={`dispatch-inline-link min-w-0 break-words underline decoration-page-hair underline-offset-[3px] ${pageMutedText}`}
+      {...(inChart ? { tabIndex: -1 } : {})}
+      to={href}
+      {...line.marks}
+    >
+      {line.reads}
+      {line.words}
+    </Link>
+  );
+}
+
+/**
+ * A task's facts in the chart: its estimate in words, or "No estimate" (`EstimateWords`), and what
+ * it needs, each by the task's own `needs` chip for it (`needsChip`), as the tree names it and the
+ * steps' row draws it, in the needed task's marks: the author's words, or the page's own where
+ * that task holds none, since the tree names it then by its kind's word. A chip the tree has not
+ * named, or names by no words, names no task, so the row draws no need for it, names none from
+ * the needed task's own node, and draws "· needs" only before a need it draws. The arrows are the
+ * chart's, and join two drawn rows whatever the names.
+ */
+function TaskFacts({
+  row,
+  task,
+  tasks,
+}: {
+  row: GanttRow;
+  task: TreeNode;
+  tasks: ReadonlyMap<string, TreeNode>;
+}): ReactNode {
+  const known = useKnownReferences();
+  const needs = neededIds(task).flatMap((id) => {
+    const needed = tasks.get(id);
+    if (needed === undefined) return [];
+    const words = chipLine(needsChip(task, needed), known);
+    const marks =
+      needed.reference !== undefined && known.lines.has(needed.reference) ? authorText : pageChrome;
+    return words === "" ? [] : [{ marks, needed, words }];
+  });
+  return (
+    <>
+      <EstimateWords minutes={row.estimate} />
+      {needs.length === 0 ? null : (
+        <>
+          <span {...pageChrome}>· {PLAN_WORDS.needs}</span>
+          {needs.map(({ marks, needed, words }) => (
+            <span data-plan-need={needed.id} key={needed.id} {...marks}>
+              {words}
+            </span>
+          ))}
+        </>
+      )}
+    </>
+  );
+}
+
+function TaskServes({
+  readings,
+  task,
+}: {
+  readings: PublishedReferences["readings"];
+  task: TreeNode;
+}): ReactNode {
+  const known = useKnownReferences();
+  const keyed = new Map<string, number>();
+  const parent = task.parentLine;
+  const serves = [
+    ...(parent?.type !== "requirement" || parent.reference === undefined
+      ? []
+      : [{ reading: readings.get(parent.reference), ref: parent.reference }]),
+    ...task.alsoUnder,
+  ]
+    .flatMap((chip) => {
+      const line = chipLine(chip, known);
+      return line === ""
+        ? []
+        : [{ line, reference: chip.ref, route: parseNodeReference(chip.ref) }];
+    })
+    .map((one) => {
+      const base = `ref:${one.reference}`;
+      const before = keyed.get(base) ?? 0;
+      keyed.set(base, before + 1);
+      return { ...one, key: before === 0 ? base : `${before} ${base}` };
+    });
+  return serves.map((one) => {
+    const href = one.route === undefined ? undefined : referenceHref(one.route);
+    // The chip is a box of its own, `data-plan-serve` for either kind, which draws its border and
+    // padding and wraps a long first word inside the column rather than run past it. A linked
+    // chip's link inside it draws none: below 1280 px a `dispatch-inline-link` takes 6 px of
+    // padding above and below (`styles.css`), which an inline link inside the box's 18 px line
+    // takes without growing the box. The chip draws a border and padding around its link, so the
+    // link is stretched over the whole box, its border included (the link's `::after`, laid over
+    // the box it is `relative` to): a press anywhere on the chip opens the statement, where a
+    // press on its edge would land on the row and give the row the focus.
+    const look = `min-w-0 rounded-[5px] border px-1.5 text-xs leading-[18px] font-semibold text-page-statement [overflow-wrap:anywhere] ${pageHairBorder}`;
+    return href === undefined ? (
+      <span className={look} data-plan-serve="" key={one.key} {...authorText}>
+        {one.line}
+      </span>
+    ) : (
+      <span className={`relative ${look}`} data-plan-serve="" key={one.key}>
+        <Link
+          className="dispatch-inline-link after:absolute after:-inset-px after:content-['']"
+          tabIndex={-1}
+          to={href}
+          {...authorText}
+        >
+          {one.line}
+        </Link>
+      </span>
+    );
+  });
+}

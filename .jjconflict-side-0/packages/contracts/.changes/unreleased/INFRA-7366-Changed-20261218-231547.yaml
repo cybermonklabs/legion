@@ -1,0 +1,23 @@
+kind: Changed
+body: |-
+  The generated Dispatch API types gain the display tree that a read answers beside a stored text
+  for a caller that sends `Dispatch-Trees: 1`: `question_tree` on `OpenAsk` and on
+  `SessionAnswerAsk`, `text_tree` on `ItemBlock` and on `SessionAnswer`, `selected_trees` beside
+  the labels an answer chose on `SessionAnswer` and on `TextAsk`, `answer_tree` on `TextAsk`,
+  `body_tree` on `PostHistoryEntry` and on `PostCorrectionV2`, `value_tree` on `PriorityAct`,
+  `first_line_tree` on `MyReplyReply`, `reason_tree` on `MyReviewRow`, `excerpt_tree` on
+  `ReferencedBy` and on `ArtifactReferenceV2`, `snippet_tree` on `WriteSuggestion`, and
+  `components_reason_tree` on `IssueSummary`. Each is optional, since the route writes it only
+  under that header.
+
+  Some members now name the shape with trees of what they named before, and keep their own names:
+  `ApprovalGateLine.approval` is `ArtifactApprovalWithTrees`; `SearchAsk.resolution` and
+  `DecisionEntry.resolution` are `AskResolutionWithTrees`; `DecisionEntry.options` are
+  `AskOptionWithTrees`. An ask read's `rewrite` and the answer of
+  `POST /api/v1/asks/{id}/rewrites` (`AskRewriteAnswer`) are the new `TextRewriteWithTrees`, whose
+  `original` is the new `TextWordingWithTrees`: the original question has `body_tree`, and its
+  options have `label_tree` and `description_tree`. The tree-free `Ask` keeps the raw
+  `TextRewrite`. Event payloads keep their shapes.
+time: 2026-12-18T23:15:47Z
+custom:
+    Issue: INFRA-7366

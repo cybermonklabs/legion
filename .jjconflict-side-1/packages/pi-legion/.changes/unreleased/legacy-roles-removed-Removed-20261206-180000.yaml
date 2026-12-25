@@ -1,0 +1,3 @@
+kind: Removed
+body: 'The tarball no longer ships the legacy Legion skills (`legion-architect`, `legion-controller`, `legion-oracle`, `legion-worker`, `simplify-settled-diff`) or the legacy-only task agents `oracle` and `plan-gap-analyst`; it ships the skills the role skill table names. A launch no longer adds names to `task.disabledAgents`, since no hidden agent is left to disable.'
+time: 2026-12-06T18:00:00Z

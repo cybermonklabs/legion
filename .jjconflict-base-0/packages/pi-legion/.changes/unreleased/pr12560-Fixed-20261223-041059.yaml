@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+    A worker whose startup connection is refused waits to register before its first turn.
+    If registration cannot complete, the worker runs shutdown and exits instead of running without the `legion` tool.
+    It does not send registration again if the previous request may have reached the daemon.
+    The `legion` tool is offered from session start; its calls still require the registered claim.
+time: 2026-12-23T04:10:59.371695451Z
+custom:
+    Issue: pr12560

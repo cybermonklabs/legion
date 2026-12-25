@@ -1,0 +1,18 @@
+kind: Fixed
+body: |-
+  A pull request event whose body the listener cut, which is most of them, no longer leaves the
+  pull request's Dispatch issue unread, so a pull request it conflicts with no longer flips between
+  `Not judged: the Dispatch issue of #<n>` and a success, posting a run each time. The listener
+  sends the attribution inputs of the whole body with a cut body (`body_inputs`: its issue keys,
+  the GitHub issues it cites and its `Dispatch:` lines), and Dispatch attributes such an event as
+  one with the whole body, merge-bot claim included, with no read of GitHub. Dispatch stores the
+  issue keys of a pull request's commit messages with the head and base it read them at, and reads
+  the commit list again only for another head or base, so an auto-merge change or an edit of a
+  pull request its commits credit reads nothing. In a repository whose merge bot is on, the window
+  reads a pull request's body claim again only after GitHub's last edit of its body, so a review or
+  a comment reads nothing. An event of a pull request whose fork was deleted credits nobody and
+  leaves the row read. An event from a listener that sends no body inputs is written as before,
+  unread for the reconcile.
+time: 2026-12-25T08:03:57Z
+custom:
+    Issue: INFRA-3663

@@ -1,0 +1,63 @@
+package goroutinetest
+
+import (
+	"fmt"
+	"runtime"
+	"slices"
+	"strconv"
+	"strings"
+)
+
+func Traces() []string {
+	dump := make([]byte, 1<<20)
+	for {
+		n := runtime.Stack(dump, true)
+		if n < len(dump) {
+			return strings.Split(string(dump[:n]), "\n\n")
+		}
+		dump = make([]byte, 2*len(dump))
+	}
+}
+
+func ID() uint64 {
+	buf := make([]byte, 64)
+	header := string(buf[:runtime.Stack(buf, false)])
+	return parseID(strings.Fields(header)[1], header)
+}
+
+func parseID(token, trace string) uint64 {
+	id, err := strconv.ParseUint(token, 10, 64)
+	if err != nil {
+		panic(fmt.Sprintf("read the goroutine id from %q: %v", trace, err))
+	}
+	return id
+}
+
+func Live(id uint64) bool {
+	_, live := Trace(id)
+	return live
+}
+
+func Trace(id uint64) (string, bool) {
+	header := fmt.Sprintf("goroutine %d ", id)
+	traces := Traces()
+	if index := slices.IndexFunc(traces, func(trace string) bool { return strings.HasPrefix(trace, header) }); index >= 0 {
+		return traces[index], true
+	}
+	return header + "has returned", false
+}
+
+func Running(frame string) []uint64 {
+	var ids []uint64
+	for _, trace := range Traces() {
+		if !strings.Contains(trace, frame) {
+			continue
+		}
+		fields := strings.Fields(trace)
+		if len(fields) < 2 {
+			continue
+		}
+		ids = append(ids, parseID(fields[1], trace))
+	}
+	return ids
+}

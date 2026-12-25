@@ -1,0 +1,5 @@
+kind: Fixed
+body: 'A search at a past time (`as_of`) whose meaning statement runs out now answers its keyword hits at the cut, marked `degraded: meaning_timeout`, with its two statements together within the 15 s bound. Before, the meaning statement at a cut ran the whole 15 s and the keyword fallback after it had 1 s, which the keyword statement at a cut (2.9 s measured on production) cannot answer in, so such a search answered `503 SEARCH_TIMEOUT` and found nothing. At a cut the meaning statement now runs under 9 s and the keyword fallback under the other 6 s, so a meaning statement at a cut that takes longer than 9 s is answered by its keyword hits. An empty or failed fallback still answers `503 SEARCH_TIMEOUT`, whose message now names the bound of the statement that ran out, and a search of the present keeps its 15 s meaning statement and its 1 s fallback.'
+time: 2026-11-30T10:32:39.135316541Z
+custom:
+    Issue: pr6445

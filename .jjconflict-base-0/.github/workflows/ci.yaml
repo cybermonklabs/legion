@@ -1,0 +1,370 @@
+# Build affected targets and run affected small tests on each pull request and on each merge bot
+# staging push. main-cache.yaml tests pushes to main and saves the repository cache.
+name: CI
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  # The merge bot tests a group by pushing it to automation/merge-bot/<staging>/<n> and judging this
+  # workflow's run at that commit, which must list the ci job alone.
+  push:
+    branches: ['automation/merge-bot/**']
+
+permissions:
+  contents: read
+
+# A new head cancels an older first attempt. Reruns use a separate group so an old rerun cannot
+# replace a pending run for the current head: GitHub replaces a waiting run even when cancellation
+# of an in-progress run is disabled.
+# Each staging push has a group of its own, so no staging run cancels or replaces another.
+concurrency:
+  group: ${{ github.event_name == 'push' && format('ci-merge-bot-{0}', github.run_id) || github.run_attempt != '1' && format('ci-pr-{0}-rerun-{1}-{2}', github.event.pull_request.number, github.run_id, github.run_attempt) || format('ci-pr-{0}', github.event.pull_request.number) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == '1' }}
+
+jobs:
+  ci:
+    # GitHub evaluates a name only when the job runs; a skipped draft must not post a passing `ci`.
+    name: ${{ (github.event_name == 'push' || github.event_name == 'pull_request' && !github.event.pull_request.draft) && 'ci' || 'ci (not run)' }}
+    if: github.event_name == 'push' || github.event_name == 'pull_request' && !github.event.pull_request.draft
+    runs-on: ubuntu-24.04
+    cache-mode: read
+    timeout-minutes: 45
+    steps:
+      - name: Free disk space
+        run: |
+          df -h /
+          sudo rm -rf -- \
+            /usr/share/dotnet \
+            /usr/local/lib/android \
+            /opt/ghc \
+            /usr/local/.ghcup \
+            /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.event.after }}
+          fetch-depth: 1
+          filter: blob:none
+          persist-credentials: false
+
+      - name: Find the comparison base
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
+          PUSH_HEAD: ${{ github.event.after }}
+        run: |
+          set -euo pipefail
+          head=$(git rev-parse HEAD)
+          # Checkout's depth 0 fetches every branch and tag. Keep the ancestry of the event's exact commits.
+          fetch_history() {
+            git -c protocol.version=2 fetch --no-tags --unshallow --filter=blob:none origin "$@"
+          }
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            fetch_history "$head" "+$PR_BASE:refs/remotes/origin/$PR_BASE_REF"
+            base=$(git merge-base HEAD "$PR_BASE")
+            kind=pull-request
+            registry_mode='head'
+          else
+            if [[ "$GITHUB_EVENT_NAME" != push || "$GITHUB_REF" != refs/heads/automation/merge-bot/* ||
+                  ! "$PUSH_HEAD" =~ ^[a-f0-9]{40}$ || "$head" != "$PUSH_HEAD" || "$head" != "$GITHUB_SHA" ]]; then
+              printf '::error::Expected a merge bot staging push at %s; checked out %s for %s.\n' "$PUSH_HEAD" "$head" "$GITHUB_REF" >&2
+              exit 1
+            fi
+            # The merge bot stages a group as a first-parent chain of commits on the main commit it
+            # built the group on (cleangroups' Commit). Test the group against that commit: the first
+            # parent of the oldest commit of the chain that main does not hold.
+            fetch_history "$head" '+refs/heads/main:refs/remotes/origin/main'
+            group=$(git rev-list --first-parent "$head" --not refs/remotes/origin/main)
+            if [[ -z "$group" ]]; then
+              printf '::error::main already holds the staged commit %s.\n' "$head" >&2
+              exit 1
+            fi
+            oldest=${group##*$'\n'}
+            if ! base=$(git rev-parse --verify --quiet "$oldest^1"); then
+              printf '::error::The staged commit %s has no parent.\n' "$oldest" >&2
+              exit 1
+            fi
+            kind=merged-range
+            registry_mode=merged-range
+          fi
+          printf 'Testing %s against %s (%s)\n' "$head" "$base" "$kind"
+          {
+            printf 'LEGION_BASE_SHA=%s\n' "$base"
+            printf 'LEGION_BASE_KIND=%s\n' "$kind"
+            printf 'REGISTRY_MODE=%s\n' "$registry_mode"
+            printf 'REGISTRY_BASE_SHA=%s\n' "$base"
+            printf 'REGISTRY_HEAD_SHA=%s\n' "$head"
+            printf 'BEP_DIR=%s/bazel-bep\n' "$RUNNER_TEMP"
+            printf 'TESTED_SHA=%s\n' "$head"
+          } >> "$GITHUB_ENV"
+
+      - uses: ./.github/actions/setup-bazel
+        with:
+          bazel-diff: 'true'
+          host-go: 'true'
+          export-go-env: 'true'
+          # A same-repository run without a cache setting fails and names it. A fork's run and a run
+          # Dependabot starts (its secret store holds no cache setting) run uncached, as forks do.
+          require-remote-cache: 'true'
+          cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
+          cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
+          cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
+          cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
+
+      - name: Stage the base files used by sandboxed tests
+        run: |
+          set -euo pipefail
+          snapshots="$RUNNER_TEMP/change-base"
+          python3 bazel/stage-change-base.py --fetch-missing-blobs "$LEGION_BASE_SHA" "$snapshots"
+          printf 'LEGION_BASE_SNAPSHOTS=%s\n' "$snapshots" >> "$GITHUB_ENV"
+
+      - name: Check test inventory against the comparison base
+        timeout-minutes: 6
+        run: |
+          set -euo pipefail
+          : "${LEGION_BASE_SHA:?Missing CI comparison base}"
+          bash bazel/check-inventory.sh
+
+      - name: Select affected targets with bazel-diff
+        run: |
+          set -euo pipefail
+          scratch=$(mktemp -d "$RUNNER_TEMP/bazel-diff.XXXXXXXX")
+          base_tree=$scratch/base
+          # The runner discards this worktree and its output base after the job.
+          # A batch query needs no server cleanup before the head build can start.
+          selected="$RUNNER_TEMP/affected-targets.txt"
+          # Bazel's graph does not see these, and a change to one changes how every target builds or
+          # every test runs (.github/scripts/ci-selection-inputs.py names them). A failed read fails
+          # the step rather than selecting less.
+          shared=$(python3 .github/scripts/ci-selection-inputs.py shared "$LEGION_BASE_SHA" "$TESTED_SHA")
+          if [[ -n "${LEGION_SELECT_ALL:-}" ]]; then
+            printf 'No comparison base whose run passed (%s); select all targets.\n' "$LEGION_SELECT_ALL"
+            printf '//...\n' > "$selected"
+          elif ! git cat-file -e "$LEGION_BASE_SHA:MODULE.bazel" ||
+             [[ $(git show "$LEGION_BASE_SHA:.bazelversion") != "$(<.bazelversion)" ]]; then
+            echo 'Bazel-diff cannot compare these workspaces with the same Bazel; select all targets.'
+            printf '//...\n' > "$selected"
+          elif [[ "$shared" == '//...' ]]; then
+            echo 'Cannot follow the shared Bazel configuration; select all targets.'
+            printf '//...\n' > "$selected"
+          elif [[ -n "$shared" ]]; then
+            printf 'A shared input of every target changed (%s); select all targets.\n' "$(paste -sd ' ' <<< "$shared")"
+            printf '//...\n' > "$selected"
+          else
+            git worktree add --quiet --detach "$base_tree" "$LEGION_BASE_SHA"
+            bazel_bin=$(command -v bazel)
+            bazel-diff generate-hashes --workspacePath "$base_tree" --bazelPath "$bazel_bin" \
+              --bazelStartupOptions=--batch --bazelStartupOptions="--output_base=$scratch/base-output" \
+              --bazelCommandOptions=--config=ci --partialGraph "$scratch/base.json"
+            bazel-diff generate-hashes --workspacePath "$PWD" --bazelPath "$bazel_bin" \
+              --bazelCommandOptions=--config=ci --partialGraph --baseHashes "$scratch/base.json" \
+              --partialGraphRebuildPattern go.mod,go.sum,go.work.sum "$scratch/head.json"
+            bazel-diff get-impacted-targets --startingHashes "$scratch/base.json" \
+              --finalHashes "$scratch/head.json" --targetType Rule --output "$selected"
+            # Every test runs under .bazelrc's --run_under program, and no test's graph edge reaches
+            # it: when the selection holds that program's rule, every test is affected.
+            run_under=$(python3 .github/scripts/ci-selection-inputs.py run-under "$TESTED_SHA")
+            runner_match=1
+            if [[ -n "$run_under" && "$run_under" != '//...' ]]; then
+              sed -E 's/^@@?//' "$selected" > "$scratch/normalized-targets.txt"
+              runner_match=0
+              grep -qxF -f /dev/stdin "$scratch/normalized-targets.txt" <<< "$run_under" || runner_match=$?
+              if (( runner_match > 1 )); then exit "$runner_match"; fi
+            fi
+            if [[ "$run_under" == '//...' ]]; then
+              echo 'Cannot resolve the --run_under program; select all targets.'
+              printf '//...\n' > "$selected"
+            elif (( runner_match == 0 )); then
+              printf 'The --run_under program changed (%s); select all targets.\n' "$(paste -sd ' ' <<< "$run_under")"
+              printf '//...\n' > "$selected"
+            fi
+          fi
+          selected_count=$(wc -l < "$selected")
+          printf 'Selected %s affected target patterns.\n' "$selected_count"
+          # The build step accepts "no eligible tests" only for a selection this step completed.
+          printf 'LEGION_SELECTION_COMPLETE=%s\n' "$TESTED_SHA" >> "$GITHUB_ENV"
+
+      - name: Locate Bazel test reports
+        run: bazel info --config=ci bazel-testlogs > "$RUNNER_TEMP/testlogs-path"
+
+      - name: Start isolated test Docker
+        id: test-docker
+        run: |
+          set -euo pipefail
+          settings=$(bash bazel/tools/test-docker.sh start)
+          if [[ -z "$settings" ]]; then
+            echo '::error::The GitHub runner did not start the isolated test Docker.' >&2
+            exit 1
+          fi
+          printf '%s\n' "$settings" >> "$GITHUB_ENV"
+
+      - name: Build and test
+        # Leave time in the job to upload the Build Event Protocol even when this step times out.
+        timeout-minutes: 20
+        run: |
+          set -euo pipefail
+          mkdir -p "$BEP_DIR"
+          .github/scripts/ci-oom-kills.sh > "$RUNNER_TEMP/oom-kills-before"
+          # A remote cache lookup holds a job slot without reserving local execution resources.
+          bazel_flags=(--config=ci --remote_download_minimal
+            --skip_incompatible_explicit_targets
+            "--repo_env=LEGION_BASE_SHA=$LEGION_BASE_SHA"
+            "--repo_env=LEGION_BASE_KIND=$LEGION_BASE_KIND"
+            "--repo_env=REGISTRY_MODE=$REGISTRY_MODE"
+            "--repo_env=REGISTRY_BASE_SHA=$REGISTRY_BASE_SHA"
+            "--repo_env=REGISTRY_HEAD_SHA=$REGISTRY_HEAD_SHA"
+            "--build_metadata=COMMIT_SHA=$TESTED_SHA"
+            --build_metadata=REPO_URL=https://github.com/cybermonklabs/legion
+            --jobs=64)
+          selected="$RUNNER_TEMP/affected-targets.txt"
+          # A selection that the selector step did not complete for this head may miss a test, and
+          # "no eligible tests" from it would pass. Without a complete one, test every target.
+          if [[ "${LEGION_SELECTION_COMPLETE:-}" != "$TESTED_SHA" || ! -f "$selected" ]]; then
+            echo '::warning::No complete selection of affected targets for this head; test every target.'
+            printf '//...\n' > "$selected"
+          fi
+          patterns="--target_pattern_file=$selected"
+          # Affected labels can include native Arm tests not runnable on this x86 runner.
+          # Unlike //..., Bazel-diff's explicit labels can include manual fixtures.
+          bazel build "${bazel_flags[@]}" "$patterns" --build_tag_filters=-manual \
+            --build_event_json_file="$BEP_DIR/build.json" \
+            --execution_log_compact_file="$BEP_DIR/build-exec.binpb.zst"
+          status=0
+          bazel test "${bazel_flags[@]}" "$patterns" --build_tests_only \
+            --test_tag_filters=-manual --test_size_filters=small --test_timeout=60,300,900,4200 \
+            --build_event_json_file="$BEP_DIR/bep.json" \
+            --execution_log_compact_file="$BEP_DIR/test-exec.binpb.zst" || status=$?
+          # Bazel exits 4 if none of the affected targets is an eligible test, which passes only for
+          # the complete selection above.
+          if [[ $status != 0 && $status != 4 ]]; then exit "$status"; fi
+
+      - name: Stop isolated test Docker
+        if: always() && (steps.test-docker.outcome == 'success' || steps.test-docker.outcome == 'failure' || steps.test-docker.outcome == 'cancelled')
+        run: bash bazel/tools/test-docker.sh stop
+
+      - name: Collect test reports
+        if: always()
+        timeout-minutes: 4
+        run: |
+          set -euo pipefail
+          export BEP_DIR="$RUNNER_TEMP/bazel-bep"
+          # Run after a failure or step timeout as well as after a successful Bazel exit.
+          if [[ -s "$RUNNER_TEMP/oom-kills-before" ]]; then
+            .github/scripts/ci-oom-kills.sh "$RUNNER_TEMP/oom-kills-before" > "$BEP_DIR/oom-kills.json"
+          fi
+          # Keep the last Bazel invocation at bep.json even when a PR fails before it can test.
+          if [[ ! -f "$BEP_DIR/bep.json" && -f "$BEP_DIR/build.json" ]]; then
+            mv -- "$BEP_DIR/build.json" "$BEP_DIR/bep.json"
+          fi
+          [[ -f "$BEP_DIR/bep.json" ]] || exit 0
+          [[ -s "$RUNNER_TEMP/testlogs-path" ]] || exit 0
+          TESTLOGS=$(<"$RUNNER_TEMP/testlogs-path")
+          export TESTLOGS
+          python3 - <<'PY'
+          import hashlib
+          import http.client
+          import json
+          import os
+          import re
+          import shutil
+          from pathlib import Path
+          from concurrent.futures import ThreadPoolExecutor
+          from urllib.parse import unquote, urlsplit
+
+          dest = Path(os.environ['BEP_DIR'])
+          testlogs = Path(os.environ['TESTLOGS']).resolve()
+          reports = {'test.log', 'test.xml'}
+          cache_uri = re.compile(r'bytestream://127\.0\.0\.1:9092/blobs/([0-9a-f]{64})/([0-9]+)')
+
+          def copy_cached_report(uri, report):
+              match = cache_uri.fullmatch(uri)
+              if not match:
+                  return False
+              digest, size = match.groups()
+              cache = http.client.HTTPConnection('127.0.0.1', 9093, timeout=30)
+              report.parent.mkdir(parents=True, exist_ok=True)
+              partial = report.with_suffix('.part')
+              try:
+                  cache.request('GET', f'/cas/{digest}')
+                  with cache.getresponse() as response:
+                      if response.status != 200:
+                          print(f'::warning::Test report {report.name} unavailable: HTTP {response.status}')
+                          return False
+                      with partial.open('wb') as output:
+                          shutil.copyfileobj(response, output)
+                  with partial.open('rb') as output:
+                      actual = hashlib.file_digest(output, 'sha256').hexdigest()
+                  if partial.stat().st_size != int(size) or actual != digest:
+                      raise ValueError(f'Bazel cache returned the wrong bytes for {report.name}')
+                  partial.replace(report)
+                  return True
+              finally:
+                  cache.close()
+                  partial.unlink(missing_ok=True)
+
+          failed = set()
+          attempts = []
+          with (dest / 'bep.json').open() as events:
+              for line in events:
+                  try:
+                      event = json.loads(line)
+                  except json.JSONDecodeError:
+                      if line.endswith('\n'):
+                          raise
+                      print('::warning::Bazel stopped before it wrote the last build event.')
+                      break
+                  summary = event.get('testSummary')
+                  if summary and summary.get('overallStatus') != 'PASSED':
+                      failed.add(event['id']['testSummary']['label'])
+                  result = event.get('testResult')
+                  if result:
+                      attempts.append((event['id']['testResult'], result))
+
+          def collect(entry):
+              identity, result = entry
+              label = identity['label']
+              package, sep, target = label.removeprefix('//').partition(':')
+              relative = Path(package) / target
+              if (not label.startswith('//') or not sep or not target
+                  or relative.is_absolute() or '..' in relative.parts):
+                  return
+              logs = (testlogs / relative).resolve()
+              if not logs.is_relative_to(testlogs):
+                  return
+              failed_attempt = label in failed or result.get('status') != 'PASSED'
+              root = dest / ('failed-tests' if failed_attempt else 'test-reports')
+              run, shard, attempt = (identity.get(key, 1) for key in ('run', 'shard', 'attempt'))
+              if not all(isinstance(n, int) and n >= 1 for n in (run, shard, attempt)):
+                  return
+              # Only the first unsharded attempt uses the historical unsuffixed path.
+              suffix = Path(f'run-{run}-shard-{shard}-attempt-{attempt}') if (run, shard, attempt) != (1, 1, 1) else Path()
+              for output in result.get('testActionOutput', []):
+                  name = output.get('name')
+                  if name not in reports or (name == 'test.log' and not failed_attempt):
+                      continue
+                  uri = output.get('uri', '')
+                  report = root / relative / suffix / name
+                  parsed = urlsplit(uri)
+                  if parsed.scheme == 'file' and not parsed.netloc:
+                      source = Path(unquote(parsed.path)).resolve()
+                      if source.is_relative_to(logs) and source.is_file():
+                          report.parent.mkdir(parents=True, exist_ok=True)
+                          shutil.copyfile(source, report)
+                          continue
+                  if not copy_cached_report(uri, report):
+                      print(f'::warning::No {name} available for {label} (run {run}, shard {shard}, attempt {attempt})')
+
+          # Fetch independent XML blobs concurrently without downloading passing logs.
+          with ThreadPoolExecutor(max_workers=12) as workers:
+              for _ in workers.map(collect, attempts):
+                  pass
+          PY
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: bazel-bep
+          path: ${{ runner.temp }}/bazel-bep/
+          retention-days: 14
+          if-no-files-found: warn

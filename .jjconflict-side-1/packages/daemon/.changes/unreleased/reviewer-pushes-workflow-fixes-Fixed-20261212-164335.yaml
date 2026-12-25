@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  The reviewer's prompt no longer says that the review App has no `workflows` permission and that
+  the reviewer pushes no fix to a workflow file: the review App's write token asks for
+  `workflows: write`. The reviewer still pushes nothing on a base that sets
+  `require_last_push_approval` or whose classic protection is on. Elsewhere only GitHub's refusal
+  of a push shows that the push is not allowed, not the `permissions` field of a repository read,
+  which shows no App's grant, and a fix left as a thread quotes that refusal with its command.
+time: 2026-12-12T16:43:35Z
+custom:
+    Issue: reviewer-pushes-workflow-fixes

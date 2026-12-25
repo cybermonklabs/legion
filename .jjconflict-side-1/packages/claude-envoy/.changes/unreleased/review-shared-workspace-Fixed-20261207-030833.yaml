@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A session's read of the issue branch's head at the remote (`legion/<issue>@origin`), which a `ready_for_update` signal reports and a completion makes when its branch is gone, runs jj with `--ignore-working-copy`. Every role of an issue works in its one workspace, so one role's read no longer snapshots another role's unsaved work in it.
+time: 2026-12-07T03:08:33Z
+custom:
+    Issue: review-shared-workspace

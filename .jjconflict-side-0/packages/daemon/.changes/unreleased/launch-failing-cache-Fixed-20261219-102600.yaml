@@ -1,0 +1,11 @@
+kind: Fixed
+body: >-
+  A launch whose issue pod waits in `workspace-init` for a repository cache that cannot serve it now fails at `worker_boot_timeout_seconds` and names the cache, rather than waiting up to `sandbox.Runtime.ProvisionBound` (295 minutes) at each try.
+  The rule reads a pod whose disk is new, while the cache has not been ready since the fill's attempt began (since the pod started, for an attempt the kubelet restarted).
+  It ends the wait for a cache seen failing (a crash loop, or its pod failed), and for one starting for longer than `workspace.CacheStartTimeout` (10 minutes).
+  A launch that finds its issue's pod still in `workspace-init` for another repository than the issue's now replaces that pod, so a repository that moved while the pod set up gets a pod of the new repository and its cache.
+  An operator's or the controller's stop of a claim whose start is in flight now cancels that start, as a suspension does, rather than waiting behind it, except a stop of a tree's root, a stop of the controller's own claim, and the controller's stop of a claim the operator's suspension holds; the outbox start row whose launch it cut finishes rather than relaunching the claim the stop retired.
+  A stop, suspension, resume or retry of theirs that waits for the claim's decision in progress now logs that it waits and behind what.
+time: 2026-12-19T10:26:00Z
+custom:
+    Issue: launch-failing-cache

@@ -1,0 +1,398 @@
+package main
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"log/slog"
+	"slices"
+	"time"
+
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/roles"
+	"github.com/sjawhar/envoy/internal/session"
+)
+
+type keptLane struct {
+	role    string
+	keepFor time.Duration
+}
+
+func keptLaneOf(subject string) (keptLane, bool) {
+	role, keepFor, ok := bus.ParseKeptRoleSubject(subject)
+	return keptLane{role: role, keepFor: keepFor}, ok
+}
+
+func (l keptLane) subject() string {
+	if l.keepFor == 0 {
+		return bus.KeptRoleSubject(l.role)
+	}
+	return bus.KeptRoleForSubject(l.keepFor, l.role)
+}
+
+func (l keptLane) cursorSubject() string {
+	if l.keepFor == 0 {
+		return bus.KeptRoleCursorSubject(l.role)
+	}
+	return bus.KeptRoleForCursorSubject(l.keepFor, l.role)
+}
+
+func keptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, guard *keptRoleGuard) ([]keptLane, error) {
+	readCtx, cancel := clock.WithShownTimeout(cfg.clk(), ctx, roleKeepDrainWindow)
+	var subjects map[string]uint64
+	var err error
+	for {
+		subjects, err = cfg.client.KeptRoleForLaneSubjects(readCtx, role)
+		if !errors.Is(err, bus.ErrRequestLostWithConnection) || readCtx.Err() != nil {
+			break
+		}
+		guard.letGo()
+		back := bus.Reconnected(readCtx, err)
+		if !guard.retake(ctx) || !back {
+			break
+		}
+	}
+	cancel()
+	lanes := make([]keptLane, 1, 1+len(subjects))
+	lanes[0].role = role
+	for subject, count := range subjects {
+		lane, ok := keptLaneOf(subject)
+		if count > 0 && ok && lane.role == role && lane.keepFor > 0 {
+			lanes = append(lanes, lane)
+		}
+	}
+	slices.SortFunc(lanes[1:], func(a, b keptLane) int { return cmp.Compare(a.keepFor, b.keepFor) })
+	return lanes, err
+}
+
+func handOverKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, now func() time.Time, guard *keptRoleGuard) error {
+	ctx = bus.WithLockHeld(ctx)
+	lanes, err := keptRoleLanes(ctx, cfg, role, guard)
+	if !guard.held {
+		return err
+	}
+	_, walkErr := handOverKeptLanes(ctx, cfg, lanes, now, guard)
+	if err == nil || ctx.Err() != nil {
+		return walkErr
+	}
+	var failure *keptRoleDrainError
+	if !errors.As(walkErr, &failure) {
+		failure = &keptRoleDrainError{}
+	}
+	failure.discovery = err
+	return failure
+}
+
+func handOverKeptLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, lanes []keptLane, now func() time.Time, guard *keptRoleGuard) ([]keptLaneOutcome, error) {
+	ctx = bus.WithLockHeld(ctx)
+	walks := make([]keptLaneHandover, len(lanes))
+	outcomes := make([]keptLaneOutcome, 0, len(lanes))
+	for i, lane := range lanes {
+		walks[i] = keptLaneHandover{lane: lane, cfg: &cfg, now: now, guard: guard}
+	}
+	clk := cfg.clk()
+rounds:
+	for {
+		var earliest time.Time
+		var ready bool
+		for i := range walks {
+			walk := &walks[i]
+			if walk.done {
+				continue
+			}
+			if ctx.Err() != nil {
+				break rounds
+			}
+			if walk.due.IsZero() || !clk.Now().Before(walk.due) {
+				walk.done = walk.pass(ctx)
+				if walk.done {
+					outcomes = append(outcomes, keptLaneOutcome{lane: walk.lane, handover: walk.outcome})
+					if !guard.held {
+						break rounds
+					}
+					continue
+				}
+				walk.due = time.Time{}
+				if walk.pause > 0 {
+					walk.due = clk.Now().Add(walk.pause)
+				}
+			}
+			if walk.due.IsZero() {
+				ready = true
+			} else if earliest.IsZero() || walk.due.Before(earliest) {
+				earliest = walk.due
+			}
+		}
+		if ready {
+			continue
+		}
+		if earliest.IsZero() {
+			break
+		}
+		if wait := earliest.Sub(clk.Now()); wait > 0 && clk.Sleep(ctx, wait) != nil {
+			break
+		}
+	}
+
+	failure := endedKeptRoleDrain(ctx)
+	for i := range walks {
+		walk := &walks[i]
+		if !walk.done {
+			outcomes = append(outcomes, keptLaneOutcome{lane: walk.lane, handover: walk.outcome})
+		}
+		if lane := walk.failure(); lane.err != nil {
+			failure.lanes = append(failure.lanes, lane)
+		}
+	}
+	if len(failure.lanes) == 0 {
+		return outcomes, nil
+	}
+	return outcomes, failure
+}
+
+type keptLaneOutcome struct {
+	lane     keptLane
+	handover keptRoleHandover
+}
+
+type keptRoleHandover struct {
+	resolved roles.State
+	waiting  uint64
+}
+
+type keptRoleDrainError struct {
+	discovery             error
+	lanes                 []keptLaneFailure
+	shutDown, windowEnded bool
+}
+
+type keptLaneFailure struct {
+	failed      string
+	err         error
+	unconfirmed bool
+}
+
+const keptLaneWalkFailed = "listener kept role drain could not walk the role's kept lane"
+
+func endedKeptRoleDrain(ctx context.Context) *keptRoleDrainError {
+	return &keptRoleDrainError{shutDown: handoverShutDown(ctx), windowEnded: errors.Is(ctx.Err(), context.DeadlineExceeded)}
+}
+
+func (e *keptRoleDrainError) Error() string { return errors.Join(e.Unwrap()...).Error() }
+
+func (e *keptRoleDrainError) Unwrap() []error {
+	errs := make([]error, 0, 1+len(e.lanes))
+	if e.discovery != nil {
+		errs = append(errs, e.discovery)
+	}
+	for _, lane := range e.lanes {
+		errs = append(errs, lane.err)
+	}
+	return errs
+}
+
+type keptLaneHandover struct {
+	lane           keptLane
+	cfg            *listenerDeliveryHandlerConfig
+	now            func() time.Time
+	guard          *keptRoleGuard
+	err, readErr   error
+	unconfirmed    bool
+	read           string
+	idle           int
+	backoff, pause time.Duration
+	outcome        keptRoleHandover
+	due            time.Time
+	done           bool
+}
+
+func (s *keptLaneHandover) failure() keptLaneFailure {
+	if s.err != nil {
+		return keptLaneFailure{failed: keptLaneWalkFailed, err: s.err, unconfirmed: s.unconfirmed}
+	}
+	return keptLaneFailure{failed: s.read, err: s.readErr}
+}
+
+func (s *keptLaneHandover) waitOut() {
+	s.backoff = roleKeepDrainBackoff(s.backoff)
+	s.pause = s.backoff
+}
+
+func handoverShutDown(ctx context.Context) bool { return errors.Is(ctx.Err(), context.Canceled) }
+
+func shutdownOwnFailure(err error) bool {
+	return (errors.Is(err, context.Canceled) || errors.Is(err, bus.ErrPublishUnconfirmed)) &&
+		!unanswered(err) && !errors.Is(err, bus.ErrPublishDenied)
+}
+
+func (s *keptLaneHandover) retry(ctx context.Context, line string, bound time.Duration, cause error) bool {
+	role := s.lane.role
+	s.cfg.logger.LogEvent(slog.LevelDebug, line,
+		slog.String("role", role),
+		slog.String("error", cause.Error()))
+	if errors.Is(cause, bus.ErrPublishDenied) {
+		s.readErr, s.read = cause, line
+		return false
+	}
+	if handoverShutDown(ctx) {
+		if !shutdownOwnFailure(cause) {
+			s.readErr, s.read = cause, line
+		}
+		return false
+	}
+	claimed, _, claimErr := readRoleClaimHolder(context.WithoutCancel(ctx), *s.cfg, role)
+	for lostConnection(claimErr) != nil && s.guard.awaitReconnect(ctx, *s.cfg, claimErr) {
+		claimed, _, claimErr = readRoleClaimHolder(context.WithoutCancel(ctx), *s.cfg, role)
+	}
+	if !s.guard.held {
+		s.readErr, s.read = claimErr, line
+		return false
+	}
+	if handoverShutDown(ctx) {
+		if !shutdownOwnFailure(cause) {
+			s.readErr, s.read = cause, line
+		}
+		return false
+	}
+	if claimErr == nil && claimed != "" {
+		s.readErr, s.read = cause, line
+		s.waitOut()
+		return true
+	}
+	s.cfg.logger.LogEvent(slog.LevelWarn, "listener kept role drain left the lane to the role's next claim",
+		slog.String("role", role),
+		slog.String("read", line),
+		slog.Duration("bound", bound),
+		slog.String("error", cause.Error()),
+		slog.Bool("claim_read_failed", claimErr != nil))
+	return false
+}
+
+func (s *keptLaneHandover) outlasts(ctx context.Context, err error) bool {
+	if lostConnection(err) == nil {
+		return true
+	}
+	s.guard.awaitReconnect(ctx, *s.cfg, err)
+	return s.guard.held
+}
+
+func (s *keptLaneHandover) pass(ctx context.Context) bool {
+	role, cfg := s.lane.role, s.cfg
+	const (
+		unresolved = "listener kept role message could not resolve the role's holder"
+		laneRead   = "listener kept role message could not read the role's kept lane"
+	)
+	s.readErr, s.read, s.outcome = nil, "", keptRoleHandover{}
+	readHead := func() (keptLaneHead, error) {
+		headCtx, cancelHead := context.WithTimeout(ctx, keptLaneHeadReadBound())
+		defer cancelHead()
+		return readKeptLaneHead(headCtx, cfg.client, s.lane)
+	}
+	head, headErr := readHead()
+	for lostConnection(headErr) != nil {
+		back := s.guard.awaitReconnect(ctx, *cfg, headErr)
+		if !s.guard.held {
+			s.readErr, s.read = headErr, laneRead
+			return true
+		}
+		if !back || !bus.RequestUnsent(headErr) {
+			break
+		}
+		head, headErr = readHead()
+	}
+	if headErr != nil {
+		return !s.retry(ctx, laneRead, keptLaneHeadReadBound(), headErr)
+	}
+	if !s.unconfirmed {
+		s.err = nil
+	}
+	if !head.left {
+		return true
+	}
+	resolve := func() (roles.Resolution, error) {
+		holderCtx, cancelHolder := clock.WithShownTimeout(cfg.clk(), ctx, roleKeepHolderBound())
+		defer cancelHolder()
+		return roles.ResolveHolder(holderCtx, leaderRoleClaims{cfg.registry}, cachedThenLeaderHolderSessions{cfg.sessions, cfg.clk()}, role)
+	}
+	resolved, holderErr := resolve()
+	for lostConnection(holderErr) != nil {
+		back := s.guard.awaitReconnect(ctx, *cfg, holderErr)
+		if !s.guard.held {
+			s.readErr, s.read = holderErr, unresolved
+			return true
+		}
+		if !back || !bus.RequestUnsent(holderErr) {
+			break
+		}
+		resolved, holderErr = resolve()
+	}
+	var (
+		holder string
+		entry  session.SessionEntry
+	)
+	if holderErr == nil {
+		s.outcome.resolved = resolved.State
+		if resolved.State == roles.Live {
+			holder, entry = resolved.Holder, resolved.Entry
+		}
+	}
+	result, err := walkKeptRole(ctx, *cfg, s.lane, holder, entry, head, s.now, s.guard.owe)
+	failure := walkFailure(err)
+	s.err, s.unconfirmed = failure, result.unconfirmed
+	s.outcome.waiting = result.waiting
+	if failure != nil && !result.unconfirmed && handoverShutDown(ctx) {
+		if shutdownOwnFailure(failure) {
+			s.err = nil
+		}
+		return true
+	}
+	if errors.Is(failure, bus.ErrPublishDenied) {
+		return true
+	}
+	if !s.outlasts(ctx, err) {
+		return true
+	}
+	if cursorWriteSettled(err) {
+		s.err, s.unconfirmed = nil, false
+	}
+	if result.end == roleKeepLaneBusy && s.lane.keepFor != 0 {
+		return true
+	}
+	progressed := result.forwarded > 0 || result.ended > 0
+	if progressed {
+		s.idle, s.backoff = 0, 0
+	}
+	if holderErr != nil {
+		if result.end != roleKeepLaneDrained {
+			return !s.retry(ctx, unresolved, roleKeepHolderBound(), holderErr)
+		}
+		cfg.logger.LogEvent(slog.LevelWarn, "listener kept role drain walked the role's copies with no holder because the holder lookup failed",
+			slog.String("role", role),
+			slog.String("read", unresolved),
+			slog.Duration("bound", roleKeepHolderBound()),
+			slog.String("error", holderErr.Error()))
+	}
+	switch result.end {
+	case roleKeepLaneDrained, roleKeepCopyWaits:
+		return true
+	case roleKeepDrainFailed:
+		s.waitOut()
+		return false
+	case roleKeepLaneBusy:
+		s.pause = bus.KeptRoleClaimWindow
+	case roleKeepWorkLeft, roleKeepHolderMoved:
+		s.pause = 0
+	}
+	if progressed {
+		return false
+	}
+	if s.idle++; s.idle >= roleKeepDrainIdleRounds {
+		cfg.logger.LogEvent(slog.LevelDebug, "listener kept role drain gave the lane up with copies left on it",
+			slog.String("role", role),
+			slog.String("session_id", holder),
+			slog.Int("idle_walks", s.idle))
+		return true
+	}
+	return false
+}

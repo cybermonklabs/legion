@@ -1,0 +1,312 @@
+package graphstore
+
+import (
+	"fmt"
+	"strconv"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+type appending struct {
+	tuples   int
+	tuple    func(index int) Tuple
+	nodes    []Node
+	mark     int64
+	baseAt   int
+	cause    *int64
+	sentinel bool
+	appended *int64
+	run      string
+	changes  []Tuple
+}
+
+func queueAppend(b *store.WriteBatch, write appending) {
+	if write.tuples == 0 && len(write.changes) == 0 && write.mark == 0 && !(write.sentinel && len(write.nodes) > 0) {
+		return
+	}
+	order, majors, before, baseSlot := appendOrder(write.tuples, write.tuple, write.baseAt)
+	nodes := write.nodes
+	if write.mark == 0 && !write.sentinel {
+		nodes = nil
+	}
+	own := statedAttributes(write.tuples, write.tuple)
+	restore := b.QueueStatementTimeout(appendStatementTimeout)
+	for _, segment := range appendSegments(len(order), before, len(nodes)) {
+		queueAppendStatement(b, order[segment.tuplesFrom:segment.tuplesTo], majors[segment.tuplesFrom:segment.tuplesTo],
+			nodes[segment.nodesFrom:segment.nodesTo], write, own, baseSlot)
+	}
+	if len(write.changes) > 0 {
+		queueChangedByRun(b, write.changes, write.run, write.appended)
+	}
+	restore()
+}
+
+const appendStatementTimeout = 140 * time.Second
+
+const appendRows = 8192
+
+var appendCut = appendRows
+
+func appendOrder(tuples int, tuple func(index int) Tuple, baseAt int) (order []int, majors []int64, before int, baseSlot int64) {
+	relations := 0
+	for index := range tuples {
+		if tuple(index).ToKind != KindValue {
+			relations++
+		}
+	}
+	places := make([]int64, tuples)
+	relation, value := int64(0), int64(relations)
+	baseSlot = int64(relations)
+	for index := range tuples {
+		if index == baseAt {
+			baseSlot = value
+			value++
+		}
+		if tuple(index).ToKind == KindValue {
+			places[index] = value
+			value++
+		} else {
+			places[index] = relation
+			relation++
+		}
+	}
+	if baseAt >= tuples {
+		baseSlot = value
+	}
+	order = make([]int, tuples)
+	majors = make([]int64, tuples)
+	for index, major := range places {
+		at := major
+		if major > baseSlot {
+			at--
+		}
+		order[at], majors[at] = index, major
+	}
+	return order, majors, int(baseSlot), baseSlot
+}
+
+type appendSegment struct{ tuplesFrom, tuplesTo, nodesFrom, nodesTo int }
+
+func appendSegments(tuples, before, nodes int) []appendSegment {
+	total := tuples + nodes
+	var segments []appendSegment
+	for start := 0; start < total; start += appendCut {
+		end := min(start+appendCut, total)
+		segments = append(segments, appendSegment{
+			tuplesFrom: tupleAt(start, before, nodes), tuplesTo: tupleAt(end, before, nodes),
+			nodesFrom: min(max(start-before, 0), nodes), nodesTo: min(max(end-before, 0), nodes),
+		})
+	}
+	return segments
+}
+
+func tupleAt(at, before, nodes int) int {
+	switch {
+	case at <= before:
+		return at
+	case at <= before+nodes:
+		return before
+	default:
+		return at - nodes
+	}
+}
+
+var markedAttributeValues = BaseAttributeValues([...]string{`marked.visibility`, `marked.state`, `marked.project`, `marked.parties`})
+
+func queueAppendStatement(b *store.WriteBatch, order []int, majors []int64, nodes []Node, write appending, own map[baseAttribute]struct{}, baseSlot int64) {
+	build := func() ([]any, error) {
+		params, err := tupleParamsOf(len(order), func(index int) Tuple { return write.tuple(order[index]) })
+		if err != nil {
+			return nil, err
+		}
+		params = append(params, majors)
+		if len(nodes) == 0 {
+			return params, nil
+		}
+		nodeArgs, err := appendedNodeParams(nodes, write.cause, own)
+		if err != nil {
+			return nil, err
+		}
+		return append(append(params, nodeArgs...), write.mark, baseSlot, write.sentinel), nil
+	}
+	stated := orderedTuples()
+	if len(nodes) == 0 {
+		counted(b.QueueBuilt("append graph tuples", `
+			insert into graph_tuples (`+tupleWriteColumns+`)
+			select `+tupleWriteColumns+` from (`+stated+`) appended
+			order by major, minor
+			on conflict do nothing
+		`, build), write.appended)
+		return
+	}
+	at := tupleArrayCount + 2
+	markParam := "$" + strconv.Itoa(at+appendedNodeArrays)
+	baseParam, sentinelParam := "$"+strconv.Itoa(at+appendedNodeArrays+1), "$"+strconv.Itoa(at+appendedNodeArrays+2)
+	counted(b.QueueBuilt("append graph tuples", `
+		with written as (
+			select kind, id, visibility, state, project, parties, made_at, made_by, cause, skip, position
+			from unnest(`+arrayList(at, "text", "text", "text", "text", "text", "text", "timestamptz", "jsonb", "bigint", "integer")+`)
+				with ordinality as node(kind, id, visibility, state, project, parties, made_at, made_by, cause, skip, position)
+		),
+		marked as (
+			select written.*, `+markAttributes("held")+` & ~written.skip as attributes
+			from written
+			cross join lateral (
+				select g.source_event from graph_nodes g
+				where g.kind = written.kind and g.id = written.id
+				offset 0
+			) held
+			where `+markedBy("held", markParam)+`
+		),
+		based as (
+			select marked.kind as from_kind, marked.id as from_id, attribute.kind, '`+KindValue+`' as to_kind,
+			       attribute.value as to_id, marked.made_at as at, marked.made_by as who,
+			       `+causeOf("marked.cause")+` as source_event, null::bigint as legacy_source_seq, true as asserted,
+			       `+baseParam+`::bigint as major, marked.position * `+strconv.Itoa(len(baseAttributes))+` + attribute.ordinal as minor
+			from marked
+			cross join lateral (values
+				`+markedAttributeValues+`
+			) as attribute(bit, ordinal, kind, value)
+			where marked.attributes & attribute.bit <> 0
+		),
+		settled as (
+			update graph_nodes set source_event = `+causeOf("moved.cause")+`
+			from (
+				select written.kind, written.id, written.cause
+				from written
+				cross join lateral (
+					select g.source_event from graph_nodes g
+					where g.kind = written.kind and g.id = written.id
+					offset 0
+				) held
+				where `+markedBy("held", markParam)+`
+				   or `+sentinelParam+`::boolean and held.source_event = `+strconv.FormatInt(NoEvent, 10)+`
+				      and written.cause <> `+strconv.FormatInt(NoEvent, 10)+`
+			) moved
+			where graph_nodes.kind = moved.kind and graph_nodes.id = moved.id
+		)
+		insert into graph_tuples (`+tupleWriteColumns+`)
+		select `+tupleWriteColumns+` from (
+			`+stated+`
+			union all
+			select `+tupleWriteColumns+`, major, minor from based
+		) appended
+		order by major, minor
+		on conflict do nothing
+	`, build), write.appended)
+}
+
+func queueChangedByRun(b *store.WriteBatch, changes []Tuple, run string, appended *int64) {
+	runParam := "$" + strconv.Itoa(tupleMajorsParam+1)
+	counted(b.QueueBuilt("append graph tuples", `
+		with changes as (
+			`+orderedTuples()+`
+		),
+		changes_held as (
+			select from_kind, from_id from (
+				`+CurrentTupleRead(`t.from_kind, t.from_id`, `t.from_kind, t.from_id, t.asserted`,
+		`t.to_kind = '`+KindInteraction+`' and t.to_id = `+runParam+`::text and t.kind = '`+TupleChangedByRun+`'
+					and (t.from_kind, t.from_id) in (select from_kind, from_id from changes)`)+`
+			) newest
+			where asserted
+		)
+		insert into graph_tuples (`+tupleWriteColumns+`)
+		select `+tupleWriteColumns+` from (
+			select `+tupleWriteColumns+`, major, minor from changes change
+			where not exists (
+				select 1 from changes_held held where held.from_kind = change.from_kind and held.from_id = change.from_id)
+		) appended
+		order by major, minor
+		on conflict do nothing
+	`, func() ([]any, error) {
+		params, err := tupleParams(changes)
+		if err != nil {
+			return nil, err
+		}
+		majors := make([]int64, len(changes))
+		for index := range majors {
+			majors[index] = int64(index)
+		}
+		return append(params, majors, run), nil
+	}), appended)
+}
+
+const tupleMajorsParam = tupleArrayCount + 1
+
+func orderedTuples() string {
+	return `select ` + tupleSelect + `, major, 0::bigint as minor
+		from unnest(` + tupleArrays(1) + `, $` + strconv.Itoa(tupleMajorsParam) + `::bigint[])
+			as tuple(` + tupleWriteColumns + `, major)`
+}
+
+func counted(queued store.Queued, appended *int64) {
+	if appended == nil {
+		return
+	}
+	queued.Exec(func(tag pgconn.CommandTag) error {
+		*appended += tag.RowsAffected()
+		return nil
+	})
+}
+
+func appendedNodeParams(nodes []Node, cause *int64, own map[baseAttribute]struct{}) ([]any, error) {
+	kinds := make([]string, len(nodes))
+	ids := make([]string, len(nodes))
+	visibilities := make([]string, len(nodes))
+	states := make([]string, len(nodes))
+	projects := make([]string, len(nodes))
+	parties := make([]string, len(nodes))
+	madeAts := make([]time.Time, len(nodes))
+	madeBys := make([][]byte, len(nodes))
+	causes := make([]int64, len(nodes))
+	skips := make([]int32, len(nodes))
+	var writers writerEncoder
+	for index, node := range nodes {
+		madeBy, err := writers.encode(node.MadeBy)
+		if err != nil {
+			return nil, fmt.Errorf("encode writer of node %s/%s: %w", node.Kind, node.ID, err)
+		}
+		value, err := PartiesValue(node.Parties)
+		if err != nil {
+			return nil, fmt.Errorf("node %s/%s: %w", node.Kind, node.ID, err)
+		}
+		kinds[index], ids[index] = node.Kind, node.ID
+		visibilities[index], states[index] = node.Visibility, node.State
+		projects[index], parties[index] = node.Project, value
+		madeAts[index], madeBys[index] = node.MadeAt, madeBy
+		causes[index], skips[index] = node.SourceEvent, ownedAttributes(own, node.Kind, node.ID)
+		if cause != nil {
+			causes[index] = *cause
+		}
+	}
+	return []any{kinds, ids, visibilities, states, projects, parties, madeAts, madeBys, causes, skips}, nil
+}
+
+const appendedNodeArrays = 10
+
+type baseAttribute struct{ kind, id, attribute string }
+
+func statedAttributes(tuples int, tuple func(index int) Tuple) map[baseAttribute]struct{} {
+	stated := make(map[baseAttribute]struct{})
+	for index := range tuples {
+		held := tuple(index)
+		if held.ToKind != KindValue || !IsBaseAttribute(held.Kind) {
+			continue
+		}
+		stated[baseAttribute{held.FromKind, held.FromID, held.Kind}] = struct{}{}
+	}
+	return stated
+}
+
+func ownedAttributes(own map[baseAttribute]struct{}, kind, id string) int32 {
+	var bits int32
+	for bit, attribute := range baseAttributes {
+		if _, held := own[baseAttribute{kind, id, attribute}]; held {
+			bits |= 1 << bit
+		}
+	}
+	return bits
+}

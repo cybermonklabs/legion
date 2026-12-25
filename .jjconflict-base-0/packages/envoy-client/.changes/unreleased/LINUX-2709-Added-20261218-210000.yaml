@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  `brokerTradesDeviceLogin` says whether a broker credential trades this machine's device login,
+  as `brokerTokenClient` decides it; a resolved Dispatch whose credential is the broker's carries
+  that answer as `broker.deviceLogin`.
+time: 2026-12-18T21:00:00Z
+custom:
+  Issue: LINUX-2709

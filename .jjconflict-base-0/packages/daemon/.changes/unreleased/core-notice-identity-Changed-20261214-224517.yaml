@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+    Obligation notices carry their obligation identity, and an owner notice keeps the owner claim
+    named when the obligation opened rather than routing to a later owner. Store migration
+    20261217084904_core_obligations's way back deletes each queued `core-obligation-owner` notice
+    and `core-obligation-controller` controller notice, which an earlier release cannot decode.
+time: 2026-12-14T22:45:17Z
+custom:
+    Issue: INFRA-3570

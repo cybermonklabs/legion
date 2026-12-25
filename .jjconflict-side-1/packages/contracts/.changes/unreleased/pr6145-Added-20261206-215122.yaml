@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  Daemon API entry 20261206215122 adds optional failedTasks to handoff completion: the distinct
+  implementation input ids a test or review failed. Reports omit the field when they name no
+  failed inputs. The task view already accepts the new passed state and attestation wait as
+  open words, so separately deployed older readers can still read those tasks.
+time: 2026-12-06T21:51:22Z
+custom:
+  Issue: pr6145

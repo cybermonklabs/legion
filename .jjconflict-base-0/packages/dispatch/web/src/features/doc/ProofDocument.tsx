@@ -1,0 +1,1553 @@
+import { decodeBlockId } from "@legion/contracts/dispatch-block-ref";
+import { isIdPrefix } from "@legion/contracts/dispatch-text-rules";
+import type { AnchoredBlockHost } from "@legion/proof-editor";
+import { quoteAnchor } from "@legion/proof-editor/display";
+import { createEditingSession, type EditingSession } from "@legion/proof-editor/editing-session";
+import { bindRemoteMarks, FRAGMENT_NAME } from "@legion/proof-editor/roots";
+import type {
+  DocumentConnection,
+  PendingState,
+  RefusalOutcome,
+} from "@legion/proof-editor/transport";
+import { installPagehideSave } from "@legion/proof-editor/unload-fallback";
+import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  type ReactNode,
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { createPortal } from "react-dom";
+import { Link, useLocation } from "react-router-dom";
+import {
+  api,
+  isArtifactDeleted,
+  isDocumentNewerContent,
+  isDocumentRemoved,
+  isDocumentSchemaError,
+  isDocumentUnloadable,
+} from "../../api/client";
+import { artifactBlocksQuery, issueAsksQuery, issueDocumentAsksQuery } from "../../api/queries";
+import { invalidateWaitingForPaused, replaceQueryData } from "../../api/query-client";
+import { useReadBound } from "../../api/read-bound";
+import type {
+  Artifact,
+  Ask,
+  AskWithTrees,
+  AuthenticatedUser,
+  RequirementCoverage,
+  Version,
+} from "../../api/types";
+import { pressOfWrite, type WritePress } from "../../components/focus-place";
+import { heldPress } from "../../components/held-press";
+import { TruncatedText } from "../../components/TruncatedText";
+import { useTooltips } from "../../components/tooltips";
+import { useSubmitGuard } from "../../hooks/useSubmitGuard";
+import { copyText } from "../../lib/clipboard";
+import { badgeMed, pageFailedText, pageLabelChip, pagePaperBg } from "../../theme/classes";
+import {
+  dangerText,
+  linkHoverText,
+  linkText,
+  pageInkText,
+  pageLineBorder,
+  pageMutedText,
+  secondaryButtonBorder,
+  secondaryButtonHoverBorder,
+  secondaryButtonText,
+  textSecondaryOnCanvas,
+} from "../../theme/shell-classes";
+import { versionsNewestFirst } from "../artifacts/ArtifactHeader";
+import {
+  ArtifactDropZone,
+  ArtifactUploadRow,
+  CLOSED_ISSUE_UPLOAD_REFUSAL,
+  useArtifactUpload,
+} from "../artifacts/ArtifactUpload";
+import type { AskAnswered } from "../ask-body/ask-writes";
+import { KeptEditsPanel } from "../kept-edits/KeptEdits";
+import { keptInputSettled, recordShownDocument } from "../kept-edits/kept-rows";
+import { useMargin } from "../margin/margin-context";
+import type { MarginOwner } from "../margin/useMarginItems";
+import { blockFragment } from "../refs/block-reference";
+import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
+import { PlainText } from "../refs/plain-text";
+import { ReadTogether } from "../refs/reference-reads-together";
+import { watchPicturePath } from "../refs/reference-target";
+import { buildDispatchReference, documentRoute } from "../refs/routes";
+import { WHOLE_TEXT } from "../refs/task-comments";
+import { textSourceOf, uniquePrefixMatch } from "../refs/text-references";
+import { keyTokens, useKeymap, useKeymapScope } from "../shell/keymap";
+import { COMPACT_VIEWPORT_QUERY } from "../shell/useDialog";
+import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
+import { useKeyedWrite } from "../writes/useKeyedWrite";
+import { AskBlockCard } from "./AskBlockCard";
+import type { RequirementBlockHost } from "./ask-block";
+import { BLOCK_ID_ATTRIBUTE, BLOCK_ID_SELECTOR } from "./block-id";
+import { watchBlockPlaces } from "./block-places";
+import { ChangeView } from "./ChangeView";
+import { type ConnectionState, colorForLogin, type ShownPending } from "./connection";
+import { DocumentInsertions } from "./DocumentInsertions";
+import { DocumentRefPicker } from "./DocumentRefPicker";
+import { defineKey, documentPlace, useDocumentDefine } from "./document-define";
+import { DocumentReferences, useReferenceClick } from "./document-references";
+import type { EditorConstruction, EditorHandle, EditorOptions } from "./editor";
+import type { Highlight } from "./highlight";
+import {
+  blockOffsets,
+  blockPlacements as collectBlockPlacements,
+  composerKindFor,
+  markPlacements,
+  selectionBarKindFor,
+} from "./marks";
+import { NameVersionDialog } from "./NameVersionDialog";
+import { createPendingWaiter } from "./pending-waiter";
+import { refocusWhenSettled } from "./refocus-when-settled";
+import { RequirementMarks } from "./requirement-marks";
+import { DocumentRuntime } from "./runtime";
+import { compiledBlockSchema, compiledSchemaCreatable } from "./schema";
+import { readLineText, useSpecMarks } from "./spec-marks";
+import { type AskBlockHost, type ServedAsk, servedAskOfBlock } from "./typed-block-drawing";
+import { UnsavedInput } from "./UnsavedInput";
+import { VersionView } from "./VersionView";
+
+const DEFINE_IN_EDITOR_KEYS = "$mod+Alt+y";
+
+export const DOCUMENT_DRAWN_ATTRIBUTE = "data-document-drawn";
+
+function wholeBlockId(root: HTMLElement, prefix: string): string | undefined {
+  const ids: string[] = [];
+  for (const element of root.querySelectorAll<HTMLElement>(BLOCK_ID_SELECTOR)) {
+    ids.push(element.getAttribute(BLOCK_ID_ATTRIBUTE) ?? "");
+  }
+  return uniquePrefixMatch(ids, prefix);
+}
+
+const CONTROL_CHARACTERS = /\p{Cc}/gu;
+
+export const liveTextQueryOptions = (artifactId: string) =>
+  queryOptions({
+    queryKey: ["artifact", artifactId, "text"],
+    queryFn: () => api.getArtifactText(artifactId),
+  });
+
+type OwnerAsk = Ask & Pick<AskWithTrees, "question_tree">;
+
+export const ownerAsksQueryOptions = (
+  artifactId: string,
+  issueKey: string | null,
+  isSpec = false
+) => {
+  const { queryKey, queryFn } =
+    issueKey === null
+      ? {
+          queryKey: ["artifact", artifactId, "asks"],
+          queryFn: () => api.listArtifactAsks(artifactId),
+        }
+      : isSpec
+        ? issueDocumentAsksQuery(issueKey, artifactId)
+        : issueAsksQuery(issueKey);
+  return queryOptions<OwnerAsk[], Error, OwnerAsk[], string[]>({ queryKey, queryFn });
+};
+
+interface AdmissionBlock {
+  readonly kind: "repair" | "rebuild" | "newer" | "removed" | "deleted" | "failed";
+  readonly message: string;
+}
+
+function admissionBlock(error: unknown): AdmissionBlock {
+  const message = error instanceof Error ? error.message : String(error);
+  if (isDocumentSchemaError(error)) {
+    return { kind: "repair", message };
+  }
+  if (isDocumentUnloadable(error)) {
+    return { kind: "rebuild", message };
+  }
+  if (isDocumentNewerContent(error)) {
+    return { kind: "newer", message };
+  }
+  if (isDocumentRemoved(error)) {
+    return { kind: "removed", message };
+  }
+  if (isArtifactDeleted(error)) {
+    return { kind: "deleted", message };
+  }
+  return { kind: "failed", message };
+}
+
+const SCHEMA_REFUSAL_DELAYS_MS = [0, 1_000, 2_000, 4_000, 8_000] as const;
+
+const NEWER_CONTENT_RELOAD_MS = 60_000;
+
+const FIRST_SYNC_WAIT_MS = 2_500;
+function editorAccess(
+  page: boolean,
+  isClosed: boolean,
+  schemaReadOnly: boolean
+): NonNullable<EditorOptions["access"]> {
+  if (!page) {
+    return "read";
+  }
+  if (isClosed) {
+    return "comment";
+  }
+  return schemaReadOnly ? "read" : "edit";
+}
+
+export interface DocumentToolbar {
+  artifactId: string;
+  connection: ConnectionState;
+  pending: ShownPending | undefined;
+  isNamingVersion: boolean;
+  requestNamedVersion(): void;
+  copyBlockLink(): Promise<boolean>;
+  versions: Version[];
+  versionCount?: number | undefined;
+  approvedVersion?: number | undefined;
+}
+
+export interface ProofDocumentProps {
+  anchoredThread?: {
+    readonly blockId: string;
+    readonly children: ReactNode;
+    readonly markId: string | null;
+  };
+  artifact: Artifact;
+  firstTextTiming?: string;
+  onFirstText?: (hasWords: boolean) => void;
+  highlight: Highlight | undefined;
+  highlightTerm?: string;
+  insertMenus?: boolean;
+  isClosed: boolean;
+  owner: MarginOwner;
+  showDiff: boolean;
+  onAskAnswered?: AskAnswered;
+  onEditorConstructed?(editor: Pick<EditorHandle, "view">): void;
+  onEditorHandle?(handle: EditorHandle | undefined): void;
+  onToolbarChange?(toolbar: DocumentToolbar | undefined): void;
+  onUnavailable?(reason: string): void;
+  onVersionChange(version: number | null): void;
+  requirementCoverage?: {
+    readonly requirements: readonly RequirementCoverage[] | undefined;
+  };
+  surface?: "page" | "pane";
+  undo?: EditorOptions["undo"];
+  user: AuthenticatedUser;
+  version?: number;
+}
+
+interface SearchHighlightSupport {
+  readonly CSS?: {
+    readonly highlights?: {
+      set(name: string, highlight: unknown): void;
+    };
+  };
+  readonly Highlight?: new (...ranges: Range[]) => unknown;
+}
+
+function setSearchHighlights(root: HTMLElement, query: string): boolean {
+  const { CSS, Highlight } = window as unknown as SearchHighlightSupport;
+  if (CSS?.highlights === undefined || Highlight === undefined) {
+    return false;
+  }
+  const ranges: Range[] = [];
+  if (query !== "") {
+    const lowerQuery = query.toLowerCase();
+    const nodes: Text[] = [];
+    let text = "";
+    const markRun = () => {
+      const lowerText = text.toLowerCase();
+      let index = 0;
+      let offset = 0;
+      for (let start = lowerText.indexOf(lowerQuery); start !== -1; ) {
+        while (offset + nodes[index].length <= start) {
+          offset += nodes[index].length;
+          index += 1;
+        }
+        const range = document.createRange();
+        range.setStart(nodes[index], start - offset);
+        const end = start + query.length;
+        while (offset + nodes[index].length < end) {
+          offset += nodes[index].length;
+          index += 1;
+        }
+        range.setEnd(nodes[index], end - offset);
+        ranges.push(range);
+        start = lowerText.indexOf(lowerQuery, end);
+      }
+      nodes.length = 0;
+      text = "";
+    };
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
+    let block: Element | undefined;
+    for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+      if (node.nodeName === "BR") {
+        markRun();
+      } else if (node.nodeType === Node.TEXT_NODE) {
+        const owner =
+          node.parentElement?.closest(
+            "p, pre, h1, h2, h3, h4, h5, h6, li, td, th, div, section, article, blockquote"
+          ) ?? root;
+        if (owner !== block) {
+          markRun();
+          block = owner;
+        }
+        nodes.push(node as Text);
+        text += node.nodeValue ?? "";
+      }
+    }
+    markRun();
+  }
+  CSS.highlights.set("dispatch-search", new Highlight(...ranges));
+  return true;
+}
+
+export function ProofDocument({
+  anchoredThread,
+  artifact,
+  firstTextTiming,
+  onFirstText,
+  highlight,
+  highlightTerm = "",
+  insertMenus = false,
+  isClosed,
+  owner,
+  onAskAnswered,
+  onEditorConstructed,
+  onEditorHandle,
+  onToolbarChange,
+  onUnavailable,
+  onVersionChange,
+  requirementCoverage,
+  showDiff,
+  surface = "page",
+  undo = "shared",
+  user,
+  version,
+}: ProofDocumentProps): ReactNode {
+  const onFirstTextRef = useRef(onFirstText);
+  onFirstTextRef.current = onFirstText;
+  const root = useRef<HTMLDivElement>(null);
+  const editorRef = useRef<EditorHandle | undefined>(undefined);
+  const constructionRef = useRef<EditorConstruction | undefined>(undefined);
+  const sessionRef = useRef<EditingSession | undefined>(undefined);
+  const [editorHandle, setEditorHandle] = useState<EditorHandle | undefined>(undefined);
+  const disposeRefocusRef = useRef<(() => void) | undefined>(undefined);
+  const connectionRef = useRef<DocumentConnection | undefined>(undefined);
+  const refusedConnectionRef = useRef<DocumentConnection | undefined>(undefined);
+  const isClosedRef = useRef(isClosed);
+  const wasClosedRef = useRef(isClosed);
+  const schemaReadOnlyRef = useRef(false);
+  const userRef = useRef(user);
+  const [anchoredHost, setAnchoredHost] = useState<AnchoredBlockHost | undefined>(undefined);
+  const [requirementHosts, setRequirementHosts] = useState<readonly RequirementBlockHost[]>([]);
+  const hasRequirementSlots = requirementCoverage !== undefined;
+  const anchoredBlockId = anchoredThread?.blockId;
+  const activeMarkId = anchoredThread?.markId ?? undefined;
+  const activeMarkIdRef = useRef(activeMarkId);
+  activeMarkIdRef.current = activeMarkId;
+  const onEditorConstructedRef = useRef(onEditorConstructed);
+  onEditorConstructedRef.current = onEditorConstructed;
+  const onEditorHandleRef = useRef(onEditorHandle);
+  onEditorHandleRef.current = onEditorHandle;
+  const [connection, setConnection] = useState<ConnectionState>("connecting");
+  const [pending, setPending] = useState<PendingState | undefined>(undefined);
+  const [refusedEdits, setRefusedEdits] = useState<
+    Pick<RefusalOutcome, "dropped" | "kept" | "keptInTab"> | undefined
+  >(undefined);
+  const shownPending = useMemo<ShownPending | undefined>(
+    () =>
+      pending === undefined || refusedEdits === undefined
+        ? pending
+        : {
+            ...pending,
+            refused: refusedEdits.dropped,
+            refusedKept: refusedEdits.kept,
+            refusedKeptInTab: refusedEdits.keptInTab,
+          },
+    [pending, refusedEdits]
+  );
+  const pendingWaiter = useMemo(() => createPendingWaiter(), []);
+  const [loadError, setLoadError] = useState<string | undefined>(undefined);
+  const [syncGivenUp, setSyncGivenUp] = useState(false);
+  const [schemaReadOnly, setSchemaReadOnly] = useState(false);
+  const [quoteRefusal, setQuoteRefusal] = useState<string | undefined>(undefined);
+  const [openDecisionIndex, setOpenDecisionIndex] = useState(0);
+  const { createEditor, loadTransport } = useContext(DocumentRuntime);
+  const margin = useMargin();
+  const { blockPlacements } = margin;
+  const marginRef = useRef(margin);
+  marginRef.current = margin;
+  const queryClient = useQueryClient();
+  const textSource = useMemo(
+    () => textSourceOf("artifact", artifact.id, artifact.issue_key),
+    [artifact.id, artifact.issue_key]
+  );
+  const followReference = useReferenceClick();
+  const { hash: routedHash } = useLocation();
+  const documentRef = buildDispatchReference(documentRoute(artifact));
+  const tooltips = useTooltips();
+  const failedText = tooltips ? dangerText : pageFailedText;
+  const countChip = tooltips ? `${badgeMed.bg} ${badgeMed.text}` : pageLabelChip;
+  const controlOnPage = `${pageLineBorder} ${pagePaperBg} ${pageMutedText}`;
+  const versionCount =
+    "version_count" in artifact && typeof artifact.version_count === "number"
+      ? artifact.version_count
+      : undefined;
+  const artifactQuery = useQuery({
+    enabled: versionCount === undefined,
+    queryKey: ["artifact", artifact.id],
+    queryFn: () => api.getArtifact(artifact.id),
+  });
+  const liveTextQuery = useQuery(liveTextQueryOptions(artifact.id));
+  const uploadOwner = owner.kind === "issue" ? { issue: owner.key } : { project: owner.project };
+  const [admission, setAdmission] = useState<AdmissionBlock | undefined>(undefined);
+  const readmitRef = useRef<(() => void) | undefined>(undefined);
+  const readmit = useCallback(() => {
+    const blocked = readmitRef.current;
+    if (blocked !== undefined) {
+      blocked();
+      return;
+    }
+    const live = connectionRef.current;
+    if (live === undefined || live === refusedConnectionRef.current) {
+      return;
+    }
+    live.readmit();
+  }, []);
+  const onUnavailableRef = useRef(onUnavailable);
+  onUnavailableRef.current = onUnavailable;
+  const page = surface === "page";
+  const liveAccess = useCallback(
+    (connection: DocumentConnection | undefined, closed: boolean) =>
+      connection !== undefined && connection === refusedConnectionRef.current
+        ? "read"
+        : editorAccess(page, closed, schemaReadOnlyRef.current),
+    [page]
+  );
+  useEffect(() => {
+    if (page || admission === undefined) {
+      return;
+    }
+    onUnavailableRef.current?.(admission.message);
+  }, [admission, page]);
+  const repairError = page && admission?.kind === "repair" ? admission : undefined;
+  const rebuildError = page && admission?.kind === "rebuild" ? admission : undefined;
+  const recoveryKey = liveTextQueryOptions(artifact.id).queryKey;
+  const [, holdThroughRecovery] = useReadBound(recoveryKey);
+  const recoveryCommit = useRef<(() => void) | null>(null);
+  useEffect(() => {
+    if (repairError === undefined && rebuildError === undefined) recoveryCommit.current?.();
+  }, [repairError, rebuildError]);
+  useEffect(() => () => recoveryCommit.current?.(), []);
+  const recoverAfterWrite = async (press: WritePress) => {
+    const drawn = Promise.withResolvers<void>();
+    recoveryCommit.current = drawn.resolve;
+    try {
+      await holdThroughRecovery(
+        invalidateWaitingForPaused(queryClient, ["artifact", artifact.id]).then(() =>
+          queryClient.getQueryState(recoveryKey)?.status === "success" ? drawn.promise : undefined
+        ),
+        press
+      );
+    } finally {
+      drawn.resolve();
+      if (recoveryCommit.current === drawn.resolve) recoveryCommit.current = null;
+    }
+  };
+  const repairUpload = useArtifactUpload(uploadOwner, {
+    name: artifact.name,
+    refusal: isClosed ? CLOSED_ISSUE_UPLOAD_REFUSAL : null,
+    onReplaced: recoverAfterWrite,
+  });
+  const newerContent = page && admission?.kind === "newer";
+  const removedAdmission =
+    page && (admission?.kind === "removed" || admission?.kind === "deleted")
+      ? { kind: admission.kind, message: admission.message }
+      : undefined;
+  const admissionHidesEditor =
+    repairError !== undefined ||
+    rebuildError !== undefined ||
+    newerContent ||
+    removedAdmission !== undefined;
+  const shownLoadError = admission?.kind === "failed" ? admission.message : loadError;
+  const blockReferencesQuery = useQuery({
+    ...artifactBlocksQuery(artifact.id),
+    enabled: version === undefined,
+  });
+  const hasBlockReferences = blockReferencesQuery.data?.some(
+    (block) => block.references.comments + block.references.asks > 0
+  );
+  const versionQuery = useQuery({
+    enabled: version !== undefined,
+    queryKey: ["artifact", artifact.id, "version", version],
+    queryFn: () => api.getArtifactVersion(artifact.id, version ?? 0),
+  });
+  const asksQuery = useQuery(
+    ownerAsksQueryOptions(artifact.id, owner.kind === "issue" ? owner.key : null, artifact.primary)
+  );
+  const blockAsks = useMemo(
+    () =>
+      (asksQuery.data ?? []).filter(
+        (ask) => typeof ask.block_id === "string" && ask.block_artifact?.id === artifact.id
+      ),
+    [asksQuery.data, artifact.id]
+  );
+  const definePlace = documentPlace(artifact);
+  const definable = definePlace !== undefined;
+  const defineRetryKey =
+    editorAccess(page, isClosed, schemaReadOnly) === "edit"
+      ? keyTokens(DEFINE_IN_EDITOR_KEYS).join(" ")
+      : "d";
+  const { define, popover: definition } = useDocumentDefine(
+    root,
+    definePlace,
+    blockAsks,
+    defineRetryKey
+  );
+  const blocksReadOnly = isClosed || schemaReadOnly;
+  const [askBlockHosts, setAskBlockHosts] = useState<readonly AskBlockHost[]>([]);
+  const servedAsk = useMemo(() => {
+    const asks = asksQuery.data ?? [];
+    const byBlock = new Map<string, ServedAsk | undefined>();
+    return (blockId: string): ServedAsk | undefined => {
+      if (!byBlock.has(blockId)) {
+        byBlock.set(blockId, servedAskOfBlock(asks, liveTextQuery.data, artifact.id, blockId));
+      }
+      return byBlock.get(blockId);
+    };
+  }, [artifact.id, asksQuery.data, liveTextQuery.data]);
+  const servedAsks = new Map(
+    askBlockHosts.map((host) => {
+      const blockId = String(host.node.attrs.blockId);
+      return [blockId, servedAsk(blockId)] as const;
+    })
+  );
+  const askStates = useRef<ReadonlyMap<string, string>>(new Map());
+  askStates.current = new Map(
+    [...servedAsks].flatMap(([blockId, served]) =>
+      served === undefined
+        ? []
+        : [[blockId, "ask" in served ? served.ask.state : served.rendered.state] as const]
+    )
+  );
+  const [isNameDialogOpen, setIsNameDialogOpen] = useState(false);
+  const nameSubmitGuard = useSubmitGuard();
+  const nameVersion = useKeyedWrite({
+    write: (summary: string, bounds) => api.createArtifactVersion(artifact.id, { summary }, bounds),
+    method: "POST",
+    inline: true,
+    label: () => `New version of ${artifact.name}`,
+    onSettled: nameSubmitGuard.release,
+    onSuccess: (created) => {
+      setIsNameDialogOpen(false);
+      if (created === null) return;
+      replaceQueryData<Artifact>(queryClient, ["artifact", artifact.id], (current) => {
+        const source = current ?? artifact;
+        return {
+          ...source,
+          versions: [
+            ...(source.versions ?? []).filter(({ number }) => number !== created.number),
+            created,
+          ],
+        };
+      });
+      onVersionChange(created.number);
+    },
+  });
+  const rebuild = useKeyedWrite({
+    inline: true,
+    label: () => `Rebuild of ${artifact.name}`,
+    onMutate: tooltips ? pressOfWrite : undefined,
+    onSuccess: (_result, _variables, press) =>
+      tooltips
+        ? recoverAfterWrite(press)
+        : queryClient.invalidateQueries({ queryKey: ["artifact", artifact.id] }),
+    method: "POST",
+    write: (_variables, bounds) => api.rebuildArtifact(artifact.id, undefined, bounds),
+  });
+  const liveMarkdown = liveTextQuery.data?.markdown ?? "";
+  const versionMarkdown =
+    versionQuery.data !== undefined && "markdown" in versionQuery.data
+      ? versionQuery.data.markdown
+      : undefined;
+  const versions = useMemo(() => {
+    if (versionCount === undefined) {
+      return versionsNewestFirst(artifactQuery.data?.versions ?? artifact.versions);
+    }
+    const kept = artifact.versions ?? [];
+    const selected = versionQuery.data;
+    return versionsNewestFirst(
+      selected !== undefined &&
+        "markdown" in selected &&
+        !kept.some((item) => item.number === selected.number)
+        ? [...kept, selected]
+        : kept
+    );
+  }, [artifactQuery.data?.versions, artifact.versions, versionCount, versionQuery.data]);
+  const specMarks = useSpecMarks({
+    artifact,
+    enabled: page && version === undefined && artifact.primary && owner.kind === "issue",
+    issueKey: owner.kind === "issue" ? owner.key : "",
+    shownVersion: versions[0]?.number,
+  });
+  const blockMarksRef = useRef(specMarks.marks);
+  blockMarksRef.current = specMarks.marks;
+  useEffect(() => {
+    editorRef.current?.setBlockMarks(specMarks.marks);
+  }, [specMarks.marks]);
+  isClosedRef.current = isClosed;
+  userRef.current = user;
+
+  const { isPending: isNamingVersion, reset: resetNameVersion } = nameVersion;
+  const requestNamedVersion = useCallback(() => {
+    if (nameSubmitGuard.held()) return;
+    resetNameVersion();
+    setIsNameDialogOpen(true);
+  }, [nameSubmitGuard, resetNameVersion]);
+  const blockAnswered = useCallback<AskAnswered>(
+    (askId) => {
+      void queryClient.invalidateQueries({ queryKey: ["artifact", artifact.id] });
+      onAskAnswered?.(askId);
+    },
+    [queryClient, artifact.id, onAskAnswered]
+  );
+  const openBlockAsks = useMemo(
+    () =>
+      blockAsks
+        .filter((ask) => ask.state === "open")
+        .map((ask) => ({
+          ...ask,
+          question: ask.question.replace(CONTROL_CHARACTERS, ""),
+        })),
+    [blockAsks]
+  );
+
+  const copyBlockLink = useCallback(async (): Promise<boolean> => {
+    const blockId = editorRef.current?.blockIdAtSelection();
+    if (blockId === null || blockId === undefined) {
+      return false;
+    }
+    return copyText(
+      `${window.location.origin}${window.location.pathname}${blockFragment(blockId)}`
+    );
+  }, []);
+  const whenSent = useCallback(
+    (timeoutMs: number): Promise<void> => pendingWaiter.whenSent(artifact.id, timeoutMs),
+    [artifact.id, pendingWaiter]
+  );
+  const focusInEditor = useCallback((focus: (reveal: boolean) => boolean | undefined) => {
+    disposeRefocusRef.current?.();
+    let found = focus(true) === true;
+    disposeRefocusRef.current = refocusWhenSettled(() => {
+      if (focus(!found)) found = true;
+    }, editorRef.current?.view.dom);
+  }, []);
+  const followedHashRef = useRef<string | undefined>(undefined);
+  const followBlockHash = useCallback(
+    (handle: EditorHandle) => {
+      const blockLink = window.location.hash;
+      if (!blockLink.startsWith("#b-") || blockLink === followedHashRef.current) {
+        return;
+      }
+      followedHashRef.current = blockLink;
+      const linkedBlockId = decodeBlockId(blockLink.slice(3));
+      if (linkedBlockId === undefined) {
+        return;
+      }
+      let linkHash = blockLink;
+      focusInEditor((reveal) => {
+        if (window.location.hash !== linkHash) {
+          return false;
+        }
+        const whole = isIdPrefix(linkedBlockId)
+          ? wholeBlockId(handle.view.dom, linkedBlockId)
+          : linkedBlockId;
+        if (whole === undefined) {
+          return false;
+        }
+        if (whole !== linkedBlockId) {
+          linkHash = blockFragment(whole);
+          followedHashRef.current = linkHash;
+          window.history.replaceState(null, "", linkHash);
+        }
+        return handle.focusBlock(whole, { reveal });
+      });
+    },
+    [focusInEditor]
+  );
+  useEffect(() => {
+    if (!page) {
+      return;
+    }
+    const follow = () => {
+      const handle = editorRef.current;
+      if (handle !== undefined) {
+        followBlockHash(handle);
+      }
+    };
+    if (routedHash !== "") {
+      follow();
+    }
+    window.addEventListener("hashchange", follow);
+    return () => window.removeEventListener("hashchange", follow);
+  }, [followBlockHash, page, routedHash]);
+  const editingSelection = () => {
+    const view = editorRef.current?.view;
+    return view?.editable === true && view.hasFocus() && !view.state.selection.empty;
+  };
+  useKeymapScope(page ? "document" : null);
+  useKeymap(page ? "document" : "inbox", [
+    ...(page
+      ? [
+          {
+            effect: "moves the reader" as const,
+            id: "comment-on-selection",
+            inEditable: true,
+            keys: "$mod+Alt+m",
+            label: "Comment on selection",
+            run: () => editorRef.current?.commentOnSelection(),
+            when: editingSelection,
+          },
+        ]
+      : []),
+    ...(page && definable
+      ? [
+          {
+            effect: "moves nothing" as const,
+            id: "define-selection-in-editor",
+            inEditable: true,
+            keys: DEFINE_IN_EDITOR_KEYS,
+            label: "Define the selected words",
+            run: () => editorRef.current?.defineSelection(),
+            when: editingSelection,
+          },
+        ]
+      : []),
+    ...(definable ? [defineKey(root, () => editorRef.current)] : []),
+  ]);
+  useEffect(() => {
+    setOpenDecisionIndex((current) => Math.min(current, Math.max(openBlockAsks.length - 1, 0)));
+  }, [openBlockAsks.length]);
+
+  const openDecision = openBlockAsks[Math.min(openDecisionIndex, openBlockAsks.length - 1)];
+
+  useEffect(() => {
+    if (!page) {
+      return;
+    }
+    if (owner.kind === "issue") {
+      for (const slug of [artifact.slug, artifact.name]) {
+        recordShownDocument({ issue: owner.key }, slug, artifact.id);
+      }
+    } else {
+      recordShownDocument({ project: owner.project }, owner.slug, artifact.id);
+    }
+  }, [artifact.id, artifact.name, artifact.slug, owner, page]);
+
+  const approval = artifact.approval;
+  const approvedVersion =
+    approval?.state === "approved" || approval?.state === "stale"
+      ? (approval.version ?? undefined)
+      : undefined;
+  useEffect(() => {
+    if (!page) {
+      return;
+    }
+    onToolbarChange?.({
+      artifactId: artifact.id,
+      connection,
+      pending: shownPending,
+      copyBlockLink,
+      isNamingVersion,
+      requestNamedVersion,
+      versions,
+      versionCount,
+      approvedVersion,
+    });
+  }, [
+    artifact.id,
+    connection,
+    shownPending,
+    copyBlockLink,
+    isNamingVersion,
+    onToolbarChange,
+    page,
+    requestNamedVersion,
+    versions,
+    versionCount,
+    approvedVersion,
+  ]);
+
+  useEffect(() => {
+    if (!page) {
+      return;
+    }
+    return () => onToolbarChange?.(undefined);
+  }, [onToolbarChange, page]);
+
+  useLayoutEffect(() => () => sessionRef.current?.takeUnreadInput(), []);
+
+  useEffect(() => {
+    const parent = root.current;
+    if (parent === null) {
+      return;
+    }
+
+    let mounted = true;
+    let document: DocumentConnection | undefined;
+    let editor: EditorHandle | undefined;
+    let construction: EditorConstruction | undefined;
+    const session = createEditingSession(artifact.id);
+    sessionRef.current = session;
+    installPagehideSave();
+    let handedOver = false;
+    let disposeEditorBindings: (() => void) | undefined;
+    let refusals = 0;
+    let updateRefusals = 0;
+    let newerReads = 0;
+    let refusalTimer: number | undefined;
+    setConnection("connecting");
+    setPending(undefined);
+    setRefusedEdits(undefined);
+    setLoadError(undefined);
+    setAdmission(undefined);
+    setSyncGivenUp(false);
+    schemaReadOnlyRef.current = false;
+    setSchemaReadOnly(false);
+    let failed = false;
+    let currentSync: { synced: boolean } | undefined;
+    let syncWaitOver = false;
+    const syncWait = window.setTimeout(() => {
+      syncWaitOver = true;
+      if (mounted && currentSync?.synced !== true) setSyncGivenUp(true);
+    }, FIRST_SYNC_WAIT_MS);
+    const reportLoadFailure = (error: unknown) => {
+      if (!mounted) {
+        return;
+      }
+      failed = true;
+      setConnection("failed");
+      setLoadError(error instanceof Error ? error.message : String(error));
+    };
+    const teardown = () => {
+      const tornDown = editor;
+      currentSync = undefined;
+      if (mounted && syncWaitOver) setSyncGivenUp(true);
+      disposeEditorBindings?.();
+      session.close();
+      if (editorRef.current === tornDown) {
+        editorRef.current = undefined;
+      }
+      if (constructionRef.current === construction) {
+        constructionRef.current = undefined;
+      }
+      if (connectionRef.current === document) {
+        connectionRef.current = undefined;
+      }
+      if (refusedConnectionRef.current === document) {
+        refusedConnectionRef.current = undefined;
+      }
+      if (tornDown !== undefined) {
+        parent.closest(`[${DOCUMENT_DRAWN_ATTRIBUTE}]`)?.removeAttribute(DOCUMENT_DRAWN_ATTRIBUTE);
+      }
+      setEditorHandle((current) => (current === tornDown ? undefined : current));
+      if (handedOver) onEditorHandleRef.current?.(undefined);
+      handedOver = false;
+      disposeEditorBindings = undefined;
+      construction = undefined;
+      editor = undefined;
+      document = undefined;
+    };
+    const bindEditor = (handle: EditorHandle, connection: DocumentConnection) => {
+      handle.setActiveMarks(activeMarkIdRef.current === undefined ? [] : [activeMarkIdRef.current]);
+      handle.setBlockMarks(blockMarksRef.current);
+      let bound = true;
+      if (page) {
+        followedHashRef.current = undefined;
+        followBlockHash(handle);
+      }
+      if (page) {
+        marginRef.current.registerDocument({
+          artifactId: artifact.id,
+          focusBlock: (blockId) => {
+            requestAnimationFrame(() => {
+              if (bound) focusInEditor((reveal) => handle.focusBlock(blockId, { reveal }));
+            });
+          },
+          focusMark: (markId) => focusInEditor((reveal) => handle.focusMark(markId, { reveal })),
+          removeMark: (markId) => handle.removeMark(markId),
+          remarkMark: (markId, kind, quote, placement) =>
+            handle.remarkMark(markId, selectionBarKindFor(kind), quote, placement ?? null),
+          retypeMark: (markId, kind) => handle.retypeMark(markId, selectionBarKindFor(kind)),
+          setActiveBlocks: (blockIds) => handle.setActiveBlocks(blockIds),
+          setActiveMarks: (markIds) => handle.setActiveMarks(markIds),
+          whenSent,
+        });
+      }
+      const unbindRemoteMarks = bindRemoteMarks(connection.doc, handle);
+      const fragment = connection.doc.getXmlFragment(FRAGMENT_NAME);
+      let frame = 0;
+      const publish = () => {
+        const report = window.__dispatchPlacementReport;
+        const started = report === undefined ? 0 : performance.now();
+        const reads = places.reads;
+        if (handle.view.dom.getClientRects().length === 0) {
+          marginRef.current.withdrawPlacements();
+          return;
+        }
+        const { doc } = handle.view.state;
+        const marks = markPlacements(doc, handle.markOffsets());
+        marginRef.current.setMarkPlacements(marks);
+        const blocks = collectBlockPlacements(doc, places.read());
+        marginRef.current.setBlockPlacements(blocks);
+        report?.({
+          blocks,
+          fullRead: () => ({
+            blocks: collectBlockPlacements(handle.view.state.doc, blockOffsets(handle.view.dom)),
+            marks: markPlacements(handle.view.state.doc, handle.markOffsets()),
+          }),
+          marks,
+          ms: performance.now() - started,
+          readBlocks: places.reads !== reads,
+        });
+      };
+      const publishPlacements = () => {
+        cancelAnimationFrame(frame);
+        frame = requestAnimationFrame(() => places.settle());
+      };
+      const places = watchBlockPlaces(handle.view.dom, {
+        changed: publishPlacements,
+        laidOut: publish,
+      });
+      publishPlacements();
+      fragment.observeDeep(publishPlacements);
+      return () => {
+        bound = false;
+        disposeRefocusRef.current?.();
+        disposeRefocusRef.current = undefined;
+        cancelAnimationFrame(frame);
+        places.dispose();
+        unbindRemoteMarks();
+        fragment.unobserveDeep(publishPlacements);
+        if (page) {
+          marginRef.current.registerDocument(undefined);
+        }
+      };
+    };
+    const backOff = (attempt: number, failure: string, after?: Promise<void>) => {
+      const delay = SCHEMA_REFUSAL_DELAYS_MS[attempt];
+      if (delay === undefined) {
+        if (after === undefined) reportLoadFailure(new Error(failure));
+        else void after.then(() => reportLoadFailure(new Error(failure)));
+        return;
+      }
+      setConnection("connecting");
+      refusalTimer = window.setTimeout(
+        after === undefined ? admit : () => void after.then(admit),
+        delay
+      );
+    };
+    const readAfterRefusal = (sync: { synced: boolean }) => {
+      if (!mounted || currentSync !== sync) {
+        return;
+      }
+      const tornDown = session.saveUnreadInput().then(() => {
+        if (mounted && currentSync === sync) teardown();
+      });
+      backOff(
+        refusals,
+        "the server keeps refusing its connection; reload the page to try again",
+        tornDown
+      );
+      refusals += 1;
+    };
+    const admit = () => {
+      let deleteCount: number | undefined;
+      const textRead = queryClient
+        .fetchQuery({ ...liveTextQueryOptions(artifact.id), staleTime: 0 })
+        .then(
+          (text) => {
+            deleteCount = typeof text.delete_count === "number" ? text.delete_count : undefined;
+            return undefined;
+          },
+          (error: unknown) => admissionBlock(error)
+        );
+      void Promise.all([textRead, loadTransport(), keptInputSettled(userRef.current.login)])
+        .then(([block, connect]) => {
+          if (!mounted) {
+            return;
+          }
+          if (block?.kind === "newer") {
+            setConnection("connecting");
+            setAdmission((previous) =>
+              previous?.kind === block.kind && previous.message === block.message ? previous : block
+            );
+            const delay = SCHEMA_REFUSAL_DELAYS_MS[newerReads] ?? NEWER_CONTENT_RELOAD_MS;
+            newerReads += 1;
+            refusalTimer = window.setTimeout(admit, delay);
+            return;
+          }
+          if (block !== undefined) {
+            setConnection("failed");
+            setAdmission(block);
+            readmitRef.current = () => {
+              readmitRef.current = undefined;
+              refusals = 0;
+              setAdmission(undefined);
+              setConnection("connecting");
+              admit();
+            };
+            return;
+          }
+          newerReads = 0;
+          setAdmission(undefined);
+          const sync = { synced: false };
+          currentSync = sync;
+          if (syncWaitOver) setSyncGivenUp(true);
+          const connection = connect(artifact.id, {
+            deleteCount,
+            schemaCreatable: compiledSchemaCreatable,
+            schemaVersion: compiledBlockSchema.version,
+            onAdmission: (readOnly) => {
+              schemaReadOnlyRef.current = readOnly;
+              setSchemaReadOnly(readOnly);
+              construction?.setAccess(liveAccess(connection, isClosedRef.current));
+            },
+            onOutsideSchema: () => readAfterRefusal(sync),
+            onDeletedSinceOpened: () => readAfterRefusal(sync),
+            readUnreadInput: () => {
+              if (mounted && document === connection) session.takeUnreadInput();
+            },
+            onUpdateRefused: (outcome) => {
+              if (!mounted || document !== connection) {
+                return;
+              }
+              refusedConnectionRef.current = connection;
+              construction?.setAccess("read");
+              void outcome.then(({ changed, dropped, kept, keptInTab }) => {
+                if (!mounted || document !== connection) {
+                  return;
+                }
+                teardown();
+                if (dropped > 0) {
+                  setRefusedEdits({ dropped, kept, keptInTab });
+                }
+                if (changed) {
+                  setConnection("connecting");
+                  admit();
+                  return;
+                }
+                backOff(
+                  updateRefusals,
+                  "the server keeps refusing this page's edits; reload the page to try again"
+                );
+                updateRefusals += 1;
+              });
+            },
+            onStatus: (status) => {
+              if (mounted && currentSync === sync && !failed) {
+                setConnection(status);
+              }
+              if (mounted && currentSync === sync && status === "offline" && !sync.synced) {
+                setSyncGivenUp(true);
+              }
+            },
+            onPending: (state) => {
+              if (mounted) {
+                setPending(state);
+                pendingWaiter.report(artifact.id, state);
+              }
+            },
+            writer: {
+              document: {
+                issue: owner.kind === "issue" ? owner.key : null,
+                name: artifact.name,
+                slug: artifact.slug,
+              },
+              login: userRef.current.login,
+            },
+            onSynced: () => {
+              if (!mounted || currentSync !== sync) return;
+              if (refusedConnectionRef.current === connection) {
+                return;
+              }
+              sync.synced = true;
+              refusals = 0;
+              void createEditor(parent, {
+                awareness:
+                  !page ||
+                  (globalThis.document.documentElement.clientWidth > 0 &&
+                    window.matchMedia(COMPACT_VIEWPORT_QUERY).matches)
+                    ? null
+                    : connection.awareness,
+                askStateOf: (blockId) => askStates.current.get(blockId),
+                firstTextTiming,
+                onFirstText: (hasWords: boolean) => onFirstTextRef.current?.(hasWords),
+                heatMapMode: "hidden",
+                onAskBlockHosts: setAskBlockHosts,
+                onDefine: definable ? define : undefined,
+                onMarkAction: (action) => {
+                  switch (action.kind) {
+                    case "comment":
+                    case "suggest":
+                    case "ask":
+                      return marginRef.current.composeForMark({
+                        anchor: {
+                          artifact: artifact.id,
+                          mark_id: action.markId,
+                          placement: action.placement ?? undefined,
+                          quote: action.quote,
+                        },
+                        kind: composerKindFor(action.kind),
+                      });
+                    case "quote-comment": {
+                      const doc = editor?.view.state.doc;
+                      const anchor =
+                        doc === undefined ? undefined : quoteAnchor(doc, action.from, action.to);
+                      if (anchor === undefined) {
+                        setQuoteRefusal(
+                          "This selection holds no text to quote. Select text to comment on it."
+                        );
+                        return;
+                      }
+                      setQuoteRefusal(undefined);
+                      return marginRef.current.composeForMark({
+                        anchor: { artifact: artifact.id, ...anchor },
+                        kind: "comment",
+                      });
+                    }
+                    default:
+                      throw new Error(
+                        `Dispatch renders mark threads in the margin; popover action ${action.kind} cannot fire`
+                      );
+                  }
+                },
+                onMarkClick: (markId) => marginRef.current.focusItemForMark(markId),
+                onMarkHover: (markId) => marginRef.current.hoverItemForMark(markId),
+                access: editorAccess(page, isClosedRef.current, schemaReadOnlyRef.current),
+                user: {
+                  color: colorForLogin(userRef.current.login),
+                  name: userRef.current.login,
+                },
+                blockSchema: compiledBlockSchema,
+                watchPicture: (route, onPicture) => watchPicturePath(queryClient, route, onPicture),
+                anchoredBlock:
+                  anchoredBlockId === undefined
+                    ? undefined
+                    : { blockId: anchoredBlockId, onHostChange: setAnchoredHost },
+                requirementSlots: hasRequirementSlots
+                  ? { onHostsChange: setRequirementHosts }
+                  : undefined,
+                documentRef,
+                beforeBuild: (view) => {
+                  if (mounted && document === connection) {
+                    handedOver = true;
+                    onEditorConstructedRef.current?.({ view });
+                  }
+                },
+                onConstructed: (built) => {
+                  if (!mounted || document !== connection) {
+                    void built.destroy();
+                    return;
+                  }
+                  construction = built;
+                  constructionRef.current = built;
+                  session.mount(built);
+                  built.setAccess(liveAccess(connection, isClosedRef.current));
+                },
+                undo,
+                ydoc: connection.doc,
+              })
+                .then((handle) => {
+                  if (!mounted || document !== connection) {
+                    handle.destroy();
+                    return;
+                  }
+                  editor = handle;
+                  editorRef.current = handle;
+                  handle.reveal();
+                  setEditorHandle(handle);
+                  handedOver = true;
+                  onEditorHandleRef.current?.(handle);
+                  disposeEditorBindings = bindEditor(handle, connection);
+                })
+                .catch(reportLoadFailure);
+            },
+          });
+          document = connection;
+          connectionRef.current = connection;
+          session.open(connection);
+        })
+        .catch(reportLoadFailure);
+    };
+    admit();
+
+    return () => {
+      mounted = false;
+      window.clearTimeout(refusalTimer);
+      window.clearTimeout(syncWait);
+      readmitRef.current = undefined;
+      teardown();
+      if (sessionRef.current === session) sessionRef.current = undefined;
+    };
+  }, [
+    anchoredBlockId,
+    artifact.id,
+    createEditor,
+    define,
+    definable,
+    firstTextTiming,
+    documentRef,
+    focusInEditor,
+    followBlockHash,
+    hasRequirementSlots,
+    liveAccess,
+    loadTransport,
+    page,
+    pendingWaiter,
+    queryClient,
+    undo,
+    whenSent,
+  ]);
+
+  const textReadAt = liveTextQuery.isSuccess ? liveTextQuery.dataUpdatedAt : undefined;
+  useEffect(() => {
+    if (textReadAt !== undefined) {
+      readmitRef.current?.();
+    }
+  }, [textReadAt]);
+
+  useEffect(() => {
+    setQuoteRefusal(undefined);
+    constructionRef.current?.setAccess(liveAccess(connectionRef.current, isClosed));
+    if (wasClosedRef.current && !isClosed) {
+      readmit();
+    }
+    wasClosedRef.current = isClosed;
+  }, [isClosed, liveAccess, readmit]);
+
+  useEffect(() => {
+    editorRef.current?.setActiveMarks(activeMarkId === undefined ? [] : [activeMarkId]);
+  }, [activeMarkId]);
+
+  useEffect(() => {
+    if (editorHandle === undefined || !page) return;
+    const root = editorHandle.view.dom;
+    const refresh = () => setSearchHighlights(root, highlightTerm);
+    if (!refresh() || highlightTerm === "") return;
+    let frame = 0;
+    const observer = new MutationObserver(() => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(refresh);
+    });
+    observer.observe(root, { characterData: true, childList: true, subtree: true });
+    return () => {
+      observer.disconnect();
+      cancelAnimationFrame(frame);
+      setSearchHighlights(root, "");
+    };
+  }, [editorHandle, highlightTerm, page]);
+
+  return (
+    <section aria-label="Document editor" className="space-y-4">
+      <NameVersionDialog
+        error={nameVersion.error}
+        onClose={() => {
+          if (!nameSubmitGuard.held()) resetNameVersion();
+          setIsNameDialogOpen(false);
+        }}
+        onSave={(summary) => nameSubmitGuard.guard(() => nameVersion.mutate(summary))}
+        open={isNameDialogOpen}
+        saving={isNamingVersion}
+      />
+      {definition}
+      {nameVersion.unanswered === undefined ? null : (
+        <LandedWithoutAnswer what={`The version “${nameVersion.unanswered.variables}”`} />
+      )}
+      {isClosed ? <p>This issue is closed. Its document is read-only.</p> : null}
+      {newerContent ? (
+        <p role="status">
+          This document holds content this version of Dispatch cannot show yet. It reloads in a
+          minute.
+        </p>
+      ) : null}
+      {quoteRefusal === undefined ? null : <p role="status">{quoteRefusal}</p>}
+      <UnsavedInput artifactId={artifact.id} />
+      {removedAdmission === undefined ? null : (
+        <div className="space-y-3" data-testid="removed-document">
+          <p className={failedText} role="alert">
+            {removedAdmission.message}
+          </p>
+          <KeptEditsPanel
+            answer={{ kind: removedAdmission.kind }}
+            artifactId={artifact.id}
+            login={user.login}
+          />
+        </div>
+      )}
+      {repairError === undefined ? null : (
+        <div className="space-y-3" role="alert">
+          <p className={failedText}>{repairError.message}</p>
+          <p>Upload markdown to replace and repair this document.</p>
+          <ArtifactDropZone upload={repairUpload}>
+            <ArtifactUploadRow upload={repairUpload} />
+          </ArtifactDropZone>
+        </div>
+      )}
+      {rebuildError === undefined ? null : (
+        <div className="space-y-3" role="alert">
+          <p className={failedText}>{rebuildError.message}</p>
+          <p>
+            Rebuilding discards the unreadable document history and restores its latest saved
+            version.
+          </p>
+          <button
+            className={`min-h-11 rounded-lg border px-3 py-2 text-sm font-medium ${tooltips ? `${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}` : controlOnPage}`}
+            {...heldPress(rebuild.isPending, () => {
+              if (
+                window.confirm(
+                  "Rebuild this document from its latest version? This discards its unreadable history."
+                )
+              ) {
+                rebuild.mutate();
+              }
+            })}
+            type="button"
+          >
+            {rebuild.isPending ? "Rebuilding…" : "Rebuild from the latest version"}
+          </button>
+          {rebuild.isError ? (
+            <p className={failedText}>
+              {}
+              {rebuild.error instanceof SendStoppedError
+                ? stoppedWriteNote(`the rebuild of ${artifact.name}`, "made", {
+                    anew: "Rebuilding again sends a new rebuild.",
+                  })
+                : rebuild.error instanceof Error
+                  ? rebuild.error.message
+                  : "Could not rebuild this document."}
+            </p>
+          ) : null}
+        </div>
+      )}
+      {}
+      {schemaReadOnly && !isClosed && connection === "connected" ? <p>Reload to edit.</p> : null}
+      {}
+      {page && version === undefined && openDecision !== undefined ? (
+        <nav
+          aria-label="Open decisions"
+          className={`flex min-h-11 items-center gap-2 ${tooltips ? "md:h-7 md:min-h-0" : "md:min-h-7"}`}
+        >
+          <span
+            className={`inline-flex h-6 shrink-0 items-center rounded-full px-2 text-xs font-semibold ${countChip}`}
+          >
+            {openBlockAsks.length === 1
+              ? "1 open decision"
+              : `${openBlockAsks.length} open decisions`}
+          </span>
+          {}
+          <PlainText
+            taskComments={WHOLE_TEXT}
+            markdown={openDecision.question}
+            source={textSource}
+            surface="document-open-decision"
+            tree={openDecision.question_tree}
+          >
+            {(question) => (
+              <a
+                className={`block min-w-0 max-w-[90ch] ${tooltips ? "truncate" : "[overflow-wrap:anywhere]"} text-sm font-medium underline ${tooltips ? `${linkText} ${linkHoverText}` : pageInkText}`}
+                href={blockFragment(openDecision.block_id ?? "")}
+                onClick={(event) => {
+                  event.preventDefault();
+                  const blockID = openDecision.block_id;
+                  if (blockID === undefined || blockID === null) {
+                    return;
+                  }
+                  window.location.hash = blockFragment(blockID);
+                  focusInEditor((reveal) => editorRef.current?.focusBlock(blockID, { reveal }));
+                }}
+                title={tooltips ? (question ?? openDecision.question) : undefined}
+              >
+                {tooltips ? (
+                  <TruncatedText>{question ?? openDecision.question}</TruncatedText>
+                ) : (
+                  (question ?? openDecision.question)
+                )}
+              </a>
+            )}
+          </PlainText>
+          {openBlockAsks.length > 1 ? (
+            <button
+              aria-label="Next open decision"
+              className={`ml-auto flex min-h-11 min-w-11 items-center justify-center rounded-full md:min-h-7 md:min-w-7 ${tooltips ? `${secondaryButtonBorder} ${secondaryButtonHoverBorder} ${secondaryButtonText}` : controlOnPage}`}
+              onClick={() =>
+                setOpenDecisionIndex((current) => (current + 1) % openBlockAsks.length)
+              }
+              type="button"
+            >
+              <svg aria-hidden="true" className="h-3 w-3" fill="none" viewBox="0 0 16 16">
+                <path d="m6 3 5 5-5 5" stroke="currentColor" strokeWidth="1.5" />
+              </svg>
+            </button>
+          ) : null}
+        </nav>
+      ) : null}
+      {specMarks.changed === undefined ? null : (
+        <p className={`text-sm ${tooltips ? textSecondaryOnCanvas : pageMutedText}`} role="status">
+          {readLineText(specMarks.changed)}
+        </p>
+      )}
+      {shownLoadError === undefined || admissionHidesEditor ? null : (
+        <p className={failedText} role="alert">
+          This document could not load: {shownLoadError}
+        </p>
+      )}
+      {insertMenus && page ? (
+        <DocumentInsertions
+          editor={editorHandle}
+          enabled={editorAccess(page, isClosed, schemaReadOnly) === "edit" && version === undefined}
+          owner={uploadOwner}
+        />
+      ) : null}
+      {/* biome-ignore lint/a11y/useKeyWithClickEvents: dispatch:// link clicks bubble here; the
+      editor already handles keyboard activation of its own links. */}
+      <article
+        aria-label="Document"
+        className={`dispatch-doc relative${hasBlockReferences ? " pr-12" : ""}`}
+        {...{ [DOCUMENT_DRAWN_ATTRIBUTE]: editorHandle !== undefined || undefined }}
+        data-read-only={isClosed || schemaReadOnly}
+        hidden={version !== undefined || admissionHidesEditor}
+        onClick={followReference}
+      >
+        <div ref={root} />
+        {anchoredThread === undefined || anchoredHost === undefined
+          ? null
+          : createPortal(anchoredThread.children, anchoredHost.slot, String(anchoredHost.key))}
+        {version === undefined && requirementCoverage !== undefined ? (
+          <RequirementMarks
+            hosts={requirementHosts}
+            requirements={requirementCoverage.requirements}
+          />
+        ) : null}
+        {}
+        <ReadTogether
+          waiting={
+            version === undefined &&
+            shownLoadError === undefined &&
+            !admissionHidesEditor &&
+            !syncGivenUp
+          }
+        >
+          <DocumentReferences editor={editorHandle} source={textSource} />
+          <DocumentRefPicker
+            editor={editorHandle}
+            enabled={editorAccess(page, isClosed, schemaReadOnly) === "edit"}
+            issueKey={owner.kind === "issue" ? owner.key : undefined}
+            project={owner.kind === "document" ? owner.project : undefined}
+          />
+          {askBlockHosts.map((host) => {
+            const blockId = String(host.node.attrs.blockId);
+            return (
+              <AskBlockCard
+                ask={blockAsks.find((candidate) => candidate.block_id === blockId)}
+                host={host}
+                inBody={false}
+                key={host.key}
+                onAnswered={blockAnswered}
+                owner={owner.kind === "document" ? owner : undefined}
+                readOnly={blocksReadOnly}
+                rowResolution={isClosed}
+                served={servedAsks.get(blockId)}
+              />
+            );
+          })}
+        </ReadTogether>
+        {hasBlockReferences && blockReferencesQuery.data !== undefined ? (
+          <aside
+            aria-label="Block references"
+            className="pointer-events-none absolute top-0 right-0 z-10 w-8"
+          >
+            {}
+            <ul>
+              {blockReferencesQuery.data
+                .filter((block) => block.references.comments + block.references.asks > 0)
+                .map((block) => {
+                  const count = block.references.comments + block.references.asks;
+                  return (
+                    <li key={block.id}>
+                      <button
+                        aria-label={`${count} references on block`}
+                        className={`pointer-events-auto absolute right-0 flex min-h-11 min-w-11 items-center justify-center rounded-full text-xs font-semibold ${countChip}${tooltips ? "" : " border"}`}
+                        data-block-references={block.id}
+                        onClick={() => {
+                          marginRef.current.filterToBlock(block.id);
+                          focusInEditor((reveal) =>
+                            editorRef.current?.focusBlock(block.id, { reveal })
+                          );
+                        }}
+                        style={{ top: `${blockPlacements.get(block.id)?.top ?? 0}px` }}
+                        type="button"
+                      >
+                        {count}
+                      </button>
+                    </li>
+                  );
+                })}
+            </ul>
+          </aside>
+        ) : null}
+      </article>
+      {version === undefined ? null : versionQuery.isError ? (
+        <section aria-label={`Document version ${version}`} className="space-y-3">
+          <p>
+            No version {version} of {artifact.name}.
+          </p>
+          <Link
+            to={
+              owner.kind === "document"
+                ? buildProjectPath({
+                    kind: "document",
+                    project: owner.project,
+                    slug: owner.slug,
+                  })
+                : artifact.primary
+                  ? buildIssuePath({ key: owner.key, kind: "spec" })
+                  : buildIssuePath({
+                      key: owner.key,
+                      kind: "artifact",
+                      slug: artifact.slug,
+                    })
+            }
+          >
+            View current version
+          </Link>
+        </section>
+      ) : versionQuery.isPending ? (
+        <p>Loading version…</p>
+      ) : showDiff && versionMarkdown !== undefined ? (
+        <ChangeView after={liveMarkdown} before={versionMarkdown} />
+      ) : (
+        <div data-testid="version-view">
+          <VersionView
+            artifactId={artifact.id}
+            asks={blockAsks}
+            createdAt={versions.find((item) => item.number === version)?.created_at}
+            definePlace={definePlace}
+            highlight={highlight}
+            issueKey={artifact.issue_key}
+            keyScope={page ? "document" : "inbox"}
+            owner={owner.kind === "document" ? owner : undefined}
+            servedAsk={servedAsk}
+            version={version}
+          />
+        </div>
+      )}
+    </section>
+  );
+}

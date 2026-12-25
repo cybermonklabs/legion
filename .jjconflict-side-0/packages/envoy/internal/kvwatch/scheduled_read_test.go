@@ -1,0 +1,437 @@
+package kvwatch_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/testnats"
+)
+
+const scheduledEvery = 45 * time.Second
+
+func putKeys(t *testing.T, kv bus.KeyValue, keys ...string) {
+	t.Helper()
+	for _, key := range keys {
+		if _, err := kv.Put(key, []byte("1")); err != nil {
+			t.Fatalf("put %s: %v", key, err)
+		}
+	}
+}
+
+func bucketKeys(t *testing.T, kv bus.KeyValue) []string {
+	t.Helper()
+	keys, err := kv.Legacy().Keys()
+	if err != nil {
+		t.Fatalf("list the bucket's keys: %v", err)
+	}
+	slices.Sort(keys)
+	return keys
+}
+
+func (s *seen) remove(key string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.keys.Remove(key)
+}
+
+func (s *seen) put(w *kvwatch.Watcher, key string, revision uint64) kvwatch.Outcome {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.keys.Put(w, w.Epoch(), key, true, revision)
+}
+
+func (s *seen) keyList() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var keys []string
+	for key := range s.keys.All() {
+		keys = append(keys, key)
+	}
+	slices.Sort(keys)
+	return keys
+}
+
+func scheduledReadsAre(t *testing.T, timers *pending, count int, lastArmed bool, when string) {
+	t.Helper()
+	waits := timers.armed(scheduledEvery)
+	if len(waits) != count {
+		t.Fatalf("%s: the watcher armed %d scheduled reads, want %d", when, len(waits), count)
+	}
+	for i, wait := range waits {
+		stillArmed := !wait.stopped.Load()
+		if want := lastArmed && i == len(waits)-1; stillArmed != want {
+			t.Fatalf("%s: scheduled read %d of %d still armed %v, want %v", when, i+1, count, stillArmed, want)
+		}
+	}
+}
+
+type heldScan struct {
+	after            int
+	reached, release chan struct{}
+	once             sync.Once
+}
+
+func newHeldScan(t *testing.T, after int) *heldScan {
+	h := &heldScan{after: after, reached: make(chan struct{}), release: make(chan struct{})}
+	t.Cleanup(h.let)
+	return h
+}
+
+func (h *heldScan) let() { h.once.Do(func() { close(h.release) }) }
+
+func (h *heldScan) step() watchStep {
+	return func(ctx context.Context, kv jetstream.KeyValue) (jetstream.KeyWatcher, error) {
+		watcher, err := kv.WatchAll(ctx)
+		if err != nil {
+			return nil, err
+		}
+		updates := make(chan jetstream.KeyValueEntry)
+		go func() {
+			defer close(updates)
+			forwarded := 0
+			for entry := range watcher.Updates() {
+				if forwarded == h.after {
+					close(h.reached)
+					<-h.release
+				}
+				forwarded++
+				updates <- entry
+			}
+		}()
+		return &forwardedWatcher{KeyWatcher: watcher, updates: updates}, nil
+	}
+}
+
+type heldCreate struct {
+	created, release chan struct{}
+	once             sync.Once
+}
+
+func newHeldCreate(t *testing.T) *heldCreate {
+	h := &heldCreate{created: make(chan struct{}), release: make(chan struct{})}
+	t.Cleanup(h.let)
+	return h
+}
+
+func (h *heldCreate) let() { h.once.Do(func() { close(h.release) }) }
+
+func (h *heldCreate) step() watchStep {
+	return func(ctx context.Context, kv jetstream.KeyValue) (jetstream.KeyWatcher, error) {
+		watcher, err := kv.WatchAll(ctx)
+		close(h.created)
+		<-h.release
+		return watcher, err
+	}
+}
+
+func TestARescanIsArmedAtEachCompletedReadAndNeverDuringOne(t *testing.T) {
+	t.Parallel()
+	t.Run("the default arms none", func(t *testing.T) {
+		t.Parallel()
+		uri := testnats.URL(t)
+		_, kv := bucket(t, uri)
+		putKeys(t, kv, "one")
+		arm := &armed{}
+		w := kvwatch.New("test cache", kv, newSeen(), kvwatch.WithAfterFunc(arm.afterFunc()), kvwatch.WithScanIdleAfterFunc(arm.idleFunc()),
+			kvwatch.WithStreamProbeInterval(0))
+		t.Cleanup(w.Stop)
+		w.Start()
+		eventually(t, "the first read's completion", w.Following)
+		if got := arm.waits(); got != 0 {
+			t.Fatalf("a watcher with no scheduled read armed %d waits besides its scan's idle wait, want none", got)
+		}
+	})
+
+	t.Run("each completed read arms it", func(t *testing.T) {
+		t.Parallel()
+		uri := testnats.URL(t)
+		conn, kv := bucket(t, uri)
+		putKeys(t, kv, "one", "two")
+		into := newSeen()
+		timers := &pending{}
+		first := newHeldEnd(t)
+		w := kvwatch.New("test cache", scripted(kv, first.step()).handle(), into, answeredRewatch(t), kvwatch.WithAfterFunc(timers.afterFunc()),
+			kvwatch.WithStreamProbeInterval(0), kvwatch.WithScheduledRead(scheduledEvery))
+		t.Cleanup(w.Stop)
+		w.Start()
+
+		wait(t, first.reached, "the first read to deliver every record")
+		scheduledReadsAre(t, timers, 0, false, "while the first read is under way")
+		first.let()
+		eventually(t, "the first read's completion", w.Following)
+		scheduledReadsAre(t, timers, 1, true, "after the first read completed")
+
+		rewatched, scheduled := newHeldEnd(t), newHeldEnd(t)
+		if err := kvwatch.WatchOn(w, scripted(kv, rewatched.step(), scheduled.step()).handle()); err != nil {
+			t.Fatalf("the rewatch: %v", err)
+		}
+		wait(t, rewatched.reached, "the rewatch's read to deliver every record")
+		scheduledReadsAre(t, timers, 1, false, "while the rewatch's read is under way")
+		rewatched.let()
+		eventually(t, "the rewatch's read's completion", w.Following)
+		scheduledReadsAre(t, timers, 2, true, "after the rewatch's read completed")
+
+		timers.last(t, scheduledEvery).fire()
+		wait(t, scheduled.reached, "the scheduled read to deliver every record")
+		scheduledReadsAre(t, timers, 2, false, "while the scheduled read is under way")
+		scheduled.let()
+		eventually(t, "the scheduled read's completion", w.Following)
+		scheduledReadsAre(t, timers, 3, true, "after the scheduled read completed")
+		if reads := into.reads(); len(reads) != 3 || reads[2].Recreated || reads[2].Epoch != 0 {
+			t.Fatalf("reads begun %+v; want the start's, the rewatch's and the scheduled one, none of a recreated bucket", reads)
+		}
+
+		w.Disconnected()
+		scheduledReadsAre(t, timers, 3, false, "after a disconnect")
+		endingClient, _ := clientBucket(t, uri)
+		ending := endingClient.Connection()
+		if err := w.Rewatch(context.Background(), ending); err != nil {
+			t.Fatalf("the rewatch after the disconnect: %v", err)
+		}
+		eventually(t, "the read after the disconnect to complete", w.Following)
+		scheduledReadsAre(t, timers, 4, true, "after the read that followed the disconnect completed")
+
+		bustest.Close(t, endingClient)
+		eventually(t, "the watcher's own end", func() bool { return w.Err() != nil })
+		scheduledReadsAre(t, timers, 4, false, "after the watcher ended on its own")
+		if err := w.Rewatch(context.Background(), conn); err != nil {
+			t.Fatalf("the rewatch after the watcher's end: %v", err)
+		}
+		eventually(t, "the read after the watcher's end to complete", w.Following)
+		scheduledReadsAre(t, timers, 5, true, "after the read that repaired the watcher's end completed")
+
+		w.Stop()
+		scheduledReadsAre(t, timers, 5, false, "after Stop")
+	})
+}
+
+func TestARescanRepairsBothDirectionsOfTheCopy(t *testing.T) {
+	t.Parallel()
+	uri := testnats.URL(t)
+	_, kv := bucket(t, uri)
+	putKeys(t, kv, "one", "two", "lost-by-the-copy")
+	into := newSeen()
+	timers := &pending{}
+	w := kvwatch.New("test cache", kv, into, kvwatch.WithAfterFunc(timers.afterFunc()),
+		kvwatch.WithStreamProbeInterval(0), kvwatch.WithScheduledRead(scheduledEvery))
+	t.Cleanup(w.Stop)
+	w.Start()
+	eventually(t, "the first read's completion", w.Following)
+
+	into.remove("lost-by-the-copy")
+	into.hold("gone-from-the-bucket")
+	if into.has("lost-by-the-copy") || !into.has("gone-from-the-bucket") || !w.Following() {
+		t.Fatalf("the copy before the scheduled read: lost key %v, gone key %v, Following %v; want it drifted both ways and still following",
+			into.has("lost-by-the-copy"), into.has("gone-from-the-bucket"), w.Following())
+	}
+
+	timers.last(t, scheduledEvery).fire()
+	eventually(t, "the scheduled read's completion", w.Following)
+	if got, want := into.keyList(), bucketKeys(t, kv); !slices.Equal(got, want) {
+		t.Fatalf("after the scheduled read the copy holds %v, want the bucket's %v", got, want)
+	}
+	if reads, done := into.reads(), into.completions(); len(reads) != 2 || reads[1].Recreated || len(done) != 2 {
+		t.Fatalf("reads begun %+v, completed %+v; want the start's and the scheduled one, both completed", reads, done)
+	}
+	serves(t, w, "after the scheduled read")
+}
+
+func TestARescanWhoseSetupFailsIsTriedAgainWhileTheOldWatcherFollows(t *testing.T) {
+	t.Parallel()
+	const (
+		rereadAfter = 5 * time.Second
+		failed      = "test cache re-read of a scheduled read failed; it is tried again"
+	)
+	uri := testnats.URL(t)
+	_, kv := bucket(t, uri)
+	putKeys(t, kv, "one")
+	into := newSeen()
+	timers := &pending{}
+	logger, records := jsonLogger(t)
+	handle := scripted(kv, nil, fails(errors.New("the watch was refused")))
+	w := kvwatch.New("test cache", handle.handle(), into, kvwatch.WithLogger(logger), kvwatch.WithAfterFunc(timers.afterFunc()),
+		kvwatch.WithStreamProbeInterval(0), kvwatch.WithScheduledRead(scheduledEvery))
+	t.Cleanup(w.Stop)
+	w.Start()
+	eventually(t, "the first read's completion", w.Following)
+
+	timers.last(t, scheduledEvery).fire()
+	if got := handle.watches(); got != 2 {
+		t.Fatalf("the handle was watched %d times, want the start's and the scheduled read's", got)
+	}
+	if !w.Following() || w.NeedsRead() || w.Err() != nil || len(into.reads()) != 1 {
+		t.Fatalf("after the scheduled read's setup failed: Following %v, NeedsRead %v, Err %v, %d reads begun; want following, nothing needed, no error, only the start's read",
+			w.Following(), w.NeedsRead(), w.Err(), len(into.reads()))
+	}
+	serves(t, w, "after the scheduled read's setup failed")
+	if retries := len(timers.armed(rereadAfter)); retries != 1 {
+		t.Fatalf("the failed setup armed %d re-reads of %v, want one", retries, rereadAfter)
+	}
+	if lines := matching(records(), "WARN", failed); len(lines) != 1 || lines[0]["bucket"] != testBucketName {
+		t.Fatalf("the failed setup was logged %v, want one WARN naming bucket %s", lines, testBucketName)
+	}
+
+	putKeys(t, kv, "after-the-failed-setup")
+	eventually(t, "the old watcher's delivery of a record written after the failed setup", func() bool {
+		return into.has("after-the-failed-setup")
+	})
+
+	timers.last(t, rereadAfter).fire()
+	eventually(t, "the retried read's completion", w.Following)
+	if done := len(into.completions()); done != 2 {
+		t.Fatalf("%d reads completed, want the start's and the retried one", done)
+	}
+	scheduledReadsAre(t, timers, 2, true, "after the retried read completed")
+}
+
+func TestARescanLeavesARecreatedBucketsReadToTheProbe(t *testing.T) {
+	t.Parallel()
+	uri := testnats.URL(t)
+	conn, kv := bucket(t, uri)
+	putKeys(t, kv, "ghost")
+	into := newSeen()
+	timers := &pending{}
+	w := kvwatch.New("test cache", kv, into, kvwatch.WithAfterFunc(timers.afterFunc()), kvwatch.WithScheduledRead(scheduledEvery))
+	t.Cleanup(w.Stop)
+	w.Start()
+	eventually(t, "the first read's completion", w.Following)
+	scheduledReadsAre(t, timers, 1, true, "after the first read completed")
+
+	recreate(t, conn, "fresh")
+	timers.last(t, probeEvery).fire()
+	if rereads := len(timers.armed(rereadNow)); rereads != 1 || w.Following() || w.NeedsRead() {
+		t.Fatalf("after the probe found the bucket recreated: %d re-reads of %v armed, Following %v, NeedsRead %v; want one, not following, a re-read due",
+			rereads, rereadNow, w.Following(), w.NeedsRead())
+	}
+
+	timers.last(t, rereadNow).fire()
+	readWholeInEpochOne(t, w, into, "fresh", "ghost")
+	scheduledReadsAre(t, timers, 2, true, "after the recreated bucket's read completed")
+}
+
+func TestARepairMidScanKeepsAKeyWrittenAfterTheScanPassedIt(t *testing.T) {
+	t.Parallel()
+	uri := testnats.URL(t)
+	_, kv := bucket(t, uri)
+	putKeys(t, kv, "one", "two")
+	into := newSeen()
+	timers := &pending{}
+	held := newHeldEnd(t)
+	w := kvwatch.New("test cache", scripted(kv, nil, held.step()).handle(), into, kvwatch.WithAfterFunc(timers.afterFunc()),
+		kvwatch.WithStreamProbeInterval(0), kvwatch.WithScheduledRead(scheduledEvery))
+	t.Cleanup(w.Stop)
+	w.Start()
+	eventually(t, "the first read's completion", w.Following)
+	into.hold("gone-from-the-bucket")
+
+	timers.last(t, scheduledEvery).fire()
+	wait(t, held.reached, "the scheduled read to deliver every record")
+	if outcome := into.put(w, "written-mid-scan", 1); outcome != kvwatch.Applied {
+		t.Fatalf("the write into the copy came to outcome %d, want Applied (%d)", outcome, kvwatch.Applied)
+	}
+	held.let()
+	wait(t, held.handled, "the scheduled read's end to be handled")
+	if !w.Following() || len(into.completions()) != 2 {
+		t.Fatalf("after the scheduled read's end: Following %v, %d reads completed; want following, the start's and the scheduled read completed",
+			w.Following(), len(into.completions()))
+	}
+	if !into.has("written-mid-scan") || into.has("gone-from-the-bucket") || !into.has("one") || !into.has("two") {
+		t.Fatalf("after the scheduled read: written key %v, gone key %v, bucket keys %v and %v; want the written key and the bucket's kept, the gone key swept",
+			into.has("written-mid-scan"), into.has("gone-from-the-bucket"), into.has("one"), into.has("two"))
+	}
+}
+
+func TestARepairOneReaderLeavesEveryKeyWhenARewatchRacesTheScheduledRead(t *testing.T) {
+	t.Parallel()
+	const keys, deliveredBeforeTheHold = 20, 5
+	start := func(t *testing.T, steps ...watchStep) (*kvwatch.Watcher, *seen, *pending, bus.KeyValue) {
+		t.Helper()
+		uri := testnats.URL(t)
+		_, kv := bucket(t, uri)
+		for i := range keys {
+			putKeys(t, kv, fmt.Sprintf("key-%02d", i))
+		}
+		into := newSeen()
+		timers := &pending{}
+		w := kvwatch.New("test cache", scripted(kv, append([]watchStep{nil}, steps...)...).handle(), into,
+			kvwatch.WithAfterFunc(timers.afterFunc()), kvwatch.WithStreamProbeInterval(0), kvwatch.WithScheduledRead(scheduledEvery))
+		t.Cleanup(w.Stop)
+		w.Start()
+		eventually(t, "the first read's completion", w.Following)
+		return w, into, timers, kv
+	}
+	rewatchHeldMidScan := func(t *testing.T, w *kvwatch.Watcher, kv bus.KeyValue) (*heldScan, *scriptedKV) {
+		t.Helper()
+		mid := newHeldScan(t, deliveredBeforeTheHold)
+		handle := scripted(kv, mid.step())
+		if err := kvwatch.WatchOn(w, handle.handle()); err != nil {
+			t.Fatalf("the rewatch: %v", err)
+		}
+		wait(t, mid.reached, "the rewatch's read to hold mid-scan")
+		return mid, handle
+	}
+	underWay := func(t *testing.T, w *kvwatch.Watcher, into *seen, when string) {
+		t.Helper()
+		if done := len(into.completions()); done != 1 || w.Following() {
+			t.Fatalf("%s: %d reads completed, Following %v; want the rewatch's read under way", when, done, w.Following())
+		}
+	}
+	oneReader := func(t *testing.T, w *kvwatch.Watcher, into *seen, kv bus.KeyValue, mid *heldScan) {
+		t.Helper()
+		mid.let()
+		eventually(t, "the rewatch's read's completion", w.Following)
+		if reads := len(into.reads()); reads != 2 {
+			t.Fatalf("%d reads began, want the start's and the rewatch's only", reads)
+		}
+		inBucket, inCopy := bucketKeys(t, kv), into.keyList()
+		t.Logf("the bucket holds %d keys and the copy %d", len(inBucket), len(inCopy))
+		if !slices.Equal(inCopy, inBucket) {
+			t.Fatalf("the copy holds %v, want the bucket's %v", inCopy, inBucket)
+		}
+	}
+
+	t.Run("its wait fires while the rewatch's read is under way", func(t *testing.T) {
+		t.Parallel()
+		w, into, timers, kv := start(t)
+		scheduled := timers.last(t, scheduledEvery)
+		mid, handle := rewatchHeldMidScan(t, w, kv)
+		if !scheduled.stopped.Load() {
+			t.Fatal("the rewatch's install left the scheduled read armed")
+		}
+
+		scheduled.fire()
+		underWay(t, w, into, "after the scheduled wait fired")
+		if got := handle.watches(); got != 1 {
+			t.Fatalf("the current handle was watched %d times, want the rewatch's only", got)
+		}
+		oneReader(t, w, into, kv, mid)
+	})
+
+	t.Run("its watch is in flight when the rewatch installs", func(t *testing.T) {
+		t.Parallel()
+		inflight := newHeldCreate(t)
+		w, into, timers, kv := start(t, inflight.step())
+		scheduled := timers.last(t, scheduledEvery)
+		returned := make(chan struct{})
+		go func() {
+			defer close(returned)
+			scheduled.fire()
+		}()
+		wait(t, inflight.created, "the scheduled read's watch to create its watcher")
+
+		mid, _ := rewatchHeldMidScan(t, w, kv)
+		inflight.let()
+		wait(t, returned, "the scheduled read's watch to return")
+		underWay(t, w, into, "after the scheduled read's watch returned")
+		oneReader(t, w, into, kv, mid)
+	})
+}

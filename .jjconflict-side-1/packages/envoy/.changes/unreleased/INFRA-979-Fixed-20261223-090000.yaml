@@ -1,0 +1,18 @@
+kind: Fixed
+body: |-
+  The git-facts job records in each `events.git_pr_runs` row `state_at`, the time of the source of
+  the state it records: the `received_at` of the stored `pr` item the state came from, the run's
+  start for a state a backfill read from GitHub, or the `state_at` of the row before for a state
+  kept from it. A stored item replaces a pull request's state only when the listener sent it after
+  that time. A close sent before a run that the store held only after the run read the items is
+  now read at the next run; before, the run's `open` row stood until another item of the pull
+  request came. An item sent before the stamp of the backfill run that read a pull request never
+  replaces the state GitHub gave, as far as the listener's clock, which times the item, agrees
+  with the job's, which times the stamp. A distinct item sent in the same millisecond as a state's
+  source is taken as already read until a newer item comes. The job needs `events.git_pr_runs` to
+  have the `state_at` column, `DEFAULT run_at`, and refuses a store that lacks it. Rows written
+  before the column existed read their `run_at` as `state_at`, so a close that a run missed before
+  the upgrade is read only when a newer item of the pull request comes.
+time: 2026-12-23T09:00:00Z
+custom:
+  Issue: INFRA-979

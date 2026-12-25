@@ -2796,8 +2796,9 @@ func (d *listenerDeps) registerSession(
 	// It writes the filter alone and creates no consumer, where the repair of an answered
 	// registration creates one: this registration was answered nothing, so it promises no
 	// consumer, and a session whose consumer a delete took away has one again at its next
-	// registration. A session the bucket holds no row for is left filtering on its own agent
-	// subject alone, which is every topic such a row would name.
+	// registration. A session the bucket holds no row for keeps the filter this registration set
+	// (holdForMissingRow), held and logged where the session is not gone: a removal that empties
+	// a row stores it, so such a row is one the bucket lost.
 	//
 	// The session's lock, the call budget and the listener that holds no session consumers at
 	// all are sessionDelivery.storedFilterWrite's, as they are every caller of it; nothing here
@@ -2812,7 +2813,7 @@ func (d *listenerDeps) registerSession(
 		}
 		settleCtx, cancel := withoutCancel(ctx, d.clk(), budgetEnds)
 		defer cancel()
-		_ = d.consumers.storedFilterWrite(settleCtx, d.registry, body.SessionID, filterAfterUnansweredRegistration)
+		_ = d.consumers.storedFilterWrite(settleCtx, d.registry, d.sessions, body.SessionID, filterAfterUnansweredRegistration)
 	}()
 	replanned := false
 	for attempt := 1; attempt <= registrationPlanAttempts; {
@@ -3134,15 +3135,19 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		}
 		if topicRefusal != nil {
 			line := "edge listener refused a registration"
+			attrs := []slog.Attr{slog.String("session_id", body.SessionID), slog.String("reason", topicRefusal.body.Reason), slog.Any("refused", topicRefusal.body.Refused)}
 			if hold.private != nil {
 				line = "listener refused a registration following a topic of a private project its token does not name"
-				if refusal := dropRefusedStored(ctx, d, hold, body.SessionID, logger); refusal != nil {
+				narrowing, refusal := dropRefusedStored(ctx, d, hold, body.SessionID, logger)
+				if refusal != nil {
 					refusal(w, r, refusals)
 					return
 				}
+				if narrowing.made {
+					attrs = append(attrs, slog.Any("narrowed_projects", narrowing.projects))
+				}
 			}
-			logger.Warn(line, slog.String("session_id", body.SessionID),
-				slog.String("reason", topicRefusal.body.Reason), slog.Any("refused", topicRefusal.body.Refused))
+			logger.Warn(line, attrs...)
 			cause := refusedTopicNotInProject
 			if topicRefusal.body.Reason == edgeRepositoryNotInProject {
 				cause = refusedRepositoryNotInProject
@@ -3591,10 +3596,10 @@ func registerV1Routes(v1 *http.ServeMux, d *listenerDeps, machineID string, logg
 		// did not answer (refollow); the topics are out of the record already.
 		// envoy-client's retry removes them again and sets the filter; a caller whose
 		// retry finds them gone (Dispatch's unsubscribeSession) leaves the filter to the
-		// session's next registration. A first attempt that took the record's last topic
-		// deleted the record, and the retry finds none: the store answers that as nothing
-		// removed and no error (store.Registry.Remove), so the retry answers 200 once its own
-		// filter update is answered; one that goes unanswered again is the same 503.
+		// session's next registration. A first attempt that took the record's last topic left
+		// the record with no topics, so the retry removes nothing more from it and answers 200
+		// once its own filter update is answered; one that goes unanswered again is the same
+		// 503.
 		recordFollowedTopics(ctx, d, body.SessionID, sentSeries(d.checkCounters.RecordWrites, "term", "unsubscribe"), logger)
 		err = d.consumers.refollow(ctx, d, body.SessionID)
 		if d.beforeUnsubscribeAnswer != nil {

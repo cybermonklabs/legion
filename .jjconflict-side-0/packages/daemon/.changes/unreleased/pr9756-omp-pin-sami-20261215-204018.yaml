@@ -1,0 +1,20 @@
+kind: Changed
+body: |-
+  Worker images use Oh My Pi `v18.18.6-sami.20261215-204018` (`afe40511`) of cybermonklabs/oh-my-pi,
+  which `.omp-pin` names, in place of `v18.18.6-sami.20261215-002434`. An OpenAI `cyber_policy`
+  refusal no longer holds the whole session tree: within one operation (an agent turn with its
+  fallback walk and tools, a title, a compaction, a web search, and so on) it skips that
+  operation's remaining OpenAI candidates and the chat candidates whose family the catalog cannot
+  tell, and the operation goes on to a candidate of another family where one is left, or ends with
+  the refusal where none is. Oh My Pi cools no route for the refusal and keeps nothing of it past
+  the operation; other operations and sessions are not held. Other failures that walk the chain
+  still cool the failed model, a classifier refusal other than `cyber_policy` for 5 minutes
+  included.
+
+  The release also refetches `models.yml` `discovery:` and extension providers' model lists once
+  they are 2 hours old, as built-in providers do, and makes ANSI terminals with
+  `display.collapseCompacted: false` replay older transcript history to scrollback in batches. The
+  SQL session store and the model catalogue are unchanged from `v18.18.6-sami.20261215-002434`.
+time: 2026-12-15T23:11:28Z
+custom:
+  Issue: pr9756

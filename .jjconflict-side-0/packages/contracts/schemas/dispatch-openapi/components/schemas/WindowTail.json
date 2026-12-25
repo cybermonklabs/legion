@@ -1,0 +1,64 @@
+{
+  "properties": {
+    "building": {
+      "items": {
+        "$ref": "#/components/schemas/TailEntry"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "github_read_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "made_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "queue_cap": {
+      "type": "integer"
+    },
+    "queue_entries": {
+      "type": "integer"
+    },
+    "queue_read_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "refused": {
+      "type": "string"
+    },
+    "remove": {
+      "items": {
+        "$ref": "#/components/schemas/TailEntry"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "repo": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "repo",
+    "queue_read_at",
+    "github_read_at",
+    "made_at",
+    "queue_entries",
+    "queue_cap",
+    "refused",
+    "building",
+    "remove"
+  ],
+  "type": "object"
+}

@@ -1,0 +1,49 @@
+kind: Added
+body: |-
+  The block schema is version 19 (above version 18), and `GET /api/v1/schema/blocks` serves it.
+  This release creates the five elements the release before it staged: the typed block
+  `plan_role`, which version 13 reads; `check`'s `ci_repo`, which version 14 reads, and
+  `branches`, which version 18 reads; and `plan_task`'s `size`, which version 16 reads, and
+  `issue`, which version 17 reads.
+  A write may add each of them to a document that holds none.
+  A build at version 18 reads all five.
+  It refuses a write that first introduces `plan_role`, `ci_repo`, `branches` or `issue` with
+  `this Dispatch build reads ... but cannot write it yet`, and keeps accepting writes into
+  documents that already hold one, so the first introduction of those four needs a deployed
+  Dispatch at version 19.
+  It sets and changes a `size` as the release before does, and writes it as its count followed
+  by `m` (`size="90m"`), which this release reads.
+  Deploy this release only once production serves `legion-envoy-v40.3.0` or a later release, so
+  a rollback reaches a build that reads the plain count this release writes:
+  `legion-envoy-v37.0.0` reads a size only as hours and minutes.
+  A write gives a task's `size` only as the plain count, a base-10 integer (`size="90"`), and
+  refuses a unit (`90m`, `1h30m`, `2d`), a fraction or a sign, also in a size the write leaves
+  unchanged; every rendering writes the plain integer, and a stored `size="90m"` still reads as 90.
+  While the release rolls, a write that spells a size with a unit, which a build of 18 takes, is
+  refused whenever it reaches a process of this release.
+  A count a write sets or changes must be a whole number of minutes from 1 to 10000, and a count
+  a document already holds outside that range is kept where the write gives it again, or removed.
+  A page's Yjs update is held to the same bound: the room refuses one that sets or changes a size
+  outside 1 to 10000, and takes such a count on a task that held it when the room loaded, as a
+  move writes it again, until a write changes or removes that task's count.
+  Dispatch's renderer version moves from 10 to 12: a text read renders again a version a build of
+  16 to 18 stored with `size="90m"`, and answers `size="90"`, which a write built on the read
+  gives again.
+
+  Migration `20261220103500_graph_supertags_version_19` requires
+  `20261211221433_graph_supertags_check_branches` and
+  `20261212000635_graph_supertags_plan_task_size_creatable_19` to be applied first.
+  It moves all eight block types from version 18 to 19, writing on each type node the whole
+  attributes `20261211221433` left on it, `ask`'s `waits_on_person: true` among them, but the
+  version.
+  It writes no attribute node: each of the five already stands at `creatable_since` 19, so no
+  element stays staged and the raise moves no `creatable_since`.
+  Its writes are literal and bounded: an update of each of the eight type nodes by its primary
+  key and one insert of their eight `version` tuples. It reads and rewrites no application row.
+  Roll back the image alone, to `legion-envoy-v40.3.0` or a later release, leaving the schema
+  nodes, tuples and migration record intact: a build at version 18 then reads every document
+  this release wrote, refuses again a write that first introduces `plan_role`, `ci_repo`,
+  `branches` or `issue`, and writes sizes as its count followed by `m`.
+time: 2026-12-16T12:30:59Z
+custom:
+  Issue: pr9919

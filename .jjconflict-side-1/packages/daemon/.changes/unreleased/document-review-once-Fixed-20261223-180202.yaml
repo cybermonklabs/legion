@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Repeat reviews and tests cover open findings and what changed since the last check.
+  Architects and planners run `ce-doc-review` once and stop after three review rounds.
+  Open spec findings go to the approver. The plan tells the tester or reviewer what to
+  check in the code.
+time: 2026-12-23T18:02:02Z
+custom:
+    Issue: VLX-5003

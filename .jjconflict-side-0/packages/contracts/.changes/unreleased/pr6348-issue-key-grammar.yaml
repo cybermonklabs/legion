@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  `ISSUE_KEY_PATTERN` matches a whole issue key as Dispatch writes one: a project key
+  (`PROJECT_KEY_PATTERN`), a dash and a number from 1.
+time: 2026-11-30T03:03:12Z
+custom:
+    Issue: pr6348

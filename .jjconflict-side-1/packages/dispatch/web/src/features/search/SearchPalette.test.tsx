@@ -1,0 +1,2642 @@
+import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
+import type { SearchOpenedHit, SearchOpenedHitInput } from "@legion/contracts";
+import {
+  SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE,
+  SEARCH_DEGRADED_INDEXES_BUILDING,
+  SEARCH_DEGRADED_MEANING_TIMEOUT,
+  SEARCH_OPERATOR_EXCLUDE,
+  SEARCH_OPERATOR_PHRASE,
+} from "@legion/contracts/dispatch-api-constants";
+import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
+import {
+  focusManager,
+  onlineManager,
+  QueryClient,
+  QueryClientProvider,
+} from "@tanstack/react-query";
+// biome-ignore lint/style/noRestrictedImports: a date an engine reports from a date box's parts, which user-event cannot type into.
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import type { UserEvent } from "@testing-library/user-event";
+import type { Window as HappyDOMWindow } from "happy-dom";
+import { type ReactNode, useState } from "react";
+import { Link, MemoryRouter, useLocation, useNavigate } from "react-router-dom";
+
+import { appQueryClient } from "../../__tests__/app-query-client";
+import { controlBar } from "../../__tests__/chips-line";
+import { correction, correctionFeed } from "../../__tests__/correction-feed";
+import { snippetTree } from "../../__tests__/display-trees";
+import { jump, realClock, settle, tick } from "../../__tests__/fake-clock";
+import {
+  COMPOSING,
+  KEY_CODE_229,
+  pressAsInputMethod,
+  pressInputMethodKey,
+} from "../../__tests__/input-method-keys";
+import { userOnFakeClock } from "../../__tests__/user";
+import { ApiError, api } from "../../api/client";
+import { useEventFeed } from "../../api/event-feed";
+import { eventRefreshTargets } from "../../api/event-refresh";
+import { whoAmIQuery } from "../../api/queries";
+import { refreshQueries } from "../../api/query-refresh";
+import type {
+  DisplayTree,
+  IssueReferenceSummary,
+  Project,
+  SearchResponse,
+  SearchResult,
+} from "../../api/types";
+import { CONTROL } from "../../components/control-names";
+import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
+import { issue as issueFixture, specArtifact } from "../margin/margin-fixture";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { COMMENT, formTree, withoutFormComments } from "../refs/task-form-drawing-fixture";
+import { KeymapProvider } from "../shell/KeymapProvider";
+import { appKeymap } from "../shell/keymap";
+import { ANSWER_PREVIEW_CHARS } from "./AskHitStatus";
+import { SearchPalette } from "./SearchPalette";
+import { searchAnswer } from "./search-fixture";
+import { optionId } from "./search-model";
+import { KEYSTROKE_DEBOUNCE_MS, MEANING_PAUSE_MS } from "./useTieredSearch";
+
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
+
+const results: SearchResult[] = [
+  {
+    artifact: { name: "spec.md", slug: "spec" },
+    href: "/issues/LEGION-2/spec?q=astrolabe",
+    id: "document-2",
+    owner: { key: "LEGION-2", kind: "issue", status: "done", title: "Navigation instruments" },
+    kind: "document",
+    rank: 3,
+    snippet: "The <mark>astrolabe</mark> measures altitude.",
+  },
+  {
+    href: "/issues/LEGION-3",
+    id: "LEGION-3",
+    owner: { key: "LEGION-3", kind: "issue", status: "todo", title: "Instrument research" },
+    kind: "issue",
+    rank: 2,
+    snippet: "Research <mark>astrolabe</mark> history.",
+  },
+  {
+    href: "/issues/LEGION-2/comments/comment-2",
+    id: "comment-2",
+    owner: { key: "LEGION-2", kind: "issue", status: "done", title: "Navigation instruments" },
+    kind: "comment",
+    rank: 1,
+    snippet: "Discuss the <mark>astrolabe</mark> diagram.",
+  },
+];
+
+const aborts = { signal: expect.anything() };
+
+beforeEach(() => {
+  jest.useFakeTimers();
+});
+afterEach(realClock);
+
+let getIssueSummary: Mock<typeof api.getIssueSummary>;
+
+beforeEach(() => {
+  getIssueSummary = spyOn(api, "getIssueSummary").mockImplementation((key) =>
+    Promise.resolve({
+      documents: [],
+      key,
+      project: key.split("-")[0] ?? "",
+      status: "todo",
+      title: `Instrument ${key}`,
+    } satisfies IssueReferenceSummary)
+  );
+});
+
+afterEach(() => {
+  getIssueSummary.mockRestore();
+});
+
+function CurrentRoute(): ReactNode {
+  const location = useLocation();
+  return <output data-testid="current-route">{`${location.pathname}${location.search}`}</output>;
+}
+
+function RouteChanger(): ReactNode {
+  const navigate = useNavigate();
+  return (
+    <button onClick={() => navigate("/issues/LEGION-9")} type="button">
+      Navigate elsewhere
+    </button>
+  );
+}
+
+function RouteSettler(): ReactNode {
+  const navigate = useNavigate();
+  return (
+    <button onClick={() => navigate("/projects/LEGION/issues", { replace: true })} type="button">
+      Settle the route
+    </button>
+  );
+}
+
+function RouteReturner(): ReactNode {
+  const navigate = useNavigate();
+  return (
+    <button onClick={() => navigate(-1)} type="button">
+      Go back
+    </button>
+  );
+}
+
+function SameAddressLink({ to }: { to: string }): ReactNode {
+  return <Link to={to}>Open the issue</Link>;
+}
+
+interface RenderPaletteOptions {
+  control?: ReactNode;
+  entries?: string[];
+  index?: number;
+  onClose?: () => void;
+  queryClient?: QueryClient;
+}
+
+function renderPalette({
+  control,
+  entries = ["/"],
+  index,
+  onClose = () => {},
+  queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
+}: RenderPaletteOptions = {}): { queryClient: QueryClient; unmount: () => void } {
+  const view = render(
+    <MemoryRouter initialEntries={entries} initialIndex={index}>
+      <QueryClientProvider client={queryClient}>
+        <KeymapProvider>
+          <CurrentRoute />
+          {control}
+          <SearchPalette onClose={onClose} open />
+        </KeymapProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  return { queryClient, unmount: view.unmount };
+}
+
+async function typeAndWait(user: UserEvent, query: string, ms: number): Promise<void> {
+  const input = screen.getByRole("combobox", { name: "Search" });
+  await user.clear(input);
+  await user.click(input);
+  await user.paste(query);
+  await tick(ms);
+}
+
+async function searchFor(user: UserEvent, query: string): Promise<HTMLInputElement> {
+  await typeAndWait(user, query, 150);
+  await waitFor(() => expect(screen.getAllByRole("option").length).toBeGreaterThan(0));
+  return screen.getByRole<HTMLInputElement>("combobox", { name: "Search" });
+}
+
+test("renders grouped results with marked snippets and dims a done issue", async () => {
+  await warmMarkdownRenderer();
+  const user = userOnFakeClock();
+  const search = spyOn(api, "search").mockResolvedValue(searchAnswer(results));
+  const view = renderPalette();
+
+  try {
+    await searchFor(user, "astrolabe");
+    await waitFor(() =>
+      expect(screen.getAllByText("astrolabe", { selector: "mark" }).length).toBeGreaterThan(0)
+    );
+
+    const doneGroup = document.querySelector('[aria-label="LEGION-2: Navigation instruments"]');
+    expect(screen.getAllByRole("group")).toHaveLength(2);
+    expect(screen.getAllByRole("option")).toHaveLength(3);
+    expect(screen.getAllByText("astrolabe", { selector: "mark" })).not.toHaveLength(0);
+    expect(doneGroup).toHaveAttribute("data-status", "done");
+    expect(screen.queryByText(/^Showing the best/)).not.toBeInTheDocument();
+  } finally {
+    search.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+test("says how many matches a query has when the page holds fewer", async () => {
+  const user = userOnFakeClock();
+  const search = spyOn(api, "search").mockResolvedValue({
+    ...searchAnswer(results),
+    reachable: 300,
+    total: 1328,
+  });
+  const view = renderPalette();
+
+  try {
+    await searchFor(user, "astrolabe");
+    expect(screen.getAllByRole("option")).toHaveLength(3);
+    expect(screen.getByText("Showing the best 3 of 1328 matches")).toBeDefined();
+  } finally {
+    search.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+test("says a count that stopped at its cap is the cap and more", async () => {
+  const user = userOnFakeClock();
+  const search = spyOn(api, "search").mockResolvedValue({
+    ...searchAnswer(results),
+    reachable: 300,
+    total: 1000,
+    total_capped: true,
+  });
+  const view = renderPalette();
+
+  try {
+    await searchFor(user, "astrolabe");
+    expect(screen.getAllByRole("option")).toHaveLength(3);
+    expect(screen.getByText("Showing the best 3 of 1000+ matches")).toBeDefined();
+    expect(screen.queryByText("Showing the best 3 of 1000 matches")).not.toBeInTheDocument();
+  } finally {
+    search.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+test("an edited post's hit carries the edited mark, and a post nobody edited does not", async () => {
+  const user = userOnFakeClock();
+  const edited: SearchResult = {
+    edited_at: "2026-10-01T00:00:00Z",
+    href: "/issues/LEGION-2/comments/comment-3",
+    id: "comment-3",
+    kind: "comment",
+    owner: { key: "LEGION-2", kind: "issue", status: "todo", title: "Navigation instruments" },
+    rank: 2,
+    snippet: "The <mark>astrolabe</mark> was recalibrated.",
+  };
+  const standing = results[2] as SearchResult;
+  const search = spyOn(api, "search").mockResolvedValue(searchAnswer([edited, standing]));
+  const view = renderPalette();
+
+  try {
+    await searchFor(user, "astrolabe");
+    const option = (result: SearchResult) => document.getElementById(optionId(result));
+    await waitFor(() => expect(option(edited)?.textContent).toContain("comment · edited"));
+    expect(option(standing)?.textContent).toContain("comment");
+    expect(option(standing)?.textContent).not.toContain("edited");
+  } finally {
+    search.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+test("a deleted post's hit draws the deleted line where its snippet would be", async () => {
+  await warmMarkdownRenderer();
+  const user = userOnFakeClock();
+  const deleted: SearchResult = {
+    deleted_at: "2026-10-02T00:00:00Z",
+    deleted_by: { id: "alice", kind: "user" },
+    edited_at: "2026-10-01T00:00:00Z",
+    href: "/issues/LEGION-2/comments/comment-4",
+    id: "comment-4",
+    kind: "comment",
+    owner: { key: "LEGION-2", kind: "issue", status: "todo", title: "Navigation instruments" },
+    rank: 2,
+    snippet: "",
+  };
+  const standing = results[2] as SearchResult;
+  const search = spyOn(api, "search").mockResolvedValue(searchAnswer([deleted, standing]));
+  const view = renderPalette();
+
+  try {
+    await searchFor(user, "astrolabe");
+    const option = (result: SearchResult) => document.getElementById(optionId(result));
+    const line = () => option(deleted)?.querySelector("[data-post-deleted]");
+    await waitFor(() => expect(line()?.textContent).toContain("Deleted by alice"));
+    expect(line()?.querySelector("time")).toHaveAttribute("datetime", "2026-10-02T00:00:00Z");
+    expect(option(deleted)?.textContent).not.toContain("edited");
+    expect(option(standing)?.querySelector("[data-post-deleted]")).toBeNull();
+    expect(option(standing)?.textContent).toContain("Discuss the astrolabe diagram.");
+  } finally {
+    search.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+test("a hit's snippet that opens with its source's byte order mark links the key after it", async () => {
+  await warmMarkdownRenderer();
+  const user = userOnFakeClock();
+  const keyed: SearchResult = {
+    href: "/issues/LEGION-2/comments/comment-5",
+    id: "comment-5",
+    kind: "comment",
+    owner: { key: "LEGION-2", kind: "issue", status: "todo", title: "Navigation instruments" },
+    rank: 1,
+    snippet: "\ufeffCORE-1 needs <mark>review</mark>",
+    snippet_tree: snippetTree("CORE-1 needs <mark>review</mark>"),
+  };
+  const search = spyOn(api, "search").mockResolvedValue(searchAnswer([keyed]));
+  const listProjects = spyOn(api, "listProjects").mockResolvedValue([
+    {
+      created_at: "2026-09-01T00:00:00Z",
+      gated_steps: [],
+      key: "CORE",
+      name: "Core",
+      open_asks: 0,
+      proven_sessions: false,
+    },
+  ]);
+  const view = renderPalette();
+
+  try {
+    await searchFor(user, "review");
+    await waitFor(() =>
+      expect(
+        [
+          ...(document.getElementById(optionId(keyed))?.querySelectorAll("[data-dispatch-ref]") ??
+            []),
+        ].map((reference) => reference.getAttribute("data-dispatch-ref"))
+      ).toEqual(["dispatch://CORE-1"])
+    );
+  } finally {
+    listProjects.mockRestore();
+    search.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+function EventFeed(): ReactNode {
+  useEventFeed();
+  return null;
+}
+
+test("a post's hit whose refetch fails after its edit and delete carries the edited mark, then the deleted line", async () => {
+  await warmMarkdownRenderer();
+  const user = userOnFakeClock();
+  const id = "f6a7b8c9-d0e1-4f2a-8b3c-4d5e6f7a8b9c";
+  const hit: SearchResult = {
+    href: `/issues/LEGION-2/comments/${id}`,
+    id,
+    kind: "comment",
+    owner: { key: "LEGION-2", kind: "issue", status: "todo", title: "Navigation instruments" },
+    rank: 2,
+    snippet: "The <mark>astrolabe</mark> was recalibrated.",
+  };
+  const standing = results[2] as SearchResult;
+  let failing = false;
+  const search = spyOn(api, "search").mockImplementation(async () => {
+    if (failing) throw new Error("503");
+    return searchAnswer([hit, standing]);
+  });
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const feed = correctionFeed(queryClient, { fakeClock: true });
+  const view = renderPalette({ control: <EventFeed />, queryClient });
+  const option = (result: SearchResult) => document.getElementById(optionId(result));
+
+  try {
+    await searchFor(user, "astrolabe");
+    await tick(MEANING_PAUSE_MS);
+    await waitFor(() => expect(option(hit)?.textContent).toContain("recalibrated"));
+    feed.start();
+    failing = true;
+
+    await feed.deliver(correction("comment", id, true), [["search"]]);
+    expect(option(hit)?.textContent).toContain("comment · edited");
+
+    await feed.deliver(correction("comment", id, false), [["search"]]);
+    expect(option(hit)?.querySelector("[data-post-deleted]")?.textContent).toContain(
+      "Deleted by alice"
+    );
+    expect(option(hit)?.textContent).not.toContain("recalibrated");
+    expect(option(standing)?.textContent).toContain("Discuss the astrolabe diagram.");
+  } finally {
+    search.mockRestore();
+    view.unmount();
+    feed.restore();
+    queryClient.clear();
+  }
+});
+
+test("renders document-owned results under the document and opens their discussion", async () => {
+  const user = userOnFakeClock();
+  const search = spyOn(api, "search").mockResolvedValue(
+    searchAnswer([
+      {
+        artifact: { name: "Navigation design", slug: "navigation-design" },
+        href: "/projects/CORE/documents/navigation-design?comment=comment-2",
+        id: "comment-2",
+        kind: "comment",
+        owner: {
+          artifact_id: "document-2",
+          kind: "document",
+          name: "Navigation design",
+          project: "CORE",
+          slug: "navigation-design",
+        },
+        rank: 1,
+        snippet: "Discuss the <mark>astrolabe</mark> diagram.",
+      },
+    ])
+  );
+  const view = renderPalette();
+
+  try {
+    await searchFor(user, "astrolabe");
+
+    const documentGroup = document.querySelector('[aria-label="CORE: Navigation design"]');
+    expect(documentGroup).not.toBeNull();
+    expect(screen.getByRole("group", { name: "CORE: Navigation design" })).toBeTruthy();
+    await user.click(screen.getByRole("option"));
+    expect(screen.getByTestId("current-route").textContent).toBe(
+      "/projects/CORE/documents/navigation-design?comment=comment-2"
+    );
+  } finally {
+    search.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+test("an ask hit says where it stands and shows its latest answer", async () => {
+  await warmMarkdownRenderer();
+  const user = userOnFakeClock();
+  const answer = {
+    at: "2026-10-01T00:00:00Z",
+    selected: ["Brass", "Steel"],
+    text: "Keep **both** frames.",
+    user: "alice",
+  };
+  const resolution = {
+    actor: { id: "bob", kind: "user" as const },
+    at: "2026-10-02T00:00:00Z",
+    kind: "resolved" as const,
+    reason: "Settled in the spec.",
+  };
+  const askHit = (id: string, ask: SearchResult["ask"]): SearchResult => ({
+    ask,
+    href: `/issues/LEGION-5/asks/${id}`,
+    id,
+    kind: "ask",
+    owner: { key: "LEGION-5", kind: "issue", status: "todo", title: "Orrery" },
+    rank: 1,
+    snippet: `Which <mark>orrery</mark> frame, ${id}?`,
+  });
+  const search = spyOn(api, "search").mockResolvedValue(
+    searchAnswer([
+      askHit("open", { state: "open" }),
+      askHit("answered", { answer: { ...answer, selected: [], text: null }, state: "answered" }),
+      askHit("closed", { resolution, state: "resolved" }),
+      askHit("closed-answered", { answer, resolution, state: "resolved" }),
+    ])
+  );
+  const view = renderPalette();
+
+  try {
+    await searchFor(user, "orrery");
+    const option = (id: string) =>
+      screen.getAllByRole("option").find((row) => row.textContent?.includes(`frame, ${id}?`));
+    await waitFor(() => expect(option("closed-answered")).toHaveTextContent("both"));
+
+    expect(option("open")).toHaveTextContent("Open");
+    expect(option("answered")).toHaveTextContent("Answered");
+    expect(option("answered")).toHaveTextContent("alice · ");
+    expect(option("answered")).toHaveTextContent("No option chosen");
+    expect(option("closed")).toHaveTextContent("Closed, no answer");
+    expect(option("closed")).toHaveTextContent("Resolved by bob · ");
+    expect(option("closed")).not.toHaveTextContent("alice");
+    expect(option("closed-answered")).toHaveTextContent("Closed after an answer");
+    expect(option("closed-answered")).toHaveTextContent("Resolved by bob · ");
+    expect(option("closed-answered")).toHaveTextContent("Chose Brass, Steel");
+    expect(screen.getAllByRole("option", { name: /^ask / })).toHaveLength(4);
+  } finally {
+    search.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+test("an ask hit shows only the start of a long answer, cut at a word with an ellipsis", async () => {
+  await warmMarkdownRenderer();
+  const user = userOnFakeClock();
+  const text = `Keep **both** frames. ${"The meridian ring stays level. ".repeat(80)}zenithward`;
+  const search = spyOn(api, "search").mockResolvedValue(
+    searchAnswer([
+      {
+        ask: {
+          answer: { at: "2026-10-01T00:00:00Z", selected: [], text, user: "alice" },
+          state: "answered",
+        },
+        href: "/issues/LEGION-5/asks/long",
+        id: "long",
+        kind: "ask",
+        owner: { key: "LEGION-5", kind: "issue", status: "todo", title: "Orrery" },
+        rank: 1,
+        snippet: "Which <mark>orrery</mark> frame?",
+      },
+    ])
+  );
+  const view = renderPalette();
+
+  try {
+    await searchFor(user, "orrery");
+    const option = screen.getByRole("option");
+    await waitFor(() => expect(option.querySelector("strong")?.textContent).toBe("both"));
+
+    const shown = option.textContent ?? "";
+    const shownAnswer = shown.slice(shown.indexOf("Keep both frames."));
+    expect(ANSWER_PREVIEW_CHARS).toBe(280);
+    expect(text.length).toBeGreaterThan(2000);
+    expect(shown).not.toContain("zenithward");
+    expect(shownAnswer).toBe(
+      `Keep both frames. ${"The meridian ring stays level. ".repeat(8)}The meridian…`
+    );
+    expect(shownAnswer.length).toBeLessThanOrEqual(ANSWER_PREVIEW_CHARS + 1);
+  } finally {
+    search.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+test("a hit in a long-named document previews that document", async () => {
+  const user = userOnFakeClock();
+  const slug = "a".repeat(2683);
+  const search = spyOn(api, "search").mockResolvedValue(
+    searchAnswer([
+      {
+        artifact: { name: "Long notes", slug },
+        href: `/issues/LEGION-2/artifacts/${slug}`,
+        id: "document-2",
+        kind: "document",
+        owner: { key: "LEGION-2", kind: "issue", status: "todo", title: "Navigation instruments" },
+        rank: 2,
+        snippet: "The <mark>astrolabe</mark> measures altitude.",
+      },
+      {
+        artifact: { name: "Long handbook", slug },
+        href: `/projects/CORE/documents/${slug}`,
+        id: "document-3",
+        kind: "document",
+        owner: {
+          artifact_id: "document-3",
+          kind: "document",
+          name: "Long handbook",
+          project: "CORE",
+          slug,
+        },
+        rank: 1,
+        snippet: "Keep the <mark>astrolabe</mark> dry.",
+      },
+    ])
+  );
+  const whoAmI = spyOn(api, "whoAmI").mockRejectedValue(
+    new ApiError(401, { code: "NO_IDENTITY", error: "no identity" })
+  );
+  const listProjects = spyOn(api, "listProjects").mockResolvedValue([]);
+  const testWindow = window as unknown as HappyDOMWindow;
+  const pageBefore = window.location.href;
+  testWindow.happyDOM.setURL("https://dispatch.test/issues/LEGION-2");
+  const view = renderPalette();
+
+  try {
+    await searchFor(user, "astrolabe");
+    expect(
+      screen.getAllByRole("option").map((option) => option.getAttribute("data-dispatch-ref"))
+    ).toEqual([`dispatch://LEGION-2/artifact/${slug}`, `dispatch://CORE/artifact/${slug}`]);
+  } finally {
+    search.mockRestore();
+    whoAmI.mockRestore();
+    listProjects.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+    testWindow.happyDOM.setURL(pageBefore);
+  }
+});
+
+test("does not query below two characters", async () => {
+  const user = userOnFakeClock();
+  const search = spyOn(api, "search").mockResolvedValue(searchAnswer([]));
+  const view = renderPalette();
+
+  try {
+    const input = screen.getByRole("combobox", { name: "Search" });
+    await user.clear(input);
+    await user.click(input);
+    await user.paste("a");
+    await tick(KEYSTROKE_DEBOUNCE_MS + MEANING_PAUSE_MS);
+
+    expect(search).not.toHaveBeenCalled();
+    expect(screen.getByText("Type at least 2 characters")).not.toBeNull();
+  } finally {
+    search.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+test("names the limit instead of querying over it, and queries at it", async () => {
+  const user = userOnFakeClock();
+  const search = spyOn(api, "search").mockResolvedValue(searchAnswer([]));
+  const view = renderPalette();
+
+  try {
+    const input = screen.getByRole("combobox", { name: "Search" });
+    await user.clear(input);
+    await user.click(input);
+    await user.paste("x".repeat(SEARCH_QUERY_MAX + 1));
+
+    expect(
+      screen.getByText(
+        `Search with a short phrase: ${SEARCH_QUERY_MAX + 1} characters is over the ${SEARCH_QUERY_MAX}-character limit`
+      )
+    ).not.toBeNull();
+    await tick(KEYSTROKE_DEBOUNCE_MS + MEANING_PAUSE_MS);
+    expect(search).not.toHaveBeenCalled();
+
+    await user.clear(input);
+    await user.click(input);
+    await user.paste("x".repeat(SEARCH_QUERY_MAX));
+    await waitFor(() =>
+      expect(search).toHaveBeenCalledWith(
+        "x".repeat(SEARCH_QUERY_MAX),
+        { keywords_only: true },
+        aborts
+      )
+    );
+  } finally {
+    search.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+test("arrow keys move aria-activedescendant and Enter navigates to the active href", async () => {
+  const user = userOnFakeClock();
+  const search = spyOn(api, "search").mockResolvedValue(searchAnswer(results));
+  const view = renderPalette();
+
+  try {
+    const input = await searchFor(user, "astrolabe");
+    const [first, second] = screen.getAllByRole("option");
+    if (first === undefined || second === undefined)
+      throw new Error("the palette listed fewer than two options");
+    expect(input).toHaveAttribute("aria-activedescendant", first.id);
+
+    await user.keyboard("{ArrowDown}");
+    expect(input).toHaveAttribute("aria-activedescendant", second.id);
+
+    await user.keyboard("{ArrowUp}");
+    await user.keyboard("{Enter}");
+
+    expect(screen.getByTestId("current-route").textContent).toBe(
+      "/issues/LEGION-2/spec?q=astrolabe"
+    );
+  } finally {
+    search.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+test("the list of hits is a listbox named for what it lists, the one the search box controls", async () => {
+  const user = userOnFakeClock();
+  const search = spyOn(api, "search").mockResolvedValue(searchAnswer(results));
+  const view = renderPalette();
+
+  try {
+    const input = await searchFor(user, "astrolabe");
+    const list = screen.getByRole("listbox", { name: "Search results" });
+    expect(input).toHaveAttribute("aria-controls", list.id);
+  } finally {
+    search.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+test("arrow keys, Enter and Backspace inside an IME composition move no highlight, route or chip", async () => {
+  const user = userOnFakeClock();
+  const search = spyOn(api, "search").mockResolvedValue(searchAnswer(results));
+  const getIssue = spyOn(api, "getIssue").mockResolvedValue({
+    ...issueFixture,
+    artifacts: [{ ...specArtifact, issue_key: "LEGION-2", project: "LEGION" }],
+    key: "LEGION-2",
+    number: 2,
+    project: "LEGION",
+    status: "done",
+    title: "Navigation instruments",
+  });
+  const view = renderPalette({ entries: ["/issues/LEGION-2/spec"] });
+  const box = screen.getByRole<HTMLInputElement>("combobox", { name: "Search" });
+  const chip = () => screen.getByTestId("search-scope").textContent;
+
+  try {
+    expect(chip()).toContain("Acting on LEGION-2");
+    expect(pressInputMethodKey(box, "Backspace", COMPOSING)).toBe(true);
+    expect(chip()).toContain("Acting on LEGION-2");
+
+    await searchFor(user, "astrolabe");
+    const [first, second] = screen.getAllByRole("option");
+    if (first === undefined || second === undefined)
+      throw new Error("the palette listed fewer than two options");
+    expect(box).toHaveAttribute("aria-activedescendant", first.id);
+    for (const key of ["ArrowDown", "ArrowUp", "Enter"]) {
+      expect(pressInputMethodKey(box, key, COMPOSING), `${key} composing`).toBe(true);
+      expect(box, `${key} composing`).toHaveAttribute("aria-activedescendant", first.id);
+    }
+    expect(screen.getByTestId("current-route").textContent).toBe("/issues/LEGION-2/spec");
+
+    await user.clear(box);
+    await user.keyboard("{Backspace}");
+    expect(chip()).toContain("Acting on the project LEGION");
+  } finally {
+    search.mockRestore();
+    getIssue.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+test("Tab inside an IME composition moves no chip, where a plain Tab would", async () => {
+  const user = userOnFakeClock();
+  const editable = document.createElement("div");
+  editable.setAttribute("contenteditable", "true");
+  const block = document.createElement("p");
+  block.setAttribute(BLOCK_ID_ATTRIBUTE, "b-1");
+  block.textContent = "The sextant sights the horizon.";
+  editable.append(block);
+  document.body.append(editable);
+  editable.focus();
+  const caret = document.createRange();
+  caret.setStart(block.firstChild ?? block, 0);
+  caret.collapse(true);
+  window.getSelection()?.removeAllRanges();
+  window.getSelection()?.addRange(caret);
+  const view = renderPalette({ entries: ["/issues/LEGION-2/spec"] });
+  const box = screen.getByRole<HTMLInputElement>("combobox", { name: "Search" });
+  const chip = () => screen.getByTestId("search-scope").textContent;
+
+  try {
+    await user.click(box);
+    expect(chip()).toContain("Acting on LEGION-2");
+    expect(pressInputMethodKey(box, "Tab", COMPOSING)).toBe(true);
+    expect(chip()).toContain("Acting on LEGION-2");
+
+    await user.keyboard("{Tab}");
+    expect(chip()).toContain("Acting on the block “The sextant sights the horizon.”");
+  } finally {
+    view.unmount();
+    view.queryClient.clear();
+    editable.remove();
+    window.getSelection()?.removeAllRanges();
+  }
+});
+
+test("keys that end an IME composition in Safari, at keyCode 229, move no highlight, open no row and take no author, and the Author box's Enter marked composing takes none either", async () => {
+  const user = userOnFakeClock();
+  const search = spyOn(api, "search").mockResolvedValue(searchAnswer(results));
+  const view = renderPalette();
+
+  try {
+    const box = await searchFor(user, "astrolabe");
+    const [first, second] = screen.getAllByRole("option");
+    if (first === undefined || second === undefined)
+      throw new Error("the palette listed fewer than two options");
+    expect(box).toHaveAttribute("aria-activedescendant", first.id);
+    for (const key of ["ArrowDown", "ArrowUp", "Enter"]) {
+      const kept = pressInputMethodKey(box, key, KEY_CODE_229);
+      expect(kept, `${key} at keyCode 229`).toBe(true);
+      expect(box, `${key} at keyCode 229`).toHaveAttribute("aria-activedescendant", first.id);
+    }
+    expect(screen.getByTestId("current-route").textContent).toBe("/");
+    await user.keyboard("{ArrowDown}");
+    expect(box).toHaveAttribute("aria-activedescendant", second.id);
+
+    await openFilters(user);
+    const author = screen.getByRole("searchbox", { name: "Author" });
+    await user.click(author);
+    await user.paste("alice");
+    pressInputMethodKey(author, "Enter", COMPOSING);
+    expect(
+      screen.queryAllByRole("button", { name: "Remove Author alice filter" }),
+      "an Enter marked composing took the author"
+    ).toEqual([]);
+    pressInputMethodKey(author, "Enter", KEY_CODE_229);
+    expect(
+      screen.queryAllByRole("button", { name: "Remove Author alice filter" }),
+      "an Enter at keyCode 229 took the author"
+    ).toEqual([]);
+
+    await user.keyboard("{Enter}");
+    expect(
+      await screen.findAllByRole("button", { name: "Remove Author alice filter" })
+    ).toHaveLength(2);
+  } finally {
+    search.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+function issueHit(key: string): SearchResult {
+  return {
+    href: `/issues/${key}`,
+    id: key,
+    kind: "issue",
+    owner: { key, kind: "issue", status: "todo", title: `Instrument ${key}` },
+    rank: 1,
+    snippet: `The <mark>astrolabe</mark> of ${key}.`,
+  };
+}
+
+test("a refetch that re-ranks the hits leaves the highlight on the hit the reader sees", async () => {
+  const user = userOnFakeClock();
+  const [first, second] = [issueHit("LEGION-3"), issueHit("LEGION-4")];
+  const search = spyOn(api, "search").mockResolvedValue(searchAnswer([first, second]));
+  const view = renderPalette();
+
+  try {
+    const input = await searchFor(user, "astrolabe");
+    const shown = input.getAttribute("aria-activedescendant");
+    expect(shown).toBe(screen.getAllByRole("option")[0]?.id ?? "");
+
+    search.mockResolvedValue(searchAnswer([second, first]));
+    await act(async () => {
+      await view.queryClient.refetchQueries();
+    });
+    await waitFor(() => expect(screen.getAllByRole("option")[0]?.id).not.toBe(shown));
+    expect(input).toHaveAttribute("aria-activedescendant", shown);
+  } finally {
+    search.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+function bothTiers(
+  words: SearchResult[],
+  fused: SearchResult[]
+): (query: string, options?: { keywords_only?: boolean }) => Promise<SearchResponse> {
+  return (_query, options = {}) =>
+    Promise.resolve(searchAnswer(options.keywords_only === true ? words : fused));
+}
+
+test("a pause searches by meaning too, and its order re-ranks the list under the highlight", async () => {
+  const user = userOnFakeClock();
+  const [first, second] = [issueHit("LEGION-3"), issueHit("LEGION-4")];
+  const search = spyOn(api, "search").mockImplementation(
+    bothTiers([first, second], [second, first])
+  );
+  const view = renderPalette();
+
+  try {
+    const input = await searchFor(user, "astrolabe");
+    expect(optionIds()).toEqual([optionId(first), optionId(second)]);
+    expect(input).toHaveAttribute("aria-activedescendant", optionId(first));
+    expect(search.mock.calls).toHaveLength(1);
+    expect(search.mock.calls[0]?.[1]).toEqual({ keywords_only: true });
+
+    await tick(500);
+    await waitFor(() => expect(search.mock.calls).toHaveLength(2), { timeout: 3000 });
+    expect(search.mock.calls[1]?.[0]).toBe("astrolabe");
+    expect(search.mock.calls[1]?.[1]).toEqual({});
+    await waitFor(() => expect(optionIds()).toEqual([optionId(second), optionId(first)]));
+    expect(input).toHaveAttribute("aria-activedescendant", optionId(first));
+
+    await user.keyboard("{Enter}");
+    expect(screen.getByTestId("current-route").textContent).toBe("/issues/LEGION-3");
+  } finally {
+    search.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+test("a re-rank that drops the highlighted hit leaves no row highlighted, and Enter opens nothing", async () => {
+  const user = userOnFakeClock();
+  const [first, second] = [issueHit("LEGION-3"), issueHit("LEGION-4")];
+  const search = spyOn(api, "search").mockImplementation(bothTiers([first, second], [first]));
+  const view = renderPalette();
+
+  try {
+    const input = await searchFor(user, "astrolabe");
+    await user.keyboard("{ArrowDown}");
+    expect(input).toHaveAttribute("aria-activedescendant", optionId(second));
+
+    await tick(500);
+    await waitFor(() => expect(optionIds()).toEqual([optionId(first)]), { timeout: 3000 });
+    expect(input.getAttribute("aria-activedescendant")).toBeNull();
+    await user.keyboard("{Enter}");
+    expect(screen.getByTestId("current-route").textContent).toBe("/");
+
+    await user.keyboard("{ArrowDown}");
+    expect(input).toHaveAttribute("aria-activedescendant", optionId(first));
+    await user.keyboard("{Enter}");
+    expect(screen.getByTestId("current-route").textContent).toBe("/issues/LEGION-3");
+  } finally {
+    search.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+test("a background refresh that fails keeps the hits the query has, and the highlight on its hit", async () => {
+  const user = userOnFakeClock();
+  const [first, second] = [issueHit("LEGION-3"), issueHit("LEGION-4")];
+  const search = spyOn(api, "search").mockResolvedValue(searchAnswer([first, second]));
+  const view = renderPalette();
+
+  try {
+    const input = await searchFor(user, "astrolabe");
+    await user.keyboard("{ArrowDown}");
+    const arrowed = input.getAttribute("aria-activedescendant");
+    expect(arrowed).toBe(screen.getAllByRole("option")[1]?.id ?? "");
+
+    search.mockRejectedValue(new Error("503"));
+    await act(async () => {
+      await view.queryClient.refetchQueries();
+    });
+    await waitFor(() =>
+      expect(
+        view.queryClient.getQueryState(["search", "astrolabe", { keywords_only: true }])?.status
+      ).toBe("error")
+    );
+    expect(screen.getAllByRole("option")).toHaveLength(2);
+    expect(screen.queryByText("Search failed.")).not.toBeInTheDocument();
+    expect(input).toHaveAttribute("aria-activedescendant", arrowed);
+  } finally {
+    search.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+function PaletteHost(): ReactNode {
+  const [open, setOpen] = useState(true);
+  return <SearchPalette onClose={() => setOpen(false)} open={open} />;
+}
+
+function renderPaletteHost(): { queryClient: QueryClient; unmount: () => void } {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={queryClient}>
+        <KeymapProvider>
+          <CurrentRoute />
+          <PaletteHost />
+        </KeymapProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  return { queryClient, unmount: view.unmount };
+}
+
+const CLOSE_ROW = "search-option-action-global-close";
+
+function registerClose(ran: string[]): () => void {
+  return appKeymap.register("global", [
+    {
+      effect: "moves nothing",
+      id: "close",
+      keys: [],
+      label: "Close issue",
+      run: () => ran.push("close"),
+    },
+  ]);
+}
+
+function optionIds(): string[] {
+  return screen.queryAllByRole("option").map((option) => option.id);
+}
+
+test("a query found inside an action's label lists the action below the hits, and Enter opens the first hit", async () => {
+  const user = userOnFakeClock();
+  const ran: string[] = [];
+  const unregister = registerClose(ran);
+  const hit = issueHit("LEGION-3");
+  const search = spyOn(api, "search").mockResolvedValue(searchAnswer([hit]));
+  const view = renderPaletteHost();
+
+  try {
+    const input = screen.getByRole<HTMLInputElement>("combobox", { name: "Search" });
+    await user.clear(input);
+    await user.click(input);
+    await user.paste("issue");
+    await tick(150);
+    await waitFor(() => expect(optionIds()).toEqual([optionId(hit), CLOSE_ROW]));
+    expect(input).toHaveAttribute("aria-activedescendant", optionId(hit));
+
+    await user.keyboard("{Enter}");
+    expect(screen.getByTestId("current-route").textContent).toBe("/issues/LEGION-3");
+    expect(ran).toEqual([]);
+  } finally {
+    search.mockRestore();
+    unregister();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+test("while the search is in flight no action found inside its label is highlighted, so Enter runs nothing", async () => {
+  const user = userOnFakeClock();
+  const ran: string[] = [];
+  const unregister = registerClose(ran);
+  const hit = issueHit("LEGION-3");
+  const answer = Promise.withResolvers<SearchResponse>();
+  const search = spyOn(api, "search").mockReturnValue(answer.promise);
+  const view = renderPaletteHost();
+
+  try {
+    const input = screen.getByRole<HTMLInputElement>("combobox", { name: "Search" });
+    await user.clear(input);
+    await user.click(input);
+    await user.paste("issue");
+    await tick(150);
+    await waitFor(() => expect(search).toHaveBeenCalled());
+    expect(optionIds()).toEqual([CLOSE_ROW]);
+    expect(input.getAttribute("aria-activedescendant")).toBeNull();
+    await user.keyboard("{Enter}");
+    expect(screen.getByRole("dialog", { name: "Search" })).toBeTruthy();
+    expect(ran).toEqual([]);
+
+    await act(async () => answer.resolve(searchAnswer([hit])));
+    await waitFor(() => expect(input).toHaveAttribute("aria-activedescendant", optionId(hit)));
+    expect(optionIds()).toEqual([optionId(hit), CLOSE_ROW]);
+    await user.keyboard("{Enter}");
+    expect(screen.getByTestId("current-route").textContent).toBe("/issues/LEGION-3");
+    expect(ran).toEqual([]);
+  } finally {
+    search.mockRestore();
+    unregister();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+test("a search that finds nothing still leaves an action found inside its label unhighlighted", async () => {
+  const user = userOnFakeClock();
+  const ran: string[] = [];
+  const unregister = registerClose(ran);
+  const search = spyOn(api, "search").mockResolvedValue(searchAnswer([]));
+  const view = renderPaletteHost();
+
+  try {
+    const input = screen.getByRole<HTMLInputElement>("combobox", { name: "Search" });
+    await user.clear(input);
+    await user.click(input);
+    await user.paste("issue");
+    await tick(150);
+    await screen.findByText('No results for "issue"');
+    expect(optionIds()).toEqual([CLOSE_ROW]);
+    expect(input.getAttribute("aria-activedescendant")).toBeNull();
+    await user.keyboard("{Enter}");
+    expect(screen.getByRole("dialog", { name: "Search" })).toBeTruthy();
+    expect(ran).toEqual([]);
+  } finally {
+    search.mockRestore();
+    unregister();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+test("an arrow pressed before the search answers reaches no action found inside its label", async () => {
+  const user = userOnFakeClock();
+  const ran: string[] = [];
+  const unregister = registerClose(ran);
+  const hit = issueHit("LEGION-3");
+  const answer = Promise.withResolvers<SearchResponse>();
+  const search = spyOn(api, "search").mockReturnValue(answer.promise);
+  const view = renderPaletteHost();
+
+  try {
+    const input = screen.getByRole<HTMLInputElement>("combobox", { name: "Search" });
+    await user.clear(input);
+    await user.click(input);
+    await user.paste("issue");
+    await user.keyboard("{ArrowDown}");
+    await user.keyboard("{Enter}");
+    expect(input.getAttribute("aria-activedescendant")).toBeNull();
+    await tick(150);
+    await waitFor(() => expect(search).toHaveBeenCalled());
+    await user.keyboard("{ArrowDown}");
+    await user.keyboard("{ArrowUp}");
+    expect(input.getAttribute("aria-activedescendant")).toBeNull();
+    await user.keyboard("{Enter}");
+    expect(ran).toEqual([]);
+
+    await act(async () => answer.resolve(searchAnswer([hit])));
+    await waitFor(() => expect(optionIds()).toEqual([optionId(hit), CLOSE_ROW]));
+    expect(input).toHaveAttribute("aria-activedescendant", optionId(hit));
+    await user.keyboard("{Enter}");
+    expect(screen.getByTestId("current-route").textContent).toBe("/issues/LEGION-3");
+    expect(ran).toEqual([]);
+  } finally {
+    search.mockRestore();
+    unregister();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+test("once the search has answered with no hit, Down takes the first action found inside its label", async () => {
+  const user = userOnFakeClock();
+  const ran: string[] = [];
+  const unregister = registerClose(ran);
+  const search = spyOn(api, "search").mockResolvedValue(searchAnswer([]));
+  const view = renderPaletteHost();
+
+  try {
+    const input = screen.getByRole<HTMLInputElement>("combobox", { name: "Search" });
+    await user.clear(input);
+    await user.click(input);
+    await user.paste("issue");
+    await tick(150);
+    await screen.findByText('No results for "issue"');
+    await user.keyboard("{ArrowDown}");
+    expect(input).toHaveAttribute("aria-activedescendant", CLOSE_ROW);
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(ran).toEqual(["close"]));
+  } finally {
+    search.mockRestore();
+    unregister();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+test("while the search is out the arrows walk only the actions the query starts, which keep the highlight as hits arrive", async () => {
+  const user = userOnFakeClock();
+  const ran: string[] = [];
+  const unregister = appKeymap.register("global", [
+    {
+      effect: "moves nothing",
+      id: "close",
+      keys: [],
+      label: "Close issue",
+      run: () => ran.push("close"),
+    },
+    {
+      effect: "moves nothing",
+      id: "report",
+      keys: [],
+      label: "Issue the report",
+      run: () => ran.push("report"),
+    },
+    {
+      effect: "moves nothing",
+      id: "triage",
+      keys: [],
+      label: "Issue triage",
+      run: () => ran.push("triage"),
+    },
+  ]);
+  const hit = issueHit("LEGION-3");
+  const answer = Promise.withResolvers<SearchResponse>();
+  const search = spyOn(api, "search").mockReturnValue(answer.promise);
+  const view = renderPaletteHost();
+  const [report, triage] = [
+    "search-option-action-global-report",
+    "search-option-action-global-triage",
+  ];
+
+  try {
+    const input = screen.getByRole<HTMLInputElement>("combobox", { name: "Search" });
+    await user.clear(input);
+    await user.click(input);
+    await user.paste("issue");
+    await tick(150);
+    await waitFor(() => expect(search).toHaveBeenCalled());
+    expect(optionIds()).toEqual([report, triage, CLOSE_ROW]);
+    expect(input).toHaveAttribute("aria-activedescendant", report);
+    await user.keyboard("{ArrowDown}");
+    expect(input).toHaveAttribute("aria-activedescendant", triage);
+    await user.keyboard("{ArrowDown}");
+    expect(input).toHaveAttribute("aria-activedescendant", report);
+    await user.keyboard("{ArrowUp}");
+    expect(input).toHaveAttribute("aria-activedescendant", triage);
+
+    await act(async () => answer.resolve(searchAnswer([hit])));
+    await waitFor(() => expect(optionIds()).toEqual([report, triage, optionId(hit), CLOSE_ROW]));
+    expect(input).toHaveAttribute("aria-activedescendant", triage);
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(ran).toEqual(["triage"]));
+  } finally {
+    search.mockRestore();
+    unregister();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+test("once the search has failed, Down takes the first action found inside its label", async () => {
+  const user = userOnFakeClock();
+  const ran: string[] = [];
+  const unregister = registerClose(ran);
+  const search = spyOn(api, "search").mockRejectedValue(new Error("503"));
+  const view = renderPaletteHost();
+
+  try {
+    const input = screen.getByRole<HTMLInputElement>("combobox", { name: "Search" });
+    await user.clear(input);
+    await user.click(input);
+    await user.paste("issue");
+    await tick(150);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Search failed.");
+    await user.keyboard("{ArrowDown}");
+    expect(input).toHaveAttribute("aria-activedescendant", CLOSE_ROW);
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(ran).toEqual(["close"]));
+  } finally {
+    search.mockRestore();
+    unregister();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+test("a background refetch keeps the actions the query starts and the hits walkable, and a highlight already among the More actions moving", async () => {
+  const user = userOnFakeClock();
+  const ran: string[] = [];
+  const unregister = appKeymap.register("global", [
+    {
+      effect: "moves nothing",
+      id: "close",
+      keys: [],
+      label: "Close issue",
+      run: () => ran.push("close"),
+    },
+    {
+      effect: "moves nothing",
+      id: "report",
+      keys: [],
+      label: "Issue the report",
+      run: () => ran.push("report"),
+    },
+  ]);
+  const hit = issueHit("LEGION-3");
+  const search = spyOn(api, "search").mockResolvedValue(searchAnswer([hit]));
+  const view = renderPaletteHost();
+  const report = "search-option-action-global-report";
+  const refetchHeld = async (calls: number) => {
+    const answer = Promise.withResolvers<SearchResponse>();
+    search.mockReturnValue(answer.promise);
+    act(() => {
+      void view.queryClient.refetchQueries();
+    });
+    await waitFor(() => expect(search).toHaveBeenCalledTimes(calls));
+    return answer;
+  };
+
+  try {
+    const input = screen.getByRole<HTMLInputElement>("combobox", { name: "Search" });
+    await user.clear(input);
+    await user.click(input);
+    await user.paste("issue");
+    await tick(150);
+    await waitFor(() => expect(optionIds()).toEqual([report, optionId(hit), CLOSE_ROW]));
+    expect(input).toHaveAttribute("aria-activedescendant", report);
+
+    const first = await refetchHeld(2);
+    await user.keyboard("{ArrowDown}");
+    expect(input).toHaveAttribute("aria-activedescendant", optionId(hit));
+    await user.keyboard("{ArrowDown}");
+    expect(input).toHaveAttribute("aria-activedescendant", report);
+    await user.keyboard("{ArrowUp}");
+    expect(input).toHaveAttribute("aria-activedescendant", optionId(hit));
+    await act(async () => first.resolve(searchAnswer([hit])));
+    await waitFor(() => expect(view.queryClient.isFetching()).toBe(0));
+    await user.keyboard("{ArrowDown}");
+    expect(input).toHaveAttribute("aria-activedescendant", CLOSE_ROW);
+
+    const second = await refetchHeld(3);
+    await user.keyboard("{ArrowDown}");
+    expect(input).toHaveAttribute("aria-activedescendant", report);
+    await act(async () => second.resolve(searchAnswer([hit])));
+    expect(ran).toEqual([]);
+  } finally {
+    search.mockRestore();
+    unregister();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+test("a query that starts an action's label lists it above the hits, and Enter runs it", async () => {
+  const user = userOnFakeClock();
+  const ran: string[] = [];
+  const unregister = registerClose(ran);
+  const hit = issueHit("LEGION-3");
+  const search = spyOn(api, "search").mockResolvedValue(searchAnswer([hit]));
+  const view = renderPaletteHost();
+
+  try {
+    const input = screen.getByRole<HTMLInputElement>("combobox", { name: "Search" });
+    await user.clear(input);
+    await user.click(input);
+    await user.paste("clo");
+    await tick(150);
+    await waitFor(() => expect(optionIds()).toEqual([CLOSE_ROW, optionId(hit)]));
+    expect(input).toHaveAttribute("aria-activedescendant", CLOSE_ROW);
+
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(ran).toEqual(["close"]));
+    expect(screen.getByTestId("current-route").textContent).toBe("/");
+  } finally {
+    search.mockRestore();
+    unregister();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+test("Escape calls onClose", async () => {
+  const user = userOnFakeClock();
+  let closed = 0;
+  const view = renderPalette({
+    onClose: () => {
+      closed += 1;
+    },
+  });
+
+  try {
+    await user.keyboard("{Escape}");
+    expect(closed).toBe(1);
+  } finally {
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+test("Escape closes the palette with the focus outside it", async () => {
+  const user = userOnFakeClock();
+  let closed = 0;
+  const view = renderPalette({
+    onClose: () => {
+      closed += 1;
+    },
+  });
+
+  try {
+    (document.activeElement as HTMLElement | null)?.blur();
+    await user.keyboard("{Escape}");
+    expect(closed).toBe(1);
+  } finally {
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+test("closes the palette when navigation changes", async () => {
+  const user = userOnFakeClock();
+  let closed = 0;
+  const view = renderPalette({
+    control: <RouteChanger />,
+    onClose: () => {
+      closed += 1;
+    },
+  });
+
+  try {
+    await user.click(screen.getByRole("button", { name: "Navigate elsewhere" }));
+    await waitFor(() => expect(closed).toBe(1));
+  } finally {
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+test("leaves the palette open when the route settles itself with a replace", async () => {
+  const user = userOnFakeClock();
+  let closed = 0;
+  const view = renderPalette({
+    control: <RouteSettler />,
+    entries: ["/projects/LEGION"],
+    onClose: () => {
+      closed += 1;
+    },
+  });
+
+  try {
+    await user.click(screen.getByRole("button", { name: "Settle the route" }));
+    await waitFor(() =>
+      expect(screen.getByTestId("current-route").textContent).toBe("/projects/LEGION/issues")
+    );
+    expect(closed).toBe(0);
+    expect(screen.getByRole("combobox", { name: "Search" })).not.toBeNull();
+  } finally {
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+test("closes the palette when the reader goes back", async () => {
+  const user = userOnFakeClock();
+  let closed = 0;
+  const view = renderPalette({
+    control: <RouteReturner />,
+    entries: ["/projects/LEGION", "/issues/LEGION-9"],
+    index: 1,
+    onClose: () => {
+      closed += 1;
+    },
+  });
+
+  try {
+    await user.click(screen.getByRole("button", { name: "Go back" }));
+    await waitFor(() =>
+      expect(screen.getByTestId("current-route").textContent).toBe("/projects/LEGION")
+    );
+    expect(closed).toBe(1);
+  } finally {
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+test("closes the palette when a link points at the address already shown", async () => {
+  const user = userOnFakeClock();
+  let closed = 0;
+  const view = renderPalette({
+    control: <SameAddressLink to="/issues/CORE-1" />,
+    entries: ["/issues/CORE-1"],
+    onClose: () => {
+      closed += 1;
+    },
+  });
+
+  try {
+    await user.click(screen.getByRole("link", { name: "Open the issue" }));
+    await waitFor(() => expect(closed).toBe(1));
+    expect(screen.getByTestId("current-route").textContent).toBe("/issues/CORE-1");
+  } finally {
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+test("shows a retryable failure when the search request fails", async () => {
+  const user = userOnFakeClock();
+  const search = spyOn(api, "search").mockRejectedValue(new Error("500"));
+  const view = renderPalette();
+
+  try {
+    const input = screen.getByRole("combobox", { name: "Search" });
+    await user.clear(input);
+    await user.click(input);
+    await user.paste("astrolabe");
+    await tick(150);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Search failed.");
+    expect(screen.getByRole("button", { name: "Retry" })).not.toBeNull();
+  } finally {
+    search.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+function scriptedTiers(
+  words: (sent: number) => Promise<SearchResponse>,
+  fused: (sent: number) => Promise<SearchResponse>
+): {
+  answer: (query: string, options?: { keywords_only?: boolean }) => Promise<SearchResponse>;
+  sent: { fused: number; words: number };
+} {
+  const sent = { fused: 0, words: 0 };
+  return {
+    answer: (_query, options = {}) => {
+      if (options.keywords_only === true) {
+        sent.words += 1;
+        return words(sent.words);
+      }
+      sent.fused += 1;
+      return fused(sent.fused);
+    },
+    sent,
+  };
+}
+
+function searchTimedOut(): Promise<SearchResponse> {
+  return Promise.reject(
+    new ApiError(503, {
+      code: "SEARCH_TIMEOUT",
+      error:
+        "the search did not finish within its 15s bound, so its result is unknown: this is not an empty result; a narrower query may finish inside the bound",
+    })
+  );
+}
+
+function searchRefusedBusy(): Promise<SearchResponse> {
+  return Promise.reject(
+    new ApiError(503, { code: "DATABASE_BUSY", error: "the database is busy" }, 1_000)
+  );
+}
+
+async function refocusAndWait(ms: number): Promise<void> {
+  act(() => {
+    focusManager.setFocused(false);
+    focusManager.setFocused(true);
+  });
+  await tick(ms);
+}
+
+async function reconnectAndWait(ms: number): Promise<void> {
+  act(() => {
+    onlineManager.setOnline(false);
+    onlineManager.setOnline(true);
+  });
+  await tick(ms);
+}
+
+async function refreshForAnEditAndWait(queryClient: QueryClient, ms: number): Promise<void> {
+  const edit = correction("comment", "f6a7b8c9-d0e1-4f2a-8b3c-4d5e6f7a8b9c", true);
+  act(() => refreshQueries(queryClient, eventRefreshTargets(edit)));
+  await tick(ms);
+}
+
+function ReopenablePalette(): ReactNode {
+  const [open, setOpen] = useState(true);
+  return (
+    <>
+      <button onClick={() => setOpen(true)} type="button">
+        Open search
+      </button>
+      <SearchPalette onClose={() => setOpen(false)} open={open} />
+    </>
+  );
+}
+
+function renderReopenablePalette(queryClient: QueryClient): {
+  queryClient: QueryClient;
+  unmount: () => void;
+} {
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={queryClient}>
+        <KeymapProvider>
+          <ReopenablePalette />
+        </KeymapProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  return { queryClient, unmount: view.unmount };
+}
+
+test("a keystroke's search answered 503 SEARCH_TIMEOUT is sent once, and the bar shows Search failed. with Retry", async () => {
+  const user = userOnFakeClock();
+  const tiers = scriptedTiers(searchTimedOut, () => new Promise<SearchResponse>(() => {}));
+  const search = spyOn(api, "search").mockImplementation(tiers.answer);
+  const view = renderPalette({ queryClient: appQueryClient() });
+
+  try {
+    await typeAndWait(user, "astrolabe", 6_000);
+    expect(tiers.sent.words).toBe(1);
+    expect(screen.getByRole("alert")).toHaveTextContent("Search failed.");
+    expect(screen.getByRole("button", { name: "Retry" })).not.toBeNull();
+  } finally {
+    search.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+test("a pause's search answered 503 SEARCH_TIMEOUT is sent once, and the bar shows Search failed. with Retry", async () => {
+  const user = userOnFakeClock();
+  const tiers = scriptedTiers(searchTimedOut, searchTimedOut);
+  const search = spyOn(api, "search").mockImplementation(tiers.answer);
+  const view = renderPalette({ queryClient: appQueryClient() });
+
+  try {
+    await typeAndWait(user, "astrolabe", 6_000);
+    expect(tiers.sent.fused).toBe(1);
+    expect(tiers.sent.words).toBe(1);
+    expect(screen.getByRole("alert")).toHaveTextContent("Search failed.");
+    expect(screen.getByRole("button", { name: "Retry" })).not.toBeNull();
+  } finally {
+    search.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+test("a search answered 503 SEARCH_TIMEOUT is sent again on neither the tab's focus, the network's return nor a refresh of the live feed, and once on a click on Retry", async () => {
+  const user = userOnFakeClock();
+  const tiers = scriptedTiers(searchTimedOut, searchTimedOut);
+  const search = spyOn(api, "search").mockImplementation(tiers.answer);
+  const view = renderPalette({ queryClient: appQueryClient() });
+
+  try {
+    await typeAndWait(user, "astrolabe", 6_000);
+    expect(tiers.sent).toEqual({ fused: 1, words: 1 });
+
+    await refocusAndWait(6_000);
+    expect(tiers.sent).toEqual({ fused: 1, words: 1 });
+
+    await reconnectAndWait(6_000);
+    expect(tiers.sent).toEqual({ fused: 1, words: 1 });
+
+    await refreshForAnEditAndWait(view.queryClient, 6_000);
+    expect(tiers.sent).toEqual({ fused: 1, words: 1 });
+    expect(screen.getByRole("alert")).toHaveTextContent("Search failed.");
+
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    await tick(6_000);
+    expect(tiers.sent).toEqual({ fused: 1, words: 2 });
+  } finally {
+    focusManager.setFocused(undefined);
+    search.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+test("a search answered 503 DATABASE_BUSY is sent again, retries and all, on the tab's focus, the network's return and a refresh of the live feed", async () => {
+  const user = userOnFakeClock();
+  const tiers = scriptedTiers(searchRefusedBusy, searchRefusedBusy);
+  const search = spyOn(api, "search").mockImplementation(tiers.answer);
+  const view = renderPalette({ queryClient: appQueryClient() });
+
+  try {
+    await typeAndWait(user, "astrolabe", 6_000);
+    expect(tiers.sent).toEqual({ fused: 3, words: 3 });
+
+    await refocusAndWait(6_000);
+    expect(tiers.sent).toEqual({ fused: 6, words: 6 });
+
+    await reconnectAndWait(6_000);
+    expect(tiers.sent).toEqual({ fused: 9, words: 9 });
+
+    await refreshForAnEditAndWait(view.queryClient, 6_000);
+    expect(tiers.sent).toEqual({ fused: 12, words: 12 });
+    expect(screen.getByRole("alert")).toHaveTextContent("Search failed.");
+  } finally {
+    focusManager.setFocused(undefined);
+    search.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+test("a search whose refetch answered 503 SEARCH_TIMEOUT over its hits is sent again on neither the tab's focus, the network's return nor a refresh of the live feed, and once when its words are typed again and once when the bar is opened again and they are typed", async () => {
+  const user = userOnFakeClock();
+  const sent: Record<string, { fused: number; words: number }> = {};
+  const answer = (
+    query: string,
+    options: { keywords_only?: boolean } = {}
+  ): Promise<SearchResponse> => {
+    const counts = sent[query] ?? { fused: 0, words: 0 };
+    sent[query] = counts;
+    const tier = options.keywords_only === true ? "words" : "fused";
+    counts[tier] += 1;
+    return counts[tier] === 1
+      ? Promise.resolve(searchAnswer([issueHit("LEGION-3")]))
+      : searchTimedOut();
+  };
+  const search = spyOn(api, "search").mockImplementation(answer);
+  const view = renderReopenablePalette(appQueryClient());
+
+  try {
+    await typeAndWait(user, "astrolabe", 6_000);
+    expect(sent).toEqual({ astrolabe: { fused: 1, words: 1 } });
+
+    await tick(30_000);
+    await refocusAndWait(6_000);
+    expect(sent).toEqual({ astrolabe: { fused: 2, words: 2 } });
+    expect(screen.queryByText("Search failed.")).not.toBeInTheDocument();
+
+    await refocusAndWait(6_000);
+    expect(sent).toEqual({ astrolabe: { fused: 2, words: 2 } });
+
+    await reconnectAndWait(6_000);
+    expect(sent).toEqual({ astrolabe: { fused: 2, words: 2 } });
+
+    await refreshForAnEditAndWait(view.queryClient, 6_000);
+    expect(sent).toEqual({ astrolabe: { fused: 2, words: 2 } });
+
+    await user.keyboard("s");
+    await tick(KEYSTROKE_DEBOUNCE_MS);
+    await user.keyboard("{Backspace}");
+    await tick(6_000);
+    expect(sent).toEqual({
+      astrolabe: { fused: 3, words: 3 },
+      astrolabes: { fused: 0, words: 1 },
+    });
+
+    await user.keyboard("{Escape}");
+    await user.click(screen.getByRole("button", { name: "Open search" }));
+    await typeAndWait(user, "astrolabe", 6_000);
+    expect(sent).toEqual({
+      astrolabe: { fused: 4, words: 4 },
+      astrolabes: { fused: 0, words: 1 },
+    });
+  } finally {
+    focusManager.setFocused(undefined);
+    search.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+test("a pause's search answered 503 DATABASE_BUSY with a Retry-After is sent three times, and the bar shows the third answer", async () => {
+  const user = userOnFakeClock();
+  const [first, second] = [issueHit("LEGION-3"), issueHit("LEGION-4")];
+  const tiers = scriptedTiers(
+    () => Promise.resolve(searchAnswer([first, second])),
+    (sent) =>
+      sent < 3
+        ? Promise.reject(
+            new ApiError(503, { code: "DATABASE_BUSY", error: "the database is busy" }, 1_000)
+          )
+        : Promise.resolve(searchAnswer([second, first]))
+  );
+  const search = spyOn(api, "search").mockImplementation(tiers.answer);
+  const view = renderPalette({ queryClient: appQueryClient() });
+
+  try {
+    await typeAndWait(user, "astrolabe", 6_000);
+    expect(tiers.sent.fused).toBe(3);
+    await waitFor(() => expect(optionIds()).toEqual([optionId(second), optionId(first)]));
+    expect(screen.queryByText("Search failed.")).not.toBeInTheDocument();
+  } finally {
+    search.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+test("a pause's search answered 500 INTERNAL is sent three times, and the bar shows the third answer", async () => {
+  const user = userOnFakeClock();
+  const [first, second] = [issueHit("LEGION-3"), issueHit("LEGION-4")];
+  const tiers = scriptedTiers(
+    () => Promise.resolve(searchAnswer([first, second])),
+    (sent) =>
+      sent < 3
+        ? Promise.reject(new ApiError(500, { code: "INTERNAL", error: "internal server error" }))
+        : Promise.resolve(searchAnswer([second, first]))
+  );
+  const search = spyOn(api, "search").mockImplementation(tiers.answer);
+  const view = renderPalette({ queryClient: appQueryClient() });
+
+  try {
+    await typeAndWait(user, "astrolabe", 6_000);
+    expect(tiers.sent.fused).toBe(3);
+    await waitFor(() => expect(optionIds()).toEqual([optionId(second), optionId(first)]));
+    expect(screen.queryByText("Search failed.")).not.toBeInTheDocument();
+  } finally {
+    search.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+test("a search answered 503 SEARCH_TIMEOUT at the pause is sent again on a click on Retry, and the bar shows the second answer", async () => {
+  const user = userOnFakeClock();
+  const [first, second] = [issueHit("LEGION-3"), issueHit("LEGION-4")];
+  const tiers = scriptedTiers(
+    (sent) => (sent < 2 ? searchTimedOut() : Promise.resolve(searchAnswer([first, second]))),
+    searchTimedOut
+  );
+  const search = spyOn(api, "search").mockImplementation(tiers.answer);
+  const view = renderPalette({ queryClient: appQueryClient() });
+
+  try {
+    await typeAndWait(user, "astrolabe", 6_000);
+    expect(tiers.sent).toEqual({ fused: 1, words: 1 });
+    expect(screen.getByRole("alert")).toHaveTextContent("Search failed.");
+
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(optionIds()).toEqual([optionId(first), optionId(second)]));
+    await tick(6_000);
+    expect(tiers.sent).toEqual({ fused: 1, words: 2 });
+    expect(screen.queryByText("Search failed.")).not.toBeInTheDocument();
+  } finally {
+    search.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+test("the operator forms are offered, and the answer says which the query uses", async () => {
+  const user = userOnFakeClock();
+  const search = spyOn(api, "search").mockResolvedValue({
+    ...searchAnswer(results),
+    query: { broadened: false, operators: [SEARCH_OPERATOR_PHRASE, SEARCH_OPERATOR_EXCLUDE] },
+  });
+  const view = renderPalette();
+
+  try {
+    await searchFor(user, '"brass astrolabe" -steel');
+    const forms = screen.getByRole("list", { name: "What the words can do" });
+    const inUse = (name: string) =>
+      forms.querySelector(`[data-operator="${name}"]`)?.getAttribute("data-in-use");
+
+    expect(forms.textContent).toContain('"two words"');
+    expect(forms.textContent).toContain("this OR that");
+    expect(forms.textContent).toContain("-word");
+    await waitFor(() => expect(inUse("phrase")).toBe("true"));
+    expect(inUse("exclude")).toBe("true");
+    expect(inUse("or")).toBe("false");
+    expect(screen.queryByTestId("search-degraded")).toBeNull();
+  } finally {
+    search.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+test("a broadened answer marks no form in use and says no item met them", async () => {
+  const user = userOnFakeClock();
+  const search = spyOn(api, "search").mockResolvedValue({
+    ...searchAnswer(results),
+    query: { broadened: true, operators: [SEARCH_OPERATOR_PHRASE, SEARCH_OPERATOR_EXCLUDE] },
+  });
+  const view = renderPalette();
+
+  try {
+    await searchFor(user, '"brass quillfeather" -steel');
+    const line = await screen.findByTestId("search-broadened");
+    const forms = screen.getByRole("list", { name: "What the words can do" });
+    const inUse = (name: string) =>
+      forms.querySelector(`[data-operator="${name}"]`)?.getAttribute("data-in-use");
+
+    expect(line.textContent).toBe(
+      "No item met the phrase, -word or OR as written, so those conditions were dropped."
+    );
+    expect(inUse("phrase")).toBe("false");
+    expect(inUse("exclude")).toBe("false");
+    expect(forms.textContent).not.toContain("in use");
+    expect(screen.getAllByRole("option")).toHaveLength(3);
+  } finally {
+    search.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+test.each([
+  [SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE, "is not running"],
+  [SEARCH_DEGRADED_MEANING_TIMEOUT, "timed out"],
+])("shows hits with a notice after %s", async (degraded, message) => {
+  const user = userOnFakeClock();
+  const search = spyOn(api, "search").mockResolvedValue({
+    ...searchAnswer(results),
+    degraded,
+  });
+  const view = renderPalette();
+
+  try {
+    await searchFor(user, "astrolabe");
+    const line = await screen.findByTestId("search-degraded");
+
+    expect(line.textContent).toBe(
+      `Searching words only: meaning search ${message}, so a hit that uses other words may be missing.`
+    );
+    expect(screen.getAllByRole("option")).toHaveLength(3);
+  } finally {
+    search.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+test("shows hits with a notice while the search indexes are still being built", async () => {
+  const user = userOnFakeClock();
+  const search = spyOn(api, "search").mockResolvedValue({
+    ...searchAnswer(results),
+    degraded: SEARCH_DEGRADED_INDEXES_BUILDING,
+  });
+  const view = renderPalette();
+
+  try {
+    await searchFor(user, "astrolabe");
+    const line = await screen.findByTestId("search-degraded");
+
+    expect(line.textContent).toBe(
+      "The search indexes are still being built after a deploy, so a hit may be missing or ranked lower."
+    );
+    expect(screen.getAllByRole("option")).toHaveLength(3);
+  } finally {
+    search.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+async function openFilters(user: UserEvent): Promise<void> {
+  await user.click(screen.getByRole("button", { name: /^Filter(?: · \d+)?$/ }));
+}
+
+function bar(): HTMLElement {
+  return controlBar("the search bar");
+}
+
+test("the bar's controls are one control row, and nothing above the hits draws a second box", async () => {
+  const user = userOnFakeClock();
+  const search = spyOn(api, "search").mockResolvedValue(searchAnswer(results));
+  const view = renderPalette();
+
+  try {
+    const input = await searchFor(user, "astrolabe");
+    const dialog = screen.getByRole("dialog", { name: "Search" });
+    const rows = dialog.querySelectorAll(`[data-control="${CONTROL.controlRow}"]`);
+    const boxes = dialog.querySelectorAll(`[data-control="${CONTROL.searchBox}"]`);
+
+    expect(rows).toHaveLength(1);
+    expect(boxes).toHaveLength(1);
+    expect(boxes[0]).toBe(input);
+    expect(rows[0]?.contains(input)).toBe(true);
+    expect(rows[0]?.querySelector(`[data-control="${CONTROL.panelTrigger}"]`)).toBe(
+      screen.getByRole("button", { name: "Filter" })
+    );
+  } finally {
+    search.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+test("a chip narrows the search, reads back in the person's words, and comes off again", async () => {
+  const user = userOnFakeClock();
+  const search = spyOn(api, "search").mockResolvedValue(searchAnswer(results));
+  const view = renderPalette();
+
+  try {
+    await searchFor(user, "astrolabe");
+    expect(search).toHaveBeenLastCalledWith("astrolabe", { keywords_only: true }, aborts);
+
+    await openFilters(user);
+    await user.click(screen.getByRole("button", { name: "Status" }));
+    await user.click(screen.getByRole("option", { name: "In progress" }));
+    await waitFor(() =>
+      expect(search).toHaveBeenLastCalledWith(
+        "astrolabe",
+        { keywords_only: true, status: "in_progress" },
+        aborts
+      )
+    );
+
+    const chip = within(bar()).getByRole("button", { name: "Remove Status In progress filter" });
+    expect(chip.textContent).toContain("Status In progress");
+    expect(chip.textContent).not.toContain("status:in_progress");
+    expect(within(bar()).getByRole("button", { name: "Filter · 1" })).toBeTruthy();
+    expect(chip.getAttribute("data-control")).toBe(CONTROL.chip);
+    expect(chip.closest(`[data-control="${CONTROL.controlRow}"]`)).not.toBeNull();
+
+    await user.click(chip);
+    await waitFor(() => expect(screen.queryByText("Status In progress")).toBeNull());
+    await openFilters(user);
+    expect(screen.getByRole("button", { name: "Status" })).not.toBeNull();
+  } finally {
+    search.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+test("a date typed in Updated since narrows the search only once its year is whole", async () => {
+  const user = userOnFakeClock();
+  const search = spyOn(api, "search").mockResolvedValue(searchAnswer(results));
+  const view = renderPalette();
+
+  try {
+    await searchFor(user, "astrolabe");
+    await openFilters(user);
+    const box = screen.getByLabelText("Updated since");
+    // reports is set as it would report it.
+    fireEvent.change(box, { target: { value: "0002-11-22" } });
+    expect(screen.getByLabelText("Updated since")).toBe(box);
+    expect(screen.queryByRole("button", { name: /^Remove Updated since/ })).toBeNull();
+    // The same box once the year's last digit is typed.
+    fireEvent.change(box, { target: { value: "2026-11-22" } });
+    await waitFor(() =>
+      expect(within(bar()).getByRole("button", { name: /^Remove Updated since/ })).not.toBeNull()
+    );
+    expect(screen.queryByLabelText("Updated since")).toBeNull();
+  } finally {
+    search.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+test("a project picked in the panel narrows the search and reads back as its chip", async () => {
+  const user = userOnFakeClock();
+  const search = spyOn(api, "search").mockResolvedValue(searchAnswer(results));
+  const listProjects = spyOn(api, "listProjects").mockResolvedValue([
+    {
+      created_at: "2026-09-01T00:00:00Z",
+      gated_steps: [],
+      key: "INFRA",
+      name: "Infra",
+      open_asks: 0,
+      proven_sessions: false,
+    },
+  ]);
+  const view = renderPalette();
+
+  try {
+    await searchFor(user, "astrolabe");
+    await openFilters(user);
+    await user.click(await screen.findByRole("button", { name: "Project" }));
+    await user.click(await screen.findByRole("option", { name: "INFRA" }));
+
+    await waitFor(() =>
+      expect(search).toHaveBeenLastCalledWith(
+        "astrolabe",
+        { keywords_only: true, project: "INFRA" },
+        aborts
+      )
+    );
+    expect(
+      within(bar()).getByRole("button", { name: "Remove Project INFRA filter" })
+    ).not.toBeNull();
+  } finally {
+    listProjects.mockRestore();
+    search.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+function textBoxes(): Element[] {
+  return [
+    ...document.querySelectorAll('input[type="search"], input[type="text"], input:not([type])'),
+  ];
+}
+
+function picks(name: RegExp): HTMLElement[] {
+  return [
+    ...screen.queryAllByRole("button", { name }),
+    ...screen.queryAllByRole("option", { name }),
+  ];
+}
+
+test("the bar's Project and Status lists each hold a text box that narrows their options", async () => {
+  const user = userOnFakeClock();
+  const listProjects = spyOn(api, "listProjects").mockResolvedValue(
+    ["INFRA", "CORE"].map((key) => ({
+      created_at: "2026-09-01T00:00:00Z",
+      gated_steps: [],
+      key,
+      name: key === "INFRA" ? "Infra" : "Core",
+      open_asks: 0,
+      proven_sessions: false,
+    }))
+  );
+  const view = renderPalette();
+
+  try {
+    const lists = [
+      { menu: "Project", word: "COR", kept: /^CORE\b/, gone: /^INFRA\b/ },
+      { menu: "Status", word: "progress", kept: /^In progress\b/, gone: /^Todo\b/ },
+    ];
+    for (const { menu, word, kept, gone } of lists) {
+      await openFilters(user);
+      const before = new Set(textBoxes());
+      await user.click(await screen.findByRole("button", { name: menu }));
+      await waitFor(() => expect(picks(gone).length).toBeGreaterThan(0));
+      const own = textBoxes().filter((box) => !before.has(box));
+      expect(own, `the ${menu} list holds no text box of its own`).toHaveLength(1);
+      await user.type(own[0] as HTMLElement, word);
+      await waitFor(() =>
+        expect(picks(gone), `"${word}" leaves ${gone} in the ${menu} list`).toHaveLength(0)
+      );
+      expect(picks(kept).length, `"${word}" takes ${kept} out of the ${menu} list`).toBeGreaterThan(
+        0
+      );
+      await user.keyboard("{Escape}");
+      await user.keyboard("{Escape}");
+    }
+  } finally {
+    listProjects.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+test("the bar's Project list says its projects are loading, then that they could not be loaded, and never that there are none", async () => {
+  const user = userOnFakeClock();
+  const read = Promise.withResolvers<Project[]>();
+  const listProjects = spyOn(api, "listProjects").mockReturnValue(read.promise);
+  const view = renderPalette();
+
+  try {
+    await openFilters(user);
+    await user.click(await screen.findByRole("button", { name: "Project" }));
+    const list = await screen.findByRole("listbox", { name: "Project options" });
+    const panel = list.parentElement as HTMLElement;
+    expect(list).toHaveTextContent("Loading projects…");
+    expect(within(panel).queryByText("No projects yet")).toBeNull();
+
+    await act(async () => {
+      read.reject(new Error("projects unreachable"));
+      await read.promise.catch(() => undefined);
+    });
+    expect(await within(panel).findByText("Could not load projects.")).toBeTruthy();
+    expect(within(panel).queryByText("Loading projects…")).toBeNull();
+    expect(within(panel).queryByText("No projects yet")).toBeNull();
+  } finally {
+    listProjects.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+test("after Shift+Tab out of the Project list, Escape closes the panel, and the next Escape the bar", async () => {
+  const user = userOnFakeClock();
+  const listProjects = spyOn(api, "listProjects").mockResolvedValue([
+    {
+      created_at: "2026-09-01T00:00:00Z",
+      gated_steps: [],
+      key: "INFRA",
+      name: "Infra",
+      open_asks: 0,
+      proven_sessions: false,
+    },
+  ]);
+  let closed = 0;
+  const view = renderPalette({
+    onClose: () => {
+      closed += 1;
+    },
+  });
+
+  try {
+    await openFilters(user);
+    await user.click(await screen.findByRole("button", { name: "Project" }));
+    const box = await screen.findByRole("combobox", { name: "Search projects" });
+    act(() => box.focus());
+    await user.tab({ shift: true });
+    expect(screen.queryByRole("listbox", { name: "Project options" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Project" })).toHaveFocus();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog", { name: "Filter" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Filter" })).toHaveFocus();
+    expect(closed).toBe(0);
+    await user.keyboard("{Escape}");
+    expect(closed).toBe(1);
+  } finally {
+    listProjects.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+test("an author typed in the panel is taken on Enter, narrows the search, and comes off again", async () => {
+  const user = userOnFakeClock();
+  const search = spyOn(api, "search").mockResolvedValue(searchAnswer(results));
+  const view = renderPalette();
+
+  try {
+    await searchFor(user, "astrolabe");
+    await openFilters(user);
+    const author = screen.getByRole("searchbox", { name: "Author" });
+    await user.click(author);
+    await user.paste("ali");
+    expect(search).toHaveBeenLastCalledWith("astrolabe", { keywords_only: true }, aborts);
+
+    await user.paste("ce");
+    await user.keyboard("{Enter}");
+    await waitFor(() =>
+      expect(search).toHaveBeenLastCalledWith(
+        "astrolabe",
+        { author: "alice", keywords_only: true },
+        aborts
+      )
+    );
+
+    const chip = within(bar()).getByRole("button", { name: "Remove Author alice filter" });
+    expect(chip.textContent).toContain("Author alice");
+
+    await user.click(chip);
+    await waitFor(() =>
+      expect(search).toHaveBeenLastCalledWith("astrolabe", { keywords_only: true }, aborts)
+    );
+  } finally {
+    search.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+test("an author left in the box is taken when the panel shuts", async () => {
+  const user = userOnFakeClock();
+  const search = spyOn(api, "search").mockResolvedValue(searchAnswer(results));
+  const view = renderPalette();
+
+  try {
+    const input = await searchFor(user, "astrolabe");
+    await openFilters(user);
+    await user.click(screen.getByRole("searchbox", { name: "Author" }));
+    await user.paste("alice");
+
+    await user.click(input);
+    await waitFor(() =>
+      expect(search).toHaveBeenLastCalledWith(
+        "astrolabe",
+        { author: "alice", keywords_only: true },
+        aborts
+      )
+    );
+    expect(
+      within(bar()).getByRole("button", { name: "Remove Author alice filter" })
+    ).not.toBeNull();
+  } finally {
+    search.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+test("Escape in the Author box drops the typed author, and Enter takes one", async () => {
+  const user = userOnFakeClock();
+  const search = spyOn(api, "search").mockResolvedValue(searchAnswer(results));
+  const view = renderPalette();
+
+  try {
+    await searchFor(user, "astrolabe");
+    await openFilters(user);
+    await user.click(screen.getByRole("searchbox", { name: "Author" }));
+    await user.paste("ali");
+
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog", { name: "Filter" })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Remove Author ali filter" }),
+      "Escape took the author"
+    ).toBeNull();
+    expect(search).toHaveBeenLastCalledWith("astrolabe", { keywords_only: true }, aborts);
+
+    await openFilters(user);
+    const author = screen.getByRole("searchbox", { name: "Author" });
+    expect(author).toHaveValue("");
+
+    await user.click(author);
+    await user.paste("alice");
+    await user.keyboard("{Enter}");
+    await waitFor(() =>
+      expect(search).toHaveBeenLastCalledWith(
+        "astrolabe",
+        { author: "alice", keywords_only: true },
+        aborts
+      )
+    );
+    expect(
+      within(bar()).getByRole("button", { name: "Remove Author alice filter" })
+    ).not.toBeNull();
+  } finally {
+    search.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+test("an input method's Escape in the Author box keeps the typed author and the panel, and a plain Escape drops both", async () => {
+  const user = userOnFakeClock();
+  const search = spyOn(api, "search").mockResolvedValue(searchAnswer(results));
+  const view = renderPalette();
+
+  try {
+    await searchFor(user, "astrolabe");
+    await openFilters(user);
+    const author = screen.getByRole("searchbox", { name: "Author" });
+    await user.click(author);
+    await user.paste("ali");
+
+    pressAsInputMethod(author, "Escape", {
+      beforePlain: () => {
+        expect(author, "an input method's Escape dropped the typed author").toHaveValue("ali");
+        expect(
+          screen.queryByRole("dialog", { name: "Filter" }),
+          "an input method's Escape shut the panel"
+        ).not.toBeNull();
+      },
+    });
+    expect(
+      screen.queryByRole("dialog", { name: "Filter" }),
+      "a plain Escape left the panel open"
+    ).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Remove Author ali filter" }),
+      "a plain Escape took the author"
+    ).toBeNull();
+    await openFilters(user);
+    expect(
+      screen.getByRole("searchbox", { name: "Author" }),
+      "a plain Escape left the typed author in the box"
+    ).toHaveValue("");
+  } finally {
+    search.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+test("the page's project is the search's context, not a chip narrowing it", async () => {
+  const user = userOnFakeClock();
+  const search = spyOn(api, "search").mockResolvedValue(searchAnswer(results));
+  const getIssue = spyOn(api, "getIssue").mockResolvedValue({
+    ...issueFixture,
+    artifacts: [{ ...specArtifact, issue_key: "LEGION-2", project: "LEGION" }],
+    key: "LEGION-2",
+    number: 2,
+    project: "LEGION",
+    status: "done",
+    title: "Navigation instruments",
+  });
+  const view = renderPalette({ entries: ["/issues/LEGION-2/spec"] });
+
+  try {
+    await searchFor(user, "astrolabe");
+
+    expect(search).toHaveBeenLastCalledWith(
+      "astrolabe",
+      { keywords_only: true, number_project: "LEGION" },
+      aborts
+    );
+    expect(screen.queryByRole("button", { name: /^Remove Project/ })).toBeNull();
+    await openFilters(user);
+    expect(screen.getByRole("button", { name: "Project" })).not.toBeNull();
+  } finally {
+    search.mockRestore();
+    getIssue.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+const [specHit, researchHit, discussionHit] = results;
+
+function recordedTiers(
+  words: SearchResult[],
+  fused: SearchResult[]
+): (query: string, options?: { keywords_only?: boolean }) => Promise<SearchResponse> {
+  return (_query, options = {}) => {
+    const keystroke = options.keywords_only === true;
+    return Promise.resolve({
+      ...searchAnswer(keystroke ? words : fused),
+      offset: 3,
+      search_id: keystroke ? "keystroke-search" : "full-search",
+    });
+  };
+}
+
+function storedHit(searchId: string, input: SearchOpenedHitInput): Promise<SearchOpenedHit> {
+  return Promise.resolve({ ...input, opened_at: "2026-11-30T12:00:00Z", search_id: searchId });
+}
+
+function signedInClient(): QueryClient {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  queryClient.setQueryDefaults(whoAmIQuery().queryKey, { staleTime: Number.POSITIVE_INFINITY });
+  queryClient.setQueryData(whoAmIQuery().queryKey, {
+    event_head: "0",
+    kind: "user",
+    login: "alice",
+  });
+  return queryClient;
+}
+
+function listedOption(id: string): HTMLElement {
+  const option = document.getElementById(id);
+  if (option === null) throw new Error(`the bar lists no option ${id}`);
+  return option;
+}
+
+test("opening a hit of the keystroke answer reports its record id and the hit's place in it", async () => {
+  const user = userOnFakeClock();
+  const search = spyOn(api, "search").mockImplementation(
+    recordedTiers(results, [researchHit, discussionHit, specHit])
+  );
+  const opened = spyOn(api, "reportOpenedHit").mockImplementation(storedHit);
+  const view = renderPalette({ queryClient: signedInClient() });
+
+  try {
+    await searchFor(user, "astrolabe");
+    expect(search.mock.calls).toHaveLength(1);
+    expect(optionIds()).toEqual([
+      optionId(specHit),
+      optionId(discussionHit),
+      optionId(researchHit),
+    ]);
+
+    await user.click(listedOption(optionId(discussionHit)));
+
+    expect(screen.getByTestId("current-route").textContent).toBe(discussionHit.href);
+    expect(opened.mock.calls).toEqual([
+      [
+        "keystroke-search",
+        { id: "comment-2", kind: "comment", rank: 6 },
+        expect.objectContaining({ key: expect.any(String), login: "alice" }),
+      ],
+    ]);
+  } finally {
+    search.mockRestore();
+    opened.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+test("opening a hit of the full answer reports its record id and the hit's place in it", async () => {
+  const user = userOnFakeClock();
+  const later = issueHit("LEGION-4");
+  const search = spyOn(api, "search").mockImplementation(
+    recordedTiers(results, [researchHit, discussionHit, later, specHit])
+  );
+  const opened = spyOn(api, "reportOpenedHit").mockImplementation(storedHit);
+  const view = renderPalette({ queryClient: signedInClient() });
+
+  try {
+    await searchFor(user, "astrolabe");
+    await tick(MEANING_PAUSE_MS);
+    await waitFor(
+      () =>
+        expect(optionIds()).toEqual([
+          optionId(researchHit),
+          optionId(discussionHit),
+          optionId(specHit),
+          optionId(later),
+        ]),
+      { timeout: 3000 }
+    );
+
+    await user.click(listedOption(optionId(specHit)));
+
+    expect(screen.getByTestId("current-route").textContent).toBe(specHit.href);
+    expect(opened.mock.calls).toEqual([
+      [
+        "full-search",
+        { id: "document-2", kind: "document", rank: 7 },
+        expect.objectContaining({ key: expect.any(String), login: "alice" }),
+      ],
+    ]);
+  } finally {
+    search.mockRestore();
+    opened.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+test("closing the bar with no hit opened reports nothing", async () => {
+  const user = userOnFakeClock();
+  const search = spyOn(api, "search").mockImplementation(recordedTiers(results, results));
+  const opened = spyOn(api, "reportOpenedHit").mockImplementation(storedHit);
+  const view = renderPaletteHost();
+
+  try {
+    await searchFor(user, "astrolabe");
+    await tick(MEANING_PAUSE_MS);
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog", { name: "Search" })).not.toBeInTheDocument();
+
+    await tick(5000);
+    expect(opened).not.toHaveBeenCalled();
+  } finally {
+    search.mockRestore();
+    opened.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+test("an opened hit refused as an unknown search is sent once more a second later, after the bar has closed", async () => {
+  const user = userOnFakeClock();
+  const search = spyOn(api, "search").mockImplementation(recordedTiers(results, results));
+  const unknownSearch = new ApiError(404, {
+    code: "SEARCH_RECORD_NOT_FOUND",
+    error: "no search record has this id",
+  });
+  const refused = Promise.withResolvers<SearchOpenedHit>();
+  const opened = spyOn(api, "reportOpenedHit")
+    .mockImplementationOnce(() => refused.promise)
+    .mockImplementation(() => Promise.reject(unknownSearch));
+  const view = renderPaletteHost();
+
+  try {
+    const input = await searchFor(user, "astrolabe");
+    expect(input).toHaveAttribute("aria-activedescendant", optionId(specHit));
+    await user.keyboard("{Enter}");
+
+    expect(screen.getByTestId("current-route").textContent).toBe(specHit.href);
+    expect(screen.queryByRole("dialog", { name: "Search" })).not.toBeInTheDocument();
+    expect(opened).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      refused.reject(unknownSearch);
+      await settle();
+    });
+
+    act(() => {
+      jest.advanceTimersByTime(999);
+    });
+    expect(opened).toHaveBeenCalledTimes(1);
+    await jump(1);
+    expect(opened).toHaveBeenCalledTimes(2);
+    const [first, second] = opened.mock.calls;
+    expect(first?.slice(0, 2)).toEqual([
+      "keystroke-search",
+      { id: "document-2", kind: "document", rank: 4 },
+    ]);
+    expect(second?.slice(0, 2)).toEqual(first?.slice(0, 2));
+    expect(second?.[2].key).toEqual(expect.any(String));
+    expect(second?.[2].key).not.toBe(first?.[2].key);
+
+    await tick(10_000);
+    expect(opened).toHaveBeenCalledTimes(2);
+  } finally {
+    search.mockRestore();
+    opened.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+test("an answer with no search id reports no opened hit", async () => {
+  const user = userOnFakeClock();
+  const search = spyOn(api, "search").mockResolvedValue({ ...searchAnswer(results), offset: 3 });
+  const opened = spyOn(api, "reportOpenedHit").mockImplementation(storedHit);
+  const view = renderPaletteHost();
+
+  try {
+    await searchFor(user, "astrolabe");
+    await user.click(listedOption(optionId(discussionHit)));
+    expect(screen.getByTestId("current-route").textContent).toBe(discussionHit.href);
+    expect(screen.queryByRole("dialog", { name: "Search" })).not.toBeInTheDocument();
+
+    await tick(5000);
+    expect(opened).not.toHaveBeenCalled();
+  } finally {
+    search.mockRestore();
+    opened.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+function taskFormHit(issue: number, tree: DisplayTree, eligible?: number[]): SearchResult {
+  return {
+    artifact: { name: "spec.md", slug: "spec" },
+    href: `/issues/LEGION-${issue}/spec?q=charlie`,
+    id: `document-${issue}`,
+    kind: "document",
+    owner: {
+      key: `LEGION-${issue}`,
+      kind: "issue",
+      status: "todo",
+      title: "Navigation instruments",
+    },
+    rank: 1 - issue / 100,
+    snippet: "- [x] <!-- -->\n  # Heading <mark>CHARLIE</mark>",
+    snippet_tree: tree,
+    ...(eligible === undefined ? {} : { snippet_tree_task_comments: eligible }),
+  };
+}
+
+function plainCommentThenForm(): DisplayTree {
+  const [paragraph] = formTree("inline-drawing-plain-paragraph").content as DisplayTree[];
+  const form = formTree("task-form-checked-heading");
+  return { ...form, content: [paragraph, ...(form.content as DisplayTree[])] };
+}
+
+test("a hit's snippet hides only the comments the server names as the task form's", async () => {
+  const user = userOnFakeClock();
+  const named = taskFormHit(2, formTree("task-form-checked-heading"), [0]);
+  const namedReference = taskFormHit(3, withoutFormComments(formTree("task-form-checked-heading")));
+  const unnamed = taskFormHit(4, formTree("task-form-checked-heading"));
+  const onlyTheForm = taskFormHit(5, plainCommentThenForm(), [1]);
+  const onlyTheFormReference = taskFormHit(6, withoutFormComments(plainCommentThenForm()));
+  const hits = [named, namedReference, unnamed, onlyTheForm, onlyTheFormReference];
+  const before = hits.map((hit) => structuredClone(hit.snippet_tree));
+  const search = spyOn(api, "search").mockResolvedValue(searchAnswer(hits));
+  const view = renderPalette();
+
+  try {
+    await searchFor(user, "charlie");
+    const previews = await waitFor(() =>
+      hits.map((hit) => {
+        const found = document
+          .getElementById(optionId(hit))
+          ?.querySelector<HTMLElement>("[data-markdown-preview]");
+        expect(found?.textContent).toContain("Heading CHARLIE");
+        return found as HTMLElement;
+      })
+    );
+    const [drawnNamed, drawnNamedReference, drawnUnnamed, drawnOnly, drawnOnlyReference] = previews;
+    const commentsIn = (preview: HTMLElement) =>
+      (preview.textContent ?? "").split(COMMENT).length - 1;
+    expect(drawnNamed.innerHTML).toBe(drawnNamedReference.innerHTML);
+    expect(commentsIn(drawnNamed), "the comment the server names").toBe(0);
+    expect(commentsIn(drawnUnnamed), "a hit that names none").toBe(1);
+    expect(drawnOnly.innerHTML).toBe(drawnOnlyReference.innerHTML);
+    expect(commentsIn(drawnOnly), "the comment the server does not name").toBe(1);
+    expect(
+      hits.map((hit) => hit.snippet_tree),
+      "each hit's tree reads as it did before"
+    ).toEqual(before);
+  } finally {
+    search.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});

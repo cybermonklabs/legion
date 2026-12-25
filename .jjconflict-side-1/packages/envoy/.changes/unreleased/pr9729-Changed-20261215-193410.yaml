@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The generated descriptions of the `dispatch_answer` and `dispatch_delivery_rank` tools no longer
+  mention AskGate, which is removed. Dispatch's server still ignores an `askgate` section left in
+  `envoy.json`.
+time: 2026-12-15T19:34:10Z
+custom:
+  Issue: pr9729

@@ -1,0 +1,184 @@
+package bus_test
+
+import (
+	"errors"
+	"testing"
+	"time"
+
+	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+// If this test fails because it is brittle, delete it.
+func TestStartRequestStoredToCountsTheStreamsAcknowledgementAlone(t *testing.T) {
+	t.Parallel()
+	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)})
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(client.Close)
+	item := contracts.Envelope{
+		EventID:        "evt_stored_only",
+		Source:         "agent",
+		SourceEventID:  "src_stored_only",
+		Topic:          "notifications.role.stored-only",
+		DedupeKey:      "publish.stored-only",
+		IssuedAt:       contracts.NowMillis(),
+		PayloadSummary: "a stored forward to a session's agent subject",
+		TraceID:        "trace_stored_only",
+	}
+	const window = 2 * time.Second
+	subject := contracts.LegacyAgentSubject("ses_serving_port")
+	var acks []bus.StoredAck
+	for range 2 {
+		started := time.Now()
+		forward, err := client.StartRequestStoredTo(subject, item, bus.ForwardMsgID(item.DedupeKey, subject), window, bus.Keep{})
+		if err != nil {
+			t.Fatalf("StartRequestStoredTo: %v", err)
+		}
+		ack, err := forward.Wait()
+		if err != nil {
+			t.Fatalf("the stored forward's wait = %v, want nil on the stream's acknowledgement", err)
+		}
+		if elapsed := time.Since(started); elapsed >= window {
+			t.Fatalf("the stored forward's wait took %s, the whole window; want it to end on the acknowledgement", elapsed)
+		}
+		acks = append(acks, ack)
+	}
+	if acks[0].Duplicate || acks[0].Sequence == 0 || !acks[1].Duplicate || acks[1].Sequence != acks[0].Sequence {
+		t.Fatalf("the two forwards' acknowledgements are %+v, want the first new at a sequence and the second a duplicate naming it", acks)
+	}
+	info, err := client.JS().StreamInfo(bus.Stream, &natsgo.StreamInfoRequest{SubjectsFilter: subject})
+	if err != nil {
+		t.Fatalf("read the stream: %v", err)
+	}
+	if stored := info.State.Subjects[subject]; stored != 1 {
+		t.Fatalf("the stream stores %d copies of the forward sent twice, want 1", stored)
+	}
+
+	const uncaptured = "test.uncaptured.serving-port"
+	forward, err := client.StartRequestStoredTo(uncaptured, item, bus.ForwardMsgID(item.DedupeKey, uncaptured), 300*time.Millisecond, bus.Keep{})
+	if err != nil {
+		t.Fatalf("StartRequestStoredTo on %s: %v", uncaptured, err)
+	}
+	if _, err := forward.Wait(); !errors.Is(err, bus.ErrForwardNotStored) {
+		t.Fatalf("the wait of a forward no stream stores = %v, want ErrForwardNotStored", err)
+	}
+}
+
+func TestStartRequestStoredToRefusesAForwardWithoutAMsgID(t *testing.T) {
+	t.Parallel()
+	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)})
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(client.Close)
+	subject := contracts.LegacyAgentSubject("ses_unnamed_forward")
+
+	forward, err := client.StartRequestStoredTo(subject, contracts.Envelope{
+		EventID:        "evt_unnamed",
+		Source:         "agent",
+		SourceEventID:  "src_unnamed",
+		Topic:          "notifications.role.unnamed",
+		DedupeKey:      "publish.unnamed",
+		IssuedAt:       contracts.NowMillis(),
+		PayloadSummary: "a forward with no Nats-Msg-Id",
+	}, "", 2*time.Second, bus.Keep{})
+	if forward != nil {
+		t.Fatalf("an unnamed forward returned a pending forward; want none, since nothing was sent")
+	}
+	if !errors.Is(err, bus.ErrNoForwardMsgID) || !errors.Is(err, bus.ErrRefused) {
+		t.Fatalf("an unnamed forward returned %v, want ErrNoForwardMsgID and ErrRefused", err)
+	}
+	info, err := client.JS().StreamInfo(bus.Stream, &natsgo.StreamInfoRequest{SubjectsFilter: subject})
+	if err != nil {
+		t.Fatalf("read the stream: %v", err)
+	}
+	if stored := info.State.Subjects[subject]; stored != 0 {
+		t.Fatalf("the stream stores %d messages on %s after a refused forward, want none", stored, subject)
+	}
+}
+
+func TestAWindowRequestRefusesAForwardWithoutAMsgID(t *testing.T) {
+	t.Parallel()
+	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)})
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(client.Close)
+	subject := contracts.LegacyAgentSubject("ses_unnamed_request")
+
+	item := contracts.Envelope{
+		EventID:        "evt_unnamed_request",
+		Source:         "agent",
+		SourceEventID:  "src_unnamed_request",
+		Topic:          "notifications.role.unnamed-request",
+		DedupeKey:      "publish.unnamed-request",
+		IssuedAt:       contracts.NowMillis(),
+		PayloadSummary: "a request with no Nats-Msg-Id",
+	}
+	answered := client.WindowUntil(nil).Request(subject, item, bus.RequestOptions{Timeout: 2 * time.Second})
+	if err := testwait.Receive(t, "the unnamed request to be answered", answered); !errors.Is(err, bus.ErrNoForwardMsgID) || !errors.Is(err, bus.ErrRefused) {
+		t.Fatalf("an unnamed request answered %v, want ErrNoForwardMsgID and ErrRefused", err)
+	}
+	info, err := client.JS().StreamInfo(bus.Stream, &natsgo.StreamInfoRequest{SubjectsFilter: subject})
+	if err != nil {
+		t.Fatalf("read the stream: %v", err)
+	}
+	if stored := info.State.Subjects[subject]; stored != 0 {
+		t.Fatalf("the stream holds %d copies on %s after a refused request, want 0", stored, subject)
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestStartRequestStoredToIsBoundedByItsWindowWhenTheFlushTimesOut(t *testing.T) {
+	t.Parallel()
+	srv, uri := startNATS(t)
+	client, err := bus.ConnectOwningStream([]string{uri})
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	defer client.Close()
+
+	subject := contracts.LegacyAgentSubject("ses_stalled")
+	item := contracts.Envelope{
+		EventID:        "evt_stalled",
+		Source:         "agent",
+		SourceEventID:  "src_stalled",
+		Topic:          "notifications.role.stalled-server",
+		DedupeKey:      "publish.stalled",
+		IssuedAt:       contracts.NowMillis(),
+		PayloadSummary: "the server's traffic is frozen under a live connection",
+		TraceID:        "trace_stalled",
+	}
+	forward, err := client.StartRequestStoredTo(subject, item, bus.ForwardMsgID(item.DedupeKey, subject), 2*time.Second, bus.Keep{})
+	if err != nil {
+		t.Fatalf("StartRequestStoredTo against a healthy server: %v", err)
+	}
+	if _, err := forward.Wait(); err != nil {
+		t.Fatalf("the stored forward's wait against a healthy server = %v, want nil", err)
+	}
+
+	thaw := srv.Freeze(t)
+	t.Cleanup(thaw)
+
+	const window = 500 * time.Millisecond
+	started := time.Now()
+	_, err = client.StartRequestStoredTo(subject, item, bus.ForwardMsgID(item.DedupeKey, subject), window, bus.Keep{})
+	elapsed := time.Since(started)
+	if err == nil {
+		t.Fatal("StartRequestStoredTo against a frozen server returned no error; the forward cannot have been flushed")
+	}
+	if !errors.Is(err, natsgo.ErrTimeout) {
+		t.Fatalf("StartRequestStoredTo error = %v, want a wrapped nats.ErrTimeout from the flush", err)
+	}
+	if errors.Is(err, bus.ErrWindowEndedBeforePublish) {
+		t.Fatalf("StartRequestStoredTo error = %v, which is ErrWindowEndedBeforePublish, but the publish was made and only its flush timed out", err)
+	}
+	if elapsed < window || elapsed > 2*time.Second {
+		t.Fatalf("StartRequestStoredTo returned after %s; the flush must be bounded by the %s window, not the client's 10s default", elapsed, window)
+	}
+}

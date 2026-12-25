@@ -1,0 +1,3 @@
+kind: Fixed
+body: |-
+  Dispatch Related items show whether an ask is answered and link to the original ask. They do not print its answer.

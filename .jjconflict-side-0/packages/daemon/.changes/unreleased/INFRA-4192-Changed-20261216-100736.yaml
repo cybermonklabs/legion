@@ -1,0 +1,26 @@
+kind: Changed
+body: |-
+    Every installation token the daemon mints names the repositories of the task it serves, in key
+    mode and in token mode. A role's gh bundle names its issue's repository and the repositories of
+    its issue's recorded pull requests, and an architect's those of every live issue of its tree;
+    an owner none of them is of gets no directory. In an issue pod each role's gh volume projects
+    its own bundle's directories, so an architect reaches every owner of its tree; the default
+    owner is the one directory every role holds. The controller's bundle names the repositories of
+    the project's live issues, owner by owner, and a controller whose default owner has no live
+    issue left is refreshed with the other owners rather than refused. Each of the daemon's own
+    reads names the one repository it reads. The rate reading waits for the first read of the live
+    records, names the first repository of the project on each installation's owner, and writes an
+    INFO line, not an error line, for an installation on an owner the project has no repository
+    on, which it does not read. A key-mode token request carries `repositories` beside
+    `permissions`, and an answer that reaches every repository, or a repository the request did not
+    name, is refused. A token_command is told LEGION_GITHUB_REPOSITORY, the repositories as
+    owner/name separated by spaces; the command in docs/deployment.md turns each into a `--target`,
+    and the implement App's read profile is GITHUB_LEGION_READ; a target the broker refuses
+    TARGET_REFUSED leaves that one directory out of a bundle. A lease is held per App, owner and set
+    of repositories, and a request that names no repository is refused before anything is minted.
+    The addressing tells a role its token reaches only the repositories of its work on each owner
+    it names. The controller credential's GITHUB_OWNER_UNCONFIGURED now also answers a project with
+    no live repository on an account the review App is installed on, and its message says so.
+time: 2026-12-16T10:07:36Z
+custom:
+    Issue: INFRA-4192

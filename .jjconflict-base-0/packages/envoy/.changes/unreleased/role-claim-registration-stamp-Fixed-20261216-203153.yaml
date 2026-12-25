@@ -1,0 +1,18 @@
+kind: Fixed
+body: |-
+  A role claim and a claim's renewal are now stamped with the registration time the same request
+  wrote to the holder's session record, not with a later reading of the listener's clock.
+  `POST /v1/roles/set` stamps the claim's `claimed_at` and `renewed_at` with the `updated_at` its
+  refresh of the claimant's registration wrote, and `POST /v1/interests/subscribe` stamps each
+  claim it renews with the `updated_at` its session entry write stamped. Before, the claim's own
+  write came a few bus round trips after the registration's, so a claim stayed renewed for that
+  long after `GET /v1/roles/<role>` read its holder as lapsed. Another process that claimed the
+  role under the holder's own session id as soon as the lookup answered 404 could then be refused
+  409, and the role stayed with the process that had stopped. Now a holder the lookup reads as
+  lapsed is one whose claim `POST /v1/roles/set` reads as no longer renewed. A claim whose refresh
+  of the claimant's registration lost every write to other writers is now granted only where the
+  record it then finds was stamped after the claim began; over an older record it is answered 503,
+  as any other lost refresh is, rather than granted with a renewal that had already lapsed.
+time: 2026-12-16T20:31:53Z
+custom:
+    Issue: role-claim-registration-stamp

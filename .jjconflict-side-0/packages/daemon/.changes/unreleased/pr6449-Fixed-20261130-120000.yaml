@@ -1,0 +1,20 @@
+kind: Fixed
+body: |-
+  A completion of a phase entry raised after the completion route read the role's phases row no
+  longer moves the issue or writes the row. The route judged the entry only on its own read,
+  before the fact's lock, so a move back and a second entry of the same phase in between let the
+  old turn's report stand as the new entry's. The workflow now judges the same rule again on the
+  row its own transaction reads (`intake.EntryFence`), answers `HANDOFF_STALE_ENTRY` or
+  `HANDOFF_NOT_CURRENT_PHASE` as the route does, and, as the route's refusal does, records nothing
+  under the completion's key, so a later call under that key is judged by the fence again.
+
+  A phase worker's `request_backward_move` now carries the entry its claim serves, and the
+  workflow refuses a move of an entry behind the one the role's phases row stands on
+  (`BACKWARD_REFUSED`), so a move a turn decided on earlier work no longer sends back the work of
+  an entry handed to the role since.
+
+  A new giver of a plan version now marks the plan's rows as written, so the admission pass that
+  reads the mark sees the write.
+time: 2026-11-30T12:00:00.000000000Z
+custom:
+  Issue: pr6449

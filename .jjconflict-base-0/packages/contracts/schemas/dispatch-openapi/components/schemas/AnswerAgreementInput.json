@@ -1,0 +1,21 @@
+{
+  "properties": {
+    "agreed": {
+      "type": [
+        "null",
+        "boolean"
+      ]
+    },
+    "answer_event_id": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    }
+  },
+  "required": [
+    "answer_event_id",
+    "agreed"
+  ],
+  "type": "object"
+}

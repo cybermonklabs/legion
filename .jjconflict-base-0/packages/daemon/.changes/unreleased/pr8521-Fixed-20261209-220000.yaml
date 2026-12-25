@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A stop that Claude Code's bridge puts off while the shim is behind no longer interrupts a turn
+  whose result Claude Code has already written. Before it sends the interrupt, the bridge now
+  checks that its reader holds no part of a line and that the stdout pipe is empty. While output
+  is still unread, or when that check fails, it does not send the interrupt, and the stop still
+  answers within its three-second bound.
+time: 2026-12-09T22:00:00Z
+custom:
+  Issue: pr8521

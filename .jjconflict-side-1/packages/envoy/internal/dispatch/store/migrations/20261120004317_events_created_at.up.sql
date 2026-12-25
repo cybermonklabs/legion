@@ -1,0 +1,40 @@
+-- pgmigrate:non-transactional
+-- replaces: 20261120004317_events_created_at.up.sql sha256:6e7c7c16b3ca08085116300edec21f1a643ae307190f9ce6bb6a0ba09137a055
+--
+-- 20261120004317_events_created_at.up.sql: the index on events through which a page of an event
+-- log at a cut finds where to stop, built concurrently.
+--
+-- Why it exists. An event log at a cut answers only the events at or before the cut: the events
+-- shadow compares created_at with the cut (internal/dispatch/asof). GET /api/v1/events/log pages
+-- the log by id. Ids are not commit order, so an event at the cut can hold a larger id than an
+-- event after the cut, and a page at a cut cannot stop at the first event after the cut. Without
+-- a bound, the page that reaches the newest event at the cut reads every event that was written
+-- after the cut. So the page ends its id range at the largest id of the events at the cut
+-- (asof.NewestEventIDStatement), which reads the ids of the events at the cut from this index. The
+-- key holds id after created_at, so that read needs no other column. On a copy of production's
+-- event log (813,034 events, 2026-11-19), the page at an October cut took 1,367 ms with the indexes
+-- that production had, and 3 ms with the bound. On the copy the index was 24 MB.
+--
+-- What it costs at boot. Dispatch applies migrations before this process serves. Under a
+-- Kubernetes Deployment's `strategy: Recreate`, old pods stop before new ones start, so the
+-- build's time is downtime. During a rolling update, earlier pods can keep serving; strategy
+-- selection is in packages/envoy/infra/gcp/dispatch.go and dispatch_kube.go.
+-- The build reads all of events two times; on the copy, events and its indexes were 1,359 MB.
+-- This change did not measure the build's time, which depends on the machine.
+--
+-- replaces: 20261120004317_events_created_at.up.sql sha256:f67b170668c5490906dea07506aed0d40fed4b1e93e4db0f6dd0282200191225
+-- This marked migration runs its single non-unique CREATE INDEX CONCURRENTLY IF NOT EXISTS
+-- outside the runner's transaction (pgmigrate/nontransactional.go). It takes SHARE UPDATE
+-- EXCLUSIVE on events, which no
+-- ordinary read or write of events waits on. It waits for each older snapshot between its two
+-- reads of the table.
+--
+-- What a failed build leaves. A build that fails, or that is cancelled or killed, leaves an index
+-- of this name that is marked invalid. The planner does not use an invalid index, and PostgreSQL
+-- can go on updating it on each write. Reads at a cut stay correct, but slow, until the index is
+-- built. The runner records the version only after a build that finished. At the next boot it
+-- drops the invalid index with DROP INDEX CONCURRENTLY and builds it again
+-- (pgmigrate/nontransactional.go, ExecNonTransactional and dropOwnLeftover). Do not drop it by
+-- hand.
+create index concurrently if not exists events_created_at
+    on events (created_at, id);

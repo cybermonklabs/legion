@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A read of the notification stream (`Client.StreamExists`) follows its own connection for the loss: it registers a NATS status listener before its request goes out and answers `ErrRequestLostWithConnection` at nats.go's report of the drop, where it could wait out its own deadline. A read that a forced reconnect, such as a credential renewal's, or a close of a running client's connection cuts off is that loss too, as the bus's other watched calls answer it; a stopped client's close still answers `nats.ErrConnectionClosed`. Dispatch's start check logs the loss, not `context.DeadlineExceeded` after 5 s.
+time: 2026-12-15T14:56:43Z
+custom:
+    Issue: INFRA-6469

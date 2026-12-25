@@ -1,0 +1,142 @@
+package store
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	"github.com/jackc/pgerrcode"
+
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/lockwaittest"
+)
+
+const repoProjectsDefaultVersion = 113
+
+func TestMigrationAddsADefaultMappingAndTheIssueRepository(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openMigratedTestStore(t, repoProjectsDefaultVersion-1)
+	if _, err := store.Pool.Exec(ctx, `
+		insert into projects (key, name) values ('CORE', 'Core'), ('OTHER', 'Other');
+		insert into repo_projects (repo, project, created_by) values
+			('acme/widgets', 'CORE', '{"kind":"user","id":"alice"}'),
+			('acme/gadgets', 'CORE', '{"kind":"user","id":"alice"}');
+		insert into issues (key, project_key, number, title, created_by, rank)
+			values ('CORE-1', 'CORE', 1, 'One', '{"kind":"user","id":"alice"}', 'U');
+	`); err != nil {
+		t.Fatalf("seed before the migration: %v", err)
+	}
+	if err := store.migrate(ctx, migrationsThrough(t, repoProjectsDefaultVersion)); err != nil {
+		t.Fatalf("migrate to %d: %v", repoProjectsDefaultVersion, err)
+	}
+	var defaults int
+	if err := store.Pool.QueryRow(ctx, `select count(*) from repo_projects where is_default`).Scan(&defaults); err != nil || defaults != 0 {
+		t.Fatalf("defaults after the migration = %d (%v), want none: no mapping is the default until a person sets one", defaults, err)
+	}
+	if _, err := store.Pool.Exec(ctx, `update repo_projects set is_default = true`); !ReadSQLState(err).Is(pgerrcode.UniqueViolation) {
+		t.Fatalf("two defaults in CORE: %v, want unique_violation", err)
+	}
+	if _, err := store.Pool.Exec(ctx, `update issues set repo = 'acme/widgets' where key = 'CORE-1'`); err != nil {
+		t.Fatalf("the issue's own repository column after the migration: %v", err)
+	}
+}
+
+func seedChain(t *testing.T, store *Store, project string, length int) {
+	t.Helper()
+	if _, err := store.Pool.Exec(context.Background(), `
+		insert into projects (key, name) values ($1, $1);
+	`, project); err != nil {
+		t.Fatalf("create project %s: %v", project, err)
+	}
+	if _, err := store.Pool.Exec(context.Background(), `
+		insert into issues (key, project_key, number, title, parent_key, created_by, rank)
+		select $1 || '-' || n, $1, n, 'Link ' || n, case when n = 1 then null else $1 || '-' || (n - 1) end,
+		       '{"kind":"user","id":"alice"}', lpad(n::text, 8, '0')
+		from generate_series(1, $2::int) n
+		order by n
+	`, project, length); err != nil {
+		t.Fatalf("insert %s's %d-issue chain: %v", project, length, err)
+	}
+}
+
+func TestMigrationRefusesAnIssueMoreThan32LinksBelowItsRoot(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openMigratedTestStore(t, repoProjectsDefaultVersion-1)
+	seedChain(t, store, "DEEP", 34)
+	err := store.migrate(ctx, migrationsThrough(t, repoProjectsDefaultVersion))
+	if err == nil {
+		t.Fatal("the migration applied over an issue 33 links below its root")
+	}
+	t.Logf("refusal: %v", err)
+	for _, want := range []string{"1 issue", "more than 32 links", "DEEP-34", `{"parent": null}`} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("refusal %q lacks %q", err, want)
+		}
+	}
+	if got := schemaVersion(t, store); got != repoProjectsDefaultVersion-1 {
+		t.Fatalf("schema version after the refusal = %d, want %d", got, repoProjectsDefaultVersion-1)
+	}
+	seedChain(t, store, "WIDE", 57)
+	err = store.migrate(ctx, migrationsThrough(t, repoProjectsDefaultVersion))
+	if err == nil || !strings.Contains(err.Error(), "25 issue(s)") || !strings.Contains(err.Error(), "DEEP-34, WIDE-34, WIDE-35") ||
+		!strings.Contains(err.Error(), "WIDE-52 and 5 more") || strings.Contains(err.Error(), "WIDE-53") {
+		t.Fatalf("refusal over 25 issues = %v, want DEEP-34 and WIDE-34 through WIDE-52 named and 5 more counted", err)
+	}
+}
+
+func TestMigrationAppliesOverAChain32LinksDeep(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openMigratedTestStore(t, repoProjectsDefaultVersion-1)
+	seedChain(t, store, "EDGE", 33)
+	if err := store.migrate(ctx, migrationsThrough(t, repoProjectsDefaultVersion)); err != nil {
+		t.Fatalf("migrate to %d over a 32-link chain: %v", repoProjectsDefaultVersion, err)
+	}
+}
+
+func awaitMigrationLockWait(t *testing.T, store *Store) {
+	t.Helper()
+	testwait.Until(t, "the migration to wait on the writer's lock (a backend of this database waiting on a Lock)", func() (int, bool) {
+		var waiting int
+		if err := store.Pool.QueryRow(context.Background(), `
+			select count(*) from pg_stat_activity
+			where datname = current_database() and `+lockwaittest.Waiting+` and pid <> pg_backend_pid()
+		`).Scan(&waiting); err != nil {
+			t.Fatalf("read pg_stat_activity and pg_locks: %v", err)
+		}
+		return waiting, waiting > 0
+	})
+}
+
+func TestMigrationCountsAnOverDeepIssueCommittedWhileItWaits(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openMigratedTestStore(t, repoProjectsDefaultVersion-1)
+	seedChain(t, store, "EDGE", 33)
+	writer, err := store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the writer: %v", err)
+	}
+	defer writer.Rollback(ctx)
+	if _, err := writer.Exec(ctx, `
+		insert into issues (key, project_key, number, title, parent_key, created_by, rank)
+		values ('EDGE-34', 'EDGE', 34, 'Link 34', 'EDGE-33', '{"kind":"user","id":"alice"}', '00000034')
+	`); err != nil {
+		t.Fatalf("the writer's insert 33 links down: %v", err)
+	}
+	applied := make(chan error, 1)
+	go func() { applied <- store.migrate(ctx, migrationsThrough(t, repoProjectsDefaultVersion)) }()
+	awaitMigrationLockWait(t, store)
+	if err := writer.Commit(ctx); err != nil {
+		t.Fatalf("commit the writer: %v", err)
+	}
+	err = testwait.Receive(t, "the migration to end once the writer committed", applied)
+	if !ReadSQLState(err).Is(pgerrcode.CheckViolation) || !strings.Contains(err.Error(), "EDGE-34") {
+		t.Fatalf("migrate after a writer committed EDGE-34 33 links down: %v, want 0113 refusing it (%s)", err, pgerrcode.CheckViolation)
+	}
+	if got := schemaVersion(t, store); got != repoProjectsDefaultVersion-1 {
+		t.Fatalf("schema version = %d, want %d", got, repoProjectsDefaultVersion-1)
+	}
+}

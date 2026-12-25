@@ -1,0 +1,2081 @@
+package record
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"math"
+	"os"
+	"path/filepath"
+	"reflect"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/dispatchbody"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/pods"
+)
+
+type unsupportedOutboxPayload struct{}
+
+func (unsupportedOutboxPayload) OutboxKind() OutboxKind { return "unsupported" }
+
+func TestAgentMessageKeepsNumberedClaimAndDefaultsLegacyRows(t *testing.T) {
+	t.Parallel()
+	const numbered claim.Token = "legion-legion-legion-208-implementer-2"
+	want := AgentMessage{Role: claim.RoleImplementer, Claim: numbered, Session: "ses_implementer_2", Text: "Thanks, that settles it."}
+	row, err := NewOutboxRow("LEGION-208", want, time.Date(2026, 11, 20, 1, 0, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(row.Payload, &fields); err != nil {
+		t.Fatal(err)
+	}
+	if string(fields["claim"]) != `"`+string(numbered)+`"` {
+		t.Fatalf("payload = %s; want the numbered token serialized as claim", row.Payload)
+	}
+	got, err := DecodeOutboxPayload(row)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("decoded payload = %+v; want %+v", got, want)
+	}
+	message := got.(AgentMessage)
+	if token, err := ClaimOrOwn("legion", row.Issue, message.Role, message.Claim); err != nil || token != numbered {
+		t.Fatalf("claim = %s, error %v; want %s", token, err, numbered)
+	}
+	old := OutboxRow{Kind: OutboxKindAgentMessage, Issue: "LEGION-208",
+		Payload: json.RawMessage(`{"role":"implementer","session":"ses_implementer","text":"Thanks, that settles it."}`)}
+	decoded, err := DecodeOutboxPayload(old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy, ok := decoded.(AgentMessage)
+	if !ok || legacy.Claim != "" || legacy.Role != claim.RoleImplementer || legacy.Session != "ses_implementer" || legacy.Text != "Thanks, that settles it." {
+		t.Fatalf("old payload decoded as %+v; want the original message with no claim", decoded)
+	}
+	const first claim.Token = "legion-legion-legion-208-implementer"
+	if token, err := ClaimOrOwn("legion", old.Issue, legacy.Role, legacy.Claim); err != nil || token != first {
+		t.Fatalf("old row's claim = %s, error %v; want the first agent's %s", token, err, first)
+	}
+	written, err := NewOutboxRow(old.Issue, legacy, time.Date(2026, 11, 20, 1, 0, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var legacyFields map[string]json.RawMessage
+	if err := json.Unmarshal(written.Payload, &legacyFields); err != nil {
+		t.Fatal(err)
+	}
+	if _, present := legacyFields["claim"]; present {
+		t.Fatalf("rewritten old payload = %s; want claim omitted", written.Payload)
+	}
+	again, err := DecodeOutboxPayload(written)
+	if err != nil || !reflect.DeepEqual(again, legacy) {
+		t.Fatalf("rewritten old payload decoded as %+v, error %v; want %+v", again, err, legacy)
+	}
+	t.Run("claim of another issue", func(t *testing.T) {
+		other := want
+		other.Claim = "legion-legion-legion-209-implementer-2"
+		row, err := NewOutboxRow("LEGION-208", other, time.Date(2026, 11, 20, 1, 0, 0, 0, time.UTC))
+		if err == nil || !strings.Contains(err.Error(), string(other.Claim)) {
+			t.Errorf("NewOutboxRow error = %v; want a refusal naming %s", err, other.Claim)
+		}
+		if !reflect.DeepEqual(row, OutboxRow{}) {
+			t.Errorf("NewOutboxRow returned %+v; want no row for another issue's claim", row)
+		}
+	})
+	t.Run("malformed claim", func(t *testing.T) {
+		malformed := want
+		malformed.Claim = "not-a-claim"
+		row, err := NewOutboxRow("LEGION-208", malformed, time.Date(2026, 11, 20, 1, 0, 0, 0, time.UTC))
+		if err == nil || !strings.Contains(err.Error(), string(malformed.Claim)) {
+			t.Errorf("NewOutboxRow error = %v; want a refusal naming %s", err, malformed.Claim)
+		}
+		if !reflect.DeepEqual(row, OutboxRow{}) {
+			t.Errorf("NewOutboxRow returned %+v; want no row for a malformed claim", row)
+		}
+	})
+}
+
+func TestOutboxPayloadsRoundTripThroughPostgres(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 9, 23, 1, 0, 0, 0, time.UTC)
+	payloads := []OutboxPayload{
+		OrdinaryStatusWrite("testing", "in_progress", ""),
+		OrdinaryStatusWrite("done", "in_progress", "Closed by its architect: no change is needed."),
+		OrdinaryStatusWrite("in_progress", "testing", "Legion moved this issue from testing back to implementing at the tester's request: the fix does not cover the empty list."),
+		PersonHandoverStatusWrite("todo", "triage"),
+		ReassertStatusWrite("in_progress", "done", 7),
+		HandOverStatusWrite("todo", "in_progress", "LEGION-200", 3),
+		MessagePost{Body: "Pull request checks are blocked."},
+		MessagePost{Body: "The full list is in this document: dispatch://LEGION-208/artifact/rescue-pod-9d3f0c7a",
+			Artifact: &MessageArtifact{Name: "rescue-pod-9d3f0c7a", Content: "```\nbranch legion/LEGION-208-rescue\n```\n"}},
+		Notice{Kind: "phase-finished", Role: claim.RoleTester, Phase: phase.Testing, Summary: "Tests passed", Verdict: "pass", Version: 4, Reason: ""},
+		ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning, Reason: "escalated"},
+		Notice{Kind: "worker-died", Role: claim.RoleImplementer, Phase: phase.Implementing, Failure: &NoticeFailure{
+			Cause: "died", Detail: "the implementer's process died while its task was outstanding",
+			LaunchFailures: FailureBudget{Count: 1, Limit: 3}, Deaths: FailureBudget{Count: 3, Limit: 3},
+			PromptFailures: FailureBudget{Limit: 3}, PromptRetires: FailureBudget{Limit: 2}}},
+		ControllerNotice{Kind: TickNotice, OpenCapabilities: []string{"secrets", "resource-limits"}},
+		ControllerNotice{Kind: UpdateStalledNotice, Reason: "the round has waited 4h0m0s", Update: &UpdateStalled{
+			Round: "pod:9d3f0c7a", Pod: "9d3f0c7a", Reasons: "image ghcr.io/cybermonklabs/legion-worker:v1, now ghcr.io/cybermonklabs/legion-worker:v2",
+			Waiting: []UpdateWaiting{{Claim: "legion-LEGION-208-implementer", Role: claim.RoleImplementer, State: "failed"}},
+		}},
+		ControllerNotice{Kind: AgentQuestionNotice, Role: claim.RoleTester, Reason: "not_answered", Question: &AgentQuestion{
+			ID: "q-1", Issue: "LEGION-208", Session: "ses_tester", Asker: "user:person", Ref: "dispatch://LEGION-208/message/m-1", Text: "Is PR 7 green?",
+		}},
+		ControllerNotice{Kind: AgentQuestionNotice, Role: claim.RoleTester, Reason: "model_calls", Question: &AgentQuestion{
+			ID: "q-2", Issue: "LEGION-208", Session: "ses_tester", Asker: "user:person", Ref: "dispatch://LEGION-208/message/m-2", Text: "Merge PR 7?",
+			Writes: []AgentQuestionWrite{
+				{Seq: 1, Command: "pr merge", Repository: "acme/widgets", Exit: new(int)},
+				{Seq: 2, Command: "api POST repos/acme/widgets/issues/7/comments", Repository: "acme/widgets"},
+			},
+		}},
+		Notice{Kind: AgentDecisionNotice, Role: claim.RoleTester, AgentDecision: &AgentDecision{
+			ID: "dispatch:34", Issue: "LEGION-209", Session: "ses_tester", Asker: "user:person", Ref: "dispatch://LEGION-209/ask/a-1", Text: "Selected: B",
+		}},
+		ControllerNotice{Kind: AgentDecisionNotice, Role: claim.RoleTester, AgentDecision: &AgentDecision{
+			ID: "dispatch:c-9", Issue: "LEGION-209", Session: "ses_tester", Asker: "user:person", Ref: "dispatch://LEGION-209/comment/c-9", Text: "Use B.",
+		}},
+		ControllerNotice{Kind: ProviderErrorsNotice, Role: claim.RoleImplementer,
+			Reason: "6 turns in a row on claude-opus-4-8 ended in the provider's reasoning_extraction content filter"},
+		ControllerNotice{Kind: TreeStalledNotice, Reason: "LEGION-208 has stopped. The tree has been quiet for 7.0 hours."},
+		ControllerNotice{Kind: ArchitectStalledNotice, Role: claim.RoleArchitect,
+			Reason: ArchitectTookNothing.Words() + ": the task of phase entry 1 was first queued to the architect's claim of LEGION-208"},
+		ControllerNotice{Kind: MemoryGuardKillNotice, Role: claim.RoleController,
+			Reason: "The launcher's memory guard stopped one of your processes with SIGKILL because your pod was near its memory limit: `python3` (pid 4242)"},
+		ControllerNotice{Kind: ProjectPausedNotice, Pause: &ProjectPause{ID: 7, By: PauseActor{Kind: PauseByOperator}, At: now,
+			Reason: "the model provider is down"}},
+		ControllerNotice{Kind: ProjectResumedNotice, Pause: &ProjectPause{ID: 7, By: PauseActor{Kind: PauseByOperator}, At: now.Add(time.Hour)}},
+		ControllerNotice{Kind: IntakeGaveUpNotice, Count: 3, GiveUps: []NoticeGiveUp{
+			{ID: 41, Consumer: "legion-go-LEGION-dispatch", Subject: "notifications.dispatch.issue.LEGION-208.issue.updated"},
+			{ID: 42, Consumer: "legion-go-LEGION-wake", Subject: "notifications.legion.LEGION.wake"}}},
+		SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleArchitect, Task: "Write the spec."},
+		SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleReviewer, Generation: 3, Phase: phase.Reviewing, News: true},
+		SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleArchitect, Generation: 3, News: true},
+		DesignNewsReconcile{},
+		SuperviseRequest{Op: "pause_stop", Tree: "LEGION-208", Role: claim.RoleImplementer, Generation: 3, Pause: 7},
+		SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleTester, Generation: 3, Task: "a wake", WakeKind: pods.WakeChecks},
+		SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleTester, Generation: 3, Task: "a wake", WakeKind: pods.WakeChecks,
+			WakeDetail: "head1 failed build"},
+		SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleTester, Generation: 3, Task: "a followed topic's wake",
+			WakeKind: pods.WakeFollowedTopic, WakeDetail: "notifications.team.x"},
+		SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleImplementer, Generation: 3, WakeKind: pods.WakePause, Pause: 7},
+		SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleArchitect, Generation: 3, Task: "Your session ended on its own.",
+			WakeKind: pods.WakeRoleMessage, WakeDetail: "legion.legion.LEGION-208.architect", ExitWake: true},
+		SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleArchitect, Generation: 3,
+			WakeKind: pods.WakeRoleMessage, WakeDetail: "legion.legion.LEGION-208.architect", ExitWake: true},
+		GateSeed{ArtifactID: "artifact-208", Version: 4},
+		PendingBasisSeed{Step: DesignStepSpec, ArtifactID: "artifact-208", BasisArtifactID: "artifact-100", BasisVersion: 3, Ask: "ask-100",
+			Generation: 2, RegisteredAt: now.Add(-time.Hour + 123*time.Microsecond)},
+		ReparentSeed{Parent: "LEGION-301", Tree: "LEGION-300", Ran: "it ran as a tree of its own from 2026-11-01"},
+		Notice{Kind: "basis-changes-requested", Version: 3, Actor: "user:alice", Ref: "dispatch://LEGION-100/spec", Reason: "name the rollback path"},
+		LingerClose{Generation: 7},
+		WorkspaceRemove{Linger: 3},
+		GatedStepsPublish{Project: "LEGION", Steps: []DesignStep{DesignStepCriteria, DesignStepSpec}},
+		DesignGatesPublish{Issue: "LEGION-208", Gates: []DesignGateDocument{{Step: DesignStepCriteria, ArtifactID: "artifact-criteria", Holds: new(false)}, {Step: DesignStepSpec, ArtifactID: "artifact-208", Holds: new(true)}}, Open: new(false)},
+		RoleHoldersPublish{Issue: "LEGION-208"},
+		ClaimRelease{},
+		ClaimRelease{Session: "ses-1"},
+		TaskAttestationRead{Generation: 2, Task: "review", Attempt: 3, AttestationPosition: 4, AttestationEntry: 5},
+		SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RolePlanner, Generation: 4, Phase: phase.Planning, Task: "Plan the next change.",
+			StartAt: &StartAt{Bookmark: "legion/LEGION-208", Base: "main"}},
+		CloseRead{Generation: 3},
+		CloseWaitPublish{Generation: 3},
+		WaitDue{ID: "a5984ee7-c342-4250-a534-cd58d340ef16"},
+		MergeRead{Issue: "LEGION-208", Generation: 3, Requester: RequesterPerson, Request: "issue.updated todo by user:a-person"},
+		MergeRead{Issue: "LEGION-208", Generation: 3, Requester: RequesterPerson, Request: "issue.updated todo by a-person", Person: "a-person"},
+		MergeRead{Issue: "LEGION-208", Generation: 3, Requester: claim.RoleController, Request: "set_status todo",
+			Progress: MergeReadProgress{Stage: MergeReadStageCandidates, Cursor: "https://api.github.com/repositories/1/commits/c0de/pulls?page=2",
+				Resolved: "acme/widgets",
+				Bases:    []MergeReadBase{{Repo: "acme/widgets", SHA: "c0de", Source: MergeReadSourceResults, Done: true}},
+				Candidates: []MergeReadCandidate{{Repo: "acme/widgets", Number: 41, Source: MergeReadSourceLink,
+					Answer: &MergeReadAnswer{Merged: true, Names: true, Head: "h1", SHA: "c0de", Base: "main", MergedAt: now}}},
+				Attempts: 4, Failures: 1, Cause: "502 Bad Gateway", RetryAt: now.Add(time.Minute), Reserved: true, Uncertain: 1,
+				MetadataReads: 1, Refreshes: 2, RefreshesRead: 1}},
+		SuperviseRequest{Op: "issue_close", Tree: "LEGION-208", Role: claim.RoleTester, Generation: 3, Reason: "LEGION-209 is done"},
+		IssueSuspend{Tree: "LEGION-208", Generation: 3, TreeGeneration: 7},
+		IssueWorkspaceCheck{Tree: "LEGION-208", Generation: 3, TreeGeneration: 7, Role: claim.RoleImplementer},
+		IssueWorkspaceCheck{Tree: "LEGION-208", Generation: 3, TreeGeneration: 7, Role: claim.RolePlanner,
+			CloseRoles: []claim.Role{claim.RolePlanner}, TurnStart: now.Add(-40 * time.Minute)},
+		SuperviseRequest{Op: "suspend", Tree: "LEGION-208", Role: claim.RolePlanner, Generation: 3,
+			Reason: "LEGION-209 left the workflow", TurnStart: new(now.Add(-40 * time.Minute))},
+		SuperviseRequest{Op: "suspend", Tree: "LEGION-208", Role: claim.RolePlanner, Generation: 3,
+			Reason: "LEGION-209 left the workflow", TurnStart: new(time.Time{})},
+		IssueSuspend{Tree: "LEGION-208", Generation: 3, TreeGeneration: 7, TurnStart: new(now.Add(-40 * time.Minute))},
+		IssueSuspend{Tree: "LEGION-208", Generation: 3, TreeGeneration: 7, TurnStart: new(time.Time{})},
+		SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleImplementer, Generation: 3, Task: "Production check of LEGION-208", CheckLook: 2, CheckOpenedAt: now},
+		SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleTester, Generation: 3, Task: "Production check of LEGION-208",
+			CheckLook: 2, CheckOpenedAt: now, LookID: "LOOKIDOFLOOKTWOOFTHECHECK"},
+		SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleImplementer, Generation: 3, Task: "Production check of LEGION-208",
+			CheckLook: 2, CheckOpenedAt: now, LookID: "LOOKIDOFLOOKTWOOFTHECHECK", LookReissue: true},
+		SuperviseRequest{Op: "retire_look", Tree: "LEGION-208", Role: claim.RoleTester, Generation: 3, CheckLook: 2, CheckOpenedAt: now, Reported: true},
+		SuperviseRequest{Op: "retire_look", Tree: "LEGION-208", Role: claim.RoleImplementer, Generation: 3, CheckLook: 1, CheckOpenedAt: now},
+		CheckWakeDue{Look: 2, OpenedAt: now, WakeAt: now.Add(2 * time.Hour), Reason: "the tester's own wake"},
+		CheckWakeDue{Look: 3, Reason: "a look nobody reported"},
+		CheckWakeDue{Look: 2, OpenedAt: now, Reason: "the check's start hold cleared", RecheckHold: true},
+		CheckLook{Look: 2, OpenedAt: now},
+		CheckLook{Look: 1},
+		CheckBound{},
+		SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleImplementer, Generation: 3, Task: "Continue Closed. Issue: LEGION-208. Phase: retro.", RetroRun: 3},
+		SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleArchitect, Generation: 3, Task: "A finding of the retro waits on your role topic.", WakeKind: pods.WakeRoleMessage, RetroWake: true},
+		RetroBound{Generation: 3},
+		RoleMessage{Role: "legion.sjawhar-legion.LEGION-208.implementer", Body: "Pull request #42: CI settled at c0de: unit failed."},
+		PhaseEnded{Role: claim.RoleTester, From: phase.Testing, To: phase.AwaitingChildren,
+			Reason: "the admission pass stopped the tester's testing phase, while these Dispatch children of LEGION-208 were open: LEGION-209 (todo)"},
+		SuperviseRequest{Op: "retire_task", Tree: "LEGION-208", Role: claim.RoleImplementer, Generation: 2, Phase: phase.Implementing, Entry: 3},
+		HookPrompt{Hook: "back-to-implementing", Role: claim.RoleImplementer, From: phase.Reviewing, To: phase.Implementing,
+			Count: 3, Counts: map[string]int{"testing-implementing": 1, "reviewing-implementing": 3},
+			PullRequest: "sjawhar/legion#42", Prompt: "Read the reviewer's thread before you write anything."},
+		HookPrompt{Hook: "slow-review", Role: claim.RoleReviewer, From: phase.Accepting, To: phase.Reviewing,
+			Count: 2, Counts: map[string]int{"accepting-reviewing": 2}, Prompt: "Say what the round missed."},
+		CapPrompt{Role: claim.RoleReviewer, Claim: "legion-legion-legion-208-reviewer", Body: "Input task b passed its attestation at head h2."},
+		UpdateAsk{Role: claim.RoleTester, Round: "pod:9d3f0c7a", Pod: "9d3f0c7a", Text: "The daemon must replace the pod that runs this issue's roles."},
+		UpdateAsk{Role: claim.RoleArchitect, Round: "pod:9d3f0c7a", Pod: "9d3f0c7a", Text: "The daemon must replace the pod that runs this issue's roles."},
+		MergeQueueRead{Number: 42, Head: "c0de"},
+		MergeQueueRemoval{Number: 42, Head: "c0de"},
+		MergeQueueRemoval{Number: 42, Head: "c0de", Unread: true},
+		ConflictConfirm{Number: 42, Head: "c0de", FirstReadAt: now.Add(-time.Minute)},
+		ForwardMergeRead{ID: "observation", Generation: 1, Repo: "acme/widgets", Number: 42, BaseBranch: "main", From: "c0de", Head: "d00d"},
+		ForwardMergeRead{ID: "unapproved", Generation: 1, Repo: "acme/widgets", Number: 42, BaseBranch: "main", Head: "d00d"},
+		MergeQueueRead{Repo: "acme/gadgets", Number: 42, Head: "c0de"},
+		MergeQueueRemoval{Repo: "acme/gadgets", Number: 42, Head: "c0de"},
+		ConflictConfirm{Repo: "acme/gadgets", Number: 42, Head: "c0de", FirstReadAt: now.Add(-time.Minute)},
+		PullRequestLinkRead{Repo: "acme/gadgets", Number: 7},
+		PullRequestLinkRead{Repo: "acme/gadgets", Number: 7, Cleared: true},
+		PullRequestBranchRead{Generation: 1, Repo: "acme/gadgets", Number: 7, Branches: []string{"legion/LEGION-208"}},
+		AgentMessage{Role: claim.RoleImplementer, Session: "ses_implementer", Text: "user:person@example.com sent you, in a Dispatch message on LEGION-208:\nThanks, that settles it."},
+		AgentMessage{Role: claim.RoleImplementer, Session: "ses_implementer", Text: "user:person@example.com sent you, in the answer to your ask:\nSelected: B",
+			Decision: &AgentMessageDecision{ID: "dispatch:34", Asker: "user:person@example.com", Ref: "dispatch://LEGION-208/ask/a-1", Text: "Selected: B",
+				Answered: true, AskKind: AskQuestion, AskIssue: "LEGION-208"}},
+		StateChange{Project: "LEGION", Run: stateRun, Issue: "LEGION-208", Changes: []StateFieldChange{
+			{Field: StateFieldPhase, Old: json.RawMessage(`null`), New: json.RawMessage(`"planning"`)},
+			{Field: StateFieldSlot, Old: json.RawMessage(`null`), New: json.RawMessage(`3`)},
+			{Field: StateFieldClaim, Role: claim.RoleImplementer, Old: json.RawMessage(`"launching"`), New: json.RawMessage(`"working"`)},
+		}},
+		StateAdmission{Project: "LEGION", Run: stateRun, Admission: json.RawMessage(`{}`)},
+		StateBoot{Project: "LEGION", Run: stateRun, Settings: json.RawMessage(`{}`), SchemaVersion: 20261126163320},
+		GatewayClass{Issue: "LEGION-208"},
+		GatewayClass{Issue: "LEGION-208", SandboxUID: "uid-sandbox-1"},
+		GatewayClass{Controller: true, SandboxUID: "uid-sandbox-controller"},
+		GatewayClass{Sandbox: "legion-legion-unmapped", SandboxUID: "uid-sandbox-unmapped"},
+	}
+	ctx := t.Context()
+	st := migratedStore(t)
+	for _, payload := range payloads {
+		t.Run(string(payload.OutboxKind()), func(t *testing.T) {
+			t.Cleanup(func() {
+				_, err := st.Pool().Exec(ctx, "delete from outbox; delete from state_publication")
+				must(t, err)
+			})
+			records := NewStore()
+			row, err := NewOutboxRow("LEGION-208", payload, now)
+			if err != nil {
+				t.Fatalf("NewOutboxRow: %v", err)
+			}
+			inTx(t, st, func(tx pgx.Tx) {
+				must(t, records.Enqueue(ctx, tx, row))
+			})
+			var claimed OutboxRow
+			inTx(t, st, func(tx pgx.Tx) {
+				rows, err := records.DueRows(ctx, tx, "LEGION", "", nil, now)
+				must(t, err)
+				if len(rows) != 1 {
+					t.Fatalf("DueRows = %#v, want one row", rows)
+				}
+				var ok bool
+				claimed, ok, err = records.ClaimRow(ctx, tx, rows[0].ID, now, time.Minute)
+				must(t, err)
+				if !ok {
+					t.Fatalf("ClaimRow of the one due row claimed nothing")
+				}
+			})
+			got, err := DecodeOutboxPayload(claimed)
+			if err != nil {
+				t.Fatalf("DecodeOutboxPayload: %v", err)
+			}
+			if !reflect.DeepEqual(got, payload) {
+				t.Fatalf("payload = %#v, want %#v", got, payload)
+			}
+		})
+	}
+}
+
+func TestOnlyAStartWithABaseCanNameWhereAWorkingCopyStarts(t *testing.T) {
+	if _, err := NewOutboxRow("ACME-1", SuperviseRequest{Op: "suspend", Tree: "ACME-1", Role: claim.RolePlanner, Generation: 4,
+		StartAt: &StartAt{Bookmark: "legion/ACME-1", Base: "main"}}, time.Now()); err == nil {
+		t.Error("a suspend that names where the working copy starts was taken, want it refused")
+	}
+	if _, err := NewOutboxRow("ACME-1", SuperviseRequest{Op: "start", Tree: "ACME-1", Role: claim.RolePlanner, Generation: 4,
+		StartAt: &StartAt{Bookmark: "legion/ACME-1"}}, time.Now()); err == nil {
+		t.Error("a start whose working copy names no base was taken, want it refused")
+	}
+}
+
+func TestExpediteOutboxReportsWhetherItMovedARow(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	now := time.Date(2026, 11, 20, 1, 0, 0, 0, time.UTC)
+	row, err := NewOutboxRow("LEGION-208", MessagePost{Body: "A row to wake."}, now.Add(time.Minute))
+	if err != nil {
+		t.Fatalf("make the row: %v", err)
+	}
+	inTx(t, st, func(tx pgx.Tx) {
+		id, err := records.EnqueueID(ctx, tx, row)
+		must(t, err)
+		row.ID = id
+		moved, err := records.ExpediteOutbox(ctx, tx, row, now)
+		must(t, err)
+		if !moved {
+			t.Fatalf("first expedite of a row due at %s = not moved, want moved", row.NextAt)
+		}
+	})
+	inTx(t, st, func(tx pgx.Tx) {
+		moved, err := records.ExpediteOutbox(ctx, tx, row, now)
+		must(t, err)
+		if moved {
+			t.Fatalf("second expedite of the row at %s = moved, want not moved", now)
+		}
+	})
+}
+
+func TestEveryStatusRowKindHasAConstructorThatSetsIt(t *testing.T) {
+	t.Parallel()
+	built := map[StatusRowKind]StatusWrite{
+		OrdinaryStatusRow:       OrdinaryStatusWrite("testing", "in_progress", ""),
+		PersonHandoverStatusRow: PersonHandoverStatusWrite("todo", "triage"),
+		ReassertStatusRow:       ReassertStatusWrite("in_progress", "done", 7),
+		HandOverStatusRow:       HandOverStatusWrite("todo", "in_progress", "LEGION-200", 3),
+		CloseStatusRow:          CloseStatusWrite("done", "in_progress", "merged", 7),
+		NextChangeStatusRow:     NextChangeStatusWrite("todo", "testing"),
+	}
+	if len(built) != len(StatusRowKinds) {
+		t.Fatalf("%d constructors for the %d kinds of StatusRowKinds: one of them builds a kind the list does not name",
+			len(built), len(StatusRowKinds))
+	}
+	for _, kind := range StatusRowKinds {
+		write, ok := built[kind]
+		if !ok {
+			t.Fatalf("status row kind %q has no constructor here: give the kind one, and this test its line", kind)
+		}
+		if write.Kind != kind {
+			t.Fatalf("the constructor of %q built a write of kind %q, want it to set its own kind", kind, write.Kind)
+		}
+		if err := validateOutboxPayload("LEGION-208", write); err != nil {
+			t.Fatalf("the write the constructor of %q built was refused: %v", kind, err)
+		}
+	}
+}
+
+func TestPersonHandoverPendingCountsOnlyMarkedStatusRows(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 10, 14, 17, 0, 0, 0, time.UTC)
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	enqueue := func(issue string, payload OutboxPayload) {
+		t.Helper()
+		row, err := NewOutboxRow(issue, payload, now)
+		if err != nil {
+			t.Fatalf("NewOutboxRow: %v", err)
+		}
+		inTx(t, st, func(tx pgx.Tx) {
+			must(t, records.Enqueue(ctx, tx, row))
+		})
+	}
+	pending := func(issue string) bool {
+		t.Helper()
+		var got bool
+		inTx(t, st, func(tx pgx.Tx) {
+			var err error
+			got, err = records.PersonHandoverPending(ctx, tx, issue)
+			must(t, err)
+		})
+		return got
+	}
+
+	enqueue("LEGION-208", PersonHandoverStatusWrite("todo", "triage"))
+	enqueue("LEGION-209", HandOverStatusWrite("todo", "backlog", "LEGION-200", 3))
+	enqueue("LEGION-210", OrdinaryStatusWrite("todo", "triage", ""))
+	enqueue("LEGION-210", ControllerNotice{Kind: TriageNotice})
+
+	if !pending("LEGION-208") {
+		t.Fatalf("PersonHandoverPending(LEGION-208) = false, want true while its marked row is in the outbox")
+	}
+	if pending("LEGION-209") {
+		t.Fatalf("PersonHandoverPending(LEGION-209) = true, want false for an issue whose only pending row is a hand-over")
+	}
+	if pending("LEGION-210") {
+		t.Fatalf("PersonHandoverPending(LEGION-210) = true, want false for an unmarked todo and a triage wake")
+	}
+	if pending("LEGION-211") {
+		t.Fatalf("PersonHandoverPending(LEGION-211) = true, want false for an issue with no row")
+	}
+
+	inTx(t, st, func(tx pgx.Tx) {
+		rows, err := records.DueRows(ctx, tx, "LEGION", "LEGION-208", nil, now)
+		must(t, err)
+		if len(rows) != 1 || rows[0].Kind != OutboxKindDispatchStatus {
+			t.Fatalf("DueRows of LEGION-208 = %#v, want the one marked row", rows)
+		}
+		claimed, ok, err := records.ClaimRow(ctx, tx, rows[0].ID, now, time.Minute)
+		must(t, err)
+		if !ok {
+			t.Fatalf("ClaimRow of the marked row claimed nothing")
+		}
+		must(t, records.FinishOutbox(ctx, tx, claimed.ID, claimed.LeaseToken))
+	})
+	if pending("LEGION-208") {
+		t.Fatalf("PersonHandoverPending(LEGION-208) = true after its row finished, want false")
+	}
+}
+
+func TestEveryOutboxKindIsInExactlyOneLane(t *testing.T) {
+	t.Parallel()
+	records := []OutboxKind{OutboxKindStepRecord, OutboxKindPlanRecord, OutboxKindAttestationRecord}
+	every := append(records, OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindSupervise,
+		OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed, OutboxKindLingerClose, OutboxKindIssueSuspend, OutboxKindWorkspaceRemove, OutboxKindTaskAttestationRead,
+		OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRoleMessage, OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindCapPrompt, OutboxKindUpdateAsk,
+		OutboxKindIssueBundle, OutboxKindIssueRelease, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindClaimRelease, OutboxKindDesignGatesPublish,
+		OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindDesignChanges, OutboxKindRoleHoldersPublish,
+		OutboxKindConflictConfirm,
+		OutboxKindPullRequestLinkRead, OutboxKindPullRequestBranchRead,
+		OutboxKindAgentMessage, OutboxKindCloseRead, OutboxKindCloseWaitPublish, OutboxKindMergeRead, OutboxKindForwardMergeRead,
+		OutboxKindStateChange, OutboxKindStateAdmission, OutboxKindStateBoot, OutboxKindRetroBound, OutboxKindWaitDue, OutboxKindCoreOutage,
+		OutboxKindCorePoint, OutboxKindGatewayClass, OutboxKindWorkerEvent)
+	oracle := []OutboxLane{LaneBoard, LaneClaim, LaneCorePoint, LaneDocuments, LaneGatewayClass, LaneLifecycle, LaneRecord, LaneRoleMessage, LaneState, LaneWorker}
+	if got := OutboxLanes(); !reflect.DeepEqual(got, oracle) {
+		t.Errorf("OutboxLanes() = %v, want the lanes %v in name order", got, oracle)
+	}
+	lanes := map[OutboxKind][]OutboxLane{}
+	for _, lane := range OutboxLanes() {
+		for _, kind := range LaneKinds(lane) {
+			lanes[kind] = append(lanes[kind], lane)
+		}
+	}
+	for _, kind := range every {
+		if len(lanes[kind]) != 1 {
+			t.Errorf("%s is on lanes %v, want exactly one", kind, lanes[kind])
+			continue
+		}
+		if got := LaneOf(kind); got != lanes[kind][0] {
+			t.Errorf("LaneOf(%s) = %s, want %s, the lane that lists it", kind, got, lanes[kind][0])
+		}
+	}
+	if len(lanes) != len(every) {
+		t.Errorf("the lanes list %d kinds, want the %d the outbox stores", len(lanes), len(every))
+	}
+	if got := LaneKinds(LaneRecord); !slices.Equal(got, records) {
+		t.Errorf("LaneKinds(%s) = %v, want %v", LaneRecord, got, records)
+	}
+	if got := LaneOf(OutboxKindRetroBound); got != LaneLifecycle {
+		t.Errorf("LaneOf(%s) = %q, want %q", OutboxKindRetroBound, got, LaneLifecycle)
+	}
+	if got := LaneOf(OutboxKindTaskAttestationRead); got != LaneLifecycle {
+		t.Errorf("LaneOf(%s) = %q, want %q", OutboxKindTaskAttestationRead, got, LaneLifecycle)
+	}
+	if got := LaneOf(OutboxKindGatewayClass); got != LaneGatewayClass {
+		t.Errorf("LaneOf(%s) = %q, want %q", OutboxKindGatewayClass, got, LaneGatewayClass)
+	}
+	if got := LaneKinds(LaneGatewayClass); !reflect.DeepEqual(got, []OutboxKind{OutboxKindGatewayClass}) {
+		t.Errorf("LaneKinds(%s) = %v, want [%s]", LaneGatewayClass, got, OutboxKindGatewayClass)
+	}
+	if got := LaneKinds(LaneCorePoint); !reflect.DeepEqual(got, []OutboxKind{OutboxKindCorePoint}) {
+		t.Errorf("LaneKinds(%s) = %v, want the core_point kind alone", LaneCorePoint, got)
+	}
+	if lane := LaneOf("unsupported"); lane != "" {
+		t.Errorf("LaneOf of a kind that is not one = %q, want none", lane)
+	}
+	if kinds := LaneKinds("fast"); kinds != nil {
+		t.Errorf("LaneKinds of a lane that is not one = %v, want nil", kinds)
+	}
+}
+
+func TestEveryOutboxKindIsHeldOrNotHeldByAPause(t *testing.T) {
+	t.Parallel()
+	decided := map[OutboxKind]string{
+		OutboxKindSupervise:                "op start",
+		OutboxKindNotice:                   "every row",
+		OutboxKindHookPrompt:               "every row",
+		OutboxKindCapPrompt:                "every row",
+		OutboxKindPhaseEnded:               "every row",
+		OutboxKindRoleMessage:              "every row",
+		OutboxKindUpdateAsk:                "every row",
+		OutboxKindMergeQueueRemoval:        "every row",
+		OutboxKindAgentMessage:             "every row",
+		OutboxKindCheckWake:                "every row",
+		OutboxKindCheckLook:                "every row",
+		OutboxKindCheckBound:               "every row",
+		OutboxKindControllerNotice:         "",
+		OutboxKindDispatchStatus:           "",
+		OutboxKindDispatchMessage:          "",
+		OutboxKindGateSeed:                 "",
+		OutboxKindPendingBasisSeed:         "",
+		OutboxKindReparentSeed:             "",
+		OutboxKindLingerClose:              "",
+		OutboxKindIssueSuspend:             "",
+		OutboxKindWorkspaceRemove:          "",
+		OutboxKindTaskAttestationRead:      "",
+		OutboxKindIssueBundle:              "",
+		OutboxKindIssueRelease:             "",
+		OutboxKindGatedStepsPublish:        "",
+		OutboxKindProjectControllerPublish: "",
+		OutboxKindClaimRelease:             "",
+		OutboxKindDesignGatesPublish:       "",
+		OutboxKindMergeQueueRead:           "",
+		OutboxKindConflictConfirm:          "",
+		OutboxKindPullRequestLinkRead:      "",
+		OutboxKindPullRequestBranchRead:    "",
+		OutboxKindRoleHoldersPublish:       "",
+		OutboxKindStepRecord:               "",
+		OutboxKindPlanRecord:               "",
+		OutboxKindAttestationRecord:        "",
+		OutboxKindDesignChanges:            "",
+		OutboxKindCloseRead:                "",
+		OutboxKindCloseWaitPublish:         "",
+		OutboxKindMergeRead:                "",
+		OutboxKindForwardMergeRead:         "",
+		OutboxKindRetroBound:               "",
+		OutboxKindStateChange:              "",
+		OutboxKindStateAdmission:           "",
+		OutboxKindStateBoot:                "",
+		OutboxKindWorkerEvent:              "",
+		OutboxKindGatewayClass:             "",
+		OutboxKindWaitDue:                  "every row",
+		OutboxKindCoreOutage:               "",
+		OutboxKindCorePoint:                "",
+	}
+	for _, lane := range OutboxLanes() {
+		for _, kind := range LaneKinds(lane) {
+			if _, ok := decided[kind]; !ok {
+				t.Errorf("%s runs on the %s lane and nobody decided whether a project's pause holds it: add it to pauseHolds or to this test as not held", kind, lane)
+			}
+		}
+	}
+	listed := map[OutboxKind]string{}
+	for _, hold := range pauseHolds {
+		if _, twice := listed[hold.kind]; twice {
+			t.Errorf("pauseHolds names %s twice", hold.kind)
+		}
+		listed[hold.kind] = "every row"
+		if hold.op != "" {
+			listed[hold.kind] = "op " + string(hold.op)
+		}
+	}
+	for kind, want := range decided {
+		if got := listed[kind]; got != want {
+			t.Errorf("a project's pause holds %s as %q, want %q", kind, got, want)
+		}
+	}
+	for kind := range listed {
+		if _, ok := decided[kind]; !ok {
+			t.Errorf("pauseHolds names %s, which this test decides nothing of", kind)
+		}
+	}
+}
+
+func TestNewOutboxRowRefusesInvalidPayloads(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 9, 23, 1, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name    string
+		payload OutboxPayload
+		reason  string
+	}{
+		{name: "a status write of no kind", payload: StatusWrite{Status: "testing", ObservedStatus: "in_progress"}, reason: `unknown kind ""`},
+		{name: "a status write of a kind nobody gave a rule", payload: StatusWrite{Kind: "escalation", Status: "testing", ObservedStatus: "in_progress"}, reason: `unknown kind "escalation"`},
+		{name: "empty status", payload: StatusWrite{Kind: OrdinaryStatusRow}, reason: "empty status"},
+		{name: "a reason on a re-assertion", payload: StatusWrite{Kind: ReassertStatusRow, Status: "in_progress", ObservedStatus: "done", Reason: "set back"}, reason: "only a done write or the workflow's own move does"},
+		{name: "a reason on a hand-over", payload: StatusWrite{Kind: HandOverStatusRow, Status: "todo", ObservedStatus: "in_progress", HandOverTree: "LEGION-200", HandOverLinger: 3, Reason: "handed over"}, reason: "only a done write or the workflow's own move does"},
+		{name: "unknown notice", payload: Notice{Kind: "unknown"}, reason: "unknown notice kind"},
+		{name: "a triage notice for an architect", payload: Notice{Kind: TriageNotice}, reason: "unknown notice kind"},
+		{name: "a slot-free notice for an architect", payload: Notice{Kind: SlotFreeNotice}, reason: "unknown notice kind"},
+		{name: "a todo notice for an architect", payload: Notice{Kind: TodoNotice}, reason: "unknown notice kind"},
+		{name: "a tick notice for an architect", payload: Notice{Kind: TickNotice}, reason: "unknown notice kind"},
+		{name: "an agent-question notice for an architect", payload: Notice{Kind: AgentQuestionNotice, Question: &AgentQuestion{ID: "q-1"}}, reason: "unknown notice kind"},
+		{name: "an architect's notice carrying a question", payload: Notice{Kind: "held", Question: &AgentQuestion{ID: "q-1"}}, reason: "only a controller's agent-question notice does"},
+		{name: "an agent-question notice without its question", payload: ControllerNotice{Kind: AgentQuestionNotice, Reason: "not_answered"}, reason: "carries a question only when"},
+		{name: "another controller notice carrying a question", payload: ControllerNotice{Kind: TickNotice, Question: &AgentQuestion{ID: "q-1"}}, reason: "carries a question only when"},
+		{name: "an agent-question notice naming no question", payload: ControllerNotice{Kind: AgentQuestionNotice, Question: &AgentQuestion{Issue: "LEGION-208"}}, reason: "names its question's id"},
+		{name: "an agent-decision notice without its decision", payload: Notice{Kind: AgentDecisionNotice, Role: claim.RoleTester}, reason: "carries a decision only when"},
+		{name: "an agent-decision controller notice without its decision", payload: ControllerNotice{Kind: AgentDecisionNotice}, reason: "carries a decision only when"},
+		{name: "another notice carrying a decision", payload: Notice{Kind: "held", AgentDecision: &AgentDecision{ID: "dispatch:34"}}, reason: "carries a decision only when"},
+		{name: "another controller notice carrying a decision", payload: ControllerNotice{Kind: AgentQuestionNotice, Question: &AgentQuestion{ID: "q-1"},
+			AgentDecision: &AgentDecision{ID: "dispatch:34"}}, reason: "carries a decision only when"},
+		{name: "an agent-decision notice naming no decision", payload: ControllerNotice{Kind: AgentDecisionNotice, AgentDecision: &AgentDecision{Issue: "LEGION-209"}}, reason: "names its decision's id"},
+		{name: "a parked-decision notice for an architect", payload: Notice{Kind: ParkedDecisionNotice}, reason: "unknown notice kind"},
+		{name: "a tree-stalled notice for an architect", payload: Notice{Kind: TreeStalledNotice}, reason: "unknown notice kind"},
+		{name: "an unslotted notice to the controller", payload: ControllerNotice{Kind: "unslotted", Reason: "LEGION-208 was in_progress"}, reason: "unknown controller notice kind"},
+		{name: "an awaiting-person notice to the controller", payload: ControllerNotice{Kind: "awaiting-person", Reason: "LEGION-208 waits on a person"}, reason: "unknown controller notice kind"},
+		{name: "an architect-stalled notice for an architect", payload: Notice{Kind: ArchitectStalledNotice}, reason: "unknown notice kind"},
+		{name: "an overdue design gate notice for a controller", payload: ControllerNotice{Kind: DesignGateOverdueNotice,
+			Role: claim.RoleArchitect, Reason: "LEGION-208 has no design-gate step registered"},
+			reason: "unknown controller notice kind"},
+		{name: "a memory-guard-kill notice for an architect", payload: Notice{Kind: MemoryGuardKillNotice, Role: claim.RoleController}, reason: "unknown notice kind"},
+		{name: "an architect-stalled notice naming no arm", payload: ControllerNotice{Kind: ArchitectStalledNotice, Role: claim.RoleArchitect}, reason: "carries the reason that names its arm"},
+		{name: "an actor on a phase-finished notice", payload: Notice{Kind: "phase-finished", Actor: "user:a"}, reason: "only a spec decision's does"},
+		{name: "a ref on a child-status notice", payload: Notice{Kind: "child-status", Ref: "dispatch://LEGION-1/spec"}, reason: "only a spec decision's does"},
+		{name: "a decision on a basis notice", payload: Notice{Kind: "basis-ended", Ref: "dispatch://LEGION-100/spec", Decision: DecisionDesignApproved}, reason: "only a parked-decision controller notice does"},
+		{name: "a pending-basis seed of no step", payload: PendingBasisSeed{ArtifactID: "artifact-208", BasisArtifactID: "artifact-100", BasisVersion: 3, Ask: "ask-100", Generation: 2, RegisteredAt: now}, reason: "a pending-basis seed names"},
+		{name: "a pending-basis seed of no request", payload: PendingBasisSeed{Step: DesignStepSpec, ArtifactID: "artifact-208", BasisArtifactID: "artifact-100", BasisVersion: 3, Generation: 2, RegisteredAt: now}, reason: "a pending-basis seed names"},
+		{name: "a pending-basis seed of no version", payload: PendingBasisSeed{Step: DesignStepSpec, ArtifactID: "artifact-208", BasisArtifactID: "artifact-100", Ask: "ask-100", Generation: 2, RegisteredAt: now}, reason: "a pending-basis seed names"},
+		{name: "a pending-basis seed of no generation", payload: PendingBasisSeed{Step: DesignStepSpec, ArtifactID: "artifact-208", BasisArtifactID: "artifact-100", BasisVersion: 3, Ask: "ask-100", RegisteredAt: now}, reason: "a pending-basis seed names"},
+		{name: "a pending-basis seed of no registration", payload: PendingBasisSeed{Step: DesignStepSpec, ArtifactID: "artifact-208", BasisArtifactID: "artifact-100", BasisVersion: 3, Ask: "ask-100", Generation: 2}, reason: "a pending-basis seed names"},
+		{name: "a re-parent seed of no parent", payload: ReparentSeed{Tree: "LEGION-300", Ran: "it ran as a tree of its own"}, reason: "a re-parent seed names"},
+		{name: "a re-parent seed of no tree", payload: ReparentSeed{Parent: "LEGION-301", Ran: "it ran as a tree of its own"}, reason: "a re-parent seed names"},
+		{name: "a re-parent seed of no reason", payload: ReparentSeed{Parent: "LEGION-301", Tree: "LEGION-300"}, reason: "a re-parent seed names"},
+		{name: "a merge read of another issue", payload: MergeRead{Issue: "LEGION-209", Generation: 3, Requester: RequesterPerson, Request: "todo"}, reason: "names its row's issue"},
+		{name: "a merge read of no generation", payload: MergeRead{Issue: "LEGION-208", Requester: RequesterPerson, Request: "todo"}, reason: "names the generation"},
+		{name: "a merge read asked by a reviewer", payload: MergeRead{Issue: "LEGION-208", Generation: 3, Requester: claim.RoleReviewer, Request: "todo"}, reason: "asked by a person, the controller or an architect"},
+		{name: "a merge read of no request", payload: MergeRead{Issue: "LEGION-208", Generation: 3, Requester: RequesterPerson, Request: " "}, reason: "carries the text of the request"},
+		{name: "a merge read of the controller that names a person", payload: MergeRead{Issue: "LEGION-208", Generation: 3, Requester: claim.RoleController,
+			Request: "todo", Person: "a-person"}, reason: "names the person who asked only for a request of a person"},
+		{name: "a merge read at no stage it runs", payload: MergeRead{Issue: "LEGION-208", Generation: 3, Requester: RequesterPerson, Request: "todo",
+			Progress: MergeReadProgress{Stage: "guess"}}, reason: "stands at no stage it runs"},
+		{name: "a merge read in no state it knows", payload: MergeRead{Issue: "LEGION-208", Generation: 3, Requester: RequesterPerson, Request: "todo",
+			Progress: MergeReadProgress{State: "done"}}, reason: "is in no state it knows"},
+		{name: "a merge read past its third failure", payload: MergeRead{Issue: "LEGION-208", Generation: 3, Requester: RequesterPerson, Request: "todo",
+			Progress: MergeReadProgress{Failures: 4}}, reason: "counts 4 failed attempts"},
+		{name: "a merge read's base of no commit", payload: MergeRead{Issue: "LEGION-208", Generation: 3, Requester: RequesterPerson, Request: "todo",
+			Progress: MergeReadProgress{Bases: []MergeReadBase{{Repo: "acme/widgets", Source: MergeReadSourceResults}}}}, reason: "base names its repository"},
+		{name: "a merge read's candidate of pull request 0", payload: MergeRead{Issue: "LEGION-208", Generation: 3, Requester: RequesterPerson, Request: "todo",
+			Progress: MergeReadProgress{Candidates: []MergeReadCandidate{{Repo: "acme/widgets", Source: MergeReadSourceLink}}}}, reason: "candidate names its repository"},
+		{name: "a decision on an architect's notice", payload: Notice{Kind: "design-approved", Decision: DecisionDesignApproved}, reason: "only a parked-decision controller notice does"},
+		{name: "a root on an architect's notice", payload: Notice{Kind: "design-approved", Root: "LEGION-1"}, reason: "only a parked-decision controller notice does"},
+		{name: "a review's document on a phase-finished notice",
+			payload: Notice{Kind: "phase-finished", Artifact: "artifact-1"},
+			reason:  "only a design-approved or design-changes-requested notice does"},
+		{name: "a review's document on a carried gate's opening",
+			payload: Notice{Kind: "carried-gate-opened", Version: 3, Actor: "user:a",
+				Ref: "dispatch://LEGION-1/spec", Artifact: "artifact-1"},
+			reason: "only a design-approved or design-changes-requested notice does"},
+		{name: "a review's mark on a tick",
+			payload: ControllerNotice{Kind: TickNotice, Review: EventMark{Seq: 7}},
+			reason:  "relaying a design approval or changes request does"},
+		{name: "a review's document on a held notice to the controller",
+			payload: ControllerNotice{Kind: "held", Artifact: "artifact-1"},
+			reason:  "relaying a design approval or changes request does"},
+		{name: "a review's document on a relayed answer",
+			payload: ControllerNotice{Kind: ParkedDecisionNotice, Decision: DecisionAskAnswered,
+				Root: "LEGION-1", Ref: "dispatch://LEGION-1/ask/a", Actor: "user:a",
+				Artifact: "artifact-1"},
+			reason: "relaying a design approval or changes request does"},
+		{name: "a parked decision with no root", payload: ControllerNotice{Kind: ParkedDecisionNotice, Decision: DecisionAskAnswered, Ref: "dispatch://LEGION-1/ask/a", Actor: "user:a"}, reason: "a parked-decision notice needs"},
+		{name: "a parked decision with no ref", payload: ControllerNotice{Kind: ParkedDecisionNotice, Decision: DecisionAskAnswered, Root: "LEGION-1", Actor: "user:a"}, reason: "a parked-decision notice needs"},
+		{name: "a parked decision by no person", payload: ControllerNotice{Kind: ParkedDecisionNotice, Decision: DecisionAskAnswered, Root: "LEGION-1", Ref: "dispatch://LEGION-1/ask/a", Actor: "session:s"}, reason: "a parked-decision notice needs"},
+		{name: "a parked decision by an empty user", payload: ControllerNotice{Kind: ParkedDecisionNotice, Decision: DecisionAskAnswered, Root: "LEGION-1", Ref: "dispatch://LEGION-1/ask/a", Actor: "user:"}, reason: "a parked-decision notice needs"},
+		{name: "an unknown decision", payload: ControllerNotice{Kind: ParkedDecisionNotice, Decision: "ask-ignored", Root: "LEGION-1", Ref: "dispatch://LEGION-1", Actor: "user:a"}, reason: "a parked-decision notice needs"},
+		{name: "a parked decision with no decision", payload: ControllerNotice{Kind: ParkedDecisionNotice, Root: "LEGION-1", Ref: "dispatch://LEGION-1/ask/a", Actor: "user:a"}, reason: "a parked-decision notice needs"},
+		{name: "a decision on a slot-free wake", payload: ControllerNotice{Kind: SlotFreeNotice, Decision: DecisionAskAnswered}, reason: "only a parked-decision does"},
+		{name: "an actor on a tick", payload: ControllerNotice{Kind: TickNotice, Actor: "user:a"}, reason: "only a parked-decision does"},
+		{name: "a root on a held notice to the controller", payload: ControllerNotice{Kind: "held", Root: "LEGION-1"}, reason: "only a parked-decision does"},
+		{name: "an update-stalled notice for an architect", payload: Notice{Kind: UpdateStalledNotice}, reason: "unknown notice kind"},
+		{name: "an architect's notice carrying an update round", payload: Notice{Kind: "held", Update: &UpdateStalled{Round: "pod:9d3f0c7a"}}, reason: "only the controller's update-stalled notice does"},
+		{name: "a failure record on a phase-finished notice", payload: Notice{Kind: "phase-finished", Failure: &NoticeFailure{Cause: "died"}}, reason: "only a held or a worker-died notice does"},
+		{name: "a failure record on a tick", payload: ControllerNotice{Kind: TickNotice, Failure: &NoticeFailure{Cause: "died"}}, reason: "only a held or a worker-died notice does"},
+		{name: "a failure record on a held notice to the controller naming no cause", payload: ControllerNotice{Kind: "held", Failure: &NoticeFailure{Detail: "the pod did not start"}}, reason: "names the cause it failed under"},
+		{name: "a failure record naming no cause", payload: Notice{Kind: "worker-died", Failure: &NoticeFailure{Detail: "the pod did not start"}}, reason: "names the cause it failed under"},
+		{name: "an escalation's words on a worker-died notice", payload: Notice{Kind: "worker-died", Escalation: "a person should look at the runner"}, reason: "only a held notice of an escalation does"},
+		{name: "an escalation's words on a held notice of no escalation", payload: Notice{Kind: "held", Escalation: "a person should look at the runner"}, reason: "only a held notice of an escalation does"},
+		{name: "an escalation's words on a held notice to the controller of no escalation", payload: ControllerNotice{Kind: "held", Escalation: "a person should look at the runner"}, reason: "only a held notice of an escalation does"},
+		{name: "a stopper on a held notice", payload: Notice{Kind: "held", StoppedBy: "legion-legion-legion-208-architect"}, reason: "only a task-stopped notice does"},
+		{name: "a stopper on a held notice to the controller", payload: ControllerNotice{Kind: "held", StoppedBy: "legion-legion-legion-208-architect"}, reason: "only a task-stopped notice does"},
+		{name: "a tick notice carrying an update round", payload: ControllerNotice{Kind: TickNotice, Update: &UpdateStalled{Round: "pod:9d3f0c7a"}}, reason: "carries an update round only when it is one"},
+		{name: "an update-stalled notice carrying no update round", payload: ControllerNotice{Kind: UpdateStalledNotice}, reason: "carries an update round only when it is one"},
+		{name: "an update-stalled notice with no claims", payload: ControllerNotice{Kind: UpdateStalledNotice, Update: &UpdateStalled{Round: "pod:9d3f0c7a"}}, reason: "requires its round and the claims it waits on"},
+		{name: "an update-stalled notice with no round", payload: ControllerNotice{Kind: UpdateStalledNotice, Update: &UpdateStalled{Waiting: []UpdateWaiting{{Claim: "legion-LEGION-208-tester", State: "working"}}}}, reason: "requires its round and the claims it waits on"},
+		{name: "a slot-free wake carrying held issues", payload: ControllerNotice{Kind: SlotFreeNotice, Held: []HeldIssue{{Issue: "LEGION-209", Reason: HeldDesignGate, HeldBy: []string{"LEGION-208"}}}}, reason: "carries held issues only when it is a tick"},
+		{name: "a triage notice carrying held issues", payload: ControllerNotice{Kind: TriageNotice, Held: []HeldIssue{{Issue: "LEGION-209", Reason: HeldUnclassified}}}, reason: "carries held issues only when it is a tick"},
+		{name: "a project-paused notice for an architect", payload: Notice{Kind: ProjectPausedNotice}, reason: "unknown notice kind"},
+		{name: "a project-resumed notice for an architect", payload: Notice{Kind: ProjectResumedNotice}, reason: "unknown notice kind"},
+		{name: "an architect's notice carrying a project pause", payload: Notice{Kind: "held", Pause: &ProjectPause{ID: 7, By: PauseActor{Kind: PauseByOperator}, At: now, Reason: "down"}}, reason: "only the controller's project-paused and project-resumed notices do"},
+		{name: "a project-paused notice carrying no pause", payload: ControllerNotice{Kind: ProjectPausedNotice}, reason: "carries a project pause only when it is"},
+		{name: "a project-resumed notice carrying no pause", payload: ControllerNotice{Kind: ProjectResumedNotice}, reason: "carries a project pause only when it is"},
+		{name: "a tick carrying a project pause", payload: ControllerNotice{Kind: TickNotice, Pause: &ProjectPause{ID: 7, By: PauseActor{Kind: PauseByOperator}, At: now}}, reason: "carries a project pause only when it is"},
+		{name: "a project-paused notice of no pause", payload: ControllerNotice{Kind: ProjectPausedNotice, Pause: &ProjectPause{By: PauseActor{Kind: PauseByOperator}, At: now, Reason: "down"}}, reason: "names its pause and when it was acted on"},
+		{name: "a project-paused notice of no moment", payload: ControllerNotice{Kind: ProjectPausedNotice, Pause: &ProjectPause{ID: 7, By: PauseActor{Kind: PauseByOperator}, Reason: "down"}}, reason: "names its pause and when it was acted on"},
+		{name: "a project-paused notice with no reason", payload: ControllerNotice{Kind: ProjectPausedNotice, Pause: &ProjectPause{ID: 7, By: PauseActor{Kind: PauseByOperator}, At: now, Reason: " \n"}}, reason: "names the reason the project was paused"},
+		{name: "a project-resumed notice with a reason", payload: ControllerNotice{Kind: ProjectResumedNotice, Pause: &ProjectPause{ID: 7, By: PauseActor{Kind: PauseByOperator}, At: now, Reason: "fixed"}}, reason: "carries no reason; only a project-paused notice does"},
+		{name: "a project-paused notice with its reason beside its pause", payload: ControllerNotice{Kind: ProjectPausedNotice, Reason: "down", Pause: &ProjectPause{ID: 7, By: PauseActor{Kind: PauseByOperator}, At: now, Reason: "down"}}, reason: "carries its reason in its pause"},
+		{name: "a pause by the controller with no session", payload: ControllerNotice{Kind: ProjectPausedNotice, Pause: &ProjectPause{ID: 7, By: PauseActor{Kind: PauseByController}, At: now, Reason: "down"}}, reason: "names the controller's session"},
+		{name: "a pause by the operator with a session", payload: ControllerNotice{Kind: ProjectResumedNotice, Pause: &ProjectPause{ID: 7, By: PauseActor{Kind: PauseByOperator, Session: "session-1"}, At: now}}, reason: "names no session"},
+		{name: "a pause by someone else", payload: ControllerNotice{Kind: ProjectPausedNotice, Pause: &ProjectPause{ID: 7, By: PauseActor{Kind: "reviewer"}, At: now, Reason: "down"}}, reason: "is by the controller or the operator"},
+		{name: "a pause's stop of no pause", payload: SuperviseRequest{Op: "pause_stop", Tree: "LEGION-208", Role: claim.RoleImplementer, Generation: 3}, reason: "names its pause and the role it stops"},
+		{name: "a pause's stop of no role", payload: SuperviseRequest{Op: "pause_stop", Tree: "LEGION-208", Generation: 3, Pause: 7}, reason: "names its pause and the role it stops"},
+		{name: "a pause's stop of the controller", payload: SuperviseRequest{Op: "pause_stop", Role: claim.RoleController, Pause: 7}, reason: "names its pause and the role it stops"},
+		{name: "a suspend naming a pause", payload: SuperviseRequest{Op: "suspend", Tree: "LEGION-208", Role: claim.RoleImplementer, Generation: 3, Pause: 7}, reason: "only a pause's stop and a start name one"},
+		{name: "a start naming a negative pause", payload: SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleImplementer, Pause: -7}, reason: "only a pause's stop and a start name one"},
+		{name: "a suspend naming a wake kind", payload: SuperviseRequest{Op: "suspend", Tree: "LEGION-208", Role: claim.RoleImplementer, Generation: 3, WakeKind: pods.WakeChecks}, reason: "only a start names one"},
+		{name: "a start fenced on a turn start", payload: SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleImplementer, Generation: 3, TurnStart: new(now)}, reason: "only a left pod's close's suspend names one"},
+		{name: "a release's stop fenced on a turn start", payload: SuperviseRequest{Op: "release", Tree: "LEGION-208", Role: claim.RoleImplementer, Generation: 3, TurnStart: new(now)}, reason: "only a left pod's close's suspend names one"},
+		{name: "a start naming no wake kind of the pods", payload: SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleImplementer, WakeKind: "listener_ready"}, reason: "only a start names one"},
+		{name: "a pause's launch naming no pause", payload: SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleImplementer, WakeKind: pods.WakePause}, reason: "names the pause that owed it"},
+		{name: "a start naming a wake detail and no wake kind", payload: SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleImplementer, WakeDetail: "head1 failed build"}, reason: "only a wake's start names one"},
+		{name: "a suspend naming a wake detail", payload: SuperviseRequest{Op: "suspend", Tree: "LEGION-208", Role: claim.RoleImplementer, Generation: 3, WakeDetail: "head1 failed build"}, reason: "only a wake's start names one"},
+		{name: "an intake-gave-up notice counting none", payload: ControllerNotice{Kind: IntakeGaveUpNotice, GiveUps: noticeGiveUps(1)}, reason: "counts one give-up or more"},
+		{name: "an intake-gave-up notice naming none", payload: ControllerNotice{Kind: IntakeGaveUpNotice, Count: 1}, reason: "names between 1 and 1 of them, not 0"},
+		{name: "an intake-gave-up notice naming 101", payload: ControllerNotice{Kind: IntakeGaveUpNotice, Count: 150, GiveUps: noticeGiveUps(101)}, reason: "names between 1 and 100 of them, not 101"},
+		{name: "an intake-gave-up notice naming more than it counts", payload: ControllerNotice{Kind: IntakeGaveUpNotice, Count: 1, GiveUps: noticeGiveUps(2)}, reason: "names between 1 and 1 of them, not 2"},
+		{name: "an intake-gave-up notice naming a give-up with no id", payload: ControllerNotice{Kind: IntakeGaveUpNotice, Count: 1, GiveUps: []NoticeGiveUp{{Consumer: "legion-go-LEGION-dispatch"}}}, reason: "by its positive record id"},
+		{name: "an intake-gave-up notice to a role", payload: ControllerNotice{Kind: IntakeGaveUpNotice, Role: claim.RoleArchitect, Count: 1, GiveUps: noticeGiveUps(1)}, reason: "carries no role"},
+		{name: "give-ups named on a tick", payload: ControllerNotice{Kind: TickNotice, GiveUps: noticeGiveUps(1)}, reason: "only an intake-gave-up notice does"},
+		{name: "a count on a tick", payload: ControllerNotice{Kind: TickNotice, Count: 1}, reason: "only an intake-gave-up notice does"},
+		{name: "a count on an architect's notice", payload: Notice{Kind: "phase-finished", Count: 1}, reason: "only an intake-gave-up notice does"},
+		{name: "an intake-gave-up notice for an architect", payload: Notice{Kind: IntakeGaveUpNotice, Count: 1, GiveUps: noticeGiveUps(1)}, reason: "unknown notice kind"},
+		{name: "unknown supervise operation", payload: SuperviseRequest{Op: "unknown"}, reason: "unknown supervise operation"},
+		{name: "a stop that is not a tree close", payload: SuperviseRequest{Op: "stop", Tree: "LEGION-208", Role: claim.RoleArchitect}, reason: "unknown supervise operation"},
+		{name: "an issue close naming a linger", payload: SuperviseRequest{Op: "issue_close", Tree: "LEGION-208", Role: claim.RoleTester, Generation: 3, Linger: 7}, reason: "only a tree close"},
+		{name: "start without tree", payload: SuperviseRequest{Op: "start", Role: claim.RoleArchitect}, reason: "start requires tree"},
+		{name: "start without role", payload: SuperviseRequest{Op: "start", Tree: "LEGION-208"}, reason: "start requires role"},
+		{name: "a role message without a role", payload: RoleMessage{Body: "Pull request #42 settled."}, reason: "role message requires role"},
+		{name: "a role message without a body", payload: RoleMessage{Role: "legion.sjawhar-legion.LEGION-208.architect"}, reason: "role message requires body"},
+		{name: "a gated-steps publish without a project", payload: GatedStepsPublish{Steps: []DesignStep{DesignStepSpec}}, reason: "requires the project whose row it writes"},
+		{name: "a gated-steps publish naming no step of the gate", payload: GatedStepsPublish{Project: "LEGION", Steps: []DesignStep{"verification"}}, reason: `names "verification", which is no design-gate step`},
+		{name: "a check look on a suspend", payload: SuperviseRequest{Op: "suspend", Tree: "LEGION-208", Role: claim.RoleImplementer, Generation: 3, CheckLook: 1}, reason: checkLookRefusal},
+		{name: "a check look on a phase start", payload: SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleImplementer, Generation: 3, Phase: phase.Implementing, CheckLook: 1}, reason: checkLookRefusal},
+		{name: "a check look on an architect's start", payload: SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleArchitect, Generation: 3, CheckLook: 1}, reason: checkLookRefusal},
+		{name: "a check look on a reviewer's start", payload: SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleReviewer, Generation: 3, CheckLook: 1}, reason: checkLookRefusal},
+		{name: "a negative check look", payload: SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleImplementer, Generation: 3, CheckLook: -1}, reason: checkLookRefusal},
+		{name: "a look id on a phase start", payload: SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleTester, Generation: 3, Phase: phase.Testing, Task: "Test it.", LookID: "LOOKID"}, reason: lookIDRefusal},
+		{name: "a look id on a start of no look", payload: SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleTester, Generation: 3, Task: "a wake", LookID: "LOOKID"}, reason: lookIDRefusal},
+		{name: "a look id on a suspend", payload: SuperviseRequest{Op: "suspend", Tree: "LEGION-208", Role: claim.RoleTester, Generation: 3, LookID: "LOOKID"}, reason: lookIDRefusal},
+		{name: "a look id on a look's retirement", payload: SuperviseRequest{Op: "retire_look", Tree: "LEGION-208", Role: claim.RoleTester, Generation: 3, CheckLook: 2, CheckOpenedAt: now, LookID: "LOOKID"}, reason: lookIDRefusal},
+		{name: "a reissue of a look that names no look id", payload: SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleTester, Generation: 3, Task: "Production check of LEGION-208", CheckLook: 2, CheckOpenedAt: now, LookReissue: true}, reason: lookReissueRefusal},
+		{name: "a reissue mark on a phase start", payload: SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleTester, Generation: 3, Phase: phase.Testing, Task: "Test it.", LookReissue: true}, reason: lookReissueRefusal},
+		{name: "a look's retirement of the architect", payload: SuperviseRequest{Op: "retire_look", Tree: "LEGION-208", Role: claim.RoleArchitect, Generation: 3, CheckLook: 2, CheckOpenedAt: now}, reason: retireLookRefusal},
+		{name: "a look's retirement of the reviewer", payload: SuperviseRequest{Op: "retire_look", Tree: "LEGION-208", Role: claim.RoleReviewer, Generation: 3, CheckLook: 2, CheckOpenedAt: now}, reason: retireLookRefusal},
+		{name: "a look's retirement of no role", payload: SuperviseRequest{Op: "retire_look", Tree: "LEGION-208", Generation: 3, CheckLook: 2, CheckOpenedAt: now}, reason: retireLookRefusal},
+		{name: "a look's retirement of no look", payload: SuperviseRequest{Op: "retire_look", Tree: "LEGION-208", Role: claim.RoleTester, Generation: 3, CheckOpenedAt: now}, reason: retireLookRefusal},
+		{name: "a look's retirement of a negative look", payload: SuperviseRequest{Op: "retire_look", Tree: "LEGION-208", Role: claim.RoleTester, Generation: 3, CheckLook: -1, CheckOpenedAt: now}, reason: retireLookRefusal},
+		{name: "a look's retirement that names no check", payload: SuperviseRequest{Op: "retire_look", Tree: "LEGION-208", Role: claim.RoleTester, Generation: 3, CheckLook: 2}, reason: retireLookRefusal},
+		{name: "a look's retirement that names a phase", payload: SuperviseRequest{Op: "retire_look", Tree: "LEGION-208", Role: claim.RoleTester, Generation: 3, CheckLook: 2, CheckOpenedAt: now, Phase: phase.Testing}, reason: retireLookRefusal},
+		{name: "a look's retirement that carries a task", payload: SuperviseRequest{Op: "retire_look", Tree: "LEGION-208", Role: claim.RoleTester, Generation: 3, CheckLook: 2, CheckOpenedAt: now, Task: "Production check of LEGION-208"}, reason: retireLookRefusal},
+		{name: "a report mark on the start of a look", payload: SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleTester, Generation: 3, Task: "Production check of LEGION-208", CheckLook: 2, CheckOpenedAt: now, LookID: "LOOKID", Reported: true}, reason: reportedRefusal},
+		{name: "a report mark on a task retirement", payload: SuperviseRequest{Op: "retire_task", Tree: "LEGION-208", Role: claim.RoleTester, Generation: 3, Phase: phase.Testing, Reported: true}, reason: reportedRefusal},
+		{name: "a news-only start with a task", payload: SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleReviewer, Generation: 3, Phase: phase.Reviewing, Task: "Review it.", News: true}, reason: newsOnlyRefusal},
+		{name: "a news-only start of an entry", payload: SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleReviewer, Generation: 3, Phase: phase.Reviewing, Entry: 2, News: true}, reason: newsOnlyRefusal},
+		{name: "a news-only start of a worker naming no phase", payload: SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleReviewer, Generation: 3, News: true}, reason: newsOnlyRefusal},
+		{name: "a news-only start of an architect naming a phase", payload: SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleArchitect, Generation: 3, Phase: phase.Accepting, News: true}, reason: newsOnlyRefusal},
+		{name: "a news-only suspend", payload: SuperviseRequest{Op: "suspend", Tree: "LEGION-208", Role: claim.RoleReviewer, Generation: 3, Phase: phase.Reviewing, News: true}, reason: newsOnlyRefusal},
+		{name: "a news-only boot resume", payload: SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleReviewer, Generation: 3, Phase: phase.Reviewing, RuleResume: true, News: true}, reason: newsOnlyRefusal},
+		{name: "a check wake without a look", payload: CheckWakeDue{Reason: "the tester's own wake"}, reason: "check wake requires the look it was named at"},
+		{name: "a check wake without a reason", payload: CheckWakeDue{Look: 1}, reason: "check wake requires the reason it wakes the check"},
+		{name: "a check hold recheck without its opening", payload: CheckWakeDue{Look: 1, Reason: "the start hold cleared", RecheckHold: true}, reason: "must name its opening"},
+		{name: "a phase-ended message to an architect", payload: PhaseEnded{Role: claim.RoleArchitect, From: phase.Accepting, To: phase.AwaitingChildren, Reason: "LEGION-209 is open"}, reason: "never to an architect"},
+		{name: "a phase-ended message to no role", payload: PhaseEnded{From: phase.Testing, To: phase.AwaitingChildren, Reason: "LEGION-209 is open"}, reason: "never to an architect"},
+		{name: "a phase-ended message without the phase that ended", payload: PhaseEnded{Role: claim.RoleTester, To: phase.AwaitingChildren, Reason: "LEGION-209 is open"}, reason: "names the phase that ended and awaiting_children"},
+		{name: "a phase-ended message into another phase than the wait", payload: PhaseEnded{Role: claim.RoleTester, From: phase.Testing, To: phase.Implementing, Reason: "LEGION-209 is open"}, reason: "names the phase that ended and awaiting_children"},
+		{name: "a phase-ended message out of the wait itself", payload: PhaseEnded{Role: claim.RoleImplementer, From: phase.AwaitingChildren, To: phase.AwaitingChildren, Reason: "LEGION-209 is open"}, reason: "names the phase that ended and awaiting_children"},
+		{name: "a phase-ended message without a reason", payload: PhaseEnded{Role: claim.RoleTester, From: phase.Testing, To: phase.AwaitingChildren}, reason: "carries the open children"},
+		{name: "a task retirement that names no phase", payload: SuperviseRequest{Op: "retire_task", Tree: "LEGION-208", Role: claim.RoleImplementer, Generation: 2}, reason: "names the role and the phase"},
+		{name: "a task retirement that carries a task", payload: SuperviseRequest{Op: "retire_task", Tree: "LEGION-208", Role: claim.RoleImplementer, Generation: 2, Phase: phase.Implementing, Task: "implement"}, reason: "carries no task"},
+		{name: "a hook prompt with no hook", payload: HookPrompt{Role: claim.RoleImplementer, From: phase.Reviewing, To: phase.Implementing, Count: 1, Prompt: "Read the thread."}, reason: "carries the name of the hook that fired it"},
+		{name: "a hook prompt to an architect", payload: HookPrompt{Hook: "back-to-implementing", Role: claim.RoleArchitect, From: phase.Reviewing, To: phase.Implementing, Count: 1, Prompt: "Read the thread."}, reason: "never to an architect"},
+		{name: "a hook prompt to no role", payload: HookPrompt{Hook: "back-to-implementing", From: phase.Reviewing, To: phase.Implementing, Count: 1, Prompt: "Read the thread."}, reason: "never to an architect"},
+		{name: "a hook prompt to the controller", payload: HookPrompt{Hook: "back-to-implementing", Role: claim.RoleController, From: phase.Reviewing, To: phase.Implementing, Count: 1, Prompt: "Read the thread."}, reason: "never to an architect"},
+		{name: "a hook prompt of a phase that never returns to itself", payload: HookPrompt{Hook: "back-to-implementing", Role: claim.RoleMerger, From: phase.Merging, To: phase.Merging, Count: 1, Prompt: "Read the thread."}, reason: `a hook prompt names the move back that fired it; "merging" to "merging" is no move back`},
+		{name: "a hook prompt on a phase outside the forward line", payload: HookPrompt{Hook: "back-to-implementing", Role: claim.RoleImplementer, From: phase.Held, To: phase.Implementing, Count: 1, Prompt: "Read the thread."}, reason: "is no move back"},
+		{name: "a hook prompt that counted nothing", payload: HookPrompt{Hook: "back-to-implementing", Role: claim.RoleImplementer, From: phase.Reviewing, To: phase.Implementing, Prompt: "Read the thread."}, reason: "its count is one or more"},
+		{name: "a hook prompt counting backward", payload: HookPrompt{Hook: "back-to-implementing", Role: claim.RoleImplementer, From: phase.Reviewing, To: phase.Implementing, Count: -1, Prompt: "Read the thread."}, reason: "its count is one or more"},
+		{name: "a hook prompt with no words", payload: HookPrompt{Hook: "back-to-implementing", Role: claim.RoleImplementer, From: phase.Reviewing, To: phase.Implementing, Count: 1}, reason: "carries the hook's own words"},
+		{name: "a cap prompt to an architect", payload: CapPrompt{Role: claim.RoleArchitect, Claim: "legion-legion-legion-208-architect", Body: "Agree on one list."}, reason: "never to an architect"},
+		{name: "a cap prompt to the claim of another issue", payload: CapPrompt{Role: claim.RoleReviewer, Claim: "legion-legion-legion-209-reviewer", Body: "Agree on one list."}, reason: "names the claim of an agent of LEGION-208"},
+		{name: "a cap prompt to no claim", payload: CapPrompt{Role: claim.RoleReviewer, Body: "Agree on one list."}, reason: "names the claim of an agent of LEGION-208"},
+		{name: "a cap prompt with no words", payload: CapPrompt{Role: claim.RoleReviewer, Claim: "legion-legion-legion-208-reviewer"}, reason: "carries the words its agent is told"},
+		{name: "an update ask to no role", payload: UpdateAsk{Round: "pod:9d3f0c7a", Pod: "9d3f0c7a", Text: "Push your work."}, reason: `"" is no role`},
+		{name: "an update ask to the controller", payload: UpdateAsk{Role: claim.RoleController, Round: "pod:9d3f0c7a", Pod: "9d3f0c7a", Text: "Push your work."}, reason: `"controller" is no role`},
+		{name: "an update ask with no round", payload: UpdateAsk{Role: claim.RoleImplementer, Pod: "9d3f0c7a", Text: "Push your work."}, reason: "names the round it asks for"},
+		{name: "an update ask with no text", payload: UpdateAsk{Role: claim.RoleImplementer, Round: "pod:9d3f0c7a", Pod: "9d3f0c7a"}, reason: "carries the text the sweep built"},
+		{name: "a merge-queue read of no pull request", payload: MergeQueueRead{Head: "c0de"}, reason: "a merge-queue read names the pull request it reads and the head"},
+		{name: "a linked pull request's read of no repository", payload: PullRequestLinkRead{Number: 7}, reason: "a linked pull request's read names the repository and the number"},
+		{name: "a linked pull request's read of no number", payload: PullRequestLinkRead{Repo: "acme/gadgets"}, reason: "a linked pull request's read names the repository and the number"},
+		{name: "a branch read of no generation", payload: PullRequestBranchRead{Repo: "acme/deploy", Number: 3955, Branches: []string{"legion/LEGION-1276"}},
+			reason: "a branch read names the generation, the pull request that closed and each branch it reads"},
+		{name: "a branch read of no pull request", payload: PullRequestBranchRead{Generation: 1, Branches: []string{"legion/LEGION-1276"}},
+			reason: "a branch read names the generation, the pull request that closed and each branch it reads"},
+		{name: "a branch read of no branch", payload: PullRequestBranchRead{Generation: 1, Repo: "acme/deploy", Number: 3955},
+			reason: "a branch read names the generation, the pull request that closed and each branch it reads"},
+		{name: "a branch read of an empty branch", payload: PullRequestBranchRead{Generation: 1, Repo: "acme/deploy", Number: 3955, Branches: []string{""}},
+			reason: "a branch read names the generation, the pull request that closed and each branch it reads"},
+		{name: "a merge-queue read of a negative pull request", payload: MergeQueueRead{Number: -42, Head: "c0de"}, reason: "a merge-queue read names the pull request it reads and the head"},
+		{name: "a merge-queue removal of no pull request", payload: MergeQueueRemoval{Head: "c0de"}, reason: "a merge-queue removal names the pull request that left the queue and the head"},
+		{name: "a merge-queue removal with no head", payload: MergeQueueRemoval{Number: 42, Unread: true}, reason: "a merge-queue removal names the pull request that left the queue and the head"},
+		{name: "a conflict confirm of no pull request", payload: ConflictConfirm{Head: "c0de", FirstReadAt: now}, reason: "a conflict confirm names the pull request it reads again and the head"},
+		{name: "a conflict confirm with no head", payload: ConflictConfirm{Number: 42, FirstReadAt: now}, reason: "a conflict confirm names the pull request it reads again and the head"},
+		{name: "a conflict confirm with no time of the first read", payload: ConflictConfirm{Number: 42, Head: "c0de"}, reason: "a conflict confirm names when the first read it reads again was made"},
+		{name: "a forward read with no identity", payload: ForwardMergeRead{Generation: 1, Number: 42, Head: "d00d"}, reason: "a forward-merge read names its identity"},
+		{name: "a forward read with no generation", payload: ForwardMergeRead{ID: "read", Number: 42, Head: "d00d"}, reason: "a forward-merge read names its identity"},
+		{name: "a forward read with no pull request", payload: ForwardMergeRead{ID: "read", Generation: 1, Head: "d00d"}, reason: "a forward-merge read names its identity"},
+		{name: "a forward read with no head", payload: ForwardMergeRead{ID: "read", Generation: 1, Number: 42}, reason: "a forward-merge read names its identity"},
+		{name: "a check look bound without a look", payload: CheckLook{}, reason: "check look bound requires the look it bounds"},
+		{name: "a retro bound without the run it bounds", payload: RetroBound{}, reason: "retro bound requires the run it bounds"},
+		{name: "a retro run on a start of a phase", payload: SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleImplementer, Generation: 3, Phase: phase.Implementing, Task: "Continue.", RetroRun: 3}, reason: "a supervise retro run names a start"},
+		{name: "a retro run on a suspend", payload: SuperviseRequest{Op: "suspend", Tree: "LEGION-208", Role: claim.RoleImplementer, Generation: 3, RetroRun: 3}, reason: "a supervise retro run names a start"},
+		{name: "a retro run on a look's start", payload: SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleImplementer, Generation: 3, Task: "Production check.", CheckLook: 2, RetroRun: 3}, reason: "a supervise retro run names a start"},
+		{name: "a retro run on a start that carries an entry", payload: SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleImplementer, Generation: 3, Task: "Continue.", Entry: 4, RetroRun: 3}, reason: "a supervise retro run names a start"},
+		{name: "a retro run of the controller, which is no role of an issue", payload: SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleController, Generation: 3, Task: "Continue.", RetroRun: 3}, reason: "a supervise retro run names a start"},
+		{name: "a retro wake of a worker", payload: SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleImplementer, Generation: 3, Task: "A finding waits.", WakeKind: pods.WakeRoleMessage, RetroWake: true}, reason: "a supervise retro wake names a start"},
+		{name: "a retro wake with no wake kind", payload: SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleArchitect, Generation: 3, Task: "A finding waits.", RetroWake: true}, reason: "a supervise retro wake names a start"},
+		{name: "a retro wake on a start of a phase", payload: SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleArchitect, Generation: 3, Phase: phase.Implementing, Task: "A finding waits.", WakeKind: pods.WakeRoleMessage, RetroWake: true}, reason: "a supervise retro wake names a start"},
+		{name: "a retro wake on a suspend", payload: SuperviseRequest{Op: "suspend", Tree: "LEGION-208", Role: claim.RoleArchitect, Generation: 3, RetroWake: true}, reason: "a supervise retro wake names a start"},
+		{name: "an exit wake of a worker", payload: SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleImplementer, Generation: 3, Task: "Your session ended.", WakeKind: pods.WakeRoleMessage, ExitWake: true}, reason: "a supervise exit wake names a start"},
+		{name: "an exit wake with no wake kind", payload: SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleArchitect, Generation: 3, Task: "Your session ended.", ExitWake: true}, reason: "a supervise exit wake names a start"},
+		{name: "an exit wake on a start of a phase", payload: SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleArchitect, Generation: 3, Phase: phase.Implementing, Task: "Your session ended.", WakeKind: pods.WakeRoleMessage, ExitWake: true}, reason: "a supervise exit wake names a start"},
+		{name: "an exit wake of a retro's finding", payload: SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleArchitect, Generation: 3, Task: "A finding waits.", WakeKind: pods.WakeRoleMessage, RetroWake: true, ExitWake: true}, reason: "a supervise exit wake names a start"},
+		{name: "an exit wake on a suspend", payload: SuperviseRequest{Op: "suspend", Tree: "LEGION-208", Role: claim.RoleArchitect, Generation: 3, ExitWake: true}, reason: "a supervise exit wake names a start"},
+		{name: "an exit wake marked as a first message's start", payload: SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleArchitect, Generation: 3, WakeKind: pods.WakeRoleMessage, WakeDetail: "legion.legion.LEGION-208.architect", ExitWake: true, FirstMessage: true}, reason: "a supervise exit wake names a start"},
+		{name: "a release resume on a suspend", payload: SuperviseRequest{Op: "suspend", Tree: "LEGION-208", Role: claim.RoleImplementer, Generation: 3, ReleaseResume: true}, reason: "a supervise release resume names a start"},
+		{name: "a release resume on a start of a phase", payload: SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleImplementer, Generation: 3, Phase: phase.Implementing, Task: "Continue.", ReleaseResume: true}, reason: "a supervise release resume names a start"},
+		{name: "a release resume on a start that carries an entry", payload: SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleImplementer, Generation: 3, Task: "Continue.", Entry: 4, ReleaseResume: true}, reason: "a supervise release resume names a start"},
+		{name: "a release resume on a look's start", payload: SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleImplementer, Generation: 3, Task: "Production check.", CheckLook: 2, ReleaseResume: true}, reason: "a supervise release resume names a start"},
+		{name: "a release resume on a news start", payload: SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleArchitect, Generation: 3, News: true, ReleaseResume: true}, reason: "a supervise release resume names a start"},
+		{name: "a message for a released agent of no role", payload: AgentMessage{Role: claim.RoleController, Session: "ses_implementer", Text: "Thanks."}, reason: "names the agent's role on the issue"},
+		{name: "a message for a released agent of no session", payload: AgentMessage{Role: claim.RoleImplementer, Text: "Thanks."}, reason: "names the session it was handed off for"},
+		{name: "a message for a released agent with no text", payload: AgentMessage{Role: claim.RoleImplementer, Session: "ses_implementer"}, reason: "carries the text the agent is told"},
+		{name: "a message for a released agent carrying a decision with no id", payload: AgentMessage{Role: claim.RoleImplementer, Session: "ses_implementer",
+			Text: "Thanks.", Decision: &AgentMessageDecision{Asker: "user:person@example.com", Text: "Selected: B"}}, reason: "names the decision's id"},
+		{name: "a state change of no project", payload: stateChange("", "run", phaseMoved), reason: `the project "", which is no bare Dispatch project key`},
+		{name: "a state change keyed by an issue rather than its project", payload: stateChange("LEGION-208", "run", phaseMoved), reason: `the project "LEGION-208", which is no bare Dispatch project key`},
+		{name: "a state change of a one-letter project", payload: stateChange("L", "run", phaseMoved), reason: `the project "L", which is no bare Dispatch project key`},
+		{name: "a state change of a project past ten characters", payload: stateChange("LEGIONLEGIO", "run", phaseMoved), reason: `the project "LEGIONLEGIO", which is no bare Dispatch project key`},
+		{name: "a state change of no run", payload: stateChange("LEGION", "", phaseMoved), reason: "names no run"},
+		{name: "a state change of no issue", payload: StateChange{Project: "LEGION", Run: "run", Changes: []StateFieldChange{phaseMoved}}, reason: `the issue "", which is no issue key`},
+		{name: "a state change naming no field", payload: stateChange("LEGION", "run"), reason: "names no field the write moved"},
+		{name: "a state change of a field Dispatch does not observe", payload: stateChange("LEGION", "run", StateFieldChange{Field: "status", Old: json.RawMessage(`null`), New: json.RawMessage(`"todo"`)}), reason: `the field "status", which is none of`},
+		{name: "a claim change naming no role", payload: stateChange("LEGION", "run", StateFieldChange{Field: StateFieldClaim, Old: json.RawMessage(`null`), New: json.RawMessage(`"launching"`)}), reason: `the role "", which is no role of a claim`},
+		{name: "a claim change of the controller", payload: stateChange("LEGION", "run", StateFieldChange{Field: StateFieldClaim, Role: claim.RoleController, Old: json.RawMessage(`null`), New: json.RawMessage(`"launching"`)}), reason: `the role "controller", which is no role of a claim`},
+		{name: "a phase change naming a role", payload: stateChange("LEGION", "run", StateFieldChange{Field: StateFieldPhase, Role: claim.RoleTester, Old: json.RawMessage(`null`), New: json.RawMessage(`"testing"`)}), reason: "only a claim change names one"},
+		{name: "a designGate change naming no step", payload: stateChange("LEGION", "run", StateFieldChange{Field: StateFieldDesignGate, Old: json.RawMessage(`null`), New: json.RawMessage(`"closed"`)}), reason: "names no step of the design gate"},
+		{name: "a phase change naming a step", payload: stateChange("LEGION", "run", StateFieldChange{Field: StateFieldPhase, Step: string(DesignStepSpec), Old: json.RawMessage(`null`), New: json.RawMessage(`"testing"`)}), reason: "only a designGate change names one"},
+		{name: "a change with no old value", payload: stateChange("LEGION", "run", StateFieldChange{Field: StateFieldTree, New: json.RawMessage(`"LEGION-200"`)}), reason: "write null as null"},
+		{name: "a change whose new value is no JSON", payload: stateChange("LEGION", "run", StateFieldChange{Field: StateFieldTree, Old: json.RawMessage(`null`), New: json.RawMessage(`LEGION-200`)}), reason: "write null as null"},
+		{name: "a state admission of no project", payload: StateAdmission{Run: "run", Admission: json.RawMessage(`{}`)}, reason: "which is no bare Dispatch project key"},
+		{name: "a state admission with no block", payload: StateAdmission{Project: "LEGION", Run: "run"}, reason: "carries no admission block"},
+		{name: "a state admission whose block is null", payload: StateAdmission{Project: "LEGION", Run: "run", Admission: json.RawMessage(`null`)}, reason: "carries no admission block"},
+		{name: "a state boot of no run", payload: StateBoot{Project: "LEGION", Settings: json.RawMessage(`{}`)}, reason: "names no run"},
+		{name: "a state boot with no settings", payload: StateBoot{Project: "LEGION", Run: "run"}, reason: "carries no settings"},
+		{name: "a state boot with a negative schema version", payload: StateBoot{Project: "LEGION", Run: "run", Settings: json.RawMessage(`{}`), SchemaVersion: -1}, reason: "which no store records"},
+		{name: "a gateway-class row with no target", payload: GatewayClass{}, reason: "requires one target"},
+		{name: "a gateway-class row with only a uid and no target", payload: GatewayClass{SandboxUID: "uid-1"}, reason: "requires one target"},
+		{name: "a gateway-class row naming both an issue and the controller", payload: GatewayClass{Issue: "LEGION-208", Controller: true}, reason: "more than one target"},
+		{name: "a gateway-class row naming both an issue and a Sandbox", payload: GatewayClass{Issue: "LEGION-208", Sandbox: "legion-legion-x"}, reason: "more than one target"},
+		{name: "a gateway-class row naming both the controller and a Sandbox", payload: GatewayClass{Controller: true, Sandbox: "legion-legion-x"}, reason: "more than one target"},
+		{name: "a gateway-class row naming all three targets", payload: GatewayClass{Issue: "LEGION-208", Controller: true, Sandbox: "legion-legion-x"}, reason: "more than one target"},
+		{name: "a gateway-class row with whitespace around its issue", payload: GatewayClass{Issue: " LEGION-208 "}, reason: "whitespace"},
+		{name: "a gateway-class row with whitespace around its Sandbox", payload: GatewayClass{Sandbox: " legion-legion-x"}, reason: "whitespace"},
+		{name: "a gateway-class row with whitespace around its uid", payload: GatewayClass{Issue: "LEGION-208", SandboxUID: " uid-1 "}, reason: "whitespace"},
+		{name: "a task attestation read of no task", payload: TaskAttestationRead{Generation: 2, Attempt: 3}, reason: "names the task whose inputs it reads"},
+		{name: "a wait's time of no declaration", payload: WaitDue{}, reason: "a wait's time names no declaration"},
+		{name: "unsupported payload", payload: unsupportedOutboxPayload{}, reason: "unknown outbox payload"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := NewOutboxRow("LEGION-208", tc.payload, now)
+			if err == nil || !strings.Contains(err.Error(), tc.reason) {
+				t.Fatalf("NewOutboxRow error = %v, want %q", err, tc.reason)
+			}
+		})
+	}
+}
+
+var phaseMoved = StateFieldChange{Field: StateFieldPhase, Old: json.RawMessage(`"planning"`), New: json.RawMessage(`"implementing"`)}
+
+func stateChange(project, run string, changes ...StateFieldChange) StateChange {
+	return StateChange{Project: project, Run: run, Issue: "LEGION-208", Changes: changes}
+}
+
+func TestAWakeStartDecodesWithItsDetailAndWithout(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, payload string
+		want          SuperviseRequest
+	}{
+		{name: "this daemon's start, with the detail",
+			payload: `{"op":"start","tree":"LEGION-208","role":"tester","generation":3,"task":"a wake","wakeKind":"checks","wakeDetail":"head1 failed build"}`,
+			want: SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleTester, Generation: 3, Task: "a wake",
+				WakeKind: pods.WakeChecks, WakeDetail: "head1 failed build"}},
+		{name: "an earlier daemon's start, with no detail",
+			payload: `{"op":"start","tree":"LEGION-208","role":"tester","generation":3,"task":"a wake","wakeKind":"checks"}`,
+			want:    SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleTester, Generation: 3, Task: "a wake", WakeKind: pods.WakeChecks}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := DecodeOutboxPayload(OutboxRow{ID: 7, Kind: OutboxKindSupervise, Issue: "LEGION-208", Payload: []byte(tc.payload)})
+			if err != nil {
+				t.Fatalf("DecodeOutboxPayload(%s) = %v, want it decoded", tc.payload, err)
+			}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("DecodeOutboxPayload(%s) = %#v, want %#v", tc.payload, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestAPauseStopKeyedByItsProjectNamesItsClaimsIssue(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 11, 16, 9, 0, 0, 0, time.UTC)
+	stop := SuperviseRequest{Op: "pause_stop", Tree: "OTHER-5", Role: claim.RoleArchitect, Generation: 1, Pause: 7, Issue: "OTHER-5"}
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	row, err := NewOutboxRow("LEGION", stop, now)
+	if err != nil {
+		t.Fatalf("NewOutboxRow of the stop keyed by LEGION: %v", err)
+	}
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, records.Enqueue(ctx, tx, row))
+	})
+	var due []OutboxRow
+	inTx(t, st, func(tx pgx.Tx) {
+		due, err = records.DueRows(ctx, tx, "LEGION", "", nil, now)
+		must(t, err)
+	})
+	if len(due) != 1 || due[0].Issue != "LEGION" {
+		t.Fatalf("LEGION's due rows = %+v, want the stop keyed by LEGION", due)
+	}
+	got, err := DecodeOutboxPayload(due[0])
+	if err != nil || !reflect.DeepEqual(got, stop) {
+		t.Fatalf("the stop decodes as %#v, %v; want %#v", got, err, stop)
+	}
+
+	for _, tc := range []struct {
+		name    string
+		issue   string
+		payload SuperviseRequest
+	}{
+		{"beside a row of an issue key", "LEGION-208", stop},
+		{"naming no issue key", "LEGION", SuperviseRequest{Op: "pause_stop", Role: claim.RoleArchitect, Pause: 7, Issue: "other-5"}},
+		{"on a start", "LEGION", SuperviseRequest{Op: "start", Tree: "OTHER-5", Role: claim.RoleArchitect, Issue: "OTHER-5"}},
+		{"missing from a stop keyed by the project", "LEGION", SuperviseRequest{Op: "pause_stop", Tree: "OTHER-5", Role: claim.RoleArchitect, Pause: 7}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := NewOutboxRow(tc.issue, tc.payload, now); err == nil || !strings.Contains(err.Error(), "issue") {
+				t.Fatalf("NewOutboxRow(%q, %+v) = %v, want it refused for the issue it names", tc.issue, tc.payload, err)
+			}
+			encoded, err := json.Marshal(tc.payload)
+			if err != nil {
+				t.Fatal(err)
+			}
+			stored := OutboxRow{Kind: OutboxKindSupervise, Issue: tc.issue, Payload: encoded}
+			if _, err := DecodeOutboxPayload(stored); err == nil {
+				t.Fatalf("the decode of a stored %+v keyed by %q passed, want it refused", tc.payload, tc.issue)
+			}
+		})
+	}
+}
+
+func TestAMessageArtifactIsRefusedUnlessDispatchWouldFileItUnderItsName(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 11, 13, 9, 0, 0, 0, time.UTC)
+	post := func(name, content string) MessagePost {
+		return MessagePost{Body: "dispatch://LEGION-208/artifact/" + name, Artifact: &MessageArtifact{Name: name, Content: content}}
+	}
+	for _, tc := range []struct {
+		name    string
+		payload MessagePost
+		reason  string
+	}{
+		{name: "no name", payload: post("", "the list"), reason: "which is no Dispatch slug"},
+		{name: "an uppercase letter", payload: post("rescue-Pod-9d3f0c7a", "the list"), reason: "which is no Dispatch slug"},
+		{name: "a colon", payload: post("rescue-pod:9d3f0c7a", "the list"), reason: "which is no Dispatch slug"},
+		{name: "an underscore", payload: post("rescue_pod", "the list"), reason: "which is no Dispatch slug"},
+		{name: "two dashes in a row", payload: post("rescue--pod", "the list"), reason: "which is no Dispatch slug"},
+		{name: "a dash at the start", payload: post("-rescue-pod", "the list"), reason: "which is no Dispatch slug"},
+		{name: "a dash at the end", payload: post("rescue-pod-", "the list"), reason: "which is no Dispatch slug"},
+		{name: "a letter outside ASCII", payload: post("rescue-pöd", "the list"), reason: "which is no Dispatch slug"},
+		{name: "empty content", payload: post("rescue-pod", ""), reason: "holds no content"},
+		{name: "blank content", payload: post("rescue-pod", " \n\t\n"), reason: "holds no content"},
+		{name: "content past one document", payload: post("rescue-pod", strings.Repeat("x", MaxMessageArtifactBytes+1)), reason: "more than the 1048576 of one Dispatch document"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := NewOutboxRow("LEGION-208", tc.payload, now); err == nil || !strings.Contains(err.Error(), tc.reason) {
+				t.Fatalf("NewOutboxRow error = %v, want %q", err, tc.reason)
+			}
+			encoded, err := json.Marshal(tc.payload)
+			if err != nil {
+				t.Fatal(err)
+			}
+			row := OutboxRow{ID: 7, Kind: OutboxKindDispatchMessage, Issue: "LEGION-208", Payload: encoded}
+			if _, err := DecodeOutboxPayload(row); err == nil || !strings.Contains(err.Error(), tc.reason) {
+				t.Fatalf("DecodeOutboxPayload error = %v, want %q", err, tc.reason)
+			}
+		})
+	}
+	for _, payload := range []MessagePost{
+		post("rescue-pod-9d3f0c7a-2b41-4a39-9f6b-6c1d0a7e5b22", "the list"),
+		post("r", strings.Repeat("x", MaxMessageArtifactBytes)),
+		{Body: "a message that links no document"},
+	} {
+		if _, err := NewOutboxRow("LEGION-208", payload, now); err != nil {
+			t.Errorf("NewOutboxRow of a message whose artifact Dispatch takes as named = %v, want it queued", err)
+		}
+	}
+}
+
+func TestDecodeOutboxPayloadRefusesInvalidRows(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		row    OutboxRow
+		reason string
+	}{
+		{name: "unknown kind", row: OutboxRow{ID: 31, Kind: "unknown", Payload: json.RawMessage(`{}`)}, reason: "unknown kind"},
+		{name: "invalid JSON", row: OutboxRow{ID: 32, Kind: OutboxKindDispatchStatus, Payload: json.RawMessage(`{`)}, reason: "unexpected EOF"},
+		{name: "unknown field", row: OutboxRow{ID: 33, Kind: OutboxKindDispatchStatus, Payload: json.RawMessage(`{"status":"testing","observedStatus":"todo","surprise":true}`)}, reason: "unknown field"},
+		{name: "kind payload mismatch", row: OutboxRow{ID: 34, Kind: OutboxKindDispatchMessage, Payload: json.RawMessage(`{}`)}, reason: "no body"},
+		{name: "empty status", row: OutboxRow{ID: 35, Kind: OutboxKindDispatchStatus, Payload: json.RawMessage(`{"kind":"ordinary","observedStatus":"todo"}`)}, reason: "empty status"},
+		{name: "a stored status row of no kind", row: OutboxRow{ID: 51, Kind: OutboxKindDispatchStatus, Payload: json.RawMessage(`{"status":"testing","observedStatus":"in_progress"}`)}, reason: `unknown kind ""`},
+		{name: "a stored status row of a kind nobody gave a rule", row: OutboxRow{ID: 52, Kind: OutboxKindDispatchStatus, Payload: json.RawMessage(`{"kind":"escalation","status":"testing","observedStatus":"in_progress"}`)}, reason: `unknown kind "escalation"`},
+		{name: "a stored status row still carrying an old mark", row: OutboxRow{ID: 53, Kind: OutboxKindDispatchStatus, Payload: json.RawMessage(`{"kind":"person-handover","status":"todo","observedStatus":"triage","personHandover":true}`)}, reason: "unknown field"},
+		{name: "unknown notice", row: OutboxRow{ID: 36, Kind: OutboxKindNotice, Payload: json.RawMessage(`{"kind":"unknown"}`)}, reason: "unknown notice kind"},
+		{name: "a retired merged-into-base notice", row: OutboxRow{ID: 75, Kind: OutboxKindNotice, Payload: json.RawMessage(`{"kind":"pr-merged-into-base","role":"architect","reason":"pull request #42 merged into legion/LEGION-208"}`)}, reason: "unknown notice kind"},
+		{name: "a retired stacked carry read", row: OutboxRow{ID: 76, Kind: "stacked_carry_read", Payload: json.RawMessage(`{"repo":"acme/widgets","branch":"legion/LEGION-2","base":"legion/LEGION-1.b","after":"2026-12-01T10:00:00Z","commit":"c0de","number":45,"head":"h45"}`)}, reason: "unknown kind"},
+		{name: "a retired base-merged notice", row: OutboxRow{ID: 78, Kind: OutboxKindNotice, Payload: json.RawMessage(`{"kind":"base-merged","role":"architect","reason":"pull request #42 merged"}`)}, reason: "unknown notice kind"},
+		{name: "a retired sibling pull request close", row: OutboxRow{ID: 79, Kind: "task_pull_requests_close", Payload: json.RawMessage(`{"generation":2,"numbers":[41],"comment":"Merged in #42."}`)}, reason: `unknown kind "task_pull_requests_close"`},
+		{name: "a retired task working copy removal", row: OutboxRow{ID: 80, Kind: "task_copy_remove", Payload: json.RawMessage(`{"task":"b","branch":"legion/LEGION-208.b"}`)}, reason: `unknown kind "task_copy_remove"`},
+		{name: "unknown supervise operation", row: OutboxRow{ID: 37, Kind: OutboxKindSupervise, Payload: json.RawMessage(`{"op":"unknown","tree":"LEGION-208","role":"architect"}`)}, reason: "unknown supervise operation"},
+		{name: "start without tree", row: OutboxRow{ID: 38, Kind: OutboxKindSupervise, Payload: json.RawMessage(`{"op":"start","role":"architect"}`)}, reason: "start requires tree"},
+		{name: "start without role", row: OutboxRow{ID: 39, Kind: OutboxKindSupervise, Payload: json.RawMessage(`{"op":"start","tree":"LEGION-208"}`)}, reason: "start requires role"},
+		{name: "a check wake without a look", row: OutboxRow{ID: 40, Kind: OutboxKindCheckWake, Payload: json.RawMessage(`{"reason":"the tester's own wake"}`)}, reason: "check wake requires the look it was named at"},
+		{name: "a check wake without a reason", row: OutboxRow{ID: 42, Kind: OutboxKindCheckWake, Payload: json.RawMessage(`{"look":1}`)}, reason: "check wake requires the reason it wakes the check"},
+		{name: "a check wake with an unknown field", row: OutboxRow{ID: 43, Kind: OutboxKindCheckWake, Payload: json.RawMessage(`{"look":1,"reason":"the tester's own wake","build":"b00f"}`)}, reason: "unknown field"},
+		{name: "a check bound with a field", row: OutboxRow{ID: 41, Kind: OutboxKindCheckBound, Payload: json.RawMessage(`{"look":1}`)}, reason: "unknown field"},
+		{name: "a retro bound without the run it bounds", row: OutboxRow{ID: 70, Kind: OutboxKindRetroBound, Payload: json.RawMessage(`{}`)}, reason: "retro bound requires the run it bounds"},
+		{name: "a retro bound with an unknown field", row: OutboxRow{ID: 71, Kind: OutboxKindRetroBound, Payload: json.RawMessage(`{"generation":1,"agent":"legion-legion-legion-208-implementer"}`)}, reason: "unknown field"},
+		{name: "a stored retro run on a start of a phase", row: OutboxRow{ID: 72, Kind: OutboxKindSupervise, Payload: json.RawMessage(`{"op":"start","tree":"LEGION-208","role":"implementer","generation":3,"phase":"implementing","task":"Continue.","retroRun":3}`)}, reason: "a supervise retro run names a start"},
+		{name: "a stored retro wake of a worker", row: OutboxRow{ID: 73, Kind: OutboxKindSupervise, Payload: json.RawMessage(`{"op":"start","tree":"LEGION-208","role":"implementer","generation":3,"task":"A finding waits.","wakeKind":"role_message","retroWake":true}`)}, reason: "a supervise retro wake names a start"},
+		{name: "a stored exit wake of a worker", row: OutboxRow{ID: 74, Kind: OutboxKindSupervise, Payload: json.RawMessage(`{"op":"start","tree":"LEGION-208","role":"implementer","generation":3,"task":"Your session ended.","wakeKind":"role_message","exitWake":true}`)}, reason: "a supervise exit wake names a start"},
+		{name: "a first message's mark on a phase start", row: OutboxRow{ID: 74, Kind: OutboxKindSupervise, Payload: json.RawMessage(`{"op":"start","tree":"LEGION-208","role":"reviewer","generation":3,"phase":"reviewing","task":"Review.","wakeKind":"role_message","wakeDetail":"legion-legion-legion-208-reviewer","firstMessage":true}`)}, reason: "marked as a first message's start"},
+		{name: "a role message with no body", row: OutboxRow{ID: 48, Kind: OutboxKindRoleMessage, Payload: json.RawMessage(`{"role":"legion.sjawhar-legion.LEGION-208.architect"}`)}, reason: "role message requires body"},
+		{name: "a hook prompt to an architect", row: OutboxRow{ID: 55, Kind: OutboxKindHookPrompt, Payload: json.RawMessage(`{"hook":"back-to-implementing","role":"architect","from":"reviewing","to":"implementing","count":1,"counts":{"reviewing-implementing":1},"prompt":"Read the thread."}`)}, reason: "never to an architect"},
+		{name: "a hook prompt of a phase that never returns to itself", row: OutboxRow{ID: 56, Kind: OutboxKindHookPrompt, Payload: json.RawMessage(`{"hook":"back-to-implementing","role":"merger","from":"merging","to":"merging","count":1,"counts":{},"prompt":"Read the thread."}`)}, reason: `a hook prompt names the move back that fired it; "merging" to "merging" is no move back`},
+		{name: "a hook prompt with an unknown field", row: OutboxRow{ID: 57, Kind: OutboxKindHookPrompt, Payload: json.RawMessage(`{"hook":"back-to-implementing","role":"implementer","from":"reviewing","to":"implementing","count":1,"counts":{"reviewing-implementing":1},"prompt":"Read the thread.","cap":2}`)}, reason: "unknown field"},
+		{name: "an update ask with no round", row: OutboxRow{ID: 58, Kind: OutboxKindUpdateAsk, Payload: json.RawMessage(`{"role":"tester","pod":"9d3f0c7a","text":"Push your work."}`)}, reason: "names the round it asks for"},
+		{name: "an update ask with an unknown field", row: OutboxRow{ID: 59, Kind: OutboxKindUpdateAsk, Payload: json.RawMessage(`{"role":"tester","round":"pod:9d3f0c7a","pod":"9d3f0c7a","text":"Push your work.","reasons":"image a, now b"}`)}, reason: "unknown field"},
+		{name: "a merge-queue read with no head", row: OutboxRow{ID: 58, Kind: OutboxKindMergeQueueRead, Payload: json.RawMessage(`{"number":42}`)}, reason: "a merge-queue read names the pull request it reads and the head"},
+		{name: "a merge-queue read of no pull request", row: OutboxRow{ID: 59, Kind: OutboxKindMergeQueueRead, Payload: json.RawMessage(`{"number":0,"head":"c0de"}`)}, reason: "a merge-queue read names the pull request it reads and the head"},
+		{name: "a linked pull request's read of no repository", row: OutboxRow{ID: 60, Kind: OutboxKindPullRequestLinkRead, Payload: json.RawMessage(`{"number":7}`)}, reason: "a linked pull request's read names the repository and the number"},
+		{name: "a branch read of no branch", row: OutboxRow{ID: 61, Kind: OutboxKindPullRequestBranchRead, Payload: json.RawMessage(`{"generation":1,"repo":"acme/deploy","number":3955}`)},
+			reason: "a branch read names the generation, the pull request that closed and each branch it reads"},
+		{name: "a branch read with an unknown field", row: OutboxRow{ID: 62, Kind: OutboxKindPullRequestBranchRead,
+			Payload: json.RawMessage(`{"generation":1,"repo":"acme/deploy","number":3955,"branches":["legion/LEGION-1276"],"phase":"reviewing"}`)}, reason: "unknown field"},
+		{name: "a merge-queue removal of no pull request", row: OutboxRow{ID: 60, Kind: OutboxKindMergeQueueRemoval, Payload: json.RawMessage(`{"head":"c0de"}`)}, reason: "a merge-queue removal names the pull request that left the queue and the head"},
+		{name: "a conflict confirm with no head", row: OutboxRow{ID: 62, Kind: OutboxKindConflictConfirm, Payload: json.RawMessage(`{"number":42,"firstReadAt":"2026-09-23T00:59:00Z"}`)}, reason: "a conflict confirm names the pull request it reads again and the head"},
+		{name: "a conflict confirm with no time of the first read", row: OutboxRow{ID: 66, Kind: OutboxKindConflictConfirm, Payload: json.RawMessage(`{"number":42,"head":"c0de"}`)}, reason: "a conflict confirm names when the first read it reads again was made"},
+		{name: "a conflict confirm with an unknown field", row: OutboxRow{ID: 63, Kind: OutboxKindConflictConfirm, Payload: json.RawMessage(`{"number":42,"head":"c0de","firstReadAt":"2026-09-23T00:59:00Z","base":"main"}`)}, reason: "unknown field"},
+		{name: "a retired merge-forward ask", row: OutboxRow{ID: 64, Kind: "merge_forward", Issue: "LEGION-208", Payload: json.RawMessage(`{"role":"implementer","step":"ask","head":"c0de","base":"main","phase":"testing","pullRequest":42,"why":"base-requires-current"}`)}, reason: `unknown kind "merge_forward"`},
+		{name: "a claim release naming an issue", row: OutboxRow{ID: 54, Kind: OutboxKindClaimRelease, Payload: json.RawMessage(`{"issue":"LEGION-208"}`)}, reason: "unknown field"},
+		{name: "a retro's stored reason without its rating", row: OutboxRow{ID: 62, Kind: OutboxKindStepRecord, Payload: json.RawMessage(`{"id":"` + stepRecordID +
+			`","task":"default","step":0,"kind":"retro","role":"implementer","type":"","agent":"legion-leg-leg-1-implementer","generation":1,"rating_reason":"The plan put the tests after the review."}`)},
+			reason: "its reason or neither"},
+		{name: "a retro's stored rating without its reason", row: OutboxRow{ID: 63, Kind: OutboxKindStepRecord, Payload: json.RawMessage(`{"id":"` + stepRecordID +
+			`","task":"default","step":0,"kind":"retro","role":"implementer","type":"","agent":"legion-leg-leg-1-implementer","generation":1,"rating":3}`)},
+			reason: "its reason or neither"},
+		{name: "a pending-basis seed with an unknown field", row: OutboxRow{ID: 60, Kind: OutboxKindPendingBasisSeed, Payload: json.RawMessage(`{"step":"spec","artifactId":"artifact-208","basisArtifactId":"artifact-100","basisVersion":3,"ask":"ask-100","generation":2,"registeredAt":"2026-09-23T01:00:00Z","approver":"user:alice"}`)}, reason: "unknown field"},
+		{name: "a pending-basis seed of no request", row: OutboxRow{ID: 61, Kind: OutboxKindPendingBasisSeed, Payload: json.RawMessage(`{"step":"spec","artifactId":"artifact-208","basisArtifactId":"artifact-100","basisVersion":3,"generation":2,"registeredAt":"2026-09-23T01:00:00Z"}`)}, reason: "a pending-basis seed names"},
+		{name: "a pending-basis seed of no registration", row: OutboxRow{ID: 65, Kind: OutboxKindPendingBasisSeed, Payload: json.RawMessage(`{"step":"spec","artifactId":"artifact-208","basisArtifactId":"artifact-100","basisVersion":3,"ask":"ask-100","generation":2}`)}, reason: "a pending-basis seed names"},
+		{name: "a re-parent seed with an unknown field", row: OutboxRow{ID: 62, Kind: OutboxKindReparentSeed, Payload: json.RawMessage(`{"parent":"LEGION-301","tree":"LEGION-300","ran":"it ran as a tree of its own","told":true}`)}, reason: "unknown field"},
+		{name: "a re-parent seed of no tree", row: OutboxRow{ID: 63, Kind: OutboxKindReparentSeed, Payload: json.RawMessage(`{"parent":"LEGION-301","ran":"it ran as a tree of its own"}`)}, reason: "a re-parent seed names"},
+		{name: "a stored phase-ended row with the retired mergeForward key", row: OutboxRow{ID: 64, Kind: OutboxKindPhaseEnded, Issue: "LEGION-208", Payload: json.RawMessage(`{"role":"tester","from":"testing","to":"awaiting_children","reason":"LEGION-209 is open","mergeForward":{"head":"c0de","base":"main","role":"implementer"}}`)}, reason: `unknown field "mergeForward"`},
+		{name: "a stored start of no look that names a look id", row: OutboxRow{ID: 67, Kind: OutboxKindSupervise, Payload: json.RawMessage(`{"op":"start","tree":"LEGION-208","role":"tester","generation":3,"task":"a wake","lookId":"LOOKID"}`)}, reason: lookIDRefusal},
+		{name: "a stored look's retirement that names no check", row: OutboxRow{ID: 68, Kind: OutboxKindSupervise, Payload: json.RawMessage(`{"op":"retire_look","tree":"LEGION-208","role":"tester","generation":3,"checkLook":2,"reported":true}`)}, reason: retireLookRefusal},
+		{name: "a stored gateway-class row with no target", row: OutboxRow{ID: 74, Kind: OutboxKindGatewayClass, Issue: "LEGION-208", Payload: json.RawMessage(`{}`)}, reason: "requires one target"},
+		{name: "a stored gateway-class row with two targets", row: OutboxRow{ID: 75, Kind: OutboxKindGatewayClass, Issue: "LEGION-208", Payload: json.RawMessage(`{"issue":"LEGION-208","controller":true}`)}, reason: "more than one target"},
+		{name: "a stored gateway-class row with an unknown field", row: OutboxRow{ID: 76, Kind: OutboxKindGatewayClass, Issue: "LEGION-208", Payload: json.RawMessage(`{"issue":"LEGION-208","high":true}`)}, reason: "unknown field"},
+		{name: "a stored gateway-class row with whitespace in its uid", row: OutboxRow{ID: 77, Kind: OutboxKindGatewayClass, Issue: "LEGION-208", Payload: json.RawMessage(`{"issue":"LEGION-208","sandboxUid":" uid-1"}`)}, reason: "whitespace"},
+		{name: "a retired branch preparation", row: OutboxRow{ID: 69, Kind: "task_branch", Issue: "LEGION-208",
+			Payload: json.RawMessage(`{"generation":2,"task":"review","attempt":3}`)}, reason: `unknown kind "task_branch"`},
+		{name: "a release's teardown naming the scope only its line uses", row: OutboxRow{ID: 74, Kind: OutboxKindIssueRelease, Payload: json.RawMessage(`{"tree":"LEGION-208","generation":1,"treeGeneration":1,"podUid":"pod-a","readScope":"unrecorded"}`)}, reason: "names the scope of its workspace read"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := DecodeOutboxPayload(tc.row)
+			if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("row %d", tc.row.ID)) || !strings.Contains(err.Error(), tc.reason) {
+				t.Fatalf("DecodeOutboxPayload error = %v, want row %d and %q", err, tc.row.ID, tc.reason)
+			}
+		})
+	}
+	row := OutboxRow{ID: 67, Kind: OutboxKindClaimRelease, Issue: "LEGION-208", Payload: json.RawMessage(`{"session":"ses-1"}`)}
+	if got, err := DecodeOutboxPayload(row); err != nil || got != (ClaimRelease{Session: "ses-1"}) {
+		t.Fatalf("a claim release naming its session decodes as %#v, %v; want %#v", got, err, ClaimRelease{Session: "ses-1"})
+	}
+}
+
+func TestAQueuedDesignGatesPublishLeavesTheDecisionsStepOut(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		payload string
+		want    []DesignGateDocument
+	}{
+		{
+			name: "beside the remaining steps",
+			payload: `{"issue":"LEGION-208","gates":[{"step":"decisions","artifactId":"artifact-decisions"},` +
+				`{"step":"criteria","artifactId":"artifact-criteria"},{"step":"spec","artifactId":"artifact-208"}]}`,
+			want: []DesignGateDocument{{Step: DesignStepCriteria, ArtifactID: "artifact-criteria"}, {Step: DesignStepSpec, ArtifactID: "artifact-208"}},
+		},
+		{
+			name:    "alone",
+			payload: `{"issue":"LEGION-208","gates":[{"step":"decisions","artifactId":"artifact-decisions"}]}`,
+			want:    []DesignGateDocument{},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			row := OutboxRow{ID: 62, Kind: OutboxKindDesignGatesPublish, Issue: "LEGION-208", Payload: json.RawMessage(tc.payload)}
+			got, err := DecodeOutboxPayload(row)
+			if err != nil {
+				t.Fatalf("DecodeOutboxPayload: %v, want the row decoded with the decisions step left out", err)
+			}
+			publish, ok := got.(DesignGatesPublish)
+			if !ok || publish.Issue != "LEGION-208" || len(publish.Gates) != len(tc.want) ||
+				(len(tc.want) > 0 && !reflect.DeepEqual(publish.Gates, tc.want)) {
+				t.Fatalf("decoded %#v, want the publish of LEGION-208 carrying %#v", got, tc.want)
+			}
+		})
+	}
+}
+
+const checkLookRefusal = "a supervise check look names a start of the implementer or the tester with no phase"
+
+const lookIDRefusal = "names a look id; only the start of a look names one"
+
+const lookReissueRefusal = "marks the new task of an open look and names no look id"
+
+const retireLookRefusal = "a supervise retire_look names the implementer or the tester, the look and the time its check opened, and carries no phase and no task"
+
+const reportedRefusal = "says the look was reported; only a retire_look says it"
+
+func TestAPhaseEndedRowDecodes(t *testing.T) {
+	t.Parallel()
+	const reason = "the admission pass stopped the tester's testing phase, while these Dispatch children of LEGION-208 were open: LEGION-209 (todo)"
+	want := PhaseEnded{Role: claim.RoleTester, From: phase.Testing, To: phase.AwaitingChildren, Reason: reason}
+	row := OutboxRow{ID: 70, Kind: OutboxKindPhaseEnded, Issue: "LEGION-208",
+		Payload: json.RawMessage(`{"role":"tester","from":"testing","to":"awaiting_children","reason":"` + reason + `"}`)}
+	got, err := DecodeOutboxPayload(row)
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("the row decodes as %#v, %v; want %#v", got, err, want)
+	}
+}
+
+func TestAnAgentMessageRowDecodesWithAndWithoutADecision(t *testing.T) {
+	t.Parallel()
+	const text = "user:person@example.com sent you, in the answer to your ask:\nSelected: B"
+	plain := AgentMessage{Role: claim.RoleImplementer, Session: "ses_implementer", Text: text}
+	decided := plain
+	decided.Decision = &AgentMessageDecision{ID: "dispatch:34", Asker: "user:person@example.com", Ref: "dispatch://LEGION-208/ask/a-1",
+		Text: "Selected: B", Answered: true, AskKind: AskQuestion, AskIssue: "LEGION-208"}
+	for _, tc := range []struct {
+		name    string
+		payload string
+		want    AgentMessage
+	}{
+		{name: "a row an earlier daemon queued, which names no decision",
+			payload: `{"role":"implementer","session":"ses_implementer","text":"user:person@example.com sent you, in the answer to your ask:\nSelected: B"}`,
+			want:    plain},
+		{name: "a row that carries a decision",
+			payload: `{"role":"implementer","session":"ses_implementer","text":"user:person@example.com sent you, in the answer to your ask:\nSelected: B",` +
+				`"decision":{"id":"dispatch:34","asker":"user:person@example.com","ref":"dispatch://LEGION-208/ask/a-1","text":"Selected: B",` +
+				`"answered":true,"askKind":"question","askIssue":"LEGION-208"}}`,
+			want: decided},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			row := OutboxRow{ID: 71, Kind: OutboxKindAgentMessage, Issue: "LEGION-208", Payload: json.RawMessage(tc.payload)}
+			got, err := DecodeOutboxPayload(row)
+			if err != nil || !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("the row decodes as %#v, %v; want %#v", got, err, tc.want)
+			}
+		})
+	}
+}
+
+const newsOnlyRefusal = "a supervise start for news alone carries no task and no entry"
+
+func TestAHookPromptStatesTheFactsAndLeavesTheHooksWordsAlone(t *testing.T) {
+	t.Parallel()
+	const prompt = "This is the third time the work came back. Say what the round missed;\n<count> is no placeholder the daemon fills."
+	fired := HookPrompt{Hook: "back-to-implementing", Role: claim.RoleImplementer, From: phase.Reviewing, To: phase.Implementing,
+		Count: 3, Counts: map[string]int{"reviewing-implementing": 3, "testing-implementing": 1, "retro-implementing": 2},
+		PullRequest: "sjawhar/legion#42", Prompt: prompt}
+	want := "Legion hook back-to-implementing on LEGION-208: work went back from reviewing to implementing.\n\n" +
+		prompt + "\n\nMoves back this hook counts: 3." +
+		" Counts by move: testing-implementing=1, reviewing-implementing=3, retro-implementing=2." +
+		" Pull request: sjawhar/legion#42."
+	if got := fired.Message("LEGION-208"); got != want {
+		t.Fatalf("Message of a firing with a pull request =\n%q\nwant\n%q", got, want)
+	}
+
+	noPull := fired
+	noPull.PullRequest = ""
+	want = "Legion hook back-to-implementing on LEGION-208: work went back from reviewing to implementing.\n\n" +
+		prompt + "\n\nMoves back this hook counts: 3." +
+		" Counts by move: testing-implementing=1, reviewing-implementing=3, retro-implementing=2."
+	if got := noPull.Message("LEGION-208"); got != want {
+		t.Fatalf("Message of a firing with no pull request =\n%q\nwant\n%q", got, want)
+	}
+
+	counted := fired
+	counted.Counts = nil
+	counted.PullRequest = ""
+	want = "Legion hook back-to-implementing on LEGION-208: work went back from reviewing to implementing.\n\n" +
+		prompt + "\n\nMoves back this hook counts: 3. Counts by move: none."
+	if got := counted.Message("LEGION-208"); got != want {
+		t.Fatalf("Message of a firing that counts nothing =\n%q\nwant\n%q", got, want)
+	}
+}
+
+func TestAStartTheReleaseBeforeWroteWithTheRelaunchMarkStillDecodes(t *testing.T) {
+	t.Parallel()
+	row := OutboxRow{ID: 42, Kind: OutboxKindSupervise, Issue: "LEGION-208",
+		Payload: json.RawMessage(`{"op":"start","tree":"LEGION-208","role":"implementer","generation":1,"phase":"implementing","relaunch":true}`)}
+	got, err := DecodeOutboxPayload(row)
+	if err != nil {
+		t.Fatalf("decoding the start the previous release wrote = %v, want it accepted: a refused payload retries for ever", err)
+	}
+	want := SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleImplementer, Generation: 1,
+		Phase: phase.Implementing, Relaunch: true}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("payload = %#v, want %#v", got, want)
+	}
+}
+
+func TestAnOwedStartTheReleaseBeforeWroteWithItsAssignmentStillDecodes(t *testing.T) {
+	t.Parallel()
+	const task = "Test the change. Issue: LEGION-208. Phase: testing."
+	row := OutboxRow{ID: 43, Kind: OutboxKindSupervise, Issue: "LEGION-208",
+		Payload: json.RawMessage(`{"op":"start","tree":"LEGION-208","role":"tester","generation":1,"phase":"testing",` +
+			`"assignment":"A1","needsSlot":true,"task":"` + task + `"}`)}
+	got, err := DecodeOutboxPayload(row)
+	if err != nil {
+		t.Fatalf("decoding the start the previous release owed a tester = %v, want it accepted: a refused payload retries for ever and fails the admission pass that reads it", err)
+	}
+	want := SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleTester, Generation: 1,
+		Phase: phase.Testing, Assignment: "A1", NeedsSlot: true, Task: task}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("payload = %#v, want %#v: the row carries the task the upgrade reads as the work of entry 1", got, want)
+	}
+	encoded, err := json.Marshal(SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleTester,
+		Generation: 1, Phase: phase.Testing, Entry: 2, NeedsSlot: true, Task: task})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encoded), "assignment") {
+		t.Fatalf("a start of this release encodes %s, want no assignment field: the entry replaced it", encoded)
+	}
+}
+
+func TestATickNoticeCarriesItsOpenCapabilitiesThroughTheRow(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 9, 23, 1, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name    string
+		payload ControllerNotice
+		field   bool
+	}{
+		{"a tick naming two gaps", ControllerNotice{Kind: TickNotice, OpenCapabilities: []string{"secrets", "resource-limits"}}, true},
+		{"a tick with no gap", ControllerNotice{Kind: TickNotice}, false},
+		{"a slot-free wake", ControllerNotice{Kind: SlotFreeNotice}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			row, err := NewOutboxRow("LEGION", tc.payload, now)
+			if err != nil {
+				t.Fatalf("NewOutboxRow: %v", err)
+			}
+			if got := strings.Contains(string(row.Payload), `"openCapabilities"`); got != tc.field {
+				t.Fatalf("payload %s carries openCapabilities: %t, want %t", row.Payload, got, tc.field)
+			}
+			got, err := DecodeOutboxPayload(row)
+			if err != nil {
+				t.Fatalf("DecodeOutboxPayload: %v", err)
+			}
+			if !reflect.DeepEqual(got, tc.payload) {
+				t.Fatalf("payload = %#v, want %#v", got, tc.payload)
+			}
+		})
+	}
+}
+
+func TestAParkedDecisionKeepsItsDecisionThroughTheRow(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 10, 24, 9, 0, 0, 0, time.UTC)
+	for _, payload := range []OutboxPayload{
+		ControllerNotice{Kind: ParkedDecisionNotice, Decision: DecisionDesignChangesRequested, Root: "LEGION-1", Ref: "dispatch://LEGION-1/spec",
+			Actor: "user:alice", Version: 3, Reason: "name the rollback path"},
+		ControllerNotice{Kind: ParkedDecisionNotice, Decision: DecisionAskReply, Root: "LEGION-1", Ref: "dispatch://LEGION-2/comment/c-1", Actor: "user:alice"},
+		Notice{Kind: "design-approved", Version: 3, Actor: "user:alice", Ref: "dispatch://LEGION-1/spec"},
+	} {
+		row, err := NewOutboxRow("LEGION-1", payload, now)
+		if err != nil {
+			t.Fatalf("NewOutboxRow(%#v): %v", payload, err)
+		}
+		got, err := DecodeOutboxPayload(row)
+		if err != nil || !reflect.DeepEqual(got, payload) {
+			t.Fatalf("decoded %#v, %v; want %#v", got, err, payload)
+		}
+	}
+}
+
+func TestAReviewsMarkAndDocumentTravelOnTheNoticesOfAReview(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 11, 19, 10, 0, 0, 0, time.UTC)
+	review := EventMark{Seq: 8, At: now.Add(-time.Hour)}
+	spec, reason, document := "dispatch://LEGION-1/spec", "name the rollback path", "artifact-1"
+	for _, payload := range []OutboxPayload{
+		Notice{Kind: "design-approved", Version: 3, Actor: "user:alice", Ref: spec, Review: review,
+			Artifact: document},
+		Notice{Kind: "design-changes-requested", Version: 3, Reason: reason, Actor: "user:alice",
+			Ref: spec, Review: review, Artifact: document},
+		Notice{Kind: "basis-changes-requested", Role: claim.RoleArchitect, Version: 3, Reason: reason,
+			Actor: "user:alice", Ref: spec, Review: review, Artifact: document},
+		ControllerNotice{Kind: ParkedDecisionNotice, Decision: DecisionDesignChangesRequested,
+			Root: "LEGION-1", Ref: spec, Actor: "user:alice", Version: 3, Reason: reason,
+			Review: review, Artifact: document},
+		ControllerNotice{Kind: ParkedDecisionNotice, Decision: DecisionDesignApproved,
+			Root: "LEGION-1", Ref: spec, Actor: "user:alice", Version: 3, Review: review,
+			Artifact: document},
+	} {
+		row, err := NewOutboxRow("LEGION-1", payload, now)
+		if err != nil {
+			t.Fatalf("NewOutboxRow(%#v): %v", payload, err)
+		}
+		encoded := string(row.Payload)
+		if !strings.Contains(encoded, `"artifact":"artifact-1"`) ||
+			!strings.Contains(encoded, `"review":`) {
+			t.Fatalf("payload %s, want the review's mark and document in it", row.Payload)
+		}
+		got, err := DecodeOutboxPayload(row)
+		if err != nil || !reflect.DeepEqual(got, payload) {
+			t.Fatalf("decoded %#v, %v; want %#v", got, err, payload)
+		}
+	}
+}
+
+func TestSpecDecisionNamesTheThreeKindsAPersonsSpecDecisionWrites(t *testing.T) {
+	t.Parallel()
+	for kind, want := range map[NoticeKind]DecisionKind{
+		"design-approved":          DecisionDesignApproved,
+		"design-changes-requested": DecisionDesignChangesRequested,
+		"carried-gate-opened":      DecisionCarriedGateOpened,
+		"child-status":             "",
+		"worker-died":              "",
+		ParkedDecisionNotice:       "",
+		"basis-ended":              "",
+		"basis-changes-requested":  "",
+	} {
+		got, ok := SpecDecision(kind)
+		if got != want || ok != (want != "") {
+			t.Errorf("SpecDecision(%q) = %q, %t; want %q, %t", kind, got, ok, want, want != "")
+		}
+	}
+	for actor, want := range map[string]bool{"user:alice": true, "user:": false, "session:s": false, "": false, "agent:user:alice": false} {
+		if got := PersonActor(actor); got != want {
+			t.Errorf("PersonActor(%q) = %t, want %t", actor, got, want)
+		}
+	}
+}
+
+func TestOutboxRejectsRetiredHoldNotices(t *testing.T) {
+	t.Parallel()
+	const issue = "LEGION-208"
+	for _, tc := range []struct {
+		notice Notice
+		live   bool
+	}{
+		{Notice{Kind: "resting-root", Role: claim.RoleArchitect, Version: 3, Ref: "dispatch://LEGION-208/spec", Reason: "another root rests on this approval"}, false},
+		{Notice{Kind: "retro-held", Role: claim.RoleImplementer, Phase: phase.Retro, Reason: "the retro was held"}, false},
+		{Notice{Kind: "basis-ended", Role: claim.RoleArchitect, Version: 3, Ref: "dispatch://LEGION-100/spec", Reason: "the ancestor's approval request ended"}, true},
+	} {
+		t.Run(string(tc.notice.Kind), func(t *testing.T) {
+			raw, err := json.Marshal(tc.notice)
+			if err != nil {
+				t.Fatal(err)
+			}
+			decoded, readErr := DecodeOutboxPayload(OutboxRow{Issue: issue, Kind: OutboxKindNotice, Payload: raw})
+			_, writeErr := NewOutboxRow(issue, tc.notice, time.Now())
+			if tc.live {
+				if readErr != nil || writeErr != nil || !reflect.DeepEqual(decoded, tc.notice) {
+					t.Fatalf("live notice decoded as %#v; read error %v, write error %v", decoded, readErr, writeErr)
+				}
+				return
+			}
+			for _, err := range []error{readErr, writeErr} {
+				if err == nil || !strings.Contains(err.Error(), "unknown notice kind") {
+					t.Errorf("retired notice error = %v, want unknown notice kind", err)
+				}
+			}
+		})
+	}
+}
+
+func TestGatedStepsPublishAtBoot(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 11, 6, 4, 0, 0, 0, time.UTC)
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	boot := func(project string, steps []DesignStep) {
+		t.Helper()
+		inTx(t, st, func(tx pgx.Tx) {
+			must(t, records.EnqueueGatedSteps(ctx, tx, GatedStepsPublish{Project: project, Steps: steps}, now))
+		})
+	}
+	queued := func(project string) (int64, GatedStepsPublish) {
+		t.Helper()
+		var held []OutboxRow
+		inTx(t, st, func(tx pgx.Tx) {
+			var err error
+			held, err = records.DueRows(ctx, tx, project, "", nil, now)
+			must(t, err)
+		})
+		if len(held) != 1 || held[0].Issue != project {
+			t.Fatalf("DueRows of %s = %#v, want the one publish addressed to the project key", project, held)
+		}
+		payload, err := DecodeOutboxPayload(held[0])
+		must(t, err)
+		publish, ok := payload.(GatedStepsPublish)
+		if !ok {
+			t.Fatalf("the row of %s decodes as %#v, want a gated-steps publish", project, payload)
+		}
+		return held[0].ID, publish
+	}
+
+	boot("LEGION", []DesignStep{DesignStepCriteria, DesignStepSpec})
+	first, publish := queued("LEGION")
+	want := GatedStepsPublish{Project: "LEGION", Steps: []DesignStep{DesignStepCriteria, DesignStepSpec}}
+	if !reflect.DeepEqual(publish, want) {
+		t.Fatalf("the publish carries %#v, want %#v, the configured list in the configured order", publish, want)
+	}
+
+	boot("LEGION", []DesignStep{DesignStepCriteria, DesignStepSpec})
+	if id, again := queued("LEGION"); id != first || !reflect.DeepEqual(again, publish) {
+		t.Fatalf("a boot on the unchanged list left row %d carrying %#v, want row %d carrying %#v untouched", id, again, first, publish)
+	}
+
+	boot("LEGION", []DesignStep{DesignStepSpec})
+	changedRow, changed := queued("LEGION")
+	if changedRow != first {
+		t.Fatalf("the boot on the changed list wrote row %d beside %d, want the pending row carrying the new list", changedRow, first)
+	}
+	if want := (GatedStepsPublish{Project: "LEGION", Steps: []DesignStep{DesignStepSpec}}); !reflect.DeepEqual(changed, want) {
+		t.Fatalf("the pending publish carries %#v after the boot on a changed list, want %#v", changed, want)
+	}
+
+	inTx(t, st, func(tx pgx.Tx) {
+		rows, err := records.DueRows(ctx, tx, "INFRA", "", nil, now)
+		must(t, err)
+		if len(rows) != 0 {
+			t.Fatalf("DueRows of INFRA = %#v, want nothing: LEGION's publish is LEGION's daemon's", rows)
+		}
+	})
+
+	var claimed OutboxRow
+	inTx(t, st, func(tx pgx.Tx) {
+		var ok bool
+		var err error
+		claimed, ok, err = records.ClaimRow(ctx, tx, changedRow, now, time.Minute)
+		must(t, err)
+		if !ok {
+			t.Fatal("ClaimRow of the publish claimed nothing")
+		}
+		must(t, records.FinishOutbox(ctx, tx, claimed.ID, claimed.LeaseToken))
+	})
+
+	boot("LEGION", []DesignStep{})
+	ran, published := queued("LEGION")
+	if ran == changedRow {
+		t.Fatalf("the boot after the publish ran reused row %d, want a row of its own", ran)
+	}
+	if want := (GatedStepsPublish{Project: "LEGION", Steps: []DesignStep{}}); !reflect.DeepEqual(published, want) {
+		t.Fatalf("the next boot published %#v, want the empty list of a deployment that gates nothing", published)
+	}
+}
+
+func TestAPostWritesEachPartyAddressSoItMentionsNobody(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ body, want string }{
+		{"Asked dispatch://agent/ses_reviewer.", `Asked dispatch\://agent/ses_reviewer.`},
+		{"(dispatch://agent/ses_reviewer)", `(dispatch\://agent/ses_reviewer)`},
+		{"Asked dispatch://role/legion-legion-legion-1-reviewer", `Asked dispatch\://role/legion-legion-legion-1-reviewer`},
+		{"Asked dispatch://person/alice@example.com", `Asked dispatch\://person/alice@example.com`},
+		{"By dispatch://agent/legion-daemon:LEGION.", `By dispatch\://agent/legion-daemon:LEGION.`},
+		{"See dispatch://agent/ses_reviewer/artifact/notes-md.", "See dispatch://agent/ses_reviewer/artifact/notes-md."},
+		{"(see dispatch://agent/ses_reviewer/artifact/notes-md)", "(see dispatch://agent/ses_reviewer/artifact/notes-md)"},
+		{"See dispatch://LEGION-2/comment/c-1 and dispatch://LEGION-2/spec.", "See dispatch://LEGION-2/comment/c-1 and dispatch://LEGION-2/spec."},
+		{"dispatch://agent/ses_a/artifact/a-md, then dispatch://agent/ses_b", `dispatch://agent/ses_a/artifact/a-md, then dispatch\://agent/ses_b`},
+		{"Ask [the reviewer](dispatch://agent/ses_a)/artifact/x now.", `Ask [the reviewer](dispatch\://agent/ses_a)/artifact/x now.`},
+		{"Sent back at [the reviewer](dispatch://agent/ses_reviewer)dispatch://agent/legion-daemon:LEGION's request.",
+			`Sent back at [the reviewer](dispatch\://agent/ses_reviewer)dispatch\://agent/legion-daemon:LEGION's request.`},
+		{"Sent back at [the reviewer](dispatch://agent/ses_reviewer)dispatch://role/legion-legion-legion-1-tester's request.",
+			`Sent back at [the reviewer](dispatch\://agent/ses_reviewer)dispatch\://role/legion-legion-legion-1-tester's request.`},
+		{"Read [notes](dispatch://agent/ses_a/artifact/notes-md).", "Read [notes](dispatch://agent/ses_a/artifact/notes-md)."},
+		{"Open https://example.test/next?to=dispatch://agent/ses_a now.", "Open https://example.test/next?to=dispatch://agent/ses_a now."},
+		{"`dispatch://agent/ses_a and <b title=\"dispatch://role/r\">", "`dispatch\\://agent/ses_a and <b title=\"dispatch\\://role/r\">"},
+	} {
+		marker := messageSeparator + MessageMarker(7)
+		if got := (MessagePost{Body: tc.body}).Posted(7); got != tc.want+marker {
+			t.Errorf("Posted(%q) = %q, want %q", tc.body, got, tc.want+marker)
+		}
+	}
+}
+
+func TestAPostEscapesThePartiesThatDispatchsTableReads(t *testing.T) {
+	t.Parallel()
+	table, err := os.ReadFile(filepath.Join("..", "..", "..", "envoy", "internal", "dispatch", "text", "testdata", "dispatch-text-references.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rows []struct {
+		Body string   `json:"body"`
+		Refs []string `json:"refs"`
+	}
+	if err := json.Unmarshal(table, &rows); err != nil {
+		t.Fatal(err)
+	}
+	partyRef := regexp.MustCompile(`^dispatch://(?:role/|person/|agent/[^/]+$)`)
+	marker := messageSeparator + MessageMarker(7)
+	for i, row := range rows {
+		posted := strings.TrimSuffix(MessagePost{Body: row.Body}.Posted(7), marker)
+		var parties []string
+		for _, ref := range row.Refs {
+			if partyRef.MatchString(ref) {
+				parties = append(parties, ref)
+			}
+		}
+		escaped := strings.Count(posted, `dispatch\://`) - strings.Count(row.Body, `dispatch\://`)
+		unescaped := strings.ReplaceAll(posted, `dispatch\://`, "dispatch://") == strings.ReplaceAll(row.Body, `dispatch\://`, "dispatch://")
+		if escaped != len(parties) || !unescaped {
+			t.Errorf("row %d: %q is posted as %q, %d escapes; want the %d parties %q escaped and nothing else changed", i, row.Body, posted, escaped, len(parties), parties)
+			continue
+		}
+		for _, party := range parties {
+			if !strings.Contains(posted, `dispatch\://`+strings.TrimPrefix(party, "dispatch://")) {
+				t.Errorf("row %d: %q is posted as %q, which writes %s unescaped", i, row.Body, posted, party)
+			}
+		}
+	}
+}
+
+func TestNoRowsPostMeasuresAboveLongestPost(t *testing.T) {
+	t.Parallel()
+	marker := len(LongestPost(""))
+	const fence = "see log\n\n```\n"
+	for _, tc := range []struct{ name, body, longer string }{
+		{"a body of paragraphs one block short of the bound on blocks",
+			strings.TrimSuffix(strings.Repeat("y\n\n", dispatchbody.ItemBlocks-1), "\n\n"),
+			strings.TrimSuffix(strings.Repeat("y\n\n", dispatchbody.ItemBlocks), "\n\n")},
+		{"a last paragraph on the bound on units, which the marker stands beside",
+			strings.Repeat("y", dispatchbody.BlockUnits),
+			strings.Repeat("y", dispatchbody.BlockUnits+1)},
+		{"an open code fence the marker falls inside, on the bound on units with it",
+			fence + strings.Repeat("y", dispatchbody.BlockUnits-len("```\n")-marker),
+			fence + strings.Repeat("y", dispatchbody.BlockUnits-len("```\n")-marker+1)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if over := dispatchbody.Check(LongestPost(tc.body)); over != nil {
+				t.Fatalf("the longest post of this body = %v, want one Dispatch takes", over)
+			}
+			if dispatchbody.Check(LongestPost(tc.longer)) == nil {
+				t.Fatalf("the longest post of this body one block or one unit longer is taken too, so the body is not on the bound and no post below could measure above it")
+			}
+			for _, id := range []int64{1, 9, 10, 99, 100, 1_000_000, math.MaxInt64 - 1, math.MaxInt64} {
+				if over := dispatchbody.Check((MessagePost{Body: tc.body}).Posted(id)); over != nil {
+					t.Errorf("the post of row %d = %v while the text its caller checked passes, so a body checked here is refused at the post", id, over)
+				}
+			}
+		})
+	}
+}
+
+func TestAnAgentQuestionsTextIsCutAtItsLimitWithANote(t *testing.T) {
+	t.Parallel()
+	const ref = "dispatch://LEGION-208/message/m-1"
+	whole := strings.Repeat("é", AgentQuestionTextLimit)
+	if got := AgentQuestionText(whole, ref); got != whole {
+		t.Fatalf("a question of exactly the limit = %d characters, want it whole", len([]rune(got)))
+	}
+	long := whole + "?!"
+	got := AgentQuestionText(long, ref)
+	want := whole + "\n\n[cut: the question is 2002 characters; the first 2000 are shown, the whole question is at " + ref + "]"
+	if got != want {
+		t.Fatalf("a question over the limit = %q, want its first %d characters and the note", got[len(whole):], AgentQuestionTextLimit)
+	}
+}
+
+func TestAnAgentDecisionsTextIsCutAtTheSameLimitWithANote(t *testing.T) {
+	t.Parallel()
+	const ref = "dispatch://LEGION-208/ask/a-1"
+	whole := strings.Repeat("é", AgentQuestionTextLimit)
+	if got := AgentDecisionText(whole, ref); got != whole {
+		t.Fatalf("a decision of exactly the limit = %d characters, want it whole", len([]rune(got)))
+	}
+	want := whole + "\n\n[cut: the decision is 2001 characters; the first 2000 are shown, the whole decision is at " + ref + "]"
+	if got := AgentDecisionText(whole+"!", ref); got != want {
+		t.Fatalf("a decision over the limit = %q, want its first %d characters and the note", got[len(whole):], AgentQuestionTextLimit)
+	}
+}
+
+func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
+	t.Parallel()
+	answered := time.Date(2026, 11, 8, 9, 0, 0, 0, time.UTC)
+	paced := answered.Add(time.Minute)
+	every := []Notice{
+		{Kind: "phase-finished", Role: claim.RoleTester, Phase: phase.Testing, Summary: "Tests passed", Verdict: "pass"},
+		{Kind: OwnerStepNotice, Role: claim.RoleArchitect, Phase: phase.Accepting, Reason: "Accept LEGION-208.",
+			OwnerStep: &NoticeStep{Task: "default", Kind: "step", Place: 5, Starts: 1}},
+		{Kind: CoreObligationOwnerNotice, Claim: "legion-legion-legion-208-architect",
+			Reason:     "Obligation step LEGION-208/default/2/implementer/1 episode 1 remains open after its work point.",
+			Obligation: &ObligationRef{Kind: "step", Subject: "LEGION-208/default/2/implementer/1", Episode: 1}},
+		{Kind: "worker-died", Role: claim.RoleImplementer, Phase: phase.Implementing, Failure: &NoticeFailure{
+			Cause: "launch_refused", Detail: "the pod did not start",
+			LaunchFailures: FailureBudget{Count: 3, Limit: 3}, Deaths: FailureBudget{Count: 1, Limit: 3},
+			PromptFailures: FailureBudget{Limit: 3}, PromptRetires: FailureBudget{Limit: 2}}},
+		{Kind: "worker-stalled", Role: claim.RoleImplementer,
+			Reason: "the daemon ended the implementer's turn and started a replacement in its place: its agent last stepped at 2026-11-08T08:00:00Z, past the bound this deployment gives the role, and its session was brought back on the replacement the daemon started"},
+		{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning, Reason: string(HoldEscalated)},
+		{Kind: "pr-merged", Role: claim.RoleArchitect, Reason: "pull request #42 merged at c0de"},
+		{Kind: "pr-closed-unmerged", Role: claim.RoleArchitect, Reason: "pull request #42 was closed without a merge"},
+		{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "the record holds no pull request for LEGION-208", Resends: 1},
+		{Kind: "message-refused", Role: claim.RoleArchitect, Reason: "Dispatch refused the message Legion was posting on LEGION-208"},
+		{Kind: "session-lost", Role: claim.RoleImplementer, Phase: phase.Implementing,
+			Reason: "the session store holds no session for this claim, so its agent starts afresh"},
+		{Kind: "session-forgotten", Role: claim.RoleImplementer, Phase: phase.Implementing,
+			Reason: "the pod's launcher could not look this claim's session up by its id, and Oh My Pi did not resume it by that id, so its agent starts afresh"},
+		{Kind: "session-store-fault", Role: claim.RoleImplementer, Phase: phase.Implementing,
+			Reason: "the session store did not answer, so this claim's agent is not started again yet"},
+		{Kind: "design-approved", Version: 3, Actor: "user:alice", Ref: "dispatch://LEGION-208/spec"},
+		{Kind: DesignGateOverdueNotice, Role: claim.RoleArchitect, TreeGeneration: 3,
+			Reason: "the root is slow before its gate: LEGION-208 is still admitted"},
+		{Kind: "design-changes-requested", Version: 3, Actor: "user:alice", Ref: "dispatch://LEGION-208/spec", Reason: "name the rollback path"},
+		{Kind: "carried-gate-opened", Version: 3, Actor: "user:alice", Ref: "dispatch://LEGION-208/spec", Reason: "the gate came with the hand-over"},
+		{Kind: "basis-ended", Role: claim.RoleArchitect, Version: 3, Actor: "user:alice", Ref: "dispatch://LEGION-100/spec",
+			Reason: "a person requested changes on version 3 of LEGION-100's spec, so the spec step of LEGION-208 no longer waits on it"},
+		{Kind: "basis-changes-requested", Role: claim.RoleArchitect, Version: 3, Actor: "user:alice", Ref: "dispatch://LEGION-100/spec",
+			Reason: "name the rollback path"},
+		{Kind: "child-closed", Role: claim.RoleArchitect, Reason: "LEGION-209 is done"},
+		{Kind: "child-status", Role: claim.RoleArchitect, Reason: "LEGION-209 is todo; it runs again under LEGION-208"},
+		{Kind: "children-first", Role: claim.RoleArchitect, Reason: "LEGION-208 starts no phase of its own while LEGION-209 is open under it"},
+		{Kind: "awaiting-children", Role: claim.RoleArchitect, Phase: phase.Testing, Summary: "Tests passed", Verdict: "pass",
+			Reason: "LEGION-208 is in awaiting_children, holding the start of reviewing: the tester completed testing"},
+		{Kind: "child-release-stalled", Role: claim.RoleArchitect, Reason: "LEGION-209 has waited for its release since 2026-11-08T09:00:00Z"},
+		{Kind: "child-not-recorded", Role: claim.RoleArchitect, Reason: "LEGION-209 was not recorded under your tree: the review App is not installed on acme/gadgets; the daemon said so on the issue. Set a repository both Legion Apps are installed on, spelled as GitHub spells it (dispatch issue-update --repo owner/name), then release it again."},
+		{Kind: "catch-up", Role: claim.RoleArchitect, PacedAt: paced, PacedFrom: answered, PacedTurns: 3,
+			PacedDue: paced.Add(-time.Second), PacedPassedBy: 2, PacedLeftAhead: 1, PacedLate: time.Second,
+			Reason: "the tree of LEGION-208 at generation 3 as the daemon records it now; start or resume it as your role says",
+			CatchUp: &CatchUp{Generation: 3, Launch: 2, CatchUpTree: CatchUpTree{
+				Gates: []CatchUpGate{
+					{Step: DesignStepSpec, Gated: true, Artifact: "artifact-208", Version: 3, Approved: 2, Pending: true,
+						Basis: &CatchUpBasis{Issue: "LEGION-100", Artifact: "artifact-100", Version: 2, Ask: "ask-100"}},
+					{Step: DesignStepCriteria, Gated: true, Artifact: "artifact-208-verification", Version: 2, Open: true,
+						Basis: &CatchUpBasis{Issue: "LEGION-100", Artifact: "artifact-100-verification", Version: 4, Approver: "user:alice", ApprovedAt: answered}},
+				},
+				Issues: []CatchUpIssue{{Key: "LEGION-208", Title: "The outbox's notices", Phase: phase.Implementing, Status: "in_progress"}}}}},
+		{Kind: "checks-red", Role: claim.RoleArchitect, Phase: phase.Testing, Reason: "CI is red at head: pytest"},
+		{Kind: "review-stuck", Role: claim.RoleReviewer, Phase: phase.Reviewing, Summary: "alice", Reason: "the review round has not ended",
+			Topic: "notifications.role.legion-LEGION-208-reviewer"},
+		{Kind: "status-reasserted", Role: claim.RoleArchitect, Reason: "session ses_1 set LEGION-208 to todo, and the daemon set it back to in_progress"},
+		{Kind: AgentDecisionNotice, Role: claim.RoleTester, AgentDecision: &AgentDecision{
+			ID: "dispatch:34", Issue: "LEGION-209", Session: "ses_tester", Asker: "user:person",
+			Ref: "dispatch://LEGION-209/ask/a-1", Text: "Selected: B"}},
+		{Kind: ProviderErrorsNotice, Role: claim.RoleImplementer,
+			Reason: "6 turns in a row on claude-opus-4-8 ended in the provider's reasoning_extraction content filter"},
+		{Kind: ClaimWriteRefusedNotice, Role: claim.RoleImplementer,
+			Reason: "The daemon did not keep the new state of the implementer claim of LEGION-208 at generation 3, because the store refused the claim write. " +
+				"The store call was PutClaim. The state in the store is idle, and the refused state was suspended."},
+		{Kind: "task-stopped", Role: claim.RoleReviewer, Phase: phase.Reviewing, StoppedBy: "legion-legion-legion-208-architect",
+			Reason: "task a of LEGION-208 was stopped by its owner, the architect legion-legion-legion-208-architect"},
+		{Kind: "plan-not-taken", Role: claim.RoleArchitect,
+			Reason: "The first step of LEGION-209 took no plan of an earlier owner: version 1 of document 6a1f0c3e-2b7d-4e5a-9c81-3d4f5e6a7b80, given by legion-legion-legion-208-architect. It runs the default steps. To run a plan it did not take, give it again with register_plan as your own."},
+		{Kind: "pr-closed-others-open", Role: claim.RoleArchitect,
+			Reason: "acme/widgets#41 of LEGION-208 was closed without a merge. These pull requests of LEGION-208 are still open: acme/gadgets#7."},
+		{Kind: "pr-holds-close", Role: claim.RoleArchitect,
+			Reason: "acme/gadgets#7 holds the close of LEGION-208: it is open, and LEGION-208 links it. Remove its link, or have it merged."},
+		{Kind: "pr-link-refused", Role: claim.RoleArchitect,
+			Reason: "LEGION-208 links acme/gadgets#7, whose head is in a fork, so it is no pull request of LEGION-208."},
+		{Kind: "next-change-workspace", Role: claim.RoleImplementer, Phase: phase.Implementing,
+			Reason: "The implementer's task of the next change of LEGION-208, written before the change's working copy was started at legion/LEGION-208, waits. Its shim did not start the working copy there. The shim answered: Bookmark legion/LEGION-208 is conflicted."},
+		{Kind: "worker-restarts-stopped", Role: claim.RoleTester, Phase: phase.Testing,
+			Reason: "the tester's session of task a of LEGION-208, the claim legion-legion-legion-208-tester at run 1 of the step at place 3, ended at least 3 times, so the workflow starts it no more. Find what ends it, then escalate (the legion tool's escalate) to ask the controller to retry the claim legion-legion-legion-208-tester (legion claims retry) once that is fixed."},
+		{Kind: "close-waits", Role: claim.RoleArchitect, Reason: "ACME-1 merged and waits for its checks before it closes. Read close-wait.md for the wait."},
+		{Kind: "check-failed", Role: claim.RoleArchitect, Reason: "Check c-done of ACME-1 failed: result result-7 at commit c0de."},
+		{Kind: "check-unknown", Role: claim.RoleArchitect, Reason: "Check c-done of ACME-1 has a pass and a fail at the same commit."},
+		{Kind: "defect-reported", Role: claim.RoleArchitect, Reason: "The merger reported a defect of ACME-1: the retry never stops."},
+		{Kind: "next-change", Role: claim.RoleArchitect, Reason: "ACME-1 starts its next change at generation 4 for check c-done."},
+		{Kind: "close-wait-no-result", Role: claim.RoleArchitect, Reason: "The production check of ACME-1 closed, and check c-done still has no result."},
+		{Kind: "close-wait-standing", Role: claim.RoleArchitect, Reason: "ACME-1 still waits for check c-done, which has no result since 2026-11-08."},
+		{Kind: "checks-unapproved", Role: claim.RoleArchitect, Reason: "The approved Verification document of ACME-1 no longer holds check c-done."},
+		{Kind: WorkspaceKeptNotice, Role: claim.RoleArchitect,
+			Reason: "The daemon did not delete the pod of LEGION-209 (pod pod-uid). No role process runs in this pod, so the pod's launcher read its workspace before the delete."},
+		{Kind: WorkspaceTakenNotice, Role: claim.RoleArchitect,
+			Reason: "The daemon replaced the pod of LEGION-209 (pod pod-uid). The read of the workspace before the replacement found one commit that no branch or tag on origin holds."},
+		{Kind: WorkspaceNoReaderNotice, Role: claim.RoleArchitect,
+			Reason: "The daemon keeps the pod of LEGION-209 (pod pod-uid). No path of the pod can read its workspace, so the idle release cannot show that it holds no work. The daemon does not read this pod again on a timer."},
+		{Kind: HookPromptUndeliveredNotice, Role: claim.RoleArchitect,
+			Reason: "Legion hook back-to-implementing's prompt to the implementer of LEGION-208 was not delivered, because the implementer's claim is failed."},
+		{Kind: VolumeNearFullNotice, Role: claim.RoleArchitect,
+			Reason: "the volume LEGION-208's roles share on pod pod-uid was still above its low mark when the sweep ended",
+			Volume: &VolumeNearFull{PodUID: "pod-uid", Trimmer: "trim-1", Episode: 2, RaisedBy: "rise",
+				UsedBytes: 48 << 30, FreeBytes: 2 << 30, FreedBytes: 1 << 30,
+				StopReason: "nothing left older than the minimum age", RefusedReads: []string{"pid 42"},
+				Sizes: []VolumeSize{{Path: "caches/uv", Bytes: 12 << 30, BytesOverHour: 11 << 30, BytesOverDay: 9 << 30,
+					Refused: "caches/uv/.../locked (depth 2)", Refusals: 3}},
+				SizesAt: answered, SizesPartial: true, SizesMissing: []VolumeMissing{{Path: "workspaces/LEGION-209", Reason: "openat: permission denied"}},
+				Faults: []string{"read the volume: panic: runtime error\nmain.go:1"}}},
+	}
+
+	byKind := make(map[NoticeKind]Notice, len(every))
+	for _, notice := range every {
+		if _, twice := byKind[notice.Kind]; twice {
+			t.Fatalf("the table holds two %s notices, want one of each kind", notice.Kind)
+		}
+		byKind[notice.Kind] = notice
+	}
+	for _, kind := range validNoticeKinds {
+		if _, named := byKind[kind]; !named {
+			t.Errorf("the validation takes a %s notice and the table holds none: add one, or a publish that drops what that kind requires passes here unseen", kind)
+		}
+	}
+	for kind := range byKind {
+		if !validNoticeKind(kind) {
+			t.Errorf("the table holds a %s notice, which is no kind the validation takes", kind)
+		}
+	}
+
+	for _, notice := range every {
+		t.Run(string(notice.Kind), func(t *testing.T) {
+			if _, err := NewOutboxRow("LEGION-208", notice, paced); err != nil {
+				t.Fatalf("the notice the daemon writes is refused before any publish: %v", err)
+			}
+			published, _ := notice.Published(41)
+			copied := published.WithPacingOf(notice)
+			if _, err := NewOutboxRow("LEGION-208", copied, paced); err != nil {
+				t.Fatalf("the re-held copy of a published %s notice is refused, so its architect is never told: %v", notice.Kind, err)
+			}
+
+			wire, err := json.Marshal(published)
+			if err != nil {
+				t.Fatalf("the published %s notice does not marshal, so no listener could carry it: %v", notice.Kind, err)
+			}
+			var back Notice
+			decoder := json.NewDecoder(strings.NewReader(string(wire)))
+			decoder.DisallowUnknownFields()
+			if err := decoder.Decode(&back); err != nil {
+				t.Fatalf("the published %s notice does not read back as a notice, so no re-hold of it can be built: %v", notice.Kind, err)
+			}
+			want := notice.WithPacingOf(Notice{})
+			want.ResendOf, back.ResendOf = 0, 0
+			if !reflect.DeepEqual(back, want) {
+				gotWire, _ := json.Marshal(back)
+				wantWire, _ := json.Marshal(want)
+				t.Fatalf("the published %s notice is %s, want %s: a published notice that is not the notice the daemon wrote means the re-held copy is not the one its architect was owed", notice.Kind, gotWire, wantWire)
+			}
+		})
+	}
+}
+
+func TestACarriedCatchUpIsPublishedWithCarriedTrue(t *testing.T) {
+	t.Parallel()
+	notice := Notice{Kind: "catch-up", Role: claim.RoleArchitect,
+		CatchUp: &CatchUp{Generation: 3, Launch: 1, HandedOver: true, Carried: true,
+			Gates:  []CatchUpGate{{Step: DesignStepSpec, Gated: true, Artifact: "artifact-208", Version: 3, Approved: 3, Open: true}},
+			Issues: []CatchUpIssue{{Key: "LEGION-208", Title: "The outbox's notices", Phase: phase.Implementing, Status: "in_progress"}}}}
+	if _, err := NewOutboxRow("LEGION-208", notice, time.Date(2026, 11, 25, 9, 0, 0, 0, time.UTC)); err != nil {
+		t.Fatalf("the carried catch-up the daemon writes is refused: %v", err)
+	}
+	published, _ := notice.Published(41)
+	wire, err := json.Marshal(published)
+	if err != nil {
+		t.Fatalf("the published catch-up does not marshal: %v", err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(wire, &fields); err != nil {
+		t.Fatalf("read the published notice back: %v", err)
+	}
+	var catchUp map[string]json.RawMessage
+	if err := json.Unmarshal(fields["catch_up"], &catchUp); err != nil {
+		t.Fatalf("the published notice %s holds no catch_up object: %v", wire, err)
+	}
+	if got := string(catchUp["carried"]); got != "true" {
+		t.Errorf("the published catch-up writes carried as %q, want true: %s", got, wire)
+	}
+}
+
+func TestAPhaseEndedMessageIntoAwaitingChildrenGivesTheWaitsOwnWords(t *testing.T) {
+	t.Parallel()
+	const reason = "the admission pass stopped the %s's %s phase, while these Dispatch children of LEGION-208 were open: LEGION-209 (todo), LEGION-210 (backlog)"
+	tested, implemented := fmt.Sprintf(reason, "tester", "testing"), fmt.Sprintf(reason, "implementer", "implementing")
+	for _, tc := range []struct {
+		name  string
+		ended PhaseEnded
+		want  string
+	}{
+		{name: "the plain form to the tester",
+			ended: PhaseEnded{Role: claim.RoleTester, From: phase.Testing, To: phase.AwaitingChildren, Reason: tested},
+			want: "LEGION-208: the daemon ended your testing phase, and the issue is in awaiting_children now: it waits on its open Dispatch children, and no task of yours follows." +
+				" A completion of testing is refused (HANDOFF_NOT_CURRENT_PHASE)." +
+				" Commit and push what you have to the issue's branch, and do no more work on testing." +
+				" The daemon gives the issue its next task once its children are finished." +
+				" Nothing of yours is stopped: your turn, your jobs, your process and your session run on." +
+				" Reason: " + tested + "."},
+		{name: "the plain form to the implementer",
+			ended: PhaseEnded{Role: claim.RoleImplementer, From: phase.Implementing, To: phase.AwaitingChildren, Reason: implemented},
+			want: "LEGION-208: the daemon ended your implementing phase, and the issue is in awaiting_children now: it waits on its open Dispatch children, and no task of yours follows." +
+				" A completion of implementing is refused (HANDOFF_NOT_CURRENT_PHASE)." +
+				" Commit and push what you have to the issue's branch, and do no more work on implementing." +
+				" The daemon gives the issue its next task once its children are finished." +
+				" Nothing of yours is stopped: your turn, your jobs, your process and your session run on." +
+				" Reason: " + implemented + "."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.ended.Message("LEGION-208"); got != tc.want {
+				t.Fatalf("the message = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestAStepRecordPayloadHoldsItsAnswersToTheirRules(t *testing.T) {
+	t.Parallel()
+	ended := time.Date(2026, 11, 24, 6, 0, 0, 0, time.UTC)
+	end := func(setModel *string, answers *[]ModelCalls) StepRecord {
+		model := "anthropic/claude-opus-5"
+		return StepRecord{ID: stepRecordID, Task: "default", Step: 4, Kind: "step", Role: "reviewer", Type: "review",
+			Agent: "legion-leg-leg-1-reviewer", Generation: 1, Model: &model, SetModel: setModel, Answers: answers, EndedAt: &ended}
+	}
+	sixteen := make([]ModelCalls, 0, 17)
+	for i := range 16 {
+		sixteen = append(sixteen, ModelCalls{Model: fmt.Sprintf("anthropic/model-%02d", i), Calls: uint64(i + 1)})
+	}
+	seventeen := append(slices.Clone(sixteen), ModelCalls{Model: "anthropic/model-16", Calls: 1})
+	sixteenJSON, err := json.Marshal(sixteen)
+	must(t, err)
+	for _, tc := range []struct {
+		name     string
+		record   StepRecord
+		setModel string
+		answers  string
+	}{
+		{name: "a step whose answers are not known", record: end(nil, nil), setModel: "<absent>", answers: "<absent>"},
+		{name: "a step with no call", record: end(new("anthropic/claude-opus-5"), &[]ModelCalls{}),
+			setModel: `"anthropic/claude-opus-5"`, answers: `[]`},
+		{name: "a step two models answered", record: end(new("anthropic/claude-opus-5"),
+			&[]ModelCalls{{Model: "anthropic/claude-opus-5", Calls: 41}, {Model: "anthropic/claude-haiku-4-5", Calls: 3}}),
+			setModel: `"anthropic/claude-opus-5"`,
+			answers:  `[{"model":"anthropic/claude-opus-5","calls":41},{"model":"anthropic/claude-haiku-4-5","calls":3}]`},
+		{name: "a step the most models answered", record: end(nil, &sixteen), setModel: "<absent>", answers: string(sixteenJSON)},
+		{name: "a set model of nothing", record: end(new(""), &[]ModelCalls{}), setModel: `""`, answers: `[]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			row, err := NewOutboxRow("LEG-1", tc.record, ended)
+			if err != nil {
+				t.Fatalf("the record was refused: %v", err)
+			}
+			var fields map[string]json.RawMessage
+			must(t, json.Unmarshal(row.Payload, &fields))
+			for name, want := range map[string]string{"set_model": tc.setModel, "answers": tc.answers} {
+				got, written := fields[name]
+				if !written && want != "<absent>" || written && string(got) != want {
+					t.Errorf("the payload writes %s as %s (written: %t), want %s", name, got, written, want)
+				}
+			}
+			decoded, err := DecodeOutboxPayload(OutboxRow{ID: 80, Kind: OutboxKindStepRecord, Payload: row.Payload})
+			if err != nil {
+				t.Fatalf("the stored payload was refused: %v", err)
+			}
+			if got, ok := decoded.(StepRecord); !ok || !reflect.DeepEqual(got, tc.record) {
+				t.Fatalf("the stored payload reads as %+v, want %+v", decoded, tc.record)
+			}
+		})
+	}
+	var noList []ModelCalls
+	for _, tc := range []struct {
+		name       string
+		record     StepRecord
+		reason     string
+		queuedOnly bool
+	}{
+		{name: "17 answers", record: end(nil, &seventeen), reason: "answers hold 17 entries, more than the 16 a step record holds"},
+		{name: "a model with no call", record: end(nil, &[]ModelCalls{{Model: "anthropic/claude-opus-5", Calls: 2}, {Model: "anthropic/x", Calls: 0}}),
+			reason: "answers entry 2 (anthropic/x) has 0 calls"},
+		{name: "a model listed twice", record: end(nil, &[]ModelCalls{{Model: "anthropic/x", Calls: 2}, {Model: "anthropic/x", Calls: 1}}),
+			reason: "answers name anthropic/x twice"},
+		{name: "an answer outside the form", record: end(nil, &[]ModelCalls{{Model: "a b", Calls: 2}}),
+			reason: `answers entry 1 names "a b", which is not an agent's text`},
+		{name: "an empty answer", record: end(nil, &[]ModelCalls{{Model: "", Calls: 2}}),
+			reason: `answers entry 1 names "", which is not an agent's text`},
+		{name: "a set model outside the form", record: end(new("a b"), nil),
+			reason: `set model "a b" is not an agent's text`},
+		{name: "answers that point to no list", record: end(nil, &noList), queuedOnly: true,
+			reason: "answers point to no list: a step with no call states an empty list"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := NewOutboxRow("LEG-1", tc.record, ended); err == nil || !strings.Contains(err.Error(), tc.reason) {
+				t.Fatalf("NewOutboxRow = %v, want a refusal naming %q", err, tc.reason)
+			}
+			if tc.queuedOnly {
+				return
+			}
+			payload, err := json.Marshal(tc.record)
+			must(t, err)
+			if _, err := DecodeOutboxPayload(OutboxRow{ID: 81, Kind: OutboxKindStepRecord, Payload: payload}); err == nil || !strings.Contains(err.Error(), tc.reason) {
+				t.Fatalf("DecodeOutboxPayload of the stored row = %v, want a refusal naming %q", err, tc.reason)
+			}
+		})
+	}
+}
+
+func TestClaimOfReadsNamedClaimOrRolesOwnToken(t *testing.T) {
+	t.Parallel()
+	const (
+		issue = "LEGION-208"
+		keyed = claim.Token("legion-legion-legion-208-implementer-2")
+		own   = claim.Token("legion-legion-legion-208-implementer")
+	)
+	for _, tc := range []struct {
+		name  string
+		claim func() (claim.Token, error)
+		want  claim.Token
+	}{
+		{"supervise named", func() (claim.Token, error) {
+			return SuperviseRequest{Role: claim.RoleImplementer, Claim: keyed}.ClaimOf("legion", issue)
+		}, keyed},
+		{"supervise unnamed", func() (claim.Token, error) {
+			return SuperviseRequest{Role: claim.RoleImplementer}.ClaimOf("legion", issue)
+		}, own},
+		{"update_ask named", func() (claim.Token, error) {
+			return UpdateAsk{Role: claim.RoleImplementer, Claim: keyed}.ClaimOf("legion", issue)
+		}, keyed},
+		{"update_ask unnamed", func() (claim.Token, error) {
+			return UpdateAsk{Role: claim.RoleImplementer}.ClaimOf("legion", issue)
+		}, own},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := tc.claim()
+			if err != nil || got != tc.want {
+				t.Fatalf("ClaimOf = %q, %v; want %q", got, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestNoticeObligationIdentitySurvivesOutboxAndRepublish(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		kind OutboxKind
+		body string
+	}{
+		{"owner", OutboxKindNotice, `{"kind":"phase-finished","obligation":{"kind":"notice","subject":"LEG-1/task","episode":7}}`},
+		{"controller", OutboxKindControllerNotice, `{"kind":"held","reason":"escalated","obligation":{"kind":"notice","subject":"LEG-1/task","episode":7}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			row := OutboxRow{ID: 1, Issue: "LEG-1", Kind: tc.kind, Payload: json.RawMessage(tc.body)}
+			payload, err := DecodeOutboxPayload(row)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var notice Notice
+			switch p := payload.(type) {
+			case Notice:
+				notice = p
+			case ControllerNotice:
+				notice = Notice(p)
+			default:
+				t.Fatalf("decoded %T", payload)
+			}
+			published, _ := notice.Published(row.ID)
+			encoded, err := json.Marshal(published)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got struct {
+				Obligation struct {
+					Kind    string `json:"kind"`
+					Subject string `json:"subject"`
+					Episode int64  `json:"episode"`
+				} `json:"obligation"`
+			}
+			if err := json.Unmarshal(encoded, &got); err != nil {
+				t.Fatal(err)
+			}
+			if got.Obligation.Kind != "notice" || got.Obligation.Subject != "LEG-1/task" || got.Obligation.Episode != 7 {
+				t.Fatalf("published obligation = %+v", got.Obligation)
+			}
+		})
+	}
+}
+
+func TestNoticeRefusesIncompleteObligationIdentity(t *testing.T) {
+	t.Parallel()
+	for _, identity := range []string{
+		`{}`, `{"kind":"notice","subject":"LEG-1/task"}`, `{"kind":"notice","episode":7}`,
+		`{"subject":"LEG-1/task","episode":7}`, `{"kind":"notice","subject":"LEG-1/task","episode":0}`,
+		`{"kind":"notice","subject":"LEG-1/task","episode":-1}`,
+		`{"kind":"notice","subject":"LEG-1/task","episode":7,"unexpected":true}`,
+	} {
+		for _, kind := range []OutboxKind{OutboxKindNotice, OutboxKindControllerNotice} {
+			body := fmt.Sprintf(`{"kind":"held","reason":"escalated","obligation":%s}`, identity)
+			if _, err := DecodeOutboxPayload(OutboxRow{Issue: "LEG-1", Kind: kind, Payload: json.RawMessage(body)}); err == nil {
+				t.Errorf("%s accepted %s", kind, identity)
+			}
+		}
+	}
+}
+
+func TestCoreObligationNoticesKeepTheirExplicitDestination(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		kind OutboxKind
+		body string
+		want bool
+	}{
+		{"owner", OutboxKindNotice, `{"kind":"core-obligation-owner","claim":"legion-legion-legion-208-architect","obligation":{"kind":"notice","subject":"LEGION-209/a","episode":7}}`, true},
+		{"controller", OutboxKindControllerNotice, `{"kind":"core-obligation-controller","obligation":{"kind":"notice","subject":"LEGION-209/a","episode":7}}`, true},
+		{"missing owner", OutboxKindNotice, `{"kind":"core-obligation-owner","obligation":{"kind":"notice","subject":"LEGION-209/a","episode":7}}`, false},
+		{"foreign owner", OutboxKindNotice, `{"kind":"core-obligation-owner","claim":"legion-other-other-208-architect","obligation":{"kind":"notice","subject":"LEGION-209/a","episode":7}}`, false},
+		{"missing identity", OutboxKindNotice, `{"kind":"core-obligation-owner","claim":"legion-legion-legion-208-architect"}`, false},
+		{"controller with owner", OutboxKindControllerNotice, `{"kind":"core-obligation-controller","claim":"legion-legion-legion-208-architect","obligation":{"kind":"notice","subject":"LEGION-209/a","episode":7}}`, false},
+		{"alert", OutboxKindControllerNotice, `{"kind":"core-obligation-alert","reason":"open at its alert point","obligation":{"kind":"step","subject":"LEGION-209/a","episode":7}}`, true},
+		{"alert without its obligation", OutboxKindControllerNotice, `{"kind":"core-obligation-alert","reason":"open at its alert point"}`, false},
+		{"alert with an owner", OutboxKindControllerNotice, `{"kind":"core-obligation-alert","claim":"legion-legion-legion-208-architect","obligation":{"kind":"step","subject":"LEGION-209/a","episode":7}}`, false},
+		{"alert as an architect's notice", OutboxKindNotice, `{"kind":"core-obligation-alert","obligation":{"kind":"step","subject":"LEGION-209/a","episode":7}}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := DecodeOutboxPayload(OutboxRow{Issue: "LEGION-209", Kind: tc.kind, Payload: json.RawMessage(tc.body)})
+			if (err == nil) != tc.want {
+				t.Fatalf("decode = %v, want accepted=%t", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestOwedStartCarriesItsOriginalObligation(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		body string
+		want bool
+	}{
+		{"exact, different from claim generation", `{"op":"start","tree":"LEGION-208","role":"implementer","generation":1,"owedEffect":17,"obligationGeneration":2,"obligation":{"kind":"step","subject":"LEGION-208/a/1/implementer/2","episode":17}}`, true},
+		{"legacy without identity", `{"op":"start","tree":"LEGION-208","role":"implementer","generation":1,"owedEffect":17}`, true},
+		{"different episode", `{"op":"start","tree":"LEGION-208","role":"implementer","generation":1,"owedEffect":17,"obligationGeneration":2,"obligation":{"kind":"step","subject":"LEGION-208/a/1/implementer/2","episode":18}}`, false},
+		{"empty identity", `{"op":"start","tree":"LEGION-208","role":"implementer","generation":1,"owedEffect":17,"obligationGeneration":2,"obligation":{"kind":"step","episode":17}}`, false},
+		{"non-start", `{"op":"suspend","tree":"LEGION-208","role":"implementer","generation":1,"owedEffect":17,"obligationGeneration":2,"obligation":{"kind":"step","subject":"LEGION-208/a/1/implementer/2","episode":17}}`, false},
+		{"identity without original generation", `{"op":"start","tree":"LEGION-208","role":"implementer","generation":1,"owedEffect":17,"obligation":{"kind":"step","subject":"LEGION-208/a/1/implementer/2","episode":17}}`, false},
+		{"generation without identity", `{"op":"start","tree":"LEGION-208","role":"implementer","generation":1,"owedEffect":17,"obligationGeneration":2}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := DecodeOutboxPayload(OutboxRow{Issue: "LEGION-208", Kind: OutboxKindSupervise, Payload: json.RawMessage(tc.body)})
+			if (err == nil) != tc.want {
+				t.Fatalf("decode = %v, want accepted=%t", err, tc.want)
+			}
+		})
+	}
+}

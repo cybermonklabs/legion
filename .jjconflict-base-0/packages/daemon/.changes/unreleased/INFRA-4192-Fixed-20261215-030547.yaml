@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+    A task's branch row that runs again after GitHub merged one of its needs but the answer was
+    lost no longer merges work pushed to that need since. GitHub's merge API takes no idempotency
+    key, so the row now reads the commit each need's branch stands at before its first write, keeps
+    those commits on itself, makes the branch it joins onto at the first need's kept commit, and
+    merges each need at its kept commit. Run again, the row makes and merges the same commits, which
+    GitHub answers with nothing to do. A later start of the task queues a new row, which reads the
+    needs' branches as they stand then, and takes the kept commits off the task's older rows, so an
+    older row that runs after it joins the needs as they stand too and never records the conflicts
+    of an older join over the newer row's.
+time: 2026-12-15T03:05:47Z
+custom:
+    Issue: INFRA-4192

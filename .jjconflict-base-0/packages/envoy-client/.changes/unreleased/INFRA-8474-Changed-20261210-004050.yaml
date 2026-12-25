@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  Failed listener calls retry once after a uniform random wait of 125–250 ms, so sessions
+  that fail together spread their second attempts over that window. EnvoyClientConfig.retryDraw
+  can replace Math.random for deterministic tests. The longest wait, call budget and session
+  live window stay unchanged. The envoy_publish description names both notifications.legion.wake
+  and each project's notifications.legion.<project>.wake among the subjects only the listener
+  may publish.
+time: 2026-12-10T00:40:50Z
+custom:
+  Issue: INFRA-8474

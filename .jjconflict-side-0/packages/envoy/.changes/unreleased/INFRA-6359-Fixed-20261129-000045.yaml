@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  `legacy-subjects-gate.sh` reads an outside listener's /metrics page over 128 KiB from a file.
+  It used to pass the page to jq as one argument. Linux refuses arguments that long, so the
+  gate exited with status 126 without writing a record.
+time: 2026-11-29T00:00:45Z
+custom:
+    Issue: INFRA-6359

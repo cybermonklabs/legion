@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The broker refuses to start on a token-exchange workflow or result entry whose repository name is
+  `.` or `..` (`acme/.`, `acme/..`), naming the entry. GitHub has no repository of either name, so
+  such an entry could match no run. The exchange now reads an entry's repository with
+  `githubname`'s rules for a login and a repository name.
+time: 2026-12-18T01:51:38Z
+custom:
+    Issue: pr10267

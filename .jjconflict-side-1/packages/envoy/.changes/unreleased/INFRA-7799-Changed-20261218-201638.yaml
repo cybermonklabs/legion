@@ -1,0 +1,25 @@
+kind: Changed
+body: |-
+  `internal/lint/testsleep` now reads every Go test file of the repository, whatever module holds
+  it, not the Dispatch server's alone. It is no longer an analyzer of `cmd/code-rules`: it reads
+  each test file by its syntax, whatever its build tags. A sleep that stays is a line of its Bazel
+  package's own `go_sleeps.txt`, beside the package's BUILD file,
+  `<path> <count> <category> <reason>` with the path relative to that directory, and each Bazel
+  package that holds a Go file, in its own directory or in a subdirectory with no BUILD file, or a
+  list, has its own small Bazel test, `:go_sleep_test`, which judges that package's files against
+  its list and reruns only when they change. A change that removes sleeps edits only its own
+  packages' lists: `sleeplist prune -root <checkout>` lowers or deletes their lines.
+  `//packages/envoy/internal/lint/testsleep:testsleep_test` judges every list and the seed against
+  those at the change base (`LEGION_BASE_SHA`), which the repository `@testsleep_base` holds. A
+  sleep inside a function literal passed to `synctest.Test` or `testwait.Bubble` advances the
+  bubble's clock and is no longer counted. The tests refuse each sleep past its file's allowance,
+  each allowance above the file's sleeps or for a file that is gone, and any file or allowance that
+  the lists at the change's base do not hold. The lists follow the structural moves of
+  `tools/moves/registry`, into another package's list too, and a file that git alone renamed is a
+  new file, so a rename of a file that holds a sleep fails until a map records it. Two categories
+  are temporary: `pending` (a sleep whose reason is not yet written) and `convertible` (a sleep
+  whose conversion another issue carries, which its reason names first), each allowed only within
+  the census in `internal/lint/testsleep/seed.txt`.
+time: 2026-12-18T20:16:38Z
+custom:
+    Issue: INFRA-7799

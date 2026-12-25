@@ -1,0 +1,17 @@
+kind: Fixed
+body: |-
+  A KV watcher's end at the listener's shutdown (`kvwatch.Watcher.End`) now also waits, within
+  the drain's deadline, for a read of its bucket's stream that was already counted in flight when
+  the watcher stopped, so no such read reaches the server after the end. It waits for that read
+  after the watcher's consumer deletes, so the read delays none of them. A read still in flight at
+  the deadline is logged at ERROR, and one the connection's loss leaves unanswered at WARN; either
+  way the end logs no `<cache> watcher ended` line.
+
+  `bus.Client.Drain` now runs its drain hooks all at once and waits for every one to return before
+  it drains the connection, where it ran them one after another. A hook that waits, such as a
+  watcher's end on its read of the stream, no longer holds back the other hooks, so the other
+  watchers' consumer deletes still reach the server within the deadline. The hooks run in no
+  order.
+time: 2026-12-10T07:59:46Z
+custom:
+    Issue: watcher-end-stream-read

@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+    Plugin interface version 9, which pi-envoy reads: the interface no longer carries the claims'
+    task values or the task-turn mark, which no plugin took or set. Install this release with the
+    `@sjawhar/pi-envoy` released beside it.
+time: 2026-12-09T18:30:00Z
+custom:
+    Issue: pr8611

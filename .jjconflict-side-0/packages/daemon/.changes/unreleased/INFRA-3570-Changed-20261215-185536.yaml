@@ -1,0 +1,9 @@
+kind: Changed
+body: >-
+  A review kept for a pull request the daemon did not record yet is resolved at that pull request's
+  recording with its author's write access alone: the daemon no longer reads a truncated review's
+  whole body from GitHub, since no Legion footer in a body decides anything now. The daemon's
+  record of the reviews it submits says whose a review is.
+time: 2026-12-15T18:55:36Z
+custom:
+    Issue: INFRA-3570

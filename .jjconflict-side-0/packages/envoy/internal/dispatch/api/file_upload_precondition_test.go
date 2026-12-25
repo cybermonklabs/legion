@@ -1,0 +1,385 @@
+package api
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/metrics"
+)
+
+func fileVersionTokenOf(content []byte) string {
+	sum := sha256.Sum256(content)
+	return "sha256:" + hex.EncodeToString(sum[:])
+}
+
+type uploadedFile struct {
+	name, contentType, word string
+	first, second, third    []byte
+}
+
+var uploadedFiles = []uploadedFile{
+	{"notes.txt", "text/plain", "file", []byte("first\n"), []byte("second\n"), []byte("third\n")},
+	{"diagram.png", "image/png", "picture", []byte("\x89PNG\r\n\x1a\nfirst"), []byte("\x89PNG\r\n\x1a\nsecond"), []byte("\x89PNG\r\n\x1a\nthird")},
+}
+
+type uploadOwner struct {
+	name string
+	path func(issue model.Issue) string
+	hold func(ctx context.Context, tx pgx.Tx, issue model.Issue) error
+}
+
+var uploadOwners = []uploadOwner{
+	{
+		"issue",
+		func(issue model.Issue) string { return "/api/v1/issues/" + issue.Key + "/artifacts" },
+		func(ctx context.Context, tx pgx.Tx, issue model.Issue) error {
+			return store.LockOwner(ctx, tx, store.IssueOwner(issue.Key))
+		},
+	},
+	{
+		"project",
+		func(model.Issue) string { return "/api/v1/projects/TEST/artifacts" },
+		func(ctx context.Context, tx pgx.Tx, _ model.Issue) error {
+			return docs.LockProjectArtifacts(ctx, tx, "TEST")
+		},
+	},
+	{
+		"agent conversation",
+		func(model.Issue) string { return "/api/v1/agents/" + agentSession + "/artifacts" },
+		func(ctx context.Context, tx pgx.Tx, _ model.Issue) error {
+			return lockAgentArtifacts(ctx, tx, agentSession)
+		},
+	},
+}
+
+type fileUpload struct {
+	handler  http.Handler
+	database *store.Store
+	file     uploadedFile
+	owner    uploadOwner
+	issue    model.Issue
+	memory   *filestest.Memory
+}
+
+func (c fileUpload) upload(t *testing.T, content []byte, token string) *httptest.ResponseRecorder {
+	t.Helper()
+	fields := map[string]string{"name": c.file.name}
+	if token != "" {
+		fields["precondition"] = encodeUploadBase(t, map[string]string{"document": token})
+	}
+	return multipartRequest(t, c.handler, c.owner.path(c.issue), fields, c.file.name, c.file.contentType, content, "alice")
+}
+
+func (c fileUpload) create(t *testing.T) (string, string) {
+	t.Helper()
+	created := c.upload(t, c.file.first, "")
+	if created.Code != http.StatusCreated {
+		t.Fatalf("first upload of %s = %d (want 201), body=%s", c.file.name, created.Code, created.Body.String())
+	}
+	artifactID := decodeBody[struct {
+		Artifact model.Artifact `json:"artifact"`
+	}](t, created).Artifact.ID
+	versions := readVersions(t, c.handler, artifactID)
+	if len(versions) != 1 || versions[0].Token == nil || *versions[0].Token != fileVersionTokenOf(c.file.first) {
+		t.Fatalf("the read states versions %+v, want version 1 carrying token %s", versions, fileVersionTokenOf(c.file.first))
+	}
+	return artifactID, *versions[0].Token
+}
+
+func readVersions(t *testing.T, handler http.Handler, artifactID string) []model.Version {
+	t.Helper()
+	read := dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+artifactID, nil, "alice")
+	if read.Code != http.StatusOK {
+		t.Fatalf("read %s: status=%d body=%s", artifactID, read.Code, read.Body.String())
+	}
+	return decodeBody[model.Artifact](t, read).Versions
+}
+
+func forEachFileUpload(t *testing.T, check func(t *testing.T, c fileUpload)) {
+	for _, file := range uploadedFiles {
+		for _, owner := range uploadOwners {
+			for _, withStore := range []bool{false, true} {
+				name := file.name + "/" + owner.name + "/in its row"
+				if withStore {
+					name = file.name + "/" + owner.name + "/in a file store"
+				}
+				t.Run(name, func(t *testing.T) {
+					options := testServerOptions{settle: time.Hour}
+					var memory *filestest.Memory
+					if withStore {
+						memory = filestest.NewMemory()
+						options.files = memory
+					}
+					handler, database, _ := newTestServer(t, options)
+					issue := createArtifactIssue(t, handler)
+					check(t, fileUpload{handler, database, file, owner, issue, memory})
+				})
+			}
+		}
+	}
+}
+
+func takenAndRefused(t *testing.T, answers <-chan *httptest.ResponseRecorder) (*httptest.ResponseRecorder, *httptest.ResponseRecorder) {
+	t.Helper()
+	var taken, refused []*httptest.ResponseRecorder
+	for range 2 {
+		select {
+		case answer := <-answers:
+			switch answer.Code {
+			case http.StatusCreated:
+				taken = append(taken, answer)
+			case http.StatusConflict:
+				refused = append(refused, answer)
+			default:
+				t.Fatalf("an upload answered %d, want 201 or 409: %s", answer.Code, answer.Body.String())
+			}
+		case <-time.After(30 * time.Second):
+			t.Fatal("an upload never answered")
+		}
+	}
+	if len(taken) != 1 || len(refused) != 1 {
+		t.Fatalf("%d uploads were taken and %d refused, want one of each", len(taken), len(refused))
+	}
+	return taken[0], refused[0]
+}
+
+func TestFileUploadNamesTheTokenOfTheVersionItReplaces(t *testing.T) {
+	t.Parallel()
+	forEachFileUpload(t, func(t *testing.T, c fileUpload) {
+		artifactID, firstToken := c.create(t)
+
+		replaced := c.upload(t, c.file.second, firstToken)
+		if replaced.Code != http.StatusCreated {
+			t.Fatalf("upload naming the token of the version that stands = %d (want 201), body=%s", replaced.Code, replaced.Body.String())
+		}
+		second := decodeBody[struct {
+			Version model.Version `json:"version"`
+		}](t, replaced).Version
+		if second.Number != 2 || second.Token == nil || *second.Token != fileVersionTokenOf(c.file.second) {
+			t.Fatalf("the replacing upload answered version %+v, want version 2 carrying token %s", second, fileVersionTokenOf(c.file.second))
+		}
+
+		stale := c.upload(t, c.file.third, firstToken)
+		if stale.Code != http.StatusConflict {
+			t.Fatalf("upload naming the token of a replaced version = %d (want 409), body=%s", stale.Code, stale.Body.String())
+		}
+		conflict := decodeBody[uploadPreconditionConflict](t, stale)
+		if conflict.Code != "PRECONDITION_FAILED" ||
+			conflict.Current.Document != fileVersionTokenOf(c.file.second) ||
+			conflict.Current.Version == nil || *conflict.Current.Version != 2 {
+			t.Fatalf("the refusal = %s, want PRECONDITION_FAILED naming version 2 and its token %s", stale.Body.String(), fileVersionTokenOf(c.file.second))
+		}
+		if len(conflict.Mismatches) != 1 || conflict.Mismatches[0].Scope != "document" ||
+			conflict.Mismatches[0].Expected != firstToken ||
+			conflict.Mismatches[0].Current == nil || *conflict.Mismatches[0].Current != fileVersionTokenOf(c.file.second) {
+			t.Fatalf("the refusal's mismatches = %+v, want the one document mismatch from %s to %s", conflict.Mismatches, firstToken, fileVersionTokenOf(c.file.second))
+		}
+		if !strings.HasPrefix(conflict.Error, c.file.word+" upload precondition failed") ||
+			!strings.Contains(conflict.Error, "read the "+c.file.word+" with `dispatch doc-read`") ||
+			strings.Contains(conflict.Error, "document edit") || strings.Contains(conflict.Error, "read the document") {
+			t.Fatalf("the refusal reads %q, want it to name the %s and its read with dispatch doc-read, and no document", conflict.Error, c.file.word)
+		}
+		if count := uploadedVersionCount(t, c.database, artifactID); count != 2 {
+			t.Fatalf("%s holds %d versions after the refused upload, want 2", c.file.name, count)
+		}
+		if c.memory != nil && c.memory.Len() != 2 {
+			t.Fatalf("the file store holds %d objects after the refused upload, want the two versions' alone", c.memory.Len())
+		}
+	})
+}
+
+func TestTwoFileUploadsNamingOneTokenTakeOne(t *testing.T) {
+	t.Parallel()
+	forEachFileUpload(t, func(t *testing.T, c fileUpload) {
+		artifactID, firstToken := c.create(t)
+		ctx := context.Background()
+		holder, err := c.database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin the holder: %v", err)
+		}
+		defer func() { _ = holder.Rollback(ctx) }()
+		if err := c.owner.hold(ctx, holder, c.issue); err != nil {
+			t.Fatalf("hold the %s's upload lock: %v", c.owner.name, err)
+		}
+		answers := make(chan *httptest.ResponseRecorder, 2)
+		for _, content := range [][]byte{c.file.second, c.file.third} {
+			go func() { answers <- c.upload(t, content, firstToken) }()
+		}
+		storetest.WaitForLockWaiters(t, holder, 2)
+		if err := holder.Rollback(ctx); err != nil {
+			t.Fatalf("release the lock: %v", err)
+		}
+		taken, refused := takenAndRefused(t, answers)
+		won := decodeBody[struct {
+			Version model.Version `json:"version"`
+		}](t, taken).Version
+		conflict := decodeBody[uploadPreconditionConflict](t, refused)
+		if won.Number != 2 || won.Token == nil || conflict.Code != "PRECONDITION_FAILED" ||
+			conflict.Current.Document != *won.Token || conflict.Current.Version == nil || *conflict.Current.Version != 2 {
+			t.Fatalf("taken %+v and refused %s, want version 2 taken and the other refused naming it", won, refused.Body.String())
+		}
+		if count := uploadedVersionCount(t, c.database, artifactID); count != 2 {
+			t.Fatalf("%s holds %d versions, want 2", c.file.name, count)
+		}
+	})
+}
+
+func TestFirstFileUploadNamingABaseIsRefused(t *testing.T) {
+	t.Parallel()
+	forEachFileUpload(t, func(t *testing.T, c fileUpload) {
+		refused := c.upload(t, c.file.first, fileVersionTokenOf(c.file.first))
+		if refused.Code != http.StatusConflict {
+			t.Fatalf("a first upload naming a base = %d (want 409), body=%s", refused.Code, refused.Body.String())
+		}
+		conflict := decodeBody[uploadPreconditionConflict](t, refused)
+		if conflict.Code != "PRECONDITION_FAILED" || !strings.Contains(conflict.Error, "has no token for an upload to name: send it again naming no token") {
+			t.Fatalf("the refusal = %s, want PRECONDITION_FAILED asking for the upload again naming no token", refused.Body.String())
+		}
+		var artifacts int
+		if err := c.database.Pool.QueryRow(context.Background(),
+			`select count(*) from artifacts where name = $1`, c.file.name).Scan(&artifacts); err != nil {
+			t.Fatalf("count the artifacts named %s: %v", c.file.name, err)
+		}
+		if artifacts != 0 {
+			t.Fatalf("%d artifacts are named %s after the refused first upload, want none", artifacts, c.file.name)
+		}
+		if c.memory != nil && c.memory.Len() != 0 {
+			t.Fatalf("the file store holds %d objects after the refused first upload, want none", c.memory.Len())
+		}
+	})
+}
+
+func TestAFileVersionStoredWithNoHashCarriesNoToken(t *testing.T) {
+	t.Parallel()
+	forEachFileUpload(t, func(t *testing.T, c fileUpload) {
+		artifactID, token := c.create(t)
+		if _, err := c.database.Pool.Exec(context.Background(),
+			`update artifact_versions set sha256 = null where artifact_id = $1`, artifactID); err != nil {
+			t.Fatalf("clear the version's hash: %v", err)
+		}
+		if versions := readVersions(t, c.handler, artifactID); len(versions) != 1 || versions[0].Token != nil {
+			t.Fatalf("the read states versions %+v, want version 1 carrying no token", versions)
+		}
+		refused := c.upload(t, c.file.second, token)
+		if refused.Code != http.StatusConflict ||
+			!strings.Contains(refused.Body.String(), "has no token for an upload to name: send it again naming no token") {
+			t.Fatalf("an upload naming a token for a version with no hash = %d %s, want 409 asking for none", refused.Code, refused.Body.String())
+		}
+		if count := uploadedVersionCount(t, c.database, artifactID); count != 1 {
+			t.Fatalf("%s holds %d versions after the refused upload, want 1", c.file.name, count)
+		}
+		if taken := c.upload(t, c.file.second, ""); taken.Code != http.StatusCreated {
+			t.Fatalf("an upload naming no token = %d (want 201), body=%s", taken.Code, taken.Body.String())
+		}
+	})
+}
+
+func TestADocumentVersionCarriesNoFileToken(t *testing.T) {
+	t.Parallel()
+	handler, database := uploadBaseHandler(t)
+	issue := createArtifactIssue(t, handler)
+	artifactID := seedUploadedDocument(t, handler, issue.Key, "notes.md", "# Notes\n\nbefore\n")
+	before := readDocumentPrecondition(t, handler, artifactID)
+	if _, err := database.Pool.Exec(context.Background(),
+		`update artifact_versions set sha256 = $2 where artifact_id = $1`, artifactID, strings.Repeat("a", 64)); err != nil {
+		t.Fatalf("give the document's version row a hash: %v", err)
+	}
+	for _, version := range readVersions(t, handler, artifactID) {
+		if version.Token != nil {
+			t.Fatalf("the document's version %d states token %s, want none", version.Number, *version.Token)
+		}
+	}
+	if after := readDocumentPrecondition(t, handler, artifactID); after.Token != before.Token {
+		t.Fatalf("the document's token moved from %s to %s, want it unchanged", before.Token, after.Token)
+	}
+}
+
+func TestReferenceReadsStateAFileVersionsToken(t *testing.T) {
+	t.Parallel()
+	handler, _ := uploadBaseHandler(t)
+	issue := createArtifactIssue(t, handler)
+	file := uploadedFiles[0]
+	c := fileUpload{handler: handler, file: file, owner: uploadOwners[0], issue: issue}
+	_, token := c.create(t)
+	created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]string{
+		"project": "TEST", "title": "Citing issue",
+	}, "alice")
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create the citing issue: status=%d body=%s", created.Code, created.Body.String())
+	}
+	citingIssue := decodeBody[model.Issue](t, created)
+	citing := seedUploadedDocument(t, handler, citingIssue.Key, "cites.md", "# Cites\n\nSee dispatch://"+issue.Key+"/artifact/notes-txt for the notes.\n")
+
+	for _, route := range []string{
+		"/api/v1/artifacts/" + citing + "/references",
+		"/api/v1/issues/" + citingIssue.Key + "/references",
+	} {
+		read := dispatchRequest(t, handler, http.MethodGet, route, nil, "alice")
+		if read.Code != http.StatusOK {
+			t.Fatalf("GET %s: status=%d body=%s", route, read.Code, read.Body.String())
+		}
+		if !strings.Contains(read.Body.String(), `"sha256":"`+strings.TrimPrefix(token, "sha256:")+`"`) {
+			t.Fatalf("GET %s does not list %s's version: %s", route, file.name, read.Body.String())
+		}
+		if !strings.Contains(read.Body.String(), `"token":"`+token+`"`) {
+			t.Fatalf("GET %s lists %s's version with no token %s: %s", route, file.name, token, read.Body.String())
+		}
+	}
+}
+
+func TestFileUploadNamingABlocksBaseIsRefused(t *testing.T) {
+	t.Parallel()
+	handler, _ := uploadBaseHandler(t)
+	issue := createArtifactIssue(t, handler)
+	file := uploadedFiles[0]
+	path := "/api/v1/issues/" + issue.Key + "/artifacts"
+	if created := multipartRequest(t, handler, path, map[string]string{"name": file.name}, file.name, file.contentType, file.first, "alice"); created.Code != http.StatusCreated {
+		t.Fatalf("first upload of %s = %d (want 201), body=%s", file.name, created.Code, created.Body.String())
+	}
+
+	refused := multipartRequest(t, handler, path,
+		map[string]string{"name": file.name, "precondition": `{"blocks":[{"id":"b1","token":"sha256:` + strings.Repeat("a", 64) + `"}]}`},
+		file.name, file.contentType, file.second, "alice")
+	if refused.Code != http.StatusBadRequest {
+		t.Fatalf("a file upload naming a blocks base = %d (want 400), body=%s", refused.Code, refused.Body.String())
+	}
+	if code := decodeBody[uploadPreconditionConflict](t, refused).Code; code != "INVALID_PRECONDITION" {
+		t.Fatalf("the refusal's code = %q, want INVALID_PRECONDITION: %s", code, refused.Body.String())
+	}
+}
+
+func TestFileReplacementWithNoTokenIsTakenCountedAndLogged(t *testing.T) {
+	t.Parallel()
+	registry := metrics.New()
+	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour, metrics: registry})
+	issue := createArtifactIssue(t, handler)
+	c := fileUpload{handler: handler, database: database, file: uploadedFiles[0], owner: uploadOwners[0], issue: issue}
+	_, token := c.create(t)
+	if sample := counterSampleLine(t, registry, unguardedFileReplacementsMetric); sample != "" {
+		t.Fatalf("after a first upload the counter reads %q, want no replacement counted", sample)
+	}
+	if guarded := c.upload(t, c.file.second, token); guarded.Code != http.StatusCreated {
+		t.Fatalf("the replacement naming the standing token = %d (want 201), body=%s", guarded.Code, guarded.Body.String())
+	}
+	if unguarded := c.upload(t, c.file.third, ""); unguarded.Code != http.StatusCreated {
+		t.Fatalf("the replacement naming no token = %d (want 201), body=%s", unguarded.Code, unguarded.Body.String())
+	}
+	if sample, want := counterSampleLine(t, registry, unguardedFileReplacementsMetric), unguardedFileReplacementsMetric+" 1"; sample != want {
+		t.Fatalf("the file counter reads %q, want %q: the one replacement naming no token", sample, want)
+	}
+	if sample, want := counterSampleLine(t, registry, unguardedReplacementsMetric), unguardedReplacementsMetric+" 0"; sample != want {
+		t.Fatalf("the documents' counter reads %q, want %q: no document replacement counted", sample, want)
+	}
+}

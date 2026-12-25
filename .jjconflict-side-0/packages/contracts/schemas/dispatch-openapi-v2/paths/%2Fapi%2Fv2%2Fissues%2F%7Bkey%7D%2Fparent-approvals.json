@@ -1,0 +1,146 @@
+{
+  "post": {
+    "description": "Use this route to approve a child's spec or test plan as the architect of its parent issue. Use it only when both issues belong to the same project. You can approve requirements that only divide work already approved for the parent. You can approve a test plan that keeps the child's last approved checks at least as strong. The test plan can add new checks. A person must approve work outside the parent's approved scope, removal of approved child work, or a weaker check. A person must also approve additions, edits, or removals of term definitions in the child's spec or Verification.\n\nUse the child issue's key in the path. Use spec_version for the current spec version you reviewed. Use verification_version for the current version of the child's test plan, called Verification in Dispatch. Give either version or both.\n\nUse divides to pair each requirement added or changed since the child's last approved spec with the approved parent requirement it helps deliver. If the child has no approved spec, include every requirement. Use carries to pair each check you reuse from the parent with the link to its approved source. Use the child block ID as the key in each map and the link to the parent block as the value. A new check needs no map entry. If you give a map, also give the version of the document it describes.\n\nWhen Dispatch accepts your approval, it returns the approved versions. If a requested document is missing, unreadable, or at a different version, Dispatch approves neither document. Dispatch explains that problem unless the other document needs a person's approval. If a person must approve one of the versions you give, Dispatch records no new approval for either document. Dispatch reports the document, its version, and why it needs a person's approval. A person must decide if Dispatch cannot tell whether an edited check is still as strong. If a person requests changes, Dispatch blocks parent approval until a person approves the document. A parent approval leaves any open request for a person's approval unchanged. Use dispatch request-approval on the child issue to ask the person to approve that version. You can request a person's approval even after the parent approves.",
+    "operationId": "postApiV2IssuesByKeyParentApprovals",
+    "parameters": [
+      {
+        "name": "key",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "session",
+        "in": "query",
+        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+        "schema": {
+          "type": "string"
+        }
+      }
+    ],
+    "requestBody": {
+      "content": {
+        "application/json": {
+          "schema": {
+            "$ref": "#/components/schemas/ParentApprovalInput"
+          }
+        }
+      },
+      "required": true
+    },
+    "responses": {
+      "default": {
+        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorBody"
+            }
+          }
+        }
+      },
+      "200": {
+        "description": "OK",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ParentApprovalResponse"
+            }
+          }
+        }
+      },
+      "201": {
+        "description": "Created",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ParentApprovalResponse"
+            }
+          }
+        }
+      },
+      "400": {
+        "description": "Bad Request",
+        "content": {
+          "application/json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                },
+                {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "409": {
+        "description": "Conflict",
+        "content": {
+          "application/json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/SpecFormError"
+                },
+                {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    "x-auth": "any",
+    "x-refusal-codes": {
+      "ANSWER_NOT_KEPT": "*",
+      "APPROVE_ONLY_TOKEN": 403,
+      "BROKER_TOKEN_KEY_MISMATCH": 401,
+      "BROKER_TOKEN_NOT_ACTIVE": 401,
+      "BROKER_TOKEN_NOT_A_SESSION": 401,
+      "BROKER_TOKEN_PROOF_INVALID": 401,
+      "BROKER_TOKEN_RATE_LIMITED": 429,
+      "BROKER_UNAVAILABLE": 503,
+      "DELEGATION_ONLY_TOKEN": 403,
+      "GOING_REQUEST_NOT_FOUND": 404,
+      "IDENTITY_ERROR": 500,
+      "INTERNAL": 500,
+      "INVALID_JSON": 400,
+      "INVALID_QUERY": 400,
+      "INVALID_UTF8": 400,
+      "ISSUE_CLOSED": 409,
+      "ISSUE_NOT_FOUND": 404,
+      "JSON_CONTENT_TYPE": 415,
+      "KEY_COMMITTED": 409,
+      "KEY_INVALID": 400,
+      "KEY_IN_FLIGHT": 409,
+      "KEY_REUSED": 422,
+      "LOGIN_CHANGED": 409,
+      "NO_IDENTITY": 401,
+      "NUL_CHARACTER": 400,
+      "OIDC_ISSUER_UNAVAILABLE": 503,
+      "OIDC_TOKEN_INVALID": 401,
+      "PARENT_APPROVAL_NEEDS_PERSON": 409,
+      "PARENT_APPROVER_REQUIRED": 403,
+      "PROJECT_SCOPE": 403,
+      "PROOF_STORE_UNAVAILABLE": 503,
+      "QUERY_KEY_UNKNOWN": 400,
+      "READ_ONLY_TOKEN": 403,
+      "REQUEST_BODY_UNREADABLE": 400,
+      "REQUEST_TOO_LARGE": 413,
+      "RESULTS_ONLY_TOKEN": 403,
+      "SIGNIN_UNAVAILABLE": 503,
+      "SIGN_IN_REQUIRED": 403,
+      "SPEC_FORM": 409,
+      "TOKEN_EXPIRED": 401,
+      "TOKEN_REVOKED": 401,
+      "UNAUTHORIZED": 401
+    },
+    "x-write-scope": "project"
+  }
+}

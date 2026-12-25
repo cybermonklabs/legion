@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  `POST /api/v1/issues/{key}/results/dry-run` and `POST /api/v2/issues/{key}/results/dry-run` now
+  refuse a pass of a `before_merge` check whose `negative_control` is absent, empty or whitespace
+  alone with `400 NEGATIVE_CONTROL_REQUIRED`, the code and message the record now answers, so
+  `dispatch result --dry-run` refuses such a pass as the record does rather than printing its
+  pull-request body line. The record judges the field again under its locks, after the closed-issue
+  refusal, so a closed issue still answers `409 ISSUE_CLOSED` first and a check whose `when` moved
+  before the locks is judged under them.
+time: 2026-11-29T19:00:00Z
+custom:
+    Issue: INFRA-1253

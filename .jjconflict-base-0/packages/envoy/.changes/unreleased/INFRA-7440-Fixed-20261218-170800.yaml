@@ -1,0 +1,18 @@
+kind: Fixed
+body: |-
+  The decisions step's restore of answered asks writes each restored block with the type of the
+  block it moves, or that the decisions document's block index holds for a block an agent dropped
+  from its room before the room settled, where the installed block manifest makes a type other
+  than `ask` wait on a person. It wrote every such block as an `ask` block, which that manifest
+  does not make wait, so the spec's next settlement collected no block of the question and
+  retracted it. A block rebuilt from its question's row alone, with no block or index entry to
+  take a type from, is an `ask` block while `ask` waits; where it does not, that issue's restore
+  is rolled back, and its error says that the block's type is unresolved.
+  Under such a manifest the reviewer's model call on a text that a decision block holds now reads
+  the part of its document around that block, of whichever type waits, where it read the
+  document's start because it looked for an `ask` block alone. The load test's replay reads the
+  ids of question blocks as the server's parser reads them, and compares served texts without the
+  server attributes of each such block's own type.
+time: 2026-12-18T17:08:00Z
+custom:
+    Issue: INFRA-7440

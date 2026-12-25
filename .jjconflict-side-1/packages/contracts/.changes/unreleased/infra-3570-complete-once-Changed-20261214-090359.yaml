@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  `LegionHandoffCompleteRequest` carries `report`, a handoff report of one JSON object within
+  `DISPATCH_HANDOFF_BODY_MAX` bytes (`legionHandoffReportRules`), in place of `handoffId` and
+  `handoffVersion`. `LegionReviewSubmitRequest` and `LegionReviewSubmitResponse` describe
+  `POST /legion/v1/reviews/submit`; the issue view gains `submittedReviews` and the waiting line
+  `waitingOn`. `isJsonObjectText` is exported.
+time: 2026-12-14T09:03:59Z
+custom:
+    Issue: INFRA-3570

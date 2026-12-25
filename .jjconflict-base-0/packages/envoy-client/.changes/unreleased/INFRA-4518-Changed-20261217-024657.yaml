@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  `keepNatsCredential` and a broker credential's refusal count no longer read
+  `AUTHENTICATION_EXPIRED` as a refusal of the live token in hand. The hub's auth service now
+  answers a session's user with ten minutes at most, so the hub closes a session's connection with
+  that code every ten minutes while the token is still live; the keeper neither warns of that
+  close nor drops the token, and nats.js reconnects. A CONNECT the hub refuses
+  (`AUTHORIZATION_VIOLATION`) is warned of and counted toward a drop as before.
+time: 2026-12-17T02:46:57Z
+custom:
+  Issue: INFRA-4518

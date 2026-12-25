@@ -113,10 +113,14 @@ func firstSourceEnvelope(t *testing.T, number int, action string, pull firstSour
 	})
 }
 
-func firstSourceCommitsJSON(pull firstSourcePull) []any {
+func firstSourceCommitsJSON(number int, pull firstSourcePull) []any {
 	commits := []any{}
-	for _, message := range pull.commits {
-		commits = append(commits, map[string]any{"commit": map[string]any{
+	for i, message := range pull.commits {
+		sha := fmt.Sprintf("%040x", i+1)
+		if i == len(pull.commits)-1 {
+			sha = firstSourceHead(number)
+		}
+		commits = append(commits, map[string]any{"sha": sha, "commit": map[string]any{
 			"message": message, "author": map[string]any{"date": firstSourceUpdated},
 		}})
 	}
@@ -140,7 +144,7 @@ func serveFirstSourcePullWith(t *testing.T, fake *fakeGitHub, number int, pull *
 		if beforeCommits != nil && beforeCommits(w) {
 			return
 		}
-		mustEncode(t, w, firstSourceCommitsJSON(*pull))
+		mustEncode(t, w, firstSourceCommitsJSON(number, *pull))
 	})
 	return &commitReads
 }
@@ -223,7 +227,7 @@ func attributeEachWay(t *testing.T, ctx context.Context, pool *store.Pool, numbe
 
 func headSetHolds(t *testing.T, ctx context.Context, pool *store.Pool, issue string, number int) bool {
 	t.Helper()
-	heads, err := NewAttributor().HeadsAttributedTo(ctx, pool, issue, HeadAnswers{})
+	heads, err := NewAttributor().HeadsAttributedTo(ctx, pool, issue, HeadAnswers{}, nil)
 	if err != nil {
 		t.Fatalf("HeadsAttributedTo(%s): %v", issue, err)
 	}

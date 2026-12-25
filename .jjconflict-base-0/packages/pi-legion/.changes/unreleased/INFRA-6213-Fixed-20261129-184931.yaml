@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+    The `github` capability row runs its gh viewer query from `/`, a directory that is no git
+    repository, and no longer from the workspace. So a fork checkout, whose remotes name two owners,
+    no longer reads as a credential failure: the query names no repository, so the `legion gh`
+    wrapper took its owners from the working directory's remotes there and refused it.
+time: 2026-11-29T18:49:31Z
+custom:
+    Issue: INFRA-6213

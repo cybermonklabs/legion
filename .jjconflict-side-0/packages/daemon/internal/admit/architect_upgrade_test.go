@@ -1,0 +1,709 @@
+package admit
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/projection"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/reviewround"
+	"github.com/sjawhar/legion/daemon/internal/store/migrations"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
+)
+
+const (
+	architectUpgradeVersion    = 20261113182000
+	architectUpgradeGeneration = 1
+)
+
+var upgradeMarks = []record.ArchitectStallArm{record.ArchitectSlowBeforeGate, record.ArchitectTookNothing}
+
+func applyArchitectUpgrade(t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
+	ctx := context.Background()
+	if _, err := pool.Exec(ctx, headerWayBack(t, noRoundCountVersion), pgx.QueryExecModeSimpleProtocol); err != nil {
+		t.Fatalf("add back the round columns migration %d drops: %v", noRoundCountVersion, err)
+	}
+	if _, err := pool.Exec(ctx, phaseStepKeyWayBack(t), pgx.QueryExecModeSimpleProtocol); err != nil {
+		t.Fatalf("write the key phases has below migration %d: %v", phaseStepKeyVersion, err)
+	}
+	if _, err := pool.Exec(ctx, embeddedMigration(t, architectUpgradeVersion)); err != nil {
+		t.Fatalf("run the fill of migration %d: %v", architectUpgradeVersion, err)
+	}
+	st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
+	if err != nil {
+		t.Fatalf("open the record store: %v", err)
+	}
+	defer st.Close()
+	if applied, err := st.Migrate(ctx); err != nil || applied != 2 {
+		t.Fatalf("migrate the key by step and the round counts' drop again after the fill: applied %d, %v; want migrations %d and %d alone",
+			applied, err, phaseStepKeyVersion, noRoundCountVersion)
+	}
+}
+
+const phaseStepKeyVersion = 20261203085337
+
+const noRoundCountVersion = 20261217084908
+
+func phaseStepKeyWayBack(t *testing.T) string {
+	t.Helper()
+	block, err := migrations.WayBack(phaseStepKeyVersion)
+	if err != nil {
+		t.Fatalf("read the way back of migration %d: %v", phaseStepKeyVersion, err)
+	}
+	return block
+}
+
+func upgradedRoot(key string, state supervise.ClaimState) architectWakeFixture {
+	f := architectWakeRoot(key)
+	f.generation = architectUpgradeGeneration
+	f.state = state
+	f.entry, f.given, f.task = 0, 0, false
+	return f
+}
+
+func sweepAt(t *testing.T, pool *pgxpool.Pool, admission *Admission, eventID string, at time.Time) {
+	t.Helper()
+	admission.now = func() time.Time { return at }
+	applySweep(t, pool, admission, eventID)
+}
+
+func storedClaims(t *testing.T, pool *pgxpool.Pool) []supervise.Claim {
+	t.Helper()
+	ctx := context.Background()
+	st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
+	if err != nil {
+		t.Fatalf("open the record store: %v", err)
+	}
+	defer st.Close()
+	project, err := claim.ProjectToken(testProject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	claims, err := testpg.ClaimSnapshot(ctx, st, project)
+	if err != nil {
+		t.Fatalf("read the claims: %v", err)
+	}
+	return claims
+}
+
+func TestTheArchitectUpgradeSendsNoTaskAndRaisesNoWakeOnTheFirstPasses(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	registerController(t, pool)
+	admission := quiet(t, 3)
+	const working, writing, holding = "LEGION-830", "LEGION-831", "LEGION-832"
+
+	underWay := upgradedRoot(working, supervise.StateIdle)
+	underWay.stands, underWay.carried = phase.Implementing, true
+	seedArchitectWakeRoot(t, pool, underWay)
+	seedStandingEntry(t, pool, record.PhaseRow{Issue: working, Role: claim.RoleImplementer, Claim: "legion-" + working + "-implementer"},
+		seededEntry, seededEntryTask(working), fixedNow)
+	worker := putWorkerClaim(t, pool, working, working, claim.RoleImplementer, architectUpgradeGeneration,
+		supervise.StateWorking, "")
+	markGivenEntry(t, pool, worker, seededEntry)
+	putWorkerTask(t, pool, worker, architectUpgradeGeneration, phase.Implementing, true)
+
+	seedArchitectWakeRoot(t, pool, upgradedRoot(writing, supervise.StateWorking))
+	seedArchitectWakeRoot(t, pool, upgradedRoot(holding, supervise.StateIdle))
+
+	applyArchitectUpgrade(t, pool)
+
+	for _, pass := range []struct {
+		id string
+		at time.Time
+	}{
+		{id: "upgrade-1", at: fixedNow},
+		{id: "upgrade-2", at: fixedNow.Add(30 * time.Minute)},
+		{id: "upgrade-3", at: fixedNow.Add(insideTheGate)},
+		{id: "upgrade-4", at: fixedNow.Add(pastTheGate)},
+		{id: "upgrade-5", at: fixedNow.Add(pastTheGate + time.Hour)},
+	} {
+		sweepAt(t, pool, admission, pass.id, pass.at)
+	}
+
+	for _, root := range []string{working, writing, holding} {
+		if starts := convergeStarts(t, pool, root); len(starts) != 0 {
+			t.Fatalf("the starts written for %s = %+v, want none: the fill settled every role of it at the entry its row names", root, starts)
+		}
+		if reasons := architectWakes(t, pool, root); len(reasons) != 0 {
+			t.Fatalf("the controller stall notices of %s = %q, want none", root, reasons)
+		}
+		assertDesignGateOverdue(t, pool, root, 0, "the fill already marked the slow arm")
+		marks := architectWakeMarks(t, pool, root, architectUpgradeGeneration)
+		if !slices.Equal(marks, upgradeMarks) {
+			t.Fatalf("the arms %s is marked told for = %v, want the first and the third the fill wrote", root, marks)
+		}
+		row := architectRow(t, pool, root)
+		if row.Entry != 1 || row.EntryTask != "" || !row.EntryRaisedAt.IsZero() {
+			t.Fatalf("the architect row of %s = entry %d, task %q, raised at %s; want entry 1 with no task and no moment",
+				root, row.Entry, row.EntryTask, row.EntryRaisedAt)
+		}
+	}
+	for _, root := range []string{working, writing, holding} {
+		inTx(t, pool, func(tx pgx.Tx) {
+			reached, err := workflow.ArchitectAtWork(context.Background(), tx, record.NewStore(), issue(t, pool, root),
+				record.PhaseEntry{}, record.RoleRun{})
+			if err != nil || !reached {
+				t.Fatalf("the architect reach over %s = %t, %v, want the root inside it", root, reached, err)
+			}
+		})
+	}
+}
+
+func TestTheArchitectUpgradeStillShowsAClaimThatFailsOrIsRetired(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		state supervise.ClaimState
+		why   string
+	}{
+		{name: "a claim that failed", state: supervise.StateFailed,
+			why: "a failed architect claim of a running tree with no start of its run queued is a claim no start will reach"},
+		{name: "a claim that is retired", state: supervise.StateRetired,
+			why: "the sweep sends a retired claim nothing, and only a start that relaunches it, such as the controller's fresh_session, starts it again"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			registerController(t, pool)
+			admission := quiet(t, 1)
+			const root = "LEGION-833"
+			seedArchitectWakeRoot(t, pool, upgradedRoot(root, supervise.StateIdle))
+			applyArchitectUpgrade(t, pool)
+			setArchitectState(t, pool, root, tc.state)
+
+			for _, pass := range []string{"failed-1", "failed-2", "failed-3"} {
+				applySweep(t, pool, admission, pass)
+			}
+
+			assertNoArchitectWakes(t, pool, root)
+			want := []record.ArchitectStallArm{record.ArchitectClaimUnreachable}
+			if arms := architectStallArmsOf(t, pool, admission, root); !slices.Equal(arms, want) {
+				t.Fatalf("stall arms for %s = %v, want %v: %s", root, arms, want, tc.why)
+			}
+			if marks := architectWakeMarks(t, pool, root, architectUpgradeGeneration); !slices.Equal(marks, upgradeMarks) {
+				t.Fatalf("stall marks for %s = %v, want only the upgrade's %v", root, marks, upgradeMarks)
+			}
+		})
+	}
+}
+
+func TestTheArchitectUpgradeLeavesTheStateCarryingTwoEntriesAndNoTimes(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	const root = "LEGION-834"
+	seedArchitectWakeRoot(t, pool, upgradedRoot(root, supervise.StateIdle))
+	applyArchitectUpgrade(t, pool)
+
+	var state api.State
+	claims := storedClaims(t, pool)
+	inTx(t, pool, func(tx pgx.Tx) {
+		var err error
+		state, err = projection.Project(context.Background(), projection.Inputs{
+			Tx: tx, Store: record.NewStore(), Project: testProject, Claims: claims, Now: fixedNow,
+		})
+		if err != nil {
+			t.Fatalf("project the state: %v", err)
+		}
+	})
+	view, served := state.Issues[root]
+	if !served {
+		t.Fatalf("the state carries no view of %s", root)
+	}
+	if view.PhaseEntry != 1 || view.GivenEntry != 1 {
+		t.Fatalf("the state of %s reads phaseEntry %d, givenEntry %d; want 1 and 1: the fill settled the row and the claim together",
+			root, view.PhaseEntry, view.GivenEntry)
+	}
+	if view.EntryQueuedAt != nil || view.EntryConfirmedAt != nil {
+		t.Fatalf("the state of %s reads the entry queued %v and confirmed %v, want neither: the fill writes no delivery, and the two "+
+			"numbers with no times beside them are what tell a root of the older release from one this release served",
+			root, view.EntryQueuedAt, view.EntryConfirmedAt)
+	}
+}
+
+func TestARootAdmittedAfterTheArchitectUpgradeIsOwedItsTask(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	admission := newAdmission(t, 3, nil)
+	const settled, fresh, window = "LEGION-835", "LEGION-836", "LEGION-838"
+	seedArchitectWakeRoot(t, pool, upgradedRoot(settled, supervise.StateIdle))
+	applyArchitectUpgrade(t, pool)
+	seedArchitectWakeRoot(t, pool, upgradedRoot(window, supervise.StateIdle))
+
+	apply(t, pool, admission, "admitted-after", intake.DispatchIssue{Key: fresh, ResolvedRepo: "acme/widgets", Seq: 1,
+		Type: "issue.created", Status: "todo", Title: "new", Rank: "B", HandedOver: true}, admission.engine)
+
+	start := assertArchitectEntry(t, pool, fresh, 1)
+	if start.Task == "" {
+		t.Fatalf("the architect start of %s carries no task, want the first act the derivation composes", fresh)
+	}
+	if marks := architectWakeMarks(t, pool, fresh, 1); len(marks) != 0 {
+		t.Fatalf("%s is marked told for %v, want no arm: the fill marked the roots standing when it ran and no other", fresh, marks)
+	}
+	if starts := convergeStarts(t, pool, settled); len(starts) != 0 {
+		t.Fatalf("the starts written for the settled %s = %+v, want none", settled, starts)
+	}
+
+	opened := assertArchitectEntry(t, pool, window, 1)
+	if want := architectStart(t, pool, admission, window, ""); opened.Task != want {
+		t.Fatalf("the task the first pass sent %s = %q, want the derivation's %q", window, opened.Task, want)
+	}
+	if row := architectRow(t, pool, window); row.EntryTask != opened.Task {
+		t.Fatalf("the architect row of %s carries %q while its start carries %q, want the one text on both", window, row.EntryTask, opened.Task)
+	}
+	if marks := architectWakeMarks(t, pool, window, architectUpgradeGeneration); len(marks) != 0 {
+		t.Fatalf("%s is marked told for %v, want no arm: the fill ran before that root was admitted", window, marks)
+	}
+
+	first := architectSweepStarts(t, pool, window)
+	applySweep(t, pool, admission, "window-again")
+
+	assertArchitectEntry(t, pool, window, 1)
+	if again := architectSweepStarts(t, pool, window); len(again) != 1 || !slices.Equal(again, first) {
+		t.Fatalf("the architect start rows of %s after a second pass = %+v, want the one row %+v the first wrote: a row written again "+
+			"is a row of its own", window, again, first)
+	}
+}
+
+func TestTheArchitectUpgradeReadmissionRaisesTheEntryAgainAndStartsItsOwnBounds(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	registerController(t, pool)
+	admission := newAdmission(t, 1, nil)
+	const root = "LEGION-837"
+	until := fixedNow.Add(72 * time.Hour)
+	putIssue(t, pool, record.Issue{Key: root, Tree: root, Project: testProject, Title: "root", Phase: phase.Done,
+		Generation: 1, Status: "backlog", Rank: "A", HandedOver: true, LingerUntil: &until,
+		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"})
+	putWorkerClaim(t, pool, root, root, claim.RoleArchitect, 1, supervise.StateIdle, "")
+	applyArchitectUpgrade(t, pool)
+	if row := architectRow(t, pool, root); row.Entry != 1 {
+		t.Fatalf("the architect row of the parked %s = entry %d, want the 1 the fill wrote", root, row.Entry)
+	}
+
+	apply(t, pool, admission, "readmitted", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 5,
+		Type: "issue.updated", Status: "todo", Title: "root", Rank: "A", HandedOver: true}, admission.engine)
+
+	start := assertArchitectEntry(t, pool, root, 2)
+	if start.Task == "" {
+		t.Fatalf("the re-admission's architect start of %s carries no task, want this run's own work", root)
+	}
+	readmitted := issue(t, pool, root)
+	if readmitted.Generation != 2 {
+		t.Fatalf("the re-admitted %s stands at generation %d, want 2: the marks of the run before say nothing of this one",
+			root, readmitted.Generation)
+	}
+
+	sweepAt(t, pool, admission, "readmitted-inside", fixedNow.Add(insideTheGate))
+	assertNoArchitectWakes(t, pool, root)
+	assertDesignGateOverdue(t, pool, root, 0, "the re-admitted root is inside its own bound")
+	sweepAt(t, pool, admission, "readmitted-past", fixedNow.Add(pastTheGate))
+
+	assertDesignGateOverdue(t, pool, root, 1, "the new run has spent ninety minutes at admitted without a registered design-gate step")
+	if marks := architectWakeMarks(t, pool, root, 2); !slices.Equal(marks, []record.ArchitectStallArm{record.ArchitectSlowBeforeGate}) {
+		t.Fatalf("the arms the re-admitted %s is marked told for = %v, want the gate arm once for its own run", root, marks)
+	}
+	if marks := architectWakeMarks(t, pool, root, 1); len(marks) != 2 {
+		t.Fatalf("the arms the run before is marked told for = %v, want the fill's two, left where they are", marks)
+	}
+	if starts := architectStartsOf(t, pool, root); len(starts) != 1 {
+		t.Fatalf("%s holds %d architect starts after its passes, want the one its re-admission wrote: a start already on its way is "+
+			"not written again (workflow.ArchitectStartPending)", root, len(starts))
+	}
+}
+
+func TestTheArchitectUpgradeReadmissionOfATreeWhoseArchitectServedNoRunIsAnEarlierGenerations(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	admission := newAdmission(t, 1, nil)
+	const root, child = "LEGION-839", "LEGION-840"
+	until := fixedNow.Add(72 * time.Hour)
+	putIssue(t, pool, record.Issue{Key: root, Tree: root, Project: testProject, Title: "root", Phase: phase.Admitted,
+		Generation: 1, Status: "backlog", Rank: "A", HandedOver: true, LingerUntil: &until,
+		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"})
+	token := putWorkerClaim(t, pool, root, root, claim.RoleArchitect, 1, supervise.StateSuspended, supervise.SuspendedByDaemon)
+	if _, err := pool.Exec(context.Background(), `update claims set serving_generation = 0 where token = $1`, string(token)); err != nil {
+		t.Fatalf("record the architect claim of %s as the release before left it, serving no run: %v", root, err)
+	}
+	implementer := midPhaseChild(t, pool, root, child, phase.Implementing, "in_progress")
+	applyArchitectUpgrade(t, pool)
+	var given, served, serving int64
+	if err := pool.QueryRow(context.Background(), `select given_entry, served_entry, serving_generation from claims where token = $1`,
+		string(token)).Scan(&given, &served, &serving); err != nil {
+		t.Fatalf("read the architect claim of %s after the upgrade: %v", root, err)
+	}
+	if given != 1 || served != 1 || serving != 0 {
+		t.Fatalf("the architect claim of %s after the upgrade is given entry %d, served entry %d, serving run %d; want 1, 1 and 0: "+
+			"the case's own premise", root, given, served, serving)
+	}
+
+	apply(t, pool, admission, "readmitted", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 5,
+		Type: "issue.updated", Status: "todo", Title: "root", Rank: "A", HandedOver: true}, admission.engine)
+
+	if readmitted := issue(t, pool, root); readmitted.Generation != 2 || readmitted.Phase != phase.Admitted {
+		t.Fatalf("the re-admitted %s = generation %d at %s, want generation 2 at admitted", root, readmitted.Generation, readmitted.Phase)
+	}
+	start := assertArchitectEntry(t, pool, root, 2)
+	if !strings.Contains(start.Task, workflow.ArchitectReadmittedLabel) {
+		t.Fatalf("the re-admission's architect task of %s = %q, want the shape of a tree that ran at an earlier generation, labelled %q",
+			root, start.Task, workflow.ArchitectReadmittedLabel)
+	}
+	for _, untrue := range []string{workflow.ArchitectFreshTreeLabel, workflow.ArchitectDecompositionLabel, "while nothing in it runs"} {
+		if strings.Contains(start.Task, untrue) {
+			t.Fatalf("the re-admission's architect task of %s = %q; it holds %q, which is false of a tree whose architect ran and whose "+
+				"mid-phase child this promotion starts again", root, start.Task, untrue)
+		}
+	}
+	starts := startsOf(t, pool, child)
+	if len(starts) != 1 || starts[0].role != claim.RoleImplementer || starts[0].task == "" {
+		t.Fatalf("the starts of %s = %+v, want its implementer's, carrying its resume task: the promotion starts the mid-phase child "+
+			"again (claim %s)", child, starts, implementer)
+	}
+}
+
+func embeddedMigration(t *testing.T, version int) string {
+	t.Helper()
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatalf("read the embedded migrations: %v", err)
+	}
+	for _, migration := range all {
+		if migration.Version == version {
+			return migration.SQL
+		}
+	}
+	t.Fatalf("no embedded migration of version %d", version)
+	return ""
+}
+
+func headerWayBack(t *testing.T, version int) string {
+	t.Helper()
+	recovery, err := migrations.WayBack(version)
+	if err != nil {
+		t.Fatalf("read the way back of migration %d: %v", version, err)
+	}
+	return recovery
+}
+
+const (
+	phaseEntryVersion     = 20261111225552
+	stalledNoticesVersion = 20261113181500
+	claimHandshakeVersion = 20261114020537
+	entryVerbatimVersion  = 20261114061900
+)
+
+var wayBackVersions = []int{noRoundCountVersion, phaseStepKeyVersion, architectUpgradeVersion, stalledNoticesVersion, claimHandshakeVersion, entryVerbatimVersion, phaseEntryVersion}
+
+func leftStanding(t *testing.T) []int {
+	t.Helper()
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatalf("read the embedded migrations: %v", err)
+	}
+	var standing []int
+	for _, migration := range all {
+		if !slices.Contains(wayBackVersions, migration.Version) {
+			standing = append(standing, migration.Version)
+		}
+	}
+	return standing
+}
+
+func versionsNotIn(a, b []int) []int {
+	var out []int
+	for _, v := range a {
+		if !slices.Contains(b, v) {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+func TestTheArchitectUpgradeRunsAgainAfterTheWayBackAndARollForward(t *testing.T) {
+	t.Parallel()
+	const settled, readmitted = "LEGION-850", "LEGION-851"
+	wayBack := headerWayBack(t, entryVerbatimVersion)
+	standing := leftStanding(t)
+	for _, version := range []int{architectUpgradeVersion, stalledNoticesVersion, claimHandshakeVersion} {
+		if other, err := migrations.WayBack(version); !errors.Is(err, migrations.ErrNoWayBack) {
+			t.Fatalf("the header of migration %d carries %q, %v; want no way back of its own, since the header of %d carries the one block all four are reversed by",
+				version, other, err, entryVerbatimVersion)
+		}
+	}
+	for _, tc := range []struct {
+		name    string
+		rearmed bool
+	}{
+		{name: "both ways back run", rearmed: true},
+		{name: "the phase entry's way back alone", rearmed: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			pool := migratedPool(t)
+			registerController(t, pool)
+			inTx(t, pool, func(tx pgx.Tx) {
+				row, err := record.NewOutboxRow(settled, record.ControllerNotice{Kind: record.ArchitectStalledNotice,
+					Role: claim.RoleArchitect, Reason: record.ArchitectTookNothing.Words() + ": unsent when the daemon stopped"}, fixedNow)
+				if err != nil {
+					t.Fatalf("build the unsent architect wake of %s: %v", settled, err)
+				}
+				if err := record.NewStore().Enqueue(ctx, tx, row); err != nil {
+					t.Fatalf("queue the unsent architect wake of %s: %v", settled, err)
+				}
+			})
+			if _, err := pool.Exec(ctx, headerWayBack(t, noRoundCountVersion), pgx.QueryExecModeSimpleProtocol); err != nil {
+				t.Fatalf("run the way back of migration %d as its one transaction: %v", noRoundCountVersion, err)
+			}
+			if _, err := pool.Exec(ctx, phaseStepKeyWayBack(t), pgx.QueryExecModeSimpleProtocol); err != nil {
+				t.Fatalf("run the way back of migration %d as its one transaction: %v", phaseStepKeyVersion, err)
+			}
+			if tc.rearmed {
+				if _, err := pool.Exec(ctx, wayBack, pgx.QueryExecModeSimpleProtocol); err != nil {
+					t.Fatalf("run contract 146's way back as its one transaction: %v", err)
+				}
+			}
+			if _, err := pool.Exec(ctx, headerWayBack(t, phaseEntryVersion), pgx.QueryExecModeSimpleProtocol); err != nil {
+				t.Fatalf("run the phase entry's way back as its one transaction: %v", err)
+			}
+
+			st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
+			if err != nil {
+				t.Fatalf("open the record store: %v", err)
+			}
+			defer st.Close()
+			var unsent int
+			if err := pool.QueryRow(ctx, `select count(*) from outbox where kind = $1 and payload->>'kind' = $2`,
+				string(record.OutboxKindControllerNotice), string(record.ArchitectStalledNotice)).Scan(&unsent); err != nil {
+				t.Fatalf("count the unsent architect wakes after the way back: %v", err)
+			}
+			if !tc.rearmed {
+				if unsent != 1 {
+					t.Fatalf("the ways back but contract 146's left %d unsent architect wakes, want the 1 only contract 146's block drops", unsent)
+				}
+			} else {
+				if unsent != 0 {
+					t.Fatalf("the three ways back left %d unsent architect wakes, want none: the older release refuses their kind", unsent)
+				}
+				var recorded []int
+				rows, err := pool.Query(ctx, `select version from schema_version order by version`)
+				if err != nil {
+					t.Fatalf("read the versions the store records after the way back: %v", err)
+				}
+				if recorded, err = pgx.CollectRows(rows, pgx.RowTo[int]); err != nil {
+					t.Fatalf("read the versions the store records after the way back: %v", err)
+				}
+				version, err := st.SchemaVersion(ctx)
+				if err != nil {
+					t.Fatalf("read the version the store reports after the way back: %v", err)
+				}
+				if !slices.Equal(recorded, standing) || version != standing[len(standing)-1] {
+					extra, missing := versionsNotIn(recorded, standing), versionsNotIn(standing, recorded)
+					t.Fatalf("after the three ways back the store records %d versions and reports %d; want the %d embedded "+
+						"migrations but those the blocks delete, and the highest of them, %d: recorded and not wanted %v, wanted "+
+						"and not recorded %v", len(recorded), version, len(standing), standing[len(standing)-1], extra, missing)
+				}
+				t.Logf("after the three ways back the store records %d versions and reports %d, the highest embedded migration "+
+					"no block deletes", len(recorded), version)
+				var marksTable, handshakeColumn, markColumn bool
+				if err := pool.QueryRow(ctx, `select to_regclass('architect_stalled_notices') is not null`).Scan(&marksTable); err != nil {
+					t.Fatalf("look for the marks' table after the way back: %v", err)
+				}
+				if err := pool.QueryRow(ctx, `select exists (select 1 from information_schema.columns
+					where table_schema = current_schema() and table_name = 'claims' and column_name like 'handshake\_%')`).
+					Scan(&handshakeColumn); err != nil {
+					t.Fatalf("look for the claim's handshake columns after the way back: %v", err)
+				}
+				if err := pool.QueryRow(ctx, `select exists (select 1 from information_schema.columns
+					where table_schema = current_schema() and table_name = 'phases' and column_name = 'entry_verbatim')`).
+					Scan(&markColumn); err != nil {
+					t.Fatalf("look for the phases row's mark after the way back: %v", err)
+				}
+				if marksTable || handshakeColumn || markColumn {
+					t.Fatalf("after the three ways back the marks' table stands: %v, a handshake column stands: %v, and the "+
+						"phases row's mark stands: %v; want none of them", marksTable, handshakeColumn, markColumn)
+				}
+			}
+
+			seedArchitectWakeRoot(t, pool, upgradedRoot(settled, supervise.StateIdle))
+			again := upgradedRoot(readmitted, supervise.StateWorking)
+			again.generation = 2
+			seedArchitectWakeRoot(t, pool, again)
+
+			applied, err := st.Migrate(ctx)
+			if err != nil {
+				t.Fatalf("roll forward onto the record the older release left: %v", err)
+			}
+			want := 3
+			if tc.rearmed {
+				want = 7
+			}
+			if applied != want {
+				t.Fatalf("the roll-forward applied %d migrations, want %d: each way back re-arms its own migrations and no other", applied, want)
+			}
+
+			admission := quiet(t, 3)
+			sweepAt(t, pool, admission, "roll-forward", fixedNow.Add(pastTheGate))
+
+			for _, root := range []struct {
+				key        string
+				generation uint64
+			}{{settled, 1}, {readmitted, 2}} {
+				starts := convergeStarts(t, pool, root.key)
+				if !tc.rearmed {
+					if len(starts) == 0 {
+						t.Fatalf("the pass wrote no start for %s with every way back run but contract 146's, want the first task that "+
+							"way back exists to prevent: the control proves nothing", root.key)
+					}
+					continue
+				}
+				if len(starts) != 0 {
+					t.Fatalf("the starts written for %s after the roll-forward = %+v, want none: its architect is settled again", root.key, starts)
+				}
+				if reasons := architectWakes(t, pool, root.key); len(reasons) != 0 {
+					t.Fatalf("the architect wakes of %s after the roll-forward = %q, want none of any arm", root.key, reasons)
+				}
+				marks := architectWakeMarks(t, pool, root.key, root.generation)
+				if !slices.Equal(marks, upgradeMarks) {
+					t.Fatalf("the arms %s is marked told for at generation %d = %v, want the first and the third the second run wrote",
+						root.key, root.generation, marks)
+				}
+				if row := architectRow(t, pool, root.key); row.Entry != 1 || row.EntryAwaiting != nil {
+					t.Fatalf("the architect row of %s after the roll-forward = entry %d, keeping the wait %+v; want the 1 the second run "+
+						"wrote and no wait, which the derivation's send reads", root.key, row.Entry, row.EntryAwaiting)
+				}
+				var given, served, handshakeEntry int64
+				var handshakeQueued *time.Time
+				if err := pool.QueryRow(ctx, `select given_entry, served_entry, handshake_entry, handshake_queued_at from claims where token = $1`,
+					string(architectToken(t, root.key))).Scan(&given, &served, &handshakeEntry, &handshakeQueued); err != nil {
+					t.Fatalf("read the architect claim of %s: %v", root.key, err)
+				}
+				if given != 1 || served != 1 || handshakeEntry != 0 || handshakeQueued != nil {
+					t.Fatalf("the architect claim of %s after the roll-forward = given %d, served %d, handshake of entry %d queued at %v; "+
+						"want 1 and 1 and no handshake, which the re-added columns hold at their defaults", root.key, given, served, handshakeEntry, handshakeQueued)
+				}
+			}
+		})
+	}
+}
+
+const phaseReviewedHeadVersion = 20261116234034
+
+func TestTheReviewedCommitsWayBackDropsItAndTheRollForwardAddsItAgainEmpty(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pool := migratedPool(t)
+	const key, reviewed = "LEGION-860", "2222222222222222222222222222222222222222"
+	sentences := func(commit string) string {
+		return " " + reviewround.CommitLabel + ": " + commit + ". Review entry: 2."
+	}
+	base := "Continue " + key + ". Issue: " + key + ". Phase: reviewing."
+	held := record.PhaseRow{Issue: key, Role: claim.RoleReviewer, Claim: "reviewer-claim", Entry: 2,
+		EntryTask: base + sentences(reviewed), ReviewedHead: reviewed}
+	putIssue(t, pool, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject,
+		Title: key, Tree: key, Phase: phase.Reviewing, Generation: 1, Status: "needs_review", Rank: "A", HandedOver: true})
+	inTx(t, pool, func(tx pgx.Tx) {
+		if err := record.NewStore().PutPhase(ctx, tx, held); err != nil {
+			t.Fatalf("record the reviewer's row of %s holding the commit its review read: %v", key, err)
+		}
+		if _, err := tx.Exec(ctx, `update phases set entry = $3, entry_task = $4 where issue = $1 and role = $2`,
+			key, string(claim.RoleReviewer), held.Entry, held.EntryTask); err != nil {
+			t.Fatalf("record the reviewer's entry %d on its row of %s: %v", held.Entry, key, err)
+		}
+	})
+	if got := phaseRow(t, pool, key, claim.RoleReviewer).ReviewedHead; got != reviewed {
+		t.Fatalf("the reviewer's row before the way back reads the reviewed commit %q, want %s", got, reviewed)
+	}
+	start := `{"op":"start","tree":"` + key + `","role":"reviewer","task":"Continue.` + sentences(reviewed) + `","generation":1,"phase":"reviewing","entry":2,"roundNamed":true}`
+	if _, err := pool.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error) values ('supervise', $1, $2::jsonb, 0, now(), '')`, key, start); err != nil {
+		t.Fatalf("queue the reviewer's start as this release writes it: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file,
+		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+		values ('reviewer-claim', $1, $2, $2, 'reviewer', 1, 'ses-reviewer', '', 'working', 0, 0, 0, 0)`, testProject, key); err != nil {
+		t.Fatalf("record the reviewer's claim: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `insert into pending_task_deliveries (claim_token, delivery_id, task, queued_at, round_named)
+		values ('reviewer-claim', 'outbox:1', $1, now(), true)`, base+sentences(reviewed)); err != nil {
+		t.Fatalf("record the reviewer's pending delivery as this release writes it: %v", err)
+	}
+
+	if _, err := pool.Exec(ctx, headerWayBack(t, phaseReviewedHeadVersion), pgx.QueryExecModeSimpleProtocol); err != nil {
+		t.Fatalf("run the reviewed commit's way back as its one transaction: %v", err)
+	}
+	columnStands := func(table, column string) bool {
+		t.Helper()
+		var stands bool
+		if err := pool.QueryRow(ctx, `select exists (select 1 from information_schema.columns
+			where table_schema = current_schema() and table_name = $1 and column_name = $2)`, table, column).Scan(&stands); err != nil {
+			t.Fatalf("look for %s.%s: %v", table, column, err)
+		}
+		return stands
+	}
+	var recorded int
+	if err := pool.QueryRow(ctx, `select count(*) from schema_version where version = $1`, phaseReviewedHeadVersion).Scan(&recorded); err != nil {
+		t.Fatalf("count the version rows of migration %d after the way back: %v", phaseReviewedHeadVersion, err)
+	}
+	if columnStands("phases", "reviewed_head") || columnStands("pending_task_deliveries", "round_named") || recorded != 0 {
+		t.Fatalf("after the way back phases.reviewed_head stands: %v, pending_task_deliveries.round_named stands: %v, and migration %d's version rows number %d; "+
+			"want none of them: the roll-forward adds the columns again only when all are gone",
+			columnStands("phases", "reviewed_head"), columnStands("pending_task_deliveries", "round_named"), phaseReviewedHeadVersion, recorded)
+	}
+	var keyed bool
+	var task string
+	if err := pool.QueryRow(ctx, `select payload ? 'roundNamed', payload->>'task' from outbox where kind = 'supervise' and issue = $1`, key).Scan(&keyed, &task); err != nil {
+		t.Fatalf("read the reviewer's start after the way back: %v", err)
+	}
+	if keyed || task != "Continue." {
+		t.Fatalf("after the way back the reviewer's start carries roundNamed: %v and the task %q; want no such key and the task "+
+			"without the daemon's last two sentences, as the earlier release queues it", keyed, task)
+	}
+	var stored string
+	if err := pool.QueryRow(ctx, `select entry_task from phases where issue = $1 and role = 'reviewer'`, key).Scan(&stored); err != nil {
+		t.Fatalf("read the reviewer's stored task after the way back: %v", err)
+	}
+	if stored != base {
+		t.Fatalf("after the way back the reviewer's row stores the task %q, want %q, without the daemon's last two sentences", stored, base)
+	}
+	var delivered string
+	if err := pool.QueryRow(ctx, `select task from pending_task_deliveries where claim_token = 'reviewer-claim'`).Scan(&delivered); err != nil {
+		t.Fatalf("read the reviewer's pending delivery after the way back: %v", err)
+	}
+	if delivered != base {
+		t.Fatalf("after the way back the reviewer's pending delivery holds %q, want %q, without the daemon's last two sentences", delivered, base)
+	}
+
+	st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
+	if err != nil {
+		t.Fatalf("open the record store: %v", err)
+	}
+	defer st.Close()
+	applied, err := st.Migrate(ctx)
+	if err != nil {
+		t.Fatalf("roll forward after the way back: %v", err)
+	}
+	if applied != 1 {
+		t.Fatalf("the roll-forward applied %d migrations, want 1: the way back re-arms its own migration and no other", applied)
+	}
+	got := phaseRow(t, pool, key, claim.RoleReviewer)
+	if want := base + sentences("none"); got.Claim != held.Claim || got.Entry != held.Entry || got.EntryTask != want || got.ReviewedHead != "" {
+		t.Fatalf("the reviewer's row after the roll-forward = claim %q, entry %d, task %q, reviewed commit %q; want the row as it was "+
+			"with no reviewed commit, the column's default, and the task ending with exactly one pair of the daemon's sentences: %q",
+			got.Claim, got.Entry, got.EntryTask, got.ReviewedHead, want)
+	}
+	if !columnStands("pending_task_deliveries", "round_named") {
+		t.Fatal("after the roll-forward pending_task_deliveries.round_named does not stand, want it added again at its default")
+	}
+}

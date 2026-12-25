@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  The airlock proxy binds a GitHub request to an installation slot of the already authorized
+  App. It reads repository and account names from the request and resolves numeric repository
+  IDs with that App's granted tokens. It refuses missing, mixed, unreadable, or ungranted
+  accounts, rather than using another App or falling back to the placeholder's account.
+  Call logs identify the account, its source, and the installation ID when available.
+time: 2026-12-20T07:27:19Z
+custom:
+  Issue: INFRA-3663

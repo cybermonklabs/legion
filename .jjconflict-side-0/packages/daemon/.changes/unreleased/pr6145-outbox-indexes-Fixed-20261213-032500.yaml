@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Include task-copy cleanup, removed-task pull-request cleanup and declared-wait wakes in the lifecycle outbox index, and declared-wait wakes in the pause index.
+  Upgrade existing databases by replacing the partial indexes without changing queued rows; the migration's way back restores their previous predicates and runs before the way back of `20261211095539_outbox_project` (docs/kubernetes/the-ways-back-a-rollback-runs.md, "The ways back a rollback runs").
+  The completion rollback proof permits the documented removal of the generated outbox project column while comparing every queued row and remaining field.
+time: 2026-12-13T03:25:00Z
+custom:
+    Issue: pr6145

@@ -1,0 +1,13 @@
+jj git push --dry-run --ignore-working-copy --color=never --all
+Warning: Refusing to push deleted bookmark gone
+Hint: Push deleted bookmarks with --deleted or forget the bookmark to suppress this warning.
+Warning: Won't push bookmark noauthor: commit 473522e983c0 has no author and/or committer set
+  qpnpypoz 473522e9 noauthor | no author
+Changes to push to origin:
+  bookmark: backward [move backward from ba5ecc673de1 to c779e30c1d09]
+  bookmark: forward [move forward from c779e30c1d09 to ba5ecc673de1]
+  bookmark: fresh [add to 4087584d41e4]
+  bookmark: sideways [move sideways from c779e30c1d09 to 4087584d41e4]
+  bookmark: tip [move forward from ba5ecc673de1 to 4ed5417b0535]
+  tag: v1 [add to c779e30c1d09]
+Dry-run requested, not pushing.

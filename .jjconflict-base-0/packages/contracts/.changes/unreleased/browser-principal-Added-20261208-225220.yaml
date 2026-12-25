@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  Both OpenAPI documents hold `GET /me/github-account`, under `/api/v1` and `/api/v2`. It answers
+  `{state, github_user_id, github_login, connection_generation}`: `state` is `connected`,
+  `reconnect_required` or `unlinked`; `github_user_id` and `github_login` are strings, or null
+  while the account is unlinked; `connection_generation` is a decimal string. It refuses a request
+  that names no verified browser principal with `403 BROWSER_SIGN_IN_REQUIRED`. The rendered types
+  (`@legion/contracts` and `@legion/contracts/dispatch-api-v2`) carry the new shape. No other
+  route's shape changes.
+time: 2026-12-08T22:52:20Z
+custom:
+    Issue: browser-principal

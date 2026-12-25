@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  The session registry's delete test checks that its seed was written and disables expiry, so
+  an absent or expired entry cannot pass a delete that removed nothing. The self-subscribed
+  session test also disables expiry, so it proves that Resolve refuses an existing entry with
+  no consumer rather than an entry that has already expired. Other session-resolution cases
+  keep their existing registry options.
+time: 2026-12-08T13:16:03Z
+custom:
+    Issue: pr8109

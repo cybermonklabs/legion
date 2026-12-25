@@ -1,0 +1,22 @@
+kind: Added
+body: |-
+  Daemon API entry 20261202110122 (`agent-door-claim`): each action of the controller's agent
+  door takes an optional `claim`, the token of the agent's claim, so the controller can reach the
+  one claim a provider-errors notice names where two claims hold one role. A `claim` that is not
+  the token of an agent of the issue is refused 400 `INVALID_CLAIM`, a token of that form that no
+  claim the daemon supervises holds is answered 404 `NO_CLAIM`, and a claim of another role is
+  refused 409 `CLAIM_NOT_OF_ROLE`. A compaction, fresh session or operator's spawn checks
+  under the claim's lock that the claim still works the step. A fresh session's suspension that
+  cancels a start in flight checks at the cancel, before taking the lock. If the step already
+  moved, the daemon returns 409 without compacting the claim or replacing its session. A refused
+  spawn launches nothing and sends no task. It retires a claim it just stored only if it is still
+  queued without a launch.
+
+  The workflow refuses a completion from a claim that does not work its role's step
+  (`HANDOFF_NOT_THE_STEPS_WORKER`) and such a claim's move back (`BACKWARD_REFUSED`), and an
+  operator's retry of a claim whose step another claim works now (`PHASE_NOT_RESTARTED`). Such a
+  claim owes nothing of the phase. With no plan that runs a key as an agent, every step's worker
+  is its role's own claim and nothing behaves differently.
+time: 2026-12-02T11:05:00Z
+custom:
+    Issue: INFRA-4112
