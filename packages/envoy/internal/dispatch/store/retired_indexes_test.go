@@ -175,32 +175,34 @@ func TestTheRetiredGraphsDefinitionIsTheOneMigration0072Builds(t *testing.T) {
 	checkDefinitions()
 }
 
+func requireInboxIndexState(t *testing.T, store *Store, name string, wantPresent, wantReadable bool) {
+	t.Helper()
+	var present, valid, readyAndLive bool
+	if err := store.Pool.QueryRow(t.Context(), `select count(*) = 1,
+		coalesce(bool_and(indisvalid), false), coalesce(bool_and(indisready and indislive), false)
+		from pg_index where indrelid = 'public.user_threads'::regclass and indexrelid = to_regclass($1)`,
+		name).Scan(&present, &valid, &readyAndLive); err != nil {
+		t.Fatalf("read index %s: %v", name, err)
+	}
+	if present != wantPresent || valid != wantReadable || wantReadable && !readyAndLive {
+		t.Fatalf("%s: present=%t, valid=%t, ready and live=%t; want present=%t and valid=%t, with a valid index ready and live",
+			name, present, valid, readyAndLive, wantPresent, wantReadable)
+	}
+}
+
 func TestRetireIndexesDropsTheGraphMigration0072BuiltAndKeepsThePerKindGraphs(t *testing.T) {
 	t.Parallel()
 	store := openTestStore(t)
 	ctx := t.Context()
 	wantDropped := withNarrowInboxIndexes(retiredGraph)
 	covering := []string{"public.user_threads_unread_covering", "public.user_threads_dismissed_covering"}
-	requireIndex := func(name string, wantPresent bool) {
-		t.Helper()
-		var present, readable bool
-		if err := store.Pool.QueryRow(ctx, `select count(*) = 1,
-			coalesce(bool_and(indisvalid and indisready and indislive), false)
-			from pg_index where indrelid = 'public.user_threads'::regclass and indexrelid = to_regclass($1)`,
-			name).Scan(&present, &readable); err != nil {
-			t.Fatalf("read index %s: %v", name, err)
-		}
-		if present != wantPresent || readable != wantPresent {
-			t.Fatalf("%s: present=%t, valid, ready and live=%t; want both %t", name, present, readable, wantPresent)
-		}
-	}
 	checkInboxIndexes := func(wantNarrow bool) {
 		t.Helper()
 		for _, name := range narrowInboxIndexes {
-			requireIndex(name, wantNarrow)
+			requireInboxIndexState(t, store, name, wantNarrow, wantNarrow)
 		}
 		for _, name := range covering {
-			requireIndex(name, true)
+			requireInboxIndexState(t, store, name, true, true)
 		}
 	}
 	requireRetiredGraphStands(t, store, "before the retirement")
@@ -225,6 +227,72 @@ func TestRetireIndexesDropsTheGraphMigration0072BuiltAndKeepsThePerKindGraphs(t 
 	}
 	checkInboxIndexes(false)
 	requireOnlyPerKindGraphs(t, store, before, nil, "after the second retirement")
+
+	for _, failure := range []struct {
+		name        string
+		invalidLate bool
+	}{
+		{name: "missing covering index"},
+		{name: "covering index becomes invalid at the last check", invalidLate: true},
+	} {
+		t.Run(failure.name, func(t *testing.T) {
+			t.Parallel()
+			store := openTestStore(t)
+			ctx := t.Context()
+			const covering = "public.user_threads_unread_covering"
+			requireInboxIndexState(t, store, covering, true, true)
+			var definition string
+			if err := store.Pool.QueryRow(ctx, `select pg_get_indexdef(to_regclass($1))`, covering).Scan(&definition); err != nil {
+				t.Fatal(err)
+			}
+			build := strings.Replace(definition, "CREATE INDEX ", "CREATE INDEX CONCURRENTLY ", 1)
+			drop := func() {
+				t.Helper()
+				if _, err := store.Pool.Exec(ctx, "drop index "+covering); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if failure.invalidLate {
+				store.retirementHooks.beforeCheck = func(_ context.Context, name string) {
+					if name != "public.user_threads_unread" {
+						return
+					}
+					drop()
+					failUnderLockTimeout(t, store, "lock table user_threads in row exclusive mode", build)
+					requireInboxIndexState(t, store, covering, true, false)
+				}
+			} else {
+				drop()
+				requireInboxIndexState(t, store, covering, false, false)
+			}
+
+			dropped, err := store.RetireIndexes(ctx)
+			if !errors.Is(err, ErrIndexRetirementDeferred) || !strings.Contains(err.Error(), covering) ||
+				!slices.Equal(dropped, []string{retiredGraph}) {
+				t.Fatalf("RetireIndexes dropped %q, error %v; want only %s and a deferral naming %s", dropped, err, retiredGraph, covering)
+			}
+			for _, name := range narrowInboxIndexes {
+				requireInboxIndexState(t, store, name, true, true)
+			}
+			requireInboxIndexState(t, store, covering, failure.invalidLate, false)
+
+			store.retirementHooks.beforeCheck = nil
+			if failure.invalidLate {
+				drop()
+			}
+			if _, err := store.Pool.Exec(ctx, build); err != nil {
+				t.Fatalf("rebuild %s: %v", covering, err)
+			}
+			requireInboxIndexState(t, store, covering, true, true)
+			if dropped, err := store.RetireIndexes(ctx); err != nil || !slices.Equal(dropped, narrowInboxIndexes) {
+				t.Fatalf("RetireIndexes after the rebuild dropped %q, error %v; want %q and no error", dropped, err, narrowInboxIndexes)
+			}
+			for _, name := range narrowInboxIndexes {
+				requireInboxIndexState(t, store, name, false, false)
+			}
+			requireInboxIndexState(t, store, covering, true, true)
+		})
+	}
 }
 
 func TestRetireIndexesDropsNothingWhileAnotherSessionHoldsItsKey(t *testing.T) {

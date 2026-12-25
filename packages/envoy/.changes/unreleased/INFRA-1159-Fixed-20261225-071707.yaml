@@ -1,5 +1,5 @@
 kind: Fixed
-body: Dispatch drops the two narrow Inbox indexes in the background after the covering indexes have replaced them.
+body: Dispatch retires the narrow Inbox indexes `user_threads_unread` and `user_threads_dismissed` in the background after it starts serving. Each drop waits until its covering index is valid, ready and live.
 time: 2026-12-25T07:17:07Z
 custom:
   Issue: INFRA-1159

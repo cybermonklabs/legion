@@ -171,14 +171,16 @@ If a transaction holds `document_blocks`, the attempt rolls back without queuing
 The recorded SQL and schema stay unchanged.
 
 With `DISPATCH_MIGRATE_STEP=off`, the Dispatch server starts serving before building the optional unread and dismissed thread indexes, the Legion facts tree-walk index, the build announcer's indexes of unpublished announcements and of heartbeats, and the task progress loop's index of stamps by rule.
-Retirement can drop a narrow index before the corresponding covering build starts or after that build fails.
-Without a usable covering index, PostgreSQL can use another index or scan `user_threads` to answer a thread read.
+If a covering index is not yet valid, ready and live, retirement leaves its narrow index in place.
+A thread read can use an available index or scan `user_threads` while the covering build is pending.
 The tree walk can scan the project's rows, and the announcer's and the task progress loop's reads can scan their tables, until the new indexes are valid.
 The background runner serializes these builds on their own advisory key, not the key other starting servers need to migrate.
 It logs the session, redacted query and transaction age of a lock holder while waiting.
 It keeps one `CREATE INDEX CONCURRENTLY` running until PostgreSQL finishes or the process stops: restarting the statement would take a new snapshot cutoff and could wait on a newer set of transactions.
 The migration version is recorded only after the index build succeeds.
 A failed build is reported, but the runner still tries the other deferred indexes.
+To retry a failed, unrecorded covering build, restart a server with `DISPATCH_MIGRATE_STEP=off` or run `envoy-dispatch migrate`.
+Check that `pg_index` shows the covering index valid, ready and live.
 
 `Store.applyMigrationOnce` assigns the migration transaction's xid with `select pg_current_xact_id()` after the applied recheck and its early return, and before `Locking.Exec` takes any first-table lock or runs a migration statement.
 An already-applied migration takes no xid at that recheck.
@@ -626,7 +628,9 @@ The removal also drops each verified leftover of a concurrent rebuild of the ret
 A name alone identifies no leftover, and a valid index is never dropped.
 The retired index itself is dropped by its name: the release retires that name, so whatever index of the table holds it is what the release no longer reads.
 Each drop is picked from a read of the catalog made just before it, the retired index first and then its leftovers, so a leftover a rebuild finished meanwhile is left alone and one left meanwhile is dropped in the same attempt; a name that stands again after its drop is left for the next attempt.
-Each drop's last check runs on the drop's own session once it is set up, just before the drop is sent: while an index build of the table (`pg_stat_progress_create_index`) is in progress it sends no drop at all, the retired index's own included, and tries again a minute later; where the index is no longer owed a drop, it skips it and reads the catalog again.
+The store makes its last catalog check on the drop's own session, just before sending the drop.
+It defers the drop and tries again a minute later if an index build of the table is in progress (`pg_stat_progress_create_index`) or if a named replacement is not valid, ready and live on the same table.
+If the index is no longer owed a drop, the store skips it and reads the catalog again.
 A build may own an index the catalog reads as not valid, and a `DROP INDEX CONCURRENTLY` takes a snapshot before it queues for the table's lock, which the build holds for its whole run, while the build waits for every older snapshot: a drop queued behind a build would end the build with "deadlock detected".
 A build that starts in the one round trip between that check and the drop, or waits for the table's lock behind another session (which the progress view lists only once it holds it), can still meet that; its owner then sees a failed build.
 
@@ -634,7 +638,9 @@ The removal writes these lines:
 
 - `dispatch: dropping a retired index concurrently` and `dispatch: dropped a retired index`, with the index and how long its drop took.
 
-- `dispatch: the retirement of an index is deferred behind maintenance of its table; trying again later`, at WARN, with why: the timed-out lock wait, the index builds in progress, or an index that stands again after its drop; a lock wait that timed out is also diagnosed with its holders, as a migration's is, and says that the next attempt drops the index and that the drop is tried again later.
+- `dispatch: the retirement of an index is deferred behind maintenance of its table or an unavailable replacement; trying again later`, at WARN.
+  The error gives the reason: a lock wait timed out, an index build is in progress, an index stands again after its drop, or the named replacement is absent or not valid, ready and live.
+  A lock wait that times out also reports its holders.
 
 - `dispatch: the retirement of the retired indexes failed; trying again later`, at ERROR, with the error, for any other failure of an attempt.
 
@@ -684,7 +690,8 @@ The Mark all read and filtered restore plan tests require the covering indexes.
 Deploy the retiring release in this order:
 
 1. Confirm that `user_threads_unread_covering` and `user_threads_dismissed_covering` are valid, ready and live in `pg_index`.
-   Use the process-exit evidence above to confirm every build that needs a narrow index has stopped.
+   Use the process-exit evidence above to confirm that every process whose build lacks `c964b742` has stopped.
+   `legion-envoy` 40.53.0 is the first release that includes that commit.
    No controller template or rollback target may name one of those builds.
 
 2. Roll out the retiring release and let the store drop the narrow indexes.
@@ -719,7 +726,11 @@ create index concurrently user_threads_dismissed on public.user_threads
 ```
 
 Start the earlier build, or drop a covering index, only after `pg_index` shows both narrow indexes valid, ready and live.
+An earlier build can use the covering indexes, so leave them in place unless the rollback requires removing them.
 Use the [unread](migrations/20261221100612_user_threads_unread_covering.down.sql) or [dismissed](migrations/20261221120305_user_threads_dismissed_covering.down.sql) rollback script to drop the corresponding covering index.
+These rollback scripts keep the migration versions recorded, so startup does not rebuild a covering index that they dropped.
+Retirement leaves the corresponding narrow index in place until the covering index is usable again.
+Before rolling forward to a release that retires the narrow indexes, rebuild each covering index you dropped from its `.up.sql` outside a transaction and repeat step 1.
 
 ## Repacking search_items after a bm25 index build
 
