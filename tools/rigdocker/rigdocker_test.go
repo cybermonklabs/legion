@@ -3,15 +3,17 @@
 // Every Docker call a rig makes goes through its rig's choke point: rig_docker
 // (scripts/e2e/lib/rig-services.sh) runs only on the backend the run chose and always under a
 // bound, and the skill-scenario rig runs docker only as an argument of its bounded_call. The test
-// parses every shell file the rigs source or run, with the parser shfmt uses, and fails closed: a
-// docker program anywhere in a command's words is a finding, unless the command is the choke point
-// or one of the few commands that never run their arguments (neverRuns). A word is a docker program
-// when its value's first field is docker, whatever flags follow, after resolving the variables that
-// the shell running it can hold: those its own sourced closure assigns, and those any judged file
-// exports. Text a shell runs (sh -c, eval, trap, an alias, a heredoc, a here string, a pipe or a
-// process substitution into a shell, a command line in one word) is judged as shell. It also fails
-// on a sourced or run file it cannot read or name, a file it cannot parse, a root it was asked to
-// judge and could not read, an entry rig it did not find, and a closure with no docker word.
+// parses every shell file the rigs source or run, with the parser shfmt uses, and fails closed on
+// the call shapes the rigs use: a docker program anywhere in a command's words is a finding, unless
+// the command is the choke point, a PATH lookup, or one of the few commands that never run their
+// arguments (neverRuns). A word is a docker program when its value's first field is docker,
+// whatever flags follow, after resolving the variables that the shell running it can hold: those
+// its own sourced closure assigns, and those any judged file exports (export, declare -x, X=… cmd).
+// Text a shell named sh or bash runs (sh -c, eval, trap, an alias, a heredoc, a here string, a
+// pipe or a process substitution into such a shell, a command line in one word) is judged as
+// shell. It also fails on a sourced or run file it cannot read or name, a file it cannot parse, a
+// root it was asked to judge and could not read, an entry rig it did not find, and a closure with
+// no docker word. scripts/e2e/docs/lib/rig-services.md names the shapes it does not see.
 package rigdocker
 
 import (
@@ -68,6 +70,7 @@ var (
 	shellWord           = regexp.MustCompile(`^(/\S*/)?(ba)?sh$`)
 	identifier          = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 	commandFlag         = regexp.MustCompile(`^-[A-Za-z]*c[A-Za-z]*$`)
+	hashPathFlag        = regexp.MustCompile(`^-[A-Za-z]*p[A-Za-z]*$`)
 	variableReference   = regexp.MustCompile(`\$\{?([A-Za-z_][A-Za-z0-9_]*)`)
 	sourceDirective     = regexp.MustCompile(`\bsource=(\S+)`)
 	sourcePathDirective = regexp.MustCompile(`\bsource-path=(\S+)`)
@@ -75,9 +78,9 @@ var (
 
 // neverRuns are the commands that never run their arguments, so a docker program among them is
 // text: the shell's printing builtins, read and unset, the tests, and the message functions note
-// and fail, which the rigs define as printing. Every other command, a launcher, a wrapper or an
-// unknown function, is taken to run its arguments. A declaration (local, export …) is no command:
-// the parser reads it as assignments.
+// and fail. Every other command, a launcher, a wrapper or an unknown function, is taken to run its
+// arguments. A declaration (local, export …) is no command: the parser reads it as assignments.
+// A name is trusted only while no judged file defines it to run more (beyondPrinting).
 var neverRuns = map[string]bool{
 	"printf": true, "echo": true, "unset": true, "read": true, "[": true, "test": true, "note": true, "fail": true,
 }
@@ -518,9 +521,10 @@ func (c *checker) sourcesOf(file string) []source {
 }
 
 // runsOf are the shell files a file's commands run as scripts of their own (bash "$root/x.sh",
-// start_process name "$here/x.sh"). A word naming no file in a judged tree names a script the
-// rig writes at run time, which this test cannot read; one naming a file outside the judged trees
-// is kept, so that the file fails the test until it is judged.
+// start_process name "$here/x.sh"). A word naming no file in a judged tree names a script this
+// test cannot read: one the rig writes at run time, or one it reaches through a variable whose
+// value the word does not spell. One naming a file outside the judged trees is kept, so that the
+// file fails the test until it is judged.
 func (c *checker) runsOf(file string) []source {
 	if found, ok := c.runs[file]; ok {
 		return found
@@ -571,6 +575,12 @@ func (c *checker) judge(file string, node syntax.Node, offset uint, fn, within s
 	syntax.Walk(node, func(n syntax.Node) bool {
 		switch x := n.(type) {
 		case *syntax.FuncDecl:
+			if name := x.Name.Value; neverRuns[name] {
+				if ran := beyondPrinting(x.Body); ran != "" {
+					why := "defines " + name + " to run " + ran + ", and this test takes " + name + " never to run its arguments"
+					c.verdict.violations = append(c.verdict.violations, finding{file, offset + x.Pos().Line(), why, excerpt(x)})
+				}
+			}
 			c.judge(file, x.Body, offset, x.Name.Value, within)
 			return false
 		case *syntax.Stmt:
@@ -690,7 +700,9 @@ func (c *checker) call(file string, call *syntax.CallExpr, vars map[string]bool,
 	if len(args) > 1 {
 		first, _ = literal(args[1])
 	}
-	lookup := (name == "command" && (first == "-v" || first == "-V")) || name == "type" || name == "which" || name == "hash"
+	// hash -p PATH NAME makes NAME run PATH, as an alias does, so it is no lookup.
+	lookup := (name == "command" && (first == "-v" || first == "-V")) || name == "type" || name == "which" ||
+		(name == "hash" && !slices.ContainsFunc(args[1:], func(a *syntax.Word) bool { v, _ := literal(a); return hashPathFlag.MatchString(v) }))
 	chokePoint := within == "" && slices.Contains(chokePoints[file], fn)
 	exempt := lookup || neverRuns[name] || name == "rig_docker" || (within == "" && file == skillRig && name == "bounded_call")
 	// The words a call hands a shell as its script are judged as that script, not as words.
@@ -771,13 +783,34 @@ func (c *checker) call(file string, call *syntax.CallExpr, vars map[string]bool,
 	case !asCommand:
 		why = "docker is an argument of " + cmp.Or(name, rendered(args[0], "$…"))
 	}
+	c.verdict.violations = append(c.verdict.violations, finding{file, offset + call.Pos().Line(), why, excerpt(call)})
+}
+
+// excerpt is a node's text on one line, cut to 120 bytes, for a finding's message.
+func excerpt(n syntax.Node) string {
 	var printed strings.Builder
-	syntax.NewPrinter(syntax.SingleLine(true)).Print(&printed, call)
+	syntax.NewPrinter(syntax.SingleLine(true)).Print(&printed, n)
 	text := printed.String()
 	if len(text) > 120 {
 		text = text[:120]
 	}
-	c.verdict.violations = append(c.verdict.violations, finding{file, offset + call.Pos().Line(), why, text})
+	return text
+}
+
+// beyondPrinting names the first command a function body runs other than the commands that never
+// run their arguments, exit and return, or is "" when it runs none: a never-runs name defined to
+// run more may run its arguments.
+func beyondPrinting(body syntax.Node) string {
+	ran := ""
+	syntax.Walk(body, func(n syntax.Node) bool {
+		if call, ok := n.(*syntax.CallExpr); ok && ran == "" && len(call.Args) > 0 {
+			if name := commandName(call); !neverRuns[name] && name != "exit" && name != "return" {
+				ran = cmp.Or(name, rendered(call.Args[0], "$…"))
+			}
+		}
+		return ran == ""
+	})
+	return ran
 }
 
 // readsScript says whether a call runs a shell that reads its script from stdin or a file
@@ -1119,8 +1152,10 @@ func judgeRows(t *testing.T, rows []fixtureRow) {
 	}
 }
 
-// Every command but the choke point and the few that never run their arguments is taken to run
-// them, so a docker program among its words is a finding however the command runs it.
+// Every command but the choke point, a lookup and the few that never run their arguments is taken
+// to run them, so a docker program among its words is a finding however the command runs it. A
+// never-runs name a rig defines to run more, and hash -p, which makes a name run a path, are
+// findings too.
 func TestTheCheckerTakesEveryOtherCommandToRunItsArguments(t *testing.T) {
 	judgeRows(t, []fixtureRow{
 		{name: "start_with_settings", rig: "start_with_settings x A=1 -- \"$d\" ps\n", want: []string{"rig:1: docker is an argument of start_with_settings"}},
@@ -1153,16 +1188,23 @@ func TestTheCheckerTakesEveryOtherCommandToRunItsArguments(t *testing.T) {
 		{name: "script_run_from_outside_the_trees", rig: "bash \"$root/packages/other/run.sh\"\n", want: []string{"packages/other/run.sh:0: a rig sources or runs this file from outside the judged trees"}},
 		{name: "exported_variable_reaches_another_rig", rig: "export DK=docker\n", files: map[string]string{"scripts/e2e/other-rig.sh": ". \"$(dirname \"$0\")/lib/rig-services.sh\"\n\"$DK\" ps\n"},
 			want: []string{"scripts/e2e/other-rig.sh:2: runs docker outside the choke point"}},
+		{name: "note_defined_to_run_its_arguments", rig: "note() { \"$@\"; }\nnote \"$d\" ps\n", want: []string{"rig:1: defines note to run $…, and this test takes note never to run its arguments"}},
+		{name: "fail_defined_to_eval_its_arguments", rig: "fail() { printf 'FAIL: %s\\n' \"$*\" >&2; eval \"$*\"; exit 1; }\nfail \"$d ps\"\n",
+			want: []string{"rig:1: defines fail to run eval, and this test takes fail never to run its arguments"}},
+		{name: "hash_p", rig: "hash -p \"$(command -v docker)\" dk\ndk ps\n", want: []string{"rig:1: docker is an argument of hash"}},
 	})
 }
 
-// A docker program a command only prints, tests or holds is text, and a variable of one rig's
-// shell does not reach another rig that sources the same library.
+// A docker program a command only prints, tests, looks up or holds is text, a note or fail a rig
+// defines as printing stays a message, and a variable of one rig's shell does not reach another rig
+// that sources the same library.
 func TestTheCheckerKeepsTextQuiet(t *testing.T) {
 	judgeRows(t, []fixtureRow{
 		{name: "until_true_stop", rig: "note \"$until_true_stop\"\nprintf 'rig_docker: %s\\n' \"$until_true_stop\" >&2\n[ -z \"$until_true_stop\" ]\n"},
 		{name: "rig_backend", rig: "printf '%s' \"$rig_backend\"\n"},
 		{name: "printed_assignment", rig: "shown=\"docker -H unix:///run/x.sock\"\necho \"$shown\"\nprintf '%s\\n' \"$shown\"\n"},
+		{name: "messages_defined_as_printing", rig: "note() { printf '   %s\\n' \"$*\"; }\nfail() { note \"FAIL: $*\" >&2; exit 1; }\nnote \"$d\" ps\nfail \"$d did not answer\"\n"},
+		{name: "lookups", rig: "command -v docker >/dev/null\ncommand -V docker\ntype -P docker\nwhich docker\nhash docker\n"},
 		{name: "variable_of_another_rig", rig: "for tool in jq docker; do command -v \"$tool\" >/dev/null; done\n",
 			files: map[string]string{"scripts/e2e/other-rig.sh": ". \"$(dirname \"$0\")/lib/rig-services.sh\"\nview_tool \"$tool\"\n"}},
 	})
