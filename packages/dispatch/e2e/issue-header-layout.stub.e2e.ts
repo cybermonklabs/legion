@@ -17,12 +17,12 @@ const abortsUnanswered = knownMisses(
   {
     project: "stub",
     row: "every issue tab lies inside the tab list and the viewport, and opens its panel, at 360 and 1280 px",
-    read: "GET /api/v1/issues/CORE-1/map",
+    request: "GET /api/v1/issues/CORE-1/map",
   },
   {
     project: "stub",
     row: "every issue tab lies inside the tab list and the viewport, and opens its panel, at 360 and 1280 px",
-    read: "PUT /api/v1/me/issues/CORE-1/state",
+    request: "PUT /api/v1/me/issues/CORE-1/state",
   }
 );
 

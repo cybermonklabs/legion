@@ -42,22 +42,22 @@ const abortsUnanswered = knownMisses(
   {
     project: "stub",
     row: "the Type filter counts and narrows the one list of asks, approvals, replies and agent messages",
-    read: "GET /api/v1/artifacts/{uuid}",
+    request: "GET /api/v1/artifacts/{uuid}",
   },
   {
     project: "stub",
     row: "the Type filter counts and narrows the one list of asks, approvals, replies and agent messages",
-    read: "PUT /api/v1/me/agents/{uuid}/state",
+    request: "PUT /api/v1/me/agents/{uuid}/state",
   },
   {
     project: "stub",
     row: "the old Replies address opens the Inbox on its Reply rows, under one Inbox count",
-    read: "GET /api/v1/agents/pods?id={uuid}",
+    request: "GET /api/v1/agents/pods?id={uuid}",
   },
   {
     project: "stub",
     row: "the old Replies address opens the Inbox on its Reply rows, under one Inbox count",
-    read: "GET /api/v1/agents/{uuid}/messages",
+    request: "GET /api/v1/agents/{uuid}/messages",
   }
 );
 

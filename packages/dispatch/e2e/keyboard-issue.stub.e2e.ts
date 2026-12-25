@@ -20,22 +20,22 @@ const abortsUnanswered = knownMisses(
   {
     project: "stub",
     row: "the Board lists its own roving keys once: the List's are not registered while it shows",
-    read: "GET /api/v2/projects/CORE/issues?limit=50&offset=0&status=in_progress",
+    request: "GET /api/v2/projects/CORE/issues?limit=50&offset=0&status=in_progress",
   },
   {
     project: "stub",
     row: "the Board lists its own roving keys once: the List's are not registered while it shows",
-    read: "GET /api/v2/projects/CORE/issues?limit=50&offset=0&status=needs_review",
+    request: "GET /api/v2/projects/CORE/issues?limit=50&offset=0&status=needs_review",
   },
   {
     project: "stub",
     row: "the Board lists its own roving keys once: the List's are not registered while it shows",
-    read: "GET /api/v2/projects/CORE/issues?limit=50&offset=0&status=retro",
+    request: "GET /api/v2/projects/CORE/issues?limit=50&offset=0&status=retro",
   },
   {
     project: "stub",
     row: "the Board lists its own roving keys once: the List's are not registered while it shows",
-    read: "GET /api/v2/projects/CORE/issues?limit=50&offset=0&status=testing",
+    request: "GET /api/v2/projects/CORE/issues?limit=50&offset=0&status=testing",
   }
 );
 

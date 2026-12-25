@@ -46,7 +46,8 @@ import { stubbed } from "./stub/stub-test";
 const abortsUnanswered = knownMisses({
   project: "stub",
   row: "@machines-honesty › a machine whose sessions are all outside tmux lists each by its title and draws no server",
-  read: "GET /api/v1/agents/pods?id={uuid}&id={uuid}&id={uuid}&id={uuid}&id={uuid}&id={uuid}&id={uuid}&id={uuid}&id={uuid}&id={uuid}&id={uuid}&id={uuid}&id={uuid}&id={uuid}&id={uuid}&id={uuid}&id={uuid}&id={uuid}&id={uuid}&id={uuid}&id={uuid}&id={uuid}",
+  request:
+    "GET /api/v1/agents/pods?id={uuid}&id={uuid}&id={uuid}&id={uuid}&id={uuid}&id={uuid}&id={uuid}&id={uuid}&id={uuid}&id={uuid}&id={uuid}&id={uuid}&id={uuid}&id={uuid}&id={uuid}&id={uuid}&id={uuid}&id={uuid}&id={uuid}&id={uuid}&id={uuid}&id={uuid}",
 });
 
 const CLUSTER_HOST = "cluster-pool";

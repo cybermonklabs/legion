@@ -6,8 +6,8 @@ import { isLiveSocketUrl } from "../live-socket-watch";
 import {
   type KnownMisses,
   knownMisses,
-  readKey,
-  type SentRead,
+  requestKey,
+  type SentRequest,
   unknownMisses,
 } from "./known-misses";
 import { answerTo, type LiveClientFrame } from "./live-frames";
@@ -105,7 +105,7 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
           retargeted(readFileSync(har, "utf8"), new URL(baseURL ?? "").origin)
         );
         await answerTheLiveSocket(page);
-        const unanswered: SentRead[] = [];
+        const unanswered: SentRequest[] = [];
         await page.route(replayedRoutes, (route) => {
           unanswered.push({ method: route.request().method(), url: route.request().url() });
           return route.abort();
@@ -141,10 +141,10 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
             `${har} answers none of these requests, which ${test.project.name} made and the ` +
               `replay aborted: record the row again in this project with \`bun run e2e:stub:record\`. ` +
               "A request whose URL changes from run to run, or that the page sends only at some " +
-              "speeds, has no recording that answers it: make that read the same in every run, " +
+              "speeds, has no recording that answers it: make that request the same in every run, " +
               "or name it in this file's `test.use({ abortsUnanswered })` (e2e/stub/known-misses.ts) " +
               `under the row ${JSON.stringify(row)}.\n  ` +
-              missed.map(({ method, url }) => readKey(method, url)).join("\n  ")
+              missed.map(({ method, url }) => requestKey(method, url)).join("\n  ")
           );
         }
         return;

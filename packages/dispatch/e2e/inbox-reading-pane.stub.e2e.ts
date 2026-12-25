@@ -36,12 +36,12 @@ const abortsUnanswered = knownMisses(
   {
     project: "stub",
     row: "the arrow keys, j, k, Enter and ?item= drive the reading pane",
-    read: "GET /api/v1/artifacts/{uuid}",
+    request: "GET /api/v1/artifacts/{uuid}",
   },
   {
     project: "stub",
     row: "the arrow keys, j, k, Enter and ?item= drive the reading pane",
-    read: "GET /api/v1/artifacts/{uuid}/versions/3",
+    request: "GET /api/v1/artifacts/{uuid}/versions/3",
   }
 );
 

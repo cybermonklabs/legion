@@ -30,7 +30,7 @@ import {
 const abortsUnanswered = knownMisses({
   project: "stub",
   row: "an ask's thread folds and places its box by the chosen order",
-  read: "PUT /api/v1/me/threads/{uuid}/read",
+  request: "PUT /api/v1/me/threads/{uuid}/read",
 });
 
 const askTest = stubbed(async () => {

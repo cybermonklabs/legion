@@ -12,7 +12,7 @@ import { stubbed } from "./stub/stub-test";
 const abortsUnanswered = knownMisses({
   project: "stub",
   row: "the Plan tab shows each plan task with the requirements it serves and the tasks it needs, and the plan review's approval",
-  read: "GET /api/v1/issues/PLN-1/asks?document={uuid}&include_issue_open=1&state=all",
+  request: "GET /api/v1/issues/PLN-1/asks?document={uuid}&include_issue_open=1&state=all",
 });
 
 const spec = `:::requirement{#r1}

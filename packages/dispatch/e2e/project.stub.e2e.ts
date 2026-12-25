@@ -17,7 +17,7 @@ import { assertPageFits } from "./unclipped";
 const abortsUnanswered = knownMisses({
   project: "stub",
   row: "an issue's Artifacts tab lists its reference closure and a document page lists its referrers",
-  read: "GET /api/v1/issues/CORE-1/asks?document={uuid}&include_issue_open=1&state=all",
+  request: "GET /api/v1/issues/CORE-1/asks?document={uuid}&include_issue_open=1&state=all",
 });
 
 const session = { actor: { id: "e2e-project", kind: "session" as const }, as: "agent" as const };

@@ -13,7 +13,7 @@ import { stubbed } from "./stub/stub-test";
 const abortsUnanswered = knownMisses({
   project: "stub",
   row: "Conversation draws an unknown or broken block as formatted markdown with its fence lines as text, in a comment, a message and an ask, after a lone carriage return and after a byte-order mark",
-  read: "GET /api/v1/issues/CORE-1/asks?document={uuid}&include_issue_open=1&state=all",
+  request: "GET /api/v1/issues/CORE-1/asks?document={uuid}&include_issue_open=1&state=all",
 });
 
 const agent = {

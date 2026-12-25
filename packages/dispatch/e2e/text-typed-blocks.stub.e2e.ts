@@ -23,7 +23,7 @@ import { stubbed } from "./stub/stub-test";
 const abortsUnanswered = knownMisses({
   project: "stub",
   row: "a comment's ask block shows the decision card",
-  read: "GET /api/v1/issues/CORE-1/asks?document={uuid}&include_issue_open=1&state=all",
+  request: "GET /api/v1/issues/CORE-1/asks?document={uuid}&include_issue_open=1&state=all",
 });
 
 const author = { id: "e2e-text-blocks-agent", kind: "session" as const };

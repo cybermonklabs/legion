@@ -40,12 +40,12 @@ const abortsUnanswered = knownMisses(
   {
     project: "stub",
     row: "j from inside the reading pane leaves the focus on a row, not on the body",
-    read: "GET /api/v1/artifacts/{uuid}",
+    request: "GET /api/v1/artifacts/{uuid}",
   },
   {
     project: "stub",
     row: "l focuses the pane and Escape returns from it where the pane draws the question as a card",
-    read: "GET /api/v1/artifacts/{uuid}",
+    request: "GET /api/v1/artifacts/{uuid}",
   }
 );
 

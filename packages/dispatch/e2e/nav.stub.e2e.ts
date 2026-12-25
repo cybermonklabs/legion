@@ -25,12 +25,12 @@ const abortsUnanswered = knownMisses(
   {
     project: "stub",
     row: "issue tabs are URL-driven and keyboard-navigable, and titles follow direct issue routes",
-    read: "GET /api/v1/issues/CORE-1/map",
+    request: "GET /api/v1/issues/CORE-1/map",
   },
   {
     project: "stub",
     row: "issue tabs are URL-driven and keyboard-navigable, and titles follow direct issue routes",
-    read: "GET /api/v1/issues/CORE-999/asks?state=open",
+    request: "GET /api/v1/issues/CORE-999/asks?state=open",
   }
 );
 

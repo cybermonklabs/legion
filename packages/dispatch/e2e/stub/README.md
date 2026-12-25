@@ -16,11 +16,13 @@ a clock. A stubbed row skips only inside its own body: a `describe`-level skip w
 reads a worker fixture is seen by neither the row map nor the replay (`e2e/tools/row-map.ts`).
 
 A request to the API that the recording does not answer is aborted, and the row fails at
-teardown in every stub project, naming each such request in `readKey`'s form
-(`e2e/stub/known-misses.ts`). A recording answers only what one run sent, so a read the page sends
-only at some speeds has no recorded answer. A file names each such read it is known to miss in
-`test.use({ abortsUnanswered })`, by row, project, method, path and query; any other unanswered
-request still fails the row.
+teardown in every stub project, naming each such request in `requestKey`'s form
+(`e2e/stub/known-misses.ts`): the method, the path and the query with its pairs sorted, each UUID
+written `{uuid}`. A recording answers only what one run sent, so a request the page sends only at
+some speeds has no recorded answer. A file names its known unanswered requests, reads and writes
+alike, in `test.use({ abortsUnanswered: knownMisses(...) })`, each by row, project, method, path
+and query; any other unanswered request still fails the row. `knownMisses` wraps the entries in an
+object because Playwright reads an array given to `use` as a value and its fixture options.
 
 `bun e2e/tools/row-map.ts` generates the row map and prints it. Git does not keep the map.
 `--write` writes it to `e2e/row-map.md`, which git ignores, so no commit keeps the file.

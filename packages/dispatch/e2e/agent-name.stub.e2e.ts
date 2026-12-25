@@ -20,47 +20,48 @@ const abortsUnanswered = knownMisses(
   {
     project: "stub",
     row: "a claimed List row and Board card open their issue by keyboard, and the claim's agent link opens the agent",
-    read: "GET /api/v1/agents/e2e-run-agent/messages",
+    request: "GET /api/v1/agents/e2e-run-agent/messages",
   },
   {
     project: "stub",
     row: "a claimed List row and Board card open their issue by keyboard, and the claim's agent link opens the agent",
-    read: "GET /api/v1/reference-reads?read=%2Fapi%2Fv1%2Fasks%2F{uuid}&read=%2Fapi%2Fv1%2Fasks%2F{uuid}",
+    request:
+      "GET /api/v1/reference-reads?read=%2Fapi%2Fv1%2Fasks%2F{uuid}&read=%2Fapi%2Fv1%2Fasks%2F{uuid}",
   },
   {
     project: "stub",
     row: "a claimed List row and Board card open their issue by keyboard, and the claim's agent link opens the agent",
-    read: "GET /api/v1/references?kind=part_of&to=dispatch%3A%2F%2FAGT-1%2Fspec",
+    request: "GET /api/v1/references?kind=part_of&to=dispatch%3A%2F%2FAGT-1%2Fspec",
   },
   {
     project: "stub",
     row: "a claimed List row and Board card open their issue by keyboard, and the claim's agent link opens the agent",
-    read: "GET /api/v2/projects/AGT/issues?limit=50&offset=0&status=needs_review",
+    request: "GET /api/v2/projects/AGT/issues?limit=50&offset=0&status=needs_review",
   },
   {
     project: "stub",
     row: "a claimed List row and Board card open their issue by keyboard, and the claim's agent link opens the agent",
-    read: "GET /api/v2/projects/AGT/issues?limit=50&offset=0&status=retro",
+    request: "GET /api/v2/projects/AGT/issues?limit=50&offset=0&status=retro",
   },
   {
     project: "stub",
     row: "a long agent name with no space never widens the Conversation tab",
-    read: "GET /api/v1/issues/AGT-1/asks?document={uuid}&include_issue_open=1&state=all",
+    request: "GET /api/v1/issues/AGT-1/asks?document={uuid}&include_issue_open=1&state=all",
   },
   {
     project: "stub-phone",
     row: "a tap on a board card's agent link opens the agent rather than dragging the card @phone @phone-only",
-    read: "GET /api/v1/agents/e2e-run-agent/messages",
+    request: "GET /api/v1/agents/e2e-run-agent/messages",
   },
   {
     project: "stub-phone",
     row: "a tap on a board card's agent link opens the agent rather than dragging the card @phone @phone-only",
-    read: "GET /api/v1/issues?open=true&project=AGT",
+    request: "GET /api/v1/issues?open=true&project=AGT",
   },
   {
     project: "stub-phone",
     row: "on a phone the ask card's asker still opens its copy handles, and the live link beside it opens the conversation @phone @phone-only",
-    read: "GET /api/v1/agents/e2e-run-agent/messages",
+    request: "GET /api/v1/agents/e2e-run-agent/messages",
   }
 );
 

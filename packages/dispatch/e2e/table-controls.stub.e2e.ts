@@ -16,22 +16,22 @@ const abortsUnanswered = knownMisses(
   {
     project: "stub",
     row: "k-no-growth: no narrowing, panel, display menu or selection moves the first row of a page on the bar's slots, in the layout its bar's width gives @phone",
-    read: "GET /api/v1/artifacts/{uuid}/text",
+    request: "GET /api/v1/artifacts/{uuid}/text",
   },
   {
     project: "stub",
     row: "k-no-growth: no narrowing, panel, display menu or selection moves the first row of a page on the bar's slots, in the layout its bar's width gives @phone",
-    read: "GET /api/v1/issues/CORE-1/asks?document={uuid}&include_issue_open=1&state=all",
+    request: "GET /api/v1/issues/CORE-1/asks?document={uuid}&include_issue_open=1&state=all",
   },
   {
     project: "stub-phone",
     row: "k-no-growth: no narrowing, panel, display menu or selection moves the first row of a page on the bar's slots, in the layout its bar's width gives @phone",
-    read: "GET /api/v1/artifacts/{uuid}/text",
+    request: "GET /api/v1/artifacts/{uuid}/text",
   },
   {
     project: "stub-phone",
     row: "k-no-growth: no narrowing, panel, display menu or selection moves the first row of a page on the bar's slots, in the layout its bar's width gives @phone",
-    read: "GET /api/v1/issues/CORE-1/asks?document={uuid}&include_issue_open=1&state=all",
+    request: "GET /api/v1/issues/CORE-1/asks?document={uuid}&include_issue_open=1&state=all",
   }
 );
 

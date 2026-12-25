@@ -30,62 +30,62 @@ const abortsUnanswered = knownMisses(
   {
     project: "stub",
     row: "Keyboard shortcuts is a row that opens its own dialog, and a project is a row of the bar itself",
-    read: "GET /api/v1/search/results?keywords_only=true&number_project=CORE&q=operations",
+    request: "GET /api/v1/search/results?keywords_only=true&number_project=CORE&q=operations",
   },
   {
     project: "stub",
     row: "Keyboard shortcuts is a row that opens its own dialog, and a project is a row of the bar itself",
-    read: "GET /api/v1/search/results?number_project=CORE&q=operations",
+    request: "GET /api/v1/search/results?number_project=CORE&q=operations",
   },
   {
     project: "stub",
     row: "a board card's row runs on the card that opened the palette",
-    read: "GET /api/v2/projects/CORE/issues?limit=50&offset=0&status=in_progress",
+    request: "GET /api/v2/projects/CORE/issues?limit=50&offset=0&status=in_progress",
   },
   {
     project: "stub",
     row: "a board card's row runs on the card that opened the palette",
-    read: "GET /api/v2/projects/CORE/issues?limit=50&offset=0&status=needs_review",
+    request: "GET /api/v2/projects/CORE/issues?limit=50&offset=0&status=needs_review",
   },
   {
     project: "stub",
     row: "a board card's row runs on the card that opened the palette",
-    read: "GET /api/v2/projects/CORE/issues?limit=50&offset=0&status=retro",
+    request: "GET /api/v2/projects/CORE/issues?limit=50&offset=0&status=retro",
   },
   {
     project: "stub",
     row: "a board card's row runs on the card that opened the palette",
-    read: "GET /api/v2/projects/CORE/issues?limit=50&offset=0&status=testing",
+    request: "GET /api/v2/projects/CORE/issues?limit=50&offset=0&status=testing",
   },
   {
     project: "stub",
     row: "a focus-dependent row is offered, survives filtering, and runs on the row that opened the palette",
-    read: "GET /api/v1/issues/CORE-1/asks?document={uuid}&include_issue_open=1&state=all",
+    request: "GET /api/v1/issues/CORE-1/asks?document={uuid}&include_issue_open=1&state=all",
   },
   {
     project: "stub",
     row: "a focus-dependent row is offered, survives filtering, and runs on the row that opened the palette",
-    read: "GET /api/v1/search/results?keywords_only=true&q=open+the+row",
+    request: "GET /api/v1/search/results?keywords_only=true&q=open+the+row",
   },
   {
     project: "stub",
     row: "a focus-dependent row is offered, survives filtering, and runs on the row that opened the palette",
-    read: "GET /api/v1/search?q=open+the+row",
+    request: "GET /api/v1/search?q=open+the+row",
   },
   {
     project: "stub",
     row: "a fresh open starts on an empty query, so it lists the new page's actions",
-    read: "GET /api/v1/search/results?number_project=CORE&q=astrolabe",
+    request: "GET /api/v1/search/results?number_project=CORE&q=astrolabe",
   },
   {
     project: "stub",
     row: "g d opens the route's project Documents, from an issue key or a project path, and g p picks a project",
-    read: "GET /api/v1/search/results?keywords_only=true&number_project=CORE&q=operations",
+    request: "GET /api/v1/search/results?keywords_only=true&number_project=CORE&q=operations",
   },
   {
     project: "stub",
     row: "g d opens the route's project Documents, from an issue key or a project path, and g p picks a project",
-    read: "GET /api/v1/search/results?number_project=CORE&q=operations",
+    request: "GET /api/v1/search/results?number_project=CORE&q=operations",
   }
 );
 

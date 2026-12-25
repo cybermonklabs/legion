@@ -1,29 +1,29 @@
 import { describe, expect, test } from "bun:test";
 
-import { knownMisses, readKey, unknownMisses } from "./known-misses";
+import { knownMisses, requestKey, unknownMisses } from "./known-misses";
 
 const origin = "http://127.0.0.1:4319";
 const document = "2b0f22b5-5971-42d8-8e43-77b1cfea5590";
 
-describe("readKey", () => {
+describe("requestKey", () => {
   test("sorts the query, keeps its values as sent and writes a UUID as {uuid}", () => {
     expect(
-      readKey(
+      requestKey(
         "get",
         `${origin}/api/v1/issues/CORE-1/asks?state=all&document=${document}&include_issue_open=1`
       )
     ).toBe("GET /api/v1/issues/CORE-1/asks?document={uuid}&include_issue_open=1&state=all");
-    expect(readKey("GET", `${origin}/api/v1/me/replies?kind=reply%2Cagent&limit=1`)).toBe(
+    expect(requestKey("GET", `${origin}/api/v1/me/replies?kind=reply%2Cagent&limit=1`)).toBe(
       "GET /api/v1/me/replies?kind=reply%2Cagent&limit=1"
     );
-    expect(readKey("GET", `${origin}/api/v1/projects`)).toBe("GET /api/v1/projects");
+    expect(requestKey("GET", `${origin}/api/v1/projects`)).toBe("GET /api/v1/projects");
   });
 });
 
 describe("unknownMisses", () => {
   const known = knownMisses({
     project: "stub",
-    read: "GET /api/v2/projects/CORE/issues?status=needs_review",
+    request: "GET /api/v2/projects/CORE/issues?status=needs_review",
     row: "the Board draws its columns",
   });
   const knownRead = {

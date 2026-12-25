@@ -35,7 +35,7 @@ import { expectNothingLater, watchLoad } from "./traffic";
 const abortsUnanswered = knownMisses({
   project: "stub",
   row: "a route with no margin reserves no gutter for a margin rail, and fetches neither the margin's chunks nor the Markdown engine's; on a Markdown route the engine's chunk is requested before the issue read; on the Architecture view of a component the engine is requested before the architecture read; the margin draws on an issue opened after the Inbox",
-  read: "GET /api/v1/issues/CORE-2/asks?state=all",
+  request: "GET /api/v1/issues/CORE-2/asks?state=all",
 });
 
 declare global {
