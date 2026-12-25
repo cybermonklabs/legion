@@ -651,4 +651,13 @@ select pg_try_advisory_xact_lock(0x434F5059, hashtext(:'project')) \g /dev/null
 \echo '# captured at e2000570 (internal/dispatch/docs/copied_asks.go:193)'
 select 'project-copies', 'tried', 'transaction', 'project=' || :'project', * from fixture_advisory_locks;
 rollback;
+
+\set plan_run 00000000-0000-4000-8000-000000000003
+prepare fixture_going_plan_writes as
+select pg_advisory_xact_lock(hashtextextended('going_plan_writes:' || $1, 0));
+begin;
+execute fixture_going_plan_writes(:'plan_run') \g /dev/null
+\echo '# captured at cae6f56f36ef4ce9076d94498669f9b6754a80ee (source: internal/dispatch/api/going_plan_caller.go:37; standalone SQL capture on an isolated database)'
+select 'going-plan-writes', 'exclusive', 'transaction', 'run=' || :'plan_run', * from fixture_advisory_locks;
+rollback;
 \endif

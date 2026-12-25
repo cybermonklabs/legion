@@ -469,7 +469,10 @@ func ReadRecords(dir string) ([]Record, map[string]bool, error) {
 // connection of its lane's pool across its send and the record of GitHub's answer, and takes no
 // other lock while it does (store.Pool.TakeGraphQLSlot). A command-bar run's claim and renewal
 // take its worker instance's lock before the lock of a person's runs, which a create takes first
-// in a transaction of its own (goingrun).
+// in a transaction of its own (goingrun). A run's reversal takes its reviewed writes' lock
+// (api.lockGoingWrites, through goingRouteMutation.prepareIssueWrite) before its dependency, rank
+// and owner locks; an approved call holds it in a separate guard transaction around its canonical
+// write route (api.callApprovedRow).
 // This package's README.md states it between its order markers
 // (TestTheREADMEStatesThePublishedOrder).
 var Order = []string{
@@ -479,6 +482,7 @@ var Order = []string{
 	LensKind.Name,
 	GoingAgent.Name,
 	GoingRuns.Name,
+	GoingPlanWrites.Name,
 	ProjectIssueDependencies.Name,
 	DeploymentIssueDependencies.Name,
 	PersonMarks.Name,

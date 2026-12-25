@@ -259,6 +259,7 @@ const (
 	goingAgentSQL                 = `select pg_advisory_xact_lock(hashtextextended('going_agent:' || $1, 0))`
 	goingRunsSQL                  = `select pg_advisory_xact_lock(hashtextextended('going_runs:' || $1, 0))`
 	goingRunsTry                  = `select pg_try_advisory_xact_lock(hashtextextended('going_runs:' || $1, 0))`
+	goingPlanWritesSQL            = `select pg_advisory_xact_lock(hashtextextended('going_plan_writes:' || $1, 0))`
 	priorityMembersSQL            = `select public.priority_members_lock()`
 	meaningVectorIndexBuildSQL    = `select pg_try_advisory_lock($1)`
 	meaningVectorIndexBuildUnlock = `select pg_advisory_unlock($1)`
@@ -604,6 +605,13 @@ var (
 		KeyCapturedAt: "676475de",
 		Statements:    []Statement{{Exclusive, Transaction, goingRunsSQL}, {Tried, Transaction, goingRunsTry}},
 	}
+	GoingPlanWrites = Row{
+		Name: "going-plan-writes", Key: single(extendedHash("going_plan_writes:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
+		Guards:        "One command-bar run's approved row execution and saved outcomes against duplicate calls, and each reversal's receipt against another reversal of that run.",
+		ChanceMeeting: chance64,
+		KeyCapturedAt: "cae6f56f36ef4ce9076d94498669f9b6754a80ee",
+		Statements:    []Statement{{Exclusive, Transaction, goingPlanWritesSQL}},
+	}
 	// Go takes PriorityMembers exclusive (LockPriorityMembers, through priority_members_lock), and
 	// only the SQL function priority_members_lock_shared (migration 20261206010100) takes it
 	// shared, so the row names that mode and its function apart (SQLModes), and the registry times
@@ -760,7 +768,7 @@ var Rows = []*Row{
 	&LegionObservations, &SearchItems, &SearchIndexBuild, &PullRequestLinkRead, &MergeWindowPostBudget, &PriorityMembers,
 	&MeaningVectorIndexBuild, &MeaningVectorPartition, &TextTreePartition, &MeaningVectorsOwner, &GitHubSnippetCache, &MergeBotStagingStart,
 	&CIMergedHead, &SessionMoves, &CILaneControls, &CILoss, &MergeWindowBase, &MergeWindowReadinessPolicy, &MergeWindowReadinessCheck, &PushWaits, &HNSWFreezeWork, &ClickHouseMigration, &IndexRetirement, &BacklinkCountsExpansion, &BacklinkCountsAsk,
-	&GitHubGraphQLSlot, &DeferredIndexBuild, &GoingAgent, &GoingRuns,
+	&GitHubGraphQLSlot, &DeferredIndexBuild, &GoingAgent, &GoingRuns, &GoingPlanWrites,
 }
 
 // SQLFunctions names every live migration function that directly takes an advisory lock.

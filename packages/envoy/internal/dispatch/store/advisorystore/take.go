@@ -403,6 +403,11 @@ func TryGoingRuns(login string) Take {
 	return take(&GoingRuns, Tried, Transaction, login, login)
 }
 
+// LockGoingPlanWrites takes the lock of run's reviewed command calls and reversals.
+func LockGoingPlanWrites(run string) Take {
+	return take(&GoingPlanWrites, Exclusive, Transaction, run, run)
+}
+
 // LockMeaningVectorIndexBuild tries the session key of the meaning vector index build.
 func LockMeaningVectorIndexBuild() Take {
 	return take(&MeaningVectorIndexBuild, Tried, Session, "", MeaningVectorsIndexLockKey)

@@ -655,7 +655,6 @@ func New(deps Deps) *Service {
 		service.hooks = newTestHooks()
 	}
 	service.compactions = startCompactionQueue(serviceClock, service.compactionStep)
-	// kept for one release: decisions-step
 	if deps.NoCompactionQueue {
 		service.compactions.shutDown()
 	}

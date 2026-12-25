@@ -262,6 +262,8 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 			return TryGoingRuns(in["login"])
 		}
 		return LockGoingRuns(in["login"])
+	case &GoingPlanWrites:
+		return LockGoingPlanWrites(in["run"])
 	case &PriorityMembers:
 		return LockPriorityMembers()
 	case &MeaningVectorIndexBuild:

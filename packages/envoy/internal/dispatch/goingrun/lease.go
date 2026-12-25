@@ -172,6 +172,10 @@ func savedHistory(ctx context.Context, tx pgx.Tx, id string) ([]SavedStep, bool,
 			select step, kind, note, case when step >= coalesce((select step from tail), 0) then body end as body,
 			  case when kind = 'tool' then body->'call' end as source
 			from going_run_steps where run_id = $1::uuid
+			union all
+			select distinct l.step, 'plan-row', 'Processed an approved change', null::jsonb, null::jsonb
+			from going_plan_landings l where l.run_id = $1::uuid
+			and not exists (select from going_run_steps s where s.run_id = l.run_id and s.step = l.step)
 		), sized as (
 			select coalesce(sum(octet_length(note) + coalesce(octet_length(body::text), 0) +
 			  coalesce(octet_length(source::text), 0)), 0) > $3 as too_large

@@ -316,6 +316,7 @@ func markHeadNotStored(err error) error {
 // read of GitHub, and the strict rule records no former head for it in any order of arrival: its
 // head stays the open head, and a push one second later keeps its former head. A head the
 // delivery reconcile or a read-through learns, which carry no `before`, records no former head.
+// A merge ends settlement at those heads but keeps them as sources for carried passes.
 //
 // Every error this function answers is ErrHeadNotStored: nothing of the row, the seed and the
 // events was written, and the caller may write all three again.
@@ -503,9 +504,8 @@ func pullRequestReadVia(ctx context.Context, db store.Queryer, repoFull string, 
 }
 
 func writeHeadLifetime(ctx context.Context, tx pgx.Tx, head PullRequestHead) error {
-	closes := head.State != "open"
-	if closes || head.Reopened {
-		if _, err := tx.Exec(ctx, endHeadLifetime, head.Repo, head.Number, closes, head.Reopened, head.EventAt); err != nil {
+	if head.State != "open" || head.Reopened {
+		if _, err := tx.Exec(ctx, endHeadLifetime, head.Repo, head.Number, head.State, head.Reopened, head.EventAt); err != nil {
 			return fmt.Errorf("%w: bound the open lifetime of %s#%d: %w", ErrHeadNotStored, head.Repo, head.Number, err)
 		}
 	}
@@ -520,7 +520,7 @@ func writeHeadLifetime(ctx context.Context, tx pgx.Tx, head PullRequestHead) err
 const endHeadLifetime = `
 	with bounds as (
 		update pull_request_heads h set
-			closed_at = case when $3::boolean
+			closed_at = case when $3::text <> 'open'
 				then greatest(coalesce(h.closed_at, '-infinity'::timestamptz), coalesce($5::timestamptz, now()))
 				else h.closed_at end,
 			opened_at = case when $4::boolean
@@ -530,10 +530,12 @@ const endHeadLifetime = `
 				then greatest(h.reopen_event_at, $5::timestamptz)
 				else h.reopen_event_at end
 		where h.repo = $1 and h.number = $2
+			and (h.state <> 'merged' or $3::text = 'merged')
 		returning greatest(h.closed_at, h.opened_at) as cutoff
 	)
 	delete from pull_request_former_heads f using bounds
 	where lower(f.repo) = any(check_states_repo_spellings($1)) and f.number = $2
+		and $3::text <> 'merged'
 		and bounds.cutoff is not null and (f.event_at is null or f.event_at <= bounds.cutoff)`
 
 const recordFormerHead = `

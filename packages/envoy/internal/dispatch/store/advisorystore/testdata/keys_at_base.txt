@@ -130,3 +130,5 @@ merge-window-readiness-policy|shared|transaction|repo=example/acme|advisory|2418
 merge-window-readiness-check|exclusive|transaction|repo=example/acme;sha=0123456789abcdef0123456789abcdef01234567|advisory|3816916279|700336084|1|ExclusiveLock
 # captured at e2000570 (internal/dispatch/docs/copied_asks.go:193)
 project-copies|tried|transaction|project=ACME|advisory|1129271385|3154950384|2|ExclusiveLock
+# captured at cae6f56f36ef4ce9076d94498669f9b6754a80ee (source: internal/dispatch/api/going_plan_caller.go:37; standalone SQL capture on an isolated database)
+going-plan-writes|exclusive|transaction|run=00000000-0000-4000-8000-000000000003|advisory|2820482358|4288364743|1|ExclusiveLock

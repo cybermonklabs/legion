@@ -66,6 +66,7 @@ func TestRunRestartTargetsTheCommandRootsStack(t *testing.T) {
 		fallback         string
 		input            string
 		redirectMetadata bool
+		startupOutput    bool
 		noRestart        bool
 		noScript         bool
 		refuse           bool
@@ -121,12 +122,18 @@ func TestRunRestartTargetsTheCommandRootsStack(t *testing.T) {
 		{name: "relative root default seed", cwd: "fixture", root: "relative symlink parent", selected: "command", input: "default seed"},
 		{name: "absolute root default seed", root: "absolute symlink parent", input: "default seed"},
 		{name: "logical PWD default seed", cwd: "logical child", root: "parent", input: "default seed"},
+		{name: "BASH_ENV startup stdout default seed", cwd: "logical child", root: "parent", input: "default seed", startupOutput: true},
 		{name: "unset root fallback default seed", cwd: "fixture", root: "relative symlink parent", fallback: "unset", input: "default seed"},
 		{name: "empty root fallback default seed", cwd: "fixture", root: "relative symlink parent", fallback: "empty", input: "default seed"},
 		{name: "relative root default polls", cwd: "fixture", root: "relative symlink parent", selected: "command", input: "default polls"},
 		{name: "logical PWD default polls", cwd: "logical child", root: "parent", input: "default polls"},
+		{name: "no restart logical PWD default seed uses raw root", cwd: "logical child", root: "parent", input: "default seed", noRestart: true},
+		{name: "no restart logical PWD default polls uses raw root", cwd: "logical child", root: "parent", input: "default polls", noRestart: true},
 		{name: "explicit seed remains selected", cwd: "fixture", root: "relative symlink parent", input: "explicit seed"},
 		{name: "explicit polls remains selected", cwd: "fixture", root: "relative symlink parent", input: "explicit polls"},
+		{name: "explicit replay inputs and keys remain selected", cwd: "logical child", root: "parent", input: "explicit replay"},
+		{name: "explicit replay selected key reaches its event", cwd: "logical child", root: "parent", input: "explicit replay selected key"},
+		{name: "explicit replay excluded key skips its event", cwd: "logical child", root: "parent", input: "explicit replay excluded key"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -171,6 +178,10 @@ func TestRunRestartTargetsTheCommandRootsStack(t *testing.T) {
 			}
 			t.Setenv("LOADTEST_ROOT", commandRoot)
 			t.Setenv("LOADTEST_SRC", dir)
+			if tc.startupOutput {
+				writeRunRootFixture(t, dir, "bash-env.sh", "printf '%s' '/startup-output'\n")
+				t.Setenv("BASH_ENV", filepath.Join(dir, "bash-env.sh"))
+			}
 			if tc.fallback != "" {
 				t.Setenv("TMPDIR", commandRoot)
 				t.Setenv("LOADTEST_ROOT", "")
@@ -191,7 +202,7 @@ func TestRunRestartTargetsTheCommandRootsStack(t *testing.T) {
 				}
 			}
 			oracleRoot := root
-			if !tc.noRestart {
+			if !tc.noRestart || tc.input != "" {
 				oracleRoot = commonCommandRoot(t, common)
 			}
 			stack := testStack()
@@ -233,9 +244,13 @@ func TestRunRestartTargetsTheCommandRootsStack(t *testing.T) {
 			}
 			t.Setenv("LOADTEST_STACK_SH", command)
 			out, seed := filepath.Join(dir, "output"), filepath.Join(dir, "missing-seed.json")
-			args := []string{"-events", "0", "-requests", "0", "-sessions", "1", "-duration", "2s", "-out", out}
+			replayInput := strings.HasPrefix(tc.input, "explicit replay")
+			args := []string{"-events", "0", "-requests", "0", "-duration", "2s", "-out", out}
+			if !replayInput {
+				args = append(args, "-sessions", "1")
+			}
 			wantError := "read seed:"
-			if tc.input != "" {
+			if tc.input != "" && !replayInput {
 				for _, path := range fixtureRoots {
 					writeRunRootFixture(t, path, "seed.json", `{"projects":["FIXTURE"],"issues":[{"key":"PHYSICAL-SEED","project":"FIXTURE"}]}`)
 					writeRunRootFixture(t, path, "polls-seed.json", `{"qmap_ask":["physical-only-poll"]}`)
@@ -247,6 +262,10 @@ func TestRunRestartTargetsTheCommandRootsStack(t *testing.T) {
 			case "default seed", "explicit seed":
 				seed = filepath.Join(oracleRoot, "seed.json")
 				key := "ORACLE-SEED"
+				if tc.noRestart {
+					writeRunRootFixture(t, oracleRoot, "seed.json", `{"projects":["FIXTURE"],"issues":[{"key":"ORACLE-SEED","project":"FIXTURE"}]}`)
+					seed, key = filepath.Join(root, "seed.json"), "PHYSICAL-SEED"
+				}
 				if tc.input == "explicit seed" {
 					seed, key = filepath.Join(other, "seed.json"), "EXPLICIT-SEED"
 					args = append(args, "-seed", seed)
@@ -257,6 +276,9 @@ func TestRunRestartTargetsTheCommandRootsStack(t *testing.T) {
 				seed = filepath.Join(other, "seed.json")
 				writeRunRootFixture(t, other, "seed.json", `{"projects":["FIXTURE"],"issues":[{"key":"FIXTURE-1","project":"FIXTURE"}]}`)
 				polls := filepath.Join(oracleRoot, "polls-seed.json")
+				if tc.noRestart {
+					polls = filepath.Join(root, "polls-seed.json")
+				}
 				if tc.input == "explicit polls" {
 					polls = filepath.Join(other, "polls-seed.json")
 					args = append(args, "-polls-seed", polls)
@@ -266,6 +288,29 @@ func TestRunRestartTargetsTheCommandRootsStack(t *testing.T) {
 				writeRunRootFixture(t, dir, "polls-routes.txt", "1 browser person GET /api/v1/references/questions?kind=artifact&id={qmap_doc_blocks}\n")
 				args = append(args, "-seed", seed, "-event-mix", "comment=1", "-route-mix", routes, "-editors", "1", "-editor-docs", "2")
 				seed, wantError = "", "-editor-docs 2 is more than the seed's 1 specs"
+			case "explicit replay", "explicit replay selected key", "explicit replay excluded key":
+				for _, path := range fixtureRoots {
+					writeRunRootFixture(t, path, "replay-inputs/bundle.meta.json", `{"root_decoy":`)
+					writeRunRootFixture(t, path, "replay-keys.txt", "ACME-1\n")
+				}
+				payload := `{"id":"explicit-replay-message","body":"explicit replay body"}`
+				if tc.input != "explicit replay" {
+					payload = `{"id":"explicit-replay-message","body":17}`
+				}
+				const text = "# Explicit replay\n"
+				inputs := replayRequestBundle(t, text, []int{len(text)}, captureEvent{kind: "message.created", body: payload})
+				keysDir := t.TempDir()
+				keys := "ACME-1\n"
+				if tc.input == "explicit replay excluded key" {
+					keys = "EXCLUDED-1\n"
+				}
+				writeRunRootFixture(t, keysDir, "replay-keys.txt", keys)
+				args = append(args, "-source", "replay", "-replay-inputs", inputs, "-replay-keys-file", filepath.Join(keysDir, "replay-keys.txt"),
+					"-replay-rate", "1", "-replay-reads", "0", "-replay-roster", "1", "-replay-to", "2s", "-editors", "1", "-editor-docs", "2")
+				seed, wantError = "", "-editor-docs 2 is more than the seed's 0 specs"
+				if tc.input == "explicit replay selected key" {
+					wantError = "event 1 (message.created): json: cannot unmarshal number"
+				}
 			default:
 				t.Fatalf("unknown input fixture %q", tc.input)
 			}
@@ -335,12 +380,26 @@ func TestRunRestartTargetsTheCommandRootsStack(t *testing.T) {
 
 func commonCommandRoot(t *testing.T, common string) string {
 	t.Helper()
-	cmd := exec.CommandContext(t.Context(), "bash", "-c", `source "$1"; resolve_paths; printf '%s' "$ROOT"`, "loadtest-root-oracle", common)
+	cmd := exec.CommandContext(t.Context(), "bash", "-c", `set -e; source "$1"; resolve_paths; printf '\0%s\0' "$ROOT"`, "loadtest-root-oracle", common)
 	out, err := cmd.Output()
 	if err != nil {
 		t.Fatalf("common.sh resolve_paths: %v", err)
 	}
-	return string(out)
+	framed, ok := strings.CutSuffix(string(out), "\x00")
+	if i := strings.LastIndexByte(framed, 0); ok && i >= 0 {
+		if root := framed[i+1:]; filepath.IsAbs(root) {
+			owned, err := filepath.EvalSymlinks(os.Getenv("LOADTEST_SRC"))
+			if err != nil || os.Getenv("LOADTEST_SRC") == "" {
+				t.Fatalf("the command-root oracle needs LOADTEST_SRC as the fixture's owned directory: %v", err)
+			}
+			if rel, err := filepath.Rel(owned, root); err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+				t.Fatalf("common.sh resolve_paths returned %q, outside the fixture's owned directory %q", root, owned)
+			}
+			return root
+		}
+	}
+	t.Fatalf("common.sh resolve_paths returned no absolute root frame: %q", out)
+	return ""
 }
 
 func writeRunRootFixture(t *testing.T, root, name, content string) {
@@ -355,6 +414,15 @@ func writeRunRootFixture(t *testing.T, root, name, content string) {
 }
 
 func TestScheduledRunMetadataUsesTheCommandRoot(t *testing.T) {
+	testRunRootMetadata(t, true)
+}
+
+func TestNoRestartRunMetadataUsesTheRawRoot(t *testing.T) {
+	testRunRootMetadata(t, false)
+}
+
+func testRunRootMetadata(t *testing.T, restart bool) {
+	t.Helper()
 	isolatePG(t)
 	wd, err := os.Getwd()
 	if err != nil {
@@ -383,6 +451,10 @@ func TestScheduledRunMetadataUsesTheCommandRoot(t *testing.T) {
 	t.Setenv("LOADTEST_SERVER_CPUS", "0")
 	t.Setenv("LOADTEST_SERVER_CPU_COUNT", "1")
 	oracleRoot := commonCommandRoot(t, common)
+	decoyRoot := filepath.Join(dir, "metadata-root")
+	if oracleRoot == physical || oracleRoot == decoyRoot {
+		t.Fatalf("metadata fixture roots overlap: command=%q physical=%q metadata=%q", oracleRoot, physical, decoyRoot)
+	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/varz":
@@ -416,29 +488,35 @@ func TestScheduledRunMetadataUsesTheCommandRoot(t *testing.T) {
 		t.Fatal(err)
 	}
 	stack := testStack()
-	stack.Root, stack.PIDs = oracleRoot, stackPIDs{}
+	stack.Root, stack.PIDs = decoyRoot, stackPIDs{}
 	stack.Ports.Postgres, stack.Ports.Dispatch, stack.Ports.Listener, stack.Ports.NATSMonitor = 1, port, port, port
 	data, err := json.Marshal(stack)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, root := range []string{physical, oracleRoot} {
+	for _, root := range []string{physical, oracleRoot, decoyRoot} {
 		writeRunRootFixture(t, root, "stack.json", string(data))
 		writeRunRootFixture(t, root, "seed.json", `{"projects":["FIXTURE"],"issues":[{"key":"FIXTURE-1","project":"FIXTURE"}]}`)
 	}
 	writeRunRootFixture(t, physical, "seed.meta.json", `{"fixture":"physical-only-seed"}`)
-	writeRunRootFixture(t, physical, "bin/envoy-dispatch.json", `{"dispatch_commit":"physical-only-build","dispatch_binary_sha256":"physical-sha"}`)
+	writeRunRootFixture(t, physical, "bin/envoy-dispatch.json", `{"dispatch_commit":"physical-only-build","dispatch_binary_sha256":"physical-sha","fixture":"physical-build-record"}`)
 	writeRunRootFixture(t, oracleRoot, "seed.meta.json", `{"fixture":"oracle-seed"}`)
 	writeRunRootFixture(t, oracleRoot, "bin/envoy-dispatch.json", `{"dispatch_commit":"oracle-build","dispatch_binary_sha256":"oracle-sha","fixture":"oracle-build-record"}`)
+	writeRunRootFixture(t, decoyRoot, "seed.meta.json", `{"fixture":"metadata-root-seed"}`)
+	writeRunRootFixture(t, decoyRoot, "bin/envoy-dispatch.json", `{"dispatch_commit":"metadata-root-build","dispatch_binary_sha256":"metadata-root-sha","fixture":"metadata-root-build-record"}`)
 	out := filepath.Join(dir, "output")
 	env := os.Environ()
-	err = runLoad([]string{
+	args := []string{
 		"-events", "0", "-requests", "0", "-sessions", "1", "-event-mix", "comment=1",
-		"-duration", "2s", "-restart-at", "1s", "-out", out, "-box-busy-before", "0",
+		"-duration", "2s", "-out", out, "-box-busy-before", "0",
 		"-build-commit", "explicit-build", "-build-dirty",
-	})
+	}
+	if restart {
+		args = append(args, "-restart-at", "1s")
+	}
+	err = runLoad(args)
 	if err == nil || !strings.Contains(err.Error(), "refused before the window: Dispatch runs with GOMAXPROCS") {
-		t.Fatalf("scheduled run answered %v, want the GOMAXPROCS refusal after recording metadata", err)
+		t.Fatalf("run (restart=%t) answered %v, want the GOMAXPROCS refusal after recording metadata", restart, err)
 	}
 	data, err = os.ReadFile(filepath.Join(out, "meta.json"))
 	if err != nil {
@@ -455,9 +533,15 @@ func TestScheduledRunMetadataUsesTheCommandRoot(t *testing.T) {
 	if err := json.Unmarshal(meta.DispatchBuild, &buildMeta); err != nil {
 		t.Fatal(err)
 	}
-	if seedMeta["fixture"] != "oracle-seed" || meta.DispatchCommit != "oracle-build" || meta.DispatchBinarySHA256 != "oracle-sha" ||
-		buildMeta["fixture"] != "oracle-build-record" {
-		t.Errorf("scheduled run mixed command-root metadata with another root: %s", data)
+	wantSeed, wantCommit, wantSHA, wantRecord := "oracle-seed", "oracle-build", "oracle-sha", "oracle-build-record"
+	if !restart {
+		wantSeed, wantCommit, wantSHA, wantRecord = "physical-only-seed", "physical-only-build", "physical-sha", "physical-build-record"
+	}
+	if seedMeta["fixture"] != wantSeed {
+		t.Errorf("run (restart=%t) read seed metadata %q, want %q: %s", restart, seedMeta["fixture"], wantSeed, data)
+	}
+	if meta.DispatchCommit != wantCommit || meta.DispatchBinarySHA256 != wantSHA || buildMeta["fixture"] != wantRecord {
+		t.Errorf("run (restart=%t) read build metadata from another root, want commit=%q sha=%q fixture=%q: %s", restart, wantCommit, wantSHA, wantRecord, data)
 	}
 	if meta.BuildCommit != "explicit-build" || !meta.BuildDirty {
 		t.Errorf("explicit build flags changed precedence: build_commit=%q build_dirty=%t", meta.BuildCommit, meta.BuildDirty)

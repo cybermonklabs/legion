@@ -61,6 +61,11 @@ Most writers take their row locks and row writes, the owner row's among them, on
 
 A row that no recorded edge names stands where the code of its writers takes it; the comment of `Order` explains where several such rows stand.
 
+`going-plan-writes` comes before the dependency, rank and owner locks.
+A reversal takes it through `goingRouteMutation.prepareIssueWrite`, before the canonical route takes those locks, and keeps its reversal receipt in that transaction.
+An approved call takes it first in a separate guard transaction (`serializeGoingWrites`), which stays open while the canonical route writes on another connection.
+The recorder sees the reversal's same-connection order, but not the approved call's holds across those connections.
+
 `issue-rank` comes before `spec-terms` and `document-room`.
 A PATCH that moves an issue's rank takes `issue-rank` first (`writeIssue`), then `spec-terms` when it also moves the issue under a spec root, or the rooms of the issue's documents when it closes an issue with an open ask.
 The one write that takes a room and then `issue-rank` is a create, and its room is `document-room (created)`, which stands before `issue-rank`.
@@ -80,6 +85,7 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 - `lens-kind`
 - `going-agent`
 - `going-runs`
+- `going-plan-writes`
 - `project-issue-dependencies`
 - `deployment-issue-dependencies`
 - `person-marks`
