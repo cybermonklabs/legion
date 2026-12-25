@@ -751,6 +751,38 @@ test("an answered ask shows the reference count of its loaded thread when the li
   }
 });
 
+test("an answered ask keeps the reference count its seed reported when a later list read reports an older count", async () => {
+  const listed = answered(ask({ referenced_by_count: 2 }), null, "Ship it.");
+  const thread = emptyThread(listed);
+  const { ask: _seeded, ...threadFields } = await thread();
+  const card = (shown: typeof listed, seededAt: number) => (
+    <AskCard
+      ask={shown}
+      getAskThread={thread}
+      initialThread={{ ask: shown, ...threadFields }}
+      initialThreadUpdatedAt={seededAt}
+      thread="collapsed"
+      variant="compact"
+    />
+  );
+  const { queryClient, view } = renderCard(card(listed, 1_000));
+
+  try {
+    expect(await view.findByRole("button", { name: "Referenced by (2)" })).toBeTruthy();
+    view.rerender(
+      <MemoryRouter>
+        <QueryClientProvider client={queryClient}>
+          {card({ ...listed, referenced_by_count: 0 }, 2_000)}
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    await afterFrameAndTasks();
+    expect(view.getByRole("button", { name: "Referenced by (2)" })).toBeTruthy();
+  } finally {
+    view.unmount();
+  }
+});
+
 test("AskCard submits the selected single option with the revision the human reviewed", async () => {
   const user = userEvent.setup();
   const submitted: Array<{ id: string; input: AnswerAskInput }> = [];

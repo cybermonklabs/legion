@@ -119,26 +119,28 @@ function sameCardBesidesCount(previous: AskCardProps, next: AskCardProps): boole
   return true;
 }
 
+function largestCount(
+  ...asks: readonly ({ referenced_by_count?: number | null } | undefined)[]
+): number {
+  return Math.max(0, ...asks.map((shown) => shown?.referenced_by_count ?? 0));
+}
+
 export function AskCard(props: AskCardProps): ReactNode {
   return (
-    <ReferencedByCount.Provider value={props.ask.referenced_by_count ?? undefined}>
+    <ReferencedByCount.Provider value={largestCount(props.ask, props.initialThread?.ask)}>
       <DrawnAskCard {...props} />
     </ReferencedByCount.Provider>
   );
 }
 
 function AskReferences({
-  fallback,
+  known,
   reference,
-  threadCount,
 }: {
-  fallback: number;
+  known: number;
   reference: PagedReferenceRoute | undefined;
-  threadCount: number | undefined;
 }): ReactNode {
-  const listed = useContext(ReferencedByCount);
-  const count =
-    threadCount === undefined ? (listed ?? fallback) : Math.max(listed ?? 0, threadCount);
+  const count = Math.max(useContext(ReferencedByCount) ?? 0, known);
   const [open, setOpen] = useState(false);
   const panelId = useId();
   if (reference === undefined || count === 0) return null;
@@ -229,9 +231,8 @@ const DrawnAskCard = memo(function DrawnAskCard({
   const answerFirst = composerFirst(threadOrder);
   const referencedByNode = (
     <AskReferences
-      fallback={displayedAsk.referenced_by_count ?? 0}
+      known={largestCount(displayedAsk, threadQuery.data?.ask)}
       reference={reference}
-      threadCount={displayedAsk === ask ? undefined : (displayedAsk.referenced_by_count ?? 0)}
     />
   );
   const cardInstance = useId();
