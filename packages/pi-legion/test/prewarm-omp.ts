@@ -1,8 +1,8 @@
 import { Database } from "bun:sqlite";
-import { mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { fillNativesCache, linkTree, resolveBinary } from "@legion/pi-shared/test/omp-natives";
+import { fillNativesCache, linkTree, writeBuiltSize } from "@legion/pi-shared/test/omp-natives";
 import { keepParseCache } from "@legion/pi-shared/test/omp-parse-cache";
 
 const [output] = process.argv.slice(2);
@@ -56,7 +56,7 @@ try {
     );
   }
   orderRowsForIdenticalBuilds(kept);
-  await writeFile(`${cache}.size`, String((await stat(await resolveBinary(binary))).size));
+  await writeBuiltSize(cache, binary);
 } finally {
   await rm(home, { recursive: true, force: true });
 }
