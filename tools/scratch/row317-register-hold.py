@@ -95,7 +95,7 @@ def fetch_zig(version, work):
     else:
         sys.exit(f"no archive of zig {version} matched its sha256")
     with tarfile.open(archive, "r:xz") as t:
-        t.extractall(work)
+        t.extractall(work, filter="data")
     os.remove(archive)
     return root
 
@@ -253,14 +253,21 @@ def poke_byte(tid, addr, value):
 
 def traced_link(argv, env, cwd, stderr_path, sites, max_hold):
     stderr_fd = os.open(stderr_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
+    sys.stdout.flush()
     pid = os.fork()
     if pid == 0:
-        os.chdir(cwd)
-        os.dup2(stderr_fd, 2)
-        ptrace(PTRACE_TRACEME)
-        os.execve(argv[0], argv, env)
+        try:
+            os.chdir(cwd)
+            os.dup2(stderr_fd, 2)
+            ptrace(PTRACE_TRACEME)
+            os.execve(argv[0], argv, env)
+        except BaseException as e:
+            os.write(2, f"trace start failed: {e!r}\n".encode())
+        os._exit(127)
     os.close(stderr_fd)
-    os.waitpid(pid, 0)
+    _, status = os.waitpid(pid, 0)
+    if not os.WIFSTOPPED(status):
+        sys.exit(f"the traced zig did not stop at its exec (status {status:#x}): {open(stderr_path).read().strip()}")
     ptrace(PTRACE_SETOPTIONS, pid, 0, PTRACE_O_TRACECLONE | PTRACE_O_EXITKILL)
     store, ret = sites["store_head"], sites["ret"]
     original = {store: poke_byte(pid, store, 0xCC), ret: poke_byte(pid, ret, 0xCC)}
@@ -351,6 +358,10 @@ def main():
     work = os.path.abspath(args.work)
     os.makedirs(work, exist_ok=True)
     source = os.path.abspath(args.source)
+    status = open("/proc/self/status").read()
+    scope = open("/proc/sys/kernel/yama/ptrace_scope").read().strip() if os.path.exists("/proc/sys/kernel/yama/ptrace_scope") else "none"
+    print("ptrace: yama ptrace_scope " + scope + ", " + ", ".join(
+        line.replace("\t", " ") for line in status.splitlines() if line.split(":")[0] in ("CapEff", "Seccomp", "NoNewPrivs")))
     summary = []
     for version in args.versions.split(","):
         root = fetch_zig(version, work)
