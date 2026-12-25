@@ -16,7 +16,7 @@ import (
 )
 
 // If this test fails because it is brittle, delete it.
-func TestTheReferencesInStatementLeavesTheIssuesOwnNodesOutByAnAntiJoin(t *testing.T) {
+func TestTheReferencesInStatementLeavesTheIssuesOwnNodesOutByAHashedRead(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	seed := seedLinkedIntoIssue(t, 40, 500)
@@ -25,64 +25,44 @@ func TestTheReferencesInStatementLeavesTheIssuesOwnNodesOutByAnAntiJoin(t *testi
 	t.Logf("the issue's own nodes that are no block: %d", nonBlock)
 	for _, mode := range explaintest.PlanCacheModes {
 		t.Logf("the in statement's plan under %s:\n%s", mode, explaintest.ExplainBuffered(t, ctx, seed.served.Pool, in, mode, "text"))
-		var antiJoins int
-		var arrayFilters, innerSides []string
 		nodes := explaintest.Nodes(t, explaintest.ExplainBuffered(t, ctx, seed.served.Pool, in, mode, "json"))
-		for at, node := range nodes {
-			conditions := node.HashCond + " " + node.MergeCond + " " + node.JoinFilter
-			if node.JoinType == "Anti" && ownKind.MatchString(conditions) && ownID.MatchString(conditions) {
-				antiJoins++
-				innerSides = append(innerSides, ownSideFaults(nodes, at, nonBlock)...)
-			}
-			for _, filter := range [...]struct{ label, text string }{{"Filter", node.Filter}, {"Join Filter", node.JoinFilter}} {
-				if arrayOfOwnNodes.MatchString(filter.text) {
-					arrayFilters = append(arrayFilters, "  "+node.String()+": "+filter.label+": "+filter.text)
-				}
-			}
-		}
-		if antiJoins == 0 {
-			t.Errorf("under %s the in statement's plan holds no anti-join node whose condition names x.kind and x.id, the own nodes' columns", mode)
-		}
-		if len(arrayFilters) > 0 {
-			t.Errorf("under %s the in statement's plan tests each link row against an array of the own nodes:\n%s",
-				mode, strings.Join(arrayFilters, "\n"))
-		}
-		if len(innerSides) > 0 {
-			t.Errorf("under %s the in statement's anti-join over the own nodes reads more than the %d own nodes that are no block:\n%s",
-				mode, nonBlock, strings.Join(innerSides, "\n"))
+		if faults := ownNodesReadFaults(nodes, nonBlock); len(faults) > 0 {
+			t.Errorf("under %s the in statement does not leave the issue's own nodes out by one hashed read of the %d own nodes that are no block:\n%s",
+				mode, nonBlock, strings.Join(faults, "\n"))
 		}
 	}
 }
 
-func ownSideFaults(nodes []explaintest.Node, at int, nonBlock int64) []string {
-	join := nodes[at].String() + " (join type " + nodes[at].JoinType + ")"
+func ownNodesReadFaults(nodes []explaintest.Node, nonBlock int64) []string {
 	var faults []string
 	scans := 0
-	for _, below := range explaintest.Subtree(nodes, at) {
-		scan := nodes[below]
-		if scan.CTE != "targets" || scan.Alias != "x" || scan.Subplan != nodes[at].Subplan {
+	for at, node := range nodes {
+		for _, filter := range [...]struct{ label, text string }{{"Filter", node.Filter}, {"Join Filter", node.JoinFilter}} {
+			if arrayOfOwnNodes.MatchString(filter.text) {
+				faults = append(faults, "  "+node.String()+" tests each row against an array of the own nodes: "+filter.label+": "+filter.text)
+			}
+		}
+		if node.CTE != "targets" || node.Alias != ownNodesAlias {
 			continue
 		}
 		scans++
-		var unnamed []string
-		for _, kind := range ownBlockKinds {
-			if !regexp.MustCompile(`\b` + kind + `\b`).MatchString(scan.Filter) {
-				unnamed = append(unnamed, kind)
-			}
+		if node.Loops > 1 {
+			faults = append(faults, fmt.Sprintf("  %s (alias %s) runs %.0f times, not once", node.String(), node.Alias, node.Loops))
 		}
-		if len(unnamed) > 0 {
-			faults = append(faults, fmt.Sprintf("  %s (alias x) under %s filters out no block of kind %s (Filter: %q), so the join reads the own blocks",
-				scan.String(), join, strings.Join(unnamed, ", "), scan.Filter))
+		if node.Rows > float64(nonBlock) {
+			faults = append(faults, fmt.Sprintf("  %s (alias %s) reads %.0f rows of targets, more than the %d own nodes that are no block",
+				node.String(), node.Alias, node.Rows, nonBlock))
 		}
-		for above := scan.Parent; above != at && above >= 0; above = nodes[above].Parent {
-			if held := nodes[above]; (held.Type == "Sort" || held.Type == "Hash") && held.Rows > float64(nonBlock) {
-				faults = append(faults, fmt.Sprintf("  %s under %s holds %.0f rows of targets x, more than the %d own nodes that are no block",
-					held.String(), join, held.Rows, nonBlock))
+		for above := node.Parent; above >= 0 && nodes[above].Subplan == node.Subplan; above = nodes[above].Parent {
+			if nodes[above].JoinType != "" {
+				faults = append(faults, fmt.Sprintf("  %s (join type %s) joins rows with %s (alias %s) at position %d",
+					nodes[above].String(), nodes[above].JoinType, node.String(), node.Alias, at))
+				break
 			}
 		}
 	}
 	if scans == 0 {
-		faults = append(faults, "  "+join+" reads no scan of targets under alias x")
+		faults = append(faults, "  no node scans targets under the alias "+ownNodesAlias)
 	}
 	return faults
 }
@@ -219,13 +199,12 @@ func indexRead(node explaintest.Node) string {
 	return node.String() + ", Index Cond `" + node.IndexCond + "`"
 }
 
+const ownNodesAlias = "own_node"
+
 var (
-	ownKind         = regexp.MustCompile(`\bx\.kind\b`)
-	ownID           = regexp.MustCompile(`\bx\.id\b`)
 	heldFromKind    = regexp.MustCompile(`\bh\.from_kind\b`)
 	heldFromID      = regexp.MustCompile(`\bh\.from_id\b`)
 	heldToKind      = regexp.MustCompile(`\bh\.to_kind\b`)
 	heldToID        = regexp.MustCompile(`\bh\.to_id\b`)
 	arrayOfOwnNodes = regexp.MustCompile(`ROW\(.*\) <> ALL \(\(InitPlan \d+\)\.col\d+\)`)
-	ownBlockKinds   = []string{"block", refs.ItemComment.BlockKind(), refs.ItemMessage.BlockKind(), refs.ItemAsk.BlockKind()}
 )

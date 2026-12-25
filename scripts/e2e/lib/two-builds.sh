@@ -84,7 +84,7 @@ call_as() {
   local as=$1 method=$2 path=$3 body=${4:-} out status header=''
   local -a credential data=()
   if [ "$as" = person ]; then
-    credential=(-b "$work/person-cookies" -H "Origin: $target_url")
+    credential=(-b "${cookie_jar:-$work/person-cookies}" -H "Origin: $target_url")
   else
     credential=(-H @-)
     header="Authorization: Bearer $agent_token"

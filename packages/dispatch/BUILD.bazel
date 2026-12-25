@@ -76,6 +76,7 @@ filegroup(
         "//packages/envoy-client:srcs",
         "//packages/envoy/internal/dispatch/api:reads_dispatch",
         "//packages/envoy/internal/dispatch/pmdoc:reads_dispatch",
+        "//packages/envoy/internal/dispatch/refs:reads_dispatch",
         "//packages/envoy/internal/dispatch/text:reads_dispatch",
         "//packages/proof-editor:srcs",
         "//packages/test-fixtures:srcs",
@@ -188,6 +189,44 @@ bun_test(
     bun_args = ["e2e/heavy-bodies-digests.test.ts"],
     data = _LANE_DATA + ["//packages/envoy/internal/dispatch/pmdoc/heavybodies:reads_dispatch"],
     script = "test:harness",
+)
+
+bun_test(
+    name = "main_bundle_test",
+    size = "small",
+    srcs = ["e2e/main-bundle.test.ts"],
+    bun_args = ["e2e/main-bundle.test.ts"],
+    data = _LANE_DATA,
+    script = "test:harness",
+    tools = ["tar"],
+)
+
+_PREVIEW_LINKS_SEED_TESTS = [
+    "e2e/preview-links-seed.test.ts",
+    "e2e/preview-links-seed/plan.test.ts",
+    "e2e/preview-links-seed/production.test.ts",
+    "e2e/preview-links-seed/tuples.test.ts",
+    "e2e/preview-links-seed/writes.test.ts",
+]
+
+bun_test(
+    name = "preview_links_seed_test",
+    size = "small",
+    srcs = _PREVIEW_LINKS_SEED_TESTS,
+    bun_args = _PREVIEW_LINKS_SEED_TESTS,
+    data = _LANE_DATA + ["//packages/envoy/internal/dispatch/refs:reads_dispatch"],
+    script = "test:harness",
+    tools = ["tar"],
+)
+
+bun_test(
+    name = "referenced_by_reading_test",
+    size = "small",
+    srcs = ["e2e/referenced-by-reading.test.ts"],
+    bun_args = ["e2e/referenced-by-reading.test.ts"],
+    data = _LANE_DATA + ["//packages/envoy/internal/dispatch/refs:reads_dispatch"],
+    script = "test:harness",
+    tools = ["tar"],
 )
 
 _TYPECHECK_DATA = _LANE_DATA + glob([
@@ -961,6 +1000,7 @@ bun_script_test(
         "--",
         "e2e/sealed-browser-run.sh",
         "chromium-alone",
+        "iphone-alone",
     ],
     data = _SEALED_BROWSER_DATA + _CLOCK_BROWSER_SPECS,
     directory = "packages/dispatch",

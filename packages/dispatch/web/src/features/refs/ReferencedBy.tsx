@@ -1,10 +1,13 @@
-import { useQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { Ref, RefObject } from "react";
-import { type ReactNode, useId, useState } from "react";
+import { type ReactNode, useId, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { Link } from "react-router-dom";
 
 import type { DisplayTree, GraphEdge, GraphReferences } from "../../api/types";
 import { heldPress } from "../../components/held-press";
+import { ShowMore } from "../../components/ShowMore";
+import { usePressAndFocus } from "../../hooks/usePressAndFocus";
 import { pageRowAct } from "../../theme/classes";
 import {
   borderDefault,
@@ -17,43 +20,33 @@ import {
   textMutedOnSurface,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
-import { compiledBlockSchema } from "../doc/schema";
-import { type BlockItemKind, blockFragment, isBlockItemKind } from "./block-reference";
+import { blockFragment } from "./block-reference";
 import { MarkdownBody } from "./MarkdownBody";
 import { MarkdownPreview } from "./MarkdownPreview";
 import { DeletedBody, EditedMark } from "./PostMarks";
 import { postDeletion } from "./post-marks";
 import { referencesQuery, standsFailed, useNewIssuePageFreshness } from "./reference-target";
 import { referenceTriggerProps } from "./reference-trigger";
+import {
+  blockItem,
+  citesFromIssueConversation,
+  edgesBySource,
+  referencedByRowKey,
+} from "./referenced-by-keys";
+import { drawsEdge, NODE_LABELS } from "./referenced-by-kinds";
+import {
+  heldReferencedByRows,
+  heldReferencedBySources,
+  REFERENCED_BY_PAGE_ROWS,
+  referencedByCountQuery,
+  referencedByPagesQuery,
+  useListedCount,
+} from "./referenced-by-pages";
 import type { DispatchReferenceRoute } from "./routes";
 import { parseNodeReference, referenceHref } from "./routes";
 import { Timestamp } from "./Timestamp";
 import { EMPTY_CUT } from "./task-comments";
 import { type TextSource, textSourceKind, textSourceOf } from "./text-references";
-
-const NODE_LABELS: Record<GraphEdge["node"]["kind"], string> = {
-  artifact: "Artifact",
-  ask: "Ask",
-  ask_block: "Ask",
-  block: "Artifact",
-  comment: "Comment",
-  comment_block: "Comment",
-  component: "Component",
-  constraint: "constraint",
-  interaction: "interaction",
-  issue: "Issue",
-  lens: "lens",
-  lens_block: "lens_block",
-  lens_kind: "lens_kind",
-  message: "Message",
-  message_block: "Message",
-  page: "Agent page",
-  person: "Person",
-  result: "Result",
-  risk: "risk",
-  role: "Agent",
-  session: "Session",
-};
 
 const STRUCTURAL_LABELS: Partial<Record<GraphEdge["kind"], string>> = {
   anchored_to: "Anchored item",
@@ -68,43 +61,7 @@ const STRUCTURAL_LABELS: Partial<Record<GraphEdge["kind"], string>> = {
   serves: "served by",
 };
 
-const RENDERED_EDGE_KINDS: Record<GraphEdge["kind"], true> = {
-  affects: true,
-  anchored_to: true,
-  answers: true,
-  attached_to: true,
-  authored_by: true,
-  blocked_by: true,
-  changed_by_run: true,
-  child_of: true,
-  constrained_by: true,
-  depends_on: true,
-  followed_by: true,
-  has_kind: true,
-  mentions: true,
-  owned_by: true,
-  part_of: true,
-  prevented_by: true,
-  replies_to: true,
-  triggered_by: true,
-};
-
-const MANIFEST_EDGE_KINDS = new Set(
-  compiledBlockSchema.types.flatMap((type) =>
-    Object.entries(type.attributes)
-      .filter(([, attribute]) => attribute.kind === "block[]")
-      .map(([name]) => name)
-  )
-);
-
-export function drawsEdge(edge: GraphEdge): boolean {
-  return (
-    (Object.hasOwn(RENDERED_EDGE_KINDS, edge.kind) || MANIFEST_EDGE_KINDS.has(edge.kind)) &&
-    Object.hasOwn(NODE_LABELS, edge.node.kind)
-  );
-}
-
-export function listedEdges<E extends GraphEdge>(
+function listedEdges<E extends GraphEdge>(
   edges: readonly E[] | null | undefined,
   reference: string,
   page: boolean
@@ -115,10 +72,7 @@ export function listedEdges<E extends GraphEdge>(
   if (issueKey === undefined) {
     return drawn;
   }
-  return drawn?.filter(
-    (edge) =>
-      !isBlockItemKind((blockItem(edge.node) ?? edge.node).kind) || edge.node.issue_key !== issueKey
-  );
+  return drawn?.filter((edge) => !citesFromIssueConversation(edge, issueKey));
 }
 
 const LIST_TOKENS = {
@@ -140,18 +94,6 @@ const LIST_TOKENS = {
 
 const CLAMP_LINES = 3;
 const CLAMP_CHARACTERS = 240;
-
-function blockItem(
-  node: GraphEdge["node"]
-): (NonNullable<GraphEdge["node"]["parent"]> & { kind: BlockItemKind }) | null {
-  const parent = node.parent;
-  return node.kind === "block" &&
-    node.document === undefined &&
-    parent !== null &&
-    isBlockItemKind(parent.kind)
-    ? { ...parent, kind: parent.kind }
-    : null;
-}
 
 function edgeLabel(edge: GraphEdge): string {
   return STRUCTURAL_LABELS[edge.kind] ?? NODE_LABELS[blockItem(edge.node)?.kind ?? edge.node.kind];
@@ -193,30 +135,20 @@ interface SourceGroup {
   readonly path: SourcePath | undefined;
 }
 
-function groupBySource(edges: readonly ReadEdge[]): SourceGroup[] {
-  const groups = new Map<string, { edges: ReadEdge[]; nodes: Set<string> }>();
-  for (const edge of edges) {
-    const key =
-      edge.node.document ??
-      blockItem(edge.node)?.ref ??
-      edge.node.ref ??
-      `${edge.node.kind}:${edge.node.id}`;
-    const group = groups.get(key) ?? { edges: [], nodes: new Set<string>() };
-    group.edges.push(edge);
-    group.nodes.add(`${edge.node.kind}:${edge.node.id}`);
-    groups.set(key, group);
-  }
-  return [...groups].map(([key, { edges: grouped, nodes }]) => {
+export function groupBySource(
+  edges: readonly ReadEdge[],
+  nodesOf?: (key: string) => number | undefined
+): SourceGroup[] {
+  return [...edgesBySource(edges)].map(([key, { edges: grouped, nodes: held }]) => {
     const [first] = grouped as [ReadEdge, ...ReadEdge[]];
+    const nodes = nodesOf?.(key) ?? held.size;
     return {
       edges: grouped,
       key,
       label: sourceLabel(first),
-      nodes: nodes.size,
+      nodes,
       path:
-        nodes.size === 1
-          ? referencePath(first.node.ref, first.excerpt?.block_id)
-          : referencePath(key),
+        nodes === 1 ? referencePath(first.node.ref, first.excerpt?.block_id) : referencePath(key),
     };
   });
 }
@@ -364,38 +296,206 @@ export function ReferencedByToggle({
   );
 }
 
-export function ReferencedBy({
-  className,
-  page = false,
-  pages,
-  reference,
-  retried,
-  retryRef,
-  toggle,
-}: {
+type RowAt = (index: number) => Element | null | undefined;
+
+interface ReferencedByProps {
   className?: string;
   page?: boolean;
   pages?: {
     readonly drawn: number;
     readonly more: (
       count: number,
-      entry: (index: number) => Element | null | undefined
+      options: {
+        readonly entry: RowAt;
+        readonly next?: () => Promise<unknown>;
+        readonly counted?: boolean;
+      }
     ) => ReactNode;
   };
   reference: string;
   retried?: RefObject<boolean>;
   retryRef?: Ref<HTMLButtonElement>;
   toggle?: { id: string };
-}): ReactNode {
+}
+
+export function ReferencedBy(props: ReferencedByProps): ReactNode {
+  if (parseNodeReference(props.reference)?.kind !== "issue") return <WholeList {...props} />;
+  return props.page ? <CountedPages {...props} /> : <PagedList {...props} count={undefined} />;
+}
+
+function WholeList({ page = false, pages, reference, ...drawing }: ReferencedByProps): ReactNode {
   const freshness = useNewIssuePageFreshness();
   const query = useQuery({ ...referencesQuery(reference), ...freshness });
   const edges = listedEdges(query.data?.edges, reference, page);
-  const groups = groupBySource(edges ?? []);
-  const tokens = LIST_TOKENS[page ? "page" : "app"];
   const paged = page ? pages : undefined;
+  return (
+    <ListDrawing
+      {...drawing}
+      count={edges?.length}
+      drawn={paged?.drawn}
+      edges={edges}
+      empty={edges?.length === 0}
+      failedLast={query.isError}
+      page={page}
+      read={query}
+      under={(rowCount, rowAt) => paged?.more(rowCount, { entry: rowAt })}
+    />
+  );
+}
+
+function CountedPages(props: ReferencedByProps): ReactNode {
+  const freshness = useNewIssuePageFreshness();
+  useQuery({ ...referencedByCountQuery(props.reference, "details"), ...freshness });
+  const count = useListedCount(props.reference);
+  return <PagedList {...props} count={count} />;
+}
+
+function PagedList({
+  count,
+  page = false,
+  pages,
+  reference,
+  ...drawing
+}: ReferencedByProps & { count: number | undefined }): ReactNode {
+  const freshness = useNewIssuePageFreshness();
+  const queryClient = useQueryClient();
+  const pagesRead = referencedByPagesQuery(reference, page ? "details" : "header");
+  const query = useInfiniteQuery({ ...pagesRead, ...freshness });
+  const edges = heldReferencedByRows(query.data);
+  const sources = heldReferencedBySources(query.data);
+  const held = edges?.length ?? 0;
+  const more = query.hasNextPage;
+  const paged = page ? pages : undefined;
+  const [ownDrawn, setOwnDrawn] = useState(REFERENCED_BY_PAGE_ROWS);
+  const drawn = paged?.drawn ?? ownDrawn;
+  const { busy, press } = usePressAndFocus();
+  const nextRetry = useRef<HTMLButtonElement>(null);
+  const [failedAt, setFailedAt] = useState<number>();
+  const pagesHeld = query.data?.pages.length ?? 0;
+  const pageFailed = failedAt !== undefined && more && pagesHeld <= failedAt;
+  if (!pageFailed && failedAt !== undefined) setFailedAt(undefined);
+
+  const readNext = async (wanted: number): Promise<boolean> => {
+    const pressedFrom = document.activeElement;
+    const before = queryClient.getQueryData(pagesRead.queryKey)?.pages.length ?? 0;
+    let answer = await query.fetchNextPage({ cancelRefetch: false });
+    if (
+      !answer.isFetchNextPageError &&
+      (answer.data?.pages.length ?? 0) <= before &&
+      answer.hasNextPage &&
+      (heldReferencedByRows(answer.data)?.length ?? 0) < wanted
+    ) {
+      answer = await query.fetchNextPage({ cancelRefetch: false });
+    }
+    if (!answer.isFetchNextPageError) return true;
+    flushSync(() => setFailedAt(answer.data?.pages.length ?? 0));
+    if (pressedFrom instanceof HTMLElement && !pressedFrom.isConnected) nextRetry.current?.focus();
+    return false;
+  };
+  const pressOwn = (rowAt: RowAt) => {
+    const first = ownDrawn;
+    return press({
+      draw: () => setOwnDrawn(first + REFERENCED_BY_PAGE_ROWS),
+      focusTarget: () => rowAt(first),
+      read:
+        held < first + REFERENCED_BY_PAGE_ROWS && more
+          ? () => readNext(first + REFERENCED_BY_PAGE_ROWS)
+          : undefined,
+    });
+  };
+  const retryNext = (rowAt: RowAt) =>
+    press({ focusTarget: (read) => (read ? rowAt(held) : undefined), read: () => readNext(drawn) });
+  const known = more ? (count !== undefined && count > held ? count : undefined) : held;
+  const tokens = LIST_TOKENS[page ? "page" : "app"];
+  return (
+    <ListDrawing
+      {...drawing}
+      count={count ?? (query.data === undefined || more ? undefined : held)}
+      drawn={drawn}
+      edges={edges}
+      empty={query.data !== undefined && !more && held === 0}
+      failedLast={query.isError && !query.isFetchNextPageError}
+      nodesOf={(key) => sources.get(key)}
+      page={page}
+      read={query}
+      under={(_rowCount, rowAt) => {
+        if (pageFailed) {
+          return (
+            <p className={`flex flex-wrap items-center gap-2 text-sm ${tokens.line}`}>
+              <span>Referenced by unavailable.</span>
+              <button
+                className={`font-medium underline refused:opacity-50 ${tokens.link}`}
+                {...heldPress(busy, () => void retryNext(rowAt))}
+                ref={nextRetry}
+                type="button"
+              >
+                Retry
+              </button>
+            </p>
+          );
+        }
+        if (paged !== undefined) {
+          return paged.more(known ?? held, {
+            counted: known !== undefined,
+            entry: rowAt,
+            next:
+              more && held < paged.drawn + REFERENCED_BY_PAGE_ROWS
+                ? () => readNext(paged.drawn + REFERENCED_BY_PAGE_ROWS)
+                : undefined,
+          });
+        }
+        return (
+          <ShowMore
+            fetching={busy}
+            hasMore={held > drawn || more}
+            onFetch={() => void pressOwn(rowAt)}
+          />
+        );
+      }}
+    />
+  );
+}
+
+interface ListRead {
+  readonly data: unknown;
+  readonly errorUpdateCount: number;
+  readonly isFetching: boolean;
+  readonly isPending: boolean;
+  readonly refetch: (options?: {
+    readonly cancelRefetch?: boolean;
+  }) => Promise<{ readonly isError: boolean }>;
+}
+
+function ListDrawing({
+  className,
+  count,
+  drawn,
+  edges,
+  empty,
+  failedLast,
+  nodesOf,
+  page,
+  read,
+  retried,
+  retryRef,
+  toggle,
+  under,
+}: Pick<ReferencedByProps, "className" | "retried" | "retryRef" | "toggle"> & {
+  count: number | undefined;
+  drawn: number | undefined;
+  edges: readonly ReadEdge[] | undefined;
+  empty: boolean;
+  failedLast: boolean;
+  nodesOf?: (key: string) => number | undefined;
+  page: boolean;
+  read: ListRead;
+  under: (rowCount: number, rowAt: RowAt) => ReactNode;
+}): ReactNode {
+  const groups = groupBySource(edges ?? [], nodesOf);
+  const tokens = LIST_TOKENS[page ? "page" : "app"];
   let rowCount = 0;
-  if (paged !== undefined) {
-    let rowsLeft = paged.drawn;
+  if (drawn !== undefined) {
+    let rowsLeft = drawn;
     const drawnGroups = groups.flatMap((group) => {
       rowCount += group.edges.length;
       const drawnEdges = group.edges.slice(0, rowsLeft);
@@ -405,7 +505,7 @@ export function ReferencedBy({
     groups.splice(0, groups.length, ...drawnGroups);
   }
   const rowsMark = useId();
-  const rowAt = (index: number) => {
+  const rowAt: RowAt = (index) => {
     const marked = `[data-reference-rows="${CSS.escape(rowsMark)}"]`;
     const row = document.querySelectorAll(marked)[index];
     const card = row?.closest("[data-reference-card]");
@@ -413,20 +513,20 @@ export function ReferencedBy({
   };
   const retry = () => {
     if (retried !== undefined) retried.current = true;
-    void query.refetch({ cancelRefetch: false }).then((answer) => {
+    void read.refetch({ cancelRefetch: false }).then((answer) => {
       if (retried !== undefined && answer.isError) retried.current = false;
     });
   };
-  const failed = standsFailed(query) || (retried === undefined && query.isError);
+  const failed = standsFailed(read) || (retried === undefined && failedLast);
 
   return (
     <section aria-label="Referenced by" className={`space-y-2 ${className ?? ""}`} id={toggle?.id}>
       {toggle === undefined ? (
         <h3 className={`text-sm font-semibold ${tokens.heading}`}>
-          Referenced by{edges === undefined ? "" : ` (${edges.length})`}
+          Referenced by{count === undefined ? "" : ` (${count})`}
         </h3>
       ) : null}
-      {query.isPending && !failed ? (
+      {read.isPending && !failed ? (
         <p className={`text-sm ${tokens.line}`}>Loading references…</p>
       ) : null}
       {failed ? (
@@ -435,23 +535,21 @@ export function ReferencedBy({
           {}
           <button
             className={`font-medium underline ${tokens.link}`}
-            {...heldPress(query.isFetching, retry)}
+            {...heldPress(read.isFetching, retry)}
             ref={retryRef}
             type="button"
           >
-            {query.isFetching ? "Retrying…" : "Retry"}
+            {read.isFetching ? "Retrying…" : "Retry"}
           </button>
         </p>
       ) : null}
-      {edges?.length === 0 ? (
-        <p className={`text-sm ${tokens.line}`}>Nothing references this yet.</p>
-      ) : null}
+      {empty ? <p className={`text-sm ${tokens.line}`}>Nothing references this yet.</p> : null}
       {groups.length === 0 ? null : (
         <ul className="space-y-2">
           {groups.map((group) => (
             <li
               className={`rounded-lg border p-3 ${tokens.row}`}
-              data-reference-card={paged === undefined ? undefined : ""}
+              data-reference-card={drawn === undefined ? undefined : ""}
               key={group.key}
             >
               <div className={`text-xs font-medium ${tokens.line}`}>
@@ -477,8 +575,8 @@ export function ReferencedBy({
                   const deleted = postDeletion(edge.node);
                   return (
                     <li
-                      data-reference-rows={paged === undefined ? undefined : rowsMark}
-                      key={`${edge.node.kind}:${edge.node.id}:${edge.kind}:${edge.direction}:${edge.block?.id ?? ""}`}
+                      data-reference-rows={drawn === undefined ? undefined : rowsMark}
+                      key={referencedByRowKey(edge)}
                     >
                       <div className={`flex flex-wrap items-center gap-x-1 text-xs ${tokens.line}`}>
                         {group.edges.length === 1 ? null : (
@@ -534,7 +632,7 @@ export function ReferencedBy({
           ))}
         </ul>
       )}
-      {paged === undefined ? null : paged.more(rowCount, rowAt)}
+      {under(rowCount, rowAt)}
     </section>
   );
 }

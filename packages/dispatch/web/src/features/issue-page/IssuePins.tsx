@@ -191,7 +191,7 @@ export function IssuePins({
               );
             })}
           </ul>
-          {pages.more(pins.length + eventPins.length, undefined, "mt-1")}
+          {pages.more(pins.length + eventPins.length, { className: "mt-1" })}
         </>
       )}
     </section>

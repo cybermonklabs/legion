@@ -45,6 +45,38 @@ type graphExcerptTexts struct {
 }
 
 func graphExcerptBlockTexts(ctx context.Context, tx pgx.Tx, who model.Actor, edges []refs.Edge) (graphExcerptTexts, error) {
+	return readGraphExcerptTexts(ctx, tx, edges, func(asked []refs.Target) (map[refs.Target]string, error) {
+		texts, _, err := refs.BlockTexts(ctx, tx, who, asked)
+		return texts, err
+	})
+}
+
+func pageExcerptBlockTexts(ctx context.Context, tx pgx.Tx, edges []refs.Edge) (graphExcerptTexts, error) {
+	return readGraphExcerptTexts(ctx, tx, edges, func(asked []refs.Target) (map[refs.Target]string, error) {
+		of := make(map[refs.DocumentBlock]refs.Target, len(asked))
+		var blocks []refs.DocumentBlock
+		for _, edge := range edges {
+			target := refs.Target{Kind: "block", ID: edge.Node.ID}
+			block, ok := refs.GraphDocumentBlock(edge.Node, "")
+			if _, named := of[block]; !ok || named || !slices.Contains(asked, target) {
+				continue
+			}
+			of[block] = target
+			blocks = append(blocks, block)
+		}
+		read, err := refs.DocumentBlockTexts(ctx, tx, blocks)
+		if err != nil {
+			return nil, err
+		}
+		texts := make(map[refs.Target]string, len(read))
+		for block, text := range read {
+			texts[of[block]] = text
+		}
+		return texts, nil
+	})
+}
+
+func readGraphExcerptTexts(ctx context.Context, tx pgx.Tx, edges []refs.Edge, read func(asked []refs.Target) (map[refs.Target]string, error)) (graphExcerptTexts, error) {
 	var asked []refs.Target
 	for _, edge := range edges {
 		if edge.Source().BlockSum == "" || edge.Excerpt == nil || graphTextMode(edge.Node) == pmdoc.DisplayBody ||
@@ -61,7 +93,7 @@ func graphExcerptBlockTexts(ctx context.Context, tx pgx.Tx, who model.Actor, edg
 	if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(graphExcerptTextsTimeout)); err != nil {
 		return graphExcerptTexts{}, err
 	}
-	texts, _, err := refs.BlockTexts(ctx, tx, who, asked)
+	texts, err := read(asked)
 	switch {
 	case searchStatementEnded(err):
 		slog.Warn("dispatch: leave the whole texts of graph excerpts unread past their bound",

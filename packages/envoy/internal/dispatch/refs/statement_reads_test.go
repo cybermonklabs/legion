@@ -38,7 +38,7 @@ func (r *statementRecorder) QueryRow(ctx context.Context, sql string, args ...an
 
 func (r *statementRecorder) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
 	for _, queued := range batch.QueuedQueries {
-		if !boundsAStatement(queued.SQL) {
+		if len(queued.Arguments) > 0 && !boundsAStatement(queued.SQL) {
 			r.statements = append(r.statements, recordedStatement{sql: queued.SQL, args: queued.Arguments})
 		}
 	}

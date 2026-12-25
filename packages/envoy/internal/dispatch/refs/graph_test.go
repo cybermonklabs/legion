@@ -23,9 +23,8 @@ import (
 // The constants below are main's text, at commit b459fa923705, of statements of the graph read.
 // refs.Edges' in reads, as readEdgeRows writes each for the Query each caller named sends (a
 // document with WholeDocuments false and true, a message, a comment, an ask and the ask panel,
-// and the issue read, the first arm of every in read), are the statements this change alters; the
-// four loaders resolveNodes runs for the comments, asks, messages and blocks at the other end of an
-// edge are the ones the graph read's one-hop change alters. Each was captured from that commit's
+// and the issue read, the first arm of every in read), are the statements this change alters.
+// Each was captured from that commit's
 // code by a throwaway test that called the function through a Queryer recording the text it sent
 // and the arguments it bound, and each is held here letter for letter as b459fa923705 wrote it, as
 // mainClosureQuery is: a text built from the package's own fragments would move with them, and main
@@ -224,89 +223,6 @@ const mainEdgesInIssue = `select kind, other_kind, other_id, created_at, source_
 		select 1 from ask_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
 		and b.ask_id::text = g.from_id)))))
 		as e (kind, other_kind, other_id, created_at, source_seq, at_block) where true order by created_at desc, kind, other_kind, other_id, at_block`
-
-// mainLoadCommentNodes is loadCommentNodes' statement, which resolveNodes sends for every
-// comment at the other end of an edge (refs.Edges, refs.Node, refs.TargetNames). It binds $1 the
-// comments' ids, as text.
-const mainLoadCommentNodes = `
-		select c.id::text, c.issue_key, coalesce(i.project_key, a.project_key, ''), coalesce(a.slug, ''), c.body,
-		       c.author, c.created_at, c.edited_at, c.reply_to::text, c.replies_to_block, c.ask_id::text, doc.id::text, doc.issue_key, coalesce(doc.project_key, ''), doc.session_id, doc.slug, doc.kind, doc.is_primary,
-		       case when c.anchor->>'artifact_id' is not null then case when c.anchor->>'version' ~ '^[1-9][0-9]{0,8}$' then (c.anchor->>'version')::int end else c.written_version end
-		from comments c
-		left join issues i on i.key = c.issue_key
-		left join artifacts a on a.id = c.artifact_id
-		left join artifacts doc on doc.id = coalesce((c.anchor->>'artifact_id')::uuid, c.artifact_id)
-		where c.id::text = any($1)`
-
-// mainLoadAskNodes is loadAskNodes' statement, which resolveNodes sends for every ask at the
-// other end of an edge (refs.Edges, refs.Node, refs.TargetNames). It binds $1 the asks' ids, as
-// text.
-const mainLoadAskNodes = `
-		select k.id::text, k.issue_key, coalesce(i.project_key, a.project_key, ''), coalesce(a.slug, ''), k.question,
-		       k.author, k.created_at, k.edited_at, edit.edited_by, doc.id::text, doc.issue_key, coalesce(doc.project_key, ''), doc.session_id, doc.slug, doc.kind, doc.is_primary,
-		       case
-		         when (case when pg_input_is_valid(k.anchor->>'artifact_id', 'uuid') then (k.anchor->>'artifact_id')::uuid end) is not null then case when k.anchor->>'version' ~ '^[1-9][0-9]{0,8}$' then (k.anchor->>'version')::int end
-		         when k.block_artifact_id is not null then case when first.known then first.version end
-		         else k.written_version
-		       end
-		from asks k
-		left join issues i on i.key = k.issue_key
-		left join artifacts a on a.id = k.artifact_id
-		left join artifacts doc on doc.id = case
-		  when (case when pg_input_is_valid(k.anchor->>'artifact_id', 'uuid') then (k.anchor->>'artifact_id')::uuid end) is not null then (case when pg_input_is_valid(k.anchor->>'artifact_id', 'uuid') then (k.anchor->>'artifact_id')::uuid end)
-		  when k.block_artifact_id is not null then k.block_artifact_id
-		  when k.kind = 'approval' then (k.approval->>'artifact_id')::uuid
-		  else k.artifact_id
-		end
-		left join lateral (
-			select e.payload->'edited_by' as edited_by from events e
-			where e.type in ('ask.opened', 'ask.answered', 'ask.resolved', 'ask.edited') and e.type = 'ask.edited'
-			  and e.payload->>'id' = k.id::text
-			order by e.id desc limit 1
-		) edit on k.edited_at is not null
-		left join lateral (
-		select t.version,
-		       t.version = 1 or exists (
-		         select 1 from document_indexed_versions i where i.artifact_id = t.artifact_id and i.version = t.version - 1
-		       ) as known,
-		       v.authors, v.created_at
-		from document_block_texts t
-		left join artifact_versions v on v.artifact_id = t.artifact_id and v.number = t.version
-		where t.artifact_id = k.block_artifact_id and t.block_id = k.block_id and t.text is not null
-		order by t.version limit 1
-	) first on true
-		where k.id::text = any($1)`
-
-// mainLoadMessageNodes is loadMessageNodes' statement, which resolveNodes sends for every message
-// at the other end of an edge (refs.Edges, refs.Node, refs.TargetNames). It binds $1 the messages'
-// ids, as text.
-const mainLoadMessageNodes = `
-		select m.id::text, m.issue_key, coalesce(i.project_key, ''), m.body, m.author, m.created_at, m.in_reply_to::text, m.replies_to_block
-		from messages m
-		left join issues i on i.key = m.issue_key
-		where m.id::text = any($1)`
-
-// mainLoadBlockNodes is loadBlockNodes' statement, which resolveNodes sends for every block of a
-// document at the other end of an edge, and for the blocks a document's read lists edges at
-// (refs.Edges, refs.Node, refs.TargetNames). It binds $1 the blocks' node ids,
-// '<document ref_key>#<block id>'.
-const mainLoadBlockNodes = `
-		select d.node_id, d.block_id, d.excerpt, d.changed_version, d.changed_at, changed.authors,
-		       a.id::text, a.issue_key, coalesce(a.project_key, ''), a.session_id, a.slug, a.kind, a.is_primary, first.version, first.known, first.authors, first.created_at
-		from document_blocks d join artifacts a on a.id = d.artifact_id
-		left join artifact_versions changed on changed.artifact_id = d.artifact_id and changed.number = d.changed_version
-		left join lateral (
-		select t.version,
-		       t.version = 1 or exists (
-		         select 1 from document_indexed_versions i where i.artifact_id = t.artifact_id and i.version = t.version - 1
-		       ) as known,
-		       v.authors, v.created_at
-		from document_block_texts t
-		left join artifact_versions v on v.artifact_id = t.artifact_id and v.number = t.version
-		where t.artifact_id = d.artifact_id and t.block_id = d.block_id and t.text is not null
-		order by t.version limit 1
-	) first on true
-		where d.node_id = any($1)`
 
 // TestEdgesIntoANodesBlocksAnswerWhatMainsStatementDid is c-graph-edges. refs.Edges' in read of a
 // document (WholeDocuments false, and true with Kinds mentions), a message, a comment and an ask

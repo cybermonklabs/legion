@@ -83,7 +83,9 @@ type nodeLoader func(ctx context.Context, q store.Queryer, who model.Actor, kind
 type nodeKind struct {
 	// load reads the kind's nodes. It is nil for a kind no read of the graph resolves
 	// (unresolvedKind), and such a kind is no key of nodeKinds.
-	load nodeLoader
+	load      nodeLoader
+	countTest sourceNodeTest
+	access    sourceAccessRule
 	// visibility is the kind's rule: which of its nodes a read answers (VisibleKind).
 	visibility nodeVisibility
 	// authorOnly says every read of the kind binds its predicate, so the kind may hold a node
@@ -181,24 +183,24 @@ func init() {
 	nodeRegistry = map[string]nodeKind{
 		// The kinds the projection tables hold, whose nodes the graph addresses by the id
 		// their own loader reads.
-		"issue":         resolvedKind(loadIssueNodes),
-		"artifact":      resolvedKind(loadArtifactNodes),
-		"ask":           resolvedKind(loadAskNodes),
-		"comment":       resolvedKind(loadCommentNodes),
-		"message":       resolvedKind(loadMessageNodes),
-		"component":     resolvedKind(loadComponentNodes),
-		"block":         resolvedKind(loadBlockNodes),
-		"ask_block":     resolvedKind(loadAskBlockNodes),
-		"comment_block": resolvedKind(loadCommentBlockNodes),
-		"message_block": resolvedKind(loadMessageBlockNodes),
-		ResultNodeKind:  resolvedKind(loadResultNodes),
+		"issue":         resolvedKind(loadIssueNodes).asSource(referencedByIssueTest, issueSourceReadable),
+		"artifact":      resolvedKind(loadArtifactNodes).asSource(referencedByArtifactTest, artifactSourceReadable),
+		"ask":           resolvedKind(loadAskNodes).asSource(referencedByItemTest(ItemAsk), itemSourceReadable(ItemAsk)),
+		"comment":       resolvedKind(loadCommentNodes).asSource(referencedByItemTest(ItemComment), itemSourceReadable(ItemComment)),
+		"message":       resolvedKind(loadMessageNodes).asSource(referencedByItemTest(ItemMessage), itemSourceReadable(ItemMessage)),
+		"component":     resolvedKind(loadComponentNodes).asSource(referencedByComponentTest, componentSourceReadable),
+		"block":         resolvedKind(loadBlockNodes).asSource(referencedByBlockTest, readableBlock),
+		"ask_block":     resolvedKind(loadAskBlockNodes).asSource(referencedByItemBlockTest(ItemAsk), itemBlockSourceReadable(ItemAsk)),
+		"comment_block": resolvedKind(loadCommentBlockNodes).asSource(referencedByItemBlockTest(ItemComment), itemBlockSourceReadable(ItemComment)),
+		"message_block": resolvedKind(loadMessageBlockNodes).asSource(referencedByItemBlockTest(ItemMessage), itemBlockSourceReadable(ItemMessage)),
+		ResultNodeKind:  resolvedKind(loadResultNodes).asSource(referencedByResultTest, resultSourceReadable),
 		// The kinds the node and tuple store holds itself (graphstore.KindPerson and its three
 		// siblings, loadStoreNodes). None of them carries a `dispatch://` address, so the
 		// artifact's address rewrite does not reach them.
-		graphstore.KindPerson:  resolvedKind(loadStoreNodes),
-		graphstore.KindSession: resolvedKind(loadStoreNodes),
-		graphstore.KindRole:    resolvedKind(loadStoreNodes),
-		graphstore.KindPage:    resolvedKind(loadStoreNodes),
+		graphstore.KindPerson:  resolvedKind(loadStoreNodes).asSource(referencedByStoreNodeTest(graphstore.KindPerson), personSourceReadable),
+		graphstore.KindSession: resolvedKind(loadStoreNodes).asSource(referencedByStoreNodeTest(graphstore.KindSession), sessionSourceReadable),
+		graphstore.KindRole:    resolvedKind(loadStoreNodes).asSource(referencedByStoreNodeTest(graphstore.KindRole), roleSourceReadable),
+		graphstore.KindPage:    resolvedKind(loadStoreNodes).asSource(referencedByStoreNodeTest(graphstore.KindPage), pageSourceReadable),
 		// The kinds of cybermonklabs/legion#4193 the store holds alone, each registered in the commit
 		// that first writes a node of it (migration 20261123174710 writes the first two, the
 		// reasoning write of api the next three, and the going POST of api the last). A lens kind
@@ -211,12 +213,18 @@ func init() {
 		// kind it reads (loadReasoningNodes). An interaction, one run of the command bar, is
 		// always reserved for its author, and its predicate compares the whole credential, as the
 		// going stream compares its reader with the run's author.
-		graphstore.KindLensKind:    resolvedKind(loadLensKindNodes),
-		graphstore.KindConstraint:  authoredKind(loadConstraintNodes),
-		graphstore.KindLens:        authoredKind(loadReasoningNodes),
-		graphstore.KindLensBlock:   authoredKind(loadReasoningNodes).storedAsBlock(),
-		graphstore.KindRisk:        authoredKind(loadReasoningNodes),
-		graphstore.KindInteraction: credentialAuthoredKind(loadInteractionNodes),
+		graphstore.KindLensKind: resolvedKind(loadLensKindNodes).
+			asSource(referencedByStoreNodeTest(graphstore.KindLensKind), storeSourceReadable(graphstore.KindLensKind)),
+		graphstore.KindConstraint: authoredKind(loadConstraintNodes).
+			asSource(referencedByStoreNodeTest(graphstore.KindConstraint), storeSourceReadable(graphstore.KindConstraint)),
+		graphstore.KindLens: authoredKind(loadReasoningNodes).
+			asSource(referencedByStoreNodeTest(graphstore.KindLens), storeSourceReadable(graphstore.KindLens)),
+		graphstore.KindLensBlock: authoredKind(loadReasoningNodes).storedAsBlock().
+			asSource(referencedByStoreNodeTest(graphstore.KindLensBlock), storeSourceReadable(graphstore.KindLensBlock)),
+		graphstore.KindRisk: authoredKind(loadReasoningNodes).
+			asSource(referencedByStoreNodeTest(graphstore.KindRisk), storeSourceReadable(graphstore.KindRisk)),
+		graphstore.KindInteraction: credentialAuthoredKind(loadInteractionNodes).
+			asSource(referencedByStoreNodeTest(graphstore.KindInteraction), storeSourceReadable(graphstore.KindInteraction)),
 		// The block schema's own nodes, which a type is (migration 20261109051232). Nothing
 		// writes one outside a migration, every one of them is project-visible and no read of
 		// the graph resolves one, so neither has a loader; but they are nodes of the store like
@@ -327,6 +335,11 @@ type nodeVisibility struct {
 // the store's row under that kind, at the id the kind is addressed by.
 func (k nodeKind) storedAsBlock() nodeKind {
 	k.visibility.storedKind = BlockNodeKind
+	return k
+}
+
+func (k nodeKind) asSource(countTest sourceNodeTest, access sourceAccessRule) nodeKind {
+	k.countTest, k.access = countTest, access
 	return k
 }
 
@@ -478,6 +491,32 @@ func visibleStoredKind(kind, address, param string) (join, columns, predicate st
 			offset 0
 		) ` + alias + ` on true`
 	return join, StoredColumnsOf(alias), `coalesce(` + alias + `.seen, true)`
+}
+
+func visibleStoredRows(kind, address, idsExpr, param string) (with, join, columns, predicate string) {
+	if !rowAloneRefuses(kind) || StoredKindOf(kind) == BlockNodeKind {
+		join, columns, predicate = visibleStoredKind(kind, address, param)
+		return "", join, columns, predicate
+	}
+	const alias, row = "stored_visible", "stored_visible_node"
+	with = `with ` + alias + ` as materialized (
+			select jsonb_object_agg(listed.id, jsonb_build_array(listed.stored_state, listed.stored_visibility, listed.seen)) as rows
+			from (
+				select ` + row + `.id, ` + StoredRowOf(row) + `, ` + VisibleKindRow(kind, row, param) + ` as seen
+				from graph_nodes ` + row + `
+				where ` + row + `.kind = '` + StoredKindOf(kind) + `' and ` + row + `.id = any(` + idsExpr + `) and ` + unlikeAbsentRow(kind, row) + `
+			) listed
+		)
+		`
+	lookup := `((select ` + alias + `.rows from ` + alias + `) -> ` + address + `)`
+	columns = lookup + ` ->> 0, ` + lookup + ` ->> 1`
+	return with, "", columns, `coalesce((` + lookup + ` ->> 2)::boolean, true)`
+}
+
+func unlikeAbsentRow(kind, alias string) string {
+	return `(` + alias + `.state <> '` + graphstore.StateLive + `' or ` +
+		VisibilityMarker + kind + ` */` + alias + `.visibility <> '` + graphstore.VisibilityProject + `') and ` +
+		alias + `.kind <> '` + BlockNodeKind + `'`
 }
 
 // StoredNodeJoin is what a statement adds to answer the stored state and visibility of the node

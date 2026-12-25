@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -54,7 +55,8 @@ func TestEveryNodeKindAnswersAVisibilityPredicate(t *testing.T) {
 	}
 
 	linked := seedBlockLink(t, ctx, database)
-	families := graphReads(WithResultNodes(ctx), database, linked)
+	listed := seedReferencedByLinks(t, ctx, database)
+	families := graphReads(WithResultNodes(ctx), database, linked, listed)
 	var (
 		mu       sync.Mutex
 		recorded = map[string]bool{}
@@ -251,7 +253,7 @@ func checkGraphRead(t *testing.T, read graphRead, declared []string) {
 			t.Errorf("statement %d of the %s read opens %d marker of a stored state and visibility and %d of them opens a stored_visibility column: the marker opens that column alone\n%s",
 				index+1, read.call, markers, columns, statement)
 		}
-		statementTests := strings.Count(statement, ".visibility") - columns
+		statementTests := strings.Count(statement, ".visibility") - columns - projectVisibilityTests(statement)
 		marks, tests = marks+statementMarks, tests+statementTests
 		if statementMarks != statementTests {
 			t.Errorf("statement %d of the %s read makes %d test of `visibility` and binds %d predicate of the registry's: a read states no visibility rule of its own\n%s",
@@ -285,6 +287,55 @@ func markedKinds(statement string) []string {
 
 var storedVisibilityColumn = regexp.MustCompile(regexp.QuoteMeta(StoredNodeMarker) + `\w+\.visibility as stored_visibility\b`)
 
+var (
+	aliasStart    = regexp.MustCompile(`\b(?:from|join|update)\b|[,)]`)
+	relationAlias = regexp.MustCompile(`^(?:(?:from|join|update|,)\s+(?:lateral\s+)?((?:public\.)?[a-z_][a-z_0-9]*)|(\)))\s+(?:as\s+)?([a-z_][a-z_0-9]*)\b`)
+)
+
+func projectVisibilityTests(statement string) int {
+	named := map[string][]string{}
+	for _, start := range aliasStart.FindAllStringIndex(statement, -1) {
+		if match := relationAlias.FindStringSubmatch(statement[start[0]:]); match != nil {
+			named[match[3]] = append(named[match[3]], strings.TrimPrefix(match[1]+match[2], "public."))
+		}
+	}
+	tests := 0
+	for alias, relations := range named {
+		if slices.ContainsFunc(relations, func(relation string) bool { return relation != "projects" }) {
+			continue
+		}
+		tests += len(regexp.MustCompile(`\b`+regexp.QuoteMeta(alias)+`\.visibility\b`).FindAllStringIndex(statement, -1))
+	}
+	return tests
+}
+
+func TestOnlyAnAliasOfProjectsAloneExcusesItsVisibilityTests(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, statement string
+		excused         int
+	}{
+		{"a role's project clause", `select 1 from jsonb_array_elements_text($1::jsonb->'sees') as sees (key)
+			join projects seen on seen.key = sees.key where seen.visibility = 'private'`, 1},
+		{"a project read by its schema", `select p.key from public.projects p
+			where p.visibility = 'private' or p.visibility is null`, 2},
+		{"a node's alias beside a project's", `select n.id from graph_nodes n
+			where n.visibility = 'public' and exists (select 1 from projects p where p.visibility = 'private')`, 1},
+		{"a projects alias another table takes", `select p.id from graph_nodes p
+			where p.visibility = 'public' and exists (select 1 from projects p where p.visibility = 'private')`, 0},
+		{"a projects alias a subquery takes", `select 1 from (select visibility from graph_nodes) as p
+			where p.visibility = 'public' and exists (select from projects p where p.visibility = 'private')`, 0},
+		{"a projects alias a table takes after a count", `select count(*) from graph_nodes p
+			where p.visibility = 'public' and exists (select 1 from projects p where p.visibility = 'private')`, 0},
+		{"a projects alias a table takes after an unaliased one", `select 1 from refs join graph_nodes p on true
+			where p.visibility = 'public' and exists (select 1 from projects p where p.visibility = 'private')`, 0},
+	} {
+		if got := projectVisibilityTests(tc.statement); got != tc.excused {
+			t.Errorf("%s: projectVisibilityTests excuses %d test of `visibility`, want %d\n%s", tc.name, got, tc.excused, tc.statement)
+		}
+	}
+}
+
 type graphRead struct {
 	function   string
 	call       string
@@ -313,7 +364,7 @@ func (family graphReadFamily) record(t *testing.T, database *store.Store) []grap
 	return reads
 }
 
-func graphReads(ctx context.Context, database *store.Store, linked string) []graphReadFamily {
+func graphReads(ctx context.Context, database *store.Store, linked, listed string) []graphReadFamily {
 	who := model.Actor{Kind: "user", ID: "alice"}
 	var families []graphReadFamily
 	family := func(name string, calls func(recorder *recordingQueryer, record recordCall)) {
@@ -527,10 +578,58 @@ func graphReads(ctx context.Context, database *store.Store, linked string) []gra
 			return err
 		})
 	})
-	family("StoredExcerpts", func(recorder *recordingQueryer, record recordCall) {
-		record("StoredExcerpts", "StoredExcerpts of CORE-1", func() error {
-			_, err := StoredExcerpts(ctx, recorder, who, "issue", "CORE-1")
+	family("ReferencedBy list", func(recorder *recordingQueryer, record recordCall) {
+		viewer := model.Viewer{Person: who.ID, Open: true, Sees: []string{"LIST"}}
+		var document string
+		for surface, rows := range map[ReferencedBySurface]int{ReferencedByHeader: 2, ReferencedByDetails: 1} {
+			query := ReferencedByQuery{Issue: listed, Surface: surface, EdgeKinds: blockwire.GraphEdgeKinds, NodeKinds: []string{"artifact", "comment"}, Viewer: viewer}
+			record("ReferencedByIssue", "ReferencedByIssue of "+listed+" on the "+string(surface), func() error {
+				_, found, err := ReferencedByIssue(ctx, recorder, who, query)
+				if err == nil && !found {
+					err = fmt.Errorf("the read finds no issue %s", listed)
+				}
+				return err
+			})
+			record("ReferencedByRows", "ReferencedByRows of "+listed+" on the "+string(surface), func() error {
+				page, err := ReferencedByRows(ctx, recorder, who, query, 0, 20)
+				if err == nil && len(page.Edges) != rows {
+					err = fmt.Errorf("the page lists %d rows, want the seed's %d", len(page.Edges), rows)
+				}
+				for _, edge := range page.Edges {
+					if edge.Node.Kind == "artifact" {
+						document = edge.Node.ID
+					}
+				}
+				return err
+			})
+			record("ReferencedByCount", "ReferencedByCount of "+listed+" on the "+string(surface), func() error {
+				_, err := ReferencedByCount(ctx, recorder, who, query)
+				return err
+			})
+		}
+		record("ReferencedByFootnoteDocuments", "ReferencedByFootnoteDocuments of "+listed, func() error {
+			documents, err := ReferencedByFootnoteDocuments(ctx, recorder, who, ReferencedByQuery{Issue: listed, Viewer: viewer}, 16)
+			if err == nil && len(documents) != 1 {
+				err = fmt.Errorf("the read names %d footnote documents, want the seed's one", len(documents))
+			}
 			return err
+		})
+		record("StoredExcerptsOf", "StoredExcerptsOf the document citing "+listed, func() error {
+			stored, err := StoredExcerptsOf(ctx, recorder, who, "issue", listed, []string{document})
+			if err == nil && len(stored) != 1 {
+				err = fmt.Errorf("the read answers %d stored excerpts, want the document's one", len(stored))
+			}
+			return err
+		})
+		record("SetDocumentMentionExcerpts", "SetDocumentMentionExcerpts of the document citing "+listed, func() error {
+			return SetDocumentMentionExcerpts(ctx, recorder, who, Query{Direction: "in", Kind: "issue", ID: listed}, []Edge{
+				{GraphEdge: model.GraphEdge{Kind: "mentions", Node: model.GraphNode{Kind: "artifact", ID: document}}},
+			})
+		})
+		record("SetPageMentionExcerpts", "SetPageMentionExcerpts of the document citing "+listed, func() error {
+			return SetPageMentionExcerpts(ctx, recorder, who, ReferencedByQuery{Issue: listed, Viewer: viewer}, []Edge{
+				{GraphEdge: model.GraphEdge{Kind: "mentions", Node: model.GraphNode{Kind: "artifact", ID: document}}},
+			})
 		})
 	})
 	family("ReplyBlocks", func(recorder *recordingQueryer, record recordCall) {
@@ -602,6 +701,29 @@ func seedBlockLink(t *testing.T, ctx context.Context, database *store.Store) str
 	return artifact
 }
 
+func seedReferencedByLinks(t *testing.T, ctx context.Context, database *store.Store) string {
+	t.Helper()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the referenced by seed: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	createReferenceProject(t, tx, "LIST")
+	createReferenceIssue(t, tx, "LIST-1", "LIST")
+	insertReference(t, tx, "comment", createReferenceComment(t, tx, "LIST-1"), "issue", "LIST-1")
+	document, _ := createReferenceArtifact(t, tx, "", "LIST", "listing-md")
+	if _, err := tx.Exec(ctx, `
+		insert into refs (from_kind, from_id, to_kind, to_id, excerpt_block_id, excerpt_text, excerpt_version)
+		values ('artifact', $1, 'issue', 'LIST-1', 'b1', 'A note[^1] of dispatch://LIST-1.', 1)
+	`, document); err != nil {
+		t.Fatalf("cite LIST-1 from the document: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the referenced by seed: %v", err)
+	}
+	return "LIST-1"
+}
+
 var writerSigned = []string{"PreventionRetractions"}
 
 type recordingQueryer struct {
@@ -621,7 +743,9 @@ func (r *recordingQueryer) QueryRow(ctx context.Context, sql string, args ...any
 
 func (r *recordingQueryer) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
 	for _, queued := range batch.QueuedQueries {
-		r.statements = append(r.statements, queued.SQL)
+		if len(queued.Arguments) > 0 {
+			r.statements = append(r.statements, queued.SQL)
+		}
 	}
 	return r.inner.SendBatch(ctx, batch)
 }

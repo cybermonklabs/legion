@@ -16,7 +16,7 @@ import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
 import { realClock } from "../../__tests__/fake-clock";
 import { nextFrame } from "../../__tests__/frames";
-import { graphNode } from "../../__tests__/graph-fixture";
+import { graphNode, referencedByPageAt } from "../../__tests__/graph-fixture";
 import { heldNotDisabled } from "../../__tests__/held-press";
 import { pressAsInputMethod } from "../../__tests__/input-method-keys";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
@@ -64,6 +64,7 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath, parseIssuePath } from "../refs/page-routes";
 import { ReferencedBy } from "../refs/ReferencedBy";
 import { ReferenceNamesProvider } from "../refs/reference-names";
+import type { ReferencedByPage } from "../refs/referenced-by-pages";
 import { buildDispatchReference } from "../refs/routes";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap, useKeymapScope } from "../shell/keymap";
@@ -118,7 +119,7 @@ import { AppProviders, renderAtBrowserEntry } from "./slots/stage-fixtures";
 import { firstUsableIn, usableControl } from "./usable-control";
 import { blockedByRefusal } from "./useIssueBlockedBy";
 import { type IssueHeaderWrites, useIssueHeaderWrites } from "./useIssueHeaderWrites";
-import { appClient, focusPastStaleness, restoreWindowFocus } from "./window-focus-fixture";
+import { appClient, focusPastStaleness, refocus, restoreWindowFocus } from "./window-focus-fixture";
 
 const issue: IssueDetails = { ...marginIssue, last_seq: 250, status: "todo" };
 
@@ -153,6 +154,23 @@ const WAITER_REFERENCES: GraphReferences = {
   ...NOTHING_REFERENCES,
   edges: [waitingEdge("CORE-5", "Ship the release")],
 };
+
+function answerReferencedBy(read: () => Promise<GraphReferences>) {
+  const page = spyOn(api, "getReferencedByPage").mockImplementation(() =>
+    read().then((answer) => referencedByPageAt(answer.node, answer.edges ?? []))
+  );
+  const count = spyOn(api, "getReferencedByCount").mockImplementation(() =>
+    read().then((answer) => ({ count: answer.edges?.length ?? 0 }))
+  );
+  return {
+    count,
+    page,
+    restore: () => {
+      page.mockRestore();
+      count.mockRestore();
+    },
+  };
+}
 
 async function readWhatWaits(
   queryClient: QueryClient,
@@ -2048,11 +2066,8 @@ test("Referenced by's control is in the page's ink, opens the list and reads the
   const user = userEvent.setup();
   const { getIssue, restore } = stubIssueApi();
   getIssue.mockResolvedValue({ ...issue, referenced_by_count: 3 });
-  const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
-  const getReferences = spyOn(api, "getReferences").mockResolvedValue({
-    edges: [],
-    node: graphNode({ id: "CORE-1", issue_key: "CORE-1", kind: "issue", ref: reference }),
-  });
+  const getReferences = spyOn(api, "getReferences").mockResolvedValue(NOTHING_REFERENCES);
+  const lists = answerReferencedBy(async () => NOTHING_REFERENCES);
   const { unmount } = renderDetails(undefined, OPEN_DRAWER);
 
   try {
@@ -2081,7 +2096,334 @@ test("Referenced by's control is in the page's ink, opens the list and reads the
   } finally {
     unmount();
     getReferences.mockRestore();
+    lists.restore();
     restore();
+  }
+});
+
+interface HeldRead<T> {
+  readonly promise: Promise<T>;
+  readonly reject: (reason: unknown) => void;
+  readonly resolve: (value: T) => void;
+}
+
+function citingComment(n: number): GraphEdge {
+  const id = `44444444-4444-4444-8444-${String(n).padStart(12, "0")}`;
+  return {
+    created_at: "2026-10-26T00:00:00Z",
+    direction: "in",
+    excerpt: { text: `Comment ${n} cites the issue.` },
+    kind: "mentions",
+    node: graphNode({
+      id,
+      issue_key: "CORE-2",
+      kind: "comment",
+      project: "CORE",
+      ref: `dispatch://CORE-2/comment/${id}`,
+    }),
+    source_seq: n,
+  };
+}
+
+const CITING_COMMENTS = Array.from({ length: 45 }, (_, index) => citingComment(index + 1));
+
+function countedReferencedBy(held?: number) {
+  const user = userEvent.setup();
+  const { getIssue, restore } = stubIssueApi();
+  getIssue.mockResolvedValue({ ...issue, referenced_by_count: 3 });
+  const getReferences = spyOn(api, "getReferences").mockResolvedValue(NOTHING_REFERENCES);
+  const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
+  const countKey = ["referenced-by-count", reference, "details"];
+  const pagesKey = ["referenced-by", reference, "details"];
+  const list: { rows: readonly GraphEdge[] } = { rows: CITING_COMMENTS };
+  const pageAt = (offset: number) => referencedByPageAt(NOTHING_REFERENCES.node, list.rows, offset);
+  const heldPages = new Map<number, HeldRead<ReferencedByPage>>();
+  let heldCount: HeldRead<{ count: number }> | undefined;
+  const page = spyOn(api, "getReferencedByPage").mockImplementation((query) => {
+    const offset = query.offset ?? 0;
+    const hold = heldPages.get(offset);
+    heldPages.delete(offset);
+    return hold?.promise ?? Promise.resolve(pageAt(offset));
+  });
+  const count = spyOn(api, "getReferencedByCount").mockImplementation(() => {
+    const hold = heldCount;
+    heldCount = undefined;
+    return hold?.promise ?? Promise.resolve({ count: list.rows.length });
+  });
+  const queryClient = detailsQueryClient();
+  if (held !== undefined) queryClient.setQueryData(countKey, { count: held });
+  const { unmount } = renderDetails(undefined, OPEN_DRAWER, queryClient);
+  const controlName = new RegExp(`^${PROPERTY_LABELS.referenced_by}`, "u");
+  const control = () => screen.getByRole("button", { name: controlName });
+  const region = () => screen.queryByRole("region", { name: "Referenced by" });
+  const drawn = () => [...(region()?.querySelectorAll(":scope > ul > li > ul > li") ?? [])];
+  return {
+    count,
+    countKey,
+    drawn,
+    firstRow: () => drawn()[0]?.textContent?.match(/(Comment|Block) \S+/u)?.[0],
+    holdCount: () => {
+      heldCount = Promise.withResolvers<{ count: number }>();
+      return heldCount;
+    },
+    holdPage: (offset: number) => {
+      const hold = Promise.withResolvers<ReferencedByPage>();
+      heldPages.set(offset, hold);
+      return hold;
+    },
+    list,
+    margin: () => control().textContent,
+    page,
+    pageAt,
+    queryClient,
+    readCountAlone: () =>
+      act(() => refreshQueries(queryClient, [{ exact: true, queryKey: countKey }])),
+    readPagesAgain: () =>
+      act(async () => void queryClient.refetchQueries({ exact: true, queryKey: pagesKey })),
+    readsOut: () =>
+      queryClient.isFetching({ exact: true, queryKey: pagesKey }) +
+      queryClient.isFetching({ exact: true, queryKey: countKey }),
+    restore: () => {
+      unmount();
+      getReferences.mockRestore();
+      page.mockRestore();
+      count.mockRestore();
+      restore();
+    },
+    showMore: () => {
+      const shown = region();
+      return shown === null
+        ? null
+        : (within(shown).queryByRole("button", { name: SHOW_MORE })?.textContent ?? null);
+    },
+    toggle: async () => {
+      await user.click(await screen.findByRole("button", { name: controlName }));
+    },
+  };
+}
+
+const LATE_CITATION: GraphEdge = {
+  ...citingComment(0),
+  excerpt: { block_id: "b0", text: "Block b0 of the notes cites the issue." },
+  node: graphNode({
+    block_id: "b0",
+    document: "dispatch://CORE-3/artifact/notes-md",
+    id: "CORE-3/notes-md#b0",
+    issue_key: "CORE-3",
+    kind: "block",
+    project: "CORE",
+    ref: "dispatch://CORE-3/artifact/notes-md#b-b0",
+  }),
+};
+
+test("Referenced by's control names the count that answers before the list's first page, and Show more names the rows left once the page is drawn", async () => {
+  const details = countedReferencedBy();
+  try {
+    const first = details.holdPage(0);
+    const count = details.holdCount();
+    await details.toggle();
+    await waitFor(() => expect(details.count).toHaveBeenCalledTimes(1));
+    expect(details.margin()).toBe(referencedByControlName(undefined));
+    expect(details.showMore()).toBeNull();
+
+    await act(async () => count.resolve({ count: 45 }));
+    await waitFor(() => expect(details.margin()).toBe(referencedByControlName(45)));
+    expect(details.showMore()).toBeNull();
+    await act(async () => first.resolve(details.pageAt(0)));
+    await waitFor(() => expect(details.showMore()).toBe(showMoreName(25)));
+    expect(details.margin()).toBe(referencedByControlName(45));
+  } finally {
+    details.restore();
+  }
+});
+
+test("Referenced by's control and Show more name no number while the count read sent with the first page is out, then both name its answer", async () => {
+  const details = countedReferencedBy();
+  try {
+    const count = details.holdCount();
+    await details.toggle();
+    await waitFor(() => expect(details.drawn()).toHaveLength(20));
+    expect(details.showMore()).toBe(CONTROL_LABELS.show_more);
+    expect(details.margin()).toBe(referencedByControlName(undefined));
+
+    await act(async () => count.resolve({ count: 45 }));
+    await waitFor(() => expect(details.showMore()).toBe(showMoreName(25)));
+    expect(details.margin()).toBe(referencedByControlName(45));
+  } finally {
+    details.restore();
+  }
+});
+
+test("Referenced by's control and Show more keep their number while a refresh of the count alone is out, then name its answer, and no page is read", async () => {
+  const details = countedReferencedBy();
+  try {
+    await details.toggle();
+    await waitFor(() => expect(details.showMore()).toBe(showMoreName(25)));
+    expect(details.margin()).toBe(referencedByControlName(45));
+
+    const count = details.holdCount();
+    await details.readCountAlone();
+    await waitFor(() => expect(details.count).toHaveBeenCalledTimes(2));
+    expect(details.showMore()).toBe(showMoreName(25));
+    expect(details.margin()).toBe(referencedByControlName(45));
+    await act(async () => count.resolve({ count: 46 }));
+    await waitFor(() => expect(details.showMore()).toBe(showMoreName(26)));
+    expect(details.margin()).toBe(referencedByControlName(46));
+    expect(details.page).toHaveBeenCalledTimes(1);
+  } finally {
+    details.restore();
+  }
+});
+
+test("Referenced by's control and Show more name no count read sent before the first page's read, and name the one more count read sent after it", async () => {
+  const details = countedReferencedBy();
+  try {
+    await details.toggle();
+    await waitFor(() => expect(details.showMore()).toBe(showMoreName(25)));
+
+    const early = details.holdCount();
+    await details.readCountAlone();
+    await waitFor(() => expect(details.count).toHaveBeenCalledTimes(2));
+    details.list.rows = [LATE_CITATION, ...CITING_COMMENTS];
+    const later = details.holdCount();
+    await details.readPagesAgain();
+    await waitFor(() => expect(details.firstRow()).toBe("Block b0"));
+    expect(details.count).toHaveBeenCalledTimes(2);
+    expect(details.showMore()).toBe(CONTROL_LABELS.show_more);
+    expect(details.margin()).toBe(referencedByControlName(undefined));
+
+    await act(async () => early.resolve({ count: 45 }));
+    await waitFor(() =>
+      expect(details.queryClient.getQueryData<{ count: number }>(details.countKey)?.count).toBe(45)
+    );
+    expect(details.showMore()).toBe(CONTROL_LABELS.show_more);
+    expect(details.margin()).toBe(referencedByControlName(undefined));
+    await waitFor(() => expect(details.count).toHaveBeenCalledTimes(3));
+
+    await act(async () => later.resolve({ count: 46 }));
+    await waitFor(() => expect(details.showMore()).toBe(showMoreName(26)));
+    expect(details.margin()).toBe(referencedByControlName(46));
+    await waitFor(() => expect(details.readsOut()).toBe(0));
+    expect(details.count).toHaveBeenCalledTimes(3);
+  } finally {
+    details.restore();
+  }
+});
+
+test("Referenced by's control and Show more name a count that answers before the refreshed first page beside the rows held, and keep it as the new rows are drawn", async () => {
+  const details = countedReferencedBy();
+  try {
+    await details.toggle();
+    await waitFor(() => expect(details.showMore()).toBe(showMoreName(25)));
+
+    details.list.rows = [LATE_CITATION, ...CITING_COMMENTS];
+    const first = details.holdPage(0);
+    await details.readPagesAgain();
+    await waitFor(() => expect(details.showMore()).toBe(showMoreName(26)));
+    expect(details.margin()).toBe(referencedByControlName(46));
+    expect(details.firstRow()).toBe("Comment 1");
+
+    await act(async () => first.resolve(details.pageAt(0)));
+    await waitFor(() => expect(details.firstRow()).toBe("Block b0"));
+    expect(details.showMore()).toBe(showMoreName(26));
+    expect(details.margin()).toBe(referencedByControlName(46));
+    expect(details.count).toHaveBeenCalledTimes(2);
+  } finally {
+    details.restore();
+  }
+});
+
+test("Referenced by's control and Show more name no number after the first page's count read fails, and name the count of a later first page's read", async () => {
+  const details = countedReferencedBy();
+  try {
+    details.count.mockRejectedValueOnce(readFailure());
+    await details.toggle();
+    await waitFor(() =>
+      expect(details.queryClient.getQueryState(details.countKey)?.status).toBe("error")
+    );
+    await waitFor(() => expect(details.drawn()).toHaveLength(20));
+    expect(details.showMore()).toBe(CONTROL_LABELS.show_more);
+    expect(details.margin()).toBe(referencedByControlName(undefined));
+    await waitFor(() => expect(details.readsOut()).toBe(0));
+    expect(details.count).toHaveBeenCalledTimes(1);
+
+    await details.readPagesAgain();
+    await waitFor(() => expect(details.showMore()).toBe(showMoreName(25)));
+    expect(details.margin()).toBe(referencedByControlName(45));
+  } finally {
+    details.restore();
+  }
+});
+
+test("Referenced by's control and Show more name no number beside a refreshed first page whose count read fails, until a window focus reads the count again", async () => {
+  const details = countedReferencedBy();
+  try {
+    await details.toggle();
+    await waitFor(() => expect(details.showMore()).toBe(showMoreName(25)));
+
+    details.list.rows = [LATE_CITATION, ...CITING_COMMENTS];
+    const failing = details.holdCount();
+    await details.readPagesAgain();
+    await waitFor(() => expect(details.firstRow()).toBe("Block b0"));
+    expect(details.showMore()).toBe(CONTROL_LABELS.show_more);
+    expect(details.margin()).toBe(referencedByControlName(undefined));
+    await act(async () => failing.reject(readFailure()));
+    await waitFor(() =>
+      expect(details.queryClient.getQueryState(details.countKey)?.status).toBe("error")
+    );
+    expect(details.showMore()).toBe(CONTROL_LABELS.show_more);
+    expect(details.margin()).toBe(referencedByControlName(undefined));
+    expect(details.count).toHaveBeenCalledTimes(2);
+
+    await act(() => refocus(details.queryClient));
+    await waitFor(() => expect(details.showMore()).toBe(showMoreName(26)));
+    expect(details.margin()).toBe(referencedByControlName(46));
+    expect(details.count).toHaveBeenCalledTimes(3);
+  } finally {
+    restoreWindowFocus();
+    details.restore();
+  }
+});
+
+test("Referenced by's control names a held count beside a first page read after it only once the count read sent with that page answers", async () => {
+  const details = countedReferencedBy(30);
+  try {
+    await waitFor(() => expect(details.margin()).toBe(referencedByControlName(30)));
+    const count = details.holdCount();
+    await details.toggle();
+    await waitFor(() => expect(details.drawn()).toHaveLength(20));
+    await waitFor(() => expect(details.count).toHaveBeenCalledTimes(1));
+    expect(details.showMore()).toBe(CONTROL_LABELS.show_more);
+    expect(details.margin()).toBe(referencedByControlName(undefined));
+
+    await act(async () => count.resolve({ count: 45 }));
+    await waitFor(() => expect(details.showMore()).toBe(showMoreName(25)));
+    expect(details.margin()).toBe(referencedByControlName(45));
+    expect(details.page).toHaveBeenCalledTimes(1);
+    expect(details.count).toHaveBeenCalledTimes(1);
+  } finally {
+    details.restore();
+  }
+});
+
+test("Referenced by's control keeps the number it named while the list is closed with its pages held, and opened again the list draws them with it and reads nothing", async () => {
+  const details = countedReferencedBy();
+  try {
+    await details.toggle();
+    await waitFor(() => expect(details.showMore()).toBe(showMoreName(25)));
+    await waitFor(() => expect(details.readsOut()).toBe(0));
+
+    await details.toggle();
+    expect(screen.queryByRole("region", { name: "Referenced by" })).toBeNull();
+    expect(details.margin()).toBe(referencedByControlName(45));
+    await details.toggle();
+    expect(details.drawn()).toHaveLength(20);
+    expect(details.showMore()).toBe(showMoreName(25));
+    expect(details.margin()).toBe(referencedByControlName(45));
+    expect(details.page).toHaveBeenCalledTimes(1);
+    expect(details.count).toHaveBeenCalledTimes(1);
+  } finally {
+    details.restore();
   }
 });
 
@@ -2089,13 +2431,9 @@ test("in Details, Referenced by's Retry keeps the focus while the read it sent i
   const user = userEvent.setup();
   const { getIssue, restore } = stubIssueApi();
   getIssue.mockResolvedValue({ ...issue, referenced_by_count: 3 });
-  const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
-  const getReferences = spyOn(api, "getReferences").mockImplementation((_to, options) =>
-    options === undefined ? Promise.reject(readFailure()) : Promise.resolve(NOTHING_REFERENCES)
-  );
-  const listReads = () =>
-    getReferences.mock.calls.filter(([to, options]) => to === reference && options === undefined)
-      .length;
+  const getReferences = spyOn(api, "getReferences").mockResolvedValue(NOTHING_REFERENCES);
+  const lists = answerReferencedBy(() => Promise.reject(readFailure()));
+  const listReads = () => lists.page.mock.calls.length;
   const { unmount } = renderDetails(undefined, OPEN_DRAWER);
   const stopBlurring = emulateChromiumFocusFixup();
 
@@ -2106,7 +2444,7 @@ test("in Details, Referenced by's Retry keeps the focus while the read it sent i
     const list = await screen.findByRole("region", { name: "Referenced by" });
     const retry = await within(list).findByRole("button", { name: "Retry" });
 
-    getReferences.mockImplementationOnce(() => new Promise(() => undefined));
+    lists.page.mockImplementationOnce(() => new Promise(() => undefined));
     const reads = listReads();
     act(() => retry.focus());
     await user.keyboard("{Enter}");
@@ -2128,6 +2466,7 @@ test("in Details, Referenced by's Retry keeps the focus while the read it sent i
     stopBlurring();
     unmount();
     getReferences.mockRestore();
+    lists.restore();
     restore();
   }
 });
@@ -2189,11 +2528,14 @@ function referencedByDetails() {
   const user = userEvent.setup();
   const { getIssue, restore } = stubIssueApi();
   getIssue.mockResolvedValue({ ...issue, referenced_by_count: 3 });
-  const listKey = ["references", "to", buildDispatchReference({ key: "CORE-1", kind: "issue" })];
+  const listKey = [
+    "referenced-by",
+    buildDispatchReference({ key: "CORE-1", kind: "issue" }),
+    "details",
+  ];
   let listAnswer = (): Promise<GraphReferences> => Promise.reject(readFailure());
-  const getReferences = spyOn(api, "getReferences").mockImplementation((_to, options) =>
-    options === undefined ? listAnswer() : Promise.resolve(NOTHING_REFERENCES)
-  );
+  const getReferences = spyOn(api, "getReferences").mockResolvedValue(NOTHING_REFERENCES);
+  const lists = answerReferencedBy(() => listAnswer());
   const { queryClient, unmount } = renderDetails(undefined, OPEN_DRAWER);
   const stopBlurring = emulateChromiumFocusFixup();
   const answerList = (answer: () => Promise<GraphReferences>) => {
@@ -2218,6 +2560,7 @@ function referencedByDetails() {
       stopBlurring();
       unmount();
       getReferences.mockRestore();
+      lists.restore();
       restore();
     },
     user,
@@ -2353,9 +2696,9 @@ test("in Details, Referenced by's Retry pressed at a count of 0 hands its focus 
   const user = userEvent.setup();
   const { getIssue, restore } = stubIssueApi();
   getIssue.mockResolvedValue({ ...issue, referenced_by_count: 3 });
-  const getReferences = spyOn(api, "getReferences").mockImplementation((_to, options) =>
-    options === undefined ? Promise.reject(readFailure()) : Promise.resolve(NOTHING_REFERENCES)
-  );
+  const getReferences = spyOn(api, "getReferences").mockResolvedValue(NOTHING_REFERENCES);
+  let listAnswer = (): Promise<GraphReferences> => Promise.reject(readFailure());
+  const lists = answerReferencedBy(() => listAnswer());
   const { queryClient, unmount } = renderDetails(undefined, OPEN_DRAWER);
   const stopBlurring = emulateChromiumFocusFixup();
 
@@ -2368,7 +2711,7 @@ test("in Details, Referenced by's Retry pressed at a count of 0 hands its focus 
     drawIssue(getIssue, queryClient, { ...issue, referenced_by_count: 0 });
     await screen.findByText(referencedByControlName(0));
 
-    getReferences.mockResolvedValue(NOTHING_REFERENCES);
+    listAnswer = async () => NOTHING_REFERENCES;
     act(() => retry.focus());
     await user.keyboard("{Enter}");
     await within(list).findByText("Nothing references this yet.");
@@ -2382,6 +2725,7 @@ test("in Details, Referenced by's Retry pressed at a count of 0 hands its focus 
     stopBlurring();
     unmount();
     getReferences.mockRestore();
+    lists.restore();
     restore();
   }
 });
@@ -2389,7 +2733,7 @@ test("in Details, Referenced by's Retry pressed at a count of 0 hands its focus 
 test("outside Details, Referenced by draws its line over the list it holds, and its Retry is held while the read it sent is out", async () => {
   const user = userEvent.setup();
   const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
-  const getReferences = spyOn(api, "getReferences").mockResolvedValue(NOTHING_REFERENCES);
+  const lists = answerReferencedBy(async () => NOTHING_REFERENCES);
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     <MemoryRouter>
@@ -2401,14 +2745,14 @@ test("outside Details, Referenced by draws its line over the list it holds, and 
 
   try {
     await screen.findByText("Nothing references this yet.");
-    getReferences.mockRejectedValueOnce(readFailure());
-    await act(() => queryClient.refetchQueries({ queryKey: ["references", "to", reference] }));
+    lists.page.mockRejectedValueOnce(readFailure());
+    await act(() => queryClient.refetchQueries({ queryKey: ["referenced-by", reference] }));
     const retry = await screen.findByRole<HTMLButtonElement>("button", { name: "Retry" });
     expect(
       screen.queryByText("Nothing references this yet."),
       "outside Details, the line took away the list it is drawn over"
     ).toBeInTheDocument();
-    getReferences.mockImplementationOnce(() => new Promise(() => undefined));
+    lists.page.mockImplementationOnce(() => new Promise(() => undefined));
     await user.click(retry);
     await waitFor(() =>
       expect(
@@ -2420,7 +2764,7 @@ test("outside Details, Referenced by draws its line over the list it holds, and 
   } finally {
     view.unmount();
     queryClient.clear();
-    getReferences.mockRestore();
+    lists.restore();
   }
 });
 
@@ -2430,15 +2774,14 @@ test("closing References or Details takes an open Referenced by list, and its re
   const { getIssue, restore } = stubIssueApi();
   getIssue.mockResolvedValue({ ...issue, referenced_by_count: 3 });
   const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
-  const getReferences = spyOn(api, "getReferences").mockResolvedValue({
-    edges: [],
-    node: graphNode({ id: "CORE-1", issue_key: "CORE-1", kind: "issue", ref: reference }),
-  });
+  const getReferences = spyOn(api, "getReferences").mockResolvedValue(NOTHING_REFERENCES);
+  const lists = answerReferencedBy(async () => NOTHING_REFERENCES);
   const { queryClient, redraw, unmount } = renderDetails(undefined, OPEN_DRAWER);
   const listReaders = () =>
     (
-      queryClient.getQueryCache().find({ exact: true, queryKey: ["references", "to", reference] })
-        ?.observers ?? []
+      queryClient
+        .getQueryCache()
+        .find({ exact: true, queryKey: ["referenced-by", reference, "details"] })?.observers ?? []
     ).filter((observer) => observer.options.enabled !== false).length;
 
   try {
@@ -2476,6 +2819,7 @@ test("closing References or Details takes an open Referenced by list, and its re
   } finally {
     unmount();
     getReferences.mockRestore();
+    lists.restore();
     restore();
     window.localStorage.removeItem(userPreferenceStorageKey("alice", "issue.margin-sections"));
   }
@@ -2493,9 +2837,8 @@ test("in Details, a window focus past 30 s reads no blocker's title, Blocks, Blo
     edges: options?.kind === "blocked_by" ? [waitingEdge("CORE-12", "Wire the release")] : [],
     node: graphNode({ id: "CORE-1", issue_key: "CORE-1", kind: "issue", ref: reference }),
   }));
-  const listReads = () =>
-    getReferences.mock.calls.filter(([to, options]) => to === reference && options === undefined)
-      .length;
+  const lists = answerReferencedBy(async () => NOTHING_REFERENCES);
+  const listReads = () => lists.page.mock.calls.length + lists.count.mock.calls.length;
   const client = appClient();
   const { unmount } = renderDetails(undefined, OPEN_DRAWER, client);
 
@@ -2507,7 +2850,7 @@ test("in Details, a window focus past 30 s reads no blocker's title, Blocks, Blo
       expect(titleReads(titles, blocker)).toBe(1);
       expect(blocksReads(getReferences, reference)).toBe(1);
       expect(titleReads(titles, waiter)).toBe(1);
-      expect(listReads()).toBe(1);
+      expect(listReads()).toBe(2);
       expect(api.listProjects).toHaveBeenCalledTimes(1);
       expect(client.isFetching({ predicate: (query) => !isLiveQuery(query) })).toBe(0);
     });
@@ -2525,12 +2868,13 @@ test("in Details, a window focus past 30 s reads no blocker's title, Blocks, Blo
       titleReads(titles, waiter),
       "a window focus read the titles of the issues that wait on this one again"
     ).toBe(1);
-    expect(listReads(), "a window focus read what references the issue again").toBe(1);
+    expect(listReads(), "a window focus read what references the issue again").toBe(2);
     expect(api.listProjects, "a window focus read the projects again").toHaveBeenCalledTimes(1);
   } finally {
     unmount();
     titles.mockRestore();
     getReferences.mockRestore();
+    lists.restore();
     restore();
     restoreWindowFocus();
   }

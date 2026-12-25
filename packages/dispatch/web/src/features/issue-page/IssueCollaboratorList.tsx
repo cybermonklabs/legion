@@ -175,7 +175,7 @@ export function IssueCollaboratorList({
           )}
           {legionPages.more(
             sections.legion.reduce((count, { agents }) => count + agents.length, 0),
-            (index) => legionPages.list.current?.querySelectorAll("li")[index]
+            { entry: (index) => legionPages.list.current?.querySelectorAll("li")[index] }
           )}
         </section>
       )}

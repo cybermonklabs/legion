@@ -95,6 +95,7 @@ func init() {
 	}
 	read("/agents/{session_id}/artifacts", "/agents/$session/artifacts", `\bfrom\s+artifacts\s+where\b`)
 	read("/artifacts/{id}/versions", "/artifacts/$notes/versions", `\bfrom\s+artifact_versions\s+v\s+where\b`)
+	read("/issues/{key}/tree", "/issues/$issue/tree", `\bfrom\s+comments\s+c\s+where\s+p\.kind='issue'`)
 	read("/asks", "/asks?project=$project&include=thread&limit=10", `\bfrom\s+asks\s+a\b`)
 	asks := readRowDrives["GET /api/v2/asks"]
 	asks.volatile = []volatileMember{{"as_of", readTime}}
@@ -127,7 +128,11 @@ func init() {
 	readRowDrives["GET /api/v2/openapi"] = rowDrive{
 		target: "/api/v2/openapi", fromMemory: "the OpenAPI document is rendered from the mounted route table and held in memory",
 	}
+	referencedBy := "?to=$issueRef&surface=header&kind=mentions,child_of,attached_to&node_kind=artifact,block,issue,comment"
 	for _, both := range []struct{ pattern, target, sql string }{
+		{"/reference-rows", "/reference-rows" + referencedBy, `\)\s+as\s+c\s+\(kind,\s*from_kind,\s*from_id,\s*created_at,\s*ref_key,\s*seq,\s*artifact_ids,\s*block_ids\)`},
+		{"/reference-row-count", "/reference-row-count" + referencedBy,
+			`\bwith\s+e\s+as\s+\(.*\bfrom\s+graph_edges\s+g\b.*\bblock_scope\s+\(blocks,\s*documents\)\s+as\s+\(.*\bselect\s+count\(\*\)\s+from\s+e\s+where\b`},
 		{"/definitions/{id}", "/definitions/$definition", `\bfrom\s+definitions\s+where\s+id\b`},
 		{"/definitions/{id}/stream", "/definitions/$definition/stream", `\bfrom\s+definitions\s+where\s+id\b`},
 		{"/me/definitions", "/me/definitions", `\bfrom\s+definitions\s+where\s+person\b`},
@@ -203,5 +208,16 @@ func init() {
 		target:     "/api/v2/projects/$project/exclusion-roster",
 		fromMemory: "the drive's credential acts for a person, not for the configured read-only service, so the route refuses 403 without reading",
 		status:     http.StatusForbidden,
+	}
+	readRowDrives["GET /api/v2/projects/{key}/labels"] = rowDrive{
+		target:    "/api/v2/projects/$project/labels",
+		statement: statementOf(`\bunnest\(i\.labels\)`),
+	}
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		readRowDrives["GET "+version+"/me/push"] = rowDrive{
+			target:     version + "/me/push",
+			fromMemory: "it refuses 403 BROWSER_SIGN_IN_REQUIRED a token, as the drive's is, before it reads anything",
+			status:     http.StatusForbidden,
+		}
 	}
 }

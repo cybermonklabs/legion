@@ -182,20 +182,7 @@ func (s *server) readReferences(
 		}
 		listed, edges = read, read.edges
 	}
-	if viewerHidesRows(r.Context()) {
-		sees := projectSeen(r.Context())
-		projectStatusReference(&node, sees)
-		for i := range edges {
-			edge := &edges[i]
-			if projectStatusReference(&edge.Node, sees) && edge.Excerpt != nil {
-				source := edge.Source().Head
-				if source == "" {
-					source = listed.statusCommentTexts[edge.Node.ID]
-				}
-				s.projectStatusReferenceExcerpt(edge, source, sees)
-			}
-		}
-	}
+	s.projectStatusReferences(r.Context(), &node, edges, listed.statusCommentTexts)
 	prefixes, err := s.readGraphPrefixes(r.Context(), node, trees)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -211,6 +198,24 @@ func (s *server) readReferences(
 	answer.Node.shape(reader, footnotes, prefixes)
 	reader.resolve()
 	return answer, true
+}
+
+func (s *server) projectStatusReferences(ctx context.Context, node *model.GraphNode, edges []refs.Edge, statusCommentTexts map[string]string) {
+	if !viewerHidesRows(ctx) {
+		return
+	}
+	sees := projectSeen(ctx)
+	projectStatusReference(node, sees)
+	for i := range edges {
+		edge := &edges[i]
+		if projectStatusReference(&edge.Node, sees) && edge.Excerpt != nil {
+			source := edge.Source().Head
+			if source == "" {
+				source = statusCommentTexts[edge.Node.ID]
+			}
+			s.projectStatusReferenceExcerpt(edge, source, sees)
+		}
+	}
 }
 
 func (s *server) projectStatusReferenceExcerpt(edge *refs.Edge, source string, sees func(string) bool) {
@@ -281,7 +286,7 @@ func (s *server) readGraphFootnotes(ctx context.Context, node model.GraphNode, e
 		keys = append(keys, key)
 		texts[key] = text
 	}
-	block, ofDocument := graphDocumentBlock(node, "")
+	block, ofDocument := refs.GraphDocumentBlock(node, "")
 	if ofDocument {
 		hold(graphNodeText, drawnText{block: block, text: node.Text, ambiguous: prefixes.nodeAmbiguous, unplaced: prefixes.nodeUnplaced})
 	}
@@ -289,7 +294,7 @@ func (s *server) readGraphFootnotes(ctx context.Context, node model.GraphNode, e
 		if edge.Excerpt == nil {
 			continue
 		}
-		if cutFrom, ok := graphDocumentBlock(edge.Node, edge.Excerpt.BlockID); ok {
+		if cutFrom, ok := refs.GraphDocumentBlock(edge.Node, edge.Excerpt.BlockID); ok {
 			hold(index, drawnText{block: cutFrom, text: edge.Excerpt.Text})
 		}
 	}
@@ -322,7 +327,7 @@ type graphPrefixes struct {
 
 func (s *server) readGraphPrefixes(ctx context.Context, node model.GraphNode, trees bool) (graphPrefixes, error) {
 	var prefixes graphPrefixes
-	block, ofDocument := graphDocumentBlock(node, "")
+	block, ofDocument := refs.GraphDocumentBlock(node, "")
 	if !trees || !ofDocument {
 		return prefixes, nil
 	}
@@ -350,16 +355,6 @@ func (s *server) readGraphPrefixes(ctx context.Context, node model.GraphNode, tr
 	}
 	prefixes.pin, prefixes.pinUnplaced = fencePrefix(pin.Text), true
 	return prefixes, nil
-}
-
-func graphDocumentBlock(node model.GraphNode, blockID string) (refs.DocumentBlock, bool) {
-	switch {
-	case node.Kind == "block" && node.Parent != nil && node.Parent.Kind == "artifact":
-		return refs.DocumentBlock{ArtifactID: node.Parent.ID, BlockID: node.BlockID}, true
-	case node.Kind == "artifact" && blockID != "":
-		return refs.DocumentBlock{ArtifactID: node.ID, BlockID: blockID}, true
-	}
-	return refs.DocumentBlock{}, false
 }
 
 func (s *server) wholeReference(w http.ResponseWriter, r *http.Request, ref text.Ref, who model.Actor, human bool) (text.Ref, bool) {
@@ -1023,7 +1018,7 @@ func (s *server) inReferencesListRead(ctx context.Context, who model.Actor, quer
 			return err
 		}
 		if query.Direction == "in" {
-			if err = documentMentionExcerpts(ctx, tx, who, query, list.edges); err != nil {
+			if err = refs.SetDocumentMentionExcerpts(ctx, tx, who, query, list.edges); err != nil {
 				return err
 			}
 		}
@@ -1058,23 +1053,6 @@ func statusReferenceBlockTexts(ctx context.Context, q store.Queryer, edges []ref
 		revisions[node.ID] = node.ChangedVersion
 	}
 	return refs.ItemBlockTextsAt(ctx, q, refs.ItemComment, revisions)
-}
-
-func documentMentionExcerpts(ctx context.Context, q store.Queryer, who model.Actor, query refs.Query, edges []refs.Edge) error {
-	stored, err := refs.StoredExcerpts(ctx, q, who, query.Kind, query.ID)
-	if err != nil {
-		return err
-	}
-	for index := range edges {
-		edge := &edges[index]
-		if edge.Kind != "mentions" || edge.Node.Kind != "artifact" {
-			continue
-		}
-		if excerpt, found := stored[edge.Node.ID]; found {
-			edge.ReplaceExcerpt(&excerpt, refs.ExcerptSource{})
-		}
-	}
-	return nil
 }
 
 func (s *server) getArtifactReferences(w http.ResponseWriter, r *http.Request) {

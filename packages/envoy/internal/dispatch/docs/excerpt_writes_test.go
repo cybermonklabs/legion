@@ -491,7 +491,7 @@ func TestAVersionAndItsDrainsWriteOnlyTheMentionRowsWhoseExcerptChanges(t *testi
 		t.Fatalf("unrendered upload left the owed row at %d, want 2", owed)
 	}
 	for _, target := range []string{"CORE-201", "CORE-202", "CORE-203"} {
-		stored, err := refs.StoredExcerpts(ctx, database.Pool, model.Actor{}, "issue", target)
+		stored, err := refs.StoredExcerptsOf(ctx, database.Pool, model.Actor{}, "issue", target, []string{unrenderedDoc})
 		if err != nil {
 			t.Fatalf("read the stored excerpts of %s: %v", target, err)
 		}
@@ -646,7 +646,7 @@ func largeVersionsOnEachSide(t *testing.T, open func(t testing.TB) *store.Store,
 		t.Helper()
 		served := make(map[string]string, len(targets))
 		for _, target := range targets {
-			stored, err := refs.StoredExcerpts(ctx, s.database.Pool, model.Actor{}, "issue", target)
+			stored, err := refs.StoredExcerptsOf(ctx, s.database.Pool, model.Actor{}, "issue", target, []string{s.doc})
 			if err != nil {
 				t.Fatalf("%s: read the stored excerpts of %s: %v", s.name, target, err)
 			}
@@ -1177,7 +1177,7 @@ func checkComputedMentionInsertion(t *testing.T, part int) {
 						t.Fatalf("missing cut %v=%+v, want SQL NULL block and text", target, row)
 					}
 				}
-				gotRead, err := refs.StoredExcerpts(ctx, database.Pool, model.Actor{}, target.Kind, target.ID)
+				gotRead, err := refs.StoredExcerptsOf(ctx, database.Pool, model.Actor{}, target.Kind, target.ID, []string{candidate, twin})
 				if err != nil {
 					t.Fatal(err)
 				}

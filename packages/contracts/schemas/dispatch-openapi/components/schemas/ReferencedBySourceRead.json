@@ -1,0 +1,15 @@
+{
+  "properties": {
+    "key": {
+      "type": "string"
+    },
+    "nodes": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "key",
+    "nodes"
+  ],
+  "type": "object"
+}

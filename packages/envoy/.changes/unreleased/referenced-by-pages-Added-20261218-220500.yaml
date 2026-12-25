@@ -1,0 +1,24 @@
+kind: Added
+body: |-
+  Dispatch reads an issue's Referenced by list one page at a time. `GET /api/v2/reference-rows`
+  (and `GET /api/v1/reference-rows`) answers one page of the list as one surface of the dashboard
+  draws it: `to` names the issue (any other target is `400 INVALID_REFERENCE`), `surface` is
+  `header` (today's issue page) or `details` (the new page, which leaves out the issue's own
+  conversation), and `kind` and `node_kind`, each a required comma list, name the edge kinds and
+  citing node kinds the page draws. The rows are the edges `GET /api/v1/references?to=<the issue>`
+  answers, grouped by source, each source in the place of its newest edge, each row in that read's
+  shape, with its excerpt's tree and the same footnotes for a caller that sends
+  `Dispatch-Trees: 1`; the page is `{items, total, limit, offset}` with `total` null, `limit` 1 to
+  200 (default 20), and beside it `node`, `sources` and `more`. `GET /api/v2/reference-row-count`
+  (and `GET /api/v1/reference-row-count`) answers `{count}`, the rows the pages hold joined, in one
+  statement that reads no node. Both leave out each row whose source belongs to a project or a
+  conversation the caller may not read, or is a person, a session or a role the caller may not
+  read, or a Dispatch page of such a role or session, or is reserved for its author, a document's
+  block with its document and an item's block with its item; a page names no parent and no issue
+  the caller may not read; each reads the caller's grants in the same snapshot as its rows; and
+  both answer `404 NOT_FOUND` for an issue
+  whose project the caller may not read, as for one that does not exist. Every existing route
+  answers as before.
+time: 2026-12-18T22:05:00Z
+custom:
+    Issue: referenced-by-pages
