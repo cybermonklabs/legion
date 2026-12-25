@@ -642,7 +642,10 @@ func TestACommandReachesAnOriginThroughTheAirlocksTLSPort(t *testing.T) {
 					}
 					stdout, stderr, err := curlAlone(t, p, home)
 					seen := requireReached(t, p, "curl alone")
-					if err != nil || stdout != "reached-origin\n" || !slices.Equal(seen.kept, []string{"yes"}) || row.refused != strings.Contains(stderr, ".curlrc:") {
+					// curl wraps a long warning and starts each continuation with "curl: ",
+					// which can split the file name, so match the warning unwrapped.
+					warned := strings.Contains(strings.ReplaceAll(stderr, "\ncurl: ", ""), ".curlrc:")
+					if err != nil || stdout != "reached-origin\n" || !slices.Equal(seen.kept, []string{"yes"}) || row.refused != warned {
 						t.Errorf("curl alone: %v, stdout %q, stderr %q, header %q; want the origin's answer, the curlrc's header, and a line naming the curlrc %v", err, stdout, stderr, seen.kept, row.refused)
 					}
 				})
