@@ -90,17 +90,20 @@ export function useGrowingBox(
       return undefined;
     }
     const child = box.firstElementChild;
-    const childHeight = (): number => child?.getBoundingClientRect().height ?? 0;
     box.style.removeProperty("overflow");
     let drawn = box.getBoundingClientRect().height;
     let eased = 0;
     const ease = (): void => {
-      const height = childHeight();
-      if (height <= 0 || Math.abs(height - drawn) <= 0.5) return;
+      box.style.transition = "none";
+      box.style.removeProperty("height");
+      const height = box.getBoundingClientRect().height;
       const from = drawn;
       drawn = height;
+      if (height <= 0 || Math.abs(height - from) <= 0.5) {
+        box.style.removeProperty("transition");
+        return;
+      }
       window.clearTimeout(eased);
-      box.style.transition = "none";
       box.style.height = `${from}px`;
       box.getBoundingClientRect();
       easeTo(box, height, reduced);
