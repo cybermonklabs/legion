@@ -67,9 +67,10 @@ export interface ReadPool extends RouteRunner {
   readsModel(request: Request): boolean;
   /**
    * Why the request passed its deadline, if it waited in the queue the whole time: `warming`
-   * while a worker of its lane was starting, `unavailable` while its lane failed, else `busy`.
-   * Undefined when a worker ran it, so the caller decides (the read itself was slow). A request
-   * of a failing lane answers 503 `unavailable` at once instead of waiting.
+   * while a worker of its lane was starting that could take it once loaded, `unavailable` while
+   * its lane failed, else `busy`. Undefined when a worker ran it, so the caller decides (the read
+   * itself was slow). A request of a failing lane answers 503 `unavailable` at once instead of
+   * waiting.
    */
   overdue(request: Request): OverdueReason | undefined;
   close(): Promise<void>;
@@ -162,10 +163,13 @@ export async function startReadPool({
   }
 
   // Why a request of `lane` that is still in the queue at its deadline did not run: `warming`
-  // only while a worker of its lane starts, `unavailable` while the lane fails, else `busy`.
+  // only while a worker of its lane starts that could take it once loaded (a model-lane worker
+  // adds room only while fewer than `size` are loaded, as at most `size` reads run at once; a
+  // store-lane worker always adds room), `unavailable` while the lane fails, else `busy`.
   function queueReason(lane: ReadLane): OverdueReason {
     if (failing(lane)) return "unavailable";
-    return starting(lane) ? "warming" : "busy";
+    const addsRoom = lane === "store" || loadedIn(lane) < size;
+    return starting(lane) && addsRoom ? "warming" : "busy";
   }
 
   function launch(lane: ReadLane) {

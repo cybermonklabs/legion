@@ -820,41 +820,92 @@ processRow(
   }
 );
 
+/** A spawn wrapper that counts the `ready` messages the pool gets from each lane's workers. */
+function readyCounter() {
+  const ready = { model: 0, store: 0 };
+  const count =
+    (receive: (message: unknown) => void, lane: "model" | "store") => (message: unknown) => {
+      receive(message);
+      if ((message as { type?: string }).type === "ready") ready[lane]++;
+    };
+  return { ready, count };
+}
+
 processRow(
   "a read that waits behind busy workers while a worker waits to restart answers busy, not warming",
   async () => {
     const directory = temp();
+    const fail = join(directory, "fail");
     const loaded = fixtureReader({ directory });
-    const errors = spyOn(console, "error").mockImplementation(() => undefined);
-    // Size 2: the model lane has three workers; the third stops at start, so for the next second
-    // it waits to restart and no model-lane worker is starting.
+    const { ready, count } = readyCounter();
+    // Size 2: the model lane has three workers, at most two busy. The third stops before it
+    // loads once `fail` exists, after the other two have loaded; for the next second it waits to
+    // restart, so no model-lane worker is starting.
     let modelStarts = 0;
     const pool = await startReadPool({
       size: 2,
       spawn(receive, lane) {
-        if (lane === "model" && ++modelStarts === 3) return exitAtStart();
-        return loaded(receive, lane);
+        if (lane === "model" && ++modelStarts === 3) return exitWhen(fail);
+        return loaded(count(receive, lane), lane);
+      },
+    });
+    const handle = (deadlineMs: number, path: string) =>
+      createHandler(pool, { deadlineMs, overdue: (request) => pool.overdue(request) })(
+        new Request(`http://localhost${path}`, { headers })
+      );
+    // The reads are sent while the pool logs the failed start, so the restart (after 1 s) comes
+    // after the waiting read's 300 ms deadline, whatever the machine's load.
+    let reads: { slow: Promise<Response>[]; waiting: Promise<Response> } | undefined;
+    const errors = spyOn(console, "error").mockImplementation((message) => {
+      if (message !== stopsBeforeLoading || reads !== undefined) return;
+      // Two slow reads hold the busy limit; the third waits in the queue past its deadline.
+      const slow = [handle(10_000, "/api/fixture/slow"), handle(10_000, "/api/fixture/slow")];
+      reads = { slow, waiting: handle(300, "/api/fixture/fast") };
+    });
+    try {
+      await until("both loaded model-lane workers to be ready", () => ready.model === 2);
+      await Bun.write(fail, "");
+      const sent = await until("the third model-lane start to fail", () => reads);
+      const waiting = await sent.waiting;
+      expect([waiting.status, (await waiting.json()).error.code]).toEqual([503, "busy"]);
+      expect((await Promise.all(sent.slow)).map(({ status }) => status)).toEqual([200, 200]);
+    } finally {
+      errors.mockRestore();
+      await pool.close();
+    }
+  }
+);
+
+processRow(
+  "a read that waits behind busy workers while only the spare starts answers busy, not warming",
+  async () => {
+    const directory = temp();
+    const release = join(directory, "release");
+    const loaded = fixtureReader({ directory });
+    const gated = fixtureReader({ directory, gate: release });
+    const { ready, count } = readyCounter();
+    // Size 2: three model-lane workers, at most two busy. The third waits for `release`: it is
+    // starting, but once two loaded workers hold the busy limit it could not take a read.
+    let modelStarts = 0;
+    const pool = await startReadPool({
+      size: 2,
+      spawn(receive, lane) {
+        const reader = lane === "model" && ++modelStarts === 3 ? gated : loaded;
+        return reader(count(receive, lane), lane);
       },
     });
     try {
-      await until(
-        "two model-lane workers to load and the third to stop",
-        () =>
-          (errors.mock.calls as unknown[][]).some(([message]) => message === stopsBeforeLoading) &&
-          "readWorkers" in pool.health() &&
-          (pool.health() as { readWorkers: { loaded: number } }).readWorkers.loaded === 3
-      );
+      await until("two model-lane workers to be ready", () => ready.model === 2);
       const handle = (deadlineMs: number, path: string) =>
         createHandler(pool, { deadlineMs, overdue: (request) => pool.overdue(request) })(
           new Request(`http://localhost${path}`, { headers })
         );
-      // Two slow reads hold the busy limit; the third waits in the queue past its deadline.
       const slow = [handle(10_000, "/api/fixture/slow"), handle(10_000, "/api/fixture/slow")];
       const waiting = await handle(300, "/api/fixture/fast");
       expect([waiting.status, (await waiting.json()).error.code]).toEqual([503, "busy"]);
       expect((await Promise.all(slow)).map(({ status }) => status)).toEqual([200, 200]);
     } finally {
-      errors.mockRestore();
+      await Bun.write(release, "");
       await pool.close();
     }
   }
@@ -866,14 +917,15 @@ processRow(
     const directory = temp();
     const fail = join(directory, "fail");
     const loaded = fixtureReader({ directory });
+    const { ready, count } = readyCounter();
     // Size 3: the store lane has two workers; the first loads, the second stops before it loads
-    // once `fail` exists, so the failed start comes after the first worker's load.
+    // once `fail` exists, which the test writes after the pool has the first one's ready.
     let storeStarts = 0;
     const pool = await startReadPool({
       size: 3,
       spawn(receive, lane) {
         if (lane === "store" && ++storeStarts === 2) return exitWhen(fail);
-        return loaded(receive, lane);
+        return loaded(count(receive, lane), lane);
       },
     });
     const handle = createHandler(pool, { overdue: (request) => pool.overdue(request) });
@@ -885,9 +937,7 @@ processRow(
         read = handle(new Request("http://localhost/api/fixture/store?id=a&ms=10", { headers }));
     });
     try {
-      await until("the first store-lane worker to load", () =>
-        readdirSync(directory).some((name) => name.startsWith("lane-store-"))
-      );
+      await until("the first store-lane worker to be ready", () => ready.store === 1);
       await Bun.write(fail, "");
       const sent = await until("the second store-lane start to fail", () => read);
       expect((await sent).status).toBe(200);
@@ -897,6 +947,46 @@ processRow(
     }
   }
 );
+
+processRow("a lane fails by its own workers, whatever the other lane is starting", async () => {
+  const directory = temp();
+  const [fail, release] = [join(directory, "fail"), join(directory, "release")];
+  const loaded = fixtureReader({ directory });
+  const gated = fixtureReader({ directory, gate: release });
+  const errors = spyOn(console, "error").mockImplementation(() => undefined);
+  // Size 1: two model-lane workers, the first loads and the second waits for `release`, so the
+  // model lane is starting. The store lane's worker stops before it loads once `fail` exists.
+  let modelStarts = 0;
+  const store: Bun.Subprocess[] = [];
+  const pool = await startReadPool({
+    size: 1,
+    spawn(receive, lane) {
+      if (lane === "store") {
+        const reader = exitWhen(fail);
+        store.push(reader);
+        return reader;
+      }
+      return (++modelStarts === 1 ? loaded : gated)(receive, lane);
+    },
+  });
+  try {
+    const [first] = store;
+    if (!first) throw new Error("No store-lane worker started.");
+    await Bun.write(fail, "");
+    // The pool handles the exit before this wait ends, as it subscribed to it first; its
+    // restart then waits a second, so the store lane has no starting worker.
+    await settled("the store-lane worker to stop", first.exited);
+    expect(pool.health()).toMatchObject({ state: "unavailable" });
+    const read = await createHandler(pool, { deadlineMs: 60_000 })(
+      new Request("http://localhost/api/fixture/store?id=a&ms=10", { headers })
+    );
+    expect([read.status, (await read.json()).error.code]).toEqual([503, "unavailable"]);
+  } finally {
+    await Bun.write(release, "");
+    errors.mockRestore();
+    await pool.close();
+  }
+});
 
 processRow(
   "a store read waiting for a store-lane worker answers unavailable when that worker's start fails, not at its deadline",

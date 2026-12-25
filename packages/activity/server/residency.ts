@@ -198,8 +198,8 @@ export function residencyWatch(options: {
     state,
     /**
      * Why a read of the read model passed its deadline: `unavailable` while the memory cannot
-     * keep the file, `warming` while a re-read runs or this deadline started one, and `busy`
-     * when the file is resident.
+     * keep the file, `warming` while a re-read runs or this deadline started one, else `busy`
+     * (the file is resident, or a failed re-read's back-off holds the next one).
      */
     overdue(): OverdueReason {
       check(true);
