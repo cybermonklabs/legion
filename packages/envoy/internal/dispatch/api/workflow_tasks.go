@@ -21,7 +21,8 @@ import (
 
 type issueWorkflowSnapshot struct {
 	*workflowstore.TaskWorkflow
-	Plan *model.PlanRecord `json:"plan"`
+	Plan   *model.PlanRecord            `json:"plan"`
+	People workflowstore.WorkflowPeople `json:"people"`
 }
 
 func (s *server) getIssueWorkflow(w http.ResponseWriter, r *http.Request) {
@@ -29,7 +30,11 @@ func (s *server) getIssueWorkflow(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, key) {
 		return
 	}
-	answer, err := s.readIssueWorkflow(r.Context(), key)
+	caller, ok := s.actingReader(w, r)
+	if !ok {
+		return
+	}
+	answer, err := s.readIssueWorkflowFor(r.Context(), key, &caller)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -38,6 +43,10 @@ func (s *server) getIssueWorkflow(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) readIssueWorkflow(ctx context.Context, key string) (answer issueWorkflowSnapshot, err error) {
+	return s.readIssueWorkflowFor(ctx, key, nil)
+}
+
+func (s *server) readIssueWorkflowFor(ctx context.Context, key string, caller *model.Actor) (answer issueWorkflowSnapshot, err error) {
 	pool, err := s.readyPool()
 	if err != nil {
 		return answer, err
@@ -51,6 +60,10 @@ func (s *server) readIssueWorkflow(ctx context.Context, key string) (answer issu
 		if workflow.Plan != nil {
 			plan := planRecord(*workflow.Plan)
 			answer.Plan = &plan
+		}
+		if caller != nil {
+			answer.People, err = readWorkflowPeopleFor(ctx, tx, key, *caller)
+			return err
 		}
 		return nil
 	})

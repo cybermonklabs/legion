@@ -1,0 +1,147 @@
+package workflowstore
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+// WorkflowWaitDeclaration names the exact revision of the issue ask that the architect read.
+type WorkflowWaitDeclaration struct {
+	AskID       string     `json:"ask_id" required:"true" format:"uuid"`
+	AskRevision int        `json:"ask_revision" required:"true" minimum:"1"`
+	Deadline    *time.Time `json:"deadline,omitempty"`
+}
+
+// WorkflowWait keeps the original declaration, its matching decision and its exact receipt.
+type WorkflowWait struct {
+	WorkflowWaitDeclaration
+	ID                  string                `json:"id"`
+	Link                string                `json:"link"`
+	Current             bool                  `json:"current"`
+	Declared            *WorkflowPeopleSource `json:"declared"`
+	Answered            *WorkflowPeopleSource `json:"answered"`
+	Answer              *model.AskAnswer      `json:"answer"`
+	Resolution          *model.AskResolution  `json:"resolution"`
+	Acknowledged        *WorkflowPeopleSource `json:"acknowledged"`
+	AcknowledgedEventID *int64                `json:"acknowledged_event_id,omitempty"`
+	Disposition         string                `json:"disposition,omitempty" enum:"received,superseded"`
+}
+
+const workflowWaitsSQL = `
+	with declarations as (
+		select w.*, lead(w.declaration_event) over (partition by w.ask_id order by w.declaration_event) as next_declaration
+		from workflow_people_waits w where w.issue_key = $1
+	)
+	select w.id::text, w.ask_id::text, w.ask_revision, w.deadline,
+	       origin.id is not null and w.next_declaration is null and later_revision.seq is null,
+	       origin.id, origin.seq, origin.created_at, origin.actor,
+	       decision.id, decision.seq, decision.created_at, decision.actor,
+	       decision.payload->'answer', decision.payload->'resolution',
+	       w.acknowledged_event, ack.id, ack.seq, ack.created_at, ack.actor, coalesce(ack.payload->>'disposition', '')
+	from declarations w
+	left join events origin on origin.id = w.declaration_event and origin.issue_key = $1
+	left join events ack on ack.id = w.acknowledged_event and ack.issue_key = $1
+	left join lateral (
+		select e.seq from events e where e.issue_key = $1 and e.payload->>'id' = w.ask_id::text
+		  and e.type in ` + workflowAskRevisions + ` and e.created_at is not null and e.seq > w.ask_revision
+		order by e.id limit 1
+	) later_revision on true
+	left join lateral (
+		select e.id, e.seq, e.created_at, e.actor, e.payload from events e
+		where e.issue_key = $1 and e.payload->>'id' = w.ask_id::text and e.created_at is not null
+		  and e.type in ('ask.answered', 'ask.resolved') and e.actor->>'kind' = 'user'
+		  and ((e.type = 'ask.answered' and e.actor->>'id' = e.payload->'answer'->>'user')
+		    or (e.type = 'ask.resolved' and e.payload->'resolution'->>'kind' = 'declined'))
+		  and e.seq > w.ask_revision and (later_revision.seq is null or e.seq < later_revision.seq)
+		  and (w.next_declaration is null or e.id < w.next_declaration)
+		  and (w.deadline is null or e.created_at <= w.deadline)
+		order by e.id limit 1
+	) decision on true
+	where ($2::uuid is null or w.id = $2)
+	order by w.declaration_event`
+
+func workflowWaitsOf(ctx context.Context, q store.Queryer, issue string, id *string) ([]WorkflowWait, error) {
+	rows, err := q.Query(ctx, workflowWaitsSQL, issue, id)
+	if err != nil {
+		return nil, fmt.Errorf("read declared waits of %s: %w", issue, err)
+	}
+	defer rows.Close()
+	waits := []WorkflowWait{}
+	for rows.Next() {
+		var wait WorkflowWait
+		var answer json.RawMessage
+		var originID, answerID, ackID *int64
+		var originSeq, answerSeq, ackSeq *int
+		var originAt, answerAt, ackAt *time.Time
+		var origin, responder, acknowledger *model.Actor
+		if err := rows.Scan(&wait.ID, &wait.AskID, &wait.AskRevision, &wait.Deadline, &wait.Current,
+			&originID, &originSeq, &originAt, &origin, &answerID, &answerSeq, &answerAt, &responder,
+			&answer, &wait.Resolution, &wait.AcknowledgedEventID, &ackID, &ackSeq, &ackAt, &acknowledger, &wait.Disposition); err != nil {
+			return nil, fmt.Errorf("read a declared wait of %s: %w", issue, err)
+		}
+		wait.Link = workflowAskLink(issue, wait.AskID)
+		wait.Declared = workflowSource(originID, originSeq, originAt, origin)
+		wait.Answered = workflowSource(answerID, answerSeq, answerAt, responder)
+		wait.Acknowledged = workflowSource(ackID, ackSeq, ackAt, acknowledger)
+		if wait.Answer, err = workflowAnswerFromEvent(answer); err != nil {
+			return nil, fmt.Errorf("read the answer of wait %s: %w", wait.ID, err)
+		}
+		if wait.Resolution != nil {
+			wait.Resolution.Actor = workflowPublicActor(wait.Resolution.Actor)
+		}
+		waits = append(waits, wait)
+	}
+	return waits, rows.Err()
+}
+
+// ReadWorkflowWait returns a declared wait of this issue or pgx.ErrNoRows.
+func ReadWorkflowWait(ctx context.Context, q store.Queryer, issue, id string) (WorkflowWait, error) {
+	waits, err := workflowWaitsOf(ctx, q, issue, &id)
+	if err != nil {
+		return WorkflowWait{}, err
+	}
+	if len(waits) == 0 {
+		return WorkflowWait{}, pgx.ErrNoRows
+	}
+	return waits[0], nil
+}
+
+// ReadWorkflowAsk returns a question of this issue or pgx.ErrNoRows.
+func ReadWorkflowAsk(ctx context.Context, q store.Queryer, issue, id string) (WorkflowAsk, error) {
+	asks, err := workflowAsksOf(ctx, q, issue, &id)
+	if err != nil {
+		return WorkflowAsk{}, err
+	}
+	if len(asks) == 0 {
+		return WorkflowAsk{}, pgx.ErrNoRows
+	}
+	return asks[0], nil
+}
+
+// InsertWorkflowWait binds one issue's declared wait to the actual declaration event.
+// The caller holds the issue's owner lock.
+func InsertWorkflowWait(ctx context.Context, tx pgx.Tx, issue, id string, in WorkflowWaitDeclaration, event int64) (bool, error) {
+	tag, err := tx.Exec(ctx, `
+		insert into workflow_people_waits (issue_key, id, ask_id, ask_revision, deadline, declaration_event)
+		values ($1, $2, $3, $4, $5, $6)
+		on conflict (issue_key, ask_id, ask_revision) do nothing
+	`, issue, id, in.AskID, in.AskRevision, in.Deadline, event)
+	return tag.RowsAffected() != 0, err
+}
+
+// AcknowledgeWorkflowWait records the receipt of this wait's checked answer.
+// The caller holds the issue's owner lock.
+func AcknowledgeWorkflowWait(ctx context.Context, tx pgx.Tx, issue, id string, event int64) error {
+	_, err := tx.Exec(ctx, `
+		update workflow_people_waits set acknowledged_event = $3
+		where issue_key = $1 and id = $2 and acknowledged_event is null
+	`, issue, id, event)
+	return err
+}

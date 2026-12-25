@@ -35,6 +35,10 @@ var (
 	RunReportCallerWrong     = Condition{"caller is not the issue daemon or the launch's worker as required"}
 	RunReportAbsent          = Condition{"run, launch binding, or report receipt missing"}
 	RunReportDoesNotStand    = Condition{"launch is stale or the receipt state does not permit this write"}
+	WorkflowWaitAbsent       = Condition{"this issue does not hold the wait"}
+	WorkflowWaitCallerWrong  = Condition{"caller is not the issue's current proven architect"}
+	WorkflowWaitChanged      = Condition{"request does not match the recorded wait or its answer"}
+	WorkflowWaitNotOnPerson  = Condition{"declared ask is not with a person and holds no matching person answer"}
 	BroadcastMissing         = Condition{"broadcast missing"}
 	PriorityMissing          = Condition{"priority missing"}
 	ResultMissing            = Condition{"result missing"}
