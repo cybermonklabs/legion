@@ -8,13 +8,17 @@ go=$(readlink -f "$4")
 proxy=$(readlink -f "$5")
 output=$PWD/$6
 files=$7
-shift 7
+go_cache=$8
+shift 8
 
 work=$(mktemp -d "$PWD/served-parsers.XXXXXX")
 trap 'chmod -R u+w -- "$work" 2>/dev/null; rm -rf -- "$work"' EXIT
 ws=$work/ws
 mkdir -p "$ws" "$work/home" "$work/tmp" "$work/bin" "$work/sources" "$output"
 tar -c -h -T "$files" -f - | tar -x -C "$ws" -f -
+mkdir -p "$work/go-build"
+cp -aL --reflink=auto -- "$go_cache/." "$work/go-build/"
+chmod -R u+w -- "$work/go-build"
 
 bash "$publisher" publish "$install" "$ws"
 
