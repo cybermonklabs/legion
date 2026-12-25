@@ -33,6 +33,7 @@ The approve-only token is sent POST `/api/v1/asks/{id}/answer` and each state of
 Any state but `answered` answers it 403 APPROVE_ONLY_TOKEN, whatever its id names.
 Every caller is sent SRV's rows and both conversations' rows; the restricted member's tokens are sent PUB's rows too; the restricted member's tokens, the token held to SRV and the delegation are sent the thread between two people; and each caller is sent the message whose parties are absent where the head's rule refuses it.
 The two tokens held to a project and the delegation send each pair a second time with a body the route's decoder refuses.
+The two v1 ask-resolution kinds share one decoder-refused payload, which runs with `resolved`, not again with `retracted`.
 Each pair must answer one status, code and body, with the request's own id written `{id}` in the body.
 The id that no row holds must get its version's missing-row answer: 404 NOT_FOUND on `/api/v1`, 404 RESULT_NOT_FOUND for a result there, and the route's own 404 on `/api/v2`; a token held to a project gets 403 PROJECT_SCOPE, and the delegation 403 DELEGATION_ONLY_TOKEN.
 On `/api/v1` the answer with the route's own body must also be the base's answer to the same request.
@@ -58,7 +59,10 @@ The read check must admit the actual credential.
 Both builds must give the same status, refusal code and v1 refusal body.
 An equal `500 INTERNAL` proves only that the response is preserved, not that the mutation succeeded.
 
-Each of `hidden-rows`, `admitted-rows`, `readable-rows`, `delegated-resolutions`, `restricted-retractions` and `conversation-retractions` lists its cases before it sends a request, and fails when a listed case was not compared, was compared twice, or was not listed.
+Each of `hidden-rows`, `admitted-rows` and `readable-rows` checks its complete comparison plan against the required cases before sending a request.
+Its leaf subtests are named by caller, body form and row relationship, so Go's `-run` can select missing comparisons without repeating the other rows.
+An empty selection fails, and each selected case must produce exactly one terminal observation.
+The `delegated-resolutions`, `restricted-retractions` and `conversation-retractions` subtests also list their cases before sending requests and require one terminal observation for each.
 Each compared case prints one `unreadable-native-terminal` line with the case's name and both answers.
 A setting the test reads that is missing fails it, never skips it.
 

@@ -685,15 +685,41 @@ func unreadableLiveTerminal(t *testing.T, observed map[unreadableCaseID]int, id 
 	observed[id]++
 }
 
-func proveUnreadableRows(t *testing.T, head, base *unreadableLiveServer, route unreadableLiveRoute) {
-	required := unreadableLiveRequired(t, "hidden-rows", route, head.peopleRefused, head.partylessRefused)
+type unreadableLiveComparison struct {
+	id      unreadableCaseID
+	compare func(*testing.T) (unreadableLiveAnswer, unreadableLiveAnswer)
+}
+
+func runUnreadableLiveComparisons(t *testing.T, required []unreadableCaseID, comparisons []unreadableLiveComparison) {
+	t.Helper()
+	offered := make(map[unreadableCaseID]int, len(comparisons))
+	for _, comparison := range comparisons {
+		offered[comparison.id]++
+	}
+	if err := unreadableCasesComplete(required, offered); err != nil {
+		t.Fatal(err)
+	}
+	var selected []unreadableCaseID
 	observed := map[unreadableCaseID]int{}
 	t.Cleanup(func() {
-		if err := unreadableCasesComplete(required, observed); err != nil {
+		if err := unreadableCasesComplete(selected, observed); err != nil {
 			t.Error(err)
 		}
-		t.Logf("hidden-rows: %d required cases, %d terminal identities", len(required), len(observed))
+		t.Logf("%d required cases, %d selected cases, %d terminal identities", len(required), len(selected), len(observed))
 	})
+	for _, comparison := range comparisons {
+		id := comparison.id
+		t.Run(id.caller+"/"+id.bodyForm+"/"+id.relationship, func(t *testing.T) {
+			selected = append(selected, id)
+			first, second := comparison.compare(t)
+			unreadableLiveTerminal(t, observed, id, first, second)
+		})
+	}
+}
+
+func proveUnreadableRows(t *testing.T, head, base *unreadableLiveServer, route unreadableLiveRoute) {
+	required := unreadableLiveRequired(t, "hidden-rows", route, head.peopleRefused, head.partylessRefused)
+	var comparisons []unreadableLiveComparison
 	for i, caller := range head.callers {
 		if !caller.sends(route) {
 			continue
@@ -704,57 +730,73 @@ func proveUnreadableRows(t *testing.T, head, base *unreadableLiveServer, route u
 			bodies = append(bodies, struct{ what, body, form string }{" with a body the decoder refuses", route.refused, "decoder-refused"})
 		}
 		for j, sent := range bodies {
-			missing := head.send(t, caller, route, unreadableLiveMissing, sent.body)
-			t.Logf("%s%s, an id no row holds: %s", caller.name, sent.what, missing)
-			if missing.status != status || missing.code != code {
-				t.Errorf("%s on %s as the %s%s: an id no row holds answered %s, want %d %s",
-					route.label, route.version(), caller.name, sent.what, missing, status, code)
-			}
-			if caller.approveOnly && !route.answer && route.version() == "/api/v2" &&
-				head.readCheck(t, caller, route.kind, unreadableLiveMissing) {
-				t.Errorf("%s as the %s: the head's read check admits the missing id", route.label, caller.name)
+			var missing unreadableLiveAnswer
+			sentMissing := false
+			readMissing := func(t *testing.T) unreadableLiveAnswer {
+				t.Helper()
+				if !sentMissing {
+					missing = head.send(t, caller, route, unreadableLiveMissing, sent.body)
+					sentMissing = true
+					t.Logf("%s%s, an id no row holds: %s", caller.name, sent.what, missing)
+					if missing.status != status || missing.code != code {
+						t.Errorf("%s on %s as the %s%s: an id no row holds answered %s, want %d %s",
+							route.label, route.version(), caller.name, sent.what, missing, status, code)
+					}
+					if caller.approveOnly && !route.answer && route.version() == "/api/v2" &&
+						head.readCheck(t, caller, route.kind, unreadableLiveMissing) {
+						t.Errorf("%s as the %s: the head's read check admits the missing id", route.label, caller.name)
+					}
+				}
+				return missing
 			}
 			if j == 0 && route.version() == "/api/v1" {
-				before := base.send(t, base.callers[i], route, unreadableLiveMissing, sent.body)
-				if before != missing {
-					t.Errorf("%s on %s as the %s: an id no row holds answered %s at the head and %s at the base, want the base's",
-						route.label, route.version(), caller.name, missing, before)
-				}
-				unreadableLiveTerminal(t, observed, unreadableLiveCase(t, route, caller.name, "missing-row", sent.form, "missing/head-base"), missing, before)
+				comparisons = append(comparisons, unreadableLiveComparison{
+					id: unreadableLiveCase(t, route, caller.name, "missing-row", sent.form, "missing/head-base"),
+					compare: func(t *testing.T) (unreadableLiveAnswer, unreadableLiveAnswer) {
+						missing := readMissing(t)
+						before := base.send(t, base.callers[i], route, unreadableLiveMissing, sent.body)
+						if before != missing {
+							t.Errorf("%s on %s as the %s: an id no row holds answered %s at the head and %s at the base, want the base's",
+								route.label, route.version(), caller.name, missing, before)
+						}
+						return missing, before
+					},
+				})
 			}
 			for _, row := range head.hiddenFor(caller, route.kind) {
-				hidden := head.send(t, caller, route, row.id, sent.body)
-				t.Logf("%s%s, %s: %s", caller.name, sent.what, row.name, hidden)
-				if caller.approveOnly && !route.answer && route.version() == "/api/v2" &&
-					head.readCheck(t, caller, route.kind, row.id) {
-					t.Errorf("%s as the %s: the head's read check admits %s", route.label, caller.name, row.name)
-				}
-				if hidden != missing {
-					t.Errorf("%s on %s as the %s%s: %s answered %s, and an id no row holds %s, want the same status, code and body%s",
-						route.label, route.version(), caller.name, sent.what, row.name, hidden, missing, row.leaks(hidden))
-				}
 				comparison := "hidden/missing"
 				if caller.gated() &&
 					((row.relationship == "two-person-nonparty" && !head.peopleRefused[caller.name]) ||
 						(row.relationship == "parties-absent" && !head.partylessRefused[caller.name])) {
 					comparison = "gate-refused/missing"
 				}
-				unreadableLiveTerminal(t, observed, unreadableLiveCase(t, route, caller.name, row.relationship, sent.form, comparison), hidden, missing)
+				comparisons = append(comparisons, unreadableLiveComparison{
+					id: unreadableLiveCase(t, route, caller.name, row.relationship, sent.form, comparison),
+					compare: func(t *testing.T) (unreadableLiveAnswer, unreadableLiveAnswer) {
+						missing := readMissing(t)
+						hidden := head.send(t, caller, route, row.id, sent.body)
+						t.Logf("%s%s, %s: %s", caller.name, sent.what, row.name, hidden)
+						if caller.approveOnly && !route.answer && route.version() == "/api/v2" &&
+							head.readCheck(t, caller, route.kind, row.id) {
+							t.Errorf("%s as the %s: the head's read check admits %s", route.label, caller.name, row.name)
+						}
+						if hidden != missing {
+							t.Errorf("%s on %s as the %s%s: %s answered %s, and an id no row holds %s, want the same status, code and body%s",
+								route.label, route.version(), caller.name, sent.what, row.name, hidden, missing, row.leaks(hidden))
+						}
+						return hidden, missing
+					},
+				})
 			}
 		}
 	}
+	runUnreadableLiveComparisons(t, required, comparisons)
 }
 
 func proveAdmittedRows(t *testing.T, servers [2]*unreadableLiveServer, route unreadableLiveRoute) {
 	head, base := servers[0], servers[1]
 	required := unreadableLiveRequired(t, "admitted-rows", route, head.peopleRefused, head.partylessRefused)
-	observed := map[unreadableCaseID]int{}
-	t.Cleanup(func() {
-		if err := unreadableCasesComplete(required, observed); err != nil {
-			t.Error(err)
-		}
-		t.Logf("admitted-rows: %d required cases, %d terminal identities", len(required), len(observed))
-	})
+	var comparisons []unreadableLiveComparison
 	for i, caller := range head.callers {
 		if !caller.sends(route) {
 			continue
@@ -763,58 +805,71 @@ func proveAdmittedRows(t *testing.T, servers [2]*unreadableLiveServer, route unr
 			if !head.admits(caller, which) {
 				continue
 			}
-			body := route.bodyFor(caller)
-			after := head.send(t, caller, route, row.id, body)
-			before := base.send(t, base.callers[i], route, base.noParty[which].id, body)
-			requireBaseAnswer(t, route, caller, row.name, after, before)
-			if caller.gated() {
-				status, code := unreadableLiveWant(route, caller)
-				if after.status != status || after.code != code || before.status != status || before.code != code {
-					t.Errorf("%s as the %s, %s: read admission does not admit the write; head %s and base %s, want the credential gate's %d %s",
-						route.label, caller.name, row.name, after, before, status, code)
-				}
-			}
-			unreadableLiveTerminal(t, observed, unreadableLiveCase(t, route, caller.name, row.relationship, "valid", "admitted/head-base"), after, before)
+			comparisons = append(comparisons, unreadableLiveComparison{
+				id: unreadableLiveCase(t, route, caller.name, row.relationship, "valid", "admitted/head-base"),
+				compare: func(t *testing.T) (unreadableLiveAnswer, unreadableLiveAnswer) {
+					body := route.bodyFor(caller)
+					after := head.send(t, caller, route, row.id, body)
+					before := base.send(t, base.callers[i], route, base.noParty[which].id, body)
+					requireBaseAnswer(t, route, caller, row.name, after, before)
+					if caller.gated() {
+						status, code := unreadableLiveWant(route, caller)
+						if after.status != status || after.code != code || before.status != status || before.code != code {
+							t.Errorf("%s as the %s, %s: read admission does not admit the write; head %s and base %s, want the credential gate's %d %s",
+								route.label, caller.name, row.name, after, before, status, code)
+						}
+					}
+					return after, before
+				},
+			})
 		}
 	}
+	runUnreadableLiveComparisons(t, required, comparisons)
 }
 
 func proveReadableRows(t *testing.T, servers [2]*unreadableLiveServer, route unreadableLiveRoute) {
 	head, base := servers[0], servers[1]
 	required := unreadableLiveRequired(t, "readable-rows", route, head.peopleRefused, head.partylessRefused)
-	observed := map[unreadableCaseID]int{}
-	t.Cleanup(func() {
-		if err := unreadableCasesComplete(required, observed); err != nil {
-			t.Error(err)
-		}
-		t.Logf("readable-rows: %d required cases, %d terminal identities", len(required), len(observed))
-	})
+	var comparisons []unreadableLiveComparison
 	for i, caller := range head.callers {
-		if !caller.sends(route) {
+		if !caller.sends(route) || !caller.reads {
 			continue
 		}
-		id := head.fresh(t, route.kind)
-		admitted := head.readCheck(t, caller, route.kind, id)
-		t.Logf("%s, a row the head's read check is asked about: admitted %t", caller.name, admitted)
-		if admitted != caller.reads {
-			t.Errorf("%s on %s: the head's read check admits the %s to a %s of the readable rows: %t, and the test sends it a readable-row pair: %t",
-				route.label, route.version(), caller.name, route.kind, admitted, caller.reads)
+		comparisons = append(comparisons, unreadableLiveComparison{
+			id: unreadableLiveCase(t, route, caller.name, "supported-public-readable", "valid", "readable/head-base"),
+			compare: func(t *testing.T) (unreadableLiveAnswer, unreadableLiveAnswer) {
+				id := head.fresh(t, route.kind)
+				admitted := head.readCheck(t, caller, route.kind, id)
+				t.Logf("%s, a row the head's read check is asked about: admitted %t", caller.name, admitted)
+				if !admitted {
+					t.Errorf("%s on %s: the head's read check refuses the %s a readable %s",
+						route.label, route.version(), caller.name, route.kind)
+				}
+				body := route.bodyFor(caller)
+				after := head.send(t, caller, route, id, body)
+				before := base.send(t, base.callers[i], route, base.fresh(t, route.kind), body)
+				requireBaseAnswer(t, route, caller, "a row the caller reads", after, before)
+				if caller.approveOnly && !route.answer && route.version() == "/api/v2" {
+					status, code := unreadableLiveWant(route, caller)
+					if after.status != status || after.code != code || before.status != status || before.code != code {
+						t.Errorf("%s as the %s: head %s and base %s, want the approve-only state gate's %d %s",
+							route.label, caller.name, after, before, status, code)
+					}
+				}
+				return after, before
+			},
+		})
+	}
+	runUnreadableLiveComparisons(t, required, comparisons)
+	for _, caller := range head.callers {
+		if caller.sends(route) && !caller.reads {
+			t.Run(caller.name+"/read-refused", func(t *testing.T) {
+				if head.readCheck(t, caller, route.kind, head.fresh(t, route.kind)) {
+					t.Errorf("%s on %s: the head's read check admits the %s to a %s the fixture withholds",
+						route.label, route.version(), caller.name, route.kind)
+				}
+			})
 		}
-		if !caller.reads {
-			continue
-		}
-		body := route.bodyFor(caller)
-		after := head.send(t, caller, route, id, body)
-		before := base.send(t, base.callers[i], route, base.fresh(t, route.kind), body)
-		requireBaseAnswer(t, route, caller, "a row the caller reads", after, before)
-		if caller.approveOnly && !route.answer && route.version() == "/api/v2" {
-			status, code := unreadableLiveWant(route, caller)
-			if after.status != status || after.code != code || before.status != status || before.code != code {
-				t.Errorf("%s as the %s: head %s and base %s, want the approve-only state gate's %d %s",
-					route.label, caller.name, after, before, status, code)
-			}
-		}
-		unreadableLiveTerminal(t, observed, unreadableLiveCase(t, route, caller.name, "supported-public-readable", "valid", "readable/head-base"), after, before)
 	}
 }
 
