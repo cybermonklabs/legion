@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
@@ -110,6 +109,13 @@ func recountSchedule(timeout time.Duration) (interval, jitter time.Duration) {
 // countsLock takes the one transaction-scoped advisory lock the fold, the recount and the fill
 // share (pg_advisory_xact_lock), which ends with the transaction that took it.
 const countsLock = `select pg_advisory_xact_lock(hashtext('search-coverage-counts'))`
+
+func lockCounts(ctx context.Context, tx pgx.Tx) error {
+	if err := store.ExecLockWait(ctx, tx, countsLock); err != nil {
+		return fmt.Errorf("take the counts lock: %w", err)
+	}
+	return nil
+}
 
 // foldDeltas moves every delta row its snapshot sees into the base: it deletes them and adds their
 // sums to the base rows of their classes, in one statement, so a reader sees the delta rows or the
@@ -260,10 +266,9 @@ var errFillMadeToFail = errors.New("the search coverage counts fill was made to 
 // answers nil. The rollback runs on a context ctx's end does not end, so a loop stopped
 // mid-statement still hands its connection back to the pool.
 //
-// The bound and the lock go in one Exec: they carry no argument, so pgx sends them over the simple
-// protocol, which takes a statement list, and Postgres bounds each statement of a list by the
-// statement_timeout in force when it starts, so the lock's wait is bounded too. The error of a
-// failed Exec names the two together.
+// The bound is one Exec, which carries no argument, so pgx sends it over the simple protocol
+// whatever its value. The lock comes after it, in a round trip of its own (lockCounts), so the
+// bound set before it bounds its wait too.
 func countsTransaction(ctx context.Context, c clock.Clock, deadline time.Time, database *store.Store, locked bool, fn func(pgx.Tx) error) error {
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -274,12 +279,13 @@ func countsTransaction(ctx context.Context, c clock.Clock, deadline time.Time, d
 		defer cancel()
 		_ = tx.Rollback(rollback)
 	}()
-	setup, failed := store.StatementTimeoutSetting(deadline.Sub(c.Now())), "bound the statements"
-	if locked {
-		setup, failed = setup+"; "+countsLock, "bound the statements and take the counts lock"
+	if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(deadline.Sub(c.Now()))); err != nil {
+		return fmt.Errorf("bound the statements: %w", err)
 	}
-	if _, err := tx.Exec(ctx, setup); err != nil {
-		return fmt.Errorf("%s: %w", failed, err)
+	if locked {
+		if err := lockCounts(ctx, tx); err != nil {
+			return err
+		}
 	}
 	if err := fn(tx); err != nil {
 		return err
@@ -436,14 +442,18 @@ func (d CountsDeps) fill(ctx context.Context) error {
 		return errFillMadeToFail
 	}
 	if err := recountGroups(fillCtx, c, deadline, d.Store, true); err != nil {
-		var pgErr *pgconn.PgError
-		if ctx.Err() == nil && (errors.Is(fillCtx.Err(), context.DeadlineExceeded) || errors.As(err, &pgErr) && pgErr.Code == "57014") {
-			return fmt.Errorf("%w (%s): %w", errFillTimedOut, bound, err)
-		}
-		return err
+		return fillFailed(ctx, fillCtx, bound, err)
 	}
 	d.log().Info("dispatch embedqueue: coverage counts filled", "elapsed_ms", c.Now().Sub(started).Milliseconds())
 	return nil
+}
+
+// fillFailed marks a fill timeout only while the counts loop is still running.
+func fillFailed(ctx, fillCtx context.Context, bound time.Duration, err error) error {
+	if ctx.Err() == nil && (errors.Is(fillCtx.Err(), context.DeadlineExceeded) || store.ReadCancellation(ctx, err) == store.TimedOut) {
+		return fmt.Errorf("%w (%s): %w", errFillTimedOut, bound, err)
+	}
+	return err
 }
 
 // CountsDeps are what the counts loop runs with.
@@ -508,13 +518,13 @@ func orFloat64(random func() float64) func() float64 {
 	return random
 }
 
-// RunCounts keeps the coverage counts until ctx ends. It waits for deps.Serving, so nothing of it
-// runs before the server listens and no start waits for a count. Its first run is the fill when no
-// fill has ended (fillUnlessFilled), and a recount otherwise; then it folds every
-// coverageFoldInterval plus up to coverageFoldJitter (foldGap, CountsDeps.fold), and starts each
-// recount the gap its bound's schedule names after the one before started (recountGap,
-// CountsDeps.recount), one fold or one recount at a time. Its schedule and its waits run on
-// deps' clock (CountsDeps.Clock).
+// RunCounts waits for deps.Serving, after the server listens and its process registry admits
+// it. Startup does not wait for the counts. It fills if no fill has finished (fillUnlessFilled)
+// or recounts at once otherwise, folds deltas after coverageFoldInterval plus up to
+// coverageFoldJitter, and schedules each recount from the preceding start (recountGap and
+// coverageRecountTimeout). A successful recount includes writes the triggers missed. Fill,
+// fold and recount take turns across processes on countsLock, not a duty lease. Waits use
+// deps' clock (CountsDeps.Clock); ctx ending stops the loop.
 //
 // A fill that fails, or that reaches its timeout, is logged at ERROR and run again after a capped
 // exponential backoff with full jitter (CountsDeps.backoff), until one ends; a stop that cuts a

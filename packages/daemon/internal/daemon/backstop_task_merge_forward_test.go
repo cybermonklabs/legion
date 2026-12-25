@@ -18,21 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// A release arms no backstop for the worker of a task's step that a merge forward of that task's
-// pull request holds, and arms the worker of the other task's step at the same phase:
-// the issue stands at step, on a plan of two tasks, a, `implementer checker`, and b, `implementer
-// critic`, each at its step 2, a step of a role the deployment defines, whose agents are
-// implementer-a, check-a, implementer-b and crit-b. b's pull request #45 holds the implementer's
-// ask of the merge forward of its head, made at step and not landed, and a has no pull request.
-// Of the released claims of check-a and crit-b, check-a owes its step and is armed, and crit-b,
-// held, owes nothing and is armed none (getsBackstop, which reads the hold on the claim's own task
-// as the owed route and the workflow read it: record.FillIdleClaimsAt). The rows are written
-// through the record directly, so the release reads two tasks already standing at their steps.
-//
-// The fault it catches is borrowing the merging task's hold for every claim. The control is
-// FillIdleClaimsAt keeping pr = merge in its found-run branch instead of selecting the task pull
-// request whose Branch equals run.Branch. This plan has no merging task, so crit-b's hold is lost
-// and its backstop is armed too.
 func TestAReleaseArmsNoBackstopForTheWorkerAMergeForwardOfItsOwnTaskHolds(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -57,6 +42,10 @@ func TestAReleaseArmsNoBackstopForTheWorkerAMergeForwardOfItsOwnTaskHolds(t *tes
 			record.PlanStep{Issue: issue.Key, Generation: 1, Task: task, Position: 2, Role: string(roles[task]), Type: types[task],
 				Agent: agents[task]})
 	}
+	tasks = append(tasks, record.PlanTask{Issue: issue.Key, Generation: 1, Task: "z", PlanVersion: 1, BlockText: "Do z.",
+		State: record.TaskWaiting, Needs: []string{"a", "b"}})
+	steps = append(steps, record.PlanStep{Issue: issue.Key, Generation: 1, Task: "z", Position: 1, Role: "reviewer", Type: "review",
+		Agent: "review-z"})
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := recordtest.WriteIssue(ctx, tx, records, issue); err != nil {
 			return err
@@ -80,8 +69,6 @@ func TestAReleaseArmsNoBackstopForTheWorkerAMergeForwardOfItsOwnTaskHolds(t *tes
 	}
 	putOutboxIssue(t, pool, records, issue)
 	st := outboxTreeStore(t, pool, issue.Key)
-	// Each released claim as the idle release leaves it: suspended with the source `released`,
-	// serving the issue's generation.
 	var want []string
 	for _, task := range []string{"a", "b"} {
 		token, err := claim.AgentToken("legion", issue.Key, agents[task])
@@ -98,7 +85,7 @@ func TestAReleaseArmsNoBackstopForTheWorkerAMergeForwardOfItsOwnTaskHolds(t *tes
 		}
 	}
 	runner := &outbox{pool: pool, records: records, project: "legion", dispatchProject: "LEGION", trees: st,
-		log: quietLogger(), backstop: time.Hour, now: time.Now}
+		log: quietLogger(), backstop: time.Hour, now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	released, err := runner.issue(ctx, issue.Key)
 	if err != nil {
 		t.Fatalf("read %s as the teardown does: %v", issue.Key, err)

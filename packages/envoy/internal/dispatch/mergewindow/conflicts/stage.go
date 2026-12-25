@@ -23,9 +23,12 @@ type StageRequest struct {
 	Push      bool          `json:"push"`
 	Ref       string        `json:"ref"`
 	ExpectSHA string        `json:"expect_sha"`
+	Proxy     *Proxy        `json:"proxy,omitempty"`
 }
 
-func (r StageRequest) fetchToken() string { return r.Token }
+func (r StageRequest) secrets() []string { return r.remote().secrets() }
+
+func (r StageRequest) remote() remote { return remote{token: r.Token, proxy: r.Proxy} }
 
 type StageConflict struct {
 	Number    int      `json:"number"`
@@ -47,12 +50,13 @@ type DeleteRefsRequest struct {
 	Repo  string   `json:"repo"`
 	Token string   `json:"token"`
 	Refs  []string `json:"refs"`
+	Proxy *Proxy   `json:"proxy,omitempty"`
 }
 
-func (r DeleteRefsRequest) fetchToken() string { return r.Token }
+func (r DeleteRefsRequest) secrets() []string { return r.remote().secrets() }
 
-// StaleStackError refuses an upper member whose head does not contain its lower layer's head.
-// Repeating a build of the same heads cannot resolve this refusal.
+func (r DeleteRefsRequest) remote() remote { return remote{token: r.Token, proxy: r.Proxy} }
+
 type StaleStackError struct {
 	Number int
 }
@@ -86,6 +90,9 @@ func parseStage(req StageRequest) (StageRequest, error) {
 		return StageRequest{}, err
 	}
 	if req.Base, err = parseCommit("base", req.Base); err != nil {
+		return StageRequest{}, err
+	}
+	if req.Proxy, err = parseProxy(req.Proxy); err != nil {
 		return StageRequest{}, err
 	}
 	for i := range req.Members {
@@ -142,7 +149,7 @@ func (h *handler) stage(w http.ResponseWriter, request *http.Request) {
 			respond(w, stagingRefusal{Code: staleStackCode, Number: stale.Number})
 			return
 		}
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		http.Error(w, err.Error(), gitWorkErrorStatus(err))
 		return
 	}
 	respond(w, answer)
@@ -157,7 +164,7 @@ func (r *repository) stage(ctx context.Context, req StageRequest) (StageAnswer, 
 			shas = append(shas, member.Below)
 		}
 	}
-	if err := r.prepareAll(ctx, req.Token, [][]string{shas})[0]; err != nil {
+	if err := r.prepareAll(ctx, req.remote(), [][]string{shas})[0]; err != nil {
 		return StageAnswer{}, err
 	}
 	defer r.worked(ctx)
@@ -168,7 +175,7 @@ func (r *repository) stage(ctx context.Context, req StageRequest) (StageAnswer, 
 		return StageAnswer{}, err
 	}
 	defer r.returnComparison(dir)
-	g := &gitRunner{repo: r, dir: dir, token: req.Token, shared: true}
+	g := &gitRunner{repo: r, dir: dir, via: req.remote(), shared: true}
 	answer := StageAnswer{Method: MethodVersion, Commits: make([]string, 0, len(req.Members))}
 	tip := req.Base
 	for _, member := range req.Members {
@@ -207,7 +214,6 @@ func (r *repository) stage(ctx context.Context, req StageRequest) (StageAnswer, 
 			return answer, nil
 		}
 		ref := "refs/heads/" + req.Ref
-		// The empty lease permits creation, never a fast-forward of an existing ref.
 		if _, err := g.run(ctx, nil, "push", "--force-with-lease="+ref+":", "--", "origin", tip+":"+ref); err != nil {
 			refs, readErr := g.remoteStagingRefs(ctx, []string{ref})
 			if readErr != nil || refs[ref] != tip {
@@ -233,6 +239,10 @@ func (h *handler) deleteStagingRefs(w http.ResponseWriter, request *http.Request
 		http.Error(w, fmt.Sprintf("a delete request carries at most %d refs", maxQuestions), http.StatusBadRequest)
 		return
 	}
+	if req.Proxy, err = parseProxy(req.Proxy); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
 	for i, ref := range req.Refs {
 		if req.Refs[i], err = parseStagingRef(ref); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
@@ -253,19 +263,26 @@ func (h *handler) deleteStagingRefs(w http.ResponseWriter, request *http.Request
 		err = repo.deleteStagingRefs(request.Context(), req)
 	}
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		http.Error(w, err.Error(), gitWorkErrorStatus(err))
 		return
 	}
 	respond(w, struct{}{})
 }
 
+func gitWorkErrorStatus(err error) int {
+	if errors.Is(err, errGitDiskPressure) {
+		return http.StatusServiceUnavailable
+	}
+	return http.StatusInternalServerError
+}
+
 func (r *repository) deleteStagingRefs(ctx context.Context, req DeleteRefsRequest) error {
-	if err := r.prepare(ctx, req.Token, nil); err != nil {
+	if err := r.prepare(ctx, req.remote(), nil); err != nil {
 		return err
 	}
 	r.objects.RLock()
 	defer r.objects.RUnlock()
-	g := &gitRunner{repo: r, dir: r.dir, token: req.Token}
+	g := &gitRunner{repo: r, dir: r.dir, via: req.remote()}
 	names := make([]string, len(req.Refs))
 	for i, ref := range req.Refs {
 		names[i] = "refs/heads/" + ref
@@ -284,7 +301,6 @@ func (r *repository) deleteStagingRefs(ctx context.Context, req DeleteRefsReques
 		return nil
 	}
 	if _, err := g.run(ctx, nil, args...); err != nil {
-		// Another worker may have completed the same delete while this request was in flight.
 		remaining, readErr := g.remoteStagingRefs(ctx, names)
 		if readErr != nil || len(remaining) != 0 {
 			return err

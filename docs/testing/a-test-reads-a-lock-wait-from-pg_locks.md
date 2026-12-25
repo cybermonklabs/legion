@@ -1,8 +1,7 @@
 # A test reads a lock wait from pg_locks
 
 A Go test that waits for a backend to queue on a lock, or checks that one still waits, reads it through `lockwaittest.Waiting` or `WaitingOn` or `pg_blocking_pids`, never from `wait_event_type` or `wait_event`, which read nothing each time the waiter is woken.
-Envoy's `internal/textcheck` holds Envoy, Envoy's infra and the daemon to this;
-`lockwaittest`'s package documentation gives why and what was measured, and the check's doc comment the forms it names and misses.
+`lockwaittest`'s package documentation gives why and what was measured.
 
 A test for one request watches that request's backend process id, not a waiter count.
 Background work can satisfy a count, even when it is scoped to one holder.
@@ -22,4 +21,4 @@ The other `storetest` helpers that read a lock wait name their backends too:
 
 - `storetest.HoldsTransactionID` reports whether one backend holds a transaction id.
 
-- `internal/dispatch/store` cannot import `storetest`, so its tests use `singleConnection`, `awaitBlockedBy` and `runnerBackend` (`lock_waits_test.go`): one backend's pid, a wait for that backend to wait on a holder, and the migration runner's backend.
+- `internal/dispatch/store` cannot import `storetest`, so its tests use `singleConnection`, `awaitBlockedBy` and `runnerBackend` (`lock_queue_test.go`): one backend's pid, a wait for that backend to wait on a holder, and the migration runner's backend.

@@ -15,14 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestAMessageOfTheStoreASettingNamedBeforeMakesNoStartingRead: R3 applies no message of the
-// daemon a setting named before, once the setting names another. A write of INFRA's setting names
-// another daemon, and the daemon named before publishes its next event after the write and before
-// the write's wake reaches the intake. The write left the cursor following no daemon, so INFRA has
-// no starting point, and recorded the store the cursor held (previous_state_id): the message is of
-// that store, so it is finished at its first delivery, unapplied, makes no starting read and holds
-// none, and its drop is logged. The wake then reads the named daemon whole, and the named daemon's
-// own events are applied, each in turn.
 func TestAMessageOfTheStoreASettingNamedBeforeMakesNoStartingRead(t *testing.T) {
 	t.Parallel()
 	const namedRun, namedStore = "8d2b6f41-3e7a-4c95-b0d8-1a5f9c3e7b26", "4b9e1c7a-6f2d-4a83-9e5b-0c7d3f8a1e64"
@@ -42,7 +34,6 @@ func TestAMessageOfTheStoreASettingNamedBeforeMakesNoStartingRead(t *testing.T) 
 		t.Fatalf("INFRA's cursor after the write is %s, want no sequence, no store, nothing owed, no holder and the store %s it held recorded", c, rigStateID)
 	}
 
-	// The daemon named before publishes its next event, under its own run and store.
 	rig.publish("INFRA", change(11, "INFRA-1", moved("phase", "merging")))
 	rig.settled()
 	if served := named.served(); served != 0 {
@@ -61,7 +52,6 @@ func TestAMessageOfTheStoreASettingNamedBeforeMakesNoStartingRead(t *testing.T) 
 		t.Errorf("the messages sent back = %v, want none", held)
 	}
 
-	// The wake reads the named daemon whole, and its events follow that read.
 	rig.wakeUp()
 	rig.awaitWholeReads(2)
 	reads := wholeReadsOf(t, rig.database, "INFRA")
@@ -78,16 +68,6 @@ func TestAMessageOfTheStoreASettingNamedBeforeMakesNoStartingRead(t *testing.T) 
 	}
 }
 
-// TestAWriteBackToTheDaemonOfTheStoreASettingNamedBeforeAppliesItsMessages: R3 applies no message
-// of the daemon a setting named before while the setting names another, and applies the messages of
-// a daemon the setting names once a good read has read it. INFRA's setting names another daemon,
-// whose starting read fails, so the cursor holds no store and keeps the store of the daemon named
-// before recorded, with the URL it followed (previous_state_id, previous_state_url). A write back
-// to that URL names that daemon again, so it clears the record. The write back comes a minute
-// after the other daemon's read, so its wake's starting read is due at once (whole reads of one
-// project start ReadRetryAfter apart). That read is good and gives the cursor that same store, so
-// the daemon's next events are applied, each in turn, as every message of the cursor's store is,
-// and none is dropped.
 func TestAWriteBackToTheDaemonOfTheStoreASettingNamedBeforeAppliesItsMessages(t *testing.T) {
 	t.Parallel()
 	rig := newIntakeRig(t)
@@ -107,7 +87,6 @@ func TestAWriteBackToTheDaemonOfTheStoreASettingNamedBeforeAppliesItsMessages(t 
 	reads := wholeReadsOf(t, rig.database, "INFRA")
 	requireWholeRead(t, reads[len(reads)-1], ReadReasonStart, false)
 
-	// A minute on, the setting names the first daemon again, which has moved on meanwhile.
 	rig.clock.advance(ReadRetryAfter + time.Second)
 	daemon.serves(daemonState("INFRA", 12, strings.Replace(planning("INFRA"), `"planning"`, `"implementing"`, 1)))
 	if _, err := PutSettings(t.Context(), rig.database.Pool, "INFRA", daemon.URL, actor); err != nil {
@@ -140,22 +119,6 @@ func TestAWriteBackToTheDaemonOfTheStoreASettingNamedBeforeAppliesItsMessages(t 
 	}
 }
 
-// TestAWriteBackWhoseFirstReadFailsIsReadAgainAtItsDaemonsNextMessage: R3 tries a failed read
-// again at the project's next message, and a write back to the daemon a setting named before names
-// that daemon again. INFRA's setting names another daemon, whose starting read fails, so the cursor
-// keeps the first daemon's store recorded with the URL it followed (previous_state_id,
-// previous_state_url). A minute on, the setting names the first daemon again, which does not
-// answer either, so the write's starting read is due at once and fails. The write back clears the
-// record, and the failed read leaves the read owed for retry: the cursor holds no store, records no
-// store and owes the read for retry. The first daemon's own messages are then the setting's
-// daemon's, as every message is: its next message arrives left before the read is due, holds the
-// owed read and goes back to the stream until the read is due, and its redelivery makes the read.
-// The read is good and gives the cursor the daemon's store, and the daemon's next event, at 13, is
-// applied. No message of the daemon is dropped as one of the daemon the setting named before.
-//
-// The message's hand-back is armed on the rig's clock (park), due once the read is due at the
-// earliest, and nothing moves that clock while the test checks that the message made no read and
-// applied nothing; the test then moves the clock on by left, and the redelivery makes the read.
 func TestAWriteBackWhoseFirstReadFailsIsReadAgainAtItsDaemonsNextMessage(t *testing.T) {
 	t.Parallel()
 	const left = 3 * time.Second
@@ -180,8 +143,6 @@ func TestAWriteBackWhoseFirstReadFailsIsReadAgainAtItsDaemonsNextMessage(t *test
 	reads := wholeReadsOf(t, rig.database, "INFRA")
 	requireWholeRead(t, reads[len(reads)-1], ReadReasonStart, false)
 
-	// A minute on, the setting names the first daemon again, which does not answer its starting
-	// read.
 	rig.clock.advance(ReadRetryAfter + time.Second)
 	daemon.refuses(http.StatusServiceUnavailable)
 	if _, err := PutSettings(t.Context(), rig.database.Pool, "INFRA", daemon.URL, actor); err != nil {
@@ -197,8 +158,6 @@ func TestAWriteBackWhoseFirstReadFailsIsReadAgainAtItsDaemonsNextMessage(t *test
 	}
 	before := currentValues(t, rig.database, "INFRA")
 
-	// left before the read is due, the daemon's next message holds the owed read: it goes back to
-	// the stream, unapplied, and makes no read yet.
 	daemon.serves(daemonState("INFRA", 12, strings.Replace(planning("INFRA"), `"planning"`, `"testing"`, 1)))
 	rig.clock.advance(ReadRetryAfter - left)
 	rig.publish("INFRA", change(11, "INFRA-1", moved("phase", "implementing")))
@@ -211,8 +170,6 @@ func TestAWriteBackWhoseFirstReadFailsIsReadAgainAtItsDaemonsNextMessage(t *test
 		t.Errorf("legion_current = %v, want %v: no message is applied while the cursor holds no store", after, before)
 	}
 
-	// The message waits out its hand-back on the rig's clock, until the read is due at the earliest.
-	// Its redelivery, once the test moves the clock on to the read's due time, makes the owed read.
 	back, parked := rig.parked()[holder]
 	if !parked {
 		t.Fatalf("control: the daemon's message is not parked on the rig's clock while it holds the owed read: %v", rig.parked())
@@ -247,19 +204,6 @@ func TestAWriteBackWhoseFirstReadFailsIsReadAgainAtItsDaemonsNextMessage(t *test
 	}
 }
 
-// TestATakeOverFinishesAMessageOfTheStoreASettingNamedBeforeAfterTheTakeOversRead: an intake that
-// takes the durable over queues each project's starting point on the project's runner
-// (SettingsChanged), and a message of the store the project's cursor drops waits on that runner
-// behind the take-over's read, as every message does, and is judged against the cursor that read
-// leaves. INFRA's setting names another daemon, whose starting read fails. A minute on, that read
-// is due again; the intake stops and a second intake takes the durable over, and its take-over
-// reads the named daemon again, an answer the test holds. The daemon named before publishes
-// meanwhile: its message is delivered and waits on INFRA's runner behind the take-over's read, and
-// is not finished while that read is in flight. Once that read has failed, the message is finished
-// unapplied, makes no read and holds none: the read it would call for began a moment before, so it
-// is not due. A read the message made or called for (callRead) would be queued on INFRA's runner
-// before the message is acknowledged, so once it is, a barrier on that runner makes the count of
-// the named daemon's reads final.
 func TestATakeOverFinishesAMessageOfTheStoreASettingNamedBeforeAfterTheTakeOversRead(t *testing.T) {
 	t.Parallel()
 	rig := newIntakeRig(t)
@@ -278,8 +222,6 @@ func TestATakeOverFinishesAMessageOfTheStoreASettingNamedBeforeAfterTheTakeOvers
 	reads := wholeReadsOf(t, rig.database, "INFRA")
 	requireWholeRead(t, reads[len(reads)-1], ReadReasonStart, false)
 
-	// A minute on, the failed read is due, and a second intake takes the durable over. The named
-	// daemon holds its answer to the take-over's read until the test releases it.
 	release := named.holds(t)
 	rig.clock.advance(ReadRetryAfter + time.Second)
 	rig.stop()
@@ -319,22 +261,10 @@ func TestATakeOverFinishesAMessageOfTheStoreASettingNamedBeforeAfterTheTakeOvers
 	}
 }
 
-// TestAMessageOfTheStoreASettingNamedBeforeCallsForTheOwedRead: until a read of the URL a write of
-// the setting names has succeeded, Dispatch cannot know whether that URL names another store or the
-// same store behind a new URL, and a daemon the cursor follows in another store can be redeployed
-// into the store the setting named before. So, whatever store the cursor holds, a message of that
-// store calls for the owed read where it is due and no message holds it (read-rule-cases row 4.3).
-// The message waits on the project's runner behind a read in flight, as every message does, is
-// finished unapplied, and the project's runner makes the read after it (callRead). At most one
-// such call waits for each project. In each subtest INFRA's daemon has served a good starting read
-// in the rig's store, and then a write of INFRA's setting names a second URL, which the write's
-// wake reads (repoint).
 func TestAMessageOfTheStoreASettingNamedBeforeCallsForTheOwedRead(t *testing.T) {
 	t.Parallel()
 	const namedRun, namedStore = "7a3d9e2b-4c1f-4b86-9e5a-2f8c6d1b3e74", "5d8b2e6f-1a4c-4f97-b3e0-6c9a2d7f1b58"
 	implementing := strings.Replace(planning("INFRA"), `"planning"`, `"implementing"`, 1)
-	// repoint starts the rig with INFRA's daemon read whole, writes INFRA's setting naming named,
-	// and waits for the wake's starting read of named. It answers the rig and INFRA's first daemon.
 	repoint := func(t *testing.T, named *fakeDaemon) (*intakeRig, *fakeDaemon) {
 		t.Helper()
 		rig := newIntakeRig(t)
@@ -350,10 +280,6 @@ func TestAMessageOfTheStoreASettingNamedBeforeCallsForTheOwedRead(t *testing.T) 
 		return rig, daemon
 	}
 
-	// The daemon behind the second URL serves INFRA's own store, and its first read fails. A
-	// minute on, the read is due, and a later message of that store is acknowledged while the read
-	// it calls for waits for the daemon's answer. That read is good, so it clears the record of the
-	// store, and the project's next message of that store is applied.
 	t.Run("the same store behind a new URL whose first read fails", func(t *testing.T) {
 		t.Parallel()
 		alias := newFakeDaemon(t, "")
@@ -367,8 +293,6 @@ func TestAMessageOfTheStoreASettingNamedBeforeCallsForTheOwedRead(t *testing.T) 
 				c, rigStateID, daemon.URL)
 		}
 
-		// Each answer of the daemon behind the second URL waits until the test releases it, so the
-		// message is acknowledged while the read it calls for is not answered yet.
 		alias.serves(daemonState("INFRA", 12, implementing))
 		release := alias.holds(t)
 		rig.clock.advance(ReadRetryAfter + time.Second)
@@ -403,15 +327,6 @@ func TestAMessageOfTheStoreASettingNamedBeforeCallsForTheOwedRead(t *testing.T) 
 		}
 	})
 
-	// The daemon behind the second URL serves a store of its own, and its starting read is good.
-	// No cheap path of the intake then leaves the cursor owing a read that is due and that no
-	// message holds, so the test writes INFRA's cursor so by hand: a call no message makes would
-	// make a read now. A message of the store the setting named before calls for no read of its
-	// own, and it makes that owed read as such a call (callRead): the intake cannot tell the old
-	// daemon from the setting's own daemon moved into that store, whose messages are then all of
-	// it (read-rule-cases row 4.3). The read is good, so nothing stays owed. A read the message
-	// called for is queued on INFRA's runner before the message is acknowledged, so once the owed
-	// read is recorded, a barrier on that runner makes the count of reads final.
 	t.Run("another store, verified", func(t *testing.T) {
 		t.Parallel()
 		named := newFakeDaemon(t, strings.Replace(strings.Replace(daemonState("INFRA", 5, implementing), rigStateID, namedStore, 1), rigRun, namedRun, 1))
@@ -454,15 +369,6 @@ func TestAMessageOfTheStoreASettingNamedBeforeCallsForTheOwedRead(t *testing.T) 
 		}
 	})
 
-	// The first read of the daemon behind the second URL fails, and each read of it from then on
-	// lasts a minute on the intake's clock, as a read that the daemon never answers within
-	// RequestTimeout does: each read of it that fails is due again at once. A minute on, the read
-	// is due, and several messages of the store the setting named before reach the project's
-	// runner while the first one waits on INFRA's cursor, which the test holds, so each of them is
-	// on the runner before the call the first one queues behind itself. They queue one read, not
-	// one each, which the daemon answers once all of them are finished. Each call is queued on
-	// INFRA's runner before its message is acknowledged, so once the read is recorded, a barrier on
-	// that runner makes the count of reads final.
 	t.Run("a burst queues one read", func(t *testing.T) {
 		t.Parallel()
 		const burst = 4
@@ -523,14 +429,6 @@ func TestAMessageOfTheStoreASettingNamedBeforeCallsForTheOwedRead(t *testing.T) 
 	})
 }
 
-// TestAMessageOfTheStoreASettingNamedBeforeCallsForNoReadBeforeTheOwedReadIsDue: a message of the
-// store that a write of the setting named before calls for the owed read only where that read is
-// due (callRead). INFRA's setting names another daemon, whose starting read fails, so the read is
-// owed for retry and is due a minute after that read began. Inside that minute, with no read in
-// flight, the daemon named before publishes: its message is finished unapplied, holds no read and
-// calls for none, so the named daemon serves no other read. A read the message made or called for
-// (callRead) would be queued on INFRA's runner before the message is acknowledged, so once it is,
-// a barrier on that runner makes the count of reads final.
 func TestAMessageOfTheStoreASettingNamedBeforeCallsForNoReadBeforeTheOwedReadIsDue(t *testing.T) {
 	t.Parallel()
 	rig := newIntakeRig(t)
@@ -540,8 +438,6 @@ func TestAMessageOfTheStoreASettingNamedBeforeCallsForNoReadBeforeTheOwedReadIsD
 	rig.awaitStartingRead("INFRA")
 	named := newFakeDaemon(t, "")
 	named.refuses(http.StatusServiceUnavailable)
-	// The write is made here rather than through pointAt, which moves the intake's clock past the
-	// minute of the read it waits for: this test stays inside that minute.
 	if _, err := PutSettings(t.Context(), rig.database.Pool, "INFRA", named.URL, model.Actor{Kind: "user", ID: "alice@example.com"}); err != nil {
 		t.Fatalf("point INFRA at the named daemon: %v", err)
 	}
@@ -573,24 +469,10 @@ func TestAMessageOfTheStoreASettingNamedBeforeCallsForNoReadBeforeTheOwedReadIsD
 	}
 }
 
-// TestAWriteOfTheSameURLDeletesTheHeldPartsOfASplitTransaction: R3 applies a transaction the daemon
-// split over several messages whole, once every part has arrived, and a write of the project's
-// setting that no message's hold keeps leaves the project no starting point (resetCursor). INFRA's
-// daemon is read at 10, and the first part of a transaction of 11 and 12 is held
-// (legion_event_parts). A write of the same URL, while no message holds a read, resets the cursor
-// and deletes the held part, and its wake reads the daemon whole. A minute later on the intake's
-// clock, so that a read the last part calls for is due at once, the transaction's last part
-// arrives and writes nothing of the transaction:
-//   - where the write's read holds the transaction (it serves 12), the last part is at or below the
-//     read's snapshot, and no read follows;
-//   - where the write's read is older than the transaction (it serves 10), the last part is past
-//     the read's next sequence, so it calls for a gap read, which serves 12, and is at or below it.
 func TestAWriteOfTheSameURLDeletesTheHeldPartsOfASplitTransaction(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// writeRead is the stateSeq the write's read serves, and reasons the whole reads INFRA's
-		// daemon serves in all.
+		name      string
 		writeRead int
 		reasons   []string
 	}{
@@ -642,24 +524,6 @@ func TestAWriteOfTheSameURLDeletesTheHeldPartsOfASplitTransaction(t *testing.T) 
 	}
 }
 
-// TestAWriteOfTheSameURLWhileAReadOfItIsInFlightTakesThatReadAsItsStartingPoint: read-rule-cases
-// row 6.2b, the architect's ruling of 2026-11-25T22:52Z. INFRA's starting read is good at 10, and a
-// minute later on the intake's clock its message at 12 shows a gap and makes the gap read, whose
-// answer the daemon holds. While that read is in flight on INFRA's runner, a write of INFRA's own
-// URL finds no message holding a read, so it resets the cursor (resetCursor, row 6.2). The read
-// then lands and is recorded as any good read of the URL the setting names (recordWhole): it gives
-// the cursor its store and its 12, owes nothing and names no holder (cursor.afterRead). The
-// write's wake, which waited on the runner behind the read, finds the cursor following the
-// setting's URL again, so it makes no starting read and defers no call (Intake.startingPoint): the
-// daemon serves no read after the write, a minute on included, and INFRA's next event, at 13, past
-// the read's snapshot, is applied. So the read that answers the write began before the write. An
-// operator who needs a read made after the write writes the setting once more (docs/kubernetes.md,
-// on an edit of the daemon's database by SQL).
-//
-// The wake has queued INFRA's starting point on its runner by the time the intake has handled it
-// (wakeUp), and the daemon has served no read beside the gap read by then. That starting point
-// runs once message 12 is finished, so a barrier on INFRA's runner after it makes the counts of
-// reads and deferred calls final.
 func TestAWriteOfTheSameURLWhileAReadOfItIsInFlightTakesThatReadAsItsStartingPoint(t *testing.T) {
 	t.Parallel()
 	rig := newIntakeRig(t)
@@ -725,26 +589,6 @@ func TestAWriteOfTheSameURLWhileAReadOfItIsInFlightTakesThatReadAsItsStartingPoi
 	}
 }
 
-// TestASettingDeletedDuringAHoldDropsTheHeldMessage: R3 applies no message of a project with no
-// setting, and a delete of the setting resets the project's cursor as a write of another URL does
-// and keeps its row (settingWritten; read-rule-cases row 6.5, the architect's ruling of
-// 2026-11-25T06:25Z). INFRA's daemon refuses every read after its good starting read, and a gap's
-// message holds the owed read, going back to the stream after each read it makes: the intake's
-// clock jumps ReadRetryAfter less holdAtLeast at each reading, so each hand-back is holdAtLeast
-// long. Once it has gone back, the setting is deleted: the message's next delivery is dropped and
-// acknowledged, which releases the durable's ack floor, and the message goes back no more. The
-// cursor stays. It follows no daemon, owes nothing, names no holder, counts no hand-back and holds
-// no part. It records the message's stream sequence as released (released_holders): the delete
-// ended the hold, and the message's delivery after it is dropped before the cursor is read, so the
-// record stays. It keeps the start of the project's newest whole read (last_read_started_at): the
-// one it had before the delete, or a later one where the holder's redelivery read in the second
-// before the delete. At cdc5fd84 the delete deleted the cursor row, and that start with it.
-//
-// The message's hand-back is armed on the rig's clock (park), which nothing moves before the delete
-// has committed, so the message is out at the delete; runUntil then moves the clock on to the end
-// of the hand-back once the rig is quiet. The message is the stream's only one, so each delivery of
-// the durable is one of its: the durable delivers once after the delete, the delivery that is
-// dropped.
 func TestASettingDeletedDuringAHoldDropsTheHeldMessage(t *testing.T) {
 	t.Parallel()
 	rig := newIntakeRig(t)
@@ -797,24 +641,6 @@ func TestASettingDeletedDuringAHoldDropsTheHeldMessage(t *testing.T) {
 	}
 }
 
-// TestAWriteOfTheSameURLKeepsTheHoldAndAWriteOfAnotherURLRecordsItsRelease: R3 says a reason that
-// arrives while a read is owed joins it, the message that holds the owed read makes it at its
-// redelivery, and that message goes back to the stream stateMaxHolds times at the most, so it holds
-// the durable's ack floor for about 11 minutes at the most (read-rule-cases rows 6.1, 6.1b and
-// 6.3b, the architect's rulings of 2026-11-24T23:29Z and 2026-11-25T00:15Z: a write of the same URL
-// keeps the hold's count; a write of another URL records the release). The test writes INFRA's
-// cursor by hand: it owes a read, names stream sequence 42 as the holder, gone back 3 times, keeps
-// a sequence skipped past the cap and one held part, and follows either the setting's URL (S1h,
-// after a failed read) or no daemon yet (S0h, a message that holds the starting read, which was not
-// due when it came). A write of the setting's own URL leaves that cursor exactly as it was, every
-// column, and keeps the held part. A write of another URL, made on that same cursor written again,
-// resets it, deletes the held part and records 42 as released (released_holders), in both cases, so
-// 42 is finished unapplied at its next delivery.
-//
-// At 0a0ea48a the write of the same URL reset the cursor that followed no daemon yet, dropping 42
-// and its count, so 42's next delivery took the hold again from a count of 1. And a write of
-// another URL recorded no release for such a cursor, so 42's next delivery was judged as any
-// message's.
 func TestAWriteOfTheSameURLKeepsTheHoldAndAWriteOfAnotherURLRecordsItsRelease(t *testing.T) {
 	t.Parallel()
 	const settingURL, anotherURL = "http://127.0.0.1:1", "http://another-daemon.example"
@@ -829,7 +655,6 @@ func TestAWriteOfTheSameURLKeepsTheHoldAndAWriteOfAnotherURLRecordsItsRelease(t 
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			database, _ := configured(t, settingURL)
-			// columns is INFRA's cursor row whole, every column, as JSON text.
 			columns := func() string {
 				t.Helper()
 				var row string
@@ -838,8 +663,6 @@ func TestAWriteOfTheSameURLKeepsTheHoldAndAWriteOfAnotherURLRecordsItsRelease(t 
 				}
 				return row
 			}
-			// held writes INFRA's cursor holding the read, as the test's doc says, and answers its
-			// columns.
 			held := func() string {
 				t.Helper()
 				if _, err := database.Pool.Exec(t.Context(), `delete from legion_event_cursors where project = 'INFRA'`); err != nil {
@@ -889,21 +712,6 @@ func TestAWriteOfTheSameURLKeepsTheHoldAndAWriteOfAnotherURLRecordsItsRelease(t 
 	}
 }
 
-// TestTheReleasedHoldersKeepTheNewestEight: R3-i bounds how long one message holds the durable's
-// ack floor at stateMaxHolds hand-backs, about 11 minutes. A write of the setting that names
-// another URL ends the hold of the message that holds the owed read, and the cursor records that
-// message as released until it comes back (released_holders), the newest last, 8 at the most
-// (maxReleasedHolders, read-rule-cases row 6.3b). The test writes INFRA's cursor by hand: it
-// follows the setting's URL, owes the read for retry and names stream sequence 109 as its holder,
-// gone back twice, and it records the eight messages 101 to 108 as released, none of which has
-// come back. A write of another URL, the ninth release, records 109 as the newest and drops the
-// oldest record, 101: the cursor then records 102 to 109. A write of a third URL after it finds no
-// holder and keeps those eight as they are.
-//
-// The test catches a cursor that keeps fewer than eight, which after the write of another URL
-// records fewer than 102 to 109; one that drops the earlier records when it adds one, which then
-// records 109 alone, as the cursor at 8a18f054 did with its one released_holder; and one that
-// records more than eight, which then keeps 101 too.
 func TestTheReleasedHoldersKeepTheNewestEight(t *testing.T) {
 	t.Parallel()
 	const settingURL, anotherURL, thirdURL = "http://127.0.0.1:1", "http://another-daemon.example", "http://third-daemon.example"
@@ -935,22 +743,6 @@ func TestTheReleasedHoldersKeepTheNewestEight(t *testing.T) {
 	}
 }
 
-// TestTwoFirstWritesOfOneURLTakeTurnsAndTheSecondKeepsTheHold: a write of the setting's own URL,
-// while a message holds the owed read, leaves the cursor as it is (read-rule-cases row 6.1b), so a
-// write must read the URL the setting named before it under a lock that the write before it held,
-// a project's first write included. The test holds a first write of LINUX's setting open: one
-// transaction inserts the setting, naming the daemon, and a cursor that follows no daemon yet,
-// owes the starting read and names stream sequence 42 as its holder, gone back 3 times, as a first
-// write whose starting read a message held would leave it. While that transaction is open,
-// PutSettings writes the same URL. It must wait for the first write, which then commits, and then
-// find the URL the first wrote: the cursor stays as it was, holder 42 and its 3 hand-backs.
-//
-// A PutSettings that read the URL before its write with `for update`, which locks no row of a
-// project that has no setting, would read none, write behind the first, and reset the cursor as a
-// write of another URL would: it would record 42 as released and drop its count. The second write
-// runs on a pool of its own, whose tracer names the backend running its insert of the setting
-// (settingInsert) while it runs (storetest.RunningStatements), and the wait is for that backend to
-// queue behind the first write.
 func TestTwoFirstWritesOfOneURLTakeTurnsAndTheSecondKeepsTheHold(t *testing.T) {
 	t.Parallel()
 	const settingURL = "http://127.0.0.1:1"
@@ -979,8 +771,6 @@ func TestTwoFirstWritesOfOneURLTakeTurnsAndTheSecondKeepsTheHold(t *testing.T) {
 		_, err := PutSettings(context.Background(), secondPool, "LINUX", settingURL, model.Actor{Kind: "user", ID: "bob@example.com"})
 		second <- err
 	}()
-	// A wait on another transaction's insert is a wait on its transaction id, which the first
-	// write's backend holds: pg_blocking_pids names it.
 	if _, err, early := storetest.WaitForRunningQueuedBehind(t, first, writing, second); early {
 		t.Fatalf("the second write of LINUX's setting ended (%v) while the first was open; want it to wait for the first", err)
 	}
@@ -996,26 +786,16 @@ func TestTwoFirstWritesOfOneURLTakeTurnsAndTheSecondKeepsTheHold(t *testing.T) {
 	}
 }
 
-// settingInsert is the head of writeSetting's insert of a setting, the statement a write of a
-// project with no setting yet sends, which waits for another transaction's insert of that row.
 const settingInsert = "insert into legion_settings (project, state_url, created_by, updated_at)"
 
-// daemonStateIn is daemonState as a daemon of its own serves it: in the store store, under the run
-// run.
 func daemonStateIn(project string, stateSeq int, issues, store, run string) string {
 	return strings.Replace(strings.Replace(daemonState(project, stateSeq, issues), rigStateID, store, 1), rigRun, run, 1)
 }
 
-// inPhase is planning("INFRA") with INFRA-1 in phase.
 func inPhase(phase string) string {
 	return strings.Replace(planning("INFRA"), `"planning"`, fmt.Sprintf("%q", phase), 1)
 }
 
-// pointAt writes INFRA's setting naming daemon's URL, signals the write's wake, and waits until
-// reads whole reads of every project are recorded: the wake's starting read of daemon among them.
-// Whole reads of a project start ReadRetryAfter apart whatever their reasons (read-rule-cases v11),
-// so it then moves the intake's clock past that read's minute, and the next read a message calls
-// for is due at once, as the tests that point INFRA so expect.
 func (r *intakeRig) pointAt(daemon *fakeDaemon, reads int) {
 	r.t.Helper()
 	if _, err := PutSettings(r.t.Context(), r.database.Pool, "INFRA", daemon.URL, model.Actor{Kind: "user", ID: "alice@example.com"}); err != nil {

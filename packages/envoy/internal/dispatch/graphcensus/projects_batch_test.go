@@ -17,14 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Each line ProjectComplete answers ends with its class's cure. Here an issue's node names neither
-// a project nor parties (unscoped), whose cure is the backfill, and another issue's node names a
-// project other than its row's (differs), which no command cures, since a node's project never
-// moves. The backfill then gives the first node its project, as its line says, and leaves the
-// second, which its line says it would.
-//
-// Its control is the backfill's marker read as any live node, a node naming neither included: the
-// backfill then leaves the unscoped node as it is, and its line stays.
 func TestEachIncompleteLineNamesItsCureAndTheBackfillCuresAnUnscopedNode(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -72,28 +64,12 @@ func TestEachIncompleteLineNamesItsCureAndTheBackfillCuresAnUnscopedNode(t *test
 	if err != nil || !held || node.Project != "CURE" {
 		t.Errorf("after the backfill the node of CURE-1 is %+v (held %t, %v), want it in project CURE", node, held, err)
 	}
-	// The node was live and its row's own: the backfill states its project and nothing else, so
-	// its state history is the one live statement it was written with.
 	history, err := graphstore.History(ctx, database.Pool, graphstore.KindIssue, "CURE-1", graphstore.AttributeState)
 	if err != nil || len(history) != 1 || history[0].ToID != graphstore.StateLive {
 		t.Errorf("after the backfill the state history of CURE-1 is %+v, %v; want its one live statement", history, err)
 	}
 }
 
-// The removal of a release whose removal states the node gone takes the document's issue owner
-// lock, states its node gone and deletes the row, and commits. A batch of the backfill that read
-// the row before then takes the same owner lock before it writes (lockObjectOwners), so it waits
-// for the removal, reads under that lock that the document is gone, and writes no node for it:
-// the removal's gone statement stands, and the census names nothing. Here the removal holds the
-// issue's owner lock, with its node stated gone and its row deleted, while the batch is shown
-// queued behind it - the batch runs on a pool of its own, whose tracer names the backend running
-// its owner lock (store.OwnerLockStatement) or its write of the node (batchNodeWrite) while it
-// runs (storetest.RunningStatements), so that backend is the one watched - and then the removal
-// commits.
-//
-// Its control is the batch's owner lock taken out: the batch then reads the row the removal has not
-// committed yet, waits only on the node, and moves it live after the removal commits, which the
-// census names orphaned.
 func TestTheObjectBatchWaitsForARemovalOnTheIssueRowAndWritesNoNode(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -149,21 +125,8 @@ func TestTheObjectBatchWaitsForARemovalOnTheIssueRowAndWritesNoNode(t *testing.T
 	requireComplete(t, ctx, database, "after the removal and the batch")
 }
 
-// batchNodeWrite is the head of the statement a batch of the backfill writes its nodes with
-// (graphstore.QueueNodes). With its owner lock taken out, as in the control above, the batch
-// queues there, behind the removal's statement of the node gone.
 const batchNodeWrite = "insert into graph_nodes ("
 
-// A conversation's file whose session id holds white space is between a party the parties' join
-// refuses (graphstore.PartiesValue), and so is a comment on it. No writer of this build writes such
-// a row, but a row of an earlier build may hold one. The backfill skips each such row, counts it in
-// the report's Skipped, and writes every other row's node, so one such row stops neither the batch
-// it falls in nor any later run. The census names the skipped document missing, and since no
-// command writes its node, its line says so rather than sending the operator to the backfill.
-//
-// Its controls are the refused party's skip taken out of the object pass (writableRows answering
-// such a row writable), which makes the backfill fail on the join's refusal and write nothing
-// more, and the refused party's cure taken out of the census, whose line then names the backfill.
 func TestTheBackfillSkipsARowBetweenARefusedPartyAndWritesTheRest(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()

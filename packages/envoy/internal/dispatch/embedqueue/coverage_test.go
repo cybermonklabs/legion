@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -63,6 +64,16 @@ type querier interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
+// syncVersionCountsSQL stores each artifact's count of versions in artifact_version_counts after
+// a write of artifact_versions with its triggers off, which store no count, as a restore or a
+// loader closes with.
+const syncVersionCountsSQL = `
+	insert into artifact_version_counts as kept (artifact_id, version_count)
+	select a.id, (select count(*) from artifact_versions v where v.artifact_id = a.id)
+	  from artifacts a
+	    on conflict (artifact_id) do update set version_count = excluded.version_count
+	 where kept.version_count is distinct from excluded.version_count`
+
 // withTriggersOff runs fn on one connection whose session_replication_role is replica, the
 // setting a logical-replication apply or a restore runs under: no ordinary trigger fires for what
 // fn writes, the embedding triggers included, exactly as for content written before 0073-0077.
@@ -83,6 +94,7 @@ func withTriggersOff(t *testing.T, database *store.Store, fn func(q querier)) {
 		}
 	}()
 	fn(conn)
+	mustExec(t, conn, syncVersionCountsSQL)
 }
 
 // withTableTriggersOff runs fn in one transaction that disables every user trigger of table
@@ -103,6 +115,9 @@ func withTableTriggersOff(t *testing.T, database *store.Store, table string, fn 
 	defer func() { _ = tx.Rollback(ctx) }()
 	mustExec(t, tx, "alter table "+table+" disable trigger user")
 	fn(tx)
+	if table == "artifact_versions" {
+		mustExec(t, tx, syncVersionCountsSQL)
+	}
 	mustExec(t, tx, "alter table "+table+" enable trigger user")
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the writes to %s with its triggers off: %v", table, err)
@@ -112,6 +127,13 @@ func withTableTriggersOff(t *testing.T, database *store.Store, table string, fn 
 func mustExec(t *testing.T, q querier, sql string, args ...any) {
 	t.Helper()
 	if _, err := q.Exec(context.Background(), sql, args...); err != nil {
+		t.Fatalf("%s: %v", strings.TrimSpace(sql), err)
+	}
+}
+
+func mustMaintain(t *testing.T, pool *store.Pool, sql string) {
+	t.Helper()
+	if err := testdb.ExecSetupMaintenance(context.Background(), pool, sql); err != nil {
 		t.Fatalf("%s: %v", strings.TrimSpace(sql), err)
 	}
 }

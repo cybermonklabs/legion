@@ -10,26 +10,14 @@ It does not depend on a checkout preserving literal carriage returns.
 
 ## Capture on the pinned main
 
-Use a checkout whose HEAD is `f6e969538d9747d457ad3cf40e39593b7e7e07c6`.
-The successful baseline capture used only the capture harness and this directory overlaid on that checkout, with no producer changes.
-The command below is the command recorded in `main.json`.
-The producer subsequently migrated the harness to `SearchCut.Markdown` and shared its seeding with the live API invariant; repeating the pinned-main capture requires the original harness overlay retained with the capture Job, not that migrated file.
-`DISPATCH_TEST_DATABASE_URL` must already name a real PostgreSQL server on which the test login can create databases and use Dispatch's extensions.
-The API package's existing `storetest` harness makes a file-copy database with JIT off and drops its database when the test binary ends.
+`main.json` was captured on a checkout whose HEAD was `f6e969538d9747d457ad3cf40e39593b7e7e07c6`, with only the capture harness and this directory overlaid on it and no producer changes, over a real PostgreSQL 18.6 server.
+No test of this package captures it again; its `command` member records the command that ran the capture.
 No database URL or credential is written into the capture.
 
-```bash
-cd packages/envoy && DISPATCH_TEST_DATABASE_URL="$DISPATCH_TEST_DATABASE_URL" DISPATCH_SEARCH_ORIGINS_BASE=f6e969538d9747d457ad3cf40e39593b7e7e07c6 DISPATCH_SEARCH_ORIGINS_CAPTURE="$PWD/internal/dispatch/api/testdata/search_task_origins/main.json" go test -count=1 -timeout=10m -run '^TestCaptureSearchTaskOriginBaseline$' -v ./internal/dispatch/api/
-```
-
-The output is `packages/envoy/internal/dispatch/api/testdata/search_task_origins/main.json`, beside these sources.
 `main.json` is the immutable raw baseline returned by the successful PostgreSQL 18.6 capture.
 Do not regenerate it from the producer or hand-edit its headline/tree records.
-With no `DISPATCH_SEARCH_ORIGINS_CAPTURE`, the capture test skips and writes nothing.
-The base environment variable is a required declaration; the test does not run Git to establish the checkout's identity.
-The Job must establish that identity before overlaying the harness.
 
-The JSON contains the exact command above, the declared base, PostgreSQL's version, `lc_collate`, `lc_ctype`, and one `records` element per named case.
+The JSON contains the capture's command, the declared base, PostgreSQL's version, `lc_collate`, `lc_ctype`, and one `records` element per named case.
 Each element has the input-file SHA-256, source kind, actual full `raw_source`, PostgreSQL's one-based character `window_start`, `raw_window`, the real statement's `normalized_window`, its `ts_headline` and sentinel pair, `marked_markdown` from main's `SearchSnippet`, and the API's `snippet` and `snippet_tree`.
 Ask records also contain the authored fields read from the database, including the actual node answer used by `askSearchTextOf`.
 `statement_snippet` and `statement_snippet_tree` preserve the scanner's reading before the past-time absent-field policy.
@@ -90,8 +78,8 @@ Every reused source still produces a separate document/ask record.
 The existing fixtures and test commands remain unchanged.
 At this baseline, `api/search_headline_test.go` and `api/search_snippet_tags_test.go` obtain their headlines on real PostgreSQL; the measured headline/tag literals are in `pmdoc/fragment_test.go`, `pmdoc/headline_tags_test.go` and `pmdoc/display_json_test.go`.
 Those API files do not read a headline/tag JSON golden or expose a capture environment variable.
-This capture follows the existing opt-in database-test command pattern in `TestSearchReadSplitScript` and `testdata/search_split/README.md`, and the command/base/input-hash record pattern of `pmdoc/attribute_encodings_test.go`.
-It adds a sibling of the existing `api/testdata/search_split` captures, not a replacement for their records or for the measured tag literals.
+This capture follows the opt-in database-test command pattern in `TestSearchReadSplitScript` and `testdata/search_split/README.md`, and the command/base/input-hash record pattern of `pmdoc/attribute_encodings_test.go`.
+It adds a sibling of the `api/testdata/search_split` captures, not a replacement for their records or for the measured tag literals.
 
 The existing real-PostgreSQL headline/tag cases can still be run from the repository root with:
 

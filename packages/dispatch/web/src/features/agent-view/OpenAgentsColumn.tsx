@@ -98,10 +98,11 @@ function OpenAgentDragOverlay(): ReactNode {
   const { active } = useDndContext();
   const sessionId = active?.data.current?.sessionId;
   return createPortal(
-    <DragOverlay dropAnimation={null} zIndex={40}>
+    <DragOverlay dropAnimation={null} zIndex={60}>
       {typeof sessionId === "string" ? (
         <div
           className={`pointer-events-none max-w-60 rounded border p-2 text-sm shadow-lg ${railBorder} ${railBg} ${railText}`}
+          data-testid="open-agent-drag-overlay"
         >
           <AgentName kind="static" sessionId={sessionId} storedTitle={undefined} />
         </div>
@@ -111,7 +112,6 @@ function OpenAgentDragOverlay(): ReactNode {
   );
 }
 
-/** Groups: agent and unread count, controls, then view state and pane on a second line. */
 function OpenAgentRow({
   compact,
   onClose,
@@ -273,7 +273,6 @@ export function OpenAgentsColumn({
     if (!split || panes === null) return MAX_COLUMN_WIDTH;
     const box = rowsShown ? column.current : null;
     const paneWidth = panes.getBoundingClientRect().width;
-    // Tailwind spacing steps are quarter-rem.
     const room =
       box === null
         ? railInsetRoom(parseFloat(getComputedStyle(document.documentElement).fontSize) / 4)
@@ -293,7 +292,6 @@ export function OpenAgentsColumn({
     return () => observer.disconnect();
   }, [area, compact, measureLimit, shown, split]);
   const resize = (next: number) => {
-    // Read both boxes at the write, not the previous observer delivery during a drag.
     const max = measureLimit();
     if (max >= MIN_COLUMN_WIDTH) onWidthChange(Math.min(next, max));
   };
@@ -524,15 +522,16 @@ export function OpenAgentsColumn({
     );
     body = compact ? (
       <>
+        {}
         <div
           aria-hidden="true"
-          className={`fixed inset-0 z-20 xl:hidden ${backdrop50}`}
+          className={`fixed inset-0 z-50 xl:hidden ${backdrop50}`}
           onClick={onSheetClose}
         />
         <aside
           aria-label="Open agents"
           aria-modal="true"
-          className={`fixed inset-y-0 right-0 z-30 flex w-80 max-w-[calc(100vw-2rem)] flex-col border-l p-2 shadow-2xl xl:hidden ${railBorder} ${railBg} ${railText}`}
+          className={`fixed inset-y-0 right-0 z-50 flex w-80 max-w-[calc(100vw-2rem)] flex-col border-l p-2 shadow-2xl xl:hidden ${railBorder} ${railBg} ${railText}`}
           data-testid="open-agents-sheet"
           ref={dialog.containerRef}
           role="dialog"

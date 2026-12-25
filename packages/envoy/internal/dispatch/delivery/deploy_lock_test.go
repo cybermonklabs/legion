@@ -17,8 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// seedLiveCheck writes HEAD-<number>, an open issue of acme/widgets, with a live production result
-// of program, and answers its key: an issue a deploy of acme/widgets announces itself on.
 func seedLiveCheck(t *testing.T, ctx context.Context, pool *store.Pool, number int, program string) string {
 	t.Helper()
 	issue := seedHeadIssue(t, ctx, pool, number)
@@ -36,8 +34,6 @@ func seedLiveCheck(t *testing.T, ctx context.Context, pool *store.Pool, number i
 	return issue
 }
 
-// holdIssueOwnerLock begins a transaction that holds issue's owner lock, as every writer of the
-// issue takes it, until the test ends or it is rolled back.
 func holdIssueOwnerLock(t *testing.T, ctx context.Context, pool *store.Pool, issue string) pgx.Tx {
 	t.Helper()
 	tx, err := pool.Begin(ctx)
@@ -51,11 +47,6 @@ func holdIssueOwnerLock(t *testing.T, ctx context.Context, pool *store.Pool, iss
 	return tx
 }
 
-// finishesWithoutWaiting runs write on a pool of its own and fails the test if, before write
-// returns, a backend of that pool queues behind a lock holder's transaction owns in a statement
-// that takes an advisory lock (advisoryLockStatements): the write waited on a lock the test holds.
-// Only the write runs on that pool, so a backend queued there is the write's own
-// (storetest.WaitForRunningQueuedBehind), and no other session waiting beside it is taken for it.
 func finishesWithoutWaiting(t *testing.T, holder pgx.Tx, pool *store.Pool, what string, write func(writer *store.Pool) error) {
 	t.Helper()
 	writing := advisoryLockStatements()
@@ -91,9 +82,6 @@ func routeDeploy(program string, commit int) displaymodel.Deploy {
 	}
 }
 
-// TestRecordingADeployTakesNoIssueOwnerLock: a deploy write, by the route and by the delivery
-// timeline, commits while another writer holds the owner lock of an issue the deploy announces
-// itself on, and the deploy then owes that issue its event.
 func TestRecordingADeployTakesNoIssueOwnerLock(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -101,21 +89,21 @@ func TestRecordingADeployTakesNoIssueOwnerLock(t *testing.T) {
 	issue := seedLiveCheck(t, ctx, pool, 900, "")
 	base := time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC)
 	seedDeployRun(t, ctx, pool, 100, base, base.Add(time.Hour), DeliveryJobConclusionSuccess)
-	if _, err := RecordProductionDeploys(ctx, pool, settings); err != nil {
+	if _, err := RecordProductionDeploys(ctx, pool, events.NewBroker(), settings); err != nil {
 		t.Fatal(err)
 	}
 	seedDeployRun(t, ctx, pool, 200, base, base.Add(2*time.Hour), DeliveryJobConclusionSuccess)
 	holder := holdIssueOwnerLock(t, ctx, pool, issue)
 
 	finishesWithoutWaiting(t, holder, pool, "the route's deploy write", func(writer *store.Pool) error {
-		_, created, err := RecordDeploy(ctx, writer, routeDeploy("renderer", 1))
+		_, created, err := RecordDeploy(ctx, writer, events.NewBroker(), routeDeploy("renderer", 1))
 		if err == nil && !created {
 			err = fmt.Errorf("the deploy was not recorded")
 		}
 		return err
 	})
 	finishesWithoutWaiting(t, holder, pool, "the delivery timeline's deploy write", func(writer *store.Pool) error {
-		recorded, err := RecordProductionDeploys(ctx, writer, settings)
+		recorded, err := RecordProductionDeploys(ctx, writer, events.NewBroker(), settings)
 		if err == nil && recorded != 1 {
 			err = fmt.Errorf("recorded %d deploys, want 1", recorded)
 		}
@@ -133,9 +121,6 @@ func TestRecordingADeployTakesNoIssueOwnerLock(t *testing.T) {
 	}
 }
 
-// TestRecordingADeployHoldsNoRepositoryLockAcrossTheFanOut: while a fan-out batch waits for the
-// owner lock of an issue of its batch, a deploy of the same repository and program is recorded,
-// and a writer of an issue of a later batch takes that issue's owner lock, neither waiting.
 func TestRecordingADeployHoldsNoRepositoryLockAcrossTheFanOut(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -143,7 +128,7 @@ func TestRecordingADeployHoldsNoRepositoryLockAcrossTheFanOut(t *testing.T) {
 	for number := range DeployFanOutBatch + 10 {
 		issues = append(issues, seedLiveCheck(t, ctx, pool, 1000+number, ""))
 	}
-	if _, _, err := RecordDeploy(ctx, pool, routeDeploy("renderer", 1)); err != nil {
+	if _, _, err := RecordDeploy(ctx, pool, events.NewBroker(), routeDeploy("renderer", 1)); err != nil {
 		t.Fatal(err)
 	}
 	// The fan-out runs on a pool of its own, opened before the holder so that it closes after the
@@ -163,7 +148,7 @@ func TestRecordingADeployHoldsNoRepositoryLockAcrossTheFanOut(t *testing.T) {
 
 	recorded := make(chan error, 1)
 	go func() {
-		_, _, err := RecordDeploy(ctx, pool, routeDeploy("renderer", 2))
+		_, _, err := RecordDeploy(ctx, pool, events.NewBroker(), routeDeploy("renderer", 2))
 		recorded <- err
 	}()
 	if err := testwait.Receive(t, "the deploy write beside the fan-out", recorded); err != nil {
@@ -196,9 +181,6 @@ func TestRecordingADeployHoldsNoRepositoryLockAcrossTheFanOut(t *testing.T) {
 	}
 }
 
-// TestTwoProgramsOfOneRepositoryRecordTheirDeploysTogether: a deploy of one program of a
-// repository is recorded while a write of another program of it holds its program's lock, and a
-// deploy of the held program waits for it.
 func TestTwoProgramsOfOneRepositoryRecordTheirDeploysTogether(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -212,7 +194,7 @@ func TestTwoProgramsOfOneRepositoryRecordTheirDeploysTogether(t *testing.T) {
 	}
 
 	finishesWithoutWaiting(t, holder, pool, "a deploy of the other program", func(writer *store.Pool) error {
-		_, _, err := RecordDeploy(ctx, writer, routeDeploy("worker", 1))
+		_, _, err := RecordDeploy(ctx, writer, events.NewBroker(), routeDeploy("worker", 1))
 		return err
 	})
 	// The deploy of the held program runs on a pool of its own, so the backend queued behind the
@@ -221,7 +203,7 @@ func TestTwoProgramsOfOneRepositoryRecordTheirDeploysTogether(t *testing.T) {
 	heldPool := storetest.Traced(t, pool, held, nil)
 	same := make(chan error, 1)
 	go func() {
-		_, _, err := RecordDeploy(ctx, heldPool, routeDeploy("renderer", 2))
+		_, _, err := RecordDeploy(ctx, heldPool, events.NewBroker(), routeDeploy("renderer", 2))
 		same <- err
 	}()
 	if _, answer, early := storetest.WaitForRunningQueuedBehind(t, holder, held, same); early {

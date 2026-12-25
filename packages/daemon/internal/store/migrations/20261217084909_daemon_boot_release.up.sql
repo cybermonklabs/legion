@@ -1,0 +1,35 @@
+-- 20261217084909_daemon_boot_release.up.sql — the release each boot of a daemon ran.
+--
+-- daemon_boot.release is the build a daemon with the workflow names itself by (the release
+-- `legion version` prints, else its revision; the daemon's dispatchRelease), written in the
+-- transaction of the boot's repair of the open production checks (store.RecordBootRelease), so a
+-- boot carries it only once that repair pass committed. The repair (the daemon's
+-- repairOpenChecks, workflow.Engine.RepairOpenChecks) reads the release of the project's newest
+-- boot before its own (store.PreviousBootRelease) and runs only where that release differs from
+-- its own, or is not known: the shape it repairs arises only where a release rolls forward after a
+-- rollback, so a boot of the same release replays nothing it does not owe (Main's decision of
+-- 2026-12-16 on INFRA-3570), and a first boot of a release that stopped before its repair leaves
+-- the repair to the next.
+--
+-- Every row the table already holds takes null, a release not known, so the first boot of this
+-- release runs the repair once. The release before this one names each column of daemon_boot it
+-- writes (the store's insertBoot), so its boot rows take null too, and the boot of this release
+-- after them runs the repair: that is the roll forward after a rollback this column exists for.
+--
+-- There is no down file. This directory keeps none, so the way back is the one transaction that
+-- closes this header, its last paragraph (migrations.WayBack), run with every daemon of the
+-- database stopped and before the release before starts, through
+-- PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1, in its place among the
+-- ways back of the rollback ("The ways back a rollback runs" in docs/kubernetes/the-ways-back-a-rollback-runs.md). It touches
+-- only daemon_boot.release and this migration's version row, which no other way back reads or
+-- writes. The release before needs neither the drop nor the delete, since it never names the
+-- column: the delete makes the version the store reports, its highest recorded row
+-- (store.SchemaVersionTx), that release's own again, and both are owed to the roll-forward, which
+-- then runs this file again and adds the column again, null on every row, so the first boot after
+-- it runs the repair once. Each statement runs again with no error.
+--
+-- begin;
+-- alter table daemon_boot drop column if exists release;
+-- delete from schema_version where version = 20261217084909;
+-- commit;
+alter table daemon_boot add column release text;

@@ -1,5 +1,3 @@
-// The session file an Oh My Pi of the dispatch-session-settings driver writes, read as the checks'
-// oracle for turns, switches and the cards pi-envoy delivers.
 import { readFileSync } from "node:fs";
 
 export interface Entry {
@@ -34,13 +32,11 @@ export interface Entry {
     readonly isError?: boolean;
     readonly toolName?: string;
     readonly tag?: string;
-    /** When the host started the message, in milliseconds. */
     readonly timestamp?: number;
     readonly content?: unknown;
   };
 }
 
-/** The session file's entries; none while the host has not written it yet. */
 export function entries(file: string): Entry[] {
   let raw: string;
   try {
@@ -74,7 +70,6 @@ export const userMessages = (file: string) =>
 export const assistantMessages = (file: string) =>
   entries(file).filter((entry) => entry.type === "message" && entry.message?.role === "assistant");
 export const turnModel = (entry: Entry) => `${entry.message?.provider}/${entry.message?.model}`;
-/** Envoy cards holding `needle`: what pi-envoy delivers for every frame that is not a turn. */
 export const cards = (all: readonly Entry[], needle: string) =>
   all.filter(
     (entry) =>
@@ -82,7 +77,6 @@ export const cards = (all: readonly Entry[], needle: string) =>
       entry.customType === "envoy-message" &&
       text(entry.content).includes(needle)
   );
-/** The attempts pi-envoy recorded as handled, by Dispatch message id. */
 export const handledAttempts = (all: readonly Entry[]) =>
   all.flatMap((entry) =>
     entry.type === "custom" && entry.customType === "envoy-dispatch-handled-attempt"

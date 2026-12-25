@@ -18,11 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// reopenedPool opens a second pool on pool's database, from the configuration pool was opened
-// with and whatever change configure makes to a copy of it, and closes it after t ends
-// (closeThroughTheSharedWait). The production pool is built in store.Open and is not a seam a test
-// may configure, so every test that needs a pool of its own shape opens it here: Traced, Reopened,
-// SingleConnection and SecondProcess.
 func reopenedPool(t testing.TB, pool *store.Pool, configure func(*pgxpool.Config)) *store.Pool {
 	t.Helper()
 	config := pool.Config()
@@ -36,17 +31,11 @@ func reopenedPool(t testing.TB, pool *store.Pool, configure func(*pgxpool.Config
 	return reopened
 }
 
-// Reopened is a store on database's own database whose pool reopenedPool opens with configure's
-// change to its configuration. The store ends the settings restore and the lock-holder diagnosis
-// of its migrations at t's give-up (withTestDeadline).
 func Reopened(t testing.TB, database *store.Store, configure func(*pgxpool.Config)) *store.Store {
 	t.Helper()
 	return withTestDeadline(t, &store.Store{Pool: reopenedPool(t, database.Pool, configure)})
 }
 
-// SingleConnection is a Reopened store of one connection, which every read on it takes, so a test
-// reads one connection's own state - the statements it has prepared (pg_prepared_statements) - as
-// the reads it drives leave it.
 func SingleConnection(t testing.TB, database *store.Store) *store.Store {
 	t.Helper()
 	return Reopened(t, database, func(config *pgxpool.Config) {
@@ -56,12 +45,6 @@ func SingleConnection(t testing.TB, database *store.Store) *store.Store {
 	})
 }
 
-// Traced opens a pool on pool's database whose every statement tracer sees, with params set on
-// each of its connections, closed after t ends. The lease and listener connections opened from its
-// configuration (store.Pool.Leases, store.Pool.Listener) are traced too. Only the code under test
-// is given it, so everything tracer sees is that code's. pgx reports one query start per statement
-// sent on its own and one batch start per batch, whatever that batch holds, so a tracer that also
-// implements pgx.BatchTracer counts a read's round trips.
 func Traced(t testing.TB, pool *store.Pool, tracer pgx.QueryTracer, params map[string]string) *store.Pool {
 	t.Helper()
 	return reopenedPool(t, pool, func(config *pgxpool.Config) {
@@ -72,7 +55,6 @@ func Traced(t testing.TB, pool *store.Pool, tracer pgx.QueryTracer, params map[s
 	})
 }
 
-// StatementCounter counts every statement started on the pool it traces (Traced).
 type StatementCounter struct{ count atomic.Int64 }
 
 func (c *StatementCounter) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
@@ -82,14 +64,10 @@ func (c *StatementCounter) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ p
 
 func (c *StatementCounter) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-// Count is how many statements c has counted.
 func (c *StatementCounter) Count() int64 {
 	return c.count.Load()
 }
 
-// AwaitQuiet waits until counter has counted no statement for quiet, failing once within passes.
-// Rows not yet moved to the shared wait still use this; AwaitQuietBecause is the form a moved row
-// calls, and this goes with its last caller.
 func AwaitQuiet(t testing.TB, counter *StatementCounter, quiet, within time.Duration) {
 	t.Helper()
 	deadline := time.Now().Add(within)
@@ -105,10 +83,6 @@ func AwaitQuiet(t testing.TB, counter *StatementCounter, quiet, within time.Dura
 	}
 }
 
-// AwaitQuietBecause waits, through the shared wait, until counter has counted no statement over a
-// span of quiet: a span held for why, as testwait.Span holds one, which says why neither the state
-// the code leaves, synctest.Wait nor a later action's effect shows the code at rest instead. Its
-// one bound is the shared wait's, and its failure names the last count it read.
 func AwaitQuietBecause(t testing.TB, counter *StatementCounter, quiet time.Duration, why string) {
 	t.Helper()
 	if strings.TrimSpace(why) == "" {
@@ -123,9 +97,6 @@ func AwaitQuietBecause(t testing.TB, counter *StatementCounter, quiet time.Durat
 	})
 }
 
-// RequireNoStatements fails if counter counts any statement over window.
-// Rows not yet moved to the shared wait still use this; RequireNoStatementsBecause is the form a
-// moved row calls, and this goes with its last caller.
 func RequireNoStatements(t testing.TB, counter *StatementCounter, window time.Duration, what string) {
 	t.Helper()
 	before := counter.Count()
@@ -135,9 +106,6 @@ func RequireNoStatements(t testing.TB, counter *StatementCounter, window time.Du
 	}
 }
 
-// RequireNoStatementsBecause fails if counter counts any statement over a span of window, a
-// testwait.Span held for why, which says why neither the state the code leaves, synctest.Wait nor
-// a later action's effect proves the absence instead.
 func RequireNoStatementsBecause(t testing.TB, counter *StatementCounter, window time.Duration, what, why string) {
 	t.Helper()
 	before := counter.Count()
@@ -147,7 +115,6 @@ func RequireNoStatementsBecause(t testing.TB, counter *StatementCounter, window 
 	}
 }
 
-// StatementRecorder records the SQL of every statement run on the pool it traces (Traced).
 type StatementRecorder struct {
 	mu  sync.Mutex
 	sql []string
@@ -162,19 +129,12 @@ func (r *StatementRecorder) TraceQueryStart(ctx context.Context, _ *pgx.Conn, da
 
 func (r *StatementRecorder) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-// Statements is the SQL of every statement r has recorded, in the order they started.
 func (r *StatementRecorder) Statements() []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return append([]string(nil), r.sql...)
 }
 
-// CommitBetweenReads runs the commit it was armed with, once, the moment the first statement
-// naming one of its tables ends on the pool it traces (Traced), and holds every other statement
-// naming one of them from starting until that commit has returned: a commit landing between a
-// reader's statements on those tables, whether they run in turn or side by side, made without
-// timing. The commit runs on a pool it does not trace, since a statement of its own naming one of
-// the tables would wait for it.
 type CommitBetweenReads struct {
 	tables   []string
 	mu       sync.Mutex
@@ -184,12 +144,10 @@ type CommitBetweenReads struct {
 	fired    bool
 }
 
-// NewCommitBetweenReads is a CommitBetweenReads on the statements whose SQL names one of tables.
 func NewCommitBetweenReads(tables ...string) *CommitBetweenReads {
 	return &CommitBetweenReads{tables: tables}
 }
 
-// commitsAtEnd marks the context of the statement whose end runs the armed commit.
 type commitsAtEnd struct{}
 
 func (c *CommitBetweenReads) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
@@ -226,26 +184,18 @@ func (c *CommitBetweenReads) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ p
 	close(done)
 }
 
-// Arm sets the commit the next statement naming one of the tables ends with.
 func (c *CommitBetweenReads) Arm(commit func()) {
 	c.mu.Lock()
 	c.commit, c.done, c.fired = commit, make(chan struct{}), false
 	c.mu.Unlock()
 }
 
-// Fired is whether the armed commit ran.
 func (c *CommitBetweenReads) Fired() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.fired
 }
 
-// StatementGate is a pgx tracer that stops at one statement of the connections it traces. Once
-// armed, it calls at, once, at the start of the first statement match accepts, with that
-// statement's context and connection, before pgx sends the statement, and then returns the context
-// as it came: at ends the caller's context there, or waits for the caller to end it. RolledBack
-// then delivers how the first ROLLBACK pgx starts on that connection from that statement on ended:
-// the statement itself, or the rollback of the transaction it failed.
 type StatementGate struct {
 	mu          sync.Mutex
 	match       func(pgx.TraceQueryStartData) bool
@@ -255,23 +205,18 @@ type StatementGate struct {
 	rolledBack  chan error
 }
 
-// NewStatementGate is a StatementGate that is not armed yet.
 func NewStatementGate() *StatementGate {
 	return &StatementGate{rolledBack: make(chan error, 1)}
 }
 
-// IsRollback matches the ROLLBACK pgx sends to end a transaction (pgx.Tx.Rollback).
 func IsRollback(data pgx.TraceQueryStartData) bool { return data.SQL == "rollback" }
 
-// Arm makes the gate stop at the first statement match accepts from now on.
 func (g *StatementGate) Arm(match func(pgx.TraceQueryStartData) bool, at func(context.Context, *pgx.Conn)) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.match, g.at = match, at
 }
 
-// RolledBack delivers, once, the error the first ROLLBACK pgx starts on the connection the gate
-// stopped at, from the statement it stopped at on, ended with: nil where the database rolled it back.
 func (g *StatementGate) RolledBack() <-chan error { return g.rolledBack }
 
 func (g *StatementGate) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
