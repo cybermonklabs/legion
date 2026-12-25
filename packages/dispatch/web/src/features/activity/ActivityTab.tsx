@@ -142,7 +142,7 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
   const firstRow = items.find(
     (item) => item.kind !== "day-divider" && item.kind !== "unread-divider"
   )?.id;
-  const olderFailed = olderRefused && log.hasNextPage && !log.isFetchingNextPage;
+  const olderFailed = log.isFetchNextPageError && !log.isFetchingNextPage && olderRefused !== null;
 
   return (
     <section aria-label="Activity" className="flex min-h-[60dvh] flex-col gap-3 pb-8">

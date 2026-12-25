@@ -135,10 +135,10 @@ export function useRowWindow({
   const requested = useRef<string | undefined>(undefined);
   useEffect(() => {
     if (!readAhead || after?.state !== "more" || after.cursor === undefined) return;
-    if (requested.current === after.cursor) return;
+    if (requested.current === String(keys.length)) return;
     const lastRow = list.current?.querySelector(`:scope > [data-index="${keys.length - 1}"]`);
     if (lastRow == null || lastRow.getBoundingClientRect().height === 0) return;
-    requested.current = after.cursor;
+    requested.current = String(keys.length);
     after.load();
   });
 
