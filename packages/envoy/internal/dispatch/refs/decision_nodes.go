@@ -570,7 +570,7 @@ func (o OpenedAskTies) Queue(batch *store.WriteBatch) error {
 	return nil
 }
 
-// QuestionCitations is the links of the blocks of a document version that cite, by `#id`, an ask
+// QuestionCitations is the index of the blocks of a document version that cite, by `#id`, an ask
 // its settlement opened, planned apart from the rest of the version's block index
 // (PlanQuestionCitations), for a version past the bound a write indexes its blocks within, whose
 // other blocks the block-index reconciliation indexes.
@@ -580,12 +580,19 @@ type QuestionCitations struct {
 	stated graphstore.Uncaused
 }
 
-// PlanQuestionCitations plans, against index, the links of each block of version of the document
-// artifactID, rendered as blocks with its text's mentions located, that writes a mention of one of
-// asks: every mention that block writes, which replaces that block's mention rows and no other row
-// of the document, and, where the index names no node of the block, its node and its membership of
-// the document. It plans nothing where no block mentions one of asks.
-func PlanQuestionCitations(ctx context.Context, q store.Queryer, index BlockIndex, artifactID string, record IndexedVersion, version int, at time.Time, blocks []model.ArtifactBlock, located []text.Located, asks []string) (QuestionCitations, error) {
+// PlanQuestionCitations plans, against index, the index of each block of version of the document
+// artifactID that writes a mention of one of asks: the version is markdown, rendered as blocks,
+// with its mentions located, its dashboard URLs read against origins, and typed its typed-node
+// facts. A block qualifies where it and each block that holds it, up to one the index holds a row
+// of, one whose parent is an ask, or the document, is a plain block (BlockSupertag) whose address
+// fits the store's key. Each of those blocks the index holds no row of takes the row, the text,
+// the node, the membership of the document and the parent a pass over the whole version gives a
+// block it adds, dated as that pass dates them, now being the transaction's time; and each
+// qualifying block takes every mention it writes, which replaces that block's mention rows and no
+// other row of the document. So the index projects each node the plan states and each parent it
+// places, and a later pass over a version that no longer holds a block deletes its row and states
+// its node gone. It plans nothing where no block qualifies.
+func PlanQuestionCitations(ctx context.Context, q store.Queryer, index BlockIndex, artifactID string, record IndexedVersion, version int, at, now time.Time, markdown string, origins text.Origins, blocks []model.ArtifactBlock, located []text.Located, typed TypedFacts, asks []string) (QuestionCitations, error) {
 	plan := QuestionCitations{held: index}
 	opened := make(map[Target]struct{}, len(asks))
 	for _, ask := range asks {
@@ -593,10 +600,47 @@ func PlanQuestionCitations(ctx context.Context, q store.Queryer, index BlockInde
 	}
 	nodes, _, _ := uniqueBlocks(blocks)
 	written := blockPairs(nodes, located, nil)
-	citing := map[string]struct{}{}
+	cited := map[string]struct{}{}
 	for _, pair := range written {
 		if _, cites := opened[pair.target]; cites && pair.kind == "mentions" {
-			citing[pair.blockID] = struct{}{}
+			cited[pair.blockID] = struct{}{}
+		}
+	}
+	if len(cited) == 0 {
+		return plan, nil
+	}
+	refKey := record.RefKey
+	fits, _ := blockFits(refKey, nodes)
+	above := blockParents(nodes)
+	positions := make(map[string]int, len(nodes))
+	for position, block := range nodes {
+		positions[block.ID] = position
+	}
+	citing := map[string]struct{}{}
+	added := map[string]struct{}{}
+	for _, id := range slices.Sorted(maps.Keys(cited)) {
+		var chain []string
+		qualifies := true
+		for position := positions[id]; position >= 0; position = above[position] {
+			block := nodes[position]
+			if _, stored := index.blocks[block.ID]; stored {
+				break
+			}
+			if !fits[position] || typed.supertag(block.ID, block.Type) != BlockSupertag {
+				qualifies = false
+				break
+			}
+			chain = append(chain, block.ID)
+			if _, underAsk := typed.askParents[block.ID]; underAsk {
+				break
+			}
+		}
+		if !qualifies {
+			continue
+		}
+		citing[id] = struct{}{}
+		for _, link := range chain {
+			added[link] = struct{}{}
 		}
 	}
 	if len(citing) == 0 {
@@ -608,29 +652,46 @@ func PlanQuestionCitations(ctx context.Context, q store.Queryer, index BlockInde
 			pairs = append(pairs, pair)
 		}
 	}
-	ids := slices.Sorted(maps.Keys(citing))
+	plan.blocks = BlockIndexing{
+		artifactID: artifactID, refKey: refKey, version: version, versionAt: at, form: versions.HeadForm,
+		firstIndexing: index.unindexed(),
+		pairs:         pairs, scope: &pairScope{kinds: []string{"mentions"}, blocks: slices.Sorted(maps.Keys(citing))},
+	}
+	b := &plan.blocks
+	held := maps.Clone(index.blocks)
+	if held == nil {
+		held = map[string]storedBlock{}
+	}
 	var placed []graphstore.Node
 	var members []graphstore.UncausedTuple
-	for _, id := range ids {
-		if _, named := index.NodeOf(id); named {
+	for _, block := range nodes {
+		if _, adds := added[block.ID]; !adds {
 			continue
 		}
-		if node, member, fits := BlockInDocument(record, id, at, graphstore.NoEvent); fits {
-			placed = append(placed, node)
-			members = append(members, graphstore.UncausedTuple{Tuple: member})
-		}
+		body := markdown[block.From:block.To]
+		sum := BlockTextSum(body)
+		b.ids, b.types, b.sums = append(b.ids, block.ID), append(b.types, block.Type), append(b.sums, sum)
+		b.excerpts = append(b.excerpts, BlockExcerpt(body, origins))
+		b.textIDs, b.texts = append(b.textIDs, block.ID), append(b.texts, &body)
+		address := blockNodeAddress(refKey, block.ID)
+		held[block.ID] = storedBlock{sum: sum, joined: now, node: address}
+		placed = append(placed, blockNode(address, record, at, graphstore.StateLive, BlockSupertag, true))
+		members = append(members, membership(address, refKey, now, record.Writer))
 	}
-	plan.blocks = BlockIndexing{
-		artifactID: artifactID, refKey: record.RefKey, version: version, versionAt: at, form: versions.HeadForm,
-		pairs: pairs, scope: &pairScope{kinds: []string{"mentions"}, blocks: ids},
+	if err := b.planTextSince(ctx, q, index); err != nil {
+		return QuestionCitations{}, err
 	}
-	links, held, err := plan.blocks.planBlockRefs(ctx, q, index, record.Writer)
+	parents, placement, err := b.planBlockParents(ctx, q, index, nodes, fits, typed.askParents, added, record.Writer)
+	if err != nil {
+		return QuestionCitations{}, err
+	}
+	links, heldLinks, err := b.planBlockRefs(ctx, q, index, record.Writer)
 	if err != nil {
 		return QuestionCitations{}, fmt.Errorf("plan the links of the blocks of %s citing a question its settlement opened: %w", artifactID, err)
 	}
 	plan.stated = graphstore.PlanUncaused(placed, nil)
-	plan.stated.Tuples = append(members, links...)
-	plan.held = BlockIndex{blocks: index.blocks, respellable: index.respellable, links: held, stand: index.stand, placed: index.placed}
+	plan.stated.Tuples = slices.Concat(members, parents, links)
+	plan.held = BlockIndex{blocks: held, respellable: index.respellable, links: heldLinks, stand: index.stand, placed: placement}
 	return plan, nil
 }
 
@@ -647,6 +708,8 @@ func (c QuestionCitations) Queue(batch *store.WriteBatch) error {
 		return nil
 	}
 	graphstore.QueueNodes(batch, c.stated)
+	c.blocks.queueChangedBlocks(batch)
+	c.blocks.queueBlockParents(batch)
 	c.blocks.queueBlockRefs(batch)
 	return nil
 }

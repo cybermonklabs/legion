@@ -247,8 +247,18 @@ func (st *settlement) indexCitingBlocks(ctx context.Context, version model.Versi
 	if err != nil {
 		return graphstore.Uncaused{}, err
 	}
+	now, err := transactionNow(ctx, tx)
+	if err != nil {
+		return graphstore.Uncaused{}, err
+	}
+	blocks := offsetBlocks(offsets)
+	tree := versionTree(s.logger, room, markdown, blocks, st.versioned)
+	facts, err := refs.DecisionFacts(ctx, tx, room, record, blocks, tree, blockPointers(blocks, tree), typedSources(ctx, tx, room, tree, &st.reconciliation.sources))
+	if err != nil {
+		return graphstore.Uncaused{}, err
+	}
 	located := refs.NewReader(ctx, tx, record.Writer, "artifact", room, s.origins).Mentions(markdown)
-	plan, err := refs.PlanQuestionCitations(ctx, tx, index, room, record, version.Number, version.CreatedAt, offsetBlocks(offsets), located, asks)
+	plan, err := refs.PlanQuestionCitations(ctx, tx, index, room, record, version.Number, version.CreatedAt, now, markdown, s.origins, blocks, located, facts, asks)
 	if err != nil {
 		return graphstore.Uncaused{}, err
 	}

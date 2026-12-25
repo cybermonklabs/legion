@@ -603,7 +603,7 @@ func (b *BlockIndexing) indexedNodes(blocks []model.ArtifactBlock) ([]model.Arti
 // (blockTexts). now is the transaction's now(), the time a row the pass inserts is dated by.
 func (b *BlockIndexing) planBlockTexts(index BlockIndex, markdown string, origins text.Origins, nodes []model.ArtifactBlock, fits []bool, now time.Time) blockTexts {
 	stored, refKey := maps.Clone(index.blocks), b.refKey
-	b.firstIndexing = len(stored) == 0
+	b.firstIndexing = index.unindexed()
 	// The blocks whose text this version changed (new, changed or restored), and those it
 	// deleted. held is each block's row as the indexing leaves it, which a later indexing of the
 	// document in this transaction plans against (Held): a row the pass writes names its node
@@ -928,6 +928,17 @@ func (b BlockIndexing) Queue(batch *store.WriteBatch) {
 			delete from document_blocks where artifact_id = $1 and block_id = any($2)
 		`, artifactID, b.deleted)
 	}
+	b.queueChangedBlocks(batch)
+	b.queueBlockParents(batch)
+	b.queueBlockRefs(batch)
+	batch.Queue(fmt.Sprintf("record version %d of %s indexed", version, artifactID), `
+		insert into document_indexed_versions (artifact_id, version) values ($1, $2)
+		on conflict (artifact_id, version) do nothing
+	`, artifactID, version)
+}
+
+func (b BlockIndexing) queueChangedBlocks(batch *store.WriteBatch) {
+	artifactID, version := b.artifactID, b.version
 	if len(b.ids) > 0 {
 		batch.Queue(fmt.Sprintf("record the blocks version %d of %s changed", version, artifactID), `
 			insert into document_blocks (artifact_id, block_id, node_id, node_kind, node_address, type, text_sha256, excerpt, changed_version, changed_at)
@@ -953,12 +964,6 @@ func (b BlockIndexing) Queue(batch *store.WriteBatch) {
 			on conflict (artifact_id, block_id, version) do update set text = excluded.text
 		`, artifactID, b.textIDs, b.texts, b.textVersions)
 	}
-	b.queueBlockParents(batch)
-	b.queueBlockRefs(batch)
-	batch.Queue(fmt.Sprintf("record version %d of %s indexed", version, artifactID), `
-		insert into document_indexed_versions (artifact_id, version) values ($1, $2)
-		on conflict (artifact_id, version) do nothing
-	`, artifactID, version)
 }
 
 // IndexBlocks indexes version's blocks of artifactID in tx at once: the document's index read
@@ -1602,6 +1607,11 @@ func namedNode(refKey, blockID string, fits bool) string {
 		return ""
 	}
 	return blockNodeAddress(refKey, blockID)
+}
+
+func (i BlockIndex) unindexed() bool {
+	return len(i.blocks) == 0 ||
+		i.stand.held && i.stand.version == nil && i.stand.storeVersion == nil && i.stand.latestIndexed == nil
 }
 
 // NodeOf is the node the document_blocks row of block blockID names in the index as it stands -
