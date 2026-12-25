@@ -842,8 +842,8 @@ func slottedCapture(t *testing.T, pool *store.Pool, cursor *int64) {
 func assertCaptureKeptItsSlot(t *testing.T, pool *store.Pool) *record.Issue {
 	t.Helper()
 	got := readIssue(t, pool, "CAPTURE-100")
-	if got == nil || got.Phase != phase.Admitted || got.Awaiting != nil {
-		t.Fatalf("root after the catch-up = %#v, want it admitted with no wait", got)
+	if got == nil || got.Phase != phase.Planning || got.Awaiting != nil {
+		t.Fatalf("root after the catch-up = %#v, want it at its first phase, planning, with no wait", got)
 	}
 	var slotted []string
 	seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
@@ -922,8 +922,8 @@ func TestAnOutageWindowIsDecidedOnceAfterItsCatchUp(t *testing.T) {
 		if got := assertCaptureKeptItsSlot(t, pool); got.DeclaredSeq != 0 {
 			t.Fatalf("declared_seq = %d, want the answered hand-back taken in", got.DeclaredSeq)
 		}
-		if notices := captureNotices(t, pool); len(notices) != 0 {
-			t.Fatalf("notices = %v, want none", notices)
+		if notices := captureNotices(t, pool); !slices.Equal(notices, []string{"notice:phase-finished"}) {
+			t.Fatalf("notices = %v, want only the admitted phase's end as the first phase starts", notices)
 		}
 	})
 	t.Run("a second question left with the person", func(t *testing.T) {
@@ -998,11 +998,11 @@ func TestARootRecordedBeforeTheCursorGetsOneAtItsFirstHandout(t *testing.T) {
 	}
 }
 
-func TestAReadmittedRootsCatchUpReadsFromItsReadmission(t *testing.T) {
+func TestAReadmittedRootStartsItsFirstPhaseWithItsCatchUpCursorReset(t *testing.T) {
 	t.Parallel()
 	const readmittedAt int64 = 50
 	client := &awaitingDispatch{issue: dispatch.Issue{Key: "CAPTURE-100", LastSeq: readmittedAt + 1},
-		events: []json.RawMessage{specChanges(20, 3, "name the rollback path")}}
+		events: []json.RawMessage{askOpened(readmittedAt+1, "ask-after-readmission")}}
 	pool, w := catchUpRig(t, client, 1)
 	lingers := time.Date(2099, 1, 1, 0, 0, 0, 0, time.UTC)
 	seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
@@ -1023,8 +1023,8 @@ func TestAReadmittedRootsCatchUpReadsFromItsReadmission(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if got.Generation != 2 || got.Phase != phase.Admitted {
-			t.Fatalf("reopened root = %#v, want generation 2, admitted", got)
+		if got.Generation != 2 || got.Phase != phase.Planning {
+			t.Fatalf("reopened root = %#v, want generation 2 at its first phase, planning", got)
 		}
 		if cursor, set, err := records.CaughtUpSeq(ctx, tx, "CAPTURE-100"); err != nil || !set || cursor != 0 {
 			t.Errorf("catch-up cursor after the re-admission = %d (set %t, %v), want 0", cursor, set, err)
@@ -1034,8 +1034,8 @@ func TestAReadmittedRootsCatchUpReadsFromItsReadmission(t *testing.T) {
 	if err := bootCatchUp(t, w); err != nil {
 		t.Fatalf("catch up: %v", err)
 	}
-	if !slices.Equal(client.afters, []int64{readmittedAt}) {
-		t.Errorf("event log read after %v, want one read after the re-admission's handout %d", client.afters, readmittedAt)
+	if len(client.afters) != 0 {
+		t.Errorf("event log read after %v, want no read: the root runs its first phase, which no catch-up reads", client.afters)
 	}
 }
 
@@ -1119,8 +1119,9 @@ func TestAnEventThatFailsToApplyDoesNotStopTheCatchUp(t *testing.T) {
 
 func TestAnEventThatFailedOnceIsAppliedAtTheNextBoot(t *testing.T) {
 	t.Parallel()
-	client := &awaitingDispatch{issue: dispatch.Issue{Key: "CAPTURE-100", LastSeq: 11},
-		events: []json.RawMessage{askOpened(7, "ask-lost"), askOpened(9, "ask-q"), askClosed(11, "answered", "ask-q", "question", alice)}}
+	client := &awaitingDispatch{issue: dispatch.Issue{Key: "CAPTURE-100", LastSeq: 13},
+		events: []json.RawMessage{askOpened(7, "ask-lost"), askOpened(9, "ask-q"), askClosed(11, "answered", "ask-q", "question", alice),
+			askOpened(13, "ask-later")}}
 	pool, w := catchUpRig(t, client, 1)
 	healthy := w.handlers
 	w.handlers = append([]intake.Handler{failingFact{seq: 7}}, healthy...)
@@ -1145,8 +1146,8 @@ func TestAnEventThatFailedOnceIsAppliedAtTheNextBoot(t *testing.T) {
 			t.Errorf("ask-lost after two boots = %#v, want it mirrored open by the second boot", lost)
 		}
 		got, set, err := records.CaughtUpSeq(ctx, tx, "CAPTURE-100")
-		if err != nil || !set || got != 11 {
-			t.Errorf("catch-up cursor after the second boot = %d (set %t, %v), want 11", got, set, err)
+		if err != nil || !set || got != 13 {
+			t.Errorf("catch-up cursor after the second boot = %d (set %t, %v), want 13", got, set, err)
 		}
 		return nil
 	})
@@ -1221,8 +1222,9 @@ func (c *catchUpApplies) appliedIDs() []string {
 
 func TestAnEventThatFailsAtEveryBootLeavesTheNextBootOnlyItsOwnApply(t *testing.T) {
 	t.Parallel()
-	client := &awaitingDispatch{issue: dispatch.Issue{Key: "CAPTURE-100", LastSeq: 11},
-		events: []json.RawMessage{askOpened(7, "ask-broken"), askOpened(9, "ask-q"), askClosed(11, "answered", "ask-q", "question", alice)}}
+	client := &awaitingDispatch{issue: dispatch.Issue{Key: "CAPTURE-100", LastSeq: 13},
+		events: []json.RawMessage{askOpened(7, "ask-broken"), askOpened(9, "ask-q"), askClosed(11, "answered", "ask-q", "question", alice),
+			askOpened(13, "ask-later")}}
 	pool, w := catchUpRig(t, client, 1)
 	w.handlers = append([]intake.Handler{failingFact{seq: 7}}, w.handlers...)
 	cursor := catchUpHandout

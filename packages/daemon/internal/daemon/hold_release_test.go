@@ -783,7 +783,7 @@ func TestANewerLabeledEventInTheWindowBetweenReleasesCommitAndItsCommitHookIsRec
 	admission := admit.New(record.NewStore(), engine, 1, "CAPTURE", log)
 
 	reconcileAdmission(t, pool, admission, []dispatch.IssueSummary{
-		{Key: "LEGION-RACE", ResolvedRepo: "sjawhar/legion", Title: "race", Status: "todo", Rank: "A", HandedOver: false, LastSeq: 1},
+		{Key: "LEGION-777", ResolvedRepo: "sjawhar/legion", Title: "race", Status: "todo", Rank: "A", HandedOver: false, LastSeq: 1},
 	}, 10, intake.DispatchConsumerPosition{AckFloorStream: 0, Idle: false})
 	if !admission.Held() {
 		t.Fatal("Held() = false after seeding a behind unlabeled record, want it held")
@@ -807,23 +807,23 @@ func TestANewerLabeledEventInTheWindowBetweenReleasesCommitAndItsCommitHookIsRec
 	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
 		pg.OnCommit(ctx, func() {
 			if _, err := intake.ApplyFact(context.Background(), pool, "dispatch", "label-added-in-race-window", intake.DispatchIssue{
-				Key: "LEGION-RACE", ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated", Status: "todo", Title: "race", Rank: "A", HandedOver: true,
+				Key: "LEGION-777", ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated", Status: "todo", Title: "race", Rank: "A", HandedOver: true,
 			}, engine, admission); err != nil {
 				t.Fatalf("apply the racing event: %v", err)
 			}
 			var recorded bool
-			if err := pool.QueryRow(context.Background(), "select exists(select 1 from issues where key = $1)", "LEGION-RACE").Scan(&recorded); err != nil {
-				t.Fatalf("query LEGION-RACE record: %v", err)
+			if err := pool.QueryRow(context.Background(), "select exists(select 1 from issues where key = $1)", "LEGION-777").Scan(&recorded); err != nil {
+				t.Fatalf("query LEGION-777 record: %v", err)
 			}
 			if !recorded {
-				t.Fatal("LEGION-RACE not recorded in the race window, want it recorded despite pending still (momentarily) holding it")
+				t.Fatal("LEGION-777 not recorded in the race window, want it recorded despite pending still (momentarily) holding it")
 			}
 			var slotted bool
-			if err := pool.QueryRow(context.Background(), "select exists(select 1 from slots where issue = $1)", "LEGION-RACE").Scan(&slotted); err != nil {
-				t.Fatalf("query LEGION-RACE slot: %v", err)
+			if err := pool.QueryRow(context.Background(), "select exists(select 1 from slots where issue = $1)", "LEGION-777").Scan(&slotted); err != nil {
+				t.Fatalf("query LEGION-777 slot: %v", err)
 			}
 			if slotted {
-				t.Fatal("LEGION-RACE already slotted before pending cleared, want it recorded but not yet promoted (that transaction's own promote still saw it held)")
+				t.Fatal("LEGION-777 already slotted before pending cleared, want it recorded but not yet promoted (that transaction's own promote still saw it held)")
 			}
 		})
 		_, err := admission.Apply(ctx, tx, intake.DispatchConsumerPosition{AckFloorStream: 10})
@@ -840,8 +840,8 @@ func TestANewerLabeledEventInTheWindowBetweenReleasesCommitAndItsCommitHookIsRec
 	cancel()
 	testwait.Receive(t, "the hold-release poll to return after its cancel", done)
 	drainFixtureRank(t, pool, admission, &outboxDispatch{}, engine, admission)
-	if holders := slotHolders(t, pool); !slices.Equal(holders, []string{"LEGION-RACE"}) {
-		t.Fatalf("slot holders after the closing pass and rank read = %v, want LEGION-RACE alone", holders)
+	if holders := slotHolders(t, pool); !slices.Equal(holders, []string{"LEGION-777"}) {
+		t.Fatalf("slot holders after the closing pass and rank read = %v, want LEGION-777 alone", holders)
 	}
 }
 
@@ -853,7 +853,7 @@ func TestPollHoldReleaseRetriesAFailedClosingPass(t *testing.T) {
 	admission := admit.New(record.NewStore(), engine, 1, "CAPTURE", log)
 
 	reconcileAdmission(t, pool, admission, []dispatch.IssueSummary{
-		{Key: "LEGION-RACE", ResolvedRepo: "sjawhar/legion", Title: "race", Status: "todo", Rank: "A", HandedOver: false, LastSeq: 1},
+		{Key: "LEGION-777", ResolvedRepo: "sjawhar/legion", Title: "race", Status: "todo", Rank: "A", HandedOver: false, LastSeq: 1},
 	}, 10, intake.DispatchConsumerPosition{AckFloorStream: 0, Idle: false})
 	if !admission.Held() {
 		t.Fatal("Held() = false after seeding a behind unlabeled record, want it held")
@@ -878,7 +878,7 @@ func TestPollHoldReleaseRetriesAFailedClosingPass(t *testing.T) {
 	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
 		pg.OnCommit(ctx, func() {
 			if _, err := intake.ApplyFact(context.Background(), pool, "dispatch", "label-added-in-race-window", intake.DispatchIssue{
-				Key: "LEGION-RACE", ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated", Status: "todo", Title: "race", Rank: "A", HandedOver: true,
+				Key: "LEGION-777", ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated", Status: "todo", Title: "race", Rank: "A", HandedOver: true,
 			}, engine, admission); err != nil {
 				t.Fatalf("apply the racing event: %v", err)
 			}
@@ -896,8 +896,8 @@ func TestPollHoldReleaseRetriesAFailedClosingPass(t *testing.T) {
 	cancel()
 	testwait.Receive(t, "the hold-release poll to return after its cancel", done)
 	drainFixtureRank(t, pool, admission, &outboxDispatch{}, engine, admission)
-	if holders := slotHolders(t, pool); !slices.Equal(holders, []string{"LEGION-RACE"}) {
-		t.Fatalf("slot holders after the closing pass and rank read = %v, want LEGION-RACE alone", holders)
+	if holders := slotHolders(t, pool); !slices.Equal(holders, []string{"LEGION-777"}) {
+		t.Fatalf("slot holders after the closing pass and rank read = %v, want LEGION-777 alone", holders)
 	}
 }
 
