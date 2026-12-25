@@ -39,15 +39,15 @@ const issueKeyMarkRoute = http.MethodPatch + " /api/v2/me/marks/{kind}/{id}"
 // The created class of a new issue holds only because each write that takes an issue key in its
 // request reads that the issue exists before it takes that issue's owner lock, while the create
 // that numbers the issue holds that key's owner lock until it commits (advisorystore's README).
-// INFRA-7166's lock-cycle check cannot see a cycle through a created class, so this census is its
-// guard. It reads the server's route table: each write route whose path takes an issue key, and
-// each JSON path of each request type a write route declares that takes one, has a row. Each row
-// sends its write naming the next issue key of a project while another session holds that key's
-// owner lock, and expects the route's answer while the lock is held: its missing-issue refusal,
-// or its usual answer for a field the route reads as a filter, an exclusion or a removal and takes
-// no lock of. Nothing is written for that key: no event, and no row whose key column names it.
-// Every other JSON path is recorded as taking no issue key, and the census fails naming any write
-// route or field that has neither.
+// The lock order's cycle check (advisorystore.NewGraph) adds no edge into a created class, so it
+// cannot see a cycle through one, and this census is its guard. It reads the server's route table:
+// each write route whose path takes an issue key, and each JSON path of each request type a write
+// route declares that takes one, has a row. Each row sends its write naming the next issue key of
+// a project while another session holds that key's owner lock, and expects the route's answer
+// while the lock is held: its missing-issue refusal, or its usual answer for a field the route
+// reads as a filter, an exclusion or a removal and takes no lock of. Nothing is written for that
+// key: no event, and no row whose key column names it. Every other JSON path is recorded as taking
+// no issue key, and the census fails naming any write route or field that has neither.
 func TestEveryWriteThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLock(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)
@@ -273,8 +273,10 @@ var (
 )
 
 // requestJSONPaths is the JSON path of each field typ decodes: a nested object's fields joined by
-// ".", a list's elements by "[]" and a map's values by "{}". A type that decodes itself
-// (json.Unmarshaler, encoding.TextUnmarshaler) is one field; "." is a body that is not an object.
+// ".", a list's elements by "[]" and a map's values by "{}". A struct's fields are named by their
+// json tags, also where the struct decodes itself (json.Unmarshaler). A type decoded from a JSON
+// string (encoding.TextUnmarshaler) and any other type that decodes itself is one field, as is a
+// struct that decodes itself and declares no field; "." is a body that is not an object.
 func requestJSONPaths(typ reflect.Type) []string {
 	var paths []string
 	var walk func(typ reflect.Type, prefix string, inside []reflect.Type)
@@ -282,9 +284,10 @@ func requestJSONPaths(typ reflect.Type) []string {
 		for typ.Kind() == reflect.Pointer {
 			typ = typ.Elem()
 		}
-		decodesItself := typ == timeType || reflect.PointerTo(typ).Implements(jsonUnmarshaler) || reflect.PointerTo(typ).Implements(textUnmarshaler)
+		decodesJSON := reflect.PointerTo(typ).Implements(jsonUnmarshaler)
+		decodesText := !decodesJSON && reflect.PointerTo(typ).Implements(textUnmarshaler)
 		switch {
-		case decodesItself || slices.Contains(inside, typ):
+		case decodesText || decodesJSON && typ.Kind() != reflect.Struct || slices.Contains(inside, typ):
 		case typ.Kind() == reflect.Slice && typ.Elem().Kind() == reflect.Uint8:
 		case typ.Kind() == reflect.Slice || typ.Kind() == reflect.Array:
 			walk(typ.Elem(), prefix+"[]", inside)
@@ -293,6 +296,7 @@ func requestJSONPaths(typ reflect.Type) []string {
 			walk(typ.Elem(), prefix+"{}", inside)
 			return
 		case typ.Kind() == reflect.Struct:
+			walked := len(paths)
 			inside = append(slices.Clone(inside), typ)
 			for index := range typ.NumField() {
 				field := typ.Field(index)
@@ -313,7 +317,9 @@ func requestJSONPaths(typ reflect.Type) []string {
 				}
 				walk(field.Type, strings.TrimPrefix(prefix+"."+name, "."), inside)
 			}
-			return
+			if !decodesJSON || len(paths) > walked {
+				return
+			}
 		}
 		paths = append(paths, cmp.Or(prefix, "."))
 	}
@@ -573,7 +579,7 @@ func issueKeyBodyRows() []issueKeyRow {
 				holder["claim"] = claimTokenOf(unborn, "implementer")
 			}
 		}},
-		answered("PATCH /api/v2/me/marks", "items[]", http.StatusNotFound, "", fromStep("named marks of several kinds", noProject),
+		answered("PATCH /api/v2/me/marks", "items[].id", http.StatusNotFound, "", fromStep("named marks of several kinds", noProject),
 			only(map[string]any{"items": []any{map[string]any{"kind": "issue", "id": "$", "pinned": true}}})),
 		answered("PATCH /api/v2/me/marks", "filter.issue", http.StatusOK, "", fromStep("the narrowing read", noProject), setting(map[string]any{"filter.issue": "$"})),
 		answered("POST /api/v1/issues/{key}/risks", "lens", http.StatusNotFound, "", issueBase, setting(map[string]any{
