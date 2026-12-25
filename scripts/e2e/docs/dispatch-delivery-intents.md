@@ -9,7 +9,7 @@ LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable
 `bazel test //scripts:dispatch_delivery_intents_test` runs it sealed: the target hands it the five programs of `//packages/envoy:delivery_intents_binaries` in `DELIVERY_INTENTS_E2E_BINARIES`, a PostgreSQL server of its own (the `postgres` service, which sets `LEGION_TEST_PG_DSN`), Bun and the checkout's install, so the run builds nothing, and the Dispatch server log goes to the test's undeclared outputs.
 
 Runs on any Linux host with `bun`, `curl`, `psql` and `python3` (for [`lib/held-port.py`](lib/held-port.md) and [`lib/loopback-dsn.py`](lib/loopback-dsn.md)), and `go` where it builds the programs — no Docker.
-It is the live proof of dispatch://INFRA-7343:
+It is the live proof of Dispatch's delivery intents:
 every mention, direct message and broadcast Dispatch commits is delivered exactly once, from the delivery intent its own write committed, however the server dies around it.
 Nothing here is a stand-in for Envoy:
 the listener is the real one, built from the checkout (`packages/envoy/cmd/listener`), and the two sessions hold the consumers it relays to.
@@ -72,14 +72,14 @@ Each item below names a case and how it is driven, then what each session's cons
 - `mention-role-moved` — the same, with the run holding the outbox's publisher hold `dispatch-outbox` from before the write until after the move, the server `SIGKILL`ed on its answer, the claim moved to `dintents-b` while it is down, and the server started again
 
   one copy for `dintents-b`, none for `dintents-a`:
-  the role's holder at delivery is handed the comment, and the holder at the write is handed nothing (R2).
+  the role's holder at delivery is handed the comment, and the holder at the write is handed nothing.
   The hold is what makes that certain rather than likely:
   the write wakes the first process's outbox at its commit, and that outbox would resolve the role and send while the write's answer was still in flight.
   The case takes the hold through `psql` and waits for the server to report `outbox_publisher` false (`/healthz`) before it writes, so the only relay of the intent is the restarted server's, after the claim has moved
 
 - `message-direct` — the person sends a direct message to `dintents-a` (`POST /api/v1/agents/{session_id}/messages`)
 
-  one copy for `dintents-a`, none for `dintents-b`, and the create answers its attempt `sent` rather than `pending` (R5)
+  one copy for `dintents-a`, none for `dintents-b`, and the create answers its attempt `sent` rather than `pending`
 
 - `message-direct-during-registration` — the driver leaves a direct message pending, adds a live row to `server_processes` whose signing keys no server of the run holds, restarts Dispatch, keeps that row's heartbeat fresh until the server logs `a live server process refuses this one's signing keys`, then sets it 10 s old, so it lapses about 5 s later inside the server's 20 s wait, and sends a second direct message to the retained listening socket while the server waits at admission
 
@@ -104,7 +104,7 @@ Each item below names a case and how it is driven, then what each session's cons
 - `order-burst` — the person sends 10 direct messages to `dintents-a`, each once the one before it has answered
 
   each message stored once in `dintents-a`'s stream, in the order they were written:
-  each one's `Envoy-Stream-Seq` is higher than the one before it (R2)
+  each one's `Envoy-Stream-Seq` is higher than the one before it
 
 - `order-burst-killed` — the same burst with the run holding the outbox's publisher hold while the person writes, so every create answers pending, and the server `SIGKILL`ed on the last answer and started again
 
@@ -113,13 +113,13 @@ Each item below names a case and how it is driven, then what each session's cons
 
 - `rolled-back` — the server is restarted with `DISPATCH_TEST_HOOKS=1 DISPATCH_TEST_DELIVERY_COMMIT=rollback`, which fails every delivery write inside its own transaction, and the person's comment is written there; the server is then restarted with no hook
 
-  no copy for either session, the write answered no 201, `delivery_intents` holds the rows it held before it, and the rolled-back write left no comment of its own and no delivery attempt (R1).
+  no copy for either session, the write answered no 201, `delivery_intents` holds the rows it held before it, and the rolled-back write left no comment of its own and no delivery attempt.
   The rows are read for the same reason `killed-before-the-commit` reads them, below
 
 - `killed-before-the-commit` — the server is restarted with `DISPATCH_TEST_HOOKS=1 DISPATCH_TEST_DELIVERY_COMMIT=hold`, which holds every delivery write inside its transaction and logs `test hold: delivery write held before commit`; the comment is written, the server is `SIGKILL`ed the moment it logs that line, and it is started again with no hook
 
   no copy for either session, `delivery_intents` holds the rows it held before it, and the killed write left no comment of its own and no delivery attempt:
-  a kill between a write's delivery intents and its commit leaves nothing at all (R1).
+  a kill between a write's delivery intents and its commit leaves nothing at all.
   The rows are read because the copies alone would not see a comment and an attempt that did commit without their intents: nothing of this build sends such an attempt until the relay's adoption takes it, a claim lease after the write
 
 A case that expects a copy waits up to 60 s for it and 4 s more, in which a second copy of the same write would show;
@@ -135,11 +135,11 @@ Every process the run started is stopped on any exit, the server the driver owns
 
 **The timing run.**
 `--timing` runs no case.
-It sends 200 direct messages to a running session and prints p50, p95 and p99 of the server's own time of each create, read from the server's own access lines (`msg="dispatch: request"`, `elapsed_ms`), which is what R5 of dispatch://INFRA-7343 bounds:
+It sends 200 direct messages to a running session and prints p50, p95 and p99 of the server's own time of each create, read from the server's own access lines (`msg="dispatch: request"`, `elapsed_ms`):
 at this checkout's build the run holds p95 to 500 ms and p99 to 2 s and fails when either is over.
 It then sends a burst of 10 and a burst of 40 direct messages at once to that same session, each on a server started just before it: the server before it gets `SIGTERM`, which hands the outbox's publisher hold back, and the burst waits for the new server's `/healthz` to report `outbox_publisher`, so its relay runs from the burst's first create.
 Before each burst it prints a `pools:` line, each pool's open and idle connections to the run's database from `pg_stat_activity` (a separate pool names itself by its `application_name`, such as `dispatch-relay`; `(no name)` is the shared pool with any other pool that names none), and after it a `burst:` line: what its creates answered, counted by state, and p50, p95 and p99 of the server's own time of those creates alone, read from the access lines the burst itself left.
-Those are the numbers `c-answers-keep` reads beside the same burst at the base, the head's p99 at most the base's plus the 1 s a create waits for the relay, each build's burst starting from a server with its pools at their boot size.
+Those are the numbers to read beside the same burst at the base, the head's p99 at most the base's plus the 1 s a create waits for the relay, each build's burst starting from a server with its pools at their boot size.
 A burst also fails the run at any build, this one or a base one, when the creates left fewer access lines than the burst sent, when an answer is neither an outcome of the relay nor pending, or when a copy does not reach the session exactly once.
 `--build-from <commit>` builds `envoy-dispatch` from that commit instead, in a `git worktree` under `TMPDIR`, for the numbers to read beside this build's;
 those numbers are judged by nothing here, since the bound is this change's to meet, and a base build's bursts are still held to those three faults.

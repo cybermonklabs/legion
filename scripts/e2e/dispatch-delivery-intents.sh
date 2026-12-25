@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The live proof that every mention, direct message and broadcast Dispatch commits is delivered
 # exactly once, from the delivery intent its own write committed, however the server dies around
-# it (dispatch://INFRA-7343). It runs the real stack in the pod: a NATS server of the run's own
+# it. It runs the real stack in the pod: a NATS server of the run's own
 # (packages/envoy/internal/testnats/cmd/natsd), provisioned with the buckets a listener copies
 # (internal/testnats/cmd/fixturebuckets), the real Envoy listener built from this checkout
 # (packages/envoy/cmd/listener) rather than the harness's fake one, the dev OIDC issuer that gives
@@ -25,7 +25,7 @@
 #   mention-role-moved         the same, the claim moved to the other session while the server is
 #                              down: the holder at delivery gets it, the holder at the write none
 #   message-direct             a direct message to a running session, whose create answers the
-#                              attempt sent (R5): one copy
+#                              attempt sent: one copy
 #   message-direct-during-registration
 #                              a message left pending, the server restarted while a live peer it
 #                              does not share keys with holds it at admission, and a second
@@ -47,14 +47,14 @@
 #
 # --timing runs no case: it sends 200 direct messages to a running session and prints p50, p95 and
 # p99 of the server's own time of each create, read from the server's own access lines
-# (`msg="dispatch: request"`, elapsed_ms). At this checkout's build it holds them to R5's bounds,
+# (`msg="dispatch: request"`, elapsed_ms). At this checkout's build it holds them to its bounds,
 # p95 at most 500 ms and p99 at most 2 s. It then sends a burst of 10 and a burst of 40 direct
 # messages at once to that session, each on a server started just before it (SIGTERM to the one
 # before, which hands the outbox's publisher hold back, and the new one's /healthz reporting
 # outbox_publisher), and prints each pool's open and idle connections before the burst (`pools:`,
 # from pg_stat_activity), then what the creates answered and p50, p95 and p99 of their server
-# time, which c-answers-keep reads beside the same burst at the base (the head's p99 at most the
-# base's plus the 1 s the create waits for the relay). At any build a burst fails the run when its
+# time, to read beside the same burst at the base (the head's p99 at most the base's plus the 1 s
+# the create waits for the relay). At any build a burst fails the run when its
 # creates left fewer access lines than the burst sent, when an answer is neither an outcome of the
 # relay nor pending, or when a copy does not reach the session exactly once.
 # --build-from <commit> runs the timing against an envoy-dispatch built from that commit instead

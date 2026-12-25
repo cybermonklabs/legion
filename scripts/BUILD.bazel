@@ -131,9 +131,6 @@ with_tools_test(
     ],
 )
 
-# resources:memory: its process tree held 3,381 MB at once by summed RSS (shared pages count per
-# process), sampled every 0.1 s over an uncached --config=ci run of 171.7 s in a gVisor Legion pod,
-# with a tenth more. That run averaged 0.31 CPUs, so it asks for the default one.
 # keep
 with_tools_test(
     name = "dispatch_delivery_intents_test",

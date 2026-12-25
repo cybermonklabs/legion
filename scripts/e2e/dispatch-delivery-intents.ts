@@ -105,17 +105,17 @@ const holdLine = "test hold: delivery write held before commit";
 const outboxHoldLine = "dispatch outbox: took the publisher hold";
 /** The route of a person's send to one session, as its access line names it. */
 const agentMessageRoute = "/api/v1/agents/{session_id}/messages";
-/** What R5 holds the server's own time of a message create to (plan v9, c-answers-keep). */
+/** The bounds --timing holds the server's own time of a message create to at this build. */
 const p95BoundMs = 500;
 const p99BoundMs = 2_000;
 /** How many creates --timing measures one after another. */
 const timingCreates = 200;
-/** The bursts --timing sends after them: that many creates at once, all to one running session
- *  (c-answers-keep). The relay sends one session's intents one at a time (R2), so a burst's later
- *  answers wait for the earlier sends, and past the wait's bound they read pending. */
+/** The bursts --timing sends after them: that many creates at once, all to one running session.
+ *  The relay sends one session's intents one at a time, so a burst's later answers wait for the
+ *  earlier sends, and past the wait's bound they read pending. */
 const burstSizes = [10, 40];
 /** What a create's attempt may answer: an outcome the relay settles a message's attempt with, or
- *  pending (R5). */
+ *  pending. */
 const answeredStates: Record<string, true> = {
   pending: true,
   sent: true,
@@ -155,10 +155,9 @@ function setupFailed(step: string, error: unknown): never {
 //
 // The listener can hand one stored message over twice: a relay it pauses restarts at the ack
 // floor from a new consumer (packages/envoy/cmd/listener/session_relay.go), so the messages not
-// yet acknowledged come again, as in the tester's Job r2-kill2-1204150348 (sequences 17, 18 and
-// 19, each twice). The stream held each once, and a plugin keeps one copy by its sequence. So the
-// run counts distinct stream messages, not frames (dispatch://INFRA-7343, comment a8124559); a
-// frame with no sequence counts as a message of its own, so a missing header cannot hide a copy.
+// yet acknowledged come again. The stream held each once, and a plugin keeps one copy by its
+// sequence. So the run counts distinct stream messages, not frames; a frame with no sequence
+// counts as a message of its own, so a missing header cannot hide a copy.
 type Frame = { message: string; seq: number; text: string };
 const codec = StringCodec();
 const copies = new Map<string, Frame[]>([
@@ -653,7 +652,7 @@ function comment(key: string, target: string, marker: string): Promise<unknown> 
 }
 
 /** The person's send to one session, answered with the attempt as the relay settled it, or
- *  pending (R5). */
+ *  pending. */
 function agentMessage(session: string, marker: string): Promise<unknown> {
   return asPerson("POST", `/api/v1/agents/${encodeURIComponent(session)}/messages`, {
     body: `${marker} - a direct message.`,
@@ -760,7 +759,7 @@ if (mode === "timing") {
   );
   // The bursts: each answer is the attempt the relay settled, or pending, and each copy reaches
   // the session once, at any build; the server's time of each create is printed for the burst
-  // rule, which reads this build's p99 beside the base's (c-answers-keep). Each burst runs on a
+  // rule, which reads this build's p99 beside the base's. Each burst runs on a
   // server started just before it, so a build's burst starts where the other build's does: its
   // pools at their boot size and nothing warmed by the creates before it. The server before it is
   // stopped with SIGTERM, which hands the publisher hold back, and the burst waits for the new one
@@ -832,7 +831,7 @@ if (mode === "timing") {
     console.log(`FAIL timing: ${over.join("; ")}`);
     process.exit(1);
   }
-  console.log(`timing: p95 within ${p95BoundMs}ms and p99 within ${p99BoundMs}ms (R5)`);
+  console.log(`timing: p95 within ${p95BoundMs}ms and p99 within ${p99BoundMs}ms`);
   process.exit(0);
 }
 
@@ -877,7 +876,7 @@ await runCase("mention-role", async () => {
 });
 
 // The role's claim moves between the write and its relay: the holder at delivery is handed the
-// copy, and the holder at the write is handed none (R2). The window is not the kill's: the first
+// copy, and the holder at the write is handed none. The window is not the kill's: the first
 // process's outbox wakes on the comment's own commit and would resolve the role and send while
 // the write's answer is still in flight, so the case takes the publisher hold from that process
 // first and waits for it to say it stood down. Nothing here rests on which of two things happens
@@ -903,7 +902,7 @@ await runCase("mention-role-moved", async () => {
 });
 
 // A direct message to a running session: its create answers the attempt as the relay settled it,
-// which is sent (R5).
+// which is sent.
 await runCase("message-direct", async () => {
   const marker = markerFor("message-direct");
   const state = deliveryState(await agentMessage(sessionA, marker));
@@ -1047,7 +1046,7 @@ await runCase("broadcast-killed", async () => {
   return copiesDiffer(marker, { [sessionA]: 1, [sessionB]: 1 });
 });
 
-// The bursts that read the stream's order (R2; dispatch://INFRA-7343, comment a8124559): a burst
+// The bursts that read the stream's order: a burst
 // of direct messages to one session, each sent once the one before it has answered, so the run
 // knows the order they committed in. The session's stream must hold each once, in that order:
 // each message's Envoy-Stream-Seq is higher than the one before it, so no message is stored
@@ -1084,8 +1083,7 @@ await runCase("order-burst", async () => {
 // The same burst with the process SIGKILLed once its last create has answered, before it relayed
 // any of them: the run holds the outbox's publisher hold while it writes, so the server relays
 // nothing and every create answers pending, and the next process relays the whole burst, its
-// intent pass and its event batches side by side, which is where the tester's Jobs
-// r2-order-1204145612 and r2-kill2-1204150348 read later messages stored before earlier ones.
+// intent pass and its event batches side by side.
 await runCase("order-burst-killed", async () => {
   takeOutboxHold();
   let markers: string[];
@@ -1120,7 +1118,7 @@ await runCase("order-burst-killed", async () => {
 });
 
 // A write that rolls back commits no intent, leaves no comment and no attempt of its own, and
-// nothing is ever sent for it (R1). The rows are read as well as the copies and the intents,
+// nothing is ever sent for it. The rows are read as well as the copies and the intents,
 // because a comment and its attempt that committed without their intent would leave the counts
 // where they were and show in no copy count within this case's wait.
 await runCase("rolled-back", async () => {
@@ -1156,7 +1154,7 @@ await runCase("rolled-back", async () => {
 });
 
 // A kill between a write's delivery intents and its commit leaves no comment, no attempt and no
-// intent, and sends nothing (R1): the write is held inside its own transaction, the process is
+// intent, and sends nothing: the write is held inside its own transaction, the process is
 // killed there, and its successor finds nothing to relay. The rows are read as well as the
 // copies, because a write whose intents were not of its own transaction would leave the comment
 // and its attempt behind with no intent, which no copy count would show within this case's wait.
