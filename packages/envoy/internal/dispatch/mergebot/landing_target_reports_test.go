@@ -34,6 +34,7 @@ func TestMergeBotPostsOnlyWhereTheGroupProvesTheIssuesChecks(t *testing.T) {
 			r.b.Results = func(ctx context.Context, issue, head, repo, base string, number int) (mergebot.IssueResults, error) {
 				results, err := resultsAt(ctx, issue, head, repo, base, number)
 				if number == 2 {
+					results.Failing = append(results.Failing, "c-exact")
 					results.GroupTargets = []mergebot.GroupTargetCheck{{ID: "c-exact", Target: "//pkg:test", Test: "TestSpec"}}
 				}
 				return results, err

@@ -8,7 +8,7 @@ import (
 )
 
 type GroupTargetCheck struct {
-	ID, Target, Test, Config string
+	ID, Target, Test string
 }
 
 // GroupTargetEvidence is the complete batch of the exact accepted staging run.
@@ -37,7 +37,7 @@ func (l *landing) proveGroupTargets(ctx context.Context, members []memberGroupTa
 		m := group.member
 		for _, check := range group.checks {
 			selected, passed := evidence.Proves(m.Number, m.Head, check)
-			if !selected || passed && check.Config == "" {
+			if !selected || passed {
 				continue
 			}
 			left := stagingLeft(l.s, m, LeftOwnFailure, run, check.ID)

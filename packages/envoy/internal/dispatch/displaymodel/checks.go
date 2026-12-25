@@ -135,9 +135,6 @@ type CheckBlock struct {
 	Branches        []string           `json:"branches,omitempty"`
 	CICheck         string             `json:"ci_check,omitempty"`
 	CIRepo          string             `json:"ci_repo,omitempty"`
-	CITarget        string             `json:"-"`
-	CITest          string             `json:"-"`
-	CIConfig        string             `json:"-"`
 	Subject         string             `json:"subject,omitempty" enum:"code,production,graph"`
 	Program         string             `json:"program,omitempty"`
 	CI              *model.CheckCI     `json:"ci,omitempty"`

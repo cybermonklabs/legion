@@ -1,28 +1,36 @@
 package api
 
 import (
-	"reflect"
+	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 func TestGatePreservesGroupTargetSelectors(t *testing.T) {
 	t.Parallel()
-	makeCheck := func(id string, attrs pmdoc.BlockValues) displaymodel.CheckBlock {
-		return docs.CheckBlockOf(&pmdoc.Node{Type: "check", Attrs: pmdoc.Attrs{BlockID: pmdoc.Some(id), Block: attrs}})
-	}
-	checks := []displaymodel.CheckBlock{
-		makeCheck("staging-test", pmdoc.BlockValues{"ci_target": "//pkg:test", "ci_test": "TestSpec", "ci_repo": "acme/widgets"}),
-		makeCheck("other-repo", pmdoc.BlockValues{"ci_target": "//pkg:test", "ci_repo": "acme/gadgets"}),
-		makeCheck("after-merge", pmdoc.BlockValues{"ci_target": "//pkg:test", "when": "after_merge"}),
-		makeCheck("job", pmdoc.BlockValues{"ci_check": "ci"}),
-	}
+	r := newGateRig(t, `:::check{#staging-test ci_check="bazel://pkg:test#TestSpec" ci_repo="acme/widgets" branches="legion/work" negative_control="The target fails."}
+The test passes in the merge group.
+:::
+
+:::check{#other-branch ci_check="bazel://pkg:other" ci_repo="acme/widgets" branches="feat/other" negative_control="The target fails."}
+A check assigned to another branch.
+:::
+
+:::check{#other-repo ci_check="bazel://pkg:other_repo" ci_repo="acme/gadgets" branches="legion/work" negative_control="The target fails."}
+A check assigned to another repository.
+:::
+
+:::check{#job ci_check="ci" ci_repo="acme/widgets" branches="legion/work" negative_control="CI fails."}
+The direct CI job passes.
+:::
+`)
+	got, _ := r.readinessAt(t, headCommit, 70)
 	want := []mergebot.GroupTargetCheck{{ID: "staging-test", Target: "//pkg:test", Test: "TestSpec"}}
-	if got := groupTargetChecks(checks, "acme/widgets"); !reflect.DeepEqual(got, want) {
-		t.Fatalf("group target selectors = %+v, want %+v", got, want)
+	if !slices.Equal(got.GroupTargets, want) {
+		t.Fatalf("group target selectors = %+v, want %+v", got.GroupTargets, want)
+	}
+	if !slices.Contains(got.Failing, "job") || slices.Contains(got.NoBranchNoResult, "job") {
+		t.Fatalf("the direct CI job must still block without a result: %+v", got)
 	}
 }

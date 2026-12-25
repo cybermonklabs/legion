@@ -23,6 +23,23 @@ func ciCheckOf(id, attributes string) string {
 	return ":::check{#" + id + " " + attributes + "}\nThe server builds at the head.\n:::\n"
 }
 
+func TestCICheckPreservesBazelJobNames(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		valid bool
+	}{
+		{name: "bazel: lint", valid: true},
+		{name: "bazel://pkg:test#TestCase", valid: true},
+		{name: "bazel://pkg", valid: false},
+	} {
+		check := CheckAttributes{When: CheckWhenBeforeMerge, CICheck: row.name, NegativeControl: "Break the job."}
+		if rule := CICheckRule(check); (rule == "") != row.valid {
+			t.Errorf("ci_check %q gives rule %q, want valid=%t", row.name, rule, row.valid)
+		}
+	}
+}
+
 type invalidCheck struct {
 	BlockID, Reason, BlockType string
 	Version                    int

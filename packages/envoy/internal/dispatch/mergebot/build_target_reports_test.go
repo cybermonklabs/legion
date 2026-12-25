@@ -7,6 +7,7 @@ import (
 )
 
 const cachedBuildReportBEP = `{"id":{"testResult":{"label":"//a:a_test","run":1,"shard":1,"attempt":1}},"testResult":{"executionInfo":{"cachedRemotely":true},"testActionOutput":[{"name":"test.xml","uri":"bytestream://cache.invalid/blobs/a/10"}]}}
+{"id":{"targetCompleted":{"label":"//a:a_test"}},"completed":{"success":true}}
 {"id":{"testSummary":{"label":"//a:a_test"}},"testSummary":{"overallStatus":"PASSED"}}
 `
 
@@ -16,7 +17,7 @@ func buildTargetReportFixture(t *testing.T, exit int, bep, xml string) map[strin
 	t.Helper()
 	r := newBuildRig(t)
 	primary := r.partObjects(1, exit, nil)
-	primary["bep.json"] = []byte(bep)
+	primary["bep.json"] = []byte(bep + "\n" + bepEnd(exit))
 	primary["target-tags.json"] = []byte(`{"//a:a_test":["external"]}`)
 	if xml != "" {
 		primary["testlogs/a/a_test/test.xml"] = []byte(xml)
