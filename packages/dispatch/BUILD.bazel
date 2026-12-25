@@ -414,6 +414,7 @@ filegroup(
         "e2e/fake-broker-exchange.ts",
         "e2e/fake-broker-helpers.ts",
         "e2e/fake-broker-launcher.ts",
+        "e2e/fake-broker-pane.ts",
         "e2e/fake-broker-token.ts",
         "e2e/fake-embedder-helpers.ts",
         "e2e/fake-envoy.ts",
@@ -432,11 +433,13 @@ filegroup(
         "e2e/harness-ports.ts",
         "e2e/harness-processes.ts",
         "e2e/harness-real-broker.ts",
+        "e2e/harness-reaper.ts",
         "e2e/harness-signin.ts",
         "e2e/harness-start.ts",
         "e2e/http-relay.ts",
         "e2e/keyed-writes.ts",
         "e2e/local-instance-support.ts",
+        "e2e/loopback-listener.ts",
         "e2e/measure.ts",
         "e2e/migration-tables.ts",
         "e2e/one-pixel-png.ts",
@@ -460,7 +463,7 @@ filegroup(
         "web/src/api/paths.ts",
         "web/src/components/control-names.ts",
         "web/src/lib/issue-key.ts",
-    ] + E2E_READS["e2e/verified-identity.ts"] + glob(["e2e/testdata/github-provider/oauth/*.json"]),
+    ] + E2E_READS["e2e/harness-reaper.ts"] + E2E_READS["e2e/verified-identity.ts"] + glob(["e2e/testdata/github-provider/oauth/*.json"]),
     visibility = ["//docs/site:__pkg__"],
 )
 
@@ -1254,6 +1257,19 @@ bun_script_test(
     tools = _HOST_BROWSER_TOOLS,
 )
 
+e2e_import_closure(
+    name = "e2e_cross_build_closure",
+    testonly = True,
+    srcs = [":e2e_closure_srcs"],
+    reads = {
+        path: modules
+        for path, modules in _E2E_READERS.items()
+        if path != "e2e/shard-weights.json"
+    },
+    specs = ["e2e/cross-build.multiprocess.e2e.ts"],
+    stack = "real",
+)
+
 _CROSS_BUILD_ROLLBACK = "a rollback:|saved edits \\(c-pages|saved edits \\(rollback\\):|safe delete: (pages|rollback|unknown event type)\\b"
 
 _CROSS_BUILD_COMPATIBILITY = "an already-loaded page|a document holding newer content|a comment edit |sends a comment naming a session and a role|reads its references as their targets' names|saved edits \\((c-text-404|hidden project|login)\\):|residual R-[12]:"
@@ -1308,10 +1324,11 @@ _CROSS_BUILD_PHASES = [
             filter_flag,
             shell.quote(pattern),
         ],
-        data = _MULTIPROCESS_DATA + [
-            "e2e/cross-build.multiprocess.e2e.ts",
+        data = _BUILT_DATA + _REAL_BROWSER_DATA + [
             "e2e/cross-build-run.sh",
+            ":e2e_group_inputs",
             _MULTIPROCESS_RELEASE,
+            "//packages/contracts:dist",
         ],
         directory = "packages/dispatch",
         env = _BUILT_RUNFILES | {
@@ -1319,7 +1336,7 @@ _CROSS_BUILD_PHASES = [
             "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_RELEASE": "$(rlocationpath %s)" % _MULTIPROCESS_RELEASE,
         },
         env_inherit = _SEALED_BROWSER_ENV,
-        overlay = API_GENERATED,
+        overlay = ":e2e_cross_build_closure",
         tags = [
             "cpu:2",
             "release-comparison",
