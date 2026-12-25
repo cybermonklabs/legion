@@ -770,7 +770,10 @@ func explainSearchSamples(t *testing.T, database *store.Store, statement explain
 			reads = append(reads, send(fence.catalogBlocks))
 		}
 	}
+	t.Logf("DOCUMENT_CUT_BACKEND %s postgres_pid=%d", what, tx.Conn().PgConn().PID())
+	wire := documentCutPhase(t, "receive samples "+what)
 	results, err := tx.Conn().PgConn().Exec(ctx, strings.Join(message, ";\n")).ReadAll()
+	wire()
 	if err != nil {
 		t.Fatalf("run the message the %s is explained in: %v", what, err)
 	}
@@ -795,12 +798,24 @@ func explainSearchSamples(t *testing.T, database *store.Store, statement explain
 	var work []explaintest.Node
 	fewest := math.Inf(1)
 	for _, answer := range explained {
-		plan := explaintest.OnePlan(t, explainMessageValue(t, results[answer], what))
+		raw := explainMessageValue(t, results[answer], what)
+		t.Logf("DOCUMENT_CUT_PLAN %s sample=%d bytes=%d", what, answer, len(raw))
+		decode := documentCutPhase(t, "decode sample "+what)
+		plan := explaintest.OnePlan(t, raw)
 		if countedRuns == 1 {
 			chosen = plan
 			continue
 		}
 		nodes := explaintest.Nodes(t, plan)
+		decode()
+		var totalOutput, largestOutput int
+		for _, node := range nodes {
+			for _, field := range node.Output {
+				totalOutput += len(field)
+				largestOutput = max(largestOutput, len(field))
+			}
+		}
+		t.Logf("DOCUMENT_CUT_OUTPUT %s sample=%d nodes=%d total=%d largest=%d", what, answer, len(nodes), totalOutput, largestOutput)
 		blocks := nodes[0].SharedHitBlocks + nodes[0].SharedReadBlocks
 		for at := range nodes {
 			nodes[at].SharedHitBlocks = 0
