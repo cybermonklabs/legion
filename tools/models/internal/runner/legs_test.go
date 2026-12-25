@@ -39,7 +39,7 @@ func leggedLeanFixture(t *testing.T) *declaredFixture {
 		"comparison": {Binary: "_main/model.test", ImportPath: goPackage},
 		"seeds":      {Binary: "_main/model.test", ImportPath: goPackage},
 	}
-	f.declared.GoFaults = map[string]DeclaredBinary{"go-drops": {Binary: "_main/go-drops.test"}}
+	f.declared.GoFaults = map[string]DeclaredBinary{"go-drops": {Binary: "_main/go-drops.test", Patch: "faults/go-drops.patch", Baseline: "comparison"}}
 	f.r.Capture = func(_ context.Context, c checker.Command) checker.Output {
 		test := "TestSeeds"
 		if slices.ContainsFunc(c.Args, func(a string) bool { return strings.HasPrefix(a, "-test.run=^FuzzCopy$") }) {

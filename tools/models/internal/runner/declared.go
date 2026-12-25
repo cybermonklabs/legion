@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -35,10 +36,15 @@ type Declared struct {
 }
 
 // DeclaredBinary is a Go test binary of the model, and for a Go fault whose patch changes only
-// files the test reads, those files: each patched copy by the path of the file it replaces.
+// files the test reads, those files: each patched copy by the path of the file it replaces. A
+// fault's entry also names the manifest patch the build applied to make it and the Go test of the
+// manifest it was built from, so the runner can refuse an output built from another fault's patch
+// or for another test: the binary itself carries no record of either.
 type DeclaredBinary struct {
 	Binary     string            `json:"binary"`
 	ImportPath string            `json:"import_path,omitempty"`
+	Patch      string            `json:"patch,omitempty"`
+	Baseline   string            `json:"baseline,omitempty"`
 	Files      map[string]string `json:"files,omitempty"`
 }
 
@@ -487,8 +493,13 @@ func (s *session) declaredGoFault(ctx context.Context, m manifest.Model, f manif
 		return faultError(row, unpatched)
 	}
 	b, ok := s.declared.GoFaults[f.Name]
-	if !ok {
+	switch {
+	case !ok:
 		return faultError(row, fmt.Sprintf("%s names no binary for Go fault %s", DeclaredKey, f.Name))
+	case filepath.Clean(b.Patch) != filepath.Clean(f.Patch):
+		return faultError(row, fmt.Sprintf("the declared output of Go fault %s was built from %s, not the manifest's %s", f.Name, cmp.Or(b.Patch, "no patch"), f.Patch))
+	case b.Baseline != test.Name:
+		return faultError(row, fmt.Sprintf("the declared output of Go fault %s was built from the Go test %s, not %s, which this check runs", f.Name, cmp.Or(b.Baseline, "no test"), test.Name))
 	}
 	declared, err := s.declaredBinary(m, test)
 	if err != nil {
