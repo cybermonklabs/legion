@@ -709,6 +709,37 @@ check "takes a def whose defaults are literals" \
 check "names nothing else, since each name is split across two literals" "$(is "$(grep -c . <<<"$out")" 3)"
 rm "$root/$dir/test_groups.bzl"
 
+echo "case: rule 1 takes a load() of Starlark's shape and refuses each one Starlark does not"
+cat > "$root/$dir/test_groups.bzl" <<'BZL'
+load("//bazel/go:defs.bzl", "anchored", part = "go_test_part")
+load("defs.bzl", "anchored")
+load("//a:b.bzl", anchored)
+load("//a:b.bzl", "_private")
+load("//a:b.bzl", name = anchored)
+load("//a:b.bzl")
+GROUPS = [["TestA"]]
+pass
+BZL
+defaults
+run_check groups_load
+check "exits 1" "$(is "$status" 1)"
+check "takes a load of a label with a symbol and an alias" \
+  "$(is "$(contains "$out" "test_groups.bzl:1: ")" false)"
+check "refuses a first argument that is no label" \
+  "$(contains "$out" "^$dir/test_groups.bzl:2: this check does not read the load() of line 2, which Starlark refuses: its first argument 'defs.bzl' is no label")"
+check "refuses a symbol that is no string" \
+  "$(contains "$out" "^$dir/test_groups.bzl:3: this check does not read the load() of line 3, which Starlark refuses: the symbol anchored is no string")"
+check "refuses a private symbol" \
+  "$(contains "$out" "^$dir/test_groups.bzl:4: this check does not read the load() of line 4, which Starlark refuses: the symbol '_private' is private")"
+check "refuses an alias bound to no string" \
+  "$(contains "$out" "^$dir/test_groups.bzl:5: this check does not read the load() of line 5, which Starlark refuses: the symbol anchored is no string")"
+check "refuses a load that names no symbol" \
+  "$(contains "$out" "^$dir/test_groups.bzl:6: this check does not read the load() of line 6, which Starlark refuses: it names no symbol to load")"
+check "refuses a pass, which no group file of this repository writes" \
+  "$(contains "$out" "^$dir/test_groups.bzl:8: this check does not read the statement pass")"
+check "names nothing else" "$(is "$(grep -c . <<<"$out")" 6)"
+rm "$root/$dir/test_groups.bzl"
+
 echo "case: rule 1 refuses a group whose value Starlark and Python read differently, and names what a line holds"
 printf 'package daemon\n\nimport "testing"\n\nfunc TestExisting(t *testing.T) {}\n' > "$root/$dir/existing_test.go"
 cat > "$root/$dir/test_groups.bzl" <<'BZL'

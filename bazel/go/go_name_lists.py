@@ -295,6 +295,32 @@ def literal_default(node) -> bool:
     return isinstance(node, (ast.List, ast.Tuple)) and all(literal_default(item) for item in node.elts)
 
 
+def load_refusal(call) -> str | None:
+    """Why Starlark refuses this load() call, or None where it takes it. Starlark's rule: the first
+    argument is a string label of the file to load, every other positional argument is a string
+    naming a symbol of that file, and a keyword argument binds a local name to such a string. A
+    symbol beginning with an underscore is private and loads nowhere, a load() that names no symbol
+    is an error, and neither *args nor **kwargs is a load()."""
+    if any(isinstance(argument, ast.Starred) for argument in call.args):
+        return "a load() takes no *args"
+    if any(keyword.arg is None for keyword in call.keywords):
+        return "a load() takes no **kwargs"
+    if not call.args or not (isinstance(call.args[0], ast.Constant) and isinstance(call.args[0].value, str)):
+        return "its first argument is no string label"
+    if not call.args[0].value.startswith(("//", "@", ":")):
+        return f"its first argument {call.args[0].value!r} is no label"
+    if len(call.args) + len(call.keywords) < 2:
+        return "it names no symbol to load"
+    for symbol in [*call.args[1:], *(keyword.value for keyword in call.keywords)]:
+        if not (isinstance(symbol, ast.Constant) and isinstance(symbol.value, str)):
+            return f"the symbol {ast.unparse(symbol)} is no string"
+        if not symbol.value:
+            return "a symbol is empty"
+        if symbol.value.startswith("_"):
+            return f"the symbol {symbol.value!r} is private, so it loads nowhere"
+    return None
+
+
 def strings_in(value) -> set:
     """Every string a list of `value` holds, at any depth; none of a bare string."""
     if not isinstance(value, list):
@@ -311,12 +337,13 @@ def group_names(path: Path) -> tuple:
     too, and where a top-level assignment's value (group_value) holds it, so a name two literals
     build counts. The file is never run, as Python or as Starlark.
 
-    Three top-level forms are read: a docstring, a load(), a def whose decorators are none and
-    whose parameter defaults are literals (literal_default), and an assignment of a value this
-    reader reads whole (group_value) to plain names. Every other statement is refused with its
-    file, line and construct, since a name it gives a group would otherwise go unchecked: an
-    assignment to a subscript or an attribute, an augmented assignment, an annotated assignment, a
-    loop, a conditional, a bare call, a decorator and a parameter default that is no literal, which
+    Four top-level forms are read, and no other: a docstring; a load() of the shape Starlark takes
+    (load_refusal); a def that carries no decorator and whose parameter defaults are literals
+    (literal_default); and an assignment to plain names of a value this reader reads whole
+    (group_value). Every other statement is refused with its file, line and construct, since a name
+    it gives a group would otherwise go unchecked: an assignment to a subscript or an attribute, an
+    augmented assignment, an annotated assignment, a loop, a conditional, a bare call, a pass, a
+    decorator, a load() Starlark refuses, and a parameter default that is no literal, which
     Starlark evaluates where its def stands. SyntaxError where Python, whose
     grammar holds Starlark's, cannot parse the file."""
     text = path.read_text()
@@ -332,8 +359,6 @@ def group_names(path: Path) -> tuple:
     literal = {name for _, name in names}
     unread = []
     for statement in tree.body:
-        if isinstance(statement, ast.Pass):
-            continue
         if isinstance(statement, ast.FunctionDef):
             unread += [(decorator.lineno, f"the decorator {ast.unparse(decorator)} of {statement.name}")
                        for decorator in statement.decorator_list]
@@ -343,9 +368,14 @@ def group_names(path: Path) -> tuple:
                        if not literal_default(default)]
             continue
         if isinstance(statement, ast.Expr):
-            if id(statement.value) in docstrings or (isinstance(statement.value, ast.Call)
-                                                     and isinstance(statement.value.func, ast.Name)
-                                                     and statement.value.func.id == "load"):
+            if id(statement.value) in docstrings:
+                continue
+            if (isinstance(statement.value, ast.Call) and isinstance(statement.value.func, ast.Name)
+                    and statement.value.func.id == "load"):
+                refusal = load_refusal(statement.value)
+                if refusal is not None:
+                    unread.append((statement.lineno, f"the load() of line {statement.lineno}, which Starlark "
+                                                     f"refuses: {refusal}"))
                 continue
             unread.append((statement.lineno, f"the statement {ast.unparse(statement)}"))
             continue
