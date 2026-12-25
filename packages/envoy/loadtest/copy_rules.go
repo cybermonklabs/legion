@@ -716,6 +716,14 @@ var copyRules = map[string]copyTableRule{
 		Table: copyRuleGlobal,
 		Why:   "merge-window repository state, read by the merge window",
 	},
+	"merge_window_readiness_policy_fences": {
+		Table: copyRuleGlobal,
+		Why:   "the newest ruleset policy a webhook delivered for each repo and ruleset (delivery/window_github_readiness_policy.go), which fences the merge window's readiness reads; a replica holds no repository of its own",
+	},
+	"merge_window_readiness_check_runs": {
+		Table: copyRuleGlobal,
+		Why:   "the check runs a webhook witnessed for each repo, head, name and app (delivery/window_github_readiness_events.go), which the merge window's readiness reads take and its sweep deletes once older than its gap; a replica holds no pull request of its own",
+	},
 	"merge_window_verdicts": {
 		Table: copyRuleGlobal,
 		Why:   "the merge window's posted verdict by repo and head (its merge-window check run), read by its evaluator (mergewindow/evaluator.go); a replica holds no pull request of its own",
