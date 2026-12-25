@@ -2458,9 +2458,15 @@ func readThroughGitHub(t *testing.T, repos ...string) (http.Handler, *store.Stor
 type readThroughStandIn struct {
 	pem, upstream string
 	fake          *commitPullsFake
+	ci            *closeCheckCI
 }
 
 func newReadThroughStandIn(t *testing.T, repos ...string) readThroughStandIn {
+	t.Helper()
+	return newReadThroughStandInWithCI(t, nil, repos...)
+}
+
+func newReadThroughStandInWithCI(t *testing.T, ci *closeCheckCI, repos ...string) readThroughStandIn {
 	t.Helper()
 	installed := map[string]bool{}
 	for _, repo := range repos {
@@ -2491,16 +2497,21 @@ func newReadThroughStandIn(t *testing.T, repos ...string) readThroughStandIn {
 		pem:      fixtureAppPEM(t),
 		upstream: githubtest.Server(t, githubtest.Spec{Record: fake.record, Handle: mux.ServeHTTP}),
 		fake:     fake,
+		ci:       ci,
 	}
 }
 
 func (s readThroughStandIn) process(t *testing.T, database *store.Store) (http.Handler, *store.Store, *server) {
 	t.Helper()
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
+	options := testServerOptions{
 		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: s.pem},
 		githubAPIBase: s.upstream,
 		store:         database,
-	})
+	}
+	if s.ci != nil {
+		options = s.ci.serve(t, options)
+	}
+	handler, database, _, served := newRegisteredTestServer(t, options)
 	return handler, database, served
 }
 

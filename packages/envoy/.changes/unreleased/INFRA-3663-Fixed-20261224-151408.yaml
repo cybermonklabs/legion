@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The listener's CI record no longer files the merge window's or the merge bot's own run among the other Apps' runs (`checks_by_app`, a settlement's `check_runs_by_app`) where another App posted a newer run of the same name: the listener's copy of such a run takes it out where a Dispatch of an earlier release put it, and an older run the record keeps beside the newest takes the mark of any copy that carries one.
+time: 2026-12-24T15:14:08Z
+custom:
+  Issue: INFRA-3663

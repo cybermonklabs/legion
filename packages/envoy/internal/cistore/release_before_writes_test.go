@@ -69,6 +69,14 @@ func writeRead(ctx context.Context, s *Store, runs []contracts.CIObservation) (b
 	}))
 }
 
+// EarlierDispatchRead writes runs into their head's record on c as a Dispatch of an earlier release
+// wrote its read of GitHub's check runs: it makes the record where none is, and gives it neither the
+// webhook mark nor the repository's ids.
+func EarlierDispatchRead(t *testing.T, conn *natsgo.Conn, c clock.Clock, runs ...contracts.CIObservation) (bool, error) {
+	t.Helper()
+	return writeRead(t.Context(), unwatchedStore(t, conn, c), runs)
+}
+
 func writeSuiteRead(ctx context.Context, s *Store, observation contracts.CIObservation) (bool, error) {
 	return s.update(ctx, observation.Owner, observation.Repo, observation.Number, observation.SHA, "", s.marked(byHeld, func(st *State) bool {
 		return s.applySuite(st, observation)

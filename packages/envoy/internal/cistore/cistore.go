@@ -225,12 +225,15 @@ func (c *SettlementClaim) sameHolder(claimID string, generation uint64, claimedA
 }
 
 // State is the aggregated set of checks, suites and commit statuses for one (owner, repo, PR
-// number, head SHA).
+// number, head SHA). RepositoryID and RepositoryNodeID are GitHub's ids of the repository, as the
+// newest webhook delivery that changed the record named them (identified), empty until one does.
 type State struct {
 	Owner            string                       `json:"owner"`
 	Repo             string                       `json:"repo"`
 	Number           string                       `json:"number"`
 	SHA              string                       `json:"sha"`
+	RepositoryID     string                       `json:"repository_id,omitempty"`
+	RepositoryNodeID string                       `json:"repository_node_id,omitempty"`
 	Checks           map[string]Check             `json:"checks"`
 	ChecksByApp      map[string]map[string]AppRun `json:"checks_by_app,omitempty"`
 	Suites           map[string]Suite             `json:"suites"`
@@ -506,19 +509,25 @@ func WithVerify(on bool) Option {
 // WithMergeWindowApp names the GitHub App that posts the merge window's own check run
 // (ENVOY_MERGE_WINDOW_APP_ID): a run named contracts.MergeWindowCheck that this App posted is
 // written into the head's record marked (Check.MergeWindow), unless the record already holds the
-// same run, which keeps the mark it holds, and while the head's settlement waits on its verify
-// answer it takes no claim away and starts no verify request (applyCheckRun). Empty, the default,
-// counts no run as the merge window's, so every run re-arms as it always did.
+// same run as the name's own, which keeps the mark it holds, and while the head's settlement waits
+// on its verify answer it takes no claim away and starts no verify request (applyCheckRun). A run
+// the record keeps beside the name's own (State.Runs) takes the mark from any copy that carries
+// it. The store files neither this App's runs of the name nor a marked run among the other Apps'
+// runs (State.ChecksByApp), and takes this App's out where it finds them, such as one a Dispatch of
+// an earlier release filed there. Empty, the default, counts no run as the merge window's, so every
+// run re-arms as it always did, and keeps a run out of the other Apps' runs by its mark alone.
 func WithMergeWindowApp(id string) Option {
 	return func(o *openOpts) { o.mergeWindowApp = id }
 }
 
 // WithMergeBotApp names the GitHub App that posts the merge bot's own check run
 // (ENVOY_MERGE_BOT_APP_ID): a run named contracts.MergeBotCheck that this App posted is written
-// into the head's record marked (Check.MergeBot), unless the record already holds the same run,
-// which keeps the mark it holds. Such a run re-arms nothing: it takes no claim away, starts no
-// verify request and settles no settled head again (applyCheckRun). Empty, the default, counts no
-// run as the merge bot's, so every run re-arms as it always did.
+// into the head's record marked (Check.MergeBot), unless the record already holds the same run as
+// the name's own, which keeps the mark it holds; a run the record keeps beside the name's own takes
+// the mark from any copy that carries it, as WithMergeWindowApp's does. Such a run re-arms
+// nothing: it takes no claim away, starts no verify request and settles no settled head again
+// (applyCheckRun). Empty, the default, counts no run as the merge bot's, so every run re-arms as it
+// always did.
 func WithMergeBotApp(id string) Option {
 	return func(o *openOpts) { o.mergeBotApp = id }
 }
@@ -587,6 +596,21 @@ const (
 	byWebhook writeSource = iota
 	byHeld
 )
+
+func identified(repository contracts.RepositoryIDs, mutate func(*State) bool) func(*State) bool {
+	return func(st *State) bool {
+		if !mutate(st) {
+			return false
+		}
+		if repository.ID != "" {
+			st.RepositoryID = repository.ID
+		}
+		if repository.NodeID != "" {
+			st.RepositoryNodeID = repository.NodeID
+		}
+		return true
+	}
+}
 
 func (s *Store) marked(source writeSource, mutate func(*State) bool) func(*State) bool {
 	if source == byHeld {
@@ -925,7 +949,7 @@ func (s *Store) CacheServable() bool {
 // with the head and the run's id, so an operator can see which runs no settlement waits on.
 func (s *Store) Record(ctx context.Context, observation contracts.CIObservation) error {
 	var markedBot bool
-	changed, err := s.update(ctx, observation.Owner, observation.Repo, observation.Number, observation.SHA, "", s.marked(byWebhook, func(st *State) bool {
+	changed, err := s.update(ctx, observation.Owner, observation.Repo, observation.Number, observation.SHA, "", identified(observation.Repository, s.marked(byWebhook, func(st *State) bool {
 		if !s.mergeBotRun(observation) {
 			return s.applyCheckRun(st, observation)
 		}
@@ -934,7 +958,7 @@ func (s *Store) Record(ctx context.Context, observation contracts.CIObservation)
 		after := st.Checks[observation.CheckName]
 		markedBot = applied && after.MergeBot && !(held && before.CheckRunID == after.CheckRunID)
 		return applied
-	}))
+	})))
 	if err == nil && changed && markedBot {
 		s.logger.Info(mergeBotRunMarked,
 			slog.String("owner", observation.Owner),
@@ -991,9 +1015,9 @@ func (s *Store) RecordHeld(ctx context.Context, observation contracts.CIObservat
 		held := observation
 		held.Owner, held.Repo, held.Number = head.Owner, head.Repo, head.Number
 		if held.CheckName == "" {
-			return func(st *State) bool { return s.applySuite(st, held) }
+			return identified(held.Repository, func(st *State) bool { return s.applySuite(st, held) })
 		}
-		return func(st *State) bool { return s.applyCheckRun(st, held) }
+		return identified(held.Repository, func(st *State) bool { return s.applyCheckRun(st, held) })
 	})
 }
 
@@ -1021,7 +1045,7 @@ func (s *Store) RecordStatusHeld(ctx context.Context, observation contracts.Stat
 		return 0, nil
 	}
 	heads, err := s.recordHeld(ctx, observation.Owner, observation.Repo, observation.SHA, observation.Context, func(contracts.CIHead) func(*State) bool {
-		return func(st *State) bool { return s.applyStatus(st, observation) }
+		return identified(observation.Repository, func(st *State) bool { return s.applyStatus(st, observation) })
 	})
 	return len(heads), err
 }
@@ -1204,12 +1228,16 @@ func (st *State) keepRun(key string, run Check) bool {
 	})
 	if found {
 		held := runs[i]
-		run.MergeWindow, run.MergeBot = held.MergeWindow, held.MergeBot
-		run.RunAttempt = cmp.Or(run.RunAttempt, held.RunAttempt)
-		if run == held || !observationMayReplace(run.ObservedAt, held.ObservedAt, run.Status, held.Status) {
+		kept := held
+		if observationMayReplace(run.ObservedAt, held.ObservedAt, run.Status, held.Status) {
+			kept = run
+			kept.RunAttempt = cmp.Or(run.RunAttempt, held.RunAttempt)
+		}
+		kept.MergeWindow, kept.MergeBot = run.MergeWindow || held.MergeWindow, run.MergeBot || held.MergeBot
+		if kept == held {
 			return false
 		}
-		runs[i] = run
+		runs[i] = kept
 		return true
 	}
 	if st.Runs == nil {
@@ -1325,9 +1353,9 @@ func (s *Store) mergeWindowRun(observation contracts.CIObservation) bool {
 // it no longer than ctx allows (update), and sets the record's webhook mark (marked). It answers
 // the error alone, as Record does.
 func (s *Store) RecordSuite(ctx context.Context, observation contracts.CIObservation) error {
-	_, err := s.update(ctx, observation.Owner, observation.Repo, observation.Number, observation.SHA, "", s.marked(byWebhook, func(st *State) bool {
+	_, err := s.update(ctx, observation.Owner, observation.Repo, observation.Number, observation.SHA, "", identified(observation.Repository, s.marked(byWebhook, func(st *State) bool {
 		return s.applySuite(st, observation)
-	}))
+	})))
 	return err
 }
 
@@ -1374,9 +1402,9 @@ func (s *Store) applySuite(st *State, observation contracts.CIObservation) bool 
 // record (applySuiteEvent), waiting for it no longer than ctx allows (update), and sets the
 // record's webhook mark (marked). It answers the error alone, as Record does.
 func (s *Store) RecordSuiteEvent(ctx context.Context, observation contracts.SuiteEventObservation) error {
-	_, err := s.update(ctx, observation.Owner, observation.Repo, observation.Number, observation.SHA, "", s.marked(byWebhook, func(st *State) bool {
+	_, err := s.update(ctx, observation.Owner, observation.Repo, observation.Number, observation.SHA, "", identified(observation.Repository, s.marked(byWebhook, func(st *State) bool {
 		return applySuiteEvent(st, observation)
-	}))
+	})))
 	return err
 }
 
@@ -1542,7 +1570,8 @@ func checkRunIDIsOlder(incoming, stored uint64) bool {
 // differ) and their dropped runs; and the runs are whole only where each record's are, since a
 // record that is not whole may lack a run no other record holds. The webhook mark and
 // the overflow are any record's, and the last event, the mark's time and the schema the greatest
-// any holds. The identity is that of the record whose key sorts first. The rest of a record is
+// any holds. The identity is that of the record whose key sorts first, and the repository's ids
+// that record's, else the first other record's that holds them. The rest of a record is
 // about settling that one record (its claim, generation, emitted settlements and verify answers)
 // and stays out, as do ExpiresAt, LastExpiresAt and MultiKey, which a read sets on what it
 // answers. The listener's own rule for a new observation of one record, which takes the later of
@@ -1559,6 +1588,7 @@ func MergeStates(states ...State) State {
 		}
 	}
 	merged := State{Owner: first.Owner, Repo: first.Repo, Number: first.Number, SHA: first.SHA,
+		RepositoryID: first.RepositoryID, RepositoryNodeID: first.RepositoryNodeID,
 		Checks: map[string]Check{}, Suites: map[string]Suite{}, RunsWhole: true}
 	for _, st := range states {
 		for name, check := range st.Checks {
@@ -1592,6 +1622,9 @@ func MergeStates(states ...State) State {
 		merged.WebhookAt = max(merged.WebhookAt, st.WebhookAt)
 		merged.LastEventAt = max(merged.LastEventAt, st.LastEventAt)
 		merged.Schema = max(merged.Schema, st.Schema)
+		if merged.RepositoryID == "" {
+			merged.RepositoryID, merged.RepositoryNodeID = st.RepositoryID, st.RepositoryNodeID
+		}
 	}
 	var others map[string]map[checkRunID]Check
 	other := func(name string, run Check) {
