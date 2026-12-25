@@ -32,8 +32,9 @@ export const holdReasons = {
 
 /**
  * The one reason an open pull request is not merged. Its latest review decision decides only when
- * every source is ready: none recorded is no approval, an approval is approved, and a dismissal as
- * the newest decision, or a requested change with no hold record, is no recorded reason.
+ * every source is ready: none recorded is no approval, and an approval is approved. A decision the
+ * Pulls surface cannot name, because the newest decision record is a dismissal, leaves the reason
+ * not known; a requested change with no hold record is no recorded reason.
  */
 function notMergedReason(
   pull: OpenPull,
@@ -45,6 +46,7 @@ function notMergedReason(
   if (!searched) return "reason_not_known";
   if (pull.decision === "approved") return "approved";
   if (pull.decision === null) return "no_approval";
+  if (pull.decision === "unknown") return "reason_not_known";
   return "no_recorded_reason";
 }
 

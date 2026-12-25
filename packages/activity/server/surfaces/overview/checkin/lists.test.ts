@@ -227,7 +227,7 @@ const reasonFixtureRows: { row: OpenPull; reason: NotMergedReason }[] = [
   { row: openRow(22, {}), reason: "no_approval" },
   { row: openRow(23, {}), reason: "no_approval" },
   { row: openRow(24, { decision: "approved" }), reason: "approved" },
-  { row: openRow(25, { decision: "unknown" }), reason: "no_recorded_reason" },
+  { row: openRow(25, { decision: "unknown" }), reason: "reason_not_known" },
   { row: openRow(26, { decision: "changes_requested" }), reason: "no_recorded_reason" },
   { row: openRow(27, { draft: true, decision: "approved" }), reason: "draft" },
 ];
@@ -273,10 +273,12 @@ test("Not merged groups every open pull request by its one reason, in one read o
       { reason: "failing_check", count: 4, rows: [1, 2, 3, 21], more: false },
       { reason: "waits_for_issue", count: 2, rows: [7, 8], more: false },
       { reason: "no_approval", count: 2, rows: [22, 23], more: false },
-      { reason: "no_recorded_reason", count: 2, rows: [25, 26], more: false },
       { reason: "changes_requested", count: 1, rows: [4], more: false },
       { reason: "out_of_queue", count: 1, rows: [5], more: false },
+      // The Pulls surface cannot name this one's decision, because its newest record is a dismissal.
+      { reason: "reason_not_known", count: 1, rows: [25], more: false },
       { reason: "approved", count: 1, rows: [24], more: false },
+      { reason: "no_recorded_reason", count: 1, rows: [26], more: false },
     ]);
     const { notMerged, pullCounts } = checkin;
     const sum = notMerged?.groups.reduce((total, { count }) => total + count, 0);
