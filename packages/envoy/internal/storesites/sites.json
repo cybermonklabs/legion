@@ -1091,6 +1091,32 @@
     },
     {
       "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "(*Client).ReadMarker",
+      "call": "(github.com/sjawhar/envoy/internal/bus.clientRequester).Request",
+      "store": "KV_envoy_session_consumers",
+      "ordinal": 0,
+      "verbs": [
+        "CREATE"
+      ],
+      "reached": [
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "open",
+          "when": "start",
+          "by": "start"
+        },
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "open",
+          "when": "start",
+          "by": "start"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
       "function": "(*Client).TakeoverRecords",
       "call": "(github.com/nats-io/nats.go.JetStreamManager).StreamInfo",
       "store": "ENVOY_NOTIFICATIONS",
