@@ -39,6 +39,7 @@ func TestEachListenerLoopRunsAtItsProductionPeriodUnlessTheCapIsShorter(t *testi
 		{"the session consumer sweep", defaultSessionConsumerSweepInterval, func(p listenerPeriods) time.Duration { return p.sessionConsumerSweep }},
 		{"the kept role sweep", roleWakeInterval, func(p listenerPeriods) time.Duration { return p.keptRoleSweep }},
 		{"the interest marker collector", interestMarkerInterval, func(p listenerPeriods) time.Duration { return p.interestMarkers }},
+		{"the held interest rows' recheck", interestRowRecheckInterval, func(p listenerPeriods) time.Duration { return p.interestRowRecheck }},
 		{"the edge repositories' refresh", edgeRepositoryRefresh, func(p listenerPeriods) time.Duration { return p.edgeRepositories }},
 		{"the listener-ready wake report", listenerReadyInterval, func(p listenerPeriods) time.Duration { return p.listenerReady }},
 		{"the presence observer", listenerPresenceInterval, func(p listenerPeriods) time.Duration { return p.presence }},

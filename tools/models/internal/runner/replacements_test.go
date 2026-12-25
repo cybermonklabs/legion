@@ -123,7 +123,7 @@ func TestFaultRefusesAbsoluteLinkRetarget(t *testing.T) {
 		t.Fatal(err)
 	}
 	file(t, s.Root, "mod/go.mod", "module example.com/checks\ngo 1.23\nrequire example.com/lib v0.0.0\nreplace example.com/lib => ../linkedlib\n")
-	baseline, err := s.checkGo(t.Context(), m, m.GoTests[0], "", manifest.Depth{}, false)
+	baseline, err := s.checkGo(t.Context(), m, m.GoTests[0], "", manifest.Depth{}, false, new(string))
 	if err != nil || baseline.Verdict.Status != verdict.Pass {
 		t.Fatalf("baseline: %+v %v", baseline, err)
 	}
