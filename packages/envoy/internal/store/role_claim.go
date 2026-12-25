@@ -254,8 +254,14 @@ func (r *Registry) claimTriesContext(ctx context.Context) (context.Context, cont
 		return context.WithCancel(ctx)
 	}
 	clk := r.timerClock()
-	reserve := min(claimCleanupWindow, deadline.Sub(clk.Now())/3)
-	return clk.WithDeadline(ctx, deadline.Add(-reserve))
+	return clk.WithDeadline(ctx, ClaimTriesDeadline(deadline, clk.Now()))
+}
+
+// ClaimTriesDeadline is when a role claim's tries end, for a caller whose deadline is deadline,
+// at now: it keeps back the lesser of claimCleanupWindow and a third of the time left, for the
+// cleanup read that answers a claim whose tries ran out.
+func ClaimTriesDeadline(deadline, now time.Time) time.Time {
+	return deadline.Add(-min(claimCleanupWindow, deadline.Sub(now)/3))
 }
 
 func (r *Registry) claimCleanupContext(ctx context.Context) (context.Context, context.CancelFunc) {

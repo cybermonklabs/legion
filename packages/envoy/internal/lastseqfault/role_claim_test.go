@@ -148,6 +148,10 @@ func claimant(t *testing.T, rig *lastseqfault.Rig, n int, session string) (*last
 	unclaimed := uint64(0)
 	return &lastseqfault.Contender{
 		Name: name,
+		SendDeadline: func(start, deadline time.Time) time.Time {
+			return store.ClaimTriesDeadline(deadline, start).Add(-bus.NoStreamMargin)
+		},
+		MayDecline: true,
 		Write: func(ctx context.Context) error {
 			_, _, err := reg.SetRoleWithPrevious(ctx, store.RoleClaimRequest{
 				SessionID:       session,

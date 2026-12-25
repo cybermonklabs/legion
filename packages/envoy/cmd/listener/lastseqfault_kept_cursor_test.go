@@ -146,9 +146,10 @@ func keptCursorCase(shape lastseqfault.Shape) lastseqfault.Case {
 				},
 			}
 			second := &lastseqfault.Contender{
-				SendBound: bus.PublishBound,
-				Name:      lastSeqSecondListener,
-				Write:     race.walkSecond,
+				SendDeadline: publishGivesUp,
+				MayDecline:   true,
+				Name:         lastSeqSecondListener,
+				Write:        race.walkSecond,
 				Owns: func(data []byte) bool {
 					return slices.ContainsFunc(race.storedSecond(), func(m bus.StoredMessage) bool { return bytes.Equal(m.Data, data) })
 				},

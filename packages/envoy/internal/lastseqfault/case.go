@@ -344,11 +344,16 @@ type Contender struct {
 	// Owns reports whether data, a message stored on the case's subject, is this contender's
 	// write.
 	Owns func(data []byte) bool
-	// SendBound is how long the contender's send waits for its acknowledgement before Envoy stops
-	// waiting and reads the record back, or zero where the send waits until its caller's deadline.
-	// A trial fails by name when it held the send that long, since the write's answer is then
-	// that read-back's and not the write's.
-	SendBound time.Duration
+	// SendDeadline answers when the contender's send gives up and Envoy answers from a read-back
+	// of the record in place of the write, given the write's start and its context's deadline, as
+	// the code that arms that bound computes it from the write's start. The trial takes the
+	// earlier of it and the context's deadline, and the context's deadline alone where it is nil.
+	// A trial fails by name when it releases a held send at or past that moment.
+	SendDeadline func(start, deadline time.Time) time.Time
+	// MayDecline reports that the contender's write reads first and may, by what it read, answer
+	// without writing. A write that always publishes and answers before reaching the seam fails
+	// its trial by name.
+	MayDecline bool
 	// Gate is the check Envoy's code makes before a writer that was told its write landed acts
 	// on the record: a renewal of a claim, a fence. It answers whether the contender may act,
 	// and why. Nil for a record no writer acts on as its holder.

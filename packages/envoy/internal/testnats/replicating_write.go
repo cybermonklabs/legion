@@ -250,9 +250,9 @@ func (c *Cluster) awaitApplied(t testing.TB, stream, group string, leader int) {
 }
 
 // AwaitMemberApplied waits until member i has applied every entry of the global account's stream
-// that it had committed when the wait began. A leader acknowledges a write before it finishes
-// applying the write's entry, and until then it refuses a conditional write on that subject
-// without reading the subject's last sequence.
+// that it had committed when the wait began, or until it stops. A leader acknowledges a write
+// before it finishes applying the write's entry, and until then it refuses a conditional write on
+// that subject without reading the subject's last sequence.
 func (c *Cluster) AwaitMemberApplied(t testing.TB, stream string, i int) {
 	t.Helper()
 	srv := c.Servers[i].natsServer()

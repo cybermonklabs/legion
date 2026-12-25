@@ -180,20 +180,34 @@ func runOnce(t *testing.T, c Case, run Trial) Outcome {
 	mark := rig.Hooks.Mark()
 	var failure *testnats.Failure
 
-	write := func(who *entrant) {
+	begin := func(who *entrant) (context.Context, context.CancelFunc) {
 		wait := writeWait
 		if who == second && run.Fault == EveryCopy {
 			wait = everyCopyWriteWait
 		}
+		who.start = time.Now()
 		wctx, cancel := context.WithTimeout(ctx, wait)
-		defer cancel()
 		who.deadline, _ = wctx.Deadline()
+		who.sendDeadline = who.deadline
+		if who.SendDeadline != nil {
+			if inner := who.SendDeadline(who.start, who.deadline); inner.Before(who.deadline) {
+				who.sendDeadline = inner
+			}
+		}
+		return wctx, cancel
+	}
+	finish := func(who *entrant, wctx context.Context) {
 		who.answer = who.Write(wctx)
 		who.answeredAt = time.Now()
 		who.answered = true
 		if who == second && run.Variant == PlantedSuccess && who.answer != nil {
 			who.planted = true
 		}
+	}
+	write := func(who *entrant) {
+		wctx, cancel := begin(who)
+		defer cancel()
+		finish(who, wctx)
 	}
 	out := c.outcome(run, reportHead(t))
 	var readings []string
@@ -228,7 +242,6 @@ func runOnce(t *testing.T, c Case, run Trial) Outcome {
 	// reads begin once the first record landed; in a BeforeLanding case they come first, and the
 	// first record lands while it is held: the race.
 	var hold *testnats.Hold
-	var reachedAt time.Time
 	done := make(chan struct{})
 	wroteNothing := false
 	// started is the hook events' count when the second writer was started, so its first read or
@@ -246,13 +259,12 @@ func runOnce(t *testing.T, c Case, run Trial) Outcome {
 		}
 		hold = rig.Hooks.Hold(testnats.ClientPublish, testnats.Subject(c.Subject), testnats.ClientNamed(second.Name))
 		reached := make(chan struct{})
-		testnats.SetOnReached(hold, func() {
-			reachedAt = time.Now()
-			close(reached)
-		})
+		testnats.SetOnReached(hold, func() { close(reached) })
+		wctx, cancel := begin(second)
 		go func() {
 			defer close(done)
-			write(second)
+			defer cancel()
+			finish(second, wctx)
 		}()
 		select {
 		case <-reached:
@@ -261,11 +273,14 @@ func runOnce(t *testing.T, c Case, run Trial) Outcome {
 		case <-ctx.Done():
 			t.Fatalf("the second writer's write never reached the seam: %v", ctx.Err())
 		}
-		if rig.Hooks.DisarmUnreached(hold) {
+		if hold.Disarm() {
 			return
 		}
 		if second.ranOut() {
-			t.Fatalf("the second writer's budget ran out before its write reached the seam, so its answer shows neither a write nor a choice not to write: %s", answerText(second))
+			t.Fatalf("the second writer's send gave up before its write reached the seam, so its answer shows neither a write nor a choice not to write: %s", answerText(second))
+		}
+		if !second.MayDecline {
+			t.Fatalf("the second writer answered before its write reached the seam, and its write always publishes, so the answer is not the write's: %s", answerText(second))
 		}
 		// In an AfterLanding case a writer that reads first can find the first record and
 		// write nothing: that answer is the trial's outcome. Before the landing it must write.
@@ -282,18 +297,15 @@ func runOnce(t *testing.T, c Case, run Trial) Outcome {
 	}
 	release := func() {
 		if wroteNothing {
-			testwait.Receive(t, "the second writer's answer", done)
 			return
 		}
 		released := rig.Hooks.Mark()
 		releasedAt := time.Now()
-		if held := releasedAt.Sub(reachedAt); second.SendBound > 0 && held >= second.SendBound {
-			t.Fatalf("the second writer's publish was held %s, past its send's own bound of %s, after which Envoy reads the record back in place of the write's answer, so the fault could not meet the write", held.Round(time.Millisecond), second.SendBound)
-		}
-		if !second.deadline.After(releasedAt) {
-			t.Fatalf("the second writer's budget ran out before its held write was released, so the fault could not meet the write")
-		}
 		hold.Release()
+		if releaseDone := time.Now(); !releaseDone.Before(second.sendDeadline) {
+			t.Fatalf("the second writer's send gave up %s after the write's start, and its held write was released %s after it, so its answer is Envoy's read-back of the record and not the write's, and the fault could not meet the write",
+				second.sendDeadline.Sub(second.start).Round(time.Millisecond), releaseDone.Sub(second.start).Round(time.Millisecond))
+		}
 		check := rig.Hooks.Await(t, testnats.LastSeqCheck, testnats.After(released), testnats.Subject(c.Subject), testnats.Stream(c.Stream))
 		rig.requireFaultedCheck(t, run, check)
 		testwait.Receive(t, "the second writer's answer", done)
@@ -363,15 +375,17 @@ var errTransient = errors.New("lastseqfault: the block could not be loaded this 
 // error as success.
 type entrant struct {
 	*Contender
-	answered   bool
-	answeredAt time.Time
-	deadline   time.Time
-	answer     error
-	planted    bool
+	answered     bool
+	answeredAt   time.Time
+	start        time.Time
+	deadline     time.Time
+	sendDeadline time.Time
+	answer       error
+	planted      bool
 }
 
 func (e *entrant) ranOut() bool {
-	return errors.Is(e.answer, context.DeadlineExceeded) || !e.answeredAt.Before(e.deadline)
+	return errors.Is(e.answer, context.DeadlineExceeded) || !e.answeredAt.Before(e.sendDeadline)
 }
 
 // requireLanded fails t unless the first writer's write landed: every run's harm is measured
