@@ -47,11 +47,11 @@ jobs:
           runs=$(value RUNS)
           [[ $base =~ ^[0-9a-f]{40}$ ]] || { echo "::error::control/commits.env names no BASE_COMMIT of 40 hex digits"; exit 1; }
           case "$arms" in
-            base) ;;
+            base | planted) ;;
             "base head" | "base head planted")
               [[ $head =~ ^[0-9a-f]{40}$ ]] || { echo "::error::ARMS runs head, and HEAD_COMMIT is not 40 hex digits"; exit 1; }
               ;;
-            *) echo "::error::ARMS is '$arms', not 'base', 'base head' or 'base head planted'"; exit 1 ;;
+            *) echo "::error::ARMS is '$arms', not 'base', 'base head', 'base head planted' or 'planted'"; exit 1 ;;
           esac
           [ -n "$sites" ] || { echo "::error::SITES names no site"; exit 1; }
           for site in $sites; do
@@ -59,7 +59,7 @@ jobs:
               { echo "::error::SITES names $site, which is no row of control/sites.tsv"; exit 1; }
           done
           [[ $runs =~ ^[1-9]$ ]] || { echo "::error::RUNS is '$runs', not a count of runs from 1 to 9"; exit 1; }
-          if [ "$arms" = "base head planted" ]; then
+          if [[ " $arms " == *" planted "* ]]; then
             [[ $planted =~ ^[0-9a-f]{40}$ ]] || { echo "::error::ARMS runs planted, and PLANTED_COMMIT is not 40 hex digits"; exit 1; }
             [ -n "$planted_sites" ] || { echo "::error::ARMS runs planted, and PLANTED_SITES names no site"; exit 1; }
             for site in $planted_sites; do
@@ -102,20 +102,21 @@ jobs:
           fi
 
       - name: Check out the base commit
+        if: steps.commits.outputs.arms != 'planted'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ steps.commits.outputs.base }}
           path: arms/base
           persist-credentials: false
       - name: Check out the head commit beside it
-        if: steps.commits.outputs.arms != 'base'
+        if: steps.commits.outputs.arms != 'base' && steps.commits.outputs.arms != 'planted'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ steps.commits.outputs.head }}
           path: arms/head
           persist-credentials: false
       - name: Check out the planted commit beside them
-        if: steps.commits.outputs.arms == 'base head planted'
+        if: endsWith(steps.commits.outputs.arms, 'planted')
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ steps.commits.outputs.planted }}
@@ -186,14 +187,15 @@ jobs:
           echo "::error::a setup step failed (the failed step above names it); no arm ran"
           exit 1
       - name: Run the base arm
+        if: steps.commits.outputs.arms != 'planted'
         timeout-minutes: 100
         run: bash control/arm.sh base "$GITHUB_WORKSPACE/arms/base"
       - name: Run the head arm
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' && steps.commits.outputs.arms != 'base' }}
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && steps.commits.outputs.arms != 'base' && steps.commits.outputs.arms != 'planted' }}
         timeout-minutes: 100
         run: bash control/arm.sh head "$GITHUB_WORKSPACE/arms/head"
       - name: Run the planted arm
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' && steps.commits.outputs.arms == 'base head planted' }}
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && endsWith(steps.commits.outputs.arms, 'planted') }}
         timeout-minutes: 100
         run: bash control/arm.sh planted "$GITHUB_WORKSPACE/arms/planted"
       - name: Judge the arms
