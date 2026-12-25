@@ -1,8 +1,0 @@
-load("//bazel/go:defs.bzl", "go_library")
-
-go_library(
-    name = "legiontasks",
-    srcs = ["legiontasks.go"],
-    importpath = "github.com/sjawhar/envoy/legiontasks",
-    visibility = ["//visibility:public"],
-)

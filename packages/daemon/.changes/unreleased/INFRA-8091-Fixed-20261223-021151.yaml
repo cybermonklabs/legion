@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-    The daemon's test skip message names the pinned PostgreSQL image with pgvector and
-    pg_textsearch in its `docker run` command.
-time: 2026-12-23T02:11:51Z
-custom:
-    Issue: INFRA-8091
