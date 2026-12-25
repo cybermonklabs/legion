@@ -66,6 +66,7 @@ func Open(ctx context.Context, databaseURL string, opts ...Option) (*Store, erro
 	if err != nil {
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
 	}
+	pgdsn.SetRuntimeParam(config.ConnConfig.RuntimeParams, "default_transaction_isolation", "read committed")
 	for _, opt := range opts {
 		opt(config)
 	}
@@ -252,10 +253,7 @@ func (s *Store) migrateWith(ctx context.Context, fsys fs.FS, texts pgmigrate.Ear
 	}
 	run := s.locking.ForRun()
 	if err := run.RetryVersionTableLockTimeouts(ctx, versionTable, func(ctx context.Context) error {
-		return pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
-			if err := lockAndPin(ctx, run, tx); err != nil {
-				return err
-			}
+		return inMigrationLockTx(ctx, conn, run, func(tx pgx.Tx) error {
 			return pgmigrate.EnsureIdentityColumns(ctx, tx, versionTable, nil)
 		})
 	}); err != nil {
@@ -267,10 +265,7 @@ func (s *Store) migrateWith(ctx context.Context, fsys fs.FS, texts pgmigrate.Ear
 			return err
 		}
 		var fixes []pgmigrate.Fix
-		err = pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
-			if err := lockAndPin(ctx, run, tx); err != nil {
-				return err
-			}
+		err = inMigrationLockTx(ctx, conn, run, func(tx pgx.Tx) error {
 			if _, err := tx.Exec(ctx, `create table if not exists broker_schema_migrations (version integer primary key, applied_at timestamptz not null default now(), `+pgmigrate.IdentityColumns+`)`); err != nil {
 				return fmt.Errorf("create broker_schema_migrations: %w", err)
 			}
@@ -330,10 +325,7 @@ func (s *Store) migrateWith(ctx context.Context, fsys fs.FS, texts pgmigrate.Ear
 				return err
 			}
 			var fixes []pgmigrate.Fix
-			err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
-				if err := lockAndPin(ctx, run, tx); err != nil {
-					return err
-				}
+			err := inMigrationLockTx(ctx, conn, run, func(tx pgx.Tx) error {
 				applied, reconciled, err := pgmigrate.RecheckRecorded(ctx, tx, versionTable, migrations, migration)
 				if err != nil {
 					return pgmigrate.Labelled(versionTable, err)
@@ -356,14 +348,16 @@ func (s *Store) migrateWith(ctx context.Context, fsys fs.FS, texts pgmigrate.Ear
 	return nil
 }
 
-func lockAndPin(ctx context.Context, locking pgmigrate.Locking, tx pgx.Tx) error {
-	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock($1)`, int64(8330001)); err != nil {
-		return fmt.Errorf("lock migrations: %w", err)
-	}
-	if err := locking.Pin(ctx, tx); err != nil {
-		return fmt.Errorf("pin the runner's settings: %w", err)
-	}
-	return nil
+func inMigrationLockTx(ctx context.Context, conn *pgxpool.Conn, locking pgmigrate.Locking, fn func(pgx.Tx) error) error {
+	return pgx.BeginTxFunc(ctx, conn, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock($1)`, int64(8330001)); err != nil {
+			return fmt.Errorf("lock migrations: %w", err)
+		}
+		if err := locking.Pin(ctx, tx); err != nil {
+			return fmt.Errorf("pin the runner's settings: %w", err)
+		}
+		return fn(tx)
+	})
 }
 
 func (s *Store) CheckVersions(ctx context.Context) (*pgmigrate.VersionCheck, error) {

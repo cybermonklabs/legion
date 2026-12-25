@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
@@ -146,9 +145,7 @@ func TestSendReadsTheSessionStoreWhileTheCacheIsCold(t *testing.T) {
 		t.Fatalf("subscribe to %s: %v", contracts.LegacyAgentSubject(target), err)
 	}
 	t.Cleanup(func() { _ = received.Unsubscribe() })
-	ctx, cancel := clock.WithShownDeadline(ctx)
-	defer cancel()
-	if err := cold.client.Conn.FlushWithContext(ctx); err != nil {
+	if err := cold.client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the subscription: %v", err)
 	}
 

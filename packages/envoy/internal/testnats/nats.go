@@ -720,8 +720,6 @@ func startIn(t testing.TB, parent, config string, serverArgs []string, authentic
 
 const unbounded = time.Duration(math.MaxInt64)
 
-const startMargin = 30 * time.Second
-
 func testDeadline(t testing.TB) (deadline time.Time, bounded bool) {
 	timed, ok := t.(interface{ Deadline() (time.Time, bool) })
 	if !ok {
@@ -731,7 +729,7 @@ func testDeadline(t testing.TB) (deadline time.Time, bounded bool) {
 		return time.Time{}, false
 	}
 	remaining := max(time.Until(deadline), 0)
-	return deadline.Add(-min(startMargin, remaining/2)), true
+	return deadline.Add(-min(testwait.Margin(), remaining/2)), true
 }
 
 type waitEnd struct {
@@ -749,6 +747,14 @@ func (b waitEnd) left() time.Duration {
 		return unbounded
 	}
 	return max(time.Until(b.end), time.Millisecond)
+}
+
+func (b waitEnd) requestWait(most time.Duration) (time.Duration, bool) {
+	if !b.bounded {
+		return most, true
+	}
+	left := time.Until(b.end)
+	return min(most, left), left > 0
 }
 
 func (b waitEnd) String() string { return b.end.Format(time.RFC3339Nano) }
