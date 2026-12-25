@@ -235,6 +235,11 @@ type itemRowFixture struct {
 func newItemRowFixture(t *testing.T, options testServerOptions, title, spec string) itemRowFixture {
 	t.Helper()
 	handler, database, deps, served := newRegisteredTestServer(t, options)
+	return seedItemRowFixture(t, handler, database, deps, served, title, spec)
+}
+
+func seedItemRowFixture(t *testing.T, handler http.Handler, database *store.Store, deps Deps, served *server, title, spec string) itemRowFixture {
+	t.Helper()
 	issue := createInteractionIssue(t, handler, "LOCK", title, spec)
 	return itemRowFixture{
 		handler:    handler,

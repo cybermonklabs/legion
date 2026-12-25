@@ -34,7 +34,7 @@ func requireNoPrivateReference(t *testing.T, line string) {
 // If this test fails because it is brittle, delete it.
 func TestThePullRequestLineDropsPrivateReferencesFromTheReading(t *testing.T) {
 	t.Parallel()
-	handler, _, _ := newTestServer(t, testServerOptions{})
+	handler := newStepTestHandler(t)
 	issue := createInteractionIssue(t, handler, "RESK", "Line", "A spec\n")
 	createTestProject(t, handler, "ACME", "KERNEL")
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", twoChecks)
@@ -254,7 +254,7 @@ func TestThePullRequestLineDropsPrivateReferencesFromTheReading(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestAResultLineDropsAWordHoldingAServedOrFormerHost(t *testing.T) {
 	t.Parallel()
-	handler, _, _ := newTestServer(t, testServerOptions{
+	handler, _, _, _ := newStepTestServer(t, testServerOptions{
 		servedOrigins: []string{"https://b.example.test"}, formerOrigins: []string{"https://old.example.test"},
 	})
 	issue := createInteractionIssue(t, handler, "RESK", "Line", "A spec\n")
@@ -284,7 +284,7 @@ func TestAResultLineDropsAWordHoldingAServedOrFormerHost(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestThePullRequestLineCarriesNoRunAndNoNegativeControl(t *testing.T) {
 	t.Parallel()
-	handler, _, _ := newTestServer(t, testServerOptions{})
+	handler := newStepTestHandler(t)
 	issue := createInteractionIssue(t, handler, "RESK", "Line", "A spec\n")
 	createTestProject(t, handler, "ACME")
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", twoChecks)
@@ -310,7 +310,7 @@ type resultDryRun struct {
 
 func TestAResultsDryRunAnswersTheLineAndRecordsNothing(t *testing.T) {
 	t.Parallel()
-	handler, _, _ := newTestServer(t, testServerOptions{})
+	handler := newStepTestHandler(t)
 	issue := createInteractionIssue(t, handler, "RESK", "Line", "A spec\n")
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", twoChecks)
 	target := "/api/v1/issues/" + issue.Key + "/results/dry-run"

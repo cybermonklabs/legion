@@ -1,4 +1,8 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { type DpopKey, newDpopKey } from "@legion/cipher-client/dpop";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { dispatchCliLive, useDispatchCliDirectories } from "../../test/dispatch-cli-live";
 import {
@@ -47,14 +51,39 @@ describe.skipIf(!dispatchStackEnabled)(
   "the role of a recorded result over the real CLI against a real Dispatch",
   () => {
     let stack: DispatchStack | undefined;
+    let daemonKey: DpopKey;
+    let stopBroker: (() => Promise<void>) | undefined;
+    const daemonToken = crypto.randomUUID();
 
-    const { asPerson, asMachine, createIssue, upload, runAs, holdRoles } = dispatchCliLive({
+    const { asPerson, asMachine, createIssue, upload, runAs } = dispatchCliLive({
       stack: () => stack,
       session: NO_ROLE,
       person: PERSON,
       spec: "# Design\n\nThe design, as it stands.\n",
       directories,
     });
+
+    async function holdRoles(
+      issue: string,
+      holders: Readonly<Record<string, string>>
+    ): Promise<void> {
+      if (!stack) throw new Error("the Dispatch stack did not start");
+      const url = `${stack.url}/api/v1/issues/${issue}/role-holders`;
+      const response = await fetch(url, {
+        method: "PUT",
+        headers: {
+          Authorization: `DPoP ${daemonToken}`,
+          DPoP: await daemonKey.proof({ accessToken: daemonToken, method: "PUT", url }),
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          holders: Object.entries(holders).map(([role, session]) => ({ role, session })),
+        }),
+      });
+      if (!response.ok) {
+        throw new Error(`publish role holders on ${issue}: ${response.status} ${await response.text()}`);
+      }
+    }
 
     async function issueWithCheck(title: string): Promise<string> {
       const issue = await createIssue(PROJECT, title);
@@ -111,14 +140,57 @@ describe.skipIf(!dispatchStackEnabled)(
 
     beforeAll(async () => {
       useRowGuard(600_000);
-      stack = await startDispatchStack({ work: directories.stack });
+      daemonKey = await newDpopKey();
+      const { crv, kty, x, y } = daemonKey.publicJwk;
+      const jkt = createHash("sha256").update(JSON.stringify({ crv, kty, x, y })).digest("base64url");
+      const account = crypto.randomUUID();
+      const broker = Bun.serve({
+        hostname: "127.0.0.1",
+        port: 0,
+        async fetch(request) {
+          if (request.method !== "POST" || new URL(request.url).pathname !== "/v1/oauth/introspect") {
+            return new Response(null, { status: 404 });
+          }
+          if (request.headers.get("Authorization") !== `Bearer ${account}`) {
+            return new Response(null, { status: 401 });
+          }
+          if (new URLSearchParams(await request.text()).get("token") !== daemonToken) {
+            return Response.json({ active: false });
+          }
+          return Response.json({
+            active: true,
+            client_id: "dispatch-token-exchange",
+            exp: Math.floor(Date.now() / 1000) + 3600,
+            jkt,
+            person: PERSON,
+            project_scope: "named",
+            projects: [PROJECT],
+            scope: "legion-status",
+            session: `legion-daemon:${PROJECT}`,
+          });
+        },
+      });
+      stopBroker = () => broker.stop(true);
+      const accountFile = join(directories.state, "broker-account");
+      await writeFile(accountFile, account, { mode: 0o600 });
+      stack = await startDispatchStack({
+        work: directories.stack,
+        env: {
+          DISPATCH_AGENT_SECRETS_URL: broker.url.href,
+          DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE: accountFile,
+        },
+      });
       await asPerson("POST", "/api/v1/projects", { key: PROJECT, name: `${PROJECT} project` });
       await postNamingRole(NO_ROLE, await issueWithCheck("The count's control"), "tester");
       const named = await rolesNamed();
       if (named !== 1) throw new Error(`one write named a role, and the count reads ${named}`);
     }, 600_000);
     afterAll(async () => {
-      await stack?.stop();
+      try {
+        await stack?.stop();
+      } finally {
+        await stopBroker?.();
+      }
     }, 60_000);
 
     // If this test fails because it is brittle, delete it.

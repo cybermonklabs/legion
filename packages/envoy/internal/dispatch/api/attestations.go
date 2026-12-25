@@ -71,7 +71,7 @@ func (s *server) recordIssueAttestation(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	input := v2Body[attestationInput](r)
-	actor, key, ok := s.requireIssueDaemon(w, r, input.Actor, "an attestation record")
+	actor, key, ok := s.requireProvenIssueDaemon(w, r, input.Actor, "an attestation record")
 	if !ok {
 		return
 	}

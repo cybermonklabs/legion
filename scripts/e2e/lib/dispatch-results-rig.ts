@@ -2,6 +2,9 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type NatsConnection, StringCodec } from "nats";
+import { newDpopKey } from "../../../packages/cipher-client/src/dpop";
+import { projectedToken } from "../../../packages/cipher-client/src/projected-token";
+import { BrokerTokenClient } from "../../../packages/cipher-client/src/token-client";
 
 export type Json = Record<string, unknown>;
 
@@ -45,20 +48,48 @@ export function issuePath(key: string, rest = ""): string {
 
 export async function publishRoleHolders(
   base: string,
-  agentToken: string,
   key: string,
   holders: Record<string, string>
 ): Promise<void> {
-  await dispatchCall(
-    base,
-    "PUT",
-    issuePath(key, "/role-holders"),
-    { Authorization: `Bearer ${agentToken}` },
-    {
-      actor: { id: `legion-daemon:${key.slice(0, key.indexOf("-"))}`, kind: "session" },
-      holders: Object.entries(holders).map(([role, holder]) => ({ role, session: holder })),
-    }
-  );
+  const brokerUrl = process.env.AGENT_SECRETS_URL;
+  const subjectFile = process.env.AGENT_SECRETS_MACHINE_TOKEN_FILE;
+  if (!brokerUrl || !subjectFile) {
+    throw new Error("Role-holder seeds need the harness's local broker URL and fixture identity file");
+  }
+  const project = key.slice(0, key.indexOf("-"));
+  const session = `legion-daemon:${project}`;
+  const path = issuePath(key, "/role-holders");
+  const proofKey = await newDpopKey();
+  const client = new BrokerTokenClient({
+    brokerUrl,
+    key: proofKey,
+    launcherCredential: false,
+    session,
+    subject: projectedToken(subjectFile, "AGENT_SECRETS_MACHINE_TOKEN_FILE"),
+  });
+  try {
+    const { accessToken } = await client.token();
+    await dispatchCall(
+      base,
+      "PUT",
+      path,
+      {
+        Authorization: `DPoP ${accessToken}`,
+        DPoP: await proofKey.proof({
+          accessToken,
+          method: "PUT",
+          url: new URL(path, base).href,
+        }),
+      },
+      {
+        actor: { id: session, kind: "session" },
+        holders: Object.entries(holders).map(([role, holder]) => ({ role, session: holder })),
+      }
+    );
+    note(`${key}: role holders published as broker-proven ${session}`);
+  } finally {
+    client.close();
+  }
 }
 
 const codec = StringCodec();

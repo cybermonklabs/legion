@@ -151,7 +151,7 @@ func afterMergePull(issue string, number int, head, headRef, base, merge, merged
 }
 
 type afterMergeRig struct {
-	handler  http.Handler
+	handler  *daemonStepHandler
 	database *store.Store
 	github   *afterMergeGitHub
 	issues   int
@@ -207,7 +207,7 @@ func newAfterMergeRigWithSource(t *testing.T, source githubapp.RepositoryTokenSo
 		mux.ServeHTTP(w, r)
 	}})
 	options.githubAPIBase = upstream
-	handler, database, deps, _ := newRegisteredTestServer(t, options)
+	handler, database, deps, _ := newStepTestServer(t, options)
 	if source != nil && deps.GitHub != nil {
 		t.Fatal("the results token source enabled the App client")
 	}
@@ -235,7 +235,7 @@ func (r *afterMergeRig) read(t *testing.T, issue string) map[string]afterMergeCh
 	return readAfterMerge(t, r.handler, issue)
 }
 
-func recordAfterMerge(t *testing.T, handler http.Handler, issue, check, role, verdict, commit string) string {
+func recordAfterMerge(t *testing.T, handler *daemonStepHandler, issue, check, role, verdict, commit string) string {
 	t.Helper()
 	fields := map[string]any{"role": role}
 	if verdict == "fail" {

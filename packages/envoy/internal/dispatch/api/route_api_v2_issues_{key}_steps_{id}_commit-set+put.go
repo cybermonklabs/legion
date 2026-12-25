@@ -19,14 +19,11 @@ var _ = declareRow(func(s *server) routeRow {
 			"of the run, with the fields of its identity PUT /issues/{key}/steps/{id} takes, which make the record " +
 			"where the run's start and end have not landed yet; each field the record does not hold yet is set and " +
 			"every field it holds is left, so each is written once and lands before or after the run's start and " +
-			"end, and a field left out, null or empty states nothing. The actor must be session " +
-			"legion-daemon:<PROJECT> of the issue's project, or session legion-daemon:<P> of another project's " +
-			"daemon whose broker token holds legion-status, names P and proves that session (403 STEP_WRITER " +
-			"otherwise). Before the airlock a bearer caller names its own session, so a caller whose credential " +
-			"proves no session and acts for no person, such as the shared token, can name the session of the " +
-			"issue's project's daemon. " + stepAssigneeText + "A broker token that " +
-			"proves the session of the issue's project's daemon writes only while it holds legion-status. " +
-			stepEventText + " Answers 200 the record as it stands after the " +
+			"end, and a field left out, null or empty states nothing. A daemon writes as session legion-daemon:<PROJECT> " +
+			"using a broker token that proves that session and holds legion-status, even if the request changes nothing. " +
+			"If PROJECT is not the issue's project, the token must also name PROJECT. Dispatch refuses an unauthorized " +
+			"writer with 403 STEP_WRITER. " + stepAssigneeText + stepEventText +
+			" Answers 200 the record as it stands after the " +
 			"write, " + stepRecordText + "; a body every field of which the record holds as sent answers the record " +
 			"and writes nothing. A commit outside its form and a fix_check of a record of kind retro or merge, by " +
 			"the kind the body names or the kind the record holds, are 400 STEP_INPUT naming the field, and a " +

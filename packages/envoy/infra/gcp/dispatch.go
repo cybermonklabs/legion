@@ -125,6 +125,7 @@ type DispatchArgs struct {
 	MergeBotModes                      map[string]string `pulumi:"mergeBotModes,optional"`
 	MergeBotGroupSizes                 map[string]int    `pulumi:"mergeBotGroupSizes,optional"`
 	MergeBotStacks                     []string          `pulumi:"mergeBotStacks,optional"`
+	DaemonProofCensusRun               string            `pulumi:"daemonProofCensusRun,optional"`
 	MergeWindowCIGateRepos             []string          `pulumi:"mergeWindowCIGateRepos,optional"`
 	MergeBotRunnerGoogleServiceAccount string            `pulumi:"mergeBotRunnerGoogleServiceAccount,optional"`
 	FrontDoorToolsImage                string            `pulumi:"frontDoorToolsImage,optional"`
@@ -386,6 +387,7 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 		{"cloudSqlProxyImage", args.CloudSqlProxyImage},
 		{"frontDoorToolsImage", args.FrontDoorToolsImage},
 		{"mergeWindowImage", args.MergeWindowImage},
+		{"daemonProofCensusRun", args.DaemonProofCensusRun},
 		{"mergeBotRunnerGoogleServiceAccount", args.MergeBotRunnerGoogleServiceAccount},
 		{"natsAudience", args.NatsAudience},
 		{"signInClientId", args.SignInClientId},
@@ -940,6 +942,7 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"mergeBotModes", len(args.MergeBotModes) > 0},
 		{"mergeBotGroupSizes", len(args.MergeBotGroupSizes) > 0},
 		{"mergeBotStacks", len(args.MergeBotStacks) > 0},
+		{"daemonProofCensusRun", args.DaemonProofCensusRun != ""},
 		{"mergeWindowCIGateRepos", len(args.MergeWindowCIGateRepos) > 0},
 		{"mergeBotRunnerGoogleServiceAccount", args.MergeBotRunnerGoogleServiceAccount != ""},
 		{"natsUrl", args.NatsUrl != nil},

@@ -40,12 +40,13 @@ const (
 )
 
 type gateRig struct {
-	handler    http.Handler
-	served     *server
-	gate       *GateReader
-	github     *ciEachHeadGitHub
-	issue      string
-	repo, base string
+	handler     http.Handler
+	stepHandler *daemonStepHandler
+	served      *server
+	gate        *GateReader
+	github      *ciEachHeadGitHub
+	issue       string
+	repo, base  string
 }
 
 func (r gateRig) gitHubRequests() []string {
@@ -73,18 +74,18 @@ func newGateRigServing(t *testing.T, verification string, routes []gitHubRoute, 
 	github.record, github.counter = newCIRecordRig(t), counter
 	options.ciRecord = github.record
 	options.browserPeers = true
-	handler, _, _, served := newRegisteredTestServer(t, options)
+	handler, _, _, served := newStepTestServer(t, options)
 	probeGitHubOf(t, served, "acme/widgets")
 	issue := issueInRepository(t, handler, "GATE", "acme/widgets", "The gate's answer at a head")
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", verification)
-	r := gateRig{handler: handler, served: served, gate: NewGateReader(served.deps, nil), github: github, issue: issue.Key, repo: "acme/widgets"}
+	r := gateRig{handler: handler, stepHandler: handler, served: served, gate: NewGateReader(served.deps, nil), github: github, issue: issue.Key, repo: "acme/widgets"}
 	r.head(t, 70, "legion/work", headCommit, nil)
 	return r
 }
 
 func (r gateRig) pass(t *testing.T, check, commit string) string {
 	t.Helper()
-	response := recordResult(t, r.handler, r.issue, resultBody(check, "pass", commit, nil))
+	response := recordResult(t, r.stepHandler, r.issue, resultBody(check, "pass", commit, nil))
 	if response.Code != http.StatusCreated {
 		t.Fatalf("record a pass of %s at %s: status=%d body=%s", check, commit, response.Code, response.Body.String())
 	}
@@ -232,7 +233,7 @@ func TestTheGateAnswerAtAHead(t *testing.T) {
 		{name: "a check that names no branch, whose result at the head is a fail", verification: gateCheck, head: headCommit,
 			want: resultsNotPassed, failing: []string{"k1"},
 			arrange: func(t *testing.T, r gateRig) {
-				if response := recordResult(t, r.handler, r.issue, resultBody("k1", "fail", headCommit, map[string]any{"failed": 1})); response.Code != http.StatusCreated {
+				if response := recordResult(t, r.stepHandler, r.issue, resultBody("k1", "fail", headCommit, map[string]any{"failed": 1})); response.Code != http.StatusCreated {
 					t.Fatalf("record a fail of k1 at %s: status=%d body=%s", headCommit, response.Code, response.Body.String())
 				}
 			}},
@@ -240,7 +241,7 @@ func TestTheGateAnswerAtAHead(t *testing.T) {
 			want: resultsNotPassed, failing: []string{"k1"},
 			arrange: func(t *testing.T, r gateRig) {
 				r.pass(t, "k1", headCommit)
-				if response := recordResult(t, r.handler, r.issue, resultBody("k1", "fail", headCommit, map[string]any{"failed": 1})); response.Code != http.StatusCreated {
+				if response := recordResult(t, r.stepHandler, r.issue, resultBody("k1", "fail", headCommit, map[string]any{"failed": 1})); response.Code != http.StatusCreated {
 					t.Fatalf("record a fail of k1 at %s: status=%d body=%s", headCommit, response.Code, response.Body.String())
 				}
 			}},
@@ -248,7 +249,7 @@ func TestTheGateAnswerAtAHead(t *testing.T) {
 			verification: gateCheck + "\n:::check{#k2 surface=\"cli\" run=\"go test ./...\"}\nThe gate fails at the pull request's head.\n:::\n",
 			want:         resultsNotPassed, failing: []string{"k1", "k2"},
 			arrange: func(t *testing.T, r gateRig) {
-				if response := recordResult(t, r.handler, r.issue, resultBody("k2", "fail", headCommit, map[string]any{"failed": 1})); response.Code != http.StatusCreated {
+				if response := recordResult(t, r.stepHandler, r.issue, resultBody("k2", "fail", headCommit, map[string]any{"failed": 1})); response.Code != http.StatusCreated {
 					t.Fatalf("record a fail of k2 at %s: status=%d body=%s", headCommit, response.Code, response.Body.String())
 				}
 			}},
@@ -622,7 +623,7 @@ func TestTheGateAppliesACheckThatNamesNoBranchInFull(t *testing.T) {
 	r.head(t, 71, "legion/GATE-1", newHeadCommit, nil)
 	requireGateFailures(t, r, headCommit, 70, []string{"p1"})
 	requireGateFailures(t, r, newHeadCommit, 71, []string{"w1"})
-	response := recordResult(t, r.handler, r.issue, resultBody("w1", "fail", newHeadCommit, map[string]any{"failed": 1}))
+	response := recordResult(t, r.stepHandler, r.issue, resultBody("w1", "fail", newHeadCommit, map[string]any{"failed": 1}))
 	if response.Code != http.StatusCreated {
 		t.Fatalf("record failure: status=%d body=%s", response.Code, response.Body.String())
 	}
@@ -842,7 +843,7 @@ func TestTheGatePlacesAPullRequestOfAnIssueWithoutARepositoryByItsStoredHead(t *
 	issue := createInteractionIssue(t, handler, "NOREPO", "No repository", "A spec\n")
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
 		":::check{#p1 surface=\"cli\" run=\"go test ./...\" branches=\"part\"}\nThe part passes.\n:::\n")
-	r := gateRig{handler: handler, served: served, gate: NewGateReader(served.deps, nil), issue: issue.Key, repo: "acme/widgets"}
+	r := gateRig{handler: handler, stepHandler: handler, served: served, gate: NewGateReader(served.deps, nil), issue: issue.Key, repo: "acme/widgets"}
 	if err := delivery.UpsertPullRequestHead(t.Context(), served.deps.Store.Pool, nil, delivery.PullRequestHead{
 		Repo: r.repo, Number: 70, HeadRef: "part", HeadSHA: headCommit, BaseRef: "main",
 		IssueKey: &r.issue, AttributionSource: "title", AttributionComplete: true, State: "open",

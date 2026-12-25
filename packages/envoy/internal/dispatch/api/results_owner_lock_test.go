@@ -66,7 +66,7 @@ func TestAResultsWriteReadsTheChecksWordsWithBothIssuesOwnerLocksFree(t *testing
 		reading:  make(chan struct{}),
 		reread:   make(chan struct{}),
 	}
-	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
+	handler, database, _ := newDaemonInteractionServer(t, func(database *store.Store) docs.API {
 		service := docs.New(docs.Deps{Store: database, Settle: time.Hour})
 		shutDownAtEnd(t, service)
 		reads.API = service
@@ -81,12 +81,15 @@ func TestAResultsWriteReadsTheChecksWordsWithBothIssuesOwnerLocksFree(t *testing
 	issue := createInteractionIssue(t, handler, "RESL", "A check reworded under the write", "A spec\n")
 	verification := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", siblingChecks)
 	reads.artifactID = verification.Artifact.ID
+	holdRole(t, handler, issue.Key, "implementer", "ses-implementer")
 
 	marked := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		handler.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), heldCheckReadKey{}, true)))
 	})
 	recorded := make(chan *httptest.ResponseRecorder, 1)
-	go func() { recorded <- recordResult(t, marked, issue.Key, resultBody("k1", "pass", headCommit, nil)) }()
+	go func() {
+		recorded <- recordResultFromHolder(t, marked, issue.Key, resultBody("k1", "pass", headCommit, nil))
+	}()
 
 	testwait.Receive(t, "the route's resolve to reach the check's words", reads.resolved)
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", siblingChecksReworded)
@@ -393,7 +396,7 @@ func (d *contendedCheckReads) Text(ctx context.Context, artifactID string) (stri
 func TestAResultsWriteRefusesACheckRewordedAtEveryAttempt(t *testing.T) {
 	t.Parallel()
 	reads := &contendedCheckReads{stop: t.Context().Done(), held: make(chan int), let: make(chan struct{}, resolutionAttempts)}
-	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
+	handler, _, _ := newDaemonInteractionServer(t, func(database *store.Store) docs.API {
 		service := docs.New(docs.Deps{Store: database, Settle: time.Hour})
 		shutDownAtEnd(t, service)
 		reads.API = service
@@ -403,12 +406,15 @@ func TestAResultsWriteRefusesACheckRewordedAtEveryAttempt(t *testing.T) {
 	issue := createInteractionIssue(t, handler, "RESC", "A check reworded at every attempt", "A spec\n")
 	verification := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", siblingChecks)
 	reads.artifactID = verification.Artifact.ID
+	holdRole(t, handler, issue.Key, "implementer", "ses-implementer")
 
 	marked := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		handler.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), heldCheckReadKey{}, true)))
 	})
 	recorded := make(chan *httptest.ResponseRecorder, 1)
-	go func() { recorded <- recordResult(t, marked, issue.Key, resultBody("k1", "pass", headCommit, nil)) }()
+	go func() {
+		recorded <- recordResultFromHolder(t, marked, issue.Key, resultBody("k1", "pass", headCommit, nil))
+	}()
 
 	for _, words := range []string{siblingChecksReworded, siblingChecksRewordedAgain} {
 		testwait.Receive(t, "the route to reach its next read of the check's words", reads.held)
@@ -492,7 +498,7 @@ func TestResultRecordedDuringAVerificationDraftUsesTheApprovedCheck(t *testing.T
 
 func TestResultForDraftOnlyCheckIsRecordedBeforeApproval(t *testing.T) {
 	t.Parallel()
-	handler, _, _ := newTestServer(t, testServerOptions{})
+	handler, _, _, _ := newStepTestServer(t, testServerOptions{})
 	const project = "RESDA"
 	issue := createInteractionIssue(t, handler, project, "Record against a draft-only check", "A spec\n")
 	publishGatedSteps(t, handler, project, []string{model.GatedStepSpec})
@@ -520,7 +526,7 @@ func TestResultForChildCheckSkipsUnindexedApprovedAncestor(t *testing.T) {
 		bound   = 20
 		project = "RESPA"
 	)
-	handler, database, deps := newTestServer(t, testServerOptions{deferBlockIndexBlocks: bound})
+	handler, database, deps, _ := newStepTestServer(t, testServerOptions{deferBlockIndexBlocks: bound})
 	parent := createInteractionIssue(t, handler, project, "Parent with unindexed approval", "A spec\n")
 	publishGatedSteps(t, handler, project, []string{model.GatedStepSpec})
 	owner := "/api/v1/issues/" + parent.Key
@@ -826,7 +832,7 @@ func TestAResultsWriteReadsTheCheckAgainWhenALaterVersionRestoredItsDigest(t *te
 		read:      make(chan struct{}),
 		restored:  make(chan struct{}),
 	}
-	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
+	handler, _, _ := newDaemonInteractionServer(t, func(database *store.Store) docs.API {
 		service := docs.New(docs.Deps{Store: database, Settle: time.Hour})
 		shutDownAtEnd(t, service)
 		reads.API = service
@@ -836,12 +842,15 @@ func TestAResultsWriteReadsTheCheckAgainWhenALaterVersionRestoredItsDigest(t *te
 	issue := createInteractionIssue(t, handler, "RESA", "A check reworded and restored", "A spec\n")
 	verification := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", siblingChecks)
 	reads.artifactID = verification.Artifact.ID
+	holdRole(t, handler, issue.Key, "implementer", "ses-implementer")
 
 	marked := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		handler.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), heldCheckReadKey{}, true)))
 	})
 	recorded := make(chan *httptest.ResponseRecorder, 1)
-	go func() { recorded <- recordResult(t, marked, issue.Key, resultBody("k1", "pass", headCommit, nil)) }()
+	go func() {
+		recorded <- recordResultFromHolder(t, marked, issue.Key, resultBody("k1", "pass", headCommit, nil))
+	}()
 
 	testwait.Receive(t, "the route's resolve to reach the check's words", reads.resolving)
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", siblingChecksReworded)

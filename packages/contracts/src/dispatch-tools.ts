@@ -3232,10 +3232,10 @@ export const dispatchToolSpecs = [
       "Delivery JSON replaces the whole record, so read the current value first; omitted optional fields are cleared. " +
       "gated-steps is read-only: the daemon publishes its configured steps at every boot. " +
       "new-issue takes a JSON object with string label and session; unset restores the environment defaults. " +
+      "A daemon must prove its session to publish role holders, whether proven-sessions is on or off. " +
       "Enable proven-sessions only after the project's daemon " +
-      "and pods use their own tokens: enabling it earlier blocks role-holder publications using " +
-      "the shared token, stops an architect on that token from filing a child with no priority " +
-      "under a P0 parent, and records results made with that token without a role.",
+      "and pods use their own tokens: enabling it earlier stops an architect on the shared token " +
+      "from filing a child with no priority under a P0 parent, and records results made with that token without a role.",
     arguments: (z) => ({
       action: z.enum(["list", "get", "set", "unset"]).describe("Action to take."),
       setting: z.string().describe("Setting name.").optional(),

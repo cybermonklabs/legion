@@ -1323,6 +1323,7 @@ func (s *seeding) write(ctx context.Context, pool *store.Pool) error {
 					return err
 				}
 			}
+			daemon.Proven = true
 			for index, issue := range s.rows.runIssues {
 				started := s.stepWrite(issue)
 				started.StartedAt = new(s.rows.runStarted[index])

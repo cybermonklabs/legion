@@ -30,6 +30,12 @@ type tourRefusal struct {
 	Code   apicode.Code
 }
 
+func refusalWrongStepWriter(t *testing.T, tour *routeTour, request tourRequest) tourRequest {
+	t.Helper()
+	request.As = tourBearer("agent-token")
+	return refusalBody("actor", daemonSessionOf("OTHER"))(t, tour, request)
+}
+
 var tourRefusals = map[string][]tourRefusal{
 	"GET /api/v2/deploy-runs/{id}": {
 		{Name: "an id that is not a positive integer", Change: refusalPath("id", "0"), Code: apicode.RunIDInput},
@@ -128,13 +134,13 @@ var tourRefusals = map[string][]tourRefusal{
 		{Name: "an experiment outside the daemon's rule for names", Change: refusalBody("experiment", "Not A Name"), Code: apicode.StepInput},
 		{Name: "a variant without its experiment", Change: refusalBody("experiment", nil), Code: apicode.StepInput},
 		{Name: "neither the experiment nor the variant", Change: refusalWithoutExperiment, Code: apicode.StepInput},
-		{Name: "a writer other than the issue's daemon", Change: refusalBody("actor", map[string]any{"kind": "session", "id": legionDaemonSessionPrefix + "OTHER"}), Code: apicode.StepWriter},
+		{Name: "a writer other than the issue's daemon", Change: refusalWrongStepWriter, Code: apicode.StepWriter},
 		{Name: "an id whose record is a run of another issue", Change: refusalStepOfAnotherIssue, Code: apicode.StepOtherIssue},
 	},
 	"PUT /api/v2/issues/{key}/steps/{id}/commit-set": {
 		{Name: "a start_commit that is no whole commit id", Change: refusalBody("start_commit", headX[:39]), Code: apicode.StepInput},
 		{Name: "a fix_check of a run named a retro", Change: refusalBody("kind", "retro"), Code: apicode.StepInput},
-		{Name: "a writer other than the issue's daemon", Change: refusalBody("actor", map[string]any{"kind": "session", "id": legionDaemonSessionPrefix + "OTHER"}), Code: apicode.StepWriter},
+		{Name: "a writer other than the issue's daemon", Change: refusalWrongStepWriter, Code: apicode.StepWriter},
 		{Name: "an id whose record is a run of another issue", Change: refusalStepOfAnotherIssue, Code: apicode.StepOtherIssue},
 	},
 	"POST /api/v2/artifacts/{id}/edits": {
@@ -268,9 +274,7 @@ func TestV2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T) {
 			})
 			for _, missing := range step.Missing {
 				t.Run("{"+missing.Param+"} naming no stored object", func(t *testing.T) {
-					request := setup
-					request.Path = maps.Clone(request.Path)
-					request.Path[missing.Param] = missing.Value
+					request := missing.request(setup)
 					contract.holdRefusal(t, route, tour, request, missing.Code)
 				})
 			}

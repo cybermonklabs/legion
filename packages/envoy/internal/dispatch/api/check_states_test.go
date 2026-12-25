@@ -108,7 +108,7 @@ func (r failingCIReader) Read(context.Context, string, string) (cievents.Head, e
 }
 
 type checkStatesRig struct {
-	handler      http.Handler
+	handler      *daemonStepHandler
 	database     *store.Store
 	served       *server
 	github       *gitHubTrap
@@ -131,7 +131,7 @@ func newCheckStatesRig(t *testing.T, verification string) *checkStatesRig {
 func newCheckStatesRigWith(t *testing.T, verification string, options checkStatesRigOptions) *checkStatesRig {
 	t.Helper()
 	ci := newCIRecordRig(t)
-	handler, database, _ := newTestServer(t, testServerOptions{ciRecord: ci, deferBlockIndexBlocks: options.deferBlockIndexBlocks})
+	handler, database, _, _ := newStepTestServer(t, testServerOptions{ciRecord: ci, deferBlockIndexBlocks: options.deferBlockIndexBlocks})
 	served, trap := newSettlerServer(t, database)
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects",
 		map[string]string{"key": ciJobProject, "name": "ACME project"}, "alice"); response.Code != http.StatusCreated {

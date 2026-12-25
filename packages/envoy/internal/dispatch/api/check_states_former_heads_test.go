@@ -68,7 +68,17 @@ func writeHeadOf(t *testing.T, database *store.Store, repo string, number int, i
 
 func newSettlingMarksRig(t *testing.T, issues int) *marksRig {
 	t.Helper()
-	r := newMarksRig(t, issues)
+	return settleMarksRig(t, newMarksRig(t, issues), issues)
+}
+
+func newSettlingMarksResultRig(t *testing.T, issues int) (*marksRig, *daemonStepHandler) {
+	t.Helper()
+	handler, database, _, _ := newStepTestServer(t, testServerOptions{})
+	return settleMarksRig(t, seedMarksRig(t, handler, database, issues), issues), handler
+}
+
+func settleMarksRig(t *testing.T, r *marksRig, issues int) *marksRig {
+	t.Helper()
 	for n := 1; n <= issues; n++ {
 		uploadDocument(t, r.handler, fmt.Sprintf("/api/v1/issues/%s-%d", marksProject, n), "verification.md", marksVerification)
 	}
@@ -209,7 +219,7 @@ func TestAFormerHeadIsAHeadAPushEventNamed(t *testing.T) {
 
 	t.Run("a same-second force push back keeps both heads it replaced", func(t *testing.T) {
 		t.Parallel()
-		r := newSettlingMarksRig(t, 1)
+		r, daemon := newSettlingMarksResultRig(t, 1)
 		r.writeHead(t, repo, 72, "ACME-1", prEventOf("opened", formerA, 0))
 		r.writeHead(t, repo, 72, "ACME-1", pushOf(formerA, formerB, 10))
 		r.writeHead(t, repo, 72, "ACME-1", pushOf(formerB, formerA, 10))
@@ -224,7 +234,7 @@ func TestAFormerHeadIsAHeadAPushEventNamed(t *testing.T) {
 		r.requireFormerHeads(t, "the reconcile's read of A", repo, 72, formerA, formerB)
 		r.requireHead(t, "the reconcile's read of A", repo, 72, "open", formerA)
 		r.settle(t)
-		eachHeadResult(t, r.handler, "ACME-1", "k1", "tester", "fail", formerB)
+		eachHeadResult(t, daemon, "ACME-1", "k1", "tester", "fail", formerB)
 		wantEvents(t, "a tester's fail at B once the reconcile read A", r.settle(t), stateWant{"k1", formerB, "no", "fail"})
 	})
 
@@ -241,12 +251,12 @@ func TestAFormerHeadIsAHeadAPushEventNamed(t *testing.T) {
 
 	t.Run("a head the reconcile learns records no former head", func(t *testing.T) {
 		t.Parallel()
-		r := newSettlingMarksRig(t, 1)
+		r, daemon := newSettlingMarksResultRig(t, 1)
 		r.writeHead(t, repo, 74, "ACME-1", prEventOf("opened", formerA, 0))
 		r.writeHead(t, repo, 74, "ACME-1", prEventOf("read", formerC, 20))
 		r.requireFormerHeads(t, "the reconcile's move from A to C", repo, 74)
 		r.settle(t)
-		eachHeadResult(t, r.handler, "ACME-1", "k1", "tester", "fail", formerA)
+		eachHeadResult(t, daemon, "ACME-1", "k1", "tester", "fail", formerA)
 		if events := r.settle(t); len(events) != 0 {
 			t.Fatalf("a result at A, which no push named, published %v, want nothing", eventLines(events))
 		}
@@ -331,7 +341,7 @@ func TestAPullRequestsFormerHeadsEndWithItsOpenLifetime(t *testing.T) {
 
 	t.Run("a close delivered after a later push keeps that push's former head alone", func(t *testing.T) {
 		t.Parallel()
-		r := newSettlingMarksRig(t, 2)
+		r, daemon := newSettlingMarksResultRig(t, 2)
 		r.writeHead(t, repo, 83, "ACME-1", prEventOf("opened", formerA, 0))
 		r.writeHead(t, repo, 83, "ACME-1", pushOf(formerA, formerB, 10))
 		r.writeHead(t, repo, 83, "ACME-1", pushOf(formerC, formerD, 30))
@@ -344,11 +354,11 @@ func TestAPullRequestsFormerHeadsEndWithItsOpenLifetime(t *testing.T) {
 			t.Fatalf("%s#83's closed_at = %v, %v; want %s, the late close's", repo, closedAt, err, formerSecond(20))
 		}
 		r.settle(t)
-		eachHeadResult(t, r.handler, "ACME-1", "k1", "tester", "fail", formerA)
+		eachHeadResult(t, daemon, "ACME-1", "k1", "tester", "fail", formerA)
 		if events := r.settle(t); len(events) != 0 {
 			t.Fatalf("a result at A, of the lifetime before the close, published %v, want nothing", eventLines(events))
 		}
-		eachHeadResult(t, r.handler, "ACME-1", "k1", "tester", "fail", formerC)
+		eachHeadResult(t, daemon, "ACME-1", "k1", "tester", "fail", formerC)
 		wantEvents(t, "a result at C", r.settle(t), stateWant{"k1", formerC, "no", "fail"})
 	})
 
@@ -387,7 +397,7 @@ func TestAPullRequestsFormerHeadsEndWithItsOpenLifetime(t *testing.T) {
 
 	t.Run("a push after the reopen delivered before it, and a delayed push after it, keep both", func(t *testing.T) {
 		t.Parallel()
-		r := newSettlingMarksRig(t, 2)
+		r, daemon := newSettlingMarksResultRig(t, 2)
 		r.writeHead(t, repo, 88, "ACME-1", prEventOf("opened", formerB, 0))
 		r.writeHead(t, repo, 88, "ACME-1", prEventOf("closed", formerB, 5))
 		r.writeHead(t, repo, 88, "ACME-1", pushOf(formerC, formerD, 12))
@@ -397,9 +407,9 @@ func TestAPullRequestsFormerHeadsEndWithItsOpenLifetime(t *testing.T) {
 		r.requireFormerHeads(t, "the pushes after the reopen and one before the close", repo, 88, formerB, formerC)
 		r.requireHead(t, "the pushes", repo, 88, "open", formerD)
 		r.settle(t)
-		eachHeadResult(t, r.handler, "ACME-1", "k1", "tester", "fail", formerB)
+		eachHeadResult(t, daemon, "ACME-1", "k1", "tester", "fail", formerB)
 		wantEvents(t, "a result at B", r.settle(t), stateWant{"k1", formerB, "no", "fail"})
-		eachHeadResult(t, r.handler, "ACME-1", "k1", "tester", "fail", formerA)
+		eachHeadResult(t, daemon, "ACME-1", "k1", "tester", "fail", formerA)
 		if events := r.settle(t); len(events) != 0 {
 			t.Fatalf("a result at A, the pre-close push's before, published %v, want nothing", eventLines(events))
 		}

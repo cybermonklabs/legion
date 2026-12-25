@@ -204,7 +204,7 @@ type brokerCaller struct {
 	jkt    string
 }
 
-func newBrokerCaller(t *testing.T) *brokerCaller {
+func newBrokerCaller(t testing.TB) *brokerCaller {
 	t.Helper()
 	caller := ciphertokentest.NewCaller(t)
 	return &brokerCaller{caller: caller, jkt: caller.JKT()}
@@ -257,6 +257,7 @@ func brokerRequest(t *testing.T, method, path string, body any, authorization, d
 
 type brokerTokenRig struct {
 	handler  http.Handler
+	daemon   *daemonStepHandler
 	deps     Deps
 	database *store.Store
 	broker   *ciphertokentest.StubBroker
@@ -273,10 +274,11 @@ func newBrokerTokenRigOn(t *testing.T, serving testServerOptions, options ...fun
 	broker := ciphertokentest.NewStubBroker(t)
 	serving.brokerTokens = stubBrokerTokens(t, broker, options...)
 	handler, database, deps, served := newRegisteredTestServer(t, serving)
-	return &brokerTokenRig{handler: handler, deps: deps, database: database, broker: broker, served: served}
+	daemon := &daemonStepHandler{Handler: handler, broker: broker, caller: newBrokerCaller(t)}
+	return &brokerTokenRig{handler: handler, daemon: daemon, deps: deps, database: database, broker: broker, served: served}
 }
 
-func stubBrokerTokens(t *testing.T, broker *ciphertokentest.StubBroker, options ...func(*ciphertoken.Options)) func(*store.Store) *ciphertoken.Verifier {
+func stubBrokerTokens(t testing.TB, broker *ciphertokentest.StubBroker, options ...func(*ciphertoken.Options)) func(*store.Store) *ciphertoken.Verifier {
 	return func(database *store.Store) *ciphertoken.Verifier {
 		opts := ciphertoken.Options{
 			BrokerURL:         broker.Server.URL,

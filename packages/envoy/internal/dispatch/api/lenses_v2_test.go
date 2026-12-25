@@ -27,7 +27,13 @@ type lensAdmissionRow struct {
 	result bool
 }
 
-func lensAdmissionRows(t *testing.T, rig reasoningRig) []lensAdmissionRow {
+func newLensResultRig(t *testing.T) (reasoningRig, *daemonStepHandler) {
+	t.Helper()
+	handler, database, deps, _ := newStepTestServer(t, testServerOptions{})
+	return seedReasoningRig(t, handler, database, deps), handler
+}
+
+func lensAdmissionRows(t *testing.T, rig reasoningRig, daemon *daemonStepHandler) []lensAdmissionRow {
 	t.Helper()
 	created := func(what string, code int, body string) {
 		t.Helper()
@@ -60,7 +66,7 @@ func lensAdmissionRows(t *testing.T, rig reasoningRig) []lensAdmissionRow {
 	child := decodeBody[model.Issue](t, childAnswer)
 	other := createInteractionIssue(t, rig.handler, "OTHER", "Other work", "Other words.")
 	otherComment := createReferenceAPIComment(t, rig.handler, other.Key, "A comment of another issue.")
-	recorded := recordResult(t, rig.handler, rig.issue, resultBody(rig.check, "pass", headCommit, nil))
+	recorded := recordResult(t, daemon, rig.issue, resultBody(rig.check, "pass", headCommit, nil))
 	created("a result", recorded.Code, recorded.Body.String())
 	result := decodeBody[recordedResult](t, recorded).Result
 	return []lensAdmissionRow{
@@ -98,9 +104,9 @@ func (r reasoningRig) lensesV2(query url.Values, login string) nodeLenses {
 
 func TestALensOnAResultAndOnAnotherIssuesNodeIsAdmittedOrRefusedByItsRule(t *testing.T) {
 	t.Parallel()
-	rig := newReasoningRig(t)
+	rig, daemon := newLensResultRig(t)
 	ctx := context.Background()
-	rows := lensAdmissionRows(t, rig)
+	rows := lensAdmissionRows(t, rig, daemon)
 	var resultLens lensInvoked
 	var result lensAdmissionRow
 	for _, row := range rows {
@@ -197,8 +203,8 @@ func TestALensOnAResultAndOnAnotherIssuesNodeIsAdmittedOrRefusedByItsRule(t *tes
 
 func TestEachV2LensRouteAnswersAsItsV1RouteForEveryAdmittedKind(t *testing.T) {
 	t.Parallel()
-	rig := newReasoningRig(t)
-	for _, row := range lensAdmissionRows(t, rig) {
+	rig, daemon := newLensResultRig(t)
+	for _, row := range lensAdmissionRows(t, rig, daemon) {
 		t.Run(row.name, func(t *testing.T) {
 			body := map[string]any{"on": row.on, "kind": "trade-off", "verdict": "v1 verdict", "findings": []string{"v1 finding"}}
 
@@ -250,9 +256,9 @@ func TestEachV2LensRouteAnswersAsItsV1RouteForEveryAdmittedKind(t *testing.T) {
 
 func TestAV2LensWriteAppendsNoEvent(t *testing.T) {
 	t.Parallel()
-	rig := newReasoningRig(t)
+	rig, daemon := newLensResultRig(t)
 	ctx := context.Background()
-	recorded := recordResult(t, rig.handler, rig.issue, resultBody(rig.check, "pass", headCommit, nil))
+	recorded := recordResult(t, daemon, rig.issue, resultBody(rig.check, "pass", headCommit, nil))
 	if recorded.Code != http.StatusCreated {
 		t.Fatalf("record result: status=%d body=%s", recorded.Code, recorded.Body.String())
 	}
@@ -454,8 +460,8 @@ func TestTheWholeChainReadSendsAFixedNumberOfStatements(t *testing.T) {
 
 func TestAReferenceToARecordedResultResolvesItLive(t *testing.T) {
 	t.Parallel()
-	rig := newReasoningRig(t)
-	recorded := recordResult(t, rig.handler, rig.issue, resultBody(rig.check, "pass", headCommit, nil))
+	rig, daemon := newLensResultRig(t)
+	recorded := recordResult(t, daemon, rig.issue, resultBody(rig.check, "pass", headCommit, nil))
 	if recorded.Code != http.StatusCreated {
 		t.Fatalf("record a result: status=%d body=%s", recorded.Code, recorded.Body.String())
 	}

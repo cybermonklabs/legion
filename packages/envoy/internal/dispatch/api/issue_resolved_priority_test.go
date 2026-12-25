@@ -812,9 +812,8 @@ func TestANewChildOfAP0IssueNeedsP0UnlessItsParentsArchitectFilesIt(t *testing.T
 		seed := proven.freshSeed(t)
 		proven.publishSeedRoles(t, seed)
 		legacy := proven.personIssue(t, map[string]any{"priority": 0}).Key
-		requireTaken(t, "shared token publishes the legacy parent's architect before the switch", putRoleHoldersAs(t, proven.handler, legacy, map[string]any{
-			"actor": daemonSessionOf(brokerTestProject), "holders": []issueRoleHolder{architectOf(architectOfM0)},
-		}), http.StatusOK)
+		proven.publishRoles(t, legacy, architectOf(architectOfM0))
+		markRoleHolderUnproven(t, proven.database, legacy, architectOfM0)
 		requireTaken(t, "a person turns the proven-sessions setting on", proven.asPerson(t, http.MethodPut, "/api/v1/projects/"+brokerTestProject+"/proven-sessions", map[string]any{}), http.StatusOK)
 		t.Run("M0's architect named on the shared token", func(t *testing.T) {
 			title, response := proven.fileChild(t, proven.credential(t, legionSharedToken).send, brokerTestProject, seed.m0, architectOfM0, nil)

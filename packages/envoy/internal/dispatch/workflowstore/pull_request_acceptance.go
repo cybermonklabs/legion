@@ -70,6 +70,11 @@ func AcceptanceForPR(ctx context.Context, q store.Queryer, issueKey, repo string
 			return Step{}, false, err
 		}
 	}
+	step, found := acceptanceFromRuns(runs, plan, legion, repo, number)
+	return step, found, nil
+}
+
+func acceptanceFromRuns(runs []StepRead, plan *Plan, legion bool, repo string, number int) (Step, bool) {
 	var newest *Step
 	for i := range runs {
 		run := &runs[i]
@@ -78,7 +83,7 @@ func AcceptanceForPR(ctx context.Context, q store.Queryer, issueKey, repo string
 		}
 		if legion {
 			// IssueSteps already orders daemon runs by generation, start and ID.
-			if run.Generation == plan.Generation && run.madeByDaemonSession() {
+			if plan != nil && run.Generation == plan.Generation && run.madeByDaemonSession() {
 				newest = &run.Step
 			}
 		} else if run.MadeBy.Kind == "user" && (newest == nil || laterAssigneeAcceptance(&run.Step, newest)) {
@@ -87,9 +92,9 @@ func AcceptanceForPR(ctx context.Context, q store.Queryer, issueKey, repo string
 	}
 	// An unproven newest daemon run must not uncover an older acceptance.
 	if newest == nil || legion && !newest.MadeBy.Proven {
-		return Step{}, false, nil
+		return Step{}, false
 	}
-	return *newest, true, nil
+	return *newest, true
 }
 
 // The assignee supplies EndedAt; only Dispatch's write time orders these records.

@@ -67,7 +67,7 @@ func retimeWrites(t *testing.T, database *store.Store, kind, id string, times ..
 
 func TestWorkflowChangesListThePlanAndAcceptanceWritesOfADay(t *testing.T) {
 	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
+	handler, database, _, _ := newStepTestServer(t, testServerOptions{})
 	seedPeople(t, database, "alice", "bob")
 	issue := createTestIssue(t, handler, "WF", "A planned issue")
 	hidden := createTestIssue(t, handler, "PRIV", "A private planned issue")
@@ -143,7 +143,7 @@ func TestWorkflowChangesListThePlanAndAcceptanceWritesOfADay(t *testing.T) {
 
 func TestWorkflowChangesAnswersEachWriteOnce(t *testing.T) {
 	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
+	handler, database, _, _ := newStepTestServer(t, testServerOptions{})
 	seedPeople(t, database, "alice")
 	issue := createTestIssue(t, handler, "WO", "A planned issue")
 	seedExec(t, database, "the merge window's read of a repository",

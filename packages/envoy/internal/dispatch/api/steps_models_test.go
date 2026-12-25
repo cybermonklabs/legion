@@ -53,7 +53,7 @@ func rawStepRecords(t *testing.T, handler http.Handler, issue string) map[string
 
 func TestAStepRecordHoldsItsSetModelAndAnswers(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler := newStepTestHandler(t)
 	issue := createTestIssue(t, handler, "ACME", "A step record's models")
 	daemon := daemonSessionOf("ACME")
 
@@ -112,7 +112,7 @@ func TestAStepRecordHoldsItsSetModelAndAnswers(t *testing.T) {
 
 func TestAStepWriteRefusesAnswersOutsideTheirRules(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler := newStepTestHandler(t)
 	issue := createTestIssue(t, handler, "ACME", "A step record's answers")
 	end := withFields(stepIdentity(daemonSessionOf("ACME")), map[string]any{
 		"agent": modelsAgent, "result": "passed", "ended_at": stepEnd, "model": modelA, "set_model": modelA,

@@ -107,14 +107,18 @@ func (s *invalidLoadOnceStore) LoadDocument(ctx context.Context, room string) (d
 func newBrokenTestServer(t *testing.T) (http.Handler, *store.Store, *invalidLoadOnceStore) {
 	t.Helper()
 	var broken *invalidLoadOnceStore
-	handler, database, _ := newTestServer(t, testServerOptions{
+	handler, database, _ := newTestServer(t, brokenTestServerOptions(&broken))
+	return handler, database, broken
+}
+
+func brokenTestServerOptions(broken **invalidLoadOnceStore) testServerOptions {
+	return testServerOptions{
 		settle: time.Hour,
 		persistence: func(database *store.Store) docs.VersionedStore {
-			broken = &invalidLoadOnceStore{VersionedStore: docs.NewPgVersioned(database), invalid: make(map[string]bool)}
-			return broken
+			*broken = &invalidLoadOnceStore{VersionedStore: docs.NewPgVersioned(database), invalid: make(map[string]bool)}
+			return *broken
 		},
-	})
-	return handler, database, broken
+	}
 }
 
 func TestAHistoryThatCannotLoadReadsAsDocumentUnloadable(t *testing.T) {

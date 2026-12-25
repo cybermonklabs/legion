@@ -72,7 +72,7 @@ func TestAnUngatedChildRepairsItsPublishedVerificationBasisAfterParentChanges(t 
 	published(1, "no", "no_result")
 	repairOwed(false, false)
 
-	eachHeadResult(t, handler, child.Key, "read", "tester", "pass", eachHeadH1)
+	eachHeadResult(t, f.rig.daemon, child.Key, "read", "tester", "pass", eachHeadH1)
 	settler.pass(ctx)
 	published(1, "yes", "")
 

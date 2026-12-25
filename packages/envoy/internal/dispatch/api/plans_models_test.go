@@ -12,7 +12,7 @@ import (
 // If this test fails because it is brittle, delete it.
 func TestTheReadOfAProjectCountsStepsOnTheirSetModel(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler := newStepTestHandler(t)
 	daemon := daemonSessionOf("ACME")
 	recordSteps := func(issue string, models ...map[string]any) {
 		t.Helper()

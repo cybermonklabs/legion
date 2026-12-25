@@ -47,7 +47,7 @@ func storedText(t *testing.T, database *store.Store, what, query string, args ..
 // parser still refuses an interior CR. A fix_check keeps its exact bytes and set-once rule.
 func TestIssueIdentifierWritesWarnOfALoneCR(t *testing.T) {
 	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
+	handler, database, _, _ := newStepTestServer(t, testServerOptions{})
 	projects := 0
 	issue := func(t *testing.T) string {
 		t.Helper()

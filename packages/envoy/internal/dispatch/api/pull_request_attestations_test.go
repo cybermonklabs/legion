@@ -31,9 +31,9 @@ func listedAttestations(t *testing.T, handler http.Handler, prefix, issue string
 	return decodeBody[model.IssueAttestations](t, got).Attestations
 }
 
-func namedAttestation(t *testing.T, handler http.Handler, prefix, issue, pair string, body map[string]any) *httptest.ResponseRecorder {
+func namedAttestation(t *testing.T, handler *daemonStepHandler, prefix, issue, pair string, body map[string]any) *httptest.ResponseRecorder {
 	t.Helper()
-	return sessionRequest(t, handler, http.MethodPut, namedAttestationPath(prefix, issue, pair), body)
+	return daemonStepRequest(t, handler, namedAttestationPath(prefix, issue, pair), body)
 }
 
 func requireAttestationResponse(t *testing.T, got *httptest.ResponseRecorder) model.AttestationRecord {
@@ -64,7 +64,7 @@ func createAttestationIssue(t *testing.T, handler http.Handler, title string) st
 
 func TestAVerdictIsStoredUnderTheAttestedTasksPullRequestAtItsPassedHead(t *testing.T) {
 	t.Parallel()
-	handler, db := newTestHandlerWithStore(t)
+	handler, db, _, _ := newStepTestServer(t, testServerOptions{})
 	createTestProject(t, handler, "LEG")
 	for _, prefix := range []string{"/api/v1", "/api/v2"} {
 		t.Run(prefix[1:], func(t *testing.T) {
@@ -179,7 +179,7 @@ func TestAVerdictIsStoredUnderTheAttestedTasksPullRequestAtItsPassedHead(t *test
 
 func TestAnAttestationRefusesAnInvalidPullRequest(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler := newStepTestHandler(t)
 	issue := createTestIssue(t, handler, "LEG", "Invalid PR path does not write")
 	for _, prefix := range []string{"/api/v1", "/api/v2"} {
 		for _, pair := range []string{"%20/widgets/12", "%E2%84%AAcme/widgets/12", "acme/widgets/0", "acme/widgets/-1", "acme/widgets/1.5"} {
@@ -200,7 +200,7 @@ func TestAnAttestationRefusesAnInvalidPullRequest(t *testing.T) {
 
 func TestALaterVerdictIsPublishedUnderEveryEarlierPullRequest(t *testing.T) {
 	t.Parallel()
-	handler, db := newTestHandlerWithStore(t)
+	handler, db, _, _ := newStepTestServer(t, testServerOptions{})
 	createTestProject(t, handler, "LEG")
 	const a, b, unnamed = 12, 13, 0
 	const pass, fail, read = "pass", "fail", "read"
@@ -373,7 +373,7 @@ func TestALaterVerdictIsPublishedUnderEveryEarlierPullRequest(t *testing.T) {
 
 type attestationScenario struct {
 	t       *testing.T
-	handler http.Handler
+	handler *daemonStepHandler
 	issue   string
 }
 

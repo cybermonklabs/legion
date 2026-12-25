@@ -120,6 +120,9 @@ func (s *server) putIssueStepFrom(w http.ResponseWriter, r *http.Request, input 
 	if !ok {
 		return
 	}
+	if !assignee && !requireDaemonStepProof(w, r, actor) {
+		return
+	}
 	write := input.write()
 	if assignee {
 		write.EndCommit = input.EndCommit
@@ -164,8 +167,16 @@ func (s *server) putIssueStepExperiment(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *server) putIssueStepExperimentFrom(w http.ResponseWriter, r *http.Request, input stepExperimentInput, unmade apicode.Code, unchanged func(workflowstore.StepRead) bool) {
-	actor, key, ok := s.requireIssueDaemon(w, r, input.Actor, "a step record")
+	actor, ok := s.requireActor(w, r, input.Actor)
 	if !ok {
+		return
+	}
+	key := r.PathValue("key")
+	if !s.isIssueDaemon(r, actor, key) {
+		writeError(w, r, apicode.StepWriter, provenStepWriterText(key))
+		return
+	}
+	if !requireDaemonStepProof(w, r, actor) {
 		return
 	}
 	if input.Experiment == nil && input.Variant == nil {
@@ -191,6 +202,9 @@ func (s *server) putIssueStepCommits(w http.ResponseWriter, r *http.Request) {
 	input := v2Body[stepCommitsInput](r)
 	actor, key, assignee, ok := s.requireStepWriter(w, r, input.Actor)
 	if !ok {
+		return
+	}
+	if !assignee && !requireDaemonStepProof(w, r, actor) {
 		return
 	}
 	if input.FixCheck != nil {
@@ -251,7 +265,11 @@ func (s *server) writeIssueStep(w http.ResponseWriter, r *http.Request, write wo
 		writeError(w, r, apicode.StepOtherIssue, err.Error())
 		return
 	case errors.Is(err, workflowstore.ErrStepOtherWriter):
-		writeError(w, r, apicode.StepWriter, err.Error()+"; otherwise "+issueDaemonText("a step record", key))
+		reason := err.Error()
+		if assignee {
+			reason += fmt.Sprintf(". The daemon session for %s is %s.", key, legionDaemonSessionOf(key))
+		}
+		writeError(w, r, apicode.StepWriter, reason)
 		return
 	case err != nil:
 		s.writeHandlerError(w, r, err)
@@ -292,6 +310,18 @@ func (s *server) commitRecordWrite(w http.ResponseWriter, r *http.Request, tx pg
 	WriteJSON(w, http.StatusOK, record)
 }
 
+func requireDaemonStepProof(w http.ResponseWriter, r *http.Request, actor model.Actor) bool {
+	return requireDaemonRecordProof(w, r, actor, "this step record")
+}
+
+func requireDaemonRecordProof(w http.ResponseWriter, r *http.Request, actor model.Actor, record string) bool {
+	if actor.Proven {
+		return true
+	}
+	writeError(w, r, apicode.StepWriter, fmt.Sprintf("the credential must prove the daemon session %s to write %s", actor.ID, record))
+	return false
+}
+
 func (s *server) requireIssueDaemon(w http.ResponseWriter, r *http.Request, supplied *model.Actor, record string) (model.Actor, string, bool) {
 	actor, ok := s.requireActor(w, r, supplied)
 	if !ok {
@@ -305,10 +335,35 @@ func (s *server) requireIssueDaemon(w http.ResponseWriter, r *http.Request, supp
 	return actor, key, true
 }
 
+func (s *server) requireProvenIssueDaemon(w http.ResponseWriter, r *http.Request, supplied *model.Actor, record string) (model.Actor, string, bool) {
+	actor, ok := s.requireActor(w, r, supplied)
+	if !ok {
+		return model.Actor{}, "", false
+	}
+	key := r.PathValue("key")
+	if !s.isIssueDaemon(r, actor, key) {
+		writeError(w, r, apicode.StepWriter, fmt.Sprintf(
+			"to write %s of %s, use a broker token with the %s scope that proves %s, or proves legion-daemon:<P> and names project P.",
+			record, key, model.ScopeLegionStatus, legionDaemonSessionOf(key)))
+		return model.Actor{}, "", false
+	}
+	if !requireDaemonRecordProof(w, r, actor, record) {
+		return model.Actor{}, "", false
+	}
+	return actor, key, true
+}
+
 func issueDaemonText(record, key string) string {
 	return fmt.Sprintf(
 		"a Legion daemon writes %s of %s: the session %s, on a credential that acts for no person or on the daemon's own broker token, which holds %s and proves that session, or the session legion-daemon:<P> of another project's daemon whose broker token holds %s, names P and proves that session",
 		record, key, legionDaemonSessionOf(key), model.ScopeLegionStatus, model.ScopeLegionStatus)
+}
+
+func provenStepWriterText(key string) string {
+	return fmt.Sprintf(
+		"to write a daemon step record of %s, the credential must prove the daemon session and hold the %s scope. "+
+			"Use a credential that proves %s, or a broker token that proves legion-daemon:<P> and names project P.",
+		key, model.ScopeLegionStatus, legionDaemonSessionOf(key))
 }
 
 const stepAssigneeText = "A credential that acts for a person, a sign-in, a personal agent token or a broker token " +
@@ -340,8 +395,8 @@ func (s *server) requireStepWriter(w http.ResponseWriter, r *http.Request, suppl
 	}
 	if !s.isIssueDaemon(r, actor, key) {
 		writeError(w, r, apicode.StepWriter, fmt.Sprintf(
-			"only %s; or, for a run of role %s alone, the issue's assignee, on a credential that holds the %s scope",
-			issueDaemonText("a step record", key), workflowstore.RoleAcceptance, model.ScopePerson))
+			"%s The issue's assignee can write only an acceptance run, with a credential that holds the %s scope.",
+			provenStepWriterText(key), model.ScopePerson))
 		return model.Actor{}, "", false, false
 	}
 	return actor, key, false, true
@@ -359,8 +414,8 @@ func refuseAllButTheAssignee(ctx context.Context, tx pgx.Tx, key string, actor m
 			held = "the assignee " + *assignee
 		}
 		return errorf(apicode.StepWriter,
-			"a person records an acceptance only of an issue it is the assignee of, and %s has %s; %s is not that person; otherwise %s",
-			key, held, actor.ID, issueDaemonText("a step record", key))
+			"a person records an acceptance only of an issue it is the assignee of, and %s has %s; %s is not that person",
+			key, held, actor.ID)
 	}
 	return nil
 }

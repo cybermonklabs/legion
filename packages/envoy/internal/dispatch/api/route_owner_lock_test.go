@@ -32,11 +32,20 @@ type routeFixture struct {
 
 func (b routeFixture) issue(t *testing.T, title string) itemRowFixture {
 	t.Helper()
-	spec := b.spec
-	if spec == "" {
-		spec = "A spec.\n"
+	return newItemRowFixture(t, b.options, title, b.issueSpec())
+}
+
+func (b routeFixture) daemonIssue(t *testing.T, title string) (itemRowFixture, *daemonStepHandler) {
+	t.Helper()
+	handler, database, deps, served := newStepTestServer(t, b.options)
+	return seedItemRowFixture(t, handler, database, deps, served, title, b.issueSpec()), handler
+}
+
+func (b routeFixture) issueSpec() string {
+	if b.spec == "" {
+		return "A spec.\n"
 	}
-	return newItemRowFixture(t, b.options, title, spec)
+	return b.spec
 }
 
 var routeOwnerLockTable = []routeOwnerLockCase{
@@ -341,14 +350,15 @@ func messageRetryWrite(
 
 func readyResultRecord(t *testing.T, base routeFixture, heldOnTheChecksIssue bool) lockedItemWrite {
 	t.Helper()
-	fixture := base.issue(t, "Result record")
+	fixture, daemon := base.daemonIssue(t, "Result record")
 	verification := uploadDocument(t, fixture.handler, "/api/v1/issues/"+fixture.issueKey, "verification.md", twoChecks)
 	child := decodeBody[model.Issue](t, dispatchRequest(t, fixture.handler, http.MethodPost, "/api/v1/issues",
 		map[string]any{"project": "LOCK", "title": "Child", "parent": fixture.issueKey, "force": true}, "alice"))
+	holdRole(t, daemon, child.Key, "implementer", "ses-implementer")
 	var reworded int
 	write := fixture.routeWrite(t, "the result it records",
 		func(handler http.Handler) *httptest.ResponseRecorder {
-			return recordResult(t, handler, child.Key, resultBody("k1", "fail", headCommit, map[string]any{"failed": 2}))
+			return recordResultFromHolder(t, handler, child.Key, resultBody("k1", "fail", headCommit, map[string]any{"failed": 2}))
 		},
 		func(t *testing.T, answer *httptest.ResponseRecorder) {
 			if answer.Code != http.StatusCreated {
@@ -409,12 +419,14 @@ func readyDesignGates(t *testing.T, base routeFixture) lockedItemWrite {
 
 func roleHolderRouteWrite(t *testing.T, base routeFixture, path string, holder func(session string) any) lockedItemWrite {
 	t.Helper()
-	fixture := base.issue(t, "Role holder "+path)
+	fixture, daemon := base.daemonIssue(t, "Role holder "+path)
 	project := legionProjectOf(fixture.issueKey)
 	url := strings.ReplaceAll(path, "{key}", fixture.issueKey)
 	publish := func(handler http.Handler, session string) *httptest.ResponseRecorder {
-		return bearerRequest(t, handler, http.MethodPut, url,
-			map[string]any{"holders": []any{holder(session)}, "actor": daemonSessionOf(project)})
+		request := daemon.request(t, url, map[string]any{"holders": []any{holder(session)}, "actor": daemonSessionOf(project)})
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		return response
 	}
 	if seeded := publish(fixture.handler, "ses-a"); seeded.Code != http.StatusOK {
 		t.Fatalf("seed the issue's tester: status=%d body=%s", seeded.Code, seeded.Body.String())

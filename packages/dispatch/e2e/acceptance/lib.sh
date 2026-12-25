@@ -293,14 +293,30 @@ another_project() {
   pass "$1" "created the project $other_project, whose default assignee is $2"
 }
 
+require_role_holder_harness() {
+  if [[ ! "${DISPATCH_E2E_PORT:-}" =~ ^[0-9]+$ ||
+        ! "${FAKE_BROKER_PORT:-}" =~ ^[0-9]+$ ||
+        "${DISPATCH_E2E_AGENT_SECRETS_URL+x}" == x ||
+        "$base" != "http://127.0.0.1:$DISPATCH_E2E_PORT" ]]; then
+    printf 'Role-holder fixtures require the loopback Dispatch harness with its fake broker.\n' >&2
+    exit 2
+  fi
+}
+
 # shellcheck disable=SC2016 # the jq filter names jq variables, not shell ones
 hold_roles() {
-  local section="$1" issue="$2"
+  local section="$1" issue="$2" json fixture_dir
   shift 2
-  send PUT "/api/v1/issues/$issue/role-holders" "$(jq -nc --arg d "legion-daemon:${issue%%-*}" \
-    '{actor: {kind: "session", id: $d},
-      holders: [$ARGS.positional[] | split("=") | {role: .[0], session: (.[1:] | join("="))}]}' \
+  fixture_dir="$(dirname -- "${BASH_SOURCE[0]}")"
+  json="$(jq -nc \
+    '{holders: [$ARGS.positional[] | split("=") | {role: .[0], session: (.[1:] | join("="))}]}' \
     --args "$@")"
+  bun "$fixture_dir/writer-refusals-broker.ts" "$work/broker.daemon.key" "${issue%%-*}" alice \
+    >"$work/broker.daemon.token" 2>"$work/curl" ||
+    fail "$section" "mint the daemon credential for $issue" "$(<"$work/curl")"
+  status="$(bun "$fixture_dir/broker-session.ts" send "$work/broker.daemon.key" \
+    "$work/broker.daemon.token" PUT "$base/api/v1/issues/$issue/role-holders" \
+    "$work/body" "$json" 2>"$work/curl")" || status="broker send failed: $(<"$work/curl")"
   want_status 200 "$section" "give the roles of $issue: $*"
   pass "$section" "gave the roles of $issue: $*"
 }

@@ -59,12 +59,12 @@ func withFields(body map[string]any, more map[string]any) map[string]any {
 	return merged
 }
 
-func putStep(t *testing.T, handler http.Handler, issue, id string, body any) *httptest.ResponseRecorder {
+func putStep(t *testing.T, handler *daemonStepHandler, issue, id string, body any) *httptest.ResponseRecorder {
 	t.Helper()
-	return sessionRequest(t, handler, http.MethodPut, "/api/v1/issues/"+issue+"/steps/"+id, body)
+	return daemonStepRequest(t, handler, "/api/v1/issues/"+issue+"/steps/"+id, body)
 }
 
-func putStepOK(t *testing.T, handler http.Handler, issue, id string, body any) model.StepRecord {
+func putStepOK(t *testing.T, handler *daemonStepHandler, issue, id string, body any) model.StepRecord {
 	t.Helper()
 	response := putStep(t, handler, issue, id, body)
 	if response.Code != http.StatusOK {
@@ -104,7 +104,7 @@ func stepOf(t *testing.T, handler http.Handler, issue, id string) model.StepReco
 // If this test fails because it is brittle, delete it.
 func TestTheDaemonWritesAStepAndAReaderReadsIt(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler := newStepTestHandler(t)
 	issue := createTestIssue(t, handler, "LEG", "A run of steps")
 	id := uuid.NewString()
 
@@ -140,7 +140,7 @@ func TestTheDaemonWritesAStepAndAReaderReadsIt(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestARunsSessionReportAndGenerationComeBackAsWritten(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler := newStepTestHandler(t)
 	issue := createTestIssue(t, handler, "LEG", "A run of steps")
 	id, report := uuid.NewString(), uuid.NewString()
 	identity := withFields(stepIdentity(daemonSessionOf("LEG")), map[string]any{"generation": 2})
@@ -178,7 +178,7 @@ func TestARunsSessionReportAndGenerationComeBackAsWritten(t *testing.T) {
 
 func TestASecondRunOfAStepAnswersAttemptTwo(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler := newStepTestHandler(t)
 	issue := createTestIssue(t, handler, "LEG", "A run of steps")
 	daemon := daemonSessionOf("LEG")
 	first, second := uuid.NewString(), uuid.NewString()
@@ -207,7 +207,7 @@ func TestASecondRunOfAStepAnswersAttemptTwo(t *testing.T) {
 
 func TestTheReadListsTasksInTheOrderOfTheirFirstStep(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler := newStepTestHandler(t)
 	issue := createTestIssue(t, handler, "LEG", "A run of steps")
 	daemon := daemonSessionOf("LEG")
 	run := func(task string, place int, at time.Time) string {
@@ -235,16 +235,17 @@ func TestTheReadListsTasksInTheOrderOfTheirFirstStep(t *testing.T) {
 	}
 }
 
+// A person or an unproven credential naming the wrong session cannot write a daemon step.
 func TestAWriteThatNamesAnotherSessionIsRefused(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler := newStepTestHandler(t)
 	issue := createTestIssue(t, handler, "LEG", "A run of steps")
 	path := "/api/v1/issues/" + issue + "/steps/"
 
 	person := dispatchRequest(t, handler, http.MethodPut, path+uuid.NewString(), implementerStart(nil), "alice")
 	expectRefusal(t, "a person's write", person, http.StatusForbidden, contracts.StepWriterCode)
 	for _, session := range []string{legionDaemonSessionPrefix + "OTHER", "ses_agent"} {
-		refused := putStep(t, handler, issue, uuid.NewString(), implementerStart(map[string]any{"kind": "session", "id": session}))
+		refused := sessionRequest(t, handler, http.MethodPut, path+uuid.NewString(), implementerStart(map[string]any{"kind": "session", "id": session}))
 		expectRefusal(t, "a write as "+session, refused, http.StatusForbidden, contracts.StepWriterCode)
 	}
 	if steps := stepsOf(t, handler, issue); len(steps) != 0 {
@@ -260,7 +261,7 @@ func TestAWriteThatNamesAnotherSessionIsRefused(t *testing.T) {
 
 func TestAClosedIssueTakesItsMergeRecord(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler := newStepTestHandler(t)
 	issue := createTestIssue(t, handler, "LEG", "A run of steps")
 	closeIssue(t, handler, issue)
 
@@ -280,10 +281,11 @@ func TestAClosedIssueTakesItsMergeRecord(t *testing.T) {
 
 func TestAnUnknownIssueIsIssueNotFound(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler := newStepTestHandler(t)
 	createTestIssue(t, handler, "LEG", "A run of steps")
 
-	missing := putStep(t, handler, "LEG-999", uuid.NewString(), implementerStart(daemonSessionOf("LEG")))
+	missing := dispatchRequest(t, handler, http.MethodPut, "/api/v1/issues/LEG-999/steps/"+uuid.NewString(),
+		implementerStart(daemonSessionOf("LEG")), "alice")
 	expectRefusal(t, "a write to LEG-999", missing, http.StatusNotFound, "ISSUE_NOT_FOUND", "LEG-999")
 	unrouted := sessionRequest(t, handler, http.MethodPut, "/api/v1/issues/LEG-999/no-such-records/"+uuid.NewString(),
 		implementerStart(daemonSessionOf("LEG")))
@@ -382,7 +384,7 @@ func stepRead(t *testing.T, handler http.Handler, issue, id string) model.StepRe
 
 func TestAStepWriteAppendsItsEvent(t *testing.T) {
 	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
+	handler, database, _, _ := newStepTestServer(t, testServerOptions{})
 	issue := createTestIssue(t, handler, "LEG", "A run of steps")
 	daemon := daemonSessionOf("LEG")
 
@@ -441,7 +443,7 @@ func TestAStepWriteAppendsItsEvent(t *testing.T) {
 
 func TestEachStepRouteNamesTheFieldsItSet(t *testing.T) {
 	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
+	handler, database, _, _ := newStepTestServer(t, testServerOptions{})
 	issue := createTestIssue(t, handler, "LEG", "Runs written by each route")
 	daemon := daemonSessionOf("LEG")
 	retro, drawn, committed := uuid.NewString(), uuid.NewString(), uuid.NewString()
@@ -459,7 +461,7 @@ func TestEachStepRouteNamesTheFieldsItSet(t *testing.T) {
 		{"a commit set", committed, "commit-set", withFields(stepIdentity(daemon), map[string]any{"start_commit": headX, "fix_check": "k-ci"}), []string{"start_commit", "fix_check"}},
 	} {
 		before := len(stepEventsOf(t, database, issue))
-		response := sessionRequest(t, handler, http.MethodPut, "/api/v1/issues/"+issue+"/steps/"+write.id+"/"+write.route, write.body)
+		response := daemonStepRequest(t, handler, "/api/v1/issues/"+issue+"/steps/"+write.id+"/"+write.route, write.body)
 		if response.Code != http.StatusOK {
 			t.Fatalf("%s: status=%d body=%s, want 200", write.name, response.Code, response.Body.String())
 		}
@@ -479,7 +481,7 @@ func TestEachStepRouteNamesTheFieldsItSet(t *testing.T) {
 
 func TestARecordWriteRolledBackAppendsNoEventAndNoRecord(t *testing.T) {
 	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
+	handler, database, _, _ := newStepTestServer(t, testServerOptions{})
 	issue := createTestIssue(t, handler, "LEG", "A run of steps")
 	daemon := daemonSessionOf("LEG")
 	if _, err := database.Pool.Exec(t.Context(), `
@@ -543,7 +545,7 @@ func issueRowStateOf(t *testing.T, database *store.Store, key string) issueRowSt
 
 func TestAStepWriteLeavesTheIssueRowAlone(t *testing.T) {
 	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
+	handler, database, _, _ := newStepTestServer(t, testServerOptions{})
 	issue := createTestIssue(t, handler, "LEG", "A run that moves nothing of its issue")
 	daemon := daemonSessionOf("LEG")
 	before := issueRowStateOf(t, database, issue)
@@ -564,7 +566,7 @@ func TestAStepWriteLeavesTheIssueRowAlone(t *testing.T) {
 
 func TestAFencedWriteAfterAStepWriteLands(t *testing.T) {
 	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
+	handler, database, _, _ := newStepTestServer(t, testServerOptions{})
 	issue := createTestIssue(t, handler, "LEG", "A fenced write beside a run")
 	daemon := daemonSessionOf("LEG")
 	reading := issueRowStateOf(t, database, issue).LastSeq
@@ -592,7 +594,7 @@ func TestAFencedWriteAfterAStepWriteLands(t *testing.T) {
 
 func TestAStepWriteRefusesItsBadValues(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler := newStepTestHandler(t)
 	issue := createTestIssue(t, handler, "LEG", "A run of steps")
 	daemon := daemonSessionOf("LEG")
 	start := implementerStart(daemon)
@@ -663,7 +665,7 @@ func TestAStepWriteRefusesItsBadValues(t *testing.T) {
 
 func TestAStepMomentAtTheUTCYearBoundsIsReadable(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler := newStepTestHandler(t)
 	issue := createTestIssue(t, handler, "LEG", "A run of steps")
 	for _, row := range []struct{ input, want string }{
 		{"0000-01-01T01:00:00+01:00", "0000-01-01T00:00:00Z"},
@@ -683,7 +685,7 @@ func TestAStepMomentAtTheUTCYearBoundsIsReadable(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestTwoPutsOfOneStepAtOneTimeKeepBoth(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler := newStepTestHandler(t)
 	issue := createTestIssue(t, handler, "LEG", "A run of steps")
 	daemon := daemonSessionOf("LEG")
 	start := implementerStart(daemon)
@@ -697,15 +699,9 @@ func TestTwoPutsOfOneStepAtOneTimeKeepBoth(t *testing.T) {
 		responses := make([]*httptest.ResponseRecorder, 2)
 		var sent sync.WaitGroup
 		for index, body := range []map[string]any{start, end} {
+			request := handler.request(t, "/api/v1/issues/"+issue+"/steps/"+ids[round], body)
 			sent.Go(func() {
 				<-release
-				data, err := json.Marshal(body)
-				if err != nil {
-					panic(err)
-				}
-				request := httptest.NewRequest(http.MethodPut, "/api/v1/issues/"+issue+"/steps/"+ids[round], bytes.NewReader(data))
-				request.Header.Set("Content-Type", "application/json")
-				request.Header.Set("Authorization", "Bearer agent-token")
 				responses[index] = httptest.NewRecorder()
 				handler.ServeHTTP(responses[index], request)
 			})
@@ -741,7 +737,7 @@ func TestTwoPutsOfOneStepAtOneTimeKeepBoth(t *testing.T) {
 
 func TestAnEndPutTwiceKeepsItsFirstEnd(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler := newStepTestHandler(t)
 	issue := createTestIssue(t, handler, "LEG", "A run of steps")
 	id := uuid.NewString()
 	putStepOK(t, handler, issue, id, implementerStart(daemonSessionOf("LEG")))
@@ -756,14 +752,14 @@ func TestAnEndPutTwiceKeepsItsFirstEnd(t *testing.T) {
 	}
 }
 
-func putExperiment(t *testing.T, handler http.Handler, issue, id string, body any) *httptest.ResponseRecorder {
+func putExperiment(t *testing.T, handler *daemonStepHandler, issue, id string, body any) *httptest.ResponseRecorder {
 	t.Helper()
-	return sessionRequest(t, handler, http.MethodPut, "/api/v1/issues/"+issue+"/steps/"+id+"/experiment", body)
+	return daemonStepRequest(t, handler, "/api/v1/issues/"+issue+"/steps/"+id+"/experiment", body)
 }
 
 func TestTheExperimentRouteWritesTheVariantOfARun(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler := newStepTestHandler(t)
 	issue := createTestIssue(t, handler, "LEG", "A run of an experiment")
 	daemon := daemonSessionOf("LEG")
 	id := uuid.NewString()
@@ -813,7 +809,7 @@ func TestTheExperimentRouteWritesTheVariantOfARun(t *testing.T) {
 
 func TestAVariantIsTheDaemonsAlone(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler := newStepTestHandler(t)
 	issue := createTestIssue(t, handler, "LEG", "A run of an experiment")
 	run := uuid.NewString()
 	putStepOK(t, handler, issue, run, implementerStart(daemonSessionOf("LEG")))
@@ -824,7 +820,7 @@ func TestAVariantIsTheDaemonsAlone(t *testing.T) {
 		person := dispatchRequest(t, handler, http.MethodPut, path, withFields(stepIdentity(nil), pair), "alice")
 		expectRefusal(t, "a person's variant of "+id, person, http.StatusForbidden, contracts.StepWriterCode)
 		for _, session := range []string{legionDaemonSessionPrefix + "OTHER", "ses_agent"} {
-			refused := putExperiment(t, handler, issue, id, withFields(stepIdentity(map[string]any{"kind": "session", "id": session}), pair))
+			refused := sessionRequest(t, handler, http.MethodPut, path, withFields(stepIdentity(map[string]any{"kind": "session", "id": session}), pair))
 			expectRefusal(t, "a variant of "+id+" as "+session, refused, http.StatusForbidden, contracts.StepWriterCode)
 		}
 	}
@@ -839,11 +835,21 @@ func TestAVariantIsTheDaemonsAlone(t *testing.T) {
 	if step := stepOf(t, handler, issue, run); step.Experiment == nil || *step.Experiment != "planning" || step.Variant == nil || *step.Variant != "b" {
 		t.Fatalf("after the daemon's write the read lists %s, want the run with the variant planning/b", asJSON(t, step))
 	}
+
+	checkStepRouteRequiresProof(t, "/experiment", map[string]any{
+		"experiment": "planning", "variant": "b", "result": "passed", "ended_at": stepEnd,
+		"repo": "acme/widgets", "pull_request": 12,
+	}, func(t *testing.T, run workflowstore.StepRead) {
+		if run.Experiment == nil || run.Experiment.Experiment != "planning" || run.Experiment.Variant != "b" ||
+			run.Result != "passed" || run.PullRequest == nil || run.PullRequest.Repo != "acme/widgets" || run.PullRequest.Number != 12 {
+			t.Errorf("proven experiment did not store variant, result and pull request: %s", asJSON(t, run))
+		}
+	})
 }
 
 func TestAStepReturnedToRetroKeepsPlaceZero(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler := newStepTestHandler(t)
 	issue := createTestIssue(t, handler, "LEG", "A run of steps")
 	for _, endFirst := range []bool{false, true} {
 		t.Run(strconv.FormatBool(endFirst), func(t *testing.T) {
@@ -880,7 +886,7 @@ func TestAStepReturnedToRetroKeepsPlaceZero(t *testing.T) {
 
 func TestAStepOfAnotherIssueIsRefused(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler := newStepTestHandler(t)
 	issues := []string{
 		createTestIssue(t, handler, "LEG", "A run of steps"),
 		createAdvancingIssue(t, handler, map[string]any{"project": "LEG", "title": "Another run of steps"}, "alice").Key,
@@ -1025,6 +1031,69 @@ func TestAnotherProjectsDaemonWritesTheRecordsOfAnIssue(t *testing.T) {
 			write.landed(t, rig.handler, issue)
 		})
 	}
+
+	issue := createAdviceIssue(t, rig.handler, "OTH", "The maker owns pull-request fields", nil).Key
+	local := daemonStepSender(t, rig, "OTH")
+	foreign := daemonStepSender(t, rig, brokerTestProject)
+	for _, version := range commitSetVersions {
+		for _, maker := range []struct {
+			project, otherProject string
+			send, other           func(*testing.T, string, any) *httptest.ResponseRecorder
+		}{
+			{"OTH", brokerTestProject, local, foreign},
+			{brokerTestProject, "OTH", foreign, local},
+		} {
+			t.Run(version+"/"+maker.project, func(t *testing.T) {
+				identity := stepIdentity(daemonSessionOf(maker.project))
+				pair := map[string]any{"repo": "acme/widgets", "pull_request": 12}
+				for _, route := range []struct {
+					name, suffix string
+					facts        map[string]any
+				}{
+					{"step", "", map[string]any{"result": "passed", "ended_at": stepEnd}},
+					{"experiment", "/experiment", map[string]any{"experiment": "planning", "variant": "b", "result": "passed", "ended_at": stepEnd}},
+					{"commit-set", "/commit-set", map[string]any{"start_commit": headX, "end_commit": headY}},
+				} {
+					t.Run(route.name, func(t *testing.T) {
+						id := uuid.NewString()
+						path := version + "/issues/" + issue + "/steps/" + id
+						body := withFields(withFields(identity, route.facts), pair)
+						if route.name != "commit-set" {
+							requireStepWrite(t, maker.send(t, path, identity))
+							before := storedStep(t, rig.database, issue, id)
+							if before.PullRequest != nil || !before.MadeBy.Proven || before.MadeBy.ID != "legion-daemon:"+maker.project {
+								t.Fatalf("control run has the wrong maker or already names a pull request: %s", asJSON(t, before))
+							}
+							answer := maker.other(t, path+route.suffix, withFields(body, map[string]any{"actor": daemonSessionOf(maker.otherProject)}))
+							expectStepProofRefusal(t, answer, "legion-daemon:"+maker.project)
+							if after := storedStep(t, rig.database, issue, id); !reflect.DeepEqual(after, before) {
+								t.Errorf("different proven daemon changed run: before=%s after=%s", asJSON(t, before), asJSON(t, after))
+							}
+						}
+						requireStepWrite(t, maker.send(t, path+route.suffix, body))
+						run := storedStep(t, rig.database, issue, id)
+						if !run.MadeBy.Proven || run.MadeBy.ID != "legion-daemon:"+maker.project {
+							t.Errorf("stored maker=%+v, want a proven session of %s", run.MadeBy, maker.project)
+						}
+						switch route.name {
+						case "step", "experiment":
+							assertProofTestPullRequest(t, run)
+							if run.Result != "passed" || run.EndedAt == nil || !run.EndedAt.Equal(stepEnd) {
+								t.Errorf("stored result and end differ from the request: %s", asJSON(t, run))
+							}
+							if route.name == "experiment" && (run.Experiment == nil || run.Experiment.Experiment != "planning" || run.Experiment.Variant != "b") {
+								t.Errorf("stored experiment=%+v, want planning/b", run.Experiment)
+							}
+						case "commit-set":
+							if run.PullRequest != nil || run.StartCommit != headX || run.EndCommit != headY {
+								t.Errorf("commit-set must store the commits without attaching the pull request: %s", asJSON(t, run))
+							}
+						}
+					})
+				}
+			})
+		}
+	}
 }
 
 func TestARoleSessionWritesNoRecordOfAnIssue(t *testing.T) {
@@ -1059,12 +1128,30 @@ func TestANoProjectCredentialNamingAnotherProjectsDaemonWritesNoRecord(t *testin
 	for _, write := range issueRecordWrites() {
 		t.Run(write.name, func(t *testing.T) {
 			expectNoRecordWritten(t, rig.database, write, func() *httptest.ResponseRecorder {
-				return sessionRequest(t, rig.handler, http.MethodPut, write.path(issue), write.body(daemon))
+				response := sessionRequest(t, rig.handler, http.MethodPut, write.path(issue), write.body(daemon))
+				reason := response.Body.String()
+				switch write.name {
+				case "a step", "a step experiment", "a step's commits":
+					if !strings.Contains(reason, "must prove") || !strings.Contains(reason, "legion-daemon:OTH") ||
+						strings.Contains(reason, "acts for no person") {
+						t.Errorf("refusal must direct the daemon to prove its session: %s", reason)
+					}
+				case "a plan", "an attestation":
+					if !strings.Contains(reason, "proves legion-daemon:OTH") || strings.Contains(reason, "acts for no person") {
+						t.Errorf("refusal must name the daemon session proof: %s", reason)
+					}
+				case "a step rating":
+					if !strings.Contains(reason, "acts for no person") {
+						t.Errorf("refusal must still describe the shared-token path: %s", reason)
+					}
+				}
+				return response
 			})
 		})
 	}
 }
 
+// daemon's broker token still writes each record. The shared token still writes the rating.
 func TestAPersonsTokenNamingTheDaemonWritesNoRecord(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)
@@ -1119,6 +1206,9 @@ func TestAPersonsTokenNamingTheDaemonWritesNoRecord(t *testing.T) {
 		}},
 	} {
 		for _, write := range issueRecordWrites() {
+			if writer.name == "the shared agent token" && write.name != "a step rating" {
+				continue
+			}
 			issue := createAdviceIssue(t, rig.handler, brokerTestProject, "Records of "+writer.name+": "+write.name, nil).Key
 			t.Run(writer.name+": "+write.name, func(t *testing.T) {
 				written := rig.serve(writer.send(t, write.path(issue), write.body(daemon)))

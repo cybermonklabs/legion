@@ -116,14 +116,14 @@ func TestTurningOnProvenSessionsRequiresDaemonPublishedArchitectsForChildTodo(t 
 	rig := newLegionStatusRigOn(t, testServerOptions{parentStatusRuleProjects: []string{brokerTestProject}, settle: time.Hour})
 	architect := rig.provenSession(t, childStatusArchitect)
 	daemon := rig.credential(t, legionDaemonToken)
-	shared := rig.credential(t, legionSharedToken)
 	legacyRoot := rig.issue(t, []string{"legion"}, "", "in_progress")
 	provenRoot := rig.issue(t, []string{"legion"}, "", "in_progress")
 	holder := issueRoleHolderSetEntry{Role: "architect", Session: childStatusArchitect}
 	legacyPath := "/api/v2/issues/" + legacyRoot + "/role-holder-session-set"
-	requireTaken(t, "shared token publishes while proven sessions are off", shared.send(t, http.MethodPut, legacyPath, map[string]any{
-		"actor": daemonSessionOf(brokerTestProject), "holders": []issueRoleHolderSetEntry{holder},
+	requireTaken(t, "daemon publishes the legacy root's architect", daemon.send(t, http.MethodPut, legacyPath, map[string]any{
+		"holders": []issueRoleHolderSetEntry{holder},
 	}), http.StatusOK)
+	markRoleHolderUnproven(t, rig.database, legacyRoot, holder.Session)
 	requireTaken(t, "daemon proves both architects before the switch", daemon.send(t, http.MethodPut,
 		"/api/v2/issues/"+provenRoot+"/role-holder-session-set", map[string]any{
 			"holders": []issueRoleHolderSetEntry{holder, {Role: "architect", Session: "ses-z-other-architect"}},
@@ -159,6 +159,16 @@ func TestTurningOnProvenSessionsRequiresDaemonPublishedArchitectsForChildTodo(t 
 		requireTaken(t, "newly proven architect sets child to todo", patch.write(t, rig, architect, child, "todo", false), http.StatusOK)
 		(ruleRig{database: rig.database}).requireIssue(t, child, "todo", legacyRoot)
 	})
+}
+
+func markRoleHolderUnproven(t *testing.T, database *store.Store, issue, session string) {
+	t.Helper()
+	tag, err := database.Pool.Exec(t.Context(), `
+		update issue_role_session_holders set daemon_proven = false
+		where issue_key = $1 and session = $2`, issue, session)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("store %s's holder %s as published without proof: rows=%d, err=%v", issue, session, tag.RowsAffected(), err)
+	}
 }
 
 func TestTheLegacyRoleHolderMirrorDoesNotProveAChangedRole(t *testing.T) {

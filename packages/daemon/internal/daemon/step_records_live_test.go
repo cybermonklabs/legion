@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -311,21 +312,29 @@ func (l *stepRecordsLive) writerRefused() {
 			"started_at": startedAt,
 		}
 	}
-	status, answer := l.putStep(l.dispatch.token, id, write("ses_step_agent"))
-	if status != http.StatusForbidden || !strings.Contains(string(answer), steprecord.CodeWriter) {
-		t.Fatalf("PUT /api/v1/issues/%s/steps/%s as ses_step_agent = %d %s, want 403 %s", l.key, id, status, answer, steprecord.CodeWriter)
-	}
-	if read, err := l.readSteps(); err != nil || l.holdsID(read, id) {
-		t.Fatalf("after the refused write the steps of %s read %v (%v), want no record %s", l.key, read, err, id)
-	}
-	l.note("PUT /api/v1/issues/%s/steps/%s with the agent's bearer as ses_step_agent: %d %s; the read holds no record %s", l.key, id, status, strings.TrimSpace(string(answer)), id)
-
-	daemonToken, err := os.ReadFile(l.cfg.DispatchTokenFile)
-	if err != nil {
-		t.Fatalf("read the daemon's Dispatch token file: %v", err)
-	}
+	shared := &http.Client{Timeout: 10 * time.Second}
 	daemon := "legion-daemon:" + l.cfg.Project
-	status, answer = l.putStep(strings.TrimSpace(string(daemonToken)), id, write(daemon))
+	daemonBody := write(daemon)
+	for _, attempt := range []struct {
+		actor string
+		body  map[string]any
+	}{
+		{"ses_step_agent", write("ses_step_agent")},
+		{daemon, daemonBody},
+	} {
+		status, answer := l.putStep(shared, l.dispatch.token, id, attempt.body)
+		if status != http.StatusForbidden || !strings.Contains(string(answer), steprecord.CodeWriter) ||
+			(attempt.actor == daemon && !strings.Contains(string(answer), "must prove the daemon session "+daemon)) {
+			t.Fatalf("PUT step as %s with shared bearer = %d %s, want 403 %s with session guidance", attempt.actor, status, answer, steprecord.CodeWriter)
+		}
+		if read, err := l.readSteps(); err != nil || l.holdsID(read, id) {
+			t.Fatalf("after the refused write the steps of %s read %v (%v), want no record %s", l.key, read, err, id)
+		}
+		l.note("shared bearer as %s: %d %s; Dispatch holds no record %s", attempt.actor, status, strings.TrimSpace(string(answer)), id)
+	}
+
+	proved := &http.Client{Transport: scratchDaemonProof(t, l.cfg.Project, l.dispatch.base), Timeout: 10 * time.Second}
+	status, answer := l.putStep(proved, "", id, daemonBody)
 	if status != http.StatusOK {
 		t.Fatalf("control: the same PUT with the daemon's own credential as %s = %d %s, want 200", daemon, status, answer)
 	}
@@ -363,7 +372,7 @@ func (l *stepRecordsLive) stepsHoldTen(when string) (string, error) {
 	return out, holdsTen(printed)
 }
 
-func (l *stepRecordsLive) putStep(bearer, id string, body any) (int, []byte) {
+func (l *stepRecordsLive) putStep(client *http.Client, bearer, id string, body any) (int, []byte) {
 	l.t.Helper()
 	encoded, err := json.Marshal(body)
 	if err != nil {
@@ -374,8 +383,19 @@ func (l *stepRecordsLive) putStep(bearer, id string, body any) (int, []byte) {
 		l.t.Fatal(err)
 	}
 	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("Authorization", "Bearer "+bearer)
-	return l.send(request)
+	if bearer != "" {
+		request.Header.Set("Authorization", "Bearer "+bearer)
+	}
+	response, err := client.Do(request)
+	if err != nil {
+		l.t.Fatal(err)
+	}
+	defer response.Body.Close()
+	answer, err := io.ReadAll(response.Body)
+	if err != nil {
+		l.t.Fatal(err)
+	}
+	return response.StatusCode, answer
 }
 
 func (l *stepRecordsLive) holdsID(read stepRecordsRead, id string) bool {

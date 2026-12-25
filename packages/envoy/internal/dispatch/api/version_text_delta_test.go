@@ -164,7 +164,7 @@ func turnIntoDeltas(t *testing.T, database *store.Store, artifactID string, numb
 }
 
 type deltaRig struct {
-	handler  http.Handler
+	handler  *daemonStepHandler
 	database *store.Store
 	served   *server
 }
@@ -174,7 +174,7 @@ func newDeltaRig(t *testing.T) *deltaRig {
 	database := storetest.Open(t)
 	addVersionFormTable(t, database)
 	database.TextVersionsReachMargin = asOfReachMargin
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{store: database, testHooks: true})
+	handler, database, _, served := newStepTestServer(t, testServerOptions{store: database, testHooks: true})
 	return &deltaRig{handler: handler, database: database, served: served}
 }
 
@@ -686,9 +686,9 @@ func TestADeltaRowReadsAsItsWholeRow(t *testing.T) {
 	t.Parallel()
 	rig := newDeltaRig(t)
 	world := seedDeltaWorld(t, rig)
-	mux, ok := rig.handler.(*http.ServeMux)
+	mux, ok := rig.handler.Handler.(*http.ServeMux)
 	if !ok {
-		t.Fatalf("the rig's handler is %T, want the *http.ServeMux register mounted", rig.handler)
+		t.Fatalf("the rig's handler is %T, want the *http.ServeMux register mounted", rig.handler.Handler)
 	}
 	reads := world.reads(t, mux)
 
@@ -1287,7 +1287,7 @@ func TestTurningARowIntoADeltaKeepsItsSearchVector(t *testing.T) {
 		t.Errorf("turned into a delta, version 1's stored vector is %s; it was %s", after, planted)
 	}
 	for index, target := range searches {
-		if difference := deltaDifference(deltaRouteOf(rig.handler.(*http.ServeMux), target), whole[index], rig.get(t, target, false)); difference != "" {
+		if difference := deltaDifference(deltaRouteOf(rig.handler.Handler.(*http.ServeMux), target), whole[index], rig.get(t, target, false)); difference != "" {
 			t.Errorf("GET %s %s", target, difference)
 		}
 	}

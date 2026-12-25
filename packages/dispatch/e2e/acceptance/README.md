@@ -152,23 +152,54 @@ A repository `gh` cannot read fails the run, naming it.
 Where `FAKE_GITHUB_PORT` is set the setup also gives that repository, that head, the look-alike and the pull request to the fake, since a server reading the fake asks the fake and not GitHub; a server reading the real GitHub needs no such seeding, and a fake-backed run proves this script's fixture and its count rather than a server talking to GitHub.
 Every other check runs either way, the `result` section's two refusals among them: a malformed field and an unknown check are refused before any commit is read.
 
-Dispatch stores, as a result's role, the role its recording session holds on the issue, so the
-script gives its own session the tester role of each issue it records a result on, through
-`PUT /api/v1/issues/{key}/role-holders` as the Legion daemon of `PROJECT` (`hold_roles` in
-`e2e/acceptance/lib.sh`). The shared bearer may write that only on a `PROJECT` with proven
-sessions off, as on the local harness; elsewhere the write is refused `403` and the run fails
-there.
+Dispatch stores the result recorder's role on the issue. Before recording a result, the script
+gives its session the tester role through `hold_roles` in `e2e/acceptance/lib.sh`.
+The harness's fake broker recognizes the project daemon's fixture token; the publication sends a
+matching proof for the request. The shared bearer still serves ordinary agent requests.
 
 It writes four issues in `PROJECT` — a root with a spec, a Verification document and a plan, a
 child of it, a sibling in another tree and one more whose spec and Verification document are
 approved together — and closes every one of them, also when a check fails, which withdraws any
-approval request it left open. Nothing it writes is read by a second run. Against
-`bun run dispatch:local`:
+approval request it left open. Nothing it writes is read by a second run.
+
+From `packages/dispatch`, run `verification.sh` and `ci-check.sh` through fresh local harnesses.
+Use a disposable loopback PostgreSQL database for each:
 
 ```bash
-DISPATCH_URL=http://127.0.0.1:8777 DISPATCH_TOKEN=e2e-token PROJECT=CORE \
-  FAKE_GITHUB_PORT=9022 DEV_SIGNIN_LOGIN=alice \
-  bash packages/dispatch/e2e/acceptance/verification.sh
+run_role_result_acceptance() {
+  DATABASE_URL="$1" DISPATCH_E2E_REAL_BROKER=0 \
+    bash e2e/acceptance/with-harness.sh bash -c '
+      base="http://127.0.0.1:$DISPATCH_E2E_PORT"
+      jar="$(mktemp)" || exit
+      trap "rm -f -- \"\$jar\"" EXIT
+      curl -fsS -o /dev/null -c "$jar" "$base/auth/_dev/signin?login=alice" &&
+      curl -fsS -o /dev/null -b "$jar" -H "Origin: $base" -H "Content-Type: application/json" \
+        --data "{\"key\":\"CORE\",\"name\":\"Core\",\"default_assignee\":\"alice\"}" \
+        "$base/api/v1/projects" &&
+      DISPATCH_URL="$base" DISPATCH_TOKEN=e2e-token PROJECT=CORE DEV_SIGNIN_LOGIN=alice \
+        bash "e2e/acceptance/$1"
+    ' bash "$2"
+}
+
+run_role_result_acceptance "$verification_dsn" verification.sh
+run_role_result_acceptance "$ci_check_dsn" ci-check.sh
+```
+
+The writer-refusal harness also publishes its positive role-holder fixtures as a proven
+daemon. The tree fixture uses its shared-token publication only when `/healthz` identifies
+the pinned historical build used to test the old writer refusals. The `kept` section sends
+shared-token refusal probes with `proven_sessions` off and on.
+Run its affected sections from `packages/dispatch`. `close` starts the `close-rule` control
+on a second disposable database, and `setting` also creates a disposable database:
+
+```bash
+(
+  for section in close spec tree kept setting; do
+    DATABASE_URL="$writer_refusals_dsn" DISPATCH_E2E_REAL_BROKER=0 \
+      bash e2e/acceptance/with-harness.sh \
+        bash e2e/acceptance/writer-refusals.sh "$section" || exit
+  done
+)
 ```
 
 `e2e/acceptance/write-guards.sh` drives the two guards on a write the same way, through the
@@ -255,15 +286,8 @@ since `k4` reads the tester's pass back by the role Dispatch stores. It writes n
 `PROJECT` and closes every one of them, also when a check fails; on exit it deletes the rows it
 staged, empties the fake and stops its listener. The CI record's rows and the lane's activation
 stay, and a later run records no second activation. Start a JetStream NATS of your own and provision
-`ENVOY_NOTIFICATIONS` with `natsd -envoy-stream`, as `e2e/README.md` says, then `bun run
-dispatch:local` on that bus, with the URL, the fake GitHub's port and the database it prints:
-
-```bash
-DISPATCH_E2E_NATS_URLS=nats://127.0.0.1:<port> bun run dispatch:local
-DISPATCH_URL=http://127.0.0.1:8777 DISPATCH_TOKEN=e2e-token PROJECT=CORE \
-  FAKE_GITHUB_PORT=9022 DATABASE_URL=<the database it prints> DEV_SIGNIN_LOGIN=alice \
-  DISPATCH_E2E_NATS_URLS=nats://127.0.0.1:<port> bash packages/dispatch/e2e/acceptance/ci-check.sh
-```
+`ENVOY_NOTIFICATIONS` with `natsd -envoy-stream`, as `e2e/README.md` says, then use the local
+harness command above with `DISPATCH_E2E_NATS_URLS=nats://127.0.0.1:<port>` exported.
 
 `e2e/acceptance/results-commit-pulls.sh` drives the GitHub reads of the results read as an operator reads them: the commit-pulls requests (`GET /repos/{o}/{r}/commits/{sha}/pulls`) that real `envoy-dispatch` processes send for each result commit, across two processes over one database and a restart, while a real signed `pull_request` delivery moves a head, and the commit reads of a repeated deploy record.
 It starts the two fakes `e2e/run-server.sh` needs, `packages/envoy`'s `natsd` (`lib-processes.sh`'s `start_nats`) and the real `envoy-listener` over it (`start_ci_listener`), seeds the fake GitHub with `acme/widgets` and `acme/forked`, a fork, and boots process A over the run's empty database.

@@ -1121,6 +1121,14 @@ const fake = {
         await Bun.sleep(fault.hold_ms);
       }
       const runs = repo.check_runs?.[sha] ?? [];
+      const perPage = Math.min(Number(url.searchParams.get("per_page") ?? 30), 100);
+      const page = Number(url.searchParams.get("page") ?? 1);
+      let headers: HeadersInit | undefined;
+      if (page * perPage < runs.length) {
+        const next = new URL(url);
+        next.searchParams.set("page", String(page + 1));
+        headers = { Link: `<${next.href}>; rel="next"` };
+      }
       return Response.json({
         check_runs: pageOf(runs, url).map(
           ({
@@ -1144,7 +1152,7 @@ const fake = {
           })
         ),
         total_count: runs.length,
-      });
+      }, { headers });
     }
 
     const checkSuites = url.pathname.match(

@@ -197,7 +197,7 @@ func wantStatus(t *testing.T, what string, response *httptest.ResponseRecorder, 
 func TestIssueCollaboratorsListsEverySourceOncePerPersonAndSession(t *testing.T) {
 	t.Parallel()
 	listener := &collaboratorsListener{}
-	handler, database, _ := newTestServer(t, listener.serve(t))
+	handler, database, _, _ := newStepTestServer(t, listener.serve(t))
 	seedPeople(t, database, "carol")
 	issue := createInteractionIssue(t, handler, "TEST", "Collaborators", "The quick brown fox")
 	key := issue.Key
@@ -370,7 +370,7 @@ func TestIssueCollaboratorsTakesEachEventTypesReason(t *testing.T) {
 // role's step among them.
 func TestIssueCollaboratorsFoldsLoginsAndSortsSessions(t *testing.T) {
 	t.Parallel()
-	handler, database, deps := newTestServer(t, testServerOptions{})
+	handler, database, deps, _ := newStepTestServer(t, testServerOptions{})
 	key := createInteractionIssue(t, handler, "TEST", "Login case", "spec").Key
 	wantStatus(t, "assign bob", dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"assignee": "bob"}, "alice"), http.StatusOK)
 	early := time.Date(2026, 10, 26, 9, 0, 0, 0, time.UTC)
@@ -586,11 +586,14 @@ func TestIssueCollaboratorsFoldsLoginsAndSortsSessions(t *testing.T) {
 			t.Fatalf("hold %s's owner lock: %v", key, err)
 		}
 		callHandler, callPID := oneConnectionHandler(t, deps)
+		request := handler.request(t, "/api/v1/issues/"+key+"/role-holders", map[string]any{
+			"holders": []issueRoleHolder{{Role: "architect", Session: "ses-b"}}, "actor": daemonSessionOf(legionProjectOf(key)),
+		})
 		answers := make(chan *httptest.ResponseRecorder, 1)
 		go func() {
-			answers <- putRoleHoldersAs(t, callHandler, key, map[string]any{
-				"holders": []issueRoleHolder{{Role: "architect", Session: "ses-b"}}, "actor": daemonSessionOf(legionProjectOf(key)),
-			})
+			response := httptest.NewRecorder()
+			callHandler.ServeHTTP(response, request)
+			answers <- response
 		}()
 		if response, early := storetest.WaitForQueuedBehind(t, holder, callPID, answers); early {
 			t.Fatalf("the write answered %d before it queued behind %s's owner lock: %s", response.Code, key, response.Body.String())
@@ -653,7 +656,7 @@ func TestIssueCollaboratorsAskNoListener(t *testing.T) {
 			if listener != nil {
 				options = listener.serve(t)
 			}
-			handler, _, _ := newTestServer(t, options)
+			handler, _, _, _ := newStepTestServer(t, options)
 			key := createInteractionIssue(t, handler, "TEST", "No listener", "spec").Key
 			testerAt := roleRecordedAt(t, publishRoleHolders(t, handler, key, []issueRoleHolder{{Role: "tester", Session: "ses-tester"}}), "tester")
 			wantStatus(t, "bob's comment", dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/comments", map[string]any{

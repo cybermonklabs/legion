@@ -8,7 +8,7 @@ import (
 
 func TestTheResultsReadCarriesEachResultsObservedTree(t *testing.T) {
 	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
+	handler, database, _, _ := newStepTestServer(t, testServerOptions{})
 	issue := createInteractionIssue(t, handler, "OBST", "Observed trees", "A spec\n")
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", twoChecks)
 	const observed = "Ran `go test`: **pass**."

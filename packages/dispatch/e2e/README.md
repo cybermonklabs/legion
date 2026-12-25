@@ -95,13 +95,12 @@ server ever talks to; tests seed its
 live sessions with `setLiveSessions` from `e2e/agents.ts`, stop one of them with
 `setSessionStopped` (the listener still knows it, so a send to it is stored and
 Dispatch records the attempt `queued`), and say what a send answers it was with
-`setSessionSendState`. It starts
-`e2e/fake-broker.ts` as the secrets broker, so the
-credential-request feature is on, and tests seed its pending requests with
-`setPendingCredentialRequests` from `e2e/fake-broker-helpers.ts`; an empty
-`DISPATCH_E2E_AGENT_SECRETS_URL` runs the suite with no broker instead, as a
-deployment that configures none (`e2e/run-server.sh` and `e2e/harness-broker.ts` have the
-switch).
+`setSessionSendState`. It starts `e2e/fake-broker.ts` as the secrets broker.
+The browser seeds for daemon runs, plan records and role holders use it to prove the issue
+project's daemon session (`e2e/api.ts`). These seeds send proof only to the loopback harness.
+Tests seed the broker's pending credential requests with `setPendingCredentialRequests`
+from `e2e/fake-broker-helpers.ts`. Set `DISPATCH_E2E_AGENT_SECRETS_URL` to an empty value
+only for runs that need no broker.
 It starts `e2e/fake-model.ts`, the stand-in model, which the server's model groups call through `DISPATCH_TEST_MODEL_URL`, and tests script its answers and read the requests it got with `setModelRules` and `modelRequests` from `e2e/fake-model-helpers.ts`.
 The server sets one group, Rewrite and Define's (deployment `stand-in-rewrite-define`), so a person's Rewrite and Define answer; a caller that sets its own `DISPATCH_REWRITE_DEFINE_MODEL_KIND` gives the server its own `DISPATCH_REWRITE_DEFINE_MODEL_*` group in place of the stand-in's, which works for an `anthropic` group: an `azure` group also needs the keyless Azure sign-in, which `e2e/run-server.sh` removes, so the server refuses it.
 It also starts `e2e/plain-http-proxy.ts` for the plain-HTTP project.

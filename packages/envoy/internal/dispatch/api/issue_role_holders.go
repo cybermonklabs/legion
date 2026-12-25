@@ -257,11 +257,9 @@ func writeRoleHoldersIssueNotFound(w http.ResponseWriter, r *http.Request, key s
 	writeError(w, r, apicode.IssueNotFound, fmt.Sprintf("no issue %s", key))
 }
 
-func writeRoleHoldersNotProven(w http.ResponseWriter, r *http.Request, project, key string) {
-	daemon := legionDaemonSessionOf(key)
+func writeRoleHoldersNotProven(w http.ResponseWriter, r *http.Request, session string) {
 	writeError(w, r, apicode.RoleHolderNotProven, fmt.Sprintf(
-		"project %s records proven sessions, so it takes the role holders of %s only on a credential that proves the session it publishes as: session %s, or session legion-daemon:<P> on a broker token that names project P. This request's credential does not prove session %s.",
-		project, key, daemon, daemon))
+		"the credential does not prove the daemon session %s required to publish role holders", session))
 }
 
 const maxRoleHolderSessionBytes = 256
@@ -337,8 +335,12 @@ func putIssueRoleHoldersFrom[A any](
 	key := r.PathValue("key")
 	if !s.isIssueDaemon(r, writer.actor, key) {
 		writeError(w, r, apicode.RoleHolderForbidden, fmt.Sprintf(
-			"only a Legion daemon names the sessions that hold the roles of %s: the daemon of project %s, as session %s on a credential that acts for no person or on its own broker token, which holds %s and proves that session, or another project's daemon, as session legion-daemon:<P> with a broker token that holds %s, names P and proves that session.",
+			"only a Legion daemon names the sessions that hold the roles of %s: the daemon of project %s, as session %s on its own broker token with %s, or another project's daemon, as session legion-daemon:<P> with a broker token that holds %s, names P and proves that session.",
 			key, legionProjectOf(key), legionDaemonSessionOf(key), model.ScopeLegionStatus, model.ScopeLegionStatus))
+		return
+	}
+	if !writer.actor.Proven {
+		writeRoleHoldersNotProven(w, r, writer.actor.ID)
 		return
 	}
 	if input.Holders == nil {
@@ -399,21 +401,6 @@ func putIssueRoleHoldersFrom[A any](
 			return
 		}
 		if same {
-			if !writer.actor.Proven {
-				var project string
-				var provenSessions bool
-				if err := s.deps.Store.Pool.QueryRow(r.Context(), `
-					select i.project_key, p.proven_sessions
-					from issues i join projects p on p.key = i.project_key where i.key = $1
-				`, key).Scan(&project, &provenSessions); err != nil {
-					s.writeHandlerError(w, r, err)
-					return
-				}
-				if provenSessions {
-					writeRoleHoldersNotProven(w, r, project, key)
-					return
-				}
-			}
 			WriteJSON(w, http.StatusOK, stored)
 			return
 		}
@@ -429,21 +416,16 @@ func putIssueRoleHoldersFrom[A any](
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	var issue, project string
-	var provenSessions bool
+	var issue string
 	var now time.Time
 	if err := store.LockOwnerAndRead(r.Context(), tx, store.IssueOwner(key), `
-		select i.key, i.project_key, p.proven_sessions, clock_timestamp() from issues i join projects p on p.key = i.project_key where i.key = $1
-	`, []any{key}, &issue, &project, &provenSessions, &now); err != nil {
+		select key, clock_timestamp() from issues where key = $1
+	`, []any{key}, &issue, &now); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			writeRoleHoldersIssueNotFound(w, r, key)
 			return
 		}
 		s.writeHandlerError(w, r, err)
-		return
-	}
-	if provenSessions && !writer.actor.Proven {
-		writeRoleHoldersNotProven(w, r, project, key)
 		return
 	}
 	before, _, err := readIssueRoleHolderSet(r.Context(), tx, issue)

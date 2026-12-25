@@ -22,6 +22,7 @@ DATABASE_URL=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
 ```
 
 Runs on any Linux host with `go`, `bun`, `curl`, `psql`, `openssl` and `python3` (for [`lib/loopback-dsn.py`](./lib/loopback-dsn.md#libloopback-dsnpy)) — no Docker.
+Run `bun install --frozen-lockfile` at the repository root before starting the harness.
 It proves `comparisonReader` (`packages/envoy/internal/dispatch/api/results_comparison.go`) and `recordPullRequestHead` (`packages/envoy/internal/dispatch/delivery/pull_request_heads.go`) on the wire:
 the real `envoy-dispatch` records each result and says where its commit stands against the commits and branches its check compares with, and the head a `before_merge` result is compared with moves only because a pull-request event reached the bus.
 Two of its cases prove the rest of that answer:
@@ -75,8 +76,9 @@ Each item below names an input and its default, then what it means.
 
   the fake GitHub's port when set; refused the same way, and the ports given must differ
 
-The script drops every inherited `DISPATCH_*`, `ENVOY_*`, `NATS_*` and `FAKE_*` variable (and `PGHOSTADDR`, `PGSERVICE` and `PGSERVICEFILE`) before it starts anything, so a Legion pane's real listener, Dispatch and NATS credentials reach none of it.
-It starts a NATS of its own (`internal/testnats/cmd/natsd`, JetStream on, on a port the kernel picks), the harness's fake Envoy listener (`packages/dispatch/e2e/fake-envoy.ts`), the harness's fake GitHub (`packages/dispatch/e2e/fake-github.ts`, which the server reads as `DISPATCH_GITHUB_API_BASE`), and the server with NATS on, dev sign-in, an insecure cookie, an agent token minted for the run and a throwaway RSA App key, in an environment holding nothing else.
+The script clears inherited Dispatch, Envoy, NATS, fixture and `AGENT_SECRETS_*` settings, along with `PGHOSTADDR`, `PGSERVICE` and `PGSERVICEFILE`.
+It starts its own NATS, fake Envoy, fake GitHub and [local secrets broker](./lib/dispatch-broker.md).
+On either a held or an explicit port, Dispatch gets an explicit environment with dev sign-in, an insecure cookie, a test agent token, a throwaway RSA App key and the local broker settings.
 The App key is what makes the delivery intake run at all, and every GitHub call it makes goes to the fake.
 The server presents `packages/dispatch/e2e/fake-listener-account-token` as its identity at the fake listener, which checks no bearer, as `packages/dispatch/e2e/run-server.sh` does, since a Dispatch with no identity refuses every send before it calls the listener.
 The server also runs its delivery reconcile every two seconds, and its first pass as it starts (`DISPATCH_TEST_HOOKS=1`, `DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL=2s`, `DISPATCH_TEST_RECONCILE_AT_START=1`), in place of the five minutes a deployment runs it at:
@@ -102,7 +104,9 @@ Known PRs answer the paginated `/pulls/{number}/commits` route with their messag
 The single-PR and commit-pulls routes return the same complete object, including `html_url`, `user.login`, labels and timestamps.
 `/__fixture/requests` reports both `check_runs` and non-fixture GET counts by pathname as `paths`; every repository seed resets both.
 Each case after the first seeds the issue it drives, with a spec that marks one requirement and a Verification document holding that case's checks.
-The seed then gives the run's session the tester role of that issue through `PUT /api/v1/issues/{key}/role-holders`, written as the Legion daemon of the issue's project (`legion-daemon:<PROJECT>`), which the server takes from the agent token because that token names the daemon's session and its projects record no proven sessions.
+Before each case that needs a tester, the driver trades the run's fixture identity at the local broker for `legion-daemon:<PROJECT>`.
+It uses that token with a fresh proof for `PUT /api/v1/issues/{key}/role-holders` at Dispatch's own origin, and stops the seed if the write fails.
+The broker's fixture identity file and log stay in the private work directory.
 Dispatch stores, as a result's role, the role its recording session holds on the issue it is recorded on, so every result the session records there is the tester's, whatever role the call names.
 The probe issue of the first case gets no role: its one result is refused, so no role is stored, and a role-holders write in the setup would stop the negative control's run there, before the case it must fail at.
 

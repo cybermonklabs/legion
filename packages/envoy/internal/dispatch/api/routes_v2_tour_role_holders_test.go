@@ -15,6 +15,7 @@ func init() { addTourSteps("role-holders", roleHoldersTourSteps) }
 
 func roleHoldersTourSteps() []tourStep {
 	issueMissing := []tourMissing{{Param: "key", Value: "NOPE-404", Code: apicode.IssueNotFound}}
+	daemonWriteIssueMissing := []tourMissing{{Param: "key", Value: "NOPE-404", Code: apicode.IssueNotFound, As: new(tourPerson("alice"))}}
 	return []tourStep{
 		{
 			Method: http.MethodGet, Pattern: "/issues/{key}/role-holder-set", Status: http.StatusOK,
@@ -26,9 +27,9 @@ func roleHoldersTourSteps() []tourStep {
 		{
 			Method: http.MethodPut, Pattern: "/issues/{key}/role-holder-set", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
-				return roleHolderPublication(tour.issue(t), tourHolders)
+				return roleHolderPublication(t, tour, tour.issue(t), tourHolders)
 			},
-			Missing: issueMissing,
+			Missing: daemonWriteIssueMissing,
 		},
 		{
 			Method: http.MethodPut, Pattern: "/issues/{key}/role-holder-set", Name: "the set it holds, in another order",
@@ -36,9 +37,9 @@ func roleHoldersTourSteps() []tourStep {
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				issue := tour.issue(t)
 				tour.publishRoleHolders(t, issue, tourHolders)
-				return roleHolderPublication(issue, reversedTour(tourHolders))
+				return roleHolderPublication(t, tour, issue, reversedTour(tourHolders))
 			},
-			Missing: issueMissing,
+			Missing: daemonWriteIssueMissing,
 		},
 		{
 			Method: http.MethodGet, Pattern: "/issues/{key}/role-holder-session-set", Status: http.StatusOK,
@@ -51,9 +52,9 @@ func roleHoldersTourSteps() []tourStep {
 			Method: http.MethodPut, Pattern: "/issues/{key}/role-holder-session-set", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				issue := tour.issue(t)
-				return roleHolderPublication(issue, tourSessionHolders(issue))
+				return roleHolderPublication(t, tour, issue, tourSessionHolders(issue))
 			},
-			Missing: issueMissing,
+			Missing: daemonWriteIssueMissing,
 		},
 		{
 			Method: http.MethodPut, Pattern: "/issues/{key}/role-holder-session-set", Name: "the set it holds, in another order",
@@ -62,9 +63,9 @@ func roleHoldersTourSteps() []tourStep {
 				issue := tour.issue(t)
 				holders := tourSessionHolders(issue)
 				tour.publishRoleHolderSessionSet(t, issue, holders)
-				return roleHolderPublication(issue, reversedTour(holders))
+				return roleHolderPublication(t, tour, issue, reversedTour(holders))
 			},
-			Missing: issueMissing,
+			Missing: daemonWriteIssueMissing,
 		},
 	}
 }
@@ -88,21 +89,22 @@ func reversedTour[T any](holders []T) []T {
 	return turned
 }
 
-func roleHolderPublication[T any](issue tourIssue, holders []T) tourRequest {
+func roleHolderPublication[T any](t *testing.T, tour *routeTour, issue tourIssue, holders []T) tourRequest {
+	t.Helper()
 	return tourRequest{
 		Path: map[string]string{"key": issue.Key},
 		Body: map[string]any{
 			"holders": holders,
 			"actor":   map[string]any{"kind": "session", "id": legionDaemonSessionOf(issue.Key)},
 		},
-		As: tourBearer("agent-token"),
+		As: tour.provenDaemon(t, issue),
 	}
 }
 
 func (tour *routeTour) publishRoleHolders(t *testing.T, issue tourIssue, holders []issueRoleHolder) issueRoleHolders {
 	t.Helper()
 	published := tour.send(t, tour.stepRoute(t, tourStep{Method: http.MethodPut, Pattern: "/issues/{key}/role-holder-set"}),
-		roleHolderPublication(issue, holders), "")
+		roleHolderPublication(t, tour, issue, holders), "")
 	if published.Code != http.StatusOK {
 		t.Fatalf("publish the role holders of %s: %d %s", issue.Key, published.Code, published.Body.String())
 	}
@@ -137,7 +139,7 @@ func TestV2RoleHoldersPublicationOfTheStoredSetWritesNothing(t *testing.T) {
 	issue := tour.issue(t)
 	stored := tour.publishRoleHolders(t, issue, tourHolders)
 
-	republished := tour.request(t, route, roleHolderPublication(issue, reversedTour(tourHolders)), "")
+	republished := tour.request(t, route, roleHolderPublication(t, tour, issue, reversedTour(tourHolders)), "")
 	again := tour.answersWhileTheIssueLockIsHeld(t, issue.Key, republished)
 	if again.Code != http.StatusOK {
 		t.Fatalf("the stored set again, in another order: %d %s, want 200 with the set", again.Code, again.Body.String())
@@ -174,7 +176,7 @@ func TestV2RoleHoldersPublicationOfAStoredSetWithPlanRolesWritesNothing(t *testi
 	}
 	stored := tour.publishRoleHolders(t, issue, holders)
 
-	republished := tour.request(t, route, roleHolderPublication(issue, reversedTour(holders)), "")
+	republished := tour.request(t, route, roleHolderPublication(t, tour, issue, reversedTour(holders)), "")
 	again := tour.answersWhileTheIssueLockIsHeld(t, issue.Key, republished)
 	if again.Code != http.StatusOK {
 		t.Fatalf("the stored set again, in another order: %d %s, want 200 with the set", again.Code, again.Body.String())
@@ -187,7 +189,7 @@ func TestV2RoleHoldersPublicationOfAStoredSetWithPlanRolesWritesNothing(t *testi
 func (tour *routeTour) publishRoleHolderSessionSet(t *testing.T, issue tourIssue, holders []issueRoleHolderSetEntry) issueRoleHolderSet {
 	t.Helper()
 	published := tour.send(t, tour.stepRoute(t, tourStep{Method: http.MethodPut, Pattern: "/issues/{key}/role-holder-session-set"}),
-		roleHolderPublication(issue, holders), "")
+		roleHolderPublication(t, tour, issue, holders), "")
 	if published.Code != http.StatusOK {
 		t.Fatalf("publish the by-session set of %s: %d %s", issue.Key, published.Code, published.Body.String())
 	}
@@ -211,7 +213,7 @@ func TestV2RoleHolderSessionSetPublicationOfTheStoredSetWritesNothing(t *testing
 		t.Fatalf("the fold names %+v, want implementer and the tester's works-step session ses-tour-tester-a", fold.Holders)
 	}
 
-	republished := tour.request(t, route, roleHolderPublication(issue, reversedTour(holders)), "")
+	republished := tour.request(t, route, roleHolderPublication(t, tour, issue, reversedTour(holders)), "")
 	again := tour.answersWhileTheIssueLockIsHeld(t, issue.Key, republished)
 	if again.Code != http.StatusOK {
 		t.Fatalf("the stored by-session set again, in another order: %d %s, want 200 with the set", again.Code, again.Body.String())

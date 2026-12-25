@@ -360,7 +360,8 @@ func (tour *routeTour) decision(t *testing.T, issue tourIssue) (block, sum strin
 func (tour *routeTour) result(t *testing.T, issue tourIssue) string {
 	t.Helper()
 	tour.issueDocument(t, issue.Key, "verification.md", tourChecks)
-	recorded := recordResult(t, tour.handler, issue.Key, resultBody("k1", "pass", headCommit, nil))
+	handler := &daemonStepHandler{Handler: tour.handler, broker: tour.brokerTokens, caller: newBrokerCaller(t)}
+	recorded := recordResult(t, handler, issue.Key, resultBody("k1", "pass", headCommit, nil))
 	if recorded.Code != http.StatusCreated {
 		t.Fatalf("record a result on %s: %d %s", issue.Key, recorded.Code, recorded.Body.String())
 	}

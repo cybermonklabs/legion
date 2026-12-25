@@ -37,6 +37,11 @@ func newReasoningRig(t *testing.T) reasoningRig {
 func newReasoningRigOn(t *testing.T, options testServerOptions) reasoningRig {
 	t.Helper()
 	handler, database, deps := newTestServer(t, options)
+	return seedReasoningRig(t, handler, database, deps)
+}
+
+func seedReasoningRig(t *testing.T, handler http.Handler, database *store.Store, deps Deps) reasoningRig {
+	t.Helper()
 	issue := createInteractionIssue(t, handler, "RSN", "Reasoned work",
 		"An opening paragraph.\n\n:::requirement{#r1}\nEvery write is idempotent.\n:::\n")
 	rig := reasoningRig{t: t, handler: handler, database: database, deps: deps, issue: issue.Key}

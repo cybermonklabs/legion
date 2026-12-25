@@ -20,6 +20,8 @@ func init() { addTourSteps("steps", stepsTourSteps) }
 
 func stepsTourSteps() []tourStep {
 	issueMissing := tourMissing{Param: "key", Value: "NOPE-404", Code: apicode.IssueNotFound}
+	daemonWriteIssueMissing := issueMissing
+	daemonWriteIssueMissing.As = new(tourPerson("alice"))
 	return []tourStep{
 		{
 			Method: http.MethodGet, Pattern: "/issues/{key}/step-tasks", Status: http.StatusOK,
@@ -45,9 +47,9 @@ func stepsTourSteps() []tourStep {
 				issue := tour.issue(t)
 				run := uuid.NewString()
 				tour.writeStep(t, issue, run, tourStepStart())
-				return stepWriteOf(issue, run, tourStepEnd())
+				return tour.provenStepWriteOf(t, issue, run, tourStepEnd())
 			},
-			Missing: []tourMissing{issueMissing, {Param: "id", Value: uuid.NewString(), Code: apicode.StepNotFound}},
+			Missing: []tourMissing{daemonWriteIssueMissing, {Param: "id", Value: uuid.NewString(), Code: apicode.StepNotFound}},
 		},
 		{
 			Method: http.MethodPut, Pattern: "/issues/{key}/steps/{id}/rating", Status: http.StatusOK,
@@ -65,9 +67,9 @@ func stepsTourSteps() []tourStep {
 				issue := tour.issue(t)
 				run := uuid.NewString()
 				tour.writeStep(t, issue, run, tourStepStart())
-				return stepWriteOf(issue, run, tourExperiment())
+				return tour.provenStepWriteOf(t, issue, run, tourExperiment())
 			},
-			Missing: []tourMissing{issueMissing, {Param: "id", Value: uuid.NewString(), Code: apicode.StepNotFound}},
+			Missing: []tourMissing{daemonWriteIssueMissing, {Param: "id", Value: uuid.NewString(), Code: apicode.StepNotFound}},
 		},
 		{
 			Method: http.MethodPut, Pattern: "/issues/{key}/steps/{id}/commit-set", Status: http.StatusOK,
@@ -75,16 +77,16 @@ func stepsTourSteps() []tourStep {
 				issue := tour.issue(t)
 				run := uuid.NewString()
 				tour.writeStep(t, issue, run, tourStepStart())
-				return stepWriteOf(issue, run, tourCommits())
+				return tour.provenStepWriteOf(t, issue, run, tourCommits())
 			},
-			Missing: []tourMissing{issueMissing, {Param: "id", Value: uuid.NewString(), Code: apicode.StepNotFound}},
+			Missing: []tourMissing{daemonWriteIssueMissing, {Param: "id", Value: uuid.NewString(), Code: apicode.StepNotFound}},
 		},
 		{
 			Method: http.MethodPut, Pattern: "/issues/{key}/plans/{id}", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
-				return stepWriteOf(tour.issue(t), uuid.NewString(), tourDefaultPlan())
+				return tour.provenStepWriteOf(t, tour.issue(t), uuid.NewString(), tourDefaultPlan())
 			},
-			Missing: []tourMissing{issueMissing},
+			Missing: []tourMissing{daemonWriteIssueMissing},
 		},
 		{
 			Method: http.MethodGet, Pattern: "/projects/{key}/plans", Status: http.StatusOK,
@@ -99,25 +101,25 @@ func stepsTourSteps() []tourStep {
 		{
 			Method: http.MethodPut, Pattern: "/issues/{key}/attestations/{generation}/{task}/{attester}/{place}", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
-				return attestationWriteOf(tour.issue(t))
+				return tour.attestationWriteOf(t, tour.issue(t))
 			},
-			Missing: []tourMissing{issueMissing},
+			Missing: []tourMissing{daemonWriteIssueMissing},
 		},
 		{
 			Method: http.MethodPut, Pattern: "/issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
-				request := attestationWriteOf(tour.issue(t))
+				request := tour.attestationWriteOf(t, tour.issue(t))
 				request.Path["owner"], request.Path["repo"], request.Path["number"] = "acme", "widgets", "12"
 				return request
 			},
-			Missing: []tourMissing{issueMissing},
+			Missing: []tourMissing{daemonWriteIssueMissing},
 		},
 		{
 			Method: http.MethodGet, Pattern: "/issues/{key}/attestations", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				issue := tour.issue(t)
 				route := tour.stepRoute(t, tourStep{Method: http.MethodPut, Pattern: "/issues/{key}/attestations/{generation}/{task}/{attester}/{place}"})
-				if written := tour.send(t, route, attestationWriteOf(issue), ""); written.Code != http.StatusOK {
+				if written := tour.send(t, route, tour.attestationWriteOf(t, issue), ""); written.Code != http.StatusOK {
 					t.Fatalf("write an attestation of %s: %d %s", issue.Key, written.Code, written.Body.String())
 				}
 				return tourRequest{Path: map[string]string{"key": issue.Key}, As: tourPerson("alice")}
@@ -127,14 +129,15 @@ func stepsTourSteps() []tourStep {
 	}
 }
 
-func attestationWriteOf(issue tourIssue) tourRequest {
+func (tour *routeTour) attestationWriteOf(t *testing.T, issue tourIssue) tourRequest {
+	t.Helper()
 	return tourRequest{
 		Path: map[string]string{"key": issue.Key, "generation": "1", "task": "default", "attester": "default", "place": "3"},
 		Body: map[string]any{
 			"actor": map[string]any{"kind": "session", "id": legionDaemonSessionOf(issue.Key)},
 			"step":  uuid.NewString(), "entry": 1, "attempt": 0, "source_head": headX, "read_head": headX, "verdict": "pass",
 		},
-		As: tourBearer("agent-token"),
+		As: tour.provenDaemon(t, issue),
 	}
 }
 
@@ -208,10 +211,25 @@ func stepWriteOf(issue tourIssue, run string, body map[string]any) tourRequest {
 	}
 }
 
+func (tour *routeTour) provenStepWriteOf(t *testing.T, issue tourIssue, run string, body map[string]any) tourRequest {
+	t.Helper()
+	request := stepWriteOf(issue, run, body)
+	request.As = tour.provenDaemon(t, issue)
+	return request
+}
+
+func (tour *routeTour) provenDaemon(t *testing.T, issue tourIssue) tourCaller {
+	t.Helper()
+	caller := newBrokerCaller(t)
+	token := "tour-daemon-" + uuid.NewString()
+	tour.brokerSays(token, liveDaemonTokenOf(caller.jkt, tour.projectOf(t, issue)))
+	return tourCaller{Token: token, Broker: caller}
+}
+
 func (tour *routeTour) writeStep(t *testing.T, issue tourIssue, run string, body map[string]any) model.StepRecord {
 	t.Helper()
 	written := tour.send(t, tour.stepRoute(t, tourStep{Method: http.MethodPut, Pattern: "/issues/{key}/steps/{id}"}),
-		stepWriteOf(issue, run, body), "")
+		tour.provenStepWriteOf(t, issue, run, body), "")
 	if written.Code != http.StatusOK {
 		t.Fatalf("write step %s of %s: %d %s", run, issue.Key, written.Code, written.Body.String())
 	}
@@ -221,7 +239,7 @@ func (tour *routeTour) writeStep(t *testing.T, issue tourIssue, run string, body
 func (tour *routeTour) writePlan(t *testing.T, issue tourIssue, plan string, body map[string]any) model.PlanRecord {
 	t.Helper()
 	written := tour.send(t, tour.stepRoute(t, tourStep{Method: http.MethodPut, Pattern: "/issues/{key}/plans/{id}"}),
-		stepWriteOf(issue, plan, body), "")
+		tour.provenStepWriteOf(t, issue, plan, body), "")
 	if written.Code != http.StatusOK {
 		t.Fatalf("write plan %s of %s: %d %s", plan, issue.Key, written.Code, written.Body.String())
 	}
@@ -281,7 +299,7 @@ func TestV2StepWriteOfWhatTheRecordHoldsWritesNothing(t *testing.T) {
 	run := uuid.NewString()
 	started := tour.writeStep(t, issue, run, tourStepStart())
 
-	again := tour.request(t, route, stepWriteOf(issue, run, tourStepStart()), "")
+	again := tour.request(t, route, tour.provenStepWriteOf(t, issue, run, tourStepStart()), "")
 	response := tour.answeredWhileTheRowIsHeld(t, workflowstore.KindStep, run, again, "the start again")
 	if response.Code != http.StatusOK {
 		t.Fatalf("the start again: %d %s, want 200 with the record", response.Code, response.Body.String())
@@ -296,7 +314,7 @@ func TestV2StepWriteOfWhatTheRecordHoldsWritesNothing(t *testing.T) {
 		t.Fatalf("the end answered %+v, want the started record ended passed", ended)
 	}
 
-	broken := tour.send(t, route, stepWriteOf(issue, run, withFields(tourStepEnd(), map[string]any{
+	broken := tour.send(t, route, tour.provenStepWriteOf(t, issue, run, withFields(tourStepEnd(), map[string]any{
 		"answers": []map[string]any{modelCalls(modelA, 0)},
 	})), "")
 	if code, text := refusalOf(t, broken); broken.Code != apicode.StepInput.Status() || code != apicode.StepInput.Name() {
@@ -357,7 +375,11 @@ func TestV2PlanAndRatingWritesOfWhatTheyHoldWriteNothing(t *testing.T) {
 			}},
 	} {
 		t.Run(again.name, func(t *testing.T) {
-			sending := tour.request(t, again.route, stepWriteOf(issue, again.id, again.body), "")
+			request := stepWriteOf(issue, again.id, again.body)
+			if again.kind == workflowstore.KindPlan {
+				request.As = tour.provenDaemon(t, issue)
+			}
+			sending := tour.request(t, again.route, request, "")
 			response := tour.answeredWhileTheRowIsHeld(t, again.kind, again.id, sending, again.name)
 			if response.Code != http.StatusOK || !again.stands(t, response) {
 				t.Fatalf("%s: %d %s, want 200 with the record as it stands", again.name, response.Code, response.Body.String())

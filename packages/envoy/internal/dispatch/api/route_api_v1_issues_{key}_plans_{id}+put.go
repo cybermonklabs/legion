@@ -19,8 +19,10 @@ var _ = declareRoute(routeDecl{
 		"A newer version replaces the plan; a write of the same version can fill missing attesters and block identities without overwriting held values. " +
 		"A default plan counts as version 0. The first write sets the generation. An unchanged write appends nothing. " +
 		"The actor must be session legion-daemon:<PROJECT> of the issue's project, or a broker-proven session legion-daemon:<P> " +
-		"of another project with legion-status. A credential with no proven session and no person may name the issue project's daemon. " +
-		"A person or a broker session without legion-status cannot write (403 STEP_WRITER). " +
+		"of another project with legion-status. An authorized Legion daemon must use a broker token with legion-status that proves its session. " +
+		"A daemon from another project must use a token that also names its own project. " +
+		"Dispatch refuses unauthorized writers and credentials without the required session proof with 403 STEP_WRITER, even when the plan is unchanged. " +
+		"The project setting proven_sessions does not change this requirement. " +
 		planEventText + " Returns the stored plan with 200. " +
 		"Invalid fields, unknown needs or attesters, duplicate attesters and attester places below 1 return 400 PLAN_INPUT. " +
 		"A plan id already used on another issue returns 409 PLAN_OTHER_ISSUE. An unknown issue returns 404 ISSUE_NOT_FOUND.",

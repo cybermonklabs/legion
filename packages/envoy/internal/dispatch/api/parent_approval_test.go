@@ -459,7 +459,7 @@ func TestParentApprovalRequiresAProvenPublicationOfTheOwner(t *testing.T) {
 	t.Parallel()
 	f := newParentApprovalFixture(t)
 	if listedProvenSessions(t, f.rig.handler, brokerTestProject) {
-		t.Fatal("the fixture project must allow the shared credential to publish role holders")
+		t.Fatal("the fixture project must leave proven sessions off")
 	}
 	child := f.child(t, f.parentRequirementRef())
 	verification := f.verification(t, child.Key, f.check("new-check", "The read gives the entry's title."))
@@ -469,10 +469,14 @@ func TestParentApprovalRequiresAProvenPublicationOfTheOwner(t *testing.T) {
 		"holders": holders,
 		"actor":   daemonSessionOf(brokerTestProject),
 	})
-	requireTaken(t, "republish the same parent architect using the shared credential", republished, http.StatusOK)
+	requireTaken(t, "republish the same parent architect using the shared credential", republished, http.StatusForbidden)
+	if code, _ := refusalOf(t, republished); code != "ROLE_HOLDER_NOT_PROVEN" {
+		t.Fatalf("the shared credential's publication returned %q, want ROLE_HOLDER_NOT_PROVEN", code)
+	}
+	markRoleHolderUnproven(t, f.rig.database, f.parent.Key, brokerTestSession)
 	stored := readRoleHolderSessionSet(t, f.rig.handler, f.parent.Key).Holders
 	if len(stored) != 1 || stored[0].Role != "architect" || stored[0].Session != brokerTestSession || stored[0].Claim != holders[0].Claim || !stored[0].WorksStep {
-		t.Fatalf("shared publication changed the architect binding: %+v", stored)
+		t.Fatalf("the refused publication changed the architect binding: %+v", stored)
 	}
 
 	input := map[string]any{

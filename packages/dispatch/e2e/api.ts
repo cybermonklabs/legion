@@ -1,3 +1,4 @@
+import { type DpopKey, newDpopKey } from "@legion/cipher-client/dpop";
 import {
   AGENT_STREAM_LIMITS,
   AGENT_STREAM_PROTOCOL,
@@ -22,6 +23,9 @@ import {
   routeUrl,
 } from "../web/src/api/paths";
 import type { Actor, GatedStep } from "../web/src/api/types";
+import { issueProject } from "../web/src/lib/issue-key";
+import { fakeBrokerToken, jwkThumbprint } from "./fake-broker-token";
+import { usesFakeBroker } from "./harness-broker";
 import { harnessPorts } from "./harness-ports";
 import { type DispatchProcess, pinnedTo } from "./harness-processes";
 import { harnessSignIn } from "./harness-signin";
@@ -46,7 +50,7 @@ const seedActor: Actor = { kind: "session", id: "e2e-seed" };
 
 interface ApiOptions {
   actor?: Actor;
-  as?: "agent" | "user";
+  as?: "agent" | "daemon" | "user";
   baseUrl?: string;
   idempotencyKey?: string;
   login?: string;
@@ -185,6 +189,50 @@ export async function userHeaders(
   return { Cookie: `${cookie.name}=${cookie.value}`, Origin: dashboardOrigin };
 }
 
+interface FakeDaemonCredential {
+  key: DpopKey;
+  token: string;
+}
+
+async function fakeDaemonCredential(project: string): Promise<FakeDaemonCredential> {
+  const key = await newDpopKey();
+  const token = fakeBrokerToken({
+    active: true,
+    client_id: "dispatch-token-exchange",
+    exp: Math.floor(Date.now() / 1000) + 3600,
+    jkt: await jwkThumbprint(key.publicJwk),
+    person: "alice",
+    project_scope: "named",
+    projects: [project],
+    scope: "legion-status",
+    session: `legion-daemon:${project}`,
+  });
+  return { key, token };
+}
+
+const daemonCredentials = new Map<string, Promise<FakeDaemonCredential>>();
+
+async function daemonHeaders(actor: Actor | undefined, method: string, url: URL) {
+  const prefix = "legion-daemon:";
+  if (!usesFakeBroker || url.origin !== dashboardOrigin) {
+    throw new Error("Daemon seed writes require the local Dispatch harness and its fake broker");
+  }
+  if (actor?.kind !== "session" || !actor.id.startsWith(prefix)) {
+    throw new Error("Daemon seed writes require a Legion daemon session");
+  }
+  const project = actor.id.slice(prefix.length);
+  let credential = daemonCredentials.get(project);
+  if (!credential) {
+    credential = fakeDaemonCredential(project);
+    daemonCredentials.set(project, credential);
+  }
+  const { key, token } = await credential;
+  return {
+    Authorization: `DPoP ${token}`,
+    DPoP: await key.proof({ accessToken: token, method, url: url.toString() }),
+  };
+}
+
 export class ApiError extends Error {
   constructor(
     readonly status: number,
@@ -202,16 +250,19 @@ async function request<T>(
   options: ApiOptions = {}
 ): Promise<T> {
   const as = options.as ?? "user";
+  const url = new URL(path, options.baseUrl ?? baseUrl);
   const headers: Record<string, string> = { "Content-Type": "application/json" };
   const payload =
     body === undefined
       ? undefined
-      : as === "agent"
+      : as !== "user"
         ? { ...body, actor: options.actor ?? seedActor }
         : body;
 
   if (as === "agent") {
     headers.Authorization = `Bearer ${options.token ?? e2eAgentToken}`;
+  } else if (as === "daemon") {
+    Object.assign(headers, await daemonHeaders(options.actor, method, url));
   } else {
     Object.assign(headers, await userHeaders(options.login, options.process));
   }
@@ -221,10 +272,11 @@ async function request<T>(
   if (options.process !== undefined) Object.assign(headers, pinnedTo(options.process));
   if (options.headers !== undefined) Object.assign(headers, options.headers);
 
-  const response = await fetch(new URL(path, options.baseUrl ?? baseUrl), {
+  const response = await fetch(url, {
     body: payload === undefined ? undefined : JSON.stringify(payload),
     headers,
     method,
+    redirect: as === "daemon" ? "manual" : "follow",
   });
 
   if (!response.ok) {
@@ -1145,7 +1197,7 @@ export function createHandoff(
 }
 
 function legionDaemonOf(issue: string): Actor {
-  return { id: `legion-daemon:${issue.slice(0, issue.indexOf("-"))}`, kind: "session" };
+  return { id: `legion-daemon:${issueProject(issue)}`, kind: "session" };
 }
 
 export function putStep(
@@ -1156,7 +1208,31 @@ export function putStep(
   return put(
     "/api/v1/issues/{key}/steps/{id}",
     { body: input, params: { id, key: issue } },
-    { actor: legionDaemonOf(issue), as: "agent" }
+    { actor: legionDaemonOf(issue), as: "daemon" }
+  );
+}
+
+export function putStepExperiment(
+  issue: string,
+  id: string,
+  drawn: Pick<Body<"/api/v1/issues/{key}/steps/{id}/experiment", "put">, "experiment" | "variant">
+) {
+  return put(
+    "/api/v1/issues/{key}/steps/{id}/experiment",
+    { body: drawn, params: { id, key: issue } },
+    { actor: legionDaemonOf(issue), as: "daemon" }
+  );
+}
+
+export function putIssuePlanRecord(
+  key: string,
+  id: string,
+  input: Body<"/api/v1/issues/{key}/plans/{id}", "put">
+) {
+  return put(
+    "/api/v1/issues/{key}/plans/{id}",
+    { body: input, params: { id, key } },
+    { actor: legionDaemonOf(key), as: "daemon" }
   );
 }
 
@@ -1167,7 +1243,7 @@ export function putIssueRoleHolders(
   return put(
     "/api/v1/issues/{key}/role-holders",
     { body: { holders }, params: { key } },
-    { actor: legionDaemonOf(key), as: "agent" }
+    { actor: legionDaemonOf(key), as: "daemon" }
   );
 }
 

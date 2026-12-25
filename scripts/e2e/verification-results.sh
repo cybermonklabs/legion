@@ -40,9 +40,11 @@ github_port=${VERIFICATION_RESULTS_E2E_GITHUB_PORT:-}
 mapfile -t inherited < <(compgen -e)
 for name in "${inherited[@]}"; do
   case "$name" in
-    DISPATCH_* | ENVOY_* | NATS_* | FAKE_* | PGHOSTADDR | PGSERVICE | PGSERVICEFILE) unset "$name" ;;
+    DISPATCH_* | ENVOY_* | NATS_* | FAKE_* | AGENT_SECRETS_* | PGHOSTADDR | PGSERVICE | PGSERVICEFILE) unset "$name" ;;
   esac
 done
+# shellcheck source-path=SCRIPTDIR source=lib/dispatch-broker.sh
+. "$root/scripts/e2e/lib/dispatch-broker.sh"
 
 work=''
 nats_pid=''
@@ -58,6 +60,7 @@ cleanup() {
   stop_pid "$fake_github_pid"
   stop_pid "$fake_envoy_pid"
   stop_pid "$nats_pid"
+  stop_pid "$dispatch_broker_pid"
   if [ -n "$work" ]; then
     if run_passed "$rc"; then
       rm -rf "$work"
@@ -119,6 +122,10 @@ begin reset-database
 empty_public_schema "$database_url" || fail "could not empty the database's public schema"
 pass
 
+begin broker
+dispatch_broker_start
+pass
+
 begin nats
 start_process nats "$work/bin/natsd" -envoy-stream -p -1 -store_dir "$work/nats-store"
 await_start nats "$nats_pid" 60 "natsd to provision ENVOY_NOTIFICATIONS" \
@@ -164,6 +171,7 @@ verification_settings=(
   XDG_DATA_HOME=/nonexistent
   DATABASE_URL="$database_url"
   DISPATCH_AGENT_TOKEN="$agent_token"
+  "${dispatch_broker_dispatch_env[@]}"
   DISPATCH_APP_CLIENT_ID=Iv1.e2efake
   DISPATCH_APP_PEM_B64="$app_pem"
   DISPATCH_DEV_SIGNIN=1
@@ -199,7 +207,8 @@ VERIFICATION_RESULTS_E2E_AGENT_TOKEN=$agent_token \
   VERIFICATION_RESULTS_E2E_CASES=$cases \
   VERIFICATION_RESULTS_E2E_DATABASE_URL=$database_url \
   VERIFICATION_RESULTS_E2E_DISPATCH_CLI=$dispatch_cli \
-  bun "$root/scripts/e2e/verification-results.ts" "$dispatch_url" "$nats_url" "$github_url" ||
+  env "${dispatch_broker_daemon_env[@]}" \
+    bun "$root/scripts/e2e/verification-results.ts" "$dispatch_url" "$nats_url" "$github_url" ||
   status=$?
 kill -0 "$dispatch_pid" 2>/dev/null || fail "envoy-dispatch exited during the run; see $work/logs/dispatch.log"
 case "$status" in

@@ -1,17 +1,11 @@
-import type {
-  ArtifactWithTrees,
-  PlanRecordInput,
-  PlanTaskInput,
-  StepExperimentInput,
-} from "@legion/contracts";
+import type { ArtifactWithTrees, PlanTaskInput } from "@legion/contracts";
 import { expect, type Locator, type Page, type Request, type Response } from "@playwright/test";
 
 import { routeUrl } from "../web/src/api/paths";
 import type { GraphReferences, HandoffBodies } from "../web/src/api/types";
 import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 import { PAGE_SIZE, showMoreName } from "../web/src/features/issue-page/show-more-fixture";
-import { issueProject } from "../web/src/lib/issue-key";
-import { baseUrl, e2eAgentToken, getIssue } from "./api";
+import { baseUrl, e2eAgentToken, getIssue, putIssuePlanRecord } from "./api";
 import { gotoIssue, issuePage, marginShell, openDetails } from "./issue-page";
 import { expectOpeningLanded, focusRow, nodeRow, unfoldEveryBranch } from "./issue-page-g";
 import { focusedNodeId, openEveryDeeperBranch } from "./issue-page-i";
@@ -510,54 +504,14 @@ export function daemonOf(project: string) {
   };
 }
 
-async function putAsDaemon(
-  route: string,
-  params: { readonly id: string; readonly key: string },
-  input: object,
-  what: string
-): Promise<void> {
-  const response = await fetch(new URL(routeUrl(route, params), baseUrl), {
-    body: JSON.stringify(input),
-    headers: { Authorization: `Bearer ${e2eAgentToken}`, "Content-Type": "application/json" },
-    method: "PUT",
-  });
-  if (!response.ok) {
-    throw new Error(`${what} failed: ${response.status} ${await response.text()}`);
-  }
-}
-
-export async function putStepExperiment(
-  key: string,
-  id: string,
-  drawn: Pick<StepExperimentInput, "experiment" | "variant">
-): Promise<void> {
-  const input: StepExperimentInput = {
-    actor: daemonOf(issueProject(key)).actor,
-    ...drawn,
-  };
-  await putAsDaemon(
-    "/api/v1/issues/{key}/steps/{id}/experiment",
-    { id, key },
-    input,
-    `write the experiment of run ${id} of ${key}`
-  );
-}
-
 export async function putPlan(key: string, tasks: PlanTaskInput[]): Promise<void> {
-  const input: PlanRecordInput = {
-    actor: daemonOf(issueProject(key)).actor,
+  await putIssuePlanRecord(key, crypto.randomUUID(), {
     artifact_id: crypto.randomUUID(),
     generation: 1,
     source: "owner",
     tasks,
     version: 1,
-  };
-  await putAsDaemon(
-    "/api/v1/issues/{key}/plans/{id}",
-    { id: crypto.randomUUID(), key },
-    input,
-    `write the plan of ${key}`
-  );
+  });
 }
 
 export async function referencesTo(reference: string): Promise<GraphReferences> {

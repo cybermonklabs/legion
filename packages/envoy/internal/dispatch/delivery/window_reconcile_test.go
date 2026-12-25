@@ -104,6 +104,8 @@ type windowTestGitHub struct {
 	beforeQuery          func()
 	beforeQueue          func()
 	beforeList           func()
+	omitListPaging       bool
+	omitListNodes        bool
 	beforeQueueOf        func(ctx context.Context, repo string)
 	beforeDirect         func()
 	beforeDirectContext  func(context.Context)
@@ -341,8 +343,19 @@ func windowTestReconcile(t *testing.T, ci cievents.Reader, rateLedger bool, repo
 				nodes[0] = refused
 				errs = append(errs, state.refusal("repository", "pullRequests", "nodes", 0, "approvalCheck"))
 			}
-			data["repository"] = map[string]any{"nameWithOwner": state.nameWithOwner(body.Variables),
-				"pullRequests": map[string]any{"pageInfo": map[string]any{"hasNextPage": end < len(state.pulls), "endCursor": strconv.Itoa(end)}, "nodes": nodes}}
+			paging := map[string]any{"hasNextPage": end < len(state.pulls), "endCursor": strconv.Itoa(end)}
+			if state.omitListPaging {
+				delete(paging, "hasNextPage")
+			}
+			pulls := map[string]any{"pageInfo": paging, "nodes": nodes}
+			if state.omitListNodes {
+				delete(pulls, "nodes")
+			}
+			repository := map[string]any{"nameWithOwner": state.nameWithOwner(body.Variables), "pullRequests": pulls}
+			if strings.Contains(body.Query, "defaultBranchRef{target{oid}}") {
+				repository["defaultBranchRef"] = map[string]any{"target": map[string]any{"oid": strings.Repeat("b", 40)}}
+			}
+			data["repository"] = repository
 		case state.directRefused || state.refuseDirectReads > 0 && strings.Contains(body.Query, "latestOpinionatedReviews("):
 			if !state.directRefused {
 				state.refuseDirectReads--

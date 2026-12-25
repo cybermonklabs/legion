@@ -45,7 +45,7 @@ func (g *pastResultsGitHub) serve(mux *http.ServeMux) http.HandlerFunc {
 	}
 }
 
-func newPastResultsRig(t *testing.T) (http.Handler, *pastResultsGitHub, *server) {
+func newPastResultsRig(t *testing.T) (*daemonStepHandler, *pastResultsGitHub, *server) {
 	t.Helper()
 	pemText := fixtureAppPEM(t)
 	github := &pastResultsGitHub{t: t}
@@ -80,7 +80,7 @@ func newPastResultsRig(t *testing.T) (http.Handler, *pastResultsGitHub, *server)
 		fmt.Fprint(w, `{"status":"behind"}`)
 	})
 	github.record = newCIRecordRig(t)
-	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{
+	handler, _, _, served := newStepTestServer(t, testServerOptions{
 		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText},
 		githubAPIBase: githubtest.Server(t, githubtest.Spec{Handle: github.serve(mux)}),
 		ciRecord:      github.record,
@@ -349,7 +349,7 @@ func TestAVersionFirstIndexedAfterTheCutGivesNoCheckDigestAtTheCut(t *testing.T)
 	options := resultsGitHubOptions(t, map[string]bool{"acme/widgets": true}, nil, "main",
 		func(string, string) (int, string) { return http.StatusOK, "diverged" })
 	options.deferBlockIndexBlocks = indexedAfterTheCutBlockBound
-	handler, database, _, served := newRegisteredTestServer(t, options)
+	handler, database, _, served := newStepTestServer(t, options)
 	issue := issueInRepository(t, handler, "RLTX", "acme/widgets", "Indexed after the cut")
 	owner := "/api/v1/issues/" + issue.Key
 	document := uploadDocument(t, handler, owner, "verification.md", pastResultsChecks).Artifact.ID
@@ -398,7 +398,7 @@ func TestPastTimeResultsUseVerificationApprovedAtTheCut(t *testing.T) {
 		v2Words = "The command exits successfully and prints a receipt."
 		added   = "The receipt identifies the command."
 	)
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+	handler, database, _, served := newStepTestServer(t, testServerOptions{})
 	issue := createInteractionIssue(t, handler, project, "Results at the approval cut", "A spec\n")
 	publishGatedSteps(t, handler, project, []string{model.GatedStepSpec})
 	owner := "/api/v1/issues/" + issue.Key

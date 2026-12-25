@@ -43,7 +43,7 @@ func notStarted(names ...string) []string {
 	return planned
 }
 
-func startRun(t *testing.T, handler http.Handler, project, issue, task, role string, place int, generation int, started time.Time) string {
+func startRun(t *testing.T, handler *daemonStepHandler, project, issue, task, role string, place int, generation int, started time.Time) string {
 	t.Helper()
 	id := uuid.NewString()
 	putStepOK(t, handler, issue, id, map[string]any{
@@ -56,7 +56,7 @@ func startRun(t *testing.T, handler http.Handler, project, issue, task, role str
 // If this test fails because it is brittle, delete it.
 func TestTheStepsOfAnIssueListThePlansTasks(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler := newStepTestHandler(t)
 	owner := createTestIssue(t, handler, "LEG", "A run of steps")
 	defaults := createAdvancingIssue(t, handler, map[string]any{"project": "LEG", "title": "Another run of steps"}, "alice").Key
 	none := createAdvancingIssue(t, handler, map[string]any{"project": "LEG", "title": "A third run of steps"}, "alice").Key
@@ -112,7 +112,7 @@ func TestTheStepsOfAnIssueListThePlansTasks(t *testing.T) {
 
 func TestAPlannedStepStandsWhereTheRunsOfItsOwnGenerationStand(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler := newStepTestHandler(t)
 	issue := createTestIssue(t, handler, "LEG", "A run of steps")
 	daemon := daemonSessionOf("LEG")
 	node := func(generation int, steps ...string) {
@@ -156,7 +156,7 @@ func TestAPlannedStepStandsWhereTheRunsOfItsOwnGenerationStand(t *testing.T) {
 
 func TestAPlannedStepReadsOnlyItsOwnRunsAfterAVersionChangesItsSteps(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler := newStepTestHandler(t)
 	daemon := daemonSessionOf("LEG")
 	planned := func(issue, stoppedRole string) []string {
 		t.Helper()
@@ -194,7 +194,7 @@ func TestAPlannedStepReadsOnlyItsOwnRunsAfterAVersionChangesItsSteps(t *testing.
 
 func TestAPlannedKeyedStepReadsTheRunsOfItsRole(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler := newStepTestHandler(t)
 	daemon := daemonSessionOf("LEG")
 	issue := createTestIssue(t, handler, "LEG", "A plan whose owner accepts the work")
 	putPlanRecordOK(t, handler, issue, uuid.NewString(), map[string]any{
@@ -217,7 +217,7 @@ func TestAPlannedKeyedStepReadsTheRunsOfItsRole(t *testing.T) {
 
 func TestAPlannedJoinIsEachOfItsStepsAtAPlaceOfItsOwn(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler := newStepTestHandler(t)
 	daemon := daemonSessionOf("LEG")
 	issue := createTestIssue(t, handler, "LEG", "A plan whose tester and reviewer run together")
 	putPlanRecordOK(t, handler, issue, uuid.NewString(), map[string]any{
@@ -242,7 +242,7 @@ func TestAPlannedJoinIsEachOfItsStepsAtAPlaceOfItsOwn(t *testing.T) {
 
 func TestAPlanWriteRecordsEachTasksNeeds(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler := newStepTestHandler(t)
 	issue := createTestIssue(t, handler, "LEG", "A run of steps")
 	daemon := daemonSessionOf("LEG")
 	id := uuid.NewString()

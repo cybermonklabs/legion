@@ -120,7 +120,7 @@ func (w *driveWorld) seedStoredTexts(t *testing.T) {
 		map[string]any{"body": `{"summary":"Shipped the **parser**.","proof":["` + "`go test ./...`" + ` passes.","The *second* proof."]}`},
 		http.StatusCreated)
 
-	if recorded := recordResult(t, w.rig.handler, issue, resultBody("k1", "pass", headCommit,
+	if recorded := recordResult(t, w.rig.daemon, issue, resultBody("k1", "pass", headCommit,
 		map[string]any{"observed": "The server **recorded** the result."})); recorded.Code != http.StatusCreated {
 		t.Errorf("seed a check result with an observed text: status=%d body=%s", recorded.Code, cutBody(recorded.Body.String()))
 	}

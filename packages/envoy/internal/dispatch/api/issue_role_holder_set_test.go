@@ -8,9 +8,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func publishRoleHolderSessionSet(t *testing.T, handler http.Handler, issueKey string, holders []issueRoleHolderSetEntry) issueRoleHolderSet {
+func publishRoleHolderSessionSet(t *testing.T, handler *daemonStepHandler, issueKey string, holders []issueRoleHolderSetEntry) issueRoleHolderSet {
 	t.Helper()
-	response := bearerRequest(t, handler, http.MethodPut, "/api/v2/issues/"+issueKey+"/role-holder-session-set",
+	response := daemonStepRequest(t, handler, "/api/v2/issues/"+issueKey+"/role-holder-session-set",
 		map[string]any{"holders": holders, "actor": daemonSessionOf("ACME")})
 	if response.Code != http.StatusOK {
 		t.Fatalf("publish %v on %s: status=%d body=%s", holders, issueKey, response.Code, response.Body.String())
@@ -36,7 +36,7 @@ func readRoleHolderSessionSet(t *testing.T, handler http.Handler, issueKey strin
 // its role (readIssueActorRole).
 func TestV2RoleHolderSessionSetCarriesClaimAndWorksStep(t *testing.T) {
 	t.Parallel()
-	handler, database, _ := newTestServer(t, testServerOptions{})
+	handler, database, _, _ := newStepTestServer(t, testServerOptions{})
 	issue := roleHolderIssue(t, handler)
 	set := []issueRoleHolderSetEntry{
 		{Role: "architect", Session: "ses-arch", Claim: claimTokenOf(issue, "architect"), WorksStep: true},
@@ -91,7 +91,7 @@ func TestV2RoleHolderSessionSetCarriesClaimAndWorksStep(t *testing.T) {
 // nothing — the claim checks the by-session route carries.
 func TestV2RoleHolderSessionSetRefusesABadClaim(t *testing.T) {
 	t.Parallel()
-	handler, _, _ := newTestServer(t, testServerOptions{})
+	handler := newStepTestHandler(t)
 	issue := roleHolderIssue(t, handler)
 	tester := claimTokenOf(issue, "tester")
 	refused := map[string][]issueRoleHolderSetEntry{
@@ -104,7 +104,7 @@ func TestV2RoleHolderSessionSetRefusesABadClaim(t *testing.T) {
 		"works_step with no claim":       {{Role: "tester", Session: "ses-a", WorksStep: true}},
 	}
 	for name, holders := range refused {
-		response := bearerRequest(t, handler, http.MethodPut, "/api/v2/issues/"+issue+"/role-holder-session-set",
+		response := daemonStepRequest(t, handler, "/api/v2/issues/"+issue+"/role-holder-session-set",
 			map[string]any{"holders": holders, "actor": daemonSessionOf("ACME")})
 		code, _ := refusalOf(t, response)
 		if response.Code != http.StatusBadRequest || code != "INVALID_ROLE_HOLDER" {
@@ -123,7 +123,7 @@ func TestV2RoleHolderSessionSetRefusesABadClaim(t *testing.T) {
 // still remove ses-a. A check that compares the fold alone leaves ses-a.
 func TestRoleHolderSetClearsASessionTheFoldHides(t *testing.T) {
 	t.Parallel()
-	handler, database, _ := newTestServer(t, testServerOptions{})
+	handler, database, _, _ := newStepTestServer(t, testServerOptions{})
 	issue := roleHolderIssue(t, handler)
 	publishRoleHolderSessionSet(t, handler, issue, []issueRoleHolderSetEntry{
 		{Role: "tester", Session: "ses-a"},
@@ -135,7 +135,7 @@ func TestRoleHolderSetClearsASessionTheFoldHides(t *testing.T) {
 		t.Fatalf("before the lossy publication the fold holds %+v, want ses-b", before.Holders)
 	}
 
-	response := bearerRequest(t, handler, http.MethodPut, "/api/v2/issues/"+issue+"/role-holder-set",
+	response := daemonStepRequest(t, handler, "/api/v2/issues/"+issue+"/role-holder-set",
 		map[string]any{"holders": []issueRoleHolder{{Role: "tester", Session: "ses-b"}}, "actor": daemonSessionOf("ACME")})
 	if response.Code != http.StatusOK {
 		t.Fatalf("role-holder-set of the fold: status=%d body=%s", response.Code, response.Body.String())
@@ -154,9 +154,9 @@ func TestRoleHolderSetClearsASessionTheFoldHides(t *testing.T) {
 // oneSessionPerRole off takes the doubled role.
 func TestRoleHolderSetRefusesADoubledRole(t *testing.T) {
 	t.Parallel()
-	handler, _, _ := newTestServer(t, testServerOptions{})
+	handler := newStepTestHandler(t)
 	issue := roleHolderIssue(t, handler)
-	response := bearerRequest(t, handler, http.MethodPut, "/api/v2/issues/"+issue+"/role-holder-set",
+	response := daemonStepRequest(t, handler, "/api/v2/issues/"+issue+"/role-holder-set",
 		map[string]any{"holders": []issueRoleHolder{
 			{Role: "tester", Session: "ses-a"}, {Role: "tester", Session: "ses-b"},
 		}, "actor": daemonSessionOf("ACME")})
@@ -177,7 +177,7 @@ func TestTheRoleHolderReadsUseTheTableBySession(t *testing.T) {
 	t.Parallel()
 	t.Run("GET", func(t *testing.T) {
 		t.Parallel()
-		handler, database, _ := newTestServer(t, testServerOptions{})
+		handler, database, _, _ := newStepTestServer(t, testServerOptions{})
 		issue := roleHolderIssue(t, handler)
 		published := publishRoleHolderSessionSet(t, handler, issue, []issueRoleHolderSetEntry{
 			{Role: "tester", Session: "ses-a", Claim: claimTokenOf(issue, "implementer")},
@@ -210,7 +210,7 @@ func TestTheRoleHolderReadsUseTheTableBySession(t *testing.T) {
 
 	t.Run("previous event fold", func(t *testing.T) {
 		t.Parallel()
-		handler, database, _ := newTestServer(t, testServerOptions{})
+		handler, database, _, _ := newStepTestServer(t, testServerOptions{})
 		issue := roleHolderIssue(t, handler)
 		before := publishRoleHolderSessionSet(t, handler, issue, []issueRoleHolderSetEntry{
 			{Role: "tester", Session: "ses-a", Claim: claimTokenOf(issue, "implementer"), WorksStep: true},
@@ -259,7 +259,7 @@ func TestTheRoleHolderReadsUseTheTableBySession(t *testing.T) {
 		} {
 			t.Run("a drifted copy is repaired through "+tc.name, func(t *testing.T) {
 				t.Parallel()
-				handler, database, _ := newTestServer(t, testServerOptions{})
+				handler, database, _, _ := newStepTestServer(t, testServerOptions{})
 				issue := roleHolderIssue(t, handler)
 				set := publishRoleHolderSessionSet(t, handler, issue, []issueRoleHolderSetEntry{
 					{Role: "architect", Session: "ses-o"},
@@ -273,7 +273,7 @@ func TestTheRoleHolderReadsUseTheTableBySession(t *testing.T) {
 				}}
 				beforeEvents := roleHolderEvents(t, handler, issue)
 
-				response := bearerRequest(t, handler, http.MethodPut, "/api/v2/issues/"+issue+"/"+tc.name,
+				response := daemonStepRequest(t, handler, "/api/v2/issues/"+issue+"/"+tc.name,
 					map[string]any{"holders": tc.body, "actor": daemonSessionOf("ACME")})
 				if response.Code != http.StatusOK {
 					t.Fatalf("republish the set the drifted copy no longer matches: status=%d body=%s", response.Code, response.Body.String())
@@ -307,7 +307,7 @@ func TestTheRoleHolderReadsUseTheTableBySession(t *testing.T) {
 
 		t.Run("a complete set writes nothing through role-holder-session-set", func(t *testing.T) {
 			t.Parallel()
-			handler, database, _ := newTestServer(t, testServerOptions{})
+			handler, database, _, _ := newStepTestServer(t, testServerOptions{})
 			issue := roleHolderIssue(t, handler)
 			stored := publishRoleHolderSessionSet(t, handler, issue, []issueRoleHolderSetEntry{
 				{Role: "architect", Session: "ses-k", Claim: claimTokenOf(issue, "architect"), WorksStep: true},
@@ -328,7 +328,7 @@ func TestTheRoleHolderReadsUseTheTableBySession(t *testing.T) {
 			`); err != nil {
 				t.Fatalf("install the private fixture's write refusal: %v", err)
 			}
-			response := bearerRequest(t, handler, http.MethodPut, "/api/v2/issues/"+issue+"/role-holder-session-set",
+			response := daemonStepRequest(t, handler, "/api/v2/issues/"+issue+"/role-holder-session-set",
 				map[string]any{"holders": []issueRoleHolderSetEntry{
 					{Role: "architect", Session: "ses-o"},
 					{Role: "architect", Session: "ses-k", Claim: claimTokenOf(issue, "architect"), WorksStep: true},
@@ -342,7 +342,7 @@ func TestTheRoleHolderReadsUseTheTableBySession(t *testing.T) {
 			}](t, response); !sameRoleHolderSetAnswer(answer.issueRoleHolderSet, stored) {
 				t.Errorf("the no-op answered %+v, want the complete authoritative set %+v", answer.issueRoleHolderSet, stored)
 			}
-			refused := bearerRequest(t, handler, http.MethodPut, "/api/v2/issues/"+issue+"/role-holder-session-set",
+			refused := daemonStepRequest(t, handler, "/api/v2/issues/"+issue+"/role-holder-session-set",
 				map[string]any{"holders": []issueRoleHolderSetEntry{{Role: "architect", Session: "ses-changed"}}, "actor": daemonSessionOf("ACME")})
 			if refused.Code != http.StatusInternalServerError {
 				t.Fatalf("the database did not refuse a changing publication: status=%d body=%s", refused.Code, refused.Body.String())
@@ -376,7 +376,7 @@ func TestRoleHolderV2ChecksRepairADriftedFold(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			handler, database, _ := newTestServer(t, testServerOptions{})
+			handler, database, _, _ := newStepTestServer(t, testServerOptions{})
 			issue := roleHolderIssue(t, handler)
 			publishRoleHolderSessionSet(t, handler, issue, []issueRoleHolderSetEntry{
 				{Role: "architect", Session: "ses-k", Claim: claimTokenOf(issue, "architect"), WorksStep: true},
@@ -397,7 +397,7 @@ func TestRoleHolderV2ChecksRepairADriftedFold(t *testing.T) {
 				t.Fatalf("the by-session set holds %+v after the drift, want ses-o alone", set.Holders)
 			}
 
-			response := bearerRequest(t, handler, http.MethodPut, "/api/v2/issues/"+issue+tc.route,
+			response := daemonStepRequest(t, handler, "/api/v2/issues/"+issue+tc.route,
 				map[string]any{"holders": tc.body, "actor": daemonSessionOf("ACME")})
 			if response.Code != http.StatusOK {
 				t.Fatalf("%s of ses-o: status=%d body=%s", tc.name, response.Code, response.Body.String())
@@ -416,7 +416,7 @@ func TestTheRoleHolderPublicationsStillWriteTheLegacyFold(t *testing.T) {
 
 	t.Run("v1 PUT", func(t *testing.T) {
 		t.Parallel()
-		handler, database, _ := newTestServer(t, testServerOptions{})
+		handler, database, _, _ := newStepTestServer(t, testServerOptions{})
 		issue := roleHolderIssue(t, handler)
 		published := publishRoleHolders(t, handler, issue, []issueRoleHolder{
 			{Role: "tester", Session: "ses-tester"},
@@ -436,7 +436,7 @@ func TestTheRoleHolderPublicationsStillWriteTheLegacyFold(t *testing.T) {
 
 	t.Run("v2 role-holder-session-set PUT", func(t *testing.T) {
 		t.Parallel()
-		handler, database, _ := newTestServer(t, testServerOptions{})
+		handler, database, _, _ := newStepTestServer(t, testServerOptions{})
 		issue := roleHolderIssue(t, handler)
 		published := publishRoleHolderSessionSet(t, handler, issue, []issueRoleHolderSetEntry{
 			{Role: "architect", Session: "ses-arch", Claim: claimTokenOf(issue, "architect"), WorksStep: true},

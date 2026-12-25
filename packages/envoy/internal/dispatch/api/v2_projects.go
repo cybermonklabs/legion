@@ -48,10 +48,9 @@ const architectureSourceText = "components how many components the project holds
 const projectDefaultRepositoryText = "the repository, owner/name, an issue of the project resolves to when neither " +
 	"the issue nor an issue above it names one"
 
-const projectProvenSessionsText = "true while the project's proven-sessions setting is on, under which a " +
-	"role-holder publication, the role a recorded result stores, and a parent's architect's filing of a child " +
-	"with no priority under a P0 issue without the p0 scope each count the writer's session only on a " +
-	"credential that proves it"
+const projectProvenSessionsText = "true when a result's stored role and the architect's exception for filing a child " +
+	"without priority or the p0 scope under a P0 parent require proof of the writer's session. " +
+	"Daemon role-holder publications require proof in either case"
 
 type projectListV2Query struct {
 	pageQuery

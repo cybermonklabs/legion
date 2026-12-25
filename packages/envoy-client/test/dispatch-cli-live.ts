@@ -55,7 +55,6 @@ export interface DispatchCliLive {
   docEditOps(issue: string, artifact: string, ops: readonly unknown[]): Promise<string>;
   read(issue: string, artifact: string): Promise<string>;
   runAs(session: string, command: string, args: readonly string[]): Promise<DispatchRun>;
-  holdRoles(issue: string, holders: Readonly<Record<string, string>>): Promise<void>;
 }
 
 export function dispatchCliLive(options: DispatchCliLiveOptions): DispatchCliLive {
@@ -149,16 +148,5 @@ export function dispatchCliLive(options: DispatchCliLiveOptions): DispatchCliLiv
   const read = (issue: string, artifact: string): Promise<string> =>
     cli("read", issue, ["--artifact", artifact]);
 
-  const holdRoles = async (
-    issue: string,
-    holders: Readonly<Record<string, string>>
-  ): Promise<void> => {
-    const project = issue.split("-", 1)[0];
-    await asMachine("PUT", `/api/v1/issues/${issue}/role-holders`, {
-      holders: Object.entries(holders).map(([role, holder]) => ({ role, session: holder })),
-      actor: { kind: "session", id: `legion-daemon:${project}` },
-    });
-  };
-
-  return { asPerson, asMachine, createIssue, upload, docEdit, docEditOps, read, runAs, holdRoles };
+  return { asPerson, asMachine, createIssue, upload, docEdit, docEditOps, read, runAs };
 }

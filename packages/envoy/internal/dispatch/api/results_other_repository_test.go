@@ -59,7 +59,7 @@ func (g *otherRepositoryGitHub) reads(repo, sha string) int {
 	return g.commitReads[otherRepositoryKey(repo, sha)]
 }
 
-func (g *otherRepositoryGitHub) serve(t *testing.T) (http.Handler, *store.Store) {
+func (g *otherRepositoryGitHub) serve(t *testing.T) (*daemonStepHandler, *store.Store) {
 	t.Helper()
 	pemText := fixtureAppPEM(t)
 	readable := map[string]bool{"acme/app": true, "acme/infra": true}
@@ -104,7 +104,7 @@ func (g *otherRepositoryGitHub) serve(t *testing.T) (http.Handler, *store.Store)
 	})
 	g.counter = githubtest.NewCounter(t, githubtest.Spec{Handle: mux.ServeHTTP})
 	g.record = newCIRecordRig(t)
-	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{
+	handler, database, _, _ := newStepTestServer(t, testServerOptions{
 		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText},
 		githubAPIBase: g.counter.URL(),
 		ciRecord:      g.record,
@@ -160,7 +160,7 @@ func otherRepositoryRead(t *testing.T, handler http.Handler, issue, blockID stri
 	return otherRepositoryCheck{}
 }
 
-func otherRepositoryRecord(t *testing.T, handler http.Handler, issue, commit string) (int, string) {
+func otherRepositoryRecord(t *testing.T, handler *daemonStepHandler, issue, commit string) (int, string) {
 	t.Helper()
 	response := recordResult(t, handler, issue, resultBody("k1", "pass", commit, nil))
 	return response.Code, response.Body.String()

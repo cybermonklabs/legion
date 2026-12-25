@@ -19,6 +19,7 @@ DATABASE_URL=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
 ```
 
 Runs on any Linux host with `go`, `bun`, `curl`, `psql`, `openssl` and `python3` (for [`lib/loopback-dsn.py`](./lib/loopback-dsn.md#libloopback-dsnpy) and [`lib/held-port.py`](./lib/held-port.md#libheld-portpy)) — no Docker.
+Run `bun install --frozen-lockfile` at the repository root before starting the harness.
 It proves the check states settler (`packages/envoy/internal/dispatch/api/check_states.go`) and a `test` handoff (`recordHandoff` in `api/handoffs.go`) on the wire:
 the real `envoy-dispatch` computes the state of each `before_merge` check of an issue at each head of its pull request, appends one `check.state_changed` event for each change of a state, in the transaction that stores the state in `check_states` with that event's seq (`event_seq`) and deletes the marks of `check_states_owed` it settled, and the run reads each event's envelope on the run's own NATS, where the Legion daemon reads it.
 A row of `check_states` or `check_state_sets` whose `event_seq` is 0, as a release that withholds the event stores it, is published by the settler's next pass, which finds the issue by that row with no mark.
@@ -41,21 +42,25 @@ Each item below names an input and its default, then what it means.
 
   the cases to run, a comma- or space-separated list; unset or empty, every case.
   The cases run in the order below whatever order the list gives, and a name that is no case stops the driver with exit 2 before its setup.
-  `scripts/red-at-base.sh` runs one case of an `e2e` line through it
+  To run a historical server control with this driver, pass its binary as `DISPATCH_BIN` and select the case here
 
-The script drops every inherited `DISPATCH_*`, `ENVOY_*`, `NATS_*` and `FAKE_*` variable (and `PGHOSTADDR`, `PGSERVICE` and `PGSERVICEFILE`) before it starts anything, so a Legion pane's real listener, Dispatch and NATS credentials reach none of it.
-It starts a NATS of its own (`internal/testnats/cmd/natsd`, JetStream on), the harness's fake Envoy listener (`packages/dispatch/e2e/fake-envoy.ts`), the harness's fake GitHub (`packages/dispatch/e2e/fake-github.ts`, which the server reads as `DISPATCH_GITHUB_API_BASE`), and the server with NATS on, dev sign-in, an insecure cookie, an agent token minted for the run and a throwaway RSA App key, in an environment holding nothing else.
+The script clears inherited Dispatch, Envoy, NATS, fixture and `AGENT_SECRETS_*` settings, along with `PGHOSTADDR`, `PGSERVICE` and `PGSERVICEFILE`.
+It starts its own NATS, fake Envoy, fake GitHub and [local secrets broker](./lib/dispatch-broker.md).
+Dispatch gets an explicit environment with dev sign-in, an insecure cookie, a test agent token, a throwaway RSA App key and the local broker settings.
 Every one of them serves on a port the kernel picks.
 NATS (`-p -1`) listens on a loopback address natsd claims for itself, never 127.0.0.1 on Linux, and logs that address and its port, which the script reads back and dials with [`lib/rig.sh`](./lib/rig.md#librigsh)'s `report_address`.
 Dispatch makes no stream and no listener makes a bucket it copies, so the run's own server is provisioned as a deployment's is: natsd makes `ENVOY_NOTIFICATIONS` (`-envoy-stream`), and `internal/testnats/cmd/fixturebuckets` makes the buckets a listener copies, among them the CI record's bucket the check states settler reads.
-The two fakes, whose `FAKE_ENVOY_PORT` and `FAKE_GITHUB_PORT` the sweep above drops, bind port 0 on 127.0.0.1 themselves and log the port they got, which the script reads back with `report_port`.
+The fake Envoy, GitHub and broker listeners bind port 0 on 127.0.0.1 and report the port they got.
 The server serves on a socket the script holds from the kernel's pick until the server serves on it, handed over as `DISPATCH_LISTEN_FD` (`start_held`).
 The App key is what makes the delivery intake run at all, and every GitHub call the server makes goes to the fake.
 No setting and no test hook touches the settler: it runs on the schedule a deployment runs, and a `test` handoff answers as a deployment's does, waiting for no state.
 
-The driver, `check-states-publish.ts`, acts as one session with the agent token (each write naming the session as `actor`) and as the person `alice` through `GET /auth/_dev/signin`.
-It records every result with this checkout's `dispatch result` and writes every handoff with its `dispatch handoff-write`, each run as a process with a home of its own.
-It makes those runs, and the psql sessions that read the run's database and hold the settler's lease, through `check-states-publish-processes.ts` beside it.
+The driver, `check-states-publish.ts`, uses the shared agent token for session writes and `GET /auth/_dev/signin` for the person `alice`.
+Before running the selected cases, it gives the session the tester role of `ACME-1` through a broker-proven role-holder write to the server's own origin.
+If that write fails, setup stops. The broker's fixture identity file and log stay in the private work directory.
+
+The driver records every result with `dispatch result` and writes every handoff with `dispatch handoff-write`, using a scratch home for each command.
+It runs those commands and the `psql` sessions through `check-states-publish-processes.ts`.
 It subscribes to `notifications.dispatch.issue.ACME-1.>`, which holds the subject the daemon's durable consumes (`notifications.dispatch.issue.>`), keeps every event it reads there, and parses the payload of every `check.state_changed` event with `CheckStateChangedEventPayloadSchema` of `packages/contracts`.
 After its cases it checks every `check.state_changed` envelope it read over the whole run, the setup's heads included: the schema reads each payload, and their `serial`s, in the order of their event ids, run 1, 2, 3 and on with no gap.
 A run that read no such envelope fails that check, having nothing to count.

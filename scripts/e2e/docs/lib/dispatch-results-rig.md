@@ -1,6 +1,6 @@
 # lib/dispatch-results-rig.ts
 
-The pieces of a driver that drives a real `envoy-dispatch` over HTTP, its own NATS and its own database, which `verification-results.ts` and `results-many-heads.ts` share.
+Helpers for the `check-states-publish.ts`, `verification-results.ts` and `results-many-heads.ts` drivers.
 
 ```ts
 import {
@@ -18,7 +18,7 @@ import {
 } from "./lib/dispatch-results-rig";
 ```
 
-Each takes what it acts on as arguments and holds no state of its own, so a driver that imports the module starts nothing until it calls one, and `verification-results.ts` answers a call with no arguments with its usage and exit 2.
+Importing the module starts nothing. `verification-results.ts` called without arguments prints its usage and exits 2.
 
 - `Json`
 
@@ -36,9 +36,11 @@ Each takes what it acts on as arguments and holds no state of its own, so a driv
 
   the path of one issue's route, `/api/v1/issues/<key><rest>`
 
-- `publishRoleHolders(base, agentToken, key, holders)`
+- `publishRoleHolders(base, key, holders)`
 
-  the issue's role holders as its project's Legion daemon publishes them, `PUT /api/v1/issues/{key}/role-holders` over the agent token, naming the session `legion-daemon:<PROJECT>`
+  publishes the issue's full role-holder set as `legion-daemon:<PROJECT>`.
+  The helper trades the harness's fixture identity (`AGENT_SECRETS_MACHINE_TOKEN_FILE`) at the local broker (`AGENT_SECRETS_URL`) and signs a fresh proof for `PUT /api/v1/issues/{key}/role-holders` at `base`.
+  `base` is the direct server URL, not a capture proxy. The helper reports success only after Dispatch accepts the write and does not retry it with a shared token.
 
 - `publishPullRequestEnvelope(nats, repo, payload, idPrefix, eventID?)`
 

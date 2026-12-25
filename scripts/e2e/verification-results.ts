@@ -570,7 +570,7 @@ async function seedIssue(
     content: `How ${key} is proved.\n\n${checks.replaceAll("%KEY%", key)}`,
     name: "verification.md",
   });
-  await publishRoleHolders(dispatchUrl, agentToken, key, { tester: session });
+  await publishRoleHolders(dispatchUrl, key, { tester: session });
   return key;
 }
 

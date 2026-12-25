@@ -1,7 +1,5 @@
 #!/usr/bin/env bash
 
-
-
 # shellcheck disable=SC2016 # single-quoted jq filters name jq variables, not shell ones
 set -euo pipefail
 set +x
@@ -249,6 +247,7 @@ mint_personal_token() {
 }
 
 mint_daemon_token() {
+  require_role_holder_harness
   bun "$script_dir/writer-refusals-broker.ts" "$work/broker.daemon.key" "$1" "$dev_login" \
     >"$work/broker.daemon.token" 2>"$work/curl" || fixture_fail "mint the daemon token of $1" "$(<"$work/curl")"
 }
@@ -353,14 +352,37 @@ make_unmarked_tree() {
   fi
 }
 
+legacy_role_holder_base=""
+uses_legacy_role_holder_base() {
+  if [[ -z "$legacy_role_holder_base" ]]; then
+    local served baseline
+    get /healthz
+    fixture_want_status 200 "read the serving build for the role-holder fixture"
+    served="$(jq -er '.commit // ""' "$work/body")" ||
+      fixture_fail "read the serving build for the role-holder fixture" "$(body)"
+    legacy_role_holder_base=no
+    if [[ "$served" == "$base_commit"* ]]; then
+      baseline="$(git -C "$head_tree" rev-parse --verify "${base_commit}^{commit}")" ||
+        fixture_fail "resolve the pinned role-holder baseline" "$base_commit"
+      if [[ "$served" == "$baseline" ]]; then
+        legacy_role_holder_base=yes
+      fi
+    fi
+  fi
+  [[ "$legacy_role_holder_base" == yes ]]
+}
+
 mark_tree() {
   local root_key="$1"
   person_send PATCH "/api/v1/issues/${root_key}" '{"labels":["legion"]}'
   fixture_want_status 200 "add legion label to ${root_key}"
 
-  send PUT "/api/v1/issues/${root_key}/role-holders" "$(jq -cn \
-    --arg d "legion-daemon:${project}" --arg arch "$architect_session" \
-    '{actor: {kind: "session", id: $d}, holders: [{role: "architect", session: $arch}]}')"
+  if uses_legacy_role_holder_base; then
+    send PUT "/api/v1/issues/${root_key}/role-holders" "$(role_holders_body "legion-daemon:${project}")"
+  else
+    mint_daemon_token "$project"
+    request broker:daemon PUT "/api/v1/issues/${root_key}/role-holders" "$(role_holders_body)"
+  fi
   fixture_want_status 200 "publish role holders on ${root_key}"
 }
 
@@ -2326,7 +2348,8 @@ kept_p0_child() {
   parent="$plain_issue"
   person_send PATCH "/api/v1/issues/${parent}" '{"priority":0}'
   fixture_want_status 200 "alice makes ${parent} P0"
-  send PUT "/api/v1/issues/${parent}/role-holders" "$(role_holders_body "legion-daemon:${project}")"
+  mint_daemon_token "$project"
+  request broker:daemon PUT "/api/v1/issues/${parent}/role-holders" "$(role_holders_body)"
   fixture_want_status 200 "publish ${architect_session} as the architect of ${parent}"
   send POST "/api/v1/issues" "$(jq -cn --arg p "$project" --arg parent "$parent" --argjson a "$(actor_json)" \
     '{project: $p, title: "A child of a P0 issue", parent: $parent, force: true, actor: $a}')"
@@ -2391,7 +2414,8 @@ kept_role_holder_forbidden() {
   send PUT "/api/v1/issues/${plain_issue}/role-holders" "$(role_holders_body "$session")"
   kept_refused "$row" 403 ROLE_HOLDER_FORBIDDEN || return 0
   kept_holds "$row" "/api/v1/issues/${plain_issue}/role-holders" '.holders == []' || return 0
-  send PUT "/api/v1/issues/${plain_issue}/role-holders" "$(role_holders_body "legion-daemon:${project}")"
+  mint_daemon_token "$project"
+  request broker:daemon PUT "/api/v1/issues/${plain_issue}/role-holders" "$(role_holders_body)"
   kept_admitted "$row" 200 || return 0
   get "/api/v1/issues/${plain_issue}/role-holders"
   if [[ "$status" != "200" ]] || ! holds_architect; then
@@ -2405,6 +2429,9 @@ kept_role_holder_not_proven() {
   local row="role-holder-not-proven"
   make_project B
   make_issue "$side_project"
+  send PUT "/api/v1/issues/${plain_issue}/role-holders" "$(role_holders_body "legion-daemon:${side_project}")"
+  kept_refused "$row" 403 ROLE_HOLDER_NOT_PROVEN || return 0
+  kept_holds "$row" "/api/v1/issues/${plain_issue}/role-holders" '.holders == []' || return 0
   person_send PUT "/api/v1/projects/${side_project}/proven-sessions"
   fixture_want_status 200 "turn proven_sessions on in ${side_project}"
   send PUT "/api/v1/issues/${plain_issue}/role-holders" "$(role_holders_body "legion-daemon:${side_project}")"

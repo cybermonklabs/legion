@@ -2,11 +2,16 @@ package delivery
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"maps"
+	"net/http"
 	"slices"
 	"strconv"
+	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -123,4 +128,309 @@ func TestABotRepositorysPassReadsAnUnapprovedPullRequestNoEventReached(t *testin
 			}
 		})
 	}
+}
+
+func TestWindowReconcilePassPublishesOpenPullInventory(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name        string
+		everyRepo   string
+		changeList  func(*windowTestGitHub)
+		wantErr     string
+		wantWitness bool
+	}{
+		{
+			name:        "complete every-pull-request pass",
+			everyRepo:   "acme/widgets",
+			wantWitness: true,
+		},
+		{
+			name:      "approval-filtered pass",
+			everyRepo: "acme/other",
+		},
+		{
+			name:      "partially refused list",
+			everyRepo: "acme/widgets",
+			changeList: func(fake *windowTestGitHub) {
+				fake.nodeRefused = map[int]string{9: "latestOpinionatedReviews"}
+			},
+			wantErr: "the list's read of #9",
+		},
+		{
+			name:      "complete list followed by a failed retained read",
+			everyRepo: "acme/widgets",
+			changeList: func(fake *windowTestGitHub) {
+				fake.pulls = fake.pulls[:1]
+				fake.directRefused = true
+			},
+			wantErr: "retained pull requests: window GraphQL INTERNAL",
+		},
+		{
+			name:      "duplicate pull request",
+			everyRepo: "acme/widgets",
+			changeList: func(fake *windowTestGitHub) {
+				fake.pulls = append(fake.pulls, fake.pulls[1])
+			},
+		},
+		{
+			name: "nonempty page with missing pagination metadata", everyRepo: "acme/widgets",
+			changeList: func(fake *windowTestGitHub) {
+				fake.omitListPaging = true
+			},
+		},
+		{
+			name: "page with missing pull request nodes", everyRepo: "acme/widgets",
+			changeList: func(fake *windowTestGitHub) {
+				fake.omitListNodes = true
+			},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+			ctx := t.Context()
+			seedWindowHead(t, ctx, r.pool, "acme/widgets", 9, "main")
+			draft := windowTestUnapprovedPull(9, "main", "head-9")
+			draft["isDraft"] = true
+			fake.mu.Lock()
+			fake.pulls = append(fake.pulls, draft)
+			if row.changeList != nil {
+				row.changeList(fake)
+			}
+			fake.mu.Unlock()
+
+			var witnesses []OpenPullInventory
+			r.WithEveryPullRequest([]string{row.everyRepo}).
+				WithOpenPullInventory(ctx.Done(), func(witness OpenPullInventory) {
+					witnesses = append(witnesses, witness)
+				})
+			err := r.Pass(ctx)
+			var passAt time.Time
+			if row.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), row.wantErr) {
+					t.Fatalf("Pass error = %v, want it to contain %q", err, row.wantErr)
+				}
+			} else {
+				if err != nil {
+					t.Fatalf("Pass: %v", err)
+				}
+				if err := r.pool.QueryRow(ctx, `select read_at from merge_window_repositories where repo = 'acme/widgets'`).Scan(&passAt); err != nil {
+					t.Fatalf("read completed repository pass: %v", err)
+				}
+				if passAt.IsZero() {
+					t.Fatal("completed repository pass has no read_at")
+				}
+			}
+
+			if !row.wantWitness {
+				if len(witnesses) != 0 {
+					t.Fatalf("Pass published open pull inventories %+v, want none", witnesses)
+				}
+				return
+			}
+			if len(witnesses) != 1 {
+				t.Fatalf("Pass published %d open pull inventories, want one", len(witnesses))
+			}
+			got := witnesses[0]
+			wantHeads := map[int]string{7: "head-7", 9: "head-9"}
+			if got.Repo != "acme/widgets" || !got.PassAt.Equal(passAt) || !maps.Equal(got.Heads, wantHeads) {
+				t.Errorf("open pull inventory = %+v, want repo acme/widgets, pass %v, heads %v", got, passAt, wantHeads)
+			}
+		})
+	}
+
+	t.Run("later complete pass does not publish after the census", func(t *testing.T) {
+		t.Parallel()
+		r, _ := newWindowTestReconcile(t, &windowTestCI{present: true})
+		done := make(chan struct{})
+		witnesses := make(chan OpenPullInventory, 2)
+		r.WithEveryPullRequest([]string{"acme/widgets"}).
+			WithOpenPullInventory(done, func(witness OpenPullInventory) { witnesses <- witness })
+		run := startWindowRun(t, r, nil)
+		next := run.next(t, "the reconcile wait after the startup census pass")
+		if !next.Equal(windowTestSecondDue) {
+			t.Fatalf("the startup pass did not finish: next tick %v, want %v", next, windowTestSecondDue)
+		}
+		var first OpenPullInventory
+		select {
+		case first = <-witnesses:
+		default:
+			t.Fatal("the completed startup pass did not supply the census inventory")
+		}
+		close(done)
+
+		run.clock.Set(next)
+		if tick := run.next(t, "the reconcile wait after its second complete pass"); !tick.Equal(next.Add(WindowReconcileInterval)) {
+			t.Fatalf("the second pass did not finish: next tick %v", tick)
+		}
+		var second time.Time
+		if err := r.pool.QueryRow(t.Context(), `select read_at from merge_window_repositories where repo = 'acme/widgets'`).Scan(&second); err != nil {
+			t.Fatal(err)
+		}
+		if !second.After(first.PassAt) {
+			t.Fatalf("the later pass did not refresh the repository: first %v, second %v", first.PassAt, second)
+		}
+		select {
+		case extra := <-witnesses:
+			t.Errorf("the later pass published an inventory after the census finished: %+v", extra)
+		default:
+		}
+	})
+}
+
+func TestTheCensusReadsABotOffRepositoryWithoutTouchingTheWindow(t *testing.T) {
+	t.Parallel()
+	const repo = "acme/widgets"
+
+	t.Run("complete native queue repository", func(t *testing.T) {
+		ctx := t.Context()
+		r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+		seedUnapprovedWindowPull(t, ctx, r.pool, 8)
+		seedUnapprovedWindowPull(t, ctx, r.pool, 9)
+		seedUnapprovedWindowPull(t, ctx, r.pool, 10)
+		fake.mu.Lock()
+		fake.app.handle("GET /repos/acme/widgets/rules/branches/main", func(w http.ResponseWriter, _ *http.Request) {
+			mustEncode(t, w, []any{map[string]any{"type": "merge_queue"}})
+		})
+		queued := windowTestUnapprovedPull(8, "main", "head-8")
+		draft := windowTestUnapprovedPull(10, "main", "head-10")
+		draft["isDraft"] = true
+		fake.pulls = append(fake.pulls, queued, windowTestUnapprovedPull(9, "main", "head-9"), draft)
+		fake.direct[8] = queued
+		fake.queue = []any{map[string]any{
+			"position": 1, "state": "QUEUED",
+			"pullRequest": map[string]any{"number": 8, "headRefOid": "head-8"},
+		}}
+		fake.mu.Unlock()
+		var checkWrites atomic.Int64
+		recordCheckWrite := func(w http.ResponseWriter, _ *http.Request) {
+			checkWrites.Add(1)
+			mustEncode(t, w, map[string]any{"id": 1})
+		}
+		fake.app.handle("POST /repos/{owner}/{repo}/check-runs", recordCheckWrite)
+		fake.app.handle("PATCH /repos/{owner}/{repo}/check-runs/{id}", recordCheckWrite)
+
+		if err := r.Pass(ctx); err != nil {
+			t.Fatalf("ordinary reconciliation: %v", err)
+		}
+		now := windowSnapshotNow(t, ctx, r.pool)
+		snapshot := func() mergewindow.Snapshot {
+			t.Helper()
+			s, err := windowAttributor().LoadWindowSnapshot(ctx, r.pool, repo, now)
+			if err != nil {
+				t.Fatalf("load ordinary window: %v", err)
+			}
+			return s
+		}
+		numbers := func(s mergewindow.Snapshot) []int {
+			result := make([]int, 0, len(s.PullRequests))
+			for _, pull := range s.PullRequests {
+				result = append(result, pull.Number)
+			}
+			slices.Sort(result)
+			return result
+		}
+		before := snapshot()
+		wantCandidates := []int{7, 8}
+		if got := numbers(before); !slices.Equal(got, wantCandidates) {
+			t.Fatalf("ordinary window before census = %v, want %v", got, wantCandidates)
+		}
+		if !before.Rules.MergeQueue || before.QueueUnread != "" || len(before.Queue) != 1 || before.Queue[0].Number != 8 {
+			t.Fatalf("ordinary window did not read native queue with #8: rule enabled %t, queue %+v, unread %q", before.Rules.MergeQueue, before.Queue, before.QueueUnread)
+		}
+		var storedHeadsJSON []byte
+		if err := r.pool.QueryRow(ctx, `
+			select jsonb_object_agg(number, head_sha) from pull_request_heads
+			where repo = $1 and state = 'open'`, repo).Scan(&storedHeadsJSON); err != nil {
+			t.Fatal(err)
+		}
+		var storedHeads map[int]string
+		if err := json.Unmarshal(storedHeadsJSON, &storedHeads); err != nil {
+			t.Fatal(err)
+		}
+		facts := func() string {
+			t.Helper()
+			var contents string
+			if err := r.pool.QueryRow(ctx, `
+				select jsonb_build_object(
+					'heads', (select jsonb_agg(to_jsonb(h) order by number) from pull_request_heads h where repo = $1),
+					'facts', (select jsonb_agg(to_jsonb(f) order by number) from pull_request_window_facts f where repo = $1),
+					'reviews', (select jsonb_agg(to_jsonb(r) order by number, reviewer) from pull_request_reviews r where repo = $1),
+					'checks', (select jsonb_agg(to_jsonb(c) order by number, head_sha) from pull_request_window_checks c where repo = $1),
+					'queue', (select to_jsonb(q) from merge_window_queues q where repo = $1),
+					'repository', (select to_jsonb(w) from merge_window_repositories w where repo = $1)
+				)::text`, repo).Scan(&contents); err != nil {
+				t.Fatal(err)
+			}
+			return contents
+		}
+		beforeFacts := facts()
+		writesBefore := checkWrites.Load()
+
+		got, err := r.CensusOpenInventory(ctx, repo)
+		if err != nil {
+			t.Errorf("CensusOpenInventory: %v", err)
+		}
+		want := map[int]string{7: "head-7", 8: "head-8", 9: "head-9", 10: "head-10"}
+		if got.Repo != repo || got.PassAt.IsZero() || !maps.Equal(got.Heads, want) {
+			t.Errorf("census inventory = %+v, want a complete %s read with heads %v", got, repo, want)
+		}
+		if got.DirectBase == nil || *got.DirectBase != strings.Repeat("b", 40) {
+			t.Errorf("census inventory did not carry the default branch head from GitHub: %+v", got)
+		}
+		if !maps.Equal(got.Heads, storedHeads) {
+			t.Errorf("census inventory heads %v do not cover stored open heads %v", got.Heads, storedHeads)
+		}
+		if after := numbers(snapshot()); !slices.Equal(after, wantCandidates) {
+			t.Errorf("ordinary window after census = %v, want %v", after, wantCandidates)
+		}
+		if facts() != beforeFacts {
+			t.Error("census changed stored window facts")
+		}
+		if writes := checkWrites.Load() - writesBefore; writes != 0 {
+			t.Errorf("census sent %d check-run writes to GitHub, want none", writes)
+		}
+	})
+
+	t.Run("page two fails after page one succeeds", func(t *testing.T) {
+		r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+		fake.mu.Lock()
+		for number := 8; number <= 107; number++ {
+			fake.pulls = append(fake.pulls, windowTestUnapprovedPull(number, "main", fmt.Sprintf("head-%d", number)))
+		}
+		fake.mu.Unlock()
+
+		ctx := t.Context()
+		full, err := r.CensusOpenInventory(ctx, repo)
+		if err != nil || len(full.Heads) != 101 || full.Heads[107] != "head-107" {
+			t.Fatalf("two-page inventory = %+v, %v; want 101 heads including #107 on page two", full, err)
+		}
+		for _, refusal := range []string{"whole page", "one node"} {
+			t.Run(refusal, func(t *testing.T) {
+				var pages atomic.Int64
+				fake.mu.Lock()
+				fake.failListOf, fake.nodeRefused = "", nil
+				fake.beforeList = func() {
+					if pages.Add(1) != 2 {
+						return
+					}
+					fake.mu.Lock()
+					defer fake.mu.Unlock()
+					if refusal == "whole page" {
+						fake.failListOf = repo
+					} else {
+						fake.nodeRefused = map[int]string{107: "latestOpinionatedReviews"}
+					}
+				}
+				fake.mu.Unlock()
+				got, err := r.CensusOpenInventory(t.Context(), repo)
+				if err == nil || got.Repo != "" || !got.PassAt.IsZero() || got.Heads != nil {
+					t.Errorf("incomplete census inventory = %+v, %v; want no inventory and an error", got, err)
+				}
+				if got := pages.Load(); got != 2 {
+					t.Errorf("read %d open-list pages, want two", got)
+				}
+			})
+		}
+	})
 }

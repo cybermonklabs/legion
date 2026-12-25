@@ -43,7 +43,7 @@ func (s *server) putIssuePlan(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input planRecordInput, unchanged func(workflowstore.Plan) bool) {
-	actor, key, ok := s.requireIssueDaemon(w, r, input.Actor, "a plan")
+	actor, key, ok := s.requireProvenIssueDaemon(w, r, input.Actor, "a plan record")
 	if !ok {
 		return
 	}

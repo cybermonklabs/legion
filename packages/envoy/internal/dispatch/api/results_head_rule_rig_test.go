@@ -16,7 +16,7 @@ const (
 var headRuleVerification = ciCheckBlock("k1", `negative_control="A build whose server does not build."`)
 
 type headRuleRig struct {
-	handler  http.Handler
+	handler  *daemonStepHandler
 	database *store.Store
 	issue    string
 }

@@ -89,21 +89,24 @@ None of them is set until a fixture sets it.
 It also answers a seeded pull request's commits from its `messages` list, an empty list when unset, and 404 for an unseeded pull request.
 
 The run keeps `verification-results.sh`'s isolation.
-It drops every inherited `DISPATCH_*`, `ENVOY_*`, `NATS_*` and `FAKE_*` variable (and `PGHOSTADDR`, `PGSERVICE` and `PGSERVICEFILE`) before it starts anything.
-Each stack gets a NATS of its own, the fake Envoy, the fake GitHub, the server with only the settings it names, given through its environment (`start_with_settings`), with an agent token minted for the run and a throwaway RSA App key, and the proxy.
+It drops inherited Dispatch, Envoy, NATS, fixture and `AGENT_SECRETS_*` settings, along with `PGHOSTADDR`, `PGSERVICE` and `PGSERVICEFILE`.
+One [local secrets broker](./lib/dispatch-broker.md) serves the baseline seed stack and every test cell, whether Dispatch listens on a kept or an explicit port.
+Each stack gets its own NATS, fake Envoy, fake GitHub and proxy. Its Dispatch gets only the settings the script passes, including the broker settings, a test agent token and a throwaway App key.
 A head cell's stack also gets the head's real Envoy listener on its NATS, started before the server through `packages/dispatch/e2e/run-github-listener.sh`, with GitHub's webhooks and the CI copies on (`ENVOY_GITHUB_CI_COPIES=on`) and a webhook secret minted for the run.
 The head build reads a check CI proves only from Dispatch's CI record, which its CI intake fills from those copies, so before the cell's reads the driver posts each CI run of the case to that listener as GitHub delivers it, signed (`feedCIRecord`): the run's `check_run`, its suite's `workflow_run` and the suite's completed `check_suite`, with the ids, times and URL the baseline reads of the same run at the fake GitHub (`ciRunsOf`, `ciDeliveriesOf`).
 The `check_run` and the `check_suite` also carry the suite's `created_at`, the workflow run's start, as GitHub's do.
 It first waits until the intake has bound `dispatch-ci` (a row of `ci_event_positions`), then records an activation of the CI lane on 2000-01-01 in the cell's database (a `ci_lane_controls` row, generation 1, as the intake writes one but for its time), and then waits until the intake has applied each delivery (its `ci_*` claim in `applied_deliveries`, no hold of it in `ci_event_held`; a row of `ci_event_parked` fails the cell).
 The record reads no head whole before an activation, and reads a fact whose GitHub time is not more than 5 minutes after the latest activation as incomplete, so without it c-ci would read unread at every head.
 Cell 7 reads no check's answer and counts the events around its first read, so its stack is fed nothing.
-No credential is printed or written.
+The broker's fixture identity file and log stay in the private work directory, outside the cell evidence.
 
 Every cell starts cold: the cell's database is dropped and copied again from the seeded one (`CREATE DATABASE … TEMPLATE`), and a new NATS, fakes, server and proxy start for it, so no cell takes another's claims, branch answers or learned heads.
 
 ## The represented case
 
 The driver, `results-many-heads.ts`, seeds it once, on the baseline server, through Dispatch's routes and the normalized `pull_request` envelopes, as `verification-results.ts` seeds its cases; `results-many-heads-fixture.ts` is its one definition, and every name and commit in it is synthetic.
+It seeds the tester roles with a broker token for each issue's project daemon and a proof for the direct Dispatch origin, not the capturing proxy.
+If a role-holder write fails, no test cell runs.
 The head migrates each copy forward as it boots, as a release that rolls over the baseline's database does.
 
 - The issue's project resolves to `acme/many-heads-own`.
@@ -215,9 +218,9 @@ The driver's `cells` list is the order they run in.
   both head reads exit 0 under 60 s, and each answer and each printed text equals the oracle's; any difference fails the cell.
   The fake cannot tell which read made a request, so the cell records the fetches and the requests of the two reads together, the baseline's beside the head's, claims no count for either read alone, and gates nothing on them
 
-- 7, credentials (`c7-base`, `c7-head`) — the person mints a personal token of scope `person`, a read-only one and one it revokes at once; then each class `credentialOf` (`packages/envoy/internal/dispatch/api/server.go`) resolves without a broker or an OIDC issuer reads the issue's results through the proxy, the read-only token's read first, with the rows of `pull_request_heads`, `branch_commits` and `events` counted on both sides of it
+- 7, credentials (`c7-base`, `c7-head`) — the person mints a personal token of scope `person`, a read-only one and one it revokes at once. Each credential then tries to read the issue's results through the proxy. The read-only token goes first, with `pull_request_heads`, `branch_commits` and `events` counted before and after its read.
 
-  the head answers each row as the base does (`credentialProblems`): the sign-in cookie 200, no credential 401, a Basic header and an empty bearer 401, the shared agent token 200, the personal token 200, the read-only token 200 with the three counts unchanged and 403 `READ_ONLY_TOKEN` on a write route, a revoked token, an unknown bearer and a JWT-shaped bearer 401, and a `DPoP` presentation with no broker 401 `UNAUTHORIZED`
+  the head answers each row as the base does (`credentialProblems`): the sign-in cookie 200, no credential 401, a Basic header and an empty bearer 401, the shared agent token 200, the personal token 200, the read-only token 200 with the three counts unchanged and 403 `READ_ONLY_TOKEN` on a write route, a revoked token, an unknown bearer and a JWT-shaped bearer 401, and a `DPoP` presentation for a token the fixture broker does not know 401 `BROKER_TOKEN_NOT_ACTIVE`.
 
 - 8, the checker's own negative controls, run by the report over what the cells kept
 

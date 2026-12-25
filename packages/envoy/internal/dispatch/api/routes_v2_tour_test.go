@@ -61,6 +61,16 @@ type tourMissing struct {
 	Param string
 	Value string
 	Code  apicode.Code
+	As    *tourCaller
+}
+
+func (missing tourMissing) request(setup tourRequest) tourRequest {
+	setup.Path = maps.Clone(setup.Path)
+	setup.Path[missing.Param] = missing.Value
+	if missing.As != nil {
+		setup.As = *missing.As
+	}
+	return setup
 }
 
 type tourCaller struct {
@@ -246,8 +256,7 @@ func TestV2RouteTour(t *testing.T) {
 						t.Fatalf("names {%s} of %s, which names no object Dispatch stores: it keeps today's answer (ruling A)",
 							missing.Param, route.Pattern)
 					}
-					request.Path = maps.Clone(request.Path)
-					request.Path[missing.Param] = missing.Value
+					request = missing.request(request)
 					response := tour.send(t, route, request, "")
 					if route.ProjectScopedCallers {
 						existing := maps.Clone(request.Path)

@@ -69,12 +69,12 @@ func (g *ciEachHeadGitHub) requireNoCIRead(t *testing.T, what string) {
 	requireNoCIReadOfGitHub(t, g.counter, what)
 }
 
-func resultsGitHubOfHeads(t *testing.T, repos map[string]bool, github *ciEachHeadGitHub) (http.Handler, *store.Store, *server) {
+func resultsGitHubOfHeads(t *testing.T, repos map[string]bool, github *ciEachHeadGitHub) (*daemonStepHandler, *store.Store, *server) {
 	t.Helper()
 	options, counter := resultsGitHubCountedOptions(t, repos, nil, "main", func(string, string) (int, string) { return http.StatusOK, "diverged" })
 	github.record, github.counter = newCIRecordRig(t), counter
 	options.ciRecord = github.record
-	handler, database, _, served := newRegisteredTestServer(t, options)
+	handler, database, _, served := newStepTestServer(t, options)
 	probeGitHubOf(t, served, slices.Sorted(maps.Keys(repos))[0])
 	return handler, database, served
 }

@@ -44,6 +44,7 @@ type bootConfig struct {
 	RedeliveryHook                string
 	ClosePullRequests             bool
 	MergeWindowRepos              []string
+	DaemonProofCensus             string
 	MergeWindowWorkerURL          string
 	MergeWindowQueueCaps          mergewindow.QueueCaps
 	MergeWindowCIGate             []string

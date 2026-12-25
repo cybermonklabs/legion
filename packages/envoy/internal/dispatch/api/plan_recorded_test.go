@@ -36,7 +36,7 @@ func planRead(t *testing.T, handler http.Handler, project, issue string) model.P
 // plans read, which lists finished issues, lists it.
 func TestAPlanWriteAppendsItsEvent(t *testing.T) {
 	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
+	handler, database, _, _ := newStepTestServer(t, testServerOptions{})
 	issue := createTestIssue(t, handler, "LEG", "A planned run")
 	closeIssue(t, handler, issue)
 	daemon := daemonSessionOf("LEG")
@@ -104,7 +104,7 @@ func TestAPlanWriteAppendsItsEvent(t *testing.T) {
 // and tasks changed. The attesters write sent again sets nothing and appends nothing.
 func TestAPlanWriteThatFillsItsAttestersAppendsItsEvent(t *testing.T) {
 	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
+	handler, database, _, _ := newStepTestServer(t, testServerOptions{})
 	issue := createTestIssue(t, handler, "LEG", "A planned run with attesters")
 	closeIssue(t, handler, issue)
 	daemon := daemonSessionOf("LEG")

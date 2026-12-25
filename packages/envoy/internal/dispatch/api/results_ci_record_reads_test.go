@@ -90,7 +90,7 @@ func TestEachGitHubCallOfAResultsReadCountsUnderTheResultsKind(t *testing.T) {
 			options.githubRate = githubrate.NewCounter()
 			options.githubRate.SetRecorder(kinds.record)
 			options.ciRecord = newCIRecordRig(t)
-			handler, database, _, _ := newRegisteredTestServer(t, options)
+			handler, database, _, _ := newStepTestServer(t, options)
 			issue := issueInRepository(t, handler, "RESCK", "acme/widgets", "The results read's GitHub calls")
 			uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", ciCheckBlock("c1", ciCheckKept)+"\n"+twoChecks)
 			if recorded := recordResult(t, handler, issue.Key, resultBody("k1", "pass", headCommit, nil)); recorded.Code != http.StatusCreated {

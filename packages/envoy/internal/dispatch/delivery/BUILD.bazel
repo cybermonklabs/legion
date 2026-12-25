@@ -73,6 +73,7 @@ go_library(
         "window_facts.go",
         "window_labels.go",
         "window_mergeable.go",
+        "window_open_inventory.go",
         "window_queue.go",
         "window_reconcile.go",
         "window_repair.go",

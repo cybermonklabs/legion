@@ -79,7 +79,7 @@ func eachHeadAt(t *testing.T, check eachHeadCheck, commit string) eachHeadSubjec
 	return eachHeadSubject{}
 }
 
-func eachHeadResult(t *testing.T, handler http.Handler, issue, check, role, verdict, commit string) string {
+func eachHeadResult(t *testing.T, handler *daemonStepHandler, issue, check, role, verdict, commit string) string {
 	t.Helper()
 	fields := map[string]any{"role": role}
 	if verdict == "fail" {

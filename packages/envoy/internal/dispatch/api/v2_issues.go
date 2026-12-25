@@ -120,6 +120,8 @@ var (
 	stepWriterRefusal         = apicode.Refusal{Condition: apicode.StepWriterNotTheDaemon, Code: apicode.StepWriter}
 )
 
+var daemonRecordProofRefusal = apicode.Refusal{Condition: apicode.DaemonRecordSessionUnproven, Code: apicode.StepWriter}
+
 func stepWriteRefusals() []apicode.Refusal {
 	return []apicode.Refusal{
 		undeclaredKeyRefusal, issueMissingRefusal, stepMissingRefusal, stepInputInvalidRefusal,
@@ -128,7 +130,7 @@ func stepWriteRefusals() []apicode.Refusal {
 }
 
 func attestationWriteRefusals() []apicode.Refusal {
-	return []apicode.Refusal{undeclaredKeyRefusal, issueMissingRefusal, stepInputInvalidRefusal, stepWriterRefusal}
+	return []apicode.Refusal{undeclaredKeyRefusal, issueMissingRefusal, stepInputInvalidRefusal, stepWriterRefusal, daemonRecordProofRefusal}
 }
 
 var issuePinnedAuthority = authorityRule{
