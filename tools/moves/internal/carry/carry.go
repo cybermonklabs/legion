@@ -313,6 +313,19 @@ func companionName(root string, taken map[string]bool) (string, error) {
 
 func companionConflict(ctx context.Context, r *gitx.Repo, empty, path string, native []gitx.Stage) (*gitx.Edit, []gitx.Stage, error) {
 	original := native[0].Path
+	held := [4]bool{}
+	for _, stage := range native {
+		held[stage.Number] = true
+	}
+	for number := 1; number <= 3; number++ {
+		if !held[number] {
+			oid, err := r.HashBlob(ctx, []byte{})
+			if err != nil {
+				return nil, nil, err
+			}
+			native = append(native, gitx.Stage{Path: original, Mode: "100644", OID: oid, Number: number})
+		}
+	}
 	slot := [4]int{1: 1, 2: 3, 3: 2}
 	trees := [3]string{empty, empty, empty}
 	stages := make([]gitx.Stage, 0, len(native))
