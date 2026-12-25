@@ -1,5 +1,5 @@
 # Build affected targets and run affected small tests on each pull request and on each merge bot
-# staging push. main-cache.yaml tests pushes to main and saves the repository cache.
+# staging push.
 name: CI
 
 on:
@@ -138,10 +138,7 @@ jobs:
           # every test runs (.github/scripts/ci-selection-inputs.py names them). A failed read fails
           # the step rather than selecting less.
           shared=$(python3 .github/scripts/ci-selection-inputs.py shared "$LEGION_BASE_SHA" "$TESTED_SHA")
-          if [[ -n "${LEGION_SELECT_ALL:-}" ]]; then
-            printf 'No comparison base whose run passed (%s); select all targets.\n' "$LEGION_SELECT_ALL"
-            printf '//...\n' > "$selected"
-          elif ! git cat-file -e "$LEGION_BASE_SHA:MODULE.bazel" ||
+          if ! git cat-file -e "$LEGION_BASE_SHA:MODULE.bazel" ||
              [[ $(git show "$LEGION_BASE_SHA:.bazelversion") != "$(<.bazelversion)" ]]; then
             echo 'Bazel-diff cannot compare these workspaces with the same Bazel; select all targets.'
             printf '//...\n' > "$selected"
