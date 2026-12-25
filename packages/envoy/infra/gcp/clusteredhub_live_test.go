@@ -795,11 +795,28 @@ func seedOption(t *testing.T, seed string) natsgo.Option {
 	return natsgo.Nkey(public, user.Sign)
 }
 
+// One attempt gives a server a second to answer (nats.go's Timeout, which bounds each reconnect
+// attempt too, so a stopped server holds a reconnect no longer than that); the first connect tries
+// again after an attempt that ran out of time, its own second or the server's authentication
+// timeout (an -ERR the server sends a client whose CONNECT it took too late), until the test
+// binary's deadline, so a server a loaded machine answers late costs an attempt, not the test. Any
+// other refusal fails at once, and so does an attempt on several URLs of which one ran out of time
+// and a later one refused the dial: nats.go then reports ErrNoServers (nats.go v1.55.0, connect),
+// which says nothing of time. Every caller passes servers that have agreed their mesh, or one URL.
 func connectHub(t *testing.T, urls []string, seed string, opts ...natsgo.Option) *natsgo.Conn {
 	t.Helper()
-	conn, err := natsgo.Connect(strings.Join(urls, ","), append([]natsgo.Option{
+	servers := strings.Join(urls, ",")
+	options := append([]natsgo.Option{
 		seedOption(t, seed), natsgo.Timeout(time.Second), natsgo.MaxReconnects(-1), natsgo.ReconnectWait(100 * time.Millisecond),
-	}, opts...)...)
+	}, opts...)
+	var conn *natsgo.Conn
+	err := testwait.Until(t, "a connection to "+servers, func() (error, bool) {
+		var err error
+		conn, err = natsgo.Connect(servers, options...)
+		var netErr net.Error
+		late := (errors.As(err, &netErr) && netErr.Timeout()) || (err != nil && strings.Contains(strings.ToLower(err.Error()), "authentication timeout"))
+		return err, !late
+	})
 	require.NoError(t, err)
 	t.Cleanup(conn.Close)
 	return conn
