@@ -76,6 +76,12 @@ func TestDeclaredTakesEachRowsConfigurationFromTheTable(t *testing.T) {
 			require.Equal(t, want, stream.Row.Config())
 			require.Equal(t, row.Name() != streamset.MeasureStream, stream.Protected, row.Name())
 			require.Equal(t, row.Copied, stream.Copied, row.Name())
+			for i, consumer := range row.Consumers {
+				if consumer.Config.Replicas > 0 {
+					consumer.Config.Replicas = cmp.Or(replicas, consumer.Config.Replicas)
+				}
+				require.Equal(t, consumer, stream.Row.Consumers[i], row.Name())
+			}
 		}
 	}
 }
