@@ -346,7 +346,14 @@ the cutover marker that keeps failing after the rebuild, which `/healthz` names 
 marker read` with its bucket and key), `<N>-stream-subject-dropped` (a start that
 dropped another deployment's overlapping stream subject), `<N>-durable-refused` (a start that
 refused its durable consumer, or whose NATS grant refused the durable's read, create or update),
-`<N>-subscribe-exhausted` (a start that gave up binding its durable subscription) and
+`<N>-subscribe-exhausted` (a start that gave up binding its durable subscription),
+`<N>-kept-copy-unaccounted` (a role message too large to store that the listener ended with no
+dead letter to its sender and no expiry notice to Dispatch, so nobody is told: the ERROR
+`listener ended a kept role message it cannot forward` under `kind` `no_sender`,
+`dispatch_no_notice` or `end_unsent` and `reason` `too_large` or `origin_too_large`; an end that a
+dead letter, an expiry notice or the holder's current copy accounts for raises none, nor does an
+hour-end drop, a key conflict or a delivery-mode refusal, which
+`envoy_role_kept_expired_unaccounted_total` still counts) and
 `<N>-bucket-missing` (a missing required copied bucket is logged every 30 seconds, so the alarm
 holds until the operator creates it with [`envoy-infra buckets create`](buckets.md)).
 For `envoy_known_sessions`, a WARN is logged once per start:

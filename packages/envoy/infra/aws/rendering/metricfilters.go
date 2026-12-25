@@ -2,7 +2,10 @@ package rendering
 
 import (
 	"fmt"
+	"strings"
 	"unicode/utf8"
+
+	"github.com/sjawhar/envoy/internal/bus"
 )
 
 type MetricFilter struct {
@@ -150,6 +153,33 @@ var ListenerLogSignals = []LogSignal{
 			"Run `envoy-infra buckets create`, with `--break-glass` until the auth service's cutover, " +
 			"as described in packages/envoy/infra/README.md#envoy-infra-buckets. Read %s for the bucket.",
 	},
+	{
+		alarm:  "kept-copy-unaccounted",
+		metric: "KeptCopiesUnaccounted",
+		filters: []struct{ name, pattern string }{
+			{"kept-copy-unaccounted-filter", untoldSizeEndPattern()},
+		},
+		description: "An Envoy listener ended a role message too large to store (ERROR `listener ended a kept role " +
+			"message it cannot forward`, reason `too_large`, or `origin_too_large` when only its " +
+			"`Envoy-Origin-Subject` header takes it past the max payload) and no dead letter or Dispatch expiry " +
+			"notice accounts for it: the message is lost and nobody is told, unless the line names " +
+			"`forward_unconfirmed` (its holder may have it). `kind` says why: `no_sender`, it names no sender " +
+			"session and Dispatch does not answer for it; `dispatch_no_notice`, Dispatch answers for it but no " +
+			"kept lane holds it; `end_unsent`, its dead letter or notice did not store within the role-lane " +
+			"forward's bound (`error` says why). Read %s for its `event_id`, `dedupe_key` and role or session; " +
+			"`envoy_role_kept_expired_unaccounted_total` counts these by `reason` and `kind`.",
+	},
+}
+
+func untoldSizeEndPattern() string {
+	var branches []string
+	for _, kind := range []string{bus.KeptCopyUntoldNoSender, bus.KeptCopyUntoldDispatchNoNotice, bus.KeptCopyUntoldEndUnsent} {
+		for _, reason := range []string{bus.KeptCopyReasonTooLarge, bus.KeptCopyReasonOriginTooLarge} {
+			branches = append(branches, `($.level = "ERROR" && $.msg = "`+bus.KeptCopyEndedLine+`" && $.`+bus.KeptCopyUntoldKey+
+				` = "`+kind+`" && $.`+bus.KeptCopyReasonKey+` = "`+reason+`")`)
+		}
+	}
+	return "{ " + strings.Join(branches, " || ") + " }"
 }
 
 func (s LogSignal) AlarmName(name string) string { return name + "-" + s.alarm }
