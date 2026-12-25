@@ -365,6 +365,27 @@ func TestALaterVersionThatRestatesAnUnpreparedTaskIsTakenAndTheArchitectIsToldOn
 			t.Fatalf("the notices of an added implementer after c's first start = %d, want one", n)
 		}
 	})
+	t.Run("a version that changes the steps of a task the workflow prepared is refused as on main", func(t *testing.T) {
+		t.Parallel()
+		pool, engine, root := seed(t)
+		onStored(t, pool, engine, root.Key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+			stored, err := engine.store.Plan(ctx, tx, issue.Key, issue.Generation)
+			if err != nil {
+				return err
+			}
+			_, err = engine.addImplementer(ctx, tx, issue, stored, "c")
+			return err
+		})
+		changed := laterVersion(t, root.Key, root.Generation, 2, keyed(t, "a", "", []string{"implementer", "reviewer"}),
+			keyed(t, "c", "", []string{"tester"}, "a"))
+		result := applyFactsRaw(t, pool, engine)("version-2", changed)
+		if result.Refusal == nil || !strings.Contains(fmt.Sprintf("%+v", *result.Refusal), "needs an implementer") {
+			t.Fatalf("version 2, which gives c a tester and no implementer = %+v (refusal %+v), want the refusal that names the missing implementer", result, result.Refusal)
+		}
+		if got := roles(t, pool, root.Key, root.Generation); got != "1 implementer, 2 reviewer" {
+			t.Fatalf("c's steps after the refused version = %q, want them unchanged", got)
+		}
+	})
 	t.Run("control: a restatement of a task that ran is refused as on main", func(t *testing.T) {
 		t.Parallel()
 		pool, engine, root := seed(t)

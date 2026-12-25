@@ -128,7 +128,7 @@ func TestEveryStartRowNamesItsStepsBranch(t *testing.T) {
 				at, position = phase.Implementing, 1
 			}
 			if kind == "task joined" {
-				at, position, role = phase.Implementing, 1, claim.RoleImplementer
+				position = 1
 			}
 			if kind == "move back" {
 				role = claim.RoleImplementer
@@ -136,11 +136,8 @@ func TestEveryStartRowNamesItsStepsBranch(t *testing.T) {
 			issue := stepRootOf(t, pool, key, at)
 			seedSlot(t, pool, record.Slot{Issue: key, Index: 0})
 			steps, agents := []string{"implementer", "reviewer"}, []claim.Agent{"implementer", "reviewer"}
-			if kind == "first start" {
+			if kind == "first start" || kind == "task joined" {
 				steps, agents = []string{"reviewer"}, []claim.Agent{"reviewer"}
-			}
-			if kind == "task joined" {
-				steps, agents = []string{"implementer"}, []claim.Agent{"implementer"}
 			}
 			tasks := []planTask{
 				{id: "a", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, state: record.TaskWaiting},
@@ -157,9 +154,6 @@ func TestEveryStartRowNamesItsStepsBranch(t *testing.T) {
 			tasks = append(tasks, planTask{id: "z", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-z"}, needs: sinks,
 				state: record.TaskWaiting})
 			seedTasks(t, pool, key, 1, tasks...)
-			if kind == "first start" {
-				ranBefore(t, pool, key, 1, "b", "reviewer")
-			}
 			records := record.NewStore()
 			seedRecord(t, pool, func(tx pgx.Tx) error {
 				for _, id := range []string{"a", "b"} {
