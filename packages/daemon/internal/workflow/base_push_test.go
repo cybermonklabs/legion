@@ -144,7 +144,7 @@ func TestABasePushDoesNotMakeAnUnrelatedFactWaitForSettlementPerPullRequest(t *t
 		t.Fatal(err)
 	}
 	t.Cleanup(counted.Close)
-	facts := testpg.ForProject(counted).(*store.Pool)
+	facts := &basePushFactPool{Pool: testpg.ForProject(counted).(*store.Pool)}
 	release, err := facts.FactGate(ctx, true)
 	if err != nil {
 		t.Fatal(err)
@@ -237,6 +237,14 @@ func TestABasePushDoesNotMakeAnUnrelatedFactWaitForSettlementPerPullRequest(t *t
 		t.Fatal("the traced pool saw no database calls for the base push")
 	}
 	t.Logf("verified %d updated base rows and rechecks, one unchanged release row and the committed fact for %s", updated, peer.Key)
+	inGate := trace.inGate.Load()
+	t.Logf("the base push held the fact gate for %s across %d PostgreSQL calls", facts.hold, inGate)
+	if facts.hold <= 0 || inGate == 0 {
+		t.Fatal("the fixture did not observe the base push acquire, use and release the fact gate")
+	}
+	if inGate >= openPullRequests {
+		t.Errorf("the base push made %d PostgreSQL calls under the fact gate, want fewer than one per open pull request (%d)", inGate, openPullRequests)
+	}
 	if got := trace.settlingWhileWaiting.Load(); got >= openPullRequests {
 		t.Errorf("settling the base push made %d PostgreSQL calls while the Dispatch fact for %s waited on the fact gate, want fewer than one settlement call per open pull request (%d)",
 			got, peer.Key, openPullRequests)
@@ -253,16 +261,41 @@ func (settler basePushSettler) SettleFact(ctx context.Context, tx pgx.Tx) error 
 
 type basePushWorkTraceKey struct{}
 
+type basePushFactPool struct {
+	*store.Pool
+	held atomic.Bool
+	hold time.Duration
+}
+
+func (pool *basePushFactPool) FactGate(ctx context.Context, exclusive bool) (func(), error) {
+	release, err := pool.Pool.FactGate(ctx, exclusive)
+	if err != nil || ctx.Value(basePushWorkTraceKey{}) != pool {
+		return release, err
+	}
+	acquired := time.Now()
+	pool.held.Store(true)
+	return func() {
+		if pool.held.Swap(false) {
+			pool.hold += time.Since(acquired)
+		}
+		release()
+	}, nil
+}
+
 type basePushWorkTrace struct {
 	pgx.QueryTracer
 	pgx.BatchTracer
 	sent                 atomic.Int64
+	inGate               atomic.Int64
 	settlingWhileWaiting atomic.Int64
 }
 
 func (trace *basePushWorkTrace) count(ctx context.Context) {
-	if facts, ok := ctx.Value(basePushWorkTraceKey{}).(*store.Pool); ok {
+	if facts, ok := ctx.Value(basePushWorkTraceKey{}).(*basePushFactPool); ok {
 		trace.sent.Add(1)
+		if facts.held.Load() {
+			trace.inGate.Add(1)
+		}
 		if ctx.Value(basePushSettlingKey{}) == true && facts.FactGateWaiting() > 0 {
 			trace.settlingWhileWaiting.Add(1)
 		}

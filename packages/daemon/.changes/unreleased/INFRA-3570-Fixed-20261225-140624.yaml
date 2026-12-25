@@ -1,5 +1,5 @@
 kind: Fixed
-body: A base push records the base movement once and schedules settlement after the intake gate releases. Affected waiting issues retry independently and recover their work after a daemon restart. A rename updates both spellings only when they resolve to the same served repository.
+body: A base push updates affected pull requests together. Unrelated intake events can proceed while the daemon checks which pull requests need fresh mergeability answers. Affected waiting issues retry independently and recover their work after a daemon restart. A rename updates both spellings only when they resolve to the same served repository.
 time: 2026-12-25T14:06:24.580843205Z
 custom:
     Issue: INFRA-3570

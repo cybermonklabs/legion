@@ -148,6 +148,30 @@ func unknownAfterStatusTimeout(err error) *outcomeUnknownError {
 	return nil
 }
 
+func TestAReadAfterCommitSeesTheWriteIfTheCallerCancels(t *testing.T) {
+	t.Parallel()
+	rig := newCommitRig(t)
+	ctx, cancel := context.WithCancel(poolguard.WithTransactionTracking(t.Context()))
+	defer cancel()
+
+	var got int
+	if err := Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := insertProbe(ctx, tx, 1); err != nil {
+			return err
+		}
+		OnCommit(ctx, cancel)
+		ReadOnCommit(ctx, "read the committed probe", func(ctx context.Context, tx pgx.Tx) error {
+			return tx.QueryRow(ctx, "select id from commit_probe").Scan(&got)
+		})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if ctx.Err() != context.Canceled || got != 1 {
+		t.Fatalf("caller error = %v, committed probe seen by the read = %d, want canceled and 1", ctx.Err(), got)
+	}
+}
+
 func TestACommitWhoseReplyNeverComesIsReadFromTheStore(t *testing.T) {
 	t.Parallel()
 	rig := newCommitRig(t)

@@ -155,6 +155,15 @@ func OnCommit(ctx context.Context, fn func()) {
 	scope.hooks = append(scope.hooks, fn)
 }
 
+func ReadOnCommit(ctx context.Context, what string, read func(context.Context, pgx.Tx) error) {
+	pool := writingScope(ctx, "pg.ReadOnCommit").pool
+	OnCommit(ctx, func() {
+		if err := TransactRaw(ForConcurrentWorker(context.WithoutCancel(ctx)), pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, read); err != nil {
+			logOf(pool).Warn(what, "error", err)
+		}
+	})
+}
+
 func OnCommitFirst(ctx context.Context, fn func()) {
 	scope := writingScope(ctx, "pg.OnCommitFirst")
 	scope.first = append(scope.first, fn)

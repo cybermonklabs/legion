@@ -157,7 +157,6 @@ type Store interface {
 
 	OpenPullRequestRepositories(ctx context.Context, tx pgx.Tx, project string) ([]string, error)
 
-	OpenPullRequestsOnBase(ctx context.Context, tx pgx.Tx, repo, base string, aliases ...string) ([]PullRequest, error)
 	PullRequestsOf(ctx context.Context, tx pgx.Tx, issues []string) (map[string]PullRequest, error)
 
 	PullRequestSetsOf(ctx context.Context, tx pgx.Tx, issues []string) (map[string][]PullRequest, error)
@@ -167,7 +166,7 @@ type Store interface {
 	PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest) error
 
 	SetPullRequestDraft(ctx context.Context, tx pgx.Tx, repo string, number int, draft bool, at, recordedAt time.Time) (changed bool, err error)
-	SetPullRequestBaseMoved(ctx context.Context, tx pgx.Tx, repo string, number int, after string, at time.Time) error
+	MoveOpenPullRequestBases(ctx context.Context, tx pgx.Tx, project, base, head string, at time.Time, names []string, partners map[string]string) ([]MovedPullRequestBase, error)
 
 	MovePullRequest(ctx context.Context, tx pgx.Tx, repo string, number int, to string) error
 
