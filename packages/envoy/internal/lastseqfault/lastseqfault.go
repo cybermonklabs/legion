@@ -134,8 +134,9 @@ type Rig struct {
 	Cluster *testnats.Cluster
 	Hooks   *testnats.Hooks
 
-	mu     sync.Mutex
-	broken []string
+	mu         sync.Mutex
+	broken     []string
+	applyForce *applyForcing
 }
 
 // The members a run uses: the stream's leader, and the member each contender connects to, so the
@@ -172,6 +173,7 @@ func start(t *testing.T) *Rig {
 func runOnce(t *testing.T, c Case, run Trial) Outcome {
 	t.Helper()
 	rig := start(t)
+	rig.applyForce = forceApplyHold(t, rig, c, run)
 	c.Provision(t, rig)
 	rig.Cluster.MoveAgreedStreamLeader(t, c.Stream, leaderMember)
 	a, b := c.Contenders(t, rig, run)
@@ -194,12 +196,18 @@ func runOnce(t *testing.T, c Case, run Trial) Outcome {
 				who.sendDeadline = inner
 			}
 		}
+		if who == second {
+			rig.applyForce.secondStarted(who.Name, who.start, who.deadline, who.sendDeadline)
+		}
 		return wctx, cancel
 	}
 	finish := func(who *entrant, wctx context.Context) {
 		who.answer = who.Write(wctx)
 		who.answeredAt = time.Now()
 		who.answered = true
+		if who == second {
+			rig.applyForce.secondAnswered()
+		}
 		if who == second && run.Variant == PlantedSuccess && who.answer != nil {
 			who.planted = true
 		}
@@ -235,6 +243,7 @@ func runOnce(t *testing.T, c Case, run Trial) Outcome {
 					testnats.OnServer(rig.Cluster.Servers[leaderMember]))
 			}
 		}
+		rig.applyForce.beforeRelease(t)
 	}
 
 	// Except at the BeforeReads placement, which only an AfterLanding case runs (trialSets), the
