@@ -182,9 +182,6 @@ func pullRound(at core.Time, row Row, d ReviewDecision, pr *PullRequest, own boo
 				return round{outcome: roundStuck, cause: stuckApprovedOtherCode, head: pr.Head, reason: personApprovalUnreadWords(row.Commit, d.Head, *pr)}
 			}
 		}
-		if own && pr.State == PullRequestOpen && pr.Draft {
-			return round{}
-		}
 		switch pr.State {
 		case PullRequestClosed:
 			return round{}
@@ -192,6 +189,9 @@ func pullRound(at core.Time, row Row, d ReviewDecision, pr *PullRequest, own boo
 			return round{outcome: roundApproved}
 		}
 		if !roundWaitsOnMergeState(d, *pr) {
+			if own && pr.Draft {
+				return round{}
+			}
 			return round{outcome: roundApproved}
 		}
 		outcome := mergeOutcomeOf(*pr, at)
