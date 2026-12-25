@@ -64,9 +64,11 @@ const manifestChunk = 64
 //     out for size; fewer than MinVersions versions, or a source without artifact_version_forms,
 //     is refused;
 //  2. scratch drops the foreign keys of artifacts, and takes every column of those documents'
-//     rows of artifacts, artifact_versions and artifact_version_forms with its user triggers off
-//     (copyRepackDocuments); the source's connection closes once the copy ends;
-//  3. the manifest records each version as every route reads it (manifestOf);
+//     rows of artifacts, artifact_versions and artifact_version_forms with its user triggers off,
+//     each document's versions up to the highest the selection read (copyRepackDocuments); the
+//     source's connection closes once the copy ends;
+//  3. the manifest records each version as every route reads it (manifestOf), and a version it
+//     cannot read, a delta whose base the copy lacks or a corrupt row, is refused before any pass;
 //  4. Left is the rows the pass owes, and the longest run of equal versions is found;
 //  5. pass runs StopAfterCalls times and then again until the sweep has finished and no mark is
 //     owed; a call that changes, claims and marks nothing before then ends the loop with an error
@@ -108,6 +110,9 @@ func RepackCheck(ctx context.Context, connect func(context.Context) (*pgx.Conn, 
 		return report, err
 	}
 	report.DigestBefore = before.digest()
+	if unread := before.unreadable(); len(unread) > 0 {
+		return report, fmt.Errorf("the copy cannot read version %s before the pass, so it cannot show what the pass changes there: a delta whose base the copy lacks, or a corrupt row", strings.Join(unread, ", version "))
+	}
 	if report.OldFormBefore, err = Left(ctx, scratch); err != nil {
 		return report, err
 	}
@@ -143,6 +148,7 @@ func RepackCheck(ctx context.Context, connect func(context.Context) (*pgx.Conn, 
 type repackDocument struct {
 	id       string
 	versions int
+	last     int
 	bytes    int64
 }
 
@@ -223,11 +229,11 @@ func selectRepackDocuments(ctx context.Context, source *repackSource, options Re
 	}
 	candidates, err := sourceRows(ctx, source, func(row pgx.CollectableRow) (repackDocument, error) {
 		var document repackDocument
-		err := row.Scan(&document.id, &document.versions, &document.bytes)
+		err := row.Scan(&document.id, &document.versions, &document.last, &document.bytes)
 		return document, err
 	}, `
 		with top as (
-			select v.artifact_id, pg_catalog.count(*) as versions
+			select v.artifact_id, pg_catalog.count(*) as versions, pg_catalog.max(v.number) as last
 			  from public.artifact_versions v
 			  join public.artifacts a on a.id = v.artifact_id
 			 where a.kind = 'doc'
@@ -235,7 +241,7 @@ func selectRepackDocuments(ctx context.Context, source *repackSource, options Re
 			 order by pg_catalog.count(*) desc, v.artifact_id
 			 limit $1
 		)
-		select top.artifact_id::text, top.versions,
+		select top.artifact_id::text, top.versions, top.last,
 		       (select coalesce(pg_catalog.sum(`+DocumentSizeOf("v")+`), 0)::bigint
 		          from public.artifact_versions v where v.artifact_id = top.artifact_id)
 		  from top
@@ -297,7 +303,7 @@ func copyRepackDocuments(ctx context.Context, source *repackSource, scratch *pgx
 	artifactStatement := `select ` + artifactList + ` from public.artifacts t where t.id = $1::uuid`
 	sizesStatement := `select v.number, ` + repackStoredBytes + `
 		  from public.artifact_versions v left join public.artifact_version_forms f on f.version_id = v.id
-		 where v.artifact_id = $1::uuid order by v.number`
+		 where v.artifact_id = $1::uuid and v.number <= $2 order by v.number`
 	batchStatement := `select ` + versionList + `, f.version_id is not null, ` + formList + `
 		  from public.artifact_versions t left join public.artifact_version_forms f on f.version_id = t.id
 		 where t.artifact_id = $1::uuid and t.number between $2 and $3
@@ -318,7 +324,7 @@ func copyRepackDocuments(ctx context.Context, source *repackSource, scratch *pgx
 			var s size
 			err := row.Scan(&s.number, &s.bytes)
 			return s, err
-		}, sizesStatement, document.id)
+		}, sizesStatement, document.id, document.last)
 		if err != nil {
 			return fmt.Errorf("read the sizes of the versions of document %s: %w", document.id, err)
 		}
@@ -528,6 +534,16 @@ func (m manifest) digest() string {
 		_, _ = fmt.Fprintf(h, "%s %d %s\n", key.artifact, key.number, m[key])
 	}
 	return hex.EncodeToString(h.Sum(nil))
+}
+
+func (m manifest) unreadable() []string {
+	var out []string
+	for _, key := range m.sortedKeys() {
+		if text, _, _ := strings.Cut(m[key], " "); text == "text=unreadable" || text == "text=missing" {
+			out = append(out, key.artifact+" "+strconv.Itoa(key.number))
+		}
+	}
+	return out
 }
 
 func (m manifest) differing(after manifest) []string {
