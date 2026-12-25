@@ -241,7 +241,7 @@ def all_files(include_sleep_rule = True):
         sleep_rule_test()
     daemon_source_checks()
     envoy_source_checks()
-    if (native.package_name() == "tools" or native.package_name().startswith("tools/")) and not native.existing_rule("tools_gofmt_subtree"):
+    if (native.package_name() == "tools" or native.package_name().startswith("tools/")) and not native.existing_rule("tools_gofmt_test"):
         tools_source_checks()
 
 def _vet_package_inputs():
