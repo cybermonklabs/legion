@@ -51,7 +51,7 @@ Each item below names a flag, then what it means.
 
   optional: the package's tarball, as [`lib/pack-plugin.sh`](./pack-plugin.md#libpack-pluginsh) packs it, installed in place of a fresh pack.
   `packages/pi-legion`'s `rig_plugins` packs both plugins this way in a Bazel action, and the skill-scenario rig passes its tarballs here (`SKILL_SCENARIOS_PREBUILT_PLUGINS`).
-  Refused when empty and when it is not a file.
+  Refused when empty, when it is not a file, and when its manifest names another package than `--package`'s, as `packages/<package>/package.json` names it.
 
 The first four flags are required; each refusal names its flag and exits 2.
 Stdout is exactly one line, the installed manifest's path as `HOME=<home> OMP_PROFILE=<name> omp plugin list --json` reports the plugin;

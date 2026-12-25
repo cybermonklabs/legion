@@ -70,7 +70,8 @@ tree_key() {
   fi
   if ! digest=$(
     cd "$label" || exit 1
-    git diff HEAD --binary || exit 1
+    git diff-index HEAD || exit 1
+    git diff-index -z --name-only --diff-filter=d HEAD | xargs -0 -r git hash-object -- || exit 1
     git ls-files -z --others --exclude-standard | xargs -0 -r sha256sum -- || exit 1
   ) || ! digest=$(printf '%s' "$digest" | sha256sum); then
     echo "label-texts: the digest of $label's changes failed, so its tree has no key" >&2
@@ -243,6 +244,10 @@ build() {
   local key
   key=$(label_key) || exit 1
   local only_compile=$1
+  if [ "$only_compile" = no ] && [ -z "${LEGION_TEST_PG_DSN:-}" ]; then
+    echo "label-texts: LEGION_TEST_PG_DSN is empty, so the label's default tests would skip their database subtests and still print PASS" >&2
+    exit 2
+  fi
   mkdir -p "$bin_root"
   out="$bin_root/$key"
   if [ "${RIG_TEXTS_REQUIRE_PREBUILT:-}" = 1 ]; then

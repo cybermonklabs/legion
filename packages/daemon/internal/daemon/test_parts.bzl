@@ -1,8 +1,8 @@
 """The parts of //packages/daemon/internal/daemon:daemon_test that run their tests apart."""
 
-load("//bazel/bun:defs.bzl", "bun_output")
 load("//bazel/go:defs.bzl", "anchored", "go_case_cap", "go_tagged_inner", "go_test_part")
 load("//bazel/tools:defs.bzl", "with_tools_test")
+load(":plugin_pack.bzl", "PLUGIN_SOURCES", "plugin_pack")
 
 _PLUGIN_PACK = [
     "TestTheAgentModelCheckOnTheRealOhMyPi",
@@ -99,24 +99,6 @@ def daemon_test_parts(daemon_test_env):
         ],
     )
 
-    plugin_sources = [
-        "//:bun.lock",
-        "//:package.json",
-        "//packages/cipher-client:tree",
-        "//packages/contracts:files_all",
-        "//packages/envoy-client:tree",
-        "//packages/pi-envoy:tree",
-        "//packages/pi-legion:tree",
-        "//packages/pi-shared:tree",
-        "//patches:tree",
-        "//scripts:bundled-dependencies.ts",
-        "//scripts:daemon-contract.sh",
-        "//scripts/e2e/lib:pack-plugin.sh",
-        "//scripts:pi-plugin-prepack.sh",
-        "//scripts:third-party-notices.ts",
-        "//skills:tree",
-    ]
-
     go_test_part(
         name = "daemon_plugin_pack_test",
         case_caps = "//bazel/casecap/fragments:packages/daemon/internal/daemon/daemon_plugin_pack_test.tsv",
@@ -126,7 +108,7 @@ def daemon_test_parts(daemon_test_env):
             "-test.run",
             anchored(_PLUGIN_PACK),
         ],
-        data = native.glob(["testdata/**"]) + plugin_sources,
+        data = native.glob(["testdata/**"]) + PLUGIN_SOURCES,
         deadline = 120,
         env = {},
         env_inherit = [],
@@ -148,26 +130,10 @@ def daemon_test_parts(daemon_test_env):
         tag = "e2e",
     )
 
-    bun_output(
+    plugin_pack(
         name = "daemon_step_models_chain_plugins",
-        srcs = plugin_sources + [
-            "//:bazel_pins",
-            "//packages/claude-envoy:tree",
-        ],
-        command = [
-            "bash",
-            "-ec",
-            """
-for package in pi-envoy pi-legion; do
-    tarball=$(bash scripts/e2e/lib/pack-plugin.sh "$package" "$1/$package")
-    mv "$tarball" "$1/$package.tgz"
-    rmdir "$1/$package"
-done
-bun packages/claude-envoy/scripts/build.ts --out "$1/claude-envoy"
-""",
-            "build-chain-plugins",
-        ],
-        tools = ["//bazel/tools:jq"],
+        srcs = ["//packages/claude-envoy:tree"],
+        then = 'bun packages/claude-envoy/scripts/build.ts --out "$1/claude-envoy"\n',
     )
 
     caps = go_case_cap(
@@ -185,7 +151,7 @@ bun packages/claude-envoy/scripts/build.ts --out "$1/claude-envoy"
             anchored(_STEP_MODELS_CHAIN),
             "-test.v",
         ],
-        data = caps.data + native.glob(["testdata/**"]) + plugin_sources + [
+        data = caps.data + native.glob(["testdata/**"]) + PLUGIN_SOURCES + [
             ":daemon_step_models_chain_test_inner",
             ":daemon_step_models_chain_plugins",
             ":test_files",

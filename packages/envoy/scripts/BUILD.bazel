@@ -89,16 +89,6 @@ filegroup(
 )
 
 filegroup(
-    name = "reads_controller_p0",
-    srcs = [
-        "lib/exec-env.sh",
-        "lib/nats-host.sh",
-        "lib/pg-url.sh",
-    ],
-    visibility = ["//packages/pi-legion:__pkg__"],
-)
-
-filegroup(
     name = "reads_scripts_e2e_lib",
     srcs = [
         "database-skips.sh",

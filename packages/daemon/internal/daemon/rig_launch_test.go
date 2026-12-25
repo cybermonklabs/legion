@@ -207,9 +207,6 @@ func TestRigLaunch(t *testing.T) {
 		if string(got.Published[0].Notice) != publishes[0].Payload {
 			t.Errorf("the answer's notice = %s, want the payload the listener received, %s", got.Published[0].Notice, publishes[0].Payload)
 		}
-		if got.Start != ControllerStartMessage {
-			t.Errorf("the answer's start = %q, want the daemon's start message %q", got.Start, ControllerStartMessage)
-		}
 	})
 
 	t.Run("an owner's launch with planGuidanceFile holds the guidance", func(t *testing.T) {

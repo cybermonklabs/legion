@@ -54,16 +54,18 @@ with_tools_test(
     name = "rig_texts_e2e_test",
     size = "small",
     args = [
+        "$(rlocationpath //packages/pi-legion:scripts/skill-scenarios/label-texts.sh)",
         "$(rlocationpath :rig_test_binaries)",
         "$(rlocationpath %s)" % _RIG_TEXTS_CASE_ADAPTER,
     ],
-    # Each test runs from its own package's directory, as label-texts.sh runs it; the rig tests'
-    # sources put those directories in the runfiles.
+    # label-texts.sh runs each test from its own package's directory, which these files put in the
+    # runfiles.
     data = _RIG_TEXTS_CAPS.data + [
         ":rig_test_binaries",
-        "//packages/daemon/internal/api:reads_controller_p0",
-        "//packages/daemon/internal/daemon:reads_controller_p0",
-        "//packages/daemon/internal/workflow:reads_controller_p0",
+        "//packages/daemon/internal/api:rig_test_files",
+        "//packages/daemon/internal/daemon:rig_test_files",
+        "//packages/daemon/internal/workflow:rig_test_files",
+        "//packages/pi-legion:scripts/skill-scenarios/label-texts.sh",
     ],
     deadline = 60,
     env = _RIG_TEXTS_CAPS.env,

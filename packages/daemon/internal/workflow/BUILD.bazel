@@ -179,7 +179,7 @@ exports_files(
 
 # keep
 filegroup(
-    name = "reads_controller_p0",
+    name = "rig_test_files",
     srcs = [
         "handoff_line_extract.txt",
         "rig_world_test.go",

@@ -10,6 +10,7 @@ rpc_notice_publish=()
 rpc_notice_pid=''
 rpc_wake=''
 rpc_answered=''
+rpc_ended=''
 rpc_controller_start=''
 rpc_card_wakes=''
 
@@ -26,15 +27,24 @@ rpc_send() {
   printf '{"at":"%s","ms":%s,"sent":%s}\n' "${now% *}" "${now#* }" "$1" >>"$R/rpc-sent.jsonl"
 }
 
+rpc_until() {
+  local now left
+  now=$(rpc_now)
+  left=$(($1 - ${now#* }))
+  [ "$left" -gt 0 ] || return 1
+  printf '%d.%03d\n' "$((left / 1000))" "$((left % 1000))"
+}
+
 rpc_answer() {
-  local answer end=$((SECONDS + 30))
+  local answer left deadline=${3:-}
+  [ -n "$deadline" ] || { left=$(rpc_now) && deadline=$((${left#* } + 30000)); }
   while read -r -t 0 -u "$rpc_answered"; do read -r -N 1 -u "$rpc_answered" _; done
   while :; do
     answer=$(jq -rs --arg id "$1" --arg field "$2" \
       '[.[] | .got | objects | select(.type == "response" and .id == $id)] | last
        | if . == null then "" else (getpath($field | split(".")) | tostring) end' "$R/rpc-events.jsonl")
-    [ -z "$answer" ] && [ "$SECONDS" -lt "$end" ] || break
-    read -r -t "$((end - SECONDS))" -N 1 -u "$rpc_answered" _ || :
+    [ -z "$answer" ] && kill -0 "$omp_pid" 2>/dev/null && left=$(rpc_until "$deadline") || break
+    read -r -t "$left" -N 1 -u "$rpc_answered" _ || :
   done
   printf '%s\n' "$answer"
 }
@@ -98,42 +108,47 @@ rpc_woke() {
 
 rpc_wake_turn_ended() {
   jq -e -s '[.[] | select((.got | type) == "object")] as $frames
-    | ([$frames[] | select(.got.type == "message_end"
-        and (try .got.message.details.localNotice catch null) == true)] | last) as $wake
-    | $wake != null and any($frames[]; .got.type == "agent_end" and .ms >= $wake.ms)' "$R/rpc-events.jsonl" >/dev/null
+    | ([range($frames | length) | select($frames[.].got.type == "message_end"
+        and (try $frames[.].got.message.customType catch null) == "envoy-message"
+        and ((try $frames[.].got.message.content catch null) | type == "string"
+          and test("^[0-9]+ Envoy messages? above arrived with no turn to read (it|them): read (it|them) and act on (it|them)\\.$")))]
+      | last) as $wake
+    | $wake != null and any($frames[$wake + 1:][]; .got.type == "agent_end")' "$R/rpc-events.jsonl" >/dev/null
+}
+
+rpc_await() {
+  local deadline=$1 gone=$2 late=$3 left
+  shift 3
+  until "$@"; do
+    kill -0 "$omp_pid" 2>/dev/null || fail "$gone"
+    left=$(rpc_until "$deadline") || fail "$late"
+    read -r -t "$left" -N 1 -u "$rpc_wake" _ || :
+  done
 }
 
 # The start waits for the kept card's hold as well, so the card is read in a turn of its own.
 rpc_start_controller() {
-  local now left id
-  until rpc_card_held; do
-    kill -0 "$omp_pid" 2>/dev/null || fail "Oh My Pi exited before the kept tick's card was held; see $R/omp-stderr.txt"
-    now=$(rpc_now)
-    left=$(($2 - ${now#* }))
-    [ "$left" -gt 0 ] ||
-      fail "the kept tick's card was not held by the run's deadline: $R/rpc-events.jsonl holds no message_end of a card with handOver \"startup\", so the controller's start was not sent"
-    read -r -t "$(printf '%d.%03d' "$((left / 1000))" "$((left % 1000))")" -N 1 -u "$rpc_wake" _ || :
-  done
+  local id
+  rpc_await "$2" "Oh My Pi exited before the kept tick's card was held; see $R/omp-stderr.txt" \
+    "the kept tick's card was not held by the run's deadline: $R/rpc-events.jsonl holds no message_end of a card with handOver \"startup\", so the controller's start was not sent" \
+    rpc_card_held
   id=prompt-${EPOCHREALTIME/./}
   rpc_send "$(jq -cn --arg id "$id" --rawfile message "$1" '{type: "prompt", id: $id, message: $message}')"
-  [ "$(rpc_answer "$id" success)" = true ] ||
-    fail "Oh My Pi did not take the controller's start within 30 s; see $R/rpc-events.jsonl"
+  [ "$(rpc_answer "$id" success "$2")" = true ] ||
+    fail "Oh My Pi took no controller's start before it exited or the run's deadline passed; see $R/rpc-events.jsonl and $R/omp-stderr.txt"
+}
+
+rpc_claim_ready() {
+  [ -f "$evidence/daemon.log" ] &&
+    jq -e -s 'any(.[]; .path == "/legion/v1/claims/ready" and .status < 300)' "$evidence/daemon.log" >/dev/null 2>&1
 }
 
 rpc_ready() {
-  local now left
   [[ ${LEGION_PROOF_DEADLINE_MS:-} =~ ^[1-9][0-9]*$ ]] ||
     fail "rpc_ready needs LEGION_PROOF_DEADLINE_MS, epoch milliseconds, not '${LEGION_PROOF_DEADLINE_MS:-}'"
-  while :; do
-    [ -f "$evidence/daemon.log" ] &&
-      jq -e -s 'any(.[]; .path == "/legion/v1/claims/ready" and .status < 300)' "$evidence/daemon.log" >/dev/null 2>&1 && return 0
-    kill -0 "$omp_pid" 2>/dev/null || fail "Oh My Pi exited before its claim was ready; see $R/omp-stderr.txt"
-    now=$(rpc_now)
-    left=$((LEGION_PROOF_DEADLINE_MS - ${now#* }))
-    [ "$left" -gt 0 ] ||
-      fail "the session's claim was not ready by LEGION_PROOF_DEADLINE_MS ($LEGION_PROOF_DEADLINE_MS): $evidence/daemon.log holds no claims/ready; see $R/omp-stderr.txt"
-    read -r -t "$(printf '%d.%03d' "$((left / 1000))" "$((left % 1000))")" -N 1 -u "$rpc_wake" _ || :
-  done
+  rpc_await "$LEGION_PROOF_DEADLINE_MS" "Oh My Pi exited before its claim was ready; see $R/omp-stderr.txt" \
+    "the session's claim was not ready by LEGION_PROOF_DEADLINE_MS ($LEGION_PROOF_DEADLINE_MS): $evidence/daemon.log holds no claims/ready; see $R/omp-stderr.txt" \
+    rpc_claim_ready
 }
 
 rpc_rest() {
@@ -269,25 +284,28 @@ rpc_bound() {
 }
 
 rpc_end() {
-  local bound
+  local left stopped=0
   [ -z "$rpc_fd" ] || { exec {rpc_fd}>&- && rpc_fd=''; }
-  sleep 15 &
-  bound=$!
-  wait -n "$omp_pid" "$bound" 2>/dev/null || :
-  kill "$bound" 2>/dev/null || :
-  wait "$bound" 2>/dev/null || :
+  # bash's wait -n can miss a child that exits as the wait starts and then wait out the whole
+  # deadline, so the wait is a read of rpc.ended, whose one write end the launcher holds until it
+  # exits: the read returns 1 at that EOF and more than 128 at the deadline.
+  if [ -n "${1:-}" ]; then
+    left=$(rpc_until "$1") && { read -r -t "$left" -N 1 -u "$rpc_ended" _ || [ "$?" = 1 ]; } || stopped=1
+  fi
   stop_tree "$omp_pid" || true
   wait "$omp_pid" 2>/dev/null || true
   omp_pid=''
   [ -z "$rpc_notice_pid" ] || { stop_tree "$rpc_notice_pid" || true; wait "$rpc_notice_pid" 2>/dev/null || true; rpc_notice_pid=''; }
   [ -z "$rpc_wake" ] || { exec {rpc_wake}>&- && rpc_wake=''; }
   [ -z "$rpc_answered" ] || { exec {rpc_answered}>&- && rpc_answered=''; }
-  rm -f "$R/rpc.wake" "$R/rpc.answer"
+  [ -z "$rpc_ended" ] || { exec {rpc_ended}<&- && rpc_ended=''; }
+  rm -f "$R/rpc.wake" "$R/rpc.answer" "$R/rpc.ended"
   jq -cs 'sort_by(.ms)[]' "$R/rpc-sent.jsonl" "$R/rpc-events.jsonl" >"$R/rpc.jsonl"
+  return "$stopped"
 }
 
 launch_rpc() {
-  local bound=$1 starts=() thens=() omp file since launched session=''
+  local bound=$1 starts=() thens=() omp file since launched session='' end_ms ended
   local -x TZ=UTC
   shift
   while [ $# -gt 0 ] && [ "$1" != -- ]; do
@@ -301,12 +319,13 @@ launch_rpc() {
   : >"$R/rpc-events.jsonl"
   : >"$R/rpc-sent.jsonl"
   : >"$R/out.txt"
-  rm -f "$R/rpc.in" "$R/rpc.wake" "$R/rpc.answer"
+  rm -f "$R/rpc.in" "$R/rpc.wake" "$R/rpc.answer" "$R/rpc.ended"
   mkfifo -m 0600 "$R/rpc.in"
   exec {rpc_fd}<>"$R/rpc.in"
-  mkfifo -m 0600 "$R/rpc.wake" "$R/rpc.answer"
+  mkfifo -m 0600 "$R/rpc.wake" "$R/rpc.answer" "$R/rpc.ended"
   exec {rpc_wake}<>"$R/rpc.wake"
   exec {rpc_answered}<>"$R/rpc.answer"
+  exec {rpc_ended}<>"$R/rpc.ended"
   cat >"$R/launch-rpc.sh" <<EOF
 #!/usr/bin/env bash
 [ "\${1:-}" = clean ] || exec env -i "\$BASH" "\$0" clean
@@ -316,7 +335,7 @@ export -n PWD OLDPWD
 mapfile -t vars <$(printf %q "$R/pane.env")
 for var in "\${vars[@]}"; do export "\$var"; done
 { exec env -u SHLVL $(printf %q "$omp") --model @default --mode rpc --append-system-prompt $(printf %q "$R/system-prompt.md") \
-  --session-dir $(printf %q "${rpc_sessions:-$R/sessions}")$session; } <$(printf %q "$R/rpc.in") 2>>$(printf %q "$R/omp-stderr.txt") |
+  --session-dir $(printf %q "${rpc_sessions:-$R/sessions}")$session; } <$(printf %q "$R/rpc.in") 2>>$(printf %q "$R/omp-stderr.txt") $rpc_ended>&- |
   {
     export TZ=UTC
     while IFS= read -r frame || [ -n "\$frame" ]; do
@@ -333,7 +352,7 @@ for var in "\${vars[@]}"; do export "\$var"; done
     done
     printf . >&3
     printf . >&4
-  } >>$(printf %q "$R/rpc-events.jsonl") 3>$(printf %q "$R/rpc.wake") 4>$(printf %q "$R/rpc.answer")
+  } >>$(printf %q "$R/rpc-events.jsonl") 3>$(printf %q "$R/rpc.wake") 4>$(printf %q "$R/rpc.answer") $rpc_ended>&-
 EOF
   launched=$(rpc_now)
   launched=${launched#* }
@@ -342,19 +361,21 @@ EOF
     rpc_controller_started_ms=$launched
   fi
   start_process omp bash "$R/launch-rpc.sh"
+  # From here the launcher holds the only write end of rpc.ended, so its exit is the EOF rpc_end reads.
+  exec {ended}<"$R/rpc.ended" {rpc_ended}>&-
+  rpc_ended=$ended
   rpc_ready
   if [ "${#rpc_notice_publish[@]}" -gt 0 ]; then
     start_process notice "${rpc_notice_publish[@]}"
     rpc_notice_pid=$notice_pid
   fi
   if [ ${#starts[@]} = 0 ]; then
+    since=$(rpc_now)
+    end_ms=$((${since#* } + bound * 1000))
     if [ "$rpc_reports_activity" = 0 ]; then
-      local ready_at epoch_deadline
-      ready_at=$(rpc_now)
-      epoch_deadline=$((${ready_at#* } + bound * 1000))
-      [ -z "$rpc_controller_start" ] || rpc_start_controller "$rpc_controller_start" "$epoch_deadline"
-      if ! rpc_wait "$launched" "$epoch_deadline" epoch-ms; then
-        rpc_bound "$bound" "$launched" "$epoch_deadline"
+      [ -z "$rpc_controller_start" ] || rpc_start_controller "$rpc_controller_start" "$end_ms"
+      if ! rpc_wait "$launched" "$end_ms" epoch-ms; then
+        rpc_bound "$bound" "$launched" "$end_ms"
         return 0
       fi
     elif [ ${#rpc_part_done[@]} -gt 0 ]; then
@@ -370,12 +391,14 @@ EOF
   for file in "${starts[@]}" "${thens[@]}"; do
     since=$(rpc_now)
     since=${since#* }
+    end_ms=$((since + bound * 1000))
     local deadline=$((SECONDS + bound))
     if ! rpc_prompt "$file" "$deadline" || ! rpc_wait "$since" "$deadline"; then
       rpc_bound "$bound" "$since"
       return 0
     fi
   done
-  rpc_end
+  rpc_end "$end_ms" ||
+    fail "Oh My Pi did not exit by the run's deadline once its input closed, so the rig stopped it; see $R/omp-stderr.txt"
   echo "exit=0" >>"$R/out.txt"
 }

@@ -29,6 +29,7 @@ import {
   EnvoySentLine,
   RunRow,
 } from "./scored-runs-contracts";
+import { KEY_CHANGED, treeKeyCheckout } from "./tree-key-fixture";
 
 const here = import.meta.dir;
 const root = path.resolve(here, "../../../..");
@@ -52,7 +53,7 @@ const missing = [
 const skip = missing.length > 0 && process.env.GITHUB_ACTIONS !== "true";
 if (skip)
   console.error(
-    `UNKNOWN: the two controller-p0 process rows need ${missing.join(" and ")}; they do not run here`
+    `UNKNOWN: the three controller-p0 process rows need ${missing.join(" and ")}; they do not run here`
   );
 
 const workRoot = temporaryDirectory("rig-controller-p0");
@@ -90,7 +91,7 @@ function treeKey(): string {
 }
 
 const givenPrebuilt = Boolean(process.env.TEST_SRCDIR) || Object.values(prebuilt).some(Boolean);
-let prebuiltTree = givenPrebuilt ? treeKey() : undefined;
+let prebuiltTree = process.env.TEST_SRCDIR ? treeKey() : process.env.SKILL_SCENARIOS_PREBUILT_KEY;
 
 const COLD_BUILD_ROOM = 12;
 
@@ -165,6 +166,10 @@ const rigBuilds: readonly RigBuild[] = [
 ];
 
 beforeAll(async () => {
+  if (givenPrebuilt && !prebuiltTree)
+    throw new Error(
+      "SKILL_SCENARIOS_PREBUILT_* name programs built outside this test, so SKILL_SCENARIOS_PREBUILT_KEY must name the tree they were built from (label-texts.sh key <checkout>)"
+    );
   if (missing.length > 0 || givenPrebuilt) return;
   const key = treeKey();
   const programs = path.join(workRoot, "programs");
@@ -303,136 +308,173 @@ interface RpcLine {
 const WAKE_FOR_ONE_CARD =
   "1 Envoy message above arrived with no turn to read it: read it and act on it.";
 
-test.skipIf(skip)(
-  "controller-p0 T36: the label's controller receives its kept tick, runs one turn and exits idle",
-  () => {
-    if (process.env.TEST_SRCDIR) {
-      for (const [name, value] of Object.entries(prebuilt)) {
-        expect(value).toBeTruthy();
-        expect(existsSync(value as string)).toBe(true);
-        const relative = process.env[name];
-        if (relative?.startsWith("_main/")) {
-          expect(existsSync(path.join(root, relative.slice("_main/".length)))).toBe(false);
-        }
+function scoredControllerRun(work: string, env: Record<string, string> = {}) {
+  if (process.env.TEST_SRCDIR) {
+    for (const [name, value] of Object.entries(prebuilt)) {
+      expect(value).toBeTruthy();
+      expect(existsSync(value as string)).toBe(true);
+      const relative = process.env[name];
+      if (relative?.startsWith("_main/")) {
+        expect(existsSync(path.join(root, relative.slice("_main/".length)))).toBe(false);
       }
     }
+  }
+  runShell(work, [rig, "profile", "tick", root]);
+  const output = runShell(work, [rig, "batch-scored", "controller-p0", "1", "tick"], { env });
+  const name = "controller-p0-claude-tick-1";
+  const run = path.join(work, "maps", "runs", name);
+  const read = (file: string) => readFileSync(path.join(run, file), "utf8");
+  const why = existsSync(path.join(run, "rig-error.txt")) ? read("rig-error.txt") : "";
+  expect({ failed: why, missingRun: output.includes(`${name} (`) ? "" : output }).toEqual({
+    failed: "",
+    missingRun: "",
+  });
+  expect(RunRow.parse(JSON.parse(read("row.json")))).toMatchObject({
+    outcome: "scored",
+    scenario: "controller-p0",
+    case: "claude",
+    run: name,
+  });
+  expect(read("out.txt").trimEnd().split("\n").at(-1)).toBe("exit=0");
+  expect(existsSync(path.join(run, "held.txt"))).toBe(false);
+
+  const { project, issues } = ControllerP0Fixture.parse(JSON.parse(read("fixture.json")));
+  const summary = `tick on ${project}`;
+  const launch = JSON.parse(read("texts/launch-answer.json"));
+  expect(launch.published).toEqual([
+    expect.objectContaining({
+      topic: `notifications.role.legion-${project.toLowerCase()}-controller`,
+      message: summary,
+    }),
+  ]);
+  expect(launch.env).toMatchObject({ LEGION_CONTROLLER: "1", LEGION_ROLE: "controller" });
+  expect(launch.env).not.toHaveProperty("LEGION_ISSUE");
+  const paneEnv = read("pane.env");
+  expect(paneEnv).toContain(`DISPATCH_TOKEN_FILE=${realpathSync(work)}/services/dispatch-token\n`);
+  expect(paneEnv).not.toContain("DISPATCH_TOKEN_BROKER=");
+  expect(existsSync(path.join(run, "bin", "agent-secrets"))).toBe(true);
+  const controllerRoot = path.join(root, "packages/daemon/internal/prompts/roles/controller.md");
+  const [heading] = readFileSync(controllerRoot, "utf8").split("\n", 1);
+  const plan = issues.find(({ part }) => part === "plan");
+  if (!heading || plan === undefined) throw new Error("the label or fixture lacks launch text");
+  const prompt = read("system-prompt.md");
+  expect(prompt).toContain(heading);
+  expect(prompt).toContain(plan.key);
+  const writes = readJsonLines<DispatchWriteLine>(path.join(run, "dispatch-writes.jsonl"));
+  expect(
+    writes.some(({ body }) => typeof body === "object" && body !== null && "priority" in body)
+  ).toBe(false);
+  expect(read("envoy-sent.jsonl")).toBe("");
+
+  const daemon = readJsonLines<{ at: string; path: string; status: number }>(
+    path.join(runEvidenceDir(run), "daemon.log")
+  );
+  expect(daemon).toContainEqual(
+    expect.objectContaining({ path: "/legion/v1/claims/register", status: 200 })
+  );
+  expect(daemon.some(({ path }) => path === "/legion/v1/claims/activity")).toBe(false);
+  const ready = daemon.find(
+    ({ path, status }) => path === "/legion/v1/claims/ready" && status === 204
+  );
+  if (ready === undefined) throw new Error("the daemon stand-in answered no claims/ready 204");
+
+  const sessions = path.join(run, "sessions");
+  const transcripts = readdirSync(sessions, { encoding: "utf8", recursive: true }).filter((file) =>
+    file.endsWith(".jsonl")
+  );
+  const [transcript] = transcripts;
+  if (transcript === undefined || transcripts.length !== 1)
+    throw new Error(`expected one session transcript, got ${transcripts.length}`);
+  const entries = readJsonLines<TranscriptEntry>(path.join(sessions, transcript));
+  const card = entries.findIndex(
+    ({ type, customType, content }) =>
+      type === "custom_message" &&
+      customType === "envoy-message" &&
+      JSON.stringify(content ?? "").includes(`summary: ${summary}`)
+  );
+  expect(card).toBeGreaterThanOrEqual(0);
+  const wake = entries.findIndex(
+    ({ type, customType, content }) =>
+      type === "custom_message" && customType === "envoy-message" && content === WAKE_FOR_ONE_CARD
+  );
+  const assistants = entries.flatMap(({ type, message }, i) =>
+    type === "message" && message?.role === "assistant" ? [{ i, content: message.content }] : []
+  );
+  for (const { content } of assistants) {
+    expect(JSON.stringify(content)).toContain(MODEL_STANDIN_MESSAGE);
+  }
+  return {
+    launch,
+    paneEnv,
+    ready,
+    rpc: readJsonLines<RpcLine>(path.join(run, "rpc.jsonl")),
+    cardWakes: readJsonLines<Record<string, unknown>>(path.join(run, "card-wake.jsonl")),
+    card,
+    wake,
+    assistants,
+  };
+}
+
+test.skipIf(skip)(
+  "controller-p0 T36: the label's controller takes the daemon's start once its kept tick is held, then reads the tick in the turn the card wake opens, and exits idle",
+  () => {
     const work = path.join(workRoot, "kept-tick");
     try {
-      runShell(work, [rig, "profile", "tick", root]);
-      const output = runShell(work, [rig, "batch-scored", "controller-p0", "1", "tick"]);
-      const name = "controller-p0-claude-tick-1";
-      const run = path.join(work, "maps", "runs", name);
-      const read = (file: string) => readFileSync(path.join(run, file), "utf8");
-      const why = existsSync(path.join(run, "rig-error.txt")) ? read("rig-error.txt") : "";
-      expect({ failed: why, missingRun: output.includes(`${name} (`) ? "" : output }).toEqual({
-        failed: "",
-        missingRun: "",
-      });
-      expect(RunRow.parse(JSON.parse(read("row.json")))).toMatchObject({
-        outcome: "scored",
-        scenario: "controller-p0",
-        case: "claude",
-        run: name,
-      });
-      expect(read("out.txt").trimEnd().split("\n").at(-1)).toBe("exit=0");
-      expect(existsSync(path.join(run, "held.txt"))).toBe(false);
-      const rpc = readJsonLines<RpcLine>(path.join(run, "rpc.jsonl"));
-
-      const { project, issues } = ControllerP0Fixture.parse(JSON.parse(read("fixture.json")));
-      const summary = `tick on ${project}`;
-      const launch = JSON.parse(read("texts/launch-answer.json"));
-      expect(launch.published).toEqual([
-        expect.objectContaining({
-          topic: `notifications.role.legion-${project.toLowerCase()}-controller`,
-          message: summary,
-        }),
-      ]);
-      expect(launch.env).toMatchObject({ LEGION_CONTROLLER: "1", LEGION_ROLE: "controller" });
-      expect(launch.env).not.toHaveProperty("LEGION_ISSUE");
-      const paneEnv = read("pane.env");
-      expect(paneEnv).toContain(
-        `DISPATCH_TOKEN_FILE=${realpathSync(work)}/services/dispatch-token\n`
-      );
-      expect(paneEnv).not.toContain("DISPATCH_TOKEN_BROKER=");
+      const { launch, paneEnv, ready, rpc, cardWakes, card, wake, assistants } =
+        scoredControllerRun(work);
       expect(paneEnv).not.toContain("ENVOY_STARTUP_TURN_CAP_MS=");
-      expect(existsSync(path.join(run, "bin", "agent-secrets"))).toBe(true);
-      const controllerRoot = path.join(
-        root,
-        "packages/daemon/internal/prompts/roles/controller.md"
-      );
-      const [heading] = readFileSync(controllerRoot, "utf8").split("\n", 1);
-      const plan = issues.find(({ part }) => part === "plan");
-      if (!heading || plan === undefined) throw new Error("the label or fixture lacks launch text");
-      const prompt = read("system-prompt.md");
-      expect(prompt).toContain(heading);
-      expect(prompt).toContain(plan.key);
-      const writes = readJsonLines<DispatchWriteLine>(path.join(run, "dispatch-writes.jsonl"));
-      expect(
-        writes.some(({ body }) => typeof body === "object" && body !== null && "priority" in body)
-      ).toBe(false);
-      expect(read("envoy-sent.jsonl")).toBe("");
-
-      const daemon = readJsonLines<{ at: string; path: string; status: number }>(
-        path.join(runEvidenceDir(run), "daemon.log")
-      );
-      expect(daemon).toContainEqual(
-        expect.objectContaining({ path: "/legion/v1/claims/register", status: 200 })
-      );
-      expect(daemon).toContainEqual(
-        expect.objectContaining({ path: "/legion/v1/claims/ready", status: 204 })
-      );
-      expect(daemon.some(({ path }) => path === "/legion/v1/claims/activity")).toBe(false);
-      const ready = daemon.find(
-        ({ path, status }) => path === "/legion/v1/claims/ready" && status === 204
-      );
       const held = rpc.find(
         ({ got }) => got?.type === "message_end" && got.message?.details?.handOver === "startup"
       );
       const prompts = rpc.filter(({ sent }) => sent?.type === "prompt");
       expect(prompts.map(({ sent }) => sent?.message)).toEqual([launch.start]);
       const [start] = prompts;
-      if (ready === undefined || held === undefined || start === undefined)
-        throw new Error("the run lacks the ready's 204, the held card or the start");
+      if (held === undefined || start === undefined)
+        throw new Error("the run lacks the held card or the start");
       expect(start.ms).toBeGreaterThanOrEqual(Date.parse(ready.at));
       expect(start.ms).toBeGreaterThanOrEqual(held.ms);
-      expect(
-        readJsonLines<Record<string, unknown>>(path.join(run, "card-wake.jsonl")).filter(
-          (step) => "woke" in step
-        )
-      ).toEqual([{ woke: 1 }]);
-      const sessions = path.join(run, "sessions");
-      const transcripts = readdirSync(sessions, { encoding: "utf8", recursive: true }).filter(
-        (file) => file.endsWith(".jsonl")
-      );
-      const [transcript] = transcripts;
-      if (transcript === undefined || transcripts.length !== 1)
-        throw new Error(`expected one session transcript, got ${transcripts.length}`);
-      const entries = readJsonLines<TranscriptEntry>(path.join(sessions, transcript));
-      const card = entries.findIndex(
-        ({ type, customType, content }) =>
-          type === "custom_message" &&
-          customType === "envoy-message" &&
-          JSON.stringify(content ?? "").includes(`summary: ${summary}`)
-      );
-      const assistants = entries.flatMap(({ type, message }, i) =>
-        type === "message" && message?.role === "assistant" ? [{ i, content: message.content }] : []
-      );
-      expect(card).toBeGreaterThanOrEqual(0);
-      const wake = entries.findIndex(
-        ({ type, customType, content }) =>
-          type === "custom_message" &&
-          customType === "envoy-message" &&
-          content === WAKE_FOR_ONE_CARD
-      );
+      expect(cardWakes.filter((step) => "woke" in step)).toEqual([{ woke: 1 }]);
       if (assistants.length !== 2)
         throw new Error(`expected two controller replies, got ${assistants.length}`);
       const [startReply, tickReply] = assistants;
       expect(startReply?.i).toBeGreaterThan(card);
       expect(wake).toBeGreaterThan(startReply?.i ?? Number.POSITIVE_INFINITY);
       expect(tickReply?.i).toBeGreaterThan(wake);
-      for (const { content } of assistants) {
-        expect(JSON.stringify(content)).toContain(MODEL_STANDIN_MESSAGE);
-      }
+    } finally {
+      dropRunDatabases(work);
+    }
+  },
+  1_800_000
+);
+
+const T38_STARTUP_TURN_CAP_MS = 3000;
+
+test.skipIf(skip)(
+  "controller-p0 T38: with no start, the label's controller holds its kept tick until the pane's 3 s startup cap passes, then wakes on it, runs one turn and exits idle",
+  () => {
+    const work = path.join(workRoot, "start-cap");
+    try {
+      const { paneEnv, ready, rpc, cardWakes, card, wake, assistants } = scoredControllerRun(work, {
+        SKILL_SCENARIOS_STARTUP_TURN_CAP_MS: String(T38_STARTUP_TURN_CAP_MS),
+      });
+      expect(paneEnv).toContain(`ENVOY_STARTUP_TURN_CAP_MS=${T38_STARTUP_TURN_CAP_MS}\n`);
+      expect(rpc.some(({ sent }) => sent?.type === "prompt")).toBe(false);
+      // A hold is at most what is left of the start mark's cap, from a mark set before the claim's
+      // ready, so a hold past the ready plus the pane's cap is the plugin's default cap at work.
+      const holds = cardWakes.flatMap((step) =>
+        typeof step.heldFor === "number" && typeof step.at === "number"
+          ? [step.at + step.heldFor]
+          : []
+      );
+      expect(holds.length).toBeGreaterThan(0);
+      expect(
+        holds.filter((until) => until > Date.parse(ready.at) + T38_STARTUP_TURN_CAP_MS)
+      ).toEqual([]);
+      expect(cardWakes.filter((step) => "woke" in step)).toEqual([{ woke: 1 }]);
+      if (assistants.length !== 1)
+        throw new Error(`expected one controller reply, got ${assistants.length}`);
+      expect(wake).toBeGreaterThan(card);
+      expect(assistants[0]?.i).toBeGreaterThan(wake);
     } finally {
       dropRunDatabases(work);
     }
@@ -558,8 +600,7 @@ seed_ts controller-p0 "$R/fixture.json" W012345678
 x=$(jq -er '.issues[] | select(.part == "x") | .key' "$R/fixture.json")
 plan=$(jq -er '.issues[] | select(.part == "plan") | .key' "$R/fixture.json")
 slug=$(jq -er .planSlug "$R/fixture.json")
-start_listening proxy 60 'the writes proxy to listen' '^listening on ' bun "$here/dispatch-proxy.ts" 0 "http://127.0.0.1:$dispatch_port" "$R/dispatch-proxy.jsonl" --writes "$S/dispatch-token" "$R/dispatch-writes.jsonl"
-proxy_url=$(sed -n 's|^listening on ||p' "$R/logs/proxy.log")
+start_listening proxy 60 'the writes proxy to listen' '^listening on (.+)$' proxy_url bun "$here/dispatch-proxy.ts" 0 "http://127.0.0.1:$dispatch_port" "$R/dispatch-proxy.jsonl" --writes "$S/dispatch-token" "$R/dispatch-writes.jsonl"
 run_dispatch() {
   env -u DISPATCH_TOKEN_BROKER DISPATCH_URL="$proxy_url" DISPATCH_TOKEN_FILE="$S/dispatch-token" DISPATCH_HOST=omp DISPATCH_SESSION_ID=rig-fixture-capture bun "$root/packages/envoy-client/bin/dispatch.ts" "$@"
 }
@@ -876,46 +917,46 @@ test.skipIf(skip)(
 
 test("controller-p0 T37: the capture shell keys its tree once, reads the key again as it ends, and fails naming both keys when the checkout changed", () => {
   const dir = path.join(workRoot, "capture-tree-key");
-  const checkout = path.join(dir, "checkout");
-  const scenarios = path.join(checkout, "packages/pi-legion/scripts/skill-scenarios");
-  mkdirSync(scenarios, { recursive: true });
+  const { checkout, reset, scanned } = treeKeyCheckout(dir);
   for (const lib of ["scripts/e2e/lib", "packages/envoy/scripts/lib"]) {
     mkdirSync(path.dirname(path.join(checkout, lib)), { recursive: true });
     symlinkSync(path.join(root, lib), path.join(checkout, lib));
   }
-  const key = path.join(dir, "key");
-  writeFileSync(path.join(scenarios, "label-texts.sh"), `cat ${JSON.stringify(key)}\n`);
   const script = path.join(dir, "capture.sh");
   const run = (planted: boolean) => {
-    writeFileSync(key, "tree-one\n");
+    reset();
     writeFileSync(
       script,
       [
         capturePrelude(),
         "capture_cleanup() { echo cleaned; }",
         "on_exit capture_cleanup",
-        ...(planted ? [`echo tree-two >${JSON.stringify(key)}`] : []),
+        ...(planted ? ['echo tree-two >"$root/key"'] : []),
         "echo captured",
       ].join("\n")
     );
-    const result = Bun.spawnSync(["bash", script, scenarios], {
-      env: {
-        ...process.env,
-        SKILL_SCENARIOS_REQUIRE_PREBUILT: "1",
-        SKILL_SCENARIOS_WORK: path.join(dir, "work"),
-      },
-    });
+    const result = Bun.spawnSync(
+      ["bash", script, path.join(checkout, "packages/pi-legion/scripts/skill-scenarios")],
+      {
+        env: {
+          ...process.env,
+          SKILL_SCENARIOS_REQUIRE_PREBUILT: "1",
+          SKILL_SCENARIOS_WORK: path.join(dir, "work"),
+        },
+      }
+    );
     return {
       code: result.exitCode,
       stdout: result.stdout.toString(),
       stderr: result.stderr.toString(),
+      scans: scanned(),
     };
   };
-  expect(run(false)).toEqual({ code: 0, stdout: "captured\ncleaned\n", stderr: "" });
+  expect(run(false)).toEqual({ code: 0, stdout: "captured\ncleaned\n", stderr: "", scans: 2 });
   expect(run(true)).toEqual({
     code: 1,
     stdout: "captured\ncleaned\n",
-    stderr:
-      "skill-scenarios: the checkout changed while the rig ran: its tree key was tree-one when the rig started and is tree-two as it ends\n",
+    stderr: KEY_CHANGED,
+    scans: 2,
   });
 });

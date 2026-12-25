@@ -16,20 +16,26 @@ import { type Input, labelInputs } from "./controller-p0-inputs";
 const here = import.meta.dir;
 const root = path.resolve(here, "../../../..");
 const plugin = path.resolve(here, "../..");
-const label = process.env.CONTROLLER_P0_CASE;
-if (label !== "T36" && label !== "T37")
+
+const CASES = ["T36", "T37", "T38"] as const;
+type Case = (typeof CASES)[number];
+const isCase = (value: string | undefined): value is Case => CASES.some((name) => name === value);
+
+function checkedCases(): readonly Case[] {
+  const chosen = process.env.CONTROLLER_P0_CASE;
+  if (isCase(chosen)) return [chosen];
+  if (chosen === undefined && process.env.TEST_SRCDIR === undefined) return CASES;
   throw new Error(
-    `CONTROLLER_P0_CASE is ${label ?? "unset"}: name the case whose data this checks, T36 or T37`
+    `CONTROLLER_P0_CASE is ${chosen ?? "unset"}: each Bazel label names the case whose data it checks, one of ${CASES.join(", ")}`
   );
+}
 
 const TSCONFIG = "Bun, the nearest tsconfig.json of each module it loads";
 const BUN_LISTS =
   "a Bun process of the case: bun test, its resolver or the test's own code, which a trace cannot tell apart";
 
-// Directories a program of the case lists. A listing can decide what a test checks with no file
-// read, so the data keeps every file directly in each. The guard checks that each is present; where
-// the data takes a directory's files by a glob, the glob holds them by construction, and where it
-// names them one by one, each is declared on its own (LISTED_FILES).
+// A listing can decide what a test checks with no file read, so a listed directory keeps every file
+// directly in it; where the data names those files one by one, each is declared (LISTED_FILES).
 const LISTED: readonly string[] = [
   "bazel/bun",
   "packages/cipher-client",
@@ -81,8 +87,8 @@ const LISTED: readonly string[] = [
   "scripts",
 ];
 
-// The root and packages/pi-legion are listed too, but every copy holds them, so only their listed
-// files can go missing, and each is declared on its own.
+// Every copy holds the root and packages/pi-legion, which are listed too, so only these files of
+// theirs can go missing.
 const ROOT_LISTED_FILES: readonly string[] = [
   ".bazelversion",
   ".bun-version",
@@ -94,8 +100,8 @@ const PLUGIN_LISTED_FILES: readonly string[] = [
   "packages/pi-legion/README.md",
   "packages/pi-legion/test-timings.json",
 ];
-// For a listing these files need only be present: the guard checks that, and walks one only where
-// the case also reaches it by an import or a named path.
+// A listing needs these files only present, so the guard walks one only where the case also
+// reaches it by an import or a named path.
 const LISTED_FILES: readonly string[] = [
   "bazel/bun/case-hook.ts",
   "bazel/bun/runner.sh",
@@ -120,8 +126,18 @@ const LISTED_FILES: readonly string[] = [
   "scripts/third-party-notices.ts",
 ];
 
-// Files a case reads by a computed path, which no literal in its scripts or modules names, and the
-// directories it lists.
+const WORLD_TEXTS = [
+  "consolidation.md",
+  "owner-comment.md",
+  "plan-issue.md",
+  "plan-week.md",
+  "report-issue.md",
+  "x.md",
+  "y.md",
+];
+
+// No literal in the case's scripts or modules names these paths: each is read by a computed path or
+// listed.
 const DECLARED: Readonly<Record<string, string>> = {
   ...Object.fromEntries(LISTED.map((directory) => [directory, BUN_LISTS])),
   "scripts/e2e/lib": `${BUN_LISTS}, and python3`,
@@ -143,6 +159,12 @@ const DECLARED: Readonly<Record<string, string>> = {
   "scripts/e2e/lib/tsconfig.json": TSCONFIG,
   "packages/pi-legion/scripts/skill-scenarios/worlds/controller-p0":
     "the rig, the scenario's world by the scenario's name",
+  ...Object.fromEntries(
+    WORLD_TEXTS.map((name) => [
+      `packages/pi-legion/scripts/skill-scenarios/worlds/controller-p0/${name}`,
+      "controller-p0-seed.ts, the world's text by its name",
+    ])
+  ),
   "packages/daemon/internal/prompts/roles/controller.md":
     "the controller's role prompt, by its role",
   "scripts/e2e/lib/subreaper.py": "subreaper.sh, the script beside it by its own name",
@@ -151,7 +173,9 @@ const DECLARED: Readonly<Record<string, string>> = {
   "packages/envoy-client/bin/dispatch.ts": "the Dispatch CLI the case's writes run",
 };
 
-const T36_DECLARED: Readonly<Record<string, string>> = {
+const LABEL_TEST = "label-texts.sh, the label's test by its package and file";
+
+const SCORED_RUN_DECLARED: Readonly<Record<string, string>> = {
   "packages/pi-shared/src": BUN_LISTS,
   skills:
     "find in rig.sh profile, which lists the whole tree below it for the skills digest, so skills stands for each directory under it",
@@ -159,22 +183,31 @@ const T36_DECLARED: Readonly<Record<string, string>> = {
     "daemon-standin.ts, the daemon's contract entries",
   "packages/contracts/fixtures/daemon-api/released-contracts.json":
     "daemon-standin.ts, the released contracts",
-  "packages/daemon/internal/api/rig_plan_test.go":
-    "label-texts.sh, the label's test by its package and file",
-  "packages/daemon/internal/daemon/rig_daemon_live_test.go":
-    "label-texts.sh, the label's test by its package and file",
-  "packages/daemon/internal/daemon/rig_daemon_test.go":
-    "label-texts.sh, the label's test by its package and file",
-  "packages/daemon/internal/daemon/rig_launch_test.go":
-    "label-texts.sh, the label's test by its package and file",
-  "packages/daemon/internal/workflow/rig_world_test.go":
-    "label-texts.sh, the label's test by its package and file",
+  "packages/daemon/internal/api/rig_plan_test.go": LABEL_TEST,
+  "packages/daemon/internal/daemon/rig_daemon_live_test.go": LABEL_TEST,
+  "packages/daemon/internal/daemon/rig_daemon_test.go": LABEL_TEST,
+  "packages/daemon/internal/daemon/rig_launch_test.go": LABEL_TEST,
+  "packages/daemon/internal/workflow/rig_world_test.go": LABEL_TEST,
 };
 
-const T37_DECLARED: Readonly<Record<string, string>> = { "packages/envoy-client/bin": BUN_LISTS };
+const CAPTURE_DECLARED: Readonly<Record<string, string>> = {
+  "packages/envoy-client/bin": BUN_LISTS,
+};
 
-// Files the runner gives Bun from the runfiles, not the copy: it keeps the case-cap preload out of
-// the copy and passes it as --preload from $TEST_SRCDIR (bazel/bun/runner.sh).
+const CASE_DECLARED: Readonly<Record<Case, Readonly<Record<string, string>>>> = {
+  T36: SCORED_RUN_DECLARED,
+  T37: CAPTURE_DECLARED,
+  T38: SCORED_RUN_DECLARED,
+};
+
+const PLANTED_DECLARED: Readonly<Record<Case, string>> = {
+  T36: "packages/daemon/internal/daemon/rig_daemon_live_test.go",
+  T37: "packages/envoy-client/bin/dispatch.ts",
+  T38: "packages/daemon/internal/daemon/rig_daemon_live_test.go",
+};
+
+// bazel/bun/runner.sh keeps the case-cap preload out of the copy and passes it to Bun as --preload
+// from $TEST_SRCDIR.
 const RUNFILES: Readonly<Record<string, string>> = {
   "bazel/bun/case-caps.ts": "the runner's Bun preload, from the runfiles",
 };
@@ -190,9 +223,10 @@ const listedFilesMissing = (exists: (relative: string) => boolean): Input[] =>
     how: "declared",
   }));
 
-// Named paths the rig writes and never reads: it builds the Dispatch binary there when no prebuilt
-// one is given.
-const WRITTEN = new Set(["packages/envoy/dispatch-e2e"]);
+// The rig names these paths and reads neither on a case's path: it builds the Dispatch binary at the
+// first when no prebuilt one is given, and scripts/e2e/lib/rig.sh sources the second only for a start
+// with settings (read_exec_env), which no case makes.
+const UNREAD = new Set(["packages/envoy/dispatch-e2e", "packages/envoy/scripts/lib/exec-env.sh"]);
 
 const bunfig = Bun.TOML.parse(readFileSync(path.join(plugin, "bunfig.toml"), "utf8")) as {
   test?: { preload?: string[] };
@@ -201,63 +235,60 @@ const roots = [
   path.join(here, "controller-p0-run.test.ts"),
   ...(bunfig.test?.preload ?? []).map((entry) => realpathSync(Bun.resolveSync(entry, plugin))),
 ].map((file) => path.relative(root, file));
-const declared =
-  label === "T36" ? { ...DECLARED, ...T36_DECLARED } : { ...DECLARED, ...T37_DECLARED };
-const unwritten = (inputs: readonly Input[]) => inputs.filter((input) => !WRITTEN.has(input.path));
-const inputs = labelInputs(root, roots, declared);
-const missing = [
-  ...unwritten(inputs.missing),
-  ...runfilesMissing((file) => existsSync(path.join(runfiles, file))),
-  ...listedFilesMissing((file) => existsSync(path.join(root, file))),
-];
+const read = (inputs: readonly Input[]) => inputs.filter((input) => !UNREAD.has(input.path));
 
-test(`controller-p0 ${label}: every file the case reaches is in its data`, () => {
-  expect(missing.map((input) => `${input.path} (${input.how} by ${input.by})`)).toEqual([]);
-});
+for (const label of checkedCases()) {
+  const declared = { ...DECLARED, ...CASE_DECLARED[label] };
+  const inputs = labelInputs(root, roots, declared);
+  const missing = [
+    ...read(inputs.missing),
+    ...runfilesMissing((file) => existsSync(path.join(runfiles, file))),
+    ...listedFilesMissing((file) => existsSync(path.join(root, file))),
+  ];
 
-if (missing.length > 0) {
-  test.each(missing.map((input) => [input.path, input.how, input.by]))(
-    "%s is in the case's data (%s by %s)",
-    (file) => {
-      throw new Error(
-        `${file} is not in the case's data: add it to the case's data in packages/pi-legion/BUILD.bazel`
+  test(`controller-p0 ${label}: every file the case reaches is in its data`, () => {
+    expect(missing.map((input) => `${input.path} (${input.how} by ${input.by})`)).toEqual([]);
+  });
+
+  if (missing.length > 0) {
+    test.each(missing.map((input) => [input.path, input.how, input.by]))(
+      `controller-p0 ${label}: %s is in the case's data (%s by %s)`,
+      (file) => {
+        throw new Error(
+          `${file} is not in the case's data: add it to the case's data in packages/pi-legion/BUILD.bazel`
+        );
+      }
+    );
+  }
+
+  const planted: readonly (readonly [Input["how"], string])[] = [
+    ["import", "packages/cipher-client/src/dpop.ts"],
+    ["named", "packages/envoy/scripts/lib/pg-url.sh"],
+    ["declared", PLANTED_DECLARED[label]],
+    ["declared", "packages/pi-legion/src"],
+  ];
+
+  test.each(planted)(
+    `controller-p0 ${label}: a planted removal of a path the case reaches by %s, %s, fails by its name`,
+    (how, removedPath) => {
+      expect(inputs.found.find((input) => input.path === removedPath)?.how).toBe(how);
+      const removed = labelInputs(
+        root,
+        roots,
+        declared,
+        (relative) =>
+          relative !== removedPath &&
+          !relative.startsWith(`${removedPath}/`) &&
+          existsSync(path.join(root, relative))
       );
+      expect(
+        read(removed.missing)
+          .map((input) => input.path)
+          .sort()
+      ).toEqual([...read(inputs.missing).map((input) => input.path), removedPath].sort());
     }
   );
 }
-
-const PLANTED: readonly (readonly [Input["how"], string])[] = [
-  ["import", "packages/cipher-client/src/dpop.ts"],
-  ["named", "packages/envoy/scripts/lib/pg-url.sh"],
-  [
-    "declared",
-    label === "T36"
-      ? "packages/daemon/internal/daemon/rig_daemon_live_test.go"
-      : "packages/envoy-client/bin/dispatch.ts",
-  ],
-  ["declared", "packages/pi-legion/src"],
-];
-
-test.each(PLANTED)(
-  "a planted removal of a path the case reaches by %s, %s, fails by its name",
-  (how, planted) => {
-    expect(inputs.found.find((input) => input.path === planted)?.how).toBe(how);
-    const removed = labelInputs(
-      root,
-      roots,
-      declared,
-      (relative) =>
-        relative !== planted &&
-        !relative.startsWith(`${planted}/`) &&
-        existsSync(path.join(root, relative))
-    );
-    expect(
-      unwritten(removed.missing)
-        .map((input) => input.path)
-        .sort()
-    ).toEqual([...unwritten(inputs.missing).map((input) => input.path), planted].sort());
-  }
-);
 
 test("a planted removal of the runner's preload from the runfiles fails by its name", () => {
   const planted = "bazel/bun/case-caps.ts";

@@ -233,7 +233,7 @@ go_binary(
 
 # keep
 filegroup(
-    name = "reads_controller_p0",
+    name = "rig_test_files",
     srcs = ["rig_plan_test.go"],
     visibility = [
         "//packages/daemon:__pkg__",

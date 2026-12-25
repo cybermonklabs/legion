@@ -616,8 +616,7 @@ describe("launch_rpc", () => {
       stderr: "",
       out: "exit=0\n",
     });
-    const slept = existsSync(sleeps) ? readFileSync(sleeps, "utf8").trimEnd().split("\n") : [];
-    expect(slept.filter((seconds) => Number(seconds) < 1)).toEqual([]);
+    expect(existsSync(sleeps) ? readFileSync(sleeps, "utf8") : "").toBe("");
   });
 
   // If this test fails because it is brittle, delete it.

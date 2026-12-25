@@ -123,6 +123,8 @@ trap 'exit 143' TERM
 packed=$(tar xzOf "$tarball" package/package.json)
 name=$(jq -r .name <<<"$packed")
 version=$(jq -r .version <<<"$packed")
+wanted=$(jq -r .name "$root/packages/$package/package.json")
+[ "$name" = "$wanted" ] || refuse "--tarball $tarball holds $name, not $wanted, the npm name of packages/$package"
 
 mkdir -p "$dest"
 tar xzf "$tarball" -C "$dest" --strip-components=1

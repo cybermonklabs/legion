@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+    `reads_controller_p0` holds the test support files and `bin/dispatch.ts` that pi-legion's
+    controller-p0 cases read.
+time: 2026-12-25T12:00:00Z
+custom:
+    Issue: INFRA-8094

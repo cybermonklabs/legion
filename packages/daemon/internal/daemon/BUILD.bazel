@@ -414,7 +414,7 @@ filegroup(
 
 # keep
 filegroup(
-    name = "reads_controller_p0",
+    name = "rig_test_files",
     srcs = [
         "rig_daemon_live_test.go",
         "rig_daemon_test.go",
