@@ -5,6 +5,7 @@ import { drawnHeight } from "./block-question";
 const EASE_MS = 160;
 const LONGEST_EASE_MS = 400;
 const EASE_MS_PER_PX = 6;
+const HAND_OVER_MS = 1_000;
 
 function easeMs(from: number, to: number): number {
   return Math.min(LONGEST_EASE_MS, Math.max(EASE_MS, Math.abs(to - from) * EASE_MS_PER_PX));
@@ -83,7 +84,10 @@ export function useGrowingBox(
       box.style.removeProperty("overflow");
       box.style.removeProperty("transition");
     };
-    if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true) {
+    if (
+      floorSource !== null ||
+      window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true
+    ) {
       free();
       return undefined;
     }
@@ -93,7 +97,7 @@ export function useGrowingBox(
       window.clearTimeout(freed);
       const next = box.firstElementChild?.getBoundingClientRect().height ?? 0;
       if (next > 0) easeTo(box, next, reduced);
-      freed = window.setTimeout(free, easeMs(0, next) + 40);
+      freed = window.setTimeout(free, HAND_OVER_MS);
     };
     follow();
     const watch = new ResizeObserver(follow);
@@ -103,6 +107,6 @@ export function useGrowingBox(
       window.clearTimeout(freed);
       watch.disconnect();
     };
-  }, [box, growing, filled]);
+  }, [box, floorSource, growing, filled]);
   return setBox;
 }
