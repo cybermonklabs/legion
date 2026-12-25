@@ -692,7 +692,6 @@ func TestAnEarlyFetchThatFailsAfterTheAnswerExpiredStoresNoSilence(t *testing.T)
 			}))
 			var once sync.Once
 			release := func() { once.Do(func() { close(gate) }) }
-			// Release before the close, which waits for every request in flight to finish.
 			testcleanup.Add(t, listener.Close)
 			testcleanup.Add(t, release)
 			handler, _, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, clock: clocktest.Held()})

@@ -54,7 +54,6 @@ func (f *fakePodReader) Read(_ context.Context, sessions []podview.Session) ([]p
 	return readings, nil
 }
 
-// podsListener lists a session in a pod, one in the same pod's name with no label, and one on a box.
 func podsListener(t *testing.T) string {
 	t.Helper()
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -420,7 +419,6 @@ func TestAgentReadsHoldAPrivateProjectsSessionToItsViewers(t *testing.T) {
 		if response.Code != http.StatusOK {
 			t.Fatalf("GET %s as %s: %d %s", path, login, response.Code, response.Body.String())
 		}
-		// The v1 full list is an array; every other read here is a page.
 		var items []map[string]any
 		if err := json.Unmarshal(response.Body.Bytes(), &items); err != nil {
 			items = decodeBody[page[map[string]any]](t, response).Items
@@ -436,7 +434,6 @@ func TestAgentReadsHoldAPrivateProjectsSessionToItsViewers(t *testing.T) {
 			path, login string
 			want        []string
 		}{
-			// The full list, which a client from before the states route reads instead.
 			{prefix + "/agents", sightOutsider, []string{seenSession, impostorSession}},
 			{prefix + "/agents", sightControl, []string{sightHiddenSession, seenSession, impostorSession}},
 			{prefix + "/agents/states", sightOutsider, []string{seenSession, impostorSession}},
@@ -501,8 +498,6 @@ func TestAgentReadsHoldAPrivateProjectsSessionToItsViewers(t *testing.T) {
 				prefix, hidden.Code, hidden.Body, gone.Code, gone.Body)
 		}
 	}
-	// Monitoring is asked for HIDDEN's pod only beside HIDDEN's own session: never for the
-	// outsider, who reads only SEEN's own pod.
 	reader.mu.Lock()
 	defer reader.mu.Unlock()
 	for _, asked := range reader.asked {
