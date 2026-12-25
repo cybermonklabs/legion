@@ -1,0 +1,5 @@
+kind: Added
+body: The reading surface registry includes formatted comment and message bodies in the default issue's Threads tab.
+time: 2026-12-25T02:39:54Z
+custom:
+    Issue: INFRA-9221

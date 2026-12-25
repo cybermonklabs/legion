@@ -84,12 +84,14 @@ type OpenBox = { readonly kind: "reply" | "edit"; readonly id: string };
 
 export function OpenedRecord({
   addressActs,
+  defaultPage = false,
   focus,
   issue,
   record,
   thread,
 }: {
   readonly addressActs?: RefObject<AbortController | undefined>;
+  readonly defaultPage?: boolean;
   readonly focus?: string;
   readonly issue: IssueDetails;
   readonly record: ThreadRecord;
@@ -208,6 +210,7 @@ export function OpenedRecord({
     const drawn = (
       <RecordEntry
         author={nameOf(post.author, names)}
+        defaultPage={defaultPage}
         depth={depth}
         {...(editing
           ? {

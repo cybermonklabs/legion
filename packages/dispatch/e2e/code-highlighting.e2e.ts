@@ -14,14 +14,10 @@ import {
 import { codeSamples as samples } from "./code-samples";
 import { documentEditor, openSpec, placeCaret } from "./editor";
 import { tabTo } from "./focus";
+import { recordEntry, threadsPath } from "./issue-page-threads";
 import { modKey } from "./keyboard-palette";
 import { frontLiveView } from "./live-views";
-import {
-  conversationTurn,
-  expandedComment,
-  referenceSession,
-  SESSION_ID,
-} from "./reference-surfaces";
+import { referenceSession, SESSION_ID } from "./reference-surfaces";
 import { searchable } from "./search";
 import { type BrowserContext, expect, type Locator, type Page, test } from "./test";
 import { endSelectionHold, holdSelectionReads, keepDocumentView, readCarets } from "./unread-caret";
@@ -98,26 +94,24 @@ async function checkCode(page: Page, scope: Locator): Promise<void> {
   }
 }
 
-async function openConversationBody(
+async function openThreadBody(
   page: Page,
   issueKey: string,
   surface: "comment" | "message",
   body: string
 ): Promise<Locator> {
-  if (surface === "comment") {
-    const comment = await createComment(issueKey, { body });
-    await page.goto(`/issues/${issueKey}/conversation`);
-    return expandedComment(page, comment.id);
-  }
-  const message = await createMessage(issueKey, { body });
-  await page.goto(`/issues/${issueKey}/conversation`);
-  return conversationTurn(page, "message", message.id);
+  const post =
+    surface === "comment"
+      ? await createComment(issueKey, { body })
+      : await createMessage(issueKey, { body });
+  await page.goto(threadsPath(issueKey, post.id));
+  return recordEntry(page, post.id);
 }
 
 async function openAsk(page: Page, issueKey: string, question: string): Promise<Locator> {
   const ask = await seedAskWithQuestion(issueKey, { question });
-  await page.goto(`/issues/${issueKey}/asks/${ask.id}`);
-  return page.getByTestId("main-content").getByTestId(`ask-${ask.id}`);
+  await page.goto(threadsPath(issueKey, ask.id));
+  return recordEntry(page, ask.id);
 }
 
 for (const surface of ["document", "version", "comment", "ask", "message", "agent"] as const) {
@@ -135,7 +129,7 @@ for (const surface of ["document", "version", "comment", "ask", "message", "agen
       await page.goto(`/issues/${issue.key}/artifact/spec?v=1`);
       scope = page.getByRole("region", { name: "Document version 1" });
     } else if (surface === "comment" || surface === "message") {
-      scope = await openConversationBody(page, issue.key, surface, markdown);
+      scope = await openThreadBody(page, issue.key, surface, markdown);
     } else if (surface === "ask") {
       scope = await openAsk(page, issue.key, markdown);
     } else {
@@ -556,8 +550,8 @@ test("every known block is coloured when the highlighter's first load is slow", 
     const ask = await createAsk(issue.key, {
       question: `Which?\n\n\`\`\`python\n${samples[5][1]}\n\`\`\`\n\n\`\`\`c\n${samples[1][1]}\n\`\`\``,
     });
-    await page.goto(`/issues/${issue.key}/asks/${ask.id}`);
-    const scope = page.getByTestId("main-content").getByTestId(`ask-${ask.id}`);
+    await page.goto(threadsPath(issue.key, ask.id));
+    const scope = recordEntry(page, ask.id);
     await expect(scope).toContainText("def answer");
     await expect.poll(() => held).toBe(true);
     for (const [language, text] of [samples[5], samples[1]]) {
@@ -590,7 +584,7 @@ test("JavaScript and SQL skip WebAssembly; a deeply nested Go block loads it", a
   });
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Lazy highlighting engines" });
-  const javascript = await openConversationBody(
+  const javascript = await openThreadBody(
     page,
     issue.key,
     "comment",
@@ -601,7 +595,7 @@ test("JavaScript and SQL skip WebAssembly; a deeply nested Go block loads it", a
     .toBeGreaterThan(1);
   expect(engineRequests).toHaveLength(0);
 
-  const sql = await openConversationBody(
+  const sql = await openThreadBody(
     page,
     issue.key,
     "comment",
@@ -612,7 +606,7 @@ test("JavaScript and SQL skip WebAssembly; a deeply nested Go block loads it", a
     .toBeGreaterThan(1);
   expect(engineRequests).toHaveLength(0);
 
-  const go = await openConversationBody(
+  const go = await openThreadBody(
     page,
     issue.key,
     "comment",
@@ -680,7 +674,7 @@ for (const surface of ["comment", "message", "ask"] as const) {
       const scope =
         surface === "ask"
           ? await openAsk(page, issue.key, wideMarkdown)
-          : await openConversationBody(page, issue.key, surface, wideMarkdown);
+          : await openThreadBody(page, issue.key, surface, wideMarkdown);
       const block = scope.locator('pre[data-language="python"]');
       await expect(block.locator("code")).toHaveText(wideCode);
       await expect(block.locator(".proof-code-token")).toHaveCount(0);
@@ -753,7 +747,7 @@ for (const surface of ["comment", "message"] as const) {
         title: "Scroll wide code",
         spec: "Spec.",
       });
-      const scope = await openConversationBody(page, issue.key, surface, wideMarkdown);
+      const scope = await openThreadBody(page, issue.key, surface, wideMarkdown);
       const block = scope.locator('pre[data-language="python"]');
       await expect(block.locator("code")).toHaveText(wideCode);
       await expect(block.locator(".proof-code-token")).toHaveCount(0);
@@ -783,7 +777,7 @@ for (const surface of ["comment", "message"] as const) {
     try {
       await createProject({ key: "CORE", name: "Core" });
       const issue = await createIssue({ project: "CORE", title: "Select code", spec: "Spec." });
-      const scope = await openConversationBody(page, issue.key, surface, wideMarkdown);
+      const scope = await openThreadBody(page, issue.key, surface, wideMarkdown);
       const code = scope.locator('pre[data-language="python"] code');
       await expect(code).toHaveText(wideCode);
       await expect(code.locator(".proof-code-token")).toHaveCount(0);
