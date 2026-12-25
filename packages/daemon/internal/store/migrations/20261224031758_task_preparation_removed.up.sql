@@ -12,14 +12,18 @@
 -- rebuilt without them would read newer branch tips.
 --
 -- Run the way back with every daemon sharing this database stopped. It restores the previous
--- due index and the deleted task_branch rows. It does not retag the ancestry reads: the
--- preceding release already understands task_attestation_read.
+-- due index and the deleted task_branch rows; a store that applied an earlier text of this
+-- migration kept no rows, and its way back restores the index alone. It does not retag the
+-- ancestry reads: the preceding release already understands task_attestation_read.
 --
 -- begin;
 -- do $$
 -- declare
 --   kept_columns text;
 -- begin
+--   if to_regclass('task_branch_rows_removed') is null then
+--     return;
+--   end if;
 --   select string_agg(quote_ident(column_name), ', ' order by ordinal_position) into kept_columns
 --   from information_schema.columns
 --   where table_schema = current_schema() and table_name = 'outbox' and is_generated = 'NEVER'
@@ -27,7 +31,7 @@
 --   execute format('insert into outbox (%s) select %s from task_branch_rows_removed', kept_columns, kept_columns);
 -- end;
 -- $$;
--- drop table task_branch_rows_removed;
+-- drop table if exists task_branch_rows_removed;
 -- drop index outbox_project_kind_due;
 -- create index outbox_project_kind_due on outbox (project, kind, next_at)
 --   where kind in ('supervise', 'issue_suspend', 'issue_bundle', 'issue_release',
