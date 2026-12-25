@@ -228,8 +228,10 @@ func TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent(t *tes
 		Args: sent.Args[:searchSeenParam+3],
 	}
 
-	presentLegs, _ := phraseLegBlocks(t, w.database, present)
-	cutLegs, cutPlan := phraseLegBlocks(t, w.database, then)
+	// Present keyword search also has a leg that projects generated status
+	// comments. At the cut that projection is upstream of the one comment leg.
+	presentLegs, _ := phraseLegBlocks(t, w.database, present, 2)
+	cutLegs, cutPlan := phraseLegBlocks(t, w.database, then, 1)
 	var presentSum, cutSum float64
 	var table strings.Builder
 	writer := tabwriter.NewWriter(&table, 0, 0, 2, ' ', 0)
@@ -310,7 +312,7 @@ const (
 
 var phraseLegNames = []string{"issue", phraseLegIssueNamed, "document", phraseLegDocumentAfter, "comment", "ask", "message", phraseLegBelow}
 
-func phraseLegBlocks(t *testing.T, database *store.Store, statement explaintest.Statement) (map[string]float64, searchPlanTree) {
+func phraseLegBlocks(t *testing.T, database *store.Store, statement explaintest.Statement, wantCommentLegs int) (map[string]float64, searchPlanTree) {
 	t.Helper()
 	const warmups, countedRuns = 1, 8
 	plan, _ := explainSearchSamples(t, database, statement, searchKeywordScan, "analyze, buffers, verbose", "keyword statement", warmups, countedRuns)
@@ -329,7 +331,7 @@ func phraseLegBlocks(t *testing.T, database *store.Store, statement explaintest.
 		t.Fatalf("the keyword statement's plan holds no Append under CTE legs:\n%s", explaintest.Outline(t, plan))
 	}
 	legs := map[string]float64{}
-	issues := 0
+	issues, comments := 0, 0
 	for _, leg := range tree.children[union] {
 		if tree.nodes[leg].SubplanName != "" {
 			continue
@@ -349,11 +351,16 @@ func phraseLegBlocks(t *testing.T, database *store.Store, statement explaintest.
 			}
 		case name == "document" && slices.ContainsFunc(subtree, func(at int) bool { return tree.nodes[at].Relation == "artifact_versions" }):
 			name = phraseLegDocumentAfter
+		case name == "comment":
+			comments++
 		}
-		if _, twice := legs[name]; twice {
+		if _, twice := legs[name]; twice && name != "comment" {
 			t.Fatalf("the keyword statement's plan holds the %s leg twice:\n%s", name, explaintest.Outline(t, plan))
 		}
-		legs[name] = tree.nodes[leg].SharedHitBlocks + tree.nodes[leg].SharedReadBlocks
+		legs[name] += tree.nodes[leg].SharedHitBlocks + tree.nodes[leg].SharedReadBlocks
+	}
+	if comments != wantCommentLegs {
+		t.Fatalf("the keyword statement's plan has %d comment legs, want %d:\n%s", comments, wantCommentLegs, explaintest.Outline(t, plan))
 	}
 	return legs, tree
 }
