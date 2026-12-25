@@ -221,7 +221,7 @@ func (r Reads) readOwnCI(ctx context.Context, owner, name string, run delivery.F
 		return fact(mergebot.OwnCIUnread, "rerun"), nil
 	}
 	if run.RunStartedAt == nil {
-		return fact(mergebot.OwnCIUnread, "attempt_start"), nil
+		return fact(mergebot.OwnCIUnread, "attempt_start"), errors.New("the run's listing holds no run_started_at")
 	}
 	artifacts, err := delivery.ListWorkflowRunArtifacts(ctx, r.clock, r.client, owner, name, run.RunID, runner.BazelBEPArtifact)
 	if err != nil {
@@ -404,10 +404,8 @@ type ownCIBazelEvent struct {
 	Completed *struct {
 		Success bool `json:"success"`
 	} `json:"completed"`
-	Aborted *struct {
-		Reason string `json:"reason"`
-	} `json:"aborted"`
-	Action *struct {
+	Aborted *json.RawMessage `json:"aborted"`
+	Action  *struct {
 		Success bool `json:"success"`
 	} `json:"action"`
 	TestResult *struct {
@@ -459,7 +457,7 @@ func readOwnCIStream(input io.Reader) (ownCIStream, error) {
 			return ownCIStream{}, errors.New("a test result or summary of the stream holds no status")
 		}
 		switch {
-		case event.Aborted != nil && event.Aborted.Reason != "SKIPPED",
+		case event.Aborted != nil,
 			event.Action != nil && !event.Action.Success,
 			event.ID.TargetCompleted != nil && event.ID.TargetCompleted.Aspect == "" && event.Completed != nil && !event.Completed.Success,
 			event.TestResult != nil && slices.Contains(failedTestStatus, event.TestResult.Status),

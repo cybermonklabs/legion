@@ -637,6 +637,21 @@ func TestMergeBotReadyCIStoppedAtItsLimit(t *testing.T) {
 			delete(jobs["jobs"].([]any)[0].(map[string]any), "conclusion")
 			w.finished(ownCIRunOf(1001, 1, ownCIHead, ownCIHeadBranch, "completed", "success", ownCIStart, ownCINumber), jobs)
 		}},
+		{name: "skipped_target_aborted", want: ownCINotReady, world: func(t *testing.T, w *ownCIWorld) {
+			fixture(t, w, map[string][]byte{"event.json": event.file(), "bep.json": withLines(ownCIBuildStream(t),
+				`{"id":{"targetCompleted":{"label":"//packages/envoy/arm:arm_test","configuration":{"id":"k8"}}},"aborted":{"reason":"SKIPPED","description":"incompatible with the target platform"}}`)})
+		}},
+		{name: "run_started_at_read_later", want: ownCIUnreadFact, world: func(t *testing.T, w *ownCIWorld) {
+			fixture(t, w, timeoutFiles(t))
+			delete(w.runs[0], "run_started_at")
+		}, check: func(t *testing.T, w *ownCIWorld, reads mergebotgithub.Reads, pr mergewindow.PullRequest) {
+			w.mu.Lock()
+			w.runs[0]["run_started_at"] = ownCIStart.Format(time.RFC3339)
+			w.mu.Unlock()
+			if fact := reads.OwnCI(t.Context(), ownCIRepo, pr.Number, pr.Head, pr.BaseRef); fact.State != mergebot.OwnCIStoppedAtLimit {
+				t.Fatalf("once the listing holds run_started_at, the read answered %+v; want the stop at the limit, not a kept unread", fact)
+			}
+		}},
 		{name: "ci_check_names_ci", want: ownCINotReady, world: func(t *testing.T, w *ownCIWorld) { fixture(t, w, timeoutFiles(t)) },
 			pr:      func(p *mergewindow.PullRequest) { p.Rank.HasIssue, p.Rank.IssueKey = true, "INFRA-7964" },
 			results: mergebot.IssueResults{Read: true, Failing: []string{"c-ci-reaches"}}},
