@@ -88,22 +88,25 @@ func TestALatePlannedInterestWriteIsRefusedOverADeleteMadeAfterItsPlan(t *testin
 		t.Fatalf("the bucket holds %s's record at revision %d (%s) after its late planned write (answered %+v, %v): the write planned on no entry landed over the delete made after its plan",
 			sessionID, entry.Revision(), entry.Value(), row, err)
 	}
-	if !errors.Is(err, ErrInterestPlanConflict) {
-		t.Fatalf("the late planned write answered %+v (%v), want %v, so its caller plans again", row, err, ErrInterestPlanConflict)
+	if !errors.Is(err, bus.ErrWriteUnknown) || errors.Is(err, ErrInterestPlanConflict) || bus.IsCASConflict(err) || row.SessionID != "" {
+		t.Fatalf("the late planned write answered %+v (%v), want %v alone and no row: the stream refused it and the subject holds no value, so it neither landed nor lost to another writer's row", row, err, bus.ErrWriteUnknown)
+	}
+	if cached, ok := reg.Cached(sessionID); ok {
+		t.Fatalf("the registry holds %s's row %+v after its late planned write answered %v: a write whose answer is unknown was kept as written", sessionID, cached, err)
 	}
 
-	replan, err := reg.PlanInterestAfterConflict(context.Background(), sessionID, topics)
+	next, err := reg.PlanInterest(context.Background(), sessionID, topics)
 	if err != nil {
-		t.Fatalf("plan the registration of %s again: %v", sessionID, err)
+		t.Fatalf("plan the next registration of %s: %v", sessionID, err)
 	}
-	if replan.Revision == 0 {
-		t.Fatalf("the plan made again over the delete read revision 0; its write would be refused over the delete marker for good")
+	if next.Revision == 0 {
+		t.Fatalf("the next registration's plan read revision 0; its write would be refused over the delete marker for good")
 	}
-	if _, _, err := reg.UpsertPlanned(context.Background(), Interest{SessionID: sessionID, MachineID: "m1"}, replan, nil); err != nil {
-		t.Fatalf("the write planned over the delete at revision %d: %v", replan.Revision, err)
+	if _, _, err := reg.UpsertPlanned(context.Background(), Interest{SessionID: sessionID, MachineID: "m1"}, next, nil); err != nil {
+		t.Fatalf("the next registration's write, planned over the delete at revision %d: %v", next.Revision, err)
 	}
 	if _, err := kv.Get(sessionID); err != nil {
-		t.Fatalf("the bucket holds no record of %s after the write planned over the delete: %v", sessionID, err)
+		t.Fatalf("the bucket holds no record of %s after the next registration's write: %v", sessionID, err)
 	}
 }
 
