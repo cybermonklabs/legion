@@ -288,6 +288,7 @@ _PART_BUDGETS = {
     "telemetry_containers_unknown_interval_test": ("small", 60),
     "telemetry_containers_unknown_migration_test": ("small", 60),
     "telemetry_containers_unknown_stage_visit_test": ("small", 60),
+    "telemetry_containers_window_views_test": ("small", 60),
 }
 
 _MEDIUM_BUDGET = ("medium", 300)
