@@ -1,181 +1,116 @@
-name: INFRA-9239 shared-review-kind at H11 and under the 40-digit control
-
-# The proof job of .github/workflows/e2e.yaml as main deleted it in #11787 (ad0ac473), taken from
-# its parent 539dc7c4. Changes forced by that deletion, and no others:
-#   * no select job: .github/e2e-scripts.json and .github/scripts/select-e2e-proofs.sh are gone,
-#     so the matrix row is the deleted manifest's shared-review-kind.sh row, as the select script
-#     made it (proof = script less .sh, apt joined by spaces);
-#   * no head-worker-image job: .github/scripts/dispatch-worker-image.sh is gone; worker-image.yaml
-#     was dispatched on each row's ref with the one input that script sent (ref), runs 51711158824
-#     (legion/INFRA-9239, e79e8330) and 51711239790 (the control branch, 492a7cdc);
-#   * the checkout names each row's commit: the workflow file now lives only on this scratch
-#     branch, whose own commit is not the tested tree;
-#   * .github/actions/install-omp is gone: its composite step is inlined unchanged;
-#   * a push trigger in place of the dispatch, so `inputs.race` is false;
-#   * two rows of one proof in one run (the head and the control, which the deleted workflow ran
-#     as two dispatches on two branches): the job name adds the row's `at`, and the artifact name
-#     adds the row's job index, so the two uploads do not collide.
-
-"on":
+name: INFRA-9239 1019 and 2062 in the old image at 539dc7c4 and 58005770, query errors shown
+'on':
   push:
     branches:
-      - legion/INFRA-9239-tester-ciread-*
-
+    - legion/INFRA-9239-tester-ciread-*
 permissions:
   contents: read
-
 env:
-  GOPROXY: https://proxy.golang.org|direct
-
+  HEAD_SHA: e79e8330f916e50c128af1810b2e66488a9a0559
+  BASE_SHA: fd9344b19314f7bbf53e5cffa9355883114f8c9e
 jobs:
-  proof:
-    name: ${{ matrix.proof }} ${{ matrix.at }}
+  oldimage:
+    name: ${{ matrix.name }}
     runs-on: ubuntu-24.04
-    timeout-minutes: ${{ matrix.timeout_minutes }}
+    timeout-minutes: 300
+    env:
+      HEAD_SHA: ${{ matrix.head || 'e79e8330f916e50c128af1810b2e66488a9a0559' }}
+      BASE_SHA: ${{ matrix.base || 'fd9344b19314f7bbf53e5cffa9355883114f8c9e' }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - at: at H11
-            ref: e79e8330f916e50c128af1810b2e66488a9a0559
-            proof: shared-review-kind
-            script: shared-review-kind.sh
-            go_version_file: packages/daemon/go.mod
-            apt: tmux
-            bun: false
-            omp: true
-            jj: false
-            evidence_variable: SHARED_REVIEW_EVIDENCE_DIR
-            timeout_minutes: 90
-          - at: under the 40-digit control
-            ref: 492a7cdc70b727bbc85d3fc384d4e4faab8989f2
-            proof: shared-review-kind
-            script: shared-review-kind.sh
-            go_version_file: packages/daemon/go.mod
-            apt: tmux
-            bun: false
-            omp: true
-            jj: false
-            evidence_variable: SHARED_REVIEW_EVIDENCE_DIR
-            timeout_minutes: 90
-    services:
-      postgres:
-        image: ghcr.io:443/cybermonklabs/legion/ci@sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442
-        env:
-          POSTGRES_PASSWORD: ci
-          POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256
-        ports: ["5432:5432"]
-        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1255 -c max_prepared_transactions=10 -c pg_textsearch.compress_segments=off
-        options: >-
-          --shm-size=1g
-          --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
-          --health-start-period 60s
-          --health-start-interval 1s
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
-    env:
-      LEGION_TEST_PG_DSN: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
-      LEGION_E2E_PG_DSN: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
-      DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
-      EVIDENCE_DIR: ${{ github.workspace }}/e2e-evidence
+        - name: 1019 and 2062 in the old image at 539dc7c4
+          part: fixed
+          parts: 1
+          labels: //packages/dispatch:e2e_full_shard_1019 //packages/dispatch:e2e_full_shard_2062
+          head: 539dc7c4275714b454af013d5e26e426908efcf6
+          base: 630c6d72df54d4c530bbdc38b8275c6700414735
+        - name: 1019 and 2062 in the old image at 58005770
+          part: fixed
+          parts: 1
+          labels: //packages/dispatch:e2e_full_shard_1019 //packages/dispatch:e2e_full_shard_2062
+          head: 58005770f731f9c4c45242f0b873bfbcab927826
+          base: 66278942b67003529c7432e51946353cda48be5d
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ matrix.ref }}
-          persist-credentials: false
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: ${{ env.HEAD_SHA }}
+        fetch-depth: 0
+        filter: blob:none
+        persist-credentials: false
+    - name: Name the head and its comparison base
+      run: "set -euo pipefail\nhead=$(git rev-parse HEAD)\n[[ \"$head\" == \"$HEAD_SHA\" ]] || { echo \"::error::checked out $head, want $HEAD_SHA\"; exit 1; }\ngit merge-base --is-ancestor \"$BASE_SHA\" \"$head\" || { echo \"::error::$BASE_SHA is not an ancestor of $head\"; exit 1; }\nprintf 'Testing %s against %s\\n' \"$head\" \"$BASE_SHA\"\n{\n  printf 'LEGION_BASE_SHA=%s\\n' \"$BASE_SHA\"\n  printf 'LEGION_BASE_KIND=pull-request\\n'\n  printf 'REGISTRY_MODE=head\\n'\n  printf 'REGISTRY_BASE_SHA=%s\\n' \"$BASE_SHA\"\n  printf 'REGISTRY_HEAD_SHA=%s\\n' \"$head\"\n  printf 'BEP_DIR=%s/bazel-bep\\n' \"$RUNNER_TEMP\"\n  printf 'TESTED_SHA=%s\\n' \"$head\"\n} >> \"$GITHUB_ENV\"\n"
+    - name: Apply the row's local commit (cause removed, pushed nowhere)
+      if: matrix.patch != ''
+      env:
+        PATCH: ${{ matrix.patch }}
+      run: 'set -euo pipefail
 
-      - name: Install this proof's packages
-        if: matrix.apt != ''
-        env:
-          PACKAGES: ${{ matrix.apt }}
-        run: |
-          sudo apt-get update
-          # shellcheck disable=SC2086
-          sudo apt-get install -y --no-install-recommends $PACKAGES
+        printf ''%s'' "$PATCH" | base64 -d | gunzip > "$RUNNER_TEMP/cause.patch"
 
-      - if: matrix.bun
-        uses: ./.github/actions/setup-bun
-      - if: matrix.bun
-        run: bun install --frozen-lockfile --ignore-scripts
+        echo "PATCH sha256 $(sha256sum "$RUNNER_TEMP/cause.patch" | cut -c1-64)"
 
-      - name: Install the pinned Oh My Pi
-        if: matrix.omp
+        git apply "$RUNNER_TEMP/cause.patch"
+
+        git add -A
+
+        git -c user.name=legion-tester -c user.email=legion-tester@users.noreply.github.com commit -q -m "cause removed (local, pushed nowhere)"
+
+        echo "CAUSE-REMOVED HEAD $(git rev-parse HEAD) PARENT $(git rev-parse HEAD^)"
+
+        git show --stat --format= HEAD
+
+        '
+    - uses: ./.github/actions/setup-bazel
+      with:
+        bazel-diff: 'false'
+        host-go: 'true'
+        export-go-env: 'true'
+        require-remote-cache: 'true'
+        cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
+        cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
+        cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
+        cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
+    - name: Stage the base files used by sandboxed tests
+      run: 'set -euo pipefail
+
+        snapshots="$RUNNER_TEMP/change-base"
+
+        python3 bazel/stage-change-base.py --fetch-missing-blobs "$LEGION_BASE_SHA" "$snapshots"
+
+        printf ''LEGION_BASE_SNAPSHOTS=%s\n'' "$snapshots" >> "$GITHUB_ENV"
+
+        '
+    - name: Write this job's labels
+      env:
+        LABELS: ${{ matrix.labels }}
+        PART: ${{ matrix.part }}
+        PARTS: ${{ matrix.parts }}
+      run: "set -euo pipefail\nlist=\"$RUNNER_TEMP/labels.txt\"\nif [[ \"$PART\" == fixed ]]; then\n  tr ' ' '\\n' <<< \"$LABELS\" | sed '/^$/d' > \"$list\"\nelse\n  # Every browser shard label of //packages/dispatch that the head defines: its tests tagged\n  # browser. This job runs the ones whose place in the sorted list is PART modulo PARTS.\n  bazel query --config=ci --output=label 'attr(tags, \"[\\[ ]browser[,\\]]\", tests(//packages/dispatch:all))' | LC_ALL=C sort > \"$RUNNER_TEMP/browser-all.txt\"\n  printf 'The head defines %s browser shard labels:\\n' \"$(wc -l < \"$RUNNER_TEMP/browser-all.txt\")\"\n  cat \"$RUNNER_TEMP/browser-all.txt\"\n  awk -v part=\"$PART\" -v parts=\"$PARTS\" '(NR - 1) % parts == part' \"$RUNNER_TEMP/browser-all.txt\" > \"$list\"\nfi\nprintf 'This job runs %s labels:\\n' \"$(wc -l < \"$list\")\"\ncat \"$list\"\n[[ -s \"$list\" ]] || { echo '::error::no label to run'; exit 1; }\n# Run the listed labels the head defines, and name each one it does not.\nbazel query --config=ci --keep_going --output=label \"set($(paste -sd ' ' \"$list\"))\" 2> \"$RUNNER_TEMP/exist.err\" | LC_ALL=C sort > \"$RUNNER_TEMP/exist.txt\" || true\necho \"== bazel query stderr (tail)\"; tail -40 \"$RUNNER_TEMP/exist.err\" || true\nLC_ALL=C sort -o \"$list\" \"$list\"\nmissing=$(comm -23 \"$list\" \"$RUNNER_TEMP/exist.txt\")\nif [[ -n \"$missing\" ]]; then printf 'The head defines no label named:\\n%s\\n' \"$missing\"; fi\ncp \"$RUNNER_TEMP/exist.txt\" \"$list\"\n[[ -s \"$list\" ]] || { echo '::error::the head defines none of the listed labels'; exit 1; }\n"
+    - name: Locate Bazel test reports
+      run: bazel info --config=ci bazel-testlogs > "$RUNNER_TEMP/testlogs-path"
+    - name: Build and test
+      timeout-minutes: 280
+      env:
+        UNSET_CI: ${{ matrix.unset_ci }}
+        EXTRA_FLAGS: ${{ matrix.extra_flags }}
+      run: "set -euo pipefail\nmkdir -p \"$BEP_DIR\"\nbazel_flags=(--config=ci --remote_download_minimal\n  --skip_incompatible_explicit_targets\n  \"--repo_env=LEGION_BASE_SHA=$LEGION_BASE_SHA\"\n  \"--repo_env=LEGION_BASE_KIND=$LEGION_BASE_KIND\"\n  \"--repo_env=REGISTRY_MODE=$REGISTRY_MODE\"\n  \"--repo_env=REGISTRY_BASE_SHA=$REGISTRY_BASE_SHA\"\n  \"--repo_env=REGISTRY_HEAD_SHA=$REGISTRY_HEAD_SHA\"\n  \"--build_metadata=COMMIT_SHA=$TESTED_SHA\"\n  --build_metadata=REPO_URL=https://github.com/cybermonklabs/legion)\n# On the arm64 runner the isolated test Docker cannot start (its cgroup is read-only), so\n# the arm64 job runs Bazel with CI unset and with-tools.sh uses the runner's own Docker.\n# linux-sandbox's user namespace keeps the test off the runner's Docker socket, so that one\n# label's test process runs outside the sandbox (--strategy=TestRunner=local); every ci flag stays.\nrun=()\nextra=()\nif [[ \"${UNSET_CI:-}\" == true ]]; then\n  run=(env -u CI); extra=(--strategy=TestRunner=local); echo 'CI is unset and the test runs outside the sandbox'\n  sudo chmod 666 /var/run/docker.sock; ls -l /var/run/docker.sock\nfi\nif [[ -n \"${EXTRA_FLAGS:-}\" ]]; then read -ra more <<< \"$EXTRA_FLAGS\"; extra+=(\"${more[@]}\"); echo \"extra flags: ${more[*]}\"; fi\n\"${run[@]}\" bazel test \"${bazel_flags[@]}\" \"${extra[@]}\" --target_pattern_file=\"$RUNNER_TEMP/labels.txt\" --build_tests_only --nocache_test_results --test_env=GITHUB_WORKSPACE --test_env=RUNNER_TEMP --test_env=PLAYWRIGHT_BROWSERS_PATH --test_env=LC_ALL --test_env=LANG \\\n  --test_timeout=60,300,900,4200 \\\n  --build_event_json_file=\"$BEP_DIR/bep.json\" \\\n  --execution_log_compact_file=\"$BEP_DIR/test-exec.binpb.zst\"\n"
+    - name: Collect test reports
+      if: always()
+      continue-on-error: true
+      timeout-minutes: 4
+      run: "set -euo pipefail\nexport BEP_DIR=\"$RUNNER_TEMP/bazel-bep\"\n# Run after a failure or step timeout as well as after a successful Bazel exit.\nif [[ -s \"$RUNNER_TEMP/oom-kills-before\" ]]; then\n  .github/scripts/ci-oom-kills.sh \"$RUNNER_TEMP/oom-kills-before\" > \"$BEP_DIR/oom-kills.json\"\nfi\n# Keep the last Bazel invocation at bep.json even when a PR fails before it can test.\nif [[ ! -f \"$BEP_DIR/bep.json\" && -f \"$BEP_DIR/build.json\" ]]; then\n  mv -- \"$BEP_DIR/build.json\" \"$BEP_DIR/bep.json\"\nfi\n[[ -f \"$BEP_DIR/bep.json\" ]] || exit 0\n[[ -s \"$RUNNER_TEMP/testlogs-path\" ]] || exit 0\nTESTLOGS=$(<\"$RUNNER_TEMP/testlogs-path\")\nexport TESTLOGS\npython3 - <<'PY'\nimport hashlib\nimport http.client\nimport json\nimport os\nimport re\nimport shutil\nfrom pathlib import Path\nfrom concurrent.futures import ThreadPoolExecutor\nfrom urllib.parse import unquote, urlsplit\n\ndest = Path(os.environ['BEP_DIR'])\ntestlogs = Path(os.environ['TESTLOGS']).resolve()\nreports = {'test.log', 'test.xml'}\ncache_uri = re.compile(r'bytestream://127\\.0\\.0\\.1:9092/blobs/([0-9a-f]{64})/([0-9]+)')\n\ndef copy_cached_report(uri, report):\n    match = cache_uri.fullmatch(uri)\n    if not match:\n        return False\n    digest, size = match.groups()\n    cache = http.client.HTTPConnection('127.0.0.1', 9093, timeout=30)\n    report.parent.mkdir(parents=True, exist_ok=True)\n    partial = report.with_suffix('.part')\n    try:\n        cache.request('GET', f'/cas/{digest}')\n        with cache.getresponse() as response:\n            if response.status != 200:\n                print(f'::warning::Test report {report.name} unavailable: HTTP {response.status}')\n                return False\n            with partial.open('wb') as output:\n                shutil.copyfileobj(response, output)\n        with partial.open('rb') as output:\n            actual = hashlib.file_digest(output, 'sha256').hexdigest()\n        if partial.stat().st_size != int(size) or actual != digest:\n            raise ValueError(f'Bazel cache returned the wrong bytes for {report.name}')\n        partial.replace(report)\n        return True\n    finally:\n        cache.close()\n        partial.unlink(missing_ok=True)\n\nfailed = set()\nattempts = []\nwith (dest / 'bep.json').open() as events:\n    for line in events:\n        try:\n            event = json.loads(line)\n        except json.JSONDecodeError:\n            if line.endswith('\\n'):\n                raise\n            print('::warning::Bazel stopped before it wrote the last build event.')\n            break\n        summary = event.get('testSummary')\n        if summary and summary.get('overallStatus') != 'PASSED':\n            failed.add(event['id']['testSummary']['label'])\n        result = event.get('testResult')\n        if result:\n            attempts.append((event['id']['testResult'], result))\n\ndef collect(entry):\n    identity, result = entry\n    label = identity['label']\n    package, sep, target = label.removeprefix('//').partition(':')\n    relative = Path(package) / target\n    if (not label.startswith('//') or not sep or not target\n        or relative.is_absolute() or '..' in relative.parts):\n        return\n    logs = (testlogs / relative).resolve()\n    if not logs.is_relative_to(testlogs):\n        return\n    failed_attempt = label in failed or result.get('status') != 'PASSED'\n    root = dest / ('failed-tests' if failed_attempt else 'test-reports')\n    run, shard, attempt = (identity.get(key, 1) for key in ('run', 'shard', 'attempt'))\n    if not all(isinstance(n, int) and n >= 1 for n in (run, shard, attempt)):\n        return\n    # Only the first unsharded attempt uses the historical unsuffixed path.\n    suffix = Path(f'run-{run}-shard-{shard}-attempt-{attempt}') if (run, shard, attempt) != (1, 1, 1) else Path()\n    for output in result.get('testActionOutput', []):\n        name = output.get('name')\n        if name not in reports or (name == 'test.log' and not failed_attempt):\n            continue\n        uri = output.get('uri', '')\n        report = root / relative / suffix / name\n        parsed = urlsplit(uri)\n        if parsed.scheme == 'file' and not parsed.netloc:\n            source = Path(unquote(parsed.path)).resolve()\n            if source.is_relative_to(logs) and source.is_file():\n                report.parent.mkdir(parents=True, exist_ok=True)\n                shutil.copyfile(source, report)\n                continue\n        if not copy_cached_report(uri, report):\n            print(f'::warning::No {name} available for {label} (run {run}, shard {shard}, attempt {attempt})')\n\n# Fetch independent XML blobs concurrently without downloading passing logs.\nwith ThreadPoolExecutor(max_workers=12) as workers:\n    for _ in workers.map(collect, attempts):\n        pass\nPY\n"
+    - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+      if: always()
+      with:
+        name: bazel-bep-${{ strategy.job-index }}
+        path: ${{ runner.temp }}/bazel-bep/
+        retention-days: 14
+        if-no-files-found: warn
+    container:
+      image: ghcr.io:443/cybermonklabs/legion/ci@sha256:048540b656e8e83a6928b2db38410ab1662b3ea1932c9f235363ae14c2f551de
+      options: --user 1001 --ipc=host --init --security-opt seccomp=unconfined --security-opt apparmor=linux-sandbox --security-opt systempaths=unconfined
+    defaults:
+      run:
         shell: bash
-        run: |
-          set -euo pipefail
-          dockerfile=packages/daemon/docker/worker.Dockerfile
-          pin=$(<.omp-pin)
-          part='[A-Za-z0-9._-]+'
-          if ! [[ $pin =~ ^github:($part)/($part)@($part)$ ]] || [[ $pin == *..* ]]; then
-            echo "::error file=.omp-pin::install-omp: .omp-pin holds '$pin', which is no github:<owner>/<repo>@<version> pin of [A-Za-z0-9._-] parts without '..', so no release archive can be named" >&2
-            exit 1
-          fi
-          owner=${BASH_REMATCH[1]}
-          repo=${BASH_REMATCH[2]}
-          tag=v${BASH_REMATCH[3]}
-          digest=$(sed -n 's/^ARG OMP_SHA256=//p' "$dockerfile")
-          if ! [[ $digest =~ ^[0-9a-f]{64}$ ]]; then
-            echo "::error file=$dockerfile::install-omp: $dockerfile holds no ARG OMP_SHA256=<64 hex>, the sha256 of the archive $pin names (it read '$digest')" >&2
-            exit 1
-          fi
-          dir="$RUNNER_TEMP/omp-$digest"
-          archive="$RUNNER_TEMP/omp.tar.gz"
-          rm -rf "$dir" "$archive"
-          mkdir -p "$dir"
-          started=$(date +%s)
-          if ! timeout -k 5s 75s curl -fsSL --retry 3 --retry-all-errors --retry-delay 10 --max-time 40 \
-            -o "$archive" "https://github.com/${owner}/${repo}/releases/download/${tag}/omp-${tag}-linux-x64.tar.gz"; then
-            echo "::error::install-omp: the release archive of $pin did not download, so nothing is installed" >&2
-            rm -f "$archive"
-            exit 1
-          fi
-          got=$(sha256sum "$archive")
-          got=${got%% *}
-          if [ "$got" != "$digest" ]; then
-            echo "::error file=$dockerfile::install-omp: the archive of $pin has sha256 $got, and ARG OMP_SHA256 of $dockerfile pins $digest, so it is refused and nothing is installed" >&2
-            rm -f "$archive"
-            exit 1
-          fi
-          tar -xzf "$archive" -C "$dir" --strip-components=1 --no-same-owner
-          rm -f "$archive"
-          omp="$dir/bin/omp"
-          "$omp" --version
-          echo "installed $pin (sha256 $got) in $(( $(date +%s) - started ))s"
-          echo "LEGION_TEST_OMP=$omp" >> "$GITHUB_ENV"
-
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: ${{ matrix.go_version_file }}
-          go-download-base-url: https://go.dev/dl
-          token: ''
-          cache: false
-
-      - name: Read the service's settings back
-        timeout-minutes: 2
-        env:
-          WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
-          WORKFLOW_SHA: ${{ job.workflow_sha }}
-        run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
-
-      - name: Run the proof
-        env:
-          SCRIPT: ${{ matrix.script }}
-          EVIDENCE_VARIABLE: ${{ matrix.evidence_variable }}
-        run: |
-          set -o pipefail
-          mkdir -p "$EVIDENCE_DIR"
-          if [ -n "$EVIDENCE_VARIABLE" ]; then
-            export "$EVIDENCE_VARIABLE=$EVIDENCE_DIR"
-          fi
-          if [ -n "${LEGION_TEST_OMP:-}" ]; then
-            export LEGION_OMP_PATH="$LEGION_TEST_OMP"
-          fi
-          bash "scripts/e2e/$SCRIPT" 2>&1 | tee "$EVIDENCE_DIR/output.log"
-
-      - name: Upload this proof's evidence
-        if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: e2e-${{ matrix.proof }}-${{ strategy.job-index }}-${{ github.run_id }}-${{ github.run_attempt }}
-          path: e2e-evidence
