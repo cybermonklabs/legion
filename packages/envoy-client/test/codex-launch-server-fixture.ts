@@ -91,6 +91,21 @@ function backend(args: readonly string[]) {
               typeof params.marker === "string" ? params.marker : undefined
             );
             break;
+          case "fixture/subagent":
+            ws.send(
+              JSON.stringify({
+                method: "item/started",
+                params: {
+                  threadId: thread,
+                  item: {
+                    type: "subAgentActivity",
+                    kind: params.kind,
+                    agentThreadId: params.agentThreadId,
+                  },
+                },
+              })
+            );
+            break;
           case "fixture/idle":
             ws.send(
               JSON.stringify({
@@ -213,6 +228,21 @@ async function terminal(args: readonly string[]) {
     }
     const scenario = process.env.CODEX_TEST_SCENARIO;
     if (scenario === undefined) return;
+    if (scenario === "subagent") {
+      const probe = async (threadId: string, kind: "started" | "completed" = "started") => {
+        const agentThreadId = Bun.randomUUIDv7();
+        await call("fixture/subagent", { threadId, kind, agentThreadId });
+        return (await call("fixture/probe", { threadId: agentThreadId })).result;
+      };
+      const admittedParent = await probe(ORIGINAL_THREAD);
+      const completed = await probe(ORIGINAL_THREAD, "completed");
+      const unknownParent = await probe(NEW_THREAD);
+      await call("fixture/policy", { policy: "feature" });
+      await call("thread/start", { cwd: process.cwd() });
+      const refusedParent = await probe(NEW_THREAD);
+      evidence({ subagent: { admittedParent, completed, unknownParent, refusedParent } });
+      return;
+    }
     if (scenario !== "queue") {
       const run = async (threadId: string, marker?: string) =>
         (await call("fixture/probe", { threadId, marker })).result;

@@ -300,7 +300,12 @@ export async function codexRelay(options: CodexRelayOptions) {
     if (typeof id !== "string") return;
     const thread = threads.get(id);
     if (thread === undefined) return;
-    if (packet.method === "thread/status/changed") {
+    if (packet.method === "item/started") {
+      const item = codexObject(params?.item);
+      if (item?.type === "subAgentActivity" && item.kind === "started") {
+        reportThread({ id: item.agentThreadId }, thread.admitted && !refused.has(id), thread.cwd);
+      }
+    } else if (packet.method === "thread/status/changed") {
       const status = codexObject(params?.status)?.type;
       if (typeof status === "string") thread.status = status;
     } else if (packet.method === "thread/closed") {

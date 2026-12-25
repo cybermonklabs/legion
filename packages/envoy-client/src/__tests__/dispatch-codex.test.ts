@@ -143,6 +143,21 @@ test.each(["system", "feature", "sqlite", "catalog", "after:feature"])(
   15_000
 );
 
+test("a Codex subagent inherits Dispatch admission from its recorded parent", async () => {
+  const answer = await runFixture(["codex"], {
+    ...signedIn,
+    env: { CODEX_TEST_SCENARIO: "subagent" },
+  });
+  expect(answer.code, answer.output).toBe(0);
+  const refused = { code: 1, text: "Start Codex with `dispatch codex` to use Dispatch." };
+  expect(eventsFrom(answer.calls).find((event) => event.subagent)?.subagent).toEqual({
+    admittedParent: { code: 0, text: "Usage: dispatch <command> [flags]" },
+    completed: refused,
+    unknownParent: refused,
+    refusedParent: refused,
+  });
+}, 15_000);
+
 test("a Codex shim records the native app server it launches", async () => {
   const answer = await runFixture(["codex"], {
     ...signedIn,
