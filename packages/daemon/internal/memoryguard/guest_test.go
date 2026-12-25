@@ -2262,6 +2262,49 @@ func TestGuestFindsItsCgroupByItsOwnCgroupFileAndMountTable(t *testing.T) {
 	}
 }
 
+func TestProcessMemoryHeadroomUsesTheTightestVisibleCgroup(t *testing.T) {
+	t.Parallel()
+	for _, version := range []string{cgroupV1, cgroupV2} {
+		t.Run(version, func(t *testing.T) {
+			pod := newFakePod(t)
+			pod.setSelfScore(0)
+			point := filepath.Join(t.TempDir(), "memory")
+			leaf := newFakeCgroupIn(t, version, filepath.Join(point, "container"))
+			parent := newFakeCgroupIn(t, version, point)
+			membership, filesystem := "0::/pod/container\n", "cgroup2 cgroup rw"
+			if version == cgroupV1 {
+				membership, filesystem = "12:memory:/pod/container\n", "cgroup cgroup rw,memory"
+			}
+			pod.writeWhole(filepath.Join(pod.proc, "self", "cgroup"), membership)
+			pod.writeWhole(filepath.Join(pod.proc, "self", "mountinfo"), "30 22 0:26 /pod "+point+" rw - "+filesystem+"\n")
+
+			leaf.setLimit("8589934592")
+			leaf.setUsage(1073741824)
+			parent.setLimit("8589934592")
+			parent.setUsage(8321499136)
+			if got, ok := processMemoryHeadroom(pod.proc); !ok || got != 268435456 {
+				t.Errorf("parent-limited headroom = %d, available %t; want 256 MiB", got, ok)
+			}
+
+			parent.setUsage(8589934593)
+			if got, ok := processMemoryHeadroom(pod.proc); !ok || got != 0 {
+				t.Errorf("over-limit headroom = %d, available %t; want zero available bytes", got, ok)
+			}
+
+			parent.setLimit("unreadable")
+			if got, ok := processMemoryHeadroom(pod.proc); ok {
+				t.Errorf("unreadable parent limit yielded %d bytes of headroom", got)
+			}
+
+			parent.setLimit("8589934592")
+			parent.setUsage(2147483648)
+			if got, ok := processMemoryHeadroom(pod.proc); !ok || got != 6442450944 {
+				t.Errorf("headroom after release = %d, available %t; want 6 GiB", got, ok)
+			}
+		})
+	}
+}
+
 func TestGuestIsOffWithoutAReadableProcAndStillWritesTheHour(t *testing.T) {
 	cgroup := newFakeCgroup(t, cgroupV2)
 	proc := filepath.Join(t.TempDir(), "no-proc")

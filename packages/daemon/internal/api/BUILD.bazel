@@ -31,6 +31,7 @@ go_library(
         "//packages/daemon/internal/githubrest",
         "//packages/daemon/internal/intake",
         "//packages/daemon/internal/issuelock",
+        "//packages/daemon/internal/memoryguard",
         "//packages/daemon/internal/omplaunch",
         "//packages/daemon/internal/pause",
         "//packages/daemon/internal/phase",

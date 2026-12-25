@@ -10,7 +10,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"runtime/pprof"
 	"sort"
 	"strconv"
 	"strings"
@@ -59,14 +58,6 @@ func (s *server) operator(next http.HandlerFunc) http.HandlerFunc {
 			return
 		}
 		next(w, r)
-	}
-}
-
-func (s *server) heapProfile(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "application/octet-stream")
-	w.Header().Set("Cache-Control", "no-store")
-	if err := pprof.WriteHeapProfile(w); err != nil {
-		s.log.WarnContext(r.Context(), "write heap profile", "error", err)
 	}
 }
 

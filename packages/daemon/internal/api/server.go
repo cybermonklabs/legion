@@ -56,6 +56,7 @@ type Options struct {
 	Project                 string
 	DispatchProject         string
 	OperatorToken           string
+	heapProfileInputs       heapProfileInputs
 	StateToken              string
 	Controller              ControllerStore
 	Steps                   []record.DesignStep
@@ -155,6 +156,9 @@ type server struct {
 	dispatchProject           string
 	operatorSet               bool
 	operatorHash              [sha256.Size]byte
+	heapProfileInputs         heapProfileInputs
+	heapProfileMu             sync.Mutex
+	nextHeapProfileAt         time.Time
 	stateTokenSet             bool
 	stateTokenHash            [sha256.Size]byte
 	controller                ControllerStore
@@ -253,6 +257,7 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 		bootTokens:               opts.BootTokens,
 		project:                  opts.Project,
 		dispatchProject:          opts.DispatchProject,
+		heapProfileInputs:        opts.heapProfileInputs.withDefaults(),
 		controller:               opts.Controller,
 		steps:                    opts.Steps,
 		deployment:               opts.Deployment,

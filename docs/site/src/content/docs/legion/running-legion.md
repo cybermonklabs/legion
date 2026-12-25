@@ -562,11 +562,17 @@ Scraping sends no GitHub requests and does not change the periodic reading above
 measure the short-lived `legion gh` child or a separate proxy's upstream calls.
 
 **Read daemon memory during a spike.**
-Send `GET /legion/v1/operator/heap` to the daemon API with the operator bearer to download a Go heap profile.
-On Linux, `GET /healthz` returns current and peak resident bytes in `X-Legion-Resident-Memory-Bytes`
-and `X-Legion-Peak-Resident-Memory-Bytes`.
-The metrics listener exports the same measurements as `process_resident_memory_bytes`
-and `process_peak_resident_memory_bytes`.
+Send `GET /legion/v1/operator/heap` over loopback with the operator bearer token to download a Go heap profile.
+For a Kubernetes daemon, use an authorized `kubectl port-forward` to the daemon pod’s API port.
+Save the response in access-controlled storage outside the daemon.
+The raw profile includes source and executable paths, so remove absolute paths before sharing it beyond the authorized operators.
+
+The API admits one capture at a time and allows an attempt every three seconds.
+It requires at least 512 MiB of readable cgroup memory headroom, declines a capture when Go reports more than 4 MiB of profiler buckets, and limits the download to 4 MiB with a five-second socket write deadline.
+Go’s heap profiler can lag by two garbage collections, and an in-flight runtime snapshot runs to completion.
+
+On Linux, `GET /healthz` returns `X-Legion-Resident-Memory-Bytes` and `X-Legion-Peak-Resident-Memory-Bytes` when both kernel measurements are readable.
+The configured metrics listener exports the same measurements as `process_resident_memory_bytes` and `process_peak_resident_memory_bytes`.
 
 The daemon and Dispatch count a refusal from rate-limit evidence in a GitHub
 reply, not from the pacing decision that controls when to retry. A permission
