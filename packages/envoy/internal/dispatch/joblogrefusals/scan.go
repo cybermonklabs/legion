@@ -21,12 +21,11 @@
 // GraphQL answer or of the GraphQL endpoint naming the rate limit, "API rate limit already
 // exceeded for ...", or the words of the limit within a few lines after a "GraphQL: " error,
 // "type": "RATE_LIMITED" or Octokit's GraphqlResponseError), and git_transport (git's own words
-// for an HTTP 429 from github.com, as https://github.com/cybermonklabs/legion/pull/13649 reads
-// them; curl's words count only with a github.com URL). A script that met a refusal and carried
-// on writes a whole line of its own, "github-rate-refusal class=<class> credential=<credential>",
-// to $RUNNER_TEMP/github-rate-refusals, and the job's last step, cievents.RefusalMarkStep, prints
-// that file, so its passing job is read too; a mark line counts only in the output of a step
-// whose "##[group]Run " line names that file.
+// for an HTTP 429 from github.com; curl's words count only with a github.com URL). A script that
+// met a refusal and carried on writes a whole line of its own, "github-rate-refusal
+// class=<class> credential=<credential>", to $RUNNER_TEMP/github-rate-refusals, and the job's
+// last step, cievents.RefusalMarkStep, prints that file, so its passing job is read too; a mark
+// line counts only in the output of a step whose "##[group]Run " line names that file.
 //
 // Two kinds of section are skipped. The header GitHub prints before a run step's output, a group
 // that opens "##[group]Run ", holds the step's script and ends with its "shell: " line and

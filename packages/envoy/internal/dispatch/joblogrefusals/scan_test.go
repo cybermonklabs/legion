@@ -311,13 +311,13 @@ func TestScanAnswersEachClassOnceInItsOrder(t *testing.T) {
 	}
 }
 
-// git's words for an HTTP 429 read as the pod lane reads them (githubrate.GitTransportRefusalIn of
-// https://github.com/cybermonklabs/legion/pull/13649), with no remote known: its rows, each with that
-// function's answer, but one. curl's words with no URL may come from any host a job's git or curl
-// asks, and a job's log names no remote, so they count only with a github.com URL. Mutants: a
-// wording dropped from the copy of its regexes (its row is missed; fails); a host other than
+// git's words for an HTTP 429 from GitHub (git 2.56: remote-curl.c's "unable to access" and "RPC
+// failed", http.c's warning before each retry and remote-curl.c's die once the retries run out)
+// count; other statuses and other hosts do not. curl's words with no URL may come from any host a
+// job's git or curl asks, and a job's log names no remote, so they count only with a github.com URL.
+// Mutants: a wording dropped from the regexes (its row is missed; fails); a host other than
 // github.com let through (the cache's row counts; fails).
-func TestGitTransportReadsGitsWordsAsThePodLaneDoes(t *testing.T) {
+func TestGitTransportCountsGitsWordsForGitHubsTooManyRequests(t *testing.T) {
 	for _, row := range []struct {
 		message string
 		want    bool
