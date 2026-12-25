@@ -28,9 +28,19 @@ interface Card {
   };
 }
 
-function relayed(): { readonly handed: ConsumerFrame[]; readonly replies: string[][] } {
+const scopeHeader = "Envoy-Scope-Subject";
+
+function twin(frame: RecordedFrame): RecordedFrame {
+  const { [scopeHeader]: _scope, ...headers } = frame.headers;
+  return { headers, data: frame.data };
+}
+
+function relayed(frames: readonly RecordedFrame[] = fixture.frames): {
+  readonly handed: ConsumerFrame[];
+  readonly replies: string[][];
+} {
   const handed: ConsumerFrame[] = [];
-  const replies: string[][] = fixture.frames.map(() => []);
+  const replies: string[][] = frames.map(() => []);
   const delivery = createConsumerDelivery({
     sessionID: fixture.session,
     host: {
@@ -48,7 +58,7 @@ function relayed(): { readonly handed: ConsumerFrame[]; readonly replies: string
     persist: () => true,
     every: () => () => undefined,
   });
-  fixture.frames.forEach((frame, index) => {
+  frames.forEach((frame, index) => {
     const message: RelayMessage = {
       data: frame.data,
       headers: { get: (name) => frame.headers[name] },
@@ -77,6 +87,24 @@ describe("the frames of a session's per-session forms", () => {
     expect(handed.map((frame) => frame.data)).toEqual(fixture.frames.map((frame) => frame.data));
     for (const frame of handed) expect(frame.subject).toBe(own);
     for (const answered of replies) expect(answered).toEqual(["received", "done"]);
+  });
+
+  test("each frame's twin without the scope header is handed and rendered as the frame is", () => {
+    for (const frame of fixture.frames) expect(frame.headers[scopeHeader]).toBeDefined();
+    const frames = relayed();
+    const twins = relayed(fixture.frames.map(twin));
+    expect(twins.handed.map((frame) => [frame.subject, frame.data])).toEqual(
+      frames.handed.map((frame) => [frame.subject, frame.data])
+    );
+    expect(twins.replies).toEqual(frames.replies);
+    frames.handed.forEach((frame, index) => {
+      const taken = twins.handed[index];
+      if (taken === undefined)
+        throw new Error("the consumer delivery did not hand the twin to the host");
+      const rendered = renderInbound(frame.data, fixture.session, frame.subject);
+      const renderedTwin = renderInbound(taken.data, fixture.session, taken.subject);
+      expect([renderedTwin.skip, renderedTwin.content]).toEqual([rendered.skip, rendered.content]);
+    });
   });
 
   const { handed } = relayed();
