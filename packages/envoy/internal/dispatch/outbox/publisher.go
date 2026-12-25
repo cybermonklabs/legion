@@ -382,7 +382,7 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 		// for good, so a retry of an event that also has a failed destination sends neither.
 		delivered := recordedSetOf(pending[index].destinations)
 		for subject := range pending[index].refused {
-			delivered.add(subject)
+			delivered[subject] = struct{}{}
 		}
 		events[index] = &batchEvent{pendingEvent: pending[index], delivered: delivered}
 		if pending[index].due {
