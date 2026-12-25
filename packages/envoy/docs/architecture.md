@@ -2344,11 +2344,15 @@ the stretch's sequences, the store times of its first and last messages read at 
 when the notification stream still holds them, never the copies themselves, and whether a forward
 of a copy there had begun unconfirmed. The row is unique by the stretch, so a notice delivered
 again writes none. It passes over a notice whose role is no valid role name, that was stored on
-another role's given-up subject, that names a stream other than the notification stream that holds
-the role's kept lanes, a reason no drain gives (`below_floor`, `below_base`, `missing`), no stretch,
-or, for `below_floor`, no stretch below its floor. Once the role has a live holder the outbox posts
-that session one direct message (`model.SystemMessage` with a `Target`, delivery `btw`) as the same
-system actor, naming every unposted row of the role, at most 50 in one message, each with its lane
+another role's given-up subject, that names no stream, a reason no drain gives (`below_floor`,
+`below_base`, `missing`), no stretch, or, for `below_floor`, no stretch below its floor. A notice
+of a stream identity that no longer holds the role's kept lanes, written before that stream was
+replaced, is recorded under its own stream id and told to the holder: the row's `replaced_stream`
+is set, it carries no store times, since no message of the live stream lies at its sequences, and
+its line says the copies went with the stream when it was replaced. Once the role has a live holder
+the outbox posts that session one direct message (`model.SystemMessage` with a `Target`, delivery
+`btw`) as the same system actor, naming every unposted row of the role, at most 50 in one message,
+each with its lane
 and time range: a `below_floor` stretch lay too far back in the stream to read, and a `below_base`
 or `missing` one may have held copies or none. The message says to read the events routed to the
 role in each range from the event store's public views a session's `tq sql` login reads

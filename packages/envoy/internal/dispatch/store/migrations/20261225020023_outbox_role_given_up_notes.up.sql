@@ -10,8 +10,11 @@
 -- holder words: a stretch below the read floor lay too far back to read, and any other may have
 -- held copies or none. from_at and through_at are the store times of the messages at the
 -- stretch's ends when the stream still held them, and forward_unconfirmed is set when a forward to
--- the holder of a copy in the stretch began and no walk confirmed it. The outbox posts one direct
--- message to the role's live holder naming every unposted stretch of the role and writes holder,
+-- the holder of a copy in the stretch began and no walk confirmed it. replaced_stream is set on a
+-- notice of a stream identity that no longer holds the role's kept lanes, written before that
+-- stream was replaced: its copies went with the stream, so it carries no store times, and the
+-- holder's message says so. The outbox posts one direct message to the role's live holder naming
+-- every unposted stretch of the role and writes holder,
 -- posted_at and message_id; with no live holder, next_attempt_at and attempt_count are the wait,
 -- doubling from 30 s to at most 10 min, and a post's backoff. A row unposted for 72 hours
 -- (outbox.GivenUpNoteLife) leaves the due query and is deleted, counted and logged.
@@ -40,6 +43,7 @@ create table outbox_role_given_up_notes (
     from_at timestamptz,
     through_at timestamptz,
     forward_unconfirmed boolean not null default false,
+    replaced_stream boolean not null default false,
     noted_at timestamptz not null default now(),
     holder text,
     posted_at timestamptz,

@@ -29,13 +29,13 @@ func recordKeptGivenUp(ctx context.Context, deps Deps, instance uuid.UUID, store
 	defer cancel()
 	var notice bus.KeptLaneGivenUp
 	refusal := json.Unmarshal(stored.data, &notice)
-	var streamID string
+	var liveStream string
 	if refusal == nil {
 		id, _, _, _, err := deps.KeptLanes.StreamEnd(ctx)
 		if err != nil {
 			return fmt.Errorf("read the stream's identity: %w", err)
 		}
-		streamID = id
+		liveStream = id
 	}
 	switch {
 	case refusal != nil:
@@ -43,8 +43,8 @@ func recordKeptGivenUp(ctx context.Context, deps Deps, instance uuid.UUID, store
 		refusal = fmt.Errorf("its role %q is no role name", notice.Role)
 	case stored.subject != bus.KeptNoticeGivenUpSubject(notice.Role):
 		refusal = fmt.Errorf("it was stored on %s, not on role %s's given-up subject", stored.subject, notice.Role)
-	case notice.Stream != streamID:
-		refusal = fmt.Errorf("it names stream %q, not %q, the stream that holds the role's kept lanes", notice.Stream, streamID)
+	case notice.Stream == "":
+		refusal = fmt.Errorf("it names no stream")
 	case notice.Reason != bus.KeptGivenUpBelowFloor && notice.Reason != bus.KeptGivenUpBelowBase && notice.Reason != bus.KeptGivenUpMissing:
 		refusal = fmt.Errorf("its reason %q is none a drain gives a stretch up for", notice.Reason)
 	case notice.From == 0 || notice.From > notice.Through:
@@ -56,8 +56,9 @@ func recordKeptGivenUp(ctx context.Context, deps Deps, instance uuid.UUID, store
 			refusal = fmt.Errorf("its keep time %q is none a lane is kept for", notice.KeepFor)
 		}
 	}
+	replaced := refusal == nil && notice.Stream != liveStream
 	var fromAt, throughAt *time.Time
-	if refusal == nil {
+	if refusal == nil && !replaced {
 		var err error
 		if fromAt, err = storedTimeAt(ctx, deps.KeptLanes, notice.From); err != nil {
 			return err
@@ -73,9 +74,9 @@ func recordKeptGivenUp(ctx context.Context, deps Deps, instance uuid.UUID, store
 			return nil, nil
 		}
 		return nil, noteGivenUp(ctx, tx, givenUpNote{
-			stream: streamID, role: notice.Role, keepFor: notice.KeepFor, reason: notice.Reason,
+			stream: notice.Stream, role: notice.Role, keepFor: notice.KeepFor, reason: notice.Reason,
 			from: notice.From, through: notice.Through, fromAt: fromAt, throughAt: throughAt,
-			forwardUnconfirmed: notice.ForwardUnconfirmed != 0,
+			forwardUnconfirmed: notice.ForwardUnconfirmed != 0, replaced: replaced,
 		})
 	})
 }
@@ -99,16 +100,17 @@ type givenUpNote struct {
 	from, through      uint64
 	fromAt, throughAt  *time.Time
 	forwardUnconfirmed bool
+	replaced           bool
 	attempts           int
 }
 
 func noteGivenUp(ctx context.Context, tx pgx.Tx, note givenUpNote) error {
 	_, err := tx.Exec(ctx, `
 		insert into outbox_role_given_up_notes
-			(stream_id, role, keep_for, reason, from_sequence, through_sequence, from_at, through_at, forward_unconfirmed)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+			(stream_id, role, keep_for, reason, from_sequence, through_sequence, from_at, through_at, forward_unconfirmed, replaced_stream)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 		on conflict (stream_id, role, keep_for, from_sequence, through_sequence) do nothing
-	`, note.stream, note.role, note.keepFor, note.reason, int64(note.from), int64(note.through), note.fromAt, note.throughAt, note.forwardUnconfirmed)
+	`, note.stream, note.role, note.keepFor, note.reason, int64(note.from), int64(note.through), note.fromAt, note.throughAt, note.forwardUnconfirmed, note.replaced)
 	if err != nil {
 		return fmt.Errorf("note role %s's given-up stretch %d-%d: %w", note.role, note.from, note.through, err)
 	}
@@ -147,7 +149,7 @@ const givenUpNotesQuery = `
 		limit $1
 	)
 	select n.id, n.stream_id, n.role, n.keep_for, n.reason, n.from_sequence, n.through_sequence,
-	       n.from_at, n.through_at, n.forward_unconfirmed, n.attempt_count
+	       n.from_at, n.through_at, n.forward_unconfirmed, n.replaced_stream, n.attempt_count
 	from due d
 	join outbox_role_given_up_notes n on n.role = d.role
 	where n.posted_at is null and n.noted_at > now() - $4::interval
@@ -229,7 +231,7 @@ func givenUpNotesDue(ctx context.Context, deps Deps, instance uuid.UUID) ([][]gi
 	var from, through int64
 	var fromAt, throughAt *time.Time
 	if _, err := pgx.ForEachRow(rows, []any{&note.id, &note.stream, &note.role, &note.keepFor, &note.reason,
-		&from, &through, &fromAt, &throughAt, &note.forwardUnconfirmed, &note.attempts}, func() error {
+		&from, &through, &fromAt, &throughAt, &note.forwardUnconfirmed, &note.replaced, &note.attempts}, func() error {
 		read := note
 		read.from, read.through = uint64(from), uint64(through)
 		read.fromAt, read.throughAt = copiedTime(fromAt), copiedTime(throughAt)
@@ -354,7 +356,10 @@ func givenUpNoteLine(note givenUpNote) string {
 		lane = "lane kept for " + note.keepFor
 	}
 	line := fmt.Sprintf("- Envoy gave up the copies on the role's %s stored %s unread: they lay too far back in the stream to read without stalling it.", lane, span)
-	if note.reason != bus.KeptGivenUpBelowFloor {
+	switch {
+	case note.replaced:
+		line = fmt.Sprintf("- Envoy gave up the copies on the role's %s at %s of the stream that held them before this one: that stream was replaced, and its copies went with it when it was replaced, so none of them was delivered.", lane, span)
+	case note.reason != bus.KeptGivenUpBelowFloor:
 		line = fmt.Sprintf("- Envoy gave up the role's %s stored %s unread: it cannot tell whether the lane held copies there, so it may have held some that were never delivered, or none.", lane, span)
 	}
 	if note.forwardUnconfirmed {

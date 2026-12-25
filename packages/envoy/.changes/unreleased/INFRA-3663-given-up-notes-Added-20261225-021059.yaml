@@ -32,14 +32,17 @@ body: |-
     role, the lane's keep time, the notice's `reason`, the stretch's sequences, the store times of
     its first and last messages, read at their sequences when the notification stream still holds
     them, and whether a forward of a copy there to the holder had begun unconfirmed. A notice that
-    names no valid role, was stored on another role's subject, names another stream, a reason no
+    names no valid role, was stored on another role's subject, names no stream, a reason no
     drain gives, no stretch, or, for `below_floor`, no stretch below its floor is passed over with
     an Error line (`dispatch outbox: a given-up notice names no stretch of a role's kept lane; it is
-    passed over`).
+    passed over`). A notice of a stream identity that no longer holds the role's kept lanes,
+    written before that stream was replaced, is recorded under its own stream id and told to the
+    holder; it carries no store times, since no message of the live stream lies at its sequences.
   - Once the role has a live holder, the outbox posts that session one direct message as the
     system actor `dispatch-outbox`, delivery `btw`, naming every unposted stretch of the role, at
     most 50 a message, each with its lane and time range (a `below_floor` stretch lay too far back
-    in the stream to read; a `below_base` or `missing` one may have held copies or none), and saying
+    in the stream to read; a `below_base` or `missing` one may have held copies or none; a stretch
+    of a replaced stream went with that stream when it was replaced), and saying
     to read the events routed to the role in each range from the event store, not from GitHub,
     through the public views a session's `tq sql` login reads (`events.github_deliveries_public`,
     `events.ci_runs_public`,
