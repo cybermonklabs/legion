@@ -3,7 +3,7 @@ load("@legion_workspace_packages//:gazelle_paths.bzl", "GAZELLE_PATHS")  # keep
 load("//bazel/bun:defs.bzl", "bun_script_test")  # keep
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_gazelle_test", "workspace_sources")  # keep
-load("//bazel/sh:defs.bzl", "harness_test")  # keep
+load("//bazel/sh:defs.bzl", "deadline_test", "harness_test")  # keep
 load("//bazel/tools:defs.bzl", "tool_harness_test")  # keep
 
 # gazelle:go_naming_convention import
@@ -94,14 +94,24 @@ tool_harness_test(
 # The public-only private-name scan over every file of //:tree. The case-cap files (bazel/casecap/
 # fragments and bazel/test-case-exceptions.tsv) are left out: bazel/casecap/graph.py lets no
 # test but their owner read them, and they hold only test labels, case names and seconds.
+# The script reads the runfiles tree in place, its links followed, rather than through harness.sh:
+# harness.sh would copy every file of the tree inside the test's timed run, which on a loaded
+# runner can take most of a small test's minute.
 # keep
-harness_test(
+deadline_test(
     name = "check_private_names",
     size = "small",
     src = ".github/scripts/check-private-names.sh",
     args = ["."],
-    data = [":tree"],
-    env = {"PRIVATE_NAME_PUBLIC_ONLY": "yes"},
+    data = [
+        ":bazel_pins",
+        ":tree",
+    ],
+    env = {
+        "PRIVATE_NAME_FOLLOW_LINKS": "yes",
+        "PRIVATE_NAME_PUBLIC_ONLY": "yes",
+        "PRIVATE_NAME_SCAN_ROOT": ".",
+    },
 )
 
 # keep

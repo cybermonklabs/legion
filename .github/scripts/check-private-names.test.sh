@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Tests for `check-private-names.sh`: every spelling the guard refuses, the identifiers and the
 # English word it must pass, what it skips, its two modes (the repository, and named paths such as
-# the built site), how it reads a relative path, what a public-only run says on stdout, and file
-# names. The deployment's own term list, the script's fourth rule, has a harness of its own,
+# the built site), how it reads a relative path, what a public-only run says on stdout, file names,
+# and the links a scan of named paths follows only when asked (PRIVATE_NAME_FOLLOW_LINKS). The
+# deployment's own term list, the script's fourth rule, has a harness of its own,
 # check-private-names-terms.test.sh, and check-pr-text.sh's reading of a pull request's text three,
 # check-private-names-pr-{text,lists,reads}.test.sh; the fixtures, the name pieces and the stand-in
 # GitHub API they read are check-private-names-test-lib.sh's.
@@ -498,6 +499,54 @@ check "checks the path of a file with clean contents" \
   "$(contains "$out" '::error::docs/<name>[^:]*: names the private deployment repository or its Dispatch project key in its path')"
 check "does not read lockfile contents" "$(is "$(contains "$out" 'docs/bun\.lock')" false)"
 check "does not follow a named tree's file symlink" "$(is "$(contains "$out" 'docs/linked\.md')" false)"
+
+echo "case: a run that follows links reads a named tree whose every file is a link"
+root=$(fixture follow-links)
+mkdir -p "$root/real/docs" "$root/real/shelf" "$root/tree/docs"
+printf 'Nothing private here.\n' > "$root/real/docs/notes.md"
+printf 'line one\n%s\n' "$key-7" > "$root/real/docs/planted.md"
+printf 'Ask the %s team.\n' "$company_proper" > "$root/real/shelf/deep.md"
+printf 'Clean contents.\n' > "$root/real/shelf/$key-9.md"
+for file in notes.md planted.md; do ln -s "../../real/docs/$file" "$root/tree/docs/$file"; done
+ln -s ../real/shelf "$root/tree/shelf"
+PRIVATE_NAME_PUBLIC_ONLY=yes PRIVATE_NAME_FOLLOW_LINKS=yes run_check_as pull_request '' "$root" tree
+check "public-only: fails" "$(is "$status" 1)"
+check "names the linked file's line" \
+  "$(contains "$out" '^::error file=tree/docs/planted.md,line=2::tree/docs/planted.md:2: names the private deployment repository')"
+check "names the line of a file in a linked directory" "$(contains "$out" 'tree/shelf/deep.md:1: names the company')"
+check "checks the path of a file in a linked directory" \
+  "$(contains "$out" '::error::tree/shelf/<name>[^:]*: names the private deployment repository or its Dispatch project key in its path')"
+check "counts every file the links reach" "$(contains "$out" '^check-private-names: 3 finding(s) (4 files under tree)')"
+PRIVATE_NAME_PUBLIC_ONLY=yes run_check_as pull_request '' "$root" tree
+check "without the opt-in, the links are still skipped: exits 0" "$(is "$status" 0)"
+check "and reads no file" "$(contains "$out" '(0 files under tree)')"
+
+echo "case: a run that follows links refuses a tree with no regular file, then links that reach no file"
+root=$(fixture follow-links-unread)
+mkdir -p "$root/tree/docs"
+ln -s ../../missing.md "$root/tree/docs/gone.md"
+ln -s ../../missing.md "$root/tree/docs/gone.md"$'\n'
+PRIVATE_NAME_PUBLIC_ONLY=yes PRIVATE_NAME_FOLLOW_LINKS=yes run_check_as pull_request '' "$root" tree
+check "a tree of links that reach no file: exits 2" "$(is "$status" 2)"
+check "says there is nothing to scan" \
+  "$(contains "$out" '^check-private-names: no regular file under tree, with links followed (PRIVATE_NAME_FOLLOW_LINKS=yes), so there is nothing to scan$')"
+printf 'Nothing private here.\n' > "$root/tree/docs/notes.md"
+PRIVATE_NAME_PUBLIC_ONLY=yes PRIVATE_NAME_FOLLOW_LINKS=yes run_check_as pull_request '' "$root" tree
+check "beside a clean file: exits 2" "$(is "$status" 2)"
+check "counts the links that reach no file" \
+  "$(contains "$out" '^check-private-names: 2 link(s) under tree reach no file, with links followed (PRIVATE_NAME_FOLLOW_LINKS=yes), so no rule reads what they name:$')"
+check "names each" "$(contains "$out" '^  tree/docs/gone\.md$')"
+check "escapes a newline in a link's name" "$(contains "$out" '^  tree/docs/gone\.md%0A$')"
+
+echo "case: PRIVATE_NAME_FOLLOW_LINKS takes yes or no, with named paths alone"
+root=$(fixture follow-links-refused)
+PRIVATE_NAME_FOLLOW_LINKS=yes run_check "$root"
+check "with no named path: exits 2" "$(is "$status" 2)"
+check "says it follows the links under named paths" \
+  "$(contains "$out" '^check-private-names: PRIVATE_NAME_FOLLOW_LINKS=yes follows the links under named paths, and none was named$')"
+PRIVATE_NAME_FOLLOW_LINKS=maybe run_check "$root" docs
+check "another value: exits 2" "$(is "$status" 2)"
+check "names the values it takes" "$(contains "$out" '^check-private-names: PRIVATE_NAME_FOLLOW_LINKS must be yes or no$')"
 
 finish_self_log
 summary "check-private-names.sh"
