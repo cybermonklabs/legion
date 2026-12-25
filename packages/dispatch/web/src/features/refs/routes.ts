@@ -651,13 +651,18 @@ export function buildReferencePath(route: PagedReferenceRoute, specSlug?: string
       project: route.project,
       slug: route.slug,
     });
-    return addressPath(document, new URLSearchParams({ version: target.pin }));
+    return addressPath(
+      document,
+      new URLSearchParams({ version: target.pin }),
+      blockFragment(target.id)
+    );
   }
   const slug = route.kind === "artifact" ? route.slug : specSlug;
   return slug === undefined
     ? live
     : addressPath(
         buildIssuePath({ key: route.key, kind: "artifact", slug }),
-        new URLSearchParams({ v: target.pin })
+        new URLSearchParams({ v: target.pin }),
+        blockFragment(target.id)
       );
 }

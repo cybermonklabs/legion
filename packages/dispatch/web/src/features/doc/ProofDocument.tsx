@@ -662,10 +662,16 @@ export function ProofDocument({
     }, editorRef.current?.view.dom);
   }, []);
   const followedHashRef = useRef<string | undefined>(undefined);
+  const showsLive = useRef(version === undefined);
+  showsLive.current = version === undefined;
   const followBlockHash = useCallback(
     (handle: EditorHandle) => {
       const blockLink = window.location.hash;
-      if (!blockLink.startsWith("#b-") || blockLink === followedHashRef.current) {
+      if (
+        !showsLive.current ||
+        !blockLink.startsWith("#b-") ||
+        blockLink === followedHashRef.current
+      ) {
         return;
       }
       followedHashRef.current = blockLink;
@@ -675,7 +681,7 @@ export function ProofDocument({
       }
       let linkHash = blockLink;
       focusInEditor((reveal) => {
-        if (window.location.hash !== linkHash) {
+        if (!showsLive.current || window.location.hash !== linkHash) {
           return false;
         }
         const whole = isIdPrefix(linkedBlockId)
@@ -695,7 +701,7 @@ export function ProofDocument({
     [focusInEditor]
   );
   useEffect(() => {
-    if (!page) {
+    if (!page || version !== undefined) {
       return;
     }
     const follow = () => {
@@ -709,7 +715,7 @@ export function ProofDocument({
     }
     window.addEventListener("hashchange", follow);
     return () => window.removeEventListener("hashchange", follow);
-  }, [followBlockHash, page, routedHash]);
+  }, [followBlockHash, page, routedHash, version]);
   const editingSelection = () => {
     const view = editorRef.current?.view;
     return view?.editable === true && view.hasFocus() && !view.state.selection.empty;

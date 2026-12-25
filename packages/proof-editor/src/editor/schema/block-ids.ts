@@ -54,6 +54,20 @@ export function blockIdOf(node: ProseMirrorNode): string | null {
   return typeof value === "string" && value !== "" ? value : null;
 }
 
+export function textblockWithId(
+  doc: ProseMirrorNode,
+  blockId: string
+): { base: number; block: ProseMirrorNode } | null {
+  let found: { base: number; block: ProseMirrorNode } | null = null;
+  doc.descendants((node, pos) => {
+    if (found !== null || !node.isBlock) return false;
+    if (!node.isTextblock) return true;
+    if (blockIdOf(node) === blockId) found = { base: pos + 1, block: node };
+    return false;
+  });
+  return found;
+}
+
 function readBlockId(dom: unknown): string | null {
   if (typeof dom !== "object" || dom === null || !("getAttribute" in dom)) return null;
   const value = (dom as Element).getAttribute(BLOCK_ID_DOM_ATTR);
