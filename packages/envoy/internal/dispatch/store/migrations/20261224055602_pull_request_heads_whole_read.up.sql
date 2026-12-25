@@ -25,17 +25,24 @@
 --
 -- A row of an at-risk source (any but branch, external_link and github_issue_link, so a value no
 -- build names is never trusted) is unproven unless it is complete and holds the marker. The
--- one-time update makes every open or merged complete row of such a source incomplete, and
--- check_states_owe_head_update, redefined below to watch attribution_complete too, owes each
--- credited issue's check states. It sets rule 20 on the open and merged rows of the safe sources
--- that rule 16 or 18 judged, since no history and no title decides them; a row an older rule judged
--- keeps its rule, since rule 16 can change the credit of a branch that names another repository's
--- issue.
+-- one-time update makes every open or merged complete row of such a source incomplete, its rule
+-- capped at 18, and check_states_owe_head_update, redefined below to watch attribution_complete
+-- too, owes each credited issue's check states. The cap reaches the rows this build proved at rule
+-- 20 that a lasting rollback left complete, when a later boot applies this migration again: this
+-- build's reconcile offers a read row again only below 20, so without the cap it would read none
+-- of them. It sets rule 20 on the open and merged rows of the safe sources that rule 16 or 18
+-- judged, since no history and no title decides them; a row an older rule judged keeps its rule,
+-- since rule 16 can change the credit of a branch that names another repository's issue.
 --
 -- pull_request_heads_whole_read, before insert or update, sorts after
 -- pull_request_heads_unread_write. An update that leaves the marker as it was while it changes the
--- head, the base branch, the issue, the source or the completeness clears the marker, and one that
--- changes the head or the base also clears the three key columns and attribution_history_decided.
+-- head, the base branch, the issue, the source, the completeness or the title clears the marker,
+-- and one that changes the head or the base also clears the three key columns and
+-- attribution_history_decided. The title counts because a sole title key and a body mention store
+-- the same source, title_body, with commit trailers ranked between them: an edit that moves the
+-- issue key from the title to the body keeps the issue and the source in a write of the release
+-- before, which reads at most 250 commits, while a trailer past them may now decide the credit.
+-- The row holds no body, so an update that changes the body alone keeps the marker.
 -- A complete row with no marker and an at-risk source becomes incomplete, its rule capped at 18,
 -- the release before's own: that release's reconcile offers a read row again only below its rule,
 -- so it never reads such a row and writes it back unmarked for the trigger to judge again, and this
@@ -54,17 +61,20 @@
 -- the runner's transaction holds to the commit, and the one-time update and the rule stamp read
 -- the open and merged rows once.
 --
--- A boot that applies this migration and keeps failing 20261224055603 leaves the rows the one-time
--- update made incomplete with their read time, and the release before's reconcile offers a read
--- row again only below its rule, 18: those at rule 18 are read again only once 20261224055603
--- applies and its index has the backfill read every stored row.
+-- A boot that applies this migration and keeps failing 20261224055603 never serves, so the release
+-- before goes on serving over the rows the one-time update made incomplete with their read time,
+-- and its reconcile offers a read row again only below its rule, 18: it reads again those below 18,
+-- and those at 18 are read again once this build serves, since its reconcile offers a read row
+-- again below 20.
 --
 -- An image rollback leaves the columns, the trigger and the constraint: a complete write of an
 -- at-risk attribution by the release before, which names no marker, is stored incomplete at a
 -- rule of at most 18, unless the row holds a marker and the write leaves its head, base branch,
--- issue, source and completeness as they were, which keeps the marker and the credit. The
--- .down.sql restores the schema before this migration and sets rule 13 on each incomplete row of
--- an at-risk source, so the release before's reconcile offers the open and merged ones again; an
+-- issue, source, completeness and title as they were, which keeps the marker and the credit. The
+-- .down.sql restores the schema before this migration, sets rule 13 on each incomplete row of an
+-- at-risk source, which the release before's reconcile offers again below its rule, and clears the
+-- read time of each incomplete merged row with a read_via, which neither of that release's head
+-- selects takes and its parent pull requests step reads only while no read time is stored; an
 -- operator runs it on a lasting rollback, after the down files of 20261224055604 and
 -- 20261224055603.
 alter table pull_request_heads
@@ -89,13 +99,11 @@ begin
       new.attribution_commit_keys := null;
       new.attribution_commit_keys_head := null;
       new.attribution_history_decided := null;
-    elsif (new.issue_key, new.attribution_source, new.attribution_complete)
-          is distinct from (old.issue_key, old.attribution_source, old.attribution_complete) then
+    elsif (new.issue_key, new.attribution_source, new.attribution_complete, new.title)
+          is distinct from (old.issue_key, old.attribution_source, old.attribution_complete, old.title) then
       new.attribution_whole_read_at := null;
     end if;
   end if;
-  -- The row an upsert proposes is no insert where its key is stored: its conflict arm writes it as
-  -- an update, which this trigger judges then, and the arm reads the proposed row as excluded.
   if new.attribution_complete and new.attribution_whole_read_at is null
      and new.attribution_source not in ('branch', 'external_link', 'github_issue_link')
      and (tg_op = 'UPDATE'
@@ -116,7 +124,7 @@ create trigger check_states_owe_head_update after update on pull_request_heads
     is distinct from (new.repo, new.number, new.head_sha, new.state, new.issue_key, new.attribution_complete))
   execute function check_states_owe_head();
 
-update pull_request_heads set attribution_complete = false
+update pull_request_heads set attribution_complete = false, attribution_rule = least(attribution_rule, 18)
 where attribution_complete and state in ('open', 'merged')
   and attribution_source not in ('branch', 'external_link', 'github_issue_link');
 

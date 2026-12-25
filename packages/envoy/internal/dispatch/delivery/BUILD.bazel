@@ -285,6 +285,7 @@ go_test(
         "pull_request_whole_read_test.go",
         "push_closed_heads_test.go",
         "read_only_fold_test.go",
+        "read_scope_test.go",
         "reconcile_backfill_test.go",
         "reconcile_delivery_cut_test.go",
         "reconcile_jobs_final_attempt_test.go",

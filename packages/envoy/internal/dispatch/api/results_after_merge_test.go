@@ -220,6 +220,100 @@ func TestAnAfterMergePassBeforeALandingDoesNotStand(t *testing.T) {
 	})
 }
 
+// TestAnUnprovenMergeLeavesAnAfterMergeCheckNotKnownOnlyWhereItCouldBeTheNewest: k5, an
+// after_merge check, holds a pass at a commit of main that holds every merge into main below. Each
+// merge carries its merge commit and its time of merge, and each unproven one is credited to the
+// issue by a commit trailer no whole read proved, whose read again GitHub answers 502. Where the
+// unproven merge into main is older than the proven one, no answer about its credit can displace
+// the proven one as the newest, so k5 compares with main at the proven merge and the pass stands;
+// and so it does where an unproven merge into an integration branch never landed. Where the
+// unproven merge is the newer, or where a landing of the integration branch onto main after the
+// proven merge holds the unproven merge's commit, the unproven merge could be the newest: k5
+// compares with nothing for read_failed and its pass reads unknown. Control: the unproven gate
+// before the selection (every row reads not known).
+func TestAnUnprovenMergeLeavesAnAfterMergeCheckNotKnownOnlyWhereItCouldBeTheNewest(t *testing.T) {
+	t.Parallel()
+	const (
+		repo        = "acme/widgets"
+		integration = "legion/ACME-0"
+		olderMerge  = "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1"
+		olderHead   = "d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2"
+		onMain      = "d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3"
+		sideMerge   = "d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4"
+		sideHead    = "d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5"
+		landingHead = "d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6"
+		landing     = "d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7"
+	)
+	type merge struct {
+		number                      int
+		head, headRef, base, commit string
+		credited, unproven          bool
+		mergedAfter                 time.Duration
+	}
+	older := func(unproven bool) merge {
+		return merge{69, olderHead, "work/69", "main", olderMerge, true, unproven, 0}
+	}
+	newer := func(unproven bool) merge {
+		return merge{70, afterMergeH1, "work/70", "main", afterMergeM, true, unproven, time.Hour}
+	}
+	unprovenSide := merge{71, sideHead, "work/71", integration, sideMerge, true, true, 2 * time.Hour}
+	for _, row := range []struct {
+		name   string
+		merges []merge
+		stands bool
+	}{
+		{"an unproven merge older than the proven one", []merge{older(true), newer(false)}, true},
+		{"an unproven merge newer than the proven one", []merge{older(false), newer(true)}, false},
+		{"an unproven merge into an integration branch that landed after the proven merge",
+			[]merge{newer(false), unprovenSide, {5, landingHead, integration, "main", landing, false, false, 3 * time.Hour}}, false},
+		{"an unproven merge into an integration branch that never landed", []merge{newer(false), unprovenSide}, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newAfterMergeRig(t)
+			issue := rig.issue(t, "Two merges, one of them unproven", afterMergeChecks)
+			rig.github.carry("main", olderMerge, afterMergeM, landing, onMain)
+			rig.github.hold(olderMerge, afterMergeM, onMain)
+			rig.github.hold(afterMergeM, onMain)
+			rig.github.hold(sideMerge, landingHead)
+			for _, merged := range row.merges {
+				mergedAt := mergedHeadsAt.Add(merged.mergedAfter)
+				put := delivery.PullRequestHead{
+					Repo: repo, Number: merged.number, HeadSHA: merged.head, HeadRef: merged.headRef, BaseRef: merged.base,
+					State: "merged", MergedAt: &mergedAt, MergeCommitSHA: merged.commit,
+					Title: "Merge into " + merged.base, URL: fmt.Sprintf("https://github.com/%s/pull/%d", repo, merged.number),
+				}
+				if merged.credited {
+					put.IssueKey, put.AttributionSource, put.AttributionComplete = &issue, "title", true
+				}
+				if err := delivery.UpsertPullRequestHead(t.Context(), rig.database.Pool, nil, put); err != nil {
+					t.Fatalf("store the merge of #%d into %s: %v", merged.number, merged.base, err)
+				}
+				if !merged.unproven {
+					continue
+				}
+				if _, err := rig.database.Pool.Exec(t.Context(), `update pull_request_heads
+					set attribution_source = 'commit_message', attribution_whole_read_at = null
+					where repo = $1 and number = $2`, repo, merged.number); err != nil {
+					t.Fatalf("leave the credit of #%d unproven: %v", merged.number, err)
+				}
+				rig.github.setPull(merged.number, nil, http.StatusBadGateway)
+			}
+			pass := rig.record(t, issue, "k5", "tester", "pass", onMain)
+			read := rig.read(t, issue)["k5"]
+			if !row.stands {
+				if read.ComparedNothing != model.ReasonReadFailed || len(read.ComparedWith) != 0 || read.PassStands.Answer != model.PassStandsUnknown {
+					t.Fatalf("k5 compares with %+v (compared_nothing %q) and its pass stands %+v; want it compared with nothing for %s and its pass unknown",
+						read.ComparedWith, read.ComparedNothing, read.PassStands, model.ReasonReadFailed)
+				}
+				return
+			}
+			wantBases(t, row.name, read, branchBasis("main", afterMergeM))
+			wantStands(t, row.name, read.PassStands, "yes", "", []string{pass}, onMain)
+		})
+	}
+}
+
 func TestAnAfterMergeLinkedPassSurvivesAnUnreadableOwnDefaultBranch(t *testing.T) {
 	t.Parallel()
 	const own, linked = "acme/widgets", "acme/tools"

@@ -20,8 +20,9 @@ const attributionReadLogMessage = "dispatch delivery: a pull request head is att
 // the pull request's number and GitHub's error, and nothing to the default logger. A
 // CommitMessageReads that carries no logger, as one a test builds as a literal, writes that line to
 // the default logger, as a nil one does.
+//
+//nolint:paralleltest // it reads what the default logger writes (logtest.SetDefault).
 func TestAnAttributionReadLogsItsFailureThroughTheReadersLogger(t *testing.T) {
-	// Not parallel: it reads what the default logger writes (logtest.SetDefault).
 	pool, ctx := deliveryTestPool(t)
 	fake := newFakeGitHub(t)
 	commitPullsHistories(t, fake, deliveryRepo, func(w http.ResponseWriter, _ *http.Request, _ *servedHistory) bool {

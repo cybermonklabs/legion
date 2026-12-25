@@ -21,7 +21,6 @@
         <database>system</database>
         <table>query_log</table>
         <flush_interval_milliseconds>7500</flush_interval_milliseconds>
-        <!-- Wide log parts allocate a compression buffer per substream, beside the store's queries. -->
         <settings>max_compress_block_size = 65536</settings>
     </query_log>
 </clickhouse>

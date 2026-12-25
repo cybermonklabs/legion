@@ -422,14 +422,10 @@ func TestAPageEndsAtTheResultsReadsGitHubDeadline(t *testing.T) {
 		return nil, http.StatusGatewayTimeout, nil, nil
 	}
 	for _, row := range []struct {
-		name string
-		// deadline is how long after the page begins its deadline passes, 0 where it passed before.
-		deadline time.Duration
-		// capTaken has the read's one call slot taken before the page begins.
-		capTaken bool
-		try      func(context.Context) ([]byte, int, http.Header, error)
-		// tries and status are the tries the page makes and the status it answers; wantCause is
-		// whether its error names the deadline's cause, and else it answers none.
+		name      string
+		deadline  time.Duration
+		capTaken  bool
+		try       func(context.Context) ([]byte, int, http.Header, error)
 		tries     int
 		status    int
 		wantCause bool

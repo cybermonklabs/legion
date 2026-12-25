@@ -12,12 +12,18 @@ body: |-
 
   A results read that names no commit no longer trusts a credit a commit history could change
   unless a whole read proved it: it can read such a pull request again, and where it does not
-  prove the credit, what that credit could change reads not known. A read that names a commit
-  (`?at=`, the merge bot gate's read at a head) takes the stored credit as before. For a check
-  whose pass or a result's commit reads `unknown`, whose CI reads `unread`, or a subject of whose
-  pass reads `unknown` for `read_failed` or has its CI `unread`, a results read at the present time
+  prove the credit, what that credit could change reads not known; an after-merge check reads not
+  known for an unproven merge only where it could be the newest merge or land later beside it, so
+  a newer proven merge stands. A read that names a commit (`?at=`, the merge bot gate's read at a
+  head) takes the stored credit as before. A parent's pull request stored under the parent and read
+  through a fork counts at the fork's commits as the fork's own pull requests do. For a check whose
+  pass or a result's commit reads `unknown`, whose CI reads `unread`, or a subject of whose pass
+  reads `unknown` for `read_failed` or has its CI `unread`, a results read at the present time
   writes one Info line for each cause it met reading that check,
-  `dispatch: a results read could not learn a fact its answer rests on`.
+  `dispatch: a results read could not learn a fact its answer rests on`, a failed read of
+  Dispatch's CI record or of a repository's CI checks map among them, and a read of a head's check
+  runs that GitHub refused (404, 410) or whose repair gave up; a pull request's line names its own
+  repository, the parent for a parent's pull request.
 
   A results read ends each of its own GitHub calls 40 s after it starts to wait for its results
   slot, and a call it cut leaves what it read not known; a result's record ends the calls of its
@@ -62,16 +68,20 @@ body: |-
   Migration `20261224055602` adds the mark a complete write of a pull request's head now stores
   beside its credit, and takes trust from every open or merged head row of a source a history can
   change, none of which holds it yet. While a release rolls, an older build's write that changes
-  such a row's head, base branch, issue, source or completeness takes the mark away, and one that
-  stores such a row complete with no mark is stored incomplete. The delivery reconcile retries
-  these rows after transient failures, including merged parent pull requests through their forks.
-  A refusal of the history, pull request or repository can end that retry without proving the credit.
-  A previous-release write at rule 18 is not selected again solely by that release's rule arm.
-  Neither the migrations `20261224055601` to `20261224055604` nor a trigger their writes fire sets
-  a row's `checked_at` or `read_via`, so a build's recovery of unread rows and its hourly read of
-  open parent pull requests still find their rows during a rolling deploy or a rollback without the
-  down files. Migration `20261224055604` records the read that left an incomplete row or last
-  stamped it, with that read's error and time. An older build's write can clear that record.
+  such a row's head, base branch, issue, source, completeness or title takes the mark away, and
+  one that stores such a row complete with no mark is stored incomplete. The delivery reconcile
+  retries these rows after transient failures, including merged parent pull requests through their
+  forks, and reads the parent rows whose reads keep failing after the others, so they never hold
+  back the rest. A refusal of the history, pull request or repository can end that retry without
+  proving the credit. A previous-release write at rule 18 is not selected again solely by that
+  release's rule arm. Neither the migrations `20261224055601` to `20261224055604` nor a trigger
+  their writes fire sets a row's `checked_at` or `read_via`, so a build's recovery of unread rows
+  and its hourly read of open parent pull requests still find their rows during a rolling deploy or
+  an image rollback. On a lasting rollback the down files leave each unproven row to the earlier
+  release's reconcile, an unproven merged parent pull request among them, and a later boot that
+  applies the migrations again reads the rows this build had proved once more. Migration
+  `20261224055604` records the read that left an incomplete row or last stamped it, with that
+  read's error and time. An older build's write can clear that record.
 time: 2026-12-21T04:16:40Z
 custom:
     Issue: pr11645

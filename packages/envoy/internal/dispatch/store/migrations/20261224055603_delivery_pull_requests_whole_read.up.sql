@@ -18,7 +18,10 @@
 -- It changes delivery_pull_requests alone in its transaction, so it never holds one table's lock
 -- while it waits for another's (20261224055601 says why). The column is nullable with no default,
 -- a change to the catalog alone. The alter table takes ACCESS EXCLUSIVE on delivery_pull_requests,
--- which the runner's transaction holds to the commit.
+-- which the runner's transaction holds to the commit, so the index is dropped and built again in
+-- that transaction and not concurrently: a concurrent drop or build would hold off no less behind
+-- that lock, neither can run in a transaction, and the build follows the alter table, since its
+-- predicate names the new column.
 --
 -- An image rollback leaves the column, the trigger and the index: the release before names no
 -- marker, so its write of other inputs clears it. The .down.sql restores the schema before this
@@ -60,10 +63,6 @@ begin
   return null;
 end $$;
 
--- The ALTER above already holds ACCESS EXCLUSIVE on the table until the commit, so a concurrent
--- drop or build would block nothing less, and neither can run inside this transaction, which the
--- ALTER needs to precede the build (the predicate names its column). The table holds the delivery
--- population's merged pull requests.
 -- squawk-ignore require-concurrent-index-deletion
 drop index delivery_pull_requests_attribution_unread;
 -- squawk-ignore require-concurrent-index-creation

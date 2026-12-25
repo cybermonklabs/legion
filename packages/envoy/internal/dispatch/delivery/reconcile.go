@@ -59,6 +59,7 @@ type Reconcile struct {
 	mergedHeadRecords CIRecords
 	clock             reconcileClock
 	parentReadEvery   time.Duration
+	parentFailures    parentReadFailures
 	buildCommit       string
 	log               *slog.Logger
 }
@@ -156,11 +157,15 @@ const deliveryReconcileLease = "delivery-reconcile"
 // it reads each open pull request of a fork's parent that Dispatch learned from the fork's commit
 // and keeps under the parent (pull_request_heads.read_via), once its last read is an hour old
 // (ParentPullRequestReadEvery), at most 50 a pass, with the fork's installation token, since no
-// event of the parent reaches Dispatch; one whose read failed is stamped and read again an hour on.
+// event of the parent reaches Dispatch; one whose read failed is stamped, only while it is still
+// that open row at the head the step listed, and read again an hour on.
 // It also reads each merged such row that no read has stamped, which a read-through leaves where
 // its attribution was incomplete, a read leaves where its history went unanswered and this step
 // leaves where its read failed, at each pass until a read stamps it; a closed one is never read
-// again.
+// again. A merged row whose read failed, and a row a read left unread since its history went
+// unanswered, is listed after the rest, oldest first, for one read period of the process that read
+// it, so rows that fail at every pass leave the batch to the others and are still read where it has
+// room.
 // Before it reads, and only while every live process serves this build
 // (processes.EveryLiveServes, which takes an unstamped build's empty commit as one build with
 // every other unstamped process), it moves to the parent's key each row the release before keyed

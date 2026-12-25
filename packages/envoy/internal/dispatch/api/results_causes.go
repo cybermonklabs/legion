@@ -54,17 +54,18 @@ func storedHeadsCause(repo, sha string, err error) readCause {
 	return readCause{key: causeKey{dependency: dependencyStoredHeads, repo: repo, commit: sha}, err: err}
 }
 
-func (c *comparisonReader) unattributedCauses(ctx context.Context, repo, sha string, heads []delivery.StoredHead) []readCause {
+func (c *comparisonReader) unattributedCauses(ctx context.Context, sha string, heads []delivery.StoredHead) []readCause {
 	own := delivery.ReadIDOf(ctx)
 	var causes []readCause
 	for _, head := range heads {
 		switch {
 		case !head.Unattributed:
 		case own != "" && head.Incomplete.By == own:
-			causes = append(causes, c.historyCause(repo, head.Number, delivery.EarlierRead{}))
+			causes = append(causes, historyReadCause(head.Repo, head.Number,
+				c.messages.ReadErrorAt(head.Repo, head.Number, sha), delivery.EarlierRead{}))
 		default:
 			causes = append(causes, readCause{
-				key: causeKey{dependency: dependencyStoredHeads, repo: repo, commit: sha, number: head.Number},
+				key: causeKey{dependency: dependencyStoredHeads, repo: head.Repo, commit: sha, number: head.Number},
 				err: earlierReadErr(errStoredHeadIncomplete, head.Incomplete),
 			})
 		}
