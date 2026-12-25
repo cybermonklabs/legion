@@ -394,6 +394,26 @@ workspace_gazelle_test(
     paths = GAZELLE_PATHS,
 )
 
+# keep
+workspace_gazelle_test(
+    name = "gazelle_test_loaded",
+    size = "small",
+    srcs = [
+        "MODULE.bazel",
+        "REPO.bazel",
+        ":gazelle_sources",
+    ] + glob(
+        [
+            ".bazelignore",
+            "WORKSPACE",
+            "WORKSPACE.bazel",
+        ],
+        allow_empty = True,
+    ),
+    gazelle = ":gazelle",
+    paths = GAZELLE_PATHS,
+)
+
 workspace_sources(
     name = "gazelle_sources",
     kind = "gazelle",
