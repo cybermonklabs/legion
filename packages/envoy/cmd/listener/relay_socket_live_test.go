@@ -60,13 +60,15 @@ type relayLiveRig struct {
 	stub     *ciphertokentest.StubBroker
 	a, b     *listenerProcess
 
-	observer natsgo.JetStreamContext
+	observer  natsgo.JetStreamContext
+	tokenLife time.Duration
 }
 
 type relayLiveOptions struct {
 	stub         bool
 	edgeProjects string
 	accessClock  func() time.Time
+	tokenLife    time.Duration
 }
 
 func newRelayLiveRig(t *testing.T, options relayLiveOptions) *relayLiveRig {
@@ -74,7 +76,10 @@ func newRelayLiveRig(t *testing.T, options relayLiveOptions) *relayLiveRig {
 	if options.edgeProjects == "" {
 		options.edgeProjects = relayLiveProject
 	}
-	rig := &relayLiveRig{binary: cmdtest.BuildCommand(t, cmdtest.Command{
+	if options.tokenLife == 0 {
+		options.tokenLife = relayLiveTokenLife
+	}
+	rig := &relayLiveRig{tokenLife: options.tokenLife, binary: cmdtest.BuildCommand(t, cmdtest.Command{
 		Name:  "envoy-listener",
 		Flags: []string{"-ldflags", "-X main.relaySocketCheckBuild=" + relayLiveCheck.String()},
 	})}
@@ -115,7 +120,7 @@ func newRelayLiveRig(t *testing.T, options relayLiveOptions) *relayLiveRig {
 		if options.accessClock != nil {
 			rig.projects.UseClock(options.accessClock)
 		}
-		rig.broker = ciphertest.NewRig(t, ciphertest.WithAccessLifetime(relayLiveTokenLife),
+		rig.broker = ciphertest.NewRig(t, ciphertest.WithAccessLifetime(options.tokenLife),
 			ciphertest.WithProjectAccess(rig.projects))
 		target, err := url.Parse(rig.broker.URL)
 		if err != nil {
@@ -224,7 +229,7 @@ func (r *relayLiveRig) tradeInWait(t *testing.T, s *relayLiveSession) (tradeAnsw
 		deadline, bounded := ctx.Deadline()
 		return bounded && !time.Now().Before(deadline)
 	}
-	if time.Since(s.renewed) > relayLiveTokenLife/2 {
+	if time.Since(s.renewed) > r.tokenLife/2 {
 		renewed, err := s.login.Refresh(t, s.key, s.machine)
 		if err != nil {
 			if pastGiveUp() {
@@ -597,7 +602,7 @@ func TestAnOpenSocketClosesAfterAResetRevokesItsLogin(t *testing.T) {
 func TestAnOpenSocketClosesWhenItsPersonLosesTheProject(t *testing.T) {
 	t.Parallel()
 	answers := clocktest.New(time.Now())
-	rig := newRelayLiveRig(t, relayLiveOptions{accessClock: answers.Now})
+	rig := newRelayLiveRig(t, relayLiveOptions{accessClock: answers.Now, tokenLife: relayLiveCloseBound + 2*time.Second})
 	removed := rig.login(t, "ses_live_removed", relayLivePerson)
 	kept := rig.login(t, "ses_live_kept", relayLiveOtherPerson)
 	removedToken, keptToken := rig.mustTrade(t, removed), rig.mustTrade(t, kept)
