@@ -2072,6 +2072,7 @@ test("on a phone, another comment's Reply opens the thread whose reply was refus
 
   try {
     await screen.findByText("Comment A");
+    await everyTurnMounted();
     await user.click(within(turn("comment-a")).getByRole("button", { name: "Reply" }));
     let dialog = await screen.findByRole("dialog", { name: "Thread" });
     const field = within(dialog).getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
@@ -2244,6 +2245,7 @@ test("a comment's Reply names its session author's mention as the picker does", 
 
   try {
     await screen.findByText("Comment B");
+    await everyTurnMounted();
     const composer = screen.getByRole("form", { name: "Comment composer" });
     const field = within(composer).getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
     await user.click(within(turn("comment-a")).getByRole("button", { name: "Reply" }));
