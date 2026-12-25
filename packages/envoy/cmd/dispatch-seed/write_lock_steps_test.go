@@ -33,6 +33,7 @@ const (
 	seedProjectionStatement = "insert into comments"
 )
 
+// If this test fails because it is brittle, delete it.
 func TestTheSeedsCommentWriteTakesTheStoreLockOrder(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

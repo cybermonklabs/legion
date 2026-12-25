@@ -71,11 +71,17 @@ func seedDoneClose(seed *rulesRig, pull rulesPull) error {
 func (fixture doneCloseFixture) open(t *testing.T) *rulesRig {
 	t.Helper()
 	pool := storetest.OpenFilled(t, fixture.template).Pool
-	fake := &rulesGitHub{t: t, pulls: make(map[int]rulesPull, len(fixture.pulls)), comments: make(map[int][]rulesComment),
-		events: make(map[int][]rulesEvent), repos: map[string]rulesRepo{testRepo: {37, 7}}}
+	r := newCloseRigOn(t, pool)
 	for _, pull := range fixture.pulls {
-		fake.pulls[pull.number] = pull
+		r.github.pulls[pull.number] = pull
 	}
+	return r
+}
+
+func newCloseRigOn(t *testing.T, pool *store.Pool) *rulesRig {
+	t.Helper()
+	fake := &rulesGitHub{t: t, pulls: make(map[int]rulesPull), comments: make(map[int][]rulesComment),
+		events: make(map[int][]rulesEvent), repos: map[string]rulesRepo{testRepo: {37, 7}}}
 	return &rulesRig{t: t, ctx: t.Context(), pool: pool, broker: events.NewBroker(),
 		github: fake, client: newRulesClient(t, fake), envoy: registry(t, ""), now: time.Now().UTC().Truncate(time.Second)}
 }
@@ -83,4 +89,29 @@ func (fixture doneCloseFixture) open(t *testing.T) *rulesRig {
 func openDoneClose(t *testing.T) (*rulesRig, string) {
 	t.Helper()
 	return doneClose.open(t), doneClose.pulls[0].key
+}
+
+// The cases run serially on this pool. Each gets fresh issue and attempt IDs;
+// removing its head makes both candidate queries ignore its rows in later cases.
+func serialDoneCases(parent *testing.T) func(*testing.T) (*rulesRig, int, string) {
+	parent.Helper()
+	pool := storetest.Open(parent).Pool
+	ctx := parent.Context()
+	number := 0
+	return func(t *testing.T) (*rulesRig, int, string) {
+		t.Helper()
+		number++
+		pr := number
+		r := newCloseRigOn(t, pool)
+		var key string
+		t.Cleanup(func() {
+			tag, err := pool.Exec(ctx, `delete from pull_request_heads where repo = $1 and number = $2`, testRepo, pr)
+			must(t, err)
+			if key != "" && tag.RowsAffected() != 1 {
+				t.Fatalf("withdraw pull request %d before the next case: deleted %d heads, want 1", pr, tag.RowsAffected())
+			}
+		})
+		key = r.seedClose(pr, "done", r.now)
+		return r, pr, key
+	}
 }
