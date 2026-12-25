@@ -1083,6 +1083,71 @@ test("a host with no record in the last 12 hours leaves measured-through, and it
   }
 });
 
+test("a host that still imports is not idle, and a scope whose hosts are all idle states no lag", async () => {
+  const hour = 60 * minute;
+  const day = { from: t, to: t + 24 * hour, observedAt: t + 24 * hour + 1_000 };
+  // [host, session, first record, last record, import]
+  type Session = readonly [string, string, number, number, number];
+  const busy: Session = ["busy", "recent", t + 20 * hour, t + 23.5 * hour, t + 23.8 * hour];
+  // No linked record after t + 2 h, but its import ran 1 h before the end: it still imports.
+  const quiet: Session = ["quiet", "linked-early", t + hour, t + 2 * hour, t + 23 * hour];
+  const idle: Session = ["idle", "old", t + hour, t + 2 * hour, t + 3 * hour];
+  const summary = async (sessions: readonly Session[], host: string) => {
+    const model = openModel(":memory:", migrations);
+    const sources = fixture();
+    sources.memberships = async function* () {
+      for (const [host, sessionId, from] of sessions)
+        yield {
+          issueKey: "DEMO-2",
+          host,
+          sessionId,
+          title: null,
+          role: "worker",
+          startedAt: from,
+          endedAt: null,
+          evidence: ["title"],
+        };
+    };
+    sources.transcriptSpans = async function* () {
+      for (const [host, sessionId, from, to] of sessions) yield { host, sessionId, from, to };
+    };
+    sources.activity = async function* () {
+      for (const [host, sessionId, , to] of sessions)
+        yield { host, sessionId, at: to - 1, count: 1 };
+    };
+    sources.coverage = async () =>
+      sessions.flatMap(([host, , , , through]) => [
+        { source: "intervals", host, through, state: "complete" as const, detail: null },
+        { source: "transcripts", host, through, state: "complete" as const, detail: null },
+      ]);
+    try {
+      await model.refresh(sources, day, new AbortController().signal, refresh);
+      const response = await createHandler(routes({ model, sources }))(
+        new Request(
+          "http://localhost/api/timeline/summary?root=DEMO-1&from=2025-01-01T00:00:00.000Z&to=2025-01-02T00:00:00.000Z",
+          { headers: header }
+        )
+      );
+      expect(response.status).toBe(200);
+      const body = summarySchema.parse(await response.json());
+      const line = body.receipt.coverage.find(
+        (item) => item.source === "transcripts" && item.host === host
+      );
+      return [body.totals.activityThrough, line?.detail ?? null];
+    } finally {
+      model.close();
+    }
+  };
+  // The quiet host's import is recent, so it bounds "measured through" and is not called idle.
+  expect(await summary([busy, quiet], "quiet")).toEqual([
+    new Date(t + 23 * hour).toISOString(),
+    null,
+  ]);
+  // Every host is idle: nothing bounds "measured through", so the page states no lag, and the
+  // idle line's sentence stays true.
+  expect(await summary([idle], "idle")).toEqual([null, idleHostDetail(t + 2 * hour)]);
+});
+
 test("reports partial live work past the proven frontier even with an observed session end", async () => {
   const model = openModel(":memory:", migrations);
   const sources = fixture();

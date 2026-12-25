@@ -52,9 +52,10 @@ const uncountedWork = [
 type UncountedWork = Record<(typeof uncountedWork)[number][0], number>;
 
 /**
- * A host is idle when its newest record is this much older than the window's end: its imports
- * run and find nothing newer. The store keeps no record of an
- * import that loaded nothing, so this is inferred from the newest record. The margin is larger
+ * A host is idle when its newest record and its import time are both this much older than the
+ * window's end: its imports run and find nothing newer. The store keeps no record of an import
+ * that loaded nothing, so this is inferred. A host whose import time is recent still imports,
+ * even if none of its new records is linked to an issue, so it is not idle. The margin is larger
  * than the lag between a file's newest record and its import on a busy host.
  */
 export const idleHostMs = 12 * 60 * 60_000;
@@ -118,7 +119,8 @@ export function readHostCoverage(
         row.source === "transcripts" &&
         newest !== null &&
         row.complete_through !== null &&
-        newest < window.to - idleHostMs
+        newest < window.to - idleHostMs &&
+        row.complete_through < window.to - idleHostMs
       )
         return {
           ...coverage,

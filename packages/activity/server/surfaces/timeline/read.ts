@@ -297,18 +297,22 @@ export class TimelineRead {
         SELECT sp.host, max(sp.to_at) AS newest FROM session_spans sp
         WHERE sp.host IN (SELECT DISTINCT host FROM hosts) GROUP BY sp.host
       ), cuts AS (
-        -- An idle host (no record in the last idleHostMs of the window) has imports that find
-        -- nothing newer, so its import time does not bound the row's "measured through".
+        -- An idle host (no record and no import in the last idleHostMs of the window) has
+        -- imports that find nothing newer, so its import time does not bound the row's
+        -- "measured through". A host that still imports is not idle, even if none of its new
+        -- records is linked to an issue.
         SELECT hosts.*, h.transcript_through,
-          h.transcript_through IS NOT NULL AND n.newest < $to - ${idleHostMs} AS idle
+          coalesce(n.newest < $to - ${idleHostMs} AND h.transcript_through < $to - ${idleHostMs}, 0)
+            AS idle
         FROM hosts LEFT JOIN transcript_coverage h USING (host) LEFT JOIN newest n USING (host)
       )
       -- Counted per host first, so each host's transcript cut joins once, not once per session.
       -- A host with no transcript import marks each of its sessions incomplete.
       SELECT rowKey, sum(sessions) AS sessions,
         sum(CASE WHEN transcript_through IS NULL THEN sessions ELSE unmeasured END) AS partialWorkSessions,
+        -- When every host is idle, nothing bounds it, and the page states no lag.
         CASE WHEN count(*) = count(transcript_through)
-          THEN coalesce(min(transcript_through) FILTER (WHERE NOT idle), min(transcript_through))
+          THEN min(transcript_through) FILTER (WHERE NOT idle)
         END AS activityThrough
       FROM cuts
       GROUP BY rowKey`,
