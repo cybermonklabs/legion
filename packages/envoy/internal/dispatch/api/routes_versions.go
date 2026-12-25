@@ -234,16 +234,15 @@ type routeRow struct {
 	NoRequestKey         bool
 	NoSession            bool
 	ProjectScopedCallers bool
-	// project alone, a public one of another included: the project check (withinProjectScope)
-	OwnProjectOnly    bool
-	Replay            keyedReplay
-	Reread            keyedReread
-	Resumes           bool
-	RefuseKey         func(http.ResponseWriter, *http.Request, error, json.RawMessage)
-	KeyedFor          func(*http.Request) (keyedRoute, bool)
-	AnswerHoldsSecret bool
-	CacheControl      string
-	DocumentOwner     documentOwnerKind
+	OwnProjectOnly       bool
+	Replay               keyedReplay
+	Reread               keyedReread
+	Resumes              bool
+	RefuseKey            func(http.ResponseWriter, *http.Request, error, json.RawMessage)
+	KeyedFor             func(*http.Request) (keyedRoute, bool)
+	AnswerHoldsSecret    bool
+	CacheControl         string
+	DocumentOwner        documentOwnerKind
 }
 
 func (row routeRow) bodyLimit() routeBodyLimit {
