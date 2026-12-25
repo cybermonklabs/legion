@@ -7,10 +7,13 @@ body: |-
   each activation of the CI lane no head reads whole until a full `envoy-dispatch ci-backfill` run of
   that activation records its completion (gap `lane_not_backfilled`, which touches every name); that
   record marks owed the check states of every issue with an open pull request and wakes the merge
-  window. A run that reads every head it lists records it though some heads stay not whole, and
-  its last line ends `full backfill of activation <N> recorded` or `... not recorded: <why>`; a head
-  whose status list a run stopped at 10 pages stays held on its own (`head_before_activation`)
-  until a later full run reads the list to its end. A results read no
+  window. A run records it though some heads stay not whole, and its last line ends
+  `full backfill of activation <N> recorded`, `... recorded; <k> heads of <m> repositories it could
+  not read held` or `... not recorded: <why>`; a head whose status list a run stopped at 10 pages,
+  and a head of a repository the run could not read (its token, a list read, or its installation
+  refused or stopped), stays held on its own (`head_before_activation`) until a later full run
+  reads it whole, and the run exits 1 for such a repository. A run that met a failure of no one
+  repository (the database, the stream, a rate limit) records nothing. A results read no
   longer answers the case `github_unreadable`, and `/healthz` no longer lists
   `github.ci_reconcile`. The `ci-reconcile` and `ci-verify` leases are gone, so the lease pool
   holds 42 connections and a Dispatch process opens at most 134 (`store.LeasePoolSize`,

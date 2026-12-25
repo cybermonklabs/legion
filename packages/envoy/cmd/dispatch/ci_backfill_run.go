@@ -76,6 +76,7 @@ type ciBackfillRun struct {
 	published     int
 	unreached     int
 	capped        int
+	unreadable    map[string]int
 	lastSeq       uint64
 	lastEpoch     int64
 	failed        bool
@@ -104,6 +105,7 @@ func (r *ciBackfillRun) run(ctx context.Context) int {
 		return 1
 	}
 	r.installations = map[string]*backfillInstallation{}
+	r.unreadable = map[string]int{}
 	var missing []string
 	for _, h := range heads {
 		owner := h.owner()
@@ -137,6 +139,11 @@ func (r *ciBackfillRun) run(ctx context.Context) int {
 		inst := r.installations[h.owner()]
 		if inst.refused || inst.stopped() != nil {
 			inst.unread++
+			step := "installation_stopped"
+			if inst.refused {
+				step = "installation_refused"
+			}
+			r.couldNotRead(ctx, h, step, contracts.GithubCheckRun)
 			continue
 		}
 		owed, err := backfillOwed(ctx, r.pool, h, r.statusesOnly)
@@ -185,33 +192,68 @@ func (r *ciBackfillRun) run(ctx context.Context) int {
 		return 1
 	}
 	r.stillHeld = held
+	code := 0
 	for _, inst := range r.installations {
-		if inst.refused || inst.stopped() != nil {
+		cause := inst.stopped()
+		if cause != nil && rateLimited(cause) {
 			r.failed = true
 		}
+		if inst.refused || cause != nil {
+			code = 1
+		}
 	}
-	code, completion := r.recordCompletion(ctx)
+	if r.failed || len(r.unreadable) > 0 {
+		code = 1
+	}
+	code, completion := r.recordCompletion(ctx, code)
 	r.writeLastLine(len(reads), notWhole, running, noCI, completion)
 	return code
 }
 
-func (r *ciBackfillRun) recordCompletion(ctx context.Context) (int, string) {
-	code := 0
-	if r.failed {
-		code = 1
-	}
+func (r *ciBackfillRun) recordCompletion(ctx context.Context, code int) (int, string) {
 	switch {
 	case r.statusesOnly:
 		return code, "not recorded: a --statuses-only run records none"
 	case r.failed:
-		return code, "not recorded: a read failed, or an installation was refused or stopped"
+		return code, "not recorded: a read or write failed for a cause beyond one repository"
 	case r.listed == 0:
 		return code, "not recorded: the run listed no head"
 	}
 	if err := cievents.RecordFullBackfill(ctx, r.pool, r.generation, r.lane.durable, delivery.MergeWindowRefreshChannel, mergewindow.MergeWindowChannel); err != nil {
 		return 1, "not recorded: " + err.Error()
 	}
-	return code, "recorded"
+	if len(r.unreadable) == 0 {
+		return code, "recorded"
+	}
+	heads := 0
+	for _, n := range r.unreadable {
+		heads += n
+	}
+	return code, fmt.Sprintf("recorded; %d heads of %d repositories it could not read held", heads, len(r.unreadable))
+}
+
+func (r *ciBackfillRun) couldNotRead(ctx context.Context, h backfillHead, step, kind string) {
+	r.unreadable[strings.ToLower(h.repo)]++
+	if r.statusesOnly {
+		return
+	}
+	cause := fmt.Sprintf("backfill:unread:%s:%s:%s:%d", step, h.repo, h.sha, r.started.UnixNano())
+	if err := cievents.HoldHead(ctx, r.pool, r.generation, h.repo, h.sha, kind, cause); err != nil {
+		fmt.Fprintf(r.err, "ci-backfill: %s %s: hold the head, which the run could not read: %v\n", h.repo, h.sha, err)
+		r.failed = true
+	}
+}
+
+func rateLimited(err error) bool {
+	if _, limited := githubapp.AsRateLimit(err); limited {
+		return true
+	}
+	var refused *githubapp.StatusError
+	if !errors.As(err, &refused) {
+		return false
+	}
+	kind, _ := githubrate.ClassifyLimit(refused.Status, nil, []byte(refused.Body), time.Time{})
+	return kind != githubrate.NoLimit
 }
 
 func (r *ciBackfillRun) owners() []string {
@@ -276,6 +318,15 @@ func (r *ciBackfillRun) readHead(ctx context.Context, inst *backfillInstallation
 		read.failed, r.failed = true, true
 		return read
 	}
+	unread := func(step, kind, what string, err error) backfillRead {
+		if ctx.Err() != nil || rateLimited(err) {
+			return fail(what, err)
+		}
+		fmt.Fprintf(r.err, "ci-backfill: %s %s: %s: %v\n", h.repo, h.sha, what, err)
+		read.failed = true
+		r.couldNotRead(ctx, h, step, kind)
+		return read
+	}
 	owner, name, _ := strings.Cut(h.repo, "/")
 	seq, epoch, err := r.lane.copyBoundary(ctx)
 	if err != nil {
@@ -295,16 +346,18 @@ func (r *ciBackfillRun) readHead(ctx context.Context, inst *backfillInstallation
 	}
 	token, err := r.github.RepositoryToken(ctx, owner, name)
 	if err != nil {
-		return fail("mint the installation's token", err)
+		return unread("token", contracts.GithubCheckRun, "mint the installation's token", err)
 	}
 	r.wire.register(token, inst)
 	subject := contracts.GithubCIRepairSubject(owner, name)
+	var publishErr error
 	publish := func(object lanerepair.Object, body json.RawMessage) error {
 		answer := lanerepair.Answer{Kind: object.Kind, ID: object.ID, Status: 200, Phase: contracts.RepairPhaseObject, Body: body}
 		answered := lanerepair.Read{Object: object, Boundary: seq, BoundaryEpoch: epoch, ReadAt: r.started, Answers: []lanerepair.Answer{answer}}
 		last, ids, err := r.lane.publish(ctx, subject, answered, lanerepair.Fields{Reason: contracts.RepairColdStart})
 		components = append(components, ids...)
 		if err != nil {
+			publishErr = err
 			return err
 		}
 		r.published++
@@ -329,7 +382,10 @@ func (r *ciBackfillRun) readHead(ctx context.Context, inst *backfillInstallation
 					return false, nil
 				})
 			if err != nil {
-				return fail("read the "+list.member, err)
+				if publishErr != nil {
+					return fail("read the "+list.member, err)
+				}
+				return unread(list.member, list.kind, "read the "+list.member, err)
 			}
 		}
 	}
@@ -369,13 +425,13 @@ func (r *ciBackfillRun) readHead(ctx context.Context, inst *backfillInstallation
 		if listErr == nil {
 			r.capped++
 			cause := fmt.Sprintf("backfill:status_list:%s:%s:%d", h.repo, h.sha, r.started.UnixNano())
-			if err := cievents.HoldCutHead(ctx, r.pool, r.generation, h.repo, h.sha, cause); err != nil {
+			if err := cievents.HoldHead(ctx, r.pool, r.generation, h.repo, h.sha, contracts.GithubStatusKind, cause); err != nil {
 				return fail(fmt.Sprintf("hold the head, its status list stopped at %d pages", backfillStatusPages), err)
 			}
 		}
 	}
 	if listErr != nil {
-		return fail("read the status list", listErr)
+		return unread("status_list", contracts.GithubStatusKind, "read the status list", listErr)
 	}
 	if cold && end {
 		if err := r.publishCover(ctx, subject, h, answerSeq, answerEpoch, activation, components); err != nil {

@@ -5,7 +5,7 @@ title: CI backfill
 `envoy-dispatch ci-backfill` reads from GitHub the CI of each head whose CI record holds no row or is not whole, and publishes each object it reads on the CI lane, where the [CI intake](/legion/dispatch/server/ci-intake/) applies it.
 It reads the head and the former heads of each open pull request, and the head of each pull request merged in the last 30 days.
 It lists those heads once, when it starts, and skips a head that has become whole by the time it reaches it (`ci-backfill: head whole before read`).
-Of the record it writes only two facts of the CI lane, the hold of a head whose status list it stopped at 10 pages and the completion of a full run ([The last line](#the-last-line)), and it keeps nothing else between runs.
+Of the record it writes only two facts of the CI lane, the hold of a head it did not read whole (one whose status list it stopped at 10 pages, or one of a repository it could not read) and the completion of a full run ([The last line](#the-last-line)), and it keeps nothing else between runs.
 The server never runs it: run it as a Kubernetes Job, as [Starting a run](#starting-a-run) says.
 
 Run it:
@@ -123,10 +123,13 @@ a fact with no such time counts as before.
   Of each context the run publishes its newest status alone, the first status of it the list names, without the creator the list gives: the record keeps none.
   An installation that was refused or stopped is marked so after its allowance, with the number of its heads the run did not read, and the command then exits 1.
 
-A full run that listed at least one head records the completion of the latest activation's full backfill (`backfill_completed_at` of its row in `ci_lane_controls`) where no read failed and no installation was refused or stopped, whatever `<w>`, `<h>`, `<u>` and `<p>` count:
+A full run that listed at least one head records the completion of the latest activation's full backfill (`backfill_completed_at` of its row in `ci_lane_controls`) whatever `<w>`, `<h>`, `<u>` and `<p>` count, and though it could not read some repositories:
 a head the run left not whole keeps its own gaps, and a head it held stays held, each on its own.
-It records it only while the activation it began on is still the lane's latest control and Dispatch's CI intake reads the notification stream that activation came on; otherwise it exits 1.
-`--statuses-only` records nothing.
-The last line ends `full backfill of activation <N> recorded` where the run recorded it, and otherwise `full backfill of activation <N> not recorded:` and why: `a --statuses-only run records none`, `a read failed, or an installation was refused or stopped`, `the run listed no head`, or the error of the record.
+A repository it could not read is one whose installation it refused or stopped, or one where a read of a head failed at GitHub: the mint of the installation's token, the list of its check runs, suites or workflow runs, or its status list, answered with an error or not answered.
+The full run holds each head of such a repository that it did not read as a whole (`head_before_activation`, a gap of its check runs, or of its statuses alone where only its status list failed) until a later full run reads the head whole and covers it, and the command exits 1.
+A failure of no one repository records nothing, and the command exits 1: a read or write of the database, the notification stream or the publish of an answer, GitHub's rate limit (an answer that names one, or a limit recorded before the request), or the end of the run's own context.
+It records the completion only while the activation it began on is still the lane's latest control and Dispatch's CI intake reads the notification stream that activation came on; otherwise it exits 1.
+`--statuses-only` records nothing, and holds no head whose read failed.
+The last line ends `full backfill of activation <N> recorded` where the run recorded it and read every repository, `full backfill of activation <N> recorded; <x> heads of <y> repositories it could not read held` where it recorded it and could not read `<x>` heads of `<y>` repositories, and otherwise `full backfill of activation <N> not recorded:` and why: `a --statuses-only run records none`, `a read or write failed for a cause beyond one repository`, `the run listed no head`, or the error of the record.
 Until a run records it, every head reads `lane_not_backfilled`, which touches every name ([CI lane](/legion/dispatch/server/ci-lane/)); the run leaves that gap out when it judges a head whole.
 The first record for an activation marks owed the check states of every issue that holds an open pull request, so the settler reads each head's record again, makes the merge window's stored view of every head no longer current, and wakes the merge window.

@@ -156,28 +156,31 @@ func holdReplacedHead(ctx context.Context, tx pgx.Tx, repo, sha string, replaced
 	return err
 }
 
-const holdCut = `insert into ci_lane_head_holds (generation, repo, head_sha, held_at, cause_kind, cause_delivery)
+const holdBackfillHead = `insert into ci_lane_head_holds (generation, repo, head_sha, held_at, cause_kind, cause_delivery)
 	select $1, lower($2), $3, clock_timestamp(), $4, $5
 	where not exists (select 1 from ci_lane_covers c where c.generation = $1 and c.repo = lower($2) and c.head_sha = $3)
 	on conflict do nothing`
 
-// HoldCutHead holds the head (repo, sha) as a whole after the CI lane's activation generation
-// (ci_lane_head_holds) where a backfill read cut the head's status list at its page cap, so the
-// record may lack a context GitHub holds past the cut. While generation is the latest activation
-// the head reads GapHeadBeforeActivation, held by its statuses (cause_kind status, so the gap is
-// Gap.FromStatus where nothing else holds the head), until a complete backfill read made after
-// that activation covers it (ci_lane_covers). cause names the read that cut the list. A head such
-// a read already covers, or one already held after that activation, is left as it is. A hold it
-// adds changes what the head reads with no fact of the head, so the same transaction advances the
-// head's evidence generation (ci_head_evidence), leaving no merge window view of it current, and
-// marks owed the check states of the issues that hold it open (check_states_owe_commit).
-func HoldCutHead(ctx context.Context, pool *store.Pool, generation int64, repo, sha, cause string) error {
+// HoldHead holds the head (repo, sha) as a whole after the CI lane's activation generation
+// (ci_lane_head_holds) where a backfill read did not read it whole: it cut the head's status list
+// at its page cap, so the record may lack a context GitHub holds past the cut; or it could not read
+// the head, since a read of its repository failed or its installation was refused or stopped. kind
+// is the kind of the first objects the read left unread, the hold's cause_kind:
+// contracts.GithubStatusKind holds the head by its statuses alone (the gap is Gap.FromStatus where
+// nothing else holds the head), and any other kind by its checks. While generation is the latest
+// activation the head reads GapHeadBeforeActivation until a complete backfill read made after that
+// activation covers it (ci_lane_covers). cause names the read. A head such a read already covers,
+// or one already held after that activation, is left as it is. A hold it adds changes what the
+// head reads with no fact of the head, so the same transaction advances the head's evidence
+// generation (ci_head_evidence), leaving no merge window view of it current, and marks owed the
+// check states of the issues that hold it open (check_states_owe_commit).
+func HoldHead(ctx context.Context, pool *store.Pool, generation int64, repo, sha, kind, cause string) error {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	tag, err := tx.Exec(ctx, holdCut, generation, repo, sha, contracts.GithubStatusKind, cause)
+	tag, err := tx.Exec(ctx, holdBackfillHead, generation, repo, sha, kind, cause)
 	if err != nil {
 		return err
 	}
