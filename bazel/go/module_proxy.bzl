@@ -172,6 +172,15 @@ go_import_skeleton = rule(
     doc = "The srcs' Go files, each cut after its imports, as one directory.",
 )
 
+# The graph tree's skeleton and worker drops are written into the generated BUILD file rather than
+# taken as attributes. bazel-diff hashes a repository rule's definition together with every main
+# repository target its attributes name, and ties each repository the root module defines to all of
+# its siblings, so a skeleton attribute made every Go source edit change every tool repository. The
+# targets in the generated file still name both, so a fine-grained hash of the repository (ci.yaml)
+# keeps their readers selected.
+_GRAPH_SKELETON = "@@//bazel/go:workspace_import_skeleton"
+_GRAPH_WORKER_DROPS = "@@//bazel/go:worker_workspace_drops"
+
 def _go_module_proxy_repository_impl(rctx):
     rctx.file("BUILD.bazel", """load("@@//bazel/go:module_proxy.bzl", "go_module_proxy")
 
@@ -186,8 +195,8 @@ go_module_proxy(
 """.format(
         srcs = json.encode(rctx.attr.srcs),
         graph = rctx.attr.graph,
-        skeleton = json.encode(rctx.attr.skeleton) if rctx.attr.skeleton else "None",
-        worker_drops = json.encode(rctx.attr.worker_drops) if rctx.attr.worker_drops else "None",
+        skeleton = json.encode(_GRAPH_SKELETON) if rctx.attr.graph else "None",
+        worker_drops = json.encode(_GRAPH_WORKER_DROPS) if rctx.attr.graph else "None",
     ))
 
 go_module_proxy_repository = repository_rule(
@@ -195,8 +204,6 @@ go_module_proxy_repository = repository_rule(
     attrs = {
         "srcs": attr.string_list(mandatory = True, doc = "The labels of the main repository whose modules the tree holds, written canonical: @@//:go_work."),
         "graph": attr.bool(doc = "go_module_proxy's graph."),
-        "skeleton": attr.string(doc = "go_module_proxy's skeleton, written canonical: @@//bazel/go:workspace_import_skeleton."),
-        "worker_drops": attr.string(doc = "go_module_proxy's worker_drops, written canonical: @@//bazel/go:worker_workspace_drops."),
     },
     doc = "A repository whose target :proxy is the go_module_proxy of srcs.",
 )
