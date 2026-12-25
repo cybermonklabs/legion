@@ -341,7 +341,7 @@ func TestTheTimelinesFiguresByIssueType(t *testing.T) {
 	if got := timelineRows(t, store, summaryQuery); got != wantSummary {
 		t.Errorf("events.issue_type_summaries:\n got %s\nwant %s", got, wantSummary)
 	}
-	restore = changedView(t, store, "issue_type_summaries", "AND v.open AND v.started_at IS NOT NULL AND NOT v.issue_done", "AND v.open AND v.started_at IS NOT NULL")
+	restore = changedView(t, store, "issue_type_summaries", "AND open AND started_at IS NOT NULL AND NOT issue_done", "AND open AND started_at IS NOT NULL")
 	if got := timelineRows(t, store, summaryQuery); got == wantSummary {
 		t.Errorf("control: events.issue_type_summaries that counts an open visit of a done issue as stuck still gives %s", got)
 	}
