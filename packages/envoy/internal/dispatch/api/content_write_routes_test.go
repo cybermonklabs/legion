@@ -337,6 +337,29 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 			return dispatchRequest(t, handler, method, target, body, "alice")
 		}
 	}
+	instructedRewrite := func(version, id string) func(t *testing.T) *httptest.ResponseRecorder {
+		return func(t *testing.T) *httptest.ResponseRecorder {
+			t.Helper()
+			response := dispatchRequest(t, handler, http.MethodPost, "/api/"+version+"/asks/"+id+"/instructed-rewrites",
+				askRewriteInput{Instructions: tourContentWriteInstructions}, "alice")
+			if response.Code != http.StatusAccepted {
+				return response
+			}
+			waitAskRewrite(t, tour.database, id, model.RewriteRewritten)
+			var question, instructions string
+			if err := tour.database.Pool.QueryRow(t.Context(), `
+				select asks.question, ask_rewrites.instructions from asks
+				join ask_rewrites on ask_rewrites.ask_id = asks.id where asks.id = $1`, id).Scan(&question, &instructions); err != nil {
+				t.Fatalf("%s: read the rewritten ask and run: %v", version, err)
+			}
+			const wantQuestion = "Which store keeps these records?"
+			if question != wantQuestion || instructions != tourContentWriteInstructions {
+				t.Errorf("%s: question = %q, instructions = %q; want model wording %q and run instructions %q",
+					version, question, instructions, wantQuestion, tourContentWriteInstructions)
+			}
+			return response
+		}
+	}
 	insert := func(words string) map[string]any {
 		return map[string]any{"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": words}}}
 	}
@@ -499,9 +522,9 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 		{"POST /api/v2/asks/{id}/rewrites", rewrites.ID, http.StatusAccepted,
 			request(http.MethodPost, "/api/v2/asks/"+rewritten("rewritten_v2")+"/rewrites", nil)},
 		{"POST /api/v1/asks/{id}/instructed-rewrites", rewrites.ID, http.StatusAccepted,
-			request(http.MethodPost, "/api/v1/asks/"+rewritten("instructed_v1")+"/instructed-rewrites", askRewriteInput{Instructions: "Make the question shorter."})},
+			instructedRewrite("v1", rewritten("instructed_v1"))},
 		{"POST /api/v2/asks/{id}/instructed-rewrites", rewrites.ID, http.StatusAccepted,
-			request(http.MethodPost, "/api/v2/asks/"+rewritten("instructed_v2")+"/instructed-rewrites", askRewriteInput{Instructions: "Make the question shorter."})},
+			instructedRewrite("v2", rewritten("instructed_v2"))},
 
 		{"POST /api/v1/comments/{id}/accept", spec, http.StatusOK, func(t *testing.T) *httptest.ResponseRecorder {
 			return dispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+suggest(t, "Context", "Background")+"/accept", map[string]any{}, "alice")
