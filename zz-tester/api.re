@@ -1,1 +1,1 @@
-.
+^(TestNoV2PageStatementReadsAnIssueOutsideItsPage)$
