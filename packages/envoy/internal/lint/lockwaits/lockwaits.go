@@ -203,7 +203,7 @@ var HelperSites = map[string][]string{
 	"internal/dispatch/delivery/groups.go":                           {"lockSessionGroups"},
 	"internal/dispatch/delivery/pull_request_heads.go":               {"lockHeadLinkReadOf"},
 	"internal/dispatch/delivery/window_facts.go":                     {"lockWindowBase"},
-	"internal/dispatch/delivery/window_github_readiness_events.go":   {"lockReadinessChecks"},
+	"internal/dispatch/delivery/window_github_readiness_events.go":   {"lockReadinessChecks", "lockReadinessPull"},
 	"internal/dispatch/delivery/window_github_readiness_policy.go":   {"lockReadinessPolicy", "lockReadinessPolicyShared"},
 	"internal/dispatch/delivery/window_reconcile.go":                 {"lockParkableLinkReadsOf", "lockWindowFacts", "windowFactsLock"},
 	"internal/dispatch/docs/conditional_edit_queue.go":               {"conditionalEditQueueLock", "lockConditionalEditQueue"},

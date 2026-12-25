@@ -1,7 +1,8 @@
 kind: Changed
 body: |-
-  The worker image's test PostgreSQL allows 1087 connections, including the two
-  added lease connections for the push sender in each of eight Dispatch processes.
+  The worker image's test PostgreSQL allows 1135 connections: eight Dispatch processes
+  of 139 connections each, the push sender's lease connections included, beside 20 for
+  the suite and 3 reserved for superusers.
 time: 2026-12-21T08:55:50Z
 custom:
   Issue: INFRA-1159
