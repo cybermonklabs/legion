@@ -484,6 +484,79 @@ type shapeGraphsWarm struct {
 	} `json:"graphs"`
 }
 
+type shapeIndexUpkeep struct {
+	InBuild   bool              `json:"in_build"`
+	Why       string            `json:"why"`
+	Lost      string            `json:"lost"`
+	TablesSet bool              `json:"tables_set"`
+	Started   []upkeepStatement `json:"started"`
+	Rebuilds  []upkeepStatement `json:"rebuilds"`
+}
+
+type shapeUpkeepRebuild struct {
+	upkeepStatement
+	Ended *upkeepStatement `json:"ended"`
+}
+
+type shapeUpkeepHour struct {
+	MeasuredHour *reportWindow        `json:"measured_hour"`
+	Rebuilds     []shapeUpkeepRebuild `json:"rebuilds"`
+	Says         string               `json:"says"`
+}
+
+const shapeUpkeepMultipleUnshown = `This check does not show R20's "at a chosen multiple of today's" for the index upkeep: no copy starts with the work the upkeep owes, ` +
+	"since the restore carries no pg_stat counters and each graph is built fresh at the multiple."
+
+func upkeepInHour(u *shapeIndexUpkeep, w reportWindow) *shapeUpkeepHour {
+	h := &shapeUpkeepHour{Rebuilds: []shapeUpkeepRebuild{}}
+	if !w.From.IsZero() && w.To.After(w.From) {
+		h.MeasuredHour = &w
+	}
+	switch {
+	case u == nil:
+		h.Says = "The run's " + shapeRecordFile + " holds no index_upkeep, so nothing records what the server's index upkeep did over the run."
+		return h
+	case !u.InBuild:
+		h.Says = "The server build has no index upkeep: " + cmp.Or(u.Why, "no reason given") + "."
+		return h
+	case u.Lost != "":
+		h.Says = "The record of the server's index upkeep over the run was lost: " + u.Lost + "."
+		return h
+	case !u.TablesSet:
+		h.Says = "The run set no DISPATCH_INDEX_UPKEEP_TABLES, so the index upkeep had no table to keep."
+		return h
+	case h.MeasuredHour == nil:
+		h.Says = "The judge's report gives no measured window (its run.window), so no rebuild is named in it. " + shapeUpkeepMultipleUnshown
+		return h
+	}
+	stamp := func(t time.Time) string { return t.UTC().Format(time.RFC3339) }
+	var named []string
+	for _, s := range u.Started {
+		if s.Statement != upkeepStatementBuild || s.At.Before(w.From) || !s.At.Before(w.To) {
+			continue
+		}
+		same := func(o upkeepStatement) bool { return o.Pod == s.Pod && o.Index == s.Index && !o.At.Before(s.At) }
+		again := slices.IndexFunc(u.Started, func(o upkeepStatement) bool {
+			return o.Statement == upkeepStatementBuild && same(o) && o.At.After(s.At)
+		})
+		r := shapeUpkeepRebuild{upkeepStatement: s}
+		text := fmt.Sprintf("the graph %s on %s, started at %s in %s", s.Index, s.Table, stamp(s.At), s.Pod)
+		if i := slices.IndexFunc(u.Rebuilds, func(e upkeepStatement) bool { return same(e) && (again < 0 || e.At.Before(u.Started[again].At)) }); i >= 0 {
+			r.Ended = &u.Rebuilds[i]
+			text += fmt.Sprintf(", ended %s at %s", r.Ended.Outcome, stamp(r.Ended.At))
+		} else {
+			text += ", with no end in the run's logs"
+		}
+		h.Rebuilds = append(h.Rebuilds, r)
+		named = append(named, text)
+	}
+	h.Says = "The index upkeep started no rebuild in the measured hour. " + shapeUpkeepMultipleUnshown
+	if len(named) > 0 {
+		h.Says = fmt.Sprintf("The index upkeep started %s in the measured hour: %s. %s", plural(len(named), "rebuild"), strings.Join(named, "; "), shapeUpkeepMultipleUnshown)
+	}
+	return h
+}
+
 const shapePassingRuns = 2
 
 const shapeVoidPrefix = "void."
@@ -589,6 +662,7 @@ type shapeRun struct {
 	Passes             bool                    `json:"passes"`
 	Reasons            []string                `json:"reasons,omitempty"`
 	Lines              []shapeLine             `json:"lines"`
+	IndexUpkeep        *shapeUpkeepHour        `json:"index_upkeep,omitempty"`
 	Readings           map[string]float64      `json:"readings"`
 	Neighbour          []shapeNeighbourReached `json:"neighbour,omitempty"`
 	Prewarm            []shapePrewarmRow       `json:"prewarm,omitempty"`
@@ -826,6 +900,7 @@ type shapeSettings struct {
 	CopySourceKind     string            `json:"copy_source_kind"`
 	StartBy            *time.Time        `json:"start_by"`
 	Late               json.RawMessage   `json:"late"`
+	IndexUpkeep        *shapeIndexUpkeep `json:"index_upkeep"`
 }
 
 func instanceDifferences(shape tableShape, inst shapeInstance, env map[string]string) []string {
@@ -984,6 +1059,7 @@ func judgeShapeRun(arg shapeRunArg, opts judgeOptions) (shapeRun, shapePrice, er
 	if err != nil {
 		return run, price, where(err)
 	}
+	run.IndexUpkeep = upkeepInHour(settings.IndexUpkeep, rep.Run.Window)
 	load, neighbours, err := readWrittenFile[neighbourFile](filepath.Join(arg.Dir, shapeNeighbourFile), "a neighbour-drive output")
 	if err != nil {
 		return run, price, where(err)
@@ -2657,6 +2733,29 @@ func renderShapesMarkdown(sum shapesSummary) string {
 			}
 		}
 	}
+	b.WriteString("\n## Index upkeep in each measured hour\n\nUngated: no line, limit, verdict or price reads it. " +
+		"Each rebuild the server's index upkeep started in a run's measured hour, the judge's window of the lines above, is named with its end where that pod logged one, " +
+		"so it can be judged against the run's response-time lines; shape.json's index_upkeep holds every statement and rebuild of the whole run.\n\n" +
+		"| Shape | Run | Measured hour | Index upkeep |\n| --- | --- | --- | --- |\n")
+	upkeepRow := func(name string, r shapeRun) {
+		u := r.IndexUpkeep
+		if u == nil {
+			return
+		}
+		hour := "-"
+		if w := u.MeasuredHour; w != nil {
+			hour = stamp(w.From) + " to " + stamp(w.To)
+		}
+		fmt.Fprintf(&b, "| %s | %s | %s | %s |\n", name, r.Dir, hour, u.Says)
+	}
+	for _, s := range sum.Shapes {
+		for _, r := range s.Runs {
+			upkeepRow(s.Name, r)
+		}
+	}
+	for _, c := range sum.Controls {
+		upkeepRow(c.Name, c.shapeRun)
+	}
 	b.WriteString("\n## Readings\n\n| Shape | Run | Reading | Value |\n| --- | --- | --- | ---: |\n")
 	for _, s := range sum.Shapes {
 		for _, r := range s.Runs {
@@ -2673,7 +2772,8 @@ func runShapesReport(args []string) error {
 		`Names the candidate Cloud SQL shape production should take, from each judged run of each shape.
 A run's directory holds cluster.sh shape's run.json (dump_snapshot, copy, wave, kind: first, second,
 control, control-delay, rerun or ladder, layout: A or A', replay_start, server_commit,
-harness_commit and fleet) and shape.json (its server settings), the judge's report.json, the
+harness_commit and fleet) and shape.json (its server settings, and index_upkeep, upkeep-lines' record
+of the server's index upkeep over the run), the judge's report.json, the
 measured replay's summary.json (its mix's mix_sha256 and schedule, the replay's count of each
 minute of the schedule: none where the run replayed nothing or its replay ran no schedule), the
 scratch instance's instance.json (the scratch tool's instance line), shape-price's price.json (none
@@ -2852,7 +2952,14 @@ changed setting. The layout and search-load runs are those of the shape the data
 (taken, and that shape's taken): -taken, or else the named shape; where that shape has a counted
 second run, or a run owed for its lost readings, that failed, or is stopped, the result says so
 and that the owner takes a shape again
-(take_again). A campaign the late-run rule or the recall check stopped names nothing. Writes
+(take_again). A campaign the late-run rule or the recall check stopped names nothing.
+Each judged run's index_upkeep, which changes no verdict, limit or price, names each rebuild
+shape.json's index_upkeep started in the run's measured hour (measured_hour, report.json's
+run.window, in which the judge read its lines): rebuilds, each with the end its pod logged before
+it started that graph again (ended, else null); says puts the same in words, or why it names none
+(no rebuild started in that hour, a build with no index upkeep, a run that set no upkeep tables, a
+lost record, or no record), and where the run set the tables says that the check does not show
+R20's "at a chosen multiple of today's" for the index upkeep. Writes
 shapes.json (beside the shapes: cases, each with its shapes in the order the choice reads them
 and price_regional_usd_month, its named shape's, the alone case's with the other databases' own
 instance; controls, near_misses, the counted runs' lines that missed
@@ -2862,10 +2969,12 @@ copies_stopped, copies_held_check, limits, taken, take_again, campaign_stopped a
 price_record, its first run's price.json as written, its cpu_p95, the highest of its counted
 runs, its state (pending, late, passed, failed, stopped or held), and each run's counted, its
 neighbour load reached against its targets, its prewarm steps, its schedule, summary.json's
-mix.schedule as written (null where the replay wrote none), and its mix_sha256) and SHAPES.md,
+mix.schedule as written (null where the replay wrote none), its mix_sha256, and its index_upkeep)
+and SHAPES.md,
 which a rehearsal's report opens with a line saying so, whose row for
 each shape also posts each counted run's verdict and CPU p95, its state and its stop's posted
-resolution, with the prices, the CPU p95s and the lines as stored, and exits 0
+resolution, with the prices, the CPU p95s and the lines as stored and each run's index upkeep
+beside its lines, and exits 0
 when a shape is named and 1 when
 none is.`)
 	out := fs.String("out", "", "the directory shapes.json and SHAPES.md are written to (required)")

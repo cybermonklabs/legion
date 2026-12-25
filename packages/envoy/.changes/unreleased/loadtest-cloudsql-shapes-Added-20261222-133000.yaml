@@ -107,7 +107,12 @@ body: |-
   over the whole run from every step's Dispatch pod logs (`loadgen upkeep-lines`): whether its loop
   and its rebuilder started, each statement started and rebuild ended, the refusals by guard, the
   pods with no gauge and the gauge's last state, beside whether the run set its tables and gauge; a
-  build with no index upkeep is recorded so. It changes no verdict.
+  build with no index upkeep is recorded so. It changes no verdict. `loadgen shapes-report` names,
+  beside each run's lines in shapes.json and SHAPES.md, each rebuild the index upkeep started in the
+  run's measured hour with its table, graph, pod and end, or says why it names none; where the run
+  set the upkeep's tables it says that the check does not show R20's "at a chosen multiple of
+  today's" for the index upkeep, since no copy starts with the work the upkeep owes. None of it
+  changes a verdict, a limit or a price.
 time: 2026-12-22T13:30:00Z
 custom:
   Issue: INFRA-9502

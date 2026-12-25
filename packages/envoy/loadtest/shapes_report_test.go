@@ -2242,3 +2242,273 @@ func TestShapesReportMovesTheRunsOfAVoidCopyAndOfACopyThatDiedWithNoStopOrHold(t
 		t.Fatalf("campaign_stopped=%v next_dump=%v, want no stop, and a's run of a void copy, c's late run and b's run of a dead copy owed", sum.CampaignStopped, owed)
 	}
 }
+
+const (
+	testUpkeepAcme      = "public.meaning_vectors_p_acme"
+	testUpkeepAcmeGraph = "public.meaning_vectors_p_acme_issue_hnsw"
+	testUpkeepZeta      = "public.meaning_vectors_p_zeta"
+	testUpkeepZetaGraph = "public.meaning_vectors_p_zeta_document_hnsw"
+	testUpkeepR20       = "at a chosen multiple of today's"
+)
+
+func withMeasuredUpkeep(t *testing.T, r testRun, from, to string, upkeep any) testRun {
+	t.Helper()
+	snapshot := at(t, testDump1)
+	shape := map[string]any{"copy_build_started_at": testDump1, "copy_ready_at": testDump1, "run_started_at": snapshot.Add(10 * time.Hour).Format(time.RFC3339)}
+	if upkeep != nil {
+		shape["index_upkeep"] = upkeep
+	}
+	r.files = map[string]any{shapeRecordFile: shape}
+	r.files[reportFile] = report{Schema: reportSchema, Run: reportRun{Window: reportWindow{From: at(t, from), To: at(t, to)}}, Measures: withJudgeTimes(t, r)}
+	return r
+}
+
+type postedRunUpkeep struct {
+	MeasuredHour *struct {
+		From time.Time `json:"from"`
+		To   time.Time `json:"to"`
+	} `json:"measured_hour"`
+	Rebuilds []struct {
+		At    time.Time `json:"at"`
+		Pod   string    `json:"pod"`
+		Table string    `json:"table"`
+		Index string    `json:"index"`
+		Ended *struct {
+			At      time.Time `json:"at"`
+			Outcome string    `json:"outcome"`
+		} `json:"ended"`
+	} `json:"rebuilds"`
+	Says string `json:"says"`
+}
+
+func (u *postedRunUpkeep) rebuilds() []string {
+	out := []string{}
+	for _, r := range u.Rebuilds {
+		s := fmt.Sprintf("%s %s %s %s", r.At.UTC().Format(time.RFC3339), r.Pod, r.Table, r.Index)
+		if r.Ended != nil {
+			s += fmt.Sprintf(" ended %s at %s", r.Ended.Outcome, r.Ended.At.UTC().Format(time.RFC3339))
+		}
+		out = append(out, s)
+	}
+	return out
+}
+
+func postedUpkeep(t *testing.T, root string) (byRun map[string]*postedRunUpkeep, md string) {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(root, "out", shapesReportFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var posted struct {
+		Shapes []struct {
+			Runs []struct {
+				Dir         string           `json:"dir"`
+				IndexUpkeep *postedRunUpkeep `json:"index_upkeep"`
+			} `json:"runs"`
+		} `json:"shapes"`
+	}
+	if err := json.Unmarshal(b, &posted); err != nil {
+		t.Fatal(err)
+	}
+	byRun = map[string]*postedRunUpkeep{}
+	for _, s := range posted.Shapes {
+		for _, r := range s.Runs {
+			byRun[filepath.Base(r.Dir)] = r.IndexUpkeep
+		}
+	}
+	text, err := os.ReadFile(filepath.Join(root, "out", shapesReportMarkdownFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return byRun, string(text)
+}
+
+func postsUpkeepRow(md, dir, says string) bool {
+	return slices.ContainsFunc(strings.Split(md, "\n"), func(l string) bool { return strings.Contains(l, dir+" ") && strings.Contains(l, says) })
+}
+
+func shapesJSONLessUpkeep(t *testing.T, root string) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(root, "out", shapesReportFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Shapes   []map[string]any `json:"shapes"`
+		Controls []map[string]any `json:"controls"`
+	}
+	var whole map[string]any
+	if err := json.Unmarshal(b, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(b, &whole); err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range doc.Shapes {
+		runs, _ := s["runs"].([]any)
+		for _, r := range runs {
+			delete(r.(map[string]any), "index_upkeep")
+		}
+	}
+	for _, c := range doc.Controls {
+		delete(c, "index_upkeep")
+	}
+	whole["shapes"], whole["controls"] = doc.Shapes, doc.Controls
+	out, err := json.Marshal(whole)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.ReplaceAll(string(out), root, "ROOT")
+}
+
+// One run's upkeep record, given to two runs whose measured hours differ, names in each run only the
+// rebuilds that started inside that run's hour, each with the end its own pod logged before it
+// started that graph again, and leaves every verdict, limit and price as the same runs give them
+// with no record.
+func TestShapesReportNamesEachIndexRebuildStartedInARunsMeasuredHourBesideItsLines(t *testing.T) {
+	statement := func(when, pod, table, kind, index string) map[string]any {
+		s := map[string]any{"at": when, "pod": pod, "table": table, "statement": kind}
+		if index != "" {
+			s["index"] = index
+		}
+		return s
+	}
+	rebuild := func(when, pod, table, index string) map[string]any {
+		return map[string]any{"at": when, "pod": pod, "table": table, "index": index, "outcome": "completed"}
+	}
+	record := map[string]any{"in_build": true, "tables_set": true, "gauge_set": true, "logs": 6,
+		"pods": []string{"dispatch-a", "dispatch-b", "dispatch-c"}, "loop_started_pods": []string{"dispatch-a", "dispatch-b", "dispatch-c"}, "rebuilder_started": true,
+		"started": []any{
+			statement("2026-12-01T16:50:00Z", "dispatch-a", testUpkeepAcme, "rebuild", testUpkeepAcmeGraph),
+			statement("2026-12-01T17:10:00Z", "dispatch-a", testUpkeepAcme, "cleanup", ""),
+			statement("2026-12-01T17:50:00Z", "dispatch-c", testUpkeepZeta, "rebuild", testUpkeepZetaGraph),
+			statement("2026-12-01T18:10:00Z", "dispatch-b", testUpkeepZeta, "rebuild", testUpkeepZetaGraph),
+			statement("2026-12-01T18:30:00Z", "dispatch-c", testUpkeepZeta, "rebuild", testUpkeepZetaGraph),
+			statement("2026-12-01T18:45:00Z", "dispatch-c", testUpkeepZeta, "rebuild", testUpkeepZetaGraph),
+		},
+		"rebuilds": []any{
+			rebuild("2026-12-01T17:05:00Z", "dispatch-a", testUpkeepAcme, testUpkeepAcmeGraph),
+			rebuild("2026-12-01T18:20:00Z", "dispatch-c", testUpkeepZeta, testUpkeepZetaGraph),
+			rebuild("2026-12-01T19:20:00Z", "dispatch-c", testUpkeepZeta, testUpkeepZetaGraph),
+		},
+		"refused": map[string]any{}, "no_gauge_pods": []string{},
+		"gauge": map[string]any{"state": "read", "at": "2026-12-01T18:45:00Z", "reading": map[string]string{"busy_cores": "3", "current_cores": "32"}}}
+	runs := func(upkeep any) []testRun {
+		return []testRun{
+			withMeasuredUpkeep(t, shared("a", 3000, passingLines()), "2026-12-01T16:30:00Z", "2026-12-01T17:30:00Z", upkeep),
+			withMeasuredUpkeep(t, shared("a", 3000, passingLines()), "2026-12-01T18:00:00Z", "2026-12-01T19:00:00Z", upkeep),
+		}
+	}
+	root, bare := t.TempDir(), t.TempDir()
+	limit := []string{"-search-p95-limit", "0.75"}
+	_, _ = runShapesReportIn(t, root, limit, runs(record)...)
+	_, _ = runShapesReportIn(t, bare, limit, runs(nil)...)
+	posted, md := postedUpkeep(t, root)
+	for _, c := range []struct {
+		dir            string
+		rebuilds       []string
+		named, unnamed []string
+	}{
+		{"a-0", []string{"2026-12-01T16:50:00Z dispatch-a " + testUpkeepAcme + " " + testUpkeepAcmeGraph + " ended completed at 2026-12-01T17:05:00Z"},
+			[]string{testUpkeepAcmeGraph, testUpkeepAcme, "2026-12-01T16:50:00Z", "completed", "2026-12-01T17:05:00Z"}, []string{testUpkeepZetaGraph, "cleanup"}},
+		{"a-1", []string{"2026-12-01T18:10:00Z dispatch-b " + testUpkeepZeta + " " + testUpkeepZetaGraph,
+			"2026-12-01T18:30:00Z dispatch-c " + testUpkeepZeta + " " + testUpkeepZetaGraph,
+			"2026-12-01T18:45:00Z dispatch-c " + testUpkeepZeta + " " + testUpkeepZetaGraph + " ended completed at 2026-12-01T19:20:00Z"},
+			[]string{testUpkeepZetaGraph, testUpkeepZeta, "2026-12-01T18:10:00Z", "dispatch-b", "no end", "2026-12-01T18:30:00Z", "2026-12-01T18:45:00Z", "2026-12-01T19:20:00Z"},
+			[]string{testUpkeepAcmeGraph, "2026-12-01T17:50:00Z", "2026-12-01T18:20:00Z"}},
+	} {
+		u := posted[c.dir]
+		if u == nil {
+			t.Errorf("run %s posts no index_upkeep in shapes.json, want the rebuilds %q that started in its measured hour", c.dir, c.rebuilds)
+			continue
+		}
+		if got := u.rebuilds(); !slices.Equal(got, c.rebuilds) {
+			t.Errorf("run %s's index_upkeep.rebuilds are %q, want only those that started in its measured hour, each with its own pod's end: %q", c.dir, got, c.rebuilds)
+		}
+		for _, s := range c.named {
+			if !strings.Contains(u.Says, s) {
+				t.Errorf("run %s's index_upkeep.says %q does not name %q", c.dir, u.Says, s)
+			}
+		}
+		for _, s := range c.unnamed {
+			if strings.Contains(u.Says, s) {
+				t.Errorf("run %s's index_upkeep.says %q names %q, which started outside its measured hour or is no rebuild", c.dir, u.Says, s)
+			}
+		}
+		if !strings.Contains(u.Says, testUpkeepR20) || !strings.Contains(u.Says, "pg_stat") {
+			t.Errorf("run %s kept the upkeep's tables, but its index_upkeep.says %q does not say the check does not show R20's %q for the index upkeep", c.dir, u.Says, testUpkeepR20)
+		}
+		if !postsUpkeepRow(md, filepath.Join(root, c.dir), u.Says) {
+			t.Errorf("%s has no row of run %s with its index upkeep %q:\n%s", shapesReportMarkdownFile, c.dir, u.Says, md)
+		}
+	}
+	if with, without := shapesJSONLessUpkeep(t, root), shapesJSONLessUpkeep(t, bare); with != without {
+		t.Errorf("shapes.json, its index_upkeep aside, differs with the upkeep's record:\n%s\nwithout it:\n%s", with, without)
+	}
+}
+
+// A run that names no rebuild says why in its own sentence, and only a run that kept the upkeep's
+// tables says that the check does not show R20's multiple for the index upkeep.
+func TestShapesReportSaysWhyARunNamesNoIndexRebuildInItsMeasuredHour(t *testing.T) {
+	const (
+		unbuilt = "the build lists no DISPATCH_INDEX_UPKEEP_TABLES among its envoy-dispatch settings, so none of its processes keeps an index up"
+		lost    = "loadgen upkeep-lines wrote no summary of the pods logs; the Job log says why"
+	)
+	summary := func(tables bool, started, rebuilds []any) map[string]any {
+		return map[string]any{"in_build": true, "tables_set": tables, "gauge_set": tables, "logs": 2, "pods": []string{"dispatch-a"},
+			"loop_started_pods": []string{"dispatch-a"}, "rebuilder_started": len(started) > 0, "started": started, "rebuilds": rebuilds,
+			"refused": map[string]any{}, "no_gauge_pods": []string{}, "gauge": map[string]any{"state": "never_read"}}
+	}
+	before := summary(true,
+		[]any{map[string]any{"at": "2026-12-01T16:10:00Z", "pod": "dispatch-a", "table": testUpkeepAcme, "statement": "rebuild", "index": testUpkeepAcmeGraph}},
+		[]any{map[string]any{"at": "2026-12-01T16:40:00Z", "pod": "dispatch-a", "table": testUpkeepAcme, "index": testUpkeepAcmeGraph, "outcome": "completed"}})
+	untabled := summary(false, []any{}, []any{})
+	untabled["gauge_not_set"] = "the build lists no DISPATCH_DATABASE_GAUGE"
+	cases := []struct {
+		shape      string
+		upkeep     any
+		says       string
+		r20        bool
+		unwindowed bool
+	}{
+		{"quiet", before, "no rebuild", true, false},
+		{"unwindowed", before, "no measured window", true, true},
+		{"unbuilt", map[string]any{"in_build": false, "why": unbuilt}, unbuilt, false, false},
+		{"untabled", untabled, "DISPATCH_INDEX_UPKEEP_TABLES", false, false},
+		{"lost", map[string]any{"in_build": true, "lost": lost}, lost, false, false},
+		{"unrecorded", nil, "index_upkeep", false, false},
+	}
+	var runs []testRun
+	for i, c := range cases {
+		r := withMeasuredUpkeep(t, shared(c.shape, 3000+float64(i), passingLines()), "2026-12-01T16:30:00Z", "2026-12-01T17:30:00Z", c.upkeep)
+		if c.unwindowed {
+			delete(r.files, reportFile)
+		}
+		runs = append(runs, r)
+	}
+	root := t.TempDir()
+	_, _ = runShapesReportIn(t, root, nil, runs...)
+	posted, md := postedUpkeep(t, root)
+	said := map[string]string{}
+	for i, c := range cases {
+		dir := fmt.Sprintf("%s-%d", c.shape, i)
+		u := posted[dir]
+		switch {
+		case u == nil:
+			t.Errorf("run %s posts no index_upkeep in shapes.json, want it to say %q", dir, c.says)
+			continue
+		case len(u.Rebuilds) != 0 || (u.MeasuredHour == nil) != c.unwindowed ||
+			(u.MeasuredHour != nil && (!u.MeasuredHour.From.Equal(at(t, "2026-12-01T16:30:00Z")) || !u.MeasuredHour.To.Equal(at(t, "2026-12-01T17:30:00Z")))):
+			t.Errorf("run %s's index_upkeep names rebuilds %q in the measured hour %+v, want none, in 16:30 to 17:30 or, where the report gives no window (%v), in none", dir, u.rebuilds(), u.MeasuredHour, c.unwindowed)
+		case !strings.Contains(u.Says, c.says) || strings.Contains(u.Says, testUpkeepAcmeGraph):
+			t.Errorf("run %s's index_upkeep.says %q, want a sentence of its own saying %q and naming no rebuild from before its hour", dir, u.Says, c.says)
+		case strings.Contains(u.Says, testUpkeepR20) != c.r20:
+			t.Errorf("run %s's index_upkeep.says %q, want R20's %q said only where the run kept the upkeep's tables (%v)", dir, u.Says, testUpkeepR20, c.r20)
+		case said[u.Says] != "":
+			t.Errorf("runs %s and %s both say %q, want a sentence of each case's own", said[u.Says], dir, u.Says)
+		case !postsUpkeepRow(md, filepath.Join(root, dir), u.Says):
+			t.Errorf("%s has no row of run %s with its index upkeep %q:\n%s", shapesReportMarkdownFile, dir, u.Says, md)
+		}
+		said[u.Says] = dir
+	}
+}
