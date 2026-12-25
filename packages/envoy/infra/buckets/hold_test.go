@@ -574,6 +574,8 @@ type cutDialer struct {
 	cuts atomic.Int32
 	// logf records each cut, the test's own log.
 	logf func(format string, args ...any)
+	// onCut, when set, runs as each connection is cut, with the cuts left.
+	onCut func(left int32)
 }
 
 func (d *cutDialer) Dial(network, address string) (net.Conn, error) {
@@ -602,6 +604,9 @@ func (c *cutConn) Write(p []byte) (int, error) {
 		left := c.d.cuts.Add(-1)
 		if c.d.logf != nil {
 			c.d.logf("cut a connection after %d restore chunks (%d cuts left)", c.chunks, left)
+		}
+		if c.d.onCut != nil {
+			c.d.onCut(left)
 		}
 		_ = c.Conn.Close()
 		return 0, net.ErrClosed
@@ -632,8 +637,8 @@ func (h *heldBuckets) bigBucket(bucket string, keys int) uint64 {
 	return uint64(keys)
 }
 
-// cutRestore is a hold's stack whose operator connects through cut, with a backup of the
-// known-session bucket of keys messages in dir.
+// cutRestore is a held stack whose operator connects through cut, with a backup of the known-session
+// bucket of keys messages in dir. Its hold is set without hold set's steps, which no restore reads.
 type cutRestore struct {
 	*heldBuckets
 	cut  *cutDialer
@@ -645,7 +650,12 @@ func newCutRestore(t *testing.T) *cutRestore {
 	t.Helper()
 	h := newHeldBuckets(t)
 	keys := h.bigBucket(bus.KnownSessionBucket, 120)
-	dir := h.backupNow(bus.KnownSessionBucket)
+	id := h.s.Prepare(t, holdrecord.WorkflowBucketsRestore)
+	h.s.HoldWithoutTheSteps(t, id)
+	dir := filepath.Join(t.TempDir(), "backup")
+	if code, _, _ := h.run("backup", "--hold", id, "--to", dir, "--bucket", bus.KnownSessionBucket); code != 0 {
+		t.Fatalf("buckets backup = %d", code)
+	}
 	m, err := ReadManifest(dir, []string{bus.KnownSessionBucket})
 	if err != nil || m.Buckets[bus.KnownSessionBucket].Messages != keys {
 		t.Fatalf("the backup: %v %+v, want %d messages", err, m, keys)
@@ -702,23 +712,57 @@ func TestHoldARestoreCutOnceCompletesOnItsRerun(t *testing.T) {
 // both runs' errors, and leaves no stream. It is the control of
 // TestHoldARestoreCutOnceCompletesOnItsRerun: a cut on the last run leaves the bucket missing, as
 // one cut would with no rerun (shown red by a go test -overlay copy of restore.go with restoreRuns 1).
+// The watch for the first cut's leftover, which that test runs at its full length, is cut short, and
+// the rerun's start clears the leftover; the last cut's watch, after which no stream is left, is
+// whole.
 func TestHoldARestoreCutTwiceStopsNamingBothRuns(t *testing.T) {
 	h := newCutRestore(t)
-	ctx := context.Background()
 	stream := "KV_" + bus.KnownSessionBucket
-
-	// Two cuts: the command stops naming the bucket and both runs, and leaves no stream.
-	h.cut.cuts.Store(2)
-	code, stdout, stderr := h.run("restore", "--bucket", bus.KnownSessionBucket, "--from", h.dir)
-	if code == 0 || !strings.Contains(stderr, "restore "+bus.KnownSessionBucket+" stopped") || !strings.Contains(stderr, "run 1") || !strings.Contains(stderr, "run 2") {
-		t.Fatalf("a restore cut twice = %d (cuts left %d), want it stopped naming the bucket and both runs\n%s%s", code, h.cut.cuts.Load(), stdout, stderr)
+	whole := shortLeftoverWatch(t)
+	h.cut.onCut = func(left int32) {
+		if left == 0 {
+			leftoverWait = whole
+		}
 	}
+
+	h.cutTwice()
 	if _, ok := h.messages(); ok {
 		t.Fatalf("a restore cut twice left %s", stream)
 	}
-	// The restore's stop records what it left, so release is refused and abort is the way out,
-	// its intent naming what is left. The control: the same journal with the restore's intent still
-	// pending (no stop) refuses abort too, ErrBusy.
+}
+
+// shortLeftoverWatch sets the watch for a cut restore's leftover to one read a second apart for the
+// test, and returns its whole length.
+func shortLeftoverWatch(t *testing.T) time.Duration {
+	t.Helper()
+	whole := leftoverWait
+	leftoverWait = time.Second
+	t.Cleanup(func() { leftoverWait = whole })
+	return whole
+}
+
+// cutTwice runs a restore that is cut on both its runs, and fails unless it stops naming the bucket
+// and each run.
+func (r *cutRestore) cutTwice() {
+	r.t.Helper()
+	r.cut.cuts.Store(2)
+	code, stdout, stderr := r.run("restore", "--bucket", bus.KnownSessionBucket, "--from", r.dir)
+	if code == 0 || r.cut.cuts.Load() != 0 || !strings.Contains(stderr, "restore "+bus.KnownSessionBucket+" stopped") || !strings.Contains(stderr, "run 1") || !strings.Contains(stderr, "run 2") {
+		r.t.Fatalf("a restore cut twice = %d (cuts left %d), want it stopped naming the bucket and both runs\n%s%s", code, r.cut.cuts.Load(), stdout, stderr)
+	}
+}
+
+// A restore that stopped with its bucket deleted records what it left, so release is refused and
+// abort is the way out, its intent naming what is left. The control is a restore's intent with no
+// stop after it, a run cut and gone: abort is refused ErrBusy until that restore's rerun, which
+// completes, and the hold then releases.
+func TestHoldARestoreStoppedWithItsBucketDeletedIsAborted(t *testing.T) {
+	h := newCutRestore(t)
+	ctx := context.Background()
+	stream := "KV_" + bus.KnownSessionBucket
+	shortLeftoverWatch(t)
+	h.cutTwice()
+
 	id := h.row().HoldID
 	d, _, err := h.s.Records.Journal(ctx, id)
 	if err != nil {
@@ -755,8 +799,6 @@ func TestHoldARestoreCutTwiceStopsNamingBothRuns(t *testing.T) {
 	}
 	h.s.AwaitStreamLeaders(t, slicesWithout(protected(), stream))
 
-	// The control of the stop: a restore's intent with no stop after it (a run cut and gone)
-	// leaves abort refused while it is pending.
 	pending := h.s.Prepare(t, holdrecord.WorkflowBucketsRestore)
 	h.s.HoldWithoutTheSteps(t, pending)
 	if _, err := h.s.Records.Admit(ctx, pending, holdrecord.Request{Command: CommandRestore}, nil); err != nil {
@@ -765,8 +807,7 @@ func TestHoldARestoreCutTwiceStopsNamingBothRuns(t *testing.T) {
 	if _, err := h.s.Records.Admit(ctx, pending, holdrecord.Request{Command: holdrecord.CommandAbort}, nil); !errors.Is(err, holdrecord.ErrBusy) {
 		t.Fatalf("control: abort over a pending restore = %v, want ErrBusy", err)
 	}
-	// The pending restore's rerun completes it, and the hold releases.
-	code, stdout, stderr = h.run("restore", "--hold", pending, "--bucket", bus.KnownSessionBucket, "--from", h.dir)
+	code, stdout, stderr := h.run("restore", "--hold", pending, "--bucket", bus.KnownSessionBucket, "--from", h.dir)
 	if n, ok := h.messages(); code != 0 || !ok || n != h.keys {
 		t.Fatalf("the pending restore's rerun = %d, %d messages (present %t), want %d\n%s%s", code, n, ok, h.keys, stdout, stderr)
 	}
@@ -849,8 +890,7 @@ func TestHoldPreflightAnInterruptedRestore(t *testing.T) {
 // writes no journal entry: release is admitted only on a complete record or on one whose every
 // entry but hold set's is a stop that changed nothing or that stop's intent, so a done `buckets
 // backup` entry (backupNow) would refuse it for another reason. The control is
-// TestHoldARestoreCutTwiceStopsNamingBothRuns' stop that left a bucket deleted, after which release is refused
-// and abort is the way out.
+// TestHoldARestoreStoppedWithItsBucketDeletedIsAborted.
 func TestHoldAStoppedRestoreThatChangedNothingReleases(t *testing.T) {
 	h := newHeldBuckets(t)
 	ctx := context.Background()
