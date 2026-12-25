@@ -5,7 +5,8 @@ body: |-
   only the declared consumers their existing streams lack, reports every other difference as
   refused and exits 0; `off` holds nothing. A refused limit keeps the hub's value while the store's
   other settings apply, and an update the hub has no file-store room for is reported while the
-  store's consumers and the later stores still apply. Apply never makes a bucket a listener copies:
+  store's consumers and the later stores still apply. A stream it has no room to make is reported
+  too, and the later stores still apply. Apply never makes a bucket a listener copies:
   it names a missing one with the repair `ENVOY_COPIED_BUCKET_REPAIR` selects and exits 1, and the
   topology grant no longer holds their creates. Its first request probes whether its grant holds
   the create of `ENVOY_CI_EVENTS`, and it exits without acting unless the probe shows the grant its
