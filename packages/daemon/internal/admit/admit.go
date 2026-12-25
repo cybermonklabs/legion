@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/experiment"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -731,13 +730,12 @@ func (a *Admission) logUnclassified(rows []record.HeldIssue, issues []record.Iss
 }
 
 type phaseWorker struct {
-	issue         record.Issue
-	root          record.Issue
-	role          claim.Role
-	token         claim.Token
-	run           record.Run
-	step          record.RunningStep
-	deliveryPhase phase.Phase
+	issue record.Issue
+	root  record.Issue
+	role  claim.Role
+	token claim.Token
+	run   record.Run
+	step  record.RunningStep
 }
 
 func phaseWorkerRoot(issue record.Issue, byKey map[string]record.Issue, facts record.LineFacts) (record.Issue, bool) {
@@ -762,40 +760,13 @@ func (a *Admission) phaseWorkersOf(project string, issue, root record.Issue, run
 		if !ours || slices.ContainsFunc(workers, func(worker phaseWorker) bool { return worker.token == token }) {
 			continue
 		}
-		deliveryPhase := step.Phase
 		step.Role = run.Role
 		if at, ok := run.Phase(); ok {
 			step.Phase = at
 		}
-		workers = append(workers, phaseWorker{issue: issue, root: root, role: run.Role, token: token, run: run, step: step, deliveryPhase: deliveryPhase})
+		workers = append(workers, phaseWorker{issue: issue, root: root, role: run.Role, token: token, run: run, step: step})
 	}
 	return workers
-}
-
-type stepReading struct {
-	rows  map[string][]record.PhaseRow
-	plans map[string]*record.StoredPlan
-	runs  []record.Run
-}
-
-func (a *Admission) readSteps(ctx context.Context, tx pgx.Tx, issues []record.Issue) (stepReading, error) {
-	keys := make([]string, 0, len(issues))
-	for _, issue := range issues {
-		keys = append(keys, issue.Key)
-	}
-	rows, err := a.store.PhasesOf(ctx, tx, keys)
-	if err != nil {
-		return stepReading{}, err
-	}
-	plans, err := a.store.PlansOf(ctx, tx, keys)
-	if err != nil {
-		return stepReading{}, err
-	}
-	runs, err := a.store.OpenRuns(ctx, tx, keys)
-	if err != nil {
-		return stepReading{}, err
-	}
-	return stepReading{rows: rows, plans: plans, runs: runs}, nil
 }
 
 func stepRow(rows []record.PhaseRow, step record.RunningStep) record.PhaseRow {
@@ -1114,17 +1085,12 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 		if summary.Status != "todo" {
 			return nil
 		}
-		if summary.Parent != "" {
-			if _, err := a.engine.Apply(ctx, tx, summary); err != nil {
-				return fmt.Errorf("record %s under its parent's tree: %w", summary.Key, err)
-			}
-			recorded, err := a.store.Issue(ctx, tx, summary.Key)
-			if err != nil {
-				return fmt.Errorf("re-read %s after recording it under its parent's tree: %w", summary.Key, err)
-			}
-			if recorded != nil {
-				return nil
-			}
+		recorded, err := a.engine.RecordChildAdmission(ctx, tx, summary)
+		if err != nil {
+			return fmt.Errorf("record %s under its parent's tree: %w", summary.Key, err)
+		}
+		if recorded {
+			return nil
 		}
 		if !handed {
 			a.log.Debug("admission: not handed to Legion", "issue", summary.Key, "label", dispatch.LegionLabel)
@@ -2093,7 +2059,6 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				a.logOnCommit(ctx, "admission gives a slot back to an issue whose wait ended", "issue", issue.Key, "phase", issue.Phase)
 				resumed = true
 			case record.LineAnswered:
-				awaiting := issue.Awaiting
 				writeInProgress := issue.Status == "todo"
 				issue.OwnState, issue.Awaiting = record.IssueAdmitted, nil
 				if writeInProgress {
@@ -2108,10 +2073,8 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 						return admitted, released, err
 					}
 				}
-				if a.taskReader != nil {
+				if !takes {
 					a.readTaskAfterCommit(ctx, issue.Key)
-				} else if err := a.engine.ResumeAwaitedRoot(ctx, tx, issue, *awaiting); err != nil {
-					return admitted, released, fmt.Errorf("resume %s after a person's answer: %w", issue.Key, err)
 				}
 				opened = opened || facts.Gates[issue.Tree].Open()
 			case record.LineQueuedRoot:
@@ -2141,10 +2104,17 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				}
 				opened = opened || facts.Gates[issue.Tree].Open()
 			case record.LineFirstPhase:
-				if a.taskReader != nil {
+				if issue.Key != issue.Tree && issue.Status == "todo" && (takes || candidate.Holds) {
+					issue.Status = "in_progress"
+					if err := a.engine.WriteIssue(ctx, tx, issue); err != nil {
+						return admitted, released, fmt.Errorf("record admitted child %s: %w", issue.Key, err)
+					}
+					if err := a.enqueue(ctx, tx, issue.Key, record.OrdinaryStatusWrite("in_progress", "todo", ""), now); err != nil {
+						return admitted, released, err
+					}
+				}
+				if !takes {
 					a.readTaskAfterCommit(ctx, issue.Key)
-				} else if err := a.engine.StartFirstPhase(ctx, tx, issue, rows[issue.Key].Blockers); err != nil {
-					return admitted, released, err
 				}
 			}
 			if err := blockers.AcceptMerges(ctx, tx, a.store, rows, issue); err != nil {
@@ -2169,7 +2139,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 		}
 	}
 	a.logWaits(ctx, waits)
-	if err := a.resumeSlottedWorkers(ctx, tx, issues, slots, facts, floor); err != nil {
+	if err := a.resumeSlottedArchitects(ctx, tx, issues, slots, facts, floor); err != nil {
 		return admitted, released, err
 	}
 	return admitted, released, nil
@@ -2599,10 +2569,6 @@ func promotedByEarlierRelease(root record.Issue, holds bool) bool {
 func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root record.Issue, issues []record.Issue,
 	owedRows []record.OwedStart, carriedSlot bool, now time.Time,
 ) error {
-	project, err := claim.ProjectToken(a.project)
-	if err != nil {
-		return err
-	}
 	if root.Phase == phase.Held && root.Hold != nil {
 		notice, err := workflow.HeldNotice(ctx, a.store, tx, root)
 		if err != nil {
@@ -2612,206 +2578,36 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 			return err
 		}
 	}
-	type roleToken struct {
-		role  claim.Role
-		token claim.Token
-	}
-	type midPhaseMember struct {
-		issue       record.Issue
-		owners      []workflow.OpenStepWorker
-		roles       []roleToken
-		carriedSlot bool
-	}
-	var members []midPhaseMember
-	var keys []record.RoleRunKey
-	var stepIssues []record.Issue
-	for _, member := range issues {
-		if member.Key != root.Key && member.Tree == root.Tree && !record.OutOfWorkflow(member.Status) &&
-			len(workflow.OpenStepsOf(member)) > 0 {
-			stepIssues = append(stepIssues, member)
-		}
-	}
-	if !record.OutOfWorkflow(root.Status) && len(workflow.OpenStepsOf(root)) > 0 {
-		stepIssues = append(stepIssues, root)
-	}
-	steps, err := a.readSteps(ctx, tx, stepIssues)
-	if err != nil {
-		return err
-	}
-	walk := func(member record.Issue, carried bool) error {
-		if member.Tree != root.Tree || record.OutOfWorkflow(member.Status) {
+	owed := owedStartsByIssue(owedRows)
+	wake := func(member record.Issue, carried bool) error {
+		if record.OutOfWorkflow(member.Status) {
 			return nil
 		}
-		if member.Phase == phase.Admitted {
-			return nil
-		}
-		if member.Phase == phase.AwaitingChildren {
-			members = append(members, midPhaseMember{issue: member})
-			return nil
-		}
-		var owners []workflow.OpenStepWorker
-		if len(workflow.OpenStepsOf(member)) > 0 {
-			finished, err := workflow.PhaseFinished(ctx, a.store, a.engine.RepositoryRenames(), tx, member)
-			if err != nil {
+		if !carried && member.Phase != phase.Admitted {
+			if _, err := a.engine.StopPromotedWorker(ctx, tx, member, owed[member.Key]); err != nil {
 				return err
 			}
-			if !finished {
-				owners, err = workflow.OpenStepWorkers(member, steps.plans[member.Key], steps.rows[member.Key], steps.runs)
-				if err != nil {
-					return err
-				}
-			}
 		}
-		standing := midPhaseMember{issue: member, owners: owners, carriedSlot: carried}
-		ownerClaims := make(map[claim.Token]bool, len(owners))
-		for _, owner := range owners {
-			ownerClaims[owner.Token] = true
-			keys = append(keys, record.RunKey(owner.Token, member, owner.Step.Role))
-		}
-		stored, err := a.store.IssueClaims(ctx, tx, project, member.Key)
-		if err != nil {
-			return err
-		}
-		for _, c := range stored {
-			if ownerClaims[c.Token] || claim.IsTreeArchitect(c.Role, member.Key, member.Tree) {
-				continue
-			}
-			standing.roles = append(standing.roles, roleToken{role: c.Role, token: c.Token})
-			keys = append(keys, record.RunKey(c.Token, member, c.Role))
-		}
-		rank := func(r claim.Role) int {
-			if i := slices.Index(claim.Roles, r); i >= 0 {
-				return i
-			}
-			return len(claim.Roles)
-		}
-		slices.SortStableFunc(standing.roles, func(x, y roleToken) int {
-			return cmp.Or(cmp.Compare(rank(x.role), rank(y.role)), cmp.Compare(string(x.role), string(y.role)), cmp.Compare(x.token, y.token))
-		})
-		members = append(members, standing)
+		a.readTaskAfterCommit(ctx, member.Key)
 		return nil
 	}
 	for _, member := range issues {
-		if member.Key == root.Key {
-			continue
-		}
-		if err := walk(member, false); err != nil {
-			return err
-		}
-	}
-	if err := walk(root, carriedSlot); err != nil {
-		return err
-	}
-	var runs map[claim.Token]record.RoleRun
-	if len(keys) > 0 {
-		read, err := a.store.RoleRuns(ctx, tx, keys)
-		if err != nil {
-			return err
-		}
-		runs = read
-	}
-	owed := owedStartsByIssue(owedRows)
-	for _, standing := range members {
-		member := standing.issue
-		var held, started bool
-		var err error
-		for _, owner := range standing.owners {
-			if held || !workflow.StartFor(runs[owner.Token], root, member.GenerationOf("start", owner.Step.Role), owner.Step.Phase) {
-				continue
-			}
-			started = true
-			if held, err = a.engine.StartPromotedWorker(ctx, tx, owner.Scope, owner.Step.Role, standing.carriedSlot, root.Readmitted()); err != nil {
-				return err
-			}
-		}
-		if !started {
-			held, err = a.engine.StopPromotedWorker(ctx, tx, member, owed[member.Key])
-		}
-		if err != nil {
-			return err
-		}
-		if started {
-			if err := a.store.OpenFlowRun(ctx, tx, member, now, "admission", standing.carriedSlot); err != nil {
-				return err
-			}
-		}
-		if held {
-			continue
-		}
-		if err := a.engine.StartStepRecord(ctx, tx, member); err != nil {
-			return err
-		}
-		var open []record.Run
-		readOpen := false
-		for _, other := range standing.roles {
-			if runs[other.token].Claim == nil {
-				continue
-			}
-			named, err := record.SuperviseClaimNamed(project, member.Key, other.role, other.token)
-			if err != nil {
-				return err
-			}
-			if !readOpen {
-				if open, err = a.store.OpenRuns(ctx, tx, []string{member.Key}); err != nil {
-					return err
-				}
-				readOpen = true
-			}
-			start := record.SuperviseRequest{Op: "start", Tree: member.Tree, Role: other.role, Claim: named,
-				Generation: member.GenerationOf("start", other.role), Readmission: root.Readmitted()}
-			start.Phase = standingRunPhase(open, member, other.token, start.Generation)
-			if !workflow.StartFor(runs[other.token], root, start.Generation, start.Phase) {
-				continue
-			}
-			if err := a.enqueue(ctx, tx, member.Key, start, now); err != nil {
+		if member.Key != root.Key && member.Tree == root.Tree {
+			if err := wake(member, false); err != nil {
 				return err
 			}
 		}
 	}
-	return nil
+	return wake(root, carriedSlot)
 }
 
-func standingRunPhase(open []record.Run, member record.Issue, token claim.Token, generation uint64) phase.Phase {
-	stands := record.StandsAt(member)
-	if member.Phase != stands {
-		return ""
-	}
-	for _, run := range open {
-		if run.Claim != token || run.Ref.Generation() != generation {
-			continue
-		}
-		if at, ok := run.Phase(); !ok || at != stands {
-			continue
-		}
-		if slices.ContainsFunc(member.Running, func(step record.RunningStep) bool {
-			return !step.Held && step.Place.StepPlace(step.Task) == run.Ref.Place()
-		}) {
-			return stands
-		}
-	}
-	return ""
+type owedArchitectEntry struct {
+	Issue record.Issue
+	Entry int64
+	Row   record.PhaseRow
+	Given int64
+	Raise bool
 }
-
-type owedEntryRole struct {
-	Issue  record.Issue
-	Role   claim.Role
-	Entry  int64
-	Run    record.Run
-	Row    record.PhaseRow
-	Step   record.RunningStep
-	Send   entrySend
-	Given  int64
-	Repair workflowcore.StepEntryRepair
-}
-
-type entrySend int
-
-const (
-	sendPhaseEntry entrySend = iota
-	resendOpenStepEntry
-	resendArchitectStart
-	raiseArchitectEntry
-)
 
 func (a *Admission) OwesEntryWork(ctx context.Context, tx pgx.Tx) (bool, error) {
 	floor, paused, err := a.readStallFloor(ctx, tx)
@@ -2838,7 +2634,7 @@ func (a *Admission) OwesEntryWork(ctx context.Context, tx pgx.Tx) (bool, error) 
 
 func (a *Admission) owedEntryRoles(ctx context.Context, tx pgx.Tx, issues []record.Issue, slots []record.Slot,
 	facts record.LineFacts,
-) ([]owedEntryRole, slotReading, error) {
+) ([]owedArchitectEntry, slotReading, error) {
 	read, err := a.readSlotHolders(ctx, tx, issues, slots, facts, "")
 	if err != nil {
 		return nil, slotReading{}, err
@@ -2955,126 +2751,43 @@ func (a *Admission) readSlotHolders(ctx context.Context, tx pgx.Tx, issues []rec
 	return read, nil
 }
 
-func (a *Admission) owedOf(ctx context.Context, tx pgx.Tx, read slotReading) ([]owedEntryRole, error) {
-	var candidates []workflowcore.StepEntryCandidate
-	for i := range read.holders {
-		held := &read.holders[i].phaseWorker
-		claimRun := read.runs[held.token]
-		if held.role == claim.RoleArchitect || !held.currentEntry(claimRun.Claim) {
+func (a *Admission) owedOf(ctx context.Context, tx pgx.Tx, read slotReading) ([]owedArchitectEntry, error) {
+	var owed []owedArchitectEntry
+	for _, held := range read.holders {
+		if held.role != claim.RoleArchitect {
 			continue
 		}
-		c := claimRun.Claim
-		checkLoss := (c == nil || c.State == supervise.StateFailed || c.State == supervise.StateQueued ||
-			c.State == supervise.StateSuspended) && workflow.OwedEntry(claimRun, held.root, held.role, held.run.Entry.Entry)
-		candidates = append(candidates, workflowcore.StepEntryCandidate{Run: &held.run, CheckLoss: checkLoss})
-	}
-	repairs, err := workflowcore.StepEntryRepairs(ctx, tx, a.store, a.project, candidates)
-	if err != nil {
-		return nil, err
-	}
-	var owed []owedEntryRole
-	for i := range read.holders {
-		held := &read.holders[i]
 		run := read.runs[held.token]
-		entry := record.PhaseEntry{Entry: held.run.Entry.Entry, RaisedAt: held.run.StartedAt}
-		current := held.step.Phase
-		send := sendPhaseEntry
-		repair := repairs[held.run.Ref]
-		if held.role == claim.RoleArchitect {
-			entry, current = read.architects[held.issue.Key], held.issue.Phase
-			send = resendArchitectStart
-			if entry.Entry == 0 && run.Claim != nil {
-				send = raiseArchitectEntry
-			}
-		} else {
-			if !held.currentEntry(run.Claim) || repair.NoLegacySend {
+		entry := read.architects[held.issue.Key]
+		raise := entry.Entry == 0 && run.Claim != nil
+		if !raise && !workflow.OwedEntry(run, held.root, held.role, entry.Entry) {
+			continue
+		}
+		if c := run.Claim; c != nil {
+			if c.Pending != nil && c.Pending.StillWorked(held.issue.GenerationOf("start", held.role), held.issue.Phase, c.State) {
 				continue
 			}
-			if repair.Ref.Episode != 0 {
-				if held.entryCovered(run) {
-					continue
-				}
-				send = resendOpenStepEntry
-			}
-		}
-		if send != resendOpenStepEntry && send != raiseArchitectEntry && !workflow.OwedEntry(run, held.root, held.role, entry.Entry) {
-			continue
-		}
-		if c := run.Claim; send != resendOpenStepEntry && c != nil && c.Pending != nil &&
-			c.Pending.StillWorked(held.issue.GenerationOf("start", held.role), current, c.State) {
-			continue
-		}
-
-		if c := run.Claim; c != nil && c.State == supervise.StateSuspended && c.SuspendedBy.Holds() {
-			continue
-		}
-		if c := run.Claim; c != nil && c.State == supervise.StateRetired {
-			continue
-		}
-		if held.role == claim.RoleArchitect {
-			reached, err := a.architectReached(ctx, tx, held.issue, entry, run)
-			if err != nil {
-				return nil, err
-			}
-			if !reached {
+			if c.State == supervise.StateRetired || c.State == supervise.StateSuspended && c.SuspendedBy.Holds() {
 				continue
 			}
 		}
-		role := owedEntryRole{Issue: held.issue, Role: held.role, Entry: entry.Entry, Run: held.run, Step: held.step,
-			Send: send, Given: workflow.GivenEntry(run, held.role), Repair: repair}
-		if held.role == claim.RoleArchitect {
-			rows, err := a.store.Phases(ctx, tx, held.issue.Key)
-			if err != nil {
-				return nil, fmt.Errorf("read the phase rows of %s: %w", held.issue.Key, err)
-			}
-			role.Row = record.ArchitectRow(rows)
+		reached, err := a.architectReached(ctx, tx, held.issue, entry, run)
+		if err != nil {
+			return nil, err
 		}
-		owed = append(owed, role)
+		if !reached {
+			continue
+		}
+		rows, err := a.store.Phases(ctx, tx, held.issue.Key)
+		if err != nil {
+			return nil, fmt.Errorf("read the phase rows of %s: %w", held.issue.Key, err)
+		}
+		owed = append(owed, owedArchitectEntry{
+			Issue: held.issue, Entry: entry.Entry, Row: record.ArchitectRow(rows),
+			Given: workflow.GivenEntry(run, held.role), Raise: raise,
+		})
 	}
 	return owed, nil
-}
-
-func (held *phaseWorker) currentEntry(c *record.RoleClaim) bool {
-	r := held.run
-	if r.Mark != record.RunOpen || r.Ref.Generation() != held.issue.Generation || r.Entry.Entry <= 0 ||
-		r.Kept.Report != nil && *r.Kept.Report != "" ||
-		!record.InWorkflow(held.issue) || !record.InWorkflow(held.root) || !held.root.HandedOver {
-		return false
-	}
-	return r.Wait == nil || r.Wait.EndedAt != nil || c == nil || r.Wait.Session != c.Session
-}
-
-func (held *phaseWorker) entryCovered(run record.RoleRun) bool {
-	entry := held.run.Entry.Entry
-	given := workflow.GivenEntry(run, held.role)
-	c := run.Claim
-	if given > entry || c != nil && c.Tree == held.root.Key && given == entry &&
-		(!supervise.IsGone(c.State) && c.State != supervise.StateQueued || c.SuspendedBy == supervise.SuspendedByReleased) {
-		return true
-	}
-	task, branch := held.run.Ref.Task().String(), held.run.Branch
-	matchesWork := func(gotTask, gotBranch string) bool {
-		return (gotTask == task || gotTask == "" && task == "default") &&
-			cmp.Or(gotBranch, claim.IssueBranch(held.issue.Key)) == branch
-	}
-	generation := held.issue.GenerationOf("start", held.role)
-	if c != nil && c.Pending != nil && c.PendingHasText && c.Tree == held.root.Key {
-		p := c.Pending
-		if p.StillWorked(generation, held.deliveryPhase, c.State) && cmp.Or(p.Role, c.Role) == held.role &&
-			(p.Entry == entry || p.PhaseAssignment && p.PhaseAssignmentEntry == entry) && matchesWork(p.PlanTask, p.Branch) {
-			return true
-		}
-	}
-	stop := workflow.ActingStop(run, held.root)
-	for _, queued := range run.Queued {
-		q := queued.Request
-		if workflow.StartActs(queued, stop, held.deliveryPhase) && q.Role == held.role && q.Tree == held.root.Key &&
-			q.Generation == generation && q.Entry == entry && q.Task != "" && matchesWork(q.PlanTask, q.Branch) && (queued.Running ||
-			(given < entry || q.ResendEntry) && (c == nil || c.State != supervise.StateFailed || !q.RuleResume)) {
-			return true
-		}
-	}
-	return false
 }
 
 func (a *Admission) architectReached(ctx context.Context, tx pgx.Tx, root record.Issue, entry record.PhaseEntry,
@@ -3099,56 +2812,31 @@ func (a *Admission) architectServed(ctx context.Context, tx pgx.Tx, root record.
 	return reached, nil
 }
 
-func (a *Admission) resumeSlottedWorkers(ctx context.Context, tx pgx.Tx, issues []record.Issue, slots []record.Slot,
+func (a *Admission) resumeSlottedArchitects(ctx context.Context, tx pgx.Tx, issues []record.Issue, slots []record.Slot,
 	facts record.LineFacts, floor stallFloor,
 ) error {
 	owed, read, err := a.owedEntryRoles(ctx, tx, issues, slots, facts)
 	if err != nil {
 		return err
 	}
-	for _, role := range owed {
-		current := role.Step.Phase
-		if role.Role == claim.RoleArchitect {
-			current = role.Issue.Phase
-		}
-		behind := func() {
-			a.log.Warn("admission: a role was behind the entry it stands on, so that entry's work is sent again",
-				"issue", role.Issue.Key, "role", role.Role, "phase", current, "entry", role.Entry, "given", role.Given)
-		}
-		switch role.Send {
-		case raiseArchitectEntry:
-			if err := a.engine.StartArchitect(ctx, tx, role.Issue); err != nil {
-				return fmt.Errorf("raise the phase entry of the architect of slotted root %s: %w", role.Issue.Key, err)
+	for _, start := range owed {
+		if start.Raise {
+			if err := a.engine.StartArchitect(ctx, tx, start.Issue); err != nil {
+				return fmt.Errorf("raise the phase entry of the architect of slotted root %s: %w", start.Issue.Key, err)
 			}
 			pg.OnCommit(ctx, func() {
 				a.log.Warn("admission: a root architect's phases row named no entry, so the pass raised one and sent its work",
-					"issue", role.Issue.Key, "role", role.Role, "phase", role.Issue.Phase, "given", role.Given)
+					"issue", start.Issue.Key, "role", claim.RoleArchitect, "phase", start.Issue.Phase, "given", start.Given)
 			})
-		case resendArchitectStart:
-			if err := a.engine.SendArchitectStart(ctx, tx, role.Issue, role.Row); err != nil {
-				return fmt.Errorf("start the architect of slotted root %s again: %w", role.Issue.Key, err)
-			}
-			pg.OnCommit(ctx, behind)
-		case resendOpenStepEntry:
-			repair := role.Repair
-			if err := a.engine.SendOwedEntryOfStep(ctx, tx, role.Issue, role.Step, role.Run, repair.Ref,
-				role.Run.Ref.Generation(), repair.Fresh, repair.Reason); err != nil {
-				return fmt.Errorf("resend the worker entry of slotted issue %s: %w", role.Issue.Key, err)
-			}
-			pg.OnCommit(ctx, func() {
-				a.log.Warn("admission: sent the work of an open step obligation again", "issue", role.Issue.Key,
-					"role", role.Role, "entry", role.Entry, "obligation", repair.Ref.Subject, "episode", repair.Ref.Episode)
-			})
-		case sendPhaseEntry:
-			scope, err := a.engine.ScopeOfStep(ctx, tx, role.Issue, role.Step)
-			if err != nil {
-				return err
-			}
-			if err := a.engine.SendOwedEntry(ctx, tx, scope, role.Role, role.Run); err != nil {
-				return fmt.Errorf("start the worker of slotted issue %s again: %w", role.Issue.Key, err)
-			}
-			pg.OnCommit(ctx, behind)
+			continue
 		}
+		if err := a.engine.SendArchitectStart(ctx, tx, start.Issue, start.Row); err != nil {
+			return fmt.Errorf("start the architect of slotted root %s again: %w", start.Issue.Key, err)
+		}
+		pg.OnCommit(ctx, func() {
+			a.log.Warn("admission: a role was behind the entry it stands on, so that entry's work is sent again",
+				"issue", start.Issue.Key, "role", claim.RoleArchitect, "phase", start.Issue.Phase, "entry", start.Entry, "given", start.Given)
+		})
 	}
 	stalls, err := a.architectStalls(ctx, tx, read, facts, floor, false)
 	if err != nil {
@@ -3167,7 +2855,7 @@ func (a *operation) convergeEntries(ctx context.Context, tx pgx.Tx) error {
 		return err
 	}
 	a.last = &passJudgement{passRead: read}
-	return a.resumeSlottedWorkers(ctx, tx, read.issues, read.slots, read.facts, floor)
+	return a.resumeSlottedArchitects(ctx, tx, read.issues, read.slots, read.facts, floor)
 }
 
 func (a *Admission) finishFencedStarts(ctx context.Context, tx pgx.Tx, issues []record.Issue, facts record.LineFacts) (bool, error) {

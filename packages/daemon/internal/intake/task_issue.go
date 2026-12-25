@@ -6,21 +6,92 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
+	"sync"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/subjectforms"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 type IssueHint struct {
-	Issue    string
-	Revision int64
-	Event    int64
-	Kind     string
-	Reload   bool
+	Issue     string
+	Revision  int64
+	Event     int64
+	Kind      string
+	Reload    bool
+	Lifecycle bool
+}
+
+type TaskIssueLifecycle struct {
+	RemovedLabel bool
+	Parked       bool
+	Resumed      bool
+}
+
+type taskLifecyclePayload struct {
+	Key               string   `json:"key"`
+	Status            string   `json:"status"`
+	Changed           []string `json:"changed"`
+	StatusRole        string   `json:"status_role"`
+	LegionLabelChange string   `json:"legion_label_change"`
+}
+
+func taskLifecyclePayloadOf(event dispatchEvent) (taskLifecyclePayload, error) {
+	var payload taskLifecyclePayload
+	err := json.Unmarshal(event.Payload, &payload)
+	return payload, err
+}
+
+func taskIssueParked(status string) bool {
+	return dispatch.Parked(status) || status == "triage"
+}
+
+func (p taskLifecyclePayload) canChangeWork() bool {
+	return p.LegionLabelChange == "removed" ||
+		statusChanged("issue.updated", p.Changed) && (taskIssueParked(p.Status) || p.Status == "todo")
+}
+
+// ReadTaskIssueLifecycle takes the transition from the event Dispatch committed.
+func ReadTaskIssueLifecycle(ctx context.Context, read func(context.Context, string, int64) (json.RawMessage, bool, error), hint IssueHint) (TaskIssueLifecycle, error) {
+	if !hint.Lifecycle || hint.Kind != "issue.updated" {
+		return TaskIssueLifecycle{}, nil
+	}
+	raw, found, err := read(ctx, hint.Issue, hint.Event)
+	if err != nil || !found {
+		return TaskIssueLifecycle{}, err
+	}
+	var event dispatchEvent
+	if err := json.Unmarshal(raw, &event); err != nil {
+		return TaskIssueLifecycle{}, fmt.Errorf("decode Dispatch lifecycle event %d: %w", hint.Event, err)
+	}
+	payload, err := taskLifecyclePayloadOf(event)
+	if err != nil {
+		return TaskIssueLifecycle{}, fmt.Errorf("decode the issue of Dispatch lifecycle event %d: %w", hint.Event, err)
+	}
+	if event.ID != hint.Event || event.Seq != hint.Revision || event.Type != hint.Kind ||
+		event.IssueKey != hint.Issue || payload.Key != hint.Issue {
+		return TaskIssueLifecycle{}, fmt.Errorf("Dispatch lifecycle event %d does not match the notification for %s at revision %d", hint.Event, hint.Issue, hint.Revision)
+	}
+	if payload.LegionLabelChange == "removed" {
+		return TaskIssueLifecycle{RemovedLabel: true}, nil
+	}
+	if !statusChanged(event.Type, payload.Changed) {
+		return TaskIssueLifecycle{}, nil
+	}
+	personOrController := personOf(dispatch.Actor(event.Actor)) != "" || payload.StatusRole == "controller"
+	return TaskIssueLifecycle{
+		Parked:  personOrController && taskIssueParked(payload.Status),
+		Resumed: personOrController && payload.Status == "todo",
+	}, nil
 }
 
 func taskIssueHint(project string, message jetstream.Msg) (IssueHint, bool, error) {
@@ -62,8 +133,14 @@ func taskIssueHint(project string, message jetstream.Msg) (IssueHint, bool, erro
 		return IssueHint{}, true, fmt.Errorf("the Dispatch notification does not name an issue revision for %s", key)
 	}
 	switch event.Type {
-	case "workflow.task.changed", "check.state_changed", "issue.pull_request_attribution_changed":
+	case "workflow.task.changed", "check.state_changed", "issue.pull_request_attribution_changed", "pull_request.finalized":
 		hint.Reload = true
+	case "issue.updated":
+		payload, err := taskLifecyclePayloadOf(event)
+		if err != nil {
+			return IssueHint{}, true, fmt.Errorf("read the potential lifecycle change of %s: %w", key, err)
+		}
+		hint.Lifecycle = payload.canChangeWork()
 	}
 	return hint, true, nil
 }
@@ -111,6 +188,76 @@ func (c *Consumers) returnDispatchMessage(message jetstream.Msg) {
 	if err := message.NakWithDelay(c.spec.NakDelay); err != nil {
 		logMessage(c.spec.Logger, slog.LevelWarn, "intake: could not return a Dispatch notification to JetStream", message, "error", err)
 	}
+}
+
+type taskStreamGaps struct {
+	mu          sync.Mutex
+	first, last uint64
+	wake        chan struct{}
+}
+
+func (g *taskStreamGaps) enqueue(first, last uint64) {
+	g.mu.Lock()
+	if g.first == 0 {
+		g.first = first
+	}
+	g.last = last
+	g.mu.Unlock()
+	select {
+	case g.wake <- struct{}{}:
+	default:
+	}
+}
+
+func (c *Consumers) watchTaskStreamGaps(ctx context.Context, closed <-chan struct{}, gaps *taskStreamGaps) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-closed:
+			return
+		case <-gaps.wake:
+		}
+		gaps.mu.Lock()
+		first, last := gaps.first, gaps.last
+		gaps.first, gaps.last = 0, 0
+		gaps.mu.Unlock()
+		if first == 0 {
+			continue
+		}
+		missing, err := c.taskStreamSequenceMissing(ctx, first, last)
+		if ctx.Err() != nil {
+			return
+		}
+		if err != nil {
+			c.spec.Logger.Warn("intake: could not check for missing Dispatch stream sequences", "first", first, "last", last, "error", err)
+		}
+		if missing || err != nil {
+			c.spec.DispatchGap()
+		}
+	}
+}
+
+func (c *Consumers) taskStreamSequenceMissing(ctx context.Context, first, last uint64) (bool, error) {
+	stream, err := c.js.Stream(ctx, notificationStream)
+	if err != nil {
+		return false, err
+	}
+	state := stream.CachedInfo().State
+	if state.FirstSeq > first {
+		return true, nil
+	}
+	// A subject filter skips stored messages. Only missing stream sequences require a roster read.
+	if state.NumDeleted == 0 {
+		return false, nil
+	}
+	info, err := stream.Info(ctx, jetstream.WithDeletedDetails(true))
+	if err != nil {
+		return false, err
+	}
+	state = info.State
+	return state.FirstSeq > first || state.NumDeleted > len(state.Deleted) ||
+		slices.ContainsFunc(state.Deleted, func(sequence uint64) bool { return first <= sequence && sequence <= last }), nil
 }
 
 func (c *Consumers) checkTaskDispatchPosition(ctx context.Context) {
@@ -161,36 +308,73 @@ func (c *Consumers) WatchTaskDispatchConnection(ctx context.Context) {
 	}
 }
 
-func (r consumerRun) acknowledgeTaskWake(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, decoded decodedMessage, failed bool) bool {
-	wake, isWake := decoded.Fact.(ListenerWake)
-	token := claim.Token(wake.Role)
-	issue, named := token.Issue()
-	project, _ := token.Project()
-	if r.spec.HandoffIssue == nil || !isWake || wake.Kind != ListenerWakeRole || !wake.Kept ||
-		!named || !strings.EqualFold(project, r.spec.Project) || !projectIssueKey(issue, r.spec.Project) {
+func (r consumerRun) acknowledgeTaskSource(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, decoded decodedMessage, failed bool) bool {
+	if r.spec.HandoffIssue == nil {
 		return acknowledged(ctx, message, metadata, r, failed, true)
 	}
-	hint := IssueHint{Issue: issue, Kind: ListenerWakeRole, Reload: true}
+	hint, err := r.sourceIssueHint(ctx, decoded.Fact)
+	if err != nil {
+		r.returnTaskSource(message, err)
+		return false
+	}
+	if !projectIssueKey(hint.Issue, r.spec.Project) {
+		return acknowledged(ctx, message, metadata, r, failed, true)
+	}
 	if !r.spec.HandoffIssue(ctx, hint, func(err error) {
 		if ctx.Err() != nil {
 			return
 		}
 		if err != nil {
-			r.returnTaskWake(message, err)
+			r.returnTaskSource(message, err)
 			return
 		}
 		acknowledged(ctx, message, metadata, r, failed, true)
 	}) {
-		r.returnTaskWake(message, nil)
+		r.returnTaskSource(message, nil)
 	}
 	return false
 }
 
-func (r consumerRun) returnTaskWake(message jetstream.Msg, cause error) {
+func (r consumerRun) sourceIssueHint(ctx context.Context, fact Fact) (IssueHint, error) {
+	switch f := fact.(type) {
+	case ListenerWake:
+		token := claim.Token(f.Role)
+		issue, _ := token.Issue()
+		project, _ := token.Project()
+		if f.Kind == ListenerWakeRole && f.Kept && strings.EqualFold(project, r.spec.Project) {
+			return IssueHint{Issue: issue, Kind: ListenerWakeRole, Reload: true}, nil
+		}
+	case PullRequestReview:
+		return r.pullRequestIssueHint(ctx, f.Repo, f.Number, "github.review")
+	case PullRequestOpened:
+		return r.pullRequestIssueHint(ctx, f.Repo, f.Number, "github.pull_request_opened")
+	case PullRequestSynchronized:
+		return r.pullRequestIssueHint(ctx, f.Repo, f.Number, "github.pull_request_synchronized")
+	case PullRequestDraft:
+		return r.pullRequestIssueHint(ctx, f.Repo, f.Number, "github.pull_request_draft")
+	}
+	return IssueHint{}, nil
+}
+
+func (r consumerRun) pullRequestIssueHint(ctx context.Context, repo string, number int, kind string) (IssueHint, error) {
+	read, cancel := context.WithTimeout(ctx, r.spec.HandlerLimit)
+	defer cancel()
+	pr, err := store.ReadOnly(read, r.pool, "read the issue of a GitHub pull request", func(ctx context.Context, tx pgx.Tx) (*record.PullRequest, error) {
+		return ghrepo.Under(r.spec.Renames, repo, func(name string) (*record.PullRequest, error) {
+			return record.NewStore().PullRequestRowByNumber(ctx, tx, name, number)
+		})
+	})
+	if err != nil || pr == nil {
+		return IssueHint{}, err
+	}
+	return IssueHint{Issue: pr.Issue, Kind: kind, Reload: true}, nil
+}
+
+func (r consumerRun) returnTaskSource(message jetstream.Msg, cause error) {
 	if cause != nil {
-		logMessage(r.spec.Logger, slog.LevelWarn, "intake: could not reconcile a retained role wake", message, "error", cause)
+		logMessage(r.spec.Logger, slog.LevelWarn, "intake: could not reconcile the issue affected by a retained event", message, "error", cause)
 	}
 	if err := message.NakWithDelay(r.spec.NakDelay); err != nil {
-		logMessage(r.spec.Logger, slog.LevelWarn, "intake: could not return a role wake to JetStream", message, "error", err)
+		logMessage(r.spec.Logger, slog.LevelWarn, "intake: could not return the retained event to JetStream", message, "error", err)
 	}
 }

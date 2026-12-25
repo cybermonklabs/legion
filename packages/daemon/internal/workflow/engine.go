@@ -189,7 +189,7 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 	case intake.PullRequestMergeability:
 		return e.mergeability(ctx, tx, fact)
 	case intake.PullRequestReview:
-		return e.review(ctx, tx, fact)
+		return intake.Result{}, e.recordGitHubReview(ctx, tx, fact)
 	case intake.PullRequestMerged:
 		return e.merged(ctx, tx, fact)
 	case intake.PullRequestLinkReadDone:
@@ -262,8 +262,6 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		return e.taskStopped(ctx, tx, fact)
 	case intake.TaskJoined:
 		return e.taskJoined(ctx, tx, fact)
-	case intake.PlanGiven:
-		return e.planGiven(ctx, tx, fact)
 	case intake.LingerExpired:
 		return e.lingerExpired(ctx, tx, fact)
 	case intake.DaemonBooted:

@@ -15,6 +15,7 @@ go_library(
         "reports.go",
         "task_checks.go",
         "task_custody.go",
+        "task_dependent_notices.go",
         "task_plan.go",
         "task_rounds.go",
         "task_snapshot.go",

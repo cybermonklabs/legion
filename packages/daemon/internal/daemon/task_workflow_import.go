@@ -46,6 +46,9 @@ func (w *workflowRuntime) prepareTaskWorkflow(ctx context.Context, issue string)
 		if input.Plan != nil {
 			input.Plan.ProductionCheckRole = new(w.productionCheckRole())
 		}
+		if err := w.outbox.keepTaskImportAncestry(ctx, issue, stage, source, &input); err != nil {
+			return err
+		}
 		body, err := json.Marshal(input)
 		if err != nil {
 			return err
@@ -556,7 +559,7 @@ func (s legacyTaskWorkflow) processes(issue string, input dispatch.TaskWorkflowI
 				processes = append(processes, store.ImportedTaskProcess{
 					TaskLaunch: claim.TaskLaunch{Issue: issue, Task: importedTaskKey(input.Plan.Tasks[i].WorkflowTask), Attempt: attempt.ID, Launch: launch.Number},
 					TaskLaunchProof: claim.TaskLaunchProof{TeamRun: attempt.TeamRun, BindingID: launch.BindingID},
-					Claim: worker.Token, Session: worker.Session, Generation: worker.Generation, Placement: launch.Placement, DeliveryID: deliveryID,
+					Claim: worker.Token, Session: worker.Session, Generation: worker.Generation, DeliveryID: deliveryID,
 				})
 			}
 		}

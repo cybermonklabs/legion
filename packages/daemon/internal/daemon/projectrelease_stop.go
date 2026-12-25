@@ -15,6 +15,8 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/engine"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -23,10 +25,130 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-func (r *projectReleaser) stopClaims(ctx context.Context, run *releaseRun, tokens []claim.Token, reason string) map[claim.Token]string {
-	refused := r.suspend(ctx, tokens, supervise.RequestSuspend{By: supervise.SuspendedByProjectRelease, Deadline: r.wallBound(run.bound), Reason: reason},
-		newRefusals())
-	return r.awaitSettled(ctx, tokens, false, r.stopDeadline(run), refused)
+type closedProjectTasks struct {
+	issue  string
+	team   string
+	client dispatch.TaskWorkflowClient
+	tasks  []dispatch.TaskRelease
+}
+
+type heldTaskRelease struct {
+	pod     *releasePod
+	custody closedProjectTasks
+}
+
+func (r *projectReleaser) inTaskIssueOrder(ctx context.Context, issue string, act func(context.Context) error) error {
+	if issue == "" || r.taskWorkflow == nil || r.taskWorkflow.taskIssues == nil {
+		return act(ctx)
+	}
+	_, err := r.taskWorkflow.taskIssues.engine.Submit(ctx, engine.Task{
+		Name: "release the issue's tasks", Keys: []engine.Key{engine.Issue(issue)}, Root: engine.NoTree(), Open: act,
+	})
+	return err
+}
+
+func (r *projectReleaser) closeIssueTasks(ctx context.Context, issue string) (closedProjectTasks, error) {
+	closed := closedProjectTasks{issue: issue}
+	w := r.taskWorkflow
+	if issue == "" || w == nil {
+		return closed, nil
+	}
+	team, err := w.bootStore.TaskTeamRun(ctx, issue)
+	if err != nil {
+		return closed, fmt.Errorf("read local task custody for %s: %w", issue, err)
+	}
+	if team == "" {
+		return closed, nil
+	}
+	client, ok := w.dispatch.(dispatch.TaskWorkflowClient)
+	if !ok {
+		return closed, fmt.Errorf("the daemon cannot read Dispatch task custody for %s", issue)
+	}
+	snapshot, err := client.WorkflowSnapshot(ctx, issue)
+	if err != nil {
+		return closed, fmt.Errorf("read Dispatch task custody for %s: %w", issue, err)
+	}
+	if snapshot.Issue != issue {
+		return closed, fmt.Errorf("Dispatch returned task custody for %s instead of %s", snapshot.Issue, issue)
+	}
+	closed.team, closed.client = team, client
+	for _, slot := range snapshot.Tasks {
+		if slot.TeamRun != team || slot.Attempt == "" {
+			continue
+		}
+		receipt, err := client.CloseTaskRelease(ctx, issue, slot.Key, dispatch.TaskReleaseClose{TeamRun: team, Attempt: slot.Attempt})
+		if err != nil {
+			return closed, fmt.Errorf("close Dispatch task %s of %s: %w", slot.Key, issue, err)
+		}
+		if receipt.ClosedAt == nil {
+			return closed, fmt.Errorf("Dispatch did not confirm closing task %s of %s", slot.Key, issue)
+		}
+		closed.tasks = append(closed.tasks, receipt)
+	}
+	return closed, nil
+}
+
+func (r *projectReleaser) openIssueTasks(ctx context.Context, closed closedProjectTasks) error {
+	for _, receipt := range closed.tasks {
+		w := r.taskWorkflow
+		local, err := w.bootStore.TaskLaunches(ctx, closed.issue, receipt.Task)
+		if err != nil {
+			return fmt.Errorf("read the launch records of task %s of %s: %w", receipt.Task, closed.issue, err)
+		}
+		for _, launch := range local {
+			if err := w.endReleasedTaskLaunch(ctx, launch); err != nil {
+				return fmt.Errorf("record the end of task %s of %s, attempt %s launch %d: %w", receipt.Task, closed.issue, launch.Attempt, launch.Launch, err)
+			}
+		}
+		proof := make([]dispatch.TaskLaunchEnd, 0, len(receipt.Launches))
+		for _, end := range receipt.Launches {
+			if !slices.ContainsFunc(local, func(l store.SavedTaskLaunch) bool { return l.Attempt == end.Attempt && l.Launch == end.Number }) {
+				return fmt.Errorf("task %s of %s has no local end proof for attempt %s launch %d", receipt.Task, closed.issue, end.Attempt, end.Number)
+			}
+			proof = append(proof, end)
+		}
+		_, err = closed.client.OpenTaskRelease(ctx, closed.issue, receipt.Task, dispatch.TaskReleaseOpen{
+			TeamRun: closed.team, ReleaseID: receipt.ReleaseID, Ended: proof,
+		})
+		if err != nil {
+			return fmt.Errorf("open Dispatch task %s of %s: %w", receipt.Task, closed.issue, err)
+		}
+	}
+	return nil
+}
+
+func (r *projectReleaser) stopClaims(ctx context.Context, run *releaseRun, issue string, tokens []claim.Token, reason string) (map[claim.Token]string, error) {
+	var pending map[claim.Token]string
+	err := r.inTaskIssueOrder(ctx, issue, func(ctx context.Context) error {
+		closed, err := r.closeIssueTasks(ctx, issue)
+		if err != nil {
+			return err
+		}
+		refused := r.suspend(ctx, tokens, supervise.RequestSuspend{By: supervise.SuspendedByProjectRelease, Deadline: r.wallBound(run.bound), Reason: reason},
+			newRefusals())
+		pending = r.awaitSettled(ctx, tokens, false, r.stopDeadline(run), refused)
+		if len(pending) != 0 {
+			return nil
+		}
+		return r.openIssueTasks(ctx, closed)
+	})
+	return pending, err
+}
+
+func (r *projectReleaser) settleHeldTaskReleases(ctx context.Context, run *releaseRun, pending map[claim.Token]string) {
+	for _, held := range run.heldTasks {
+		if slices.ContainsFunc(held.pod.stop, func(c store.ProjectReleaseClaim) bool { return pending[c.Token] != "" }) {
+			continue
+		}
+		if err := r.inTaskIssueOrder(ctx, held.custody.issue, func(ctx context.Context) error {
+			return r.openIssueTasks(ctx, held.custody)
+		}); err != nil {
+			run.mu.Lock()
+			why := run.result.Sandboxes[held.pod.line].Reason
+			run.mu.Unlock()
+			r.recordLeftPod(ctx, run, held.pod, why+reasonSeparator+r.keepWhole(err.Error(), "release", run.id, "sandbox", held.pod.sandbox.Name))
+		}
+	}
 }
 
 func (r *projectReleaser) settlementClock() clock.Clock {
@@ -321,15 +443,15 @@ func (r *outbox) bootLeaves(ctx context.Context, stop []store.ProjectReleaseClai
 	return leaves, nil
 }
 
-func podlessStops(stop []store.ProjectReleaseClaim, pods []*releasePod) []claim.Token {
+func podlessStops(stop []store.ProjectReleaseClaim, pods []*releasePod) map[string][]claim.Token {
 	withPod := map[string]bool{}
 	for _, pod := range pods {
 		withPod[pod.sandbox.Issue] = true
 	}
-	var podless []claim.Token
+	podless := map[string][]claim.Token{}
 	for _, c := range stop {
 		if c.Issue != "" && !withPod[c.Issue] {
-			podless = append(podless, c.Token)
+			podless[c.Issue] = append(podless[c.Issue], c.Token)
 		}
 	}
 	return podless

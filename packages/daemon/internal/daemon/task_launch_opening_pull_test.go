@@ -102,7 +102,7 @@ func TestDefaultCheckLaunchWaitsForTheOpeningPullRequestHead(t *testing.T) {
 		t.Fatalf("the opening pull request has no recorded head, but the runtime started %d processes", len(calls))
 	}
 	launch, found, err := st.LatestTaskLaunch(ctx, custodyTestIssue, "review", custodyTestAttempt)
-	if err != nil || found && (launch.Placement != nil || launch.ProcessGeneration != 0) {
+	if err != nil || client.confirmations != 0 || found && launch.ProcessGeneration != 0 {
 		t.Fatalf("launch after reading an unread head = %+v, %t, %v, want no confirmed launch or process", launch, found, err)
 	}
 	snapshot.PullRequests[0].Head = "afc27ea4919b09d87d4eded8c9fd40ff2636f666"

@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/engine"
 	"github.com/sjawhar/legion/daemon/internal/experiment"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -92,7 +93,7 @@ func (q *taskIssueQueue) offer(ctx context.Context, hint intake.IssueHint, compl
 			}
 			current := item.hint
 			q.mu.Unlock()
-			return q.reconcile(ctx, current)
+			return q.reconcile(pg.ForConcurrentWorker(ctx), current)
 		},
 	}
 	accepted, err := q.engine.Offer(ctx, task, func(_ engine.Done, err error) {
@@ -152,7 +153,131 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 	if snapshot.Revision < hint.Revision {
 		return fmt.Errorf("workflow of %s is at revision %d, need at least %d", hint.Issue, snapshot.Revision, hint.Revision)
 	}
+	if hint.Lifecycle {
+		if err := q.applyLifecycle(ctx, snapshot, hint); err != nil {
+			return err
+		}
+	}
 	return q.apply(ctx, snapshot, hint)
+}
+
+func (q *taskIssueQueue) applyLifecycle(ctx context.Context, snapshot dispatch.WorkflowSnapshot, hint intake.IssueHint) error {
+	change, err := intake.ReadTaskIssueLifecycle(ctx, q.work.dispatch.IssueEvent, hint)
+	if err != nil {
+		return err
+	}
+	parked := dispatch.Parked(snapshot.Status) || snapshot.Status == "triage"
+	stop := change.RemovedLabel && !snapshot.Labeled || change.Parked && parked
+	resume := change.Resumed && !parked
+	if !snapshot.Open || !stop && !resume {
+		return nil
+	}
+	targets, err := q.lifecycleIssues(ctx, hint.Issue)
+	if err != nil {
+		return err
+	}
+	event := intake.DispatchEventID(hint.Event)
+	if resume {
+		if err := q.requireStopReleases(ctx, snapshot, targets, event); err != nil {
+			return err
+		}
+	}
+	records := q.work.records
+	var changed []string
+	if err := store.Transact(ctx, q.work.pool, func(ctx context.Context, tx pgx.Tx) error {
+		fresh, err := records.MarkProcessed(ctx, tx, "dispatch", event)
+		if err != nil || !fresh {
+			return err
+		}
+		if stop {
+			changed, err = records.MarkStopped(ctx, tx, targets, hint.Issue)
+		} else {
+			changed, err = records.ResumeStopped(ctx, tx, targets, hint.Issue)
+		}
+		return err
+	}); err != nil {
+		return err
+	}
+	for _, key := range changed {
+		if key == hint.Issue {
+			continue
+		}
+		q.wakeLifecycleIssue(ctx, key)
+	}
+	return nil
+}
+
+func (q *taskIssueQueue) requireStopReleases(ctx context.Context, source dispatch.WorkflowSnapshot, targets []string, event string) error {
+	type stopCustody struct {
+		Issue   string
+		TeamRun string
+	}
+	teams, err := store.ReadOnly(ctx, q.work.pool, "read local custody affected by the stop", func(ctx context.Context, tx pgx.Tx) ([]stopCustody, error) {
+		rows, err := tx.Query(ctx, `
+			select i.key, c.team_run::text from issues i
+			join task_issue_custody c on c.issue = i.key
+			where i.key = any($1::text[]) and i.stopped_by = $2
+			  and not exists (select 1 from processed_events where source = 'dispatch' and event_id = $3)`,
+			targets, source.Issue, event)
+		if err != nil {
+			return nil, err
+		}
+		return pgx.CollectRows(rows, pgx.RowToStructByPos[stopCustody])
+	})
+	if err != nil {
+		return err
+	}
+	var releasing []string
+	for _, team := range teams {
+		current := source
+		if team.Issue != source.Issue {
+			current, err = q.client.WorkflowSnapshot(ctx, team.Issue)
+			if err != nil {
+				return err
+			}
+			if current.Issue != team.Issue || current.Project != source.Project {
+				return fmt.Errorf("received workflow %s from project %s while checking releases for %s", current.Issue, current.Project, team.Issue)
+			}
+		}
+		for _, slot := range current.Tasks {
+			if !slot.Cancelled && slot.Attempt != "" && slot.TeamRun == team.TeamRun {
+				releasing = append(releasing, team.Issue)
+				q.wakeLifecycleIssue(ctx, team.Issue)
+				break
+			}
+		}
+	}
+	if len(releasing) != 0 {
+		return fmt.Errorf("resume of %s waits for local task custody to be released in %v", source.Issue, releasing)
+	}
+	return nil
+}
+
+func (q *taskIssueQueue) wakeLifecycleIssue(ctx context.Context, issue string) {
+	read := intake.IssueHint{Issue: issue, Reload: true}
+	if !q.offer(ctx, read, q.retryAfter(ctx, read)) && ctx.Err() == nil {
+		q.deferRead(read)
+	}
+}
+
+func (q *taskIssueQueue) lifecycleIssues(ctx context.Context, source string) ([]string, error) {
+	targets := []string{source}
+	seen := map[string]bool{source: true}
+	for i := 0; i < len(targets); i++ {
+		parent := targets[i]
+		children, err := q.work.dispatch.ListChildren(ctx, parent)
+		if err != nil {
+			return nil, fmt.Errorf("read Dispatch children of %s for the stop or resume of %s: %w", parent, source, err)
+		}
+		for _, child := range children {
+			if seen[child.Key] || !claim.KeyOfProject(q.work.dispatchProject, child.Key) {
+				continue
+			}
+			seen[child.Key] = true
+			targets = append(targets, child.Key)
+		}
+	}
+	return targets, nil
 }
 
 func (q *taskIssueQueue) requestRoster() {
@@ -308,6 +433,7 @@ func (w *workflowRuntime) readAffectedTaskIssue(ctx context.Context, issue strin
 type taskIssueFacts struct {
 	admitted   bool
 	generation int64
+	stoppedBy  string
 }
 
 func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispatch.WorkflowSnapshot, plans dispatch.TaskPlanClient, defaults []taskgraph.Role) error {
@@ -318,21 +444,24 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
 	if err != nil {
 		return err
 	}
-	local, err := store.ReadOnly(ctx, w.pool, "read the issue's task admission", func(ctx context.Context, tx pgx.Tx) (taskIssueFacts, error) {
+	local, err := store.ReadOnly(ctx, w.pool, "read task admission and stop source", func(ctx context.Context, tx pgx.Tx) (taskIssueFacts, error) {
 		var local taskIssueFacts
 		err := tx.QueryRow(ctx, `
-			select exists (select 1 from slots where issue = $1),
-			       coalesce((select generation from issues where key = $1), 1)`, snapshot.Issue).Scan(&local.admitted, &local.generation)
+			select exists (select 1 from slots where issue = target.key),
+			       coalesce(issues.generation, 1), coalesce(issues.stopped_by, '')
+			from (values ($1::text)) as target(key)
+			left join issues using (key)`, snapshot.Issue).Scan(&local.admitted, &local.generation, &local.stoppedBy)
 		return local, err
 	})
 	if err != nil {
 		return err
 	}
-	if !local.admitted && (snapshot.Admission.Eligible || snapshot.Status == "todo" && snapshot.Labeled) {
+	managed := snapshot.Labeled || snapshot.Parent != nil
+	if local.stoppedBy == "" && !local.admitted && (snapshot.Admission.Eligible || snapshot.Status == "todo" && managed) {
 		w.wakeIssueReconcile(snapshot.Issue)
 	}
 	closed := snapshot.Status == "done"
-	stopped := dispatch.Parked(snapshot.Status) || !snapshot.Labeled && !closed
+	stopped := local.stoppedBy != "" || dispatch.Parked(snapshot.Status) || !managed && !closed
 	origin := snapshot.OpeningGitHubReference
 	facts := taskgraph.Issue{
 		Runnable:       snapshot.Open && !stopped && !closed && snapshot.Status != "todo" && snapshot.Status != "triage",

@@ -22,6 +22,19 @@ const (
 
 var errIncompleteReviewSnapshot = errors.New("incomplete review snapshot")
 
+type MissingReviewHead struct {
+	Head string
+	Err  error
+}
+
+func (e *MissingReviewHead) Error() string {
+	return fmt.Sprintf("the requested checkout revision %s is unavailable: %v", e.Head, e.Err)
+}
+
+func (e *MissingReviewHead) Unwrap() error { return e.Err }
+
+func (e *MissingReviewHead) CheckoutMismatchRevision() string { return e.Head }
+
 type ReviewOrigin struct {
 	URL        string
 	credential func() (remote, error)
@@ -100,14 +113,14 @@ func PreparePodReviewObjects(ctx context.Context, run Runner, dir, base, head, g
 }
 
 func (store *reviewObjectStore) prepare(ctx context.Context, base, head string, origin ReviewOrigin) error {
-	if !reviewround.IsHead(base) || !reviewround.IsHead(head) {
+	if !reviewround.IsHead(head) || base != "" && !reviewround.IsHead(base) {
 		return fmt.Errorf("review needs full base and head commit IDs, got %q and %q", base, head)
 	}
 
 	ids := [2]string{base, head}
 	tips := ids[:]
-	if base == head {
-		tips = tips[:1]
+	if base == "" || base == head {
+		tips = ids[1:]
 	}
 	var missing [2]string
 	var have string
@@ -132,8 +145,24 @@ func (store *reviewObjectStore) prepare(ctx context.Context, base, head string, 
 			return err
 		}
 		if err := store.fetchAbsentCommits(ctx, origin, missing[:n], tip, 1); err != nil {
+			if slices.Contains(missing[:n], head) && (origin.IsZero() ||
+				strings.Contains(err.Error(), "not our ref "+head) || strings.Contains(err.Error(), "couldn't find remote ref "+head)) {
+				return &MissingReviewHead{Head: head, Err: err}
+			}
 			return fmt.Errorf("prepare review from %s to %s: %w", base, head, err)
 		}
+	}
+	if base == "" {
+		args := []string{"cat-file", "-e", head + "^{commit}"}
+		result, err := store.gitRun(ctx, store.objects, "", args...)
+		if err != nil || result.ExitCode == 0 {
+			return err
+		}
+		_, err = checkedResult(args, result, nil)
+		if result.ExitCode == 1 || strings.Contains(result.Stderr, "Not a valid object name "+head) {
+			return &MissingReviewHead{Head: head, Err: err}
+		}
+		return err
 	}
 
 	var repaired map[string]bool

@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"crypto/subtle"
 	"errors"
 	"math"
 	"net/http"
@@ -31,7 +32,8 @@ type runReportReturnInput struct {
 }
 
 type runLaunchRetirementQuery struct {
-	Cancel bool `query:"cancel"`
+	Cancel bool   `query:"cancel"`
+	Result string `query:"result" enum:"checkout_mismatch"`
 }
 
 type runReportRecovery struct {
@@ -92,15 +94,20 @@ func (s *server) runReportWriter(r *http.Request) (issueWriter, error) {
 
 type runReportWrite struct {
 	runReportTarget
-	request *http.Request
-	tx      pgx.Tx
-	writer  issueWriter
-	project string
-	open    bool
-	events  []model.Event
+	request     *http.Request
+	tx          pgx.Tx
+	writer      issueWriter
+	project     string
+	open        bool
+	events      []model.Event
+	defaultHead taskLaunchHead
 }
 
 func (s *server) mutateRunReport(w http.ResponseWriter, r *http.Request, daemonOnly bool, run func(*runReportWrite) (any, error)) {
+	s.mutateRunReportPrepared(w, r, daemonOnly, nil, run)
+}
+
+func (s *server) mutateRunReportPrepared(w http.ResponseWriter, r *http.Request, daemonOnly bool, prepare func(*runReportWrite) error, run func(*runReportWrite) (any, error)) {
 	writer, err := s.runReportWriter(r)
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
@@ -116,13 +123,20 @@ func (s *server) mutateRunReport(w http.ResponseWriter, r *http.Request, daemonO
 		writeError(w, r, apicode.IssueNotFound, "issue not found")
 		return
 	}
+	write := runReportWrite{runReportTarget: target, request: r, writer: writer}
+	if prepare != nil {
+		if err := prepare(&write); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
 	tx, err := s.begin(ctx)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(ctx)
-	write := runReportWrite{runReportTarget: target, request: r, tx: tx, writer: writer}
+	write.tx = tx
 	err = store.LockOwnerAndRead(ctx, tx, store.IssueOwner(target.issue),
 		`select project_key, closed_at is null from issues where key = $1`, []any{target.issue}, &write.project, &write.open)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -179,7 +193,7 @@ func (write *runReportWrite) currentRun(startOrdinal int64) (workflowstore.Repor
 }
 
 func (s *server) putRunLaunch(w http.ResponseWriter, r *http.Request) {
-	s.mutateRunReport(w, r, true, bindReportLaunch)
+	s.mutateRunReportPrepared(w, r, true, s.prepareTaskLaunchHead, bindReportLaunch)
 }
 
 func bindReportLaunch(write *runReportWrite) (any, error) {
@@ -266,7 +280,23 @@ func retireReportLaunch(write *runReportWrite) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !v2Query[runLaunchRetirementQuery](write.request).Cancel && !launch.Retired {
+	query := v2Query[runLaunchRetirementQuery](write.request)
+	if query.Result != "" {
+		if query.Cancel {
+			return nil, errorf(apicode.RunReportInput, "a checkout mismatch cannot cancel a launch")
+		}
+		binding := write.request.Header.Get("X-Dispatch-Task-Binding")
+		if launch.Placement == nil || subtle.ConstantTimeCompare([]byte(binding), []byte(launch.BindingID)) != 1 {
+			return nil, errReportStale
+		}
+	}
+	if launch.Retired {
+		if query.Result != "" && query.Result != launch.EndResult {
+			return nil, errReportStale
+		}
+		return report.Retirement{Result: launch.EndResult}, nil
+	}
+	if !query.Cancel {
 		receipt, err := workflowstore.StandingRunReport(ctx, write.tx, write.issue, write.run)
 		if err == nil && receipt.Launch == uint64(number) {
 			return report.Retirement{Receipt: &receipt}, nil
@@ -275,12 +305,13 @@ func retireReportLaunch(write *runReportWrite) (any, error) {
 			return nil, err
 		}
 	}
-	if !launch.Retired {
-		if err := workflowstore.RetireRunLaunch(ctx, write.tx, write.issue, write.run, number); err != nil {
-			return nil, err
-		}
+	if query.Result != "" && (launch.Session != "" || !commitid.Valid(launch.Placement.Revision)) {
+		return nil, errReportStale
 	}
-	return report.Retirement{}, nil
+	if err := workflowstore.RetireRunLaunch(ctx, write.tx, write.issue, write.run, number, query.Result); err != nil {
+		return nil, err
+	}
+	return report.Retirement{Result: query.Result}, nil
 }
 
 func reportSubmitter(r *http.Request, writer issueWriter, project string, input report.Submission, session string) (model.Actor, error) {
@@ -396,7 +427,7 @@ func (s *server) acceptRunReport(write *runReportWrite) (any, error) {
 			return nil, err
 		}
 		if taskReport.historical {
-			return write.historicalTaskReport(launch, input, taskReport, afterReceipt)
+			return s.historicalTaskReport(write, launch, input, taskReport, afterReceipt)
 		}
 		role = taskReport.attempt.Definition.Role
 	}
@@ -420,7 +451,9 @@ func (s *server) acceptRunReport(write *runReportWrite) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	var noticeBasis workflowstore.TaskNoticeBasis
 	if taskReport != nil {
+		noticeBasis = taskReport.workflow.TaskNoticeBasis()
 		if err := taskReport.workflow.RecordTaskDecision(ctx, write.tx, taskReport.attempt, receipt, taskReport.decision, taskReport.serial, taskReport.failed); err != nil {
 			return nil, err
 		}
@@ -441,6 +474,13 @@ func (s *server) acceptRunReport(write *runReportWrite) (any, error) {
 		return nil
 	}); err != nil {
 		return nil, err
+	}
+	if taskReport != nil {
+		notices, err := appendTaskDependentNotices(ctx, write.tx, s.deps.Events, write.issue, noticeBasis)
+		if err != nil {
+			return nil, err
+		}
+		events = append(events, notices...)
 	}
 	write.events = events
 	return receipt, nil

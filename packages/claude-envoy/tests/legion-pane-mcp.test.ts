@@ -141,6 +141,7 @@ async function legionPaneFixture(claimOverrides: Record<string, unknown> = {}) {
         CLAUDE_CODE_SESSION_ID: SESSION,
         CLAUDE_CONFIG_DIR: configDir,
         CLAUDE_PLUGIN_DATA: join(root, "plugin-data"),
+        DISPATCH_STATE_DIR: join(root, "dispatch-state"),
         LEGION_BOOT_TOKEN_FILE: tokenFile,
         LEGION_DAEMON_URL: daemon.url.origin,
         LEGION_CLAUDE_INBOX: inboxPath,
@@ -334,6 +335,8 @@ test("a Legion pane's server registers on its transcript, claims its role, serve
 })
 
 test("a restarted Claude Legion pane replays a bound report whose Dispatch reply was lost", async () => {
+  const guardMs = 45_000
+  useRowGuard(guardMs)
   const run = "00000000-0000-4000-8000-000000000101"
   const binding = "00000000-0000-4000-8000-000000000102"
   const afterReceipt = "00000000-0000-4000-8000-000000000103"
@@ -423,7 +426,7 @@ test("a restarted Claude Legion pane replays a bound report whose Dispatch reply
           },
         },
         undefined,
-        { timeout: untilTheGuard() },
+        { timeout: untilTheGuard(guardMs) },
       ),
     ).rejects.toThrow("Dispatch did not confirm the task report.")
     expect(JSON.parse(committedBody ?? "null")).toEqual({

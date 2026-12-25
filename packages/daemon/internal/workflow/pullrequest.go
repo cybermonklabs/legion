@@ -579,60 +579,36 @@ func (e *Engine) writeDraft(ctx context.Context, tx pgx.Tx, repo string, number 
 }
 
 func (e *Engine) reaskRound(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, prior record.PullRequest, by string) error {
-	if !s.reviewRoundOpen() {
-		if by == byPush || by == byReopen {
-			_, err := e.applyDirectReview(ctx, tx, s, pr)
-			return err
-		}
+	if !s.reviewRoundOpen() || s.walk.Wait == record.StepWaitVerifying {
 		return nil
 	}
 	batch, _ := ctx.Value(heldRoundsKey{}).(*heldBatch)
 	pending := batch != nil && slices.ContainsFunc(batch.rounds, func(pending heldRound) bool {
 		return pending.scope.issue.Key == s.issue.Key && pending.scope.walk.Task == s.walk.Task
 	})
-	var reviewer record.PhaseRow
-	var pulls roundPulls
-	var before round
-	if !pending {
-		var err error
-		if reviewer, err = e.phaseRowOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer); err != nil {
-			return err
-		}
-		if pulls, err = e.roundPullsAt(ctx, tx, s, pr); err != nil {
-			return err
-		}
-		found := e.withPull(pulls, prior)
-		if batch != nil {
-			for _, held := range batch.priors {
-				found = e.withPull(found, held)
-			}
-		}
-		before = e.reviewRound(s.roundAt(), reviewer, found)
-	}
-	applied := false
-	if by == byPush || by == byReopen {
-		var err error
-		if applied, err = e.applyDirectReview(ctx, tx, s, pr); err != nil {
-			return err
-		}
-	}
-	switch {
-	case pending:
+	if pending {
 		return nil
-	case batch != nil:
+	}
+	reviewer, err := e.phaseRowOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer)
+	if err != nil {
+		return err
+	}
+	pulls, err := e.roundPullsAt(ctx, tx, s, pr)
+	if err != nil {
+		return err
+	}
+	found := e.withPull(pulls, prior)
+	if batch != nil {
+		for _, held := range batch.priors {
+			found = e.withPull(found, held)
+		}
+	}
+	before := e.reviewRound(s.roundAt(), reviewer, found)
+	if batch != nil {
 		batch.rounds = append(batch.rounds, heldRound{scope: s, before: before, by: by})
 		return nil
-	case applied:
-		var err error
-		if reviewer, err = e.phaseRowOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer); err != nil {
-			return err
-		}
-		if pulls, err = e.roundPullsAt(ctx, tx, s, pr); err != nil {
-			return err
-		}
 	}
-	_, err := e.settleRound(ctx, tx, s, reviewer, pulls, before, by)
-	return err
+	return e.tellStuckRound(ctx, tx, s, reviewer, e.reviewRound(s.roundAt(), reviewer, pulls), before, by)
 }
 
 func (e *Engine) holdPrior(ctx context.Context, prior record.PullRequest) {
@@ -676,7 +652,7 @@ func (e *Engine) settleRoundsAfter(ctx context.Context, tx pgx.Tx, apply func(co
 		if err != nil {
 			return err
 		}
-		if !s.reviewRoundOpen() {
+		if !s.reviewRoundOpen() || s.walk.Wait == record.StepWaitVerifying {
 			continue
 		}
 		reviewer, err := e.phaseRowOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer)
@@ -691,7 +667,7 @@ func (e *Engine) settleRoundsAfter(ctx context.Context, tx pgx.Tx, apply func(co
 		if err != nil {
 			return err
 		}
-		if _, err := e.settleRound(ctx, tx, s, reviewer, pulls, pending.before, pending.by); err != nil {
+		if err := e.tellStuckRound(ctx, tx, s, reviewer, e.reviewRound(s.roundAt(), reviewer, pulls), pending.before, pending.by); err != nil {
 			return err
 		}
 	}

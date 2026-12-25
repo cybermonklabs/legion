@@ -97,7 +97,79 @@ func validateTaskPlan(tasks []PlanTask) error {
 			return err
 		}
 	}
+	return validateTaskMergeWaits(tasks, byID)
+}
+
+type taskWait struct {
+	id        string
+	delivered bool
+}
+
+func (w *TaskWorkflow) needsTaskDelivery(task, input PlanTask) bool {
+	return !task.Checking() && !task.Joins() && w.SeparatelyMerges(input)
+}
+
+func validateTaskMergeWaits(tasks []PlanTask, byID map[string]PlanTask) error {
+	workflow := TaskWorkflow{Plan: &Plan{Tasks: tasks}}
+	graph := make(map[taskWait][]taskWait, len(tasks))
+	for _, task := range tasks {
+		ready := taskWait{id: task.ID}
+		for _, id := range taskNeeds(task) {
+			graph[ready] = append(graph[ready], taskWait{id: id, delivered: workflow.needsTaskDelivery(task, byID[id])})
+		}
+		for _, id := range task.Attests {
+			graph[ready] = append(graph[ready], taskWait{id: id})
+		}
+		if workflow.SeparatelyMerges(task) {
+			delivered := taskWait{id: task.ID, delivered: true}
+			_, checks := mergePlanTasks(workflow.Plan, task)
+			graph[delivered] = append(graph[delivered], ready)
+			for _, check := range checks {
+				graph[delivered] = append(graph[delivered], taskWait{id: check.ID})
+			}
+		}
+	}
+	visited := make(map[taskWait]bool, len(graph))
+	active := make(map[taskWait]int, len(graph))
+	var path []taskWait
+	var visit func(taskWait) error
+	visit = func(wait taskWait) error {
+		if start, cycling := active[wait]; cycling {
+			names := make([]string, 0, len(path)-start+1)
+			for _, step := range path[start:] {
+				names = append(names, taskWaitName(step))
+			}
+			names = append(names, taskWaitName(wait))
+			return refusal(ErrPlanInput, "cycle of task dependencies through merge delivery: %s", strings.Join(names, " needs "))
+		}
+		if visited[wait] {
+			return nil
+		}
+		active[wait] = len(path)
+		path = append(path, wait)
+		for _, dependency := range graph[wait] {
+			if err := visit(dependency); err != nil {
+				return err
+			}
+		}
+		path = path[:len(path)-1]
+		delete(active, wait)
+		visited[wait] = true
+		return nil
+	}
+	for _, task := range tasks {
+		if err := visit(taskWait{id: task.ID}); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+func taskWaitName(wait taskWait) string {
+	if wait.delivered {
+		return wait.id + " (delivered)"
+	}
+	return wait.id + " (ready)"
 }
 
 func SyncTaskPlan(ctx context.Context, tx pgx.Tx, issue string, previous, selected *Plan) error {

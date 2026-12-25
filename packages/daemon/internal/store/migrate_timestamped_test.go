@@ -300,3 +300,71 @@ func TestBootRetiresOnlyItsProjectsQueuedMergeForwardWork(t *testing.T) {
 		t.Errorf("CIVIC's queue after its own boot = %q, want %q", got, want)
 	}
 }
+
+func TestIssueStopSourceMigrationKeepsTheDonorColumn(t *testing.T) {
+	t.Parallel()
+	const version = 20261225041905
+	const issue = "LEGION-903"
+	ctx := t.Context()
+	st := emptyStore(t)
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseline := slices.DeleteFunc(slices.Clone(all), func(m migrations.Migration) bool { return m.Version == version })
+	if _, err := st.migrate(ctx, baseline); err != nil {
+		t.Fatalf("migrate the database without the donor migration: %v", err)
+	}
+	if _, err := st.Pool().Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+		values ($1, 'LEGION-901', 'LEGION', 'Grandchild with retained work', 'done', 1, 'backlog', 'A', 4)`, issue); err != nil {
+		t.Fatal(err)
+	}
+	if applied, err := st.Migrate(ctx); err != nil || applied != 1 {
+		t.Fatalf("upgrade without the donor column: applied %d migrations, want the exact donor migration once: %v", applied, err)
+	}
+	assertSource := func(want string) {
+		t.Helper()
+		var got string
+		err := st.Pool().QueryRow(ctx, `select stopped_by from issues where key = $1`, issue).Scan(&got)
+		if err != nil || got != want {
+			t.Fatalf("stored stop source = %q, want %q: %v", got, want, err)
+		}
+	}
+	assertSource("")
+	if _, err := st.Pool().Exec(ctx, `update issues set stopped_by = 'LEGION-902' where key = $1`, issue); err != nil {
+		t.Fatal(err)
+	}
+	if applied, err := st.Migrate(ctx); err != nil || applied != 0 {
+		t.Fatalf("upgrade with the donor migration already recorded: applied %d migrations, want zero: %v", applied, err)
+	}
+	assertSource("LEGION-902")
+}
+
+func TestTaskImportStagesTheExistingAncestorStopSource(t *testing.T) {
+	t.Parallel()
+	const importStage = taskPreparationRemovedVersion - 1
+	const donor = 20261225041905
+	ctx := t.Context()
+	st := emptyStore(t)
+	migrateThrough(t, st, importStage-1)
+	applyVersion(t, st, donor)
+	if _, err := st.Pool().Exec(ctx, `insert into issues
+		(key, tree, parent, project, title, phase, generation, status, rank, last_dispatch_seq, stopped_by)
+		values ('LEGION-901', 'LEGION-901', null, 'LEGION', 'Root', 'admitted', 1, 'in_progress', 'A', 1, ''),
+		       ('LEGION-902', 'LEGION-901', 'LEGION-901', 'LEGION', 'Non-root stopper', 'done', 1, 'backlog', 'B', 3, ''),
+		       ('LEGION-903', 'LEGION-901', 'LEGION-902', 'LEGION', 'Stopped descendant', 'testing', 1, 'in_progress', 'C', 4, 'LEGION-902')`); err != nil {
+		t.Fatal(err)
+	}
+	if got := migrateThrough(t, st, importStage); got != 1 {
+		t.Fatalf("upgrade applied %d migrations, want only task import staging", got)
+	}
+	if _, err := st.Migrate(ctx); err != nil {
+		t.Fatalf("finish migrating the staged database: %v", err)
+	}
+	var current, staged string
+	err := st.Pool().QueryRow(ctx, `select i.stopped_by, coalesce(w.legacy->'issue'->>'stopped_by', '')
+		from issues i join task_workflow_imports w on w.issue = i.key where i.key = 'LEGION-903'`).Scan(&current, &staged)
+	if err != nil || current != "LEGION-902" || staged != "LEGION-902" {
+		t.Fatalf("stop source through import staging: current %q, rollback evidence %q, want LEGION-902 for both: %v", current, staged, err)
+	}
+}

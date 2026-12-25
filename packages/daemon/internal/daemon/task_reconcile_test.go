@@ -16,10 +16,13 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 func TestTaskIssueQueueOrdersAWhileTheSameReceiverRunsB(t *testing.T) {
@@ -267,7 +270,7 @@ func TestTaskIssueQueueRetriesAStaleSnapshotWithoutReadingHistory(t *testing.T) 
 			}
 			writeCutoverSnapshot(t, w, r.cfg.Project, issue, revision)
 			return true
-		case strings.HasSuffix(req.URL.Path, "/events"):
+		case strings.HasSuffix(req.URL.Path, "/events") || req.URL.Path == "/api/v1/events/log":
 			historyReads.Add(1)
 			http.Error(w, "event history unavailable", http.StatusServiceUnavailable)
 			return true
@@ -288,7 +291,9 @@ func TestTaskIssueQueueRetriesAStaleSnapshotWithoutReadingHistory(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	consumers := startTaskQueueReceiver(t, ctx, r, client, queue.offer)
+	consumers := startTaskQueueReceiver(t, ctx, r, client, queue.offer, func(spec *intake.ConsumerSpec) {
+		spec.NakDelay = time.Millisecond
+	})
 	defer consumers.Close()
 	through := r.publish(event)
 	testwait.ReceiveWithin(t, taskCutoverObservation, "the stale read of issue revision 8", "the published revision requires 9", staleRead)
@@ -380,7 +385,7 @@ func TestTaskIssueQueueRecoversAStreamGapFromTheCurrentRoster(t *testing.T) {
 		case cutoverSnapshot(req, issue):
 			writeCutoverSnapshot(t, w, r.cfg.Project, issue, 7)
 			return true
-		case strings.HasSuffix(req.URL.Path, "/events"):
+		case strings.HasSuffix(req.URL.Path, "/events") || req.URL.Path == "/api/v1/events/log":
 			historyReads.Add(1)
 			http.Error(w, "event history unavailable", http.StatusServiceUnavailable)
 			return true
@@ -431,6 +436,7 @@ func TestTaskIssueQueueRecoversAStreamGapFromTheCurrentRoster(t *testing.T) {
 	proxy.Cut()
 	testwait.ReceiveWithin(t, taskCutoverObservation, "the issue receiver disconnected", "the next notification must not reach it", states)
 	r.board.show(issue, "in_progress")
+	r.board.listing()
 	visible.Store(true)
 	seq := r.publish(missing)
 	stream, err := r.js.Stream(ctx, "ENVOY_NOTIFICATIONS")
@@ -448,6 +454,67 @@ func TestTaskIssueQueueRecoversAStreamGapFromTheCurrentRoster(t *testing.T) {
 	if reads := historyReads.Load(); reads != 0 {
 		t.Fatalf("recovering the current issue read event history %d times", reads)
 	}
+}
+
+func TestTaskReceiverDetectsADeletedStreamSequenceWhileConnected(t *testing.T) {
+	t.Parallel()
+	t.Run("between deliveries", func(t *testing.T) {
+		t.Parallel()
+		testConnectedTaskStreamGap(t, false)
+	})
+	t.Run("before the first delivery", func(t *testing.T) {
+		t.Parallel()
+		testConnectedTaskStreamGap(t, true)
+	})
+}
+
+func testConnectedTaskStreamGap(t *testing.T, firstMissing bool) {
+	t.Helper()
+	r := newBusRig(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	issue := r.key(1)
+	gap := make(chan struct{}, 1)
+	client := dispatch.New(r.cfg.DispatchURL, api.DaemonAPIVersion(), nil)
+	consumers, err := intake.OpenConsumers(ctx, r.js, r.st.Pool(), intake.ConsumerSpec{
+		Project: r.cfg.Project, Names: r.cfg.ConsumerNames, AckWait: time.Minute, Logger: quietLogger(),
+		ReadDispatchEvent: client.IssueEvent, ReadDispatchProjectEvent: client.ProjectEvent,
+		HandoffIssue: func(_ context.Context, _ intake.IssueHint, applied func(error)) bool {
+			applied(nil)
+			return true
+		},
+		DispatchGap: func() {
+			select {
+			case gap <- struct{}{}:
+			default:
+			}
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer consumers.Close()
+	first := r.publish(r.issueUpdated(issue, "in_progress", 1))
+	missing := r.publish(r.issueUpdated(issue, "in_progress", 2))
+	last := r.publish(r.issueUpdated(issue, "in_progress", 3))
+	if missing != first+1 || last != missing+1 {
+		t.Fatalf("fixture messages have stream sequences %d, %d, %d, want consecutive sequences", first, missing, last)
+	}
+	if firstMissing {
+		missing = first
+	}
+	stream, err := r.js.Stream(ctx, "ENVOY_NOTIFICATIONS")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stream.DeleteMsg(ctx, missing); err != nil {
+		t.Fatal(err)
+	}
+	if err := consumers.StartDispatch(ctx); err != nil {
+		t.Fatal(err)
+	}
+	r.handled(last)
+	testwait.ReceiveWithin(t, taskCutoverObservation, "recovery of the missing JetStream sequence", "the broker delivered consecutive consumer sequences on the same connection", gap)
 }
 
 func TestTaskIssueQueueAcceptsOnlyTheCanonicalDependencySubject(t *testing.T) {
@@ -520,4 +587,214 @@ func startTaskQueueReceiver(t *testing.T, ctx context.Context, r *busRig, client
 		t.Fatal(err)
 	}
 	return consumers
+}
+
+func TestTaskCustodyResumesOnlyForItsStoredStopSource(t *testing.T) {
+	t.Parallel()
+	const project, task = "LEGION", "check"
+	ctx := t.Context()
+	board := startScratchDispatchOn(t, scratchDispatchOptions{})
+	dispatchCallAs(t, board.base, http.MethodPost, "/api/v1/projects",
+		map[string]string{"key": project, "name": "Stop-source proof"}, nil, asPerson)
+	create := func(title, parent string) string {
+		t.Helper()
+		body := map[string]any{"project": project, "title": title, "labels": []string{"legion"}}
+		if parent != "" {
+			body["parent"] = parent
+		}
+		var issue scratchIssue
+		dispatchCallAs(t, board.base, http.MethodPost, "/api/v1/issues", body, &issue, asPerson)
+		dispatchCallAs(t, board.base, http.MethodPatch, "/api/v1/issues/"+issue.Key,
+			map[string]string{"status": "in_progress"}, nil, asPerson)
+		return issue.Key
+	}
+	root := create("Root", "")
+	ancestor := create("Non-root stop source", root)
+	nested := create("Stopped by non-root ancestor", ancestor)
+	sibling := create("Stopped by root", root)
+
+	cfg := config.Config{Project: project, DispatchURL: board.base, DispatchTokenBroker: true}
+	identity := sharedScratchBroker().withDaemonIdentity(nil)
+	transport, err := settledDispatch(ctx, cfg, func(key string) string {
+		value, _ := envValue(identity, key)
+		return value
+	}, quietLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := daemonDispatchClient(cfg, transport, "", quietLogger())
+	st := openOutboxStore(t, isolatedOutboxPool(t))
+	pool := st.Pool()
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, sql, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i, child := range []struct{ issue, parent string }{{nested, ancestor}, {sibling, root}} {
+		issue := child.issue
+		exec(`insert into issues (key, tree, parent, project, title, phase, generation, status, rank, last_dispatch_seq)
+			values ($1, $2, $3, 'LEGION', 'Retained work', 'testing', 1, 'in_progress', 'A', 1)`,
+			issue, root, child.parent)
+		exec(`insert into slots (issue, index, admitted_at) values ($1, $2, now())`, issue, i)
+		plan, err := client.PutTaskPlan(ctx, issue, workflow.PlanID(issue, 1), dispatch.TaskPlanWrite{
+			Generation: 1, Source: "default", Group: "owner", Tasks: []dispatch.WorkflowTask{
+				{ID: task, Role: "tester", Type: "testing", Agent: "tester", Needs: []string{}, Merges: new(false)},
+			},
+		})
+		if err != nil || len(plan.Tasks) != 1 {
+			t.Fatalf("select the checking task for %s: %+v, %v", issue, plan, err)
+		}
+	}
+	w := &workflowRuntime{pool: pool, bootStore: st, dispatch: client, dispatchProject: project, projectID: "legion",
+		log: quietLogger(), now: time.Now, records: record.NewStore()}
+	queue, err := newTaskIssueQueue(w, client, func(context.Context, dispatch.WorkflowSnapshot, intake.IssueHint) error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.taskIssues = queue
+	read := func(issue string) (dispatch.WorkflowSnapshot, dispatch.WorkflowTaskSlot) {
+		t.Helper()
+		snapshot, err := client.WorkflowSnapshot(ctx, issue)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !snapshot.Open || !snapshot.Labeled || snapshot.Status != "in_progress" {
+			t.Fatalf("fixture issue %s must stay open, labeled, and active while its ancestor changes: %+v", issue, snapshot)
+		}
+		for _, slot := range snapshot.Tasks {
+			if slot.ID == task {
+				return snapshot, slot
+			}
+		}
+		t.Fatalf("%s has no slot for %s: %+v", issue, task, snapshot.Tasks)
+		return snapshot, dispatch.WorkflowTaskSlot{}
+	}
+	reconcile := func(issue string) {
+		t.Helper()
+		snapshot, _ := read(issue)
+		if err := w.applyTaskSnapshot(ctx, snapshot, client, nil); err != nil {
+			t.Fatalf("reconcile %s: %v", issue, err)
+		}
+	}
+	custody := func(issue string) (attempt, team string) {
+		t.Helper()
+		snapshot, slot := read(issue)
+		var current dispatch.WorkflowAttempt
+		for _, a := range snapshot.Attempts {
+			if a.TaskKey == slot.Key && a.Current {
+				if current.ID != "" {
+					t.Fatalf("%s has two current attempts for %s", issue, slot.Key)
+				}
+				current = a
+			}
+		}
+		if slot.Attempt != current.ID || slot.TeamRun != current.TeamRun {
+			t.Fatalf("%s slot and current attempt disagree: slot %+v, attempt %+v", issue, slot, current)
+		}
+		return current.ID, current.TeamRun
+	}
+	reconcile(nested)
+	oldNested, nestedTeam := custody(nested)
+	reconcile(sibling)
+	oldSibling, siblingTeam := custody(sibling)
+	if oldNested == "" || nestedTeam == "" || oldSibling == "" || siblingTeam == "" {
+		t.Fatalf("both tasks must start with known custody: nested %s/%s, sibling %s/%s", oldNested, nestedTeam, oldSibling, siblingTeam)
+	}
+	write := func(issue string, fields map[string]any, kind string) intake.IssueHint {
+		t.Helper()
+		before, err := client.IssueRow(ctx, issue)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dispatchCallAs(t, board.base, http.MethodPatch, "/api/v1/issues/"+issue, fields, nil, asPerson)
+		events, err := client.EventsAfter(ctx, issue, before.LastSeq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, raw := range events {
+			var event struct {
+				ID   int64  `json:"id"`
+				Seq  int64  `json:"seq"`
+				Type string `json:"type"`
+			}
+			if err := json.Unmarshal(raw, &event); err != nil {
+				t.Fatal(err)
+			}
+			if event.Type == kind {
+				return intake.IssueHint{Issue: issue, Event: event.ID, Revision: event.Seq, Kind: event.Type, Lifecycle: event.Type == "issue.updated"}
+			}
+		}
+		t.Fatalf("Dispatch did not record a %s for %s", kind, issue)
+		return intake.IssueHint{}
+	}
+	receive := func(hint intake.IssueHint) {
+		t.Helper()
+		if err := queue.reconcile(ctx, hint); err != nil {
+			t.Fatalf("apply the committed %s of %s: %v", hint.Kind, hint.Issue, err)
+		}
+	}
+	source := func(issue, want string) {
+		t.Helper()
+		var got string
+		if err := pool.QueryRow(ctx, `select stopped_by from issues where key = $1`, issue).Scan(&got); err != nil || got != want {
+			t.Errorf("stop source of %s = %q, want %q: %v", issue, got, want, err)
+		}
+	}
+	receive(write(ancestor, map[string]any{"status": "backlog"}, "issue.updated"))
+	source(nested, ancestor)
+	source(sibling, "")
+	rootStop := write(root, map[string]any{"labels": []string{}}, "issue.updated")
+	receive(rootStop)
+	source(nested, ancestor)
+	source(sibling, root)
+	rootResume := write(root, map[string]any{"status": "todo", "labels": []string{"legion"}}, "issue.updated")
+	if err := queue.reconcile(ctx, rootResume); err == nil {
+		t.Error("root resume settled before the affected local attempt was released")
+	}
+	source(sibling, root)
+	w.releaseMark = new(projectRelease)
+	w.releaseMark.mark()
+	reconcile(nested)
+	reconcile(sibling)
+	w.releaseMark.unmark()
+	nestedAfterStop, _ := custody(nested)
+	siblingAfterStop, _ := custody(sibling)
+	if nestedAfterStop != "" || siblingAfterStop != "" {
+		t.Fatalf("local custody after stored stop: nested %q and sibling %q, want both attempts released (originals %q and %q)",
+			nestedAfterStop, siblingAfterStop, oldNested, oldSibling)
+	}
+
+	receive(rootResume)
+	if err := queue.reconcile(ctx, rootStop); err != nil {
+		t.Fatalf("redeliver the previously applied root stop: %v", err)
+	}
+	source(nested, ancestor)
+	source(sibling, "")
+	reconcile(nested)
+	reconcile(sibling)
+	newNested, newNestedTeam := custody(nested)
+	newSibling, newSiblingTeam := custody(sibling)
+	if newNested != "" || newNestedTeam != "" || newSibling == "" || newSibling == oldSibling || newSiblingTeam != siblingTeam {
+		t.Fatalf("after root resume: nested %q/%q; root-stopped sibling %q/%q, want no nested custody and a new sibling attempt for team %q",
+			newNested, newNestedTeam, newSibling, newSiblingTeam, siblingTeam)
+	}
+	receive(write(root, map[string]any{"status": "done"}, "issue.closed"))
+	source(nested, ancestor)
+	reconcile(nested)
+	if attempt, team := custody(nested); attempt != "" || team != "" {
+		t.Fatalf("root close reopened the nested task under %q/%q", attempt, team)
+	}
+	snapshot, _ := read(nested)
+	var originalRetained bool
+	for _, a := range snapshot.Attempts {
+		if a.ID == oldNested && a.TeamRun == nestedTeam && !a.Current {
+			originalRetained = true
+		}
+	}
+	if !originalRetained {
+		t.Fatalf("root close lost the original attempt %s and its team %s", oldNested, nestedTeam)
+	}
+	t.Logf("root resume replaced sibling attempt %s with %s for team %s. Nested attempt %s stayed non-current through root close.",
+		oldSibling, newSibling, siblingTeam, oldNested)
 }

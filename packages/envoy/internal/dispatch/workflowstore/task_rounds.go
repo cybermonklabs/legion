@@ -193,7 +193,17 @@ func (w *TaskWorkflow) FinishFailureRounds(ctx context.Context, tx pgx.Tx) error
 		waiting := false
 		for _, id := range r.Members {
 			a := w.Attempt(id)
-			if a == nil || w.Slot(a.TaskKey).Cancelled || slices.Contains(r.Released, id) {
+			if a == nil {
+				continue
+			}
+			slot := w.Slot(a.TaskKey)
+			if slot == nil || slot.Cancelled {
+				continue
+			}
+			if slices.Contains(r.Released, id) && (a.Report == nil || a.Decision == "waiting") {
+				if !slices.Contains(r.Members, slot.Attempt) || slices.Contains(r.Released, slot.Attempt) {
+					waiting = true
+				}
 				continue
 			}
 			if a.Report == nil || a.Decision == "waiting" {

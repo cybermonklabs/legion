@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/cicase"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -51,11 +52,13 @@ type AttemptInput struct {
 }
 
 type AttemptLaunch struct {
-	Number    int64             `json:"number"`
-	Session   string            `json:"session,omitempty"`
-	Retired   bool              `json:"retired"`
-	Agent     string            `json:"agent_key,omitempty"`
-	Placement *report.Placement `json:"placement,omitempty"`
+	Number            int64             `json:"number"`
+	Session           string            `json:"session,omitempty"`
+	Retired           bool              `json:"retired"`
+	Agent             string            `json:"agent_key,omitempty"`
+	Placement         *report.Placement `json:"placement,omitempty"`
+	EndResult         string            `json:"result,omitempty" enum:"checkout_mismatch"`
+	ReadinessRevision int64             `json:"readiness_revision,omitempty"`
 }
 
 type TaskAttempt struct {
@@ -120,13 +123,14 @@ type TaskCheckSet struct {
 }
 
 type TaskPull struct {
-	Repository string `json:"repository"`
-	Number     int    `json:"number"`
-	Head       string `json:"head"`
-	Merge      string `json:"merge,omitempty"`
-	State      string `json:"state"`
-	Base       string `json:"base"`
-	Protected  bool   `json:"protected"`
+	Repository   string `json:"repository"`
+	Number       int    `json:"number"`
+	Head         string `json:"head"`
+	Merge        string `json:"merge,omitempty"`
+	State        string `json:"state"`
+	Base         string `json:"base"`
+	Protected    bool   `json:"protected"`
+	earlierHeads []string
 }
 
 type TaskDefect struct {
@@ -347,11 +351,12 @@ func (w *TaskWorkflow) readTaskAttempts(ctx context.Context, q store.Queryer) er
 func (w *TaskWorkflow) readEvidence(ctx context.Context, q store.Queryer) error {
 	issue := w.Issue
 	if err := readTaskRows(ctx, q, issue, `
-		select run_id::text, launch, session, retired, agent_key, placement
+		select run_id::text, launch, session, retired, agent_key, placement, coalesce(end_result, ''), coalesce(readiness_revision, 0)
 		from workflow_run_launches where issue_key = $1 order by run_id, launch`, func(row pgx.Rows) error {
 		var id string
 		var launch AttemptLaunch
-		if err := row.Scan(&id, &launch.Number, &launch.Session, &launch.Retired, &launch.Agent, &launch.Placement); err != nil {
+		if err := row.Scan(&id, &launch.Number, &launch.Session, &launch.Retired, &launch.Agent, &launch.Placement,
+			&launch.EndResult, &launch.ReadinessRevision); err != nil {
 			return err
 		}
 		if a := w.Attempt(id); a != nil {
@@ -389,11 +394,14 @@ func (w *TaskWorkflow) readEvidence(ctx context.Context, q store.Queryer) error 
 	}
 	return readTaskRows(ctx, q, issue, `
 		select p.repo, p.number, p.head_sha, coalesce(p.merge_commit_sha, ''), p.state, p.base_ref,
-		       coalesce(r.default_branch = p.base_ref, false) and p.state = 'merged' and p.merge_commit_sha <> ''
+		       coalesce(r.default_branch = p.base_ref, false) and p.state = 'merged' and p.merge_commit_sha <> '',
+		       array(select f.earlier_sha from workflow_task_forward_merges f
+		             where f.issue_key = p.issue_key and f.repo = lower(p.repo) and f.number = p.number
+		               and f.head_sha = p.head_sha and f.base_sha = r.base_sha)
 		from pull_request_heads p left join merge_window_repositories r on r.repo = lower(p.repo)
 		where p.issue_key = $1 and p.attribution_complete order by p.repo, p.number`, func(row pgx.Rows) error {
 		var p TaskPull
-		if err := row.Scan(&p.Repository, &p.Number, &p.Head, &p.Merge, &p.State, &p.Base, &p.Protected); err != nil {
+		if err := row.Scan(&p.Repository, &p.Number, &p.Head, &p.Merge, &p.State, &p.Base, &p.Protected, &p.earlierHeads); err != nil {
 			return err
 		}
 		w.PullRequests = append(w.PullRequests, p)
@@ -444,23 +452,27 @@ func (w *TaskWorkflow) checkSet(repository, head string) *TaskCheckSet {
 	return nil
 }
 
-func (w *TaskWorkflow) TestingDecision(repository, head string) (string, int64) {
-	set := w.checkSet(repository, head)
+func (w *TaskWorkflow) TestingDecision(placement *report.Placement, commit string, historical bool) (string, int64) {
+	set := w.checkSet(placement.Repository, TestedHead(placement, commit))
 	if set == nil {
 		return "waiting", 0
 	}
-	if !set.Current || set.Serial == 0 {
+	if !set.Current || set.Serial == 0 || placement.PullRequest > 0 && !slices.Contains(set.pullRequests, placement.PullRequest) {
 		return "waiting", set.Serial
 	}
-	waiting := false
+	waiting, failed := false, false
 	for _, check := range set.Checks {
-		if check.CI != "" {
-			continue
+		switch {
+		case check.Cursor == 0 || check.CI != "" && !cicase.Ended(check.CI):
+			waiting = true
+		case check.State == model.PassStandsNo && check.Reason == model.PassSubjectReasonFail:
+			failed = true
+		case check.State != model.PassStandsYes:
+			waiting = true
 		}
-		if check.State == model.PassStandsNo && check.Reason == model.PassSubjectReasonFail && check.Cursor > 0 {
-			return "fail", set.Serial
-		}
-		waiting = waiting || check.Cursor == 0 || check.State != model.PassStandsYes
+	}
+	if failed && !(historical && waiting) {
+		return "fail", set.Serial
 	}
 	if waiting {
 		return "waiting", set.Serial
@@ -530,14 +542,12 @@ func (w *TaskWorkflow) derive() {
 		pull := w.ReportedPull(a)
 		_, generated := generatedTaskOf(a.TaskKey)
 		a.Delivered = !generated && pull != nil && pull.Protected && pull.Head == a.Report.Commit
-		if latest := a.LatestLaunch(); latest != nil && latest.Placement != nil {
-			if a.Report != nil && a.Definition.Testing() && a.Decision != "fail" {
-				placement := latest.Placement
-				head := w.TestedHead(placement.Repository, placement.PullRequest, a.Report.Commit)
-				decision, _ := w.TestingDecision(placement.Repository, head)
-				if decision != "pass" {
-					a.Decision = decision
-				}
+		latest := a.LatestLaunch()
+		if latest != nil && latest.Placement != nil && a.Report != nil && uint64(latest.Number) == a.Report.Launch &&
+			a.Definition.Testing() && a.storedDecision == "pass" && !w.testingDecisionFinal(a) {
+			decision, serial := w.TestingDecision(latest.Placement, a.Report.Commit, false)
+			if decision != "pass" || serial < a.CheckSerial {
+				a.Decision = "waiting"
 			}
 		}
 	}
@@ -548,7 +558,7 @@ func (w *TaskWorkflow) derive() {
 			if delivery, production := w.ProductionMerge(a); production {
 				a.PassStands = delivery != nil && delivery.Merge == a.Report.Commit
 			} else {
-				a.PassStands = w.InputsCurrent(a)
+				a.PassStands = w.InputsCurrent(a) && !w.missingMergeCheckHead(a)
 			}
 		}
 		if !a.PassStands {
@@ -637,7 +647,7 @@ func (w *TaskWorkflow) CurrentInputs(task PlanTask) ([]AttemptInput, bool) {
 		if a == nil || !a.PassStands && !a.Delivered {
 			return false
 		}
-		if w.SeparatelyMerges(*p) && !task.Checking() && !task.Joins() && !a.Delivered {
+		if w.needsTaskDelivery(task, *p) && !a.Delivered {
 			return false
 		}
 		if i := slices.IndexFunc(inputs, func(in AttemptInput) bool { return in.Attempt == a.ID }); i >= 0 {
