@@ -38,12 +38,14 @@ func (r *registeredInstance) get() string {
 }
 
 func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase, verdict string,
-	interval time.Duration, instance *registeredInstance, counted *githubrate.Counter, requests *cistore.VerifyWatch) (*cireconcile.Reconciler, error) {
+	interval time.Duration, instance *registeredInstance, counted *githubrate.Counter, conditional *githubapp.ConditionalReads,
+	requests *cistore.VerifyWatch) (*cireconcile.Reconciler, error) {
 	if natsClient == nil {
 		return nil, nil
 	}
 	limits := ratelimit.New(database.Pool)
-	github, err := githubapp.New(app, apiBase, githubapp.WithLimits(limits), githubapp.WithRateCounter(counted))
+	github, err := githubapp.New(app, apiBase, githubapp.WithLimits(limits), githubapp.WithRateCounter(counted),
+		githubapp.WithConditionalReads(conditional))
 	if err != nil || github == nil {
 		return nil, err
 	}

@@ -140,6 +140,7 @@ type AppContextOptions struct {
 	ResultsGitHubTokenSource     githubapp.RepositoryTokenSource
 	OIDC                         api.ServiceTokenVerifier
 	GitHubRate                   *githubrate.Counter
+	GitHubConditional            *githubapp.ConditionalReads
 	BrokerTokens                 *ciphertoken.Verifier
 	AgentStream                  agentstream.Source
 	AgentPublisher               api.AgentPublisher
@@ -276,6 +277,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		GitHubTokenKeys:              opts.SigningKey,
 		GitHubOAuth:                  githubOAuth,
 		GitHubRate:                   opts.GitHubRate,
+		GitHubConditional:            opts.GitHubConditional,
 		OIDC:                         opts.OIDC,
 		BrokerTokens:                 opts.BrokerTokens,
 		AgentStream:                  opts.AgentStream,

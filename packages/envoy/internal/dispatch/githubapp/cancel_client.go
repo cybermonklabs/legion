@@ -145,7 +145,7 @@ func (c *CancelClient) Read(ctx context.Context, owner, repo, path, etag string)
 	if err := cancelReadPath(owner, repo, path); err != nil {
 		return nil, 0, nil, err
 	}
-	body, status, header, _, err := c.read(ctx, owner, repo, c.client.base+path, etag)
+	body, status, header, _, err := c.read(Unconditional(ctx), owner, repo, c.client.base+path, etag)
 	return body, status, header, err
 }
 
@@ -175,6 +175,7 @@ func (c *CancelClient) ReadListPages(ctx context.Context, owner, repo, path stri
 	if c == nil {
 		return ErrNoAppKey
 	}
+	ctx = Unconditional(ctx)
 	if err := cancelReadPath(owner, repo, path); err != nil {
 		return err
 	}

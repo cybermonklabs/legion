@@ -1,0 +1,285 @@
+package githubapp
+
+import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"io"
+	"log/slog"
+	"math/bits"
+	"net/http"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/bytelru"
+	"github.com/sjawhar/envoy/internal/dispatch/memorybudget"
+)
+
+const conditionalReadsBytes = 64 << 20
+
+const conditionalEntryBytes = 256
+
+const conditionalReadsLogEvery = time.Minute
+
+type ConditionalReads struct {
+	kept *bytelru.Cache[string, []byte]
+
+	mu                            sync.Mutex
+	notModified                   int64
+	logged                        time.Time
+	loggedNotModified, loggedKept int64
+}
+
+func NewConditionalReads() *ConditionalReads {
+	return newConditionalReads(conditionalReadsBound())
+}
+
+var conditionalReadsBound = sync.OnceValue(func() int64 {
+	return memorybudget.Share(memorybudget.Limit(), conditionalReadsBytes, memorybudget.Ceiling)
+})
+
+func newConditionalReads(limit int64) *ConditionalReads {
+	return &ConditionalReads{kept: bytelru.New[string, []byte](limit)}
+}
+
+func WithConditionalReads(reads *ConditionalReads) Option {
+	return func(c *Client) { c.conditional = reads }
+}
+
+type unconditionalKey struct{}
+
+func Unconditional(ctx context.Context) context.Context {
+	return context.WithValue(ctx, unconditionalKey{}, true)
+}
+
+func (c *Client) conditionalRoundTrip(call *restCall, base http.RoundTripper, request *http.Request) (*http.Response, error) {
+	_, ownValidator := request.Header["If-None-Match"]
+	if request.Method != http.MethodGet || call.scope == "" || ownValidator || request.Context().Value(unconditionalKey{}) != nil {
+		return base.RoundTrip(request)
+	}
+	reads := c.conditional
+	key := conditionalKey(call.scope, request.Header.Get("Accept"), request.URL.String())
+	sent := request
+	held, conditional := reads.held(key)
+	if conditional {
+		sent = request.Clone(request.Context())
+		sent.Header.Set("If-None-Match", held.etag)
+	}
+	response, err := base.RoundTrip(sent)
+	if err != nil {
+		return response, err
+	}
+	switch {
+	case response.StatusCode == http.StatusNotModified && conditional && call.readErr == nil:
+		call.answer, call.replayed = nil, true
+		replayed := reads.replay(request, response, held)
+		c.readRESTAnswer(request, replayed, call)
+		return replayed, nil
+	case response.StatusCode != http.StatusOK:
+		return response, nil
+	}
+	return reads.keep(key, response), nil
+}
+
+func conditionalKey(scope, accept, url string) string {
+	return scope + "\x00" + accept + "\x00" + url
+}
+
+func conditionalEntrySize(key string, value []byte) int64 {
+	return int64(cap(value)) + int64(len(key)) + conditionalEntryBytes
+}
+
+func (r *ConditionalReads) held(key string) (keptAnswer, bool) {
+	value, held := r.kept.Get(key)
+	if !held {
+		return keptAnswer{}, false
+	}
+	answer, decoded := decodeAnswer(value)
+	if !decoded {
+		r.drop(key)
+	}
+	return answer, decoded
+}
+
+func (r *ConditionalReads) replay(request *http.Request, notModified *http.Response, held keptAnswer) *http.Response {
+	_, _ = io.Copy(io.Discard, notModified.Body)
+	_ = notModified.Body.Close()
+	for name, values := range notModified.Header {
+		if name == "Content-Length" || held.uncompressed && (name == "Content-Encoding" || name == "Content-Range") {
+			continue
+		}
+		held.header[name] = values
+	}
+	body := held.body
+	r.note(true)
+	return &http.Response{
+		Status:        "200 OK",
+		StatusCode:    http.StatusOK,
+		Proto:         notModified.Proto,
+		ProtoMajor:    notModified.ProtoMajor,
+		ProtoMinor:    notModified.ProtoMinor,
+		Header:        held.header,
+		Body:          io.NopCloser(bytes.NewReader(body)),
+		ContentLength: int64(len(body)),
+		Request:       request,
+		Uncompressed:  held.uncompressed,
+	}
+}
+
+func (r *ConditionalReads) keep(key string, response *http.Response) *http.Response {
+	etag := response.Header.Get("ETag")
+	if etag == "" || response.ContentLength > responseLimit {
+		r.drop(key)
+		return response
+	}
+	body, err := io.ReadAll(io.LimitReader(response.Body, responseLimit+1))
+	if err != nil || int64(len(body)) > responseLimit {
+		r.drop(key)
+		rest := io.Reader(response.Body)
+		if err != nil {
+			rest = failedRead{err: err}
+		}
+		response.Body = struct {
+			io.Reader
+			io.Closer
+		}{io.MultiReader(bytes.NewReader(body), rest), response.Body}
+		return response
+	}
+	_ = response.Body.Close()
+	kept := r.store(key, keptAnswer{etag: etag, header: response.Header, body: body, uncompressed: response.Uncompressed})
+	r.note(false)
+	response.Body = io.NopCloser(bytes.NewReader(kept))
+	response.ContentLength = int64(len(kept))
+	return response
+}
+
+func (r *ConditionalReads) store(key string, answer keptAnswer) []byte {
+	value := encodeAnswer(answer)
+	r.kept.Replace(key, value, conditionalEntrySize(key, value))
+	return value[len(value)-len(answer.body):]
+}
+
+func (r *ConditionalReads) drop(key string) {
+	r.kept.Delete(key)
+	r.note(false)
+}
+
+func (r *ConditionalReads) note(notModified bool) {
+	r.mu.Lock()
+	if notModified {
+		r.notModified++
+	}
+	count, kept := r.notModified, r.kept.Held()
+	now := time.Now()
+	if count == r.loggedNotModified && kept == r.loggedKept ||
+		!r.logged.IsZero() && now.Sub(r.logged) < conditionalReadsLogEvery {
+		r.mu.Unlock()
+		return
+	}
+	r.logged, r.loggedNotModified, r.loggedKept = now, count, kept
+	r.mu.Unlock()
+	slog.Info("github conditional reads", "not_modified", count, "kept_bytes", kept)
+}
+
+type failedRead struct {
+	err error
+}
+
+func (r failedRead) Read([]byte) (int, error) {
+	return 0, r.err
+}
+
+type keptAnswer struct {
+	etag         string
+	header       http.Header
+	body         []byte
+	uncompressed bool
+}
+
+func encodeAnswer(answer keptAnswer) []byte {
+	size := 1 + stringSize(answer.etag) + uvarintSize(len(answer.header)) + len(answer.body)
+	for name, values := range answer.header {
+		size += stringSize(name) + uvarintSize(len(values))
+		for _, value := range values {
+			size += stringSize(value)
+		}
+	}
+	var uncompressed byte
+	if answer.uncompressed {
+		uncompressed = 1
+	}
+	value := append(slices.Grow([]byte(nil), size), uncompressed)
+	value = appendString(value, answer.etag)
+	value = binary.AppendUvarint(value, uint64(len(answer.header)))
+	for name, values := range answer.header {
+		value = appendString(value, name)
+		value = binary.AppendUvarint(value, uint64(len(values)))
+		for _, each := range values {
+			value = appendString(value, each)
+		}
+	}
+	return append(value, answer.body...)
+}
+
+func decodeAnswer(value []byte) (keptAnswer, bool) {
+	if len(value) == 0 || value[0] > 1 {
+		return keptAnswer{}, false
+	}
+	uncompressed := value[0] == 1
+	etag, rest, ok := cutString(value[1:])
+	if !ok {
+		return keptAnswer{}, false
+	}
+	names, rest, ok := cutCount(rest)
+	if !ok {
+		return keptAnswer{}, false
+	}
+	header := make(http.Header, names)
+	for range names {
+		var name string
+		var count int
+		if name, rest, ok = cutString(rest); !ok {
+			return keptAnswer{}, false
+		}
+		if count, rest, ok = cutCount(rest); !ok {
+			return keptAnswer{}, false
+		}
+		values := make([]string, count)
+		for i := range values {
+			if values[i], rest, ok = cutString(rest); !ok {
+				return keptAnswer{}, false
+			}
+		}
+		header[name] = values
+	}
+	return keptAnswer{etag: etag, header: header, body: rest, uncompressed: uncompressed}, true
+}
+
+func appendString(b []byte, s string) []byte {
+	return append(binary.AppendUvarint(b, uint64(len(s))), s...)
+}
+
+func cutString(b []byte) (string, []byte, bool) {
+	length, rest, ok := cutCount(b)
+	if !ok {
+		return "", nil, false
+	}
+	return string(rest[:length]), rest[length:], true
+}
+
+func cutCount(b []byte) (int, []byte, bool) {
+	count, read := binary.Uvarint(b)
+	if read <= 0 || count > uint64(len(b)-read) {
+		return 0, nil, false
+	}
+	return int(count), b[read:], true
+}
+
+func stringSize(s string) int {
+	return uvarintSize(len(s)) + len(s)
+}
+
+func uvarintSize(n int) int {
+	return (bits.Len64(uint64(n)|1) + 6) / 7
+}

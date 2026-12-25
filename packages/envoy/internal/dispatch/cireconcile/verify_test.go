@@ -774,10 +774,13 @@ func (h *harness) assertRunningSuiteReads(whole, pulls int) {
 		h.t.Errorf("GitHub received %d total requests, want %d: %v", got, want, counts)
 	}
 	for _, request := range h.github.received() {
-		if request.ifNoneMatch != "" {
-			h.t.Errorf("a running-suite read was conditional: %+v", request)
+		if request.route != pullRoute {
+			continue
 		}
-		if request.route == pullRoute && request.url != namedPullPath {
+		if request.ifNoneMatch != "" {
+			h.t.Errorf("a named pull read was conditional: %+v", request)
+		}
+		if request.url != namedPullPath {
 			h.t.Errorf("the named pull read used %s, want %s", request.url, namedPullPath)
 		}
 	}

@@ -57,7 +57,7 @@ func (s *startupState) runLegacyCIPolling(ctx context.Context, record githubread
 		case stop == nil:
 			watch := newCIVerifyWatch()
 			r, err := ciReconciler(s.natsClient, s.database, s.appCfg, s.boot.GitHubAPIBase, s.boot.VerdictAppID,
-				s.ciReconcileInterval, s.ciInstance, s.gitHubCalls, watch)
+				s.ciReconcileInterval, s.ciInstance, s.gitHubCalls, s.gitHubConditional, watch)
 			if err != nil {
 				retry = true
 				slog.Error("dispatch: open legacy CI polling", "error", err)
