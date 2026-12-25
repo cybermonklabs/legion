@@ -34,3 +34,4 @@ C-126 rebuilt in form B (decisions 14939bff and f789dcd7; INFRA-7852 005c8417): 
 C-126 at #5445 (c126-5445/): the pair 84908fa3c936 against 46ee2d03ab3f under one forcing patch (sha256 3b762af6…), the VoteRequest hold point ported; listener and dispatch parents fail at their settle lines :64 and :264, both #5445 arms pass when the held election ends. c126/ (form B) decides nothing (INFRA-7852 withdrew 005c8417).
 1755-restart-mark at a real base (k1755/): one kit patch (sha256 371bf1137a00…) for 401c644a and the merge e812cf13; the base arm fails at recipients_lost_lane_test.go:226 with the recorded text. The re-anchored head-base on the merge is dropped (architect ad224051).
 k1755/reader-report.md: a fresh reader's answers (a)-(d) on kit 371bf113 (architect 27337ddd).
+c126-start: row 126's start-guard control, kit 84e4e9d0, one base run at 00940de753ea failing at stream_replicas_test.go:56 (the start's hang guard, 7 sends unanswered)
