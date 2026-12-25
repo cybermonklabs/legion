@@ -94,9 +94,9 @@ func ReadTaskIssueLifecycle(ctx context.Context, read func(context.Context, stri
 	}, nil
 }
 
-func taskIssueHint(project string, message jetstream.Msg) (IssueHint, bool, error) {
+func taskIssueHint(project string, message jetstream.Msg, outsideIssue func(string) bool) (IssueHint, bool, error) {
 	key, _, named := subjectforms.IssueEventKey(message.Subject())
-	if !named || !projectIssueKey(key, project) {
+	if !named || !projectIssueKey(key, project) && (outsideIssue == nil || !outsideIssue(key)) {
 		return IssueHint{}, false, nil
 	}
 	var envelope envoyEnvelope
@@ -122,7 +122,7 @@ func taskIssueHint(project string, message jetstream.Msg) (IssueHint, bool, erro
 			return IssueHint{}, true, fmt.Errorf("read the affected issue of the Dispatch dependency notification: %w", err)
 		}
 		expected := "notifications.dispatch.issue." + dependency.Project + "." + dependency.IssueKey + "." + report.TaskDependencyChangedEvent
-		if dependency.Project != project || dependency.Type != report.TaskDependencyChangedEvent ||
+		if !projectIssueKey(key, dependency.Project) || dependency.Type != report.TaskDependencyChangedEvent ||
 			event.Seq != 0 || message.Subject() != expected || envelope.Topic != expected {
 			return IssueHint{}, true, fmt.Errorf("the Dispatch dependency notification does not name the affected issue %s", key)
 		}
@@ -150,7 +150,7 @@ func (c *Consumers) handoffIssue(ctx context.Context, message jetstream.Msg, pro
 	if handoff == nil || progress != c.progress.dispatch {
 		return false
 	}
-	hint, ours, err := taskIssueHint(c.spec.Project, message)
+	hint, ours, err := taskIssueHint(c.spec.Project, message, c.spec.OutsideIssue)
 	if !ours {
 		return false
 	}

@@ -31,6 +31,7 @@ func (h workflowReportWake) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fa
 }
 
 type reportTaskIdentity struct {
+	Issue        string `json:"issue,omitempty"`
 	Run          string `json:"run"`
 	Launch       uint64 `json:"launch"`
 	BindingID    string `json:"binding_id"`

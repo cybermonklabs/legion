@@ -47,6 +47,11 @@ A pass that publishes no mention appends no event.
 The event's payload names the document (`artifact_id`), its indexed `version` and that version's `version_event_id`, null where no event recorded it.
 The event has no owner, is quiet and wakes nobody, and enters no owner's history or NATS topic.
 
+For task-form plan selection (`PUT /api/v2/issues/<KEY>/plans/<id>`), a task's `needs` can name an issue, a selected document task by its block reference, or a task in a selected documentless plan.
+For example, `dispatch://ACME-2/tasks/default/build` names the `default/build` task key from `GET /api/v2/issues/ACME-2/workflow`.
+Dispatch checks that the target is visible and present when the need is added.
+If a selected plan later removes the named task, the need keeps waiting for that original key.
+
 A comment and a message are blocks too (migrations `0142`-`0144`).
 The server splits a body into its top-level blocks as the document parser reads them, each block the text as its author wrote it (a body the parser refuses, such as one holding block HTML, splits at blank lines into blocks of type `text`;
 a body of only whitespace has none), and names them `b1`, `b2`, …, never minting a number twice in one item.

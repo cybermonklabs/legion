@@ -105,15 +105,16 @@ func (c *Conn) logCodeless(reason string) {
 const protocolVersion = 2
 
 type Conn struct {
-	seq         uint64
-	generation  uint64
-	modelTotals bool
-	claim       claim.Token
-	nc          net.Conn
-	writer      *shimwire.Writer
-	rpcTimeout  time.Duration
-	log         *slog.Logger
-	events      *eventQueue
+	seq            uint64
+	generation     uint64
+	modelTotals    bool
+	taskScopeEnded bool
+	claim          claim.Token
+	nc             net.Conn
+	writer         *shimwire.Writer
+	rpcTimeout     time.Duration
+	log            *slog.Logger
+	events         *eventQueue
 
 	mu                sync.Mutex
 	pending           map[string]pendingRequest
@@ -198,6 +199,16 @@ func (c *Conn) Prompt(ctx context.Context, send runtime.Send, message string) er
 		}
 	}
 	return err
+}
+
+func (c *Conn) TaskScopeEnded(ctx context.Context) bool {
+	select {
+	case <-c.done:
+	case <-ctx.Done():
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.taskScopeEnded
 }
 
 func (c *Conn) Sequence() uint64 { return c.seq }
@@ -544,6 +555,9 @@ func (c *Conn) read(src io.Reader) {
 				c.logNotAFrame(whole, err)
 				continue
 			}
+			if frame.FrameType() == shimwire.TaskScopeEndedFrame {
+				continue
+			}
 		} else if err := chunks.Interrupt(); err != nil {
 			c.log.Warn("worker-stream: dropped an rpc_chunk sequence", "claim", c.claim, "error", err)
 		}
@@ -602,6 +616,12 @@ func (c *Conn) dispatch(frame shimwire.Frame) {
 		c.answer(frame)
 	case shimwire.Raw:
 		switch frame.Type {
+		case shimwire.TaskScopeEndedFrame:
+			if string(frame.JSON) == shimwire.TaskScopeEndedJSON {
+				c.mu.Lock()
+				c.taskScopeEnded = true
+				c.mu.Unlock()
+			}
 		case "extension_error":
 			var event struct {
 				ExtensionPath string `json:"extensionPath"`

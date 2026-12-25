@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -64,12 +65,40 @@ func (s *Store) HeldTaskIssues(ctx context.Context, project string) ([]string, e
 	})
 }
 
+func (s *Store) EnsureAdmittedTaskTeamRun(ctx context.Context, project, issue string) (string, error) {
+	var run string
+	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `insert into task_issue_custody (issue)
+			select i.key from issues i join slots s on s.issue = i.key where i.key = $1 and i.project = $2
+			and i.stopped_by = '' and i.status in ('in_progress', 'testing', 'needs_review', 'retro') on conflict (issue) do nothing`, issue, project); err != nil {
+			return err
+		}
+		return tx.QueryRow(ctx, `select team_run::text from task_issue_custody where issue = $1`, issue).Scan(&run)
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	return run, err
+}
+
+func (s *Store) OutsideTaskSources(ctx context.Context, team string) ([]string, error) {
+	return ReadOnly(pg.WithFirst(ctx), s.pool, "read the team's active outside task sources", func(ctx context.Context, tx pgx.Tx) ([]string, error) {
+		rows, err := tx.Query(ctx, `select distinct l.issue from task_agent_launches l
+			join task_issue_custody c on c.team_run = l.team_run
+			where c.issue = $1 and l.issue <> c.issue and l.ended_at is null`, team)
+		if err != nil {
+			return nil, err
+		}
+		return pgx.CollectRows(rows, pgx.RowTo[string])
+	})
+}
+
 func (s *Store) PendingTaskTake(ctx context.Context, issue, task string) (SavedTaskTake, bool, error) {
 	saved, err := ReadOnly(ctx, s.pool, "read the pending task take", func(ctx context.Context, tx pgx.Tx) (SavedTaskTake, error) {
 		saved := SavedTaskTake{Issue: issue, Task: task}
 		err := tx.QueryRow(ctx, `select c.team_run::text, r.request_id::text, r.readiness_revision, coalesce(r.take_basis::text, '')
-			from task_take_requests r join task_issue_custody c using (issue)
-			where r.issue = $1 and r.task_key = $2 and r.attempt is null and not r.refused`,
+			from task_take_requests r join task_issue_custody c on c.team_run = r.team_run
+			where c.issue = $1 and r.issue = $1 and r.task_key = $2 and r.attempt is null and not r.refused`,
 			issue, task).Scan(&saved.TeamRun, &saved.RequestID, &saved.ReadinessRevision, &saved.TakeBasis)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return SavedTaskTake{}, nil
@@ -84,21 +113,40 @@ func (s *Store) ReserveTaskTake(ctx context.Context, issue, task string, revisio
 }
 
 func (s *Store) ReserveTaskTakeWithBasis(ctx context.Context, issue, task string, revision int64, basis string) (SavedTaskTake, error) {
+	return s.reserveTaskTake(ctx, issue, "", issue, task, revision, basis)
+}
+
+func (s *Store) ReserveOutsideTaskTake(ctx context.Context, teamIssue, teamRun, issue, task string, revision int64, basis string) (SavedTaskTake, error) {
+	if teamIssue == issue || teamRun == "" || basis == "" {
+		return SavedTaskTake{}, ErrTaskCustodyChanged
+	}
+	return s.reserveTaskTake(ctx, teamIssue, teamRun, issue, task, revision, basis)
+}
+
+func (s *Store) reserveTaskTake(ctx context.Context, teamIssue, teamRun, issue, task string, revision int64, basis string) (SavedTaskTake, error) {
 	saved := SavedTaskTake{Issue: issue, Task: task}
 	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `insert into task_issue_custody (issue) values ($1) on conflict (issue) do nothing`, issue); err != nil {
+		if teamIssue == issue {
+			if _, err := tx.Exec(ctx, `insert into task_issue_custody (issue) values ($1) on conflict (issue) do nothing`, issue); err != nil {
+				return err
+			}
+		}
+		err := tx.QueryRow(ctx, `select team_run::text from task_issue_custody where issue = $1 for update`, teamIssue).Scan(&saved.TeamRun)
+		if errors.Is(err, pgx.ErrNoRows) || err == nil && teamRun != "" && saved.TeamRun != teamRun {
+			return ErrTaskCustodyChanged
+		}
+		if err != nil {
 			return err
 		}
-		if err := tx.QueryRow(ctx, `select team_run::text from task_issue_custody where issue = $1 for update`, issue).Scan(&saved.TeamRun); err != nil {
+		if _, err := tx.Exec(ctx, `insert into task_take_requests (issue, task_key, team_run, readiness_revision, take_basis)
+			values ($1, $2, $3::uuid, $4, nullif($5, '')::jsonb) on conflict do nothing`,
+			issue, task, saved.TeamRun, revision, basis); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `insert into task_take_requests (issue, task_key, readiness_revision, take_basis)
-			values ($1, $2, $3, nullif($4, '')::jsonb) on conflict do nothing`, issue, task, revision, basis); err != nil {
-			return err
-		}
-		err := tx.QueryRow(ctx, `select request_id::text, readiness_revision, coalesce(attempt::text, ''), coalesce(take_basis::text, '')
-			from task_take_requests where issue = $1 and task_key = $2 and not refused and (readiness_revision = $3 or attempt is null)
-			order by (attempt is null) desc limit 1`, issue, task, revision).
+		err = tx.QueryRow(ctx, `select request_id::text, readiness_revision, coalesce(attempt::text, ''), coalesce(take_basis::text, '')
+			from task_take_requests where issue = $1 and task_key = $2 and team_run = $3::uuid
+			  and not refused and (readiness_revision = $4 or attempt is null)
+			order by (attempt is null) desc limit 1`, issue, task, saved.TeamRun, revision).
 			Scan(&saved.RequestID, &saved.ReadinessRevision, &saved.Attempt, &saved.TakeBasis)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrTaskCustodyChanged
@@ -106,6 +154,60 @@ func (s *Store) ReserveTaskTakeWithBasis(ctx context.Context, issue, task string
 		return err
 	})
 	return saved, err
+}
+
+type TaskTeam struct {
+	Tree      string
+	Status    string
+	StoppedBy string
+	Admitted  bool
+}
+
+func ReadTaskTeam(ctx context.Context, pool *Pool, project, issue, run string) (TaskTeam, error) {
+	return ReadOnly(pg.WithFirst(ctx), pool, "read the executing task team", func(ctx context.Context, tx pgx.Tx) (TaskTeam, error) {
+		var team TaskTeam
+		err := tx.QueryRow(ctx, `select i.tree, i.status, i.stopped_by,
+			i.stopped_by = '' and i.status in ('in_progress', 'testing', 'needs_review', 'retro') and exists (select 1 from slots where issue = i.key)
+			from task_issue_custody c join issues i on i.key = c.issue
+			where i.project = $1 and i.key = $2 and c.team_run::text = $3`,
+			project, issue, run).Scan(&team.Tree, &team.Status, &team.StoppedBy, &team.Admitted)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return TaskTeam{}, nil
+		}
+		return team, err
+	})
+}
+
+type OutstandingOutsideTask struct {
+	Source string
+	Team   string
+}
+
+func OutstandingOutsideTasks(ctx context.Context, pool *Pool, project, source string) ([]OutstandingOutsideTask, error) {
+	return ReadOnly(pg.WithFirst(ctx), pool, "read outside task sources with pending takes or processes", func(ctx context.Context, tx pgx.Tx) ([]OutstandingOutsideTask, error) {
+		rows, err := tx.Query(ctx, `select distinct r.issue, c.issue from task_take_requests r
+			join task_issue_custody c on c.team_run = r.team_run join issues i on i.key = c.issue
+			where r.attempt is null and not r.refused and r.issue <> c.issue
+			  and i.project = $1 and ($2 = '' or r.issue = $2)
+			union
+			select l.issue, c.issue from task_agent_launches l
+			join task_issue_custody c on c.team_run = l.team_run
+			where l.ended_at is null and l.issue <> c.issue
+			  and split_part(c.issue, '-', 1) = upper($1) and ($2 = '' or l.issue = $2)`, project, source)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		var pending []OutstandingOutsideTask
+		for rows.Next() {
+			var task OutstandingOutsideTask
+			if err := rows.Scan(&task.Source, &task.Team); err != nil {
+				return nil, err
+			}
+			pending = append(pending, task)
+		}
+		return pending, rows.Err()
+	})
 }
 
 func (s *Store) RecordTaskTake(ctx context.Context, saved SavedTaskTake, attempt string) error {
@@ -122,8 +224,7 @@ func (s *Store) RefuseTaskTake(ctx context.Context, saved SavedTaskTake) error {
 func (s *Store) settleTaskTake(ctx context.Context, saved SavedTaskTake, attempt string, refused bool) error {
 	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx, `update task_take_requests r set attempt = nullif($6, '')::uuid, refused = $7
-			from task_issue_custody c where c.issue = r.issue and c.team_run = $3::uuid
-			  and r.issue = $1 and r.task_key = $2 and r.request_id = $4::uuid and r.readiness_revision = $5
+			where r.issue = $1 and r.task_key = $2 and r.team_run = $3::uuid and r.request_id = $4::uuid and r.readiness_revision = $5
 			  and (r.attempt is null and not r.refused or coalesce(r.attempt::text, '') = $6 and r.refused = $7)`,
 			saved.Issue, saved.Task, saved.TeamRun, saved.RequestID, saved.ReadinessRevision, attempt, refused)
 		if err == nil && tag.RowsAffected() != 1 {
@@ -143,9 +244,9 @@ type SavedTaskLaunch struct {
 	EndedAt           *time.Time
 }
 
-const taskLaunchRows = `select l.issue, l.task_key, l.attempt::text, l.launch, c.team_run::text, l.binding_id::text,
+const taskLaunchRows = `select l.issue, l.task_key, l.attempt::text, l.launch, l.team_run::text, l.binding_id::text,
 	l.claim_token, l.session, l.process_generation, l.process_locator, l.ended_at
-	from task_agent_launches l join task_issue_custody c using (issue) `
+	from task_agent_launches l `
 
 func readTaskLaunch(row pgx.Row) (SavedTaskLaunch, error) {
 	var l SavedTaskLaunch
@@ -223,8 +324,8 @@ func TaskDeliveryHeld(ctx context.Context, pool *Pool, launch claim.TaskLaunch, 
 	return ReadOnly(ctx, pool, "read the task delivery’s custody", func(ctx context.Context, tx pgx.Tx) (bool, error) {
 		var held bool
 		err := tx.QueryRow(ctx, `select exists (
-			select 1 from task_agent_launches l join task_issue_custody t using (issue)
-			join claims c on c.token = l.claim_token and c.issue = l.issue
+			select 1 from task_agent_launches l join task_issue_custody t on t.team_run = l.team_run
+			join claims c on c.token = l.claim_token and c.issue = t.issue
 			where l.issue = $1 and l.task_key = $2 and l.attempt::text = $3 and l.launch = $4
 			and l.claim_token = $5 and c.generation = $6 and l.process_generation = $6
 			and l.session = $7 and c.session = $7 and l.session <> ''
@@ -240,7 +341,7 @@ func (s *Store) ClearUnstartedTaskProcess(ctx context.Context, token claim.Token
 	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `update task_agent_launches l set process_generation = 0
 			from claims c where c.token = l.claim_token and c.token = $1 and c.generation = $2
-			and c.locator is null and c.state in ('launch_uncertain', 'failed') and l.process_generation = $2
+			and c.issue = l.issue and c.locator is null and c.state in ('launch_uncertain', 'failed') and l.process_generation = $2
 			and l.session = '' and l.process_locator is null and l.ended_at is null`, token, generation)
 		return err
 	})
@@ -250,7 +351,8 @@ func (s *Store) EndUnstartedTaskLaunch(ctx context.Context, saved SavedTaskLaunc
 	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx, `update task_agent_launches set ended_at = coalesce(ended_at, now())
 			where issue = $1 and task_key = $2 and attempt = $3::uuid and launch = $4 and binding_id = $5::uuid
-			and process_generation = 0 and session = ''`, saved.Issue, saved.Task, saved.Attempt, saved.Launch, saved.BindingID)
+			and team_run = $6::uuid and claim_token = $7 and process_generation = 0`,
+			saved.Issue, saved.Task, saved.Attempt, saved.Launch, saved.BindingID, saved.TeamRun, saved.Claim)
 		if err == nil && tag.RowsAffected() != 1 {
 			return ErrTaskCustodyChanged
 		}
@@ -261,13 +363,14 @@ func (s *Store) EndUnstartedTaskLaunch(ctx context.Context, saved SavedTaskLaunc
 func (s *Store) RecordTaskCheckoutMismatch(ctx context.Context, saved SavedTaskLaunch, generation uint64) error {
 	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx, `update task_agent_launches l set ended_at = coalesce(l.ended_at, c.process_ended_at, now()), process_generation = 0
-			from claims c where c.token = l.claim_token and c.issue = l.issue and c.generation = $6
+			from claims c join task_issue_custody team on team.issue = c.issue
+			where c.token = l.claim_token and c.generation = $6 and team.team_run = l.team_run
 			  and l.issue = $1 and l.task_key = $2 and l.attempt = $3::uuid and l.launch = $4 and l.binding_id = $5::uuid
-			  and l.process_generation in (0, $6) and l.session = ''
+			  and l.team_run = $7::uuid and l.claim_token = $8 and l.process_generation in (0, $6) and l.session = ''
 			  and (c.locator is null and l.process_locator is null or
-			       c.locator = l.process_locator and c.process_ended_generation = $6 and
+			       (c.issue = l.issue or l.ended_at is not null) and c.locator = l.process_locator and c.process_ended_generation = $6 and
 			       c.process_ended_at is not null and l.process_locator->>'incarnation' = c.process_ended_incarnation)`,
-			saved.Issue, saved.Task, saved.Attempt, saved.Launch, saved.BindingID, generation)
+			saved.Issue, saved.Task, saved.Attempt, saved.Launch, saved.BindingID, generation, saved.TeamRun, saved.Claim)
 		if err == nil && tag.RowsAffected() != 1 {
 			return ErrTaskCustodyChanged
 		}
@@ -278,18 +381,18 @@ func (s *Store) RecordTaskCheckoutMismatch(ctx context.Context, saved SavedTaskL
 func (s *Store) ReserveTaskLaunch(ctx context.Context, launch claim.TaskLaunch, team string, worker claim.Token) (SavedTaskLaunch, error) {
 	saved := SavedTaskLaunch{TaskLaunch: launch, TaskLaunchProof: claim.TaskLaunchProof{TeamRun: team}}
 	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		var held string
-		if err := tx.QueryRow(ctx, `select team_run::text from task_issue_custody where issue = $1 for update`, launch.Issue).Scan(&held); err != nil {
+		var known bool
+		if err := tx.QueryRow(ctx, `select exists (select 1 from task_issue_custody where team_run = $1::uuid)`, team).Scan(&known); err != nil {
 			return err
 		}
-		if held != team {
+		if !known {
 			return ErrTaskCustodyChanged
 		}
 		var previous uint64
 		var priorTask string
 		var ended *time.Time
-		err := tx.QueryRow(ctx, `select launch, task_key, ended_at from task_agent_launches where issue = $1 and attempt = $2::uuid order by launch desc limit 1`,
-			launch.Issue, launch.Attempt).Scan(&previous, &priorTask, &ended)
+		err := tx.QueryRow(ctx, `select launch, task_key, ended_at from task_agent_launches where issue = $1 and attempt = $2::uuid and team_run = $3::uuid order by launch desc limit 1 for update`,
+			launch.Issue, launch.Attempt, team).Scan(&previous, &priorTask, &ended)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
@@ -300,33 +403,49 @@ func (s *Store) ReserveTaskLaunch(ctx context.Context, launch claim.TaskLaunch, 
 			if launch.Launch != previous+1 || previous != 0 && ended == nil {
 				return ErrTaskCustodyChanged
 			}
-			if _, err := tx.Exec(ctx, `insert into task_agent_launches (issue, task_key, attempt, launch, claim_token) values ($1, $2, $3::uuid, $4, $5)`,
-				launch.Issue, launch.Task, launch.Attempt, launch.Launch, worker); err != nil {
+			if _, err := tx.Exec(ctx, `insert into task_agent_launches (issue, task_key, team_run, attempt, launch, claim_token)
+				values ($1, $2, $3::uuid, $4::uuid, $5, $6) on conflict do nothing`,
+				launch.Issue, launch.Task, team, launch.Attempt, launch.Launch, worker); err != nil {
 				return err
 			}
 		}
-		var storedTask string
-		if err := tx.QueryRow(ctx, `select task_key, binding_id::text, claim_token, session, process_generation, process_locator, ended_at
-			from task_agent_launches where issue = $1 and attempt = $2::uuid and launch = $3`,
-			launch.Issue, launch.Attempt, launch.Launch).Scan(&storedTask, &saved.BindingID, &saved.Claim, &saved.Session,
-			&saved.ProcessGeneration, &saved.ProcessLocator, &saved.EndedAt); err != nil {
+		current, err := readSavedTaskLaunch(ctx, tx, launch, team)
+		if err != nil {
 			return err
 		}
-		if storedTask != launch.Task || worker != saved.Claim || saved.EndedAt != nil {
+		if worker != current.Claim || current.EndedAt != nil {
 			return ErrTaskCustodyChanged
 		}
+		saved = current
 		return nil
 	})
+	return saved, err
+}
+
+func (s *Store) ReadTaskLaunch(ctx context.Context, launch claim.TaskLaunch, team string) (SavedTaskLaunch, error) {
+	return ReadOnly(pg.WithFirst(ctx), s.pool, "read the exact task launch", func(ctx context.Context, tx pgx.Tx) (SavedTaskLaunch, error) {
+		return readSavedTaskLaunch(ctx, tx, launch, team)
+	})
+}
+
+func readSavedTaskLaunch(ctx context.Context, tx pgx.Tx, launch claim.TaskLaunch, team string) (SavedTaskLaunch, error) {
+	saved := SavedTaskLaunch{TaskLaunch: launch, TaskLaunchProof: claim.TaskLaunchProof{TeamRun: team}}
+	err := tx.QueryRow(ctx, `select binding_id::text, claim_token, session, process_generation, process_locator, ended_at
+		from task_agent_launches where issue = $1 and attempt = $2::uuid and launch = $3 and team_run = $4::uuid and task_key = $5`,
+		launch.Issue, launch.Attempt, launch.Launch, team, launch.Task).
+		Scan(&saved.BindingID, &saved.Claim, &saved.Session, &saved.ProcessGeneration, &saved.ProcessLocator, &saved.EndedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return SavedTaskLaunch{}, ErrTaskCustodyChanged
+	}
 	return saved, err
 }
 
 func (s *Store) RecordTaskSession(ctx context.Context, saved SavedTaskLaunch, session string) error {
 	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx, `update task_agent_launches l set session = $7
-			from task_issue_custody c where c.issue = l.issue and c.team_run = $5::uuid
-			  and l.issue = $1 and l.attempt = $2::uuid and l.launch = $3 and l.task_key = $4 and l.binding_id = $6::uuid
-			  and l.ended_at is null and (l.session = '' or l.session = $7)`,
-			saved.Issue, saved.Attempt, saved.Launch, saved.Task, saved.TeamRun, saved.BindingID, session)
+			where l.issue = $1 and l.attempt = $2::uuid and l.launch = $3 and l.task_key = $4 and l.team_run = $5::uuid
+			  and l.binding_id = $6::uuid and l.ended_at is null and (l.session = '' or l.session = $7) and l.claim_token = $8`,
+			saved.Issue, saved.Attempt, saved.Launch, saved.Task, saved.TeamRun, saved.BindingID, session, saved.Claim)
 		if err == nil && tag.RowsAffected() != 1 {
 			return ErrTaskCustodyChanged
 		}
@@ -337,10 +456,16 @@ func (s *Store) RecordTaskSession(ctx context.Context, saved SavedTaskLaunch, se
 func (s *Store) BindTaskProcess(ctx context.Context, saved SavedTaskLaunch, generation uint64) error {
 	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx, `update task_agent_launches l set process_generation = $5, process_locator = coalesce(l.process_locator, c.locator)
-			from claims c where c.token = l.claim_token and c.issue = l.issue and c.generation = $5 and $5 > 0
+			from claims c, task_issue_custody team join issues i on i.key = team.issue
+			where c.token = l.claim_token and c.issue = team.issue and c.generation = $5 and $5 > 0
+			  and team.team_run = l.team_run
+			  and (l.issue = team.issue or (c.project = lower(i.project) and c.tree = i.tree
+			    and i.stopped_by = '' and i.status in ('in_progress', 'testing', 'needs_review', 'retro')
+			    and exists (select 1 from slots where issue = i.key)))
 			  and l.issue = $1 and l.attempt = $2::uuid and l.launch = $3 and l.binding_id = $4::uuid
-			  and l.ended_at is null and l.process_generation in (0, $5) and l.task_key = $6`,
-			saved.Issue, saved.Attempt, saved.Launch, saved.BindingID, generation, saved.Task)
+			  and l.task_key = $6 and l.team_run = $7::uuid and l.claim_token = $8
+			  and l.ended_at is null and l.process_generation in (0, $5)`,
+			saved.Issue, saved.Attempt, saved.Launch, saved.BindingID, generation, saved.Task, saved.TeamRun, saved.Claim)
 		if err == nil && tag.RowsAffected() != 1 {
 			return ErrTaskCustodyChanged
 		}
@@ -351,11 +476,11 @@ func (s *Store) BindTaskProcess(ctx context.Context, saved SavedTaskLaunch, gene
 func (s *Store) RecordTaskProcessExit(ctx context.Context, saved SavedTaskLaunch) error {
 	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx, `update task_agent_launches l set ended_at = coalesce(l.ended_at, c.process_ended_at)
-			from claims c where c.token = l.claim_token and c.issue = l.issue
-			  and l.issue = $1 and l.attempt = $2::uuid and l.launch = $3 and l.binding_id = $4::uuid and l.task_key = $5
+			from claims c where c.token = l.claim_token
+			  and l.issue = $1 and l.attempt = $2::uuid and l.launch = $3 and l.binding_id = $4::uuid and l.task_key = $5 and l.team_run = $6::uuid and l.claim_token = $7
 			  and (l.ended_at is not null or (l.process_generation > 0 and l.process_generation = c.process_ended_generation
 			    and c.process_ended_at is not null and l.process_locator->>'incarnation' = c.process_ended_incarnation))`,
-			saved.Issue, saved.Attempt, saved.Launch, saved.BindingID, saved.Task)
+			saved.Issue, saved.Attempt, saved.Launch, saved.BindingID, saved.Task, saved.TeamRun, saved.Claim)
 		if err == nil && tag.RowsAffected() != 1 {
 			return ErrTaskCustodyChanged
 		}
@@ -383,9 +508,9 @@ func (s *Store) RecordObservedTaskExit(ctx context.Context, saved SavedTaskLaunc
 		tag, err := tx.Exec(ctx, `update task_agent_launches set ended_at = coalesce(ended_at, $7),
 			process_generation = case when $9 and session = '' then 0 else process_generation end
 			where issue = $1 and attempt = $2::uuid and launch = $3 and binding_id = $4::uuid
-			  and process_generation = $5 and process_locator = $6::jsonb and task_key = $8`,
+			  and process_generation = $5 and process_locator = $6::jsonb and task_key = $8 and team_run = $10::uuid`,
 			saved.Issue, saved.Attempt, saved.Launch, saved.BindingID, saved.ProcessGeneration, saved.ProcessLocator, observed.At, saved.Task,
-			observed.Cause.Kind == runtime.DeathMissingCheckout)
+			observed.Cause.Kind == runtime.DeathMissingCheckout, saved.TeamRun)
 		if err == nil && tag.RowsAffected() != 1 {
 			return ErrTaskCustodyChanged
 		}

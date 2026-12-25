@@ -1301,6 +1301,9 @@ func planHeld(sent planRecordInput, stored workflowstore.Plan) planRecordInput {
 	if sent.PlanGroup != "" {
 		held.PlanGroup = stored.Group
 	}
+	if sent.ProductionCheckRole != nil {
+		held.ProductionCheckRole = &stored.ProductionCheckRole
+	}
 	var document workflowstore.PlanDocument
 	if stored.Document != nil {
 		document = *stored.Document
@@ -1314,12 +1317,7 @@ func planHeld(sent planRecordInput, stored workflowstore.Plan) planRecordInput {
 	if sent.Tasks != nil {
 		held.Tasks = make([]planTaskInput, len(stored.Tasks))
 		for index, task := range stored.Tasks {
-			held.Tasks[index] = planTaskInput{
-				ID: task.ID, BlockID: task.BlockID, Steps: task.Steps, Needs: task.Needs,
-				Attesters: task.Attesters, Role: task.Role, Type: task.Type, Agent: task.Agent, Model: task.Model,
-				Attests: task.Attests, Workspace: task.Workspace, Merges: task.Merges,
-				Repository: task.Repository, PullRequest: task.PullRequest,
-			}
+			held.Tasks[index] = planTaskInputOf(task)
 		}
 	}
 	return held

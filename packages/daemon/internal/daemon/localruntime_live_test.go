@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -34,12 +35,13 @@ const localStopGrace = 15 * time.Second
 const localObserveInterval = 2 * time.Second
 
 type localPane struct {
-	spec    runtime.SpawnSpec
-	cmd     *exec.Cmd
-	locator runtime.Locator
-	pid     int
-	log     string
-	done    chan struct{}
+	taskScope runtime.TaskScopeConn
+	spec      runtime.SpawnSpec
+	cmd       *exec.Cmd
+	locator   runtime.Locator
+	pid       int
+	log       string
+	done      chan struct{}
 }
 
 func (p *localPane) running() bool {
@@ -392,6 +394,9 @@ func (r *localRuntime) agentCommand(spec runtime.SpawnSpec, bootToken runtime.Se
 			"--boot-token-file", bootToken.Path,
 			"--", r.omp, "--mode", "rpc", "--append-system-prompt", promptFile,
 		}
+		if spec.TaskScope {
+			argv = slices.Insert(argv, 6, "--"+shimwire.TaskScopeFlag)
+		}
 		if spec.ResumeSessionFile != "" {
 			argv = slices.Insert(argv, len(argv)-4, "--resume="+spec.ResumeSessionFile)
 			pairs = []string{runtime.SessionExclusiveVariable + "=" + runtime.SessionExclusiveValue}
@@ -411,8 +416,12 @@ func (r *localRuntime) agentCommand(spec runtime.SpawnSpec, bootToken runtime.Se
 		}
 		pairs = append(pairs, tmuxPairs[i+1])
 	}
-	command := shellprefix.Word(r.legion) + " worker-shim --connect " + shellprefix.Word(r.stream) +
-		" --boot-token-file " + shellprefix.Word(bootToken.Path) + " -- " + inner
+	command := "exec " + shellprefix.Word(r.legion) + " worker-shim --connect " + shellprefix.Word(r.stream) +
+		" --boot-token-file " + shellprefix.Word(bootToken.Path)
+	if spec.TaskScope {
+		command += " --" + shimwire.TaskScopeFlag
+	}
+	command += " -- " + inner
 	return []string{"sh", "-c", command}, pairs, nil
 }
 
@@ -444,6 +453,49 @@ func (r *localRuntime) paneEnvironment(token claim.Token, variables []string, is
 		env = append(env, r.claimEnvironment(token)...)
 	}
 	return append(env, variables...)
+}
+
+func (r *localRuntime) TrackTaskScope(_ context.Context, loc runtime.Locator, generation uint64) error {
+	pane, ok := r.pane(loc)
+	if !ok || pane.spec.Generation != generation {
+		return fmt.Errorf("no fixture process for %s generation %d", loc.Claim, generation)
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if pane.taskScope != nil {
+		return nil
+	}
+	conn, ok := r.conns.Conn(loc.Claim)
+	if !ok {
+		return fmt.Errorf("no fixture worker stream for %s", loc.Claim)
+	}
+	peer, ok := conn.(runtime.TaskScopeConn)
+	if !ok {
+		return fmt.Errorf("no fixture worker stream proof for %s", loc.Claim)
+	}
+	pid, gen, err := peer.TaskScopePeer()
+	if err != nil || pid != pane.pid || gen != generation {
+		return fmt.Errorf("wrong fixture worker for %s generation %d: pid=%d, generation=%d, %v", loc.Claim, generation, pid, gen, err)
+	}
+	pane.taskScope = peer
+	return nil
+}
+
+func (r *localRuntime) StopTaskScope(ctx context.Context, loc runtime.Locator, generation uint64) error {
+	if err := r.TrackTaskScope(ctx, loc, generation); err != nil {
+		return err
+	}
+	pane, ok := r.pane(loc)
+	if !ok {
+		return fmt.Errorf("lost the fixture's exact process for %s", loc.Claim)
+	}
+	if err := r.stop(ctx, loc); err != nil {
+		return err
+	}
+	if !pane.taskScope.TaskScopeEnded(ctx) {
+		return fmt.Errorf("the fixture has no scope end proof for %s generation %d", loc.Claim, generation)
+	}
+	return nil
 }
 
 func (r *localRuntime) Suspend(ctx context.Context, loc runtime.Locator) error {

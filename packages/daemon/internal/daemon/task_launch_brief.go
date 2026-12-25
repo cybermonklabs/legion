@@ -85,6 +85,9 @@ func renderTaskLaunchBrief(snapshot dispatch.WorkflowSnapshot, attempt dispatch.
 	}
 	identity := reportTaskIdentity{Run: launch.Attempt, Launch: launch.Launch, BindingID: launch.BindingID,
 		reportTaskContext: reportTaskContext{Phase: at}}
+	if attempt.TeamIssue != "" && attempt.TeamIssue != launch.Issue {
+		identity.Issue = launch.Issue
+	}
 	encoded, _ := json.Marshal(identity)
 	fmt.Fprintf(&text, "\n\nTask report identity: %s", encoded)
 	return text.String()

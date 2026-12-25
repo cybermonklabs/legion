@@ -242,6 +242,7 @@ func TestEveryAgentRouteWaitsForItsStreamWhereTheRecordNamesItTheAgentOfARun(t *
 				return registerPlan(r.h, architect.grant(t), "LEGION-208", planDoc, 9)
 			}}}
 		}},
+		"POST /legion/v1/tasks/take": {none: "it asks Dispatch to grant a task and queues a read of the original source; " + noFact},
 		"POST /legion/v1/tasks/stop": {waits: func(t *testing.T, r *awaitRig) []agentRequest {
 			seedTree(t, r.h, "LEGION-208")
 			setIssue(t, r.h, "LEGION-208", func(issue *record.Issue) { issue.Phase = phase.Accepting })

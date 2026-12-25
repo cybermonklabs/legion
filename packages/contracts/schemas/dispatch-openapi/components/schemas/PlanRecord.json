@@ -24,6 +24,9 @@
       ],
       "type": "string"
     },
+    "production_check_role": {
+      "type": "string"
+    },
     "source": {
       "enum": [
         "default",

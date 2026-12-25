@@ -1,0 +1,218 @@
+package api
+
+import (
+	"context"
+	"errors"
+	"math"
+	"strings"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
+)
+
+type taskPullReads struct {
+	observed      map[report.ResultPullRequest]*delivery.PullRequestHead
+	inherited     string
+	callerProject string
+}
+
+func (s *server) prepareTaskPullRequests(ctx context.Context, issue, callerProject string, tasks []workflowstore.PlanTask) (taskPullReads, error) {
+	reads := taskPullReads{callerProject: callerProject}
+	pool := s.deps.Store.Pool
+	for i := range tasks {
+		task := &tasks[i]
+		if task.PullRequest == 0 {
+			continue
+		}
+		if task.Repository == "" {
+			if reads.inherited == "" {
+				effective, err := refs.IssueRepository(ctx, pool, issue)
+				if err != nil {
+					return reads, err
+				}
+				if effective != nil {
+					reads.inherited = refs.RepoKey(*effective)
+				}
+			}
+			task.Repository = reads.inherited
+		}
+		owner, repo, err := refs.ParseGitHubRepo(task.Repository)
+		if err != nil || task.PullRequest < 1 || task.PullRequest > math.MaxInt32 {
+			return reads, errorf(apicode.PlanInput, "task %s needs a positive pull request number and its source repository", task.ID)
+		}
+		task.Repository = refs.ExternalRepo(owner, repo)
+		ref := report.ResultPullRequest{Repository: task.Repository, Number: task.PullRequest}
+		if _, duplicate := reads.observed[ref]; duplicate {
+			return reads, errorf(apicode.PlanInput, "task %s duplicates the binding of pull request %s#%d", task.ID, ref.Repository, ref.Number)
+		}
+		if reads.observed == nil {
+			reads.observed = make(map[report.ResultPullRequest]*delivery.PullRequestHead)
+		}
+		reads.observed[ref] = nil
+		var boundIssue, boundTask string
+		err = pool.QueryRow(ctx, `select issue_key, task_key from workflow_task_pull_requests where repo = $1 and number = $2`,
+			ref.Repository, ref.Number).Scan(&boundIssue, &boundTask)
+		if err == nil {
+			if err := reads.checkTaskPullBinding(ctx, pool, issue, *task, boundIssue, boundTask); err != nil {
+				return reads, err
+			}
+			continue
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return reads, err
+		}
+		current, err := workflowstore.ReadTaskPullHead(ctx, pool, ref.Repository, ref.Number)
+		if err != nil {
+			return reads, err
+		}
+		if current.Issue != "" && current.Issue != issue {
+			return reads, anotherIssuesTaskPull(ref.Repository, ref.Number)
+		}
+		if commitid.Valid(current.Head) && current.Branch != "" && current.InRepository != nil {
+			continue
+		}
+		pull, err := s.deps.Attributor.ReadOriginalTaskPull(ctx, pool, s.deps.GitHub, ref.Repository, ref.Number, s.clock().Now())
+		if err != nil || pull.VerifiedHeadRepository == "" {
+			return reads, unknownTaskPull(*task, ref.Repository)
+		}
+		if !strings.EqualFold(ref.Repository, pull.VerifiedHeadRepository) {
+			return reads, outsideTaskPull(*task, ref.Repository)
+		}
+		if pull.IssueKey != nil && *pull.IssueKey != issue {
+			return reads, anotherIssuesTaskPull(ref.Repository, ref.Number)
+		}
+		reads.observed[ref] = &pull
+	}
+	return reads, nil
+}
+
+func (reads taskPullReads) lock(ctx context.Context, tx pgx.Tx) error {
+	if len(reads.observed) == 0 {
+		return nil
+	}
+	repositories := make([]string, 0, len(reads.observed))
+	numbers := make([]int, 0, len(reads.observed))
+	for ref := range reads.observed {
+		repositories = append(repositories, ref.Repository)
+		numbers = append(numbers, ref.Number)
+	}
+	return store.ExecLockWait(ctx, tx, `
+		select pg_advisory_xact_lock(key)
+		from (select distinct `+refs.PullRequestHeadLockKeyOf("p.repo")+` as key
+		      from unnest($1::text[], $2::bigint[]) p(repo, number) order by key offset 0) locked`,
+		repositories, numbers)
+}
+
+func bindTaskPullRequests(ctx context.Context, tx pgx.Tx, broker *events.Broker, plan *workflowstore.Plan, reads taskPullReads) error {
+	if reads.inherited != "" {
+		repository, err := refs.IssueRepository(ctx, tx, plan.Issue)
+		if err != nil {
+			return err
+		}
+		if repository == nil || refs.RepoKey(*repository) != reads.inherited {
+			return errReportStale
+		}
+	}
+	for _, task := range plan.Tasks {
+		if task.PullRequest == 0 {
+			continue
+		}
+		ref := report.ResultPullRequest{Repository: task.Repository, Number: task.PullRequest}
+		observed, prepared := reads.observed[ref]
+		if !prepared {
+			return errReportStale
+		}
+		if err := reads.bindTaskPull(ctx, tx, broker, plan.Issue, task, observed); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (reads taskPullReads) bindTaskPull(ctx context.Context, tx pgx.Tx, broker *events.Broker, issue string, task workflowstore.PlanTask, observed *delivery.PullRequestHead) error {
+	repository := task.Repository
+	var boundIssue, boundTask string
+	err := tx.QueryRow(ctx, `select issue_key, task_key from workflow_task_pull_requests where repo = $1 and number = $2`,
+		repository, task.PullRequest).Scan(&boundIssue, &boundTask)
+	if err == nil {
+		return reads.checkTaskPullBinding(ctx, tx, issue, task, boundIssue, boundTask)
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	if observed != nil {
+		if err := delivery.RecordObservedTaskPullHead(ctx, tx, *observed); err != nil {
+			return err
+		}
+	}
+	current, err := workflowstore.ReadTaskPullHead(ctx, tx, repository, task.PullRequest)
+	if err != nil {
+		return err
+	}
+	if !commitid.Valid(current.Head) || current.Branch == "" || current.InRepository == nil {
+		return unknownTaskPull(task, repository)
+	}
+	if !*current.InRepository {
+		return outsideTaskPull(task, repository)
+	}
+	if current.Issue != "" && current.Issue != issue {
+		return anotherIssuesTaskPull(repository, task.PullRequest)
+	}
+	if observed != nil {
+		if current.Head != observed.HeadSHA || current.Branch != observed.HeadRef ||
+			current.EventAt == nil || !current.EventAt.Equal(*observed.EventAt) {
+			return errReportStale
+		}
+	}
+	if _, err := tx.Exec(ctx, `
+		insert into workflow_task_pull_requests (repo, number, issue_key, task_key, original_author, original_branch)
+		values ($1, $2, $3, $4, nullif($5::text, ''), $6) on conflict (repo, number) do nothing`,
+		repository, task.PullRequest, issue, task.TaskKey(), current.Author, current.Branch); err != nil {
+		return err
+	}
+	if err := tx.QueryRow(ctx, `select issue_key, task_key from workflow_task_pull_requests where repo = $1 and number = $2`,
+		repository, task.PullRequest).Scan(&boundIssue, &boundTask); err != nil {
+		return err
+	}
+	if err := reads.checkTaskPullBinding(ctx, tx, issue, task, boundIssue, boundTask); err != nil {
+		return err
+	}
+	return delivery.RecordTaskPullAttribution(ctx, tx, broker, current.Repository, task.PullRequest, issue)
+}
+
+func unknownTaskPull(task workflowstore.PlanTask, repository string) error {
+	return errorf(apicode.PlanInput, "task %s needs the head repository of pull request %s#%d to be read before binding", task.ID, repository, task.PullRequest)
+}
+
+func outsideTaskPull(task workflowstore.PlanTask, repository string) error {
+	return errorf(apicode.PlanInput, "task %s cannot bind pull request %s#%d because its head branch is outside the source repository", task.ID, repository, task.PullRequest)
+}
+
+func anotherIssuesTaskPull(repository string, number int) error {
+	return errorf(apicode.PlanInput, "pull request %s#%d already belongs to other work", repository, number)
+}
+
+func (reads taskPullReads) checkTaskPullBinding(ctx context.Context, q store.Queryer, issue string, task workflowstore.PlanTask, boundIssue, boundTask string) error {
+	if boundIssue == issue && boundTask == task.TaskKey() {
+		return nil
+	}
+	var project, taskID string
+	var private bool
+	err := q.QueryRow(ctx, `
+		select i.project_key, p.visibility = 'private', coalesce(slot.task_id, $2)
+		from issues i join projects p on p.key = i.project_key
+		left join workflow_task_slots slot on slot.issue_key = i.key and slot.task_key = $2
+		where i.key = $1`, boundIssue, boundTask).Scan(&project, &private, &taskID)
+	if err == nil && referenceSeen(ctx)(project) && (!private || reads.callerProject == "" || reads.callerProject == project) {
+		return errorf(apicode.PlanInput, "pull request %s#%d is already bound to task %s in %s", task.Repository, task.PullRequest, taskID, boundIssue)
+	}
+	return errorf(apicode.PlanInput, "pull request %s#%d is already bound to another task", task.Repository, task.PullRequest)
+}

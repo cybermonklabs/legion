@@ -869,6 +869,10 @@ func (s *server) storeArtifact(
 		return
 	}
 	if kind == "doc" {
+		if err := s.requirePlanDocumentWrite(r, tx, artifact, actor); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 		written, err := docs.WriteDocumentText(documentCtx, s.deps.Docs, artifact.ID, string(input.content), actor, documentSummary, created || converted, documentPrecondition(input.precondition, input.deleteCount))
 		if err != nil {
 			s.writeUploadDocumentError(w, r, tx, err, input.name, artifact.ID)
@@ -1671,6 +1675,10 @@ func (s *server) nameVersion(w http.ResponseWriter, r *http.Request, input creat
 		writeError(w, r, apicode.NotDocument, "artifact is not a document")
 		return
 	}
+	if err := s.requirePlanDocumentWrite(r, tx, artifact, actor); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
 	defer ledger.Discard()
 	named, err := s.deps.Docs.NamedVersion(documentCtx, artifact.ID, summary, actor)
@@ -1840,6 +1848,10 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 		return
 	}
 	if err := refuseDeletedUnderOwnerLock(r.Context(), tx, artifact.ID); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if err := s.requirePlanDocumentWrite(r, tx, artifact, actor); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}

@@ -1,6 +1,9 @@
 package shimwire
 
 const (
+	TaskScopeFlag       = "task-process-scope"
+	TaskScopeEndedFrame = "task_process_scope_ended"
+	TaskScopeEndedJSON  = `{"type":"task_process_scope_ended"}`
 	ReapOrphansFlag     = "reap-orphans"
 	SessionEvidenceFlag = "session-evidence-id"
 	AgentSecretsBinFlag = "agent-secrets-bin"

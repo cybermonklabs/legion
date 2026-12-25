@@ -141,7 +141,9 @@ Use `dispatch issue blocker add` to record the dependency between the existing i
 A ready child can start after an ancestor signs off, without waiting for the ancestor to merge.
 The child's dependencies, the tree's design gate and admission capacity still apply.
 
-A parent task that needs child work uses the required child result.
+A parent plan can bind a task to an existing child with `issue="dispatch://WIDGETS-43"` in its `plan_task` block.
+Tasks that name that input wait for the child's verified close.
+Independent parent tasks can run and merge while the child is open.
 The parent stays open while any child remains open.
 For a check that needs child code, the parent records its own result and the tested base containing the merges it needs.
 Use the actual revision checked in each repository. For a check that depends on a deployment, record which deployment contains the required work.
@@ -153,6 +155,12 @@ Independent tasks with different agents can run at the same time.
 A reused agent runs one task at a time.
 The project default runs a planner, then an implementer, then a tester and reviewer together, then the architect's acceptance.
 A custom plan runs the tasks it names.
+
+An architect can ask the Legion tool to `take_task` on another issue by giving the original issue key and task key.
+The taking team uses its existing capacity, and the task, worker reports and results stay on the original issue.
+The daemon checks that team's repository access and tools, and Dispatch checks the task's original approval and custody.
+Use `@plan` as the task key when taking the issue's plan.
+Plan authority belongs to the current holder of that task.
 
 | Role | What it delivers |
 | --- | --- |
@@ -179,7 +187,12 @@ An incidental defect found during merge or retro goes to the architect. A defect
 Write a `plan_task` block for each runnable task in the issue's `plan.md` document.
 Give it a unique lowercase ID, one `role` and text that describes the result and how to check it.
 `needs` gives the task's prerequisites. `attests` gives the tasks whose work a checker judges.
-Use space-separated Dispatch references to blocks in the same `plan.md` for both.
+Use space-separated Dispatch references for both.
+`attests` names task blocks in the same plan.
+`needs` can name a task block in a different issue or project, such as `dispatch://WIDGETS-43/artifact/plan-md#b-index`.
+Use `dispatch://WIDGETS-43/tasks/default/review` for the original `review` task of a documentless default plan.
+An issue reference such as `dispatch://WIDGETS-43` waits until every planned merge has reached its protected base, or until verified close when the issue has no planned merges.
+Dispatch refuses missing references and dependencies that would form a cycle.
 `agent` identifies an agent to reuse across tasks. Omit it for a fresh agent on a new task.
 An available agent normally keeps a retry of its own task. An implementation author assigned to check that work gets an independent replacement.
 Use `model` only to select a model available in the deployment.

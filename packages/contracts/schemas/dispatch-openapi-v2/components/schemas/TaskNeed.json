@@ -1,20 +1,19 @@
 {
   "additionalProperties": false,
   "properties": {
-    "kind": {
+    "issue": {
       "type": "string"
     },
-    "number": {
-      "minimum": 1,
-      "type": "integer"
+    "reference": {
+      "type": "string"
     },
-    "repository": {
+    "task_key": {
       "type": "string"
     }
   },
   "required": [
-    "repository",
-    "number"
+    "reference",
+    "issue"
   ],
   "type": "object"
 }

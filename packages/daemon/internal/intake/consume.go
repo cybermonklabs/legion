@@ -86,6 +86,7 @@ type ConsumerSpec struct {
 
 	DispatchGap  func()
 	HandoffIssue func(context.Context, IssueHint, func(error)) bool
+	OutsideIssue func(string) bool
 	GitHubGap    func(context.Context) error
 
 	HandlerLimit time.Duration

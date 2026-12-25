@@ -1,6 +1,6 @@
 {
   "post": {
-    "description": "Open a closed task for a new take after observing the end of every launch named by that release. Send the same release ID with the exact task launch identities.",
+    "description": "Open a task for a fresh take as its executing daemon or as a person after its launches and their work have ended. Send the same release ID with the exact task launch identities.",
     "operationId": "postApiV2IssuesByKeyTasksByTaskReleaseOpen",
     "parameters": [
       {

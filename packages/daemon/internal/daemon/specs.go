@@ -164,7 +164,7 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 		}
 	}
 	var corrected *RepositoryCorrection
-	if s.repository != nil {
+	if s.repository != nil && (!exact || !task.Outside) {
 		read, err := s.repository(ctx, c.Issue)
 		if err != nil {
 			return runtime.SpawnSpec{}, fmt.Errorf("the repository of %s: %w", c.Token, err)
@@ -178,6 +178,10 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 				return runtime.SpawnSpec{}, err
 			}
 			spec.Repository = repo
+		}
+		spec.TaskScope = task.Outside
+		if task.Outside {
+			spec.DefaultBranch = task.DefaultBranch
 		}
 		var err error
 		resolved, err = s.resolveTaskRole(ctx, c, task, spec.Repository, spec.DefaultBranch)
@@ -203,7 +207,11 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 			return runtime.SpawnSpec{}, fmt.Errorf("the merged heads of %s: %w", c.Token, err)
 		}
 	}
-	spec.IssueTrailer = s.issueTrailer(spec.Repository, c.Issue)
+	issue := c.Issue
+	if exact && task.Outside {
+		issue = task.Snapshot.Issue
+	}
+	spec.IssueTrailer = s.issueTrailer(spec.Repository, issue)
 	if exact {
 		spec.ReviewHead = task.Placement.Revision
 		for _, pull := range task.Snapshot.PullRequests {

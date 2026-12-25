@@ -106,9 +106,25 @@ func (s *server) registerPlan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	artifactID := strings.ToLower(req.ArtifactID)
-	_, generation, _, ok := s.planOwner(w, r, req.GrantID, req.Issue)
+	grant, ok := s.architectGrant(w, r, req.GrantID)
 	if !ok {
 		return
+	}
+	ownerRefusal := &heldAnswer{header: w.Header()}
+	generation, localOwner := s.planOwner(ownerRefusal, r, grant, req.Issue)
+	writeOwnerRefusal := func() {
+		w.WriteHeader(ownerRefusal.status)
+		_, _ = w.Write(ownerRefusal.body.Bytes())
+	}
+	var outside *dispatch.WorkflowSnapshot
+	if !localOwner {
+		if ownerRefusal.status != http.StatusInternalServerError {
+			outside = s.outsidePlanSnapshot(r.Context(), req.Issue, grant)
+		}
+		if outside == nil {
+			writeOwnerRefusal()
+			return
+		}
 	}
 	approval, ok := s.documentOfIssue(w, r, artifactID, req.Issue, registerPlanRoute)
 	if !ok {
@@ -125,7 +141,11 @@ func (s *server) registerPlan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if given.TaskForm() {
-		s.registerTaskPlan(w, r, req.Issue, generation, given)
+		s.registerTaskPlan(w, r, req.Issue, generation, grant, given, outside)
+		return
+	}
+	if !localOwner {
+		writeOwnerRefusal()
 		return
 	}
 	s.readImportedPlan(w, r, req.Issue, given)
@@ -152,15 +172,11 @@ func filePinned(recorded, blocks []plan.PlanRole) map[string]plan.PlanRole {
 	return pinned
 }
 
-func (s *server) planOwner(w http.ResponseWriter, r *http.Request, grantID, issue string) (credential.Grant, uint64, string, bool) {
-	grant, ok := s.architectGrant(w, r, grantID)
-	if !ok {
-		return credential.Grant{}, 0, "", false
-	}
+func (s *server) planOwner(w http.ResponseWriter, r *http.Request, grant credential.Grant, issue string) (uint64, bool) {
 	recorded, owned, err := s.ownedIssue(r.Context(), issue, grant.Claim)
 	if err != nil {
 		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read issue tree membership")
-		return credential.Grant{}, 0, "", false
+		return 0, false
 	}
 	if recorded != nil && owned {
 		var reenters bool
@@ -172,39 +188,36 @@ func (s *server) planOwner(w http.ResponseWriter, r *http.Request, grantID, issu
 		if err != nil {
 			s.logRequestFailure(r, err, "api: read whether a child parked at done runs again at a first step", "issue", issue)
 			s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", fmt.Sprintf("could not read whether %s runs again at a first step", issue))
-			return credential.Grant{}, 0, "", false
+			return 0, false
 		}
 		if reenters {
-			return grant, 0, "", true
+			return 0, true
 		}
-		return grant, recorded.Generation, "", true
+		return recorded.Generation, true
 	}
 	if recorded != nil {
-		if s.releaseWouldTake(w, r, grant, issue) {
-			return grant, 0, grant.Tree, true
-		}
-		return credential.Grant{}, 0, "", false
+		return 0, s.releaseWouldTake(w, r, grant, issue)
 	}
 	if s.dispatch == nil {
 		s.writeFailure(w, r, http.StatusInternalServerError, "DISPATCH_UNAVAILABLE", "Dispatch is unavailable")
-		return credential.Grant{}, 0, "", false
+		return 0, false
 	}
 	read := s.cachedIssueReader(registerPlanRoute)
 	shown, found := read(w, r, issue)
 	if !found {
-		return credential.Grant{}, 0, "", false
+		return 0, false
 	}
 	if _, ok := s.treeChain(w, r, issue, shown, grant.Tree, read); !ok {
-		return credential.Grant{}, 0, "", false
+		return 0, false
 	}
 	switch shown.Status {
 	case "triage", "backlog", "icebox", "todo":
-		return grant, 0, "", true
+		return 0, true
 	}
 	s.writeFailure(w, r, http.StatusConflict, "ISSUE_ALREADY_RELEASED", fmt.Sprintf(
 		"%s is %s in Dispatch and the daemon holds no record of it; register_plan takes a plan for an issue the daemon has not recorded only while it is triage, backlog, icebox or todo",
 		issue, shown.Status))
-	return credential.Grant{}, 0, "", false
+	return 0, false
 }
 
 func (s *server) releaseWouldTake(w http.ResponseWriter, r *http.Request, grant credential.Grant, issue string) bool {

@@ -100,6 +100,8 @@ type runReportWrite struct {
 	tx          pgx.Tx
 	writer      issueWriter
 	project     string
+	teamProject string
+	teamIssue   string
 	open        bool
 	events      []model.Event
 	defaultHead taskLaunchHead
@@ -139,7 +141,16 @@ func (s *server) mutateRunReportPrepared(w http.ResponseWriter, r *http.Request,
 	}
 	defer tx.Rollback(ctx)
 	write.tx = tx
-	err = store.LockOwnerAndRead(ctx, tx, store.IssueOwner(target.issue),
+	teamProject, teamIssue, err := taskRunAuthority(ctx, tx, target.issue, target.run)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if daemonOnly && teamProject != "" && !writer.provesProjectDaemon(teamProject) {
+		s.writeHandlerError(w, r, errReportDaemon)
+		return
+	}
+	err = store.LockOwnersAndRead(ctx, tx, taskTakeOwners(target.issue, teamIssue),
 		`select project_key, closed_at is null from issues where key = $1`, []any{target.issue}, &write.project, &write.open)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = errorf(apicode.IssueNotFound, "issue not found")
@@ -148,7 +159,19 @@ func (s *server) mutateRunReportPrepared(w http.ResponseWriter, r *http.Request,
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if daemonOnly && !writer.provesProjectDaemon(write.project) {
+	write.teamProject, write.teamIssue, err = taskRunAuthority(ctx, tx, target.issue, target.run)
+	if err == nil {
+		err = taskSourceScope(ctx, tx, writer, target.issue)
+	}
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if teamIssue != write.teamIssue {
+		s.writeHandlerError(w, r, errReportStale)
+		return
+	}
+	if daemonOnly && !writer.provesProjectDaemon(write.executingProject()) {
 		s.writeHandlerError(w, r, errReportDaemon)
 		return
 	}
@@ -165,6 +188,13 @@ func (s *server) mutateRunReportPrepared(w http.ResponseWriter, r *http.Request,
 		s.publish(ctx, write.events...)
 	}
 	WriteJSON(w, http.StatusOK, answer)
+}
+
+func (write *runReportWrite) executingProject() string {
+	if write.teamProject != "" {
+		return write.teamProject
+	}
+	return write.project
 }
 
 func (write *runReportWrite) projectedRun() (workflowstore.ReportRun, error) {
@@ -211,6 +241,9 @@ func bindReportLaunch(write *runReportWrite) (any, error) {
 	}
 	if input.TeamRun != "" {
 		return bindTaskLaunch(write, input, number, id)
+	}
+	if !write.writer.provesProjectDaemon(write.project) {
+		return nil, errReportDaemon
 	}
 	if input.Start < 1 || !text.IsSessionID(input.Session) {
 		return nil, errorf(apicode.RunReportInput, "a launch requires a session ID and positive start ordinal")
@@ -435,7 +468,10 @@ func (s *server) acceptRunReport(write *runReportWrite) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	author, err := reportSubmitter(r, write.writer, write.project, input, launch.Session)
+	if write.teamIssue != "" && write.writer.callerProject != write.teamProject {
+		return nil, errReportSession
+	}
+	author, err := reportSubmitter(r, write.writer, write.executingProject(), input, launch.Session)
 	if err != nil {
 		return nil, err
 	}
@@ -594,6 +630,21 @@ func (s *server) readRunReport(w http.ResponseWriter, r *http.Request, replayID 
 		}
 		s.writeHandlerError(w, r, err)
 		return
+	}
+	teamProject, teamIssue, err := taskRunAuthority(ctx, pool, target.issue, target.run)
+	if err == nil {
+		err = taskSourceScope(ctx, pool, writer, target.issue)
+	}
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if teamIssue != "" && writer.callerProject != teamProject {
+		s.writeHandlerError(w, r, errReportSession)
+		return
+	}
+	if teamProject != "" {
+		project = teamProject
 	}
 	if replay {
 		target.receipt = replayID

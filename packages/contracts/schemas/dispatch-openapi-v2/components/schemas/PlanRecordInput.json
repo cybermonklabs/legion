@@ -10,6 +10,9 @@
         }
       ]
     },
+    "architect_session": {
+      "type": "string"
+    },
     "archives": {
       "items": {
         "$ref": "#/components/schemas/TaskArchive"
@@ -33,6 +36,9 @@
         "null",
         "integer"
       ]
+    },
+    "plan_attempt": {
+      "type": "string"
     },
     "plan_group": {
       "enum": [

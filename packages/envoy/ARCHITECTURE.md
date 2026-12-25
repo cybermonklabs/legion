@@ -50,8 +50,8 @@ The three share one module, which pins their dependency versions, and one image;
 - A route is a file of its own, named by `internal/dispatch/routefile`: changes that add different routes share no file, and two that add one route conflict in git.
   A new route is a `/api/v2` row file; only a test hook is a new `/api/v1` file.
 
-- Dispatch's task workflow uses one issue owner lock for plan selection, custody, confirmation, release, report acceptance and failure-round membership.
-  A plan edit that changes the wait graph acquires the existing dependency lock before taking the issue lock.
+- The source issue owns task custody, confirmation, release, reports and failure rounds. A write that needs current authority from a different executing issue locks both owners in key order.
+  A plan edit that changes the wait graph acquires the existing dependency lock before reading the plans or taking the affected issue locks.
   A take binds its saved request and readiness revision to one immutable attempt and that attempt's input edges.
   The first confirmed launch fixes its location and checkout revision, and a worker proves that launch again before receiving work.
   A release closes the task before the team inspects its launches and opens it only with the closed task's end proof.
@@ -59,6 +59,8 @@ The three share one module, which pins their dependency versions, and one image;
 - The issue workflow route reads a single PostgreSQL snapshot of the selected plan, attempts, launches, standing reports, check states and recorded delivery.
   When a check fails, the write records which confirmed checks still owe a report and joins overlapping rounds before returning the named work.
   The snapshot, take and confirmation read only the stored issue facts.
+
+- Before enabling qualified plan references from the daemon, deploy Dispatch readers and writers that understand those references to every replica. A plan writer and a relationship writer must validate the same graph under the same dependency lock. After that rollout, deploy the daemon's outside-task operation and its scoped credentials.
 
 - A Legion launch has one initial report receipt.
   A correction names its returned predecessor and has its own receipt.

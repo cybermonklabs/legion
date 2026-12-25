@@ -147,6 +147,11 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			"scheduledFor", liveness.scheduledFor.Round(time.Second), "startBound", liveness.bound, "claim", spec.Claim)
 		live = false
 	}
+	if live && spec.TaskScope {
+		if repo, named := fetchRepository(pod); named && !r.renames.Same(repo.String(), l.spec.Repository.String()) {
+			return fail("locate the outside task workspace", fmt.Errorf("the executing team's pod holds %s, and the task needs %s", repo, l.spec.Repository))
+		}
+	}
 	// The live pod of a warm pod its issue adopted is kept and given the issue's secrets over its
 	// pool launcher's connection on every launch into it (completeAdoption). One whose adoption
 	// cannot be completed — its pool launcher gone, its provision refused — is replaced, as a pod

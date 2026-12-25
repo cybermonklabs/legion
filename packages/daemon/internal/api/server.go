@@ -95,6 +95,7 @@ type Options struct {
 	AwaitRecovery        func(repo, tree, child, parent string) bool
 	Record               record.Store
 	Dispatch             dispatch.Client
+	TakeTask             TaskTaker
 	ClaimReady           func(c supervise.Claim)
 	ClaimRegistered      func(c supervise.Claim)
 	HandoffCompleted     func(issue, task string)
@@ -188,6 +189,7 @@ type server struct {
 	await                     func(repo, tree, child, parent string) bool
 	records                   record.Store
 	dispatch                  dispatch.Client
+	taskTaker                 TaskTaker
 	claimReady                func(c supervise.Claim)
 	claimRegistered           func(c supervise.Claim)
 	handoffCompleted          func(issue, task string)
@@ -291,6 +293,7 @@ func newServer(opts Options) *server {
 		await:                    opts.AwaitRecovery,
 		records:                  completion.records,
 		dispatch:                 opts.Dispatch,
+		taskTaker:                opts.TakeTask,
 		claimReady:               opts.ClaimReady,
 		claimRegistered:          opts.ClaimRegistered,
 		handoffCompleted:         opts.HandoffCompleted,
@@ -397,6 +400,7 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/agents/resume", s.resumeAgent},
 		{"POST /legion/v1/gates/register", s.gateRegister},
 		{"POST /legion/v1/plans/register", s.registerPlan},
+		{"POST " + taskTakePath, s.takeTask},
 		{"POST /legion/v1/tasks/stop", s.stopTask},
 		{"POST /legion/v1/waves/release", s.waveRelease},
 		{"POST /legion/v1/phase/backward", s.phaseBackward},

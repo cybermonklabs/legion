@@ -1,6 +1,6 @@
 {
   "post": {
-    "description": "Take the task for a team run at the task's saved readiness revision. The issue's proven daemon supplies the durable request ID. Repeating the same request returns its current grant.",
+    "description": "Take a task at its saved readiness revision. Use @plan for the issue's plan task. The proven executing daemon supplies the durable request ID. For another issue's work it names its active team issue and confirms capability for the source repository and role. An exact retry returns the current grant.",
     "operationId": "postApiV2IssuesByKeyTasksByTaskTake",
     "parameters": [
       {

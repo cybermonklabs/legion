@@ -1,6 +1,6 @@
 {
   "post": {
-    "description": "Close custody of the entire task. The reply identifies the release and the launches whose end must be observed before opening it.",
+    "description": "Close the task's custody as its executing daemon or as a person. The reply identifies the release and the launches whose end must be observed before opening the task.",
     "operationId": "postApiV2IssuesByKeyTasksByTaskReleaseClose",
     "parameters": [
       {

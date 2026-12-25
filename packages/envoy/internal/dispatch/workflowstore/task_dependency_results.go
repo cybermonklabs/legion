@@ -1,0 +1,532 @@
+package workflowstore
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+type resolvedTaskDependencies struct {
+	inputs    []TaskDependencyResult
+	ready     bool
+	delegated *TaskDependencyResult
+	legacy    map[string]legacyBlockerBasis
+}
+
+type dependencyResultsReader struct {
+	q         store.Queryer
+	workflows map[string]*TaskWorkflow
+	closed    map[string]*TaskDependencyResult
+	active    map[DependencyNode]bool
+	blockers  map[string]resolvedTaskDependencies
+	legacy    map[string]map[string]legacyBlockerBasis
+}
+
+type legacyBlockerBasis struct {
+	Receipt   string
+	Unchanged bool
+	Changed   bool
+}
+
+func newDependencyResultsReader(q store.Queryer) *dependencyResultsReader {
+	return &dependencyResultsReader{
+		q: q, workflows: make(map[string]*TaskWorkflow), closed: make(map[string]*TaskDependencyResult),
+		blockers: make(map[string]resolvedTaskDependencies),
+		active:   make(map[DependencyNode]bool),
+		legacy:   make(map[string]map[string]legacyBlockerBasis),
+	}
+}
+
+// UnresolvedAdmissionBlockers keeps legacy issue closure compatible before task plans are selected.
+func (w *TaskWorkflow) UnresolvedAdmissionBlockers(ctx context.Context, q store.Queryer) ([]string, error) {
+	reader := newDependencyResultsReader(q)
+	reader.workflows[w.Issue] = w
+	var held []string
+	for _, issue := range w.blockedBy {
+		if !w.Plan.TaskForm() {
+			source, err := reader.workflow(ctx, issue)
+			if err != nil {
+				return nil, err
+			}
+			if source != nil && !source.Open && !source.Plan.TaskForm() {
+				continue
+			}
+		}
+		delivered, err := reader.issueDelivery(ctx, issue)
+		if err != nil {
+			return nil, err
+		}
+		if len(delivered) == 0 {
+			held = append(held, issue)
+		}
+	}
+	return held, nil
+}
+
+type dependencyVisibilityKey struct{}
+
+// WithDependencyVisibility scopes result reads to the projects the caller may access.
+func WithDependencyVisibility(ctx context.Context, visible func(project string, private bool) bool) context.Context {
+	return context.WithValue(ctx, dependencyVisibilityKey{}, visible)
+}
+
+func (r *dependencyResultsReader) visible(ctx context.Context, issue string) (bool, error) {
+	visible, ok := ctx.Value(dependencyVisibilityKey{}).(func(string, bool) bool)
+	if !ok {
+		return true, nil
+	}
+	var project string
+	var private bool
+	err := r.q.QueryRow(ctx, `
+		select p.key, p.visibility = 'private' from issues i join projects p on p.key = i.project_key
+		where i.key = $1`, issue).Scan(&project, &private)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil && visible(project, private), err
+}
+
+// FilterTaskDependencyEvidence drops saved foreign evidence the snapshot's reader cannot see.
+func (w *TaskWorkflow) FilterTaskDependencyEvidence(ctx context.Context, q store.Queryer) error {
+	r := dependencyResultsReader{q: q}
+	seen := map[string]bool{w.Issue: true}
+	for i := range w.Attempts {
+		a := &w.Attempts[i]
+		var kept []TaskDependencyResult
+		for _, input := range a.Definition.DependencyInputs {
+			visible, read := seen[input.Issue]
+			if !read {
+				var err error
+				visible, err = r.visible(ctx, input.Issue)
+				if err != nil {
+					return err
+				}
+				seen[input.Issue] = visible
+			}
+			if visible {
+				kept = append(kept, input)
+			}
+		}
+		a.Definition.DependencyInputs = kept
+	}
+	return nil
+}
+
+func (w *TaskWorkflow) ResolveDependencies(ctx context.Context, q store.Queryer) error {
+	if !w.Plan.TaskForm() {
+		return nil
+	}
+	r := newDependencyResultsReader(q)
+	r.workflows[w.Issue] = w
+	w.deriveAttempts()
+	legacy, err := r.legacyReportBasis(ctx, w)
+	if err != nil {
+		return err
+	}
+	w.dependencies = make(map[string]resolvedTaskDependencies)
+	for _, task := range w.Plan.Tasks {
+		inputs, ready, err := r.inputs(ctx, w, task)
+		if err != nil {
+			return err
+		}
+		result := resolvedTaskDependencies{inputs: inputs, ready: ready, legacy: legacy}
+		if task.ChildIssue != "" {
+			result.delegated, err = r.verifiedClose(ctx, task.ChildIssue)
+			if err != nil {
+				return err
+			}
+		}
+		w.dependencies[task.TaskKey()] = result
+	}
+	return nil
+}
+
+func hasTaskDependencies(task PlanTask) bool {
+	return len(task.QualifiedNeeds) != 0 || task.ChildIssue != ""
+}
+
+// DependencyInputs returns the exact current input evidence that a task grant can bind.
+func (w *TaskWorkflow) DependencyInputs(task PlanTask) ([]TaskDependencyResult, bool) {
+	if task.ChildIssue != "" {
+		return nil, false
+	}
+	if result, ok := w.dependencies[task.TaskKey()]; ok {
+		return result.inputs, result.ready
+	}
+	return nil, len(task.QualifiedNeeds) == 0
+}
+
+// DependencyBasisCurrent checks the evidence underlying a previously accepted result.
+func (w *TaskWorkflow) DependencyBasisCurrent(attempt *TaskAttempt) bool {
+	if w.dependencies == nil {
+		return true
+	}
+	task := w.Plan.TaskByKey(attempt.TaskKey)
+	if task == nil {
+		return false
+	}
+	inputs, ready := w.DependencyInputs(*task)
+	return dependencyBasisMatches(w.Plan, *task, attempt, inputs, ready, w.dependencies[task.TaskKey()].legacy)
+}
+
+func dependencyBasisMatches(plan *Plan, selected PlanTask, attempt *TaskAttempt,
+	inputs []TaskDependencyResult, ready bool, standing map[string]legacyBlockerBasis,
+) bool {
+	exact := ready && slices.Equal(inputs, attempt.Definition.DependencyInputs)
+	if !unsealedLegacyReceipt(attempt) {
+		return exact
+	}
+	basis := standing[attempt.Report.ID]
+	if exact || basis.Changed || !basis.Unchanged {
+		return exact && !basis.Changed
+	}
+	if hasTaskDependencies(selected) || hasTaskDependencies(attempt.Definition) ||
+		!slices.Equal(taskNeeds(selected), taskNeeds(attempt.Definition)) || !slices.Equal(selected.Attests, attempt.Definition.Attests) {
+		return false
+	}
+	for _, names := range [][]string{taskNeeds(selected), selected.Attests} {
+		for _, name := range names {
+			if input := plan.taskByID(name); input != nil && input.ChildIssue != "" {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func unsealedLegacyReceipt(attempt *TaskAttempt) bool {
+	// A converted receipt can already have been accepted when Dispatch first settles the task decision.
+	return attempt.Definition.DependencyInputs == nil && attempt.Report != nil &&
+		(attempt.Decision == "" || attempt.Decision == "pass")
+}
+
+func (r *dependencyResultsReader) legacyReportBasis(ctx context.Context, workflow *TaskWorkflow) (map[string]legacyBlockerBasis, error) {
+	if standing, read := r.legacy[workflow.Issue]; read {
+		return standing, nil
+	}
+	var receipts []string
+	for _, attempt := range workflow.Attempts {
+		if unsealedLegacyReceipt(&attempt) {
+			receipts = append(receipts, attempt.Report.ID)
+		}
+	}
+	standing := make(map[string]legacyBlockerBasis)
+	if len(receipts) != 0 {
+		// Preserve accepted legacy work only while the declared issue-level basis remains unchanged.
+		rows, err := r.q.Query(ctx, `
+			select distinct on (accepted.payload->>'receipt') accepted.payload->>'receipt',
+			       basis.blockers @> to_jsonb($4::text[]) and basis.blockers <@ to_jsonb($4::text[]),
+			       exists (
+					select 1 from events changed
+					where (changed.issue_key = $1 and changed.seq > accepted.seq and changed.payload->'changed' ? 'blocked_by')
+					   or (changed.id > accepted.id and basis.blockers ? changed.issue_key
+					       and changed.type = 'issue.updated' and changed.payload->'changed' ? 'closed_at')
+			       )
+			from events accepted
+			join lateral (
+				select payload->'blocked_by' as blockers from events snapshot
+				where snapshot.issue_key = $1 and snapshot.seq < accepted.seq
+				  and jsonb_typeof(snapshot.payload->'blocked_by') = 'array'
+				order by snapshot.seq desc limit 1
+			) basis on jsonb_array_length(basis.blockers) > 0
+			where accepted.issue_key = $1 and accepted.type = $2 and accepted.payload->>'receipt' = any($3::text[])
+			order by accepted.payload->>'receipt', accepted.seq`, workflow.Issue, report.Event, receipts, workflow.blockedBy)
+		if err != nil {
+			return nil, err
+		}
+		bases, err := pgx.CollectRows(rows, pgx.RowToStructByPos[legacyBlockerBasis])
+		if err != nil {
+			return nil, err
+		}
+		for _, basis := range bases {
+			standing[basis.Receipt] = basis
+		}
+	}
+	r.legacy[workflow.Issue] = standing
+	return standing, nil
+}
+
+func (r *dependencyResultsReader) workflow(ctx context.Context, issue string) (*TaskWorkflow, error) {
+	if workflow, ok := r.workflows[issue]; ok {
+		return workflow, nil
+	}
+	visible, err := r.visible(ctx, issue)
+	if err != nil || !visible {
+		return nil, err
+	}
+	workflow, err := readTaskWorkflowFacts(ctx, r.q, issue)
+	if errors.Is(err, pgx.ErrNoRows) {
+		r.workflows[issue] = nil
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if workflow.Plan.TaskForm() {
+		workflow.deriveAttempts()
+	}
+	r.workflows[issue] = workflow
+	return workflow, nil
+}
+
+func (r *dependencyResultsReader) issueInputs(ctx context.Context, workflow *TaskWorkflow) ([]TaskDependencyResult, bool, error) {
+	if held, read := r.blockers[workflow.Issue]; read {
+		return slices.Clone(held.inputs), held.ready, nil
+	}
+	var inputs []TaskDependencyResult
+	for _, blocker := range workflow.blockedBy {
+		delivery, err := r.issueDelivery(ctx, blocker)
+		if err != nil {
+			return nil, false, err
+		}
+		if len(delivery) == 0 {
+			r.blockers[workflow.Issue] = resolvedTaskDependencies{}
+			return nil, false, nil
+		}
+		inputs = append(inputs, delivery...)
+	}
+	r.blockers[workflow.Issue] = resolvedTaskDependencies{inputs: inputs, ready: true}
+	return slices.Clone(inputs), true, nil
+}
+
+func (r *dependencyResultsReader) inputs(ctx context.Context, workflow *TaskWorkflow, task PlanTask) ([]TaskDependencyResult, bool, error) {
+	current, ready, err := r.issueInputs(ctx, workflow)
+	if err != nil || !ready {
+		return nil, false, err
+	}
+	local := make(map[string]bool)
+	addChild := func(input *PlanTask) (bool, error) {
+		if input == nil || input.ChildIssue == "" || local[input.ChildIssue] {
+			return true, nil
+		}
+		result, err := r.verifiedClose(ctx, input.ChildIssue)
+		if err != nil || result == nil {
+			return false, err
+		}
+		local[input.ChildIssue] = true
+		current = append(current, *result)
+		return true, nil
+	}
+	for _, names := range [][]string{taskNeeds(task), task.Attests} {
+		for _, id := range names {
+			if ready, err := addChild(workflow.Plan.taskByID(id)); err != nil || !ready {
+				return nil, false, err
+			}
+		}
+	}
+	for _, need := range task.QualifiedNeeds {
+		if need.Issue == workflow.Issue && need.TaskKey != "" {
+			if ready, err := addChild(workflow.Plan.TaskByKey(need.TaskKey)); err != nil || !ready {
+				return nil, false, err
+			}
+			continue
+		}
+		if need.TaskKey == "" {
+			results, err := r.issueDelivery(ctx, need.Issue)
+			if err != nil || len(results) == 0 {
+				return nil, false, err
+			}
+			current = append(current, results...)
+			continue
+		}
+		result, err := r.taskResult(ctx, need.Issue, need.TaskKey, !task.Checking() && !task.Joins())
+		if err != nil || result == nil {
+			return nil, false, err
+		}
+		current = append(current, *result)
+	}
+	return current, true, nil
+}
+
+func (r *dependencyResultsReader) issueDelivery(ctx context.Context, issue string) ([]TaskDependencyResult, error) {
+	workflow, err := r.workflow(ctx, issue)
+	if err != nil || workflow == nil {
+		return nil, err
+	}
+	var delivered []TaskDependencyResult
+	if workflow.Plan.TaskForm() {
+		for _, task := range workflow.Plan.Tasks {
+			if !workflow.Plan.SeparatelyMerges(task) {
+				continue
+			}
+			attempt := workflow.TaskResultAttempt(workflow.Slot(task.TaskKey()))
+			if attempt == nil || attempt.Report == nil {
+				return nil, nil
+			}
+			if attempt.PassStands && attempt.Report.Commit == "" &&
+				attempt.ResultPullRequest() == nil && task.PullRequest == 0 {
+				stands, err := r.attemptInputsStand(ctx, workflow, attempt)
+				if err != nil {
+					return nil, err
+				}
+				if stands {
+					continue
+				}
+			}
+			result, err := r.protectedTaskFinalization(ctx, workflow, attempt)
+			if err != nil || result == nil {
+				return nil, err
+			}
+			delivered = append(delivered, *result)
+		}
+	}
+	if len(delivered) != 0 {
+		return delivered, nil
+	}
+	closed, err := r.verifiedClose(ctx, issue)
+	if err != nil || closed == nil {
+		return nil, err
+	}
+	return []TaskDependencyResult{*closed}, nil
+}
+
+func (r *dependencyResultsReader) protectedTaskFinalization(ctx context.Context, workflow *TaskWorkflow, attempt *TaskAttempt) (*TaskDependencyResult, error) {
+	if !attempt.Delivered {
+		return nil, nil
+	}
+	pull := workflow.ReportedPull(attempt)
+	if pull == nil || pull.State != "merged" || pull.Merge == "" {
+		return nil, nil
+	}
+	var evidence string
+	err := r.q.QueryRow(ctx, `
+		select id::text from events
+		where issue_key = $1 and type = 'pull_request.finalized'
+			and lower(payload->>'repository') = lower($2)
+			and payload @> jsonb_build_object(
+				'number', $3::int, 'head', $4::text, 'merge', $5::text,
+				'state', 'merged', 'base', $6::text, 'protected', true)
+		order by seq limit 1`, workflow.Issue, pull.Repository, pull.Number, pull.Head, pull.Merge, pull.Base).
+		Scan(&evidence)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &TaskDependencyResult{
+		Issue: workflow.Issue, TaskKey: attempt.TaskKey, Attempt: attempt.ID,
+		Repository: strings.ToLower(pull.Repository), Revision: pull.Merge, Evidence: evidence,
+	}, nil
+}
+
+func (r *dependencyResultsReader) taskResult(ctx context.Context, issue, key string, needsDelivery bool) (*TaskDependencyResult, error) {
+	workflow, err := r.workflow(ctx, issue)
+	if err != nil || workflow == nil || !workflow.Plan.TaskForm() {
+		return nil, err
+	}
+	task := workflow.Plan.TaskByKey(key)
+	if task == nil {
+		return nil, nil
+	}
+	if task.ChildIssue != "" {
+		return r.verifiedClose(ctx, task.ChildIssue)
+	}
+	attempt := workflow.TaskResultAttempt(workflow.Slot(key))
+	if attempt == nil || attempt.Report == nil {
+		return nil, nil
+	}
+	result := &TaskDependencyResult{Issue: issue, TaskKey: key, Attempt: attempt.ID, Revision: attempt.Report.Commit}
+	if launch := attempt.LatestLaunch(); launch != nil && launch.Placement != nil {
+		result.Repository = strings.ToLower(launch.Placement.Repository)
+	}
+	if needsDelivery && workflow.Plan.SeparatelyMerges(*task) {
+		pull := workflow.ReportedPull(attempt)
+		if !attempt.Delivered || pull == nil {
+			return nil, nil
+		}
+		result.Repository, result.Revision = strings.ToLower(pull.Repository), pull.Merge
+		return result, nil
+	}
+	if !attempt.PassStands && !attempt.Delivered {
+		return nil, nil
+	}
+	if !attempt.Delivered {
+		stands, err := r.attemptInputsStand(ctx, workflow, attempt)
+		if err != nil || !stands {
+			return nil, err
+		}
+	}
+	return result, nil
+}
+
+func (r *dependencyResultsReader) attemptInputsStand(ctx context.Context, workflow *TaskWorkflow, attempt *TaskAttempt) (bool, error) {
+	node := DependencyNode{Issue: workflow.Issue, TaskKey: attempt.TaskKey, Milestone: TaskResult}
+	if r.active[node] {
+		return false, nil
+	}
+	r.active[node] = true
+	defer delete(r.active, node)
+	selected := workflow.Plan.TaskByKey(attempt.TaskKey)
+	if selected == nil {
+		return false, nil
+	}
+	inputs, ready, err := r.inputs(ctx, workflow, *selected)
+	if err != nil {
+		return false, err
+	}
+	legacy, err := r.legacyReportBasis(ctx, workflow)
+	if err != nil || !dependencyBasisMatches(workflow.Plan, *selected, attempt, inputs, ready, legacy) {
+		return false, err
+	}
+	for _, edge := range attempt.Inputs {
+		local := workflow.Attempt(edge.Attempt)
+		if local == nil {
+			return false, nil
+		}
+		if !local.Delivered {
+			stands, err := r.attemptInputsStand(ctx, workflow, local)
+			if err != nil || !stands {
+				return false, err
+			}
+		}
+	}
+	return true, nil
+}
+
+func (r *dependencyResultsReader) verifiedClose(ctx context.Context, issue string) (*TaskDependencyResult, error) {
+	if result, read := r.closed[issue]; read {
+		return result, nil
+	}
+	visible, err := r.visible(ctx, issue)
+	if err != nil || !visible {
+		return nil, err
+	}
+	rows, err := r.q.Query(ctx, `
+		select recorded.id::text, recorded.payload->>'closed_at', i.closed_at
+		from issues i join events recorded on recorded.issue_key = i.key
+		where i.key = $1 and i.closed_at is not null and i.status = 'done'
+		  and recorded.type = 'issue.closed' and recorded.payload #>> '{close,disposition}' = 'verified'
+		  and recorded.payload #>> '{close,request_id}' <> ''
+		  and recorded.payload->>'closed_at' is not null
+		order by recorded.seq`, issue)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var result *TaskDependencyResult
+	for rows.Next() {
+		var event, recordedAt string
+		var closedAt time.Time
+		if err := rows.Scan(&event, &recordedAt, &closedAt); err != nil {
+			return nil, err
+		}
+		at, err := time.Parse(time.RFC3339Nano, recordedAt)
+		if err == nil && at.Equal(closedAt) {
+			result = &TaskDependencyResult{Issue: issue, Evidence: event}
+			break
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	r.closed[issue] = result
+	return result, nil
+}

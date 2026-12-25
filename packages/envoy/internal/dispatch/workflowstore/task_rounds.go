@@ -65,16 +65,18 @@ func (w *TaskWorkflow) RecordTaskDecision(ctx context.Context, tx pgx.Tx, a *Tas
 					w.Issue, target, r.ID); err != nil {
 					return err
 				}
-			} else if input.Current || input.PassStands {
+			} else if input.Current || input.PassStands || input.storedDecision == "pass" && w.TaskResultAttempt(w.Slot(input.TaskKey)) == input {
 				unmerged = unionTaskIDs(unmerged, []string{target})
 			} else if index := slices.IndexFunc(w.FailureRounds, func(round TaskFailureRound) bool {
 				return slices.Contains(round.Failed, target) && slices.Contains(round.Members, a.ID)
 			}); index >= 0 {
 				round := w.FailureRounds[index]
 				unmerged = unionTaskIDs(unmerged, []string{target})
-				if fix := w.Attempt(w.Slot(input.TaskKey).Attempt); fix != nil && fix.FixCheck != "" &&
-					fix.Report != nil && !fix.Delivered && slices.Contains(round.Members, fix.ID) {
-					unmerged = unionTaskIDs(unmerged, []string{fix.ID})
+				if slot := w.Slot(input.TaskKey); slot != nil {
+					if fix := w.Attempt(slot.Attempt); fix != nil && fix.FixCheck != "" &&
+						fix.Report != nil && !fix.Delivered && slices.Contains(round.Members, fix.ID) {
+						unmerged = unionTaskIDs(unmerged, []string{fix.ID})
+					}
 				}
 			}
 		}
@@ -247,6 +249,21 @@ func (w *TaskWorkflow) FinishFailureRounds(ctx context.Context, tx pgx.Tx) error
 				slot.Attempt = attempt
 				changed = append(changed, a.Task)
 			} else if w.releasedTaskAttempt(slot) == a {
+				changed = append(changed, a.Task)
+			}
+			if slot.Attempt == id && slot.ClosedAt != nil && !slot.Cancelled && a.storedDecision == "pass" && !a.Delivered {
+				if _, err := tx.Exec(ctx, `update workflow_run_reports set task_decision = 'stale' where id = $1`, a.Report.ID); err != nil {
+					return err
+				}
+				a.Decision, a.storedDecision, a.PassStands = "stale", "stale", false
+				changed = append(changed, a.Task)
+			}
+			if slot.resultAttempt == id && !slot.Cancelled && !a.Delivered {
+				if _, err := tx.Exec(ctx, `update workflow_task_slots set result_attempt = null
+					where issue_key = $1 and task_key = $2 and result_attempt = $3`, w.Issue, slot.Key, id); err != nil {
+					return err
+				}
+				slot.resultAttempt, a.PassStands = "", false
 				changed = append(changed, a.Task)
 			}
 		}

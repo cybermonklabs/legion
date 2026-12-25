@@ -852,6 +852,30 @@ func (r *Runtime) Suspend(ctx context.Context, loc runtime.Locator) error {
 	return nil
 }
 
+func (r *Runtime) StopTaskScope(ctx context.Context, loc runtime.Locator, generation uint64) error {
+	if err := r.checkLocator(loc); err != nil {
+		return err
+	}
+	if loc.Sandbox.Generation != generation {
+		return fmt.Errorf("stop task %s: a different sandbox generation was recorded", loc.Claim)
+	}
+	if state, connected := r.launchers.state(loc.Claim, loc.Sandbox.PodUID); connected &&
+		state.LastExit != nil && state.LastExit.Generation == generation && state.LastExit.ScopeEnded {
+		r.forgetIf(loc)
+		return nil
+	}
+	stopping, cancel := context.WithTimeout(ctx, r.bootTimeout+r.terminationGrace)
+	defer cancel()
+	command := r.stopFrame(generation)
+	command.ID = "prove-" + command.ID
+	command.ProveScope = true
+	if err := r.launchers.stop(stopping, loc.Claim, loc.Sandbox.PodUID, command); err != nil {
+		return err
+	}
+	r.forgetIf(loc)
+	return nil
+}
+
 func (r *Runtime) stopFrame(generation uint64) shimwire.LauncherStop {
 	return shimwire.LauncherStop{
 		ID: "stop-" + strconv.FormatUint(generation, 10), Generation: generation,

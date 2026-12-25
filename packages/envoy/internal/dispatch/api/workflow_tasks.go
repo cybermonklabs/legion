@@ -25,17 +25,11 @@ import (
 type issueWorkflowSnapshot struct {
 	*workflowstore.TaskWorkflow
 	workflowIssueFacts
-	Plan                   *model.PlanRecord               `json:"plan"`
-	People                 workflowstore.WorkflowPeople    `json:"people"`
-	Asks                   []workflowIssueAsk              `json:"asks" nullable:"false"`
-	Approval               workflowApprovalBasis           `json:"approval" required:"true"`
-	OpeningPullRequest     *report.ResultPullRequest       `json:"opening_pull_request" nullable:"true"`
-	OpeningGitHubReference *workflowOpeningGitHubReference `json:"opening_github_reference,omitempty"`
-}
-
-type workflowOpeningGitHubReference struct {
-	report.ResultPullRequest
-	Kind string `json:"kind,omitempty"`
+	Plan               *model.PlanRecord            `json:"plan"`
+	People             workflowstore.WorkflowPeople `json:"people"`
+	Asks               []workflowIssueAsk           `json:"asks" nullable:"false"`
+	Approval           workflowApprovalBasis        `json:"approval" required:"true"`
+	OpeningPullRequest *report.ResultPullRequest    `json:"opening_pull_request" nullable:"true"`
 }
 
 func (s *server) getIssueWorkflow(w http.ResponseWriter, r *http.Request) {
@@ -47,10 +41,18 @@ func (s *server) getIssueWorkflow(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	answer, err := s.readIssueWorkflowFor(r.Context(), key, &caller)
+	project, _ := s.callerProject(r)
+	answer, err := s.readIssueWorkflowFor(taskDependencyContext(r.Context(), project), key, &caller)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
+	}
+	reader := issueWriter{actor: caller, credential: caller.Credential, callerProject: project}
+	if !reader.provesProjectDaemon(answer.TaskWorkflow.Project) {
+		seen := referenceSeen(r.Context())
+		answer.TaskWorkflow.FilterTaskTeamIdentity(func(teamProject string) bool {
+			return teamProject == project || seen(teamProject)
+		})
 	}
 	answer.TaskWorkflow.Tasks = answer.TaskWorkflow.VisibleTaskSlots()
 	WriteJSON(w, http.StatusOK, answer)
@@ -70,17 +72,15 @@ func (s *server) readIssueWorkflowFor(ctx context.Context, key string, caller *m
 		if err != nil {
 			return err
 		}
-		answer.TaskWorkflow = workflow
-		opening, isPull, err := readOpeningGitHubReference(ctx, tx, key)
-		if err != nil {
+		if err := applyTaskApprovalReadiness(ctx, tx, workflow); err != nil {
 			return err
 		}
-		if opening != nil {
-			answer.OpeningGitHubReference = &workflowOpeningGitHubReference{ResultPullRequest: *opening}
-			if isPull {
-				answer.OpeningGitHubReference.Kind = "pull_request"
-				answer.OpeningPullRequest = opening
-			}
+		if err := workflow.FilterTaskDependencyEvidence(ctx, tx); err != nil {
+			return err
+		}
+		answer.TaskWorkflow = workflow
+		if opening := workflow.OpeningGitHubReference; opening != nil && opening.Kind == "pull_request" {
+			answer.OpeningPullRequest = &report.ResultPullRequest{Repository: opening.Repository, Number: opening.Number}
 		}
 		if workflow.Plan != nil {
 			plan := planRecord(*workflow.Plan)
@@ -146,7 +146,7 @@ func taskWriteError(err error) error {
 	}
 }
 
-func (s *server) mutateTask(w http.ResponseWriter, r *http.Request, personAllowed bool, run func(context.Context, pgx.Tx, issueWriter, *workflowstore.TaskWorkflow, string) (any, bool, error)) {
+func (s *server) mutateTask(w http.ResponseWriter, r *http.Request, teamIssue string, personAllowed bool, run func(context.Context, pgx.Tx, issueWriter, *workflowstore.TaskWorkflow, string) (any, bool, error)) {
 	var writer issueWriter
 	var err error
 	if personAllowed {
@@ -156,6 +156,10 @@ func (s *server) mutateTask(w http.ResponseWriter, r *http.Request, personAllowe
 	}
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
+		return
+	}
+	if !writer.provesProjectDaemon(writer.callerProject) && !(personAllowed && writer.credential.IsPerson()) {
+		s.writeHandlerError(w, r, errReportDaemon)
 		return
 	}
 	ctx, key := r.Context(), r.PathValue("key")
@@ -169,19 +173,23 @@ func (s *server) mutateTask(w http.ResponseWriter, r *http.Request, personAllowe
 		return
 	}
 	defer tx.Rollback(ctx)
-	var project string
-	err = store.LockOwnerAndRead(ctx, tx, store.IssueOwner(key), `select project_key from issues where key = $1`, []any{key}, &project)
-	if errors.Is(err, pgx.ErrNoRows) {
-		err = errorf(apicode.IssueNotFound, "issue not found")
+	if teamIssue != "" && teamIssue != key && legionProjectOf(teamIssue) != writer.callerProject {
+		s.writeHandlerError(w, r, errorf(apicode.RunReportForbidden, "the executing daemon must name its own team's issue"))
+		return
 	}
-	if err == nil && !writer.provesProjectDaemon(project) && !(personAllowed && writer.actor.Kind == "user") {
-		err = errReportDaemon
+	if err := store.LockOwners(ctx, tx, taskTakeOwners(key, teamIssue)...); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
 	}
+	err = taskSourceScope(ctx, tx, writer, key)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	workflow, err := workflowstore.ReadTaskWorkflow(ctx, tx, key)
+	workflow, err := workflowstore.ReadTaskWorkflow(taskDependencyContext(ctx, writer.callerProject), tx, key)
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = errorf(apicode.IssueNotFound, "issue not found")
+	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -210,8 +218,8 @@ func (s *server) mutateTask(w http.ResponseWriter, r *http.Request, personAllowe
 }
 
 func (s *server) takeTask(w http.ResponseWriter, r *http.Request) {
-	s.mutateTask(w, r, false, func(ctx context.Context, tx pgx.Tx, writer issueWriter, workflow *workflowstore.TaskWorkflow, task string) (any, bool, error) {
-		input := v2Body[workflowstore.TaskTake](r)
+	input := v2Body[workflowstore.TaskTake](r)
+	s.mutateTask(w, r, input.TeamIssue, false, func(ctx context.Context, tx pgx.Tx, writer issueWriter, workflow *workflowstore.TaskWorkflow, task string) (any, bool, error) {
 		var err error
 		if input.TeamRun, err = runReportUUID("team_run", input.TeamRun); err != nil {
 			return nil, false, err
@@ -222,7 +230,26 @@ func (s *server) takeTask(w http.ResponseWriter, r *http.Request) {
 		if input.ReadinessRevision < 1 {
 			return nil, false, errorf(apicode.RunReportInput, "readiness_revision must be positive")
 		}
-		return workflow.Take(ctx, tx, task, writer.callerProject, input)
+		slot, definition := workflow.MatchTask(task)
+		if slot == nil || definition == nil || slot.Key != definition.TaskKey() {
+			return nil, false, workflowstore.ErrTaskMissing
+		}
+		var authority workflowstore.TaskAuthority
+		held := workflow.Attempt(slot.Attempt)
+		if !workflow.Open && workflow.HeldRetro(held) && held.TeamIssue == workflow.Issue &&
+			(input.TeamIssue == "" || input.TeamIssue == workflow.Issue) && input.Capability == nil &&
+			writer.provesProjectDaemon(held.TeamProject) {
+			authority, err = held.Authority, requireCurrentTaskLaunchTeam(ctx, tx, workflow, held)
+		} else {
+			authority, err = authorizeTaskTake(ctx, tx, writer, workflow, *definition, input)
+		}
+		if err != nil {
+			return nil, false, err
+		}
+		if err := requireTaskSourceApproval(ctx, tx, workflow.Issue, *definition); err != nil {
+			return nil, false, err
+		}
+		return workflow.Take(ctx, tx, task, writer.callerProject, input, authority)
 	})
 }
 
@@ -232,14 +259,14 @@ func heldTaskRelease(writer issueWriter, workflow *workflowstore.TaskWorkflow, t
 		return nil, workflowstore.ErrTaskMissing
 	}
 	owner := workflow.ReleaseOwner(slot)
-	if owner == nil || owner.TeamRun != team || writer.actor.Kind != "user" && owner.TeamProject != writer.callerProject {
+	if owner == nil || owner.TeamRun != team || !writer.credential.IsPerson() && !writer.provesProjectDaemon(owner.TeamProject) {
 		return nil, workflowstore.ErrTaskStale
 	}
 	return slot, nil
 }
 
 func (s *server) closeTask(w http.ResponseWriter, r *http.Request) {
-	s.mutateTask(w, r, true, func(ctx context.Context, tx pgx.Tx, writer issueWriter, workflow *workflowstore.TaskWorkflow, task string) (any, bool, error) {
+	s.mutateTask(w, r, "", true, func(ctx context.Context, tx pgx.Tx, writer issueWriter, workflow *workflowstore.TaskWorkflow, task string) (any, bool, error) {
 		input := v2Body[taskCloseInput](r)
 		team, err := runReportUUID("team_run", input.TeamRun)
 		if err != nil {
@@ -261,7 +288,7 @@ func (s *server) closeTask(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) openTask(w http.ResponseWriter, r *http.Request) {
-	s.mutateTask(w, r, true, func(ctx context.Context, tx pgx.Tx, writer issueWriter, workflow *workflowstore.TaskWorkflow, task string) (any, bool, error) {
+	s.mutateTask(w, r, "", true, func(ctx context.Context, tx pgx.Tx, writer issueWriter, workflow *workflowstore.TaskWorkflow, task string) (any, bool, error) {
 		input := v2Body[taskOpenInput](r)
 		team, err := runReportUUID("team_run", input.TeamRun)
 		if err != nil {
@@ -300,6 +327,9 @@ func (s *server) getTaskLaunch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	err = s.authorizeTaskLaunch(r.Context(), target, number, v2Query[taskLaunchQuery](r).Task, writer, r.Header)
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = errorf(apicode.IssueNotFound, "issue not found")
+	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -312,7 +342,11 @@ func (s *server) authorizeTaskLaunch(ctx context.Context, target runReportTarget
 	if err != nil {
 		return err
 	}
+	ctx = taskDependencyContext(ctx, writer.callerProject)
 	return pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		if err := taskSourceScope(ctx, tx, writer, target.issue); err != nil {
+			return err
+		}
 		workflow, err := workflowstore.ReadTaskWorkflow(ctx, tx, target.issue)
 		if err != nil {
 			return err
@@ -323,30 +357,38 @@ func (s *server) authorizeTaskLaunch(ctx context.Context, target runReportTarget
 			return errReportMissing
 		}
 		latest := attempt.LatestLaunch()
-		if slot.Attempt != attempt.ID || slot.Cancelled || slot.ClosedAt != nil || attempt.Report != nil ||
-			latest == nil || latest.Number != number || latest.Retired || (!workflow.Open && !workflow.HeldRetro(attempt)) {
+		if slot.Attempt != attempt.ID || slot.Cancelled || slot.ClosedAt != nil || !attempt.Current || attempt.Report != nil ||
+			latest == nil || latest.Number != number || latest.Retired || !workflow.Open && !workflow.HeldRetro(attempt) {
 			return errReportStale
 		}
-		return authorizeTaskLaunchSession(ctx, tx, target, number, writer, attempt, latest, slot.LaunchReady, headers)
+		if err := authorizeTaskLaunchSession(ctx, tx, target, number, writer, attempt, latest, slot.LaunchReady, headers); err != nil {
+			return err
+		}
+		return requireCurrentTaskLaunchTeam(ctx, tx, workflow, attempt)
 	})
 }
 
-func authorizeTaskLaunchSession(ctx context.Context, tx pgx.Tx, target runReportTarget, number int64, writer issueWriter, attempt *workflowstore.TaskAttempt, latest *workflowstore.AttemptLaunch, ready bool, headers http.Header) error {
+func authorizeTaskLaunchSession(ctx context.Context, tx pgx.Tx, target runReportTarget, number int64, writer issueWriter,
+	attempt *workflowstore.TaskAttempt, latest *workflowstore.AttemptLaunch, launchReady bool, headers http.Header) error {
 	session := headers.Get("X-Dispatch-Task-Session")
 	team := headers.Get("X-Dispatch-Task-Team")
 	binding := headers.Get("X-Dispatch-Task-Binding")
+	if attempt.TeamIssue != "" && writer.callerProject != attempt.TeamProject {
+		return errReportSession
+	}
 	if session == "" && team == "" && binding == "" {
+		// The bound worker can still receive a notice that its inputs changed.
 		if latest.Session == "" || latest.Session != writer.caller.ID {
 			return errReportSession
 		}
 		return nil
 	}
-	if !ready {
-		return errReportStale
-	}
 	if !writer.provesProjectDaemon(attempt.TeamProject) || team == "" || attempt.TeamRun != team ||
 		session == "" || latest.Session != session || binding == "" {
 		return errReportSession
+	}
+	if !launchReady {
+		return errReportStale
 	}
 	launch, err := workflowstore.ReadTaskLaunch(ctx, tx, target.issue, attempt.ID, number)
 	if err != nil {
@@ -379,7 +421,7 @@ func (s *server) prepareTaskLaunchHead(write *runReportWrite) error {
 	if err != nil {
 		return err
 	}
-	ctx := write.request.Context()
+	ctx := taskDependencyContext(write.request.Context(), write.writer.callerProject)
 	pool, err := s.readyPool()
 	if err != nil {
 		return err
@@ -393,9 +435,11 @@ func (s *server) prepareTaskLaunchHead(write *runReportWrite) error {
 		if err != nil {
 			return err
 		}
+		if err := taskSourceScope(ctx, tx, write.writer, write.issue); err != nil {
+			return err
+		}
 		attempt := workflow.Attempt(write.run)
-		if !write.writer.provesProjectDaemon(workflow.Project) || attempt == nil ||
-			attempt.TeamRun != team || attempt.TeamProject != write.writer.callerProject ||
+		if attempt == nil || attempt.TeamRun != team || !write.writer.provesProjectDaemon(attempt.TeamProject) ||
 			attempt.Definition.Workspace == nil || *attempt.Definition.Workspace == "issue" ||
 			attempt.Definition.PullRequest != 0 || retainedTaskLaunch(attempt, number) != nil ||
 			attempt.LatestLaunch() == nil && number != 1 {
@@ -405,11 +449,20 @@ func (s *server) prepareTaskLaunchHead(write *runReportWrite) error {
 		if slot == nil || slot.ReadinessRevision != input.ReadinessRevision || !workflow.LaunchAllowed(attempt) {
 			return nil
 		}
-		opening, err := taskLaunchOpeningPull(ctx, tx, workflow, attempt)
-		if err != nil || opening != nil {
+		if taskLaunchOpeningPull(workflow, attempt) != nil {
+			return nil
+		}
+		if err := requireCurrentTaskLaunchTeam(ctx, tx, workflow, attempt); err != nil {
 			return err
 		}
-		repository, err = taskLaunchRepository(workflow, attempt.Definition, input.Repository)
+		if err := requireTaskSourceApproval(ctx, tx, workflow.Issue, attempt.Definition); err != nil {
+			return err
+		}
+		requested, err := taskLaunchCapabilityRepository(workflow, attempt, input.Repository)
+		if err != nil {
+			return err
+		}
+		repository, err = taskLaunchRepository(workflow, attempt.Definition, requested)
 		return err
 	})
 	if err != nil || repository == "" {
@@ -436,19 +489,21 @@ func (s *server) prepareTaskLaunchHead(write *runReportWrite) error {
 	return nil
 }
 
-func taskLaunchOpeningPull(ctx context.Context, q store.Queryer, workflow *workflowstore.TaskWorkflow, attempt *workflowstore.TaskAttempt) (*report.ResultPullRequest, error) {
+func taskLaunchOpeningPull(workflow *workflowstore.TaskWorkflow, attempt *workflowstore.TaskAttempt) *report.ResultPullRequest {
 	plan, task := workflow.Plan, attempt.Definition
 	check := task.Testing() || task.Role == "reviewer" || task.Role == "acceptance" || task.Type == "review" || task.Type == "reviewing"
 	if plan == nil || plan.Source != "default" || attempt.PlanID != plan.ID || task.Repository != "" || task.PullRequest != 0 ||
 		task.Type == "production" || !check ||
 		slices.ContainsFunc(plan.Tasks, workflowstore.PlanTask.ProducesWork) {
-		return nil, nil
+		return nil
 	}
-	reference, isPull, err := readOpeningGitHubReference(ctx, q, workflow.Issue)
-	if !isPull {
-		return nil, err
+	if pull := workflow.OpeningTaskPull(); pull != nil {
+		return &report.ResultPullRequest{Repository: pull.Repository, Number: pull.Number}
 	}
-	return reference, err
+	if reference := workflow.OpeningGitHubReference; reference != nil && reference.Kind == "pull_request" {
+		return &report.ResultPullRequest{Repository: reference.Repository, Number: reference.Number}
+	}
+	return nil
 }
 
 func retainedTaskLaunch(a *workflowstore.TaskAttempt, number int64) *workflowstore.AttemptLaunch {
@@ -472,8 +527,34 @@ func taskLaunchRepository(workflow *workflowstore.TaskWorkflow, task workflowsto
 	return strings.ToLower(requested), nil
 }
 
+func taskLaunchCapabilityRepository(workflow *workflowstore.TaskWorkflow, attempt *workflowstore.TaskAttempt, requested string) (string, error) {
+	capability := attempt.Authority.Capability
+	if capability == nil {
+		return requested, nil
+	}
+	task := workflow.PlanTask(attempt.Task)
+	if task == nil || task.TaskKey() != attempt.TaskKey || task.Role != capability.Role ||
+		!strings.EqualFold(taskSourceRepository(workflow, *task), capability.Repository) ||
+		requested != "" && !strings.EqualFold(requested, capability.Repository) {
+		return "", errReportStale
+	}
+	return capability.Repository, nil
+}
+
+func requireCurrentTaskLaunchTeam(ctx context.Context, tx pgx.Tx, workflow *workflowstore.TaskWorkflow, attempt *workflowstore.TaskAttempt) error {
+	if !workflow.Open && workflow.HeldRetro(attempt) && attempt.TeamIssue == workflow.Issue {
+		held := workflow.Attempt(workflow.PlanCustody.Attempt)
+		if held == nil || !held.Current || held.ID != attempt.Authority.TeamPlanAttempt ||
+			held.TeamProject != attempt.TeamProject || held.TeamRun != attempt.TeamRun {
+			return errReportStale
+		}
+		return nil
+	}
+	return taskAttemptTeamCurrent(ctx, tx, workflow.Issue, attempt)
+}
+
 func bindTaskLaunch(write *runReportWrite, input report.Binding, number int64, binding string) (any, error) {
-	ctx := write.request.Context()
+	ctx := taskDependencyContext(write.request.Context(), write.writer.callerProject)
 	workflow, err := workflowstore.ReadTaskWorkflow(ctx, write.tx, write.issue)
 	if err != nil {
 		return nil, err
@@ -486,21 +567,27 @@ func bindTaskLaunch(write *runReportWrite, input report.Binding, number int64, b
 	if err != nil {
 		return nil, err
 	}
-	if a.TeamRun != team || a.TeamProject != write.writer.callerProject {
+	if !write.writer.provesProjectDaemon(a.TeamProject) {
+		return nil, errReportDaemon
+	}
+	if a.TeamRun != team || !a.Current {
 		return nil, errReportStale
 	}
 	slot := workflow.Slot(a.TaskKey)
 	if slot == nil || input.ReadinessRevision != slot.ReadinessRevision {
 		return nil, errReportStale
 	}
+	if err := requireCurrentTaskLaunchTeam(ctx, write.tx, workflow, a); err != nil {
+		return nil, err
+	}
+	if err := requireTaskSourceApproval(ctx, write.tx, write.issue, a.Definition); err != nil {
+		return nil, err
+	}
 	if input.Start != 0 || input.Session != "" && !text.IsSessionID(input.Session) ||
 		input.AgentKey != "" && !contracts.StepAgentTextHolds(input.AgentKey) {
 		return nil, errorf(apicode.RunReportInput, "the task launch has an invalid session, agent, or legacy start ordinal")
 	}
-	opening, err := taskLaunchOpeningPull(ctx, write.tx, workflow, a)
-	if err != nil {
-		return nil, err
-	}
+	opening := taskLaunchOpeningPull(workflow, a)
 	placement, err := taskLaunchPlacement(workflow, a, input, number, opening, write.defaultHead)
 	if err != nil {
 		return nil, err
@@ -509,7 +596,7 @@ func bindTaskLaunch(write *runReportWrite, input report.Binding, number int64, b
 		return nil, errReportStale
 	}
 	if input.Session != "" {
-		if err := requireTaskArchitect(ctx, write.tx, write.issue, input.Session, a.Definition); err != nil {
+		if err := requireTaskArchitect(ctx, write.tx, write.issue, input.Session, a); err != nil {
 			return nil, err
 		}
 	}
@@ -524,6 +611,14 @@ func bindTaskLaunch(write *runReportWrite, input report.Binding, number int64, b
 
 func taskLaunchPlacement(workflow *workflowstore.TaskWorkflow, a *workflowstore.TaskAttempt, input report.Binding, number int64,
 	opening *report.ResultPullRequest, defaultHead taskLaunchHead) (*report.Placement, error) {
+	requested, err := taskLaunchCapabilityRepository(workflow, a, input.Repository)
+	if err != nil {
+		return nil, err
+	}
+	input.Repository = requested
+	if opening != nil && !strings.EqualFold(taskSourceRepository(workflow, a.Definition), opening.Repository) {
+		return nil, errReportStale
+	}
 	assigned := opening
 	if a.Definition.PullRequest > 0 {
 		assigned = &report.ResultPullRequest{Repository: a.Definition.Repository, Number: a.Definition.PullRequest}
@@ -538,7 +633,8 @@ func taskLaunchPlacement(workflow *workflowstore.TaskWorkflow, a *workflowstore.
 	var currentHead string
 	if assigned != nil {
 		pull := workflow.Pull(assigned.Repository, assigned.Number)
-		if pull != nil && (pull.State == "open" || pull.State == "merged") {
+		if pull != nil && strings.EqualFold(pull.HeadRepository, assigned.Repository) &&
+			(pull.State == "open" || pull.State == "merged") {
 			currentHead = pull.Head
 		}
 		if production {
@@ -569,7 +665,7 @@ func taskLaunchPlacement(workflow *workflowstore.TaskWorkflow, a *workflowstore.
 	place := &report.Placement{Workspace: workspace, PlaceKey: workflow.Issue, Repository: repo,
 		Revision: input.Revision, PullRequest: input.PullRequest}
 	if assigned != nil {
-		if input.Repository != "" && !strings.EqualFold(input.Repository, assigned.Repository) ||
+		if !strings.EqualFold(place.Repository, assigned.Repository) ||
 			input.PullRequest != 0 && input.PullRequest != assigned.Number ||
 			!commitid.Valid(currentHead) || input.Revision != "" && input.Revision != currentHead {
 			return nil, errReportStale
@@ -665,7 +761,7 @@ type taskReportWrite struct {
 }
 
 func taskReportFor(write *runReportWrite, launch workflowstore.RunLaunch, facts report.Facts) (*taskReportWrite, error) {
-	ctx := write.request.Context()
+	ctx := taskDependencyContext(write.request.Context(), write.writer.callerProject)
 	workflow, err := workflowstore.ReadTaskWorkflow(ctx, write.tx, write.issue)
 	if err != nil {
 		return nil, err
@@ -683,7 +779,7 @@ func taskReportFor(write *runReportWrite, launch workflowstore.RunLaunch, facts 
 		return nil, errReportStale
 	}
 	if !historical {
-		if err := requireTaskArchitect(ctx, write.tx, write.issue, launch.Session, a.Definition); err != nil {
+		if err := requireTaskArchitect(ctx, write.tx, write.issue, launch.Session, a); err != nil {
 			return nil, err
 		}
 	}
@@ -764,16 +860,18 @@ func (s *server) noticeUndecidedHistoricalTest(write *runReportWrite, attempt *w
 	return err
 }
 
-func requireTaskArchitect(ctx context.Context, q store.Queryer, issue, session string, task workflowstore.PlanTask) error {
-	if task.Role != "acceptance" && task.Agent != "owner" {
+func requireTaskArchitect(ctx context.Context, q store.Queryer, issue, session string, attempt *workflowstore.TaskAttempt) error {
+	if attempt.Definition.Role != "acceptance" && attempt.Definition.Agent != "owner" {
 		return nil
 	}
-	var assigned bool
-	if err := q.QueryRow(ctx, `select exists (select 1 from issue_role_session_holders
-		where issue_key = $1 and session = $2 and role = 'architect' and daemon_proven)`, issue, session).Scan(&assigned); err != nil {
+	if attempt.TeamIssue != "" {
+		issue = attempt.TeamIssue
+	}
+	assigned, err := currentTaskArchitect(ctx, q, issue)
+	if err != nil {
 		return err
 	}
-	if !assigned {
+	if session != assigned {
 		return errorf(apicode.RunReportForbidden, "this task belongs to the issue's assigned architect")
 	}
 	return nil

@@ -19,6 +19,15 @@
     "block_id": {
       "type": "string"
     },
+    "child_issue": {
+      "type": "string"
+    },
+    "dependency_inputs": {
+      "items": {
+        "$ref": "#/components/schemas/TaskDependencyResult"
+      },
+      "type": "array"
+    },
     "guidance": {
       "$ref": "#/components/schemas/PlanTaskGuidance"
     },
@@ -39,6 +48,12 @@
     },
     "pull_request": {
       "type": "integer"
+    },
+    "qualified_needs": {
+      "items": {
+        "$ref": "#/components/schemas/TaskNeed"
+      },
+      "type": "array"
     },
     "repository": {
       "type": "string"
