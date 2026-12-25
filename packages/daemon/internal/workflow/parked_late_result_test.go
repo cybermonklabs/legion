@@ -200,8 +200,8 @@ func TestAParkedChecksLookIsNotStrandedWhenItsIssueLeavesWithoutAResume(t *testi
 			}
 			before := armed()
 			rig.observe(intake.DispatchIssue{Key: waitChild, Seq: 3, Type: tc.kind, Status: tc.status, Title: waitChild, Parent: waitRoot, Rank: "V"})
-			if left := rig.issue(waitChild); record.OutOfWorkflow(tc.status) && left.Status != tc.status || record.VerificationParked(left) {
-				t.Fatalf("%s after %s stands at %s with status %s, want it out of its park", waitChild, tc.name, left.Phase, left.Status)
+			if left := rig.issue(waitChild); left.Status != tc.status || record.VerificationParked(left) {
+				t.Fatalf("%s after %s stands at %s with status %s, want the person's status %s standing, out of its park", waitChild, tc.name, left.Phase, left.Status, tc.status)
 			}
 			if got := rig.check(waitChild); got.Open() && !got.LookOpen && armed() == before {
 				t.Fatalf("the check of %s once it left its park without a resume = %+v: open with no look, and nothing queued that looks at it or closes it",
