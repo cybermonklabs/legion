@@ -21,11 +21,12 @@ const (
 	timelineReconcile = "timeline_changes_reconcile"
 	ciRefresh         = "issue_ci_rows_refresh"
 	ciDue             = "timeline_changes_ci_due"
+	segmentsRefresh   = "visit_segment_rows_refresh"
 )
 
 func holdTimelineRefreshes(t *testing.T, store *telemetrytest.Store) {
 	t.Helper()
-	for _, view := range []string{timelineRefresh, timelineReconcile, ciRefresh, ciDue} {
+	for _, view := range []string{timelineRefresh, timelineReconcile, ciRefresh, ciDue, segmentsRefresh} {
 		if count(t, store, "SELECT count() FROM system.tables WHERE database = 'events' AND name = '"+view+"'") == 0 {
 			continue
 		}
@@ -61,6 +62,11 @@ func reconcileTimeline(t *testing.T, store *telemetrytest.Store) {
 func refreshCI(t *testing.T, store *telemetrytest.Store) {
 	t.Helper()
 	runRefreshable(t, store, ciRefresh)
+}
+
+func refreshSegments(t *testing.T, store *telemetrytest.Store) {
+	t.Helper()
+	runRefreshable(t, store, segmentsRefresh)
 }
 
 func settleCI(t *testing.T, store *telemetrytest.Store) {
