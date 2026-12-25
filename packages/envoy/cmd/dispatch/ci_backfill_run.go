@@ -197,6 +197,14 @@ func (r *ciBackfillRun) run(ctx context.Context) int {
 			return 1
 		}
 	}
+	if !r.laneChanged {
+		if err := r.checkLane(ctx); r.laneChanged {
+			fmt.Fprintf(r.err, "ci-backfill: the CI lane's latest control is no longer activation %d; the CI intake applies none of the run's answers it reached after the change\n", r.generation)
+		} else if err != nil {
+			fmt.Fprintf(r.err, "ci-backfill: read the CI lane's latest control: %v\n", err)
+			r.failed = true
+		}
+	}
 	if err := r.countCovers(ctx); err != nil {
 		fmt.Fprintf(r.err, "ci-backfill: count the covers the CI intake recorded: %v\n", err)
 		r.failed = true
