@@ -16,6 +16,7 @@ import {
   isRequestOf,
   isSelfCheck,
   messageStream,
+  type OmpNatsRun,
   ompNatsGuard,
   ompRoot,
   type Request,
@@ -23,6 +24,7 @@ import {
   spawnRpc,
   writeStandinProfile,
 } from "@legion/pi-shared/test/omp-harness";
+import { observeAction } from "@legion/test-fixtures/action-observation";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import {
@@ -109,8 +111,8 @@ interface RolePane {
   recordThrough(mark: string): Promise<readonly TimerStep[]>;
 }
 
-async function startRolePane(): Promise<RolePane> {
-  const { binary, nats } = setup();
+async function startRolePane(run: OmpNatsRun): Promise<RolePane> {
+  const { binary, nats } = run;
   const registered: Record<string, unknown> = JSON.parse(
     await readFile(
       path.resolve(import.meta.dir, "../../contracts/fixtures/daemon-api/register.json"),
@@ -292,47 +294,57 @@ async function startRolePane(): Promise<RolePane> {
   };
 }
 
-// If this test fails because it is brittle, delete it.
-test.skipIf(skip)(
-  "what a role session reports of its background work on the real Oh My Pi: a backgrounded bash job and a task subagent reach the daemon, a named bash service does not",
-  async () => {
-    useRowGuard(COLD_PANE_GUARD_MS);
-    const pane = await startRolePane();
-    const heartbeat = path.join(pane.workspace, "service-heartbeat.log");
-    const ticks = async (): Promise<number> => {
-      try {
-        return (await readFile(heartbeat, "utf8")).split("\n").filter(Boolean).length;
-      } catch {
-        return 0;
-      }
-    };
+const THIS_FILE = "packages/pi-legion/extensions/legion-session-activity-omp.test.ts";
 
-    const first = await pane.next("the role's first turn", isRoleTurn);
-    first.reply([
-      call("bash", {
-        command: `while true; do printf 'tick\\n' >> ${JSON.stringify(heartbeat)}; sleep 0.2; done`,
-        name: SERVICE_NAME,
-      }),
-    ]);
-    const serviceTurn = await pane.next("the role's turn after the service started", isRoleTurn);
-    expect(conversation(serviceTurn.request)).toContain(SERVICE_NAME);
-    const started = await pane.until("the service's first heartbeat", async () =>
-      (await ticks()) > 0 ? await ticks() : undefined
-    );
-    const serviceSeenAt = Date.now();
-    const beforeTheService = pane.reports.length;
+interface SessionActivity {
+  readonly serviceTurn: Request;
+  readonly started: number;
+  readonly beforeTheService: number;
+  readonly armed: readonly Extract<TimerStep, { timer: number }>[];
+  readonly serviceTicks: number;
+  readonly serviceReports: readonly LegionSessionActivityBody[];
+  readonly jobReport: LegionSessionActivityBody;
+  readonly bothReport: LegionSessionActivityBody;
+  readonly laterTicks: number;
+  readonly reports: readonly LegionSessionActivityBody[];
+  readonly malformed: readonly string[];
+  readonly heartbeats: number;
+  readonly reportCount: number;
+}
 
-    const heartbeatMark = `the service's first heartbeat (${randomUUID()})`;
-    pane.markRecord(heartbeatMark);
-    const armed = (await pane.recordThrough(heartbeatMark)).filter(
-      (step): step is Extract<TimerStep, { timer: number }> =>
-        "timer" in step && step.from.startsWith(`${LEGION_ENTRY}:`)
-    );
-    const readingIntervals = armed.filter((step) => step.delayMs === SESSION_ACTIVITY_PERIOD_MS);
-    expect(
-      readingIntervals,
-      `the timers extensions/legion.ts armed, of which one alone, the activity interval, is to be at the ${SESSION_ACTIVITY_PERIOD_MS} ms the case set: ${JSON.stringify(armed)}`
-    ).toHaveLength(1);
+async function observeSessionActivity(run: OmpNatsRun): Promise<SessionActivity> {
+  const pane = await startRolePane(run);
+  const heartbeat = path.join(pane.workspace, "service-heartbeat.log");
+  const ticks = async (): Promise<number> => {
+    try {
+      return (await readFile(heartbeat, "utf8")).split("\n").filter(Boolean).length;
+    } catch {
+      return 0;
+    }
+  };
+
+  const first = await pane.next("the role's first turn", isRoleTurn);
+  first.reply([
+    call("bash", {
+      command: `while true; do printf 'tick\\n' >> ${JSON.stringify(heartbeat)}; sleep 0.2; done`,
+      name: SERVICE_NAME,
+    }),
+  ]);
+  const serviceTurn = await pane.next("the role's turn after the service started", isRoleTurn);
+  const started = await pane.until("the service's first heartbeat", async () =>
+    (await ticks()) > 0 ? await ticks() : undefined
+  );
+  const serviceSeenAt = Date.now();
+  const beforeTheService = pane.reports.length;
+
+  const heartbeatMark = `the service's first heartbeat (${randomUUID()})`;
+  pane.markRecord(heartbeatMark);
+  const armed = (await pane.recordThrough(heartbeatMark)).filter(
+    (step): step is Extract<TimerStep, { timer: number }> =>
+      "timer" in step && step.from.startsWith(`${LEGION_ENTRY}:`)
+  );
+  const readingIntervals = armed.filter((step) => step.delayMs === SESSION_ACTIVITY_PERIOD_MS);
+  if (readingIntervals.length === 1) {
     const readingTimer = readingIntervals[0]?.timer;
     await pane.until(
       `${READINGS_AFTER_THE_SERVICE} of the pane's activity readings after the service's first heartbeat`,
@@ -344,65 +356,122 @@ test.skipIf(skip)(
         return readings >= READINGS_AFTER_THE_SERVICE ? readings : undefined;
       }
     );
-    await span(
-      Math.max(0, serviceSeenAt + SERVICE_ONLY_MS - Date.now()),
-      "a report sent at one of those readings may still be on its way to the stand-in, and one naming the service is an absence of nothing the pane can signal: only time lets it arrive"
+  }
+  await span(
+    Math.max(0, serviceSeenAt + SERVICE_ONLY_MS - Date.now()),
+    "a report sent at one of those readings may still be on its way to the stand-in, and one naming the service is an absence of nothing the pane can signal: only time lets it arrive"
+  );
+  const serviceTicks = await ticks();
+  await pane.until("the session's first activity report", () =>
+    pane.reports.length > 0 ? pane.reports.length : undefined
+  );
+  const serviceReports = [...pane.reports];
+
+  serviceTurn.reply([call("bash", { command: `sleep ${ASYNC_JOB_SECONDS}`, async: true })]);
+  const jobTurn = await pane.next("the role's turn after the job was backgrounded", isRoleTurn);
+  const jobReport = await pane.until("a report naming the backgrounded job", () =>
+    pane.reports.find((report) => report.backgroundWork.kinds.includes(ASYNC_JOB_KIND))
+  );
+
+  jobTurn.reply([
+    call("task", {
+      context: `The scratch check of ${ISSUE}.`,
+      tasks: [
+        {
+          name: "DeepWorker",
+          agent: "deep-worker",
+          task: "Run the scratch check in the workspace and report what it printed.",
+          solutionSpace: "one check: the command is given",
+        },
+      ],
+    }),
+  ]);
+  const subagent = await pane.next("the subagent's own model request", isSubagentRequest);
+  const dispatched = await pane.next("the role's turn after the task call", isRoleTurn);
+  const bothReport = await pane.until("a report naming the subagent", () =>
+    pane.reports.find((report) => report.backgroundWork.kinds.includes(SUBAGENT_KIND))
+  );
+  const laterTicks = await ticks();
+  const reports = [...pane.reports];
+  const malformed = [...pane.malformed];
+
+  dispatched.reply([{ type: "text", text: "The worker is running; I will wait for its result." }]);
+  subagent.reply([{ type: "text", text: "ACT-SUBAGENT-REPORT: the scratch check passed." }]);
+  const heartbeats = await ticks();
+  return {
+    serviceTurn: serviceTurn.request,
+    started,
+    beforeTheService,
+    armed,
+    serviceTicks,
+    serviceReports,
+    jobReport,
+    bothReport,
+    laterTicks,
+    reports,
+    malformed,
+    heartbeats,
+    reportCount: pane.reports.length,
+  };
+}
+
+// If this test fails because it is brittle, delete it.
+test.skipIf(skip)(
+  "what a role session reports of its background work on the real Oh My Pi: a backgrounded bash job and a task subagent reach the daemon, a named bash service does not",
+  async () => {
+    useRowGuard(COLD_PANE_GUARD_MS);
+    const run = setup();
+    const {
+      serviceTurn,
+      started,
+      beforeTheService,
+      armed,
+      serviceTicks,
+      serviceReports,
+      jobReport,
+      bothReport,
+      laterTicks,
+      reports,
+      malformed,
+      heartbeats,
+      reportCount,
+    } = await observeAction(
+      {
+        file: THIS_FILE,
+        name: "what a role session reports of its background work on the real Oh My Pi: a backgrounded bash job and a task subagent reach the daemon, a named bash service does not",
+      },
+      () => observeSessionActivity(run)
     );
-    const serviceTicks = await ticks();
+
+    expect(conversation(serviceTurn)).toContain(SERVICE_NAME);
+    const readingIntervals = armed.filter((step) => step.delayMs === SESSION_ACTIVITY_PERIOD_MS);
+    expect(
+      readingIntervals,
+      `the timers extensions/legion.ts armed, of which one alone, the activity interval, is to be at the ${SESSION_ACTIVITY_PERIOD_MS} ms the case set: ${JSON.stringify(armed)}`
+    ).toHaveLength(1);
     expect(serviceTicks).toBeGreaterThan(started);
-    await pane.until("the session's first activity report", () =>
-      pane.reports.length > 0 ? pane.reports.length : undefined
-    );
-    for (const report of pane.reports.slice(beforeTheService)) {
+    for (const report of serviceReports.slice(beforeTheService)) {
       expect(report.backgroundWork).toEqual({ running: false, kinds: [] });
     }
-    expect(pane.reports.at(-1)?.backgroundWork).toEqual({ running: false, kinds: [] });
+    expect(serviceReports.at(-1)?.backgroundWork).toEqual({ running: false, kinds: [] });
 
-    serviceTurn.reply([call("bash", { command: `sleep ${ASYNC_JOB_SECONDS}`, async: true })]);
-    const jobTurn = await pane.next("the role's turn after the job was backgrounded", isRoleTurn);
-    const jobReport = await pane.until("a report naming the backgrounded job", () =>
-      pane.reports.find((report) => report.backgroundWork.kinds.includes(ASYNC_JOB_KIND))
-    );
     expect(jobReport.backgroundWork).toEqual({ running: true, kinds: [ASYNC_JOB_KIND] });
 
-    jobTurn.reply([
-      call("task", {
-        context: `The scratch check of ${ISSUE}.`,
-        tasks: [
-          {
-            name: "DeepWorker",
-            agent: "deep-worker",
-            task: "Run the scratch check in the workspace and report what it printed.",
-            solutionSpace: "one check: the command is given",
-          },
-        ],
-      }),
-    ]);
-    const subagent = await pane.next("the subagent's own model request", isSubagentRequest);
-    const dispatched = await pane.next("the role's turn after the task call", isRoleTurn);
-    const bothReport = await pane.until("a report naming the subagent", () =>
-      pane.reports.find((report) => report.backgroundWork.kinds.includes(SUBAGENT_KIND))
-    );
     expect(bothReport.backgroundWork).toEqual({
       running: true,
       kinds: [ASYNC_JOB_KIND, SUBAGENT_KIND],
     });
-    expect(await ticks()).toBeGreaterThan(serviceTicks);
+    expect(laterTicks).toBeGreaterThan(serviceTicks);
 
-    const kinds = new Set(pane.reports.flatMap((report) => report.backgroundWork.kinds));
+    const kinds = new Set(reports.flatMap((report) => report.backgroundWork.kinds));
     expect([...kinds].sort()).toEqual([ASYNC_JOB_KIND, SUBAGENT_KIND]);
-    expect(pane.malformed).toEqual([]);
-
-    dispatched.reply([
-      { type: "text", text: "The worker is running; I will wait for its result." },
-    ]);
-    subagent.reply([{ type: "text", text: "ACT-SUBAGENT-REPORT: the scratch check passed." }]);
+    expect(malformed).toEqual([]);
 
     console.error(
       `the backgrounded bash job reported ${JSON.stringify(jobReport.backgroundWork.kinds)}; ` +
         `the task subagent brought the report to ${JSON.stringify(bothReport.backgroundWork.kinds)}; ` +
-        `the named bash service wrote ${await ticks()} heartbeats and was reported by nothing, ` +
-        `across ${pane.reports.length} reports`
+        `the named bash service wrote ${heartbeats} heartbeats and was reported by nothing, ` +
+        `across ${reportCount} reports`
     );
   },
   300_000

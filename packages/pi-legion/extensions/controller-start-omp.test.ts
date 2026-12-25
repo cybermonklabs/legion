@@ -12,9 +12,11 @@ import {
   ompNatsGuard,
   ownMessages,
   type RelayConnection,
+  type Request,
   relayFirstAnswers,
   sendRelayFrame,
 } from "@legion/pi-shared/test/omp-harness";
+import { observeAction } from "@legion/test-fixtures/action-observation";
 import { restartRowGuard, useRowGuard } from "@legion/test-fixtures/deadline";
 import { hostGate } from "@legion/test-fixtures/host-tools";
 import { completeLines } from "@legion/test-fixtures/transcript-lines";
@@ -26,6 +28,7 @@ import {
   headers as natsHeaders,
   StringCodec,
 } from "nats";
+import type { z } from "zod";
 import {
   BUSY_FIRST_DELAY_MS,
   COLD_PANE_GUARD_MS,
@@ -329,28 +332,49 @@ jetStream.test(
   OWN_STREAM_ROW_GUARD_MS
 );
 
+const THIS_FILE = "packages/pi-legion/extensions/controller-start-omp.test.ts";
+
+type MessageEntry = z.infer<typeof MessageEntrySchema>;
+
+interface StartOnce {
+  readonly start: Request;
+  readonly turns: readonly Request[];
+  readonly lines: readonly string[];
+  readonly messages: readonly MessageEntry[];
+}
+
+async function observeStartOnce(): Promise<StartOnce> {
+  const session = await startController();
+  const start = await session.nextTurn("the start turn's model request");
+  start.reply("Start procedure done.");
+  await settledOn(session, "Start procedure done.");
+  const turns = session.turns.map(({ request }) => request);
+  await session.transcriptWhole();
+  const lines = await session.transcriptLines();
+  const messages = await session.messages();
+  return { start: start.request, turns, lines, messages };
+}
+
 test.skipIf(skip)(
   "the start message starts the first turn, once",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
-    const session = await startController();
-    const start = await session.nextTurn("the start turn's model request");
-    const prompt = ownMessages(start.request.body).find((message) =>
+    const { start, turns, lines, messages } = await observeAction(
+      { file: THIS_FILE, name: "the start message starts the first turn, once" },
+      observeStartOnce
+    );
+    const prompt = ownMessages(start.body).find((message) =>
       JSON.stringify(message).includes(START_MESSAGE_JSON)
     );
     expect(prompt).toMatchObject({ role: "user" });
-    expect(conversation(start.request)).not.toContain(CONTROLLER_START_TAG);
-    expect(ToolListSchema.parse(start.request.body).tools.map(({ name }) => name)).toContain("ask");
-    start.reply("Start procedure done.");
-    await settledOn(session, "Start procedure done.");
+    expect(conversation(start)).not.toContain(CONTROLLER_START_TAG);
+    expect(ToolListSchema.parse(start.body).tools.map(({ name }) => name)).toContain("ask");
 
-    for (const turn of session.turns) {
-      expect(JSON.stringify(turn.request.body)).not.toContain(START_COMMAND);
+    for (const request of turns) {
+      expect(JSON.stringify(request.body)).not.toContain(START_COMMAND);
     }
-    await session.transcriptWhole();
-    const lines = await session.transcriptLines();
     expect(lines.filter((line) => line.includes(START_COMMAND))).toEqual([]);
-    const entries = (await session.messages()).filter(({ message }) => message.role === "user");
+    const entries = messages.filter(({ message }) => message.role === "user");
     expect(entries[0]?.message.tag).toBe(CONTROLLER_START_TAG);
     const userMessages = entries.map((entry) => JSON.stringify(entry));
     expect(userMessages[0]).toContain(START_MESSAGE_JSON);
@@ -359,42 +383,58 @@ test.skipIf(skip)(
   COLD_PANE_GUARD_MS
 );
 
+interface ClaimRefusal {
+  readonly turnsAfterWindow: number;
+  readonly typed: string;
+  readonly first: Request;
+  readonly turns: number;
+}
+
+async function observeClaimRefusal(): Promise<ClaimRefusal> {
+  const session = await startController({
+    register: () => Response.json({ error: "invalid controller capability" }, { status: 403 }),
+  });
+  await session.shows(
+    "the claim refusal's warning on screen",
+    "the controller claim failed",
+    "invalid controller capability",
+    "/legion-claim-controller"
+  );
+  await span(
+    3_000,
+    "a start message the refused claim does not send leaves no state to read, and no later action marks a moment it would have come by: only a quiet window with no Messages request shows the absence"
+  );
+  const turnsAfterWindow = session.turns.length;
+  const typed = `TYPED-${randomUUID().slice(0, 8)}`;
+  session.terminal.write(typed);
+  await session.shows("the typed text in the composer", typed);
+  session.terminal.write("\r");
+  const first = await session.nextTurn("the first model request after the refusal");
+  first.reply("Typed message answered.");
+  await session.until("the typed text's turn to settle", async () => {
+    const extra = session.turns[1];
+    if (extra !== undefined) {
+      throw new Error(
+        `a model request came after the typed text's, on ${newestMessage(extra.request.body)}`
+      );
+    }
+    return (await isSettledOn(session, "Typed message answered.")) ? true : undefined;
+  });
+  return { turnsAfterWindow, typed, first: first.request, turns: session.turns.length };
+}
+
 test.skipIf(skip)(
   "the operator sees a claim refusal",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
-    const session = await startController({
-      register: () => Response.json({ error: "invalid controller capability" }, { status: 403 }),
-    });
-    await session.shows(
-      "the claim refusal's warning on screen",
-      "the controller claim failed",
-      "invalid controller capability",
-      "/legion-claim-controller"
+    const { turnsAfterWindow, typed, first, turns } = await observeAction(
+      { file: THIS_FILE, name: "the operator sees a claim refusal" },
+      observeClaimRefusal
     );
-    await span(
-      3_000,
-      "a start message the refused claim does not send leaves no state to read, and no later action marks a moment it would have come by: only a quiet window with no Messages request shows the absence"
-    );
-    expect(session.turns).toHaveLength(0);
-    const typed = `TYPED-${randomUUID().slice(0, 8)}`;
-    session.terminal.write(typed);
-    await session.shows("the typed text in the composer", typed);
-    session.terminal.write("\r");
-    const first = await session.nextTurn("the first model request after the refusal");
-    expect(conversation(first.request)).not.toContain(START_MESSAGE_JSON);
-    expect(newestMessage(first.request.body)).toContain(typed);
-    first.reply("Typed message answered.");
-    await session.until("the typed text's turn to settle", async () => {
-      const extra = session.turns[1];
-      if (extra !== undefined) {
-        throw new Error(
-          `a model request came after the typed text's, on ${newestMessage(extra.request.body)}`
-        );
-      }
-      return (await isSettledOn(session, "Typed message answered.")) ? true : undefined;
-    });
-    expect(session.turns).toHaveLength(1);
+    expect(turnsAfterWindow).toBe(0);
+    expect(conversation(first)).not.toContain(START_MESSAGE_JSON);
+    expect(newestMessage(first.body)).toContain(typed);
+    expect(turns).toBe(1);
   },
   COLD_PANE_GUARD_MS
 );
@@ -410,54 +450,113 @@ async function firstBusyWait(session: ControllerSession): Promise<number> {
   return Number(shown);
 }
 
+interface BusyClaim {
+  readonly firstWait: number;
+  readonly landed: boolean;
+}
+
+async function observeBusyClaim(): Promise<BusyClaim> {
+  let landed = false;
+  const session = await startController(
+    {
+      roleSetBusy: () => true,
+      onRoleClaim: () => {
+        landed = true;
+      },
+    },
+    CONTROLLER_ARGS,
+    { roleClaimRetryFirstDelayMs: BUSY_FIRST_DELAY_MS }
+  );
+  const firstWait = await firstBusyWait(session);
+  await session.shows(
+    "the busy claim's failure on screen",
+    "the controller claim failed",
+    "/legion-claim-controller"
+  );
+  return { firstWait, landed };
+}
+
 // If this test fails because it is brittle, delete it.
 test.skipIf(skip)(
   "a person's controller claim the listener keeps answering 503 shows each wait and then fails on screen",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
-    let landed = false;
-    const session = await startController(
+    const { firstWait, landed } = await observeAction(
       {
-        roleSetBusy: () => true,
-        onRoleClaim: () => {
-          landed = true;
-        },
+        file: THIS_FILE,
+        name: "a person's controller claim the listener keeps answering 503 shows each wait and then fails on screen",
       },
-      CONTROLLER_ARGS,
-      { roleClaimRetryFirstDelayMs: BUSY_FIRST_DELAY_MS }
+      observeBusyClaim
     );
-    expect(await firstBusyWait(session)).toBe(BUSY_FIRST_DELAY_MS);
-    await session.shows(
-      "the busy claim's failure on screen",
-      "the controller claim failed",
-      "/legion-claim-controller"
-    );
+    expect(firstWait).toBe(BUSY_FIRST_DELAY_MS);
     expect(landed).toBe(false);
   },
   COLD_PANE_GUARD_MS
 );
+
+interface BusyClaimControl {
+  readonly firstWait: number;
+  readonly claims: number;
+}
+
+async function observeBusyClaimControl(): Promise<BusyClaimControl> {
+  let claims = 0;
+  const landed = Promise.withResolvers<void>();
+  const session = await startController(
+    {
+      roleSetBusy: () => ++claims <= LISTENER_CALL_ATTEMPTS,
+      onRoleClaim: () => landed.resolve(),
+    },
+    CONTROLLER_ARGS,
+    { roleClaimRetryFirstDelayMs: BUSY_FIRST_DELAY_MS }
+  );
+  const firstWait = await firstBusyWait(session);
+  await settled("the role claim the listener takes after its 503s", landed.promise);
+  return { firstWait, claims };
+}
 
 // If this test fails because it is brittle, delete it.
 test.skipIf(skip)(
   "control: a person's controller claim the listener answers 503 once and then takes claims the role",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
-    let claims = 0;
-    const landed = Promise.withResolvers<void>();
-    const session = await startController(
+    const { firstWait, claims } = await observeAction(
       {
-        roleSetBusy: () => ++claims <= LISTENER_CALL_ATTEMPTS,
-        onRoleClaim: () => landed.resolve(),
+        file: THIS_FILE,
+        name: "control: a person's controller claim the listener answers 503 once and then takes claims the role",
       },
-      CONTROLLER_ARGS,
-      { roleClaimRetryFirstDelayMs: BUSY_FIRST_DELAY_MS }
+      observeBusyClaimControl
     );
-    expect(await firstBusyWait(session)).toBe(BUSY_FIRST_DELAY_MS);
-    await settled("the role claim the listener takes after its 503s", landed.promise);
+    expect(firstWait).toBe(BUSY_FIRST_DELAY_MS);
     expect(claims).toBe(LISTENER_CALL_ATTEMPTS + 1);
   },
   COLD_PANE_GUARD_MS
 );
+
+async function observeRefusedReclaim(fixture: unknown): Promise<void> {
+  let registrations = 0;
+  const session = await startController({
+    register: () => {
+      registrations += 1;
+      return registrations === 1
+        ? Response.json(fixture)
+        : Response.json({ error: "capability revoked" }, { status: 403 });
+    },
+  });
+  const start = await session.nextTurn("the start turn's model request");
+  start.reply("Start procedure done.");
+  await settledOn(session, "Start procedure done.");
+
+  session.terminal.write("/new");
+  await session.shows("/new in the composer", "/new");
+  session.terminal.write("\r");
+  await session.until("the re-claim's registration", () => (registrations >= 2 ? true : undefined));
+  await session.shows(
+    "the re-claim's refusal on screen after /new",
+    "re-claiming the controller for this session failed",
+    "capability revoked"
+  );
+}
 
 test.skipIf(skip)(
   "the operator sees a refused re-claim after /new",
@@ -472,33 +571,82 @@ test.skipIf(skip)(
         "utf8"
       )
     );
-    let registrations = 0;
-    const session = await startController({
-      register: () => {
-        registrations += 1;
-        return registrations === 1
-          ? Response.json(fixture)
-          : Response.json({ error: "capability revoked" }, { status: 403 });
-      },
-    });
-    const start = await session.nextTurn("the start turn's model request");
-    start.reply("Start procedure done.");
-    await settledOn(session, "Start procedure done.");
-
-    session.terminal.write("/new");
-    await session.shows("/new in the composer", "/new");
-    session.terminal.write("\r");
-    await session.until("the re-claim's registration", () =>
-      registrations >= 2 ? true : undefined
-    );
-    await session.shows(
-      "the re-claim's refusal on screen after /new",
-      "re-claiming the controller for this session failed",
-      "capability revoked"
+    await observeAction(
+      { file: THIS_FILE, name: "the operator sees a refused re-claim after /new" },
+      () => observeRefusedReclaim(fixture)
     );
   },
   COLD_PANE_GUARD_MS
 );
+
+interface HandOver {
+  readonly switched: string;
+  readonly reclaimed: Record<string, unknown>;
+  readonly start: Request;
+  readonly replacedUsers: readonly string[] | undefined;
+  readonly newUsers: readonly string[] | undefined;
+  readonly turns: number;
+}
+
+async function observeHandOver(fixture: unknown): Promise<HandOver> {
+  const registrations: Record<string, unknown>[] = [];
+  const held = Promise.withResolvers<void>();
+  let firstSession: string | undefined;
+  let newSession: string | undefined;
+  const session = await startController({
+    register: async (body) => {
+      registrations.push(body);
+      if (registrations.length === 1) await held.promise;
+      return Response.json(fixture);
+    },
+    onListener: (sid) => {
+      if (firstSession !== undefined && sid !== "" && sid !== firstSession) newSession ??= sid;
+    },
+  });
+  const first = await session.until("the start claim's registration", () => registrations[0]);
+  firstSession = String(first.sessionId);
+
+  session.terminal.write("/new");
+  await session.shows("/new in the composer", "/new");
+  session.terminal.write("\r");
+  const switched = await session.until("the new session's listener request", () => newSession);
+  held.resolve();
+  await session.shows(
+    "the hand-over notice on screen after the /new's reset",
+    "New session started",
+    "the session changed while the controller claim ran"
+  );
+
+  const start = await session.nextTurn("the start turn's model request");
+  const reclaimed = await session.until("the re-claim's registration", () => registrations[1]);
+  start.reply("Start procedure done.");
+  await session.shows("the start turn's reply", "Start procedure done.");
+
+  const [replacedUsers, newUsers] = await session.until(
+    "the new session's transcript to hold the start message",
+    async () => {
+      const users = await Promise.all(
+        [first.ompSessionFile, reclaimed.ompSessionFile].map(async (file) =>
+          completeLines(await readFile(String(file), "utf8")).flatMap((line) => {
+            const entry = MessageEntrySchema.safeParse(JSON.parse(line));
+            return entry.success && entry.data.message.role === "user"
+              ? [JSON.stringify(entry.data)]
+              : [];
+          })
+        )
+      );
+      return (users[1]?.length ?? 0) > 0 ? users : undefined;
+    }
+  );
+  return {
+    switched,
+    reclaimed,
+    start: start.request,
+    replacedUsers,
+    newUsers,
+    turns: session.turns.length,
+  };
+}
 
 test.skipIf(skip)(
   "the operator sees the hand-over notice after a /new during the start claim",
@@ -513,64 +661,102 @@ test.skipIf(skip)(
         "utf8"
       )
     );
-    const registrations: Record<string, unknown>[] = [];
-    const held = Promise.withResolvers<void>();
-    let firstSession: string | undefined;
-    let newSession: string | undefined;
-    const session = await startController({
-      register: async (body) => {
-        registrations.push(body);
-        if (registrations.length === 1) await held.promise;
-        return Response.json(fixture);
+    const { switched, reclaimed, start, replacedUsers, newUsers, turns } = await observeAction(
+      {
+        file: THIS_FILE,
+        name: "the operator sees the hand-over notice after a /new during the start claim",
       },
-      onListener: (sid) => {
-        if (firstSession !== undefined && sid !== "" && sid !== firstSession) newSession ??= sid;
-      },
-    });
-    const first = await session.until("the start claim's registration", () => registrations[0]);
-    firstSession = String(first.sessionId);
-
-    session.terminal.write("/new");
-    await session.shows("/new in the composer", "/new");
-    session.terminal.write("\r");
-    const switched = await session.until("the new session's listener request", () => newSession);
-    held.resolve();
-    await session.shows(
-      "the hand-over notice on screen after the /new's reset",
-      "New session started",
-      "the session changed while the controller claim ran"
+      () => observeHandOver(fixture)
     );
 
-    const start = await session.nextTurn("the start turn's model request");
-    const reclaimed = await session.until("the re-claim's registration", () => registrations[1]);
     expect(reclaimed.sessionId).toBe(switched);
-    expect(conversation(start.request)).toContain(START_MESSAGE_JSON);
-    start.reply("Start procedure done.");
-    await session.shows("the start turn's reply", "Start procedure done.");
+    expect(conversation(start)).toContain(START_MESSAGE_JSON);
 
-    const [replacedUsers, newUsers] = await session.until(
-      "the new session's transcript to hold the start message",
-      async () => {
-        const users = await Promise.all(
-          [first.ompSessionFile, reclaimed.ompSessionFile].map(async (file) =>
-            completeLines(await readFile(String(file), "utf8")).flatMap((line) => {
-              const entry = MessageEntrySchema.safeParse(JSON.parse(line));
-              return entry.success && entry.data.message.role === "user"
-                ? [JSON.stringify(entry.data)]
-                : [];
-            })
-          )
-        );
-        return (users[1]?.length ?? 0) > 0 ? users : undefined;
-      }
-    );
     expect(newUsers?.[0]).toContain(START_MESSAGE_JSON);
     expect(newUsers?.filter((entry) => entry.includes(START_MESSAGE_JSON))).toHaveLength(1);
     expect(replacedUsers).toEqual([]);
-    expect(session.turns).toHaveLength(1);
+    expect(turns).toBe(1);
   },
   COLD_PANE_GUARD_MS
 );
+
+interface ReclaimFromSubagent {
+  readonly focusedView: string;
+  readonly screenBeforeHub: string;
+}
+
+async function observeReclaimFromSubagent(fixture: unknown): Promise<ReclaimFromSubagent> {
+  let registrations = 0;
+  const session = await startController({
+    register: () => {
+      registrations += 1;
+      return registrations === 1
+        ? Response.json(fixture)
+        : Response.json({ error: "capability revoked" }, { status: 403 });
+    },
+    keybindings: "app.session.new: alt+n\n",
+  });
+  const start = await session.nextTurn("the start turn's model request");
+  start.replyBlocks([
+    {
+      type: "tool_use",
+      name: "task",
+      input: {
+        agent: "task",
+        task: "Reply with done.",
+        solutionSpace: "Nothing to explore.",
+      },
+    },
+  ]);
+  for (;;) {
+    const turn = await session.nextTurn("the start turn's request after the task call");
+    if (JSON.stringify(turn.request.body.messages ?? []).includes(START_MESSAGE_JSON)) {
+      turn.reply("Start procedure done.");
+      break;
+    }
+  }
+  await session.shows("the start turn's reply", "Start procedure done.");
+  await session.until("the subagent's own first model request", () =>
+    session.turns.some((turn) => {
+      const messages = JSON.stringify(turn.request.body.messages ?? []);
+      const system = JSON.stringify(turn.request.body.system ?? null);
+      return (
+        messages.includes("Reply with done.") &&
+        !messages.includes(START_MESSAGE_JSON) &&
+        !system.includes("Label the delegated work")
+      );
+    })
+      ? true
+      : undefined
+  );
+
+  const subagent = await session.until("the subagent's row in the Subagents panel", () => {
+    for (const line of session.terminal.screen().split("\n")) {
+      const at = line.indexOf("Reply with done.");
+      if (at < 0 || !line.includes("└─")) continue;
+      const name = line.slice(0, at).trim().split(/\s+/).at(-1);
+      if (name !== undefined && /^[A-Za-z]/.test(name)) return name;
+    }
+    return undefined;
+  });
+  const focusedView = `👻 ${subagent}`;
+  const screenBeforeHub = session.terminal.screen();
+
+  session.terminal.write("\x1ba");
+  await session.shows("the agent hub with the running subagent", "Agent Hub", "1 running");
+  session.terminal.write("\r");
+  await session.shows("the subagent's view focused", focusedView, "Reply with done.");
+
+  session.terminal.write("\x1bn");
+  await session.until("the re-claim's registration", () => (registrations >= 2 ? true : undefined));
+  await session.shows(
+    "the re-claim's refusal on screen after /new from the focused view",
+    "New session started",
+    "re-claiming the controller for this session failed",
+    "capability revoked"
+  );
+  return { focusedView, screenBeforeHub };
+}
 
 test.skipIf(skip)(
   "the operator sees a refused re-claim after /new from a focused subagent view",
@@ -585,77 +771,14 @@ test.skipIf(skip)(
         "utf8"
       )
     );
-    let registrations = 0;
-    const session = await startController({
-      register: () => {
-        registrations += 1;
-        return registrations === 1
-          ? Response.json(fixture)
-          : Response.json({ error: "capability revoked" }, { status: 403 });
-      },
-      keybindings: "app.session.new: alt+n\n",
-    });
-    const start = await session.nextTurn("the start turn's model request");
-    start.replyBlocks([
+    const { focusedView, screenBeforeHub } = await observeAction(
       {
-        type: "tool_use",
-        name: "task",
-        input: {
-          agent: "task",
-          task: "Reply with done.",
-          solutionSpace: "Nothing to explore.",
-        },
+        file: THIS_FILE,
+        name: "the operator sees a refused re-claim after /new from a focused subagent view",
       },
-    ]);
-    for (;;) {
-      const turn = await session.nextTurn("the start turn's request after the task call");
-      if (JSON.stringify(turn.request.body.messages ?? []).includes(START_MESSAGE_JSON)) {
-        turn.reply("Start procedure done.");
-        break;
-      }
-    }
-    await session.shows("the start turn's reply", "Start procedure done.");
-    await session.until("the subagent's own first model request", () =>
-      session.turns.some((turn) => {
-        const messages = JSON.stringify(turn.request.body.messages ?? []);
-        const system = JSON.stringify(turn.request.body.system ?? null);
-        return (
-          messages.includes("Reply with done.") &&
-          !messages.includes(START_MESSAGE_JSON) &&
-          !system.includes("Label the delegated work")
-        );
-      })
-        ? true
-        : undefined
+      () => observeReclaimFromSubagent(fixture)
     );
-
-    const subagent = await session.until("the subagent's row in the Subagents panel", () => {
-      for (const line of session.terminal.screen().split("\n")) {
-        const at = line.indexOf("Reply with done.");
-        if (at < 0 || !line.includes("└─")) continue;
-        const name = line.slice(0, at).trim().split(/\s+/).at(-1);
-        if (name !== undefined && /^[A-Za-z]/.test(name)) return name;
-      }
-      return undefined;
-    });
-    const focusedView = `👻 ${subagent}`;
-    expect(session.terminal.screen()).not.toContain(focusedView);
-
-    session.terminal.write("\x1ba");
-    await session.shows("the agent hub with the running subagent", "Agent Hub", "1 running");
-    session.terminal.write("\r");
-    await session.shows("the subagent's view focused", focusedView, "Reply with done.");
-
-    session.terminal.write("\x1bn");
-    await session.until("the re-claim's registration", () =>
-      registrations >= 2 ? true : undefined
-    );
-    await session.shows(
-      "the re-claim's refusal on screen after /new from the focused view",
-      "New session started",
-      "re-claiming the controller for this session failed",
-      "capability revoked"
-    );
+    expect(screenBeforeHub).not.toContain(focusedView);
   },
   COLD_PANE_GUARD_MS
 );
@@ -721,50 +844,92 @@ test.skipIf(skip)(
   COLD_PANE_GUARD_MS
 );
 
+interface DaemonStartCard {
+  readonly cardSummary: string;
+  readonly turnsBeforeReady: number;
+  readonly streamingBeforeStart: boolean;
+  readonly turnsBeforeStart: number;
+  readonly start: Request;
+  readonly wake: Request;
+  readonly turns: number;
+}
+
+async function observeDaemonStartCard(nats: string): Promise<DaemonStartCard> {
+  const ready = newHold();
+  let sid: string | undefined;
+  const session = await startDaemonController({
+    ready,
+    onRoleClaim: (claimed) => {
+      sid = claimed;
+    },
+  });
+  await session.until("the controller's ready", () => (ready.reached() ? true : undefined));
+  const claimed = await session.until("the controller role's claim", () => sid);
+  const inbound = await controllerInbound(nats);
+  const { card, taken } = inbound.card(claimed, "daemon-startup");
+  await taken;
+  await inbound.repeat(claimed, card);
+  const turnsBeforeReady = session.turns.length;
+  ready.release();
+
+  await session.state();
+  const streamingBeforeStart = (await session.state()).isStreaming;
+  const turnsBeforeStart = session.turns.length;
+  session.deliver(START_MESSAGE);
+
+  const start = await session.nextTurn("the first model request");
+  start.reply("Start procedure done.");
+
+  const wake = await session.nextTurn("the startup wake's model request");
+  wake.reply("Read the startup card.");
+  await session.until("the session to settle", async () =>
+    (await session.state()).isSettled ? true : undefined
+  );
+  return {
+    cardSummary: card.summary,
+    turnsBeforeReady,
+    streamingBeforeStart,
+    turnsBeforeStart,
+    start: start.request,
+    wake: wake.request,
+    turns: session.turns.length,
+  };
+}
+
 test.skipIf(skip)(
   "the daemon-launched controller's start prompt is its first turn, and a startup card's wake runs after it",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
-    const ready = newHold();
-    let sid: string | undefined;
-    const session = await startDaemonController({
-      ready,
-      onRoleClaim: (claimed) => {
-        sid = claimed;
+    const { nats } = setup();
+    const {
+      cardSummary,
+      turnsBeforeReady,
+      streamingBeforeStart,
+      turnsBeforeStart,
+      start,
+      wake,
+      turns,
+    } = await observeAction(
+      {
+        file: THIS_FILE,
+        name: "the daemon-launched controller's start prompt is its first turn, and a startup card's wake runs after it",
       },
-    });
-    await session.until("the controller's ready", () => (ready.reached() ? true : undefined));
-    const claimed = await session.until("the controller role's claim", () => sid);
-    const inbound = await controllerInbound(setup().nats);
-    const { card, taken } = inbound.card(claimed, "daemon-startup");
-    await taken;
-    await inbound.repeat(claimed, card);
-    expect(session.turns).toHaveLength(0);
-    ready.release();
-
-    await session.state();
-    expect((await session.state()).isStreaming).toBe(false);
-    expect(session.turns).toHaveLength(0);
-    session.deliver(START_MESSAGE);
-
-    const start = await session.nextTurn("the first model request");
-    expect(ToolListSchema.parse(start.request.body).tools.map(({ name }) => name)).not.toContain(
-      "ask"
+      () => observeDaemonStartCard(nats)
     );
-    const first = conversation(start.request);
+    expect(turnsBeforeReady).toBe(0);
+
+    expect(streamingBeforeStart).toBe(false);
+    expect(turnsBeforeStart).toBe(0);
+
+    expect(ToolListSchema.parse(start.body).tools.map(({ name }) => name)).not.toContain("ask");
+    const first = conversation(start);
     expect(first).toContain(START_MESSAGE_JSON);
     expect(first).not.toMatch(WAKE_TEXT);
-    expect(first.indexOf(card.summary)).toBeGreaterThanOrEqual(0);
-    expect(first.indexOf(card.summary)).toBeLessThan(first.indexOf(START_MESSAGE_JSON));
-    start.reply("Start procedure done.");
+    expect(first.indexOf(cardSummary)).toBeGreaterThanOrEqual(0);
+    expect(first.indexOf(cardSummary)).toBeLessThan(first.indexOf(START_MESSAGE_JSON));
 
-    const wake = await session.nextTurn("the startup wake's model request");
-    expect(conversation(wake.request)).toContain(WAKE_ONE);
-    wake.reply("Read the startup card.");
-    await session.until("the session to settle", async () =>
-      (await session.state()).isSettled ? true : undefined
-    );
-    expect(session.turns).toHaveLength(2);
+    expect(conversation(wake)).toContain(WAKE_ONE);
+    expect(turns).toBe(2);
   },
   COLD_PANE_GUARD_MS
 );

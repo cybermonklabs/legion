@@ -21,6 +21,7 @@ import {
   roleLaneEnvelope,
   runLegionPane,
   sendRelayFrame,
+  type ToolResult,
 } from "@legion/pi-shared/test/omp-harness";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
 import { gitBinary, jjBinary, runTool } from "@legion/test-fixtures/version-control-tools";
@@ -64,7 +65,7 @@ export const COMPLETE_ROUTE = "/legion/v1/handoff/complete";
 export const OWED_ROUTE = "/legion/v1/claims/owed";
 export const ASKS_ROUTE = "/api/v1/asks/open";
 
-type AskReadKind = "arming" | "turn-end" | "self-check";
+export type AskReadKind = "arming" | "turn-end" | "self-check";
 
 function askReadKinds(
   requests: readonly Request[],
@@ -508,13 +509,77 @@ async function stallPane(
   };
 }
 
+export type PaneRead<T> = { readonly value: T } | { readonly error: unknown };
+
+export function paneRead<T>(read: Promise<T>): Promise<PaneRead<T>> {
+  return read.then(
+    (value) => ({ value }),
+    (error: unknown) => ({ error })
+  );
+}
+
+export function readValue<T>(read: PaneRead<T>): T {
+  if ("error" in read) throw read.error;
+  return read.value;
+}
+
+export interface SettledStall extends LegionPaneProgress {
+  readonly toolResults: readonly ToolResult[];
+  readonly completions: readonly unknown[];
+  readonly publishes: readonly Record<string, unknown>[];
+  readonly owedAnswers: readonly LegionOwed[];
+  readonly recordReads: number;
+  readonly pushedTip: string;
+  readonly roundReport: string;
+}
+
+export function settledStall(pane: StallPane): SettledStall {
+  const requests = [...pane.requests];
+  const turns = pane.turns();
+  const selfChecks = pane.selfChecks();
+  return {
+    requests,
+    turns: () => turns,
+    selfChecks: () => selfChecks,
+    toolResults: pane.toolResults(),
+    completions: pane.completions(),
+    publishes: pane.publishes(),
+    owedAnswers: pane.owedAnswers(),
+    recordReads: pane.recordReads(),
+    pushedTip: pane.pushedTip,
+    roundReport: pane.roundReport,
+  };
+}
+
+export interface SettledEntries {
+  readonly settled: SettledStall;
+  readonly phaseEntries: PaneRead<readonly unknown[]>;
+}
+
+export interface ReminderReads {
+  readonly reminders: PaneRead<readonly unknown[]>;
+  readonly phaseEntries: PaneRead<readonly unknown[]>;
+}
+
+export async function readReminders(pane: StallPane): Promise<ReminderReads> {
+  return {
+    reminders: await paneRead(pane.transcriptEntries("legion-phase-reminder")),
+    phaseEntries: await paneRead(pane.phaseEntries()),
+  };
+}
+
+export interface SettledNothing {
+  readonly settled: SettledStall;
+  readonly reads: ReminderReads;
+}
+
 const RECORD_READING_OPS: readonly unknown[] = [
   "handoff_complete",
   "read_record",
   "ready_for_update",
 ];
 
-function recordReadingCalls(pane: StallPane): number {
+function recordReadingCalls(pane: Pick<LegionPaneProgress, "turns">): number {
   const calls = new Set<string>();
   for (const turn of pane.turns()) {
     const messages: unknown[] = Array.isArray(turn.body.messages) ? turn.body.messages : [];
@@ -543,14 +608,14 @@ function recordReadsOf(blocks: readonly Block[]): number {
   ).length;
 }
 
-export async function expectRemindedOfNothing(pane: StallPane): Promise<void> {
-  for (const turn of pane.turns()) {
+export function expectRemindedOfNothing(settled: SettledStall, reads: ReminderReads): void {
+  for (const turn of settled.turns()) {
     expect(JSON.stringify(turn.body.messages ?? null)).not.toContain(
       "repeats at the end of every turn"
     );
   }
-  expect(await pane.transcriptEntries("legion-phase-reminder")).toEqual([]);
-  expect(stallCounts(await pane.phaseEntries()).filter((count) => count !== 0)).toEqual([]);
-  expect(pane.publishes()).toEqual([]);
-  expect(pane.recordReads()).toBe(recordReadingCalls(pane));
+  expect(readValue(reads.reminders)).toEqual([]);
+  expect(stallCounts(readValue(reads.phaseEntries)).filter((count) => count !== 0)).toEqual([]);
+  expect(settled.publishes).toEqual([]);
+  expect(settled.recordReads).toBe(recordReadingCalls(settled));
 }

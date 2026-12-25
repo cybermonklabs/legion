@@ -490,3 +490,22 @@ export function kernelOf(evidence: StallEvidenceRecord): StallEvidenceProcess {
   if (kernel === undefined) throw new Error("no `eval` kernel was in the agent's tree");
   return kernel;
 }
+
+export type PaneRead<T> = { readonly value: T } | { readonly error: unknown };
+
+export async function paneRead<T>(read: () => Promise<T>): Promise<PaneRead<T>> {
+  try {
+    return { value: await read() };
+  } catch (error) {
+    return { error };
+  }
+}
+
+export function readValue<T>(read: PaneRead<T>): T {
+  if ("error" in read) throw read.error;
+  return read.value;
+}
+
+export function asPromise<T>(read: PaneRead<T>): Promise<T> {
+  return "error" in read ? Promise.reject(read.error) : Promise.resolve(read.value);
+}

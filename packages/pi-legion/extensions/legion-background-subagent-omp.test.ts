@@ -13,6 +13,7 @@ import {
   isSelfCheck,
   messageStream,
   newestMessage,
+  type OmpNatsRun,
   ompNatsGuard,
   ompRoot,
   type Request,
@@ -21,6 +22,7 @@ import {
   spawnRpc,
   writeStandinProfile,
 } from "@legion/pi-shared/test/omp-harness";
+import { observeAction } from "@legion/test-fixtures/action-observation";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import {
@@ -31,6 +33,7 @@ import {
   TIMER_APIS,
   TIMER_RECORD_FILE,
   TIMER_RECORD_ROOTS,
+  type TimerOnTheWay,
   type TimerStep,
   timersBetween,
 } from "@legion/test-fixtures/timer-record";
@@ -242,8 +245,8 @@ interface RolePane {
   recordThrough(mark: string): Promise<readonly TimerStep[]>;
 }
 
-async function startRolePane(): Promise<RolePane> {
-  const { binary, nats } = setup();
+async function startRolePane(run: OmpNatsRun): Promise<RolePane> {
+  const { binary, nats } = run;
   const registered: Record<string, unknown> = JSON.parse(
     await readFile(
       path.resolve(import.meta.dir, "../../contracts/fixtures/daemon-api/register.json"),
@@ -439,84 +442,148 @@ async function startRolePane(): Promise<RolePane> {
   };
 }
 
+const THIS_FILE = "packages/pi-legion/extensions/legion-background-subagent-omp.test.ts";
+
+type Arrival = Pick<Held, "request" | "arrived">;
+
+interface BackgroundWorker {
+  readonly subagent: Arrival;
+  readonly started: Request;
+  readonly ended: Moment;
+  readonly beforePublish: number;
+  readonly published: Moment;
+  readonly read: Arrival;
+  readonly sentAt: number;
+  readonly held: readonly Arrival[];
+  readonly waits: { readonly value: readonly TimerOnTheWay[] } | { readonly error: unknown };
+  readonly released: Moment;
+  readonly woken: Arrival;
+}
+
+async function observeBackgroundWorker(run: OmpNatsRun): Promise<BackgroundWorker> {
+  const pane = await startRolePane(run);
+
+  const dispatch = await pane.next("the role's first turn", isRoleTurn);
+  dispatch.reply([
+    call("task", {
+      context: `The scratch check of ${ISSUE}.`,
+      tasks: [
+        {
+          name: "DeepWorker",
+          agent: "deep-worker",
+          task: "Run the scratch check in the workspace and report what it printed.",
+          solutionSpace: "one check: the command is given",
+        },
+      ],
+    }),
+  ]);
+
+  const subagent = await pane.next("the subagent's own model request", isSubagentRequest);
+
+  const started = await pane.next("the role's turn after the task call", isRoleTurn);
+  started.reply([{ type: "text", text: "The worker is running; I will be woken by its result." }]);
+  const ended = await pane.until("the role's turn to end", () => pane.firstAgentEnd());
+
+  const beforePublish = (await pane.timerRecord()).length;
+  const sentMark = `the frame is sent (${randomUUID()})`;
+  pane.markRecord(sentMark);
+  const published = await pane.publish(
+    forwardedRoleEnvelope(MESSAGE_SUMMARY, `bgsub-${randomUUID()}`)
+  );
+  const read = await pane.next("the role's turn carrying the message", (request) =>
+    isRoleTurn(request) ? conversation(request).includes(MESSAGE_SUMMARY) : false
+  );
+  const turnMark = `the turn that read it is seen (${randomUUID()})`;
+  pane.markRecord(turnMark);
+  const record = await pane.recordThrough(turnMark);
+  const sentAt = markIndex(record, sentMark);
+  const held = [...pane.held];
+  let waits: BackgroundWorker["waits"];
+  try {
+    waits = { value: timersBetween(record, sentAt, markIndex(record, turnMark)) };
+  } catch (error) {
+    waits = { error };
+  }
+  read.reply([{ type: "text", text: "Noted; the retry bound is three." }]);
+
+  const released = subagent.reply([{ type: "text", text: SUBAGENT_REPORT }]);
+
+  const woken = await pane.next("the role's turn woken by the finished job", (request) =>
+    isRoleTurn(request) ? conversation(request).includes(SUBAGENT_REPORT) : false
+  );
+  woken.reply([{ type: "text", text: "The worker is done." }]);
+  return {
+    subagent,
+    started: started.request,
+    ended,
+    beforePublish,
+    published,
+    read,
+    sentAt,
+    held,
+    waits,
+    released,
+    woken,
+  };
+}
+
 test.skipIf(skip)(
   "a role's deep-worker runs in the background: the task call returns before it ends, a message sent meanwhile is read, and the job's result wakes the role",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
-    const pane = await startRolePane();
+    const run = setup();
+    const {
+      subagent,
+      started,
+      ended,
+      beforePublish,
+      published,
+      read,
+      sentAt,
+      held,
+      waits: waited,
+      released,
+      woken,
+    } = await observeAction(
+      {
+        file: THIS_FILE,
+        name: "a role's deep-worker runs in the background: the task call returns before it ends, a message sent meanwhile is read, and the job's result wakes the role",
+      },
+      () => observeBackgroundWorker(run)
+    );
 
-    const dispatch = await pane.next("the role's first turn", isRoleTurn);
-    dispatch.reply([
-      call("task", {
-        context: `The scratch check of ${ISSUE}.`,
-        tasks: [
-          {
-            name: "DeepWorker",
-            agent: "deep-worker",
-            task: "Run the scratch check in the workspace and report what it printed.",
-            solutionSpace: "one check: the command is given",
-          },
-        ],
-      }),
-    ]);
-
-    const subagent = await pane.next("the subagent's own model request", isSubagentRequest);
-
-    const started = await pane.next("the role's turn after the task call", isRoleTurn);
-    expect(conversation(started.request)).toContain("Spawned");
-    started.reply([
-      { type: "text", text: "The worker is running; I will be woken by its result." },
-    ]);
-    const ended = await pane.until("the role's turn to end", () => pane.firstAgentEnd());
+    expect(conversation(started)).toContain("Spawned");
 
     expect(subagent.arrived.order).toBeLessThan(ended.order);
 
-    const beforePublish = (await pane.timerRecord()).length;
     expect(
       beforePublish,
       "the pane's timer record holds none of its timers before the frame was sent"
     ).toBeGreaterThan(0);
-    const sentMark = `the frame is sent (${randomUUID()})`;
-    pane.markRecord(sentMark);
-    const published = await pane.publish(
-      forwardedRoleEnvelope(MESSAGE_SUMMARY, `bgsub-${randomUUID()}`)
-    );
-    const read = await pane.next("the role's turn carrying the message", (request) =>
-      isRoleTurn(request) ? conversation(request).includes(MESSAGE_SUMMARY) : false
-    );
-    const turnMark = `the turn that read it is seen (${randomUUID()})`;
-    pane.markRecord(turnMark);
-    const record = await pane.recordThrough(turnMark);
-    const sentAt = markIndex(record, sentMark);
     expect(sentAt, "the pane's timer record holds no mark of the frame being sent").toBeGreaterThan(
       -1
     );
     expect(published.order).toBeLessThan(read.arrived.order);
     expect(
-      pane.held.filter(
+      held.filter(
         ({ request, arrived }) =>
           isRoleTurn(request) &&
           arrived.order > published.order &&
           arrived.order < read.arrived.order
       )
     ).toEqual([]);
-    const waits = timersBetween(record, sentAt, markIndex(record, turnMark));
+    if ("error" in waited) throw waited.error;
+    const waits = waited.value;
     expect(
       waits.reduce((sum, wait) => sum + wait.delayMs, 0),
       `the plugins' own timers between the frame and the turn that read it: ${JSON.stringify(waits)}`
     ).toBeLessThan(MESSAGE_BOUND_MS);
-    read.reply([{ type: "text", text: "Noted; the retry bound is three." }]);
 
-    const released = subagent.reply([{ type: "text", text: SUBAGENT_REPORT }]);
     expect(ended.order).toBeLessThan(released.order);
     expect(read.arrived.order).toBeLessThan(released.order);
 
-    const woken = await pane.next("the role's turn woken by the finished job", (request) =>
-      isRoleTurn(request) ? conversation(request).includes(SUBAGENT_REPORT) : false
-    );
     expect(newestMessage(woken.request.body)).toMatch(/[Bb]ackground job/);
     expect(woken.arrived.order).toBeGreaterThan(released.order);
-    woken.reply([{ type: "text", text: "The worker is done." }]);
 
     console.error(
       `the subagent started ${ended.at - subagent.arrived.at} ms before the role's turn ended; ` +

@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
-import { LegionActivityRequest } from "@legion/contracts/legion-api";
-import { call, type Request } from "@legion/pi-shared/test/omp-harness";
+import { LegionActivityRequest, type LegionPhase } from "@legion/contracts/legion-api";
+import { call, type OmpNatsRun, type Request } from "@legion/pi-shared/test/omp-harness";
+import { observeAction } from "@legion/test-fixtures/action-observation";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { settled } from "@legion/test-fixtures/wait";
 import { ACTIVITY_ROUTE } from "../test/activity-wakes";
@@ -11,10 +12,16 @@ import {
   NEVER,
   OWES_NOTHING,
   PANE_ROW_GUARD_MS,
+  paneRead,
   QUICK_LIMITS,
+  readReminders,
+  readValue,
   SETTLED_WITH_NO_WAKE,
+  type SettledEntries,
+  type SettledNothing,
   STALL_WORK,
   type StallRecord,
+  settledStall,
   stallCounts,
   usePhaseStallPane,
   userText,
@@ -67,172 +74,230 @@ const ROLE_MESSAGE_WAKE =
   "hour ended before you came back, and Envoy tells its sender when it drops one. " +
   "A message sent with keep: false is not kept, and its sender sends it again.";
 
+const THIS_FILE = "packages/pi-legion/extensions/legion-phase-stall-completed-omp.test.ts";
+
+interface Relaunched extends SettledNothing {
+  readonly firstLifePhase: LegionPhase;
+}
+
+async function observeRelaunched(run: OmpNatsRun, record: StallRecord): Promise<Relaunched> {
+  const pane = await stallPane(run, [COMPLETE, [{ type: "text", text: "Planned STALL-2." }]], {
+    role: "planner",
+    record,
+    env: QUICK_LIMITS,
+    settledWhen: SETTLED_WITH_NO_WAKE,
+    prompt: "Plan STALL-2.",
+  });
+  const firstLifePhase = record.phase;
+
+  await pane.resume(
+    [
+      [call("bash", { command: "jj log -r @- --no-graph -T description" })],
+      [{ type: "text", text: "My plan stands, and nothing of planning is open." }],
+      NEVER,
+    ],
+    [relaunched("role planner reports generation 5 exited (code 1)")]
+  );
+  return { firstLifePhase, settled: settledStall(pane), reads: await readReminders(pane) };
+}
+
 test.skipIf(skip)(
   "a finished role relaunched over its transcript is reminded of nothing",
   async () => {
     useRowGuard(PANE_ROW_GUARD_MS);
     const record: StallRecord = { phase: "planning", completionPhase: "planning" };
-    const pane = await stallPane(
-      setup(),
-      [COMPLETE, [{ type: "text", text: "Planned STALL-2." }]],
+    const run = setup();
+    const { firstLifePhase, settled, reads } = await observeAction(
       {
-        role: "planner",
-        record,
-        env: QUICK_LIMITS,
-        settledWhen: SETTLED_WITH_NO_WAKE,
-        prompt: "Plan STALL-2.",
-      }
+        file: THIS_FILE,
+        name: "a finished role relaunched over its transcript is reminded of nothing",
+      },
+      () => observeRelaunched(run, record)
     );
-    expect(record.phase).toBe("implementing");
-
-    await pane.resume(
-      [
-        [call("bash", { command: "jj log -r @- --no-graph -T description" })],
-        [{ type: "text", text: "My plan stands, and nothing of planning is open." }],
-        NEVER,
-      ],
-      [relaunched("role planner reports generation 5 exited (code 1)")]
-    );
+    expect(firstLifePhase).toBe("implementing");
 
     expect(
-      pane.requests.filter((request) => request.path === "/legion/v1/claims/register")
+      settled.requests.filter((request) => request.path === "/legion/v1/claims/register")
     ).toHaveLength(2);
-    expect(pane.turns()).toHaveLength(4);
-    expect(pane.completions()).toHaveLength(1);
-    expect(pane.owedAnswers()).toEqual([OWES_NOTHING, OWES_NOTHING]);
-    await expectRemindedOfNothing(pane);
+    expect(settled.turns()).toHaveLength(4);
+    expect(settled.completions).toHaveLength(1);
+    expect(settled.owedAnswers).toEqual([OWES_NOTHING, OWES_NOTHING]);
+    expectRemindedOfNothing(settled, reads);
   },
   60_000
 );
+
+interface Replaced extends SettledNothing {
+  readonly firstLifeRequests: readonly Request[];
+}
+
+async function observeUpdateRoundReplaced(run: OmpNatsRun): Promise<Replaced> {
+  const pane = await stallPane(
+    run,
+    [
+      COMPLETE,
+      [{ type: "text", text: "Completed STALL-2." }],
+      [
+        {
+          type: "tool_use",
+          name: "legion",
+          input: { op: "ready_for_update", round: UPDATE_ROUND },
+        },
+      ],
+      [{ type: "text", text: "Everything of mine is pushed, and the daemon has my answer." }],
+    ],
+    {
+      env: QUICK_LIMITS,
+      settledWhen: SETTLED_WITH_NO_WAKE,
+      prompt: ["Implement STALL-2.", (scene) => scene.roleMessage(UPDATE_ASK)],
+    }
+  );
+  const firstLifeRequests = [...pane.requests];
+
+  await pane.resume(
+    [[{ type: "text", text: "STALL-2 stands in testing; nothing of it is mine to do." }], NEVER],
+    [relaunched(`the daemon replaced the pod in update round ${UPDATE_ROUND}`)]
+  );
+  return { firstLifeRequests, settled: settledStall(pane), reads: await readReminders(pane) };
+}
 
 test.skipIf(skip)(
   "a role that answered an update round in a phase that is not current runs in the replacement process with no reminder, and its architect gets no notice",
   async () => {
     useRowGuard(PANE_ROW_GUARD_MS);
-    const pane = await stallPane(
-      setup(),
-      [
-        COMPLETE,
-        [{ type: "text", text: "Completed STALL-2." }],
-        [
-          {
-            type: "tool_use",
-            name: "legion",
-            input: { op: "ready_for_update", round: UPDATE_ROUND },
-          },
-        ],
-        [{ type: "text", text: "Everything of mine is pushed, and the daemon has my answer." }],
-      ],
+    const run = setup();
+    const { firstLifeRequests, settled, reads } = await observeAction(
       {
-        env: QUICK_LIMITS,
-        settledWhen: SETTLED_WITH_NO_WAKE,
-        prompt: ["Implement STALL-2.", (scene) => scene.roleMessage(UPDATE_ASK)],
-      }
+        file: THIS_FILE,
+        name: "a role that answered an update round in a phase that is not current runs in the replacement process with no reminder, and its architect gets no notice",
+      },
+      () => observeUpdateRoundReplaced(run)
     );
     expect(
-      pane.requests
+      firstLifeRequests
         .filter((request) => request.path === "/legion/v1/claims/ready-for-update")
         .map((request) => request.body.round)
     ).toEqual([UPDATE_ROUND]);
 
-    await pane.resume(
-      [[{ type: "text", text: "STALL-2 stands in testing; nothing of it is mine to do." }], NEVER],
-      [relaunched(`the daemon replaced the pod in update round ${UPDATE_ROUND}`)]
-    );
-
     expect(
-      pane.requests.filter((request) => request.path === "/legion/v1/claims/register")
+      settled.requests.filter((request) => request.path === "/legion/v1/claims/register")
     ).toHaveLength(2);
-    expect(pane.turns()).toHaveLength(5);
-    expect(pane.completions()).toHaveLength(1);
-    expect(pane.owedAnswers()).toEqual([OWES_NOTHING, OWES_NOTHING]);
-    await expectRemindedOfNothing(pane);
+    expect(settled.turns()).toHaveLength(5);
+    expect(settled.completions).toHaveLength(1);
+    expect(settled.owedAnswers).toEqual([OWES_NOTHING, OWES_NOTHING]);
+    expectRemindedOfNothing(settled, reads);
   },
   60_000
 );
+
+async function observeRoleTopicWake(run: OmpNatsRun): Promise<SettledNothing> {
+  const pane = await stallPane(
+    run,
+    [
+      COMPLETE,
+      [{ type: "text", text: "Completed STALL-2." }],
+      [{ type: "text", text: "Noted: the tester has STALL-2." }],
+      [{ type: "text", text: "Nothing of STALL-2 is mine to do now." }],
+      NEVER,
+    ],
+    {
+      env: QUICK_LIMITS,
+      settledWhen: SETTLED_WITH_NO_WAKE,
+      prompt: [
+        "Implement STALL-2.",
+        (scene) => scene.roleMessage("Thank you for the change: the tester has STALL-2 now."),
+        ROLE_MESSAGE_WAKE,
+      ],
+    }
+  );
+  return { settled: settledStall(pane), reads: await readReminders(pane) };
+}
 
 test.skipIf(skip)(
   "a finished role woken by a role-topic message after its accepted completion, holding a task with no phase, is reminded of nothing and its architect is told nothing",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
-    const pane = await stallPane(
-      setup(),
-      [
-        COMPLETE,
-        [{ type: "text", text: "Completed STALL-2." }],
-        [{ type: "text", text: "Noted: the tester has STALL-2." }],
-        [{ type: "text", text: "Nothing of STALL-2 is mine to do now." }],
-        NEVER,
-      ],
+    const run = setup();
+    const { settled, reads } = await observeAction(
       {
-        env: QUICK_LIMITS,
-        settledWhen: SETTLED_WITH_NO_WAKE,
-        prompt: [
-          "Implement STALL-2.",
-          (scene) => scene.roleMessage("Thank you for the change: the tester has STALL-2 now."),
-          ROLE_MESSAGE_WAKE,
-        ],
-      }
+        file: THIS_FILE,
+        name: "a finished role woken by a role-topic message after its accepted completion, holding a task with no phase, is reminded of nothing and its architect is told nothing",
+      },
+      () => observeRoleTopicWake(run)
     );
 
-    expect(pane.turns()).toHaveLength(4);
-    expect(pane.completions()).toHaveLength(1);
-    expect(pane.owedAnswers()).toEqual([OWES_NOTHING, OWES_NOTHING, OWES_NOTHING]);
-    await expectRemindedOfNothing(pane);
+    expect(settled.turns()).toHaveLength(4);
+    expect(settled.completions).toHaveLength(1);
+    expect(settled.owedAnswers).toEqual([OWES_NOTHING, OWES_NOTHING, OWES_NOTHING]);
+    expectRemindedOfNothing(settled, reads);
   },
   COLD_PANE_GUARD_MS
 );
+
+async function observeFinishedPlannerWork(run: OmpNatsRun): Promise<SettledNothing> {
+  const pane = await stallPane(
+    run,
+    [
+      [{ type: "text", text: "My plan stands, and nothing of planning is open." }],
+      [
+        call("bash", {
+          command: "printf '%s\\n' 'The parser change' 'The CI time' > plan-risks.md",
+        }),
+      ],
+      [call("bash", { command: "cat plan-risks.md" })],
+      [{ type: "text", text: "Wrote the plan's two open risks to plan-risks.md." }],
+      NEVER,
+    ],
+    {
+      role: "planner",
+      record: { phase: "implementing", completionPhase: "planning" },
+      env: QUICK_LIMITS,
+      settledWhen: SETTLED_WITH_NO_WAKE,
+      prompt: [
+        relaunched("role planner reports generation 5 exited (code 1)"),
+        (scene) =>
+          scene.roleMessage(
+            "From the architect: write the plan's two open risks to plan-risks.md for the implementer."
+          ),
+      ],
+    }
+  );
+  return { settled: settledStall(pane), reads: await readReminders(pane) };
+}
 
 test.skipIf(skip)(
   "a finished planner that ends a turn of work its architect asked for is reminded of nothing",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
-    const pane = await stallPane(
-      setup(),
-      [
-        [{ type: "text", text: "My plan stands, and nothing of planning is open." }],
-        [
-          call("bash", {
-            command: "printf '%s\\n' 'The parser change' 'The CI time' > plan-risks.md",
-          }),
-        ],
-        [call("bash", { command: "cat plan-risks.md" })],
-        [{ type: "text", text: "Wrote the plan's two open risks to plan-risks.md." }],
-        NEVER,
-      ],
+    const run = setup();
+    const { settled, reads } = await observeAction(
       {
-        role: "planner",
-        record: { phase: "implementing", completionPhase: "planning" },
-        env: QUICK_LIMITS,
-        settledWhen: SETTLED_WITH_NO_WAKE,
-        prompt: [
-          relaunched("role planner reports generation 5 exited (code 1)"),
-          (scene) =>
-            scene.roleMessage(
-              "From the architect: write the plan's two open risks to plan-risks.md for the implementer."
-            ),
-        ],
-      }
+        file: THIS_FILE,
+        name: "a finished planner that ends a turn of work its architect asked for is reminded of nothing",
+      },
+      () => observeFinishedPlannerWork(run)
     );
 
-    expect(pane.turns()).toHaveLength(4);
-    expect(pane.completions()).toEqual([]);
-    expect(pane.toolResults().map((result) => result.text)).toContainEqual(
+    expect(settled.turns()).toHaveLength(4);
+    expect(settled.completions).toEqual([]);
+    expect(settled.toolResults.map((result) => result.text)).toContainEqual(
       expect.stringContaining("The CI time")
     );
-    expect(pane.owedAnswers()).toEqual([OWES_NOTHING, OWES_NOTHING]);
-    await expectRemindedOfNothing(pane);
+    expect(settled.owedAnswers).toEqual([OWES_NOTHING, OWES_NOTHING]);
+    expectRemindedOfNothing(settled, reads);
   },
   COLD_PANE_GUARD_MS
 );
 
 const FRESH_LIMITS = { ...QUICK_LIMITS, LEGION_STALL_RESUME_MS: "500" };
 
-function bootReminder(): {
+interface BootReminder {
   readonly answer: (url: URL, body: Record<string, unknown>) => undefined;
   readonly asked: () => Promise<void>;
   readonly cleared: () => Promise<void>;
-} {
+}
+
+function bootReminder(): BootReminder {
   const asked = Promise.withResolvers<void>();
   const cleared = Promise.withResolvers<void>();
   let question = false;
@@ -265,39 +330,86 @@ function bootReminder(): {
   };
 }
 
+async function observeFreshOtherPhase(
+  run: OmpNatsRun,
+  boot: BootReminder
+): Promise<SettledNothing> {
+  const pane = await stallPane(
+    run,
+    [[{ type: "text", text: "STALL-2 stands in testing; nothing of it is mine to do." }], NEVER],
+    {
+      record: { phase: "testing", completionPhase: "implementing" },
+      env: FRESH_LIMITS,
+      settledWhen: SETTLED_WITH_NO_WAKE,
+      answer: boot.answer,
+      prompt: [
+        async (scene) => {
+          await boot.cleared();
+          await scene.roleMessage("The tester has STALL-2 and runs its tests now.");
+        },
+      ],
+    }
+  );
+  return { settled: settledStall(pane), reads: await readReminders(pane) };
+}
+
 test.skipIf(skip)(
   "a fresh session whose record already stands in another role's phase is reminded of nothing at startup or at a later turn end, and its architect is told nothing",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
     const boot = bootReminder();
-    const pane = await stallPane(
-      setup(),
-      [[{ type: "text", text: "STALL-2 stands in testing; nothing of it is mine to do." }], NEVER],
+    const run = setup();
+    const { settled, reads } = await observeAction(
       {
-        record: { phase: "testing", completionPhase: "implementing" },
-        env: FRESH_LIMITS,
-        settledWhen: SETTLED_WITH_NO_WAKE,
-        answer: boot.answer,
-        prompt: [
-          async (scene) => {
-            await boot.cleared();
-            await scene.roleMessage("The tester has STALL-2 and runs its tests now.");
-          },
-        ],
-      }
+        file: THIS_FILE,
+        name: "a fresh session whose record already stands in another role's phase is reminded of nothing at startup or at a later turn end, and its architect is told nothing",
+      },
+      () => observeFreshOtherPhase(run, boot)
     );
 
-    expect(pane.turns()).toHaveLength(1);
-    expect(pane.completions()).toEqual([]);
-    expect(pane.owedAnswers()).toEqual([OWES_NOTHING, OWES_NOTHING]);
-    await expectRemindedOfNothing(pane);
-    const reports = pane.requests
+    expect(settled.turns()).toHaveLength(1);
+    expect(settled.completions).toEqual([]);
+    expect(settled.owedAnswers).toEqual([OWES_NOTHING, OWES_NOTHING]);
+    expectRemindedOfNothing(settled, reads);
+    const reports = settled.requests
       .filter((request) => request.path === ACTIVITY_ROUTE)
       .map((request) => request.body);
     expect(reports.at(-1)).toMatchObject({ activity: { phase: { nextReminderAt: null } } });
   },
   COLD_PANE_GUARD_MS
 );
+
+interface FreshControl extends SettledEntries {
+  readonly phase: LegionPhase;
+}
+
+async function observeFreshOwnPhase(
+  run: OmpNatsRun,
+  boot: BootReminder,
+  record: StallRecord
+): Promise<FreshControl> {
+  const pane = await stallPane(
+    run,
+    [
+      [{ type: "text", text: "Reading STALL-2." }],
+      COMPLETE,
+      [{ type: "text", text: "Completed STALL-2." }],
+      NEVER,
+    ],
+    {
+      record,
+      env: FRESH_LIMITS,
+      settledWhen: SETTLED_WITH_NO_WAKE,
+      answer: boot.answer,
+      prompt: [() => boot.asked()],
+    }
+  );
+  return {
+    settled: settledStall(pane),
+    phase: record.phase,
+    phaseEntries: await paneRead(pane.phaseEntries()),
+  };
+}
 
 test.skipIf(skip)(
   "the control of a fresh session: one whose record stands in its own phase is reminded at startup and at its turn end, and its architect is told",
@@ -306,35 +418,27 @@ test.skipIf(skip)(
     const boot = bootReminder();
     const owed = { owes: true, work: STALL_WORK };
     const record: StallRecord = { phase: "implementing", completionPhase: "implementing" };
-    const pane = await stallPane(
-      setup(),
-      [
-        [{ type: "text", text: "Reading STALL-2." }],
-        COMPLETE,
-        [{ type: "text", text: "Completed STALL-2." }],
-        NEVER,
-      ],
+    const run = setup();
+    const { settled, phase, phaseEntries } = await observeAction(
       {
-        record,
-        env: FRESH_LIMITS,
-        settledWhen: SETTLED_WITH_NO_WAKE,
-        answer: boot.answer,
-        prompt: [() => boot.asked()],
-      }
+        file: THIS_FILE,
+        name: "the control of a fresh session: one whose record stands in its own phase is reminded at startup and at its turn end, and its architect is told",
+      },
+      () => observeFreshOwnPhase(run, boot, record)
     );
 
-    const turns = pane.turns();
+    const turns = settled.turns();
     expect(turns).toHaveLength(3);
     expect(userText(turns[0] as Request)).toContain(
       `Your turn ended with ${STALL_WORK} still owed`
     );
     expect(userText(turns[0] as Request)).toContain("repeats at the end of every turn");
     expect(userText(turns[1] as Request).split("repeats at the end of every turn")).toHaveLength(3);
-    expect(pane.owedAnswers()).toEqual([owed, owed, OWES_NOTHING]);
-    expect(pane.completions()).toHaveLength(1);
-    expect(record.phase).toBe("testing");
-    expect(stallCounts(await pane.phaseEntries()).filter((count) => count !== 0)).toEqual([1, 2]);
-    expect(pane.publishes()).toHaveLength(1);
+    expect(settled.owedAnswers).toEqual([owed, owed, OWES_NOTHING]);
+    expect(settled.completions).toHaveLength(1);
+    expect(phase).toBe("testing");
+    expect(stallCounts(readValue(phaseEntries)).filter((count) => count !== 0)).toEqual([1, 2]);
+    expect(settled.publishes).toHaveLength(1);
   },
   COLD_PANE_GUARD_MS
 );

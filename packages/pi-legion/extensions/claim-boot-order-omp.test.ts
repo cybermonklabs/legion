@@ -12,6 +12,7 @@ import {
   deleteRelayCapturingStreams,
   deliveryFor,
   messageStream,
+  type OmpNatsRun,
   ompRoot,
   type Request,
   sendRelayFrame,
@@ -19,6 +20,7 @@ import {
   spawnRpc,
   writeStandinProfile,
 } from "@legion/pi-shared/test/omp-harness";
+import { observeAction } from "@legion/test-fixtures/action-observation";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { refusingOrigin } from "@legion/test-fixtures/refused-port";
@@ -104,21 +106,24 @@ interface Worker {
   stderrAtExit(): Promise<string>;
 }
 
-async function startWorker(options: {
-  readonly boundMs: number;
-  readonly retryFirstDelayMs?: number;
-  readonly resetFirst?: boolean;
-  readonly takeover?: boolean;
-  readonly predecessor?: string;
-  readonly resetBeforeWrite?: boolean;
-  readonly conditional503?: boolean;
-  readonly firstRegistrationRefusedAt?: string;
-  readonly daemonURL?: string;
-  readonly onDeregister?: (session: string) => void;
-  readonly onFirstReady?: () => Promise<void>;
-  readonly onStartupTimeout?: () => void;
-}): Promise<Worker> {
-  const { binary, nats } = setup();
+async function startWorker(
+  run: OmpNatsRun,
+  options: {
+    readonly boundMs: number;
+    readonly retryFirstDelayMs?: number;
+    readonly resetFirst?: boolean;
+    readonly takeover?: boolean;
+    readonly predecessor?: string;
+    readonly resetBeforeWrite?: boolean;
+    readonly conditional503?: boolean;
+    readonly firstRegistrationRefusedAt?: string;
+    readonly daemonURL?: string;
+    readonly onDeregister?: (session: string) => void;
+    readonly onFirstReady?: () => Promise<void>;
+    readonly onStartupTimeout?: () => void;
+  }
+): Promise<Worker> {
+  const { binary, nats } = run;
   const { root, home, workspace, sessions } = await ompRoot(
     binary,
     "claim-boot-order-omp-",
@@ -462,20 +467,96 @@ function conversation(request: Request): string {
   return JSON.stringify(request.body.messages ?? null);
 }
 
-async function stepUntilRead(worker: Worker, text: string, steps: number): Promise<Turn> {
+async function stepUntilRead(
+  worker: Worker,
+  text: string,
+  steps: number
+): Promise<Turn | { readonly missed: string }> {
   for (let step = 0; step < steps; step += 1) {
     const turn = await worker.nextTurn(`the run's model request carrying ${text}`);
     if (conversation(turn.request).includes(text)) return turn;
     turn.replyBlocks([call("read", { path: "." })]);
   }
-  throw new Error(`${text} reached no model request within ${steps} steps of the task's run`);
+  return { missed: `${text} reached no model request within ${steps} steps of the task's run` };
+}
+
+const THIS_FILE = "packages/pi-legion/extensions/claim-boot-order-omp.test.ts";
+
+interface TaskTurn {
+  readonly task: Request;
+  readonly refusal: string | undefined;
+  readonly missed: string | undefined;
+  readonly runsEnded: number;
+  readonly handOver: { readonly value: string } | { readonly error: unknown };
+  readonly claimSteps: readonly z.infer<typeof ClaimStepSchema>[];
+  readonly armedBeforeReady: boolean | undefined;
+}
+
+async function observeTaskTurn(run: OmpNatsRun): Promise<TaskTurn> {
+  const worker = await startWorker(run, { boundMs: 120_000 });
+  worker.deliver(TASK);
+
+  const task = await worker.nextTurn("the task's model request");
+  const refusal = worker.refusal();
+
+  await worker.handedOver("the session to take the message kept for its role");
+  task.replyBlocks([call("read", { path: "." })]);
+  const read = await stepUntilRead(worker, worker.kept, 3);
+  const runsEnded = worker.runsEnded();
+  const handOver = await worker.handOverOf(worker.kept).then(
+    (value) => ({ value }),
+    (error: unknown) => ({ error })
+  );
+  const claimSteps = await worker.claimSteps();
+  const armedBeforeReady = worker.armedBeforeReady();
+  if (!("missed" in read)) read.reply("Read the task and the message.");
+  return {
+    task: task.request,
+    refusal,
+    missed: "missed" in read ? read.missed : undefined,
+    runsEnded,
+    handOver,
+    claimSteps,
+    armedBeforeReady,
+  };
+}
+
+interface BoundClaim {
+  readonly kept: string;
+  readonly woken: Request;
+  readonly bootOrder: readonly string[];
+  readonly armedBeforeReady: boolean | undefined;
+  readonly claimSteps: readonly z.infer<typeof ClaimStepSchema>[];
+  readonly roleClaimedAt: number;
+  readonly turns: readonly Request[];
+}
+
+async function observeBoundClaim(run: OmpNatsRun, boundMs: number): Promise<BoundClaim> {
+  const worker = await startWorker(run, { boundMs });
+
+  const woken = await worker.nextTurn("the turn the kept message started");
+  const bootOrder = [...worker.bootOrder()];
+  const armedBeforeReady = worker.armedBeforeReady();
+  const claimSteps = await worker.claimSteps();
+  const roleClaimedAt = await worker.roleClaimedAt();
+  const turns = worker.turns.map((turn) => turn.request);
+  woken.reply("Read the message.");
+  return {
+    kept: worker.kept,
+    woken: woken.request,
+    bootOrder,
+    armedBeforeReady,
+    claimSteps,
+    roleClaimedAt,
+    turns,
+  };
 }
 
 test.skipIf(skip)(
   "a worker starting during a daemon restart offers legion on its first turn",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
-    const worker = await startWorker({
+    const worker = await startWorker(setup(), {
       boundMs: 120_000,
       firstRegistrationRefusedAt: refusingOrigin(),
     });
@@ -496,7 +577,7 @@ test.skipIf(skip)(
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
     const deregistered: string[] = [];
-    const worker = await startWorker({
+    const worker = await startWorker(setup(), {
       boundMs: 120_000,
       daemonURL: refusingOrigin(),
       onDeregister: (session) => deregistered.push(session),
@@ -517,7 +598,7 @@ test.skipIf(skip)(
     const readyAccepted = Promise.withResolvers<void>();
     const releaseReply = Promise.withResolvers<void>();
     const startupTimedOut = Promise.withResolvers<void>();
-    const worker = await startWorker({
+    const worker = await startWorker(setup(), {
       boundMs: 120_000,
       firstRegistrationRefusedAt: refusingOrigin(),
       onFirstReady: () => {
@@ -545,23 +626,27 @@ test.skipIf(skip)(
   "the daemon's task is the session's first turn, and the message kept for its role arrives inside that turn",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
-    const worker = await startWorker({ boundMs: 120_000 });
-    worker.deliver(TASK);
+    const run = setup();
+    const { task, refusal, missed, runsEnded, handOver, claimSteps, armedBeforeReady } =
+      await observeAction(
+        {
+          file: THIS_FILE,
+          name: "the daemon's task is the session's first turn, and the message kept for its role arrives inside that turn",
+        },
+        () => observeTaskTurn(run)
+      );
 
-    const task = await worker.nextTurn("the task's model request");
-    expect(conversation(task.request)).toContain(TASK);
-    expect(worker.refusal()).toBeUndefined();
+    expect(conversation(task)).toContain(TASK);
+    expect(refusal).toBeUndefined();
 
-    await worker.handedOver("the session to take the message kept for its role");
-    task.replyBlocks([call("read", { path: "." })]);
-    const read = await stepUntilRead(worker, worker.kept, 3);
-    expect(worker.runsEnded()).toBe(0);
-    expect(await worker.handOverOf(worker.kept)).toBe("run-active");
-    expect(
-      (await worker.claimSteps()).flatMap((step) => ("claimedBy" in step ? [step.claimedBy] : []))
-    ).toEqual(["first-turn"]);
-    expect(worker.armedBeforeReady()).toBe(false);
-    read.reply("Read the task and the message.");
+    if (missed !== undefined) throw new Error(missed);
+    expect(runsEnded).toBe(0);
+    if ("error" in handOver) throw handOver.error;
+    expect(handOver.value).toBe("run-active");
+    expect(claimSteps.flatMap((step) => ("claimedBy" in step ? [step.claimedBy] : []))).toEqual([
+      "first-turn",
+    ]);
+    expect(armedBeforeReady).toBe(false);
   },
   300_000
 );
@@ -572,23 +657,33 @@ test.skipIf(skip)(
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
     const boundMs = 5_000;
-    const worker = await startWorker({ boundMs });
+    const run = setup();
+    const {
+      kept,
+      woken,
+      bootOrder,
+      armedBeforeReady,
+      claimSteps: steps,
+      roleClaimedAt,
+      turns,
+    } = await observeAction(
+      {
+        file: THIS_FILE,
+        name: "a role brought back with no task takes its name at the bound, and the message kept for it starts its turn",
+      },
+      () => observeBoundClaim(run, boundMs)
+    );
 
-    const woken = await worker.nextTurn("the turn the kept message started");
-    expect(worker.bootOrder()).toEqual(["ready", "claim"]);
-    expect(worker.armedBeforeReady()).toBe(false);
-    const steps = await worker.claimSteps();
+    expect(bootOrder).toEqual(["ready", "claim"]);
+    expect(armedBeforeReady).toBe(false);
     const armed = steps.flatMap((step) => ("armed" in step ? [step] : []));
     expect(armed).toEqual([{ armed: expect.any(Number), boundMs }]);
     expect(steps.flatMap((step) => ("claimedBy" in step ? [step.claimedBy] : []))).toEqual([
       "bound",
     ]);
-    expect((await worker.roleClaimedAt()) - (armed[0]?.armed ?? Number.NaN)).toBeGreaterThanOrEqual(
-      boundMs
-    );
-    expect(conversation(woken.request)).toContain(worker.kept);
-    expect(worker.turns).toHaveLength(1);
-    woken.reply("Read the message.");
+    expect(roleClaimedAt - (armed[0]?.armed ?? Number.NaN)).toBeGreaterThanOrEqual(boundMs);
+    expect(conversation(woken)).toContain(kept);
+    expect(turns).toHaveLength(1);
   },
   300_000
 );
@@ -598,9 +693,10 @@ test.skipIf(skip)(
   "a worker survives a lost role answer, but exits if another session takes the role",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
+    const run = setup();
     const [recovered, contested] = await Promise.all([
-      startWorker({ boundMs: 0, resetFirst: true }),
-      startWorker({ boundMs: 0, resetFirst: true, takeover: true }),
+      startWorker(run, { boundMs: 0, resetFirst: true }),
+      startWorker(run, { boundMs: 0, resetFirst: true, takeover: true }),
     ]);
     await recovered.roleClaimedAt();
     expect(recovered.claimCount()).toBe(3);
@@ -618,7 +714,7 @@ test.skipIf(skip)(
   "a worker's first hard claim takes the role from its predecessor",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
-    const worker = await startWorker({ boundMs: 0, predecessor: "ses_predecessor" });
+    const worker = await startWorker(setup(), { boundMs: 0, predecessor: "ses_predecessor" });
     await worker.roleClaimedAt();
     expect(worker.claimCount()).toBe(1);
     expect(worker.holder()).not.toBe("ses_predecessor");
@@ -632,13 +728,14 @@ test.skipIf(skip)(
   "a lost first claim retries while its predecessor still holds the role",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
+    const run = setup();
     const [worker, contested] = await Promise.all([
-      startWorker({
+      startWorker(run, {
         boundMs: 0,
         predecessor: "ses_predecessor",
         resetBeforeWrite: true,
       }),
-      startWorker({
+      startWorker(run, {
         boundMs: 0,
         predecessor: "ses_predecessor",
         resetBeforeWrite: true,
@@ -665,7 +762,7 @@ test.skipIf(skip)(
   "a worker keeps its conditional claim when a 503 reaches the outer retry",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
-    const worker = await startWorker({
+    const worker = await startWorker(setup(), {
       boundMs: 0,
       retryFirstDelayMs: RETRY_FIRST_DELAY_MS,
       resetFirst: true,

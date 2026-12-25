@@ -11,6 +11,7 @@ import {
 import path from "node:path";
 import { legacyAgentSubject } from "@legion/contracts";
 import { splitDatabaseUrl } from "@legion/dispatch-e2e/pg-url";
+import { observeAction } from "@legion/test-fixtures/action-observation";
 import { spawnWithinAsync, type Wait } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { writtenLines } from "@legion/test-fixtures/transcript-lines";
@@ -175,12 +176,21 @@ beforeAll(async () => {
   prebuiltTree = key;
 }, 4_913_000);
 
-function runShell(
+interface ShellRun {
+  readonly code: number | null;
+  readonly output: string;
+}
+
+interface ShellOptions {
+  readonly input?: string;
+  readonly env?: Record<string, string>;
+}
+
+function spawnShell(
   work: string,
   args: string[],
-  { input, env = {} }: { input?: string; env?: Record<string, string> } = {}
-) {
-  expect(missing).toEqual([]);
+  { input, env = {} }: ShellOptions = {}
+): ShellRun {
   const bin = path.join(workRoot, "bin");
   const errors = path.join(workRoot, "docker-errors.txt");
   mkdirSync(bin, { recursive: true });
@@ -203,7 +213,7 @@ elif [ "$status" != 0 ]; then
   echo "controller-p0: docker $* failed (exit $status)" >>"$error"
 fi
 cat "$error" >&2
-# Readiness and cleanup can suppress stderr; keep each failed call's own error for runShell.
+# Readiness and cleanup can suppress stderr; keep each failed call's own error for spawnShell.
 if [ "$status" != 0 ]; then cat "$error" >>"$CONTROLLER_P0_DOCKER_ERRORS"; fi
 rm -f -- "$error"
 exit "$status"
@@ -233,17 +243,26 @@ exit "$status"
     },
     timeout: 900_000,
   });
-  const output = `${result.stdout}${result.stderr}${
-    result.exitCode === 0 ? "" : readFileSync(errors, "utf8")
-  }`;
-  expect({
+  return {
     code: result.exitCode,
-    output: result.exitCode === 0 ? "" : withNamedLogs(output),
-  }).toEqual({
+    output: `${result.stdout}${result.stderr}${
+      result.exitCode === 0 ? "" : readFileSync(errors, "utf8")
+    }`,
+  };
+}
+
+function expectRan(run: ShellRun): void {
+  expect({ code: run.code, output: run.code === 0 ? "" : withNamedLogs(run.output) }).toEqual({
     code: 0,
     output: "",
   });
-  return output;
+}
+
+function runShell(work: string, args: string[], options: ShellOptions = {}) {
+  expect(missing).toEqual([]);
+  const run = spawnShell(work, args, options);
+  expectRan(run);
+  return run.output;
 }
 
 function dropRunDatabases(work: string) {
@@ -294,9 +313,108 @@ interface TranscriptEntry {
 
 const T36_STARTUP_TURN_CAP_MS = "3000";
 
+const THIS_FILE = "packages/pi-legion/scripts/skill-scenarios/controller-p0-run.test.ts";
+
+type RunRead<T> = { readonly value: T } | { readonly error: unknown };
+
+function takeRead<T>(read: () => T): RunRead<T> {
+  try {
+    return { value: read() };
+  } catch (error) {
+    return { error };
+  }
+}
+
+function readValue<T>(read: RunRead<T>): T {
+  if ("error" in read) throw read.error;
+  return read.value;
+}
+
+interface KeptTick {
+  readonly profile: ShellRun;
+  readonly ran: KeptTickBatch | undefined;
+}
+
+interface KeptTickBatch {
+  readonly batch: ShellRun;
+  readonly files: KeptTickFiles | undefined;
+}
+
+interface KeptTickFiles {
+  readonly name: string;
+  readonly why: string;
+  readonly row: RunRead<RunRow>;
+  readonly out: RunRead<string>;
+  readonly held: boolean;
+  readonly rpc: RunRead<{ sent?: { type?: string } }[]>;
+  readonly fixture: RunRead<ControllerP0Fixture>;
+  readonly launch: RunRead<{ readonly published?: unknown; readonly env?: unknown }>;
+  readonly paneEnv: RunRead<string>;
+  readonly agentSecrets: boolean;
+  readonly systemPrompt: RunRead<string>;
+  readonly writes: RunRead<DispatchWriteLine[]>;
+  readonly envoySent: RunRead<string>;
+  readonly daemon: RunRead<{ path: string; status: number }[]>;
+  readonly transcripts: RunRead<
+    readonly { readonly name: string; readonly entries: RunRead<TranscriptEntry[]> }[]
+  >;
+}
+
+function observeKeptTick(work: string): KeptTick {
+  const profile = spawnShell(work, [rig, "profile", "tick", root]);
+  if (profile.code !== 0) return { profile, ran: undefined };
+  const batch = spawnShell(work, [rig, "batch-scored", "controller-p0", "1", "tick"], {
+    env: { SKILL_SCENARIOS_STARTUP_TURN_CAP_MS: T36_STARTUP_TURN_CAP_MS },
+  });
+  if (batch.code !== 0) return { profile, ran: { batch, files: undefined } };
+  const name = "controller-p0-claude-tick-1";
+  const run = path.join(work, "maps", "runs", name);
+  const read = (file: string) => readFileSync(path.join(run, file), "utf8");
+  const why = existsSync(path.join(run, "rig-error.txt")) ? read("rig-error.txt") : "";
+  const sessions = path.join(run, "sessions");
+  return {
+    profile,
+    ran: {
+      batch,
+      files: {
+        name,
+        why,
+        row: takeRead(() => RunRow.parse(JSON.parse(read("row.json")))),
+        out: takeRead(() => read("out.txt")),
+        held: existsSync(path.join(run, "held.txt")),
+        rpc: takeRead(() =>
+          readJsonLines<{ sent?: { type?: string } }>(path.join(run, "rpc.jsonl"))
+        ),
+        fixture: takeRead(() => ControllerP0Fixture.parse(JSON.parse(read("fixture.json")))),
+        launch: takeRead(() => JSON.parse(read("texts/launch-answer.json"))),
+        paneEnv: takeRead(() => read("pane.env")),
+        agentSecrets: existsSync(path.join(run, "bin", "agent-secrets")),
+        systemPrompt: takeRead(() => read("system-prompt.md")),
+        writes: takeRead(() =>
+          readJsonLines<DispatchWriteLine>(path.join(run, "dispatch-writes.jsonl"))
+        ),
+        envoySent: takeRead(() => read("envoy-sent.jsonl")),
+        daemon: takeRead(() =>
+          readJsonLines<{ path: string; status: number }>(
+            path.join(runEvidenceDir(run), "daemon.log")
+          )
+        ),
+        transcripts: takeRead(() =>
+          readdirSync(sessions, { encoding: "utf8", recursive: true })
+            .filter((file) => file.endsWith(".jsonl"))
+            .map((file) => ({
+              name: file,
+              entries: takeRead(() => readJsonLines<TranscriptEntry>(path.join(sessions, file))),
+            }))
+        ),
+      },
+    },
+  };
+}
+
 test.skipIf(skip)(
   "controller-p0 T36: the label's controller receives its kept tick, runs one turn and exits idle",
-  () => {
+  async () => {
     if (process.env.TEST_SRCDIR) {
       for (const [name, value] of Object.entries(prebuilt)) {
         expect(value).toBeTruthy();
@@ -309,32 +427,41 @@ test.skipIf(skip)(
     }
     const work = path.join(workRoot, "kept-tick");
     try {
-      runShell(work, [rig, "profile", "tick", root]);
-      const output = runShell(work, [rig, "batch-scored", "controller-p0", "1", "tick"], {
-        env: { SKILL_SCENARIOS_STARTUP_TURN_CAP_MS: T36_STARTUP_TURN_CAP_MS },
-      });
-      const name = "controller-p0-claude-tick-1";
-      const run = path.join(work, "maps", "runs", name);
-      const read = (file: string) => readFileSync(path.join(run, file), "utf8");
-      const why = existsSync(path.join(run, "rig-error.txt")) ? read("rig-error.txt") : "";
-      expect({ failed: why, missingRun: output.includes(`${name} (`) ? "" : output }).toEqual({
+      expect(missing).toEqual([]);
+      const { profile, ran } = await observeAction(
+        {
+          file: THIS_FILE,
+          name: "controller-p0 T36: the label's controller receives its kept tick, runs one turn and exits idle",
+        },
+        async () => observeKeptTick(work)
+      );
+      expectRan(profile);
+      if (ran === undefined) throw new Error("the run stopped at a profile that was made");
+      const { batch, files } = ran;
+      expectRan(batch);
+      if (files === undefined) throw new Error("the run stopped at a batch that passed");
+      const { name, why } = files;
+      expect({
+        failed: why,
+        missingRun: batch.output.includes(`${name} (`) ? "" : batch.output,
+      }).toEqual({
         failed: "",
         missingRun: "",
       });
-      expect(RunRow.parse(JSON.parse(read("row.json")))).toMatchObject({
+      expect(readValue(files.row)).toMatchObject({
         outcome: "scored",
         scenario: "controller-p0",
         case: "claude",
         run: name,
       });
-      expect(read("out.txt").trimEnd().split("\n").at(-1)).toBe("exit=0");
-      expect(existsSync(path.join(run, "held.txt"))).toBe(false);
-      const rpc = readJsonLines<{ sent?: { type?: string } }>(path.join(run, "rpc.jsonl"));
+      expect(readValue(files.out).trimEnd().split("\n").at(-1)).toBe("exit=0");
+      expect(files.held).toBe(false);
+      const rpc = readValue(files.rpc);
       expect(rpc.some(({ sent }) => sent?.type === "prompt")).toBe(false);
 
-      const { project, issues } = ControllerP0Fixture.parse(JSON.parse(read("fixture.json")));
+      const { project, issues } = readValue(files.fixture);
       const summary = `tick on ${project}`;
-      const launch = JSON.parse(read("texts/launch-answer.json"));
+      const launch = readValue(files.launch);
       expect(launch.published).toEqual([
         expect.objectContaining({
           topic: `notifications.role.legion-${project.toLowerCase()}-controller`,
@@ -343,13 +470,13 @@ test.skipIf(skip)(
       ]);
       expect(launch.env).toMatchObject({ LEGION_CONTROLLER: "1", LEGION_ROLE: "controller" });
       expect(launch.env).not.toHaveProperty("LEGION_ISSUE");
-      const paneEnv = read("pane.env");
+      const paneEnv = readValue(files.paneEnv);
       expect(paneEnv).toContain(
         `DISPATCH_TOKEN_FILE=${realpathSync(work)}/services/dispatch-token\n`
       );
       expect(paneEnv).not.toContain("DISPATCH_TOKEN_BROKER=");
       expect(paneEnv).toContain(`ENVOY_STARTUP_TURN_CAP_MS=${T36_STARTUP_TURN_CAP_MS}\n`);
-      expect(existsSync(path.join(run, "bin", "agent-secrets"))).toBe(true);
+      expect(files.agentSecrets).toBe(true);
       const controllerRoot = path.join(
         root,
         "packages/daemon/internal/prompts/roles/controller.md"
@@ -357,18 +484,16 @@ test.skipIf(skip)(
       const [heading] = readFileSync(controllerRoot, "utf8").split("\n", 1);
       const plan = issues.find(({ part }) => part === "plan");
       if (!heading || plan === undefined) throw new Error("the label or fixture lacks launch text");
-      const prompt = read("system-prompt.md");
+      const prompt = readValue(files.systemPrompt);
       expect(prompt).toContain(heading);
       expect(prompt).toContain(plan.key);
-      const writes = readJsonLines<DispatchWriteLine>(path.join(run, "dispatch-writes.jsonl"));
+      const writes = readValue(files.writes);
       expect(
         writes.some(({ body }) => typeof body === "object" && body !== null && "priority" in body)
       ).toBe(false);
-      expect(read("envoy-sent.jsonl")).toBe("");
+      expect(readValue(files.envoySent)).toBe("");
 
-      const daemon = readJsonLines<{ path: string; status: number }>(
-        path.join(runEvidenceDir(run), "daemon.log")
-      );
+      const daemon = readValue(files.daemon);
       expect(daemon).toContainEqual(
         expect.objectContaining({ path: "/legion/v1/claims/register", status: 200 })
       );
@@ -376,14 +501,11 @@ test.skipIf(skip)(
         expect.objectContaining({ path: "/legion/v1/claims/ready", status: 204 })
       );
       expect(daemon.some(({ path }) => path === "/legion/v1/claims/activity")).toBe(false);
-      const sessions = path.join(run, "sessions");
-      const transcripts = readdirSync(sessions, { encoding: "utf8", recursive: true }).filter(
-        (file) => file.endsWith(".jsonl")
-      );
+      const transcripts = readValue(files.transcripts);
       const [transcript] = transcripts;
       if (transcript === undefined || transcripts.length !== 1)
         throw new Error(`expected one session transcript, got ${transcripts.length}`);
-      const entries = readJsonLines<TranscriptEntry>(path.join(sessions, transcript));
+      const entries = readValue(transcript.entries);
       const card = entries.findIndex(
         ({ type, customType, content }) =>
           type === "custom_message" &&

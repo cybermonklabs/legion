@@ -10,6 +10,7 @@ import {
   call,
   type LegionPane,
   messageStream,
+  type OmpNatsRun,
   ompNatsGuard,
   type Refusal,
   type Request,
@@ -20,6 +21,7 @@ import {
   toolResultsIn,
   transcriptRecordsIn,
 } from "@legion/pi-shared/test/omp-harness";
+import { observeAction } from "@legion/test-fixtures/action-observation";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { settled, until } from "@legion/test-fixtures/wait";
 import { ACTIVITY_ROUTE, wakeReportsAfter } from "../test/activity-wakes";
@@ -212,17 +214,25 @@ async function transcriptsUnder(sessions: string): Promise<unknown[]> {
   return entries;
 }
 
-async function fallbackPane(options: {
-  readonly prompt: readonly string[];
-  readonly answer: (model: string, nth: number, request: Request, running: RunningPane) => Response;
-  readonly role?: "architect" | "implementer";
-  readonly chains?: readonly string[];
-  readonly providers?: readonly StandinProvider[];
-  readonly args?: readonly string[];
-  readonly typed?: boolean;
-  readonly whileUp?: (life: IdleLife) => Promise<void>;
-}): Promise<FallbackPane> {
-  const { binary, nats } = setup();
+async function fallbackPane(
+  run: OmpNatsRun,
+  options: {
+    readonly prompt: readonly string[];
+    readonly answer: (
+      model: string,
+      nth: number,
+      request: Request,
+      running: RunningPane
+    ) => Response;
+    readonly role?: "architect" | "implementer";
+    readonly chains?: readonly string[];
+    readonly providers?: readonly StandinProvider[];
+    readonly args?: readonly string[];
+    readonly typed?: boolean;
+    readonly whileUp?: (life: IdleLife) => Promise<void>;
+  }
+): Promise<FallbackPane> {
+  const { binary, nats } = run;
   const served: Served[] = [];
   const outcomes: Record<string, unknown>[] = [];
   const promptResults: PromptResult[] = [];
@@ -378,138 +388,261 @@ async function fallbackPane(options: {
   };
 }
 
+const THIS_FILE = "packages/pi-legion/extensions/legion-model-fallback-omp.test.ts";
+
+type TranscriptRead<T> = { readonly value: T } | { readonly error: unknown };
+
+function transcriptRead<T>(read: Promise<T>): Promise<TranscriptRead<T>> {
+  return read.then(
+    (value) => ({ value }),
+    (error: unknown) => ({ error })
+  );
+}
+
+function readValue<T>(read: TranscriptRead<T>): T {
+  if ("error" in read) throw read.error;
+  return read.value;
+}
+
+interface SettledTurns {
+  readonly models: readonly string[];
+  readonly turns: readonly Request[];
+  readonly failures: TranscriptRead<readonly string[]>;
+  readonly modelTimeline: TranscriptRead<readonly string[]>;
+  readonly records: TranscriptRead<readonly unknown[]>;
+}
+
+interface SettledServed {
+  readonly models: readonly string[];
+  readonly served: readonly Served[];
+  readonly failures: TranscriptRead<readonly string[]>;
+  readonly records: TranscriptRead<readonly unknown[]>;
+}
+
+interface SettledJob extends SettledServed {
+  readonly first: number;
+}
+
+async function observePreOutputRefusal(run: OmpNatsRun): Promise<SettledTurns> {
+  const pane = await fallbackPane(run, {
+    prompt: ["Start FALL-1."],
+    answer: (_model, nth) =>
+      nth <= REFUSED_SENDS
+        ? refuses(`refusal_${nth}`)
+        : replies([{ type: "text", text: "Done." }], `msg_${nth}`),
+  });
+  return {
+    models: pane.models(),
+    turns: pane.turns(),
+    modelTimeline: await transcriptRead(pane.modelTimeline()),
+    failures: await transcriptRead(pane.failures()),
+    records: await transcriptRead(pane.records()),
+  };
+}
+
 test.skipIf(skip)(
   "a refusal before any output is Oh My Pi's own: it serves the turn again on the chain's next model, and the plugin records nothing",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
-    const pane = await fallbackPane({
-      prompt: ["Start FALL-1."],
-      answer: (_model, nth) =>
-        nth <= REFUSED_SENDS
-          ? refuses(`refusal_${nth}`)
-          : replies([{ type: "text", text: "Done." }], `msg_${nth}`),
-    });
+    const run = setup();
+    const { models, turns, modelTimeline, failures, records } = await observeAction(
+      {
+        file: THIS_FILE,
+        name: "a refusal before any output is Oh My Pi's own: it serves the turn again on the chain's next model, and the plugin records nothing",
+      },
+      () => observePreOutputRefusal(run)
+    );
 
-    expect(pane.models()).toEqual([...refusedSends("strong-model"), "weak-model"]);
-    expect(userText(pane.turns()[REFUSED_SENDS] as Request)).toContain("Start FALL-1.");
-    expect(await pane.modelTimeline()).toEqual([STRONG]);
-    expect(await pane.failures()).toEqual([]);
-    expect(await pane.records()).toEqual([]);
+    expect(models).toEqual([...refusedSends("strong-model"), "weak-model"]);
+    expect(userText(turns[REFUSED_SENDS] as Request)).toContain("Start FALL-1.");
+    expect(readValue(modelTimeline)).toEqual([STRONG]);
+    expect(readValue(failures)).toEqual([]);
+    expect(readValue(records)).toEqual([]);
   },
   300_000
 );
+
+async function observeFallbackRouteRefusal(run: OmpNatsRun): Promise<SettledTurns> {
+  const pane = await fallbackPane(run, {
+    chains: TWO_STEPS,
+    prompt: ["Start FALL-1.", "Carry on."],
+    answer: (model, nth) => {
+      if (model === "strong-model") return refuses(`refusal_${nth}`);
+      if (model === "middle-model") return refuses(`refusal_${nth}`, { text: "Looking at it." });
+      return replies([{ type: "text", text: "Done." }], `msg_${nth}`);
+    },
+  });
+  return {
+    models: pane.models(),
+    turns: pane.turns(),
+    failures: await transcriptRead(pane.failures()),
+    modelTimeline: await transcriptRead(pane.modelTimeline()),
+    records: await transcriptRead(pane.records()),
+  };
+}
 
 test.skipIf(skip)(
   "a refusal of the fallback route after Oh My Pi's own walk is recorded with Oh My Pi, and the next assignment goes to the one route that is not cooling",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
-    const pane = await fallbackPane({
-      chains: TWO_STEPS,
-      prompt: ["Start FALL-1.", "Carry on."],
-      answer: (model, nth) => {
-        if (model === "strong-model") return refuses(`refusal_${nth}`);
-        if (model === "middle-model") return refuses(`refusal_${nth}`, { text: "Looking at it." });
-        return replies([{ type: "text", text: "Done." }], `msg_${nth}`);
+    const run = setup();
+    const { models, turns, failures, modelTimeline, records } = await observeAction(
+      {
+        file: THIS_FILE,
+        name: "a refusal of the fallback route after Oh My Pi's own walk is recorded with Oh My Pi, and the next assignment goes to the one route that is not cooling",
       },
-    });
+      () => observeFallbackRouteRefusal(run)
+    );
 
-    const models = pane.models();
     expect(models.slice(0, REFUSED_SENDS + 1)).toEqual([
       ...refusedSends("strong-model"),
       "middle-model",
     ]);
     const second = models.slice(REFUSED_SENDS + 1);
     expect(second).toEqual(["weak-model"]);
-    expect(userText(pane.turns().at(-1) as Request)).toContain("Carry on.");
-    expect(await pane.failures()).toEqual([MIDDLE]);
-    expect(await pane.modelTimeline()).toEqual([STRONG]);
-    expect(await pane.records()).toEqual([]);
+    expect(userText(turns.at(-1) as Request)).toContain("Carry on.");
+    expect(readValue(failures)).toEqual([MIDDLE]);
+    expect(readValue(modelTimeline)).toEqual([STRONG]);
+    expect(readValue(records)).toEqual([]);
   },
   300_000
 );
+
+async function observeStreamedRefusal(run: OmpNatsRun): Promise<SettledTurns> {
+  const pane = await fallbackPane(run, {
+    prompt: ["Start FALL-1.", "Carry on."],
+    answer: (_model, nth) =>
+      nth === 1
+        ? refuses("refusal_1", { text: "Looking at it." })
+        : replies([{ type: "text", text: "Done." }], `msg_${nth}`),
+  });
+  return {
+    models: pane.models(),
+    turns: pane.turns(),
+    failures: await transcriptRead(pane.failures()),
+    modelTimeline: await transcriptRead(pane.modelTimeline()),
+    records: await transcriptRead(pane.records()),
+  };
+}
 
 test.skipIf(skip)(
   "a refusal after streamed text, which the host leaves where it is, is recorded with Oh My Pi, and the next turn goes to the chain's next model",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
-    const pane = await fallbackPane({
-      prompt: ["Start FALL-1.", "Carry on."],
-      answer: (_model, nth) =>
-        nth === 1
-          ? refuses("refusal_1", { text: "Looking at it." })
-          : replies([{ type: "text", text: "Done." }], `msg_${nth}`),
-    });
+    const run = setup();
+    const { models, turns, failures, modelTimeline, records } = await observeAction(
+      {
+        file: THIS_FILE,
+        name: "a refusal after streamed text, which the host leaves where it is, is recorded with Oh My Pi, and the next turn goes to the chain's next model",
+      },
+      () => observeStreamedRefusal(run)
+    );
 
-    expect(pane.models()).toEqual(["strong-model", "weak-model"]);
-    expect(userText(pane.turns()[1] as Request)).toContain("Carry on.");
-    expect(await pane.failures()).toEqual([STRONG]);
-    expect(await pane.modelTimeline()).toEqual([STRONG]);
-    expect(await pane.records()).toEqual([]);
+    expect(models).toEqual(["strong-model", "weak-model"]);
+    expect(userText(turns[1] as Request)).toContain("Carry on.");
+    expect(readValue(failures)).toEqual([STRONG]);
+    expect(readValue(modelTimeline)).toEqual([STRONG]);
+    expect(readValue(records)).toEqual([]);
   },
   300_000
 );
+
+async function observeRefusalBeforeJobResult(run: OmpNatsRun): Promise<SettledJob> {
+  const release = ".release-job";
+  let first = 0;
+  const pane = await fallbackPane(run, {
+    prompt: ["Start FALL-1."],
+    answer: (_model, nth) => {
+      if (nth === 1) return replies([{ type: "text", text: "Ready." }], `msg_${nth}`);
+      if (nth === 2) {
+        return replies(
+          [
+            call("bash", {
+              command: `until [ -e ${release} ]; do sleep 0.2; done; echo released`,
+              async: true,
+            }),
+          ],
+          `msg_${nth}`
+        );
+      }
+      if (nth === 3) return refuses("refusal_1", { text: "Looking at it." });
+      return replies([{ type: "text", text: "Done." }], `msg_${nth}`);
+    },
+    whileUp: async (life) => {
+      await life.prompt("Start the job.");
+      await life.failuresRecorded(1);
+      first = life.served.length;
+      const runs = life.runs();
+      await writeFile(path.join(life.workspace, release), "");
+      await life.runAfter(runs);
+    },
+  });
+  return {
+    first,
+    models: pane.models(),
+    served: [...pane.served],
+    failures: await transcriptRead(pane.failures()),
+    records: await transcriptRead(pane.records()),
+  };
+}
 
 test.skipIf(skip)(
   "a refusal after streamed text that ends a turn waiting on a background job is recorded before the job's result starts its run, which goes to the chain's next model",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
-    const release = ".release-job";
-    let first = 0;
-    const pane = await fallbackPane({
-      prompt: ["Start FALL-1."],
-      answer: (_model, nth) => {
-        if (nth === 1) return replies([{ type: "text", text: "Ready." }], `msg_${nth}`);
-        if (nth === 2) {
-          return replies(
-            [
-              call("bash", {
-                command: `until [ -e ${release} ]; do sleep 0.2; done; echo released`,
-                async: true,
-              }),
-            ],
-            `msg_${nth}`
-          );
-        }
-        if (nth === 3) return refuses("refusal_1", { text: "Looking at it." });
-        return replies([{ type: "text", text: "Done." }], `msg_${nth}`);
+    const run = setup();
+    const { first, models, served, failures, records } = await observeAction(
+      {
+        file: THIS_FILE,
+        name: "a refusal after streamed text that ends a turn waiting on a background job is recorded before the job's result starts its run, which goes to the chain's next model",
       },
-      whileUp: async (life) => {
-        await life.prompt("Start the job.");
-        await life.failuresRecorded(1);
-        first = life.served.length;
-        const runs = life.runs();
-        await writeFile(path.join(life.workspace, release), "");
-        await life.runAfter(runs);
-      },
-    });
+      () => observeRefusalBeforeJobResult(run)
+    );
 
-    expect(pane.models()).toEqual(["strong-model", "strong-model", "strong-model", "weak-model"]);
-    expect(pane.served[first]?.messages).toContain("released");
-    expect(await pane.failures()).toEqual([STRONG]);
-    expect(await pane.records()).toEqual([]);
+    expect(models).toEqual(["strong-model", "strong-model", "strong-model", "weak-model"]);
+    expect(served[first]?.messages).toContain("released");
+    expect(readValue(failures)).toEqual([STRONG]);
+    expect(readValue(records)).toEqual([]);
   },
   300_000
 );
+
+async function observeUpstreamRouteRefusal(run: OmpNatsRun): Promise<SettledServed> {
+  const pane = await fallbackPane(run, {
+    providers: ROUTED_PROVIDERS,
+    args: ["--model", ROUTED],
+    chains: ROUTED_STEP,
+    prompt: ["Start FALL-1.", "Carry on."],
+    answer: (model, nth) =>
+      model === "strong-model"
+        ? filteredChat(`chatcmpl_${nth}`, "Looking at it.")
+        : replies([{ type: "text", text: "Done." }], `msg_${nth}`),
+  });
+  return {
+    models: pane.models(),
+    served: [...pane.served],
+    failures: await transcriptRead(pane.failures()),
+    records: await transcriptRead(pane.records()),
+  };
+}
 
 test.skipIf(skip)(
   "a refusal after streamed text on an @upstream route is recorded against that whole route, and the next assignment goes to the chain's next model",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
-    const pane = await fallbackPane({
-      providers: ROUTED_PROVIDERS,
-      args: ["--model", ROUTED],
-      chains: ROUTED_STEP,
-      prompt: ["Start FALL-1.", "Carry on."],
-      answer: (model, nth) =>
-        model === "strong-model"
-          ? filteredChat(`chatcmpl_${nth}`, "Looking at it.")
-          : replies([{ type: "text", text: "Done." }], `msg_${nth}`),
-    });
+    const run = setup();
+    const { models, served, failures, records } = await observeAction(
+      {
+        file: THIS_FILE,
+        name: "a refusal after streamed text on an @upstream route is recorded against that whole route, and the next assignment goes to the chain's next model",
+      },
+      () => observeUpstreamRouteRefusal(run)
+    );
 
-    expect(pane.models()).toEqual(["strong-model", "weak-model"]);
-    expect(pane.served[1]?.messages).toContain("Carry on.");
-    expect(await pane.failures()).toEqual([ROUTED]);
-    expect(await pane.records()).toEqual([]);
+    expect(models).toEqual(["strong-model", "weak-model"]);
+    expect(served[1]?.messages).toContain("Carry on.");
+    expect(readValue(failures)).toEqual([ROUTED]);
+    expect(readValue(records)).toEqual([]);
   },
   300_000
 );
@@ -604,7 +737,58 @@ function reminderRecords(entries: readonly unknown[]): Record<string, unknown>[]
   });
 }
 
-async function released(release: Promise<Outcome<Barrier>> | undefined): Promise<Barrier> {
+interface SettledReturn extends Pick<LegionPane, "requests" | "turns"> {
+  readonly models: readonly string[];
+  readonly outcome: Outcome<Barrier> | undefined;
+  readonly cooldownEnds: TranscriptRead<readonly number[]>;
+  readonly modelTimeline: TranscriptRead<readonly string[]>;
+  readonly failures: TranscriptRead<readonly string[]>;
+  readonly records: TranscriptRead<readonly unknown[]>;
+  readonly phaseEntries: TranscriptRead<readonly unknown[]>;
+  readonly promptResults: readonly PromptResult[];
+  readonly outcomes: readonly Record<string, unknown>[];
+}
+
+async function observeReturnToOwnModel(run: OmpNatsRun): Promise<SettledReturn> {
+  let overloads = 0;
+  let release: Promise<Outcome<Barrier>> | undefined;
+  const pane = await fallbackPane(run, {
+    role: "implementer",
+    prompt: ["Start FALL-2."],
+    answer: (model, nth, _request, running) => {
+      if (model === "strong-model") {
+        if (overloads === 0) {
+          overloads += 1;
+          return overloaded(OVERLOAD_COOLDOWN_MS);
+        }
+        return replies([{ type: "text", text: OWN_WORDS }], `msg_${nth}`);
+      }
+      if (release !== undefined) {
+        return replies([{ type: "text", text: "Done on the weak model." }], `msg_${nth}`);
+      }
+      release = startBarrier(running);
+      return fallbackStep(nth);
+    },
+  });
+  const turns = pane.turns();
+  return {
+    models: pane.models(),
+    outcome: await release,
+    cooldownEnds: await transcriptRead(pane.cooldownEnds(STRONG)),
+    turns: () => turns,
+    modelTimeline: await transcriptRead(pane.modelTimeline()),
+    failures: await transcriptRead(pane.failures()),
+    records: await transcriptRead(pane.records()),
+    requests: [...pane.requests],
+    phaseEntries: await transcriptRead(pane.transcriptEntries(PHASE_STALL_ENTRY)),
+    promptResults: [...pane.promptResults],
+    outcomes: [...pane.outcomes],
+  };
+}
+
+async function released(
+  release: Outcome<Barrier> | Promise<Outcome<Barrier>> | undefined
+): Promise<Barrier> {
   if (release === undefined) {
     throw new Error("the weaker model served no first turn, so no barrier started");
   }
@@ -617,39 +801,27 @@ test.skipIf(skip)(
   "a fallback run hands the task back to the session's own model at the first turn after that model's cooldown ends, with no new prompt, and the plugin reads the handoff as a turn that goes on, settling no phase reminder there",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
-    let overloads = 0;
-    let release: Promise<Outcome<Barrier>> | undefined;
-    const pane = await fallbackPane({
-      role: "implementer",
-      prompt: ["Start FALL-2."],
-      answer: (model, nth, _request, running) => {
-        if (model === "strong-model") {
-          if (overloads === 0) {
-            overloads += 1;
-            return overloaded(OVERLOAD_COOLDOWN_MS);
-          }
-          return replies([{ type: "text", text: OWN_WORDS }], `msg_${nth}`);
-        }
-        if (release !== undefined) {
-          return replies([{ type: "text", text: "Done on the weak model." }], `msg_${nth}`);
-        }
-        release = startBarrier(running);
-        return fallbackStep(nth);
+    const run = setup();
+    const settled = await observeAction(
+      {
+        file: THIS_FILE,
+        name: "a fallback run hands the task back to the session's own model at the first turn after that model's cooldown ends, with no new prompt, and the plugin reads the handoff as a turn that goes on, settling no phase reminder there",
       },
-    });
+      () => observeReturnToOwnModel(run)
+    );
 
-    const models = pane.models();
-    const barrier = await released(release);
+    const { models } = settled;
+    const barrier = await released(settled.outcome);
     expect(barrier.served).toBe(2);
     expect(models).toEqual(["strong-model", "weak-model", "strong-model", "strong-model"]);
-    expect(await pane.cooldownEnds(STRONG)).toEqual([barrier.cooledUntil]);
-    const turns = pane.turns();
+    expect(readValue(settled.cooldownEnds)).toEqual([barrier.cooledUntil]);
+    const turns = settled.turns();
     expectSameTask(turns[2] as Request, "Start FALL-2.");
-    expect(await pane.modelTimeline()).toEqual([STRONG]);
-    expect(await pane.failures()).toEqual([]);
-    expect(await pane.records()).toEqual([]);
+    expect(readValue(settled.modelTimeline)).toEqual([STRONG]);
+    expect(readValue(settled.failures)).toEqual([]);
+    expect(readValue(settled.records)).toEqual([]);
     expect(
-      pane.requests.flatMap((request) =>
+      settled.requests.flatMap((request) =>
         request.path === OWED_ROUTE ? ["owed"] : request.path === MESSAGES ? ["turn"] : []
       )
     ).toEqual(["turn", "turn", "turn", "owed", "turn"]);
@@ -659,18 +831,18 @@ test.skipIf(skip)(
       false,
       true,
     ]);
-    expect(reminderRecords(await pane.transcriptEntries(PHASE_STALL_ENTRY))).toEqual([
+    expect(reminderRecords(readValue(settled.phaseEntries))).toEqual([
       { count: 0, lastMessage: OWN_WORDS },
       { count: 1, lastMessage: OWN_WORDS },
     ]);
-    expect(wakeReportsAfter(pane, 1, 3).filter((wake) => wake !== null)).toEqual([]);
-    const wakes = wakeReportsAfter(pane, 4).filter((wake) => wake !== null);
+    expect(wakeReportsAfter(settled, 1, 3).filter((wake) => wake !== null)).toEqual([]);
+    const wakes = wakeReportsAfter(settled, 4).filter((wake) => wake !== null);
     expect(wakes).toHaveLength(1);
     expect(wakes[0]).toBeLessThanOrEqual(DEFAULT_STALL_LIMITS.reminderMs);
     expect(wakes[0]).toBeGreaterThan(DEFAULT_STALL_LIMITS.reminderMs - 60_000);
-    expect(pane.promptResults).toEqual([{ status: "completed", afterTurns: models.length }]);
+    expect(settled.promptResults).toEqual([{ status: "completed", afterTurns: models.length }]);
     expect(
-      pane.outcomes.map((report) => ({
+      settled.outcomes.map((report) => ({
         sequence: report.sequence,
         outcome: report.outcome,
         unprompted: report.unprompted,
@@ -698,7 +870,7 @@ for (const target of SWITCH_TARGETS) {
       let overloads = 0;
       let switched: Record<string, unknown> | undefined;
       let release: Promise<Outcome<Barrier>> | undefined;
-      const pane = await fallbackPane({
+      const pane = await fallbackPane(setup(), {
         typed: true,
         prompt: ["Start FALL-1."],
         answer: (model, nth, _request, running) => {

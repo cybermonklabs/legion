@@ -11,15 +11,18 @@ import {
   isRequestOf,
   isSelfCheck,
   messageStream,
+  type OmpNatsRun,
   ompNatsGuard,
   ompRoot,
   type Request,
   serveStandin,
   spawnRpc,
+  type ToolResult,
   toolResultsIn,
   writeStandinProfile,
 } from "@legion/pi-shared/test/omp-harness";
 import { shellQuote } from "@legion/pi-shared/test/test-paths";
+import { observeAction } from "@legion/test-fixtures/action-observation";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
@@ -88,8 +91,8 @@ interface RolePane {
   until<T>(what: string, probe: () => T | undefined): Promise<T>;
 }
 
-async function startRolePane(role: Role): Promise<RolePane> {
-  const { binary, nats } = setup();
+async function startRolePane(run: OmpNatsRun, role: Role): Promise<RolePane> {
+  const { binary, nats } = run;
   const registered: Record<string, unknown> = JSON.parse(
     await readFile(
       path.resolve(import.meta.dir, "../../contracts/fixtures/daemon-api/register.json"),
@@ -313,36 +316,81 @@ const MERGING = {
   consumers: [],
 } satisfies LegionState;
 
+const THIS_FILE = "packages/pi-legion/extensions/legion-commit-trailers-omp.test.ts";
+
+interface SubagentCommit {
+  readonly result: ToolResult;
+  readonly description: { readonly text: string } | { readonly error: unknown };
+  readonly registration: Record<string, unknown>;
+  readonly rootResults: readonly ToolResult[];
+}
+
+async function observeSubagentCommit(run: OmpNatsRun, role: Role): Promise<SubagentCommit> {
+  const pane = await startRolePane(run, role);
+  const repo = path.join(pane.root, "subagent-repo");
+
+  const first = await pane.next("the subagent's first model request");
+  const command = [
+    `jj git init ${shellQuote(repo)}`,
+    `cd ${shellQuote(repo)}`,
+    "printf 'probe\\n' > probe.txt",
+    `jj commit -m '${COMMIT_MESSAGE}'`,
+    "jj --no-pager --color=never log -r @- --no-graph -T description",
+    ...PRINTED.map((name) => `printf '${name}=%s\\n' "$${name}"`),
+  ].join(" && ");
+  first.reply([call("bash", { command })]);
+
+  const after = await pane.next("the subagent's request after its bash call");
+  const result = toolResultsIn(after.request).at(-1);
+  if (result === undefined) throw new Error("the subagent's request carried no tool result");
+  const description = await committedDescription(pane, repo).then(
+    (text) => ({ text }),
+    (error: unknown) => ({ error })
+  );
+  const registration = await pane.until(
+    "the pane's claim registration",
+    () => pane.requests.find((request) => request.path === "/legion/v1/claims/register")?.body
+  );
+
+  after.reply([{ type: "text", text: SUBAGENT_REPORT }]);
+  await pane.until("the role's turn that carries the subagent's report", () =>
+    pane.requests.find(
+      (request) =>
+        isRoleTurn(request) &&
+        JSON.stringify(request.body.messages ?? null).includes(SUBAGENT_REPORT)
+    )
+  );
+  const rootResults = pane.requests
+    .filter((request) => request.path === "/anthropic/v1/messages")
+    .filter((request) => !isSubagentRequest(request))
+    .flatMap(toolResultsIn);
+  return { result, description, registration, rootResults };
+}
+
 for (const role of ROLES) {
   test.skipIf(skip)(
     `${role === "implementer" ? "an" : "a"} ${role}'s task subagent commits with the ${role}'s session and Legion-Role: ${role}`,
     async () => {
       useRowGuard(COLD_PANE_GUARD_MS);
-      const pane = await startRolePane(role);
-      const repo = path.join(pane.root, "subagent-repo");
+      const run = setup();
+      const {
+        result,
+        description: described,
+        registration,
+        rootResults,
+      } = await observeAction(
+        {
+          file: THIS_FILE,
+          name: `${role === "implementer" ? "an" : "a"} ${role}'s task subagent commits with the ${role}'s session and Legion-Role: ${role}`,
+        },
+        () => observeSubagentCommit(run, role)
+      );
 
-      const first = await pane.next("the subagent's first model request");
-      const command = [
-        `jj git init ${shellQuote(repo)}`,
-        `cd ${shellQuote(repo)}`,
-        "printf 'probe\\n' > probe.txt",
-        `jj commit -m '${COMMIT_MESSAGE}'`,
-        "jj --no-pager --color=never log -r @- --no-graph -T description",
-        ...PRINTED.map((name) => `printf '${name}=%s\\n' "$${name}"`),
-      ].join(" && ");
-      first.reply([call("bash", { command })]);
-
-      const after = await pane.next("the subagent's request after its bash call");
-      const result = toolResultsIn(after.request).at(-1);
-      if (result === undefined) throw new Error("the subagent's request carried no tool result");
       expect(result.is_error).toBe(false);
-      const description = await committedDescription(pane, repo);
+      if ("error" in described) throw described.error;
+      const description = described.text;
       expect(result.text).toContain(description.trimEnd());
 
-      const registration = await pane.until(
-        "the pane's claim registration",
-        () => pane.requests.find((request) => request.path === "/legion/v1/claims/register")?.body
-      );
       const transcript = registration.ompSessionFile;
       const sessionId =
         typeof transcript === "string" ? sessionIdFromTranscript(transcript) : undefined;
@@ -363,18 +411,6 @@ for (const role of ROLES) {
         LEGION_ROLE: role,
       });
 
-      after.reply([{ type: "text", text: SUBAGENT_REPORT }]);
-      await pane.until("the role's turn that carries the subagent's report", () =>
-        pane.requests.find(
-          (request) =>
-            isRoleTurn(request) &&
-            JSON.stringify(request.body.messages ?? null).includes(SUBAGENT_REPORT)
-        )
-      );
-      const rootResults = pane.requests
-        .filter((request) => request.path === "/anthropic/v1/messages")
-        .filter((request) => !isSubagentRequest(request))
-        .flatMap(toolResultsIn);
       expect(
         rootResults.filter(
           (rootResult) =>
