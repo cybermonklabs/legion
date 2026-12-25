@@ -75,6 +75,7 @@ func TestMarksVMail7(t *testing.T) {
 		}
 		fanouttest.PutPresence(t, r.Ops, sid, "instance-a")
 	}
+	presentAt := time.Now()
 	for _, c := range contexts[frozen] {
 		r.Handle(t, c, r.Mailbox(t, c)[0])
 	}
@@ -98,6 +99,7 @@ func TestMarksVMail7(t *testing.T) {
 		got := r.Checkpoint(t, 0)
 		return got, got >= copied
 	})
+	testwait.Span(t, time.Until(presentAt.Add(s.PresenceAge+s.AbsenceBound+absenceSlack)), "the marked sessions stay absent past fan-out's absence bound while it runs, so its start's saved absence is past the bound")
 
 	a.Stop(t)
 	stoppedAt := time.Now()
@@ -144,6 +146,9 @@ func TestMarksVMail7(t *testing.T) {
 			held := r.Copies(t, c)
 			return items, len(held) == 1 && natsgo.Header(held[0].Header).Get(native.HeaderSourceSeq) == native.FormatSequence(after)
 		})
+	}
+	for _, sid := range []string{frozen, genKept} {
+		requireNoRetirement(t, r, "after fan-out started on a saved absence past its bound", sid, contextIDs(contexts[sid])...)
 	}
 	if _, err := r.Owner.End(ctx, frozen, native.MarkEndCaseA, 1, 1); err != nil {
 		t.Fatalf("the owner's end (a) of %s: %v", frozen, err)
