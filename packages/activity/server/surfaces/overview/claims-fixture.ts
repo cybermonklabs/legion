@@ -8,7 +8,7 @@ import { migrations as pullsMigrations } from "../pulls";
 import { preparePulls } from "../pulls/schema";
 import { checkinHistorySql, checkinWindowSql, windowKinds } from "./checkin/storage";
 import { migrations, refresh, routes } from "./index";
-import { workCommentsSql, workSnapshotsSql } from "./work/source";
+import { workCommentsSql, workLivesSql, workSnapshotsSql } from "./work/source";
 
 const minute = 60_000;
 const hour = 60 * minute;
@@ -177,7 +177,7 @@ function overviewStore(failing: () => boolean): StoreReader {
         if (row.at <= number("to") && row.observedAt <= number("observedAt")) yield decode(row);
       return;
     }
-    if (sql === workCommentsSql) return;
+    if (sql === workCommentsSql || sql === workLivesSql) return;
     if (sql !== checkinHistorySql && sql !== checkinWindowSql)
       throw new Error("The fixture store does not know this query.");
     const windowed = sql === checkinWindowSql;

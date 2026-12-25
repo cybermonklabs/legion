@@ -1,9 +1,11 @@
 import { z } from "zod";
 import { issueKeySchema, projectKeySchema } from "../../../../shared/contract";
 
+const keyPattern = "match(issue_key, '^[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-[1-9][0-9]*$')";
 const bounds = `issued_at <= fromUnixTimestamp64Milli({to:Int64}, 'UTC')
   AND written_at <= fromUnixTimestamp64Milli({observedAt:Int64}, 'UTC')
-  AND match(issue_key, '^[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-[1-9][0-9]*$')`;
+  AND ${keyPattern}`;
+const snapshotTypes = "type IN ('issue.created', 'issue.updated', 'issue.closed')";
 const eventFields = `issue_key AS key, toString(event_id) AS event,
   toUnixTimestamp64Milli(issued_at) AS at, toUnixTimestamp64Milli(written_at) AS observedAt`;
 const eventId = z.string().regex(/^\d+$/).transform(Number).pipe(z.int().positive());
@@ -38,8 +40,32 @@ const commentSchema = nativeEvent.extend({
   author: text.nullable(),
   body: text.nullable(),
 });
+const history = (times: readonly number[], values: readonly unknown[]) =>
+  times.length === values.length && times.every((at, i) => (times[i - 1] ?? at) <= at);
+const lifeSchema = z
+  .strictObject({
+    key: issueKeySchema,
+    project: projectKeySchema,
+    title: text.nullable(),
+    labels: z.array(z.string()),
+    filedAt: integer,
+    statusAt: z.array(integer),
+    statusTo: z.array(text.nullable()),
+    assigneeAt: z.array(integer),
+    assigneeTo: z.array(text.nullable()),
+    blockedAt: z.array(integer),
+    blockedBy: z.array(z.array(issueKeySchema)),
+  })
+  .refine(
+    (life) =>
+      history(life.statusAt, life.statusTo) &&
+      history(life.assigneeAt, life.assigneeTo) &&
+      history(life.blockedAt, life.blockedBy),
+    "Each history of a life holds one value for each time, in time order."
+  );
 export type Snapshot = z.output<typeof snapshotSchema>;
 export type EstimateComment = z.output<typeof commentSchema>;
+export type Life = z.output<typeof lifeSchema>;
 
 export const workSnapshotsSql = `SELECT ${eventFields}, toString(project) AS project, toString(type) AS type,
   nullIf(JSONExtractString(payload, 'title'), '') AS title,
@@ -50,7 +76,7 @@ export const workSnapshotsSql = `SELECT ${eventFields}, toString(project) AS pro
   arrayDistinct(JSONExtract(payload, 'blocked_by', 'Array(String)')) AS blockers,
   JSONExtract(payload, 'labels', 'Array(String)') AS labels
 FROM events.dispatch_events_public
-WHERE type IN ('issue.created', 'issue.updated', 'issue.closed') AND ${bounds}
+WHERE ${snapshotTypes} AND ${bounds}
 ORDER BY key, at, event_id, observedAt`;
 
 export const workCommentsSql = `WITH comments AS (
@@ -68,5 +94,26 @@ SELECT key, event, at, observedAt, id, author, body FROM comments
 WHERE (key, id) IN (SELECT key, id FROM comments WHERE author IS NOT NULL AND match(body, '^(ETA|Owner estimate): '))
 ORDER BY key, id, at, toUInt64(event), observedAt`;
 
+/**
+ * The issue lives, as of the cut, of the issues filed by the cut that have no snapshot in
+ * `workSnapshotsSql`: each history (status, assignee, prerequisite set) holds only its changes at or
+ * before the cut. A life has no receipt time, and its current status and assignee are not read.
+ */
+export const workLivesSql = `WITH fromUnixTimestamp64Milli({to:Int64}, 'UTC') AS cut
+SELECT issue_key AS key, toString(project) AS project, nullIf(title, '') AS title, labels,
+  toUnixTimestamp64Milli(filed_at) AS filedAt,
+  arrayMap(t -> toUnixTimestamp64Milli(t), arrayFilter(t -> t <= cut, status_at)) AS statusAt,
+  arrayMap(s -> nullIf(s, ''), arrayFilter((s, t) -> t <= cut, status_to, status_at)) AS statusTo,
+  arrayMap(t -> toUnixTimestamp64Milli(t), arrayFilter(t -> t <= cut, assignee_at)) AS assigneeAt,
+  arrayMap(a -> nullIf(a, ''), arrayFilter((a, t) -> t <= cut, assignee_to, assignee_at)) AS assigneeTo,
+  arrayMap(t -> toUnixTimestamp64Milli(t), arrayFilter(t -> t <= cut, blocked_at)) AS blockedAt,
+  arrayFilter((b, t) -> t <= cut, blocked_by, blocked_at) AS blockedBy
+FROM events.issue_lives_public
+WHERE filed_at <= cut AND ${keyPattern}
+  AND issue_key NOT IN (SELECT issue_key FROM events.dispatch_events_public
+    WHERE ${snapshotTypes} AND ${bounds})
+ORDER BY key`;
+
 export const decodeSnapshot = (raw: unknown) => snapshotSchema.parse(raw);
 export const decodeEstimateComment = (raw: unknown) => commentSchema.parse(raw);
+export const decodeLife = (raw: unknown) => lifeSchema.parse(raw);
