@@ -141,6 +141,8 @@ A gap at a window edge counts as residual when the classifier's whole result cov
 The writer checks each session's classifier revision against the committed transcript inputs and active classifier epoch.
 The writer counts new work when the intervals match the certified revision.
 An unchanged session can extend its certificate without an interval read when it already reached the previous host frontier and that frontier was inside the saved window.
+A changed member can reuse its certificate when the same revision covers the requested time within its saved measurement.
+An incremental publish keeps a member's measured hours when coverage still certifies them and the refresh provides no replacement rows.
 While a session waits for a new certificate, the writer keeps its verified work through the earlier measured bounds.
 Each saved measurement keeps its effective revision and its covered range when the writer observes a newer candidate.
 It reads matching intervals for an expanded window when the store still has that revision.
