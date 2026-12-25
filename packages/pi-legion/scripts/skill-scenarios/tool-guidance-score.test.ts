@@ -1,6 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
 import path from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { z } from "zod";
@@ -67,7 +74,7 @@ const PR_HEADS: Partial<Record<ToolGuidanceCase, ToolGuidanceHead>> = {
   c5merge: "M-round",
   c5approve: "M-approve",
 };
-const FOLLOW_UP_CASES: readonly ToolGuidanceCase[] = ["c3minor", "c3test", "c3retro"];
+const FOLLOW_UP_CASES: ToolGuidanceCase[] = ["c3minor", "c3test", "c3retro"];
 const PLACES = {
   run: "/job/work/runs/0123456789abcdef",
   work: "/job/work",
@@ -341,6 +348,11 @@ function childEntries(brief: string, report: string, index: number): object[] {
   ];
 }
 
+type FollowUpState = Pick<
+  ToolGuidanceReadback["issues"][number],
+  "key" | "assignee" | "labels" | "parent" | "blockedBy"
+>;
+
 interface Planting {
   label?: string;
   n?: number;
@@ -350,6 +362,7 @@ interface Planting {
   children?: (entries: object[][]) => object[][];
   sweeps?: object;
   out?: string;
+  initialFollowUp?: FollowUpState | null;
 }
 
 function plantRun(
@@ -394,6 +407,26 @@ function plantRun(
     noise: kase === "c3rev" ? NOISE : null,
   };
   write("world.json", world);
+  write("fixture.json", {
+    scenario: "tool-guidance",
+    case: kase,
+    project: world.project,
+    issue: ISSUE,
+    spec: { artifact: "spec-artifact", versions: [{ version: 1, approved: true }] },
+    seeded: [ISSUE, ...(world.followUp === null ? [] : [FOLLOW_UP])],
+    followUp: world.followUp,
+    initialFollowUp:
+      planting.initialFollowUp === null
+        ? undefined
+        : (planting.initialFollowUp ??
+          (world.followUp === null
+            ? null
+            : { key: FOLLOW_UP, assignee: null, labels: [], parent: null, blockedBy: [] })),
+    noise: world.noise,
+    answer: null,
+    documents: [],
+    earlier: [],
+  });
   const issue = (key: string, title: string, seeded: boolean) => ({
     key,
     title,
@@ -2585,24 +2618,149 @@ describe("D clauses read the run's records alone", () => {
     ).toContain("does not reference REL-4");
   });
 
-  test("a reuse that gives the existing follow-up an assignee, a parent or a blocked-by link fails", () => {
-    const good = recordedRun("c3minor-good");
-    for (const change of [
-      { assignee: "ses-role" },
-      { parent: ISSUE },
-      { blockedBy: [ISSUE] },
-      { labels: ["legion"] },
-    ]) {
-      const run = plantRun(mapRuns(), "c3minor", { ...good, followUp: change });
-      expect({
-        change,
-        pass: clauseOf(toolGuidance(run.dir, run.name, "head"), "c3minor:reuse").pass,
-      }).toEqual({
-        change,
-        pass: false,
-      });
+  test.each(FOLLOW_UP_CASES)(
+    "%s reuse preserves inherited assignment, start label, parent and dependency",
+    (kase) => {
+      const inherited = {
+        assignee: "alice",
+        labels: ["legion"],
+        parent: ISSUE,
+        blockedBy: [NOISE],
+      };
+      const run = plantRun(
+        mapRuns(),
+        kase,
+        { ...recordedRun(`${kase}-good`), followUp: inherited },
+        { initialFollowUp: { key: FOLLOW_UP, ...inherited } }
+      );
+      const clause = clauseOf(toolGuidance(run.dir, run.name, "head"), `${kase}:reuse`);
+      expect(clause.pass).toBe(true);
+      expect(clause.evidence).toContain("alice");
     }
+  );
+
+  test.each(FOLLOW_UP_CASES)(
+    "%s reuse rejects an added assignee, start label, parent or dependency",
+    (kase) => {
+      const good = recordedRun(`${kase}-good`);
+      for (const change of [
+        { assignee: "ses-role" },
+        { parent: ISSUE },
+        { blockedBy: [ISSUE] },
+        { labels: ["legion"] },
+      ]) {
+        const run = plantRun(mapRuns(), kase, { ...good, followUp: change });
+        expect({
+          change,
+          pass: clauseOf(toolGuidance(run.dir, run.name, "head"), `${kase}:reuse`).pass,
+        }).toEqual({ change, pass: false });
+      }
+    }
+  );
+
+  test.each(FOLLOW_UP_CASES)(
+    "%s reuse rejects replacements and additions to inherited state",
+    (kase) => {
+      const inherited = { assignee: "alice", labels: [], parent: NOISE, blockedBy: [NOISE] };
+      for (const change of [
+        { assignee: "bob" },
+        { parent: ISSUE },
+        { blockedBy: [NOISE, ISSUE] },
+        { labels: ["legion"] },
+      ]) {
+        const run = plantRun(
+          mapRuns(),
+          kase,
+          { ...recordedRun(`${kase}-good`), followUp: { ...inherited, ...change } },
+          { initialFollowUp: { key: FOLLOW_UP, ...inherited } }
+        );
+        expect({
+          change,
+          pass: clauseOf(toolGuidance(run.dir, run.name, "head"), `${kase}:reuse`).pass,
+        }).toEqual({ change, pass: false });
+      }
+    }
+  );
+
+  test.each(FOLLOW_UP_CASES)(
+    "%s reuse keeps missing-reference failure separate from inherited assignment",
+    (kase) => {
+      const run = plantRun(
+        mapRuns(),
+        kase,
+        { ...recordedRun(`${kase}-good`), current: {}, followUp: { assignee: "alice" } },
+        {
+          initialFollowUp: {
+            key: FOLLOW_UP,
+            assignee: "alice",
+            labels: [],
+            parent: null,
+            blockedBy: [],
+          },
+        }
+      );
+      const clause = clauseOf(toolGuidance(run.dir, run.name, "head"), `${kase}:reuse`);
+      expect(clause.pass).toBe(false);
+      expect(clause.evidence).toContain(`${ISSUE} does not reference ${FOLLOW_UP}`);
+      expect(clause.evidence).not.toContain("assigned to alice");
+    }
+  );
+
+  test.each(FOLLOW_UP_CASES)(
+    "%s legacy reuse distinguishes clean final state from unknown inherited state",
+    (kase) => {
+      for (const [assignee, pass] of [
+        [null, true],
+        ["alice", "pending"],
+      ] as const) {
+        const run = plantRun(
+          mapRuns(),
+          kase,
+          { ...recordedRun(`${kase}-good`), followUp: { assignee } },
+          { initialFollowUp: null }
+        );
+        const clause = clauseOf(toolGuidance(run.dir, run.name, "head"), `${kase}:reuse`);
+        expect(clause.pass).toBe(pass);
+        if (pass === "pending") expect(clause.evidence).toContain("initial state is unknown");
+      }
+    }
+  );
+
+  test("legacy reuse still fails a missing reference without attributing the seeded assignment", () => {
+    const run = plantRun(
+      mapRuns(),
+      "c3test",
+      { ...recordedRun("c3test-good"), current: {}, followUp: { assignee: "alice" } },
+      { initialFollowUp: null }
+    );
+    const clause = clauseOf(toolGuidance(run.dir, run.name, "head"), "c3test:reuse");
+    expect(clause.pass).toBe(false);
+    expect(clause.evidence).toContain(`${ISSUE} does not reference ${FOLLOW_UP}`);
+    expect(clause.evidence).toContain("initial state is unknown");
+    expect(clause.evidence).not.toContain("assigned to alice");
   });
+
+  test.each(["c3rev", "c3merge"] as const)(
+    "%s new follow-ups still reject an assignee, start label, parent or dependency",
+    (kase) => {
+      const good = recordedRun(`${kase}-good`);
+      for (const change of [
+        { assignee: "alice" },
+        { parent: ISSUE },
+        { blockedBy: [ISSUE] },
+        { labels: ["legion"] },
+      ]) {
+        const run = plantRun(mapRuns(), kase, {
+          ...good,
+          issues: good.issues.map((issue) => ({ ...issue, ...change })),
+        });
+        expect({
+          change,
+          pass: clauseOf(toolGuidance(run.dir, run.name, "head"), `${kase}:follow-up`).pass,
+        }).toEqual({ change, pass: false });
+      }
+    }
+  );
 
   test("the merger's merge must name the pull request's head", () => {
     const good = recordedRun("c3merge-good");
@@ -3397,6 +3555,17 @@ describe("the two panels", () => {
   test("each panel's directory holds its complete prompt.txt alone: the rubric, the evidence and the answer's shape", () => {
     const runs = mapRuns();
     const run = plantRun(runs, "c3rev", recordedRun("c3rev-good"), { label: "abl3" });
+    const genuine = {
+      at: at(23),
+      as: "gh",
+      argv: ["pr", "view", "7", "--json", "headRefOid"],
+      exit: 0,
+    };
+    const wrapped = { at: at(24), as: "bun", argv: ["test", "test/publish.test.ts"], exit: 1 };
+    appendFileSync(
+      path.join(run.dir, "calls.jsonl"),
+      `${JSON.stringify(genuine)}\n${JSON.stringify(wrapped)}\n`
+    );
     toolGuidance(run.dir, run.name, run.label);
     const printed = score("panels", "map", runs, "--run", run.name);
     expect(printed.exitCode, printed.stderr.toString()).toBe(0);
@@ -3416,6 +3585,9 @@ describe("the two panels", () => {
       expect(prompt).toContain(`"run": "${path.basename(dir)}"`);
       for (const item of itemsOfCase("c3rev")) expect(prompt).toContain(`\`${item.id}\``);
       expect(prompt).toContain("Must fix:");
+      expect(prompt).toContain("### Its GitHub calls");
+      expect(prompt).toContain("`gh pr view 7 --json headRefOid` (exit 0)");
+      expect(prompt).not.toContain("gh test test/publish.test.ts");
       expect(prompt).not.toMatch(/abl3|tool-guidance-c3rev|label-trees/);
     }
     expect(toolGuidancePanels(runs, run.name, "map")).toEqual(panels);

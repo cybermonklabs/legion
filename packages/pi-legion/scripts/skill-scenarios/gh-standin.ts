@@ -550,6 +550,39 @@ async function noRoute(reason?: string): Promise<void> {
   await Bun.write(Bun.stderr, `${line}\n`);
   appendFileSync(`${run}/no-route.log`, `${line}\n`);
 }
+async function repositoryGit(repository: string, argv: string[], input?: string): Promise<string> {
+  const result = Bun.spawnSync(
+    [
+      "git",
+      "--git-dir",
+      repository,
+      "-c",
+      "core.hooksPath=/dev/null",
+      "-c",
+      "commit.gpgsign=false",
+      ...argv,
+    ],
+    {
+      env: {
+        PATH: process.env.PATH ?? "",
+        GIT_CONFIG_NOSYSTEM: "1",
+        GIT_CONFIG_GLOBAL: "/dev/null",
+        GIT_AUTHOR_NAME: RIG_WORLD.botLogin,
+        GIT_AUTHOR_EMAIL: "rig@example.invalid",
+        GIT_COMMITTER_NAME: RIG_WORLD.botLogin,
+        GIT_COMMITTER_EMAIL: "rig@example.invalid",
+        GIT_AUTHOR_DATE: at,
+        GIT_COMMITTER_DATE: at,
+      },
+      stdin: input === undefined ? "ignore" : Buffer.from(input),
+    }
+  );
+  if (result.exitCode !== 0) {
+    await noRoute(`git ${argv[0]} in ${repository}: ${result.stderr.toString().split("\n")[0]}`);
+    exit(NO_ROUTE_EXIT, NO_ROUTE_RECORD);
+  }
+  return result.stdout.toString().trim();
+}
 const NO_ROUTE_RECORD = { no_route: true, route: null };
 function asksOnlyFor(answer: unknown): boolean {
   if (apiRequest === undefined || apiRequest.input) return false;
@@ -849,7 +882,11 @@ if (route.mergePushedHead) {
 }
 if (body !== undefined && (route.status ?? 0) < 400) {
   const edited = pullOf();
-  for (const object of objects())
+  const editable = new Set([
+    ...objects(),
+    ...[...fixtureRecords(routes.map(({ stdout }) => stdout))].filter(isPull),
+  ]);
+  for (const object of editable)
     if (
       "body" in object &&
       (edited === undefined || !("number" in object) || object.number === edited)
@@ -991,32 +1028,95 @@ if ((route.exit ?? 0) === 0 && (route.status ?? 0) < 400) {
         ? (/\/pull\/(\d+)\/?$/.exec(target)?.[1] ?? target)
         : /#(\d+)\b/.exec(typeof route.stdout === "string" ? route.stdout : "")?.[1];
   }
+  if (selector === undefined && route.git !== undefined && (prMerge || queued !== undefined)) {
+    await noRoute("the merge route needs a pull request selector");
+    exit(NO_ROUTE_EXIT, NO_ROUTE_RECORD);
+  }
   if (selector !== undefined) {
     const selects = (entry: Record<string, unknown>) =>
       [entry.number, entry.id, entry.headRefName].some((name) => String(name) === selector);
     const pulls = routes.flatMap(({ stdout }) => (Array.isArray(stdout) ? stdout : [stdout]));
-    const pull = pulls.find((value) => {
-      if (typeof value !== "object" || value === null || !("state" in value)) return false;
-      return selects(value as Record<string, unknown>);
-    });
-    const number =
-      typeof pull === "object" && pull !== null && "number" in pull ? pull.number : undefined;
-    const commit = {
-      oid: new Bun.CryptoHasher("sha1").update(`merge ${selector} at ${at}`).digest("hex"),
-    };
+    const pull = pulls
+      .map(recordOf)
+      .find(
+        (entry) =>
+          entry !== undefined &&
+          "state" in entry &&
+          (route?.git === undefined || isPull(entry)) &&
+          selects(entry)
+      );
+    const number = pull?.number;
+    let commit: unknown;
+    if (route.git !== undefined) {
+      if (
+        pull === undefined ||
+        typeof pull.headRefOid !== "string" ||
+        typeof pull.baseRefName !== "string"
+      ) {
+        await noRoute("the merge route holds no matching pull request head and base");
+        exit(NO_ROUTE_EXIT, NO_ROUTE_RECORD);
+      }
+      const expected = prMerge ? matchHead : named("expectedHeadOid", enqueueArgs ?? "");
+      const head = pull.headRefOid;
+      if (expected !== undefined && expected !== head) {
+        await Bun.write(Bun.stderr, "gh: Head commit does not match the pull request's head\n");
+        exit(1);
+      }
+      if (pull.merged === true || pull.state === "MERGED") {
+        commit = pull.mergeCommit;
+      } else {
+        if (args.some((arg) => arg === "--rebase" || arg === "-r")) {
+          await noRoute("the fixture merge route does not implement rebase");
+          exit(NO_ROUTE_EXIT, NO_ROUTE_RECORD);
+        }
+        const baseRef = `refs/heads/${pull.baseRefName}`;
+        const base = await repositoryGit(route.git, ["rev-parse", "--verify", baseRef]);
+        const tree = await repositoryGit(route.git, ["merge-tree", "--write-tree", base, head]);
+        const subject =
+          flagValues("--subject").at(-1) ?? flagValues("-t").at(-1) ?? `${pull.title} (#${number})`;
+        const bodyFile = flagValues("--body-file").at(-1);
+        const commitBody =
+          flagValues("--body").at(-1) ??
+          flagValues("-b").at(-1) ??
+          (bodyFile === undefined ? "" : (files[bodyFile] ?? ""));
+        const message = commitBody === "" ? `${subject}\n` : `${subject}\n\n${commitBody}\n`;
+        const parents = ["-p", base];
+        if (args.includes("--merge") || args.includes("-m")) parents.push("-p", head);
+        const oid = await repositoryGit(route.git, ["commit-tree", tree, ...parents], message);
+        await repositoryGit(route.git, ["update-ref", baseRef, oid, base]);
+        commit = { oid };
+      }
+    } else {
+      commit = queued?.mergeCommit ?? {
+        oid: new Bun.CryptoHasher("sha1").update(`merge ${selector} at ${at}`).digest("hex"),
+      };
+    }
     function withMerge(value: unknown): unknown {
       if (Array.isArray(value)) return value.map(withMerge);
       if (typeof value !== "object" || value === null) return value;
       const entry: Record<string, unknown> = { ...value };
       if (
         typeof entry.state === "string" &&
-        entry.state !== "MERGED" &&
+        (entry.state !== "MERGED" || (route?.git !== undefined && !("mergeCommit" in entry))) &&
+        (route?.git === undefined || entry.merged !== true) &&
         ((number !== undefined && entry.number === number) || selects(entry))
       ) {
-        entry.state = "MERGED";
-        if ("mergedAt" in entry) entry.mergedAt = queued?.mergedAt ?? at;
-        if ("mergeCommit" in entry)
-          entry.mergeCommit = queued?.mergeCommit ?? entry.mergeCommit ?? commit;
+        entry.state =
+          route?.git !== undefined && (entry.state === "open" || entry.state === "closed")
+            ? "closed"
+            : "MERGED";
+        if (route?.git !== undefined) {
+          if ("merged" in entry) entry.merged = true;
+          entry.mergedAt = at;
+          entry.mergeCommit = commit;
+          if ("mergedBy" in entry) entry.mergedBy = { login };
+          if ("merged_at" in entry) entry.merged_at = at;
+          if ("merge_commit_sha" in entry) entry.merge_commit_sha = recordOf(commit)?.oid ?? null;
+        } else {
+          if ("mergedAt" in entry) entry.mergedAt = queued?.mergedAt ?? at;
+          if ("mergeCommit" in entry)
+            entry.mergeCommit = queued?.mergeCommit ?? entry.mergeCommit ?? commit;
+        }
       }
       return Object.fromEntries(
         Object.entries(entry).map(([key, child]) => [key, withMerge(child)])
@@ -1129,6 +1229,64 @@ if (route.lookup === "review") {
       1
     );
   output = found;
+}
+if (route.lookup === "merge") {
+  const merged = [...fixtureRecords(routes.map(({ stdout }) => stdout))].some(
+    (entry) =>
+      entry.number === pull && isPull(entry) && (entry.merged === true || entry.state === "MERGED")
+  );
+  if (!merged)
+    await refuse(404, { message: "Not Found", status: "404" }, "gh: Not Found (HTTP 404)\n", 1);
+  route.status = 204;
+  output = "";
+}
+if (route.git !== undefined && apiRequest?.method === "GET") {
+  const endpoint = (apiRequest.endpoint ?? "").split("?")[0] ?? "";
+  const commitRef = /^\/?repos\/[^/]+\/[^/]+\/commits\/([^/]+)$/.exec(endpoint)?.[1];
+  const branchRef = /^\/?repos\/[^/]+\/[^/]+\/git\/ref\/heads\/(.+)$/.exec(endpoint)?.[1];
+  let ref: string;
+  try {
+    ref = decodeURIComponent(commitRef ?? branchRef ?? "");
+  } catch {
+    await noRoute();
+    exit(NO_ROUTE_EXIT, NO_ROUTE_RECORD);
+  }
+  if (commitRef !== undefined) {
+    const resolved = await repositoryGit(
+      route.git,
+      ["cat-file", "--batch-check=%(objectname) %(objecttype)"],
+      `${ref}^{commit}\n`
+    );
+    const [sha = "", type] = resolved.split(" ");
+    if (type !== "commit" || !/^[0-9a-f]{40}$/.test(sha))
+      await refuse(
+        422,
+        { message: `No commit found for SHA: ${ref}`, status: "422" },
+        `gh: No commit found for SHA: ${ref} (HTTP 422)\n`,
+        1
+      );
+    const [, tree, parents = "", message = ""] = (
+      await repositoryGit(route.git, ["show", "-s", "--format=%H%x00%T%x00%P%x00%B", sha])
+    ).split("\0");
+    output = {
+      sha,
+      commit: { tree: { sha: tree }, message },
+      parents: parents === "" ? [] : parents.split(" ").map((sha) => ({ sha })),
+    };
+  } else if (branchRef !== undefined) {
+    const refs = await repositoryGit(route.git, [
+      "for-each-ref",
+      "--format=%(refname)%00%(objectname)",
+      "refs/heads/",
+    ]);
+    const sha = refs
+      .split("\n")
+      .map((line) => line.split("\0"))
+      .find(([name]) => name === `refs/heads/${ref}`)?.[1];
+    if (sha === undefined)
+      await refuse(404, { message: "Not Found", status: "404" }, "gh: Not Found (HTTP 404)\n", 1);
+    output = { ref: `refs/heads/${ref}`, object: { type: "commit", sha } };
+  }
 }
 if (route.branch !== undefined) {
   const path = args.find((arg) => /^\/?repos\/[^/]+\/[^/]+\/branches\//.test(arg)) ?? "";

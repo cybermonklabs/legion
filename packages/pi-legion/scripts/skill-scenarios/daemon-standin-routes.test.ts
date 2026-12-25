@@ -68,7 +68,7 @@ async function claimed(standin: StartedStandin, role: Role) {
     };
   };
   const owes = async () => (await daemon.owed({ claimToken, secret, sessionId: SESSION })).owes;
-  return { daemon, grant, completion, owes };
+  return { daemon, grant, completion, owes, claimToken, secret };
 }
 
 function routeLines(standin: StartedStandin, route: string) {
@@ -77,6 +77,45 @@ function routeLines(standin: StartedStandin, route: string) {
     .filter((line) => line.path === route)
     .map(({ status, body }) => ({ status, body }));
 }
+
+test(
+  "an authenticated wait refuses an absent workflow without recording a wait",
+  async () => {
+    await withStandin(fresh(), claimOf("merger", ["merging"]), async (standin) => {
+      const { daemon, claimToken, secret, owes } = await claimed(standin, "merger");
+      const request = {
+        claimToken,
+        sessionId: SESSION,
+        secret,
+        waitingOn: "The recorded merge identity",
+        wakeAt: new Date(Date.now() + 60_000).toISOString(),
+      };
+      await expect(
+        daemon.declareWait({ ...request, secret: `${secret}-other` })
+      ).rejects.toMatchObject({ status: 403 });
+      await expect(
+        daemon.declareWait({ ...request, claimToken: roleToken(PROJECT, ISSUE, "tester") })
+      ).rejects.toMatchObject({ status: 403 });
+      await expect(
+        daemon.declareWait({ ...request, sessionId: `${SESSION}-other` })
+      ).rejects.toMatchObject({ status: 409 });
+      await expect(daemon.declareWait(request)).rejects.toMatchObject({
+        status: 500,
+        code: "FACTS_UNAVAILABLE",
+      });
+      expect(await owes()).toBe(true);
+      expect(routeLines(standin, "/legion/v1/claims/wait").map(({ status }) => status)).toEqual([
+        403, 403, 409, 500,
+      ]);
+      const record = await daemon.record(ISSUE, {
+        reader: { claimToken, secret },
+        claim: claimToken,
+      });
+      expect(record?.waits ?? []).toEqual([]);
+    });
+  },
+  STANDIN_ROW
+);
 
 test.skipIf(noGo)(
   "a reviewer's submit_review is answered with its review id and the recorded head, and daemon.log holds each body",

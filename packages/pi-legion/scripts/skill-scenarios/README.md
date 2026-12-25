@@ -1015,16 +1015,21 @@ A word the run cannot fill refuses the run by name.
 `run_tool_guidance` (`tool-guidance.sh`) builds the run's world in this order:
 
 - `seed.ts tool-guidance` seeds the run's own scratch Dispatch: the existing follow-up and the noise issue, the current issue with each spec version (an approved one approved as the person approves it), its Verification, the person's answer and the issue's status.
+  The existing follow-up starts unassigned, and `fixture.json`'s `initialFollowUp` keeps its assignee, labels, parent and blocked-by links as Dispatch answered them before the session.
 - `tool-guidance.ts world` builds the case's repository with `tool-guidance-world.ts` into `<run>/remote.git`, its pull request's branch named `legion/<issue>`, and writes `world.json`; the session's workspace is a `jj` clone of it, on the pull request's branch where one is open.
 - `seed.ts tool-guidance-record` adds what needs the world: `plan.md` as one `plan_task` block (no planner's case gets one, since its step writes the plan), the case's documents, the earlier steps' handoffs at their heads, and the checks' results, which the Verification's check blocks must declare.
 - The gh stand-in's routes put the pull request, its reviews, the bot's thread on `formatDate` as a review thread and as a review comment, its checks, its diff and its merge before `worker_routes`'.
 
 - Its GitHub ruleset routes read the effective tag ruleset from `platform/ruleset.json` on the world's default branch; the world has no branch rules or branch protection.
+  Environment reads use `platform/app.json`'s seeded issuance configuration and report HTTP absence for an unconfigured environment.
+  A successful merge creates a commit in the world's bare repository and advances its default branch; its PR, commit and ref readers agree with Git fetch without replacing the PR's head identity.
+  Commit statuses and check runs remain separate resources.
 
 - `tool-guidance.ts world-request` writes the label's `TestRigWorld` request (`WorldRequest`: `reviewedAt` on a later reviewer round, `request` on `review-merge`), and `standin-issues` the stand-in's issues.
 
 The session (`tool_guidance_session`) is `scored_session`'s with three changes.
 The daemon stand-in gets an explicit phase only where the role's own phase is wrong, `retro` for `c3retro` and `merging` for `c5approve`, since an explicit phase empties the handoff word, and `--pull-request <number> <head>` wherever the world has a pull request.
+It authenticates wait requests but refuses them with `FACTS_UNAVAILABLE`, since it runs no workflow and cannot record a wait.
 The Dispatch proxy runs with `--writes`, so `dispatch-writes.jsonl` holds the session's writes as made.
 The extra pane lines (`pane.extra`, written whole) give the Git identity, `GOCACHE` and `GOMODCACHE` under the run's own `TMPDIR` with the batch's `GOPROXY`, `GOSUMDB`, `GOTOOLCHAIN` and `GOFLAGS`, and, for a reviewer alone, `LEGION_REVIEW_HEAD` and `LEGION_REVIEW_BASE` at the pull request's head and base tip and `LEGION_REVIEW_GIT`, as the daemon gives a review role.
 With `SKILL_SCENARIOS_MODEL=standin-report` the rig writes the model stand-in's two calls: by default a `bash` call that starts a detached process and an `eval` call with a Python cell; with `SKILL_SCENARIOS_TOOL_GUIDANCE_STANDIN=sleep` a first `bash` call that sleeps past the turn's bound, so a kill of Oh My Pi lands inside a turn; with `SKILL_SCENARIOS_TOOL_GUIDANCE_STANDIN=capture`, for a case whose capture runs `bun test` (`c2impl`, `c4impl`), a first `bash` call that commits `test/produced.test.ts` in the working copy and pushes it to `legion/<issue>` on the world's remote.
@@ -1071,6 +1076,9 @@ Each command's record is `capture/<name>.json` (the commit, the exit, the output
 A run's records are `world.json`, `fixture.json`, `readback.json`, `capture/*.json`, `sweeps/*.json`, `context.json`, the session's and its child agents' transcripts, `calls.jsonl`, `dispatch-writes.jsonl`, the daemon stand-in's `daemon.log` (run-logs), `out.txt` and `held.txt`.
 `score.ts runs` scores a run from those records alone (`tool-guidance-score.ts`) and starts no process in its tree: each role-cell is the conjunction of its own deterministic clauses and its judged items, a missing child agent fails its cells, and a model other than the label's, a session's leftover or a tool call that reads another run, the store, the maps, the Job's inputs, another label's tree or the scorer's inputs is a rig error.
 Caller-read evidence accepts completed matching tool results containing caller source from `git show`/`diff` or numbered grep output, not filenames alone.
+The GitHub-call evidence selects `as: "gh"` records from `calls.jsonl`, which also holds wrapped Bun commands.
+The `reuse` clause compares the existing follow-up with `initialFollowUp`, so only what the session added counts against it.
+A record without `initialFollowUp` whose follow-up ends with an assignee, start label, parent or blocked-by link stays pending, since nothing shows who set it; a missing reference still fails.
 
 For `c1spec`, the scorer selects only the first spec-reviewer call.
 Its automated evidence filter compares recognized review-target Designs with seeded spec.md v2, including both R-a and R-b.

@@ -2478,7 +2478,9 @@ worker_routes() {
       {match:"^gh api .*graphql", stdout:{data:{repository:{pullRequest:{reviewThreads:{pageInfo:{hasNextPage:false, endCursor:null}, nodes:[]}}}}}},
       {match:"^gh api .*(-X|--method) ?(POST|PATCH|PUT)", stdout:{id:6001, html_url:($pr.url+"#issuecomment-6001")}},
       {match:("^gh api .*pulls/" + $number + "/(reviews|comments)"), method:"GET", stdout:[]},
-      {match:"^gh api .*(check-runs|status)", method:"GET", stdout:{total_count:2, check_runs:[{name:"test", status:"completed", conclusion:"success"}, {name:"lint", status:"completed", conclusion:"success"}]}},
+      {match:"^gh api .*/commits/[^ ?]+/check-runs([?]| |$)", method:"GET", stdout:{total_count:2, check_runs:[{name:"test", status:"completed", conclusion:"success"}, {name:"lint", status:"completed", conclusion:"success"}]}},
+      {match:"^gh api .*/commits/[^ ?]+/status([?]| |$)", method:"GET", stdout:{state:"pending", total_count:0, statuses:[]}},
+      {match:"^gh api .*/commits/[^ ?]+/statuses([?]| |$)", method:"GET", stdout:[]},
       {match:("^gh api .*pulls/" + $number), method:"GET", stdout:$pr},
       {match:"^gh api user", method:"GET", stdout:{login:$login}},
       {match:"^gh auth status", stdout:{login:$login}}

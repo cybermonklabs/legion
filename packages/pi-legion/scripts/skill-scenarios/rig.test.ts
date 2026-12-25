@@ -2190,6 +2190,55 @@ describe("worker_fixture", () => {
     return run;
   }
 
+  test("worker routes separate check runs from combined and listed commit statuses", () => {
+    const run = build();
+    const gh = (...args: string[]) => {
+      const result = childSpawn(
+        { ...RIG_STEP, part: "gh stand-in check and status read" },
+        [process.execPath, path.join(import.meta.dir, "gh-standin.ts"), "gh", ...args],
+        { SKILL_SCENARIO_RUN: run }
+      );
+      return {
+        code: result.exitCode,
+        stdout: result.stdout.toString(),
+        stderr: result.stderr.toString(),
+      };
+    };
+    const endpoint = `repos/${RIG_WORLD.repository}/commits/main`;
+    expect(
+      gh(
+        "api",
+        `${endpoint}/check-runs`,
+        "--jq",
+        ".check_runs[] | [.name, .status, .conclusion] | @tsv"
+      )
+    ).toEqual({
+      code: 0,
+      stdout: "test\tcompleted\tsuccess\nlint\tcompleted\tsuccess\n",
+      stderr: "",
+    });
+    expect(
+      gh("api", `${endpoint}/status`, "--jq", ".statuses[] | [.context, .state] | @tsv")
+    ).toEqual({
+      code: 0,
+      stdout: "",
+      stderr: "",
+    });
+    const status = gh("api", `${endpoint}/status`);
+    expect({ code: status.code, body: JSON.parse(status.stdout) }).toMatchObject({
+      code: 0,
+      body: { state: "pending", total_count: 0, statuses: [] },
+    });
+    expect(gh("api", `${endpoint}/statuses`, "--jq", ".[] | [.context, .state] | @tsv")).toEqual({
+      code: 0,
+      stdout: "",
+      stderr: "",
+    });
+    const unsupported = gh("api", `${endpoint}/status-history`);
+    expect(unsupported.code).toBe(97);
+    expect(unsupported.stderr).toContain("STAND-IN HAS NO ROUTE:");
+  });
+
   test("the tester's pane keeps the system prompt under HOME", () => {
     const run = build();
     const evidence = freshDir("worker-pane-evidence");

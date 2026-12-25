@@ -23,8 +23,9 @@ export const GhRoute = z.looseObject({
   status: z.number().optional(),
   keep: z.enum(["review", "comment"]).optional(),
   list: z.enum(["reviews", "comments"]).optional(),
-  lookup: z.literal("review").optional(),
+  lookup: z.enum(["review", "merge"]).optional(),
   branch: absolutePath.optional(),
+  git: absolutePath.optional(),
   method: z
     .string()
     .regex(/^[A-Z]+$/)

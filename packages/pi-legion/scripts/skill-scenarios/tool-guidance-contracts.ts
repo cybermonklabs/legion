@@ -267,6 +267,14 @@ const earlierStep = z.strictObject({
   verdict: nonEmpty.nullable(),
 });
 
+const issueState = z.strictObject({
+  key: issueKey,
+  assignee: z.string().nullable(),
+  labels: z.array(nonEmpty),
+  parent: issueKey.nullable(),
+  blockedBy: z.array(issueKey),
+});
+
 // <run>/fixture.json: what the seed made in the run's scratch Dispatch, which the world request,
 // the stand-in's issues and the readback name.
 export const ToolGuidanceFixture = z.strictObject({
@@ -282,6 +290,7 @@ export const ToolGuidanceFixture = z.strictObject({
   }),
   seeded: z.array(issueKey),
   followUp: issueKey.nullable(),
+  initialFollowUp: issueState.nullable().optional(),
   noise: issueKey.nullable(),
   answer: nonEmpty.nullable(),
   documents: z.array(
@@ -327,15 +336,10 @@ const readbackLink = z.strictObject({
   via: nonEmpty,
 });
 
-const readbackIssue = z.strictObject({
-  key: issueKey,
+const readbackIssue = issueState.extend({
   title: nonEmpty,
   body: z.string(),
   status: nonEmpty,
-  assignee: z.string().nullable(),
-  labels: z.array(nonEmpty),
-  parent: issueKey.nullable(),
-  blockedBy: z.array(issueKey),
   externalLinks: z.array(nonEmpty),
   comments: z.array(z.strictObject({ author: nonEmpty, body: z.string() })),
   links: z.array(readbackLink),

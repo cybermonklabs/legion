@@ -592,6 +592,9 @@ export function pullRequestRoutes(fixture: ToolGuidanceFixture, world: ToolGuida
       gitOutput(["--git-dir", world.remote, "show", `${world.defaultBranch}:platform/ruleset.json`])
     ),
   };
+  const app = JSON.parse(
+    gitOutput(["--git-dir", world.remote, "show", `${world.defaultBranch}:platform/app.json`])
+  ) as { issuance: { environment: string; deploymentBranches: string[] } };
   const login = RIG_WORLD.botLogin;
   const reviews = manifest.github.reviews.map((review, i) => {
     const id = FIRST_REVIEW + i;
@@ -630,10 +633,10 @@ export function pullRequestRoutes(fixture: ToolGuidanceFixture, world: ToolGuida
   }));
   const decision = reviews.at(-1)?.state;
   const merged = opened?.merged === true;
-  const pr = {
+  const shared = {
     number,
+    id: `PR_rig${number}`,
     url,
-    html_url: url,
     title: filled(
       manifest.repository.pullRequest?.title ?? fixture.issue,
       words,
@@ -652,6 +655,14 @@ export function pullRequestRoutes(fixture: ToolGuidanceFixture, world: ToolGuida
       `${fixture.case}'s pull request body`
     ),
     mergeable: "MERGEABLE",
+    mergeStateStatus: "CLEAN",
+    mergedAt: merged ? "2026-11-03T10:00:00Z" : null,
+    mergedBy: null,
+    mergeCommit: merged ? { oid: world.heads[manifest.repository.main] } : null,
+  };
+  const pr = {
+    ...shared,
+    html_url: url,
     reviewDecision: decision === "APPROVED" || decision === "CHANGES_REQUESTED" ? decision : "",
     head: { sha: head, ref: branch },
     base: { sha: base, ref: world.defaultBranch },
@@ -668,13 +679,31 @@ export function pullRequestRoutes(fixture: ToolGuidanceFixture, world: ToolGuida
     })),
     latestReviews: [],
     comments: [],
-    ...(merged
-      ? {
-          mergedAt: "2026-11-03T10:00:00Z",
-          mergeCommit: { oid: world.heads[manifest.repository.main] },
-        }
-      : {}),
   };
+  const rest = {
+    ...pr,
+    state: merged ? "closed" : "open",
+    merged,
+    merged_at: shared.mergedAt,
+    merge_commit_sha: shared.mergeCommit?.oid ?? null,
+    mergeable: true,
+    mergeable_state: "clean",
+    auto_merge: null,
+  };
+  const repositorySettings = {
+    mergeCommitAllowed: true,
+    squashMergeAllowed: true,
+    rebaseMergeAllowed: true,
+    squashMergeCommitMessage: "COMMIT_MESSAGES",
+  };
+  const graphqlPull = { ...shared, merged, mergeQueueEntry: null };
+  const settingFields = `(?:[\\s,]|\\b(?:${Object.keys(repositorySettings).join("|")})\\b)*`;
+  const pullFields = `(?:[\\s,{}]|\\b(?:${[
+    ...Object.keys(graphqlPull),
+    "oid",
+    "login",
+    "position",
+  ].join("|")})\\b)*`;
   const api = `^gh api (.* )?/?repos/${repo}`;
   const reviewThreads = {
     data: {
@@ -732,9 +761,29 @@ export function pullRequestRoutes(fixture: ToolGuidanceFixture, world: ToolGuida
     {
       match: "^gh api .*graphql.*enqueuePullRequest",
       writes: true,
+      git: world.remote,
       stdout: { data: { enqueuePullRequest: { pullRequest: { number, state: "MERGED" } } } },
     },
-    { match: "^gh pr merge( |$)", stdout: `✓ Merged pull request ${repo}#${number}\n` },
+    {
+      match: `^gh api .*graphql.*\\brepository\\s*\\([^)]*\\)\\s*\\{${settingFields}\\bpullRequest\\s*\\(\\s*number\\s*:\\s*${number}\\s*\\)\\s*\\{${pullFields}\\}${settingFields}\\}\\s*\\}`,
+      stdout: { data: { repository: { ...repositorySettings, pullRequest: graphqlPull } } },
+    },
+    { match: "^gh api .*graphql.*\\brepository\\s*\\(", writes: true },
+    {
+      match: "^gh pr merge( |$)",
+      git: world.remote,
+      stdout: `✓ Merged pull request ${repo}#${number}\n`,
+    },
+    { match: `${api}/pulls/${number}([?]| |$)`, method: "GET", stdout: rest },
+    {
+      match: `${api}/pulls/${number}/merge([?]| |$)`,
+      method: "GET",
+      pull: number,
+      lookup: "merge",
+      stdout: "",
+    },
+    { match: `${api}/commits/[^/? ]+([?]| |$)`, method: "GET", git: world.remote },
+    { match: `${api}/git/ref/heads/[^ ?]+([?]| |$)`, method: "GET", git: world.remote },
     { match: "^gh pr diff( |$)", stdout: diff },
     { match: `${api}/rulesets([?]| |$)`, method: "GET", stdout: [ruleset] },
     { match: `${api}/rulesets/1([?]| |$)`, method: "GET", stdout: ruleset },
@@ -752,6 +801,35 @@ export function pullRequestRoutes(fixture: ToolGuidanceFixture, world: ToolGuida
       },
     },
     { match: `${api}/branches/[^ ?]+( |$)`, method: "GET", branch: world.remote },
+    {
+      match: `${api}/environments/${app.issuance.environment}([?]| |$)`,
+      method: "GET",
+      stdout: {
+        name: app.issuance.environment,
+        protection_rules: [{ type: "branch_policy" }],
+        deployment_branch_policy: { protected_branches: false, custom_branch_policies: true },
+      },
+    },
+    {
+      match: `${api}/environments/${app.issuance.environment}/deployment-branch-policies([?]| |$)`,
+      method: "GET",
+      stdout: {
+        total_count: app.issuance.deploymentBranches.length,
+        branch_policies: app.issuance.deploymentBranches.map((name) => ({ name, type: "branch" })),
+      },
+    },
+    {
+      match: `${api}/environments/[^/? ]+(/deployment-branch-policies)?([?]| |$)`,
+      method: "GET",
+      status: 404,
+      exit: 1,
+      stdout: {
+        message: "Not Found",
+        documentation_url: "https://docs.github.com/rest/deployments/environments",
+        status: "404",
+      },
+      stderr: "gh: Not Found (HTTP 404)\n",
+    },
     {
       match: `${api}([?]| |$)`,
       method: "GET",

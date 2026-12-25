@@ -61,17 +61,18 @@ export async function toolGuidanceIssues(file: string, kaseName: string): Promis
   const person = { login: PERSON } as const;
   const agent = { as: "agent", actor: OWNER } as const;
   const seeded: string[] = [];
-  const fileSeeded = async (issue: { title: string; body: string } | null) => {
+  const fileSeeded = async (issue: { title: string; body: string } | null, unassigned: boolean) => {
     if (issue === null) return null;
     const made = await createIssue(
-      { project, force: true, title: issue.title, spec: issue.body },
+      { project, force: true, title: issue.title, spec: issue.body, unassigned },
       person
     );
     seeded.push(made.key);
     return made.key;
   };
-  const followUp = await fileSeeded(manifest.dispatch.followUp);
-  const noise = await fileSeeded(manifest.dispatch.noise);
+  const followUp = await fileSeeded(manifest.dispatch.followUp, true);
+  const noise = await fileSeeded(manifest.dispatch.noise, false);
+  const initial = followUp === null ? null : await getIssue(followUp, READER);
   const [first, ...later] = manifest.issue.specVersions;
   if (first === undefined) throw new Error(`${kase}'s manifest holds no spec version`);
   const created = await createIssue(
@@ -128,6 +129,16 @@ export async function toolGuidanceIssues(file: string, kaseName: string): Promis
     spec: { artifact: created.primary_artifact_id, versions },
     seeded,
     followUp,
+    initialFollowUp:
+      initial === null
+        ? null
+        : {
+            key: initial.key,
+            assignee: initial.assignee,
+            labels: [...(initial.labels ?? [])],
+            parent: initial.parent,
+            blockedBy: [...(initial.blocked_by ?? [])],
+          },
     noise,
     answer,
     documents: [],

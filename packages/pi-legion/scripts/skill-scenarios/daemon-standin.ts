@@ -40,6 +40,7 @@ import {
   LegionSignOffRequest,
   LegionStateResponse,
   LegionTaskStopRequest,
+  LegionWaitRequest,
   LegionWaveReleaseRequest,
 } from "@legion/contracts/legion-api";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
@@ -337,6 +338,8 @@ const ROLE_FOR_PHASE: Readonly<Record<string, string>> = {
 };
 
 let completed = false;
+let registeredSession: string | undefined;
+let registeredClaim: string | undefined;
 
 function owedAnswer(): LegionOwed {
   const phase = STATE.issues[issue]?.phase ?? "";
@@ -686,6 +689,8 @@ async function handle(route: string, body: unknown): Promise<Answer> {
       const claimToken =
         options.agentFile === undefined ? ROLE_TOKEN : subOwnerToken(options.agentFile);
       if (claimToken instanceof Response) return { response: claimToken };
+      registeredSession = stringField(body, "sessionId");
+      registeredClaim = claimToken;
       return {
         response: json(200, {
           claimToken,
@@ -981,6 +986,29 @@ function reportedDefect(request: z.infer<typeof LegionDefectReportRequest>): Res
 
 async function handleTreePost(route: string, body: unknown): Promise<Answer> {
   switch (route) {
+    case "/legion/v1/claims/wait": {
+      const parsed = parseBody("LegionWaitRequest", LegionWaitRequest.safeParse(body));
+      if ("refusal" in parsed) return { response: parsed.refusal };
+      const { claimToken, secret, sessionId, waitingOn, wakeAt } = parsed.data;
+      const logged = { claimToken, sessionId, waitingOn, wakeAt };
+      if (secret !== SESSION_SECRET || claimToken !== registeredClaim) {
+        return { response: forbidden("Invalid session secret"), logged };
+      }
+      if (sessionId !== registeredSession) {
+        return {
+          response: json(409, { error: "Worker respawn must resume the same agent session" }),
+          logged,
+        };
+      }
+      return {
+        response: failure(
+          500,
+          "FACTS_UNAVAILABLE",
+          "this daemon runs no workflow, so it records no wait"
+        ),
+        logged,
+      };
+    }
     case "/legion/v1/claims/activity": {
       const parsed = parseBody("LegionActivityRequest", LegionActivityRequest.safeParse(body));
       if ("refusal" in parsed) return { response: parsed.refusal };

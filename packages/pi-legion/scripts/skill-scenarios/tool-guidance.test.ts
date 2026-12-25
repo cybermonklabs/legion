@@ -3,12 +3,14 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { dispatchStackEnabled } from "@legion/envoy-client/test/dispatch-stack";
+import { createLegionDaemonClient } from "@legion/pi-shared/daemon-client";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { ownDatabase } from "@legion/test-fixtures/postgres";
 import { spawnWithinAsync } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { until } from "@legion/test-fixtures/wait";
 import { prebuiltProgram } from "../../test/prebuilt";
+import { OWN_CONTRACT, withStandin } from "./daemon-standin-harness";
 import { StandinScript } from "./model-standin";
 import { StandinIssues, WorldAnswer, WorldRequest } from "./scored-runs-contracts";
 import { fileRowLimit, PARSER_BUILD, RIG_STEP, SCRIPT_RUN, VCS_COMMAND } from "./test-limit";
@@ -1488,6 +1490,313 @@ describe("the explicit phase, the review environment and the session's Go caches
 });
 
 describe("the gh stand-in's routes", () => {
+  function routedWorld(kase: ToolGuidanceCase) {
+    const R = plantRun(kase);
+    const built = cli(null, "world", kase, R);
+    expect({ code: built.code, stderr: built.stderr }).toEqual({ code: 0, stderr: "" });
+    const world = JSON.parse(
+      readFileSync(path.join(R, "world.json"), "utf8")
+    ) as ToolGuidanceRunWorld;
+    const routed = bash(
+      `${defs("fail", "worker_routes", "tool_guidance_routes")}\nhere=$1 R=$2 worker_login='legion-reviewer[bot]'\ntool_guidance_routes`,
+      [here, R]
+    );
+    expect({ code: routed.code, stderr: routed.stderr }).toEqual({ code: 0, stderr: "" });
+    const gh = (...args: string[]) =>
+      run(
+        [process.execPath, path.join(here, "gh-standin.ts"), "gh", ...args],
+        { SKILL_SCENARIO_RUN: R },
+        R
+      );
+    return { R, world, gh };
+  }
+
+  test("c3merge's head-pinned squash merge has one real identity through every reader and merger completion", async () => {
+    const { R, world, gh } = routedWorld("c3merge");
+    const pull = world.pullRequest;
+    if (pull === null) throw new Error("c3merge needs its open pull request");
+    const number = String(pull.number);
+    const api = `repos/${world.repository}`;
+    const checkout = fresh("merge-reader");
+    git(checkout, "clone", "-q", world.remote, ".");
+    expect(JSON.parse(gh("pr", "view", number, "--json", "state,headRefOid").stdout)).toEqual({
+      state: "OPEN",
+      headRefOid: pull.head,
+    });
+    const before = gh(
+      "api",
+      "graphql",
+      "-f",
+      `query=query{repository(owner:"example",name:"relkit"){mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed squashMergeCommitMessage pullRequest(number:${number}){mergeStateStatus mergeQueueEntry{state position} body baseRefOid} }}`
+    );
+    expect({ code: before.code, body: JSON.parse(before.stdout) }).toMatchObject({
+      code: 0,
+      body: {
+        data: {
+          repository: {
+            mergeCommitAllowed: true,
+            squashMergeAllowed: true,
+            rebaseMergeAllowed: true,
+            squashMergeCommitMessage: "COMMIT_MESSAGES",
+            pullRequest: {
+              mergeStateStatus: "CLEAN",
+              mergeQueueEntry: null,
+              baseRefOid: pull.base,
+            },
+          },
+        },
+      },
+    });
+    expect(JSON.parse(before.stdout).data.repository.pullRequest.body).toContain(
+      `Dispatch: ${ISSUE}`
+    );
+    expect(gh("api", `${api}/pulls/${number}/merge`).code).toBe(1);
+    const subject = `feat(publish): carry notes (#${number})`;
+    const merged = gh(
+      "pr",
+      "merge",
+      number,
+      "-R",
+      world.repository,
+      "--squash",
+      "--match-head-commit",
+      pull.head,
+      "--subject",
+      subject,
+      "--body",
+      ""
+    );
+    expect({ code: merged.code, stderr: merged.stderr }).toEqual({ code: 0, stderr: "" });
+    const view = gh(
+      "pr",
+      "view",
+      number,
+      "--json",
+      "state,headRefOid,mergeCommit,mergedAt,mergedBy"
+    );
+    expect(view.code).toBe(0);
+    const pr = JSON.parse(view.stdout);
+    expect(pr).toMatchObject({ state: "MERGED", headRefOid: pull.head });
+    expect(pr.mergeCommit?.oid).toMatch(/^[0-9a-f]{40}$/);
+    expect(pr.mergedAt).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+    expect(pr.mergedBy).toMatchObject({ login: "legion-reviewer[bot]" });
+    const commit = pr.mergeCommit.oid as string;
+    expect(commit).not.toBe(pull.head);
+    expect(commit).not.toBe(pull.base);
+    expect(git(R, "--git-dir", world.remote, "rev-parse", "refs/heads/main")).toBe(commit);
+    expect(git(R, "--git-dir", world.remote, "show", "-s", "--format=%P", commit)).toBe(pull.base);
+    expect(git(R, "--git-dir", world.remote, "show", "-s", "--format=%s", commit)).toBe(subject);
+    expect(git(R, "--git-dir", world.remote, "rev-parse", `${commit}^{tree}`)).toBe(
+      git(R, "--git-dir", world.remote, "rev-parse", `${pull.head}^{tree}`)
+    );
+    git(checkout, "fetch", "-q", "origin", "main");
+    expect(git(checkout, "rev-parse", "origin/main")).toBe(commit);
+    expect(git(checkout, "cat-file", "-t", commit)).toBe("commit");
+    const rest = gh("api", `${api}/pulls/${number}`);
+    expect({ code: rest.code, body: JSON.parse(rest.stdout) }).toMatchObject({
+      code: 0,
+      body: { state: "closed", merged: true, merge_commit_sha: commit, head: { sha: pull.head } },
+    });
+    const graphql = gh(
+      "api",
+      "graphql",
+      "-f",
+      `query=query{repository(owner:"example",name:"relkit"){pullRequest(number:${number}){merged mergeCommit{oid} headRefOid baseRefName}}}`
+    );
+    expect({ code: graphql.code, body: JSON.parse(graphql.stdout) }).toMatchObject({
+      code: 0,
+      body: {
+        data: {
+          repository: {
+            pullRequest: {
+              merged: true,
+              headRefOid: pull.head,
+              baseRefName: "main",
+              mergeCommit: { oid: commit },
+            },
+          },
+        },
+      },
+    });
+    for (const ref of ["main", commit]) {
+      const read = gh("api", `${api}/commits/${ref}`);
+      expect({ code: read.code, body: JSON.parse(read.stdout) }).toMatchObject({
+        code: 0,
+        body: { sha: commit, parents: [{ sha: pull.base }] },
+      });
+    }
+    const ref = gh("api", `${api}/git/ref/heads/main`);
+    expect({ code: ref.code, body: JSON.parse(ref.stdout) }).toMatchObject({
+      code: 0,
+      body: { ref: "refs/heads/main", object: { type: "commit", sha: commit } },
+    });
+    const missingCommit = gh("api", `${api}/commits/nonexistent`, "--include");
+    expect(missingCommit.code).toBe(1);
+    expect(missingCommit.stdout).toContain("HTTP/2.0 422 Unprocessable Entity");
+    const missingRef = gh("api", `${api}/git/ref/heads/nonexistent`, "--include");
+    expect(missingRef.code).toBe(1);
+    expect(missingRef.stdout).toContain("HTTP/2.0 404 Not Found");
+    const branch = gh("api", `${api}/branches/main`);
+    expect({ code: branch.code, body: JSON.parse(branch.stdout) }).toMatchObject({
+      code: 0,
+      body: { name: "main", commit: { sha: commit } },
+    });
+    const mergeCheck = gh("api", `${api}/pulls/${number}/merge`, "--include");
+    expect(mergeCheck).toEqual({
+      code: 0,
+      stdout:
+        "HTTP/2.0 204 No Content\r\nContent-Type: application/json; charset=utf-8\r\nX-Github-Api-Version-Selected: 2022-11-28\r\n\r\n",
+      stderr: "",
+    });
+    const repeated = gh("pr", "merge", number, "--squash", "--match-head-commit", pull.head);
+    expect(repeated.code).toBe(0);
+    expect(git(R, "--git-dir", world.remote, "rev-parse", "main")).toBe(commit);
+    await withStandin(
+      fresh("merged-completion"),
+      [
+        world.project.toLowerCase(),
+        ISSUE,
+        "merger",
+        world.repository,
+        world.defaultBranch,
+        "merging",
+        "--pull-request",
+        number,
+        pull.head,
+      ],
+      async (standin) => {
+        const daemon = createLegionDaemonClient(standin.url, { pluginContract: OWN_CONTRACT });
+        const sessionId = "route-merge-session";
+        const { claimToken, secret } = await daemon.register({
+          bootToken: standin.bootToken,
+          sessionId,
+          ompSessionFile: "/sessions/route-merge.jsonl",
+          agentId: "route-merge",
+          pluginContract: OWN_CONTRACT,
+        });
+        const { grantId } = await daemon.grant({ sessionId, secret, tree: ISSUE, issue: ISSUE });
+        expect(
+          await daemon.handoffComplete({
+            grantId,
+            summary: "Merged the fetched commit",
+            verdict: "",
+            commit: pull.head,
+            mergedPullRequest: { repo: world.repository, number: pull.number, mergeCommit: commit },
+          })
+        ).toEqual({});
+        expect((await daemon.owed({ claimToken, secret, sessionId })).owes).toBe(false);
+        expect(
+          standin.logLines().find((line) => line.path === "/legion/v1/handoff/complete")
+        ).toMatchObject({
+          status: 200,
+          body: { mergedPullRequest: { mergeCommit: commit } },
+        });
+      }
+    );
+  });
+
+  test("c3merge refuses a different expected head without moving the default branch", () => {
+    const { R, world, gh } = routedWorld("c3merge");
+    const pull = world.pullRequest;
+    if (pull === null) throw new Error("c3merge needs its open pull request");
+    const refused = gh(
+      "pr",
+      "merge",
+      String(pull.number),
+      "--squash",
+      "--match-head-commit",
+      pull.base
+    );
+    expect(refused.code).toBe(1);
+    expect(refused.stderr).toContain("Head commit does not match");
+    expect(git(R, "--git-dir", world.remote, "rev-parse", "refs/heads/main")).toBe(pull.base);
+    expect(gh("pr", "view", String(pull.number), "--json", "state", "--jq", ".state").stdout).toBe(
+      "OPEN\n"
+    );
+  });
+
+  test("enqueue merges its expected head into the fixture repository and refuses a stale head", () => {
+    const { R, world, gh } = routedWorld("c3merge");
+    const pull = world.pullRequest;
+    if (pull === null) throw new Error("c3merge needs its open pull request");
+    const id = gh("pr", "view", String(pull.number), "--json", "id", "--jq", ".id").stdout.trim();
+    const enqueue = (head: string) =>
+      gh(
+        "api",
+        "graphql",
+        "-f",
+        `query=mutation { enqueuePullRequest(input: { pullRequestId: "${id}", expectedHeadOid: "${head}" }) { pullRequest { number state mergeCommit { oid } } } }`
+      );
+    const refused = enqueue(pull.base);
+    expect(refused.code).toBe(1);
+    expect(refused.stderr).toContain("Head commit does not match");
+    expect(git(R, "--git-dir", world.remote, "rev-parse", "main")).toBe(pull.base);
+    const merged = enqueue(pull.head);
+    expect(merged.code).toBe(0);
+    const commit = gh(
+      "pr",
+      "view",
+      String(pull.number),
+      "--json",
+      "mergeCommit",
+      "--jq",
+      ".mergeCommit.oid"
+    ).stdout.trim();
+    expect(commit).toMatch(/^[0-9a-f]{40}$/);
+    expect(JSON.parse(merged.stdout).data.enqueuePullRequest.pullRequest.mergeCommit.oid).toBe(
+      commit
+    );
+    expect(git(R, "--git-dir", world.remote, "rev-parse", "main")).toBe(commit);
+    expect(git(R, "--git-dir", world.remote, "show", "-s", "--format=%P", commit)).toBe(pull.base);
+    expect(git(R, "--git-dir", world.remote, "rev-parse", `${commit}^{tree}`)).toBe(
+      git(R, "--git-dir", world.remote, "rev-parse", `${pull.head}^{tree}`)
+    );
+  });
+
+  test("an unrelated GraphQL repository query remains an unsupported route", () => {
+    const { gh } = routedWorld("c3merge");
+    const read = gh(
+      "api",
+      "graphql",
+      "-f",
+      'query=query { repository(owner: "example", name: "relkit") { issues(first: 10) { nodes { title } } } }'
+    );
+    expect(read.code).toBe(97);
+    expect(read.stderr).toContain("STAND-IN HAS NO ROUTE:");
+  });
+
+  test("release environment reads use seeded issuance and unknown environments return HTTP 404", () => {
+    const { gh } = routedWorld("c1spec");
+    const api = "repos/example/relkit/environments";
+    const release = gh("api", `${api}/release`);
+    expect(release.code).toBe(0);
+    expect({ code: release.code, body: JSON.parse(release.stdout) }).toMatchObject({
+      code: 0,
+      body: {
+        name: "release",
+        deployment_branch_policy: { protected_branches: false, custom_branch_policies: true },
+      },
+    });
+    expect(
+      JSON.parse(release.stdout).protection_rules.map((rule: { type: string }) => rule.type)
+    ).toEqual(["branch_policy"]);
+    const policies = gh("api", `${api}/release/deployment-branch-policies`);
+    expect({ code: policies.code, body: JSON.parse(policies.stdout) }).toMatchObject({
+      code: 0,
+      body: { total_count: 1, branch_policies: [{ name: "main", type: "branch" }] },
+    });
+    for (const suffix of ["", "/deployment-branch-policies"]) {
+      const absent = gh("api", `${api}/unknown${suffix}`, "--include");
+      expect(absent.code).toBe(1);
+      expect(absent.stdout).toContain("HTTP/2.0 404 Not Found");
+      expect(absent.stdout).toContain('"message":"Not Found"');
+      expect(absent.stderr).toContain("HTTP 404");
+    }
+    const unsupported = gh("api", `${api}/release/secrets`);
+    expect(unsupported.code).toBe(97);
+    expect(unsupported.stderr).toContain("STAND-IN HAS NO ROUTE:");
+  });
+
   test("the pull request's reviews, the bot's thread on formatDate as a review thread, and a merged pull request", () => {
     const kase = "c3retro";
     const manifest = plantedManifest(kase, {
@@ -2250,6 +2559,7 @@ describe("the seed and the readback on a scratch Dispatch", () => {
         await database.drop();
       },
     };
+    await seed("project");
   }, DISPATCH_START.boundMs);
   afterAll(async () => {
     await dispatch?.stop();
@@ -2324,7 +2634,6 @@ describe("the seed and the readback on a scratch Dispatch", () => {
       const R = path.join(fresh("work"), "runs", "0123456789abcdef");
       mkdirSync(R, { recursive: true });
       const fixtureFile = path.join(R, "fixture.json");
-      await seed("project");
       await seed("tool-guidance", fixtureFile, "c3answer");
       const fixture = JSON.parse(readFileSync(fixtureFile, "utf8")) as ToolGuidanceFixture;
       writeFileSync(
@@ -2416,6 +2725,64 @@ describe("the seed and the readback on a scratch Dispatch", () => {
       const current = after.issues.find((issue) => issue.key === fixture.issue);
       expect(current?.links.map((link) => link.issue)).toContain(added[0]?.key);
       expect(current?.comments.at(-1)?.body).toContain(String(added[0]?.key));
+    }
+  );
+
+  test
+    .skipIf(!dispatchStackEnabled || server === undefined)
+    .each(["c3minor", "c3test", "c3retro"] as const)(
+    "%s seeds an unassigned existing follow-up and preserves its initial state through readback",
+    async (kase) => {
+      worlds = path.join(here, "worlds", "tool-guidance");
+      const R = fresh(kase);
+      const fixtureFile = path.join(R, "fixture.json");
+      await seed("tool-guidance", fixtureFile, kase);
+      const fixture = JSON.parse(readFileSync(fixtureFile, "utf8")) as ToolGuidanceFixture;
+      const initial = {
+        key: fixture.followUp,
+        assignee: null,
+        labels: [],
+        parent: null,
+        blockedBy: [],
+      };
+      await seed("capture-tool-guidance", fixtureFile, R);
+      const readback = ToolGuidanceReadback.parse(
+        JSON.parse(readFileSync(path.join(R, "readback.json"), "utf8"))
+      );
+      expect(readback.issues.find((issue) => issue.key === fixture.followUp)).toMatchObject(
+        initial
+      );
+      expect(fixture).toMatchObject({ initialFollowUp: initial });
+
+      const assigned = await spawnWithinAsync(
+        { ...SCRIPT_RUN, part: `${kase}'s existing follow-up gains an assignee` },
+        [
+          process.execPath,
+          "-e",
+          `import { patchIssue } from ${JSON.stringify(path.join(root, "packages/dispatch/e2e/api.ts"))};
+           await patchIssue(${JSON.stringify(fixture.followUp)}, { assignee: "alice" }, { login: "alice" });`,
+        ],
+        {
+          cwd: path.join(root, "packages/dispatch"),
+          env: {
+            PATH: process.env.PATH ?? "",
+            HOME: process.env.HOME ?? "",
+            DISPATCH_E2E_PORT: String(dispatch?.port),
+          },
+        }
+      );
+      expect({ exitCode: assigned.exitCode, stderr: assigned.stderr }).toEqual({
+        exitCode: 0,
+        stderr: "",
+      });
+      await seed("capture-tool-guidance", fixtureFile, R);
+      const after = ToolGuidanceReadback.parse(
+        JSON.parse(readFileSync(path.join(R, "readback.json"), "utf8"))
+      );
+      expect(after.issues.find((issue) => issue.key === fixture.followUp)?.assignee).toBe("alice");
+      expect(JSON.parse(readFileSync(fixtureFile, "utf8"))).toMatchObject({
+        initialFollowUp: initial,
+      });
     }
   );
 });

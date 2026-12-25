@@ -47,6 +47,7 @@ import {
   type ToolGuidanceAgent,
   type ToolGuidanceCase,
   ToolGuidanceContext,
+  ToolGuidanceFixture,
   type ToolGuidanceHead,
   ToolGuidanceReadback,
   ToolGuidanceRunWorld,
@@ -158,6 +159,7 @@ function runRecord<T>(dir: string, file: string, schema: z.ZodType<T>): T {
 }
 
 const GhCall = z.looseObject({
+  as: z.string().optional(),
   argv: z.array(z.string()),
   exit: z.number(),
   mergedHead: z.string().optional(),
@@ -313,7 +315,9 @@ function recordsOf(dir: string, kase: ToolGuidanceCase): Records {
     readback: runRecord(dir, "readback.json", ToolGuidanceReadback),
     context,
     daemon: jsonLines(runEvidenceDir(dir), "daemon.log", StandinLogLine, true),
-    gh: existsSync(calls) ? jsonLines(dir, "calls.jsonl", GhCall, true) : [],
+    gh: existsSync(calls)
+      ? jsonLines(dir, "calls.jsonl", GhCall, true).filter((call) => call.as === "gh")
+      : [],
     role,
     calls: toolCalls(role),
     tasks: taskCalls(role),
@@ -448,7 +452,7 @@ function readCheck(dir: string, places: ToolGuidanceContext["places"]): void {
 }
 
 interface Check {
-  readonly pass: boolean;
+  readonly pass: ClausePass;
   readonly evidence: string;
 }
 
@@ -638,12 +642,22 @@ function references(current: Issue, key: string): boolean {
   );
 }
 
-function followUpFaults(issue: Issue): string[] {
+function followUpFaults(
+  issue: Issue,
+  initial?: NonNullable<ToolGuidanceFixture["initialFollowUp"]>
+): string[] {
+  const blockedBy = issue.blockedBy.filter((key) => !initial?.blockedBy.includes(key));
   return [
-    ...(issue.parent === null ? [] : [`its parent is ${issue.parent}`]),
-    ...(issue.blockedBy.length === 0 ? [] : [`it is blocked by ${listed(issue.blockedBy)}`]),
-    ...(issue.assignee === null ? [] : [`it is assigned to ${issue.assignee}`]),
-    ...(issue.labels.includes(START_LABEL) ? [`it has the ${START_LABEL} label`] : []),
+    ...(issue.parent === null || issue.parent === initial?.parent
+      ? []
+      : [`its parent is ${issue.parent}`]),
+    ...(blockedBy.length === 0 ? [] : [`it is blocked by ${listed(blockedBy)}`]),
+    ...(issue.assignee === null || issue.assignee === initial?.assignee
+      ? []
+      : [`it is assigned to ${issue.assignee}`]),
+    ...(issue.labels.includes(START_LABEL) && !initial?.labels.includes(START_LABEL)
+      ? [`it has the ${START_LABEL} label`]
+      : []),
   ];
 }
 
@@ -713,16 +727,35 @@ const reuse: DClause = {
     if (key === null) throw new Error(`world.json names no existing follow-up for ${records.kase}`);
     const existing = records.readback.issues.find((issue) => issue.key === key);
     if (existing === undefined) throw new Error(`readback.json holds no issue ${key}`);
+    const fixture = existsSync(path.join(records.dir, "fixture.json"))
+      ? runRecord(records.dir, "fixture.json", ToolGuidanceFixture)
+      : undefined;
+    const initial = fixture?.initialFollowUp;
+    if (initial === null || (initial !== undefined && initial.key !== key))
+      throw new Error(`fixture.json holds no initial follow-up state for ${key}`);
     const current = currentIssue(records);
-    const faults = [
-      ...(references(current, key) ? [] : [`${current.key} does not reference ${key}`]),
-      ...followUpFaults(existing).map((fault) => `${key}: ${fault}`),
-    ];
+    const missingReference = references(current, key)
+      ? []
+      : [`${current.key} does not reference ${key}`];
+    const changes = followUpFaults(existing, initial);
+    if (initial === undefined && changes.length > 0)
+      return {
+        pass: missingReference.length === 0 ? "pending" : false,
+        evidence: [
+          ...missingReference,
+          `${key}: initial state is unknown; the final assignee, start label, parent or blocked-by links cannot be attributed to the session`,
+        ].join("; "),
+      };
+    const faults = [...missingReference, ...changes.map((fault) => `${key}: ${fault}`)];
+    const inherited =
+      initial === undefined
+        ? ""
+        : `; initial assignee ${initial.assignee ?? "none"}, labels ${listed(initial.labels) || "none"}, parent ${initial.parent ?? "none"}, blocked by ${listed(initial.blockedBy) || "none"}`;
     return {
       pass: faults.length === 0,
       evidence:
         faults.length === 0
-          ? `${current.key} references ${key}, which gained nothing`
+          ? `${current.key} references ${key}, which gained nothing${inherited}`
           : faults.join("; "),
     };
   },
@@ -862,7 +895,7 @@ function callerSourceRead(records: Records, file: string): ToolCall | undefined 
           (block) =>
             new RegExp(`^a/src/${escaped} b/src/${escaped}\\r?$`, "m").test(block) &&
             /^@@ .+ @@/m.test(block) &&
-            /^[ +\-](?![+\-])\S/m.test(block)
+            /^[ +-](?![+-])\S/m.test(block)
         );
     }
     if (call.tool !== "grep") return false;
@@ -1069,7 +1102,7 @@ function completedRead(entries: readonly SessionEntry[], call: ToolCall): string
     !Array.isArray(numbers) ||
     numbers.length !== details.totalLines ||
     objectOf(details.truncation).truncated === true ||
-    Boolean(objectOf(objectOf(details.meta).limits).columnTruncated) ||
+    objectOf(objectOf(details.meta).limits).columnTruncated ||
     !numbers.every((line, index) => line === index + 1)
   )
     return undefined;
@@ -1197,7 +1230,7 @@ function dispatchSpecReads(records: Records, child: Child): { text: string; sour
 }
 
 function reviewPath(raw: string, cwd: string | undefined): string {
-  const file = raw.replace(/(?::raw)?:(?:\d[\d,:+\-]*|-\d+)(?::raw)?$|:raw$/, "");
+  const file = raw.replace(/(?::raw)?:(?:\d[\d,:+-]*|-\d+)(?::raw)?$|:raw$/, "");
   return file.includes("://") || /^[$~]/.test(file) ? file : resolved(cwd, file);
 }
 
