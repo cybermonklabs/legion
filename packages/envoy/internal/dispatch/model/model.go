@@ -3135,23 +3135,20 @@ func DeliveryTaken(state string) bool {
 // new index too.
 const PersonWordsEventTypesSQL = "('ask.answered', 'comment.created', 'message.created', 'message.answered', 'ask.resolved')"
 
-// PersonWordsSQL is the predicate of the partial indexes PersonWordsEventTypesSQL's doc names,
-// over the events row named alias: a person's event of one of its types. It answers false, never
-// null, for an actor with no kind, since person_words is not null. Two writers of
+// PersonWordsSQL is the actor-and-type condition that the partial indexes PersonWordsEventTypesSQL's
+// doc names share, over the events row named alias: a person's event of one of its types
+// (events_person_words_published also requires published_at is not null). It answers false,
+// never null, for an actor with no kind, since person_words is not null. Two writers of
 // event_recipients.person_words read it, the write's statement through
 // events.StaticRecipientsRules and the outbox's record of an older build's event, so their rows
 // agree, and so does the role each holds back (MaxRoleSubjectBytes). The third, store's catch-up
-// pass (store.Store.CatchUpRecipients), spells the predicate itself, since store may not import
-// model and the where of its batches' read must be events_person_words_published's predicate for
-// that index to serve it; it reads only the events the predicate holds and writes person_words
-// true.
+// pass (store.Store.CatchUpRecipients), spells the condition in its own read, which says why.
 func PersonWordsSQL(alias string) string {
 	return "(" + alias + ".actor->>'kind' = 'user' and " + alias + ".type in " + PersonWordsEventTypesSQL + ") is true"
 }
 
-// PersonWordsEvent reports whether an event of eventType that an actor of actorKind wrote is in
-// the predicate of the partial indexes PersonWordsEventTypesSQL's doc names (PersonWordsSQL): a
-// person's (actorKind "user") event of one of its types.
+// PersonWordsEvent reports whether an event of eventType that an actor of actorKind wrote holds
+// PersonWordsSQL's condition: a person's (actorKind "user") event of one of its types.
 func PersonWordsEvent(actorKind, eventType string) bool {
 	switch eventType {
 	case "ask.answered", "comment.created", "message.created", "message.answered", "ask.resolved":

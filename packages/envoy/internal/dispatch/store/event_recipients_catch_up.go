@@ -170,6 +170,8 @@ func (s *Store) catchUpBatch(ctx context.Context, read *catchUpRead) (catchUpBat
 		// Above the end itself: no id follows the largest.
 		from = &catchUpKey{at: *read.readEnd, id: math.MaxInt64}
 	}
+	// The where clause is events_person_words_published's predicate, spelled here since store may
+	// not import model (model.PersonWordsSQL): only that predicate lets the index serve the read.
 	query := `
 		select id, case when isfinite(created_at) then created_at end, published_at, published_destinations
 		  from events
