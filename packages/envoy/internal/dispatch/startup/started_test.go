@@ -212,28 +212,41 @@ func TestFleetCensusKeepsAReportReceivedBeforeTheRoster(t *testing.T) {
 	}
 	payload := string(body)
 	a.NotifyFleetPod(keys.SignFor(fleetPodPurpose, payload) + "." + payload)
-	if _, err := a.announce(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	pods := a.FleetPods()
+	pods := readFleetPods(t, a)
 	if len(pods) != 1 || pods[0].Pod != "new-pod" || pods[0].Commit != c1 ||
 		pods[0].DocumentDelete == nil || *pods[0].DocumentDelete != "project:SDCHECK" {
 		t.Fatalf("first roster after a registration reports: %+v, want the new pod and its reported flag", pods)
 	}
 }
 
+func readFleetPods(t *testing.T, a *Announcer) []FleetPod {
+	t.Helper()
+	pods, _, err := a.FleetPods(testwait.Context(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pods
+}
+
 func TestFleetCensusRejectsUnverifiedAndSupersededFlagReports(t *testing.T) {
 	t.Parallel()
-	fake := fakeLoopClock()
-	now := fake.Now()
-	const first, second, name = "z-registration", "a-registration", "dispatch-one"
+	database := storetest.Open(t)
+	first, second := registerStopped(t, database, c1), registerStopped(t, database, c2)
+	firstCommit, secondCommit := c1, c2
+	if first.ID < second.ID {
+		first, second, firstCommit, secondCommit = second, first, secondCommit, firstCommit
+	}
+	now := databaseNow(t, database)
+	if _, err := database.Pool.Exec(t.Context(), `update server_processes
+		set started_at = case when instance = $1 then $3::timestamptz else $4::timestamptz end
+		where instance in ($1, $2)`, first.ID, second.ID, now.Add(-time.Hour), now.Add(-time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	const name = "dispatch-one"
 	keys := auth.SingleSigningKey("pod-report-test-key")
-	a := New(Deps{PodReports: &PodReportConfig{SigningKeys: keys}})
-	a.clock = fake
-	a.pods.replace([]processes.Process{
-		{ID: first, Commit: c1, StartedAt: now.Add(-time.Minute), HeartbeatAt: now},
-		{ID: second, Commit: c2, StartedAt: now.Add(-time.Minute + time.Second), HeartbeatAt: now},
-	}, databaseTime{at: now, before: now}, now.Add(processes.LiveWindow))
+	deps := serving(database.Pool, nil, c1)
+	deps.PodReports = &PodReportConfig{SigningKeys: keys}
+	a := New(deps)
 
 	send := func(keys auth.SigningKeys, id, flag string, at time.Time) {
 		t.Helper()
@@ -244,10 +257,10 @@ func TestFleetCensusRejectsUnverifiedAndSupersededFlagReports(t *testing.T) {
 		payload := string(body)
 		a.NotifyFleetPod(keys.SignFor(fleetPodPurpose, payload) + "." + payload)
 	}
-	requireFlag := func(stage, commit string, flag *string) {
+	requireFlag := func(stage, podName, commit string, flag *string) {
 		t.Helper()
-		for _, pod := range a.FleetPods() {
-			if pod.Pod != name || pod.Commit != commit {
+		for _, pod := range readFleetPods(t, a) {
+			if pod.Pod != podName || pod.Commit != commit {
 				continue
 			}
 			if reflect.DeepEqual(pod.DocumentDelete, flag) {
@@ -255,25 +268,24 @@ func TestFleetCensusRejectsUnverifiedAndSupersededFlagReports(t *testing.T) {
 			}
 			t.Fatalf("%s: pod %+v has flag %v, want %v", stage, pod, pod.DocumentDelete, flag)
 		}
-		t.Fatalf("%s: fleet has no pod %s serving %s", stage, name, commit)
+		t.Fatalf("%s: fleet has no pod %s serving %s", stage, podName, commit)
 	}
 
 	off, on := "off", "on"
 	sent := now.Add(-2 * time.Second)
-	send(keys, first, off, sent)
-	requireFlag("valid report", c1, &off)
-	send(auth.SingleSigningKey("other-test-key"), first, on, sent.Add(time.Second))
-	requireFlag("report signed by a different key", c1, &off)
-	send(keys, first, on, sent.Add(-time.Second))
-	requireFlag("older report", c1, &off)
-
-	fake.Set(sent.Add(processes.LiveWindow))
-	requireFlag("expired report", c1, nil)
-	send(keys, second, on, sent)
-	requireFlag("expired notice for a new registration", c1, nil)
-	send(keys, second, on, now)
-	requireFlag("new registration for the same pod", c2, &on)
-	if got := a.FleetPods(); len(got) != 1 {
+	send(keys, first.ID, on, now.Add(-processes.LiveWindow))
+	requireFlag("expired report", first.ID, firstCommit, nil)
+	send(keys, first.ID, off, sent)
+	requireFlag("valid report", name, firstCommit, &off)
+	send(auth.SingleSigningKey("other-test-key"), first.ID, on, sent.Add(time.Second))
+	requireFlag("report signed by a different key", name, firstCommit, &off)
+	send(keys, first.ID, on, sent.Add(-time.Second))
+	requireFlag("older report", name, firstCommit, &off)
+	send(keys, second.ID, on, sent)
+	requireFlag("report from before the registration", second.ID, secondCommit, nil)
+	send(keys, second.ID, on, now)
+	requireFlag("new registration for the same pod", name, secondCommit, &on)
+	if got := readFleetPods(t, a); len(got) != 1 {
 		t.Fatalf("two registrations for one name produce %+v, want one pod", got)
 	}
 }

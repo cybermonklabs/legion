@@ -183,7 +183,7 @@ type Deps struct {
 type Announcer struct {
 	deps  Deps
 	fleet atomic.Pointer[string]
-	pods  *podCensus
+	pods  *podReports
 	// clock is what each publish's bound (defaultPublishTimeout) is armed on and what Run's due
 	// times and its timer run on: clock.Real() (New), or the clocktest.Fake a test of this
 	// package moves.
@@ -199,7 +199,7 @@ type Announcer struct {
 func New(deps Deps) *Announcer {
 	a := &Announcer{deps: deps, clock: clock.Real()}
 	if deps.PodReports != nil {
-		a.pods = &podCensus{config: *deps.PodReports}
+		a.pods = &podReports{config: *deps.PodReports}
 	}
 	return a
 }
@@ -309,35 +309,18 @@ func (a *Announcer) pass(ctx context.Context) time.Time {
 	return next
 }
 
-const lapseReadPrefix = `
+const lapseRead = `
 	select exists (select from server_processes
 			where heartbeat_at > $1 and heartbeat_at <= now() - make_interval(secs => $2)),
-		now(),`
-
-const lapseRead = lapseReadPrefix + `
+		now(),
 		(select min(heartbeat_at) from server_processes where heartbeat_at > now() - make_interval(secs => $2))`
 
-const censusLapseRead = lapseReadPrefix + `
-		(select json_agg(live) from
-			(select instance::text as "ID", commit, started_at as "StartedAt", heartbeat_at as "HeartbeatAt"
-			 from server_processes where heartbeat_at > now() - make_interval(secs => $2)) live)`
-
-// lapsed keeps the build decision tied to expired heartbeats after the last whole pass's cutoff.
-// A census also verifies membership: no expired row is left behind by a missed deregistration.
 func (a *Announcer) lapsed(ctx context.Context) (bool, time.Time, error) {
 	ctx, cancel := context.WithTimeout(ctx, statementTimeout)
 	defer cancel()
 	var lapsed bool
 	var now time.Time
 	before := a.clock.Now()
-	if a.pods != nil {
-		var live []processes.Process
-		if err := a.deps.Pool.QueryRow(ctx, censusLapseRead, a.cutoff, processes.LiveWindow.Seconds()).Scan(&lapsed, &now, &live); err != nil {
-			a.pods.invalidate()
-			return false, time.Time{}, fmt.Errorf("refresh the live pod census: %w", err)
-		}
-		return lapsed, a.refreshCensus(live, databaseTime{at: now, before: before}), nil
-	}
 	var earliest *time.Time
 	if err := a.deps.Pool.QueryRow(ctx, lapseRead, a.cutoff, processes.LiveWindow.Seconds()).Scan(&lapsed, &now, &earliest); err != nil {
 		return false, time.Time{}, fmt.Errorf("read whether a live server process's heartbeat lapsed: %w", err)
@@ -362,7 +345,7 @@ type announced struct {
 	// cutoff is the database's now() less processes.LiveWindow, which the live processes the pass
 	// decided on heartbeated after.
 	cutoff time.Time
-	// lapse schedules the next registry check, before the earliest lapse when refreshing a census.
+	// lapse is the earliest lapse of a live process's heartbeat, or zero if none are live.
 	lapse time.Time
 }
 
@@ -380,16 +363,7 @@ type announced struct {
 // transaction first, whether or not the latest announcement names that commit, and runs what it
 // answers once the transaction has committed. FleetCommit is updated, and a pass that decided logs
 // fleetRead, once the transaction has committed.
-func (a *Announcer) announce(ctx context.Context) (_ announced, err error) {
-	var before time.Time
-	if a.pods != nil {
-		defer func() {
-			if err != nil {
-				a.pods.invalidate()
-			}
-		}()
-		before = a.clock.Now()
-	}
+func (a *Announcer) announce(ctx context.Context) (announced, error) {
 	ctx, cancel := context.WithTimeout(ctx, announcementTimeout(a.deps.TestCutoverHoldDirectory))
 	defer cancel()
 	tx, err := a.deps.Pool.Begin(ctx)
@@ -411,15 +385,10 @@ func (a *Announcer) announce(ctx context.Context) (_ announced, err error) {
 	var live []processes.Process
 	var commit string
 	var committed func()
-	if read.decided || a.pods != nil {
+	if read.decided {
 		if live, err = processes.Live(ctx, tx); err != nil {
 			return announced{}, err
 		}
-		if a.pods != nil {
-			read.lapse = a.refreshCensus(live, databaseTime{at: now, before: before})
-		}
-	}
-	if read.decided {
 		var agreed bool
 		commit, agreed = servedByEvery(live)
 		if agreed && commit == a.deps.Commit {
@@ -455,9 +424,7 @@ func (a *Announcer) announce(ctx context.Context) (_ announced, err error) {
 		slog.Info(fleetRead, "at", now.UTC().Format(time.RFC3339Nano), "processes", len(live), "commit", commit)
 	}
 	read.cutoff = now.Add(-processes.LiveWindow)
-	if a.pods == nil {
-		read.lapse = lapseAt(now, a.clock.Now(), earliest)
-	}
+	read.lapse = lapseAt(now, a.clock.Now(), earliest)
 	return read, nil
 }
 
@@ -471,27 +438,6 @@ const passRead = `
 		exists (select from server_build_announcements where published_at is null),
 		now(),
 		(select min(heartbeat_at) from server_processes where heartbeat_at > now() - make_interval(secs => $1))`
-
-func (a *Announcer) refreshCensus(live []processes.Process, sample databaseTime) time.Time {
-	expires := lapseAt(sample.at, sample.before, earliestHeartbeat(live))
-	a.pods.replace(live, sample, expires)
-	early := expires.Add(-min(statementTimeout, processes.HeartbeatInterval))
-	if early.After(a.clock.Now()) {
-		return early
-	}
-	return expires
-}
-
-func earliestHeartbeat(live []processes.Process) *time.Time {
-	var earliest *time.Time
-	for i := range live {
-		at := &live[i].HeartbeatAt
-		if earliest == nil || at.Before(*earliest) {
-			earliest = at
-		}
-	}
-	return earliest
-}
 
 // servedByEvery is the commit every live process serves, and whether there is one: at least one
 // process is live, and each serves the same non-empty commit.

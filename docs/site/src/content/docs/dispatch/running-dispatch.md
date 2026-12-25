@@ -547,7 +547,7 @@ application routes, `/healthz` and those routes answer `503 NOT_READY`, a body w
 fields below; `/readyz` says why. After that, `/healthz` answers `200` when Postgres answers:
 
 ```json
-{"ok":true,"db":true,"nats":null,"missing_streams":null,"files":null,"signin":null,"service_tokens":null,"github":null,"commit":null,"fleet_commit":null,"fleet_pods":null,"schema_version":121,"outbox_publisher":false,"idempotency_keys":true,"document_delete":"off"}
+{"ok":true,"db":true,"nats":null,"missing_streams":null,"files":null,"signin":null,"service_tokens":null,"github":null,"commit":null,"fleet_commit":null,"fleet_pods":null,"fleet_pods_age_ms":null,"schema_version":121,"outbox_publisher":false,"idempotency_keys":true,"document_delete":"off"}
 ```
 
 - `ok` is whether this server can serve requests, the same as `db`.
@@ -575,11 +575,14 @@ fields below; `/readyz` says why. After that, `/healthz` answers `200` when Post
   is down too. It can trail by a few seconds.
 - `fleet_pods` lists the live Dispatch pods with their `pod` name, `commit`, and
   `document_delete` value, even while the fleet runs more than one commit.
+  The private production `/healthz` reads the live registry for each response.
   The registry counts a pod as live until its last heartbeat expires (15 seconds by default).
-  The list is `null` when the answering process cannot confirm the current membership, not `[]`.
+  If the roster read fails, the list is `null`, not `[]`.
   An entry uses the process registration ID if the answering process has not learned its pod name.
   An unstamped build has an empty `commit` in its entry.
   A missing or stale flag report reads `null`, not `off`.
+- `fleet_pods_age_ms` is the elapsed time in milliseconds since the server started the roster read,
+  or `null` when it could not read a roster. It does not describe the age of the individual flag reports.
 - `document_delete` is the answering process's document-delete flag. It reads `off`, `on`,
   `project:<KEY>`, or `invalid`.
 - `schema_version` is the newest database migration applied.

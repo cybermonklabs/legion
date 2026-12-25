@@ -39,20 +39,12 @@ type FleetPod struct {
 	DocumentDelete *string `json:"document_delete"`
 }
 
-type podCensus struct {
+type podReports struct {
 	config PodReportConfig
 
-	mu         sync.Mutex
-	sample     databaseTime
-	known      bool
-	validUntil time.Time
-	members    map[string]podMember
-}
-
-type podMember struct {
-	commit    string
-	startedAt time.Time
-	report    *podReport
+	mu      sync.RWMutex
+	reports map[string]*podReport
+	pruneAt time.Time
 }
 
 type podReport struct {
@@ -60,84 +52,66 @@ type podReport struct {
 	Pod            string    `json:"pod"`
 	DocumentDelete string    `json:"document_delete"`
 	At             time.Time `json:"at"`
-	expiresAt      time.Time
+	receivedAt     time.Time
 }
 
-type databaseTime struct {
-	at     time.Time
-	before time.Time
-}
-
-func (d databaseTime) earliest(at time.Time) time.Time {
-	return d.before.Add(at.Sub(d.at))
-}
-
-func (p *podCensus) replace(live []processes.Process, sample databaseTime, expires time.Time) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	members := make(map[string]podMember, len(live))
-	for _, row := range live {
-		member := p.members[row.ID]
-		if !row.StartedAt.Equal(member.startedAt) {
-			member.report = nil
-		}
-		member.commit, member.startedAt = row.Commit, row.StartedAt
-		members[row.ID] = member
-	}
-	p.members, p.sample = members, sample
-	p.known = true
-	p.validUntil = expires
-}
-
-func (p *podCensus) invalidate() {
-	p.mu.Lock()
-	p.known = false
-	p.mu.Unlock()
-}
-
-// FleetPods returns the last verified live census, or nil when none is current.
-func (a *Announcer) FleetPods() []FleetPod {
+// FleetPods reads the live registry independently of the build announcement and joins each
+// registration to its signed flag report. It returns the time spent reading the roster.
+func (a *Announcer) FleetPods(ctx context.Context) ([]FleetPod, time.Duration, error) {
 	if a == nil || a.pods == nil {
-		return nil
+		return nil, 0, nil
 	}
+	readStarted := a.clock.Now()
+	rows, err := a.deps.Pool.Query(ctx, `
+		select now(), instance::text, commit, started_at from server_processes
+		where heartbeat_at > now() - make_interval(secs => $1)`, processes.LiveWindow.Seconds())
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+
+	type namedPod struct {
+		FleetPod
+		id        string
+		startedAt time.Time
+	}
+	byName := make(map[string]namedPod)
 	p := a.pods
-	p.mu.Lock()
-	now := a.clock.Now()
-	if !p.known || !p.validUntil.IsZero() && !now.Before(p.validUntil) {
-		p.mu.Unlock()
-		return nil
-	}
-	pods := make([]FleetPod, 0, len(p.members))
-	byName := make(map[string]string, len(p.members))
-	for id, member := range p.members {
-		if member.report == nil || member.report.Pod == "" {
-			pods = append(pods, member.entry(id, now))
-			continue
+	for rows.Next() {
+		var now time.Time
+		var member namedPod
+		if err := rows.Scan(&now, &member.id, &member.Commit, &member.startedAt); err != nil {
+			return nil, 0, err
 		}
-		name := member.report.Pod
-		previousID, found := byName[name]
-		previousStart := p.members[previousID].startedAt
-		if !found || member.startedAt.After(previousStart) || member.startedAt.Equal(previousStart) && id > previousID {
-			byName[name] = id
+		member.Pod = member.id
+		p.mu.RLock()
+		report := p.reports[member.id]
+		p.mu.RUnlock()
+		if report != nil && !report.At.Before(member.startedAt) &&
+			!report.At.After(now) && report.At.After(now.Add(-processes.LiveWindow)) {
+			if report.Pod != "" {
+				member.Pod = report.Pod
+			}
+			member.DocumentDelete = &report.DocumentDelete
+		}
+		previous, found := byName[member.Pod]
+		if !found || member.startedAt.After(previous.startedAt) ||
+			member.startedAt.Equal(previous.startedAt) && member.id > previous.id {
+			byName[member.Pod] = member
 		}
 	}
-	for name, id := range byName {
-		pods = append(pods, p.members[id].entry(name, now))
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
 	}
-	p.mu.Unlock()
+	pods := make([]FleetPod, 0, len(byName))
+	for _, member := range byName {
+		pods = append(pods, member.FleetPod)
+	}
 	slices.SortFunc(pods, func(a, b FleetPod) int { return cmp.Compare(a.Pod, b.Pod) })
-	return pods
+	return pods, a.clock.Now().Sub(readStarted), nil
 }
 
-func (m podMember) entry(name string, now time.Time) FleetPod {
-	pod := FleetPod{Pod: name, Commit: m.commit}
-	if m.report != nil && now.Before(m.report.expiresAt) {
-		pod.DocumentDelete = &m.report.DocumentDelete
-	}
-	return pod
-}
-
-// NotifyFleetPod accepts a fresh signed report only for a registration seen in the last census.
+// NotifyFleetPod remembers signed flags even before the next health request reads membership.
 func (a *Announcer) NotifyFleetPod(notice string) {
 	p := a.pods
 	if p == nil {
@@ -151,23 +125,29 @@ func (a *Announcer) NotifyFleetPod(notice string) {
 	if err := json.Unmarshal([]byte(body), &report); err != nil {
 		return
 	}
-	if flag := report.DocumentDelete; deleteflag.Parse([]byte(flag)).String() != flag {
+	if flag := report.DocumentDelete; report.ID == "" || report.At.IsZero() || deleteflag.Parse([]byte(flag)).String() != flag {
 		return
 	}
+	now := a.clock.Now()
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	now := a.clock.Now()
-	member, live := p.members[report.ID]
-	if !live || report.At.Before(member.startedAt) ||
-		member.report != nil && !report.At.After(member.report.At) || p.sample.earliest(report.At).After(now) {
+	if !now.Before(p.pruneAt) {
+		keepAfter := now.Add(-processes.LiveWindow)
+		for id, previous := range p.reports {
+			if !previous.receivedAt.After(keepAfter) {
+				delete(p.reports, id)
+			}
+		}
+		p.pruneAt = now.Add(processes.HeartbeatInterval)
+	}
+	if previous := p.reports[report.ID]; previous != nil && !report.At.After(previous.At) {
 		return
 	}
-	report.expiresAt = p.sample.earliest(report.At.Add(processes.LiveWindow))
-	if !now.Before(report.expiresAt) {
-		return
+	if p.reports == nil {
+		p.reports = make(map[string]*podReport)
 	}
-	member.report = &report
-	p.members[report.ID] = member
+	report.receivedAt = now
+	p.reports[report.ID] = &report
 }
 
 func (a *Announcer) reportPod(ctx context.Context) error {
@@ -175,7 +155,6 @@ func (a *Announcer) reportPod(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, statementTimeout)
 	defer cancel()
 	report := podReport{ID: p.config.RegistrationID(), Pod: p.config.PodName}
-	before := a.clock.Now()
 	err := a.deps.Pool.QueryRow(ctx, `select clock_timestamp() from server_processes
 		where instance = $1 and heartbeat_at > now() - make_interval(secs => $2)`,
 		report.ID, processes.LiveWindow.Seconds()).Scan(&report.At)
@@ -185,9 +164,6 @@ func (a *Announcer) reportPod(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("read the registry clock for the flag report: %w", err)
 	}
-	p.mu.Lock()
-	p.sample = databaseTime{at: report.At, before: before}
-	p.mu.Unlock()
 	report.DocumentDelete = deleteflag.Read(p.config.DocumentDeleteFile).String()
 	body, err := json.Marshal(report)
 	if err != nil {

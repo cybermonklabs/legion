@@ -54,8 +54,8 @@
 // serve one build. It is null before the first announcement or the process’s first read. Each
 // announcement's insert wakes every process's announcer, which reads it then.
 //
-// fleet_pods reports membership separately from fleet_commit, so it can name both builds
-// during a rollout. A null census means the answering process cannot confirm membership.
+// fleet_pods reads live registrations for each response, independently of fleet_commit.
+// fleet_pods_age_ms measures the roster read. Both fields are null if the roster cannot be read.
 // An individual document_delete value is null if the pod's report is missing or has expired.
 //
 // schema_version is the highest applied migration in schema_migrations. The same database probe

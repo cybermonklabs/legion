@@ -252,44 +252,28 @@ func TestAProcessWhoseHeartbeatStopsLeavesTheFleetAtItsLapse(t *testing.T) {
 	}
 }
 
-func TestFleetCensusStaysAvailableUntilTheLapseReadAnswers(t *testing.T) {
+func TestFleetCensusStaysAvailableWithoutTheBuildLoop(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	member := registerStopped(t, database, c1)
-	stampHeartbeat(t, database, member.ID, time.Hour)
 	deps := serving(database.Pool, nil, c1)
 	deps.PodReports = &PodReportConfig{}
 	announcer := New(deps)
-	fake := fakeLoopClock()
-	announcer.clock = fake
-
-	read, err := announcer.announce(testwait.Context(t))
-	if err != nil {
-		t.Fatal(err)
+	if got := readFleetPods(t, announcer); got == nil || len(got) != 0 {
+		t.Fatalf("empty registry reported %+v, want a known empty roster", got)
 	}
-	if read.lapse.IsZero() {
-		t.Fatal("the live member did not arm a lapse read")
-	}
+	member := registerStopped(t, database, c1)
 	want := []FleetPod{{Pod: member.ID, Commit: c1}}
-	if got := announcer.FleetPods(); !slices.Equal(got, want) {
-		t.Fatalf("before the lapse check, fleet pods = %+v, want %+v", got, want)
+	if got := readFleetPods(t, announcer); !slices.Equal(got, want) {
+		t.Fatalf("live registry reported %+v, want %+v", got, want)
 	}
-	announcer.cutoff = read.cutoff
-	next := read.lapse
-	for cycle := 1; cycle <= 2; cycle++ {
-		fake.Set(next)
-		if got := announcer.FleetPods(); !slices.Equal(got, want) {
-			t.Fatalf("cycle %d, before refresh: fleet pods = %+v, want %+v", cycle, got, want)
-		}
-		stampHeartbeat(t, database, member.ID, time.Hour)
-		lapsed, scheduled, err := announcer.lapsed(t.Context())
-		if err != nil || lapsed || !scheduled.After(fake.Now()) {
-			t.Fatalf("cycle %d: healthy refresh lapsed=%v, next=%s, error=%v", cycle, lapsed, scheduled, err)
-		}
-		if got := announcer.FleetPods(); !slices.Equal(got, want) {
-			t.Fatalf("cycle %d, after refresh: fleet pods = %+v, want %+v", cycle, got, want)
-		}
-		next = scheduled
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	pods, _, err := announcer.FleetPods(ctx)
+	if err == nil || pods != nil {
+		t.Fatalf("failed registry read reported %+v (%v), want an unknown roster and an error", pods, err)
+	}
+	if got := readFleetPods(t, announcer); !slices.Equal(got, want) {
+		t.Fatalf("recovered registry reported %+v, want %+v", got, want)
 	}
 }
 
@@ -302,15 +286,9 @@ func TestFleetCensusRefreshesMembershipWithoutADeregistrationWake(t *testing.T) 
 	deps := serving(database.Pool, nil, c2)
 	deps.PodReports = &PodReportConfig{}
 	announcer := New(deps)
-	announcer.clock = fakeLoopClock()
-	read, err := announcer.announce(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	announcer.cutoff = read.cutoff
 	want := []FleetPod{{Pod: departed.ID, Commit: c1}, {Pod: survivor.ID, Commit: c2}}
 	slices.SortFunc(want, func(a, b FleetPod) int { return strings.Compare(a.Pod, b.Pod) })
-	if got := announcer.FleetPods(); !slices.Equal(got, want) {
+	if got := readFleetPods(t, announcer); !slices.Equal(got, want) {
 		t.Fatalf("before the delete, fleet pods = %+v, want %+v", got, want)
 	}
 
@@ -318,12 +296,8 @@ func TestFleetCensusRefreshesMembershipWithoutADeregistrationWake(t *testing.T) 
 	if err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("delete the departed pod's row: %d rows, %v", tag.RowsAffected(), err)
 	}
-	lapsed, _, err := announcer.lapsed(t.Context())
-	if err != nil || lapsed {
-		t.Fatalf("refresh with no expired row left in the database: lapsed=%v, %v", lapsed, err)
-	}
 	want = []FleetPod{{Pod: survivor.ID, Commit: c2}}
-	if got := announcer.FleetPods(); !slices.Equal(got, want) {
+	if got := readFleetPods(t, announcer); !slices.Equal(got, want) {
 		t.Fatalf("after the refresh, fleet pods = %+v, want %+v", got, want)
 	}
 }
@@ -371,7 +345,7 @@ func TestAProcessThatLapsesAfterAPassReadTheFleetIsFoundAtTheNextLapse(t *testin
 	requireEnvelopes(t, database, publisher, c1, c2)
 }
 
-func TestFleetCensusBecomesUnknownWhenPublishOutlastsALapse(t *testing.T) {
+func TestFleetCensusDropsAnExpiredPodWhilePublishIsHeld(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	lapsing := registerStopped(t, database, c1)
@@ -386,10 +360,6 @@ func TestFleetCensusBecomesUnknownWhenPublishOutlastsALapse(t *testing.T) {
 	deps := serving(database.Pool, publisher, c2)
 	deps.PodReports = &PodReportConfig{}
 	announcer := New(deps)
-	fake := fakeLoopClock()
-	announcer.clock = fake
-	lapse := stampHeartbeat(t, database, lapsing.ID, -processes.LiveWindow+4*time.Second).Add(processes.LiveWindow)
-	before := databaseNow(t, database)
 	ctx, cancel := context.WithCancel(t.Context())
 	finished := make(chan struct{})
 	go func() {
@@ -404,7 +374,7 @@ func TestFleetCensusBecomesUnknownWhenPublishOutlastsALapse(t *testing.T) {
 
 	want := []FleetPod{{Pod: lapsing.ID, Commit: c1}, {Pod: survivor.ID, Commit: c2}}
 	slices.SortFunc(want, func(a, b FleetPod) int { return strings.Compare(a.Pod, b.Pod) })
-	if got := announcer.FleetPods(); !slices.Equal(got, want) {
+	if got := readFleetPods(t, announcer); !slices.Equal(got, want) {
 		t.Fatalf("the held publish began with fleet pods %+v, want %+v", got, want)
 	}
 	stampHeartbeat(t, database, lapsing.ID, -processes.LiveWindow)
@@ -412,12 +382,12 @@ func TestFleetCensusBecomesUnknownWhenPublishOutlastsALapse(t *testing.T) {
 	if err != nil || len(live) != 1 || live[0].ID != survivor.ID {
 		t.Fatalf("the registry while publishing holds live processes %+v (%v), want only %s", live, err, survivor.ID)
 	}
-	fake.Set(fake.Now().Add(lapse.Sub(before)))
 	if publisher.inFlight() != 1 {
 		t.Fatal("the publish must still be blocked after the fleet read deadline")
 	}
-	if got := announcer.FleetPods(); got != nil {
-		t.Fatalf("a blocked publish outlasted the fleet read deadline: fleet pods = %+v, want unknown", got)
+	want = []FleetPod{{Pod: survivor.ID, Commit: c2}}
+	if got := readFleetPods(t, announcer); !slices.Equal(got, want) {
+		t.Fatalf("fleet pods during a blocked publish after lapse = %+v, want %+v", got, want)
 	}
 }
 
