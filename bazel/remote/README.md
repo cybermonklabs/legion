@@ -23,7 +23,7 @@ It holds:
 
 Put the pinned executor image in the execution platform so a change to the image changes remote action keys.
 
-For tests that restore a prepared PostgreSQL database, use the same GNU libc version on the Bazel client and executor. The client builds the snapshot with its own collation runtime; PostgreSQL on the executor refuses to clone it if that version differs.
+Tests that restore a prepared PostgreSQL cluster run on the Bazel client. The `no-remote-exec` tag keeps them on the host whose collation runtime built the snapshot, without disabling archive cache reuse.
 
 Keep the file outside this checkout: every file of the checkout is an input of the tests that read the whole tree.
 
