@@ -197,6 +197,8 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Every grant built from `natsgrant` that the auth service issues or a hub renders denies each protected consumer call its allow reaches unless the owner list keeps that call.
   The inventory is built from the stack's project list and listener machine ids; the auth service starts only with both lists, and a hub requires them beside a static user whose grant names protected consumers by wildcard.
+  Inventory ids name distinct listener durables, so two spellings of one durable cannot give it two owners.
+  The shared listener-id rule refuses a reserved durable on the broker, hub and listener-start paths, even without an inventory.
 
 - A subject family that only named writers publish is denied where a grant leaves Envoy, by the auth service's answer and the hub's render, and never in a builder.
   `natsgrant.ProtectedFamilies` and `natsgrant.Builders` state each family, its writers and every grant as issued, so a deployment's check reads the same rows that make the denies.

@@ -4,7 +4,6 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
-	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -16,6 +15,8 @@ import (
 	"github.com/nats-io/nkeys"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/identity/google"
+	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
+	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
 )
 
@@ -435,18 +436,72 @@ func TestProtectedConsumerConfigReadsBothLists(t *testing.T) {
 			}
 		})
 	}
+	t.Run("a JSON array preserves static listener ids", func(t *testing.T) {
+		e := full()
+		e["BROKER_NATS_LISTENER_MACHINE_IDS"] = `json=["example-machine", "example host", "example/host", "hub.*"]`
+		cfg, err := Load(env(e))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := cfg.NATS.Protected.ListenerMachineIDs(); !slices.Equal(got, []string{"example-machine", "example host", "example/host", "hub.*"}) {
+			t.Fatalf("listener machine ids = %v", got)
+		}
+		denied := cfg.NATS.Protected.Deny(natsgrant.Daemon(), natsgrant.DaemonOwner()).PublishDeny
+		for _, durable := range []string{"listener-example-machine", "listener-example-host", "listener-example%2Fhost", "listener-hub%2E%2A"} {
+			if !slices.Contains(denied, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS."+durable) {
+				t.Fatalf("the daemon can create static listener durable %s", durable)
+			}
+		}
+	})
+	for raw, ids := range map[string][]string{
+		"[":                          {"["},
+		"[host-a] hub-b":             {"[host-a]", "hub-b"},
+		`["host-a"]`:                 {`["host-a"]`},
+		`["host-a",]`:                {`["host-a"`, "]"},
+		" \tjson=[\"example host\"]": {"example host"},
+	} {
+		t.Run("legacy or marked JSON "+raw, func(t *testing.T) {
+			e := full()
+			e["BROKER_NATS_LISTENER_MACHINE_IDS"] = raw
+			cfg, err := Load(env(e))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := cfg.NATS.Protected.ListenerMachineIDs(); !slices.Equal(got, ids) {
+				t.Fatalf("listener machine ids = %v, want %v", got, ids)
+			}
+		})
+	}
+	firstHalf, secondHalf := seeds[0][:29], seeds[0][29:]
 	for index, row := range []struct{ variable, value string }{
 		{"BROKER_NATS_LEGION_PROJECTS", ""},
 		{"BROKER_NATS_LEGION_PROJECTS", " , \t\n,"},
 		{"BROKER_NATS_LEGION_PROJECTS", "infra"},
 		{"BROKER_NATS_LEGION_PROJECTS", "INFRA INFRA"},
 		{"BROKER_NATS_LEGION_PROJECTS", "INFRA " + seeds[0]},
+		{"BROKER_NATS_LEGION_PROJECTS", "INFRA " + firstHalf + "\n" + secondHalf},
 		{"BROKER_NATS_LISTENER_MACHINE_IDS", ""},
 		{"BROKER_NATS_LISTENER_MACHINE_IDS", " , \t\n,"},
 		{"BROKER_NATS_LISTENER_MACHINE_IDS", "example-*"},
 		{"BROKER_NATS_LISTENER_MACHINE_IDS", "example%2Ehost"},
 		{"BROKER_NATS_LISTENER_MACHINE_IDS", "example-machine example-machine"},
+		{"BROKER_NATS_LISTENER_MACHINE_IDS", "host/a"},
+		{"BROKER_NATS_LISTENER_MACHINE_IDS", "-"},
+		{"BROKER_NATS_LISTENER_MACHINE_IDS", "ci-repairs"},
 		{"BROKER_NATS_LISTENER_MACHINE_IDS", "example-machine " + seeds[0]},
+		{"BROKER_NATS_LISTENER_MACHINE_IDS", firstHalf + "\n" + secondHalf},
+		{"BROKER_NATS_LISTENER_MACHINE_IDS", firstHalf + "," + secondHalf},
+		{"BROKER_NATS_LISTENER_MACHINE_IDS", `json=["` + firstHalf + `", "` + secondHalf + `"]`},
+		{"BROKER_NATS_LISTENER_MACHINE_IDS", `json=["example-machine",]`},
+		{"BROKER_NATS_LISTENER_MACHINE_IDS", `json=[]`},
+		{"BROKER_NATS_LISTENER_MACHINE_IDS", `json=null`},
+		{"BROKER_NATS_LISTENER_MACHINE_IDS", `json=[null]`},
+		{"BROKER_NATS_LISTENER_MACHINE_IDS", `json={}`},
+		{"BROKER_NATS_LISTENER_MACHINE_IDS", `json=["example-machine", 1]`},
+		{"BROKER_NATS_LISTENER_MACHINE_IDS", `json=["example-machine"] trailing`},
+		{"BROKER_NATS_LISTENER_MACHINE_IDS", `json=["a b", "a-b"]`},
+		{"BROKER_NATS_LISTENER_MACHINE_IDS", `json=["ci-repairs"]`},
+		{"BROKER_NATS_LISTENER_MACHINE_IDS", `json=["ci repairs"]`},
 	} {
 		t.Run(row.variable+"/"+strconv.Itoa(index), func(t *testing.T) {
 			e := full()
@@ -455,9 +510,9 @@ func TestProtectedConsumerConfigReadsBothLists(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), row.variable) {
 				t.Fatalf("want refusal naming %s, got %v", row.variable, err)
 			}
-			for _, seed := range seeds {
-				if strings.Contains(err.Error(), seed) {
-					t.Fatal("the refusal prints a seed")
+			for _, text := range append(slices.Clone(seeds), firstHalf, secondHalf) {
+				if strings.Contains(err.Error(), text) {
+					t.Fatal("the refusal prints a seed or a part of one")
 				}
 			}
 			if strings.Contains(row.value, seeds[0]) && !strings.Contains(err.Error(), "2") {
@@ -486,13 +541,84 @@ func TestProtectedConsumerConfigReadsBothLists(t *testing.T) {
 			}
 		})
 	}
-	for _, variable := range []string{"BROKER_NATS_LEGION_PROJECTS", "BROKER_NATS_LISTENER_MACHINE_IDS"} {
-		t.Run(variable+" without a service", func(t *testing.T) {
-			e := validEnv()
-			e[variable] = "FIXTURE"
+	for _, row := range []struct {
+		kind    string
+		refused bool
+	}{{"proof-frontier/-", true}, {"edge-listener/example-machine", false}} {
+		t.Run("a project the list lacks in "+row.kind, func(t *testing.T) {
+			e := full()
+			e["BROKER_NATS_SERVICES"] = row.kind + "/INFRA,OTHER=system:serviceaccount:example-ns:example-service"
+			e["BROKER_K8S_OIDC_ISSUER"], e["BROKER_K8S_OIDC_AUDIENCE"] = "https://issuer.example", "example-broker"
+			e["BROKER_NATS_K8S_AUDIENCE"] = "example-nats"
 			_, err := Load(env(e))
-			if err == nil || !strings.Contains(err.Error(), "BROKER_NATS_URLS") {
-				t.Fatalf("want a refusal naming BROKER_NATS_URLS, got %v", err)
+			if !row.refused {
+				if err != nil {
+					t.Fatalf("the entry was refused: %v", err)
+				}
+				return
+			}
+			for _, word := range []string{"BROKER_NATS_LEGION_PROJECTS", "BROKER_NATS_SERVICES", "OTHER"} {
+				if err == nil || !strings.Contains(err.Error(), word) {
+					t.Fatalf("want refusal naming %s, got %v", word, err)
+				}
+			}
+			e["BROKER_NATS_LEGION_PROJECTS"] += " OTHER"
+			if _, err := Load(env(e)); err != nil {
+				t.Fatalf("the listed project was refused: %v", err)
+			}
+		})
+	}
+	for _, variables := range [][]string{
+		{"BROKER_NATS_LEGION_PROJECTS"},
+		{"BROKER_NATS_LISTENER_MACHINE_IDS"},
+		{"BROKER_NATS_LEGION_PROJECTS", "BROKER_NATS_LISTENER_MACHINE_IDS"},
+	} {
+		t.Run(strings.Join(variables, " and ")+" are not read with the auth service off", func(t *testing.T) {
+			e := validEnv()
+			for _, variable := range variables {
+				e[variable] = "not/a-list-entry"
+			}
+			cfg, err := Load(env(e))
+			if err != nil {
+				t.Fatalf("a start with the auth service off read the variable: %v", err)
+			}
+			if cfg.NATS.Enabled() || cfg.NATS.Protected != nil {
+				t.Fatalf("the variable alone configured an auth service: %+v", cfg.NATS)
+			}
+		})
+	}
+	for _, setting := range []string{"BROKER_NATS_SEED_FILE", "BROKER_NATS_ISSUER_SEED_FILE", "BROKER_NATS_XKEY_SEED_FILE", NATSAccountVariable, NATSClickHouseIssuerVariable} {
+		t.Run("partial auth configuration "+setting, func(t *testing.T) {
+			e := validEnv()
+			e[setting] = full()[setting]
+			if setting == NATSAccountVariable {
+				e[setting] = "CLIENTS"
+			}
+			if setting == NATSClickHouseIssuerVariable {
+				pair, err := nkeys.CreateAccount()
+				if err != nil {
+					t.Fatal(err)
+				}
+				e[setting], err = pair.PublicKey()
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, variables := range [][]string{
+				nil,
+				{"BROKER_NATS_LEGION_PROJECTS"},
+				{"BROKER_NATS_LISTENER_MACHINE_IDS"},
+				{"BROKER_NATS_LEGION_PROJECTS", "BROKER_NATS_LISTENER_MACHINE_IDS"},
+			} {
+				for _, variable := range []string{"BROKER_NATS_LEGION_PROJECTS", "BROKER_NATS_LISTENER_MACHINE_IDS"} {
+					delete(e, variable)
+				}
+				for _, variable := range variables {
+					e[variable] = "not/a-list-entry"
+				}
+				if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), "BROKER_NATS_URLS") {
+					t.Fatalf("partial auth configuration was treated as off: %v", err)
+				}
 			}
 		})
 	}

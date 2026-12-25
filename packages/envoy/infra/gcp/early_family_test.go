@@ -34,6 +34,7 @@ func TestEarlyFamilyHub(t *testing.T) {
 		{"gcp:NatsHub", func(t *testing.T, users []gcp.NATSUserArgs, inventory bool) string {
 			args := exampleArgs()
 			args.Users = users
+			args.ProtectedConsumers.ListenerMachineIDs = append(args.ProtectedConsumers.ListenerMachineIDs, "example-listener-webhook")
 			if !inventory {
 				args.ProtectedConsumers, args.Listener = nil, nil
 			}
@@ -44,6 +45,7 @@ func TestEarlyFamilyHub(t *testing.T) {
 		{"gcp:ClusteredNatsHub", func(t *testing.T, users []gcp.NATSUserArgs, inventory bool) string {
 			args := clusteredArgs()
 			args.Users = users
+			args.ProtectedConsumers.ListenerMachineIDs = append(args.ProtectedConsumers.ListenerMachineIDs, "example-listener-webhook")
 			if !inventory {
 				args = withoutTailnet(args)
 				args.ProtectedConsumers = nil
@@ -68,10 +70,12 @@ func TestEarlyFamilyHub(t *testing.T) {
 				listeners, others := []string{keyB}, []string{keyC, keySessions}
 				if inventory {
 					_, daemon := testnats.User(t)
+					_, webhook := testnats.User(t)
 					users = append(users,
 						gcp.NATSUserArgs{Name: "listener", NKey: keyD, ListenerMachineID: pulumi.StringRef("example-listener-a")},
+						gcp.NATSUserArgs{Name: "webhook", NKey: webhook, ListenerMachineID: pulumi.StringRef("example-listener-webhook"), GitHubWebhook: true},
 						gcp.NATSUserArgs{Name: "daemon", NKey: daemon, Daemon: true})
-					listeners, others = append(listeners, keyD, keyListener), append(others, daemon)
+					listeners, others = append(listeners, keyD, webhook, keyListener), append(others, daemon)
 				}
 				rules := publishRules(t, hub.authConf(t, users, inventory))
 				require.Len(t, rules, 1+len(listeners)+len(others))

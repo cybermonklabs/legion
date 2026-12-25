@@ -371,7 +371,8 @@ func TestNatsHubRefusesAMachineIdItsDurableCannotCarry(t *testing.T) {
 		args := exampleArgs()
 		args.Users[0].MachineID = pulumi.StringRef("example host a")
 		args.Users[2].DispatchMachineID = pulumi.StringRef("example dispatch host")
-		args.Users, args.Listener, args.ProtectedConsumers = args.Users[:3], nil, nil
+		args.Users[3].ListenerMachineID = pulumi.StringRef("example listener host")
+		args.ProtectedConsumers.ListenerMachineIDs = []string{"example-hub", "example dispatch host", "example listener host"}
 		require.NoError(t, gcp.ResolveNatsHub(args))
 	})
 	t.Run("a fully qualified host name is accepted", func(t *testing.T) {

@@ -775,6 +775,9 @@ resources:
       streamMaxBytes: 44023414784
       priorityClassName: example-critical
       clientNamespaces: [envoy, dispatch]
+      protectedConsumers:
+        projects: [INFRA]
+        listenerMachineIds: [envoy-hub]
       users:
         - name: example-host-a
           nkey: <public key>

@@ -196,6 +196,23 @@ func protectedTestCheck(want, got []string) []string {
 	return problems
 }
 
+// requireNothingDenied judges the whole grant, a builder's own denies included: of the subjects that
+// its publish allow admits under forms, its publish deny refuses none.
+func requireNothingDenied(t *testing.T, grant natsgrant.Permissions, forms []string) {
+	t.Helper()
+	for _, allow := range grant.Publish {
+		for _, form := range forms {
+			admitted, ok := natsgrant.SubjectsMeet(allow, form)
+			if !ok {
+				continue
+			}
+			for _, deny := range grant.PublishDeny {
+				require.False(t, natsserver.SubjectsCollide(admitted, deny), "%s is allowed by %s and denied by %s", admitted, allow, deny)
+			}
+		}
+	}
+}
+
 func TestProtectedConsumerGrantsDenyEachNameTheOwnerDoesNotOwn(t *testing.T) {
 	projects, machines := []string{"INFRA", "AB2"}, []string{"hub-a", "host.example"}
 	pc, err := natsgrant.NewProtectedConsumers(projects, machines)
@@ -250,12 +267,22 @@ func TestProtectedConsumerGrantsDenyEachNameTheOwnerDoesNotOwn(t *testing.T) {
 			added := got.PublishDeny[len(grant.PublishDeny):]
 			require.Empty(t, protectedTestCheck(want, added))
 			require.True(t, slices.Equal(want, added), "name, call and form order; each added subject once")
-			for _, call := range protectedTestCalls(protectedTestName{name: "s-ses_a"}) {
-				for _, form := range call.forms {
-					for _, deny := range added {
-						require.False(t, natsserver.SubjectsCollide(form, deny), "session call %s denied by %s", form, deny)
+			for _, name := range protectedTestNames() {
+				for _, call := range protectedTestCalls(name) {
+					if protectedTestKeeps(kind, key, name, call.kind, current) {
+						requireNothingDenied(t, got, call.forms)
 					}
 				}
+				if protectedTestKeeps(kind, key, name, "create", current) || protectedTestKeeps(kind, key, name, "pull", current) {
+					stream := name.stream
+					if stream == "" {
+						stream = "ENVOY_NOTIFICATIONS"
+					}
+					requireNothingDenied(t, got, []string{"$JS.API.CONSUMER.INFO." + stream + "." + name.name})
+				}
+			}
+			for _, call := range protectedTestCalls(protectedTestName{name: "s-ses_a"}) {
+				requireNothingDenied(t, got, call.forms)
 			}
 		})
 	}
@@ -326,6 +353,16 @@ func TestProtectedConsumerGrantsCheckNamesEachDroppedDeny(t *testing.T) {
 	require.Equal(t, []string{"unexpected " + owned}, protectedTestCheck(want, append(slices.Clone(added), owned)))
 }
 
+func TestProtectedConsumerGrantsNameEachMachineIDAHubTakes(t *testing.T) {
+	for id, durable := range map[string]string{
+		"example host": "listener-example-host", "host/a": "listener-host%2Fa", "hub.*": "listener-hub%2E%2A",
+	} {
+		pc, err := natsgrant.NewProtectedConsumers([]string{"INFRA"}, []string{id})
+		require.NoError(t, err, id)
+		require.Contains(t, pc.Deny(natsgrant.Daemon(), natsgrant.DaemonOwner()).PublishDeny, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS."+durable, id)
+	}
+}
+
 func TestProtectedConsumerGrantsRefuseAListTheyCannotName(t *testing.T) {
 	key, err := nkeys.CreateUser()
 	require.NoError(t, err)
@@ -345,14 +382,17 @@ func TestProtectedConsumerGrantsRefuseAListTheyCannotName(t *testing.T) {
 		{"wildcard project", "projects:", []string{"INFRA", "AB*"}, []string{"hub-a"}, false},
 		{"duplicate project", "projects:", []string{"INFRA", "INFRA"}, []string{"hub-a"}, false},
 		{"empty machine", "listenerMachineIds:", []string{"INFRA"}, []string{""}, false},
-		{"wildcard machine", "listenerMachineIds:", []string{"INFRA"}, []string{"hub.*"}, false},
-		{"space machine", "listenerMachineIds:", []string{"INFRA"}, []string{"host a"}, false},
+		{"padded machine", "listenerMachineIds:", []string{"INFRA"}, []string{" hub-a"}, false},
+		{"machine holding a tab", "listenerMachineIds:", []string{"INFRA"}, []string{"host\ta"}, false},
+		{"machine holding a non-breaking space", "listenerMachineIds:", []string{"INFRA"}, []string{"host\u00a0a"}, false},
 		{"escaped machine", "listenerMachineIds:", []string{"INFRA"}, []string{"host%2Eexample"}, false},
-		{"slash machine", "listenerMachineIds:", []string{"INFRA"}, []string{"host/a"}, false},
+		{"machine of the CI repair durable", "listenerMachineIds:", []string{"INFRA"}, []string{"ci-repairs"}, false},
+		{"two machines of one durable", "listenerMachineIds:", []string{"INFRA"}, []string{"host a", "host-a"}, false},
 		{"long machine", "listenerMachineIds:", []string{"INFRA"}, []string{strings.Repeat("a", 256)}, false},
 		{"duplicate machine", "listenerMachineIds:", []string{"INFRA"}, []string{"hub-a", "hub-a"}, false},
 		{"seed project", "projects:", []string{"INFRA", "prefix " + string(seed)}, []string{"hub-a"}, true},
 		{"seed machine", "listenerMachineIds:", []string{"INFRA"}, []string{"hub-a", "prefix " + string(seed)}, true},
+		{"seed split across machines", "listenerMachineIds:", []string{"INFRA"}, []string{string(seed[:29]), string(seed[29:])}, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			pc, err := natsgrant.NewProtectedConsumers(row.projects, row.machines)

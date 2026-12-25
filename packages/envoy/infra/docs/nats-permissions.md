@@ -19,6 +19,9 @@ The held operator keeps the delete of `dispatch-ci` on `ENVOY_NOTIFICATIONS` and
 No grant owns catch-up's durables, `catchup-retirements` on `ENVOY_NOTIFICATIONS` and `envoy-catchup` on `ENVOY_CATCHUP_REQUESTS`, so every grant that reaches one is denied it.
 The builders' lists alone are not an issued grant.
 The auth service requires `BROKER_NATS_LEGION_PROJECTS` and `BROKER_NATS_LISTENER_MACHINE_IDS`; the hubs take the same lists in `protectedConsumers`.
+The machine-id list also accepts `json=` followed by a JSON string array to preserve static ids with interior spaces.
+Inventory ids follow the hub's machine-id rule, and two ids that spell one durable are refused.
+An id whose durable is the reserved `listener-ci-repairs` is refused by the hub, the auth service and listener startup.
 
 At the same two places, the six grants built on the listener grant take a publish deny of each subject family that only its named writers publish (`natsgrant.ProtectedFamilies`), with or without the two lists.
 A deny that Dispatch's grant gains goes there and not in `natsgrant.Dispatch`, whose output a deployment's pin rule can compare across releases.

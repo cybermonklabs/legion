@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/consumernames"
@@ -141,6 +142,15 @@ func TopologyOwner() ConsumerOwner {
 
 var protectedProjectKey = regexp.MustCompile(contracts.ProjectKeyPattern)
 
+// hubMachineID takes each id a hub takes for a static listener (infra/core's CheckMachineIDInMode),
+// which is wider than ServiceMachineID: an id the inventory refused would leave that listener's
+// durable without a deny.
+func hubMachineID(id string) bool {
+	return id != "" && strings.TrimSpace(id) == id && !strings.ContainsFunc(id, func(r rune) bool {
+		return unicode.IsControl(r) || r != ' ' && unicode.IsSpace(r)
+	})
+}
+
 func NewProtectedConsumers(projects, listenerMachineIDs []string) (*ProtectedConsumers, error) {
 	for _, list := range []struct {
 		name    string
@@ -163,17 +173,24 @@ func NewProtectedConsumers(projects, listenerMachineIDs []string) (*ProtectedCon
 					return nil, fmt.Errorf("%s: entry %d is not a project key", list.name, index+1)
 				}
 			} else {
-				if !ServiceMachineID(entry) {
-					return nil, fmt.Errorf("%s: entry %d is not a service machine id", list.name, index+1)
+				if !hubMachineID(entry) {
+					return nil, fmt.Errorf("%s: entry %d is empty, starts or ends with whitespace, or holds a control character or whitespace other than a space", list.name, index+1)
 				}
 				if err := bus.CheckListenerMachineID(entry); err != nil {
 					return nil, fmt.Errorf("%s: entry %d %w", list.name, index+1, err)
 				}
 			}
-			if _, duplicate := seen[entry]; duplicate {
-				return nil, fmt.Errorf("%s: entry %d is repeated", list.name, index+1)
+			name := entry
+			if !list.project {
+				name = bus.ListenerDurable(entry)
 			}
-			seen[entry] = struct{}{}
+			if _, duplicate := seen[name]; duplicate {
+				return nil, fmt.Errorf("%s: entry %d names what an earlier entry names", list.name, index+1)
+			}
+			seen[name] = struct{}{}
+		}
+		if bus.HoldsSeed(strings.Join(list.entries, "")) {
+			return nil, fmt.Errorf("%s: the entries hold parts of one nkey seed", list.name)
 		}
 	}
 	pc := &ProtectedConsumers{

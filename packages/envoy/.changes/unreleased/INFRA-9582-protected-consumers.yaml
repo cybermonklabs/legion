@@ -1,5 +1,6 @@
 kind: Fixed
 body: |-
   Add protected-consumer denies when the NATS auth service issues a grant or a GCP hub renders a static user, preserving each owner's calls. The auth service requires BROKER_NATS_LEGION_PROJECTS and BROKER_NATS_LISTENER_MACHINE_IDS; render both before updating the broker. Hubs with consumer-naming users require protectedConsumers at their envoy-infra pin move. Shared host users deny both project wake lanes; a VM hub with a machineId user takes those denies at its next envoy-infra pin move. No deployed stack currently renders that user kind.
+  Preserve static listener ids with interior spaces or punctuation through a `json=` machine-id array. Refuse missing proof-frontier projects, colliding listener durable names and machine ids that take the CI repair reader's durable.
 custom:
   Issue: INFRA-9582

@@ -1052,10 +1052,17 @@ type Config struct {
 	// a seed of its kind (a user, an account, a curve key), naming the variable and never the
 	// value.
 	// BROKER_NATS_LEGION_PROJECTS and BROKER_NATS_LISTENER_MACHINE_IDS are required while the auth
-	// service runs: distinct project keys and listener machine ids, separated by whitespace or
-	// commas, whose protected consumers every issued grant denies unless its owner keeps the call.
+	// service runs and read only then: distinct project keys and listener machine ids, whose
+	// protected consumers every issued grant denies unless its owner keeps the call.
+	// Project keys are separated by whitespace or commas.
+	// Machine ids use that form for service ids, or `json=` followed by a JSON array of strings for
+	// static ids with interior spaces or characters a service entry cannot carry.
+	// Only json= selects JSON; a bare [ remains a legacy id.
 	// Every listener, webhook-listener, dispatch and edge-listener entry's machine id must occur
-	// in the machine-id list. Invalid entries are refused by list and position without their text.
+	// in the machine-id list, and every proof-frontier entry's project in the project list.
+	// Two ids that spell one durable, or an id that spells the CI repair reader's durable, are
+	// refused. An invalid entry is refused by its list and position, and a seed split across
+	// entries by its list, never with its text.
 	// BROKER_NATS_SERVICES lists the services admitted by platform identity, as
 	// whitespace-separated <kind>/<machine id or ->/<scope>=<account> entries (dispatch,
 	// listener, webhook-listener, intake-receiver, edge-listener, daemon, measure, jsread,

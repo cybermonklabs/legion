@@ -50,10 +50,12 @@ refused (exit 2).
 
 This stack leaves the NATS auth service off and needs neither protected-consumer list.
 To enable that service with `BROKER_NATS_URLS`, also provide nonempty
-`BROKER_NATS_LEGION_PROJECTS` and `BROKER_NATS_LISTENER_MACHINE_IDS` lists, separated by spaces or
-commas, naming the hub's projects and configured listeners.
+`BROKER_NATS_LEGION_PROJECTS` and `BROKER_NATS_LISTENER_MACHINE_IDS` lists, naming the hub's projects
+and configured listeners.
+Project keys are separated by spaces or commas.
+Machine ids use that form for service ids, or `json=` followed by a JSON string array for static ids with interior spaces.
 Every listener, webhook-listener, dispatch and edge-listener entry of `BROKER_NATS_SERVICES`
-must have its machine id in the second list.
+must have its machine id in the second list, and every proof-frontier entry's project in the first.
 
 ## Start the stack
 

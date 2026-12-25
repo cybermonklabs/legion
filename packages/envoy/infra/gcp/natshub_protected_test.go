@@ -1,6 +1,7 @@
 package gcp
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -188,11 +189,13 @@ func TestProtectedConsumerHubRefusesAnInputItCannotRead(t *testing.T) {
 	}{
 		{"empty projects", nil, []string{"gke"}, "protectedConsumers.projects"},
 		{"empty machine ids", []string{"INFRA"}, nil, "protectedConsumers.listenerMachineIds"},
-		{"machine id holding a space", []string{"INFRA"}, []string{"gke host"}, "protectedConsumers.listenerMachineIds"},
+		{"machine id holding a tab", []string{"INFRA"}, []string{"gke\thost"}, "protectedConsumers.listenerMachineIds"},
+		{"two machine ids of one durable", []string{"INFRA"}, []string{"a b", "a-b"}, "protectedConsumers.listenerMachineIds"},
+		{"machine id of the CI repair durable", []string{"INFRA"}, []string{"ci-repairs"}, "protectedConsumers.listenerMachineIds"},
 		{"invalid project", []string{"infra"}, []string{"gke"}, "protectedConsumers.projects"},
 		{"duplicate project", []string{"INFRA", "INFRA"}, []string{"gke"}, "protectedConsumers.projects"},
 		{"duplicate machine id", []string{"INFRA"}, []string{"gke", "gke"}, "protectedConsumers.listenerMachineIds"},
-		{"invalid machine id", []string{"INFRA"}, []string{"gke*"}, "protectedConsumers.listenerMachineIds"},
+		{"machine id holding an escape", []string{"INFRA"}, []string{"gke%2A"}, "protectedConsumers.listenerMachineIds"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			user := protectedHubUser(t, "explicit")
@@ -225,6 +228,34 @@ func TestProtectedConsumerHubRefusesAnInputItCannotRead(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, protectedHubKind(t, core.KindHost, "host-b"), protectedHubRules(t, auth, "host-b"))
 	})
+	for id, durable := range map[string]string{
+		"example host": "listener-example-host",
+		"example/host": "listener-example%2Fhost",
+		"hub.*":        "listener-hub%2E%2A",
+		"[":            "listener-[",
+	} {
+		t.Run("static listener id "+id, func(t *testing.T) {
+			listener, daemon := protectedHubUser(t, "listener"), protectedHubUser(t, "daemon")
+			listener.ListenerMachineID, daemon.Daemon = pulumi.StringRef(id), true
+			auth, err := authorization([]NATSUserArgs{listener, daemon}, nil, nil, nil, false, nil,
+				&ProtectedConsumersArgs{Projects: []string{"INFRA"}, ListenerMachineIDs: []string{id}})
+			require.NoError(t, err)
+			create := "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS." + durable
+			require.NotContains(t, protectedHubRules(t, auth, "listener").Publish.Deny, create)
+			require.Contains(t, protectedHubRules(t, auth, "daemon").Publish.Deny, create)
+		})
+	}
+	for _, id := range []string{"ci-repairs", "ci repairs"} {
+		for _, inventory := range []*ProtectedConsumersArgs{nil, protectedHubArgs()} {
+			t.Run(fmt.Sprintf("reserved durable %q inventory %t", id, inventory != nil), func(t *testing.T) {
+				user := protectedHubUser(t, "host")
+				user.MachineID = pulumi.StringRef(id)
+				_, err := authorization([]NATSUserArgs{user}, nil, nil, nil, false, nil, inventory)
+				requireProtectedHubInput(t, err, "users[0].machineId")
+				require.ErrorContains(t, err, "listener-ci-repairs")
+			})
+		}
+	}
 	for _, path := range []string{"projects", "listenerMachineIds"} {
 		t.Run("seed in "+path, func(t *testing.T) {
 			seed, _ := testnats.User(t)

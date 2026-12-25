@@ -52,11 +52,18 @@ Its replies use `_INBOX_envoy._intake_receiver`, outside other serving grants' i
 The receiver's own settings and credential choices are in `packages/envoy/cmd/intake-receiver/README.md`.
 
 With `BROKER_NATS_URLS` set, the auth service also requires `BROKER_NATS_LEGION_PROJECTS` and
-`BROKER_NATS_LISTENER_MACHINE_IDS`, each a nonempty list separated by spaces or commas.
-The first lists distinct uppercase project keys; the second lists distinct listener machine ids
-and includes every listener, webhook-listener, dispatch and edge-listener entry's machine id in
-`BROKER_NATS_SERVICES`.
+`BROKER_NATS_LISTENER_MACHINE_IDS`, each a nonempty list.
+Project keys are separated by spaces or commas.
+Machine ids use that form for service ids, or `json=` followed by a JSON string array such as
+`json=["example-machine", "example host"]` for static ids with interior spaces.
+Only the `json=` prefix selects JSON; a value beginning with `[` alone keeps the space/comma form.
+Malformed selected JSON is refused without printing its value.
+The first list includes each `proof-frontier` entry's projects; the second includes every listener,
+webhook-listener, dispatch and edge-listener entry's machine id in `BROKER_NATS_SERVICES`.
+Two machine ids that spell one durable, or an id that spells `listener-ci-repairs`, are refused.
 The auth service refuses a missing, empty, malformed or inconsistent list before it serves.
+With the auth service off, it reads neither list.
+The existing partial-configuration refusals still apply: seed files set without hub URLs do not leave the service off.
 Its `NATS auth service` start record names both lists as `legion_projects` and `listener_machine_ids`.
 It also logs `auth service denied families` at its start and every minute.
 That record's `denied_families` lists the [protected subject families](../../infra/docs/nats-permissions.md#permission-sets) that the grants of this build deny to every client but their writers.

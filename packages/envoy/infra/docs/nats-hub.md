@@ -321,9 +321,11 @@ ordinary space, accepted only inside the id, becomes a hyphen, and each `.`, `*`
 becomes `%` and two hex digits, so `host.example.internal` names
 `listener-host%2Eexample%2Einternal`. The shared machine-ID rule refuses an empty id; leading or
 trailing whitespace; a control character; any whitespace other than an ordinary space; an id
-holding `%`, which starts every escape and so could give another id's names; and an id whose
-durable is over NATS's 255-byte consumer-name limit, each escape counted as three bytes. The
-listener refuses the same `%` and length at start. The refusal names the field itself, as
+holding `%`, which starts every escape and so could give another id's names; an id whose durable
+is `listener-ci-repairs`, which the CI repair reader owns; and an id whose durable is over NATS's
+255-byte consumer-name limit, each escape counted as three bytes.
+The listener refuses the same reserved durable, `%` and length at start.
+The refusal names the field itself, as
 `users[1].dispatchMachineId holds '%', which starts an escape in the listener's NATS names, so another machine id can give the same names`. Two ids that give one durable name, of any kind
 (`a b` and `a-b` collide), or one giving the hub's own listener's (the `hostname`'s), would put
 two listeners on one durable and queue group, so the later one is refused, as
@@ -1405,6 +1407,9 @@ resources:
       tailnetAuthKey: ${tailnetAuthKey}
       natsImage: example.invalid/nats@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
       tailscaleImage: example.invalid/tailscale@sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210
+      protectedConsumers:
+        projects: [INFRA]
+        listenerMachineIds: [example-hub, envoy-hub, example-dispatch, example-listener-a]
       users:
         - name: example-host-a
           nkey: UBERXOSHFHFLL7YEXXH7RYEJLK455TF4BOZLIHD5R6NF5FFISNHEXIZO

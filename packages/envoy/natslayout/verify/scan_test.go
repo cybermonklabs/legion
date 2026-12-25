@@ -27,19 +27,6 @@ import (
 // appended to the kept capture's bare prefix.
 var reviewedTranslators = []string{"CanonicalTopic", "LegacyTwin"}
 
-const scanFixtureHeader = `package scanfixture
-
-import (
-	"strings"
-
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/contracts"
-)
-
-var _ = strings.HasPrefix
-
-`
-
 // TestEveryConstantSubjectUnderACaptureLiesUnderARow scans the module's production Go source for
 // every constant string value under a capture of the notification stream or of the control store
 // that the family table governs, and judges each by the family table: no hand-kept list of
@@ -142,6 +129,19 @@ func All() []string { return []string{keptAll} }`)
 		require.Empty(t, s.findings)
 	})
 }
+
+const scanFixtureHeader = `package scanfixture
+
+import (
+	"strings"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
+)
+
+var _ = strings.HasPrefix
+
+`
 
 // scanModule is the module's production packages, parsed, and those the scan takes.
 type scanModule struct {
