@@ -8,12 +8,6 @@ nightly backup with its schedule and absence alarm, the operator-run restore and
 and alarms on its log lines, its targets and, on a tailnet, a service with no task. It needs an
 `aws`, a `command` and a `random` provider in its `providers` option.
 
-The plugin refuses `aws:Dispatch` before it registers anything, at preview as at update:
-Dispatch's search needs the Postgres extension `pg_textsearch`, which neither Aurora nor RDS
-offers, so a Dispatch this component deployed would fail its first migration, whichever database
-server it named. The rest of this page describes what the component makes, which its tests still
-build through `aws.NewDispatch`, and which `envoy-infra render dispatch-containers` still prints.
-
 Unlike the Envoy components, it runs commands on the machine that runs Pulumi: the asset copy, the
 database bootstrap and the first backup each start an ECS task and wait for it, the start command
 sets the service's desired count to 1 when it is 0, at each new task definition, and
