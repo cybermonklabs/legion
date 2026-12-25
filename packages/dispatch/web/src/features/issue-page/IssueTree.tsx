@@ -4,6 +4,7 @@ import {
   type RefObject,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -533,6 +534,23 @@ export function IssueTree({
     question?: string;
     row?: HTMLElement;
   }>({ done: false });
+  // The shell draws one Suspense fallback while a route's code loads (`app.tsx`), which hides
+  // this page instead of taking it away, and draws it again where the reader comes back to it.
+  // The browser drops the focus of the hidden page's row, so each drawing is a page opening of
+  // its own: React makes the layout effects again as it draws the page, and the reader's acts
+  // before they left end no opening but the one they were in.
+  const [drawing, setDrawing] = useState(0);
+  const drawnBefore = useRef(false);
+  useLayoutEffect(() => {
+    if (!drawnBefore.current) {
+      drawnBefore.current = true;
+      return;
+    }
+    const held = opening.current;
+    if (held.next !== undefined) cancelAnimationFrame(held.next.frame);
+    opening.current = { done: false };
+    setDrawing((count) => count + 1);
+  }, []);
   useEffect(() => {
     const settle = abortOnReaderAct(() => {
       opening.current.done = true;
@@ -540,7 +558,7 @@ export function IssueTree({
       setUnplaced(undefined);
     });
     return () => settle.abort();
-  }, []);
+  }, [drawing]);
   useEffect(() => {
     const held = opening.current;
     if (held.done) return;
@@ -657,7 +675,18 @@ export function IssueTree({
       openingRow.current = undefined;
     });
     held.next = { frame, row };
-  }, [addressActs, goToNode, readsSettled, retryLine, root, rootRow, rows, targetId, unfoldTo]);
+  }, [
+    addressActs,
+    drawing,
+    goToNode,
+    readsSettled,
+    retryLine,
+    root,
+    rootRow,
+    rows,
+    targetId,
+    unfoldTo,
+  ]);
 
   const presses = useRef(0);
   useEffect(() => {
