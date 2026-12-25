@@ -64,9 +64,6 @@ import { placeholderPlugin } from "proof-sdk-upstream/src/editor/plugins/placeho
 import { suggestionsPlugins } from "proof-sdk-upstream/src/editor/plugins/suggestions";
 import { tableKeyboardPlugin } from "proof-sdk-upstream/src/editor/plugins/table-keyboard";
 import { taskCheckboxesPlugin } from "proof-sdk-upstream/src/editor/plugins/task-checkboxes";
-import { codeBlockExtPlugins } from "proof-sdk-upstream/src/editor/schema/code-block-ext";
-import { frontmatterSchema } from "proof-sdk-upstream/src/editor/schema/frontmatter";
-import { proofMarkPlugins } from "proof-sdk-upstream/src/editor/schema/proof-marks";
 import remarkParse from "remark-parse";
 import { unified } from "unified";
 import { yCursorPluginKey, ySyncPluginKey } from "y-prosemirror";
@@ -79,7 +76,6 @@ import { autolinkHandlers } from "./autolink-address";
 import {
   assertCreatable,
   type BlockSchema,
-  blockSchemaPlugins,
   creatableDomParser,
   type HostBlockRenderer,
 } from "./block-schema";
@@ -100,10 +96,9 @@ import {
   dispatchActionBarPlugin,
   setAccess,
 } from "./dispatch-action-bar";
-import { configureDispatchLinks } from "./dispatch-links";
 import { dispatchMarkEventsPlugin } from "./dispatch-mark-events";
 import type { MarkAction, RecordMarkPlacement, SelectionBarActionKind } from "./dispatch-marks";
-import { dispatchMarkHandler, dispatchMarkPlugins } from "./dispatch-marks";
+import { dispatchMarkHandler } from "./dispatch-marks";
 import { registerPopoverHookInstance } from "./dispatch-popover-hook";
 import type { BlockMark, ChangeDecorations } from "./display-decorations";
 import { type DocumentJSON, documentFromJSON } from "./document-json";
@@ -123,7 +118,7 @@ import {
   setActiveHighlights,
 } from "./editor-highlights";
 import { menuKeyDown } from "./editor-menu";
-import { nonInterruptingSublistJoin, sublistOnMarkerLineSchema } from "./empty-list-paragraph";
+import { nonInterruptingSublistJoin } from "./empty-list-paragraph";
 import {
   type EditorInsertHost,
   fileIntakePlugin,
@@ -144,6 +139,16 @@ import { type LinkPreviewDrawer, linkPreviewsPlugin } from "./link-previews";
 import { configureListTab, listTabPlugin } from "./list-tab";
 import { mermaidCodeBlockPlugin } from "./mermaid-code-block-view";
 import type { MermaidDrawer } from "./mermaid-svg";
+import {
+  blockSchemaPlugins,
+  codeBlockSchemaExt,
+  configureDispatchLinks,
+  dispatchMarkPlugins,
+  frontmatterSchema,
+  milkdownRemarkPlugins,
+  proofMarkPlugins,
+  sublistOnMarkerLineSchema,
+} from "./milkdown-plugins";
 import { nestingRoomPlugin } from "./nesting-room";
 import { outlinerActionsPlugin, outlinerGfm } from "./outliner-actions";
 import { outlinerControlsPlugin } from "./outliner-controls";
@@ -174,7 +179,7 @@ import {
   referencePickerPlugin,
 } from "./reference-picker";
 import type { EditorReferences } from "./reference-titles";
-import { applyParseRemarkPlugins, milkdownRemarkPlugins } from "./remark-plugins";
+import { applyParseRemarkPlugins } from "./remark-plugins";
 import { type ScrollerLabels, scrollerNamesPlugin } from "./scroller-names";
 import {
   connectWithLocalUndo,
@@ -534,14 +539,10 @@ async function theConstruction(
       })
     )
     .use(frontmatterSchema)
-    .use(codeBlockExtPlugins as unknown as MilkdownPlugin[])
+    .use(codeBlockSchemaExt)
     .use(
       opts.blockSchema
-        ? (blockSchemaPlugins(
-            opts.blockSchema,
-            opts.renderBlock,
-            opts.documentRef
-          ) as unknown as MilkdownPlugin[])
+        ? blockSchemaPlugins(opts.blockSchema, opts.renderBlock, opts.documentRef)
         : []
     )
     .use(blockIdPlugins)
@@ -553,8 +554,8 @@ async function theConstruction(
     .use(collab)
     .use(cursor)
     .use(clipboard)
-    .use(proofMarkPlugins as unknown as MilkdownPlugin[])
-    .use(dispatchMarkPlugins as unknown as MilkdownPlugin[])
+    .use(proofMarkPlugins)
+    .use(dispatchMarkPlugins)
     .use(heatmapCtx)
     .use(agentCursorCtx)
     .use(proofMarks ? authoredTrackerPlugin : [])

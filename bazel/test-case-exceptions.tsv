@@ -829,12 +829,12 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/admit:admit_test	go	["TestAHandedOverRootCarryingAFinishedPhaseTakesNoRow"]	300	["//packages/daemon/internal/admit:admit_test_shard_5","go",["TestAHandedOverRootCarryingAFinishedPhaseTakesNoRow"]]
 //packages/daemon/internal/admit:admit_test	go	["TestAHandedOverRootCarryingAWorkerPhaseWaitsForAFreeRow"]	300	["//packages/daemon/internal/admit:admit_test_shard_4","go",["TestAHandedOverRootCarryingAWorkerPhaseWaitsForAFreeRow"]]
 //packages/daemon/internal/admit:admit_test	go	["TestAHandedOverRootsCatchUpSaysHandedOverAndWhetherItCarriedAGate"]	300	["//packages/daemon/internal/admit:admit_test_shard_5","go",["TestAHandedOverRootsCatchUpSaysHandedOverAndWhetherItCarriedAGate"]]
-//packages/daemon/internal/admit:admit_test	go	["TestAHeldCandidateStopsTheLineForAChildOfAnotherTree"]	300	["//packages/daemon/internal/admit:admit_test_shard_5","go",["TestAHeldCandidateStopsTheLineForAChildOfAnotherTree"]]
+//packages/daemon/internal/admit:admit_test	go	["TestAHeldCandidateKeepsItsPlaceWhileAChildOfAnotherTreeTakesAFreeSlot"]	300	["//packages/daemon/internal/admit:admit_test","go",["TestAHeldCandidateStopsTheLineForAChildOfAnotherTree"]]
 //packages/daemon/internal/admit:admit_test	go	["TestAHeldChildThatRanBeforeHandedOverFromAFinishedTreeIsStillChecked"]	300	["//packages/daemon/internal/admit:admit_test_shard_3","go",["TestAHeldChildThatRanBeforeHandedOverFromAFinishedTreeIsStillChecked"]]
 //packages/daemon/internal/admit:admit_test	go	["TestAHeldIssueOwesNoStartSoTheLineOffersItNoRow"]	300	["//packages/daemon/internal/admit:admit_test_shard_3","go",["TestAHeldIssueOwesNoStartSoTheLineOffersItNoRow"]]
 //packages/daemon/internal/admit:admit_test	go	["TestAHeldQueuedRootIsAdoptedOnlyOnceTheHoldReleases"]	300	["//packages/daemon/internal/admit:admit_test_shard_5","go",["TestAHeldQueuedRootIsAdoptedOnlyOnceTheHoldReleases"]]
 //packages/daemon/internal/admit:admit_test	go	["TestAHeldRootIsNotDecidedBeforeTheConsumerCatchesUp"]	300	["//packages/daemon/internal/admit:admit_test_shard_5","go",["TestAHeldRootIsNotDecidedBeforeTheConsumerCatchesUp"]]
-//packages/daemon/internal/admit:admit_test	go	["TestAHeldRootKeepsItsPlaceAndNothingBehindItTakesTheSlot"]	300	-
+//packages/daemon/internal/admit:admit_test	go	["TestAHeldRootKeepsItsPlaceWhileTheRootsBehindItTakeTheFreeSlots"]	300	["//packages/daemon/internal/admit:admit_test","go",["TestAHeldRootKeepsItsPlaceAndNothingBehindItTakesTheSlot"]]
 //packages/daemon/internal/admit:admit_test	go	["TestAHeldStartOfAKeyedAgentWhosePhaseLeftNamesThatClaim"]	300	["//packages/daemon/internal/admit:admit_test_shard_6","go",["TestAHeldStartOfAKeyedAgentWhosePhaseLeftNamesThatClaim"]]
 //packages/daemon/internal/admit:admit_test	go	["TestAHeldStartThatNamesNoClaimStartsItsRolesOwnClaimBesideAKeyedWorker"]	300	["//packages/daemon/internal/admit:admit_test_shard_7","go",["TestAHeldStartThatNamesNoClaimStartsItsRolesOwnClaimBesideAKeyedWorker"]]
 //packages/daemon/internal/admit:admit_test	go	["TestAHeldStartWhosePhaseOrGenerationTheIssueLeftStillStartsTheClaimTheProjectReleaseStopped"]	300	["//packages/daemon/internal/admit:admit_test_shard_5","go",["TestAHeldStartWhosePhaseOrGenerationTheIssueLeftStillStartsTheClaimTheProjectReleaseStopped"]]
@@ -1603,7 +1603,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/api:api_test	go	["TestALateCompletionIsOfTheTaskOfItsClaimsLatestRun"]	300	["//packages/daemon/internal/api:api_test_shard_6","go",["TestALateCompletionIsOfTheTaskOfItsClaimsLatestRun"]]
 //packages/daemon/internal/api:api_test	go	["TestALateCompletionWhileTheIssueStandsInRetroEndsNoRetro"]	300	["//packages/daemon/internal/api:api_test_shard_4","go",["TestALateCompletionWhileTheIssueStandsInRetroEndsNoRetro"]]
 //packages/daemon/internal/api:api_test	go	["TestALateFailNamingAStepOffItsTasksLineIsRefusedNotFailed"]	300	["//packages/daemon/internal/api:api_test_shard_10","go",["TestALateFailNamingAStepOffItsTasksLineIsRefusedNotFailed"]]
-//packages/daemon/internal/api:api_test	go	["TestALateReviewWhoseStepJoinsItsTaskAgainTellsTheReportTheStepCarried"]	300	["//packages/daemon/internal/api:api_test_shard_8","go",["TestALateReviewWhoseStepJoinsItsTaskAgainTellsTheReportTheStepCarried"]]
 //packages/daemon/internal/api:api_test	go	["TestALaunchedControllersBootTokenNeverRegistersAsTheOperatorsCapability"]	300	["//packages/daemon/internal/api:api_test_shard_6","go",["TestALaunchedControllersBootTokenNeverRegistersAsTheOperatorsCapability"]]
 //packages/daemon/internal/api:api_test	go	["TestALaunchedControllersRegistrationNamesTheSessionItsClaimAbandoned"]	300	["//packages/daemon/internal/api:api_test_shard_11","go",["TestALaunchedControllersRegistrationNamesTheSessionItsClaimAbandoned"]]
 //packages/daemon/internal/api:api_test	go	["TestALeakCheckCauseWithNULAndAQueryTokenIsHeldInMemoryAsItIsStored"]	300	["//packages/daemon/internal/api:api_test_shard_10","go",["TestALeakCheckCauseWithNULAndAQueryTokenIsHeldInMemoryAsItIsStored"]]
@@ -12065,8 +12064,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test	go	["TestAPlantedMigrationThePreviousBuildCannotReadFailsThePair"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test	go	["TestAProtocolZeroProcessLiveBeforeTheMigrationHoldsOffThisBuild"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test	go	["TestAReadOnlyPersonalTokenWritesThroughNeitherBuild"]	120	-
-//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test	go	["TestASizeThePreviousBuildKeepsOnEditReadsOnThisBuild"]	120	-
-//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test	go	["TestASizeThisBuildWritesSurvivesThePreviousBuildsUpload"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test	go	["TestAStagedElementIsCreatableOnlyAfterAReleaseThatReadsIt"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test	go	["TestATokenTheBaseMintedExpiresNinetyDaysAfterTheHeadsMigration"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test	go	["TestAnAskAnOlderBuildWritesAfterTheFirstReadyIsStatedByTheCandidatesTick"]	120	-
@@ -12132,8 +12129,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/cmd/dispatch:dispatch_twobuild_same_test	go	["TestAPlantedMigrationThePreviousBuildCannotReadFailsThePair"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_twobuild_same_test	go	["TestAProtocolZeroProcessLiveBeforeTheMigrationHoldsOffThisBuild"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_twobuild_same_test	go	["TestAReadOnlyPersonalTokenWritesThroughNeitherBuild"]	120	-
-//packages/envoy/cmd/dispatch:dispatch_twobuild_same_test	go	["TestASizeThePreviousBuildKeepsOnEditReadsOnThisBuild"]	120	-
-//packages/envoy/cmd/dispatch:dispatch_twobuild_same_test	go	["TestASizeThisBuildWritesSurvivesThePreviousBuildsUpload"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_twobuild_same_test	go	["TestAStagedElementIsCreatableOnlyAfterAReleaseThatReadsIt"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_twobuild_same_test	go	["TestATokenTheBaseMintedExpiresNinetyDaysAfterTheHeadsMigration"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_twobuild_same_test	go	["TestAnAskAnOlderBuildWritesAfterTheFirstReadyIsStatedByTheCandidatesTick"]	120	-

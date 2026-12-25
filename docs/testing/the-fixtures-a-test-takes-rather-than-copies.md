@@ -178,6 +178,11 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   The check reads nothing of it: it skips a route connection from a pod IP, and counts a pod IP's refused route login only when the mesh is split (`infra/routes/log.go`, `routeConnections`).
   The route check's first row has a stray log in at each server's route port and requires the check to stay clean.
 
+- The Bazel service runner holds Linux TCP ports with bound sockets that do not listen, so a service that sets `SO_REUSEADDR` can bind without a release in between.
+  The hold covers all local addresses: ClickHouse Keeper's Raft listener binds a wildcard even when its clients dial loopback.
+  The tool that builds migrated ClickHouse state keeps the same holds through both server starts.
+  When the Redpanda Connect reader shares the test's network, it binds loopback, so the fixture holds only that address until the reader answers `/ping`.
+
 - A port another process binds, such as the host side of a port Docker publishes, is chosen by the kernel on that address (`testport.LoopbackPorts`).
   Docker asked for port 0 picks from its own record of what it has published there.
   The probe is released before the bind, so a start a taken port refuses (`testport.AddressInUse`) is tried again on a fresh address and port.
