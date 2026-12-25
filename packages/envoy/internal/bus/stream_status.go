@@ -30,12 +30,12 @@ var errIncompleteSubjectList = errors.New("the stream's subject list did not add
 // created, the first and last sequences it holds, its stored bytes (Bytes), how many sequences its
 // leader reports lost (LostMessages, the length of state.lost.msgs), its configuration
 // metadata (Metadata), the largest message it takes (MaxMessageSize, 0 or less for the server's
-// max payload), whether it allows a per-message TTL (Nats-TTL), whether it denies the delete of a
-// message (DeniesDeletes), the streams it sources (Sources), its other replicas as the leader
-// reports them (Peers), the answering server's clock as it
-// gathered the answer (ServerTime, the reply's ts), and, for a read under a filter, the count of
-// messages it holds on each subject under that filter. A bucket's status is its stream's,
-// KV_<bucket>.
+// max payload), how long it keeps a message (MaxAge, 0 for no limit), whether it allows a
+// per-message TTL (Nats-TTL), whether it denies the delete of a message (DeniesDeletes), the
+// streams it sources (Sources), its other replicas as the leader reports them (Peers), the
+// answering server's clock as it gathered the answer (ServerTime, the reply's ts), and, for a read
+// under a filter, the count of messages it holds on each subject under that filter. A bucket's
+// status is its stream's, KV_<bucket>.
 type StreamStatus struct {
 	ID               string
 	Created          time.Time
@@ -45,6 +45,7 @@ type StreamStatus struct {
 	LostMessages     uint64
 	Metadata         map[string]string
 	MaxMessageSize   int32
+	MaxAge           time.Duration
 	AllowsMessageTTL bool
 	DeniesDeletes    bool
 	Sources          []StreamSource
@@ -73,6 +74,7 @@ type StreamSource struct {
 // (subjectsPage), the metadata that holds the stream's identity (subjectsPage.id) among it.
 type streamPageConfig struct {
 	MaxMsgSize  int32             `json:"max_msg_size"`
+	MaxAge      time.Duration     `json:"max_age"`
 	AllowMsgTTL bool              `json:"allow_msg_ttl"`
 	DenyDelete  bool              `json:"deny_delete"`
 	Metadata    map[string]string `json:"metadata"`
@@ -239,6 +241,7 @@ func (page *subjectsPage) status() StreamStatus {
 		LostMessages:     lost,
 		Metadata:         page.Config.Metadata,
 		MaxMessageSize:   page.Config.MaxMsgSize,
+		MaxAge:           page.Config.MaxAge,
 		AllowsMessageTTL: page.Config.AllowMsgTTL,
 		DeniesDeletes:    page.Config.DenyDelete,
 		Sources:          sources,
