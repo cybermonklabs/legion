@@ -1,0 +1,11 @@
+kind: Fixed
+body: >-
+  A hook's `moves` may name `testing-testing` and `reviewing-reviewing` again. Since a new plan
+  needs an `implementer` before a tester, reviewer or owner's acceptance, the daemon refused such a
+  hook when it loaded `legion.yaml`, saying no task's line makes the move, so a daemon whose
+  configuration named either did not boot. A running task that an earlier release started without
+  that step still runs its failed tester or reviewer again at its own place, which is the move the
+  hook counts.
+time: 2026-12-25T09:58:08Z
+custom:
+    Issue: INFRA-3570
