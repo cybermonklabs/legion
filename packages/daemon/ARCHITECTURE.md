@@ -139,7 +139,8 @@ The daemon is one pipeline, and each stage has one home:
 - A step run's task, generation, place and start count are fixed when the run is recorded, and so is its role; the run holds its own claim, entry, task text and pull request.
   A late report that names its entry keeps the run it was for, and an answer about a run reads that run: no reader infers a worker from the number of tasks or from a role's latest report.
 
-- A review-App review decides its round only where the daemon's record of its submission names it under the reviewer's claim and session (`submit_review`, table `submitted_reviews`), at the head the record held when it posted the review, since GitHub rewrites a review's `commit_id`. The daemon ends the review's body with a Legion footer, `<!-- legion: {"session":…,"phase":"review","head":…,"entry":"…"} -->`, for readers outside Legion, and decides no round from a footer.
+- A review-App review decides its round only where the daemon's record of its submission names it under the reviewer's claim and session (`submit_review`, table `submitted_reviews`), at the head the record held when it posted the review, since GitHub rewrites a review's `commit_id`.
+  The daemon ends the review's body with a Legion footer, `<!-- legion: {"session":…,"phase":"review","head":…,"entry":"…"} -->`, for readers outside Legion, and decides no round from a footer.
   Under a project's `review_on_github: comment` none decides, since one App then writes and reviews and GitHub lets no author approve its own pull request.
 
 - A CI settlement relays conclusions to the workers and moves no issue.
@@ -161,7 +162,8 @@ The daemon is one pipeline, and each stage has one home:
 - `internal/corerun/workflowcore` is the workflow core's adapter: it loads an issue's state from the daemon's tables, writes back what a step changes, and carries each effect through the engine's own writes, which it reaches through an interface of its own (`Engine`), the port.
   Imports run one way: the adapter imports neither `internal/workflow` nor `internal/daemon`, and `internal/workflow` imports no adapter but takes its door to the core as an argument of `workflow.New` (`workflow.CoreDoor`), which the daemon builds over its runner and a test over `internal/workflow/workflowtest`.
 
-- The composed step (`core/daemon`) gives each event to the core that owns it and holds the one table of obligations, `core_obligation_tables`, that every core opens, closes and withdraws through `core.Open`, `core.Close` and `core.Moot`: the table keeps each obligation's identity, owner and creation time, and a declared wait's deadline. An obligation has no work point, alert or outage, and time alone tells no one of it (INFRA-6532 spec R7).
+- The composed step (`core/daemon`) gives each event to the core that owns it and holds the one table of obligations, `core_obligation_tables`, that every core opens, closes and withdraws through `core.Open`, `core.Close` and `core.Moot`: the table keeps each obligation's identity, owner and creation time, and a declared wait's deadline.
+  An obligation has no work point, alert or outage, and time alone tells no one of it (INFRA-6532 spec R7).
 
 - The one point the table asks is the deadline an agent gives its own declared wait (`core.Open`'s `Until`): an outbox row of kind `core_point` on a lane of its own (`record.LaneCorePoint`), due at that runner time on the core's clock, whose event the composed step gives as a wake to the core that holds the wait and to no one else.
 

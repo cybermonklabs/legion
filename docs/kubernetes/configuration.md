@@ -379,8 +379,10 @@ the image probe refuses the boot at once, naming it, when it does not, for every
 
 An operator volume cannot take a reserved launcher volume name: `launcher-<role>`, `private-<role>`, `state-<role>`, `gh-<role>` or `agent-secrets-key-<role>`, where `<role>` is one of Legion's six roles or `controller`.
 The daemon refuses these names at boot, and `legion config check` refuses them too.
-New issue pods use shared `role-runtime` and `role-secrets` volumes, and enrolled pods use one shared `role-broker-keys` volume. The slot names remain reserved for the controller's volumes and the earlier issue-pod layout.
-The daemon and `legion config check` still warn about numbered names, such as `state-implementer-2`, which an earlier issue pod could use when a plan names that agent. `legion config check` prints the warning after its OK line and still exits 0.
+New issue pods use shared `role-runtime` and `role-secrets` volumes, and enrolled pods use one shared `role-broker-keys` volume.
+The slot names remain reserved for the controller's volumes and the earlier issue-pod layout.
+The daemon and `legion config check` still warn about numbered names, such as `state-implementer-2`, which an earlier issue pod could use when a plan names that agent.
+`legion config check` prints the warning after its OK line and still exits 0.
 
 ```text
 runtime.kubernetes.pod.volumes[0].name state-implementer-2 uses the state-<slot> form reserved for the controller and earlier issue pods; in the earlier issue-pod layout it collides with the slot of implementer-2: rename the volume
