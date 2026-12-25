@@ -56,9 +56,10 @@ const (
 	ownWorktreeJoiner = "r"
 	// The joiner writes what it read here, in the copy, for the driver to take: the agent's output
 	// cuts a line at the shell's limit, and the status is longer than that.
-	ownWorktreeCodegraphStatus = "codegraph-status.json"
-	ownWorktreeCodegraphLease  = "codegraph-lease"
-	ownWorktreeCodegraphBuild  = "codegraph-build"
+	ownWorktreeCodegraphStatus  = "codegraph-status.json"
+	ownWorktreeCodegraphLease   = "codegraph-lease"
+	ownWorktreeCodegraphActions = "codegraph-actions"
+	ownWorktreeCodegraphBuild   = "codegraph-build"
 )
 
 // ownWorktreeArm is the positive arm, or one deliberate-failure control of v-own-worktree, each
@@ -125,6 +126,10 @@ type ownWorktreeCodegraph struct {
 	State       string `json:"state"`
 	Action      string `json:"action"`
 	Exit        int    `json:"exit"`
+	// Every CodeGraph action the joiner ran, in order, as it wrote them in the copy before running
+	// each. Action above is the last of these: a build followed by a read reports the read, so the
+	// judge reads this list rather than that label alone.
+	Actions []string `json:"actions"`
 	// Whether the warm-up's lease was held when the joiner reached its query, and the lease and the
 	// warm-up's build record as they stood then: they say whether a build of the issue copy was in
 	// flight beside the joiner's read.
@@ -376,25 +381,35 @@ func parseOwnWorktreeWhere(output string) (ownWorktreeWhere, bool) {
 	return ownWorktreeWhere{}, false
 }
 
-// ownWorktreeCodegraphStep is the joiner's first CodeGraph query, held until the driver marks the
-// attach window closed. The joiner reads: it waits while the warm-up's lease is held, reads the
-// index status, and runs one read query. It builds nothing, as every role is told not to
+// ownWorktreeCodegraphStep is the joiner's first CodeGraph work, held until the driver marks the
+// last attach window closed. The joiner reads: it waits while the warm-up's lease is held, reads
+// the index status, and runs one read query. It builds nothing, as every role is told not to
 // (packages/daemon/internal/prompts/roles/pod.md, "The codegraph index is Legion's").
 //
-// builds plants the joiner that does build, which the joiner-builds control needs.
+// Every action it runs is written to the copy before it runs, so the evidence holds the whole
+// sequence rather than the last label alone: a joiner that built the index and then read it would
+// report a read, and the check must fire on the build it did first.
+//
+// builds plants that joiner, which the joiner-builds control needs: it runs the build until the
+// build itself succeeds, waiting out whatever holds the index, and then reads, so the arm shows a
+// build that exited 0 followed by a read that exited 0.
 //
 // It writes what it read in the copy, with the lease and the warm-up's build record as they stood
-// at the query, and prints only what it ran and how that ended: a line of the agent's output is cut
-// at the shell's limit, which left the status unreadable as JSON.
+// at the read, and prints only what it ran last and how that ended: a line of the agent's output is
+// cut at the shell's limit, which left the status unreadable as JSON.
 //
 // The relaunch that makes the joiner ends the turn of the process it replaces, and that process's
 // unfinished tool call comes back to the next one as an empty result in the same conversation. Only
-// an answer that carries the query's own last line is taken, so the step is asked again until a
+// an answer that carries the step's own last line is taken, so the step is asked again until a
 // process has run it whole.
 func ownWorktreeCodegraphStep(builds bool) issueCreateStep {
-	action := `a=query; codegraph query legion >"$m/codegraph-$a.log" 2>&1`
+	// run names the action in the copy before running it, so a build is in the evidence whatever
+	// the joiner does next.
+	run := `run() { printf '%s\n' "$1" >>"$m/` + ownWorktreeCodegraphActions + `"; a=$1; shift; codegraph "$@" >"$m/codegraph-$a.log" 2>&1; }; `
+	action := `run query query legion; e=$?`
 	if builds {
-		action = `a=index; codegraph index >"$m/codegraph-$a.log" 2>&1`
+		action = `i=0; until run index index || [ "$i" -ge 40 ]; do i=$((i+1)); sleep 15; done; ` +
+			`printf 'CODEGRAPH\tbuild-exit\t%s\n' "$?"; run query query legion; e=$?`
 	}
 	return issueCreateStep{id: "codegraph", timeout: 3600, command: `m="$LEGION_WORKSPACE/` + ownWorktreeMarks + `" && ` +
 		`c="$LEGION_WORKSPACE/.codegraph" && ` +
@@ -404,7 +419,8 @@ func ownWorktreeCodegraphStep(builds bool) issueCreateStep {
 		`find "$c/legion-warm.lock" -mmin -1 >"$m/` + ownWorktreeCodegraphLease + `" 2>/dev/null; ` +
 		`if [ -f "$c/legion-warm.build" ]; then cat "$c/legion-warm.build" >"$m/` + ownWorktreeCodegraphBuild + `"; else : >"$m/` + ownWorktreeCodegraphBuild + `"; fi; ` +
 		`codegraph status --json >"$m/` + ownWorktreeCodegraphStatus + `" 2>&1; ` +
-		action + `; e=$?; printf 'CODEGRAPH\taction\t%s\n' "$a"; printf 'CODEGRAPH\texit\t%s\n' "$e"`,
+		`: >"$m/` + ownWorktreeCodegraphActions + `"; ` + run + action +
+		`; printf 'CODEGRAPH\taction\t%s\n' "$a"; printf 'CODEGRAPH\texit\t%s\n' "$e"`,
 		accept: func(output string) bool { return strings.Contains(output, "CODEGRAPH\texit\t") }}
 }
 

@@ -85,14 +85,14 @@ def placed(runtime='tmux'):
 
 def read_query():
     return {'task': 'r', 'status': '{"initialized": true, "index": {"state": "complete"}}', 'parsed': True,
-            'initialized': True, 'state': 'complete', 'action': 'query', 'exit': 0, 'lease_held': False,
+            'initialized': True, 'state': 'complete', 'action': 'query', 'actions': ['query'], 'exit': 0, 'lease_held': False,
             'lease': '', 'build': '', 'log': '3 results',
             'output': 'CODEGRAPH\tlease\tno\nCODEGRAPH\taction\tquery\nCODEGRAPH\texit\t0\n'}
 
 
 def built():
     # joiner-builds' shape: the joiner runs a build of its own.
-    return {**read_query(), 'action': 'index', 'log': 'Indexed 12 files',
+    return {**read_query(), 'action': 'index', 'actions': ['index', 'query'], 'log': 'Indexed 12 files',
             'output': 'CODEGRAPH\tlease\tno\nCODEGRAPH\taction\tindex\nCODEGRAPH\texit\t0\n'}
 
 
@@ -266,12 +266,24 @@ class CommandLineTest(unittest.TestCase):
         self.assertEqual(answer.returncode, 1)
         self.assertTrue(answer.stdout.startswith('UNKNOWN arm:'), answer.stdout)
 
+    def test_a_joiner_that_built_the_index_and_then_read_it_fails(self):
+        # The blind spot: the step labels its last action, so a build followed by a read reports
+        # the read. The judge must fire on the build the joiner ran first, which exited 0 too.
+        row = placed('kubernetes')
+        row['codegraph'] = {**read_query(), 'actions': ['index', 'query'], 'log': '3 results'}
+        answer = self.run_judge(row, 'placed')
+        self.assertEqual(answer.returncode, 1)
+        self.assertTrue(answer.stdout.startswith("FAIL arm: observed ['codegraph-read'], expected []"), answer.stdout)
+        self.assertIn('the joiner ran index', answer.stdout)
+        # The read arm itself runs one read and nothing else.
+        self.assertEqual(self.run_judge(placed('kubernetes'), 'placed').stdout.strip(), 'PASS arm: all observations hold')
+
     def test_a_joiner_that_built_the_index_fails_the_positive_arm(self):
         row = placed('kubernetes')
         row['codegraph'] = built()
         answer = self.run_judge(row, 'placed')
         self.assertEqual((answer.returncode, answer.stdout.strip()), (1, "FAIL arm: observed ['codegraph-read'], expected []; "
-                         'the joiner ran index, which builds the index the warm-up owns: Indexed 12 files'))
+                         'the joiner ran index, which builds the index the warm-up owns; it ran index, then query: Indexed 12 files'))
         self.assertEqual(self.run_judge(placed('kubernetes'), 'placed').stdout.strip(), 'PASS arm: all observations hold')
 
     def test_a_stopped_arm_leaves_what_it_saw_and_the_judge_names_it(self):

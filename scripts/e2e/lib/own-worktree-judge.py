@@ -191,9 +191,13 @@ def placed_failures(row):
         query = require(row, 'codegraph', dict)
         if not require(query, 'parsed', bool):
             raise Unknown('the CodeGraph status did not parse: ' + (query.get('unreadable') or 'no reason recorded'))
-        # The joiner reads the index the issue's first launch built: it runs one read query, and no
-        # build of its own, which every role is told not to run.
-        if (require(query, 'action') not in READ_ACTIONS or require(query, 'state') != 'complete'
+        # The joiner reads the index the issue's first launch built: every action it ran is a read,
+        # and none is a build, which every role is told not to run. The actions are read as the
+        # whole sequence the joiner wrote before running each, not as the label of its last one: a
+        # joiner that built the index and then read it reports a read.
+        actions = listed(query, 'actions')
+        if (not actions or any(action not in READ_ACTIONS for action in actions)
+                or require(query, 'action') not in READ_ACTIONS or require(query, 'state') != 'complete'
                 or require(query, 'exit', int) != 0):
             failures.add('codegraph-read')
     elif 'd' in tasks:
@@ -237,8 +241,11 @@ def codegraph_note(row):
     if not isinstance(query, dict):
         return ''
     action, state = query.get('action'), query.get('state')
-    if action in BUILD_ACTIONS:
-        why = f'the joiner ran {action}, which builds the index the warm-up owns'
+    actions = query.get('actions') if isinstance(query.get('actions'), list) else []
+    built = [name for name in actions if name in BUILD_ACTIONS] or ([action] if action in BUILD_ACTIONS else [])
+    if built:
+        ran = ', then '.join(str(name) for name in actions) if actions else str(action)
+        why = f'the joiner ran {built[0]}, which builds the index the warm-up owns; it ran {ran}'
     elif state != 'complete':
         why = f'the index was {state!r}, not complete, when the joiner read it'
     else:
