@@ -1,0 +1,15 @@
+o01 exit=0
+r01 exit=0
+a09 exit=70
+a04 exit=0
+l02 exit=0
+a06 exit=0
+a03 exit=0
+a01 exit=70
+a05 exit=3
+a02 exit=3
+a07 exit=3
+a08 exit=0
+l01 exit=0
+a10 exit=3
+ALL_DONE

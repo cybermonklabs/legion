@@ -1,0 +1,296 @@
+head: 60fe69f988878274204e3d84843b26e43d4f707f | batch done: True
+
+t01 [c-senders-skip] exit=1 build_error=False QUALIFIES
+   expect OK : the first direct message behind the direct post's two intents reads
+   expect OK : the second direct message behind the direct post's two intents reads
+   fail: release1_senders_test.go:400: the expiry pass stands at notice 0 with the backends [] that asked for T-2's owner lock queued behind it, which another transaction holds, and the holder waiting 1 times since it took the hold, want it past every notice of later-k
+   fail: release1_senders_test.go:406: the outbox's first intent pass: the intent pass ran 20 passes and read when it is next due after none
+   fail: release1_senders_test.go:411: the direct message behind the Retry of the carried broadcast copy reads {ID:5fcceea3-7b6a-4658-afae-2b366b128824 PostKind:message PostID:8c213d40-adee-4114-9b3a-a005624e44f9 Target:session:s-cast Attempt:1 EventID:0x1831a1eb5a18 E
+   fail: release1_senders_test.go:411: the direct message behind the Retry of the carried direct message reads {ID:73ad3b8b-109f-4b82-94b7-b05bc211687e PostKind:message PostID:5876b2ee-2afa-45fb-8b66-32010c7f3ee2 Target:session:s-retried Attempt:1 EventID:0x1831a1eb5d8
+   fail: release1_senders_test.go:411: the first direct message behind the direct post's two intents reads {ID:bf7d5f3f-d741-460d-b26f-13d1acd55615 PostKind:message PostID:4ef91b11-da23-43b2-a7a6-25bd63dfa87f Target:session:s-direct Attempt:1 EventID:0x1831a20a59d8 Eve
+   fail: release1_senders_test.go:411: the issue comment behind the carried posts reads {ID:a74285e3-f56d-4f18-9809-05b77a564a66 PostKind:comment PostID:5d57f5d5-e914-4952-b660-732f89045fdc Target:session:s-carried Attempt:1 EventID:0x1831a20a5a38 EventOwner:issue:T-1 
+   ... 60 more failure lines
+
+t01x [c-senders-skip] exit=1 build_error=False QUALIFIES
+   expect OK : --- FAIL: TestTheSweepLeavesARelease1PostAlone/a_superseded_attempt_a_message_intent_names_after_the_read
+   expect OK : the attempt of this build behind the direct posts reads
+   expect OK : --- FAIL: TestADeleteSettlesOnlyThisBuildsPendingAttempts/comment
+   expect OK : --- FAIL: TestADeleteSettlesOnlyThisBuildsPendingAttempts/message
+   expect OK : --- FAIL: TestADeleteSettlesOnlyThisBuildsPendingAttempts/carried
+   fail: post_delete_later_release_test.go:41: DELETE /api/v1/comments/7894e60d-19c6-4b26-a220-0c0cfbcfdb2d changed the later release's attempt or the intent that names it:
+   fail: post_delete_later_release_test.go:50: the delete answered the comment's attempts
+   fail: post_delete_later_release_test.go:60: after the delete the comment's attempts read "1 failed ended by the post's delete, 2 failed ended by the post's delete", want "1 pending, 2 failed ended by the post's delete"
+   fail: post_delete_later_release_test.go:63: the delete appended the delivery receipts [{Type:comment.delivery Payload:{"error": "ended by the post's delete", "state": "failed", "ask_id": null, "target": "session:s1", "attempt": 1, "delivery": "steer", "reply_id": nu
+   fail: post_delete_later_release_test.go:73: DELETE /api/v1/messages/fdeb4f3a-271c-4235-b81d-663540201fb7 changed the later release's attempt or the intent that names it:
+   fail: post_delete_later_release_test.go:83: the delete answered the message's attempts
+   ... 9 more failure lines
+
+t02 [c-senders-skip] exit=1 build_error=False QUALIFIES
+   expect OK : the first direct message behind the direct post's two intents reads
+   expect OK : the second direct message behind the direct post's two intents reads
+   fail: release1_senders_test.go:411: the first direct message behind the direct post's two intents reads {ID:2b67d286-b315-4b95-a369-774ae8918a2f PostKind:message PostID:4bd7004f-7aaa-41b0-8179-d82834c6634f Target:session:s-direct Attempt:1 EventID:0x2c08225c4a98 Eve
+   fail: release1_senders_test.go:411: the issue comment behind the shape a rollback leaves reads {ID:533505b7-633c-4e5a-bee2-65262ad827ae PostKind:comment PostID:3c70cb05-f188-4726-8c3d-8fcd57b15d6b Target:session:s-rolled Attempt:1 EventID:0x2c08225c5040 EventOwner:i
+   fail: release1_senders_test.go:411: the second direct message behind the direct post's two intents reads {ID:dd1f5488-bb73-412d-8f90-cd736b62d6d1 PostKind:message PostID:010f755d-8c6a-46e7-9893-8fa24cecf74e Target:session:s-direct Attempt:1 EventID:0x2c08225c50e0 Ev
+   fail: release1_senders_test.go:578: the relay to settle each intent behind the later release's rows, the reply's and this build's Retry of it: not so after 5 rounds of the outbox, each run until its intent pass and its holder came to rest: the Retry of this build of
+   fail: release1_senders_test.go:606: the first direct message behind the direct post's two intents settled {ID:2b67d286-b315-4b95-a369-774ae8918a2f PostKind:message PostID:4bd7004f-7aaa-41b0-8179-d82834c6634f Target:session:s-direct Attempt:1 EventID:0x2c08210118e0 E
+   fail: release1_senders_test.go:606: the issue comment behind the shape a rollback leaves settled {ID:533505b7-633c-4e5a-bee2-65262ad827ae PostKind:comment PostID:3c70cb05-f188-4726-8c3d-8fcd57b15d6b Target:session:s-rolled Attempt:1 EventID:0x2c0821011ad0 EventOwner
+   ... 4 more failure lines
+
+t03 [c-senders-skip] exit=1 build_error=False QUALIFIES
+   expect OK : the first direct message behind the direct post's two intents reads
+   expect OK : the second direct message behind the direct post's two intents reads
+   fail: release1_senders_test.go:406: the outbox's first intent pass: the intent pass ran 20 passes and read when it is next due after none
+   fail: release1_senders_test.go:411: the first direct message behind the direct post's two intents reads {ID:158bf2c7-d7e8-4660-9b89-d03b6681aac5 PostKind:message PostID:a702d4ff-dc14-4b2c-a7f9-dab373c9d2d6 Target:session:s-direct Attempt:1 EventID:0x170a19a37aa8 Eve
+   fail: release1_senders_test.go:411: the issue comment behind the carried posts reads {ID:71e3c0f9-74fe-4592-ad0e-c43e3230c8be PostKind:comment PostID:bad3caf4-f80b-41e4-9406-b0f07174eb00 Target:session:s-carried Attempt:1 EventID:0x170a1bc44040 EventOwner:issue:T-1 
+   fail: release1_senders_test.go:411: the issue comment behind the comment-side pair reads {ID:4a90fe21-42bc-443e-bf32-a5a6dfff0810 PostKind:comment PostID:a9de00e6-3c93-4b11-822c-455966e4fe8a Target:session:s-taken Attempt:1 EventID:0x170a1bc44098 EventOwner:issue:T-
+   fail: release1_senders_test.go:411: the issue comment behind the shape a rollback leaves reads {ID:d4d1f958-1226-47cc-ba2e-b6b5969d26b4 PostKind:comment PostID:9d84ee36-2eaf-4594-abda-08897ac9b303 Target:session:s-rolled Attempt:1 EventID:0x170a1bc44100 EventOwner:i
+   fail: release1_senders_test.go:411: the second direct message behind the direct post's two intents reads {ID:18a29b13-6e3d-4294-846a-130162246ef9 PostKind:message PostID:120feff2-daea-4dcf-9617-ae50d22b4c72 Target:session:s-direct Attempt:1 EventID:0x170a1bc44168 Ev
+   ... 22 more failure lines
+
+t04 [c-senders-skip] exit=1 build_error=False QUALIFIES
+   expect OK : the posts and comment attempts the later release mirrored of this build's Retries changed
+   expect OK : an adoption pass once both claims of the reply's attempt 2 and its opening lapsed took 1 attempts
+   fail: release1_senders_test.go:418: the carried message's attempt no comment intent names has the intents [{ID:7ee4a066-665b-4dff-b20e-1992c7642764 PostKind:message PostID:8a0755fd-fea1-4a81-9ad7-00963b4af01f Target:session:s-moved Attempt:1 EventID:<nil> EventOwner
+   fail: release1_senders_test.go:448: the message to s-adopted, adopted 60 hours after its attempt opened reads {ID:8e603306-0ab8-4029-ab48-dee2502bfe22 PostKind:message PostID:036cab40-faac-4338-99c1-24c77c16d4ef Target:session:s-adopted Attempt:1 EventID:0x806d2f025
+   fail: release1_senders_test.go:485: an adoption pass once both claims of the reply's attempt 2 and its opening lapsed took 1 attempts (error <nil>), want none
+   fail: release1_senders_test.go:578: the relay to settle each intent behind the later release's rows, the reply's and this build's Retry of it: not so after 5 rounds of the outbox, each run until its intent pass and its holder came to rest: the Retry of this build of
+   fail: release1_senders_test.go:594: this build's Retry of a mirrored reply carries the claim 2026-12-25 11:05:19.579315 +0000 UTC after renewal 1, want one later than 2026-12-25 11:05:19.579315 +0000 UTC, the claim aged past the claims' renewal before it
+   fail: release1_senders_test.go:594: this build's Retry of a mirrored reply carries the claim 2026-12-25 11:05:19.593667 +0000 UTC after renewal 2, want one later than 2026-12-25 11:05:19.593667 +0000 UTC, the claim aged past the claims' renewal before it
+   ... 10 more failure lines
+
+t05 [c-senders-skip] exit=1 build_error=False QUALIFIES
+   expect OK : the later release's rows changed
+   fail: release1_senders_test.go:684: the later release's rows changed:
+head: 60fe69f988878274204e3d84843b26e43d4f707f | batch done: True
+
+t06 [c-senders-skip] exit=1 build_error=False QUALIFIES
+   expect OK : the later release's rows changed
+   fail: release1_senders_test.go:418: the carried message's attempt no comment intent names has the intents [{ID:5789f007-f566-4d4c-ae7b-43f9531ab955 PostKind:message PostID:85450ff0-dcb0-4b45-9e18-afa7ce89b8ac Target:session:s-moved Attempt:1 EventID:<nil> EventOwner
+   fail: release1_senders_test.go:448: the message to s-adopted, adopted 60 hours after its attempt opened reads {ID:b96da409-ba9c-4a89-9984-a325ac1d92a0 PostKind:message PostID:846ffb35-a875-46d0-903f-60b84ba93a59 Target:session:s-adopted Attempt:1 EventID:0x251486c8c
+   fail: release1_senders_test.go:684: the later release's rows changed:
+   fail: release1_senders_test.go:234: with only the later release's intents waiting out a back-off the intent pass names a wake in 0s (relaying false) and an adoption in 1s (adopting true), want neither
+
+t07 [c-senders-skip] exit=1 build_error=False QUALIFIES
+   expect OK : the later release's rows changed
+   fail: release1_senders_test.go:418: the carried message's attempt no comment intent names has the intents [{ID:d152fb45-dd59-45b5-aa34-e23b4a7d3b5c PostKind:message PostID:031f5397-7afe-449e-b3b6-0b1120ab3ef6 Target:session:s-moved Attempt:1 EventID:<nil> EventOwner
+   fail: release1_senders_test.go:448: the message to s-adopted, adopted 60 hours after its attempt opened reads {ID:86c23b18-28f6-4278-a7ca-7c7b452f5eb9 PostKind:message PostID:22d3deb0-fcbe-427e-b15a-55224fcf8f03 Target:session:s-adopted Attempt:1 EventID:0x273879e4a
+   fail: release1_senders_test.go:684: the later release's rows changed:
+
+t08a [c-senders-skip] exit=1 build_error=False QUALIFIES
+   expect OK : the older build's attempt has the intents
+   fail: release1_senders_test.go:418: the carried message's attempt no comment intent names has the intents [] after the first pass, want one, adopted and sent by its one relay in that pass
+   fail: release1_senders_test.go:427: the older build's attempt has the intents [] after the first pass, want one, adopted by it past the batches of the later release's attempts older than it
+
+t08b [c-senders-skip] exit=1 build_error=False QUALIFIES
+   expect OK : the older build's attempt has the intents
+   fail: release1_senders_test.go:418: the carried message's attempt no comment intent names has the intents [] after the first pass, want one, adopted and sent by its one relay in that pass
+   fail: release1_senders_test.go:427: the older build's attempt has the intents [] after the first pass, want one, adopted by it past the batches of the later release's attempts older than it
+
+t09 [c-senders-skip] exit=1 build_error=False QUALIFIES
+   expect OK : the attempt of this build behind the direct posts reads
+   fail: release1_senders_test.go:122: the attempt of this build behind the direct posts reads pending with error <nil>, want failed with "not sent: the comment no longer mentions this target": a batch of the later release's attempts held it back
+
+t10 [c-senders-skip] exit=1 build_error=False QUALIFIES
+   expect OK : the intent pass's read of the due intents, at 1000 rows of each reads comments by no index condition
+   fail: release1_senders_test.go:727: the intent pass's read of the due intents, at 1000 rows of each scans comments whole:
+   fail: release1_senders_test.go:727: the intent pass's read of the due intents, at 1000 rows of each reads comments by no index condition ([Seq Scan on comments Seq Scan on comments Seq Scan on comments]):
+   fail: release1_senders_test.go:727: the adoption's read of the attempts an older build left, at 1000 rows of each scans comments whole:
+   fail: release1_senders_test.go:727: the adoption's read of the attempts an older build left, at 1000 rows of each reads comments by no index condition ([Seq Scan on comments]):
+   fail: release1_senders_test.go:727: the batch's read of its events' intents, at 1000 rows of each scans comments whole:
+   fail: release1_senders_test.go:727: the batch's read of its events' intents, at 1000 rows of each reads comments by no index condition ([Seq Scan on comments]):
+   ... 10 more failure lines
+head: 60fe69f988878274204e3d84843b26e43d4f707f | batch done: True
+
+t11 [c-senders-skip] exit=1 build_error=False QUALIFIES
+   expect OK : want it published: a copy of it waits
+   expect OK : reached no copy on notifications.agent.s-edited
+   fail: release1_senders_test.go:547: the carried post's edit 13 is unpublished with the holder at rest, want it published: a copy of it waits
+   fail: release1_senders_test.go:553: the carried post's edit 13 reached no copy on notifications.agent.s-edited
+   fail: release1_senders_test.go:569: the reply's comment.created 14 is published at <nil> with the holder at rest, the outbox holding 0 fallback copies of the reply, want it published with none: the copy s-replied's follow of the thread gives it waits, or is kept as 
+
+t12 [c-senders-skip] exit=1 build_error=False QUALIFIES
+   expect OK : the outbox to relay the reply in the carried thread under its comment intent: not so after
+   expect OK : want it published with none: the copy s-replied's follow of the thread gives it waits
+   fail: release1_senders_test.go:469: the outbox to relay the reply in the carried thread under its comment intent: not so after 5 rounds of the outbox, each run until its intent pass and its holder came to rest: pending, the stand-in taking [] under 46b0eaf9-59ed-4d6
+   fail: release1_senders_test.go:569: the reply's comment.created 14 is published at <nil> with the holder at rest, the outbox holding 0 fallback copies of the reply, want it published with none: the copy s-replied's follow of the thread gives it waits, or is kept as 
+   fail: release1_senders_test.go:578: the relay to settle each intent behind the later release's rows, the reply's and this build's Retry of it: not so after 5 rounds of the outbox, each run until its intent pass and its holder came to rest: the Retry of this build of
+   fail: release1_senders_test.go:606: the reply in the carried thread settled {ID:309f943b-8e2a-4fba-97fa-4420747f3548 PostKind:comment PostID:46b0eaf9-59ed-4d6d-9417-5be586888051 Target:session:s-replied Attempt:1 EventID:0x27890e113ca0 EventOwner:issue:T-1 EventSeq:
+   fail: release1_senders_test.go:613: the stand-in took [] under 46b0eaf9-59ed-4d6d-9417-5be586888051:steer, want one send
+   fail: release1_race_test.go:110: the relay's locked read never queued behind the transaction that took the attempt, the statements queued behind it on backends not in the earlier snapshot of that read's backends being [], want that read to wait for it
+   ... 3 more failure lines
+
+t13 [c-senders-skip] exit=1 build_error=False QUALIFIES
+   expect OK : --- FAIL: TestTheOutboxLeavesARelease1PostAlone/with_only_the_later_release's_intents_in_back-off_the_intent_pass_names_no_time_to_wake
+   expect OK : want one at the back-off of this build's Retries of the mirrored replies
+   fail: release1_senders_test.go:671: the intent pass names a wake in 59m59.120015s (relaying true), want one at the back-off of this build's Retries of the mirrored replies, 2h59m59.418039s out, and none earlier for the later release's intents waiting out a back-off
+   fail: release1_senders_test.go:234: with only the later release's intents waiting out a back-off the intent pass names a wake in 59m59.926476s (relaying true) and an adoption in 0s (adopting false), want neither
+   fail: release1_race_test.go:239: a backend not in the earlier snapshot of the relay's locked read's backends queued behind the take:
+   fail: release1_senders_test.go:247: with an intent of this build waiting out a back-off two hours out the intent pass names a wake in 59m59.883873s (relaying true), want one at that back-off
+
+t14 [c-senders-skip] exit=1 build_error=False QUALIFIES
+   expect OK : after the renewals, want
+   expect OK : the later release's rows changed
+   fail: release1_senders_test.go:639: this build's Retry of 14b84dac-df83-400c-ba4b-19ba1183e824 carries the claim 2026-12-25 11:02:26.887618 +0000 UTC after the renewals, want 2026-12-25 11:01:56.189461 +0000 UTC, aged past the claims' renewal and left as it was
+   fail: release1_senders_test.go:639: this build's Retry of 4aa4aefc-10f9-4e91-b109-786a21099d20 carries the claim 2026-12-25 11:02:26.887618 +0000 UTC after the renewals, want 2026-12-25 11:01:56.216862 +0000 UTC, aged past the claims' renewal and left as it was
+   fail: release1_senders_test.go:684: the later release's rows changed:
+
+t15 [c-senders-skip] exit=1 build_error=False QUALIFIES
+   expect OK : the 30-hour message to s-flaky reads
+   fail: release1_senders_test.go:448: the 30-hour message to s-flaky reads {ID:bdc66e71-076e-4ddd-a60a-1c821e32bb4d PostKind:message PostID:0830adac-a703-49ca-8f9a-cee0cbbd2159 Target:session:s-flaky Attempt:1 EventID:0xe2e1f443000 EventOwner:agent:s-flaky EventSeq:0 
+   fail: release1_senders_test.go:497: the 30-hour message's intent reads {ID:f108d37f-ea2d-42ca-98d4-d9a671ef7577 PostKind:message PostID:3d64b27f-e750-4403-974b-4d2598b07349 Target:session:s-late Attempt:1 EventID:0xe2e1fbc2168 EventOwner:agent:s-late EventSeq:0 Addr
+   fail: release1_senders_test.go:510: intent 2 settled as {ID:f108d37f-ea2d-42ca-98d4-d9a671ef7577 PostKind:message PostID:3d64b27f-e750-4403-974b-4d2598b07349 Target:session:s-late Attempt:1 EventID:0xe2e1f279ac0 EventOwner:agent:s-late EventSeq:0 Addressee:s-late Re
+
+t16 [c-senders-skip] exit=1 build_error=False QUALIFIES
+   expect OK : it went out of its lane's order
+   fail: release1_senders_test.go:493: the listener took [send to "s-late" (role "") under "9b9eda0b-be55-4406-8ea7-66a3e880339e:steer", attempt 1: stored] under the 30-hour message's key while the message before it on s-late's lane waited for its event, want none: it 
+   fail: release1_senders_test.go:497: the 30-hour message's intent reads {ID:dd472bdb-8ba2-46a1-ae26-d750bafa3911 PostKind:message PostID:9b9eda0b-be55-4406-8ea7-66a3e880339e Target:session:s-late Attempt:1 EventID:0x1a9db435ba10 EventOwner:agent:s-late EventSeq:0 Add
+   fail: release1_senders_test.go:510: s-late's subject holds the sends [send 9b9eda0b-be55-4406-8ea7-66a3e880339e:steer send 3ae220e4-2cae-446a-a7ca-8487bd7bc92b:steer], want [send 3ae220e4-2cae-446a-a7ca-8487bd7bc92b:steer send 9b9eda0b-be55-4406-8ea7-66a3e880339e:st
+head: 60fe69f988878274204e3d84843b26e43d4f707f | batch done: True
+
+t17 [c-senders-skip] exit=1 build_error=False QUALIFIES
+   expect OK : s-retried's carried message committed the intents [], want one message intent of attempt 2 on agent:s-retried
+   fail: release1_senders_test.go:273: the Retry of this build in steer of s-retried's carried message committed the intents [], want one message intent of attempt 2 on agent:s-retried, pending under caeccb5a-17e6-4691-ac58-7a30e23bcece:steer
+   fail: release1_race_test.go:92: the Retry of this build in aside of the message whose attempt 2 the later release opened committed the message intents [] of attempt 2, want one, pending
+   fail: release1_race_test.go:101: the relay pass relayed the comment intent [{pass:0 pastBound:false sends:1 settled:true}], the stand-in taking [send to "s-raced" (role "") under "13fd248c-e784-43d1-8878-6341ba34e9c3:aside", attempt 2: stored], want it reached once 
+   fail: release1_race_test.go:101: the comment intent reads {ID:bfb30a15-a511-4c8f-b434-a08b2238b193 PostKind:comment PostID:13fd248c-e784-43d1-8878-6341ba34e9c3 Target:session:s-raced Attempt:2 EventID:<nil> EventOwner:issue:T-1 EventSeq:0 Addressee:s-raced Reason:me
+   fail: release1_race_test.go:101: the relay of the comment intent changed the post's rows:
+
+t18 [c-senders-skip] exit=1 build_error=False QUALIFIES
+   expect OK : the direct message behind the Retry of the carried direct message reads
+   expect OK : the issue comment behind the shape a rollback leaves reads
+   fail: release1_senders_test.go:411: the direct message behind the Retry of the carried broadcast copy reads {ID:007b9764-9a65-4a21-b1d2-d1f6bd18f34a PostKind:message PostID:14ef3208-b4fb-4bad-86e7-d32e872ec4ad Target:session:s-cast Attempt:1 EventID:0x344a86676d70 E
+   fail: release1_senders_test.go:411: the direct message behind the Retry of the carried direct message reads {ID:e1807116-6675-4bc5-8cd6-51fc5991e1e6 PostKind:message PostID:be0d03f6-aa66-4700-8fa6-c2b3566e870d Target:session:s-retried Attempt:1 EventID:0x344a8628ca0
+   fail: release1_senders_test.go:411: the issue comment behind the comment-side pair reads {ID:84bc5bd2-5dcc-4b81-8638-f8377dc4d0d4 PostKind:comment PostID:4e74bc5b-cc7e-47e0-a34b-8af1b221daa0 Target:session:s-taken Attempt:1 EventID:0x344a86677118 EventOwner:issue:T-
+   fail: release1_senders_test.go:411: the issue comment behind the shape a rollback leaves reads {ID:4b5610f2-0dbd-49ae-8c55-519b0533ea9b PostKind:comment PostID:e718ab80-c658-4d50-91e1-bf430c6a1795 Target:session:s-rolled Attempt:1 EventID:0x344a86677198 EventOwner:i
+   fail: release1_senders_test.go:578: the relay to settle each intent behind the later release's rows, the reply's and this build's Retry of it: not so after 5 rounds of the outbox, each run until its intent pass and its holder came to rest: the Retry of this build of
+   fail: release1_senders_test.go:606: the direct message behind the Retry of the carried broadcast copy settled {ID:007b9764-9a65-4a21-b1d2-d1f6bd18f34a PostKind:message PostID:14ef3208-b4fb-4bad-86e7-d32e872ec4ad Target:session:s-cast Attempt:1 EventID:0x344a87090f10
+   ... 11 more failure lines
+
+t19 [c-senders-skip] exit=1 build_error=False QUALIFIES
+   expect OK : the direct message behind the Retry of the carried broadcast copy reads
+   fail: release1_senders_test.go:411: the direct message behind the Retry of the carried broadcast copy reads {ID:e27ccb2e-54f7-4ec7-913c-b744f4419ec9 PostKind:message PostID:528ed670-8c2d-4f26-aeb1-a7f894724667 Target:session:s-cast Attempt:1 EventID:0x2ac4eb5b70d0 E
+   fail: release1_senders_test.go:578: the relay to settle each intent behind the later release's rows, the reply's and this build's Retry of it: not so after 5 rounds of the outbox, each run until its intent pass and its holder came to rest: the Retry of this build of
+   fail: release1_senders_test.go:606: the direct message behind the Retry of the carried broadcast copy settled {ID:e27ccb2e-54f7-4ec7-913c-b744f4419ec9 PostKind:message PostID:528ed670-8c2d-4f26-aeb1-a7f894724667 Target:session:s-cast Attempt:1 EventID:0x2ac4ed775f70
+   fail: release1_senders_test.go:613: the stand-in took [] under 528ed670-8c2d-4f26-aeb1-a7f894724667:steer, want one send
+
+t20 [c-senders-skip] exit=1 build_error=False QUALIFIES
+   expect OK : the issue comment behind the comment-side pair reads
+   fail: release1_senders_test.go:411: the issue comment behind the comment-side pair reads {ID:52811f7f-4a02-42fd-9b4c-a5756b4eb02c PostKind:comment PostID:1fc307c4-cf85-47d2-bb4f-eb53b1e9be30 Target:session:s-taken Attempt:1 EventID:0x3c5e48f305b8 EventOwner:issue:T-
+   fail: release1_senders_test.go:578: the relay to settle each intent behind the later release's rows, the reply's and this build's Retry of it: not so after 5 rounds of the outbox, each run until its intent pass and its holder came to rest: the Retry of this build of
+   fail: release1_senders_test.go:606: the issue comment behind the comment-side pair settled {ID:52811f7f-4a02-42fd-9b4c-a5756b4eb02c PostKind:comment PostID:1fc307c4-cf85-47d2-bb4f-eb53b1e9be30 Target:session:s-taken Attempt:1 EventID:0x3c5e4737ec90 EventOwner:issue:
+   fail: release1_senders_test.go:613: the stand-in took [] under 1fc307c4-cf85-47d2-bb4f-eb53b1e9be30:session:s-taken:steer, want one send
+
+t21 [c-senders-skip] exit=1 build_error=False QUALIFIES
+   expect OK : the carried message's attempt no comment intent names has the intents
+   fail: release1_senders_test.go:418: the carried message's attempt no comment intent names has the intents [] after the first pass, want one, adopted and sent by its one relay in that pass
+   fail: release1_senders_test.go:578: the relay to settle each intent behind the later release's rows, the reply's and this build's Retry of it: not so after 5 rounds of the outbox, each run until its intent pass and its holder came to rest: the Retry of this build of
+   fail: release1_senders_test.go:606: the Retry of this build of the reply as a message settled {ID:9e3bbbcd-42f1-4a25-8d71-ca3e9573ecd2 PostKind:message PostID:ebdfd4a7-2041-4c10-adc4-e65a7fe9b270 Target:session:s-replied Attempt:2 EventID:<nil> EventOwner:issue:T-1 
+   fail: release1_senders_test.go:613: the stand-in took [] under ebdfd4a7-2041-4c10-adc4-e65a7fe9b270:aside, want one send
+   fail: release1_senders_test.go:727: the read of when the intent pass is next due, at 1000 rows of each scans comments whole:
+   fail: release1_senders_test.go:727: the read of when the intent pass is next due, at 1000 rows of each reads comments by no index condition ([Seq Scan on comments]):
+   ... 2 more failure lines
+
+t22 [c-senders-skip] exit=1 build_error=False QUALIFIES
+   expect OK : the message to s-early, past the day it was first tried in reads
+   fail: release1_senders_test.go:458: the message to s-early, past the day it was first tried in reads {ID:651f16c6-1cb1-4e8a-acb4-add062270a88 PostKind:message PostID:0a6dfe33-c609-4408-bf2c-db367abace84 Target:session:s-early Attempt:1 EventID:0x17afd7fe63a0 EventOw
+   fail: release1_senders_test.go:623: the stand-in took send to "s-early" (role "") under "0a6dfe33-c609-4408-bf2c-db367abace84:steer", attempt 1: stored, which is no send of an intent of this build's or of the reply's
+head: 60fe69f988878274204e3d84843b26e43d4f707f | batch done: True
+
+t23 [c-senders-skip] exit=1 build_error=False QUALIFIES
+   expect OK : the message to s-window, past its window, never tried reads
+   expect OK : the adopted message past its window reads
+   fail: release1_senders_test.go:458: the message to s-window, past its window, never tried reads {ID:3f016b78-64ae-4dd2-a7ad-8362fb9ac73a PostKind:message PostID:b5771d86-904f-4a7b-a15c-a3f50cfeda3d Target:session:s-window Attempt:1 EventID:0x25d29062520 EventOwner:a
+   fail: release1_senders_test.go:527: a relay to settle the adopted message past its window: not so after 5 rounds of the outbox, each run until its intent pass and its holder came to rest: relayed [{pass:10 pastBound:false sends:1 settled:false}] since it was past it
+   fail: release1_senders_test.go:536: the adopted message past its window reads {ID:649ce8ac-9e4c-456b-be3f-43a45f177abc PostKind:message PostID:f1fe2c9f-a4c7-4e11-bd6f-62ea8a4ac2cb Target:session:s-adopted Attempt:1 EventID:0x25d2b29ac48 EventOwner:issue:T-1 EventSeq
+   fail: release1_senders_test.go:540: the stand-in took [send to "s-adopted" (role "") under "f1fe2c9f-a4c7-4e11-bd6f-62ea8a4ac2cb:steer", attempt 1: maybe stored send to "s-adopted" (role "") under "f1fe2c9f-a4c7-4e11-bd6f-62ea8a4ac2cb:steer", attempt 1: maybe stored
+   fail: release1_senders_test.go:623: the stand-in took send to "s-window" (role "") under "b5771d86-904f-4a7b-a15c-a3f50cfeda3d:steer", attempt 1: stored, which is no send of an intent of this build's or of the reply's
+   fail: release1_senders_test.go:671: the intent pass names a wake in 59m59.884208s (relaying true), want one at the back-off of this build's Retries of the mirrored replies, 2h59m59.31952s out, and none earlier for the later release's intents waiting out a back-off
+   ... 1 more failure lines
+
+t24 [c-senders-skip] exit=1 build_error=False QUALIFIES
+   expect OK : --- FAIL: TestTheOutboxLeavesARelease1PostAlone/the_receipts_of_the_comment_behind_a_carried_post
+   expect OK : --- FAIL: TestTheOutboxLeavesARelease1PostAlone/the_receipts_of_the_message_behind_a_carried_post
+   expect OK : behind a carried post has the attempts
+   fail: release1_senders_test.go:400: the expiry pass stands at notice 0 with the backends [] that asked for T-2's owner lock queued behind it, which another transaction holds, and the holder waiting 1 times since it took the hold, want it past every notice of later-k
+   fail: release1_senders_test.go:462: the recorded ends of kept deliveries are map[], want the end of each copy whose notice the pass read, map[0d997716a18221575cf3329faf60b212:{envelope:0d997716a18221575cf3329faf60b212 role:later-kept kind:comment post:f9c2c360-59c5-
+   fail: release1_senders_test.go:462: the comment 830dfba9-aa68-4a52-b7e9-51b0bcfd13e8 behind a carried post has the attempts [{attempt:1 delivery:aside session:<null> envelope:95354ede4e6850a1f9f2bb1acd32990e state:queued failure:<null>}], want its queued one settled
+   fail: release1_senders_test.go:750: comment 830dfba9-aa68-4a52-b7e9-51b0bcfd13e8 has 0 receipts [], want 1, one for each attempt settled
+   fail: release1_senders_test.go:462: the message 0f946dc6-0e8d-4be9-89e3-b902588ee9e6 behind a carried post has the attempts [{attempt:1 delivery:aside session: envelope:b97fa989aaa1c699880c75f64a0d4101 state:queued failure:<null>}], want its queued one settled
+   fail: release1_senders_test.go:750: message 0f946dc6-0e8d-4be9-89e3-b902588ee9e6 has 0 receipts [], want 1, one for each attempt settled
+   ... 1 more failure lines
+
+t25 [c-senders-skip] exit=1 build_error=False QUALIFIES
+   expect OK : the recorded ends of kept deliveries are
+   fail: release1_senders_test.go:462: the recorded ends of kept deliveries are map[582e0977308e0ba6719b1a5880302cef:{envelope:582e0977308e0ba6719b1a5880302cef role:later-kept kind:comment post:49f9cd52-bd6f-4088-8307-9ab43d0c6d1c forward:false} eb769e7c937fb558410b9ff
+   fail: release1_senders_test.go:466: the ends of kept deliveries past their retention after the prune are map[], want only the carried posts', map[52f23b5792463df411fcddc2039582c4:{envelope:52f23b5792463df411fcddc2039582c4 role:later-kept kind:comment post:76fe30a9-9
+   fail: release1_race_test.go:239: a backend not in the earlier snapshot of the relay's locked read's backends queued behind the take: select e.id, e.issue_key, e.artifact_id::text, coalesce(e.project_key, i.project_key, ar.project_key, ''), e.seq, e.type, e.actor, e.
+
+t26 [c-senders-skip] exit=1 build_error=False QUALIFIES
+   expect OK : the expiry pass stands at notice
+   fail: release1_senders_test.go:400: the expiry pass stands at notice 0 with the backends [] that asked for T-2's owner lock queued behind it, which another transaction holds, and the holder waiting 1 times since it took the hold, want it past every notice of later-k
+   fail: release1_senders_test.go:462: the recorded ends of kept deliveries are map[], want the end of each copy whose notice the pass read, map[7ee697e18127873b4d727f2caa14c89b:{envelope:7ee697e18127873b4d727f2caa14c89b role:later-kept kind:message post:611ac817-c32d-
+   fail: release1_senders_test.go:462: the comment ebc3566c-4da3-48ac-a0c7-c0fed2901598 behind a carried post has the attempts [{attempt:1 delivery:aside session:<null> envelope:c656fe631cf16872070c6f75f35497e5 state:queued failure:<null>}], want its queued one settled
+   fail: release1_senders_test.go:750: comment ebc3566c-4da3-48ac-a0c7-c0fed2901598 has 0 receipts [], want 1, one for each attempt settled
+   fail: release1_senders_test.go:462: the message 611ac817-c32d-46c3-adbd-605997eecbd0 behind a carried post has the attempts [{attempt:1 delivery:aside session: envelope:7ee697e18127873b4d727f2caa14c89b state:queued failure:<null>}], want its queued one settled
+   fail: release1_senders_test.go:750: message 611ac817-c32d-46c3-adbd-605997eecbd0 has 0 receipts [], want 1, one for each attempt settled
+   ... 1 more failure lines
+
+t26b [c-senders-skip] exit=1 build_error=False QUALIFIES
+   expect OK : the expiry pass stands at notice
+   fail: release1_senders_test.go:400: the expiry pass stands at notice 3 with the backends [286] that asked for T-2's owner lock queued behind it, which another transaction holds, and the holder waiting 0 times since it took the hold, want it past every notice of late
+   fail: release1_senders_test.go:462: the recorded ends of kept deliveries are map[faf78ddba652d93935a85757951792ee:{envelope:faf78ddba652d93935a85757951792ee role:later-kept kind:comment post:330420bc-012d-42f0-8111-856ba585ad29 forward:true}], want the end of each c
+   fail: release1_senders_test.go:462: the comment 7322636b-96b3-496a-8517-fb26bb91cfa8 behind a carried post has the attempts [{attempt:1 delivery:aside session:<null> envelope:069e4d2b19c16280272beaa7aac73705 state:queued failure:<null>}], want its queued one settled
+   fail: release1_senders_test.go:750: comment 7322636b-96b3-496a-8517-fb26bb91cfa8 has 0 receipts [], want 1, one for each attempt settled
+   fail: release1_senders_test.go:462: the message 94376f08-7652-439a-9c8a-b566ddccdef9 behind a carried post has the attempts [{attempt:1 delivery:aside session: envelope:1b7c121a6fb1c328b084347279996029 state:queued failure:<null>}], want its queued one settled
+   fail: release1_senders_test.go:750: message 94376f08-7652-439a-9c8a-b566ddccdef9 has 0 receipts [], want 1, one for each attempt settled
+
+t27 [c-senders-skip] exit=1 build_error=False QUALIFIES
+   expect OK : the ends of kept deliveries past their retention after the prune are
+   fail: release1_senders_test.go:466: the ends of kept deliveries past their retention after the prune are map[], want only the carried posts', map[08c43a3cccdff5ad6a88894ce8909d8c:{envelope:08c43a3cccdff5ad6a88894ce8909d8c role:later-kept kind:comment post:4d9dde87-3
+
+t28 [c-senders-skip] exit=1 build_error=False QUALIFIES
+   expect OK : --- FAIL: TestTheOutboxLeavesARelease1PostAlone/the_receipts_of_the_message_behind_a_carried_post
+   expect OK : behind a carried post has the attempts
+   fail: release1_senders_test.go:462: the message 2b569e11-6768-408d-88f4-0246d147a258 behind a carried post has the attempts [{attempt:1 delivery:aside session: envelope:cd781ecfa4f0e222c9e90c11236357f9 state:queued failure:<null>}], want its queued one settled
+   fail: release1_senders_test.go:750: message 2b569e11-6768-408d-88f4-0246d147a258 has 0 receipts [], want 1, one for each attempt settled
+head: 60fe69f988878274204e3d84843b26e43d4f707f | batch done: True
+
+t29 [c-senders-skip] exit=1 build_error=False QUALIFIES
+   expect OK : the recorded ends of kept deliveries are
+   fail: release1_senders_test.go:462: the recorded ends of kept deliveries are map[4b8a5362efe76c90bc30976407af7a56:{envelope:4b8a5362efe76c90bc30976407af7a56 role:later-kept kind:comment post:4c568b8a-983d-4e5a-9db9-1a0bf075b8c7 forward:false} 7d106aa67bed83b2ea6e9fa
+   fail: release1_senders_test.go:466: the ends of kept deliveries past their retention after the prune are map[7d106aa67bed83b2ea6e9fa93994510f:{envelope:7d106aa67bed83b2ea6e9fa93994510f role:later-kept kind:comment post:fc023a56-8a06-4163-b9fe-34b6adb15e6e forward:fa
+
+t30 [c-senders-skip] exit=1 build_error=False QUALIFIES
+   expect OK : --- FAIL: TestTheOutboxLeavesARelease1PostAlone/a_comment_intent_whose_attempt_a_message_intent_comes_to_name_after_the_due_read_is_neither_
+   expect OK : the relay pass relayed the comment intent
+   fail: release1_race_test.go:114: the comment intent reads {ID:ffe18afa-b264-44e9-aff4-b91e844cb0dd PostKind:comment PostID:07cce5a7-0e30-45c7-bfc0-405d123a77a1 Target:session:s-raced Attempt:2 EventID:<nil> EventOwner:issue:T-1 EventSeq:0 Addressee:s-raced Reason:me
+   fail: release1_race_test.go:114: the relay of the comment intent changed the post's rows:
+   fail: release1_race_test.go:101: the relay pass relayed the comment intent [{pass:0 pastBound:false sends:1 settled:true}], the stand-in taking [send to "s-raced" (role "") under "257674fc-d080-41ba-a60b-4fa1aa553059:aside", attempt 2: stored], want it reached once 
+   fail: release1_race_test.go:101: the comment intent reads {ID:66ece718-9b4b-4c62-a2af-9b30a89d0525 PostKind:comment PostID:257674fc-d080-41ba-a60b-4fa1aa553059 Target:session:s-raced Attempt:2 EventID:<nil> EventOwner:issue:T-1 EventSeq:0 Addressee:s-raced Reason:me
+   fail: release1_race_test.go:101: the relay of the comment intent changed the post's rows:
+
+t31 [c-senders-skip] exit=1 build_error=False QUALIFIES
+   expect OK : --- FAIL: TestTheOutboxLeavesARelease1PostAlone/a_comment_intent_whose_attempt_a_message_intent_comes_to_name_after_the_due_read_is_neither_
+   expect OK : after the relay reached it, want it as the due read handed it
+   fail: release1_race_test.go:114: the comment intent reads {ID:caeaf98e-763a-489e-a48c-3936a1fc51a5 PostKind:comment PostID:a3cd4521-ced6-4371-9b65-ea0c07b00819 Target:session:s-raced Attempt:2 EventID:<nil> EventOwner:issue:T-1 EventSeq:0 Addressee:s-raced Reason:me
+   fail: release1_race_test.go:114: the relay of the comment intent changed the post's rows:
+
+t32 [c-senders-skip] exit=1 build_error=False QUALIFIES
+   expect OK : --- FAIL: TestADeleteSettlesOnlyThisBuildsPendingAttempts/comment
+   expect OK : --- FAIL: TestADeleteSettlesOnlyThisBuildsPendingAttempts/message
+   expect OK : --- FAIL: TestADeleteSettlesOnlyThisBuildsPendingAttempts/carried
+   expect OK : changed the later release's attempt or the intent that names it
+   fail: post_delete_later_release_test.go:41: DELETE /api/v1/comments/181009d4-02fb-462e-8d54-295af596e580 changed the later release's attempt or the intent that names it:
+   fail: post_delete_later_release_test.go:50: the delete answered the comment's attempts
+   fail: post_delete_later_release_test.go:60: after the delete the comment's attempts read "1 failed ended by the post's delete, 2 failed ended by the post's delete", want "1 pending, 2 failed ended by the post's delete"
+   fail: post_delete_later_release_test.go:63: the delete appended the delivery receipts [{Type:comment.delivery Payload:{"error": "ended by the post's delete", "state": "failed", "ask_id": null, "target": "session:s1", "attempt": 1, "delivery": "steer", "reply_id": nu
+   fail: post_delete_later_release_test.go:73: DELETE /api/v1/messages/ceb1d67a-41ee-43d7-a369-c6883692ed33 changed the later release's attempt or the intent that names it:
+   fail: post_delete_later_release_test.go:83: the delete answered the message's attempts
+   ... 6 more failure lines
+
+tkeyx [c-senders-skip] exit=1 build_error=False QUALIFIES
+   expect OK : want one send
+   fail: release1_senders_test.go:475: before this build's Retry of the reply its comment intent reads {ID:479126a7-5032-418e-ad89-51f36b2386eb PostKind:comment PostID:f5510932-4385-40aa-af50-57313537159d Target:session:s-replied Attempt:1 EventID:0x3c8f39478248 EventO
+   fail: release1_senders_test.go:613: the stand-in took [] under f5510932-4385-40aa-af50-57313537159d:steer, want one send
+   fail: release1_senders_test.go:623: the stand-in took send to "s-replied" (role "") under "f5510932-4385-40aa-af50-57313537159d:session:s-replied:steer", attempt 1: stored, which is no send of an intent of this build's or of the reply's
+   fail: release1_race_test.go:79: with no message intent naming its attempt the comment intent reads {ID:42f2de07-d0ca-4671-abc0-cd5622fe8b50 PostKind:comment PostID:e4840ff0-2b98-4ec7-a44c-6ba151188b99 Target:session:s-raced Attempt:2 EventID:<nil> EventOwner:issue:T

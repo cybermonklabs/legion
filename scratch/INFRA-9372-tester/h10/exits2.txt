@@ -1,0 +1,7 @@
+b03 exit=0
+b02 exit=0
+m36 exit=3
+m20 exit=3
+m38 exit=3
+b01 exit=70
+b04 exit=3
