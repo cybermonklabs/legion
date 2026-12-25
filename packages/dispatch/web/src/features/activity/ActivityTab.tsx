@@ -125,7 +125,7 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
   if (log.isPending) {
     return <p className={textMutedOnCanvas}>Loading activity…</p>;
   }
-  if (log.isError && log.data === undefined) {
+  if (log.isError) {
     return <p className={dangerText}>Could not load the activity.</p>;
   }
 
