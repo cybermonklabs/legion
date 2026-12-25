@@ -7,11 +7,11 @@ It must fail the envoy_fanout_liveness case of TestEachFanoutBucketStoresItsLarg
 
 --- a/packages/envoy/topology/fixed_infra-8633.go
 +++ b/packages/envoy/topology/fixed_infra-8633.go
-@@ -93,7 +93,7 @@
+@@ -98,7 +98,7 @@
  			Bucket:       FanoutLivenessBucket,
  			History:      1,
  			TTL:          fanoutLivenessAge,
--			MaxValueSize: int32(listenerwire.FanoutLivenessMaxBytes + fanoutLivenessHeaderBytes()),
+-			MaxValueSize: int32(listenerwire.FanoutLivenessMaxBytes + fanoutLivenessHeaderBytes() + RequestInfoHeaderMaxBytes),
 +			MaxValueSize: listenerwire.FanoutLivenessMaxBytes, // Control fanout-liveness-limit-without-header: the largest value alone.
  			Storage:      nats.FileStorage,
  			Replicas:     3,

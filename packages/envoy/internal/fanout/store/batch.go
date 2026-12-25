@@ -29,7 +29,8 @@ type batchEntry struct {
 	key      string
 	value    []byte
 	purgeTTL time.Duration
-	header   map[string][]string
+	ttl      time.Duration
+	witness  *checkpointWitness
 	last     *uint64
 }
 
@@ -66,29 +67,8 @@ func commitBatchSequence(ctx context.Context, js jetstream.JetStream, ownerSubje
 	batch := id.New()
 	conn := js.Conn()
 	for i, entry := range entries {
-		header := nats.Header{}
-		for key, values := range entry.header {
-			header[key] = values
-		}
-		header.Set(batchIDHeader, batch)
-		header.Set(batchSequenceHeader, strconv.Itoa(i+1))
-		header.Set(jetstream.ExpectedStreamHeader, stateStream)
-		header.Set(jetstream.ExpectedLastSubjSeqHeader, strconv.FormatUint(ownerRevision, 10))
-		header.Set(jetstream.ExpectedLastSubjSeqSubjHeader, ownerSubject)
-		if entry.last != nil {
-			header.Set(jetstream.ExpectedLastSubjSeqHeader, strconv.FormatUint(*entry.last, 10))
-			header.Del(jetstream.ExpectedLastSubjSeqSubjHeader)
-		}
 		commit := i == len(entries)-1
-		if entry.purgeTTL != 0 {
-			header.Set(kvOperationHeader, kvOperationPurge)
-			header.Set(jetstream.MsgRollup, jetstream.MsgRollupSubject)
-			header.Set(jetstream.MsgTTLHeader, entry.purgeTTL.String())
-		}
-		if commit {
-			header.Set(batchCommitHeader, "1")
-		}
-		msg := &nats.Msg{Subject: stateSubject(entry.key), Header: header, Data: entry.value}
+		msg := &nats.Msg{Subject: stateSubject(entry.key), Header: stateBatchHeader(batch, i+1, ownerSubject, ownerRevision, entry, commit), Data: entry.value}
 		if !commit && i > 0 {
 			if err := conn.PublishMsg(msg); err != nil {
 				return 0, fmt.Errorf("send message %d of state batch %s: %w", i+1, batch, bus.Reconnecting(err))
@@ -117,6 +97,35 @@ func commitBatchSequence(ctx context.Context, js jetstream.JetStream, ownerSubje
 	return 0, errors.New("empty state batch")
 }
 
+func stateBatchHeader(batch string, sequence int, ownerSubject string, ownerRevision uint64, entry batchEntry, commit bool) nats.Header {
+	header := nats.Header{}
+	header.Set(batchIDHeader, batch)
+	header.Set(batchSequenceHeader, strconv.Itoa(sequence))
+	header.Set(jetstream.ExpectedStreamHeader, stateStream)
+	header.Set(jetstream.ExpectedLastSubjSeqHeader, strconv.FormatUint(ownerRevision, 10))
+	header.Set(jetstream.ExpectedLastSubjSeqSubjHeader, ownerSubject)
+	if entry.last != nil {
+		header.Set(jetstream.ExpectedLastSubjSeqHeader, strconv.FormatUint(*entry.last, 10))
+		header.Del(jetstream.ExpectedLastSubjSeqSubjHeader)
+	}
+	if entry.purgeTTL != 0 {
+		header.Set(kvOperationHeader, kvOperationPurge)
+		header.Set(jetstream.MsgRollup, jetstream.MsgRollupSubject)
+		header.Set(jetstream.MsgTTLHeader, entry.purgeTTL.String())
+	}
+	if entry.ttl != 0 {
+		header.Set(jetstream.MsgTTLHeader, entry.ttl.String())
+	}
+	if entry.witness != nil {
+		header.Set(witnessedSeqHeader, strconv.FormatUint(entry.witness.stored, 10))
+		header.Set(witnessedIdentityHeader, entry.witness.identity)
+	}
+	if commit {
+		header.Set(batchCommitHeader, "1")
+	}
+	return header
+}
+
 // createOwnerKey writes owner, a new owner key's value, to key's subject in envoy_fanout's stream,
 // conditional on that subject's last sequence being ownerLast, 0 where it holds no message or a
 // delete or purge marker's sequence, in one NATS atomic batch after checkpoint, the partition's
@@ -138,15 +147,8 @@ func createOwnerKey(ctx context.Context, js jetstream.JetStream, key string, own
 		last  uint64
 	}{{checkpointKey, checkpoint, checkpointLast}, {key, owner, ownerLast}}
 	for i, entry := range entries {
-		header := nats.Header{}
-		header.Set(batchIDHeader, batch)
-		header.Set(batchSequenceHeader, strconv.Itoa(i+1))
-		header.Set(jetstream.ExpectedStreamHeader, stateStream)
-		header.Set(jetstream.ExpectedLastSubjSeqHeader, strconv.FormatUint(entry.last, 10))
 		commit := i == len(entries)-1
-		if commit {
-			header.Set(batchCommitHeader, "1")
-		}
+		header := stateBatchHeader(batch, i+1, "", 0, batchEntry{last: &entry.last}, commit)
 		reply, err := conn.RequestMsgWithContext(ctx, &nats.Msg{Subject: stateSubject(entry.key), Header: header, Data: entry.value})
 		if err != nil {
 			return 0, fmt.Errorf("send message %d of the batch %s that creates %s: %w", i+1, batch, key, bus.Reconnecting(err))

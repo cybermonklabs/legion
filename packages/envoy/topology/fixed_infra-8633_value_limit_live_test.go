@@ -29,23 +29,24 @@ import (
 // three-server cluster, stores its largest value written as fan-out's storage user writes it, from
 // the JetStream-disabled fan-out account across that account's service import, under the header
 // block of the write that stores it, and its value limit is that value plus the block at its
-// longest, a uint64's 20 digits in each sequence it expects: nats-server holds a message's header
-// block and its data together to the stream's max_msg_size (server/stream.go, v2.15.4), and the
-// import adds a Nats-Request-Info line to the block that a three-copy stream counts before it
-// removes it (server/jetstream_cluster.go, processClusteredInboundMsg), as an atomic batch's message
-// does on any stream (server/stream.go, processJetStreamAtomicBatchMsg). The file store marks a
-// stored sequence's bits 62 and 63 as a tombstone and an erased message, so a message at 2^62 or
-// past is acknowledged and then read as none; so each bucket's stream is first purged, as the store
-// account's operator, to just below 2^62, and every revision a write expects takes 19 digits, the
-// widest the file store reads back. envoy_fanout stores the largest authority state,
-// FanoutAuthorityStateMaxBytes, as the last message of a state batch of as many messages as
-// FanoutStateBatchHeader's longest sequence, each message carrying FanoutStateBatchHeader's lines,
-// no value longer than it states: the batch id from internal/id, the message's sequence and the
-// revision of the owner key whose subject the header names, and on the last the commit.
-// envoy_fanout_liveness stores the largest liveness record, a holder of FanoutHolderMaxBytes and a
-// term of JSONSequenceMax, through the compare-and-set an owner's renewal makes,
-// jetstream.KeyValue.Update. Each store is read back at its sequence as the operator: the stored
-// data is the value and the stored header block the one sent, without the import's line.
+// longest, a uint64's 20 digits in each sequence it expects, plus RequestInfoHeaderMaxBytes:
+// nats-server holds a message's header block and its data together to the stream's max_msg_size
+// (server/stream.go, v2.15.4), and the import adds a Nats-Request-Info line to the block that a
+// three-copy stream counts before it removes it (server/jetstream_cluster.go,
+// processClusteredInboundMsg), as an atomic batch's message does on any stream (server/stream.go,
+// processJetStreamAtomicBatchMsg). The file store marks a stored sequence's bits 62 and 63 as a
+// tombstone and an erased message, so a message at 2^62 or past is acknowledged and then read as
+// none; so each bucket's stream is first purged, as the store account's operator, to just below
+// 2^62, and every revision a write expects takes 19 digits, the widest the file store reads back.
+// envoy_fanout stores the largest authority state, FanoutAuthorityStateMaxBytes, as the last
+// message of a state batch of as many messages as FanoutStateBatchHeader's longest sequence, each
+// message carrying FanoutStateBatchHeader's lines, no value longer than it states: the batch id
+// from internal/id, the message's sequence and the revision of the owner key whose subject the
+// header names, and on the last the commit. envoy_fanout_liveness stores the largest liveness
+// record, a holder of FanoutHolderMaxBytes and a term of JSONSequenceMax, through the
+// compare-and-set an owner's renewal makes, jetstream.KeyValue.Update. Each store is read back at
+// its sequence as the operator: the stored data is the value and the stored header block the one
+// sent, without the import's line.
 func TestEachFanoutBucketStoresItsLargestValueUnderItsWritesHeaderAtItsLimit(t *testing.T) {
 	t.Parallel()
 	rig := fanouttest.StartRig(t, fanouttest.RigConfig{})
@@ -200,9 +201,9 @@ func requireStoredAtTheLimit(t *testing.T, conn *natsgo.Conn, store topology.Sto
 		t.Fatalf("%s holds a %d-byte header block and %d data bytes at %d, want the %d-byte block sent and the %d-byte value written there",
 			store.Name(), len(header), len(data), seq, sent, len(value))
 	}
-	if len(value)+widest != int(store.Bucket.MaxValueSize) {
-		t.Errorf("%s's value limit is %d, want its largest value, %d bytes, plus the write's header block at a uint64's widest revision, %d bytes",
-			store.Name(), store.Bucket.MaxValueSize, len(value), widest)
+	if len(value)+widest+topology.RequestInfoHeaderMaxBytes != int(store.Bucket.MaxValueSize) {
+		t.Errorf("%s's value limit is %d, want its largest value, %d bytes, plus the write's header block at a uint64's widest revision, %d bytes, plus RequestInfoHeaderMaxBytes, %d bytes",
+			store.Name(), store.Bucket.MaxValueSize, len(value), widest, topology.RequestInfoHeaderMaxBytes)
 	}
 }
 

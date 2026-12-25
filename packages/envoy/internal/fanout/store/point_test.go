@@ -1,6 +1,7 @@
 package store
 
 import (
+	"encoding/hex"
 	"math"
 	"strings"
 	"testing"
@@ -31,11 +32,7 @@ func TestTheLargestRecoveryPointFitsItsStatedBytes(t *testing.T) {
 		t.Errorf("the largest recovery point encodes to %d bytes, %s; its row states %d", len(value), value, row.MaxBytes)
 	}
 	key := PointKey(uint32(listenerwire.FanoutMaxPartitions-1), "mailboxes", "notifications", math.MaxUint64, math.MaxInt64/60)
-	lines := append(topology.FanoutStateBatchHeader(topology.FanoutStateBucket, true), "Nats-TTL: "+hourlyPointTTL.String())
-	header := len("NATS/1.0\r\n") + len("\r\n")
-	for _, line := range lines {
-		header += len(line) + len("\r\n")
-	}
+	header := headerBlockBytes(stateBatchHeader(hex.EncodeToString(make([]byte, 16)), maxBatchMessages, stateSubject(OwnerKey(listenerwire.RouterSlot)), math.MaxUint64, batchEntry{ttl: hourlyPointTTL}, true))
 	record := topology.StoredRecordBytes(len(stateSubject(key)), header, len(value))
 	kept := int(pointTTL.Minutes()) + int((hourlyPointTTL - pointTTL).Hours())
 	t.Logf("the largest recovery point: key %d bytes (%s), value %d bytes, stored record %d bytes with a %d-byte header block", len(key), key, len(value), record, header)

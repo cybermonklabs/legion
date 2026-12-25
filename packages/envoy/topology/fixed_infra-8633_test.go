@@ -57,16 +57,18 @@ func TestFanoutFixedSettingsStayOutsideTheProvisionedTable(t *testing.T) {
 // envoy_fanout is a three-copy bucket on file storage keeping one version of each key with no age
 // limit, taking atomic batch publishes and per-message TTLs, whose value limit is the largest
 // encoded maximum of the records it stores, the owner, the checkpoint, the nonce and the authority
-// state, plus the header block FanoutStateBatchHeader states with the commit, which a batch of
-// authority states can end on, as native.EncodeHeaderBlock encodes its lines, under the router
-// slot's owner key, the longest slot token while listenerwire.FanoutMaxPartitions keeps every
-// partition number shorter than it; the context state is held and stores nothing. It is made as
-// nats.go makes such a bucket, with per-message TTLs allowed.
+// state, plus the header block FanoutStateBatchHeader states with the commit, the longest of any
+// state batch message, a witnessed checkpoint's, as native.EncodeHeaderBlock encodes its lines,
+// under the router slot's owner key, the longest slot token while listenerwire.FanoutMaxPartitions
+// keeps every partition number shorter than it, plus RequestInfoHeaderMaxBytes, the
+// Nats-Request-Info line the write gains across the fan-out account's import; the context state is
+// held and stores nothing.
+// It is made as nats.go makes such a bucket, with per-message TTLs allowed.
 func TestFanoutStateFixedSettingsContract(t *testing.T) {
 	t.Parallel()
 	routerOwnerKey := "$KV." + topology.FanoutStateBucket + ".owner." + listenerwire.PartitionToken(listenerwire.RouterSlot)
 	largest := max(listenerwire.FanoutOwnerMaxBytes, listenerwire.FanoutCheckpointMaxBytes, listenerwire.FanoutNonceMaxBytes, listenerwire.FanoutAuthorityStateMaxBytes) +
-		headerBlockLen(t, stateBatchHeader(t, true, map[string]string{jetstream.ExpectedLastSubjSeqSubjHeader: routerOwnerKey}))
+		headerBlockLen(t, stateBatchHeader(t, true, map[string]string{jetstream.ExpectedLastSubjSeqSubjHeader: routerOwnerKey})) + topology.RequestInfoHeaderMaxBytes
 	store := topology.FanoutStateFixedSettings()
 	bucket := nats.KeyValueConfig{Bucket: "envoy_fanout", History: 1, MaxValueSize: int32(largest), Storage: nats.FileStorage, Replicas: 3}
 	if store.Bucket == nil || !reflect.DeepEqual(*store.Bucket, bucket) || len(store.Consumers) != 0 || !store.AllowAtomic || !store.AllowMsgTTL {
@@ -141,10 +143,12 @@ func TestFanoutBucketValuesFitTheServersMaxPayload(t *testing.T) {
 
 // The liveness bucket is a three-copy bucket on file storage keeping one version of each key for
 // seven seconds after its last write, whose value limit is the liveness record's encoded maximum
-// plus the header block of the compare-and-set that writes it at a revision of 20 digits.
+// plus the header block of the compare-and-set that writes it at a revision of 20 digits, plus
+// RequestInfoHeaderMaxBytes, the Nats-Request-Info line the write gains across the fan-out
+// account's import.
 func TestFanoutLivenessFixedSettingsContract(t *testing.T) {
 	t.Parallel()
-	largest := listenerwire.FanoutLivenessMaxBytes + headerBlockLen(t, compareAndSetHeader(math.MaxUint64))
+	largest := listenerwire.FanoutLivenessMaxBytes + headerBlockLen(t, compareAndSetHeader(math.MaxUint64)) + topology.RequestInfoHeaderMaxBytes
 	store := topology.FanoutLivenessFixedSettings()
 	bucket := nats.KeyValueConfig{
 		Bucket:       "envoy_fanout_liveness",

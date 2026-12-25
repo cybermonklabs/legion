@@ -7,8 +7,6 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/nats-io/nats.go/jetstream"
-
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -88,9 +86,9 @@ func (o *Owner) pointLocked(head *pointHead, now time.Time) (batchEntry, bool) {
 		ttl = hourlyPointTTL
 	}
 	return batchEntry{
-		key:    PointKey(o.cfg.Partition, head.mailboxes, head.source, head.covered, minute),
-		value:  encodePoint(head.value),
-		header: map[string][]string{jetstream.MsgTTLHeader: {ttl.String()}},
+		key:   PointKey(o.cfg.Partition, head.mailboxes, head.source, head.covered, minute),
+		value: encodePoint(head.value),
+		ttl:   ttl,
 	}, true
 }
 

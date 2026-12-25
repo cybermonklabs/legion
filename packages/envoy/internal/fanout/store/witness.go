@@ -131,6 +131,11 @@ type storedCheckpoint struct {
 	identity string
 }
 
+type checkpointWitness struct {
+	stored   uint64
+	identity string
+}
+
 // readCheckpoint is partition's checkpoint, read at envoy_fanout's leader (readKey).
 func readCheckpoint(ctx context.Context, h handles, log *slog.Logger, partition uint32) (storedCheckpoint, error) {
 	msg, found, err := readKey(ctx, h, log, topology.FanoutStateBucket, listenerwire.CheckpointKey(partition))
@@ -187,15 +192,12 @@ func witnessCheckpoint(ctx context.Context, h handles, log *slog.Logger, partiti
 		return storedCheckpoint{}, 0, errors.New("store: state stream has no identity")
 	}
 	read.identity = status.ID
-	header := map[string][]string{
-		witnessedSeqHeader:      {strconv.FormatUint(read.stored, 10)},
-		witnessedIdentityHeader: {status.ID},
-	}
+	witness := &checkpointWitness{stored: read.stored, identity: status.ID}
 	// The first entry checks checkpoint currency; the second checks ownership.
 	// Both write identical bytes, and neither can commit without the other.
 	seq, err := commitBatchSequence(ctx, h.js, stateSubject(OwnerKey(partition)), ownerRevision, []batchEntry{
-		{key: listenerwire.CheckpointKey(partition), value: read.data, header: header, last: &read.seq},
-		{key: listenerwire.CheckpointKey(partition), value: read.data, header: header},
+		{key: listenerwire.CheckpointKey(partition), value: read.data, witness: witness, last: &read.seq},
+		{key: listenerwire.CheckpointKey(partition), value: read.data, witness: witness},
 	})
 	switch {
 	case wrongStateRevision(err), errors.Is(err, context.DeadlineExceeded), errors.Is(err, nats.ErrTimeout):
