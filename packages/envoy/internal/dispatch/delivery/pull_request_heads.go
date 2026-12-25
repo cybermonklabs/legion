@@ -26,9 +26,13 @@ import (
 )
 
 // PullRequestHead is one pull request's current head, as pull_request_heads stores it, and the
-// one shape every writer of that row fills in (UpsertPullRequestHead).
+// one shape every writer of that row fills in (UpsertPullRequestHead). RepositoryID is GitHub's id
+// of the pull request's own repository as the write learned it, the `pull_request` envelope's
+// repository_id or a REST read's base.repo.id, and 0 where the write names none, which keeps the
+// row's.
 type PullRequestHead struct {
 	Repo                     string
+	RepositoryID             int64
 	Number                   int
 	HeadSHA                  string
 	HeadRef                  string
@@ -314,6 +318,21 @@ func markHeadNotStored(err error) error {
 // head stays the open head, and a push one second later keeps its former head. A head the
 // delivery reconcile or a read-through learns, which carry no `before`, records no former head.
 //
+// The row's repository_id is the write's RepositoryID where it names one and the write may replace
+// the row's issue (AttributionComplete), else the row's, under the guard every other column is
+// written under: an incomplete write leaves it, so the next complete write of a changed repository
+// still finds the change. An attribution move this write appends names the repository id of the
+// write that caused it: the write's RepositoryID, else the row's where the write names none, and
+// none where neither does (IssuePullRequestAttributionEventPayload). A spelling the write drops
+// gives its move the surviving row's id, else the dropped row's. The row is one per owner/name and
+// number, as before: a complete write whose RepositoryID differs from the row's, both known, writes
+// the same row under the same guards, and where the guard applies it, it appends a move even where
+// the issue is the row's, from no issue, naming the write's id, since it credits another
+// repository's pull request; a write whose attribution the recheck after the row lock refused
+// appends none, and the owed read decides. A write the guard refuses, such as an open pull request
+// of a repository re-created under the name of one whose pull request of that number merged,
+// appends nothing (INFRA-9951 keys the head state by repository id).
+//
 // Every error this function answers is ErrHeadNotStored: nothing of the row, the seed and the
 // events was written, and the caller may write all three again.
 func UpsertPullRequestHead(ctx context.Context, pool *store.Pool, broker *events.Broker, head PullRequestHead) error {
@@ -377,10 +396,11 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 		moved = dropped
 	}
 	head.Repo = repo
-	left, stored, err := headIssueBefore(ctx, tx, head.Repo, head.Number)
+	left, storedRepositoryID, stored, err := headIssueBefore(ctx, tx, head.Repo, head.Number)
 	if err != nil {
 		return headWritten{}, err
 	}
+	otherRepository := stored && head.RepositoryID != 0 && storedRepositoryID != 0 && storedRepositoryID != head.RepositoryID
 	if !stored {
 		before, err := attributionBefore(ctx, tx, head.Repo, head.Number)
 		if err != nil {
@@ -396,7 +416,7 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 				head.EventAt, head.CheckedAt, AttributionRuleVersion, left, before.source); err != nil {
 				return headWritten{}, markHeadNotStored(err)
 			}
-			if left, _, err = headIssueBefore(ctx, tx, head.Repo, head.Number); err != nil {
+			if left, _, _, err = headIssueBefore(ctx, tx, head.Repo, head.Number); err != nil {
 				return headWritten{}, err
 			}
 		}
@@ -414,25 +434,30 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 			head.AttributionReason = again.reason
 		}
 	}
-	applied, err := upsertHeadRow(ctx, tx, head)
+	applied, rowRepositoryID, err := upsertHeadRow(ctx, tx, head)
 	if err != nil {
 		return headWritten{}, err
 	}
 	written := headWritten{repo: head.Repo}
 	if applied {
+		head.RepositoryID = rowRepositoryID
 		if head.windowClaimRead {
 			if _, err := tx.Exec(ctx, storeWindowClaim, head.Repo, head.Number, head.windowClaimKey,
 				head.windowClaimInRepo, head.HeadSHA, head.EventAt, mergewindow.MergeWindowChannel); err != nil {
 				return headWritten{}, markHeadNotStored(err)
 			}
 		}
-		recordMove := records && !sameText(left, head.IssueKey)
+		recordMove := records && head.AttributionComplete && (otherRepository || !sameText(left, head.IssueKey))
 		if recordMove {
 			if _, err := claimEffect(ctx, tx, effectAttribution); err != nil {
 				return headWritten{}, markHeadNotStored(err)
 			}
 		}
-		if written.moved, err = writeHeadAttributionAndLinkRead(ctx, tx, broker, head, left, recordMove); err != nil {
+		from := left
+		if otherRepository {
+			from = nil
+		}
+		if written.moved, err = writeHeadAttributionAndLinkRead(ctx, tx, broker, head, from, recordMove); err != nil {
 			return headWritten{}, markHeadNotStored(err)
 		}
 	}
@@ -564,20 +589,25 @@ var AttributionEventActor = model.Actor{Kind: "system", ID: "delivery-attributio
 // payload: the pull request (its repository, number and URL), the issue it left and the issue it
 // reached — either is null, never both — the attribution source that decided the new issue
 // (attributionSource, "none" where the pull request is now credited to nobody), and the actual
-// deciding input as non-empty reason text.
+// deciding input as non-empty reason text. RepositoryID is GitHub's id of the pull request's
+// repository as the write that caused the move named it, else as its head row holds it
+// (pull_request_heads.repository_id); it is left out where neither names one: a row no head write
+// naming an id has reached since migration 20261224210000, and a move of a pull request Dispatch
+// holds no head row of.
 type IssuePullRequestAttributionEventPayload struct {
-	Repo   string  `json:"repo"`
-	Number int     `json:"number"`
-	URL    string  `json:"url"`
-	From   *string `json:"from"`
-	To     *string `json:"to"`
-	Source string  `json:"source"`
-	Reason string  `json:"reason"`
+	Repo         string  `json:"repo"`
+	RepositoryID int64   `json:"repository_id,omitempty"`
+	Number       int     `json:"number"`
+	URL          string  `json:"url"`
+	From         *string `json:"from"`
+	To           *string `json:"to"`
+	Source       string  `json:"source"`
+	Reason       string  `json:"reason"`
 }
 
-func attributionMoveEvents(repo string, number int, url string, from, to *string, source, reason string) []model.Event {
+func attributionMoveEvents(repo string, repositoryID int64, number int, url string, from, to *string, source, reason string) []model.Event {
 	payload := IssuePullRequestAttributionEventPayload{
-		Repo: repo, Number: number, URL: url, From: from, To: to, Source: source, Reason: reason,
+		Repo: repo, RepositoryID: repositoryID, Number: number, URL: url, From: from, To: to, Source: source, Reason: reason,
 	}
 	moves := make([]model.Event, 0, 2)
 	for _, issue := range []*string{from, to} {
@@ -593,7 +623,7 @@ func writeHeadAttributionAndLinkRead(
 ) ([]model.Event, error) {
 	var changes []model.Event
 	if recordMove {
-		changes = attributionMoveEvents(head.Repo, head.Number, head.URL, left, head.IssueKey, head.AttributionSource, head.AttributionReason)
+		changes = attributionMoveEvents(head.Repo, head.RepositoryID, head.Number, head.URL, left, head.IssueKey, head.AttributionSource, head.AttributionReason)
 		if err := broker.LockOwners(ctx, tx, changes...); err != nil {
 			return nil, fmt.Errorf("record the attribution of %s#%d: %w", head.Repo, head.Number, err)
 		}
@@ -627,18 +657,17 @@ var followHeadIssue = `
 	where pr.repo = followed.repo and pr.number = followed.number and followed.head_repo = $1
 		and pr.issue_key is distinct from $3::text`
 
-func headIssueBefore(ctx context.Context, tx pgx.Tx, repoFull string, number int) (*string, bool, error) {
-	var issue *string
-	err := tx.QueryRow(ctx, `
-		select issue_key from pull_request_heads where repo = $1 and number = $2 for no key update
-	`, repoFull, number).Scan(&issue)
+func headIssueBefore(ctx context.Context, tx pgx.Tx, repoFull string, number int) (issue *string, repositoryID int64, stored bool, err error) {
+	err = tx.QueryRow(ctx, `
+		select issue_key, coalesce(repository_id, 0) from pull_request_heads where repo = $1 and number = $2 for no key update
+	`, repoFull, number).Scan(&issue, &repositoryID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, false, nil
+		return nil, 0, false, nil
 	}
 	if err != nil {
-		return nil, false, fmt.Errorf("%w: read the issue of %s#%d: %w", ErrHeadNotStored, repoFull, number, err)
+		return nil, 0, false, fmt.Errorf("%w: read the issue of %s#%d: %w", ErrHeadNotStored, repoFull, number, err)
 	}
-	return issue, true, nil
+	return issue, repositoryID, true, nil
 }
 
 type creditBefore struct {
@@ -795,9 +824,10 @@ var upsertHeadQuery = `
 	with written as (insert into pull_request_heads as stored (
 		repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source,
 		title, url, event_at, checked_at, attribution_rule, merge_commit_sha, merged_at, head_before_sha,
-		attribution_complete, read_via, facts_at
+		attribution_complete, read_via, facts_at, repository_id
 	)
-	values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $14, $15, $16, nullif($18::text, ''), $13, nullif($19::text, ''), $12)
+	values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $14, $15, $16, nullif($18::text, ''), $13, nullif($19::text, ''), $12,
+		nullif($20::bigint, 0))
 	on conflict (repo, number) do update set
 		(` + headLaidColumns + `) = (` + strings.Join(upsertHeadRules, ", ") + `),
 		facts_at = ` + upsertHeadFacts + `,
@@ -809,28 +839,30 @@ var upsertHeadQuery = `
 			then excluded.attribution_source else stored.attribution_source end,
 		title = excluded.title,
 		url = excluded.url,
+		repository_id = case when $13::boolean then coalesce(excluded.repository_id, stored.repository_id)
+			else stored.repository_id end,
 		head_before_sha = case when ` + upsertHeadReplaced + ` then stored.head_before_sha
 			when excluded.head_before_sha is not null or excluded.head_sha <> stored.head_sha then excluded.head_before_sha
 			else stored.head_before_sha end
 	where ` + upsertHeadGuard + `
-	returning 1)
-	select exists (select from written)`
+	returning repository_id)
+	select exists (select from written), coalesce((select repository_id from written), 0)`
 
-func upsertHeadRow(ctx context.Context, db store.Queryer, head PullRequestHead) (bool, error) {
+func upsertHeadRow(ctx context.Context, db store.Queryer, head PullRequestHead) (applied bool, repositoryID int64, err error) {
 	mergeCommit, mergedAt := "", (*time.Time)(nil)
 	if head.State == "merged" {
 		mergeCommit, mergedAt = head.MergeCommitSHA, head.MergedAt
 	}
-	var applied bool
-	err := db.QueryRow(ctx, upsertHeadQuery,
+	err = db.QueryRow(ctx, upsertHeadQuery,
 		head.Repo, head.Number, head.HeadSHA, head.HeadRef, head.BaseRef, head.State,
 		head.IssueKey, head.AttributionSource, head.Title, head.URL, head.EventAt, head.CheckedAt,
 		head.AttributionComplete, AttributionRuleVersion, mergeCommit, mergedAt, head.FromEvent, head.Before, head.ReadVia,
-	).Scan(&applied)
+		head.RepositoryID,
+	).Scan(&applied, &repositoryID)
 	if err != nil {
-		return false, fmt.Errorf("%w: store the head of %s#%d: %w", ErrHeadNotStored, head.Repo, head.Number, err)
+		return false, 0, fmt.Errorf("%w: store the head of %s#%d: %w", ErrHeadNotStored, head.Repo, head.Number, err)
 	}
-	return applied, nil
+	return applied, repositoryID, nil
 }
 
 func rekeyAndDropHead(ctx context.Context, tx pgx.Tx, broker *events.Broker, dropped, survivingRepo string, number int, writes *string) ([]model.Event, error) {
@@ -855,7 +887,7 @@ func rekeyAndDropHead(ctx context.Context, tx pgx.Tx, broker *events.Broker, dro
 
 func dropMoveEvents(ctx context.Context, tx pgx.Tx, broker *events.Broker, dropped, survivingRepo string, number int, writes *string) ([]model.Event, error) {
 	rows, err := tx.Query(ctx, `
-		select repo, issue_key, attribution_source, url from pull_request_heads
+		select repo, issue_key, attribution_source, url, coalesce(repository_id, 0) from pull_request_heads
 		where number = $1 and repo in ($2, $3)
 		order by repo collate "C"
 		for no key update`, number, dropped, survivingRepo)
@@ -863,14 +895,15 @@ func dropMoveEvents(ctx context.Context, tx pgx.Tx, broker *events.Broker, dropp
 		return nil, err
 	}
 	type row struct {
-		issue       *string
-		source, url string
+		issue        *string
+		source, url  string
+		repositoryID int64
 	}
 	found := map[string]row{}
 	for rows.Next() {
 		var repo string
 		var r row
-		if err := rows.Scan(&repo, &r.issue, &r.source, &r.url); err != nil {
+		if err := rows.Scan(&repo, &r.issue, &r.source, &r.url, &r.repositoryID); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -885,7 +918,11 @@ func dropMoveEvents(ctx context.Context, tx pgx.Tx, broker *events.Broker, dropp
 	if !leftFound || !keptFound || sameText(left.issue, kept.issue) {
 		return nil, nil
 	}
-	moved := attributionMoveEvents(survivingRepo, number, kept.url, left.issue, kept.issue, kept.source,
+	repositoryID := kept.repositoryID
+	if repositoryID == 0 {
+		repositoryID = left.repositoryID
+	}
+	moved := attributionMoveEvents(survivingRepo, repositoryID, number, kept.url, left.issue, kept.issue, kept.source,
 		"the head row stored as "+dropped+" was dropped for the one stored as "+survivingRepo)
 	owners := moved
 	if writes != nil {
@@ -2058,7 +2095,7 @@ func (a *Attributor) attributeHead(ctx context.Context, waits pageClock, logger 
 
 func headRow(repoFull, readVia string, payload pullRequestPayload, attributed headAttributionResult, checkedAt *time.Time) PullRequestHead {
 	return PullRequestHead{
-		Repo: repoFull, Number: payload.Number, HeadSHA: payload.Head.SHA, HeadRef: payload.Head.Ref,
+		Repo: repoFull, RepositoryID: payload.Base.Repo.ID, Number: payload.Number, HeadSHA: payload.Head.SHA, HeadRef: payload.Head.Ref,
 		BaseRef: payload.Base.Ref, State: PullRequestHeadState(payload.State, payload.Merged || payload.MergedAt != nil),
 		IssueKey: attributed.issueKey, AttributionSource: attributed.source, AttributionReason: attributed.reason,
 		AttributionComplete: attributed.complete, Title: payload.Title, URL: payload.HTMLURL,
@@ -2662,7 +2699,8 @@ func (w pullRequestWriter) recordPullRequestHead(ctx context.Context, payload ma
 		claim = dispatchClaimKey(facts.Body)
 	}
 	return attributed.messages, UpsertPullRequestHead(ctx, w.pool, w.events, PullRequestHead{
-		Repo: repoFull, Number: number, HeadSHA: payload["head_sha"], HeadRef: payload["head_ref"],
+		Repo: repoFull, RepositoryID: envelopeRepositoryID(payload["repository_id"]), Number: number,
+		HeadSHA: payload["head_sha"], HeadRef: payload["head_ref"],
 		BaseRef: payload["base_ref"], State: state,
 		IssueKey: attributed.issueKey, AttributionSource: attributed.source, AttributionReason: attributed.reason,
 		AttributionComplete: attributed.complete, Title: payload["title"], URL: payload["url"],
@@ -2671,6 +2709,14 @@ func (w pullRequestWriter) recordPullRequestHead(ctx context.Context, payload ma
 		FromEvent: true, Before: before, Reopened: reopened, attributionCheck: check,
 		windowClaimKey: claim, windowClaimRead: claimRead, windowClaimInRepo: headInOwnRepository(repoFull, headRepo),
 	})
+}
+
+func envelopeRepositoryID(value string) int64 {
+	id, err := strconv.ParseInt(value, 10, 64)
+	if err != nil || id <= 0 {
+		return 0
+	}
+	return id
 }
 
 func envelopeTime(value string) *time.Time {

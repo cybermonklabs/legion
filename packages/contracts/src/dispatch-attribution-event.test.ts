@@ -49,3 +49,20 @@ test("attribution move schemas require a written reason and retain optional read
     ).toEqual({ ...written, ...endpoints });
   }
 });
+
+test("attribution move schemas read the repository's id where Dispatch wrote one", () => {
+  const written = { ...retained, reason, repository_id: 1296269 };
+  expect(WrittenIssuePullRequestAttributionEventPayloadSchema.parse(written)).toEqual(written);
+  expect(IssuePullRequestAttributionEventPayloadSchema.parse(written)).toEqual(written);
+  expect(
+    WrittenIssuePullRequestAttributionEventPayloadSchema.parse({ ...retained, reason })
+  ).not.toHaveProperty("repository_id");
+  for (const invalid of [0, -1, 1.5, "1296269", null]) {
+    expect(
+      WrittenIssuePullRequestAttributionEventPayloadSchema.safeParse({
+        ...written,
+        repository_id: invalid,
+      }).success
+    ).toBe(false);
+  }
+});

@@ -4034,10 +4034,11 @@ var RecordEventTypes = []string{StepRecordedEventType, PlanRecordedEventType}
 
 // RecordEventFields is the fields this build adds to events that existed before it, each
 // `<event type>:<field>`, which a server.started announcement carries as emits_fields and stores
-// in its row: `handoff.recorded`'s `waits_for` (HandoffRecordedEventPayload). A build that adds
-// none says so with an empty list rather than none, so a reader tells it from a build of an
-// earlier release.
-var RecordEventFields = []string{"handoff.recorded:waits_for"}
+// in its row: `handoff.recorded`'s `waits_for` (HandoffRecordedEventPayload) and
+// `issue.pull_request_attribution_changed`'s `repository_id` (the attribution payload in package
+// delivery). A build that adds none says so with an empty list rather than none, so a reader tells
+// it from a build of an earlier release.
+var RecordEventFields = []string{"handoff.recorded:waits_for", "issue.pull_request_attribution_changed:repository_id"}
 
 // StepRecordedEventPayload is `step.recorded`: one write of one run of one step of an issue's
 // workflow. It carries the record as the read of the issue's steps answers it (StepRecord), but for

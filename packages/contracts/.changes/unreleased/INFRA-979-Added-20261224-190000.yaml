@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  `issue.pull_request_attribution_changed`'s payload can carry `repository_id`, GitHub's numeric
+  id of the pull request's repository, a positive integer. Dispatch writes it where the pull
+  request's head row holds one and leaves it out otherwise, as on every event written before it;
+  `IssuePullRequestAttributionEventPayloadSchema` reads it.
+time: 2026-12-24T19:00:00Z
+custom:
+    Issue: INFRA-979

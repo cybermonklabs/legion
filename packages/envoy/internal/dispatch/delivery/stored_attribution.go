@@ -108,6 +108,7 @@ type followedHead struct {
 	repo, state, ref string
 	issue            *string
 	complete         bool
+	repositoryID     int64
 }
 
 type ownerRow struct {
@@ -202,7 +203,7 @@ func lockStoredPullRequests(ctx context.Context, tx pgx.Tx, judged []storedJudge
 	heads := map[pullRequestKey]followedHead{}
 	if len(headRepos) > 0 {
 		rows, err := tx.Query(ctx, `
-			select h.repo, h.number, h.issue_key, h.state, h.attribution_complete from pull_request_heads h
+			select h.repo, h.number, h.issue_key, h.state, h.attribution_complete, coalesce(h.repository_id, 0) from pull_request_heads h
 			join unnest($1::text[], $2::int[]) as locked(repo, number) on h.repo = locked.repo and h.number = locked.number
 			order by h.repo collate "C", h.number
 			for no key update of h`, headRepos, headNumbers)
@@ -212,7 +213,7 @@ func lockStoredPullRequests(ctx context.Context, tx pgx.Tx, judged []storedJudge
 		for rows.Next() {
 			var k pullRequestKey
 			var head followedHead
-			if err := rows.Scan(&k.repo, &k.number, &head.issue, &head.state, &head.complete); err != nil {
+			if err := rows.Scan(&k.repo, &k.number, &head.issue, &head.state, &head.complete, &head.repositoryID); err != nil {
 				rows.Close()
 				return fmt.Errorf("lock the head rows stored pull requests follow: %w", err)
 			}
@@ -272,7 +273,7 @@ func lockStoredPullRequests(ctx context.Context, tx pgx.Tx, judged []storedJudge
 				j.locked = false
 				continue
 			}
-			j.head.issue, j.head.state, j.head.complete = head.issue, head.state, head.complete
+			j.head.issue, j.head.state, j.head.complete, j.head.repositoryID = head.issue, head.state, head.complete, head.repositoryID
 		}
 	}
 	return nil
@@ -386,10 +387,11 @@ func (j storedJudgement) wants() (storedWrite, *string) {
 
 func (j storedJudgement) moveEvents() []model.Event {
 	var repo string
+	var repositoryID int64
 	var from *string
 	switch j.write {
 	case writeMoveHead:
-		repo, from = j.head.repo, j.head.issue
+		repo, repositoryID, from = j.head.repo, j.head.repositoryID, j.head.issue
 	case writeMoveUnheaded:
 		repo, from = j.repo, j.issue
 	default:
@@ -403,7 +405,7 @@ func (j storedJudgement) moveEvents() []model.Event {
 	reason := attributionReasonOf(j.repo, j.headRepository(), j.picked, j.passed, func(candidate attributionCandidate) string {
 		return candidate.decidingInput(j.url, ref, j.cited, nil)
 	})
-	return attributionMoveEvents(repo, j.number, j.url, from, to, string(source), reason)
+	return attributionMoveEvents(repo, repositoryID, j.number, j.url, from, to, string(source), reason)
 }
 
 type storedRowWrites struct {

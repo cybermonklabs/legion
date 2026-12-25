@@ -2413,7 +2413,17 @@ These numbers need an input that no event or view gives today, so no view gives 
 - **The time of a return to an earlier stage**, which R32 names as a wait. `stage_visits` marks each return (`return_row`, `returned_to_stage`), but no view gives a figure for how long a return lasts. It needs a rule for when a return ends.
 - **Steps, worker launches and prompts, and design gates of a Legion-run issue** come from `step.recorded`, the worker lane and the state lane's `designGate` change. The views read them as those producers write them (cybermonklabs/legion#9599, #9314 and #10057); until a producer publishes, its part of the timeline is empty, and an issue's phases stand for its steps.
 - **What asked for a check attempt, and an attempt that did not run** (INFRA-979 plan row 73, gap 7 of INFRA-9398's telemetry gaps). `stage_visits.checks` gives each recorded result's receipt, check, revision and verdict, and the visit it was recorded in (a Legion step's `step_id` and `attempt`, else the visit's `vid`), but no event names the request a check ran for: `result.recorded` carries no request or attempt id. And a result's verdict is `pass` or `fail`, with none for a check that could not run, so such an attempt leaves no record or reads as a fail; `check.state_changed`'s `no_result` says a head has no result, not that an attempt did not run. Each needs a field on `dispatch result` and its event (Dispatch's `CheckResultEventPayload`). The daemon's attestations (step, attempt, the head read, the verdict and the hand-off that reported it) append no event, so they are not in the store.
-- **Which of two repositories of one name a pull request is.** `events.pull_request_deliveries` keys a pull request by `repository` (`owner/name`) and `number`, and Dispatch's credit events name a pull request's repository by its name alone, so the deliveries of two repositories that held one name in turn (a rename, or a delete, then a new repository under the old name) fold into one pull request of that number. `events.github_deliveries` holds each delivery's `repository_id`; it needs the credit events to name the repository's id, and the table keyed by it.
+- **Which of two repositories of one name a pull request was, before the repositories' ids.** From migration `20261224210000_pull_request_repository_ids`, `events.pull_request_deliveries` keeps a pull request by `repository`, `number` and `repository_id`, Dispatch's credit events name the repository's id where its head row holds one, and `events.pull_request_credits`, `events.issue_pull_requests` and `events.issue_events` read two repositories that held one name in turn (a rename, or a delete, then a new repository under the old name) as two pull requests where both sides name their ids. A row stored before has `repository_id` 0: a delivery an older listener published, a credit event Dispatch wrote before the field, and a move of a pull request Dispatch holds no head row of, which names no id. Such a row reads by owner/name, for every repository of its name, so the deliveries and credits of two repositories that held one name before the field still fold into one pull request. No row is filled again; INFRA-9398's dated mapping of a name to its repository's id resolves them.
+- **A pull request of a re-created repository, under the number of a merged one.** A credit event names the repository id of the head write that caused the move, else the id the head row holds where that write names none, and none where neither does. Dispatch keeps one head row per owner/name and number, so a repository deleted and re-created under the same name, whose new pull request reaches the number of a merged old one, isn't attributed until Dispatch's head state is keyed by repository id (follow-up INFRA-9951). To count the pull requests that one owner/name and number hold under two or more repository ids, with each collision's ids, read (as `legion_dispatch_reader` or the schema login; `events.pull_request_deliveries` holds a row per pull request and repository id, so the read is small):
+
+```sql
+SELECT repository, number, arraySort(groupUniqArray(repository_id)) AS repository_ids
+FROM events.pull_request_deliveries
+WHERE repository_id != 0
+GROUP BY repository, number
+HAVING length(repository_ids) >= 2
+ORDER BY repository, number
+```
 
 ### events.dispatch_events_history
 
@@ -2613,16 +2623,18 @@ Each credit of a pull request to an issue, one row for each `issue.pull_request_
 | `written_at` | `DateTime64(3, 'UTC')` | When the store wrote the row. |
 | `source_rank` | `UInt8` | As `events.issue_facts`: 1 live, 0 history. |
 | `is_deleted` | `UInt8` | As `events.issue_facts`, from `events.pull_request_credit_events_superseded_mv`. |
+| `repository_id` | `UInt64` | GitHub's id of the pull request's repository, the payload's `repository_id`; 0 where it names none: an event Dispatch wrote before the field (migration `20261224210000_pull_request_repository_ids`), and one of a pull request whose head row holds no id. |
 
 ### events.pull_request_credits
 
-The issue each pull request is credited to: the issue its project's newest credit event names, each event read once, its live row before its history row and a deleted row before both (`source_rank`, `is_deleted`), and an event whose row is deleted counting for nothing. A pull request the newest event leaves with no issue of the project has no row. `issue_pull_requests` and `issue_events` read it. `legion_reader` does not read it.
+The issue each pull request is credited to: the issue its project's newest credit event names, each event read once, its live row before its history row and a deleted row before both (`source_rank`, `is_deleted`), and an event whose row is deleted counting for nothing. A pull request the newest event leaves with no issue of the project has no row. It gives a row for each repository id the pull request's credit events of the project name, or one row of `repository_id` 0 where none names one, and the issue of each row is the one the newest of its credit events names among those of its id and those of id 0, so an event from before the id counts for every repository of its name (migration `20261224210000_pull_request_repository_ids`). `issue_pull_requests` and `issue_events` read it. `legion_reader` does not read it.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
 | `project` | `LowCardinality(String)` | The project. |
 | `repo` | `LowCardinality(String)` | The pull request's repository, in lower case. |
 | `number` | `UInt64` | Its number. |
+| `repository_id` | `UInt64` | GitHub's id of its repository, as its credit events name it; 0 where none of them names one. |
 | `issue_key` | `String` | The issue it is credited to. |
 
 ### events.project_default_assignees
@@ -2658,16 +2670,18 @@ GitHub's deliveries that name a pull request, as the views read them, computed a
 | `at` | `DateTime64(3, 'UTC')` | A review's `submitted_at`, a merge's `merged_at`, else `received_at`: GitHub does not move a pull request's `updated_at` when it enters or leaves the merge queue. |
 | `state` | `String` | The payload's state. |
 | `head_sha` | `String` | The normalized head SHA on a pull-request or PR-owned delivery; empty otherwise. |
+| `repository_id` | `UInt64` | GitHub's id of the repository, from the payload, as `events.github_deliveries` reads it; 0 where it names none. |
 
 ### events.pull_request_deliveries
 
-GitHub's deliveries of each pull request, one row per pull request once merged, filled by `events.pull_request_deliveries_mv` from each insert into `events.pull_request_facts`. Its rows grow with pull requests, not deliveries, so a join of an issue's pull requests to it reads a few bytes a pull request. Read it with `groupUniqArrayMerge(deliveries)` grouped by `repository` and `number`. `legion_reader` does not read it.
+GitHub's deliveries of each pull request, one row per pull request and repository id once merged, filled by `events.pull_request_deliveries_mv` from each insert into `events.pull_request_facts`. Its rows grow with pull requests, not deliveries, so a join of an issue's pull requests to it reads a few bytes a pull request. Read it with `groupUniqArrayMerge(deliveries)` grouped by `repository`, `number` and `repository_id`. A row of `repository_id` 0 holds the deliveries that name no id, a part written before migration `20261224210000_pull_request_repository_ids` among them; `events.issue_pull_requests` and `events.issue_events` take a credit's deliveries where the two ids agree or either is 0. `legion_reader` does not read it.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
 | `repository` | `LowCardinality(String)` | The pull request's repository. |
 | `number` | `UInt64` | Its number. |
 | `deliveries` | `AggregateFunction(groupUniqArray, Tuple(fact_key String, kind String, action String, received_at DateTime64(3, 'UTC'), event String, detail String, at DateTime64(3, 'UTC'), state String))` | The set of its deliveries, each with `events.pull_request_facts`' facts; a copy of a delivery adds nothing. |
+| `repository_id` | `UInt64` | GitHub's id of the repository its deliveries name, the last column of the sorting key; 0 for the deliveries that name none. |
 
 ### events.timeline_changes
 
