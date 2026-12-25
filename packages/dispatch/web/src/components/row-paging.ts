@@ -5,12 +5,15 @@ export type PagingQuery = "idle" | "fetching" | "paused";
 export type PagingOutcome = "landed" | "failed" | "skipped";
 
 export interface PagingState {
+  readonly of: string | undefined;
   readonly cursor: string | undefined;
+  readonly sent: number;
   readonly drawn: boolean;
   readonly query: PagingQuery;
   readonly attempt: number;
   readonly asked: readonly string[];
   readonly inFlight: string | undefined;
+  readonly inFlightId: number | undefined;
   readonly inFlightByPress: boolean;
   readonly refused: boolean;
   readonly pressed: string | undefined;
@@ -20,20 +23,29 @@ export interface PagingState {
 export type PagingEvent =
   | {
       readonly type: "observed";
+      readonly of: string | undefined;
+      readonly replaced: boolean;
       readonly drawn: boolean;
       readonly query: PagingQuery;
       readonly cursor: string | undefined;
     }
   | { readonly type: "show-more" }
   | { readonly type: "retry" }
-  | { readonly type: "settled"; readonly cursor: string; readonly outcome: PagingOutcome };
+  | {
+      readonly type: "settled";
+      readonly of: string | undefined;
+      readonly id: number;
+      readonly cursor: string;
+      readonly outcome: PagingOutcome;
+    };
 
 export interface PagingStep {
   readonly state: PagingState;
   readonly request: string | undefined;
+  readonly id: number | undefined;
 }
 
-export function pagingStart(cursor: string | undefined): PagingState {
+export function pagingStart(cursor: string | undefined, of?: string, sent = 0): PagingState {
   return {
     asked: [],
     attempt: 0,
@@ -41,9 +53,12 @@ export function pagingStart(cursor: string | undefined): PagingState {
     drawn: false,
     inFlight: undefined,
     inFlightByPress: false,
+    inFlightId: undefined,
+    of,
     pressed: undefined,
     query: "idle",
     refused: false,
+    sent,
     waiting: false,
   };
 }
@@ -51,6 +66,13 @@ export function pagingStart(cursor: string | undefined): PagingState {
 function absorb(state: PagingState, event: PagingEvent): PagingState {
   switch (event.type) {
     case "observed": {
+      if (event.of !== state.of || event.replaced) {
+        return {
+          ...pagingStart(event.cursor, event.of, state.sent),
+          drawn: event.drawn,
+          query: event.query,
+        };
+      }
       const moved = event.cursor !== state.cursor;
       if (!moved && !state.waiting && event.drawn === state.drawn && event.query === state.query) {
         return state;
@@ -79,8 +101,9 @@ function absorb(state: PagingState, event: PagingEvent): PagingState {
         refused: false,
       };
     case "settled": {
+      if (event.of !== state.of || event.id !== state.inFlightId) return state;
       if (state.inFlight === undefined || state.inFlight !== event.cursor) return state;
-      const done = { ...state, inFlight: undefined, inFlightByPress: false };
+      const done = { ...state, inFlight: undefined, inFlightByPress: false, inFlightId: undefined };
       switch (event.outcome) {
         case "landed":
           return { ...done, pressed: undefined, refused: false };
@@ -113,15 +136,21 @@ export function pagingWants(state: PagingState): boolean {
 
 export function pagingStep(state: PagingState, event: PagingEvent): PagingStep {
   const next = absorb(state, event);
-  if (!pagingWants(next) || next.cursor === undefined) return { request: undefined, state: next };
+  if (!pagingWants(next) || next.cursor === undefined) {
+    return { id: undefined, request: undefined, state: next };
+  }
+  const id = next.sent + 1;
   return {
+    id,
     request: next.cursor,
     state: {
       ...next,
       asked: [...next.asked, next.cursor],
       inFlight: next.cursor,
       inFlightByPress: next.pressed === next.cursor,
+      inFlightId: id,
       pressed: undefined,
+      sent: id,
     },
   };
 }
@@ -158,15 +187,25 @@ export function nextCursorOf<Page, Param>(
 
 export interface LiveContinuation {
   readonly key: string;
-  readonly read: () => { readonly cursor: string | undefined; readonly query: PagingQuery };
+  readonly read: () => {
+    readonly cursor: string | undefined;
+    readonly loaded: number;
+    readonly of: string;
+    readonly query: PagingQuery;
+  };
   readonly subscribe: (listener: () => void) => () => void;
 }
 
+export const ONE_POPULATION = Symbol("one population");
+
+export type OnePopulation = typeof ONE_POPULATION;
+
 export interface QueryContinuation {
   readonly cursor: string | undefined;
+  readonly population: string;
   readonly query: PagingQuery;
   readonly live: LiveContinuation;
-  readonly load: (cursor: string) => Promise<PagingOutcome>;
+  readonly load: (cursor: string, of: string | undefined) => Promise<PagingOutcome>;
 }
 
 export function queryContinuation<Page, Param>(
@@ -185,30 +224,36 @@ export function queryContinuation<Page, Param>(
     readonly data: InfinitePages<Page, unknown> | undefined;
     readonly fetchStatus: PagingQuery;
     readonly fetchNextPage: () => Promise<{ readonly isFetchNextPageError: boolean }>;
-  }
+  },
+  population: OnePopulation | ((page: Page | undefined) => string)
 ): QueryContinuation {
   const cache = queryClient.getQueryCache();
-  const read = () => ({
-    cursor: nextCursorOf(
-      queryClient.getQueryData<InfinitePages<Page, unknown>>(options.queryKey),
-      options.getNextPageParam,
-      cursorOf
-    ),
-    query: queryClient.getQueryState(options.queryKey)?.fetchStatus ?? "idle",
-  });
+  const key = JSON.stringify(options.queryKey);
+  const identity = (first: Page | undefined) =>
+    population === ONE_POPULATION ? key : `${key}|${population(first)}`;
+  const read = () => {
+    const held = queryClient.getQueryData<InfinitePages<Page, unknown>>(options.queryKey);
+    return {
+      cursor: nextCursorOf(held, options.getNextPageParam, cursorOf),
+      loaded: held?.pages.length ?? 0,
+      of: identity(held?.pages[0] as Page | undefined),
+      query: queryClient.getQueryState(options.queryKey)?.fetchStatus ?? "idle",
+    };
+  };
   return {
     cursor: nextCursorOf(rendered.data, options.getNextPageParam, cursorOf),
+    population: identity(rendered.data?.pages[0] as Page | undefined),
     live: {
-      key: JSON.stringify(options.queryKey),
+      key,
       read,
       subscribe: (listener) =>
         cache.subscribe((event) => {
           if (event.query === cache.find({ exact: true, queryKey: options.queryKey })) listener();
         }),
     },
-    load: async (cursor) => {
+    load: async (cursor, of) => {
       const live = read();
-      if (live.query !== "idle" || live.cursor !== cursor) return "skipped";
+      if (live.query !== "idle" || live.cursor !== cursor || live.of !== of) return "skipped";
       const result = await rendered.fetchNextPage();
       return result.isFetchNextPageError ? "failed" : "landed";
     },
