@@ -256,19 +256,28 @@ type gateUnread struct {
 }
 
 func (g *ciGate) noRecordChecks(atHead []displaymodel.CheckBlock, failing []string) []string {
+	if g == nil {
+		return nil
+	}
 	var checks []string
 	for _, check := range atHead {
 		stands := check.PassStands
 		if !slices.Contains(failing, check.BlockID) || stands.Answer != model.PassStandsUnknown || stands.Reason == model.PassStandsReasonPassAndFail {
 			continue
 		}
-		noRecord := len(stands.Subjects) == 0 && g.unreadWithNoRecord(check.CI)
-		if len(stands.Subjects) > 0 {
-			noRecord = !slices.ContainsFunc(stands.Subjects, func(subject model.PassStandsSubject) bool {
-				return subject.Answer != model.PassStandsYes && !g.unreadWithNoRecord(subject.CI)
-			})
+		answers := []*model.CheckCI{check.CI}
+		for _, subject := range stands.Subjects {
+			answers = append(answers, subject.CI)
 		}
-		if noRecord {
+		for key, ci := range g.headCI[check.BlockID] {
+			if key.commit == g.at {
+				answers = append(answers, ci)
+			}
+		}
+		recorded := slices.ContainsFunc(answers, func(ci *model.CheckCI) bool {
+			return ci != nil && ci.State != model.CIStatePass && !g.unreadWithNoRecord(ci)
+		})
+		if !recorded && slices.ContainsFunc(answers, g.unreadWithNoRecord) {
 			checks = append(checks, check.BlockID)
 		}
 	}

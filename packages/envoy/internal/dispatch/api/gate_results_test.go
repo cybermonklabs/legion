@@ -1044,3 +1044,35 @@ func TestTheGateFailsClosedForAnUnknownPullRequestHead(t *testing.T) {
 		}
 	})
 }
+
+// A failing check reads as not read only where each answer at the head is a pass or an unread one
+// of a repository whose record holds no row of the head: a failure another repository's record
+// holds at the same commit keeps it not passed.
+func TestTheGateListsANoRecordCheckOnlyWithoutARecordedFailure(t *testing.T) {
+	t.Parallel()
+	head := strings.Repeat("a", 40)
+	unread := &model.CheckCI{State: model.CIStateUnread, Case: ciCaseRecordUndecided, Repo: "acme/fork", Commit: head}
+	check := displaymodel.CheckBlock{BlockID: "c1", When: docs.CheckWhenBeforeMerge, CI: unread,
+		PassStands: displaymodel.CheckPassStands{Answer: model.PassStandsUnknown}}
+	for _, tc := range []struct {
+		name  string
+		other *model.CheckCI
+		want  []string
+	}{
+		{"no_record_alone", nil, []string{"c1"}},
+		{"beside_a_pass", &model.CheckCI{State: model.CIStatePass, Repo: "acme/widgets", Commit: head}, []string{"c1"}},
+		{"beside_a_recorded_failure", &model.CheckCI{State: model.CIStateFail, Repo: "acme/widgets", Commit: head}, nil},
+		{"beside_a_recorded_absence", &model.CheckCI{State: model.CIStateNoResult, Repo: "acme/widgets", Commit: head}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gate := &ciGate{at: head, noRecord: map[ciHeadKey]bool{ciHeadKeyOf("acme/fork", head): true},
+				headCI: map[string]map[ciHeadKey]*model.CheckCI{"c1": {ciHeadKeyOf("acme/fork", head): unread}}}
+			if tc.other != nil {
+				gate.headCI["c1"][ciHeadKeyOf(tc.other.Repo, head)] = tc.other
+			}
+			if got := gate.noRecordChecks([]displaymodel.CheckBlock{check}, []string{"c1"}); !slices.Equal(got, tc.want) {
+				t.Errorf("no-record checks = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}

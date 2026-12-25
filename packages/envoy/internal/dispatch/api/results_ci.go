@@ -76,6 +76,7 @@ type ciApp struct {
 type ciGate struct {
 	ciOKAbsent map[string]bool
 	noRecord   map[ciHeadKey]bool
+	headCI     map[string]map[ciHeadKey]*model.CheckCI
 	at         string
 }
 
@@ -258,6 +259,9 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 		p.check.Results = newestResultsFirst(p.check.Results)
 		p.check.CI = ciAt(*p.check, p.name, reader.at, p.heads, atHead, words)
 		answers[p.check.BlockID] = atHead
+	}
+	if gate != nil {
+		gate.headCI = answers
 	}
 	return answers, nil
 }
