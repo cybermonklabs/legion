@@ -1,0 +1,11 @@
+--- a/analyze/cshaped.sh
++++ b/analyze/cshaped.sh
+@@ -49,7 +49,7 @@
+   for k in $issues; do
+     for what in '' 'source ' 'trace '; do
+       name="VERDICT ${what}unfilled-first-stored-$k "
+-      line=$(grep -m1 -oE -- "$name.*" "$RUN/keep/$1/pod.log") || line="no line $name"
++      line=$(grep -m1 -oE -- "$name.*" "$RUN/keep/$1/pod.log") || continue
+       lines+=$line$'\n'
+       [[ $line == *' pass' ]] || bad+="${bad:+; }$line"
+     done

@@ -37,6 +37,9 @@
 #   POOL_IDLE    harness (the default) keeps run-server.sh's 15 s idle close; production passes
 #                DISPATCH_TEST_POOL_IDLE empty to every server the specs start, so each pool keeps
 #                DATABASE_URL's idle time and health check, else pgxpool's 30m and 1m, as production does
+#                <n>s passes that idle close to every server
+#   JUDGES       all (the default), or first-save: the Job decides the status move's first-save mean alone
+#                (analyze_v29.py), under a POOL_IDLE that closes connections between its paced runs
 # Lines start $P-.
 set -uo pipefail
 P=${P:-CPF}
@@ -49,9 +52,18 @@ fail() {
 case ${POOL_IDLE:=harness} in
   production) export DISPATCH_TEST_POOL_IDLE= ;;
   harness) ;;
-  *) fail "POOL_IDLE is production or harness, not $POOL_IDLE" ;;
+  *)
+    [[ $POOL_IDLE =~ ^[1-9][0-9]*s$ ]] || fail "POOL_IDLE is production, harness or a count of seconds such as 15s, not $POOL_IDLE"
+    export DISPATCH_TEST_POOL_IDLE=$POOL_IDLE
+    ;;
+esac
+case ${JUDGES:=all} in
+  all) ;;
+  first-save) [ "$POOL_IDLE" != production ] || fail "a Job that decides the first-save bound needs connections that close: POOL_IDLE is production" ;;
+  *) fail "JUDGES is all or first-save, not $JUDGES" ;;
 esac
 say "POOL-IDLE $POOL_IDLE"
+say "JUDGES $JUDGES"
 HEAD_ROOT=$PWD
 BASE_ROOT=${RT_SECOND_ROOT:?the base tree comes from --second-ref}
 W=$(mktemp -d)

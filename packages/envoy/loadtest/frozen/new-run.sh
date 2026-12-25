@@ -5,6 +5,9 @@
 # name for c-shaped. With --smoke, the smoke before the frozen set: make-smoke.sh's parts, each named
 # and labelled not-a-reading, under the label <LABEL>-smoke, so neither run's processes take the
 # other's Jobs. It refuses a directory that already holds a run.
+# A full run's run.conf also names LOADGEN, c-shaped's split judge (analyze/cshaped.sh): the program
+# that LOADGEN names here, else one built at CSHAPED_HARNESS into <run dir>/bin; a judge that does not
+# build stops it. A smoke runs no analyzer, so it gets none.
 set -euo pipefail
 dir=${1:?usage: new-run.sh <run dir> <params file> [--smoke]} params=${2:?usage: new-run.sh <run dir> <params file> [--smoke]}
 case ${3:-} in
@@ -34,4 +37,20 @@ cp "$params" "$dir/run.conf"
     bash "$here/make-manifest.sh" > "$dir/manifest.jsonl"
   fi
 )
+if [ "$smoke" = 0 ]; then
+  judge=${LOADGEN:-}
+  if [ -z "$judge" ]; then
+    harness=$(. "$dir/run.conf" && echo "$CSHAPED_HARNESS")
+    judge=$(cd "$dir" && pwd)/bin/loadgen
+    src=$(mktemp -d "${TMPDIR:-/tmp}/judge.XXXXXX")
+    trap 'rm -rf "$src"' EXIT
+    if ! /usr/bin/git --git-dir="${REPO_GIT:-/legion/repos/github.com/cybermonklabs/legion/.git}" archive "$harness" packages/envoy | tar -x -C "$src" ||
+      ! (cd "$src/packages/envoy" && GOWORK=off CGO_ENABLED=0 go build -o "$judge" ./loadtest); then
+      echo "new-run.sh: c-shaped's split judge does not build at CSHAPED_HARNESS $harness" >&2
+      exit 1
+    fi
+  fi
+  [ -x "$judge" ] || { echo "new-run.sh: LOADGEN $judge is no program" >&2; exit 1; }
+  printf 'LOADGEN=%q\n' "$judge" >> "$dir/run.conf"
+fi
 echo "run $dir: $(wc -l < "$dir/manifest.jsonl") parts, $(jq -s 'map(select(.timed)) | length' "$dir/manifest.jsonl") timed$([ "$smoke" = 0 ] || echo ", a smoke: not a reading")"

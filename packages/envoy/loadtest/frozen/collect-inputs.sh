@@ -5,8 +5,10 @@
 # every path inputs/SOURCES names, again. inputs/SOURCES keeps one line a file, "<path> <sha256 of the
 # source when collected> <sha256 of the copy>". The two differ for make-clag.sh, whose one scratch
 # path, the legion-remote-test.sh it runs, is made the copy beside it in inputs/, for
-# step2-m9/page/cpagefz.sh, whose copy runs the awaited-save inventory that its source does not, so
-# collecting it again drops that step, and for freeze/shaped/jobs/corpus.sh,
+# fill-jobs/cloudlog.sh, whose copy fails on a page that Cloud Logging refuses, for
+# step2-m9/page/cpagefz.sh, whose copy runs the awaited-save inventory and takes JUDGES and an idle
+# time in seconds, as its source does not, so collecting either again drops those, and for
+# freeze/shaped/jobs/corpus.sh,
 # step2-m9/write-lag/clag/clag-body.sh and step2-m9/write-lag/v13/count-jobs/run-cwrite*.sh, whose
 # copies' waits count only the block index the block-index loop can drain, so collecting them again
 # drops that.
@@ -19,7 +21,7 @@ src=${INPUTS_SOURCE:-/legion/scratch/tmp/i7290}
 repo=${REPO_GIT:-/legion/repos/github.com/cybermonklabs/legion/.git}
 list=$here/inputs/SOURCES
 declare -A record=(
-  [step2-m9/page/analyze_v29.py]=c11e6d41d419559ac4d89a9fe7386765567ae8cc:measure/c-page/analyze_v29.py
+  [step2-m9/page/analyze_v29.py]=440c4804ac7a44ddce06c4f4c472bf6fc3a7a396:measure/c-page/analyze_v29.py
   [step1-m9/gate-record.py]=886985ed09a43f1e7eb6687097589b39a703c658:packages/envoy/loadtest/frozen/step1/gate-record.py
   [step1-m9/shard-of.py]=886985ed09a43f1e7eb6687097589b39a703c658:packages/envoy/loadtest/frozen/step1/shard-of.py
 )

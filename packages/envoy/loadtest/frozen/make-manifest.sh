@@ -42,7 +42,7 @@ for role in record control calibration; do
     case $role/$p in
       */a) est=8327 kinds="first (and until)" ;;
       */b) est=8477 kinds=minute ;;
-      record/c) est=6182 kinds="comment, warm; the stored sets, the fill, the sweep and controls 1, 3, 4, 6" ;;
+      record/c) est=6212 kinds="comment, warm; the stored sets, the new page's sets with no stored count, the fill, the sweep and controls 1, 3, 4, 6" ;;
       */c) est=3408 kinds="comment, warm" ;;
     esac
     part "cshaped-$role-$p" c-shaped "$role part $p: $kinds" "$est" 3 true "bash $F/render/cshaped.sh $role $p" cloudlog \
@@ -51,9 +51,10 @@ for role in record control calibration; do
   done
 done
 
-# c-page: the 23 timed queue lines and the two Bazel lines.
+# c-page: the 27 timed queue lines and the two Bazel lines.
 for line in v25ct v25cn v25it v25in; do part "cpage-$line" c-page "status move at 100 turns ($line)" 5500 3 true "bash $F/render/cpage.sh $line" gcs "$rt_end"; done
-for line in v25w10c v25w10i; do part "cpage-$line" c-page "control 10 ($line)" 5200 3 true "bash $F/render/cpage.sh $line" gcs "$rt_end"; done
+for line in v25fct v25fcn v25fit v25fin; do part "cpage-$line" c-page "the status move's first saves ($line)" 5500 3 true "bash $F/render/cpage.sh $line" gcs "$rt_end"; done
+for line in v25w10c v25w10i; do part "cpage-$line" c-page "control 10, on the first saves ($line)" 5200 3 true "bash $F/render/cpage.sh $line" gcs "$rt_end"; done
 for line in k3c k3i k8c k8i k9c k9i; do part "cpage-$line" c-page "control ${line:1:1}'s status move ($line)" 4800 3 true "bash $F/render/cpage.sh $line" gcs "$rt_end"; done
 for line in c1 c2 i1 i2; do part "cpage-$line" c-page "today's page ($line)" 5100 3 true "bash $F/render/cpage.sh $line" gcs "$rt_end"; done
 for line in c3 i3 c4 i4; do part "cpage-$line" c-page "the new page's acts ($line)" 1900 3 true "bash $F/render/cpage.sh $line" gcs "$rt_end"; done

@@ -1,0 +1,10 @@
+--- a/analyze/cshaped.sh
++++ b/analyze/cshaped.sh
+@@ -103,7 +103,6 @@
+ "$LOADGEN" cshaped-judge-split "${dirs[@]}" -out "$RUN/keep/cshaped-$role-split.json" > "$report" 2>&1
+ note "$role: cshaped-judge-split exit=$? $(grep -m1 -E 'LIVE-SUMMARY|LIVE-SPLIT-NO-RESULT' "$report")"
+ if [ "$role" = record ]; then
+-  unfilled_first "$stored" >> "$report" || rc=1
+   note "$role: $(tail -1 "$report")"
+ fi
+ exit "$rc"

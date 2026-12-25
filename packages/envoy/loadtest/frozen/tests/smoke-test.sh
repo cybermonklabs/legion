@@ -24,7 +24,7 @@
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 tools=$(cd "${1:-$(dirname "$here")}" && pwd)
-export FROZEN=$tools
+export FROZEN=$tools LOADGEN=/bin/true
 today=/legion/scratch/tmp/i7290/frozen/runs/dryrun-m9
 stub=$tools/stub
 T=$(mktemp -d)

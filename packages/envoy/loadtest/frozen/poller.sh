@@ -8,7 +8,8 @@
 #   2. keeps its whole log: the pod's own copy at <prefix>/pod.log for a Job whose manifest line
 #      names a GCS prefix (the pod writes it at its end, so it is whole), with the prefix's other
 #      objects (keep/<job>/gcs/); else Cloud Logging's (cloudlog.sh), whole once a line matches the
-#      line's end_re, or once two reads LOG_SETTLE_SECONDS or more after the end hold as many lines;
+#      line's end_re, or once two reads LOG_SETTLE_SECONDS or more after the end hold as many lines,
+#      at least one; a read that fails, or that holds fewer lines than the log kept, replaces nothing;
 #      and each object a log line matching evidence_re names (keep/<job>/evidence/);
 #   3. writes ends/<job>.json, and only then deletes the Job on the manager.
 # A Job the manager no longer holds gets an end file with no record and whatever log GCS or Cloud
@@ -31,7 +32,7 @@ say "poller start pid=$$ label=$LABEL: $(submitted_jobs | wc -l) Jobs submitted,
 
 # keep_log <job> <entry>: keep/<job>/pod.log, then prints "<whole|partial|none> <source> <lines>".
 keep_log() {
-  local job=$1 entry=$2 dir=$RUN/keep/$1 src end_re lines ended
+  local job=$1 entry=$2 dir=$RUN/keep/$1 src end_re lines ended kept=0
   src=$(jq -r '.log // "cloudlog"' <<< "$entry")
   end_re=$(jq -r '.end_re // empty' <<< "$entry")
   if [[ $src == gs://* ]] && gcloud storage cp "$src/pod.log" "$dir/pod.log.tmp" > /dev/null 2>&1; then
@@ -41,18 +42,26 @@ keep_log() {
     return
   fi
   rm -f "$dir/pod.log.tmp"
+  [ ! -f "$dir/pod.log" ] || kept=$(wc -l < "$dir/pod.log")
   if ! "$CLOUDLOG" "$job" "$dir/cloud.log.tmp" > /dev/null 2> "$dir/cloud.log.err"; then
-    echo "none cloud-logging 0"
+    rm -f "$dir/cloud.log.tmp"
+    if [ "$kept" -gt 0 ]; then echo "partial cloud-logging-unread $kept"; else echo "none cloud-logging 0"; fi
+    return
+  fi
+  lines=$(wc -l < "$dir/cloud.log.tmp")
+  if [ "$lines" -lt "$kept" ]; then
+    rm -f "$dir/cloud.log.tmp"
+    say "$job: a read of $lines lines does not replace the $kept kept"
+    echo "partial cloud-logging $kept"
     return
   fi
   mv "$dir/cloud.log.tmp" "$dir/pod.log"
-  lines=$(wc -l < "$dir/pod.log")
   if [ -n "$end_re" ] && grep -qE -- "$end_re" "$dir/pod.log"; then
     echo "whole cloud-logging $lines"
     return
   fi
   ended=$(jq -r '.ended_epoch' "$dir/ended.json")
-  if [ $(($(date -u +%s) - ended)) -ge "$LOG_SETTLE_SECONDS" ] && [ "$(cat "$dir/cloud.log.lines" 2> /dev/null)" = "$lines" ]; then
+  if [ "$lines" -gt 0 ] && [ $(($(date -u +%s) - ended)) -ge "$LOG_SETTLE_SECONDS" ] && [ "$(cat "$dir/cloud.log.lines" 2> /dev/null)" = "$lines" ]; then
     echo "whole cloud-logging-settled $lines"
     return
   fi

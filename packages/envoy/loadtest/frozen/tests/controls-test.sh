@@ -48,7 +48,11 @@ mkrun() { # mkrun <dir> [part...]: a run dir whose every part (or only the named
     jq -nc --arg id "$part" --arg job "job-$part" '{id: $id, job: $job}' >> "$d/submitted.jsonl"
     [ $# = 0 ] || printf '%s\n' "$@" | grep -qx "$part" || continue
     mkdir -p "$d/keep/job-$part/gcs"
-    cp "${logs[$part]}" "$d/keep/job-$part/pod.log"
+    # Control 10's originals ran at the harness's 15 s idle close, before a Job's log said what it decides.
+    case $part in
+      cpage-v25w10?) { echo 'CPF-JUDGES first-save'; cat "${logs[$part]}"; } > "$d/keep/job-$part/pod.log" ;;
+      *) cp "${logs[$part]}" "$d/keep/job-$part/pod.log" ;;
+    esac
     echo '{}' > "$d/ends/job-$part.json"
   done
   cp "$S1/rt-step1-m9-14.artifacts.tar.gz" "$d/keep/job-step1-csame-4b/gcs/artifacts.tar.gz" 2> /dev/null

@@ -8,6 +8,7 @@
 #   NO-FAILURE         it built and nothing of it failed;
 #   DIFFERENT-FAILURE  it failed, but not at the expected assertion, or also at another test;
 #   NO-VERDICT         its failure could not be read (gate-record.py could not evaluate its tree).
+#   NO-READING         its Job gave no reading of the expected verdict, so it shows nothing about the control.
 # A part with no ended Job is named and judged at no verdict. Exits 1 when any line is not MATCH, 2 on
 # a broken input. The c-page verdicts come from CPAGE_ANALYZER (step2-m9/page/analyze_v29.py), the
 # gate's record from GATE_RECORD (step1-m9/gate-record.py) over the control's tree (REPO_GIT) and the
@@ -104,6 +105,9 @@ def verdicts(text, log, e):
     label = re.compile(e["test"])
     read = {k: x for k, x in v.items() if label.search(k.split("|")[0]) and isinstance(x, str) and x not in NOT_READ
             and not k.endswith(("|first", "|click_median", "|marks"))}
+    unread = [f"{k} {x}" for k, x in sorted(read.items()) if x.startswith("no reading") and re.search(e["line"], k)]
+    if unread:
+        return "NO-READING", ", ".join(unread)
     if not read:
         return "NO-FAILURE", "every verdict of its labels passed"
     if not any(x == "fail" and re.search(e["line"], k) for k, x in read.items()):

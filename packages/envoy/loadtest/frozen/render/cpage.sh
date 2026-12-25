@@ -1,10 +1,16 @@
 #!/usr/bin/env bash
-# render/cpage.sh <line>: one of c-page's 23 timed queue lines (c1-c5, i1-i5, k3c-k9i, p, v25ct,
-# v25cn, v25it, v25in, v25w10c, v25w10i) as fzsubmit.sh renders it, written to $OUT; creates
-# nothing. Its preamble is M9's (fz-M9-<line>.pre: the line's plan, made by prepare-H.py and
-# prepare-v25.sh) with HEAD_SHA set to CPAGE_HEAD (the c-page harness at the frozen head), BASE_SHA
-# to BASE, FROZEN_HEAD to HEAD, and each control's commit to the one CPAGE_CONTROLS names
-# ("ctl<n> <commit>" lines).
+# render/cpage.sh <line>: one of c-page's 27 timed queue lines (c1-c5, i1-i5, k3c-k9i, p, v25ct,
+# v25cn, v25it, v25in, v25fct, v25fcn, v25fit, v25fin, v25w10c, v25w10i) as fzsubmit.sh renders it,
+# written to $OUT; creates nothing. Its preamble is M9's (fz-M9-<line>.pre: the line's plan, made by
+# prepare-H.py and prepare-v25.sh) with HEAD_SHA set to CPAGE_HEAD (the c-page harness at the frozen
+# head), BASE_SHA to BASE, FROZEN_HEAD to HEAD, and each control's commit to the one CPAGE_CONTROLS
+# names ("ctl<n> <commit>" lines).
+# v25fct, v25fcn, v25fit and v25fin run the plans of v25ct, v25cn, v25it and v25in under labels of
+# their own (..._status_first), and they and control 10 (v25w10c, v25w10i) decide the status move's
+# first-save bound alone (JUDGES=first-save). Both of their servers close a connection idle for
+# CPAGE_FIRST_SAVE_POOL_IDLE, which is less than the pause between paced runs, so that the timed
+# window holds first saves; under CPAGE_POOL_IDLE=production, every other line's setting, they fall
+# in the warm-ups.
 # render/cpage.sh shard|ctl7 renders the queue's two Bazel lines: the first-drawing row in its shard
 # and control 7's query of that shard's tags, as submit-hx-shard18.sh and ctl7-query-hx.sh do with
 # DRY=1. The row's shard is the one full-lane shard target (//packages/dispatch:e2e_full_shard_<n>)
@@ -12,8 +18,9 @@
 # CPAGE_HEAD; the render prints it and stops if no target or more than one holds the spec.
 set -euo pipefail
 line=${1:?usage: cpage.sh <line>|shard|ctl7}
-: "${OUT:?OUT names the Job file}" "${HEAD:?}" "${CPAGE_HEAD:?}" "${BASE:?}" "${CPAGE_CONTROLS:?CPAGE_CONTROLS names the control commits}" "${CPAGE_POOL_IDLE:?CPAGE_POOL_IDLE is production or harness}"
+: "${OUT:?OUT names the Job file}" "${HEAD:?}" "${CPAGE_HEAD:?}" "${BASE:?}" "${CPAGE_CONTROLS:?CPAGE_CONTROLS names the control commits}" "${CPAGE_POOL_IDLE:?CPAGE_POOL_IDLE is production or harness}" "${CPAGE_FIRST_SAVE_POOL_IDLE:?CPAGE_FIRST_SAVE_POOL_IDLE is a count of seconds such as 15s}"
 case $CPAGE_POOL_IDLE in production | harness) ;; *) echo "cpage.sh: CPAGE_POOL_IDLE is production or harness, not $CPAGE_POOL_IDLE" >&2; exit 1 ;; esac
+[[ $CPAGE_FIRST_SAVE_POOL_IDLE =~ ^[1-9][0-9]*s$ ]] || { echo "cpage.sh: CPAGE_FIRST_SAVE_POOL_IDLE is a count of seconds such as 15s, not $CPAGE_FIRST_SAVE_POOL_IDLE" >&2; exit 1; }
 frozen=$(cd "$(dirname "$0")/.." && pwd)
 dir=${CPAGE_DIR:-$frozen/inputs/step2-m9/page}
 R=$frozen/inputs/legion-remote-test.sh
@@ -156,7 +163,13 @@ case $line in
     exit
     ;;
 esac
-template=$dir/fz-M9-$line.pre
+judges=all pool_idle=$CPAGE_POOL_IDLE plan=$line
+case $line in
+  v25fct | v25fcn | v25fit | v25fin) judges=first-save plan=v25${line#v25f} ;;
+  v25w10c | v25w10i) judges=first-save ;;
+esac
+[ "$judges" = all ] || pool_idle=$CPAGE_FIRST_SAVE_POOL_IDLE
+template=$dir/fz-M9-$plan.pre
 [ -f "$template" ] || { echo "cpage.sh: no preamble $template" >&2; exit 1; }
 pre=$prefix.pre
 awk -v head="$CPAGE_HEAD" -v base="$BASE" -v controls="$CPAGE_CONTROLS" '
@@ -174,7 +187,11 @@ awk -v head="$CPAGE_HEAD" -v base="$BASE" -v controls="$CPAGE_CONTROLS" '
     print out s
   }' "$template" > "$pre"
 grep -q "^HEAD_SHA=$CPAGE_HEAD\$" "$pre" && grep -q "^BASE_SHA=$BASE\$" "$pre" || { echo "cpage.sh: $pre names no HEAD_SHA or BASE_SHA" >&2; exit 1; }
-echo "POOL_IDLE=$CPAGE_POOL_IDLE" >> "$pre"
+if [ "$plan" != "$line" ]; then
+  sed -i 's/_status_v25|/_status_first|/' "$pre"
+  [ "$(grep -c '|[ci]_[tn]_status_first|' "$pre")" = 1 ] || { echo "cpage.sh: $template gives $line no one _status_first pair" >&2; exit 1; }
+fi
+printf '%s\n' "POOL_IDLE=$pool_idle" "JUDGES=$judges" >> "$pre"
 echo "FROZEN_HEAD=$HEAD" >> "$pre"
 [[ ${SEED_TREE:-} =~ ^[0-9a-f]{40}$ ]] || { echo "cpage.sh: SEED_TREE '${SEED_TREE:-}' is no full commit id of the tree whose seeder writes the corpus" >&2; exit 1; }
 echo "SEED_TREE=$SEED_TREE" >> "$pre"

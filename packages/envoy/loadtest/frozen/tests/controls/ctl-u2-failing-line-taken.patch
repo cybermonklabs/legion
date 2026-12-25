@@ -1,0 +1,11 @@
+--- a/analyze/cshaped.sh
++++ b/analyze/cshaped.sh
+@@ -51,7 +51,7 @@
+       name="VERDICT ${what}unfilled-first-stored-$k "
+       line=$(grep -m1 -oE -- "$name.*" "$RUN/keep/$1/pod.log") || line="no line $name"
+       lines+=$line$'\n'
+-      [[ $line == *' pass' ]] || bad+="${bad:+; }$line"
++      [[ $line != 'no line '* ]] || bad+="${bad:+; }$line"
+     done
+   done
+   printf '%s' "$lines"
