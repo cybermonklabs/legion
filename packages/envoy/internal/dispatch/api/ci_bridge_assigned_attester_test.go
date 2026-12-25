@@ -104,12 +104,53 @@ func TestTheReviewersAbsentJobPassDoesNotTakeTheUnstartedTestersPlace(t *testing
 				t.Errorf("legacy gate before the custom step starts: %+v (%v), want standing=%s", gate.Checks, err, row.want)
 			}
 			if row.startedType != "" {
+				seedExec(t, database, "the merge window's read of the check's repository", `
+					insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+					values ($1, 'main', $2, '{}', now())`, repo, headCommit)
+				callers, err := database.Pool.Leases()
+				if err != nil {
+					t.Fatal(err)
+				}
+				leases, err := callers.For("attester check publication")
+				if err != nil {
+					t.Fatal(err)
+				}
+				settler := newCheckStatesSettler(served.deps, leases, checkStatesTestSchedule, checkStatesHooks{})
+				settleOwedBy(t, database, settler)
+				if held, ok := publishedRow(t, database, issue.Key, repo, headCommit, "fixture"); !ok || held.state != row.want {
+					t.Fatalf("published before the checker starts: %+v (held=%t), want %s", held, ok, row.want)
+				}
+				if marks := dueCheckStateMarks(t, database); marks != 0 {
+					t.Fatalf("the first publication left %d due marks", marks)
+				}
+				var journalFloor int64
+				if err := database.Pool.QueryRow(t.Context(), `select coalesce(max(id), 0) from merge_window_dispatch_changes`).Scan(&journalFloor); err != nil {
+					t.Fatal(err)
+				}
 				step := putStepOK(t, handler, issue.Key, uuid.NewString(), map[string]any{
 					"actor": daemonSessionOf(project), "generation": 1, "task": "default", "step": 2, "kind": "step",
 					"role": "checker", "type": row.startedType, "started_at": databaseClock(t, database),
 				})
 				if step.Type != row.startedType || step.StartedAt == nil {
 					t.Fatalf("the checker did not start as %s: %+v", row.startedType, step)
+				}
+				if marks := dueCheckStateMarks(t, database); marks == 0 {
+					t.Errorf("the checker starting as %s did not mark the check owed", row.startedType)
+				}
+				var journalOwed bool
+				if err := database.Pool.QueryRow(t.Context(), `select exists (
+					select from merge_window_dispatch_changes where id > $1 and issue = $2 and kind = 'result'
+				)`, journalFloor, issue.Key).Scan(&journalOwed); err != nil || !journalOwed {
+					t.Errorf("the checker starting as %s did not schedule a results refresh for the merge window: %v", row.startedType, err)
+				}
+				events := eventsOfCheck(settleOwedBy(t, database, settler), "fixture", headCommit)
+				if held, ok := publishedRow(t, database, issue.Key, repo, headCommit, "fixture"); !ok || held.state != row.afterStart {
+					t.Errorf("published after the checker starts as %s: %+v (held=%t), want %s; events=%v",
+						row.startedType, held, ok, row.afterStart, eventLines(events))
+				}
+				if (row.afterStart == model.PassStandsYes && (len(events) != 1 || events[0].state() != row.afterStart)) ||
+					(row.afterStart == model.PassStandsNo && len(events) != 0) {
+					t.Errorf("published events after step start as %s: %v", row.startedType, eventLines(events))
 				}
 				got := checkOf(t, readResults(t, handler, issue.Key), "fixture").PassStands.Answer
 				if got != row.afterStart {

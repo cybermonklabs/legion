@@ -1204,6 +1204,34 @@ func TestAMappedNameWithRunsOfTwoWorkflowsMakesItsCheckAmbiguous(t *testing.T) {
 			},
 		})
 	})
+	t.Run("only a missing own job allows a mapped failure notice", func(t *testing.T) {
+		t.Parallel()
+		rollup := ran(10, "ci", 100, "failure", 0)
+		const checks = "checks:\n  unit: [ci]\n"
+		missing := openHead(t, checks, suites, rollup)
+		passing := openHead(t, checks, suites, rollup, ran(12, "unit", 100, "success", 0))
+		unread := missing
+		unread.Unread = func(name string, _ int64) (string, bool) { return "no answer", name == "unit" }
+		for _, row := range []struct {
+			name string
+			head Head
+			id   int64
+		}{
+			{"missing own run", missing, 10},
+			{"passing own run", passing, 0},
+			{"unread own run", unread, 0},
+		} {
+			t.Run(row.name, func(t *testing.T) {
+				var id int64
+				if run := SelectFailures(row.head, []string{"unit"})["unit"]; run != nil {
+					id = run.ID
+				}
+				if id != row.id {
+					t.Errorf("failure notice names run %d, want %d", id, row.id)
+				}
+			})
+		}
+	})
 	at := func(runs ...Run) Head { return openHead(t, mapText, suites, runs...) }
 	checkRows(t, []selectRow{
 		{

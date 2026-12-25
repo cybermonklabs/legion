@@ -106,15 +106,16 @@ func checkStatesCIAt(ctx context.Context, evidence cievents.Reader, dispatch cie
 	slices.Sort(names)
 	names = slices.Compact(names)
 	selected, byID := ciSelect(recorded, dispatch, head.ciMap, names, current, at)
-	failures := selected
-	if current && slices.ContainsFunc(recorded.Missing, incompleteCISuite) &&
-		slices.ContainsFunc(recorded.Runs, func(run cievidence.CheckRun) bool {
-			return string(run.Status) == ciRunCompleted && run.Conclusion.Class() == cievidence.ClassFail
-		}) {
+	var failures map[string]*cichecks.Run
+	if current && slices.ContainsFunc(recorded.Runs, func(run cievidence.CheckRun) bool {
+		return string(run.Status) == ciRunCompleted && run.Conclusion.Class() == cievidence.ClassFail
+	}) {
 		observed := recorded
-		observed.Missing = slices.DeleteFunc(slices.Clone(recorded.Missing), incompleteCISuite)
+		if slices.ContainsFunc(observed.Missing, incompleteCISuite) {
+			observed.Missing = slices.DeleteFunc(slices.Clone(observed.Missing), incompleteCISuite)
+		}
 		input, _ := ciSelectionInput(observed, dispatch, head.ciMap, current, at)
-		failures = cichecks.Select(input, names)
+		failures = cichecks.SelectFailures(input, names)
 	}
 	var verified, checkedAbsence bool
 	answers := make(map[string]checkStateCI, len(proved))
@@ -142,9 +143,7 @@ func checkStatesCIAt(ctx context.Context, evidence cievents.Reader, dispatch cie
 			}
 			answer = checkStateCI{ci: ci, result: result}
 		}
-		if current && (answer.ci == nil || answer.ci.State != model.CIStateFail) {
-			answer.failedJob = completedCIFailure(failures[p.name])
-		}
+		answer.failedJob = failures[p.name]
 		answers[p.check.BlockID] = answer
 	}
 	return answers, bridgeErr
@@ -157,19 +156,6 @@ func incompleteCISuite(gap cievents.Gap) bool {
 	default:
 		return false
 	}
-}
-
-func completedCIFailure(answer cichecks.Answer) *cichecks.Run {
-	if answer.Case != "" || cievidence.Conclusion(answer.Conclusion).Class() != cievidence.ClassFail {
-		return nil
-	}
-	for i := range answer.Runs {
-		run := &answer.Runs[i]
-		if run.Status == ciRunCompleted && cievidence.Conclusion(run.Conclusion).Class() == cievidence.ClassFail {
-			return run
-		}
-	}
-	return nil
 }
 
 func ciSelectionInput(recorded cievents.Head, dispatch cievents.DispatchChecks, ciMap cichecks.Map, current bool, head delivery.NewestHead) (cichecks.Head, []string) {

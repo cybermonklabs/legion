@@ -91,13 +91,7 @@ func IsWholeSuiteJob(name string) bool {
 
 // Select decides each of names at head, by name.
 func Select(head Head, names []string) map[string]Answer {
-	s := selection{head: head, runs: make(map[string][]Run)}
-	for _, run := range head.Runs {
-		s.runs[run.Name] = append(s.runs[run.Name], run)
-	}
-	for _, runs := range s.runs {
-		slices.SortFunc(runs, byID)
-	}
+	s := newSelection(head)
 	answers := make(map[string]Answer, len(names))
 	for _, name := range names {
 		if _, done := answers[name]; !done {
@@ -105,6 +99,53 @@ func Select(head Head, names []string) map[string]Answer {
 		}
 	}
 	return answers
+}
+
+func SelectFailures(head Head, names []string) map[string]*Run {
+	s := newSelection(head)
+	var failures map[string]*Run
+	for _, name := range names {
+		own := s.choose(name)
+		run := failedRun(own.answer)
+		if !own.held {
+			for _, mapped := range head.Map.Checks[name] {
+				if run = failedRun(s.choose(mapped).answer); run != nil {
+					break
+				}
+			}
+		}
+		if run != nil {
+			if failures == nil {
+				failures = make(map[string]*Run)
+			}
+			failures[name] = run
+		}
+	}
+	return failures
+}
+
+func failedRun(answer Answer) *Run {
+	if answer.Case != "" {
+		return nil
+	}
+	for i := range answer.Runs {
+		run := &answer.Runs[i]
+		if completed(*run) && cievidence.Conclusion(run.Conclusion).Class() == cievidence.ClassFail {
+			return run
+		}
+	}
+	return nil
+}
+
+func newSelection(head Head) selection {
+	s := selection{head: head, runs: make(map[string][]Run)}
+	for _, run := range head.Runs {
+		s.runs[run.Name] = append(s.runs[run.Name], run)
+	}
+	for _, runs := range s.runs {
+		slices.SortFunc(runs, byID)
+	}
+	return s
 }
 
 type selection struct {

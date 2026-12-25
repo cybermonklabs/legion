@@ -666,7 +666,10 @@ func stateAtSubject(check displaymodel.CheckBlock, subject checkStateSubject, re
 		if !cicase.Ended(at.ciCase) {
 			at.ciCase = ciCaseFailure
 		}
-		at.results = append(at.results, ciResultIDPrefix+strconv.FormatInt(run.ID, 10))
+		result := ciResultIDPrefix + strconv.FormatInt(run.ID, 10)
+		if !slices.Contains(at.results, result) {
+			at.results = append(at.results, result)
+		}
 	}
 	return at
 }

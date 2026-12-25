@@ -727,8 +727,10 @@ func TestOneJobsResultIsPublishedWhileAnotherJobRuns(t *testing.T) {
 		t.Parallel()
 		const rollup = "ci"
 		rig := newCheckStatesRig(t, checkStatesBlock("k3", ciCheckOrdinary+` ci_check="ci"`, "Run the individual check.")+
-			"\n"+checkStatesBlock("k4", ciCheckOrdinary+` ci_check="`+checkStatesJobB+`"`, "Run integration."))
+			"\n"+checkStatesBlock("k4", ciCheckOrdinary+` ci_check="`+checkStatesJobB+`"`, "Run integration.")+
+			"\n"+checkStatesBlock("k5", ciCheckOrdinary+` ci_check="unit"`, "Run the mapped individual check."))
 		writeHead(t, rig.database, ciLaneFedRepo, ciLaneFedNumber, ciLaneFedHead, "open", rig.issue)
+		storeCIChecksMap(t, rig.database, ciLaneFedRepo, ciMapCommit, nil, nil, map[string][]string{"unit": {rollup}})
 		lane := newCILaneFedRig(t, rig.database.Pool)
 		workflow := ciLaneFedWorkflowRun()
 		workflow["action"] = "in_progress"
@@ -759,6 +761,15 @@ func TestOneJobsResultIsPublishedWhileAnotherJobRuns(t *testing.T) {
 				t.Fatalf("the running jobs published a failure: %+v", event.Payload)
 			}
 		}
+		checks := []string{"k3", "k5"}
+		before := make(map[string]publishedState, len(checks))
+		for _, check := range checks {
+			state, held := publishedRow(t, rig.database, rig.issue, ciLaneFedRepo, ciLaneFedHead, check)
+			if !held {
+				t.Fatalf("no individual standing was published for %s while the jobs were running", check)
+			}
+			before[check] = state
+		}
 		job(ciLaneFedRunID, rollup, "completed")
 		lane.settle("the rollup job failure")
 		recorded := lane.read()
@@ -770,16 +781,27 @@ func TestOneJobsResultIsPublishedWhileAnotherJobRuns(t *testing.T) {
 		if recorded.Whole() || !siblingRunning || !rollupFailed {
 			t.Fatalf("CI intake did not record one failure and one running job in an unsettled suite: %+v", recorded)
 		}
-		events := eventsOfCheck(settleOwed(t, rig), "k3", ciLaneFedHead)
-		if len(events) != 1 || events[0].Payload.CICase != ciCaseFailure ||
-			!slices.Contains(events[0].Payload.Results, fmt.Sprintf("ci-run:%d", ciLaneFedRunID)) ||
-			events[0].Payload.Reason == model.PassSubjectReasonFail {
-			t.Errorf("the failed rollup published %v; want one failure with its run ID, without deciding the individual check", eventLines(events))
+		events := settleOwed(t, rig)
+		for _, check := range checks {
+			failed := eventsOfCheck(events, check, ciLaneFedHead)
+			if len(failed) != 1 || failed[0].Payload.CICase != ciCaseFailure ||
+				!slices.Contains(failed[0].Payload.Results, fmt.Sprintf("ci-run:%d", ciLaneFedRunID)) ||
+				failed[0].Payload.Reason == model.PassSubjectReasonFail {
+				t.Errorf("the failed rollup published %v for %s; want one failure with its run ID, without deciding the individual check", eventLines(failed), check)
+			}
+			prior := before[check]
+			if state, held := publishedRow(t, rig.database, rig.issue, ciLaneFedRepo, ciLaneFedHead, check); !held ||
+				state.state != prior.state || state.reason != prior.reason || !slices.Equal(state.roles, prior.roles) {
+				t.Errorf("the rollup failure changed standing for %s: before=%+v after=%+v (held=%t)", check, prior, state, held)
+			}
 		}
 		job(ciLaneFedRunID, rollup, "completed")
 		lane.settle("a repeat of the same rollup failure")
-		if events := eventsOfCheck(settleOwed(t, rig), "k3", ciLaneFedHead); len(events) != 0 {
-			t.Errorf("the repeated rollup failure published %v, want no new event", eventLines(events))
+		events = settleOwed(t, rig)
+		for _, check := range checks {
+			if repeated := eventsOfCheck(events, check, ciLaneFedHead); len(repeated) != 0 {
+				t.Errorf("the repeated rollup failure published %v for %s, want no new event", eventLines(repeated), check)
+			}
 		}
 	})
 }
