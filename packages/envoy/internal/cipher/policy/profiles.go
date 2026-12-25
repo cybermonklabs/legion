@@ -96,10 +96,8 @@ type Profile struct {
 	// that no file needs the string and ParseProfiles can refuse it.
 	ProxyKind string `json:"-"`
 	// Allow is the profile's own allow: the rows its source's credential may travel on at the
-	// proxy, within its kind's (proxyrules.Covers), each row a method, a path prefix and, where it
-	// narrows the kind's hosts to one, a host. nil is no allow of its own, and a present empty list
-	// allows nothing. digestOf writes it, a present empty list included, so it is no field of the
-	// JSON a Profile marshals to, whose omitempty would drop that list.
+	// proxy, within its kind's (proxyrules.Covers). A nil list leaves the kind's scope in force.
+	// A present empty list allows nothing, so digestOf writes it explicitly.
 	Allow []proxyrules.Allow `json:"-"`
 	// blockKind and block are, in a file that declares no kinds, the name of the kind of its own
 	// that the profile's proxy block of kind "", aws or azure is served behind (readsBlocks,
@@ -508,7 +506,6 @@ func (e profileEntry) check(i int, seen map[string]int, kinds []proxyrules.Kind)
 		return err
 	}
 	for j, row := range e.Allow {
-		// A row's operation, which the decision does not read and the proxy holds the body to.
 		if err := proxyrules.CheckRow(row); err != nil {
 			return refuse(fmt.Sprintf("allow[%d]", j), strings.TrimPrefix(err.Error(), "allow row "))
 		}
@@ -1086,9 +1083,14 @@ func allowForm(allow []proxyrules.Allow) string {
 	}
 	rows := slices.Clone(allow)
 	slices.SortFunc(rows, func(a, b proxyrules.Allow) int {
-		return cmp.Or(strings.Compare(a.Method, b.Method), strings.Compare(a.PathPrefix, b.PathPrefix), strings.Compare(a.Host, b.Host), strings.Compare(a.Operation, b.Operation))
+		return cmp.Or(
+			strings.Compare(a.Method, b.Method),
+			strings.Compare(a.PathPrefix, b.PathPrefix),
+			strings.Compare(a.Host, b.Host),
+			strings.Compare(a.Operation, b.Operation),
+			proxyrules.CompareExactRoutes(a, b),
+		)
 	})
-	// Marshal cannot fail for a slice of proxyrules.Allow, a struct of strings.
 	encoded, _ := json.Marshal(rows)
 	return string(encoded)
 }
