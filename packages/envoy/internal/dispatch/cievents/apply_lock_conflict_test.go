@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -405,5 +406,129 @@ func TestALockConflictInAHeldAnswerIsHandedBack(t *testing.T) {
 				t.Errorf("the message whose handler answered a deadlock in Held is parked: %+v", row)
 			}
 		})
+	}
+}
+
+// A lock conflict a handler joined another PostgreSQL error in front of — the 25P02 a statement run
+// after the conflict ended answers — is read too, so the message is handed back and nothing is
+// parked: the intake reads every PostgreSQL error of the tree, where errors.As reads the first of
+// them alone. Applied alone (ApplyAlone) the message is handed back and applies when it comes
+// again; replayed (Replayer.Batch) the batch returns the error and leaves the row as it was.
+// Mutant: the conflict read from the first PostgreSQL error of the tree alone (the message applied
+// alone is parked poison and the replayed row is poisoned; fails).
+func TestALockConflictJoinedBehindAnotherErrorIsHandedBack(t *testing.T) {
+	t.Parallel()
+	pool := storetest.Open(t).Pool
+	ctx := t.Context()
+	aborted := &pgconn.PgError{Severity: "ERROR", Code: "25P02",
+		Message: "current transaction is aborted, commands ignored until end of transaction block"}
+	joining := func(ctx context.Context, tx pgx.Tx) error {
+		return errors.Join(aborted, fmt.Errorf("%w: %w", ErrPoison, raising("40P01")(ctx, tx)))
+	}
+
+	t.Run("ApplyAlone", func(t *testing.T) {
+		raw := deliveryRaw(t, fakeKind, applyEpoch, 1, "delivery-joined-alone", `{}`)
+		registry := NewRegistry(failingFirst("ci_fake_joined", &handlerCalls{}, joining))
+		result, err := applyAlone(t, pool, registry, raw)
+		if !store.ReadSQLState(err).Is("25P02") || result.Parked != "" {
+			t.Errorf("the apply alone whose handler joined a 25P02 in front of a deadlock = %+v, %v; want the error returned, its first SQLSTATE 25P02, and nothing parked",
+				result, err)
+		}
+		if row, ok := readParked(t, pool, applyEpoch, 1); ok {
+			t.Errorf("the message whose handler joined a 25P02 in front of a deadlock is parked: %+v", row)
+		}
+		if n := claimsOf(t, pool, "delivery-joined-alone"); n != 0 {
+			t.Errorf("the message handed back holds %d claims, want none", n)
+		}
+		result, err = applyAlone(t, pool, registry, raw)
+		if err != nil || result.Parked != "" || result.Outcome != Acknowledge || len(result.Applied) != 1 {
+			t.Errorf("the message delivered again and applied alone = %+v, %v; want it applied and acknowledged", result, err)
+		}
+	})
+
+	t.Run("Replayer.Batch", func(t *testing.T) {
+		raw := deliveryRaw(t, fakeKind, applyEpoch, 2, "delivery-joined-replay", `{}`)
+		if results := applyCommitted(t, pool, NewRegistry(), raw); results[0].Parked != ParkedNoHandler {
+			t.Fatalf("the message with no handler = %+v, want it parked no_handler", results[0])
+		}
+		before, _ := readParked(t, pool, applyEpoch, 2)
+		replayer := NewReplayer(NewRegistry(failingFirst("ci_fake_joined_replay", &handlerCalls{}, joining)), nil)
+		outcome, err := replayer.Batch(ctx, pool, time.Now())
+		if !store.ReadSQLState(err).Is("25P02") || outcome.Poisoned != 0 {
+			t.Errorf("the replay whose handler joined a 25P02 in front of a deadlock = %+v, %v; want the error returned and nothing poisoned", outcome, err)
+		}
+		after, ok := readParked(t, pool, applyEpoch, 2)
+		if !ok || after != before {
+			t.Errorf("the replayed row is now %+v (held %t), want %+v: the batch rolls back, leaving it as it was", after, ok, before)
+		}
+	})
+}
+
+// A parked delivery whose handler answers a lock conflict inside NeedsMessage is neither published
+// again nor parked poison, not even at the attempt the replay parks a row that waited
+// MaxReplayAttempts times: the batch returns the conflict and the row keeps its reason, its
+// attempts and its wait. Mutant: the replay's NeedsMessage taken before the lock conflict is read
+// (the row is published again and its parked row deleted; fails).
+func TestALockConflictInANeedsMessageNeverRepublishesARowAtTheAttemptCap(t *testing.T) {
+	t.Parallel()
+	pool := storetest.Open(t).Pool
+	ctx := t.Context()
+	raw := deliveryRaw(t, fakeKind, applyEpoch, 1, "delivery-needing", `{}`)
+	if results := applyCommitted(t, pool, NewRegistry(), raw); results[0].Parked != ParkedNoHandler {
+		t.Fatalf("the message with no handler = %+v, want it parked no_handler", results[0])
+	}
+	if _, err := pool.Exec(ctx, `update ci_event_parked set attempts = $1 where stream_epoch = $2 and stream_seq = $3`,
+		MaxReplayAttempts, applyEpoch, 1); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := readParked(t, pool, applyEpoch, 1)
+	var published []contracts.Envelope
+	replayer := NewReplayer(NewRegistry(Handler{Kind: fakeKind, Effect: "ci_fake_needing", Version: 1,
+		Apply: func(ctx context.Context, tx pgx.Tx, _ Message) (Applied, error) {
+			return Applied{}, fmt.Errorf("%w: %w", NeedsMessage, raising("40P01")(ctx, tx))
+		}}), func(_ context.Context, item contracts.Envelope) error {
+		published = append(published, item)
+		return nil
+	})
+	outcome, err := replayer.Batch(ctx, pool, time.Now())
+	if !store.ReadSQLState(err).Is("40P01") || outcome.Poisoned != 0 || outcome.Republished != 0 || len(published) != 0 {
+		t.Errorf("the replay of the row at the attempt cap whose handler answered a deadlock in NeedsMessage = %+v, %v, %d published; want SQLSTATE 40P01 returned, nothing poisoned and nothing published",
+			outcome, err, len(published))
+	}
+	after, ok := readParked(t, pool, applyEpoch, 1)
+	if !ok || after != before {
+		t.Errorf("the row at the attempt cap is now %+v (held %t), want %+v: the batch rolls back, leaving it as it was", after, ok, before)
+	}
+}
+
+// A statement a cancel request ends while the caller's context lives answers 57014, as one the
+// statement_timeout in force ends does, and is handed back, not parked. The handler cancels its own
+// backend, so the 57014 is a cancel request's and no timeout's, and nothing but the error text,
+// which lc_messages translates, says so. Mutant: a 57014 read as a lock conflict only where the
+// error text names a statement timeout (the message is parked poison; fails).
+func TestAStatementACancelRequestEndsIsHandedBack(t *testing.T) {
+	t.Parallel()
+	pool := storetest.Open(t).Pool
+	raw := deliveryRaw(t, fakeKind, applyEpoch, 1, "delivery-cancel-request", `{}`)
+	var ended []error
+	registry := NewRegistry(failingFirst("ci_fake_cancel_request", &handlerCalls{}, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `select pg_cancel_backend(pg_backend_pid())`)
+		ended = append(ended, err)
+		return err
+	}))
+	result, err := applyAlone(t, pool, registry, raw)
+	if len(ended) != 1 || !store.ReadSQLState(ended[0]).Is("57014") {
+		t.Fatalf("the handler's own cancel request ended its statement with %v; want one 57014", ended)
+	}
+	if !store.ReadSQLState(err).Is("57014") || result.Parked != "" {
+		t.Errorf("the apply alone a cancel request ended = %+v, %v; want SQLSTATE 57014 returned, so the intake hands the message back, and nothing parked",
+			result, err)
+	}
+	if row, ok := readParked(t, pool, applyEpoch, 1); ok {
+		t.Errorf("the message a cancel request ended is parked: %+v", row)
+	}
+	result, err = applyAlone(t, pool, registry, raw)
+	if err != nil || result.Parked != "" || result.Outcome != Acknowledge || len(result.Applied) != 1 {
+		t.Errorf("the message delivered again and applied alone = %+v, %v; want it applied and acknowledged", result, err)
 	}
 }
