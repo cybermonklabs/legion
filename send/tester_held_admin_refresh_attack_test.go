@@ -89,8 +89,8 @@ func TestTesterAttackAnInterestDeleteDuringAHeldFirstRegistrationLandsNoDeletedT
 			record, found := testerStoredRecord(t, rig, target)
 			t.Logf("%s: the held registration answered %d; the record reads found %t title %q topics %v", name, code, found, record.Title, record.Topics)
 			switch {
-			case deleted && deleteCode == http.StatusOK && code == http.StatusOK:
-				t.Errorf("the first registration whose write was held behind an answered delete answered 200; want its refusal")
+			case deleted && deleteCode >= 200 && deleteCode < 300 && code == http.StatusOK:
+				t.Errorf("the first registration whose write was held behind a delete answered %d answered 200; want its refusal", deleteCode)
 			case deleted && found && (slices.Contains(record.Topics, keep) || slices.Contains(record.Topics, drop)):
 				t.Errorf("after the release the record holds a topic the session's delete removed: %v", record.Topics)
 			case !deleted && (code != http.StatusOK || !found || !slices.Contains(record.Topics, drop)):
@@ -102,8 +102,9 @@ func TestTesterAttackAnInterestDeleteDuringAHeldFirstRegistrationLandsNoDeletedT
 
 // The reviewer's item 2 at #12513's 5018ff4c (aae758d1, the refresh skip): a registration under the
 // scope of the session's record, inside the refresh age, with a changed title and a new topic T, held
-// after its entry is visible, then an unsubscribe of T. The record must not end with T. Controls: the
-// same with no unsubscribe, where the held registration lands with T; and with the title unchanged.
+// after its entry is visible, then an unsubscribe of T. The record must not end with T. A second case
+// keeps the record's own title, which the refresh skip takes as the same registration. Control: the
+// changed title with no unsubscribe, where the held registration lands with T.
 func TestTesterAttackAnUnsubscribeDuringAHeldChangedRegistrationFencesItsWrite(t *testing.T) {
 	t.Parallel()
 	const keep, topic = "notifications.team.tester-refresh-keep", "notifications.team.tester-refresh-t"
