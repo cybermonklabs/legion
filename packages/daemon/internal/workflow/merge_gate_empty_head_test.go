@@ -35,7 +35,6 @@ func TestAMergeTaskThatPassedAtNoHeadAndWhoseOwnPullRequestMergedToMainEndsItsMe
 			pullA := f.pulls["a"]
 			mustTake(t, "a person's merge of A's pull request into main", apply("merged-a", intake.PullRequestMerged{
 				Repo: pullA.Repo, Number: pullA.Number, HeadSHA: "head-a", MergeSHA: "merge-a", Base: "main", MergedAt: stepClock.Add(time.Hour)}))
-			joinsEndAll(t, f.pool, f.engine)
 			deliverStart(t, f.pool, f.issue.Key, "b", claim.RolePlanner)
 			planned := completedBy(t, f.issue.Key, claim.RolePlanner, "planner-b", "b", "")
 			planned.Commit, planned.HandoffRecord = tc.commit, "b-plan"

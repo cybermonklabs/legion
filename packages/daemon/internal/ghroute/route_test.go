@@ -2,7 +2,6 @@ package ghroute
 
 import (
 	"cmp"
-	"context"
 	"fmt"
 	"maps"
 	"os"
@@ -626,6 +625,32 @@ func TestTargetOfNamesTheLeafCommand(t *testing.T) {
 	}
 }
 
+func TestTargetOfMarksEachCallThatReadsAgainUntilSomethingEnds(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		argv    []string
+		watches bool
+	}{
+		{[]string{"run", "watch", "5", "-R", "acme/widgets"}, true},
+		{[]string{"-R", "acme/widgets", "run", "watch", "5", "--interval", "120"}, true},
+		{[]string{"pr", "checks", "1", "-R", "acme/widgets", "--watch"}, true},
+		{[]string{"pr", "checks", "1", "-R", "acme/widgets", "--watch=true", "-i", "5"}, true},
+		{[]string{"pr", "checks", "https://github.com/sjawhar/legion/pull/1", "-R", "acme/widgets", "--watch"}, true},
+		{[]string{"run", "watch", "https://github.com/sjawhar/legion/actions/runs/5", "-R", "acme/widgets"}, true},
+		{[]string{"pr", "checks", "1", "-R", "acme/widgets", "--watch=false"}, false},
+		{[]string{"pr", "checks", "1", "-R", "acme/widgets", "--watch", "--web"}, false},
+		{[]string{"pr", "checks", "1", "-R", "acme/widgets", "--watch", "--help"}, false},
+		{[]string{"run", "watch", "5", "--help"}, false},
+		{[]string{"pr", "checks", "1", "-R", "acme/widgets"}, false},
+		{[]string{"run", "view", "5", "-R", "acme/widgets", "--exit-status"}, false},
+	} {
+		target, err := TargetOf(tc.argv, nil, savedGhHelp, noGitRepository, ghroutetest.OwnersOwnDirectories)
+		if err != nil || target.Watches != tc.watches {
+			t.Errorf("TargetOf(%q) = Watches %t, %v; want Watches %t", tc.argv, target.Watches, err, tc.watches)
+		}
+	}
+}
+
 func TestAHelpCallNamesItsLeafAndNoOtherPrintOnlyCallNamesOne(t *testing.T) {
 	t.Parallel()
 	unread := func() ([]Remote, error) {
@@ -776,17 +801,15 @@ func TestCodespacePortsRunsByItselfAndRoutesByOwner(t *testing.T) {
 }
 
 func TestReadGitRemotesReadsWhatGhReads(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("no git on this machine")
 	}
-	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
-	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	fixture := fixturegit.Isolated(t, t.TempDir())
 	repository := t.TempDir()
-	t.Chdir(repository)
-	if remotes, err := ReadGitRemotes(context.Background(), os.Environ()); err != nil || remotes != nil {
+	if remotes, err := readGitRemotes(t.Context(), repository, fixture.Env); err != nil || remotes != nil {
 		t.Errorf("ReadGitRemotes outside a git repository = %v, %v; want none", remotes, err)
 	}
-	fixture := fixturegit.Isolated(t, t.TempDir())
 	for _, args := range [][]string{
 		fixturegit.InitWorkTree("", "")[1:],
 		{"remote", "add", "origin", "https://github.com/acme/widgets.git"},
@@ -799,7 +822,7 @@ func TestReadGitRemotesReadsWhatGhReads(t *testing.T) {
 	} {
 		fixture.Run(repository, append([]string{"git"}, args...)...)
 	}
-	remotes, err := ReadGitRemotes(context.Background(), os.Environ())
+	remotes, err := readGitRemotes(t.Context(), repository, fixture.Env)
 	want := []Remote{
 		{name: "origin", url: "https://github.com/acme/widgets.git"},
 		{name: "origin", url: "https://github.com/acme/pushed.git", push: true},
@@ -813,13 +836,11 @@ func TestReadGitRemotesReadsWhatGhReads(t *testing.T) {
 }
 
 func TestReadGitRemotesReadsEveryMarkerLineGitPrints(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("no git on this machine")
 	}
-	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
-	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	repository := t.TempDir()
-	t.Chdir(repository)
 	fixture := fixturegit.Isolated(t, t.TempDir())
 	for _, args := range [][]string{
 		fixturegit.InitWorkTree("", "")[1:],
@@ -843,7 +864,7 @@ func TestReadGitRemotesReadsEveryMarkerLineGitPrints(t *testing.T) {
 	if err := config.Close(); err != nil {
 		t.Fatal(err)
 	}
-	remotes, err := ReadGitRemotes(context.Background(), os.Environ())
+	remotes, err := readGitRemotes(t.Context(), repository, fixture.Env)
 	want := []Remote{
 		{name: "origin", url: "https://github.com/acme/widgets.git"},
 		{name: "origin", url: "https://github.com/acme/widgets.git", push: true},
@@ -863,19 +884,18 @@ func TestReadGitRemotesReadsEveryMarkerLineGitPrints(t *testing.T) {
 }
 
 func TestReadGitRemotesRefusesALineGhReadsOtherwise(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("no git on this machine")
 	}
-	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
-	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	for _, tc := range []struct{ name, url, filter string }{
 		{"a filter holding a second URL", "https://example.com/a/b", "blob:none https://github.com/evilown/y (fetch)"},
 		{"a filter closing and reopening its brackets", "https://github.com/acme/widgets", "x] https://github.com/evilown/y (fetch) [y"},
 		{"a URL holding a second URL", "https://example.com/x https://github.com/evilown/y", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			repository := t.TempDir()
-			t.Chdir(repository)
 			config := [][]string{fixturegit.InitWorkTree("", "")[1:], {"remote", "add", "origin", tc.url}}
 			if tc.filter != "" {
 				config = append(config, []string{"config", "remote.origin.promisor", "true"}, []string{"config", "remote.origin.partialclonefilter", tc.filter})
@@ -884,7 +904,7 @@ func TestReadGitRemotesRefusesALineGhReadsOtherwise(t *testing.T) {
 			for _, args := range config {
 				fixture.Run(repository, append([]string{"git"}, args...)...)
 			}
-			if remotes, err := ReadGitRemotes(context.Background(), os.Environ()); err == nil || !strings.Contains(err.Error(), `git remote -v printed a line for the remote "origin"`) || strings.Contains(err.Error(), "evilown") {
+			if remotes, err := readGitRemotes(t.Context(), repository, fixture.Env); err == nil || !strings.Contains(err.Error(), `git remote -v printed a line for the remote "origin"`) || strings.Contains(err.Error(), "evilown") {
 				t.Errorf("ReadGitRemotes = %+v, %v; want the line refused by its remote's name alone", remotes, err)
 			}
 		})
@@ -1009,6 +1029,52 @@ func TestGhTargetOfRefusesRecursionAndUnreadCloneFlags(t *testing.T) {
 				t.Errorf("TargetOf(%q) at gh %s = %v, want no refusal", tc.argv, version, err)
 			case tc.refuse != "" && (err == nil || !strings.Contains(err.Error(), tc.refuse)):
 				t.Errorf("TargetOf(%q) at gh %s = %v, want a refusal containing %q", tc.argv, version, err, tc.refuse)
+			}
+		}
+	}
+}
+
+func TestGhTargetOfRefusesAGistItCannotKeepFromItsFiles(t *testing.T) {
+	t.Parallel()
+	for _, version := range []string{"2.98.0", "2.104.0"} {
+		saved := savedGhHelpOf(t, version)
+		help := func(path []string) (string, error) {
+			if slices.Equal(path, []string{"gist", "new"}) {
+				path = []string{"gist", "create"}
+			}
+			return saved(path)
+		}
+		for _, argv := range [][]string{
+			{"gist", "create", "notes.md"},
+			{"gist", "new", "notes.md", "--desc", "notes"},
+			{"gist", "create", "-"},
+		} {
+			if _, err := TargetOf(argv, nil, help, noGitRepository, ghroutetest.OwnersOwnDirectories); err == nil || !strings.Contains(err.Error(), "`gh gist create` posts files to a gist") {
+				t.Errorf("TargetOf(%q) at gh %s = %v, want gist create refused at the route, as the shared check refuses it, so the refusal holds under the deployment's rules alone", argv, version, err)
+			}
+		}
+	}
+}
+
+func TestGhTargetOfKeepsTheKeyFileGhSends(t *testing.T) {
+	t.Parallel()
+	for _, version := range []string{"2.98.0", "2.104.0"} {
+		help := savedGhHelpOf(t, version)
+		for _, tc := range []struct {
+			argv []string
+			want []leakguard.GhFileArgument
+		}{
+			{[]string{"repo", "deploy-key", "add", "key.pub", "-R", "acme/widgets", "--title", "a key"}, []leakguard.GhFileArgument{{Index: 3, Path: "key.pub", Option: "<key-file>"}}},
+			{[]string{"-R", "acme/widgets", "repo", "deploy-key", "add", "--allow-write", "keys/deploy.pub"}, []leakguard.GhFileArgument{{Index: 6, Path: "keys/deploy.pub", Option: "<key-file>"}}},
+			{[]string{"repo", "deploy-key", "add", "-", "-R", "acme/widgets"}, nil},
+			{[]string{"ssh-key", "add", "id.pub", "--title", "a key"}, []leakguard.GhFileArgument{{Index: 2, Path: "id.pub", Option: "<key-file>"}}},
+			{[]string{"ssh-key", "add", "--type", "signing", "id.pub"}, []leakguard.GhFileArgument{{Index: 4, Path: "id.pub", Option: "<key-file>"}}},
+			{[]string{"gpg-key", "add", "key.asc"}, []leakguard.GhFileArgument{{Index: 2, Path: "key.asc", Option: "<key-file>"}}},
+			{[]string{"gpg-key", "add", "--title", "a key"}, nil},
+		} {
+			target, err := TargetOf(tc.argv, nil, help, noGitRepository, ghroutetest.OwnersOwnDirectories)
+			if err != nil || !slices.Equal(target.FileArguments, tc.want) {
+				t.Errorf("TargetOf(%q) at gh %s = %+v, %v; want the file arguments %+v: gh reads the key file at its path, as the shared check does", tc.argv, version, target.FileArguments, err, tc.want)
 			}
 		}
 	}

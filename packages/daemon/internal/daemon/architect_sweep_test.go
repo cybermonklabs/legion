@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -125,14 +126,14 @@ func TestTheArchitectSweepTickSendsARootArchitectTheWorkOfItsEntry(t *testing.T)
 	}
 }
 
-func TestTheArchitectSweepWakesTheControllerForAStallInAQuietProject(t *testing.T) {
+func TestTheArchitectSweepDoesNotRunForAnUntakenTaskAlone(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
 	log := quietLogger()
 	records := record.NewStore()
 	registerProjectController(t, pool, quietStallProject)
-	root := seedQuietArchitectStall(t, pool)
+	root := seedQuietArchitectStall(t, pool, time.Now().UTC().Add(-20*time.Minute))
 
 	engine := workflow.New(records, workflow.Config{Project: quietStallProject, Repositories: testRepositories,
 		Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
@@ -151,33 +152,28 @@ func TestTheArchitectSweepWakesTheControllerForAStallInAQuietProject(t *testing.
 	}
 
 	w.applyEntrySweep(pg.Worker(ctx, pg.ClassSupervise), time.Now())
-	if n := swept(); n != 1 {
-		t.Fatalf("the sweep over a quiet project whose one root's architect took nothing applied %d facts, want the one that wakes the controller", n)
+	if n := swept(); n != 0 {
+		t.Fatalf("the sweep applied %d facts for an untaken task, want none", n)
 	}
-	wakes := architectStalledWakes(t, pool, root.Key)
-	if len(wakes) != 1 || !strings.HasPrefix(wakes[0], record.ArchitectTookNothing.Words()+":") {
-		t.Fatalf("the architect-stalled wakes of %s = %q, want the one wake of the first arm", root.Key, wakes)
+	if wakes := architectStalledWakes(t, pool, root.Key); len(wakes) != 0 {
+		t.Fatalf("controller stall notices for %s = %q, want none", root.Key, wakes)
 	}
 	if starts := sweptStarts(t, pool, root.Key); len(starts) != 0 {
-		t.Fatalf("the sweep wrote %s %+v, want no start: its architect holds the task of its entry, and the wake is what is left", root.Key, starts)
+		t.Fatalf("the sweep wrote %s %+v, want no start: its architect already holds the task of its entry", root.Key, starts)
 	}
 
 	w.applyEntrySweep(pg.Worker(ctx, pg.ClassSupervise), time.Now().Add(time.Second))
-	if n := swept(); n != 1 {
-		t.Fatalf("a second sweep after the wake applied %d facts in all, want still the one: the mark shuts the gate once the stall is told", n)
-	}
-	if wakes := architectStalledWakes(t, pool, root.Key); len(wakes) != 1 {
-		t.Fatalf("the architect-stalled wakes of %s after a second sweep = %q, want the one", root.Key, wakes)
+	if n := swept(); n != 0 {
+		t.Fatalf("the second sweep brought the total to %d facts, want none", n)
 	}
 }
 
 const quietStallProject = "ARCHSTALL"
 
-func seedQuietArchitectStall(t *testing.T, pool *store.Pool) record.Issue {
+func seedQuietArchitectStall(t *testing.T, pool *store.Pool, queued time.Time) record.Issue {
 	t.Helper()
 	ctx := context.Background()
 	records := record.NewStore()
-	now := time.Now().UTC()
 	root := record.Issue{Key: "ARCHSTALL-910", Tree: "ARCHSTALL-910", Project: quietStallProject, Title: "the root",
 		Phase: phase.Admitted, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
 		Rank: "ARCHSTALL-910", HandedOver: true, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
@@ -190,7 +186,6 @@ func seedQuietArchitectStall(t *testing.T, pool *store.Pool) record.Issue {
 		t.Fatal(err)
 	}
 	const entry = 2
-	queued := now.Add(-20 * time.Minute)
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := recordtest.WriteIssue(ctx, tx, records, root); err != nil {
 			return err
@@ -217,13 +212,13 @@ func seedQuietArchitectStall(t *testing.T, pool *store.Pool) record.Issue {
 	return root
 }
 
-func TestTheArchitectSweepsStallArmsAreServedOnTheStateWhetherOrNotTheControllerWasTold(t *testing.T) {
+func TestStateShowsAnArchitectStallWithoutAControllerNotice(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
 	log := quietLogger()
 	records := record.NewStore()
-	root := seedQuietArchitectStall(t, pool)
+	root := seedQuietArchitectStall(t, pool, time.Now().UTC().Add(-20*time.Minute))
 	engine := workflow.New(records, workflow.Config{Project: quietStallProject, Repositories: testRepositories,
 		Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
 	admission := admit.New(records, engine, 1, quietStallProject, log)
@@ -278,10 +273,201 @@ func TestTheArchitectSweepsStallArmsAreServedOnTheStateWhetherOrNotTheController
 		dispatchProject: quietStallProject, bootID: "test-boot", log: log,
 	}
 	w.applyEntrySweep(pg.Worker(ctx, pg.ClassSupervise), time.Now())
-	if wakes := architectStalledWakes(t, pool, root.Key); len(wakes) != 1 {
-		t.Fatalf("the architect-stalled wakes of %s after the sweep = %q, want the one that tells the registered controller", root.Key, wakes)
+	if wakes := architectStalledWakes(t, pool, root.Key); len(wakes) != 0 {
+		t.Fatalf("the architect-stalled notices of %s after the sweep = %q, want none", root.Key, wakes)
 	}
 	if arms := served(); !slices.Equal(arms, tookNothing) {
-		t.Fatalf("the state serves %s the arms %v after the controller was told, want %v: a told arm still holds", root.Key, arms, tookNothing)
+		t.Fatalf("the state serves %s the arms %v after the sweep, want %v", root.Key, arms, tookNothing)
+	}
+}
+
+func TestDesignGateOverdueReminderDelivery(t *testing.T) {
+	t.Parallel()
+	for _, scenario := range []string{"same run", "gate registered", "root readmitted", "root left admitted", "root waits for a person"} {
+		t.Run(scenario, func(t *testing.T) {
+			ctx := pg.Worker(t.Context(), pg.ClassSupervise)
+			pool := isolatedOutboxPool(t)
+			records, log := record.NewStore(), quietLogger()
+			now := time.Now().UTC().Add(time.Minute)
+			root := seedQuietArchitectStall(t, pool, now.Add(-workflow.ArchitectGateWake-5*time.Minute))
+			engine := workflow.New(records, workflow.Config{Project: quietStallProject, Repositories: testRepositories,
+				Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
+			admission := admit.New(records, engine, 1, quietStallProject, log)
+			admission.UseClock(func() time.Time { return now })
+			if _, err := intake.ApplyFact(ctx, pool, "entry-sweep", "overdue-design", intake.EntrySweep{}, engine, admission); err != nil {
+				t.Fatalf("sweep the overdue root: %v", err)
+			}
+
+			project, err := claim.ProjectToken(quietStallProject)
+			if err != nil {
+				t.Fatal(err)
+			}
+			token, err := claim.NewToken(project, root.Key, claim.RoleArchitect)
+			if err != nil {
+				t.Fatal(err)
+			}
+			topic := notify.RoleTopicPrefix + string(token)
+			publisher := &holderPublisher{}
+			publisher.setAbsent(topic)
+			sup, _ := newOutboxSupervisor(t, project, t.TempDir())
+			sup.store = outboxTreeStore(t, pool)
+			runner := &outbox{pool: pool, records: records, notices: publisher, supervisor: sup,
+				project: project, dispatchProject: quietStallProject, now: func() time.Time { return now }, log: log}
+			if err := runner.RunOnce(ctx); err != nil {
+				t.Fatalf("drain without a role holder: %v", err)
+			}
+			var next time.Time
+			var attempts int
+			if err := pool.QueryRow(ctx, `select next_at, attempts from outbox
+				where issue = $1 and kind = 'notice' and payload->>'kind' = 'design-gate-overdue'`, root.Key).Scan(&next, &attempts); err != nil {
+				t.Fatalf("read the overdue reminder after its delivery wait: %v", err)
+			}
+			if tried, got := publisher.snapshot(); tried != 1 || len(got) != 0 || attempts != 1 || !next.After(now) {
+				t.Fatalf("without a holder: %d publishes attempted, %d delivered, row tried %d times (retry after drain: %t); want one waiting attempt",
+					tried, len(got), attempts, next.After(now))
+			}
+
+			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+				switch scenario {
+				case "gate registered":
+					return records.PutGate(ctx, tx, record.DesignGate{Issue: root.Key, Step: record.DesignStepSpec, ArtifactID: "spec", LatestVersion: 1})
+				case "root readmitted":
+					_, err := tx.Exec(ctx, `update issues set generation = generation + 1, tree_generation = generation + 1 where key = $1`, root.Key)
+					return err
+				case "root left admitted":
+					_, err := recordtest.SeedAt(ctx, tx, records, root, phase.Planning)
+					return err
+				case "root waits for a person":
+					waiting := root
+					waiting.Awaiting = &record.Awaiting{Ask: "wait-ask", Since: record.EventMark{Seq: 1, At: now}}
+					_, err := recordtest.SeedAt(ctx, tx, records, waiting, phase.AwaitingPerson)
+					return err
+				}
+				return nil
+			}); err != nil {
+				t.Fatalf("change the root while the reminder waits: %v", err)
+			}
+			publisher.setAbsent()
+			publisher.holdBy(func() string { return "ses" })
+			now = next.Add(time.Second)
+			if scenario == "root waits for a person" {
+				drainDesignGateReminderBehindBarrier(t, ctx, runner, root)
+			} else if err := runner.RunOnce(ctx); err != nil {
+				t.Fatalf("drain after the architect acquired its role: %v", err)
+			}
+			tried, got := publisher.snapshot()
+			if scenario == "same run" {
+				if tried != 2 || len(got) != 1 || got[0].topic != topic || got[0].holder != "ses" ||
+					got[0].message != "design-gate-overdue on "+root.Key {
+					t.Fatalf("delivery = %+v (%d publish attempts), want the reminder delivered once to %s's session ses", got, tried, topic)
+				}
+			} else if tried != 1 || len(got) != 0 {
+				t.Fatalf("published obsolete reminder after %s: %+v (%d publish attempts, want only the initial wait)", scenario, got, tried)
+			}
+			var waiting bool
+			if err := pool.QueryRow(ctx, `select exists (select from outbox
+				where issue = $1 and kind = 'notice' and payload->>'kind' = 'design-gate-overdue')`, root.Key).Scan(&waiting); err != nil || waiting {
+				t.Fatalf("overdue reminder still queued after the retry = %t, err = %v; want the row finished", waiting, err)
+			}
+			if scenario != "root waits for a person" {
+				return
+			}
+
+			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+				resumed, err := recordtest.SeedAt(ctx, tx, records, root, phase.Admitted)
+				if err != nil {
+					return err
+				}
+				if resumed.TreeRun() != root.TreeRun() {
+					t.Fatalf("resume changed the tree run from %d to %d", root.TreeRun(), resumed.TreeRun())
+				}
+				return records.PutPhase(ctx, tx, record.PhaseRow{Issue: root.Key, Role: claim.RoleArchitect, Claim: token,
+					Entry: 3, EntryTask: "Read the person's answer.", EntryRaisedAt: now})
+			}); err != nil {
+				t.Fatalf("resume the root: %v", err)
+			}
+			sweepAndDrain := func(id string) {
+				t.Helper()
+				if _, err := intake.ApplyFact(ctx, pool, "entry-sweep", id, intake.EntrySweep{}, engine, admission); err != nil {
+					t.Fatalf("sweep after the answer: %v", err)
+				}
+				if err := runner.RunOnce(ctx); err != nil {
+					t.Fatalf("drain after the answer: %v", err)
+				}
+			}
+			sweepAndDrain("inside-the-new-bound")
+			if tried, got := publisher.snapshot(); tried != 1 || len(got) != 0 {
+				t.Fatalf("the resumed root was not overdue yet: %+v after %d publish attempts", got, tried)
+			}
+
+			now = now.Add(workflow.ArchitectGateWake + time.Minute)
+			sweepAndDrain("overdue-again")
+			sweepAndDrain("overdue-after-delivery")
+			if tried, got := publisher.snapshot(); tried != 2 || len(got) != 1 || got[0].topic != topic ||
+				got[0].message != "design-gate-overdue on "+root.Key {
+				t.Fatalf("after the resumed root became overdue: %+v after %d publish attempts, want one reminder to %s", got, tried, topic)
+			}
+		})
+	}
+}
+
+func drainDesignGateReminderBehindBarrier(t *testing.T, ctx context.Context, runner *outbox, root record.Issue) {
+	t.Helper()
+	// Bypass the pool's fact gate as a second process would, to observe the database barrier itself.
+	holderCtx := pg.Worker(ctx, pg.ClassFacts)
+	barrier, err := runner.pool.BeginTx(holderCtx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		t.Fatalf("begin the barrier holder's transaction: %v", err)
+	}
+	defer func() { _ = barrier.Rollback(holderCtx) }()
+	if err := testpg.TakeExclusive(holderCtx, barrier); err != nil {
+		t.Fatalf("take the project barrier: %v", err)
+	}
+	var pid int32
+	if err := barrier.QueryRow(holderCtx, `select pg_backend_pid()`).Scan(&pid); err != nil {
+		t.Fatalf("read the barrier holder's backend: %v", err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- runner.RunOnce(ctx) }()
+	finished := false
+	testwait.Eventually(t, "the reminder settlement to wait for the project barrier or finish", func() bool {
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatalf("drain the obsolete reminder: %v", err)
+			}
+			finished = true
+			return true
+		default:
+		}
+		var waiting bool
+		if err := barrier.QueryRow(holderCtx, `select exists (select 1 from pg_locks
+			where locktype = 'advisory' and not granted and $1 = any(pg_blocking_pids(pid)))`, pid).Scan(&waiting); err != nil {
+			t.Fatalf("read whether settlement waits on the barrier holder: %v", err)
+		}
+		return waiting
+	})
+
+	const standing = `select
+		exists (select from outbox where issue = $1 and kind = 'notice' and payload->>'kind' = 'design-gate-overdue'),
+		exists (select from architect_stalled_notices where issue = $1 and tree = $1 and generation = $2 and arm = 'slow-before-gate')`
+	var queued, marked bool
+	if err := barrier.QueryRow(holderCtx, standing, root.Key, int64(root.TreeRun())).Scan(&queued, &marked); err != nil {
+		t.Fatalf("read the reminder and mark while holding the barrier: %v", err)
+	}
+	if !queued || !marked || finished {
+		t.Fatalf("while the barrier was held: reminder queued = %t, admission marked = %t, drain finished = %t; want both rows to remain and settlement to wait", queued, marked, finished)
+	}
+	if err := barrier.Rollback(holderCtx); err != nil {
+		t.Fatalf("release the project barrier: %v", err)
+	}
+	if err := testwait.Receive(t, "the obsolete reminder to finish after release", done); err != nil {
+		t.Fatalf("drain the obsolete reminder: %v", err)
+	}
+	if err := runner.pool.QueryRow(ctx, standing, root.Key, int64(root.TreeRun())).Scan(&queued, &marked); err != nil {
+		t.Fatalf("read the reminder and mark after release: %v", err)
+	}
+	if queued || marked {
+		t.Fatalf("after release: reminder queued = %t, admission marked = %t; want both rows removed", queued, marked)
 	}
 }

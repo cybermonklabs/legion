@@ -88,6 +88,7 @@ const (
 type DeliveryRank struct {
 	Known             bool
 	Unread            string
+	LinkUnread        bool
 	HasIssue          bool
 	IssueKey, Project string
 	Ranked            deliveryrank.Ranked
@@ -216,6 +217,7 @@ type PullRequest struct {
 	CodeOwners                        []CodeOwnerSet
 	ChangesRequested                  []string
 	ReviewDecision                    string
+	GitHubReadiness                   *GitHubReadiness `json:",omitempty"`
 	Labels                            []string
 }
 

@@ -28,9 +28,6 @@ const askOfLiveDocument = `not exists (
 
 const restorableAsk = withdrawnAsk + ` and ` + askOfLiveDocument
 
-// WithdrawnReason is the reason recorded on an ask the close of issueKey withdrew
-// (planWithdrawal). cmd/dispatch-seed writes the same reason on an ask it places withdrawn on an
-// issue it writes closed, so a seeded withdrawal reads as a close's.
 func WithdrawnReason(issueKey string) string {
 	return fmt.Sprintf("Withdrawn by the close of %s.", issueKey)
 }
@@ -42,7 +39,7 @@ func (s *server) settleIssueBeforeClose(ctx context.Context, issueKey string) {
 	if _, open, err := issueStatus(ctx, issueKey, pooledOwnerRead(s.deps.Store.Pool)); err != nil || !open {
 		return
 	}
-	if err := s.deps.Docs.SettleIssueDocuments(ctx, issueKey); err != nil {
+	if err := s.deps.Docs.SettleIssueDocuments(store.WithoutBeforeCommit(ctx), issueKey); err != nil {
 		slog.Warn("dispatch: close an issue whose documents did not all settle first", "issue", issueKey, "error", docs.LoggedError(err))
 	}
 }

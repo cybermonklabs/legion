@@ -30,6 +30,7 @@ type Walk struct {
 	StoppedReason     string
 	HoldReason        record.HoldReason
 	HoldOriginUnknown bool
+	VerifyingOver     bool
 	Wait              record.StepWait
 	WaitSince         *time.Time
 	JoinAttempt       int
@@ -77,8 +78,9 @@ func walksOf(key string, stored *record.StoredPlan) []Walk {
 func walkOfTask(key string, stored *record.StoredPlan, task record.PlanTask, merging string) Walk {
 	w := Walk{Stored: true, Task: task.Task, ID: task.ID, Branch: task.BranchOf(key), Text: task.BlockText, Steps: stored.Steps[task.Task], Needs: task.Needs,
 		Merges: task.Task == merging, State: task.State, Place: task.Place, StoppedReason: task.StoppedReason,
-		HoldReason: task.HoldReason, HoldOriginUnknown: task.HoldOriginUnknown, Wait: task.StepWait, WaitSince: task.StepWaitSince,
-		JoinAttempt: task.JoinAttempt, Version: stored.Version, TaskAttestations: stored.TaskAttestations, Roles: stored.Roles}
+		HoldReason: task.HoldReason, HoldOriginUnknown: task.HoldOriginUnknown, VerifyingOver: task.VerifyingOver, Wait: task.StepWait,
+		WaitSince: task.StepWaitSince, JoinAttempt: task.JoinAttempt, Version: stored.Version, TaskAttestations: stored.TaskAttestations,
+		Roles: stored.Roles}
 	w.walkLine(stored.RetroBesideMerge)
 	return w
 }
@@ -141,7 +143,8 @@ func (w Walk) runPlace(role claim.Role) (record.StepPlace, bool) {
 }
 
 func (w Walk) planTask() record.PlanTask {
-	return record.PlanTask{ID: w.ID, Task: w.Task, State: w.State, Place: w.Place, HoldReason: w.HoldReason, HoldOriginUnknown: w.HoldOriginUnknown}
+	return record.PlanTask{ID: w.ID, Task: w.Task, State: w.State, Place: w.Place, HoldReason: w.HoldReason,
+		HoldOriginUnknown: w.HoldOriginUnknown, VerifyingOver: w.VerifyingOver}
 }
 
 func (w Walk) stepAt(place record.TaskPlace) (record.PlanStep, bool) {
@@ -292,19 +295,27 @@ func (e *Engine) moveTask(ctx context.Context, tx pgx.Tx, s *TaskScope, to phase
 		return fmt.Errorf("move task %s of %s to %s at %+v: that place of its line %v runs as %q", w.Task, issue.Key, to, place, w.Line, derived)
 	}
 	if place != w.Place || state != w.State {
-		starts := state == record.TaskRunning && (w.State == record.TaskWaiting || w.State == record.TaskStopped)
+		stopped := w.State == record.TaskStopped
+		starts := state == record.TaskRunning && (w.State == record.TaskWaiting || stopped)
 		if err := e.store.MoveTask(ctx, tx, s.taskID, place, state); err != nil {
 			return err
 		}
 		w.Place, w.State, w.HoldOriginUnknown, w.Wait, w.WaitSince = place, state, false, record.StepWaitNone, nil
 		s.run = record.StepRef{}
-		if starts && joinsNeeds(*w, issue.Key) {
-			since := e.now()
-			attempt, err := e.store.WaitForJoin(ctx, tx, issue.Key, issue.Generation, w.Task, since)
-			if err != nil {
+		if starts {
+			if err := e.snapshotTaskInputs(ctx, tx, s); err != nil {
 				return err
 			}
-			w.Wait, w.WaitSince, w.JoinAttempt = record.StepWaitJoin, &since, attempt
+		}
+		if starts && s.plan.TaskAttestations && !s.plan.Implements(w.Task) {
+			row, _ := s.plan.TaskOf(w.Task)
+			if stopped || row.Counts.Pass > 0 {
+				attempt, err := e.store.AdvanceJoinAttempt(ctx, tx, issue.Key, issue.Generation, w.Task)
+				if err != nil {
+					return err
+				}
+				w.JoinAttempt = attempt
+			}
 		}
 	}
 	if issue.OwnState == record.IssueVerifying && !w.Merges {
@@ -318,6 +329,13 @@ func (e *Engine) moveTask(ctx context.Context, tx pgx.Tx, s *TaskScope, to phase
 			return fmt.Errorf("move task %s of %s to %s: its plan rows are gone", w.Task, issue.Key, to)
 		}
 		own = ownStateAfter(own, walksOf(issue.Key, stored))
+		if own == record.IssueVerifying {
+			over := verifyingOver(stored, w.Task, place)
+			if err := e.store.MarkVerifyingOver(ctx, tx, issue.Key, issue.Generation, over); err != nil {
+				return err
+			}
+			w.VerifyingOver = over == w.Task
+		}
 	}
 	issue.OwnState = own
 	running, err := e.runningAt(ctx, tx, *issue, to, nil)
@@ -326,6 +344,16 @@ func (e *Engine) moveTask(ctx context.Context, tx pgx.Tx, s *TaskScope, to phase
 	}
 	issue.Running = running
 	return nil
+}
+
+func verifyingOver(stored *record.StoredPlan, task string, place record.TaskPlace) string {
+	if place.Kind == record.PlaceMerge {
+		return task
+	}
+	if merging, ok := stored.MergingTask(); ok {
+		return merging
+	}
+	return task
 }
 
 func ownStateOf(to phase.Phase) record.IssueState {
@@ -356,10 +384,6 @@ func ownStateAfter(own record.IssueState, tasks []Walk) record.IssueState {
 
 func (e *Engine) runningAt(ctx context.Context, tx pgx.Tx, issue record.Issue, at phase.Phase, hold *record.Hold) ([]record.RunningStep, error) {
 	return e.store.RunningSteps(ctx, tx, issue, record.PhaseCopy{Phase: at, Hold: hold})
-}
-
-func joinsNeeds(w Walk, key string) bool {
-	return w.Branch != claim.IssueBranch(key) || len(w.Needs) > 0
 }
 
 func (e *Engine) readRunning(ctx context.Context, tx pgx.Tx, s *TaskScope) error {

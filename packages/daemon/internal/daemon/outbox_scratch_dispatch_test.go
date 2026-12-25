@@ -140,13 +140,6 @@ func TestOutboxPostsALongPacketWholeAndOnceAgainstScratchDispatch(t *testing.T) 
 	}
 }
 
-// The outbox's four kinds of post are comments: a notice, the reason of a status write, the fence
-// of a set-back whose request may not have landed (fenceUnlanded) and the fence of an unsettled
-// write (intake.FenceOwnWrite). Against a scratch Dispatch each is one comment.created event whose
-// author is the daemon's session; the notice, the reason and the set-back's fence each carry their
-// row's marker, and each fence moves the issue's last_seq by one. The notice's first run stops
-// between its post and its record, and a restarted outbox settles it with no second post. No
-// request the daemon's client sends goes to a message route.
 func TestANoticeAStatusReasonAndBothFencesAreCommentsAgainstScratchDispatch(t *testing.T) {
 	t.Parallel()
 	baseURL, token := startScratchDispatch(t)
@@ -240,18 +233,6 @@ func TestANoticeAStatusReasonAndBothFencesAreCommentsAgainstScratchDispatch(t *t
 	}
 }
 
-// A notice that quotes an agent's words names whatever parties those words name, by their
-// addresses: an agent's, a role's and a person's in prose, an agent whose session no route
-// reaches, more agents than Dispatch takes in one comment, an agent after a stray backtick, inside
-// a code span of several words, in an inline HTML tag and in a fenced code block, an agent as a
-// link's address with words after the link, an agent and a role each written right after a link's
-// `)` with no space, which Dispatch reads as one span with the link's address, and a reference to
-// an agent's document. The outbox posts a backward move's notice and a status write's reason that
-// quote them, each with a backslash before the colon of each party address
-// (record.MessagePost.Posted): Dispatch takes each comment, reads no mention in either and makes
-// no delivery attempt, and the reference to the document stays as written. A reader of the
-// rendered comment sees each address of the prose, the one after the stray backtick among them, as
-// the agent wrote it.
 func TestANoticeThatNamesPartiesReachesNoneAndIsPostedAgainstScratchDispatch(t *testing.T) {
 	t.Parallel()
 	baseURL, token := startScratchDispatch(t)
@@ -825,22 +806,31 @@ func startScratchDispatchOn(t *testing.T, options scratchDispatchOptions) *scrat
 }
 
 func (d *scratchDispatch) start() {
-	t := d.t
-	t.Helper()
+	d.t.Helper()
+	if err := d.launch(); err != nil {
+		d.t.Fatal(err)
+	}
+}
+
+func (d *scratchDispatch) launch() error {
 	deadline := time.Now().Add(2 * time.Minute)
-	if testDeadline, ok := t.Deadline(); ok && testDeadline.Add(-10*time.Second).Before(deadline) {
+	if testDeadline, ok := d.t.Deadline(); ok && testDeadline.Add(-10*time.Second).Before(deadline) {
 		deadline = testDeadline.Add(-10 * time.Second)
 	}
 	if d.socket == nil {
-		d.socket, d.port = ownPort(t)
+		socket, port, err := ownPort(d.t)
+		if err != nil {
+			return err
+		}
+		d.socket, d.port = socket, port
 		d.base = fmt.Sprintf("http://127.0.0.1:%d", d.port)
 	}
 	fd := int(d.socket.Fd())
 	if err := syscall.SetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_REUSEADDR, 1); err != nil {
-		t.Fatalf("let scratch Dispatch's socket listen past its closed connections: %v", err)
+		return fmt.Errorf("let scratch Dispatch's socket listen past its closed connections: %w", err)
 	}
 	if err := syscall.Listen(fd, syscall.SOMAXCONN); err != nil {
-		t.Fatalf("listen on scratch Dispatch's port %d: %v", d.port, err)
+		return fmt.Errorf("listen on scratch Dispatch's port %d: %w", d.port, err)
 	}
 	listening := fmt.Sprintf(`msg="dispatch: listening" addr=127.0.0.1:%d`, d.port)
 	command := exec.Command(d.binary)
@@ -875,18 +865,19 @@ func (d *scratchDispatch) start() {
 		command.Stdout = io.MultiWriter(output, d.log)
 	}
 	command.Stderr = command.Stdout
-	err := command.Start()
-	if err != nil {
-		t.Fatalf("start scratch Dispatch: %v", err)
+	if err := command.Start(); err != nil {
+		return fmt.Errorf("start scratch Dispatch: %w", err)
 	}
 	exited := make(chan error, 1)
 	go func() { exited <- command.Wait() }()
 	d.command, d.exited, d.output = command, exited, output
+	var early error
 	if !testwait.Holds(time.Until(deadline), 50*time.Millisecond, func() bool {
 		select {
 		case err := <-exited:
 			d.command = nil
-			t.Fatalf("scratch Dispatch exited before it was ready (%v):\n%s", err, output.String())
+			early = fmt.Errorf("scratch Dispatch exited before it was ready (%v):\n%s", err, output.String())
+			return true
 		default:
 		}
 		if !strings.Contains(output.String(), listening) {
@@ -900,8 +891,9 @@ func (d *scratchDispatch) start() {
 		}
 		return false
 	}) {
-		t.Fatalf("scratch Dispatch did not become ready:\n%s", output.String())
+		return fmt.Errorf("scratch Dispatch did not become ready:\n%s", output.String())
 	}
+	return early
 }
 
 func scratchAppKey(t *testing.T) string {
@@ -922,42 +914,45 @@ var scratchAppKeyOnce = sync.OnceValues(func() (string, error) {
 	return base64.StdEncoding.EncodeToString(block), nil
 })
 
-func ownPort(t *testing.T) (*os.File, int) {
-	t.Helper()
+func ownPort(t *testing.T) (*os.File, int, error) {
 	var lost []int
 	for range ownPortAttempts {
-		probe := ownPortSocket(t, "the probe of scratch Dispatch's port")
+		probe, err := ownPortSocket(t, "the probe of scratch Dispatch's port")
+		if err != nil {
+			return nil, 0, err
+		}
 		if err := syscall.Bind(int(probe.Fd()), &syscall.SockaddrInet4{Addr: [4]byte{127, 0, 0, 1}}); err != nil {
-			t.Fatalf("take a loopback port for scratch Dispatch: %v", err)
+			return nil, 0, fmt.Errorf("take a loopback port for scratch Dispatch: %w", err)
 		}
 		name, err := syscall.Getsockname(int(probe.Fd()))
 		if err != nil {
-			t.Fatalf("read scratch Dispatch's port: %v", err)
+			return nil, 0, fmt.Errorf("read scratch Dispatch's port: %w", err)
 		}
 		port := name.(*syscall.SockaddrInet4).Port
 		if err := probe.Close(); err != nil {
-			t.Fatalf("close the probe of scratch Dispatch's port: %v", err)
+			return nil, 0, fmt.Errorf("close the probe of scratch Dispatch's port: %w", err)
 		}
-		owner := ownPortSocket(t, "scratch Dispatch's port")
+		owner, err := ownPortSocket(t, "scratch Dispatch's port")
+		if err != nil {
+			return nil, 0, err
+		}
 		err = syscall.Bind(int(owner.Fd()), &syscall.SockaddrInet4{Port: port, Addr: [4]byte{127, 0, 0, 1}})
 		if err == nil {
-			return owner, port
+			return owner, port, nil
 		}
 		if !errors.Is(err, syscall.EADDRINUSE) {
-			t.Fatalf("bind scratch Dispatch's socket to port %d: %v", port, err)
+			return nil, 0, fmt.Errorf("bind scratch Dispatch's socket to port %d: %w", port, err)
 		}
 		_ = owner.Close()
 		lost = append(lost, port)
 	}
-	t.Fatalf("scratch Dispatch's socket bound none of the %d ports its probes chose, each held by another socket at its bind: %v",
+	return nil, 0, fmt.Errorf("scratch Dispatch's socket bound none of the %d ports its probes chose, each held by another socket at its bind: %v",
 		ownPortAttempts, lost)
-	return nil, 0
 }
 
 const ownPortAttempts = 32
 
-func ownPortSocket(t *testing.T, what string) *os.File {
-	t.Helper()
+func ownPortSocket(t *testing.T, what string) (*os.File, error) {
 	syscall.ForkLock.RLock()
 	fd, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_STREAM, 0)
 	if err == nil {
@@ -965,11 +960,11 @@ func ownPortSocket(t *testing.T, what string) *os.File {
 	}
 	syscall.ForkLock.RUnlock()
 	if err != nil {
-		t.Fatalf("make %s: %v", what, err)
+		return nil, fmt.Errorf("make %s: %w", what, err)
 	}
 	file := os.NewFile(uintptr(fd), what)
 	t.Cleanup(func() { _ = file.Close() })
-	return file
+	return file, nil
 }
 
 func (d *scratchDispatch) stop() bool {

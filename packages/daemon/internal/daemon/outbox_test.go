@@ -3990,24 +3990,17 @@ func (outboxActs) PrepareReview(context.Context, string, reviewObjects, reviewOr
 	return nil
 }
 
-func (a outboxActs) Remove(ctx context.Context, working workspace.Workspace, store sync.Locker, _ paneuser.Lines) error {
-	if a.remove == nil {
-		return nil
-	}
-	return a.remove(ctx, working, store)
-}
-
-func (a outboxActs) RemoveIssue(ctx context.Context, working workspace.Workspace, store sync.Locker, log paneuser.Lines) error {
+func (a outboxActs) RemoveIssue(ctx context.Context, working workspace.Workspace, store sync.Locker, _ paneuser.Lines) error {
 	copies, err := workspace.TaskCopies(working)
-	if err != nil {
+	if err != nil || a.remove == nil {
 		return err
 	}
 	for _, task := range copies {
-		if err := a.Remove(ctx, task, store, log); err != nil {
+		if err := a.remove(ctx, task, store); err != nil {
 			return err
 		}
 	}
-	return a.Remove(ctx, working, store, log)
+	return a.remove(ctx, working, store)
 }
 
 func (a outboxActs) Unprovisioned(ctx context.Context, working workspace.Workspace) (string, error) {
@@ -4061,7 +4054,6 @@ func (s *outboxClaimStore) refuse(err error) {
 	s.refused = err
 }
 
-// StampStop is the store's mark of a retired claim's stop, which no case here reads.
 func (s *outboxClaimStore) StampStop(context.Context, claim.Token, int64) (bool, error) {
 	return false, nil
 }
@@ -4235,8 +4227,7 @@ func TestAReopenedIssueStartsItsRolesAfterTheirMachinesWereEvicted(t *testing.T)
 	runner := &outbox{
 		dispatchProject: "LEGION",
 		pool:            pool, records: records, supervisor: sup, trees: trees, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
-		githubAPI: newBranchGitHub(t, nil, branchExists).url,
-		dispatch:  &outboxDispatch{issue: dispatch.Issue{Key: root.Key, Status: "todo"}}, handlers: []intake.Handler{engine, admission},
+		dispatch: &outboxDispatch{issue: dispatch.Issue{Key: root.Key, Status: "todo"}}, handlers: []intake.Handler{engine, admission},
 		now: func() time.Time { return time.Now().Add(time.Hour) }, log: quietLogger(),
 		acts: outboxActs{
 			provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
@@ -4282,10 +4273,8 @@ func TestAReopenedIssueStartsItsRolesAfterTheirMachinesWereEvicted(t *testing.T)
 		t.Fatalf("apply the todo: %v", err)
 	}
 	drainFixtureRank(t, pool, admission, runner.dispatch, engine, admission)
-	for range 2 {
-		if err := runner.RunOnce(ctx); err != nil {
-			t.Fatalf("run the re-admission effects: %v", err)
-		}
+	if err := runner.RunOnce(ctx); err != nil {
+		t.Fatalf("run the re-admission effects: %v", err)
 	}
 	restarted, held := sup.Machine(token)
 	if !held || restarted == machine {

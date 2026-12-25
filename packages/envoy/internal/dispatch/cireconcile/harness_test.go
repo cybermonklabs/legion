@@ -18,12 +18,12 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cistore"
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
@@ -310,6 +310,13 @@ func (h *harness) replica() *Reconciler {
 		Pace:         0,
 		now:          h.ciClock.Now,
 	}
+}
+
+func (h *harness) restart() {
+	h.t.Helper()
+	fresh := h.replica()
+	fresh.Logger, fresh.now = h.reconciler.Logger, h.reconciler.now
+	h.reconciler = fresh
 }
 
 var longAgo = time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)

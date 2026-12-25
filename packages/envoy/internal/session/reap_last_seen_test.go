@@ -12,8 +12,8 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/kvchunk/kvchunktest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
@@ -120,7 +120,7 @@ func newReapHeartbeatRig(t *testing.T, chunked bool) *reapHeartbeatRig {
 		t.Fatal(err)
 	}
 	topics := counterReapTopics(chunked)
-	if err := r.known.RecordWithin(testwait.Context(t), KnownSession{SessionID: "ses_reap_heartbeat", Title: "record kept after the entry", Topics: topics}, nil); err != nil {
+	if err := register(t, r.known, KnownSession{SessionID: "ses_reap_heartbeat", Title: "record kept after the entry", Topics: topics}); err != nil {
 		t.Fatal(err)
 	}
 	if chunked {

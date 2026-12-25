@@ -148,6 +148,7 @@ type Credential struct {
 	Projects             []string
 	ResultsOnly          bool
 	CI                   *oauthwire.Run
+	DeploysOnly          bool
 	ServiceAccount       bool
 	ServiceAccountIssuer string
 }
@@ -1302,21 +1303,34 @@ type ArchitectureTreeTotals struct {
 
 // ArchitectureTreeComponent is one component with its counts and the issues
 // counted, each saying how it qualified. Source is the repository of the
-// source whose files define it.
+// source whose files define it. DependsOn is the ids of the components it
+// depends on, sorted, as clients from before the kinds read them; Dependencies
+// is the same edges in the same order, each with its kind.
 type ArchitectureTreeComponent struct {
-	ID        string                  `json:"id"`
-	Source    string                  `json:"source"`
-	Title     string                  `json:"title"`
-	Parent    *string                 `json:"parent"`
-	DependsOn []string                `json:"depends_on"`
-	Paths     []string                `json:"paths"`
-	External  bool                    `json:"external"`
-	Prose     string                  `json:"prose"`
-	Done      int                     `json:"done"`
-	Total     int                     `json:"total"`
-	OwnDone   int                     `json:"own_done"`
-	OwnTotal  int                     `json:"own_total"`
-	Issues    []ArchitectureTreeIssue `json:"issues"`
+	ID           string                       `json:"id"`
+	Source       string                       `json:"source"`
+	Title        string                       `json:"title"`
+	Parent       *string                      `json:"parent"`
+	DependsOn    []string                     `json:"depends_on"`
+	Dependencies []ArchitectureTreeDependency `json:"dependencies"`
+	Paths        []string                     `json:"paths"`
+	External     bool                         `json:"external"`
+	Prose        string                       `json:"prose"`
+	Done         int                          `json:"done"`
+	Total        int                          `json:"total"`
+	OwnDone      int                          `json:"own_done"`
+	OwnTotal     int                          `json:"own_total"`
+	Issues       []ArchitectureTreeIssue      `json:"issues"`
+}
+
+// ArchitectureTreeDependency is one depends_on edge of a component: the id of
+// the component it depends on, and the edge's kind, build or runtime, each as
+// notes.DependencyKind defines it.
+// Kind is null for an edge a build from before the kinds stored, until its
+// source is imported again.
+type ArchitectureTreeDependency struct {
+	ID   string  `json:"id"`
+	Kind *string `json:"kind" enum:"build,runtime"`
 }
 
 // ArchitectureTreeIssue is an issue counted for a component. Attached is how:
@@ -1444,8 +1458,7 @@ func RoleOfDocumentSlug(slug string) string {
 	return ""
 }
 
-// ArtifactReview is one human review of a document, pinned to the version it was
-// given on: an approval, or a request for changes with a reason. EventSeq is the
+// ArtifactReview approves or requests changes to one version of a document. EventSeq is the
 // sequence of the artifact.* event the review appended on its document's owner, nil
 // for a review recorded before Dispatch kept it; the approval read returns it as
 // ArtifactApproval.Seq, and the review list does not carry it.
@@ -1457,6 +1470,7 @@ type ArtifactReview struct {
 	Kind                string    `json:"kind"`
 	CarriesVersion      *int      `json:"carries_version"`
 	Actor               Actor     `json:"actor"`
+	ParentIssueKey      *string   `json:"parent_issue_key,omitempty"`
 	Reason              *string   `json:"reason"`
 	AskID               *string   `json:"ask_id"`
 	CreatedAt           time.Time `json:"created_at"`
@@ -1518,6 +1532,7 @@ type ArtifactReviewEventPayload struct {
 	Kind                string  `json:"kind"`
 	CarriesVersion      *int    `json:"carries_version"`
 	Actor               Actor   `json:"actor"`
+	ParentIssueKey      *string `json:"parent_issue_key,omitempty"`
 	Reason              *string `json:"reason"`
 	AskID               *string `json:"ask_id"`
 	ContentSHA256       *string `json:"content_sha256,omitempty"`
@@ -1932,7 +1947,9 @@ type CheckCI struct {
 
 // CheckResultEventPayload is the payload of result.recorded, appended on the check's issue: the
 // result, the issue it was recorded on (Issue, which is the check's issue only when the result
-// was recorded there) and the check it proves.
+// was recorded there) and the check it proves. RequestID, AttemptID and Ran are the result's own
+// (displaymodel.CheckResult), each left out where the result has none, so a result an older
+// client recorded carries the payload of the release before.
 type CheckResultEventPayload struct {
 	ResultID        string `json:"result_id"`
 	Issue           string `json:"issue"`
@@ -1944,6 +1961,9 @@ type CheckResultEventPayload struct {
 	Verdict         string `json:"verdict"`
 	Role            string `json:"role"`
 	CommitSHA       string `json:"commit_sha"`
+	RequestID       string `json:"request_id,omitempty"`
+	AttemptID       string `json:"attempt_id,omitempty"`
+	Ran             *bool  `json:"ran,omitempty"`
 }
 
 // CheckResultRetractedEventPayload is the payload of result.retracted, appended on the check's
@@ -3799,6 +3819,34 @@ const (
 	PriorityDeleted = "deleted"
 )
 
+const ControllerFeedEventType = "controller.feed"
+
+var ControllerFeedActor = Actor{Kind: "system", ID: "controller-feed"}
+
+// ControllerFeedEventPayload records the destination and evidence before the issue graph can move.
+type ControllerFeedEventPayload struct {
+	Project string                 `json:"project"`
+	Write   ControllerFeedWrite    `json:"write"`
+	Changes []ControllerFeedChange `json:"changes"`
+	Text    string                 `json:"text"`
+}
+
+type ControllerFeedWrite struct {
+	EventType string `json:"event_type"`
+	EventID   int64  `json:"event_id"`
+	Actor     Actor  `json:"actor"`
+}
+
+type ControllerFeedChange struct {
+	Kind     string  `json:"kind"`
+	Issue    string  `json:"issue,omitempty"`
+	Title    string  `json:"title,omitempty"`
+	Priority string  `json:"priority,omitempty"`
+	Field    string  `json:"field,omitempty"`
+	Before   *string `json:"before,omitempty"`
+	After    *string `json:"after,omitempty"`
+}
+
 // UserThreadStateEventPayload is `user_thread_state.updated`: one viewer's read of the Inbox's
 // threads moved. It names the viewer so their other open tabs and devices drop the row, and the
 // thread when one thread's read mark moved (PUT /api/v1/me/threads/{id}/read, or a thread mark's
@@ -4003,10 +4051,11 @@ var RecordEventTypes = []string{StepRecordedEventType, PlanRecordedEventType}
 
 // RecordEventFields is the fields this build adds to events that existed before it, each
 // `<event type>:<field>`, which a server.started announcement carries as emits_fields and stores
-// in its row: `handoff.recorded`'s `waits_for` (HandoffRecordedEventPayload). A build that adds
-// none says so with an empty list rather than none, so a reader tells it from a build of an
+// in its row: `handoff.recorded`'s `waits_for` (HandoffRecordedEventPayload) and
+// `result.recorded`'s `request_id`, `attempt_id` and `ran` (CheckResultEventPayload). A build that
+// adds none says so with an empty list rather than none, so a reader tells it from a build of an
 // earlier release.
-var RecordEventFields = []string{"handoff.recorded:waits_for"}
+var RecordEventFields = []string{"handoff.recorded:waits_for", "result.recorded:request_id", "result.recorded:attempt_id", "result.recorded:ran"}
 
 // StepRecordedEventPayload is `step.recorded`: one write of one run of one step of an issue's
 // workflow. It carries the record as the read of the issue's steps answers it (StepRecord), but for
@@ -4411,18 +4460,21 @@ type GraphExcerpt struct {
 
 // GraphEdge is one typed, timestamped edge of graph_edges seen from the queried node: Node is
 // the other end, Direction is "in" for edges pointing at the queried node and "out" for edges
-// it writes. SourceSeq is a mention's publication position in events.id; nil for structural
-// edges. A late index publishes an unlisted mention at the event its own transaction appends.
-// Block, on a document's read, names the document's block at the queried end: the block an
-// inbound edge points at, or the block that holds an outbound link.
+// it writes. DependencyKind is the kind of a depends_on edge between components, build or
+// runtime (graph_edges.dependency_kind), and absent on an edge a build from before the kinds
+// stored and on every edge of another kind. SourceSeq is a mention's publication position in
+// events.id; nil for structural edges. A late index publishes an unlisted mention at the event
+// its own transaction appends. Block, on a document's read, names the document's block at the
+// queried end: the block an inbound edge points at, or the block that holds an outbound link.
 type GraphEdge struct {
-	Kind      string        `json:"kind"`
-	Direction string        `json:"direction"`
-	Node      GraphNode     `json:"node"`
-	Block     *GraphNode    `json:"block,omitempty"`
-	Excerpt   *GraphExcerpt `json:"excerpt,omitempty"`
-	CreatedAt time.Time     `json:"created_at"`
-	SourceSeq *int64        `json:"source_seq"`
+	Kind           string        `json:"kind"`
+	DependencyKind string        `json:"dependency_kind,omitempty" enum:"build,runtime"`
+	Direction      string        `json:"direction"`
+	Node           GraphNode     `json:"node"`
+	Block          *GraphNode    `json:"block,omitempty"`
+	Excerpt        *GraphExcerpt `json:"excerpt,omitempty"`
+	CreatedAt      time.Time     `json:"created_at"`
+	SourceSeq      *int64        `json:"source_seq"`
 }
 
 // GraphReferences is the read of one node's edges, newest first. UnknownKinds lists the edge kinds

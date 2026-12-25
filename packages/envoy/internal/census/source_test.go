@@ -10,8 +10,8 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/session"
@@ -225,6 +225,17 @@ func (caughtUpSource) observe(context.Context) (continuity, error) {
 	return continuity{Sessions: 1, Known: 1, CaughtUp: true}, nil
 }
 
+func registerKnown(t *testing.T, known *session.KnownSessions, sessionID string) {
+	t.Helper()
+	admission, err := known.AdmitRegistration(t.Context(), sessionID, "", nil, nil)
+	if err != nil {
+		t.Fatalf("admit %s's registration: %v", sessionID, err)
+	}
+	if err := known.RecordRegistrationWithin(t.Context(), admission, session.KnownSession{SessionID: sessionID}, nil); err != nil {
+		t.Fatalf("record %s's registration: %v", sessionID, err)
+	}
+}
+
 func TestACachedKnownRecordPastTheRetentionGetsNoCensusRow(t *testing.T) {
 	for _, existingRow := range []bool{false, true} {
 		t.Run(map[bool]string{false: "first write", true: "refresh"}[existingRow], func(t *testing.T) {
@@ -244,13 +255,9 @@ func TestACachedKnownRecordPastTheRetentionGetsNoCensusRow(t *testing.T) {
 			if err := known.WaitForCacheReady(testwait.Context(t)); err != nil {
 				t.Fatal(err)
 			}
-			if err := known.RecordWithin(t.Context(), session.KnownSession{SessionID: "ses_lagging"}, nil); err != nil {
-				t.Fatal(err)
-			}
+			registerKnown(t, known, "ses_lagging")
 			clock.advance(time.Hour)
-			if err := known.RecordWithin(t.Context(), session.KnownSession{SessionID: "ses_kept"}, nil); err != nil {
-				t.Fatal(err)
-			}
+			registerKnown(t, known, "ses_kept")
 			caughtUp(t, known)
 			cache := &callbackCache{rows: map[string]session.Registration{
 				"ses_lagging": {AdmissionToken: token("a"), MachineID: "gke"},

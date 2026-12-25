@@ -74,8 +74,14 @@ func (c Core) Save(ctx context.Context, tx pgx.Tx, subject string, was, next wor
 		}
 	}
 	for _, old := range was.Tasks {
-		if now, ok := taskIn(next.Tasks, old.ID); ok && old.Wait == workflow.WaitAttestation && now.Wait != workflow.WaitAttestation {
-			if err := c.flow.DropDismissedDecisions(ctx, tx, *issue, old.ID); err != nil {
+		now, ok := taskIn(next.Tasks, old.ID)
+		if !ok {
+			continue
+		}
+		recoveredJoin := old.Wait == workflow.WaitJoin && now.Wait == "" &&
+			now.State == workflow.TaskRunning && now.At > 0 && now.At == old.At
+		if recoveredJoin || (old.Wait == workflow.WaitAttestation && now.Wait != workflow.WaitAttestation) {
+			if err := c.flow.DropDismissedDecisions(ctx, tx, *issue, old.ID, recoveredJoin); err != nil {
 				return err
 			}
 		}
@@ -188,8 +194,11 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 		if task.At != before.At || task.State != before.State || starts {
 			var err error
 			switch {
+			case before.Wait == workflow.WaitJoin && task.At == 0 && task.State == workflow.TaskRunning:
+				err = c.store.ParkLegacyJoin(ctx, tx, l.task.ID)
+				waitEnded = true
 			case (task.State == workflow.TaskRunning || task.State == workflow.TaskVerifying) && task.At != before.At &&
-				(task.Wait == "" || task.Wait == workflow.WaitAgent) &&
+				(task.Wait == "" || task.Wait == workflow.WaitAgent) && task.JoinAttempt == before.JoinAttempt &&
 				deferMove(ctx, issue.Key, l, before.At, task.At, task.State):
 				returnDeferred = returnDeferred || task.State == workflow.TaskRunning && passedSteps(before.State)
 			default:
@@ -231,6 +240,16 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 				return "", false, err
 			}
 		}
+		if task.JoinAttempt != before.JoinAttempt {
+			attempt, err := c.store.AdvanceJoinAttempt(ctx, tx, issue.Key, issue.Generation, task.ID)
+			if err != nil {
+				return "", false, err
+			}
+			if int64(attempt) != task.JoinAttempt {
+				return "", false, fmt.Errorf("restart task %s of %s at attempt %d: the record advanced to %d",
+					task.ID, issue.Key, task.JoinAttempt, attempt)
+			}
+		}
 		if task.JoinedHead != before.JoinedHead || !slices.Equal(task.JoinedInputs, before.JoinedInputs) {
 			if err := c.store.SetJoinedHeads(ctx, tx, issue.Key, issue.Generation, task.ID, task.JoinedHead, headsOf(task.JoinedInputs)); err != nil {
 				return "", false, err
@@ -257,17 +276,6 @@ func passedSteps(state workflow.TaskState) bool {
 }
 
 func (c Core) saveWait(ctx context.Context, tx pgx.Tx, issue record.Issue, task workflow.Task, at time.Time) error {
-	if task.Wait == workflow.WaitJoin {
-		attempt, err := c.store.WaitForJoin(ctx, tx, issue.Key, issue.Generation, task.ID, at)
-		if err != nil {
-			return err
-		}
-		if int64(attempt) != task.JoinAttempt {
-			return fmt.Errorf("write the join of task %s of %s: the core waits for attempt %d, and the record raised attempt %d",
-				task.ID, issue.Key, task.JoinAttempt, attempt)
-		}
-		return nil
-	}
 	var since *time.Time
 	if task.Wait != "" {
 		since = &at

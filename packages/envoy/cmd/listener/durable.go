@@ -11,9 +11,9 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
@@ -428,13 +428,15 @@ func durableNeedsDelivery(cfg listenerDeliveryHandlerConfig, subject string, sto
 //
 // Every other copy is acknowledged with no count when the cached interest row names another
 // listener, which decides it itself (session.AgentOwnedElsewhere), and delivered otherwise, to
-// agentSubjectDelivery, which reads the session bucket itself, since this cache trails it.
+// agentSubjectDelivery, which reads the session bucket itself, since this cache trails it. A row
+// with no topics, which an emptying removal leaves, names no listener (store.Interest.Owner).
 func agentSubjectNeedsDelivery(cfg listenerDeliveryHandlerConfig, sessionID string, storedSeq uint64, heldForConsumer bool) (durableVerdict, int) {
 	if heldForConsumer {
 		return durableHoldForConsumer, 0
 	}
 	interest, cached := cfg.registry.CachedInterest(sessionID)
-	ours := !cached || interest.MachineID == "" || interest.MachineID == cfg.machineID
+	owner := interest.Owner()
+	ours := !cached || owner == "" || owner == cfg.machineID
 	if entry, state := cfg.sessions.Lookup(sessionID); notGone(state) {
 		if ours && entry.ConsumerHoldsStored(storedSeq) && readsSessionConsumers(cfg) {
 			return durableHoldForConsumer, 0

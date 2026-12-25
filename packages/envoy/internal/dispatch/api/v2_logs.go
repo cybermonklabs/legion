@@ -67,12 +67,13 @@ const maxEventIDs = 50
 
 type referencesV2Query struct {
 	pageQuery
-	To     string    `query:"to"`
-	From   string    `query:"from"`
-	Kind   []string  `query:"kind,comma"`
-	After  *string   `query:"after"`
-	Before *string   `query:"before"`
-	Sort   querySort `query:"sort" enum:"created_at,source_seq" default:"-created_at"`
+	To             string    `query:"to"`
+	From           string    `query:"from"`
+	Kind           []string  `query:"kind,comma"`
+	DependencyKind string    `query:"dependency_kind" enum:"build,runtime"`
+	After          *string   `query:"after"`
+	Before         *string   `query:"before"`
+	Sort           querySort `query:"sort" enum:"created_at,source_seq" default:"-created_at"`
 }
 
 type referencesV2 struct {
@@ -319,13 +320,17 @@ func (s *server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	trees := wantsDisplayTrees(r)
-	kept := listAnswerKeyFor(r, eventFeedV2Route, key, "")
-	kept.etag = s.eventFeedV2ETag(lastSeq, createdAt, read, kept.sight, trees)
-	if answerNotModified(w, r, kept.etag) {
-		return
-	}
-	if s.listAnswers.answer(w, kept) {
-		return
+	_, limited := restrictedPersonViewer(r.Context())
+	var kept listAnswerKey
+	if !limited {
+		kept = listAnswerKeyFor(r, eventFeedV2Route, key, "")
+		kept.etag = s.eventFeedV2ETag(lastSeq, createdAt, read, kept.sight, trees)
+		if answerNotModified(w, r, kept.etag) {
+			return
+		}
+		if s.listAnswers.answer(w, kept) {
+			return
+		}
 	}
 	events, err := s.readOwnerEventsV2(r.Context(), s.requestReader(r), issueOwner(key), read)
 	if err != nil {
@@ -335,6 +340,11 @@ func (s *server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 	reader := s.readDisplayTrees(r.Context(), trees)
 	attachEventTrees(events.Items, reader)
 	reader.resolve()
+	if limited {
+		w.Header().Set("Cache-Control", "private, no-store")
+		WriteJSON(w, http.StatusOK, events)
+		return
+	}
 	encoded, err := encodeListAnswer(events)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -374,6 +384,9 @@ func (s *server) listArtifactEventsV2(w http.ResponseWriter, r *http.Request) {
 	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
 	attachEventTrees(events.Items, reader)
 	reader.resolve()
+	if _, limited := restrictedPersonViewer(r.Context()); limited {
+		w.Header().Set("Cache-Control", "private, no-store")
+	}
 	WriteJSON(w, http.StatusOK, events)
 }
 
@@ -394,7 +407,7 @@ func (s *server) listReferencesV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	edgeQuery.Since = positions.after
+	edgeQuery.Since, edgeQuery.DependencyKind = positions.after, query.DependencyKind
 	answer, ok := s.readReferences(w, r, actor, edgeQuery, ref, unknownKinds, human, false)
 	if !ok {
 		return

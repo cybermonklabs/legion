@@ -5,6 +5,7 @@ load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load("//bazel/go:vet.bzl", "go_vet", "vet_tag_sources")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
+load("//bazel/sh:defs.bzl", "harness_test")
 load(":rig_binaries.bzl", "rig_binaries")
 
 all_files()
@@ -14,6 +15,11 @@ workspace_sources(name = "tree")
 workspace_sources(
     name = "go_tree",
     kind = "go",
+)
+
+workspace_sources(
+    name = "go_validations",
+    kind = "go_validation",
 )
 
 workspace_sources(
@@ -32,7 +38,6 @@ rig_binaries(
     visibility = ["//packages/pi-legion:__pkg__"],
 )
 
-# keep
 bun_script_test(
     name = "codegraph_text_test",
     size = "medium",
@@ -61,6 +66,29 @@ bun_script_test(
     },
     install = False,
     tags = ["x86_64"],
+)
+
+harness_test(
+    name = "worker_notice_sources_test",
+    size = "small",
+    src = "docker/worker-notice-sources-test.py",
+    data = [
+        "docker/codegraph/package.json",
+        "docker/language-servers/package.json",
+        "docker/worker.Dockerfile",
+        "//:.omp-pin",
+        "//bazel/images:worker_notice_sources",
+        "@codegraph_cli_checkout//:members.txt",
+        "@codegraph_cli_checkout//:store",
+    ],
+    env = {
+        "CODEGRAPH_CLI_MEMBERS": "$(rlocationpath @codegraph_cli_checkout//:members.txt)",
+        "WORKER_NOTICE_TAR": "$(rlocationpath //bazel/images:worker_notice_sources)",
+    },
+    tags = [
+        "block-network",
+        "x86_64",
+    ],
 )
 
 # keep
@@ -98,7 +126,7 @@ exports_files(
         "docker/azure-cli/requirements.in",
         "docker/azure-cli/requirements.txt",
     ],
-    visibility = ["//.github/scripts:__pkg__"],
+    visibility = ["//visibility:private"],
 )
 
 # keep
@@ -118,8 +146,8 @@ exports_files(
         "docker/worker.Dockerfile",
     ],
     visibility = [
-        "//.github/scripts:__pkg__",
         "//bazel/go:__pkg__",
+        "//bazel/images:__pkg__",
         "//packages/daemon/internal/ghroute:__pkg__",
         "//packages/daemon/internal/launcher:__pkg__",
         "//packages/daemon/internal/podsafety:__pkg__",
@@ -203,7 +231,6 @@ exports_files(
     ["go.mod"],
     visibility = [
         "//:__pkg__",
-        "//.github/scripts:__pkg__",
         "//scripts:__pkg__",
     ],
 )
@@ -220,7 +247,6 @@ exports_files(
 go_srcs(
     name = "legion_go_srcs",
     visibility = [
-        "//.github/scripts:__pkg__",
         "//packages/daemon/cmd/legion:__pkg__",
         "//packages/daemon/cmd/legiond:__pkg__",
     ],
@@ -237,7 +263,7 @@ filegroup(
         [".changes/unreleased/**"],
         allow_empty = True,
     ),
-    visibility = ["//.github/scripts:__pkg__"],
+    visibility = ["//visibility:private"],
 )
 
 # keep

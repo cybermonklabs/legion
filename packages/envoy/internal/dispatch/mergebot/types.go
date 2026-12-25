@@ -330,26 +330,27 @@ const (
 
 // Staging keeps the built chain, pushes, recovery and verdict of one selected group.
 type Staging struct {
-	Repo           string
-	ID             uuid.UUID
-	Group          uuid.UUID
-	HalfOf         uuid.UUID
-	BaseSHA        string
-	Members        []Member
-	SHA, Tree      string
-	Commits        []string
-	Pushes         []StagingPush
-	Cancels        map[string]int
-	Retried        []string
-	Verdict        StagingVerdict
-	Halves         [][]int
-	ConsumedHalves []int
-	StartedAt      time.Time
-	StartedMode    string
-	EndedAt        time.Time
-	EndedMode      string
-	TestedAt       time.Time
-	RefsDeletedAt  time.Time
+	Repo                string
+	ID                  uuid.UUID
+	Group               uuid.UUID
+	HalfOf              uuid.UUID
+	BaseSHA             string
+	Members             []Member
+	RequireCurrentGroup bool `json:"-"`
+	SHA, Tree           string
+	Commits             []string
+	Pushes              []StagingPush
+	Cancels             map[string]int
+	Retried             []string
+	Verdict             StagingVerdict
+	Halves              [][]int
+	ConsumedHalves      []int
+	StartedAt           time.Time
+	StartedMode         string
+	EndedAt             time.Time
+	EndedMode           string
+	TestedAt            time.Time
+	RefsDeletedAt       time.Time
 }
 
 // StagingHold is the bounded history of unknown results for one unit's exact heads.

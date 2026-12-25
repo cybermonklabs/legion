@@ -57,6 +57,7 @@ import type {
   EditArtifactResponse,
   EditAskInput,
   FileRoundTripInput,
+  GraphEdge,
   GraphEdgeKind,
   GraphReferences,
   Handoff,
@@ -159,6 +160,7 @@ import {
   TRANSACTION_TIMEOUT,
 } from "@legion/contracts";
 import type {
+  IssueTreeRead,
   MeInbox,
   MergeBotShadowV2,
   MergeBotStagingsV2,
@@ -656,6 +658,7 @@ export interface SearchOptions {
 
 export type GraphReferencesQuery = ({ readonly to: string } | { readonly from: string }) & {
   readonly kind?: readonly GraphEdgeKind[];
+  readonly dependencyKind?: NonNullable<GraphEdge["dependency_kind"]>;
   readonly since?: number;
 };
 
@@ -1978,6 +1981,13 @@ export class DispatchClient {
     return this.#json("GET", ["api", "v2", "merge-bot", "shadow"], undefined, { repo, day });
   }
 
+  async issuePlanPage(key: string, cursor: string | undefined): Promise<IssueTreeRead> {
+    return this.#json("GET", ["api", "v2", "issues", key, "tree"], undefined, {
+      view: "plan",
+      ...(cursor === undefined ? {} : { cursor }),
+    });
+  }
+
   async mergeBotStaging(repo: string, day: string): Promise<MergeBotStagingsV2> {
     return this.#json("GET", ["api", "v2", "merge-bot", "staging"], undefined, { repo, day });
   }
@@ -2755,6 +2765,7 @@ export class DispatchClient {
       ...(query.kind === undefined || query.kind.length === 0
         ? {}
         : { kind: query.kind.join(",") }),
+      ...(query.dependencyKind === undefined ? {} : { dependency_kind: query.dependencyKind }),
       ...(query.since === undefined ? {} : { since: query.since }),
     });
   }

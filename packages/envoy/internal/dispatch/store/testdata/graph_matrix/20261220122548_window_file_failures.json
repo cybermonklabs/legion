@@ -1,0 +1,4 @@
+{
+  "basis": "One create table statement, merge_window_file_failures, with no foreign key, index statement or write: no table is touched or first-locked.",
+  "mode": "transactional"
+}

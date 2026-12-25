@@ -230,11 +230,6 @@ func TestTheLoaderKeepsTheMergeContract(t *testing.T) {
 	}
 }
 
-// A plan with a stored need is loaded, whatever number of its tasks no task needs. The case is a
-// plan of three tasks, a needing c, b needing nothing, and c done, so a and b are two tasks that no
-// task needs; intake refuses it today (plan.Supported), so it is written to its rows directly, as
-// the work that makes several such tasks legal will store one. A plan of one task, which needs
-// none, is loaded too: the control.
 func TestTheLoaderLoadsAPlanWhoseNeedsAreRecorded(t *testing.T) {
 	t.Parallel()
 	pair := []string{"implementer", "reviewer"}

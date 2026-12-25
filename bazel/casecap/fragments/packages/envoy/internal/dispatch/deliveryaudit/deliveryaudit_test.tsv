@@ -1,0 +1,5 @@
+["TestAStatementThatFailsWritesNothingOfItsResult"]	300
+["TestCommentsSQLReadsWhomEachPersonsCommentWasOwedAndWhomItReached"]	300
+["TestTheAuditRunsInAReadOnlyTransaction"]	300
+["TestTheAuditWritesCSVAsPsqlDoes"]	300
+["TestTheTraceWritesItsFiveSectionsInOrder"]	300

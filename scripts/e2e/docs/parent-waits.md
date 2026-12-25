@@ -37,8 +37,15 @@ the script starts none.
 The DSN's host must be loopback: `prerequisites` refuses one that is not with exit 2, before the driver is built and before the broker starts.
 Each of the nineteen runs gets a fresh broker and JetStream store, as for [`child-adoption.sh`](./child-adoption.md#child-adoptionsh).
 The script builds one `-tags e2e` test binary and hands it to all nineteen runs through `live_daemon_proof`'s `DRIVER` argument.
-`//scripts:parent_waits_test` runs the same cases in eight independent shards.
-`bash scripts/e2e/parent-waits.sh --list-parts` lists the shard names; pass one name as the sole argument to run that group by hand.
+The driver migrates one connection-disabled database template per script invocation, including each Bazel part.
+The fixture process owns the template until the case runner returns and drops it even when a case fails.
+Each case clones it into a different database and drops that clone after use; no spare clones are prepared.
+The individual Go tests still run in separate driver processes with their existing deadlines and reporting.
+Running one Go test directly with `live_daemon_proof` does not need the shared fixture; that test prepares its own database.
+Bazel runs each of the twelve parts as a small test with a 60-second deadline, `//scripts:parent_waits_<part>_test` with `-` as `_`.
+The parts read their declared runfiles directly and write their home, databases, and evidence outside that tree.
+Each of those tests sets `PARENT_WAITS_DECLARED_PARTS` to that list, and the script exits 2 when it differs from the script's own parts, so a part added to one list and not the other fails every part's test.
+`bash scripts/e2e/parent-waits.sh --list-parts` lists the parts; pass one name as the sole argument to run that part by hand.
 `TestParentWaitsLive` runs the four-step released-child case.
 `TestParentWaitsCloseEchoLive` boots a separate daemon for the committed-close interval and its controls.
 `TestAChildCloseBeforeItsTestingEchoKeepsTheParentsTaskLive` boots a third daemon for a close that commits before C's record applies the echo of the daemon's own `testing` write.
@@ -171,7 +178,9 @@ Its child assertion requires done, unchanged generation, and testing observed at
 The done write and its echo follow, with the same parent checks afterwards.
 
 The retry case answers the boot's first child-history read at `after=1` with HTTP 503.
-The boot leaves C out and records its retry obligation; the actual refresher then reads the listing and history successfully while C is still verifying and the unrelated delivery remains held.
+The boot leaves C out and records its retry obligation.
+Once the unrelated delivery is held, the test waits for the refresher to arm its first retry and advances only the refresher's clock to that deadline.
+The actual retry then reads the listing and history successfully while C is still verifying and the unrelated delivery remains held.
 The admission-held log, the retry's successful post-commit log and at least two child-history HTTP requests establish that this is the retry's prepared snapshot.
 The close and release ordering is otherwise identical to the boot case.
 The request-count assertion follows the child outcome and `parentKeeps`, so a source gate that skips the read can still reach its close/release failure rather than stop on instrumentation.
@@ -187,10 +196,12 @@ The `retry-after-close-person` and `retry-after-close-echo` runs restart while C
 The daemon's testing at 2 is in HTTP history alone, and the person run also retains a genuine user's `in_progress` at 3 and `testing` at 4 there; the listing shows C at the last of them.
 No unrelated delivery is held: the stopped consumer stands caught up (`dispatchCaughtUp`), so the retry's listing applies rather than waiting for the consumer.
 The test's HTTP server answers C's history read at `after=1` with HTTP 503 `DATABASE_UNAVAILABLE` until the test restores it.
-The boot logs its server-error line for C, leaves C out of admission and owes C the retry after the boot, whose first pass runs 30 seconds after the refresher starts.
-Only after that line does the test release C's close read.
+The boot logs its server-error line for C, leaves C out of admission and owes C a retry.
+The retry uses the production 30-second delay on the same test-controlled refresher clock as `held-retry-listing`, without waiting for wall time.
+The test waits for the boot's error line before releasing C's close read.
 The done-write barrier then proves the real checks close committed before that first pass: C is done on checks at generation 1, still showing `retro` at 1, Dispatch has not received done, and the daemon has logged no retry pass's post-commit line.
-The test then restores the history read and waits for the first retry pass's post-commit line, not for C's sequence, a second history read or the parent's hold.
+The test then restores the history read, waits for the refresher to arm the retry and advances its clock to the deadline.
+It waits for the first retry pass's post-commit line, not for C's sequence, a second history read or the parent's hold.
 The done write stays held through the outcome assertions, because the stand-in would list C as done at the listing's sequence once it lands.
 The close moved no applied sequence, so the retry still owes C its read, and C's preparation reads its history as a committed done/done record's does.
 In the person run, the outcome assertion starting `the retry after the checks close did not apply the person's testing round trip` requires `testing` at 4 at unchanged generation 1, and a real admission pass must then hold R on C.
@@ -258,9 +269,9 @@ The mirror-before-record case uses a controller observation followed by the issu
 `recordOutboxWrites` retains every committed outbox insert in the test's own database, including the state changes that record phase and slot transitions and effects a lane has already run and deleted.
 Those records cover the whole observed interval, while the persisted phase row, slot and confirmed delivery are compared after each admission pass.
 The configuration, the store and its migrations, the HTTP API, the claim supervision and its worker stream, `openWorkflow`, the JetStream consumers, the admission pass and the outbox lanes — the role-message lane among them — are the real ones.
-`PARENT_WAITS_EVIDENCE_DIR` (default a fresh directory under `TMPDIR`, kept and printed) holds the combined `transcript.log` and nineteen subdirectories, `released-child/`, `close-before-echo/`, `testing-echo-before-close/`, `late-testing-echo/`, `reopen-before-close-echo/`, `closed-root-child/`, `restart-late-testing-echo/`, `restart-caught-up-listing/`, `restart-person-move/`, `restart-person-roundtrip/`, `equal-sequence-todo/`, `held-boot-listing/`, `held-retry-listing/`, `held-listing-person/`, `retry-after-close-person/`, `retry-after-close-echo/`, `stale-marked-todo/`, `unmarked-mirror-todo/` and `rerun-before-apply/`.
+`PARENT_WAITS_EVIDENCE_DIR` (default a fresh directory under `TMPDIR`, kept and printed) holds the combined `transcript.log`, `cases.log` with the template setup and case output, and nineteen subdirectories for a full run: `released-child/`, `close-before-echo/`, `testing-echo-before-close/`, `late-testing-echo/`, `reopen-before-close-echo/`, `closed-root-child/`, `restart-late-testing-echo/`, `restart-caught-up-listing/`, `restart-person-move/`, `restart-person-roundtrip/`, `equal-sequence-todo/`, `held-boot-listing/`, `held-retry-listing/`, `held-listing-person/`, `retry-after-close-person/`, `retry-after-close-echo/`, `stale-marked-todo/`, `unmarked-mirror-todo/` and `rerun-before-apply/`.
 Each subdirectory holds that run's transcript, `nats.log`, `daemon.log` and `proof.log`.
-The script prints `parent waits e2e: PASS` only after all nineteen fresh-broker runs pass, and removes the shared driver on any exit.
+The script prints `parent waits e2e: PASS` only after every selected case passes and the template owner finishes cleanup.
 
 Eighteen negative controls cover these rules, in nineteen runs: ten controls run the whole script, the ninth runs the stale-person retry regression alone, the seventh's mutant also runs the held retry regression alone, the twelfth runs the held-person counterpart alone, the thirteenth runs the retry-after-close person test alone, the fourteenth runs the restart's person-move case alone, and four more run the todo cases alone.
 The first eight each change the daemon and run the whole script.
@@ -270,7 +281,7 @@ Removing the `ChildOpen` branch whose condition tests `recorded.Status == DoneSt
 The `close-before-echo` run passes under that mutation, because its mirror shows `testing` at the record's own sequence and `record.closedByRecord` closes C before `ChildOpen` reads it.
 Replacing the todo arm's `return ClosedMemberTodo(*recorded, child.Status, child.Seq)` with `return false` fails step 6 before the issue event reaches C's record.
 Dropping the phase-status return's `recorded.DispatchStatus == DoneStatus` term fails the `testing-echo-before-close` run: C's mirrored `testing`, newer than its record's `retro`, reads as a reopen before the record applies Dispatch's close, so the parent loses its work.
-Making the workflow's `echoUnderClose` (`internal/workflow/engine_dispatch.go`) answer false fails the `late-testing-echo` run: the applied `testing` echo replaces C's committed done, so the parent loses its work.
+Making the workflow's `staleOwnEcho` (`internal/workflow/engine_dispatch.go`) answer false fails the `late-testing-echo` run: the applied `testing` echo replaces C's committed done, so the parent loses its work.
 Moving that `ChildOpen` branch above the rule for a child that is a tree of its own fails the `closed-root-child` run before the move's event.
 Removing the line of `reconcileListing` (`internal/daemon/workflow.go`) that copies the status change's `DaemonActor` onto the listed fact fails the `restart-caught-up-listing` run right after the restart: the caught-up listing's `testing` replaces C's committed done.
 Removing the adjacent `fact.StatusMoveSeq = change.Seq` assignment fails the `restart-person-roundtrip` run at `TestACaughtUpRestartListingOfAPersonsRoundTripHoldsTheParentLive`'s immediate post-boot assertion: `the caught-up listing treated the person's testing round trip … as an edit of the committed close`.
@@ -321,7 +332,7 @@ Run only `TestARetryListingPreparedBeforeTheChecksCloseKeepsTheParentLive`, on a
 It must pass the real 503, actual retry preparation, held-snapshot and real checks-close milestones, then fail the child assertion starting `the original retry listing prepared before the checks close replaced that close`.
 The eleventh control's read gate makes no history read for this status-equal listing, so it can prevent entry into retry; a failure waiting for retry setup is not evidence of this race.
 
-The twelfth control removes both `!fact.DaemonActor` and `fact.StatusMoveSeq != 0` from `echoUnderClose`'s rejection condition in `internal/workflow/engine_dispatch.go`, leaving its committed-close and phase-status checks.
+The twelfth control removes both `!fact.DaemonActor` and `fact.StatusMoveSeq != 0` from `staleOwnEcho`'s rejection condition in `internal/workflow/engine_dispatch.go`, leaving its check of a phase status other than done.
 That mutation preserves a close for every such phase-status observation, including a genuine fresh person's move.
 Run only `TestAHeldListingPreparedBeforeTheChecksCloseAppliesAPersonsMoveLive`, with its own fresh broker.
 It must fail the assertion starting `the held listing hid the person's fresh testing round trip behind the checks close`, after delivery and observation advance to 4.

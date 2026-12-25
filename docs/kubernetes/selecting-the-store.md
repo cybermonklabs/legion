@@ -220,7 +220,8 @@ Neither variable may be the operator's (`pod.env`) or a provider key's, and neit
 ### Session database privileges
 
 By default, Oh My Pi creates its session tables and indexes in `public` when they are missing.
-That mode needs `USAGE, CREATE ON SCHEMA public`. `CREATE` on the database does not grant `CREATE` on the schema.
+That mode needs `USAGE, CREATE ON SCHEMA public`.
+`CREATE` on the database does not grant `CREATE` on the schema.
 
 To run pods without schema `CREATE`, have the database owner create the tables and indexes from the pinned Oh My Pi build's `docs/session.md`.
 Grant the pod login `USAGE ON SCHEMA public` and `SELECT`, `INSERT`, `UPDATE`, and `DELETE` on the session tables.
@@ -330,6 +331,7 @@ A transcript the daemon has recorded is then always in the table: otherwise the 
 After Claude Code exits, the launcher makes one last save before the generation's proxy closes.
 Its deadline is the stop's grace less the proxy's 1 s drain.
 This save is best effort: at the 9 s floor of `worker_stop_timeout_seconds`, a worker that spends its whole 5 s agent grace can leave it no time.
+The release of an issue's role gives its stop at most 3 s, which leaves this save at most 2 s.
 A hard kill (a node lost, a SIGKILL) makes no last save.
 The table then holds what the last committed save left: the transcript up to a newline.
 Data written after that save can be lost.

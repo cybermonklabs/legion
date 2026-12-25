@@ -12,16 +12,17 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -355,6 +356,9 @@ func relayCauseRecords(t *testing.T) {
 
 	if _, err := rig.consumers.Ensure(testwait.Context(t), cached, []string{contracts.LegacyAgentSubject(cached)}, 0); err != nil {
 		t.Fatalf("create %s's consumer: %v", cached, err)
+	}
+	if _, err := rig.harness.registry.Upsert(store.Interest{SessionID: cached, MachineID: "test-machine"}, nil); err != nil {
+		t.Fatalf("store %s's interest row: %v", cached, err)
 	}
 	if err := rig.harness.sessions.Put(cached, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true, Delivery: session.DeliveryConsumer, Epoch: "epoch-1", Projects: []string{}}); err != nil {
 		t.Fatalf("write %s's entry: %v", cached, err)

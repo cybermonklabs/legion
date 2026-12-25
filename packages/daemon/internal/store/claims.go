@@ -72,8 +72,13 @@ const claimSelect = claimColumns + `
 
 func (s *Store) NextRetirementMark(ctx context.Context) (int64, error) {
 	var mark int64
-	err := s.pool.QueryRow(ctx, "select nextval('outbox_write_mark_seq')").Scan(&mark)
-	return mark, err
+	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return tx.QueryRow(ctx, "select nextval('outbox_write_mark_seq')").Scan(&mark)
+	})
+	if err != nil {
+		return 0, fmt.Errorf("reserve a retirement mark: %w", err)
+	}
+	return mark, nil
 }
 
 func (s *Store) PutClaim(ctx context.Context, c supervise.Claim) error {
@@ -130,11 +135,6 @@ func (s *Store) PutClaimActivity(ctx context.Context, token claim.Token, generat
 	return known, nil
 }
 
-// StampStop marks the stop of a claim that is already retired, where no stop marked it: a
-// retirement that was no stop wrote retired_at_write_mark 0 (upsertClaim), so this write takes the
-// number a stop's retirement takes, and a start its issue owes from before it is one the stop
-// outlived (admit's stopOutlivedStart). A retired claim already marked keeps its mark, and a claim
-// that is not retired is left alone. It answers whether it stamped.
 func (s *Store) StampStop(ctx context.Context, token claim.Token, mark int64) (bool, error) {
 	var stamped bool
 	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -749,6 +749,10 @@ func (s *Store) LiveClaimsTx(ctx context.Context, tx pgx.Tx, project string) ([]
 	return storetext.LiveRead(ctx, tx, func() ([]supervise.Claim, error) {
 		return readClaims(ctx, tx, " where c.project = $1 and not c.retired", project)
 	})
+}
+
+func (s *Store) EveryClaimOfProject(ctx context.Context, project string) ([]supervise.Claim, error) {
+	return s.readClaimsOnly(ctx, "read every claim of project "+project, " where c.project = $1", project)
 }
 
 func (s *Store) TreeLiveClaims(ctx context.Context, project, tree string) ([]supervise.Claim, error) {

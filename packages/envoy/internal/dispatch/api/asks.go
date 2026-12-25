@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -211,7 +212,7 @@ func (s *server) openAsk(
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, nil, nil, false
 	}
-	input.Question = pmdoc.LineFeeds(input.Question)
+	input.Question = lineending.ToLF(input.Question)
 	if err := validateAskQuestion(input.Question); err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, nil, nil, false
@@ -344,8 +345,8 @@ func (s *server) openAsk(
 		return model.Ask{}, nil, nil, false
 	}
 	if err := queuePersonMentions(r.Context(), tx, ledger, inbox.MentionWrite{
-		ThreadID: rowID, Kind: "ask", IssueKey: owner.IssueKey, ArtifactID: owner.ArtifactID,
-		At: ask.CreatedAt, Author: actor, Question: true,
+		ThreadID: rowID, Kind: "ask", ItemKind: "ask", IssueKey: owner.IssueKey, ArtifactID: owner.ArtifactID,
+		ID: rowID, At: ask.CreatedAt, Author: actor, Question: true,
 	}, bodyPersonMentions(input.Question, s.deps.Origins), nil, people); err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, nil, nil, false
@@ -954,7 +955,7 @@ func (s *server) listIssueAsks(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	page, err := parseThreadPage(r.URL.Query())
+	page, err := parseThreadPage(r.URL.Query(), true)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

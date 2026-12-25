@@ -295,6 +295,7 @@ export const priorities: Priorities = {
 export const architecture: ArchitectureTree = {
   components: [
     {
+      dependencies: [],
       depends_on: [],
       done: 0,
       external: false,
@@ -418,7 +419,7 @@ export function proofDocument(): ReactNode {
           owner={{ key: "CORE-1", kind: "issue" }}
           showDiff={false}
           surface="page"
-          user={{ event_head: "0", kind: "user", login: "alice" }}
+          user={{ kind: "user", login: "alice" }}
           version={undefined}
         />
       </MarginProvider>

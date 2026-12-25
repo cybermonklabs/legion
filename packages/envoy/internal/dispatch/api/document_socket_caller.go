@@ -3,12 +3,15 @@ package api
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -49,6 +52,10 @@ func (s *server) pageLogin(w http.ResponseWriter, r *http.Request, formerHostOri
 	case len(formerHostOrigins) != 0 && errors.Is(err, identity.ErrNoIdentity):
 		identity.WriteErrorWithFields(w, r, requestRefusalForm(r), err, map[string]any{"former": true, "origins": formerHostOrigins})
 	case err != nil:
+		closed := accesslog.ClosedByClient(w, err)
+		if code, _ := identity.Refusal(err); code == apicode.IdentityError && !closed {
+			slog.Warn("dispatch: resolve the request's person failed", apirefusal.LogFields(err)...)
+		}
 		identity.WriteError(w, r, requestRefusalForm(r), err)
 	case page.caller.Credential.ApproveOnly:
 		writeError(w, r, apicode.ApproveOnlyToken, s.approveRefusal)

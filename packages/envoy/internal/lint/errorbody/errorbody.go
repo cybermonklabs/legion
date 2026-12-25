@@ -57,7 +57,7 @@ func run(pass *analysis.Pass) (any, error) {
 	for _, file := range files {
 		for _, decl := range file.Decls {
 			f, _ := decl.(*ast.FuncDecl)
-			ast.Inspect(decl, func(node ast.Node) bool {
+			ast.PreorderStack(decl, nil, func(node ast.Node, stack []ast.Node) bool {
 				if lit, ok := node.(*ast.CompositeLit); ok {
 					named, _ := types.Unalias(pass.TypesInfo.TypeOf(lit)).(*types.Named)
 					if named != nil {
@@ -71,7 +71,7 @@ func run(pass *analysis.Pass) (any, error) {
 						case path == report.APIRefusalPackage && name == "ErrorBody", name == "errorBody":
 							if pkg == report.APIRefusalPackage {
 								bodyLiterals++
-							} else {
+							} else if pkg != report.APIPackage || !routeBodyMarker(pass, lit, stack) {
 								report.Reportf(pass, lit.Pos(), "an ErrorBody literal outside apirefusal: use the shared refusal writer")
 							}
 						}
@@ -298,4 +298,37 @@ func (s *statuses) decl(fn *types.Func) *ast.FuncDecl {
 		}
 	}
 	return s.decls[fn]
+}
+
+func routeBodyMarker(pass *analysis.Pass, literal *ast.CompositeLit, stack []ast.Node) bool {
+	if len(literal.Elts) != 0 || len(stack) < 2 {
+		return false
+	}
+	field, ok := stack[len(stack)-1].(*ast.KeyValueExpr)
+	if !ok || field.Value != literal {
+		return false
+	}
+	key, ok := field.Key.(*ast.Ident)
+	if !ok || key.Name != "Body" {
+		return false
+	}
+	answer, ok := stack[len(stack)-2].(*ast.CompositeLit)
+	if !ok {
+		return false
+	}
+	typ, ok := pass.TypesInfo.TypeOf(answer).(*types.Named)
+	if !ok || typ.Obj().Pkg() != pass.Pkg || typ.Obj().Name() != "routeAnswer" {
+		return false
+	}
+	for _, node := range stack[:len(stack)-2] {
+		call, ok := node.(*ast.CallExpr)
+		if !ok {
+			continue
+		}
+		name, ok := call.Fun.(*ast.Ident)
+		if ok && name.Name == "declareRow" && pass.TypesInfo.Uses[name] == pass.Pkg.Scope().Lookup(name.Name) {
+			return true
+		}
+	}
+	return false
 }

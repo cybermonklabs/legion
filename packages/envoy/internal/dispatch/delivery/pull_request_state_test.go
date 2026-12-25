@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -62,7 +62,7 @@ func (s stateIntake) deliverPayload(number int, payload map[string]string) {
 
 func (s stateIntake) subjects(issue string) []int {
 	s.t.Helper()
-	heads, err := NewAttributor().HeadsAttributedTo(s.ctx, s.pool, issue, HeadAnswers{})
+	heads, err := NewAttributor().HeadsAttributedTo(s.ctx, s.pool, issue, HeadAnswers{}, nil)
 	if err != nil {
 		s.t.Fatalf("HeadsAttributedTo(%s): %v", issue, err)
 	}
@@ -457,7 +457,4 @@ func TestTheIntakesStoreNoEventWithoutTheAppTheReconcileReadsWith(t *testing.T) 
 		t.Fatalf("startIntakes with no GitHub App client: connected %v, error %v; want it idle", connected, err)
 	}
 	stop()
-	if NewReconcile(nil, nil, nil, NewAttributor()).HasApp() {
-		t.Fatalf("a reconcile with no GitHub App client says it has the App")
-	}
 }

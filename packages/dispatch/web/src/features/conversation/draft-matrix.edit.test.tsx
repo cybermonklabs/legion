@@ -8,6 +8,7 @@ import {
   type BodyRead,
   commentA,
   endAsAReload,
+  everyTurnMounted,
   HELD,
   type Held,
   listTurn,
@@ -32,6 +33,7 @@ import { sentRequest, stopSend } from "../../__tests__/stop-late-write";
 import { ApiError, api, commentBodyRequest, type WriteRequest } from "../../api/client";
 import type { Comment } from "../../api/types";
 import { DESKTOP_WIDTH, issue, PHONE_WIDTH, stubViewport } from "../margin/margin-fixture";
+import { issueMarginCommentsKey } from "../margin/useMarginItems";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { conversationCommentsQuery } from "./conversation-comments";
 import { saveCommentEdit } from "./send-request";
@@ -108,8 +110,12 @@ async function openConversation(
   if (stopped) await stopTheEditSave(queryClient, editComment, conversationComment, revision);
   const restoreViewport = stubViewport(phone ? PHONE_WIDTH : DESKTOP_WIDTH);
   let view = render(tab(NOTHING_READ, true, queryClient));
-  const listed = () =>
-    waitFor(() => expect(document.querySelector('[data-turn="comment:comment-a"]')).not.toBe(null));
+  const listed = async () => {
+    await waitFor(() =>
+      expect(document.querySelector('[data-turn="comment:comment-a"]')).not.toBe(null)
+    );
+    await everyTurnMounted();
+  };
   await listed();
   return {
     answerRead: (answer) => {
@@ -175,6 +181,9 @@ async function openMargin(
     spyOn(api, "getIssue").mockResolvedValue(issue),
     spyOn(api, "getInbox").mockResolvedValue([]),
     spyOn(api, "listComments").mockImplementation(async () => [...comments]),
+    spyOn(api, "listCommentThreads").mockImplementation(async () =>
+      commentThreadPage([...comments])
+    ),
     spyOn(api, "getCommentBody").mockImplementation(async (id) => {
       const comment = comments.find((row) => row.id === id);
       if (comment === undefined) {
@@ -210,7 +219,10 @@ async function openMargin(
     changeBody: (body) => {
       comments = [{ ...threadA, body, edited_at: "2026-09-21T00:00:00Z" }, threadB];
       act(() => {
-        queryClient.setQueryData(["comments", issue.key], comments);
+        queryClient.setQueryData(
+          issueMarginCommentsKey(issue.key, issue.primary_artifact_id),
+          comments
+        );
       });
     },
     changeUnseen: (body) => {

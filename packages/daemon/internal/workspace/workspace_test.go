@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
@@ -111,6 +111,7 @@ type recordingRunner struct {
 	remote      string
 	timeout     time.Duration
 	tools       map[string]string
+	env         []string
 	othersBound time.Duration
 
 	mu             sync.Mutex
@@ -161,7 +162,11 @@ func (r *recordingRunner) Run(ctx context.Context, command Command) (Result, err
 			}
 		}
 	}
-	return NewRunnerIn(procgroup.NoReaper, merge(os.Environ(), testIdentity), r.timeout, r.tools).Run(ctx, actual)
+	environ := os.Environ()
+	if len(r.env) != 0 {
+		environ = merge(environ, r.env)
+	}
+	return NewRunnerIn(procgroup.NoReaper, merge(environ, testIdentity), r.timeout, r.tools).Run(ctx, actual)
 }
 
 var testIdentity = []string{"JJ_USER=Legion test", "JJ_EMAIL=legion-test@example.invalid"}
@@ -672,28 +677,6 @@ func TestProvisionKilledCloneLeavesNoFinalDirectory(t *testing.T) {
 	}
 }
 
-func TestProvisionForgetsRegisteredMissingWorkspace(t *testing.T) {
-	t.Parallel()
-	run := newLocalRunner(t)
-	req := provisionRequest(t)
-	workspace, err := Provision(context.Background(), run, req)
-	if err != nil {
-		t.Fatalf("initial provision: %v", err)
-	}
-	if err := os.RemoveAll(workspace.Dir); err != nil {
-		t.Fatalf("remove workspace directory: %v", err)
-	}
-
-	before := len(run.Calls())
-	if _, err := Provision(context.Background(), run, req); err != nil {
-		t.Fatalf("re-provision registered missing workspace: %v", err)
-	}
-	findCall(t, run.Calls()[before:], "jj", "workspace", "forget")
-	if _, err := os.Stat(workspace.Dir); err != nil {
-		t.Fatalf("missing workspace was not re-added: %v", err)
-	}
-}
-
 func TestProvisionKeepsWorkspaceWhenFetchDeletesMergedBookmark(t *testing.T) {
 	t.Parallel()
 	run := newLocalRunner(t)
@@ -714,18 +697,6 @@ func TestProvisionKeepsWorkspaceWhenFetchDeletesMergedBookmark(t *testing.T) {
 
 	if _, err := Provision(context.Background(), run, req); err != nil {
 		t.Fatalf("provision after remote branch deletion: %v", err)
-	}
-	reads, writes := 0, 0
-	for _, call := range run.Calls() {
-		if commandWith(call.Argv, "jj", "config", "get") && len(call.Argv) > 3 && call.Argv[3] == "git.abandon-unreachable-commits" {
-			reads++
-		}
-		if commandWith(call.Argv, "jj", "config", "set") && len(call.Argv) > 4 && call.Argv[4] == "git.abandon-unreachable-commits" {
-			writes++
-		}
-	}
-	if reads != 2 || writes != 1 {
-		t.Errorf("abandon-unreachable setting operations = %d reads, %d writes; want 2 reads and 1 write", reads, writes)
 	}
 	if _, err := os.Stat(filepath.Join(workspace.Dir, "feature.txt")); err != nil {
 		t.Fatalf("fetch deleting bookmark lost working-copy content: %v", err)

@@ -134,6 +134,34 @@ func TestAVersionThatRemovesACheckShowsAFollowerOnlyAHeadItMadeReady(t *testing.
 	wantQuiet(t, "H1, which the removal made ready", eventsOfCheck(removed, "", eachHeadH1), false)
 	wantQuiet(t, "H3, where k2 still holds no result", eventsOfCheck(removed, "", eachHeadH3), true)
 	wantQuiet(t, "H4, ready before the version as after it", eventsOfCheck(removed, "", eachHeadH4), true)
+
+	t.Run("removal wakes followers while an already published CI pass is unread", func(t *testing.T) {
+		t.Parallel()
+		remaining := checkStatesBlock("k1", ciCheckOrdinary, "The tester verifies the result.") + "\n" +
+			checkStatesBlock("k3", ciCheckOrdinary+` ci_check="`+checkStatesJob+`"`, "CI builds the server.")
+		rig := newCheckStatesRig(t, remaining+"\n"+checkStatesBlock("k2", ciCheckOrdinary, "The tester verifies the logs."))
+		for _, head := range []struct {
+			sha, conclusion string
+			pr, run         int
+		}{{eachHeadH1, "success", 70, 901}, {eachHeadH3, "failure", 71, 902}} {
+			rig.ci.webhook(ciJobRepository, head.sha, checkStatesJob, int64(head.run), "completed", head.conclusion, ciRunCompletedAt)
+			writeHead(t, rig.database, ciJobRepository, head.pr, head.sha, "open", rig.issue)
+			storedResult(t, rig, "k1", "tester", "pass", head.sha, "")
+			storedResult(t, rig, "k2", "tester", "fail", head.sha, "")
+		}
+		before := settleOwed(t, rig)
+		wantCISuccess(t, "CI passed at H1 before the outage", eventsOfCheck(before, "k3", eachHeadH1), eachHeadH1)
+		wantEvents(t, "CI failed at H3 before the outage", eventsOfCheck(before, "k3", eachHeadH3),
+			stateWant{"k3", eachHeadH3, "no", "fail"})
+
+		rig.settler.evidence = failingCIReader{err: errors.New("the CI record's tables do not answer")}
+		rig.upload(t, rig.issue, remaining)
+		removed := settleOwed(t, rig)
+		wantEventSet(t, "the version that removes k2 during the failure", removed,
+			stateWant{"", eachHeadH1, "", ""}, stateWant{"", eachHeadH3, "", ""})
+		wantQuiet(t, "the removal can make H1 ready", eventsOfCheck(removed, "", eachHeadH1), false)
+		wantQuiet(t, "the removal leaves a published failure at H3", eventsOfCheck(removed, "", eachHeadH3), true)
+	})
 }
 
 func TestAVersionThatSwapsACheckShowsAFollowerAHeadItMadeReady(t *testing.T) {
@@ -316,9 +344,8 @@ console.log("parsed " + payloads.length);`)
 // by a document version, a head moved by delivery.UpsertPullRequestHead, a CI run concluded in
 // Dispatch's CI record, success or cancelled, by a batch of the CI lane, which marks the issue
 // itself (check_states_owe_commit), two runs of the check's job in one attempt of one suite that
-// concluded apart, a check CI proves added after its run ended success, failure or cancelled, a
-// new head whose CI run already ended success, and a read of the record that failed, which
-// publishes unknown for read_failed and leaves one mark for a later read. An ordinary check added
+// concluded apart, a check CI proves added after its run ended success, failure or cancelled, and a
+// new head whose CI run already ended success. An ordinary check added
 // is TestAVersionThatAddsACheckShowsAFollowerNoStateOfNoResult's, and a check removed, which
 // publishes the head's new set of checks in the set form, is
 // TestAVersionThatRemovesACheckShowsAFollowerOnlyAHeadItMadeReady's. It fails at a settler that
@@ -472,21 +499,74 @@ func TestEachKindOfChangePublishesTheNewState(t *testing.T) {
 		wantEvents(t, "k3 at the new head H1", events, stateWant{"k3", eachHeadH1, "yes", ""})
 		wantQuiet(t, "k3 at the new head H1", events, false)
 	})
-	t.Run("a read that failed", func(t *testing.T) {
+	t.Run("another CI run passes at the same commit", func(t *testing.T) {
+		t.Parallel()
+		rig := newCheckStatesRig(t, checkStatesBlock("k3", ciCheckOrdinary+` ci_check="`+checkStatesJob+`"`, "CI builds the server."))
+		writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
+		for _, id := range []int64{901, 902} {
+			rig.ci.webhook(ciJobRepository, eachHeadH1, checkStatesJob, id, "completed", "success", ciRunCompletedAt)
+			events := settleOwed(t, rig)
+			what := fmt.Sprintf("passing CI run %d", id)
+			wantCISuccess(t, what, events, eachHeadH1)
+			if results := events[0].Payload.Results; !slices.Equal(results, []string{fmt.Sprintf("ci-run:%d", id)}) {
+				t.Fatalf("%s published results %v", what, results)
+			}
+		}
+		rig.owe(t, rig.issue)
+		wantEvents(t, "the same passing run read again", settleOwed(t, rig))
+	})
+	t.Run("a published pass while the legacy reader is absent", func(t *testing.T) {
+		t.Parallel()
+		rig := newCheckStatesRig(t, checkStatesBlock("k3", ciCheckOrdinary+` ci_check="`+checkStatesJob+`"`, "CI builds the server."))
+		writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
+		rig.ci.webhook(ciJobRepository, eachHeadH1, checkStatesJob, 901, "completed", "success", ciRunCompletedAt)
+		before := settleOwed(t, rig)
+		wantCISuccess(t, "the published pass", before, eachHeadH1)
+
+		deps := rig.served.deps
+		deps.StagedCI = true
+		var eventServing bool
+		if err := rig.database.Pool.QueryRow(t.Context(), `select serving from ci_lane_serving`).Scan(&eventServing); err != nil || eventServing {
+			t.Fatalf("legacy serving configuration not in effect: serving=%t, err=%v", eventServing, err)
+		}
+		rig.settler = rig.settlerOf(t, deps, "legacy CI without a bus", checkStatesHooks{})
+		if rig.settler.legacyCI != nil {
+			t.Fatal("the fixture unexpectedly provided a legacy reader")
+		}
+		rig.owe(t, rig.issue)
+		wantEvents(t, "legacy CI read without a reader", settleOwed(t, rig))
+		wantPublished(t, "legacy CI read without a reader", rig, "k3", ciJobRepository, eachHeadH1,
+			stateAt{state: "yes", ciCase: "success", roles: []string{ciResultRole}})
+		marks := marksHeld(t, rig.database, rig.issue)
+		if len(marks) != 1 || marks[0].failures != 1 {
+			t.Fatalf("the unread legacy CI record left retry marks %+v, want one first retry", marks)
+		}
+	})
+	t.Run("CI recovery makes a head ready after its ordinary checks passed", func(t *testing.T) {
 		t.Parallel()
 		rig := newCheckStatesRig(t, checkStatesWithCI)
+		rig.ci.webhook(ciJobRepository, eachHeadH1, checkStatesJob, 901, "completed", "success", ciRunCompletedAt)
+		evidence := rig.settler.evidence
 		rig.settler.evidence = failingCIReader{err: errors.New("the CI record's tables do not answer")}
 		writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
-		began := databaseNow(t, rig.database.Pool)
-		events := eventsOfCheck(settleOwed(t, rig), "k3", eachHeadH1)
-		ended := databaseNow(t, rig.database.Pool)
-		wantEvents(t, "a read of the record that failed", events, stateWant{"k3", eachHeadH1, "unknown", "read_failed"})
+		storedResult(t, rig, "k1", "tester", "pass", eachHeadH1, "")
+		storedResult(t, rig, "k2", "tester", "pass", eachHeadH1, "")
+		ordinary := settleOwed(t, rig)
+		wantEventSet(t, "ordinary checks passed", ordinary,
+			stateWant{"k1", eachHeadH1, "yes", ""}, stateWant{"k2", eachHeadH1, "yes", ""})
 		marks := marksHeld(t, rig.database, rig.issue)
-		wantRetryDuring(t, marks, began, ended, rig.settler.schedule.retry)
+		if len(marks) != 1 || marks[0].failures != 1 {
+			t.Fatalf("the failure left %v, want one CI retry mark", marks)
+		}
+		rig.settler.evidence = evidence
+		rig.exec(t, `update check_states_owed set due_at = now() where id = $1`, marks[0].id)
+		recovered := settleOwed(t, rig)
+		wantCISuccess(t, "CI passed on recovery", recovered, eachHeadH1)
+		wantQuiet(t, "the recovered check made the head ready", recovered, false)
 	})
 }
 
-func TestOneEventForEachChangeOfAStateAndNoneWhenAResultChangesNoState(t *testing.T) {
+func TestOneEventForEachChangeOfAStateOrResultReference(t *testing.T) {
 	t.Parallel()
 	rig := newCheckStatesRig(t, checkStatesTwoChecks)
 	writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
@@ -497,10 +577,10 @@ func TestOneEventForEachChangeOfAStateAndNoneWhenAResultChangesNoState(t *testin
 		roles                      []string
 	}{
 		{"k1", "implementer", "pass", "the implementer's pass of k1", []stateWant{{"k1", eachHeadH1, "yes", ""}}, []string{"implementer"}},
-		{"k1", "implementer", "pass", "the implementer's second pass of k1", nil, nil},
+		{"k1", "implementer", "pass", "the implementer's second pass of k1", []stateWant{{"k1", eachHeadH1, "yes", ""}}, []string{"implementer"}},
 		{"k1", "tester", "pass", "the tester's pass of k1", []stateWant{{"k1", eachHeadH1, "yes", ""}}, []string{"implementer", "tester"}},
 		{"k2", "tester", "fail", "the tester's fail of k2", []stateWant{{"k2", eachHeadH1, "no", "fail"}}, []string{}},
-		{"k2", "tester", "fail", "the tester's second fail of k2", nil, nil},
+		{"k2", "tester", "fail", "the tester's second fail of k2", []stateWant{{"k2", eachHeadH1, "no", "fail"}}, []string{}},
 	}
 	var counts []int
 	published := make([][]checkStatesEvent, len(writes))
@@ -517,7 +597,7 @@ func TestOneEventForEachChangeOfAStateAndNoneWhenAResultChangesNoState(t *testin
 			computed, _ = computedState(t, rig.settler, rig.issue, ciJobRepository, eachHeadH1, "k1")
 		}
 	}
-	if want := []int{1, 0, 1, 1, 0}; !slices.Equal(counts, want) {
+	if want := []int{1, 1, 1, 1, 1}; !slices.Equal(counts, want) {
 		t.Fatalf("the writes published %v events, want %v", counts, want)
 	}
 	for i, write := range writes {
@@ -531,6 +611,13 @@ func TestOneEventForEachChangeOfAStateAndNoneWhenAResultChangesNoState(t *testin
 	if first := published[0][0].Payload.Results; !slices.Equal(first, []string{results[0]}) {
 		t.Fatalf("the event of the implementer's first pass names the results %v, want that pass, %s", first, results[0])
 	}
+	for _, i := range []int{1, 4} {
+		if refs := published[i][0].Payload.Results; !slices.Equal(refs, []string{results[i]}) {
+			t.Fatalf("%s published results %v, want its new result %s", writes[i].what, refs, results[i])
+		}
+	}
+	rig.owe(t, rig.issue)
+	wantEvents(t, "settling the same state and result references again", settleOwed(t, rig))
 	if !staysHeld || stays.state != "yes" || stays.reason != "" || !sameStringSet(stays.roles, []string{"implementer"}) {
 		t.Fatalf("after the implementer's second pass the stored state of k1 at H1 is %s/%s roles %v (held %v), want yes from the implementer",
 			stays.state, stays.reason, stays.roles, staysHeld)
@@ -578,7 +665,6 @@ func wantContiguousSerials(t *testing.T, events []checkStatesEvent, least int) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestTheSetFormNamesAHeadsChecksAndKeepsTheSerialsContiguous(t *testing.T) {
 	t.Parallel()
 	rig := newCheckStatesRig(t, checkStatesTwoChecks)
@@ -694,6 +780,106 @@ func TestAStateNoEventCarriedIsPublishedByTheNextPassWithNoMark(t *testing.T) {
 	}
 }
 
+func TestAPassRepairsLiveDraftCheckStatesAfterTheirMarksWereDrained(t *testing.T) {
+	t.Parallel()
+	const check = "receipt"
+	rig := newCheckStatesRig(t, checkStatesBlock(check, ciCheckOrdinary, "The command exits successfully."))
+	approveVersion(t, rig.handler, rig.verification, "alice", 1)
+	writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
+	eachHeadResult(t, rig.handler, rig.issue, check, "tester", "pass", eachHeadH1)
+	wantEvents(t, "the v1 pass", settleOwed(t, rig), stateWant{check, eachHeadH1, "yes", ""})
+
+	// Leave the project ungated while publishing v2 to get the old build's
+	// live-draft rows from a real settle, without writing those rows in the test.
+	rig.upload(t, rig.issue, checkStatesBlock(check, ciCheckOrdinary, "The command exits successfully and prints a receipt."))
+	draft := settleOwed(t, rig)
+	wantEvents(t, "the live draft invalidated the v1 pass", draft, stateWant{check, eachHeadH1, "no", "no_result"})
+	if version := draft[0].Payload.CheckVersion; version == nil || *version != 2 {
+		t.Fatalf("the live draft published %s, want check version 2", draft[0].Raw)
+	}
+
+	publishGatedSteps(t, rig.handler, ciJobProject, []string{model.GatedStepSpec})
+	if held := marksOf(t, rig.database, rig.issue); held == 0 {
+		t.Fatal("before emulating the old settler: want a project gate mark to drain")
+	}
+	rig.exec(t, `delete from check_states_owed where issue_key = $1`, rig.issue)
+	if held := marksOf(t, rig.database, rig.issue); held != 0 {
+		t.Fatalf("before the new settler's pass: %d marks remain, want none", held)
+	}
+	if seqs := storedSeqs(t, rig, eachHeadH1); draft[0].Seq <= 0 || seqs[check] != draft[0].Seq || seqs[""] <= 0 {
+		t.Fatalf("before the pass: check and set events = %v, want the v2 check event and an already published set", seqs)
+	}
+	if row, held := publishedRow(t, rig.database, rig.issue, ciJobRepository, eachHeadH1, check); !held || row.state != "no" || row.reason != "no_result" {
+		t.Fatalf("before the pass: stored state = %+v (found %t), want the live draft's no/no_result", row, held)
+	}
+
+	after := lastEventID(t, rig.database)
+	rig.settler.pass(poolguard.WithTransactionTracking(t.Context()))
+
+	if row, held := publishedRow(t, rig.database, rig.issue, ciJobRepository, eachHeadH1, check); !held || row.state != "yes" || row.reason != "" {
+		t.Fatalf("after one pass with no marks: stored state = %+v (found %t), want yes for the approved v1, not no/no_result for the live v2", row, held)
+	}
+	repaired := checkStateEventsAfter(t, rig.database, after)
+	wantEvents(t, "the pass restored the approved check at the same head", repaired, stateWant{check, eachHeadH1, "yes", ""})
+	if version := repaired[0].Payload.CheckVersion; version == nil || *version != 1 {
+		t.Fatalf("the repair published %s, want check version 1", repaired[0].Raw)
+	}
+
+	approveVersion(t, rig.handler, rig.verification, "alice", 2)
+	if held := marksOf(t, rig.database, rig.issue); held == 0 {
+		t.Fatal("before emulating the old settler: want a review mark to drain")
+	}
+	rig.exec(t, `delete from check_states_owed where issue_key = $1`, rig.issue)
+	after = lastEventID(t, rig.database)
+	rig.settler.pass(poolguard.WithTransactionTracking(t.Context()))
+	wantEvents(t, "the pass found the new approval without an ordinary mark",
+		checkStateEventsAfter(t, rig.database, after), stateWant{check, eachHeadH1, "no", "no_result"})
+}
+
+func TestALegacyPublicationWithTheSameApprovalRepairsOnceWithoutWritingSets(t *testing.T) {
+	t.Parallel()
+	const check = "receipt"
+	rig := newCheckStatesRig(t, checkStatesBlock(check, ciCheckOrdinary, "The command exits successfully."))
+	publishGatedSteps(t, rig.handler, ciJobProject, []string{model.GatedStepSpec})
+	approveVersion(t, rig.handler, rig.verification, "alice", 1)
+	writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
+	wantEvents(t, "the approved check", settleOwed(t, rig), stateWant{check, eachHeadH1, "no", "no_result"})
+	setWrite := func() string {
+		t.Helper()
+		var xid string
+		if err := rig.database.Pool.QueryRow(t.Context(), `
+			select xmin::text from check_state_sets where issue_key = $1 and head_sha = $2
+		`, rig.issue, eachHeadH1).Scan(&xid); err != nil {
+			t.Fatal(err)
+		}
+		return xid
+	}
+	before := setWrite()
+	after := lastEventID(t, rig.database)
+	rig.exec(t, `update check_state_serials set serial = serial + 1 where issue_key = $1`, rig.issue)
+	if held := marksOf(t, rig.database, rig.issue); held != 0 {
+		t.Fatalf("before repair: %d ordinary marks, want none", held)
+	}
+	repairs := 0
+	rig.settler.hooks.afterCompute = func(issue string) {
+		if issue == rig.issue {
+			repairs++
+		}
+	}
+	ctx := poolguard.WithTransactionTracking(t.Context())
+	rig.settler.pass(ctx)
+	rig.settler.pass(ctx)
+	if repairs != 1 {
+		t.Errorf("settles after only the publication serial advanced = %d, want exactly one", repairs)
+	}
+	if events := checkStateEventsAfter(t, rig.database, after); len(events) != 0 {
+		t.Errorf("repair of unchanged states published %v, want no events", eventLines(events))
+	}
+	if got := setWrite(); got != before {
+		t.Errorf("repair rewrote the unchanged set (transaction %s -> %s), want only the issue's publication stamp updated", before, got)
+	}
+}
+
 func TestTheBacklogAProcessStartedWithIsQuietAndAChangeIsNot(t *testing.T) {
 	t.Parallel()
 	rig := newCheckStatesRig(t, checkStatesTwoChecks)
@@ -747,7 +933,7 @@ func TestABacklogWaitsWhileAProcessOfAnotherBuildLives(t *testing.T) {
 	if held := checkStateEventsAfter(t, rig.database, after); len(held) != 0 {
 		t.Fatalf("a pass while a process of another build lives published %v, want nothing", eventLines(held))
 	}
-	if unpublished, err := holdsUnpublishedStates(ctx, rig.database.Pool, rig.issue); err != nil || !unpublished {
+	if unpublished, err := holdsCheckStatesToPublish(ctx, rig.database.Pool, rig.issue); err != nil || !unpublished {
 		t.Fatalf("%s holds a state no event published: %t (%v), want true", rig.issue, unpublished, err)
 	}
 	rig.exec(t, `delete from server_processes where commit = 'a-build-that-withholds-the-event'`)

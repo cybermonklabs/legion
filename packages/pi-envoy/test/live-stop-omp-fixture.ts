@@ -30,7 +30,10 @@ import {
 } from "@legion/pi-shared/test/omp-harness";
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
-import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import {
+  type TemporaryDirectoryMaker,
+  temporaryDirectories,
+} from "@legion/test-fixtures/temporary-directories";
 import { settled, timeLeft, until } from "@legion/test-fixtures/wait";
 import { connect, headers, StringCodec } from "nats";
 import { z } from "zod";
@@ -55,13 +58,9 @@ export const UserEntry = z.object({
   }),
 });
 
-export function createLiveStopFixture() {
+export function liveStopFixture(extensionDirectory: TemporaryDirectoryMaker) {
   const { skip, setup } = ompNatsGuard();
   const cleanup: Cleanup = [];
-  const extensionDirectory = temporaryDirectories("live-stop-omp", { root: bunModuleRoot() });
-  afterEach(async () => {
-    for (const step of cleanup.splice(0).reverse()) await step();
-  });
   return {
     skip,
     cleanup,
@@ -70,7 +69,16 @@ export function createLiveStopFixture() {
       openSession(setup, cleanup, extensions, launch),
     startSession: (options?: { readonly extensions?: readonly string[] }) =>
       startSession(setup, cleanup, options),
+    close: async () => {
+      for (const step of cleanup.splice(0).reverse()) await step();
+    },
   };
+}
+
+export function createLiveStopFixture() {
+  const fixture = liveStopFixture(temporaryDirectories("live-stop-omp", { root: bunModuleRoot() }));
+  afterEach(fixture.close);
+  return fixture;
 }
 
 const RpcState = z.object({
@@ -183,6 +191,7 @@ async function openSession<H>(
   const written: SessionAnswer[] = [];
   const sentAt = new Map<string, number>();
   const accepted = new Map<string, number>();
+  const pluginAccept = new Map<string, number>();
   const { requests, base } = serveStandin(cleanup, async (url, body) => {
     if (url.pathname === "/anthropic/v1/messages") {
       const id = `msg_${modelRequests++}`;
@@ -218,7 +227,11 @@ async function openSession<H>(
     if (accept?.[1] !== undefined) {
       const message = stored.get(accept[1]);
       if (message === undefined) return Response.json({ code: "NOT_FOUND" }, { status: 404 });
-      if (!accepted.has(accept[1])) accepted.set(accept[1], performance.now());
+      if (!accepted.has(accept[1])) {
+        accepted.set(accept[1], performance.now());
+        const receiptToAccept = Number(body.plugin_receipt_to_accept_ms);
+        if (Number.isFinite(receiptToAccept)) pluginAccept.set(accept[1], receiptToAccept);
+      }
       return Response.json({
         message_id: accept[1],
         body: message,
@@ -333,6 +346,7 @@ async function openSession<H>(
     accepted,
     frames,
     host,
+    pluginAccept,
     requests,
     observe,
     root,

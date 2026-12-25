@@ -138,24 +138,69 @@ func TestEventStreamsRetentionUpgradeKeepsBacklogAndTheReaderFloor(t *testing.T)
 		t.Fatalf("reader after migration: %+v, %v; want acknowledged stream sequence %d", info, err, stored[0])
 	}
 	requireStored(t, js, stored)
-	for _, row := range []struct {
-		subject string
-		kept    bool
-	}{
-		{"notifications.github.example.repo.stream.7.read", true},
-		{"notifications.github.example.repo.ci.workflow_job.completed", false},
+	for _, subject := range []string{
+		"notifications.github.example.repo.stream.7.read",
+		"notifications.github.example.repo.ci.workflow_job.completed",
+		"notifications.github.example.repo.ci.receipt",
 	} {
-		ack, err := js.Publish(row.subject, []byte(row.subject))
+		ack, err := js.Publish(subject, []byte(subject))
 		if err != nil {
 			t.Fatal(err)
 		}
 		_, err = js.GetMsg(Stream, ack.Sequence)
-		if row.kept && err != nil || !row.kept && !errors.Is(err, nats.ErrMsgNotFound) {
-			t.Errorf("%s at %d: retained=%t, read error %v; want retained=%t", row.subject, ack.Sequence, err == nil, err, row.kept)
+		if err != nil {
+			t.Errorf("%s at %d does not survive the retention upgrade: %v", subject, ack.Sequence, err)
 		}
 	}
 	if _, err := js.ConsumerInfo(Stream, old.Durable); !errors.Is(err, nats.ErrConsumerNotFound) {
 		t.Errorf("older retention durable read: %v; want not found", err)
+	}
+}
+
+func TestReadinessRetentionKeepsReadinessAfterDispatchAcknowledges(t *testing.T) {
+	t.Parallel()
+	const subject = "notifications.github.example.repo.readiness"
+	for _, keep := range []bool{false, true} {
+		t.Run(fmt.Sprintf("keeper=%v", keep), func(t *testing.T) {
+			_, js := startClusterJetStream(t)
+			cfg := *streamCfg
+			cfg.Retention = nats.InterestPolicy
+			cfg.Replicas = 1
+			if _, err := js.AddStream(&cfg); err != nil {
+				t.Fatal(err)
+			}
+			durable := RetentionDurableConfig()
+			if !keep {
+				durable.FilterSubjects = slices.DeleteFunc(durable.FilterSubjects, func(filter string) bool {
+					return strings.HasPrefix(filter, "notifications.github.")
+				})
+			}
+			if _, err := js.AddConsumer(Stream, &durable); err != nil {
+				t.Fatal(err)
+			}
+			sub, err := js.PullSubscribe(subject, DispatchDeliveryDurable, nats.BindStream(Stream), nats.ManualAck())
+			if err != nil {
+				t.Fatal(err)
+			}
+			ack, err := js.Publish(subject, []byte(subject))
+			if err != nil {
+				t.Fatal(err)
+			}
+			msgs, err := sub.Fetch(1, nats.Context(testwait.Context(t)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := msgs[0].AckSync(); err != nil {
+				t.Fatal(err)
+			}
+			if keep {
+				requireStored(t, js, []uint64{ack.Sequence})
+				return
+			}
+			if _, err := js.GetMsg(Stream, ack.Sequence); !errors.Is(err, nats.ErrMsgNotFound) {
+				t.Fatalf("readiness without retention interest after acknowledgement: %v, want message not found", err)
+			}
+		})
 	}
 }
 
@@ -176,7 +221,7 @@ func TestAStartCreatesItsRetentionDurableBeforeItWritesTheStream(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := sniffer.FlushWithContext(testwait.Context(t)); err != nil {
+	if err := sniffer.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatal(err)
 	}
 	startOnCluster(t, cluster, answered(t, withRetentionDurable(), WithInterestRetention(true))...)
@@ -231,7 +276,7 @@ func TestALowerRetentionDurableThatKeepsMoreIsLeftWithAWarning(t *testing.T) {
 		name    string
 		filters func([]string) []string
 	}{
-		{"a filter outside this build's", func(filters []string) []string { return append(filters, "notifications.github.*.*.ci.>") }},
+		{"a filter outside this build's", func(filters []string) []string { return append(filters, "notifications.future.>") }},
 		{"no filter", func([]string) []string { return nil }},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -239,7 +284,9 @@ func TestALowerRetentionDurableThatKeepsMoreIsLeftWithAWarning(t *testing.T) {
 			cluster, js := startClusterJetStream(t)
 			lower := lowerRetentionDurable()
 			lower.FilterSubjects = row.filters(lower.FilterSubjects)
-			stored := interestStreamOfGeneration(t, js, thisGeneration, lower)
+			settings := thisGeneration
+			settings.subjects = append(slices.Clone(settings.subjects), "notifications.future.>")
+			stored := interestStreamOfGeneration(t, js, settings, lower)
 			logs := captureLogs()
 			startOnCluster(t, cluster, answered(t, withRetentionDurable(), WithInterestRetention(true), WithLogger(logs.logger))...)
 			if _, err := js.ConsumerInfo(Stream, lower.Durable); err != nil {

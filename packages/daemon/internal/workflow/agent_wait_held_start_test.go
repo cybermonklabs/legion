@@ -26,6 +26,8 @@ const legacyWaitConversionStamp = 20261218200127
 
 const attestationBlockIdentityStamp = 20261222161400
 
+var seedReadColumns = map[int]bool{20261224115612: true, 20261224115613: true, 20261224115614: true}
+
 func missingHeldStarts(t *testing.T, pool *pgxpool.Pool, key string, s coreworkflow.State) []string {
 	t.Helper()
 	var missing []string
@@ -80,6 +82,7 @@ func poolBeforeTheLegacyWaitConversion(t *testing.T) (*pgxpool.Pool, *store.Stor
 	widened := false
 	for _, migration := range all {
 		if migration.Version >= legacyWaitConversionStamp && migration.Version != attestationBlockIdentityStamp &&
+			!seedReadColumns[migration.Version] &&
 			!strings.HasSuffix(migration.Name, "_start_fresh.up.sql") {
 			continue
 		}
@@ -176,7 +179,7 @@ func TestATaskThatWaitsForItsAgentIsLoadedWithItsOwnHeldStart(t *testing.T) {
 		seedKeyed(t, pool, root.Key, root.Generation,
 			keyedTask{id: "x", steps: []string{"implementer:k"}, state: record.TaskRunning, place: stepPlace(1)},
 			keyedTask{id: "y", steps: []string{"implementer:k"}, state: record.TaskRunning, place: stepPlace(1)},
-			keyedTask{id: "z", steps: []string{"reviewer"}, needs: []string{"x", "y"}, state: record.TaskWaiting})
+			keyedTask{id: "z", steps: []string{"implementer", "reviewer"}, needs: []string{"x", "y"}, state: record.TaskWaiting})
 		seedRecord(t, pool, func(tx pgx.Tx) error {
 			return engine.store.SetStepWait(t.Context(), tx, root.Key, root.Generation, "y", record.StepWaitAgent, &stepClock)
 		})

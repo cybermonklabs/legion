@@ -9,8 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 )
 
-const startingStateVersion = 20261224013000
-
 func startingStates(t *testing.T) *timelineFixture {
 	f := newTimelineFixture(t)
 	whole := func(key, kind, when, filed, status, closed string) {
@@ -137,7 +135,8 @@ func TestAStatusFirstSeenOnALaterWriteIsNoMove(t *testing.T) {
 func TestTheMigrationStoresAgainTheTimelinesOfDoneStartingStates(t *testing.T) {
 	store := telemetrytest.Start(t, telemetrytest.EnvOptions())
 	schema := store.Client(telemetrytest.Schema)
-	if _, err := telemetry.MigrateBefore(t.Context(), schema, startingStateVersion); err != nil {
+	startingStateVersion := telemetrytest.MigrationVersion(t, "issue_lives_starting_state")
+	if _, err := telemetrytest.MigrateBefore(t.Context(), schema, startingStateVersion); err != nil {
 		t.Fatalf("apply the migrations before %d: %v", startingStateVersion, err)
 	}
 	store.GrantReaders(t)
@@ -145,6 +144,7 @@ func TestTheMigrationStoresAgainTheTimelinesOfDoneStartingStates(t *testing.T) {
 	holdTimelineRefreshes(t, store)
 	holdTreeFactsRefresh(t, store)
 	startingStates(t).send(store)
+	backdateTimelineChanges(t, store)
 	settleTimeline(t, store)
 	refreshTreeFacts(t, store)
 	before := "day\t2026-12-19\t6\nweek\t2026-12-14\t6"
@@ -220,5 +220,20 @@ func TestTheMigrationStoresAgainTheTimelinesOfDoneStartingStates(t *testing.T) {
 	refreshTreeFacts(t, store)
 	if got := timelineRows(t, store, startingStartsQuery); got != startingStarts {
 		t.Errorf("events.first_starts after a tree facts refresh:\n got %s\nwant %s", got, startingStarts)
+	}
+}
+
+func backdateTimelineChanges(t *testing.T, store *telemetrytest.Store) {
+	t.Helper()
+	first := store.Query(t, telemetrytest.Admin, "SELECT min(changed_at) FROM events.timeline_changes")
+	admin := store.Client(telemetrytest.Admin)
+	for _, statement := range []string{
+		"INSERT INTO events.timeline_changes (changed_at, project, issue_key, reconciled) " +
+			"SELECT changed_at - INTERVAL 1 HOUR, project, issue_key, reconciled FROM events.timeline_changes",
+		"DELETE FROM events.timeline_changes WHERE changed_at >= '" + first + "'",
+	} {
+		if err := admin.Exec(t.Context(), statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
 	}
 }

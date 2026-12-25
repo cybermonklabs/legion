@@ -28,6 +28,15 @@
     "observed": {
       "type": "string"
     },
+    "ran": {
+      "type": [
+        "null",
+        "boolean"
+      ]
+    },
+    "request_id": {
+      "type": "string"
+    },
     "role": {
       "type": "string"
     },

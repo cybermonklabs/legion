@@ -34,8 +34,7 @@ func signOffHoldWords(code, issue, names, back string) string {
 }
 
 func signOffJoinWaitingWords(task, issue string) string {
-	return fmt.Sprintf("task %s of %s stands at accepting, and the task waits for the join of its needs; sign it off once that join lands; this sign-off changed nothing",
-		task, issue)
+	return fmt.Sprintf("task %s of %s is waiting for its first step to start; sign it off after the step starts", task, issue)
 }
 
 func signOffWaitingWords(issue string, t Task, open []OpenChild) string {

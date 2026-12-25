@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -15,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -35,6 +36,7 @@ type fakeGitHub struct {
 	permissions           map[string]string
 	installationRepos     []string
 	installations         []fakeInstallation
+	scopedRepositoryID    int64
 	tokenLifetime         time.Duration
 	tokenExpiry           sync.Map
 	clock                 clock.Clock
@@ -147,8 +149,23 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 		}
 		token, expires := fmt.Sprintf("ghs_fake_%s_%d", r.PathValue("id"), mints), f.clock.Now().Add(lifetime)
 		f.tokenExpiry.Store(token, expires)
+		answer := map[string]any{"token": token, "expires_at": expires}
+		if f.scopedRepositoryID > 0 {
+			var request struct {
+				Permissions   map[string]string `json:"permissions"`
+				RepositoryIDs []int64           `json:"repository_ids"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&request); err != nil && err != io.EOF {
+				f.t.Errorf("decode scoped mint request: %v", err)
+			}
+			if len(request.Permissions) != 0 && len(request.RepositoryIDs) == 1 && request.RepositoryIDs[0] == f.scopedRepositoryID {
+				answer["permissions"] = request.Permissions
+				answer["repositories"] = []map[string]any{{"id": f.scopedRepositoryID, "full_name": f.installationRepos[0]}}
+				answer["repository_selection"] = "selected"
+			}
+		}
 		w.WriteHeader(http.StatusCreated)
-		if err := json.NewEncoder(w).Encode(map[string]any{"token": token, "expires_at": expires.Format(time.RFC3339Nano)}); err != nil {
+		if err := json.NewEncoder(w).Encode(answer); err != nil {
 			f.t.Errorf("encode token: %v", err)
 		}
 	})

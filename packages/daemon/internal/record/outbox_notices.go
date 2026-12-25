@@ -16,6 +16,7 @@ import (
 type Notice struct {
 	Kind             NoticeKind      `json:"kind"`
 	Role             claim.Role      `json:"role,omitempty"`
+	TreeGeneration   uint64          `json:"treeGeneration,omitempty"`
 	Claim            claim.Token     `json:"claim,omitempty"`
 	Phase            phase.Phase     `json:"phase,omitempty"`
 	Summary          string          `json:"summary,omitempty"`
@@ -59,27 +60,16 @@ type Notice struct {
 	OwnerStep        *NoticeStep     `json:"ownerStep,omitempty"`
 }
 
-func (n Notice) validateObligation(issue string) error {
+func (n Notice) validateObligation() error {
 	if err := n.Obligation.validate(); err != nil {
 		return err
 	}
-	if n.Kind != CoreObligationOwnerNotice {
-		if n.Claim != "" {
-			return fmt.Errorf("a %s notice names a claim; only a core obligation owner notice does", n.Kind)
-		}
-		return nil
-	}
-	project, ok := n.Claim.Project()
-	_, _, valid := n.Claim.Cut()
-	if !ok || !valid || !claim.KeyOfProject(project, issue) || n.Obligation == nil {
-		return fmt.Errorf("a core obligation owner notice requires its obligation and a recipient claim of the same project")
+	if n.Claim != "" {
+		return fmt.Errorf("a %s notice names a claim; a notice names none", n.Kind)
 	}
 	return nil
 }
 
-// (StepRef.Starts, StepRef.Notice). Its fields are supervise.OwnerStepRun's, defined once there,
-// so a start that carries the run (SuperviseRequest.OwnerStep) and the delivery the daemon builds
-// from it name it alike.
 type NoticeStep supervise.OwnerStepRun
 
 func (s NoticeStep) StepPlace() StepPlace {
@@ -284,9 +274,6 @@ type StalledMerge struct {
 	Number int    `json:"number"`
 }
 
-// (workflow.BackgroundStalledWorker). It is when the
-// Silent formats the duration rounded to the minute (for example, "2h30m0s"), so the
-// controller can read its length at a glance.
 type SilentIssue struct {
 	Issue           string     `json:"issue"`
 	Role            claim.Role `json:"role"`
