@@ -1,0 +1,4 @@
+{
+  "basis": "One statement, create function public.search_condition_words … language plpgsql: its read of search_items is in the body of the function it creates, which this file never runs, so no table is touched or first-locked.",
+  "mode": "transactional"
+}
