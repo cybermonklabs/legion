@@ -109,7 +109,8 @@ func TestAPassDueWhileASiblingHoldsTheLeaseStillRuns(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer sibling.Close(context.Background())
-	if _, err := sibling.Exec(t.Context(), `select pg_advisory_lock($1, hashtext($2))`, duty.LeaseNamespace, windowReconcileLease); err != nil {
+	const leaseNamespace = int32(0x4C4F4F50)
+	if _, err := sibling.Exec(t.Context(), `select pg_advisory_lock($1, hashtext($2))`, leaseNamespace, windowReconcileLease); err != nil {
 		t.Fatal(err)
 	}
 	run := startWindowRun(t, r, nil)
@@ -123,7 +124,7 @@ func TestAPassDueWhileASiblingHoldsTheLeaseStillRuns(t *testing.T) {
 	if n := windowPassesRead(t, r); n != 0 {
 		t.Fatalf("%d repositories read while the sibling held the lease, want none", n)
 	}
-	if _, err := sibling.Exec(t.Context(), `select pg_advisory_unlock($1, hashtext($2))`, duty.LeaseNamespace, windowReconcileLease); err != nil {
+	if _, err := sibling.Exec(t.Context(), `select pg_advisory_unlock($1, hashtext($2))`, leaseNamespace, windowReconcileLease); err != nil {
 		t.Fatal(err)
 	}
 	run.clock.Set(retry)
@@ -374,6 +375,21 @@ type windowRunLoop struct {
 func startWindowRun(t *testing.T, r *WindowReconcile, wake <-chan struct{}) *windowRunLoop {
 	t.Helper()
 	leases := windowReconcileLeaseOf(t, r)
+	var readinessLeases, sweepLeases duty.Leases
+	if len(r.readiness) != 0 {
+		callers, err := r.pool.Leases()
+		if err != nil {
+			t.Fatal(err)
+		}
+		readinessLeases, err = callers.For(windowReadinessRepairLease)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sweepLeases, err = callers.For(windowReadinessSweepLease)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
 	run := &windowRunLoop{clock: clocktest.New(windowTestStart)}
 	r.clock = run.clock
 	r.waiting = func(at time.Time, _ bool) { run.waits.Add(at) }
@@ -381,7 +397,7 @@ func startWindowRun(t *testing.T, r *WindowReconcile, wake <-chan struct{}) *win
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		r.Run(ctx, leases, wake, 0)
+		r.Run(ctx, leases, readinessLeases, sweepLeases, wake, 0)
 	}()
 	t.Cleanup(func() {
 		cancel()
@@ -605,7 +621,7 @@ func TestAnEventWrittenAfterAReadStartsSurvivesThatRead(t *testing.T) {
 			if err := testwait.Receive(t, "committed event", written); err != nil {
 				t.Fatal(err)
 			}
-			_, _, err = r.writePull(t.Context(), repo, windowGitHubPull{Number: 7, Head: "head-7", BaseRef: "main"}, true, started, nil, false)
+			_, err = r.writePull(t.Context(), repo, windowGitHubPull{Number: 7, Head: "head-7", BaseRef: "main"}, true, started, nil, false)
 			if err != nil {
 				t.Fatal(err)
 			}

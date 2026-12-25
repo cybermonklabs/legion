@@ -203,6 +203,8 @@ var HelperSites = map[string][]string{
 	"internal/dispatch/delivery/groups.go":                           {"lockSessionGroups"},
 	"internal/dispatch/delivery/pull_request_heads.go":               {"lockHeadLinkReadOf"},
 	"internal/dispatch/delivery/window_facts.go":                     {"lockWindowBase"},
+	"internal/dispatch/delivery/window_github_readiness_events.go":   {"lockReadinessChecks"},
+	"internal/dispatch/delivery/window_github_readiness_policy.go":   {"lockReadinessPolicy", "lockReadinessPolicyShared"},
 	"internal/dispatch/delivery/window_reconcile.go":                 {"lockParkableLinkReadsOf", "lockWindowFacts", "windowFactsLock"},
 	"internal/dispatch/docs/conditional_edit_queue.go":               {"conditionalEditQueueLock", "lockConditionalEditQueue"},
 	"internal/dispatch/docs/copied_asks.go":                          {"lockProjectCopies", "projectCopiesLock"},
@@ -330,6 +332,10 @@ var Exemptions = map[string]map[string][]exemption{
 		"recordLegacyWindowObservation": {{"from pull_request_window_checks where repo = $1 and number = $2 and head_sha = $3 for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/delivery/window_event_checks.go": {
 		"recordWindowObservation": {{"from pull_request_event_window_checks where repo = $1 and number = $2 and head_sha = $3 for update", rowLockReadsItsAnswer}}},
+	"internal/dispatch/delivery/window_github_readiness_events.go": {
+		"invalidateWindowReadiness": {{"order by f.number for update of f", rowLockReadsItsAnswer}}},
+	"internal/dispatch/delivery/window_github_readiness_sweep.go": {
+		"storeReadinessSubject": {{"where f.repo = $1 and f.number = $2 for update of f", rowLockReadsItsAnswer}}},
 	"internal/dispatch/delivery/window_mergeable.go": {
 		"writeMergeableTarget": {{"select updated_at < $3, head_sha from pull_request_window_facts where repo = $1 and number = $2 for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/delivery/window_reconcile.go": {
@@ -338,8 +344,6 @@ var Exemptions = map[string]map[string][]exemption{
 		"parkLinkReads":           {{"with locked as materialized ( select l.number from pull_request_link_reads l", lockInsideALargerStatement}},
 		"windowChecksVersionLock": {{"select version is not distinct from $4::bigint from pull_request_event_window_checks", rowLockReadsItsAnswer}},
 		"writePull":               {{"select updated_at < $3, (queued or queue_request is not null)", rowLockReadsItsAnswer}}},
-	"internal/dispatch/delivery/window_queue.go": {
-		"execUnlessSuperseded": {{"select started > $2 from merge_window_queue_reads where repo = $1 for share", rowLockReadsItsAnswer}}},
 	"internal/dispatch/delivery/window_repair.go": {
 		"finishWindowEvents":      {{"select caught_up_at from merge_window_event_stream where stream = $1 for update", rowLockReadsItsAnswer}},
 		"markWindowLostBaseMove":  {{"from merge_window_repositories where repo = $1 for update", rowLockReadsItsAnswer}},
