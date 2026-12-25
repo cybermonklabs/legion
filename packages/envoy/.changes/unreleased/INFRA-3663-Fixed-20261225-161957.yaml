@@ -5,11 +5,13 @@ body: |-
   statement it ended while the intake was still waiting for it (57014): it hands the message back
   unacknowledged, and the apply is tried again when the message is delivered again. From a
   message's fifth delivery the intake applies it alone, and it parked such a message as poison and
-  acknowledged it, so a valid CI message was lost from the record. An error a handler answers that
-  holds none of those still parks the message as poison from its fifth delivery, a message a handler
-  holds is still left to its holder, and one that asks
-  for a later retry still hands it back with a delay. A statement that ends because the intake's own
-  context ended, at its stop, is no lock conflict and is handled as before.
+  acknowledged it, so a valid CI message was lost from the record. One error decides: the first
+  PostgreSQL error of what the handlers answer, skipping a 25P02, which Postgres answers to every
+  statement a handler runs after an error aborted its transaction. An apply that error did not end
+  with one of the four still parks the message as poison from its fifth delivery, a message a
+  handler holds is still left to its holder, and one that asks for a later retry still hands it
+  back with a delay. A statement that ends because the intake's own context ended, at its stop, is
+  no lock conflict and is handled as before.
 time: 2026-12-25T16:19:57Z
 custom:
     Issue: INFRA-3663
