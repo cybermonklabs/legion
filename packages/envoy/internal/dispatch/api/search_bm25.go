@@ -197,7 +197,6 @@ func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds s
          cross join lateral (select %[3]s as list, cs.score as first, null::float8 as second
                               where c.body%[4]s) v`,
 			strings.Join(scans, "\nunion all\n"), score, store.QuoteLiteral(searchListKeyword), title))
-		// Simple protocol requires every bound argument to occur in the statement.
 		ctes = append(ctes, fmt.Sprintf(`candidate_inputs as (select %s::text, %s::text, %s::text, %s::text, %s::tid[], %s::boolean, %s::text[], %s::integer)`,
 			scoreWords, completions, name.words, searchParam(p.viewer+4), name.items, name.many, name.kinds, name.depth))
 	}

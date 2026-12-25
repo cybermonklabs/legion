@@ -55,7 +55,6 @@ func requireBM25ReadRejectsPrivate(t *testing.T, f projectAccessFixture, documen
 		if err != nil {
 			t.Fatalf("read %q: %v", text, err)
 		}
-		// Include the private names in the inputs so the control reaches the SQL owner filter.
 		every := parameters
 		every.viewer = everyProjectViewer
 		found := namesForBM25Test(t, ctx, f.database.Pool, every, engine)
