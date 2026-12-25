@@ -32,6 +32,9 @@ func TestTheStreamsWordsRefuseASeedAndNameThemselves(t *testing.T) {
 	run := func(args ...string) (int, string) {
 		full := append(append([]string{}, args...), commonArgs...)
 		full = append(full, "--nats", "nats://127.0.0.1:1", "--probe-token-file", "/dev/null")
+		if args[0] != "census" {
+			full = append(full, authFloorInput, floorCommit)
+		}
 		var stdout, stderr bytes.Buffer
 		code := StreamsCommand(context.Background(), full, &stdout, &stderr, unreachable)
 		return code, stderr.String()
@@ -86,7 +89,7 @@ func TestTheHoldAndStreamsWordsRefuseANATSURLTheyCannotReadBeforeAnyDial(t *test
 			{"envoy-infra hold set", Command, append([]string{actionSet, "--workflow", string(holdrecord.WorkflowBucketsRestore), "--reason", "a reason",
 				"--probe-token-file", "/dev/null"}, brokerArgs(selected(brokerClusterA, oldBroker))...)},
 			{"envoy-infra streams update", StreamsCommand, []string{"update", "--family", "session", "--reason", "a reason",
-				"--probe-token-file", "/dev/null"}},
+				"--probe-token-file", "/dev/null", authFloorInput, floorCommit}},
 		} {
 			args := append(append(append([]string{}, word.args...), commonArgs...), "--nats", c.url)
 			var stdout, stderr bytes.Buffer

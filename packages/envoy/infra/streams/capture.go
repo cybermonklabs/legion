@@ -34,6 +34,9 @@ func CaptureBarrier(ctx context.Context, conn *nats.Conn, phase Phase, denyRead 
 	case slices.ContainsFunc(read.Config.Subjects, func(captured string) bool { return bus.SubjectContains(captured, subject) }):
 		return Report{}, nil
 	}
+	if err := read.Set(ctx, conn, func(c *nats.StreamConfig) { c.Subjects = append(slices.Clone(c.Subjects), subject) }); err != nil {
+		return Report{}, err
+	}
 	if err := denyRead(ctx); err != nil {
 		return Report{Failures: []Finding{{Stream: bus.Stream, What: "it does not capture " + subject + ", and streams update --barrier-capture adds the capture only behind the deny's read: " + err.Error(), Err: err}}}, nil
 	}
