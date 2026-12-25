@@ -313,11 +313,15 @@ func (e *Engine) stopLostRoles(ctx context.Context, tx pgx.Tx) error {
 				continue
 			}
 			if lost == s.walk.Place {
-				refused, err := e.coreEvents.Refused(ctx, tx, issue.Key, s.walk.Task, lost)
+				owed, err := e.coreEvents.OwedStart(ctx, tx, s.issue, s.walk.Task, lost)
 				if err != nil {
 					return err
 				}
-				if refused {
+				if owed.Episode != 0 {
+					why, role, _ := s.walk.lostWork(lost, e.cfg.Deployment)
+					if err := e.refuseLostStart(ctx, tx, s, why, role, owed, s.issue.Generation); err != nil {
+						return err
+					}
 					continue
 				}
 			}

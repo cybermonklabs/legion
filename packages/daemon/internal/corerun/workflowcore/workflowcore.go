@@ -62,7 +62,7 @@ type Engine interface {
 		movedBack bool, reason, cause string) error
 	StartCarriedTask(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, restart *record.WaitedStart) error
 	StartWaitedStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, role claim.Role, owed record.ObligationRef,
-		obligationGeneration uint64, fresh bool) error
+		obligationGeneration uint64, fresh bool) (bool, error)
 	StartHandedStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, role claim.Role, owed record.ObligationRef,
 		obligationGeneration uint64) error
 	EndRun(ctx context.Context, tx pgx.Tx, issue record.Issue, run record.Run) error

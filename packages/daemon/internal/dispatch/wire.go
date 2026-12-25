@@ -145,6 +145,7 @@ type issueEventResponse struct {
 	Seq       int64           `json:"seq"`
 	Type      string          `json:"type"`
 	CreatedAt time.Time       `json:"created_at"`
+	Actor     actor           `json:"actor"`
 	Payload   json.RawMessage `json:"payload"`
 }
 

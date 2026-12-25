@@ -84,21 +84,24 @@ func agentWaitEffectOf(owed record.ObligationRef) int64 {
 
 func (e *Engine) StartWaitedStep(ctx context.Context, tx pgx.Tx, issue record.Issue, id string, role claim.Role, owed record.ObligationRef,
 	obligationGeneration uint64, fresh bool,
-) error {
+) (bool, error) {
 	s, err := e.scopeOf(ctx, tx, issue, id)
 	if err != nil {
-		return err
+		return false, err
 	}
 	row, ok := s.plan.TaskOf(id)
 	if !ok {
-		return fmt.Errorf("start the waited step of task %s of %s: its plan holds no such task", id, issue.Key)
+		return false, fmt.Errorf("start the waited step of task %s of %s: its plan holds no such task", id, issue.Key)
+	}
+	if why, named, lost := s.walk.lostWork(s.walk.Place, e.cfg.Deployment); lost {
+		return false, e.refuseLostStart(ctx, tx, s, why, named, owed, obligationGeneration)
 	}
 	agents, _ := stepAgentsAt(s.walk)
 	e.logOnCommit(ctx, "workflow: a freed agent starts the step that waited for it", "issue", issue.Key, "tree", issue.Tree, "task", id,
 		"place", placeWords(s.walk.Place), "role", role, "agent", agents.name())
 	marks := owedStartMarks(owed, obligationGeneration)
 	marks.freshSession = fresh
-	return e.startWaited(ctx, tx, s, role, row.WaitedStart, marks)
+	return true, e.startWaited(ctx, tx, s, role, row.WaitedStart, marks)
 }
 
 func (e *Engine) StartHandedStep(ctx context.Context, tx pgx.Tx, issue record.Issue, id string, role claim.Role,

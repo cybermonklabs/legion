@@ -1822,12 +1822,14 @@ func (r *outbox) messagePosted(ctx context.Context, row record.OutboxRow) (bool,
 		return false, errors.New("dispatch message executor has no Dispatch client")
 	}
 	marker := record.MessageMarker(row.ID)
+	author := dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(row.Issue)}
 	posts, err := r.dispatch.NoticeBodiesSince(ctx, row.Issue, row.CreatedAt.Add(-messageReadSkew))
 	if err != nil {
 		return false, fmt.Errorf("read Dispatch posts for %s: %w", row.Issue, err)
 	}
 	for _, post := range posts {
-		if strings.Contains(post.Body, marker) {
+		body := strings.TrimRight(post.Body, "\r\n")
+		if post.Actor == author && body[strings.LastIndexByte(body, '\n')+1:] == marker {
 			r.logger().Info("outbox notice found posted already, so it is not posted again",
 				"row", row.ID, "issue", row.Issue, "event", post.Event)
 			return true, nil

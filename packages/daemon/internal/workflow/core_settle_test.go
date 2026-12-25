@@ -124,11 +124,11 @@ type busyAtWaitedStart struct {
 
 func (b *busyAtWaitedStart) StartWaitedStep(ctx context.Context, tx pgx.Tx, issue record.Issue, id string, role claim.Role,
 	owed record.ObligationRef, obligationGeneration uint64, fresh bool,
-) error {
+) (bool, error) {
 	if busy := b.busy; busy != nil {
 		b.busy = nil
 		if err := busy(ctx, tx); err != nil {
-			return err
+			return false, err
 		}
 	}
 	return b.Engine.StartWaitedStep(ctx, tx, issue, id, role, owed, obligationGeneration, fresh)
