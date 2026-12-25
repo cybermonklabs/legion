@@ -43,6 +43,35 @@ func TestAnotherAppsSuitesHoldNoHead(t *testing.T) {
 	})
 }
 
+func TestANonActionsSuiteAnswerOnlyReleasesAnUnknownRunOfItsSuite(t *testing.T) {
+	r, target := newMissedRig(t), missedHead(50)
+	unrelated, conflicting := target, target
+	unrelated.number, conflicting.number = "111", "112"
+	unknown := codeQLRun(target, 5003, "300")
+	unknown.AppID = ""
+	conflict := unknown
+	conflict.Number = conflicting.number
+	r.record(unknown, codeQLRun(unrelated, 5004, "301"), conflict,
+		actionsRun(conflicting, "build", 5005, "300", "2026-11-19T15:40:00Z", "2026-11-19T15:45:00Z"),
+	)
+	if got := r.settle(unrelated); got != 1 {
+		t.Fatalf("the unrelated head settled %d times, want 1", got)
+	}
+	awaitRowAtStored(t, r.store, target)
+	awaitRowAtStored(t, r.store, conflicting)
+	proof := suiteObservation(target, "300", "57789", "in_progress", "", "2026-11-19T15:46:00Z")
+	proof.RunAttempt = 1
+	if heads := r.answer(proof); len(heads) != 1 || heads[0].Number != target.number {
+		t.Fatalf("the suite App changed %v, want just pull request %s", heads, target.number)
+	}
+	if heads := r.answer(proof); len(heads) != 0 {
+		t.Errorf("the same suite App changed %v again", heads)
+	}
+	if got := r.settle(target); got != 2 || r.settled().Number != target.number {
+		t.Fatalf("the target did not settle exactly once after the unrelated head: count %d, last %+v", got, r.settled())
+	}
+}
+
 func rerunOf(r *missedRig, h head, suite string, started bool) {
 	r.attempt(h, suite, 1, "2026-11-19T15:30:00Z")
 	r.record(

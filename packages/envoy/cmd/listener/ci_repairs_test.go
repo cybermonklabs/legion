@@ -197,3 +197,94 @@ func TestARepairAnswerFoldsOnlyOntoHeldRecords(t *testing.T) {
 		}
 	}
 }
+
+func TestAnAttemptOneSuiteRepairCannotSettleAttemptTwo(t *testing.T) {
+	t.Parallel()
+	for _, order := range []string{"answer-before-attempt-two", "answer-after-attempt-two"} {
+		t.Run(order, func(t *testing.T) {
+			t.Parallel()
+			_, uri := testnats.Start(t)
+			client := connectWebhookBus(t, uri)
+			ctx := testwait.Context(t)
+			store, err := cistore.Open(ctx, client.Conn, logging.New("test"), cistore.WithReplicas(1))
+			if err != nil {
+				t.Fatal(err)
+			}
+			kv, err := client.JS().KeyValue(bus.CIStateBucket)
+			if err != nil {
+				t.Fatal(err)
+			}
+			head := contracts.CIHead{Owner: "example-org", Repo: "example-repo", Number: "7", SHA: repairHeldCommit}
+			readState := func() cistore.State {
+				t.Helper()
+				entry, err := kv.Get(cistore.Key(head.Owner, head.Repo, head.Number, head.SHA))
+				if err != nil {
+					t.Fatal(err)
+				}
+				var state cistore.State
+				if err := json.Unmarshal(entry.Value(), &state); err != nil {
+					t.Fatal(err)
+				}
+				return state
+			}
+			run := contracts.CIObservation{
+				Owner: head.Owner, Repo: head.Repo, Number: head.Number, SHA: head.SHA, SuiteID: "900",
+				AppID: contracts.GithubActionsAppID, CheckName: "build", CheckRunID: 11, RunAttempt: 1,
+				Status: "completed", Conclusion: "success", ObservedAt: "2026-12-20T01:04:00Z",
+			}
+			if err := store.Record(ctx, run); err != nil {
+				t.Fatal(err)
+			}
+			workflow := contracts.SuiteEventObservation{
+				Owner: head.Owner, Repo: head.Repo, Number: head.Number, SHA: head.SHA, SuiteID: "900",
+				Event: "pull_request", RunID: "777", Attempt: 1, RunStartedAt: "2026-12-20T01:00:00Z",
+			}
+			testwait.Until(t, "the listener's commit index to include the head", func() (int, bool) {
+				heads, err := store.RecordSuiteEventHeld(ctx, workflow)
+				return len(heads), err == nil && len(heads) == 1
+			})
+			r := ciRepairs{store: store, logger: slog.Default()}
+			fold := func(attempt int, updated string) {
+				t.Helper()
+				envelope := contracts.GithubCIRepairEnvelope(contracts.RepairInput{
+					Kind: contracts.GithubCheckSuite, Repo: repairRepo, ObjectID: 900, Attempt: attempt, Need: "2",
+					HeadSHA: head.SHA, Reason: contracts.RepairOverdue, Status: 200, Phase: contracts.RepairPhaseObject,
+					Boundary: 1, BoundaryEpoch: 1, ReadAt: time.Date(2026, 12, 20, 1, 10, attempt, 0, time.UTC),
+					Body: json.RawMessage(fmt.Sprintf(`{"id":900,"head_sha":%q,"status":"completed","conclusion":"success",
+						"updated_at":%q,"latest_check_runs_count":1,"app":{"id":15368}}`, head.SHA, updated)),
+				})
+				data, err := json.Marshal(envelope)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !r.fold(ctx, envelope.Topic, data) {
+					t.Fatal("the listener handed the suite answer back")
+				}
+			}
+			if order == "answer-before-attempt-two" {
+				fold(1, "2026-12-20T01:06:00Z")
+				if state := readState(); !cistore.SettlementReady(state) {
+					t.Fatalf("the suite answer did not complete attempt one: %+v", state.Suites)
+				}
+			}
+			workflow.Attempt, workflow.RunStartedAt = 2, "2026-12-20T01:02:00Z"
+			if err := store.RecordSuiteEvent(ctx, workflow); err != nil {
+				t.Fatal(err)
+			}
+			run.CheckRunID, run.RunAttempt = 12, 2
+			if err := store.Record(ctx, run); err != nil {
+				t.Fatal(err)
+			}
+			if order == "answer-after-attempt-two" {
+				fold(1, "2026-12-20T01:06:00Z")
+			}
+			if state := readState(); cistore.SettlementReady(state) {
+				t.Errorf("the attempt-one answer made attempt two ready: %+v", state.Suites)
+			}
+			fold(2, "2026-12-20T01:07:00Z")
+			if state := readState(); !cistore.SettlementReady(state) {
+				t.Errorf("the attempt-two answer did not make attempt two ready: %+v", state.Suites)
+			}
+		})
+	}
+}

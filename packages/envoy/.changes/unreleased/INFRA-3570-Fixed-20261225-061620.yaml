@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Dispatch reads a missing GitHub check suite when a check run completes. The suite response
+  identifies the GitHub App when the run omitted it. If GitHub Actions still reports the suite
+  in progress, the completed workflow triggers a refresh so the listener can publish the result.
+time: 2026-12-25T06:16:20Z
+custom:
+  Issue: INFRA-3570

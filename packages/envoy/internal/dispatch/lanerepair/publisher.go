@@ -175,6 +175,20 @@ func (p *Publisher) PublishRead(ctx context.Context, r Read, f Fields) ([]bus.St
 	return p.Publish(ctx, contracts.GithubCIRepairSubject(owner, repo), r, f)
 }
 
+// PublishObjectRead reports whether the stream acknowledged the answer with its body.
+func (p *Publisher) PublishObjectRead(ctx context.Context, r Read, f Fields) (bool, error) {
+	if len(r.Answers) != 1 {
+		return false, errors.New("lanerepair: an object read must have one answer")
+	}
+	owner, repo, _ := strings.Cut(r.Object.Repo, "/")
+	_, stored, err := p.publishInputs(ctx, contracts.GithubCIRepairSubject(owner, repo), r, f)
+	if err != nil {
+		return false, err
+	}
+	answer := stored[0]
+	return answer.Status == http.StatusOK && !answer.TooLarge && answer.Phase != contracts.RepairPhaseToken && len(answer.Body) != 0, nil
+}
+
 // Repair reads o (Read) and publishes its answers (PublishRead), for a caller that needs nothing
 // between the two.
 func (p *Publisher) Repair(ctx context.Context, o Object, f Fields, callerKind string) ([]bus.StoredAck, error) {
@@ -190,7 +204,7 @@ func (p *Publisher) Repair(ctx context.Context, o Object, f Fields, callerKind s
 // contracts.RepairColdStart answers carry an ordinary read's members. Every check run it publishes
 // is without output.text (withoutCheckRunText), whoever read it; r itself is left as it was.
 func (p *Publisher) Publish(ctx context.Context, subject string, r Read, f Fields) ([]bus.StoredAck, error) {
-	acks, _, err := p.PublishIDs(ctx, subject, r, f)
+	acks, _, err := p.publishInputs(ctx, subject, r, f)
 	return acks, err
 }
 
@@ -198,13 +212,24 @@ func (p *Publisher) Publish(ctx context.Context, subject string, r Read, f Field
 // it stored, in r's order, as it was published: a too-large answer's id is that of the answer with
 // no body. The backfill names them in a head's lane_start_cover answer.
 func (p *Publisher) PublishIDs(ctx context.Context, subject string, r Read, f Fields) ([]bus.StoredAck, []string, error) {
+	acks, stored, err := p.publishInputs(ctx, subject, r, f)
+	if stored == nil {
+		return acks, nil, err
+	}
+	ids := make([]string, len(stored))
+	for i, in := range stored {
+		ids[i] = contracts.RepairMessageID(in)
+	}
+	return acks, ids, err
+}
+
+func (p *Publisher) publishInputs(ctx context.Context, subject string, r Read, f Fields) ([]bus.StoredAck, []contracts.RepairInput, error) {
 	r.Answers = slices.Clone(r.Answers)
 	if err := withoutCheckRunText(r.Answers, r.Object.Repo); err != nil {
 		return nil, nil, err
 	}
 	inputs := r.inputs(f, newID())
 	acks := make([]bus.StoredAck, len(inputs))
-	ids := make([]string, len(inputs))
 	next := 0
 	for again := 0; ; again++ {
 		var err error
@@ -212,13 +237,12 @@ func (p *Publisher) PublishIDs(ctx context.Context, subject string, r Read, f Fi
 			if acks[next], err = p.publishOne(ctx, subject, &inputs[next]); err != nil {
 				break
 			}
-			ids[next] = contracts.RepairMessageID(inputs[next])
 		}
 		if err == nil {
-			return acks, ids, nil
+			return acks, inputs, nil
 		}
 		if again == len(publishWaits) {
-			return acks[:next], ids[:next], fmt.Errorf("lanerepair: publish %d of the %d answers of %s %d of %s: %w",
+			return acks[:next], inputs[:next], fmt.Errorf("lanerepair: publish %d of the %d answers of %s %d of %s: %w",
 				len(inputs)-next, len(inputs), r.Object.Kind, r.Object.ID, r.Object.Repo, err)
 		}
 		timer := time.NewTimer(publishWaits[again])
@@ -226,7 +250,7 @@ func (p *Publisher) PublishIDs(ctx context.Context, subject string, r Read, f Fi
 		case <-timer.C:
 		case <-ctx.Done():
 			timer.Stop()
-			return acks[:next], ids[:next], fmt.Errorf("lanerepair: publish the answers of %s %d of %s: %w", r.Object.Kind, r.Object.ID, r.Object.Repo, errors.Join(err, ctx.Err()))
+			return acks[:next], inputs[:next], fmt.Errorf("lanerepair: publish the answers of %s %d of %s: %w", r.Object.Kind, r.Object.ID, r.Object.Repo, errors.Join(err, ctx.Err()))
 		}
 	}
 }

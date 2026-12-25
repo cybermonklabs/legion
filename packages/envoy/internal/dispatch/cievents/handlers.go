@@ -112,8 +112,10 @@ var RetryLater = errors.New("cievents: hold the message later")
 var NeedsMessage = errors.New("cievents: the handler needs a live message to hold")
 
 // HeldMessage is the handle of a held message, which its holder acknowledges once its work is done.
+// HandBack preserves the pending claim and uses the intake's retry delay.
 type HeldMessage struct {
 	Ack          func() error
+	HandBack     func() error
 	NakWithDelay func(time.Duration) error
 	InProgress   func() error
 	StreamSeq    uint64
@@ -144,6 +146,20 @@ func (r *Registry) Register(h Handler) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.handlers[h.Kind] = append(r.handlers[h.Kind], h)
+}
+
+// With returns a registry with the same handlers and the additional effects.
+func (r *Registry) With(handlers ...Handler) *Registry {
+	next := NewRegistry()
+	for _, kind := range r.Kinds() {
+		for _, handler := range r.Handlers(kind) {
+			next.Register(handler)
+		}
+	}
+	for _, handler := range handlers {
+		next.Register(handler)
+	}
+	return next
 }
 
 // Handlers are kind's handlers, none where this build has no handler for it.

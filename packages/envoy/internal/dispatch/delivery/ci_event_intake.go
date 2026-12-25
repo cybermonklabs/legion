@@ -40,8 +40,9 @@ func ReserveCIIntakeLeases(callers *store.LeaseCallers) (DurableLeases, error) {
 }
 
 // StartDedicatedCIIntake starts the copy, receipt and repair consumers, each with its own
-// hold and position. After ctx ends the returned function joins all three and closes the client.
-func StartDedicatedCIIntake(ctx context.Context, connect func(name string) (*bus.Client, error), pool *store.Pool, leases DurableLeases, met *metrics.Registry, window CIWindow) (stop func(), err error) {
+// hold and position. Extra handlers apply only to the copy consumer.
+// After ctx ends the returned function joins all three and closes the client.
+func StartDedicatedCIIntake(ctx context.Context, connect func(name string) (*bus.Client, error), pool *store.Pool, leases DurableLeases, met *metrics.Registry, window CIWindow, copyHandlers ...cievents.Handler) (stop func(), err error) {
 	client, err := connect(ciIntakeConnectionName)
 	if err != nil {
 		return nil, fmt.Errorf("connect the CI intake: %w", err)
@@ -49,9 +50,12 @@ func StartDedicatedCIIntake(ctx context.Context, connect func(name string) (*bus
 	if met == nil {
 		met = metrics.New()
 	}
-	registry := cievents.Default()
 	var intakes []*CIIntake
 	for _, lane := range dedicatedCILanes {
+		registry := cievents.Default()
+		if lane.stream == cievidence.CopiesStream && len(copyHandlers) != 0 {
+			registry = registry.With(copyHandlers...)
+		}
 		intake := newCILane(newCIIntakeTuning(), client, pool, leases, registry, lane.stream, lane.durable, lane.positionKey)
 		if lane.stream != cievidence.ReceiptsStream {
 			intake.window = window
@@ -722,11 +726,12 @@ func (c *CIIntake) startHold(msg bus.CIMessage, kind string) {
 
 func (c *CIIntake) claimSettled(held cievents.HeldMessage, id, effect string) cievents.HeldMessage {
 	ack, nak := held.Ack, held.NakWithDelay
+	held.HandBack = func() error { return nak(c.tuning.retryLaterDelay) }
 	held.Ack = func() error {
 		ctx, cancel := context.WithTimeout(context.Background(), intakeHoldRenew)
 		defer cancel()
 		if _, err := c.pool.Exec(ctx, `delete from ci_event_held where delivery_id = $1 and effect = $2`, id, effect); err != nil {
-			return fmt.Errorf("dispatch ci intake: clear the pending claim of %s's %s before acknowledging it: %w", id, effect, err)
+			return errors.Join(fmt.Errorf("dispatch ci intake: clear the pending claim of %s's %s before acknowledging it: %w", id, effect, err), held.HandBack())
 		}
 		return ack()
 	}

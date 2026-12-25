@@ -21,14 +21,15 @@ const RepairCaller = "ci_repair"
 // CIRepairReadsPerPass bounds requests, including credentials and redirects, in one loss pass.
 const CIRepairReadsPerPass = 100
 
-// RepairStep reads the objects named by unapplied receipts only when their raw
-// copies are proved lost. Delivery reconciliation runs it under its existing
-// lease; the CI intake applies the answers.
+// RepairStep publishes repair answers from receipt-backed loss recovery and live CI copies.
+// Reconciliation owns the receipt scans and the copy intake owns the targeted suite reads.
 type RepairStep struct {
 	Pool         *store.Pool
 	Publisher    *lanerepair.Publisher
 	ReadsPerPass int
 	Logger       *slog.Logger
+
+	suiteReads sync.Map
 }
 
 func NewRepairStep(pool *store.Pool, publisher *lanerepair.Publisher, logger *slog.Logger) *RepairStep {
