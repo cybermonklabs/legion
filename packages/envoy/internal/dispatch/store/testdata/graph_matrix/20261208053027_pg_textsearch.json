@@ -1,0 +1,4 @@
+{
+  "basis": "create extension if not exists pg_textsearch, in the runner's transaction, as 20261125125703_btree_gin.up.sql creates btree_gin: it locks and touches no table.",
+  "mode": "transactional"
+}

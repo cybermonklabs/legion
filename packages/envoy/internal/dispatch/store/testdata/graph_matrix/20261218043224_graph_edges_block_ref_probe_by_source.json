@@ -1,0 +1,4 @@
+{
+  "basis": "One statement, create or replace view graph_edges, whose arms are joined by union all: a view is no table, and its query reads the tables it names, so no table is touched or first-locked, as in the frozen row of 20261126050007_graph_edges_store_class_last.up.sql.",
+  "mode": "transactional"
+}

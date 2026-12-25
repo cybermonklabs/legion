@@ -1,0 +1,4 @@
+{
+  "basis": "On the deployed, file-by-file path, the runner verifies covered version records and records the baseline. It does not execute the baseline SQL on this path.",
+  "mode": "transactional"
+}
