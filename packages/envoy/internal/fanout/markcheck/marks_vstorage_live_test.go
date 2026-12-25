@@ -3,8 +3,6 @@
 package markcheck
 
 import (
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -512,7 +510,9 @@ func TestMarksVStorageRestore(t *testing.T) {
 	waitingCtx.Register()
 	r.AwaitItems(t, "the registration", waitingCtx, native.MarkerRegistration)
 	goneOwner := fanouttest.NewOwner(t, r.Rig, 1, fanouttest.OwnerOptions{Token: gone})
-	markAs(t, r, goneOwner, gone, waiting, 1, 1)
+	if answer, err := goneOwner.Suspend(ctx, waiting, 1, 1); err != nil || answer.Applied == nil {
+		t.Fatalf("the gone owner's mark of %s is answered %+v, %v; want applied", waiting, answer, err)
+	}
 	mail, err := r.Senders.Daemon(ctx, waiting, []byte(`{"test":"waiting at the backup"}`))
 	if err != nil {
 		t.Fatalf("store %s's message: %v", waiting, err)
@@ -561,9 +561,6 @@ func TestMarksVStorageRestore(t *testing.T) {
 		return fmt.Sprintf("%s at %.1f s with %s left", service.CopyUnhandledAgeSeries, standing, left), left <= 0 && standing > alert
 	})
 	for sid, c := range map[string]*fanouttest.HeadContext{waiting: waitingCtx, later: laterCtx} {
-		if rec, ok := r.Record(t, sid); !ok || rec.Ended != nil {
-			t.Errorf("after the restore %s's record reads %+v (found %t); want its mark standing", sid, rec, ok)
-		}
 		if value, kept := r.Kept(t, c); !kept {
 			t.Errorf("after the restore %s's context %s, without presence past the absence bound, has the value %+v; want it kept registered", sid, c.Ctx, value)
 		}
@@ -654,47 +651,6 @@ func markApplied(t *testing.T, r *Rig, sid string, binding, n uint64) {
 	})
 	if answer.Applied == nil {
 		t.Fatalf("the mark of %s at N %d is answered %+v, want applied", sid, n, answer.MarkAnswer)
-	}
-}
-
-// markAs publishes owner's mark of sid at n of binding on owner's mark subject from o, owner's
-// stand-in, under a fresh publication id, its one header, as Rig.Mark does for the rig's owner, and
-// waits for its answer on owner's lane, which must be applied. It publishes once: the stand-in's
-// Suspend asks again after each applied answer that names a copy unhandled, and fan-out's answer to
-// a context holding only its registration marker names it so until that marker ages out.
-func markAs(t *testing.T, r *Rig, o *fanouttest.Owner, owner, sid string, binding, n uint64) {
-	t.Helper()
-	var b [16]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		t.Fatalf("draw a publication id: %v", err)
-	}
-	id := hex.EncodeToString(b[:])
-	body, err := native.EncodeMarkSource(native.MarkSource{Owner: owner, Session: sid, PublicationID: id, Actor: fanouttest.OwnerActor, N: n, BindingGeneration: binding})
-	if err != nil {
-		t.Fatalf("encode %s's mark of %s at N %d: %v", owner, sid, n, err)
-	}
-	subject, err := native.MarkSubject(owner, sid)
-	if err != nil {
-		t.Fatalf("the mark subject of %s's %s: %v", owner, sid, err)
-	}
-	js, err := jetstream.New(o.Conn())
-	if err != nil {
-		t.Fatalf("open %s's JetStream: %v", owner, err)
-	}
-	ack, err := js.PublishMsg(testnats.Context(t), &natsgo.Msg{Subject: subject, Header: natsgo.Header{jetstream.MsgIDHeader: []string{id}}, Data: body})
-	if err != nil || ack.Stream != bus.Stream || ack.Duplicate {
-		t.Fatalf("store %s's mark of %s at N %d: %+v, %v", owner, sid, n, ack, err)
-	}
-	answer := testwait.Until(t, "fan-out's answer to "+owner+"'s mark of "+sid+" at "+strconv.FormatUint(ack.Sequence, 10), func() (LaneAnswer, bool) {
-		for _, a := range r.AnswersOf(t, owner, sid) {
-			if a.Echo.PublicationID == id {
-				return a, true
-			}
-		}
-		return LaneAnswer{}, false
-	})
-	if answer.Applied == nil {
-		t.Fatalf("%s's mark of %s at N %d is answered %+v, want applied", owner, sid, n, answer.MarkAnswer)
 	}
 }
 

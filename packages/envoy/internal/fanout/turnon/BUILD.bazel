@@ -1,0 +1,66 @@
+load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
+
+# gazelle:build_tags natslive
+
+go_library(
+    name = "turnon",
+    srcs = [
+        "judge.go",
+        "read.go",
+        "stores.go",
+        "targets.go",
+        "turnon.go",
+        "wait.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/fanout/turnon",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/fanout/marksobject",
+        "//packages/envoy/internal/fanout/scan",
+        "//packages/envoy/internal/fanout/service",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/topology",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
+)
+
+go_test(
+    name = "turnon_test",
+    size = "small",
+    srcs = [
+        "judge_test.go",
+        "policies_test.go",
+        "read_live_test.go",
+        "wait_test.go",
+    ],
+    # TestThePolicyNamesAreTheMarksRulesAsRendered reads the rules file.
+    data = ["//packages/envoy/alerts:delivery.rules.yaml"],  # keep
+    deadline = 60,  # keep
+    embed = [":turnon"],
+    deps = [
+        "//packages/envoy/alertrules",
+        "//packages/envoy/internal/fanout/fanouttest",
+        "//packages/envoy/internal/fanout/marksobject",
+        "//packages/envoy/internal/fanout/scan",
+        "//packages/envoy/internal/fanout/service",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/topology",
+        "@com_github_nats_io_nats_go//jetstream",
+        "@org_golang_google_api//option",
+    ],
+)
+
+# keep
+go_tagged_test(
+    name = "turnon_natslive_test",
+    size = "small",
+    of = "turnon_test",
+    deadline = 60,
+    services = [],
+    tag = "natslive",
+    tags = [],
+)

@@ -420,3 +420,203 @@ Every remote run ended with the pod. The `mm-vmail-stop-delivery` control run on
    at the after-mark AwaitItems.
 5. Cases 3, 4, 5, 5a, 5b, 6, 7, 8, 9, 10: not written. (3) and (7) need catch-up's read and its retention gap. (8) needs
    the listener rendered in markcheck, and the script already starts PostgreSQL for it.
+
+# Third worker (MmVmailC)
+
+Started 2026-12-25 ~09:00Z. Worktree `/legion/scratch/tmp/vmailC.heG5/tree` from snapshot e7344dba2a5ad2f118a5875d563fa09718927e38
+(holds ApplyFix's fixes and markcheck as the second worker left it). Scratch ref `refs/heads/scratch/INFRA-9512-vmail`.
+
+## Rig option for the mark stores' byte limits (shared tree, told MmVstorageB)
+`RigOptions.MarksMaxBytes, EndsMaxBytes int64`, passed to `fanouttest.Options`' MarksMaxBytes/EndsMaxBytes in StartRig:
+envoy_session_marks' and envoy_session_ends' byte limits, 0 for none.
+
+## remote-case.sh ran no test for `<check><case>` (fixed)
+At e7344dba the script's last line still ran `-run "^TestMarksVMail${case}$"`, so `Mail2b` ran `^TestMarksVMailMail2b$`:
+no test, exit 0. Now `-run "^TestMarksV${case}$"`. Told MmVstorageB (its `StorageRepair` runs at e7344dba proved nothing).
+
+## Scratch commits (on e7344dba)
+- 1949ed2f10deb8b250496166e247d0f158420f80 = e7344dba + rig.go (byte limits) + remote-case.sh (fix).
+- 4db745b6c7a170c40861c8a34a0f0b7672d2eb27 = 1949ed2f + `controls/mm-vmail-answer-while-held.patch` applied.
+- 24e7de0d1c02d3d130d5d8244648134e2a10460c = 4db745b6 with the control reverted + case (1)'s bounded freeze wait (below).
+- 351171bb15608db4f0cb95ecae8d10f932134b35 = 24e7de0d + `controls/mm-vmail-stop-delivery.patch` applied.
+
+## Case (1): the freeze wait now fails fast with evidence
+`marks_vmail1_live_test.go`: the wait for each Suspend to freeze is bounded at `freezeWithin` (2 min, the owner asks again at
+once after each applied answer with a copy unhandled), and on timeout the failure names every answer on the lane with its
+P, each context's last_below_p and handled, beside each context's copies and what the session wrote (`answersReport`).
+Before, it waited until the binary's deadline (1770 s) and named nothing. Diagnosis run: `remote-case.sh Mail1 scaled` at 24e7de0d.
+
+## Control mm-vmail-alert-on-unread-wake (written; Main chose option (a))
+`controls/mm-vmail-alert-on-unread-wake.patch`: `service/marks_series.go`'s markSamples reports the oldest copy age only
+while an owner lane durable (each of OwnerLanes) holds a message unread for two re-wake intervals (consumer info:
+num_pending > 0 and delivered.last_active older than 2×RewakeInterval), else 0. The patch also adds
+`$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.*` to fanoutCrossings in nativeaccounts (only in the control, never in the tree).
+The two re-wake intervals keep a running owner, which reads each wake within milliseconds, from ever counting.
+Row: no lower test reads a nonzero envoy_marks_copy_unhandled_age_seconds (service's TestTheServiceServesEveryMarkSeries reads
+it at 0), so the row's lowest test is TestMarksVMail1 itself, as for keep-position (Main's ruling). It must fail case (1) at
+"the alert to fire for the owner that reads every wake and never resumes". `git apply --check` on the shared tree: applies.
+
+## TestMarksVMail2b at 1949ed2f (snapshot e7344dba, holds ApplyFix's fixes)
+- Record: `"$LEGION_REMOTE_TEST" --ref 1949ed2f10deb8b250496166e247d0f158420f80 --class build-nosandbox-spot --mem 8Gi --sh 'packages/envoy/internal/fanout/markcheck/remote-case.sh Mail2b'`
+  → `--- PASS: TestMarksVMail2b (13.40s)`, `ok ... 13.435s`, exit 0. Log: `/legion/scratch/tmp/vmailC.heG5/rt-2b-record.full.log`.
+- Control `mm-vmail-answer-while-held` at 4db745b6c7a170c40861c8a34a0f0b7672d2eb27 (record run, `... --sh '.../remote-case.sh Mail2b'`) → exit 1:
+  `marks_vmail_live_test.go:80: while ses_held's writes below the mark are held, fan-out answered the mark with {Session:ses_held Echo:{... N:1 PublicationID:2fb8a0d36bcec24da7dc0253c353f43a} Applied:0x3ad2cfd04a20 ...}, want no answer`
+  `--- FAIL: TestMarksVMail2b (9.22s)`. Log: `rt-2b-ctl.full.log`.
+- Scaled: `... --ref 1949ed2f10deb8b250496166e247d0f158420f80 ... --sh '.../remote-case.sh Mail2b scaled'` → `--- PASS: TestMarksVMail2b (14.47s)`,
+  `ok ... 14.509s`, exit 0. Log: `rt-2b-scaled.full.log`.
+- Handoff note: 2b's scaled run 14.5 s, its record run 13.4 s (remote, build-nosandbox-spot, 8Gi; the case waits on the 5 s hold,
+  not on a setting, so the scale changes little). Item 1 of the brief is done.
+
+## Case (1): diagnosis (the owner never froze), fixed in the case
+Scaled run at 24e7de0d (`remote-case.sh Mail1 scaled`) → `--- FAIL: TestMarksVMail1 (290.34s)` at the bounded freeze wait
+(`marks_vmail1_live_test.go:132`). Evidence (`rt-1-scaled-diag.full.log`): fan-out started 09:23:03, and the first answer to
+ses_project came at 09:25:50. Every answer named last_below_p 8 and 9 with handled 0, and at the failure both contexts held
+`copies at []`, with "its session wrote handled through 0".
+Cause:
+1. The never-resumed session held only its registration marker. Its applied answer named that marker's mailbox seq as
+   last_below_p. scan/marks_apply.go lastBelow's fallback `below()` takes any message with source headers, and a
+   registration marker carries them (native.BuildFanoutMarkerHeader); ownCopyBelow counts WriteCopy alone. The never-resumes
+   owner's synchronous Suspend asked again until the marker aged out (the scaled CopyTTL, 2m45s).
+2. By then ses_project's and ses_no_project's waiting copies had aged out too, so `r.Copies` was empty and the stand-in
+   handled nothing. ownCopyBelow still named the gone copies, so handled stayed 0 and no agent froze.
+Fix (markcheck only; Main approved): the never-resumed mark comes first, and its session stand-in handles its registration
+marker, as a library that reads its registration does. The handle loop fails at once if a context holds fewer copies than
+were sent (a copy aged out). The marker question (should lastBelow skip markers?) is with the architect through Main; scan
+is unchanged. Commit 6474e2147ca8db677b7d90806b036a1b9ccb76b4.
+
+## Case (1) control commits (a chain on 6474e214, each the one control applied; pushed with the tip)
+- mm-vmail-answer-before-handled 8a661ec878acb7f5905492f02f42e197d709ea80 (lowest: TestApplyMarkAnswersEachContextsPositions,
+  mm-apply's report: `marks_apply_live_test.go:40: the mark at 14 is answered ... LastBelowP:6 ... LastBelowP:7 ..., want ... LastBelowP:10 ... LastBelowP:11`)
+- mm-vmail-position-ahead 062a7d44c43db532e853701dcdd56edc74e8641b (lowest: TestTheAnswerNeverRunsAheadOfTheHandledPosition,
+  `marks_answer_live_test.go:132: the answer names handled 10 for 775e7b40..., ahead of the position 8 its library wrote`)
+- mm-vmail-wake-once d9c2c4e061b129adfc7a0c7a71d7f9d0fc4c23fd (lowest: TestTheWakeIsStoredAgainEachInterval,
+  `marks_wakes_live_test.go:397: gave up after 10s waiting for the re-wake 1 of ses_rewake_0; last read: [the copy wake]`)
+- mm-vmail-retire-absent e9cb8d4caf17a5f4299522302854f1f0cc469a5f (lowest: TestAMarkedSessionsContextsNeverRetireForAbsence,
+  `marks_live_test.go:168: the ticks owe retirements ["ses_a/c1@72h0m0s" "ses_b/c2@72h0m0s"], want ["ses_b/c2@72h0m0s"]`)
+- mm-vmail-no-hour-alert 3f765c7402529fd5c4dcbeb2eff2f12dc1f84f9e (lowest: the promtool rule tests of
+  envoy_marks_copy_unhandled_hour, mm-alerts' report: FAILED `a copy unhandled past the hour`, `the age series stood and went`)
+- mm-vmail-alert-on-unread-wake f5ef8d3a33fd0102ec67d90e151cd55f64601ec7 (lowest: TestMarksVMail1 itself, see above)
+Each patch passed `git apply --check` at 6474e214 (the chain applies each on the one before reversed).
+
+## Cases (3) and (4), written (shared tree; vet clean, gofmt clean)
+- Rig (`rig.go`): `keepPositions` (StartRig gives envoy_session_positions MaxAge = PositionKeep, as the block asks: the
+  position keep set to ENVOY_NOTIFICATIONS' age); `positionOf`/`Registered` (the library's registered position write);
+  `PositionKey`; `AwaitRuns(t, f, p)` (f runs p with its marks gate On, after a takeover); `LaneEnd`, `EndAnswersOf`;
+  `AwaitAnswer`. `catchup.go`: `CatchupRead(t, c, after)`, the session's own-mailbox catchup request as its user
+  (RigOptions.Sessions) on member 2, retried while refused, returning the decoded frames on the live subject and the result.
+- `marks_vmail3_live_test.go` `TestMarksVMail3`: marked session (2 contexts, alpha) and a control session (stays present,
+  handles nothing); `r.Mark` then `Owner.Stop`; a session copy each and one topic copy; the wait is PresenceAge + 2×max(
+  NotificationsAge, AbsenceBound), polling once a second. Asserted: each copy of both sessions leaves at CopyTTL from its own
+  stored time (within `expirySlack` 10 s), the marked position leaves at PositionKeep from its write, and both marked
+  contexts are kept. Then one more copy, a new owner reads a stored wake and ends by (a), and the session's catch-up read
+  from 0 gives as its first copy frame the copy stored before the owner started, with GapBefore retention. Then the
+  session handles it. Departure: the mark is `r.Mark` (one publish, applied answer), not `Owner.Suspend`, because a context
+  with only its registration marker never freezes (the marker question above). Role clauses are left out (INFRA-8538 with INFRA-7055).
+- `marks_vmail4_live_test.go` `TestMarksVMail4`: 2 partitions; fanout-a (its end reader of partition 1 held by
+  `deposedPull` through `MarksTestHooks.Ends.BeforePull` once armed) and fanout-b. Marks in both partitions; the first
+  takeover of partition 1 by withholding fanout-a's liveness renewals (`a.Proxy.Withhold("$KV.envoy_fanout_liveness.1","")`)
+  → b. A mark after it; the end (a) of ses_ended and its mark again at N 2. The second takeover: a's withhold dropped and b's
+  withheld, so b keeps running deposed. Right after a runs partition 1, the operator stand-in's end (b) of ses_operated is
+  put by CAS (`Operator.End(..., 2, OwnerActor, 1)`). a's hold waits (up to 30 s) until the end durable's delivered stream
+  sequence reaches that end. Asserted: the end answer comes within EndPullExpiry + ReWake of the takeover, the record is
+  ended by case b, the deposed pull took it (else an Errorf, so the premise is visible), and ses_ended stands at N 2 and the
+  other session at N 2.
+  Not sure: whether fanout-b, deposed with only its renewals withheld, keeps pulling long enough. Also, under
+  `mm-vmail-reset-takeover-only` the record run's bound (1 s + 3 min) passes the reader's one-minute tail check, so that
+  control may fail only the scaled run (bound 1 s + 45 s).
+
+## Where to resume (third worker, MmVmailC; stopped at the request budget)
+Worktree `/legion/scratch/tmp/vmailC.heG5/tree`; the scratch ref `scratch/INFRA-9512-vmail` is a linear chain on e7344dba:
+1949ed2f (byte limits, script fix) → 4db745b6 (ctl answer-while-held) → 24e7de0d (case 1 diag) → 351171bb (ctl
+stop-delivery) → 72d578c0 (case 3, rig position keep, catch-up read, alert-on-unread-wake patch) → 6474e214 (case 1 fix) →
+8a661ec8 / 062a7d44 / d9c2c4e0 / e9cb8d4c / 3f765c74 / f5ef8d3a (case 1's six controls, one each) → 6fab5512 (case 4; its
+push was in flight at the stop: check `git ls-remote origin refs/heads/scratch/INFRA-9512-vmail`, and push the worktree's HEAD
+if the ref is not at 6fab55121f68e57bca305c9045655cfee6d3ab7d).
+Every run below is `"$LEGION_REMOTE_TEST" --ref <sha> --class build-nosandbox-spot --mem 8Gi --sh 'packages/envoy/internal/fanout/markcheck/remote-case.sh <arg>'`
+(async, about 60 min). These runs were in flight when I stopped. They die with my session, so start each again:
+1. Case (1) at 6474e2147ca8db677b7d90806b036a1b9ccb76b4: `Mail1 scaled` and `Mail1` (record). If both pass, the six control
+   runs at the commits above (record runs, `Mail1`). Each must FAIL case 1: answer-before-handled and position-ahead at
+   requireAppliedPositions or the freeze; wake-once at requireRewakes or the started owner's wake; retire-absent at the Kept
+   check; no-hour-alert at unhandledHour's "the alert rules hold no rule" (line ~255); alert-on-unread-wake at the last wait,
+   "the alert to fire for the owner that reads every wake and never resumes".
+2. Case (2) control: `Mail2 scaled` at 351171bb15608db4f0cb95ecae8d10f932134b35. It must FAIL at the after-mark AwaitItems
+   (testwait give-up near the 30 m bound).
+3. Case (3): `Mail3 scaled` at 72d578c0a0aa39b7d433ec80ed33ad16e145496c (or at any later commit), then `Mail3` record (about
+   25 min of waits). Then its controls: retire-absent (exists), ttl-other (exists, lowest TestAMarkedSessionsCopiesKeepTheir72Hours),
+   and two to write, both proven against TestMarksVMail3 itself (scaled): keep-position (a fan-out that keeps the
+   session's position past its keep) and hide-gap (catch-up's reader never sets RetentionGap, `internal/catchup/reader.go`
+   sendItem). hide-gap is also case (7)'s.
+4. Case (4): `Mail4 scaled` at 6fab55121f68e57bca305c9045655cfee6d3ab7d, then record. Its controls lose-at-takeover,
+   replay-ends-new and reset-takeover-only (each exists).
+5. Not written: cases 5, 5a, 5b, 6, 7, 8, 9, 10. Notes for (5): the loss-mark helpers are in scan's
+   `marks_endc_live_test.go` (`loseHead`: head.Lost = CatchupLostKept; `retireLost`; `retireByRequest`). The rig's Heads
+   gives `HeadContext.Head()/Write()`, so markcheck can do the same. (m) is case (8)'s. For (9) use
+   `RigOptions{MarksMaxBytes: n}`. (8) needs the listener: agreed with MmVowner that whoever reaches it first writes
+   `markcheck/listener.go` with `StartListener(t, ListenerOptions{NoConsumerGrant bool}) *Listener` and tells the other.
+6. Pending with the architect (through Main): should scan's lastBelow fallback skip markers. Scan is unchanged until then.
+(Update: the case (4) push finished; the ref is at 6fab55121f68e57bca305c9045655cfee6d3ab7d, so every commit above is on origin.
+Runs still in flight at the stop, to start again: Mail1 scaled and Mail1 at 6474e214, Mail2 scaled at 351171bb, Mail3 scaled at 72d578c0.)
+
+## The marker ruling (reading (B), through Main)
+LastBelowP names only mail copies below P, 0 for a context with none; LastBelowB changes scan/marks_apply.go. In markcheck no
+clause relies on the answer naming a marker: requireAppliedPositions computes each context's last copy below P from its
+copies alone, and case (3) marks with `r.Mark`. Case (1)'s never-resumed stand-in still writes its position past its
+registration marker (harmless under (B), and needed at commits without LastBelowB's change); its comment now says so
+without naming what the answer holds. Shared tree only (not yet in a scratch commit); vet rc=0, gofmt empty.
+
+## Case (1) scaled at 6474e214: PASS
+`"$LEGION_REMOTE_TEST" --ref 6474e2147ca8db677b7d90806b036a1b9ccb76b4 --class build-nosandbox-spot --mem 8Gi --sh 'packages/envoy/internal/fanout/markcheck/remote-case.sh Mail1 scaled'`
+→ `--- PASS: TestMarksVMail1 (132.73s)`, `ok ... 132.766s`, exit 0. Log: `/legion/scratch/tmp/vmailC.heG5/rt-1-scaled.full.log`.
+Next: `Mail1` (record) at 6474e214 (was in flight), then the six control runs (record, `Mail1`) at their commits above.
+
+## Control mm-vmail-stop-delivery on case (2): FAILS it, at the clause (scaled, at 351171bb)
+`"$LEGION_REMOTE_TEST" --ref 351171bb15608db4f0cb95ecae8d10f932134b35 --class build-nosandbox-spot --mem 8Gi --sh 'packages/envoy/internal/fanout/markcheck/remote-case.sh Mail2 scaled'`
+→ exit 1: `marks_vmail2_live_test.go:42: testwait: TestMarksVMail2: gave up waiting for after the mark: ses_stopped_at_mark's mailbox in its context c49da3e4… to hold [registration copy 14 copy 15 copy 17] 30s before the test binary's deadline; last read: []`
+`--- FAIL: TestMarksVMail2 (1771.25s)`. Log: `rt-2-ctl-scaled.full.log`. Item 3 of the brief is done (scaled is enough there).
+
+## Case (1) record at 6474e214: PASS
+`... --ref 6474e2147ca8db677b7d90806b036a1b9ccb76b4 ... --sh '.../remote-case.sh Mail1'` → `--- PASS: TestMarksVMail1 (515.52s)`, `ok ... 515.557s`,
+exit 0. Log: `rt-1-record.full.log`. Case (1) times: scaled 132.7 s, record 515.5 s. The six control runs were started next.
+
+## Control mm-vmail-hide-gap (written, shared tree; not yet proven)
+`controls/mm-vmail-hide-gap.patch`: `internal/catchup/reader.go`: sendItem never sets a frame's RetentionGap (`gap := false`)
+and read's answer never carries the retention gap (`case false:`). The row names TestMarksVMail3 and TestMarksVMail7
+themselves as its lowest tests, so it is proven by case (3)'s scaled run at a control commit, which must fail at
+"the woken session's read of <ctx> from 0 sent the frames [...] ... want its first copy the one stored before its owner
+started, ..., told of a retention gap below it". `git apply --check` on the shared tree: applies.
+
+## Where to resume (MmVmailC, final at ~09:58Z)
+Done: 2b (scaled 14.47 s, record 13.40 s, control fails at :80); case (1) scaled 132.7 s and record 515.5 s PASS at 6474e214;
+case (2)'s control mm-vmail-stop-delivery FAILS it at :42 (scaled). Shared tree: markcheck vet rc=0, gofmt empty; controls
+mm-vmail-alert-on-unread-wake and mm-vmail-hide-gap written (each compiles in the worktree, each `git apply --check` clean).
+In flight at my stop (they die with my session; start each again with the usual `--sh '.../remote-case.sh <arg>'` form):
+1. Case (1)'s six control record runs, `Mail1` at: 8a661ec878acb7f5905492f02f42e197d709ea80 (answer-before-handled),
+   062a7d44c43db532e853701dcdd56edc74e8641b (position-ahead), d9c2c4e061b129adfc7a0c7a71d7f9d0fc4c23fd (wake-once),
+   e9cb8d4caf17a5f4299522302854f1f0cc469a5f (retire-absent), 3f765c7402529fd5c4dcbeb2eff2f12dc1f84f9e (no-hour-alert),
+   f5ef8d3a33fd0102ec67d90e151cd55f64601ec7 (alert-on-unread-wake). Each must FAIL case (1). Logs would be
+   `/legion/scratch/tmp/vmailC.heG5/rt-1-ctl-<name>.full.log`.
+2. Case (3) `Mail3 scaled` at 72d578c0a0aa39b7d433ec80ed33ad16e145496c. It had run 22 min at 09:56Z with no output past fan-out's
+   start (its waits total about 6 min scaled), so it is likely stuck in StartCatchup's /readyz wait or in CatchupRead's
+   retries. Read its give-up line in `rt-3-scaled.full.log` if it finished; else run it again and look first at catch-up's
+   start and whether the session's catchup request reaches catch-up (its user's grant, the reply family).
+3. Case (4) `Mail4 scaled` at 6fab55121f68e57bca305c9045655cfee6d3ab7d (never started).
+4. Then items 3 to 5 of the earlier "Where to resume (third worker)" list: case (3)'s and (4)'s controls (hide-gap and
+   keep-position against case 3 itself), and cases 5, 5a, 5b, 6, 7, 8, 9, 10.
+The shared tree's markcheck is ahead of 6fab5512 only by case (1)'s comment for the marker ruling, and the controls dir by
+mm-vmail-hide-gap.patch.
+
+## Case (3) scaled at 72d578c0: FAIL at the catch-up read (everything before it held)
+`... --ref 72d578c0a0aa39b7d433ec80ed33ad16e145496c ... --sh '.../remote-case.sh Mail3 scaled'` → exit 1:
+`marks_vmail3_live_test.go:169: testwait: TestMarksVMail3: gave up waiting for catch-up's answer to ses_kept/d7ffb3a0…'s read after 0 30s before the test binary's deadline; last read: {id:440710bc… answer:{RequestID: Result:<nil> Refusal:<nil>} err:nats: no responders available for request}`
+`--- FAIL: TestMarksVMail3 (1770.68s)`. Log: `rt-3-scaled.full.log`.
+Line 169 is `r.CatchupRead`, after the wait. So the clauses before it passed: the copy/position expiry checks, the
+contexts kept, the started owner's stored wake, and its end (a).
+Cause, not yet found: the session user's request on `envoy.catchup.v1.catchup.session.<sid>.<ctx>` (SESSION account)
+reaches no responder, though StartCatchup saw /readyz 200. Next step: check that catch-up's answering identity
+(catchup-answer in SERVING, `CatchupAccount`) subscribes its session endpoints in SERVING, and that SESSION's import
+(nativeaccounts' Served row SERVING→SESSION `envoy.catchup.v1.*.session.>`) matches `SessionServiceSubject`'s form.
+A first look: does catchupmain dial its answering identity at all (NATSTokenFileSetting, IdentitySetting = testnats.CatchupIdentity)?
+Check catch-up's own log in the case's failure output (cmdtest.Process Output) by adding it to CatchupRead's give-up reading.
+
+## Rig: ClientsDirectGet, ClientsLiteral (for MmVowner, told)
+`RigOptions.ClientsDirectGet bool` and `ClientsLiteral []string`, passed to fanouttest.RigConfig. Shared tree; vet rc=0.

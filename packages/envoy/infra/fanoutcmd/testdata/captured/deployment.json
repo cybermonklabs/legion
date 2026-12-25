@@ -10,7 +10,7 @@
     "creationTimestamp": "2026-01-01T00:00:00Z",
     "labels": {
       "app.kubernetes.io/name": "example-owner",
-      "dev.theorem.envoy.owner-serves": "restore-last-intent.lane-reader.owner-lane"
+      "example.com/owner-serves": "restore-last-intent.lane-reader.owner-lane"
     },
     "annotations": {
       "deployment.kubernetes.io/revision": "1",
@@ -32,7 +32,7 @@
             "f:labels": {
               ".": {},
               "f:app.kubernetes.io/name": {},
-              "f:dev.theorem.envoy.owner-serves": {}
+              "f:example.com/owner-serves": {}
             }
           }
         }

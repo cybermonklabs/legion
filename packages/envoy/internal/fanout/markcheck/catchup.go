@@ -3,21 +3,27 @@
 package markcheck
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"net"
 	"net/http"
 	"os/exec"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
+	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -92,4 +98,85 @@ func (r *Rig) StartCatchup(t *testing.T) *Catchup {
 		return resp.Status, resp.StatusCode == http.StatusOK
 	})
 	return c
+}
+
+// catchupAnswerWait bounds one catch-up request: catch-up answers within its read bound D.
+const catchupAnswerWait = 30 * time.Second
+
+// CatchupRead is c's own-mailbox read after mailbox sequence after, as c's session's library asks
+// catch-up for it on member 2, as the session's user of RigOptions.Sessions: a catchup request on
+// c's session subject under a fresh request id, asked again under another while catch-up answers
+// it refused; it answers the frames catch-up sent on c's live subject, decoded, in the order sent,
+// and the answer's result.
+func (r *Rig) CatchupRead(t *testing.T, c *fanouttest.HeadContext, after uint64) ([]native.Frame, listenerwire.CatchupFramesResult) {
+	t.Helper()
+	user, ok := r.Sessions[c.SID]
+	if !ok {
+		t.Fatalf("the rig holds no user of session %s: name it in RigOptions.Sessions", c.SID)
+	}
+	conn := r.Connect(t, 2, user)
+	defer conn.Close()
+	live, err := native.SessionLiveSubject(c.SID, c.Ctx)
+	if err != nil {
+		t.Fatalf("the live subject of %s/%s: %v", c.SID, c.Ctx, err)
+	}
+	subject, err := native.SessionServiceSubject(string(listenerwire.CatchupVerbCatchup), c.SID, c.Ctx)
+	if err != nil {
+		t.Fatalf("the catchup subject of %s/%s: %v", c.SID, c.Ctx, err)
+	}
+	sent := make(chan *natsgo.Msg, 4096)
+	sub, err := conn.ChanSubscribe(live, sent)
+	if err != nil {
+		t.Fatalf("subscribe to %s: %v", live, err)
+	}
+	defer func() { _ = sub.Unsubscribe() }()
+	if err := conn.Flush(); err != nil {
+		t.Fatalf("flush the subscription to %s: %v", live, err)
+	}
+	type attempt struct {
+		id     string
+		answer listenerwire.CatchupCatchupAnswer
+		err    string
+	}
+	got := testwait.Until(t, "catch-up's answer to "+c.SID+"/"+c.Ctx+"'s read after "+strconv.FormatUint(after, 10), func() (attempt, bool) {
+		var b [16]byte
+		if _, err := rand.Read(b[:]); err != nil {
+			t.Fatalf("draw a request id: %v", err)
+		}
+		a := attempt{id: hex.EncodeToString(b[:])}
+		body, err := listenerwire.EncodeCatchup(listenerwire.CatchupCatchupRequest{RequestID: a.id, MailboxSeq: &after})
+		if err != nil {
+			t.Fatalf("encode the catchup request: %v", err)
+		}
+		reply, err := conn.Request(subject, body, catchupAnswerWait)
+		if err != nil {
+			a.err = err.Error()
+			return a, false
+		}
+		if a.answer, err = listenerwire.DecodeCatchup[listenerwire.CatchupCatchupAnswer](reply.Data); err != nil {
+			a.err = err.Error()
+			return a, false
+		}
+		return a, a.answer.RequestID == a.id && a.answer.Result != nil
+	})
+	result := *got.answer.Result
+	var frames []native.Frame
+	testwait.Until(t, "the frames of "+c.SID+"/"+c.Ctx+"'s read through its last, "+strconv.FormatUint(result.LastFrameSeq, 10), func() ([]native.Frame, bool) {
+		for {
+			select {
+			case msg := <-sent:
+				frame, err := native.DecodeFrame(msg.Header, msg.Data)
+				if err != nil {
+					t.Fatalf("a frame on %s does not decode: %v", live, err)
+				}
+				if frame.CatchupRequestID == got.id {
+					frames = append(frames, frame)
+				}
+				continue
+			default:
+			}
+			return frames, result.LastFrameSeq == after || len(frames) > 0 && frames[len(frames)-1].Sequence == result.LastFrameSeq
+		}
+	})
+	return frames, result
 }

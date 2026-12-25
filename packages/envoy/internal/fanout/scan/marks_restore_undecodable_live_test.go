@@ -69,7 +69,10 @@ func TestAnUndecodableKeyAppliesNothing(t *testing.T) {
 			t.Errorf("the undecodable copy reads %q (found %t), want it left as it stands", value, ok)
 		}
 	})
+}
 
+func TestAnUndecodableKeyAppliesNothingOfARecord(t *testing.T) {
+	t.Parallel()
 	t.Run("an undecodable record beside its copy under a new identity", func(t *testing.T) {
 		w := startMarksWorld(t, fanouttest.Options{})
 		sid := w.sessionIn(t, "ses_undecodable_record", 0)
@@ -134,7 +137,10 @@ func TestAnUndecodableKeyAppliesNothing(t *testing.T) {
 			t.Errorf("MarkStats counts %d held sessions, want none for a planted record", n)
 		}
 	})
+}
 
+func TestAnUndecodableKeyAppliesNothingOfARecordUnderOneStoresNewIdentity(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name, change string
 	}{
@@ -183,7 +189,10 @@ func TestAnUndecodableKeyAppliesNothing(t *testing.T) {
 			}
 		})
 	}
+}
 
+func TestAnUndecodableKeyAppliesNothingAtADecision(t *testing.T) {
+	t.Parallel()
 	t.Run("an undecodable record at the decision of a mark and of an end", func(t *testing.T) {
 		w := startMarksWorld(t, fanouttest.Options{})
 		sid := w.sessionIn(t, "ses_undecodable_decision", 0)
@@ -216,10 +225,17 @@ func TestAnUndecodableKeyAppliesNothing(t *testing.T) {
 			t.Errorf("the held count reads %d, want the session held", n)
 		}
 	})
+}
 
+func TestAnUndecodableKeyAppliesNothingOfAWakeKey(t *testing.T) {
+	t.Parallel()
 	t.Run("a wake-key that cannot be read, the object named", func(t *testing.T) {
 		w := startMarksWorldWith(t, fanouttest.Options{}, false)
 		w.put(t, native.FanoutBucket, native.WakeKeyKey, undecodable)
+		// The create's first wake clears first_wake_owed moments after it, so only the stored writes
+		// show the create's flag.
+		kw := &keyWatch{}
+		w.watchKeys(t, kw, native.FanoutBucket, native.WakeKeyKey)
 		mc := marksOn()
 		mc.MarksOnObject = newObjectStandIn(t, http.StatusOK).reader(t, "gs://marks/on")
 		mc.UnreadablePurgeAfter = 3 * time.Second
@@ -230,12 +246,12 @@ func TestAnUndecodableKeyAppliesNothing(t *testing.T) {
 			return held, slices.Contains(held, named)
 		})
 		created := testwait.Until(t, "wake-key purged and created again", func() (native.WakeKeyValue, bool) {
-			value, ok := w.fanoutKey(t, native.WakeKeyKey)
-			if !ok {
-				return native.WakeKeyValue{}, false
+			for _, write := range kw.seen() {
+				if v, err := native.DecodeWakeKeyValue(write.data); err == nil {
+					return v, true
+				}
 			}
-			v, err := native.DecodeWakeKeyValue(value)
-			return v, err == nil
+			return native.WakeKeyValue{}, false
 		})
 		if !created.FirstWakeOwed {
 			t.Errorf("wake-key created again after the purge reads %+v, want first_wake_owed set", created)

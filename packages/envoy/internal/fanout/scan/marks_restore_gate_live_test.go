@@ -88,14 +88,22 @@ func (w *marksWorld) awaitEndAnswerWithin(t *testing.T, sid, key string, d time.
 // session's contexts are kept past the absence bound.
 func TestTheGateOpeningReadsTheEndsAgain(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct {
-		name string
-		// lost takes the backup before the mark, so the repair loses its record.
-		lost bool
-	}{
-		{name: "an end put while a repair's gate is shut"},
-		{name: "an end before marks-reconciled against a record the repair lost", lost: true},
-	} {
+	gateOpeningReadsTheEndsAgain(t, gateRow{name: "an end put while a repair's gate is shut"})
+}
+
+func TestTheGateOpeningReadsTheEndsAgainAgainstARecordTheRepairLost(t *testing.T) {
+	t.Parallel()
+	gateOpeningReadsTheEndsAgain(t, gateRow{name: "an end before marks-reconciled against a record the repair lost", lost: true})
+}
+
+// gateRow is an end put while a repair's gate is shut; lost takes the backup before the mark, so
+// the repair loses its record.
+type gateRow struct {
+	name string
+	lost bool
+}
+
+func gateOpeningReadsTheEndsAgain(t *testing.T, row gateRow) {
 		t.Run(row.name, func(t *testing.T) {
 			w := startMarksWorld(t, fanouttest.Options{})
 			sid := w.sessionIn(t, "ses_gate_end", 0)
@@ -141,8 +149,10 @@ func TestTheGateOpeningReadsTheEndsAgain(t *testing.T) {
 			}
 			w.awaitEnded(t, sid, native.MarkEndCaseA, 1)
 		})
-	}
+}
 
+func TestTheGateOpeningReadsTheEndsAgainOnceAnIdentityRecordReads(t *testing.T) {
+	t.Parallel()
 	t.Run("an end put while an identity record cannot be read", func(t *testing.T) {
 		w := startMarksWorld(t, fanouttest.Options{})
 		sid := w.sessionIn(t, "ses_gate_identity", 0)
@@ -185,7 +195,10 @@ func TestTheGateOpeningReadsTheEndsAgain(t *testing.T) {
 			t.Errorf("once marks-identity read the end is answered %+v, want ended (a) at N 1", answer)
 		}
 	})
+}
 
+func TestTheGateOpeningReadsTheEndsAgainOnceAHeldSessionSettles(t *testing.T) {
+	t.Parallel()
 	t.Run("an end put while its session is held in markheld", func(t *testing.T) {
 		w := startMarksWorld(t, fanouttest.Options{})
 		sid := w.sessionIn(t, "ses_gate_held", 0)
@@ -221,7 +234,10 @@ func TestTheGateOpeningReadsTheEndsAgain(t *testing.T) {
 			t.Errorf("markheld.%s stands after its end applied", sid)
 		}
 	})
+}
 
+func TestTheGateOpeningReadsTheEndsAgainWithTheViewsRefilled(t *testing.T) {
+	t.Parallel()
 	t.Run("the views refilled when the gate opens", func(t *testing.T) {
 		w := startMarksWorld(t, fanouttest.Options{})
 		sid := w.sessionIn(t, "ses_gate_refill", 0)

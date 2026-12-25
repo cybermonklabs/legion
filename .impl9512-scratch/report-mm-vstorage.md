@@ -79,3 +79,185 @@ File `packages/envoy/internal/fanout/markcheck/marks_vstorage_live_test.go` (`//
    then each control at a control commit (head + patch): kind-unlisted on FanoutKeysHaveForms, the four paging ones on
    PagedListing, no-copies on Repair.
 5. vet and gofmt clean; report each pass/fail line and TestMarksVStorageRepair's scaled time.
+
+# Second worker (MmVstorageB)
+
+Started 2026-12-25 after the pod's replacement. Worktree `/legion/scratch/tmp/vstorage.4uof/tree` (git worktree of
+`/legion/repos/github.com/cybermonklabs/legion`, detached at snapshot e7344dba). Only push: `refs/heads/scratch/INFRA-9512-vstorage`.
+
+## Written
+- `packages/envoy/internal/fanout/markcheck/marks_vstorage_live_test.go` (shared tree; natslive): the five cases
+  `TestMarksVStorageFanoutKeysHaveForms`, `TestMarksVStoragePagedListing`, `TestMarksVStorageEndsFull`,
+  `TestMarksVStorageRestore`, `TestMarksVStorageRepair`, and their helpers (registered, markApplied, ownerEnd,
+  awaitRecord, endedBy, fanoutKey, awaitFanoutKey, restoreMarks, awaitRestoreWake, decodes, formMatches, pageCounter).
+- MmVmailC added `RigOptions.MarksMaxBytes/EndsMaxBytes` (EndsFull uses EndsMaxBytes 4096) and fixed remote-case.sh to
+  run `^TestMarksV<arg>$` (at e7344dba it ran `^TestMarksVMail<arg>$`, so a Storage run there proves nothing).
+
+## Where to resume
+(kept current below)
+
+## Scratch commit and remote runs (in flight)
+- 65e94ea9021b7082ac07fd7911450c05bbeb922a = e7344dba + the shared tree's markcheck rig.go, remote-case.sh,
+  marks_vmail1_live_test.go and my marks_vstorage_live_test.go; pushed to `refs/heads/scratch/INFRA-9512-vstorage`.
+- vet (`go -C packages/envoy vet -tags natslive -p 2 ./internal/fanout/markcheck/` and with
+  `natslive,markcheck_scaled`) → rc=0, no output; `gofmt -l packages/envoy/internal/fanout/markcheck/` → empty.
+- Started at 65e94ea9, scaled, each `"$LEGION_REMOTE_TEST" --ref 65e94ea9021b7082ac07fd7911450c05bbeb922a --class
+  build-nosandbox-spot --mem 8Gi --sh 'packages/envoy/internal/fanout/markcheck/remote-case.sh Storage<Case> scaled'`,
+  logs `/legion/scratch/tmp/vstorage.4uof/rt1-<case>-scaled.full.log`: Repair, FanoutKeysHaveForms, PagedListing,
+  EndsFull, Restore.
+
+## Lower-level tests in the pod (worktree at 65e94ea9, one go test at a time, -parallel 1)
+- `go -C packages/envoy test -p 2 -parallel 1 -count=1 -v -run '^TestAPagedListingAcceptsOnlyOneSequence$' ./internal/bus/`
+  → `--- PASS: TestAPagedListingAcceptsOnlyOneSequence (4.16s)`, `ok ... internal/bus 4.229s`.
+- `go -C packages/envoy test -tags natslive -p 2 -parallel 1 -count=1 -v -run '^(TestEveryPersistedFanoutKindHasACapacityTerm|TestTheFanoutMarkRowsCountTheirTerms)$' ./topology/`
+  → `--- PASS: TestTheFanoutMarkRowsCountTheirTerms (0.00s)`, `--- PASS: TestEveryPersistedFanoutKindHasACapacityTerm (0.00s)`.
+- `go -C packages/envoy test -tags natslive -p 2 -parallel 1 -count=1 -v -timeout 300s -run '^TestARepairLosesNoAppliedMark$' ./internal/fanout/scan/`
+  → `--- PASS: TestARepairLosesNoAppliedMark (64.95s)` (rows 21.20 / 15.19 / 10.16 / 18.39 s).
+- `go -C packages/envoy test -p 2 -parallel 1 -count=1 -v -run '^TestTheReconcileDecisionTable$' ./internal/fanout/marks/`
+  → `--- PASS: TestTheReconcileDecisionTable (0.01s)`.
+- `go -C packages/envoy test -tags natslive -p 2 -parallel 1 -count=1 -v -run '^TestAnEndKeyRefusedFullIsPutAgain$' ./internal/fanout/fanouttest/`
+  → `--- PASS: TestAnEndKeyRefusedFullIsPutAgain (5.30s)`.
+
+## Controls against their lowest test in the pod (worktree; git apply --check, apply, run, apply -R)
+- mm-vstorage-kind-unlisted → `fixed_infra-8633_live_test.go:102: markcopy.ses_a of envoy_fanout matches 0 persisted kinds,
+  want one: a kind fan-out persists with no capacity term` / `--- FAIL: TestEveryPersistedFanoutKindHasACapacityTerm (0.02s)`.
+- mm-vstorage-unavailable-on-page → `subject_listing_test.go:299: the listing failed: bus: list the subjects of stream LISTING_0
+  ... NATS is unreachable: 3 rounds of the listing were refused` / `--- FAIL: TestAPagedListingAcceptsOnlyOneSequence (5.48s)`.
+- mm-vstorage-pages-at-two-sequences → `subject_listing_test.go:310: the listing holds map[...k1 k2 k3] at last sequence 4 with 4
+  messages, want map[...k0 k1 k2 k3] at 4 with 4` / `--- FAIL: TestAPagedListingAcceptsOnlyOneSequence (5.01s)`.
+- mm-vstorage-no-closing-read → `subject_listing_test.go:289: the listing opened 1 rounds of [2] filtered pages and made 0
+  closing reads, want 1 rounds of [2] and 1 closing reads` (and :294 `want ErrUnavailable`) / `--- FAIL:
+  TestAPagedListingAcceptsOnlyOneSequence (9.38s)`.
+
+## Scaled runs at 65e94ea9 (remote, build-nosandbox-spot, 8Gi)
+- StorageRepair scaled → `--- PASS: TestMarksVStorageRepair (11.57s)`, `ok ... markcheck 11.597s`, exit 0.
+  **Handoff note: TestMarksVStorageRepair's scaled run is 11.57 s** (the job took 629 s wall with clone and build).
+- StorageEndsFull scaled → `--- PASS: TestMarksVStorageEndsFull (6.91s)`, exit 0.
+- StoragePagedListing scaled → `--- PASS: TestMarksVStoragePagedListing (6.12s)`, exit 0.
+- FanoutKeysHaveForms and Restore scaled: running.
+- Record runs of Repair, EndsFull and PagedListing at 65e94ea9: started (logs rt1-<case>-record.full.log).
+- mm-vstorage-last-seq-alone → `subject_listing_test.go:310: the listing holds map[...k1 k2 k3] at last sequence 3 with 3
+  messages, want map[...k2 k3] at 3 with 2` / `--- FAIL: TestAPagedListingAcceptsOnlyOneSequence (10.59s)`.
+- StorageFanoutKeysHaveForms scaled → `--- PASS: TestMarksVStorageFanoutKeysHaveForms (260.90s)`, exit 0 (job 396 s,
+  memory peak 1.86 GiB). Its record run started at 65e94ea9 (rt1-forms-record.full.log).
+
+## Checkpoint and sizing clauses (listed for the check result; nothing new run, as the brief says)
+- Checkpoint (mm-wire's, through `//packages/envoy/listenerwire:listenerwire_test`'s natslive label at the head):
+  `TestTheLargestFanoutCheckpointEncodesWithinItsStatedBytes` and `TestEveryFanoutWireTypeRoundTripsItsCommittedVector`
+  (`go -C packages/envoy test -tags natslive -count=1 -run '^(…)$' ./listenerwire/`), with the committed vectors with
+  and without `ends_frontier_at` and the earliest-time vector, `FanoutCheckpointMaxBytes` 1832 (1780 + 52), codec version 3.
+  Controls, each recorded on that label at its control commit (patch headers name the command):
+  `mm-vstorage-checkpoint-bound-unraised`, `-codec-version-unraised`, `-frontier-wide-time` → the bound test;
+  `-frontier-dropped-on-decode`, `-earliest-as-zero` → the round-trip test. Failing lines found in the reports here:
+  checkpoint-bound-unraised `fanout_live_test.go:321: the largest checkpoint encodes to 1832 bytes, want
+  FanoutCheckpointMaxBytes = 1780` (report-mm-pending.md:107); earliest-as-zero and frontier-dropped-on-decode against
+  mm-frontier's `TestTheEarliestFrontierRoundTrips` (report-mm-frontier.md:71). mm-wire's own report is not in
+  /legion/scratch/tmp/impl9512, so the other failing lines are not listed here.
+- Sizing (INFRA-9901's vectors, recorded at the head): `TestMarkRecordsMaxCountVectors`, `TestTombstonesMaxCountVectors`,
+  `TestEndKeysMaxCountVectors`, `TestTheMarkStoresNeedCoversTheirTerms`, `TestFanoutMarkTermsVectors` (topology), with
+  controls 500-marks, end-key-per-mark, 120h-window → TestTheMarkStoresNeedCoversTheirTerms; 21700-copies →
+  TestFanoutMarkTermsVectors; starts-alone, no-marked-at-opening → TestMarkRecordsMaxCountVectors (mm-topology's failing
+  lines: report-mm-topology.md). The rows of envoy_session_marks/ends in INFRA-7052's table: waiting on INFRA-7052.
+- mm-vstorage-no-copies → `marks_restore_repair_live_test.go:55: testwait: TestARepairLosesNoAppliedMark/from_a_backup_before_the_ends:
+  gave up waiting for marks-reconciled to name envoy_session_marks' identity 17454d8a… 30s before the test binary's
+  deadline; last read: {MarksStreamID: FanoutStreamID:7f34… Generation:2}` / `--- FAIL: TestARepairLosesNoAppliedMark
+  (296.95s)` (the later rows then failed at the binary's deadline). On this tree the control stops the reconcile from
+  settling under the new identity, where MmRestoreC's run (report-mm-restore-c.md:82) failed at `:57`, the lost mark;
+  either way the test fails. Its case run on Repair therefore fails only at the wait's give-up: run it scaled (30 m bound).
+
+## Record runs at 65e94ea9
+- StoragePagedListing → `--- PASS: TestMarksVStoragePagedListing (5.61s)`, exit 0.
+- StorageEndsFull → `--- PASS: TestMarksVStorageEndsFull (7.09s)`, exit 0.
+- StorageRepair → `--- PASS: TestMarksVStorageRepair (21.01s)`, exit 0.
+- FanoutKeysHaveForms record run: running.
+
+## Control commits (chain on 65e94ea9; each commit's tree = 65e94ea9 + that patch alone; tip pushed to my ref)
+- kind-unlisted 58ade5f9185df9998451299d7f887f30668723c6
+- unavailable-on-page b68cf934f159d6a52d00d6afa7ce14784c6f00ba
+- pages-at-two-sequences 5ee59544f3636054c0bd0335c1c7e1b2a71232a9
+- no-closing-read 6070586583eb9b7969807f734ceaa6fe7f908a11
+- last-seq-alone 66fc47a1e648699506cda4c04cc05eaacad3c7ea
+- no-copies 2c0de0367abb4dde052bcf226fe0c52603de1c8a
+- Control case runs started (each `"$LEGION_REMOTE_TEST" --ref <control sha> --class build-nosandbox-spot --mem 8Gi --sh
+  'packages/envoy/internal/fanout/markcheck/remote-case.sh <case> [scaled]'`, logs rt1-ctl-<name>.full.log):
+  kind-unlisted@58ade5f9 StorageFanoutKeysHaveForms; unavailable-on-page@b68cf934, pages-at-two-sequences@5ee59544,
+  no-closing-read@60705865, last-seq-alone@66fc47a1 StoragePagedListing; no-copies@2c0de036 StorageRepair scaled.
+
+## Control case runs (remote)
+- pages-at-two-sequences @5ee59544 on StoragePagedListing (record) → exit 1:
+  `marks_vstorage_live_test.go:352: a key created between the pages, sorting into the first: the listing of 100001 keys at
+  last sequence 100002 with 100002 messages misses 1 keys [$KV.envoy_session_marks.mark.ses_created_between_pages] ...`
+  (and :327 rounds [2] for [2 2]; the delete run also fails at :352) / `--- FAIL: TestMarksVStoragePagedListing (5.58s)`.
+- no-closing-read @60705865 on StoragePagedListing (record) → exit 1:
+  `marks_vstorage_live_test.go:352: a key written after the last page's state was read: the listing of 100001 keys at last
+  sequence 100002 with 100001 messages misses 1 keys [$KV.envoy_session_marks.mark.ses_written_after_the_last_page] ...`
+  (and :327, 0 closing reads in every run) / `--- FAIL: TestMarksVStoragePagedListing (5.69s)`.
+- last-seq-alone @66fc47a1 on StoragePagedListing (record) → exit 1:
+  `marks_vstorage_live_test.go:352: a key of the first page deleted by STREAM.MSG.DELETE between the pages: the listing of
+  100002 keys at last sequence 100002 with 100002 messages misses 0 keys [] and holds 1 others
+  [$KV.envoy_session_marks.mark.ses_paged_000005=1]; the stream holds 100001 keys ...` / `--- FAIL: TestMarksVStoragePagedListing (5.51s)`.
+- unavailable-on-page @b68cf934 on StoragePagedListing (record) → exit 1:
+  `marks_vstorage_live_test.go:323: the stored keys: the listing failed: bus: list the subjects of stream
+  KV_envoy_session_marks under $KV.envoy_session_marks.mark.> from its leader: NATS is unreachable: 3 rounds of the listing
+  were refused` / `--- FAIL: TestMarksVStoragePagedListing (4.88s)`.
+- no-copies @2c0de036 on StorageRepair (scaled) → exit 1:
+  `marks_vstorage_live_test.go:624: after the repair ses_repair_new's record reads {...} (found false); want it standing as
+  its owner last wrote it: {Owner:theorem-session ... N:1 PublicationID:93828bc1...}` (and the same for
+  ses_repair_standing) / `--- FAIL: TestMarksVStorageRepair (21.14s)`. On the rig the reconcile settles under the control
+  and loses both standing marks, so the case fails at its assertion, not at a wait.
+
+## Where to resume (MmVstorageB, stopped at the request budget, ~09:57Z)
+Every run below is `"$LEGION_REMOTE_TEST" --ref <sha> --class build-nosandbox-spot --mem 8Gi --out <log> --sh
+'packages/envoy/internal/fanout/markcheck/remote-case.sh <case> [scaled]'`, async, timeout 3600. Worktree
+`/legion/scratch/tmp/vstorage.4uof/tree` (HEAD 2c0de036, the control chain tip; my ref's tip). Head of the cases: 65e94ea9.
+Still running when I stopped (they die with my session; start each again):
+1. `StorageRestore scaled` at 65e94ea9021b7082ac07fd7911450c05bbeb922a. NOT PASSING YET: from its start at 09:31:41 the
+   case logged nothing past fan-out's first gate for 23+ minutes, so it waits in its first phase (before the restore:
+   the gone owner's Suspend of ses_restore_waiting, the AwaitItems of that session's daemon copy, the checkpoint wait, the
+   three snapshots, the later mark or the operator's end). Its give-up line (about 10:01Z, in
+   `/legion/scratch/tmp/vstorage.4uof/rt1-restore-scaled.full.log`) names the wait; read it before changing the case.
+   The gone owner's mark and a daemon copy to a second owner's context are the steps no passing case has shown yet.
+2. `StorageFanoutKeysHaveForms` (record) at 65e94ea9 (log rt1-forms-record.full.log). Scaled passed (260.90 s).
+3. Control kind-unlisted at 58ade5f9185df9998451299d7f887f30668723c6 on `StorageFanoutKeysHaveForms` (record; log
+   rt1-ctl-kind-unlisted.full.log). Must fail at the listing's "matches the forms [] ..." line.
+Then: Restore record run, once its scaled run passes. If the Restore fix changes the file, re-make the head and control
+commits (each control commit = head + its patch alone) and push them on my ref; copy the file back to the shared tree.
+vet/gofmt: clean at the shared tree's current file (both tag sets).
+- Update: `StorageFanoutKeysHaveForms` record at 65e94ea9 → `--- PASS: TestMarksVStorageFanoutKeysHaveForms (1027.83s)`,
+  exit 0 (job 1687 s wall). Item 2 of "Where to resume" is done.
+- Update: `StorageRestore scaled` at 65e94ea9 → exit 1, `--- FAIL: TestMarksVStorageRestore (1770.83s)`:
+  `marks_vstorage_live_test.go:520: testwait: TestMarksVStorageRestore: gave up waiting for the message waiting at the
+  backup: ses_restore_waiting's mailbox in its context 978018de… to hold [registration copy 1010] 30s before the test
+  binary's deadline; last read: []`. So the gone owner's Suspend returned applied, but fan-out never stored the daemon
+  message's copy (seq 1010) in the context whose authority names the second owner `gone`. The registration marker had aged
+  out by the give-up (CopyTTL, 2.75 min scaled), hence `[]`. vmail1 never reached its own daemon copy to a second owner's
+  context (it failed earlier, at :126), so no case has shown such a copy yet. Next: find why the copy is not delivered.
+  Compare with a RigOwner context, which gets daemon copies (2b). Check whether the copy waits on the frozen mark of an
+  owner whose lane fan-out serves. A fan-out or rig finding goes to Main/MmVmailC; mail to the session before the mark is
+  an alternative, but Suspend then waits for that copy to be handled, which needs Rig.Handle.
+- Update: control kind-unlisted @58ade5f9 on `StorageFanoutKeysHaveForms` (record) → exit 1:
+  `marks_vstorage_live_test.go:132: envoy_fanout's key markcopy.ses_forms_op matches the forms [] of
+  topology.FanoutPersistedKinds, want exactly one` (also markcopy.ses_forms_tombstone, _held, _answered) /
+  `--- FAIL: TestMarksVStorageFanoutKeysHaveForms (1029.12s)`. Item 3 of "Where to resume" is done; only the Restore case
+  (its daemon copy to the second owner's context, then its scaled and record runs) remains.
+
+## Restore investigation (Main's request, after the budget stop)
+- Evidence so far: the case gave up at :520 with the mailbox read `[]`. The registration was there earlier (the AwaitItems
+  of the registration passed), so by the give-up every item had aged out (2.75 min copy TTL, scaled). The final read
+  therefore does not tell "never copied" from "copied beside an item the exact match did not expect".
+- Fan-out's copy path does not read a context authority's owner (grep: `.Owner()` appears only in scan/marks_ends.go's
+  heads for end (c)). TestMarksVMail2, with the rig owner's mark followed by daemon mail, passes.
+- Diagnostic (scratch, never in the tree): af185c73a76af89d0bdf0d7b9c7602f68a046009 = 65e94ea9 + chain + `zz_diag_live_test.go`
+  (TestZZDiagSecondOwnerCopy: daemon mail to four sessions: rig owner and `gone`, each unmarked and marked by its own
+  owner's Suspend; it logs items, context value, checkpoint and record each time the items change, for 40 s each).
+- Diagnostic v1 at af185c73 (`--sh 'cd packages/envoy && go test -tags natslive,markcheck_scaled -p 1 -parallel 1 -count=1
+  -v -timeout 10m -run "^TestZZDiagSecondOwnerCopy$" ./internal/fanout/markcheck'`) → `--- PASS (338.04s)`; the daemon
+  copy reaches every context: rig owner unmarked `[registration copy 12]`, gone unmarked `[registration copy 17]`, rig
+  owner marked `[copy 1017]`, gone marked `[copy 2033]`. So fan-out copies to a second owner's context; the owner is
+  not the cause. In both marked rows the owner stand-in's Suspend returned about 2 m 45 s after the mark (record
+  MarkedAt 10:21:17.08 → daemon at 10:24:02; 10:24:02.86 → 10:26:48), which is the scaled copy TTL, and by then the
+  registration marker had aged out (`[copy …]` with no registration).
+- Root cause in my case: `r.AwaitItems(…, MarkerRegistration, CopyOf(mail))` at :520 asks for the registration marker,
+  which aged out while Suspend waited, so the exact match could never hold, and later the copy aged out too (`[]`).
+- Open question (diagnostic v2 at 888b0a8c logs every lane answer during Suspend): why Suspend returns only once the
+  registration marker ages out.
