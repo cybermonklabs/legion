@@ -63,22 +63,29 @@ func (r *backfillRig) heldStatus(sha, name string) heldStatus {
 	return status
 }
 
-func (r *backfillRig) whole(sha string) bool {
+func (r *backfillRig) record(sha string) cievents.Head {
 	r.t.Helper()
 	head, err := cievents.Read(context.Background(), r.db.Pool, backfillRepo, sha)
 	if err != nil {
 		r.t.Fatalf("read the record of %s: %v", sha, err)
 	}
-	return head.Known && head.Whole()
+	return head
+}
+
+func (r *backfillRig) whole(sha string) bool {
+	r.t.Helper()
+	head := r.record(sha)
+	return head.Known && len(backfillGaps(head)) == 0
 }
 
 func (r *backfillRig) known(sha string) bool {
 	r.t.Helper()
-	head, err := cievents.Read(context.Background(), r.db.Pool, backfillRepo, sha)
-	if err != nil {
-		r.t.Fatalf("read the record of %s: %v", sha, err)
-	}
-	return head.Known
+	return r.record(sha).Known
+}
+
+func (r *backfillRig) laneNotBackfilled(sha string) bool {
+	r.t.Helper()
+	return slices.Contains(r.record(sha).Missing, cievents.Gap{Reason: cievents.GapLaneNotBackfilled})
 }
 
 func (r *backfillRig) recordSnapshot() string {

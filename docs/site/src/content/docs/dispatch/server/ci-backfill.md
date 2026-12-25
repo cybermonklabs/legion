@@ -121,3 +121,9 @@ a fact with no such time counts as before.
   Run the backfill again while `<h>` is not 0.
   Of each context the run publishes its newest status alone, the first status of it the list names, without the creator the list gives: the record keeps none.
   An installation that was refused or stopped is marked so after its allowance, with the number of its heads the run did not read, and the command then exits 1.
+
+A full run that listed at least one head records the completion of the latest activation's full backfill (`backfill_completed_at` of its row in `ci_lane_controls`) where its last line shows `<w>`, `<h>`, `<u>` and `<p>` all 0, no read failed, and no installation was refused or stopped.
+It records it only while the activation it began on is still the lane's latest control and Dispatch's CI intake reads the notification stream that activation came on; otherwise it exits 1.
+`--statuses-only` records nothing.
+Until a run records it, every head reads `lane_not_backfilled`, which touches every name ([CI lane](/legion/dispatch/server/ci-lane/)); the run leaves that gap out when it judges a head whole.
+The first record for an activation marks owed the check states of every issue that holds an open pull request, so the settler reads each head's record again, makes the merge window's stored view of every head no longer current, and wakes the merge window.

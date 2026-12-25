@@ -43,6 +43,16 @@ func control(t *testing.T, pool *store.Pool, op string, generation int64, id str
 	return applyControl(t, pool, controlMessage(t, c, seq))
 }
 
+func activateBackfilled(t *testing.T, pool *store.Pool, generation int64, id string, seq uint64) {
+	t.Helper()
+	if err := control(t, pool, contracts.LaneActivate, generation, id, seq); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(t.Context(), `update ci_lane_controls set backfill_completed_at = clock_timestamp() where generation = $1`, generation); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func applyControl(t *testing.T, pool *store.Pool, msg Message) error {
 	t.Helper()
 	tx, err := pool.Begin(t.Context())
@@ -188,8 +198,8 @@ func latestActivation(t *testing.T, pool *store.Pool) time.Time {
 
 // Before the first activation, and while the latest control is a suspension, no head reads whole,
 // whatever its facts: the lane's own gap touches every name. A head whose every fact was made more
-// than 5 minutes after the activation reads whole, with no head set taken at the activation: the
-// head first appears after it.
+// than 5 minutes after an activation whose full backfill is recorded reads whole, with no head set
+// taken at the activation: the head first appears after it.
 // Mutants: no gap before the first activation; a suspension that does not block reads.
 func TestNoHeadReadsWholeBeforeTheFirstActivationOrWhileSuspended(t *testing.T) {
 	pool, _ := bareTestPool(t)
@@ -197,9 +207,7 @@ func TestNoHeadReadsWholeBeforeTheFirstActivationOrWhileSuspended(t *testing.T) 
 	if reason := touchedBy(t, pool, sha, "ci/x"); reason != GapLaneNotActive {
 		t.Errorf("before any activation ci/x reads %q, want %q", reason, GapLaneNotActive)
 	}
-	if err := control(t, pool, contracts.LaneActivate, 1, "first", 1); err != nil {
-		t.Fatal(err)
-	}
+	activateBackfilled(t, pool, 1, "first", 1)
 	statusAt(t, pool, sha, "ci/x", 100, latestActivation(t, pool).Add(6*time.Minute), 2)
 	if reasons := reasonsAt(t, pool, sha); len(reasons) != 0 {
 		t.Errorf("a head whose one status was made 6 minutes after the activation reads %v, want whole", reasons)
@@ -221,9 +229,7 @@ func TestNoHeadReadsWholeBeforeTheFirstActivationOrWhileSuspended(t *testing.T) 
 // written on the replacement.
 func TestAStatusIsMadeAfterOnlyMoreThanFiveMinutesAfterTheActivation(t *testing.T) {
 	pool, _ := bareTestPool(t)
-	if err := control(t, pool, contracts.LaneActivate, 1, "first", 1); err != nil {
-		t.Fatal(err)
-	}
+	activateBackfilled(t, pool, 1, "first", 1)
 	if _, err := pool.Exec(t.Context(), `update ci_lane_controls set recorded_at = date_trunc('second', recorded_at)`); err != nil {
 		t.Fatal(err)
 	}
@@ -453,9 +459,7 @@ func TestAnOlderStatusThatDecidesNothingHoldsNoHead(t *testing.T) {
 	pool, _ := bareTestPool(t)
 	untouched := headSHA(60)
 	statusAt(t, pool, untouched, "ci/x", 600, time.Now().Add(-time.Hour), 1)
-	if err := control(t, pool, contracts.LaneActivate, 1, "first", 2); err != nil {
-		t.Fatal(err)
-	}
+	activateBackfilled(t, pool, 1, "first", 2)
 	activated := latestActivation(t, pool)
 	if !headHeld(t, pool, untouched) {
 		t.Errorf("a head whose one status was made before the activation reads %v, want it held as a whole", reasonsAt(t, pool, untouched))

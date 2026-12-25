@@ -18,8 +18,10 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -191,7 +193,7 @@ func (r *ciBackfillRun) run(ctx context.Context) int {
 		return 1
 	}
 	if !r.statusesOnly && r.listed > 0 && notWhole == 0 && held == 0 && r.unreached == 0 && r.capped == 0 {
-		if err := cievents.RecordFullBackfill(ctx, r.pool, generation, r.lane.durable); err != nil {
+		if err := cievents.RecordFullBackfill(ctx, r.pool, generation, r.lane.durable, delivery.MergeWindowRefreshChannel, mergewindow.MergeWindowChannel); err != nil {
 			fmt.Fprintf(r.err, "ci-backfill: record full backfill completion: %v\n", err)
 			return 1
 		}

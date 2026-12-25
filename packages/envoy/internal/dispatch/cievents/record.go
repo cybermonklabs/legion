@@ -59,6 +59,12 @@ const (
 	// GapLaneSuspended: the lane's latest control is a suspension, recorded before copies went off,
 	// so the record reads no head whole until the next activation. It touches every name.
 	GapLaneSuspended = "lane_suspended"
+	// GapLaneNotBackfilled: the lane's latest control is an activation whose full backfill is not
+	// recorded (ci_lane_controls.backfill_completed_at, which RecordFullBackfill sets for the
+	// activation the run began on, while Dispatch's intake reads the stream that activation came on),
+	// so the record may lack a delivery the lane did not carry before that activation. It touches
+	// every name.
+	GapLaneNotBackfilled = "lane_not_backfilled"
 	// GapBeforeActivation: a stored fact whose GitHub source time is not more than 5 minutes after
 	// the latest activation's time, or unknown (INFRA-7179 spec v26): no proof that it is the newest
 	// of its name or context, since a newer one may have come while the lane did not carry every
@@ -253,7 +259,8 @@ const runPlacements = `select r.check_run_id, coalesce(j.run_attempt, r.listed_a
 //     context; a check run, and a job, its run's name; a suite, and a workflow run attempt, its
 //     suite's names;
 //   - the lane's gap, added after every other gap, so a name's own gap is the one Touched answers:
-//     before the first activation (GapLaneNotActive) or while suspended (GapLaneSuspended).
+//     before the first activation (GapLaneNotActive), while suspended (GapLaneSuspended), or while
+//     the latest activation's full backfill is not recorded (GapLaneNotBackfilled).
 //
 // A suite's gap touches its suite's names and every name the record does not hold at the head; a
 // status context's gap touches that context. A stub row is no object of the head: a stub suite reads

@@ -35,7 +35,8 @@ kubectl -n <namespace> exec -i <dispatch-pod> -c <app-container> -- envoy-dispat
 An activation is the moment from which every listener replica that takes GitHub's webhooks publishes the copies, and the CI intake reads them.
 You record it with `ci-lane activate` once that holds.
 Until the first activation is recorded, the CI record reads no head whole (gap `lane_not_active`).
-After each activation, a stored fact that the record cannot prove was made after the activation reads `before_activation`, and its head is held as a whole (`head_before_activation`) until a full backfill run made after the activation covers it ([CI backfill](/legion/dispatch/server/ci-backfill/) says which times prove it).
+After each activation, no head reads whole either until a full [CI backfill](/legion/dispatch/server/ci-backfill/) run of that activation records its completion (gap `lane_not_backfilled`, which touches every name): the record may lack a delivery the lane did not carry before the activation.
+After each activation, too, a stored fact that the record cannot prove was made after the activation reads `before_activation`, and its head is held as a whole (`head_before_activation`) until a full backfill run made after the activation covers it ([CI backfill](/legion/dispatch/server/ci-backfill/) says which times prove it).
 
 Record an activation when the copies are first turned on, and again at the end of each interval in which the lane did not carry every delivery:
 
@@ -181,8 +182,9 @@ When the copies are to carry every delivery again:
 3. Run `ci-lane activate --generation <N> --id <id> --evidence <file>`, and wait for it to exit 0.
 
 4. Run a full [CI backfill](/legion/dispatch/server/ci-backfill/), not `--statuses-only`, more than 10 minutes after the activation.
+   Until a full run records its completion, every check CI proves reads unread (`lane_not_backfilled`), as while the lane was suspended.
    Heads with older facts stay held (`head_before_activation`) until a full run covers them.
-   Run it again until its last line shows `0 heads still not whole` and `0 open heads still held`, with a nonempty scope.
+   Run it again until a run records the completion: its last line shows `0 heads still not whole`, `0 open heads still held`, `0 status contexts the list did not reach` and `0 heads whose status list stopped at 10 pages`, with a nonempty scope, and it exits 0 ([CI backfill](/legion/dispatch/server/ci-backfill/)).
 
 ## An outage nobody planned
 

@@ -1,4 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/cistore dispatch://INFRA-7179
 package delivery
 
 import (
@@ -649,6 +648,15 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 		owedRead = owedRead && (codeOwnersRead || !codeOwnersOwed)
 	}
 	stage = "prune checks"
+	// kept for one release: ci-polling-loops
+	if _, err := r.pool.Exec(ctx, `
+		delete from pull_request_window_checks c
+		where c.repo = $1 and c.updated_at < $2::timestamptz - $3::interval
+			and not exists (select 1 from pull_request_heads h
+				where lower(h.repo) = lower(c.repo) and h.number = c.number and h.head_sha = c.head_sha and h.state = 'open')`,
+		full, queue.started, windowReplayHorizon); err != nil {
+		return whole, err
+	}
 	if _, err := r.pool.Exec(ctx, `
 		delete from merge_window_repairs d where d.repo = $1
 			and exists (select from pull_request_heads h where lower(h.repo) = lower(d.repo) and h.number = d.number and h.state <> 'open')`,

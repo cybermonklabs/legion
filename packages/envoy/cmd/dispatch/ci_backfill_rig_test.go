@@ -327,8 +327,8 @@ func (r *backfillRig) startIntake() {
 func (r *backfillRig) activateLongAgo() {
 	r.t.Helper()
 	if _, err := r.db.Pool.Exec(context.Background(), `insert into ci_lane_controls
-		(generation, op, id, digest, recorded_at, stream_epoch, stream_seq, delivery, control)
-		values (1, 'activate', 'rig-long-ago', 'rig', '2000-01-01T00:00:00Z', 0, 0, 'lane-control:1:rig-long-ago', '{}')`); err != nil {
+		(generation, op, id, digest, recorded_at, stream_epoch, stream_seq, delivery, control, backfill_completed_at)
+		values (1, 'activate', 'rig-long-ago', 'rig', '2000-01-01T00:00:00Z', 0, 0, 'lane-control:1:rig-long-ago', '{}', clock_timestamp())`); err != nil {
 		r.t.Fatalf("record the lane's activation: %v", err)
 	}
 }

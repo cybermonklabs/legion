@@ -1,4 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/cistore dispatch://INFRA-7179
 package delivery
 
 import (
@@ -239,7 +238,9 @@ func windowStoredCause(cause string) string {
 
 // RecordWindowEnvelope records one envelope payload's window facts for a repository in repos:
 // kinds pr, review, checks, merge_group and push. A head's active checks come from the selected
-// CI record. Intake uses applyWindow to record source facts and journal rows in one transaction.
+// CI record. A checks settlement of the listener writes only pull_request_window_checks, which
+// feeds the release before this one alone: this build's window never reads it. Intake uses
+// applyWindow to record source facts and journal rows in one transaction.
 //
 // A pr event that applies, and every review the window records, touches the pull request's facts
 // row (writeWindowFacts), so its updated_at is the time of the newest event and a reconcile read
@@ -281,6 +282,8 @@ func recordWindowFields(ctx context.Context, db windowDB, repos []string, p map[
 		return recordWindowPullRequestEvent(ctx, db, e)
 	case "review":
 		return recordWindowReview(ctx, db, e)
+	case "checks": // kept for one release: ci-polling-loops
+		return recordLegacyWindowChecks(ctx, db, e)
 	case "merge_group":
 		return recordWindowMergeGroup(ctx, db, e)
 	case "push":

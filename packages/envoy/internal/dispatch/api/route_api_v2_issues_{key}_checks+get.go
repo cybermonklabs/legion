@@ -130,8 +130,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"record touches (two completed states of a run that no read of GitHub settled, a delivery the CI lane " +
 			"carried without its body, an expired copy whose repair is unreadable, a check suite whose completion, " +
 			"workflow run, attempts or runs the record lacks, a fact made before the CI lane's latest activation " +
-			"that no backfill read since covered, or no activation of the lane, or its suspension, which touches " +
-			"every name) reads unread for read_failed whatever its runs say, " +
+			"that no backfill read since covered, or no activation of the lane, its suspension, or a latest " +
+			"activation with no recorded full backfill, which touches every name) reads unread for read_failed " +
+			"whatever its runs say, " +
 			"and its detail names the gap, where a gap of a suite the record knows touches only a name whose CI " +
 			"App is that suite's App; so does every name at a head the record holds no row of, or only commit " +
 			"statuses of, and a name whose GitHub Actions suite's facts the record lacks. A name the record " +

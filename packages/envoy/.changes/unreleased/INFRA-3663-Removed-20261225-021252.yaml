@@ -3,7 +3,11 @@ body: |-
   Dispatch no longer runs the CI reconcile pass or the CI verify loop, and it always serves CI as
   it did after `ci-lane serve`: the results routes, the check-state settler, the merge bot's gate
   and the merge window read CI from Dispatch's CI record and list no check runs at GitHub for it.
-  `envoy-dispatch ci-lane serve` and `envoy-dispatch ci-lane legacy` are gone, a results read no
+  `envoy-dispatch ci-lane serve` and `envoy-dispatch ci-lane legacy` are gone. In their place, after
+  each activation of the CI lane no head reads whole until a full `envoy-dispatch ci-backfill` run of
+  that activation records its completion (gap `lane_not_backfilled`, which touches every name); that
+  record marks owed the check states of every issue with an open pull request and wakes the merge
+  window. A results read no
   longer answers the case `github_unreadable`, and `/healthz` no longer lists
   `github.ci_reconcile`. The `ci-reconcile` and `ci-verify` leases are gone, so the lease pool
   holds 42 connections and a Dispatch process opens at most 134 (`store.LeasePoolSize`,

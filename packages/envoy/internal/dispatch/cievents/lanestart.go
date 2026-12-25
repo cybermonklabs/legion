@@ -114,15 +114,17 @@ type laneState struct {
 	op          string
 	activation  int64
 	activatedAt *time.Time
+	backfilled  bool
 	covered     bool
 	heldRow     bool
 	heldByCheck bool
 }
 
 const readLaneState = `with latest as (
-		select generation, recorded_at from ci_lane_controls where op = 'activate' order by generation desc limit 1)
+		select generation, recorded_at, backfill_completed_at from ci_lane_controls where op = 'activate' order by generation desc limit 1)
 	select coalesce((select op from ci_lane_controls order by generation desc limit 1), ''),
 		coalesce((select generation from latest), 0), (select recorded_at from latest),
+		coalesce((select backfill_completed_at is not null from latest), false),
 		exists (select 1 from ci_lane_covers c, latest l where c.generation = l.generation and c.repo = lower($1) and c.head_sha = $2),
 		exists (select 1 from ci_lane_head_holds h, latest l where h.generation = l.generation and h.repo = lower($1) and h.head_sha = $2),
 		exists (select 1 from ci_lane_head_holds h, latest l where h.generation = l.generation and h.repo = lower($1) and h.head_sha = $2
@@ -130,7 +132,7 @@ const readLaneState = `with latest as (
 
 func laneOf(ctx context.Context, q store.Queryer, repo, sha string) (laneState, error) {
 	var l laneState
-	err := q.QueryRow(ctx, readLaneState, repo, sha, contracts.GithubStatusKind).Scan(&l.op, &l.activation, &l.activatedAt, &l.covered, &l.heldRow, &l.heldByCheck)
+	err := q.QueryRow(ctx, readLaneState, repo, sha, contracts.GithubStatusKind).Scan(&l.op, &l.activation, &l.activatedAt, &l.backfilled, &l.covered, &l.heldRow, &l.heldByCheck)
 	return l, err
 }
 
@@ -167,6 +169,8 @@ func (l laneState) gap() (Gap, bool) {
 		return Gap{Reason: GapLaneNotActive}, true
 	case l.op == contracts.LaneSuspend:
 		return Gap{Reason: GapLaneSuspended}, true
+	case !l.backfilled:
+		return Gap{Reason: GapLaneNotBackfilled}, true
 	}
 	return Gap{}, false
 }

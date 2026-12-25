@@ -26,7 +26,8 @@ func TestAListenerSettlementJournalsNothingAndTheLaneRunDoes(t *testing.T) {
 	if err != nil || !found {
 		t.Fatalf("read the listener's settlement: found=%t, err=%v", found, err)
 	}
-	payload := map[string]any{"kind": "checks", "repo": repo, "number": "7", "sha": head, "check_runs": cistore.SummaryOf(state).CheckRuns}
+	runs := cistore.SummaryOf(state).CheckRuns
+	payload := map[string]any{"kind": "checks", "repo": repo, "number": "7", "sha": head, "check_runs": runs}
 	raw, err := json.Marshal(payload)
 	if err != nil {
 		t.Fatal(err)
@@ -41,12 +42,9 @@ func TestAListenerSettlementJournalsNothingAndTheLaneRunDoes(t *testing.T) {
 	if got := journalRowsSince(t, ctx, pool, since); got != "" {
 		t.Fatalf("the listener's settlement journalled %q, want no row", got)
 	}
-	var held bool
-	if err := pool.QueryRow(ctx, `select exists (select from pull_request_window_checks where repo = $1 and number = 7 and head_sha = $2)`, repo, head).Scan(&held); err != nil {
-		t.Fatal(err)
-	}
-	if held {
-		t.Fatal("the listener's settlement wrote a view of the release before")
+	// kept for one release: ci-polling-loops
+	if got, want := legacyWindowChecks(t, ctx, pool), "#7 "+head+" runs="+legacyWindowRunRefs(runs)+" apps=[] failed=[] statuses=[]"; got != want {
+		t.Fatalf("the listener's settlement left the view the release before reads as:\n%s\nwant\n%s", got, want)
 	}
 	after := windowLanePosition(t, ctx, pool)
 	lane := windowLaneRun{repo: repo, sha: head, name: "lint", id: 701, app: 15368, status: "completed", conclusion: "success"}

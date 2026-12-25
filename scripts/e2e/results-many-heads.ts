@@ -379,9 +379,9 @@ async function feedCIRecord(stack: Stack, manifest: Manifest): Promise<string> {
   );
   await psql(
     databaseUrl,
-    `insert into ci_lane_controls (generation, op, id, digest, recorded_at, stream_epoch, stream_seq, delivery, control)
+    `insert into ci_lane_controls (generation, op, id, digest, recorded_at, stream_epoch, stream_seq, delivery, control, backfill_completed_at)
      values (1, 'activate', 'results-many-heads-long-ago', 'results-many-heads', '${ciLaneActivatedAt}', 0, 0,
-       'lane-control:1:results-many-heads-long-ago', '{}')`
+       'lane-control:1:results-many-heads-long-ago', '{}', clock_timestamp())`
   );
   const posted: string[] = [];
   for (const run of manifest.ci_runs) {

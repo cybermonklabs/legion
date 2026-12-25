@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 )
 
 // A run, full or --statuses-only, starts only more than 10 minutes after the CI lane's latest
@@ -78,12 +80,21 @@ func TestOnlyAFullBackfillOfTheCurrentActivationRecordsItsCompletion(t *testing.
 	if !rig.whole(head) {
 		t.Fatal("fixture must contain one whole open head, not empty backfill scope")
 	}
+	if !rig.laneNotBackfilled(head) {
+		t.Errorf("before a full run of activation 3 the head reads gaps %+v, want the lane's %s", rig.record(head).Missing, cievents.GapLaneNotBackfilled)
+	}
 	run("--steady-hour", "acme=5400", "--statuses-only")
 	completed(3, false)
 	run(full...)
 	completed(3, true)
+	if got := rig.record(head); !got.Whole() {
+		t.Errorf("after the full run of activation 3 the head reads gaps %+v, want whole", got.Missing)
+	}
 
 	rig.suspend(4, "cutover-suspended")
 	rig.activate(5, "cutover-new-generation")
 	completed(5, false)
+	if !rig.laneNotBackfilled(head) {
+		t.Errorf("after activation 5 the head reads gaps %+v, want the lane's %s", rig.record(head).Missing, cievents.GapLaneNotBackfilled)
+	}
 }

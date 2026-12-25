@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -68,15 +69,20 @@ func listBackfillHeads(ctx context.Context, pool *store.Pool, statusesOnly bool,
 	return heads, len(seen), nil
 }
 
+func backfillGaps(head cievents.Head) []cievents.Gap {
+	return slices.DeleteFunc(slices.Clone(head.Missing), func(gap cievents.Gap) bool { return gap.Reason == cievents.GapLaneNotBackfilled })
+}
+
 func backfillOwed(ctx context.Context, pool *store.Pool, h backfillHead, statusesOnly bool) (bool, error) {
 	head, err := cievents.Read(ctx, pool, h.repo, h.sha)
 	if err != nil {
 		return false, err
 	}
+	whole := len(backfillGaps(head)) == 0
 	if statusesOnly {
-		return head.Known && !head.Whole(), nil
+		return head.Known && !whole, nil
 	}
-	return !head.Known || !head.Whole(), nil
+	return !head.Known || !whole, nil
 }
 
 func heldContexts(ctx context.Context, pool *store.Pool, h backfillHead) (map[string]bool, error) {
@@ -105,15 +111,16 @@ func judgeBackfilled(ctx context.Context, pool *store.Pool, h backfillHead, answ
 	if err != nil {
 		return 0, err
 	}
+	gaps := backfillGaps(head)
 	switch {
 	case !head.Known && answered == 0 && !failed:
 		return backfillNoCI, nil
 	case !head.Known:
 		return backfillNotWhole, nil
-	case head.Whole():
+	case len(gaps) == 0:
 		return backfillWhole, nil
 	}
-	for _, gap := range head.Missing {
+	for _, gap := range gaps {
 		if gap.Reason != cievents.GapSuiteRunning {
 			return backfillNotWhole, nil
 		}
