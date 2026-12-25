@@ -6,7 +6,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -17,10 +16,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-var planRecordNamespace = uuid.NewSHA1(uuid.NameSpaceOID, []byte("legion-plan-record"))
-
 func PlanID(issue string, generation uint64) string {
-	return uuid.NewSHA1(planRecordNamespace, []byte(fmt.Sprintf("%s/%d", issue, generation))).String()
+	return plan.PlanID(issue, generation)
 }
 
 func planNode(issue record.Issue, walks []Walk, stored *record.StoredPlan) record.PlanRecord {

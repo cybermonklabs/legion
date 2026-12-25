@@ -267,6 +267,13 @@ func (w *workflowRuntime) readRunReport(ctx context.Context, issue string, read 
 	if launch.Issue != issue {
 		return fmt.Errorf("report wake of %s names a run of %s", issue, launch.Issue)
 	}
+	imported, err := w.importedReportLaunch(ctx, launch)
+	if err != nil {
+		return err
+	}
+	if imported && read.Cancel {
+		return nil
+	}
 	if launch.Retired {
 		settled = true
 		return nil
@@ -290,6 +297,28 @@ func (w *workflowRuntime) readRunReport(ctx context.Context, issue string, read 
 	if !receipt.ForLaunch(issue, launch.Run, launch.Launch, launch.Session) ||
 		read.Receipt != "" && read.Receipt != receipt.ID {
 		return nil
+	}
+	if imported {
+		switch receipt.Status {
+		case report.Historical:
+			settled = true
+			return nil
+		case report.Returned:
+			settled, settledReceipt = true, receipt.ID
+			return nil
+		case report.Accepted, report.Applied:
+			acknowledged, err := w.acknowledgeImportedReport(ctx, client, launch, receipt)
+			if err != nil {
+				return err
+			}
+			settled = true
+			if acknowledged {
+				settledReceipt = receipt.ID
+			}
+			return nil
+		default:
+			return fmt.Errorf("report %s has unknown state %q", receipt.ID, receipt.Status)
+		}
 	}
 	status, reason := receipt.Status, receipt.Reason
 	if status == report.Accepted {

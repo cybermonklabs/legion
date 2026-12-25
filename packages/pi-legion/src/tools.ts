@@ -787,7 +787,7 @@ export function createLegionTool(deps: {
   readonly env?: PhaseOpRuntime["env"];
   readonly handoffReport: PhaseOpRuntime["handoffReport"];
   readonly branchHead: PhaseOpRuntime["branchHead"];
-  readonly dispatch: () => Promise<DispatchClient | undefined>;
+  readonly dispatch: (sessionID?: string) => Promise<DispatchClient | undefined>;
   readonly restartClock?: Pick<DaemonRestartRetry, "now" | "sleep">;
 }): RegisteredTool {
   const {
@@ -1258,7 +1258,7 @@ export function createLegionTool(deps: {
               build: BUILD,
               handoffReport,
               branchHead,
-              dispatch,
+              dispatch: () => dispatch(active.sessionID),
               restart,
               onWaitDeclared: (id) => deps.onWaitDeclared?.(context, id),
               ...(deps.env === undefined ? {} : { env: deps.env }),

@@ -321,7 +321,16 @@ func TestEveryEnumSitsWhereItsGoFieldPutsIt(t *testing.T) {
 		tree, _ := readOpenAPITreeOf(t, version)
 		read := 0
 		var misplaced []string
+		const workspacePath = "/components/schemas/AttemptPlanTask/properties/workspace"
+		workspaceSeen := false
 		walkOpenAPI(tree, "", func(path string, node map[string]any) {
+			if version == apiV2 && path == workspacePath {
+				workspaceSeen = true
+				want := []any{"issue", "worktree", "pod"}
+				if got, _ := node["enum"].([]any); !slices.Equal(got, want) {
+					t.Errorf("%s enum = %v, want %v", path, got, want)
+				}
+			}
 			if enum, carried := node["enum"].([]any); carried {
 				read++
 				if openAPITypeHolds(node["type"], "array") {
@@ -336,6 +345,9 @@ func TestEveryEnumSitsWhereItsGoFieldPutsIt(t *testing.T) {
 				}
 			}
 		})
+		if version == apiV2 && !workspaceSeen {
+			t.Errorf("the workflow attempt schema has no workspace at %s", workspacePath)
+		}
 		sort.Strings(misplaced)
 		for _, found := range misplaced {
 			t.Error(found)

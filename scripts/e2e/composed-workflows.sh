@@ -170,8 +170,11 @@ export LEGION_E2E_COMPOSED_EVIDENCE="$evidence"
 if [[ -n "$upgrade_case" ]]; then
   # shellcheck source-path=SCRIPTDIR source=lib/two-tree-completion.sh
   . "$root/scripts/e2e/lib/two-tree-completion.sh"
+  upgrade_status=0
+  set +e
   for release in legion-v34.1.0 legion-v35.2.2; do
     (
+      set -e
       case "$release" in
         legion-v34.1.0)
           export TWO_TREE_EXPECT_SERVER_COMMIT=6ca8f1c4c98f4547a9dddac43fe78d7b6ea19865
@@ -200,8 +203,13 @@ if [[ -n "$upgrade_case" ]]; then
         TestTaskWorkflowImportContinuesAReleasedWriterLive "$proof_evidence" 30m '' "$stamp"
       jq -e '.complete == true' "$proof_evidence/task-import-complete.json" >/dev/null
     )
+    release_status=$?
+    printf '%s\t%d\n' "$release" "$release_status" >>"$evidence/upgrade-exit.tsv"
+    if (( release_status != 0 )); then
+      upgrade_status=1
+    fi
   done
-  exit 0
+  exit "$upgrade_status"
 fi
 
 build_holds_driver() {
