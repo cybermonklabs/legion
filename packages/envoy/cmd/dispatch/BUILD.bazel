@@ -1255,3 +1255,16 @@ exports_files(
     ],
     visibility = ["//tools/models/internal/runner:__pkg__"],
 )
+
+go_test_part(
+    name = "infra_9852_settings_proof",
+    of = "dispatch_test",
+    args = [
+        "-test.run",
+        anchored(["TestSettingsReachTheirReaders"]),
+    ],
+    deadline = 60,
+    env = {"GO_TEST_WRAP_TESTV": "1"},
+    services = [],
+    shared = True,
+)

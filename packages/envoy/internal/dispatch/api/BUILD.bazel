@@ -582,6 +582,21 @@ go_test_part(
     tags = ["resources:memory:4000"],
 )
 
+go_test_part(
+    name = "infra_9852_upload_proof",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored(["TestBrowserFileUploadsRequireTheFileStoreFixture"]),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",
+    deadline = 60,
+    env = _API_ENV | {"GO_TEST_WRAP_TESTV": "1"},
+    services = ["postgres"],
+    shared = True,
+    tags = _API_PART_TAGS,
+)
+
 # keep
 go_test_part(
     name = "api_norace_test",
