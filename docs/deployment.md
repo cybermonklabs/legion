@@ -2161,9 +2161,7 @@ nothing of the daemon's is written where it leads.
 A deployment that names no pane user writes as it always did, every symlink of an operator's own
 followed.
 
-A pane's own `LEGION_STATE_DIR` is `<state_dir>/panes`, not the state directory, since that is
-the directory of the two the pane user may write; the plugin's stall-exit records and attribution
-files land there.
+A pane's `LEGION_STATE_DIR` points to `<state_dir>/panes`, where the pane user can write attribution files.
 A pane carries the pane user's `HOME`, `USER` and `LOGNAME`, and none of the daemon account's own
 names: `TMPDIR`, `MAIL`, `DBUS_SESSION_BUS_ADDRESS`, `SSH_AUTH_SOCK` and every `XDG_*` are
 dropped, since each names a resource of the daemon's user that the pane user cannot use.

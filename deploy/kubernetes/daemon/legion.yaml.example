@@ -385,7 +385,8 @@ github_apps:
 #                                      # shows the calculation. If LEGION_STALL_CALL_BOUND_MS=0,
 #                                      # the daemon uses the role's default to calculate both limits.
 #                                      # The issue's architect is told what the record held.
-#                                      # A tree architect's own stall reaches the controller too.
+#                                      # The controller hears a tree architect's stall if the
+#                                      # claim fails and the daemon cannot confirm the stop.
 # stalled_tree_notice_hours: 6         # how long a tree this daemon runs may be quiet before the
 #                                      # project's controller is told about it once: a tree is quiet
 #                                      # while no issue of it moves — no Dispatch event of the issue,

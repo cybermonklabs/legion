@@ -497,6 +497,12 @@ export default function legionExtension(pi: PiApi): void {
   pi.on("tool_result", async (event, context) => {
     if (subagentEvent(context)) return;
     stallWatch?.resultDelivered(event);
+    // Ordinary failures reach this hook before tool_execution_end. Native deadline failures skip it.
+    if (
+      controllerCalls.get(event.toolCallId)?.sessionID === context.sessionManager.getSessionId()
+    ) {
+      controllerCalls.delete(event.toolCallId);
+    }
   });
   pi.on("turn_end", async (_event, context) => {
     if (subagentEvent(context)) return;
