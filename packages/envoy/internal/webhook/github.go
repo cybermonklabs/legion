@@ -351,7 +351,9 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		if len(items) > 1 && githubEvent(event) {
 			log.Printf("github mention detected delivery=%q trigger=%s", delivery, strings.TrimSpace(trigger))
 		}
-		if options.mergeState != nil {
+		otherApp := (event == contracts.GitHubAuthorityKindInstallation || event == contracts.GitHubAuthorityKindInstallationRepositories) &&
+			options.statusApp != "" && !githubAppWebhook(targetType, targetID, options.statusApp)
+		if options.mergeState != nil && !otherApp {
 			if err := options.mergeState.Observe(answer, event, payload); err != nil {
 				failures.deliveryFailed(w, "github merge state record", err, failedOn{delivery: delivery, event: event})
 				return

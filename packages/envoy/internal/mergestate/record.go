@@ -67,8 +67,7 @@ type Record struct {
 	// The wait sets NextReadAt waitBound on, and the paths that end the wait at once (an
 	// installation event, a webhook that owes the record a read, a new session, a listener's first
 	// scan) clear both. The bound covers a wake that is lost with no redelivery: GitHub's answers can
-	// lag an installation event past its retries (InstallationRetries), and a false 404 from the
-	// uncached installation lookup parks every record of a pass's batch. A release that knows no
+	// lag an installation event past its retries (InstallationRetries). A release that knows no
 	// such field follows the same NextReadAt.
 	AwaitsEvent string `json:"awaits_event,omitempty"`
 	// InstallationRetries is how many more ErrNoInstalledRepository answers retry at LadderWait

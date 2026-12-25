@@ -1264,6 +1264,9 @@ func (c *Client) graphQLAs(ctx context.Context, as Credential, query string, var
 	if err != nil {
 		return body, status, header, times, err
 	}
+	if status == http.StatusUnauthorized && installationID != 0 {
+		c.dropToken(installationID, as.token)
+	}
 	if c.limits == nil {
 		if limited := rateLimitAt(status, header, body, c.limitNow()); limited != nil {
 			noteFailure(ctx, limitNoted(http.MethodPost, target, limited))
@@ -1453,21 +1456,11 @@ type TokenRefusedError struct {
 
 func (e *TokenRefusedError) Error() string { return e.text }
 
-// ForgetToken drops token from the client's cache of minted tokens, so the next call for its
-// installation mints a new one: for a caller GitHub answered 401 with it, which a cached token
-// would answer again until it expires.
-func (c *Client) ForgetToken(token string) {
-	if c == nil {
-		return
-	}
+func (c *Client) dropToken(installationID int64, token string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	minted, ok := c.installationOf[token]
-	if !ok {
-		return
-	}
-	if cached, ok := c.tokens[minted.installation]; ok && cached.token == token {
-		delete(c.tokens, minted.installation)
+	if cached, ok := c.tokens[installationID]; ok && cached.token == token {
+		delete(c.tokens, installationID)
 	}
 }
 

@@ -71,10 +71,7 @@ func (g appMergeStates) MergeStates(ctx context.Context, owner, repo string, num
 	}
 	if status != http.StatusOK {
 		err := errors.New("the merge-state query for " + owner + "/" + repo + " answered " + githubapp.StatusText(status, body))
-		switch status {
-		case http.StatusUnauthorized:
-			g.client.ForgetToken(token)
-		case http.StatusForbidden, http.StatusNotFound:
+		if status == http.StatusForbidden || status == http.StatusNotFound {
 			return nil, g.recheck(ctx, owner, repo, err)
 		}
 		return nil, err

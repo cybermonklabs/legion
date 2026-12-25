@@ -536,12 +536,12 @@ func TestReviewListenerRestartEndsAnInstallationWait(t *testing.T) {
 	})
 }
 
-// TestReviewWaitingRecordIsReadOnceADay: a record that waits for an event is read at the next read
-// it stores, and then waits again: once a day, for a topic no installation covers, a pull request
-// whose installation is suspended and a pull request GitHub answers NOT_FOUND for. A release that
-// knows no wait reads it at the same stored time.
-func TestReviewWaitingRecordIsReadOnceADay(t *testing.T) {
-	const days = 3
+// TestReviewWaitingRecordIsReadAtItsStoredNextRead: a record that waits for an event (a topic no
+// installation covers, a pull request whose installation is suspended, a pull request GitHub answers
+// NOT_FOUND for) stores a finite next read in the future, is read at it and not before it, and then
+// waits again, so its reads come at one steady period.
+func TestReviewWaitingRecordIsReadAtItsStoredNextRead(t *testing.T) {
+	const waits = 3
 	for _, row := range []struct {
 		name   string
 		topic  bool
@@ -572,11 +572,11 @@ func TestReviewWaitingRecordIsReadOnceADay(t *testing.T) {
 			reader.Pass(ctx)
 			var gaps []int64
 			readAt := ms(start)
-			for day := 1; day <= days; day++ {
+			for wait := 1; wait <= waits; wait++ {
 				record, _ := readRecord(t, bucket, p)
 				next := record.NextReadAt
 				if next <= ms(now) || next == math.MaxInt64 {
-					t.Fatalf("day %d: a waiting record stores its next read at %d, want a finite time after %d", day, next, ms(now))
+					t.Fatalf("wait %d: a waiting record stores its next read at %d, want a finite time after %d", wait, next, ms(now))
 				}
 				before := reads()
 				for ms(now) < next {
@@ -588,11 +588,11 @@ func TestReviewWaitingRecordIsReadOnceADay(t *testing.T) {
 					}
 					reader.Pass(ctx)
 					if reads() != before && ms(now) < next {
-						t.Fatalf("day %d: read a waiting record at %d, before its stored next read %d", day, ms(now), next)
+						t.Fatalf("wait %d: read a waiting record at %d, before its stored next read %d", wait, ms(now), next)
 					}
 				}
 				if got := reads() - before; got != 1 {
-					t.Fatalf("day %d: read a waiting record %d times at its stored next read %d, want once", day, got, next)
+					t.Fatalf("wait %d: read a waiting record %d times at its stored next read %d, want once", wait, got, next)
 				}
 				gaps = append(gaps, ms(now)-readAt)
 				readAt = ms(now)
