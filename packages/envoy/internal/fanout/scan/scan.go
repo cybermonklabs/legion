@@ -116,6 +116,11 @@
 // Config.BatchBoundReached with the session, and the session stays pending; a mark's source the
 // checkpoint has passed already holds nothing. The view is not stored.
 //
+// Each turn of an owner ends by publishing the sessions it holds, each hold's start, position and
+// that position's stored time (Partition.HeldSessions), which it reads from ENVOY_NOTIFICATIONS
+// each time the position moves; the replica's hold gauges read that publication and the presence
+// readers' (Arm.HeldSessions), from the scrape's goroutine, and never the owner's own state.
+//
 // # The retire route
 //
 // Each owner, in either arm, subscribes its partition's retire route (RetireSubject) at the end of
@@ -533,6 +538,24 @@ func (a *Arm) TakeWindowMaxAboveCheckpoint() map[uint32]int {
 		taken[partition] = p.TakeWindowMaxAboveCheckpoint()
 	}
 	return taken
+}
+
+// HeldSessions are the sessions held by each partition the arm runs now, as each owner published
+// them (Partition.HeldSessions), each with whether it has presence at now by the owner's presence
+// reader (store.PresenceReader.Present). A partition the arm no longer runs, lost or released,
+// gives none. It reads nothing of an owner but what the owner published, so it is safe from any
+// goroutine.
+func (a *Arm) HeldSessions(now time.Time) []HeldSession {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	var out []HeldSession
+	for _, p := range a.owned {
+		for _, h := range p.HeldSessions() {
+			h.Present = p.presence.Present(h.SID, now)
+			out = append(out, h)
+		}
+	}
+	return out
 }
 
 // Run starts an acquisition of each eligible partition with none under way each round,

@@ -3,7 +3,11 @@
 package service_test
 
 import (
+	"io"
 	"net/http"
+	"regexp"
+	"slices"
+	"strings"
 	"testing"
 
 	natsgo "github.com/nats-io/nats.go"
@@ -13,7 +17,74 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
+
+// The service's /metrics serves every series of its inventory, each with the type and the label
+// names its row gives and at least one sample from the replica's start, and no series the
+// inventory does not list: the guard's unreadable subjects by stream and writer, each partition's
+// restore-boundary wait, the two hold gauges under the names #9133 declares, and the two
+// standing-mark series, these four with no label beyond the scrape's.
+func TestEverySeriesIsRegisteredAndScraped(t *testing.T) {
+	w := startWorld(t, 2, fanouttest.Options{})
+	r := w.start(t, 0, w.options("replica-a"))
+	w.awaitOwned(t, r, "the replica to run both partitions")
+	inventory := []struct {
+		name, kind string
+		labels     []string
+	}{
+		{"envoy_unreadable_subject_total", "counter", []string{"stream", "writer"}},
+		{"envoy_fanout_boundary_wait_seconds", "gauge", []string{"partition"}},
+		{native.FanoutHoldSecondsSeries, "gauge", nil},
+		{native.FanoutHoldOldestAgeSeries, "gauge", nil},
+		{"envoy_fanout_standing_marks", "gauge", nil},
+		{"envoy_fanout_standing_mark_oldest_age_seconds", "gauge", nil},
+	}
+	resp, err := http.Get(r.health.URL + "/metrics")
+	if err != nil {
+		t.Fatalf("GET /metrics: %v", err)
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("/metrics answered %d, %v", resp.StatusCode, err)
+	}
+	body := string(raw)
+	served := map[string]string{}
+	for line := range strings.Lines(body) {
+		if fields := strings.Fields(line); len(fields) == 4 && fields[0] == "#" && fields[1] == "TYPE" {
+			served[fields[2]] = fields[3]
+		}
+	}
+	listed := map[string]bool{}
+	labelName := regexp.MustCompile(`([a-zA-Z_][a-zA-Z0-9_]*)="`)
+	for _, row := range inventory {
+		listed[row.name] = true
+		if kind, ok := served[row.name]; !ok || kind != row.kind {
+			t.Errorf("/metrics serves %s as %q, want a %s", row.name, kind, row.kind)
+			continue
+		}
+		samples := samplesOf(body, row.name)
+		if len(samples) == 0 {
+			t.Errorf("/metrics serves no sample of %s", row.name)
+		}
+		for _, s := range samples {
+			var names []string
+			for _, m := range labelName.FindAllStringSubmatch(s.labels, -1) {
+				names = append(names, m[1])
+			}
+			slices.Sort(names)
+			if !slices.Equal(names, row.labels) {
+				t.Errorf("/metrics serves %s%s, want the labels %v", row.name, s.labels, row.labels)
+			}
+		}
+	}
+	for name := range served {
+		if !listed[name] {
+			t.Errorf("/metrics serves %s, which the inventory does not list", name)
+		}
+	}
+}
 
 // A replica that serves answers healthy on both paths. Once its connections to NATS are cut it is
 // degraded, /readyz 503 and /healthz 200, so a rollout that waits for readiness never counts it

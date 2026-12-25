@@ -6,6 +6,7 @@ go_library(
     name = "scan",
     srcs = [
         "acquire_retry.go",
+        "held.go",
         "hold.go",
         "owed.go",
         "partition.go",
