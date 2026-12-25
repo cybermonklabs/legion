@@ -55,6 +55,10 @@ func (m *mockPublisher) PublishStoredEachWithin(ctx context.Context, item contra
 	return 1, nil
 }
 
+func (m *mockPublisher) CIStreamInfo(context.Context, string) (bus.NotificationStreamState, error) {
+	return bus.NotificationStreamState{Epoch: 12345}, nil
+}
+
 type mockRecorder struct {
 	calls         []contracts.CIObservation
 	suiteCalls    []contracts.CIObservation

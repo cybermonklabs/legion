@@ -46,7 +46,9 @@ type GitHubCIReceiptRepository struct {
 }
 
 // GitHubCIReceipt names a raw copy without retaining the signed body past that copy's expiry.
-// The broker's receipt timestamp bounds the raw store time from above.
+// The listener stores a receipt of the dedicated receipt stream before its copy, naming the sequence
+// after the copy stream's last as it read it, and stores a later receipt naming the copy's own
+// sequence where the copy landed elsewhere; the delivery's latest receipt names its copy.
 type GitHubCIReceipt struct {
 	Repository   GitHubCIReceiptRepository `json:"repository"`
 	HeadSHA      string                    `json:"head_sha"`

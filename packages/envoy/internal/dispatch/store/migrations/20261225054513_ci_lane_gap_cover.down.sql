@@ -1,3 +1,23 @@
+create or replace function ci_window_evidence_current(p_repo text, p_head text, p_view jsonb)
+returns boolean language sql stable as $$
+    select coalesce(
+        (p_view #>> '{evidence,generation}')::bigint = e.generation
+        and (p_view #>> '{evidence,repository_id}')::bigint = e.repository_id
+        and (p_view #>> '{evidence,lane_generation}')::bigint = e.lane_generation
+        and coalesce((
+            select p.stream_epoch from ci_event_positions p
+            where p.durable in ('dispatch-ci-copies', 'dispatch-ci') and p.worker = 0
+            order by (p.durable = 'dispatch-ci-copies') desc limit 1
+        ), 0) <= coalesce((p_view ->> 'stream_epoch')::bigint, 0)
+        and not exists (
+            select from ci_commit_statuses s where lower(s.repo) = lower(p_repo) and s.head_sha = p_head
+                and s.last_message_at >= coalesce((p_view #>> '{evidence,gap_to}')::timestamptz, '-infinity')
+                and s.last_message_at < e.gap_to)
+        and not exists (select from ci_receipt_uncovered d where d.repo = lower(p_repo) and d.head_sha = p_head),
+        false)
+    from ci_window_evidence_stamp(p_repo, p_head) e
+$$;
+
 create or replace function ci_window_evidence_stamp(p_repo text, p_head text)
 returns table (generation bigint, repository_id bigint, lane_generation bigint, gap_to timestamptz)
 language sql stable as $$
@@ -10,5 +30,5 @@ $$;
 
 drop function ci_lane_gap_to();
 drop function ci_loss_range_covered(ci_loss_recovery);
-drop table ci_lane_receipt_first;
 alter table ci_event_gaps drop column unmeasured;
+drop table ci_lane_receipt_first;

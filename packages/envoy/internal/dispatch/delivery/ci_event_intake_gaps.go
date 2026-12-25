@@ -251,6 +251,7 @@ func storeCIGaps(ctx context.Context, tx pgx.Tx, finding ciGapFinding) (map[int6
 	for _, gap := range finding.gaps {
 		var id int64
 		var updated bool
+		unmeasured := gap.reason == ciGapConsumerRecreated || gap.reason == ciGapStreamRecreated
 		// Once a lost prefix is recorded, observing the same range again does not
 		// change its time or invalidate status reads made after it.
 		err := tx.QueryRow(ctx, `with prior as materialized (
@@ -259,17 +260,17 @@ func storeCIGaps(ctx context.Context, tx pgx.Tx, finding ciGapFinding) (map[int6
 		), extended as (
 			update ci_event_gaps set
 				first_seq = least(first_seq, $2), last_seq = greatest(last_seq, $3),
-				gap_from = least(gap_from, $4), gap_to = greatest(gap_to, $5)
+				gap_from = least(gap_from, $4), gap_to = greatest(gap_to, $5), unmeasured = unmeasured or $7
 			where id = (select id from prior) and (not $6 or first_seq > $2 or last_seq < $3)
 			returning id
 		)
 		select id, exists (select 1 from extended) from prior`,
-			gap.epoch, int64(gap.firstSeq), int64(gap.lastSeq), gap.from, gap.to, gap.reason == ciGapRetentionPrefix).Scan(&id, &updated)
+			gap.epoch, int64(gap.firstSeq), int64(gap.lastSeq), gap.from, gap.to, gap.reason == ciGapRetentionPrefix, unmeasured).Scan(&id, &updated)
 		switch {
 		case errors.Is(err, pgx.ErrNoRows):
-			err = tx.QueryRow(ctx, `insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to)
-				values ($1, $2, $3, $4, $5) returning id`,
-				gap.epoch, int64(gap.firstSeq), int64(gap.lastSeq), gap.from, gap.to).Scan(&id)
+			err = tx.QueryRow(ctx, `insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, unmeasured)
+				values ($1, $2, $3, $4, $5, $6) returning id`,
+				gap.epoch, int64(gap.firstSeq), int64(gap.lastSeq), gap.from, gap.to, unmeasured).Scan(&id)
 			if err == nil {
 				inserted[id] = gap.reason
 				updated = true

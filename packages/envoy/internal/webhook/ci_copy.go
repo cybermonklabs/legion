@@ -8,7 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"sync"
+	"strconv"
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -18,43 +18,21 @@ import (
 )
 
 // WithCICopies enables the dedicated CI copy and receipt streams. epoch reads a
-// cached stream identity; refresh is called when the copy publish fails.
-// A delivery's receipt is stored before its copy and names the sequence the copy
-// is expected to take; where the copy lands elsewhere, or the receipt was stored
-// by an earlier attempt, a second receipt names the copy's own sequence. The
-// delivery is answered 200 only once every one of them is stored.
+// cached stream identity; refresh is called when the copy publish fails or the
+// copy stream answers another identity.
+// A delivery's receipt is stored before its copy and names the sequence after
+// the copy stream's last, which the listener reads first; where the copy lands
+// elsewhere, or the receipt was stored by an earlier attempt, a second receipt
+// names the copy's own sequence. The delivery is answered 200 only once every
+// one of them is stored, and Dispatch's redelivery sweep asks GitHub again for
+// a delivery answered 5xx.
 func WithCICopies(on bool, epoch func() int64, refresh func(context.Context)) GitHubOption {
 	return func(o *githubOptions) {
-		o.ciCopyEpoch, o.refreshCICopyEpoch, o.ciCopySequences = nil, nil, nil
+		o.ciCopyEpoch, o.refreshCICopyEpoch = nil, nil
 		if on {
-			o.ciCopyEpoch, o.refreshCICopyEpoch, o.ciCopySequences = epoch, refresh, &ciCopySequences{}
+			o.ciCopyEpoch, o.refreshCICopyEpoch = epoch, refresh
 		}
 	}
-}
-
-type ciCopySequences struct {
-	mu    sync.Mutex
-	epoch int64
-	last  uint64
-}
-
-func (s *ciCopySequences) next(epoch int64) uint64 {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.epoch != epoch {
-		return 1
-	}
-	return s.last + 1
-}
-
-func (s *ciCopySequences) stored(epoch int64, sequence uint64) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.epoch != epoch {
-		s.epoch, s.last = epoch, sequence
-		return
-	}
-	s.last = max(s.last, sequence)
 }
 
 // WithStatusApp names the App whose webhook may record and copy commit statuses.
@@ -77,6 +55,7 @@ func copyIsThePublish(event string) bool {
 
 type storedCIPublisher interface {
 	PublishStoredEachWithin(context.Context, contracts.Envelope, string, string, func(string, bool, bool, int)) (uint64, error)
+	CIStreamInfo(context.Context, string) (bus.NotificationStreamState, error)
 }
 
 func (o githubOptions) publishCICopy(ctx context.Context, w http.ResponseWriter, failures *failedDeliveries, publisher Publisher,
@@ -120,9 +99,20 @@ func (o githubOptions) publishCICopy(ctx context.Context, w http.ResponseWriter,
 		failures.deliveryFailed(w, githubPublishAction, errors.New("CI copy stream identity is unavailable"), failedOn{input.Delivery, input.Event, item.Topic})
 		return true, false
 	}
-	receiptID := ciWebhookStoreKey(secret, contracts.GitHubCIReceiptDedupeKey(input.Delivery))
-	expected := o.ciCopySequences.next(epoch)
-	receipt, repeated, ok := publishCIReceipt(ctx, w, failures, store, input, item, expected, epoch, receiptID)
+	stream, err := store.CIStreamInfo(ctx, cievidence.CopiesStream)
+	if err == nil && stream.Epoch != epoch {
+		if o.refreshCICopyEpoch != nil {
+			o.refreshCICopyEpoch(ctx)
+		}
+		err = fmt.Errorf("the CI copy stream answers identity %d, not %d", stream.Epoch, epoch)
+	}
+	if err != nil {
+		failures.deliveryFailed(w, githubPublishAction, err, failedOn{input.Delivery, input.Event, item.Topic})
+		return true, false
+	}
+	receiptKey := fmt.Sprintf("%s.%d", contracts.GitHubCIReceiptDedupeKey(input.Delivery), epoch)
+	expected := stream.LastSeq + 1
+	receipt, repeated, ok := publishCIReceipt(ctx, w, failures, store, input, item, expected, epoch, ciWebhookStoreKey(secret, receiptKey))
 	if !ok {
 		return true, false
 	}
@@ -138,13 +128,13 @@ func (o githubOptions) publishCICopy(ctx context.Context, w http.ResponseWriter,
 		failures.deliveryFailed(w, githubPublishAction, err, failedOn{input.Delivery, input.Event, item.Topic})
 		return true, false
 	}
-	o.ciCopySequences.stored(epoch, sequence)
 	if repeated || sequence != expected {
-		correctionID := ciWebhookStoreKey(secret, fmt.Sprintf("%s.copy.%d", contracts.GitHubCIReceiptDedupeKey(input.Delivery), sequence))
-		if receipt, _, ok = publishCIReceipt(ctx, w, failures, store, input, item, sequence, epoch, correctionID); !ok {
+		secondKey := receiptKey + ".copy." + strconv.FormatUint(sequence, 10)
+		if receipt, _, ok = publishCIReceipt(ctx, w, failures, store, input, item, sequence, epoch, ciWebhookStoreKey(secret, secondKey)); !ok {
 			return true, false
 		}
 	}
+	receiptID := ciWebhookStoreKey(secret, contracts.GitHubCIReceiptDedupeKey(input.Delivery))
 	if o.ciSessionFollowers == nil {
 		return true, true
 	}

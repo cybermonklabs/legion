@@ -24,17 +24,22 @@ Elapsed time alone does not record a known loss or authorize a GitHub request.
 
 ## What a covered range proves
 
-The webhook listener stores each delivery's receipt in `ENVOY_CI_RECEIPTS` before it stores the copy in `ENVOY_CI_COPIES`, and answers GitHub with success only once both are stored, so GitHub redelivers a delivery whose copy failed.
+The webhook listener stores each delivery's receipt in `ENVOY_CI_RECEIPTS` before it stores the copy in `ENVOY_CI_COPIES`, and answers GitHub with success only once both are stored.
+A delivery it answered 5xx is asked again by Dispatch's [webhook redelivery sweep](/legion/dispatch/server/webhook-redelivery/), for the GitHub App's webhook only.
 No copy is stored without a receipt before it.
-A receipt names the copy sequence the listener expects the copy to take.
-Where the copy lands at another sequence, or the receipt was stored by an earlier attempt of the delivery, the listener stores a second receipt that names the copy's own sequence, and Dispatch moves the delivery's receipt row to the greater sequence.
-A receipt whose copy was never stored names an object the repair reads once when a loss range holds the sequence it names.
+Before the receipt, the listener reads the copy stream's last sequence and identity: the receipt names the next sequence, and a delivery whose stream answers another identity than the listener holds is answered 5xx with nothing stored.
+Where the copy lands at a later sequence, or the receipt was stored by an earlier attempt of the delivery, the listener stores a second receipt that names the copy's own sequence, and Dispatch keeps the sequence of the delivery's latest receipt.
+Since the receipt's sequence is past every copy stored before the listener took the delivery, a GitHub read whose boundary reaches it was made after the delivery.
+A receipt whose copy was never stored names an object the repair reads once when a loss range holds the sequence it names; until then, its context reads `ci_copy_not_applied`.
 
 A loss range is covered once Dispatch has applied every receipt stored up to a time at or after it observed the range (phase `ready` or `finished`, with a receipt stream incarnation).
 Every copy the range lost was stored before that time, so its receipt was stored and applied too.
+A listener of an earlier release could store a copy and stop before its receipt, so a range covers only under the CI lane's latest activation, when that activation's generation is above the highest one at the release's migration and the activation came before the range's earliest copy.
+Activate the lane only once every listener that stores copies, and every Dispatch process, runs this release or later; suspend it before rolling either back past it.
 A lane gap that a covered range holds whole stops marking statuses `status_before_lane_gap`:
 a context with no receipt in it had no delivery, so its stored status is current, and a context with a receipt the repair has not answered reads `ci_copy_not_applied` until it does.
-A gap that no covered range holds, such as one whose range is waiting, unknown or on the legacy stream, still marks every status stored before its end.
+A gap that no covered range holds still marks every status stored before its end: one whose range is waiting, unknown or on the legacy stream, one recorded for a consumer or a stream re-created under it, whose extent is unknown, or one of copies stored before the activation.
+The merge window's view of a head stops being current when a covered range moves the gap end back, as when a new gap moves it forward.
 
 ## How it reads
 
