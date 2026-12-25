@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"regexp"
 	"strconv"
+	"strings"
 
 	"github.com/nats-io/nats.go"
 
@@ -165,8 +166,9 @@ func (r refusalReads) AddConsumer(stream string, cfg *nats.ConsumerConfig, opts 
 		if cfg == nil || cmp.Or(cfg.Name, cfg.Durable) == "" {
 			return r.JetStreamContext.AddConsumer(stream, cfg, opts...)
 		}
-		read := jsAPI("CONSUMER.INFO", stream, cmp.Or(cfg.Name, cfg.Durable))
-		_, err := r.ConsumerInfo(stream, cmp.Or(cfg.Name, cfg.Durable), opts...)
+		name := cmp.Or(cfg.Name, cfg.Durable)
+		read := jsAPI("CONSUMER.INFO", stream, name)
+		_, err := r.ConsumerInfo(stream, name, opts...)
 		eventline.APIError("refusalReads.AddConsumer", "CONSUMER.INFO", err)
 		switch {
 		case consumerOrStreamMissing(err):
@@ -174,14 +176,21 @@ func (r refusalReads) AddConsumer(stream string, cfg *nats.ConsumerConfig, opts 
 		case err != nil:
 			return nil, eventline.Written(err)
 		}
-		info, err := refusedVia(r, []string{read}, func() (*nats.ConsumerInfo, error) {
-			return r.JetStreamContext.AddConsumer(stream, cfg, opts...)
-		})
-		if consumerOrStreamMissing(err) {
-			return info, err
+		created := false
+		js, err := tracedJetStream(r.JetStreamContext, nats.ClientTrace{RequestSent: func(subject string, _ []byte) {
+			created = created || !strings.HasSuffix(subject, "CONSUMER.INFO."+stream+"."+name)
+		}})
+		if err != nil {
+			return nil, err
 		}
-		eventline.APIError("refusalReads.AddConsumer", "CONSUMER.INFO", err)
-		return info, eventline.Written(err)
+		return refusedVia(r, []string{read}, func() (*nats.ConsumerInfo, error) {
+			info, err := js.AddConsumer(stream, cfg, opts...)
+			if created {
+				return info, err
+			}
+			eventline.APIError("refusalReads.AddConsumer", "CONSUMER.INFO", err)
+			return info, eventline.Written(err)
+		})
 	})
 }
 

@@ -336,7 +336,7 @@ func TestDrainDoesNotWaitForABindInFlight(t *testing.T) {
 	bound := make(chan error, 1)
 	proxy.arm("$JS.API.CONSUMER.INFO.")
 	go func() {
-		_, err := client.Subscribe("", func(msg *natsgo.Msg) { _ = msg.Ack() }, natsgo.Bind(bus.Stream, consumer), natsgo.ManualAck())
+		_, err := client.Subscribe("", bus.Stream, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() }, natsgo.ManualAck())
 		bound <- err
 	}()
 	waitFor(t, "the bind's consumer lookup to reach the link", func() bool {

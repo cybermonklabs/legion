@@ -784,13 +784,15 @@ func (r *eventLinesRig) controls(t *testing.T, lines []keptLine, want queryAnswe
 		}), noLine("skipped")})
 	}
 	if ran("twin") {
+		late := edited(func(i int, line keptLine) bool {
+			return isRoute(line, "twin") && i < marks["twin waiting"]
+		}, marks["twin waiting"]-1, &lines[firstRoleSend(lines, routes["twin"])])
+		late.marks["twin waiting"]--
 		codeControls = append(codeControls,
 			codeControl{"the line on the outcome of the route's event", without(func(i int, line keptLine) bool {
 				return isRoute(line, "twin") && i < marks["twin waiting"]
 			}), noLine("twin")},
-			codeControl{"the line at a re-read of the route's event after its forward", edited(func(i int, line keptLine) bool {
-				return isRoute(line, "twin") && i < marks["twin waiting"]
-			}, marks["twin waiting"], &lines[firstRoleSend(lines, routes["twin"])]), []string{twinLate}})
+			codeControl{"the line at a re-read of the route's event after its forward", late, []string{twinLate}})
 	}
 	if first := ranOf("echo", "invalid", "dropped", "skipped", "behind"); len(first) > 0 || ran("unresponsive") {
 		failures := noLine(first...)

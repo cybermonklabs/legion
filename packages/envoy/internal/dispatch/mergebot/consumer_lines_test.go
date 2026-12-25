@@ -105,14 +105,7 @@ func TestTheRunnerConsumerWritesTheLineOfItsBindsOwnConsumerRead(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = first.Close() })
 	const misdirected = "envoy.test.runner_bind.read"
-	if _, err := r.conn.Subscribe(misdirected, func(msg *natsgo.Msg) {
-		_ = msg.Respond([]byte(`{"type":"io.nats.jetstream.api.v1.consumer_info_response","error":{"code":503,"err_code":10008,"description":"JetStream system temporarily unavailable"}}`))
-	}); err != nil {
-		t.Fatalf("answer the misdirected read: %v", err)
-	}
-	if err := r.conn.Flush(); err != nil {
-		t.Fatalf("flush the answerer's subscription: %v", err)
-	}
+	testnats.RespondOn(t, r.conn, misdirected, testnats.ConsumerReadUnavailable)
 	relay := testnats.StartUnansweredRelayOn(t, r.url, "$JS.API.CONSUMER.INFO."+bus.Stream+"."+bus.DispatchMergeBotRunnerDurable)
 	js, err := testnats.Connect(t, relay.URL()).JetStream(testnats.MaxWait(t))
 	if err != nil {
@@ -129,14 +122,9 @@ func TestTheRunnerConsumerWritesTheLineOfItsBindsOwnConsumerRead(t *testing.T) {
 	if err := c.Bind(t.Context()); !errors.As(err, &refusal) || refusal.ErrorCode != 10008 {
 		t.Fatalf("the bind whose own read was answered 10008 = %v, want that answer", err)
 	}
-	var got []string
-	for _, entry := range lines.Entries(t) {
-		if entry["event"] == "envoy.jetstream_api_error" {
-			got = append(got, fmt.Sprintf("%v %v %v", entry["family"], entry["caller"], entry["code"]))
-		}
-	}
-	if want := []string{"CONSUMER.INFO RunnerConsumer.Bind 10008"}; !slices.Equal(got, want) {
-		t.Errorf("the bind wrote the API error lines %q, want %q", got, want)
+	want := []eventlinetest.APIError{{Family: "CONSUMER.INFO", Caller: "RunnerConsumer.Bind", Code: 10008}}
+	if got := lines.APIErrors(t); !slices.Equal(got, want) {
+		t.Errorf("the bind wrote the API error lines %+v, want %+v", got, want)
 	}
 	if sends := relay.Sent(); sends != 2 {
 		t.Errorf("reads of the runner durable sent = %d, want 2", sends)

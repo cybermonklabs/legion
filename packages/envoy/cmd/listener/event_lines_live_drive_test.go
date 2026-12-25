@@ -195,7 +195,7 @@ func (r *linesRun) roleRecipients(t *testing.T) {
 		}
 		return listenertest.Done(f)
 	})
-	r.claim(t, holder, linesRole, 3)
+	r.claim(t, holder, linesRole)
 	forward := func(text string) {
 		frame := nextOf(t, stand, text)
 		seq, _ := strconv.ParseUint(frame.Msg.Header.Get(bus.RelayHeaderStreamSeq), 10, 64)
@@ -235,7 +235,7 @@ func (r *linesRun) roleRecipients(t *testing.T) {
 	awaitConsumerFloor(t, r.publisher, holder, marker)
 
 	silentStand := r.standIn(t, silent, roleRecipient(linesSilentRole), listenertest.Nothing)
-	r.claim(t, silent, linesSilentRole, 4)
+	r.claim(t, silent, linesSilentRole)
 	r.storeRoleMarked(t, silent, linesSilentRole, "role silent", 0)
 	nextOf(t, silentStand, "role silent")
 	nextOf(t, silentStand, "role silent")
@@ -273,7 +273,7 @@ func (r *linesRun) keptCopies(t *testing.T, kept linesKept) {
 	keptStand := r.standIn(t, keptHolder, roleRecipient(linesKeptRole), listenertest.Done)
 	r.publish(t, sharedToken(), contracts.RoleTopicPrefix+linesKeptRole, "agent", keptSender, "kept then forwarded", http.StatusAccepted,
 		&linesRoleSend{"publish", linesKeptRole, "shared_token", keptSender})
-	r.claim(t, keptHolder, linesKeptRole, 1)
+	r.claim(t, keptHolder, linesKeptRole)
 	frame := nextOf(t, keptStand, "kept then forwarded")
 	seq, _ := strconv.ParseUint(frame.Msg.Header.Get(bus.RelayHeaderStreamSeq), 10, 64)
 	r.ledger.caused(seq, roleRecipient(linesKeptRole))
@@ -285,7 +285,7 @@ func (r *linesRun) keptCopies(t *testing.T, kept linesKept) {
 	case <-testwait.Context(t).Done():
 		t.Fatal("the kept copy's window outlasted the test")
 	}
-	r.claim(t, lateHolder, linesUnheldRole, 2)
+	r.claim(t, lateHolder, linesUnheldRole)
 	dead := nextOf(t, kept.stand, "")
 	deadSeq, _ := strconv.ParseUint(dead.Msg.Header.Get(bus.RelayHeaderStreamSeq), 10, 64)
 	r.ledger.caused(deadSeq, sessionRecipient(kept.sender))
@@ -344,12 +344,10 @@ func (r *linesRun) releasedClaim(t *testing.T) {
 	t.Helper()
 	const id = "ses_lines_released"
 	r.standIn(t, id, sessionRecipient(id), listenertest.Done)
-	r.claim(t, id, linesReleasedRole, 5)
+	r.claim(t, id, linesReleasedRole)
 	sent := time.Now().UTC()
 	r.must(t, sharedToken(), http.MethodDelete, "/v1/interests/"+id, nil, http.StatusNoContent)
-	r.ledger.mu.Lock()
-	r.ledger.held = append(r.ledger.held, linesHeld{sent: sent, answered: time.Now().UTC(), held: 4})
-	r.ledger.mu.Unlock()
+	r.ledger.heldChanged(sent, -1)
 }
 
 func (r *linesRun) webhook(t *testing.T, route string, headers map[string]string, body string, want int, line *linesWebhook) {
