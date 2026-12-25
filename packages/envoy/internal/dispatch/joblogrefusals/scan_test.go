@@ -27,7 +27,9 @@ func TestScanCountsAnActionsTokensRefusalsAsOnePrimaryFinding(t *testing.T) {
 // words in another shape, a test's fixture or another service's answer count nothing. Mutants: the
 // line-start rule dropped (the fixture lines count; fails); the host rule dropped (another host's
 // 429, or curl's 429 that names no host, counts; fails); git's RPC failed form dropped (curl 92
-// missed; fails).
+// missed; fails); gh's status not read (the GraphQL error gh api graphql prints counts as primary;
+// fails); gh's HTTPError form not read (the refusals of gh's other commands are missed; fails); its
+// host not read (another host's answer counts; fails).
 func TestClassifyCountsOnlyTheShapesAClientPrintsARefusalIn(t *testing.T) {
 	for _, c := range []struct {
 		line, class, credential string
@@ -43,6 +45,11 @@ func TestClassifyCountsOnlyTheShapesAClientPrintsARefusalIn(t *testing.T) {
 		{"GraphQL: API rate limit already exceeded for installation ID 7. (RATE_LIMITED)", GraphQL, "installation:7"},
 		{"GraphQL: API rate limit exceeded for user ID 3.", GraphQL, "user:3"},
 		{"gh: API rate limit already exceeded for installation ID 7.", GraphQL, "installation:7"},
+		{"gh: API rate limit exceeded for installation ID 7.", GraphQL, "installation:7"},
+		{"failed to get run: HTTP 403: API rate limit exceeded for installation ID 8. (https://api.github.com/repos/acme/widgets/actions/runs/1)", Primary, "installation:8"},
+		{"##[error]HTTP 429: You have exceeded a secondary rate limit. Please wait a few minutes before you try again. (https://api.github.com/repos/acme/widgets/pulls)", Secondary, UnknownCredential},
+		{"HTTP 403: API rate limit exceeded for user ID 5. (https://api.github.com/graphql)", GraphQL, "user:5"},
+		{"GitHub API: HTTP 403: API rate limit exceeded for installation. If you reach out, please review our Terms of Service (https://docs.github.com/en/site-policy) (https://api.github.com/repos/acme/widgets/pulls/7)", Primary, "installation"},
 		{"fatal: unable to access 'https://github.com/example/widgets/': The requested URL returned error: 429", GitTransport, UnknownCredential},
 		{"error: RPC failed; HTTP 429 curl 22 The requested URL returned error: 429", GitTransport, UnknownCredential},
 		{"error: RPC failed; HTTP 429 curl 92 HTTP/2 stream 5 was not closed cleanly: CANCEL (err 8)", GitTransport, UnknownCredential},
@@ -70,6 +77,10 @@ func TestClassifyCountsOnlyTheShapesAClientPrintsARefusalIn(t *testing.T) {
 		"GraphQL: Could not resolve to a Repository with the name 'acme/gone'. (repository)",
 		"echo github-rate-refusal class=primary credential=actions-job-token",
 		"github-rate-refusal class=git credential=actions-job-token",
+		"HTTP 403: API rate limit exceeded for installation ID 8. (https://ghe.example.com/api/v3/repos/acme/widgets)",
+		"HTTP 403: Resource not accessible by integration (https://api.github.com/repos/acme/widgets/issues)",
+		"HTTP 500: API rate limit exceeded for installation ID 8. (https://api.github.com/repos/acme/widgets)",
+		"gh: Resource not accessible by integration",
 	} {
 		if class, _, ok := Classify([]byte(line)); ok {
 			t.Errorf("Classify(%q) = %q, want no refusal", line, class)
@@ -127,11 +138,20 @@ func TestScanCountsAMarkOnlyInTheStepThatPrintsTheMarksFile(t *testing.T) {
 	}
 }
 
-// A failed job's log that quotes refusal text holds no refusal: a go test failure naming its
-// fixtures, a shell's trace, a diff of a fixture file. Mutant: the quoted lines not skipped (the
-// trace's and the diff's JSON open GraphQL's window and count; fails).
+// A failed job's log that quotes refusal text holds no refusal: a shell test that prints a stub's
+// output, a go test failure naming its fixtures, a shell's trace, a diff of a fixture file.
+// Mutants: the line-start rule dropped (the shell test's stub line counts; fails); the quoted lines
+// not skipped (the trace's and the diff's JSON open GraphQL's window and count; fails).
 func TestScanCountsNothingAFailedTestQuotes(t *testing.T) {
 	for name, lines := range map[string][]string{
+		"shell test printing a stub's output": {
+			"2026-12-21T10:00:00.0000000Z FAIL: rate-limited run marks the passing job with a primary refusal",
+			"2026-12-21T10:00:00.0000001Z ci-lane-state: the jobs of run 4243 could not be read: gh: API rate limit exceeded for installation (HTTP 403)",
+			"2026-12-21T10:00:00.0000002Z github-rate-refusal class=primary credential=actions-job-token",
+			"2026-12-21T10:00:00.0000003Z ##[warning]class=primary credential=actions-job-token",
+			"2026-12-21T10:00:01.0000000Z 41 passed, 1 failed",
+			"2026-12-21T10:00:01.0000001Z ##[error]Process completed with exit code 1.",
+		},
 		"go test failure naming a fixture": {
 			"2026-12-21T10:00:00.0000000Z --- FAIL: TestClassifyNamesEachFormOfRefusal (0.00s)",
 			`2026-12-21T10:00:00.0000001Z     scan_test.go:46: Classify("gh: API rate limit exceeded for installation ID 171974194. (HTTP 403)") = "", "", false`,
@@ -156,9 +176,10 @@ func TestScanCountsNothingAFailedTestQuotes(t *testing.T) {
 }
 
 // GraphQL's refusal counts once, as graphql, in each form gh and Octokit print it: compact JSON,
-// gh's indented JSON with the type and the message on lines of their own, and Octokit's error name
-// with the message on the next line. Mutant: the window not opened (the pretty and Octokit forms
-// count as primary; fails).
+// gh's indented JSON with the type and the message on lines of their own, Octokit's error name
+// with the message on the next line, and a message after a "GraphQL: " error. Mutants: the window
+// not opened (the pretty and Octokit forms count as primary; fails); a "GraphQL: " line not
+// opening it (the message after it counts as primary; fails).
 func TestScanCountsGraphQLsRefusalInEachFormItIsPrinted(t *testing.T) {
 	for _, c := range []struct {
 		name  string
@@ -181,6 +202,15 @@ func TestScanCountsGraphQLsRefusalInEachFormItIsPrinted(t *testing.T) {
 		{"Octokit over two lines", []string{
 			"2026-12-21T10:00:00.0000000Z GraphqlResponseError: Request failed due to following response errors:",
 			"2026-12-21T10:00:00.0000001Z  - API rate limit exceeded for installation ID 7.",
+		}, Finding{Class: GraphQL, Credential: "installation:7", Lines: 1}},
+		{"gh api graphql, the JSON on stdout and gh's error on stderr", []string{
+			`2026-12-21T10:00:00.0000000Z       "type": "RATE_LIMITED",`,
+			`2026-12-21T10:00:00.0000001Z       "message": "API rate limit exceeded for installation ID 7."`,
+			"2026-12-21T10:00:00.0000002Z gh: API rate limit exceeded for installation ID 7.",
+		}, Finding{Class: GraphQL, Credential: "installation:7", Lines: 2}},
+		{"a GraphQL error, then the limit's message", []string{
+			"2026-12-21T10:00:00.0000000Z GraphQL: Something went wrong while executing your query. (repository)",
+			"2026-12-21T10:00:00.0000001Z gh: API rate limit exceeded for installation ID 7. (HTTP 403)",
 		}, Finding{Class: GraphQL, Credential: "installation:7", Lines: 1}},
 	} {
 		if got := scanLines(t, c.lines...); !slices.Equal(got, []Finding{c.want}) {
@@ -231,7 +261,7 @@ func TestScanSkipsBazelsTestOutput(t *testing.T) {
 }
 
 func TestScanJudgesALineLongerThanItsBufferByItsStartAndReadsTheNextLine(t *testing.T) {
-	long := "gh: API rate limit exceeded for installation ID 5. " + strings.Repeat("y", 3*scanBuffer)
+	long := "HttpError: API rate limit exceeded for installation ID 5. " + strings.Repeat("y", 3*scanBuffer)
 	findings, err := Scan(strings.NewReader(long + "\ngh: You have exceeded a secondary rate limit. (HTTP 403)\n"))
 	if err != nil {
 		t.Fatal(err)
@@ -260,5 +290,36 @@ func TestScanAnswersEachClassOnceInItsOrder(t *testing.T) {
 	}
 	if !slices.Equal(findings, want) {
 		t.Fatalf("Scan = %+v, want %+v", findings, want)
+	}
+}
+
+// git's words for an HTTP 429 read as the pod lane reads them (githubrate.GitTransportRefusalIn of
+// https://github.com/cybermonklabs/legion/pull/13649), with no remote known: its rows, each with that
+// function's answer, but one. curl's words with no URL may come from any host a job's git or curl
+// asks, and a job's log names no remote, so they count only with a github.com URL. Mutants: a
+// wording dropped from the copy of its regexes (its row is missed; fails); a host other than
+// github.com let through (the cache's row counts; fails).
+func TestGitTransportReadsGitsWordsAsThePodLaneDoes(t *testing.T) {
+	for _, row := range []struct {
+		message string
+		want    bool
+	}{
+		{"unable to access 'https://github.com/acme/widgets.git/': The requested URL returned error: 403", false},
+		{"RPC failed; HTTP 500 curl 22 The requested URL returned error: 500", false},
+		{"HTTP 503, waiting 1 seconds before retry", false},
+		{"unable to access 'https://github.com/acme/widgets.git/': The requested URL returned error: 4290", false},
+		{"you are rate limited by 'policy'", false},
+		{"", false},
+		{"rate limited, waiting 1 seconds before retry", true},
+		{"RPC failed; HTTP 429 curl 22 The requested URL returned error: 429", true},
+		{"unable to access 'https://github.com/acme/widgets.git/': The requested URL returned error: 429", true},
+		{"unable to access 'https://git-cache.example.test/acme/widgets.git/': The requested URL returned error: 429", false},
+		{"rate limited by 'https://github.com/acme/widgets.git/', please try again in 1 seconds", true},
+		{"could not read Username for 'https://github.com': terminal prompts disabled", false},
+		{"The requested URL returned error: 429", false},
+	} {
+		if got := gitTransportRefusal([]byte(row.message)); got != row.want {
+			t.Errorf("gitTransportRefusal(%q) = %v, want %v", row.message, got, row.want)
+		}
 	}
 }
