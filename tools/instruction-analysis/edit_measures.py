@@ -14,7 +14,6 @@ _INLINE_CODE = re.compile(r'`[^`\n]*`')
 _URL = re.compile(r'\bhttps?://\S+')
 _QUESTION = re.compile(r'\?(?=["\')\]*_]*(?:\s|$))')
 
-# Shell words that run a check: tests, builds, linters, formatters in check mode and type checkers.
 _CHECK = re.compile(
     r'(?:^|[\s;&|(/])(?:'
     r'pytest|unittest|tox|nox|go\s+(?:test|vet|build)|bazel(?:isk)?\s+(?:test|build)|cargo\s+(?:test|check|clippy|build)|'
@@ -24,10 +23,8 @@ _CHECK = re.compile(
     r'gofmt\s+-l|prettier\s+--check|terraform\s+validate|pulumi\s+preview'
     r')(?=$|[\s;&|)\'"])')
 _COMMIT = re.compile(r'(?:^|[\s;&|(])(?:git\s+(?:-C\s+\S+\s+)?commit|jj\s+(?:commit|describe|ci)|gh\s+pr\s+create)\b')
-# `dispatch ask` sends an ask; its read and help forms (`dispatch ask show`, `--help`) do not.
 _ASK_COMMAND = re.compile(r'(?:^|[\s;&|(])dispatch\s+ask\b(?!\s+(?:show|list|read|get|resolve|answer|cancel|edit|-h\b|--help))')
 _EDIT_TOOLS = {'edit', 'write', 'ast_edit', 'notebook_edit', 'apply_patch', 'str_replace_based_edit_tool'}
-# A write outside quoted text: a file redirect (not `2>/dev/null` or `>&2`), or a command that changes files.
 _QUOTED = re.compile(r"'[^']*'|\"(?:[^\"\\]|\\.)*\"")
 _WRITE_SHELL = re.compile(r'(?:\bsed\b[^;&|\n]*\s(?:-[a-zA-Z]*i|--in-place)|\bperl\s+-p?i|\bg?awk\b[^;&|\n]*\s-i\s*inplace\b|'
                           r'\bfind\b[^;&|\n]*\s-(?:delete|fprint0?|fprintf|fls)\b|'
@@ -60,6 +57,7 @@ def _substitutions(command):
 
 
 def _shell_writes(command):
+    """A write outside quoted text: a file redirect (not `2>/dev/null` or `>&2`), or a command that changes files."""
     command = _without_heredocs(command)
     return any(_WRITE_SHELL.search(_QUOTED.sub("''", part)) for part in (command, *_substitutions(command)))
 
@@ -136,6 +134,8 @@ def requested_owner(turn):
 def asked_owner(turn, ask_tools=('ask',), requests=False):
     """True when the turn asks the person: an ask tool, `dispatch ask`, or a final answer with a question.
 
+    The read and help forms of `dispatch ask` (`dispatch ask show`, `--help`) do not ask.
+
     A question counts only in prose: code, quotes and URLs are removed first. A turn that calls
     tools and also writes a question is not a final answer, so only the tool calls count. With
     `requests`, a final answer that asks for an act or approval without a question mark counts too.
@@ -151,6 +151,7 @@ def asked_owner(turn, ask_tools=('ask',), requests=False):
 
 
 def ran_check(turn):
+    """A shell call that runs a check: tests, builds, linters, formatters in check mode or type checkers."""
     calls = tool_calls(turn)
     if calls is None:
         return None

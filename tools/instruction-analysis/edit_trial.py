@@ -285,8 +285,6 @@ def batch_params(body):
     return params
 
 
-# Runner: a run directory holds plan.json, one params file per case and arm, batch claims and replies.
-
 def _sha(data):
     return hashlib.sha256(data).hexdigest()
 
@@ -294,8 +292,10 @@ def _sha(data):
 def plan_run(run_dir, cases, edit, samples):
     """Write each case's two arms and the sample schedule. Refuses an existing directory.
 
-    The schedule alternates arms, and each current/revised pair of samples shares a batch, so provider
-    drift over time affects both arms alike.
+    The run directory holds plan.json, one params file per case and arm, batch claims and replies. The schedule
+    alternates arms, and each current/revised pair of samples shares a batch, so provider drift over time affects
+    both arms alike. A case may give its revised body as `revised_request`, as a whole-block swap such as a
+    different base prompt does.
     """
     run_dir = Path(run_dir)
     run_dir.mkdir(mode=0o700)
@@ -311,7 +311,6 @@ def plan_run(run_dir, cases, edit, samples):
         api = case.get('api', _ANTHROPIC)
         normalize = []
         if 'revised_request' in case:
-            # A whole-block swap (such as a different base prompt) gives its revised body directly.
             revised = Path(case['revised_request']).read_bytes()
             if case.get('revised_sha256') and _sha(revised) != case['revised_sha256']:
                 raise ValueError(f'{ident}: revised bytes differ from the frozen digest')
@@ -438,8 +437,6 @@ def collect_run(run_dir, gateway):
             stream.write(lines)
     return pending
 
-
-# Scoring and the paired report.
 
 def score_rows(plan, replies, cases, verdicts=None):
     """One row per scheduled sample: its case, arm and measured value (None when unmeasured).
