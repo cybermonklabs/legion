@@ -339,6 +339,15 @@ func (s *Store) migrateWith(ctx context.Context, fsys fs.FS, texts pgmigrate.Ear
 		}
 		migration := *next
 		if err := run.RetryLockTimeouts(ctx, migration.Name, func(ctx context.Context) error {
+			for _, old := range migrations {
+				newer, superseded := pgmigrate.SupersededBy(migrations, old)
+				if superseded && newer.Version == migration.Version {
+					old.AppliedAs = migration.AppliedChecksum()
+					if err := pgmigrate.Record(ctx, conn, versionTable, old); err != nil {
+						return err
+					}
+				}
+			}
 			if err := run.ExecNonTransactional(ctx, conn.Conn(), migration, s.Pool.Config().BeforeConnect); err != nil {
 				return err
 			}
