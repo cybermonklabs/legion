@@ -120,14 +120,13 @@ func TestUploadsGoToTheFileStoreAndAreServedFromIt(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // The test sets the process-wide file fixture path.
 func TestBrowserFileUploadsRequireTheFileStoreFixture(t *testing.T) {
+	t.Parallel()
 	marker := filepath.Join(t.TempDir(), "worker")
-	t.Setenv(browserFileStoreGuard, marker)
 
 	for _, configured := range []bool{false, true} {
 		memory := filestest.NewMemory()
-		options := testServerOptions{testHooks: true}
+		options := testServerOptions{testHooks: true, testFileStoreGuard: marker}
 		if configured {
 			options.files = memory
 		}

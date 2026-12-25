@@ -102,6 +102,8 @@ var _ = declareSettingGroup(settingGroup{
 			Description: "How long a document stays quiet after a person's last settled version before its `artifact.human_edited` notice goes, for an end-to-end test process; a positive Go duration. Set only with `DISPATCH_TEST_HOOKS=1`."},
 		{Name: blockIndexWakeSetting, Required: "no",
 			Description: "Set to `1` to let a test wake the real block-index pass when it releases a held worker lease. Set only with `DISPATCH_TEST_HOOKS=1`."},
+		{Name: fileStoreGuardSetting, Required: "no",
+			Description: "Absolute path of the browser worker's file-store fixture marker. Without the marker, the server refuses binary uploads and object reads. Set only with `DISPATCH_TEST_HOOKS=1`."},
 		{Name: migrateTestRetryBudgetSetting, Required: "no",
 			Description: "Set the retry budget for a test of `envoy-dispatch migrate` giving up on a held lock. The production lock timeout is unchanged. Set only with `DISPATCH_TEST_HOOKS=1`."},
 		{Name: cursorFillBatchSetting, Required: "no",

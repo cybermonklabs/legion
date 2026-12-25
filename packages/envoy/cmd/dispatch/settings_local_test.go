@@ -200,6 +200,16 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			t.Error("the test setting did not enable the block-index wake")
 		}
 	},
+	fileStoreGuardSetting: func(t *testing.T) {
+		const file = "/browser/worker"
+		refusedWith(t, map[string]string{fileStoreGuardSetting: file}, "DISPATCH_TEST_HOOKS=1 required")
+		refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", fileStoreGuardSetting: "relative"},
+			"must name an absolute path")
+		boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", fileStoreGuardSetting: file})
+		if boot.TestFileStoreGuard != file {
+			t.Errorf("file-store guard = %q, want %q", boot.TestFileStoreGuard, file)
+		}
+	},
 	migrateTestRetryBudgetSetting: func(t *testing.T) {
 		refusedWith(t, map[string]string{migrateTestRetryBudgetSetting: "6s"}, "DISPATCH_TEST_HOOKS=1 required")
 		refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", migrateTestRetryBudgetSetting: "0s"}, "expected a positive Go duration")

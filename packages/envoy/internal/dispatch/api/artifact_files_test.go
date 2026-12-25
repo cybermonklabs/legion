@@ -61,17 +61,16 @@ func requireClosedByClient(t *testing.T, logged *logBuffer, response *httptest.R
 	}
 }
 
-//nolint:paralleltest // It sets the process-wide test-fixture path.
 func TestBrowserFileReadsRequireTheFileStoreFixture(t *testing.T) {
+	t.Parallel()
 	marker := filepath.Join(t.TempDir(), "worker")
-	t.Setenv(browserFileStoreGuard, marker)
 	memory := filestest.NewMemory()
 	body := []byte("saved bytes")
 	sha := files.SHA256(body)
 	if err := memory.Put(t.Context(), sha, "application/octet-stream", body); err != nil {
 		t.Fatal(err)
 	}
-	s := server{deps: Deps{Files: memory, TestHooksEnabled: true}}
+	s := server{deps: Deps{Files: memory, TestHooksEnabled: true, TestFileStoreGuard: marker}}
 	read := func(content []byte, hash *string) *httptest.ResponseRecorder {
 		response := httptest.NewRecorder()
 		request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/artifacts/example/versions/1", nil)

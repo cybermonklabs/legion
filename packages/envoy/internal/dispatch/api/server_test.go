@@ -182,6 +182,7 @@ type testServerOptions struct {
 	newIssueSession          string
 	specRoots                string
 	testHooks                bool
+	testFileStoreGuard       string
 	documentTestHooks        bool
 	searchItemsWorkerRuns    bool
 	servedOrigins            []string
@@ -474,6 +475,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		GitHubTokenKeys:          testSigningKey,
 		GitHubOAuth:              options.githubOAuth,
 		TestHooksEnabled:         options.testHooks,
+		TestFileStoreGuard:       options.testFileStoreGuard,
 		CredentialCheck:          options.credentialCheck,
 		EnvoyURL:                 options.envoyURL,
 		EnvoyTimeout:             options.envoyTimeout,

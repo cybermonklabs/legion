@@ -287,8 +287,9 @@ type Deps struct {
 	// LargeFileStorage is the place the deployment keeps files larger than an upload may be
 	// (cmd/dispatch: DISPATCH_LARGE_FILE_STORAGE); the refusal of such an upload names it
 	// (uploadTooLarge). Empty is a deployment that names none.
-	LargeFileStorage string
-	TestHooksEnabled bool
+	LargeFileStorage   string
+	TestHooksEnabled   bool
+	TestFileStoreGuard string
 	// SafeDeleteHooks are the test switches shared with the document service.
 	SafeDeleteHooks *safedeletehooks.Switches
 	// BeforeDeliveryCommit is what a test process runs inside the transaction of every write
@@ -694,8 +695,9 @@ type DepsInput struct {
 
 	PodView PodReader
 	// LargeFileStorage is DISPATCH_LARGE_FILE_STORAGE. See Deps.LargeFileStorage.
-	LargeFileStorage string
-	TestHooksEnabled bool
+	LargeFileStorage   string
+	TestHooksEnabled   bool
+	TestFileStoreGuard string
 	// SafeDeleteHooks are the safe delete's test switches; see Deps.SafeDeleteHooks.
 	SafeDeleteHooks *safedeletehooks.Switches
 	// BeforeDeliveryCommit is for test processes only (cmd/dispatch:
@@ -905,6 +907,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		PodView:                      input.PodView,
 		LargeFileStorage:             input.LargeFileStorage,
 		TestHooksEnabled:             input.TestHooksEnabled,
+		TestFileStoreGuard:           input.TestFileStoreGuard,
 		SafeDeleteHooks:              input.SafeDeleteHooks,
 		BeforeDeliveryCommit:         input.BeforeDeliveryCommit,
 		Notices:                      input.Notices,

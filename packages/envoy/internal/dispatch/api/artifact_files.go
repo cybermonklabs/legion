@@ -22,13 +22,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-const browserFileStoreGuard = "DISPATCH_TEST_FILE_STORE_GUARD"
-
 func (s *server) fileStoreTestGuard() string {
 	if !s.deps.TestHooksEnabled {
 		return ""
 	}
-	return os.Getenv(browserFileStoreGuard)
+	return s.deps.TestFileStoreGuard
 }
 
 func (s *server) refuseMissingFileStoreFixture(w http.ResponseWriter, r *http.Request, guard string) bool {

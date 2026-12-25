@@ -21,10 +21,21 @@ import (
 )
 
 const cursorFillBatchSetting = "DISPATCH_TEST_CURSOR_FILL_BATCH_SIZE"
+const fileStoreGuardSetting = "DISPATCH_TEST_FILE_STORE_GUARD"
 
 func collectBootTestSettings(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
 	if boot.TestHooksEnabled {
 		boot.SafeDeleteHooks = &safedeletehooks.Switches{}
+	}
+	if file := env.get(fileStoreGuardSetting); file != "" {
+		switch {
+		case !boot.TestHooksEnabled:
+			problems.invalid(fileStoreGuardSetting, fmt.Errorf("DISPATCH_TEST_HOOKS=1 required with %s", fileStoreGuardSetting))
+		case !filepath.IsAbs(file):
+			problems.invalid(fileStoreGuardSetting, fmt.Errorf("%s must name an absolute path", fileStoreGuardSetting))
+		default:
+			boot.TestFileStoreGuard = file
+		}
 	}
 	for _, setting := range []struct {
 		name   string
