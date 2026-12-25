@@ -1371,13 +1371,7 @@ func Connect(t testing.TB, uri string, opts ...natsgo.Option) *natsgo.Conn {
 
 func connectAs(t testing.TB, uri, seed string, opts ...natsgo.Option) *natsgo.Conn {
 	t.Helper()
-	end := boundOf(t)
-	options := slices.Concat([]natsgo.Option{natsgo.NoReconnect(), endDial(end)}, seedOptions(t, seed), opts)
-	dial := until(t, end, fmt.Sprintf("a connection to the NATS server at %s", uri), func() (dialAttempt, bool) {
-		conn, err := natsgo.Connect(uri, options...)
-		return dialAttempt{conn: conn, err: err}, err == nil
-	})
-	conn := dial.conn
+	conn := dialAs(t, uri, seed, opts...)
 	returned := false
 	defer func() {
 		if !returned {
@@ -1387,6 +1381,16 @@ func connectAs(t testing.TB, uri, seed string, opts ...natsgo.Option) *natsgo.Co
 	AwaitJetStream(t, conn)
 	returned = true
 	return conn
+}
+
+func dialAs(t testing.TB, uri, seed string, opts ...natsgo.Option) *natsgo.Conn {
+	t.Helper()
+	end := boundOf(t)
+	options := slices.Concat([]natsgo.Option{natsgo.NoReconnect(), endDial(end)}, seedOptions(t, seed), opts)
+	return until(t, end, fmt.Sprintf("a connection to the NATS server at %s", uri), func() (dialAttempt, bool) {
+		conn, err := natsgo.Connect(uri, options...)
+		return dialAttempt{conn: conn, err: err}, err == nil
+	}).conn
 }
 
 func AwaitJetStream(t testing.TB, conn *natsgo.Conn) {

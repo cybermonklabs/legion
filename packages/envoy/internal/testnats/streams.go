@@ -184,9 +184,10 @@ func HoldStreamWithoutLeader(t testing.TB, cluster *Cluster, stream string) *Lea
 		stopped, kept := members[:2], members[2]
 		cluster.awaitLeaderNamed(t, kept, members[0], read.Cluster.RaftGroup)
 		cluster.moveMetaLead(t, stopped, kept)
-		// The peer stops first. While the leader's Shutdown runs, the peer and the copy left running
-		// would still hold a quorum and could elect the copy, which would then lead with no quorum
-		// until nats-server's lostQuorumInterval; with the peer gone, the copy alone wins no election.
+		// The peer stops first. A stopping leader hands its lead to a member it still counts
+		// healthy (nats-server v2.15.4 server/server.go:3406, server/raft.go:2533-2573), so with the
+		// peer gone, the copy is the only running member it can hand the lead to, and the stopping
+		// leader's own grant the only vote the copy can win with (raft.go:6327-6390).
 		for _, member := range []int{stopped[1], stopped[0]} {
 			cluster.Servers[member].Stop(t)
 		}
@@ -298,10 +299,13 @@ func (c *Cluster) moveMetaLead(t testing.TB, stopped []int, kept int) {
 // inbox: a copy whose stream has no leader stays silent until it finds the group leaderless, then
 // answers at once (nats-server v2.15.4 server/jetstream_api.go:2105-2138), so a read is never cut
 // off before its answer comes. An error answer is read past. On return the inbox is unsubscribed
-// and the connection closed, which drops the answers to the other reads.
+// and the connection closed, which drops the answers to the other reads. It dials without
+// AwaitJetStream, whose account-info read waits a fixed time for the meta leader's answer and spends
+// it whole when a meta handover drops the read; the stream info it waits for shows JetStream
+// answering.
 func firstStreamInfo(t testing.TB, url, stream, what string) *natsgo.StreamInfo {
 	t.Helper()
-	conn := Connect(t, url)
+	conn := dialAs(t, url, "")
 	defer conn.Close()
 	answers := make(chan *natsgo.Msg, 64)
 	inbox := conn.NewInbox()
