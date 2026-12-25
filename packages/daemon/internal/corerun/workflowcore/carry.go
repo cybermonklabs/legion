@@ -620,7 +620,11 @@ func (e Events) Refused(ctx context.Context, tx pgx.Tx, issue, task string, plac
 }
 
 func (e Events) OwedStart(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, place record.TaskPlace) (record.ObligationRef, error) {
-	return e.core.pendingStartAt(ctx, tx, issue, task, place, false)
+	ref, err := e.core.pendingStartAt(ctx, tx, issue, task, place, false)
+	if err != nil || ref.Episode != 0 {
+		return ref, err
+	}
+	return e.core.agentWaitAt(ctx, tx, issue, task, place)
 }
 
 func (c Core) pendingStartAt(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, place record.TaskPlace, refusedOnly bool) (record.ObligationRef, error) {

@@ -48,7 +48,7 @@ func (e *Engine) refuseLostStart(ctx context.Context, tx pgx.Tx, s TaskScope, wh
 	refusal := why + "; no agent starts for it until " + until + ", or the owner gives the step another role"
 	e.logOnCommit(ctx, "workflow: a step's start is refused", "issue", issue.Key,
 		"task", s.walk.Task, "role", role, "reason", refusal)
-	if owed.Kind != obligationStepKind || owed.Episode == 0 {
+	if (owed.Kind != obligationStepKind && owed.Kind != obligationStartKind) || owed.Episode == 0 {
 		return nil
 	}
 	written, err := e.store.RecordRefusedStart(ctx, tx, issue.Project, issue.Key, obligationGeneration, owed.Episode, refusal)

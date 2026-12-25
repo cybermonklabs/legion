@@ -169,6 +169,29 @@ func (c Core) openedAs(ctx context.Context, tx pgx.Tx, issue record.Issue, gener
 	return nil
 }
 
+func (c Core) agentWaitAt(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, place record.TaskPlace) (record.ObligationRef, error) {
+	waiters, err := c.store.AgentWaiters(ctx, tx, issue.Key, issue.Generation)
+	if err != nil {
+		return record.ObligationRef{}, err
+	}
+	i := slices.IndexFunc(waiters, func(w record.RunningStep) bool {
+		return w.Task == task && w.Place == place && w.AgentWaitEffect > 0
+	})
+	if i < 0 {
+		return record.ObligationRef{}, nil
+	}
+	open, err := startObligations(ctx, tx, issue)
+	if err != nil {
+		return record.ObligationRef{}, err
+	}
+	for _, o := range open {
+		if o.generation == issue.Generation && o.episode == waiters[i].AgentWaitEffect {
+			return record.ObligationRef{Kind: "start", Subject: o.subject, Episode: o.episode}, nil
+		}
+	}
+	return record.ObligationRef{}, nil
+}
+
 type startObligation struct {
 	generation uint64
 	subject    string
