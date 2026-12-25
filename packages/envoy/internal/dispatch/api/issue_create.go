@@ -235,23 +235,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	if input.External != "" {
 		existingKey, err := s.resolveIssueRef(r.Context(), input.External)
 		if err == nil {
-			var existingProject string
-			if err := s.deps.Store.Pool.QueryRow(r.Context(), `
-				select project_key from issues where key = $1
-			`, existingKey).Scan(&existingProject); err != nil {
-				s.writeHandlerError(w, r, err)
-				return
-			}
-			if existingProject != input.Project {
-				linked := fmt.Sprintf("%s of project %s", existingKey, existingProject)
-				if viewer, held := viewerFrom(r.Context()); held && !viewerSeesEveryRow(viewer) && !slices.Contains(viewer.Sees, existingProject) {
-					linked = "an issue of another project"
-				}
-				writeError(w, r, apicode.ExternalProjectMismatch, fmt.Sprintf(
-					"%s is already linked to %s, so it cannot be imported into project %s", input.External, linked, input.Project))
-				return
-			}
-			s.respondWithExistingExternalIssue(w, r, existingKey, input.Project, actor)
+			s.answerExistingExternalIssue(w, r, existingKey, input.External, input.Project, actor)
 			return
 		}
 		if !errors.Is(err, pgx.ErrNoRows) {
@@ -670,7 +654,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 				s.writeHandlerError(w, r, err)
 				return
 			}
-			s.respondWithExistingExternalIssue(w, r, existingKey, input.Project, actor)
+			s.answerExistingExternalIssue(w, r, existingKey, input.External, input.Project, actor)
 			return
 		}
 	}
@@ -928,6 +912,32 @@ func (outcome nearCopyOutcome) unrecorded() nearCopyOutcome {
 	check := *outcome.Check
 	check.outcome, check.reason = nearCopyNotMade, nearCopyNotMadeUnrecorded
 	return nearCopyOutcome{NearCopyCheck: nearCopyCheckUnrecorded(outcome.Refuse[0]), Check: &check}
+}
+
+// answerExistingExternalIssue answers a create whose external ref Dispatch already linked to
+// existingKey: with that issue where it is of the create's project, and else 400
+// EXTERNAL_PROJECT_MISMATCH, which hides the issue's key from a caller whose request carries a
+// viewer that does not see its project. A ref imported after the create's first read of it is
+// answered here too, so the caller's admission to its own project never answers an issue of
+// another.
+func (s *server) answerExistingExternalIssue(w http.ResponseWriter, r *http.Request, existingKey, external, project string, actor model.Actor) {
+	var existingProject string
+	if err := s.deps.Store.Pool.QueryRow(r.Context(), `
+		select project_key from issues where key = $1
+	`, existingKey).Scan(&existingProject); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if existingProject != project {
+		linked := fmt.Sprintf("%s of project %s", existingKey, existingProject)
+		if viewer, held := viewerFrom(r.Context()); held && !viewerSeesEveryRow(viewer) && !slices.Contains(viewer.Sees, existingProject) {
+			linked = "an issue of another project"
+		}
+		writeError(w, r, apicode.ExternalProjectMismatch, fmt.Sprintf(
+			"%s is already linked to %s, so it cannot be imported into project %s", external, linked, project))
+		return
+	}
+	s.respondWithExistingExternalIssue(w, r, existingKey, project, actor)
 }
 
 // respondWithExistingExternalIssue answers a create naming a GitHub issue Dispatch already holds

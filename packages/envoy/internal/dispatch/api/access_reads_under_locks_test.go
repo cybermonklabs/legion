@@ -143,6 +143,32 @@ func TestACreateIsRefusedWhenItsProjectTurnsPrivateBetweenItsTwoReads(t *testing
 	}
 }
 
+// A create's external ref: the create reads on the pool that no issue holds the ref, and a create
+// of another project that imports the ref while the first waits for its project's owner lock wins
+// the link (issue_external_links' unique url). The first is refused as a ref already linked to
+// another project, as it would be had the import come first, and never answers the other
+// project's issue (answerExistingExternalIssue).
+func TestACreateWhoseExternalRefIsImportedIntoAnotherProjectWhileItWaitsIsRefused(t *testing.T) {
+	t.Parallel()
+	rig := newScopedRig(t)
+	const external = "owner/repo#4711"
+	hold := lockstep.HoldOwner(t, rig.database, &lockstep.Hold{Name: "BETA's owner lock"}, store.ProjectOwner("BETA"))
+	answered, backend := rig.asBeta(t, http.MethodPost, "/api/v1/issues", map[string]any{
+		"project": "BETA", "external": external, "title": "Imported into BETA", "spec": "# Spec", "force": true,
+	})
+	requireQueuedBehind(t, hold, backend, answered, "the import into BETA")
+	imported := createdIssue(t, "import into ALPHA", rig.asPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
+		"project": "ALPHA", "external": external, "title": "Imported into ALPHA", "spec": "# Spec", "force": true,
+	}))
+	hold.Release()
+	refused := awaitAnswer(t, answered, "the import into BETA")
+	requireRefusedAs(t, "an import whose ref another project imported while it waited", refused, http.StatusBadRequest, "EXTERNAL_PROJECT_MISMATCH")
+	var count int
+	if err := rig.database.Pool.QueryRow(context.Background(), `select count(*) from issues where project_key = 'BETA'`).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("BETA holds %d issues (%v), want none; %s holds the ref", count, err, imported.Key)
+	}
+}
+
 func runDependencyVisibilityRace(t *testing.T, write string) {
 	t.Helper()
 	for _, field := range []string{"parent", "blocked_by"} {
