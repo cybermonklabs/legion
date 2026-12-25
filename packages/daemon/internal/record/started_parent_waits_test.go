@@ -146,7 +146,7 @@ func TestAChildAStopHoldsDoesNotHoldItsAdmittedParentChildrenFirst(t *testing.T)
 					Parent: Carry(root), Blockers: Carry[[]string](nil)}))
 				must(t, records.PutDispatchIssue(ctx, tx, DispatchReading{Key: running, Project: "LEGION", Seq: 1, Status: Carry("done"),
 					Parent: Carry(root), Blockers: Carry[[]string](nil)}))
-				read, err := records.Issues(ctx, tx)
+				read, err := records.LiveIssues(ctx, tx, "LEGION")
 				must(t, err)
 				facts, err := ReadLineFacts(ctx, tx, records, "LEGION", read, nil)
 				must(t, err)

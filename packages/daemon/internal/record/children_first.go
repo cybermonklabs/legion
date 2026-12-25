@@ -66,11 +66,11 @@ func readChildWaits(ctx context.Context, tx pgx.Tx, store Store, project string,
 	if err != nil {
 		return nil, nil, err
 	}
-	waits, err := judgeChildren(ctx, tx, store, project, pass, children)
+	waits, records, err := judgeChildren(ctx, tx, store, project, pass, children)
 	if err != nil {
 		return nil, nil, err
 	}
-	return withoutStoppedChildren(waitsOf(waits, candidates), pass.own()), waitsOf(waits, parents), nil
+	return withoutStoppedChildren(waitsOf(waits, candidates), records), waitsOf(waits, parents), nil
 }
 
 func waitsOf(waits map[string]ChildWait, parents []string) map[string]ChildWait {
@@ -83,9 +83,9 @@ func waitsOf(waits map[string]ChildWait, parents []string) map[string]ChildWait 
 	return picked
 }
 
-func withoutStoppedChildren(waits map[string]ChildWait, own map[string]Issue) map[string]ChildWait {
+func withoutStoppedChildren(waits map[string]ChildWait, records map[string]Issue) map[string]ChildWait {
 	for parent, wait := range waits {
-		wait.Open = slices.DeleteFunc(slices.Clone(wait.Open), func(child OpenChild) bool { return own[child.Key].StoppedBy != "" })
+		wait.Open = slices.DeleteFunc(slices.Clone(wait.Open), func(child OpenChild) bool { return records[child.Key].StoppedBy != "" })
 		if len(wait.Open) == 0 {
 			delete(waits, parent)
 			continue
@@ -99,7 +99,8 @@ func OpenChildWaits(ctx context.Context, tx pgx.Tx, store Store, project string,
 	above map[string]Issue,
 ) (map[string]ChildWait, error) {
 	pass := &passChain{issues: issues, above: above}
-	return judgeChildren(ctx, tx, store, project, pass, children)
+	waits, _, err := judgeChildren(ctx, tx, store, project, pass, children)
+	return waits, err
 }
 
 func ChildOpen(child DispatchIssueRow, recorded *Issue) bool {
@@ -201,7 +202,7 @@ func ChildWaitsOf(facts LineFacts) map[string]ChildWait {
 
 func judgeChildren(ctx context.Context, tx pgx.Tx, store Store, project string, pass *passChain,
 	children map[string][]DispatchIssueRow,
-) (map[string]ChildWait, error) {
+) (map[string]ChildWait, map[string]Issue, error) {
 	keys := make([]string, 0, len(children))
 	var linked []string
 	readMerges := store.BlockerMergesEnabled()
@@ -214,26 +215,27 @@ func judgeChildren(ctx context.Context, tx pgx.Tx, store Store, project string, 
 		}
 	}
 	if len(keys) == 0 {
-		return map[string]ChildWait{}, nil
+		return map[string]ChildWait{}, nil, nil
 	}
 	slices.Sort(keys)
 	rows, err := store.IssuesOf(ctx, tx, project, slices.Compact(keys))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var blockers map[string]DispatchIssueRow
 	if len(linked) != 0 {
 		slices.Sort(linked)
 		mirrored, err := store.DispatchIssuesOf(ctx, tx, slices.Compact(linked))
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		blockers = make(map[string]DispatchIssueRow, len(mirrored))
 		for _, row := range mirrored {
 			blockers[row.Key] = row
 		}
 	}
-	return childWaits(pass, children, byKey(rows), blockers), nil
+	records := byKey(rows)
+	return childWaits(pass, children, records, blockers), records, nil
 }
 
 func ChildWaitRows(waits map[string]ChildWait) []BlockedIssue {
