@@ -71,6 +71,7 @@ func TestEachReferencesAnswerToTheSecondReaderIsItsAnswerWithoutTheRowsItMayNotR
 		without, withoutClient := referencesAccessServer(t)
 		fullWorld := apitest.SeedReferencesAccess(t, fullClient, full)
 		compared.compare(t, fullWorld, apitest.SeedReferencesAccessWithout(t, withoutClient, without, fullWorld), fullClient, withoutClient)
+		referencesAccessTimestampSwap(t, fullWorld, fullClient)
 	})
 	t.Run("with no private project", func(t *testing.T) {
 		full, fullClient := referencesAccessServer(t)
@@ -79,6 +80,71 @@ func TestEachReferencesAnswerToTheSecondReaderIsItsAnswerWithoutTheRowsItMayNotR
 		compared.compare(t, fullWorld, apitest.SeedReferencesAuthorHalfWithout(t, withoutClient, without, fullWorld), fullClient, withoutClient)
 	})
 	compared.check(t)
+}
+
+func referencesAccessTimestampSwap(t *testing.T, world *apitest.ReferencesAccessWorld, client apitest.Client) {
+	t.Helper()
+	var path string
+	for _, read := range world.Reads() {
+		if read.Name == "GET /api/v1/references to=X as alice" {
+			path = read.Path
+			break
+		}
+	}
+	if path == "" {
+		t.Fatal("the seed has no first-reader read of X")
+	}
+	status, raw := client.Do(t, http.MethodGet, path, nil, apitest.ReferencesAccessFirstReader, nil)
+	if status != http.StatusOK {
+		t.Fatalf("read X for the timestamp substitution: %d %s", status, raw)
+	}
+	var answer struct {
+		Node struct {
+			MadeAt string `json:"made_at"`
+		} `json:"node"`
+		Edges []struct {
+			Kind      string `json:"kind"`
+			CreatedAt string `json:"created_at"`
+			Node      struct {
+				Ref string `json:"ref"`
+			} `json:"node"`
+		} `json:"edges"`
+	}
+	if err := json.Unmarshal(raw, &answer); err != nil {
+		t.Fatal(err)
+	}
+	for index, edge := range answer.Edges {
+		if edge.Kind != "attached_to" || !strings.HasSuffix(edge.Node.Ref, "/spec") {
+			continue
+		}
+		if answer.Node.MadeAt == "" || answer.Node.MadeAt == edge.CreatedAt {
+			t.Fatalf("X and its spec need distinct stored times for the substitution: issue %q, spec %q", answer.Node.MadeAt, edge.CreatedAt)
+		}
+		var body map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &body); err != nil {
+			t.Fatal(err)
+		}
+		var edges []map[string]json.RawMessage
+		if err := json.Unmarshal(body["edges"], &edges); err != nil {
+			t.Fatal(err)
+		}
+		edges[index]["created_at"], _ = json.Marshal(answer.Node.MadeAt)
+		body["edges"], _ = json.Marshal(edges)
+		swapped, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		before, after := world.Normalize(status, raw), world.Normalize(status, swapped)
+		if bytes.Contains(before, []byte("{UNLABELLED")) {
+			t.Fatalf("the original X read has an uninventoried scalar: %s", before)
+		}
+		if bytes.Equal(before, after) {
+			t.Fatal("replacing the spec edge's timestamp with X's distinct issue timestamp erased the difference")
+		}
+		t.Logf("the real-seed X/spec substitution changes normalized bytes: issue %s, spec %s", answer.Node.MadeAt, edge.CreatedAt)
+		return
+	}
+	t.Fatal("the X read has no spec attachment for the timestamp substitution")
 }
 
 func referencesAccessServer(t *testing.T) (apitest.ReferencesAccessDatabase, referencesAccessClient) {
@@ -95,6 +161,7 @@ type referencesAccessComparison struct {
 
 func (c *referencesAccessComparison) compare(t *testing.T, full, without *apitest.ReferencesAccessWorld, fullClient, withoutClient apitest.Client) {
 	t.Helper()
+	apitest.PrepareReferencesAccessScalars(t, full, without)
 	paired := map[string]apitest.ReferencesAccessRead{}
 	for _, read := range without.Reads() {
 		paired[read.Name] = read

@@ -71,25 +71,28 @@ type ReferencesAccessRead struct {
 
 // ReferencesAccessWorld is what one seed of c-access wrote into one database: the address each
 // labelled node has there, the label of each value its server assigned, and where each labelled
-// write began in the database's clock and its event log.
+// write began in the database's clock, event log and tuple log.
 type ReferencesAccessWorld struct {
-	seed      string
-	full      *ReferencesAccessWorld
-	addresses map[string]string
-	keys      map[string]string
-	documents map[string]string
-	blocks    map[string][]string
-	values    map[string]string
-	marks     []referencesAccessMark
-	end       referencesAccessMark
-	finding   referencesAccessFinding
-	windows   int
+	seed            string
+	full            *ReferencesAccessWorld
+	addresses       map[string]string
+	keys            map[string]string
+	documents       map[string]string
+	blocks          map[string][]string
+	values          map[string]string
+	marks           []referencesAccessMark
+	finding         referencesAccessFinding
+	windows         int
+	scalars         map[string]referencesAccessScalar
+	scalarTimes     map[time.Time]string
+	scalarSequences map[int64]string
 }
 
 type referencesAccessMark struct {
 	label string
 	at    time.Time
 	event int64
+	tuple int64
 }
 
 type referencesAccessFinding struct {
@@ -387,15 +390,11 @@ func footnoted(issue, name string) string {
 	return "# " + name + "\n\nIt cites " + issue + ".[^note]\n\n[^note]: The note of " + name + ".\n"
 }
 
-// finish marks the end of the seed, labels its blocks and gathers the database's statistics, so
-// that its reads plan over the seed's rows, as a production database's reads plan over its own,
-// rather than over the empty tables of the template the database was cloned from, which also
-// keeps the reads of c-access's Part 1 inside its case's time cap.
 func (s *referencesAccessSeeder) finish() *ReferencesAccessWorld {
 	s.t.Helper()
 	world := s.world
-	world.end = s.markAt("the end of the seed")
 	s.labelBlocks()
+	world.scalars = scalarsFromInventory(s.inventoryScalars())
 	s.exec("gather the seed's statistics", `analyze`)
 	if world.full == world && world.seed == referencesAccessSeed {
 		status, body := s.client.Do(s.t, http.MethodGet, "/api/v2/references?limit=1&to="+url.QueryEscape(world.addresses["X"]), nil, ReferencesAccessFirstReader, nil)
@@ -422,7 +421,7 @@ func (s *referencesAccessSeeder) write(label string, hidden bool, write func()) 
 func (s *referencesAccessSeeder) markAt(label string) referencesAccessMark {
 	s.t.Helper()
 	mark := referencesAccessMark{label: label}
-	if err := s.database.QueryRow(s.t.Context(), `select clock_timestamp(), coalesce((select max(id) from events), 0)`).Scan(&mark.at, &mark.event); err != nil {
+	if err := s.database.QueryRow(s.t.Context(), `select clock_timestamp(), coalesce((select max(id) from events), 0), coalesce((select max(seq) from graph_tuples), 0)`).Scan(&mark.at, &mark.event, &mark.tuple); err != nil {
 		s.t.Fatalf("read where %s begins: %v", label, err)
 	}
 	return mark
@@ -1061,13 +1060,11 @@ var (
 
 // Normalize answers status and body as a comparison of c-access reads them: each id and issue key
 // a server assigned replaced by the label of the seed row that holds it, from the full seed's
-// labels and this world's own, each time by the labelled write of this database it falls in, and
-// each source_seq by the labelled write that appended its event; a value no label names is
-// marked UNLABELLED. A time before the seed's first write is a value the schema's migrations wrote,
-// such as the lens catalogue's, which every database holds alike, and stays as written. Each list
-// the backlinks read orders by an id a server assigned (links, linked_from and members, and the
-// items of a page of its rows) is sorted again by node kind and label; every other order stays as
-// answered.
+// labels and this world's own. Times and source_seq values use only the exact stored local
+// inventory frozen by PrepareReferencesAccessScalars; a value no label names is marked
+// UNLABELLED. Each list the backlinks read orders by an id a server assigned (links, linked_from
+// and members, and the items of a page of its rows) is sorted again by node kind and label; every
+// other order stays as answered.
 func (w *ReferencesAccessWorld) Normalize(status int, body []byte) []byte {
 	labels := maps.Clone(w.full.values)
 	maps.Copy(labels, w.values)
@@ -1160,36 +1157,20 @@ func (w *ReferencesAccessWorld) normalizeText(value string, labels map[string]st
 
 func (w *ReferencesAccessWorld) timeLabel(written string) string {
 	at, err := time.Parse(time.RFC3339Nano, written)
-	if err != nil {
-		return "{UNLABELLED time " + written + "}"
-	}
-	switch {
-	case len(w.marks) == 0 || !at.Before(w.end.at):
-		return "{UNLABELLED time " + written + "}"
-	case at.Before(w.marks[0].at):
-		return "{time before the seed " + written + "}"
-	}
-	label := w.marks[0].label
-	for _, mark := range w.marks {
-		if at.Before(mark.at) {
-			break
+	if err == nil {
+		if label, ok := w.scalarTimes[at.UTC()]; ok {
+			return label
 		}
-		label = mark.label
 	}
-	return "{time of " + label + "}"
+	return "{UNLABELLED time " + written + "}"
 }
 
 func (w *ReferencesAccessWorld) eventLabel(number json.Number) any {
-	event, err := number.Int64()
-	if err != nil || len(w.marks) == 0 || event <= w.marks[0].event || event > w.end.event {
-		return "{UNLABELLED source_seq " + number.String() + "}"
-	}
-	label := w.marks[0].label
-	for _, mark := range w.marks {
-		if event <= mark.event {
-			break
+	value, err := number.Int64()
+	if err == nil {
+		if label, ok := w.scalarSequences[value]; ok {
+			return label
 		}
-		label = mark.label
 	}
-	return "{event of " + label + "}"
+	return "{UNLABELLED source_seq " + number.String() + "}"
 }

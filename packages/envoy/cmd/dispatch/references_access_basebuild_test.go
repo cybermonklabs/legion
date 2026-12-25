@@ -51,6 +51,7 @@ func TestTheReferencesReadsAnswerAsTheMergeBaseWithoutTheRowsTheReaderMayNotRead
 	headWorld := apitest.SeedReferencesAccess(t, head, head.pool)
 	baseWorld := apitest.SeedReferencesAccess(t, base, base.pool)
 	withoutWorld := apitest.SeedReferencesAccessWithout(t, without, without.pool, headWorld)
+	apitest.PrepareReferencesAccessScalars(t, headWorld, baseWorld, withoutWorld)
 
 	first := readReferencesAccessPair(t, apitest.ReferencesAccessFirstReader, headWorld, head, baseWorld, base)
 	second := readReferencesAccessPair(t, apitest.ReferencesAccessSecondReader, headWorld, head, withoutWorld, without)

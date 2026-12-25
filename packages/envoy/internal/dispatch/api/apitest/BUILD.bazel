@@ -1,9 +1,11 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "apitest",
     srcs = [
         "multipart.go",
+        "references_access_inventory.go",
+        "references_access_scalars.go",
         "references_access_world.go",
         "role_file.go",
     ],
@@ -20,4 +22,15 @@ go_library(
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
     ],
+)
+
+go_test(
+    name = "apitest_test",
+    size = "small",  # keep
+    timeout = "short",  # keep
+    srcs = [
+        "references_access_interval_control_test.go",
+        "references_access_scalars_test.go",
+    ],
+    embed = [":apitest"],
 )
