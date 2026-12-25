@@ -4,9 +4,13 @@ body: |-
   INFRA-7964's `c-verdict-time` states. A decision that found `merge-window:held` in need of repair,
   such as after another writer's label-only change, now needs its own label write by App 5341240,
   even when its verdict did not change; before, only a changed verdict was checked, so an unrepaired
-  label passed. One label write answers at most one decision; before, a single later write answered
-  every decision before it. An `unread` decision before its `peer_read_until`, in a gap in another
-  pull request's facts, keeps the label and needs no write; before, the check demanded its removal.
+  label passed. One label write answers at most one decision, the latest one before it that has
+  none; before, a single later write answered every decision before it. A write follows a decision
+  only when GitHub's time of the write is not before the decision's: a write listed before another
+  writer's change in the same second no longer repairs that change. An `unread` decision before its
+  `peer_read_until`, in a gap in another pull request's facts, needs no write and keeps the label:
+  before, the check demanded its removal; now a write of App 5341240 inside the gap that no other
+  decision needs fails.
 time: 2026-12-25T13:21:54Z
 custom:
     Issue: INFRA-7964

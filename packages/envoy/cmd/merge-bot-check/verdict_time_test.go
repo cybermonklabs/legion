@@ -46,8 +46,10 @@ func TestVerdictTimeFromFile(t *testing.T) {
 		{"label-not-repaired", 1, "#12 stayed held at 2026-12-07T17:10:02Z while merge-window:held did not match it"},
 		{"label-repaired", 0, ""},
 		{"peer-gap-label-kept", 0, ""},
+		{"peer-gap-label-rewritten", 1, "#12 read unread at 2026-12-07T14:00:01Z in a gap in another pull request's facts"},
 		{"peer-gap-ended-label-kept", 1, "#12 changed to unread at 2026-12-07T14:00:01Z"},
-		{"label-write-two-decisions", 1, "#12 changed to free at 2026-12-07T17:20:03Z"},
+		{"label-write-two-decisions", 1, "#12 changed to free at 2026-12-07T14:00:01Z"},
+		{"label-write-before-tamper", 1, "#12 stayed held at 2026-12-07T00:00:00.7Z while merge-window:held did not match it"},
 		{"queue-move-no-row", 0, "events on 2026-12-07: 11 from GitHub, 7 from Dispatch"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -752,7 +754,7 @@ func TestVerdictTimeBounds(t *testing.T) {
 		{"a pull request is open a nanosecond before it closes", pull.open(closed.Add(-time.Nanosecond)), true},
 		{"a 95th percentile of 30s is within the bound", overLimit(30 * time.Second), false},
 		{"a 95th percentile a nanosecond over 30s is over it", overLimit(30*time.Second + time.Nanosecond), true},
-		{"a label write in the decision's second follows it", labelWriteFollows(pull, "labeled", decided), true},
+		{"a label write in the decision's second is the label it found, not a write after it", pull.labeledAt(decided) && !labelWriteFollows(pull, "labeled", decided), true},
 		{"a label write in the second before does not", labelWriteFollows(pull, "labeled", decided.Add(time.Second)), false},
 		{"another App's label write does not", labelWriteFollows(pull, "unlabeled", day.Add(12*time.Hour)), false},
 		{"a rank row at its event's time is Dispatch's", timedByDispatch(rank, rank.at), true},
@@ -903,6 +905,7 @@ func TestVerdictTimeReadsUnknownWhereTheRecordCannotSay(t *testing.T) {
 }
 
 func labelWriteFollows(p dayPull, write string, decided time.Time) bool {
-	_, ok := p.labelWriteAfter(write, decided, func(int) bool { return false })
-	return ok
+	return slices.ContainsFunc(p.labelWrites(), func(i int) bool {
+		return p.IssueEvents[i].Event == write && !p.IssueEvents[i].CreatedAt.Before(decided)
+	})
 }

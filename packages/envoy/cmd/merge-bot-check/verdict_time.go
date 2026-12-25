@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"strconv"
@@ -652,16 +653,29 @@ func (r *verdictTimeRecord) checkLabelWrites(day, end time.Time, pulls map[int]*
 		number int
 		at     time.Time
 	}
-	type timelineWrite struct{ number, index int }
-	var due []journalRow
+	type need struct {
+		row   journalRow
+		write string
+	}
+	var due, gaps []journalRow
+	decisions := map[int][]time.Time{}
 	for _, row := range r.Decisions {
-		if row.DecidedAt == nil || row.Verdict == "" || row.Number == 0 || !within(row.EventAt, day, end) || row.inPeerGap() {
+		if row.DecidedAt == nil || row.Number == 0 || !within(row.EventAt, day, end) {
 			continue
 		}
-		due = append(due, row)
+		decisions[row.Number] = append(decisions[row.Number], *row.DecidedAt)
+		switch {
+		case row.Verdict == "":
+		case row.inPeerGap():
+			gaps = append(gaps, row)
+		default:
+			due = append(due, row)
+		}
 	}
-	slices.SortStableFunc(due, func(a, b journalRow) int { return a.DecidedAt.Compare(*b.DecidedAt) })
-	seen, checked, answered := map[pass]bool{}, map[pass]bool{}, map[timelineWrite]bool{}
+	byDecision := func(a, b journalRow) int { return a.DecidedAt.Compare(*b.DecidedAt) }
+	slices.SortStableFunc(due, byDecision)
+	slices.SortStableFunc(gaps, byDecision)
+	seen, checked, needs := map[pass]bool{}, map[pass]bool{}, map[int][]need{}
 	for _, row := range due {
 		decided := pass{row.Number, *row.DecidedAt}
 		if seen[decided] {
@@ -684,16 +698,58 @@ func (r *verdictTimeRecord) checkLabelWrites(day, end time.Time, pulls map[int]*
 		if held {
 			write = "labeled"
 		}
-		index, ok := p.labelWriteAfter(write, decided.at, func(i int) bool { return answered[timelineWrite{row.Number, i}] })
-		switch {
-		case ok:
-			answered[timelineWrite{row.Number, index}] = true
-		case row.Changed:
-			out.fail("#%d changed to %s at %s, and no %s %s by App %d follows it in its timeline",
-				row.Number, row.Verdict, decided.at.Format(time.RFC3339Nano), heldLabel, write, labelWriterAppID)
-		default:
-			out.fail("#%d stayed %s at %s while %s did not match it, and no %s %s by App %d follows it in its timeline",
-				row.Number, row.Verdict, decided.at.Format(time.RFC3339Nano), heldLabel, heldLabel, write, labelWriterAppID)
+		needs[row.Number] = append(needs[row.Number], need{row, write})
+	}
+	answered := map[int]map[int]bool{}
+	for _, number := range slices.Sorted(maps.Keys(needs)) {
+		open, met := needs[number], make([]bool, len(needs[number]))
+		answered[number] = map[int]bool{}
+		p := pulls[number]
+		for _, i := range p.labelWrites() {
+			e := p.IssueEvents[i]
+			for k := len(open) - 1; k >= 0; k-- {
+				if !met[k] && open[k].write == e.Event && !e.CreatedAt.Before(*open[k].row.DecidedAt) {
+					met[k], answered[number][i] = true, true
+					break
+				}
+			}
+		}
+		for k, n := range open {
+			switch {
+			case met[k]:
+			case n.row.Changed:
+				out.fail("#%d changed to %s at %s, and no %s %s by App %d follows it in its timeline",
+					number, n.row.Verdict, n.row.DecidedAt.Format(time.RFC3339Nano), heldLabel, n.write, labelWriterAppID)
+			default:
+				out.fail("#%d stayed %s at %s while %s did not match it, and no %s %s by App %d follows it in its timeline",
+					number, n.row.Verdict, n.row.DecidedAt.Format(time.RFC3339Nano), heldLabel, heldLabel, n.write, labelWriterAppID)
+			}
+		}
+	}
+	for _, row := range gaps {
+		decided := pass{row.Number, *row.DecidedAt}
+		if seen[decided] {
+			continue
+		}
+		seen[decided] = true
+		p := pulls[row.Number]
+		if p == nil {
+			out.unread("#%d has a decision at %s but is not among the day's pull requests", row.Number, decided.at.Format(time.RFC3339Nano))
+			continue
+		}
+		next := end
+		for _, at := range decisions[row.Number] {
+			if at.After(decided.at) && at.Before(next) {
+				next = at
+			}
+		}
+		for _, i := range p.labelWrites() {
+			e := p.IssueEvents[i]
+			if !answered[row.Number][i] && !e.CreatedAt.Before(decided.at) && e.CreatedAt.Before(next) {
+				out.fail("#%d read unread at %s in a gap in another pull request's facts, before its peer_read_until %s, and App %d's %s %s at %s came before its next decision: the gap keeps the label",
+					row.Number, decided.at.Format(time.RFC3339Nano), row.PeerReadUntil.Format(time.RFC3339Nano), labelWriterAppID, heldLabel, e.Event, e.CreatedAt.Format(time.RFC3339))
+				break
+			}
 		}
 	}
 	out.summary = append(out.summary, fmt.Sprintf("the CI gate wrote %d labels that day; %d changed decisions were held to its label", len(r.LabelWrites), len(checked)))
@@ -710,14 +766,13 @@ func (p dayPull) labeledAt(at time.Time) bool {
 	return labeled
 }
 
-func (p dayPull) labelWriteAfter(write string, decided time.Time, answered func(int) bool) (int, bool) {
-	at := -1
+func (p dayPull) labelWrites() []int {
+	var writes []int
 	for i, e := range p.IssueEvents {
-		if e.Event == write && e.Label != nil && e.Label.Name == heldLabel && e.App != nil && e.App.ID == labelWriterAppID &&
-			!e.CreatedAt.Before(decided.Truncate(time.Second)) && !answered(i) &&
-			(at < 0 || e.CreatedAt.Before(p.IssueEvents[at].CreatedAt)) {
-			at = i
+		if (e.Event == "labeled" || e.Event == "unlabeled") && e.Label != nil && e.Label.Name == heldLabel && e.App != nil && e.App.ID == labelWriterAppID {
+			writes = append(writes, i)
 		}
 	}
-	return at, at >= 0
+	slices.SortStableFunc(writes, func(a, b int) int { return p.IssueEvents[a].CreatedAt.Compare(p.IssueEvents[b].CreatedAt) })
+	return writes
 }

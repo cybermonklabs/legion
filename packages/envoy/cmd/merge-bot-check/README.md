@@ -389,9 +389,13 @@ Both help forms accept `-h` and exit successfully without reading an API.
   a Dispatch token that sees every project: a narrower one reads a subset as the whole day.
   Each decision is held to the label its verdict needs. A decision that changed the label, or that
   found it in need of repair, such as after another writer's label-only change, needs its own write
-  of the label by App 5341240 after it, and one write answers at most one decision. An `unread`
-  decision before its `peer_read_until`, in a gap in another pull request's facts, keeps the label
-  and needs no write.
+  of the label by App 5341240 after it. The label a decision found is the last label event before
+  it, in GitHub's order of the timeline within a second, and a write follows the decision when
+  GitHub's time of the write is not before the decision's. One write answers at most one decision:
+  the latest one before it that has none, so a failure names the decision left without a write. An
+  `unread` decision before its `peer_read_until`, in a gap in another pull request's facts, needs no
+  write and keeps the label: a write by App 5341240 after it and before the pull request's next
+  decision, that no other decision needs, fails.
 
 ## Measure how the bot lands a stack
 
