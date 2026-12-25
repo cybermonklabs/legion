@@ -301,15 +301,18 @@ func payloadKind(payload string) string {
 // envelope names, whose parked read is recorded though its body does not parse (RecordParkedRead),
 // the head each object's stored row names, with the row's repository id, or, where the row names no
 // commit, the row's name with the commit the message brings, which the apply fills in, read after
-// the object locks so no writer can move it before the apply, and a receipt's head. For each head
-// it takes a lock whose key hashes its repository's name and commit, and one whose key hashes
-// GitHub's id of the repository and the commit, where the message or the stored row names that id
-// or, where neither does, the record holds one for the name (ci_evidence_repository_id), so a
-// repository's rename does not split them. Only then come each kind's Lock and each message's apply. Every
-// transaction that writes the record's objects or a head's CI rows or holds, a batch, a retry
-// (ApplyAlone), a replay (Replayer.Batch) and HoldHead (heads alone), takes its object locks before
-// its head locks and both before any row lock, so no transaction that holds a head lock waits for
-// an object lock, and no two wait for each other's advisory locks.
+// the object locks so no writer can move it before the apply, each name a message of the batch
+// gives an object paired with each commit a message brings for it, since an earlier message can
+// store the row under its name with no commit and a later one fill the commit, and a receipt's
+// head. For each head it takes a lock whose key hashes its repository's name and commit, and one
+// whose key hashes GitHub's id of the repository and the commit, where the message or the stored
+// row names that id or, where neither does, the record holds one for the name
+// (ci_evidence_repository_id), so a repository's rename does not split them. Only then come each
+// kind's Lock and each message's apply. Every transaction that writes the record's objects or a
+// head's CI rows or holds, a batch, a retry (ApplyAlone), a replay (Replayer.Batch) and HoldHead
+// (heads alone), takes its object locks before its head locks and both before any row lock, so no
+// transaction that holds a head lock waits for an object lock, and no two wait for each other's
+// advisory locks.
 func ApplyBatch(ctx context.Context, tx pgx.Tx, registry *Registry, batch []Raw) ([]Result, error) {
 	messages := make([]decoded, len(batch))
 	msgs := make([]Message, len(batch))
