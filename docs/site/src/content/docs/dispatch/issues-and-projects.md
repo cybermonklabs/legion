@@ -534,12 +534,18 @@ stop working at once.
   issue with no plan and no run reads **No step of this issue has run in Legion.**
 - **Conversation** is the issue's conversations, one card each: every ask with its replies and
   its answer, every comment thread with its replies, every message thread with its replies. The
-  conversation with the newest reply is at the top, so a thread rises when someone answers it,
-  and the whole list is there however old a conversation is. **All**, **Open** and **Closed**
-  filter it: an ask is Closed once it is answered, resolved or retracted, a comment thread once
+  conversation with the newest reply is at the top, so a thread rises when someone answers it.
+  Scroll to the oldest card shown to load older conversations. **All**, **Open** and **Closed**
+  filter the cards: an ask is Closed once it is answered, resolved or retracted, a comment thread once
   it is resolved or its suggestion is accepted or rejected, and a message thread is never
   closed. The filter opens on **All** every visit. A conversation holding something you have
   not read is marked **New**, and **Jump to latest** counts those and takes you to the top.
+- **Threads** lists the issue's discussions by their latest activity.
+  Filter the list with **Mine**, **Waiting on me**, **All**, or **Agents**.
+  The number next to Threads counts the discussions in **Waiting on me**.
+  Open a thread to read it, reply, or answer its question.
+  On a phone, use **Back to the list** to choose another thread.
+  Use **New thread** to send an agent a new message.
 - **Children** lists the issue's child issues, each with its status, how much of its own tree is
   done, and its latest activity.
 - **Artifacts** lists the issue's documents and files, with a count. Pick a file, or drop one on the
@@ -563,8 +569,8 @@ stop working at once.
   instead of listing nothing. An issue nobody has worked reads **No one has worked this issue
   yet.**
 
-Press `t` and then `s`, `k`, `p`, `e`, `c`, `h`, `a`, `v`, `d`, or `o` to switch to Spec,
-Verification, Plan, Steps, Conversation, Children, Artifacts, Activity, Decisions, or
+Press `t` and then `s`, `k`, `p`, `e`, `c`, `t`, `h`, `a`, `v`, `d`, or `o` to switch to Spec,
+Verification, Plan, Steps, Conversation, Threads, Children, Artifacts, Activity, Decisions, or
 Collaborators.
 
 An issue with no Verification document, or no plan document, shows on that tab the
