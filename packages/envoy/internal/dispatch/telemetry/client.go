@@ -62,7 +62,14 @@ func (c *Client) Exec(ctx context.Context, statement string) error {
 }
 
 func (c *Client) Query(ctx context.Context, statement string) (string, error) {
+	return c.QueryWith(ctx, statement, nil)
+}
+
+func (c *Client) QueryWith(ctx context.Context, statement string, parameters map[string]string) (string, error) {
 	params := url.Values{"wait_end_of_query": {"1"}, "output_format_json_quote_64bit_integers": {"0"}}
+	for name, value := range parameters {
+		params.Set("param_"+name, value)
+	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, c.url+"?"+params.Encode(), strings.NewReader(statement))
 	if err != nil {
 		return "", err

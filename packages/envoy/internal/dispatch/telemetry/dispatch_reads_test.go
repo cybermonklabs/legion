@@ -542,11 +542,13 @@ func TestTheReadersStatementsKeepTheViewersProjects(t *testing.T) {
 	var (
 		mu         sync.Mutex
 		statements []string
+		parameters []string
 	)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		mu.Lock()
 		statements = append(statements, string(body))
+		parameters = append(parameters, strings.TrimSpace(r.URL.Query().Get("param_project")+" "+r.URL.Query().Get("param_keys")))
 		mu.Unlock()
 		if strings.Contains(string(body), "FROM events.issue_stage_figures") {
 			_, _ = io.WriteString(w, `{"project":"DR","issue_key":"DR-1","issue_type":"bug","stage":"tester","visits":2,"open_visits":1,"minutes":30,`+
@@ -600,27 +602,31 @@ func TestTheReadersStatementsKeepTheViewersProjects(t *testing.T) {
 		t.Fatal(err)
 	}
 	const (
-		viewer = "project = 'DR' AND has(CAST(['DR', 'DH'] AS Array(String)), project)"
-		window = "since = '2026-12-14 00:00:00.000', until = '2026-12-21 00:00:00.000')"
+		visible = "has(CAST(['DR', 'DH'] AS Array(String)), project)"
+		viewer  = "project = 'DR' AND " + visible
+		window  = "since = '2026-12-14 00:00:00.000', until = '2026-12-21 00:00:00.000')"
 	)
-	reads := []string{
-		"FROM events.issue_stage_figures\nWHERE " + viewer + " AND issue_key IN ('DR-1', 'DR-2')\n",
-		"FROM events.issue_segment_figures\nWHERE " + viewer + " AND issue_key IN ('DR-1')\n",
-		"FROM events.stage_stats(issues = 'DR-%', " + window + "\nWHERE " + viewer + "\n",
-		"FROM events.issue_type_summaries(issues = 'DR-%', " + window + "\nWHERE " + viewer + "\n",
-		"FROM events.project_ci_runs(project = 'DR', " + window + "\nWHERE " + viewer + "\n",
-		"FROM events.project_ci_jobs(project = 'DR', " + window + "\nWHERE " + viewer + "\n",
-		"FROM events.project_lead_times(project = 'DR', " + window + "\nWHERE " + viewer + "\n",
+	reads := []struct{ statement, parameters string }{
+		{"FROM events.issue_stage_figures_of(project = {project:String}, keys = {keys:Array(String)})\nWHERE " + visible + "\n", "DR ['DR-1','DR-2']"},
+		{"FROM events.issue_segment_figures_of(project = {project:String}, keys = {keys:Array(String)})\nWHERE " + visible + "\n", "DR ['DR-1']"},
+		{"FROM events.stage_stats(issues = 'DR-%', " + window + "\nWHERE " + viewer + "\n", ""},
+		{"FROM events.issue_type_summaries(issues = 'DR-%', " + window + "\nWHERE " + viewer + "\n", ""},
+		{"FROM events.project_ci_runs(project = 'DR', " + window + "\nWHERE " + viewer + "\n", ""},
+		{"FROM events.project_ci_jobs(project = 'DR', " + window + "\nWHERE " + viewer + "\n", ""},
+		{"FROM events.project_lead_times(project = 'DR', " + window + "\nWHERE " + viewer + "\n", ""},
 	}
 	mu.Lock()
-	sent := slices.Clone(statements)
+	sent, bound := slices.Clone(statements), slices.Clone(parameters)
 	mu.Unlock()
 	if len(sent) != len(reads) {
 		t.Fatalf("the reader sent %d statements, want %d:\n%s", len(sent), len(reads), strings.Join(sent, "\n\n"))
 	}
 	for i, read := range reads {
-		if !strings.Contains(sent[i], read) || !strings.HasSuffix(sent[i], "\nFORMAT JSONEachRow") {
-			t.Errorf("the reader's statement %d is\n%s\nwant one holding\n%s\nand asking for JSONEachRow", i+1, sent[i], read)
+		if !strings.Contains(sent[i], read.statement) || !strings.HasSuffix(sent[i], "\nFORMAT JSONEachRow") {
+			t.Errorf("the reader's statement %d is\n%s\nwant one holding\n%s\nand asking for JSONEachRow", i+1, sent[i], read.statement)
+		}
+		if bound[i] != read.parameters {
+			t.Errorf("the reader's statement %d binds project and keys %q, want %q", i+1, bound[i], read.parameters)
 		}
 	}
 
