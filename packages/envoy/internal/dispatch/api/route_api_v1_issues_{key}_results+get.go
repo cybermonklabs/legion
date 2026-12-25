@@ -67,7 +67,7 @@ var _ = declareRoute(routeDecl{
 		"A retracted result carries retracted {reason, actor, created_at} and does not count. " +
 		"With no ?at=, results also carry legacy currency (current or older) where applicable, for clients older than pi-envoy " + resultsCurrencyClientVersion + ". Use commit_stands, check_words_moved and retracted instead. " +
 		"A before_merge check can name a CI job in ci_check. A counted run of that job takes precedence at that head. " +
-		legionSuiteJobAbsentText +
+		wholeCIJobAbsentText +
 		"A recorded result for a verified absent job counts only at the repository and commit Dispatch verified and contributes no ci member there. " +
 		"A counted CI run that arrives later permanently supersedes the agent's record at that head. " +
 		"Without ?at=, Dispatch reads that run at each subject in the pull request's own repository. " +

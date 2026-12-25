@@ -761,8 +761,8 @@ const PLAN_TASK_WRITE_RULES =
 
 const CHECK_PROVED_BY_CI =
   "Dispatch records your result for a check with `ci_check` only if it verifies that the named job had " +
-  "no runs or only skipped runs at the repository and commit you tested. The whole-suite `ci` job " +
-  "in `cybermonklabs/legion` is treated as absent for an individual check. For any other job, " +
+  "no runs or only skipped runs at the repository and commit you tested. Dispatch treats the whole-suite " +
+  "job named `ci` as absent for an individual check. For any other job, " +
   "a counted run takes precedence there, even if Dispatch finds it after you record your result";
 
 function imagesArgument<E extends SchemaNode<E>>(z: SchemaApi<E>, owner: string): E {

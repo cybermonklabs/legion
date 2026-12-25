@@ -84,7 +84,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"that repository alone, compared without case: the head of each open one there, or with none open " +
 			"there the final head of the one that merged last there; those heads alone are what it is compared " +
 			"with and its subjects, and Dispatch reads no check run of another repository for it. " +
-			legionSuiteJobAbsentText +
+			wholeCIJobAbsentText +
 			"An agent's record for a verified absent job counts only at the repository and commit Dispatch verified; " +
 			"it has no ci member at that head, and a later counted run takes precedence. ci is the read " +
 			"of the open pull request of the highest number among its heads, each subject carries " +

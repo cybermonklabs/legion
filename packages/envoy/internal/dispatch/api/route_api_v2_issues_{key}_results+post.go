@@ -16,7 +16,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"of one of its ancestors', by block id or, where a block id is not unique in that set, by its canonical " +
 			"reference (409 CHECK_AMBIGUOUS); any other is 400 UNKNOWN_CHECK. " +
 			"Dispatch accepts an agent's result only when it verifies that the named CI job had no runs or only skipped runs at the tested repository and commit. " +
-			legionSuiteJobAbsentText +
+			wholeCIJobAbsentText +
 			"For a check with a named CI job, Dispatch returns 409 CHECK_PROVED_BY_CI unless it can record an absent-job result. " +
 			"role is optional and never stored: the stored role is the role the recording session " +
 			"holds on {key}, as the Legion daemon last published it (GET /api/v2/issues/{key}/role-holder-session-set), and " +

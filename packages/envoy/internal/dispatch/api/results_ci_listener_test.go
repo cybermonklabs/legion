@@ -217,6 +217,16 @@ func TestDispatchTakesAResultOnlyAfterTheListenerSettlesAnAbsentJob(t *testing.T
 	if a, b, c := read(); a != model.PassStandsYes || b != model.PassStandsYes || c != model.PassStandsYes {
 		t.Errorf("settled skipped run: results=%s settler=%s gate=%s; all must count the tester's pass", a, b, c)
 	}
+	pr.FailedChecks = []string{"other", "runme"}
+	if _, _, got := read(); got != model.PassStandsNo {
+		t.Errorf("a same-head failed check in the merge snapshot must beat the tester's pass: %s", got)
+	}
+	pr.FailedChecks = []string{"other"}
+	pr.RunningChecks = []string{"runme"}
+	if _, _, got := read(); got == model.PassStandsYes {
+		t.Errorf("a same-head running check in the merge snapshot must not count the tester's pass: %s", got)
+	}
+	pr.RunningChecks = nil
 	check := checkOf(t, readResults(t, handler, issue.Key), "fixture")
 	if _, err := database.Pool.Exec(t.Context(), `update document_blocks set text_sha256 = repeat('a', 64)
 		where artifact_id = $1::uuid and block_id='fixture'`, check.ArtifactID); err != nil {
@@ -348,16 +358,18 @@ func TestOrdinaryResultRetryDoesNotKeepTheAbandonedCICommitRepository(t *testing
 
 func TestASettledCIRunSupersedesTheFallbackPastListenerEviction(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct{ source, conclusion, live, evicted string }{
-		{"readers", "failure", model.PassStandsNo, model.PassStandsNo},
-		{"settler", "failure", model.PassStandsNo, model.PassStandsNo},
-		{"dry_run", "failure", "", model.PassStandsYes},
-		{"settler", "success", model.PassStandsYes, model.PassStandsYes},
-		{"rerun", "success", model.PassStandsYes, model.PassStandsNo},
-		{"rerun", "failure", model.PassStandsNo, model.PassStandsYes},
-		{"readers", "neutral", model.PassStandsNo, model.PassStandsUnknown},
-		{"readers", "cancelled", model.PassStandsNo, model.PassStandsUnknown},
-		{"none", "", "", model.PassStandsYes},
+	for _, row := range []struct{ source, conclusion, live, evicted, role string }{
+		{"readers", "failure", model.PassStandsNo, model.PassStandsNo, "tester"},
+		{"settler", "failure", model.PassStandsNo, model.PassStandsNo, "tester"},
+		{"dry_run", "failure", "", model.PassStandsYes, "tester"},
+		{"settler", "success", model.PassStandsYes, model.PassStandsYes, "tester"},
+		{"rerun", "success", model.PassStandsYes, model.PassStandsNo, "tester"},
+		{"rerun", "failure", model.PassStandsNo, model.PassStandsYes, "tester"},
+		{"readers", "neutral", model.PassStandsNo, model.PassStandsUnknown, "tester"},
+		{"readers", "cancelled", model.PassStandsNo, model.PassStandsUnknown, "tester"},
+		{"none", "", model.PassStandsYes, model.PassStandsYes, "tester"},
+		{"implementer", "", model.PassStandsNo, model.PassStandsNo, "implementer"},
+		{"reviewer", "", model.PassStandsYes, model.PassStandsYes, "reviewer"},
 	} {
 		t.Run(row.source+"_"+row.conclusion, func(t *testing.T) {
 			t.Parallel()
@@ -371,7 +383,7 @@ func TestASettledCIRunSupersedesTheFallbackPastListenerEviction(t *testing.T) {
 			uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
 				ciCheckBlock("fixture", `negative_control="Make the fixture fail." ci_check="runme"`))
 			post := func() *httptest.ResponseRecorder {
-				return recordResult(t, handler, issue.Key, resultBody("fixture", "pass", headCommit, nil))
+				return recordResult(t, handler, issue.Key, resultBody("fixture", "pass", headCommit, map[string]any{"role": row.role}))
 			}
 			if response := post(); response.Code != http.StatusCreated {
 				t.Fatalf("record at an absent job: %d %s", response.Code, response.Body.String())
@@ -406,6 +418,13 @@ func TestASettledCIRunSupersedesTheFallbackPastListenerEviction(t *testing.T) {
 					t.Fatalf("gate read of the tested head: %+v, err=%v", body, err)
 				}
 				return body.Checks[0].PassStands.Answer
+			}
+			if row.conclusion == "" {
+				live := checkOf(t, readResults(t, handler, issue.Key), "fixture").PassStands.Answer
+				gate := gateAt(gatePullRequest(issue.Key, headCommit, 70))
+				if live != row.live || gate != row.live {
+					t.Errorf("%s at the live absent job: results=%q gate=%q, want %q", row.role, live, gate, row.live)
+				}
 			}
 			if row.conclusion != "" {
 				first := settledBridgeFixture(row.conclusion)
@@ -486,7 +505,7 @@ func TestBranchOnlyEditPreservesFallbackAndItsCISupersession(t *testing.T) {
 	owner := "/api/v1/issues/" + issue.Key
 	uploadDocument(t, handler, owner, "verification.md", ciCheckBlock("fixture", attrs))
 	post := func() *httptest.ResponseRecorder {
-		return recordResult(t, handler, issue.Key, resultBody("fixture", "pass", headCommit, nil))
+		return recordResult(t, handler, issue.Key, resultBody("fixture", "pass", headCommit, map[string]any{"role": "tester"}))
 	}
 	response := post()
 	if response.Code != http.StatusCreated {
@@ -522,7 +541,17 @@ func TestBranchOnlyEditPreservesFallbackAndItsCISupersession(t *testing.T) {
 
 func TestLegionCIRunLeavesTheAgentResultInCharge(t *testing.T) {
 	t.Parallel()
-	const repo = "cybermonklabs/legion"
+	for _, repo := range []string{"cybermonklabs/legion", "acme/widgets"} {
+		t.Run(repo, func(t *testing.T) {
+			t.Parallel()
+			testCIRunLeavesTheAgentResultInCharge(t, repo)
+		})
+	}
+}
+
+func testCIRunLeavesTheAgentResultInCharge(t *testing.T, repo string) {
+	t.Helper()
+	owner, name, _ := strings.Cut(repo, "/")
 	f := &listenerBridgeFixture{repository: repo}
 	options := resultsGitHubOptions(t, map[string]bool{repo: true}, nil, "main",
 		func(string, string) (int, string) { return http.StatusOK, "diverged" },
@@ -538,7 +567,7 @@ func TestLegionCIRunLeavesTheAgentResultInCharge(t *testing.T) {
 	run := cistore.Check{Name: "ci", CheckRunID: 23, Status: "completed", Conclusion: "success",
 		AppID: contracts.GithubActionsAppID, ObservedAt: ciRunCompletedAt}
 	stateFor := func(run cistore.Check) cistore.State {
-		return cistore.State{Owner: "cybermonklabs", Repo: "legion", Number: "70", SHA: headCommit,
+		return cistore.State{Owner: owner, Repo: name, Number: "70", SHA: headCommit,
 			Checks: map[string]cistore.Check{run.Name: run}}
 	}
 	post := func() *httptest.ResponseRecorder {
@@ -652,7 +681,7 @@ func TestReadOnlyResultsReportAFailureWithoutStoringSupersession(t *testing.T) {
 			writeHead(t, database, repo, 70, headCommit, "open", issue.Key)
 			uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
 				ciCheckBlock("fixture", `negative_control="Make the fixture fail." ci_check="runme"`))
-			response := recordResult(t, handler, issue.Key, resultBody("fixture", "pass", headCommit, nil))
+			response := recordResult(t, handler, issue.Key, resultBody("fixture", "pass", headCommit, map[string]any{"role": "tester"}))
 			if response.Code != http.StatusCreated {
 				t.Fatalf("record agent result: %d %s", response.Code, response.Body.String())
 			}
@@ -740,7 +769,7 @@ func TestRetainedCIAtAMergedHeadDecidesAnEarlierFallbackAfterEviction(t *testing
 			writeHead(t, database, repo, 70, headCommit, "open", issue.Key)
 			uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
 				ciCheckBlock("fixture", `negative_control="Make the fixture fail." ci_check="runme"`))
-			if response := recordResult(t, handler, issue.Key, resultBody("fixture", "pass", headCommit, nil)); response.Code != http.StatusCreated {
+			if response := recordResult(t, handler, issue.Key, resultBody("fixture", "pass", headCommit, map[string]any{"role": "tester"})); response.Code != http.StatusCreated {
 				t.Fatalf("record at an absent job: %d %s", response.Code, response.Body.String())
 			}
 			writeHead(t, database, repo, 70, headCommit, "merged", issue.Key)

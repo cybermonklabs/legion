@@ -46,7 +46,7 @@ type checkStateCI struct {
 
 func (h checkStateHead) usesBridge(check displaymodel.CheckBlock) bool {
 	return validCICheck(check, hasOrdinaryResult(check.Results)) &&
-		(isLegionSuiteJob(h.repo, docs.CheckAttributesOfBlock(check).CICheck) || hasCIAbsenceAt(&check, h.repo, h.sha))
+		(isWholeCIJob(docs.CheckAttributesOfBlock(check).CICheck) || hasCIAbsenceAt(&check, h.repo, h.sha))
 }
 
 func checkStatesCIAt(ctx context.Context, evidence cievents.Reader, dispatch cievents.DispatchChecks, head checkStateHead) (map[string]checkStateCI, error) {
@@ -111,7 +111,7 @@ func checkStatesCIAt(ctx context.Context, evidence cievents.Reader, dispatch cie
 	for _, p := range proved {
 		selection := selected[p.name]
 		hasFallback := hasCIAbsenceAt(&p.check, head.repo, head.sha)
-		if hasFallback || isLegionSuiteJob(head.repo, p.name) {
+		if hasFallback || isWholeCIJob(p.name) {
 			if !checkedAbsence {
 				verified, checkedAbsence = eventAbsenceVerified(recorded), true
 			}
@@ -175,7 +175,7 @@ func checkStatesBridgeAnswer(answer checkStateCI, hasFallback bool, check displa
 	if hasFallback {
 		answer.fallback = true
 	} else {
-		answer.ci = ciUnconcluded(check, name, &at, model.CIStateNoResult, ciCaseAbsent, legionSuiteJobAbsentText, words)
+		answer.ci = ciUnconcluded(check, name, &at, model.CIStateNoResult, ciCaseAbsent, wholeCIJobAbsentText, words)
 	}
 	return answer
 }

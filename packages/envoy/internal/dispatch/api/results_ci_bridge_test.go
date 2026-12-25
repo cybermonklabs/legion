@@ -47,12 +47,8 @@ func TestLegionCIRunAloneDoesNotPassACheck(t *testing.T) {
 			read := readResults(t, handler, issue.Key)
 			for _, id := range []string{"rollup", "scoped"} {
 				check := checkOf(t, read, id)
-				want := model.PassStandsYes
-				if repo == legion {
-					want = model.PassStandsNo
-				}
-				if check.CICheck != "ci" || check.PassStands.Answer != want {
-					t.Errorf("%s/%s: job=%q standing=%+v, want %q", repo, id, check.CICheck, check.PassStands, want)
+				if check.CICheck != "ci" || check.PassStands.Answer != model.PassStandsNo {
+					t.Errorf("%s/%s: job=%q standing=%+v, want no standing pass without an agent result", repo, id, check.CICheck, check.PassStands)
 				}
 			}
 		}
@@ -65,7 +61,7 @@ func TestLegionCIRunAloneDoesNotPassACheck(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			wantPass := repo != legion || job != "ci"
+			wantPass := job != "ci"
 			if got := derived.Results; (len(got) == 1 && got[0].Verdict == "pass") != wantPass || (!wantPass && len(got) != 0) {
 				t.Errorf("results read of %s/%s: %+v, want CI pass=%t", repo, job, got, wantPass)
 			}
