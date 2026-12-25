@@ -1,0 +1,118 @@
+{
+  "plans": [
+    {
+      "kind": "issue",
+      "search_id": "6f1d7a52-2b8e-4d0e-9a51-0c4b7e3f2a11",
+      "searched_at": "2026-12-23T04:44:00Z",
+      "words": "cycle acceptance issue",
+      "shape": "meaning-every",
+      "explained_at": "2026-12-23T04:45:00Z",
+      "plan": [
+        {
+          "Plan": {
+            "Node Type": "Limit",
+            "Actual Rows": 20,
+            "Actual Loops": 1,
+            "Plans": [
+              {
+                "Node Type": "Index Scan",
+                "Parent Relationship": "InitPlan",
+                "Subplan Name": "CTE meaning_issue_walk",
+                "Index Name": "embeddings_cosine_issue",
+                "Relation Name": "embeddings",
+                "Alias": "e",
+                "Actual Rows": 200,
+                "Actual Loops": 1
+              },
+              {
+                "Node Type": "CTE Scan",
+                "Parent Relationship": "Outer",
+                "CTE Name": "meaning_issue_walk",
+                "Actual Rows": 20,
+                "Actual Loops": 1
+              }
+            ]
+          },
+          "Planning Time": 3.1,
+          "Execution Time": 41.7
+        }
+      ]
+    },
+    {
+      "kind": "ask",
+      "search_id": "7a2e8b63-3c9f-4e1f-8b62-1d5c8f4a3b22",
+      "searched_at": "2026-12-23T04:44:10Z",
+      "words": "cycle acceptance ask",
+      "shape": "meaning-every",
+      "explained_at": "2026-12-23T04:45:10Z",
+      "plan": [
+        {
+          "Plan": {
+            "Node Type": "Limit",
+            "Actual Rows": 20,
+            "Actual Loops": 1,
+            "Plans": [
+              {
+                "Node Type": "Index Scan",
+                "Parent Relationship": "InitPlan",
+                "Subplan Name": "CTE meaning_ask_walk",
+                "Index Name": "embeddings_cosine_ask_part",
+                "Relation Name": "embeddings",
+                "Alias": "e",
+                "Actual Rows": 200,
+                "Actual Loops": 1
+              },
+              {
+                "Node Type": "CTE Scan",
+                "Parent Relationship": "Outer",
+                "CTE Name": "meaning_ask_walk",
+                "Actual Rows": 20,
+                "Actual Loops": 1
+              }
+            ]
+          },
+          "Planning Time": 3.1,
+          "Execution Time": 41.7
+        }
+      ]
+    },
+    {
+      "kind": "message",
+      "search_id": "8b3f9c74-4da0-4f2a-9c73-2e6d9a5b4c33",
+      "searched_at": "2026-12-23T04:44:20Z",
+      "words": "cycle acceptance message",
+      "shape": "meaning-every",
+      "explained_at": "2026-12-23T04:45:20Z",
+      "plan": [
+        {
+          "Plan": {
+            "Node Type": "Limit",
+            "Actual Rows": 20,
+            "Actual Loops": 1,
+            "Plans": [
+              {
+                "Node Type": "Index Scan",
+                "Parent Relationship": "InitPlan",
+                "Subplan Name": "CTE meaning_message_walk",
+                "Index Name": "embeddings_cosine_message_block",
+                "Relation Name": "embeddings",
+                "Alias": "e",
+                "Actual Rows": 200,
+                "Actual Loops": 1
+              },
+              {
+                "Node Type": "CTE Scan",
+                "Parent Relationship": "Outer",
+                "CTE Name": "meaning_message_walk",
+                "Actual Rows": 20,
+                "Actual Loops": 1
+              }
+            ]
+          },
+          "Planning Time": 3.1,
+          "Execution Time": 41.7
+        }
+      ]
+    }
+  ]
+}

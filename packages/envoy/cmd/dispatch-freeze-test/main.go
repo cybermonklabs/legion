@@ -44,8 +44,8 @@ func run(ctx context.Context, args []string) (code int) {
 	stdoutErr = nil
 	var o options
 	flags := flag.NewFlagSet("dispatch-freeze-test", flag.ContinueOnError)
-	flags.StringVar(&o.mode, "mode", "scenarios", "scenarios, seed or mutants")
-	flags.StringVar(&o.which, "case", "all", "a through g, or all")
+	flags.StringVar(&o.mode, "mode", "scenarios", "scenarios, freeze-all, seed or mutants")
+	flags.StringVar(&o.which, "case", "all", "a through g for scenarios, a through c for freeze-all, or all")
 	flags.StringVar(&o.binary, "binary", "", "head envoy-dispatch binary")
 	flags.StringVar(&o.mainBinary, "main-binary", "", "main envoy-dispatch binary for the seed control")
 	flags.StringVar(&o.seedBinary, "seed-binary", "", "unmodified dispatch-seed binary")
@@ -73,17 +73,21 @@ func run(ctx context.Context, args []string) (code int) {
 		fmt.Fprintln(os.Stderr, "--binary, --root and --output are required, with no positional arguments")
 		return 2
 	}
-	if o.mode != "scenarios" && o.mode != "seed" {
-		fmt.Fprintln(os.Stderr, "--mode must be scenarios, seed or mutants")
+	allCases, known := map[string][]string{
+		"scenarios":  {"a", "b", "c", "d", "e", "f", "g"},
+		"freeze-all": {"a", "b", "c"},
+		"seed":       {"seed"},
+	}[o.mode]
+	if !known {
+		fmt.Fprintln(os.Stderr, "--mode must be scenarios, freeze-all, seed or mutants")
 		return 2
 	}
 	if o.mode == "seed" && (o.mainBinary == "" || o.seedBinary == "") {
 		fmt.Fprintln(os.Stderr, "seed requires --main-binary and --seed-binary")
 		return 2
 	}
-	allCases := []string{"a", "b", "c", "d", "e", "f", "g"}
-	if o.which != "all" && !slices.Contains(allCases, o.which) {
-		fmt.Fprintln(os.Stderr, "--case must be a through g or all")
+	if o.mode != "seed" && o.which != "all" && !slices.Contains(allCases, o.which) {
+		fmt.Fprintln(os.Stderr, "--case must be one of "+strings.Join(allCases, ", ")+", or all")
 		return 2
 	}
 	ctx, cancel := context.WithTimeout(ctx, o.timeout)
@@ -157,11 +161,8 @@ func run(ctx context.Context, args []string) (code int) {
 	setupFinished = true
 	endSetup(nil)
 	cases := []string{o.which}
-	if o.which == "all" {
+	if o.which == "all" || o.mode == "seed" {
 		cases = allCases
-	}
-	if o.mode == "seed" {
-		cases = []string{"seed"}
 	}
 	failed := false
 	for _, which := range cases {
@@ -377,18 +378,25 @@ func drive(ctx context.Context, admin *pgx.Conn, serverURL url.URL, o options, w
 		endWait(waitErr)
 		return waitErr
 	}}
-	if which == "seed" {
+	switch {
+	case which == "seed":
 		err = h.Seed(ctx, func() (freezetest.Process, error) {
 			return start(ctx, o.mainBinary, o.root, dsn, dir, which, "seed-main", nil)
 		})
-	} else {
+	case o.mode == "freeze-all":
+		err = h.FreezeAll(ctx, which)
+	default:
 		err = h.Scenario(ctx, which)
 	}
 	return primary(err, closeRecord())
 }
 
 func prepare(ctx context.Context, admin *pgx.Conn, serverURL url.URL, o options, which, dir string) (*store.Store, string, string, error) {
-	name, err := testdb.NewDatabaseName("freeze_proof_" + which)
+	prefix := "freeze_proof_"
+	if o.mode == "freeze-all" {
+		prefix = "freeze_all_"
+	}
+	name, err := testdb.NewDatabaseName(prefix + which)
 	if err != nil {
 		return nil, "", "", err
 	}

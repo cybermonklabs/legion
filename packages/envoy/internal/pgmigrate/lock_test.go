@@ -2350,6 +2350,92 @@ func handedConnections(t *testing.T, ctx context.Context, configs ...*pgx.ConnCo
 	}
 }
 
+func TestAGiveWayIsNotSentOnceACuttingReadingHasSignalledTheWaiter(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	url := testpg.URL(t)
+	pid, blockedErr := waitBehindAReader(t, ctx, url)
+
+	config, err := pgx.ParseConfig(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config.DefaultQueryExecMode = pgx.QueryExecModeExec
+	var running atomic.Pointer[watch]
+	var signalled atomic.Bool
+	var cuttingReadings, giveWaysBefore, giveWaysAfter atomic.Int32
+	firstEnded := make(chan error, 1)
+	secondEnded := make(chan error, 1)
+	config.Tracer = &watchQueryTracer{
+		onStart: func(sql string) {
+			switch sql {
+			case giveWayQuery:
+				if signalled.Load() {
+					giveWaysAfter.Add(1)
+				} else {
+					giveWaysBefore.Add(1)
+				}
+			case cancelWaitQuery:
+				if cuttingReadings.Add(1) == 2 {
+					running.Load().cancel()
+				}
+			}
+		},
+		onEnd: func(sql string, err error) {
+			if sql != cancelWaitQuery {
+				return
+			}
+			switch cuttingReadings.Load() {
+			case 1:
+				signalled.Store(true)
+				firstEnded <- err
+			case 2:
+				secondEnded <- err
+			}
+		},
+	}
+	dial := handedConnections(t, ctx, config)
+	var gave atomic.Int32
+	giveWay := &GiveWay{Namespace: 1, Key: 2, ApplicationPrefix: "dispatch-maintenance:", Gave: func(GaveWay) { gave.Add(1) }}
+	start := time.Unix(0, 0).UTC()
+	fake := clocktest.New(start)
+	cut := start.Add(time.Second)
+	w := startWatch(ctx, fake, 200*time.Millisecond, dial, pid, cut, true, giveWay, "a migration")
+	running.Store(w)
+	defer w.stop()
+	fake.AwaitArmedAt(t, "the attempt's cut", cut)
+	fake.Advance(time.Second)
+	if err := testwait.Receive(t, "the first cutting reading to end", firstEnded); err != nil {
+		t.Fatalf("the first cutting reading ended with %v, want its row", err)
+	}
+	err = testwait.Receive(t, "the blocked statement to be cancelled by the first cutting reading", blockedErr)
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != queryCanceled {
+		t.Fatalf("the blocked statement ended with %v, want SQLSTATE %s", err, queryCanceled)
+	}
+	fake.AwaitArmedAt(t, "the second cutting reading's tick", cut.Add(deadlineInterval))
+	fake.Advance(deadlineInterval)
+	if err := testwait.Receive(t, "the second cutting reading to end", secondEnded); err != nil && !errors.Is(err, pgx.ErrNoRows) && !errors.Is(err, context.Canceled) {
+		t.Fatalf("the second cutting reading ended with %v, want its read of the wait or the stop's cancel", err)
+	}
+	_, cancelled, watchErr := w.stop()
+	if watchErr != nil {
+		t.Errorf("the stop returned the watch error %v, want none", watchErr)
+	}
+	if !cancelled {
+		t.Errorf("the watch reports no cancel, want one: the first cutting reading signalled the waiter")
+	}
+	if n := giveWaysBefore.Load(); n == 0 {
+		t.Errorf("the watch sent no give-way before the waiter was signalled, want at least one: the give-way is not live in a cut, so this test says nothing")
+	}
+	if n := giveWaysAfter.Load(); n != 0 {
+		t.Errorf("the watch sent %d give-ways after a cutting reading's row said the waiter was signalled, want none: the waiter's statement is ending, so a give-way then frees nothing", n)
+	}
+	if n := gave.Load(); n != 0 {
+		t.Errorf("the give-way told of %d backends, want none: no maintenance backend exists", n)
+	}
+}
+
 func TestACuttingReadingAfterAFailedOneKeepsItsScanPastTheStop(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -2394,7 +2480,7 @@ func TestACuttingReadingAfterAFailedOneKeepsItsScanPastTheStop(t *testing.T) {
 	start := time.Unix(0, 0).UTC()
 	fake := clocktest.New(start)
 	cut := start.Add(time.Second)
-	w := startWatch(ctx, fake, 2*time.Second, dial, pid, cut, true)
+	w := startWatch(ctx, fake, 2*time.Second, dial, pid, cut, true, nil, "")
 	running.Store(w)
 	defer w.stop()
 	fake.AwaitArmedAt(t, "the attempt's cut", cut)

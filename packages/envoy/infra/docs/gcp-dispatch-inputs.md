@@ -462,7 +462,7 @@ SQL's default `max_connections` follows the instance's memory, and from 15 to un
 500 ([Configure database flags](https://cloud.google.com/sql/docs/postgres/flags),
 `max_connections`). Every app pod opens up to `ConnectionsPerProcess` connections
 (`packages/envoy/internal/dispatch/store/pool.go`: the sum of its counted pools, its
-`LISTEN` connections and the direct HNSW freeze connection); the listener's and the front door's pods open none. During a roll, every
+`LISTEN` connections and the direct HNSW freeze and index upkeep connections); the listener's and the front door's pods open none. During a roll, every
 app pod that holds connections, the replicas, the surge pod and pods still terminating for up to
 their grace period, times `ConnectionsPerProcess` must fit in the instance's `max_connections` less
 PostgreSQL's 3 superuser-reserved slots, so a consumer sets `databaseTier` for its replica count.
@@ -580,7 +580,7 @@ Unset, neither variable renders and nothing is checked, and `clusterOnly` refuse
 Production's values, from its instance (`max_connections` 800, 3 reserved for a superuser, and each database's backends) and the configuration of each process that connects, each at the most connections it is configured to open:
 the other databases keep 165, four Legion daemons at a pool of 32 each, the secrets broker's 33 during its roll (two replicas and a surge pod, each at 10 pooled connections and one `LISTEN`) and 1 for its lock watch, and 3 of `cloudsqladmin`.
 The app runs 2 replicas rolled with a `maxSurge` of 1, so 5 pods hold connections at one time, and `roles.server` is 5 times `dispatchConnectionsPerPod`: raise it with that constant.
-This account assumes `migrateStep` off: with it on, the migrate Job is a sixth process, `roles.server` is 6 times `dispatchConnectionsPerPod`, 840 in this build, the account and the `maxConnections` that covers it each grow by one `dispatchConnectionsPerPod`, and the app pods and the migrate Job render `DISPATCH_CONNECTION_PROCESSES=6`.
+This account assumes `migrateStep` off: with it on, the migrate Job is a sixth process, `roles.server` is 6 times `dispatchConnectionsPerPod`, 852 in this build, the account and the `maxConnections` that covers it each grow by one `dispatchConnectionsPerPod`, and the app pods and the migrate Job render `DISPATCH_CONNECTION_PROCESSES=6`.
 The other Dispatch processes in this baseline are the migration runner's lock watch (1), `versions` (1) and the operator's read login (2), which are 4 together, and two Jobs, each while it is declared: `backfill-files`, during a file move or restore, and `backfill-graph-store`, during the graph-store backfill.
 Each migrates the database before it runs, as `keyword-versions-restore` does below, so its shared pool of 51 (`store.sharedPoolSize`) and two GitHub GraphQL lanes of 4 (`store.githubGraphQLLanePoolSize`), which open only if it calls GitHub's GraphQL API, one detached migration connection and one lock watch total at most 61, though `backfill-files`'s loop holds about 2 of the pool, and nothing stops the deployment from declaring both in one apply.
 
@@ -602,10 +602,10 @@ A block of this shape, with `roles.server` at 5 × `dispatchConnectionsPerPod` a
 
 ```yaml
 connectionBudget:
-  maxConnections: 880
+  maxConnections: 882
   otherDatabases: 165
   roles:
-    server: 700 # 5 × dispatchConnectionsPerPod
+    server: 710 # 5 × dispatchConnectionsPerPod
   otherProcesses:
     - { kind: migration-lock-watch, count: 1, connections: 1 }
     - { kind: versions, count: 1, connections: 1 }
@@ -881,6 +881,22 @@ The variable is never absent, so that a later Dispatch build that refuses to sta
 An unset input renders `off` too, so the first update that renders the variable replaces the app's pods once, as any change to its pod template does.
 `clusterOnly` refuses it, since that mode runs no Dispatch.
 
+`databaseGauge`, unset by default, renders `DISPATCH_DATABASE_GAUGE` on the `envoy-dispatch` container when true, in every mode that runs Dispatch, right before `DISPATCH_LISTEN_HOST`.
+Its value is the connection name of the instance the app pod's `cloud-sql-proxy` sidecar connects to: the component's own, or the one `existingDatabaseInstance` names.
+Before Dispatch's index upkeep starts a rebuild on a table `indexUpkeepTables` names, it reads that instance's free disk and busy cores from Cloud Monitoring and the Cloud SQL Admin API as the app's Google identity, `principal`.
+That identity then needs `monitoring.timeSeries.list` on the instance's project and `cloudsql.instances.get` on the instance.
+`roles/cloudsql.client`, which the proxy needs, holds the second; the consumer grants the first as it grants that role (the `principal` output's paragraph below), since the component writes no project IAM member.
+Unset or false renders nothing, and Dispatch then starts no rebuild; `clusterOnly` refuses it.
+
+`indexUpkeepTables`, unset by default, names the tables whose HNSW indexes Dispatch keeps up: each `<schema>.<table>` or `<schema>.<prefix>*`, as the catalog spells them, with `*` only last.
+It renders `DISPATCH_INDEX_UPKEEP_TABLES` on the `envoy-dispatch` container, the entries comma-joined in the order given, in every mode that runs Dispatch, right before `DISPATCH_LISTEN_HOST` and right after `DISPATCH_DATABASE_GAUGE` where that renders.
+The component holds each entry to Dispatch's own reader of the setting, so no pod renders a list its boot refuses.
+It refuses, naming `indexUpkeepTables` and the entry's index, an entry with no schema, a `*` that is not an entry's last character, a prefix that names every table of its schema, and an empty entry; `clusterOnly` refuses the input.
+Unset or empty, it renders nothing, and Dispatch keeps up no table's indexes.
+What Dispatch does on a named table is `DISPATCH_INDEX_UPKEEP_TABLES`' entry in its settings reference (`packages/envoy/cmd/dispatch/settings_index_upkeep.go`).
+An `envoyImage` whose `envoy-dispatch` predates either setting ignores it, as it ignores every variable its settings table does not list.
+Setting, changing or unsetting either input replaces the app's pods as any change to its pod template does.
+
 ### Pod priority and disruption budgets
 
 `priorityClassName`, `appPdbMinAvailable`, `frontDoorPdbMinAvailable` and
@@ -1086,6 +1102,31 @@ key secret path and Azure IDs can come from other resources. Use a new `azureEmb
 when changing the embedding model, because the vectors identify the deployment, not the model
 ([Search](../../../../docs/site/src/content/docs/dispatch/server/search.md)).
 
+Three more inputs of the Azure embedder's group run a second deployment and a keep-warm.
+Each is unset by default, and each needs `azureEmbedEndpoint`.
+`azureEmbedHedgeDeployment` renders `DISPATCH_AZURE_EMBED_HEDGE_DEPLOYMENT`: a second deployment
+of the same model and version on the same endpoint, such as `eval-embed-v-4-0`, to which each
+query embedding sends its second call with the same credential. Unset, both calls go to the
+deployment `DISPATCH_AZURE_EMBED_DEPLOYMENT` names. The answer is compared as that deployment's
+vectors whichever deployment answered, and the embedding queue never calls the second one.
+`azureEmbedKeepWarmInterval` (plain) renders `DISPATCH_EMBED_KEEP_WARM_INTERVAL`, as written: a Go
+duration of at least `1s`, such as `45s`, after which the endpoint's host, with no call from the
+process for that long, gets one short query embedding, or `0` for no keep-warm. The component
+refuses, naming the input, a value Dispatch would refuse at boot (no Go duration, negative, or
+above 0 and below `1s`), one with whitespace at either end, and an empty one.
+`azureEmbedKeepWarmDeployment` renders `DISPATCH_EMBED_KEEP_WARM_DEPLOYMENT`, the one deployment
+the keep-warm calls: the deployment `DISPATCH_AZURE_EMBED_DEPLOYMENT` names (`embed-v-4-0` when
+`azureEmbedDeployment` is unset), which is also what unset means, or
+`azureEmbedHedgeDeployment`'s. Dispatch refuses at boot a value that names neither, and checks but
+does not use one while the interval is unset or `0`; the component does not check it, since both
+deployments may be unknown until they resolve. The two deployments are Pulumi inputs and may be
+another resource's outputs. Each of the three renders on the app's `envoy-dispatch` container only
+when set, so with all three unset the keep-warm is off, both calls of a query embedding go to one
+deployment, and the app's pod renders as it did before the three existed. Turning the keep-warm or
+the second deployment on or off is one change of the inputs a stack gives the component, which
+rolls the app's pods as any change of their environment does, and a stack's program passes the
+component only the inputs it reads.
+
 For a Dispatch image that supports the older answerer, set one form: Azure's `azureChatEndpoint`,
 `azureChatDeployment` and `azureChatTokensPerMinute` with the keyless sign-in (and optional
 `azureChatApiVersion` and `azureChatScope`), or `chatEndpoint`, `chatModel` and `chatTokenSecret`
@@ -1166,6 +1207,7 @@ a `servedOrigins` or `formerOrigins` entry that is not an origin written as a br
 a `servedOrigins` entry that is `http` or whose host Google refuses in a redirect URI while the sign-in inputs are set,
 a `trustedProxyRanges` entry that is no CIDR written as its network, is an IPv4-mapped IPv6 prefix or is `/0`,
 a `conversationFrameOrigins` entry that is not an `https` origin written as a browser writes it or that shares a host name with an address of Dispatch's (the canonical address, the front door's name, a `servedOrigins` or a `formerOrigins` entry),
+an `indexUpkeepTables` entry that is empty, names no schema, holds a `*` that is not its last character or is a prefix that names every table of its schema,
 a `preStopSeconds` below 1, a `terminationGracePeriodSeconds` under `preStopSeconds` plus 30,
 a `migrateDeadlineSeconds` below 120, above 9,223,372,036 or without `migrateStep`,
 a `loadBalancerSourceRanges` or `networkEndpointGroupName` beside the tailnet inputs,
@@ -1186,9 +1228,10 @@ a `mergeGroupCancels` entry (named by its index) that is blank, that is not `<ow
 a `mergeGroupCancels` without the cancel App, a cancel App set in part (each missing input named, a blank value counting as unset), a `cancelAppId` that Dispatch does not read as a decimal number from 1 to 9223372036854775807 (a signed 64-bit integer), a `cancelAppPrivateKeySecretName` that is not a DNS subdomain, a `cancelAppPrivateKeySecretKey` that is no Secret's key,
 and an `agentSecretsUrl` that is not an absolute http(s) URL with no path; and,
 of the Azure embedder's group, any `azureEmbed` input without `azureEmbedEndpoint`, an endpoint
-without `azureEmbedTokensPerMinute` or with one below 1, both credential forms or neither,
-`azureTenantId` or `azureClientId` without the other, an `azureFederationAudience` without them or
-empty, and any of the three without `azureEmbedEndpoint` or `azureChatEndpoint`.
+without `azureEmbedTokensPerMinute` or with one below 1, both credential forms or neither, an
+`azureEmbedKeepWarmInterval` that is empty, no Go duration as written, negative, or above 0 and
+below `1s`, `azureTenantId` or `azureClientId` without the other, an `azureFederationAudience`
+without them or empty, and any of the three without `azureEmbedEndpoint` or `azureChatEndpoint`.
 
 With the tailnet group otherwise complete, the component refuses these before registering
 anything:
@@ -1215,8 +1258,9 @@ unset: tailnetDnsName, tags, tailscaleImage, frontDoorToolsImage)`.
 
 Once each Pulumi input resolves, before any child takes it, it refuses a seed in
 `tailnetAuthKey`, `signInClientSecret`, `natsSeedSecret`, `databaseWaitsFor`, `databasePassword`,
-`azureEmbedEndpoint`, `azureEmbedDeployment`, `azureEmbedKeySecret`, `azureTenantId`,
-`azureClientId` and `existingDatabaseInstance`; a blank or
+`azureEmbedEndpoint`, `azureEmbedDeployment`, `azureEmbedHedgeDeployment`,
+`azureEmbedKeepWarmDeployment`, `azureEmbedKeySecret`, `azureTenantId`, `azureClientId` and
+`existingDatabaseInstance`; a blank or
 whitespace-only `tailnetAuthKey`, `signInClientSecret` or `databasePassword`, none of which can work
 blank (the front door cannot join the tailnet, Dispatch refuses a blank sign-in secret at boot, and
 no login takes a blank password) — each a

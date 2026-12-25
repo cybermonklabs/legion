@@ -454,12 +454,13 @@ export const REFERENCE_TARGETS_MAX = 256;
  * The request header that names one write's intent: the same on every retry of that write, and
  * different for every new press. Dispatch accepts it, optionally, on every `POST` and `PATCH`
  * route (`PUT` and `DELETE` are idempotent already): a repeat with the same key and the same
- * request, once the first has finished, is answered with the first's stored status and body and
- * `IDEMPOTENCY_REPLAYED_HEADER`, and runs nothing again; the same key with a different request is
- * `422 IDEMPOTENCY_KEY_REUSED`; the same key while the first is still running (within
- * `IDEMPOTENCY_LEASE_MS`) is `409 IDEMPOTENCY_KEY_IN_FLIGHT` with `Retry-After: 1`, which a client
- * asks again after. A 5xx, 401, 408 or 429 is not stored, so the next attempt runs the request
- * again - unless the first attempt's write committed before its answer was lost, which a repeat
+ * request, once the first has finished, is answered with the first's stored status and body (less
+ * the items its caller may no longer read, below) and `IDEMPOTENCY_REPLAYED_HEADER`, and runs
+ * nothing again; the same key with a different request is `422 IDEMPOTENCY_KEY_REUSED`; the same
+ * key while the first is still running (within `IDEMPOTENCY_LEASE_MS`) is
+ * `409 IDEMPOTENCY_KEY_IN_FLIGHT` with `Retry-After: 1`, which a client asks again after. A 5xx,
+ * 401, 408 or 429 is not stored, so the next attempt runs the request again - unless the first
+ * attempt's write committed before its answer was lost, which a repeat
  * is answered `409 IDEMPOTENCY_KEY_COMMITTED` for. A `POST /api/v1/definitions` that has called
  * its model keeps its 5xx answer, so a repeat receives that answer or the definition it committed,
  * without another model call. `503 CHECK_STATES_UNSETTLED` is also stored: a `test` handoff's
@@ -486,9 +487,15 @@ export const REFERENCE_TARGETS_MAX = 256;
  * first answer's status with `IDEMPOTENCY_ANSWER_NOT_KEPT`, and where one of the five routes above
  * answers a repeat of an answer a delete so ended from what it made, that replay keeps none of the
  * first answer's other members, such as its `advice`. A post named only in a text, a citation,
- * holds no part of it and ends nothing, and a stored refusal is replayed as it was. A write
- * without the header is run as it always was, with no replay (the IETF `Idempotency-Key` draft;
- * Google AIP-155).
+ * holds no part of it and ends nothing. A replay leaves out each item its kept answer names that
+ * its caller may no longer read, as a read now would: an offer of a related-item check, wherever
+ * the check's result rides (a create's `advice`, a document edit's decision-block checks, the
+ * answer of a `POST` related route), and a near copy that a create's `title_matches` or
+ * `likely_duplicate` or a `409 POSSIBLE_DUPLICATE`'s candidates name, whose message then names the
+ * first near copy it keeps, or none, or that the `near_copy_check` note of a create let in
+ * unchecked names, which then names no issue. Every other byte, a stored refusal's included, is
+ * replayed as it was kept. A write without the header is run as it always was, with no replay (the
+ * IETF `Idempotency-Key` draft; Google AIP-155).
  */
 export const IDEMPOTENCY_KEY_HEADER = "Idempotency-Key";
 
@@ -735,6 +742,13 @@ export const SEARCH_DEGRADED_MEANING_TIMEOUT = "meaning_timeout";
  *  items of a kind whose own index was missing, the title list, the exact count or the ranking
  *  across kinds. An answer already marked for its meaning half keeps that mark. */
 export const SEARCH_DEGRADED_INDEXES_BUILDING = "indexes_building";
+
+/** `SearchResponse.degraded` when a search of the present ran its meaning half without one of its
+ *  slices: a document or comment slice whose project's graph was missing or not yet read into
+ *  memory, a slice whose walk outran its share of the search's time, a reach read that failed, or
+ *  a graph that a rebuild swapped in while the search ran. The search record's `degraded_cause`
+ *  names which. Every other part of the search ran. Takes precedence over `indexes_building`. */
+export const SEARCH_DEGRADED_MEANING_PARTIAL = "meaning_partial";
 
 /** The operator forms `GET /api/v1/search` reads in the words a person wrote: a `"phrase"` in
  *  quotes, the `OR` between two words, and a `-word` the search leaves out. Each is generated

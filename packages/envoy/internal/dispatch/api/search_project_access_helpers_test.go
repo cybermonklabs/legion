@@ -18,7 +18,7 @@ func withoutViewer[T any](arguments []T) []T {
 	return slices.Clone(arguments[:len(arguments)-1])
 }
 
-func seedMember(t *testing.T, database *store.Store, deps Deps, email, kind, project string) {
+func seedMember(t testing.TB, database *store.Store, deps Deps, email, kind, project string) {
 	t.Helper()
 	seedExec(t, database, "member "+email, `insert into people (email, member_kind) values ($1, $2)
 		on conflict (email) do update set member_kind = excluded.member_kind`, email, kind)
@@ -32,7 +32,7 @@ func seedMember(t *testing.T, database *store.Store, deps Deps, email, kind, pro
 	})
 }
 
-func accessWrite(t *testing.T, database *store.Store, what string, write func(tx pgx.Tx) error) {
+func accessWrite(t testing.TB, database *store.Store, what string, write func(tx pgx.Tx) error) {
 	t.Helper()
 	ctx := context.Background()
 	tx, err := database.Pool.Begin(ctx)
@@ -48,7 +48,7 @@ func accessWrite(t *testing.T, database *store.Store, what string, write func(tx
 	}
 }
 
-func seedConversationFileComment(t *testing.T, database *store.Store) string {
+func seedConversationFileComment(t testing.TB, database *store.Store) string {
 	t.Helper()
 	var file string
 	if err := database.Pool.QueryRow(context.Background(), `

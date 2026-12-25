@@ -1,7 +1,7 @@
 /** @stack real its claim is the number of embeddings the server asks the fake embedder for, counted
  *  on the server's own calls */
 import { createIssue, createProject, search as searchByApi } from "./api";
-import { embeddedQueries, forgetEmbedCalls, setEmbedMarkers } from "./fake-embedder-helpers";
+import { forgetEmbedCalls, queryEmbeddings, setEmbedMarkers } from "./fake-embedder-helpers";
 import { modKey } from "./keyboard-palette";
 import { searchable } from "./search";
 import { expect, type Page, test } from "./test";
@@ -60,12 +60,12 @@ test("keystrokes embed nothing, and a pause embeds once and lists the hit words 
     const options = dialog.getByRole("option");
 
     await box.pressSequentially(query, { delay: 25 });
-    expect(await embeddedQueries()).toEqual([]);
+    expect(await queryEmbeddings()).toEqual({});
     await expect(options).toHaveCount(2);
     const highlighted = await box.getAttribute("aria-activedescendant");
     expect(highlighted).toMatch(/^search-option-issue-/);
 
-    await expect.poll(embeddedQueries).toEqual([query]);
+    await expect.poll(queryEmbeddings).toEqual({ [query]: 1 });
     await expect(options).toHaveCount(3);
     await expect(page.locator(`#search-option-issue-${fixture.octant}`)).toBeVisible();
 
@@ -74,7 +74,7 @@ test("keystrokes embed nothing, and a pause embeds once and lists the hit words 
     const opened = (highlighted ?? "").replace("search-option-issue-", "");
     await expect(page).toHaveURL(new RegExp(`/issues/${opened}$`));
     expect([fixture.sightings, fixture.brightness]).toContain(opened);
-    expect(await embeddedQueries()).toEqual([query]);
+    expect(await queryEmbeddings()).toEqual({ [query]: 1 });
   } finally {
     await context.close();
   }
@@ -96,16 +96,16 @@ test("a query typed faster than the pause embeds once however many letters it ha
 
     const typed = `${query} sightings`;
     await box.pressSequentially(typed, { delay: 25 });
-    expect(await embeddedQueries()).toEqual([]);
+    expect(await queryEmbeddings()).toEqual({});
     await expect(dialog.getByRole("option")).toHaveCount(2);
     await expect(dialog.getByRole("option").first()).toHaveAttribute(
       "id",
       `search-option-issue-${fixture.sightings}`
     );
 
-    await expect.poll(embeddedQueries).toEqual([typed]);
+    await expect.poll(queryEmbeddings).toEqual({ [typed]: 1 });
     await expect(page.locator(`#search-option-issue-${fixture.sightings}`)).toBeVisible();
-    expect(await embeddedQueries()).toEqual([typed]);
+    expect(await queryEmbeddings()).toEqual({ [typed]: 1 });
   } finally {
     await context.close();
   }

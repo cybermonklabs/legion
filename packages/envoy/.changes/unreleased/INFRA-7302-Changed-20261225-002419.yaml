@@ -1,0 +1,37 @@
+kind: Changed
+body: |-
+  A search of the present that a caller waits on waits for its query embedding at most 900 ms after
+  the embedding began, or until its BM25 read and capped count answer where that is later. A search
+  whose embedding has not answered by then answers by keywords from the read it already made,
+  marked embedder_unavailable, and its record says embed_timeout, with an embed_wait step that
+  timed out. A search the question answerer makes for an answer run keeps waiting for its
+  embedding within the embedding's own 3 s bound and its run's deadline, as before. Every query
+  embedding, a search's and the related-item check's, now sends its call to the model service twice
+  at once and takes the first answer; it counts as one embedding and holds one meaning slot.
+  DISPATCH_AZURE_EMBED_HEDGE_DEPLOYMENT, optional and Azure-only, sends each query embedding's
+  second call to another deployment of the same model and version on the same endpoint with the
+  same credential; unset, both calls go to DISPATCH_AZURE_EMBED_DEPLOYMENT. The answer is compared
+  as the primary deployment's vectors, and the embedding queue never calls the second deployment. A
+  call to the second deployment that fails is logged at WARN once, and again only after a call to
+  it has answered. A search record's embed step lists each call its embedding sent, in a new
+  `calls` member of the step that both search-records routes answer: the deployment, its time, its
+  outcome, whether its answer was the one taken, how long the endpoint's host had had no call from
+  the process when the embedding began, Azure's routing headers, and the names alone of the
+  answer's other headers. DISPATCH_EMBED_KEEP_WARM_INTERVAL, off unless set and Azure-only, sends
+  one short query embedding to the one deployment DISPATCH_EMBED_KEEP_WARM_DEPLOYMENT names, the
+  primary's (the default) or the second deployment, whenever the host has had no call for that
+  long; such a call stores no search record and takes no meaning slot. A search record's
+  pipeline_version names the second deployment and the keep-warm where they are set, and is
+  unchanged where none is. `envoy-infra:gcp:Dispatch` takes three optional inputs of the Azure
+  embedder's group, each unset by default and each refused without `azureEmbedEndpoint` and under
+  `clusterOnly`: `azureEmbedHedgeDeployment` renders DISPATCH_AZURE_EMBED_HEDGE_DEPLOYMENT,
+  `azureEmbedKeepWarmInterval` (plain) renders DISPATCH_EMBED_KEEP_WARM_INTERVAL as written, and
+  `azureEmbedKeepWarmDeployment` renders DISPATCH_EMBED_KEEP_WARM_DEPLOYMENT. Each renders on the
+  app's envoy-dispatch container only when set, so a deployment that sets none renders the pod it
+  rendered before. The component refuses an `azureEmbedKeepWarmInterval` that Dispatch would refuse
+  at boot (no Go duration as written, negative, or above 0 and below 1s) and an empty one, before
+  anything registers. It refuses a seed in either deployment once the value resolves, and a seed in
+  the interval before anything registers.
+time: 2026-12-25T00:24:19Z
+custom:
+    Issue: INFRA-7302

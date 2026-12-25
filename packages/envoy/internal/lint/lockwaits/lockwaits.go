@@ -239,6 +239,8 @@ var HelperSites = map[string][]string{
 	"internal/dispatch/store/github_link_flow.go":                    {"lockPendingLink"},
 	"internal/dispatch/store/github_snippets.go":                     {"lockSnippetCachePublication"},
 	"internal/dispatch/store/machine_login_revocations.go":           {"LockMachineLoginApprovals"},
+	"internal/dispatch/store/meaning_vectors_graph_build.go":         {"readyMeaningGraphBuildSession"},
+	"internal/dispatch/store/meaning_vectors_stale_sweep.go":         {"lockStaleSweepOwners", "lockStaleSweepProgress"},
 	"internal/dispatch/store/ownerlock.go": {
 		"OwnerLockStatement", "OwnersLockShared", "QueueLockOwner", "ownerLock", "ownerLockExclusive",
 		"ownerLockShared", "ownersLock", "ownersLockShared"},

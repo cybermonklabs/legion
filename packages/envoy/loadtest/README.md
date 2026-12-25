@@ -122,6 +122,19 @@ The binary carries `open-docs-2026-11-30.json` ([Standing inputs](#standing-inpu
 On the cluster copy, `cluster.sh open-docs` runs the drive alone in a Job, `--open-docs M` beside a step or a replay, and the pre-window phase on `loadgen open-docs-lists`' documents.
 Each command's `-h` gives its rules, files and fields.
 
+### The stub embedder
+
+**A query call waits as long as production's do, given `-query-delays`.**
+A query call (`input_type` `query`) is the one a reader waits for: a search, or a related-item check, embeds its own text and waits for the vector up to its bound (`internal/dispatch/api`, `embedQuery`).
+Answered as fast as a hash, that wait costs a run nothing, which production never sees.
+`loadgen stub-embed -query-delays <file>` names production's query embedding times, one a line in whole microseconds: the `embed_us` of each record of `GET /api/v2/search-records` in the window read, leaving out the records whose `embed_us` is null, which made no call; the route answers at most 500 records a page, so a whole window is every page of it (`jq -r '.items[].embed_us // empty'` over each page's body).
+The stub answers each query call that it would answer with vectors after a time drawn from those times uniformly at random, or until its caller gives up, and the call's log line ends `, query delay <n>us` with the time drawn, so a run's count and percentiles of what its embedder drew come from the stub's log.
+That draw is the query call's whole wait: it stands in for the `-sample` or `-latency` wait, which times the same call.
+A batch (`input_type` `document`) is the embedding queue's, which waits `-documents-latency`, and a refusal is what Azure answers before any model runs: neither draws a delay, and their lines name none.
+Without `-query-delays` no call draws one, and a query call waits its `-sample` draw or its `-latency`.
+A line that is not a whole number of microseconds, 0 or more, and a file with no time in it are refused naming the file and the line, before the port is taken.
+Each request whose body the stub read names its model (deployment) on its line, as `model "<name>"`, so a run whose Dispatch sends two deployments, as a hedged embedding call does, can tell their calls apart.
+
 ## Replay
 
 Use the [replay manifest](replay-2026-10-26.json) with its matching bundle and seed dump.

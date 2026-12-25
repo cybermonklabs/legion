@@ -124,6 +124,11 @@ func dispatchClusterOnlyRefusals() []dispatchInput {
 		{"issueCreateScope", func(a *gcp.DispatchArgs) { a.IssueCreateScope = true }},
 		{"issueCreateOutageProjects", func(a *gcp.DispatchArgs) { a.IssueCreateOutageProjects = []string{"LEGION"} }},
 		{"nativeRemovalStep", func(a *gcp.DispatchArgs) { a.NativeRemovalStep = true }},
+		{"databaseGauge", func(a *gcp.DispatchArgs) { a.DatabaseGauge = pulumi.BoolRef(true) }},
+		{"indexUpkeepTables", func(a *gcp.DispatchArgs) { a.IndexUpkeepTables = []string{"public.meaning_vectors_p_*"} }},
+		{"meaningGraphBuildMemory", func(a *gcp.DispatchArgs) { a.MeaningGraphBuildMemory = pulumi.StringRef("52GB") }},
+		{"meaningGraphBuildCpus", func(a *gcp.DispatchArgs) { a.MeaningGraphBuildCpus = pulumi.IntRef(4) }},
+		{"meaningGraphBuildWorkers", func(a *gcp.DispatchArgs) { a.MeaningGraphBuildWorkers = pulumi.IntRef(0) }},
 		{"publicOrigin", func(a *gcp.DispatchArgs) { a.PublicOrigin = dispatchPublicOrigin }},
 		{"servedOrigins", func(a *gcp.DispatchArgs) { a.ServedOrigins = []string{dispatchServedOrigin} }},
 		{"formerOrigins", func(a *gcp.DispatchArgs) { a.FormerOrigins = []string{dispatchFormerOrigin} }},
@@ -211,6 +216,11 @@ func dispatchClusterOnlyRefusals() []dispatchInput {
 		{"allowedNamespaces", func(a *gcp.DispatchArgs) { a.AllowedNamespaces = []string{"envoy"} }},
 		{"azureEmbedEndpoint", func(a *gcp.DispatchArgs) { a.AzureEmbedEndpoint = pulumi.String(azureEmbedEndpoint) }},
 		{"azureEmbedDeployment", func(a *gcp.DispatchArgs) { a.AzureEmbedDeployment = pulumi.String("example-embed-deployment") }},
+		{"azureEmbedHedgeDeployment", func(a *gcp.DispatchArgs) { a.AzureEmbedHedgeDeployment = pulumi.String("example-hedge-deployment") }},
+		{"azureEmbedKeepWarmInterval", func(a *gcp.DispatchArgs) { a.AzureEmbedKeepWarmInterval = pulumi.StringRef("45s") }},
+		{"azureEmbedKeepWarmDeployment", func(a *gcp.DispatchArgs) {
+			a.AzureEmbedKeepWarmDeployment = pulumi.String("example-embed-deployment")
+		}},
 		{"azureEmbedTokensPerMinute", func(a *gcp.DispatchArgs) { a.AzureEmbedTokensPerMinute = pulumi.IntRef(300000) }},
 		{"azureEmbedKeySecret", func(a *gcp.DispatchArgs) { a.AzureEmbedKeySecret = pulumi.String(azureEmbedKeySecret) }},
 		{"azureTenantId", func(a *gcp.DispatchArgs) { a.AzureTenantId = pulumi.String(azureTenantID) }},

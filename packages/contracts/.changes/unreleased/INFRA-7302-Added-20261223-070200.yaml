@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  The Dispatch API documents describe `degraded` and `degraded_cause` on `SearchRecordRead`, which
+  `GET /api/v1/search-records` and `GET /api/v2/search-records` answer in each record: the mark the
+  search's answer carried (`embedder_unavailable`, `meaning_timeout`, `indexes_building` or
+  `meaning_partial`), and its cause, `graph_missing`, `graph_cold`, `reach_failed`, `graph_held` or
+  `filter_budget` beside `meaning_partial`, and `slots_busy` or `embed_failed` beside
+  `embedder_unavailable`. Each is null where the answer was not marked or the mark takes no cause,
+  and in every record stored before them.
+time: 2026-12-23T07:02:00Z
+custom:
+    Issue: INFRA-7302

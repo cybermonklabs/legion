@@ -184,6 +184,7 @@ func (state *startupState) prepareServer() {
 		state.shares.Run(ctx)
 	}()
 	waitShares := func() { <-sharesStopped }
+	waitKeepWarm := startKeepWarm(ctx, clock.Real(), boot.Embedder.KeepWarmInterval, state.keepWarm)
 	exitAfterIntakes := func() {
 		cancel()
 		waitIntakes()
@@ -202,6 +203,7 @@ func (state *startupState) prepareServer() {
 	state.waitCounts = waitCounts
 	state.waitPush = waitPush
 	state.waitShares = waitShares
+	state.waitKeepWarm = waitKeepWarm
 	state.exitAfterIntakes = exitAfterIntakes
 }
 
@@ -216,6 +218,7 @@ func (state *startupState) serve() {
 	serving, background := state.serving, state.background
 	waitIntakes, waitFill, waitCounts := state.waitIntakes, state.waitFill, state.waitCounts
 	waitShares, waitCancel := state.waitShares, state.waitCancel
+	waitKeepWarm := state.waitKeepWarm
 	outboxStopped := state.outboxStopped
 	appCfg, sweeper := state.appCfg, state.sweeper
 	gitHubReadCopy, reconcile := state.gitHubReadCopy, state.reconcile
@@ -252,6 +255,7 @@ func (state *startupState) serve() {
 				waitFill()
 				waitCounts()
 				waitShares()
+				waitKeepWarm()
 				waitCancel()
 				state.waitPush()
 				slog.Info("dispatch: stopped while waiting for admission to the registry of live server processes")
@@ -283,6 +287,7 @@ func (state *startupState) serve() {
 			state.startTextTreeFill()
 		}
 		state.startMeaningVectorIndexBuild()
+		state.startIndexUpkeep()
 		state.startAnnouncer()
 		// kept for one release: decisions-step
 		if !boot.HoldDecisionsStep {
@@ -317,6 +322,7 @@ func (state *startupState) serve() {
 		waitFill()
 		waitCounts()
 		waitShares()
+		waitKeepWarm()
 		waitCancel()
 		state.waitPush()
 		<-deferredIndexesDone

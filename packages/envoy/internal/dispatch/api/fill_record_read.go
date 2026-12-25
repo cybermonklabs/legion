@@ -6,15 +6,20 @@ import (
 	"sync/atomic"
 	"time"
 
+	"golang.org/x/sync/singleflight"
+
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
 
 const fillRecordReread = time.Second
 
+const fillRecordReadBound = 10 * time.Second
+
 type fillRecordRead struct {
 	filled   atomic.Bool
 	rereadAt atomic.Int64
+	reads    singleflight.Group
 }
 
 func (r *fillRecordRead) done(ctx context.Context, c clock.Clock, read func(context.Context) (bool, error), warning string) bool {
@@ -24,20 +29,38 @@ func (r *fillRecordRead) done(ctx context.Context, c clock.Clock, read func(cont
 	if r.filled.Load() {
 		return true
 	}
-	now := c.Now().UnixNano()
-	at := r.rereadAt.Load()
-	if now < at || !r.rereadAt.CompareAndSwap(at, now+int64(fillRecordReread)) {
+	if c.Now().UnixNano() < r.rereadAt.Load() {
 		return false
 	}
-	done, err := read(ctx)
-	if err != nil {
-		if ctx.Err() == nil {
-			slog.Warn(warning, "error", err)
+	answer := r.reads.DoChan("", func() (any, error) {
+		if r.filled.Load() {
+			return true, nil
 		}
+		now := c.Now().UnixNano()
+		if now < r.rereadAt.Load() {
+			return false, nil
+		}
+		readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), fillRecordReadBound)
+		defer cancel()
+		done, err := read(readCtx)
+		switch {
+		case err != nil:
+			if ctx.Err() == nil {
+				slog.Warn(warning, "error", err)
+			}
+			r.rereadAt.Store(now + int64(fillRecordReread))
+			return false, nil
+		case done:
+			r.filled.Store(true)
+		default:
+			r.rereadAt.Store(now + int64(fillRecordReread))
+		}
+		return done, nil
+	})
+	select {
+	case result := <-answer:
+		return result.Val.(bool)
+	case <-ctx.Done():
 		return false
 	}
-	if done {
-		r.filled.Store(true)
-	}
-	return done
 }

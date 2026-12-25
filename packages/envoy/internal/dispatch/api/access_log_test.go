@@ -1362,7 +1362,6 @@ func TestASearchsRequestLineNamesItsKeyAndShape(t *testing.T) {
 	issue := createInteractionIssue(t, handler, "SHAPE", "Lighthouse keeper roster", "The keeper logs the tide at dawn.")
 	searchComment(t, handler, issue.Key, "alice", "The lighthouse keeper logs the tide at dawn.")
 	processAllPending(t, database, embedder)
-	RefreshEverySearchTermStats(context.Background(), database.Pool)
 	recordEmbeddingProjectKeyFill(t, database, true)
 	logged := captureLog(t)
 
@@ -1505,7 +1504,8 @@ func TestASearchAtACutNamesItsKeyAndShape(t *testing.T) {
 	const degradedQuery = "lighthouse keeper"
 	embedder := refusingQueryEmbedder{fakeEmbedder: &fakeEmbedder{vectors: map[string][]float32{}}, refused: degradedQuery}
 	logged, logger := serverLog()
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder, clock: clocktest.Held(), logger: logger})
+	held := clocktest.Held()
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder, clock: held, logger: logger})
 	issue := createInteractionIssue(t, handler, "CUTSHAPE", "Lighthouse keeper roster", "The keeper logs the tide at dawn.")
 	searchComment(t, handler, issue.Key, "alice", "The lighthouse keeper logs the tide at dawn.")
 	processAllPending(t, database, embedder)
@@ -1549,6 +1549,9 @@ func TestASearchAtACutNamesItsKeyAndShape(t *testing.T) {
 	} {
 		t.Run(shape.name, func(t *testing.T) {
 			recordEmbeddingProjectKeyFill(t, database, shape.filled)
+			if shape.filled {
+				held.Advance(fillRecordReread)
+			}
 			line, _ := sendSearch(t, handler, logged, shape.path, shape.query, false)
 			if got, _ := horizontest.Field(line, "search_shape"); got != shape.want {
 				t.Errorf("the request line names no search_shape=%s: %s", shape.want, line)

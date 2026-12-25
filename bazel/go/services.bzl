@@ -52,6 +52,13 @@ SERVICES = {
         },
         data = [],
     ),
+    "postgres_posix_dsm": struct(
+        label = "//bazel/postgres:server_posix_dsm",
+        env = {
+            "DISPATCH_POSIX_DSM_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_posix_dsm",
+        },
+        data = [],
+    ),
     "postgres_commit_ts": struct(
         label = "//bazel/postgres:server_commit_ts",
         env = {

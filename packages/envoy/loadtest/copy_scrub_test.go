@@ -634,7 +634,7 @@ func TestTheCopyRenamesAPrivateProjectsMeaningVectorPartition(t *testing.T) {
 	if err := database.EnsureMeaningVectorPartitions(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := database.BuildMeaningVectorIndexes(ctx); err != nil {
+	if _, err := database.BuildMeaningVectorIndexes(ctx, store.GraphBuildBudget{}); err != nil {
 		t.Fatal(err)
 	}
 	schemaSpelling := func() []string {

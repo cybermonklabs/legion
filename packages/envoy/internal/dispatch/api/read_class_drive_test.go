@@ -720,14 +720,7 @@ func (w *driveWorld) precheck(t *testing.T) {
 			upserts, unmarked, writesIn(roster))
 	}
 
-	related := send(readOnly, "the pre-check's related read of a project with no term statistics",
-		"/api/v1/projects/$precheckProject/related?title=Drive+every+row&text=The+issue+page+lists+every+open+ask")
-	totals, unmarked := count(related, statementOf(`\b(insert\s+into|update)\s+search_term_totals\b`))
-	if totals == 0 || unmarked != totals {
-		t.Fatalf("the pre-check's related read made %d writes of search_term_totals, %d of them on the server's own context, want the refresh's, all there: %v",
-			totals, unmarked, writesIn(related))
-	}
-	t.Logf("the pre-check saw a session's tie on its first read, one insert into text_trees, one upsert of route_roster on the server's own context, and %d writes of search_term_totals there", totals)
+	t.Logf("the pre-check saw a session's tie on its first read, one insert into text_trees and one upsert of route_roster on the server's own context")
 	w.staleRoster(t)
 }
 

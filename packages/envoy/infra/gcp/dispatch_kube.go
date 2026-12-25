@@ -696,6 +696,21 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	if len(s.issueCreateOutageProjects) > 0 {
 		appEnv = append(appEnv, valueEnv("DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS", strings.Join(s.issueCreateOutageProjects, " ")))
 	}
+	if s.meaningGraphBuildMemory != nil {
+		appEnv = append(appEnv, valueEnv("DISPATCH_MEANING_GRAPH_BUILD_MEMORY", *s.meaningGraphBuildMemory))
+	}
+	if s.meaningGraphBuildCPUs != nil {
+		appEnv = append(appEnv, valueEnv("DISPATCH_MEANING_GRAPH_BUILD_CPUS", strconv.Itoa(*s.meaningGraphBuildCPUs)))
+	}
+	if s.meaningGraphBuildWorkers != nil {
+		appEnv = append(appEnv, valueEnv("DISPATCH_MEANING_GRAPH_BUILD_WORKERS", strconv.Itoa(*s.meaningGraphBuildWorkers)))
+	}
+	if s.databaseGauge {
+		appEnv = append(appEnv, corev1.EnvVarArgs{Name: pulumi.String("DISPATCH_DATABASE_GAUGE"), Value: database.connectionName})
+	}
+	if len(s.indexUpkeepTables) > 0 {
+		appEnv = append(appEnv, valueEnv("DISPATCH_INDEX_UPKEEP_TABLES", strings.Join(s.indexUpkeepTables, ",")))
+	}
 	nativeRemovalStep := "off"
 	if s.nativeRemovalStep {
 		nativeRemovalStep = "on"
@@ -767,6 +782,15 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 			valueEnv("DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE", strconv.Itoa(s.azure.tokensPerMinute)))
 		if args.AzureEmbedDeployment != nil {
 			appEnv = append(appEnv, corev1.EnvVarArgs{Name: pulumi.String("DISPATCH_AZURE_EMBED_DEPLOYMENT"), Value: refuseDispatchSeed(args.AzureEmbedDeployment, dispatch, "azureEmbedDeployment")})
+		}
+		if args.AzureEmbedHedgeDeployment != nil {
+			appEnv = append(appEnv, corev1.EnvVarArgs{Name: pulumi.String("DISPATCH_AZURE_EMBED_HEDGE_DEPLOYMENT"), Value: refuseDispatchSeed(args.AzureEmbedHedgeDeployment, dispatch, "azureEmbedHedgeDeployment")})
+		}
+		if s.azure.keepWarmInterval != "" {
+			appEnv = append(appEnv, valueEnv("DISPATCH_EMBED_KEEP_WARM_INTERVAL", s.azure.keepWarmInterval))
+		}
+		if args.AzureEmbedKeepWarmDeployment != nil {
+			appEnv = append(appEnv, corev1.EnvVarArgs{Name: pulumi.String("DISPATCH_EMBED_KEEP_WARM_DEPLOYMENT"), Value: refuseDispatchSeed(args.AzureEmbedKeepWarmDeployment, dispatch, "azureEmbedKeepWarmDeployment")})
 		}
 	}
 	if key, ok := secrets.byVolume(dispatchAzureKeyVolume); ok {

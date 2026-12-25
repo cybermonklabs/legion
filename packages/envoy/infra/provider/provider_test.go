@@ -319,12 +319,19 @@ func TestSchemaServesTheDispatchComponentWithItsSecrets(t *testing.T) {
 	require.False(t, dispatch.InputProperties["natsAudience"].Secret)
 	require.NotContains(t, dispatch.RequiredInputs, "natsAudience")
 	for _, input := range []string{
-		"azureEmbedEndpoint", "azureEmbedDeployment", "azureEmbedTokensPerMinute", "azureEmbedKeySecret",
+		"azureEmbedEndpoint", "azureEmbedDeployment", "azureEmbedHedgeDeployment", "azureEmbedKeepWarmInterval",
+		"azureEmbedKeepWarmDeployment", "azureEmbedTokensPerMinute", "azureEmbedKeySecret",
 		"azureTenantId", "azureClientId", "azureFederationAudience",
 	} {
 		require.Contains(t, dispatch.InputProperties, input)
 		require.False(t, dispatch.InputProperties[input].Secret, input)
 		require.NotContains(t, dispatch.RequiredInputs, input)
+	}
+	require.Equal(t, "string", dispatch.InputProperties["azureEmbedKeepWarmInterval"].Type)
+	require.True(t, dispatch.InputProperties["azureEmbedKeepWarmInterval"].Plain)
+	for _, input := range []string{"azureEmbedHedgeDeployment", "azureEmbedKeepWarmDeployment"} {
+		require.Equal(t, "string", dispatch.InputProperties[input].Type, input)
+		require.False(t, dispatch.InputProperties[input].Plain, input)
 	}
 	require.Equal(t, "string", dispatch.InputProperties["consumerNames"].Type)
 	require.Equal(t, "boolean", dispatch.InputProperties["replaceUnderHold"].Type)

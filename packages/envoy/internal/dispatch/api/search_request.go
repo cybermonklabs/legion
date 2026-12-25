@@ -51,6 +51,7 @@ type searchParameters struct {
 	viewer         model.Viewer
 	logKey         string
 	clock          clock.Clock
+	deadline       time.Time
 }
 
 func (p searchParameters) boundClock() clock.Clock {
@@ -247,7 +248,9 @@ func searchKeysIn(words []string) []string {
 	return keys
 }
 
-func (s *server) searchOwnIssueKeys(ctx context.Context, q, scope string) ([]string, error) {
+// searchOwnIssueKeysOn reads the issues q names on db: a search's reads under its deadline, or the
+// transaction ExplainSearch explains the search's statement in.
+func searchOwnIssueKeysOn(ctx context.Context, db store.Queryer, q, scope string) ([]string, error) {
 	keys, number := searchKeyForms(q)
 	if len(keys) != 0 {
 		return keys, nil
@@ -255,7 +258,7 @@ func (s *server) searchOwnIssueKeys(ctx context.Context, q, scope string) ([]str
 	if number == 0 {
 		return []string{}, nil
 	}
-	rows, err := s.deps.Store.Pool.Query(ctx,
+	rows, err := db.Query(ctx,
 		`select key from issues where number = $1 and ($2 = '' or project_key = $2) order by project_key`, number, scope)
 	if err != nil {
 		return nil, err

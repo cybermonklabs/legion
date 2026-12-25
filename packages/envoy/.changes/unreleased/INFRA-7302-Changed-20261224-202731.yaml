@@ -1,0 +1,14 @@
+kind: Changed
+body: |-
+  The search items worker, the search items fill and the term picker's rebuild of a queued item
+  make each item's keyword vector from the item's own text, with the functions the keyword
+  triggers use, in place of copying `issues.search`, the `search` column of `comments`, `asks` and
+  `messages`, or `document_search.search`: so each item holds the vector it held before, and those
+  columns and the triggers that keep them are no longer inputs of `search_items`. The triggers and
+  columns are still written as before, for the release before. Making a vector costs the worker a
+  parse of the item's text: about 0.1 s for a document or a primary document of 470 KB. Migration
+  `20261224203453` adds a trigger on `artifact_versions` that queues an issue at each new version
+  of its primary document, whose text is part of the issue's.
+time: 2026-12-24T20:27:31Z
+custom:
+  Issue: INFRA-7302

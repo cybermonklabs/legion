@@ -83,6 +83,10 @@ func treeRig(t *testing.T, rows []treeRow) ruleRig {
 	if err := rig.database.Pool.SendBatch(context.Background(), batch).Close(); err != nil {
 		t.Fatalf("load the case: %v", err)
 	}
+	// A create's near-copy gate drains search_items_queue first in a test server
+	// (drainSearchItemsBeforeSearch), so the case's own queued items are drained here: a refused
+	// write's fingerprint then holds only what the write itself changed.
+	drainSearchItems(t, context.Background(), rig.database)
 	return rig
 }
 

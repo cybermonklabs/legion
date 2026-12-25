@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  `envoy-infra:gcp:Dispatch` takes `databaseGauge` and `indexUpkeepTables`, the two settings of
+  the index upkeep a deployment sets. `databaseGauge: true` renders `DISPATCH_DATABASE_GAUGE` with
+  the connection name of the instance the app's `cloud-sql-proxy` connects to, the component's own
+  or the one `existingDatabaseInstance` names. `indexUpkeepTables` renders
+  `DISPATCH_INDEX_UPKEEP_TABLES`, its entries comma-joined in order, and refuses, naming the input
+  and the entry's index, an empty entry and each entry Dispatch's reader of the setting refuses at
+  boot. Both render on the app's container alone, right before `DISPATCH_LISTEN_HOST`, and only
+  when set, and `clusterOnly` refuses both.
+time: 2026-12-17T16:37:36Z
+custom:
+  Issue: INFRA-8789
