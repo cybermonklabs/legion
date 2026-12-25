@@ -78,17 +78,8 @@ func awaitAskQuestion(t *testing.T, handler http.Handler, askID, question string
 // rather than for a clock.
 func drainBlockIndexes(t *testing.T, database *store.Store, service *docs.Service) {
 	t.Helper()
-	leases := storetest.Leases(t, database.Pool)
-	ctx, stop := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		service.RunBlockIndexReconciliation(ctx, leases)
-	}()
-	defer func() {
-		stop()
-		<-done
-	}()
+	wake, stop := runBlockIndexes(t, database, service)
+	defer stop()
 	testwait.UntilPolling(t, 20*time.Millisecond, "the block index to owe nothing (scopes, documents and items owed)", func() (string, bool) {
 		var scopes, documents, items int
 		if err := database.Pool.QueryRow(context.Background(), `
@@ -100,9 +91,37 @@ func drainBlockIndexes(t *testing.T, database *store.Store, service *docs.Servic
 		`).Scan(&scopes, &documents, &items); err != nil {
 			t.Fatalf("read what the block index owes: %v", err)
 		}
-		return fmt.Sprintf("%d scopes, %d documents and %d items owed", scopes, documents, items),
-			scopes == 0 && documents == 0 && items == 0
+		nothing := scopes == 0 && documents == 0 && items == 0
+		if !nothing {
+			wake()
+		}
+		return fmt.Sprintf("%d scopes, %d documents and %d items owed", scopes, documents, items), nothing
 	})
+}
+
+// runBlockIndexes runs the block-index reconciliation until stop. A pass indexes what is owed when it
+// starts, and the next is a period of 30 s away (docs.BlockIndexReconcileInterval), so a test that
+// finds something still owed calls wake, which asks for one more pass, rather than wait it out.
+func runBlockIndexes(t *testing.T, database *store.Store, service *docs.Service) (wake, stop func()) {
+	t.Helper()
+	leases := storetest.Leases(t, database.Pool)
+	ctx, cancel := context.WithCancel(context.Background())
+	done, wakes := make(chan struct{}), make(chan struct{}, 1)
+	go func() {
+		defer close(done)
+		service.RunBlockIndexReconciliationOnWake(ctx, leases, wakes)
+	}()
+	wake = func() {
+		select {
+		case wakes <- struct{}{}:
+		default:
+		}
+	}
+	stop = func() {
+		cancel()
+		<-done
+	}
+	return wake, stop
 }
 
 // documentRefsTo is how many rows of refs the document writes to the issue key: the document's
