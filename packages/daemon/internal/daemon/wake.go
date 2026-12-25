@@ -219,14 +219,23 @@ func (w *workflowRuntime) fireTaskBackstop(ctx context.Context, backstop store.P
 	if held.ServingCheck().Look != 0 || held.ServingRetro() != 0 {
 		return false, nil
 	}
-	if held.Project != backstop.Project || held.Issue != backstop.Issue || held.Role != backstop.Role ||
-		!held.Released() || held.Session == "" || held.LastReady.After(backstop.ArmedAt) {
+	if held.Project != backstop.Project || held.Issue != backstop.Issue || held.Role != backstop.Role || held.Generation == 0 {
 		return true, nil
 	}
-	// A backstop for an older task process cannot authorize the claim that replaced it.
+	if held.LastReady.After(backstop.ArmedAt) {
+		return true, w.settleTaskBackstop(ctx, backstop)
+	}
+	if !held.Released() || held.Session == "" {
+		return true, nil
+	}
 	var matched *store.SavedTaskLaunch
+	var unresolved bool
 	for i := range launches {
 		launch := &launches[i]
+		if launch.ProcessGeneration == 0 || launch.Session == "" || launch.ProcessGeneration > held.Generation {
+			unresolved = true
+			continue
+		}
 		if launch.ProcessGeneration != held.Generation || launch.Session != held.Session {
 			continue
 		}
@@ -236,7 +245,11 @@ func (w *workflowRuntime) fireTaskBackstop(ctx context.Context, backstop store.P
 		matched = launch
 	}
 	if matched == nil {
-		return true, nil
+		// Unbound launches may still acquire custody, and a newer launch can race the claim read.
+		if unresolved {
+			return true, nil
+		}
+		return true, w.settleTaskBackstop(ctx, backstop)
 	}
 	client, ok := w.dispatch.(dispatch.TaskWorkflowClient)
 	if !ok || w.taskIssues == nil {
@@ -244,6 +257,7 @@ func (w *workflowRuntime) fireTaskBackstop(ctx context.Context, backstop store.P
 	}
 	eligible, err := client.TaskLaunchEligible(ctx, matched.TaskLaunch, held.Session, matched.TaskLaunchProof)
 	if taskCustodyRefusal(err) {
+		// Dispatch also refuses a current launch whose work is temporarily blocked.
 		return true, nil
 	}
 	if err != nil || !eligible {
@@ -252,11 +266,15 @@ func (w *workflowRuntime) fireTaskBackstop(ctx context.Context, backstop store.P
 	if err := w.readAffectedTaskIssue(ctx, matched.Issue); err != nil {
 		return true, err
 	}
+	return true, w.settleTaskBackstop(ctx, backstop)
+}
+
+func (w *workflowRuntime) settleTaskBackstop(ctx context.Context, backstop store.PodWakeBackstop) error {
 	pods, err := w.idleStore.PodRecordsOf(backstop.Project)
 	if err != nil {
-		return true, err
+		return err
 	}
-	return true, store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+	return store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		_, err := pods.FirePodBackstop(ctx, tx, backstop.ID)
 		return err
 	})

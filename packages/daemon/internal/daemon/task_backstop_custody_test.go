@@ -27,7 +27,7 @@ import (
 
 func TestADueWorkerBackstopUsesOnlyTheExactCurrentTaskCustody(t *testing.T) {
 	t.Parallel()
-	for _, mode := range []string{"current task", "different process and session", "backstop predates the current process", "historical worker"} {
+	for _, mode := range []string{"current task", "different process and session", "different session", "backstop predates the current process", "unbound task", "historical worker"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx := t.Context()
 			w, pool, _ := wakeRuntime(t)
@@ -60,14 +60,19 @@ func TestADueWorkerBackstopUsesOnlyTheExactCurrentTaskCustody(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if err := w.idleStore.RecordTaskSession(ctx, saved, held.Session); err != nil {
-					t.Fatal(err)
-				}
-				if err := w.idleStore.BindTaskProcess(ctx, saved, held.Generation); err != nil {
-					t.Fatal(err)
+				if mode != "unbound task" {
+					if err := w.idleStore.RecordTaskSession(ctx, saved, held.Session); err != nil {
+						t.Fatal(err)
+					}
+					if err := w.idleStore.BindTaskProcess(ctx, saved, held.Generation); err != nil {
+						t.Fatal(err)
+					}
 				}
 				if mode == "different process and session" {
-					held.Generation, held.Session = 2, "another-worker"
+					held.Generation = 2
+				}
+				if mode == "different process and session" || mode == "different session" {
+					held.Session = "another-worker"
 					if err := w.idleStore.PutClaim(ctx, held); err != nil {
 						t.Fatal(err)
 					}
@@ -99,6 +104,7 @@ func TestADueWorkerBackstopUsesOnlyTheExactCurrentTaskCustody(t *testing.T) {
 			w.handlers = []intake.Handler{workflow.New(records, workflow.Config{Project: "LEGION", Pods: podRecords, Linger: time.Hour}, quietLogger(), workflowtest.Core)}
 			var proofs, applied atomic.Int32
 			var authority atomic.Int32
+			authority.Store(http.StatusServiceUnavailable)
 			server := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, req *http.Request) {
 				rw.Header().Set("Content-Type", "application/json")
 				switch req.URL.Path {
@@ -111,8 +117,13 @@ func TestADueWorkerBackstopUsesOnlyTheExactCurrentTaskCustody(t *testing.T) {
 						rw.WriteHeader(http.StatusBadRequest)
 						return
 					}
-					if authority.Load() == 0 {
-						rw.WriteHeader(http.StatusServiceUnavailable)
+					switch status := int(authority.Load()); status {
+					case http.StatusServiceUnavailable:
+						rw.WriteHeader(status)
+						return
+					case http.StatusConflict:
+						rw.WriteHeader(status)
+						_ = json.NewEncoder(rw).Encode(map[string]string{"code": "RUN_REPORT_CONFLICT", "error": "the run or launch is not current"})
 						return
 					}
 					_ = json.NewEncoder(rw).Encode(map[string]bool{"eligible": true})
@@ -163,24 +174,40 @@ func TestADueWorkerBackstopUsesOnlyTheExactCurrentTaskCustody(t *testing.T) {
 				}
 				return
 			}
-			check(false, 0)
 			if mode != "current task" {
+				settled := mode != "unbound task"
+				check(settled, 0)
+				if settled {
+					rows, err := w.idleStore.DuePodBackstops(ctx, "legion", now)
+					if err != nil || len(rows) != 0 {
+						t.Fatalf("settled stale wake %d reappeared: %+v, %v", id, rows, err)
+					}
+				}
+				w.fireDueBackstops(ctx, now)
+				check(settled, 0)
 				if proofs.Load() != 0 || applied.Load() != 0 || witness.reads != 0 {
-					t.Fatalf("stale custody yielded %d exact proof calls, %d applied reads and %d positional reads, want zero", proofs.Load(), applied.Load(), witness.reads)
+					t.Fatalf("ineligible custody yielded %d exact proof calls, %d applied reads and %d positional reads, want zero", proofs.Load(), applied.Load(), witness.reads)
 				}
 				return
 			}
+			check(false, 0)
 			if proofs.Load() != 1 || applied.Load() != 0 {
 				t.Fatalf("unavailable proof got %d proof calls and %d applied reads, want one and zero", proofs.Load(), applied.Load())
 			}
-			authority.Store(1)
+			authority.Store(http.StatusConflict)
+			w.fireDueBackstops(ctx, now)
+			check(false, 0)
+			if proofs.Load() != 2 || applied.Load() != 0 {
+				t.Fatalf("not-ready proof got %d proof calls and %d applied reads, want two and zero", proofs.Load(), applied.Load())
+			}
+			authority.Store(http.StatusOK)
 			w.fireDueBackstops(ctx, now)
 			check(false, 0)
 			w.fireDueBackstops(ctx, now)
 			check(true, 0)
 			w.fireDueBackstops(ctx, now)
-			if proofs.Load() != 3 || applied.Load() != 2 || witness.reads != 0 {
-				t.Fatalf("task wake got %d proof calls, %d applied reads and %d positional reads, want three, two and zero", proofs.Load(), applied.Load(), witness.reads)
+			if proofs.Load() != 4 || applied.Load() != 2 || witness.reads != 0 {
+				t.Fatalf("task wake got %d proof calls, %d applied reads and %d positional reads, want four, two and zero", proofs.Load(), applied.Load(), witness.reads)
 			}
 		})
 	}
