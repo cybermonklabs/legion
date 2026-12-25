@@ -1845,7 +1845,8 @@ function negativeControls(manifest: Manifest): NegativeControl[] {
       problem.startsWith(`${extraSubjectPath}{`) &&
       problem.endsWith("}, want absent") &&
       problem.includes(`"commit":"${addedCommit}"`) &&
-      problem.includes('"ci":{')
+      problem.includes('"ci":{') &&
+      problem.includes('"url":')
   );
   const c2Read = firstReadOf("c2-json");
   const c1Read = firstReadOf("c1-json");

@@ -127,7 +127,7 @@ function withoutCheckAdditions(
   other: JsonValue | undefined,
   known: KnownAdditions
 ): JsonValue {
-  if (!isObject(check)) return check;
+  if (!isObject(check) || other === undefined) return check;
   const wanted = objectOf(other);
   let out: JsonObject = check;
   if (
@@ -149,9 +149,11 @@ function withoutCheckAdditions(
       pass_stands: {
         ...pass,
         subjects: subjects.map((subject, index) => {
-          const subjectCi = isObject(subject) ? subject.ci : undefined;
-          if (!isObject(subject) || subjectCi === undefined) return subject;
           const otherSubject = Array.isArray(wantSubjects) ? wantSubjects[index] : undefined;
+          const subjectCi = isObject(subject) ? subject.ci : undefined;
+          if (!isObject(subject) || subjectCi === undefined || otherSubject === undefined) {
+            return subject;
+          }
           return { ...subject, ci: withoutRunLink(subjectCi, objectOf(otherSubject).ci, known) };
         }),
       },
