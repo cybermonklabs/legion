@@ -479,6 +479,13 @@ registry_head_bazel = use_repo_rule("//tools/moves/registry:inputs.bzl", "regist
 
 registry_head_bazel(name = "registry_head_bazel")
 
+default_registry = use_repo_rule("//tools/moves/cmd/legion-carry:default_registry.bzl", "default_registry")
+
+default_registry(
+    name = "legion_carry_default_registry",
+    bazel_version = "//:.bazelversion",
+)
+
 native_clock_inputs = use_repo_rule("//tools/moves/cmd/legion-carry:native_clock.bzl", "native_clock_inputs")
 
 native_clock_inputs(name = "native_clock_inputs")
