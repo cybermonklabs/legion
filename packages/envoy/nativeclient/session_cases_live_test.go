@@ -1001,7 +1001,7 @@ type serverTimerWait struct {
 
 // serverTimerWaits are the library's tests' waits on a NATS server's own timers.
 var serverTimerWaits = []serverTimerWait{{
-	dir: "publish", file: "stored_live_test.go", fn: "holdWithoutLeader", bound: "leaderlessReadWait",
+	dir: "publish", file: "leaderless_live_test.go", fn: "holdWithoutLeader", bound: "leaderlessReadWait",
 	why: "a copy of a stream that does not lead answers a read naming no leader only once nats-server's election timeout and lost-quorum threshold have run",
 }}
 
@@ -1433,7 +1433,7 @@ func refused() {
 	ctx, cancel := context.WithCancel(context.Background())
 }
 `,
-	"publish/stored_live_test.go": `package publish_test
+	"publish/leaderless_live_test.go": `package publish_test
 
 import (
 	"context"

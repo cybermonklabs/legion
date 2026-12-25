@@ -204,23 +204,25 @@ func TestGoVPairChangeCase1ANewPairIsTakenFromCatchupAndTheViewIsReadAgain(t *te
 func TestGoVPairChangeCase2AnEarlierRegistrationsMarkerChangesNoPosition(t *testing.T) {
 	t.Parallel()
 	x := registeredRig(t, 35)
-	storeRegistrationMarkerUnder(t, x.liveRig, x.writer.NotificationsIdentity(), 20)
+	marker := storeRegistrationMarkerUnder(t, x.liveRig, x.writer.NotificationsIdentity(), 20)
 	tap := newWireTap()
 	s := x.start(t, "s", tap.on, heldIssue)
 	x.s.tailRegistered(t, x.s.next(t, listenerwire.CatchupVerbTail), x.pair, 0, time.Time{})
-	// M1 comes in the connect read: the session holds it for the tail check that decides its pair,
-	// and only passing it moves mailbox_seq above 0.
 	v := x.awaitView(s, "M1 held for its tail check, or passed", func(v nativeclient.ContextView) bool {
-		return x.s.untaken(listenerwire.CatchupVerbTail) > 0 || v.MailboxSeq > 0
+		return x.s.untaken(listenerwire.CatchupVerbTail) > 0 || v.ReadSeq >= marker
 	})
-	if v.RegistrationSeq != x.pair.Seq || v.RegistrationStream != x.pair.Stream || v.MailboxSeq != 0 {
-		t.Fatalf("view %+v when the session read M1, want R2's pair %+v kept and M1 held for its tail check", v, x.pair)
+	if v.RegistrationSeq != x.pair.Seq || v.RegistrationStream != x.pair.Stream || v.MailboxSeq != 0 || v.ReadSeq != 0 || v.Activated {
+		t.Fatalf("view %+v when the session read M1, want R2's pair %+v kept, both cursors at 0 and no activation before its tail check", v, x.pair)
 	}
 	x.s.tailRegistered(t, x.s.next(t, listenerwire.CatchupVerbTail), x.pair, 0, time.Time{})
-	v = x.awaitView(s, "the marker passed", func(v nativeclient.ContextView) bool { return v.MailboxSeq > 0 && !v.Reading })
+	v = x.awaitView(s, "the marker passed", func(v nativeclient.ContextView) bool { return v.ReadSeq >= marker && !v.Reading })
+	if v.ReadSeq != marker || v.MailboxSeq != 0 || v.Activated {
+		t.Fatalf("view %+v after M1, want read_seq %d, mailbox_seq 0 and no activation", v, marker)
+	}
 	if v.RegistrationSeq != x.pair.Seq || v.RegistrationStream != x.pair.Stream {
 		t.Fatalf("view %+v, want R2's pair %+v kept", v, x.pair)
 	}
+	x.settled(t, s, tap)
 	if writes := registeredWrites(t, tap, x.ctx); len(writes) != 0 {
 		t.Fatalf("the session wrote registered positions %+v, want none", writes)
 	}

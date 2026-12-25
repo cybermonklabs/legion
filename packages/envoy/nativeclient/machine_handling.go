@@ -324,12 +324,15 @@ func (m *Machine) pass(c *contextState, f *native.Frame) {
 	}
 }
 
-// source_seq is the highest source the host handled, which a refused copy is not.
-func (m *Machine) advance(c *contextState, f *native.Frame) {
+func (m *Machine) passWork(c *contextState, f *native.Frame) {
 	m.pass(c, f)
 	if !c.pos.Activated && f.Subject == c.mailbox {
 		c.pos.MailboxSeq = max(c.pos.MailboxSeq, f.Sequence)
 	}
+}
+
+func (m *Machine) advance(c *contextState, f *native.Frame) {
+	m.passWork(c, f)
 	if cp := f.Item.Copy; cp != nil && cp.SourceSeq != nil {
 		if cp.SourceStreamID != c.pos.SourceStreamID {
 			c.pos.SourceStreamID, c.pos.SourceSeq = cp.SourceStreamID, *cp.SourceSeq

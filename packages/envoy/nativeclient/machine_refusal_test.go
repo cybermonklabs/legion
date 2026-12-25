@@ -178,7 +178,10 @@ func TestAPermanentRefusalIsDeadLetteredBeforeThePositionMoves(t *testing.T) {
 	}
 }
 
-func TestAPermanentRefusalMovesTheOwnMailboxOnlyAfterActivation(t *testing.T) {
+// A durable refusal moves its own mailbox floor before activation without moving the source pair
+// or activating the context. Sibling refusals leave that floor alone. This catches an activation
+// gate shared by durable refusals and no-host markers.
+func TestADurableRefusalMovesTheOwnMailboxBeforeActivation(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name       string
@@ -186,7 +189,7 @@ func TestAPermanentRefusalMovesTheOwnMailboxOnlyAfterActivation(t *testing.T) {
 		sibling    bool
 		mailboxSeq uint64
 	}{
-		{"own before activation", false, false, 3},
+		{"own before activation", false, false, 4},
 		{"own after activation", true, false, 4},
 		{"sibling before activation", false, true, 3},
 	} {
@@ -358,8 +361,8 @@ func TestARefusalThatWaitsAcrossARestoreIsMetAgainUnderTheNewIdentity(t *testing
 	if again.Request.Reason != nativeclient.CountEnvelopeRefused {
 		t.Fatalf("dead letter %+v, want the copy stored again refused for its envelope", again.Request)
 	}
-	if w := one[nativeclient.WritePosition](t, r.deadLettered(again)); w.Position.MailboxStreamID != streamB || w.Position.MailboxSeq != 4 || w.Position.ReadSeq != 6 || w.Position.SourceSeq != 40 || w.Position.Activated || w.Position.Outcome != native.OutcomeRefused {
-		t.Fatalf("position %+v, want copy 6 refused under %s with the preactivation own floor 4 and handled source 40 kept", w.Position, streamB)
+	if w := one[nativeclient.WritePosition](t, r.deadLettered(again)); w.Position.MailboxStreamID != streamB || w.Position.MailboxSeq != 6 || w.Position.ReadSeq != 6 || w.Position.SourceSeq != 40 || w.Position.Activated || w.Position.Outcome != native.OutcomeRefused {
+		t.Fatalf("position %+v, want copy 6 refused under %s with the handled source 40 kept and no activation", w.Position, streamB)
 	}
 }
 

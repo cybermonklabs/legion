@@ -45,9 +45,10 @@
 // pair can have moved and come back since, and the copies that only the merged view holds stand
 // before the marker that fan-out then stores again.
 // Before activation, a marker or excluded copy with no host work advances read_seq but keeps
-// mailbox_seq. A genuinely host-handled own copy or frame gap may advance mailbox_seq before
-// activation; the activation marker itself moves both cursors. Sibling and predecessor work never
-// advances the context's own mailbox floor.
+// mailbox_seq. A genuinely host-handled own copy or frame gap, and an own copy with a durable
+// refusal, may advance mailbox_seq before activation; the activation marker itself moves both
+// cursors. A durable refusal keeps the source pair and does not activate the context. Sibling and
+// predecessor work never advances the context's own mailbox floor.
 // Gap.ReloadableIssueState names current Dispatch issue state from the context's applied follows.
 // It is a reload hint, not recovered mail; a role mailbox's gap has no such state.
 //

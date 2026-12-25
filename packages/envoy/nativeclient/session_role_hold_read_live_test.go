@@ -382,12 +382,37 @@ func TestARoleCopyStoredBeforeAChallengedStartReachesTheHostAfterAnotherInstance
 			}
 			r.svc.commit(r.wantReceipt(15, 1, 1, 7))
 			r.awaitRole("receipt 15 committed", func(v nativeclient.RoleView) bool { return v.Committed == 15 && v.Pending == 0 })
+			r.awaitView(r.s, "the recovered context's merged read ended", func(v nativeclient.ContextView) bool {
+				return v.Registered && !v.Reading
+			})
 			r.wantShown("copy 15")
 			r.wantRepeats()
 			r.flushed(r.s)
-			if got := r.recoveryWire(tap); !slices.Equal(got, want) {
-				t.Fatalf("the session's wire carried %q, want %q: the role mailbox read from the handled position 10 after the tail check that follows registration_moved, then once from copy 15, with no live role frame", got, want)
+			got := r.recoveryWire(tap)
+			if !slices.Equal(got[:min(3, len(got))], want[:3]) {
+				t.Fatalf("the session's wire carried %q, want recovery prefix %q", got, want[:3])
 			}
+			next := 3
+			for _, line := range got[3:] {
+				switch {
+				case line == "tail registered":
+				case next < len(want) && line == want[next]:
+					next++
+				default:
+					t.Fatalf("the session's wire carried %q, want %q with only registered tail checks allowed after recovery", got, want)
+				}
+			}
+			if next != len(want) {
+				t.Fatalf("the session's wire carried %q, want %q with only registered tail checks allowed after recovery", got, want)
+			}
+			receipt, err := native.RoleSessionSubject(native.RoleSessionVerbReceipt, liveSession, r.ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if sent := sentOn(tap.carried.all(), receipt); len(sent) != 1 {
+				t.Fatalf("the session sent %d role receipts, want receipt 15 once", len(sent))
+			}
+			r.svc.wantWrites(15)
 		})
 	}
 }
@@ -405,6 +430,7 @@ func (r *roleLive) recoveryWire(tap *wireTap) []string {
 		tails[m.reply] = true
 	}
 	reads := roleReadSubject(r.t, r.ctx)
+	var registered *listenerwire.CatchupTailResult
 	var lines []string
 	for _, e := range wireOrder(all) {
 		switch {
@@ -421,6 +447,12 @@ func (r *roleLive) recoveryWire(tap *wireTap) []string {
 			if err == nil && answer.Challenge != nil {
 				lines = append(lines, "tail "+answer.Challenge.Challenge.Reason)
 			} else if err == nil && answer.Result != nil {
+				if registered != nil && (answer.Result.MailboxStreamID != registered.MailboxStreamID ||
+					answer.Result.Registration.Change != registered.Registration.Change ||
+					answer.Result.Registration.ContextRetirementPair != registered.Registration.ContextRetirementPair) {
+					r.t.Fatalf("a later tail changed mailbox identity or registration: first %+v, later %+v", *registered, *answer.Result)
+				}
+				registered = answer.Result
 				lines = append(lines, "tail registered")
 			}
 		case headerValue(e.header, native.HeaderFrame) == native.FrameKindRole:

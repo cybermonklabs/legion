@@ -124,7 +124,8 @@ func (m *Machine) sendDeadLetter(c *contextState, now time.Time) {
 
 // deadLetterAnswer takes the answer of the context's dead letter's attempt in flight. Once an
 // answer with a result says the dead letter is durable, the context passes the refused copy and
-// writes its position with outcome refused. A retry refusal, or an answer with neither result nor
+// writes its position with outcome refused. An own copy moves mailbox_seq before activation too,
+// while the source pair stays unchanged. A retry refusal, or an answer with neither result nor
 // refusal, asks again after its wait. A retired or unknown refusal speaks of the context, whose
 // registration catch-up reads before it takes a predecessor's copy, and not of the copy: the
 // context's reads end and the tail check decides, as for a read refused so (contextGone), and the
@@ -145,7 +146,7 @@ func (m *Machine) deadLetterAnswer(c *contextState, now time.Time, ans listenerw
 		if m.passInherited(c, it.frame) {
 			return
 		}
-		m.pass(c, it.frame)
+		m.passWork(c, it.frame)
 		m.queueWrite(c, native.OutcomeRefused)
 	case ref == nil || retryable(ref.Code):
 		d.hold = true

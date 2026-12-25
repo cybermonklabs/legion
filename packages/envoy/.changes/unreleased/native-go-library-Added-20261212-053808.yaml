@@ -137,8 +137,10 @@ body: |-
   at a rebuild completion: fan-out's rebuild stores that marker before each
   rebuild completion. Markers the restore kept cannot activate it.
   Before activation, passing a marker or excluded copy with no host work moves
-  only `read_seq`; a genuinely host-handled own copy or frame gap can still move
-  `mailbox_seq`. The activation marker moves both cursors in the same write.
+  only `read_seq`; a genuinely host-handled own copy or frame gap, or an own
+  copy with a durable refusal, can still move `mailbox_seq`. A durable refusal
+  keeps the source pair and does not activate. The activation marker moves both
+  cursors in the same write.
   A successful tail answer preserves `restored_through`, zero included; an
   absent boundary activates at the registration marker in force, and an
   unavailable answer establishes no identity. Gap reports retain their kind
