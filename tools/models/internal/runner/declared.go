@@ -150,6 +150,13 @@ func (s *session) bindLibrary(m manifest.Model, l verdict.LakeLibrary) error {
 		return fmt.Errorf("the Lean build verdict ran axioms script %q, not %q", l.AxiomsScript, m.Lean.AxiomsScript)
 	case verdict.InputsDigest(l.Inputs) != l.InputsSHA256:
 		return errors.New("the Lean build verdict's inputs do not give its inputs sha256")
+	case !verdict.Known(l.Build.Status):
+		return fmt.Errorf("the Lean build verdict holds the build status %q, which is no verdict status", l.Build.Status)
+	}
+	for _, t := range l.Theorems {
+		if !verdict.Known(t.Build.Status) || !verdict.Known(t.Axioms.Status) {
+			return fmt.Errorf("the Lean build verdict holds the statuses %q and %q of %s, which are no build and axioms verdict statuses", t.Build.Status, t.Axioms.Status, t.Theorem)
+		}
 	}
 	built := map[string]bool{}
 	for _, input := range l.Inputs {
@@ -277,6 +284,8 @@ func (s *session) declaredLeanFault(m manifest.Model, p manifest.Property, f man
 		row.Verdict = noResult(fmt.Sprintf("the verdict of Lean fault %s patched other sources than the Lean build's", f.Name))
 	case v.Stage != "build" && v.Stage != "axioms":
 		row.Verdict = noResult(fmt.Sprintf("the verdict of Lean fault %s has no stage", f.Name))
+	case !verdict.Known(v.Verdict.Status):
+		row.Verdict = noResult(fmt.Sprintf("the verdict of Lean fault %s holds the status %q, which is no verdict status", f.Name, v.Verdict.Status))
 	default:
 		row.Stage, row.Verdict = v.Stage, v.Verdict
 		if !v.Caught() {

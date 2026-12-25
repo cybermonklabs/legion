@@ -208,6 +208,49 @@ func TestDeclaredLeanFaultVerdictsAreExactlyOneAndBound(t *testing.T) {
 	}
 }
 
+func TestDeclaredLeanRefusesAVerdictHoldingNoStatus(t *testing.T) {
+	for _, tc := range []struct {
+		name, want string
+		rows       [][3]string
+		verdicts   func(f *declaredFixture, t *testing.T) []any
+	}{
+		{"fault", `the verdict of Lean fault t1-broken holds the status "", which is no verdict status`, [][3]string{{"T1", "axioms", "t1-broken"}},
+			func(f *declaredFixture, t *testing.T) []any {
+				v := f.caughtFault(t, "t1-broken")
+				v.Verdict.Status = ""
+				return []any{f.library, v}
+			}},
+		{"theorem", `holds the statuses "PASS" and "" of Airlock.T1`, [][3]string{{"T1", "build", ""}, {"T1", "axioms", ""}},
+			func(f *declaredFixture, t *testing.T) []any {
+				library := f.library
+				library.Theorems = slices.Clone(library.Theorems)
+				library.Theorems[0].Axioms = verdict.Verdict{Detail: "Airlock.T1 axioms: propext"}
+				return []any{library, f.caughtFault(t, "t1-broken")}
+			}},
+		{"build", `holds the build status "DONE", which is no verdict status`, [][3]string{{"T1", "build", ""}, {"T1", "axioms", ""}},
+			func(f *declaredFixture, t *testing.T) []any {
+				library := f.library
+				library.Build = verdict.Verdict{Status: "DONE", Detail: "lake build completed successfully"}
+				return []any{library, f.caughtFault(t, "t1-broken")}
+			}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newDeclaredFixture(t)
+			f.verdicts(t, tc.verdicts(f, t)...)
+			run, status := f.run(t, "build", "axioms")
+			if status != 1 {
+				t.Fatalf("status %d, rows %+v", status, run.Rows)
+			}
+			for _, want := range tc.rows {
+				row, ok := rowOf(run.Rows, want[0], want[1], want[2])
+				if !ok || row.Verdict.Status != verdict.NoResult || !strings.Contains(row.Verdict.Detail, tc.want) {
+					t.Errorf("row %v: %+v (found %v), want NORESULT with %q", want, row.Verdict, ok, tc.want)
+				}
+			}
+		})
+	}
+}
+
 func TestDeclaredLeanFailsAnUnknownFaultVerdictAndNamesAnUncaughtFault(t *testing.T) {
 	f := newDeclaredFixture(t)
 	file(t, f.r.Root, "faults/comment-only.patch", "")
