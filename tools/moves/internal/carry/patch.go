@@ -3,7 +3,6 @@ package carry
 import (
 	"context"
 	"fmt"
-	"slices"
 
 	"github.com/sjawhar/legion/tools/moves/internal/gitx"
 	"github.com/sjawhar/legion/tools/moves/internal/manifest"
@@ -23,11 +22,7 @@ func patchLaterMapRefusal(ctx context.Context, co vcs.Checkout, base, head, upst
 	}
 	refusal := &refuse.Refusal{Kind: "patch-conflict-later-map", Subject: refuse.Path(conflict.Path),
 		Reason: fmt.Sprintf("map %s leaves a head patch conflict that later map %s changes on the base or head side", conflict.Earlier, conflict.Later)}
-	if !slices.Contains(ids, conflict.Earlier) {
-		refusal.Next = fmt.Sprintf("%s does not hold earlier map %s, so no two-step carry separates these maps: %s", gitx.Short(parent), conflict.Earlier,
-			co.Next(vcs.ByHand, vcs.Merge{Head: head, Upstream: upstream, Target: target}))
-	} else {
-		refusal.Next = twoStepCarry(co.Root(), parent, o)
-	}
+	_ = ids
+	refusal.Next = twoStepCarry(co.Root(), parent, o)
 	return refusal
 }
