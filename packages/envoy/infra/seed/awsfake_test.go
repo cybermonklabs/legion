@@ -26,7 +26,6 @@ import (
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/credentials/endpointcreds"
 	"github.com/aws/aws-sdk-go-v2/credentials/stscreds"
-	"github.com/aws/aws-sdk-go-v2/feature/ec2/imds"
 	"github.com/aws/aws-sdk-go-v2/service/secretsmanager"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
 	"github.com/stretchr/testify/require"
@@ -427,9 +426,11 @@ func (f *fakeAWS) defaultFile(name string) string {
 
 func (f *fakeAWS) profile() (string, []string, []string) {
 	profile := firstSet(f.env["AWS_PROFILE"], f.env["AWS_DEFAULT_PROFILE"], "default")
-	configFile := firstSet(f.env["AWS_CONFIG_FILE"], f.defaultFile("config"))
 	credentialsFile := firstSet(f.env["AWS_SHARED_CREDENTIALS_FILE"], f.defaultFile("credentials"))
-	return profile, []string{f.baseConfig, configFile}, []string{credentialsFile}
+	if file := f.env["AWS_CONFIG_FILE"]; file != "" {
+		return profile, []string{file}, []string{credentialsFile}
+	}
+	return profile, []string{f.baseConfig, f.defaultFile("config")}, []string{credentialsFile}
 }
 
 func (f *fakeAWS) loadProfile(ctx context.Context) (config.SharedConfig, error) {
@@ -459,19 +460,20 @@ func (f *fakeAWS) load(ctx context.Context, region string) (aws.Config, error) {
 		return endpoint
 	}
 	profile, configFiles, credentialsFiles := f.profile()
-	metadata := imds.ClientDisabled
-	if env["AWS_EC2_METADATA_SERVICE_ENDPOINT"] != "" {
-		metadata = imds.ClientEnabled
-	}
+	region = firstSet(region, env["AWS_REGION"], env["AWS_DEFAULT_REGION"])
 	options := []func(*config.LoadOptions) error{
 		config.WithSharedConfigProfile(profile),
 		config.WithSharedConfigFiles(configFiles),
 		config.WithSharedCredentialsFiles(credentialsFiles),
 		config.WithHTTPClient(f.client),
-		config.WithEC2IMDSClientEnableState(metadata),
 		config.WithBaseEndpoint(env["AWS_ENDPOINT_URL"]),
 		config.WithAppID(env["AWS_SDK_UA_APP_ID"]),
-		config.WithEC2IMDSEndpoint(env["AWS_EC2_METADATA_SERVICE_ENDPOINT"]),
+		config.WithEC2IMDSEndpoint(firstSet(env["AWS_EC2_METADATA_SERVICE_ENDPOINT"], env["AWS_ENDPOINT_URL"])),
+		config.WithWebIdentityRoleCredentialOptions(func(o *stscreds.WebIdentityRoleOptions) {
+			if endpoint := firstSet(endpointFor("AWS_ENDPOINT_URL_STS", "STS"), env["AWS_ENDPOINT_URL"]); endpoint != "" {
+				o.Client = sts.New(sts.Options{BaseEndpoint: aws.String(endpoint), Region: region, HTTPClient: f.client})
+			}
+		}),
 		config.WithAssumeRoleCredentialOptions(func(o *stscreds.AssumeRoleOptions) {
 			if o.Client == nil {
 				return
@@ -518,7 +520,6 @@ func (f *fakeAWS) load(ctx context.Context, region string) (aws.Config, error) {
 		})
 		options = append(options, config.WithCredentialsProvider(provider))
 	}
-	region = firstSet(region, env["AWS_REGION"], env["AWS_DEFAULT_REGION"])
 	cfg, err := loadAWSConfig(ctx, region, options...)
 	if err != nil {
 		return aws.Config{}, err
