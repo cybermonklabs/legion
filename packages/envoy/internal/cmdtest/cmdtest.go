@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -318,7 +319,8 @@ func StartThen(t testing.TB, name string, cmd *exec.Cmd, afterExit func()) *Proc
 	t.Helper()
 	exited := make(chan struct{})
 	process := &Process{Cmd: cmd, Output: &LockedBuffer{}, Exited: exited, name: name}
-	cmd.Stdout, cmd.Stderr = process.Output, process.Output
+	sink, diagnosticFile := diagnostic9444Output(process.Output)
+	cmd.Stdout, cmd.Stderr = sink, sink
 	leads := procgroup.Leads(cmd)
 	if leads {
 		procgroup.EndWithParent(cmd)
@@ -332,9 +334,13 @@ func StartThen(t testing.TB, name string, cmd *exec.Cmd, afterExit func()) *Proc
 			defer runtime.UnlockOSThread()
 		}
 		err := cmd.Start()
+		if err == nil {
+			diagnostic9444Child("started", cmd, diagnosticFile)
+		}
 		CloseExtraFiles(cmd)
 		started <- err
 		if err != nil {
+			diagnostic9444Close(diagnosticFile)
 			return
 		}
 		if leads {
@@ -347,6 +353,8 @@ func StartThen(t testing.TB, name string, cmd *exec.Cmd, afterExit func()) *Proc
 			mu.Unlock()
 		}
 		_ = cmd.Wait()
+		diagnostic9444Close(diagnosticFile)
+		diagnostic9444Child("exited", cmd, diagnosticFile)
 		if afterExit != nil {
 			afterExit()
 		}
@@ -382,6 +390,97 @@ func StartThen(t testing.TB, name string, cmd *exec.Cmd, afterExit func()) *Proc
 			name, cmd.Process.Pid, cmd, stopWait(), secondKillWait, secondKill, strings.Join(goroutinetest.Traces(), "\n\n"))
 	})
 	return process
+}
+
+type diagnostic9444Writer struct {
+	sync.Mutex
+	output   *LockedBuffer
+	file     *os.File
+	expected int64
+	written  int64
+	failure  string
+}
+
+func (w *diagnostic9444Writer) Write(body []byte) (int, error) {
+	w.Lock()
+	w.expected += int64(len(body))
+	if w.file != nil {
+		n, err := w.file.Write(body)
+		w.written += int64(n)
+		if err != nil || n != len(body) {
+			w.failure = "capture write failed or short"
+			_, _ = fmt.Fprintln(os.Stderr, "DIAGNOSTIC9444_CAPTURE_ERROR: child output write failed or short")
+		}
+	}
+	w.Unlock()
+	return w.output.Write(body)
+}
+
+func diagnostic9444Output(output *LockedBuffer) (io.Writer, *diagnostic9444Writer) {
+	const directory = "/work/diag/observations"
+	if info, err := os.Stat(directory); err != nil || !info.IsDir() {
+		return output, nil
+	}
+	file, err := os.CreateTemp(directory, fmt.Sprintf("cmdtest-parent-%d-*.log", os.Getpid()))
+	w := &diagnostic9444Writer{output: output, file: file}
+	if err != nil {
+		w.failure = "capture open failed"
+		_, _ = fmt.Fprintln(os.Stderr, "DIAGNOSTIC9444_CAPTURE_ERROR: child output open failed")
+	}
+	return w, w
+}
+
+func diagnostic9444Close(w *diagnostic9444Writer) {
+	if w == nil {
+		return
+	}
+	w.Lock()
+	defer w.Unlock()
+	if w.file != nil {
+		if err := w.file.Close(); err != nil {
+			w.failure = "capture close failed"
+			_, _ = fmt.Fprintln(os.Stderr, "DIAGNOSTIC9444_CAPTURE_ERROR: child output close failed")
+		}
+	}
+}
+
+func diagnostic9444Child(event string, cmd *exec.Cmd, w *diagnostic9444Writer) {
+	if w == nil {
+		return
+	}
+	w.Lock()
+	defer w.Unlock()
+	fields := map[string]any{
+		"event": "cmdtest_child_" + event, "at": time.Now().UTC().Format(time.RFC3339Nano),
+		"parent_pid": os.Getpid(), "pid": cmd.Process.Pid, "executable": cmd.Path,
+		"capture_expected": w.expected, "capture_written": w.written, "capture_error": w.failure,
+	}
+	if w.file != nil {
+		fields["output"] = filepath.Base(w.file.Name())
+	}
+	if info, err := os.Stat(cmd.Path); err == nil {
+		fields["executable_bytes"] = info.Size()
+		fields["executable_mtime"] = info.ModTime().UTC().Format(time.RFC3339Nano)
+	}
+	if cmd.ProcessState != nil {
+		fields["exit_code"] = cmd.ProcessState.ExitCode()
+	}
+	body, err := json.Marshal(fields)
+	if err != nil {
+		_, _ = fmt.Fprintln(os.Stderr, "DIAGNOSTIC9444_CAPTURE_ERROR: child receipt encoding failed")
+		return
+	}
+	path := filepath.Join("/work/diag/observations", fmt.Sprintf("cmdtest-receipts-%d.jsonl", os.Getpid()))
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		_, _ = fmt.Fprintln(os.Stderr, "DIAGNOSTIC9444_CAPTURE_ERROR: child receipt open failed")
+		return
+	}
+	n, writeErr := file.Write(append(body, '\n'))
+	closeErr := file.Close()
+	if writeErr != nil || n != len(body)+1 || closeErr != nil {
+		_, _ = fmt.Fprintln(os.Stderr, "DIAGNOSTIC9444_CAPTURE_ERROR: child receipt write or close failed")
+	}
 }
 
 func stopWait() time.Duration { return testwait.CleanupShare() }

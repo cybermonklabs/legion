@@ -62,26 +62,31 @@ func migrateCommand(ctx context.Context, args []string, env settingValues, stdou
 }
 
 func migrateRelease(ctx context.Context, boot bootConfig, serverURL string, stdout io.Writer) error {
+	diagnostic9444Mark("migrateRelease begin store.Open")
 	database, err := store.Open(ctx, boot.DatabaseURL)
 	if err != nil {
 		return fmt.Errorf("open database: %w", err)
 	}
 	defer database.Pool.Close()
+	diagnostic9444Mark("migrateRelease store opened")
 	if boot.MigrateTestRetryBudget != 0 {
 		database.SetLockingRetryBudgetForTest(boot.MigrateTestRetryBudget)
 	}
 	if err := database.Migrate(ctx); err != nil {
 		return fmt.Errorf("migrate database: %w", explainMigrateError(err))
 	}
+	diagnostic9444Mark("migrateRelease database.Migrate ended")
 	if err := store.CheckTextTreesPartitioned(ctx, database.Pool, buildCommit); err != nil {
 		return err
 	}
+	diagnostic9444Mark("migrateRelease partition check ended")
 	if err := ensureTextTreePartitionAtBoot(ctx, database.Pool, pmdoc.DisplayTreeVersionNow(), textTreePartitionBootWindow); err != nil {
 		slog.Error(textTreePartitionBootFailedLine, "error", err, "version", pmdoc.DisplayTreeVersionNow())
 	}
 	if err := schemanodes.InstallFromStore(poolguard.WithTransactionTracking(ctx), database.Pool); err != nil {
 		return fmt.Errorf("install the block schema from the store: %w", err)
 	}
+	diagnostic9444Mark("migrateRelease schema installation ended")
 	build, err := releaseBuild()
 	if err != nil {
 		return err
@@ -96,6 +101,7 @@ func migrateRelease(ctx context.Context, boot bootConfig, serverURL string, stdo
 	if err != nil {
 		return fmt.Errorf("%s: %w", readiness.PassParentStatusRepair, err)
 	}
+	diagnostic9444Mark("migrateRelease parent status rule read")
 	if rule.On() {
 		broker := events.NewBroker()
 		documents, origins := newDocumentService(boot, serverURL, docs.Deps{
@@ -112,6 +118,7 @@ func migrateRelease(ctx context.Context, boot bootConfig, serverURL string, stdo
 		}
 	}
 	for _, pass := range releasePasses {
+		diagnostic9444Mark("migrateRelease pass begin: " + string(pass.Name))
 		if pass.Name == readiness.PassDashboardAssets {
 			outside, err := database.AsksOutsideAnchorArtifactIndex(ctx)
 			if err != nil {
@@ -128,12 +135,14 @@ func migrateRelease(ctx context.Context, boot bootConfig, serverURL string, stdo
 		if err := pass.run(ctx, env); err != nil {
 			return fmt.Errorf("%s: %w", pass.Name, err)
 		}
+		diagnostic9444Mark("migrateRelease pass ended: " + string(pass.Name))
 	}
 	buildSearchIndexesWhereSmall(ctx, database, boot.SearchIndexBackground, searchIndexLines{
 		built: searchIndexesMigrateBuiltLine, background: searchIndexesMigrateBackgroundLine,
 		readFailed: searchIndexesMigrateReadFailedLine,
 		sizeFailed: searchIndexesMigrateSizeFailedLine, buildFailed: searchIndexesMigrateBuildFailedLine,
 	})
+	diagnostic9444Mark("migrateRelease search index phase ended")
 	if _, err := fmt.Fprintf(stdout, "migrate: completed release build %s\n", build); err != nil {
 		return fmt.Errorf("write the release completion message: %w", err)
 	}

@@ -1750,12 +1750,18 @@ func TestMain(m *testing.M) {
 		}
 	}
 	flag.Parse()
+	diagnostic9444Mark("TestMain flags parsed; starting read-only database observer")
+	stopDiagnostic := diagnostic9444Postgres()
 	os.Exit(cmdtest.Run(func() int {
 		wait := startDispatchEarlyBuilds()
+		diagnostic9444Mark("TestMain early-build declarations resolved")
 		code := mergewindowtest.Run(func() int {
 			return storetest.RunProcesses(testlimits.MaxProcessesAtOnce, testlimits.FewestProcesses, func(processes int) int {
 				dispatchSlots = newProcessSlots(processes)
-				return testwait.Run(m)
+				diagnostic9444Mark("TestMain store setup complete; entering testwait.Run")
+				code := testwait.Run(m)
+				diagnostic9444Mark("TestMain testwait.Run ended")
+				return code
 			}, !set, issueSessionsBootTemplate, restoreTemplate)
 		})
 		wait()
@@ -1783,6 +1789,8 @@ func TestMain(m *testing.M) {
 				}
 			}
 		}
+		diagnostic9444Mark("TestMain cleanup ended")
+		stopDiagnostic()
 		return code
 	}))
 }

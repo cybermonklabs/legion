@@ -216,6 +216,7 @@ func migrateLaneDatabase(t *testing.T, dsn string, earlier, later twoBuildExecut
 
 func runLaneSteps(t *testing.T, dsn string, seed bool, steps []laneStep) { //nolint:unused,nolintlint // used by the twobuild and taskprogressroll rows
 	t.Helper()
+	diagnostic9444TestPhase(t, "runLaneSteps open database")
 	db, err := store.Open(testwait.Context(t), dsn)
 	if err != nil {
 		t.Fatal(err)
@@ -225,13 +226,16 @@ func runLaneSteps(t *testing.T, dsn string, seed bool, steps []laneStep) { //nol
 		create table twobuild_harness.lane_steps (
 			seq int primary key, build_commit text not null, step text not null
 		)`)
+	diagnostic9444TestPhase(t, "runLaneSteps order-witness schema created")
 	for i, step := range steps {
 		var commit string
 		kind := step.step
+		diagnostic9444TestPhase(t, fmt.Sprintf("lane step %d %s begin", i, kind))
 		if supported := hasLaneMigrate(t, step.binary.path); supported && kind == "migrate" {
 			page := lanePage(t)
 			p := startLaneMigrate(t, step.binary, dsn, page)
 			commit = requireLaneMigrate(t, db, page, p)
+			diagnostic9444TestPhase(t, fmt.Sprintf("lane step %d migrate child ended", i))
 		} else {
 			kind = "boot"
 			_, nats := multiprocessNATS(t)
@@ -246,6 +250,7 @@ func runLaneSteps(t *testing.T, dsn string, seed bool, steps []laneStep) { //nol
 				p = step.binary.start(t, dsn, options)
 				waitTwoBuildHealthy(t, p)
 			}
+			diagnostic9444TestPhase(t, fmt.Sprintf("lane step %d boot child healthy", i))
 			var health struct{ Commit string }
 			getJSON(t, p, "/healthz", &health)
 			commit = health.Commit
@@ -254,8 +259,10 @@ func runLaneSteps(t *testing.T, dsn string, seed bool, steps []laneStep) { //nol
 			}
 			stop(t, p)
 			releaseProcessExit(t, p.Process, 0)
+			diagnostic9444TestPhase(t, fmt.Sprintf("lane step %d boot child stopped", i))
 		}
 		migrateSQL(t, db, `insert into twobuild_harness.lane_steps values ($1, $2, $3)`, i+1, commit, kind)
+		diagnostic9444TestPhase(t, fmt.Sprintf("lane step %d order witness stored", i))
 	}
 }
 
@@ -264,6 +271,9 @@ func hasLaneMigrate(t *testing.T, binary string) bool { //nolint:unused,nolintli
 	cmd := exec.CommandContext(testwait.Context(t), binary, "migrate", "--help")
 	cmd.Env = []string{}
 	out, err := cmd.CombinedOutput()
+	if cmd.Process != nil {
+		diagnostic9444Probe(cmd.Process.Pid, out)
+	}
 	var exit *exec.ExitError
 	switch {
 	case err == nil:
@@ -299,12 +309,15 @@ func startLaneMigrate(t *testing.T, binary twoBuildExecutable, dsn, webDist stri
 		step.file = openTwoBuildCommand(t, binary, cmd)
 	}
 	step.Process = cmdtest.Start(t, "Dispatch migrate", cmd)
+	diagnostic9444TestPhase(t, fmt.Sprintf("migration child started pid=%d", step.Cmd.Process.Pid))
 	return step
 }
 
 func finishLaneMigrate(t *testing.T, step *laneMigrate, want int) { //nolint:unused,nolintlint // used by the twobuild and taskprogressroll rows
 	t.Helper()
+	diagnostic9444TestPhase(t, fmt.Sprintf("migration child wait pid=%d", step.Cmd.Process.Pid))
 	step.WaitExit(t, "its migrate step")
+	diagnostic9444TestPhase(t, fmt.Sprintf("migration child wait ended pid=%d", step.Cmd.Process.Pid))
 	if step.file != nil {
 		recordTwoBuildCommand(t, step.binary, step.file, step.Cmd)
 	}
