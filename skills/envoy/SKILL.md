@@ -1,6 +1,6 @@
 ---
 name: envoy
-description: Use when you message or reply to another agent session, find a session id or whether a session is live, subscribe to a topic (pull request, CI, Dispatch, Slack), publish to a role or team, or wait for CI or a merge; also as a subagent reporting to another session, or when a subscription is silent.
+description: Use when you message another agent session, find a session or whether it is live, subscribe to a topic (pull request, CI, Dispatch, Slack), publish to a role or team, wait for CI or a merge, read a file posted in a Slack thread, report to a parent session, or debug a silent subscription.
 ---
 
 # Envoy
@@ -41,6 +41,7 @@ envoy_send(session_id="<id>", message="Review complete: <url>", in_reply_to="<id
   A delivery with `expects_reply: false` wants no answer.
 - A message is its sender's view at `at`. Before you act on what it says about a third thing (a deploy, a pull request, an ask), read that thing's live source.
 - Read `skill://envoy/references/deliveries.md` when a delivery field is unclear, or a message did not reach a session you expected.
+- Read `skill://envoy/references/sources.md` before you read a file that a person posted in a Slack thread: one that a delivery's `files` lists, or one posted earlier in the thread.
 
 ## Whether a session is live
 
