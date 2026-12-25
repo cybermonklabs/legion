@@ -850,6 +850,7 @@ go_test(
         "role_keep_receipt_test.go",
         "role_keep_refusal_test.go",
         "role_keep_sessions_copy_behind_test.go",
+        "role_keep_settle_floor_test.go",
         "role_keep_slow_read_test.go",
         "role_keep_stop_test.go",
         "role_keep_sweep_blocks_test.go",
