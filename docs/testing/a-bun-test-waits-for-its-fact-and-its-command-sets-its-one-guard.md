@@ -2,11 +2,11 @@
 
 - Under real timers, wait for a fact through `@legion/test-fixtures/wait` (`until`, `settled`), and give the wait no duration.
   Each wait ends at its row's deadline: the newest mark of the row-deadline preload plus the command's `--timeout`, less a margin, so that the wait's own failure prints before Bun's timeout ends the row (`packages/test-fixtures/src/wait.ts`).
-  Under Bazel a wait ends at the end of the test's Bazel budget instead where that comes first, and its failure says which end it was ([What a Bun test's waits end by under Bazel](running-tests-with-bazel.md#what-a-bun-tests-waits-end-by-under-bazel)).
+  Under Bazel a wait ends at the end of the test's Bazel budget instead where that comes first, and its failure says which end it was ([What a Bun test's waits end by under Bazel](bazel-test-bun-waits.md)).
   A probe that throws ends the wait at once, so a probe that reads a report which makes its fact impossible throws.
   `until` and `settled` refuse to start under `jest.useFakeTimers()`, because those timers hold `performance.now()` and every timer still until the test advances them (`packages/test-fixtures/src/wait.ts`).
   In a Dispatch `web/src` test, a Testing Library `waitFor` or `findBy*` query that sets no `timeout` of its own is this path too, because `packages/dispatch/web/src/__tests__/setup.ts` takes its budget from `timeLeft()`; a Testing Library wait under fake timers is not.
-  Outside `bun test`, a Bun driver takes its deadline from `LEGION_PROOF_DEADLINE_MS`, epoch milliseconds its script sets, and with neither a wait refuses to start.
+  Outside `bun test`, a Bun driver takes its deadline from `LEGION_PROOF_DEADLINE_MS`, epoch milliseconds its script sets, or from the budget of the Bazel test it runs in where that ends first, and with no `LEGION_PROOF_DEADLINE_MS` a wait refuses to start.
 
 - Outside `packages/dispatch/e2e` and `packages/dispatch/web/src`, the sleep rule's Bazel tests (the test `sleep_rule` of each package that holds such a file, which `packages/test-fixtures/sleep-rule/sleep_rule.bzl` declares, and `//packages/test-fixtures/sleep-rule:policy`) report each real-clock sleep in a `*.test.ts`, `*.test.tsx` or `*.e2e.ts` file, with its file and line:
   `Bun.sleep`, `Bun.sleepSync`, `realTime` of `@legion/test-fixtures/fake-clock`, `waitForTimeout`, and a promise that only waits for `setTimeout`.
@@ -36,7 +36,7 @@
 - A command whose rows wait through the shared wait or `turnsUntil` loads the row-deadline preload, `--preload @legion/test-fixtures/row-deadline`, as the `test` script of `packages/cipher-client` does.
   `packages/envoy-client`, `packages/pi-envoy` and `packages/pi-legion` load it through their `bunfig.toml`, so a bare `bun test` there loads it too.
   The preload marks the start of each row, the end of each row's body, the end of each row and the start of a run, so each wait of a row ends before the row's guard, and so does a wait in a `beforeAll` or in a row's first `afterEach`.
-  Under Bazel it also fails, by its name, a row still running a second after the end of the test's budget and a row that starts after that end ([What a Bun test's waits end by under Bazel](running-tests-with-bazel.md#what-a-bun-tests-waits-end-by-under-bazel)).
+  Under Bazel it also fails a row that hangs outside any wait, just after the end of the test's budget, and a row that starts after that end ([What a Bun test's waits end by under Bazel](bazel-test-bun-waits.md)).
   Without it a wait counts from its own start, and its failure says so.
   A hook that no mark directly precedes counts from an earlier mark, so its waits end earlier than its own clock would allow, never later (`packages/test-fixtures/src/row-deadline.ts`).
   So a row's second `afterEach` counts from the mark before its first, and the time the first took is gone from it.

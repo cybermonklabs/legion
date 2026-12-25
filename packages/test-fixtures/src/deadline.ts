@@ -65,6 +65,11 @@ export function declareGuard(ms: number): void {
   runner = undefined;
 }
 
+function bunRunner(): Runner {
+  runner ??= runnerFrom(ownCommandLine(), declaredGuardMs);
+  return runner;
+}
+
 let newestMark: number | undefined;
 
 let rowGuardMs: number | undefined;
@@ -139,35 +144,23 @@ function epochMs(name: string, raw: string): Date {
 interface Budget {
   readonly at: number;
   readonly end: string;
-  readonly source: string;
   readonly alarm: Alarm;
+  readonly signal: AbortSignal;
 }
 
-const budget: Budget | undefined = (() => {
+export const budget: Budget | undefined = (() => {
   const raw = process.env[BUDGET_VARIABLE];
   if (raw === undefined || raw === "") return undefined;
-  const end = epochMs(BUDGET_VARIABLE, raw);
-  const at = end.getTime() - performance.timeOrigin;
-  const words =
-    `the end of the Bazel test's budget, ${end.toISOString()} ` +
+  const moment = epochMs(BUDGET_VARIABLE, raw);
+  const at = moment.getTime() - performance.timeOrigin;
+  const end =
+    `the end of the Bazel test's budget, ${moment.toISOString()} ` +
     `(${BUDGET_VARIABLE}, which bazel/bun/runner.sh exports)`;
-  return { at, end: words, source: `at ${words}`, alarm: alarmAfter(at - performance.now()) };
+  const alarm = alarmAfter(at - performance.now());
+  const passed = new AbortController();
+  void alarm.reached.then(() => passed.abort());
+  return { at, end, alarm, signal: passed.signal };
 })();
-
-export interface BudgetBound {
-  readonly leftMs: number;
-  readonly end: string;
-  readonly source: string;
-}
-
-export function budgetBound(): BudgetBound | undefined {
-  if (budget === undefined) return undefined;
-  return {
-    leftMs: Math.floor(budget.at - performance.now()),
-    end: budget.end,
-    source: budget.source,
-  };
-}
 
 const ROW_GRACE_MS = 1_000;
 
@@ -185,7 +178,7 @@ if (budget !== undefined) {
   });
 }
 
-export function startRow(): () => void {
+export function startRow(): void {
   if (budget?.alarm.passed === true) {
     throw new Error(
       `this row started after ${budget.end}, so it fails at once, before Bazel's TERM ends the ` +
@@ -193,12 +186,10 @@ export function startRow(): () => void {
     );
   }
   rowsRunning += 1;
-  let ended = false;
-  return () => {
-    if (ended) return;
-    ended = true;
-    rowsRunning -= 1;
-  };
+}
+
+export function endRow(): void {
+  rowsRunning -= 1;
 }
 
 export function markRow(): void {
@@ -208,9 +199,8 @@ export function markRow(): void {
 }
 
 function armGuardAlarm(now: number): void {
-  runner ??= runnerFrom(ownCommandLine(), declaredGuardMs);
   if (markAlarm !== undefined) Atomics.notify(markAlarm.cell, 0);
-  const { at } = guardDeadline(now, runner.guardMs);
+  const { at } = guardDeadline(now);
   markAlarm = Number.isFinite(at) ? alarmAfter(at - now) : undefined;
 }
 
@@ -219,11 +209,10 @@ export function realTimeDeadline(caller: string): {
   readonly reached: Promise<void>;
   readonly source: string;
 } {
-  runner ??= runnerFrom(ownCommandLine(), declaredGuardMs);
-  if (!runner.inBunTest) {
+  if (!bunRunner().inBunTest) {
     throw new Error(`${caller} waits on Bun's fake clock, which only \`bun test\` runs`);
   }
-  const guarded = guardDeadline(newestMark ?? 0, runner.guardMs);
+  const guarded = guardDeadline(newestMark ?? 0);
   const guardAlarm =
     newestMark !== undefined
       ? markAlarm
@@ -250,18 +239,18 @@ export function realTimeDeadline(caller: string): {
   };
 }
 
-interface GuardDeadline extends Deadline {
-  readonly guard: string;
+interface NamedDeadline extends Deadline {
+  readonly name: string;
 }
 
-function guardDeadline(start: number, commandGuardMs: number): GuardDeadline {
-  const guard = rowGuardMs ?? commandGuardMs;
+function guardDeadline(start: number): NamedDeadline {
+  const guard = rowGuardMs ?? bunRunner().guardMs;
   if (guard === 0) {
     return {
       at: Number.POSITIVE_INFINITY,
       left: Number.POSITIVE_INFINITY,
       source: "with no deadline (bun test --timeout 0)",
-      guard: "the row's guard, none under bun test --timeout 0",
+      name: "the row's guard, none under bun test --timeout 0",
     };
   }
   const kind = rowGuardMs !== undefined ? "useRowGuard" : "bun test --timeout";
@@ -275,25 +264,21 @@ function guardDeadline(start: number, commandGuardMs: number): GuardDeadline {
     at,
     left: newestMark === undefined ? guard - margin : at - start,
     source: `${margin} ms before the row's guard of ${guard} ms (${kind})${counted}`,
-    guard: `the row's guard of ${guard} ms (${kind}) less its margin of ${margin} ms`,
+    name: `the row's guard of ${guard} ms (${kind}) less its margin of ${margin} ms`,
   };
 }
 
-function budgetSource(bound: Budget, guarded: GuardDeadline): string {
-  return `${bound.source}, before ${guarded.guard}`;
+function budgetSource(bound: Budget, own: NamedDeadline): string {
+  return `at ${bound.end}, before ${own.name}`;
 }
 
-function budgetDeadline(bound: Budget, guarded: GuardDeadline, start: number): Deadline {
-  return { at: bound.at, left: bound.at - start, source: budgetSource(bound, guarded) };
+function orBudget(own: NamedDeadline, start: number): Deadline {
+  if (budget === undefined || budget.at >= own.at) return own;
+  return { at: budget.at, left: budget.at - start, source: budgetSource(budget, own) };
 }
 
 export function deadlineFor(start: number, caller: string): Deadline {
-  runner ??= runnerFrom(ownCommandLine(), declaredGuardMs);
-  if (runner.inBunTest) {
-    const guarded = guardDeadline(start, runner.guardMs);
-    if (budget === undefined || budget.at >= guarded.at) return guarded;
-    return budgetDeadline(budget, guarded, start);
-  }
+  if (bunRunner().inBunTest) return orBudget(guardDeadline(start), start);
   const proof = process.env["LEGION_PROOF_DEADLINE_MS"];
   if (proof === undefined || proof === "") {
     throw new Error(
@@ -304,9 +289,6 @@ export function deadlineFor(start: number, caller: string): Deadline {
   }
   const deadline = epochMs("LEGION_PROOF_DEADLINE_MS", proof);
   const at = deadline.getTime() - performance.timeOrigin;
-  return {
-    at,
-    left: at - start,
-    source: `at the proof's deadline ${deadline.toISOString()} (LEGION_PROOF_DEADLINE_MS)`,
-  };
+  const name = `the proof's deadline ${deadline.toISOString()} (LEGION_PROOF_DEADLINE_MS)`;
+  return orBudget({ at, left: at - start, source: `at ${name}`, name }, start);
 }

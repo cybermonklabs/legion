@@ -10,7 +10,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { budgetBound } from "./deadline";
+import { budget } from "./deadline";
 import { onHookClock, spawnWithinAsync } from "./row-clock";
 import { frameLocation } from "./timer-record";
 
@@ -162,23 +162,25 @@ function nameTemplate(prefix: string, suffix: string | undefined): string {
 
 async function removeEvery(directories: readonly string[]): Promise<void> {
   if (directories.length === 0) return;
-  jest.useRealTimers();
-  const bound = budgetBound();
   const part = `the removal of ${directories.join(", ")}`;
-  if (bound !== undefined && bound.leftMs <= 0) {
-    throw new Error(`${part} did not run: ${bound.end}, passed before it started`);
+  if (
+    budget !== undefined &&
+    (budget.signal.aborted || (!jest.isFakeTimers() && performance.now() >= budget.at))
+  ) {
+    throw new Error(`${part} did not run: ${budget.end}, passed before it started`);
   }
   const removal = await onHookClock(() =>
     spawnWithinAsync(
-      bound === undefined
-        ? { part, boundMs: Number.POSITIVE_INFINITY }
-        : { part: `${part}, ${bound.source},`, boundMs: bound.leftMs },
+      { part, boundMs: Number.POSITIVE_INFINITY },
       [process.execPath, REMOVAL_SCRIPT, ...directories],
-      { cwd: import.meta.dir }
+      { cwd: import.meta.dir, ...(budget === undefined ? {} : { signal: budget.signal }) }
     )
   );
-  if (removal.exitCode !== 0) {
-    const said = removal.stderr.trim();
-    throw new Error(said === "" ? `${part} exited ${removal.exitCode}` : said);
+  if (removal.exitCode === 0) return;
+  const said = removal.stderr.trim();
+  if (budget?.signal.aborted === true) {
+    const written = said === "" ? "" : `; its standard error before the kill:\n${said}`;
+    throw new Error(`${part} did not end by ${budget.end}, so it was killed${written}`);
   }
+  throw new Error(said === "" ? `${part} exited ${removal.exitCode}` : said);
 }

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [ -z "${LEGION_TEST_END+set}" ] && [[ ${TEST_TIMEOUT:-} =~ ^[0-9]+$ ]]; then
+if [ -z "${LEGION_TEST_END:-}" ] && [[ ${TEST_TIMEOUT:-} =~ ^[0-9]+$ ]]; then
   LEGION_TEST_END=$((${EPOCHSECONDS:-$(command -p date +%s)} + 10#$TEST_TIMEOUT))
   export LEGION_TEST_END
 fi

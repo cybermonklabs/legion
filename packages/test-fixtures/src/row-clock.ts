@@ -110,12 +110,14 @@ export async function spawnWithinAsync(
   options: {
     readonly cwd?: string;
     readonly env?: Record<string, string | undefined>;
+    readonly signal?: AbortSignal;
   } = {}
 ): Promise<{ exitCode: number | null; stderr: string }> {
   const running = currentClock();
   const timeout = timeoutOf(wait, running);
   const child = Bun.spawn(command, {
     ...options,
+    killSignal: "SIGKILL",
     stdin: "ignore",
     stdout: "ignore",
     stderr: "pipe",

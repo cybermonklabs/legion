@@ -1,24 +1,21 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-budget_margin_ms=5000
-if [ -n "${TEST_TIMEOUT:-}" ]; then
-  for name in TEST_TIMEOUT LEGION_DEADLINE_END LEGION_TEST_END; do
-    value=${!name:-}
-    if [ -n "$value" ] && ! [[ $value =~ ^[0-9]+$ ]]; then
-      echo "runner.sh: $name is $value, not a whole number" >&2
-      exit 2
-    fi
-  done
-  if [ -n "${LEGION_TEST_END:-}" ]; then
-    budget_end=$((10#$LEGION_TEST_END * 1000 - budget_margin_ms))
-  else
-    budget_end=$((($(date +%s) + 10#$TEST_TIMEOUT) * 1000 - budget_margin_ms))
+budget_margin=5
+for name in LEGION_TEST_END LEGION_DEADLINE_END; do
+  value=${!name:-}
+  if [ -n "$value" ] && ! [[ $value =~ ^[0-9]+$ ]]; then
+    echo "runner.sh: $name is $value, not a whole number" >&2
+    exit 2
   fi
-  if [ -n "${LEGION_DEADLINE_END:-}" ] && ((10#$LEGION_DEADLINE_END * 1000 < budget_end)); then
-    budget_end=$((10#$LEGION_DEADLINE_END * 1000))
-  fi
-  export LEGION_BUN_BUDGET_END_MS=$budget_end
+done
+budget_end=${LEGION_DEADLINE_END:-}
+if [ -n "${LEGION_TEST_END:-}" ]; then
+  test_end=$((10#$LEGION_TEST_END - budget_margin))
+  if [ -z "$budget_end" ] || ((test_end < 10#$budget_end)); then budget_end=$test_end; fi
+fi
+if [ -n "$budget_end" ]; then
+  export LEGION_BUN_BUDGET_END_MS=$((10#$budget_end * 1000))
 fi
 
 bun="$TEST_SRCDIR/$1"
