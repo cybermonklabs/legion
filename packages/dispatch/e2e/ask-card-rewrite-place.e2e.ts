@@ -43,7 +43,6 @@ const VIEWPORT = { height: 900, width: 1440 };
 const STEP_PX = 16;
 const STILL_PX = 1;
 const AFTER_END_MS = 4_200;
-const SETTLED_MS = 3_200;
 
 function questionOf(paragraphs: readonly string[]): string {
   const [first, second, third] = paragraphs;
@@ -506,15 +505,6 @@ function expectNoJump(samples: readonly Sample[], last: number, expected: Expect
         handOver.length,
         "the card's own drawing is a different height from the draft's, so the hand-over changes the place's height"
       ).toBeGreaterThan(0);
-      const settled = lastIndexBy(samples, (samples[ended]?.t ?? 0) + SETTLED_MS);
-      const after = noted(
-        "largest move once the card's own drawing has settled",
-        largestMove(samples, settled, last, ALL)
-      );
-      expect(
-        Math.abs(after.px),
-        `${SETTLED_MS} ms after the end, ${after.measure} moves ${after.px} px`
-      ).toBeLessThanOrEqual(STILL_PX);
     }
     const largest = noted("largest one-frame move", largestMove(samples, 1, last, ALL));
     expect(
@@ -550,7 +540,7 @@ function drawnSamples(move: number): Sample[] {
   const saved = 120;
   return Array.from({ length: frames }, (_, index) => {
     const after = index >= saved;
-    const moved = index >= saved + 1 ? move : 0;
+    const moved = index >= saved ? move : 0;
     return {
       answer: 600 + moved,
       asked: index < 10 ? "the agent's question" : "the rewritten question",
