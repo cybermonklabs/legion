@@ -980,6 +980,9 @@ func TestTheNoticeWaitsForTheSettlementWrite(t *testing.T) {
 		t.Errorf("the architect was told %d times though the write of the answer that reached the limit failed", len(got))
 	}
 	last := prompts[limit-1].SendID
+	if stored, _ := h.store.delivery(testToken); stored.SendFailures != limit {
+		t.Fatalf("control: the store records %d failed sends, want %d: the answer that reaches the limit was not read", stored.SendFailures, limit)
+	}
 	if stored, ok := h.store.delivery(testToken); !ok || stored.AnsweredFailures != limit-1 || stored.AnsweredTold ||
 		slices.ContainsFunc(stored.IssuedSends, func(s IssuedSend) bool { return s.Request == last && s.Answered }) {
 		t.Fatalf("the stored pending task = %+v (held %t), want %d answered failures, not told, and %s unmarked", stored, ok, limit-1, last)
