@@ -170,7 +170,7 @@ func newCauseRig(t *testing.T, url string, owns bool, cfg causeRigConfig) *cause
 	counters := newProductionCheckCounters(met)
 	consumers.deps.checkCounters = counters
 	consumers.deps.consumers.checkCounters = counters
-	consumers.deps.clock = heldBoundsToTheGiveUp(t)
+	consumers.deps.clock = &heldBounds{Fake: heldToTheGiveUp(t)}
 	if cfg.grantNow != nil {
 		consumers.deps.consumers.now = cfg.grantNow
 	}
