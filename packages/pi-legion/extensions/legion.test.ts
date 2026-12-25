@@ -84,7 +84,7 @@ import {
 } from "@legion/test-fixtures/temporary-directories";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
 import { jjBinary, runTool } from "@legion/test-fixtures/version-control-tools";
-import { settled, until } from "@legion/test-fixtures/wait";
+import { settled, span, until } from "@legion/test-fixtures/wait";
 import { logger } from "@oh-my-pi/pi-utils";
 import type { ConnectionOptions, NatsConnection } from "nats";
 import type envoyEntryDefault from "../../pi-envoy/extensions/envoy";
@@ -2473,6 +2473,9 @@ describe.skipIf(skip)("Legion OMP extension", () => {
           expect(worker.noticeRequests()).toEqual([]);
 
           if (outcome === "admitted") {
+            preparation.resolve();
+            await span(200, "let the successful send settle before the custom message is admitted");
+            expect(worker.noticeRequests()).toEqual([]);
             await worker.emit("message_start", { message: { ...prompt, role: "custom" } });
           } else {
             preparation.reject(new Error("the host refused the fallback prompt"));

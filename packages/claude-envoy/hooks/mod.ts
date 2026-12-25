@@ -188,6 +188,8 @@ function createLink(): SessionLink {
   let responseStep: ResponseStep | undefined
   let effort: ModEffort | null = null
   const queued: ModEvent[] = []
+  const undeliveredResults: ModResult[] = []
+  let retryingResults = false
   let wakeEvents: (() => void) | undefined
   let connecting: Promise<boolean> | undefined
 
@@ -215,6 +217,7 @@ function createLink(): SessionLink {
         finished = true
         connected = false
         queued.length = 0
+        undeliveredResults.length = 0
         wakeEvents?.()
         return undefined
       }
@@ -257,6 +260,7 @@ function createLink(): SessionLink {
       if (!ready) {
         finished = true
         queued.length = 0
+        undeliveredResults.length = 0
         wakeEvents?.()
       }
       return ready
@@ -576,6 +580,24 @@ function createLink(): SessionLink {
     }
   }
 
+  const postResults = (results: readonly ModResult[]): Promise<string | undefined> => {
+    const body = { results } satisfies ModResultsBody
+    return fetch(MOD_ROUTE_RESULTS, JSON.stringify(body))
+  }
+
+  const retryResults = async (): Promise<void> => {
+    if (retryingResults || undeliveredResults.length === 0) return
+    retryingResults = true
+    const results = undeliveredResults.splice(0)
+    try {
+      if ((await postResults(results)) === undefined && !finished) {
+        undeliveredResults.unshift(...results)
+      }
+    } finally {
+      retryingResults = false
+    }
+  }
+
   const answer = async (request: ModRequest): Promise<void> => {
     let result: ModResult
     try {
@@ -584,14 +606,16 @@ function createLink(): SessionLink {
     } catch (error) {
       result = { id: request.id, ok: false, error: errorText(error) }
     }
-    const body = { results: [result] } satisfies ModResultsBody
-    await fetch(MOD_ROUTE_RESULTS, JSON.stringify(body))
+    if ((await postResults([result])) === undefined && !finished) {
+      undeliveredResults.push(result)
+    }
   }
 
   const pump = async (): Promise<void> => {
     while (!finished) {
       if (!connected && !(await connect())) return
       if (finished) return
+      void retryResults().catch(() => undefined)
       const pollStartedAt = Date.now()
       const text = await fetch(MOD_ROUTE_REQUESTS, "{}")
       if (text === undefined) {

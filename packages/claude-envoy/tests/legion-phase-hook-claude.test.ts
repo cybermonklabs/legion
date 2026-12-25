@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeEach, expect, test } from "bun:test"
 import { cp, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { join, resolve } from "node:path"
+import { dirname, join, resolve } from "node:path"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import { type RoleSkillRow as Role, roleSkills, SKILL_SOURCES } from "@legion/pi-shared/role-skills"
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root"
@@ -10,11 +10,17 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { readStandinBody } from "@legion/test-fixtures/standin-body"
 import { until } from "@legion/test-fixtures/wait"
+import {
+  MOD_ROUTE_REQUESTS,
+  MOD_ROUTE_RESULTS,
+  type ModRequestsBody,
+  type ModResultsBody,
+} from "../hooks/mod-protocol"
 import { legionSessionStateFile } from "../src/legion-turn-hook"
 import { MOD_POLL_HOLD_VARIABLE } from "../src/mod-link"
 import { shellQuote } from "./channel-session-harness"
 import { FakeNatsServer } from "./fake-nats-server"
-import { modSocketScratch } from "./mod-socket-scratch"
+import { modSocketScratch, sessionModSocket } from "./mod-socket-scratch"
 
 type Block =
   | { readonly type: "text"; readonly text: string }
@@ -274,6 +280,58 @@ interface WorkerRun {
   readonly debug: string
 }
 
+interface ResultDeliveryFault {
+  readonly attempts: string[]
+  readonly release: PromiseWithResolvers<void>
+  forwarded: boolean
+  acknowledged: boolean
+}
+
+async function dropFirstContinuationResult(
+  nativeRuntimeDir: string,
+  channelRuntimeDir: string,
+  fault: ResultDeliveryFault,
+): Promise<void> {
+  const incoming = sessionModSocket(SESSION, { XDG_RUNTIME_DIR: nativeRuntimeDir })
+  const outgoing = sessionModSocket(SESSION, { XDG_RUNTIME_DIR: channelRuntimeDir })
+  await mkdir(dirname(incoming), { recursive: true, mode: 0o700 })
+  let continuation: string | undefined
+  const proxy = Bun.serve({
+    unix: incoming,
+    async fetch(request, server) {
+      server.timeout(request, 0)
+      const url = new URL(request.url)
+      const body = request.method === "POST" ? await request.text() : undefined
+      const result =
+        url.pathname === MOD_ROUTE_RESULTS && body !== undefined
+          ? (JSON.parse(body) as ModResultsBody).results.find(({ id }) => id === continuation)
+          : undefined
+      if (result !== undefined) {
+        fault.attempts.push(result.id)
+        if (fault.attempts.length === 1) return new Response(null, { status: 503 })
+        await fault.release.promise
+        fault.forwarded = true
+      }
+      const response = await fetch(url, {
+        unix: outgoing,
+        method: request.method,
+        headers: request.headers,
+        body,
+      }).catch(() => new Response(null, { status: 503 }))
+      if (response.ok && url.pathname === MOD_ROUTE_REQUESTS) {
+        const { requests } = (await response.clone().json()) as ModRequestsBody
+        continuation ??= requests.find(({ call }) => call === "session.message")?.id
+      }
+      if (result !== undefined) fault.acknowledged ||= response.ok
+      return response
+    },
+  })
+  cleanup.push(async () => {
+    fault.release.resolve()
+    await proxy.stop(true)
+  })
+}
+
 async function runWorker(options: {
   readonly binary: string
   readonly prompts: readonly string[]
@@ -282,6 +340,7 @@ async function runWorker(options: {
   readonly onResult?: (ended: number) => void
   readonly expectNotice?: boolean
   readonly assignBeforeSeedCompletes?: boolean
+  readonly resultFault?: ResultDeliveryFault
   readonly role?: Role
   readonly prepare?: (workspace: string) => Promise<void>
   readonly holdReply?: {
@@ -296,6 +355,12 @@ async function runWorker(options: {
   cleanup.push(() => rm(root, { recursive: true, force: true }))
   const runtimeDir = await modSocketScratch("ce-turn-")
   cleanup.push(() => rm(runtimeDir, { recursive: true, force: true }))
+  let channelRuntimeDir = runtimeDir
+  if (options.resultFault !== undefined) {
+    channelRuntimeDir = await modSocketScratch("ce-result-")
+    cleanup.push(() => rm(channelRuntimeDir, { recursive: true, force: true }))
+    await dropFirstContinuationResult(runtimeDir, channelRuntimeDir, options.resultFault)
+  }
   const configDir = join(root, "claude")
   const workspace = join(root, "work")
   await mkdir(configDir, { recursive: true })
@@ -387,6 +452,7 @@ async function runWorker(options: {
     }
     if (url.pathname === "/legion/v1/claims/activity") return new Response(null, { status: 204 })
     if (url.pathname === "/v1/messages/publish") {
+      if (options.resultFault !== undefined) expect(options.resultFault.forwarded).toBe(true)
       return Response.json({
         event_id: "architect-notice",
         source_event_id: "agent.architect-notice",
@@ -425,7 +491,10 @@ async function runWorker(options: {
             "-c",
             `exec ${shellQuote(process.execPath)} ${shellQuote(server)} 2>>${shellQuote(paneLogFile)}`,
           ],
-          env: { CLAUDE_PLUGIN_DATA: join(configDir, "envoy-plugin-data") },
+          env: {
+            CLAUDE_PLUGIN_DATA: join(configDir, "envoy-plugin-data"),
+            XDG_RUNTIME_DIR: channelRuntimeDir,
+          },
         },
       },
     }),
@@ -662,6 +731,49 @@ test.skipIf(skipped)(
 
     expect(run.daemonPaths).toContain("/legion/v1/claims/owed")
     expect(run.daemonPaths).not.toContain("/legion/v1/state")
+  },
+  ROW_TIMEOUT_MS,
+)
+
+test.skipIf(skipped)(
+  "a live Claude worker notifies after the mod resends its dropped continuation result",
+  async () => {
+    useRowGuard(55_000)
+    if (claude === undefined) throw new Error("LEGION_TEST_CLAUDE is unset on GitHub Actions")
+    const resultFault: ResultDeliveryFault = {
+      attempts: [],
+      release: Promise.withResolvers<void>(),
+      forwarded: false,
+      acknowledged: false,
+    }
+    const run = await runWorker({
+      binary: claude,
+      prompts: ["Seed the session.", `Implement ${ISSUE}.`],
+      assignBeforeSeedCompletes: true,
+      runs: 3,
+      expectNotice: true,
+      resultFault,
+      onResult(ended) {
+        if (ended !== 3) return
+        expect(resultFault.attempts.length).toBeGreaterThanOrEqual(1)
+        expect(resultFault.forwarded).toBe(false)
+        resultFault.release.resolve()
+      },
+      replies: [
+        [{ type: "text", text: "Seeded." }],
+        [{ type: "text", text: "I started the repair." }],
+        [{ type: "text", text: "The repair is still in progress." }],
+      ],
+    })
+    expect(resultFault.attempts).toHaveLength(2)
+    expect(resultFault.attempts[0]).toBe(resultFault.attempts[1])
+    expect(resultFault.acknowledged).toBe(true)
+    expect(run.turns).toHaveLength(3)
+    expectModelContinuation(run.turns[2])
+    expect(run.published).toHaveLength(1)
+    expect(JSON.parse(String(run.published[0]?.body["payload"]))).toMatchObject({
+      lastMessage: "The repair is still in progress.",
+    })
   },
   ROW_TIMEOUT_MS,
 )
