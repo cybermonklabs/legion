@@ -93,6 +93,7 @@ func (r *devStackRun) log(t *testing.T) string {
 }
 
 func TestDispatchFromDevStackAnswersTheStepOff(t *testing.T) {
+	t.Parallel()
 	run := startDevStack(t, filepath.Join(checkout(t), devStack))
 	url, err := run.dispatchURL(t)
 	if err != nil {
@@ -102,6 +103,7 @@ func TestDispatchFromDevStackAnswersTheStepOff(t *testing.T) {
 }
 
 func TestDispatchFromACopyOfDevStackWithoutTheStepLineIsRefused(t *testing.T) {
+	t.Parallel()
 	root, tree := checkout(t), t.TempDir()
 	script := copyWithoutStepLines(t, root, devStack, tree)
 	for _, rel := range []string{"packages/envoy/scripts/lib", "scripts/e2e/lib"} {
