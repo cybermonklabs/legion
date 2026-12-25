@@ -26,6 +26,7 @@ go_library(
     srcs = [
         "batch.go",
         "batch_read.go",
+        "controller_wake.go",
         "delivered_graph.go",
         "doc.go",
         "held_copies.go",
@@ -89,6 +90,7 @@ go_test(
         "ask_opened_test.go",
         "attempt_test.go",
         "claim_test.go",
+        "controller_feed_test.go",
         "copy_rule_snapshot_test.go",
         "core_denied_test.go",
         "delivery_intents_copy_decision_test.go",
