@@ -308,7 +308,17 @@ func (s *keptLaneHandover) pass(ctx context.Context) bool {
 		s.err = nil
 	}
 	if !head.left {
-		return true
+		// A lane the stream emptied below a copy the sweep held is still walked, so the drain
+		// gives that copy up in a notice (keptCopyWalk.lost).
+		lostCtx, cancelLost := context.WithTimeout(ctx, keptLaneHeadReadBound())
+		lost, err := lostPastCursor(lostCtx, cfg.client, s.lane, &head, cfg.keptIndex.view(s.lane).lost)
+		cancelLost()
+		if err != nil {
+			return !s.retry(ctx, laneRead, keptLaneHeadReadBound(), err)
+		}
+		if lost == 0 {
+			return true
+		}
 	}
 	resolve := func() (roles.Resolution, error) {
 		holderCtx, cancelHolder := clock.WithShownTimeout(cfg.clk(), ctx, roleKeepHolderBound())

@@ -817,17 +817,18 @@ func lowestLost(held, seq uint64) uint64 {
 }
 
 // laneHasCopiesLeft reads lane's head and holds what of walked, open and lost its cursor has not
-// passed. A lane that holds only lost is held as it is, with no read: a pass reads its cursor once
-// a copy of the lane is walked again.
+// passed. It reports whether the lane holds a copy past its cursor, or a lost sequence past it,
+// which only a drain gives up in a notice: a lane the stream emptied has no copy to wake one.
 func laneHasCopiesLeft(ctx context.Context, cfg listenerDeliveryHandlerConfig, lane keptLane, walked []walkedKeptCopy, open keptOpenRange, lost uint64, hold *keptSweepHold) bool {
-	if len(walked) == 0 && open.from == 0 {
-		if lost != 0 {
-			hold.at(lane, keptSweepHoldLeft, nil, open, lost)
-		}
+	if len(walked) == 0 && open.from == 0 && lost == 0 {
 		return false
 	}
 	headCtx, cancelHead := context.WithTimeout(ctx, keptLaneHeadReadBound())
 	head, err := readKeptLaneHead(headCtx, cfg.client, lane)
+	lostLeft := lost
+	if err == nil {
+		lostLeft, err = lostPastCursor(headCtx, cfg.client, lane, &head, lost)
+	}
 	cancelHead()
 	if err != nil {
 		hold.at(lane, keptSweepHoldUnread, walked, open, lost)
@@ -846,20 +847,38 @@ func laneHasCopiesLeft(ctx context.Context, cfg listenerDeliveryHandlerConfig, l
 			open = keptOpenRange{}
 		}
 	}
-	if lost <= head.cursor.Kept {
-		lost = 0
+	if len(left) != 0 || open.from != 0 || lostLeft != 0 {
+		hold.at(lane, keptSweepHoldLeft, left, open, lostLeft)
 	}
-	if len(left) != 0 || open.from != 0 || lost != 0 {
-		hold.at(lane, keptSweepHoldLeft, left, open, lost)
-	}
-	if !head.left {
+	if !head.left && lostLeft == 0 {
 		return false
 	}
 	cfg.logger.LogEvent(slog.LevelDebug, "listener kept role sweep found copies left on a role's kept lane",
 		slog.String("role", lane.role),
 		slog.Uint64("kept", head.cursor.Kept),
-		slog.Uint64("last", head.last))
+		slog.Uint64("last", head.last),
+		slog.Uint64("lost", lostLeft))
 	return true
+}
+
+// lostPastCursor is lost when it lies past lane's cursor, and 0 when the cursor passed it.
+// readKeptLaneHead reads no cursor for a lane that holds no copy, so it reads the cursor into head
+// then.
+func lostPastCursor(ctx context.Context, client *bus.Client, lane keptLane, head *keptLaneHead, lost uint64) (uint64, error) {
+	if lost == 0 {
+		return 0, nil
+	}
+	if head.last == 0 {
+		stored, err := client.ReadKeptRoleCursorAt(ctx, lane.role, lane.cursorSubject())
+		if err != nil {
+			return 0, err
+		}
+		head.cursorSeq, head.cursor, head.written = stored.Sequence, stored.Cursor, stored.Written
+	}
+	if lost <= head.cursor.Kept {
+		return 0, nil
+	}
+	return lost, nil
 }
 
 func (s *keptRoleSweep) reset() {
