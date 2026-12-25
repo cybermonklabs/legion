@@ -1,5 +1,5 @@
 kind: Added
-body: >-
+body: |-
   Dispatch says whether an issue's blockers let it start: issue events, issue reads and issue list
   rows carry `unmet_blockers` and `eligible`, a move of an issue to or from done appends
   `issue.eligibility_changed` on each open issue it blocks, and the role-holder session set records

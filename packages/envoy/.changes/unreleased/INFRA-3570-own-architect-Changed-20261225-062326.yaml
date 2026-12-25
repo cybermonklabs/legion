@@ -1,5 +1,5 @@
 kind: Changed
-body: >-
+body: |-
   In a project the parent-status rule lists, a Legion child's own architect, on a proven session,
   may move its in-flight child between `in_progress`, `testing` and `needs_review`; every other
   status write of that architect on the child is still refused with `STATUS_WRITE_NOT_PERMITTED`.

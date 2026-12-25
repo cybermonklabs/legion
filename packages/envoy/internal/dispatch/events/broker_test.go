@@ -146,6 +146,25 @@ func TestQuietSeparatesAnAgentsActivityFromBookkeeping(t *testing.T) {
 			event: model.Event{Type: model.CheckStateChangedEventType, Actor: model.CheckStatesActor, Payload: map[string]any{"issue": "T-1", "check": "k1", "state": "no", "reason": "no_result"}},
 			quiet: false,
 		},
+		{name: "the daemon's record of a role's failed exit", event: model.Event{Type: model.IssueRoleFailedEventType, Actor: model.Actor{Kind: "session", ID: "legion-daemon:ACME"}}, quiet: true},
+		{name: "a person's close as told to an issue it blocks", event: model.Event{Type: model.IssueEligibilityChangedEventType, Actor: person}, quiet: true},
+		{
+			name: "a person's write that moved a project's committed order",
+			event: model.Event{Type: "project.updated", Actor: person, Payload: model.ProjectRankOrderEventPayload{
+				Project: model.Project{Key: "CORE"}, Changed: []string{model.ProjectRankOrderField},
+				RankOrder: model.ProjectRankOrder{Revision: 2, Keys: []string{"CORE-1"}},
+			}},
+			quiet: true,
+		},
+		{
+			name: "that order as the outbox scanned it",
+			event: model.Event{Type: "project.updated", Actor: person, Payload: map[string]any{
+				"key": "CORE", "changed": []any{"rank_order"}, "rank_order": map[string]any{"revision": 2, "keys": []any{"CORE-1"}},
+			}},
+			quiet: true,
+		},
+		{name: "a person's change of a project's settings", event: model.Event{Type: "project.updated", Actor: person, Payload: model.Project{Key: "CORE"}}, quiet: false},
+		{name: "that change as the outbox scanned it", event: model.Event{Type: "project.updated", Actor: person, Payload: map[string]any{"key": "CORE"}}, quiet: false},
 	}
 	for _, resolved := range []struct {
 		changed []string

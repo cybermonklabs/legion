@@ -434,7 +434,10 @@ The Legion daemon's publication of an issue's role holders
 (`PUT /api/v2/issues/<KEY>/role-holder-session-set`) can name `failures`, the failed or
 unproductive exits of the issue's agents. In the transaction of the publication, Dispatch appends
 one `issue.role_failed` `{key, id, role, session, cause, at}` for each failure whose `id` no
-`issue.role_failed` of the issue names yet, so a failure sent again appends nothing.
+`issue.role_failed` of the issue names yet, so a failure sent again appends nothing, also when the
+holders are the ones already stored. A failure with an empty `id`, an `id` over 256 bytes or named
+twice, a `role` outside the role grammar, a `cause` over 2000 bytes or no `at` is refused with
+400 `INVALID_ROLE_HOLDER`, and nothing is stored.
 
 `issue.eligibility_changed` and `issue.role_failed` are quiet: they wake no route or claimant, and
 a session subscribed to the issue's topic is not shown them. The stream keeps them for the Legion
@@ -448,11 +451,16 @@ a project (a status move, a board move, a change of `blocked_by` links, a create
 an issue of the project or on an issue linked to one) advances the project's delivery-rank
 revision and appends, in its own transaction, one `project.updated` on the project, on the
 project's topic: the project row, `changed: ["rank_order"]` and
-`rank_order: {revision, keys}`, the order after the write. A write that leaves the order as it was
-last published appends none. The event is quiet, as the quiet `issue.updated` above is.
+`rank_order: {revision, keys}`, the order after the write. Dispatch compares the order before the
+write with the order after it, in the write's transaction, so a write that leaves the order as it
+was appends none, and a project publishes nothing until a write first changes its order. The event
+is quiet, as the quiet `issue.updated` above is.
 `GET /api/v2/projects/<PROJECT>/rank-order` answers `{project, revision, keys}` computed at the
-read, so a reader that missed an event reads the order there. A `project.updated` of a release
-before this one carried `rank_order` as the name of a project setting, a string.
+read, so a reader that missed an event, or that starts before the project's first one, reads the
+order there. An order that cannot be read (a dependency closure past the delivery-rank bound, or a
+cycle) answers `{project, revision, unread: {code, reason}}`, and a write that leaves the order so
+appends nothing. A `project.updated` of a release before this one carried `rank_order` as the name
+of a project setting, a string.
 
 Dispatch appends one `check.state_changed` on an issue each time the state of one of its
 `before_merge` checks at a head changes. A release of Dispatch that withheld the event still stored

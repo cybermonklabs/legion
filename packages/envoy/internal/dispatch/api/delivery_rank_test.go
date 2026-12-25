@@ -327,10 +327,6 @@ func rankOrderPublications(t *testing.T, database *store.Store, project string) 
 	return published
 }
 
-// requirePublishedOrder holds the publications of project to count, the newest of them to the order
-// keys, quiet, naming rank_order alone and carrying as rank_revision the revision of its order,
-// which rises past each earlier publication's, and the project's rank-order read to that newest
-// order and revision.
 func requirePublishedOrder(t *testing.T, handler http.Handler, database *store.Store, what, project string, count int, keys ...string) {
 	t.Helper()
 	published := rankOrderPublications(t, database, project)
@@ -394,20 +390,23 @@ func TestABoardMoveOfAnIssueInTheOrderPublishesTheNewOrder(t *testing.T) {
 	requirePublishedOrder(t, handler, database, "the board move of "+c+" above "+a, "CORE", 2, c, a, b)
 }
 
-// A write that leaves a project's committed order as it stands publishes nothing: a move between two
-// statuses that both wait for a slot, a retitle and a priority.
+// A write that leaves a project's committed order as it stands publishes nothing, whether or not
+// the project has published an order before: a move between two statuses that both wait for a
+// slot, a retitle and a priority.
 func TestAWriteThatKeepsTheOrderPublishesNothing(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
 	keys := rankOrderIssues(t, handler, database, "CORE", "m", "n", "o")
 	a, b, c := keys[0], keys[1], keys[2]
-	seedExec(t, database, "a and b to do", `update issues set status = 'todo' where key = any($1)`, []string{a, b})
-	patchRankOrderIssue(t, handler, c, map[string]any{"status": "todo"})
-	requirePublishedOrder(t, handler, database, "the move of "+c+" to todo", "CORE", 1, a, b, c)
+	seedExec(t, database, "a, b and c to do", `update issues set status = 'todo' where key = any($1)`, keys)
 	patchRankOrderIssue(t, handler, b, map[string]any{"status": "in_progress"})
+	requirePublishedOrder(t, handler, database, "the start of "+b+" in a project that never published its order", "CORE", 0)
+	patchRankOrderIssue(t, handler, c, map[string]any{"status": "backlog"})
+	requirePublishedOrder(t, handler, database, "the move of "+c+" to backlog", "CORE", 1, a, b)
+	patchRankOrderIssue(t, handler, b, map[string]any{"status": "testing"})
 	patchRankOrderIssue(t, handler, a, map[string]any{"title": "A retitled issue"})
 	patchRankOrderIssue(t, handler, a, map[string]any{"priority": 1})
-	requirePublishedOrder(t, handler, database, "three writes that keep the order", "CORE", 1, a, b, c)
+	requirePublishedOrder(t, handler, database, "three writes that keep the order", "CORE", 1, a, b)
 }
 
 // An issue takes in a project's committed order the rank of each issue of any project that it

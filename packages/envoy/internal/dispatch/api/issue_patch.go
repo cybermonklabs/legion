@@ -408,11 +408,6 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	for _, below := range inheriting {
 		named = append(named, below.Key)
 	}
-	// A status write can move the issue to or from done, which tells each issue it blocks
-	// (issue.eligibility_changed): their owners are taken here with the issue's own, in one lock
-	// order, and not after it, which would wait for a writer of one of them that waits for this
-	// issue (TestABlockerCloseDoesNotDeadlockWithABoardMoveOfItsDependentBesideIt). The shared
-	// dependency lock keeps the set as read here until the write commits.
 	if input.Status != nil {
 		blocked, err := readDependents(ctx, tx, []string{key}, false)
 		if err != nil {
@@ -693,20 +688,20 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 			return issueWriteResult{}, err
 		}
 	}
-	// The projects whose committed delivery-rank order the write can move take their owner locks
-	// here, after the issues' and before the project controller's row, which a create and a
-	// controller publication take after a project's owner (queueRankOrderChanges appends on them).
-	// The dependency lock keeps the links this reads as they stand until the write commits.
-	var rankProjects []string
+	var rankOrdersBefore rankOrders
 	if statusChanged || input.Rank != nil || waitsProvided || linksMoved || len(above.moves) > 0 {
 		seeds := slices.Concat([]string{key}, before.BlockedBy, targets.targets, above.keys())
 		for _, position := range rankPlaced.Rewritten {
 			seeds = append(seeds, position.Key)
 		}
-		if rankProjects, err = rankOrderProjects(ctx, tx, seeds); err != nil {
+		var projects []string
+		if projects, err = rankOrderProjects(ctx, tx, seeds); err != nil {
 			return issueWriteResult{}, err
 		}
-		if err := s.deps.Events.LockOwners(ctx, tx, rankOrderOwners(rankProjects, actor)...); err != nil {
+		if err := s.deps.Events.LockOwners(ctx, tx, rankOrderOwners(projects, actor)...); err != nil {
+			return issueWriteResult{}, err
+		}
+		if rankOrdersBefore, err = readRankOrders(ctx, tx, projects); err != nil {
 			return issueWriteResult{}, err
 		}
 	}
@@ -954,7 +949,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		return issueWriteResult{}, err
 	}
 	appended = append(appended, notices...)
-	orders, err := s.queueRankOrderChanges(ctx, tx, ledger, actor, rankProjects)
+	orders, err := s.queueRankOrderChanges(ctx, tx, ledger, actor, rankOrdersBefore)
 	if err != nil {
 		return issueWriteResult{}, err
 	}

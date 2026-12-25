@@ -445,9 +445,6 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	for _, project := range rankProjects {
 		projectOwners = append(projectOwners, store.ProjectOwner(project))
 	}
-	// The board-rank lock comes before the project's owner lock, as a board move takes it before
-	// the owner lock of the project whose committed order it publishes
-	// (TestACreateDoesNotDeadlockWithABoardMoveThatPublishesItsProjectsOrder).
 	if err := boardrank.Lock(r.Context(), tx, input.Project); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -455,6 +452,11 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	if err := store.LockOwnersAndRead(r.Context(), tx, projectOwners, `
 		select next_number, gen_random_uuid()::text from projects where key = $1
 	`, []any{input.Project}, &number, &artifactID); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	rankOrdersBefore, err := readRankOrders(r.Context(), tx, rankProjects)
+	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -720,7 +722,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	orders, err := s.queueRankOrderChanges(r.Context(), tx, ledger, actor, rankProjects)
+	orders, err := s.queueRankOrderChanges(r.Context(), tx, ledger, actor, rankOrdersBefore)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

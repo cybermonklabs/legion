@@ -1,5 +1,5 @@
 kind: Added
-body: >-
+body: |-
   The issue shape carries the optional `eligible` and `unmet_blockers`, and `DispatchEvent` carries
   `issue.eligibility_changed` (`IssueEligibilityChangedEventPayload {key, eligible, unmet_blockers}`)
   and `issue.role_failed` (`IssueRoleFailedEventPayload {key, id, role, session, cause, at}`);

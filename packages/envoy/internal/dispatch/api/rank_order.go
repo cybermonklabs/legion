@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 
@@ -42,45 +41,38 @@ func rankOrderOwners(projects []string, actor model.Actor) []model.Event {
 	return owners
 }
 
-func publishedRankOrder(ctx context.Context, q queryer, project string) ([]string, bool, error) {
-	var keys []string
-	err := q.QueryRow(ctx, `
-		select array(select jsonb_array_elements_text(e.payload->'rank_order'->'keys'))
-		from events e
-		where e.project_key = $1 and e.type = 'project.updated' and jsonb_typeof(e.payload->'rank_order') = 'object'
-		order by e.seq desc
-		limit 1
-	`, project).Scan(&keys)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, false, nil
-	}
-	if err != nil {
-		return nil, false, fmt.Errorf("read the delivery-rank order %s last published: %w", project, err)
-	}
-	return keys, true, nil
+type rankOrders struct {
+	projects []string
+	before   []deliveryrank.ProjectOrder
 }
 
-func (s *server) queueRankOrderChanges(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, actor model.Actor, projects []string) ([]*model.Event, error) {
-	var appended []*model.Event
-	for _, project := range projects {
+func readRankOrders(ctx context.Context, tx pgx.Tx, projects []string) (rankOrders, error) {
+	orders := rankOrders{projects: projects, before: make([]deliveryrank.ProjectOrder, len(projects))}
+	for index, project := range projects {
 		order, err := deliveryrank.ReadProjectOrder(ctx, tx, project)
 		if err != nil {
-			return nil, err
+			return rankOrders{}, err
 		}
-		if order.Unread != nil {
-			continue
-		}
-		published, found, err := publishedRankOrder(ctx, tx, project)
+		orders.before[index] = order
+	}
+	return orders, nil
+}
+
+func (s *server) queueRankOrderChanges(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, actor model.Actor, orders rankOrders) ([]*model.Event, error) {
+	var appended []*model.Event
+	for index, project := range orders.projects {
+		after, err := deliveryrank.ReadProjectOrder(ctx, tx, project)
 		if err != nil {
 			return nil, err
 		}
-		if slices.Equal(order.Keys, published) && (found || len(order.Keys) == 0) {
+		before := orders.before[index]
+		if after.Unread != nil || (before.Unread == nil && slices.Equal(before.Keys, after.Keys)) {
 			continue
 		}
-		var revision int64
 		if _, err := tx.Exec(ctx, `select delivery_rank_advance_project($1)`, project); err != nil {
 			return nil, fmt.Errorf("advance the delivery-rank revision of %s: %w", project, err)
 		}
+		var revision int64
 		if err := tx.QueryRow(ctx, `select revision from delivery_rank_project_revisions where project_key = $1`, project).Scan(&revision); err != nil {
 			return nil, fmt.Errorf("read the delivery-rank revision of %s: %w", project, err)
 		}
@@ -90,7 +82,7 @@ func (s *server) queueRankOrderChanges(ctx context.Context, tx pgx.Tx, ledger *d
 		}
 		event, err := s.queueEvent(ledger, projectOwner(project).event("project.updated", actor, model.ProjectRankOrderEventPayload{
 			Project: row, Changed: []string{model.ProjectRankOrderField},
-			RankOrder: model.ProjectRankOrder{Revision: revision, Keys: order.Keys},
+			RankOrder: model.ProjectRankOrder{Revision: revision, Keys: after.Keys},
 		}))
 		if err != nil {
 			return nil, err

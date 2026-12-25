@@ -580,10 +580,10 @@ func TestARoleHolderPublicationAppendsEachNewFailureOnce(t *testing.T) {
 	noAt["id"] = "no-time"
 	delete(noAt, "at")
 	refused := map[string]map[string]any{
-		"an empty id":           {"id": "", "role": "architect", "session": "", "cause": "", "at": at.Format(time.RFC3339Nano)},
-		"an id over 256 bytes":  {"id": strings.Repeat("x", 257), "role": "architect", "session": "", "cause": "", "at": at.Format(time.RFC3339Nano)},
-		"a role of no issue":    {"id": "controller-failed", "role": "controller", "session": "", "cause": "", "at": at.Format(time.RFC3339Nano)},
-		"a cause over 2000":     {"id": "long-cause", "role": "architect", "session": "", "cause": strings.Repeat("c", 2001), "at": at.Format(time.RFC3339Nano)},
+		"an empty id":          {"id": "", "role": "architect", "session": "", "cause": "", "at": at.Format(time.RFC3339Nano)},
+		"an id over 256 bytes": {"id": strings.Repeat("x", 257), "role": "architect", "session": "", "cause": "", "at": at.Format(time.RFC3339Nano)},
+		"a role of no issue":   {"id": "controller-failed", "role": "controller", "session": "", "cause": "", "at": at.Format(time.RFC3339Nano)},
+		"a cause over 2000":    {"id": "long-cause", "role": "architect", "session": "", "cause": strings.Repeat("c", 2001), "at": at.Format(time.RFC3339Nano)},
 		"a failure with no at": noAt,
 	}
 	for name, bad := range refused {
