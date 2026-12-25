@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/envoy/natslayout"
 )
 
-// renderKinds are the kinds of defaultRenderInput's users as a hub builds each. No builder kind
-// makes an edge listener's user or the auth service's, so each is an explicit permissions user.
 var renderKinds = map[string]core.UserKind{
 	"example-listener":      core.KindListener,
 	"example-listener-host": core.KindListenerHost,
@@ -29,7 +27,6 @@ var renderKinds = map[string]core.UserKind{
 	"example-auth":          core.KindPermissions,
 }
 
-// kindedRenderInput is defaultRenderInput with each user's kind (renderKinds).
 func kindedRenderInput(t *testing.T) core.Authorization {
 	t.Helper()
 	a := defaultRenderInput(t)
@@ -42,16 +39,10 @@ func kindedRenderInput(t *testing.T) core.Authorization {
 	return a
 }
 
-// ackWriterGrant is the grant of an explicit permissions writer whose publish allow reaches the
-// acknowledgements alone, never the JetStream API: it acknowledges its own consumer's messages.
 func ackWriterGrant() natsgrant.Permissions {
 	return natsgrant.Permissions{Publish: []string{"$JS.ACK.ENVOY_NOTIFICATIONS.example-acker.>"}, Subscribe: []string{"_INBOX.>"}}
 }
 
-// heldRenderInput is kindedRenderInput with four more explicit permissions users of no stop path
-// whose grants hold a JetStream request or an acknowledgement: a daemon configured through
-// explicit permissions, the measuring job's, one that publishes >, and one that publishes only
-// acknowledgements.
 func heldRenderInput(t *testing.T) core.Authorization {
 	t.Helper()
 	a := kindedRenderInput(t)
@@ -70,7 +61,6 @@ func heldRenderInput(t *testing.T) core.Authorization {
 	return a
 }
 
-// renderedGrants are the grants a's render gives its users, as nats-server reads them, by name.
 func renderedGrants(t *testing.T, a core.Authorization) map[string]natsgrant.Permissions {
 	t.Helper()
 	text, err := a.Render(hubHeader)
@@ -231,8 +221,7 @@ func TestTheHeldRenderRollsThePods(t *testing.T) {
 		return a
 	}
 	type row struct {
-		a core.Authorization
-		// denyChanges is whether the held grants add a deny.
+		a           core.Authorization
 		denyChanges bool
 	}
 	ackWriter := markerAlone(t)

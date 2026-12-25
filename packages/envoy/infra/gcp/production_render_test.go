@@ -790,8 +790,6 @@ func TestProductionRenderSetsNoFeatureFlag(t *testing.T) {
 	require.Equal(t, []string{"clustered-hub", "clustered-hub-with-tailnet", "vm-hub", "clustered-hub-with-tailnet-identity"}, hubs)
 }
 
-// prodRenderTexts appends every object key and string of v, a decoded part of the production
-// render, to texts: each line of a configuration file is one string there (prodRenderSplitLines).
 func prodRenderTexts(texts []string, v any) []string {
 	switch v := v.(type) {
 	case string:

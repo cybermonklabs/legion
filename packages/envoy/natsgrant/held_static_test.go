@@ -12,30 +12,20 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// The JetStream API's requests and the acknowledgements, which no held grant publishes, and the
-// reply inboxes, which the held session grant does not publish.
 const (
 	jetStreamAPI  = "$JS.API.>"
 	jetStreamAcks = "$JS.ACK.>"
 	replyInboxes  = "_INBOX.>"
 )
 
-// explicitDaemonDelete is the consumer delete a daemon user configured through explicit
-// permissions adds to Daemon()'s rules for its project, as the hub's docs permit (nats-hub.md,
-// daemon).
 const explicitDaemonDelete = "$JS.API.CONSUMER.DELETE." + bus.Stream + ".legion-go-PROJ-dispatch-server"
 
-// explicitDaemon is a daemon's grant configured through explicit permissions: Daemon()'s rules
-// and its project's consumer delete.
 func explicitDaemon() natsgrant.Permissions {
 	grant := natsgrant.Daemon()
 	grant.Publish = append(grant.Publish, explicitDaemonDelete)
 	return grant
 }
 
-// wildcardAllow is a grant that publishes every subject but the four every static user of a hub
-// is refused: the least a hub renders for a user that publishes > (nats-hub.md's example-operator
-// denies more).
 func wildcardAllow() natsgrant.Permissions {
 	return natsgrant.Permissions{
 		Publish:       []string{">"},
@@ -45,8 +35,6 @@ func wildcardAllow() natsgrant.Permissions {
 	}
 }
 
-// jetStreamProbes are literal JetStream requests and an acknowledgement, each of which a held
-// grant is refused by the server's matcher.
 var jetStreamProbes = []string{
 	"$JS.API.INFO",
 	"$JS.API.STREAM.INFO." + bus.Stream,
@@ -57,8 +45,6 @@ var jetStreamProbes = []string{
 	"$JS.ACK." + bus.Stream + ".held.1.1.1.1700000000000000000.0",
 }
 
-// admitsWithin reports whether grant's publish rules admit some subject within space: an allow
-// entry meets it (SubjectsMeet) and no deny entry covers that meet whole, by the server's matcher.
 func admitsWithin(grant natsgrant.Permissions, space string) bool {
 	return slices.ContainsFunc(grant.Publish, func(entry string) bool {
 		meet, ok := natsgrant.SubjectsMeet(entry, space)
@@ -66,14 +52,10 @@ func admitsWithin(grant natsgrant.Permissions, space string) bool {
 	})
 }
 
-// underJetStream reports whether entry is a JetStream request or acknowledgement by its prefix.
 func underJetStream(entry string) bool {
 	return strings.HasPrefix(entry, "$JS.API.") || strings.HasPrefix(entry, "$JS.ACK.")
 }
 
-// heldDaemonCut is what a held daemon grant leaves out of the grant it replaces: every JetStream
-// request and acknowledgement, and the daemon's github_rate lane, which the notification stream
-// stores.
 func heldDaemonCut(entry string) bool {
 	return underJetStream(entry) || strings.HasPrefix(entry, "notifications.envoy.github_rate.")
 }
@@ -95,13 +77,11 @@ func TestTheHeldGrantsHoldNoJetStreamRequest(t *testing.T) {
 	daemon := func(natsgrant.Permissions) natsgrant.Permissions { return natsgrant.HeldDaemon() }
 	session := func(natsgrant.Permissions) natsgrant.Permissions { return natsgrant.HeldSession() }
 	for _, row := range []struct {
-		name  string
-		given func() natsgrant.Permissions
-		held  func(natsgrant.Permissions) natsgrant.Permissions
-		// dropped is the entry of given's publish allow the held grant leaves out.
+		name    string
+		given   func() natsgrant.Permissions
+		held    func(natsgrant.Permissions) natsgrant.Permissions
 		dropped func(string) bool
-		// exact is the whole held grant, where the row states it.
-		exact *natsgrant.Permissions
+		exact   *natsgrant.Permissions
 	}{
 		{"daemon", natsgrant.Daemon, daemon, heldDaemonCut, &natsgrant.Permissions{
 			Publish: []string{natsgrant.HeldNoPublish}, Subscribe: natsgrant.Daemon().Subscribe,

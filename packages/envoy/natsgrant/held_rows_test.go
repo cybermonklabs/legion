@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// The two stream barriers and the other rows only the held operator publishes, written by hand
-// apart from the code.
 const (
 	holdBarrier    = "notifications.envoy.hold.barrier"
 	mailboxBarrier = "notifications.envoy.mailbox.hold.barrier"
@@ -24,16 +22,11 @@ const (
 	notifMsgGet    = "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS"
 )
 
-// The two client-deny forms of the context records' flow control, written by hand apart from the
-// code: the local subject and the one nats-server v2.15.4 writes with the domain token _ for no
-// domain.
 const (
 	firstForm  = "$JS.FC.KV_envoy_context_records.>"
 	secondForm = "$JS.FC._.*.KV_envoy_context_records.>"
 )
 
-// serverAllows reports whether entries admit subject by nats-server's own rule for a literal
-// subject under a permission entry, an empty list admitting every subject.
 func serverAllows(entries []string, subject string) bool {
 	if len(entries) == 0 {
 		return true
@@ -41,19 +34,14 @@ func serverAllows(entries []string, subject string) bool {
 	return slices.ContainsFunc(entries, func(entry string) bool { return natsserver.SubjectMatchesFilter(subject, entry) })
 }
 
-// serverDenies reports whether a deny entry of entries refuses subject by the same rule.
 func serverDenies(entries []string, subject string) bool {
 	return slices.ContainsFunc(entries, func(entry string) bool { return natsserver.SubjectMatchesFilter(subject, entry) })
 }
 
-// serverPublishes reports whether grant may publish the literal subject: an allow entry admits it
-// and no deny entry refuses it.
 func serverPublishes(grant natsgrant.Permissions, subject string) bool {
 	return serverAllows(grant.Publish, subject) && !serverDenies(grant.PublishDeny, subject)
 }
 
-// heldOperator reports whether name is a row of grantTable that is the held operator's grant or a
-// part of it, the one identity that may publish the barriers.
 func heldOperator(name string) bool {
 	return name == "Operator(held)" || strings.HasPrefix(name, "OperatorHeldIn(")
 }
@@ -135,8 +123,6 @@ func TestTheBarrierDenyRefusesNoLaneAClientPublishesToday(t *testing.T) {
 	}
 }
 
-// heldStreams is every stream and bucket stream an entry of Operator(held) names, written here
-// by hand rather than read from the code.
 var heldStreams = []string{
 	"ENVOY_NOTIFICATIONS", "ENVOY_MAILBOXES", "ENVOY_HOLD_BARRIER", "ENVOY_MEASURE",
 	"KV_envoy_session_consumers", "KV_envoy_interests", "KV_envoy_roles", "KV_envoy_sessions",
@@ -144,8 +130,6 @@ var heldStreams = []string{
 	"KV_envoy_webhook_redelivery", "KV_envoy_role_leases", "ENVOY_CI_COPIES",
 }
 
-// operatorHeldShared is the held entries that name no stream, written here by hand, which every
-// store account's operator user keeps.
 var operatorHeldShared = []string{
 	"$JS.API.INFO",
 	"$JS.API.STREAM.LIST",
@@ -373,9 +357,6 @@ func TestFlowControlDenyIsIdempotent(t *testing.T) {
 	}
 }
 
-// subjectCorpus is the corpus the overlap rule is held to nats-server's on: both flow-control forms,
-// every bucket entry of the grant table, a listener bucket's flow control and the second form
-// written out, and literal and wildcard mixes with * and > at each position.
 func subjectCorpus(t *testing.T) []string {
 	t.Helper()
 	corpus := append(natsgrant.FlowControlDenyForms(), "$JS.FC.KV_envoy_listener.>", "$JS.FC._.*.KV_envoy_context_records.>")

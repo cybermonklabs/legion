@@ -428,7 +428,6 @@ func podAnnotations(values map[string]any) map[string]any {
 	return values["podTemplate"].(map[string]any)["merge"].(map[string]any)["metadata"].(map[string]any)["annotations"].(map[string]any)
 }
 
-// chartAuthConf is the auth.conf the chart's values put in its ConfigMap.
 func chartAuthConf(values map[string]any) string {
 	return values["configMap"].(map[string]any)["merge"].(map[string]any)["data"].(map[string]any)["auth.conf"].(string)
 }

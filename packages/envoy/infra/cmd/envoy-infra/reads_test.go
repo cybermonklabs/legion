@@ -17,11 +17,8 @@ import (
 	"github.com/sjawhar/envoy/natslayout"
 )
 
-// roleLeaseKeys are the three role-lease keys a barrier read under --role-lease-keys holds every
-// static user to, written here so that the test takes them from no code it tests.
 var roleLeaseKeys = []string{"$KV.envoy_role_leases.dropped.rebuilt.>", "$KV.envoy_role_leases.hold.barrier", "$KV.envoy_role_leases.accounts.moved"}
 
-// noStack is an opener the test fails on, for commands that must open no stack.
 func noStack(t *testing.T) barrierread.Opener {
 	return func(context.Context, routes.Target) (barrierread.Source, barrierread.Release, error) {
 		t.Helper()
@@ -30,7 +27,6 @@ func noStack(t *testing.T) barrierread.Opener {
 	}
 }
 
-// The fixture's placeholder commits, image and release.
 var (
 	readFloor    = strings.Repeat("a", 40)
 	readRevision = strings.Repeat("b", 40)
@@ -39,9 +35,6 @@ var (
 
 const readImage = "registry.example/envoy@sha256:1111111111111111111111111111111111111111111111111111111111111111"
 
-// fakeStack is a clustered hub stack of one hub pod, rolled onto authConf's render, behind an auth
-// service of one pod that runs readImage, every name a placeholder. It records each read it
-// answers, by its namespace and name.
 type fakeStack struct {
 	authConf []byte
 	reads    []string
@@ -96,8 +89,6 @@ func (f *fakeStack) Pods(_ context.Context, namespace string, _ map[string]strin
 		ImageIDs: []string{readImage}}}, nil
 }
 
-// fakeReleases answers the auth image's revision, the render release's tag, and each comparison
-// with the floor as compares holds it.
 type fakeReleases struct {
 	compares map[string]barrierread.CompareStatus
 }
@@ -130,8 +121,6 @@ func passingReleases() fakeReleases {
 	}}
 }
 
-// readsAuthorization is the fixture hub behind its callout, a listener and the auth service, and
-// users beside them; in layout step when it names one.
 func readsAuthorization(t *testing.T, step natslayout.Step, users ...core.User) string {
 	t.Helper()
 	listener := core.ListenerPermissions("example-listener")
@@ -152,12 +141,9 @@ func readsAuthorization(t *testing.T, step natslayout.Step, users ...core.User) 
 	return text
 }
 
-// writer is a user of the hub's explicit permissions that can publish a barrier.
 var writer = core.User{Name: "example-writer", NKey: "UBZEZDPQNFYMZ4J4XOLTB2IN5PBPZ6FZEGY55R623A4GPBPZLTQFKDYV", HasSeed: true, Kind: core.KindPermissions,
 	Publish: &core.Rules{Allow: []string{"notifications.>"}}, Subscribe: &core.Rules{Allow: []string{"_INBOX.>"}}}
 
-// readCommand runs args with an opener over stack and releases, and returns the exit code, its
-// output, and the target it opened, the zero Target when it opened none.
 func readCommand(t *testing.T, args []string, stack *fakeStack, releases fakeReleases) (int, string, string, routes.Target) {
 	t.Helper()
 	var opened routes.Target
@@ -170,21 +156,16 @@ func readCommand(t *testing.T, args []string, stack *fakeStack, releases fakeRel
 	return code, stdout.String(), stderr.String(), opened
 }
 
-// withoutFlag is args less the flag named and its value.
 func withoutFlag(args []string, flag string) []string {
 	i := slices.Index(args, flag)
 	return slices.Delete(slices.Clone(args), i, i+2)
 }
 
-// barrierReadArgs are the flags of barrier-read's usage line, every one given.
 func barrierReadArgs() []string {
 	return []string{"--namespace", "example-hub", "--statefulset", "example-nats", "--configmap", "example-nats-config",
 		"--auth-deployment", "example-auth/example-auth", "--auth-floor", readFloor, "--context", "example-context", "--kubectl", "/example/kubectl"}
 }
 
-// commandPass runs args, a read's command and its flags, over stack and releases, and requires
-// exit 0, no stderr, and a pass on stdout that names each of keys, the role-lease keys the read
-// covered, or, when keys is empty, no $KV. subject; it returns the target the command opened.
 func commandPass(t *testing.T, args []string, stack *fakeStack, releases fakeReleases, keys ...string) routes.Target {
 	t.Helper()
 	code, stdout, stderr, opened := readCommand(t, args, stack, releases)
@@ -202,8 +183,6 @@ func commandPass(t *testing.T, args []string, stack *fakeStack, releases fakeRel
 	return opened
 }
 
-// commandRefusal runs args, a read's command and its flags, over stack and releases, and requires
-// exit 1, no stdout, and stderr naming each of facts, the data an operator acts on.
 func commandRefusal(t *testing.T, args []string, stack *fakeStack, releases fakeReleases, facts ...string) {
 	t.Helper()
 	code, stdout, stderr, _ := readCommand(t, args, stack, releases)
@@ -236,8 +215,6 @@ func TestTheBarrierReadCommandRunsTheRead(t *testing.T) {
 	commandRefusal(t, append([]string{"barrier-read"}, barrierReadArgs()...), refusing, passingReleases(),
 		"example-writer", "notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier")
 
-	// --role-lease-keys: a static user that admits a role-lease key is refused, naming the key, and
-	// a pass names each key it covered; without the flag the same stack passes and names none.
 	leaseWriter := core.User{Name: "example-lease-writer", NKey: writer.NKey, HasSeed: true, Kind: core.KindPermissions,
 		Publish: &core.Rules{Allow: []string{"$KV.envoy_role_leases.accounts.>"}}, Subscribe: &core.Rules{Allow: []string{"_INBOX.>"}}}
 	leasing := &fakeStack{authConf: []byte(readsAuthorization(t, natslayout.StepNone, leaseWriter))}

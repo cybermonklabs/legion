@@ -20,8 +20,6 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// stepRig is one server started from a step's render through the seam that skips the verifier,
-// with the test's static users added after it, and calloutd in front of it.
 type stepRig struct {
 	hub     *rigHub
 	l       natslayout.Layout
@@ -29,8 +27,6 @@ type stepRig struct {
 	callout *rigCallout
 }
 
-// startStepRig starts step's render, from in (its production inputs where nil), with added's users,
-// and calloutd under the hold row phase.
 func startStepRig(t *testing.T, step natslayout.Step, in *natslayout.Inputs, phase string, added ...*rigStatic) *stepRig {
 	t.Helper()
 	h := newRigHub(t, step)
@@ -39,15 +35,11 @@ func startStepRig(t *testing.T, step natslayout.Step, in *natslayout.Inputs, pha
 	return &stepRig{hub: h, l: l, s: s, callout: h.startCallout(t, []string{s.url}, phase)}
 }
 
-// fixture is a static test user under reviewed's fixture grant of identity, in account, connected
-// with its grant's own inbox prefix.
 func fixture(identity, account string) *rigStatic {
 	grant := reviewed.WriterGrants()[identity]
 	return &rigStatic{name: "fixture-" + identity + "-" + strings.ToLower(account), account: account, grant: grant}
 }
 
-// connectStatic connects as u, with the inbox prefix its grant subscribes when that is a single
-// prefix of its own.
 func connectStatic(t *testing.T, url string, u *rigStatic) *rigClient {
 	t.Helper()
 	opts := []natsgo.Option{}
@@ -57,11 +49,8 @@ func connectStatic(t *testing.T, url string, u *rigStatic) *rigClient {
 	return static(t, url, u.name, u.seed, opts...)
 }
 
-// kvStream is the stream of bucket.
 func kvStream(bucket string) string { return "KV_" + bucket }
 
-// createIn creates stream with subjects in memory on conn, a store-side connection of the
-// account that holds it, with direct gets on.
 func createIn(t *testing.T, conn *natsgo.Conn, stream string, subjects ...string) jetstream.Stream {
 	t.Helper()
 	s, err := rigJetStream(t, conn).CreateStream(rigContext(t), jetstream.StreamConfig{
@@ -71,7 +60,6 @@ func createIn(t *testing.T, conn *natsgo.Conn, stream string, subjects ...string
 	return s
 }
 
-// storeOn publishes body on subject through conn's JetStream and requires its acknowledgement.
 func storeOn(t *testing.T, conn *natsgo.Conn, subject, body string) uint64 {
 	t.Helper()
 	ack, err := rigJetStream(t, conn).Publish(rigContext(t), subject, []byte(body))
@@ -79,7 +67,6 @@ func storeOn(t *testing.T, conn *natsgo.Conn, subject, body string) uint64 {
 	return ack.Sequence
 }
 
-// streamMsgs is how many messages stream holds now.
 func streamMsgs(t *testing.T, s jetstream.Stream) uint64 {
 	t.Helper()
 	info, err := s.Info(rigContext(t))
@@ -182,7 +169,6 @@ func TestTheReadinessGetAnswersOnceInClientsAndRole(t *testing.T) {
 	}
 }
 
-// holderOf is the account l holds stream in.
 func holderOf(t *testing.T, l natslayout.Layout, stream string) string {
 	t.Helper()
 	for _, a := range l.Accounts {
@@ -194,7 +180,6 @@ func holderOf(t *testing.T, l natslayout.Layout, stream string) string {
 	return ""
 }
 
-// storeSides adds one store-side admin for each stream's holder, and returns them by stream.
 func storeSides(t *testing.T, l natslayout.Layout, streams ...string) (map[string]*rigStatic, []*rigStatic) {
 	t.Helper()
 	byAccount := map[string]*rigStatic{}
@@ -412,7 +397,6 @@ func TestTheFanoutLivenessGetCrossesAlone(t *testing.T) {
 	})
 }
 
-// fixtureReaders are fan-out's provisioned readers as a fixture names them.
 var fixtureReaders = []natslayout.Reader{
 	{Stream: kvStream(native.PresenceBucket), Durable: "fanout-presence-0"},
 	{Stream: kvStream(native.PositionsBucket), Durable: "fanout-positions-0"},
@@ -534,8 +518,6 @@ func TestTheDeletesAndWakesCrossOnlyIntoTheirAccounts(t *testing.T) {
 	})
 }
 
-// requireMsgDeleted requires conn's stored-message delete of seq from s, the mailbox stream, to
-// succeed and the message to be gone.
 func requireMsgDeleted(t *testing.T, conn *natsgo.Conn, s jetstream.Stream, seq uint64) {
 	t.Helper()
 	answer := requireAPIAnswer(t, conn, mailboxDelete, []byte(`{"seq":`+strconv.FormatUint(seq, 10)+`}`))

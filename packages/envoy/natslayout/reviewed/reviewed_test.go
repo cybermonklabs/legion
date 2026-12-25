@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// listenerProcesses are the three listener processes: the NATS listener, the webhook listener and
-// the listener beside Dispatch.
 var listenerProcesses = []string{IdentityListener, IdentityWebhookListener, IdentityDispatchListener}
 
 func TestEachReviewedFileDecodesStrictly(t *testing.T) {
@@ -99,8 +97,6 @@ type mutant struct {
 	raw  []byte
 }
 
-// fieldMutants are raw with one field added to, or one field taken from, an object of its first row
-// (raw itself where it is one object), for every object of that row and every field of each.
 func fieldMutants(t *testing.T, raw []byte) []mutant {
 	t.Helper()
 	var paths [][]string
@@ -192,8 +188,6 @@ func TestTheWakeRowsNameBothWriters(t *testing.T) {
 	}
 }
 
-// namesBothWakeWriters refuses a wake row whose writers are not exactly the listener processes and
-// fan-out's identity, or whose writers do not sit in CLIENTS and the fan-out account at each step.
 func namesBothWakeWriters(family Family) error {
 	want := append(slices.Clone(listenerProcesses), IdentityFanout)
 	if !sameSet(family.Writers, want) {
@@ -218,8 +212,6 @@ func TestNoFamilyRowHidesAnotherWithOtherWriters(t *testing.T) {
 	}
 }
 
-// rowsHidingOthers are the patterns of the rows that cover other rows and name as writers other
-// than the union of the writers of the rows they cover, less the rows under their exceptions.
 func rowsHidingOthers(families []Family) []string {
 	var hiding []string
 	for _, row := range families {
@@ -262,8 +254,6 @@ func TestTheMailboxRowExcludesTheMailboxBarrier(t *testing.T) {
 	}
 }
 
-// mailboxRowExcludesBarrier refuses a family table whose notifications.envoy.mailbox.> row does not
-// take the mailbox barrier out by an exception, or names the barrier's writer among its own.
 func mailboxRowExcludesBarrier(families []Family) error {
 	mailbox, ok := familyOf(families, "notifications.envoy.mailbox.>")
 	if !ok {
@@ -410,7 +400,6 @@ func TestTheReviewedKindsAreNatsgrantKinds(t *testing.T) {
 	}
 }
 
-// outside is each value of values that known does not hold, once.
 func outside(values, known []string) []string {
 	var out []string
 	for _, value := range values {

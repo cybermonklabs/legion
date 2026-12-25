@@ -23,15 +23,8 @@ import (
 	"github.com/sjawhar/envoy/natslayout/reviewed"
 )
 
-// grantSnapshotVariable names the file of a snapshot the tester took read-only of every applied
-// hub stack; without it the harness reads the fixture testdata/grant-snapshot.json, written apart
-// from the builders with placeholder identities only.
 const grantSnapshotVariable = "LAYOUTLIVE_GRANT_SNAPSHOT"
 
-// hostWithheld are the listener's reviewed requests a host's user does not run: a host's listener,
-// whose user every session on the host shares, gives no session a consumer, purges no merge state,
-// keeps no consumer-repair claims, resolves no CI copy reference for a session's relay and lists
-// no consumer of the stream.
 var hostWithheld = []string{
 	"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.s-s1",
 	"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.s-s1",
@@ -45,11 +38,6 @@ var hostWithheld = []string{
 	"$JS.API.CONSUMER.NAMES.ENVOY_NOTIFICATIONS",
 }
 
-// snapshotRequests are the reviewed requests a snapshot user of kind runs: a listener's own and a
-// listener's host user run the listener's, a host's those but hostWithheld, the webhook listener's
-// host user the webhook listener's, a clickHouse user ClickHouse's reader's; none for a kind with
-// no reviewed operations, explicit permissions and the session user among them. A snapshot user is
-// static, so it runs none that staticRequestsOfKind leaves out.
 func snapshotRequests(t *testing.T, kind core.UserKind, githubWebhook bool) []apiRequest {
 	t.Helper()
 	switch {
@@ -72,18 +60,11 @@ func snapshotRequests(t *testing.T, kind core.UserKind, githubWebhook bool) []ap
 	return nil
 }
 
-// staticRequestsOfKind are kind's reviewed requests (reviewedRequestsOfKind) but those on the
-// private-projects bucket's stream, KV_envoy_private_projects: the auth service alone adds the
-// bucket's calls to an answer, and no static grant holds them. The stream is named here, not read
-// from natsgrant's calls, so a call there that reaches past the bucket takes no request out of
-// what a static user is held to.
 func staticRequestsOfKind(t *testing.T, kind string) []apiRequest {
 	t.Helper()
 	return slices.DeleteFunc(reviewedRequestsOfKind(t, kind), func(r apiRequest) bool { return r.stream == "KV_envoy_private_projects" })
 }
 
-// reviewedRequestsOfKind are kind's reviewed request operations that apply with no layout step, in
-// the reviewed order.
 func reviewedRequestsOfKind(t *testing.T, kind string) []apiRequest {
 	t.Helper()
 	var requests []apiRequest
@@ -96,15 +77,10 @@ func reviewedRequestsOfKind(t *testing.T, kind string) []apiRequest {
 	return requests
 }
 
-// apiRequest is a JetStream API request subject read by its verb: the stream it names, the
-// consumer a consumer verb names after it, and what follows, a create's filter subject or the
-// subject a direct get reads.
 type apiRequest struct {
 	subject, verb, stream, consumer, rest string
 }
 
-// apiVerbs are the JetStream API verbs of the reviewed requests: each that names a stream ends in a
-// dot, the stream's name following it.
 var apiVerbs = []string{
 	"INFO", "STREAM.NAMES", "STREAM.LIST",
 	"STREAM.INFO.", "STREAM.MSG.GET.", "STREAM.PURGE.", "STREAM.CREATE.", "STREAM.LEADER.STEPDOWN.",
@@ -112,7 +88,6 @@ var apiVerbs = []string{
 	"CONSUMER.LEADER.STEPDOWN.", "CONSUMER.NAMES.", "CONSUMER.LIST.", "DIRECT.GET.",
 }
 
-// parseAPIRequest reads subject by its verb.
 func parseAPIRequest(t *testing.T, subject string) apiRequest {
 	t.Helper()
 	rest, ok := strings.CutPrefix(subject, "$JS.API.")
@@ -139,9 +114,6 @@ func parseAPIRequest(t *testing.T, subject string) apiRequest {
 	return apiRequest{}
 }
 
-// body is the body r is sent with: a stored-message get of the first message, a pull of one
-// message that does not wait, and a create of a durable pull consumer on the filter subject the
-// create's subject names; nothing for every other verb.
 func (r apiRequest) body() []byte {
 	switch r.verb {
 	case "STREAM.MSG.GET.":
@@ -158,17 +130,11 @@ func (r apiRequest) body() []byte {
 	return nil
 }
 
-// standaloneAnswers are the JetStream API errors a reviewed request draws, by its verb, from a
-// server of its own, which runs no cluster: a leader step-down, which only a clustered stream or
-// consumer takes. The step-downs' success on a cluster is the reader accounts' check.
 var standaloneAnswers = map[string]natsserver.ErrorIdentifier{
 	"STREAM.LEADER.STEPDOWN.":   natsserver.JSClusterRequiredErr,
 	"CONSUMER.LEADER.STEPDOWN.": natsserver.JSClusterRequiredErr,
 }
 
-// requireSucceeded requires conn's request r to succeed: answered with no JetStream API error and
-// no status, a pull's 404 or 408 and a direct get's 404 among them; or, for a verb
-// standaloneAnswers names, answered with that error.
 func requireSucceeded(t *testing.T, conn *natsgo.Conn, r apiRequest) {
 	t.Helper()
 	msg, err := jsRequest(t, conn, r.subject, r.body())
@@ -182,12 +148,6 @@ func requireSucceeded(t *testing.T, conn *natsgo.Conn, r apiRequest) {
 	require.Empty(t, msg.Header.Get("Status"), "%s was answered with the status %s %s", r.subject, msg.Header.Get("Status"), msg.Header.Get("Description"))
 }
 
-// provideReviewedStores makes through conn, a connection of the account that holds them, each
-// stream and durable requests name: a bucket's stream as the bucket, holding each key a direct get
-// reads and one more; the notification stream on its subjects and any other stream on a fixture
-// subject of its own, each holding pulls messages, so each of up to pulls pulls of a durable gets
-// one; and each durable as a create of requests makes it, or a create with no filter where none
-// does.
 func provideReviewedStores(t *testing.T, conn *natsgo.Conn, requests []apiRequest, pulls int) {
 	t.Helper()
 	js := rigJetStream(t, conn)
@@ -285,18 +245,11 @@ func TestTheBarrierDenyHoldsOnASnapshot(t *testing.T) {
 	}
 }
 
-// snapshotIdentity is one static user a stack's server renders with this tree's grant, its seed,
-// and the reviewed requests it runs.
 type snapshotIdentity struct {
 	name, seed string
 	requests   []apiRequest
 }
 
-// judgeSnapshotStack starts stack's server, with every store its identities' reviewed requests
-// name (provideReviewedStores), and judges every identity of it: each but the held operator is
-// refused both barriers, which the held operator stores, and each runs every reviewed request of
-// its kind (snapshotRequests, reviewedRequestsOfKind) in the reviewed order, each succeeding
-// (requireSucceeded).
 func judgeSnapshotStack(t *testing.T, stack snapshotStack) {
 	t.Helper()
 	h := newRigHub(t, natslayout.StepNone)

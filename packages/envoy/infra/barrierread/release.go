@@ -18,12 +18,10 @@ func NewRelease() Release {
 	return toolRelease{run: runTool}
 }
 
-// toolRelease runs each read as a command, through run.
 type toolRelease struct {
 	run func(ctx context.Context, name string, args ...string) ([]byte, error)
 }
 
-// runTool runs name with args and returns its stdout, or an error carrying its stderr's first line.
 func runTool(ctx context.Context, name string, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
 	var stdout, stderr bytes.Buffer
@@ -35,25 +33,18 @@ func runTool(ctx context.Context, name string, args ...string) ([]byte, error) {
 	return stdout.Bytes(), nil
 }
 
-// The formats read_pin reads an image with: its manifest's media type; an index's platforms, each
-// os/architecture[/variant] and a space; and the labels of the image of one platform of an index,
-// or of a single image.
 const (
 	mediaTypeFormat   = "{{json .Manifest.MediaType}}"
 	platformsFormat   = "{{range .Manifest.Manifests}}{{.Platform.OS}}/{{.Platform.Architecture}}{{if .Platform.Variant}}/{{.Platform.Variant}}{{end}} {{end}}"
 	imageLabelsFormat = "{{json .Image.Config.Labels}}"
 )
 
-// platformLabelsFormat is the format of the labels of an index's image for platform.
 func platformLabelsFormat(platform string) string {
 	return `{{json (index .Image "` + platform + `").Config.Labels}}`
 }
 
-// platformName is a platform as the platforms format prints one, which the labels format then
-// holds inside a template.
 var platformName = regexp.MustCompile(`^[a-z0-9._-]+/[a-z0-9._-]+(/[a-z0-9._-]+)?$`)
 
-// imageRevisionLabel is the label of the commit an image was built from.
 const imageRevisionLabel = "org.opencontainers.image.revision"
 
 func (r toolRelease) inspect(ctx context.Context, image, format string) ([]byte, error) {
@@ -105,7 +96,6 @@ func (r toolRelease) Revisions(ctx context.Context, imageID string) ([]string, e
 	return nil, fmt.Errorf("%s has the media type %q, which is neither an image nor an index", imageID, mediaType)
 }
 
-// revision is the revision label of the labels format reads, "" when it names none.
 func (r toolRelease) revision(ctx context.Context, imageID, format string) (string, error) {
 	answer, err := r.inspect(ctx, imageID, format)
 	if err != nil {

@@ -31,8 +31,6 @@ go_test(
         "verify_test.go",
     ],
     data = glob(["testdata/**"]) + [
-        # scan_test.go reads the module path from ../../go.mod and type-checks every non-test Go
-        # file of the module; hold the module's go_tree so no directory needs a hand-kept list.
         "//packages/envoy:go.mod",  # keep
         "//packages/envoy:go_tree",  # keep
     ],

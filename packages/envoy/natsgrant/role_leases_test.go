@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// The three role-lease keys, written by hand, and the roles bucket's barrier key, a key of
-// another bucket that no role-lease deny names.
 const (
 	droppedRebuilt = "$KV.envoy_role_leases.dropped.rebuilt.>"
 	leaseBarrier   = "$KV.envoy_role_leases.hold.barrier"
@@ -22,9 +20,6 @@ const (
 
 var roleLeaseKeys = []string{droppedRebuilt, leaseBarrier, accountsMoved}
 
-// overlappedRoleLeaseKeys is each role-lease key, in RoleLeaseKeys' order, that some subject matches
-// together with an entry of allow, by nats-server's relation (SubjectsCollide), or every key for
-// an empty allow, which admits every subject.
 func overlappedRoleLeaseKeys(allow []string) []string {
 	var keys []string
 	for _, key := range roleLeaseKeys {
@@ -35,18 +30,12 @@ func overlappedRoleLeaseKeys(allow []string) []string {
 	return keys
 }
 
-// admittedRoleLeaseKeys is each role-lease key grant's publish rules admit: its allow overlaps the
-// key and no deny entry covers the key whole (SubjectMatchesFilter), since a deny that refuses
-// only part of the key leaves the rest of it admitted.
 func admittedRoleLeaseKeys(grant natsgrant.Permissions) []string {
 	return slices.DeleteFunc(overlappedRoleLeaseKeys(grant.Publish), func(key string) bool {
 		return slices.ContainsFunc(grant.PublishDeny, func(deny string) bool { return natsserver.SubjectMatchesFilter(key, deny) })
 	})
 }
 
-// insideRoleLeaseKeys is each role-lease key, in RoleLeaseKeys' order, that an entry of entries lies
-// inside: every subject the entry matches, the key matches too (SubjectMatchesFilter). Such an
-// entry of the held operator is a held row on that key.
 func insideRoleLeaseKeys(entries []string) []string {
 	var keys []string
 	for _, key := range roleLeaseKeys {
@@ -67,9 +56,6 @@ func TestRoleLeaseKeysAreTheSpecsKeys(t *testing.T) {
 	require.Equal(t, leaseBarrier, natsgrant.RoleLeaseKeys()[1], "RoleLeaseKeys hands out a list another caller changed")
 }
 
-// Allows that overlap the role-lease keys in each way a grant could name them: each key itself,
-// one group's rebuilt key, every group's, the lease bucket, every bucket's barrier key, every key,
-// and every subject. The first five lie inside a key; the last four are wider than any key.
 var roleLeaseAllows = map[string]string{
 	"dropped-rebuilt": droppedRebuilt,
 	"one-group":       "$KV.envoy_role_leases.dropped.rebuilt.g1",

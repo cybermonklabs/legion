@@ -209,12 +209,9 @@ func TestSchemaServesTheClusteredNatsHubComponent(t *testing.T) {
 	require.Equal(t, "string", websocket.Properties["hostname"].Type)
 	require.Equal(t, "string", websocket.Properties["tlsSecretName"].Type)
 	require.Equal(t, "boolean", hub.InputProperties["privateProjects"].Type)
-	// The layout step is a step's name and its edge machines machine ids, plain values a consumer's
-	// stack gives, both optional: unset renders the single-account text.
 	require.Equal(t, "string", hub.InputProperties["accountLayout"].Type)
 	require.Equal(t, "array", hub.InputProperties["accountLayoutEdgeMachines"].Type)
 	require.Equal(t, "string", hub.InputProperties["accountLayoutEdgeMachines"].Items.Type)
-	// The held render is a plain switch, off unless a hold's apply sets it.
 	require.Equal(t, "boolean", hub.InputProperties["heldRender"].Type)
 	require.Equal(t, "#/types/envoy-infra:gcp:ClusteredHubTailnet", hub.InputProperties["tailnet"].Ref)
 	require.Equal(t, "#/types/envoy-infra:gcp:ClusteredHubListener", hub.InputProperties["listener"].Ref)

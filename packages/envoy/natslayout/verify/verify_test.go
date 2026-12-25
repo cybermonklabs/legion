@@ -18,9 +18,6 @@ import (
 
 const testMachine = "m1"
 
-// fixtureServices and fixtureStreams are context-source crossing rows in the shape the context
-// source's rows take, for a fixture epoch consumer: its info and reset under the envoyctx alias,
-// both flow-control forms under their own names, and one source subject.
 var (
 	fixtureServices = []natslayout.ContextService{
 		{
@@ -43,8 +40,6 @@ var (
 	}
 )
 
-// fixtureLive are fixture patterns of catch-up's live subjects, which the production inputs do
-// not name: one under catch-up's prefix, and one outside it that only the input names.
 var fixtureLive = []string{"envoy.catchup.v1.*.live.>", "envoy.live.session.>"}
 
 func declared(t *testing.T, step natslayout.Step, in natslayout.Inputs) natslayout.Layout {
@@ -54,9 +49,6 @@ func declared(t *testing.T, step natslayout.Step, in natslayout.Inputs) natslayo
 	return l
 }
 
-// kindGrants are the grants the auth service answers each placed kind with, written here from
-// natsgrant's builders and reviewed's fixture grants for the kinds no builder holds: the
-// grants of a step's occupants, which the render passes only for its static users.
 func kindGrants(t *testing.T, l natslayout.Layout) Grants {
 	t.Helper()
 	writers := reviewed.WriterGrants()
@@ -129,7 +121,6 @@ func kindGrants(t *testing.T, l natslayout.Layout) Grants {
 	return grants
 }
 
-// productionInput is step's input as the render builds it, from the production declaration.
 func productionInput(t *testing.T, step natslayout.Step) Input {
 	t.Helper()
 	in, err := natslayout.TopologyInputs(nil)
@@ -138,8 +129,6 @@ func productionInput(t *testing.T, step natslayout.Step) Input {
 	return InputFor(l, kindGrants(t, l))
 }
 
-// fixtureInput is step's input from a declaration that also takes the fixture context-source rows,
-// fan-out's fixture readers and a fixture live-subject pattern.
 func fixtureInput(t *testing.T, step natslayout.Step) Input {
 	t.Helper()
 	l := declared(t, step, natslayout.Inputs{
@@ -237,14 +226,12 @@ func TestTheClosedListHoldsOnlyCapturedFamilies(t *testing.T) {
 	requireRefusal(t, Check(in), RuleClosedListCaptured, "notifications.envoy.deliver.>")
 }
 
-// requireRefusal requires a refusal of rule naming subject among refusals.
 func requireRefusal(t *testing.T, refusals []Refusal, rule Rule, subject string) {
 	t.Helper()
 	require.True(t, slices.ContainsFunc(refusals, func(r Refusal) bool { return r.Rule == rule && r.Subject == subject }),
 		"no %s refusal names %s among %v", rule, subject, refusals)
 }
 
-// requireNoRefusal requires no refusal of rule among refusals.
 func requireNoRefusal(t *testing.T, refusals []Refusal, rule Rule) {
 	t.Helper()
 	require.False(t, slices.ContainsFunc(refusals, func(r Refusal) bool { return r.Rule == rule }), "a %s refusal among %v", rule, refusals)
@@ -257,8 +244,6 @@ func mustAccount(t *testing.T, l *natslayout.Layout, name string) *natslayout.Ac
 	return &l.Accounts[i]
 }
 
-// importService adds to's service import of subject from from, under alias unless it is "", with
-// from's export of it to to.
 func importService(t *testing.T, l *natslayout.Layout, to, from, subject, alias string) {
 	t.Helper()
 	exporter := mustAccount(t, l, from)
@@ -271,8 +256,6 @@ func importService(t *testing.T, l *natslayout.Layout, to, from, subject, alias 
 	importer.ServiceImports = append(importer.ServiceImports, natslayout.ServiceImport{Subject: subject, From: from, Alias: alias})
 }
 
-// importStream adds to's stream import of subject from from, put where local says, with from's
-// export of it to to.
 func importStream(t *testing.T, l *natslayout.Layout, to, from, subject string, local natslayout.Local) {
 	t.Helper()
 	exporter := mustAccount(t, l, from)
@@ -281,7 +264,6 @@ func importStream(t *testing.T, l *natslayout.Layout, to, from, subject string, 
 	importer.StreamImports = append(importer.StreamImports, natslayout.StreamImport{Subject: subject, From: from, Local: local})
 }
 
-// dropServiceImport removes account's service import of subject.
 func dropServiceImport(t *testing.T, l *natslayout.Layout, account, subject string) {
 	t.Helper()
 	a := mustAccount(t, l, account)
@@ -290,7 +272,6 @@ func dropServiceImport(t *testing.T, l *natslayout.Layout, account, subject stri
 	require.Less(t, len(a.ServiceImports), before, "%s imports no service %s", account, subject)
 }
 
-// serviceImport is account's service import of subject.
 func serviceImport(t *testing.T, l *natslayout.Layout, account, subject string) *natslayout.ServiceImport {
 	t.Helper()
 	a := mustAccount(t, l, account)
@@ -299,7 +280,6 @@ func serviceImport(t *testing.T, l *natslayout.Layout, account, subject string) 
 	return &a.ServiceImports[i]
 }
 
-// serviceExport is account's service export of subject.
 func serviceExport(t *testing.T, l *natslayout.Layout, account, subject string) *natslayout.ServiceExport {
 	t.Helper()
 	a := mustAccount(t, l, account)
@@ -308,7 +288,6 @@ func serviceExport(t *testing.T, l *natslayout.Layout, account, subject string) 
 	return &a.ServiceExports[i]
 }
 
-// moveStream moves stream from the account that holds it into to.
 func moveStream(t *testing.T, l *natslayout.Layout, stream, to string) {
 	t.Helper()
 	moved := false
@@ -326,7 +305,6 @@ func moveStream(t *testing.T, l *natslayout.Layout, stream, to string) {
 	target.JetStream.Streams = append(target.JetStream.Streams, stream)
 }
 
-// place puts o in account, in place of its placement if it has one.
 func place(l *natslayout.Layout, o natslayout.Occupant, account string) {
 	l.Placements = slices.DeleteFunc(l.Placements, func(p natslayout.Placement) bool { return p.Occupant == o })
 	l.Placements = append(l.Placements, natslayout.Placement{Occupant: o, Account: account})
@@ -365,8 +343,6 @@ var (
 	operatorFanoutLane   = natsgrant.Permissions{Publish: []string{"notifications.envoy.control.fanout.zz"}, Subscribe: []string{natsgrant.OperatorInbox + ".>"}}
 )
 
-// verifierRow is one mutated declaration, grant or reviewed row: it must draw a refusal of rule
-// naming subject, or, with pass set, no refusal of rule.
 type verifierRow struct {
 	name    string
 	step    natslayout.Step
@@ -990,8 +966,6 @@ func verifierRows() []verifierRow {
 			in.Grants[natslayout.Occupant{Kind: natsgrant.KindOperator, User: natslayout.OperatorUser(natslayout.StoreAccount)}] = operatorFanoutLane
 		}, RuleCaptureResidual, "", true},
 	}
-	// A key under the control store and two covering wildcards, which equality with the store's two
-	// direct-get subjects misses and the server's matcher holds, beside the stream-level get.
 	for _, get := range []struct{ label, subject string }{
 		{"key", "$JS.API.DIRECT.GET.ENVOY_CONTROL.notifications.envoy.control.catchup.visibility"},
 		{"stream-level", "$JS.API.DIRECT.GET.ENVOY_CONTROL"},
@@ -1026,9 +1000,6 @@ func verifierRows() []verifierRow {
 	return rows
 }
 
-// rowReaches are what the refusal of each row that a consumer or stream creator's reach decides
-// names beside its rule and subject, read from the declaration: the creator, the stream it creates
-// consumers on or configures, and the subject its delivery reaches.
 var rowReaches = map[string]struct{ creator, stream, capture string }{
 	"context-records-in-legacy":      {natslayout.ClientsAccount, "KV_envoy_interests", "$KV.envoy_context_records.>"},
 	"roles-in-legacy":                {natslayout.ClientsAccount, "KV_envoy_interests", "$KV.envoy_roles.>"},
@@ -1073,7 +1044,6 @@ func TestTheVerifierRefuses(t *testing.T) {
 	}
 }
 
-// requireDistinctLines requires no two of refusals to print the same line.
 func requireDistinctLines(t *testing.T, refusals []Refusal) {
 	t.Helper()
 	printed := map[string]int{}

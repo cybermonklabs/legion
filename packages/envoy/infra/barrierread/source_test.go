@@ -14,11 +14,6 @@ import (
 	"github.com/sjawhar/envoy/infra/routes"
 )
 
-// recordingKubectl is a kubectl that appends each command line it is given to calls, answers the
-// context reads Cluster makes from config.json (a context with no CA), and answers `get <kind>
-// <name>` from objects/<namespace>/<kind>/<name>, or nothing with --ignore-not-found when there is
-// none, and `get <kind> --selector ...` from objects/<namespace>/<kind>/list. Any other command,
-// a write among them, is logged and fails.
 const recordingKubectl = `#!/bin/sh
 dir="$FAKE_KUBECTL_DIR"
 printf '%s\n' "$*" >> "$dir/calls"
@@ -44,7 +39,6 @@ echo "Error from server (NotFound): $kind \"$name\" not found" >&2
 exit 1
 `
 
-// writeObjects writes s's objects where recordingKubectl answers them from.
 func writeObjects(t *testing.T, dir string, s *stack) {
 	t.Helper()
 	lists := map[string][]map[string]any{}
@@ -65,7 +59,6 @@ func writeObjects(t *testing.T, dir string, s *stack) {
 	}
 }
 
-// The kinds the Source gets, and the verbs that write an object, none of which a read may run.
 var (
 	sourceKinds = []string{"configmap", "statefulset", "controllerrevision", "pod", "deployment", "replicaset"}
 	writeVerbs  = []string{"rollout", "apply", "patch", "annotate", "label", "delete", "scale", "create", "replace", "edit", "set"}

@@ -12,28 +12,19 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// movedStores are stores the layout's steps move, written here by hand rather than read from the
-// declaration: the notification and mailbox streams, the barrier stream,
-// a copied bucket, the role-lease bucket, the context records' bucket and the CI events stream.
 var movedStores = []string{
 	"ENVOY_NOTIFICATIONS", "ENVOY_MAILBOXES", "ENVOY_HOLD_BARRIER", "KV_envoy_interests",
 	"KV_envoy_role_leases", "KV_envoy_context_records", "ENVOY_CI_EVENTS",
 }
 
-// moveSourceRows are a moved store's rows in the account its move takes it out of, written by
-// hand: the snapshot, the acknowledgements of its chunks and the store's delete.
 func moveSourceRows(store string) []string {
 	return []string{"$JS.API.STREAM.SNAPSHOT." + store, "$JS.SNAPSHOT.ACK." + store + ".>", "$JS.API.STREAM.DELETE." + store}
 }
 
-// moveDestinationRows are a moved store's rows in the account its move brings it into: the
-// restore, the chunks it sends and the store's delete.
 func moveDestinationRows(store string) []string {
 	return []string{"$JS.API.STREAM.RESTORE." + store, "$JS.SNAPSHOT.RESTORE." + store + ".*", "$JS.API.STREAM.DELETE." + store}
 }
 
-// literal is a subject entry matches, its wildcards written as tokens, so a server's matcher
-// judges whether a grant publishes it.
 func literal(entry string) string {
 	tokens := strings.Split(entry, ".")
 	for i, token := range tokens {

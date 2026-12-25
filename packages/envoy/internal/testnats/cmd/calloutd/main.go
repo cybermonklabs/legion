@@ -109,12 +109,8 @@ func run(args []string) error {
 	return nil
 }
 
-// holdID is the hold id of the row -hold-phase gives the service.
 const holdID = "calloutd"
 
-// holdView is the service's view of a hold row in phase, signed now by a key calloutd makes and
-// lists as the one key rows verify against, and read back unchanged at every decision; nil, no
-// row read, for no phase. A phase the row cannot hold is refused, naming it.
 func holdView(phase string) (*natscallout.HoldView, error) {
 	switch natsgrant.OperatorPhase(phase) {
 	case "":

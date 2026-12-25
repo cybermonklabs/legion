@@ -493,8 +493,6 @@ func TestTheHoldCensusUserIsAdmittedOnlyWhileHeldInSYS(t *testing.T) {
 			again.Close()
 		}
 		require.ErrorIs(t, err, nats.ErrAuthorization, "the census user was admitted while the row reads released")
-		// The replica sends its answer before it counts it, so the count can come after the refused
-		// connect has returned.
 		testwait.WithinPolling(t, 5*time.Second, 20*time.Millisecond, "the census user's refusal counted "+labelOperatorNotHeld, func() bool {
 			return refusedFor(t, registry, labelOperatorNotHeld) == 1
 		})

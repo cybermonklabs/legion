@@ -103,9 +103,6 @@ func TestTheRetentionDurableKeepsANonCIMessageWhenAConsumerIsDeleted(t *testing.
 			if err != nil {
 				t.Fatalf("re-create delivery-events at its floor: %v", err)
 			}
-			// On a cluster the create's answer and the consumer's pull subscription reach another
-			// member over different routes, so a pull sent there can find no subscription yet. On the
-			// consumer's leader the subscription is local and made before the answer.
 			var leader string
 			if created.Cluster != nil {
 				leader = created.Cluster.Leader

@@ -2,7 +2,6 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test
 
 # gazelle:build_tags natslive
 
-# The layout's live tests are layoutlive_test's alone (below), never core_test's.
 # gazelle:exclude layout_barrier_grants_live_test.go
 # gazelle:exclude layout_ci_copy_advisories_live_test.go
 # gazelle:exclude layout_clickhouse_live_test.go
@@ -212,11 +211,6 @@ _LAYOUTLIVE_PARTS = {
     "layoutlive_reader_test": ["TestEachReaderAccountReadsItsStoreAccountOnly"],
 }
 
-# The layout's live tests: servers in the test process started from core's own render of each
-# step, through the seam that skips the verifier (export_test.go), with Cipher's real decisions in
-# front of them from the calloutd Bazel built. Gazelle would write their files into core_test and
-# core_natslive_test, so they are excluded above and this rule is written by hand; main_test.go and
-# export_test.go are both targets', so each binary holds one TestMain and the seam.
 # keep
 go_test(
     name = "layoutlive_test",

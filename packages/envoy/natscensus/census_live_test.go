@@ -45,60 +45,40 @@ import (
 	"github.com/sjawhar/envoy/natslayout"
 )
 
-// names are the server names of every test cluster here. n-1 and n-10 so that a CONNZ asked of n-1
-// by name with no exact_match is also answered by n-10, whose name holds n-1's.
 var names = []string{"n-1", "n-2", "n-10"}
 
-// clusterName is the name of every test cluster's cluster block, which a cluster-scoped mapping
-// destination names.
 const clusterName = "census"
 
-// The accounts of a census cluster besides $SYS and $G: alpha and beta, which every server runs,
-// and gamma, which a test adds to a server's configuration or to the declaration.
 const (
 	alpha = "ALPHA"
 	beta  = "BETA"
 	gamma = "GAMMA"
 )
 
-// wait is Options.Wait in every census here but TestTheCensusKeepsAConnectionStillAuthenticating's.
-// Each request waits all of it, so it is sized for a loaded race-detector runner, not for speed.
 const wait = 250 * time.Millisecond
 
-// The static users of these tests' configurations, each under password: the census reader in a
-// census cluster, and in every cluster an observer in $SYS under no grant, which a test reads the
-// servers' own answers and the wire through.
 const (
 	censusUser      = "census"
 	observerUser    = "observer"
 	fixturePassword = "census-password-not-a-secret"
 )
 
-// member is one server of a test cluster. Its client and route listeners keep their ports across
-// its restarts, so its peers' routes and its clients' URL still reach it.
 type member struct {
 	name            string
 	host            string
 	port, routePort int
-	// config is its configuration after its listeners and its cluster block: its accounts and users.
-	config string
-	// srv is the running server, nil while it is stopped.
-	srv *server.Server
+	config          string
+	srv             *server.Server
 }
 
 func (m *member) url() string { return "nats://" + net.JoinHostPort(m.host, strconv.Itoa(m.port)) }
 
-// cluster is three nats-servers in this test process, routed to each other, and the observer,
-// connected to the first.
 type cluster struct {
 	dir      string
 	members  []*member
 	observer *nats.Conn
 }
 
-// startCluster starts a member under each of names with the configuration config gives it, each on
-// a loopback address of its own and routed to those started before it, and returns once a PING the
-// observer sends is answered by every member.
 func startCluster(t *testing.T, config func(name string) string) *cluster {
 	t.Helper()
 	c := &cluster{dir: t.TempDir()}
@@ -112,8 +92,6 @@ func startCluster(t *testing.T, config func(name string) string) *cluster {
 	return c
 }
 
-// start runs m from its configuration, on the ports it held when it last ran, routed to every other
-// running member.
 func (c *cluster) start(t *testing.T, m *member) {
 	t.Helper()
 	var routes []string
@@ -142,7 +120,6 @@ func (c *cluster) start(t *testing.T, m *member) {
 	m.routePort = srv.ClusterAddr().Port
 }
 
-// listenAt is the listen address of port on host, a port the kernel picks while port is 0.
 func listenAt(host string, port int) string {
 	if port == 0 {
 		port = server.RANDOM_PORT
@@ -150,8 +127,6 @@ func listenAt(host string, port int) string {
 	return net.JoinHostPort(host, strconv.Itoa(port))
 }
 
-// untilGiveUp is what is left until the shared wait gives up (testwait.GiveUpAt), for a call that
-// takes a span.
 func untilGiveUp(t *testing.T) time.Duration {
 	end, bounded := testwait.GiveUpAt(t)
 	if !bounded {
@@ -160,7 +135,6 @@ func untilGiveUp(t *testing.T) time.Duration {
 	return time.Until(end)
 }
 
-// stop shuts m down and returns once every other member answers the observer without it.
 func (c *cluster) stop(t *testing.T, m *member) {
 	t.Helper()
 	m.srv.Shutdown()
@@ -169,8 +143,6 @@ func (c *cluster) stop(t *testing.T, m *member) {
 	c.awaitMesh(t)
 }
 
-// restart shuts m down and starts it again, under config when it is not "", as a new server with a
-// new server_id, and returns once it answers the observer.
 func (c *cluster) restart(t *testing.T, m *member, config string) {
 	t.Helper()
 	m.srv.Shutdown()
@@ -182,9 +154,6 @@ func (c *cluster) restart(t *testing.T, m *member, config string) {
 	c.awaitMesh(t)
 }
 
-// reload writes config in place of m's accounts and users and reloads m from it, which keeps its
-// listeners, its routes, its server_id and each connection the new configuration still admits, and
-// returns once every running member answers the observer.
 func (c *cluster) reload(t *testing.T, m *member, config string) {
 	t.Helper()
 	path := filepath.Join(c.dir, m.name+".conf")
@@ -198,9 +167,6 @@ func (c *cluster) reload(t *testing.T, m *member, config string) {
 	c.awaitMesh(t)
 }
 
-// awaitMesh waits until a PING the observer sends to every server is answered by each running
-// member: each is then routed to the first, and the first and it hold the interest of each other's
-// system account subscriptions, which every census request and its answers cross.
 func (c *cluster) awaitMesh(t *testing.T) {
 	t.Helper()
 	var want []string
@@ -216,7 +182,6 @@ func (c *cluster) awaitMesh(t *testing.T) {
 	})
 }
 
-// pinged is the sorted names of the servers that answer one STATSZ PING within 100 ms.
 func (c *cluster) pinged(t *testing.T) []string {
 	t.Helper()
 	inbox := c.observer.NewInbox()
@@ -252,8 +217,6 @@ func (c *cluster) member(name string) *member {
 	panic("no member " + name)
 }
 
-// connect is a client of m that dials once and never reconnects, so a restart of m ends it rather
-// than moving it to another member, closed when the test ends.
 func connect(t *testing.T, m *member, options ...nats.Option) *nats.Conn {
 	t.Helper()
 	nc, err := nats.Connect(m.url(), append([]nats.Option{nats.NoReconnect(), nats.Timeout(10 * time.Second)}, options...)...)
@@ -262,8 +225,6 @@ func connect(t *testing.T, m *member, options ...nats.Option) *nats.Conn {
 	return nc
 }
 
-// own is the connections each running member's own Connz lists, in a census's order: by member,
-// then by rising connection id, each in the account the server holds it in, $G where it names none.
 func (c *cluster) own(t *testing.T) []natscensus.Connection {
 	t.Helper()
 	var all []natscensus.Connection
@@ -291,7 +252,6 @@ func ownOf(t *testing.T, m *member) []natscensus.Connection {
 	return connections
 }
 
-// awaitGone waits until m's own Connz lists none of closed.
 func awaitGone(t *testing.T, m *member, closed []natscensus.Connection) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("%s to drop the closed connections %v", m.name, closed), func() ([]natscensus.Connection, bool) {
@@ -305,7 +265,6 @@ func awaitGone(t *testing.T, m *member, closed []natscensus.Connection) {
 	})
 }
 
-// listedOn is the CONNECT names of the census's connections of server, in its order.
 func listedOn(census natscensus.Census, server string) []string {
 	var listed []string
 	for _, conn := range census.Connections {
@@ -316,7 +275,6 @@ func listedOn(census natscensus.Census, server string) []string {
 	return listed
 }
 
-// one is the census's one connection of server whose CONNECT name is client.
 func one(t *testing.T, census natscensus.Census, server, client string) natscensus.Connection {
 	t.Helper()
 	var found []natscensus.Connection
@@ -336,8 +294,6 @@ func cidOf(t *testing.T, nc *nats.Conn) uint64 {
 	return cid
 }
 
-// requirePartial requires err to be ErrPartial and no silent server's refusal (ErrServerSilent),
-// naming each of named, quoted as the census quotes a server or an account.
 func requirePartial(t *testing.T, err error, named ...string) {
 	t.Helper()
 	require.ErrorIs(t, err, natscensus.ErrPartial)
@@ -345,8 +301,6 @@ func requirePartial(t *testing.T, err error, named ...string) {
 	requireNamed(t, err, named...)
 }
 
-// requireSilent requires err to be a silent server's refusal, ErrServerSilent beside ErrPartial,
-// naming each of named.
 func requireSilent(t *testing.T, err error, named ...string) {
 	t.Helper()
 	require.ErrorIs(t, err, natscensus.ErrPartial)
@@ -354,8 +308,6 @@ func requireSilent(t *testing.T, err error, named ...string) {
 	requireNamed(t, err, named...)
 }
 
-// requireNamed requires err to name each of named, quoted as the census quotes a server or an
-// account.
 func requireNamed(t *testing.T, err error, named ...string) {
 	t.Helper()
 	for _, name := range named {
@@ -363,9 +315,6 @@ func requireNamed(t *testing.T, err error, named ...string) {
 	}
 }
 
-// censusConfig is a census cluster member's accounts: $SYS with the census reader under exactly
-// natsgrant.HoldCensus and the observer under no grant, ALPHA importing a stream and a service from
-// BETA, and BETA. alphaExtra is added to ALPHA's block, and extraAccounts after BETA's.
 func censusConfig(alphaExtra, extraAccounts string) string {
 	return fmt.Sprintf(`accounts {
   "$SYS" {
@@ -394,13 +343,10 @@ func censusConfig(alphaExtra, extraAccounts string) string {
 		beta, strings.ToLower(beta), fixturePassword, extraAccounts)
 }
 
-// userAccount is account as censusConfig's extraAccounts takes it, holding one user, its name
-// lowered, under the fixture password, as censusCluster.client connects.
 func userAccount(account string) string {
 	return fmt.Sprintf("\n  %s { users = [ { user: %q, password: %q } ] }", account, strings.ToLower(account), fixturePassword)
 }
 
-// permissionsOf is p as a user's permissions block.
 func permissionsOf(p natsgrant.Permissions) string {
 	direction := func(allow, deny []string) string {
 		block := "{ allow: " + subjectList(allow)
@@ -420,17 +366,12 @@ func subjectList(subjects []string) string {
 	return "[" + strings.Join(quoted, ", ") + "]"
 }
 
-// censusCluster is a cluster of censusConfig members, the census reader connected to n-1 as the
-// static census user, and ten clients, by CONNECT name: client i of ALPHA for even i and of BETA for
-// odd, connected to member i%3.
 type censusCluster struct {
 	*cluster
 	census  *nats.Conn
 	clients map[string]*nats.Conn
 }
 
-// startCensusCluster starts a census cluster whose members take the configuration config gives
-// them, censusConfig("", "") where config is nil.
 func startCensusCluster(t *testing.T, config func(name string) string) *censusCluster {
 	t.Helper()
 	if config == nil {
@@ -448,7 +389,6 @@ func startCensusCluster(t *testing.T, config func(name string) string) *censusCl
 	return c
 }
 
-// client connects a client of account to m under the CONNECT name name.
 func (c *censusCluster) client(t *testing.T, m *member, account, name string) *nats.Conn {
 	t.Helper()
 	nc := connect(t, m, nats.UserInfo(strings.ToLower(account), fixturePassword), nats.Name(name))
@@ -456,12 +396,10 @@ func (c *censusCluster) client(t *testing.T, m *member, account, name string) *n
 	return nc
 }
 
-// options are a census of the cluster's three members and its two declared accounts.
 func (c *censusCluster) options() natscensus.Options {
 	return natscensus.Options{Servers: slices.Clone(names), Accounts: []string{alpha, beta}, Wait: wait}
 }
 
-// paged is o with pages of 3 that each repeat the last entry of the page before.
 func paged(o natscensus.Options) natscensus.Options {
 	o.PageSize, o.Overlap = 3, 1
 	return o
@@ -588,9 +526,6 @@ func TestAServerThatRestartsMidCensusStartsItsPassAgain(t *testing.T) {
 	require.Equal(t, c.own(t), census.Connections)
 }
 
-// restartAtSecondPage is a seam that restarts n-2 before the second CONNZ page of each of its
-// first times passes, and connects four new clients to it each time, so that its next pass has a
-// second page too; restarts counts each server's passes that start again.
 func restartAtSecondPage(t *testing.T, c *censusCluster, times int, restarts map[string]int) natscensus.Seam {
 	restarted := c.member("n-2")
 	done := 0
@@ -828,10 +763,6 @@ func TestADoubleAnswerRefusesAsNoSilentServer(t *testing.T) {
 	requirePartial(t, err, doubled.name)
 }
 
-// forge connects a client in the system account that subscribes to a census request subject, a
-// $SYS.REQ.SERVER.PING.<endpoint> subject, and answers each request there that names the server
-// asked (asked "" takes the account list, which names none), beside the servers' own answers. Its
-// answer is the one from gives when the client sends body to that endpoint of from alone.
 func forge(t *testing.T, c *censusCluster, subject, asked string, from *member, body string) {
 	t.Helper()
 	const serverRequests = "$SYS.REQ.SERVER."
@@ -973,8 +904,6 @@ func TestAnExtraAccountOnOneServerRefuses(t *testing.T) {
 	require.Equal(t, []string{"stream events.beta.>"}, fromBeta, "GAMMA's imports from BETA on %s", live)
 }
 
-// gammaOn is the configuration of a census cluster in which server alone runs GAMMA, an account the
-// census's options do not declare, importing BETA's stream.
 func gammaOn(server string) func(name string) string {
 	return func(name string) string {
 		if name != server {
@@ -1043,8 +972,6 @@ func TestTheCensusReadsEachAccountsImports(t *testing.T) {
 		require.NoError(t, err)
 		want := make([]string, len(accountz.Account.Imports))
 		for i := range accountz.Account.Imports {
-			// A pointer, as the server's own answer marshals it: jwt's import type marshals its name
-			// only through a pointer receiver.
 			raw, err := json.Marshal(&accountz.Account.Imports[i])
 			require.NoError(t, err)
 			want[i] = canonical(t, raw)
@@ -1070,7 +997,6 @@ func TestTheCensusReadsEachAccountsImports(t *testing.T) {
 	}
 }
 
-// canonical is raw re-encoded with its object keys sorted.
 func canonical(t *testing.T, raw []byte) string {
 	t.Helper()
 	var value any
@@ -1204,9 +1130,6 @@ func TestTheCensusReadsTheAccountListFirst(t *testing.T) {
 	}
 }
 
-// The auth service's entries (BROKER_NATS_SERVICES) and the platform tokens its stub verifies: the
-// operator, whose entry the hold census user and each store account's operator user ask for, and a
-// listener, whose signed name is its entry's name.
 const (
 	operatorAccount = "system:serviceaccount:envoy-operator:envoy-operator"
 	listenerAccount = "system:serviceaccount:example-ns:example-listener"
@@ -1222,9 +1145,6 @@ func listedServices(t *testing.T) []config.NATSService {
 	return listed
 }
 
-// serviceTokens is a ServiceToken stub that answers the operator's and the listener's tokens as
-// their accounts' callers, issued now and live for 50 minutes, within the hour the service takes, as
-// the broker answers a platform token it verified, and refuses any other.
 func serviceTokens(t *testing.T) func(context.Context, string) (identity.Caller, error) {
 	t.Helper()
 	callers := map[string]identity.Account{}
@@ -1243,13 +1163,10 @@ func serviceTokens(t *testing.T) func(context.Context, string) (identity.Caller,
 	}
 }
 
-// heldView is a hold view whose read answers a row in the held phase that the test signs with a key
-// of its own, whose public half the view verifies it against.
 func heldView(t *testing.T) *natscallout.HoldView {
 	t.Helper()
 	public, private, err := ed25519.GenerateKey(rand.Reader)
 	require.NoError(t, err)
-	// Cut to the microsecond, as the hold row's column keeps it.
 	signedAt := time.Now().UTC().Truncate(time.Microsecond)
 	held := string(natsgrant.OperatorPhaseHeld)
 	sig, err := signedrecord.Sign(private, signedrecord.HoldRow(1, held, "hold-1", signedAt))
@@ -1258,8 +1175,6 @@ func heldView(t *testing.T) *natscallout.HoldView {
 	return natscallout.NewHoldView(func(context.Context) (natshold.Reading, bool, error) { return row, true, nil }, []ed25519.PublicKey{public}, nil, nil)
 }
 
-// session is a session the broker holds live: its id, its access token, the key the token is bound
-// to and that key's thumbprint, which the broker's introspection names.
 type session struct {
 	id, token, thumbprint string
 	key                   *ecdsa.PrivateKey
@@ -1274,8 +1189,6 @@ func newSession(t *testing.T, id string) *session {
 	return &session{id: id, token: "access-token-of-" + id, thumbprint: base64.RawURLEncoding.EncodeToString(sum), key: key}
 }
 
-// introspect is an Introspect stub's answer: s's token live for 15 minutes, a person's session
-// bound to s's key, and any other token not live.
 func (s *session) introspect(token string) oauthwire.Introspection {
 	if token != s.token {
 		return oauthwire.Introspection{}
@@ -1286,10 +1199,6 @@ func (s *session) introspect(token string) oauthwire.Introspection {
 	}
 }
 
-// option is a session's CONNECT, as natscred.Session sends it: its token in the token field, the
-// proof of its key over the server's nonce in the signature field, and no user. nats.go signs the
-// nonce only for a connection that presents a user JWT, so it presents a placeholder, which a server
-// with no operator discards.
 func (s *session) option() nats.Option {
 	return func(o *nats.Options) error {
 		if err := nats.UserJWT(func() (string, error) { return "-", nil }, func(nonce []byte) ([]byte, error) {
@@ -1302,14 +1211,10 @@ func (s *session) option() nats.Option {
 	}
 }
 
-// serviceUser is the auth service's own static user, which subscribes the authorization requests
-// and publishes their answers.
 func serviceUser(keys testnats.CalloutKeys) string {
 	return fmt.Sprintf(`{ nkey: %q, permissions: { publish: { allow: ["$SYS._INBOX.>"] }, subscribe: { allow: ["$SYS.REQ.USER.AUTH"] } } }`, keys.ServicePublic)
 }
 
-// calloutBlock is the authorization block that sends every client but the service's, the static
-// user's and the observer to the auth service, which places each in account unless it names another.
 func calloutBlock(keys testnats.CalloutKeys, static, account, users string) string {
 	return fmt.Sprintf(`authorization {
   timeout: %d%s
@@ -1323,22 +1228,15 @@ func calloutBlock(keys testnats.CalloutKeys, static, account, users string) stri
 `, testnats.CalloutAuthTimeout, users, keys.IssuerPublic, account, keys.ServicePublic, static, observerUser, keys.XKeyPublic)
 }
 
-// observerAccount is $SYS holding the observer alone.
 func observerAccount() string {
 	return fmt.Sprintf("  \"$SYS\" { users = [ { user: %q, password: %q } ] }\n", observerUser, fixturePassword)
 }
 
-// defaultRender is a member's configuration as the default render lays a hub out: no step tag, and
-// every user in the global account, where the callout places each client it admits: the auth
-// service's and a static nkey user's. The observer in $SYS is this test's own static user.
 func defaultRender(keys testnats.CalloutKeys, static string) string {
 	return "accounts {\n" + observerAccount() + "}\n" + calloutBlock(keys, static, "$G",
 		fmt.Sprintf("\n  users = [\n    %s\n    { nkey: %q }\n  ]", serviceUser(keys), static))
 }
 
-// containmentRender is a member's configuration at the containment step: its step tag, CLIENTS,
-// the callout account, holding the auth service's and a static nkey user, and the store accounts
-// stores. The observer in $SYS is this test's own static user.
 func containmentRender(stores []string) func(keys testnats.CalloutKeys, static string) string {
 	return func(keys testnats.CalloutKeys, static string) string {
 		accounts := observerAccount() + fmt.Sprintf("  CLIENTS { users = [\n    %s\n    { nkey: %q }\n  ] }\n", serviceUser(keys), static)
@@ -1350,17 +1248,11 @@ func containmentRender(stores []string) func(keys testnats.CalloutKeys, static s
 	}
 }
 
-// calloutCluster is a cluster whose clients Cipher's real decisions admit: natscallout's service,
-// in this process, connected to n-1 with the seeds the test writes, deciding with natscallout.Decide.
-// staticSeed is the static nkey user's, whose public key is staticKey.
 type calloutCluster struct {
 	*cluster
 	staticSeed, staticKey string
 }
 
-// startCalloutCluster starts the members with the configuration render writes, and the service in
-// front of them over deps, and returns once every member sends its authorization requests to the
-// service, which subscribes them in calloutAccount.
 func startCalloutCluster(t *testing.T, render func(keys testnats.CalloutKeys, static string) string, calloutAccount string, deps natscallout.Deps) *calloutCluster {
 	t.Helper()
 	keys := testnats.NewCalloutKeys(t)
@@ -1388,19 +1280,13 @@ func startCalloutCluster(t *testing.T, render func(keys testnats.CalloutKeys, st
 	return c
 }
 
-// connectCensus connects the census reader to n-1 as the hold census user, which the callout
-// admits into $SYS with natsgrant.HoldCensus while the hold row reads held.
 func (c *calloutCluster) connectCensus(t *testing.T) *nats.Conn {
 	t.Helper()
 	return connect(t, c.members[0], nats.UserInfo(natscred.HoldCensusUser, operatorToken), nats.CustomInboxPrefix(natsgrant.HoldCensusInbox), nats.Name(censusUser))
 }
 
-// staticName is the static nkey client's CONNECT name: a name of the form the render gives a user.
 const staticName = "dispatch/example-dispatch"
 
-// defaultHub is a hub of the default render behind Cipher's real decisions over a held hold row,
-// with a static nkey client on n-2 whose CONNECT name is staticName and a listener the callout
-// admits on n-10, both in $G, and the census reader in $SYS.
 type defaultHub struct {
 	*calloutCluster
 	census *nats.Conn
@@ -1448,10 +1334,6 @@ func TestTheCensusReturnsAStaticUsersNKeyUnmapped(t *testing.T) {
 // ids with their signed names, in $G, where the default render places them.
 func TestTheCensusKeepsAConnectionStillAuthenticating(t *testing.T) {
 	// Not parallel: natscallout answers a decision within its fixed 1.5 s decideBudget and refuses
-	// it past that, so both held decisions are released by 1.4 s, and the census reads between,
-	// each with Options.Wait 40 ms, run while no other test loads the machine. A server that misses
-	// one such wait on a loaded machine makes a read partial, which says nothing of the held
-	// connections, so a partial read is tried again while both are still held.
 	held := newSession(t, "ses_held")
 	inFlight := make(chan string, 2)
 	release := make(chan struct{})
@@ -1538,8 +1420,6 @@ func TestTheCensusKeepsAConnectionStillAuthenticating(t *testing.T) {
 	}
 }
 
-// ownConnection is m's own CONNZ answer, with auth on, for connection cid, which the observer asks
-// of m alone.
 func (c *cluster) ownConnection(t *testing.T, m *member, cid uint64) server.ConnInfo {
 	t.Helper()
 	body, err := json.Marshal(map[string]any{"auth": true, "cid": cid})
@@ -1553,8 +1433,6 @@ func (c *cluster) ownConnection(t *testing.T, m *member, cid uint64) server.Conn
 	return *answer.Data.Conns[0]
 }
 
-// containmentStores are the first two store accounts the containment step declares, and its callout
-// account.
 func containmentStores(t *testing.T) (stores []string, calloutAccount string) {
 	t.Helper()
 	layout, err := natslayout.Declared(natslayout.StepContainment, natslayout.Inputs{})

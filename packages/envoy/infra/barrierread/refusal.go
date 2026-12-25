@@ -80,23 +80,15 @@ type AdmittingUser struct {
 // Refusal is a read's refusal: the rule it applies and what it names. Error is the message the
 // command prints.
 type Refusal struct {
-	Rule Rule
-	// Users are the static users it refuses.
-	Users []AdmittingUser
-	// Pods are the hub or auth pods it names.
-	Pods []string
-	// Object is the one other object it names: the hub's ConfigMap or StatefulSet, a revision of
-	// the StatefulSet, the auth Deployment, as <namespace>/<name>, or a ReplicaSet of it, an image,
-	// a release tag or version, or the expected render's file.
-	Object string
-	// Commits are the commits it names: the floor, a revision, a release tag's commit.
-	Commits []string
-	// Compared is GitHub's comparison it refuses.
+	Rule     Rule
+	Users    []AdmittingUser
+	Pods     []string
+	Object   string
+	Commits  []string
 	Compared CompareStatus
 	Remedy   Remedy
-	// Err is the error of the read it could not make.
-	Err     error
-	message string
+	Err      error
+	message  string
 }
 
 func (r *Refusal) Error() string {
@@ -107,7 +99,6 @@ func (r *Refusal) Unwrap() error {
 	return r.Err
 }
 
-// describeUsers names each of users and the subjects it admits, as a refusal prints them.
 func describeUsers(users []AdmittingUser) string {
 	described := make([]string, len(users))
 	for i, u := range users {

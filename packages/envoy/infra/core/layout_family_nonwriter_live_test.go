@@ -15,9 +15,6 @@ import (
 	"github.com/sjawhar/envoy/natslayout/reviewed"
 )
 
-// clientsGrant is a grant the render or natsgrant builds for an identity that sits in CLIENTS: its
-// name, the identities of the family table it runs as (none for one that writes no family), its
-// publish allow and deny, and the connection the test makes under it.
 type clientsGrant struct {
 	name        string
 	identities  []string
@@ -25,16 +22,11 @@ type clientsGrant struct {
 	connect     func(t *testing.T) *rigClient
 }
 
-// admits reports whether g publishes subject, by the server's subject matcher.
 func (g clientsGrant) admits(subject string) bool {
 	matches := func(pattern string) bool { return natsserver.SubjectMatchesFilter(subject, pattern) }
 	return slices.ContainsFunc(g.allow, matches) && !slices.ContainsFunc(g.deny, matches)
 }
 
-// rigStaticIdentities are the family table's identities each static user of the rig runs as: the
-// listener under its own user, its host user and a host's user, which the host's sessions share,
-// so that grant is the listener's; the webhook listener under its host user; Dispatch's listener
-// and outbox under Dispatch's user; and the daemon. The session user runs none.
 var rigStaticIdentities = map[string][]string{
 	rigListener:     {reviewed.IdentityListener},
 	rigListenerHost: {reviewed.IdentityListener},
@@ -45,8 +37,6 @@ var rigStaticIdentities = map[string][]string{
 	rigSessions:     nil,
 }
 
-// calloutIdentities are the family table's identities each kind the callout admits runs as; every
-// other kind runs none.
 var calloutIdentities = map[string][]string{
 	natsgrant.KindListener:        {reviewed.IdentityListener},
 	natsgrant.KindWebhookListener: {reviewed.IdentityWebhookListener},
@@ -55,27 +45,18 @@ var calloutIdentities = map[string][]string{
 	natsgrant.KindDaemon:          {reviewed.IdentityDaemon},
 }
 
-// listenerExposedFamilies are the families that cross from CLIENTS for their writers and that the
-// listener family's grants reach through notifications.> with no deny of their own. A grant that
-// reaches one is held to the listener family and to admitting the subject, so a deny of it, or
-// another grant reaching it, fails the test.
 var listenerExposedFamilies = []string{"notifications.envoy.github_rate.>"}
 
-// listenerFamily reports whether identity is the listener's or the webhook listener's.
 func listenerFamily(identity string) bool {
 	return identity == reviewed.IdentityListener || identity == reviewed.IdentityWebhookListener
 }
 
-// requireListenerExposure holds g's reach of subject, an instance of family, a family of
-// listenerExposedFamilies: g is the listener family's, and its grant admits subject.
 func requireListenerExposure(t *testing.T, family string, g clientsGrant, subject string) {
 	t.Helper()
 	require.True(t, slices.ContainsFunc(g.identities, listenerFamily), "%s reaches %s, which only the listener family's grants reach with no deny", g.name, family)
 	require.True(t, g.admits(subject), "%s's grant refuses %s: drive the family as every other", g.name, subject)
 }
 
-// calloutGrant is the grant natsgrant builds for kind's rig entry (rigServices), the released
-// operator's for the operator's service user, which the callout answers with no hold row.
 func calloutGrant(t *testing.T, kind string) natsgrant.Permissions {
 	t.Helper()
 	var grant natsgrant.Permissions
@@ -122,9 +103,6 @@ func calloutGrant(t *testing.T, kind string) natsgrant.Permissions {
 	return grant
 }
 
-// clientsGrants are the grants of r's identities in CLIENTS at step: each static user the rig's hub
-// renders, under its rendered rules, then each kind the reviewed placements put in CLIENTS, under
-// natsgrant's grant of it, a session under its own.
 func clientsGrants(t *testing.T, r *stepRig, step natslayout.Step) []clientsGrant {
 	t.Helper()
 	var grants []clientsGrant
@@ -166,8 +144,6 @@ func clientsGrants(t *testing.T, r *stepRig, step natslayout.Step) []clientsGran
 	return grants
 }
 
-// reachedSubjects are an instance of where each pattern of allow meets f's pattern, each lying
-// under f: the subjects of f that a grant with that allow reaches.
 func reachedSubjects(f reviewed.Family, allow []string) []string {
 	var subjects []string
 	for _, pattern := range allow {
@@ -182,8 +158,6 @@ func reachedSubjects(f reviewed.Family, allow []string) []string {
 	return subjects
 }
 
-// familyName is a family's pattern as a subtest's name: its tokens but the wildcards, after
-// notifications.envoy., joined by "-".
 func familyName(pattern string) string {
 	var tokens []string
 	for _, token := range strings.Split(strings.TrimPrefix(pattern, "notifications.envoy."), ".") {
@@ -272,7 +246,6 @@ func TestANonWriterInCLIENTSIsRefusedByItsOwnGrant(t *testing.T) {
 					}
 				}
 			}
-			// A grant table that reached nothing would leave the drive with no row to fail.
 			require.NotZero(t, rows, "no grant of a non-writer in CLIENTS reaches a family a CLIENTS writer publishes")
 			require.NotZero(t, exposed, "no listener grant reaches a family of listenerExposedFamilies: drop it from the list")
 		})

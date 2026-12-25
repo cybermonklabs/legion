@@ -92,22 +92,11 @@ func TestEachStoreAccountsOperatorUserReachesOnlyItsAccount(t *testing.T) {
 	}
 }
 
-// rigCluster is three servers in this process, each started from the same render and routed to
-// the others, with JetStream clustered across them.
 type rigCluster struct {
 	names   []string
 	servers []*rigServer
 }
 
-// startRigCluster starts three servers from text, each with routes to all three, itself included,
-// which nats-server skips: clustered JetStream refuses to start a server with no configured route
-// (jetstream_cluster.go enableJetStreamClustering), so the first member needs the others' too. The
-// routes are listed in sorted order: a reload sorts the running server's route list in place
-// (reload.go imposeOrder) while its route goroutines read it, a data race in nats-server that a
-// list already in that order never triggers. It returns once each server's system account holds
-// every server's subscription to the census's two requests, which needs a route to each other
-// server: a census sent before a route carries a server's interest goes unanswered by that server,
-// and the census rightly refuses.
 func startRigCluster(t *testing.T, text string) *rigCluster {
 	t.Helper()
 	c := &rigCluster{}
@@ -145,7 +134,6 @@ func startRigCluster(t *testing.T, text string) *rigCluster {
 	return c
 }
 
-// freePort is a port on host no listener holds now.
 func freePort(t *testing.T, host string) int {
 	t.Helper()
 	l, err := net.Listen("tcp", net.JoinHostPort(host, "0"))
@@ -162,8 +150,6 @@ func (c *rigCluster) urls() []string {
 	return urls
 }
 
-// awaitMetaLeader waits until one of c's servers leads JetStream's meta group and every one is
-// current with it, before which a stream create is refused.
 func (c *rigCluster) awaitMetaLeader(t *testing.T) {
 	t.Helper()
 	testwait.Until(t, "one JetStream meta leader that every server follows", func() (int, bool) {
@@ -180,17 +166,8 @@ func (c *rigCluster) awaitMetaLeader(t *testing.T) {
 	})
 }
 
-// censusWait is how long each request of the tests' censuses gathers answers.
 const censusWait = 250 * time.Millisecond
 
-// censusOf reads the census on census, a hold census connection, of c's servers and accounts, and
-// reads it again while its only refusal is a declared server that did not answer
-// (natscensus.ErrServerSilent): a server on a node still starting under load can answer later than
-// censusWait, which the deployment's census, waiting bus.RequestTimeout, would not miss. Each
-// refused read is logged. Every other refusal and error fails at once, and a census that never
-// comes whole fails with its last refusal, at testwait's give-up or as the give-up ends a read.
-// natscensus's TestAMissingDeclaredServerRefuses and TestAServerStoppedDuringItsPassRefusesAsSilent
-// hold the refusal of a silent server.
 func censusOf(t *testing.T, census *rigClient, servers, accounts []string) natscensus.Census {
 	t.Helper()
 	var got natscensus.Census
@@ -209,7 +186,6 @@ func censusOf(t *testing.T, census *rigClient, servers, accounts []string) natsc
 	return got
 }
 
-// connectionOf is the census's record of the connection conn's server holds as cid.
 func connectionOf(t *testing.T, census natscensus.Census, server string, conn *rigClient) natscensus.Connection {
 	t.Helper()
 	cid, err := conn.GetClientID()
@@ -223,7 +199,6 @@ func connectionOf(t *testing.T, census natscensus.Census, server string, conn *r
 	return natscensus.Connection{}
 }
 
-// accountNames are l's declared accounts.
 func accountNames(l natslayout.Layout) []string {
 	var names []string
 	for _, a := range l.Accounts {
@@ -337,7 +312,6 @@ func TestTheCensusReadsTheDefaultRender(t *testing.T) {
 	require.Equal(t, "session/s1", s.AuthorizedUser)
 }
 
-// keyOf is the public key of the rig's static user name.
 func keyOf(t *testing.T, h *rigHub, name string) string {
 	t.Helper()
 	for _, u := range h.auth.Users {
@@ -349,8 +323,6 @@ func keyOf(t *testing.T, h *rigHub, name string) string {
 	return ""
 }
 
-// succeeded is the success flag of a JetStream API answer to an operation that has one, such as a
-// delete or a step-down.
 func succeeded(t *testing.T, msg *natsgo.Msg) bool {
 	t.Helper()
 	var answer struct {
@@ -360,7 +332,6 @@ func succeeded(t *testing.T, msg *natsgo.Msg) bool {
 	return answer.Success
 }
 
-// streamInfoName is the name of the stream whose info data answers.
 func streamInfoName(t *testing.T, data []byte) string {
 	t.Helper()
 	var info struct {
@@ -460,7 +431,6 @@ func TestTheIntakeReceiverReachesItsStoresFromINTAKEAlone(t *testing.T) {
 	}
 }
 
-// answerOf is the first answer to conn's request on subject with body, which the test requires.
 func answerOf(t *testing.T, conn *natsgo.Conn, subject string, body []byte) string {
 	t.Helper()
 	msg, err := conn.Request(subject, body, testwait.UntilGiveUp(t))
@@ -468,7 +438,6 @@ func answerOf(t *testing.T, conn *natsgo.Conn, subject string, body []byte) stri
 	return string(msg.Data)
 }
 
-// accountStreams is the stream count of the account info answer data holds.
 func accountStreams(t *testing.T, data []byte) int {
 	t.Helper()
 	var info struct {

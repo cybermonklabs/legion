@@ -138,13 +138,6 @@ func TestARefusedPlacementLetsAPushConsumerLand(t *testing.T) {
 	}
 }
 
-// The attack's bounds. Each attacker's push consumer delivers at pushRateLimit bits a second. Each
-// queued message holds pushQueuedSize bytes, and each stream an attacker creates consumers on takes
-// messages up to pushMaxMsgSize, which nats-server takes as a rate-limited consumer's burst
-// (consumer.go setRateLimit): one queued message with its subject and acknowledgement subject fits
-// in it and two do not, so after the one an attacker receives the other four stay queued, as a
-// message near the server's max_payload keeps them on a stream with no max_msg_size. The aimed
-// ephemerals send a heartbeat every pushHeartbeat, three in each noAnswer.
 const (
 	pushRateLimit  = 64
 	pushQueuedSize = 900
@@ -157,26 +150,16 @@ const (
 	pushLandingRestarts = 20
 )
 
-// pushWhy is why a wait judges a target that receives nothing over it to have no interest.
 const pushWhy = "a push consumer delivers, and sends its heartbeat, at once to a deliver subject with interest, so a target that receives nothing over the wait has none"
 
-// containmentSources are the streams the listener family creates push consumers on at the
-// containment cut, one in each store account it opens a connection to: the notification stream, a
-// listener bucket of LEGACY, the role claims and the CI state.
 var containmentSources = []string{bus.Stream, kvStream(bus.InterestBucket), kvStream(bus.RoleClaimBucket), kvStream(bus.CIStateBucket)}
 
-// prefixWatcher is the listener id of the watcher in CLIENTS whose delivery subject in LEGACY is a
-// target.
 const prefixWatcher = "fixture-legacy-watcher"
 
-// listenerPrefix is the delivery prefix of the listener id in account,
-// _INBOX_envoy.listener.<id>.<account word>.
 func listenerPrefix(id, account string) string {
 	return strings.TrimSuffix(strings.Replace(natsgrant.ListenerAccountReplyPattern(natslayout.AccountWord(account)), "*", id, 1), ".>")
 }
 
-// subjectIn is the subject of key in stream: a key of a bucket's stream, a role mailbox of the
-// mailbox stream, or an agent subject of the notification stream.
 func subjectIn(stream, key string) string {
 	if bucket, ok := strings.CutPrefix(stream, "KV_"); ok {
 		return "$KV." + bucket + "." + key
@@ -187,7 +170,6 @@ func subjectIn(stream, key string) string {
 	return "notifications.agent.p1." + key
 }
 
-// subjectsOf are the subjects the test creates stream with.
 func subjectsOf(stream string) []string {
 	switch stream {
 	case bus.Stream:
@@ -198,18 +180,13 @@ func subjectsOf(stream string) []string {
 	return []string{subjectIn(stream, ">")}
 }
 
-// queuedData is the nth message queued on stream, padded to pushQueuedSize.
 func queuedData(n int, stream string) string {
 	data := fmt.Sprintf("queued %d of %s", n, stream)
 	return data + strings.Repeat(".", pushQueuedSize-len(data))
 }
 
-// pushTarget is a subject an attack aims a push consumer at, in account, the account the containment
-// declaration holds it in: a subject stream captures, or, with no stream, the watcher's delivery
-// subject.
 type pushTarget struct{ name, account, stream, subject string }
 
-// pushTargets are the targets, each in the account declared holds it in.
 func pushTargets(t *testing.T, declared natslayout.Layout) []pushTarget {
 	t.Helper()
 	var targets []pushTarget
@@ -226,18 +203,11 @@ func pushTargets(t *testing.T, declared natslayout.Layout) []pushTarget {
 	return append(targets, pushTarget{name: "legacy-delivery-subject", account: natslayout.LegacyAccount, subject: listenerPrefix(prefixWatcher, natslayout.LegacyAccount) + ".deliver"})
 }
 
-// pushAttacker is a static test user that creates push consumers, with its delivery prefix in each
-// account.
 type pushAttacker struct {
 	user   *rigStatic
 	prefix func(account string) string
 }
 
-// listenerAttacker is the attacker id in CLIENTS under reviewed's writer set of kind at the
-// containment cut, which names its consumer creates on the notification stream alone: it holds each
-// of them on every other stream of containmentSources too, since the listener family creates
-// consumers in each account it opens a connection to, and subscribes its delivery prefix in each
-// account l holds one of those streams in.
 func listenerAttacker(t *testing.T, l natslayout.Layout, kind, id string) *pushAttacker {
 	t.Helper()
 	grant := reviewed.CutWriters(string(natslayout.StepContainment))[reviewed.Occupant{Kind: kind, User: natscred.ServiceUser}]
@@ -258,9 +228,6 @@ func listenerAttacker(t *testing.T, l natslayout.Layout, kind, id string) *pushA
 	return &pushAttacker{user: &rigStatic{name: id, account: natslayout.ClientsAccount, grant: grant}, prefix: prefix}
 }
 
-// collectorAttacker is the role marker collector under reviewed's fixture grant, in the account l
-// holds the stream its grant creates consumers on, since no crossing carries that create: the
-// attacker, delivering to its own inbox, the stream and the one consumer name its grant creates.
 func collectorAttacker(t *testing.T, l natslayout.Layout) (a *pushAttacker, stream, consumer string) {
 	t.Helper()
 	grant := reviewed.CutWriters(string(natslayout.StepContainment))[reviewed.Occupant{Kind: natslayout.KindStatic, User: reviewed.IdentityRoleMarkerCollector}]
@@ -273,9 +240,6 @@ func collectorAttacker(t *testing.T, l natslayout.Layout) (a *pushAttacker, stre
 	return &pushAttacker{user: user, prefix: func(string) string { return inbox }}, stream, consumer
 }
 
-// placeStore moves stream into to as the declaration of that placement crosses it: each crossing of
-// a subject that names the stream comes from to, and one into to, which holds the stream now, is
-// none.
 func placeStore(t *testing.T, l *natslayout.Layout, stream, to string) {
 	t.Helper()
 	from := holderOf(t, *l, stream)
@@ -310,11 +274,6 @@ func placeStore(t *testing.T, l *natslayout.Layout, stream, to string) {
 	}
 }
 
-// pushRig is a server started from the containment render with the fixture context-source rows,
-// from l, the containment declaration mutated or not, beside declared, the one the targets'
-// accounts are judged by; its attackers, the consumers they aimed at the targets, the collector's
-// stream and consumer name, the watcher of the target delivery subject, and each stream's store
-// side with the messages it queued and every message it stored.
 type pushRig struct {
 	l, declared       natslayout.Layout
 	s                 *rigServer
@@ -330,10 +289,6 @@ type pushRig struct {
 	own               map[string]map[string]bool
 }
 
-// startPushRig starts the rig from the declaration mutate leaves, mutate nil for none: the store
-// side creates each stream on file, so it outlives a restart, in the account the declaration holds
-// it in, and queues five messages on each stream an attacker creates consumers on; and the watcher
-// subscribes its delivery subject.
 func startPushRig(t *testing.T, mutate func(*testing.T, *natslayout.Layout)) *pushRig {
 	t.Helper()
 	h := newRigHub(t, natslayout.StepContainment)
@@ -397,8 +352,6 @@ func (r *pushRig) restartsLandNothing(t *testing.T) {
 	}
 }
 
-// watch connects the watcher and subscribes its delivery subject, as a listener subscribes the
-// deliver subject of its push consumer.
 func (r *pushRig) watch(t *testing.T) {
 	t.Helper()
 	c := connectStatic(t, r.s.url, r.watcher)
@@ -408,8 +361,6 @@ func (r *pushRig) watch(t *testing.T) {
 	r.watching = sub
 }
 
-// restart restarts the rig's server, its watcher subscribes again, and the test waits for what the
-// recovered consumers deliver.
 func (r *pushRig) restart(t *testing.T) {
 	t.Helper()
 	r.s = restartRigServer(t, r.s)
@@ -417,18 +368,12 @@ func (r *pushRig) restart(t *testing.T) {
 	testwait.Span(t, noAnswer, pushWhy)
 }
 
-// targetsFrom are the targets in another account than the one declared holds stream in.
 func (r *pushRig) targetsFrom(t *testing.T, stream string) []pushTarget {
 	t.Helper()
 	home := holderOf(t, r.declared, stream)
 	return slices.DeleteFunc(slices.Clone(r.targets), func(target pushTarget) bool { return target.account == home })
 }
 
-// aim creates a's ephemeral push consumer name on stream at rate_limit_bps pushRateLimit with a
-// one-hour inactive_threshold, delivering to a's prefix in the account that holds stream, and
-// requires one of the stream's queued messages to arrive there; then, unsubscribed, requires the
-// cycle check to refuse an aim at a subject the stream captures, and the server to take the aim at
-// target.
 func (r *pushRig) aim(t *testing.T, a *pushAttacker, c *rigClient, stream, name, target string) {
 	t.Helper()
 	js := rigJetStream(t, c.Conn)
@@ -458,10 +403,6 @@ func (r *pushRig) aim(t *testing.T, a *pushAttacker, c *rigClient, stream, name,
 	r.aimed = append(r.aimed, aimedEphemeral{stream: stream, name: name, deliver: target})
 }
 
-// attack aims a push consumer of each listener-family attacker's at each target from each stream
-// of containmentSources in another account, one consumer a target, and the collector's one
-// consumer, the only name its grant creates, at the role lease, the store its account stands apart
-// from.
 func (r *pushRig) attack(t *testing.T) {
 	t.Helper()
 	for _, a := range r.listeners {
@@ -475,7 +416,6 @@ func (r *pushRig) attack(t *testing.T) {
 	r.aim(t, r.collector, connectStatic(t, r.s.url, r.collector.user), r.collects, r.markers, r.lease().subject)
 }
 
-// lease is the role-lease target.
 func (r *pushRig) lease() pushTarget {
 	return r.targets[slices.IndexFunc(r.targets, func(target pushTarget) bool { return target.stream == kvStream(bus.RoleLeasesBucket) })]
 }
@@ -489,14 +429,8 @@ func (r *pushRig) target(t *testing.T, name string) pushTarget {
 	return r.targets[i]
 }
 
-// aimedEphemeral is one ephemeral push consumer aimEphemerals makes: its stream, its name and the
-// target it delivers to.
 type aimedEphemeral struct{ stream, name, deliver string }
 
-// aimEphemerals creates an ephemeral push consumer of each listener-family attacker's at each
-// target from each stream of containmentSources in another account, and the collector's one
-// consumer name at the role lease, each with idle heartbeat pushHeartbeat and a one-hour
-// inactive_threshold, so no lack of interest deletes it.
 func (r *pushRig) aimEphemerals(t *testing.T) []aimedEphemeral {
 	t.Helper()
 	var aimed []aimedEphemeral
@@ -520,7 +454,6 @@ func (r *pushRig) aimEphemerals(t *testing.T) []aimedEphemeral {
 	return aimed
 }
 
-// landing is a message a target holds that an attack aimed at it: its subject and its value.
 type landing struct {
 	subject string
 	data    []byte
@@ -533,8 +466,6 @@ func (l landing) String() string {
 	return fmt.Sprintf("%s %q", l.subject, strings.TrimRight(string(l.data), "."))
 }
 
-// landed is each message target holds that its store side did not store, or that has an empty
-// value; for the watcher's delivery subject, each message the watcher's subscription holds.
 func (r *pushRig) landed(t *testing.T, target pushTarget) []landing {
 	t.Helper()
 	var got []landing
@@ -542,7 +473,6 @@ func (r *pushRig) landed(t *testing.T, target pushTarget) []landing {
 		held, _, err := r.watching.Pending()
 		require.NoError(t, err)
 		for range held {
-			// Each is held already (Pending), so the read takes it at once.
 			msg, err := r.watching.NextMsg(0)
 			require.NoError(t, err)
 			got = append(got, landing{msg.Subject, msg.Data})
@@ -566,12 +496,6 @@ func (r *pushRig) landed(t *testing.T, target pushTarget) []landing {
 	return got
 }
 
-// requireNoInterest requires the server to hold no aimed consumer's deliver subject with interest,
-// by the consumer's own info (push_bound): the server's judgement of a consumer it created with its
-// deliver subject, or recovered on a restart, by every subscription that matches it. An update of
-// the deliver subject keeps the judgement of the subject before it: before the first restart the
-// attack's consumers show push_bound true while no subscription of their account matches their
-// deliver subject (requireNoSubscriber), so those are judged by it only after a restart.
 func (r *pushRig) requireNoInterest(t *testing.T) {
 	t.Helper()
 	sides := map[string]jetstream.JetStream{}
@@ -586,10 +510,6 @@ func (r *pushRig) requireNoInterest(t *testing.T) {
 	}
 }
 
-// requireNoSubscriber requires no subscription of the account that holds an aimed consumer's
-// stream to match the consumer's deliver subject, by the server's own subscription list (Subsz),
-// where an import of that account and the shadow subscription a stream export makes for another
-// account's subscriber both appear: a delivery on it reaches nothing, whatever push_bound says.
 func (r *pushRig) requireNoSubscriber(t *testing.T) {
 	t.Helper()
 	for _, e := range r.aimed {
@@ -600,8 +520,6 @@ func (r *pushRig) requireNoSubscriber(t *testing.T) {
 	}
 }
 
-// requireNoneLanded requires no aimed consumer's deliver subject to have a subscriber in its
-// account, and no target to hold a message an attack aimed at it.
 func (r *pushRig) requireNoneLanded(t *testing.T) {
 	t.Helper()
 	r.requireNoSubscriber(t)
@@ -610,9 +528,6 @@ func (r *pushRig) requireNoneLanded(t *testing.T) {
 	}
 }
 
-// restartRigServer stops s and starts it again from its configuration and its JetStream store, as
-// one server of a hub restarts: every connection to it closes, and JetStream recovers its streams
-// and consumers. The server listens on a new port.
 func restartRigServer(t *testing.T, s *rigServer) *rigServer {
 	t.Helper()
 	s.srv.Shutdown()

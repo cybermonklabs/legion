@@ -23,32 +23,20 @@ import (
 	"github.com/sjawhar/envoy/natslayout"
 )
 
-// The context source on a real server: its epoch consumer is the fixture context-source rows' (the
-// containment render's contextInputs), ctx-epoch-1 on the context records' bucket, which delivers on
-// a subject of the rows' stream crossing, so its deliveries reach Notifications, and which
-// Notifications asks for its info and reset under the rows' envoyctx alias.
 const (
 	epochConsumer = "ctx-epoch-1"
 	epochDeliver  = "envoyctx.deliver." + epochConsumer
 	epochAPI      = "$JS.envoyctx.API"
-	// epochPending is the epoch consumer's MaxAckPending: under AckFlowControl the server asks for
-	// flow control as soon as this many deliveries are pending (consumer.go, needFlowControl).
-	epochPending = 4
+	epochPending  = 4
 )
 
-// The headers of a flow-control reply that move an AckFlowControl consumer's two floors to the last
-// delivery it answers (nats-server consumer.go processFlowControl).
 const (
 	lastConsumerHeader = "Nats-Last-Consumer"
 	lastStreamHeader   = "Nats-Last-Stream"
 )
 
-// The two client-deny forms of the context records' flow control, written out by hand.
 var contextFlowForms = []string{"$JS.FC.KV_envoy_context_records.>", "$JS.FC._.*.KV_envoy_context_records.>"}
 
-// flowControlFlag is the server configuration that turns nats-server's v2 acknowledgement and
-// flow-control subjects on (js_ack_fc_v2) where on, and nothing, as production runs, where not. No
-// server here sets a JetStream domain, so a v2 subject carries the domain token _.
 func flowControlFlag(on bool) string {
 	if !on {
 		return ""
@@ -56,15 +44,11 @@ func flowControlFlag(on bool) string {
 	return "feature_flags { js_ack_fc_v2: true }\n"
 }
 
-// flagRows are the two settings of js_ack_fc_v2 a row runs under.
 var flagRows = []struct {
 	name string
 	on   bool
 }{{"flag-off", false}, {"flag-on", true}}
 
-// startContextRig starts a server from the containment render with the fixture context-source rows,
-// mutated by mutate where not nil, with js_ack_fc_v2 on where on and added's users, and returns the
-// layout it rendered and the server.
 func startContextRig(t *testing.T, mutate func(*natslayout.Layout), on bool, added ...*rigStatic) (natslayout.Layout, *rigServer) {
 	t.Helper()
 	h := newRigHub(t, natslayout.StepContainment)
@@ -76,25 +60,16 @@ func startContextRig(t *testing.T, mutate func(*natslayout.Layout), on bool, add
 	return l, startRigServer(t, "layout-context", flowControlFlag(on), withStatic(t, h.text(t, l), added...))
 }
 
-// epochOwner is a test-only user of account, "" for a render with no accounts block, that owns the
-// context records there or receives their epoch consumer's deliveries: the whole JetStream API,
-// every subject, its own replies and the epoch consumer's deliveries.
 func epochOwner(account string) *rigStatic {
 	return &rigStatic{name: "layout-epoch-owner-" + strings.ToLower(account), account: account,
 		grant: natsgrant.Permissions{Publish: []string{">"}, Subscribe: []string{"_INBOX.>", epochDeliver}}}
 }
 
-// flowControlClient is a test-only user of account under a grant built through the flow-control
-// rule (natsgrant.WithFlowControlDeny) whose allow is every flow-control subject.
 func flowControlClient(account string) *rigStatic {
 	return &rigStatic{name: "fixture-flow-control-client-" + strings.ToLower(account), account: account,
 		grant: natsgrant.WithFlowControlDeny(natsgrant.Permissions{Publish: []string{"$JS.FC.>"}, Subscribe: []string{"_INBOX.>"}})}
 }
 
-// createEpoch creates through conn, a connection of the account that holds the context records,
-// their bucket and the epoch consumer: a push consumer acknowledged by flow control, with flow
-// control on, a heartbeat and epochPending, the one shape whose floors a flow-control reply moves at
-// nats-server v2.15.4 (consumer.go, processFlowControl).
 func createEpoch(t *testing.T, conn *natsgo.Conn) (jetstream.KeyValue, jetstream.PushConsumer) {
 	t.Helper()
 	js := rigJetStream(t, conn)
@@ -108,8 +83,6 @@ func createEpoch(t *testing.T, conn *natsgo.Conn) (jetstream.KeyValue, jetstream
 	return kv, consumer
 }
 
-// putRecords puts n context records into kv, keys head.c<from> on, and returns the stream sequence
-// of the last.
 func putRecords(t *testing.T, kv jetstream.KeyValue, from, n int) uint64 {
 	t.Helper()
 	var last uint64
@@ -121,7 +94,6 @@ func putRecords(t *testing.T, kv jetstream.KeyValue, from, n int) uint64 {
 	return last
 }
 
-// floors is consumer's acknowledgement floor: its consumer and its stream sequence.
 func floors(t *testing.T, consumer jetstream.PushConsumer) natsgo.SequencePair {
 	t.Helper()
 	info, err := consumer.Info(rigContext(t))
@@ -129,9 +101,6 @@ func floors(t *testing.T, consumer jetstream.PushConsumer) natsgo.SequencePair {
 	return natsgo.SequencePair{Consumer: info.AckFloor.Consumer, Stream: info.AckFloor.Stream}
 }
 
-// heldFlowControl reads sub, which subscribes the epoch consumer's deliveries and answers nothing,
-// until the consumer asks for flow control, and returns the reply subject it asks on, outstanding
-// while nothing answers it, and the sequences of the last delivery before it.
 func heldFlowControl(t *testing.T, sub *natsgo.Subscription) (string, natsgo.SequencePair) {
 	t.Helper()
 	var last natsgo.SequencePair
@@ -148,8 +117,6 @@ func heldFlowControl(t *testing.T, sub *natsgo.Subscription) (string, natsgo.Seq
 	}
 }
 
-// flowControlReply is a reply on subject whose headers answer through the delivery whose sequences
-// are last.
 func flowControlReply(subject string, last natsgo.SequencePair) *natsgo.Msg {
 	msg := natsgo.NewMsg(subject)
 	msg.Header.Set(lastConsumerHeader, strconv.FormatUint(last.Consumer, 10))
@@ -157,9 +124,6 @@ func flowControlReply(subject string, last natsgo.SequencePair) *natsgo.Msg {
 	return msg
 }
 
-// otherForm is subject, a flow-control reply of the epoch consumer, written in the other of the two
-// forms nats-server writes: $JS.FC.<stream>.<consumer>.<id> with js_ack_fc_v2 off, and
-// $JS.FC._.<account hash>.<stream>.<consumer>.<id> with it on.
 func otherForm(subject string) string {
 	tokens := strings.Split(subject, ".")
 	if tokens[2] == "_" {
@@ -168,8 +132,6 @@ func otherForm(subject string) string {
 	return "$JS.FC._.Hh1." + strings.Join(tokens[2:], ".")
 }
 
-// requireRefusedReply has c publish msg, a flow-control reply, and requires the server to refuse
-// it, read from its error, with consumer's floors still at before.
 func requireRefusedReply(t *testing.T, c *rigClient, msg *natsgo.Msg, consumer jetstream.PushConsumer, before natsgo.SequencePair) {
 	t.Helper()
 	lastErr := c.LastError()
@@ -178,13 +140,6 @@ func requireRefusedReply(t *testing.T, c *rigClient, msg *natsgo.Msg, consumer j
 	require.Equal(t, before, floors(t, consumer), "a client's flow-control reply on %s moved the epoch consumer's floors", msg.Subject)
 }
 
-// requireOnlyTheTwinMovesTheFloors holds back the epoch consumer's flow control and requires that
-// client, under a grant built through the flow-control rule, moves neither of its floors with a
-// reply on the outstanding subject, or on the same reply in the other form, that the server refuses
-// both, and that twin, the test's own authorized connection, moves both floors to the last
-// delivery with the same reply on the same subject, which is still outstanding. The context records
-// sit with store; twin receives the epoch consumer's deliveries. It returns the records' bucket, the
-// consumer and its floors after the twin's reply.
 func requireOnlyTheTwinMovesTheFloors(t *testing.T, url string, store, twin, client *rigStatic) (jetstream.KeyValue, jetstream.PushConsumer, natsgo.SequencePair) {
 	t.Helper()
 	kv, consumer := createEpoch(t, static(t, url, store.name, store.seed).Conn)
@@ -208,10 +163,6 @@ func requireOnlyTheTwinMovesTheFloors(t *testing.T, url string, store, twin, cli
 	return kv, consumer, last
 }
 
-// sourceEpoch creates through conn, a connection of Notifications, a fixture stream that sources the
-// context records through the epoch consumer across the context-source crossing: its reset under
-// the envoyctx alias, its deliveries on the stream crossing and its flow-control replies on the
-// service crossings.
 func sourceEpoch(t *testing.T, conn *natsgo.Conn) jetstream.Stream {
 	t.Helper()
 	stream, err := rigJetStream(t, conn).CreateStream(rigContext(t), jetstream.StreamConfig{
@@ -280,7 +231,6 @@ func TestAClientFlowControlPublishMovesNoSourceFloor(t *testing.T) {
 // which reaches STORE, and nothing the client published came before it.
 func TestAServerFlowControlReplyCrossesOnce(t *testing.T) {
 	t.Parallel()
-	// The pair the fixture rows list, written out by hand.
 	pair := natslayout.DisjointPair{
 		Account:    natslayout.JetStreamAccount,
 		First:      "$JS.FC.KV_envoy_context_records.>",
@@ -318,8 +268,6 @@ func TestAServerFlowControlReplyCrossesOnce(t *testing.T) {
 			}
 			seen := map[string]int{}
 			for _, msg := range untilFence(t, replies, twinSide, fenceSubject, "fence of the server's replies") {
-				// A reply the stream sends again for a heartbeat that reports it stalled carries no
-				// sequences, and is a second reply rather than a second crossing of one.
 				if msg.Header.Get(lastStreamHeader) == "" {
 					continue
 				}
@@ -342,16 +290,8 @@ func TestAServerFlowControlReplyCrossesOnce(t *testing.T) {
 	}
 }
 
-// fenceSubject is a flow-control subject of the epoch consumer that the crossing carries into STORE
-// and that no flow control of the consumer has outstanding.
 var fenceSubject = "$JS.FC.KV_envoy_context_records." + epochConsumer + ".zzzz"
 
-// untilFence publishes body, which names it, on subject from twin, the test's own connection of
-// Notifications, whose publish there crosses into STORE, and returns every message replies, a
-// subscription in STORE, receives before it. The server takes each publish, and runs each crossing
-// of it, before it answers the publisher's flush, and hands one subscription what it delivers in
-// the order it took it, so whatever crossed before twin's publish is among them, with no wait on a
-// clock.
 func untilFence(t *testing.T, replies *natsgo.Subscription, twin *rigClient, subject, body string) []*natsgo.Msg {
 	t.Helper()
 	require.NoError(t, twin.Publish(subject, []byte(body)))
@@ -367,8 +307,6 @@ func untilFence(t *testing.T, replies *natsgo.Subscription, twin *rigClient, sub
 	}
 }
 
-// epochAnswer is an answer to a request about the epoch consumer: the consumer it names, or the
-// error the account that answered gives.
 type epochAnswer struct {
 	Stream string `json:"stream_name"`
 	Name   string `json:"name"`
@@ -384,7 +322,6 @@ func readEpochAnswer(t *testing.T, msg *natsgo.Msg) epochAnswer {
 	return a
 }
 
-// requireTheExportersAnswer requires msg to be STORE's answer about the epoch consumer itself.
 func requireTheExportersAnswer(t *testing.T, msg *natsgo.Msg) {
 	t.Helper()
 	a := readEpochAnswer(t, msg)
@@ -392,8 +329,6 @@ func requireTheExportersAnswer(t *testing.T, msg *natsgo.Msg) {
 	require.Equal(t, epochAnswer{Stream: kvStream(native.ContextRecordsBucket), Name: epochConsumer}, a, "%s", msg.Data)
 }
 
-// streamNotFound is the error code a JetStream account answers a consumer request with when it
-// holds no stream of that name, as Notifications holds no context records.
 var streamNotFound = natsserver.NewJSStreamNotFoundError().ErrCode
 
 // The epoch consumer's two requests cross into Notifications under their alias and get exactly one
@@ -459,10 +394,6 @@ func TestTheEpochRequestsCrossUnderTheirAlias(t *testing.T) {
 	})
 }
 
-// interestsValues and interestsValueSize are how many values of what size the watcher's bucket
-// holds: more bytes than the 2 MiB a push consumer delivers before it waits for a flow-control
-// reply (nats-server consumer.go, JsFlowControlMaxPending / 16), so its delivery passes that
-// window only once the watcher answers.
 const (
 	interestsValues    = 48
 	interestsValueSize = 64 * 1024
@@ -494,7 +425,6 @@ func TestAnotherBucketsWatcherKeepsItsFlowControl(t *testing.T) {
 			require.GreaterOrEqual(t, i, 0)
 			grant := h.auth.Users[i].Publish
 			require.Contains(t, grant.Allow, "$JS.FC."+kvStream(bus.InterestBucket)+".>")
-			// Read after the watcher's drive, so a deny that stalls the watcher fails at the stall.
 			deniesNoContextForm := func(t *testing.T) {
 				t.Helper()
 				for _, form := range contextFlowForms {

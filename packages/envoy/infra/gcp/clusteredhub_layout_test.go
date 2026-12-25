@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/envoy/natslayout"
 )
 
-// accountLayoutArgs is a clustered hub with the auth service's user and its callout, the hub a
-// layout step can be rendered on.
 func accountLayoutArgs() *gcp.ClusteredNatsHubArgs {
 	args := withoutTailnet(clusteredArgs())
 	args.Users = append(args.Users, authServiceUser())
