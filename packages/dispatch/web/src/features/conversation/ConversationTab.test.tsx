@@ -2027,6 +2027,7 @@ test("on a phone, another comment's Reply opens the thread whose reply was refus
 
   try {
     await screen.findByText("Comment A");
+    await everyTurnMounted();
     await user.click(within(turn("comment-a")).getByRole("button", { name: "Reply" }));
     let dialog = await screen.findByRole("dialog", { name: "Thread" });
     const field = within(dialog).getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });

@@ -328,21 +328,6 @@ export function listedReplies(
   return listed;
 }
 
-class RepliesTheReadsHold extends Map<string, ListedReply> {
-  readonly #unconfirmed: ReadonlySet<string>;
-
-  constructor(listed: ListedReplies, unconfirmed: ReadonlySet<string>) {
-    super(listed);
-    this.#unconfirmed = unconfirmed;
-  }
-
-  override get(id: string): ListedReply | undefined {
-    const held = super.get(id);
-    if (held !== undefined || this.#unconfirmed.has(id)) return held;
-    return this.has(id) ? held : "standing";
-  }
-}
-
 export function useListedReplies(
   issueKey: string,
   messages: readonly MessageRead[] | undefined,
@@ -359,7 +344,7 @@ export function useListedReplies(
     for (const [id, state] of listed) {
       if (state === "deleted") kept.add(id);
     }
-    const held = new RepliesTheReadsHold(listed, stale);
+    const held = new Map(listed);
     for (const id of stale) {
       if (!kept.has(id)) held.delete(id);
     }
