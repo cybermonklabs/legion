@@ -64,6 +64,8 @@ cat > "$work/check.py" <<'PY'
 from functools import cache, partial
 from hashlib import sha256
 from pathlib import Path
+import errno
+import os
 import re
 import runpy
 import subprocess
@@ -120,6 +122,46 @@ def run_go(command, *, cwd, env, **kwargs):
 
 go_build_tags.subprocess = SimpleNamespace(run=run_go, PIPE=subprocess.PIPE)
 go_build_tags.go = partial(go_build_tags.go, GOMAXPROCS="1")
+
+# A fault the case asks for, in the one system call the checker makes on the path that holds
+# FAULT_PATH, so the rest of the run, this program's own pipes among them, is untouched.
+fault, fault_path = os.environ.get("FAULT", ""), os.environ.get("FAULT_PATH", "")
+if fault:
+    opened, closed, read, stated = os.open, os.close, os.read, os.fstat
+    held = set()
+
+    def open_faulting(path, flags, *rest, **kept):
+        if fault_path not in str(path):
+            return opened(path, flags, *rest, **kept)
+        if fault == "open":
+            raise OSError(errno.EACCES, "Permission denied")
+        descriptor = opened(path, flags, *rest, **kept)
+        held.add(descriptor)
+        if fault == "pipe":
+            os.unlink(path)
+            os.mkfifo(path)
+        if fault == "unlink":
+            os.unlink(path)
+        return descriptor
+
+    def close_faulting(descriptor):
+        closed(descriptor)
+        if descriptor in held:
+            held.discard(descriptor)
+            if fault == "close":
+                raise OSError(errno.EIO, "Input/output error")
+
+    def read_faulting(descriptor, size):
+        if fault == "read" and descriptor in held:
+            raise OSError(errno.EIO, "Input/output error")
+        return read(descriptor, size)
+
+    def fstat_faulting(descriptor):
+        if fault == "fstat" and descriptor in held:
+            raise OSError(errno.EIO, "Input/output error")
+        return stated(descriptor)
+
+    os.open, os.close, os.read, os.fstat = open_faulting, close_faulting, read_faulting, fstat_faulting
 
 runpy.run_path("bazel/go/go_name_lists.py", run_name="__main__")
 PY
@@ -827,7 +869,61 @@ for shape in directory dangling loop pipe gone; do
     "$(contains "$out" "^$other/test_groups.bzl:2: its group names TestGoneOther, which no _test.go file of $other")"
   check "$shape: names nothing else" "$(is "$(grep -c . <<<"$out")" 2)"
 done
-rm -rf "$root/$dir/test_groups.bzl" "$root/$other"
+rm -rf "$root/$dir/test_groups.bzl" "${root:?}/$other"
+
+echo "case: rule 1 reports what it read before a failure, and refuses the path of each failure it meets"
+other=packages/daemon/internal/other
+mkdir -p "$root/$other"
+printf 'GROUPS = [\n    "TestGoneOther",\n]\n' > "$root/$other/test_groups.bzl"
+printf 'GROUPS = [\n    "TestGoneFaulted",\n]\n' > "$root/$dir/test_groups.bzl"
+# Each fault is injected into the one call the checker makes on this path (the FAULT reader of
+# check.py), so the run is ordinary but for it.
+for fault in open fstat read close pipe unlink; do
+  case $fault in
+    open) refusal="a path this check cannot open (Permission denied)"; keeps=false ;;
+    fstat|read) refusal="a path this check cannot read (Input/output error)"; keeps=false ;;
+    close) refusal="a path this check cannot close (Input/output error)"; keeps=true ;;
+    pipe|unlink) refusal=; keeps=true ;;
+  esac
+  FAULT=$fault FAULT_PATH="$dir/test_groups.bzl" run_check "groups_fault_$fault"
+  check "$fault: exits 1" "$(is "$status" 1)"
+  if [ -n "$refusal" ]; then
+    check "$fault: refuses the path, in the system's own words" \
+      "$(contains "$out" "^$dir/test_groups.bzl:1: this check does not read $refusal")"
+  else
+    check "$fault: refuses nothing, since the descriptor it read from holds the file" \
+      "$(is "$(contains "$out" "this check does not read")" false)"
+  fi
+  if [ "$keeps" = true ]; then
+    check "$fault: keeps the names of the bytes it read" \
+      "$(contains "$out" "^$dir/test_groups.bzl:2: its group names TestGoneFaulted, which no _test.go file of $dir")"
+  else
+    check "$fault: names nothing of a file it never read" \
+      "$(is "$(contains "$out" "its group names TestGoneFaulted")" false)"
+  fi
+  check "$fault: the other group file of the run still reports" \
+    "$(contains "$out" "^$other/test_groups.bzl:2: its group names TestGoneOther, which no _test.go file of $other")"
+  rm -f "$root/$dir/test_groups.bzl"
+  printf 'GROUPS = [\n    "TestGoneFaulted",\n]\n' > "$root/$dir/test_groups.bzl"
+done
+closed=$root/packages/daemon/internal/closed
+mkdir -p "$closed"
+printf 'GROUPS = [["TestGoneClosedTarget"]]\n' > "$closed/held.bzl"
+chmod 000 "$closed"
+if ! cat "$closed/held.bzl" > /dev/null 2>&1; then
+  rm -f "$root/$dir/test_groups.bzl"
+  ln -s "$closed/held.bzl" "$root/$dir/test_groups.bzl"
+  run_check groups_fault_target
+  check "an inaccessible target: exits 1" "$(is "$status" 1)"
+  check "an inaccessible target: refuses the path" \
+    "$(contains "$out" "^$dir/test_groups.bzl:1: this check does not read a path this check cannot open (Permission denied)")"
+  check "an inaccessible target: the other group file of the run still reports" \
+    "$(contains "$out" "^$other/test_groups.bzl:2: its group names TestGoneOther, which no _test.go file of $other")"
+else
+  echo "  SKIP: this user reads a directory of mode 000, so a symlink to an inaccessible target cannot be made"
+fi
+chmod 755 "$closed"
+rm -rf "$root/$dir/test_groups.bzl" "${root:?}/$other" "${closed:?}"
 
 echo "case: rule 1 refuses a group whose value Starlark and Python read differently, and names what a line holds"
 printf 'package daemon\n\nimport "testing"\n\nfunc TestExisting(t *testing.T) {}\n' > "$root/$dir/existing_test.go"
