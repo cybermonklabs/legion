@@ -1,0 +1,91 @@
+name: CI Dispatch release repository cache witness
+'on':
+  push:
+    branches:
+    - scratch/ci-release-cache-qp7hznvo
+permissions:
+  contents: read
+jobs:
+  cache-witness:
+    runs-on: ubuntu-24.04
+    cache-mode: read
+    timeout-minutes: 25
+    env:
+      TESTED_SHA: a1e28d8b4f2ccc2dbd8b499c16e89eaff108e5e7
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: a1e28d8b4f2ccc2dbd8b499c16e89eaff108e5e7
+        fetch-depth: 1
+        filter: blob:none
+        persist-credentials: false
+    - uses: ./.github/actions/setup-bazel
+      with:
+        bazel-diff: 'false'
+        host-go: 'false'
+        export-go-env: 'false'
+    - name: Measure cold and fresh-server cached release fetches
+      timeout-minutes: 17
+      run: |
+        set -euo pipefail
+        [[ $(git rev-parse HEAD) == "$TESTED_SHA" ]]
+        evidence="$RUNNER_TEMP/release-cache-evidence"
+        cache="$RUNNER_TEMP/release-native-contents"
+        mkdir -p "$evidence"
+        [[ ! -e "$cache" ]]
+        for mode in cold warm; do
+          out="$RUNNER_TEMP/release-$mode-output"
+          [[ ! -e "$out" ]]
+          start=$(date +%s%N)
+          bazel --output_base="$out" fetch --config=ci --repo_contents_cache="$cache" \
+            --profile="$evidence/$mode.profile.json.gz" --experimental_profile_additional_tasks=repository_fetch \
+            --experimental_profile_additional_tasks=starlark_repository_fn \
+            --repo=@dispatch_issue_create_source --repo=@dispatch_previous_release_source
+          elapsed=$(( ($(date +%s%N) - start) / 1000000 ))
+          printf '%s %s\n' "$mode" "$elapsed" | tee "$evidence/$mode-ms.txt"
+          for repo in dispatch_issue_create_source dispatch_previous_release_source; do
+            root="$out/external/+dispatch_release_sources+$repo"
+            resolved=$(realpath -e -- "$root")
+            [[ -s "$resolved/source.tar" && -s "$resolved/node_modules.tar" && -d "$resolved/goproxy" ]]
+            printf '%s\t%s\n' "$repo" "$resolved"
+          done | tee "$evidence/$mode-paths.tsv"
+          bazel --output_base="$out" info --config=ci server_pid > "$evidence/$mode-pid.txt"
+          bazel --output_base="$out" shutdown
+        done
+        [[ $(<"$evidence/cold-pid.txt") != $(<"$evidence/warm-pid.txt") ]]
+        python3 - "$evidence" "$cache" <<'PY'
+        import gzip
+        import json
+        from pathlib import Path
+        import sys
+
+        root,cache = (Path(arg) for arg in sys.argv[1:])
+        names = ['dispatch_issue_create_source', 'dispatch_previous_release_source']
+
+        def spans(mode, name):
+            with gzip.open(root/f'{mode}.profile.json.gz','rt') as f:
+                trace = json.load(f)
+            canonical=f'+dispatch_release_sources+{name}'
+            return [e['dur']/1e6 for e in trace['traceEvents'] if e.get('ph')=='X'
+                    and e.get('cat')=='Starlark repository function call'
+                    and e.get('name') in (f'//:{canonical}',f'//external:{canonical}',f'@@{canonical}')]
+
+        paths = {mode: dict(line.split('\t') for line in (root/f'{mode}-paths.tsv').read_text().splitlines())
+                 for mode in ('warm','cold')}
+        for name in names:
+            cold, warm = spans('cold',name), spans('warm',name)
+            print(f'RELEASE_CACHE {name} cold_rule_s={sum(cold):.3f} warm_rule_s={sum(warm):.3f}', flush=True)
+            assert cold, f'UNKNOWN: no cold execution witness for {name}'
+            assert not warm, f'REFETCH: rule still executed against the populated cache for {name}'
+            cold_path, warm_path = (Path(paths[mode][name]) for mode in ('cold','warm'))
+            assert warm_path.is_relative_to(cache), (name,warm_path)
+            assert cold_path.samefile(warm_path), (name,cold_path,warm_path)
+        PY
+    - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+      if: always()
+      with:
+        name: release-native-contents-witness
+        path: ${{ runner.temp }}/release-cache-evidence
+        retention-days: 7
+        if-no-files-found: error
+      name: Keep release repository cache witness
