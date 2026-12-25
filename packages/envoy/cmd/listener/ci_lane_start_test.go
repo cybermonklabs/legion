@@ -391,8 +391,8 @@ func TestTheCILaneStartLogsAKeptCreateTheHubHoldsAtOtherSettingsAsADifference(t 
 			if !strings.Contains(output.String(), ciAckWaitDiffers) {
 				t.Errorf("the start logged no %q:\n%s", ciAckWaitDiffers, output.String())
 			}
-			t.Logf("r303 timing: hub %s, ensure %s (scripted create %s, change %s), total %s\nrequests:\n%s\nensure output:\n%s",
-				hubTook, ensureTook, createTook, changeTook, time.Since(began), timed.lines(), output.String())
+			t.Logf("r303 timing: hub %s, ensure %s (scripted create %s, change %s), total %s\ngroups: %s\nrequests:\n%s\nensure output:\n%s",
+				hubTook, ensureTook, createTook, changeTook, time.Since(began), hub.cluster.R303Groups(), timed.lines(), output.String())
 		})
 	}
 }

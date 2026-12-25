@@ -79,7 +79,7 @@ func (l FileStoreLimit) StartCluster(t testing.TB, n int) *Cluster {
 	launched := time.Since(launchBegan)
 	readyBegan := time.Now()
 	cluster.awaitInitial(t)
-	t.Logf("r303 cluster start: launch %s, ready %s", launched, time.Since(readyBegan))
+	t.Logf("r303 cluster start: launch %s, ready %s; %s", launched, time.Since(readyBegan), cluster.R303Groups())
 	return cluster
 }
 
@@ -616,4 +616,28 @@ func (c *Cluster) metaReady(read func(*natsserver.Server) (map[string]peerRecord
 		}
 	}
 	return c.statisticsHeld(read)
+}
+
+// R303Groups is each running member's Raft groups, as name term state leader: scratch timing for INFRA-9932 t-r303.
+func (c *Cluster) R303Groups() string {
+	var parts []string
+	for i, server := range c.Servers {
+		srv := server.natsServer()
+		if srv == nil {
+			continue
+		}
+		status := srv.Raftz(&natsserver.RaftzOptions{})
+		if status == nil {
+			continue
+		}
+		var groups []string
+		for _, byName := range *status {
+			for name, group := range byName {
+				groups = append(groups, fmt.Sprintf("%s term %d %s leader %s", name, group.Term, group.State, group.Leader))
+			}
+		}
+		slices.Sort(groups)
+		parts = append(parts, c.Name(i)+"["+strings.Join(groups, ", ")+"]")
+	}
+	return strings.Join(parts, " ")
 }
