@@ -147,6 +147,9 @@ export function IssueParentForm({
   const input = useFocusOnOpen();
   const save = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    void fetch(`/api/v1/issues/${window.location.pathname.split("/")[2]}/events`, {
+      headers: { "X-Control": "events-read" },
+    });
     if (drafts.requestParentSubmit()) onSaved();
   };
   return (
