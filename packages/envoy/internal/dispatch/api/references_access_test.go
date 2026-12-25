@@ -89,6 +89,10 @@ func TestAnAnchoredReferencesNodeKeepsItsScopeWithinTheReadersAccess(t *testing.
 	without, withoutClient := referencesAccessServer(t)
 	fullWorld := apitest.SeedReferencesAccess(t, fullClient, full)
 	withoutWorld := apitest.SeedReferencesAccessWithout(t, withoutClient, without, fullWorld)
+	var readableScope string
+	if err := full.QueryRow(t.Context(), `select id::text from artifacts where slug = 'moved-three.md'`).Scan(&readableScope); err != nil {
+		t.Fatalf("read the seeded moved document: %v", err)
+	}
 	paired := map[string]apitest.ReferencesAccessRead{}
 	for _, read := range withoutWorld.Reads() {
 		paired[read.Name] = read
@@ -121,8 +125,8 @@ func TestAnAnchoredReferencesNodeKeepsItsScopeWithinTheReadersAccess(t *testing.
 		if err := json.Unmarshal(body, &answer); err != nil {
 			t.Fatal(err)
 		}
-		if read.Login == apitest.ReferencesAccessFirstReader && answer.Node.Scope == nil {
-			t.Errorf("%s loses the document its reader may read", read.Name)
+		if read.Login == apitest.ReferencesAccessFirstReader && (answer.Node.Scope == nil || *answer.Node.Scope != readableScope) {
+			t.Errorf("%s names scope %v, want the seeded document %s", read.Name, answer.Node.Scope, readableScope)
 		}
 		answers = append(answers, observed{read, status, otherStatus, body, otherBody})
 		query, err := url.Parse(read.Path)

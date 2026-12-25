@@ -43,7 +43,7 @@ type nodeKind struct {
 	load nodeLoader
 	// visibility is the kind's rule: which of its nodes a read answers (VisibleKind).
 	visibility nodeVisibility
-	access sourceAccessRule
+	access     sourceAccessRule
 	authorOnly bool
 	// stated is true of an entry one of the constructors made, which is every entry whose
 	// predicate someone stated: the zero value of nodeVisibility is a predicate in its own

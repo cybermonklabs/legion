@@ -61,14 +61,21 @@ func binder(args *[]any) func(any) string {
 
 func heldAccess(args *[]any, who model.Actor, kind, idExpr, seen string, byRefKey bool) (string, error) {
 	viewer, err := readerArgument(binder(args), who)
-	if err != nil || viewer == nil {
+	if err != nil {
 		return "", err
+	}
+	return heldAccessFor(viewer, kind, idExpr, seen, byRefKey), nil
+}
+
+func heldAccessFor(viewer func() string, kind, idExpr, seen string, byRefKey bool) string {
+	if viewer == nil {
+		return ""
 	}
 	rule := nodeRegistry[kind].access(idExpr, seen, byRefKey, viewer)
 	if rule == everyRowTrue {
-		return "", nil
+		return ""
 	}
-	return ` and ` + rule, nil
+	return ` and ` + rule
 }
 
 func everyReader(string, string, bool, func() string) string { return everyRowTrue }

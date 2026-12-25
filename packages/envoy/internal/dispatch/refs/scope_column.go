@@ -35,8 +35,12 @@ func (visible scopeVisibility) and(kind, address string) string {
 }
 
 func askScopeFrom(id string, visible scopeVisibility) string {
+	return askScopeFromUsing(id, visible, askScope)
+}
+
+func askScopeFromUsing(id string, visible scopeVisibility, document string) string {
 	return `from asks k ` + askScopeJoin + `
-			left join artifacts s on s.id = ` + askScope + `
+			left join artifacts s on s.id = ` + document + `
 			where k.id = ` + id + visible.and("ask", `k.id::text`) + visible.and("artifact", `s.ref_key`)
 }
 
@@ -53,27 +57,38 @@ func commentStepTests(visible scopeVisibility) (own, spec, comment string) {
 }
 
 func commentScopeWalk(start string, visible scopeVisibility) string {
+	return commentScopeWalkUsing(start, visible, commentStepJoins, commentOwnScope, `c.reply_to`, `cs.id`, "", "")
+}
+
+func commentScopeWalkUsing(start string, visible scopeVisibility, joins, own, reply, spec, blocked, readable string) string {
 	ownVisible, specVisible, commentVisible := commentStepTests(visible)
-	step := commentOwnScope + `, ` + ownVisible + `, c.reply_to, cs.id, case when c.reply_to is null and own.id is null then ` + specVisible + ` end`
-	return `walk (depth, id, own_doc, own_visible, reply_to, spec_doc, spec_visible, path) as (
+	blockColumn, blockValue, blockFollow, blockResult := "", "", "", ""
+	if blocked != "" {
+		blockColumn, blockValue = ", blocked", ", "+blocked
+		blockFollow = ` and not w.blocked`
+		blockResult = `
+			         when e.blocked then null::uuid`
+	}
+	step := own + `, ` + ownVisible + `, ` + reply + `, ` + spec + `, case when ` + reply + ` is null and own.id is null then ` + specVisible + ` end` + blockValue
+	return `walk (depth, id, own_doc, own_visible, reply_to, spec_doc, spec_visible` + blockColumn + `, path) as (
 			select 1, c.id, ` + step + `, array[c.id]
-			from comments c ` + commentStepJoins + `
-			where c.id = ` + start + commentVisible + `
+			from comments c ` + joins + `
+			where c.id = ` + start + commentVisible + readable + `
 			union all
 			select w.depth + 1, c.id, ` + step + `, w.path || c.id
 			from walk w
-			join comments c on c.id = w.reply_to ` + commentStepJoins + `
+			join comments c on c.id = w.reply_to ` + joins + `
 			where w.own_doc is null
 			  and w.reply_to is not null
-			  and not (w.reply_to = any(w.path))` + commentVisible + `
+			  and not (w.reply_to = any(w.path))` + blockFollow + commentVisible + readable + `
 		),
 		ending as (
-			select own_doc, own_visible, reply_to, spec_doc, spec_visible
+			select own_doc, own_visible, reply_to, spec_doc, spec_visible` + blockColumn + `
 			from walk
 			where depth = (select max(depth) from walk)
 		),
 		resolved as (
-			select case
+			select case` + blockResult + `
 			         when e.own_doc is not null then case when e.own_visible then e.own_doc end
 			         when e.reply_to is not null then null::uuid
 			         when e.spec_doc is not null then case when e.spec_visible then e.spec_doc end
@@ -105,6 +120,79 @@ func sourceScope(kind string, visible scopeVisibility) string {
 		return `(select s.id::text ` + messageScopeFrom(`scope_source.id`, visible) + `)`
 	}
 	return `null::text`
+}
+
+type loaderScopeAccess struct {
+	seen   string
+	viewer func() string
+}
+
+func (scope loaderScopeAccess) readable(kind, id string) string {
+	return nodeRegistry[kind].access(`(`+id+`)::text`, scope.seen, false, scope.viewer)
+}
+
+func (scope loaderScopeAccess) document(id string) string {
+	return `(select case when scope_document.id is null
+			or not ` + VisibleKind("artifact", `scope_document.ref_key`, scope.seen) + `
+			or ` + scope.readable("artifact", `scope_document.id`) + `
+			then scope_operand.id end
+		from (select ` + id + ` as id) scope_operand
+		left join artifacts scope_document on scope_document.id = scope_operand.id)`
+}
+
+func (scope loaderScopeAccess) commentWalk(start string, visible scopeVisibility) string {
+	askReadable := scope.readable("ask", `k.id`)
+	askDocumentVisible := visible.of("artifact", `(select scope_ask_document.ref_key from artifacts scope_ask_document where scope_ask_document.id = `+askScope+`)`)
+	replyDocument := `coalesce(` + commentOwnScope + `, case when c.reply_to is null then cs.id end)`
+	replyDocumentVisible := visible.of("artifact", `(select scope_reply_document.ref_key from artifacts scope_reply_document
+		where scope_reply_document.id = `+replyDocument+`)`)
+	replyAuthorVisible := `coalesce((select ` + replyDocumentVisible + ` from comments c ` + commentOwnScopeJoin + ` ` + commentSpecJoin + `
+		where c.id = scope_reply.id), true)`
+	reply := `case when not ` + visible.of("comment", `c.reply_to::text`) + `
+		or not coalesce((select ` + replyAuthorVisible + ` from comments scope_reply where scope_reply.id = c.reply_to), true)
+		or ` + scope.readable("comment", `c.reply_to`) + `
+		or not exists (select 1 from comments scope_reply where scope_reply.id = c.reply_to)
+		then c.reply_to end`
+	joins := commentOwnScopeJoin + ` ` + commentSpecJoin + `
+		cross join lateral (select ` + commentOwnScopeUsing(`null::uuid`, scope.document) + ` as doc offset 0) scope_direct
+		cross join lateral (
+			select coalesce(scope_direct.doc, case when ` + askReadable + ` then ` + askScopeUsing("k", "ks", scope.document) + ` end) as own_doc,
+			       ` + reply + ` as reply_to, ` + scope.document(`cs.id`) + ` as spec_doc,
+			       scope_direct.doc is null and k.id is not null and not ` + askReadable + `
+			         and (not ` + visible.of("ask", `k.id::text`) + ` or not ` + askDocumentVisible + `) as blocked
+			offset 0
+		) scope_step
+		left join artifacts own on own.id = scope_step.own_doc`
+	return commentScopeWalkUsing(start, visible, joins, `scope_step.own_doc`, `scope_step.reply_to`, `scope_step.spec_doc`,
+		`scope_step.blocked`, ` and `+scope.readable("comment", `c.id`))
+}
+
+func (scope loaderScopeAccess) source(kind string) string {
+	visible := scopeVisibleAt(scope.seen)
+	switch kind {
+	case "ask":
+		document := askScopeUsing("k", "ks", scope.document)
+		return `(select ` + document + `::text ` + askScopeFromUsing(`scope_source.id`, visible, document) +
+			` and ` + scope.readable("ask", `k.id`) + `)`
+	case "comment":
+		return `(with recursive ` + scope.commentWalk(`scope_source.id`, visible) + `
+			select doc_id::text from resolved)`
+	case "message":
+		return `(select ` + scope.document(`s.id`) + `::text ` + messageScopeFrom(`scope_source.id`, visible) +
+			` and ` + scope.readable("message", `m.id`) + `)`
+	}
+	return sourceScope(kind, visible)
+}
+
+func loaderScopeColumn(kind, id, seen string, viewer func() string) string {
+	scope := loaderScopeAccess{seen: seen, viewer: viewer}
+	return `(select ` + scope.source(kind) + ` as text_scope from (select ` + id + ` as id) scope_source)`
+}
+
+func loaderReplyBlockScopeColumn(column, seen string, viewer func() string) string {
+	kind, id := replyBlockHolder(column)
+	scope := loaderScopeAccess{seen: seen, viewer: viewer}
+	return sourceByKind(kind, id, ` as text_scope`, scope.source)
 }
 
 // ScopeColumn is ScopeOf as a column of a read's own statement: an SQL expression of type text
