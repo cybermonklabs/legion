@@ -382,6 +382,9 @@ func TestMarksDoNotPileUpWhileTheGateIsOff(t *testing.T) {
 			w, hold := f.worker(t)
 			must(t, w.Activate(t.Context()))
 			drain(t, w, f)
+			requireItemState(t, f, nil)
+			requireHeadCounts(t, f)
+			requireCoverageRoutes(t, f, "")
 			if !dropped {
 				must(t, embedqueue.FillCoverage(t.Context(), f.Store))
 			}
@@ -405,8 +408,9 @@ func TestMarksDoNotPileUpWhileTheGateIsOff(t *testing.T) {
 				f.title(t, issue.Key, fmt.Sprintf("Title while marking is off %d", i))
 			}
 			if dropped {
-				testwait.WithinPolling(t, 10*time.Second, 20*time.Millisecond, "the holder to apply the writes it saw no closed gate for", func() bool {
-					return number(t, f, `select count(*) from search_upkeep_marks where source = any($1)`, upkeep.OwnSources) == 0
+				testwait.Until(t, "the holder to apply the writes it saw no closed gate for", func() (int, bool) {
+					n := number(t, f, ownMarks, upkeep.OwnSources)
+					return n, n == 0
 				})
 			}
 			requireNoMarkLeft(t, f)
@@ -467,6 +471,9 @@ func TestAKeywordMarkSurvivesEveryDeleteOfThisIssue(t *testing.T) {
 			issue := f.create(t, "Worker batch", "")
 			drain(t, w, f)
 			check()
+			requireItemState(t, f, nil)
+			requireHeadCounts(t, f)
+			requireCoverageRoutes(t, f, "")
 			if !dropped {
 				addMarks(t, f, 1)
 			}
@@ -486,6 +493,7 @@ func TestAKeywordMarkSurvivesEveryDeleteOfThisIssue(t *testing.T) {
 			}
 			olderGone(t, f, older)
 			if !dropped {
+				requireHeadCounts(t, f)
 				must(t, w.Activate(t.Context()))
 			}
 			drain(t, w, f)
