@@ -98,6 +98,7 @@ go_test(
         "curl_hook_test.go",
         "errors_test.go",
         "gh_fields_test.go",
+        "gh_kept_test.go",
         "gh_private_names_graphql_test.go",
         "gh_test.go",
         "graphql_test.go",
