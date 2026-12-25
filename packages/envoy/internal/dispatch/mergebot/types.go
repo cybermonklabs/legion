@@ -351,6 +351,8 @@ type Staging struct {
 	EndedMode           string
 	TestedAt            time.Time
 	RefsDeletedAt       time.Time
+	// Tester is the tester that started the staging, TesterGitHub or TesterBuild.
+	Tester string
 }
 
 // StagingHold is the bounded history of unknown results for one unit's exact heads.

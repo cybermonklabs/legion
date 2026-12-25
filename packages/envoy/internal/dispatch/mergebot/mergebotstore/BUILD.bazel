@@ -4,6 +4,7 @@ go_library(
     name = "mergebotstore",
     srcs = [
         "bot_view.go",
+        "build_journal.go",
         "design_gate.go",
         "discard.go",
         "doc.go",

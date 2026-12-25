@@ -1,0 +1,331 @@
+package mergebot
+
+import (
+	"context"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+)
+
+// buildStagings is a stand-in for the staging store's transitions that the build-service tester
+// makes; any other call panics on the nil interface.
+type buildStagings struct {
+	StagingStore
+	ended   []StagingVerdict
+	unknown []string
+	pushes  []StagingPush
+	cancels map[string]int
+	left    [][]StagingLeft
+}
+
+func (s *buildStagings) EndStaging(_ context.Context, _ string, _ uuid.UUID, _ int, _ int64, verdict StagingVerdict, left []StagingLeft, _ [][]int, _ string) (bool, error) {
+	s.ended = append(s.ended, verdict)
+	s.left = append(s.left, left)
+	return true, nil
+}
+
+func (s *buildStagings) EndUnknownStaging(_ context.Context, _ string, _ uuid.UUID, _ int, _ int64, reason, _ string) (bool, error) {
+	s.unknown = append(s.unknown, reason)
+	return true, nil
+}
+
+func (s *buildStagings) ObserveCancels(_ context.Context, _ string, _ uuid.UUID, _ int, _ int64, works []string) (map[string]int, bool, error) {
+	if s.cancels == nil {
+		s.cancels = map[string]int{}
+	}
+	for _, w := range works {
+		s.cancels[w]++
+	}
+	return s.cancels, true, nil
+}
+
+func (s *buildStagings) IntendPush(_ context.Context, _ string, _ uuid.UUID, _ int, _ int64, push StagingPush) (bool, error) {
+	s.pushes = append(s.pushes, push)
+	return true, nil
+}
+
+func (r *buildRig) bot() (*Bot, *buildStagings) {
+	stagings := &buildStagings{}
+	return &Bot{Modes: Modes{r.s.Repo: ModeStage}, Stagings: stagings, BuildTester: r.tester, NewStagingTester: TesterBuild}, stagings
+}
+
+// stepBot moves the staging through the bot's dispatch to its tester once.
+func (r *buildRig) stepBot(b *Bot) {
+	r.t.Helper()
+	r.now = r.now.Add(time.Second)
+	tester := b.testerOf(r.s)
+	if tester == nil {
+		r.t.Fatalf("a staging of tester %q has no tester to step it", r.s.Tester)
+	}
+	if _, err := tester.step(context.Background(), b, r.s, r.push, r.now, &causeCache{}); err != nil {
+		r.t.Fatalf("step: %v", err)
+	}
+}
+
+// lostRun runs the plan Job to the end that end gives, and reads the run once more.
+func (r *buildRig) lostRun(run jobRun) BuildRead {
+	r.t.Helper()
+	r.read()
+	if run.objects == nil {
+		run.objects = r.planObjects()
+	}
+	r.run(r.jobsOf(BuildRolePlan)[0], run)
+	return r.read()
+}
+
+// TestMergeBotBuildServiceRun is c-build-recovery: each end of a run in "What counts as a
+// result", and each limit at its boundary.
+func TestMergeBotBuildServiceRun(t *testing.T) {
+	t.Parallel()
+	failedLabel := "//a:a_test"
+	t.Run("passed", func(t *testing.T) {
+		t.Parallel()
+		r := newBuildRig(t)
+		if read := r.partsRun(nil); read.State != BuildPassed {
+			t.Fatalf("state %v (%s), want passed", read.State, read.Reason)
+		}
+		b, stagings := r.bot()
+		r.stepBot(b)
+		if !slices.Equal(stagings.ended, []StagingVerdict{StagingPassed}) {
+			t.Fatalf("the staging ended %v, want passed so that the group lands", stagings.ended)
+		}
+	})
+	t.Run("failed_test_exit0", func(t *testing.T) {
+		t.Parallel()
+		r := newBuildRig(t)
+		// The command stored a failed test (Bazel exit 3) and its container exited 0: Complete.
+		read := r.partsRun(map[int]jobRun{1: {objects: r.partObjects(1, 3, map[string]string{failedLabel: "failed"})}})
+		if read.State != BuildFailed || len(read.Failures.Jobs) != 1 {
+			t.Fatalf("state %v (%s), %d failed parts; want a failure of one part", read.State, read.Reason, len(read.Failures.Jobs))
+		}
+		b, stagings := r.bot()
+		r.stepBot(b)
+		if len(stagings.pushes) != 0 || len(stagings.cancels) != 0 || len(stagings.ended)+len(stagings.unknown) != 1 {
+			t.Fatalf("pushes %v, cancels %v, ends %v %v: want R5's one verdict, no run again", stagings.pushes, stagings.cancels, stagings.ended, stagings.unknown)
+		}
+	})
+	t.Run("failed_build_blocked_targets", func(t *testing.T) {
+		t.Parallel()
+		r := newBuildRig(t)
+		r.targets = append(r.targets, buildTarget{Label: "//b:lib"}, buildTarget{Label: "//c:c_test", Test: true})
+		parts := r.toParts(jobRun{})
+		// Part 1 holds //a:a_test and //b:lib: the library failed to build, and the test that needs
+		// it was not built.
+		r.run(parts[0], jobRun{objects: r.partObjects(1, 1, map[string]string{"//b:lib": "build_failed", failedLabel: "aborted"})})
+		r.run(parts[1], jobRun{objects: r.partObjects(2, 0, nil)})
+		read := r.read()
+		if read.State != BuildFailed {
+			t.Fatalf("state %v (%s), want a failure", read.State, read.Reason)
+		}
+		var labels []string
+		for _, target := range read.Failures.Jobs[0].Evidence.File.Targets {
+			labels = append(labels, target.Label)
+		}
+		if !slices.Contains(labels, failedLabel) || !slices.Contains(labels, "//b:lib") {
+			t.Fatalf("failed targets %v; want the blocked test counted with the build failure", labels)
+		}
+	})
+	t.Run("failed_unknown", func(t *testing.T) {
+		t.Parallel()
+		r := newBuildRig(t)
+		r.s.Members = r.s.Members[:1]
+		read := r.partsRun(map[int]jobRun{1: {objects: r.partObjects(1, 3, map[string]string{failedLabel: "failed"})}})
+		if read.State != BuildFailed {
+			t.Fatalf("state %v (%s), want a failure", read.State, read.Reason)
+		}
+		b, stagings := r.bot()
+		r.stepBot(b)
+		if len(stagings.unknown) != 1 || len(stagings.pushes) != 0 {
+			t.Fatalf("unknown ends %v, pushes %v: want R5's unknown cause for a one-member unit", stagings.unknown, stagings.pushes)
+		}
+	})
+	for _, tc := range []struct {
+		name, want string
+		read       func(r *buildRig) BuildRead
+	}{
+		{"launcher_failed_job", "ended Failed (PodFailurePolicy)", func(r *buildRig) BuildRead {
+			return r.lostRun(jobRun{end: "failed:PodFailurePolicy"})
+		}},
+		{"evicted", "ended Failed", func(r *buildRig) BuildRead {
+			return r.lostRun(jobRun{pods: []runPod{{fails: true}, {publishes: true}}, end: "failed:PodFailurePolicy"})
+		}},
+		{"deadline", "ended Failed (DeadlineExceeded)", func(r *buildRig) BuildRead {
+			return r.lostRun(jobRun{end: "failed:DeadlineExceeded"})
+		}},
+		{"killed", "ended Failed", func(r *buildRig) BuildRead {
+			return r.lostRun(jobRun{end: "failed:PodFailurePolicy", message: func(string) string { return "" }})
+		}},
+		{"refused", "refused the create", func(r *buildRig) BuildRead {
+			r.mgr.refuse = true
+			r.read()
+			return r.read()
+		}},
+		{"job_gone", "no Job with its run token", func(r *buildRig) BuildRead {
+			r.read()
+			plan := r.jobsOf(BuildRolePlan)[0]
+			r.mgr.mu.Lock()
+			delete(r.mgr.jobs, plan)
+			r.mgr.mu.Unlock()
+			return r.read()
+		}},
+		{"evidence_off_plan", "share is not the plan's", func(r *buildRig) BuildRead {
+			parts := r.toParts(jobRun{})
+			objects := r.partObjects(1, 0, nil)
+			off := r.partObjects(2, 0, nil)
+			objects[BuildPartObject] = []byte(strings.Replace(string(objects[BuildPartObject]), `"part":1`, `"part":1`, 1))
+			objects[BuildPartObject] = mustJSON(func() buildPart {
+				p := r.plan()
+				return buildPart{Commit: r.s.SHA, Base: p.Base, BaseFiles: p.BaseFiles, TargetsSHA256: p.TargetsSHA256, Part: 1, Arch: "amd64", Share: p.Parts[1].Targets}
+			}())
+			r.run(parts[0], jobRun{objects: objects})
+			r.run(parts[1], jobRun{objects: off})
+			return r.read()
+		}},
+		{"log_says_passed", "ended Failed", func(r *buildRig) BuildRead {
+			r.read()
+			plan := r.jobsOf(BuildRolePlan)[0]
+			r.bkt.write(r.tester.Settings.object(plan, "pod.log"), []byte("the test passed\nLEGION_REMOTE_TEST_EXIT=0\n"))
+			r.run(plan, jobRun{objects: r.planObjects(), end: "failed:BackoffLimitExceeded"})
+			return r.read()
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newBuildRig(t)
+			read := tc.read(r)
+			wantNoResult(t, read, tc.want)
+			b, stagings := r.bot()
+			r.stepBot(b)
+			// A run with no result keeps every member and runs the same commit again at once,
+			// well within 15 minutes, under a new push.
+			if len(stagings.ended) != 0 || len(stagings.unknown) != 0 || len(stagings.left) != 0 {
+				t.Fatalf("a run with no result ended the staging: %v %v", stagings.ended, stagings.unknown)
+			}
+			if len(stagings.pushes) != 1 || stagings.pushes[0].N != r.push.N+1 || stagings.cancels[BuildServiceWork] != 1 {
+				t.Fatalf("pushes %v, cancels %v: want the next push of the same commit", stagings.pushes, stagings.cancels)
+			}
+		})
+	}
+	t.Run("admitted_at_59", func(t *testing.T) {
+		t.Parallel()
+		r := newBuildRig(t)
+		r.read()
+		r.now = r.now.Add(59 * time.Minute)
+		if read := r.read(); read.State != BuildPending {
+			t.Fatalf("a Job not yet admitted at 59 minutes: state %v (%s), want the run to wait", read.State, read.Reason)
+		}
+		r.run(r.jobsOf(BuildRolePlan)[0], jobRun{objects: r.planObjects()})
+		if read := r.read(); read.State != BuildPending || len(r.jobsOf(BuildRolePart)) != 2 {
+			t.Fatalf("a Job admitted at 59 minutes: state %v (%s), %d parts", read.State, read.Reason, len(r.jobsOf(BuildRolePart)))
+		}
+	})
+	t.Run("not_admitted_at_61", func(t *testing.T) {
+		t.Parallel()
+		r := newBuildRig(t)
+		r.read()
+		plan := r.jobsOf(BuildRolePlan)[0]
+		r.now = r.now.Add(61 * time.Minute)
+		wantNoResult(t, r.read(), "not admitted within 1h0m0s")
+		if _, found, _ := r.mgr.GetJob(context.Background(), plan); found {
+			t.Fatal("the bot gave up the Job and left it on the manager")
+		}
+	})
+	t.Run("end_at_14_after_deadline", func(t *testing.T) {
+		t.Parallel()
+		r := newBuildRig(t)
+		r.read()
+		plan := r.jobsOf(BuildRolePlan)[0]
+		r.admit(plan)
+		r.read()
+		r.now = r.now.Add(r.tester.Settings.Deadline + 14*time.Minute)
+		if read := r.read(); read.State != BuildPending {
+			t.Fatalf("14 minutes after the deadline: state %v (%s), want the run to wait", read.State, read.Reason)
+		}
+	})
+	t.Run("no_end_at_16_after_deadline", func(t *testing.T) {
+		t.Parallel()
+		r := newBuildRig(t)
+		r.read()
+		plan := r.jobsOf(BuildRolePlan)[0]
+		r.admit(plan)
+		r.read()
+		r.now = r.now.Add(r.tester.Settings.Deadline + 16*time.Minute)
+		wantNoResult(t, r.read(), "no terminal condition")
+	})
+	t.Run("third_no_result_discards_followers", func(t *testing.T) {
+		t.Parallel()
+		r := newBuildRig(t)
+		b, stagings := r.bot()
+		for n := 1; n <= 3; n++ {
+			r.push = StagingPush{N: n}
+			r.read()
+			r.run(r.jobsOf(BuildRolePlan)[0], jobRun{objects: r.planObjects(), end: "failed:PodFailurePolicy"})
+			r.stepBot(b)
+		}
+		if len(stagings.pushes) != 2 {
+			t.Fatalf("pushes %v: want two runs again and no fourth run", stagings.pushes)
+		}
+		if !slices.Equal(stagings.ended, []StagingVerdict{StagingCancelledThrice}) {
+			t.Fatalf("the staging ended %v, want the third end with no result to end it (its followers are discarded with it)", stagings.ended)
+		}
+	})
+}
+
+// TestMergeBotBuildServiceCreate covers a create with no answer while another sender's Job of
+// the same name and token is present: no delete reaches the manager, and the staging runs again
+// under a new name.
+func TestMergeBotBuildServiceCreate(t *testing.T) {
+	t.Parallel()
+	r := newBuildRig(t)
+	r.mgr.noAnswer = true
+	r.read()
+	plan := r.jobsOf(BuildRolePlan)[0]
+	// Another sender's Job of that name, with the token Dispatch wrote.
+	r.mgr.put(BuildJob{Name: plan, UID: "uid-other-sender", Labels: map[string]string{rigLabel: r.token(plan)}})
+	wantNoResult(t, r.read(), "outcome is unknown")
+	b, stagings := r.bot()
+	r.stepBot(b)
+	if len(r.mgr.deletes) != 0 {
+		t.Fatalf("deletes reached the manager: %v", r.mgr.deletes)
+	}
+	if len(stagings.pushes) != 1 {
+		t.Fatalf("pushes %v, want the staging run again", stagings.pushes)
+	}
+	r.mgr.noAnswer = false
+	r.push = stagings.pushes[0]
+	r.read()
+	again := r.jobsOf(BuildRolePlan)
+	if len(again) != 1 || again[0] == plan {
+		t.Fatalf("the run again made plan Jobs %v, want one under a new name", again)
+	}
+	if r.token(again[0]) == r.token(plan) {
+		t.Fatal("the run again reused the run token")
+	}
+}
+
+// TestMergeBotBuildServiceTester covers the tester of each staging: a staging keeps the tester
+// that started it, and a change of the setting takes effect at the next staging.
+func TestMergeBotBuildServiceTester(t *testing.T) {
+	t.Parallel()
+	r := newBuildRig(t)
+	b, _ := r.bot()
+	if got := b.newStagingTester(); got != TesterBuild {
+		t.Fatalf("a new staging gets tester %q, want build", got)
+	}
+	b.NewStagingTester = TesterGitHub
+	if got := b.newStagingTester(); got != TesterGitHub {
+		t.Fatalf("after the switch back a new staging gets tester %q, want github", got)
+	}
+	if tester := b.testerOf(r.s); tester == nil || tester.Kind() != TesterBuild {
+		t.Fatal("a build staging in flight left its own tester when the setting changed")
+	}
+	if tester := b.testerOf(Staging{Tester: TesterGitHub}); tester != nil {
+		t.Fatalf("a GitHub staging went to tester %q", tester.Kind())
+	}
+	if tester := (&Bot{}).testerOf(r.s); tester == nil {
+		t.Fatal("a build staging with no build tester moved to the GitHub tester")
+	}
+}

@@ -1,0 +1,23 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "mergebotbuild",
+    srcs = [
+        "bucket.go",
+        "kube.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotbuild",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/mergebot",
+        "@com_google_cloud_go_storage//:storage",
+        "@org_golang_x_oauth2//:oauth2",
+    ],
+)
+
+go_test(
+    name = "mergebotbuild_test",
+    srcs = ["kube_test.go"],
+    embed = [":mergebotbuild"],
+    deps = ["//packages/envoy/internal/dispatch/mergebot"],
+)

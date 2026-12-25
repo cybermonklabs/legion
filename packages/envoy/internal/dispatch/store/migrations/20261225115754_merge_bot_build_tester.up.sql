@@ -1,0 +1,26 @@
+-- Each staging keeps the tester that started it, so a restart tests the same commit under that
+-- tester (INFRA-7964, plan task t-build-tester). Every earlier staging was the GitHub tester's.
+alter table merge_bot_stagings add column tester text not null default 'github';
+alter table merge_bot_stagings add constraint merge_bot_stagings_tester check (tester in ('github', 'build')) not valid;
+alter table merge_bot_stagings validate constraint merge_bot_stagings_tester;
+
+-- The build-service tester's journal: one insert-only row per event. Before each create it
+-- holds the Job's name and run token; then the manager UID from the create's answer, the worker
+-- copy's UID, Dispatch's witness of each pod and its end, each loss, each delete Dispatch sent,
+-- and each delete it refused (R18). A refusal can name no staging.
+create table merge_bot_build_journal (
+    id bigint generated always as identity primary key,
+    repo text not null,
+    staging uuid,
+    push integer,
+    kind text not null check (kind in (
+        'job_intent', 'job_created', 'job_create_unknown', 'job_admitted', 'job_worker',
+        'pod_seen', 'pod_end', 'job_lost', 'job_deleted', 'refusal', 'result'
+    )),
+    job text not null,
+    payload jsonb not null,
+    recorded_at timestamptz not null default now()
+);
+
+create index merge_bot_build_journal_run on merge_bot_build_journal (repo, staging, push, id);
+create index merge_bot_build_journal_job on merge_bot_build_journal (repo, job, id);
