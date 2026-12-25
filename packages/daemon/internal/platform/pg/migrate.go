@@ -135,7 +135,7 @@ func widenSchemaVersion(ctx context.Context, tx *MigrationTx) error {
 	if dataType != "integer" {
 		return nil
 	}
-	if _, err := tx.Exec(ctx, "alter table schema_version alter column version type bigint"); err != nil {
+	if _, err := tx.Exec(ctx, "alter table "+pgx.Identifier{schema, "schema_version"}.Sanitize()+" alter column version type bigint"); err != nil {
 		return fmt.Errorf("widen schema_version.version to bigint: %w", err)
 	}
 	return nil
@@ -158,16 +158,16 @@ func versionRecorded(ctx context.Context, tx *MigrationTx, version int) (bool, e
 // statement at read committed reads afresh, so under the migration lock it sees a schema_version
 // that another process committed while this one waited; to_regclass can answer from this backend's
 // catalog cache, which waiting on an advisory lock does not refresh.
-func SchemaVersionExists(ctx context.Context, q rowQuerier) (bool, error) {
+func SchemaVersionExists(ctx context.Context, q interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}) (bool, error) {
 	_, exists, err := schemaVersionSchema(ctx, q)
 	return exists, err
 }
 
-type rowQuerier interface {
+func schemaVersionSchema(ctx context.Context, q interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
-}
-
-func schemaVersionSchema(ctx context.Context, q rowQuerier) (string, bool, error) {
+}) (string, bool, error) {
 	var schema string
 	err := q.QueryRow(ctx, `select schemaname::text from pg_catalog.pg_tables
 		where tablename = 'schema_version' and schemaname = any (current_schemas(true))
