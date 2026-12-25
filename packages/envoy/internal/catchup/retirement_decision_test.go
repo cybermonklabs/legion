@@ -124,10 +124,10 @@ func (r recordedReads) reads(t *testing.T) retirementReads {
 	return in
 }
 
-// The retirement decision over recorded reads, one row or more for each case of V92's (43) and (44):
-// the retirement is committed in the bucket's stream bucket-1 at revision 10, at hour 0, where a row
-// names no other, and is due once ENVOY_NOTIFICATIONS's server time shows what dates it more than 72
-// hours old. A row waits where it wants nothing.
+// The retirement decision over recorded reads: the retirement is committed in the bucket's stream
+// bucket-1 at revision 10, at hour 0, where a row names no other, and is due once
+// ENVOY_NOTIFICATIONS's server time shows what dates it more than 72 hours old. A row waits where it
+// wants nothing.
 func TestTheRetirementDecisionOverRecordedReads(t *testing.T) {
 	t.Parallel()
 	due, waits := retirementDecision{due: true}, retirementDecision{}

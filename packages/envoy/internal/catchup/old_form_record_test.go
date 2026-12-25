@@ -10,8 +10,8 @@ import (
 
 // The bucket recovery record that keeps a collection pass from deciding, and catch-up's start check
 // from passing, is one above every visible record that carries chain_cut that lacks started_at, or
-// names neither replaced_stream_id nor chain_cut; any other chain holds none (V92, cases (43k) and
-// (14) to (16)). Each row lists its records from the oldest epoch on.
+// names neither replaced_stream_id nor chain_cut; any other chain holds none. Each row lists its
+// records from the oldest epoch on.
 func TestTheOldFormRecordThatHoldsADecisionIsAboveEveryVisibleCut(t *testing.T) {
 	t.Parallel()
 	started := time.Date(2026, 12, 24, 3, 49, 0, 0, time.UTC)

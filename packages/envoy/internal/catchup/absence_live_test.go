@@ -520,9 +520,9 @@ func TestALandingWhoseRecoveryChainChangesAcrossItsRecordReadIsUnavailable(t *te
 // counts it, leaves the context, and a later pass over the same head counts it no more. From 72 hours
 // on the empty subject is proved. The registration's records left by age, while a sync's record between
 // them and the retirement is still held, so the pass dates the retirement by the source's next record:
-// the head stays while that record is 72 hours old or less and goes once it is older (V92, case
-// (43i)), and with it the replica's memory of the fault. Each pass's clock is held at a moment set from
-// a stored time, so no step depends on how long the rig takes.
+// the head stays while that record is 72 hours old or less and goes once it is older, and with it the
+// replica's memory of the fault. Each pass's clock is held at a moment set from a stored time, so no
+// step depends on how long the rig takes.
 func TestARetirementWhoseRecordAnswersNoMessageIsDatedByTheNextRecordOfItsSource(t *testing.T) {
 	const otherSession = "ses_absence_other"
 	r := newRig(t, rigConfig{sessions: []string{otherSession}})
