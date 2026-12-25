@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, jest, spyOn, test } from "bun:test";
 import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants";
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
 
-import { onFakeClock, settle } from "../../__tests__/fake-clock";
+import { onFakeClock, onRealTurns, settle } from "../../__tests__/fake-clock";
 import {
   type KeptTab,
   keptTab,
@@ -20,9 +20,11 @@ import {
   RequestTimeoutError,
   type WriteBounds,
   type WriteRequest,
+  writeRequest,
 } from "../../api/client";
 import { reachable, routeOf, unreachable } from "../../api/reachability";
 import { captureUploadBase, uploadFile } from "../artifacts/ArtifactUpload";
+import { normalizeSavedDocumentDelete } from "../artifacts/document-delete-kind";
 import {
   KEYED_SEND_ATTEMPT_MS,
   OneRequestPerWriteError,
@@ -1456,6 +1458,110 @@ test("a sign-out out holds its person's writes until Dispatch answers it", async
   });
 });
 
+test.each([
+  { action: "pressing Stop", stop: true, trace: ["GET"] },
+  { action: "leaving it alone", stop: false, trace: ["GET", "GET", "DELETE"] },
+])("a sign-out hold on a saved legacy Delete ends after $action", async ({ stop, trace }) => {
+  await onFakeClock(async () => {
+    const { tab, writes } = storeOf();
+    const key = "legacy-delete";
+    const request = writeRequest("delete", "/api/v1/artifacts/{id}", { id: "notes" });
+    tab.storage.setItem(
+      `dispatch.write:${key}`,
+      JSON.stringify({
+        version: 1,
+        key,
+        kind: "write",
+        detail: null,
+        login: "alice",
+        label: "Delete Notes",
+        presentation: "indicator",
+        target: null,
+        pressedAt: Date.now(),
+        sent: true,
+        carried: "DELETE",
+        request,
+        state: { status: "late", stopping: false },
+      })
+    );
+    const firstRead = Promise.withResolvers<void>();
+    const requests: string[] = [];
+    const receive = async (path: RequestInfo | URL, init?: RequestInit) => {
+      const method = init?.method ?? "GET";
+      if (path === `${request.path}/text` && method === "GET") {
+        requests.push(method);
+        if (requests.length === 1) await firstRead.promise;
+        return Response.json({
+          markdown: "",
+          version: 1,
+          unsettled: false,
+          token: "sha256:empty",
+          document_delete: false,
+          delete_count: 0,
+        });
+      }
+      if (path === request.path && method === "DELETE") {
+        requests.push(method);
+        return new Response(null, { status: 204 });
+      }
+      throw new Error(`Unexpected ${method} ${String(path)}`);
+    };
+    const fetch = spyOn(globalThis, "fetch").mockImplementation(
+      Object.assign(receive, { preconnect: globalThis.fetch.preconnect })
+    );
+    try {
+      writes.resume("alice", normalizeSavedDocumentDelete);
+      await settle();
+      const late = row(writes);
+      if (late === undefined) throw new Error("The saved Delete did not resume.");
+      expect(late).toMatchObject({ key, resumed: true, status: "late", stopping: false });
+      expect(requests).toEqual(["GET"]);
+
+      writes.holdFor("alice");
+      expect(row(writes)?.signingOutElsewhere).toBe(true);
+      if (stop) {
+        expect(writes.stop(late.id)).toBe(true);
+        expect(row(writes)).toMatchObject({ status: "late", stopping: true });
+      }
+      writes.release("alice", writes.heldSignOut("alice"));
+      expect(row(writes)?.signingOutElsewhere).toBe(false);
+      expect(requests).toEqual(["GET"]);
+      firstRead.resolve();
+      await onRealTurns(() => {
+        const current = row(writes);
+        return current === undefined || current.status === "refused";
+      }, "the saved Delete reached an outcome");
+
+      const ended = row(writes);
+      expect({ requests, status: ended?.status }).toEqual({
+        requests: trace,
+        status: stop ? "refused" : undefined,
+      });
+      if (stop) {
+        expect(ended).toMatchObject({ id: late.id, key, sent: true, status: "refused" });
+        const refusal = ended?.status === "refused" && ended.refusal;
+        expect(refusal).toBeInstanceOf(SendStoppedError);
+        expect(refusal).not.toBeInstanceOf(SendInterruptedError);
+        expect(tab.kept(key)).toMatchObject({
+          sent: true,
+          state: { status: "refused", refusal: { kind: "stopped" } },
+        });
+
+        writes.retry(late.id);
+        await onRealTurns(() => writes.rows().length === 0, "the explicit Retry cleared the row");
+        expect(requests).toEqual(["GET", "GET", "DELETE"]);
+        expect(writes.rows()).toEqual([]);
+      }
+    } finally {
+      writes.clear();
+      firstRead.resolve();
+      await settle();
+      fetch.mockRestore();
+      tab.close();
+    }
+  });
+});
+
 test("a sign-out discarded while it waits its turn lets the writes it held go on", async () => {
   await onFakeClock(async () => {
     const { writes } = storeOf();
@@ -2797,6 +2903,50 @@ test("a write its kind makes in place of one refused while a lapse held it waits
     }
   });
 });
+
+test.each(["refused", "made"] as const)(
+  "Stop trying during sign-out keeps a %s write's answer without falling back",
+  async (outcome) => {
+    await onFakeClock(async () => {
+      const { tab, writes } = storeOf();
+      try {
+        const reply = Promise.withResolvers<unknown>();
+        const refusal = unreadable();
+        const answer = { title: "Mine, more" };
+        sends.answer(overList, () => reply.promise);
+        sends.answer(overOne, async () => answer);
+        const result = listPress(writes).catch((error: unknown) => error);
+        await tick(SEND_DEADLINE_MS);
+        const late = row(writes);
+        if (late === undefined) throw new Error("The write did not start.");
+        expect(late).toMatchObject({ sent: true, status: "late", stopping: false });
+
+        writes.holdFor("alice");
+        expect(writes.stop(late.id)).toBe(true);
+        writes.release("alice");
+        if (outcome === "refused") reply.reject(refusal);
+        else reply.resolve(answer);
+        await settle();
+
+        expect(sends.calls).toEqual([overList]);
+        expect(await result).toBe(outcome === "refused" ? refusal : answer);
+        if (outcome === "refused") {
+          expect(row(writes)).toMatchObject({
+            key: late.key,
+            refusal,
+            sent: true,
+            status: "refused",
+          });
+        } else {
+          expect(writes.rows()).toEqual([]);
+        }
+      } finally {
+        writes.clear();
+        tab.close();
+      }
+    });
+  }
+);
 
 test("a write with a subject keeps it across a reload, and claim refuses a stopped write", async () => {
   await onFakeClock(async () => {

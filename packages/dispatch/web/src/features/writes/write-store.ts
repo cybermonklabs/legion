@@ -90,6 +90,10 @@ export function isLive(write: Write): boolean {
   return write.status === "queued" || write.status === "sending" || write.status === "late";
 }
 
+function isStopping(write: WriteState): boolean {
+  return write.status === "late" && write.stopping;
+}
+
 function baseOf<D>(write: Write<D>): WriteBase<D> {
   const { detail, id, issue, joined, key, keyed, kind, label, login, presentation } = write;
   const { made, pressedAt, pressedKey, resumed, retried, sent, signingOutElsewhere } = write;
@@ -1034,10 +1038,15 @@ export class Writes {
         turn.settled.reject(new SendStoppedError());
         return;
       }
-      if (!this.#starts(entry)) {
+      const stopping = isStopping(entry.write);
+      if (stopping || !this.#starts(entry)) {
         entry.held = false;
-        turn.settled.reject(new SendStoppedError());
-        this.#rejoin(entry);
+        const { key } = entry.write;
+        const refusal = stopping
+          ? refusalFrom({ kind: "interrupted" }, key, this.#carried.get(key) ?? null, Date.now())
+          : new SendStoppedError();
+        turn.settled.reject(refusal);
+        this.#rejoin(entry, refusal);
         return;
       }
       this.#send(entry, turn, stop, current);
@@ -1098,12 +1107,12 @@ export class Writes {
           const held = entry.held;
           entry.held = false;
           if (current()) {
-            const fellBack = this.#fallBack(entry, refusal);
+            const fellBack = !isStopping(entry.write) && this.#fallBack(entry, refusal);
             if (fellBack && !held) {
               if (!stop.signal.aborted) return decided();
               refusal = new SendStoppedError();
             }
-            if (held && (fellBack || retriesUnderItsKey(refusal))) this.#rejoin(entry);
+            if (held && (fellBack || retriesUnderItsKey(refusal))) this.#rejoin(entry, refusal);
             else this.#refused(entry, refusal);
           }
           turn.settled.reject(refusal);
@@ -1145,7 +1154,11 @@ export class Writes {
     }
   }
 
-  #rejoin(entry: Entry): void {
+  #rejoin(entry: Entry, refusal: Error): void {
+    if (isStopping(entry.write)) {
+      this.#refused(entry, refusal);
+      return;
+    }
     const late = entry.write.status === "late";
     entry.stop = new AbortController();
     entry.write = { ...baseOf(entry.write), status: "queued" };
