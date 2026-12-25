@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // Serialize side effects for this run across processes. This transaction owns
@@ -35,8 +36,7 @@ func (s *server) serializeGoingWrites(ctx context.Context, id string) (pgx.Tx, e
 }
 
 func lockGoingWrites(ctx context.Context, tx pgx.Tx, id string) error {
-	_, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtextextended('going_plan_writes:' || $1, 0))`, id)
-	return err
+	return store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtextextended('going_plan_writes:' || $1, 0))`, id)
 }
 
 var goingWriteTools, goingWriteRoutes = func() (map[string]bool, map[[2]string]bool) {

@@ -93,6 +93,7 @@ func (m *Membership) ConfirmCurrent(ctx context.Context, email string, read func
 		return ErrSignInUnavailable
 	}
 }
+
 func (m *Membership) refresh(ctx context.Context, email string) (time.Duration, error) {
 	membership, found, err := m.People.Membership(ctx, email)
 	if err != nil {

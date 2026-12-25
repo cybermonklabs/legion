@@ -3276,6 +3276,9 @@ func (s *server) actingResolvedPerson(w http.ResponseWriter, r *http.Request, ac
 		}
 	}
 	personWithCredential := personActor(actor, session)
+	if goingMutation(r.Context()) != nil && actor.Act != nil && actor.Act.Agent == model.ActAgentCommandBar {
+		personWithCredential.Act = actor.Act
+	}
 	personWithCredential.Credential = actor.Credential
 	return personWithCredential, true
 }
@@ -3302,9 +3305,6 @@ func personActor(caller model.Actor, session string) model.Actor {
 			TokenName:     credential.TokenName,
 			Scopes:        actScopes(credential),
 		}
-	}
-	if goingMutation(r.Context()) != nil && actor.Act != nil && actor.Act.Agent == model.ActAgentCommandBar {
-		act = actor.Act
 	}
 	// Proven: every credential that holds the person scope proves its person - the cookie its
 	// login, a personal or broker-issued token the owner it names.
