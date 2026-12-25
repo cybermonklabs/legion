@@ -187,7 +187,8 @@ func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		}
 	}
 	spared := spareClaim(slices.Clone(retro), checking)
-	if err := e.everyClaim(ctx, tx, issue, op, cutsTurn && status != record.DoneStatus, fmt.Sprintf("%s is %s", issue.Key, status), spared...); err != nil {
+	if err := e.everyClaimReleasing(ctx, tx, issue, op, cutsTurn && status != record.DoneStatus,
+		stopsWork(status) && op == "end_session", leftReason(issue.Key, status), spared...); err != nil {
 		return err
 	}
 	if err := e.tellKeptTurns(ctx, tx, issue, status, by, retro, plan.runningAgent(), checking); err != nil {
@@ -795,6 +796,24 @@ func (s TaskScope) awaitsMerge() bool {
 
 func InWorkflow(issue record.Issue) bool {
 	return issue.Standing().InWorkflow(record.OutOfWorkflow)
+}
+
+// stopsWork says whether a leave with this status stops the issue's work rather than closing it. It
+// is not the test of whether the leave cuts a running turn: that is #10680's rule, that only an
+// issue's own stop cuts, which each caller keeps as it has it.
+func stopsWork(status string) bool {
+	return status == labelRemovedLeave || record.OutOfWorkflow(status) && status != record.DoneStatus
+}
+
+const labelRemovedLeave = "unlabelled"
+
+const legionLabelRemoved = "the legion label was removed"
+
+func leftReason(key, status string) string {
+	if status == labelRemovedLeave {
+		return key + ": " + legionLabelRemoved
+	}
+	return fmt.Sprintf("%s is %s", key, status)
 }
 
 func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, status string, plan retroClosePlan, by string, cutsTurn bool) error {

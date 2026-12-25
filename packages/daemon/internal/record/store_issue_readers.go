@@ -104,6 +104,17 @@ func (s *Postgres) AncestorsOf(ctx context.Context, tx pgx.Tx, project string, k
 	return issues, nil
 }
 
+func (s *Postgres) RootsBeneath(ctx context.Context, tx pgx.Tx, project, key string) ([]Issue, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
+	issues, err := queryIssues(ctx, tx, string(rootsBeneathSQL), project, key)
+	if err != nil {
+		return nil, fmt.Errorf("read the tree roots beneath %s of project %s: %w", key, project, err)
+	}
+	return issues, nil
+}
+
 func (s *Postgres) QueuedRootsUnder(ctx context.Context, tx pgx.Tx, key string) ([]Issue, error) {
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return nil, err

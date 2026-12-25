@@ -140,6 +140,14 @@ var ancestorsOfSQL builtSQL = `with recursive chain as (
 		)
 		select ` + issueColumns + ` from issues where project = $1 and key in (select key from chain) order by key`
 
+var rootsBeneathSQL builtSQL = `with recursive below as (
+			select key from issues where project = $1 and parent = $2
+			union
+			select under.key from issues under
+				join below on under.parent = below.key and under.project = $1
+		)
+		select ` + issueColumns + ` from issues where project = $1 and key = tree and key in (select key from below) order by key`
+
 var queuedRootsUnderSQL builtSQL = "select " + issueColumns + ` from issues
 		where status = 'todo' and handed_over and key = tree and $1 = any(ancestry)
 		order by key`
