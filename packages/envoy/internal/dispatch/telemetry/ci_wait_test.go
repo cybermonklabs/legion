@@ -327,21 +327,29 @@ SELECT 'acme/widgets','ffffffffffffffffffffffffffffffffffffffff',99,1,991,'%s',%
 	const run = `INSERT INTO events.ci_runs (repository,head_sha,run_id,run_attempt,action,action_rank,status,created_at,run_started_at,updated_at,received_at,written_at)
 WITH %s AS anchor
 SELECT 'acme/workflows','9999999999999999999999999999999999999999',99,1,'%s',%d,'%s',anchor-INTERVAL 120 SECOND,anchor-INTERVAL 120 SECOND,%s,now64(3),now64(3)`
-	const open = `SELECT issue_key, observed_queue_seconds, observed_run_seconds, observed_unsplit_seconds, run_only_count,
+	const open = `SELECT observed_queue_seconds, observed_run_seconds, observed_unsplit_seconds, run_only_count,
     open_count, still_running_count, end_missing_count, unknown_open_count, dateDiff('second', open_since, %s),
     queue_missing_count, run_missing_count, unsplit_missing_count
-FROM events.issue_ci_summary_of(issues = [('TL', 'TL-93'), ('TL', 'TL-94')])
-WHERE repo = '' ORDER BY issue_key`
-	openQuery := fmt.Sprintf(open, at)
-	checkOpen := func(phase, want string) {
+FROM events.issue_ci_totals(project = 'TL', issue_key = '%s')`
+	const openWorkflow = "0\t0\t0\t1\t1\t1\t0\t0\t120\t0\t0\t0"
+	checkOpen := func(phase, wantJob string) {
 		t.Helper()
-		if got := timelineRows(t, store, openQuery); got != want {
-			t.Errorf("%s totals = %q, want %q", phase, got, want)
-		}
+		t.Run(phase, func(t *testing.T) {
+			for _, c := range []struct{ name, issue, want string }{
+				{"job", "TL-93", wantJob},
+				{"workflow", "TL-94", openWorkflow},
+			} {
+				t.Run(c.name, func(t *testing.T) {
+					t.Parallel()
+					if got := timelineRows(t, store, fmt.Sprintf(open, at, c.issue)); got != c.want {
+						t.Errorf("%s %s totals = %q, want %q", phase, c.name, got, c.want)
+					}
+				})
+			}
+		})
 	}
-	const openWorkflow = "TL-94\t0\t0\t0\t1\t1\t1\t0\t0\t120\t0\t0\t0"
-	const queued = "TL-93\t0\t0\t0\t0\t1\t1\t0\t0\t120\t0\t0\t0\n" + openWorkflow
-	const running = "TL-93\t0\t0\t0\t0\t1\t1\t0\t0\t60\t0\t0\t0\n" + openWorkflow
+	const queued = "0\t0\t0\t0\t1\t1\t0\t0\t120\t0\t0\t0"
+	const running = "0\t0\t0\t0\t1\t1\t0\t0\t60\t0\t0\t0"
 	exec(parent, at)
 	exec(job, at, "queued", 1, "queued", "NULL")
 	exec(run, at, "requested", 1, "queued", "anchor")
