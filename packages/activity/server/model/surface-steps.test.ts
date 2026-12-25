@@ -284,6 +284,87 @@ test("a step that needs three refreshes fills three days in order, and a failure
   }
 });
 
+test.each([
+  [
+    "keeps the earlier checkpoint after a plain write",
+    { completeFrom: null, expected: 86_400_017, keepsHistoryError: true },
+  ],
+  [
+    "keeps the earlier checkpoint after a later partial write",
+    { completeFrom: 2 * day + 17, expected: 86_400_017, keepsHistoryError: true },
+  ],
+  [
+    "retracts coverage after a partial write explicitly invalidates it",
+    {
+      completeFrom: 2 * day + 17,
+      invalidates: true,
+      expected: 172_800_017,
+      keepsHistoryError: true,
+    },
+  ],
+  [
+    "advances coverage after an earlier partial write",
+    { completeFrom: day - 17, expected: 86_399_983, keepsHistoryError: false },
+  ],
+  [
+    "completes when the earlier checkpoint reaches the new retention start",
+    { completeFrom: 2 * day + 17, from: day + 17, expected: null, keepsHistoryError: false },
+  ],
+] as const)("an opted-in foreground refresh %s", async (_, scenario) => {
+  const model = openModel(":memory:", migrations);
+  const probe = step("history");
+  const foreground = (completeFrom: number | null, invalidates?: true): RefreshStep => ({
+    ...probe,
+    async prepare(readCut, stepSignal) {
+      const write = await probe.prepare(readCut, stepSignal);
+      if (completeFrom === null) return write;
+      if (invalidates) return { write, completeFrom, invalidates: true as const };
+      return { write, completeFrom };
+    },
+    async prepareHistory() {
+      return null;
+    },
+  });
+  try {
+    const first = await model.refresh(source(), cut(1), signal(), [foreground(day + 17)]);
+    const historyError = "no earlier part was ready";
+    model.db.run(
+      `INSERT INTO surface_history_status
+        (surface, last_attempt_at, failed_waits, last_failed_at, reason)
+        VALUES ('history', ?, 3, ?, ?)`,
+      [first.observedAt, first.observedAt, historyError]
+    );
+    expect(surfacePreparation(model.db, "history")).toMatchObject({
+      completeFrom: 86_400_017,
+      historyError,
+    });
+
+    const nextCut = { ...cut(2), from: "from" in scenario ? scenario.from : 0 };
+    const invalidates = "invalidates" in scenario ? scenario.invalidates : undefined;
+    const next = await model.refresh(source(), nextCut, signal(), [
+      foreground(scenario.completeFrom, invalidates),
+    ]);
+    expect(rows(model)).toEqual([
+      { surface: "history", generation: first.id },
+      { surface: "history", generation: next.id },
+    ]);
+    expect(surfacePreparation(model.db, "history")).toEqual({
+      generation: next.id,
+      observedAt: next.observedAt,
+      completeFrom: scenario.expected,
+      failedAt: null,
+      reason: null,
+      ...(scenario.keepsHistoryError ? { historyError } : {}),
+    });
+    if (scenario.expected === null)
+      expect(
+        model.db.query("SELECT 1 FROM surface_history_status WHERE surface = 'history'").get()
+      ).toBeNull();
+  } finally {
+    model.close();
+  }
+});
+
 test("only a kept surface hears that its write was published, after the commit", async () => {
   const model = openModel(":memory:", migrations);
   const errors = quiet();

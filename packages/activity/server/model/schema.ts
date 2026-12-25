@@ -233,6 +233,17 @@ const workHistory: Migration = {
   sql: workHistoryMigrationSql + workComparisonMigrationSql,
 };
 
+const surfaceHistoryStatus: Migration = {
+  id: "surface-history.001",
+  sql: `CREATE TABLE surface_history_status (
+    surface TEXT PRIMARY KEY,
+    last_attempt_at INTEGER,
+    failed_waits INTEGER NOT NULL,
+    last_failed_at INTEGER,
+    reason TEXT
+  ) WITHOUT ROWID, STRICT;`,
+};
+
 export function migrate(db: Database, migrations: readonly Migration[] = []): void {
   const registered = [
     core,
@@ -253,6 +264,7 @@ export function migrate(db: Database, migrations: readonly Migration[] = []): vo
     refreshTimes,
     surfacePreparations,
     workHistory,
+    surfaceHistoryStatus,
     ...migrations,
   ];
   const ids = new Set<string>();
