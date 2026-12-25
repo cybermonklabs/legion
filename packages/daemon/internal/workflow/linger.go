@@ -207,6 +207,14 @@ func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	if root == nil {
 		return fmt.Errorf("suspend issue %s: tree root %s is not recorded", issue.Key, issue.Tree)
 	}
+	if stopsWork(status) {
+		if err := e.stopBeneath(ctx, tx, issue, *root, members, status, cutsTurn); err != nil {
+			return err
+		}
+		if err := e.stopTreesBeneath(ctx, tx, issue, status, by, cutsTurn); err != nil {
+			return err
+		}
+	}
 	if podFree {
 		if err := e.enqueue(ctx, tx, issue.Key, record.IssueSuspend{
 			Tree: issue.Tree, Generation: issue.Generation, TreeGeneration: root.TreeRun(),
@@ -833,8 +841,12 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, 
 	if err := e.endTaskWithLeave(ctx, tx, &root, status); err != nil {
 		return err
 	}
+	stops := stopsWork(status)
+	// The member set is read before any end is queued (`members` above, and the roots beneath in
+	// stopTreesBeneath), so a run that ends while this walk runs changes no key in it.
+	var stopped []string
 	for _, member := range members {
-		if !record.RunsAgain(member) {
+		if !record.RunsAgain(member) && (!stops || member.Phase == phase.Done) {
 			checks, err := e.store.OpenProductionChecksOfIssue(ctx, tx, member.Key)
 			if err != nil {
 				return err
@@ -850,8 +862,12 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, 
 				spared[member.Key] = spareClaim(spared[member.Key], worker)
 			}
 		}
-		if err := e.everyClaim(ctx, tx, member, "end_session", cutsTurn, fmt.Sprintf("the tree of %s lingers", root.Key), spared[member.Key]...); err != nil {
+		if err := e.everyClaimReleasing(ctx, tx, member, "end_session", cutsTurn, stops,
+			fmt.Sprintf("the tree of %s lingers", root.Key), spared[member.Key]...); err != nil {
 			return err
+		}
+		if stops && member.Key != root.Key && record.InWorkflow(member) {
+			stopped = append(stopped, member.Key)
 		}
 		if len(spared[member.Key]) > 0 {
 			continue
@@ -861,6 +877,14 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, 
 		}); err != nil {
 			return err
 		}
+	}
+	if len(stopped) > 0 {
+		marked, err := e.store.MarkStopped(ctx, tx, stopped, root.Key)
+		if err != nil {
+			return err
+		}
+		e.logOnCommit(ctx, "workflow: a stop reached the members of a tree", "tree", root.Key,
+			"status", status, "stopped", marked, "reached", len(stopped))
 	}
 	if err := e.tellKeptTurns(ctx, tx, root, status, by, rootRetros, plan.runningAgent(), ""); err != nil {
 		return err
@@ -877,6 +901,105 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, 
 		return err
 	}
 	e.logOnCommit(ctx, "workflow: tree lingers", "tree", root.Key, "generation", root.Generation, "until", until)
+	return nil
+}
+
+// stopBeneath stops each open member beneath a stopped issue that is not its tree's root. The set is
+// read before any end is queued, from the members the leave already read.
+func (e *Engine) stopBeneath(ctx context.Context, tx pgx.Tx, issue, root record.Issue, members []record.Issue, status string, cutsTurn bool) error {
+	open, err := e.store.OpenRetrosOfTree(ctx, tx, root.Tree)
+	if err != nil {
+		return err
+	}
+	spared := map[string][]claim.Token{}
+	for _, retro := range open {
+		spared[retro.Issue] = spareClaim(spared[retro.Issue], retro.Agent)
+	}
+	beneath := slices.DeleteFunc(record.Beneath(issue, members), func(member record.Issue) bool {
+		return record.OutOfWorkflow(member.Status)
+	})
+	var stopped []string
+	for _, member := range beneath {
+		if member.Key == root.Key || !record.InWorkflow(member) {
+			continue
+		}
+		if !record.RunsAgain(member) && member.Phase == phase.Done {
+			checks, err := e.store.OpenProductionChecksOfIssue(ctx, tx, member.Key)
+			if err != nil {
+				return err
+			}
+			for _, check := range checks {
+				if ranAgain(member, check) {
+					continue
+				}
+				worker, err := checkWorker(ctx, e.store, tx, member, check)
+				if err != nil {
+					return err
+				}
+				spared[member.Key] = spareClaim(spared[member.Key], worker)
+			}
+		}
+		if err := e.store.EndFlowRun(ctx, tx, member, e.now(), status); err != nil {
+			return err
+		}
+		if err := e.endTaskWithLeave(ctx, tx, &member, status); err != nil {
+			return err
+		}
+		if err := e.everyClaimReleasing(ctx, tx, member, "end_session", cutsTurn, true,
+			leftReason(issue.Key, status), spared[member.Key]...); err != nil {
+			return err
+		}
+		stopped = append(stopped, member.Key)
+		if len(spared[member.Key]) > 0 {
+			continue
+		}
+		if err := e.enqueue(ctx, tx, member.Key, record.IssueSuspend{
+			Tree: member.Tree, Generation: member.Generation, TreeGeneration: root.TreeRun(),
+		}); err != nil {
+			return err
+		}
+	}
+	if len(stopped) == 0 {
+		return nil
+	}
+	marked, err := e.store.MarkStopped(ctx, tx, stopped, issue.Key)
+	if err != nil {
+		return err
+	}
+	e.logOnCommit(ctx, "workflow: a stop reached the members beneath an issue", "issue", issue.Key,
+		"status", status, "stopped", marked, "reached", len(stopped))
+	return nil
+}
+
+// stopTreesBeneath stops each tree of its own that runs beneath a stopped issue, at every depth.
+func (e *Engine) stopTreesBeneath(ctx context.Context, tx pgx.Tx, issue record.Issue, status, by string, cutsTurn bool) error {
+	roots, err := e.store.RootsBeneath(ctx, tx, issue.Project, issue.Key)
+	if err != nil {
+		return err
+	}
+	var stopped []string
+	for _, found := range roots {
+		root, err := e.store.Issue(ctx, tx, found.Key)
+		if err != nil {
+			return err
+		}
+		if root == nil || root.Tree == issue.Tree || !record.InWorkflow(*root) || root.Lingers() {
+			continue
+		}
+		if err := e.leaveCutting(ctx, tx, *root, status, by, cutsTurn); err != nil {
+			return err
+		}
+		stopped = append(stopped, root.Key)
+	}
+	if len(stopped) == 0 {
+		return nil
+	}
+	marked, err := e.store.MarkStopped(ctx, tx, stopped, issue.Key)
+	if err != nil {
+		return err
+	}
+	e.logOnCommit(ctx, "workflow: a stop reached the trees beneath an issue", "issue", issue.Key,
+		"status", status, "stopped", marked, "reached", len(stopped))
 	return nil
 }
 
