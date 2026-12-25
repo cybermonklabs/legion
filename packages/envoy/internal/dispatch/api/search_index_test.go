@@ -1190,9 +1190,11 @@ var searchIndexScanTypes = []string{"Index Scan", "Index Only Scan", "Bitmap Ind
 // If this test fails because it is brittle, delete it.
 func TestEverySearchStatementReadsEachGrowingTableThroughAnIndex(t *testing.T) {
 	t.Parallel()
-	fixture := newDocumentSearchFixture(t)
-	growWithTheData(t, fixture)
 	ctx := context.Background()
+	fixture := seedDocumentSearchFixture(t, "")
+	// The plans need the final statistics after growth.
+	drainSearchItems(t, ctx, fixture.database)
+	growWithTheData(t, fixture)
 	connection, err := fixture.database.Pool.Acquire(ctx)
 	if err != nil {
 		t.Fatalf("acquire a connection for the plans: %v", err)
