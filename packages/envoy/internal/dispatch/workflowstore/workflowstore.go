@@ -137,6 +137,7 @@ const (
 	AttributeProfile      = "profile"
 	AttributeAnswers      = "answers"
 	AttributeStartedAt    = "started_at"
+	AttributeStartOrdinal = "start_ordinal"
 	AttributeEndedAt      = "ended_at"
 	AttributeResult       = "result"
 	AttributeReturnedTo   = "returned_to"
@@ -156,11 +157,11 @@ const (
 // owner's document and version it was read from (both empty for the source default, whose version
 // 0 an owner's later version replaces), and its tasks, whose value tuple holds them as JSON text.
 const (
-	AttributeSource     = "source"
-	AttributeArtifactID = "artifact_id"
-	AttributeVersion    = "version"
-	AttributeTasks      = "tasks"
-	AttributePlanGroup  = "plan_group"
+	AttributeSource              = "source"
+	AttributeArtifactID          = "artifact_id"
+	AttributeVersion             = "version"
+	AttributeTasks               = "tasks"
+	AttributePlanGroup           = "plan_group"
 	AttributeProductionCheckRole = "production_check_role"
 )
 
@@ -231,6 +232,7 @@ type Step struct {
 	StartedAt, EndedAt                                                                                   *time.Time
 	MadeAt                                                                                               time.Time
 	MadeBy                                                                                               model.Actor
+	StartOrdinal                                                                                         *int64
 }
 
 // StepAnswer is one model that answered a run's agent, with its count of calls, 1 or more. Its
@@ -288,6 +290,7 @@ type StepWrite struct {
 	PullRequest                                                                               *StepPullRequest
 	Answers                                                                                   *[]StepAnswer
 	StartedAt, EndedAt                                                                        *time.Time
+	StartOrdinal                                                                              *int64
 }
 
 // StepRead is a run as the read of its issue answers it: its node, and its attempt, the place of
@@ -309,7 +312,7 @@ type PlanTask struct {
 	Agent       string          `json:"agent,omitempty"`
 	Model       string          `json:"model,omitempty"`
 	Attests     []string        `json:"attests,omitempty"`
-	Workspace   *string         `json:"workspace,omitempty"`
+	Workspace   *string         `json:"workspace,omitempty" enum:"issue,worktree,pod"`
 	Merges      *bool           `json:"merges,omitempty"`
 	Repository  string          `json:"repository,omitempty"`
 	PullRequest int             `json:"pull_request,omitempty"`
@@ -349,13 +352,13 @@ type PlanDocument struct {
 // Document left zero states none, as a default plan's does. The project is set once, never
 // required.
 type PlanWrite struct {
-	ID, Issue       string
-	Group           string
-	Project, Source *string
-	Generation      *int64
+	ID, Issue           string
+	Group               string
+	Project, Source     *string
+	Generation          *int64
 	ProductionCheckRole *string
-	Document        PlanDocument
-	Tasks           []PlanTask
+	Document            PlanDocument
+	Tasks               []PlanTask
 }
 
 // IssuePlan is one finished issue of a project as the read of the project answers it: its plan

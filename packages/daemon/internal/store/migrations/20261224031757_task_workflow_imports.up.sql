@@ -1,5 +1,8 @@
--- An older daemon can still read its original rows. Keep import identities and receipts across
--- rollback because Dispatch may have committed the import before the daemon received its reply.
+-- Follow docs/kubernetes/the-ways-back-a-rollback-runs.md to project accepted task
+-- receipts before starting the earlier release.
+--
+-- It carries no way back. Keep the staged work and receipts because Dispatch may
+-- have committed an import or report before the local daemon received its reply.
 
 alter table pending_task_deliveries add column task_launch jsonb;
 

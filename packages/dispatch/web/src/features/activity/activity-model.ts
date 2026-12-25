@@ -350,6 +350,12 @@ function describe(
         ? `${head}: it was kept ${keeps} time${keeps === 1 ? "" : "s"} for an hour and no session took it`
         : `${head}: Envoy no longer held it after ${keeps} keep${keeps === 1 ? "" : "s"}`;
     }
+    case "workflow.task.changed":
+      return `updated task ${event.payload.task}`;
+    case "workflow.wait.acknowledged":
+      return "acknowledged a workflow wait";
+    case "workflow.wait.declared":
+      return "declared a workflow wait";
     case "step.recorded":
     case "plan.recorded":
       return `recorded event ${event.type}`;

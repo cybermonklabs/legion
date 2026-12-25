@@ -8,6 +8,12 @@
       "format": "int64",
       "minimum": 1,
       "type": "integer"
+    },
+    "result": {
+      "enum": [
+        "checkout_mismatch"
+      ],
+      "type": "string"
     }
   },
   "required": [

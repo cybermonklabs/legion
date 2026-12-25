@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -406,6 +407,113 @@ func TestUnboundHandoffRequiresAnImportedClaim(t *testing.T) {
 	if served := github.serves(); len(served) != 0 {
 		t.Errorf("handoff for an unimported claim read GitHub endpoints %v", served)
 	}
+}
+
+func TestAPlanRatingDoesNotLetAnUnimportedClaimComplete(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-208"
+	github := newHandoffGitHub(t)
+	h := newWorkflowHandoffHarness(t, github, io.Discard)
+	seedIssueAt(t, h, key, phase.Implementing)
+	implementer := newLiveClaim(t, h, key, claim.RoleImplementer)
+
+	answer := h.complete(HandoffCompleteRequest{
+		GrantID:    implementer.grant(t),
+		Summary:    "implemented",
+		Commit:     headSHA,
+		Report:     implementer.report("implement", 2),
+		PlanRating: new(3),
+		PlanReason: new("The plan fit the work."),
+	})
+	if answer.Code != http.StatusConflict {
+		t.Errorf("rated handoff for an unimported claim = %d %s, want conflict", answer.Code, answer.Body)
+	}
+	assertIssuePhase(t, h, phase.Implementing)
+	if writes := h.handoffs.written; len(writes) != 0 {
+		t.Errorf("rated handoff for an unimported claim wrote %+v, want no report", writes)
+	}
+	if served := github.serves(); len(served) != 0 {
+		t.Errorf("rated handoff for an unimported claim read GitHub endpoints %v", served)
+	}
+}
+
+func TestARatedImportedCompletionStagesTheOriginalAttemptOnlyOnce(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-208"
+	const originalAttempt = "4ba073b6-6dda-4e4e-aec2-04aee6742c24"
+	github := newHandoffGitHub(t)
+	var records handoffRecordsWithoutPlan
+	h := newWorkflowHandoffHarness(t, github, io.Discard, func(opts *Options) {
+		records.Store = opts.Record
+		opts.Record = &records
+	})
+	seedIssueAt(t, h, key, phase.Implementing)
+	worker := newLiveClaim(t, h, key, claim.RoleImplementer)
+	generation := seedImportedHandoffClaim(t, h, worker, claim.RoleImplementer, originalAttempt)
+
+	body := worker.report("implement", 2)
+	request := HandoffCompleteRequest{GrantID: worker.grant(t), Summary: "implemented", Commit: headSHA, Report: body,
+		PlanRating: new(3), PlanReason: new("The plan fit the work.")}
+	retryGrant := worker.grant(t)
+	records.planUnavailable.Store(true)
+	completion(t, h.complete(request))
+	assertStaged := func() {
+		t.Helper()
+		reports, err := store.ReadTaskWorkflowReports(t.Context(), h.store.Pool(), key)
+		if err != nil || len(reports) != 1 {
+			t.Fatalf("staged reports = %+v, error %v, want one", reports, err)
+		}
+		got := reports[0]
+		if got.Attempt != originalAttempt || got.Session != worker.session || got.Launch != generation ||
+			got.Facts.Summary != "implemented" || got.Facts.Commit != headSHA || got.Facts.Body != body {
+			t.Fatalf("staged report %+v does not identify the original launch and completion", got)
+		}
+	}
+	assertStaged()
+	request.GrantID, request.PlanRating, request.PlanReason = retryGrant, nil, nil
+	completion(t, h.complete(request))
+	assertStaged()
+	assertIssuePhase(t, h, phase.Implementing)
+	if len(h.handoffs.written) != 0 || len(github.serves()) != 0 {
+		t.Fatal("the authenticated imported completion also reached the old workflow")
+	}
+}
+
+type handoffRecordsWithoutPlan struct {
+	record.Store
+	planUnavailable atomic.Bool
+}
+
+func (s *handoffRecordsWithoutPlan) Plan(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (*record.StoredPlan, error) {
+	if s.planUnavailable.Load() {
+		return nil, errors.New("the positional plan reader is unavailable")
+	}
+	return s.Store.Plan(ctx, tx, issue, generation)
+}
+
+func seedImportedHandoffClaim(t *testing.T, h *harness, worker liveClaim, role claim.Role, attempt string) uint64 {
+	t.Helper()
+	held, ok := h.supervisor.Machine(worker.token)
+	if !ok || held.Claim().Generation == 0 {
+		t.Fatalf("the test %s has no process generation", role)
+	}
+	generation := held.Claim().Generation
+	run := store.LegacyTaskRun{Generation: 1, Task: "default", Kind: "step", Place: 1, Starts: 2,
+		Claim: string(worker.token), Role: string(role), State: "open"}
+	run.Record.ID = attempt
+	legacy, err := json.Marshal(store.LegacyTaskSource{
+		Runs:   []store.LegacyTaskRun{run},
+		Claims: []store.LegacyTaskClaim{{Token: string(worker.token), Session: worker.session, Generation: generation}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.store.Pool().Exec(t.Context(), `
+		insert into task_workflow_imports (issue, project, import_id, generation, tasks, legacy)
+		values ($1, 'LEGION', '9d774929-dd26-4dee-b6ea-32ea949b3da7', 1, '[]'::jsonb, $2::jsonb)`, worker.issue, legacy); err != nil {
+		t.Fatalf("retain the imported %s: %v", role, err)
+	}
+	return generation
 }
 
 func TestOneCallFinishesAStepWithTheReportTheDaemonWrites(t *testing.T) {

@@ -174,11 +174,3 @@ func openedWord(t *testing.T, pool *pgxpool.Pool, keys ...string) string {
 	}
 	return "the trees open of [" + strings.Join(keys, " ") + "] are [" + strings.Join(open, " ") + "]"
 }
-
-func lineKeys(line []record.LineEntry) []string {
-	keys := make([]string, len(line))
-	for i, entry := range line {
-		keys[i] = entry.Issue.Key
-	}
-	return keys
-}

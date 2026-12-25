@@ -14,7 +14,7 @@ import (
 )
 
 type CoreEvents interface {
-	PullRequest(ctx context.Context, tx pgx.Tx, issue, key, task string, pr record.PullRequest, tells bool, at time.Time) error
+	PullRequest(ctx context.Context, tx pgx.Tx, issue, key, task string, pr record.PullRequest, at time.Time) error
 	Settle(ctx context.Context, tx pgx.Tx, issue, key string) error
 	AgentAvailable(ctx context.Context, tx pgx.Tx, issue, key string) error
 	SettleStart(ctx context.Context, tx pgx.Tx, issue, key, task string, place record.TaskPlace, entry int64, role string) error

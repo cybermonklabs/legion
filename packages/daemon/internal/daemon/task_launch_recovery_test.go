@@ -3,8 +3,6 @@ package daemon
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/dispatchwire/report"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -41,9 +39,6 @@ func TestTaskLaunchBootAdoptsTheProcessWhoseLocatorWasNotRecorded(t *testing.T) 
 	key := claim.TaskLaunch{Issue: issue, Task: task, Attempt: attempt, Launch: 1}
 	launch, err := st.ReserveTaskLaunch(ctx, key, take.TeamRun, token)
 	if err != nil {
-		t.Fatal(err)
-	}
-	if err := st.RecordTaskConfirmation(ctx, launch, report.Placement{Workspace: "issue", PlaceKey: issue}, ""); err != nil {
 		t.Fatal(err)
 	}
 	const boot = "original-task-process-boot"

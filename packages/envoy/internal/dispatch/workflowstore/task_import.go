@@ -14,13 +14,13 @@ import (
 )
 
 type TaskWorkflowImport struct {
-	ID          string                `json:"import_id" required:"true"`
-	Plan        TaskImportPlan        `json:"plan"`
-	Attempts    []TaskImportAttempt   `json:"attempts" required:"true"`
-	Stopped     []string              `json:"stopped_tasks,omitempty"`
-	PersonWait  *TaskImportPersonWait `json:"person_wait,omitempty"`
-	Waits       []TaskImportWait      `json:"waits,omitempty"`
-	Notices     []WorkflowNotice      `json:"notices,omitempty"`
+	ID         string                `json:"import_id" required:"true"`
+	Plan       TaskImportPlan        `json:"plan"`
+	Attempts   []TaskImportAttempt   `json:"attempts" required:"true"`
+	Stopped    []string              `json:"stopped_tasks,omitempty"`
+	PersonWait *TaskImportPersonWait `json:"person_wait,omitempty"`
+	Waits      []TaskImportWait      `json:"waits,omitempty"`
+	Notices    []WorkflowNotice      `json:"notices,omitempty"`
 }
 
 type TaskImportPlan struct {

@@ -23,10 +23,11 @@ type WorkflowNotice struct {
 	OwedAt          time.Time `json:"owed_at"`
 	State           string    `json:"state" enum:"pending,queued,sent,unread"`
 	ThreadVersion   *int64    `json:"thread_version,omitempty"`
+	intentAddressee string
 }
 
 // ForRecipient keeps the notices the caller can receive for this issue.
-func (p WorkflowPeople) ForRecipient(person, session string, architect bool) WorkflowPeople {
+func (p WorkflowPeople) ForRecipient(person, session, issueRoleRoute string, architect bool) WorkflowPeople {
 	visible := make([]WorkflowNotice, 0)
 	for _, notice := range p.Notices {
 		switch {
@@ -38,7 +39,12 @@ func (p WorkflowPeople) ForRecipient(person, session string, architect bool) Wor
 			if person != "" && notice.Recipient == "user:"+model.CanonicalLogin(person) {
 				visible = append(visible, notice)
 			}
-		case session != "" && (notice.Session == session || notice.Session == "" && notice.Recipient == "session:"+session):
+		case session != "" && notice.Session == session:
+			visible = append(visible, notice)
+		case session != "" && notice.Session == "" && notice.State == "pending" &&
+			notice.Recipient == "session:"+session && notice.intentAddressee == session:
+			visible = append(visible, notice)
+		case issueRoleRoute != "" && notice.Session == "" && notice.Recipient == issueRoleRoute:
 			visible = append(visible, notice)
 		}
 	}
@@ -47,21 +53,23 @@ func (p WorkflowPeople) ForRecipient(person, session string, architect bool) Wor
 }
 
 const workflowNotices = `
-	select id, kind, recipient, session, attempt, source_id, event_id, event_seq, owed_at, state, thread_version
+	select id, kind, recipient, session, attempt, source_id, event_id, event_seq, owed_at, state, thread_version, addressee
 	from (
 		select m.id::text id, 'message' kind, m.target recipient, d.session_id session, d.attempt,
-		       m.id::text source_id, i.event_id, i.event_seq, d.created_at owed_at, d.state, null::bigint thread_version
+		       m.id::text source_id, i.event_id, i.event_seq, d.created_at owed_at, d.state, null::bigint thread_version,
+		       coalesce(i.addressee, '') addressee
 		from messages m
 		cross join lateral (
 			select * from message_deliveries d where d.message_id = m.id order by attempt desc limit 1
 		) d
-		left join delivery_intents i on i.post_kind = 'message' and i.post_id = m.id and i.target = m.target and i.attempt = d.attempt
+		left join delivery_intents i on i.post_kind = (case when m.broadcast_id is null then 'message' else 'broadcast' end)
+		  and i.post_id = m.id and i.target = m.target and i.attempt = d.attempt
 		where m.issue_key = $1 and m.target is not null and m.deleted_at is null
 		  and d.withdrawn_at is null and d.accepted_at is null and d.reply_id is null
 		  and (d.state in ('pending', 'queued') or (d.state = 'sent' and d.delivery = 'btw'))
 		union all
 		select c.id::text, 'comment', d.target, coalesce(d.session_id, ''), d.attempt,
-		       c.id::text, i.event_id, i.event_seq, d.created_at, d.state, null::bigint
+		       c.id::text, i.event_id, i.event_seq, d.created_at, d.state, null::bigint, coalesce(i.addressee, '')
 		from comments c
 		cross join lateral (
 			select distinct on (target) * from comment_deliveries d where d.comment_id = c.id order by target, attempt desc
@@ -72,7 +80,7 @@ const workflowNotices = `
 		  and (d.state in ('pending', 'queued') or (d.state = 'sent' and d.delivery = 'btw'))
 		union all
 		select u.thread_id::text, 'thread', 'user:' || u.login, '', 0, coalesce(u.last_reply_id, u.thread_id)::text,
-		       null::bigint, null::bigint, u.replied_at, 'unread', u.version
+		       null::bigint, null::bigint, u.replied_at, 'unread', u.version, ''
 		from user_threads u join issues i on i.key = u.issue_key and i.project_key = u.project_key
 		where u.issue_key = $1 and u.unread and u.dismissed_at is null
 	) owed
@@ -88,7 +96,8 @@ func workflowNoticesOf(ctx context.Context, q store.Queryer, issue string) ([]Wo
 	for rows.Next() {
 		var notice WorkflowNotice
 		if err := rows.Scan(&notice.ID, &notice.Kind, &notice.Recipient, &notice.Session, &notice.Attempt,
-			&notice.SourceID, &notice.SourceEvent, &notice.Sequence, &notice.OwedAt, &notice.State, &notice.ThreadVersion); err != nil {
+			&notice.SourceID, &notice.SourceEvent, &notice.Sequence, &notice.OwedAt, &notice.State,
+			&notice.ThreadVersion, &notice.intentAddressee); err != nil {
 			return nil, fmt.Errorf("read notice owed on %s: %w", issue, err)
 		}
 		notices = append(notices, notice)

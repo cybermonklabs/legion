@@ -37,6 +37,11 @@ type TaskProcessFinder interface {
 	FindTaskProcess(context.Context, claim.Token, uint64) (Locator, bool, error)
 }
 
+type MissingCheckout interface {
+	error
+	CheckoutMismatchRevision() string
+}
+
 type RepositoryCacheSweeper interface {
 	SweepRepositoryCaches(ctx context.Context) error
 }
@@ -689,10 +694,11 @@ const (
 type DeathCauseKind string
 
 const (
-	DeathMemoryLimit   DeathCauseKind = "memory_limit"
-	DeathMemoryRequest DeathCauseKind = "memory_request"
-	DeathDiskLimit     DeathCauseKind = "disk_limit"
-	DeathDiskRequest   DeathCauseKind = "disk_request"
+	DeathMemoryLimit     DeathCauseKind = "memory_limit"
+	DeathMemoryRequest   DeathCauseKind = "memory_request"
+	DeathDiskLimit       DeathCauseKind = "disk_limit"
+	DeathDiskRequest     DeathCauseKind = "disk_request"
+	DeathMissingCheckout DeathCauseKind = "checkout_mismatch"
 )
 
 type DeathCause struct {

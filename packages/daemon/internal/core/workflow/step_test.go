@@ -1692,7 +1692,3 @@ func noPlan(s State) State {
 	})
 }
 
-func unread(r Report) Report {
-	r.GitHubUnread = true
-	return r
-}

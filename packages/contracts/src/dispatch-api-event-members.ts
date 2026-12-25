@@ -85,4 +85,7 @@ export const EVENT_TYPE_MEMBERS: Record<EventType, true> = {
   "user_agent_state.updated": true,
   "user_state.updated": true,
   "user_thread_state.updated": true,
+  "workflow.task.changed": true,
+  "workflow.wait.acknowledged": true,
+  "workflow.wait.declared": true,
 };

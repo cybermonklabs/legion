@@ -26,7 +26,7 @@ import {
   LEGION_PLUGIN_LOADED_KEY,
   readEnvoyPluginInterface,
 } from "@legion/pi-shared/interface";
-import { mintClaimGrant } from "@legion/pi-shared/legion-phase-ops";
+import { mintClaimGrant, replayPendingTaskReports } from "@legion/pi-shared/legion-phase-ops";
 import {
   createPhaseReminder,
   type EnvoyPublish,
@@ -358,6 +358,14 @@ export default function legionExtension(pi: PiApi): void {
     exitProcess: (code) => exitProcess(code),
     hostStop: ompHostStop,
     startShutdown: () => quitHost(1),
+    replayTaskReports: (sessionID, signal) => {
+      void replayPendingTaskReports({
+        session: sessionID,
+        dispatch: () => sessionDispatchClient(sessionID),
+        signal,
+        warn: (message) => logger.warn(message),
+      });
+    },
   });
   const controllerSession = createControllerSession({
     daemon: roleDaemon,
@@ -376,12 +384,14 @@ export default function legionExtension(pi: PiApi): void {
     },
   });
 
-  const sessionDispatchClient = async (): Promise<DispatchClient | undefined> => {
+  const sessionDispatchClient = async (
+    session: string | (() => string) = currentSessionID
+  ): Promise<DispatchClient | undefined> => {
     const config = activeDispatchSettings(
       (
         await sessionDispatchSettings(sessionConfigFile("omp", process.env), process.env, {
           cwd: process.cwd(),
-          session: currentSessionID,
+          session,
         })
       ).dispatch
     );

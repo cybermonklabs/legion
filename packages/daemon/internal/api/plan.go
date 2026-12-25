@@ -131,73 +131,6 @@ func (s *server) registerPlan(w http.ResponseWriter, r *http.Request) {
 	s.readImportedPlan(w, r, req.Issue, given)
 }
 
-func withPinnedRoles(given plan.Plan, pinned map[string]plan.PlanRole) (plan.Plan, []string) {
-	defined := make(map[string]bool, len(given.Roles))
-	for _, role := range given.Roles {
-		defined[role.Name] = true
-	}
-	var unread []string
-	for _, task := range given.Tasks {
-		for _, step := range task.Steps {
-			if defined[step.Role] || plan.IsLegionName(step.Role) {
-				continue
-			}
-			defined[step.Role] = true
-			if role, ok := pinned[step.Role]; ok {
-				given.Roles = append(given.Roles, role)
-				continue
-			}
-			unread = append(unread, step.Role)
-		}
-	}
-	return given, unread
-}
-
-func (s *server) withRepositoryRoles(w http.ResponseWriter, r *http.Request, issue string, given plan.Plan, names []string) (plan.Plan, []plan.Refusal, []string, bool) {
-	roles, refused, err := s.repositoryRoles(r.Context(), issue, names)
-	if err != nil {
-		s.logRequestFailure(r, err, "api: read the role files of an issue's repository", "issue", issue, "roles", names)
-		s.writeFailure(w, r, http.StatusBadGateway, "REPOSITORY_READ_FAILED", fmt.Sprintf(
-			"could not read the role files of %s's repository (%v); nothing was recorded: retry register_plan", issue, err))
-		return plan.Plan{}, nil, nil, false
-	}
-	var roleFiles []plan.Refusal
-	var unresolved []string
-	for _, name := range names {
-		if refusal, ok := refused[name]; ok {
-			roleFiles = append(roleFiles, refusal)
-			unresolved = append(unresolved, name)
-		}
-	}
-	given.Roles = append(given.Roles, roles...)
-	return given, roleFiles, unresolved, true
-}
-
-func (s *server) heldAt(w http.ResponseWriter, r *http.Request, issue string, generation uint64, given plan.Plan, reference string) (intake.HeldPlan, map[string]plan.PlanRole, bool) {
-	stored, err := s.planInForce(r.Context(), issue, generation)
-	if err != nil {
-		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", fmt.Sprintf(
-			"Legion could not read the plan in force of %s, which a later version is compared with; nothing was recorded. Give register_plan the same version again", issue))
-		return intake.HeldPlan{}, nil, false
-	}
-	if stored == nil || stored.Version.ArtifactID == "" {
-		return intake.HeldPlan{}, nil, true
-	}
-	inForce := stored.Version
-	held := intake.HeldPlan{ArtifactID: inForce.ArtifactID, Version: inForce.Version}
-	switch {
-	case inForce.ArtifactID != given.ArtifactID || inForce.Version > given.Version:
-		return held, nil, true
-	case inForce.Version == given.Version:
-		return held, filePinned(record.PlanRoles(stored.Roles), given.Roles), true
-	}
-	read, ok := s.planAt(w, r, inForce.ArtifactID, reference, inForce.Version, issue)
-	if !ok {
-		return intake.HeldPlan{}, nil, false
-	}
-	return intake.HeldPlanOf(read), filePinned(record.PlanRoles(stored.Roles), read.Roles), true
-}
-
 func filePinned(recorded, blocks []plan.PlanRole) map[string]plan.PlanRole {
 	if len(recorded) == 0 {
 		return nil
@@ -217,37 +150,6 @@ func filePinned(recorded, blocks []plan.PlanRole) map[string]plan.PlanRole {
 		pinned[role.Name] = role
 	}
 	return pinned
-}
-
-func (s *server) planInForce(ctx context.Context, issue string, generation uint64) (*record.StoredPlan, error) {
-	if s.pool == nil || s.records == nil {
-		return nil, errors.New("record dependencies are unavailable")
-	}
-	return store.ReadOnly(ctx, s.pool, "read the plan in force of "+issue,
-		func(ctx context.Context, tx pgx.Tx) (*record.StoredPlan, error) {
-			return s.records.Plan(ctx, tx, issue, generation)
-		})
-}
-
-func (s *server) takenAt(ctx context.Context, issue string, generation uint64, artifactID string, version int) ([]record.RunningStep, []string, error) {
-	if s.pool == nil || s.records == nil {
-		return nil, nil, errors.New("record dependencies are unavailable")
-	}
-	var running []record.RunningStep
-	var added []string
-	err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		if added, err = s.records.PlanAdded(ctx, tx, issue, generation, artifactID, version); err != nil {
-			return err
-		}
-		stored, err := s.records.Plan(ctx, tx, issue, generation)
-		if err != nil || stored == nil {
-			return err
-		}
-		running, err = stored.Running()
-		return err
-	})
-	return running, added, err
 }
 
 func (s *server) planOwner(w http.ResponseWriter, r *http.Request, grantID, issue string) (credential.Grant, uint64, string, bool) {

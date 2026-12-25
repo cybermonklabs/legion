@@ -21,15 +21,15 @@ import (
 )
 
 type planRecordInput struct {
-	Actor      *model.Actor                `json:"actor"`
-	Generation *int64                      `json:"generation" required:"true"`
-	Source     *string                     `json:"source" enum:"default,owner" required:"true"`
-	ArtifactID *string                     `json:"artifact_id"`
-	Version    *int                        `json:"version"`
-	Tasks      []planTaskInput             `json:"tasks" required:"true"`
-	Archives   []workflowstore.TaskArchive `json:"archives,omitempty"`
-	PlanGroup  string                      `json:"plan_group,omitempty" enum:"owner,default,owner-alone"`
-	ProductionCheckRole *string `json:"production_check_role,omitempty"`
+	Actor               *model.Actor                `json:"actor"`
+	Generation          *int64                      `json:"generation" required:"true"`
+	Source              *string                     `json:"source" enum:"default,owner" required:"true"`
+	ArtifactID          *string                     `json:"artifact_id"`
+	Version             *int                        `json:"version"`
+	Tasks               []planTaskInput             `json:"tasks" required:"true"`
+	Archives            []workflowstore.TaskArchive `json:"archives,omitempty"`
+	PlanGroup           string                      `json:"plan_group,omitempty" enum:"owner,default,owner-alone"`
+	ProductionCheckRole *string                     `json:"production_check_role,omitempty"`
 }
 
 type planTaskInput struct {
@@ -422,7 +422,7 @@ func planRecord(plan workflowstore.Plan) model.PlanRecord {
 	record := model.PlanRecord{
 		ID: plan.ID, Issue: plan.Issue, Generation: plan.Generation, Source: plan.Source, PlanGroup: plan.Group,
 		ProductionCheckRole: plan.ProductionCheckRole,
-		Tasks: make([]model.PlanTask, len(plan.Tasks)),
+		Tasks:               make([]model.PlanTask, len(plan.Tasks)),
 	}
 	if plan.Document != nil {
 		document := *plan.Document

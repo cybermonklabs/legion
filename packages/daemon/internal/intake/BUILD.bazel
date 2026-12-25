@@ -35,7 +35,7 @@ go_library(
         "replay.go",
         "settle.go",
         "status_change.go",
-        "statuses.go",
+        "task_issue.go",
         "wait.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/intake",

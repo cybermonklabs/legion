@@ -2,7 +2,6 @@ package admit
 
 import (
 	"fmt"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -63,16 +62,6 @@ func pnAdmission(t *testing.T, pool *pgxpool.Pool, cap int) *Admission {
 	admission.engine = workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
 		Steps: config.DesignGateRootIssues.Steps(), Clock: func() time.Time { return fixedNow }, Pods: pods}, nil, workflowtest.Core)
 	return admission
-}
-
-func pnSlotted(t *testing.T, pool *pgxpool.Pool) []string {
-	t.Helper()
-	var keys []string
-	for _, slot := range slots(t, pool) {
-		keys = append(keys, slot.Issue)
-	}
-	slices.Sort(keys)
-	return keys
 }
 
 func pnWorkerStart(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role) record.SuperviseRequest {

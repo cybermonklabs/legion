@@ -87,6 +87,12 @@ func resolveClaimRole(ctx context.Context, read planRoleReader, backendFor func(
 
 func roleApps(read planRoleReader) appauth.RoleApps {
 	return appauth.RoleApps{Plan: func(ctx context.Context, issue string, role claim.Role) (appauth.Planned, error) {
+		if task, exact := taskLaunchFrom(ctx); exact && task.Snapshot.Issue == issue {
+			d := task.Definition
+			if d.Role == string(role) && d.RolePrompt != nil {
+				return appauth.Planned{Defines: true, Type: stepplan.Type(d.Type)}, nil
+			}
+		}
 		defined, found, err := read.of(ctx, issue, role)
 		if err != nil {
 			return appauth.Planned{}, err

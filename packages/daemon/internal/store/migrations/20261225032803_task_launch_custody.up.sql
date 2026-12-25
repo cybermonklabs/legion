@@ -29,7 +29,6 @@ create table task_agent_launches (
     launch bigint not null check (launch > 0),
     binding_id uuid not null unique default gen_random_uuid(),
     claim_token text not null,
-    placement jsonb,
     session text not null default '',
     process_generation bigint not null default 0 check (process_generation >= 0),
     process_locator jsonb,

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -13,6 +12,43 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
+
+type workflowIssueAsk struct {
+	workflowstore.WorkflowAsk
+	Wait *workflowIssueWait `json:"wait"`
+}
+
+type workflowIssueWait struct {
+	ID                  string                              `json:"id"`
+	AskRevision         int                                 `json:"ask_revision"`
+	TaskKey             *string                             `json:"task_key"`
+	Attempt             *string                             `json:"attempt" format:"uuid"`
+	Declared            workflowstore.WorkflowPeopleSource  `json:"declared"`
+	Answered            *workflowstore.WorkflowPeopleSource `json:"answered"`
+	Answer              *model.AskAnswer                    `json:"answer"`
+	AcknowledgedEventID *int64                              `json:"acknowledged_event_id"`
+}
+
+func workflowIssueAsks(people workflowstore.WorkflowPeople) []workflowIssueAsk {
+	current := make(map[string]workflowstore.WorkflowWait)
+	for _, wait := range people.Waits {
+		if wait.Current && wait.Declared != nil {
+			current[wait.AskID] = wait
+		}
+	}
+	asks := make([]workflowIssueAsk, 0, len(people.Asks))
+	for _, ask := range people.Asks {
+		row := workflowIssueAsk{WorkflowAsk: ask}
+		if wait, ok := current[ask.ID]; ok && wait.AskRevision == ask.Revision {
+			row.Wait = &workflowIssueWait{
+				ID: wait.ID, AskRevision: wait.AskRevision, Declared: *wait.Declared,
+				Answered: wait.Answered, Answer: wait.Answer, AcknowledgedEventID: wait.AcknowledgedEventID,
+			}
+		}
+		asks = append(asks, row)
+	}
+	return asks
+}
 
 func readWorkflowPeopleFor(ctx context.Context, q queryer, issue string, caller model.Actor) (workflowstore.WorkflowPeople, error) {
 	people, err := workflowstore.WorkflowPeopleOf(ctx, q, issue)
@@ -24,6 +60,7 @@ func readWorkflowPeopleFor(ctx context.Context, q queryer, issue string, caller 
 		person = directPersonLogin(caller)
 	}
 	session := workflowPeopleSession(caller)
+	var issueRoleRoute string
 	var architect bool
 	if session != "" {
 		role, err := readIssueActorRole(ctx, q, issue, caller)
@@ -31,8 +68,11 @@ func readWorkflowPeopleFor(ctx context.Context, q queryer, issue string, caller 
 			return workflowstore.WorkflowPeople{}, err
 		}
 		architect = role.role == specWriterArchitectRole
+		if role.daemonProven && role.role != "" {
+			issueRoleRoute = "role:" + legionRoleTokenOf(issue, role.role)
+		}
 	}
-	return people.ForRecipient(person, session, architect), nil
+	return people.ForRecipient(person, session, issueRoleRoute, architect), nil
 }
 
 func workflowPeopleSession(caller model.Actor) string {
@@ -122,9 +162,6 @@ func (s *server) putWorkflowWait(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	input.AskID = ask.String()
-	if input.Deadline != nil {
-		input.Deadline = new(input.Deadline.UTC().Truncate(time.Microsecond))
-	}
 	s.writeWorkflowWait(w, r, func(writer workflowWaitWriter) (workflowstore.WorkflowWait, *model.Event, error) {
 		return s.declareWorkflowWait(writer, input)
 	})
@@ -134,10 +171,10 @@ func (s *server) declareWorkflowWait(writer workflowWaitWriter, input workflowst
 	ctx, tx := writer.ctx, writer.tx
 	held, err := workflowstore.ReadWorkflowWait(ctx, tx, writer.issue, writer.id)
 	if err == nil {
-		if held.AskID == input.AskID && held.AskRevision == input.AskRevision && sameWorkflowDeadline(held.Deadline, input.Deadline) {
+		if held.AskID == input.AskID && held.AskRevision == input.AskRevision {
 			return held, nil, nil
 		}
-		return workflowstore.WorkflowWait{}, nil, errorf(apicode.IssueChanged, "the wait id already declares another ask revision or deadline")
+		return workflowstore.WorkflowWait{}, nil, errorf(apicode.IssueChanged, "the wait id already declares another ask revision")
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return workflowstore.WorkflowWait{}, nil, err
@@ -155,11 +192,6 @@ func (s *server) declareWorkflowWait(writer workflowWaitWriter, input workflowst
 	if ask.Revision != input.AskRevision {
 		return workflowstore.WorkflowWait{}, nil, errorf(apicode.AskEdited, "the ask is at another revision")
 	}
-	if !((ask.State == "open" && ask.WaitingOn == "human") ||
-		(ask.Answered != nil && ask.Answered.Seq > input.AskRevision) ||
-		(ask.Resolution != nil && ask.Resolution.Kind == model.AskResolutionDeclined && ask.Resolution.Actor.Kind == "user")) {
-		return workflowstore.WorkflowWait{}, nil, errorf(apicode.AskNotOpen, "this ask is neither with a person nor answered by a person at the declared revision")
-	}
 	event, err := s.appendEvent(ctx, tx, issueOwner(writer.issue).event("workflow.wait.declared", writer.actor, map[string]any{
 		"wait_id": writer.id, "ask_id": input.AskID, "ask_revision": input.AskRevision,
 	}))
@@ -174,14 +206,13 @@ func (s *server) declareWorkflowWait(writer workflowWaitWriter, input workflowst
 		return workflowstore.WorkflowWait{}, nil, errorf(apicode.IssueChanged, "another wait already declares this ask revision")
 	}
 	held, err = workflowstore.ReadWorkflowWait(ctx, tx, writer.issue, writer.id)
-	return held, &event, err
-}
-
-func sameWorkflowDeadline(a, b *time.Time) bool {
-	if a == nil || b == nil {
-		return a == b
+	if err != nil {
+		return workflowstore.WorkflowWait{}, nil, err
 	}
-	return a.Equal(*b)
+	if held.Answered == nil && (ask.State != "open" || ask.WaitingOn != "human") {
+		return workflowstore.WorkflowWait{}, nil, errorf(apicode.AskNotOpen, "this ask is neither with a person nor answered by a person at the declared revision")
+	}
+	return held, &event, nil
 }
 
 func (s *server) putWorkflowWaitAcknowledgement(w http.ResponseWriter, r *http.Request) {

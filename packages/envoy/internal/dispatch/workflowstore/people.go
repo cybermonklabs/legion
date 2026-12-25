@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore/reviewbasis"
 )
 
 // WorkflowPeople is the people, waits and outstanding notices in one issue snapshot.
@@ -139,20 +140,17 @@ func workflowApprovalsOf(ctx context.Context, q store.Queryer, issue string) ([]
 		           where g.issue = $1 and g.artifact_id = a.id::text and g.step <> 'decisions'
 		       ), '[]'::jsonb)
 		from artifacts a
-		join issues issue on issue.key = a.issue_key
 		left join lateral (
 			select number from artifact_versions where artifact_id = a.id order by number desc limit 1
 		) v on true
 		left join lateral (
-			select r.id, r.artifact_id, r.version, r.state, r.kind, r.actor, r.reason, r.ask_id, r.created_at,
-			       r.event_seq, r.carries_version, r.content_sha256, r.content_sha256_source, r.parent_issue_key
-			from artifact_reviews r where r.artifact_id = a.id
-			  and (r.kind <> 'parent_owner' or (r.parent_issue_key = issue.parent_key
-			    and r.actor->>'kind' = 'session' and r.actor->>'id' <> '' and r.actor->>'proven' = 'true'
-			    and r.state = 'approved' and r.carries_version is null))
-			order by r.event_seq desc nulls last, r.created_at desc, r.id desc limit 1
+			select id, artifact_id, version, state, kind, actor, reason, ask_id, created_at,
+			       event_seq, carries_version, content_sha256, content_sha256_source, parent_issue_key
+			from artifact_reviews where artifact_id = a.id and `+reviewbasis.CurrentReviewAuthoritySQL+`
+			order by `+reviewbasis.ReviewOrder+` limit 1
 		) review on true
 		where a.issue_key = $1 and a.kind = 'doc' and a.session_id is null
+		  and not exists (select from artifact_deletions d where d.artifact_id = a.id and d.deleted_at is not null)
 		order by a.id
 	`, issue)
 	if err != nil {

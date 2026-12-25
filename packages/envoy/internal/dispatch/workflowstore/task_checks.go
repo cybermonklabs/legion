@@ -83,16 +83,16 @@ func (w *TaskWorkflow) SettleProducerCI(ctx context.Context, tx pgx.Tx, source *
 		if check.Cursor == 0 || check.State != model.PassStandsNo || check.Reason != model.PassSubjectReasonFail || !cicase.Ended(check.CI) {
 			continue
 		}
-		if err := w.recordCIFailure(ctx, tx, slot, source, pull, check.ID, set.Serial); err != nil {
+		if err := w.recordCIFailure(ctx, tx, slot, source, pull, check, set.Serial); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (w *TaskWorkflow) recordCIFailure(ctx context.Context, tx pgx.Tx, slot *TaskSlot, source *TaskAttempt, pull *TaskPull, check string, serial int64) error {
+func (w *TaskWorkflow) recordCIFailure(ctx context.Context, tx pgx.Tx, slot *TaskSlot, source *TaskAttempt, pull *TaskPull, check TaskCheck, serial int64) error {
 	for _, failure := range w.CIFailures {
-		if failure.Head == pull.Head && strings.EqualFold(failure.Repository, pull.Repository) && failure.Check == check &&
+		if failure.Head == pull.Head && strings.EqualFold(failure.Repository, pull.Repository) && failure.Check == check.ID &&
 			w.Attempt(failure.Source).TaskKey == source.TaskKey {
 			return nil
 		}
@@ -127,7 +127,7 @@ func (w *TaskWorkflow) recordCIFailure(ctx context.Context, tx pgx.Tx, slot *Tas
 			round = w.FailureRounds[len(w.FailureRounds)-1].ID
 		}
 		var err error
-		fix, err = w.newTaskAttempt(ctx, tx, slot, *task, source.TeamRun, source.TeamProject, source.Inputs, check)
+		fix, err = w.newTaskAttempt(ctx, tx, slot, *task, source.TeamRun, source.TeamProject, source.Inputs, check.ID)
 		if err != nil {
 			return err
 		}
@@ -136,7 +136,7 @@ func (w *TaskWorkflow) recordCIFailure(ctx context.Context, tx pgx.Tx, slot *Tas
 		}
 		slot.Attempt, source.Current = fix, false
 		w.addAttempt(TaskAttempt{ID: fix, Task: source.Task, TaskKey: source.TaskKey, TeamRun: source.TeamRun,
-			TeamProject: source.TeamProject, Definition: *task, Previous: source.ID, FixCheck: check, Current: true})
+			TeamProject: source.TeamProject, Definition: *task, Previous: source.ID, FixCheck: check.ID, Current: true})
 		for i := range w.FailureRounds {
 			active := &w.FailureRounds[i]
 			if active.ID == round {
@@ -149,10 +149,10 @@ func (w *TaskWorkflow) recordCIFailure(ctx context.Context, tx pgx.Tx, slot *Tas
 		}
 	}
 	failure := TaskCIFailure{Source: source.ID, Fix: fix, Round: round, Repository: pull.Repository,
-		Head: pull.Head, Check: check, Serial: serial}
-	if _, err := tx.Exec(ctx, `insert into workflow_task_ci_failures (issue_key, source, fix, round, repo, head, check_id, serial)
-		values ($1, $2, $3, $4, $5, $6, $7, $8)`, w.Issue, failure.Source, failure.Fix, failure.Round,
-		failure.Repository, failure.Head, failure.Check, failure.Serial); err != nil {
+		Head: pull.Head, Check: check.ID, Serial: serial, LogURL: check.ciLogURL}
+	if _, err := tx.Exec(ctx, `insert into workflow_task_ci_failures (issue_key, source, fix, round, repo, head, check_id, serial, ci_result_id, log_url)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`, w.Issue, failure.Source, failure.Fix, failure.Round,
+		failure.Repository, failure.Head, failure.Check, failure.Serial, check.ciResult, failure.LogURL); err != nil {
 		return err
 	}
 	w.CIFailures = append(w.CIFailures, failure)

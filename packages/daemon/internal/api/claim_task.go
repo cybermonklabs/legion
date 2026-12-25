@@ -325,6 +325,13 @@ func (s *server) currentTaskDelivery(ctx context.Context, c supervise.Claim, lau
 	if _, paused, err := s.pause.OpenPause(ctx); paused || err != nil {
 		return errors.New("the project's pause does not permit task delivery")
 	}
+	stoppedBy, err := store.ReadIssueStopSource(ctx, s.pool, launch.Issue)
+	if err != nil {
+		return errors.New("the daemon cannot read the task issue's stop")
+	}
+	if stoppedBy != "" {
+		return errors.New("the issue's stop does not permit task delivery")
+	}
 	return nil
 }
 

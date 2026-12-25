@@ -183,6 +183,30 @@ func (s *Postgres) MarkIssueMoved(ctx context.Context, tx pgx.Tx, key string, at
 	return nil
 }
 
+// MarkStopped records which issue stopped each target that has no stop source yet.
+func (s *Postgres) MarkStopped(ctx context.Context, tx pgx.Tx, keys []string, by string) ([]string, error) {
+	return writeIssueStopSource(ctx, tx, keys, "", by)
+}
+
+// ResumeStopped clears the stop of each target held by the issue being resumed.
+func (s *Postgres) ResumeStopped(ctx context.Context, tx pgx.Tx, keys []string, by string) ([]string, error) {
+	return writeIssueStopSource(ctx, tx, keys, by, "")
+}
+
+func writeIssueStopSource(ctx context.Context, tx pgx.Tx, keys []string, previous, source string) ([]string, error) {
+	rows, err := tx.Query(ctx, `update issues set stopped_by = $3
+		where key = any($1::text[]) and stopped_by = $2 returning key`, keys, previous, source)
+	if err != nil {
+		return nil, fmt.Errorf("change the stop source of %d issues from %q to %q: %w", len(keys), previous, source, err)
+	}
+	changed, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read the issues whose stop source changed from %q to %q: %w", previous, source, err)
+	}
+	noteRowsWritten(ctx, rows.CommandTag())
+	return changed, nil
+}
+
 func (s *Postgres) MarkHoldBegan(ctx context.Context, tx pgx.Tx, key string, at time.Time) error {
 	if _, err := tx.Exec(ctx, `insert into issue_holds (issue, held_at) values ($1, $2)
 		on conflict (issue) do update set held_at = excluded.held_at`, key, at); err != nil {
