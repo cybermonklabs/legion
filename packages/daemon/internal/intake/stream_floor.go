@@ -16,10 +16,6 @@ import (
 
 var errBelowFloor = errors.New("intake: a stored-message read by subject would start below the read floor")
 
-// readAbove is the daemon's one read of the notification stream by subject. The server walks
-// every block from start to the filter's next message under the stream's read lock, and every
-// publish waits behind it (the streamfloor package says why a start at the stream's first
-// sequence is no way around it), so a start the floor does not admit sends nothing.
 func readAbove(ctx context.Context, stream jetstream.Stream, floor streamfloor.Floor, filter string, start uint64) (*jetstream.RawStreamMsg, error) {
 	if !floor.Admits(start) {
 		return nil, errBelowFloor
@@ -27,8 +23,6 @@ func readAbove(ctx context.Context, stream jetstream.Stream, floor streamfloor.F
 	return stream.GetMsg(ctx, start, jetstream.WithGetMsgSubject(filter))
 }
 
-// sequenceAt is a start_time read that names no subject: the server answers it from each block's
-// time range, loading one block. The jetstream client has no start_time read.
 func sequenceAt(ctx context.Context, conn *nats.Conn, t time.Time) (seq uint64, at time.Time, found bool, err error) {
 	request, err := json.Marshal(struct {
 		StartTime time.Time `json:"start_time"`

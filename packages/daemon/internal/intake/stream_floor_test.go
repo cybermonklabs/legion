@@ -79,8 +79,6 @@ func TestTheConsumersReadNoStoredMessageBySubjectBelowTheReadFloor(t *testing.T)
 	}
 }
 
-// readsBySubject records the stored-message reads of the notification stream that name a subject,
-// as the server receives them.
 type readsBySubject struct {
 	msgs chan *nats.Msg
 	mark string
@@ -102,8 +100,6 @@ func watchReadsBySubject(t *testing.T, conn *nats.Conn) *readsBySubject {
 	return w
 }
 
-// since is the starts of the reads by subject the server received since the last call, of those
-// conn sent before it.
 func (w *readsBySubject) since(t *testing.T, conn *nats.Conn) []uint64 {
 	t.Helper()
 	if err := conn.Publish(w.mark, nil); err != nil {

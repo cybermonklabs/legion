@@ -33,7 +33,6 @@ func TestAFloorAdmitsAStartAtOrAboveTheFloorAlone(t *testing.T) {
 	}
 }
 
-// The stream holds 1,000 messages, 1 through 1,000, of 2,000 bytes each: 2,000,000 bytes.
 var thousand = State{Stream: "s", First: 1, Last: 1000, LastTime: time.Unix(10_000, 0), Messages: 1000, Bytes: 2_000_000}
 
 func TestTheByteBoundLeavesTheNewestBytesAfterItByTheMeanMessageSize(t *testing.T) {
@@ -84,8 +83,6 @@ func (f *fakeStream) TimeAt(_ context.Context, seq uint64) (time.Time, bool, err
 	return at, ok, nil
 }
 
-// thousandStream stores message n of thousand at 9,000 s + n s, so a window of 100 s back from
-// the newest (10,000 s) starts at message 900.
 func thousandStream() *fakeStream {
 	times := map[uint64]time.Time{}
 	for seq := uint64(1); seq <= 1000; seq++ {
