@@ -796,10 +796,7 @@ func (l *marksLoop) answerApplied(ctx context.Context, job *markJob, key []byte)
 		if last == 0 && !decided[k] {
 			continue
 		}
-		var handled uint64
-		if h, ok := p.positions.Handled(k.Session, k.Context); ok && h.MailboxStreamID == job.mailboxes {
-			handled = h.MailboxSeq
-		}
+		handled := last
 		applied.Contexts = append(applied.Contexts, native.MarkAppliedContext{Context: k.Context, LastBelowP: last, Handled: handled})
 	}
 	slices.SortFunc(applied.Contexts, func(a, b native.MarkAppliedContext) int {
