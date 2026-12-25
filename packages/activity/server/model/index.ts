@@ -40,6 +40,8 @@ export interface ReadModel {
   current(): Generation | null;
   failure(): string | null;
   hasTimelineIndexes(generation: string): boolean;
+  /** The median time of the recent refreshes, from cut to publication, or null before the first. */
+  usualRefreshMs(): number | null;
   /** The packed activity points of `generation` when loaded; reads fall back to SQLite. */
   activityPointsFor(generation: string): ActivityPointCache | undefined;
   /** The saved generation's points could be loaded and are not: the worker loads them. */
@@ -89,6 +91,8 @@ export const refreshOperations: readonly string[] = [
 
 const refreshFailure = "The activity data refresh failed.";
 const receiptError = `CASE WHEN refresh_error IS NOT NULL THEN '${refreshFailure}' END AS refreshError`;
+/** How many recent refreshes give the usual refresh time. */
+const recentRefreshes = 9;
 
 function readModel(db: Database, preload = false): ReadModel {
   const read = db.query<
@@ -101,6 +105,9 @@ function readModel(db: Database, preload = false): ReadModel {
   );
   const prepared = db.query<{ id: string }, []>(
     "SELECT generation_id AS id FROM timeline_index_generation"
+  );
+  const refreshTimes = db.query<{ took: number }, []>(
+    "SELECT took_ms AS took FROM refresh_times ORDER BY took_ms"
   );
   // The points of `generation`, if it is the saved generation and its indexes are prepared. In a
   // transaction of its own, so the check and the load read one snapshot.
@@ -134,6 +141,14 @@ function readModel(db: Database, preload = false): ReadModel {
     current: () => read.get(),
     failure: () => failure.get()?.refreshError ?? null,
     hasTimelineIndexes: (generation) => prepared.get()?.id === generation,
+    usualRefreshMs() {
+      const times = refreshTimes.all().map(({ took }) => took);
+      const middle = Math.floor(times.length / 2);
+      if (times.length === 0) return null;
+      return times.length % 2 === 1
+        ? (times[middle] ?? null)
+        : ((times[middle - 1] ?? 0) + (times[middle] ?? 0)) / 2;
+    },
     // A read never loads points itself, so no request waits for the load; reads before the
     // worker has a generation's points, or of an older generation, read SQLite.
     activityPointsFor: (generation) => (loaded?.id === generation ? loaded.points : undefined),
@@ -249,6 +264,11 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
   // Coverage is replaced at publish; startup can stamp indexes without restoring source rows.
   const experimentCoverage = db.query(
     "SELECT 1 FROM coverage WHERE source = 'experiment membership' LIMIT 1"
+  );
+  // The time of each publish's refresh, from its cut; only the most recent `recentRefreshes` stay.
+  const recordRefreshTime = db.query("INSERT INTO refresh_times (took_ms) VALUES (?)");
+  const keepRecentRefreshTimes = db.query(
+    "DELETE FROM refresh_times WHERE id NOT IN (SELECT id FROM refresh_times ORDER BY id DESC LIMIT ?)"
   );
   const checkpoint =
     db.query(`UPDATE generation SET id = ?, start_at = ?, end_at = ?, observed_at = ?,
@@ -379,6 +399,8 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     }
     const publishedAt = Date.now();
     db.run("UPDATE generation SET published_at = ?", [publishedAt]);
+    recordRefreshTime.run(Math.max(0, publishedAt - cut.observedAt));
+    keepRecentRefreshTimes.run(recentRefreshes);
     return {
       id,
       from: cut.from,

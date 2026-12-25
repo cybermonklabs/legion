@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, setSystemTime, test } from "bun:test";
 import { receiptSchema, type Selection } from "../shared/contract";
 import {
   ageLimitSeconds,
@@ -9,6 +9,7 @@ import {
 import { start } from "./index";
 import { openModel } from "./model";
 import { withSelection } from "./selection";
+import type { Sources } from "./sources/types";
 
 test("the wait between refreshes fits a timer, and a longer one is refused", () => {
   // Bun and Node run a longer timer delay at once.
@@ -21,10 +22,7 @@ test("the wait between refreshes fits a timer, and a longer one is refused", () 
   for (const value of [String(maxRefreshSeconds + 1), "0", "1.5", "soon"])
     expect(() => refreshSeconds({ ACTIVITY_REFRESH_SECONDS: value })).toThrow();
   // The receipt's limit at the longest wait is still a valid receipt field.
-  const limit = ageLimitSeconds(
-    { observedAt: 0, publishedAt: 1_000 },
-    { ACTIVITY_REFRESH_SECONDS: String(maxRefreshSeconds) }
-  );
+  const limit = ageLimitSeconds(1_000, { ACTIVITY_REFRESH_SECONDS: String(maxRefreshSeconds) });
   expect(receiptSchema.shape.ageLimitSeconds.safeParse(limit).success).toBe(true);
 });
 
@@ -34,17 +32,74 @@ test("the service refuses to start with a wait longer than a timer holds", async
   ).rejects.toThrow("ACTIVITY_REFRESH_SECONDS");
 });
 
-test("the data may get as old as the wait between refreshes plus the last refresh's time", () => {
-  const generation = { observedAt: 1_000, publishedAt: 91_500 };
-  expect(ageLimitSeconds(generation, { ACTIVITY_REFRESH_SECONDS: "600" })).toBe(691);
-  expect(ageLimitSeconds(generation, {})).toBe(defaultRefreshSeconds + 91);
-  // A clock step backwards never shortens the limit below the wait.
-  expect(ageLimitSeconds({ observedAt: 5_000, publishedAt: 1_000 }, {})).toBe(
-    defaultRefreshSeconds
-  );
+test("the data may get as old as the wait between refreshes plus the usual refresh's time", () => {
+  expect(ageLimitSeconds(90_500, { ACTIVITY_REFRESH_SECONDS: "600" })).toBe(691);
+  expect(ageLimitSeconds(90_500, {})).toBe(defaultRefreshSeconds + 91);
+  expect(ageLimitSeconds(0, {})).toBe(defaultRefreshSeconds);
 });
 
-test("each receipt states the age limit of its generation", () => {
+const sources: Sources = {
+  async *issues() {},
+  async *memberships() {},
+  async *activity() {},
+  async *intervals() {},
+  async *markers() {},
+  async coverage() {
+    return [];
+  },
+  async transcript() {
+    return [];
+  },
+};
+
+test("the age limit comes from the usual time of recent refreshes, not the last one", async () => {
+  const model = openModel(":memory:");
+  const signal = new AbortController().signal;
+  const selection: Selection = { scope: { kind: "all" }, window: { hours: 24 } };
+  let publishedAt = 0;
+  // Each refresh's cut is `took` ms before its publication, which the frozen clock fixes.
+  const refresh = async (took: number) => {
+    publishedAt += 10_000_000;
+    setSystemTime(new Date(publishedAt));
+    const to = publishedAt - took;
+    await model.refresh(sources, { from: to - 3_600_000, to, observedAt: to }, signal);
+  };
+  const limit = () => withSelection(model, selection, (read) => read.receipt).ageLimitSeconds;
+  try {
+    for (const took of [91_000, 95_000, 400_000]) await refresh(took);
+    expect(model.usualRefreshMs()).toBe(95_000);
+    expect(limit()).toBe(defaultRefreshSeconds + 95);
+    // Only the 9 most recent refreshes count: once 9 newer ones end, older ones no longer do.
+    for (const _ of Array(6)) await refresh(1_000_000);
+    expect(model.usualRefreshMs()).toBe(1_000_000);
+    for (const _ of Array(9)) await refresh(50_000);
+    expect(model.usualRefreshMs()).toBe(50_000);
+    expect(limit()).toBe(defaultRefreshSeconds + 50);
+  } finally {
+    setSystemTime();
+    model.close();
+  }
+});
+
+test("an even count of recent refreshes takes the mean of the middle two", async () => {
+  const model = openModel(":memory:");
+  const signal = new AbortController().signal;
+  try {
+    expect(model.usualRefreshMs()).toBeNull();
+    for (const [index, took] of [900_000, 91_000, 95_000, 110_000].entries()) {
+      const publishedAt = (index + 1) * 10_000_000;
+      setSystemTime(new Date(publishedAt));
+      const to = publishedAt - took;
+      await model.refresh(sources, { from: to - 3_600_000, to, observedAt: to }, signal);
+    }
+    expect(model.usualRefreshMs()).toBe(102_500);
+  } finally {
+    setSystemTime();
+    model.close();
+  }
+});
+
+test("a read model without recorded refresh times uses its generation's own", () => {
   const model = openModel(":memory:");
   try {
     model.db.exec(`
@@ -56,9 +111,6 @@ test("each receipt states the age limit of its generation", () => {
       window: { from: "1970-01-01T00:00:00.010Z", to: "1970-01-01T00:00:00.090Z" },
     };
     const receipt = withSelection(model, selection, (read) => read.receipt);
-    expect(receipt.ageLimitSeconds).toBe(
-      ageLimitSeconds({ observedAt: 100, publishedAt: 120_100 })
-    );
     expect(receipt.ageLimitSeconds).toBe(defaultRefreshSeconds + 120);
   } finally {
     model.close();

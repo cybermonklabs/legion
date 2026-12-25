@@ -196,6 +196,14 @@ const membershipClaimsStamp: Migration = {
   presentWhen:
     "SELECT 1 FROM pragma_table_info('generation') WHERE name = 'membership_claims_generation_id'",
 };
+// How long each recent refresh took, from its cut to its publication, for the receipt's age limit.
+// A writer from before this table publishes without a row, which only leaves the times older.
+const refreshTimes: Migration = {
+  id: "refresh-times.001",
+  sql: `CREATE TABLE refresh_times (
+    id INTEGER PRIMARY KEY, took_ms INTEGER NOT NULL CHECK (took_ms >= 0)
+  ) STRICT;`,
+};
 
 export function migrate(db: Database, migrations: readonly Migration[] = []): void {
   const registered = [
@@ -213,6 +221,7 @@ export function migrate(db: Database, migrations: readonly Migration[] = []): vo
     sessionSpans,
     membershipClaims,
     membershipClaimsStamp,
+    refreshTimes,
     ...migrations,
   ];
   const ids = new Set<string>();

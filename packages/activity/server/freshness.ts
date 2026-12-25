@@ -22,13 +22,13 @@ export function refreshSeconds(env: Record<string, string | undefined> = process
 
 /**
  * How old the data may get in normal running, in seconds after its generation was published:
- * the wait before the next refresh plus the time the last refresh took (from its cut to its
- * publication). This is the one place the page's age limit comes from.
+ * the wait before the next refresh plus the usual time a refresh takes from its cut to its
+ * publication (`usualRefreshMs`, the median of the recent refreshes). A refresh slower than
+ * usual can pass it. This is the one place the page's age limit comes from.
  */
 export function ageLimitSeconds(
-  generation: { observedAt: number; publishedAt: number },
+  usualRefreshMs: number,
   env: Record<string, string | undefined> = process.env
 ): number {
-  const refreshMs = Math.max(0, generation.publishedAt - generation.observedAt);
-  return refreshSeconds(env) + Math.ceil(refreshMs / 1_000);
+  return refreshSeconds(env) + Math.ceil(Math.max(0, usualRefreshMs) / 1_000);
 }

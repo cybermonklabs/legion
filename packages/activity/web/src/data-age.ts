@@ -1,17 +1,18 @@
 import type { Receipt } from "../../shared/contract";
 
-const minutes = (seconds: number) => `${Math.max(1, Math.round(seconds / 60))} min`;
-
 /**
  * The data's age at `now` against the limit the server states for its generation
- * (`ageLimitSeconds`), in the words the page shows; null when the receipt states no limit.
+ * (`ageLimitSeconds`, what normal running gives), in the words the page shows; null when the
+ * receipt states no limit. Age and limit are whole minutes, both rounded up, and the data is old
+ * only once its age passes the limit as shown, so the two never contradict each other.
  */
 export function dataAge(receipt: Receipt, now: number): { old: boolean; text: string } | null {
   const limit = receipt.ageLimitSeconds;
   if (limit === undefined) return null;
+  const limitMinutes = Math.max(1, Math.ceil(limit / 60));
   const age = Math.max(0, now - Date.parse(receipt.publishedAt)) / 1_000;
-  const normal = `In normal running, at most ${minutes(limit)} old.`;
-  return age > limit
-    ? { old: true, text: `Old data: ${Math.floor(age / 60)} min old. ${normal}` }
+  const normal = `In normal running, at most ${limitMinutes} min old.`;
+  return age > limitMinutes * 60
+    ? { old: true, text: `Old data: ${Math.ceil(age / 60)} min old. ${normal}` }
     : { old: false, text: normal };
 }
