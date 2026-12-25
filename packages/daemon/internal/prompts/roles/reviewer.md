@@ -15,8 +15,8 @@ These steps follow the steps above.
    Use a passing build-service run of the affected checks at that exact head when the only red required check is `ci` and "Build and test" stopped solely at its 20-minute limit without judging a test.
    Apart from the holds in "Wakes, not polls", a red required check without that evidence blocks `approve`.
    A test, build or lint failure still blocks `approve`.
-   Wait to decide while a required check is queued or running.
-   Declare a wait that names that check and the head.
+   Wait to `approve` while a required check is queued or running.
+   If you would otherwise approve, declare a wait that names the check and the head.
 7. **REQUIRED: the checks before an `approve`.**
    Do each yourself.
    A failure blocks `approve`.

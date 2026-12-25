@@ -2,6 +2,7 @@ kind: Fixed
 body: >-
   Legion reviewers can use a passing build-service run at the same head when the only red
   required check is `ci` stopping at the 20-minute “Build and test” limit before judging a test.
+  A running required check still holds approval, not a request for changes.
   Merge requirements do not change.
 time: 2026-12-25T21:22:25Z
 custom:
