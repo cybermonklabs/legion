@@ -78,8 +78,8 @@ func TestPlacedPodUsesOneSandboxPerTask(t *testing.T) {
 	}
 }
 
-// A task identifier can be 64 bytes and an issue key long, but a Kubernetes object name, hostname or
-// label value holds at most 63 characters.
+// A task identifier can be 64 bytes and an issue key long, but a DNS label and a label value hold at
+// most 63 characters.
 func TestAPlacedPodOfALongIssueAndTaskFitsKubernetesNames(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil, withWaitsToTheirSpan())

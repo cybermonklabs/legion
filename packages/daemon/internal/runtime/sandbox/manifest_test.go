@@ -1381,9 +1381,6 @@ func expectStaticEnvironmentReservations(t *testing.T, what string, r *Runtime, 
 	}
 }
 
-// startOnlyNames reads the names that the start frames of a placed launch and of a live trial arm add
-// to carried. The runtime sets them for those launches alone, so each is reserved but in no initial
-// environment.
 func startOnlyNames(t *testing.T, r *Runtime, carried map[string]bool) []string {
 	t.Helper()
 	trial := workerSpec(t)

@@ -50,9 +50,6 @@ def workspace_failures(row, control=None):
         if proc['pod'] not in inventory:
             raise Unknown(f"no workspace listing for process pod {proc['pod']}")
 
-    # The issue's agent names the issue pod. Every place is judged by pod and Sandbox owner against it:
-    # a Sandbox name computed here would be a copy of the runtime's naming, not an observation.
-    # A pod has one owner, so D under another owner is also in another pod.
     issue_pod = issue['pod']
     issue_owner = inventory[issue_pod][0]
     failures = set()
