@@ -1524,26 +1524,22 @@ func (s *Service) closeReservedRoom(ctx context.Context, reservation roomCloseRe
 }
 
 func (s *Service) closeRoomInstance(ctx context.Context, room string, live *crdt.Doc) (closed bool, err error) {
-	if s.srv.GetDoc(room) != live {
+	target := s.srv.LookupRoom(room)
+	if live == nil || target.Doc() != live {
 		return false, nil
 	}
-	var closeErr error
-	err = s.srv.Apply(withResidentRoom(withOwnerVerified(WithoutRecoveryWait(ctx))), room, func(held *crdt.Doc, _ func(func(*crdt.Transaction))) {
-		if held != live {
-			return
-		}
+	err = target.WithHold(ctx, func(held *websocket.RoomHold) error {
 		if s.afterRoomClosePinned != nil {
 			s.afterRoomClosePinned(room)
 		}
-		closed, closeErr = s.srv.closeInstance(ctx, room, live)
+		var err error
+		closed, err = s.srv.closeInstance(ctx, room, target, held)
+		return err
 	})
 	if errors.Is(err, websocket.ErrRoomNotFound) {
 		return false, nil
 	}
-	if err != nil && !errors.Is(err, websocket.ErrNoChanges) {
-		return false, err
-	}
-	return closed, closeErr
+	return closed, err
 }
 
 func currentUpdateCursor(ctx context.Context, q store.Queryer, artifactID string) (int64, error) {
@@ -1881,7 +1877,8 @@ const (
 )
 
 func (s *Service) closeRefusedAppend(room string, instance *roomInstance, refusal uint32, cause error) {
-	if instance == nil && refusal == appendCloseAccess {
+	// Without the append's room instance, the resident room may be its successor.
+	if instance == nil {
 		return
 	}
 	if refusal == appendCloseDelete {
@@ -1889,7 +1886,11 @@ func (s *Service) closeRefusedAppend(room string, instance *roomInstance, refusa
 	} else {
 		instance.failDelivery(cause)
 	}
-	if instance != nil && !instance.refusedAppendClose.CompareAndSwap(appendCloseNone, refusal) {
+	if !instance.refusedAppendClose.CompareAndSwap(appendCloseNone, refusal) {
+		return
+	}
+	target := s.srv.LookupRoom(room)
+	if live := target.Doc(); live == nil || s.instanceOf(live) != instance {
 		return
 	}
 	if refusal == appendCloseIssue {
@@ -1912,21 +1913,13 @@ func (s *Service) closeRefusedAppend(room string, instance *roomInstance, refusa
 			s.beforeRefusedAppendClose(room)
 		}
 		ctx := poolguard.WithTransactionTracking(context.Background())
-		if instance == nil {
-			if refusal == appendCloseIssue {
-				s.setRoomIssueOpen(ctx, room, issueRead{open: false, at: time.Now()}, true)
-			} else {
-				s.documentRemoved(ctx, room)
-			}
-			return
-		}
 		frameCtx, cancel := context.WithTimeout(ctx, store.ServerTransactionBound)
 		s.awaitCloseFrames(frameCtx, room, instance)
 		cancel()
 		if refusal == appendCloseIssue {
-			s.closeRefusedAppendRoom(ctx, room, instance)
+			s.closeRefusedAppendRoom(ctx, room, target)
 		} else {
-			s.evictRefusedInstance(ctx, room, instance)
+			s.evictRefusedInstance(ctx, room, target)
 		}
 	}()
 }
@@ -1940,32 +1933,28 @@ func (s *Service) dropOutlivedInstance(room string, instance *roomInstance, dele
 	return true
 }
 
-func (s *Service) evictRefusedInstance(ctx context.Context, room string, instance *roomInstance) {
-	var state *roomState
+func (s *Service) evictRefusedInstance(ctx context.Context, room string, target websocket.RoomHandle) {
 	err := s.retryRoomEviction(ctx, func(attempt context.Context) error {
-		return s.srv.closeOwned(attempt, room, false,
-			func(live *crdt.Doc) bool {
-				if live == nil || s.instanceOf(live) != instance {
-					return false
-				}
-				state = s.invalidateForEviction(room)
-				return true
-			},
-			func(err error) error { return s.forgetEvicted(room, state, err) })
+		var state *roomState
+		return s.srv.closeOwned(attempt, room, target, func() bool {
+			var owned bool
+			state, owned = s.invalidateForEviction(room, target)
+			return owned
+		}, func(err error) error { return s.forgetEvicted(room, state, err) })
 	})
 	if err != nil {
 		s.log().Error("dispatch: close the editor room whose append was refused", "room", room, "error", err)
 	}
 }
 
-func (s *Service) closeRefusedAppendRoom(ctx context.Context, room string, instance *roomInstance) {
+func (s *Service) closeRefusedAppendRoom(ctx context.Context, room string, target websocket.RoomHandle) {
 	var (
 		snapshot closeSnapshot
 		recorded bool
 	)
 	err := s.retryRoomEviction(ctx, func(attempt context.Context) error {
-		return s.srv.closeOwned(attempt, room, false, func(live *crdt.Doc) bool {
-			if live == nil || s.instanceOf(live) != instance {
+		return s.srv.closeOwned(attempt, room, target, func() bool {
+			if s.srv.LookupRoom(room) != target {
 				return false
 			}
 			if !recorded {
@@ -1977,11 +1966,13 @@ func (s *Service) closeRefusedAppendRoom(ctx context.Context, room string, insta
 					return true
 				}
 				if state := s.lockExistingState(room); state != nil {
-					alreadyClosed := state.closed
-					state.recordIssueLocked(issueRead{open: false, at: time.Now()})
-					snapshot = s.closeRecordLocked(state, alreadyClosed)
-					snapshot.row = row
-					recorded = true
+					if s.srv.LookupRoom(room) == target {
+						alreadyClosed := state.closed
+						state.recordIssueLocked(issueRead{open: false, at: time.Now()})
+						snapshot = s.closeRecordLocked(state, alreadyClosed)
+						snapshot.row = row
+						recorded = true
+					}
 					s.unlockState(room, state)
 				}
 			}
@@ -2180,17 +2171,31 @@ func (s *Service) Evict(ctx context.Context, artifactID string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return s.evictRoom(ctx, artifactID, s.invalidateForEviction(artifactID))
+	state, _ := s.invalidateForEviction(artifactID, websocket.RoomHandle{})
+	return s.evictRoom(ctx, artifactID, state)
 }
 
-func (s *Service) evictFailed(ctx context.Context, room string, state *roomState, failed weak.Pointer[crdt.Doc]) error {
-	return s.srv.closeOwned(ctx, room, failed == (weak.Pointer[crdt.Doc]{}),
-		func(live *crdt.Doc) bool {
-			state.mu.Lock()
-			defer state.mu.Unlock()
-			return !state.released && (live == nil || weak.Make(live) == failed)
-		},
+func (s *Service) evictFailed(ctx context.Context, room string, state *roomState, target websocket.RoomHandle) error {
+	ownsFailure := func() bool {
+		state.mu.Lock()
+		defer state.mu.Unlock()
+		return !state.released && state.failed != nil
+	}
+	gone := func() bool {
+		return target == (websocket.RoomHandle{}) || s.srv.LookupRoom(room) != target
+	}
+	if gone() {
+		if !ownsFailure() {
+			return nil
+		}
+		return s.forgetEvicted(room, state, nil)
+	}
+	err := s.srv.closeOwned(ctx, room, target, ownsFailure,
 		func(err error) error { return s.forgetEvicted(room, state, err) })
+	if err != nil && gone() && ownsFailure() {
+		return s.forgetEvicted(room, state, nil)
+	}
+	return err
 }
 
 func (s *Service) retryRoomEviction(ctx context.Context, close func(context.Context) error) error {
@@ -2219,15 +2224,20 @@ func (s *Service) retryRoomEviction(ctx context.Context, close func(context.Cont
 	}
 }
 
-func (s *Service) invalidateForEviction(room string) *roomState {
+func (s *Service) invalidateForEviction(room string, expected websocket.RoomHandle) (*roomState, bool) {
 	state := s.lockExistingState(room)
+	if state != nil {
+		defer s.unlockState(room, state)
+	}
+	if expected != (websocket.RoomHandle{}) && s.srv.LookupRoom(room) != expected {
+		return nil, false
+	}
 	if state != nil {
 		state.roomGeneration = s.nextRoomGeneration()
 		state.settleFailures = 0
 		s.stopSettleTimer(state.settle)
-		s.unlockState(room, state)
 	}
-	return state
+	return state, true
 }
 
 func (s *Service) evictRoom(ctx context.Context, room string, state *roomState) error {
@@ -2276,11 +2286,12 @@ func (s *Service) failRoomLocked(room string, state *roomState, cause error) {
 	s.hooks.countRoomFailure(room)
 	state.failedDone = make(chan struct{})
 	done := state.failedDone
+	// A later load must see the failure even if the captured room was still loading.
+	target := s.srv.LookupRoom(room)
 	state.roomGeneration = s.nextRoomGeneration()
 	s.stopSettleTimer(state.settle)
 	s.purgeSuppressedPersistence(room)
-	failedDoc := weak.Make(s.srv.GetDoc(room))
-	failed := s.instanceOf(failedDoc.Value())
+	failed := s.instanceOf(target.Doc())
 	failed.failDelivery(cause)
 	state.shadow = nil
 	tracked := s.admit(&s.evictions)
@@ -2295,7 +2306,7 @@ func (s *Service) failRoomLocked(room string, state *roomState, cause error) {
 		s.awaitCloseFrames(frameCtx, room, failed)
 		cancel()
 		err := s.retryRoomEviction(context.Background(), func(ctx context.Context) error {
-			return s.evictFailed(ctx, room, state, failedDoc)
+			return s.evictFailed(ctx, room, state, target)
 		})
 		if err != nil {
 			s.log().Warn("dispatch: a failed document room's eviction failed", "room", room, "error", err)

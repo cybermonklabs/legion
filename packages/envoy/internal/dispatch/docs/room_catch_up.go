@@ -118,6 +118,10 @@ func (s *Service) catchUpRoom(ctx context.Context, q store.Queryer, room string,
 	if instance == nil {
 		return catchUpGone, nil
 	}
+	target := s.srv.LookupRoom(room)
+	if target.Doc() != live {
+		return catchUpGone, nil
+	}
 	pool, background := q.(*store.Pool)
 	if background {
 		var cancel context.CancelFunc
@@ -216,37 +220,13 @@ func (s *Service) catchUpRoom(ctx context.Context, q store.Queryer, room string,
 	if applied == nil {
 		return catchUpApplied, nil
 	}
-	if err := s.broadcastCaughtUp(ctx, room, live, applied); err != nil &&
-		!errors.Is(err, websocket.ErrRoomNotFound) && !errors.Is(err, websocket.ErrServerShutdown) && !errors.Is(err, ErrServiceUnavailable) {
+	if err := target.BroadcastUpdate(ctx, applied); err != nil &&
+		!errors.Is(err, websocket.ErrRoomNotFound) && !errors.Is(err, websocket.ErrServerShutdown) {
 		err = fmt.Errorf("broadcast the stored updates a catch-up applied: %w", err)
 		s.failInstance(room, instance, err)
 		return 0, err
 	}
 	return catchUpApplied, nil
-}
-
-func (s *Service) broadcastCaughtUp(ctx context.Context, room string, live *crdt.Doc, update []byte) error {
-	if s.srv.GetDoc(room) != live {
-		return websocket.ErrRoomNotFound
-	}
-	// Once the update is in the room, connected browsers must receive it.
-	// Bound acquisition of the provider room, not the fan-out after it is pinned.
-	delivery := withResidentRoom(withOwnerVerified(WithoutRecoveryWait(context.WithoutCancel(ctx))))
-	pin, cancel := context.WithTimeout(delivery, store.ServerTransactionBound)
-	defer cancel()
-	var broadcastErr error
-	err := s.srv.Apply(pin, room, func(held *crdt.Doc, _ func(func(*crdt.Transaction))) {
-		if held == live {
-			broadcastErr = s.srv.BroadcastUpdate(delivery, room, update)
-		}
-	})
-	if pin.Err() != nil && s.srv.GetDoc(room) != live {
-		return websocket.ErrRoomNotFound
-	}
-	if err != nil && !errors.Is(err, websocket.ErrNoChanges) {
-		return err
-	}
-	return broadcastErr
 }
 
 func (s *Service) applyRemoteBatch(room string, live *crdt.Doc, batch, guarded []byte) (applied []byte, open bool, err error) {

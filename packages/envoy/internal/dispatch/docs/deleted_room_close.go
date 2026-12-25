@@ -18,29 +18,19 @@ func (s *Service) closeDeletedRoomSockets(ctx context.Context, room string, inst
 
 func (s *Service) evictDeletedRoom(ctx context.Context, room string, live *crdt.Doc) error {
 	return s.srv.closeWhenFree(ctx, room, func() error {
-		if s.srv.GetDoc(room) != live {
+		target := s.srv.LookupRoom(room)
+		if live == nil || target.Doc() != live {
 			return nil
 		}
-		state := s.invalidateForEviction(room)
-		err := s.srv.closeHeld(room, func() error {
-			if s.srv.GetDoc(room) != live {
-				return websocket.ErrRoomNotFound
-			}
-			closeErr := websocket.ErrRoomNotFound
-			err := s.srv.Apply(withResidentRoom(withOwnerVerified(WithoutRecoveryWait(ctx))), room, func(held *crdt.Doc, _ func(func(*crdt.Transaction))) {
-				if held == live {
-					closeErr = s.srv.Server.CloseRoomWithinContext(ctx, room, live, true)
-				}
-			})
-			if err != nil && !errors.Is(err, websocket.ErrNoChanges) {
-				return err
-			}
-			return closeErr
-		})
+		state, owned := s.invalidateForEviction(room, target)
+		if !owned {
+			return nil
+		}
+		err := s.srv.closeHeld(room, func() error { return target.Close(ctx, true) })
 		if errors.Is(err, websocket.ErrRoomInUse) {
 			return err
 		}
-		if err != nil && ctx.Err() != nil && s.srv.GetDoc(room) != live {
+		if err != nil && ctx.Err() != nil && s.srv.LookupRoom(room) != target {
 			_ = s.forgetEvicted(room, state, nil)
 			return err
 		}

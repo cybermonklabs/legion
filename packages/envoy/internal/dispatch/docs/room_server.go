@@ -112,36 +112,36 @@ func (r *roomServer) closeHeld(room string, attempt func() error) error {
 	return err
 }
 
-func (r *roomServer) closeInstance(ctx context.Context, room string, doc *crdt.Doc) (bool, error) {
+func (r *roomServer) closeInstance(ctx context.Context, room string, target websocket.RoomHandle, held *websocket.RoomHold) (bool, error) {
 	gate := r.acquireGate(room)
 	defer r.releaseGate(room, gate)
 	if err := r.lockCloseGate(ctx, room, gate); err != nil {
 		return false, err
 	}
 	defer gate.Unlock()
-	if r.GetDoc(room) != doc {
+	if r.LookupRoom(room) != target {
 		return false, nil
 	}
-	if err := r.closeHeld(room, func() error { return r.Server.CloseRoomWithinContext(ctx, room, doc, true) }); err != nil {
+	if err := r.closeHeld(room, func() error { return held.Close(true) }); err != nil {
 		if errors.Is(err, websocket.ErrRoomNotFound) {
 			return false, nil
 		}
-		return ctx.Err() != nil && r.GetDoc(room) != doc, err
+		return ctx.Err() != nil && r.LookupRoom(room) != target, err
 	}
 	return true, nil
 }
 
-func (r *roomServer) retireInstance(ctx context.Context, room string, doc *crdt.Doc, unadopted func() bool) (bool, error) {
+func (r *roomServer) retireInstance(ctx context.Context, room string, target websocket.RoomHandle, held *websocket.RoomHold, unadopted func() bool) (bool, error) {
 	gate := r.acquireGate(room)
 	defer r.releaseGate(room, gate)
 	if err := r.lockCloseGate(ctx, room, gate); err != nil {
 		return false, err
 	}
 	defer gate.Unlock()
-	if r.GetDoc(room) != doc || !unadopted() {
+	if r.LookupRoom(room) != target || !unadopted() {
 		return false, nil
 	}
-	err := r.Server.CloseRoomWithinContext(ctx, room, doc, false)
+	err := held.Close(false)
 	switch {
 	case err == nil:
 		return true, nil
@@ -151,23 +151,19 @@ func (r *roomServer) retireInstance(ctx context.Context, room string, doc *crdt.
 	return false, err
 }
 
-func (r *roomServer) closeOwned(ctx context.Context, room string, waitForLoad bool, owns func(*crdt.Doc) bool, after func(error) error) error {
+func (r *roomServer) closeOwned(ctx context.Context, room string, target websocket.RoomHandle, owns func() bool, after func(error) error) error {
 	return r.closeWhenFree(ctx, room, func() error {
-		// The provider closes by name. Refuse new loads before selecting the
-		// room so a replacement cannot become ready between selection and close.
+		// A cold socket must retry rather than load while the old room's state is handing over.
 		r.fenceRoomLoad(room, true)
 		defer r.fenceRoomLoad(room, false)
-		live := r.GetDoc(room)
-		if !owns(live) {
+		if !owns() {
 			return nil
 		}
-		err := r.closeHeld(room, func() error {
-			if r.GetDoc(room) != live || (live == nil && !waitForLoad) {
-				return websocket.ErrRoomNotFound
-			}
-			return r.Server.CloseRoomContext(ctx, room, true)
-		})
-		if live != nil && ctx.Err() != nil && r.GetDoc(room) != live {
+		err := websocket.ErrRoomNotFound
+		if target != (websocket.RoomHandle{}) && r.LookupRoom(room) == target {
+			err = r.closeHeld(room, func() error { return target.Close(ctx, true) })
+		}
+		if ctx.Err() != nil && r.LookupRoom(room) != target {
 			err = nil
 		}
 		if errors.Is(err, websocket.ErrRoomInUse) {
