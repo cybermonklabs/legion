@@ -29,11 +29,7 @@ func (e *Engine) correctStatuses(ctx context.Context, tx pgx.Tx, issues []record
 	for _, row := range pendingWrites {
 		hasPendingWrite[row.Issue] = true
 	}
-	queuedSeeds, err := e.store.QueuedSeedSteps(ctx, tx, e.cfg.Project)
-	if err != nil {
-		return err
-	}
-	passedOver, pending, accepting, seeding := []string{}, []string{}, []string{}, []string{}
+	passedOver, pending, accepting := []string{}, []string{}, []string{}
 	queued := 0
 	for _, issue := range issues {
 		if !record.InWorkflow(issue) {
@@ -55,14 +51,6 @@ func (e *Engine) correctStatuses(ctx context.Context, tx pgx.Tx, issues []record
 			pending = append(pending, issue.Key)
 			continue
 		}
-		seeded, err := e.waitingSeedQueued(ctx, tx, issue, queuedSeeds)
-		if err != nil {
-			return err
-		}
-		if seeded {
-			seeding = append(seeding, issue.Key)
-			continue
-		}
 		if err := e.enqueue(ctx, tx, issue.Key, record.OrdinaryStatusWrite(want, issue.DispatchStatus, "")); err != nil {
 			return err
 		}
@@ -80,29 +68,9 @@ func (e *Engine) correctStatuses(ctx context.Context, tx pgx.Tx, issues []record
 	slices.Sort(passedOver)
 	slices.Sort(pending)
 	slices.Sort(accepting)
-	slices.Sort(seeding)
 	e.logOnCommit(ctx, "workflow: the status repair ran", "trigger", trigger, "queued", queued,
-		"passedOver", passedOver, "pending", pending, "accepting", accepting, "seeding", seeding)
+		"passedOver", passedOver, "pending", pending, "accepting", accepting)
 	return nil
-}
-
-func (e *Engine) waitingSeedQueued(ctx context.Context, tx pgx.Tx, issue record.Issue, queued map[record.SeedStep]struct{}) (bool, error) {
-	if !record.AcceptedStatus(issue.DispatchStatus) {
-		return false, nil
-	}
-	waiting, err := PendingOn(ctx, e.store, tx, issue.Key)
-	if err != nil {
-		return false, err
-	}
-	for _, gate := range waiting {
-		if !e.gatesStep(gate.Step) {
-			continue
-		}
-		if _, seeded := queued[record.SeedStep{Issue: gate.Issue, Kind: record.OutboxKindPendingBasisSeed, Step: gate.Step.OrSpec()}]; seeded {
-			return true, nil
-		}
-	}
-	return false, nil
 }
 
 func (e *Engine) statusRepairTick(ctx context.Context, tx pgx.Tx) (intake.Result, error) {
@@ -110,7 +78,7 @@ func (e *Engine) statusRepairTick(ctx context.Context, tx pgx.Tx) (intake.Result
 	if err != nil {
 		return intake.Result{}, err
 	}
-	running, err := record.ReadRunningRoots(ctx, tx, e.store, e.cfg.Project, issues, e.cfg.Steps)
+	running, err := record.ReadRunningRoots(ctx, tx, e.store, e.cfg.Project, issues)
 	if err != nil {
 		return intake.Result{}, err
 	}
