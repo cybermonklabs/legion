@@ -33,14 +33,21 @@ export function LoadError({
   );
 }
 
-export function CoverageNotice({ receipt }: { receipt: Receipt }) {
-  const unknown = receipt.coverage.every((item) => item.state === "unknown");
-  const partial = receipt.coverage.some((item) => item.state !== "complete");
+export function CoverageNotice({
+  receipt,
+  selectionIncomplete,
+}: {
+  receipt: Receipt;
+  selectionIncomplete?: boolean;
+}) {
+  const unknown =
+    selectionIncomplete === undefined && receipt.coverage.every((item) => item.state === "unknown");
+  const partial = selectionIncomplete ?? receipt.coverage.some((item) => item.state !== "complete");
   return (
     <details className="coverage">
       <summary>
         <span className="coverage-toggle" data-incomplete={partial || undefined}>
-          {unknown ? "Unknown coverage" : partial ? "Partial coverage" : "Coverage"}
+          {unknown ? "Unknown coverage" : partial ? "Partial coverage" : "Source coverage"}
         </span>
         <span>
           {receipt.refreshError ? "Last good data" : "Data published"}:{" "}
@@ -53,11 +60,14 @@ export function CoverageNotice({ receipt }: { receipt: Receipt }) {
         {receipt.refreshError && (
           <p className="form-error">Refresh failed: {receipt.refreshError}</p>
         )}
+        {receipt.workRule && <p className="coverage-rule">{receipt.workRule}</p>}
         <ul>
           {receipt.coverage.map((item) => (
             <li key={JSON.stringify([item.source, item.host])}>
-              <strong>{item.source}</strong> · {item.host ?? "Source-wide"} ·{" "}
-              {coverageLabels[item.state]}
+              <strong>{item.source}</strong> ·{" "}
+              {item.host ??
+                (item.source === "legacy trial membership" ? "Not configured" : "Source-wide")}{" "}
+              · {coverageLabels[item.state]}
               {item.through && (
                 <>
                   {" "}

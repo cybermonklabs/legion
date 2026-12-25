@@ -1,7 +1,6 @@
 import type { CSSProperties } from "react";
 import type { Window } from "../../../../shared/contract";
 import type { IssueRow } from "../../../../shared/timeline";
-import { words } from "./present";
 
 const clock = new Intl.DateTimeFormat("en-GB", {
   hour: "2-digit",
@@ -58,6 +57,8 @@ export function ActivityCoverageTail({ start }: { start: number }) {
   );
 }
 
+export type BucketRange = { first: number; last: number };
+
 export function Lane({
   buckets,
   ceiling,
@@ -72,7 +73,7 @@ export function Lane({
   buckets: number[] | null;
   ceiling: number;
   marks?: IssueRow["marks"];
-  inspect: (button: HTMLButtonElement) => void;
+  inspect: (button: HTMLButtonElement, range?: BucketRange) => void;
   label: string;
   bucketMs: number;
   duration: number;
@@ -104,47 +105,71 @@ export function Lane({
     );
     start = i;
   }
-  const byBucket = new Map<number, string[]>();
+  const priority = new Map<number, "alert" | "delivery">();
   for (const { bucket, kind } of marks ?? []) {
-    const kinds = byBucket.get(bucket);
-    if (kinds) kinds.push(kind);
-    else byBucket.set(bucket, [kind]);
+    const tone = markerTone(kind);
+    if (tone !== "other" && (tone === "delivery" || !priority.has(bucket)))
+      priority.set(bucket, tone);
   }
+  const offset = (bucket: number) => Math.min(duration, bucket * bucketMs + bucketMs / 2) / denom;
+  const density = (
+    <span
+      className="lane-heat"
+      style={{
+        backgroundImage:
+          stops.length > 0
+            ? `linear-gradient(to right, ${stops.join(",")}, transparent 100%)`
+            : undefined,
+      }}
+    />
+  );
+  const description =
+    uncovered === null ? activityLabel : `${activityLabel}. ${incompleteActivity}`;
+  const coverage =
+    uncovered === null ? null : <ActivityCoverageTail start={(100 * uncovered) / denom} />;
+  if (!marks)
+    return (
+      <div className="lane" role="img" aria-label={description}>
+        {density}
+        {coverage}
+      </div>
+    );
+
   return (
-    <div className="lane">
-      <div
-        className="lane-heat"
-        role="img"
-        aria-label={uncovered === null ? activityLabel : `${activityLabel}. ${incompleteActivity}`}
-        style={{
-          backgroundImage:
-            stops.length > 0
-              ? `linear-gradient(to right, ${stops.join(",")}, transparent 100%)`
-              : undefined,
-        }}
-      />
-      {uncovered !== null && <ActivityCoverageTail start={(100 * uncovered) / denom} />}
-      {[...byBucket].map(([bucket, kinds]) => {
-        const title = `${[...new Set(kinds)].map(words).join(", ")} for ${label}`;
-        const offset = Math.min(duration, bucket * bucketMs + bucketMs / 2);
-        const tone = kinds.some((kind) => markerTone(kind) === "alert")
-          ? "alert"
-          : kinds.some((kind) => markerTone(kind) === "delivery")
-            ? "delivery"
-            : "other";
-        return (
-          <button
-            className="marker-tick"
-            data-tone={tone}
-            key={bucket}
-            type="button"
-            title={title}
-            aria-label={`Inspect events: ${title}`}
-            onClick={(event) => inspect(event.currentTarget)}
-            style={{ "--marker-x": `${(100 * offset) / denom}%` } as CSSProperties}
-          />
-        );
-      })}
-    </div>
+    <button
+      className="lane lane-events"
+      type="button"
+      aria-label={`Inspect events for ${label}`}
+      aria-description={description}
+      onClick={(event) => {
+        const button = event.currentTarget;
+        const box = button.getBoundingClientRect();
+        // Keyboard activation opens all events. Pointer activation selects nearby milestones.
+        if (event.detail === 0 || box.width === 0) return inspect(button);
+        const at = event.clientX - box.left;
+        let first = Number.POSITIVE_INFINITY;
+        let last = -1;
+        for (const bucket of priority.keys()) {
+          const x = Math.min(box.width - 6, Math.max(6, offset(bucket) * box.width));
+          if (Math.abs(x - at) <= 8) {
+            first = Math.min(first, bucket);
+            last = Math.max(last, bucket);
+          }
+        }
+        inspect(button, first <= last ? { first, last } : undefined);
+      }}
+    >
+      {density}
+      {coverage}
+      {[...priority].map(([bucket, tone]) => (
+        <span
+          className="marker-tick"
+          aria-hidden="true"
+          data-tone={tone}
+          key={bucket}
+          style={{ "--marker-x": `${100 * offset(bucket)}%` } as CSSProperties}
+        />
+      ))}
+    </button>
   );
 }

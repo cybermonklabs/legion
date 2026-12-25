@@ -1,0 +1,230 @@
+import type { Database } from "bun:sqlite";
+import { belongingPeriods } from "../../model/session-spans";
+import { workHourMs as H, type Work, workWithin } from "../../model/work-sums";
+
+/** `issue`, `project` and `experiment` name one target each; `all` has the empty target. */
+export type TargetKind = "issue" | "project" | "all" | "experiment";
+
+type Period = [number, number];
+type HourPart = { state: string; classifier_tag: string; slope: number; edges: Uint8Array | null };
+
+const ceilHour = (at: number) => Math.ceil(at / H) * H;
+const floorHour = (at: number) => Math.floor(at / H) * H;
+
+function merge(periods: Period[]): Period[] {
+  periods.sort((a, b) => a[0] - b[0]);
+  const merged: Period[] = [];
+  for (const [from, to] of periods) {
+    const last = merged.at(-1);
+    if (last && from <= last[1]) last[1] = Math.max(last[1], to);
+    else merged.push([from, to]);
+  }
+  return merged;
+}
+// The parts of [from, to) that are not whole hours: one segment inside a single hour, or at
+// most one segment at each end.
+function partialSegments(from: number, to: number): Period[] {
+  const first = ceilHour(from);
+  const last = floorHour(to);
+  if (first > last) return [[from, to]];
+  const segments: Period[] = [];
+  if (from < first) segments.push([from, first]);
+  if (last < to) segments.push([last, to]);
+  return segments;
+}
+
+/** Whether the prepared target rows belong to this generation. */
+export function preparedTargets(db: Database, generation: string): boolean {
+  return (
+    db
+      .query<{ generation_id: string }, []>("SELECT generation_id FROM timeline_work_generation")
+      .get()?.generation_id === generation
+  );
+}
+
+// Each target holds its member sessions' periods, merged per session so that a session counts
+// once, and its state totals per UTC hour. `work_to` ends a period's work at the session's
+// measured frontier; it is NULL for a session whose work is not counted.
+export function publishTargetWork(db: Database, generation: string) {
+  db.run("DELETE FROM timeline_ties");
+  db.run("DELETE FROM timeline_target_hours");
+  const ties = new Map<
+    string,
+    { kind: TargetKind; target: string; host: string; session: string; periods: Period[] }
+  >();
+  const add = (kind: TargetKind, target: string, host: string, session: string, period: Period) => {
+    const key = `${kind}\u0000${target}\u0000${host}\u0000${session}`;
+    const tie = ties.get(key);
+    if (tie) tie.periods.push(period);
+    else ties.set(key, { kind, target, host, session, periods: [period] });
+  };
+  type Row = {
+    kind: "issue" | "experiment";
+    target: string;
+    project: string | null;
+    host: string;
+    session_id: string;
+    from_at: number;
+    to_at: number;
+  };
+  for (const row of db
+    .query<Row, []>(
+      `SELECT 'issue' AS kind, issue_key AS target, project, host, session_id, from_at, to_at
+      FROM (${belongingPeriods("SELECT m.*, i.project FROM memberships m JOIN issues i USING (issue_key)", "issue")})
+      UNION ALL
+      SELECT 'experiment', experiment_id, NULL, host, session_id, from_at, to_at
+      FROM (${belongingPeriods("SELECT * FROM experiment_memberships", "experiment")})`
+    )
+    .iterate()) {
+    const period: Period = [row.from_at, row.to_at];
+    add(row.kind, row.target, row.host, row.session_id, period);
+    if (row.project !== null) {
+      add("all", "", row.host, row.session_id, period);
+      add("project", row.project, row.host, row.session_id, period);
+    }
+  }
+  const frontier = new Map<string, number>();
+  for (const { host, session_id, complete_through } of db
+    .query<{ host: string; session_id: string; complete_through: number }, []>(
+      "SELECT host, session_id, complete_through FROM session_work_coverage"
+    )
+    .iterate())
+    frontier.set(`${host}\u0000${session_id}`, complete_through);
+  const insertTie = db.query("INSERT INTO timeline_ties VALUES (?, ?, ?, ?, ?, ?, ?)");
+  // A tie's partial hours decode the session's changes inside that hour. One session's
+  // segments repeat across its issue, project and all-project ties, so decode each once.
+  const hourParts = db.query<HourPart & { ms: number }, [string, string, number]>(
+    "SELECT state, classifier_tag, ms, slope, edges FROM work_hours WHERE host = ? AND session_id = ? AND hour = ?"
+  );
+  const decoded = new Map<string, { state: string; tag: string; ms: number }[]>();
+  const partial = new Map<string, number>();
+  for (const tie of ties.values()) {
+    const through = frontier.get(`${tie.host}\u0000${tie.session}`);
+    for (const [a, b] of merge(tie.periods)) {
+      const workTo = through === undefined ? null : Math.min(b, through);
+      insertTie.run(tie.kind, tie.target, tie.host, tie.session, a, b, workTo);
+      if (workTo === null || workTo <= a) continue;
+      for (const [lo, hi] of partialSegments(a, workTo)) {
+        const hour = floorHour(lo);
+        const key = `${tie.host}\u0000${tie.session}\u0000${lo}\u0000${hi}`;
+        let parts = decoded.get(key);
+        if (parts === undefined) {
+          parts = hourParts.all(tie.host, tie.session, hour).map((row) => ({
+            state: row.state,
+            tag: row.classifier_tag,
+            ms:
+              workWithin(row.slope, row.edges, hi - hour) -
+              workWithin(row.slope, row.edges, lo - hour),
+          }));
+          decoded.set(key, parts);
+        }
+        for (const part of parts) {
+          if (part.ms <= 0) continue;
+          const sum = `${tie.kind}\u0000${tie.target}\u0000${hour}\u0000${part.state}\u0000${part.tag}`;
+          partial.set(sum, (partial.get(sum) ?? 0) + part.ms);
+        }
+      }
+    }
+  }
+  // Whole hours inside a tie's measured part add as stored.
+  db.run(`INSERT INTO timeline_target_hours
+    SELECT t.kind, t.target, w.hour, w.state, w.classifier_tag, sum(w.ms)
+    FROM timeline_ties t CROSS JOIN work_hours w ON w.host = t.host AND w.session_id = t.session_id
+      AND w.hour >= (t.from_at + ${H - 1}) / ${H} * ${H} AND w.hour <= t.work_to - ${H}
+    GROUP BY t.kind, t.target, w.hour, w.state, w.classifier_tag`);
+  const upsert = db.query(`INSERT INTO timeline_target_hours VALUES (?, ?, ?, ?, ?, ?)
+    ON CONFLICT DO UPDATE SET ms = ms + excluded.ms`);
+  for (const [key, ms] of partial) {
+    const [kind, target, hour, state, tag] = key.split("\u0000") as [
+      string,
+      string,
+      string,
+      string,
+      string,
+    ];
+    upsert.run(kind, target, Number(hour), state, tag, ms);
+  }
+  db.run(
+    `INSERT INTO timeline_work_generation VALUES (1, ?)
+     ON CONFLICT(singleton) DO UPDATE SET generation_id = excluded.generation_id`,
+    [generation]
+  );
+}
+
+/**
+ * The read of a window's partial hours: each tie's measured part that the segment meets, with the
+ * session's stored hour. A project or all projects ties most sessions, so the read starts from the
+ * hour's rows; a list of issues or experiments ties few, so it starts from their ties. Parameters:
+ * segment start and end, hour, kind, JSON list of targets.
+ */
+export function targetEdgeSql(kind: TargetKind): string {
+  const columns = `t.target, w.state, w.classifier_tag, w.slope, w.edges, w.hour,
+      max(?1, t.from_at) AS lo, min(?2, t.work_to) AS hi`;
+  const overlap = "t.work_to > ?1 AND t.work_to > t.from_at AND t.from_at < ?2";
+  return kind === "all" || kind === "project"
+    ? `SELECT ${columns} FROM work_hours w CROSS JOIN timeline_ties t
+        ON t.kind = ?4 AND t.host = w.host AND t.session_id = w.session_id
+        WHERE w.hour = ?3 AND t.target = ?5 ->> '$[0]' AND ${overlap}`
+    : `SELECT ${columns} FROM json_each(?5) k CROSS JOIN timeline_ties t
+          ON t.kind = ?4 AND t.target = k.value AND ${overlap}
+        CROSS JOIN work_hours w ON w.host = t.host AND w.session_id = t.session_id AND w.hour = ?3`;
+}
+
+/** Work per target in [from, to), in the order `readWork` returns it, or undefined when the
+ * prepared sums belong to another generation. */
+export function targetWork(
+  db: Database,
+  generation: string,
+  kind: TargetKind,
+  targets: readonly string[],
+  from: number,
+  to: number
+): Work[] | undefined {
+  if (!preparedTargets(db, generation)) return undefined;
+  if ((kind === "all" || kind === "project") && targets.length !== 1)
+    throw new Error("A project or all-project read names one target.");
+  const totals = new Map<string, Work>();
+  const add = (rowKey: string, state: string, tag: string, ms: number) => {
+    if (ms <= 0) return;
+    const key = `${rowKey}\u0000${state}\u0000${tag}`;
+    const total = totals.get(key);
+    if (total) total.ms += ms;
+    else totals.set(key, { rowKey, state, classifier: tag === "" ? null : tag, ms });
+  };
+  const list = JSON.stringify(targets);
+  if (ceilHour(from) < floorHour(to)) {
+    for (const row of db
+      .query<
+        { target: string; state: string; tag: string; ms: number },
+        [string, string, number, number]
+      >(
+        `SELECT target, state, classifier_tag AS tag, sum(ms) AS ms FROM timeline_target_hours
+        WHERE kind = ? AND target IN (SELECT value FROM json_each(?)) AND hour >= ? AND hour < ?
+        GROUP BY target, state, classifier_tag`
+      )
+      .all(kind, list, ceilHour(from), floorHour(to)))
+      add(row.target, row.state, row.tag, row.ms);
+  }
+  const edge = db.query<
+    HourPart & { target: string; hour: number; lo: number; hi: number },
+    [number, number, number, string, string]
+  >(targetEdgeSql(kind));
+  for (const [a, b] of partialSegments(from, to)) {
+    for (const row of edge.all(a, b, floorHour(a), kind, list))
+      add(
+        row.target,
+        row.state,
+        row.classifier_tag,
+        workWithin(row.slope, row.edges, row.hi - row.hour) -
+          workWithin(row.slope, row.edges, row.lo - row.hour)
+      );
+  }
+  const compare = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+  return [...totals.values()].sort(
+    (a, b) =>
+      Number(a.classifier === null) - Number(b.classifier === null) ||
+      compare(a.rowKey, b.rowKey) ||
+      compare(a.state, b.state) ||
+      compare(a.classifier ?? "", b.classifier ?? "")
+  );
+}

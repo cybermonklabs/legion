@@ -1,3 +1,5 @@
+import { HttpError, remainingRequestSeconds } from "../http";
+
 export type Param = string | number | readonly Param[];
 export type Params = Readonly<Record<string, Param>>;
 export type StoreReader = <T>(
@@ -7,6 +9,81 @@ export type StoreReader = <T>(
   signal: AbortSignal,
   executionSeconds?: number
 ) => AsyncIterable<T>;
+
+export class StoreResponseError extends Error {
+  constructor(
+    readonly status: number,
+    readonly clickHouseCode?: number
+  ) {
+    super(
+      clickHouseCode === undefined
+        ? `The activity store read failed (HTTP ${status}).`
+        : `The activity store read failed (ClickHouse ${clickHouseCode}).`
+    );
+  }
+}
+
+/**
+ * A read the store's door refused (502, 503 or 504), or whose connection closed or was refused,
+ * before any row came back, after the reader's last try. A request answers it with 503 and
+ * `Retry-After: 2`; the browser tries three times, so it names the cause after about 6 s.
+ * `cause` keeps the store's own failure.
+ */
+export class StoreUnavailableError extends HttpError {
+  constructor(cause: unknown) {
+    super(
+      503,
+      "unavailable",
+      "The transcript store is not available. Try again in a few seconds.",
+      2
+    );
+    this.cause = cause;
+  }
+}
+
+/** Waits before each repeated try of a read that failed before it returned a row. */
+export type StoreRetry = {
+  delaysMs: readonly number[];
+  onRetry?: (cause: unknown, attempt: number, attempts: number, delayMs: number) => void;
+};
+
+// The store's front door answers 502, 503 or 504, or drops the connection, while a replica
+// restarts. Five tries over about two minutes outlast a rolling restart.
+export const refreshRetryDelaysMs = [5_000, 15_000, 30_000, 60_000] as const;
+
+const retryableConnectionCodes: Record<string, true> = {
+  ECONNRESET: true,
+  ECONNREFUSED: true,
+  EPIPE: true,
+  ConnectionClosed: true,
+  ConnectionRefused: true,
+};
+
+function retryable(error: unknown) {
+  if (error instanceof StoreResponseError)
+    return error.clickHouseCode === undefined && [502, 503, 504].includes(error.status);
+  const code = (error as { code?: unknown } | null)?.code;
+  return typeof code === "string" && Object.hasOwn(retryableConnectionCodes, code);
+}
+
+/** Waits `ms`, or rejects with the abort reason once `signal` aborts, also before the wait starts. */
+function wait(ms: number, signal: AbortSignal): Promise<void> {
+  signal.throwIfAborted();
+  const { promise, resolve, reject } = Promise.withResolvers<void>();
+  const abort = () => {
+    clearTimeout(timer);
+    reject(signal.reason);
+  };
+  const timer = setTimeout(() => {
+    signal.removeEventListener("abort", abort);
+    resolve();
+  }, ms);
+  signal.addEventListener("abort", abort, { once: true });
+  return promise;
+}
+
+const defaultExecutionSeconds = 30;
+const transportMarginMs = 10;
 
 function escapeParam(value: string) {
   return value
@@ -24,7 +101,10 @@ function format(value: Param, nested = false): string {
   return `[${value.map((item) => format(item, true)).join(",")}]`;
 }
 
-export function createReader(env: NodeJS.ProcessEnv): StoreReader {
+export function createReader(
+  env: NodeJS.ProcessEnv,
+  options: { retry?: StoreRetry } = {}
+): StoreReader {
   const url = new URL(env.TRANSCRIPT_STORE_URL ?? env.ACTIVITY_TRANSCRIPT_STORE_URL ?? "");
   const tokenFile = env.TRANSCRIPT_STORE_TOKEN_FILE;
   const identityUrl = env.ACTIVITY_TRANSCRIPT_STORE_IDENTITY_URL;
@@ -37,16 +117,46 @@ export function createReader(env: NodeJS.ProcessEnv): StoreReader {
   url.searchParams.set("readonly", "1");
   url.searchParams.set("wait_end_of_query", "1");
   url.searchParams.set("max_memory_usage", "1500000000");
-  url.searchParams.set("max_execution_time", "30");
+  url.searchParams.set("max_execution_time", String(defaultExecutionSeconds));
 
+  const { retry } = options;
+  // A failure after the first row would repeat rows the caller has already taken.
   return async function* read<T>(
     sql: string,
     params: Params,
     decode: (raw: unknown) => T,
     signal: AbortSignal,
-    executionSeconds = 30
+    executionSeconds = defaultExecutionSeconds
+  ): AsyncIterable<T> {
+    const attempts = (retry?.delaysMs.length ?? 0) + 1;
+    for (let attempt = 1; ; attempt++) {
+      let returnedRows = false;
+      try {
+        for await (const row of readOnce(sql, params, decode, signal, executionSeconds)) {
+          returnedRows = true;
+          yield row;
+        }
+        return;
+      } catch (error) {
+        const delayMs = retry?.delaysMs[attempt - 1];
+        if (returnedRows || signal.aborted || !retryable(error)) throw error;
+        if (delayMs === undefined) throw new StoreUnavailableError(error);
+        retry?.onRetry?.(error, attempt, attempts, delayMs);
+        await wait(delayMs, signal);
+      }
+    }
+  };
+
+  async function* readOnce<T>(
+    sql: string,
+    params: Params,
+    decode: (raw: unknown) => T,
+    signal: AbortSignal,
+    executionSeconds: number
   ): AsyncIterable<T> {
     signal.throwIfAborted();
+    if (!Number.isFinite(executionSeconds) || executionSeconds < 1)
+      throw new RangeError("Use a finite store execution limit of at least one second.");
     const body = new FormData();
     body.set("query", sql);
     for (const [key, value] of Object.entries(params)) body.set(`param_${key}`, format(value));
@@ -67,9 +177,11 @@ export function createReader(env: NodeJS.ProcessEnv): StoreReader {
         if (!token.trim()) throw new Error("The activity store identity is empty.");
         headers.set("Authorization", `Bearer ${token.trim()}`);
       }
-      const endpoint = executionSeconds === 30 ? url : new URL(url);
-      if (endpoint !== url)
-        endpoint.searchParams.set("max_execution_time", String(executionSeconds));
+      // Credential retrieval also uses the request budget. ClickHouse treats zero as unlimited.
+      const remainingSeconds = remainingRequestSeconds(signal, transportMarginMs);
+      const cap = Math.min(defaultExecutionSeconds, Math.floor(executionSeconds), remainingSeconds);
+      const endpoint = cap === defaultExecutionSeconds ? url : new URL(url);
+      if (endpoint !== url) endpoint.searchParams.set("max_execution_time", String(cap));
       const response = await fetch(endpoint, {
         method: "POST",
         body,
@@ -80,10 +192,9 @@ export function createReader(env: NodeJS.ProcessEnv): StoreReader {
       if (!response.ok || response.headers.has("X-ClickHouse-Exception-Code") || !response.body) {
         await response.body?.cancel();
         const code = response.headers.get("X-ClickHouse-Exception-Code");
-        throw new Error(
-          code && /^\d+$/.test(code)
-            ? `The activity store read failed (ClickHouse ${code}).`
-            : `The activity store read failed (HTTP ${response.status}).`
+        throw new StoreResponseError(
+          response.status,
+          code && /^\d+$/.test(code) ? Number(code) : undefined
         );
       }
       const reader = response.body.getReader();
@@ -116,5 +227,5 @@ export function createReader(env: NodeJS.ProcessEnv): StoreReader {
         throw new Error("The activity store returned invalid JSON.");
       throw error;
     }
-  };
+  }
 }

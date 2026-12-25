@@ -2,11 +2,13 @@ import { z } from "zod";
 
 export const projectKeySchema = z.string().regex(/^[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*$/);
 export const issueKeySchema = z.string().regex(/^[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-[1-9]\d*$/);
+export const experimentIdSchema = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]*$/);
 export const timestampSchema = z.iso.datetime();
 export const scopeSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("roots"), roots: z.array(issueKeySchema).min(1) }),
   z.strictObject({ kind: z.literal("project"), project: projectKeySchema }),
   z.strictObject({ kind: z.literal("all") }),
+  z.strictObject({ kind: z.literal("experiments"), ids: z.array(experimentIdSchema).min(1) }),
 ]);
 export const windowSchema = z
   .strictObject({ from: timestampSchema, to: timestampSchema })
@@ -30,6 +32,8 @@ export const receiptSchema = selectionSchema.safeExtend({
   generation: z.string().min(1),
   publishedAt: timestampSchema,
   coverage: z.array(coverageSchema).min(1),
+  // How the response counts each session's work, as plain text for a person to read.
+  workRule: z.string().min(1).optional(),
   refreshError: z.string().min(1).nullable(),
 });
 export const errorSchema = z.strictObject({
@@ -63,14 +67,16 @@ export class SelectionError extends Error {
 
 export const selectionParameters = [
   { name: "root", description: "The first root issue key." },
-  {
-    name: "related",
-    description: "Additional root issue keys. Repeat this parameter for each key.",
-  },
+  { name: "related", description: "Additional root issue keys. Repeat for each key." },
   { name: "project", description: "A project key. Do not combine it with root or scope." },
   {
     name: "scope",
     description: "Set to all to select all projects. This is the default if no scope is set.",
+  },
+  {
+    name: "experiment",
+    description:
+      "An experiment ID. Repeat for a set. Do not combine with issue or project selectors.",
   },
   {
     name: "hours",
@@ -99,27 +105,35 @@ export function selectionFrom(
       throw new SelectionError("Remove the unsupported query parameter.", field);
     }
   }
-
   const root = single(search, "root");
   const related = search.getAll("related");
   const project = single(search, "project");
   const mode = single(search, "scope");
+  const experiments = search.getAll("experiment");
+  if (mode !== undefined && mode !== "all") {
+    throw new SelectionError("Use scope=all to select all projects.", "scope");
+  }
   if (
-    (mode !== undefined && mode !== "all") ||
     (root !== undefined && (project !== undefined || mode !== undefined)) ||
     (project !== undefined && mode !== undefined) ||
+    (experiments.length > 0 &&
+      (root !== undefined || project !== undefined || mode !== undefined)) ||
     (related.length > 0 && root === undefined)
   ) {
-    throw new SelectionError("Choose a root set, a project, or all projects.");
+    throw new SelectionError(
+      "Choose one scope: root issues, a project, all projects, or experiments."
+    );
   }
   const scope = scopeSchema.safeParse(
     root !== undefined
       ? { kind: "roots", roots: [...new Set([root, ...related])] }
       : project !== undefined
         ? { kind: "project", project }
-        : { kind: "all" }
+        : experiments.length > 0
+          ? { kind: "experiments", ids: [...new Set(experiments)] }
+          : { kind: "all" }
   );
-  if (!scope.success) throw new SelectionError("Use valid issue and project keys.");
+  if (!scope.success) throw new SelectionError("Use valid scope identifiers.");
 
   const from = single(search, "from");
   const to = single(search, "to");
@@ -151,6 +165,10 @@ export function selectionParams({ scope, window }: Selection): URLSearchParams {
     if (!root) throw new SelectionError("Supply at least one root issue.");
     params.set("root", root);
     for (const key of related) params.append("related", key);
+  } else if (scope.kind === "experiments") {
+    if (scope.ids.length === 0)
+      throw new SelectionError("Supply at least one experiment identifier.");
+    for (const id of new Set(scope.ids)) params.append("experiment", id);
   } else if (scope.kind === "project") params.set("project", scope.project);
   else params.set("scope", "all");
   return params;

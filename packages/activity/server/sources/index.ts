@@ -1,8 +1,16 @@
 import { z } from "zod";
 import { issueKeySchema, projectKeySchema } from "../../shared/contract";
+import { parseLegacyExperimentConfig, readExperimentMemberships } from "./experiments";
 import { queries } from "./queries";
-import { createReader } from "./store";
-import type { CoverageRecord, ReadCut, SessionKey, Sources, TranscriptRecord } from "./types";
+import { createReader, StoreResponseError } from "./store";
+import type {
+  CoverageRecord,
+  ReadCut,
+  SessionIntervals,
+  SessionKey,
+  Sources,
+  TranscriptRecord,
+} from "./types";
 
 const text = z.string();
 const key = text.min(1);
@@ -28,24 +36,40 @@ const issue = z
     status,
     ancestors: hasSnapshot ? ancestors : null,
   }));
-const membership = session.extend({
-  issueKey: key,
-  title: nullableText,
-  role: nullableText,
-  startedAt: integer,
-  endedAt: nullableInteger,
-  evidence: z.array(z.enum(["title", "folder", "parent", "claim"])),
-});
+const membership = session
+  .extend({
+    issueKey: key,
+    title: nullableText,
+    role: nullableText,
+    startedAt: integer,
+    endedAt: nullableInteger,
+    evidence: z.array(z.enum(["title", "folder", "parent", "claim"])).min(1),
+    claimPeriods: z.array(z.tuple([integer, nullableInteger])).optional(),
+  })
+  .transform(({ claimPeriods, ...row }) => ({
+    ...row,
+    claimPeriods: (claimPeriods ?? []).map(([from, to]) => ({ from, to })),
+  }));
+const columnCount = z.object({ n: integer });
 const activity = session.extend({ at: integer, count: integer.refine((n) => n > 0) });
 const revisionId = text.regex(/^\d+$/);
 const interval = session
-  .extend({ from: integer, to: integer, state: key, classifier: key, revision: revisionId })
-  .refine((row) => row.from < row.to);
+  .extend({
+    from: integer,
+    to: integer,
+    state: key,
+    classifier: key,
+    revision: revisionId,
+    classifiedFrom: integer,
+    classifiedTo: integer,
+  })
+  .refine(
+    (row) => row.from < row.to && row.classifiedFrom <= row.from && row.classifiedTo >= row.to
+  );
+const intervalSize = session.extend({ intervals: integer.refine((value) => value >= 0) });
 const span = session.extend({ from: integer, to: integer }).refine((row) => row.from < row.to);
-const revision = session.extend({
-  revision: revisionId,
-  certified: z.union([z.literal(0), z.literal(1)]).transform((value) => value === 1),
-});
+const flag = z.union([z.literal(0), z.literal(1)]).transform((value) => value === 1);
+const revision = session.extend({ revision: revisionId, certified: flag, refused: flag });
 const marker = z.object({
   issueKey: key,
   id: key,
@@ -66,16 +90,15 @@ const transcriptRow = z.union([
     text: z.literal(""),
   }),
 ]);
-const lag = z.object({
-  host: key,
+const hostCoverage = z.object({
+  host: text,
   loaded: nullableInteger,
   classified: nullableInteger,
   heldSince: nullableInteger,
-  pending: integer,
-  refused: integer,
   aboveCut: integer,
   invalidations: integer,
   unverifiedIssueLinks: integer,
+  hostlessIssueLinks: integer.optional(),
 });
 
 function decoder<S extends z.ZodType>(name: string, schema: S): (raw: unknown) => z.output<S> {
@@ -113,6 +136,10 @@ export function createSources(
   env: NodeJS.ProcessEnv = process.env,
   read = createReader(env)
 ): Sources {
+  const legacy = parseLegacyExperimentConfig(env);
+  const decodeInterval = decoder("interval", interval);
+  const decodeIntervalSize = decoder("interval size", intervalSize);
+
   async function* batches(cut: ReadCut, signal: AbortSignal) {
     const params = parameters(cut);
     const keys: AsyncIterable<SessionKey> | readonly SessionKey[] =
@@ -123,7 +150,7 @@ export function createSources(
       signal.throwIfAborted();
       hosts.push(row.host);
       sessions.push(row.sessionId);
-      if (sessions.length === 512) {
+      if (sessions.length === 2048) {
         yield { ...params, hosts, sessions };
         hosts = [];
         sessions = [];
@@ -133,12 +160,102 @@ export function createSources(
     if (sessions.length) yield { ...params, hosts, sessions };
   }
 
+  async function* readIntervals(
+    params: ReturnType<typeof parameters> & { hosts: string[]; sessions: string[] },
+    signal: AbortSignal
+  ): AsyncIterable<z.output<typeof interval>> {
+    let emitted = false;
+    try {
+      for await (const row of read(queries.intervals, params, decodeInterval, signal)) {
+        emitted = true;
+        yield row;
+      }
+    } catch (cause) {
+      if (
+        emitted ||
+        params.sessions.length === 1 ||
+        !(cause instanceof StoreResponseError) ||
+        cause.clickHouseCode !== 241
+      )
+        throw cause;
+      // The store can reach its memory ceiling before sending any rows. Each half is disjoint.
+      const middle = Math.floor(params.sessions.length / 2);
+      yield* readIntervals(
+        {
+          ...params,
+          hosts: params.hosts.slice(0, middle),
+          sessions: params.sessions.slice(0, middle),
+        },
+        signal
+      );
+      yield* readIntervals(
+        { ...params, hosts: params.hosts.slice(middle), sessions: params.sessions.slice(middle) },
+        signal
+      );
+    }
+  }
+
+  // The store can interleave rows of the sessions in one batch, so regroup the batch.
+  async function* bySession(
+    rows: AsyncIterable<z.output<typeof interval>>
+  ): AsyncIterable<SessionIntervals> {
+    const sessions = new Map<string, SessionIntervals>();
+    const labels = new Map<string, string>();
+    const label = (value: string) => {
+      const shared = labels.get(value);
+      if (shared !== undefined) return shared;
+      labels.set(value, value);
+      return value;
+    };
+    for await (const row of rows) {
+      const key = `${row.host}\u0000${row.sessionId}`;
+      let group = sessions.get(key);
+      if (group === undefined) {
+        group = {
+          host: row.host,
+          sessionId: row.sessionId,
+          classified: { from: row.classifiedFrom, to: row.classifiedTo },
+          intervals: [],
+        };
+        sessions.set(key, group);
+      }
+      group.classified.from = Math.min(group.classified.from, row.classifiedFrom);
+      group.classified.to = Math.max(group.classified.to, row.classifiedTo);
+      group.intervals.push({
+        from: row.from,
+        to: row.to,
+        state: label(row.state),
+        classifier: label(row.classifier),
+        revision: label(row.revision),
+      });
+    }
+    yield* sessions.values();
+  }
+
   return {
+    experimentHosts: { modern: "linux-experiments", legacy: legacy?.host ?? null },
     issues(cut, signal) {
       return read(queries.issues, parameters(cut), decoder("issue", issue), signal);
     },
-    memberships(cut, signal) {
-      return read(queries.members, parameters(cut), decoder("membership", membership), signal);
+    async *memberships(cut, signal) {
+      // A later store version adds `claim_periods`; read it once it is there.
+      let found = 0;
+      for await (const { n } of read(
+        queries.claimPeriodsColumn,
+        {},
+        decoder("column count", columnCount),
+        signal
+      ))
+        found = n;
+      yield* read(
+        found > 0 ? queries.membersWithClaimPeriods : queries.members,
+        parameters(cut),
+        decoder("membership", membership),
+        signal
+      );
+    },
+    experiments(cut, signal) {
+      return readExperimentMemberships(read, cut, legacy, signal);
     },
     async *markers(cut, signal) {
       const decode = decoder("marker", marker);
@@ -169,13 +286,14 @@ export function createSources(
         signal
       );
     },
-    intervalRevisions(cut, signal) {
-      return read(
-        queries.intervalRevisions,
-        parameters(cut),
-        decoder("interval revision", revision),
-        signal
-      );
+    async *intervalRevisions(cut, signal) {
+      const decode = decoder("interval revision", revision);
+      if (cut.sessions === undefined) {
+        yield* read(queries.intervalRevisions, parameters(cut), decode, signal);
+      } else {
+        for await (const params of batches(cut, signal))
+          yield* read(queries.selectedIntervalRevisions, params, decode, signal);
+      }
     },
     async *activity(cut, signal) {
       const decode = decoder("activity", activity);
@@ -183,9 +301,49 @@ export function createSources(
         yield* read(queries.activity, params, decode, signal);
     },
     async *intervals(cut, signal) {
-      const decode = decoder("interval", interval);
-      for await (const params of batches(cut, signal))
-        yield* read(queries.intervals, params, decode, signal);
+      // Count stored versions, including ones FINAL discards. The store's peak memory grows
+      // with this count; this budget keeps one batch well under the 1 GiB per-query budget.
+      const maxIntervals = 1_000_000;
+      const maxKeys = 64;
+      for await (const params of batches(cut, signal)) {
+        const sizes = new Map<string, Map<string, number>>();
+        for await (const row of read(queries.intervalSizes, params, decodeIntervalSize, signal)) {
+          let sessions = sizes.get(row.host);
+          if (sessions === undefined) {
+            sessions = new Map();
+            sizes.set(row.host, sessions);
+          }
+          sessions.set(row.sessionId, row.intervals);
+        }
+        let start = 0;
+        let intervals = 0;
+        for (const [i, sessionId] of params.sessions.entries()) {
+          const host = params.hosts[i];
+          if (host === undefined) throw new Error("The classifier batch has an unmatched session.");
+          const size = sizes.get(host)?.get(sessionId) ?? 0;
+          if (i > start && (i - start >= maxKeys || intervals + size > maxIntervals)) {
+            yield* bySession(
+              readIntervals(
+                {
+                  ...params,
+                  hosts: params.hosts.slice(start, i),
+                  sessions: params.sessions.slice(start, i),
+                },
+                signal
+              )
+            );
+            start = i;
+            intervals = 0;
+          }
+          intervals += size;
+        }
+        yield* bySession(
+          readIntervals(
+            { ...params, hosts: params.hosts.slice(start), sessions: params.sessions.slice(start) },
+            signal
+          )
+        );
+      }
     },
     async *transcriptSpans(cut, signal) {
       const decode = decoder("transcript span", span);
@@ -200,8 +358,16 @@ export function createSources(
       const result: CoverageRecord[] = [];
       const params = parameters(cut);
       let unverifiedIssueLinks = 0;
-      for await (const row of read(queries.coverage, params, decoder("coverage", lag), signal)) {
+      let hostlessIssueLinks = 0;
+      for await (const row of read(
+        queries.coverage,
+        params,
+        decoder("coverage", hostCoverage),
+        signal
+      )) {
         unverifiedIssueLinks += row.unverifiedIssueLinks;
+        hostlessIssueLinks += row.hostlessIssueLinks ?? 0;
+        if (!row.host) continue;
         const transcriptThrough = row.heldSince === null ? (row.loaded ?? undefined) : undefined;
         result.push({
           source: "transcripts",
@@ -227,8 +393,6 @@ export function createSources(
             : Math.min(row.loaded, row.classified);
         const completeThrough =
           through !== null &&
-          row.pending === 0 &&
-          row.refused === 0 &&
           row.aboveCut === 0 &&
           row.invalidations === 0 &&
           row.heldSince === null
@@ -248,7 +412,17 @@ export function createSources(
           detail:
             through === null
               ? "No classifier coverage for this host."
-              : `${row.pending} pending sessions, ${row.refused} refused sessions, ${row.aboveCut} imports and ${row.invalidations} invalidations above the classifier cut.${row.heldSince === null ? "" : " A transcript load has not committed."}`,
+              : [
+                  row.aboveCut === 0
+                    ? ""
+                    : `${row.aboveCut} import${row.aboveCut === 1 ? "" : "s"} above the classifier cut.`,
+                  row.invalidations === 0
+                    ? ""
+                    : `${row.invalidations} invalidation${row.invalidations === 1 ? "" : "s"} above the classifier cut.`,
+                  row.heldSince === null ? "" : "A transcript load has not committed.",
+                ]
+                  .filter((part) => part !== "")
+                  .join(" ") || null,
         });
       }
       if (result.length === 0) {
@@ -270,7 +444,7 @@ export function createSources(
         host: null,
         through: null,
         state: "unknown",
-        detail: `Rejected membership rows with invalid issue keys: ${unverifiedIssueLinks}. The store does not link sessions from claims or inherit links from claimed parents (Dispatch INFRA-979, row 32).`,
+        detail: `Rejected membership rows with invalid issue keys: ${unverifiedIssueLinks}. Rejected membership rows without a transcript host: ${hostlessIssueLinks}. Claim-linked session coverage depends on the store (Dispatch INFRA-979, row 32).`,
       });
       return result;
     },

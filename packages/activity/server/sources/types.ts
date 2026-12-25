@@ -1,3 +1,5 @@
+import type { ExperimentMembership } from "./experiments";
+
 export interface ReadCut {
   from: number;
   to: number;
@@ -26,6 +28,14 @@ export interface SessionKey {
 export interface IntervalRevision extends SessionKey {
   revision: string;
   certified?: boolean;
+  // The newest classifier result refuses the session; it stays uncertified until reclassified.
+  refused?: boolean;
+}
+
+/** One claim of an issue by a session: from the claim to its release, or open (`to` null). */
+export interface ClaimPeriod {
+  from: number;
+  to: number | null;
 }
 
 export interface MembershipRecord extends SessionKey {
@@ -35,6 +45,8 @@ export interface MembershipRecord extends SessionKey {
   startedAt: number;
   endedAt: number | null;
   evidence: Evidence[];
+  /** The store's claim periods of a root claim row; none before the store records them. */
+  claimPeriods?: readonly ClaimPeriod[];
 }
 
 export interface ActivityRecord extends SessionKey {
@@ -42,12 +54,19 @@ export interface ActivityRecord extends SessionKey {
   count: number;
 }
 
-export interface IntervalRecord extends SessionKey {
+export interface ClassifiedInterval {
   from: number;
   to: number;
   state: string;
   classifier: string;
   revision?: string;
+}
+
+// A source yields each session's intervals together, so the writer keeps one session in memory.
+export interface SessionIntervals extends SessionKey {
+  // The first start and last end of the classifier's whole result, which can extend past the window.
+  classified: { from: number; to: number };
+  intervals: ClassifiedInterval[];
 }
 
 export interface MarkerRecord {
@@ -89,8 +108,10 @@ export interface Sources {
   intervalRevisions?(cut: ReadCut, signal: AbortSignal): AsyncIterable<IntervalRevision>;
   issues(cut: ReadCut, signal: AbortSignal): AsyncIterable<IssueRecord>;
   memberships(cut: ReadCut, signal: AbortSignal): AsyncIterable<MembershipRecord>;
+  experiments?(cut: ReadCut, signal: AbortSignal): AsyncIterable<ExperimentMembership>;
+  experimentHosts?: { modern: string; legacy: string | null };
   activity(cut: ReadCut, signal: AbortSignal): AsyncIterable<ActivityRecord>;
-  intervals(cut: ReadCut, signal: AbortSignal): AsyncIterable<IntervalRecord>;
+  intervals(cut: ReadCut, signal: AbortSignal): AsyncIterable<SessionIntervals>;
   markers(cut: ReadCut, signal: AbortSignal): AsyncIterable<MarkerRecord>;
   coverage(cut: ReadCut, signal: AbortSignal): Promise<CoverageRecord[]>;
   transcriptSpans?(cut: ReadCut, signal: AbortSignal): AsyncIterable<TranscriptSpan>;

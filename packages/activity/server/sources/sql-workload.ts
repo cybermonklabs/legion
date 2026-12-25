@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { errorSchema } from "../../shared/contract";
 import {
   markersSchema,
+  rolesSchema,
   sessionsSchema,
   summarySchema,
   timelineSchema,
@@ -17,6 +19,15 @@ export const at = 1_900_000_020_000;
 export const h = "fixture-a";
 export const other = "fixture-b";
 export const s = "same-id";
+export const experimentHost = "linux-experiments";
+export const experimentId = "fixture-experiment";
+export const experimentSession = "fixture-run";
+export const experimentRole = "runner";
+export const legacyHost = "fixture-legacy";
+export const legacyRoot = "/fixture/legacy-trials";
+export const legacyId = "Trial-Case";
+export const legacySession = "fixture-legacy-run";
+export const hostlessSession = "hostless-claim";
 export const sqlCut = { from: at + 5, to: at + 120_000, observedAt: at + 130_000 };
 export type BoundParameters = readonly (readonly [string, string])[];
 export type Recording = { fingerprint: string; params: BoundParameters; ndjson: string };
@@ -107,14 +118,239 @@ export async function runSqlWorkload(read: ReadSql) {
   });
   const env = { ACTIVITY_TRANSCRIPT_STORE_URL: store.url.href };
   const reader = createReader(env);
-  const sources = createSources(env, reader);
+  const modernOnly = createSources(env, reader);
+  const sources = createSources(
+    {
+      ...env,
+      ACTIVITY_LEGACY_EXPERIMENT_HOST: legacyHost,
+      ACTIVITY_LEGACY_EXPERIMENT_ROOT: legacyRoot,
+    },
+    reader
+  );
   const registry = registerSurfaces([timeline], reader);
   const model = registry.openWriter(":memory:");
   const headers = { "Tailscale-User-Login": "fixture@example.com" };
   try {
-    const initial = await model.refresh(sources, { from, to: to - 1, observedAt: to }, signal);
+    assert(sources.intervalRevisions);
+    const workCut = {
+      ...sqlCut,
+      previous: null,
+      sessions: [s, "old-comment"].map((sessionId) => ({ host: h, sessionId })),
+    };
+    const workCommit = at + 140_000;
+    for (const [observation, certified] of [
+      [workCommit - 1, false],
+      [workCommit, false],
+      [workCommit + 1, true],
+    ] as const) {
+      assert.deepEqual(
+        await Array.fromAsync(
+          sources.intervalRevisions({ ...workCut, observedAt: observation }, signal)
+        ),
+        [
+          { host: h, sessionId: "old-comment", revision: "3", certified: false, refused: false },
+          { host: h, sessionId: s, revision: "2", certified, refused: false },
+        ],
+        `Work certification relative to native commit (${observation - workCommit} ms)`
+      );
+    }
+    const invalidation = at + 130_001;
+    for (const observation of [invalidation - 1, invalidation, invalidation + 1]) {
+      assert.deepEqual(
+        await Array.fromAsync(
+          sources.intervalRevisions(
+            {
+              ...workCut,
+              observedAt: observation,
+              sessions: ["other-project", "future-invalidation", "compacted-work"].map(
+                (sessionId) => ({ host: h, sessionId })
+              ),
+            },
+            signal
+          )
+        ),
+        [
+          { host: h, sessionId: "compacted-work", revision: "1", certified: false, refused: false },
+          {
+            host: h,
+            sessionId: "future-invalidation",
+            revision: "1",
+            certified: observation > invalidation,
+            refused: false,
+          },
+          { host: h, sessionId: "other-project", revision: "1", certified: false, refused: false },
+        ],
+        `Retained proof at invalidation boundary (${observation - invalidation} ms)`
+      );
+    }
+
+    const publishedExperiments = model.db.query(
+      `SELECT session_id AS sessionId, experiment_id AS experimentId, host, title,
+              started_at AS startedAt, ended_at AS endedAt, json_extract(evidence, '$[0]') AS evidence
+       FROM experiment_memberships ORDER BY sessionId`
+    );
+    const modern = [
+      experimentSession,
+      experimentId,
+      experimentHost,
+      null,
+      at + 59_000,
+      at + 61_000,
+      "experiment_path",
+    ];
+    const lowerEdge = [
+      "fixture-ended-at-from",
+      "fixture-edge",
+      experimentHost,
+      "Unrelated title",
+      at,
+      from,
+      "experiment_path",
+    ];
+    const startEdge = [
+      "fixture-started-at-from",
+      "fixture-edge",
+      experimentHost,
+      null,
+      from,
+      null,
+      "experiment_path",
+    ];
+    const late = [
+      "fixture-late-run",
+      "fixture-late",
+      experimentHost,
+      null,
+      at + 100,
+      at + 200,
+      "experiment_path",
+    ];
+    const exactLoad = [
+      "fixture-at-observation",
+      "fixture-load-edge",
+      experimentHost,
+      null,
+      at + 100,
+      at + 200,
+      "experiment_path",
+    ];
+    const observedReplacement = [
+      experimentSession,
+      "fixture-renamed",
+      experimentHost,
+      "Replacement title",
+      at + 59_100,
+      null,
+      "experiment_path",
+    ];
+    const legacy = [
+      legacySession,
+      legacyId,
+      legacyHost,
+      "Not the trial name",
+      at + 100,
+      at + 200,
+      "trial_folder",
+    ];
+    const experimentSelection = (id: string, end = to) =>
+      new URLSearchParams({
+        experiment: id,
+        from: new Date(from).toISOString(),
+        to: new Date(end).toISOString(),
+      });
+    const initial = await model.refresh(modernOnly, { from, to: to - 1, observedAt: to }, signal);
+    const initialRows = publishedExperiments.values();
+    assert.deepEqual(
+      initialRows,
+      [lowerEdge, modern, startEdge],
+      "Modern-only published memberships"
+    );
+    const disabledApp = createHandler(registry.routes({ model, sources: modernOnly }));
+    const disabledLegacy = await disabledApp(
+      new Request(`http://localhost/api/timeline?${experimentSelection(legacyId, to - 1)}`, {
+        headers,
+      })
+    );
+    assert.equal(disabledLegacy.status, 200);
+    const disabledTimeline = timelineSchema.parse(await disabledLegacy.json());
+    assert.equal(disabledTimeline.receipt.generation, initial.id);
+    assert.equal(disabledTimeline.totals.sessions, 0);
+    const membershipCoverage = (receipt: typeof disabledTimeline.receipt) =>
+      receipt.coverage.filter(
+        ({ source }) => source === "experiment membership" || source === "legacy trial membership"
+      );
+    const modernCoverage = {
+      source: "experiment membership",
+      host: experimentHost,
+      through: null,
+      state: "unknown",
+      detail: "Membership uses transcripts committed before this generation's observation.",
+    };
+    assert.deepEqual(membershipCoverage(disabledTimeline.receipt), [
+      modernCoverage,
+      {
+        source: "legacy trial membership",
+        host: null,
+        through: null,
+        state: "unknown",
+        detail: "Legacy trials are not configured for this service.",
+      },
+    ]);
+
     const generation = await model.refresh(sources, sqlCut, signal);
     assert.notEqual(initial.id, generation.id);
+    const configuredRows = publishedExperiments.values();
+    assert.deepEqual(
+      configuredRows,
+      [lowerEdge, late, legacy, modern, startEdge],
+      "Configured published memberships"
+    );
+    assert(sources.experiments);
+    const afterCut = await Array.fromAsync(
+      sources.experiments({ ...sqlCut, previous: null, observedAt: observedAt + 1 }, signal)
+    );
+    assert.deepEqual(
+      afterCut
+        .sort((a, b) => a.sessionId.localeCompare(b.sessionId))
+        .map(({ sessionId, experimentId, host, title, startedAt, endedAt, evidence }) => [
+          sessionId,
+          experimentId,
+          host,
+          title,
+          startedAt,
+          endedAt,
+          evidence,
+        ]),
+      [exactLoad, late, legacy, observedReplacement, startEdge],
+      "A committed replacement takes effect immediately after its load, not before"
+    );
+    assert.equal(
+      afterCut.find(({ sessionId }) => sessionId === experimentSession)?.role,
+      "new-role"
+    );
+    assert(sources.transcriptSpans);
+    const selected = {
+      ...sqlCut,
+      previous: null,
+      sessions: [{ host: experimentHost, sessionId: experimentSession }],
+    };
+    assert.deepEqual(await Array.fromAsync(sources.transcriptSpans(selected, signal)), [
+      { host: experimentHost, sessionId: experimentSession, from: at + 59_000, to: at + 61_000 },
+    ]);
+    assert.deepEqual(
+      await Array.fromAsync(
+        sources.transcriptSpans({ ...selected, observedAt: observedAt + 1 }, signal)
+      ),
+      [],
+      "A visible open span must not revive an older closed span"
+    );
+    assert.deepEqual(
+      model.db
+        .query("SELECT host, session_id FROM activity WHERE host = '' OR session_id = ?")
+        .all(hostlessSession),
+      [],
+      "Hostless claim published activity"
+    );
     const app = createHandler(registry.routes({ model, sources }));
     const selection = new URLSearchParams({
       root: "DEMO-1",
@@ -132,14 +368,17 @@ export async function runSqlWorkload(read: ReadSql) {
       [["DEMO-1", "Child"]]
     );
     assert.equal(timeline.totals.issues, 1);
-    assert.equal(timeline.totals.sessions, 3);
+    // Only the session with transcript rows visible at the observation has an observed span. The
+    // folder and parent members have none in this generation, so no window counts them.
+    assert.equal(timeline.totals.sessions, 1);
     assert.equal(
       timeline.density.reduce((sum, n) => sum + n, 0),
       2
     );
-    assert.deepEqual(timeline.totals.timeByState, { outside_classifier: 92, stalled: 892 });
-    assert.equal(timeline.totals.partialWorkSessions, 2);
-    assert.equal(timeline.totals.activityThrough, null);
+    assert.equal(timeline.totals.timeByState, null);
+    assert.equal(timeline.totals.timeByPart, null);
+    assert.equal(timeline.totals.partialWorkSessions, 1);
+    assert.equal(timeline.totals.activityThrough, new Date(at + 125_000).toISOString());
 
     const overview = await get("/api/timeline/summary", selection);
     assert.equal(overview.status, 200);
@@ -159,31 +398,20 @@ export async function runSqlWorkload(read: ReadSql) {
         startedAt,
         evidence,
       ]),
-      [
-        [h, s, new Date(at + 8).toISOString(), ["title", "folder", "parent", "claim"]],
-        ["uncovered", "farm", new Date(at + 10).toISOString(), ["folder", "parent"]],
-        [other, s, new Date(at + 1000).toISOString(), ["parent"]],
-      ]
+      [[h, s, new Date(at + 6).toISOString(), ["title", "folder", "parent", "claim"]]]
     );
-    const certified = sessions.find(({ host, sessionId }) => host === h && sessionId === s);
-    assert(certified);
-    assert.deepEqual(certified.timeByState, { outside_classifier: 92, stalled: 892 });
-    assert.equal(certified.partialWorkSessions, 0);
+    const beforeCommit = sessions.find(({ host, sessionId }) => host === h && sessionId === s);
+    assert(beforeCommit);
+    assert.equal(beforeCommit.timeByState, null);
+    assert.equal(beforeCommit.timeByPart, null);
+    assert.equal(beforeCommit.partialWorkSessions, 1);
+    // Its stale classifier result is not counted, so the session has no observed time here.
     const staleSelection = new URLSearchParams(roleDetails);
     staleSelection.set("root", "DEMO-2");
     staleSelection.set("issue", "DEMO-2");
     const staleResponse = await get("/api/timeline/sessions", staleSelection);
-    assert.equal(staleResponse.status, 200);
-    const staleRows = sessionsSchema.parse(await staleResponse.json()).sessions.rows;
-    assert.deepEqual(
-      staleRows.map(({ host, sessionId, timeByState, partialWorkSessions }) => [
-        host,
-        sessionId,
-        timeByState,
-        partialWorkSessions,
-      ]),
-      [[h, "old-comment", null, 1]]
-    );
+    assert.equal(staleResponse.status, 404);
+    assert.equal(errorSchema.parse(await staleResponse.json()).error.code, "role_not_in_scope");
     details.set("host", h);
     details.set("session", s);
     const markers = await get("/api/timeline/markers", details);
@@ -236,11 +464,157 @@ export async function runSqlWorkload(read: ReadSql) {
       []
     );
 
+    const experiment = experimentSelection(experimentId);
+    const experimentResponse = await get("/api/timeline", experiment);
+    assert.equal(experimentResponse.status, 200);
+    const experimentTimeline = timelineSchema.parse(await experimentResponse.json());
+    assert.equal(experimentTimeline.receipt.generation, generation.id);
+    assert.deepEqual(experimentTimeline.receipt.scope, {
+      kind: "experiments",
+      ids: [experimentId],
+    });
+    assert.deepEqual(membershipCoverage(experimentTimeline.receipt), [
+      modernCoverage,
+      { ...modernCoverage, source: "legacy trial membership", host: legacyHost },
+    ]);
+    assert.deepEqual(experimentTimeline.issues.rows, []);
+    assert.equal(experimentTimeline.totals.issues, 0);
+    assert.equal(experimentTimeline.totals.experiments, 1);
+    assert.equal(experimentTimeline.totals.sessions, 1);
+    assert.equal(experimentTimeline.totals.partialWorkSessions, 1);
+    assert.equal(experimentTimeline.totals.timeByState, null);
+    assert.equal(experimentTimeline.totals.timeByPart, null);
+    assert.equal(
+      experimentTimeline.density.reduce((sum, n) => sum + n, 0),
+      2
+    );
+    assert.deepEqual(
+      experimentTimeline.experiments?.rows.map(({ id, sessions, marks, timeByState }) => [
+        id,
+        sessions,
+        marks,
+        timeByState,
+      ]),
+      [[experimentId, 1, [], null]]
+    );
+    const experimentOverview = await get("/api/timeline/summary", experiment);
+    assert.equal(experimentOverview.status, 200);
+    assert.deepEqual(
+      summarySchema.parse(await experimentOverview.json()).totals,
+      experimentTimeline.totals
+    );
+    const experimentDetails = new URLSearchParams(experiment);
+    experimentDetails.set("experimentId", experimentId);
+    experimentDetails.set("generation", generation.id);
+    const experimentRoles = await get("/api/timeline/roles", experimentDetails);
+    assert.equal(experimentRoles.status, 200);
+    assert.deepEqual(
+      rolesSchema
+        .parse(await experimentRoles.json())
+        .roles.map(({ role, sessions }) => [role, sessions]),
+      [[experimentRole, 1]]
+    );
+    const experimentRoleDetails = new URLSearchParams(experimentDetails);
+    experimentRoleDetails.set("role", experimentRole);
+    const experimentSessions = await get("/api/timeline/sessions", experimentRoleDetails);
+    assert.equal(experimentSessions.status, 200);
+    assert.deepEqual(
+      sessionsSchema
+        .parse(await experimentSessions.json())
+        .sessions.rows.map((row) => [row.host, row.sessionId, row.evidence, row.timeByState]),
+      [[experimentHost, experimentSession, ["experiment_path"], null]]
+    );
+    experimentDetails.set("host", experimentHost);
+    experimentDetails.set("session", experimentSession);
+    const experimentTranscript = await get("/api/timeline/transcript", experimentDetails);
+    assert.equal(experimentTranscript.status, 200);
+    assert(
+      transcriptSchema
+        .parse(await experimentTranscript.json())
+        .entries.rows.some(({ text }) => text === "Synthetic experiment activity")
+    );
+
+    // The edge sessions' transcript spans end at the window start or have no end, and they have no
+    // activity, so neither has an observed span in the window.
+    for (const [id, count] of [
+      [legacyId, 1],
+      ["fixture-edge", 0],
+      ["fixture-late", 1],
+      ["fixture-load-edge", 0],
+    ] as const) {
+      const scope = experimentSelection(id);
+      const page = await get("/api/timeline", scope);
+      assert.equal(page.status, 200);
+      const scoped = timelineSchema.parse(await page.json());
+      assert.equal(scoped.receipt.generation, generation.id);
+      assert.deepEqual(
+        scoped.experiments?.rows.map(({ id, sessions }) => [id, sessions]),
+        count ? [[id, count]] : []
+      );
+      assert.equal(scoped.totals.sessions, count);
+      const overview = await get("/api/timeline/summary", scope);
+      assert.equal(overview.status, 200);
+      assert.deepEqual(summarySchema.parse(await overview.json()).totals, scoped.totals);
+    }
+    const legacyDetails = experimentSelection(legacyId);
+    legacyDetails.set("experimentId", legacyId);
+    legacyDetails.set("generation", generation.id);
+    const legacyRoleDetails = new URLSearchParams(legacyDetails);
+    legacyRoleDetails.set("role", experimentRole);
+    const legacySessions = await get("/api/timeline/sessions", legacyRoleDetails);
+    assert.equal(legacySessions.status, 200);
+    assert.deepEqual(
+      sessionsSchema
+        .parse(await legacySessions.json())
+        .sessions.rows.map(({ host, sessionId, evidence }) => [host, sessionId, evidence]),
+      [[legacyHost, legacySession, ["trial_folder"]]]
+    );
+    legacyDetails.set("host", legacyHost);
+    legacyDetails.set("session", legacySession);
+    const legacyTranscript = await get("/api/timeline/transcript", legacyDetails);
+    assert.equal(legacyTranscript.status, 200);
+    assert.deepEqual(
+      transcriptSchema.parse(await legacyTranscript.json()).entries.rows.map(({ text }) => text),
+      ["Synthetic legacy activity"]
+    );
+    const requestsBeforeWrongCorpus = requests;
+    legacyDetails.set("host", experimentHost);
+    assert.equal((await get("/api/timeline/transcript", legacyDetails)).status, 404);
+    experimentDetails.set("host", legacyHost);
+    assert.equal((await get("/api/timeline/transcript", experimentDetails)).status, 404);
+    assert.equal(requests, requestsBeforeWrongCorpus, "Wrong-corpus transcript reached the store");
+
+    const wrongExperiment = new URLSearchParams(experiment);
+    wrongExperiment.set("experiment", "wrong-experiment");
+    const emptyExperiment = await get("/api/timeline", wrongExperiment);
+    assert.equal(emptyExperiment.status, 200);
+    const emptyExperimentTimeline = timelineSchema.parse(await emptyExperiment.json());
+    assert.equal(emptyExperimentTimeline.totals.sessions, 0);
+    assert.deepEqual(emptyExperimentTimeline.experiments?.rows, []);
+    wrongExperiment.set("experimentId", experimentId);
+    wrongExperiment.set("generation", generation.id);
+    wrongExperiment.set("host", experimentHost);
+    wrongExperiment.set("session", experimentSession);
+    const requestsBeforeWrongExperiment = requests;
+    assert.equal((await get("/api/timeline/transcript", wrongExperiment)).status, 404);
+    const experimentInIssueScope = new URLSearchParams(details);
+    experimentInIssueScope.set("host", experimentHost);
+    experimentInIssueScope.set("session", experimentSession);
+    assert.equal((await get("/api/timeline/transcript", experimentInIssueScope)).status, 404);
+    assert.equal(
+      requests,
+      requestsBeforeWrongExperiment,
+      "Out-of-scope experiment reached the store"
+    );
+
     selection.delete("root");
+    // DEMO-2 holds one session with an observed span. DEMO-6's link has a stored end before the
+    // window, but its session's transcript overlaps the window, so it counts there and above.
     for (const [parameter, value, count] of [
-      ["root", "DEMO-2", 4],
-      ["project", "DEMO", 5],
-      ["scope", "all", 6],
+      ["root", "DEMO-2", 1],
+      ["root", "DEMO-6", 1],
+      ["project", "DEMO", 2],
+      ["scope", "all", 2],
     ] as const) {
       selection.set(parameter, value);
       const response = await get("/api/timeline/summary", selection);
@@ -259,10 +633,9 @@ export async function runSqlWorkload(read: ReadSql) {
     const links = allTimeline.receipt.coverage.find(({ source }) => source === "issue links");
     assert.equal(links?.state, "unknown");
     assert.match(links.detail ?? "", /^Rejected membership rows with invalid issue keys: 1\./);
-    assert.match(
-      links.detail ?? "",
-      /does not link sessions from claims or inherit links from claimed parents/
-    );
+    assert.match(links.detail ?? "", /Rejected membership rows without a transcript host: 1\./);
+    assert.match(links.detail ?? "", /Claim-linked session coverage depends on the store/);
+    assert(!allTimeline.receipt.coverage.some(({ host }) => host === ""));
     selection.set("root", "NOT-1");
     const wrong = await get("/api/timeline", selection);
     assert.equal(wrong.status, 200);
@@ -275,9 +648,24 @@ export async function runSqlWorkload(read: ReadSql) {
     assert.equal(requests, requestsBeforeWrongScope, "Wrong-scope transcript reached the store");
 
     const scope = { ...sqlCut, previous: at, previousTo: to - 1, issueKeys: ["DEMO-1"] };
+    assert(
+      !(await Array.fromAsync(sources.memberships(scope, signal))).some(
+        ({ host, sessionId }) => host === "" || sessionId === hostlessSession
+      ),
+      "Hostless claim was accepted as a membership"
+    );
     assert.deepEqual(
       await Array.fromAsync(sources.memberships({ ...scope, issueKeys: ["NOT-1"] }, signal)),
       []
+    );
+    // A link stored before the window enters when its session's transcript overlaps the window,
+    // from batches loaded before the observation only: `late-batch`'s transcript is in a batch
+    // loaded after every observation of this workload.
+    assert.deepEqual(
+      (await Array.fromAsync(sources.memberships({ ...scope, issueKeys: ["DEMO-6"] }, signal))).map(
+        ({ sessionId }) => sessionId
+      ),
+      ["stale-link"]
     );
     assert(sources.changedSessions);
     assert.deepEqual(
@@ -286,14 +674,19 @@ export async function runSqlWorkload(read: ReadSql) {
       ),
       [
         ...[
+          "compacted-work",
           "corrected",
           "deleted",
+          "future-invalidation",
           "invalidated",
           "membership-only",
           "old-comment",
           "reset",
           s,
         ].map((session) => [h, session]),
+        [legacyHost, legacySession],
+        [experimentHost, "fixture-late-run"],
+        [experimentHost, experimentSession],
         ["uncovered", "farm"],
       ]
     );
@@ -312,27 +705,64 @@ export async function runSqlWorkload(read: ReadSql) {
     assert.equal(sourceMarkers[1]?.href, "dispatch://DEMO-1/artifact/fixture");
     assert.equal(sourceMarkers[1]?.label, "Current label");
 
-    assert(sources.intervalRevisions);
     assert.deepEqual(
       // This wider source read includes the refused session that ends at the API window's start.
       await Array.fromAsync(
         sources.intervalRevisions({ ...sqlCut, from: at, previous: null }, signal)
       ),
       [
-        { host: h, sessionId: "left-edge", revision: "2", certified: false },
-        { host: h, sessionId: "membership-only", revision: "1", certified: true },
-        { host: h, sessionId: "old-comment", revision: "3", certified: false },
-        { host: h, sessionId: "other-project", revision: "1", certified: false },
-        { host: h, sessionId: s, revision: "2", certified: true },
-        { host: other, sessionId: s, revision: "2", certified: false },
-        { host: "uncovered", sessionId: "farm", revision: "1", certified: false },
+        { host: h, sessionId: "left-edge", revision: "2", certified: false, refused: true },
+        { host: h, sessionId: "membership-only", revision: "1", certified: true, refused: false },
+        { host: h, sessionId: "old-comment", revision: "3", certified: false, refused: false },
+        { host: h, sessionId: "other-project", revision: "1", certified: false, refused: false },
+        { host: h, sessionId: s, revision: "2", certified: false, refused: false },
+        { host: other, sessionId: s, revision: "2", certified: false, refused: false },
+        { host: "uncovered", sessionId: "farm", revision: "1", certified: false, refused: false },
+      ]
+    );
+    assert.deepEqual(
+      await Array.fromAsync(
+        sources.intervalRevisions(
+          {
+            ...scope,
+            sessions: [
+              { host: h, sessionId: "membership-only" },
+              { host: experimentHost, sessionId: experimentSession },
+            ],
+          },
+          signal
+        )
+      ),
+      [
+        { host: h, sessionId: "membership-only", revision: "1", certified: true, refused: false },
+        {
+          host: experimentHost,
+          sessionId: experimentSession,
+          revision: "4",
+          certified: false,
+          refused: false,
+        },
       ]
     );
 
     const coverage = await sources.coverage({ ...sqlCut, previous: null }, signal);
-    const pending = coverage.find((row) => row.source === "intervals" && row.host === h);
-    assert.equal(pending?.state, "partial");
-    assert.equal(pending.completeThrough, undefined);
+    // The source reports only host inputs; each receipt adds its own uncounted member sessions.
+    const host = coverage.find((row) => row.source === "intervals" && row.host === h);
+    assert.equal(host?.completeThrough, at + 125_000);
+    assert.equal(host.detail, null);
+    assert.deepEqual(
+      model.db
+        .query(
+          "SELECT state, complete_through, detail FROM coverage WHERE source = 'intervals' AND host = ?"
+        )
+        .get(h),
+      { state: "complete", complete_through: at + 125_000, detail: null }
+    );
+    const receipt = timeline.receipt.coverage.find(
+      (row) => row.source === "intervals" && row.host === h
+    );
+    assert.equal(receipt?.state, "partial");
+    assert.equal(receipt.detail, "1 session waiting for the classifier.");
     for (const source of ["transcripts", "intervals"]) {
       const clean = coverage.find((row) => row.source === source && row.host === "fixture-clean");
       assert.equal(clean?.state, "partial");
@@ -340,7 +770,39 @@ export async function runSqlWorkload(read: ReadSql) {
       const held = coverage.find((row) => row.source === source && row.host === "fixture-held");
       assert.equal(held?.completeThrough, undefined);
     }
+
+    const afterCommit = await model.refresh(
+      sources,
+      { ...sqlCut, to: workCommit + 1, observedAt: workCommit + 1 },
+      signal
+    );
+    roleDetails.set("generation", afterCommit.id);
+    for (const end of [to, workCommit + 1]) {
+      roleDetails.set("to", new Date(end).toISOString());
+      const response = await get("/api/timeline/sessions", roleDetails);
+      assert.equal(response.status, 200);
+      const session = sessionsSchema
+        .parse(await response.json())
+        .sessions.rows.find(({ host, sessionId }) => host === h && sessionId === s);
+      assert(session);
+      assert.deepEqual(session.timeByState, { outside_classifier: 92, stalled: 892 });
+      assert.deepEqual(session.timeByPart, {
+        work: 0,
+        waiting: 0,
+        stalled: 892,
+        interrupted: 0,
+        outsideClassifier: 92,
+        residualGap: 0,
+        unknown: 0,
+      });
+      assert.equal(session.partialWorkSessions, end > workCommit ? 1 : 0);
+    }
     if (storeFailure !== undefined) throw storeFailure;
+    return {
+      modernOnly: initialRows.length,
+      configured: configuredRows.length,
+      afterCut: afterCut.length,
+    };
   } catch (error) {
     throw storeFailure ?? error;
   } finally {

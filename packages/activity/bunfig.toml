@@ -1,0 +1,3 @@
+[test]
+# Marks each row, so a wait ends at its own row's guard (docs/testing/a-bun-test-waits-for-its-fact-and-its-command-sets-its-one-guard.md).
+preload = ["@legion/test-fixtures/row-deadline"]

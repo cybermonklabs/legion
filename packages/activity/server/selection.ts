@@ -2,6 +2,7 @@ import type { Database } from "bun:sqlite";
 import type { Receipt, Scope, Selection } from "../shared/contract";
 import { HttpError } from "./http";
 import type { ReadModel } from "./model";
+import { belongingPeriods } from "./model/session-spans";
 
 export type Bindings = Record<string, number | string | null>;
 
@@ -40,21 +41,72 @@ function coverageAt(
   };
 }
 
-// The caller selects participating hosts inside its selection transaction.
-export function readHostCoverage(db: Database, to: number, hosts: readonly string[]): Coverage[] {
-  if (hosts.length === 0) return [];
+// The causes in `uncounted_work`. "Unmeasured" waits for no classifier result: the result is
+// certified, but the refresh read no intervals of that revision, because the result changed
+// during the read or no interval was read.
+const uncountedWork = [
+  ["waiting", "waiting for the classifier"],
+  ["refused", "refused by the classifier"],
+  ["unmeasured", "classified but not measured"],
+] as const;
+type UncountedWork = Record<(typeof uncountedWork)[number][0], number>;
+
+/**
+ * Reads transcript and interval receipts for every host of the receipt's member sessions, and
+ * counts the members whose work is not counted. `members.sql` selects the sessions that belong
+ * to the selection in the window as `host, session_id` rows and may begin with WITH. The window
+ * binds `$from` and `$to`.
+ */
+export function readHostCoverage(
+  db: Database,
+  window: { from: number; to: number },
+  members: { sql: string; bindings: Bindings }
+): Coverage[] {
   return db
-    .query<CoverageRow, [string]>(`
-      WITH host_sources(source) AS (VALUES ('intervals'), ('transcripts'))
-      SELECT s.source, h.value AS host, c.through,
-        coalesce(c.state, 'unknown') AS state, c.detail, c.complete_through, v.versions
-      FROM json_each(?) h CROSS JOIN host_sources s
-      LEFT JOIN coverage c ON c.source = s.source AND c.host = h.value
-      LEFT JOIN classifier_coverage v ON c.source = 'intervals' AND v.host = c.host
-      ORDER BY s.source, h.value
-    `)
-    .all(JSON.stringify(hosts))
-    .map((row) => coverageAt(row, to));
+    .query<CoverageRow & UncountedWork & { known: number }, Bindings>(`
+    WITH member_hosts AS MATERIALIZED (
+      SELECT DISTINCT m.host, u.session_id FROM (${members.sql}) m
+      LEFT JOIN uncounted_work u USING (host, session_id)
+    ),
+    uncounted AS (
+      SELECT m.host,
+        count(*) FILTER (WHERE u.cause = 'waiting') AS waiting,
+        count(*) FILTER (WHERE u.cause = 'refused') AS refused,
+        count(*) FILTER (WHERE u.cause = 'unmeasured') AS unmeasured
+      FROM member_hosts m JOIN uncounted_work u USING (host, session_id)
+      GROUP BY m.host
+    ),
+    host_sources(source) AS (VALUES ('intervals'), ('transcripts'))
+    SELECT s.source, h.host, c.through,
+      coalesce(c.state, 'unknown') AS state, c.detail, c.complete_through, v.versions,
+      coalesce(u.waiting, 0) AS waiting, coalesce(u.refused, 0) AS refused,
+      coalesce(u.unmeasured, 0) AS unmeasured,
+      s.source <> 'intervals' OR (SELECT uncounted_work_generation_id IS id FROM generation) AS known
+    FROM (SELECT DISTINCT host FROM member_hosts) h CROSS JOIN host_sources s
+    LEFT JOIN coverage c ON c.source = s.source AND c.host = h.host
+    LEFT JOIN classifier_coverage v ON c.source = 'intervals' AND v.host = c.host
+    LEFT JOIN uncounted u ON s.source = 'intervals' AND u.host = h.host
+    ORDER BY s.source, h.host
+  `)
+    .all({ ...members.bindings, from: window.from, to: window.to })
+    .map(({ waiting, refused, unmeasured, known, ...row }) => {
+      const coverage = coverageAt(row, window.to);
+      const counts: UncountedWork = { waiting, refused, unmeasured };
+      const named =
+        known === 1
+          ? uncountedWork.flatMap(([cause, label]) =>
+              counts[cause] === 0
+                ? []
+                : [`${counts[cause]} session${counts[cause] === 1 ? "" : "s"} ${label}.`]
+            )
+          : ["Sessions without counted work are not known for this generation."];
+      if (named.length === 0) return coverage;
+      return {
+        ...coverage,
+        state: coverage.state === "unknown" ? "unknown" : "partial",
+        detail: [...named, ...(coverage.detail === null ? [] : [coverage.detail])].join(" "),
+      };
+    });
 }
 
 export function iso(ms: number): string {
@@ -62,7 +114,11 @@ export function iso(ms: number): string {
 }
 
 export function staleGeneration(): HttpError {
-  return new HttpError(409, "stale_generation", "The data changed. Reload the activity view.");
+  return new HttpError(
+    409,
+    "stale_generation",
+    "The data changed after this generation. Read again without a generation, or with the current one."
+  );
 }
 
 // A surface filters its own rows with the same scope rule. Name a row's own project column
@@ -89,6 +145,8 @@ export function scopeFilter(
       bindings: { roots: JSON.stringify(scope.roots) },
     };
   }
+  // An issue-only read must not widen an experiment selection to all issues.
+  if (scope.kind === "experiments") return { sql: "0", bindings: {} };
   return { sql: "1", bindings: {} };
 }
 
@@ -97,6 +155,22 @@ function scopeSql(scope: Scope): { scoped: string; bindings: Bindings } {
   return {
     scoped: `scoped AS (SELECT issue_key, title, status FROM issues WHERE ${sql})`,
     bindings,
+  };
+}
+
+/** Defines `scoped_experiment_members`: the rows of `experiment_memberships` for the selected
+ * experiments whose sessions belong to them in the window, with their `from_at` and `to_at`. */
+export function experimentScopeSql(
+  scope: Extract<Scope, { kind: "experiments" }>,
+  from: number,
+  to: number
+): { members: string; bindings: Bindings } {
+  return {
+    members: `scoped_experiment_members AS (SELECT * FROM (${belongingPeriods(
+      "SELECT * FROM experiment_memberships WHERE experiment_id IN (SELECT value FROM json_each($experiments))",
+      "experiment"
+    )}) WHERE from_at < $to AND to_at > $from)`,
+    bindings: { experiments: JSON.stringify(scope.ids), from, to },
   };
 }
 
@@ -152,10 +226,17 @@ function resolveSelection(
     );
   }
   const coverage = model.db
-    .query<CoverageRow, []>(
-      `SELECT *, NULL AS versions FROM coverage WHERE host IS NULL ORDER BY source`
-    )
-    .all()
+    .query<CoverageRow, [number]>(`
+    SELECT *, NULL AS versions FROM coverage
+    WHERE CASE
+      WHEN source IN ('experiment membership', 'legacy trial membership') THEN ?1
+      WHEN source IN ('dispatch', 'memberships', 'issue links', 'issue snapshots', 'stage_visits', 'pull_requests')
+        THEN NOT ?1 AND host IS NULL
+      ELSE host IS NULL
+    END
+    ORDER BY source, host
+  `)
+    .all(scope.kind === "experiments" ? 1 : 0)
     .map((row) => coverageAt(row, to));
   const clipped = from !== requestedFrom || to !== requestedTo;
   const available = { from: iso(from), to: iso(to) };
@@ -176,7 +257,9 @@ function resolveSelection(
           ? scope.roots.join(" + ")
           : scope.kind === "project"
             ? scope.project
-            : "All projects",
+            : scope.kind === "experiments"
+              ? `Experiments: ${scope.ids.join(" + ")}`
+              : "All projects",
       generation: generation.id,
       publishedAt: iso(generation.publishedAt),
       refreshError: generation.refreshError,

@@ -1,4 +1,3 @@
-import type { Coverage } from "../../../../shared/contract";
 import type { Summary, TimeParts } from "../../../../shared/timeline";
 
 const utc = new Intl.DateTimeFormat("en-GB", {
@@ -10,6 +9,7 @@ const utc = new Intl.DateTimeFormat("en-GB", {
 });
 const count = new Intl.NumberFormat();
 const decimal = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
+const compact = new Intl.NumberFormat(undefined, { notation: "compact" });
 
 export function stamp(value: string | number) {
   return utc.format(typeof value === "string" ? Date.parse(value) : value);
@@ -30,6 +30,22 @@ export function hours(ms: number) {
   return ms > 0 && ms < 360_000 ? "<0.1 h" : `${decimal.format(ms / 3_600_000)} h`;
 }
 
+/** Hours for a narrow table cell: whole hours from 100 h, so the value fits with no digit cut. */
+export function cellHours(ms: number) {
+  return ms >= 360_000_000 ? `${count.format(Math.round(ms / 3_600_000))} h` : hours(ms);
+}
+
+/** The exact hours behind a cell value that `cellHours` rounded, for its title; else undefined. */
+export function roundedHoursTitle(ms: number) {
+  const exact = hours(ms);
+  return cellHours(ms) === exact ? undefined : exact;
+}
+
+/** A part of a count for a narrow table cell, "1.2K/2.7K": from 1,000 a count takes compact form. */
+export function cellCount(part: number, whole: number) {
+  return `${compact.format(part)}/${compact.format(whole)}`;
+}
+
 export function measured(timeByState: Record<string, number> | null) {
   return timeByState === null
     ? null
@@ -43,15 +59,21 @@ export function activeEffortLabel(parts: TimeParts | null, partialWorkSessions: 
   return incomplete ? `${hours(parts.work)} recorded` : hours(parts.work);
 }
 
-export function classifiedWaitingLabel(
-  { timeByPart, partialWorkSessions }: Summary["totals"],
-  coverage: readonly Coverage[]
-) {
+/** The hours alone, for a table cell whose own coverage line already says the time is partial. */
+export function rowEffortLabel(parts: TimeParts | null, partialWorkSessions: number) {
+  if (parts === null) return "Unknown";
+  const incomplete = partialWorkSessions > 0 || parts.unknown > 0;
+  return incomplete && parts.work === 0 ? "Unknown" : cellHours(parts.work);
+}
+
+/**
+ * Waiting time is incomplete for the same sessions as work time: a session waiting for the
+ * classifier has no certified time, so `partialWorkSessions` counts it. The import's lag alone,
+ * which makes a host's receipt partial, marks no waiting time.
+ */
+export function classifiedWaitingLabel({ timeByPart, partialWorkSessions }: Summary["totals"]) {
   if (timeByPart === null) return "Unknown";
-  const incomplete =
-    partialWorkSessions > 0 ||
-    timeByPart.unknown > 0 ||
-    coverage.some((item) => item.source === "intervals" && item.state !== "complete");
+  const incomplete = partialWorkSessions > 0 || timeByPart.unknown > 0;
   const { waiting } = timeByPart;
   if (incomplete && waiting === 0) return "Unknown";
   return incomplete ? `${hours(waiting)} recorded` : hours(waiting);
@@ -63,12 +85,23 @@ export function unknownTimeLabel(parts: TimeParts | null) {
     : null;
 }
 
-export function workCoverageLabel(partial: number, sessions?: number, through?: string | null) {
+/** How many sessions may miss work in the window. The import's lag is not part of it. */
+export function workCoverageLabel(partial: number, sessions?: number) {
   if (partial === 0) return null;
   const affected =
     sessions !== undefined && partial < sessions
       ? `${count.format(partial)} of ${countLabel(sessions, "session")}`
       : countLabel(partial, "session");
-  const cutoff = through ? ` · measured through ${stamp(through)} UTC` : "";
-  return `${affected} with incomplete work coverage${cutoff}`;
+  return `${affected} with incomplete work coverage`;
+}
+
+/**
+ * The import's lag, stated once for the page: activity is measured only through `through`, which
+ * is earlier than the window's end. It marks no session; a session is incomplete only when its own
+ * work in the window may be missing.
+ */
+export function measuredThroughLabel(through: string | null | undefined, windowTo: string) {
+  return through && Date.parse(through) < Date.parse(windowTo)
+    ? `measured through ${stamp(through)} UTC`
+    : null;
 }

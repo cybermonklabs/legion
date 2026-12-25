@@ -3,10 +3,16 @@ import { join } from "node:path";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { z } from "zod";
-import { pageSize, type Selection } from "../shared/contract";
+import { type Coverage, pageSize, type Selection } from "../shared/contract";
 import { openModel, openReadModel } from "./model";
 import { withPage } from "./pages";
-import { type SelectionRead, scopeFilter, withSelection } from "./selection";
+import {
+  experimentScopeSql,
+  readHostCoverage,
+  type SelectionRead,
+  scopeFilter,
+  withSelection,
+} from "./selection";
 import { TimelineRead } from "./surfaces/timeline/read";
 
 // Each row migrates and publishes a SQLite file, so a busy shared disk would set its time;
@@ -21,11 +27,13 @@ const selection: Selection = {
 const url = new URL("http://localhost/api/timeline");
 const position = z.string();
 
-async function fixture() {
-  const path = join(await temp(), "activity.sqlite");
+async function fixture(fileBacked = false) {
+  const path = fileBacked ? join(await temp(), "activity.sqlite") : ":memory:";
   const writer = openModel(path);
   writer.db.exec(`
-    UPDATE generation SET id = 'first', start_at = 0, end_at = 100, observed_at = 100, published_at = 100;
+    UPDATE generation SET id = 'first', start_at = 0, end_at = 100, observed_at = 100, published_at = 100,
+      uncounted_work_generation_id = 'first', session_spans_generation_id = 'first';
+    INSERT INTO session_spans VALUES ('worker', 's', 0, 100), ('later-worker', 's', 0, 100);
     INSERT INTO coverage VALUES ('intervals', 'worker', 100, 'complete', 'First coverage.', 100);
     INSERT INTO classifier_coverage VALUES ('worker', 'v2, v1');
     INSERT INTO issues VALUES ('DEMO-1', 'DEMO', 'Root', NULL),
@@ -36,12 +44,12 @@ async function fixture() {
     INSERT INTO classifier_coverage VALUES ('later-worker', 'v4');
     INSERT INTO memberships VALUES ('DEMO-3', 'later-worker', 's', NULL, NULL, 0, 100, '["title"]');
   `);
-  const reader = openReadModel(path);
+  const reader = fileBacked ? openReadModel(path) : writer;
   return {
     writer,
     reader,
     close() {
-      reader.close();
+      if (reader !== writer) reader.close();
       writer.close();
     },
   };
@@ -49,7 +57,7 @@ async function fixture() {
 
 for (const kind of ["selection", "page"]) {
   test(`${kind} reads one scoped snapshot despite a publication after current()`, async () => {
-    const { writer, reader, close } = await fixture();
+    const { writer, reader, close } = await fixture(true);
     try {
       expect(reader.db.query("PRAGMA journal_mode").get()).toEqual({ journal_mode: "wal" });
       const racingReader = {
@@ -58,7 +66,8 @@ for (const kind of ["selection", "page"]) {
           const generation = reader.current();
           writer.db.transaction(() => {
             writer.db.exec(`
-              UPDATE generation SET id = 'second';
+              UPDATE generation SET id = 'second', uncounted_work_generation_id = 'second',
+                session_spans_generation_id = 'second';
               UPDATE coverage SET detail = 'Second coverage.';
               UPDATE classifier_coverage SET versions = 'v3';
               UPDATE issues SET title = 'After publish' WHERE issue_key = 'DEMO-2';
@@ -76,7 +85,7 @@ for (const kind of ["selection", "page"]) {
           .all({ roots: String(bindings.roots) });
       }
       function response(read: SelectionRead) {
-        return { receipt: new TimelineRead(reader.db, read).coverage(), issues: readIssues(read) };
+        return { receipt: new TimelineRead(reader, read).coverage(), issues: readIssues(read) };
       }
       const result =
         kind === "selection"
@@ -111,8 +120,11 @@ for (const kind of ["selection", "page"]) {
         { issue_key: "DEMO-1", title: "Root" },
         { issue_key: "DEMO-2", title: "Before publish" },
       ]);
-      const latest = withSelection(reader, selection, response);
-      expect(latest.receipt.coverage.find((row) => row.source === "intervals")).toEqual({
+      expect(
+        withSelection(reader, selection, response).receipt.coverage.find(
+          (row) => row.source === "intervals"
+        )
+      ).toEqual({
         source: "intervals",
         host: "later-worker",
         through: null,
@@ -182,6 +194,182 @@ test("a selection callback cannot hand back a promise", async () => {
   }
 });
 
+// The caller passes the sessions that belong in the window. Fails if a member without activity
+// points in the window, such as `quiet`, drops out of the count.
+test("a host interval receipt counts each member session once, by cause, activity or not", () => {
+  const model = openModel(":memory:");
+  try {
+    model.db.exec(`
+      UPDATE generation SET id = 'g', uncounted_work_generation_id = 'g';
+      INSERT INTO coverage VALUES ('intervals', 'covered', 100, 'complete', NULL, 100),
+        ('transcripts', 'covered', 100, 'complete', NULL, 100);
+      INSERT INTO uncounted_work VALUES ('covered', 'waiting', 'waiting'),
+        ('covered', 'refused', 'refused'), ('covered', 'unmeasured', 'unmeasured'),
+        ('covered', 'quiet', 'waiting'), ('bare', 'waiting', 'waiting');
+      INSERT INTO activity VALUES ('covered', 'measured', 50, 1), ('covered', 'refused', 50, 1),
+        ('covered', 'unmeasured', 50, 1), ('covered', 'waiting', 50, 1), ('covered', 'quiet', 5, 1),
+        ('bare', 'waiting', 89, 1);
+    `);
+    const sessions = [
+      ["covered", "measured"],
+      ["covered", "refused"],
+      ["covered", "unmeasured"],
+      ["covered", "waiting"],
+      ["covered", "waiting"],
+      ["covered", "quiet"],
+      ["bare", "waiting"],
+    ];
+    const read = () =>
+      readHostCoverage(
+        model.db,
+        { from: 10, to: 90 },
+        {
+          sql: "SELECT value ->> 0 AS host, value ->> 1 AS session_id FROM json_each($sessions)",
+          bindings: { sessions: JSON.stringify(sessions) },
+        }
+      );
+    const transcripts: Coverage[] = [
+      { source: "transcripts", host: "bare", through: null, state: "unknown", detail: null },
+      {
+        source: "transcripts",
+        host: "covered",
+        through: new Date(100).toISOString(),
+        state: "complete",
+        detail: null,
+      },
+    ];
+    expect(read()).toEqual([
+      {
+        source: "intervals",
+        host: "bare",
+        through: null,
+        state: "unknown",
+        detail: "1 session waiting for the classifier.",
+      },
+      {
+        source: "intervals",
+        host: "covered",
+        through: new Date(100).toISOString(),
+        state: "partial",
+        detail:
+          "2 sessions waiting for the classifier. 1 session refused by the classifier. 1 session classified but not measured.",
+      },
+      ...transcripts,
+    ]);
+    model.db.run("UPDATE generation SET id = 'from-a-rolled-back-writer'");
+    const unknown = "Sessions without counted work are not known for this generation.";
+    expect(read()).toEqual([
+      { source: "intervals", host: "bare", through: null, state: "unknown", detail: unknown },
+      {
+        source: "intervals",
+        host: "covered",
+        through: new Date(100).toISOString(),
+        state: "partial",
+        detail: unknown,
+      },
+      ...transcripts,
+    ]);
+  } finally {
+    model.close();
+  }
+});
+
+const experimentScope = { kind: "experiments" as const, ids: ["trial-a", "trial-b"] };
+
+// Fails if a member's stored start or end, not its session's observed span, decides the window.
+test("experiment scope selects the members whose sessions belong in the window", () => {
+  const model = openModel(":memory:");
+  try {
+    model.db.run(`INSERT INTO experiment_memberships
+      (experiment_id, host, session_id, started_at, ended_at, evidence) VALUES
+      ('trial-a', 'modern', 'ends-at-from', 5, 10, '["experiment_path"]'),
+      ('trial-b', 'legacy', 'start-only-before', 9, NULL, '["trial_folder"]'),
+      ('trial-a', 'modern', 'starts-at-to', 20, NULL, '["experiment_path"]'),
+      ('trial-b', 'legacy', 'stored-end-before', 1, 2, '["trial_folder"]'),
+      ('trial-a', 'modern', 'no-span', 10, 15, '["experiment_path"]'),
+      ('unrelated', 'modern', 'overlaps', 10, 15, '["experiment_path"]')`);
+    model.db.run(`INSERT INTO session_spans VALUES ('modern', 'ends-at-from', 5, 10),
+      ('legacy', 'start-only-before', 9, 12), ('modern', 'starts-at-to', 20, 25),
+      ('legacy', 'stored-end-before', 1, 15), ('modern', 'overlaps', 10, 15)`);
+    const { members, bindings } = experimentScopeSql(experimentScope, 10, 20);
+    expect(
+      model.db
+        .query(`WITH ${members} SELECT experiment_id, host, session_id, from_at, to_at
+        FROM scoped_experiment_members ORDER BY experiment_id, session_id`)
+        .all(bindings)
+    ).toEqual([
+      {
+        experiment_id: "trial-b",
+        host: "legacy",
+        session_id: "start-only-before",
+        from_at: 9,
+        to_at: 12,
+      },
+      {
+        experiment_id: "trial-b",
+        host: "legacy",
+        session_id: "stored-end-before",
+        from_at: 1,
+        to_at: 15,
+      },
+    ]);
+  } finally {
+    model.close();
+  }
+});
+
+test("issue scope SQL does not widen an experiment scope to all issues", async () => {
+  const { reader, close } = await fixture();
+  try {
+    const readIssues = ({ scoped }: SelectionRead) =>
+      reader.db.query(`WITH ${scoped} SELECT issue_key FROM scoped ORDER BY issue_key`).all();
+    expect(withSelection(reader, { ...selection, scope: { kind: "all" } }, readIssues)).toEqual([
+      { issue_key: "DEMO-1" },
+      { issue_key: "DEMO-2" },
+      { issue_key: "DEMO-3" },
+    ]);
+    expect(withSelection(reader, { ...selection, scope: experimentScope }, readIssues)).toEqual([]);
+  } finally {
+    close();
+  }
+});
+
+test("scope-wide receipts keep only relevant issue and experiment coverage", async () => {
+  const { writer, reader, close } = await fixture();
+  try {
+    writer.db.run(`INSERT INTO coverage VALUES
+      ('dispatch', NULL, NULL, 'unknown', NULL, NULL),
+      ('memberships', NULL, NULL, 'unknown', NULL, NULL),
+      ('issue links', NULL, NULL, 'unknown', NULL, NULL),
+      ('issue snapshots', NULL, NULL, 'partial', NULL, NULL),
+      ('stage_visits', NULL, NULL, 'unknown', NULL, NULL),
+      ('pull_requests', NULL, NULL, 'unknown', NULL, NULL),
+      ('experiment membership', 'modern', NULL, 'unknown', NULL, NULL),
+      ('legacy trial membership', NULL, NULL, 'unknown', NULL, NULL),
+      ('shared source', NULL, NULL, 'unknown', NULL, NULL)`);
+    const coverage = ({ receipt }: SelectionRead) =>
+      receipt.coverage.map(({ source, host }) => [source, host]);
+    expect(withSelection(reader, selection, coverage)).toEqual([
+      ["dispatch", null],
+      ["issue links", null],
+      ["issue snapshots", null],
+      ["memberships", null],
+      ["pull_requests", null],
+      ["shared source", null],
+      ["stage_visits", null],
+      ["read model", null],
+    ]);
+    expect(withSelection(reader, { ...selection, scope: experimentScope }, coverage)).toEqual([
+      ["experiment membership", "modern"],
+      ["legacy trial membership", null],
+      ["shared source", null],
+      ["read model", null],
+    ]);
+  } finally {
+    close();
+  }
+});
+
 test("an explicit current generation does not make an older cursor valid", async () => {
   const { writer, reader, close } = await fixture();
   try {
@@ -205,10 +393,19 @@ test("an explicit current generation does not make an older cursor valid", async
     expect(
       withPage(reader, { url: nextUrl, selection }, position, [], ({ after }) => after, "first")
     ).toBe(String(pageSize - 1));
+
     writer.db.run("UPDATE generation SET id = 'second'");
     expect(() =>
       withPage(reader, { url: nextUrl, selection }, position, [], () => null, "second")
-    ).toThrow(expect.objectContaining({ code: "stale_generation" }));
+    ).toThrow(
+      // API callers read this message too, so it names the request to repeat, not a screen.
+      expect.objectContaining({
+        code: "stale_generation",
+        message: expect.stringMatching(
+          /^(?!.*\bview\b).*without a generation, or with the current one/
+        ),
+      })
+    );
   } finally {
     close();
   }

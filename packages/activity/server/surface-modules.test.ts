@@ -8,7 +8,7 @@ import { createReader } from "./sources/store";
 import type { Sources } from "./sources/types";
 import { loadSurfaceModules } from "./surface-modules";
 import { registerSurfaces } from "./surface-registry";
-import { routes as timelineRoutes } from "./surfaces/timeline";
+import * as timeline from "./surfaces/timeline";
 
 const directory = temporaryDirectories("activity-surfaces", { root: bunModuleRoot() });
 
@@ -83,7 +83,7 @@ test("a conventional surface appears in the built app without editing a list", a
     },
   });
   const store = createReader({ ACTIVITY_TRANSCRIPT_STORE_URL: upstream.url.href });
-  const registry = registerSurfaces([...surfaces, { routes: timelineRoutes }], store);
+  const registry = registerSurfaces([...surfaces, timeline], store);
   const writer = registry.openWriter(":memory:");
   const sources: Sources = {
     async *issues() {},
@@ -109,7 +109,7 @@ test("a conventional surface appears in the built app without editing a list", a
       signal
     );
     expect(await (await handle(request())).json()).toEqual({ id: published.id, value: 200 });
-    const timelineOnly = createHandler(timelineRoutes({ model: writer, sources }));
+    const timelineOnly = createHandler(timeline.routes({ model: writer, sources }));
     expect((await timelineOnly(request())).status).toBe(404);
     const summaryUrl =
       "http://localhost/api/timeline/summary?from=1970-01-01T00:00:00.100Z&to=1970-01-01T00:00:00.200Z";

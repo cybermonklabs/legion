@@ -1,11 +1,12 @@
 import { EmptyState, Row } from "@legion/design/compositions";
 import { Status } from "@legion/design/forms";
-import { Button } from "@legion/design/ui";
+import { Button, Dialog, DialogPopup } from "@legion/design/ui";
 import { skipToken, useQuery } from "@tanstack/react-query";
 import { type ColumnDef, flexRender, getCoreRowModel, useReactTable } from "@tanstack/react-table";
 import { useWindowVirtualizer } from "@tanstack/react-virtual";
 import {
   lazy,
+  memo,
   Suspense,
   useCallback,
   useEffect,
@@ -17,7 +18,6 @@ import {
 import type { Selection, Window } from "../../../../shared/contract";
 import {
   activityResolutionMs,
-  type IssueRow,
   rolesSchema,
   sessionsSchema,
   type Timeline,
@@ -27,12 +27,24 @@ import { isStaleGeneration, readActivity } from "../../api";
 import { useActivityPages } from "../../pages";
 import { CoverageNotice, LoadError } from "../../receipt";
 import type { SurfaceDescriptor, SurfaceProps } from "../../surface";
-import { Inspector, sessionName, type Target } from "./inspector";
+import {
+  type Group,
+  groupParam,
+  Inspector,
+  sessionName,
+  type Target,
+  targetData,
+} from "./inspector";
 import { Lane, Ruler } from "./plot";
 import {
   activeEffortLabel,
+  cellCount,
+  cellHours,
   classifiedWaitingLabel,
   countLabel,
+  measuredThroughLabel,
+  roundedHoursTitle,
+  rowEffortLabel,
   stamp,
   unknownTimeLabel,
   words,
@@ -42,51 +54,123 @@ import {
 const Minimap = lazy(() => import("./minimap"));
 const timelinePath = "/api/timeline";
 const rowHeight = 44;
-const targetKey = (target: Target) =>
-  JSON.stringify(
-    target.kind === "issue"
-      ? [target.issue.key]
+function targetKey(target: Target) {
+  const { kind, key } = target.group;
+  return JSON.stringify(
+    target.kind === "group"
+      ? [kind, key]
       : target.kind === "role"
-        ? [target.issue.key, target.role.role]
-        : [target.issue.key, target.role.role, target.session.host, target.session.sessionId]
+        ? [kind, key, target.role.role]
+        : [kind, key, target.role.role, target.session.host, target.session.sessionId]
   );
+}
 
 interface RowData {
   id: string;
   target: Target;
 }
 
+type Open = (
+  target: Target,
+  tab: "summary" | "events",
+  button: HTMLElement,
+  markerWindow?: Window
+) => void;
+
+// A lane draws many marks, so it is drawn again only when its own inputs change.
+const TargetLane = memo(function TargetLane({
+  target,
+  ceiling,
+  bucketMs,
+  duration,
+  activityFrom,
+  to,
+  open,
+}: {
+  target: Target;
+  ceiling: number;
+  bucketMs: number;
+  duration: number;
+  activityFrom: string;
+  to: number;
+  open: Open;
+}) {
+  const { group } = target;
+  const data = targetData(target);
+  const from = Date.parse(activityFrom);
+  return (
+    <Lane
+      buckets={duration >= activityResolutionMs ? data.buckets : null}
+      ceiling={ceiling}
+      marks={target.kind === "group" && group.kind === "issue" ? group.row.marks : undefined}
+      inspect={(button, range) =>
+        open(
+          target,
+          "events",
+          button,
+          range && {
+            from: new Date(from + range.first * bucketMs).toISOString(),
+            to: new Date(Math.min(to, from + (range.last + 1) * bucketMs)).toISOString(),
+          }
+        )
+      }
+      label={group.key}
+      bucketMs={bucketMs}
+      duration={duration}
+      activityFrom={activityFrom}
+      activityThrough={data.activityThrough}
+    />
+  );
+});
+
 function TimelineRows({
   first,
-  issues,
+  groups,
   selection,
   reload,
 }: {
   first: Timeline;
-  issues: IssueRow[];
+  groups: Group[];
   selection: Selection;
   reload: () => void;
 }) {
-  const [issueKey, setIssue] = useState<string>();
+  const [expandedGroup, setExpandedGroup] = useState<Group>();
   const [role, setRole] = useState<string>();
   const [inspector, setInspector] = useState<{
     target: Target;
     tab: "summary" | "events";
     serial: number;
+    markerWindow?: Window;
   }>();
   const heading = useRef<HTMLHeadingElement>(null);
   const invoker = useRef<HTMLElement | null>(null);
   const tree = useRef<HTMLDivElement>(null);
   const [scrollMargin, setScrollMargin] = useState(0);
+  const [phone, setPhone] = useState(() => matchMedia("(width < 860px)").matches);
+  useLayoutEffect(() => {
+    const query = matchMedia("(width < 860px)");
+    const update = () => setPhone(query.matches);
+    query.addEventListener("change", update);
+    update();
+    return () => query.removeEventListener("change", update);
+  }, []);
   const generation = first.receipt.generation;
+  const groupKind = groups[0]?.kind;
   const roles = useQuery({
-    queryKey: [timelinePath, "roles", selection, generation, issueKey],
+    queryKey: [
+      timelinePath,
+      "roles",
+      selection,
+      generation,
+      expandedGroup?.kind,
+      expandedGroup?.key,
+    ],
     queryFn:
-      issueKey === undefined
+      expandedGroup === undefined
         ? skipToken
         : ({ signal }) =>
             readActivity(`${timelinePath}/roles`, rolesSchema, selection, signal, {
-              issue: issueKey,
+              [groupParam(expandedGroup)]: expandedGroup.key,
               generation,
             }),
   });
@@ -94,77 +178,124 @@ function TimelineRows({
     `${timelinePath}/sessions`,
     sessionsSchema,
     selection,
-    { issue: issueKey ?? "", role: role ?? "", generation },
+    {
+      ...(expandedGroup && { [groupParam(expandedGroup)]: expandedGroup.key }),
+      role: role ?? "",
+      generation,
+    },
     (page) => page.sessions,
     role !== undefined
   );
 
+  // Each level keeps its row objects while another level changes, so a lane whose data did not
+  // change is not drawn again when a row expands.
+  const groupRows = useMemo(
+    () =>
+      groups.map((group): RowData => {
+        const target: Target = { kind: "group", group };
+        return { id: targetKey(target), target };
+      }),
+    [groups]
+  );
+  const roleRows = useMemo(() => {
+    const group =
+      expandedGroup &&
+      groups.find(({ kind, key }) => kind === expandedGroup.kind && key === expandedGroup.key);
+    if (group === undefined) return [];
+    return (roles.data?.roles ?? []).map((roleRow): RowData => {
+      const target: Target = { kind: "role", group, role: roleRow };
+      return { id: targetKey(target), target };
+    });
+  }, [groups, expandedGroup, roles.data]);
+  const sessionRows = useMemo(() => {
+    const parent = roleRows.find(
+      ({ target }) => target.kind === "role" && target.role.role === role
+    );
+    if (parent?.target.kind !== "role") return [];
+    const { group, role: roleRow } = parent.target;
+    return (sessions.data?.pages ?? []).flatMap(({ sessions: page }) =>
+      page.rows.map((session): RowData => {
+        const target: Target = { kind: "session", group, role: roleRow, session };
+        return { id: targetKey(target), target };
+      })
+    );
+  }, [roleRows, role, sessions.data]);
   const rows = useMemo(() => {
     const rows: RowData[] = [];
-    function add(target: Target) {
-      rows.push({ id: targetKey(target), target });
-    }
-    for (const issue of issues) {
-      add({ kind: "issue", issue });
-      if (issue.key !== issueKey) continue;
-      for (const roleRow of roles.data?.roles ?? []) {
-        add({ kind: "role", issue, role: roleRow });
-        if (roleRow.role !== role) continue;
-        for (const page of sessions.data?.pages ?? []) {
-          for (const session of page.sessions.rows)
-            add({ kind: "session", issue, role: roleRow, session });
-        }
+    for (const row of groupRows) {
+      rows.push(row);
+      const { group } = row.target;
+      if (!expandedGroup || group.kind !== expandedGroup.kind || group.key !== expandedGroup.key)
+        continue;
+      for (const roleRow of roleRows) {
+        rows.push(roleRow);
+        if (roleRow.target.kind === "role" && roleRow.target.role.role === role)
+          rows.push(...sessionRows);
       }
     }
     return rows;
-  }, [issues, issueKey, role, roles.data, sessions.data]);
+  }, [groupRows, roleRows, sessionRows, expandedGroup, role]);
 
-  const open = useCallback((target: Target, tab: "summary" | "events", button: HTMLElement) => {
-    invoker.current = button;
-    setInspector((current) => ({ target, tab, serial: (current?.serial ?? 0) + 1 }));
-  }, []);
+  const open = useCallback(
+    (target: Target, tab: "summary" | "events", button: HTMLElement, markerWindow?: Window) => {
+      invoker.current = button;
+      setInspector((current) => ({
+        target,
+        tab,
+        markerWindow,
+        serial: (current?.serial ?? 0) + 1,
+      }));
+    },
+    []
+  );
   useLayoutEffect(() => {
-    if (!inspector) return;
-    const follow = matchMedia("(width < 860px)").matches;
-    heading.current?.focus({ preventScroll: !follow });
-  }, [inspector]);
+    if (inspector && !phone) heading.current?.focus({ preventScroll: true });
+  }, [inspector, phone]);
 
   const ceiling = Math.max(1, ...first.density);
   const bucketMs = first.bucketMs;
   const activityFrom = first.receipt.window.from;
-  const duration = Date.parse(first.receipt.window.to) - Date.parse(activityFrom);
+  const from = Date.parse(activityFrom);
+  const to = Date.parse(first.receipt.window.to);
+  const duration = to - from;
   const columns = useMemo<ColumnDef<RowData>[]>(
     () => [
       {
         id: "item",
-        header: "Issue / role / session",
+        header:
+          groupKind === "experiment" ? "Experiment / role / session" : "Issue / role / session",
         cell: ({
           row: {
             original: { target },
           },
         }) => {
-          const { issue } = target;
+          const { group } = target;
+          const issue = target.kind === "group" && group.kind === "issue" ? group.row : null;
           const label =
-            target.kind === "issue"
-              ? issue.key
+            target.kind === "group"
+              ? group.key
               : target.kind === "role"
                 ? words(target.role.role)
                 : sessionName(target.session);
           const expanded =
-            target.kind === "issue"
-              ? issueKey === issue.key
+            target.kind === "group"
+              ? expandedGroup !== undefined &&
+                group.kind === expandedGroup.kind &&
+                group.key === expandedGroup.key
               : target.kind === "role" && role === target.role.role;
+          // Both group kinds use the existing top-level label layout.
+          const level = target.kind === "group" ? "issue" : target.kind;
           return (
-            <div className="row-label" data-level={target.kind}>
+            <div className="row-label" data-level={level}>
               {target.kind !== "session" && (
                 <button
                   className="fold"
                   type="button"
                   aria-expanded={expanded}
-                  aria-label={`${expanded ? "Collapse" : "Expand"} ${label}${target.kind === "role" ? ` for ${issue.key}` : ""}`}
+                  aria-label={`${expanded ? "Collapse" : "Expand"} ${label}${target.kind === "role" ? ` for ${group.key}` : ""}`}
                   onClick={() => {
-                    if (target.kind === "issue") {
-                      setIssue(expanded ? undefined : issue.key);
+                    if (target.kind === "group") {
+                      setExpandedGroup(expanded ? undefined : group);
                       setRole(undefined);
                     } else setRole(expanded ? undefined : target.role.role);
                   }}
@@ -184,16 +315,12 @@ function TimelineRows({
                 className="row-title"
                 type="button"
                 aria-label={`Inspect ${label}`}
-                title={target.kind === "issue" ? (issue.title ?? issue.key) : label}
+                title={issue?.title ?? label}
                 onClick={(event) => open(target, "summary", event.currentTarget)}
               >
-                {target.kind === "issue" && issue.status && (
-                  <Status value={{ domain: "issue", state: issue.status }} />
-                )}
+                {issue?.status && <Status value={{ domain: "issue", state: issue.status }} />}
                 <span className="row-key">{label}</span>
-                {target.kind === "issue" && issue.title && (
-                  <span className="row-description">{issue.title}</span>
-                )}
+                {issue?.title && <span className="row-description">{issue.title}</span>}
                 {target.kind === "session" && target.session.title && (
                   <span className="session-suffix">…{target.session.sessionId.slice(-6)}</span>
                 )}
@@ -209,27 +336,17 @@ function TimelineRows({
           row: {
             original: { target },
           },
-        }) => {
-          const data =
-            target.kind === "issue"
-              ? target.issue
-              : target.kind === "role"
-                ? target.role
-                : target.session;
-          return (
-            <Lane
-              buckets={duration >= activityResolutionMs ? data.buckets : null}
-              ceiling={ceiling}
-              marks={target.kind === "issue" ? target.issue.marks : undefined}
-              inspect={(button) => open(target, "events", button)}
-              label={target.issue.key}
-              bucketMs={bucketMs}
-              duration={duration}
-              activityFrom={activityFrom}
-              activityThrough={data.activityThrough}
-            />
-          );
-        },
+        }) => (
+          <TargetLane
+            target={target}
+            ceiling={ceiling}
+            bucketMs={bucketMs}
+            duration={duration}
+            activityFrom={activityFrom}
+            to={to}
+            open={open}
+          />
+        ),
       },
       {
         id: "effort",
@@ -239,28 +356,37 @@ function TimelineRows({
             original: { target },
           },
         }) => {
-          const data =
-            target.kind === "issue"
-              ? target.issue
-              : target.kind === "role"
-                ? target.role
-                : target.session;
+          const data = targetData(target);
+          const parts = data.timeByPart;
           const sessions = "sessions" in data ? data.sessions : undefined;
           const partial = data.partialWorkSessions;
-          const incomplete = workCoverageLabel(partial, sessions, data.activityThrough);
-          const unknown = unknownTimeLabel(data.timeByPart);
+          const incomplete = workCoverageLabel(partial, sessions);
+          const unknown = unknownTimeLabel(parts);
+          // Each line shows a short form that fits the column in full. Its title and the
+          // screen-reader text keep the full words; the phone also hides the trailing word.
           return (
             <div className="row-effort">
-              <span>{activeEffortLabel(data.timeByPart, partial)}</span>
-              {unknown && <small className="row-work-coverage">{unknown}</small>}
+              <span
+                className="row-effort-hours"
+                title={parts ? roundedHoursTitle(parts.work) : undefined}
+              >
+                {rowEffortLabel(parts, partial)}
+              </span>
+              {parts && unknown && (
+                <small className="row-work-coverage" title={unknown}>
+                  <span className="sr-only">{unknown}</span>
+                  <span aria-hidden="true">
+                    {cellHours(parts.unknown)}
+                    <span className="coverage-word"> unknown</span>
+                  </span>
+                </small>
+              )}
               {incomplete ? (
                 <small className="row-work-coverage" title={incomplete}>
                   <span className="sr-only">{incomplete}</span>
                   <span aria-hidden="true">
-                    {sessions === undefined
-                      ? countLabel(partial, "session")
-                      : `${partial} of ${sessions}`}{" "}
-                    incomplete
+                    {cellCount(partial, sessions ?? 1)}
+                    <span className="coverage-word"> incomplete</span>
                   </span>
                 </small>
               ) : sessions !== undefined ? (
@@ -271,7 +397,7 @@ function TimelineRows({
         },
       },
     ],
-    [issueKey, role, activityFrom, ceiling, bucketMs, duration, open]
+    [expandedGroup, role, groupKind, ceiling, bucketMs, activityFrom, to, duration, open]
   );
   const table = useReactTable({
     data: rows,
@@ -302,9 +428,9 @@ function TimelineRows({
   const items = virtualizer.getVirtualItems();
   const selected = inspector && targetKey(inspector.target);
   const branchError =
-    (role !== undefined && sessions.error) || (issueKey !== undefined && roles.error);
+    (role !== undefined && sessions.error) || (expandedGroup !== undefined && roles.error);
   const pending =
-    (role !== undefined && sessions.isPending) || (issueKey !== undefined && roles.isPending);
+    (role !== undefined && sessions.isPending) || (expandedGroup !== undefined && roles.isPending);
   const stale = branchError && isStaleGeneration(branchError);
   const retryBranch = () => {
     if (stale) reload();
@@ -312,8 +438,29 @@ function TimelineRows({
       void (sessions.isFetchNextPageError ? sessions.fetchNextPage() : sessions.refetch());
     } else void roles.refetch();
   };
+  const restoreFocus = () =>
+    invoker.current?.isConnected
+      ? invoker.current
+      : tree.current?.closest("main")?.querySelector<HTMLElement>("h1");
+  const panel = inspector && (
+    <Inspector
+      key={inspector.serial}
+      target={inspector.target}
+      selection={selection}
+      receipt={first.receipt}
+      reload={reload}
+      initialTab={inspector.tab}
+      markerWindow={inspector.markerWindow}
+      headingRef={heading}
+      phone={phone}
+      close={() => {
+        setInspector(undefined);
+        restoreFocus()?.focus({ preventScroll: true });
+      }}
+    />
+  );
   return (
-    <div className={`timeline-workspace${inspector ? " has-inspector" : ""}`}>
+    <div className={`timeline-workspace${inspector && !phone ? " has-inspector" : ""}`}>
       <div className="timeline-grid">
         <div className="lane-head">
           {table.getFlatHeaders().map((header) =>
@@ -361,9 +508,9 @@ function TimelineRows({
             action={stale ? "Reload timeline" : "Retry"}
           />
         )}
-        {issueKey && roles.data?.roles.length === 0 && (
+        {expandedGroup && roles.data?.roles.length === 0 && (
           <p className="lane-message" role="status">
-            No roles recorded for {issueKey}.
+            No roles recorded for {expandedGroup.key}.
           </p>
         )}
         {role && sessions.data?.pages[0]?.sessions.rows.length === 0 && (
@@ -382,21 +529,24 @@ function TimelineRows({
           </div>
         )}
       </div>
-      {inspector && (
-        <Inspector
-          key={inspector.serial}
-          target={inspector.target}
-          selection={selection}
-          receipt={first.receipt}
-          reload={reload}
-          initialTab={inspector.tab}
-          headingRef={heading}
-          close={() => {
-            setInspector(undefined);
-            if (invoker.current?.isConnected) invoker.current.focus();
-            else tree.current?.closest("main")?.querySelector("h1")?.focus();
+      {phone ? (
+        <Dialog
+          open={inspector !== undefined}
+          onOpenChange={(visible) => {
+            if (!visible) setInspector(undefined);
           }}
-        />
+          restoreFocusTo={restoreFocus}
+        >
+          <DialogPopup
+            placement="bottom"
+            className="activity-inspector-dialog"
+            initialFocus={heading}
+          >
+            {panel}
+          </DialogPopup>
+        </Dialog>
+      ) : (
+        panel
       )}
     </div>
   );
@@ -408,17 +558,24 @@ function TimelineView({ selection, setSelection, onWindowRead }: SurfaceProps) {
     timelineSchema,
     selection,
     {},
-    (page) => page.issues
+    (page) => page.experiments ?? page.issues
   );
   const first = query.data?.pages[0];
   const availableWindow = first?.receipt.window;
   useEffect(() => {
     if (availableWindow) onWindowRead({ selection, window: availableWindow });
   }, [availableWindow, onWindowRead, selection]);
-  const issues = useMemo(
-    () => query.data?.pages.flatMap((page) => page.issues.rows) ?? [],
+  const groups = useMemo(
+    () =>
+      query.data?.pages.flatMap((page): Group[] =>
+        page.experiments
+          ? page.experiments.rows.map((row) => ({ kind: "experiment", key: row.id, row }))
+          : page.issues.rows.map((row) => ({ kind: "issue", key: row.key, row }))
+      ) ?? [],
     [query.data]
   );
+  const experimentScope = selection.scope.kind === "experiments";
+  const groupNoun = experimentScope ? "experiment" : "issue";
   const zoomScope = JSON.stringify(selection.scope);
   const [zoomState, setZoomState] = useState<{
     scope: string;
@@ -439,13 +596,31 @@ function TimelineView({ selection, setSelection, onWindowRead }: SurfaceProps) {
     Date.parse(first.receipt.window.to) - Date.parse(first.receipt.window.from) >=
       activityResolutionMs;
   const coverage =
-    first &&
-    workCoverageLabel(
-      first.totals.partialWorkSessions,
-      first.totals.sessions,
-      first.totals.activityThrough
-    );
+    first && workCoverageLabel(first.totals.partialWorkSessions, first.totals.sessions);
   const unknown = first && unknownTimeLabel(first.totals.timeByPart);
+  // The import's lag is one fact for the page, not a mark on each row or session.
+  const through = first
+    ? measuredThroughLabel(first.totals.activityThrough, first.receipt.window.to)
+    : null;
+  const legacyNotConfigured =
+    experimentScope &&
+    first?.receipt.coverage.some(
+      ({ source, host }) => source === "legacy trial membership" && host === null
+    );
+  const selectionIncomplete =
+    first &&
+    (legacyNotConfigured ||
+      first.totals.partialWorkSessions > 0 ||
+      first.totals.activityThrough === null ||
+      Date.parse(first.totals.activityThrough) < Date.parse(first.receipt.window.to) ||
+      first.receipt.coverage.some(
+        ({ source, state }) =>
+          state !== "complete" &&
+          (source === "read model" ||
+            source === "activity buckets" ||
+            source === "experiment membership" ||
+            source === "legacy trial membership")
+      ));
 
   return (
     <main className="timeline">
@@ -454,10 +629,15 @@ function TimelineView({ selection, setSelection, onWindowRead }: SurfaceProps) {
           <p className="eyebrow">Activity explorer</p>
           <h1 tabIndex={-1}>Timeline</h1>
           <p className="timeline-subtitle">
-            {first?.receipt.label ?? "Issues, roles, and sessions"}
+            {first?.receipt.label ??
+              (experimentScope
+                ? "Experiments, roles, and sessions"
+                : "Issues, roles, and sessions")}
           </p>
         </div>
-        {first && <CoverageNotice receipt={first.receipt} />}
+        {first && (
+          <CoverageNotice receipt={first.receipt} selectionIncomplete={selectionIncomplete} />
+        )}
       </header>
       {query.isPending && (
         <p className="loading" role="status">
@@ -476,17 +656,21 @@ function TimelineView({ selection, setSelection, onWindowRead }: SurfaceProps) {
       {first && (
         <>
           <div className="scope-summary">
-            <span>{countLabel(first.totals.issues, "issue")}</span>
+            <span>
+              {countLabel(
+                experimentScope ? (first.totals.experiments ?? 0) : first.totals.issues,
+                groupNoun
+              )}
+            </span>
             <span>{countLabel(first.totals.sessions, "linked session")}</span>
             <span>
               Active effort:{" "}
               {activeEffortLabel(first.totals.timeByPart, first.totals.partialWorkSessions)}
               {coverage && <small className="work-coverage-note"> ({coverage})</small>}
+              {through && <small className="work-coverage-note"> ({through})</small>}
               {unknown && <small className="work-coverage-note"> ({unknown})</small>}
             </span>
-            <span>
-              Classified waiting: {classifiedWaitingLabel(first.totals, first.receipt.coverage)}
-            </span>
+            <span>Classified waiting: {classifiedWaitingLabel(first.totals)}</span>
             <span className="window-caption">
               {stamp(first.receipt.window.from)} – {stamp(first.receipt.window.to)} UTC
             </span>
@@ -494,14 +678,18 @@ function TimelineView({ selection, setSelection, onWindowRead }: SurfaceProps) {
           <section
             className="timeline-card"
             aria-label="Activity timeline"
-            data-testid={issues.length === 0 ? undefined : "timeline-result"}
+            data-testid={groups.length === 0 ? undefined : "timeline-result"}
           >
-            {issues.length === 0 ? (
+            {groups.length === 0 ? (
               <div className="empty-timeline" data-testid="timeline-empty">
-                <h2>No issues in this scope</h2>
+                <h2>No {groupNoun}s in this scope</h2>
                 <EmptyState
                   label="Empty timeline"
-                  message="No issues matched this scope and window in the available data."
+                  message={
+                    legacyNotConfigured
+                      ? "No experiments matched in the available data. This service does not read legacy trials."
+                      : `No ${groupNoun}s matched this scope and window in the available data.`
+                  }
                 />
               </div>
             ) : (
@@ -547,7 +735,7 @@ function TimelineView({ selection, setSelection, onWindowRead }: SurfaceProps) {
                 <TimelineRows
                   key={JSON.stringify([first.receipt.generation, selection])}
                   first={first}
-                  issues={issues}
+                  groups={groups}
                   selection={selection}
                   reload={reload}
                 />
@@ -557,7 +745,7 @@ function TimelineView({ selection, setSelection, onWindowRead }: SurfaceProps) {
                       pending={query.isFetchingNextPage}
                       onClick={() => void query.fetchNextPage()}
                     >
-                      Load more issues
+                      {`Load more ${groupNoun}s`}
                     </Button>
                   </div>
                 )}
@@ -572,15 +760,16 @@ function TimelineView({ selection, setSelection, onWindowRead }: SurfaceProps) {
                       <i className="activity-coverage-key" /> Incomplete activity coverage
                     </span>
                   )}
-                  <span>
-                    <i data-tone="alert" /> Compaction or failure
-                  </span>
-                  <span>
-                    <i data-tone="delivery" /> Pull request
-                  </span>
-                  <span>
-                    <i data-tone="other" /> Other event
-                  </span>
+                  {groups[0]?.kind === "issue" && (
+                    <>
+                      <span>
+                        <i data-tone="alert" /> Compaction or failure
+                      </span>
+                      <span>
+                        <i data-tone="delivery" /> Pull request
+                      </span>
+                    </>
+                  )}
                 </div>
               </>
             )}

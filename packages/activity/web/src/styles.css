@@ -257,19 +257,26 @@ h1 {
 .coverage-detail strong {
   color: var(--color-text);
 }
+.coverage-rule {
+  margin: 0 0 6px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--color-border);
+  color: var(--color-text-muted);
+}
 .scope-summary {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 4px 16px;
+  gap: 4px 10px;
   margin-bottom: 11px;
   color: var(--color-text);
   font-size: 12px;
   font-weight: 600;
 }
-.scope-summary > span + span:not(.window-caption)::before {
+/* The separator ends a fact that another fact follows, so a wrapped line starts with a fact. */
+.scope-summary > span:not(.window-caption):has(+ span:not(.window-caption))::after {
   content: "·";
-  margin-inline-end: 10px;
+  margin-inline-start: 10px;
   color: var(--color-text-muted);
 }
 .window-caption {
@@ -352,7 +359,8 @@ h1 {
 }
 .timeline-grid {
   min-width: 0;
-  --lane-columns: minmax(190px, 0.9fr) minmax(0, 1.8fr) 100px;
+  /* The effort column fits "2,170 h", "21,700 h unknown" and "1.2K/2.7K incomplete" in full. */
+  --lane-columns: minmax(190px, 0.9fr) minmax(0, 1.8fr) 128px;
 }
 .timeline-grid :is(.lane-head, .activity-lane) {
   display: grid;
@@ -480,6 +488,8 @@ h1 {
 .row-effort {
   display: flex;
   height: 100%;
+  min-width: 0;
+  overflow: hidden;
   flex-direction: column;
   justify-content: center;
   align-items: flex-end;
@@ -487,12 +497,16 @@ h1 {
   font-size: 12px;
   white-space: nowrap;
 }
+.row-effort > * {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .row-effort small {
   font-size: 10px;
   color: var(--color-text-muted);
 }
 .row-effort .row-work-coverage {
-  white-space: normal;
   text-align: right;
   line-height: 1.1;
 }
@@ -505,6 +519,12 @@ h1 {
   background-image: linear-gradient(to right, var(--color-border) 1px, transparent 1px);
   background-size: 25% 100%;
   background-position: -1px;
+}
+.lane-events {
+  width: 100%;
+}
+.lane-events:focus-visible {
+  outline-offset: -2px;
 }
 .lane-heat {
   height: 13px;
@@ -520,6 +540,7 @@ h1 {
 }
 .marker-tick {
   position: absolute;
+  pointer-events: none;
   left: clamp(6px, var(--marker-x), calc(100% - 6px));
   transform: translateX(-50%);
   width: 12px;
@@ -742,15 +763,13 @@ h1 {
     monospace;
 }
 
-@media (width < 860px) {
-  .timeline-workspace.has-inspector {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .inspector {
-    position: static;
-    border-top: 1px solid var(--color-border);
-    border-left: 0;
-  }
+.activity-inspector-dialog {
+  max-height: 75dvh;
+  padding: 0;
+}
+.activity-inspector-dialog .inspector {
+  position: static;
+  border: 0;
 }
 
 @media (width < 660px) {
@@ -773,10 +792,15 @@ h1 {
   .shell-controls {
     flex-wrap: wrap;
     margin: 0 0 9px;
-    justify-content: space-between;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) max-content;
   }
   .shell-controls .control {
     min-height: 36px;
+  }
+  .shell-controls .scope-trigger {
+    max-width: 100%;
+    justify-self: start;
   }
   .shell-controls .control-tag {
     display: none;
@@ -786,27 +810,40 @@ h1 {
     padding-top: 17px;
   }
   .timeline-head {
+    position: relative;
     flex-direction: column;
     align-items: flex-start;
     gap: 9px;
     padding-bottom: 12px;
   }
+  .coverage {
+    position: static;
+  }
   .coverage-detail {
     inset-inline: 0 auto;
+    width: min(435px, 100%);
     max-height: none;
   }
+  /* One fact per line: a wrapped line must not start with a separator. */
   .scope-summary {
-    gap: 3px 9px;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 3px;
   }
-  .scope-summary > span + span:not(.window-caption)::before {
-    margin-inline-end: 5px;
+  .scope-summary > span:not(.window-caption):has(+ span:not(.window-caption))::after {
+    content: none;
+  }
+  /* The phone column is too narrow for the word; the cell's title and screen-reader text keep it. */
+  .row-effort .coverage-word {
+    display: none;
   }
   .window-caption {
     flex-basis: 100%;
     margin: 0;
   }
   .timeline-grid {
-    --lane-columns: minmax(108px, 34%) minmax(0, 1fr) 60px;
+    /* Fits "21,700 h", "Unknown" and "1.2K/2.7K" in full. */
+    --lane-columns: minmax(108px, 34%) minmax(0, 1fr) 64px;
   }
   .row-description,
   .row-effort small:not(.row-work-coverage),

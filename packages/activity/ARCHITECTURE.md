@@ -13,26 +13,101 @@ A caller's scope is a filter within that identity's data, not a grant to use a d
 All preview callers must be authorized for the team reader's visibility.
 
 The SQLite read model separates source latency from user requests.
+The service runs each surface's `routes` handlers in a read worker process with its own read-only connection.
+The main process keeps caller identity, assets, OpenAPI, `/api/preview`, the request deadline and the response, so a slow read cannot delay another request.
+Read workers run in two lanes.
+The model lane has `ACTIVITY_READ_WORKERS + 1` workers; each holds one read of the read model, at most `ACTIVITY_READ_WORKERS` run at once, other requests wait in a queue, and the wait counts against their deadline.
+So a slow read leaves another read free to run only when `ACTIVITY_READ_WORKERS` is at least 2 (the default); with 1, a read waits for the slow one to end or pass its deadline.
+The store lane has `max(1, ACTIVITY_READ_WORKERS - 1)` workers for routes that wait on the transcript store (`readsStore`, such as the transcript page); each holds up to eight such reads, because a store read leaves its worker's event loop free, and keeps no activity points.
+So a slow store never takes a worker from reads of the read model, and two transcript pages do not wait for each other.
+At the deadline the request ends; if the worker has not stopped 100 ms later, the service kills it, which also stops its SQLite statement and its other reads; in the model lane the idle spare takes the next request, and in the store lane, which has no spare, the next store read waits for the new worker.
+A request past its deadline never answers 504: it answers 503 `busy` with `Retry-After: 2`, for every route, pooled or in the main process.
+A worker that stops while it holds a request answers it with 503 and `Retry-After`, and the service starts another worker; the browser tries `unavailable` and `busy` reads again at most three times, and `warming` reads until warming ends.
+A worker that stops before it loads the read model starts again after 1 s, and the wait doubles to at most 30 s; each lane counts its own failed starts.
+The service serves once one model-lane worker has loaded the read model (a store-lane worker alone cannot read it), but `/healthz` answers 503 `warming` until every model-lane worker and one store-lane worker have loaded, so a pod first takes traffic only with its spare ready.
+After that, `/healthz` says `degraded` with the count of loaded workers while some have not loaded, and answers 503 `unavailable` while none has.
+When model-lane workers stop before any has loaded, the start answers `/healthz` and data requests with 503 `unavailable` and the count of tries, so nothing waits for a load that keeps failing.
+At start the service listens at once and reads the read model file in order before it starts read workers, because a read of the all-projects day from a cold disk takes longer than the request deadline.
+While it does, `/healthz` answers 503 `warming` with its progress, and data requests answer 503 `warming` with `Retry-After`; assets and `/api/preview` are served.
+A deployment keeps the read model on a memory-backed path (such as `/dev/shm`): the kernel does not drop its pages as it drops a disk file's page cache for the whole node while the pod is far below its own limit; such pages leave memory only to swap.
+After each publish the writer truncates the WAL, which otherwise keeps the whole generation's pages (about 1.2 GB) in memory.
+Measured on the eight-day production model with two read workers: 2.8 GiB at rest, 3.1 GiB after a publish, and a peak of 6.0 GiB during one (the WAL, the writer's temporary files and its own memory).
+A worker handler keeps no in-memory state that another request needs, because each worker has its own memory.
+It may write to a database that its surface owns, not to the read model, with a busy timeout, because other workers can hold the write lock.
+A deadline kill rolls back the worker's open write transaction.
+A surface's `mainRoutes` handlers run in the main process and may keep state between requests, such as a job.
+They get no read model, sources or store, because a read on the main event loop delays every request.
+A main route starts its surface's child process with `spawnSurface` to read or to work longer than a request, and the service kills its children when it stops.
 One writer publishes a generation only after its core and surface updates succeed.
 The writer runs in a child process because a synchronous SQLite publish can block the HTTP event loop.
-The service holds a read-only connection and reads the last committed generation while the writer publishes.
+The service starts the writer, its read workers and surface children by running its own entry again with a mode (`--refresh`, `--read <lane>`, `--surface <name>`), through `selfCommand` in `server/self-command.ts`: in an executable from `bun build --compile` the entry is inside Bun's embedded file system and Bun passes it to the child itself, so the command leaves it out.
+Each read worker holds a read-only connection and reads the last committed generation while the writer publishes.
+Every read-model connection waits up to 5 s for a lock.
+When the last connection closes, SQLite removes the WAL index, and the next connection to open the file rebuilds it; read workers that start together wait for that one instead of failing with `SQLITE_BUSY_RECOVERY`.
 A failed refresh leaves the last complete generation available and records the refresh error separately.
+The writer repeats a store read that the store's door refused with 502, 503 or 504, or whose connection closed, before it returned a row: five tries over about two minutes, at the same pinned cut.
+A read worker makes one try, so a request still answers inside its deadline; when the door refuses that read or its connection fails before a row, the request answers 503 `unavailable` with `Retry-After`, and the browser tries it again.
 The service reports the selected window, generation, and source coverage together.
 The age of a generation is not the import age of its sources.
+The Timeline indexes hold packed activity timestamps.
+They carry the generation ID so a rollback writer cannot leave stale indexes active.
+The reader uses the raw activity rows until the writer prepares indexes for the saved generation.
+At startup each model-lane worker loads the saved generation's compact activity timestamps before it takes a request.
+After a new generation publishes, each model-lane worker loads its timestamps in slices, each in its own transaction that checks the generation, while it keeps serving: a slice stops after 2,000 sessions or 8 ms, whichever comes first (within one session), the worker's event loop turns before each slice so a request that arrived during a slice runs before the next one, and a load gives up when a newer generation is published meanwhile.
+The turn before the first slice matters: the 1 s check starts a load from a timer, and Bun runs an immediate queued from a timer before it reads IPC, but one queued from an immediate after it.
+A read never loads timestamps itself: until its worker has them, it reads the activity rows from SQLite.
+A store-lane worker and a surface child process open the read model without timestamps and read SQLite.
+The Timeline surface prepares issue bucket counts for exact one-day and seven-day windows at publish time.
+Other windows use the indexed points without changing the requested bucket boundaries.
+A session belongs to an issue, experiment, project or all projects for its observed span: the first to the last time the generation records for it in its transcript span, its activity points and, when the generation counts its work, its counted intervals.
+When a claim is its only evidence for an issue, it belongs to that issue during each claim period the store records (`claim_periods`), inside that span.
+The writer stores those periods (`membership_claims`) and stamps them with the generation; a reader uses them only for the generation whose writer wrote them, so a rolled-back writer's generation falls back to the claim row's own start and end, and the next refresh of this writer is a full one.
+The start and end that the store keeps with a membership row do not move when the session continues, so no window or row reads them to place the session in time.
+A link enters a generation when its stored span or its session's transcript overlaps the window, so a session that works on after its stored end is still read.
+`belongingPeriods` in `server/model/session-spans.ts` is the one definition of that period, and each receipt states it in `workRule`.
+Every Timeline number counts a session only while it belongs to the row, and once per row: session and coverage counts, density, state totals, roles, session rows, totals, and the sessions of the host receipt.
+At publish, Timeline stores each issue, experiment, project and all projects with its sessions' merged periods and its state totals per UTC hour, with work clipped to each session's measured frontier.
+A read sums the whole hours of any window and decodes only the two partial hours from each session's hour changes, so no window is rounded.
+A root set, a role and a session row apply the same rule at read time, and so does a read of a generation whose prepared rows another writer wrote.
+A session row shows the session's observed span, not the start and end of its membership row.
+A total counts a session once, so it equals its issue rows less the sessions and the work that more than one of them count.
+The reader refuses a generation that a writer without observed spans published, until the next refresh.
 
 The session key is `(host, session ID)`.
 An issue link may hold several evidence kinds.
 A title, folder, or parent link does not say when work belonged to an issue.
+The writer keeps experiment membership separate from issue links.
+Both populations use the same host-qualified activity and interval facts.
+Modern experiment IDs come from transcript paths on the experiment host.
+Legacy trial IDs come from the configured host and working directory.
+Lack of an issue link does not exclude a session from an experiment.
 A bucket counts sessions with recorded activity, not agents simultaneously at work.
 The source preserves counts per minute and the first and last event times in each minute.
 Windows shorter than a minute do not show activity density because the source can omit interior events.
 State totals retain the classifier's labels.
+The read model keeps no raw intervals.
+For each session, state and UTC hour it stores the elapsed milliseconds and the changes inside that hour.
+A read sums the whole hours in a window and decodes only the two edge hours, so any window is exact.
+The writer derives time outside the classifier from each session's transcript span before it discards the intervals.
+A gap at a window edge counts as residual when the classifier's whole result covers time beyond that edge.
 The writer checks each session's classifier revision against the committed transcript inputs and active classifier epoch.
-It counts a session's intervals only when the published rows match that revision.
+It counts a session's work only when the intervals it summed match that revision, and it stores no sums for a session the cut cannot certify.
+A generation from an earlier artifact has no work sums, so the next refresh rebuilds them in full.
+The migration to work sums empties the raw interval tables and clears the earlier proof column, so a rolled-back reader reports unmeasured work, not zero.
+A rolled-back writer refills those tables; the next full refresh of this writer empties them again.
 Other pending sessions on the same host do not disqualify a certified session.
-Rows and totals report how many linked sessions have incomplete interval coverage.
+A host's interval receipt counts the receipt's own member sessions that belong in the window, with or without activity, and whose work is not counted: waiting for the classifier, refused by it, or classified but not measured.
+The writer stores those sessions with their cause at publish, stamped with the generation; a reader that finds another generation's stamp reports them as not known.
+A session's work is counted once a certified classifier result and the intervals read for it agree on one revision.
+The receipt is complete only with no such session, no held load, and no import or invalidation above the classifier cut.
+Rows and totals count a linked session as incomplete only when its own work in the window may be missing: it has no certified time, or the window ends after its certified time and its last record is later than, or within an hour of, that time (it may have run on after the import's newest record).
+The import's lag marks no session: the page states it once, as the time activity is measured through.
 Transcript coverage has its own cutoff because imports and interval classification advance separately.
 A missing interval read does not mean zero work.
+The browser plots pull request and alert marks, and keeps ordinary events in the inspector.
+A pointer can open the events near a mark without overlapping click targets.
+On a narrow screen, the inspector opens as a dialog so the selected issue stays in place.
+A session's inspector starts reading the first transcript page when it opens, and the Transcript tab shows that same read.
 
 ## Add a surface
 
@@ -42,8 +117,9 @@ A missing interval read does not mean zero work.
    A route pairs the response schema with its handler, so the service uses the same schema for response validation and OpenAPI.
    Declare each route's accepted query fields.
    A route that reads a request body declares its `requestSchema` for OpenAPI and parses the body in its handler.
-   Store queries and row decoders belong to the surface that uses them.
+   Set `experiments: true` only when the route handles an experiment selection.
    Use `deps.store(sql, params, decode, signal)` for a live query.
+   Keep the SQL and its row decoder in the surface.
 
 2. Export a default `SurfaceDescriptor` from `web/src/surfaces/<name>/index.tsx`.
    The browser build discovers these entries with a Vite glob.
@@ -60,16 +136,28 @@ A missing interval read does not mean zero work.
    Give each migration a stable ID that includes the surface name.
    Do not change an applied migration.
    Add a new migration to change the schema.
+   A migration whose change a file may already have under another ID names a `presentWhen` query that returns a row when the change is there; then the migration is recorded without running.
 
-4. Export `refresh(store)` from the server surface entry for data it prepares off the request path.
-   Return your refresh steps.
-   Use the injected store reader in a step's asynchronous `prepare` phase.
-   Pass the step's abort signal to each query.
+4. Export `refresh(store)` from the server surface entry.
+   Return the steps that prepare the surface data.
+   Use the injected store reader in the asynchronous `prepare` phase.
+   Pass the supplied abort signal to each read.
    Return a synchronous function to write the prepared records to SQLite.
    The writer runs that function in the transaction that publishes the core generation.
    Do not call a source or retain the writer connection in that function.
 
-A surface does not edit a shared list to register any of its four entry points.
+5. Export `mainRoutes(deps)` from the server surface entry for routes that keep state between requests, such as a job.
+   The service builds them once, in its main process, and calls `routes(deps)` only in read workers.
+   `deps` holds `dispatchOrigin` and `spawnSurface`, and no read model, sources or store.
+
+6. Export `surfaceProcess` (`{ name, run(deps, channel) }`) from the server surface entry for a main route's reads and for work that outlives a request.
+   A main route starts it with `deps.spawnSurface(name, receive)`, which returns a `SurfaceChild`.
+   The service starts the child from its own entry file with `--surface <name>`, with its own read model, sources and store.
+   The child and the main process exchange structured-clone messages over the channel.
+   Kill the child to stop its work, for example when the request's signal aborts: that also stops a running SQLite statement and hangs up its store requests.
+   The child exits when the service stops.
+
+A surface does not edit a shared list to register any of its six entry points.
 Keep core schema changes with the core writer and update all readers of the changed shape.
 
 ## Requests
@@ -80,12 +168,14 @@ A rolling window ends at the data cut of the generation that the request reads, 
 Read a selection through `withSelection` from `server/selection.ts`, or `withPage` from `server/pages.ts` for a list.
 They resolve the window and read the rows in one SQLite transaction, and `receipt.window` reports the bounds read.
 The server binds the scope and verifies detail membership before a live transcript read.
-Derive the full participating host set in the selection transaction.
-Use `readHostCoverage` from `server/selection.ts` to add transcript and interval receipts for those hosts.
-The helper reports unknown for a participating host without a source receipt.
+The request signal carries cancellation and the request deadline to the reader.
+The reader limits each live store query to the whole seconds left in the request.
+When less than one second is left, it refuses to send a query.
+Pass `readHostCoverage` from `server/selection.ts` the query for the receipt's member sessions in the selection transaction.
+It returns transcript and interval receipts for every host of those sessions and counts their uncounted work.
+It reports unknown for a host without a source receipt.
 Filter a surface's own rows with `scopeFilter` from `server/selection.ts` so every surface applies one scope rule.
 Name the row's own project column when the row can name an issue that has no snapshot in the read model.
-The request signal carries cancellation and the request deadline to the reader.
 A keyset continuation is tied to its route, scope, window selector, detail identifiers and generation.
 A continuation from another generation returns 409 `stale_generation`; one from another selection returns 400 `invalid_cursor`.
 On a generation conflict, restart the list rather than joining pages from different generations.

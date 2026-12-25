@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 
 import { createSources, TranscriptObservationError } from "./index";
 import { queries } from "./queries";
+import { type StoreReader, StoreResponseError } from "./store";
 import type { Sources } from "./types";
 
 const cut = { from: 1_900_000_000_000, to: 1_900_000_060_000, previous: null };
@@ -14,10 +15,209 @@ async function collect<T>(rows: AsyncIterable<T>) {
   return out;
 }
 
+test("batches classifier interval reads without dropping or duplicating session keys", async () => {
+  await fixture(async (source, requests) => {
+    const sessions = Array.from({ length: 1025 }, (_, index) => ({
+      host,
+      sessionId: `session-${index}`,
+    }));
+    await collect(source.intervals({ ...cut, sessions }, AbortSignal.timeout(2_000)));
+    const queried = requests
+      .filter(isIntervalDataRequest)
+      .map((request) => String(request.get("param_sessions")).match(/session-\d+/g) ?? []);
+    expect(queried.map((batch) => batch.length)).toEqual([...Array(16).fill(64), 1]);
+    expect(queried.flat()).toEqual(sessions.map((row) => row.sessionId));
+  });
+});
+
+function isIntervalDataRequest(form: FormData): boolean {
+  return String(form.get("query")).replaceAll("\r\n", "\n") === queries.intervals;
+}
+
+test("packs classifier keys by estimated stored interval count as well as key count", async () => {
+  const sessions = Array.from({ length: 5 }, (_, index) => ({
+    host: `host-${index}`,
+    sessionId: `session-${index}`,
+  }));
+  await fixture(
+    async (source, requests) => {
+      await collect(source.intervals({ ...cut, sessions }, AbortSignal.timeout(2_000)));
+      const partitions = requests
+        .filter(isIntervalDataRequest)
+        .map((form) => String(form.get("param_sessions")).match(/session-\d+/g) ?? []);
+      expect(partitions).toEqual([
+        ["session-0", "session-1"],
+        ["session-2"],
+        ["session-3", "session-4"],
+      ]);
+    },
+    [],
+    [],
+    undefined,
+    [
+      { ...sessions[0], intervals: "540000" },
+      { ...sessions[1], intervals: "400000" },
+      { ...sessions[2], intervals: "1070000" },
+      { ...sessions[4], intervals: "660000" },
+    ]
+  );
+});
+
+test("splits a memory-refused interval batch without dropping or repeating sessions", async () => {
+  const sessions = Array.from({ length: 5 }, (_, index) => ({
+    host: `host-${index}`,
+    sessionId: `session-${index}`,
+  }));
+  const sizes: number[] = [];
+  await fixture(
+    async (source) => {
+      const rows = await collect(
+        source.intervals({ ...cut, sessions }, AbortSignal.timeout(2_000))
+      );
+      expect(sizes).toEqual([5, 2, 3, 1, 2]);
+      expect(rows.map(({ host, sessionId }) => ({ host, sessionId }))).toEqual(sessions);
+    },
+    [],
+    [],
+    (form) => {
+      const hosts = String(form.get("param_hosts")).match(/host-\d+/g) ?? [];
+      const ids = String(form.get("param_sessions")).match(/session-\d+/g) ?? [];
+      sizes.push(ids.length);
+      if (ids.length > 2)
+        return new Response("Memory limit", {
+          status: 500,
+          headers: { "X-ClickHouse-Exception-Code": "241" },
+        });
+      return new Response(
+        ids
+          .map((sessionId, index) =>
+            JSON.stringify({
+              host: hosts[index],
+              sessionId,
+              from: cut.from,
+              to: cut.to,
+              state: "model",
+              classifier: "fixture",
+              revision: "19000000000000001",
+              classifiedFrom: cut.from,
+              classifiedTo: cut.to,
+            })
+          )
+          .join("\n")
+      );
+    }
+  );
+});
+
+test.each([
+  ["241", 1],
+  ["164", 5],
+])("does not split an irreducible or unrelated store refusal (%s)", async (code, count) => {
+  const sessions = Array.from({ length: count }, (_, index) => ({
+    host,
+    sessionId: `session-${index}`,
+  }));
+  await fixture(
+    async (source, requests) => {
+      await expect(
+        collect(source.intervals({ ...cut, sessions }, AbortSignal.timeout(2_000)))
+      ).rejects.toThrow(`ClickHouse ${code}`);
+      expect(requests.filter(isIntervalDataRequest)).toHaveLength(1);
+    },
+    [],
+    [],
+    () => new Response("Refused", { status: 500, headers: { "X-ClickHouse-Exception-Code": code } })
+  );
+});
+
+test("does not replay an interval batch after delivering part of it", async () => {
+  let reads = 0;
+  const read: StoreReader = async function* (_sql, _params, decode) {
+    if (_sql === queries.intervalSizes) return;
+    reads++;
+    yield decode({
+      host,
+      sessionId,
+      from: cut.from,
+      to: cut.to,
+      state: "model",
+      classifier: "fixture",
+      revision: "19000000000000001",
+      classifiedFrom: cut.from,
+      classifiedTo: cut.to,
+    });
+    throw new StoreResponseError(500, 241);
+  };
+  const sessions = [
+    { host, sessionId },
+    { host, sessionId: "second" },
+  ];
+  const groups = createSources({}, read)
+    .intervals({ ...cut, sessions }, new AbortController().signal)
+    [Symbol.asyncIterator]();
+  await expect(groups.next()).rejects.toThrow("ClickHouse 241");
+  expect(reads).toBe(1);
+});
+
+test("regroups interleaved store rows so each session arrives once with all its intervals", async () => {
+  const row = (session: string, from: number, classifiedFrom: number, classifiedTo: number) => ({
+    host,
+    sessionId: session,
+    from,
+    to: from + 10,
+    state: "model",
+    classifier: "fixture",
+    revision: "19000000000000001",
+    classifiedFrom,
+    classifiedTo,
+  });
+  const read: StoreReader = async function* (sql, _params, decode) {
+    if (sql === queries.intervalSizes) return;
+    for (const raw of [
+      row(sessionId, 0, -50, 40),
+      row("second", 5, 5, 15),
+      row(sessionId, 20, 0, 90),
+    ])
+      yield decode(raw);
+  };
+  const groups = await collect(
+    createSources({}, read).intervals(
+      {
+        ...cut,
+        sessions: [
+          { host, sessionId },
+          { host, sessionId: "second" },
+        ],
+      },
+      new AbortController().signal
+    )
+  );
+  expect(
+    groups.map((group) => [
+      group.sessionId,
+      group.classified,
+      group.intervals.map(({ from }) => from),
+    ])
+  ).toEqual([
+    [sessionId, { from: -50, to: 90 }, [0, 20]],
+    ["second", { from: 5, to: 15 }, [5]],
+  ]);
+  // A bound inside the row's own interval means a decoder drifted from the query.
+  const drifted = createSources({}, async function* (sql, _params, decode) {
+    if (sql !== queries.intervalSizes) yield decode(row(sessionId, 0, 3, 40));
+  }).intervals({ ...cut, sessions: [{ host, sessionId }] }, new AbortController().signal);
+  await expect(collect(drifted)).rejects.toThrow("invalid interval row");
+});
+
+// How many `claim_periods` columns the fake store reports for `events.issue_sessions`.
+let claimColumns = 0;
+
 async function fixture(
   run: (source: Sources, requests: FormData[]) => Promise<void>,
   issues: unknown[] = [],
-  revisions: unknown[] = []
+  revisions: unknown[] = [],
+  intervals?: (form: FormData) => Response,
+  intervalSizes: unknown[] = []
 ) {
   const requests: FormData[] = [];
   const server = Bun.serve({
@@ -27,29 +227,53 @@ async function fixture(
       const form = await request.formData();
       requests.push(form);
       const sql = String(form.get("query"));
+      if (sql.replaceAll("\r\n", "\n") === queries.claimPeriodsColumn)
+        return new Response(`${JSON.stringify({ n: String(claimColumns) })}\n`);
+      if (sql.replaceAll("\r\n", "\n") === queries.membersWithClaimPeriods)
+        return new Response(
+          `${JSON.stringify({
+            issueKey: "DEMO-1",
+            host,
+            sessionId,
+            title: null,
+            role: "implementer",
+            startedAt: cut.from,
+            endedAt: cut.to,
+            evidence: ["claim"],
+            claimPeriods: [
+              [String(cut.from + 10), String(cut.from + 20)],
+              [String(cut.from + 30), null],
+            ],
+          })}\n`
+        );
       if (sql.replaceAll("\r\n", "\n") === queries.issues)
         return new Response(issues.map((row) => JSON.stringify(row)).join("\n"));
       if (sql.replaceAll("\r\n", "\n") === queries.intervalRevisions)
         return new Response(revisions.map((row) => JSON.stringify(row)).join("\n"));
+      if (sql.replaceAll("\r\n", "\n") === queries.intervalSizes)
+        return new Response(intervalSizes.map((row) => JSON.stringify(row)).join("\n"));
       if (sql.replaceAll("\r\n", "\n") === queries.intervals)
-        return Response.json({
-          host,
-          sessionId,
-          from: cut.from,
-          to: cut.to,
-          state: "model",
-          classifier: "fixture",
-          revision: "19000000000000001",
-        });
-      const rows = sql.includes("events.session_intervals_lag")
+        return (
+          intervals?.(form) ??
+          Response.json({
+            host,
+            sessionId,
+            from: cut.from,
+            to: cut.to,
+            state: "model",
+            classifier: "fixture",
+            revision: "19000000000000001",
+            classifiedFrom: cut.from - 5,
+            classifiedTo: cut.to,
+          })
+        );
+      const rows = sql.includes("events.session_intervals_cuts")
         ? [
             {
               host,
               loaded: cut.to - 1,
               classified: cut.to,
               heldSince: null,
-              pending: "0",
-              refused: "0",
               aboveCut: "0",
               invalidations: "0",
               unverifiedIssueLinks: "2",
@@ -59,8 +283,6 @@ async function fixture(
               loaded: null,
               classified: null,
               heldSince: null,
-              pending: "0",
-              refused: "0",
               aboveCut: "0",
               invalidations: "0",
               unverifiedIssueLinks: "0",
@@ -70,9 +292,7 @@ async function fixture(
               loaded: cut.to,
               classified: cut.to,
               heldSince: null,
-              pending: "2",
-              refused: "0",
-              aboveCut: "0",
+              aboveCut: "2",
               invalidations: "0",
               unverifiedIssueLinks: "3",
             },
@@ -81,8 +301,6 @@ async function fixture(
               loaded: cut.to,
               classified: cut.to,
               heldSince: cut.to - 1,
-              pending: "0",
-              refused: "0",
               aboveCut: "0",
               invalidations: "0",
               unverifiedIssueLinks: "0",
@@ -168,7 +386,7 @@ test("rejects malformed projects reported by a public event", async () => {
 });
 
 test("reads the canonical membership identity and preserves each evidence kind", async () => {
-  await fixture(async (source) => {
+  await fixture(async (source, requests) => {
     expect(await collect(source.memberships(cut, new AbortController().signal))).toEqual([
       {
         issueKey: "DEMO-1",
@@ -179,9 +397,44 @@ test("reads the canonical membership identity and preserves each evidence kind",
         startedAt: cut.from,
         endedAt: null,
         evidence: ["title", "folder", "parent", "claim"],
+        claimPeriods: [],
       },
     ]);
+    // Before the store has `claim_periods`, the reader does not name it.
+    expect(requests.map((form) => String(form.get("query")).replaceAll("\r\n", "\n"))).toEqual([
+      queries.claimPeriodsColumn,
+      queries.members,
+    ]);
   });
+});
+
+test("reads each claim period of a root claim row once the store has the column", async () => {
+  claimColumns = 1;
+  try {
+    await fixture(async (source, requests) => {
+      expect(await collect(source.memberships(cut, new AbortController().signal))).toEqual([
+        {
+          issueKey: "DEMO-1",
+          host,
+          sessionId,
+          title: null,
+          role: "implementer",
+          startedAt: cut.from,
+          endedAt: cut.to,
+          evidence: ["claim"],
+          claimPeriods: [
+            { from: cut.from + 10, to: cut.from + 20 },
+            { from: cut.from + 30, to: null },
+          ],
+        },
+      ]);
+      expect(String(requests.at(-1)?.get("query")).replaceAll("\r\n", "\n")).toBe(
+        queries.membersWithClaimPeriods
+      );
+    });
+  } finally {
+    claimColumns = 0;
+  }
 });
 
 test("binds transcript scope and a tie-breaking cursor as typed parameters", async () => {
@@ -287,17 +540,23 @@ test("keeps per-session certification distinct from host lag", async () => {
       if (!revisions) throw new Error("The source does not report interval revisions.");
       const observedAt = cut.to + 100;
       expect(await collect(revisions({ ...cut, observedAt }, signal))).toEqual([
-        { host: lagging, sessionId: "current", revision: "10", certified: true },
-        { host: lagging, sessionId: "stale-load", revision: "11", certified: false },
-        { host: lagging, sessionId: "stale-epoch", revision: "12", certified: false },
+        { host: lagging, sessionId: "current", revision: "10", certified: true, refused: false },
+        {
+          host: lagging,
+          sessionId: "stale-load",
+          revision: "11",
+          certified: false,
+          refused: false,
+        },
+        { host: lagging, sessionId: "refused", revision: "12", certified: false, refused: true },
       ]);
       expect(requests.at(-1)?.get("param_observedAt")).toBe(String(observedAt));
     },
     [],
     [
-      { host: lagging, sessionId: "current", revision: "10", certified: 1 },
-      { host: lagging, sessionId: "stale-load", revision: "11", certified: 0 },
-      { host: lagging, sessionId: "stale-epoch", revision: "12", certified: 0 },
+      { host: lagging, sessionId: "current", revision: "10", certified: 1, refused: 0 },
+      { host: lagging, sessionId: "stale-load", revision: "11", certified: 0, refused: 0 },
+      { host: lagging, sessionId: "refused", revision: "12", certified: 0, refused: 1 },
     ]
   );
 });
@@ -316,7 +575,7 @@ test("refuses an interval revision without a certification decision", async () =
   );
 });
 
-test("raw interval rows carry the exact classifier revision used to read them", async () => {
+test("interval groups carry the exact classifier revision and result bounds", async () => {
   await fixture(async (source) => {
     const rows = await collect(
       source.intervals({ ...cut, sessions: [{ host, sessionId }] }, new AbortController().signal)
@@ -325,11 +584,16 @@ test("raw interval rows carry the exact classifier revision used to read them", 
       {
         host,
         sessionId,
-        from: cut.from,
-        to: cut.to,
-        state: "model",
-        classifier: "fixture",
-        revision: "19000000000000001",
+        classified: { from: cut.from - 5, to: cut.to },
+        intervals: [
+          {
+            from: cut.from,
+            to: cut.to,
+            state: "model",
+            classifier: "fixture",
+            revision: "19000000000000001",
+          },
+        ],
       },
     ]);
   });
@@ -363,7 +627,7 @@ test("issue link coverage reports rejected memberships without certifying claims
       through: null,
       state: "unknown",
       detail:
-        "Rejected membership rows with invalid issue keys: 5. The store does not link sessions from claims or inherit links from claimed parents (Dispatch INFRA-979, row 32).",
+        "Rejected membership rows with invalid issue keys: 5. Rejected membership rows without a transcript host: 0. Claim-linked session coverage depends on the store (Dispatch INFRA-979, row 32).",
     });
   });
 });

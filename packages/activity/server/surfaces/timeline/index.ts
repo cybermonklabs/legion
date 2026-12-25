@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { issueKeySchema, pageSize } from "../../../shared/contract";
+import { experimentIdSchema, issueKeySchema, pageSize } from "../../../shared/contract";
 import {
   markersSchema,
   rolesSchema,
@@ -20,12 +20,12 @@ import { TimelineRead } from "./read";
 export { migrations, refresh } from "./storage";
 
 const issuePosition = z.tuple([z.int().nonpositive(), z.int().nonpositive(), issueKeySchema]);
+const experimentPosition = z.tuple([experimentIdSchema]);
 const sessionPosition = z.tuple([z.int(), identifier, identifier]);
 const timePosition = z.tuple([z.int(), identifier]);
 const issueParameter = {
   name: "issue",
-  required: true,
-  description: "The issue key from the Timeline row.",
+  description: "The issue key from the Timeline row. Use only with an issue scope.",
 };
 const generationParameter = {
   name: "generation",
@@ -37,7 +37,14 @@ const sessionParameter = {
   name: "session",
   description: "The identifier of the selected session. Use it with host.",
 };
-const issueParameters = [issueParameter, generationParameter];
+const issueParameters = [
+  issueParameter,
+  {
+    name: "experimentId",
+    description: "The experiment from the Timeline row. Use only with an experiment scope.",
+  },
+  generationParameter,
+];
 const markerParameters = [...issueParameters, hostParameter, sessionParameter, cursorParameter];
 const transcriptParameters: Parameter[] = [
   ...issueParameters,
@@ -46,13 +53,24 @@ const transcriptParameters: Parameter[] = [
   cursorParameter,
 ];
 
+function groupKey(context: RouteContext): string {
+  if (context.selection.scope.kind === "experiments") {
+    if (context.url.searchParams.has("issue"))
+      throw new HttpError(400, "invalid_row", "Use an experiment, not an issue, in this scope.");
+    return param(context.url, "experimentId", experimentIdSchema, true);
+  }
+  if (context.url.searchParams.has("experimentId"))
+    throw new HttpError(400, "invalid_row", "Use an issue, not an experiment, in this scope.");
+  return param(context.url, "issue", issueKeySchema, true);
+}
+
 export function routes({
   model,
   sources,
   dispatchOrigin,
 }: Omit<SurfaceDependencies, "store">): Route[] {
   function transcriptRequest(context: RouteContext) {
-    const issue = param(context.url, "issue", issueKeySchema, true);
+    const issue = groupKey(context);
     const host = param(context.url, "host", identifier, true);
     const session = param(context.url, "session", identifier, true);
     return withPage(
@@ -61,7 +79,7 @@ export function routes({
       timePosition,
       [issue, host, session],
       ({ read: selection, after, page }) => {
-        const read = new TimelineRead(model.db, selection);
+        const read = new TimelineRead(model, selection);
         read.checkIssue(issue);
         read.checkSession(issue, host, session);
         const { from, to, observedAt } = selection;
@@ -82,28 +100,62 @@ export function routes({
   return [
     defineRoute({
       path: "/api/timeline/summary",
+      experiments: true,
       schema: summarySchema,
       summary: "Read totals for the selected scope and window.",
       handle: ({ selection }) =>
         withSelection(model, selection, (snapshot) => {
-          const read = new TimelineRead(model.db, snapshot);
+          const read = new TimelineRead(model, snapshot);
           return { receipt: read.coverage(), totals: read.totals(false).totals };
         }),
     }),
     defineRoute({
       path: "/api/timeline",
+      experiments: true,
       schema: timelineSchema,
       summary:
         "Read activity in the selected window. Issues are ranked by activity across the stored generation.",
       parameters: [cursorParameter, { ...generationParameter, required: false }],
       handle(context) {
+        const generation = param(context.url, "generation", identifier);
+        if (context.selection.scope.kind === "experiments") {
+          return withPage(
+            model,
+            context,
+            experimentPosition,
+            [],
+            (page) => {
+              const read = new TimelineRead(model, page.read);
+              const groups = read.experiments(page.after, pageSize + 1);
+              const measures = read.issueMeasures(groups.slice(0, pageSize));
+              const { totals, buckets: density } = read.totals(true);
+              return {
+                receipt: read.coverage(),
+                totals,
+                density,
+                bucketMs: read.bucketMs,
+                issues: { rows: [], next: null },
+                experiments: page.page(
+                  groups,
+                  (id) => [id],
+                  (id) => ({
+                    id,
+                    ...(measures.get(id) ?? read.emptyMeasures()),
+                    marks: [],
+                  })
+                ),
+              };
+            },
+            generation
+          );
+        }
         return withPage(
           model,
           context,
           issuePosition,
           [],
           (page) => {
-            const read = new TimelineRead(model.db, page.read);
+            const read = new TimelineRead(model, page.read);
             const issues = read.issues(page.after, pageSize + 1);
             const keys = issues.slice(0, pageSize).map(({ key }) => key);
             const issueMeasures = read.issueMeasures(keys);
@@ -135,23 +187,24 @@ export function routes({
               ),
             };
           },
-          param(context.url, "generation", identifier)
+          generation
         );
       },
     }),
     defineRoute({
       path: "/api/timeline/roles",
+      experiments: true,
       schema: rolesSchema,
       summary: "Read roles for an issue in the selected scope.",
       parameters: issueParameters,
       handle(context) {
-        const issue = param(context.url, "issue", issueKeySchema, true);
+        const issue = groupKey(context);
         const generation = param(context.url, "generation", identifier, true);
         return withSelection(
           model,
           context.selection,
           (snapshot) => {
-            const read = new TimelineRead(model.db, snapshot);
+            const read = new TimelineRead(model, snapshot);
             read.checkIssue(issue);
             return {
               receipt: read.coverage({ issue }),
@@ -164,6 +217,7 @@ export function routes({
     }),
     defineRoute({
       path: "/api/timeline/sessions",
+      experiments: true,
       schema: sessionsSchema,
       summary: "Read one role’s sessions for an issue.",
       parameters: [
@@ -172,7 +226,7 @@ export function routes({
         cursorParameter,
       ],
       handle(context) {
-        const issue = param(context.url, "issue", issueKeySchema, true);
+        const issue = groupKey(context);
         const role = param(context.url, "role", identifier, true);
         return withPage(
           model,
@@ -180,7 +234,7 @@ export function routes({
           sessionPosition,
           [issue, role],
           (page) => {
-            const read = new TimelineRead(model.db, page.read);
+            const read = new TimelineRead(model, page.read);
             read.checkIssue(issue);
             const sessions = read.sessions(issue, role, page.after, pageSize + 1);
             if (sessions.length === 0 && page.after === null)
@@ -189,7 +243,7 @@ export function routes({
                 "role_not_in_scope",
                 "The role is not in this issue and window."
               );
-            const measures = read.sessionMeasures(sessions.slice(0, pageSize));
+            const measures = read.sessionMeasures(issue, sessions.slice(0, pageSize));
             return {
               receipt: read.coverage({ issue, role }),
               sessions: page.page(
@@ -204,7 +258,7 @@ export function routes({
                   return {
                     ...row,
                     startedAt: iso(row.startedAt),
-                    endedAt: row.endedAt === null ? null : iso(row.endedAt),
+                    endedAt: iso(row.endedAt),
                     evidence: sessionRowSchema.shape.evidence.parse(JSON.parse(row.evidence)),
                     buckets,
                     timeByState,
@@ -222,10 +276,17 @@ export function routes({
     }),
     defineRoute({
       path: "/api/timeline/markers",
+      experiments: true,
       schema: markersSchema,
       summary: "Read markers for an issue or one of its sessions.",
       parameters: markerParameters,
       handle(context) {
+        if (context.selection.scope.kind === "experiments")
+          throw new HttpError(
+            404,
+            "markers_unavailable",
+            "Issue markers are not available for experiments. Read the session transcript."
+          );
         const issue = param(context.url, "issue", issueKeySchema, true);
         const host = param(context.url, "host", identifier);
         const session = param(context.url, "session", identifier);
@@ -237,7 +298,7 @@ export function routes({
           timePosition,
           host === undefined || session === undefined ? [issue] : [issue, host, session],
           (page) => {
-            const read = new TimelineRead(model.db, page.read);
+            const read = new TimelineRead(model, page.read);
             read.checkIssue(issue);
             if (host !== undefined && session !== undefined)
               read.checkSession(issue, host, session);
@@ -260,6 +321,8 @@ export function routes({
     }),
     defineRoute({
       path: "/api/timeline/transcript",
+      experiments: true,
+      readsStore: true,
       schema: transcriptSchema,
       summary: "Read recorded entries for a scoped session.",
       parameters: transcriptParameters,

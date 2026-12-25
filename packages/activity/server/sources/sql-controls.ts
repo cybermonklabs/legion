@@ -1,12 +1,33 @@
 import assert from "node:assert/strict";
+import { experimentMembershipQuery } from "./experiments";
+import { createSources } from "./index";
 import { queries } from "./queries";
-import { at, type BoundParameters, h, other, recordSql, runSqlWorkload, s } from "./sql-workload";
+import {
+  at,
+  type BoundParameters,
+  experimentHost,
+  experimentId,
+  experimentRole,
+  experimentSession,
+  h,
+  hostlessSession,
+  legacyHost,
+  legacyId,
+  legacyRoot,
+  legacySession,
+  other,
+  recordSql,
+  runSqlWorkload,
+  s,
+  sqlCut,
+} from "./sql-workload";
 
 const time = (offset: number) => `fromUnixTimestamp64Milli(${at + offset}, 'UTC')`;
 const json = (value: unknown) => quote(JSON.stringify(value));
 function quote(value: string): string {
   return `'${value.replaceAll("\\", "\\\\").replaceAll("'", "\\'")}'`;
 }
+const modernRoot = "/linux-experiments/linux-experiments";
 const tables: Record<string, string> = {
   "events.issue_sessions": `values('issue_key String, host String, session_id String, started_at DateTime64(3), ended_at Nullable(DateTime64(3)), found_by String, worker_role String, role String, is_deleted UInt8, version UInt64',
     ('DEMO-1','${h}','${s}',${time(100_000)},${time(110_000)},'title','obsolete','',0,0),
@@ -16,16 +37,42 @@ const tables: Record<string, string> = {
     ('DEMO-1','${h}','deleted',${time(10)},${time(500)},'title','','worker',1,${(at + 10) * 1000}),
     ('DEMO-1','${h}','left-edge',${time(0)},${time(5)},'title','','worker',0,1),
     ('DEMO-1','${h}','right-edge',${time(120_000)},NULL,'title','','worker',0,1),
-    ('DEMO-1','uncovered','farm',${time(10)},NULL,'parent','','worker',0,1),
+    ('DEMO-1','uncovered','farm',${time(10)},NULL,'cwd','','worker',0,1),
+    ('DEMO-1','','${hostlessSession}',${time(10)},${time(500)},'claim','','worker',0,1),
     ('DEMO-2','${h}','old-comment',${time(10)},${time(500)},'title','','worker',0,1),
     ('DEMO-9','${h}','membership-only',${time(-10)},NULL,'title','','worker',0,1),
     ('A-DEMO-9','${h}','other-project',${time(10)},${time(500)},'title','','worker',0,1),
     ('DEMO-007','fixture-unverified','malformed-link',${time(10)},${time(500)},'title','','worker',0,1),
-    ('DEMO-10','${h}','deleted-only',${time(10)},${time(500)},'title','','worker',1,1))`,
-  "transcripts.sessions_latest": `values('host String, session_id String, batch Int32, title Nullable(String), cwd Nullable(String), started_at Nullable(DateTime64(3)), ended_at Nullable(DateTime64(3))',
-    ('${h}','${s}',1,'Legion worker · DEMO-1','/legion/workspaces/example/job/demo-1',${time(6)},${time(990)}),
-    ('${other}','${s}',1,NULL,'/legion/workspaces/example/job/demo-2',${time(1002)},${time(1997)}),
-    ('uncovered','farm',1,NULL,'/example/agents/farm/demo-1-implementer',${time(11)},NULL))`,
+    ('DEMO-10','${h}','deleted-only',${time(10)},${time(500)},'title','','worker',1,1),
+    ('DEMO-6','${h}','stale-link',${time(-100)},${time(-50)},'title','','worker',0,1),
+    ('DEMO-6','fixture-late','late-batch',${time(-100)},${time(-50)},'title','','worker',0,1))`,
+  "transcripts.sessions": `values('host String, session_id String, batch Int32, title Nullable(String), cwd Nullable(String), path Nullable(String), role Nullable(String), started_at Nullable(DateTime64(3)), ended_at Nullable(DateTime64(3))',
+    ('${h}','${s}',1,'Legion worker · DEMO-1','/legion/workspaces/example/job/demo-1',NULL,NULL,${time(6)},${time(990)}),
+    ('${h}','stale-link',1,'Legion worker · DEMO-6',NULL,NULL,NULL,${time(-100)},${time(3000)}),
+    ('fixture-late','late-batch',1,'Legion worker · DEMO-6',NULL,NULL,NULL,${time(-100)},${time(3000)}),
+    ('${other}','${s}',1,NULL,'/legion/workspaces/example/job/demo-2',NULL,NULL,${time(1002)},${time(1997)}),
+    ('uncovered','farm',1,NULL,'/example/agents/farm/demo-1-implementer',NULL,NULL,${time(11)},NULL),
+    ('${experimentHost}','${experimentSession}',1,'',NULL,'${modernRoot}/${experimentId}/omp/run.jsonl','${experimentRole}',${time(59_000)},${time(61_000)}),
+    ('${experimentHost}','${experimentSession}',3,'Replacement title',NULL,'${modernRoot}/fixture-renamed/omp/run.jsonl','new-role',${time(59_100)},NULL),
+    ('${experimentHost}','${experimentSession}',4,NULL,NULL,'${modernRoot}/fixture-pending/omp/run.jsonl',NULL,${time(59_200)},NULL),
+    ('${experimentHost}','fixture-loose-path',1,'${experimentId}',NULL,'/fixture/linux-experiments/trials/Example',NULL,${time(100)},${time(200)}),
+    ('${experimentHost}','fixture-uppercase-id',1,NULL,NULL,'${modernRoot}/Fixture-Upper/codex/run.jsonl',NULL,${time(100)},${time(200)}),
+    ('${experimentHost}','fixture-notes-path',1,NULL,'${modernRoot}/${experimentId}/omp/run.jsonl','${modernRoot}/fixture-notes/notes/run.jsonl',NULL,${time(100)},${time(200)}),
+    ('${legacyHost}','${experimentSession}',1,NULL,NULL,'${modernRoot}/${experimentId}/omp/run.jsonl',NULL,${time(100)},${time(200)}),
+    ('${experimentHost}','${legacySession}',1,NULL,'${legacyRoot}/${legacyId}',NULL,NULL,${time(100)},${time(200)}),
+    ('${legacyHost}','${legacySession}',1,'Not the trial name','${legacyRoot}/${legacyId}',NULL,'${experimentRole}',${time(100)},${time(200)}),
+    ('${legacyHost}','fixture-legacy-container',1,NULL,'${legacyRoot}/trials',NULL,NULL,${time(100)},${time(200)}),
+    ('${legacyHost}','fixture-legacy-nested',1,NULL,'${legacyRoot}/${legacyId}/subdir',NULL,NULL,${time(100)},${time(200)}),
+    ('${legacyHost}','fixture-legacy-sibling',1,NULL,'${legacyRoot}-other/${legacyId}',NULL,NULL,${time(100)},${time(200)}),
+    ('${experimentHost}','fixture-ended-at-from',1,'Unrelated title',NULL,'${modernRoot}/fixture-edge/claude/run.jsonl','${experimentRole}',${time(0)},${time(5)}),
+    ('${experimentHost}','fixture-ended-at-from',3,'No experiment',NULL,'${modernRoot}/fixture-edge/notes/run.jsonl','${experimentRole}',${time(0)},${time(5)}),
+    ('${experimentHost}','fixture-started-at-from',1,NULL,NULL,'${modernRoot}/fixture-edge/codex/run.jsonl','${experimentRole}',${time(5)},NULL),
+    ('${experimentHost}','fixture-ended-before-from',1,NULL,NULL,'${modernRoot}/fixture-edge/omp/run.jsonl',NULL,${time(0)},${time(4)}),
+    ('${experimentHost}','fixture-started-before-from',1,NULL,NULL,'${modernRoot}/fixture-edge/omp/run.jsonl',NULL,${time(4)},NULL),
+    ('${experimentHost}','fixture-started-at-to',1,NULL,NULL,'${modernRoot}/fixture-edge/omp/run.jsonl',NULL,${time(120_000)},NULL),
+    ('${experimentHost}','fixture-late-run',2,NULL,NULL,'${modernRoot}/fixture-late/omp/run.jsonl',NULL,${time(100)},${time(200)}),
+    ('${experimentHost}','fixture-at-observation',3,NULL,NULL,'${modernRoot}/fixture-load-edge/omp/run.jsonl',NULL,${time(100)},${time(200)}),
+    ('${experimentHost}','fixture-uncommitted-run',4,NULL,NULL,'${modernRoot}/fixture-uncommitted/omp/run.jsonl',NULL,${time(100)},${time(200)}))`,
   "events.dispatch_events_public": `values('issue_key String, project String, event_id UInt64, type String, actor_id String, actor_kind String, issued_at DateTime64(3), written_at DateTime64(3), payload String',
     ('DEMO-1','DEMO',1,'issue.created','','user',${time(-30)},${time(-30)},${json({ title: "Child", status: "todo", parent: "DEMO-2", ancestors: ["DEMO-2"] })}),
     ('DEMO-1','DEMO',2,'issue.claimed','${s}','session',${time(20)},${time(25)},'{}'),
@@ -39,18 +86,24 @@ const tables: Record<string, string> = {
     ('DEMO-9','DEMO',9,'issue.created','','user',${time(10)},${time(130_000)},${json({ title: "Not observed" })}))`,
   "transcripts.loads": `values('host String, batch Int32, loaded_at DateTime64(3), _block_number UInt64',
     ('${h}',1,${time(0)},10),('${h}',2,${time(125_000)},20),('${h}',3,${time(140_000)},30),
-    ('${h}',4,${time(-1)},0),('${other}',2,${time(-1)},35),('${other}',1,${time(130_000)},40),
-    ('uncovered',2,${time(130_000)},45),('fixture-clean',1,${time(119_000)},50),('fixture-held',1,${time(119_000)},60))`,
+    ('${h}',4,${time(-1)},0),('fixture-late',1,${time(500_000)},95),('${other}',2,${time(-1)},35),('${other}',1,${time(130_000)},40),
+    ('uncovered',2,${time(130_000)},45),('fixture-clean',1,${time(119_000)},50),('fixture-held',1,${time(119_000)},60),
+    ('${experimentHost}',1,${time(60_100)},80),('${experimentHost}',2,${time(125_000)},81),
+    ('${experimentHost}',3,${time(130_000)},82),('${legacyHost}',1,${time(60_100)},83),('',1,${time(200)},90))`,
   "transcripts.resets": `values('host String, batch Int32, session_id String, scope Nullable(String)',
     ('${h}',2,'reset',NULL), ('${h}',2,'${s}','usage'), ('${other}',1,'future-reset',NULL))`,
   "events.session_batches": `values('host String, batch Int32, session_id String',
     ('${h}',1,'${s}'), ('${h}',1,'old-comment'), ('${h}',2,'old-comment'), ('${h}',3,'old-comment'),
     ('${h}',2,'corrected'), ('${h}',2,'${s}'), ('${h}',3,'${s}'), ('${other}',1,'future'), ('${other}',1,'${s}'),
     ('${h}',4,'membership-only'), ('${h}',4,'left-edge'), ('${h}',4,'other-project'),
-    ('${other}',2,'${s}'), ('uncovered',2,'farm'))`,
+    ('${h}',1,'future-invalidation'), ('${h}',1,'compacted-work'), ('${h}',99,'compacted-work'),
+    ('${other}',2,'${s}'), ('uncovered',2,'farm'),
+    ('${experimentHost}',1,'${experimentSession}'), ('${experimentHost}',2,'${experimentSession}'), ('${experimentHost}',3,'${experimentSession}'),
+    ('${experimentHost}',4,'${experimentSession}'),
+    ('${experimentHost}',2,'fixture-late-run'), ('${legacyHost}',1,'${legacySession}'))`,
   "events.session_invalidations": `values('host String, session_id String, at DateTime64(3), _block_number UInt64',
     ('${h}','invalidated',${time(115_000)},70), ('${h}','${s}',${time(7)},10),
-    ('${h}','other-project',${time(130_001)},80))`,
+    ('${h}','other-project',${time(130_001)},80), ('${h}','future-invalidation',${time(130_001)},80))`,
   "transcripts.load_starts": `values('host String, batch Int32, started_at DateTime64(3)',
     ('${h}',2,${time(124_000)}), ('uncovered',1,${time(2)}), ('fixture-held',2,${time(119_500)}))`,
   "transcripts.messages": `values('host String, session_id String, batch Int32, seq Int64, ts Nullable(DateTime64(3)), role String, kind String, text String, raw_file String, raw_line Int64, source_entry_id Nullable(String), source_entry_row Nullable(Int64)',
@@ -65,42 +118,57 @@ const tables: Record<string, string> = {
     ('${other}','${s}',1,7,${time(60_010)},'compaction','system','not yet imported','sample.jsonl',7,NULL,NULL),
     ('${h}','${s}',1,8,${time(60_002)},'assistant','assistant','before display bucket boundary','sample.jsonl',8,NULL,NULL),
     ('${h}','${s}',2,9,${time(30)},'assistant','assistant','newly observed append','sample.jsonl',9,NULL,NULL),
-    ('${h}','${s}',3,10,${time(35)},'assistant','assistant','unobserved append','sample.jsonl',10,NULL,NULL))`,
+    ('${h}','${s}',3,10,${time(35)},'assistant','assistant','unobserved append','sample.jsonl',10,NULL,NULL),
+    ('${experimentHost}','${experimentSession}',1,1,${time(59_020)},'assistant','assistant','Synthetic experiment activity','run.jsonl',1,NULL,NULL),
+    ('${legacyHost}','${legacySession}',1,1,${time(150)},'assistant','assistant','Synthetic legacy activity','run.jsonl',1,NULL,NULL),
+    ('${legacyHost}','${experimentSession}',1,1,${time(150)},'assistant','assistant','Wrong corpus','run.jsonl',1,NULL,NULL),
+    ('${experimentHost}','${legacySession}',1,1,${time(150)},'assistant','assistant','Wrong corpus','run.jsonl',1,NULL,NULL),
+    ('','${hostlessSession}',1,1,${time(20)},'assistant','assistant','Hostless activity must not publish','sample.jsonl',1,NULL,NULL))`,
   "transcripts.calls": `values('host String, session_id String, batch Int32, call_id String, started_at Nullable(DateTime64(3)), tool Nullable(String), intent Nullable(String), command Nullable(String), rev Int64',
     ('${h}','${s}',3,'call',${time(120_000)},'tool',NULL,'outside',1),
-    ('${h}','late-tool',3,'late-call',${time(25)},'tool',NULL,'unobserved replacement',2))`,
+    ('${h}','late-tool',3,'late-call',${time(25)},'tool',NULL,'unobserved replacement',2),
+    ('${experimentHost}','${experimentSession}',1,'run-call',${time(60_030)},'tool',NULL,'synthetic check',1))`,
   "events.session_intervals_epochs": "values('epoch UInt64', (6), (7))",
   "events.session_state_sets": `values('host String, session_id String, classifier String, outcome String, version UInt64, cut_loads Int64, cut_inval Int64, epoch UInt64, intervals Array(Tuple(state String, started_at DateTime64(3), ended_at DateTime64(3), clock String, counted UInt8))',
     ('${h}','${s}','r-old','ok',1,10,0,6,[('model',${time(8)},${time(900)},'whole',1)]),
-    ('${h}','${s}','r-current','ok',2,30,10,7,[('stalled',${time(8)},${time(900)},'whole',1),('tool_work',${time(900)},${time(1000)},'120',1)]),
+    ('${h}','${s}','r6-2026-12-22.2','ok',2,30,10,7,[('stalled',${time(8)},${time(900)},'whole',1),('tool_work',${time(900)},${time(1000)},'120',1)]),
     ('${h}','old-comment','r-current','ok',3,20,0,7,[('model',${time(10)},${time(500)},'whole',1)]),
     ('${other}','${s}','r-current','ok',2,40,0,6,[('model',${time(1000)},${time(2000)},'whole',1)]),
     ('uncovered','farm','r-current','ok',1,45,0,7,[]),
     ('${h}','membership-only','r-current','ok',1,0,0,7,[]),
     ('${h}','other-project','r-current','ok',1,0,0,7,[]),
+    ('${h}','future-invalidation','r-current','ok',1,10,80,7,[]),
+    ('${h}','compacted-work','r-current','ok',1,90,0,7,[]),
     ('${h}','left-edge','r-current','ok',1,0,0,7,[]),
-    ('${h}','left-edge','r-current','refused',2,0,0,7,[]))`,
-  "events.session_intervals_lag": `values('host String, cut_taken_at Nullable(DateTime64(3)), held_since Nullable(DateTime64(3)), pending_sessions UInt64, refused_sessions UInt64, commits_above_cut UInt64, invalidations_above_cut UInt64',
-    ('${h}',${time(125_000)},NULL,1,0,0,0),
-    ('fixture-clean',${time(119_500)},NULL,0,0,0,0),
-    ('fixture-held',${time(119_500)},${time(119_500)},2,0,1,0))`,
+    ('${h}','left-edge','r-current','refused',2,0,0,7,[]),
+    ('${experimentHost}','${experimentSession}','r6-2026-12-22.2','ok',4,81,0,7,[('model',${time(59_000)},${time(61_000)},'whole',1)]))`,
+  "events.session_intervals_cuts": `values('taken_at DateTime64(3), cut_loads Int64, cut_inval Int64',
+    (${time(100_000)},40,70), (${time(125_000)},60,80))`,
   "events.stage_visits_public": `values('issue_key String, vid String, stage String, started_at Nullable(DateTime64(3)), result String',
     ('DEMO-1','visit-id','review',${time(123)},'done'))`,
   "events.issue_pull_requests_public": `values('issue_key String, repo String, number UInt64, opened_at Nullable(DateTime64(3)), merged_at Nullable(DateTime64(3)), closed_at Nullable(DateTime64(3))',
     ('DEMO-1','example/example',1,${time(100)},${time(200)},NULL))`,
+  // The store has no `claim_periods` column until the store adds it.
+  "system.columns": `values('database String, table String, name String',
+    ('events','issue_sessions','found_by'), ('events','issue_sessions','version'))`,
 };
 
 // Restrict the SQL passed to the read-only store to local expressions over inline rows.
 const localFunctions = new Set(
-  `and any argmax argmaxif arraydistinct arrayexists arrayfilter arrayjoin arraypushback arrayzip
+  `and any argmax argmaxif argmaxornull arraydistinct arrayexists arrayfilter arrayjoin arraymap arraymax arraymin arraypushback arrayzip
    as assumenotnull cast coalesce concat count countif distinct empty extract from
-   fromunixtimestamp64milli groupuniqarray has hex if ifnull in isnull join jsonextract jsonextractstring
-   match max maxornull min multiif not nullif on or over qualify select sha256 startswith substringutf8
-   sum toint64 tojsonstring tostartofminute tostring touint8 touint64 tounixtimestamp64milli tuple upper
-   where with`.split(/\s+/)
+   fromunixtimestamp64milli grouparray groupuniqarray has hex if ifnull in isnull join jsonextract jsonextractstring
+   length match max maxornull min minornull multiif not nullif on or over qualify select sha256 startswith substring substringutf8
+   sum todatetime64 toint64 tojsonstring tonullable tostartofminute tostring touint8 touint64 tounixtimestamp64milli tuple
+   tupleelement upper prewhere where with`.split(/\s+/)
 );
 
-export function fixtureQuery(sql: string, params: BoundParameters): string {
+export function fixtureQuery(
+  sql: string,
+  params: BoundParameters,
+  replaced: Record<string, string> = {}
+): string {
+  const relations = { ...tables, ...replaced };
   const masked = sql.replace(/'(?:\\.|''|[^'\\])*'|`(?:from|to)`|\{\w+:[^}]+\}/g, (value) =>
     (value[0] === "{" ? "?" : "").padEnd(value.length)
   );
@@ -155,11 +223,16 @@ export function fixtureQuery(sql: string, params: BoundParameters): string {
       edits.push({ start, end, replacement: cte });
       continue;
     }
-    const rows = Object.hasOwn(tables, name) ? tables[name] : undefined;
+    const sessionView = name === "transcripts.sessions_latest";
+    const rows = sessionView
+      ? relations["transcripts.sessions"]
+      : Object.hasOwn(relations, name)
+        ? relations[name]
+        : undefined;
     assert(rows, `No synthetic fixture relation for ${name}`);
-    // Resolve the entire row before the emitted query applies its tombstone and window filters.
-    const latest =
-      name === "events.issue_sessions" && final
+    const latest = sessionView
+      ? " ORDER BY batch DESC LIMIT 1 BY host, session_id"
+      : name === "events.issue_sessions" && final
         ? " ORDER BY version DESC LIMIT 1 BY issue_key, host, session_id"
         : "";
     edits.push({ start, end, replacement: `(SELECT * FROM ${rows}${latest})` });
@@ -167,10 +240,21 @@ export function fixtureQuery(sql: string, params: BoundParameters): string {
   for (const { start, end, replacement } of edits.sort((a, b) => b.start - a.start)) {
     sql = sql.slice(0, start) + replacement + sql.slice(end);
   }
+  // The inline relations have no MergeTree marks. Keep the same predicate as a logical filter.
+  if (sql.includes(" PREWHERE ")) {
+    assert.equal((sql.match(/\bPREWHERE\b/g) ?? []).length, 1);
+    sql = sql.replace(" PREWHERE (host, session_id) IN ", " WHERE (host, session_id) IN ");
+    assert(!/\bPREWHERE\b/.test(sql), "Unexpected synthetic prefilter");
+  }
   const values = new Map(params);
   return sql.replace(/\{(\w+):([^}]+)\}/g, (_, key, type) => {
     const value = values.get(key);
     assert(value !== undefined, `Missing synthetic fixture parameter ${key}`);
+    if (key === "legacyHost" || key === "legacyRoot") {
+      const expected = key === "legacyHost" ? legacyHost : legacyRoot;
+      assert(type === "String" && value === expected, `Unexpected synthetic fixture ${key}`);
+      return `CAST(${quote(expected)}, 'String')`;
+    }
     if (type === "String") {
       assert(/^[a-zA-Z0-9_-]*$/.test(value), "Unexpected synthetic fixture string");
       return `CAST(${quote(value)}, 'String')`;
@@ -211,7 +295,12 @@ function readClickHouse(tq: string, sql: string) {
 if (import.meta.main) {
   const tq = Bun.which("tq");
   assert(tq, "Install tq to run the synthetic SQL controls");
-  const names = new Set<string>(Object.values(queries));
+  const names = new Set<string>([
+    ...Object.values(queries),
+    experimentMembershipQuery({ ...sqlCut, previous: null }, undefined).sql,
+    experimentMembershipQuery({ ...sqlCut, previous: null }, { host: legacyHost, root: legacyRoot })
+      .sql,
+  ]);
   const recording = recordSql((sql, params) => {
     assert(names.has(sql), "The synthetic recorder accepts only emitted Activity source SQL");
     return readClickHouse(tq, fixtureQuery(sql, params));
@@ -219,9 +308,10 @@ if (import.meta.main) {
   const versionRows = readClickHouse(
     tq,
     fixtureQuery(
-      `SELECT session_id, worker_role, is_deleted FROM events.issue_sessions
+      `SELECT session_id, worker_role, is_deleted, found_by FROM events.issue_sessions
        WHERE (issue_key = 'DEMO-1' AND host = '${h}' AND session_id IN ('${s}', 'deleted'))
           OR (issue_key = 'DEMO-007' AND host = 'fixture-unverified')
+          OR (issue_key = 'DEMO-1' AND host = '' AND session_id = '${hostlessSession}')
        ORDER BY session_id, version`,
       []
     )
@@ -230,19 +320,79 @@ if (import.meta.main) {
     .split("\n")
     .map((row) => JSON.parse(row));
   assert.deepEqual(versionRows, [
-    { session_id: "deleted", worker_role: "", is_deleted: 0 },
-    { session_id: "deleted", worker_role: "", is_deleted: 1 },
-    { session_id: "malformed-link", worker_role: "", is_deleted: 0 },
-    { session_id: "same-id", worker_role: "obsolete", is_deleted: 0 },
-    { session_id: "same-id", worker_role: "worker", is_deleted: 0 },
+    { session_id: "deleted", worker_role: "", is_deleted: 0, found_by: "title" },
+    { session_id: "deleted", worker_role: "", is_deleted: 1, found_by: "title" },
+    { session_id: hostlessSession, worker_role: "", is_deleted: 0, found_by: "claim" },
+    { session_id: "malformed-link", worker_role: "", is_deleted: 0, found_by: "title" },
+    { session_id: "same-id", worker_role: "obsolete", is_deleted: 0, found_by: "title" },
+    { session_id: "same-id", worker_role: "worker", is_deleted: 0, found_by: "parent" },
   ]);
   console.log(
-    "raw membership control: contradictory live revisions, a tombstone and a malformed issue key"
+    "raw membership control: contradictory live revisions, a tombstone, a malformed key and a hostless claim"
   );
-  await runSqlWorkload(recording.read);
+
+  // The claim-period read on ClickHouse, with the columns the store adds: a root claim row
+  // keeps the session's span in started_at and ended_at, and each claim in claim_periods.
+  const claimRelations = {
+    "system.columns": `values('database String, table String, name String',
+      ('events','issue_sessions','claim_periods'))`,
+    "events.issue_sessions": `values('issue_key String, host String, session_id String, started_at DateTime64(3), ended_at Nullable(DateTime64(3)), found_by String, worker_role String, role String, is_deleted UInt8, version UInt64, claim_periods Array(Tuple(event_id UInt64, claimed_at DateTime64(6, \\'UTC\\'), released_at Nullable(DateTime64(6, \\'UTC\\'))))',
+      ('DEMO-5','${h}','claimer-5',${time(10)},${time(5000)},'claim','','worker',0,1,[(11,${time(20)},${time(40)}),(12,${time(60)},NULL)]),
+      ('DEMO-5','${h}','titled-5',${time(10)},${time(5000)},'title','','worker',0,1,[]))`,
+  };
+  const claimStore = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      const form = await request.formData();
+      const sql = String(form.get("query")).replaceAll("\r\n", "\n");
+      assert(names.has(sql), "The claim control accepts only emitted Activity source SQL");
+      form.delete("query");
+      const params = Array.from(form, ([key, value]): [string, string] => [
+        key.slice("param_".length),
+        String(value),
+      ]);
+      return new Response(readClickHouse(tq, fixtureQuery(sql, params, claimRelations)));
+    },
+  });
+  try {
+    const claimRows = await Array.fromAsync(
+      createSources({ ACTIVITY_TRANSCRIPT_STORE_URL: claimStore.url.href }).memberships(
+        { ...sqlCut, previous: null, issueKeys: ["DEMO-5"] },
+        AbortSignal.timeout(60_000)
+      )
+    );
+    assert.deepEqual(
+      claimRows.map(({ sessionId, evidence, claimPeriods }) => ({
+        sessionId,
+        evidence,
+        claimPeriods,
+      })),
+      [
+        {
+          sessionId: "claimer-5",
+          evidence: ["claim"],
+          claimPeriods: [
+            { from: at + 20, to: at + 40 },
+            { from: at + 60, to: null },
+          ],
+        },
+        { sessionId: "titled-5", evidence: ["title"], claimPeriods: [] },
+      ]
+    );
+  } finally {
+    await claimStore.stop(true);
+  }
+  console.log(
+    "claim-period control: a root claim row's two claims, one still open, from ClickHouse"
+  );
+  const { modernOnly, configured, afterCut } = await runSqlWorkload(recording.read);
+  console.log(
+    `Experiment members: ${modernOnly} published without legacy config, ${configured} published with it, ${afterCut} read after the observation cut`
+  );
   const rows = recording.recordings();
   console.log(
-    `${rows.length} exact source requests: ClickHouse → reader → writer → ranked Timeline and Overview`
+    `${rows.length} exact source requests: ClickHouse → reader → writer → Timeline and its summary`
   );
   if (process.env.ACTIVITY_RECORD_SYNTHETIC_SQL === "1") {
     await Bun.write(

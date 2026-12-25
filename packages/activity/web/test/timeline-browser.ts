@@ -26,6 +26,19 @@ const click = (name: string, role = "button") =>
 const evaluate = async (script: string): Promise<unknown> =>
   JSON.parse(await browser("eval", script));
 const sample = "?root=TEST-1&related=TEST-2&hours=24";
+// For each effort cell, the text each line shows. A line that leaves its cell or that an
+// ellipsis cuts ends in " (cut)": the cell must show its whole value, not a part of it.
+const effortLines = async () =>
+  (await evaluate(`[...document.querySelectorAll('.row-effort')].map((cell) => {
+    const box = cell.getBoundingClientRect();
+    return [...cell.children].filter((line) => line.getBoundingClientRect().width > 0).map((line) => {
+      const part = line.getBoundingClientRect();
+      const whole = line.scrollWidth <= line.clientWidth && part.left >= box.left - 0.5 &&
+        part.right <= box.right + 0.5 && part.top >= box.top - 0.5 && part.bottom <= box.bottom + 0.5;
+      const shown = (line.querySelector('[aria-hidden="true"]') ?? line).innerText;
+      return whole ? shown : shown + " (cut)";
+    });
+  })`)) as string[][];
 
 try {
   await browser(
@@ -34,15 +47,23 @@ try {
     "open",
     `${origin}/${sample}`
   );
+  // The desktop width that the effort check below names.
+  await browser("set", "viewport", "1280", "900");
   await find("h1");
   assert.equal(await evaluate('document.querySelector("h1").textContent'), "Timeline");
   await text("Measure browser activity");
-  assert.deepEqual(
-    await evaluate('[...document.querySelectorAll("nav a")].map(a => a.textContent)'),
-    ["Timeline"]
-  );
+  // Other surfaces add their own links after it, so only the Timeline's place is fixed here.
+  const nav = await evaluate('[...document.querySelectorAll("nav a")].map(a => a.textContent)');
+  assert.equal(nav[0], "Timeline", `Nav links: ${JSON.stringify(nav)}`);
   await text("Partial coverage");
   await text("Last good data");
+  // The fixture's import ends before the window does: the page states it once, not on each row.
+  await text("measured through");
+  assert.equal(
+    await evaluate('document.body.innerText.split("measured through").length - 1'),
+    1,
+    "The page names the import's cutoff once"
+  );
   assert.deepEqual(
     await evaluate("window.overviewRequests.map(query => [...new URLSearchParams(query)].sort())"),
     [
@@ -88,11 +109,12 @@ try {
     await evaluate(
       'performance.getEntriesByType("resource").map(e => new URL(e.name)).filter(u => /\\/api\\/timeline\\//.test(u.pathname)).map(u => [u.pathname.split("/").pop(), u.searchParams.get("generation"), u.searchParams.get("hours"), u.searchParams.has("from") || u.searchParams.has("to")])'
     ),
+    // The first transcript page starts when the session panel opens, before the Events tab.
     [
       ["roles", "fixture-generation", "24", false],
       ["sessions", "fixture-generation", "24", false],
-      ["markers", "fixture-generation", "24", false],
       ["transcript", "fixture-generation", "24", false],
+      ["markers", "fixture-generation", "24", false],
     ]
   );
   await click("Close inspector");
@@ -100,6 +122,45 @@ try {
     await evaluate('document.activeElement.getAttribute("aria-label")'),
     "Inspect Review browser evidence"
   );
+  await click("Load more sessions");
+  await text("Check the second page");
+  assert.deepEqual(
+    await effortLines(),
+    [
+      ["2,170 h", "12.3 h unknown", "1.2K/2.7K incomplete"],
+      ["1.5 h", "1/2 incomplete"],
+      ["1.5 h", "1/1 incomplete"],
+      ["1.5 h", "1/1 incomplete"],
+    ],
+    "Each effort line shows its whole short form at 1280 px"
+  );
+  assert.deepEqual(
+    await evaluate(`(() => {
+      const cell = document.querySelector('.row-effort');
+      const unknown = cell.querySelector('small[title*="unknown"]');
+      return [cell.querySelector('.row-effort-hours').title, unknown.title,
+        unknown.querySelector('.sr-only').textContent];
+    })()`),
+    ["2,169.8 h", "12.3 h with unknown classification", "12.3 h with unknown classification"],
+    "The title and the screen-reader text keep each effort line's full value"
+  );
+  // At a desktop width where the summary wraps, no line starts with a separator: each fact that
+  // starts a line has no separator before it.
+  await browser("set", "viewport", "700", "900");
+  const summaryLines = await evaluate(`(() => {
+    const facts = [...document.querySelectorAll('.scope-summary > span:not(.window-caption)')];
+    const tops = [...new Set(facts.map((fact) => Math.round(fact.getBoundingClientRect().top)))];
+    return tops.map((top) => {
+      const first = facts.find((fact) => Math.round(fact.getBoundingClientRect().top) === top);
+      return { lines: tops.length, before: getComputedStyle(first, '::before').content };
+    });
+  })()`);
+  assert(summaryLines.length > 1, "The summary wraps at 700 px");
+  assert(
+    summaryLines.every(({ before }) => before === "none" || before === "normal"),
+    `A summary line starts with a separator: ${JSON.stringify(summaryLines)}`
+  );
+  await browser("set", "viewport", "1280", "900");
   await find("canvas");
   assert.equal(
     await evaluate(`(() => {
@@ -146,9 +207,58 @@ try {
   await find("canvas");
   await text("TEST-1");
   assert.equal(await evaluate("innerWidth"), 390);
-  await click("Inspect events: Compaction for TEST-1");
+  // Each effort cell shows its whole value in its narrow phone column instead of cutting it.
+  assert.deepEqual(
+    await effortLines(),
+    [["2,170 h", "12.3 h", "1.2K/2.7K"]],
+    "Active effort shows whole values at 390 px"
+  );
+  await click("Expand TEST-1");
+  await click("Expand Architect for TEST-1");
+  await text("Review browser evidence");
+  assert.deepEqual(
+    await effortLines(),
+    [
+      ["2,170 h", "12.3 h", "1.2K/2.7K"],
+      ["1.5 h", "1/2"],
+      ["1.5 h", "1/1"],
+    ],
+    "Role and session effort shows whole values at 390 px"
+  );
+  await click("Collapse TEST-1");
+  const coordinates = (await evaluate(`(() => {
+    const box = document.querySelector('.marker-tick[data-tone="alert"]').getBoundingClientRect();
+    return [box.x + box.width / 2, box.y + box.height / 2];
+  })()`)) as [number, number];
+  await browser("mouse", "move", String(coordinates[0]), String(coordinates[1]));
+  await browser("mouse", "down");
+  await browser("mouse", "up");
   await text("Fixture compaction");
+  assert.deepEqual(
+    await evaluate(`(() => {
+    const paths = performance.getEntriesByType("resource").map(entry => new URL(entry.name));
+    const detail = paths.find(item => item.pathname === "/api/timeline/markers");
+    return [detail.searchParams.has("hours"), detail.searchParams.get("from"),
+      detail.searchParams.get("to"), document.querySelectorAll("button.marker-tick").length];
+  })()`),
+    [false, "2026-01-01T09:04:00.000Z", "2026-01-01T12:04:00.000Z", 0],
+    "A marker opens its time bucket with no overlapping marker buttons"
+  );
   assert.equal(await evaluate("document.documentElement.scrollWidth - innerWidth"), 0);
+  await click("Show full window");
+  await browser(
+    "wait",
+    "--timeout",
+    "12000",
+    "--fn",
+    `(() => {
+    const paths = performance.getEntriesByType("resource").map(entry => new URL(entry.name));
+    const overview = paths.find(item => item.pathname === "/api/timeline");
+    const events = paths.filter(item => item.pathname === "/api/timeline/markers");
+    return events.length === 2 && events[1].searchParams.get("hours") === overview.searchParams.get("hours") &&
+      !events[1].searchParams.has("from") && !events[1].searchParams.has("to");
+  })()`
+  );
   await click("Close inspector");
   assert.equal(await evaluate("document.documentElement.scrollWidth - innerWidth"), 0);
   await browser("select", 'select[aria-label="Window"]', "168");
@@ -182,6 +292,30 @@ try {
   await browser("open", `${origin}/timeline?root=TEST-500&hours=24`);
   await text("51 issues");
   assert.equal(await evaluate('document.querySelectorAll(".activity-lane").length < 50'), true);
+  await browser("scroll", "down", "900");
+  await find('button[aria-label="Inspect TEST-520"]');
+  const listPosition = (await evaluate("window.scrollY")) as number;
+  assert(listPosition > 0, "The inspector control starts below the first viewport");
+  await click("Inspect TEST-520");
+  await find("#inspector-title");
+  assert.equal(
+    await evaluate("window.scrollY"),
+    listPosition,
+    "Opening phone details does not move the timeline"
+  );
+  await click("Close inspector");
+  await browser(
+    "wait",
+    "--timeout",
+    "12000",
+    "--fn",
+    'document.activeElement?.getAttribute("aria-label") === "Inspect TEST-520"'
+  );
+  assert.equal(
+    await evaluate("window.scrollY"),
+    listPosition,
+    "Closing phone details preserves the timeline position"
+  );
   await click("Load more issues");
   await text("TEST-551");
   assert.equal(
@@ -190,21 +324,124 @@ try {
     ),
     true
   );
-  // Production root keys are longer than the fixture's; the scope label must not push the window off screen.
-  await browser(
-    "open",
-    `${origin}/timeline?root=TEST-50030&related=TEST-50110&from=2026-01-01T03:04:00.000Z&to=2026-01-02T03:04:00.000Z`
-  );
-  await text("TEST-50030 + TEST-50110");
-  await find('[aria-label="Edit custom dates"]');
+  const custom =
+    "/timeline?root=TEST-1&related=TEST-2&related=TEST-12345678&related=TEST-98765432" +
+    "&from=2025-01-01T00:00:00.000Z&to=2025-01-02T00:00:00.000Z";
+  await browser("open", `${origin}${custom}`);
+  await find('[data-testid="timeline-result"]');
   assert.equal(
     await evaluate("document.documentElement.scrollWidth - innerWidth"),
     0,
-    "Custom dates and their Edit control fit a 390 px screen"
+    "Scope and date controls fit a phone"
   );
+  assert.equal(
+    await evaluate(
+      'document.querySelector("button[aria-label=\\"Edit custom dates\\"]").getBoundingClientRect().right <= innerWidth'
+    ),
+    true
+  );
+  await click("Edit custom dates");
+  await text("Apply window");
   console.log(
     "PASS /timeline: 390 px layout, custom dates, scope and window history, empty and invalid scope controls, virtual issue pages"
   );
+
+  await browser("open", `${origin}/timeline${sample}`);
+  await text("TEST-1");
+  await click("Scope: TEST-1 + TEST-2");
+  await browser("select", "form select", "Experiments");
+  await browser("find", "label", "Experiment IDs", "fill", "Trial-A");
+  await click("Apply scope");
+  await text("Experiments: Trial-A");
+  assert.deepEqual(await evaluate("[...new URL(location.href).searchParams].sort()"), [
+    ["experiment", "Trial-A"],
+    ["hours", "24"],
+  ]);
+  assert.equal(await evaluate("location.pathname"), "/timeline");
+  assert.equal(
+    await evaluate('document.querySelector(".coverage-toggle").textContent'),
+    "Partial coverage"
+  );
+
+  const expectExperimentInspector = async (title: string, tabs: string[]) => {
+    await find("#inspector-title");
+    assert.ok(
+      String(await evaluate('document.querySelector(".ins-heading").innerText')).includes(title),
+      `Expected ${title} in the inspector heading`
+    );
+    assert.deepEqual(
+      await evaluate(
+        '[...document.querySelectorAll(".inspector [role=tab]")].map(tab => tab.textContent)'
+      ),
+      tabs
+    );
+    assert.equal(
+      await evaluate('document.querySelectorAll(".inspector a[href]").length'),
+      0,
+      "The experiment inspector must not link to a Dispatch issue"
+    );
+  };
+  await click("Inspect Trial-A");
+  await expectExperimentInspector("Trial-A", ["Summary", "Time split"]);
+  await click("Close inspector");
+  await click("Expand Trial-A");
+  await click("Inspect Worker");
+  await expectExperimentInspector("Worker", ["Summary", "Time split"]);
+  await click("Close inspector");
+  await click("Expand Worker for Trial-A");
+  await click("Inspect Review experiment evidence");
+  await expectExperimentInspector("Review experiment evidence", [
+    "Summary",
+    "Time split",
+    "Transcript",
+  ]);
+  await text("experiment-fixture-host");
+  await text("experiment-fixture-session");
+  await text("Trial folder");
+  await click("Transcript", "tab");
+  await text("A transcript entry from Trial-A.");
+  assert.deepEqual(
+    await evaluate(
+      'performance.getEntriesByType("resource").map(e => new URL(e.name)).filter(u => /\\/api\\/timeline\\//.test(u.pathname)).map(u => [u.pathname.split("/").pop(), u.searchParams.get("experimentId"), u.searchParams.get("generation")])'
+    ),
+    [
+      ["roles", "Trial-A", "fixture-experiment-generation"],
+      ["sessions", "Trial-A", "fixture-experiment-generation"],
+      ["transcript", "Trial-A", "fixture-experiment-generation"],
+    ]
+  );
+  await click("Close inspector");
+  await click("Scope: Trial-A");
+  await browser("find", "label", "Experiment IDs", "fill", "trial-a");
+  await click("Apply scope");
+  await text("No experiments in this scope");
+  await text("Experiments: trial-a");
+  assert.deepEqual(await evaluate("[...new URL(location.href).searchParams].sort()"), [
+    ["experiment", "trial-a"],
+    ["hours", "24"],
+  ]);
+  console.log(
+    "PASS /timeline experiments: case-preserving scope, role and session inspectors, transcript, no issue events or links, labelled empty scope"
+  );
+
+  // A lane draws again when its data changes while its row stays: the roles read says the
+  // generation changed, the page reloads the overview in place, and the same generation answers
+  // new buckets. The expanded row shows that the rows were not built again.
+  await browser("set", "viewport", "1280", "900");
+  const changing = `TEST-7${Date.now()}`;
+  await browser("open", `${origin}/timeline?root=${changing}&hours=24`);
+  const peak = `document.querySelector('[aria-label="Inspect events for ${changing}"]').getAttribute("aria-description")`;
+  await browser("wait", "--timeout", "12000", "--fn", `${peak}?.startsWith("Peak 2 ")`);
+  await click(`Expand ${changing}`);
+  await text("The data changed. Reload this view.");
+  await click("Reload timeline");
+  await browser("wait", "--timeout", "12000", "--fn", `${peak}?.startsWith("Peak 4 ")`);
+  assert.equal(
+    await evaluate(`document.querySelector('[aria-label="Collapse ${changing}"]') !== null`),
+    true,
+    "The reload kept the expanded row, so the lane drew again in place"
+  );
+  console.log("PASS /timeline redraw: a lane draws again when its data changes in place");
 } finally {
   await browser("close");
 }

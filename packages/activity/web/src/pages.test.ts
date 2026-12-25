@@ -1,8 +1,10 @@
 import { expect, spyOn, test } from "bun:test";
+import { getEventListeners } from "node:events";
+import { settled, until } from "@legion/test-fixtures/wait";
 import { InfiniteQueryObserver, QueryClient } from "@tanstack/react-query";
 import { z } from "zod";
 import { pageSchema, type Receipt, receiptSchema, type Selection } from "../../shared/contract";
-import { isStaleGeneration } from "./api";
+import { isStaleGeneration, readActivity } from "./api";
 import { activityPageOptions } from "./pages";
 
 const path = "/api/example/records";
@@ -115,6 +117,135 @@ test("leaving a non-Timeline view aborts its in-flight continuation", async () =
   } finally {
     unsubscribe();
     client.clear();
+    fetch.mockRestore();
+  }
+});
+
+test("a read waits while the service warms, then returns the data, and other errors still fail", async () => {
+  const warming = () =>
+    Response.json(
+      {
+        error: {
+          code: "warming",
+          message: "Activity is loading its data (40%). Try again in a few seconds.",
+        },
+      },
+      { status: 503, headers: { "Retry-After": "1" } }
+    );
+  const responses = [warming(), warming(), Response.json(first)];
+  const fetch = replaceFetch(async () => responses.shift() ?? Response.json(first));
+  const { client, observer } = fixture();
+  try {
+    const started = performance.now();
+    const result = await observer.refetch();
+    expect(result.data?.pages).toEqual([first]);
+    expect(performance.now() - started).toBeGreaterThanOrEqual(1_900);
+    expect(responses).toHaveLength(0);
+  } finally {
+    client.clear();
+    fetch.mockRestore();
+  }
+  const unavailable = replaceFetch(async () =>
+    Response.json(
+      { error: { code: "model_unavailable", message: "No data yet." } },
+      { status: 503 }
+    )
+  );
+  const other = fixture();
+  try {
+    const result = await other.observer.refetch();
+    expect(result.error?.message).toBe("No data yet.");
+  } finally {
+    other.client.clear();
+    unavailable.mockRestore();
+  }
+}, 10_000);
+
+test.each([
+  ["unavailable", "The read worker for this request stopped. Try again in a few seconds."],
+  ["busy", "Activity took too long to answer this read. Try again in a few seconds."],
+])(
+  "a read answered 503 %s tries again, at most three times",
+  async (code, message) => {
+    const stopped = () =>
+      Response.json({ error: { code, message } }, { status: 503, headers: { "Retry-After": "1" } });
+    const once = [stopped(), Response.json(first)];
+    const recovered = replaceFetch(async () => once.shift() ?? Response.json(first));
+    const { client, observer } = fixture();
+    try {
+      const result = await observer.refetch();
+      expect(result.data?.pages).toEqual([first]);
+      expect(once).toHaveLength(0);
+    } finally {
+      client.clear();
+      recovered.mockRestore();
+    }
+    let calls = 0;
+    const always = replaceFetch(async () => {
+      calls++;
+      return stopped();
+    });
+    const other = fixture();
+    try {
+      const result = await other.observer.refetch();
+      expect(result.error?.message).toBe(message);
+      expect(calls).toBe(4);
+    } finally {
+      other.client.clear();
+      always.mockRestore();
+    }
+  },
+  15_000
+);
+
+const warmingFor = (retryAfter: string) =>
+  Response.json(
+    { error: { code: "warming", message: "Activity is loading its data. Try again soon." } },
+    { status: 503, headers: { "Retry-After": retryAfter } }
+  );
+
+test("a read that waits while the service warms ends at once when it is cancelled", async () => {
+  const controller = new AbortController();
+  const fetch = replaceFetch(async () => warmingFor("30"));
+  try {
+    const read = readActivity(path, schema, selection, controller.signal);
+    await until(
+      "the read to wait for the service",
+      () => getEventListeners(controller.signal, "abort").length > 0
+    );
+    controller.abort(new Error("The page closed."));
+    await expect(settled("the cancelled read to end", read)).rejects.toThrow("The page closed.");
+    expect(fetch).toHaveBeenCalledTimes(1);
+  } finally {
+    fetch.mockRestore();
+  }
+});
+
+test("a read cancelled after the service answered and before its wait starts does not wait", async () => {
+  const controller = new AbortController();
+  const fetch = replaceFetch(async () => {
+    controller.abort(new Error("The page closed."));
+    return warmingFor("30");
+  });
+  try {
+    await expect(
+      settled("the cancelled read to end", readActivity(path, schema, selection, controller.signal))
+    ).rejects.toThrow("The page closed.");
+    expect(fetch).toHaveBeenCalledTimes(1);
+  } finally {
+    fetch.mockRestore();
+  }
+});
+
+test("a wait that ends on its timer leaves no abort listener on the read's signal", async () => {
+  const responses = [warmingFor("1"), Response.json(first)];
+  const fetch = replaceFetch(async () => responses.shift() ?? Response.json(first));
+  const { signal } = new AbortController();
+  try {
+    expect(await readActivity(path, schema, selection, signal)).toEqual(first);
+    expect(responses).toHaveLength(0);
+    expect(getEventListeners(signal, "abort")).toHaveLength(0);
+  } finally {
     fetch.mockRestore();
   }
 });

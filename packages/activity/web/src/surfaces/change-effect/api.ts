@@ -7,13 +7,19 @@ import {
   effectResponseSchema,
 } from "../../../../server/surfaces/change-effect/contract";
 import { errorSchema } from "../../../../shared/contract";
-import { ActivityReadError } from "../../api";
+import { ActivityReadError, untilWarm } from "../../api";
 
 const endpoint = "/api/change-effect";
 export type EffectRequest = z.infer<typeof effectRequestSchema>;
 
-async function read<T>(path: string, schema: ZodType<T>, init: RequestInit): Promise<T> {
-  const response = await fetch(path, init);
+// Like the other surfaces, a read waits while the service warms and tries a busy or unavailable
+// answer again a few times.
+async function read<T>(
+  path: string,
+  schema: ZodType<T>,
+  init: RequestInit & { signal: AbortSignal }
+): Promise<T> {
+  const response = await untilWarm(path, init);
   const body: unknown = await response.json().catch(() => null);
   if (!response.ok) {
     const error = errorSchema.safeParse(body);

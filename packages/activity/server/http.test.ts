@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
 import { z } from "zod";
-import { errorSchema, issueKeySchema, selectionFrom, selectionParams } from "../shared/contract";
-import { createHandler, defineRoute } from "./http";
+import { issueKeySchema, selectionFrom, selectionParams } from "../shared/contract";
+import { createHandler, defineRoute, warmingHandler } from "./http";
+import { createReader } from "./sources/store";
 
 const caller = new Headers({ "Tailscale-User-Login": "operator@example.com" });
 const path = "http://localhost/api/probe";
@@ -26,97 +27,56 @@ test("round-trips both roots and the rolling selector without narrowing or widen
   ).toThrow();
 });
 
+test("allows Timeline experiment selectors and only the fields declared by the route", async () => {
+  const handle = createHandler([
+    defineRoute({
+      experiments: true,
+      path: "/api/probe",
+      parameters: [{ name: "cursor", description: "The next page." }],
+      schema: z.object({ experiments: z.array(z.string()), cursor: z.string().nullable() }),
+      handle: ({ url, selection }) => ({
+        experiments: selection.scope.kind === "experiments" ? selection.scope.ids : [],
+        cursor: url.searchParams.get("cursor"),
+      }),
+    }),
+    defineRoute({
+      path: "/api/other",
+      parameters: [{ name: "experimentId", description: "The selected experiment." }],
+      schema: z.null(),
+      handle: () => null,
+    }),
+  ]);
+  const allowed = await handle(
+    new Request(`${path}?experiment=trial-a&experiment=trial-b&cursor=next`, { headers: caller })
+  );
+  expect(allowed.status).toBe(200);
+  expect(await allowed.json()).toEqual({ experiments: ["trial-a", "trial-b"], cursor: "next" });
+  const invalid = await handle(new Request(`${path}?experimentId=trial-a`, { headers: caller }));
+  expect(invalid.status).toBe(400);
+  expect(await invalid.json()).toMatchObject({
+    error: { code: "invalid_selection", field: "experimentId" },
+  });
+});
+
 test.each([
-  ["experiment=test-trial", "experiment"],
   ["rot=DEMO-1", "rot"],
-  ["root=DEMO-1&experiment=test-trial", "experiment"],
-  ["root=DEMO-1&project=DEMO&experiment=test-trial", "experiment"],
   ["%3Cscript%3E=test", "<script>"],
   ["=test", ""],
   ["cursor=next", "cursor"],
   ["generation=current", "generation"],
   ["issue=DEMO-1", "issue"],
-])("rejects an undeclared query before the handler can read data: %s", async (query, field) => {
+  ["experiment=trial-a", "experiment"],
+  ["experiment=trial-a&hours=168", "experiment"],
+  ["scope=experiments", "scope"],
+])("rejects an invalid query field before invoking the route: %s", async (query, field) => {
   let calls = 0;
   const handle = createHandler([
-    defineRoute({
-      path: "/api/probe",
-      schema: z.null(),
-      handle: () => {
-        calls++;
-        return null;
-      },
-    }),
-    defineRoute({
-      path: "/api/other",
-      parameters: [
-        { name: "cursor", description: "The continuation." },
-        { name: "generation", description: "The selected generation." },
-        { name: "issue", description: "The detail issue." },
-      ],
-      schema: z.null(),
-      handle: () => null,
-    }),
+    defineRoute({ path: "/api/probe", schema: z.number(), handle: () => ++calls }),
   ]);
   const response = await handle(new Request(`${path}?${query}`, { headers: caller }));
-  expect(calls).toBe(0);
   expect(response.status).toBe(400);
-  const { error } = errorSchema.parse(await response.json());
-  expect(error).toEqual({
-    code: "invalid_selection",
-    field,
-    message: "Remove the unsupported query parameter.",
-  });
-});
-
-test("the browser selection parser rejects fields outside the shared selection and window", () => {
-  for (const query of ["experiment=test-trial", "root=DEMO-1&cursor=next"]) {
-    expect(() => selectionFrom(new URLSearchParams(query))).toThrow(
-      "Remove the unsupported query parameter."
-    );
-  }
-});
-
-test("passes declared query parameters and the selected scope and window to the route", async () => {
-  const handle = createHandler([
-    defineRoute({
-      path: "/api/probe",
-      parameters: [
-        { name: "cursor", description: "The continuation." },
-        { name: "generation", description: "The selected generation." },
-        { name: "issue", description: "The detail issue." },
-      ],
-      schema: z.object({
-        project: z.string().nullable(),
-        window: z.object({ from: z.string(), to: z.string() }),
-        cursor: z.string().nullable(),
-        generation: z.string().nullable(),
-        issue: z.string().nullable(),
-      }),
-      handle: ({ url, selection }) => ({
-        project: selection.scope.kind === "project" ? selection.scope.project : null,
-        window: selection.window,
-        cursor: url.searchParams.get("cursor"),
-        generation: url.searchParams.get("generation"),
-        issue: url.searchParams.get("issue"),
-      }),
-    }),
-  ]);
-  const response = await handle(
-    new Request(
-      `${path}?project=DEMO&from=2025-02-13T11:41:00Z&to=2025-02-14T11:41:00Z` +
-        "&cursor=next&generation=current&issue=DEMO-1",
-      { headers: caller }
-    )
-  );
-  expect(response.status).toBe(200);
-  expect(await response.json()).toEqual({
-    project: "DEMO",
-    window: { from: "2025-02-13T11:41:00.000Z", to: "2025-02-14T11:41:00.000Z" },
-    cursor: "next",
-    generation: "current",
-    issue: "DEMO-1",
-  });
+  expect(await response.json()).toMatchObject({ error: { code: "invalid_selection", field } });
+  expect(calls).toBe(0);
 });
 
 test("denies an unauthenticated request before invoking the route", async () => {
@@ -128,9 +88,7 @@ test("denies an unauthenticated request before invoking the route", async () => 
       handle: () => ({ calls: ++calls }),
     }),
   ]);
-  const denied = await handle(new Request(`${path}?experiment=test-trial`));
-  expect(denied.status).toBe(401);
-  expect(await denied.json()).toMatchObject({ error: { code: "identity_required" } });
+  expect((await handle(new Request(`${path}?rot=DEMO-1`))).status).toBe(401);
   expect(calls).toBe(0);
   expect(await (await handle(new Request(path, { headers: caller }))).json()).toEqual({ calls: 1 });
 });
@@ -209,7 +167,7 @@ test("documents a route's request schema without consuming its body", async () =
   });
 });
 
-test("a single deadline cancels the signal an asynchronous route passes to its source", async () => {
+test("a single deadline cancels the signal an asynchronous route passes to its source, and answers 503 busy, never 504", async () => {
   let cancelled = false;
   const handle = createHandler(
     [
@@ -233,8 +191,64 @@ test("a single deadline cancels the signal an asynchronous route passes to its s
     { deadlineMs: 20 }
   );
   const response = await handle(new Request(path, { headers: caller }));
-  expect(response.status).toBe(504);
+  expect([response.status, response.headers.get("Retry-After"), await response.json()]).toEqual([
+    503,
+    "2",
+    {
+      error: {
+        code: "busy",
+        message: "Activity took too long to answer this read. Try again in a few seconds.",
+      },
+    },
+  ]);
   expect(cancelled).toBe(true);
+});
+
+test("the HTTP deadline caps a real store request and aborts it while it waits for a response", async () => {
+  let cap = 0;
+  const disconnected = Promise.withResolvers<void>();
+  const store = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request) {
+      request.signal.addEventListener("abort", () => disconnected.resolve(), { once: true });
+      cap = Number(new URL(request.url).searchParams.get("max_execution_time"));
+      return disconnected.promise.then(() => new Response('{"ok":true}\n'));
+    },
+  });
+  const read = createReader({ TRANSCRIPT_STORE_URL: store.url.href });
+  const service = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: createHandler(
+      [
+        defineRoute({
+          path: "/api/probe",
+          schema: z.null(),
+          async handle({ signal }) {
+            await Array.fromAsync(read("SELECT true AS ok", {}, (row) => row, signal));
+            return null;
+          },
+        }),
+      ],
+      { deadlineMs: 1_500 }
+    ),
+  });
+  try {
+    const response = await fetch(new URL("/api/probe", service.url), { headers: caller });
+    // A read past its deadline answers 503 busy, never 504.
+    expect([response.status, response.headers.get("Retry-After")]).toEqual([503, "2"]);
+    expect(await response.json()).toMatchObject({ error: { code: "busy" } });
+    expect(cap).toBe(1);
+    const guard = AbortSignal.timeout(2_000);
+    const expired = Promise.withResolvers<boolean>();
+    guard.addEventListener("abort", () => expired.resolve(false), { once: true });
+    expect(await Promise.race([disconnected.promise.then(() => true), expired.promise])).toBe(true);
+  } finally {
+    disconnected.resolve();
+    await service.stop(true);
+    await store.stop(true);
+  }
 });
 
 test("a disconnected HTTP caller cancels the source before the service deadline", async () => {
@@ -279,4 +293,41 @@ test("a disconnected HTTP caller cancels the source before the service deadline"
   } finally {
     await server.stop(true);
   }
+});
+
+test("while the read model loads, data requests wait with a reason and readiness says warming", async () => {
+  const handle = warmingHandler({
+    revision: "frozen-build",
+    progress: () => 0.426,
+    asset: () => new Response("<!doctype html>", { headers: { "Content-Type": "text/html" } }),
+  });
+  const health = await handle(new Request("http://localhost/healthz"));
+  expect([health.status, health.headers.get("Retry-After"), await health.json()]).toEqual([
+    503,
+    "5",
+    { state: "warming", progress: 0.42 },
+  ]);
+  const data = await handle(new Request(path, { headers: caller }));
+  expect([data.status, data.headers.get("Retry-After"), await data.json()]).toEqual([
+    503,
+    "5",
+    {
+      error: {
+        code: "warming",
+        message: "Activity is loading its data (42%). Try again in a few seconds.",
+      },
+    },
+  ]);
+  expect((await handle(new Request(path))).status).toBe(401);
+  const preview = await handle(new Request("http://localhost/api/preview", { headers: caller }));
+  expect(await preview.json()).toEqual({
+    revision: "frozen-build",
+    caller: "operator@example.com",
+  });
+  const page = await handle(new Request("http://localhost/timeline", { headers: caller }));
+  expect([page.status, await page.text()]).toEqual([200, "<!doctype html>"]);
+  // Once ready, readiness answers without a caller and data requests reach their routes.
+  const ready = createHandler([]);
+  const answer = await ready(new Request("http://localhost/healthz"));
+  expect([answer.status, await answer.json()]).toEqual([200, { state: "ready" }]);
 });

@@ -1,5 +1,11 @@
 import { z } from "zod";
-import { issueKeySchema, pageSchema, receiptSchema, timestampSchema } from "./contract";
+import {
+  experimentIdSchema,
+  issueKeySchema,
+  pageSchema,
+  receiptSchema,
+  timestampSchema,
+} from "./contract";
 
 export const activityResolutionMs = 60_000;
 
@@ -72,7 +78,8 @@ const measures = {
   partialWorkSessions: count,
   activityThrough: timestampSchema.nullable(),
 };
-const evidence = z.enum(["title", "folder", "parent", "claim"]);
+const evidence = z.enum(["title", "folder", "parent", "claim", "experiment_path", "trial_folder"]);
+const marks = z.array(z.strictObject({ bucket: count.max(167), kind: z.string().min(1) }));
 const sourceLink = z
   .string()
   .refine((text) => {
@@ -92,7 +99,14 @@ export const issueRowSchema = z.strictObject({
   sessions: count,
   buckets,
   ...measures,
-  marks: z.array(z.strictObject({ bucket: count.max(167), kind: z.string().min(1) })),
+  marks,
+});
+export const experimentRowSchema = z.strictObject({
+  id: experimentIdSchema,
+  sessions: count,
+  buckets,
+  ...measures,
+  marks,
 });
 export const roleRowSchema = z.strictObject({
   role: z.string().min(1),
@@ -104,19 +118,25 @@ export const sessionRowSchema = z.strictObject({
   host: z.string().min(1),
   sessionId: z.string().min(1),
   title: z.string().nullable(),
+  // The session's recorded time in the generation: its first recorded event, and the exclusive
+  // end after its last one, clipped to the generation.
   startedAt: timestampSchema,
-  endedAt: timestampSchema.nullable(),
+  endedAt: timestampSchema,
   evidence: z.array(evidence).min(1),
   buckets,
   ...measures,
   partialWorkSessions: count.max(1),
 });
+/** A marker label holds at most this many characters (Unicode code points). */
+export const markerLabelCharacters = 600;
 export const markerSchema = z.strictObject({
   id: z.string().min(1),
   at: timestampSchema,
   kind: z.string().min(1),
   label: z.string().min(1),
   href: sourceLink,
+  // Present when the source label was longer than `markerLabelCharacters` and was cut.
+  truncated: z.literal(true).optional(),
 });
 export const entrySchema = z.strictObject({
   id: z.string().min(1),
@@ -124,23 +144,41 @@ export const entrySchema = z.strictObject({
   kind: z.string().min(1),
   text: z.string(),
 });
-export const summarySchema = z.strictObject({
-  receipt: receiptSchema,
-  totals: z.strictObject({ issues: count, sessions: count, ...measures }),
-});
+export const summarySchema = z
+  .strictObject({
+    receipt: receiptSchema,
+    totals: z.strictObject({
+      issues: count,
+      experiments: count.optional(),
+      sessions: count,
+      ...measures,
+    }),
+  })
+  .refine(({ receipt, totals }) =>
+    receipt.scope.kind === "experiments"
+      ? totals.issues === 0 && totals.experiments !== undefined
+      : totals.experiments === undefined
+  );
 export const timelineSchema = summarySchema
   .safeExtend({
     bucketMs: z.int().positive(),
     density: buckets,
     issues: pageSchema(issueRowSchema),
+    experiments: pageSchema(experimentRowSchema).optional(),
   })
-  .refine(({ density, issues }) =>
-    issues.rows.every(
+  .refine(({ density, issues, experiments, receipt }) => {
+    if (
+      receipt.scope.kind === "experiments"
+        ? !experiments || issues.rows.length !== 0 || issues.next !== null
+        : experiments !== undefined
+    )
+      return false;
+    return [...issues.rows, ...(experiments?.rows ?? [])].every(
       (row) =>
         row.buckets.length === density.length &&
         row.marks.every((mark) => mark.bucket < density.length)
-    )
-  );
+    );
+  });
 export const rolesSchema = z.strictObject({
   receipt: receiptSchema,
   roles: z.array(roleRowSchema),
@@ -159,6 +197,7 @@ export const transcriptSchema = z.strictObject({
 });
 
 export type IssueRow = z.infer<typeof issueRowSchema>;
+export type ExperimentRow = z.infer<typeof experimentRowSchema>;
 export type RoleRow = z.infer<typeof roleRowSchema>;
 export type SessionRow = z.infer<typeof sessionRowSchema>;
 export type Marker = z.infer<typeof markerSchema>;

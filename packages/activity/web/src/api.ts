@@ -14,6 +14,53 @@ export function isStaleGeneration(error: Error | null) {
   return error instanceof ActivityReadError && error.code === "stale_generation";
 }
 
+// The service answers 503 "warming" while it reads its data into memory after it starts; 503
+// "unavailable" when the read worker for a request stopped, the transcript store refused a read, or
+// no read worker could load the data; and 503 "busy" when a read passed its deadline. The read
+// stays pending, so the page keeps its loading state, and tries again after the time the server
+// names: while warming, until it ends; when unavailable or busy, at most `unavailableTries` times.
+const unavailableTries = 3;
+const limitedTries = new Set(["unavailable", "busy"]);
+
+/** Waits `ms`, or rejects with the abort reason once `signal` aborts, also before the wait starts. */
+function wait(ms: number, signal: AbortSignal): Promise<void> {
+  signal.throwIfAborted();
+  const { promise, resolve, reject } = Promise.withResolvers<void>();
+  const abort = () => {
+    clearTimeout(timer);
+    reject(signal.reason);
+  };
+  const timer = setTimeout(() => {
+    signal.removeEventListener("abort", abort);
+    resolve();
+  }, ms);
+  signal.addEventListener("abort", abort, { once: true });
+  return promise;
+}
+
+/** Sends the request again while the service answers 503 for a reason that ends (see above). */
+export async function untilWarm(
+  url: string,
+  init: RequestInit & { signal: AbortSignal }
+): Promise<Response> {
+  const { signal } = init;
+  let unavailable = 0;
+  while (true) {
+    const response = await fetch(url, init);
+    if (response.status !== 503) return response;
+    const body: unknown = await response
+      .clone()
+      .json()
+      .catch(() => null);
+    const error = errorSchema.safeParse(body);
+    const code = error.success ? error.data.error.code : undefined;
+    if (code !== "warming" && (!limitedTries.has(code ?? "") || ++unavailable > unavailableTries))
+      return response;
+    const seconds = Math.min(30, Math.max(1, Number(response.headers.get("Retry-After")) || 5));
+    await wait(seconds * 1000, signal);
+  }
+}
+
 export async function readActivity<T extends { receipt: Receipt }>(
   path: string,
   schema: ZodType<T>,
@@ -23,7 +70,7 @@ export async function readActivity<T extends { receipt: Receipt }>(
 ): Promise<T> {
   const params = selectionParams(selection);
   for (const [key, value] of Object.entries(query)) params.set(key, value);
-  const response = await fetch(`${path}?${params}`, { signal });
+  const response = await untilWarm(`${path}?${params}`, { signal });
   const body: unknown = await response.json().catch(() => null);
   if (!response.ok) {
     const error = errorSchema.safeParse(body);
