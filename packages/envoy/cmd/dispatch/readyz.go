@@ -1,4 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package main
 
 import (
@@ -10,7 +9,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/readiness"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
@@ -39,81 +37,38 @@ func writeReadyz(w http.ResponseWriter, missing []string) {
 func readyzHandler(database *store.Store, release *readiness.Build, outbox outboxStatus) http.HandlerFunc {
 	var prerequisitesDone atomic.Bool
 	prerequisitesDone.Store(release == nil)
-	return func(w http.ResponseWriter, r *http.Request) {
-		if database == nil {
-			writeReadyz(w, []string{"database"})
-			return
-		}
-		if !prerequisitesDone.Load() {
-			ctx, cancel := context.WithTimeout(r.Context(), readyzTimeout)
-			report, err := readiness.Check(ctx, database.Pool, *release)
-			cancel()
-			switch {
-			case err != nil:
-				writeReadyz(w, []string{"database"})
-			case !report.Ready():
-				writeReadyz(w, report.Missing)
-			default:
-				prerequisitesDone.Store(true)
-				writeReadyz(w, outboxMissing(outbox))
+	databaseMissing := func(r *http.Request) []string {
+		switch {
+		case database == nil:
+			return []string{"database"}
+		case prerequisitesDone.Load():
+			if database.Pool.PingHealthWithin(r.Context(), readyzTimeout) != nil {
+				return []string{"database"}
 			}
-			return
+			return nil
 		}
-		if database.Pool.PingHealthWithin(r.Context(), readyzTimeout) != nil {
-			writeReadyz(w, []string{"database"})
-			return
+		ctx, cancel := context.WithTimeout(r.Context(), readyzTimeout)
+		report, err := readiness.Check(ctx, database.Pool, *release)
+		cancel()
+		switch {
+		case err != nil:
+			return []string{"database"}
+		case !report.Ready():
+			return report.Missing
 		}
-		writeReadyz(w, outboxMissing(outbox))
+		prerequisitesDone.Store(true)
+		return nil
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		writeReadyz(w, slices.Concat(databaseMissing(r), outboxMissing(outbox)))
 	}
 }
 
 func outboxMissing(outbox outboxStatus) []string {
-	if ready, _ := probeOutbox(outbox); !ready {
+	if ready, _ := outboxProbe(outbox); !ready {
 		return []string{"outbox_inbox"}
 	}
 	return nil
-}
-
-type outboxStatus interface {
-	Status() bus.ReplyPathStatus
-}
-
-type outboxBody struct {
-	OutboxNATS    *bool   `json:"outbox_nats"`
-	OutboxInbox   *string `json:"outbox_inbox"`
-	OutboxRefused *string `json:"outbox_inbox_refused"`
-}
-
-func probeOutbox(outbox outboxStatus) (bool, outboxBody) {
-	if outbox == nil {
-		return outboxProbe(nil)
-	}
-	status := outbox.Status()
-	return outboxProbe(&status)
-}
-
-func outboxProbe(status *bus.ReplyPathStatus) (ready bool, body outboxBody) {
-	if status == nil {
-		return true, body
-	}
-	up, inbox := status.Up, replyPathStateName(status.State)
-	body.OutboxNATS, body.OutboxInbox = &up, &inbox
-	if refused, ok := status.Settled.(bus.RefusedOutcome); ok {
-		body.OutboxRefused = &refused.Reason
-	}
-	return status.Ready(), body
-}
-
-func replyPathStateName(state bus.ReplyPathState) string {
-	switch state {
-	case bus.ReplyPending:
-		return "pending"
-	case bus.ReplyConfirmed:
-		return "confirmed"
-	case bus.ReplyRefused:
-		return "refused"
-	}
-	return "not_subscribed"
 }
 
 type readinessPhase uint8

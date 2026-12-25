@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"maps"
+	"net/http"
 	"slices"
 	"testing"
 
@@ -17,7 +18,8 @@ func (s replyPathAt) Status() bus.ReplyPathStatus { return bus.ReplyPathStatus(s
 // outcome decides, a confirmed subscription is ready and a refused one is not, and with nothing
 // settled a subscription sent and not yet confirmed is not ready and one not yet sent is. A lost
 // connection or a reconnect's pending life after a confirmation leaves the server ready. With no
-// reply path, as with NATS off, the server is ready and the three outbox fields are null.
+// reply path, as with NATS off, the server is ready and the three outbox fields are null. /readyz
+// with no database names database, and outbox_inbox beside it where the reply path is not ready.
 func TestTheProbesFollowTheReplyPathsSettledOutcome(t *testing.T) {
 	t.Parallel()
 	const refusal = `nats: permissions violation for subscription to "_INBOX_envoy.dispatch.host-1.outbox.>"`
@@ -63,16 +65,16 @@ func TestTheProbesFollowTheReplyPathsSettledOutcome(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			ready, body := outboxProbe(row.status)
+			var path outboxStatus
+			if row.status != nil {
+				path = replyPathAt(*row.status)
+			}
+			ready, body := outboxProbe(path)
 			if ready != row.ready {
 				t.Errorf("outboxProbe(%+v) ready = %t, want %t", row.status, ready, row.ready)
 			}
 			if got, want := jsonFields(t, body), jsonFields(t, json.RawMessage(row.body)); !maps.Equal(got, want) {
 				t.Errorf("outboxProbe(%+v) body = %v, want %v", row.status, got, want)
-			}
-			var path outboxStatus
-			if row.status != nil {
-				path = replyPathAt(*row.status)
 			}
 			var want []string
 			if !row.ready {
@@ -80,6 +82,10 @@ func TestTheProbesFollowTheReplyPathsSettledOutcome(t *testing.T) {
 			}
 			if missing := outboxMissing(path); !slices.Equal(missing, want) {
 				t.Errorf("/readyz under %+v names %v missing, want %v", row.status, missing, want)
+			}
+			want = append([]string{"database"}, want...)
+			if code, body := readyzOf(t, nil, path); code != http.StatusServiceUnavailable || !slices.Equal(body.Missing, want) {
+				t.Errorf("/readyz with no database under %+v = %d naming %v missing, want 503 naming %v", row.status, code, body.Missing, want)
 			}
 		})
 	}

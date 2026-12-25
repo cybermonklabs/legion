@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
@@ -58,18 +59,9 @@ func outboxInboxServer(t *testing.T, machine string, withRow bool) (*testnats.Gr
 	return server, seed, func(withRow bool) { server.Regrant(t, grant(withRow)) }
 }
 
-func seedLookup(seed string) func(string) (string, bool) {
-	return func(key string) (string, bool) {
-		if key == bus.NkeySeedEnvVar {
-			return seed, true
-		}
-		return "", false
-	}
-}
-
 func dialOutboxAs(t *testing.T, url, seed, machine string, extra ...bus.ConnectOption) *bus.ReplyPath {
 	t.Helper()
-	path, err := dialOutbox([]string{url}, seedLookup(seed), machine, nil, extra...)
+	path, err := dialOutbox([]string{url}, testnats.SeedOnly(seed), machine, nil, extra...)
 	if err != nil {
 		t.Fatalf("dial the outbox's reply path: %v", err)
 	}
@@ -79,7 +71,7 @@ func dialOutboxAs(t *testing.T, url, seed, machine string, extra ...bus.ConnectO
 
 func sharedClientAs(t *testing.T, url, seed string) *bus.Client {
 	t.Helper()
-	client, err := bus.Connect([]string{url}, serverClient(bus.WithEnvironment(seedLookup(seed)), bus.WithName(t.Name()+"/dispatch"))...)
+	client, err := bus.Connect([]string{url}, serverClient(bus.WithEnvironment(testnats.SeedOnly(seed)), bus.WithName(t.Name()+"/dispatch"))...)
 	if err != nil {
 		t.Fatalf("connect Dispatch's shared client: %v", err)
 	}
@@ -277,6 +269,8 @@ func requireOutboxReady(t *testing.T, database *store.Store, path *bus.ReplyPath
 	return health
 }
 
+const replyPathHandshakeTimeout = 5 * time.Second
+
 // Dispatch fails closed when the server refuses its outbox's inbox. On a server that enforces a
 // Dispatch grant without its reply prefix, the reply path's subscription on the inbox is refused:
 // /readyz, in the migrate step's mode, is not ready and names outbox_inbox, /healthz answers 503
@@ -285,7 +279,8 @@ func requireOutboxReady(t *testing.T, database *store.Store, path *bus.ReplyPath
 // confirmed, /readyz and /healthz answer 200, and the events committed meanwhile reach the stream
 // once, in order. A reply path whose machine id is not the grant's is refused the same way and
 // stays refused. /readyz and /healthz answer from the reply path's status, so both answer while a
-// reconnect holds nats.go's connection lock.
+// reconnect holds nats.go's connection lock, within that reconnect's handshake timeout, before the
+// handshake could time out and let the lock go.
 func TestTheOutboxSendsNothingWhileItsInboxIsRefused(t *testing.T) {
 	t.Parallel()
 	const machine = "outbox-fail-closed"
@@ -307,20 +302,17 @@ func TestTheOutboxSendsNothingWhileItsInboxIsRefused(t *testing.T) {
 		t.Cleanup(hold.Release)
 		inbox, database := natsgrant.DispatchOutboxInbox(machine), storetest.Open(t)
 		requireOutboxRefused(t, database, path, inbox)
-		before := hold.Attempts()
+		before, holding := hold.Attempts(), time.Now()
 		hold.Hold()
 		testwait.Until(t, "the reply path's reconnect held in its handshake, which nats.go runs under its connection lock", func() (int64, bool) {
 			attempts := hold.Attempts()
 			return attempts, attempts > before
 		})
-		began, dialed := hold.Attempts(), hold.Dials()
-		for _, err := range testnats.Answers(t, "a probe of the outbox's refused inbox", outboxRefusalProbes(t, database, path, inbox)...) {
+		within := replyPathHandshakeTimeout - time.Since(holding)
+		for _, err := range testnats.AnswersWithin(t, within, "a probe of the outbox's refused inbox", outboxRefusalProbes(t, database, path, inbox)...) {
 			if err != nil {
 				t.Error(err)
 			}
-		}
-		if attempts, dials := hold.Attempts(), hold.Dials(); attempts != began || dials != dialed {
-			t.Fatalf("the probes answered only after %d more handshake attempt(s) had dialed the hold (%d more had reached it): they waited out the attempt held when they began", dials-dialed, attempts-began)
 		}
 	})
 
@@ -422,10 +414,31 @@ func TestALostOutboxConnectionLeavesDispatchReady(t *testing.T) {
 // reads the server's refusal from its own subscription before dialOutbox returns, so /readyz and
 // /healthz answer 503 from then on and a window send is refused by the fence, nothing sent. The
 // reply path keeps probing while the callbacks are held, and once they are delivered it still reads
-// refused.
+// refused. A machine id holding a quote, which nats.go cannot match to the server's refusal of its
+// inbox, is refused before any dial: dialOutbox answers an error, and Dispatch exits at that dial
+// with status 1 before it listens.
 func TestAStartingDispatchWhoseInboxIsRefusedNeverAnswersReady(t *testing.T) {
 	t.Parallel()
 	const machine = "outbox-refused-start"
+	t.Run("a machine id holding a quote", func(t *testing.T) {
+		t.Parallel()
+		const quoted = `outbox"refused-start`
+		server, seed, _ := outboxInboxServer(t, machine, false)
+		if path, err := dialOutbox([]string{server.URL()}, testnats.SeedOnly(seed), quoted, nil); err == nil {
+			status := path.Status()
+			path.Close()
+			t.Fatalf("dialOutbox under the machine id %q = a reply path reading %+v, want an error refusing its inbox %q before any dial", quoted, status, natsgrant.DispatchOutboxInbox(quoted))
+		}
+		process := startDispatchProcessWith(t, storetest.Open(t).Pool.Config().ConnString(), dispatchOptions{
+			NATSURL: server.URL(), SkipProvision: true,
+			Env: map[string]string{machineIDSetting: quoted, bus.NkeySeedEnvVar: seed},
+		})
+		process.WaitExit(t, "its boot under a machine id holding a quote")
+		if code := process.Cmd.ProcessState.ExitCode(); code != 1 || !process.logged(`msg="dispatch: connect the outbox's reply path"`) || process.logged(process.listeningLine()) {
+			t.Fatalf("Dispatch under the machine id %q exited %d; want 1 at the outbox's dial, before it listens:\n%s", quoted, code, process.Output.String())
+		}
+	})
+
 	server, seed, _ := outboxInboxServer(t, machine, false)
 	database := storetest.Open(t)
 	held := make(chan struct{})

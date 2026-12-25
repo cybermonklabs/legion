@@ -29,10 +29,11 @@
 // refused is not; before any outcome has settled, a subscription sent and not yet confirmed is not
 // ready, and one not yet sent, as while NATS is down, is. While the refusal is the last settled
 // outcome, the response is 503 with ok false and outbox_inbox_refused naming the server's refusal,
-// and the outbox sends nothing. GET /readyz, with or without DISPATCH_MIGRATE_STEP, answers 503
-// naming outbox_inbox whenever the reply path is not ready. Both read the reply path's last settled
-// outcome directly, under the reply path's own lock and with no cache, so neither waits on NATS. A
-// lost, reconnecting or closed NATS connection settles nothing: it changes neither status.
+// and the outbox sends nothing. Once the server serves its routes, GET /readyz, with or without
+// DISPATCH_MIGRATE_STEP, answers 503 naming outbox_inbox, beside any other part it finds missing,
+// whenever the reply path is not ready. Both read the reply path's last settled outcome directly,
+// under the reply path's own lock and with no cache, so neither waits on NATS. A lost, reconnecting
+// or closed NATS connection settles nothing: it changes neither status.
 //
 // Use /livez for liveness. A liveness probe on /healthz would restart processes during a database
 // outage or while the grant lacks the outbox's inbox.

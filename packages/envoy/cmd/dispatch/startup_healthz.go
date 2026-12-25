@@ -30,6 +30,41 @@ type natsHealth struct {
 	presence *streamPresence
 }
 
+type outboxStatus interface {
+	Status() bus.ReplyPathStatus
+}
+
+type outboxBody struct {
+	OutboxNATS    *bool   `json:"outbox_nats"`
+	OutboxInbox   *string `json:"outbox_inbox"`
+	OutboxRefused *string `json:"outbox_inbox_refused"`
+}
+
+func outboxProbe(outbox outboxStatus) (ready bool, body outboxBody) {
+	if outbox == nil {
+		return true, body
+	}
+	status := outbox.Status()
+	up, inbox := status.Up, replyPathStateName(status.State)
+	body.OutboxNATS, body.OutboxInbox = &up, &inbox
+	if refused, ok := status.Settled.(bus.RefusedOutcome); ok {
+		body.OutboxRefused = &refused.Reason
+	}
+	return status.Ready(), body
+}
+
+func replyPathStateName(state bus.ReplyPathState) string {
+	switch state {
+	case bus.ReplyPending:
+		return "pending"
+	case bus.ReplyConfirmed:
+		return "confirmed"
+	case bus.ReplyRefused:
+		return "refused"
+	}
+	return "not_subscribed"
+}
+
 func dispatchHandler(handler http.Handler, registry *metrics.Registry, database *store.Store, release *readiness.Build, d clock.Deadline, nats natsHealth, publisher *outbox.Outbox, fileStore files.Store, commit string, announcer *startup.Announcer,
 	// kept for one release: decisions-step
 	decisions *docs.DecisionStep,
@@ -195,7 +230,7 @@ func healthzHandler(database *store.Store, probeClock clock.Clock, d clock.Deadl
 			connected := nats.client.Connected()
 			natsOK = &connected
 		}
-		outboxReady, outbox := probeOutbox(nats.outbox)
+		outboxReady, outbox := outboxProbe(nats.outbox)
 		var signInOK, serviceTokensOK *bool
 		if issuers.signIn != nil {
 			discovered := issuers.signIn.Discovered()
