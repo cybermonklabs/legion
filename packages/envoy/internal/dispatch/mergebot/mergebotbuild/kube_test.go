@@ -1,0 +1,303 @@
+package mergebotbuild
+
+import (
+	"context"
+	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"golang.org/x/oauth2"
+)
+
+func testKube(t *testing.T, h http.HandlerFunc) *Kube {
+	t.Helper()
+	srv := httptest.NewTLSServer(h)
+	t.Cleanup(srv.Close)
+	ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})
+	k, err := NewKube(Endpoint{Server: srv.URL, CAData: ca}, "builds", oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "t"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return k
+}
+
+func TestBuildKubeRefusesAPlainHTTPServer(t *testing.T) {
+	t.Parallel()
+	if _, err := NewKube(Endpoint{Server: "http://manager.example.invalid"}, "builds", oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "t"})); err == nil {
+		t.Fatal("NewKube took an http:// API server")
+	}
+}
+
+func TestBuildKubeCreateWithNoAnswerIsUnknown(t *testing.T) {
+	t.Parallel()
+	k := testKube(t, func(w http.ResponseWriter, r *http.Request) {
+		hj, _ := w.(http.Hijacker)
+		conn, _, _ := hj.Hijack()
+		_ = conn.Close()
+	})
+	if _, _, err := k.CreateJob(context.Background(), json.RawMessage(`{}`)); !errors.Is(err, mergebot.ErrBuildNoAnswer) {
+		t.Fatalf("create with no answer: %v, want ErrBuildNoAnswer", err)
+	}
+	refused := testKube(t, func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, `{"reason":"Forbidden"}`, http.StatusForbidden)
+	})
+	if _, _, err := refused.CreateJob(context.Background(), json.RawMessage(`{}`)); err == nil || errors.Is(err, mergebot.ErrBuildNoAnswer) {
+		t.Fatalf("a refused create: %v, want a refusal that is not unknown", err)
+	}
+	named := testKube(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"metadata":{"name":"mbb-1-plan-q7x2k","uid":"uid-1"}}`))
+	})
+	if name, uid, err := named.CreateJob(context.Background(), json.RawMessage(`{"metadata":{"generateName":"mbb-1-plan-"}}`)); name != "mbb-1-plan-q7x2k" || uid != "uid-1" || err != nil {
+		t.Fatalf("create = %q, %q, %v; want the server's name and UID", name, uid, err)
+	}
+}
+
+func TestBuildKubeReadsJobCompletionTime(t *testing.T) {
+	t.Parallel()
+	k := testKube(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{"kind":"Job","apiVersion":"batch/v1","metadata":{"name":"test-job","uid":"job-uid"},
+"status":{"conditions":[{"type":"Complete","status":"True"}],"completionTime":"2026-12-25T12:00:00Z"}}`)
+	})
+	job, found, err := k.GetJob(context.Background(), "test-job")
+	if err != nil || !found || !job.Complete || job.CompletedAt.Format(time.RFC3339) != "2026-12-25T12:00:00Z" {
+		t.Fatalf("Job = %+v, found = %v, error = %v", job, found, err)
+	}
+}
+
+func TestBuildKubeReadsTheWorkloadAtItsServedVersion(t *testing.T) {
+	t.Parallel()
+	var path string
+	k := testKube(t, func(w http.ResponseWriter, r *http.Request) {
+		path = r.URL.Path
+		_, _ = w.Write([]byte(`{"items":[{"status":{"clusterName":"dispatch","conditions":[{"type":"Admitted","status":"True","lastTransitionTime":"2026-12-25T12:00:00Z"}]}}]}`))
+	})
+	w, found, err := k.Workload(context.Background(), "uid-1")
+	if err != nil || !found || !w.Admitted || w.Cluster != "dispatch" || path != "/apis/kueue.x-k8s.io/v1beta2/namespaces/builds/workloads" {
+		t.Fatalf("workload %+v, %v, %v at %s; want v1beta2 where unset", w, found, err, path)
+	}
+	k.WorkloadAPIVersion = "v1beta1"
+	if _, _, err := k.Workload(context.Background(), "uid-1"); err != nil || path != "/apis/kueue.x-k8s.io/v1beta1/namespaces/builds/workloads" {
+		t.Fatalf("read at %s (%v), want the set version v1beta1", path, err)
+	}
+}
+
+func TestBuildKubeDeleteCarriesTheUIDPrecondition(t *testing.T) {
+	t.Parallel()
+	var method, path, body string
+	k := testKube(t, func(w http.ResponseWriter, r *http.Request) {
+		data, _ := io.ReadAll(r.Body)
+		method, path, body = r.Method, r.URL.Path, string(data)
+		_, _ = w.Write([]byte(`{}`))
+	})
+	if err := k.DeleteJob(context.Background(), "mbb-1-plan", "uid-1"); err != nil {
+		t.Fatal(err)
+	}
+	if method != http.MethodDelete || path != "/apis/batch/v1/namespaces/builds/jobs/mbb-1-plan" || !strings.Contains(body, `"preconditions":{"uid":"uid-1"}`) {
+		t.Fatalf("sent %s %s %s, want a DELETE of the Job with the UID precondition", method, path, body)
+	}
+	if err := k.DeleteJob(context.Background(), "mbb-1-plan", ""); err == nil {
+		t.Fatal("a delete with no UID precondition was sent")
+	}
+}
+
+func TestBuildWorkersListPodSnapshotAndContainerEnds(t *testing.T) {
+	t.Parallel()
+	k := testKube(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/namespaces/builds/pods" ||
+			r.URL.Query().Get("labelSelector") != "test.example/attempt=selected" {
+			t.Errorf("unexpected Pod snapshot request: %s %s", r.Method, r.URL)
+		}
+		_, _ = w.Write([]byte(`{"metadata":{"resourceVersion":"collection-uid"},"items":[{"metadata":{"name":"p","uid":"uid-p","resourceVersion":"pod-version","labels":{"test.example/attempt":"selected"},"ownerReferences":[{"uid":"uid-w","controller":true}]},
+"status":{"phase":"Succeeded","containerStatuses":[{"name":"test","state":{"terminated":{"exitCode":0,"message":"LEGION_REMOTE_TEST_EXIT=0\nLEGION_REMOTE_TEST_MANIFEST_SHA256=ab\n"}}}],
+"initContainerStatuses":[{"name":"postgres","state":{"terminated":{"exitCode":0}}}]}}]}`))
+	})
+	batch, err := (Workers{"worker": k}).ListWatch(t.Context(), mergebot.BuildWatchQuery{
+		Cluster: "worker", Resource: mergebot.BuildWatchPods, Label: "test.example/attempt", Token: "selected",
+	})
+	if err != nil || batch.Version != "collection-uid" || len(batch.Objects) != 1 {
+		t.Fatalf("Pod snapshot = %+v, %v", batch, err)
+	}
+	object := batch.Objects[0]
+	pod := object.Pod
+	if object.Version != "pod-version" || object.Token != "selected" || pod == nil || pod.UID != "uid-p" ||
+		pod.OwnerUID != "uid-w" || pod.Phase != "Succeeded" || len(pod.Ended) != 2 ||
+		pod.Ended[0].Name != "test" || !strings.HasPrefix(pod.Ended[0].Message, "LEGION_REMOTE_TEST_EXIT=0\n") ||
+		pod.Ended[1].Name != "postgres" {
+		t.Fatalf("Pod snapshot object = %+v, Pod = %+v", object, pod)
+	}
+}
+
+func TestBuildWorkersClustersAreSorted(t *testing.T) {
+	t.Parallel()
+	workers := Workers{"worker-c": &Kube{}, "worker-a": &Kube{}, "worker-b": &Kube{}}
+	if got := workers.Clusters(); !slices.Equal(got, []string{"worker-a", "worker-b", "worker-c"}) {
+		t.Fatalf("clusters = %v", got)
+	}
+}
+
+func TestBuildWorkersListSnapshot(t *testing.T) {
+	t.Parallel()
+	k := testKube(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/apis/batch/v1/namespaces/builds/jobs" ||
+			r.Header.Get("Authorization") != "Bearer t" {
+			t.Errorf("unexpected Job list request: %s %s (authorization present: %v)",
+				r.Method, r.URL.Path, r.Header.Get("Authorization") != "")
+		}
+		query := r.URL.Query()
+		if len(query) != 1 || query.Get("labelSelector") != "test.example/attempt=selected" {
+			t.Errorf("Job list query = %v, want only the attempt selector", query)
+		}
+		_, _ = io.WriteString(w, `{"kind":"JobList","apiVersion":"batch/v1","metadata":{"resourceVersion":"list/0006+?"},"items":[
+{"metadata":{"name":"test-job","uid":"job-uid","resourceVersion":"item/0004","labels":{"test.example/attempt":"from-API","other":"kept"}},
+"status":{"conditions":[{"type":"Failed","status":"True","reason":"BackoffLimitExceeded"}]}}]}`)
+	})
+	workers := Workers{"worker": k}
+	batch, err := workers.ListWatch(context.Background(), mergebot.BuildWatchQuery{
+		Cluster: "worker", Resource: mergebot.BuildWatchJobs, Label: "test.example/attempt", Token: "selected",
+	})
+	if err != nil || batch.Version != "list/0006+?" || len(batch.Objects) != 1 {
+		t.Fatalf("Job snapshot = %+v, %v", batch, err)
+	}
+	object := batch.Objects[0]
+	if object.Version != "item/0004" || object.Token != "from-API" || object.Pod != nil || object.Job == nil {
+		t.Fatalf("snapshot object = %+v", object)
+	}
+	job := object.Job
+	if job.Name != "test-job" || job.UID != "job-uid" || job.Labels["other"] != "kept" ||
+		!job.Failed || job.FailedReason != "BackoffLimitExceeded" {
+		t.Fatalf("snapshot Job = %+v", job)
+	}
+}
+
+func TestBuildWorkersWatchStreamsPodEvents(t *testing.T) {
+	t.Parallel()
+	firstConsumed := make(chan struct{})
+	k := testKube(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/namespaces/builds/pods" ||
+			r.Header.Get("Authorization") != "Bearer t" {
+			t.Errorf("unexpected Pod watch request: %s %s (authorization present: %v)",
+				r.Method, r.URL.Path, r.Header.Get("Authorization") != "")
+		}
+		query := r.URL.Query()
+		seconds, err := strconv.Atoi(query.Get("timeoutSeconds"))
+		if len(query) != 5 || query.Get("labelSelector") != "test.example/attempt=selected" ||
+			query.Get("watch") != "true" || query.Get("allowWatchBookmarks") != "true" ||
+			query.Get("resourceVersion") != "list/0006+?" || err != nil || seconds <= 0 || seconds >= 60 {
+			t.Errorf("Pod watch query = %v", query)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"type":"ADDED","object":{"metadata":{"name":"test-pod","uid":"pod-uid","resourceVersion":"pod/0009","labels":{"test.example/attempt":"different"}},"status":{"phase":"Pending"}}}`+"\n")
+		w.(http.Flusher).Flush()
+		select {
+		case <-firstConsumed:
+		case <-r.Context().Done():
+			t.Error("the watch closed before delivering the first event to the consumer")
+			return
+		}
+		_, _ = io.WriteString(w, `{"type":"MODIFIED","object":{"metadata":{"name":"test-pod","uid":"pod-uid","resourceVersion":"pod/0002","labels":{"test.example/attempt":"selected"}},"status":{"phase":"Running"}}}
+{"type":"DELETED","object":{"metadata":{"name":"test-pod","uid":"pod-uid","resourceVersion":"pod/0001","labels":{"test.example/attempt":"selected"},"ownerReferences":[{"uid":"other"},{"uid":"job-uid","controller":true}]},"status":{"phase":"Succeeded","containerStatuses":[{"name":"test","state":{"terminated":{"exitCode":0,"message":"terminal evidence"}}}]}}}
+{"type":"BOOKMARK","object":{"metadata":{"resourceVersion":"bookmark/0000"}}}
+`)
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var batches []mergebot.BuildWatchBatch
+	err := (Workers{"worker": k}).Watch(ctx, mergebot.BuildWatchQuery{
+		Cluster: "worker", Resource: mergebot.BuildWatchPods, Label: "test.example/attempt", Token: "selected",
+	}, "list/0006+?", func(batch mergebot.BuildWatchBatch) error {
+		batches = append(batches, batch)
+		if len(batches) == 1 {
+			close(firstConsumed)
+		}
+		return nil
+	})
+	if !errors.Is(err, io.EOF) || len(batches) != 4 {
+		t.Fatalf("watch delivered %d batches, returned %v", len(batches), err)
+	}
+	for i, want := range []struct{ version, token, phase string }{
+		{"pod/0009", "different", "Pending"},
+		{"pod/0002", "selected", "Running"},
+		{"pod/0001", "selected", "Succeeded"},
+	} {
+		batch := batches[i]
+		if batch.Version != want.version || len(batch.Objects) != 1 {
+			t.Fatalf("batch %d = %+v", i, batch)
+		}
+		object := batch.Objects[0]
+		if object.Version != want.version || object.Token != want.token || object.Job != nil ||
+			object.Pod == nil || object.Pod.UID != "pod-uid" || object.Pod.Phase != want.phase {
+			t.Fatalf("event %d object = %+v, pod = %+v", i, object, object.Pod)
+		}
+	}
+	pod := batches[2].Objects[0].Pod
+	if pod.OwnerUID != "job-uid" || len(pod.Ended) != 1 || pod.Ended[0] != (mergebot.BuildContainerEnd{
+		Name: "test", ExitCode: 0, Message: "terminal evidence",
+	}) {
+		t.Fatalf("deleted Pod lost terminal evidence: %+v", pod)
+	}
+	if bookmark := batches[3]; bookmark.Version != "bookmark/0000" || len(bookmark.Objects) != 0 {
+		t.Fatalf("bookmark = %+v", bookmark)
+	}
+}
+
+func TestBuildWorkersWatchStopsOnConsumerError(t *testing.T) {
+	t.Parallel()
+	k := testKube(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{"type":"BOOKMARK","object":{"metadata":{"resourceVersion":"first"}}}
+{"type":"BOOKMARK","object":{"metadata":{"resourceVersion":"second"}}}
+`)
+	})
+	query := mergebot.BuildWatchQuery{
+		Cluster: "worker", Resource: mergebot.BuildWatchJobs, Label: "test.example/attempt", Token: "selected",
+	}
+	saveErr := errors.New("could not save cursor")
+	var versions []string
+	err := (Workers{"worker": k}).Watch(context.Background(), query, "cursor", func(batch mergebot.BuildWatchBatch) error {
+		versions = append(versions, batch.Version)
+		return saveErr
+	})
+	if !errors.Is(err, saveErr) || !slices.Equal(versions, []string{"first"}) {
+		t.Fatalf("watch delivered %v, returned %v", versions, err)
+	}
+}
+
+func TestBuildWorkersWatchReportsExpiredCursor(t *testing.T) {
+	t.Parallel()
+	query := mergebot.BuildWatchQuery{
+		Cluster: "worker", Resource: mergebot.BuildWatchJobs, Label: "test.example/attempt", Token: "selected",
+	}
+	for _, tc := range []struct {
+		name    string
+		status  int
+		body    string
+		expired bool
+	}{
+		{"HTTP gone", http.StatusGone, `{"kind":"Status","code":410,"reason":"Expired"}`, true},
+		{"stream gone", http.StatusOK, `{"type":"ERROR","object":{"kind":"Status","code":410,"reason":"Expired"}}`, true},
+		{"HTTP forbidden", http.StatusForbidden, `{"kind":"Status","code":403,"reason":"Forbidden"}`, false},
+		{"stream forbidden", http.StatusOK, `{"type":"ERROR","object":{"kind":"Status","code":403,"reason":"Forbidden"}}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			k := testKube(t, func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, tc.body)
+			})
+			err := (Workers{"worker": k}).Watch(context.Background(), query, "expired-cursor", func(batch mergebot.BuildWatchBatch) error {
+				t.Errorf("error response delivered as a batch: %+v", batch)
+				return nil
+			})
+			if err == nil || errors.Is(err, mergebot.ErrBuildWatchExpired) != tc.expired {
+				t.Fatalf("watch error = %v, want expiry = %v", err, tc.expired)
+			}
+		})
+	}
+}

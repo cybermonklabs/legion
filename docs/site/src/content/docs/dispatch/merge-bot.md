@@ -753,6 +753,18 @@ derive infrastructure retry deadlines; the current staging API does not return t
 `GET /api/v2/merge-bot/staging` returns each push's `base_runs`; an empty list means the
 recorded verdict used no base run.
 Roll back the reader before running the down migration that removes `base_runs`.
+Each staging records the tester that started it, `github` or `build` (`merge_bot_stagings.tester`),
+and a restart tests the same commit under that tester. `DISPATCH_MERGE_BOT_NEW_STAGING_TESTER`
+chooses the tester of each new staging, and `DISPATCH_MERGE_BOT_BUILD_TESTER_FILE` names the
+build-service tester's settings; a bot set to `build` without a working build-service tester
+starts no staging. The build-service tester creates each Job with `generateName` set to its run
+key, which is also the Job's `RT_RUN` and its objects' directory. It writes each run to
+`merge_bot_build_journal`, one insert-only row per event: each Job's run key and run token before
+its create, the server's name and the manager UID from the create's answer, the worker UID, each
+pod Dispatch saw on the worker and its end, each loss, each delete it sent, each delete it refused
+because the Job was not its own, the evidence a result took and the result.
+`GET /api/v2/merge-bot/staging` returns each staging's `tester` and, for each push of a `build`
+staging, `build`: its Jobs (`name`, `run`) and pods and its `result` with `recorded_at`.
 `merge_bot_merges` is the merge journal: one row for each unit the bot lands, a pull request or a
 GitHub stack's unit, written before the bot posts `merge-bot` success on its heads. A row holds its
 staging, its action (`merge`, `success_posted`, `failure_posted`, `found_done` or `drained`), the

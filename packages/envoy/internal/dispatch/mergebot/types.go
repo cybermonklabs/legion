@@ -351,6 +351,7 @@ type Staging struct {
 	EndedMode           string
 	TestedAt            time.Time
 	RefsDeletedAt       time.Time
+	Tester              string
 }
 
 // StagingHold is the bounded history of unknown results for one unit's exact heads.

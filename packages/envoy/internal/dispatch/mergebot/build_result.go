@@ -1,0 +1,608 @@
+package mergebot
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+)
+
+// The objects of a run's Jobs, under gs://<bucket>/<prefix><job name>/.
+const (
+	BuildManifestObject = "run-manifest.json"
+	BuildClaimObject    = "one-shot-claim"
+	BuildPlanObject     = "plan.json"
+	BuildPartObject     = "part.json"
+	BuildBEPObject      = "bep.json"
+	BuildExitObject     = "group.exit"
+	BuildFailedObject   = "failed-targets.json"
+)
+
+var (
+	buildExitLine     = regexp.MustCompile(`^LEGION_REMOTE_TEST_EXIT=([0-9]+)$`)
+	buildManifestLine = regexp.MustCompile(`^LEGION_REMOTE_TEST_MANIFEST_SHA256=([0-9a-f]{64})$`)
+)
+
+type buildManifest struct {
+	Pod           string                `json:"pod"`
+	PodUID        string                `json:"pod_uid"`
+	JobUID        string                `json:"job_uid"`
+	Commit        string                `json:"commit"`
+	TargetsSHA256 string                `json:"targets_sha256"`
+	Objects       []buildManifestObject `json:"objects"`
+}
+
+type buildManifestObject = BuildObjectRef
+
+type buildPlan struct {
+	Commit        string            `json:"commit"`
+	Base          string            `json:"base"`
+	BazelOptions  []string          `json:"bazel_options"`
+	BaseFiles     map[string]string `json:"base_files"`
+	TargetsSHA256 string            `json:"targets_sha256"`
+	Targets       []buildTarget     `json:"targets"`
+	Dropped       []buildDropped    `json:"dropped"`
+	Parts         []buildPlanPart   `json:"parts"`
+}
+
+const (
+	droppedManual       = "manual"
+	droppedIncompatible = "incompatible"
+	droppedTestSuite    = "test_suite"
+)
+
+type buildDropped struct {
+	Label  string `json:"label"`
+	Reason string `json:"reason"`
+}
+
+type buildTarget struct {
+	Label string `json:"label"`
+	Test  bool   `json:"test"`
+}
+
+type buildPlanPart struct {
+	Part    int      `json:"part"`
+	Arch    string   `json:"arch"`
+	Targets []string `json:"targets"`
+}
+
+type buildPart struct {
+	Commit        string            `json:"commit"`
+	Base          string            `json:"base"`
+	BazelOptions  []string          `json:"bazel_options"`
+	BaseFiles     map[string]string `json:"base_files"`
+	TargetsSHA256 string            `json:"targets_sha256"`
+	Part          int               `json:"part"`
+	Arch          string            `json:"arch"`
+	Share         []string          `json:"share"`
+}
+
+func sha256Hex(b []byte) string {
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+type buildTrusted struct {
+	manifest buildManifest
+	digest   string
+	objects  map[string][]byte
+}
+
+func (t *BuildTester) buildRunPod(ctx context.Context, j *buildJobState) (BuildPod, string, error) {
+	owned := func(p BuildPod) bool { return j.workerUID != "" && p.OwnerUID == j.workerUID }
+	if j.arch != BuildArchNative {
+		var succeeded []BuildPod
+		for _, uid := range j.podOrder {
+			p := j.pods[uid]
+			if !j.ended[uid] || !owned(p) {
+				continue
+			}
+			if end, ok := p.end(buildTestContainer); ok && end.ExitCode == 0 && p.Phase == "Succeeded" {
+				succeeded = append(succeeded, p)
+			}
+		}
+		switch len(succeeded) {
+		case 0:
+			return BuildPod{}, fmt.Sprintf("Dispatch recorded no end of a pod of the %s part, owned by its worker Job, that succeeded", j.arch), nil
+		case 1:
+			return succeeded[0], "", nil
+		default:
+			return BuildPod{}, fmt.Sprintf("Dispatch recorded %d pods of the %s part that succeeded", len(succeeded), j.arch), nil
+		}
+	}
+	claim, found, err := t.Bucket.Read(ctx, t.Settings.object(j.name, BuildClaimObject), 0, maxBuildClaimBytes)
+	if errors.Is(err, ErrBuildObjectTooLarge) {
+		return BuildPod{}, "the Job's one-shot claim is larger than a claim", nil
+	}
+	if err != nil {
+		return BuildPod{}, "", err
+	}
+	if !found {
+		return BuildPod{}, "the Job's one-shot claim is missing", nil
+	}
+	fields := strings.Fields(string(claim.Data))
+	if len(fields) == 0 {
+		return BuildPod{}, "the Job's one-shot claim names no pod", nil
+	}
+	for _, uid := range j.podOrder {
+		p := j.pods[uid]
+		if p.Name != fields[0] {
+			continue
+		}
+		if !owned(p) {
+			return BuildPod{}, fmt.Sprintf("the one-shot claim names pod %s, whose owner %s is not the worker copy %s of Dispatch's Job", p.Name, p.OwnerUID, j.workerUID), nil
+		}
+		if !j.ended[uid] {
+			return BuildPod{}, fmt.Sprintf("Dispatch recorded no end of pod %s before cleanup", p.Name), nil
+		}
+		return p, "", nil
+	}
+	return BuildPod{}, fmt.Sprintf("the one-shot claim names pod %s, which Dispatch did not see on the worker", fields[0]), nil
+}
+
+func (t *BuildTester) trustJob(ctx context.Context, s Staging, j *buildJobState, need []string, budget *int64) (buildTrusted, string, error) {
+	pod, why, err := t.buildRunPod(ctx, j)
+	if err != nil || why != "" {
+		return buildTrusted{}, why, err
+	}
+	end, ok := pod.end(buildTestContainer)
+	if !ok {
+		return buildTrusted{}, fmt.Sprintf("pod %s has no recorded end of its container %s", pod.Name, buildTestContainer), nil
+	}
+	lines := strings.Split(strings.TrimRight(end.Message, "\n"), "\n")
+	if len(lines) != 2 || !buildExitLine.MatchString(lines[0]) || !buildManifestLine.MatchString(lines[1]) {
+		return buildTrusted{}, fmt.Sprintf("the termination message of container %s of pod %s gives no manifest digest: %q", buildTestContainer, pod.Name, truncate(end.Message, 200)), nil
+	}
+	if code := buildExitLine.FindStringSubmatch(lines[0])[1]; code != "0" || end.ExitCode != 0 {
+		return buildTrusted{}, fmt.Sprintf("container %s of pod %s exited %d with the exit line %s", buildTestContainer, pod.Name, end.ExitCode, lines[0]), nil
+	}
+	digest := buildManifestLine.FindStringSubmatch(lines[1])[1]
+	raw, found, err := t.Bucket.Read(ctx, t.Settings.object(j.name, BuildManifestObject), 0, maxBuildManifestBytes)
+	if errors.Is(err, ErrBuildObjectTooLarge) {
+		return buildTrusted{}, fmt.Sprintf("the manifest is larger than %d bytes", maxBuildManifestBytes), nil
+	}
+	if err != nil {
+		return buildTrusted{}, "", err
+	}
+	if !found {
+		return buildTrusted{}, "the Job stored no manifest", nil
+	}
+	if got := sha256Hex(raw.Data); got != digest {
+		return buildTrusted{}, fmt.Sprintf("the manifest's digest %s is not the termination message's %s", got, digest), nil
+	}
+	var m buildManifest
+	if err := json.Unmarshal(raw.Data, &m); err != nil {
+		return buildTrusted{}, fmt.Sprintf("the manifest does not decode: %v", err), nil
+	}
+	switch {
+	case m.Pod != pod.Name || m.PodUID != pod.UID:
+		return buildTrusted{}, fmt.Sprintf("the manifest names pod %s (%s), and Dispatch's witness is pod %s (%s)", m.Pod, m.PodUID, pod.Name, pod.UID), nil
+	case m.JobUID != j.workerUID:
+		return buildTrusted{}, fmt.Sprintf("the manifest names worker Job %s, and Dispatch bound %s", m.JobUID, j.workerUID), nil
+	case m.Commit != s.SHA:
+		return buildTrusted{}, fmt.Sprintf("the manifest names commit %s, not the staging commit %s", m.Commit, s.SHA), nil
+	}
+	trusted := buildTrusted{manifest: m, digest: digest, objects: map[string][]byte{}}
+	for _, name := range need {
+		if !slices.ContainsFunc(m.Objects, func(o buildManifestObject) bool { return o.Name == name }) {
+			return buildTrusted{}, fmt.Sprintf("object %s is not in the manifest", name), nil
+		}
+	}
+	for _, o := range m.Objects {
+		if _, seen := trusted.objects[o.Name]; seen {
+			return buildTrusted{}, fmt.Sprintf("the manifest names object %s more than once", o.Name), nil
+		}
+		if !slices.Contains(need, o.Name) && o.Name != BuildFailedObject {
+			return buildTrusted{}, fmt.Sprintf("the manifest names object %s, which no Job of a run stores", o.Name), nil
+		}
+		if o.Size < 0 || o.Size > t.Settings.MaxObjectBytes {
+			return buildTrusted{}, fmt.Sprintf("object %s has size %d, and the limit is %d bytes", o.Name, o.Size, t.Settings.MaxObjectBytes), nil
+		}
+		if o.Size > *budget {
+			return buildTrusted{}, fmt.Sprintf("the run's objects pass the limit of %d bytes that Dispatch holds for a run", t.Settings.MaxRunBytes), nil
+		}
+		*budget -= o.Size
+		obj, found, err := t.Bucket.Read(ctx, t.Settings.object(j.name, o.Name), o.Generation, o.Size)
+		if errors.Is(err, ErrBuildObjectTooLarge) {
+			return buildTrusted{}, fmt.Sprintf("object %s is larger than the %d bytes its manifest gives", o.Name, o.Size), nil
+		}
+		if err != nil {
+			return buildTrusted{}, "", err
+		}
+		if !found || obj.Generation != o.Generation || int64(len(obj.Data)) != o.Size || sha256Hex(obj.Data) != o.SHA256 {
+			return buildTrusted{}, fmt.Sprintf("object %s at generation %d is not the one its manifest gives", o.Name, o.Generation), nil
+		}
+		trusted.objects[o.Name] = obj.Data
+	}
+	return trusted, "", nil
+}
+
+func truncate(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[:n] + "…"
+}
+
+func targetsSHA256(labels []string) string {
+	sorted := slices.Clone(labels)
+	slices.Sort(sorted)
+	var b strings.Builder
+	for _, l := range sorted {
+		b.WriteString(l)
+		b.WriteByte('\n')
+	}
+	return sha256Hex([]byte(b.String()))
+}
+
+func checkPlan(s Staging, settings BuildSettings, p buildPlan, parts int) string {
+	labels := make([]string, len(p.Targets))
+	for i, target := range p.Targets {
+		labels[i] = target.Label
+	}
+	switch {
+	case p.Commit != s.SHA:
+		return fmt.Sprintf("the plan lists commit %s, not %s", p.Commit, s.SHA)
+	case p.Base != s.BaseSHA:
+		return fmt.Sprintf("the plan's base is %s, not the staging's %s", p.Base, s.BaseSHA)
+	case targetsSHA256(labels) != p.TargetsSHA256:
+		return "the plan's list does not have its SHA-256"
+	case len(p.Parts) != parts && len(p.Parts) != parts+1:
+		return fmt.Sprintf("the plan splits the list into %d parts, not %d and at most one Arm part", len(p.Parts), parts)
+	case !slices.Equal(p.BazelOptions, settings.BazelOptions):
+		return fmt.Sprintf("the plan's Bazel options %q are not the settings' %q", p.BazelOptions, settings.BazelOptions)
+	}
+	listed := map[string]bool{}
+	for _, target := range p.Targets {
+		listed[target.Label] = true
+	}
+	dropped := map[string]bool{}
+	for _, d := range p.Dropped {
+		switch {
+		case d.Reason != droppedManual && d.Reason != droppedIncompatible && d.Reason != droppedTestSuite:
+			return fmt.Sprintf("the plan drops target %s for the reason %q", d.Label, d.Reason)
+		case listed[d.Label]:
+			return fmt.Sprintf("the plan both lists and drops target %s", d.Label)
+		case dropped[d.Label]:
+			return fmt.Sprintf("the plan drops target %s twice", d.Label)
+		}
+		dropped[d.Label] = true
+	}
+	seen := map[string]int{}
+	for i, part := range p.Parts {
+		if part.Part != i+1 {
+			return fmt.Sprintf("the plan's part %d is numbered %d", i+1, part.Part)
+		}
+		switch {
+		case i < parts && part.Arch != BuildArchNative:
+			return fmt.Sprintf("the plan's part %d runs on %s, not %s", part.Part, part.Arch, BuildArchNative)
+		case i >= parts && part.Arch != BuildArchArm && part.Arch != BuildArchKata:
+			return fmt.Sprintf("the plan's last part runs on %s, which is neither %s nor %s", part.Arch, BuildArchArm, BuildArchKata)
+		}
+		if i == parts && len(part.Targets) == 0 {
+			return fmt.Sprintf("the plan has a %s part with no target", part.Arch)
+		}
+		for _, l := range part.Targets {
+			seen[l]++
+		}
+	}
+	for _, l := range labels {
+		if seen[l] != 1 {
+			return fmt.Sprintf("the plan gives target %s to %d parts", l, seen[l])
+		}
+		delete(seen, l)
+	}
+	for l := range seen {
+		return fmt.Sprintf("the plan's parts hold target %s, which its list does not", l)
+	}
+	return ""
+}
+
+type buildTargetResult int
+
+const (
+	buildTargetPassed buildTargetResult = iota + 1
+	buildTargetFailed
+	buildTargetBlocked
+)
+
+type bepTargetID struct {
+	Label         string `json:"label"`
+	Configuration struct {
+		ID string `json:"id"`
+	} `json:"configuration"`
+}
+
+type bepTargetEvent struct {
+	ID struct {
+		TargetCompleted  *bepTargetID `json:"targetCompleted"`
+		TargetConfigured *bepTargetID `json:"targetConfigured"`
+		TestSummary      *bepTargetID `json:"testSummary"`
+		BuildFinished    *struct{}    `json:"buildFinished"`
+	} `json:"id"`
+	Completed *struct {
+		Success bool `json:"success"`
+	} `json:"completed"`
+	TestSummary *struct {
+		OverallStatus string `json:"overallStatus"`
+	} `json:"testSummary"`
+	Aborted *struct {
+		Reason string `json:"reason"`
+	} `json:"aborted"`
+	Finished *struct {
+		ExitCode *struct {
+			Code int `json:"code"`
+		} `json:"exitCode"`
+	} `json:"finished"`
+	LastMessage bool `json:"lastMessage"`
+}
+
+type bepRun struct {
+	finished    bool
+	exit        int
+	lastMessage bool
+}
+
+type bepConfiguration struct {
+	built, buildFailed, aborted  bool
+	passedSummary, failedSummary bool
+}
+
+type bepTarget map[string]bepConfiguration
+
+func (b bepTarget) result(test bool) buildTargetResult {
+	var blocked, passed, unpairedSummary bool
+	for _, c := range b {
+		if c.failedSummary || c.buildFailed {
+			return buildTargetFailed
+		}
+		blocked = blocked || c.aborted
+		passed = passed || c.built && (!test || c.passedSummary)
+		unpairedSummary = unpairedSummary || c.passedSummary && !c.built
+	}
+	switch {
+	case blocked:
+		return buildTargetBlocked
+	case passed && !unpairedSummary:
+		return buildTargetPassed
+	}
+	return 0
+}
+
+func bepTargetResults(data []byte) (map[string]bepTarget, bepRun, error) {
+	results := map[string]bepTarget{}
+	var run bepRun
+	edit := func(id *bepTargetID, f func(*bepConfiguration)) {
+		label := strings.TrimPrefix(id.Label, "@@")
+		target := results[label]
+		if target == nil {
+			target = bepTarget{}
+			results[label] = target
+		}
+		c := target[id.Configuration.ID]
+		f(&c)
+		target[id.Configuration.ID] = c
+	}
+	sc := bufio.NewScanner(bytes.NewReader(data))
+	sc.Buffer(make([]byte, 1<<20), 64<<20)
+	for sc.Scan() {
+		line := bytes.TrimSpace(sc.Bytes())
+		if len(line) == 0 {
+			continue
+		}
+		if run.lastMessage {
+			return nil, bepRun{}, errors.New("the BEP has an event after its last message")
+		}
+		var e bepTargetEvent
+		if err := json.Unmarshal(line, &e); err != nil {
+			return nil, bepRun{}, fmt.Errorf("a BEP event does not decode: %w", err)
+		}
+		if e.Finished != nil {
+			if e.ID.BuildFinished == nil || e.Finished.ExitCode == nil || run.finished {
+				return nil, bepRun{}, errors.New("the BEP has an invalid buildFinished event")
+			}
+			run.finished, run.exit = true, e.Finished.ExitCode.Code
+		}
+		run.lastMessage = e.LastMessage
+		switch {
+		case e.Aborted != nil && e.ID.TargetCompleted != nil:
+			edit(e.ID.TargetCompleted, func(t *bepConfiguration) { t.aborted = true })
+		case e.Aborted != nil && e.ID.TargetConfigured != nil:
+			edit(e.ID.TargetConfigured, func(t *bepConfiguration) { t.aborted = true })
+		case e.Aborted != nil && e.ID.TestSummary != nil:
+			edit(e.ID.TestSummary, func(t *bepConfiguration) { t.aborted = true })
+		case e.TestSummary != nil && e.ID.TestSummary != nil:
+			edit(e.ID.TestSummary, func(t *bepConfiguration) {
+				if e.TestSummary.OverallStatus == "PASSED" {
+					t.passedSummary = true
+				} else {
+					t.failedSummary = true
+				}
+			})
+		case e.Completed != nil && e.ID.TargetCompleted != nil:
+			edit(e.ID.TargetCompleted, func(t *bepConfiguration) {
+				if e.Completed.Success {
+					t.built = true
+				} else {
+					t.buildFailed = true
+				}
+			})
+		}
+	}
+	return results, run, sc.Err()
+}
+
+type buildPartOutcome struct {
+	failed   []string
+	evidence FailedTargetEvidence
+}
+
+func checkPart(s Staging, p buildPlan, part buildPlanPart, tests map[string]bool, objects map[string][]byte) (buildPartOutcome, string) {
+	var own buildPart
+	if err := json.Unmarshal(objects[BuildPartObject], &own); err != nil {
+		return buildPartOutcome{}, fmt.Sprintf("part.json does not decode: %v", err)
+	}
+	share := slices.Clone(own.Share)
+	slices.Sort(share)
+	want := slices.Clone(part.Targets)
+	slices.Sort(want)
+	switch {
+	case own.Commit != s.SHA:
+		return buildPartOutcome{}, fmt.Sprintf("part %d ran commit %s", part.Part, own.Commit)
+	case own.TargetsSHA256 != p.TargetsSHA256:
+		return buildPartOutcome{}, fmt.Sprintf("part %d listed //... with SHA-256 %s, and the plan %s", part.Part, own.TargetsSHA256, p.TargetsSHA256)
+	case own.Part != part.Part || own.Arch != part.Arch:
+		return buildPartOutcome{}, fmt.Sprintf("part %d says it is part %d on %s", part.Part, own.Part, own.Arch)
+	case !slices.Equal(share, want):
+		return buildPartOutcome{}, fmt.Sprintf("part %d's share is not the plan's", part.Part)
+	case own.Base != p.Base:
+		return buildPartOutcome{}, fmt.Sprintf("part %d's base is %s, and the plan's %s", part.Part, own.Base, p.Base)
+	case !mapsEqual(own.BaseFiles, p.BaseFiles):
+		return buildPartOutcome{}, fmt.Sprintf("part %d's base files have other digests than the plan's", part.Part)
+	case !slices.Equal(own.BazelOptions, p.BazelOptions):
+		return buildPartOutcome{}, fmt.Sprintf("part %d's Bazel options %q are not the plan's %q", part.Part, own.BazelOptions, p.BazelOptions)
+	}
+	fields := strings.Fields(string(objects[BuildExitObject]))
+	if len(fields) == 0 {
+		return buildPartOutcome{}, fmt.Sprintf("part %d's group.exit holds no exit", part.Part)
+	}
+	exit, err := strconv.Atoi(fields[0])
+	if err != nil {
+		return buildPartOutcome{}, fmt.Sprintf("part %d's group.exit is %q", part.Part, fields[0])
+	}
+	results, run, err := bepTargetResults(objects[BuildBEPObject])
+	if err != nil {
+		return buildPartOutcome{}, fmt.Sprintf("part %d: %v", part.Part, err)
+	}
+	if len(want) > 0 {
+		switch {
+		case !run.finished:
+			return buildPartOutcome{}, fmt.Sprintf("part %d's BEP has no buildFinished event: the build did not end", part.Part)
+		case !run.lastMessage:
+			return buildPartOutcome{}, fmt.Sprintf("part %d's BEP never reached its last message", part.Part)
+		case run.exit != exit:
+			return buildPartOutcome{}, fmt.Sprintf("part %d's BEP ended with exit %d, and its group.exit is %d", part.Part, run.exit, exit)
+		}
+	}
+	planned := map[string]bool{}
+	for _, target := range p.Targets {
+		planned[target.Label] = true
+	}
+	for label := range results {
+		if !planned[label] {
+			return buildPartOutcome{}, fmt.Sprintf("the plan left out target %s, which part %d built", label, part.Part)
+		}
+	}
+	var out buildPartOutcome
+	failures := make(map[string]buildTargetResult)
+	hasTest := false
+	for _, label := range want {
+		hasTest = hasTest || tests[label]
+		switch result := results[label].result(tests[label]); result {
+		case 0:
+			return buildPartOutcome{}, fmt.Sprintf("target %s of part %d has no result", label, part.Part)
+		case buildTargetFailed, buildTargetBlocked:
+			out.failed = append(out.failed, label)
+			failures[label] = result
+		}
+	}
+	switch exit {
+	case 0:
+		if len(out.failed) > 0 {
+			return buildPartOutcome{}, fmt.Sprintf("part %d's Bazel exit is 0 beside the result of %s", part.Part, out.failed[0])
+		}
+	case 1, 3:
+		if len(out.failed) == 0 {
+			return buildPartOutcome{}, fmt.Sprintf("part %d's Bazel exit is %d with no failure", part.Part, exit)
+		}
+	case 4:
+		if hasTest {
+			return buildPartOutcome{}, fmt.Sprintf("part %d's Bazel exit is 4, and the plan gave it a test", part.Part)
+		}
+		if len(out.failed) > 0 {
+			return buildPartOutcome{}, fmt.Sprintf("part %d's Bazel exit is 4 beside the result of %s", part.Part, out.failed[0])
+		}
+	default:
+		return buildPartOutcome{}, fmt.Sprintf("part %d's Bazel exit is %d", part.Part, exit)
+	}
+	if len(out.failed) == 0 {
+		return out, ""
+	}
+	reason := "the part stored no failed-target file"
+	if data, ok := objects[BuildFailedObject]; ok {
+		evidence := DecodeFailedTargets(data)
+		if evidence.File == nil {
+			out.evidence = evidence
+			return out, ""
+		}
+		allFailures, why := matchBuildFailures(evidence.File, failures)
+		if why != "" {
+			return buildPartOutcome{}, fmt.Sprintf("part %d: %s", part.Part, why)
+		}
+		if allFailures {
+			out.evidence = evidence
+			return out, ""
+		}
+		reason = "the failed-target file omits failures recorded in the BEP"
+	}
+	file := &FailedTargetsFile{Version: FailedTargetsVersion, TargetsOnly: true, Reason: reason}
+	for _, label := range out.failed {
+		status := "FAILED"
+		if failures[label] == buildTargetBlocked {
+			status = "ABORTED"
+		}
+		file.Targets = append(file.Targets, FailedTarget{Label: label, Status: status})
+	}
+	out.evidence = FailedTargetEvidence{File: file}
+	return out, ""
+}
+
+func matchBuildFailures(file *FailedTargetsFile, failures map[string]buildTargetResult) (bool, string) {
+	seen := make(map[string]bool, len(file.Targets))
+	matched := 0
+	for _, target := range file.Targets {
+		label := strings.TrimPrefix(target.Label, "@@")
+		if seen[label] {
+			return false, fmt.Sprintf("failed-targets.json lists %s more than once", label)
+		}
+		seen[label] = true
+		switch {
+		case failures[label] == buildTargetFailed && slices.Contains(FailedStatuses, target.Status):
+			matched++
+		case failures[label] == buildTargetBlocked && target.Status == "ABORTED":
+		default:
+			return false, fmt.Sprintf("failed-targets.json reports %s as %s, which disagrees with the part's BEP", label, target.Status)
+		}
+	}
+	want := 0
+	for _, result := range failures {
+		if result == buildTargetFailed {
+			want++
+		}
+	}
+	if matched != want && file.Complete {
+		return false, "failed-targets.json is marked complete but omits a failure from the part's BEP"
+	}
+	return matched == want, ""
+}
+
+func mapsEqual(a, b map[string]string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k, v := range a {
+		if w, ok := b[k]; !ok || w != v {
+			return false
+		}
+	}
+	return true
+}
