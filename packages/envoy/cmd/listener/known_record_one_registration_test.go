@@ -215,6 +215,23 @@ func deleteSessionEntry(t *testing.T, rig *privateRig, target string) {
 	})
 }
 
+func loseKnownRecordChunk(t *testing.T, rig *privateRig, target string) {
+	t.Helper()
+	kv, err := rig.harness.client.JS().KeyValue(bus.KnownSessionBucket)
+	if err != nil {
+		t.Fatalf("open the known-session bucket: %v", err)
+	}
+	whole, err := kv.Get(target)
+	if err != nil {
+		t.Fatalf("read the known-session record of %s: %v", target, err)
+	}
+	head := fmt.Sprintf(`{"chunked":{"generation":"LOSTCHUNKLOSTCHUNKLOSTCHUN","chunks":1,"bytes":%d,"sha256":%q},%s`,
+		len(whole.Value()), strings.Repeat("0", 64), whole.Value()[1:])
+	if _, err := kv.Put(target, []byte(head)); err != nil {
+		t.Fatalf("store the record of %s as a head whose chunk is gone: %v", target, err)
+	}
+}
+
 func publishCounts(t *testing.T, rig *privateRig, token, topic, key string) (recipients, connected int) {
 	t.Helper()
 	body := fmt.Sprintf(`{"topic":%q,"message":"who follows this","source_session":%q,"idempotency_key":%q}`, topic, privIntruder, key)
@@ -473,6 +490,100 @@ func TestTheHandoverGateJudgesASessionWhoseDamagedRecordAnInterestChangeRewroteB
 			}
 		})
 	}
+}
+
+func TestAnInterestChangeOverADamagedPRIVRecordShowsATokenWithoutPRIVNoneOfItsTopics(t *testing.T) {
+	t.Parallel()
+	const target = "ses_one_registration_damaged"
+	priv, pub := oneRegistrations["PRIV"], oneRegistrations["PUB"]
+	newerPRIVElsewhere := func(t *testing.T, rig *privateRig) {
+		t.Helper()
+		requireStatus(t, pub.register(t, rig, target), http.StatusOK, "the registration under PUB")
+		ctx := testwait.Context(t)
+		if _, err := rig.deps.registry.UpsertWithin(ctx, store.Interest{SessionID: target, MachineID: "test-machine"}, []string{priv.topic}, nil); err != nil {
+			t.Fatalf("write the row of the registration under PRIV: %v", err)
+		}
+		held, _, err := rig.deps.known.Read(ctx, target)
+		if err != nil {
+			t.Fatalf("read the record of the registration under PUB: %v", err)
+		}
+		admission, err := rig.deps.known.AdmitRegistration(ctx, target, held.Principal, nil, nil)
+		if err != nil {
+			t.Fatalf("admit the registration under PRIV: %v", err)
+		}
+		record := session.KnownSession{SessionID: target, Title: priv.title, Capabilities: priv.capabilities, Topics: []string{priv.topic, sharedRegistrationTopic, contracts.LegacyAgentSubject(target)},
+			Principal: held.Principal, Scope: session.NewKnownScope(held.Principal, []string{"PRIV"})}
+		if err := rig.deps.known.RecordRegistrationWithin(ctx, admission, record, nil); err != nil {
+			t.Fatalf("record the registration under PRIV: %v", err)
+		}
+	}
+	for _, row := range []struct {
+		name    string
+		damaged bool
+		build   func(t *testing.T, rig *privateRig)
+	}{
+		{"this_listener_holds_an_earlier_PUB_entry_and_another_completed_a_PRIV_registration", true, newerPRIVElsewhere},
+		{"a_PUB_registration_through_a_listener_whose_known_session_store_is_not_open_follows_a_PRIV_one", true, func(t *testing.T, rig *privateRig) {
+			requireStatus(t, priv.register(t, rig, target), http.StatusOK, "the registration under PRIV")
+			known := rig.deps.known
+			rig.deps.known = &session.KnownSessions{}
+			requireStatus(t, pub.register(t, rig, target), http.StatusOK, "the registration under PUB through a listener whose known-session store is not open")
+			rig.deps.known = known
+		}},
+		{"a_session_registered_with_no_credential_then_under_PRIV_and_PUB_through_a_listener_whose_known_session_store_is_not_open", true, func(t *testing.T, rig *privateRig) {
+			requireStatus(t, rig.callShared(t, http.MethodPost, subscribeRoute, consumerRegistration(target, "epoch-1", sharedRegistrationTopic)), http.StatusOK, "the registration with no credential")
+			if head, _, err := rig.deps.known.Read(testwait.Context(t), target); err != nil || !head.PrincipalRecorded || head.Principal != "" {
+				t.Fatalf("the registration with no credential left a record naming %q, recorded %t (%v); the row needs no principal, recorded", head.Principal, head.PrincipalRecorded, err)
+			}
+			known := rig.deps.known
+			rig.deps.known = &session.KnownSessions{}
+			requireStatus(t, priv.register(t, rig, target), http.StatusOK, "the registration under PRIV through a listener whose known-session store is not open")
+			requireStatus(t, pub.register(t, rig, target), http.StatusOK, "the registration under PUB through a listener whose known-session store is not open")
+			rig.deps.known = known
+		}},
+		{"control_this_listener_holds_an_earlier_PUB_entry_over_the_PRIV_record_whole", false, newerPRIVElsewhere},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig, token := newSnapshotRig(t, false)
+			row.build(t, rig)
+			if row.damaged {
+				loseKnownRecordChunk(t, rig, target)
+			}
+			unsubscribe := fmt.Sprintf(`{"session_id":%q,"topics":[%q]}`, target, sharedRegistrationTopic)
+			requireStatus(t, rig.call(t, http.MethodPost, pub.token(rig, target), "/v1/interests/unsubscribe", unsubscribe), http.StatusOK, "the unsubscribe under PUB")
+			deleteSessionEntry(t, rig, target)
+			requireNoneShown(t, rig, token, target, "the entry gone after the unsubscribe", []string{priv.topic})
+		})
+	}
+}
+
+func TestAPublicRecordRewrittenOverADamagedHeadIsHiddenUntilTheNextRegistrationRecordsItsScope(t *testing.T) {
+	t.Parallel()
+	const target = "ses_one_registration_damaged_public"
+	pub := oneRegistrations["PUB"]
+	next := oneRegistration{project: "ACME", title: "registration under ACME", capabilities: []string{"btw"}, topic: "notifications.team.one-registration-acme"}
+	rig, token := newSnapshotRig(t, false)
+	requireStatus(t, pub.register(t, rig, target), http.StatusOK, "the registration under PUB")
+	loseKnownRecordChunk(t, rig, target)
+	unsubscribe := fmt.Sprintf(`{"session_id":%q,"topics":[%q]}`, target, sharedRegistrationTopic)
+	requireStatus(t, rig.call(t, http.MethodPost, pub.token(rig, target), "/v1/interests/unsubscribe", unsubscribe), http.StatusOK, "the unsubscribe under PUB")
+	deleteSessionEntry(t, rig, target)
+	t.Run("the_rewritten_record_records_no_scope_so_a_token_naming_no_private_project_is_shown_none_of_it", func(t *testing.T) {
+		if record, found, err := rig.deps.known.Read(testwait.Context(t), target); err != nil || !found || record.ScopeRecorded() {
+			t.Errorf("the rewritten record reads scope %v, recorded %t (found %t, %v); want no scope recorded", record.ScopeProjects(), record.ScopeRecorded(), found, err)
+		}
+		requireNoneShown(t, rig, token, target, "the rewritten record, its entry gone", []string{pub.title, pub.topic})
+	})
+	t.Run("the_next_registration_records_its_own_requests_scope_and_the_token_is_shown_the_session_again", func(t *testing.T) {
+		requireStatus(t, next.register(t, rig, target), http.StatusOK, "the next registration, under ACME")
+		if record, found, err := rig.deps.known.Read(testwait.Context(t), target); err != nil || !found || !record.ScopeRecorded() || !slices.Equal(record.ScopeProjects(), []string{next.project}) {
+			t.Errorf("after the next registration the record reads scope %v, recorded %t (found %t, %v); want the request's [%s] recorded, not the earlier entry's [%s]",
+				record.ScopeProjects(), record.ScopeRecorded(), found, err, next.project, pub.project)
+		}
+		deleteSessionEntry(t, rig, target)
+		requireShown(t, rig, token, target, "the next registration's record, its entry gone", next.title)
+	})
 }
 
 func TestAPublishCountsASessionThatHasAnInterestRowByThatRowAlone(t *testing.T) {

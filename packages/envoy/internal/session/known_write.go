@@ -1,6 +1,7 @@
 package session
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -45,8 +46,8 @@ func (w knownWrite) next(held knownHeld, expired bool, now int64) (KnownSession,
 		next := held.record
 		next.Principal, next.PrincipalRecorded = "", false
 		return next, true
-	case !held.found && w.kind == knownInterest:
-		return w.entryRegistration(held.record, now), true
+	case w.kind == knownInterest && (!held.found || held.damaged):
+		return w.entryRegistration(held, now), true
 	case !held.found:
 		return KnownSession{}, false
 	case w.kind == knownInterest:
@@ -67,40 +68,61 @@ func (w knownWrite) next(held knownHeld, expired bool, now int64) (KnownSession,
 	return next, true
 }
 
-func (w knownWrite) entryRegistration(held KnownSession, now int64) KnownSession {
-	return KnownSession{
+func (w knownWrite) entryRegistration(held knownHeld, now int64) KnownSession {
+	record := KnownSession{
 		Title: w.registration.Title, Capabilities: slices.Clone(w.registration.Capabilities), Topics: slices.Clone(w.record.Topics), LastSeen: now,
-		Principal: held.Principal, PrincipalRecorded: held.PrincipalRecorded, Scope: entryScope(w.registration, held.Principal),
-		KeyThumbprint: held.KeyThumbprint, ProofHash: held.ProofHash,
+		Principal: held.record.Principal, PrincipalRecorded: held.record.PrincipalRecorded,
+		KeyThumbprint: held.record.KeyThumbprint, ProofHash: held.record.ProofHash,
 	}
+	if !held.damaged {
+		record.Scope = entryScope(w.registration)
+	}
+	return record
 }
 
-func entryScope(entry SessionEntry, principal string) *KnownScope {
+func entryScope(entry SessionEntry) *KnownScope {
 	if !entry.ScopeRecorded() {
 		return nil
 	}
-	return &KnownScope{projects: slices.Clone(entry.Projects), principal: principal, registration: entry.AdmissionToken}
+	return &KnownScope{projects: slices.Clone(entry.Projects), registration: entry.AdmissionToken}
 }
 
 func (w knownWrite) followed(held knownHeld, expired bool, now int64) (KnownSession, bool) {
 	next := held.record
-	next.Topics = slices.DeleteFunc(slices.Clone(next.Topics), func(topic string) bool { return !slices.Contains(w.record.Topics, topic) })
-	switch {
-	case expired || !next.ScopeRecorded() || !next.covers(w.registration):
+	next.Topics = w.followedTopics(held.record.Topics)
+	if expired || !next.ScopeRecorded() || !next.covers(w.registration) {
 		return next, true
-	case w.unchangedWithinRefresh(held, now):
-		return KnownSession{}, false
-	case w.sameRegistration(true, w.registration.Projects, next):
+	}
+	if w.sameRegistration(true, w.registration.Projects, next) {
+		if w.currentCopyStoresEntryAndRow(held, now) {
+			return KnownSession{}, false
+		}
 		next.Capabilities = slices.Clone(w.registration.Capabilities)
 	}
 	next.LastSeen = now
 	return next, true
 }
 
-func (w knownWrite) unchangedWithinRefresh(held knownHeld, now int64) bool {
-	record := held.record
-	return held.cached && now-record.LastSeen < KnownSessionRefreshAge.Milliseconds() && slices.Equal(record.Topics, w.record.Topics) &&
-		w.sameRegistration(true, w.registration.Projects, record) && (record.Capabilities == nil) == (w.registration.Capabilities == nil)
+func (w knownWrite) followedTopics(held []string) []string {
+	if slices.ContainsFunc(w.record.Topics, func(topic string) bool { return !slices.Contains(held, topic) }) {
+		return slices.DeleteFunc(slices.Clone(held), func(topic string) bool { return !slices.Contains(w.record.Topics, topic) })
+	}
+	return slices.Clone(w.record.Topics)
+}
+
+func (w knownWrite) currentCopyStoresEntryAndRow(held knownHeld, now int64) bool {
+	if !held.current || now-held.record.LastSeen >= KnownSessionRefreshAge.Milliseconds() {
+		return false
+	}
+	stored, written := held.record, held.record
+	written.Title, written.Capabilities, written.Topics = w.registration.Title, w.registration.Capabilities, w.record.Topics
+	stored.LastSeen, written.LastSeen = now, now
+	storedBytes, err := store.EncodeKeeping(stored, held.unknown)
+	if err != nil {
+		return false
+	}
+	writtenBytes, err := store.EncodeKeeping(written, held.unknown)
+	return err == nil && bytes.Equal(writtenBytes, storedBytes)
 }
 
 func (w knownWrite) rescoped(held KnownSession, now int64) (KnownSession, bool) {
@@ -135,7 +157,8 @@ type knownHeld struct {
 	epoch    uint64
 	record   KnownSession
 	found    bool
-	cached   bool
+	damaged  bool
+	current  bool
 	unknown  map[string]json.RawMessage
 	layout   kvchunk.Layout
 	revision uint64
@@ -169,7 +192,7 @@ func readStored(ctx context.Context, held knownHeld, sessionID string, stored bu
 		if json.Unmarshal(stored.Value, &view) != nil {
 			return held, fmt.Errorf("%w: %w", errKnownUndecodable, err)
 		}
-		held.record, held.found, held.revision = view, true, stored.Revision
+		held.record, held.found, held.damaged, held.revision = view, true, true, stored.Revision
 		return held, fmt.Errorf("read it whole: %w", err)
 	case err != nil:
 		return held, fmt.Errorf("read it whole: %w", err)
@@ -208,21 +231,24 @@ func (s *KnownSessions) write(ctx context.Context, watcher *kvwatch.Watcher, ses
 }
 
 func (s *KnownSessions) writeOverLeader(ctx context.Context, watcher *kvwatch.Watcher, sessionID, what string, w knownWrite, sent kvchunk.Sent) error {
-	cached, _ := s.cached(sessionID)
 	for attempt := 1; ; attempt++ {
+		_, epoch := watcher.Handle()
+		cached, unknown, revision, copied := s.cachedAt(sessionID, epoch)
 		held, err := s.readHeld(ctx, watcher, sessionID)
-		unknown, current := s.cachedAt(sessionID, held.epoch, held.revision)
+		current := copied && held.epoch == epoch && held.revision == revision
 		switch {
 		case w.kind == knownInterest && errors.Is(err, errKnownUndecodable):
 			return nil
 		case w.kind == knownInterest && errors.Is(err, kvchunk.ErrDamaged):
-			held.found, held.unknown = false, unknown
+			if current {
+				held.unknown = unknown
+			}
 		case err != nil && knownBucketGone(ctx, held.kv):
 			return nil
 		case err != nil:
 			return fmt.Errorf("session: %s the known-session record of %s: %w", what, sessionID, err)
 		}
-		held.layout, held.cached = cached.stored(), current
+		held.layout, held.current = cached.stored(), current
 		written, attempted, err := s.write(ctx, watcher, sessionID, held, w, sent)
 		switch {
 		case errors.Is(err, ErrKnownSessionsUnavailable):

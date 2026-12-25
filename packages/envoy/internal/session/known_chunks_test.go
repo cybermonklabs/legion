@@ -775,7 +775,7 @@ func TestAnInterestChangeOverACachedRecordMissingAChunkEndsItsCountOnTheStoreTha
 	}
 }
 
-func TestAnInterestChangeOverADamagedRecordKeepsItsRegistrationKeyAndPrincipalUnderTheEntrysScope(t *testing.T) {
+func TestAnInterestChangeOverADamagedRecordKeepsItsRegistrationKeyAndPrincipalAndRecordsNoScopeFromTheEntry(t *testing.T) {
 	t.Parallel()
 	const (
 		sessionID          = "ses_known_damaged_keyed"
@@ -785,7 +785,7 @@ func TestAnInterestChangeOverADamagedRecordKeepsItsRegistrationKeyAndPrincipalUn
 	errContinuity := errors.New("changing the registration principal requires its current key or proof")
 	topics := kvchunktest.Topics("keyed", 400)
 	left := topics[:len(topics)-1]
-	entry := SessionEntry{Title: "the entry's", Capabilities: []string{"steer"}, Projects: []string{"ACME", "PUB"}, AdmissionToken: "admission-a", BrokerToken: true, UpdatedAt: 1, CredentialAt: 1}
+	entry := SessionEntry{Title: "the PUB registration's", Capabilities: []string{"steer"}, Projects: []string{"PUB"}, AdmissionToken: "admission-pub", BrokerToken: true, UpdatedAt: 1, CredentialAt: 1}
 	for _, row := range []struct {
 		name    string
 		damaged bool
@@ -798,8 +798,8 @@ func TestAnInterestChangeOverADamagedRecordKeepsItsRegistrationKeyAndPrincipalUn
 			conn := kvchunktest.SmallPayloadNATS(t)
 			known := openKnownOn(t, conn, stillNow())
 			ctx := testwait.Context(t)
-			if err := register(t, known, KnownSession{SessionID: sessionID, Title: "the registration's", Topics: topics, Principal: principal,
-				KeyThumbprint: key, ProofHash: hash, Scope: NewKnownScope(principal, []string{"PUB"})}); err != nil {
+			if err := register(t, known, KnownSession{SessionID: sessionID, Title: "the PRIV registration's", Capabilities: []string{"priv-cap"}, Topics: topics, Principal: principal,
+				KeyThumbprint: key, ProofHash: hash, Scope: NewKnownScope(principal, []string{"PRIV"})}); err != nil {
 				t.Fatalf("record the registration: %v", err)
 			}
 			if row.damaged {
@@ -838,12 +838,16 @@ func TestAnInterestChangeOverADamagedRecordKeepsItsRegistrationKeyAndPrincipalUn
 			if !row.damaged {
 				return
 			}
-			t.Run("the record written holds the entry's scope, title and capabilities under the recorded principal", func(t *testing.T) {
+			t.Run("the record records no scope built from the entry, so a token without PRIV is shown nothing of it", func(t *testing.T) {
 				record, found, err := known.Read(ctx, sessionID)
-				if err != nil || !found || !record.ScopeRecorded() || !slices.Equal(record.ScopeProjects(), entry.Projects) || record.Title != entry.Title ||
-					!slices.Equal(record.Capabilities, entry.Capabilities) {
-					t.Errorf("the record written over the damaged one is %q, %v, projects %v, scope recorded %t (found %t, %v); want the entry's %q, %v and %v recorded under %s",
-						record.Title, record.Capabilities, record.ScopeProjects(), record.ScopeRecorded(), found, err, entry.Title, entry.Capabilities, entry.Projects, principal)
+				if err != nil || !found {
+					t.Fatalf("Read after the interest change = %t, %v; want the record", found, err)
+				}
+				if record.ScopeRecorded() && !slices.Contains(record.ScopeProjects(), "PRIV") {
+					t.Errorf("the record written over the damaged PRIV one records the scope %v under %s, which a token without PRIV is shown", record.ScopeProjects(), principal)
+				}
+				if record.Title != entry.Title || !slices.Equal(record.Capabilities, entry.Capabilities) {
+					t.Errorf("the record written over the damaged one is titled %q with %v; want the entry's %q and %v", record.Title, record.Capabilities, entry.Title, entry.Capabilities)
 				}
 			})
 		})

@@ -571,13 +571,15 @@ func (s *KnownSessions) cachedKeeping(sessionID string) (knownRow, map[string]js
 	return row, s.unknown[sessionID], true
 }
 
-func (s *KnownSessions) cachedAt(sessionID string, epoch, revision uint64) (map[string]json.RawMessage, bool) {
+func (s *KnownSessions) cachedAt(sessionID string, epoch uint64) (knownRow, map[string]json.RawMessage, uint64, bool) {
+	cutoff := s.cutoff()
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	if _, ok := s.records.Get(sessionID); !ok || s.records.FenceFor(epoch, sessionID) != revision {
-		return nil, false
+	row, ok := s.records.Get(sessionID)
+	if !ok || row.LastSeen < cutoff {
+		return knownRow{}, nil, 0, false
 	}
-	return s.unknown[sessionID], true
+	return row, s.unknown[sessionID], s.records.FenceFor(epoch, sessionID), true
 }
 
 func (s *KnownSessions) MatchEach(topic string, visit func(KnownSession)) {
@@ -664,8 +666,8 @@ func (s *KnownSessions) RecordStopScopeWithin(ctx context.Context, sessionID str
 		}
 		return stopping.Entry, stopping.Record, nil
 	}
-	return s.rewriteScopeWithin(ctx, sessionID, "the stopping registration's scope", live, func(held KnownSession, entry SessionEntry, found bool) (knownWrite, bool) {
-		scope := entryScope(entry, held.Principal)
+	return s.rewriteScopeWithin(ctx, sessionID, "the stopping registration's scope", live, func(_ KnownSession, entry SessionEntry, found bool) (knownWrite, bool) {
+		scope := entryScope(entry)
 		if !found || scope == nil {
 			return knownWrite{}, false
 		}
