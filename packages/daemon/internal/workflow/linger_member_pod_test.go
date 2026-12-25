@@ -11,7 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-func TestALingeringMembersCheckThatClosesInVerifyingSuspendsItsPod(t *testing.T) {
+func TestADoneTreesMembersCheckThatClosesInVerifyingSuspendsItsPod(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name    string
@@ -47,7 +47,6 @@ func TestALingeringMembersCheckThatClosesInVerifyingSuspendsItsPod(t *testing.T)
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newWaitRig(t, claim.RoleTester)
-			until := rig.now.Add(30 * 24 * time.Hour)
 			seedAt(t, rig.pool, record.Issue{Key: waitRoot, Repo: waitRepo, DefaultBranch: "main", GitHubRepo: waitRepo, Tree: waitRoot, Project: "LEGION",
 				Title: "root", Phase: phase.Done, Generation: waitGeneration, Status: "done", DispatchStatus: "done", Rank: "U", LastDispatchSeq: 1}, phase.Done)
 			rig.seedChild(waitChild, phase.Merging, "retro")
@@ -74,7 +73,7 @@ func TestALingeringMembersCheckThatClosesInVerifyingSuspendsItsPod(t *testing.T)
 				t.Fatalf("issue_close rows at the check's close = %v, want the tester's claim closed once", closed)
 			}
 			if got := issueSuspensions(t, rig.pool, waitChild); len(got) != 1 {
-				t.Fatalf("the member's suspensions at its check's close in verifying = %+v, want one: nothing else takes its pod before the linger ends", got)
+				t.Fatalf("the member's suspensions at its check's close in verifying = %+v, want one: nothing else takes its pod before the tree closes", got)
 			}
 			if tc.after != nil {
 				tc.after(t, rig)
@@ -86,12 +85,12 @@ func TestALingeringMembersCheckThatClosesInVerifyingSuspendsItsPod(t *testing.T)
 	}
 }
 
-func TestALingeringMembersRetroThatEndsInVerifyingStopsItsAgentAndSuspendsItsPod(t *testing.T) {
+func TestADoneTreesMembersRetroThatEndsInVerifyingStopsItsAgentAndSuspendsItsPod(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name    string
-		lingers bool
-	}{{"lingering tree", true}, {"running tree (control)", false}} {
+		name     string
+		rootDone bool
+	}{{"tree whose root is done", true}, {"running tree (control)", false}} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			const member = "LEGION-209"
@@ -104,11 +103,11 @@ func TestALingeringMembersRetroThatEndsInVerifyingStopsItsAgentAndSuspendsItsPod
 				t.Fatalf("premise: the retro beside the merge of %s = %+v (found %t), want it open", member, row, found)
 			}
 			mark := lastOutboxID(t, r.pool)
-			if tc.lingers {
+			if tc.rootDone {
 				r.person(t, "LEGION-208", "done")
-				lingering(t, r.pool, "LEGION-208")
+				assertTreeLeft(t, r.pool, "LEGION-208")
 				if stops := stopsOf(supervisesSince(t, r.pool, member, mark), claim.RoleImplementer); len(stops) != 0 {
-					t.Fatalf("premise: the linger stopped the retro's agent: %+v, want it spared", stops)
+					t.Fatalf("premise: the done root's stop stopped the retro's agent: %+v, want it spared", stops)
 				}
 			}
 			r.apply("merged-43", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43"})
@@ -140,10 +139,10 @@ func TestALingeringMembersRetroThatEndsInVerifyingStopsItsAgentAndSuspendsItsPod
 			issueStandsIn(t, r.pool, member, phase.Verifying)
 			stops := stopsOf(supervisesSince(t, r.pool, member, reported), claim.RoleImplementer)
 			suspensions := rowsSince(t, r.pool, member, string(record.OutboxKindIssueSuspend), reported)
-			if tc.lingers && (len(stops) != 1 || stops[0].Op != "issue_close" || len(suspensions) != 1) {
-				t.Fatalf("at the retro's report in a lingering tree: implementer stops %+v, issue_suspend rows %d; want one issue_close and one suspension", stops, len(suspensions))
+			if tc.rootDone && (len(stops) != 1 || stops[0].Op != "issue_close" || len(suspensions) != 1) {
+				t.Fatalf("at the retro's report in a tree whose root is done: implementer stops %+v, issue_suspend rows %d; want one issue_close and one suspension", stops, len(suspensions))
 			}
-			if !tc.lingers && (len(stops) != 0 || len(suspensions) != 0) {
+			if !tc.rootDone && (len(stops) != 0 || len(suspensions) != 0) {
 				t.Fatalf("at the retro's report in a running tree: implementer stops %+v, issue_suspend rows %d; want none: the run's claims and pod", stops, len(suspensions))
 			}
 
@@ -153,10 +152,10 @@ func TestALingeringMembersRetroThatEndsInVerifyingStopsItsAgentAndSuspendsItsPod
 			issueStandsIn(t, r.pool, member, phase.Done)
 			stops = stopsOf(supervisesSince(t, r.pool, member, closed), claim.RoleImplementer)
 			suspensions = rowsSince(t, r.pool, member, string(record.OutboxKindIssueSuspend), closed)
-			if tc.lingers && (len(stops) != 0 || len(suspensions) != 0) {
-				t.Fatalf("at the lingering member's close on its checks: implementer stops %+v, issue_suspend rows %d; want none: the retro's report stopped both", stops, len(suspensions))
+			if tc.rootDone && (len(stops) != 0 || len(suspensions) != 0) {
+				t.Fatalf("at the member's close on its checks in a tree whose root is done: implementer stops %+v, issue_suspend rows %d; want none: the retro's report stopped both", stops, len(suspensions))
 			}
-			if !tc.lingers && (len(stops) != 1 || stops[0].Op != "issue_close" || len(suspensions) != 1) {
+			if !tc.rootDone && (len(stops) != 1 || stops[0].Op != "issue_close" || len(suspensions) != 1) {
 				t.Fatalf("at the running tree's close on checks: implementer stops %+v, issue_suspend rows %d; want the one issue_close (leave) and one suspension", stops, len(suspensions))
 			}
 		})

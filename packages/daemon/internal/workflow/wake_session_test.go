@@ -42,7 +42,7 @@ func TestAMessageStartsARootArchitectWhoseSessionEnded(t *testing.T) {
 				r.person(t, "LEGION-208", tc.rootTo)
 			}
 			if tc.rootTo == "done" {
-				lingering(t, r.pool, "LEGION-208")
+				assertTreeLeft(t, r.pool, "LEGION-208")
 			}
 			seedRunClaim(t, r.pool, "LEGION-208", claim.RoleArchitect, 1, tc.state, tc.session)
 

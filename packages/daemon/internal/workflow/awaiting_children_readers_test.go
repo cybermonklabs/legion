@@ -35,7 +35,7 @@ func TestASettlementOnAWaitingParentStartsNoRoleAndTellsNone(t *testing.T) {
 
 func TestAWaitingParentThatLeavesTheWorkflowTakesItsHeldStartWithIt(t *testing.T) {
 	t.Parallel()
-	t.Run("a root a person moves to the backlog lingers", func(t *testing.T) {
+	t.Run("a root a person moves to the backlog stops its tree", func(t *testing.T) {
 		pool := migratedPool(t)
 		waiting := cwSeedWaiting(t, pool, cwParent, phase.Implementing)
 
@@ -43,8 +43,8 @@ func TestAWaitingParentThatLeavesTheWorkflowTakesItsHeldStartWithIt(t *testing.T
 			intake.DispatchIssue{Key: cwParent, Seq: 2, Type: "issue.updated", Status: "backlog", Title: "parent", Rank: "U"})
 
 		got := storedIssue(t, pool, cwParent)
-		if got.Phase != phase.Done || got.ChildrenWait != nil || got.LingerUntil == nil {
-			t.Fatalf("the root on the backlog = phase %s, held start %+v, linger %v; want done, nothing held, lingering", got.Phase, got.ChildrenWait, got.LingerUntil)
+		if got.Phase != phase.Done || got.ChildrenWait != nil || !got.TreeStopped() {
+			t.Fatalf("the root on the backlog = phase %s, held start %+v, status %s; want done, nothing held, its tree stopped", got.Phase, got.ChildrenWait, got.Status)
 		}
 		if got.ChildrenWaitedAt == nil || !got.ChildrenWaitedAt.Equal(*waiting.ChildrenWaitedAt) {
 			t.Fatalf("the root on the backlog = waited at %v; want it kept from %v", got.ChildrenWaitedAt, waiting.ChildrenWaitedAt)

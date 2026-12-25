@@ -20,7 +20,7 @@ func readmitRoot(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
 	leaveAs(t, pool, engine, key, "done")
 	onStored(t, pool, engine, key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 		issue.Generation++
-		issue.Hold, issue.LingerUntil = nil, nil
+		issue.Hold = nil
 		issue.Status, issue.DispatchStatus = "todo", "todo"
 		if _, err := recordtest.SeedAt(ctx, tx, engine.store, issue, phase.Admitted); err != nil {
 			return err

@@ -278,10 +278,9 @@ func TestACheckGitHubNeverRanIsToldLikeAnyOtherConclusion(t *testing.T) {
 	assertRoleMessages(t, pool, "LEGION-208", want)
 }
 
-func TestASettlementOfALingeringTreeTellsNobody(t *testing.T) {
+func TestASettlementOfADoneTreeTellsNobody(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	until := time.Date(2026, 9, 26, 0, 0, 0, 0, time.UTC)
 	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root",
 		Phase: phase.Done, Generation: 1, Status: "done", Rank: "U"}, phase.Done)
 	parent := "LEGION-208"
@@ -294,7 +293,7 @@ func TestASettlementOfALingeringTreeTellsNobody(t *testing.T) {
 
 	assertRoleMessages(t, pool, "LEGION-209", nil)
 	if checked := recordedPR(t, pool, "LEGION-209").CheckedHead; checked != "head" {
-		t.Fatalf("the settlement stands for %q, want it recorded at head while the tree lingers", checked)
+		t.Fatalf("the settlement stands for %q, want it recorded at head after the tree left the workflow", checked)
 	}
 }
 

@@ -82,8 +82,8 @@ func TestTheOperatorsRetryCannotReenterBackloggedWork(t *testing.T) {
 		Key: root.Key, ResolvedRepo: root.Repo, Seq: 2, Type: "issue.updated", Status: "backlog", Title: root.Title, Rank: root.Rank,
 	}))
 	before := standingOf(t, pool, engine, root.Key, true)
-	if before.issue.Phase != phase.Done || before.issue.LingerUntil == nil || record.InWorkflow(before.issue) {
-		t.Fatalf("premise: the parked issue = %+v, want it done, lingering and out of the workflow", before.issue)
+	if !before.issue.TreeLeft() || record.InWorkflow(before.issue) {
+		t.Fatalf("premise: the parked issue = %+v, want it done, its tree left and out of the workflow", before.issue)
 	}
 
 	result := apply("stale-operator-retry", retry)

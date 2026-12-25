@@ -41,7 +41,7 @@ func newVolumeRig(t *testing.T) *volumeRig {
 	logged := &bytes.Buffer{}
 	clock := &checkClock{now: volumeAt}
 	engine := New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(),
-		Pods: wakePods(t, pool), Linger: time.Hour, Clock: clock.Now},
+		Pods: wakePods(t, pool), Clock: clock.Now},
 		slog.New(slog.NewTextHandler(logged, nil)), testCore)
 	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 7,
@@ -338,7 +338,7 @@ func TestTheBoundsHoldAcrossARestartOfTheDaemon(t *testing.T) {
 
 	restarted := &volumeRig{pool: rig.pool, clock: &checkClock{now: volumeAt.Add(24 * time.Hour)}, logged: &bytes.Buffer{}}
 	restarted.engine = New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(),
-		Pods: wakePods(t, rig.pool), Linger: time.Hour, Clock: restarted.clock.Now},
+		Pods: wakePods(t, rig.pool), Clock: restarted.clock.Now},
 		slog.New(slog.NewTextHandler(restarted.logged, nil)), testCore)
 	restarted.apply = applyFacts(t, rig.pool, restarted.engine)
 	restarted.reports = rig.reports + 100
@@ -364,13 +364,12 @@ func TestAVolumeReportOfAnIssueNobodyRunsWritesNothing(t *testing.T) {
 		t.Fatalf("the outbox holds %d rows for an issue the daemon does not record, want none", rows)
 	}
 
-	lingering := issueRecord(t, rig.pool, "LEGION-208")
-	until := volumeAt.Add(time.Hour)
-	lingering.Status, lingering.LingerUntil = "done", &until
-	seedAt(t, rig.pool, *lingering, phase.Done)
+	left := issueRecord(t, rig.pool, "LEGION-208")
+	left.Status = "done"
+	seedAt(t, rig.pool, *left, phase.Done)
 	rig.report(t, fullSweep())
 	if rows := outboxRows(t, rig.pool); rows != 0 {
-		t.Fatalf("the outbox holds %d rows for a lingering tree, want none", rows)
+		t.Fatalf("the outbox holds %d rows for a tree that left the workflow, want none", rows)
 	}
 }
 

@@ -54,7 +54,6 @@ func TestGateRegistrationWithDesignGateOffStartsPlanningAndSeedsApprovalRead(t *
 	engine := New(store, Config{
 		Project: "LEGION",
 		Steps:   config.DesignGateOff.Steps(),
-		Linger:  time.Hour,
 		Clock:   func() time.Time { return time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC) },
 	}, nil, testCore)
 	if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "api", "gate-registration", intake.GateRegistered{
@@ -221,7 +220,7 @@ func TestCapturedArtifactVersionAndApprovalFlowThroughConsume(t *testing.T) {
 	pool := migratedPool(t)
 	ctx := context.Background()
 	seedIssue(t, pool, record.Issue{Key: "CAPTURE-4", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "CAPTURE-4", Project: "CAPTURE", Title: "captured gate", Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "U"})
-	engine := New(record.NewStore(), Config{Project: "CAPTURE", Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Repositories: testRepositories, Clock: func() time.Time { return time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC) }}, nil, testCore)
+	engine := New(record.NewStore(), Config{Project: "CAPTURE", Steps: config.DesignGateRootIssues.Steps(), Repositories: testRepositories, Clock: func() time.Time { return time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC) }}, nil, testCore)
 	if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "api", "register-captured-gate", intake.GateRegistered{Issue: "CAPTURE-4", ArtifactID: "0544d460-0931-4374-b20b-790408519edd", Version: 1}, engine, admissionStub{}); err != nil {
 		t.Fatalf("register gate: %v", err)
 	}
@@ -306,7 +305,7 @@ func TestAPhaseFinishedNoticeCarriesTheWorkersSummaryAndItsVerdict(t *testing.T)
 	}
 }
 
-func TestTheCloseLingersOnceAndExpiryStopsTreeAndRemovesEveryWorkspace(t *testing.T) {
+func TestADoneRootQueuesOneCloseDueNowThatClosesTheTreeAtOnce(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	ctx := context.Background()
@@ -318,7 +317,7 @@ func TestTheCloseLingersOnceAndExpiryStopsTreeAndRemovesEveryWorkspace(t *testin
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-209", Role: claim.RoleImplementer, Claim: "child-implementer"})
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: "head", Failing: []string{}})
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-209", Repo: "sjawhar/legion", Number: 43, Branch: "legion/LEGION-209", HeadSHA: "head-43", Failing: []string{}})
-	engine := New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Repositories: testRepositories, Clock: func() time.Time { return now }}, nil, testCore)
+	engine := New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), Repositories: testRepositories, Clock: func() time.Time { return now }}, nil, testCore)
 	read := func(issue string, generation uint64) {
 		t.Helper()
 		if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "outbox", "read:"+issue, intake.CloseChecksRead{Issue: issue, Generation: generation, ReadAt: now.Add(time.Second),
@@ -345,12 +344,8 @@ func TestTheCloseLingersOnceAndExpiryStopsTreeAndRemovesEveryWorkspace(t *testin
 	assertPhase(t, pool, phase.Verifying)
 	read("LEGION-208", 7)
 	assertPhase(t, pool, phase.Done)
-	var lingerUntil time.Time
-	if err := pool.QueryRow(ctx, "select linger_until from issues where key = $1", "LEGION-208").Scan(&lingerUntil); err != nil {
-		t.Fatalf("read linger deadline: %v", err)
-	}
-	if !lingerUntil.Equal(now.Add(time.Hour)) {
-		t.Fatalf("LingerUntil = %s, want %s", lingerUntil, now.Add(time.Hour))
+	if closes := issueOutboxOf(t, pool, "LEGION-208", "tree_close_due"); len(closes) != 1 || !closes[0].nextAt.Equal(now) {
+		t.Fatalf("tree_close_due rows of the done root = %+v, want one due now, %s", closes, now)
 	}
 	everyClaim := map[string]int{}
 	for _, issue := range []string{"LEGION-208", "LEGION-209"} {
@@ -360,29 +355,32 @@ func TestTheCloseLingersOnceAndExpiryStopsTreeAndRemovesEveryWorkspace(t *testin
 	}
 	suspended := superviseRequests(t, pool, "end_session")
 	if !sameCounts(suspended, everyClaim) {
-		t.Fatalf("linger suspended %v, want each tree claim once: %v", suspended, everyClaim)
+		t.Fatalf("the done root's stop suspended %v, want each tree claim once: %v", suspended, everyClaim)
 	}
 	assertOutboxCount(t, pool, "tree_close_due", 1)
 	assertOutboxCount(t, pool, "dispatch_status", 4)
-	if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "timer", "linger-current", intake.TreeCloseDue{Issue: "LEGION-208", Generation: 7}, engine, admissionStub{}); err != nil {
-		t.Fatalf("ApplyFact current linger expiry: %v", err)
+	if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "outbox", TreeCloseEventID("LEGION-208", 7), intake.TreeCloseDue{Issue: "LEGION-208", Generation: 7}, engine, admissionStub{}); err != nil {
+		t.Fatalf("ApplyFact the tree's close of generation 7: %v", err)
 	}
-	if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "timer", "linger-stale", intake.TreeCloseDue{Issue: "LEGION-208", Generation: 6}, engine, admissionStub{}); err != nil {
-		t.Fatalf("ApplyFact stale linger expiry: %v", err)
+	if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "outbox", TreeCloseEventID("LEGION-208", 6), intake.TreeCloseDue{Issue: "LEGION-208", Generation: 6}, engine, admissionStub{}); err != nil {
+		t.Fatalf("ApplyFact a stale tree close of generation 6: %v", err)
 	}
 	if stopped := superviseRequests(t, pool, "tree_close"); !sameCounts(stopped, everyClaim) {
-		t.Fatalf("linger expiry stopped %v, want each tree claim once: %v", stopped, everyClaim)
+		t.Fatalf("the tree's close stopped %v, want each tree claim once: %v", stopped, everyClaim)
 	}
 	assertOutboxCount(t, pool, "workspace_remove", 2)
 	var handedOver int
 	if err := pool.QueryRow(ctx, `select count(*) from outbox where kind = 'dispatch_status' and payload->>'kind' = 'hand-over'`).Scan(&handedOver); err != nil || handedOver != 0 {
-		t.Fatalf("hand-over writes = %d, %v; want none: the close waited until no child was running", handedOver, err)
+		t.Fatalf("hand-over writes = %d, %v; want none: a tree's close hands no child over", handedOver, err)
+	}
+	if got := handoverFences(t, pool); len(got) != 0 {
+		t.Fatalf("hand-over fences = %v, want none: a tree's close hands no child over", got)
 	}
 	assertOutboxCount(t, pool, "dispatch_status", 4)
 	var other int
 	if err := pool.QueryRow(ctx, `select count(*) from outbox where (kind = 'workspace_remove' or (kind = 'supervise' and payload->>'op' = 'tree_close'))
 		and payload->>'linger' is distinct from '7'`).Scan(&other); err != nil || other != 0 {
-		t.Fatalf("expiry rows naming another linger than the root's generation 7 = %d, %v; want none", other, err)
+		t.Fatalf("close rows naming another generation than the root's generation 7 = %d, %v; want none", other, err)
 	}
 }
 
@@ -694,7 +692,7 @@ const testReviewApp = "legion-reviewer[bot]"
 
 func testEngine(policy config.DesignGate, log *slog.Logger) *Engine {
 	return New(record.NewStore(), Config{
-		Project: "LEGION", Steps: policy.Steps(), Linger: time.Hour, ProductionCheckRole: claim.RoleTester, ReviewAppLogin: testReviewApp, Repositories: testRepositories,
+		Project: "LEGION", Steps: policy.Steps(), ProductionCheckRole: claim.RoleTester, ReviewAppLogin: testReviewApp, Repositories: testRepositories,
 		Clock: func() time.Time { return time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC) },
 	}, log, testCore)
 }

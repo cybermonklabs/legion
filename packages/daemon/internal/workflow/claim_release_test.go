@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -21,11 +20,12 @@ import (
 
 func TestLeaveQueuesTheClaimRelease(t *testing.T) {
 	t.Parallel()
-	parkedTree := map[string]int{"supervise": 12, "issue_suspend": 2, "tree_close_due": 1}
+	stoppedTree := map[string]int{"supervise": 12, "issue_suspend": 2}
+	doneTree := map[string]int{"supervise": 12, "issue_suspend": 2, "tree_close_due": 1}
 	parkedChild := map[string]int{"supervise": 6, "issue_suspend": 1, "notice": 1}
 	for _, tc := range []struct {
 		name     string
-		lingers  bool
+		left     bool
 		operator bool
 		leave    func(ctx context.Context, tx pgx.Tx, engine *Engine, root, child record.Issue) error
 		releases []string
@@ -37,7 +37,7 @@ func TestLeaveQueuesTheClaimRelease(t *testing.T) {
 				return engine.leave(ctx, tx, root, "backlog", "a test")
 			},
 			releases: []string{"LEGION-208"},
-			kinds:    withRelease(parkedTree),
+			kinds:    withRelease(stoppedTree),
 		},
 		{
 			name: "a root moved to icebox",
@@ -45,7 +45,7 @@ func TestLeaveQueuesTheClaimRelease(t *testing.T) {
 				return engine.leave(ctx, tx, root, "icebox", "a test")
 			},
 			releases: []string{"LEGION-208"},
-			kinds:    withRelease(parkedTree),
+			kinds:    withRelease(stoppedTree),
 		},
 		{
 			name: "a root moved to triage",
@@ -53,7 +53,7 @@ func TestLeaveQueuesTheClaimRelease(t *testing.T) {
 				return engine.leave(ctx, tx, root, "triage", "a test")
 			},
 			releases: []string{"LEGION-208"},
-			kinds:    withRelease(parkedTree),
+			kinds:    withRelease(stoppedTree),
 		},
 		{
 			name: "a child moved to backlog",
@@ -69,14 +69,14 @@ func TestLeaveQueuesTheClaimRelease(t *testing.T) {
 				return engine.LeaveUnslotted(ctx, tx, root)
 			},
 			releases: []string{"LEGION-208"},
-			kinds:    withRelease(parkedTree),
+			kinds:    withRelease(stoppedTree),
 		},
 		{
 			name: "a root closed as done",
 			leave: func(ctx context.Context, tx pgx.Tx, engine *Engine, root, _ record.Issue) error {
 				return engine.leave(ctx, tx, root, "done", "a test")
 			},
-			kinds: parkedTree,
+			kinds: doneTree,
 		},
 		{
 			name: "a child closed as done",
@@ -86,8 +86,8 @@ func TestLeaveQueuesTheClaimRelease(t *testing.T) {
 			kinds: parkedChild,
 		},
 		{
-			name:    "a root whose tree already lingers stops the child still running as the child's own stop does",
-			lingers: true,
+			name: "a root whose tree already left stops the child still running as the child's own stop does",
+			left: true,
 			leave: func(ctx context.Context, tx pgx.Tx, engine *Engine, root, _ record.Issue) error {
 				return engine.leave(ctx, tx, root, "backlog", "a test")
 			},
@@ -107,14 +107,13 @@ func TestLeaveQueuesTheClaimRelease(t *testing.T) {
 			pool := migratedPool(t)
 			root := record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 				Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 7, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}
-			if tc.lingers {
-				until := time.Date(2026, 9, 23, 1, 0, 0, 0, time.UTC)
-				root.LingerUntil = &until
+			if tc.left {
+				root.Phase, root.Status = phase.Done, "done"
 			}
 			parent := root.Key
 			child := record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 				Tree: "LEGION-208", Project: "LEGION", Title: "child", Parent: &parent, Phase: phase.Implementing, Generation: 7, Status: "in_progress", Rank: "V", LastDispatchSeq: 1}
-			seedAt(t, pool, root, phase.Implementing)
+			seedAt(t, pool, root, root.Phase)
 			seedAt(t, pool, child, phase.Implementing)
 			seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleImplementer, Claim: "implementer"})
 			seedPhase(t, pool, record.PhaseRow{Issue: child.Key, Role: claim.RoleImplementer, Claim: "child-implementer"})

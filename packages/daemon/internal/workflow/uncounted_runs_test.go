@@ -17,14 +17,13 @@ import (
 
 func TestNoRunTheEndRuleHoldsOverOrNoStartBeganIsOpenedOrRecorded(t *testing.T) {
 	t.Parallel()
-	t.Run("a member of a lingering tree", func(t *testing.T) {
-		for _, lingers := range []bool{true, false} {
+	t.Run("a member of a tree that left the workflow", func(t *testing.T) {
+		for _, left := range []bool{true, false} {
 			pool := migratedPool(t)
 			root := record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208",
 				Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}
-			if lingers {
-				until := stepClock.Add(time.Hour)
-				root.Phase, root.Status, root.LingerUntil = phase.Done, "done", &until
+			if left {
+				root.Phase, root.Status = phase.Done, "done"
 			}
 			seedAt(t, pool, root, root.Phase)
 			seedTreeLifecycle(t, pool, root.Key)
@@ -32,13 +31,13 @@ func TestNoRunTheEndRuleHoldsOverOrNoStartBeganIsOpenedOrRecorded(t *testing.T) 
 			countedNone(t, pool, "LEGION-208", "LEGION-209")
 			engine := stepEngine(nil)
 			want, member := 2, 1
-			if lingers {
+			if left {
 				want, member = 0, 0
 			}
 			if opened := openUncountedRuns(t, pool, engine); opened != want || countStepStarts(t, pool, "LEGION-209") != member {
-				t.Fatalf("lingering root %t: the boot opened %d runs, %d of the member; want %d, %d of the member", lingers, opened, countStepStarts(t, pool, "LEGION-209"), want, member)
+				t.Fatalf("root left %t: the boot opened %d runs, %d of the member; want %d, %d of the member", left, opened, countStepStarts(t, pool, "LEGION-209"), want, member)
 			}
-			if !lingers {
+			if !left {
 				continue
 			}
 			onStored(t, pool, engine, "LEGION-209", func(ctx context.Context, tx pgx.Tx, member record.Issue) error {
@@ -46,7 +45,7 @@ func TestNoRunTheEndRuleHoldsOverOrNoStartBeganIsOpenedOrRecorded(t *testing.T) 
 				return recordtest.WriteIssue(ctx, tx, engine.store, member)
 			})
 			if writes := stepWrites(t, pool, "LEGION-209"); len(writes) != 0 || countStepStarts(t, pool, "LEGION-209") != 0 {
-				t.Fatalf("a fact that wrote the lingering tree's member left step rows %+v and %d step_starts rows, want none: its run was over before it began",
+				t.Fatalf("a fact that wrote the member of the tree that left left step rows %+v and %d step_starts rows, want none: its run was over before it began",
 					writes, countStepStarts(t, pool, "LEGION-209"))
 			}
 		}

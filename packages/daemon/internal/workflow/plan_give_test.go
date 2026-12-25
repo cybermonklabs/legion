@@ -179,5 +179,5 @@ func TestARedeliveredPlanGiveWritesNothingASecondTime(t *testing.T) {
 
 func lingeringPlan() *intake.Refusal {
 	return &intake.Refusal{Status: 409, Code: "TREE_LINGERING",
-		Message: "the tree LEGION-208 is lingering after it left the workflow, so version 1 of the owner's plan of LEGION-209 changed nothing"}
+		Message: "the tree LEGION-208 left the workflow, so version 1 of the owner's plan of LEGION-209 changed nothing"}
 }

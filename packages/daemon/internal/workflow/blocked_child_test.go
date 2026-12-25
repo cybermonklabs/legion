@@ -303,42 +303,6 @@ func TestThePhaseFinishedNoticeOutOfAdmittedCarriesNoRole(t *testing.T) {
 	}
 }
 
-func TestALingerHandsOverTheAdmittedChildThatStillWaits(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	until := time.Date(2026, 9, 23, 1, 0, 0, 0, time.UTC)
-	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-		Tree: "LEGION-208", Project: "LEGION", Title: "a finished root", Phase: phase.Done, Generation: 4, Status: "done", Rank: "U"}, phase.Done)
-	seedAdmittedChild(t, pool, "LEGION-209")
-	seedAdmittedChild(t, pool, "LEGION-210")
-	seedMirror(t, pool, "LEGION-209", "todo", "LEGION-300")
-	seedMirror(t, pool, "LEGION-210", "todo", "LEGION-301")
-	seedMirror(t, pool, "LEGION-300", "in_progress")
-	seedMirror(t, pool, "LEGION-301", "done")
-
-	if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "timer", "linger:LEGION-208:4",
-		intake.TreeCloseDue{Issue: "LEGION-208", Generation: 4}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
-		t.Fatalf("ApplyFact the linger's expiry: %v", err)
-	}
-
-	if got := handoverFences(t, pool); len(got) != 2 || got[0] != "LEGION-209" || got[1] != "LEGION-210" {
-		t.Fatalf("hand-over fences = %v, want both admitted children's: neither would ever start where it stands", got)
-	}
-	for _, child := range []string{"LEGION-209", "LEGION-210"} {
-		var writes int
-		if err := pool.QueryRow(t.Context(), `select count(*) from outbox where kind = 'dispatch_status' and issue = $1
-			and payload->>'status' = 'todo' and payload->>'observedStatus' = 'todo' and payload->>'kind' = 'hand-over'
-			and payload->>'handOverTree' = 'LEGION-208' and payload->>'handOverLinger' = '4'`, child).Scan(&writes); err != nil || writes != 1 {
-			t.Fatalf("%s's hand-over writes = %d, %v; want one fenced on LEGION-208's linger 4", child, writes, err)
-		}
-	}
-	var others int
-	if err := pool.QueryRow(t.Context(),
-		`select count(*) from outbox where kind = 'dispatch_status' and issue not in ('LEGION-209', 'LEGION-210')`).Scan(&others); err != nil || others != 0 {
-		t.Fatalf("status writes for another member = %d, %v; want none: the tree holds nobody else in the workflow", others, err)
-	}
-}
-
 func TestTheRunMarkIsWrittenAsAPhaseStartsAndBelongsToThatRun(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -406,10 +370,10 @@ func TestTheRunMarkIsWrittenAsAPhaseStartsAndBelongsToThatRun(t *testing.T) {
 		return err
 	})
 	if root.Phase != phase.Done || !root.TreeLeft() || !root.TakenBack {
-		t.Fatalf("the root that left = %#v, want it done, lingering and still marked", *root)
+		t.Fatalf("the root that left = %#v, want it done, its tree left and still marked", *root)
 	}
 	taken := *root
-	taken.Phase, taken.Generation, taken.LingerUntil = phase.Admitted, root.Generation+1, nil
+	taken.Phase, taken.Generation = phase.Admitted, root.Generation+1
 	if taken.CarriesRun() || !blockers.Exempt(taken) {
 		t.Fatalf("the root taken back = %#v, want it exempt by its mark alone", taken)
 	}

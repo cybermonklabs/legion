@@ -400,7 +400,7 @@ func TestTheBootStartsTheRootArchitectOfAClosedTreeTheProjectReleaseStoppedWhile
 			}
 			r.person(t, "LEGION-209", "done")
 			r.person(t, "LEGION-208", "done")
-			lingering(t, r.pool, "LEGION-208")
+			assertTreeLeft(t, r.pool, "LEGION-208")
 			if tc.ended != 0 {
 				for _, retro := range []struct {
 					key string
@@ -459,7 +459,7 @@ func TestAMessageToARootArchitectTheProjectReleaseStoppedAndTheBootStartItOnce(t
 			}
 			if tc.closed {
 				r.person(t, "LEGION-208", "done")
-				lingering(t, r.pool, "LEGION-208")
+				assertTreeLeft(t, r.pool, "LEGION-208")
 			}
 			seedReleaseStoppedRun(t, r.pool, "LEGION-208", claim.RoleArchitect, 1, "session-architect")
 

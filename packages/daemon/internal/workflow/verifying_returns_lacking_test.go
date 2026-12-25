@@ -82,8 +82,8 @@ func TestVerifyingKeepsAPassedTaskWhoseReadLacksAnInput(t *testing.T) {
 			if merged {
 				rig.stands(waitRoot, phase.Verifying, "testing")
 			}
-			if until := rig.issue(waitRoot).LingerUntil; until != nil {
-				t.Fatalf("the tree lingers until %s before a's read, and the settle returns nothing in a linger, whatever verifies", until)
+			if root := rig.issue(waitRoot); root.TreeLeft() {
+				t.Fatalf("the tree left the workflow before a's read (%+v), and the settle returns nothing once it left, whatever verifies", root)
 			}
 
 			var read record.TaskAttestationRead

@@ -94,10 +94,10 @@ func TestEachDoorToDoneOfAMergedIssueJudgesItsClose(t *testing.T) {
 		closedOnChecks(t, rig, waitRoot)
 	})
 
-	t.Run("a/the close of a lingering tree's member", func(t *testing.T) {
+	t.Run("a/the close of a member of a tree whose root is done", func(t *testing.T) {
 		t.Parallel()
 		rig := newWaitRig(t, "")
-		seedLingeringWaitRoot(t, rig)
+		seedDoneWaitRoot(t, rig)
 		rig.seedChild(waitChild, phase.Merging, "retro")
 		rig.mergeChild()
 		holdsItsWait(t, rig, waitChild)
@@ -114,10 +114,10 @@ func TestEachDoorToDoneOfAMergedIssueJudgesItsClose(t *testing.T) {
 		merge   func(*waitRig)
 		mergeAt string
 	}{
-		{name: "a tree that does not linger", key: waitRoot, seed: func(_ *testing.T, rig *waitRig) { rig.seedRoot(phase.Merging, "retro") },
+		{name: "a running tree", key: waitRoot, seed: func(_ *testing.T, rig *waitRig) { rig.seedRoot(phase.Merging, "retro") },
 			merge: (*waitRig).mergeRoot, mergeAt: waitRootMerge},
-		{name: "a lingering tree", key: waitChild, seed: func(t *testing.T, rig *waitRig) {
-			seedLingeringWaitRoot(t, rig)
+		{name: "a tree whose root is done", key: waitChild, seed: func(t *testing.T, rig *waitRig) {
+			seedDoneWaitRoot(t, rig)
 			rig.seedChild(waitChild, phase.Merging, "retro")
 		}, merge: (*waitRig).mergeChild, mergeAt: waitChildMerge},
 	} {
@@ -223,28 +223,27 @@ func readStampedAfter(t *testing.T, rig *waitRig, key string, answer record.Chec
 	})
 }
 
-func seedLingeringWaitRoot(t *testing.T, rig *waitRig) {
+func seedDoneWaitRoot(t *testing.T, rig *waitRig) {
 	t.Helper()
-	until := rig.now.Add(time.Hour)
 	seedAt(t, rig.pool, record.Issue{Key: waitRoot, Repo: waitRepo, DefaultBranch: "main", GitHubRepo: waitRepo, Tree: waitRoot, Project: "LEGION",
 		Title: "root", Phase: phase.Done, Generation: waitGeneration, Status: "done", DispatchStatus: "done", Rank: "U", LastDispatchSeq: 1}, phase.Done)
 }
 
 var closeDoorSites = map[string]string{
-	"judgeClose: judgeCloseNoting":                              "a: common close judge",
-	"waitNamesDefects: judgeCloseNoting":                        "a: judge reached after a defect withdrawal",
-	"judgeCloseNoting: closeOnChecks":                           "a: judge found no outstanding terms",
-	"closeOnChecks: TriggerChecksPassed":                        "a: select and apply the verifying-to-done row",
-	"closeOnChecks: closeLeftTreeMember":                       "a: publish the checked close in a lingering tree",
-	`closeOnChecks: leave("done")`:                              "a: publish the checked close in a running tree",
-	"closeLeftTreeMember: TriggerChecksPassed":                 "a: select the verifying-to-done row for a lingering tree member",
+	"judgeClose: judgeCloseNoting":                             "a: common close judge",
+	"waitNamesDefects: judgeCloseNoting":                       "a: judge reached after a defect withdrawal",
+	"judgeCloseNoting: closeOnChecks":                          "a: judge found no outstanding terms",
+	"closeOnChecks: TriggerChecksPassed":                       "a: select and apply the verifying-to-done row",
+	"closeOnChecks: closeLeftTreeMember":                       "a: publish the checked close in a tree that left",
+	`closeOnChecks: leave("done")`:                             "a: publish the checked close in a running tree",
+	"closeLeftTreeMember: TriggerChecksPassed":                 "a: select the verifying-to-done row for a member of a tree that left",
 	"closeLeftTreeMember: endTasks(row.To, record.DoneStatus)": "a: end the member's tasks with that row's close",
-	"TableOf: TriggerChecksPassed":                              "a: the only row out of verifying",
-	"arrive: moveTask(to, state)":                               "a: apply a checked close or finish a step of a line with no merge",
-	"putScopeAt: OwnState = record.IssueStateNone":              "n: leave an open next change to its judge",
-	"putScopeAt: OwnState = record.IssueVerifying":              "n: the last non-merging task finished after another task merged",
-	`transitionReporting: leave("done")`:                        "n: the shared task writer found no merge or open change",
-	"takeMerge: moveTask(row.To, record.TaskDone)":              "n: taken merge enters verifying in a lingering tree",
+	"TableOf: TriggerChecksPassed":                             "a: the only row out of verifying",
+	"arrive: moveTask(to, state)":                              "a: apply a checked close or finish a step of a line with no merge",
+	"putScopeAt: OwnState = record.IssueStateNone":             "n: leave an open next change to its judge",
+	"putScopeAt: OwnState = record.IssueVerifying":             "n: the last non-merging task finished after another task merged",
+	`transitionReporting: leave("done")`:                       "n: the shared task writer found no merge or open change",
+	"takeMerge: moveTask(row.To, record.TaskDone)":             "n: taken merge enters verifying in a tree that left",
 
 	"moveTask: MoveTask(state)":                                 "stored task move from the engine",
 	"putStanding: PutStanding":                                  "persist the phase selected by the engine",
@@ -255,7 +254,7 @@ var closeDoorSites = map[string]string{
 
 	"dispatchIssue: leave(fact.Status)":                         "b: apply a Dispatch status that ends the workflow",
 	"leaveSteps: endTaskWithLeave":                              "b: end a child's task",
-	"beginLinger: endTaskWithLeave":                             "b: end the root's task",
+	"stopTree: endTaskWithLeave":                                "b: end the root's task",
 	"stopMembers: endTaskWithLeave":                             "b: end the task of each member a stop reaches",
 	"stopTreesBeneath: leave(status)":                           "b: stop each tree beneath the stopped issue with its status",
 	"leaveUnderOperator: endTaskWithLeave":                      "b: leave a root of the operator's tree",

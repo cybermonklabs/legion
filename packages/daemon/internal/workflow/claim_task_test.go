@@ -102,7 +102,7 @@ func TestAPhaseWorkerTheRepairPassesOverIsAnsweredNothing(t *testing.T) {
 		{"its completion of the entry accepted", func(r *silenceRecord) { r.completedAt = silenceClock().Add(-time.Hour) }},
 		{"behind its entry", func(r *silenceRecord) { r.given = silenceEntry - 1 }},
 		{"its role not working the phase", func(r *silenceRecord) { r.phase = phase.Implementing }},
-		{"its tree lingering", func(r *silenceRecord) { r.lingers = true }},
+		{"its tree left the workflow", func(r *silenceRecord) { r.treeLeft = true }},
 		{"its issue on another run", func(r *silenceRecord) { r.generation = 2 }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

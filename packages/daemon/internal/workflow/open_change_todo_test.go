@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"reflect"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -137,14 +136,14 @@ func TestATodoOnARunningNextChangeOfATreeThatIsNotLiveIsLeftToAdmission(t *testi
 		name  string
 		apart func(t *testing.T, rig *waitRig)
 	}{
-		{name: "its root closed and lingers", apart: func(t *testing.T, rig *waitRig) {
-			root, until := rig.issue(waitRoot), rig.now.Add(time.Hour)
-			root.Phase, root.Status, root.DispatchStatus, root.LingerUntil = phase.Done, "done", "done", &until
+		{name: "its root closed done", apart: func(t *testing.T, rig *waitRig) {
+			root := rig.issue(waitRoot)
+			root.Phase, root.Status, root.DispatchStatus = phase.Done, "done", "done"
 			seedAt(t, rig.pool, root, phase.Done)
 		}},
-		{name: "its root parked and lingers", apart: func(t *testing.T, rig *waitRig) {
-			root, until := rig.issue(waitRoot), rig.now.Add(time.Hour)
-			root.Phase, root.Status, root.DispatchStatus, root.LingerUntil = phase.Done, "icebox", "icebox", &until
+		{name: "its root parked", apart: func(t *testing.T, rig *waitRig) {
+			root := rig.issue(waitRoot)
+			root.Phase, root.Status, root.DispatchStatus = phase.Done, "icebox", "icebox"
 			seedAt(t, rig.pool, root, phase.Done)
 		}},
 		{name: "the record holds no root of its tree", apart: func(t *testing.T, rig *waitRig) {

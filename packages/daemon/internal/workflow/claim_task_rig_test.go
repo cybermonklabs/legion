@@ -23,7 +23,7 @@ const (
 type silenceRecord struct {
 	phase            phase.Phase
 	generation       uint64
-	lingers          bool
+	treeLeft         bool
 	entry            int64
 	entryTask        string
 	given            int64
@@ -59,9 +59,8 @@ func seedSilence(t *testing.T, pool *pgxpool.Pool, rec silenceRecord) record.Iss
 	issue := record.Issue{Key: silenceIssue, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: silenceIssue, Project: "LEGION", Title: "a worker between turns with no task", Phase: rec.phase,
 		Generation: rec.generation, Status: "in_progress", Rank: "U"}
-	if rec.lingers {
-		until := silenceClock().Add(time.Hour)
-		issue.LingerUntil = &until
+	if rec.treeLeft {
+		issue.Phase, issue.Status = phase.Done, record.DoneStatus
 	}
 	if rec.nextChangeHead != "" || rec.nextChangeNoHead {
 		issue.NextChange = rec.generation
@@ -71,7 +70,7 @@ func seedSilence(t *testing.T, pool *pgxpool.Pool, rec silenceRecord) record.Iss
 		at := silenceClock().Add(-time.Minute)
 		issue.ReleasedForWaitAt = &at
 	}
-	seedAt(t, pool, issue, rec.phase)
+	seedAt(t, pool, issue, issue.Phase)
 	if issue.ReleasedForWaitAt != nil {
 		execSQL(t, pool, `update issues set released_for_wait_at = $1 where key = $2`, *issue.ReleasedForWaitAt, silenceIssue)
 	}

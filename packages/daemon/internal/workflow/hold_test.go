@@ -23,7 +23,6 @@ import (
 func TestAFinishedRolesFailedClaimIsNoticedAndHoldsNothing(t *testing.T) {
 	t.Parallel()
 	root := "LEGION-208"
-	until := time.Date(2026, 9, 26, 13, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
 		name      string
 		root      record.Issue
@@ -58,7 +57,7 @@ func TestAFinishedRolesFailedClaimIsNoticedAndHoldsNothing(t *testing.T) {
 				Reason: "the tester does not work LEGION-209's phase implementing; nothing is held"}},
 		},
 		{
-			name:  "the planner of a lingering tree",
+			name:  "the planner of a tree whose root is done",
 			root:  record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: "LEGION", Title: "root", Phase: phase.Done, Generation: 1, Status: "done", Rank: "U"},
 			child: record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Parent: &root, Project: "LEGION", Title: "child", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "V"},
 			role:  claim.RolePlanner, wantPhase: phase.Implementing,
@@ -150,11 +149,11 @@ func TestAStoppedChildOfAClosedTreeKeepsItsHoldButShowsNoReason(t *testing.T) {
 	}
 }
 
-func TestALingeringTreesFailedClaimHoldsNothingAndItsArchitectsIsStillTold(t *testing.T) {
+func TestADoneTreesFailedClaimHoldsNothingAndItsArchitectsIsStillTold(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	ctx := context.Background()
-	root, until := "LEGION-208", time.Date(2026, 9, 26, 13, 0, 0, 0, time.UTC)
+	root := "LEGION-208"
 	seedAt(t, pool, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: "LEGION", Title: "root", Phase: phase.Done, Generation: 1, Status: "done", Rank: "U"}, phase.Done)
 	seedAt(t, pool, record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Parent: &root, Project: "LEGION", Title: "child", Phase: phase.Testing, Generation: 1, Status: "in_progress", Rank: "V"}, phase.Testing)
 
@@ -167,7 +166,7 @@ func TestALingeringTreesFailedClaimHoldsNothingAndItsArchitectsIsStillTold(t *te
 		t.Fatalf("read the child: %v", err)
 	}
 	if gotPhase != phase.Testing || held {
-		t.Fatalf("the lingering tree's child is in %s, held %t; want testing and not held", gotPhase, held)
+		t.Fatalf("the done tree's child is in %s, held %t; want testing and not held", gotPhase, held)
 	}
 	if got := noticeRows(t, pool); len(got) != 0 {
 		t.Fatalf("notice rows after the child's failed claim = %+v, want none", got)
@@ -182,11 +181,11 @@ func TestALingeringTreesFailedClaimHoldsNothingAndItsArchitectsIsStillTold(t *te
 	}
 }
 
-func TestARestartInALingeringTreeChangesNothing(t *testing.T) {
+func TestARestartInADoneTreeChangesNothing(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	ctx := context.Background()
-	root, until := "LEGION-208", time.Date(2026, 9, 26, 13, 0, 0, 0, time.UTC)
+	root := "LEGION-208"
 	seedAt(t, pool, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: "LEGION", Title: "root", Phase: phase.Done, Generation: 1, Status: "done", Rank: "U"}, phase.Done)
 	seedAt(t, pool, record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Parent: &root, Project: "LEGION", Title: "child", Phase: phase.Implementing,
 		Generation: 1, Status: "in_progress", Rank: "V"}, phase.Implementing)
@@ -196,7 +195,7 @@ func TestARestartInALingeringTreeChangesNothing(t *testing.T) {
 		t.Fatalf("restart: %v", err)
 	}
 	if result.Refusal == nil || result.Refusal.Code != "TREE_LINGERING" {
-		t.Fatalf("the restart in the lingering tree = %+v, want TREE_LINGERING", result.Refusal)
+		t.Fatalf("the restart in the done tree = %+v, want TREE_LINGERING", result.Refusal)
 	}
 	var gotPhase phase.Phase
 	var heldFrom *string

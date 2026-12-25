@@ -51,7 +51,7 @@ func newWaitRig(t *testing.T, role claim.Role) *waitRig {
 func newWaitRigOn(t *testing.T, pool *pgxpool.Pool, role claim.Role) *waitRig {
 	t.Helper()
 	rig := &waitRig{t: t, pool: pool, now: waitMergedAt.Add(time.Minute)}
-	rig.engine = New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour,
+	rig.engine = New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(),
 		ProductionCheckBound: 48 * time.Hour, ProductionCheckRole: role, Clock: func() time.Time { return rig.now }}, nil, testCore)
 	rig.apply = applyFacts(t, rig.pool, rig.engine)
 	return rig
@@ -341,7 +341,7 @@ func TestAReadOfAllPassesClosesTheIssue(t *testing.T) {
 	rig.read(waitRoot, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
 	closedOnChecks(t, rig, waitRoot)
 	if got := rig.rows(waitRoot, "tree_close_due"); got != 1 {
-		t.Fatalf("linger_close rows = %d, want the root's tree lingering", got)
+		t.Fatalf("tree_close_due rows = %d, want one: the done root's tree closes once nothing holds it", got)
 	}
 }
 
@@ -387,22 +387,14 @@ func TestAWithdrawalMadeBeforeAMergeIsSaidInTheVersionAfterIt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name    string
-		linger  bool
 		merging func(rig *waitRig)
 	}{
 		{name: "a merge in merging", merging: func(rig *waitRig) { rig.seedRoot(phase.Merging, "retro") }},
-		{name: "a lingering tree's merge", linger: true, merging: func(rig *waitRig) { rig.seedRoot(phase.Merging, "retro") }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newWaitRig(t, "")
 			tc.merging(rig)
-			if tc.linger {
-				until := rig.now.Add(time.Hour)
-				issue := rig.issue(waitRoot)
-				issue.LingerUntil = &until
-				seedRecord(t, rig.pool, func(tx pgx.Tx) error { return recordtest.WriteIssue(t.Context(), tx, record.NewStore(), issue) })
-			}
 			withdrawn := record.WaitWithdrawal{ID: 7, Text: "the retry never stops", Reason: "the retro fixed it", At: rig.now}
 			rig.withdrew(waitRoot, withdrawn)
 			rig.mergeRoot()
@@ -622,10 +614,9 @@ func TestTheLastChildsLeaveQueuesARead(t *testing.T) {
 	})
 }
 
-func TestAMemberOfALingeringTreeClosesOnItsChecks(t *testing.T) {
+func TestAMemberOfADoneTreeClosesOnItsChecks(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
-	until := rig.now.Add(time.Hour)
 	seedAt(t, rig.pool, record.Issue{Key: waitRoot, Repo: waitRepo, DefaultBranch: "main", GitHubRepo: waitRepo, Tree: waitRoot, Project: "LEGION",
 		Title: "root", Phase: phase.Done, Generation: waitGeneration, Status: "done", DispatchStatus: "done", Rank: "U", LastDispatchSeq: 1}, phase.Done)
 	rig.seedChild(waitChild, phase.Merging, "retro")

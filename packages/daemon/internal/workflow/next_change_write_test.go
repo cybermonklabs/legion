@@ -230,12 +230,11 @@ func (r *waitRig) handOverFence(stale bool) record.Handover {
 	fence := record.Handover{Issue: waitChild, Tree: waitRoot, Generation: waitGeneration}
 	root := r.issue(waitRoot)
 	if stale {
-		root.Generation, root.TreeGeneration, root.LingerUntil = waitGeneration+1, waitGeneration+1, nil
+		root.Generation, root.TreeGeneration = waitGeneration+1, waitGeneration+1
 		root.Phase, root.Status, root.DispatchStatus = phase.Admitted, "todo", "todo"
 		seedAt(r.t, r.pool, root, phase.Admitted)
 	} else {
-		until := r.now
-		root.Phase, root.Status, root.DispatchStatus, root.LingerUntil = phase.Done, record.DoneStatus, record.DoneStatus, &until
+		root.Phase, root.Status, root.DispatchStatus = phase.Done, record.DoneStatus, record.DoneStatus
 		seedIssue(r.t, r.pool, root)
 	}
 	applyInTx(r.t, r.pool, r.engine, func(ctx context.Context, tx pgx.Tx) error {
@@ -251,7 +250,7 @@ func (r *waitRig) handOverFence(stale bool) record.Handover {
 		return r.engine.enqueue(ctx, tx, waitChild, record.HandOverStatusWrite("todo", "in_progress", waitRoot, waitGeneration))
 	})
 	if root := r.issue(waitRoot); root.TreeLeftAt(waitGeneration) == stale {
-		r.t.Fatalf("%s lingers at generation %d = %t, want %t: the fence's own premise", waitRoot, waitGeneration, root.TreeLeftAt(waitGeneration), !stale)
+		r.t.Fatalf("%s left the workflow at generation %d = %t, want %t: the fence's own premise", waitRoot, waitGeneration, root.TreeLeftAt(waitGeneration), !stale)
 	}
 	return fence
 }

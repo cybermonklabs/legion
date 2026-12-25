@@ -333,7 +333,7 @@ func TestARejectionAfterARestartedAttesterAdvancesStillHoldsItsInput(t *testing.
 	}
 }
 
-func TestALingeringMemberEndsVerificationInEitherTaskOrder(t *testing.T) {
+func TestAMemberOfADoneTreeEndsVerificationInEitherTaskOrder(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name  string
@@ -355,7 +355,6 @@ func TestALingeringMemberEndsVerificationInEitherTaskOrder(t *testing.T) {
 			}
 
 			tree := "LEGION-207"
-			until := rig.now.Add(time.Hour)
 			seedAt(t, rig.pool, record.Issue{Key: tree, Repo: waitRepo, DefaultBranch: "main", GitHubRepo: waitRepo, Tree: tree,
 				Project: member.Project, Title: "root", Generation: gen, Status: record.DoneStatus, DispatchStatus: record.DoneStatus,
 				Rank: "U", LastDispatchSeq: 1}, phase.Done)
@@ -371,7 +370,7 @@ func TestALingeringMemberEndsVerificationInEitherTaskOrder(t *testing.T) {
 			assertTask(t, tasks, "m", record.TaskDone, record.TaskPlace{Kind: record.PlaceMerge})
 			assertTask(t, tasks, tc.other, record.TaskDone, stepPlace(1))
 			if got := noticesOfKind(t, rig.pool, waitRoot, "child-closed"); len(got) != 1 {
-				t.Fatalf("the close queued %d child-closed notices, want one from the lingering close", len(got))
+				t.Fatalf("the close queued %d child-closed notices, want one from the close", len(got))
 			}
 		})
 	}

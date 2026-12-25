@@ -19,7 +19,7 @@ func TestAnAdoptionQueuesTheOldTreesStopOfEachClaimItLeavesThere(t *testing.T) {
 	const queuedRoot, member, liveRoot = "LEGION-207", "LEGION-208", "LEGION-300"
 	pool := migratedPool(t)
 	now := time.Date(2026, 11, 18, 23, 0, 0, 0, time.UTC)
-	engine := New(record.NewStore(), Config{Project: "LEGION", Linger: time.Hour, Clock: func() time.Time { return now }}, nil, testCore)
+	engine := New(record.NewStore(), Config{Project: "LEGION", Clock: func() time.Time { return now }}, nil, testCore)
 	root := liveRootOf(t, pool, liveRoot, 0)
 	queued := record.Issue{Key: queuedRoot, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: queuedRoot, Parent: &root.Key, Project: "LEGION", Title: "queued root", Phase: phase.Admitted,

@@ -67,7 +67,7 @@ func TestATreesReadmissionInItsLingerBringsBackNoClearedMerge(t *testing.T) {
 		t.Helper()
 		r.at(40 * time.Minute)
 		r.person(t, root, "done")
-		lingering(t, r.pool, root)
+		assertTreeLeft(t, r.pool, root)
 		r.at(50 * time.Minute)
 		r.readmits(t, root)
 		applyInTx(t, r.pool, r.engine, func(ctx context.Context, tx pgx.Tx) error {

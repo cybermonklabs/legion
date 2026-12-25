@@ -20,12 +20,8 @@ func sinksSeen(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) str
 	for id, task := range tasksOf(t, pool, engine, key) {
 		tasks = append(tasks, fmt.Sprintf("%s %s at %+v", id, task.State, task.Place))
 	}
-	linger := "none"
-	if issue.LingerUntil != nil {
-		linger = issue.LingerUntil.String()
-	}
-	return fmt.Sprintf("phase %s, hold %+v, status %s, linger until %s; tasks %v; merger starts %d; held notices %+v",
-		issue.Phase, issue.Hold, issue.Status, linger, tasks, len(roleStartsOf(t, pool, key, claim.RoleMerger)),
+	return fmt.Sprintf("phase %s, hold %+v, status %s, tree left %t; tasks %v; merger starts %d; held notices %+v",
+		issue.Phase, issue.Hold, issue.Status, issue.TreeLeft(), tasks, len(roleStartsOf(t, pool, key, claim.RoleMerger)),
 		noticesOf(t, pool, key, "held"))
 }
 

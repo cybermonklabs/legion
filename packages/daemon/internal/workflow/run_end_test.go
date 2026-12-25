@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -140,7 +139,7 @@ func TestAMoveAnOpenChildHoldsNamesTheEndOfTheStepItLeaves(t *testing.T) {
 	}
 }
 
-func TestAnUnmergedCloseEndsAMergeWhoseFenceIsAnEarlierLingers(t *testing.T) {
+func TestAnUnmergedCloseEndsAMergeWhoseHandOverIsOfAnEarlierGeneration(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	root := stepRoot(t, pool, phase.Reviewing)
@@ -155,14 +154,12 @@ func TestAnUnmergedCloseEndsAMergeWhoseFenceIsAnEarlierLingers(t *testing.T) {
 		return engine.store.PutHandover(t.Context(), tx, record.Handover{Issue: "LEGION-209", Tree: root.Tree, Generation: root.Generation - 1})
 	})
 	if _, end := runOf(stepWrites(t, pool, "LEGION-209"), "merge", 0); isEnd(end) {
-		t.Fatalf("the park ended LEGION-209's merge %+v; a merge that awaits its landing in the linger stays open", end)
+		t.Fatalf("the root's done ended LEGION-209's merge %+v; a merge that awaits its landing stays open", end)
 	}
-	parked := issueRecord(t, pool, root.Key)
-	engine.cfg.Clock = func() time.Time { return parked.LingerUntil.Add(time.Second) }
 	apply("close-unmerged", intake.PullRequestClosed{Repo: "sjawhar/legion", Number: 43, HeadSHA: "head-43"})
 	start, end := runOf(stepWrites(t, pool, "LEGION-209"), "merge", 0)
 	if !isEnd(end) || end.ID != start.ID {
-		t.Fatalf("after the unmerged close past the deadline LEGION-209's merge is %+v then %+v, want its start and its end", start, end)
+		t.Fatalf("after the unmerged close LEGION-209's merge is %+v then %+v, want its start and its end", start, end)
 	}
 	assertEnd(t, end, "merge", 0, 3, "stopped", nil)
 }

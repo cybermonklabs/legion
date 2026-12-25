@@ -38,12 +38,11 @@ func TestAnArchitectClosesItsAdmittedRootBeforeItsFirstPhase(t *testing.T) {
 	}
 	var status string
 	var rootPhase phase.Phase
-	var until *time.Time
-	if err := pool.QueryRow(context.Background(), "select status, phase, linger_until from issues where key = 'LEGION-1'").Scan(&status, &rootPhase, &until); err != nil {
+	if err := pool.QueryRow(context.Background(), "select status, phase from issues where key = 'LEGION-1'").Scan(&status, &rootPhase); err != nil {
 		t.Fatalf("read the root: %v", err)
 	}
-	if status != "done" || rootPhase != phase.Done || until == nil {
-		t.Fatalf("root status=%s phase=%s linger=%v; want done, parked in done, lingering", status, rootPhase, until)
+	if status != "done" || rootPhase != phase.Done {
+		t.Fatalf("root status=%s phase=%s; want done, parked in done", status, rootPhase)
 	}
 	var write record.StatusWrite
 	if err := pool.QueryRow(context.Background(), `select payload->>'kind', payload->>'status', payload->>'observedStatus', payload->>'reason',
@@ -60,16 +59,16 @@ func TestAnArchitectClosesItsAdmittedRootBeforeItsFirstPhase(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the suspends: %v", err)
 	}
-	if reasons, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil || fmt.Sprint(reasons) != "[the tree of LEGION-1 lingers]" {
-		t.Fatalf("suspend reasons %q, %v; want the linger's", reasons, err)
+	if reasons, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil || fmt.Sprint(reasons) != "[the tree of LEGION-1 left the workflow]" {
+		t.Fatalf("suspend reasons %q, %v; want the stop of the tree that left", reasons, err)
 	}
 
 	apply("done-event", intake.DispatchIssue{Key: "LEGION-1", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.closed", Status: "done", Title: "Root", Rank: "U"})
-	apply("linger", intake.TreeCloseDue{Issue: "LEGION-1", Generation: 2})
+	apply("tree-close", intake.TreeCloseDue{Issue: "LEGION-1", Generation: 2})
 	want := []string{
 		`msg="workflow: issue left the workflow" issue=LEGION-1 tree=LEGION-1 status=done`,
-		`msg="workflow: tree lingers" tree=LEGION-1 generation=2 until=2026-09-23T01:00:00.000Z`,
-		`msg="workflow: linger closed the tree" tree=LEGION-1 generation=2 issues=1`,
+		`msg="workflow: tree closes once nothing holds it open" tree=LEGION-1 generation=2`,
+		`msg="workflow: the tree closed" tree=LEGION-1 generation=2 issues=1`,
 	}
 	var got []string
 	for _, line := range strings.Split(strings.TrimSpace(logged.String()), "\n") {
@@ -96,12 +95,11 @@ func TestAnArchitectClosesItsRootThatWaitsOnAPerson(t *testing.T) {
 
 	var status string
 	var rootPhase phase.Phase
-	var until *time.Time
-	if err := pool.QueryRow(context.Background(), "select status, phase, linger_until from issues where key = 'LEGION-1'").Scan(&status, &rootPhase, &until); err != nil {
+	if err := pool.QueryRow(context.Background(), "select status, phase from issues where key = 'LEGION-1'").Scan(&status, &rootPhase); err != nil {
 		t.Fatalf("read the root: %v", err)
 	}
-	if status != "done" || rootPhase != phase.Done || until == nil {
-		t.Fatalf("root status=%s phase=%s linger=%v; want done, parked in done, lingering", status, rootPhase, until)
+	if status != "done" || rootPhase != phase.Done {
+		t.Fatalf("root status=%s phase=%s; want done, parked in done", status, rootPhase)
 	}
 	var write record.StatusWrite
 	if err := pool.QueryRow(context.Background(), `select payload->>'kind', payload->>'status', payload->>'observedStatus', payload->>'reason',
@@ -123,7 +121,7 @@ func TestCloseRootIsRefusedOnceATreeHasStartedOrForAChild(t *testing.T) {
 		code  string
 	}{
 		{"a root in planning", record.Issue{Key: "LEGION-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-1", Phase: phase.Planning, Status: "in_progress"}, "CLOSE_AFTER_PHASE_STARTED"},
-		{"a root already lingering", record.Issue{Key: "LEGION-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-1", Phase: phase.Admitted, Status: "done", 9, 23, 1, 0, 0, 0, time.UTC))}, "CLOSE_AFTER_PHASE_STARTED"},
+		{"a root whose tree already left", record.Issue{Key: "LEGION-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-1", Phase: phase.Done, Status: "done"}, "CLOSE_AFTER_PHASE_STARTED"},
 		{"a root moved to backlog", record.Issue{Key: "LEGION-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-1", Phase: phase.Admitted, Status: "backlog"}, "CLOSE_AFTER_PHASE_STARTED"},
 		{"a child", record.Issue{Key: "LEGION-2", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-1", Parent: new("LEGION-1"), Phase: phase.Admitted, Status: "in_progress"}, "ROOT_REQUIRED"},
 	} {

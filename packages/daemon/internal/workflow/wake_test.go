@@ -46,7 +46,7 @@ func newWakeRigOn(t *testing.T, ownPlan func(pool *pgxpool.Pool)) wakeRig {
 	pool := migratedPool(t)
 	logged := &bytes.Buffer{}
 	clock := &checkClock{now: wakeAt}
-	engine := New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), Pods: wakePods(t, pool), Linger: time.Hour, ProductionCheckRole: claim.RoleTester, Clock: clock.Now},
+	engine := New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), Pods: wakePods(t, pool), ProductionCheckRole: claim.RoleTester, Clock: clock.Now},
 		slog.New(slog.NewTextHandler(logged, nil)), testCore)
 	issue := record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: wakeIssueGeneration,
@@ -371,13 +371,12 @@ func TestARoleMessageWakesARootArchitectWhoseOwnExitEndedItsSession(t *testing.T
 		})
 	}
 
-	lingerUntil := wakeAt.Add(time.Hour)
 	for _, tc := range []struct {
 		name  string
 		issue record.Issue
 	}{
 		{"its issue left the workflow", record.Issue{Status: "backlog", Phase: phase.Implementing}},
-		{"its tree lingers", record.Issue{Status: "in_progress", Phase: phase.Done}},
+		{"its tree left the workflow", record.Issue{Status: "in_progress", Phase: phase.Done}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := newWakeRig(t)
@@ -430,7 +429,7 @@ func TestARoleMessageWakesARootArchitectWhoseOwnExitEndedItsSession(t *testing.T
 		r.root(t, phase.Admitted)
 		r.runTo(t, "LEGION-208", phase.Implementing)
 		r.person(t, "LEGION-208", "done")
-		lingering(t, r.pool, "LEGION-208")
+		assertTreeLeft(t, r.pool, "LEGION-208")
 		seedRunClaim(t, r.pool, "LEGION-208", claim.RoleArchitect, 1, string(state), "session-architect")
 		return r
 	}

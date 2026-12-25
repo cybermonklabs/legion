@@ -278,7 +278,7 @@ func TestAnIssueWithTwoPullRequestsClosesAtTheLastMerge(t *testing.T) {
 		})
 	}
 
-	t.Run("a member of a lingering tree, and the linger's expiry", func(t *testing.T) {
+	t.Run("a member of a tree whose root is done, and the tree's close", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := noCheckEngine()
 		root := stepRoot(t, pool, phase.Implementing)
@@ -286,18 +286,21 @@ func TestAnIssueWithTwoPullRequestsClosesAtTheLastMerge(t *testing.T) {
 		seedChildPR(t, pool, record.PullRequestOpen)
 		apply := applyFacts(t, pool, engine)
 		linkDeploy(t, pool, apply, child.Key, root.Key, 2, "fix/deploy")
-		mustSpend(t, "the park of the root", apply("root-backlog", intake.DispatchIssue{Key: root.Key, ResolvedRepo: "sjawhar/legion", Seq: 2,
+		mustSpend(t, "the root's done", apply("root-done", intake.DispatchIssue{Key: root.Key, ResolvedRepo: "sjawhar/legion", Seq: 2,
 			Type: "issue.updated", Status: "done", Title: "root", Rank: "U"}))
 		mustSpend(t, "the merge of #43", apply("merged-43", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43", HeadSHA: "head-43"}))
-		stillOpen(t, pool, child.Key, phase.Merging, "the merge of #43 in the lingering tree")
-		holdToldOnce(t, pool, child.Key, linkedPR, "the merge of #43 in the lingering tree")
-		mustSpend(t, "the linger's expiry", apply("linger", intake.TreeCloseDue{Issue: root.Key, Generation: root.Generation}))
-		if got := handoverFences(t, pool); !slices.Contains(got, child.Key) {
-			t.Fatalf("the linger's expiry fenced %v for hand-over, want %s: its close is held by %s, so no merge of its tree's ends it", got, child.Key, linkedPR)
+		stillOpen(t, pool, child.Key, phase.Merging, "the merge of #43 in the tree whose root is done")
+		holdToldOnce(t, pool, child.Key, linkedPR, "the merge of #43 in the tree whose root is done")
+		mustSpend(t, "the tree's close", apply("tree-close", intake.TreeCloseDue{Issue: root.Key, Generation: root.Generation}))
+		if got := handoverFences(t, pool); len(got) != 0 {
+			t.Fatalf("the tree's close fenced %v for hand-over, want none: a tree's close hands no member over, even one %s holds", got, linkedPR)
+		}
+		if closes := superviseRowsOf(t, pool, child.Key, "tree_close"); len(closes) == 0 {
+			t.Fatalf("the tree's close wrote no tree_close row of %s, want its claims closed with the tree", child.Key)
 		}
 	})
 
-	t.Run("a member of a lingering tree whose held merge opens no check, and the linger's expiry", func(t *testing.T) {
+	t.Run("a member of a tree whose root is done, whose held merge opens no check, and the tree's close", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := returnEngine()
 		clock := &checkClock{now: stepClock}
@@ -307,16 +310,19 @@ func TestAnIssueWithTwoPullRequestsClosesAtTheLastMerge(t *testing.T) {
 		seedChildPR(t, pool, record.PullRequestOpen)
 		apply := applyFacts(t, pool, engine)
 		linkDeploy(t, pool, apply, child.Key, root.Key, 2, "fix/deploy")
-		mustSpend(t, "the park of the root", apply("root-backlog", intake.DispatchIssue{Key: root.Key, ResolvedRepo: "sjawhar/legion", Seq: 2,
+		mustSpend(t, "the root's done", apply("root-done", intake.DispatchIssue{Key: root.Key, ResolvedRepo: "sjawhar/legion", Seq: 2,
 			Type: "issue.updated", Status: "done", Title: "root", Rank: "U"}))
 		mustSpend(t, "the merge of #43", apply("merged-43", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43", HeadSHA: "head-43"}))
-		stillOpen(t, pool, child.Key, phase.Merging, "the merge of #43 in the lingering tree")
+		stillOpen(t, pool, child.Key, phase.Merging, "the merge of #43 in the tree whose root is done")
 		if check := productionCheck(t, pool, child.Key); check != nil {
 			t.Fatalf("premise: after the held merge of #43 the check of %s = %+v, want none while %s is in the workflow", child.Key, check, child.Key)
 		}
-		mustSpend(t, "the linger's expiry", apply("linger", intake.TreeCloseDue{Issue: root.Key, Generation: root.Generation}))
-		if got := handoverFences(t, pool); !slices.Contains(got, child.Key) {
-			t.Fatalf("the linger's expiry fenced %v for hand-over, want %s: its close is held by %s, and it has no check to wait on", got, child.Key, linkedPR)
+		mustSpend(t, "the tree's close", apply("tree-close", intake.TreeCloseDue{Issue: root.Key, Generation: root.Generation}))
+		if got := handoverFences(t, pool); len(got) != 0 {
+			t.Fatalf("the tree's close fenced %v for hand-over, want none: a tree's close hands no member over, even one %s holds with no check to wait on", got, linkedPR)
+		}
+		if closes := superviseRowsOf(t, pool, child.Key, "tree_close"); len(closes) == 0 {
+			t.Fatalf("the tree's close wrote no tree_close row of %s, want its claims closed with the tree", child.Key)
 		}
 	})
 

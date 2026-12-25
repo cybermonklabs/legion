@@ -2,7 +2,6 @@ package workflow
 
 import (
 	"context"
-	"slices"
 	"strings"
 	"testing"
 
@@ -180,32 +179,6 @@ func TestTheMergeOfAnIssueIsItsMergingTasksPullRequest(t *testing.T) {
 			},
 		},
 		{
-			reader: "unfinishedHandOvers",
-			open: func(t *testing.T, m mergingIssue) {
-				if handed := handedOver(t, m); !slices.Equal(handed, []string{"LEGION-209"}) {
-					t.Fatalf("a parked LEGION-208 hands over %v while #45 is open, want LEGION-209, whose open pull request nothing would merge", handed)
-				}
-			},
-			merged: func(t *testing.T, m mergingIssue) {
-				if handed := handedOver(t, m); len(handed) != 0 {
-					t.Fatalf("a parked LEGION-208 hands over %v once #45 merged, want none", handed)
-				}
-			},
-		},
-		{
-			reader: "mergeCanLand",
-			open: func(t *testing.T, m mergingIssue) {
-				if !mergeLands(t, m) {
-					t.Fatal("LEGION-209's merge cannot land after its tree's linger closed while #45 is open, want it can")
-				}
-			},
-			merged: func(t *testing.T, m mergingIssue) {
-				if mergeLands(t, m) {
-					t.Fatal("LEGION-209's merge can still land after its tree's linger closed once #45 merged, want it cannot")
-				}
-			},
-		},
-		{
 			reader: "MergingAt",
 			open: func(t *testing.T, m mergingIssue) {
 				if pr, why := mergingAt(t, m); pr == nil || pr.Number != 45 || why != "" {
@@ -265,30 +238,6 @@ func mergingFinished(t *testing.T, m mergingIssue) bool {
 		return err
 	})
 	return finished
-}
-
-func handedOver(t *testing.T, m mergingIssue) []string {
-	t.Helper()
-	var keys []string
-	m.on(t, func(ctx context.Context, tx pgx.Tx, root, child record.Issue) error {
-		root.Status = "backlog"
-		handed, err := m.engine.unfinishedHandOvers(ctx, tx, root, []record.Issue{root, child})
-		for _, member := range handed {
-			keys = append(keys, member.Key)
-		}
-		return err
-	})
-	return keys
-}
-
-func mergeLands(t *testing.T, m mergingIssue) bool {
-	t.Helper()
-	var lands bool
-	m.on(t, func(ctx context.Context, tx pgx.Tx, root, child record.Issue) (err error) {
-		lands, err = m.engine.mergeCanLand(ctx, tx, &factRuns{closed: map[string]bool{root.Tree: true}}, child, root)
-		return err
-	})
-	return lands
 }
 
 func mergingAt(t *testing.T, m mergingIssue) (*record.PullRequest, string) {

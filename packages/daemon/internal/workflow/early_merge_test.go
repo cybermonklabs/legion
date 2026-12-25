@@ -300,10 +300,6 @@ func TestAnIssueReachingMergingWithItsPullRequestMergedWaitsInVerifying(t *testi
 		t.Fatalf("ApplyFact retro = %#v, %v", result, err)
 	}
 	assertPhase(t, pool, phase.Verifying)
-	var lingering bool
-	if err := pool.QueryRow(context.Background(), "select linger_until is not null from issues where key = 'LEGION-208'").Scan(&lingering); err != nil || lingering {
-		t.Fatalf("the root lingers = %t, %v; want no linger while it waits", lingering, err)
-	}
 	assertOutboxCount(t, pool, "tree_close_due", 0)
 	if started := superviseRequests(t, pool, "start"); len(started) != 0 {
 		t.Fatalf("the move started %v, want nobody: no merger, and no role works verifying", started)

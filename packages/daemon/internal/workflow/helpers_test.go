@@ -77,7 +77,7 @@ func mergingEngine() *Engine {
 
 func mergingEngineAt(now time.Time) *Engine {
 	return New(record.NewStore(), Config{
-		Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, ReviewAppLogin: testReviewApp, Repositories: testRepositories,
+		Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), ReviewAppLogin: testReviewApp, Repositories: testRepositories,
 		ProductionCheckRole: claim.RoleTester,
 		Clock:               func() time.Time { return now },
 	}, nil, testCore)

@@ -13,144 +13,10 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
-
-func TestLingerExpiryHandsOverAnUnstartedGrandchildWhetherItsParentLeavesOrStays(t *testing.T) {
-	t.Parallel()
-	root, child, grandchild := "LEGION-208", "LEGION-209", "LEGION-210"
-	now := time.Date(2026, 11, 4, 4, 0, 0, 0, time.UTC)
-	for _, during := range []struct {
-		name  string
-		close func(t *testing.T, pool *pgxpool.Pool, apply func(string, intake.Fact) intake.Result)
-	}{
-		{
-			name:  "the-parent-stands",
-			close: func(*testing.T, *pgxpool.Pool, func(string, intake.Fact) intake.Result) {},
-		},
-		{
-			name: "the-parents-pull-request-merges",
-			close: func(t *testing.T, pool *pgxpool.Pool, apply func(string, intake.Fact) intake.Result) {
-				t.Helper()
-				apply("child-read", intake.CloseChecksRead{Issue: child, Generation: 7, ReadAt: now.Add(time.Second),
-					Answer: &record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: child}}})
-				apply("child-merged", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 44, MergeSHA: "merge"})
-				if at := issueAt(t, pool, child); at != phase.Verifying {
-					t.Fatalf("%s stands at %s after its merge inside the linger, want verifying: a member of a lingering tree still takes its merge", child, at)
-				}
-				if wait, err := storedWaitOf(*issueRecord(t, pool, child)); err != nil || len(wait.Beneath) != 1 || wait.Beneath[0].Key != grandchild {
-					t.Fatalf("%s's stored wait = %+v, %v; want it to wait for %s beneath it alone", child, wait, err, grandchild)
-				}
-				if writes := statusWrites(t, pool, child); slices.ContainsFunc(writes, func(write record.StatusWrite) bool { return write.Status == "done" }) {
-					t.Fatalf("%s's status writes = %+v, want no done: its close waits for %s", child, writes, grandchild)
-				}
-			},
-		},
-		{
-			name: "a-person-moves-the-parent-to-done",
-			close: func(t *testing.T, pool *pgxpool.Pool, apply func(string, intake.Fact) intake.Result) {
-				t.Helper()
-				apply("child-done", intake.DispatchIssue{Key: child, ResolvedRepo: "sjawhar/legion", Seq: 3, Type: "issue.closed",
-					Status: "done", Title: "child", Rank: "V1"})
-				recordTheStatusAMoveShows(t, pool, child, "done")
-			},
-		},
-	} {
-		t.Run(during.name, func(t *testing.T) {
-			pool := migratedPool(t)
-			engine := New(record.NewStore(), Config{Project: "LEGION", Linger: time.Hour, ProductionCheckBound: 48 * time.Hour,
-				Clock: func() time.Time { return now }}, nil, testCore)
-			rootKey, childKey := root, child
-			seedIssue(t, pool, record.Issue{Key: root, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-				Tree: root, Project: "LEGION", Title: "root", Phase: phase.Admitted, Generation: 7,
-				Status: "in_progress", DispatchStatus: "in_progress", Rank: "U", LastDispatchSeq: 1})
-			seedAt(t, pool, record.Issue{Key: child, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-				Tree: root, Parent: &rootKey, Project: "LEGION", Title: "child", Phase: phase.Merging, Generation: 7,
-				Status: "retro", DispatchStatus: "retro", Rank: "V1", LastDispatchSeq: 1}, phase.Merging)
-			seedIssue(t, pool, record.Issue{Key: grandchild, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-				Tree: root, Parent: &childKey, Project: "LEGION", Title: "unstarted grandchild", Phase: phase.Admitted, Generation: 7,
-				Status: "todo", DispatchStatus: "todo", Rank: "V2", LastDispatchSeq: 1})
-			seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: child, Repo: "sjawhar/legion", Number: 44,
-				Branch: "legion/LEGION-209", HeadSHA: "head", Failing: []string{}})
-
-			apply := applyFacts(t, pool, engine)
-			apply("root-closed-by-hand", intake.DispatchIssue{Key: root, ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.closed",
-				Status: "done", Title: "root", Rank: "U"})
-			var lingering bool
-			if err := pool.QueryRow(t.Context(), "select linger_until is not null from issues where key = $1", root).Scan(&lingering); err != nil || !lingering {
-				t.Fatalf("the hand-closed root lingers = %v, %v; want its tree lingering", lingering, err)
-			}
-			recordTheStatusAMoveShows(t, pool, root, "done")
-
-			during.close(t, pool, apply)
-
-			apply("linger", intake.TreeCloseDue{Issue: root, Generation: 7})
-
-			assertHandedOver(t, pool, grandchild, root, 7)
-		})
-	}
-}
-
-func TestALingerHandsOverTheParentStillWaitingForItsChildren(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	until := time.Date(2026, 9, 23, 1, 0, 0, 0, time.UTC)
-	root, parent, openChild := "LEGION-208", "LEGION-209", "LEGION-300"
-	rootKey := root
-	seedAt(t, pool, record.Issue{Key: root, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-		Tree: root, Project: "LEGION", Title: "a finished root", Phase: phase.Done, Generation: 4, Status: "done",
-		DispatchStatus: "done", Rank: "U"}, phase.Done)
-	seedIssue(t, pool, record.Issue{Key: parent, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-		Tree: root, Parent: &rootKey, Project: "LEGION", Title: "a parent of its own", Phase: phase.Admitted, Generation: 4,
-		Status: "todo", DispatchStatus: "todo", Rank: "V", LastDispatchSeq: 1})
-	seedMirror(t, pool, parent, "todo")
-	seedMirrorChild(t, pool, openChild, "todo", parent)
-
-	if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "timer", "linger:LEGION-208:4",
-		intake.TreeCloseDue{Issue: root, Generation: 4}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
-		t.Fatalf("ApplyFact the linger's expiry: %v", err)
-	}
-
-	assertHandedOver(t, pool, parent, root, 4)
-}
-
-func TestAClosedTreeKeepsOnlyTheMembersThatLeftTheWorkflow(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	now := time.Date(2026, 11, 4, 4, 0, 0, 0, time.UTC)
-	engine := New(record.NewStore(), Config{Project: "LEGION", Linger: time.Hour, ProductionCheckBound: 48 * time.Hour,
-		Clock: func() time.Time { return now }}, nil, testCore)
-	root, member, parked, unreleased := "LEGION-208", "LEGION-210", "LEGION-211", "LEGION-212"
-	rootKey := root
-	seedIssue(t, pool, record.Issue{Key: root, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-		Tree: root, Project: "LEGION", Title: "root", Phase: phase.Admitted, Generation: 7,
-		Status: "in_progress", DispatchStatus: "in_progress", Rank: "U", LastDispatchSeq: 1})
-	for _, member := range []struct{ key, status string }{
-		{key: member, status: "todo"},
-		{key: parked, status: "backlog"},
-		{key: unreleased, status: "triage"},
-	} {
-		seedIssue(t, pool, record.Issue{Key: member.key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-			Tree: root, Parent: &rootKey, Project: "LEGION", Title: member.key, Phase: phase.Admitted, Generation: 7,
-			Status: member.status, DispatchStatus: member.status, Rank: "V", LastDispatchSeq: 1})
-	}
-
-	apply := applyFacts(t, pool, engine)
-	apply("closed-by-hand", intake.DispatchIssue{Key: root, ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.closed",
-		Status: "done", Title: "root", Rank: "U"})
-	recordTheStatusAMoveShows(t, pool, root, "done")
-
-	apply("linger", intake.TreeCloseDue{Issue: root, Generation: 7})
-
-	assertHandedOver(t, pool, member, root, 7)
-	if got := handoverFences(t, pool); len(got) != 1 || got[0] != member {
-		t.Fatalf("hand-over fences = %v, want %s's alone: a member out of the workflow stays with the tree that closed", got, member)
-	}
-}
 
 func seedMirrorChild(t *testing.T, pool *pgxpool.Pool, key, status, parent string) {
 	t.Helper()
@@ -168,94 +34,91 @@ func recordTheStatusAMoveShows(t *testing.T, pool *pgxpool.Pool, key, status str
 }
 
 const (
-	handsOverRoot             = "LEGION-208"
-	handsOverMergeReady       = "LEGION-209"
-	handsOverParkedAtTheMerge = "LEGION-210"
-	handsOverWorking          = "LEGION-211"
-	handsOverGeneration       = 7
-	handsOverMergeReadyRef    = "dispatch://LEGION-209/ask/ask-1"
-	handsOverWorkingRef       = "dispatch://LEGION-211/ask/ask-2"
+	closingRoot             = "LEGION-208"
+	closingMergeReady       = "LEGION-209"
+	closingParkedAtTheMerge = "LEGION-210"
+	closingWorking          = "LEGION-211"
+	closingGeneration       = 7
+	closingMergeReadyRef    = "dispatch://LEGION-209/ask/ask-1"
+	closingWorkingRef       = "dispatch://LEGION-211/ask/ask-2"
 )
 
-func TestLingerHandsOver(t *testing.T) {
+func TestAStoppedTreeStaysStoppedWhenItsCloseComesDue(t *testing.T) {
 	t.Parallel()
-	t.Run("a done root hands over every member whose status is in the workflow", func(t *testing.T) {
-		pool, logged, apply := handsOverFixture(t)
-		apply("a-person-closes-the-root", intake.DispatchIssue{Key: handsOverRoot, ResolvedRepo: "sjawhar/legion", Seq: 2,
-			Type: "issue.closed", Status: "done", Title: "root", Rank: "U"})
-		recordTheStatusAMoveShows(t, pool, handsOverRoot, "done")
-		assertLingersToItsClose(t, pool, handsOverRoot)
-
-		apply("linger", intake.TreeCloseDue{Issue: handsOverRoot, Generation: handsOverGeneration})
-
-		for _, handed := range []string{handsOverMergeReady, handsOverWorking} {
-			assertHandedOver(t, pool, handed, handsOverRoot, handsOverGeneration)
-		}
-		if got := handoverFences(t, pool); !slices.Equal(got, []string{handsOverMergeReady, handsOverWorking}) {
-			t.Fatalf("hand-over fences = %v, want both members in the workflow, whatever phase each stands in", got)
-		}
-		want := []string{
-			`level=INFO msg="workflow: the tree closed owing a person's decision; it goes to the architect of the child this close handed to Legion" ` +
-				`ref=` + handsOverMergeReadyRef + ` root=` + handsOverRoot + ` issue=` + handsOverMergeReady + ` where="kept for its issue's tree"`,
-			`level=INFO msg="workflow: the tree closed owing a person's decision; it goes to the architect of the child this close handed to Legion" ` +
-				`ref=` + handsOverWorkingRef + ` root=` + handsOverRoot + ` issue=` + handsOverWorking + ` where="kept for its issue's tree"`,
-		}
-		if got := closeDecisionLines(t, logged); !slices.Equal(got, want) {
-			t.Fatalf("the close wrote\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
-		}
-	})
-
-	t.Run("a parked root reads the pull request and not the phase alone", func(t *testing.T) {
-		pool := migratedPool(t)
-		now := time.Date(2026, 11, 4, 4, 0, 0, 0, time.UTC)
-		engine := New(record.NewStore(), Config{Project: "LEGION", Linger: time.Hour, ProductionCheckBound: 48 * time.Hour,
-			Clock: func() time.Time { return now }}, nil, testCore)
-		rootKey := handsOverRoot
-		seedAt(t, pool, record.Issue{Key: handsOverRoot, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-			Tree: handsOverRoot, Project: "LEGION", Title: "root", Phase: phase.Planning, Generation: handsOverGeneration,
-			Status: "in_progress", DispatchStatus: "in_progress", Rank: "U", LastDispatchSeq: 1}, phase.Planning)
-		for _, member := range []struct {
-			key   string
-			rank  string
-			state record.PullRequestState
-		}{
-			{key: "LEGION-212", rank: "V", state: ""},
-			{key: "LEGION-213", rank: "W", state: record.PullRequestMerged},
-			{key: "LEGION-214", rank: "X", state: record.PullRequestClosed},
-		} {
-			seedAt(t, pool, record.Issue{Key: member.key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-				Tree: handsOverRoot, Parent: &rootKey, Project: "LEGION", Title: member.key, Phase: phase.Merging,
-				Generation: handsOverGeneration, Status: "retro", DispatchStatus: "retro", Rank: member.rank, LastDispatchSeq: 1}, phase.Merging)
-			if member.state == "" {
-				continue
+	for _, status := range []string{"backlog", "icebox"} {
+		t.Run(status, func(t *testing.T) {
+			t.Parallel()
+			pool, _, apply := closingTreeFixture(t)
+			apply("a-person-stops-the-root", intake.DispatchIssue{Key: closingRoot, ResolvedRepo: "sjawhar/legion", Seq: 2,
+				Type: "issue.updated", Status: status, Title: "root", Rank: "U"})
+			recordTheStatusAMoveShows(t, pool, closingRoot, status)
+			if root := issueRecord(t, pool, closingRoot); root == nil || !root.TreeStopped() {
+				t.Fatalf("the root moved to %s = %+v, want its tree stopped", status, root)
 			}
-			seedPR(t, pool, record.PullRequest{State: member.state, Issue: member.key, Repo: "sjawhar/legion",
-				Number: 50 + len(member.rank), Branch: "legion/" + member.key, HeadSHA: "head-" + member.key, Failing: []string{}})
-		}
+			for _, member := range []string{closingMergeReady, closingWorking} {
+				if got := issueRecord(t, pool, member); got.StoppedBy != closingRoot {
+					t.Fatalf("%s after the root's move to %s is stopped by %q, want the root's stop", member, status, got.StoppedBy)
+				}
+			}
+			assertOutboxCount(t, pool, "tree_close_due", 0)
+			mark := lastOutboxID(t, pool)
 
-		apply := applyFacts(t, pool, engine)
-		apply("a-person-parks-the-root", intake.DispatchIssue{Key: handsOverRoot, ResolvedRepo: "sjawhar/legion", Seq: 2,
-			Type: "issue.updated", Status: "backlog", Title: "root", Rank: "U"})
-		recordTheStatusAMoveShows(t, pool, handsOverRoot, "backlog")
+			apply(TreeCloseEventID(closingRoot, closingGeneration), intake.TreeCloseDue{Issue: closingRoot, Generation: closingGeneration})
 
-		apply("linger", intake.TreeCloseDue{Issue: handsOverRoot, Generation: handsOverGeneration})
-
-		if got := handoverFences(t, pool); len(got) != 0 {
-			t.Fatalf("hand-over fences = %v, want none: a parked root hands over a member in merging only while its pull request is open", got)
-		}
-	})
+			if root := issueRecord(t, pool, closingRoot); root == nil || !root.TreeStopped() {
+				t.Fatalf("the root once a close came due = %+v, want its tree still stopped", root)
+			}
+			if got := lastOutboxID(t, pool); got != mark {
+				t.Fatalf("the last outbox row after the close came due = %d, want %d: a stopped tree closes no claim, removes no workspace and hands no member over", got, mark)
+			}
+			if got := handoverFences(t, pool); len(got) != 0 {
+				t.Fatalf("hand-over fences = %v, want none: a stopped tree hands no member over", got)
+			}
+		})
+	}
 }
 
-func handsOverFixture(t *testing.T) (*pgxpool.Pool, *bytes.Buffer, func(id string, fact intake.Fact) intake.Result) {
+func TestADoneTreesCloseWarnsOfEachDecisionItStillOwedAndHandsNoMemberOver(t *testing.T) {
+	t.Parallel()
+	pool, logged, apply := closingTreeFixture(t)
+	apply("a-person-closes-the-root", intake.DispatchIssue{Key: closingRoot, ResolvedRepo: "sjawhar/legion", Seq: 2,
+		Type: "issue.closed", Status: "done", Title: "root", Rank: "U"})
+	recordTheStatusAMoveShows(t, pool, closingRoot, "done")
+	if root := issueRecord(t, pool, closingRoot); root == nil || !root.TreeLeft() || root.TreeStopped() {
+		t.Fatalf("the root a person closed = %+v, want its tree left the workflow as done", root)
+	}
+
+	apply(TreeCloseEventID(closingRoot, closingGeneration), intake.TreeCloseDue{Issue: closingRoot, Generation: closingGeneration})
+
+	if got := handoverFences(t, pool); len(got) != 0 {
+		t.Fatalf("hand-over fences = %v, want none: a tree's close hands no member over", got)
+	}
+	for _, member := range []string{closingMergeReady, closingParkedAtTheMerge, closingWorking} {
+		if writes := statusWrites(t, pool, member); slices.ContainsFunc(writes, func(write record.StatusWrite) bool { return write.Kind == record.HandOverStatusRow }) {
+			t.Fatalf("%s's status writes = %+v, want no hand-over: a tree's close hands no member over", member, writes)
+		}
+	}
+	want := []string{
+		`level=WARN msg="workflow: the tree closed while it still owed a person's decision to an architect; the controller already has its parked-decision notice" ` +
+			`ref=` + closingMergeReadyRef + ` root=` + closingRoot + ` issue=` + closingMergeReady + ` where="kept for its issue's tree"`,
+		`level=WARN msg="workflow: the tree closed while it still owed a person's decision to an architect; the controller already has its parked-decision notice" ` +
+			`ref=` + closingWorkingRef + ` root=` + closingRoot + ` issue=` + closingWorking + ` where="kept for its issue's tree"`,
+	}
+	if got := closeDecisionLines(t, logged); !slices.Equal(got, want) {
+		t.Fatalf("the close wrote\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+func closingTreeFixture(t *testing.T) (*pgxpool.Pool, *bytes.Buffer, func(id string, fact intake.Fact) intake.Result) {
 	t.Helper()
 	pool := migratedPool(t)
 	now := time.Date(2026, 11, 4, 4, 0, 0, 0, time.UTC)
 	logged := &bytes.Buffer{}
-	engine := New(record.NewStore(), Config{Project: "LEGION", Linger: time.Hour, ProductionCheckBound: 48 * time.Hour,
+	engine := New(record.NewStore(), Config{Project: "LEGION", ProductionCheckBound: 48 * time.Hour,
 		Clock: func() time.Time { return now }}, slog.New(slog.NewTextHandler(logged, nil)), testCore)
-	rootKey := handsOverRoot
-	seedAt(t, pool, record.Issue{Key: handsOverRoot, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-		Tree: handsOverRoot, Project: "LEGION", Title: "root", Phase: phase.Planning, Generation: handsOverGeneration,
+	rootKey := closingRoot
+	seedAt(t, pool, record.Issue{Key: closingRoot, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+		Tree: closingRoot, Project: "LEGION", Title: "root", Phase: phase.Planning, Generation: closingGeneration,
 		Status: "in_progress", DispatchStatus: "in_progress", Rank: "U", LastDispatchSeq: 1}, phase.Planning)
 	for _, member := range []struct {
 		key    string
@@ -264,13 +127,13 @@ func handsOverFixture(t *testing.T) (*pgxpool.Pool, *bytes.Buffer, func(id strin
 		rank   string
 		number int
 	}{
-		{key: handsOverMergeReady, at: phase.Merging, status: "retro", rank: "V", number: 44},
-		{key: handsOverParkedAtTheMerge, at: phase.Merging, status: "backlog", rank: "W", number: 45},
-		{key: handsOverWorking, at: phase.Implementing, status: "in_progress", rank: "X"},
+		{key: closingMergeReady, at: phase.Merging, status: "retro", rank: "V", number: 44},
+		{key: closingParkedAtTheMerge, at: phase.Merging, status: "backlog", rank: "W", number: 45},
+		{key: closingWorking, at: phase.Implementing, status: "in_progress", rank: "X"},
 	} {
 		seedAt(t, pool, record.Issue{Key: member.key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-			Tree: handsOverRoot, Parent: &rootKey, Project: "LEGION", Title: member.key, Phase: member.at,
-			Generation: handsOverGeneration, Status: member.status, DispatchStatus: member.status, Rank: member.rank,
+			Tree: closingRoot, Parent: &rootKey, Project: "LEGION", Title: member.key, Phase: member.at,
+			Generation: closingGeneration, Status: member.status, DispatchStatus: member.status, Rank: member.rank,
 			LastDispatchSeq: 1}, member.at)
 		if member.number == 0 {
 			continue
@@ -278,25 +141,17 @@ func handsOverFixture(t *testing.T) (*pgxpool.Pool, *bytes.Buffer, func(id strin
 		seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: member.key, Repo: "sjawhar/legion",
 			Number: member.number, Branch: "legion/" + member.key, HeadSHA: "head-" + member.key, Failing: []string{}})
 	}
-	seedHandsOverDecision(t, pool, handsOverMergeReady, handsOverMergeReadyRef, now)
-	seedHandsOverDecision(t, pool, handsOverWorking, handsOverWorkingRef, now.Add(-time.Minute))
+	seedClosingDecision(t, pool, closingMergeReady, closingMergeReadyRef, now)
+	seedClosingDecision(t, pool, closingWorking, closingWorkingRef, now.Add(-time.Minute))
 	return pool, logged, applyFacts(t, pool, engine)
 }
 
-func seedHandsOverDecision(t *testing.T, pool *pgxpool.Pool, issue, ref string, at time.Time) {
+func seedClosingDecision(t *testing.T, pool *pgxpool.Pool, issue, ref string, at time.Time) {
 	t.Helper()
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		return record.NewStore().AddParkedDecision(context.Background(), tx, record.ParkedDecision{Issue: issue, Ref: ref,
 			Decision: record.DecisionAskAnswered, Actor: "user:alice", At: at})
 	})
-}
-
-func assertLingersToItsClose(t *testing.T, pool *pgxpool.Pool, root string) {
-	t.Helper()
-	var lingering bool
-	if err := pool.QueryRow(context.Background(), "select linger_until is not null from issues where key = $1", root).Scan(&lingering); err != nil || !lingering {
-		t.Fatalf("%s lingers = %v, %v; want its tree lingering to its close", root, lingering, err)
-	}
 }
 
 func closeDecisionLines(t *testing.T, logged *bytes.Buffer) []string {

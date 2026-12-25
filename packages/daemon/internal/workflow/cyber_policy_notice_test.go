@@ -4,7 +4,6 @@ import (
 	"context"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -74,10 +73,9 @@ func TestAWorkerDiedForCyberPolicyPromisesWhatAnyFailuresPromises(t *testing.T) 
 	}
 }
 
-func TestAChildsArchitectThatFailsInALingeringTreeTellsNobody(t *testing.T) {
+func TestAChildsArchitectThatFailsInADoneTreeTellsNobody(t *testing.T) {
 	t.Parallel()
 	root := "LEGION-208"
-	linger := time.Now().Add(time.Hour)
 	lingering := record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: "LEGION", Title: "root",
 		Phase: phase.Done, Generation: 1, Status: "done", Rank: "U"}
 	child := record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Parent: &root, Project: "LEGION", Title: "child",
@@ -94,7 +92,7 @@ func TestAChildsArchitectThatFailsInALingeringTreeTellsNobody(t *testing.T) {
 				t.Fatalf("ApplyFact the architect's failed claim: %v", err)
 			}
 			if notices := noticesOfKind(t, pool, child.Key, "worker-died"); len(notices) != 0 {
-				t.Fatalf("the failure of the child's own architect in a lingering tree told %+v, want nobody told", notices)
+				t.Fatalf("the failure of the child's own architect in a tree whose root is done told %+v, want nobody told", notices)
 			}
 		})
 	}

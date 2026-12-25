@@ -21,7 +21,7 @@ import (
 func newBoundWaitRig(t *testing.T, bound time.Duration) *waitRig {
 	t.Helper()
 	rig := &waitRig{t: t, pool: migratedPool(t), now: waitMergedAt.Add(time.Minute)}
-	rig.engine = New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour,
+	rig.engine = New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(),
 		ProductionCheckBound: bound, ProductionCheckRole: claim.RoleTester, Clock: func() time.Time { return rig.now }}, nil, testCore)
 	rig.apply = applyFacts(t, rig.pool, rig.engine)
 	return rig
@@ -377,14 +377,8 @@ func TestTheDailyTurnNamesEachTermThatStands(t *testing.T) {
 		}, "Its production check of generation 3 at merge commit " + waitRootMerge},
 		{"a reason", "", func(t *testing.T, rig *waitRig) {
 			rig.seedDefect(waitRoot, "the retro found the cache key unchecked")
-			lingerTree(t, rig)
 			rig.read(waitRoot, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
 		}, "waits since " + waitMergedAt.Add(time.Minute).Format("2006-01-02")},
-		{"a reason in a parked tree", "", func(t *testing.T, rig *waitRig) {
-			rig.seedDefect(waitRoot, "the retro found the cache key unchecked")
-			lingerTree(t, rig)
-			rig.read(waitRoot, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
-		}, "does not run while its root lingers"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := newWaitRig(t, tc.role)
@@ -426,7 +420,7 @@ func TestTheDailyTurnNamesEachTermThatStands(t *testing.T) {
 	t.Run("a production fail while a check has no pass", func(t *testing.T) {
 		rig := newWaitRig(t, claim.RoleTester)
 		mergedRoot(t, rig)
-		lingerTree(t, rig)
+		seedGoneTasksRun(t, rig)
 		rig.read(waitRoot, answerOf(waitRoot, nil, noResult("c-after", waitRootMerge)))
 		rig.report(waitRoot, 1, "fail", "the page is blank in production", nil)
 		if check := rig.check(waitRoot); check.Open() || check.Outcome != record.CheckDefect {
@@ -490,14 +484,6 @@ func TestAnOpenProductionCheckWithAnAgreedCheckStillWaitingSendsNoDailyNotice(t 
 		t.Fatalf("over four daily turns with the production check open, the owner's issue has notices %v, want the %v it had before (close-wait-standing: %+v)",
 			after, before, noticesOfKind(t, rig.pool, waitRoot, record.CloseWaitStandingNotice))
 	}
-}
-
-func lingerTree(t *testing.T, rig *waitRig) {
-	t.Helper()
-	until := rig.now.Add(30 * 24 * time.Hour)
-	root := rig.issue(waitRoot)
-	root.LingerUntil = &until
-	seedIssue(t, rig.pool, root)
 }
 
 func TestALookIsDeferredWhileARerunOfTheIssueRuns(t *testing.T) {
@@ -666,10 +652,9 @@ func TestARootsProductionCheckOpensAfterItsLastChildLeft(t *testing.T) {
 	}
 }
 
-func TestACheckThatClosesInVerifyingReArmsALingeringTreesClose(t *testing.T) {
+func TestACheckThatClosesInVerifyingReArmsADoneTreesClose(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, claim.RoleTester)
-	until := rig.now.Add(time.Hour)
 	seedAt(t, rig.pool, record.Issue{Key: waitRoot, Repo: waitRepo, DefaultBranch: "main", GitHubRepo: waitRepo, Tree: waitRoot, Project: "LEGION",
 		Title: "root", Phase: phase.Done, Generation: waitGeneration, Status: "done", DispatchStatus: "done", Rank: "U", LastDispatchSeq: 1}, phase.Done)
 	rig.seedChild(waitChild, phase.Merging, "retro")
@@ -678,11 +663,11 @@ func TestACheckThatClosesInVerifyingReArmsALingeringTreesClose(t *testing.T) {
 	if check := rig.check(waitChild); !check.Open() {
 		t.Fatalf("the member's check after its first read = %+v, want it open", check)
 	}
-	rig.now = until.Add(time.Minute)
+	rig.now = rig.now.Add(time.Hour + time.Minute)
 	rig.report(waitChild, 1, "pass", "the check passed in production", nil)
 	rig.stands(waitChild, phase.Verifying, "testing")
 	if closes := issueOutboxOf(t, rig.pool, waitRoot, "tree_close_due"); len(closes) != 1 || !closes[0].nextAt.Equal(rig.now) {
-		t.Fatalf("the root's linger_close rows after its member's check closed = %+v, want one due now, %s", closes, rig.now)
+		t.Fatalf("the root's tree_close_due rows after its member's check closed = %+v, want one due now, %s", closes, rig.now)
 	}
 	if got := issueSuspensions(t, rig.pool, waitChild); len(got) != 0 {
 		t.Fatalf("the member's suspensions at its check's close in verifying = %+v, want none", got)

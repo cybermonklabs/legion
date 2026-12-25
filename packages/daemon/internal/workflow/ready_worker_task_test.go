@@ -304,8 +304,8 @@ func TestAReadyThatGivesAWorkerNoTaskNamesTheRule(t *testing.T) {
 	t.Parallel()
 	tester := record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Tree: "LEGION-209", Project: "LEGION", Title: "a child", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U", HandedOver: true}
-	lingering := tester
-	lingering.LingerUntil = new(time.Date(2026, 9, 24, 0, 0, 0, 0, time.UTC))
+	left := tester
+	left.Phase = phase.Done
 	other := tester
 	other.Status = "backlog"
 	orphan := tester
@@ -324,7 +324,7 @@ func TestAReadyThatGivesAWorkerNoTaskNamesTheRule(t *testing.T) {
 		{name: "an issue nobody records", claimed: true, want: ReadyNoTaskUnrecorded},
 		{name: "a claim that does not work the role's step", issue: tester, claimed: true, named: claim.RoleReviewer, want: ReadyNoTaskNotWorker},
 		{name: "a tree root nobody records", issue: orphan, claimed: true, want: ReadyNoTaskNoRoot},
-		{name: "a tree that lingers", issue: lingering, claimed: true, want: ReadyNoTaskTreeLeft},
+		{name: "a tree that left the workflow", issue: left, claimed: true, want: ReadyNoTaskTreeLeft},
 		{name: "an issue out of the workflow", issue: other, claimed: true, want: ReadyNoTaskOutOfWorkflow},
 		{name: "a merging phase its merge finished", issue: merging, role: claim.RoleMerger, claimed: true, want: ReadyNoTaskPhaseFinished,
 			seed: func(t *testing.T, pool *pgxpool.Pool) {

@@ -38,7 +38,7 @@ func TestAMessageToTheRootArchitectOfAClosedTreeWakesItWhileARetroIsOpen(t *test
 			}
 			r.person(t, "LEGION-209", "done")
 			r.person(t, "LEGION-208", tc.rootTo)
-			lingering(t, r.pool, "LEGION-208")
+			assertTreeLeft(t, r.pool, "LEGION-208")
 			if tc.releaseStopped {
 				seedReleaseStoppedRun(t, r.pool, "LEGION-208", claim.RoleArchitect, 1, "session-architect")
 			} else {
@@ -74,24 +74,21 @@ func TestAMessageToTheRootArchitectOfAClosedTreeWakesItWhileARetroIsOpen(t *test
 func TestARetroWakeStandsForTheHourAfterTheTreesLastRetroEnded(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name          string
-		linger, after time.Duration
-		wakes         bool
+		name  string
+		after time.Duration
+		wakes bool
 	}{
-		{name: "the tree's last retro ended a minute before the message", linger: 3 * time.Hour, after: time.Minute, wakes: true},
-		{name: "the tree's last retro ended more than an hour before the message", linger: 3 * time.Hour, after: time.Hour + time.Minute},
-		{name: "the tree is past its linger, its last retro ended within the hour", linger: 30 * time.Minute, after: 31 * time.Minute, wakes: true},
-		{name: "the tree is past its linger, its last retro ended more than an hour before the message", linger: 30 * time.Minute, after: time.Hour + time.Minute},
+		{name: "the tree's last retro ended a minute before the message", after: time.Minute, wakes: true},
+		{name: "the tree's last retro ended more than an hour before the message", after: time.Hour + time.Minute},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			r := newRetroRig(t)
 			r.engine.cfg.Pods = wakePods(t, r.pool)
-			r.engine.cfg.Linger = tc.linger
 			r.root(t, phase.Admitted)
 			r.runTo(t, "LEGION-208", phase.Implementing)
 			r.person(t, "LEGION-208", "done")
-			lingering(t, r.pool, "LEGION-208")
+			assertTreeLeft(t, r.pool, "LEGION-208")
 			seedRunClaim(t, r.pool, "LEGION-208", claim.RoleArchitect, 1, "queued", "session-architect")
 			if result := r.report(t, "LEGION-208", 1); result.Refusal != nil {
 				t.Fatalf("the report of the root's retro was refused: %+v", result.Refusal)

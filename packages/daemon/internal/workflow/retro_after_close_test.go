@@ -42,7 +42,7 @@ func newRetroRig(t *testing.T) *retroRig {
 	t.Helper()
 	pool := migratedPool(t)
 	clock := &checkClock{now: retroOpened}
-	engine := New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateOff.Steps(), Linger: time.Hour,
+	engine := New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateOff.Steps(),
 		ProductionCheckBound: 48 * time.Hour, ProductionCheckRole: claim.RoleTester, ReviewAppLogin: testReviewApp, Repositories: testRepositories,
 		Clock: clock.Now}, nil, testCore)
 	return &retroRig{pool: pool, engine: engine, clock: clock, seq: 10, apply: applyFacts(t, pool, engine)}
@@ -292,11 +292,6 @@ func (r *retroRig) report(t *testing.T, key string, generation uint64) intake.Re
 		PlanRating: &record.PlanRating{Rating: 4, Reason: "The plan put the tests first."}})
 }
 
-func (r *retroRig) expireLinger(t *testing.T) {
-	t.Helper()
-	r.apply("linger:LEGION-208:1", intake.TreeCloseDue{Issue: "LEGION-208", Generation: 1})
-}
-
 func (r *retroRig) readmits(t *testing.T, key string) {
 	t.Helper()
 	if err := store.TransactScoped(r.engine.OpenFact(t.Context()), testpg.ForProject(r.pool), "the test's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
@@ -311,7 +306,7 @@ func (r *retroRig) readmits(t *testing.T, key string) {
 		readmitted.Tree, readmitted.HandedOver, readmitted.Ancestry = key, true, nil
 		readmitted.OwnState, readmitted.Awaiting, readmitted.ChildrenWait = record.IssueAdmitted, nil, nil
 		readmitted.Generation++
-		readmitted.Status, readmitted.DispatchStatus, readmitted.LingerUntil = "todo", "todo", nil
+		readmitted.Status, readmitted.DispatchStatus = "todo", "todo"
 		if err := r.engine.WriteIssue(ctx, tx, readmitted); err != nil {
 			return err
 		}
@@ -364,10 +359,10 @@ func issueStandsIn(t *testing.T, pool *pgxpool.Pool, key string, want phase.Phas
 	}
 }
 
-func lingering(t *testing.T, pool *pgxpool.Pool, key string) {
+func assertTreeLeft(t *testing.T, pool *pgxpool.Pool, key string) {
 	t.Helper()
-	if issue := issueRecord(t, pool, key); issue == nil || issue.Phase != phase.Done || !issue.TreeLeft() {
-		t.Fatalf("%s = %+v, want it done with its tree lingering", key, issue)
+	if issue := issueRecord(t, pool, key); issue == nil || !issue.TreeLeft() {
+		t.Fatalf("%s = %+v, want it done with its tree left the workflow", key, issue)
 	}
 }
 
@@ -614,7 +609,7 @@ func TestTheRetrosStartRowNamesItsStepsAgent(t *testing.T) {
 	r.runTo(t, "LEGION-208", phase.Implementing)
 	mark := r.mark(t)
 	r.person(t, "LEGION-208", "done")
-	lingering(t, r.pool, "LEGION-208")
+	assertTreeLeft(t, r.pool, "LEGION-208")
 	start := assertOneRetroStart(t, r.pool, "LEGION-208", 1, mark)
 	if start.Agent == "" {
 		t.Fatalf("the retro's start row names no agent, want the run's last implementation step's agent: %+v", start)
@@ -733,7 +728,7 @@ func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 			r.runTo(t, "LEGION-208", phase.Implementing)
 			mark := lastOutboxID(t, r.pool)
 			r.person(t, "LEGION-208", "done")
-			lingering(t, r.pool, "LEGION-208")
+			assertTreeLeft(t, r.pool, "LEGION-208")
 			assertRetroOwed(t, r.pool, "LEGION-208", 1, mark)
 		}},
 	}
@@ -752,42 +747,22 @@ func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 				r.person(t, "LEGION-209", "done")
 				assertRetroOwed(t, r.pool, "LEGION-209", 3, mark)
 			}},
-			row{"c5 a root moved to " + park + ", then a person's done inside its linger", func(t *testing.T) {
+			row{"c5 a root moved to " + park + ", then a person's done", func(t *testing.T) {
 				r := newRetroRig(t)
 				r.root(t, phase.Admitted)
 				r.runTo(t, "LEGION-208", phase.Implementing)
 				r.person(t, "LEGION-208", park)
-				lingering(t, r.pool, "LEGION-208")
+				assertTreeLeft(t, r.pool, "LEGION-208")
 				mark := lastOutboxID(t, r.pool)
 				r.person(t, "LEGION-208", "done")
 				assertRetroOwed(t, r.pool, "LEGION-208", 1, mark)
 			}},
-			row{"c6 a root moved to " + park + ", its linger expired, then a person's done", func(t *testing.T) {
-				r := newRetroRig(t)
-				r.root(t, phase.Admitted)
-				r.runTo(t, "LEGION-208", phase.Implementing)
-				r.person(t, "LEGION-208", park)
-				r.at(2 * time.Hour)
-				r.expireLinger(t)
-				if closes := superviseRequests(t, r.pool, "tree_close"); closes["LEGION-208/implementer"] != 1 {
-					t.Fatalf("tree_close rows after the linger's end = %v, want the root's implementer retired", closes)
-				}
-				mark := lastOutboxID(t, r.pool)
-				r.person(t, "LEGION-208", "done")
-				assertRetroOwed(t, r.pool, "LEGION-208", 1, mark)
-			}},
-			row{"c24 a child of a tree whose root moved to " + park + " and whose linger expired, a person's done", func(t *testing.T) {
+			row{"c24 a child of a tree whose root moved to " + park + ", a person's done", func(t *testing.T) {
 				r := newRetroRig(t)
 				r.root(t, phase.Implementing)
 				r.member(t, "LEGION-209", "LEGION-208", phase.Admitted, 43)
 				r.runTo(t, "LEGION-209", phase.Implementing)
 				r.person(t, "LEGION-208", park)
-				issueStandsIn(t, r.pool, "LEGION-209", phase.Done)
-				r.at(2 * time.Hour)
-				r.expireLinger(t)
-				if closes := superviseRequests(t, r.pool, "tree_close"); closes["LEGION-209/implementer"] != 1 {
-					t.Fatalf("tree_close rows after the linger's end = %v, want the child's implementer retired", closes)
-				}
 				issueStandsIn(t, r.pool, "LEGION-209", phase.Done)
 				mark := lastOutboxID(t, r.pool)
 				r.person(t, "LEGION-209", "done")
@@ -796,13 +771,13 @@ func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 		)
 	}
 	rows = append(rows,
-		row{"c7 a child of a lingering tree, a person's done", func(t *testing.T) {
+		row{"c7 a child of a tree whose root is done, a person's done", func(t *testing.T) {
 			r := newRetroRig(t)
 			r.root(t, phase.Implementing)
 			r.member(t, "LEGION-209", "LEGION-208", phase.Admitted, 43)
 			r.runTo(t, "LEGION-209", phase.Implementing)
 			r.person(t, "LEGION-208", "done")
-			lingering(t, r.pool, "LEGION-208")
+			assertTreeLeft(t, r.pool, "LEGION-208")
 			issueStandsIn(t, r.pool, "LEGION-209", phase.Implementing)
 			mark := lastOutboxID(t, r.pool)
 			r.person(t, "LEGION-209", "done")
@@ -839,16 +814,16 @@ func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 			if result := r.apply("close-root", intake.CloseRoot{Issue: "LEGION-208", Reason: "the person decided the tree is done"}); result.Refusal != nil {
 				t.Fatalf("close_root was refused: %+v", result.Refusal)
 			}
-			lingering(t, r.pool, "LEGION-208")
+			assertTreeLeft(t, r.pool, "LEGION-208")
 			assertRetroOwed(t, r.pool, "LEGION-208", 1, mark)
 		}},
-		row{"c11 a member of a lingering tree whose pull request merged early, a person's done", func(t *testing.T) {
+		row{"c11 a member of a tree whose root is done, whose pull request merged early, a person's done", func(t *testing.T) {
 			r := newRetroRig(t)
 			r.root(t, phase.Implementing)
 			r.member(t, "LEGION-209", "LEGION-208", phase.Admitted, 43)
 			r.runTo(t, "LEGION-209", phase.Implementing)
 			r.person(t, "LEGION-208", "done")
-			lingering(t, r.pool, "LEGION-208")
+			assertTreeLeft(t, r.pool, "LEGION-208")
 			r.apply("merged-43", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43"})
 			issueStandsIn(t, r.pool, "LEGION-209", phase.Implementing)
 			if notices := noticesOf(t, r.pool, "LEGION-209", "pr-merged"); len(notices) != 1 {
@@ -939,7 +914,7 @@ func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 			if result := r.apply("close-root", intake.CloseRoot{Issue: "LEGION-208", Reason: "the person decided no change is needed"}); result.Refusal != nil {
 				t.Fatalf("close_root was refused: %+v", result.Refusal)
 			}
-			lingering(t, r.pool, "LEGION-208")
+			assertTreeLeft(t, r.pool, "LEGION-208")
 			assertNoRetroQueued(t, r.pool, "LEGION-208", mark)
 			assertClosedAsToday(t, r.pool, "LEGION-208", mark, 1, 1)
 			assertNeverStarted(t, r.pool, "LEGION-208")
@@ -1025,13 +1000,13 @@ func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 			assertSpared(t, r.pool, "LEGION-209", mark, claim.RoleImplementer)
 			assertRunRetroOpen(t, r.pool, "LEGION-209", 3, agent, started.Add(RetroAfterCloseBound), mark)
 		}},
-		row{"c23 a member of a lingering tree in merging whose pull request merges, closed on its checks", func(t *testing.T) {
+		row{"c23 a member in merging of a tree whose root is done, whose pull request merges, closed on its checks", func(t *testing.T) {
 			r := newRetroRig(t)
 			r.root(t, phase.Implementing)
 			r.member(t, "LEGION-209", "LEGION-208", phase.Admitted, 43)
 			r.runTodaysLineTo(t, "LEGION-209", phase.Merging)
 			r.person(t, "LEGION-208", "done")
-			lingering(t, r.pool, "LEGION-208")
+			assertTreeLeft(t, r.pool, "LEGION-208")
 			mark := lastOutboxID(t, r.pool)
 			r.apply("merged-43", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43"})
 			r.closeOnChecks(t, "LEGION-209", 3)
@@ -1092,7 +1067,7 @@ func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 			r.at(bound + 4*time.Minute)
 			mark := r.mark(t)
 			r.closeOnChecks(t, "LEGION-208", 2, passing("c-after", "merge-42"))
-			lingering(t, r.pool, "LEGION-208")
+			assertTreeLeft(t, r.pool, "LEGION-208")
 			assertRetroOwed(t, r.pool, "LEGION-208", 2, mark)
 			if got := rowsSince(t, r.pool, "LEGION-208", string(record.OutboxKindIssueSuspend), mark); len(got) != 0 {
 				t.Fatalf("issue_suspend rows of the root at its close = %d, want none: the retro's agent holds the pod", len(got))
@@ -1405,7 +1380,7 @@ func TestARootsCloseSparesAMembersOpenRetro(t *testing.T) {
 	r.person(t, "LEGION-209", "done")
 	mark := lastOutboxID(t, r.pool)
 	r.person(t, "LEGION-208", "done")
-	lingering(t, r.pool, "LEGION-208")
+	assertTreeLeft(t, r.pool, "LEGION-208")
 
 	supervises := supervisesSince(t, r.pool, "LEGION-209", mark)
 	if stops := stopsOf(supervises, claim.RoleImplementer); len(stops) != 0 {
@@ -1419,7 +1394,7 @@ func TestARootsCloseSparesAMembersOpenRetro(t *testing.T) {
 			continue
 		}
 		if stops := stopsOf(supervises, role); len(stops) != 1 || stops[0].Op != "end_session" {
-			t.Fatalf("stops of the member's %s at the root's close = %+v, want the linger's suspend", role, stops)
+			t.Fatalf("stops of the member's %s at the root's close = %+v, want the stop's suspend", role, stops)
 		}
 	}
 	if row, found := runRetroOf(t, r.pool, "LEGION-209", 3); !found || !row.open() {
@@ -1427,7 +1402,7 @@ func TestARootsCloseSparesAMembersOpenRetro(t *testing.T) {
 	}
 	reported := lastOutboxID(t, r.pool)
 	if result := r.report(t, "LEGION-209", 3); result.Refusal != nil {
-		t.Fatalf("the member's report while the tree lingers was refused: %+v", result.Refusal)
+		t.Fatalf("the member's report after the root's close was refused: %+v", result.Refusal)
 	}
 	if _, ends, _ := retroStepsSince(t, r.pool, "LEGION-209", reported); len(ends) != 1 || resultOf(ends[0]) != string(ResultPassed) {
 		t.Fatalf("ends of the member's retro at its report = %+v, want one, passed", ends)
@@ -1444,7 +1419,7 @@ func TestARootClosedInItsRetroKeepsItsTurn(t *testing.T) {
 	r.at(2 * time.Hour)
 	mark := lastOutboxID(t, r.pool)
 	r.person(t, "LEGION-208", "done")
-	lingering(t, r.pool, "LEGION-208")
+	assertTreeLeft(t, r.pool, "LEGION-208")
 
 	supervises := supervisesSince(t, r.pool, "LEGION-208", mark)
 	if stops := stopsOf(supervises, claim.RoleImplementer); len(stops) != 0 {
@@ -1462,14 +1437,14 @@ func TestARootClosedInItsRetroKeepsItsTurn(t *testing.T) {
 	assertRunRetroOpen(t, r.pool, "LEGION-208", 1, treeRoleToken(t, "LEGION-208", claim.RoleImplementer), started.Add(RetroAfterCloseBound), mark)
 	reported := lastOutboxID(t, r.pool)
 	if result := r.report(t, "LEGION-208", 1); result.Refusal != nil {
-		t.Fatalf("the root's retro completion while its tree lingers was refused: %+v", result.Refusal)
+		t.Fatalf("the root's retro completion after its close was refused: %+v", result.Refusal)
 	}
 	if _, ends, rated := retroStepsSince(t, r.pool, "LEGION-208", reported); len(ends) != 1 || resultOf(ends[0]) != string(ResultPassed) || len(rated) != 1 {
 		t.Fatalf("the root's retro at its completion: ends %+v, ratings %+v; want one end, passed, and its rating", ends, rated)
 	}
 }
 
-func TestALingersEndAtItsDeadlineDefersOnlyTheCloseOfAnOpenRetrosIssue(t *testing.T) {
+func TestADoneTreesCloseDefersOnlyTheCloseOfAnOpenRetrosIssue(t *testing.T) {
 	t.Parallel()
 	r := newRetroRig(t)
 	r.root(t, phase.Admitted)
@@ -1477,11 +1452,11 @@ func TestALingersEndAtItsDeadlineDefersOnlyTheCloseOfAnOpenRetrosIssue(t *testin
 	r.runTo(t, "LEGION-208", phase.Implementing)
 	r.person(t, "LEGION-208", "done")
 	recordTheStatusAMoveShows(t, r.pool, "LEGION-208", "done")
-	lingering(t, r.pool, "LEGION-208")
+	assertTreeLeft(t, r.pool, "LEGION-208")
 	if row, found := runRetroOf(t, r.pool, "LEGION-208", 1); !found || !row.open() {
 		t.Fatalf("the root's run_retros row after its close = %+v (found %t), want its retro after the close open", row, found)
 	}
-	apply := func(id string, fact intake.LingerExpired) error {
+	apply := func(id string, fact intake.TreeCloseDue) error {
 		_, err := intake.ApplyFact(context.Background(), testpg.ForProject(r.pool), "outbox", id, fact, r.engine, admissionStub{})
 		return err
 	}
@@ -1507,23 +1482,23 @@ func TestALingersEndAtItsDeadlineDefersOnlyTheCloseOfAnOpenRetrosIssue(t *testin
 	}
 
 	r.at(2 * time.Hour)
-	deadline := lastOutboxID(t, r.pool)
+	closing := lastOutboxID(t, r.pool)
 	if err := apply(TreeCloseEventID("LEGION-208", 1), intake.TreeCloseDue{Issue: "LEGION-208", Generation: 1}); err != nil {
-		t.Fatalf("the linger's end with the root's retro open = %v, want it applied at its deadline", err)
+		t.Fatalf("the tree's close with the root's retro open = %v, want it applied", err)
 	}
-	if fences, writes := handoverFences(t, r.pool), rowsSince(t, r.pool, "LEGION-209", string(record.OutboxKindDispatchStatus), deadline); !slices.Equal(fences, []string{"LEGION-209"}) || len(writes) != 1 {
-		t.Fatalf("the linger's end handed over %v with %d status writes of LEGION-209, want LEGION-209 handed over at once with one write", fences, len(writes))
+	if fences, writes := handoverFences(t, r.pool), rowsSince(t, r.pool, "LEGION-209", string(record.OutboxKindDispatchStatus), closing); len(fences) != 0 || len(writes) != 0 {
+		t.Fatalf("the tree's close handed over %v with %d status writes of LEGION-209, want none: a tree's close hands no member over", fences, len(writes))
 	}
 	want := everyRow("LEGION-209")
 	want["LEGION-208/workspace"] = 0
-	if got := closes(deadline); !maps.Equal(got, want) {
-		t.Fatalf("close rows at the linger's end = %v, want %v: every row of the child and none of the root, whose retro is open", got, want)
+	if got := closes(closing); !maps.Equal(got, want) {
+		t.Fatalf("close rows at the tree's close = %v, want %v: every row of the child and none of the root, whose retro is open", got, want)
 	}
 
 	r.at(3 * time.Hour)
 	reported := lastOutboxID(t, r.pool)
 	if result := r.report(t, "LEGION-208", 1); result.Refusal != nil {
-		t.Fatalf("the report of the root's retro past its linger was refused: %+v", result.Refusal)
+		t.Fatalf("the report of the root's retro after the tree's close was refused: %+v", result.Refusal)
 	}
 	ended, found := runRetroOf(t, r.pool, "LEGION-208", 1)
 	if !found || ended.ended == nil {
@@ -1531,7 +1506,7 @@ func TestALingersEndAtItsDeadlineDefersOnlyTheCloseOfAnOpenRetrosIssue(t *testin
 	}
 	deferred := rowsSince(t, r.pool, "LEGION-208", string(record.OutboxKindTreeCloseDue), reported)
 	if len(deferred) != 1 || !deferred[0].nextAt.Equal(ended.ended.Add(pods.RetroWakeWindow)) {
-		t.Fatalf("linger_close rows at the end of the tree's last retro = %+v, want one due the hour after its end, %s", deferred, ended.ended.Add(pods.RetroWakeWindow))
+		t.Fatalf("tree_close_due rows at the end of the tree's last retro = %+v, want one due the hour after its end, %s", deferred, ended.ended.Add(pods.RetroWakeWindow))
 	}
 	var queued record.TreeCloseDue
 	if err := json.Unmarshal(deferred[0].payload, &queued); err != nil || queued.RetrosEnded == nil || !queued.RetrosEnded.Equal(*ended.ended) {
@@ -1553,7 +1528,7 @@ func TestALingersEndAtItsDeadlineDefersOnlyTheCloseOfAnOpenRetrosIssue(t *testin
 	want = everyRow("LEGION-208")
 	want["LEGION-209/workspace"] = 0
 	if got := closes(reported); !maps.Equal(got, want) {
-		t.Fatalf("close rows once the hour after the retro's end has passed = %v, want %v: the root's rows, which the linger's end left, and none of the child's again", got, want)
+		t.Fatalf("close rows once the hour after the retro's end has passed = %v, want %v: the root's rows, which the tree's close left, and none of the child's again", got, want)
 	}
 }
 
@@ -1568,7 +1543,7 @@ func TestAWokenRootArchitectIsSuspendedOnceNoRetroOfItsTreeIsOpen(t *testing.T) 
 	r.person(t, "LEGION-209", "done")
 	r.person(t, "LEGION-210", "done")
 	r.person(t, "LEGION-208", "done")
-	lingering(t, r.pool, "LEGION-208")
+	assertTreeLeft(t, r.pool, "LEGION-208")
 	seedRunClaim(t, r.pool, "LEGION-208", claim.RoleArchitect, 1, "idle", ownerSession)
 
 	for _, open := range []struct {
@@ -1598,7 +1573,7 @@ func TestAWokenRootArchitectIsSuspendedOnceNoRetroOfItsTreeIsOpen(t *testing.T) 
 type hourAfterRetros struct {
 	*retroRig
 	ended time.Time
-	stop  intake.LingerExpired
+	stop  intake.TreeCloseDue
 	id    string
 }
 
@@ -1606,12 +1581,10 @@ func newHourAfterRetros(t *testing.T, wake bool) *hourAfterRetros {
 	t.Helper()
 	h := &hourAfterRetros{retroRig: newRetroRig(t)}
 	h.engine.cfg.Pods = wakePods(t, h.pool)
-	h.engine.cfg.Linger = 72 * time.Hour
 	h.root(t, phase.Implementing)
 	h.member(t, "LEGION-209", "LEGION-208", phase.Admitted, 43)
 	h.runTo(t, "LEGION-209", phase.Implementing)
-	h.person(t, "LEGION-208", "done")
-	lingering(t, h.pool, "LEGION-208")
+	h.stopAfterItsClose(t)
 	seedRunClaim(t, h.pool, "LEGION-208", claim.RoleArchitect, 1, "queued", "session-architect")
 	if wake {
 		h.wakeArchitect(t, "finding")
@@ -1627,7 +1600,25 @@ func newHourAfterRetros(t *testing.T, wake bool) *hourAfterRetros {
 	return h
 }
 
-func retrosEndedRow(t *testing.T, pool *pgxpool.Pool, key string, run uint64, mark int64) (time.Time, intake.LingerExpired) {
+func (h *hourAfterRetros) stopAfterItsClose(t *testing.T) {
+	t.Helper()
+	h.person(t, "LEGION-208", "done")
+	assertTreeLeft(t, h.pool, "LEGION-208")
+	h.person(t, "LEGION-208", "backlog")
+	recordTheStatusAMoveShows(t, h.pool, "LEGION-208", "backlog")
+	if root := issueRecord(t, h.pool, "LEGION-208"); root == nil || !root.TreeStopped() {
+		t.Fatalf("the root after a person's done and backlog = %+v, want its tree stopped", root)
+	}
+}
+
+func (h *hourAfterRetros) closeAfterItsDone(t *testing.T) {
+	t.Helper()
+	h.person(t, "LEGION-208", "done")
+	recordTheStatusAMoveShows(t, h.pool, "LEGION-208", "done")
+	assertTreeLeft(t, h.pool, "LEGION-208")
+}
+
+func retrosEndedRow(t *testing.T, pool *pgxpool.Pool, key string, run uint64, mark int64) (time.Time, intake.TreeCloseDue) {
 	t.Helper()
 	row, found := runRetroOf(t, pool, key, run)
 	if !found || row.ended == nil {
@@ -1636,12 +1627,12 @@ func retrosEndedRow(t *testing.T, pool *pgxpool.Pool, key string, run uint64, ma
 	ended := *row.ended
 	queued := rowsSince(t, pool, "LEGION-208", string(record.OutboxKindTreeCloseDue), mark)
 	if len(queued) != 1 || !queued[0].nextAt.Equal(ended.Add(pods.RetroWakeWindow)) {
-		t.Fatalf("linger_close rows of the root at the end of the tree's last retro = %+v, want one due the hour after the end, %s",
+		t.Fatalf("tree_close_due rows of the root at the end of the tree's last retro = %+v, want one due the hour after the end, %s",
 			queued, ended.Add(pods.RetroWakeWindow))
 	}
 	var payload record.TreeCloseDue
 	if err := json.Unmarshal(queued[0].payload, &payload); err != nil || payload.Generation != 1 || payload.RetrosEnded == nil || !payload.RetrosEnded.Equal(ended) {
-		t.Fatalf("the linger_close row = %s (%v), want generation 1 naming the retro's end %s", queued[0].payload, err, ended)
+		t.Fatalf("the tree_close_due row = %s (%v), want generation 1 naming the retro's end %s", queued[0].payload, err, ended)
 	}
 	return ended, intake.TreeCloseDue{Issue: "LEGION-208", Generation: 1, RetrosEnded: payload.RetrosEnded}
 }
@@ -1734,26 +1725,13 @@ func (h *hourAfterRetros) closesSince(t *testing.T, mark int64) map[string]int {
 	return got
 }
 
-func (h *hourAfterRetros) lingerEnds(t *testing.T) map[string]int {
+func (h *hourAfterRetros) closeComesDue(t *testing.T) map[string]int {
 	t.Helper()
-	root := issueRecord(t, h.pool, "LEGION-208")
-	if root == nil || root.LingerUntil == nil {
-		t.Fatalf("the root = %+v, want it lingering", root)
-	}
-	h.clock.now = root.LingerUntil.Add(time.Minute)
 	mark := lastOutboxID(t, h.pool)
 	if err := h.fromOutbox(TreeCloseEventID("LEGION-208", 1), intake.TreeCloseDue{Issue: "LEGION-208", Generation: 1}); err != nil {
-		t.Fatalf("the linger's end = %v, want it applied", err)
+		t.Fatalf("the tree's close = %v, want it applied", err)
 	}
 	return h.closesSince(t, mark)
-}
-
-func everyRootClose() map[string]int {
-	want := map[string]int{"workspace": 1}
-	for _, role := range claim.Roles {
-		want[string(role)] = 1
-	}
-	return want
 }
 
 func TestAWokenRootArchitectIsStoppedOnceTheHourAfterItsTreesLastRetroHasPassed(t *testing.T) {
@@ -1810,35 +1788,13 @@ func TestAWokenRootArchitectIsStoppedOnceTheHourAfterItsTreesLastRetroHasPassed(
 			if suspensions != 1 {
 				t.Fatalf("issue_suspend rows of the root once the hour has passed = %d, want one", suspensions)
 			}
-			root := issueRecord(t, h.pool, "LEGION-208")
-			if root == nil || !record.Lingering(*root, h.clock.now) {
-				t.Fatalf("the root once its architect was stopped = %+v, want its linger still running at %s", root, h.clock.now)
+			if root := issueRecord(t, h.pool, "LEGION-208"); root == nil || !root.TreeStopped() {
+				t.Fatalf("the root once its architect was stopped = %+v, want its tree still stopped", root)
 			}
-			if got, want := h.lingerEnds(t), everyRootClose(); !maps.Equal(got, want) {
-				t.Fatalf("close rows of the root at the linger's end after the stop = %v, want %v: the linger's own end still applies and closes the tree", got, want)
+			if got := h.closeComesDue(t); len(got) != 0 {
+				t.Fatalf("close rows of the root when its close came due after the stop = %v, want none: a stopped tree stays stopped", got)
 			}
 		})
-	}
-}
-
-func TestAStopDuePastTheLingersDeadlineLeavesTheTreeToTheLingersEnd(t *testing.T) {
-	t.Parallel()
-	h := newHourAfterRetros(t, true)
-	h.ranWake(t)
-	h.architectAt(t, "idle", false)
-	if _, err := h.pool.Exec(t.Context(), `update issues set linger_until = $1 where key = 'LEGION-208'`, h.ended.Add(30*time.Minute)); err != nil {
-		t.Fatalf("bring the root's linger deadline to half an hour after the retro's end: %v", err)
-	}
-	h.after(pods.RetroWakeWindow + time.Minute)
-	mark := lastOutboxID(t, h.pool)
-	if err := h.applyStop(); err != nil {
-		t.Fatalf("the stop past the linger's deadline, before the linger's end applied = %v, want it applied", err)
-	}
-	if stops, suspensions := h.stopsSince(t, mark); len(stops) != 0 || suspensions != 0 {
-		t.Fatalf("the stop past the linger's deadline wrote stops %+v and %d issue_suspend rows of the root, want none: the linger's end closes the tree", stops, suspensions)
-	}
-	if got, want := h.lingerEnds(t), everyRootClose(); !maps.Equal(got, want) {
-		t.Fatalf("close rows of the root at the linger's end = %v, want %v", got, want)
 	}
 }
 
@@ -1902,8 +1858,8 @@ type treeAt string
 
 const (
 	treeRuns    treeAt = "runs"
-	treeLingers treeAt = "lingers"
-	treePast    treeAt = "is past its linger"
+	treeStopped treeAt = "is stopped"
+	treeClosed  treeAt = "is closed"
 )
 
 type architectStop int
@@ -1943,7 +1899,7 @@ func assertTreeCloses(t *testing.T, pool *pgxpool.Pool, mark int64, closing []st
 	}
 	for _, request := range closes {
 		if request.Tree != "LEGION-208" || request.Linger != 1 {
-			t.Fatalf("a tree_close row = %+v, want it to name the tree LEGION-208 and its linger at generation 1", request)
+			t.Fatalf("a tree_close row = %+v, want it to name the tree LEGION-208 and its close at generation 1", request)
 		}
 	}
 	st, err := testpg.OpenStore(t.Context(), pool.Config().ConnString())
@@ -1974,22 +1930,22 @@ func TestEveryEndOfATreesLastRetroStopsWhatTheTreeKeptByItsState(t *testing.T) {
 		{end: endReport, tree: treeRuns, own: true},
 		{end: endBound, tree: treeRuns, own: true},
 		{end: endChildTodo, tree: treeRuns},
-		{end: endReport, tree: treeLingers, stop: stopNow, pod: true, own: true},
-		{end: endReport, tree: treeLingers, wake: true, stop: stopAtHour, pod: true, own: true},
-		{end: endBound, tree: treeLingers, stop: stopNow, pod: true, own: true},
-		{end: endBound, tree: treeLingers, wake: true, stop: stopAtHour, pod: true, own: true},
-		{end: endChildTodo, tree: treeLingers, left: true, stop: stopNow, pod: true},
-		{end: endChildTodo, tree: treeLingers, left: true, wake: true, stop: stopAtHour, pod: true},
-		{end: endRootTodo, tree: treeLingers},
-		{end: endRootTodo, tree: treeLingers, wake: true},
-		{end: endReport, tree: treePast, stop: stopNow, pod: true, closes: both, own: true},
-		{end: endReport, tree: treePast, wake: true, stop: stopAtHour, pod: true, closes: both, own: true},
-		{end: endBound, tree: treePast, stop: stopNow, pod: true, closes: both, own: true},
-		{end: endBound, tree: treePast, wake: true, stop: stopAtHour, pod: true, closes: both, own: true},
-		{end: endChildTodo, tree: treePast, left: true, stop: stopNow, pod: true, closes: rootOnly},
-		{end: endChildTodo, tree: treePast, left: true, wake: true, stop: stopAtHour, pod: true, closes: rootOnly},
-		{end: endRootTodo, tree: treePast},
-		{end: endRootTodo, tree: treePast, wake: true},
+		{end: endReport, tree: treeStopped, stop: stopNow, pod: true, own: true},
+		{end: endReport, tree: treeStopped, wake: true, stop: stopAtHour, pod: true, own: true},
+		{end: endBound, tree: treeStopped, stop: stopNow, pod: true, own: true},
+		{end: endBound, tree: treeStopped, wake: true, stop: stopAtHour, pod: true, own: true},
+		{end: endChildTodo, tree: treeStopped, left: true, stop: stopNow, pod: true},
+		{end: endChildTodo, tree: treeStopped, left: true, wake: true, stop: stopAtHour, pod: true},
+		{end: endRootTodo, tree: treeStopped},
+		{end: endRootTodo, tree: treeStopped, wake: true},
+		{end: endReport, tree: treeClosed, stop: stopNow, pod: true, closes: both, own: true},
+		{end: endReport, tree: treeClosed, wake: true, stop: stopAtHour, pod: true, closes: both, own: true},
+		{end: endBound, tree: treeClosed, stop: stopNow, pod: true, closes: both, own: true},
+		{end: endBound, tree: treeClosed, wake: true, stop: stopAtHour, pod: true, closes: both, own: true},
+		{end: endChildTodo, tree: treeClosed, left: true, stop: stopNow, pod: true, closes: rootOnly},
+		{end: endChildTodo, tree: treeClosed, left: true, wake: true, stop: stopAtHour, pod: true, closes: rootOnly},
+		{end: endRootTodo, tree: treeClosed},
+		{end: endRootTodo, tree: treeClosed, wake: true},
 	} {
 		name := fmt.Sprintf("%s while the tree %s", tc.end, tc.tree)
 		if tc.left {
@@ -2002,7 +1958,6 @@ func TestEveryEndOfATreesLastRetroStopsWhatTheTreeKeptByItsState(t *testing.T) {
 			t.Parallel()
 			h := &hourAfterRetros{retroRig: newRetroRig(t)}
 			h.engine.cfg.Pods = wakePods(t, h.pool)
-			h.engine.cfg.Linger = 72 * time.Hour
 			h.root(t, phase.Implementing)
 			h.member(t, child, root, phase.Admitted, 43)
 			h.runTo(t, child, phase.Implementing)
@@ -2011,16 +1966,20 @@ func TestEveryEndOfATreesLastRetroStopsWhatTheTreeKeptByItsState(t *testing.T) {
 			if tc.end == endRootTodo {
 				key, run, first, firstRun = root, 1, child, 3
 			}
+			switch tc.tree {
+			case treeStopped:
+				h.stopAfterItsClose(t)
+			case treeClosed:
+				h.closeAfterItsDone(t)
+			}
 			if tc.tree != treeRuns {
-				h.person(t, root, "done")
-				lingering(t, h.pool, root)
 				seedRunClaim(t, h.pool, root, claim.RoleArchitect, 1, "queued", "session-architect")
 				if result := h.report(t, first, firstRun); result.Refusal != nil {
 					t.Fatalf("the report of %s's retro was refused: %+v", first, result.Refusal)
 				}
 			}
-			if tc.tree == treePast {
-				h.lingerEnds(t)
+			if tc.tree == treeClosed {
+				h.closeComesDue(t)
 				h.architectAt(t, "queued", false)
 			}
 			retro, found := runRetroOf(t, h.pool, key, run)
@@ -2069,7 +2028,7 @@ func TestEveryEndOfATreesLastRetroStopsWhatTheTreeKeptByItsState(t *testing.T) {
 			assertTreeCloses(t, h.pool, mark, nil)
 			if tc.stop == stopNone {
 				if got := rowsSince(t, h.pool, root, string(record.OutboxKindTreeCloseDue), mark); len(got) != 0 {
-					t.Fatalf("linger_close rows of the root at the end = %+v, want none", got)
+					t.Fatalf("tree_close_due rows of the root at the end = %+v, want none", got)
 				}
 				return
 			}
@@ -2082,7 +2041,7 @@ func TestEveryEndOfATreesLastRetroStopsWhatTheTreeKeptByItsState(t *testing.T) {
 			h.after(pods.RetroWakeWindow + time.Minute)
 			hour := lastOutboxID(t, h.pool)
 			if err := h.applyStop(); err != nil {
-				t.Fatalf("the linger_close row the end queued, once the hour after it has passed = %v, want it applied", err)
+				t.Fatalf("the tree_close_due row the end queued, once the hour after it has passed = %v, want it applied", err)
 			}
 			stops, suspensions = h.stopsSince(t, hour)
 			var suspends []record.SuperviseRequest
@@ -2092,7 +2051,7 @@ func TestEveryEndOfATreesLastRetroStopsWhatTheTreeKeptByItsState(t *testing.T) {
 				}
 			}
 			want := 0
-			if tc.tree == treeLingers && tc.stop == stopAtHour {
+			if tc.tree == treeStopped && tc.stop == stopAtHour {
 				want = 1
 			}
 			if len(suspends) != want || suspensions != want {
@@ -2112,7 +2071,7 @@ func TestTheEndOfAChildsRetroSuspendsTheRootsPodAtTheTreesRun(t *testing.T) {
 	r.runTo(t, child, phase.Implementing)
 	r.person(t, child, "done")
 	r.person(t, root, "done")
-	lingering(t, r.pool, root)
+	assertTreeLeft(t, r.pool, root)
 	if result := r.report(t, root, 1); result.Refusal != nil {
 		t.Fatalf("the report of the root's retro was refused: %+v", result.Refusal)
 	}

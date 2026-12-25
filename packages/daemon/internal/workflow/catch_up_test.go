@@ -297,9 +297,8 @@ func TestACatchUpStatesARegisteredVerificationDocumentAsAGatedStep(t *testing.T)
 
 func TestOnlyALiveTreesArchitectsAreToldTheirIssues(t *testing.T) {
 	t.Parallel()
-	lingering := func(root *record.Issue) {
-		until := time.Date(2026, 9, 24, 0, 0, 0, 0, time.UTC)
-		root.Phase, root.Status, root.LingerUntil = phase.Done, "todo", &until
+	left := func(root *record.Issue) {
+		root.Phase, root.Status = phase.Done, "todo"
 	}
 	for _, tc := range []struct {
 		name  string
@@ -308,7 +307,7 @@ func TestOnlyALiveTreesArchitectsAreToldTheirIssues(t *testing.T) {
 		role  claim.Role
 		want  []string
 	}{
-		{"a lingering tree set back to todo", lingering, "LEGION-1", claim.RoleArchitect, nil},
+		{"a tree that left the workflow set back to todo", left, "LEGION-1", claim.RoleArchitect, nil},
 		{"a tree moved to backlog", func(root *record.Issue) { root.Status = "backlog" }, "LEGION-1", claim.RoleArchitect, nil},
 		{"a sub-architect", func(*record.Issue) {}, "LEGION-2", claim.RoleArchitect, []string{
 			"gen=1 launch=1 gates= issues=LEGION-2 reason=the issues under LEGION-2, which you own, at generation 1 as the daemon records them now; start or resume your issue as your role says"}},

@@ -58,7 +58,7 @@ func newCheckRig(t *testing.T) checkRig {
 	pool := migratedPool(t)
 	clock := &checkClock{now: checkOpened}
 	logged := &bytes.Buffer{}
-	engine := New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, ProductionCheckBound: checkBound, ProductionCheckRole: claim.RoleTester, Clock: clock.Now},
+	engine := New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), ProductionCheckBound: checkBound, ProductionCheckRole: claim.RoleTester, Clock: clock.Now},
 		slog.New(slog.NewTextHandler(logged, nil)), testCore)
 	return checkRig{pool: pool, engine: engine, clock: clock, logged: logged, apply: applyFacts(t, pool, engine)}
 }
@@ -88,7 +88,7 @@ func rootCheckRig(t *testing.T) checkRig {
 	return rig
 }
 
-func TestACheckReportWhileTheRootLingersIsRecorded(t *testing.T) {
+func TestACheckReportAfterTheRootLeftIsRecorded(t *testing.T) {
 	t.Parallel()
 	rig := rootCheckRig(t)
 	if result := rig.apply("pass", intake.CheckReport{Issue: "LEGION-208", Claim: claim.Token(treeRoleToken(t, "LEGION-208", claim.RoleTester)), Look: 1, Verdict: "pass", Summary: "driven in production"}); result.Refusal != nil {
@@ -161,9 +161,9 @@ func TestAPassOfARootsCheckClosesItsTesterAndSuspendsTheIssue(t *testing.T) {
 	}
 	got := issueSuspensions(t, rig.pool, "LEGION-208")
 	if len(got) != 2 {
-		t.Fatalf("the root's issue suspensions = %+v, want the linger's and the check's", got)
+		t.Fatalf("the root's issue suspensions = %+v, want the stop's and the check's", got)
 	}
-	assertOutboxCount(t, rig.pool, "tree_close_due", 1)
+	assertOutboxCount(t, rig.pool, "tree_close_due", 2)
 }
 
 func TestACheckReportIsRefusedWhereNoLookIsOpenToIt(t *testing.T) {
@@ -414,7 +414,7 @@ func TestACheckRecordingTheImplementerStartsTheImplementerAndTakesItsReport(t *t
 func TestACheckOpenedUnderTheTesterKeepsItWhenTheSettingGoesOff(t *testing.T) {
 	t.Parallel()
 	rig := childCheckRig(t)
-	off := New(record.NewStore(), Config{Project: "LEGION", Linger: time.Hour, ProductionCheckBound: checkBound, Clock: rig.clock.Now}, nil, testCore)
+	off := New(record.NewStore(), Config{Project: "LEGION", ProductionCheckBound: checkBound, Clock: rig.clock.Now}, nil, testCore)
 	apply := applyFacts(t, rig.pool, off)
 
 	apply("pending", intake.CheckReport{Issue: "LEGION-209", Look: 1, Verdict: "pending", Summary: "not deployed yet"})
@@ -437,7 +437,7 @@ func TestACheckOpenedUnderTheTesterKeepsItWhenTheSettingGoesOff(t *testing.T) {
 func TestAReopenedRootsCheckStartsNoLookWhileItRunsAgain(t *testing.T) {
 	t.Parallel()
 	rig := rootCheckRig(t)
-	if _, err := rig.pool.Exec(context.Background(), "update issues set generation = 8, phase = 'admitted', issue_state = 'admitted', status = 'todo', linger_until = null where key = 'LEGION-208'"); err != nil {
+	if _, err := rig.pool.Exec(context.Background(), "update issues set generation = 8, phase = 'admitted', issue_state = 'admitted', status = 'todo' where key = 'LEGION-208'"); err != nil {
 		t.Fatal(err)
 	}
 	before := len(superviseRowsOf(t, rig.pool, "LEGION-208", "end_session"))
@@ -610,15 +610,15 @@ func TestTheTreesCloseWaitsForAnOpenCheckAndRunsOnceItCloses(t *testing.T) {
 	t.Parallel()
 	rig := rootCheckRig(t)
 	rig.clock.now = checkOpened.Add(time.Hour)
-	expiry := intake.TreeCloseDue{Issue: "LEGION-208", Generation: 7}
-	_, err := intake.ApplyFact(context.Background(), testpg.ForProject(rig.pool), "outbox", "linger:LEGION-208:7", expiry, rig.engine, admissionStub{})
+	due := intake.TreeCloseDue{Issue: "LEGION-208", Generation: 7}
+	_, err := intake.ApplyFact(context.Background(), testpg.ForProject(rig.pool), "outbox", "linger:LEGION-208:7", due, rig.engine, admissionStub{})
 	if !errors.Is(err, wait.ErrWaiting) {
-		t.Fatalf("the linger's expiry with an open check = %v, want a wait", err)
+		t.Fatalf("the tree's close with an open check = %v, want a wait", err)
 	}
 	if at, ok := wait.UntilAt(err); !ok || !at.Equal(checkOpened.Add(checkBound+CheckLookBound)) {
 		t.Fatalf("the wait names %s (%t), want the check's bound plus the look bound", at, ok)
 	}
-	if !strings.Contains(err.Error(), "member LEGION-208's production check is open") {
+	if !strings.Contains(err.Error(), "member LEGION-208's open production check") {
 		t.Fatalf("the wait says %q, want it to name the open check", err)
 	}
 	if got := superviseRequests(t, rig.pool, "tree_close"); len(got) != 0 {
@@ -629,10 +629,10 @@ func TestTheTreesCloseWaitsForAnOpenCheckAndRunsOnceItCloses(t *testing.T) {
 	rig.apply("pass", intake.CheckReport{Issue: "LEGION-208", Look: 1, Verdict: "pass"})
 	closes := issueOutboxOf(t, rig.pool, "LEGION-208", "tree_close_due")
 	if len(closes) != 2 || !closes[1].nextAt.Equal(rig.clock.now) {
-		t.Fatalf("linger_close rows after the check's close = %+v, want a second due now", closes)
+		t.Fatalf("tree_close_due rows after the check's close = %+v, want a second due now", closes)
 	}
-	if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(rig.pool), "outbox", "linger:LEGION-208:7", expiry, rig.engine, admissionStub{}); err != nil {
-		t.Fatalf("the linger's expiry once the check closed: %v", err)
+	if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(rig.pool), "outbox", "linger:LEGION-208:7", due, rig.engine, admissionStub{}); err != nil {
+		t.Fatalf("the tree's close once the check closed: %v", err)
 	}
 	everyClaim := map[string]int{}
 	for _, issue := range []string{"LEGION-208", "LEGION-209"} {
@@ -901,12 +901,12 @@ func TestAnIssueThatRanAgainAndLeftWithNoMergeClosesItsCheck(t *testing.T) {
 		{name: "a done child parked and set done again", setup: childCheckRig, leave: park},
 		{name: "a done child whose check an older binary opened, parked after the boot", setup: olderBinarysChildCheckRig, leave: park},
 		{
-			name: "a done child of a root reopened inside its linger, parked and set done again",
+			name: "a done child of a root readmitted after its tree left, parked and set done again",
 			setup: func(t *testing.T) checkRig {
 				rig := childCheckRig(t)
 				rig.apply("root-closed", intake.DispatchIssue{Key: "LEGION-208", Seq: 2, Type: "issue.closed", Status: "done", Title: "root", Rank: "U"})
 				if _, err := rig.pool.Exec(context.Background(), `update issues set generation = 8, phase = 'admitted', issue_state = 'admitted', status = 'todo',
-					dispatch_status = 'todo', linger_until = null, last_dispatch_seq = 3 where key = 'LEGION-208'`); err != nil {
+					dispatch_status = 'todo', last_dispatch_seq = 3 where key = 'LEGION-208'`); err != nil {
 					t.Fatal(err)
 				}
 				if _, err := rig.pool.Exec(context.Background(), "delete from pull_requests where issue in (select key from issues where tree = 'LEGION-208')"); err != nil {
@@ -966,30 +966,15 @@ func TestTheCloseOfACheckAtALeaveQueuesNothingOfItsOwn(t *testing.T) {
 	}
 }
 
-func TestALingeringTreeWaitsOnNoCheckThatARunClosed(t *testing.T) {
+func TestADoneTreesCloseWaitsOnNoCheckThatARunClosed(t *testing.T) {
 	t.Parallel()
 	rerun := checkOpened.Add(24 * time.Hour)
-	handedOver := func(end func(t *testing.T, rig checkRig)) func(t *testing.T, rig checkRig) {
-		return func(t *testing.T, rig checkRig) {
-			t.Helper()
-			handOverReadmits(t, rig)
-			if child, check := issueRecord(t, rig.pool, "LEGION-209"), productionCheck(t, rig.pool, "LEGION-209"); child == nil || child.Tree != "LEGION-209" ||
-				check == nil || !check.Open() || !check.OpenedAt.Equal(checkOpened) || check.Looks != 1 {
-				t.Fatalf("the handed-over child = %+v with its check %+v, want it a root of its own tree with its check of merge-43 open at look 1", child, check)
-			}
-			lookWaitsWhileTheChildRuns(t, rig)
-			end(t, rig)
-		}
-	}
 	for _, tc := range []struct {
 		name    string
 		reenter bool
 		run     func(t *testing.T, rig checkRig)
-		moved   string
 		waits   string
 		open    bool
-		handed  bool
-		then    func(t *testing.T, rig checkRig)
 	}{
 		{name: "a child that re-entered and then merged", reenter: true, waits: "merge-44", open: true,
 			run: func(t *testing.T, rig checkRig) { mergeRerun(t, rig, rerun) }},
@@ -998,30 +983,6 @@ func TestALingeringTreeWaitsOnNoCheckThatARunClosed(t *testing.T) {
 		}},
 		{name: "a child that re-entered and still runs", reenter: true, open: true, run: func(*testing.T, checkRig) {}},
 		{name: "a done child that never ran again", waits: "merge-43", open: true, run: func(*testing.T, checkRig) {}},
-		{name: "a running child its done root hands over, whose check ends at its merge", reenter: true, moved: "done", open: true, handed: true,
-			run: func(*testing.T, checkRig) {}, then: handedOver(func(t *testing.T, rig checkRig) {
-				mark := rig.logged.Len()
-				mergeRerun(t, rig, rerun)
-				check := productionCheck(t, rig.pool, "LEGION-209")
-				closes := checkCloseLines(rig.logged.String()[mark:], "LEGION-209")
-				if check == nil || !check.Open() || check.MergeSHA != "merge-44" || check.OpenedGeneration != 9 || len(closes) != 1 ||
-					!strings.Contains(closes[0], "mergeCommit=merge-43") || !strings.Contains(closes[0], "outcome=not_run") || !strings.Contains(closes[0], "replacedBy=merge-44") {
-					t.Fatalf("the check after the handed child's merge = %+v with closes %q, want merge-43's closed not run, replaced by the open check of merge-44 at generation 9", check, closes)
-				}
-			})},
-		{name: "a running child its done root hands over, whose check ends at its leave with no merge", reenter: true, moved: "done", open: true, handed: true,
-			run: func(*testing.T, checkRig) {}, then: handedOver(func(t *testing.T, rig checkRig) {
-				mark := rig.logged.Len()
-				rig.apply("handed-parked", intake.DispatchIssue{Key: "LEGION-209", Seq: 6, Type: "issue.updated", Status: "backlog", Title: "child", Parent: "LEGION-208", Rank: "V", HandedOver: true})
-				checkClosedNotRun(t, rig)
-				if !strings.Contains(rig.logged.String()[mark:], `msg="workflow: production check of a run that left with no merge closes as not run" issue=LEGION-209`) {
-					t.Fatalf("the journal of the handed child's leave =\n%s\nwant the close of its check as a run that left with no merge", rig.logged.String()[mark:])
-				}
-			})},
-		{name: "a running child its done root hands over, whose check ends at its bound", reenter: true, moved: "done", open: true, handed: true,
-			run: func(*testing.T, checkRig) {}, then: handedOver(func(t *testing.T, rig checkRig) {
-				checkBoundWhileTheChildRuns(t, rig)
-			})},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -1031,18 +992,14 @@ func TestALingeringTreeWaitsOnNoCheckThatARunClosed(t *testing.T) {
 			}
 			tc.run(t, rig)
 			rig.apply("root-closed", intake.DispatchIssue{Key: "LEGION-208", Seq: 2, Type: "issue.closed", Status: "done", Title: "root", Rank: "U"})
-			if tc.moved != "" {
-				recordTheStatusAMoveShows(t, rig.pool, "LEGION-208", tc.moved)
-			}
-			rig.clock.now = rig.clock.now.Add(2 * time.Hour)
 			_, err := intake.ApplyFact(context.Background(), testpg.ForProject(rig.pool), "outbox", "linger:LEGION-208:7", intake.TreeCloseDue{Issue: "LEGION-208", Generation: 7}, rig.engine, admissionStub{})
 			check := productionCheck(t, rig.pool, "LEGION-209")
 			if check == nil || check.Open() != tc.open {
-				t.Fatalf("the child's check after the linger's expiry = %+v, want open %t", check, tc.open)
+				t.Fatalf("the child's check after the tree's close came due = %+v, want open %t", check, tc.open)
 			}
 			if tc.waits == "" {
 				if err != nil {
-					t.Fatalf("the linger's expiry = %v, want the tree closed", err)
+					t.Fatalf("the tree's close = %v, want the tree closed", err)
 				}
 				closed := superviseRequests(t, rig.pool, "tree_close")
 				for _, role := range claim.Roles {
@@ -1050,36 +1007,20 @@ func TestALingeringTreeWaitsOnNoCheckThatARunClosed(t *testing.T) {
 						t.Fatalf("tree_close rows = %v, want each of the child's claims closed once", closed)
 					}
 				}
-				if got := handoverFences(t, rig.pool); slices.Equal(got, []string{"LEGION-209"}) != tc.handed || len(got) > 1 {
-					t.Fatalf("hand-over fences = %v, want the child handed over %t", got, tc.handed)
-				}
-				if tc.then != nil {
-					tc.then(t, rig)
+				if got := handoverFences(t, rig.pool); len(got) != 0 {
+					t.Fatalf("hand-over fences = %v, want none: a tree's close hands no child over", got)
 				}
 				return
 			}
 			if at, ok := wait.UntilAt(err); !errors.Is(err, wait.ErrWaiting) || !ok || check.MergeSHA != tc.waits || !at.Equal(check.BoundAt.Add(CheckLookBound)) ||
-				!strings.Contains(err.Error(), "member LEGION-209's production check is open") {
-				t.Fatalf("the linger's expiry = %v (until %s), want a wait on the check of %s to %s", err, at, tc.waits, check.BoundAt.Add(CheckLookBound))
+				!strings.Contains(err.Error(), "member LEGION-209's open production check") {
+				t.Fatalf("the tree's close = %v (until %s), want a wait on the check of %s to %s", err, at, tc.waits, check.BoundAt.Add(CheckLookBound))
 			}
 			if got := superviseRequests(t, rig.pool, "tree_close"); len(got) != 0 {
 				t.Fatalf("tree_close rows = %v, want none while the close waits", got)
 			}
 		})
 	}
-}
-
-func handOverReadmits(t *testing.T, rig checkRig) {
-	t.Helper()
-	child := issueRecord(t, rig.pool, "LEGION-209")
-	child.Tree, child.Generation, child.Phase = "LEGION-209", child.Generation+1, phase.Admitted
-	child.Status, child.DispatchStatus, child.HandedOver, child.HandedOverFrom = "todo", "todo", true, "LEGION-208"
-	child.LingerUntil, child.LastDispatchSeq = nil, 5
-	seedIssue(t, rig.pool, *child)
-	if _, err := rig.pool.Exec(context.Background(), "delete from handovers where issue = 'LEGION-209'"); err != nil {
-		t.Fatal(err)
-	}
-	seedSlot(t, rig.pool, record.Slot{Issue: "LEGION-209", Index: 1})
 }
 
 func lookWaitsWhileTheChildRuns(t *testing.T, rig checkRig) {
@@ -1098,25 +1039,6 @@ func lookWaitsWhileTheChildRuns(t *testing.T, rig checkRig) {
 	}
 	if got := len(lookStarts(t, rig.pool, "LEGION-209")); got != looks {
 		t.Fatalf("look start rows = %d, want %d: no look starts while the child runs", got, looks)
-	}
-}
-
-func checkBoundWhileTheChildRuns(t *testing.T, rig checkRig) {
-	t.Helper()
-	looks := len(lookStarts(t, rig.pool, "LEGION-209"))
-	rig.clock.now = checkOpened.Add(checkBound)
-	rig.apply("bound", intake.CheckBound{Issue: "LEGION-209"})
-	checkClosedNotRun(t, rig)
-	if got := len(lookStarts(t, rig.pool, "LEGION-209")); got != looks {
-		t.Fatalf("look start rows = %d, want %d: the bound starts no last look while the child runs", got, looks)
-	}
-}
-
-func checkClosedNotRun(t *testing.T, rig checkRig) {
-	t.Helper()
-	if check := productionCheck(t, rig.pool, "LEGION-209"); check == nil || check.Open() || check.Outcome != record.CheckNotRun || check.LookOpen ||
-		!check.OpenedAt.Equal(checkOpened) || check.MergeSHA != "merge-43" {
-		t.Fatalf("the child's check = %+v, want the check of merge-43 closed as not run", check)
 	}
 }
 
@@ -1164,7 +1086,7 @@ func readmittedRootRig(t *testing.T) checkRig {
 		t.Fatalf("the root's check after its merge = %+v, want it open at generation 7", check)
 	}
 	if _, err := rig.pool.Exec(context.Background(), `update issues set generation = 8, phase = 'admitted', issue_state = 'admitted', status = 'todo',
-		dispatch_status = 'todo', linger_until = null, last_dispatch_seq = 2 where key = 'LEGION-208'`); err != nil {
+		dispatch_status = 'todo', last_dispatch_seq = 2 where key = 'LEGION-208'`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := rig.pool.Exec(context.Background(), "delete from pull_requests where issue = 'LEGION-208'"); err != nil {

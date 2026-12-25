@@ -165,8 +165,7 @@ func TestAPersonsApprovalQueuesAParkedRootUnderAParentOfAnotherProject(t *testin
 	}
 }
 
-func lingeringRoot(status string) record.Issue {
-	until := time.Date(2026, 9, 23, 1, 0, 0, 0, time.UTC)
+func leftRoot(status string) record.Issue {
 	return record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208",
 		Project: "LEGION", Title: "root", Phase: phase.Done, Generation: 1, Status: status, Rank: "U", HandedOver: true}
 }
@@ -174,7 +173,7 @@ func lingeringRoot(status string) record.Issue {
 func TestAPersonsApprovalOfARecordedParkedRootsSpecQueuesItAndRecordsItQuietly(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	seedAt(t, pool, lingeringRoot("backlog"), phase.Done)
+	seedAt(t, pool, leftRoot("backlog"), phase.Done)
 	gate := record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 2}
 	seedGate(t, pool, gate)
 	var logged bytes.Buffer
@@ -221,7 +220,7 @@ func TestAHandoverApprovalTheGateWouldNotTakeLeavesItAsItWas(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
-			seedAt(t, pool, lingeringRoot("backlog"), phase.Done)
+			seedAt(t, pool, leftRoot("backlog"), phase.Done)
 			seedGate(t, pool, tc.gate)
 			apply := applyFacts(t, pool, testEngine(tc.policy, nil))
 
@@ -249,8 +248,8 @@ func TestAnApprovalOfALiveOrClosedRootsSpecIsAppliedToItsGateAsToday(t *testing.
 				Project: "LEGION", Title: "root", Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "U", HandedOver: true})
 			seedSlot(t, pool, record.Slot{Issue: "LEGION-208", Index: 0, AdmittedAt: time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)})
 		}, parkedRootView("backlog")},
-		{"a lingering root closed as done", func(t *testing.T, pool *pgxpool.Pool) {
-			seedAt(t, pool, lingeringRoot("done"), phase.Done)
+		{"a root whose tree closed done", func(t *testing.T, pool *pgxpool.Pool) {
+			seedAt(t, pool, leftRoot("done"), phase.Done)
 		}, parkedRootView("done")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -277,7 +276,7 @@ func TestAnApprovalOfALiveOrClosedRootsSpecIsAppliedToItsGateAsToday(t *testing.
 func TestACarriedCopyOfAParkedRootsGateTakesTheApprovalWhileTheOwnerIsQueued(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	seedAt(t, pool, lingeringRoot("backlog"), phase.Done)
+	seedAt(t, pool, leftRoot("backlog"), phase.Done)
 	parent := "LEGION-208"
 	seedAt(t, pool, record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-209", Project: "LEGION",
 		Title: "carried child", Parent: &parent, Phase: phase.Merging, Generation: 2, Status: "retro", Rank: "V", HandedOver: true}, phase.Merging)
@@ -391,7 +390,7 @@ func TestALatePersonsApprovalQueuesNoRootAPersonParkedSince(t *testing.T) {
 		log      []json.RawMessage
 		queued   bool
 	}{
-		{name: "a recorded lingering root parked after the approval", recorded: new(lingeringRoot("backlog")), events: []intake.DispatchIssue{event(10, "root")},
+		{name: "a recorded left root parked after the approval", recorded: new(leftRoot("backlog")), events: []intake.DispatchIssue{event(10, "root")},
 			log: parkedAfterTheApproval},
 		{name: "a root parked before the approval and renamed after it", events: []intake.DispatchIssue{event(8, "root"), event(11, "the root, renamed")},
 			log: renamedAfterTheApproval, queued: true},
@@ -444,7 +443,7 @@ func TestARefusedPersonsHandoverIsWarnedAndRelayedToTheControllerOnce(t *testing
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			if tc.recorded {
-				seedAt(t, pool, lingeringRoot("icebox"), phase.Done)
+				seedAt(t, pool, leftRoot("icebox"), phase.Done)
 				seedGate(t, pool, record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 2})
 			}
 			var logged bytes.Buffer

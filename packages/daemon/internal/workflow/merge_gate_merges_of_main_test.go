@@ -247,12 +247,12 @@ func TestVerifyingKeepsOnePendingForwardReadAcrossSettles(t *testing.T) {
 			m = task
 		}
 	}
-	if !state.Attests || state.Lingers || m.State != coreworkflow.TaskVerifying ||
+	if !state.Attests || state.TreeLeft || m.State != coreworkflow.TaskVerifying ||
 		d.State != coreworkflow.TaskPassed || len(d.Line) != 0 || d.At != 0 || len(d.Needs) != 0 || d.Wait != "" ||
 		d.JoinedHead != joined || d.PullState != coreworkflow.PullRequestOpen || d.PullHead != moved ||
 		d.ReadComparedKnown || d.Forward.From != "" {
-		t.Fatalf("before the first settle: attests %t, lingers %t, m = %+v, d = %+v; want m verifying and d passed, unreadable, with no line and its pull request at %s",
-			state.Attests, state.Lingers, m, d, moved)
+		t.Fatalf("before the first settle: attests %t, tree left %t, m = %+v, d = %+v; want m verifying and d passed, unreadable, with no line and its pull request at %s",
+			state.Attests, state.TreeLeft, m, d, moved)
 	}
 	for _, run := range state.Runs {
 		if run.Task == "d" && run.Place == d.At {

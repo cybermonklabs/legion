@@ -4,7 +4,6 @@ import (
 	"context"
 	"reflect"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -20,7 +19,7 @@ import (
 func TestASubArchitectsFailedClaimTellsTheArchitectAboveIt(t *testing.T) {
 	t.Parallel()
 	const sentence = "the architect's process died with its catch-up outstanding, and its relaunches ran out"
-	root, until := "LEGION-208", time.Date(2026, 9, 26, 13, 0, 0, 0, time.UTC)
+	root := "LEGION-208"
 	liveRoot := record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: "LEGION", Title: "root",
 		Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}
 	child := record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Parent: &root, Project: "LEGION", Title: "child",
@@ -89,11 +88,11 @@ func TestASubArchitectsFailedClaimTellsTheArchitectAboveIt(t *testing.T) {
 			}(),
 		},
 		{
-			name: "a child of a lingering tree",
+			name: "a child of a tree that left the workflow",
 			root: func() record.Issue {
-				lingering := liveRoot
-				lingering.Phase, lingering.Status, lingering.LingerUntil = phase.Done, "done", &until
-				return lingering
+				left := liveRoot
+				left.Phase, left.Status = phase.Done, "done"
+				return left
 			}(),
 			child: child,
 		},

@@ -158,7 +158,7 @@ func TestTheTaskPlaceAndThePhaseMoveInOneWrite(t *testing.T) {
 		return issue
 	}
 
-	t.Run("a root walked to done through its linger", func(t *testing.T) {
+	t.Run("a root walked to done through its leave", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := stepEngine(nil)
 		root := stepRoot(t, pool, phase.Admitted)
@@ -168,9 +168,8 @@ func TestTheTaskPlaceAndThePhaseMoveInOneWrite(t *testing.T) {
 		if err := taskStands(t, pool, engine, root.Key, merge, record.TaskDone, phase.Done); err != nil {
 			t.Fatal(err)
 		}
-		var lingers bool
-		if err := pool.QueryRow(t.Context(), "select linger_until is not null from issues where key = $1", root.Key).Scan(&lingers); err != nil || !lingers {
-			t.Fatalf("the root lingers = %t (%v), want true: its leave as done is its linger", lingers, err)
+		if left := issueRecord(t, pool, root.Key); left == nil || !left.TreeLeft() {
+			t.Fatalf("the root = %+v, want its tree left the workflow: its leave as done leaves the tree", left)
 		}
 	})
 

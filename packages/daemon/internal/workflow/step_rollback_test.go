@@ -113,7 +113,7 @@ func TestAMembersMergeRunsOnThroughARootReadmittedAcrossARollback(t *testing.T) 
 	}
 	merge := writes[1].ID
 	rollBackStepRecords(t, pool)
-	execSQL(t, pool, `update issues set generation = generation + 1, linger_until = null, phase = 'admitted', status = 'todo' where key = $1`, root.Key)
+	execSQL(t, pool, `update issues set generation = generation + 1, phase = 'admitted', status = 'todo' where key = $1`, root.Key)
 	rollForwardStepRecords(t, pool)
 	if after := stepWrites(t, pool, "LEGION-209")[len(writes):]; len(after) != 0 {
 		t.Fatalf("the roll forward wrote %+v for LEGION-209, whose merge still runs", after)

@@ -14,14 +14,13 @@ func TestTheNextChangesGuardReadsEachConditionOnEveryPath(t *testing.T) {
 	t.Parallel()
 	for _, path := range []struct {
 		name     string
-		lingers  bool
 		olderRun bool
 		ask      func(t *testing.T, rig *waitRig)
 	}{
-		{name: "a read of the checks that fails", lingers: true, ask: func(t *testing.T, rig *waitRig) {
+		{name: "a read of the checks that fails", ask: func(t *testing.T, rig *waitRig) {
 			rig.read(waitRoot, answerOf(waitRoot, nil, failing("c-after", waitRootMerge)))
 		}},
-		{name: "a production check's fail", lingers: true, olderRun: true, ask: func(t *testing.T, rig *waitRig) {
+		{name: "a production check's fail", olderRun: true, ask: func(t *testing.T, rig *waitRig) {
 			rig.report(waitRoot, 1, "fail", "the widget cache serves a stale page in production", nil)
 		}},
 		{name: "the owning architect's report_defect", ask: func(t *testing.T, rig *waitRig) {
@@ -36,15 +35,13 @@ func TestTheNextChangesGuardReadsEachConditionOnEveryPath(t *testing.T) {
 			name     string
 			seed     func(t *testing.T, rig *waitRig)
 			holds    bool
-			lingers  bool
 			olderRun bool
 		}{
 			{name: "no condition holds", seed: func(*testing.T, *waitRig) {}},
 			{name: "a run of an older generation is open", seed: seedGoneTasksRun, holds: true, olderRun: true},
 			{name: "the issue is out of the workflow", seed: parkWaitRoot, holds: true},
-			{name: "the tree lingers", seed: lingerTree, holds: true, lingers: true},
 		} {
-			if tc.lingers && !path.lingers || tc.olderRun && !path.olderRun {
+			if tc.olderRun && !path.olderRun {
 				continue
 			}
 			t.Run(path.name+", "+tc.name, func(t *testing.T) {

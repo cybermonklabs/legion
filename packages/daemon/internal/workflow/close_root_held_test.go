@@ -80,8 +80,8 @@ func TestAnArchitectClosesItsHeldRootWhoseWorkNeverRan(t *testing.T) {
 				intake.CloseRoot{Issue: root.Key, Reason: "the person answered: close it", Held: branchesRead(tc.branches...)}))
 
 			got := issueOf(t, pool, engine, root.Key)
-			if got.Phase != phase.Done || got.Status != record.DoneStatus || got.LingerUntil == nil {
-				t.Fatalf("%s after the close stands in %s, status %s, linger %v; want done, parked in done, lingering", root.Key, got.Phase, got.Status, got.LingerUntil)
+			if !got.TreeLeft() || got.Status != record.DoneStatus {
+				t.Fatalf("%s after the close stands in %s, status %s; want done, its tree left the workflow", root.Key, got.Phase, got.Status)
 			}
 			var write record.StatusWrite
 			if err := pool.QueryRow(t.Context(), `select payload->>'kind', payload->>'status', payload->>'observedStatus', payload->>'reason',
@@ -139,8 +139,8 @@ func TestCloseRootRefusesAHeldRootWhoseWorkRanOrWentUnread(t *testing.T) {
 			if result.Refusal == nil || result.Refusal.Code != tc.code || !strings.Contains(result.Refusal.Message, tc.says) {
 				t.Fatalf("the close = %+v, want refused %s saying %q", result.Refusal, tc.code, tc.says)
 			}
-			if got := issueOf(t, pool, engine, root.Key); got.Phase != phase.Held || got.LingerUntil != nil {
-				t.Fatalf("%s after the refused close stands in %s, linger %v; want it still held", root.Key, got.Phase, got.LingerUntil)
+			if got := issueOf(t, pool, engine, root.Key); got.Phase != phase.Held {
+				t.Fatalf("%s after the refused close stands in %s; want it still held", root.Key, got.Phase)
 			}
 			assertOutboxCount(t, pool, "tree_close_due", 0)
 		})

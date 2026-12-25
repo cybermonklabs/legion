@@ -226,7 +226,7 @@ func TestStopTaskHoldsTheIssueAndStopsTheStep(t *testing.T) {
 		}
 	})
 
-	t.Run("a stop of a member of a lingering tree changes nothing", func(t *testing.T) {
+	t.Run("a stop of a member of a tree that left the workflow changes nothing", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := returnEngine()
 		root := stepRoot(t, pool, phase.Implementing)
@@ -236,9 +236,9 @@ func TestStopTaskHoldsTheIssueAndStopsTheStep(t *testing.T) {
 		leaveAs(t, pool, engine, root.Key, "done")
 		before := standingOf(t, pool, engine, member.Key, true)
 		result := applyFacts(t, pool, engine)("stop", ownersStop(t, member, "a"))
-		want := "the tree LEGION-208 is lingering after it left the workflow, so the owner's stop of task a of LEGION-209 changed nothing"
+		want := "the tree LEGION-208 left the workflow, so the owner's stop of task a of LEGION-209 changed nothing"
 		if result.Refusal == nil || result.Refusal.Code != "TREE_LINGERING" || result.Refusal.Message != want {
-			t.Fatalf("the stop in a lingering tree = %+v, want TREE_LINGERING %q", result.Refusal, want)
+			t.Fatalf("the stop in a tree that left the workflow = %+v, want TREE_LINGERING %q", result.Refusal, want)
 		}
 		if after := standingOf(t, pool, engine, member.Key, true); after.outbox != before.outbox || after.issue.Phase != before.issue.Phase || !reflect.DeepEqual(after.task, before.task) {
 			t.Fatalf("the refused stop changed %s:\n before %+v\n after  %+v", member.Key, before, after)
@@ -284,8 +284,8 @@ func TestStopTaskHoldsTheIssueAndStopsTheStep(t *testing.T) {
 			return err
 		})
 
-		if issue := issueOf(t, unplanned, engine, bare.Key); issue.Phase != phase.Done || issue.LingerUntil == nil {
-			t.Fatalf("%s on the upgraded default plan stands in %s (linger %v) after it left, want done and lingering", bare.Key, issue.Phase, issue.LingerUntil)
+		if issue := issueOf(t, unplanned, engine, bare.Key); !issue.TreeLeft() {
+			t.Fatalf("%s on the upgraded default plan stands in %s after it left, want done with its tree left", bare.Key, issue.Phase)
 		}
 	})
 

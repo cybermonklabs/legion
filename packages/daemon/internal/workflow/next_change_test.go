@@ -2770,11 +2770,6 @@ func TestAReassessmentFailureCannotBeAttributedToOtherWork(t *testing.T) {
 				rig.standIn(waitRoot, phase.Done, "done")
 				return &supervise.Delivery{CheckLook: supervise.CheckLook{Look: origin.Looks, OpenedAt: origin.OpenedAt}}
 			}},
-		{name: "a lingering tree", want: phase.Planning, quiet: true,
-			pending: func(t *testing.T, rig *waitRig, origin record.ProductionCheck, _ supervise.CheckLook) *supervise.Delivery {
-				lingerTree(t, rig)
-				return &supervise.Delivery{CheckLook: supervise.CheckLook{Look: origin.Looks, OpenedAt: origin.OpenedAt}}
-			}},
 		{name: "a served phase with no pending delivery", want: phase.Testing,
 			pending: func(t *testing.T, rig *waitRig, _ record.ProductionCheck, _ supervise.CheckLook) *supervise.Delivery {
 				inTesting(t, rig)
@@ -2827,7 +2822,7 @@ func TestAReassessmentFailureCannotBeAttributedToOtherWork(t *testing.T) {
 			}
 			notices := noticesOfKind(t, rig.pool, waitRoot, "worker-died")
 			if tc.quiet && len(notices) != died {
-				t.Fatalf("worker-died notices = %d after a parked or lingering failure, want the %d it had", len(notices), died)
+				t.Fatalf("worker-died notices = %d after a parked failure, want the %d it had", len(notices), died)
 			}
 			if !tc.told {
 				return

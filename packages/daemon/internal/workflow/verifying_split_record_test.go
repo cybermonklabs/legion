@@ -101,7 +101,7 @@ func TestASettleOnlyHoldWhileATaskVerifiesStandsTheIssueInVerifying(t *testing.T
 	}
 }
 
-func TestALingeringCloseOfAHeldIssueStandsDone(t *testing.T) {
+func TestACloseInADoneTreeOfAHeldIssueStandsDone(t *testing.T) {
 	t.Parallel()
 	for _, held := range []bool{true, false} {
 		name := "r held running for the verifying"
@@ -125,7 +125,6 @@ func TestALingeringCloseOfAHeldIssueStandsDone(t *testing.T) {
 			}
 
 			treeRoot := "LEGION-207"
-			until := rig.now.Add(time.Hour)
 			seedAt(t, rig.pool, record.Issue{Key: treeRoot, Repo: waitRepo, DefaultBranch: "main", GitHubRepo: waitRepo, Tree: treeRoot,
 				Project: member.Project, Title: "root", Generation: gen, Status: record.DoneStatus, DispatchStatus: record.DoneStatus,
 				Rank: "U", LastDispatchSeq: 1}, phase.Done)
@@ -149,15 +148,15 @@ func TestALingeringCloseOfAHeldIssueStandsDone(t *testing.T) {
 				t.Errorf("the member was not marked closed on its checks; stored wait: %+v", rig.stored(waitRoot))
 			}
 			if got := rig.rows(waitRoot, string(record.OutboxKindIssueSuspend)); got != suspensions {
-				t.Errorf("the member's close queued %d pod suspensions, want none in a lingering tree", got-suspensions)
+				t.Errorf("the member's close queued %d pod suspensions, want none in a tree whose root is done", got-suspensions)
 			}
 			if closed.Phase != phase.Done || closed.Status != "done" {
-				t.Errorf("the lingering close wrote the issue at %s with status %q and own state %q; want done, status done",
+				t.Errorf("the close wrote the issue at %s with status %q and own state %q; want done, status done",
 					closed.Phase, closed.Status, closed.OwnState)
 			}
 			for id, task := range tasksOf(t, rig.pool, rig.engine, waitRoot) {
 				if task.StepWait != record.StepWaitNone {
-					t.Errorf("after the lingering close task %s is %s waiting for %q, want no task waiting", id, task.State, task.StepWait)
+					t.Errorf("after the close task %s is %s waiting for %q, want no task waiting", id, task.State, task.StepWait)
 				}
 			}
 		})

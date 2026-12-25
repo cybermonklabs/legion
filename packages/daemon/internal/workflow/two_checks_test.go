@@ -60,7 +60,7 @@ func TestTheEndOfAChildsRetroKeepsTheRootsPodWhileTheOlderOfItsTwoChecksIsOpen(t
 	r.runTo(t, child, phase.Implementing)
 	r.person(t, child, "done")
 	r.person(t, root, "done")
-	lingering(t, r.pool, root)
+	assertTreeLeft(t, r.pool, root)
 	if result := r.report(t, root, 1); result.Refusal != nil {
 		t.Fatalf("the report of the root's retro was refused: %+v", result.Refusal)
 	}
