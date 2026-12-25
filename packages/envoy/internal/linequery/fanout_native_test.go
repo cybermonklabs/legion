@@ -128,7 +128,7 @@ var (
 	nativeEitherSuccess     = control{"accept either success as unique placement", []edit{{"successes = 1 AND not_found = 1", "successes >= 1"}}}
 	nativeStaticPair        = control{"treat static absence as an incomplete pair", []edit{{"SELECT read_id, kind, day,", "SELECT read_id, kind, day, min(mode) AS mode,"}, {"not_found = 1 AND (single_store_reached OR bucket_store = store_account)", "not_found = 1 AND mode <> 'static' AND (single_store_reached OR bucket_store = store_account)"}}}
 	nativeLeaderlessEmpty   = control{"accept leaderless success as empty", []edit{{"response->>'$.cluster.leader' <> ''", "true"}}}
-	native404Leader         = control{"require a leader on stream-not-found", []edit{{"try_cast(response->>'$.error.err_code' AS DOUBLE) = 10059", "try_cast(response->>'$.error.err_code' AS DOUBLE) = 10059 AND coalesce(response->>'$.cluster.leader', '') <> ''"}}}
+	native404Leader         = control{"require a leader on stream-not-found", []edit{{"try_cast(response->>'$.error.err_code' AS BIGINT) = 10059", "try_cast(response->>'$.error.err_code' AS BIGINT) = 10059 AND coalesce(response->>'$.cluster.leader', '') <> ''"}}}
 	nativeAnyStore404       = control{"accept single-connection absence in any store", []edit{{"single_store_reached OR bucket_store = store_account", "true"}}}
 	nativeNonStatic404      = control{"flag every non-static single-connection absence", []edit{{"SELECT read_id, kind, day,", "SELECT read_id, kind, day, min(mode) AS mode,"}, {"single_store_reached OR bucket_store = store_account", "mode = 'static' AND (single_store_reached OR bucket_store = store_account)"}}}
 	nativeRequirePlacement  = control{"require declared placement for single-connection absence", []edit{{"single_store_reached OR bucket_store = store_account", "bucket_store = store_account"}}}
@@ -141,7 +141,7 @@ var (
 	nativeUntypedState      = control{"read an answer whose state is no object", []edit{{"\n            AND coalesce(json_type(response, '$.state'), 'OBJECT') = 'OBJECT'", ""}}}
 	nativeStatelessSuccess  = control{"read a success with no state", []edit{{"\n            AND json_type(response, '$.state') IS NOT NULL", ""}}}
 	nativeUntypedSubjects   = control{"read an answer whose state.subjects is no object", []edit{{"\n            AND coalesce(json_type(response, '$.state.subjects'), 'OBJECT') = 'OBJECT'", ""}}}
-	nativeUntypedErrCode    = control{"read an err_code that is no number", []edit{{"\n            AND coalesce(json_type(response, '$.error.err_code'), 'UBIGINT') IN ('UBIGINT', 'BIGINT', 'DOUBLE')", ""}}}
+	nativeUntypedErrCode    = control{"read an err_code that is no integer", []edit{{"\n            AND coalesce(json_type(response, '$.error.err_code'), 'UBIGINT') IN ('UBIGINT', 'BIGINT')", ""}}}
 )
 
 func TestTheFanOutNumbersOfNativeDayRecordedAnswerClasses(t *testing.T) {
@@ -212,6 +212,7 @@ func TestTheFanOutNumbersOfNativeDayRecordedAnswerClasses(t *testing.T) {
 		{"decoded success with a string state.subjects", malformed(omitted, `{"config":{"name":"KV_envoy_context_records"},"cluster":{"leader":"fixture"},"state":{"subjects":"$KV.envoy_context_records.h.session.context"}}`), true, false, []control{nativeUntypedSubjects}},
 		{"decoded success with an array state.subjects holding a head", malformed(omitted, `{"config":{"name":"KV_envoy_context_records"},"cluster":{"leader":"fixture"},"state":{"subjects":["$KV.envoy_context_records.h.session.context"]}}`), true, false, []control{nativeUntypedSubjects}},
 		{"decoded 10059 with a string err_code", malformed(static, `{"error":{"code":404,"err_code":"10059","description":"stream not found"}}`), true, false, []control{nativeUntypedErrCode}},
+		{"decoded 10059 with a near-miss decimal err_code", malformed(static, `{"error":{"code":404,"err_code":10059.0000000000001,"description":"stream not found"}}`), true, false, []control{nativeUntypedErrCode}},
 		{"decoded 10059 with a number config.name", malformed(static, `{"config":{"name":5},"error":{"code":404,"err_code":10059,"description":"stream not found"}}`), true, false, []control{nativeUntypedName}},
 		{"decoded 10059 with a string state", malformed(static, `{"error":{"code":404,"err_code":10059,"description":"stream not found"},"state":"malformed"}`), true, false, []control{nativeUncheckedNotFound, nativeUntypedState}},
 	}

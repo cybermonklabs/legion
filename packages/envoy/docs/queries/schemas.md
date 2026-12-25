@@ -176,7 +176,7 @@ It reads only these response fields, each of the JSON type given; a response who
 | `cluster.leader` | string | Must be nonempty for a success; a leaderless success is unread. |
 | `state` | object | Must be present for a success. |
 | `state.subjects` | object, or omitted | The requested subject listing, where each key is one matching head subject and an omitted or empty map has zero heads. |
-| `error.err_code` | number | `10059` means stream-not-found, with no `cluster` object and no leader required; other errors are unread. |
+| `error.err_code` | number with no fraction or exponent | `10059` means stream-not-found, with no `cluster` object and no leader required; other errors are unread. |
 
 For example, an accepted empty success can omit its subjects map:
 

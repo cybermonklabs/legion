@@ -52,10 +52,10 @@ func TestTheFanOutNumbersOfAbsentPopulation(t *testing.T) {
 	ended := lifetime{"listener", "ended", "ended-records", start.Add(-time.Hour)}
 	gap := lifetime{"listener", "gap", "gap-records", start.Add(-time.Hour)}
 	record := func(l lifetime, seq int, offset time.Duration, kind string, keys ...any) linequery.Entry {
-		return l.record(seq, "00:00:00", kind, append([]any{"time", start.Add(offset).Format(time.RFC3339Nano)}, keys...)...)
+		return l.recordAt(seq, start.Add(offset), kind, keys...)
 	}
 	reg := func(l lifetime, seq int, before time.Duration, session string) linequery.Entry {
-		return record(l, seq, -before, "registration", "committed", true, "status", 200, "session_id", session)
+		return l.registrationAt(seq, start.Add(-before), 200, session, 1, false)
 	}
 	registryAt := func(session string, before time.Duration) linequery.RegistryEntry {
 		return linequery.RegistryEntry{ReadTime: start, SessionID: session, UpdatedAt: start.Add(-before)}
@@ -149,7 +149,18 @@ func TestTheFanOutNumbersOfAbsentPopulation(t *testing.T) {
 			}),
 			want: absentRows(start, absentRun{1, 1}, absentRun{6, 0}),
 			controls: []control{{"join each session's records into one period", []edit{{
-				"lag(seen_to) OVER (PARTITION BY session_id ORDER BY seen_from) < seen_from", "false",
+				"max(seen_to) OVER (PARTITION BY session_id ORDER BY seen_from ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) < seen_from", "false",
+			}}}},
+		},
+		{
+			name: "a session seen before the window and again inside it is seen from its earlier record",
+			in: probe([]linequery.Entry{
+				reg(twice, 1, time.Hour, "seen-before-and-inside"),
+				reg(twice, 2, -3*time.Minute, "seen-before-and-inside"),
+			}),
+			want: absentRows(start, absentRun{3, 1}, absentRun{4, 0}),
+			controls: []control{{"start each merged period at its last record", []edit{{
+				"min(seen_from) AS seen_from", "max(seen_from) AS seen_from",
 			}}}},
 		},
 		{

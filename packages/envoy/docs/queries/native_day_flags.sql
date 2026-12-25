@@ -43,7 +43,7 @@ checked_reads AS (
             AND coalesce(json_type(response, '$.cluster.leader'), 'VARCHAR') = 'VARCHAR'
             AND coalesce(json_type(response, '$.state'), 'OBJECT') = 'OBJECT'
             AND coalesce(json_type(response, '$.state.subjects'), 'OBJECT') = 'OBJECT'
-            AND coalesce(json_type(response, '$.error.err_code'), 'UBIGINT') IN ('UBIGINT', 'BIGINT', 'DOUBLE'), false) AS well_formed
+            AND coalesce(json_type(response, '$.error.err_code'), 'UBIGINT') IN ('UBIGINT', 'BIGINT'), false) AS well_formed
     FROM raw_reads
 ),
 answers AS (
@@ -52,7 +52,7 @@ answers AS (
             AND response->>'$.cluster.leader' <> ''
             AND (response->'$.error') IS NULL
             AND json_type(response, '$.state') IS NOT NULL, false) AS success,
-        coalesce(well_formed AND try_cast(response->>'$.error.err_code' AS DOUBLE) = 10059
+        coalesce(well_formed AND try_cast(response->>'$.error.err_code' AS BIGINT) = 10059
             AND (response->'$.cluster') IS NULL, false) AS missing,
         coalesce(array_length(json_keys(response, '$.state.subjects')), 0) AS heads,
         coalesce(nullif(reader_accounts->>'$.JETSTREAM', '') IS NOT NULL AND nullif(reader_accounts->>'$.Store', '') IS NOT NULL, false)

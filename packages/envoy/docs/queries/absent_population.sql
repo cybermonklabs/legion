@@ -156,7 +156,7 @@ seen_periods AS (
     FROM (
         SELECT *, count(*) FILTER (WHERE starts) OVER (PARTITION BY session_id ORDER BY seen_from) AS period
         FROM (
-            SELECT *, coalesce(lag(seen_to) OVER (PARTITION BY session_id ORDER BY seen_from) < seen_from, true) AS starts
+            SELECT *, coalesce(max(seen_to) OVER (PARTITION BY session_id ORDER BY seen_from ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) < seen_from, true) AS starts
             FROM (
                 SELECT session_id, written_at AS seen_from, written_at + INTERVAL 72 HOUR AS seen_to
                 FROM observed

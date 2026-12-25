@@ -37,11 +37,16 @@ type nativeFixture struct {
 }
 
 const (
-	nativeNotFound   = "stream not found"
-	nativeNoSubjects = "success with no subject"
-	nativeSubjects   = "success with subjects"
-	nativeNoResponse = "no responders or timeout"
+	nativeNotFound    = "stream not found"
+	nativeNoSubjects  = "success with no subject"
+	nativeNoResponse  = "no responders or timeout"
+	nativeHeadSubject = "$KV.envoy_context_records.h.session.context"
+	nativeSyncSubject = "$KV.envoy_context_records.h.sync"
 )
+
+func nativeSubjects(subjects ...string) string {
+	return "success with subjects " + strings.Join(subjects, " ")
+}
 
 func nativeRequestFile(t *testing.T) nativeRequest {
 	t.Helper()
@@ -128,7 +133,7 @@ func nativeStores(t *testing.T, request nativeRequest, d nativeDeclaration, unim
 
 func (f nativeFixture) row(id, store, bucket string) linequery.NativeRead {
 	return linequery.NativeRead{ReadID: id, Kind: "ordinary", Mode: f.mode, Account: f.readerAccounts[store], StoreAccount: store,
-		StoreAccounts: f.storeAccounts, ReaderAccounts: f.readerAccounts, BucketStore: bucket}
+		StoreAccounts: slices.Clone(f.storeAccounts), ReaderAccounts: maps.Clone(f.readerAccounts), BucketStore: bucket}
 }
 
 func nativeClass(t *testing.T, data []byte) string {
@@ -161,7 +166,7 @@ func nativeClass(t *testing.T, data []byte) string {
 	case len(response.State.Subjects) == 0:
 		return nativeNoSubjects
 	}
-	return nativeSubjects
+	return nativeSubjects(slices.Sorted(maps.Keys(response.State.Subjects))...)
 }
 
 func nativeReadLive(t *testing.T, request nativeRequest, conn *natsgo.Conn, row linequery.NativeRead, want string) linequery.NativeRead {
@@ -251,11 +256,11 @@ func TestTheFanOutNumbersOfNativeDayLivePairedStores(t *testing.T) {
 				nativeCheck(t, "h.sync only", syncOnly, false, false, []control{native404Leader})
 				broad := request
 				broad.Body = json.RawMessage(`{"subjects_filter":"$KV.envoy_context_records.h.>"}`)
-				nativeMustRejectReader(t, "filter h greater-than includes sync", nativeReadPair(t, broad, f, placed(nativeSubjects)), nativeClear, true)
+				nativeMustRejectReader(t, "filter h greater-than includes sync", nativeReadPair(t, broad, f, placed(nativeSubjects(nativeSyncSubject))), nativeClear, true)
 				if _, err := kv.Put("h.session.context", []byte("head")); err != nil {
 					t.Fatal(err)
 				}
-				head := nativeReadPair(t, request, f, placed(nativeSubjects))
+				head := nativeReadPair(t, request, f, placed(nativeSubjects(nativeHeadSubject)))
 				nativeCheck(t, "context head", head, true, true, nil)
 				timed := append(nativeCleanRows()[:2], nativeOrdinary(syncOnly, "2026-12-04T23:59:00Z")...)
 				runCases(t, "native_day_flags.sql", []queryCase{{name: "head created after final ordinary live",
@@ -263,14 +268,14 @@ func TestTheFanOutNumbersOfNativeDayLivePairedStores(t *testing.T) {
 				if err := kv.Delete("h.session.context"); err != nil {
 					t.Fatal(err)
 				}
-				marker, err := f.stores[store].GetLastMsg(nativeStream, "$KV.envoy_context_records.h.session.context")
+				marker, err := f.stores[store].GetLastMsg(nativeStream, nativeHeadSubject)
 				if err != nil {
 					t.Fatal(err)
 				}
 				if marker.Header.Get("KV-Operation") != "DEL" {
 					t.Fatalf("retained head is not its KV deletion marker: %+v", marker)
 				}
-				deleted := nativeReadPair(t, request, f, placed(nativeSubjects))
+				deleted := nativeReadPair(t, request, f, placed(nativeSubjects(nativeHeadSubject)))
 				nativeCheck(t, "deleted head marker", deleted, true, true, nil)
 				keys, err := kv.Keys()
 				if err != nil {
@@ -364,7 +369,7 @@ func TestTheFanOutNumbersOfNativeDayLiveAccountReads(t *testing.T) {
 		if _, err := kv.Put("h.session.context", []byte("head")); err != nil {
 			t.Fatal(err)
 		}
-		nativeCheck(t, "static head", read(nativeSubjects), true, true, nil)
+		nativeCheck(t, "static head", read(nativeSubjects(nativeHeadSubject)), true, true, nil)
 	})
 	t.Run("CLIENTS imports JETSTREAM", func(t *testing.T) {
 		config := fmt.Sprintf("server_name: native-middle-fixture\njetstream {}\naccounts {JETSTREAM:{jetstream:enabled,users:[{user:\"admin\",password:\"fixture\"}],exports:[{service:\"$JS.API.>\",accounts:[CLIENTS]}]},CLIENTS:{jetstream:disabled,users:[%s],imports:[{service:{account:JETSTREAM,subject:\"$JS.API.>\"}}]}}\n", nativeGrantUser("jsread"))
