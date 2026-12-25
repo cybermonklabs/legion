@@ -371,9 +371,9 @@ func repairUpkeepWindowAges(ctx context.Context, tx pgx.Tx, keys []upkeep.Window
 	for i, key := range keys {
 		rows[i] = pendingRow{kind: key.Kind, id: key.ID}
 	}
-	kept, err := takeItemOwners(ctx, tx, rows)
-	if err != nil || len(kept) == 0 {
-		return err
+	kept := make([]int, len(rows))
+	for i := range rows {
+		kept[i] = i
 	}
 	kinds, ids, slots := make([]string, len(kept)), make([]string, len(kept)), make([]upkeep.Slot, len(kept))
 	for i, k := range kept {
