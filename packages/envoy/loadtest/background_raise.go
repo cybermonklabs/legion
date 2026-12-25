@@ -41,7 +41,7 @@ func backgroundHows(ctx context.Context, conn *pgx.Conn, phase string, multiple 
 		case def.class == classUngated && before == nil:
 			hows[i] = "covered, ratio not gated, counted at the window's start with no pre-window phase run (-before, -held): " + def.why
 		case def.class == classUngated:
-			hows[i] = "covered, ratio not gated, drained and fed by the pre-window phase: " + def.why
+			hows[i] = def.ungatedHow()
 		case def.class == classPhase && before == nil:
 			hows[i] = "counted at the window's start with no pre-window phase run (-before, -held), so nothing raised it; the phase would: " + def.why
 		case def.class == classPhase:
@@ -69,6 +69,13 @@ func backgroundHows(ctx context.Context, conn *pgx.Conn, phase string, multiple 
 		tx = nil
 	}
 	return hows, nil
+}
+
+func (def backgroundLoopDef) ungatedHow() string {
+	if def.drain != nil && def.drain.recordOnly {
+		return "covered, ratio not gated, recorded at step 1's end and not waited for, fed by the pre-window phase: " + def.why
+	}
+	return "covered, ratio not gated, drained and fed by the pre-window phase: " + def.why
 }
 
 func (def backgroundLoopDef) drainedLast() string {

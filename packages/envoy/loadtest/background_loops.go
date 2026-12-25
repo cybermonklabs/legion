@@ -165,6 +165,28 @@ var backgroundLoops = []backgroundLoopDef{
 			how: "the resumption arms each settlement owed a minute or more, every minute (docs.SettlementResumeInterval)"},
 	},
 	{
+		name: "index upkeep", unit: "tables with a due cycle", tables: []string{"index_upkeep_tables", "index_upkeep"},
+		count: `select count(*) from index_upkeep_tables where cycle_due_at is not null`,
+		class: classUngated, why: "its owed work grows with the load: a meaning_vectors partition's graph comes due once the partition's updates and deletes " +
+			"since its baseline reach 10% of its population (internal/dispatch/indexupkeep/due.go's Due), and M times the load moves those counters M times as fast. " +
+			"The server starts its leased pass where the migrate step is off as the store loops start (cmd/dispatch/startup_store_loops.go's startStoreLoops) " +
+			"and in a step-on process once its readiness gate opens (cmd/dispatch/startup_http.go's serve), both through " +
+			"cmd/dispatch/startup_store_loops.go's startIndexUpkeep (internal/dispatch/indexupkeep/worker.go's Upkeep.Run). Its count is the tables whose " +
+			"cycle the server's own record holds due (index_upkeep_tables.cycle_due_at). At a copy's start that is only a cycle production had due at the dump, " +
+			"which the copy keeps (copyRules' index_upkeep_tables), and no cycle of the copy's own: the restore carries no pg_stat counters, and the copy builds " +
+			"each graph fresh at the multiple, which the upkeep's first pass takes as its baseline (copyRules' index_upkeep). The rebuilder's CPU and disk " +
+			"guards defer a rebuild while the measured load runs. So no floor and no ratio would measure anything: the report gives its count in both runs " +
+			"with this reason, and no run of c-copy-background shows R20's \"at a chosen multiple of today's\" for it. Step 1 records it and does not wait " +
+			"for it, and shape.json's index_upkeep (loadgen upkeep-lines) records each statement and rebuild it started and ended over the run",
+		drain: &phaseDrain{recordOnly: true, bound: 2 * time.Minute, period: "internal/dispatch/indexupkeep.Interval",
+			how: "the leased pass each minute (indexupkeep.Interval) rebuilds each due graph in turn under the gauge's CPU and disk guards; step 1 reads " +
+				"its count at its start and again once the drains that wait have ended, with the graph rebuilds started during step 1 that still run " +
+				"(index_upkeep.rebuild_started_at) and the tables whose last rebuild or cleanup ended during it (index_upkeep_tables.statement_ended_at), " +
+				"and neither waits for it nor stops on it: a cycle that comes due while the guards defer its rebuild is the rebuilder working under the load",
+			rebuilds: `select (select count(*) from index_upkeep where rebuild_started_at >= $1),
+				(select count(*) from index_upkeep_tables where statement_ended_at >= $1)`},
+	},
+	{
 		name: "task progress reconciliation", unit: "issues", tables: []string{"task_progress_owed"},
 		count: `select count(distinct issue_key) from task_progress_owed`,
 		class: classOut, why: "every version writer of this build records its issue's task count and its stamp in the transaction that writes the version " +
@@ -448,8 +470,6 @@ var backgroundOutLoops = []backgroundOut{
 	{"decision step", "the backfill of rows the release before wrote and the catch-up of another build's writes (cmd/dispatch/startup_store_loops.go's startStoreLoops); this build's writes owe it nothing"},
 	{"issue ask repair", "withdraws or restores the asks a process older than the withdrawal leaves, the one periodic job of the boot repairs (cmd/dispatch/boot_repairs.go's startBootRepairs)"},
 	{"HNSW freeze", "freezes a vector table's heap when its transaction age passes the threshold at the hourly check (internal/dispatch/hnswfreeze/freeze.go's Worker.Run); no write owes it an item"},
-	{"index upkeep", "a step-off process's leased pass each interval, which rebuilds the HNSW graphs of the tables DISPATCH_INDEX_UPKEEP_TABLES names once a table's cycle is due, and starts a rebuild only with the gauge DISPATCH_DATABASE_GAUGE names " +
-		"(cmd/dispatch/startup_store_loops.go's startIndexUpkeep, internal/dispatch/indexupkeep/worker.go's Upkeep.Run); production's stack sets neither, and the copy renders neither (copySettingExceptions), so it keeps no table and the load owes it nothing"},
 	{"merge window journal prune", "deletes journal rows 30 days old and Dispatch changes a day old (internal/dispatch/mergewindow/decisions.go's RunJournalPrune): a row is owed only that long after its write, past any window"},
 	{"merge bot", "steps on the evaluations the evaluator hands this process, held in memory per repository and capped (internal/dispatch/mergebot/bot.go's Bot.Run); no owed work is stored"},
 	{"CI reconcile", "a leased pass each interval over GitHub's CI of the open heads, while the CI lane serves no event evidence (cmd/dispatch/startup_ci_polling.go's runLegacyCIPolling); no owed work stands between passes, and the copy's heads set each pass's work"},
