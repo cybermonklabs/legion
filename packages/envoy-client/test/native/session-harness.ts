@@ -282,6 +282,54 @@ export async function storeCopy(
   return { seq: ack.seq, previous: last?.seq ?? 0, digest, envelope, headers };
 }
 
+/** A copy stored at a time whose every fractional digit counts (`storeCopyToTheNanosecond`), the
+ *  options it was stored with, and that time as the stream's leader holds it. */
+export interface NanosecondCopy {
+  readonly copy: StoredCopy;
+  readonly options: CopyOptions;
+  readonly storedAt: string;
+}
+
+/**
+ * Stores `options`' copy on `user`'s mailbox as `storeCopy` does, at a stored time whose ninth
+ * fractional digit is not zero, so that no value rounded short of a nanosecond names it: a copy
+ * stored at another time is deleted and stored again, the same publication under a new retry
+ * nonce. ENVOY_MAILBOXES republishes nothing meanwhile, so no reader sees a copy deleted after;
+ * a running session reads the copy only through catch-up, as after a lost republish.
+ */
+export async function storeCopyToTheNanosecond(
+  cluster: NativeCluster,
+  harness: NatsConnection,
+  user: NativeSessionUser,
+  options: CopyOptions
+): Promise<NanosecondCopy> {
+  const jsm = await jetstreamManager(harness, { checkAPI: false });
+  const { republish } = (await jsm.streams.info(ENVOY_MAILBOXES_STREAM)).config;
+  await jsm.streams.update(ENVOY_MAILBOXES_STREAM, { republish: undefined });
+  try {
+    const publicationId = options.publicationId ?? randomId128();
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      const stored = { ...options, publicationId, nonce: randomId128() };
+      const copy = await storeCopy(cluster, harness, user, stored);
+      const storedAt = await copyStoredAt(harness, copy.seq);
+      if (/\.\d{8}[1-9]Z$/.test(storedAt)) return { copy, options: stored, storedAt };
+      await jsm.streams.deleteMessage(ENVOY_MAILBOXES_STREAM, copy.seq);
+    }
+  } finally {
+    await jsm.streams.update(ENVOY_MAILBOXES_STREAM, { republish });
+  }
+  throw new Error(`copy ${options.label} found no stored time with a ninth fractional digit`);
+}
+
+/** The time ENVOY_MAILBOXES stored its message at `seq`, as the server writes it in the frame's
+ *  Nats-Time-Stamp: RFC 3339 to the nanosecond, with no trailing zero. */
+export async function copyStoredAt(harness: NatsConnection, seq: number): Promise<string> {
+  const jsm = await jetstreamManager(harness, { checkAPI: false });
+  const stored = await jsm.streams.getMessage(ENVOY_MAILBOXES_STREAM, { seq });
+  if (stored === null) throw new Error(`ENVOY_MAILBOXES holds no message at ${seq}`);
+  return stored.timestamp;
+}
+
 /** The `Envoy-Mailbox-Predecessor` fan-out writes for the message at `seq` of ENVOY_MAILBOXES:
  *  its sequence and the time it was stored. */
 export async function storedPredecessor(

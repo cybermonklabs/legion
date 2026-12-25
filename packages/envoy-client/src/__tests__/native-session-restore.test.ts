@@ -363,23 +363,40 @@ const CLOCK_MARGIN_MS = 5 * 60 * 1000;
       });
       clock.advance(70 * HOUR_MS);
       const handling = hostStandIn({ directory, now: () => clock.now() });
-      const first = await begin(LATE_HANDLED, handling, { clock });
-      const handled = await positionPast(LATE_HANDLED, copy.seq);
-      await first.session.close();
+      const firstWatch = await watchPosition(harness, LATE_HANDLED);
+      const rolledBack = await (async () => {
+        try {
+          const first = await begin(LATE_HANDLED, handling, { clock });
+          await positionPast(LATE_HANDLED, copy.seq);
+          const registered = await until("the first registration's durable position", () =>
+            firstWatch.writes.find((write) => write.outcome === "registered")
+          );
+          await first.session.close();
+          return registered;
+        } finally {
+          firstWatch.stop();
+        }
+      })();
+      expect(rolledBack.mailbox_seq).toBe(0);
+      expect(rolledBack.read_seq).toBe(0);
+      expect(rolledBack.activated).toBeUndefined();
+      expect(rolledBack.source_stream_id).toBe("");
+      expect(rolledBack.source_seq).toBe(0);
+      expect(handling.record().sessions[LATE_HANDLED.sid]?.copies[copy.digest]).toBe(
+        START_MS + 70 * HOUR_MS
+      );
       clock.advance(10 * HOUR_MS);
       await (await bucket()).put(
         envoyNativePositionKey(LATE_HANDLED.sid, LATE_HANDLED.ctx),
-        encodeEnvoyNativePosition({
-          ...handled,
-          mailbox_seq: copy.previous,
-          read_seq: copy.previous,
-        })
+        encodeEnvoyNativePosition(rolledBack)
       );
       const retry = await storeCopy(cluster, harness, LATE_HANDLED, {
         label: "late",
         publicationId,
         nonce: randomId128(),
       });
+      expect(retry.digest).toBe(copy.digest);
+      expect(retry.seq).toBeGreaterThan(copy.seq);
       const host = hostStandIn({ directory, now: () => clock.now() });
       const watch = await watchPosition(harness, LATE_HANDLED);
       try {
@@ -389,6 +406,8 @@ const CLOCK_MARGIN_MS = 5 * 60 * 1000;
             watch.writes.find((write) => write.mailbox_seq === seq)
           );
           expect(position.outcome).toBe("repeat");
+          expect(position.source_stream_id).toBe(SOURCE_STREAM);
+          expect(position.source_seq).toBe(1);
         }
       } finally {
         watch.stop();
@@ -399,6 +418,9 @@ const CLOCK_MARGIN_MS = 5 * 60 * 1000;
         "already-applied",
       ]);
       expect(shown(host, LATE_HANDLED.sid)).toEqual([copy.digest]);
+      expect(host.record().sessions[LATE_HANDLED.sid]?.copies[copy.digest]).toBe(
+        START_MS + 70 * HOUR_MS
+      );
     });
 
     for (const [user, sign, skewMs] of [

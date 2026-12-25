@@ -4,6 +4,7 @@ import {
   decodeCatchup,
   decodeEnvoyContextCommitAnswer,
   ENVOY_CONTEXT_RECORDS_BUCKET,
+  ENVOY_MAILBOXES_STREAM,
   ENVOY_POSITIONS_BUCKET,
   encodeEnvoyNativePosition,
   envoyContextHeadKey,
@@ -32,6 +33,7 @@ import {
   mailboxesState,
   type NativeSessionUser,
   nativeCluster,
+  storeFanoutMarker,
   useNativeClusterDirectory,
 } from "../../test/native/cluster";
 import { type DrivenClock, drivenClock } from "../../test/native/driven-clock";
@@ -80,8 +82,6 @@ const EVERY_DISPATCH = sessionUser("sess-reload-every-dispatch");
 const AGAIN = sessionUser("sess-reload-again");
 /** The second run's context, whose follows name no Dispatch issue state. */
 const NO_ISSUES = sessionUser("sess-reload-no-issues");
-/** A mailbox no session reads, whose copies only move the stream's tail. */
-const FILLER = sessionUser("sess-reload-filler");
 const ROLE = "reload-reviewer";
 
 /** An event-type filter of the issues of project QA. */
@@ -240,33 +240,76 @@ function followHold(user: NativeSessionUser) {
       return { clock, record, gaps, session };
     }
 
-    /**
-     * Has the context's read at the next heartbeat answer a retention gap from the stream's tail on,
-     * as a read that returns no copy above the context's watermark: the gap's first sequence. The
-     * context's watermark is written again EXPIRED_NS older, which the service reads as expired, and a
-     * copy of another mailbox moves the stream's tail past it.
-     */
-    async function retentionGap(user: NativeSessionUser, clock: DrivenClock): Promise<bigint> {
-      const { position, revision } = await until("the context's watermark", async () => {
+    async function retentionGap(
+      user: NativeSessionUser,
+      clock: DrivenClock,
+      pendingFollows = 0
+    ): Promise<bigint> {
+      const waits = new Set([periods.requestTimeoutMs, periods.catchupAnswerWaitMs]);
+      await until(
+        "only the deliberately held follows await an answer",
+        () => clock.pending().filter((timer) => waits.has(timer.ms)).length === pendingFollows
+      );
+      const jsm = await jetstreamManager(harness, { checkAPI: false });
+      const { republish } = (await jsm.streams.info(ENVOY_MAILBOXES_STREAM)).config;
+      let marker: number;
+      await jsm.streams.update(ENVOY_MAILBOXES_STREAM, { republish: undefined });
+      try {
+        marker = await storeFanoutMarker(harness, {
+          kind: "rebuild_complete",
+          mailboxSubject: sessionMailboxSubject(user.sid, user.ctx),
+          recoveryId: `recovery-${randomId128()}`,
+        });
+      } finally {
+        await jsm.streams.update(ENVOY_MAILBOXES_STREAM, { republish });
+      }
+      const { position, revision } = await until("the context's activated watermark", async () => {
         const read = await readPosition(harness, user);
-        return read?.position.accounted_at !== undefined && read;
+        return (
+          read?.position.activated === true && read.position.accounted_at !== undefined && read
+        );
       });
+      expect(position.mailbox_seq).toBeLessThan(marker);
       const at = parseNatsTimeStamp(position.accounted_at ?? "");
       if (at === undefined)
         throw new Error(`the watermark's time ${position.accounted_at} reads as none`);
+      const { tail } = await mailboxesState(jsm);
+      expect(tail).toBe(marker);
+      const firstSeq = BigInt(tail + 1);
+      const reads = service.requestsOf("catchup", user).length;
+      const aged = {
+        ...position,
+        accounted_at: formatNatsTimeStamp(at - EXPIRED_NS),
+      };
       const kv = await new Kvm(harness).open(ENVOY_POSITIONS_BUCKET);
-      await kv.update(
+      const agedRevision = await kv.update(
         envoyNativePositionKey(user.sid, user.ctx),
-        encodeEnvoyNativePosition({
-          ...position,
-          accounted_at: formatNatsTimeStamp(at - EXPIRED_NS),
-        }),
+        encodeEnvoyNativePosition(aged),
         revision
       );
-      await storeCopy(cluster, harness, FILLER, { label: `the tail past ${user.sid}` });
-      const { tail } = await mailboxesState(await jetstreamManager(harness, { checkAPI: false }));
+      expect(await readPosition(harness, user)).toEqual({
+        position: aged,
+        revision: agedRevision,
+      });
       clock.advance(periods.heartbeatMs);
-      return BigInt(tail + 1);
+      const read = await until("the own-mailbox retention read answered", () => {
+        const request = service.requestsOf("catchup", user)[reads];
+        return request?.answer !== undefined && request;
+      });
+      expect(read.body).toEqual({
+        request_id: read.requestId,
+        mailbox_seq: position.mailbox_seq,
+      });
+      const answer = decodeCatchup("CatchupCatchupAnswer", read.answer ?? "");
+      if (!("result" in answer)) throw new Error("the retention read returned no result");
+      expect(answer.result).toMatchObject({
+        mailbox_stream_id: position.mailbox_stream_id,
+        tail_seq: marker,
+        last_frame_seq: marker,
+        bound_ended: false,
+        gap: { kind: "retention", first_seq: firstSeq },
+      });
+      return firstSeq;
     }
 
     /** The report of `user`'s session mailbox's retention gap from `firstSeq`, with `reload`. */
@@ -349,7 +392,7 @@ function followHold(user: NativeSessionUser) {
         JSON.stringify(grantedRoleClaim(roles, sid, PRESENCE.clientInstanceId ?? ""))
       );
       await until("the role gap reported", () => gaps.some((gap) => gap.mailbox === "role"));
-      const firstSeq = await retentionGap(STATE, clock);
+      const firstSeq = await retentionGap(STATE, clock, 1);
       await until("both gaps reported", () => gaps.length === 2);
 
       expect(gaps.find((gap) => gap.mailbox === "session")).toEqual(

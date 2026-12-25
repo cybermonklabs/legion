@@ -46,9 +46,12 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
 - A native context has up to 16 handle calls of its own copies out at once, started in stored order, and writes their positions in stored order, a refused copy's only once its dead letter is durable.
   A host makes each copy's record durable in the order its call started and answers only once it is, so the position moves over a recorded prefix alone.
   After a `wait`, no later copy starts until the retry period, and the calls go again from the waiting copy; role receipts stay one at a time.
-  A refused copy's dead letter names the copy's sequence and its frame's mailbox stream identity; `copy_not_found`, for a copy gone from the stream or under another identity, or `bad_request` ends it, counted by its code and logged as an error, and the copy passes with no record, since none can exist.
+  A refused copy's dead letter names the copy's sequence, its frame's mailbox stream identity and its stored time to the nanosecond; `copy_not_found`, for a copy gone from the stream or under another identity, or `bad_request` ends it, counted by its code and logged as an error, and the copy passes with no record, since none can exist.
   `retired` and `unknown` speak of the context, not the copy: no copy passes, the context registers again, and the drain meets the copy again from there.
   Once the session holds another mailbox identity than the frame's, the dead letter ends with no outcome, asks no more and takes no later answer, since catch-up keeps no record of a stream it no longer serves and the new stream's read brings the copy again.
+  A terminally refused inherited copy counts as excluded in the successful read's completed contiguous prefix, so it cannot permanently block later mail in a bounded read.
+  Reporting that prefix changes neither session's own position, records no handled outcome and passes no pending earlier work or unsuccessful read.
+  Progress remains reportable until a successful answer acknowledges it, since a lost request may never have reached storage.
 
 - A native session hands its host no copy whose envelope's source the contracts' `publisherSourceAllowed` refuses from the copy's `Envoy-Origin-Subject`, and keeps no lane list of its own.
   A session publishes directly and its grant decides only the subject, so a source that only its publishers send is taken only from their subjects, never from a field the publisher writes.
@@ -64,10 +67,20 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   The write that activates it sets the record's `activated` and moves `mailbox_seq` to the marker, and a start takes that field only where the start's tail answer names the record's identity and pair, so no record of another pair or identity skips a view.
   Its view starts again, with a write of the pair a tail answer names, that answer's first watermark, `read_seq` 0 and no `activated`, and the `mailbox_seq` it held: when an activated context reads its own pair's marker again, since fan-out stores the marker again after the pair moved away and back and a copy stored for the session meanwhile has no twin in the context's mailbox; when the start's tail answer names another pair than the record; and when a marker of another pair's tail check names another pair.
   The view's read goes only once that write is durable, since catch-up reads the durable record's watermark, and an older first watermark is what makes catch-up tell a copy that expired meanwhile as a gap.
+  Each installation or reset takes the current answer's first watermark; an ordinary same-identity, same-pair tail answer preserves the running view and its accounted progress.
+  A sibling copy excluded after activation still reports its retention gap before later host work or completed-read accounting; excluding the payload does not exclude evidence of missing mail.
 
-- An ordered role read asks one page at a time, bounded to fit the live buffer less a reserve that live frames keep, and releases a page only after its answer.
+- A fully accounted read or a quiet tail check refreshes the watermark from the service's returned time, at most once an hour.
+  Its newest mailbox item can be below an earlier merged read's watermark, so that refresh keeps the higher `accounted_seq` and moves `accounted_at` alone.
+  An inherited read moves neither field, since its predecessor mail does not account for this context's mailbox.
+
+- An ordered role read asks one page at a time, bounded to fit the live buffer less a reserve that live frames keep, and releases a page only once it is whole: frames of as many sequences of its own request as its answer counts have arrived.
+  A page's frames travel apart from its answer, and its gaps can come with no frame, so only that count tells a page of gaps alone from one whose frames were lost; of a page that is not whole nothing is released, no gap either, and the mailbox is asked again under a new request id.
   A live frame that finds the reserve full is discarded and read by a later page, never a frame of the page, so a backlog larger than the buffer is read in pages and never loops.
-  Each role mailbox a claim gives a context at a pair it does not hold it at is read once from the claim's handled position, with no host call, since a message stored just before the claim moved the live push reaches no subject the session listens on.
+  Each role mailbox a claim gives a context at a pair it does not hold it at is read once from the claim's handled position, with no host call, since a message stored just before the claim moved the live push reaches no subject the session listens on; a reconnect and a new mailbox identity each owe such a read too.
+  An owed read ends only at a whole page with no frame whose `last_seq` is not above the head it was asked from, since a page of expired copies alone sends no frame and the mailbox goes on past it.
+  An unavailable page releases no staged frames or gaps and cancels its answer wait.
+  Its full retry interval is preserved across bounded timer arms, then the mailbox is read under a new request id from its released head at that time, so live progress made meanwhile is kept.
 
 - Two contexts never work one role mailbox at once.
   A change of scope's new context holds a mailbox the old one still works at once, but reads, decides and receipts nothing of it until the old context has handed it over: no copy of it with the host, and each receipt the old context owes for it durable or ended.

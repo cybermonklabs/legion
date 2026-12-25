@@ -12,6 +12,7 @@ import {
   type RoleCatchupRequest,
 } from "@legion/contracts/envoy-native";
 import { until } from "@legion/test-fixtures/wait";
+import type { Msg, NatsConnection } from "@nats-io/nats-core";
 import { drivenClock } from "../../test/native/driven-clock";
 import {
   CTX,
@@ -38,7 +39,10 @@ import {
   type LiveBufferBound,
   type RolePageBound,
 } from "../native/frame-acceptance";
+import { cryptoRandomBytes } from "../native/ids";
+import { ContextInbox, type InboxOutcome } from "../native/inbox";
 import { RoleReceipts } from "../native/receipts";
+import { readRoleCatchup } from "../native/role-catchup";
 import { decodeHeldRole, type RoleDecision, RoleMailboxes } from "../native/roles";
 
 // The role adapter driven through the frame-acceptance machine as the session wires them, with
@@ -70,9 +74,12 @@ function said(decisions: readonly RoleDecision[]): string[] {
       }
       case "drop":
         return `drop ${decision.reason}`;
-      default:
+      case "retry_read":
+        return `retry ${decision.request} after ${decision.afterMs}`;
+      case "read":
         return `read after ${decision.request.position}${decision.delayed ? " delayed" : ""}`;
     }
+    throw new Error(`unrecognized role decision ${JSON.stringify(decision)}`);
   });
 }
 
@@ -118,12 +125,18 @@ function holding(
   acceptance.connected();
   acceptance.tailSent(TAIL_0);
   acceptance.tailAnswered(TAIL_0, tail(IDENTITY_I));
-  /** The answer of `read` through the contracts' codec, naming `last` as its last frame. */
-  const answer = (read: RoleCatchupRequest, gaps: readonly FrameGap[] = [], last = read.position) =>
+  /** The answer of `read` through the contracts' codec: the end of the range it read, `last`,
+   *  and the frames it sent, `frames`. */
+  const answer = (
+    read: RoleCatchupRequest,
+    gaps: readonly FrameGap[] = [],
+    last = read.position,
+    frames = 0
+  ) =>
     roles.catchupAnswered(
       decodeRoleCatchupAnswer(
         encodeRoleCatchupAnswer(
-          { request: read.request, mailbox_stream_id: IDENTITY_I, last_seq: last, gaps },
+          { request: read.request, mailbox_stream_id: IDENTITY_I, last_seq: last, frames, gaps },
           read
         ),
         read
@@ -206,7 +219,7 @@ describe("the canonical held role", () => {
     const read = requestOf(asked);
     expect(said(frame(read, 20n, 30n))).toEqual([]);
     const expired: FrameGap = { form: "scalar", kind: "expired", covered_seq: 20n };
-    expect(said(answer(read, [expired], 30n))).toEqual([
+    expect(said(answer(read, [expired], 30n, 1))).toEqual([
       "gap expired 20",
       "deliver 30",
       "drop repeat",
@@ -315,7 +328,7 @@ describe("the ordered role read", () => {
     const { roles, receive, frame, answer } = holding();
     const read = requestOf(receive(roleFrame(roleCopyHeaders(20n), 30n)));
     expect(said(frame(read, 20n, 30n))).toEqual([]);
-    const decisions = answer(read, [{ form: "scalar", kind: "expired", covered_seq: 20n }], 30n);
+    const decisions = answer(read, [{ form: "scalar", kind: "expired", covered_seq: 20n }], 30n, 1);
     expect(said(decisions)).toEqual(["gap expired 20", "deliver 30", "drop repeat"]);
     const gap = decisions[0] as Extract<RoleDecision, { type: "gap" }>;
     expect(gap.report.identity.digest).toBe(gapDigest(ROLE_MAILBOX, IDENTITY_I, 20n));
@@ -336,7 +349,8 @@ describe("the ordered role read", () => {
         { form: "scalar", kind: "retention", covered_seq: 11n },
         { form: "range", kind: "retention", from: 12n, through: 35n },
       ],
-      40n
+      40n,
+      2
     );
     expect(said(decisions)).toEqual([
       "gap retention 11",
@@ -357,7 +371,7 @@ describe("the ordered role read", () => {
     expect(said(frame(read, 20n, 30n))).toEqual([]);
     expect(said(frame(read, 30n, 40n, 30n))).toEqual([]);
     const expired: FrameGap = { form: "scalar", kind: "expired", covered_seq: 20n };
-    expect(said(answer(read, [expired], 40n))).toEqual([
+    expect(said(answer(read, [expired], 40n, 2))).toEqual([
       "gap expired 20",
       "deliver 30",
       "deliver 40",
@@ -380,14 +394,266 @@ describe("the ordered role read", () => {
     const empty: FrameGap = { form: "range", kind: "retention", from: 20n, through: 20n };
     expect(() => answer(third, [empty])).toThrow();
     expect(said(frame(third, 20n, 30n))).toEqual([]);
-    expect(said(answer(third, [lost20], 30n))).toEqual([
+    expect(said(answer(third, [lost20], 30n, 1))).toEqual([
       "gap lost 20",
       "deliver 30",
       "drop repeat",
     ]);
   });
 
-  test("a broken chain, and an answer that names a last frame the chain did not take, complete no read", () => {
+  test("an unavailable role answer discards its staged page and retries an owed read under a fresh id without releasing its frames or gaps", () => {
+    const { roles, frame, answer } = holding();
+    roles.pause();
+    const first = requestOf(roles.resume());
+    expect(said(frame(first, 10n, 20n))).toEqual([]);
+    const unavailable = decodeRoleCatchupAnswer(
+      JSON.stringify({
+        v: 1,
+        request: first.request,
+        outcome: "unavailable",
+        retry_after_ms: 2_000,
+      }),
+      first
+    );
+    expect(roles.catchupAnswered(unavailable)).toEqual([
+      { type: "retry_read", request: first.request, afterMs: 2_000 },
+    ]);
+    expect(roles.reading(first.request)).toBe(false);
+    expect(said(frame(first, 20n, 30n, 20n))).toEqual(["drop stale_read"]);
+    expect(
+      said(answer(first, [{ form: "scalar", kind: "expired", covered_seq: 11n }], 20n, 1))
+    ).toEqual([]);
+    expect(roles.catchupAnswered(unavailable)).toEqual([]);
+    expect(roles.catchupLost(first.request)).toEqual([]);
+    const retry = roles.retryRead(first.request);
+    expect(said(retry)).toEqual(["read after 10"]);
+    const second = requestOf(retry);
+    expect(second.request).not.toBe(first.request);
+    expect(roles.retryRead(first.request)).toEqual([]);
+    expect(roles.catchupAnswered(unavailable)).toEqual([]);
+    expect(said(frame(second, 10n, 20n))).toEqual([]);
+    const next = answer(second, [{ form: "scalar", kind: "expired", covered_seq: 11n }], 20n, 1);
+    expect(said(next)).toEqual(["gap expired 11", "deliver 20", "read after 20"]);
+    expect(said(answer(requestOf(next)))).toEqual([]);
+  });
+
+  test("an unavailable role retry reads from the live progress released during its wait, not the failed attempt's head", () => {
+    const { roles, receive, frame, answer } = holding();
+    roles.pause();
+    const first = requestOf(roles.resume());
+    expect(said(frame(first, 10n, 20n))).toEqual([]);
+    const unavailable = decodeRoleCatchupAnswer(
+      JSON.stringify({
+        v: 1,
+        request: first.request,
+        outcome: "unavailable",
+        retry_after_ms: 2_000,
+      }),
+      first
+    );
+    expect(roles.catchupAnswered(unavailable)).toEqual([
+      { type: "retry_read", request: first.request, afterMs: 2_000 },
+    ]);
+    expect(said(receive(roleFrame(roleCopyHeaders(10n), 20n)))).toEqual(["deliver 20"]);
+    expect(said(receive(roleFrame(roleCopyHeaders(20n), 30n)))).toEqual(["deliver 30"]);
+    expect(roles.catchupAnswered(unavailable)).toEqual([]);
+    const retry = roles.retryRead(first.request);
+    expect(said(retry)).toEqual(["read after 30"]);
+    const second = requestOf(retry);
+    expect(second.request).not.toBe(first.request);
+    expect(said(answer(second))).toEqual([]);
+  });
+
+  test("an unavailable role retry token cannot revive a released mailbox, replaced identity, newer claim or disconnected attempt", () => {
+    for (const cancel of ["release", "identity", "claim", "disconnect"] as const) {
+      const { roles } = holding();
+      roles.pause();
+      const first = requestOf(roles.resume());
+      const unavailable = decodeRoleCatchupAnswer(
+        JSON.stringify({
+          v: 1,
+          request: first.request,
+          outcome: "unavailable",
+          retry_after_ms: 2_000,
+        }),
+        first
+      );
+      expect(roles.catchupAnswered(unavailable)).toEqual([
+        { type: "retry_read", request: first.request, afterMs: 2_000 },
+      ]);
+      if (cancel === "release") {
+        roles.release(ROLE);
+        roles.hold({ role: ROLE, claim: claim() });
+      } else if (cancel === "identity") {
+        roles.streamReplaced();
+      } else if (cancel === "claim") {
+        roles.hold({ role: ROLE, claim: claim(10, 0, 2) });
+      } else {
+        roles.pause();
+        roles.resume();
+      }
+      expect(roles.retryRead(first.request)).toEqual([]);
+      expect(roles.catchupAnswered(unavailable)).toEqual([]);
+    }
+  });
+
+  test("the role-read inbox accepts the unavailable alternative and cancels its answer timeout", async () => {
+    const { roles } = holding();
+    roles.pause();
+    const request = requestOf(roles.resume());
+    const clock = drivenClock();
+    const periods = nativePeriods();
+    let deliver: ((error: null, message: Msg) => void) | undefined;
+    let reply = "";
+    const connection = {
+      subscribe(_subject: string, options: { callback: (error: null, message: Msg) => void }) {
+        deliver = options.callback;
+        return { unsubscribe() {} };
+      },
+      publish(_subject: string, _payload: string, options: { reply: string }) {
+        reply = options.reply;
+      },
+    } as unknown as NatsConnection;
+    const inbox = new ContextInbox({
+      connection,
+      session: SID,
+      context: CTX,
+      clock,
+      random: cryptoRandomBytes,
+    });
+    try {
+      const pending = readRoleCatchup(inbox, SID, CTX, request, periods);
+      if (deliver === undefined) throw new Error("no inbox subscription");
+      deliver(null, {
+        subject: reply,
+        data: new TextEncoder().encode(
+          JSON.stringify({
+            v: 1,
+            request: request.request,
+            outcome: "unavailable",
+            retry_after_ms: 2_000,
+          })
+        ),
+      } as Msg);
+      expect(clock.pending()).toEqual([]);
+      expect(await pending).toEqual({
+        type: "answer",
+        value: { request: request.request, outcome: "unavailable", retry_after_ms: 2_000 },
+      });
+      expect(inbox.counters()).toEqual({
+        no_pending_request: 0,
+        undecodable_answer: 0,
+        wrong_request_id: 0,
+      });
+    } finally {
+      inbox.close();
+    }
+  });
+
+  test("stale, mixed, unknown and malformed unavailable answers keep the same role-read timeout", async () => {
+    const { roles } = holding();
+    roles.pause();
+    const request = requestOf(roles.resume());
+    const unavailable = {
+      v: 1,
+      request: request.request,
+      outcome: "unavailable",
+      retry_after_ms: 2_000,
+    };
+    for (const body of [
+      { ...unavailable, request: "f".repeat(32) },
+      { ...unavailable, outcome: "unknown" },
+      { ...unavailable, retry_after_ms: 0 },
+      { ...unavailable, retry_after_ms: 1.5 },
+      { ...unavailable, mailbox_stream_id: IDENTITY_I, last_seq: 10, frames: 0, gaps: [] },
+      { ...unavailable, extra: true },
+      { v: 1, request: request.request, retry_after_ms: 2_000 },
+    ]) {
+      const clock = drivenClock();
+      const periods = nativePeriods();
+      let deliver: ((error: null, message: Msg) => void) | undefined;
+      let reply = "";
+      const connection = {
+        subscribe(_subject: string, options: { callback: (error: null, message: Msg) => void }) {
+          deliver = options.callback;
+          return { unsubscribe() {} };
+        },
+        publish(_subject: string, _payload: string, options: { reply: string }) {
+          reply = options.reply;
+        },
+      } as unknown as NatsConnection;
+      const inbox = new ContextInbox({
+        connection,
+        session: SID,
+        context: CTX,
+        clock,
+        random: cryptoRandomBytes,
+      });
+      try {
+        const pending = readRoleCatchup(inbox, SID, CTX, request, periods);
+        let ended: InboxOutcome<unknown> | undefined;
+        void pending.then((outcome) => {
+          ended = outcome;
+        });
+        clock.advance(1);
+        if (deliver === undefined) throw new Error("no inbox subscription");
+        deliver(null, {
+          subject: reply,
+          data: new TextEncoder().encode(JSON.stringify(body)),
+        } as Msg);
+        await Promise.resolve();
+        expect(ended).toBeUndefined();
+        expect(clock.pending()).toEqual([
+          { dueAt: periods.catchupAnswerWaitMs, ms: periods.catchupAnswerWaitMs },
+        ]);
+        expect(inbox.counters().undecodable_answer).toBe(1);
+        clock.advance(periods.catchupAnswerWaitMs - 2);
+        expect(ended).toBeUndefined();
+        clock.advance(1);
+        expect(await pending).toEqual({ type: "lost" });
+      } finally {
+        inbox.close();
+      }
+    }
+  });
+
+  test("an unavailable role page preserves the head of an earlier expired-only page while discarding a staged gap frame and copy", () => {
+    const { roles, receive, frame, answer } = holding();
+    roles.pause();
+    const first = requestOf(roles.resume());
+    const expired = answer(first, [{ form: "scalar", kind: "expired", covered_seq: 20n }], 20n);
+    expect(said(expired)).toEqual(["gap expired 20", "read after 20"]);
+    const second = requestOf(expired);
+    const stagedGap = catchupFrame(
+      roleGapHeaders(20n, { kind: "expired", covered: 25n }),
+      25n,
+      20n,
+      { mailbox: ROLE_MAILBOX, requestId: second.request }
+    );
+    expect(said(receive(stagedGap))).toEqual([]);
+    expect(said(frame(second, 25n, 30n, 25n))).toEqual([]);
+    const unavailable = decodeRoleCatchupAnswer(
+      JSON.stringify({
+        v: 1,
+        request: second.request,
+        outcome: "unavailable",
+        retry_after_ms: 2_000,
+      }),
+      second
+    );
+    expect(roles.catchupAnswered(unavailable)).toEqual([
+      { type: "retry_read", request: second.request, afterMs: 2_000 },
+    ]);
+    const third = requestOf(roles.retryRead(second.request));
+    expect(third.position).toBe(20n);
+    expect(third.request).not.toBe(second.request);
+    expect(said(frame(third, 25n, 30n))).toEqual([]);
+    const next = answer(third, [{ form: "scalar", kind: "expired", covered_seq: 25n }], 30n, 1);
+    expect(said(next)).toEqual(["gap expired 25", "deliver 30", "read after 30"]);
+    expect(said(answer(requestOf(next)))).toEqual([]);
+  });
+
+  test("a broken chain, and an answer that counts a frame the chain did not take, complete no read", () => {
     const { receive, frame, answer } = holding();
     const first = requestOf(receive(roleFrame(roleCopyHeaders(20n), 30n)));
     expect(said(frame(first, 20n, 30n, 20n))).toEqual([
@@ -395,10 +661,10 @@ describe("the ordered role read", () => {
       "read after 10 delayed",
     ]);
     const expired: FrameGap = { form: "scalar", kind: "expired", covered_seq: 20n };
-    expect(said(answer(first, [expired], 30n))).toEqual([]);
+    expect(said(answer(first, [expired], 30n, 1))).toEqual([]);
     const other = holding();
     const read = requestOf(other.receive(roleFrame(roleCopyHeaders(20n), 30n)));
-    expect(said(other.answer(read, [expired], 30n))).toEqual(["read after 10 delayed"]);
+    expect(said(other.answer(read, [expired], 30n, 1))).toEqual(["read after 10 delayed"]);
   });
 
   test("while a page is in flight, a live frame that finds the reserve full is discarded and counted, the page goes on, and a later page reads it", () => {
@@ -411,11 +677,11 @@ describe("the ordered role read", () => {
     });
     expect(said(receive(roleFrame(roleCopyHeaders(30n), 40n)))).toEqual(["drop reserve_full"]);
     expect(said(frame(first, 10n, 20n))).toEqual([]);
-    const next = answer(first, [], 20n);
+    const next = answer(first, [], 20n, 1);
     expect(said(next)).toEqual(["deliver 20", "deliver 30", "read after 30"]);
     const second = requestOf(next);
     expect(said(frame(second, 30n, 40n))).toEqual([]);
-    expect(said(answer(second, [], 40n))).toEqual(["deliver 40"]);
+    expect(said(answer(second, [], 40n, 1))).toEqual(["deliver 40"]);
     expect(roles.counters()).toMatchObject({ reserve_full: 1, buffer_full: 0 });
   });
 
@@ -439,7 +705,7 @@ describe("the ordered role read", () => {
     roles.pause();
     expect(roles.reading(first.request)).toBe(false);
     const expired: FrameGap = { form: "scalar", kind: "expired", covered_seq: 20n };
-    expect(said(answer(first, [expired], 30n))).toEqual([]);
+    expect(said(answer(first, [expired], 30n, 1))).toEqual([]);
     expect(said(roles.resume())).toEqual(["read after 10"]);
   });
 
@@ -461,7 +727,7 @@ describe("the ordered role read", () => {
 });
 
 describe("a claim's pair and the stream's identity", () => {
-  test("a replaced stream forgets a recorded descriptor's interval and starts again from the new identity's first copy", () => {
+  test("a replaced stream forgets a recorded descriptor's interval, owes a read from the new identity's first copy and starts again from it", () => {
     const { acceptance, act, receive } = holding();
     const descriptor = roleFrame(
       roleGapHeaders(10n, { kind: "retention", from: 10n, through: 35n }),
@@ -471,7 +737,10 @@ describe("a claim's pair and the stream's identity", () => {
     const lost = roleFrame(roleGapHeaders(0n, { kind: "lost" }), 31n, { identity: IDENTITY_N });
     expect(said(receive(lost))).toEqual([]);
     acceptance.tailSent(TAIL_1);
-    expect(said(act(acceptance.tailAnswered(TAIL_1, tail(IDENTITY_N))))).toEqual(["gap lost 31"]);
+    expect(said(act(acceptance.tailAnswered(TAIL_1, tail(IDENTITY_N))))).toEqual([
+      "read after 0",
+      "gap lost 31",
+    ]);
     const copy = roleFrame(roleCopyHeaders(31n, { identity: IDENTITY_N }), 32n, {
       identity: IDENTITY_N,
     });
@@ -487,7 +756,10 @@ describe("a claim's pair and the stream's identity", () => {
     });
     expect(said(receive(reused))).toEqual([]);
     acceptance.tailSent(TAIL_1);
-    expect(said(act(acceptance.tailAnswered(TAIL_1, tail(IDENTITY_N))))).toEqual(["deliver 31"]);
+    expect(said(act(acceptance.tailAnswered(TAIL_1, tail(IDENTITY_N))))).toEqual([
+      "read after 0",
+      "deliver 31",
+    ]);
     expect(said(roles.committed(hold, 31n))).toEqual([]);
     const next = roleFrame(roleCopyHeaders(31n, { identity: IDENTITY_N }), 32n, {
       identity: IDENTITY_N,

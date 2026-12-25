@@ -1328,7 +1328,7 @@ async function runNamedCase(
     "--timeout",
     String(named.timeoutMs),
     ...(swap === undefined ? [] : ["--preload", CODEC_SWAP_PRELOAD]),
-    `src/__tests__/${named.file}`,
+    `./src/__tests__/${named.file}`,
     "-t",
     named.row.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"),
   ];

@@ -64,6 +64,7 @@ import {
 import { type HostStandIn, hostStandIn, shown } from "../../test/native/host-stand-in";
 import { takesServiceRows, takesStandInRows } from "../../test/native/row-kinds";
 import {
+  CATCHUP_START_MS,
   clusterHooks,
   copyHeaders,
   envelopeBody,
@@ -119,6 +120,11 @@ const FRESH = sessionUser("sess-positions-fresh");
 const RETRY = sessionUser("sess-positions-retry");
 const READ_AGAIN = sessionUser("sess-positions-read-again");
 const HELD = sessionUser("sess-positions-held");
+const LOWER_TAIL = sessionUser("sess-positions-lower-tail");
+const LOWER_TAIL_SIBLING = {
+  sid: LOWER_TAIL.sid,
+  ctx: contextId(LOWER_TAIL.sid, TOKEN.scope, true, [PROJECT]),
+};
 const CONFIRM = sessionUser("sess-positions-confirm");
 const PAIRS = sessionUser("sess-positions-pairs");
 const INCARNATION = sessionUser("sess-positions-incarnation");
@@ -248,6 +254,8 @@ describe.skipIf(!takesStandInRows)("the native position record", () => {
       FRESH,
       RETRY,
       HELD,
+      LOWER_TAIL,
+      LOWER_TAIL_SIBLING,
       CONFIRM,
       PAIRS,
       INCARNATION,
@@ -823,10 +831,6 @@ describe.skipIf(!takesStandInRows)("the native position record", () => {
     keeper.close();
   });
 
-  // A fully accounted read sets accounted_seq to its tail and accounted_at to the time the
-  // catch-up service returned, and two fully accounted reads within an hour write the watermark
-  // once, through the keeper and the position key: the watermark is a write of its own, outcome
-  // accounted, that keeps the position, the source and repeats.
   test("a watermark the session accounted for is a write of its own, outcome accounted, that keeps the position and the source; a second within the hour writes nothing", async () => {
     const { connection } = await sessionConnection(HELD);
     const clock = drivenClock(START_MS);
@@ -874,13 +878,112 @@ describe.skipIf(!takesStandInRows)("the native position record", () => {
       accounted_at: at,
       outcome: "accounted",
     });
-    // Within the hour a read that accounts further writes nothing.
     clock.advance(periods.watermarkMinIntervalMs - 1);
     const further = formatNatsTimeStamp(BigInt(START_MS + 1) * 1_000_000n);
     expect(keeper.offerWatermark(identity, 11, further)).toBe(false);
     await settled("the keeper owing no write", keeper.whenDurable());
     expect((await readPosition(harness, HELD))?.revision).toBe(accounted.revision);
+    clock.advance(1);
+    const later = formatNatsTimeStamp(
+      BigInt(START_MS + periods.watermarkMinIntervalMs) * 1_000_000n
+    );
+    expect(keeper.offerWatermark("another-mailbox-stream", 6, later)).toBe(false);
+    expect(keeper.offerWatermark(identity, 6, at)).toBe(false);
+    expect(keeper.offerWatermark(identity, 6, later)).toBe(true);
+    await settled("the lower tail's watermark write", keeper.whenDurable());
+    const refreshed = await until("the refreshed watermark", () => readPosition(harness, HELD));
+    expect(refreshed.revision).toBe(accounted.revision + 1);
+    expect(refreshed.position).toEqual({ ...accounted.position, accounted_at: later });
+    clock.advance(periods.watermarkMinIntervalMs - 1);
+    const emptyAt = formatNatsTimeStamp(
+      BigInt(START_MS + 2 * periods.watermarkMinIntervalMs) * 1_000_000n
+    );
+    expect(keeper.offerWatermark(identity, 0, emptyAt)).toBe(false);
+    await settled("the throttled lower tail owing no write", keeper.whenDurable());
+    expect((await readPosition(harness, HELD))?.revision).toBe(refreshed.revision);
+    clock.advance(1);
+    expect(keeper.offerWatermark(identity, 0, emptyAt)).toBe(true);
+    await settled("the empty tail's watermark write", keeper.whenDurable());
+    const empty = await until("the empty tail's watermark", () => readPosition(harness, HELD));
+    expect(empty.revision).toBe(refreshed.revision + 1);
+    expect(empty.position).toEqual({ ...refreshed.position, accounted_at: emptyAt });
     keeper.close();
+  });
+
+  test("a lower tail_seq from a quiet native tail check refreshes accounted_at without extra reads across 10 heartbeats", async () => {
+    const user = LOWER_TAIL;
+    await catchup.close();
+    let serviceNow = CATCHUP_START_MS;
+    catchup = await catchupStandIn({
+      connection: catchupConnection,
+      now: () => serviceNow,
+    });
+    const heartbeatMs = periods.watermarkMinIntervalMs / 10;
+    const quietPeriods = nativePeriods({ heartbeatMs, presenceMs: heartbeatMs });
+    const clock = drivenClock(START_MS);
+    const host = hostStandIn({ directory: hostDirectory(), now: () => clock.now() });
+    catchup.hold("tail");
+    const session = await startSession({ cluster, user, clock, host, periods: quietPeriods });
+    sessions.push(session);
+    await until("the initial tail check", () => catchup.requestsOf("tail", user).length === 1);
+    const jsm = await jetstreamManager(harness, { checkAPI: false });
+    const marker = await jsm.streams.getMessage(ENVOY_MAILBOXES_STREAM, {
+      last_by_subj: sessionMailboxSubject(user.sid, user.ctx),
+    });
+    if (marker === null) throw new Error("the registered context has no marker");
+    const elsewhere = await storeCopy(cluster, harness, LOWER_TAIL_SIBLING, {
+      label: "after-own-marker",
+    });
+    catchup.readTailSeq(user.sid, user.ctx, elsewhere.seq);
+    expect(marker.seq).toBeLessThan(elsewhere.seq);
+    expect(catchup.release("tail")).toBe(1);
+    await positionWhen(
+      harness,
+      user,
+      "the merged read's durable watermark above the own mailbox",
+      (position) => position.activated === true && position.accounted_seq === elsewhere.seq
+    );
+    await requestsAnswered(clock, quietPeriods);
+    const accounted = await until("the accounted native position", () =>
+      readPosition(harness, user)
+    );
+    const reads = catchup.requestsOf("catchup", user).length;
+    const tails = catchup.requestsOf("tail", user).length;
+    expect(reads).toBeGreaterThan(0);
+    expect(accounted.position).toMatchObject({
+      mailbox_seq: marker.seq,
+      read_seq: marker.seq,
+      accounted_at: formatNatsTimeStamp(BigInt(CATCHUP_START_MS) * 1_000_000n),
+    });
+    catchup.tailSeq(user.sid, user.ctx, marker.seq);
+    for (let tick = 1; tick <= 10; tick += 1) {
+      await storeCopy(cluster, harness, OTHER, { label: `unrelated-mail-${tick}` });
+      serviceNow += heartbeatMs;
+      clock.advance(heartbeatMs);
+      await until(
+        "the quiet heartbeat's tail check",
+        () => catchup.requestsOf("tail", user).length === tails + tick
+      );
+      await requestsAnswered(clock, quietPeriods);
+      expect(catchup.requestsOf("tail", user)).toHaveLength(tails + tick);
+      expect(catchup.requestsOf("catchup", user)).toHaveLength(reads);
+      const expectedAt = formatNatsTimeStamp(
+        BigInt(tick === 10 ? serviceNow : CATCHUP_START_MS) * 1_000_000n
+      );
+      const current = await until("the quiet native position", async () => {
+        const position = await readPosition(harness, user);
+        return position?.position.accounted_at === expectedAt ? position : undefined;
+      });
+      expect(current.revision).toBe(accounted.revision + (tick === 10 ? 1 : 0));
+      expect(current.position).toEqual({
+        ...accounted.position,
+        ...(tick === 10
+          ? { accounted_at: formatNatsTimeStamp(BigInt(serviceNow) * 1_000_000n) }
+          : {}),
+      });
+    }
+    expect(shown(host, user.sid)).toEqual([]);
+    expect(host.reports()).toEqual([]);
   });
 
   test("a registration in force writes `registered` with its commit answer's registration_seq and registration_stream, the register answer's first watermark, read_seq 0 and no source, before any copy", async () => {

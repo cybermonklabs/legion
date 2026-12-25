@@ -212,8 +212,8 @@ export type FrameDecision =
       readonly pairCheck?: true;
       readonly viewAgain?: true;
     }
-  /** A repeat of a copy a later read brought again with its gap: the gap reaches the host again
-   *  before the read goes on, and the copy does not. */
+  /** A dropped copy's retention gap, whether repeated or excluded after activation: the gap
+   *  reaches the host before the read goes on, and the copy does not. */
   | { readonly type: "gap_again"; readonly frame: AcceptedFrame }
   /** A role mailbox's frame of the held identity, for the role adapter, with the header and
    *  payload bytes it holds while it waits there. */
@@ -499,6 +499,7 @@ export class FrameAcceptance {
   /**
    * The context reads its merged view from `read_seq` 0 under `registration`, up to a marker of
    * that pair stored above `floor`, the `mailbox_seq` the write that started the read kept: the
+   * read pending for the view before ends, so none of its frames is taken under this one, the
    * copies of the session's other mailboxes are released again from their first, and a pair check
    * out ends. A restore's boundary stays while the registration names the identity the stream was
    * replaced to, so a marker the restore kept activates no registration in force.
@@ -510,6 +511,7 @@ export class FrameAcceptance {
       }
       this.gapAsked.clear();
     }
+    this.attempt = undefined;
     this.merged = true;
     if (this.restore?.mailboxStreamId !== mailboxStreamId) this.restore = undefined;
     this.pairCheck = undefined;
@@ -541,7 +543,6 @@ export class FrameAcceptance {
     mailboxStreamId: string,
     floor: bigint
   ): FrameDecision[] {
-    this.attempt = undefined;
     this.readView(registration, mailboxStreamId, floor);
     const out: FrameDecision[] = [];
     this.drain(out);
@@ -1073,6 +1074,8 @@ export class FrameAcceptance {
         return true;
       }
     } else if (attempt.merged && !this.merged) {
+      if (frame.gap_before !== undefined)
+        out.push({ type: "gap_again", frame: this.accepted(buffered) });
       out.push(this.drop("after_activation", undefined, frame.subject));
       return true;
     }

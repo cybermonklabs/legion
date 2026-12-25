@@ -21,6 +21,7 @@ import {
   type EnvoyContextCommitAnswer,
   encodeCatchup,
   FORGED_SOURCE_REASON,
+  formatNatsTimeStamp,
   gapChallengeRecordKey,
   gapLossRecordKey,
   type InheritedReadAnswer,
@@ -246,8 +247,11 @@ import { wireText } from "./wire-text";
  * check, which commits nothing, asks catch-up. A registration of another pair becomes the
  * registration in force: the position is written `registered` with that pair, the first watermark
  * the answer's `registration` carries when its identity is the one held, and `read_seq` 0, and
- * the merged view is read again from 0, the marker among it. The registration's own pair lets the
- * marker pass as any marker; a challenge recovers the context as above.
+ * the merged view is read again from 0, the marker among it. A later marker of the context's
+ * own pair above its activation point forces the same tail check and view reset, using that
+ * answer's current first watermark even when the pair is unchanged. An ordinary same-pair tail
+ * answer instead preserves the running view and its accounted progress; a challenge recovers
+ * the context as above.
  *
  * A `context_unknown` gap marker, of the context's own mailbox or read in its merged view, is
  * reported as `context_unknown` of the context it names, keyed by `gapLossRecordKey` of its loss
@@ -494,7 +498,7 @@ interface InheritedAttempt {
 type Handled = "done" | "wait" | "parked" | "recover";
 
 /** How a refused copy's dead letter ended (`deadLetter`). */
-type DeadLetterEnd = "stored" | "passed" | "recover";
+type DeadLetterEnd = "stored" | "excluded" | "passed" | "recover";
 
 /** The refusals of a dead letter that end it with no record, by which the copy passes. */
 const DEAD_LETTER_REFUSALS = ["copy_not_found", "bad_request"] as const;
@@ -736,8 +740,8 @@ class Session implements NativeSession {
   /** The next inherited read waits for a retry interval. */
   private inheritedHeld = false;
   /** The last sequence of each predecessor whose copy the host's durable record holds, whose
-   *  refusal the dead-letter intake acknowledged, or whose gap item's report the host answered,
-   *  since a report an answer took. */
+   *  refusal the dead-letter intake acknowledged or ended for good, or whose gap item's report
+   *  the host answered, since a report an answer took. */
   private readonly predecessorProgress = new Map<string, bigint>();
   /** The predecessors' gap items the host answered in this run, by mailbox, stream identity and
    *  sequence (`tellGapItem`). */
@@ -753,7 +757,7 @@ class Session implements NativeSession {
   /** The tail check that starts the view again (`startViewAgain`) is out: its answer requests no
    *  read, since the view's start again reads next. */
   private viewRestarting = false;
-  /** The write that started the merged view again, until it is durable (`readAfterDurable`). */
+  /** The write that started the merged view again, until it is durable (`viewStarted`). */
   private readGate: Promise<void> | undefined;
   private queue: Work[] = [];
   private draining = false;
@@ -1612,7 +1616,6 @@ class Session implements NativeSession {
   private takeTailRegistration(result: CatchupTailResult): boolean {
     if (!this.namesAnotherPair(result)) return false;
     this.takeRegistration(tailRegistrationAnswer(result.registration, result.mailbox_stream_id));
-    this.attempt = undefined;
     this.requestCatchup();
     return true;
   }
@@ -1687,7 +1690,7 @@ class Session implements NativeSession {
     keeper.apply({ type: "identity", mailboxStreamId: answer.mailbox_stream_id });
     if (!unchanged) {
       keeper.apply({ type: "registration", answer });
-      this.readAfterDurable();
+      this.viewStarted();
     }
     const acceptance = this.acceptance as FrameAcceptance;
     acceptance.registered(
@@ -1876,14 +1879,27 @@ class Session implements NativeSession {
         case "read":
           this.later(decision.delayed, () => this.readRole(decision.request));
           break;
+        case "retry_read":
+          this.later(
+            true,
+            () => this.actRoles(this.roles.retryRead(decision.request)),
+            decision.afterMs
+          );
+          break;
       }
     }
     this.drain();
   }
 
-  /** Runs `run` now, or after the unavailable interval when `delayed`. */
-  private later(delayed: boolean, run: () => void): void {
-    if (delayed) this.after(this.periods.unavailableRetryMs, run);
+  /** Runs `run` now or after the role retry interval, preserving a wire interval across timer arms. */
+  private later(delayed: boolean, run: () => void, retryAfterMs?: number): void {
+    if (retryAfterMs !== undefined) {
+      const arm = Math.min(retryAfterMs, NATIVE_TIMER_MAX_MS);
+      this.after(arm, () => {
+        if (retryAfterMs > arm) this.later(true, run, retryAfterMs - arm);
+        else run();
+      });
+    } else if (delayed) this.after(this.periods.unavailableRetryMs, run);
     else run();
   }
 
@@ -1914,13 +1930,18 @@ class Session implements NativeSession {
       return;
     }
     void read.then((outcome) => {
-      if (this.stopped || outcome.type === "closed") return;
-      const held = acceptance.heldIdentity();
-      if (outcome.type === "answer" && outcome.value.mailbox_stream_id === held) {
-        this.actRoles(this.roles.catchupAnswered(outcome.value));
+      if (this.stopped || outcome.type === "closed" || !this.roles.reading(request.request)) {
         return;
       }
-      if (outcome.type === "answer" && held !== undefined) void this.sendTail();
+      if (outcome.type === "answer") {
+        const answer = outcome.value;
+        const held = acceptance.heldIdentity();
+        if (answer.outcome === "unavailable" || answer.mailbox_stream_id === held) {
+          this.actRoles(this.roles.catchupAnswered(answer));
+          return;
+        }
+        if (held !== undefined) void this.sendTail();
+      }
       this.actRoles(this.roles.catchupLost(request.request));
     });
   }
@@ -2049,10 +2070,16 @@ class Session implements NativeSession {
     this.startAttempt();
   }
 
-  /** No read goes until the write that started the merged view again is durable: catch-up reads
-   *  the durable record's watermark, so a copy that expired under that write's first watermark
-   *  is told as a retention gap, never hidden behind the watermark before it. */
-  private readAfterDurable(): void {
+  /**
+   * A write that started the merged view again was applied: the read in flight and the accounting
+   * queued for it belong to the view before, so neither its frames nor its tail move the new
+   * view's position or watermark; and no read goes until that write is durable, since catch-up
+   * reads the durable record's watermark, and a copy that expired under that write's first
+   * watermark is told as a retention gap, never hidden behind the watermark before it.
+   */
+  private viewStarted(): void {
+    this.attempt = undefined;
+    this.queue = this.queue.filter((work) => work.kind !== "accounted");
     const gate: Promise<void> = (this.keeper as PositionKeeper).whenDurable().then(() => {
       if (this.readGate !== gate) return;
       this.readGate = undefined;
@@ -2349,7 +2376,9 @@ class Session implements NativeSession {
       if ("newerFormat" in verified) return this.parkBehind(accepted, verified.newerFormat);
       if ("refused" in verified) {
         const end = await this.deadLetter(accepted, verified.refused);
-        if (end !== "stored") return end === "recover" ? "recover" : "done";
+        if (end !== "stored" && end !== "excluded") {
+          return end === "recover" ? "recover" : "done";
+        }
       } else if ((await this.show(accepted, verified.origin)) === "wait") {
         return "wait";
       }
@@ -2357,7 +2386,6 @@ class Session implements NativeSession {
       if (!(await this.tellGapItem(accepted))) return "wait";
     }
     const { frame } = accepted;
-    // A copy of a stream the context no longer reads reports no progress.
     if (frame.mailbox_stream_id !== (this.keeper as PositionKeeper).current().mailbox_stream_id) {
       return "done";
     }
@@ -2749,9 +2777,8 @@ class Session implements NativeSession {
     const keeper = this.keeper as PositionKeeper;
     const answer = tailRegistrationAnswer(result.registration, result.mailbox_stream_id);
     keeper.apply({ type: "registration", answer, reset: true });
-    this.readAfterDurable();
+    this.viewStarted();
     this.accountedThrough = undefined;
-    this.attempt = undefined;
     this.act(
       acceptance.viewAgainStarted(
         answer.commit,
@@ -2946,16 +2973,15 @@ class Session implements NativeSession {
   }
 
   /**
-   * Sends the dead letter of the refused copy `accepted`, by its sequence and the mailbox stream
-   * identity of its frame, until the catch-up service stores it: the same request again after a
-   * retry refusal's interval or a lost answer. `stored` once it is durable. `passed`, with nothing
-   * written, when the session stopped; when it holds another mailbox identity than the frame's,
-   * before a request or when its answer comes, since the new stream's read brings the copy again;
-   * or when `copy_not_found` (a copy gone from the stream or of another identity) or `bad_request`
-   * ended it: no dead letter can exist, so the refusal is counted by its code and logged, and the
-   * copy passes with no `refused` record. `recover` when it was refused `retired` or `unknown`,
-   * which speak of the context: nothing passes the copy, and the context registers again and meets
-   * the copy again. Any other refusal fails the session.
+   * Sends the dead letter of the refused copy `accepted`, naming its frame's sequence, mailbox
+   * stream identity and exact stored time, until the catch-up service stores it: the same request
+   * again after a retry refusal's interval or a lost answer. `stored` once it is durable. `passed`,
+   * with nothing written, when the session stopped or holds another mailbox identity than the
+   * frame's, since the new stream's read brings the copy again. `excluded` after an explicit
+   * `copy_not_found` or `bad_request`: no dead letter can exist, so the refusal is counted by its
+   * code and logged, and the copy passes with no `refused` record. `recover` when it was refused
+   * `retired` or `unknown`, which speak of the context: nothing passes the copy, and the context
+   * registers again and meets the copy again. Any other refusal fails the session.
    */
   private async deadLetter(
     accepted: AcceptedCopy,
@@ -2963,8 +2989,13 @@ class Session implements NativeSession {
   ): Promise<DeadLetterEnd> {
     const client = this.client as CatchupClient;
     const requestId = client.newRequestId();
-    const { sequence, mailbox_stream_id, item } = accepted.frame;
-    const body = { mailbox_seq: Number(sequence), mailbox_stream_id, ...refusal };
+    const { sequence, mailbox_stream_id, stored_at_ns, item } = accepted.frame;
+    const body = {
+      mailbox_seq: Number(sequence),
+      mailbox_stream_id,
+      stored_at: formatNatsTimeStamp(stored_at_ns),
+      ...refusal,
+    };
     const anotherIdentity = () => {
       const held = this.acceptance?.heldIdentity();
       return held !== undefined && held !== mailbox_stream_id;
@@ -2984,7 +3015,7 @@ class Session implements NativeSession {
             console.error(
               `ERROR envoy native session ${this.session} context ${this.context}: catch-up refused the dead letter of the copy at mailbox_seq ${sequence} of ${mailbox_stream_id} with ${code} (the copy was refused ${refusal.reason}; publication digest ${item.copy.publication_digest}); it passes with no dead letter`
             );
-            return "passed";
+            return "excluded";
           }
           if (!isRetryRefusal(reply.refusal)) throw new RefusedRequest("deadletter", code);
           await this.sleep(reply.refusal.retry_after_ms);

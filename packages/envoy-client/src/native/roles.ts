@@ -64,14 +64,17 @@ import { wireText } from "./wire-text";
  * beside its reserve. The page's frames are catch-up frames of that request on the context's live
  * subject, taken only in the chain their `Nats-Last-Sequence` keeps from the request's position,
  * and held apart from live frames until its answer, since its gaps, at or below the requested
- * position too, can come before any of them. The answer completes the page only when it names the
- * chain's last frame, its `last_seq`; its gaps then go among the page's frames, and the page is
- * released in stored order. A broken chain, an answer missing its last frame and no answer each end
- * the page with nothing of it released. The mailbox is then read on from its head, where a
- * released page leaves it at its `last_seq`, while its hold's read is owed, a live frame waits or
- * the head is below the last frame the adapter, or frame acceptance's full live buffer
- * (`discarded`), discarded; the owed read ends at a complete answer that sends no frame above its
- * requested position. A read from where the last one started waits the retry interval first
+ * position too, can come before any of them. The answer counts the frames the page sent
+ * (`frames`), a stored marker's among them, and names the end of the range it read (`last_seq`),
+ * which can be above its last frame. The page is whole when frames of that many sequences of its
+ * own request arrived; its gaps then go among its frames, the page is released in stored order, and
+ * the head moves to its `last_seq` once all of it is. A broken chain, a page that is not whole and
+ * no answer each end the page with nothing of it released, no gap either. The mailbox is then read
+ * on from its head, under a new request id, while its read is owed, a live frame waits or the head
+ * is below the last frame the adapter, or frame acceptance's full live buffer (`discarded`),
+ * discarded. An owed read, the hold's from its handled position and one after each reconnect and
+ * each new mailbox identity, ends at a whole page with `frames` 0 whose `last_seq` is not above
+ * the head it was asked from. A read from where the last one started waits the retry interval first
  * (`delayed`), unless the mailbox had nothing to read in between. While a page is in flight the
  * live frames are held within the reserve: a live frame that finds it full is discarded and
  * counted, never a frame of the page, and the read goes on, since the copy stays stored and a later
@@ -154,7 +157,9 @@ export type RoleDecision =
   | { readonly type: "drop"; readonly reason: RoleDropReason }
   /** Send the ordered role read `request`, now or after the retry interval, while `reading` holds
    *  of its request id. */
-  | { readonly type: "read"; readonly request: RoleCatchupRequest; readonly delayed: boolean };
+  | { readonly type: "read"; readonly request: RoleCatchupRequest; readonly delayed: boolean }
+  /** Wait before building the next page, since live progress can move its head in the meantime. */
+  | { readonly type: "retry_read"; readonly request: string; readonly afterMs: number };
 
 export interface RoleMailboxesInput {
   /** The receiving session, whom each claim's holder and each gap report name. */
@@ -186,6 +191,13 @@ interface AnswerGap {
   readonly passes: bigint;
 }
 
+/** The end of a whole page: once every item before it is released, the head moves to its
+ *  `last_seq`, past the stored messages the page read with no frame of their own. */
+interface PageEnd {
+  readonly type: "end";
+  readonly passes: bigint;
+}
+
 interface Mailbox {
   hold: RoleHold;
   readonly subject: string;
@@ -194,19 +206,24 @@ interface Mailbox {
   floor: bigint;
   /** Live frames that wait on their predecessor, in arrival order. */
   waiting: FrameItem[];
-  /** The answered page's frames not decided yet, with its gaps among them, in stored order. */
-  chain: (FrameItem | AnswerGap)[];
+  /** The released page's frames not decided yet, with its gaps among them and its end, in stored
+   *  order. */
+  chain: (FrameItem | AnswerGap | PageEnd)[];
   /** The page in flight, the last frame its chain took, and the frames it took, which wait for
    *  its answer. */
   read:
     | { readonly request: RoleCatchupRequest; head: bigint; readonly frames: FrameItem[] }
     | undefined;
+  /** The ended attempt whose unavailable interval still holds this mailbox's next page. */
+  retry: string | undefined;
   /** Where the last page that ended started: a read from there again waits its interval. */
   answeredFrom: bigint | undefined;
   /** The last sequence of a frame the adapter discarded that stays stored: the mailbox is read
    *  on, page by page, until its head passes it. */
   through: bigint;
-  /** The hold's ordered read from its handled position has not ended yet. */
+  /** An ordered read from the head is owed: the hold's from its handled position, and one after
+   *  each reconnect and each new mailbox identity, until a whole page with `frames` 0 whose
+   *  `last_seq` is not above the head it was asked from ends it. */
   owed: boolean;
 }
 
@@ -339,6 +356,7 @@ export class RoleMailboxes {
           chain: [],
           read: undefined,
           answeredFrom: undefined,
+          retry: undefined,
           through: 0n,
           owed: true,
         };
@@ -354,6 +372,7 @@ export class RoleMailboxes {
         mailbox.head = committed;
         mailbox.floor = floor;
         mailbox.read = undefined;
+        mailbox.retry = undefined;
         mailbox.answeredFrom = undefined;
         mailbox.through = 0n;
         mailbox.owed = true;
@@ -441,6 +460,16 @@ export class RoleMailboxes {
   catchupAnswered(answer: RoleCatchupAnswer): RoleDecision[] {
     const mailbox = this.byRequest(answer.request);
     if (mailbox === undefined) return [];
+    if (answer.outcome === "unavailable") {
+      this.endRead(mailbox, undefined);
+      mailbox.owed = true;
+      mailbox.retry = answer.request;
+      const out: RoleDecision[] = [
+        { type: "retry_read", request: answer.request, afterMs: answer.retry_after_ms },
+      ];
+      this.settle(out);
+      return out;
+    }
     this.endRead(mailbox, answer);
     const out: RoleDecision[] = [];
     this.drain(mailbox, out);
@@ -459,6 +488,23 @@ export class RoleMailboxes {
     return out;
   }
 
+  /** Ends the unavailable wait of the attempt `request`, asking from the head released by then. */
+  retryRead(request: string): RoleDecision[] {
+    let mailbox: Mailbox | undefined;
+    for (const held of this.mailboxes.values()) {
+      if (held.retry === request) {
+        mailbox = held;
+        break;
+      }
+    }
+    if (mailbox === undefined) return [];
+    mailbox.retry = undefined;
+    mailbox.answeredFrom = undefined;
+    const out: RoleDecision[] = [];
+    this.settle(out);
+    return out;
+  }
+
   /** Frame acceptance's full live buffer discarded frames of `mailbox` of the held identity, the
    *  last at `sequence`, which stay stored: the mailbox is read on past it. A mailbox no longer
    *  held takes nothing. */
@@ -471,13 +517,16 @@ export class RoleMailboxes {
     return out;
   }
 
-  /** The context holds no stream identity: the page in flight ends, and none is asked. */
+  /** The context holds no stream identity: the page in flight ends, none is asked, and each
+   *  mailbox owes a read once the identity is held again. */
   pause(): void {
     this.paused = true;
     for (const mailbox of this.mailboxes.values()) {
       this.forgetPage(mailbox);
       mailbox.read = undefined;
+      mailbox.retry = undefined;
       mailbox.answeredFrom = undefined;
+      mailbox.owed = true;
     }
   }
 
@@ -491,9 +540,9 @@ export class RoleMailboxes {
     return out;
   }
 
-  /** The mailbox stream was replaced: each mailbox starts again from the new identity's first copy,
-   *  and the old identity's frames, reads and positions go, a recorded descriptor's interval with
-   *  them. */
+  /** The mailbox stream was replaced: each mailbox starts again from the new identity's first copy
+   *  and owes a read from there, and the old identity's frames, reads and positions go, a recorded
+   *  descriptor's interval with them. */
   streamReplaced(): RoleDecision[] {
     const out: RoleDecision[] = [];
     for (const mailbox of this.mailboxes.values()) {
@@ -502,9 +551,12 @@ export class RoleMailboxes {
       mailbox.head = 0n;
       mailbox.floor = 0n;
       mailbox.read = undefined;
+      mailbox.retry = undefined;
       mailbox.answeredFrom = undefined;
       mailbox.through = 0n;
+      mailbox.owed = true;
     }
+    this.settle(out);
     return out;
   }
 
@@ -516,15 +568,17 @@ export class RoleMailboxes {
   }
 
   /**
-   * Ends the page in flight. An answer that names the last frame its chain took completes it: its
-   * frames go to the chain with the answer's gaps among them, in stored order, and a page that
-   * took no frame ends the hold's owed read. Otherwise nothing of the page is released, and its
-   * frames are forgotten for the next page to bring again.
+   * Ends the page in flight. A page is whole when frames of as many sequences as its answer's
+   * `frames` arrived in its chain: its frames go to the chain with the answer's gaps among them,
+   * in stored order, and its end, at its `last_seq`, after them; and a page with `frames` 0 whose
+   * `last_seq` is not above its requested position ends the owed read. Otherwise nothing of the
+   * page is released, and its frames are forgotten for the next page to bring again.
    */
   private endRead(mailbox: Mailbox, answer: RoleCatchupAnswer | undefined): void {
     const read = mailbox.read as NonNullable<Mailbox["read"]>;
-    if (answer?.last_seq === read.head) {
-      if (read.frames.length === 0) mailbox.owed = false;
+    const arrived = new Set(read.frames.map((item) => item.accepted.frame.sequence)).size;
+    if (answer !== undefined && answer.outcome !== "unavailable" && arrived === answer.frames) {
+      if (answer.frames === 0 && answer.last_seq <= read.request.position) mailbox.owed = false;
       mailbox.chain.push(...read.frames);
       for (const gap of answer.gaps) {
         // A scalar gap goes before the first frame at or above the message it covers, a retention
@@ -537,6 +591,7 @@ export class RoleMailboxes {
         const place = at < 0 ? mailbox.chain.length : at;
         mailbox.chain.splice(place, 0, this.answerGap(mailbox, answer.mailbox_stream_id, gap));
       }
+      mailbox.chain.push({ type: "end", passes: answer.last_seq });
     } else {
       for (const item of read.frames) this.owe(mailbox, item);
     }
@@ -661,6 +716,7 @@ export class RoleMailboxes {
   private wants(mailbox: Mailbox): boolean {
     return (
       !this.heldBack.has(mailbox.subject) &&
+      mailbox.retry === undefined &&
       (mailbox.owed || mailbox.waiting.length > 0 || mailbox.head < mailbox.through)
     );
   }
@@ -727,6 +783,8 @@ export class RoleMailboxes {
         if (item.type === "gap") {
           mailbox.head = maxOf(mailbox.head, item.passes);
           out.push({ type: "gap", report: item.report });
+        } else if (item.type === "end") {
+          mailbox.head = maxOf(mailbox.head, item.passes);
         } else if (this.step(mailbox, item.accepted, out)) {
           this.forget(item);
         } else {

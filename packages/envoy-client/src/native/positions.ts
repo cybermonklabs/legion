@@ -54,10 +54,11 @@ import { wireText } from "./wire-text";
  *   every copy of the view through its tail moves `read_seq` to that tail, past the copies the
  *   view excludes, under the registration it read; a marker of the context's own mailbox, which
  *   carries nothing for the host, moves `read_seq` to its sequence, and `mailbox_seq` too once the
- *   context passed its activation point, whose own marker is the view's last item. The other
- *   moves only the watermark (`accounted_seq`, `accounted_at`), by a read the session accounted
- *   for or an empty tail check, never back, at most once in `watermarkMinIntervalMs` of the
- *   injected clock;
+ *   context passed its activation point, whose own marker is the view's last item. The other moves
+ *   only the watermark (`accounted_seq`, `accounted_at`), by a read the session accounted for or an
+ *   empty tail check, never lowering `accounted_seq` and keeping it when an offered tail is below
+ *   it while still moving `accounted_at`, at most once in `watermarkMinIntervalMs` of the injected
+ *   clock;
  * - `activated` is set by the marker write that passes the activation point, which moves
  *   `mailbox_seq` to that marker, and kept after it; a write that names another pair or another
  *   `mailbox_stream_id`, or that starts `read_seq` again at 0 (a registration of another pair, the
@@ -691,10 +692,10 @@ export class PositionKeeper {
   }
 
   /**
-   * Moves the watermark to (`accountedSeq`, `accountedAt`), a write of its own whose outcome is
-   * `accounted`, unless it moved less than `watermarkMinIntervalMs` ago, the position counts in
-   * another identity, `accountedSeq` is below the sequence it holds, or the pair is the one it
-   * holds. True when it moved.
+   * Moves the watermark's time to `accountedAt` and its sequence to at least `accountedSeq`, a
+   * write of its own whose outcome is `accounted`, unless it moved less than
+   * `watermarkMinIntervalMs` ago, the position counts in another identity, or neither field
+   * changes. True when it moved.
    */
   offerWatermark(mailboxStreamId: string, accountedSeq: number, accountedAt: string): boolean {
     const now = this.clock.now();
@@ -706,12 +707,12 @@ export class PositionKeeper {
     }
     const position = this.current();
     if (position.mailbox_stream_id !== mailboxStreamId) return false;
-    if (accountedSeq < position.accounted_seq) return false;
-    if (accountedSeq === position.accounted_seq && accountedAt === position.accounted_at) {
+    const seq = Math.max(position.accounted_seq, accountedSeq);
+    if (seq === position.accounted_seq && accountedAt === position.accounted_at) {
       return false;
     }
     this.watermarkMovedAt = now;
-    this.apply({ type: "watermark", mailboxStreamId, accountedSeq, accountedAt });
+    this.apply({ type: "watermark", mailboxStreamId, accountedSeq: seq, accountedAt });
     return true;
   }
 

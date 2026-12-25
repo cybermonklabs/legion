@@ -39,6 +39,7 @@ test("a refused envelope keeps the reader's error as a bounded, well-formed dead
     request_id: "0".repeat(32),
     mailbox_seq: 1,
     mailbox_stream_id: "a".repeat(32),
+    stored_at: "2026-12-25T16:20:00.123456789Z",
     ...bounded,
   };
   expect(

@@ -105,8 +105,10 @@ import {
  * encoder), and a change a test refuses with a Services error as a NATS Services error answer,
  * code 400, whose description is its word. It follows R1 and R2 of the catch-up service's spec as
  * far as the library's cases need:
- * - it reads its own clock, then ENVOY_MAILBOXES' identity and tail together, and returns that
- *   time with the tail in each tail, registration and read answer;
+ * - each registration keeps its captured mailbox identity, tail and time; each registration
+ *   answer and tail registered answer combines them with current durable positions of earlier
+ *   contexts, including its own earlier head. `watermark` and `rebind` with `first` explicitly
+ *   override that answer for controlled cases, not as a service invariant;
  * - a read due a retention gap carries it on the frame of the first copy it returns above the
  *   context's `accounted_seq`, or in its answer, past its last frame, when it returns none: a
  *   read after a registration answered with no `accounted_at`, until the context's position
@@ -172,8 +174,8 @@ import {
  *   hold) through the contracts' `decodeCatchupAuthorityParts` (`authority_mismatch` for parts
  *   that refuse), then the text of each topic it follows (`text_missing` for one it does not
  *   hold), and registers as a single registration request would; a follow commits the texts of
- *   its topics, and an unfollow the followed topics its digests name. A retry of a committed
- *   change answers its first answer.
+ *   its topics, and an unfollow the followed topics its digests name. Registration retries
+ *   recompute the first watermark; other change retries keep their first commit answer.
  *   A test makes the stand-in forget one stored text or part right before it serves the
  *   context's next manifest (`forgetBeforeManifest`), as a collection would, and loses the answer
  *   of a manifest alone (`dropManifestAnswer`). A test refuses a part request after it stored the
@@ -196,10 +198,10 @@ import {
  *   request's reason and detail and the data copy it reads at the request's mailbox sequence,
  *   which must be under the request's `mailbox_stream_id`, ENVOY_MAILBOXES' identity now, and in
  *   a mailbox of the request's session, or of a predecessor in its chain at or below what an
- *   inherited read sent the context, else it answers `copy_not_found`; a dead
- *   letter again of a copy whose publication digest it holds gets the first record's sequence.
- *   Beside each record it keeps the context's position as the stream's leader held it just
- *   before the record was kept (`deadLettersOf`).
+ *   inherited read sent the context, else it answers `copy_not_found`. A different `stored_at`
+ *   names another copy and answers `unavailable`; a dead letter again of a copy whose publication
+ *   digest it holds gets the first record's sequence. Beside each record it keeps the context's
+ *   position as the stream's leader held it just before the record was kept (`deadLettersOf`).
  *
  * It leaves out the rest: no ENVOY_CATCHUP_REQUESTS queue, replicas, Q, D or S; no context,
  * transfer or dead-letter record in any stream (a record's sequence is a count of its own, and a
@@ -464,11 +466,11 @@ export interface CatchupStandIn {
   /** The context's head in force from now on, which its tail checks, follows, unfollows and
    *  retirements answer by. */
   tailState(sid: string, ctx: string, state: TailState): void;
-  /** The first watermark the context's registrations return from now on, in place of the
-   *  captured tail and time. */
+  /** Overrides the first watermark of subsequent registrations for controlled answer cases;
+   *  it does not change the captured triple or model default service recomputation. */
   watermark(sid: string, ctx: string, watermark: Watermark): void;
-  /** The results of the context's registrations, in the order they were made: a retry of one,
-   *  its change id again, gets the first's result again and adds none. */
+  /** The latest registration answer of each change, in first-registration order.
+   *  A retry updates its entry without adding a registration; tail answers add none. */
   registered(sid: string, ctx: string): readonly CatchupRegisterResult[];
   /** The follows and unfollows the context's head applied, in order: a retry of one, its change
    *  id again, gets the first's answer again and adds none, unless its record aged out first. */
@@ -505,11 +507,11 @@ export interface CatchupStandIn {
    *  the registration in force's result, its own change id among it, with no marker. */
   answerEqual(sid: string, ctx: string): void;
   /**
-   * Resolves the context's registration in force to the pair at `seq` of the ENVOY_NOTIFICATIONS
-   * identity `streamId`, with `first` as its first watermark (the stream's tail and the
-   * stand-in's clock now unless given), as a restore of ENVOY_NOTIFICATIONS makes the resolver
-   * give another pair; its tail answers name that pair, its next marker carries it, and its merged
-   * view holds topic mail whose source is before `seq`, the pair's cut. It returns the pair.
+   * Resolves the context's registration to another pair, keeping its captured triple.
+   * Without `first`, answers recompute the combined watermark from current qualifying positions.
+   * An explicit `first` overrides only this binding's first-watermark answers for controlled
+   * cases; it is not a frozen-response service rule. Markers name the pair, and its sequence
+   * is the cut for topic mail in the merged view. It returns the pair.
    */
   rebind(
     sid: string,
@@ -540,6 +542,12 @@ export interface CatchupStandIn {
   /** The restore that made mailbox identity `identity` kept every copy through `through`: the
    *  tail answer for `identity` names it from now on. */
   restoredThrough(identity: string, through: number): void;
+  /** Overrides only the context's tail answers' `tail_seq`; absent `seq` restores the relevant
+   *  mailboxes' newest item, leaving reads, restore boundaries and registration watermarks unchanged. */
+  tailSeq(sid: string, ctx: string, seq?: number): void;
+  /** Overrides only the context's frames answers' `tail_seq`; absent `seq` restores the newest
+   *  item examined without changing the frames, last frame or gaps. */
+  readTailSeq(sid: string, ctx: string, seq?: number): void;
   /** The bare context refusals it sent the context, in order, its own and those a test set. */
   contextRefusals(sid: string, ctx: string): readonly EnvoyContextRefusal[];
   /** Forgets `item` of the context right before it serves the context's next manifest, which
@@ -713,7 +721,11 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
     heads.get(context) ??
     (inForce.has(context) ? { state: "registered" } : { state: "unknown", head: "" });
   const watermarks = new Map<string, Watermark>();
-  const registrations = new Map<string, CatchupRegisterResult>();
+  const registrations = new Map<
+    string,
+    { result: CatchupRegisterResult; readonly order: number; readonly first?: Watermark }
+  >();
+  const firstHeads = new Map<string, number>();
   /** Each retirement's answer, by its context and change id. */
   const retirements = new Map<string, EnvoyContextCommitAnswer>();
   /** The commit answer of each context's retirement in force, by its context. */
@@ -751,6 +763,8 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
       readonly result: CatchupRegisterResult;
       readonly cut: number;
       readonly streamId: string;
+      readonly order: number;
+      readonly first?: Watermark;
     }
   >();
   /** The contexts whose next new registration is answered as an equal registration. */
@@ -771,6 +785,8 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
   const headPairs = new Map<string, RegistrationPair>();
   /** Each mailbox identity's `restored_through`. */
   const boundaries = new Map<string, bigint>();
+  const tailSequences = new Map<string, number>();
+  const readTailSequences = new Map<string, number>();
   /** Each context's topic texts a part request stored, by digest. */
   const texts = new Map<string, Map<string, Uint8Array>>();
   /** Each change's staged authority parts a part request stored, by index. */
@@ -911,6 +927,37 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
     }
   }
 
+  async function registrationResult(
+    sid: string,
+    registration: {
+      readonly result: CatchupRegisterResult;
+      readonly order: number;
+      readonly first?: Watermark;
+    }
+  ): Promise<CatchupRegisterResult> {
+    const { accounted_at: _at, ...captured } = registration.result;
+    if (registration.first !== undefined) return { ...captured, ...registration.first };
+    let accounted_seq = captured.commit.watermark.seq;
+    let accounted_at = captured.commit.watermark.at;
+    for (const [context, order] of firstHeads) {
+      if (!context.startsWith(`${sid}.`) || order >= registration.order) continue;
+      const earlierCtx = context.slice(sid.length + 1);
+      const position = await positionOf(
+        sessionMailboxSubject(sid, earlierCtx),
+        captured.mailbox_stream_id
+      );
+      if (position?.accounted_at === undefined) return { ...captured, accounted_seq: 0 };
+      accounted_seq = Math.min(accounted_seq, position.accounted_seq);
+      if (
+        (parseNatsTimeStamp(position.accounted_at) as bigint) <
+        (parseNatsTimeStamp(accounted_at) as bigint)
+      ) {
+        accounted_at = position.accounted_at;
+      }
+    }
+    return { ...captured, accounted_seq, accounted_at };
+  }
+
   /** The items of `items` in context `ctx`'s merged view under `identity`: all of its own
    *  mailbox's, and a copy of another mailbox of the session above that mailbox's floor that the
    *  registration in force permits and admits. */
@@ -1031,6 +1078,7 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
       items = await readStream(jsm, ENVOY_MAILBOXES_STREAM, filter, cursor + 1, captured.tail);
     }
     const { at, identity, tail } = captured;
+    const newest = Math.max(cursor, items.at(-1)?.seq ?? cursor);
     if (merged) items = await view(sid, ctx, identity, items);
     const bound = nextBound;
     nextBound = undefined;
@@ -1047,7 +1095,12 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
         ? await positionOf(sessionMailboxSubject(sid, ctx), identity)
         : undefined;
     if (position?.accounted_at !== undefined) owedGaps.delete(context);
-    const watermark = position?.accounted_seq ?? inForce.get(context)?.result.accounted_seq ?? 0;
+    const registration = inForce.get(context);
+    const watermark =
+      position?.accounted_seq ??
+      (registration === undefined
+        ? 0
+        : (await registrationResult(sid, registration)).accounted_seq);
     const accountedAtNs =
       position?.accounted_at === undefined ? undefined : parseNatsTimeStamp(position.accounted_at);
     const aged =
@@ -1084,11 +1137,11 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
     } else if (merged && request.mailbox_stream_id !== identity) {
       gap = { kind: "stream_replaced", first_seq: BigInt(items[0]?.seq ?? tail + 1) };
     } else if (retentionGap) {
-      gap = { kind: "retention", first_seq: BigInt(last + 1) };
+      gap = { kind: "retention", first_seq: BigInt(tail + 1) };
     }
     return {
       mailbox_stream_id: identity,
-      tail_seq: tail,
+      tail_seq: readTailSequences.get(context) ?? newest,
       tail_at: at,
       last_frame_seq: last,
       gap,
@@ -1116,10 +1169,8 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
     });
   }
 
-  /** The registration of change `request.change` of context `sid`.`ctx`, made at its first
-   *  request: its record, the context's registration in force, follow set and head, and its marker
-   *  unless the stand-in leaves it out. A retry of it gets its result again, and an equal
-   *  registration a test named (`answerEqual`) the registration in force's. */
+  /** A registration captures its triple only once; retries and equal answers recompute from
+   *  that capture rather than freezing the previously combined answer. */
   async function register(
     sid: string,
     ctx: string,
@@ -1128,13 +1179,12 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
     const context = `${sid}.${ctx}`;
     const { change } = request;
     const key = `${context}.${change}`;
-    let result = registrations.get(key);
+    let registration = registrations.get(key);
     const equal = inForce.get(context);
-    if (result === undefined && equal !== undefined && equalNext.delete(context)) {
-      result = equal.result;
-      registrations.set(key, result);
+    if (registration === undefined && equal !== undefined && equalNext.delete(context)) {
+      registration = { result: equal.result, order: equal.order, first: equal.first };
     }
-    if (result === undefined) {
+    if (registration === undefined) {
       const { at, identity, tail } = await capture();
       const notifications = await jsm.streams.info(NOTIFICATIONS_STREAM);
       const fromHead = headPairs.get(context);
@@ -1144,9 +1194,8 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
         registration_seq: recordSeq,
         registration_stream: REGISTRATION_STREAM,
       };
-      // Only the pair is taken from a head: the answer names this registration's change.
       const { registration_seq, registration_stream } = pair;
-      result = {
+      const result: CatchupRegisterResult = {
         commit: {
           change,
           seq: registration_seq,
@@ -1157,16 +1206,21 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
         mailbox_stream_id: identity,
         ...(watermarks.get(context) ?? { accounted_seq: tail, accounted_at: at }),
       };
-      registrations.set(key, result);
+      registration = {
+        result,
+        order: registration_seq,
+        first: watermarks.get(context),
+      };
+      if (!firstHeads.has(context)) {
+        firstHeads.set(context, registration_seq);
+      }
       inForce.set(context, {
         request,
-        result,
+        ...registration,
         cut: notifications.state.last_seq + 1,
         streamId: REGISTRATION_STREAM_ID,
       });
       followSets.set(context, [...request.topics]);
-      if (result.accounted_at === undefined) owedGaps.add(context);
-      else owedGaps.delete(context);
       if (
         fromHead === undefined &&
         options.markRegistrations !== false &&
@@ -1175,6 +1229,14 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
         await storeRegistrationMarker(sid, ctx);
       }
     }
+    const result = await registrationResult(sid, registration);
+    registration.result = result;
+    registrations.set(key, registration);
+    const heldRegistration = inForce.get(context);
+    if (heldRegistration?.result.commit.change === result.commit.change) {
+      inForce.set(context, { ...heldRegistration, result });
+    }
+    if (result.accounted_at === undefined) owedGaps.add(context);
     heads.set(context, { state: "registered" });
     retiredBy.delete(context);
     return result;
@@ -1351,7 +1413,9 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
       case "register": {
         const committed = registrations.get(`${context}.${change}`);
         if (committed !== undefined) {
-          return { text: encodeCatchup("CatchupRegisterResult", committed) };
+          committed.result = await registrationResult(sid, committed);
+          if (committed.result.accounted_at === undefined) owedGaps.add(context);
+          return { text: encodeCatchup("CatchupRegisterResult", committed.result) };
         }
         const challenge = registrationChallenge(sid, ctx, change, manifest.acknowledges);
         if (challenge !== undefined) {
@@ -1579,15 +1643,35 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
           const change = inForce.get(context)?.result.commit.change ?? randomId128(random);
           return { request_id, challenge: challengeOf(sid, ctx, change, head) };
         }
-        const { at, identity, tail } = await capture();
+        let captured = await capture();
+        let newest: number;
+        for (;;) {
+          const { identity, tail } = captured;
+          const position = await positionOf(sessionMailboxSubject(sid, ctx), identity);
+          const filter =
+            position?.activated === true
+              ? sessionMailboxSubject(sid, ctx)
+              : `${ENVOY_SESSION_MAILBOX_PREFIX}${sid}.*`;
+          const items = await readStream(jsm, ENVOY_MAILBOXES_STREAM, filter, 1, tail);
+          if ((await mailboxesState(jsm)).identity === identity) {
+            newest = items.at(-1)?.seq ?? 0;
+            break;
+          }
+          captured = await capture();
+        }
+        const { at, identity, tail } = captured;
         if ("progress" in request && request.progress !== undefined) {
           applyProgress(context, request.progress, identity);
         }
         const boundary = boundaries.get(identity);
-        const registered = inForce.get(context)?.result;
+        const registration = inForce.get(context);
+        const registered =
+          registration === undefined ? undefined : await registrationResult(sid, registration);
+        if (registered !== undefined && registered.accounted_at === undefined)
+          owedGaps.add(context);
         const result: CatchupTailResult = {
           mailbox_stream_id: identity,
-          tail_seq: tail,
+          tail_seq: tailSequences.get(context) ?? newest,
           tail_at: at,
           predecessor_mail: await predecessorMail(sid, ctx, identity, tail),
           ...(boundary === undefined ? {} : { restored_through: Number(boundary) }),
@@ -1639,6 +1723,13 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
           (owner !== sid && !sentPredecessorCopy)
         ) {
           return { request_id, refusal: { code: "copy_not_found" } };
+        }
+        if (copy.timestamp !== refused.stored_at) {
+          const refusal: CatchupRefusal = {
+            code: "unavailable",
+            retry_after_ms: CATCHUP_UNAVAILABLE_RETRY_AFTER_MS,
+          };
+          return { request_id, refusal };
         }
         const digest = copy.header.get(PUBLICATION_DIGEST_HEADER);
         const key = `${context}.${digest}`;
@@ -1907,7 +1998,7 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
       const prefix = `${sid}.${ctx}.`;
       return [...registrations]
         .filter(([key]) => key.startsWith(prefix))
-        .map(([, result]) => result);
+        .map(([, registration]) => registration.result);
     },
     applied: (sid, ctx) => [...(appliedChanges.get(`${sid}.${ctx}`) ?? [])],
     follows: (sid, ctx) => [...(followSets.get(`${sid}.${ctx}`) ?? [])],
@@ -1947,16 +2038,17 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
       const context = `${sid}.${ctx}`;
       const held = inForce.get(context);
       if (held === undefined) throw new Error(`context ${context} holds no registration`);
-      const { at, tail } = await capture();
       const pair = { registration_seq: seq, registration_stream: registrationStream(streamId) };
       inForce.set(context, {
         ...held,
         cut: seq,
         streamId,
+        first,
         result: {
           ...held.result,
           commit: { ...held.result.commit, seq, ...pair },
-          ...(first ?? { accounted_seq: tail, accounted_at: at }),
+          accounted_seq: held.result.commit.watermark.seq,
+          accounted_at: held.result.commit.watermark.at,
         },
       });
       return pair;
@@ -1969,6 +2061,16 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
     },
     restoredThrough(identity, through) {
       boundaries.set(identity, BigInt(through));
+    },
+    tailSeq(sid, ctx, seq) {
+      const context = `${sid}.${ctx}`;
+      if (seq === undefined) tailSequences.delete(context);
+      else tailSequences.set(context, seq);
+    },
+    readTailSeq(sid, ctx, seq) {
+      const context = `${sid}.${ctx}`;
+      if (seq === undefined) readTailSequences.delete(context);
+      else readTailSequences.set(context, seq);
     },
     contextRefusals: (sid, ctx) => [...(sentRefusals.get(`${sid}.${ctx}`) ?? [])],
     forgetBeforeManifest(sid, ctx, item) {

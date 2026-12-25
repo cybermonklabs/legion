@@ -42,6 +42,7 @@ import { type RoleStandIn, roleStandIn } from "../../test/native/role-stand-in";
 import { takesServiceRows } from "../../test/native/row-kinds";
 import {
   clusterHooks,
+  copyStoredAt,
   envelopeBody,
   type Minter,
   PRESENCE,
@@ -460,11 +461,15 @@ interface InheritedOutcome {
           (a, b) => a.record.mailbox_seq - b.record.mailbox_seq
         );
         const mailboxStreamId = await cluster.mailboxStreamId();
+        const storedAts = await Promise.all(
+          deadLetters.map(({ record }) => copyStoredAt(harness, record.mailbox_seq))
+        );
         expect(service.requestsOf("deadletter", user).map((record) => record.body)).toEqual(
-          deadLetters.map(({ record }) => ({
+          deadLetters.map(({ record }, index) => ({
             request_id: expect.any(String),
             mailbox_seq: record.mailbox_seq,
             mailbox_stream_id: mailboxStreamId,
+            stored_at: storedAts[index],
             reason: "forged_source",
           }))
         );

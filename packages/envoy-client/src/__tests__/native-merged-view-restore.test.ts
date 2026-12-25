@@ -21,6 +21,7 @@ import {
 import {
   type NativeSessionUser,
   nativeCluster,
+  readStream,
   storeFanoutMarker,
   useNativeClusterDirectory,
 } from "../../test/native/cluster";
@@ -45,6 +46,7 @@ import {
   type PositionWatch,
   positionWhen,
   readPosition,
+  requestsAnswered,
   START_MS,
   type StoredCopy,
   startSession,
@@ -113,6 +115,9 @@ const W5Z = scoped(ZERO, BRAVO);
 const REFUSED_TAIL = "sess-restore-refused-tail";
 const N6 = scoped(REFUSED_TAIL, ALPHA, BRAVO);
 const W6 = scoped(REFUSED_TAIL, BRAVO);
+const QUIET_KEPT = scoped("sess-restore-quiet-kept", ALPHA);
+const QUIET_EMPTY = scoped("sess-restore-quiet-empty", ALPHA);
+const QUIET_MARKER = scoped("sess-restore-quiet-marker", ALPHA);
 const GONE_MARKER = "sess-restart-gone-marker";
 const R1 = scoped(GONE_MARKER, ALPHA);
 const RESTORED_STOPPED = "sess-restart-restored";
@@ -148,6 +153,9 @@ const [Q7, WQ7] = returnedPair("q7");
 const [Q8, WQ8] = returnedPair("q8");
 const [Q9, WQ9] = returnedPair("q9");
 const [Q10, WQ10] = returnedPair("q10");
+const [Q2B, WQ2B] = returnedPair("q2b");
+const [Q8X, WQ8X] = returnedPair("q8x");
+const [Q6C, WQ6C] = returnedPair("q6c");
 /** The ENVOY_NOTIFICATIONS identity of a third pair, C, of which no marker is ever stored. */
 const THIRD_NOTIFICATIONS = "m3Jx7Qb2Vn9Kd4Ws";
 const HOUR_MS = 60 * 60_000;
@@ -190,6 +198,9 @@ describe.skipIf(!takesStandInRows)("activation after a restore or a restart", ()
       W5Z,
       N6,
       W6,
+      QUIET_KEPT,
+      QUIET_EMPTY,
+      QUIET_MARKER,
       R1,
       R2,
       W2,
@@ -199,6 +210,7 @@ describe.skipIf(!takesStandInRows)("activation after a restore or a restart", ()
       W3R,
       ...[Q1, WQ1, Q2, WQ2, Q3, WQ3, Q4, WQ4, Q5, WQ5],
       ...[Q6, WQ6, Q7, WQ7, Q8, WQ8, Q9, WQ9, Q10, WQ10],
+      ...[Q2B, WQ2B, Q6C, WQ6C, Q8X, WQ8X],
       PG1,
       WPG1,
       PG2,
@@ -826,6 +838,252 @@ describe.skipIf(!takesStandInRows)("activation after a restore or a restart", ()
     }
   });
 
+  async function quietRestore(context: Scoped, tail: 40 | 0): Promise<void> {
+    const { sid, ctx } = context.user;
+    const { started, a1, first } = await activatedPast(context);
+    await requestsAnswered(started.clock, periods);
+    const before = await until("the activated position before restore", () =>
+      readPosition(harness, context.user)
+    );
+    expect(before?.position.activated).toBe(true);
+    const watch = await watchPosition(harness, context.user);
+    try {
+      const seen = await observe(cluster, open, context.user);
+      const from = started.host.events().length;
+      const reads = catchup.requestsOf("catchup", context.user).length;
+      const identity = await restore(5000);
+      expect(identity).not.toBe(before?.position.mailbox_stream_id);
+      const jsm = await jetstreamManager(harness, { checkAPI: false });
+      const { republish } = (await jsm.streams.info(ENVOY_MAILBOXES_STREAM)).config;
+      await jsm.streams.update(ENVOY_MAILBOXES_STREAM, { republish: undefined });
+      try {
+        if (tail === 40) {
+          await jsm.streams.purge(ENVOY_MAILBOXES_STREAM, { seq: 40 });
+          const kept = await storeCopy(cluster, harness, context.user, a1);
+          expect(kept.seq).toBe(40);
+          const filler = sessionMailboxSubject(OTHER, X.user.ctx);
+          const body = new Uint8Array();
+          for (let seq = 41; seq <= 5000; seq += 1) harness.publish(filler, body);
+          await settled("the restore's filler published", harness.flush());
+          await until("the stream leader holds the restore boundary", async () => {
+            const { state } = await jsm.streams.info(ENVOY_MAILBOXES_STREAM);
+            return state.last_seq === 5000;
+          });
+          await jsm.streams.purge(ENVOY_MAILBOXES_STREAM, { filter: filler });
+        } else {
+          await jsm.streams.purge(ENVOY_MAILBOXES_STREAM, { seq: 5001 });
+        }
+      } finally {
+        await jsm.streams.update(ENVOY_MAILBOXES_STREAM, { republish });
+      }
+      const restored = await jsm.streams.info(ENVOY_MAILBOXES_STREAM);
+      expect(restored.state.last_seq).toBe(5000);
+      expect(restored.state.messages).toBe(tail === 40 ? 1 : 0);
+      expect(restored.cluster?.leader).toBeTruthy();
+      const kept = await readStream(
+        jsm,
+        ENVOY_MAILBOXES_STREAM,
+        sessionMailboxSubject(sid, ctx),
+        1
+      );
+      expect(kept.map((item) => item.seq)).toEqual(tail === 40 ? [40] : []);
+      catchup.tailSeq(sid, ctx, tail);
+      const tails = catchup.requestsOf("tail", context.user).length;
+      started.clock.advance(periods.heartbeatMs);
+      await positionWhen(
+        harness,
+        context.user,
+        "the quiet restore tail's new identity durably held before new mail",
+        (p) => p.mailbox_stream_id === identity
+      );
+      await until(
+        "the quiet restore's merged read asked",
+        () => catchup.requestsOf("catchup", context.user).length > reads
+      );
+      await requestsAnswered(started.clock, periods);
+      expect(catchup.requestsOf("tail", context.user).length - tails).toBe(1);
+      expect(readForms(context).slice(reads)[0]).toBe(true);
+      const adopted = await readPosition(harness, context.user);
+      expect(adopted?.position.mailbox_stream_id).toBe(identity);
+      expect(adopted?.position.activated).toBeUndefined();
+      expect(seen.filter((message) => message.frame === undefined)).toEqual([]);
+      await until("the identity reset observed", () =>
+        watch.writes.some((write) => write.mailbox_stream_id === identity)
+      );
+      const reset = watch.writes.find((write) => write.mailbox_stream_id === identity);
+      expect(reset).toMatchObject({ mailbox_seq: 0, read_seq: 0, accounted_seq: 0 });
+      expect(reset?.accounted_at).toBeUndefined();
+      expect(reset?.activated).toBeUndefined();
+      if (tail === 40) {
+        await until("the kept item read again without new mail", () =>
+          called(started.host, sid, from).includes(first.digest)
+        );
+      }
+      expect(called(started.host, sid, from)).toEqual(tail === 40 ? [first.digest] : []);
+      expect(shown(started.host, sid)).toEqual([first.digest]);
+
+      const beforeMarker = catchup.requestsOf("catchup", context.user).length;
+      const marker = await storeMarker(context, true);
+      expect(marker).toBe(5001);
+      await until("the rebuilt marker republished", () => observedEach(seen, [marker]));
+      const activated = await positionWhen(
+        harness,
+        context.user,
+        "activated at the rebuilt registration marker without new mail",
+        (p) =>
+          p.mailbox_stream_id === identity &&
+          p.activated === true &&
+          p.mailbox_seq === marker &&
+          p.read_seq === marker
+      );
+      expect(catchup.requestsOf("catchup", context.user).length).toBeGreaterThan(beforeMarker);
+      expect(activated.registration_seq).toBe(before.position.registration_seq);
+      expect(activated.registration_stream).toBe(before.position.registration_stream);
+      await until("the rebuilt marker read from the leader", () =>
+        observedEach(seen, [marker], "catchup")
+      );
+      expect(shown(started.host, sid)).toEqual([first.digest]);
+      expect((await jsm.streams.info(ENVOY_MAILBOXES_STREAM)).state.last_seq).toBe(5001);
+    } finally {
+      catchup.tailSeq(sid, ctx);
+      watch.stop();
+    }
+  }
+
+  test("(7, quiet restore) first run: one kept item at 40 and tail_seq 40 below restored_through 5000: the running context durably takes the new identity before new mail and activates at its rebuilt registration marker above 5000", async () => {
+    await quietRestore(QUIET_KEPT, 40);
+  });
+
+  test("(7, quiet restore) second run: no kept item and tail_seq 0 below restored_through 5000: the running context durably takes the new identity before new mail and activates at its rebuilt registration marker above 5000", async () => {
+    await quietRestore(QUIET_EMPTY, 0);
+  });
+
+  test("(7, quiet restore, retained marker) a no-host marker at 40 below restored_through 5000 advances read_seq alone before activation, and the rebuilt registration marker at 5001 activates without new mail", async () => {
+    const context = QUIET_MARKER;
+    const { sid, ctx } = context.user;
+    const { started, first } = await activatedPast(context);
+    await requestsAnswered(started.clock, periods);
+    const before = await until("the activated position before restore", () =>
+      readPosition(harness, context.user)
+    );
+    expect(before.position.activated).toBe(true);
+    const watch = await watchPosition(harness, context.user);
+    try {
+      const seen = await observe(cluster, open, context.user);
+      const from = started.host.events().length;
+      const reads = catchup.requestsOf("catchup", context.user).length;
+      const tails = catchup.requestsOf("tail", context.user).length;
+      const identity = await restore(5000);
+      expect(identity).not.toBe(before.position.mailbox_stream_id);
+      const jsm = await jetstreamManager(harness, { checkAPI: false });
+      const { republish } = (await jsm.streams.info(ENVOY_MAILBOXES_STREAM)).config;
+      await jsm.streams.update(ENVOY_MAILBOXES_STREAM, { republish: undefined });
+      try {
+        await jsm.streams.purge(ENVOY_MAILBOXES_STREAM, { seq: 40 });
+        expect(await storeMarker(context, true)).toBe(40);
+        const filler = sessionMailboxSubject(OTHER, X.user.ctx);
+        const body = new Uint8Array();
+        for (let seq = 41; seq <= 5000; seq += 1) harness.publish(filler, body);
+        await settled("the restore's filler published", harness.flush());
+        await until("the stream leader holds the restore boundary", async () => {
+          return (await jsm.streams.info(ENVOY_MAILBOXES_STREAM)).state.last_seq === 5000;
+        });
+        await jsm.streams.purge(ENVOY_MAILBOXES_STREAM, { filter: filler });
+      } finally {
+        await jsm.streams.update(ENVOY_MAILBOXES_STREAM, { republish });
+      }
+      const restored = await jsm.streams.info(ENVOY_MAILBOXES_STREAM);
+      expect(restored.state).toMatchObject({ last_seq: 5000, messages: 1 });
+      expect(restored.cluster?.leader).toBeTruthy();
+      const kept = await readStream(
+        jsm,
+        ENVOY_MAILBOXES_STREAM,
+        sessionMailboxSubject(sid, ctx),
+        1
+      );
+      expect(kept.map((item) => item.seq)).toEqual([40]);
+      started.clock.advance(periods.heartbeatMs);
+      await positionWhen(
+        harness,
+        context.user,
+        "the retained marker read before new mail",
+        (p) => p.mailbox_stream_id === identity && p.read_seq === 40
+      );
+      await until(
+        "the quiet restore's merged read asked",
+        () => catchup.requestsOf("catchup", context.user).length > reads
+      );
+      await requestsAnswered(started.clock, periods);
+      await until("the identity reset observed", () =>
+        watch.writes.some((write) => write.mailbox_stream_id === identity)
+      );
+      const reset = watch.writes.find((write) => write.mailbox_stream_id === identity);
+      expect(reset).toMatchObject({ mailbox_seq: 0, read_seq: 0, accounted_seq: 0 });
+      expect(reset?.accounted_at).toBeUndefined();
+      expect(reset?.activated).toBeUndefined();
+      const adopted = await until("the retained marker's accounted position", () =>
+        readPosition(harness, context.user)
+      );
+      expect(adopted.position).toMatchObject({
+        mailbox_stream_id: identity,
+        mailbox_seq: 0,
+        read_seq: 40,
+        source_stream_id: before.position.source_stream_id,
+        source_seq: before.position.source_seq,
+        outcome: "accounted",
+      });
+      expect(adopted.position.activated).toBeUndefined();
+      expect(catchup.requestsOf("tail", context.user).length - tails).toBe(1);
+      expect(readForms(context).slice(reads)[0]).toBe(true);
+      expect(seen.filter((message) => message.frame === undefined)).toEqual([]);
+      await until("the retained marker read from the leader", () =>
+        observedEach(seen, [40], "catchup")
+      );
+      expect(
+        started.host
+          .events()
+          .slice(from)
+          .some(
+            (event) =>
+              event.item === "gap" &&
+              event.key === `stream ${sessionMailboxSubject(sid, ctx)} ${identity} stream_replaced`
+          )
+      ).toBe(true);
+      expect(called(started.host, sid, from)).toEqual([]);
+      expect(shown(started.host, sid)).toEqual([first.digest]);
+      const beforeMarker = catchup.requestsOf("catchup", context.user).length;
+      const marker = await storeMarker(context, true);
+      expect(marker).toBe(5001);
+      await until("the rebuilt marker republished", () => observedEach(seen, [marker]));
+      const activated = await positionWhen(
+        harness,
+        context.user,
+        "activated at the rebuilt registration marker without new mail",
+        (p) =>
+          p.mailbox_stream_id === identity &&
+          p.activated === true &&
+          p.mailbox_seq === marker &&
+          p.read_seq === marker
+      );
+      expect(activated).toMatchObject({
+        registration_seq: before.position.registration_seq,
+        registration_stream: before.position.registration_stream,
+        source_stream_id: before.position.source_stream_id,
+        source_seq: before.position.source_seq,
+        outcome: "accounted",
+      });
+      expect(catchup.requestsOf("catchup", context.user).length).toBeGreaterThan(beforeMarker);
+      await until("the rebuilt marker read from the leader", () =>
+        observedEach(seen, [marker], "catchup")
+      );
+      expect(called(started.host, sid, from)).toEqual([]);
+      expect(shown(started.host, sid)).toEqual([first.digest]);
+      expect((await jsm.streams.info(ENVOY_MAILBOXES_STREAM)).state.last_seq).toBe(5001);
+    } finally {
+      watch.stop();
+    }
+  });
+
   test("(r1) a restart after activation, the marker since gone by its time limit and nothing else changed: the context takes a further copy of its own subject, stored once its start's tail answer and the read after it are done, from the live frame, and sends no merged read for it", async () => {
     const { started, marker } = await activatedPast(R1);
     await started.session.close();
@@ -999,8 +1257,7 @@ describe.skipIf(!takesStandInRows)("activation after a restore or a restart", ()
     return catchup.rebind(context.user.sid, context.user.ctx, OTHER_NOTIFICATIONS, 40, first);
   }
 
-  /** `context`'s registration resolves to A again, with the first watermark A's registration
-   *  returned, which a pair that comes back carries. */
+  /** Resolves the fixture's pair to A and explicitly supplies its initial combined watermark. */
   function backToA(context: Scoped, n: ActivatedAtA): Promise<RegistrationPair> {
     const { sid, ctx } = context.user;
     return catchup.rebind(sid, ctx, REGISTRATION_STREAM_ID, n.a.registration_seq, n.first);
@@ -1048,7 +1305,31 @@ describe.skipIf(!takesStandInRows)("activation after a restore or a restart", ()
     });
   }
 
-  /** Where a returned pair case's context starts its view again: at `marker`, which it then
+  /**
+   * The context's `nth` tail check from `from` on, which the stand-in deferred, arrives while the
+   * record still holds `activated`, so no write of the view's start again went before it; then it
+   * is answered.
+   */
+  async function answerCheck(context: Scoped, from: number, nth = 1): Promise<void> {
+    await until(`tail check ${nth}`, () => {
+      return catchup.requestsOf("tail", context.user).length >= from + nth;
+    });
+    const held = await readPosition(harness, context.user);
+    expect(held?.position.activated).toBe(true);
+    expect(catchup.release("tail")).toBe(1);
+  }
+
+  /** Stores `store`'s marker with the context's next tail check deferred, and answers that check
+   *  once it arrived while the record still holds `activated` (`answerCheck`). */
+  async function checkedAt(context: Scoped, store: () => Promise<number>): Promise<number> {
+    const from = catchup.requestsOf("tail", context.user).length;
+    catchup.defer("tail");
+    const marker = await store();
+    await answerCheck(context, from);
+    return marker;
+  }
+
+  /** Where a returned pair case's context starts its view again, and `marker`, which it then
    *  activates at. */
   interface ViewAgain {
     readonly context: Scoped;
@@ -1059,21 +1340,18 @@ describe.skipIf(!takesStandInRows)("activation after a restore or a restart", ()
     readonly pair: RegistrationPair;
     readonly first: Watermark;
     readonly marker: number;
-    /** The tail checks the context had sent before `marker` was stored. */
-    readonly tails: number;
   }
 
   /**
-   * The context sends a tail check at `marker` and then, before it handles the marker, a write
-   * that names `pair` with `first`, `read_seq` 0, no `activated` and the `mailbox_seq` of the
-   * record before it; it activates at `marker`, and the outcomes of `shownOnceThenLive` hold.
+   * The context's write that starts its view again names `pair` with `first`, `read_seq` 0, no
+   * `activated` and the `mailbox_seq` of the record before it; it activates at `marker`, and the
+   * outcomes of `shownOnceThenLive` hold.
    */
   async function startsAgainAt(view: ViewAgain): Promise<void> {
     const { writes } = view.watch;
     const activation = await until("the activation at the marker", () =>
       writes.find((write) => write.activated === true && write.mailbox_seq === view.marker)
     );
-    expect(catchup.requestsOf("tail", view.context.user).length).toBeGreaterThan(view.tails);
     const restart = restartBefore(writes, writes.indexOf(activation));
     expect(restart).toBeGreaterThan(0);
     expect(writes[restart]).toMatchObject({
@@ -1102,19 +1380,9 @@ describe.skipIf(!takesStandInRows)("activation after a restore or a restart", ()
       await backToA(Q1, n);
       expect(catchup.release("tail")).toBe(1);
       await positionWhen(harness, Q1.user, "B's marker passed", (p) => p.mailbox_seq === other);
-      const tails = catchup.requestsOf("tail", Q1.user).length;
-      const marker = await storeMarker(Q1, true);
+      const marker = await checkedAt(Q1, () => storeMarker(Q1, true));
       const [pair, first] = [n.a, n.first];
-      await startsAgainAt({
-        context: Q1,
-        started: n.started,
-        watch,
-        x,
-        pair,
-        first,
-        marker,
-        tails,
-      });
+      await startsAgainAt({ context: Q1, started: n.started, watch, x, pair, first, marker });
     } finally {
       watch.stop();
     }
@@ -1127,19 +1395,34 @@ describe.skipIf(!takesStandInRows)("activation after a restore or a restart", ()
       await toB(Q2);
       const x = await storeX(Q2, WQ2);
       await backToA(Q2, n);
-      const tails = catchup.requestsOf("tail", Q2.user).length;
-      const marker = await storeMarker(Q2, true);
+      const marker = await checkedAt(Q2, () => storeMarker(Q2, true));
       const [pair, first] = [n.a, n.first];
-      await startsAgainAt({
-        context: Q2,
-        started: n.started,
-        watch,
-        x,
-        pair,
-        first,
-        marker,
-        tails,
-      });
+      await startsAgainAt({ context: Q2, started: n.started, watch, x, pair, first, marker });
+    } finally {
+      watch.stop();
+    }
+  });
+
+  test("(q2, B answers) a second marker of A comes while the registration has moved to B, and the tail check at it answers B: N writes B with B's first watermark, read_seq 0, no activated and the mailbox_seq it held before it handles that marker, the agent is shown X once, and N activates at B's marker once fan-out stores it", async () => {
+    const n = await activatedAtA(Q2B, WQ2B);
+    const watch = await watchPosition(harness, Q2B.user);
+    try {
+      const first: Watermark = {
+        accounted_seq: n.first.accounted_seq,
+        accounted_at: formatNatsTimeStamp(BigInt(Date.now()) * 1_000_000n),
+      };
+      const pair = await toB(Q2B, first);
+      const x = await storeX(Q2B, WQ2B);
+      await checkedAt(Q2B, () =>
+        storeFanoutMarker(harness, {
+          kind: "registration",
+          mailboxSubject: sessionMailboxSubject(Q2B.user.sid, Q2B.user.ctx),
+          ...registrationMarkerSource(REGISTRATION_STREAM_ID, BigInt(n.a.registration_seq)),
+          nonce: randomId128(),
+        })
+      );
+      const marker = await storeMarker(Q2B);
+      await startsAgainAt({ context: Q2B, started: n.started, watch, x, pair, first, marker });
     } finally {
       watch.stop();
     }
@@ -1156,8 +1439,7 @@ describe.skipIf(!takesStandInRows)("activation after a restore or a restart", ()
       await backToA(Q3, n);
       catchup.boundNextRead(1);
       catchup.hold("catchup");
-      const tails = catchup.requestsOf("tail", Q3.user).length;
-      const marker = await storeMarker(Q3, true);
+      const marker = await checkedAt(Q3, () => storeMarker(Q3, true));
       const restart = await until("the view's start again", () =>
         watch.writes.find((write) => write.outcome === "registered" && write.read_seq === 0)
       );
@@ -1176,7 +1458,7 @@ describe.skipIf(!takesStandInRows)("activation after a restore or a restart", ()
       expect(stored).not.toHaveProperty("activated");
       const again = await startAgain(Q3, n.started);
       const [pair, first] = [n.a, n.first];
-      await startsAgainAt({ context: Q3, started: again, watch, x, pair, first, marker, tails });
+      await startsAgainAt({ context: Q3, started: again, watch, x, pair, first, marker });
     } finally {
       watch.stop();
     }
@@ -1197,10 +1479,18 @@ describe.skipIf(!takesStandInRows)("activation after a restore or a restart", ()
       });
       await backToA(Q4, n);
       expect(catchup.release("tail")).toBe(1);
-      const stopped = await positionWhen(harness, Q4.user, "B's marker passed", (p) => {
+      await positionWhen(harness, Q4.user, "B's marker passed", (p) => {
         return p.mailbox_seq === other;
       });
+      await requestsAnswered(n.started.clock, periods);
       await n.started.session.close();
+      const stopped = await until("the stopped position observed", async () => {
+        const held = await readPosition(harness, Q4.user);
+        return held !== undefined && Bun.deepEquals(watch.writes.at(-1), held.position)
+          ? held.position
+          : undefined;
+      });
+      expect(stopped.mailbox_seq).toBe(other);
       const kept = watch.writes.length;
       catchup.defer("tail");
       checks = catchup.requestsOf("tail", Q4.user).length;
@@ -1248,6 +1538,9 @@ describe.skipIf(!takesStandInRows)("activation after a restore or a restart", ()
         return write.read_seq === 0 || write.activated !== true;
       });
       expect(restarted).toEqual([]);
+      const seen = shown(n.started.host, Q5.user.sid);
+      expect(new Set(seen).size).toBe(seen.length);
+      expect(lowered(watch.writes)).toEqual([]);
     } finally {
       watch.stop();
     }
@@ -1255,55 +1548,129 @@ describe.skipIf(!takesStandInRows)("activation after a restore or a restart", ()
 
   test("(q6) a second marker of A is stored with nothing else changed, and later a third: N reads its view from 0 once for each of the two markers, activates at each, and takes its next copy from the live frame", async () => {
     const n = await activatedAtA(Q6, WQ6);
-    const reads = catchup.requestsOf("catchup", Q6.user).length;
-    for (const which of ["second", "third"]) {
-      const marker = await storeMarker(Q6, true);
-      await positionWhen(harness, Q6.user, `activated at the ${which} marker of A`, (p) => {
-        return p.activated === true && p.mailbox_seq === marker;
-      });
+    const watch = await watchPosition(harness, Q6.user);
+    try {
+      const reads = catchup.requestsOf("catchup", Q6.user).length;
+      for (const which of ["second", "third"]) {
+        const marker = await storeMarker(Q6, true);
+        await positionWhen(harness, Q6.user, `activated at the ${which} marker of A`, (p) => {
+          return p.activated === true && p.mailbox_seq === marker;
+        });
+      }
+      const fromZero = catchup
+        .requestsOf("catchup", Q6.user)
+        .slice(reads)
+        .filter((record) => {
+          return (
+            record.request !== undefined &&
+            "read_seq" in record.request &&
+            record.request.read_seq === 0
+          );
+        });
+      expect(fromZero).toHaveLength(2);
+      await takenLive(Q6, n.started, direct(Q6.user.sid, ALPHA, "Y"));
+      const seen = shown(n.started.host, Q6.user.sid);
+      expect(new Set(seen).size).toBe(seen.length);
+      expect(lowered(watch.writes)).toEqual([]);
+    } finally {
+      watch.stop();
     }
-    const fromZero = catchup
-      .requestsOf("catchup", Q6.user)
-      .slice(reads)
-      .filter((record) => {
-        return (
-          record.request !== undefined &&
-          "read_seq" in record.request &&
-          record.request.read_seq === 0
-        );
-      });
-    expect(fromZero).toHaveLength(2);
-    await takenLive(Q6, n.started, direct(Q6.user.sid, ALPHA, "Y"));
   });
 
-  // A's first watermark dates from its registration, two hours before the stand-in's clock, and
-  // the stand-in's rule makes a gap due for a watermark an hour old. A copy of another session
-  // after X raises the stream's tail past it, which N's next own read accounts for.
+  test("(q6, current first watermark) repeated markers of A while activated take each tail answer's current first watermark without keeping activated or lowering mailbox_seq", async () => {
+    const n = await activatedAtA(Q6C, WQ6C);
+    const watch = await watchPosition(harness, Q6C.user);
+    try {
+      const reads = catchup.requestsOf("catchup", Q6C.user).length;
+      for (const [index, which] of ["second", "third"].entries()) {
+        await requestsAnswered(n.started.clock, periods);
+        const before = await until("the position before the repeated marker", () =>
+          readPosition(harness, Q6C.user)
+        );
+        const first: Watermark = {
+          accounted_seq: Math.max(0, n.first.accounted_seq - index - 1),
+          accounted_at: formatNatsTimeStamp(
+            BigInt(Date.now() - (index + 1) * HOUR_MS) * 1_000_000n
+          ),
+        };
+        await catchup.rebind(
+          Q6C.user.sid,
+          Q6C.user.ctx,
+          REGISTRATION_STREAM_ID,
+          n.a.registration_seq,
+          first
+        );
+        const written = watch.writes.length;
+        const marker = await checkedAt(Q6C, () => storeMarker(Q6C, true));
+        const reset = await until("the current answer's first watermark installed", () =>
+          watch.writes.slice(written).find((write) => write.outcome === "registered")
+        );
+        expect(reset).toMatchObject({
+          ...n.a,
+          ...first,
+          read_seq: 0,
+          mailbox_seq: before.position.mailbox_seq,
+        });
+        expect(reset).not.toHaveProperty("activated");
+        await positionWhen(harness, Q6C.user, `activated at the ${which} marker of A`, (p) => {
+          return p.activated === true && p.mailbox_seq === marker;
+        });
+      }
+      const fromZero = catchup
+        .requestsOf("catchup", Q6C.user)
+        .slice(reads)
+        .filter((record) => {
+          return (
+            record.request !== undefined &&
+            "read_seq" in record.request &&
+            record.request.read_seq === 0
+          );
+        });
+      expect(fromZero).toHaveLength(2);
+      await takenLive(Q6C, n.started, direct(Q6C.user.sid, ALPHA, "Y"));
+      const seen = shown(n.started.host, Q6C.user.sid);
+      expect(new Set(seen).size).toBe(seen.length);
+      expect(lowered(watch.writes)).toEqual([]);
+    } finally {
+      watch.stop();
+    }
+  });
+
   test("(q7) as q2, but X has left the mailbox by its time limit before N reads the second marker of A, and N's accounted_seq stands above X: the write at that marker takes A's first watermark, below X, and the host gets a retention gap that covers X", async () => {
     const old = formatNatsTimeStamp(BigInt(Date.now() - 2 * HOUR_MS) * 1_000_000n);
     const n = await activatedAtA(Q7, WQ7, (s1) => ({ accounted_seq: s1.seq, accounted_at: old }));
     const { sid, ctx } = Q7.user;
     const watch = await watchPosition(harness, Q7.user);
     try {
+      await requestsAnswered(n.started.clock, periods);
       await toB(Q7);
       const x = await storeX(Q7, WQ7);
       await backToA(Q7, n);
-      await storeCopy(cluster, harness, X.user, direct(OTHER, ALPHA, "after X"));
-      n.started.clock.advance(periods.watermarkMinIntervalMs);
+      const afterX = await storeCopy(cluster, harness, Q7.user, direct(sid, ALPHA, "after X"));
+      await positionWhen(harness, Q7.user, "the own copy after X durable", (p) => {
+        return p.mailbox_seq === afterX.seq;
+      });
+      for (
+        let elapsed = 0;
+        elapsed < periods.watermarkMinIntervalMs;
+        elapsed += periods.heartbeatMs
+      ) {
+        await requestsAnswered(n.started.clock, periods);
+        n.started.clock.advance(periods.heartbeatMs);
+      }
       await positionWhen(harness, Q7.user, "N's own watermark above X", (p) => {
         return p.accounted_seq > x.seq;
       });
+      await requestsAnswered(n.started.clock, periods);
       const jsm = await jetstreamManager(harness, { checkAPI: false });
       await jsm.streams.deleteMessage(ENVOY_MAILBOXES_STREAM, x.seq);
       catchup.retentionAge(sid, ctx, HOUR_MS);
-      const tails = catchup.requestsOf("tail", Q7.user).length;
       const from = n.started.host.events().length;
-      const marker = await storeMarker(Q7, true);
+      const marker = await checkedAt(Q7, () => storeMarker(Q7, true));
       const { writes } = watch;
       const activation = await until("the activation at the second marker of A", () =>
         writes.find((write) => write.activated === true && write.mailbox_seq === marker)
       );
-      expect(catchup.requestsOf("tail", Q7.user).length).toBeGreaterThan(tails);
       const restart = restartBefore(writes, writes.indexOf(activation));
       expect(writes[restart]).toMatchObject({ ...n.a, read_seq: 0, ...n.first });
       expect(n.first.accounted_seq).toBeLessThan(x.seq);
@@ -1331,11 +1698,56 @@ describe.skipIf(!takesStandInRows)("activation after a restore or a restart", ()
       await toB(Q8);
       const x = await storeX(Q8, WQ8);
       await backToA(Q8, n);
-      const tails = catchup.requestsOf("tail", Q8.user).length;
       const marker = await storeMarker(Q8, true);
+      const from = catchup.requestsOf("tail", Q8.user).length;
+      catchup.defer("tail", 2);
       const again = await startAgain(Q8, n.started);
+      await answerCheck(Q8, from, 1);
+      await answerCheck(Q8, from, 2);
       const [pair, first] = [n.a, n.first];
-      await startsAgainAt({ context: Q8, started: again, watch, x, pair, first, marker, tails });
+      await startsAgainAt({ context: Q8, started: again, watch, x, pair, first, marker });
+    } finally {
+      watch.stop();
+    }
+  });
+
+  test("(q8, X expired) as q8, but X has left the mailbox by its time limit before the restart and A's first watermark is older than the stand-in's retention age: no write between the view's start again and the activation raises the watermark, and the host gets a retention gap that covers X", async () => {
+    const old = formatNatsTimeStamp(BigInt(Date.now() - 2 * HOUR_MS) * 1_000_000n);
+    const n = await activatedAtA(Q8X, WQ8X, (s1) => ({ accounted_seq: s1.seq, accounted_at: old }));
+    const { sid, ctx } = Q8X.user;
+    const watch = await watchPosition(harness, Q8X.user);
+    try {
+      await n.started.session.close();
+      await toB(Q8X);
+      const x = await storeX(Q8X, WQ8X);
+      await backToA(Q8X, n);
+      const marker = await storeMarker(Q8X, true);
+      const jsm = await jetstreamManager(harness, { checkAPI: false });
+      await jsm.streams.deleteMessage(ENVOY_MAILBOXES_STREAM, x.seq);
+      catchup.retentionAge(sid, ctx, HOUR_MS);
+      const from = n.started.host.events().length;
+      const again = await startAgain(Q8X, n.started);
+      const { writes } = watch;
+      const activation = await until("the activation at the second marker of A", () =>
+        writes.find((write) => write.activated === true && write.mailbox_seq === marker)
+      );
+      const restart = restartBefore(writes, writes.indexOf(activation));
+      expect(writes[restart]).toMatchObject({ ...n.a, read_seq: 0, ...n.first });
+      const between = writes.slice(restart, writes.indexOf(activation));
+      expect(between.map((write) => write.accounted_seq)).toEqual(
+        between.map(() => n.first.accounted_seq)
+      );
+      const subject = sessionMailboxSubject(sid, ctx);
+      const gaps = n.started.host
+        .events()
+        .slice(from)
+        .filter((event) => event.item === "gap" && event.key.startsWith(`session ${subject} `))
+        .map((event) => event.key.split(" "));
+      expect(gaps.some((key) => key[3] === "retention" && Number(key[4]) > x.seq)).toBe(true);
+      await takenLive(Q8X, again, direct(sid, ALPHA, "Y"));
+      const seen = shown(n.started.host, sid);
+      expect(new Set(seen).size).toBe(seen.length);
+      expect(lowered(writes)).toEqual([]);
     } finally {
       watch.stop();
     }
@@ -1356,18 +1768,8 @@ describe.skipIf(!takesStandInRows)("activation after a restore or a restart", ()
       const x = await storeX(Q9, WQ9);
       const z = await storeCopy(cluster, harness, Q9.user, direct(sid, ALPHA, "Z"));
       await positionWhen(harness, Q9.user, "Z handled live", (p) => p.read_seq === z.seq);
-      const tails = catchup.requestsOf("tail", Q9.user).length;
-      const marker = await otherPairMarker(Q9);
-      await startsAgainAt({
-        context: Q9,
-        started: n.started,
-        watch,
-        x,
-        pair,
-        first,
-        marker,
-        tails,
-      });
+      const marker = await checkedAt(Q9, () => otherPairMarker(Q9));
+      await startsAgainAt({ context: Q9, started: n.started, watch, x, pair, first, marker });
     } finally {
       watch.stop();
     }
@@ -1383,19 +1785,9 @@ describe.skipIf(!takesStandInRows)("activation after a restore or a restart", ()
       await toB(Q10);
       const x = await storeX(Q10, WQ10);
       await backToA(Q10, n);
-      const tails = catchup.requestsOf("tail", Q10.user).length;
-      const marker = await storeMarker(Q10, true);
+      const marker = await checkedAt(Q10, () => storeMarker(Q10, true));
       const [pair, first] = [n.a, n.first];
-      await startsAgainAt({
-        context: Q10,
-        started: n.started,
-        watch,
-        x,
-        pair,
-        first,
-        marker,
-        tails,
-      });
+      await startsAgainAt({ context: Q10, started: n.started, watch, x, pair, first, marker });
     } finally {
       watch.stop();
     }

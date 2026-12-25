@@ -272,31 +272,210 @@ _NATIVE_FULL_STORE = "^the end of a native session while catch-up's context stor
 # Each part: its name, its kind of rows, its files, and the pattern that picks its rows of them,
 # or None for all.
 _NATIVE_PARTS = [
-    ("service_pair_change", "service", ["native-pair-change"], None),
-    ("service_change_recovery", "service", ["native-change-recovery", "native-rig"], None),
-    ("service_session_protocol", "service", ["native-session-protocol", "native-inherited-read"], None),
-    ("service_session_restore", "service", ["native-session-restore", "native-send-refusal"], None),
-    ("service_send_dial", "service", ["native-send-dial", "native-session-clocks"], None),
-    ("service_session_positions", "service", ["native-session-positions", "native-ids"], None),
-    ("service_term_marker", "service", ["native-term-marker", "native-forged-source"], None),
-    ("service_session_changes", "service", ["native-session-changes", "native-session-frame-identity"], None),
-    ("service_reload_state", "service", ["native-reload-state", "native-store-answers"], None),
-    ("service_wire_text", "service", ["native-wire-text", "native-merged-view-scope", "native-handler-order"], None),
-    ("service_library_codecs_marker", "service", ["native-library-codecs"], _NATIVE_SWAPPED_MARKER),
-    ("service_library_codecs", "service", ["native-library-codecs"], "^(?!%s)" % _NATIVE_SWAPPED_MARKER[1:]),
-    ("service_report_parts", "service", ["native-report-before-replacement"], "%s(%s)[)]" % (_NATIVE_REPORT, _NATIVE_REPORT_PARTS)),
-    ("service_report_later", "service", ["native-report-before-replacement"], "%s(%s)[)]" % (_NATIVE_REPORT, _NATIVE_REPORT_LATER)),
-    ("service_report_history", "service", ["native-report-before-replacement"], "%s(%s)[)]" % (_NATIVE_REPORT, _NATIVE_REPORT_HISTORY)),
-    ("service_report_start", "service", ["native-report-before-replacement"], "%s(%s)[)]" % (_NATIVE_REPORT, _NATIVE_REPORT_START)),
-    ("service_report", "service", ["native-report-before-replacement"], "^(?!%s(%s)[)])" % (_NATIVE_REPORT[1:], "|".join([_NATIVE_REPORT_PARTS, _NATIVE_REPORT_LATER, _NATIVE_REPORT_HISTORY, _NATIVE_REPORT_START]))),
-    ("service_retention_restore", "service", ["native-roles-retention"], "%s9(, position above the tail)?[)]" % _NATIVE_RETENTION),
-    ("service_retention_backlog", "service", ["native-roles-retention"], "%s10, " % _NATIVE_RETENTION),
-    ("service_retention", "service", ["native-roles-retention"], "^(?!%s(9(, position above the tail)?[)]|10, ))" % _NATIVE_RETENTION[1:]),
-    ("service_session_end_full_store", "service", ["native-session-end"], _NATIVE_FULL_STORE),
-    ("service_session_end", "service", ["native-session-end"], "^(?!%s)" % _NATIVE_FULL_STORE[1:]),
-    ("1", "other", ["native-merged-view-changes", "native-store-answers", "native-merged-view-scope"], None),
-    ("2", "other", ["native-library-codecs", "native-merged-view-restore", "native-withheld-gap", "native-session-positions", "native-inherited-read"], None),
-    ("3", "other", ["native-rig", "native-session-changes", "native-session-clocks", "native-report-before-replacement", "native-session-protocol", "native-wire-text", "native-send-dial"], None),
+    (
+        "service_pair_change",
+        "service",
+        ["native-pair-change"],
+        None,
+    ),
+    (
+        "service_change_recovery",
+        "service",
+        [
+            "native-change-recovery",
+            "native-rig",
+        ],
+        None,
+    ),
+    (
+        "service_session_protocol",
+        "service",
+        [
+            "native-session-protocol",
+            "native-inherited-read",
+        ],
+        None,
+    ),
+    (
+        "service_session_restore",
+        "service",
+        [
+            "native-session-restore",
+            "native-send-refusal",
+        ],
+        None,
+    ),
+    (
+        "service_send_dial",
+        "service",
+        [
+            "native-send-dial",
+            "native-session-clocks",
+        ],
+        None,
+    ),
+    (
+        "service_session_positions",
+        "service",
+        [
+            "native-session-positions",
+            "native-ids",
+        ],
+        None,
+    ),
+    (
+        "service_term_marker",
+        "service",
+        [
+            "native-term-marker",
+            "native-forged-source",
+        ],
+        None,
+    ),
+    (
+        "service_session_changes",
+        "service",
+        [
+            "native-session-changes",
+            "native-session-frame-identity",
+        ],
+        None,
+    ),
+    (
+        "service_reload_state",
+        "service",
+        [
+            "native-reload-state",
+            "native-store-answers",
+        ],
+        None,
+    ),
+    (
+        "service_wire_text",
+        "service",
+        [
+            "native-wire-text",
+            "native-merged-view-scope",
+            "native-handler-order",
+        ],
+        None,
+    ),
+    (
+        "service_library_codecs_marker",
+        "service",
+        ["native-library-codecs"],
+        _NATIVE_SWAPPED_MARKER,
+    ),
+    (
+        "service_library_codecs",
+        "service",
+        ["native-library-codecs"],
+        "^(?!%s)" % _NATIVE_SWAPPED_MARKER[1:],
+    ),
+    (
+        "service_report_parts",
+        "service",
+        ["native-report-before-replacement"],
+        "%s(%s)[)]" % (_NATIVE_REPORT, _NATIVE_REPORT_PARTS),
+    ),
+    (
+        "service_report_later",
+        "service",
+        ["native-report-before-replacement"],
+        "%s(%s)[)]" % (_NATIVE_REPORT, _NATIVE_REPORT_LATER),
+    ),
+    (
+        "service_report_history",
+        "service",
+        ["native-report-before-replacement"],
+        "%s(%s)[)]" % (_NATIVE_REPORT, _NATIVE_REPORT_HISTORY),
+    ),
+    (
+        "service_report_start",
+        "service",
+        ["native-report-before-replacement"],
+        "%s(%s)[)]" % (_NATIVE_REPORT, _NATIVE_REPORT_START),
+    ),
+    (
+        "service_report",
+        "service",
+        ["native-report-before-replacement"],
+        "^(?!%s(%s)[)])" % (
+            _NATIVE_REPORT[1:],
+            "|".join([
+                _NATIVE_REPORT_PARTS,
+                _NATIVE_REPORT_LATER,
+                _NATIVE_REPORT_HISTORY,
+                _NATIVE_REPORT_START,
+            ]),
+        ),
+    ),
+    (
+        "service_retention_restore",
+        "service",
+        ["native-roles-retention"],
+        "%s9(, position above the tail)?[)]" % _NATIVE_RETENTION,
+    ),
+    (
+        "service_retention_backlog",
+        "service",
+        ["native-roles-retention"],
+        "%s10, " % _NATIVE_RETENTION,
+    ),
+    (
+        "service_retention",
+        "service",
+        ["native-roles-retention"],
+        "^(?!%s(9(, position above the tail)?[)]|10, ))" % _NATIVE_RETENTION[1:],
+    ),
+    (
+        "service_session_end_full_store",
+        "service",
+        ["native-session-end"],
+        _NATIVE_FULL_STORE,
+    ),
+    (
+        "service_session_end",
+        "service",
+        ["native-session-end"],
+        "^(?!%s)" % _NATIVE_FULL_STORE[1:],
+    ),
+    (
+        "1",
+        "other",
+        [
+            "native-merged-view-changes",
+            "native-store-answers",
+            "native-merged-view-scope",
+        ],
+        None,
+    ),
+    (
+        "2",
+        "other",
+        [
+            "native-library-codecs",
+            "native-merged-view-restore",
+            "native-withheld-gap",
+            "native-session-positions",
+            "native-inherited-read",
+        ],
+        None,
+    ),
+    (
+        "3",
+        "other",
+        [
+            "native-rig",
+            "native-session-changes",
+            "native-session-clocks",
+            "native-report-before-replacement",
+            "native-session-protocol",
+            "native-wire-text",
+            "native-send-dial",
+        ],
+        None,
+    ),
 ]
 
 _NATIVE_REST = [
@@ -310,7 +489,10 @@ _NATIVE_REST = [
         ],
         None,
     )
-    for name, kind in [("service_rest", "service"), ("4", "other")]
+    for name, kind in [
+        ("service_rest", "service"),
+        ("4", "other"),
+    ]
 ]
 
 _NATIVE_SERVICE_ENV = {
@@ -339,7 +521,9 @@ _NATIVE_OTHER_ENV = {
             "-t",
             "\"%s\"" % pattern,
         ] if pattern else []) + ["./src/__tests__/%s.test.ts" % file for file in files],
-        data = _TEST_DATA + _TEST_SUPPORT + ([_CATCHUP_RIG] if kind == "service" else []),
+        data = _TEST_DATA + _TEST_SUPPORT + ([_CATCHUP_RIG] if kind == "service" else []) + (
+            ["src/__tests__/native-term-marker.test.ts"] if kind == "service" and "native-library-codecs" in files else []
+        ),
         env = _NATIVE_SERVICE_ENV if kind == "service" else _NATIVE_OTHER_ENV,
         images = ["//bazel/images:ci_nats_2_15_4_alpine"],
         overlay = API_GENERATED,

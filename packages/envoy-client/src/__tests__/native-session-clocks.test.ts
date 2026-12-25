@@ -28,6 +28,7 @@ import {
   mailboxesState,
   type NativeSessionUser,
   nativeCluster,
+  storeFanoutMarker,
   useNativeClusterDirectory,
 } from "../../test/native/cluster";
 import { type ConnectionGate, connectionGate } from "../../test/native/connection-gate";
@@ -56,6 +57,7 @@ import { rowDrivesRetries } from "../../test/native/unavailable-retries";
 import { holdQueueSubject, pauseQueue, queuedRequest } from "../../test/native/work-queue";
 import { startStallProxy } from "../../test/stall-proxy";
 import { type NativePeriods, nativePeriods } from "../native/clock";
+import { randomId128 } from "../native/ids";
 import type { NativePresenceMetadata } from "../native/presence";
 import type { AgentStreamControl, NativeSession } from "../native/session";
 
@@ -87,8 +89,6 @@ const WATERMARK = sessionUser("sess-clocks-watermark");
 const GAP = sessionUser("sess-clocks-gap");
 const LATE = sessionUser("sess-clocks-late");
 const BROKEN = sessionUser("sess-clocks-broken");
-/** A mailbox no session reads, whose copies only move the stream's tail. */
-const FILLER = sessionUser("sess-clocks-filler");
 
 const HOUR_MS = 60 * 60 * 1000;
 
@@ -530,10 +530,6 @@ describe.skipIf(!takesStandInRows)(
       return { clock, host };
     }
 
-    // A fully accounted read sets accounted_seq to its tail and accounted_at to the time the
-    // catch-up service returned, in a write of its own whose outcome is accounted, and two fully
-    // accounted reads within an hour write it once. accounted_at is the catch-up service's clock,
-    // never the host's.
     test("a fully accounted read writes its tail and the time the catch-up service returned as the watermark, outcome accounted, keeping the position and the source; a second within an hour of the injected clock writes none, and one an hour on writes it again", async () => {
       const periods = nativePeriods();
       const at = (ms: number) => formatNatsTimeStamp(BigInt(ms) * 1_000_000n);
@@ -541,8 +537,6 @@ describe.skipIf(!takesStandInRows)(
       const watch = await watchPosition(harness, WATERMARK);
       try {
         const { clock } = await begin(WATERMARK, periods);
-        // The read that activates the context accounts through its registration marker, which the
-        // stand-in stored after the copy.
         const jsm = await jetstreamManager(harness, { checkAPI: false });
         const marker = await until("the registration marker", async () => {
           const last = await jsm.streams
@@ -555,8 +549,6 @@ describe.skipIf(!takesStandInRows)(
         const handled = await until("the copy's write", () =>
           watch.writes.find((write) => write.mailbox_seq === copy.seq)
         );
-        // The copy's write holds the registration answer's watermark, below the marker; the read's
-        // own watermark comes in a write of its own after it.
         expect(handled.outcome).toBe("handled");
         expect(handled.accounted_seq).toBeLessThan(marker);
         const first = await until("the read's watermark", () =>
@@ -568,12 +560,17 @@ describe.skipIf(!takesStandInRows)(
           source_stream_id: SOURCE_STREAM,
           source_seq: 1,
         });
-        // The catch-up service's own clock, not the injected one the session and its host read.
         expect(first.accounted_at).toBe(at(catchupNow));
-        // The stream's tail moves; the heartbeat's read accounts for it within the hour and writes
-        // no watermark, so the next copy's write still holds the first read's.
         await requestsAnswered(clock, periods);
-        const filler = await storeCopy(cluster, harness, FILLER, { label: "tail" });
+        const tailMarker = await storeFanoutMarker(harness, {
+          kind: "rebuild_complete",
+          mailboxSubject: sessionMailboxSubject(WATERMARK.sid, WATERMARK.ctx),
+          recoveryId: `recovery-${randomId128()}`,
+        });
+        await positionWhen(harness, WATERMARK, "the own tail marker durable", (p) => {
+          return p.mailbox_seq === tailMarker;
+        });
+        await requestsAnswered(clock, periods);
         const reads = catchup.requestsOf("catchup", WATERMARK).length;
         clock.advance(periods.heartbeatMs);
         await until(
@@ -590,13 +587,18 @@ describe.skipIf(!takesStandInRows)(
           accounted_seq: first.accounted_seq,
           accounted_at: first.accounted_at,
         });
-        expect(within.accounted_seq).toBeLessThan(filler.seq);
-        // An hour on, a fully accounted read writes the watermark again, by itself, at the catch-up
-        // service's time then.
+        expect(within.accounted_seq).toBeLessThan(tailMarker);
         await requestsAnswered(clock, periods);
         catchupNow += HOUR_MS;
         const before = catchup.requestsOf("catchup", WATERMARK).length;
-        clock.advance(periods.watermarkMinIntervalMs);
+        for (
+          let elapsed = 0;
+          elapsed < periods.watermarkMinIntervalMs;
+          elapsed += periods.heartbeatMs
+        ) {
+          await requestsAnswered(clock, periods);
+          clock.advance(periods.heartbeatMs);
+        }
         await until(
           "the read an hour on",
           () => catchup.requestsOf("catchup", WATERMARK).length > before
@@ -621,15 +623,25 @@ describe.skipIf(!takesStandInRows)(
       const periods = nativePeriods();
       const copy = await storeCopy(cluster, harness, GAP, { label: "first" });
       const { clock, host } = await begin(GAP, periods);
-      // The registration's marker, stored after the copy, activates the context and moves
-      // mailbox_seq to it.
-      const active = await positionWhen(
+      const activated = await positionWhen(
         harness,
         GAP,
         "the activation's position",
         (p) => p.mailbox_seq > copy.seq
       );
-      await storeCopy(cluster, harness, FILLER, { label: "tail" });
+      await positionWhen(harness, GAP, "the first read's watermark", (p) => {
+        return p.accounted_seq >= activated.mailbox_seq;
+      });
+      await requestsAnswered(clock, periods);
+      const marker = await storeFanoutMarker(harness, {
+        kind: "rebuild_complete",
+        mailboxSubject: sessionMailboxSubject(GAP.sid, GAP.ctx),
+        recoveryId: `recovery-${randomId128()}`,
+      });
+      const active = await positionWhen(harness, GAP, "the own tail marker durable", (p) => {
+        return p.mailbox_seq === marker;
+      });
+      await requestsAnswered(clock, periods);
       const { tail } = await mailboxesState(await jetstreamManager(harness, { checkAPI: false }));
       catchup.answerGap({ kind: "retention", first_seq: BigInt(tail + 1) });
       clock.advance(periods.heartbeatMs);

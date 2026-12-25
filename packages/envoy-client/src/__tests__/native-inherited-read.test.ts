@@ -52,15 +52,16 @@ import {
   readPosition,
   requestsAnswered,
   START_MS,
+  sessionOptions,
   sessionUser,
-  startSession,
   storeCopy,
+  storeCopyToTheNanosecond,
   TOKEN,
   watchPosition,
 } from "../../test/native/session-harness";
 import { type NativePeriods, nativePeriods } from "../native/clock";
 import type { HandleOutcome, NativeGapReport, NativeHost } from "../native/host";
-import type { AgentStreamControl, NativeSession } from "../native/session";
+import { type AgentStreamControl, type NativeSession, startNativeSession } from "../native/session";
 
 // Predecessor mail on the three-server cluster: a heartbeat tail check that finds a predecessor
 // holding deliverable mail makes the library send an inherited read, and it takes the
@@ -124,6 +125,34 @@ const DEAD_GONE = sessionUser("sess-inherit-dead-gone");
 const PRED_DEAD_GONE = sessionUser("sess-inherit-pred-dead-gone");
 const DEAD_HELD = sessionUser("sess-inherit-dead-held");
 const PRED_DEAD_HELD = sessionUser("sess-inherit-pred-dead-held");
+const TERMINAL_PREFIX = [
+  {
+    code: "copy_not_found",
+    user: sessionUser("sess-inherit-prefix-gone"),
+    predecessor: sessionUser("sess-inherit-prefix-pred-gone"),
+  },
+  {
+    code: "bad_request",
+    user: sessionUser("sess-inherit-prefix-bad"),
+    predecessor: sessionUser("sess-inherit-prefix-pred-bad"),
+  },
+] as const;
+const LOST_PREFIX = [
+  {
+    code: "copy_not_found",
+    user: sessionUser("sess-inherit-prefix-lost-gone"),
+    predecessor: sessionUser("sess-inherit-prefix-lost-pred-gone"),
+  },
+  {
+    code: "bad_request",
+    user: sessionUser("sess-inherit-prefix-lost-bad"),
+    predecessor: sessionUser("sess-inherit-prefix-lost-pred-bad"),
+  },
+] as const;
+const RETRIED_PREFIX = sessionUser("sess-inherit-prefix-retried");
+const PRED_RETRIED_PREFIX = sessionUser("sess-inherit-prefix-pred-retried");
+const PENDING_PREFIX = sessionUser("sess-inherit-prefix-pending");
+const PRED_PENDING_PREFIX = sessionUser("sess-inherit-prefix-pred-pending");
 
 /** The body of a copy the library refuses for good (`envelope_refused`): no JSON. */
 const NO_JSON = new TextEncoder().encode("a message that is no JSON");
@@ -152,6 +181,7 @@ async function beginOn(
     readonly gate?: ConnectionGate;
     readonly periods?: NativePeriods;
     readonly closeOn?: (gap: NativeGapReport, outcome: HandleOutcome) => boolean;
+    readonly bufferFrames?: number;
   } = {}
 ): Promise<Begun> {
   const clock = drivenClock(START_MS);
@@ -170,7 +200,7 @@ async function beginOn(
             return outcome;
           },
         };
-  const session = await startSession({
+  const start = sessionOptions({
     cluster,
     user,
     clock,
@@ -179,6 +209,15 @@ async function beginOn(
     controls,
     ...(options.token === undefined ? {} : { token: options.token }),
     ...(options.gate === undefined ? {} : { connect: options.gate.connect }),
+  });
+  const session = await startNativeSession({
+    ...start,
+    ...(options.bufferFrames === undefined
+      ? {}
+      : {
+          liveBuffer: { ...start.liveBuffer, frames: options.bufferFrames },
+          rolePage: { ...start.rolePage, frames: 1, reserve: { frames: 0, bytes: 0 } },
+        }),
   });
   started = session;
   sessions.push(session);
@@ -553,7 +592,17 @@ describe.skipIf(!takesStandInRows)(
   "predecessor mail through the inherited read, on the catch-up stand-in",
   () => {
     const cluster = nativeCluster(clusterDirectory, {
-      sessions: [PAGED, GAP_TOLD, GAP_RESTARTED, DEAD_GONE, DEAD_HELD],
+      sessions: [
+        PAGED,
+        GAP_TOLD,
+        GAP_RESTARTED,
+        DEAD_GONE,
+        DEAD_HELD,
+        ...TERMINAL_PREFIX.map(({ user }) => user),
+        ...LOST_PREFIX.map(({ user }) => user),
+        RETRIED_PREFIX,
+        PENDING_PREFIX,
+      ],
     });
     const sessions: NativeSession[] = [];
     let harness: NatsConnection;
@@ -768,7 +817,8 @@ describe.skipIf(!takesStandInRows)(
     });
 
     /** Once `user`'s context activated, names `predecessor` its predecessor and stores, in the
-     *  predecessor's mailbox, a copy the library refuses for good and a further copy. */
+     *  predecessor's mailbox, a copy the library refuses for good, at a time whose ninth
+     *  fractional digit is not zero, and a further copy. */
     async function predecessorCopies(
       begun: Begun,
       user: NativeSessionUser,
@@ -777,14 +827,16 @@ describe.skipIf(!takesStandInRows)(
       await positionWhen(harness, user, "the context activated", (p) => p.read_seq > 0);
       await requestsAnswered(begun.clock, periods);
       catchup.predecessors(user.sid, [predecessor.sid]);
-      const refused = await storeCopy(cluster, harness, predecessor, {
-        label: `${predecessor.sid} refused`,
-        envelope: NO_JSON,
-      });
+      const { copy: refused, storedAt } = await storeCopyToTheNanosecond(
+        cluster,
+        harness,
+        predecessor,
+        { label: `${predecessor.sid} refused`, envelope: NO_JSON }
+      );
       const further = await storeCopy(cluster, harness, predecessor, {
         label: `${predecessor.sid} further`,
       });
-      return { refused, further };
+      return { refused, storedAt, further };
     }
 
     test("(d5) a dead letter of a predecessor's copy, gone from P's mailbox when the request arrives and answered copy_not_found, is asked once and ends: counted by its code, one ERROR line, no refused write, and the host gets P's further copy, which the next report of P's progress names", async () => {
@@ -795,7 +847,11 @@ describe.skipIf(!takesStandInRows)(
       try {
         const begun = await beginOn(cluster, sessions, DEAD_GONE, hostDirectory());
         const { clock, host, session, running } = begun;
-        const { refused, further } = await predecessorCopies(begun, DEAD_GONE, PRED_DEAD_GONE);
+        const { refused, storedAt, further } = await predecessorCopies(
+          begun,
+          DEAD_GONE,
+          PRED_DEAD_GONE
+        );
         catchup.defer("deadletter");
         heartbeat(clock);
         await until("the dead letter asked", () => {
@@ -825,6 +881,7 @@ describe.skipIf(!takesStandInRows)(
               request_id: expect.any(String),
               mailbox_seq: refused.seq,
               mailbox_stream_id: await cluster.mailboxStreamId(),
+              stored_at: storedAt,
               reason: "envelope_refused",
               detail: expect.any(String),
             },
@@ -851,12 +908,542 @@ describe.skipIf(!takesStandInRows)(
       }
     });
 
+    for (const { code, user, predecessor } of TERMINAL_PREFIX) {
+      test(`(d8) terminal inherited prefix ${code}: buffer=1 excludes A, reports only A before reading B, and delivers B before expiry without a handled record for A`, async () => {
+        const log = await requestLog(cluster, harness, user);
+        const errors = spyOn(console, "error").mockImplementation(() => {});
+        const gate = connectionGate();
+        const begun = await beginOn(cluster, sessions, user, hostDirectory(), {
+          gate,
+          bufferFrames: 1,
+        });
+        const { clock, host, session, controls, running } = begun;
+        const seen = await observe(cluster, open, user);
+        const { refused, storedAt, further } = await predecessorCopies(begun, user, predecessor);
+        const before = await readPosition(harness, user);
+        const watch = await watchPosition(harness, user);
+        const identity = await cluster.mailboxStreamId();
+        let reads = 0;
+        gate.hold("inherited", { which: () => ++reads > 1 });
+        catchup.refuseDeadLettersOf(identity, { code });
+        catchup.hold("inherited");
+        try {
+          heartbeat(clock);
+          await until("A and B arrived before the inherited answer", () => {
+            running();
+            return observedEach(seen, [refused.seq, further.seq], "catchup");
+          });
+          await fence(harness, user.sid, controls);
+          expect(catchup.requestsOf("deadletter", user)).toEqual([]);
+          const releasedAt = clock.now();
+          expect(catchup.release("inherited")).toBe(1);
+          await until("the next inherited read held after terminal A", () => {
+            running();
+            return gate.held("inherited").length === 1;
+          });
+          const next = gate.held("inherited")[0];
+          expect(decodeCatchup("CatchupInheritedRequest", next?.data as string).progress).toEqual([
+            { session: predecessor.sid, last_seq: BigInt(refused.seq) },
+          ]);
+          expect(shown(host, user.sid)).toEqual([]);
+          expect(host.record().sessions[user.sid]?.copies[refused.digest]).toBeUndefined();
+          expect(gate.release("inherited")).toBe(1);
+          await until("B reached the host after terminal A", () => {
+            running();
+            return shown(host, user.sid).includes(further.digest);
+          });
+          expect(clock.now()).toBe(releasedAt);
+          await requestsAnswered(clock, periods);
+          heartbeat(clock);
+          await until("the progress through B stored", () => {
+            running();
+            return (
+              catchup.predecessorProgress(user.sid, user.ctx, predecessor.sid)?.progress ===
+              further.seq
+            );
+          });
+          expect(reportedOf(log, predecessor)).toEqual([BigInt(refused.seq), BigInt(further.seq)]);
+          expect(shown(host, user.sid)).toEqual([further.digest]);
+          expect(Object.keys(host.record().sessions[user.sid]?.copies ?? {})).toEqual([
+            further.digest,
+          ]);
+          expect(catchup.requestsOf("deadletter", user).map(({ request }) => request)).toEqual([
+            {
+              request_id: expect.any(String),
+              mailbox_seq: refused.seq,
+              mailbox_stream_id: identity,
+              stored_at: storedAt,
+              reason: "envelope_refused",
+              detail: expect.any(String),
+            },
+          ]);
+          expect(catchup.deadLettersOf(user)).toEqual([]);
+          expect(session.counters().deadLetterRefusals).toEqual({
+            copy_not_found: code === "copy_not_found" ? 1 : 0,
+            bad_request: code === "bad_request" ? 1 : 0,
+          });
+          const lines = errors.mock.calls
+            .map((call) => String(call[0]))
+            .filter(
+              (line) => line.startsWith("ERROR ") && line.includes(` mailbox_seq ${refused.seq} `)
+            );
+          expect(lines).toHaveLength(1);
+          expect(lines[0]).toContain(code);
+          expect(lines[0]).toContain("envelope_refused");
+          expect(lines[0]).toContain(refused.digest);
+          expect(
+            watch.writes.filter(
+              (write) => write.outcome === "handled" || write.outcome === "refused"
+            )
+          ).toEqual([]);
+          const after = await readPosition(harness, user);
+          expect(after?.position.mailbox_seq).toBe(before?.position.mailbox_seq as number);
+          expect(after?.position.read_seq).toBe(before?.position.read_seq as number);
+          expect(await readPosition(harness, predecessor)).toBeUndefined();
+        } finally {
+          catchup.refuseDeadLettersOf(identity);
+          gate.release();
+          watch.stop();
+          errors.mockRestore();
+          log.stop();
+        }
+      });
+    }
+
+    for (const { code, user, predecessor } of LOST_PREFIX) {
+      test(`(d8) lost predecessor-progress report ${code}: buffer=1 recovers the lost prefix through terminal A and delivers B before expiry`, async () => {
+        const retryPeriods = nativePeriods({
+          heartbeatMs: periods.heartbeatMs,
+          presenceMs: DAY_MS,
+          catchupAnswerWaitMs: 10_000,
+        });
+        const log = await requestLog(cluster, harness, user);
+        const errors = spyOn(console, "error").mockImplementation(() => {});
+        const gate = connectionGate();
+        const begun = await beginOn(cluster, sessions, user, hostDirectory(), {
+          gate,
+          bufferFrames: 1,
+          periods: retryPeriods,
+        });
+        const { clock, host, session, controls, running } = begun;
+        const { refused, storedAt, further } = await predecessorCopies(begun, user, predecessor);
+        await requestsAnswered(clock, retryPeriods);
+        const before = await readPosition(harness, user);
+        const predecessorBefore = await readPosition(harness, predecessor);
+        const watch = await watchPosition(harness, user);
+        const identity = await cluster.mailboxStreamId();
+        let lost: { readonly verb: string; readonly data: string } | undefined;
+        for (const verb of ["tail", "inherited"] as const) {
+          gate.drop(verb, {
+            which: (body) => {
+              const progress =
+                verb === "tail"
+                  ? decodeCatchup("CatchupTailRequest", body).progress
+                  : decodeCatchup("CatchupInheritedRequest", body).progress;
+              if (
+                lost !== undefined ||
+                !progress?.some(({ session }) => session === predecessor.sid)
+              ) {
+                return false;
+              }
+              expect(progress).toEqual([
+                { session: predecessor.sid, last_seq: BigInt(refused.seq) },
+              ]);
+              lost = { verb, data: new TextDecoder().decode(body) };
+              return true;
+            },
+          });
+          gate.hold(verb, { which: () => lost !== undefined });
+        }
+        catchup.refuseDeadLettersOf(identity, { code });
+        try {
+          heartbeat(clock);
+          await until("the first report through terminal A was lost before the service", () => {
+            running();
+            return lost;
+          });
+          await fence(harness, user.sid, controls);
+          expect(log.requests).not.toContainEqual(lost);
+          expect(reportedOf(log, predecessor)).toEqual([]);
+          expect(catchup.predecessorProgress(user.sid, user.ctx, predecessor.sid)).toEqual({
+            identity,
+            progress: 0,
+            sentThrough: further.seq,
+          });
+          expect(session.counters().deadLetterRefusals[code]).toBeGreaterThan(0);
+          expect(shown(host, user.sid)).toEqual([]);
+          expect(host.record().sessions[user.sid]?.copies[refused.digest]).toBeUndefined();
+
+          gate.release();
+          heartbeat(clock);
+          const recoveredAt = clock.now();
+          await until("B reaches the host before expiry after a lost progress report", () => {
+            running();
+            return shown(host, user.sid).includes(further.digest);
+          });
+          expect(clock.now()).toBe(recoveredAt);
+          expect(reportedOf(log, predecessor)).toContain(BigInt(refused.seq));
+          await requestsAnswered(clock, retryPeriods);
+          heartbeat(clock);
+          await until("the recovered prefix through B stored", () => {
+            running();
+            return (
+              catchup.predecessorProgress(user.sid, user.ctx, predecessor.sid)?.progress ===
+              further.seq
+            );
+          });
+          expect(shown(host, user.sid)).toEqual([further.digest]);
+          expect(Object.keys(host.record().sessions[user.sid]?.copies ?? {})).toEqual([
+            further.digest,
+          ]);
+          const requests = catchup.requestsOf("deadletter", user);
+          expect(requests.length).toBeGreaterThan(0);
+          for (const { request } of requests) {
+            expect(request).toEqual({
+              request_id: expect.any(String),
+              mailbox_seq: refused.seq,
+              mailbox_stream_id: identity,
+              stored_at: storedAt,
+              reason: "envelope_refused",
+              detail: expect.any(String),
+            });
+          }
+          expect(catchup.deadLettersOf(user)).toEqual([]);
+          const refusals = session.counters().deadLetterRefusals;
+          expect(refusals[code]).toBe(requests.length);
+          expect(refusals[code === "bad_request" ? "copy_not_found" : "bad_request"]).toBe(0);
+          const lines = errors.mock.calls
+            .map((call) => String(call[0]))
+            .filter(
+              (line) => line.startsWith("ERROR ") && line.includes(` mailbox_seq ${refused.seq} `)
+            );
+          expect(lines).toHaveLength(refusals[code]);
+          for (const line of lines) {
+            expect(line).toContain(code);
+            expect(line).toContain("envelope_refused");
+            expect(line).toContain(refused.digest);
+          }
+          expect(
+            watch.writes.filter(
+              (write) => write.outcome === "handled" || write.outcome === "refused"
+            )
+          ).toEqual([]);
+          const after = await readPosition(harness, user);
+          expect(after?.position.mailbox_seq).toBe(before?.position.mailbox_seq as number);
+          expect(after?.position.read_seq).toBe(before?.position.read_seq as number);
+          expect(await readPosition(harness, predecessor)).toEqual(predecessorBefore);
+        } finally {
+          catchup.refuseDeadLettersOf(identity);
+          gate.release();
+          watch.stop();
+          errors.mockRestore();
+          log.stop();
+        }
+      });
+    }
+
+    test("(d8) inherited prefix retry barriers: buffer=1 keeps A before unavailable and lost answers, then bad_request excludes A and delivers B", async () => {
+      const user = RETRIED_PREFIX;
+      const predecessor = PRED_RETRIED_PREFIX;
+      const retryPeriods = nativePeriods({
+        heartbeatMs: periods.heartbeatMs,
+        presenceMs: DAY_MS,
+        catchupAnswerWaitMs: 150_000,
+      });
+      const log = await requestLog(cluster, harness, user);
+      const errors = spyOn(console, "error").mockImplementation(() => {});
+      const begun = await beginOn(cluster, sessions, user, hostDirectory(), {
+        bufferFrames: 1,
+        periods: retryPeriods,
+      });
+      const { clock, host, session, controls, running } = begun;
+      const seen = await observe(cluster, open, user);
+      const { refused, storedAt, further } = await predecessorCopies(begun, user, predecessor);
+      await requestsAnswered(clock, retryPeriods);
+      const before = await readPosition(harness, user);
+      const watch = await watchPosition(harness, user);
+      const identity = await cluster.mailboxStreamId();
+      const retryAfterMs = periods.heartbeatMs + 30_000;
+      catchup.refuse("deadletter", { code: "unavailable", retry_after_ms: retryAfterMs });
+      catchup.refuseDeadLettersOf(identity, { code: "bad_request" });
+      catchup.hold("inherited");
+      try {
+        heartbeat(clock);
+        await until("A and B arrived before the retry run's inherited answer", () => {
+          running();
+          return observedEach(seen, [refused.seq, further.seq], "catchup");
+        });
+        await fence(harness, user.sid, controls);
+        expect(catchup.release("inherited")).toBe(1);
+        await until("the unavailable dead letter's retry armed", () => {
+          running();
+          return (
+            catchup.requestsOf("deadletter", user).length === 1 &&
+            clock.pending().some((timer) => timer.ms === retryAfterMs)
+          );
+        });
+        let tails = log.requests.filter(({ verb }) => verb === "tail").length;
+        heartbeat(clock);
+        await until(
+          "the tail check during unavailable was sent",
+          () => log.requests.filter(({ verb }) => verb === "tail").length > tails
+        );
+        await fence(harness, user.sid, controls);
+        expect(reportedOf(log, predecessor)).toEqual([]);
+        expect(
+          catchup.predecessorProgress(user.sid, user.ctx, predecessor.sid)?.progress ?? 0
+        ).toBe(0);
+        expect(shown(host, user.sid)).toEqual([]);
+        expect(catchup.requestsOf("deadletter", user)).toHaveLength(1);
+        expect(session.counters().deadLetterRefusals).toEqual({
+          copy_not_found: 0,
+          bad_request: 0,
+        });
+        await requestsAnswered(clock, retryPeriods);
+        catchup.dropAnswer("deadletter");
+        const retry = clock.pending().find((timer) => timer.ms === retryAfterMs);
+        if (retry === undefined) throw new Error("the unavailable retry is not armed");
+        clock.advance(retry.dueAt - clock.now());
+        await until("the second dead letter arrived and has no answer", () => {
+          running();
+          return catchup.requestsOf("deadletter", user).length === 2;
+        });
+        const unanswered = clock
+          .pending()
+          .find((timer) => timer.ms === retryPeriods.catchupAnswerWaitMs);
+        if (unanswered === undefined) throw new Error("the lost answer's wait is not armed");
+        tails = log.requests.filter(({ verb }) => verb === "tail").length;
+        heartbeat(clock);
+        await until(
+          "the tail check during the lost answer was answered",
+          () =>
+            log.requests.filter(({ verb }) => verb === "tail").length > tails &&
+            clock.pending().filter((timer) => timer.ms === retryPeriods.catchupAnswerWaitMs)
+              .length === 1
+        );
+        await fence(harness, user.sid, controls);
+        expect(reportedOf(log, predecessor)).toEqual([]);
+        expect(
+          catchup.predecessorProgress(user.sid, user.ctx, predecessor.sid)?.progress ?? 0
+        ).toBe(0);
+        expect(shown(host, user.sid)).toEqual([]);
+        expect(catchup.requestsOf("deadletter", user)).toHaveLength(2);
+        expect(catchup.deadLettersOf(user)).toEqual([]);
+        expect(session.counters().deadLetterRefusals).toEqual({
+          copy_not_found: 0,
+          bad_request: 0,
+        });
+        clock.advance(unanswered.dueAt - clock.now());
+        await until("bad_request ended A and B reached the host", () => {
+          running();
+          return shown(host, user.sid).includes(further.digest);
+        });
+        await requestsAnswered(clock, retryPeriods);
+        heartbeat(clock);
+        await until("the retry run's progress through B stored", () => {
+          running();
+          return (
+            catchup.predecessorProgress(user.sid, user.ctx, predecessor.sid)?.progress ===
+            further.seq
+          );
+        });
+        const requests = catchup.requestsOf("deadletter", user);
+        const expected = {
+          request_id: expect.any(String),
+          mailbox_seq: refused.seq,
+          mailbox_stream_id: identity,
+          stored_at: storedAt,
+          reason: "envelope_refused",
+          detail: expect.any(String),
+        };
+        expect(requests.map(({ request }) => request)).toEqual([expected, expected, expected]);
+        expect(new Set(requests.map(({ request }) => JSON.stringify(request))).size).toBe(1);
+        expect(reportedOf(log, predecessor)).toEqual([BigInt(refused.seq), BigInt(further.seq)]);
+        expect(shown(host, user.sid)).toEqual([further.digest]);
+        expect(Object.keys(host.record().sessions[user.sid]?.copies ?? {})).toEqual([
+          further.digest,
+        ]);
+        expect(catchup.deadLettersOf(user)).toEqual([]);
+        expect(session.counters().deadLetterRefusals).toEqual({
+          copy_not_found: 0,
+          bad_request: 1,
+        });
+        const lines = errors.mock.calls
+          .map((call) => String(call[0]))
+          .filter(
+            (line) => line.startsWith("ERROR ") && line.includes(` mailbox_seq ${refused.seq} `)
+          );
+        expect(lines).toHaveLength(1);
+        expect(lines[0]).toContain("bad_request");
+        expect(lines[0]).toContain("envelope_refused");
+        expect(lines[0]).toContain(refused.digest);
+        expect(
+          watch.writes.filter((write) => write.outcome === "handled" || write.outcome === "refused")
+        ).toEqual([]);
+        const after = await readPosition(harness, user);
+        expect(after?.position.mailbox_seq).toBe(before?.position.mailbox_seq as number);
+        expect(after?.position.read_seq).toBe(before?.position.read_seq as number);
+        expect(await readPosition(harness, predecessor)).toBeUndefined();
+      } finally {
+        catchup.refuseDeadLettersOf(identity);
+        watch.stop();
+        errors.mockRestore();
+        log.stop();
+      }
+    });
+
+    test("(d8) inherited prefix pending host work: a terminal answer passes neither an earlier pending copy nor the unprocessed answer tail", async () => {
+      const user = PENDING_PREFIX;
+      const predecessor = PRED_PENDING_PREFIX;
+      const log = await requestLog(cluster, harness, user);
+      const errors = spyOn(console, "error").mockImplementation(() => {});
+      const begun = await beginOn(cluster, sessions, user, hostDirectory(), { bufferFrames: 3 });
+      const { clock, host, session, controls, running } = begun;
+      await positionWhen(harness, user, "the context activated", (p) => p.read_seq > 0);
+      await requestsAnswered(clock, periods);
+      catchup.predecessors(user.sid, [predecessor.sid]);
+      const earlier = await storeCopy(cluster, harness, predecessor, {
+        label: "pending prefix earlier",
+      });
+      const { copy: refused, storedAt } = await storeCopyToTheNanosecond(
+        cluster,
+        harness,
+        predecessor,
+        { label: "pending prefix refused", envelope: NO_JSON }
+      );
+      const further = await storeCopy(cluster, harness, predecessor, {
+        label: "pending prefix further",
+      });
+      const before = await readPosition(harness, user);
+      const watch = await watchPosition(harness, user);
+      host.holdCalls([earlier.digest, further.digest]);
+      const identity = await cluster.mailboxStreamId();
+      catchup.refuseDeadLettersOf(identity, { code: "bad_request" });
+      catchup.defer("deadletter");
+      try {
+        heartbeat(clock);
+        await until("the earlier copy is pending with the host", () => {
+          running();
+          return host.heldCalls().includes(earlier.digest);
+        });
+        await fence(harness, user.sid, controls);
+        const ahead = catchup.requestsOf("deadletter", user).length > 0;
+        if (ahead) {
+          expect(catchup.release("deadletter")).toBe(1);
+          await until("A's terminal answer processed while A0 is pending", () => {
+            running();
+            return session.counters().deadLetterRefusals.bad_request === 1;
+          });
+        }
+        const tails = log.requests.filter(({ verb }) => verb === "tail").length;
+        heartbeat(clock);
+        await until(
+          "the tail check while A0 is pending was sent",
+          () => log.requests.filter(({ verb }) => verb === "tail").length > tails
+        );
+        await fence(harness, user.sid, controls);
+        expect(reportedOf(log, predecessor)).toEqual([]);
+        expect(
+          catchup.predecessorProgress(user.sid, user.ctx, predecessor.sid)?.progress ?? 0
+        ).toBe(0);
+        expect(host.heldCalls()).toContain(earlier.digest);
+        expect(shown(host, user.sid)).toEqual([]);
+        host.answerHeld(earlier.digest);
+        if (!ahead) {
+          await until("A's dead letter arrived after A0 completed", () => {
+            running();
+            return catchup.requestsOf("deadletter", user).length === 1;
+          });
+          expect(catchup.release("deadletter")).toBe(1);
+        }
+        await until("B is pending after A's terminal answer", () => {
+          running();
+          return host.heldCalls().includes(further.digest);
+        });
+        expect(session.counters().deadLetterRefusals.bad_request).toBe(1);
+        await requestsAnswered(clock, periods);
+        heartbeat(clock);
+        await until("the prefix through terminal A stored without B", () => {
+          running();
+          return (
+            catchup.predecessorProgress(user.sid, user.ctx, predecessor.sid)?.progress ===
+            refused.seq
+          );
+        });
+        expect(reportedOf(log, predecessor)).toEqual([BigInt(refused.seq)]);
+        expect(shown(host, user.sid)).toEqual([earlier.digest]);
+        expect(Object.keys(host.record().sessions[user.sid]?.copies ?? {})).toEqual([
+          earlier.digest,
+        ]);
+        host.holdCalls(false);
+        host.answerHeld(further.digest);
+        await until("B completed after its host answer", () => {
+          running();
+          return shown(host, user.sid).includes(further.digest);
+        });
+        await requestsAnswered(clock, periods);
+        heartbeat(clock);
+        await until("the completed prefix through B stored", () => {
+          running();
+          return (
+            catchup.predecessorProgress(user.sid, user.ctx, predecessor.sid)?.progress ===
+            further.seq
+          );
+        });
+        expect(reportedOf(log, predecessor)).toEqual([BigInt(refused.seq), BigInt(further.seq)]);
+        expect(catchup.deadLettersOf(user)).toEqual([]);
+        expect(catchup.requestsOf("deadletter", user).map(({ request }) => request)).toEqual([
+          {
+            request_id: expect.any(String),
+            mailbox_seq: refused.seq,
+            mailbox_stream_id: identity,
+            stored_at: storedAt,
+            reason: "envelope_refused",
+            detail: expect.any(String),
+          },
+        ]);
+        expect(shown(host, user.sid)).toEqual([earlier.digest, further.digest]);
+        expect(Object.keys(host.record().sessions[user.sid]?.copies ?? {})).toEqual([
+          earlier.digest,
+          further.digest,
+        ]);
+        expect(host.record().sessions[user.sid]?.copies[refused.digest]).toBeUndefined();
+        const lines = errors.mock.calls
+          .map((call) => String(call[0]))
+          .filter(
+            (line) => line.startsWith("ERROR ") && line.includes(` mailbox_seq ${refused.seq} `)
+          );
+        expect(lines).toHaveLength(1);
+        expect(lines[0]).toContain("bad_request");
+        expect(lines[0]).toContain("envelope_refused");
+        expect(lines[0]).toContain(refused.digest);
+        expect(
+          watch.writes.filter((write) => write.outcome === "handled" || write.outcome === "refused")
+        ).toEqual([]);
+        const after = await readPosition(harness, user);
+        expect(after?.position.mailbox_seq).toBe(before?.position.mailbox_seq as number);
+        expect(after?.position.read_seq).toBe(before?.position.read_seq as number);
+        expect(await readPosition(harness, predecessor)).toBeUndefined();
+      } finally {
+        catchup.refuseDeadLettersOf(identity);
+        host.holdCalls(false);
+        for (const digest of host.heldCalls()) host.answerHeld(digest);
+        watch.stop();
+        errors.mockRestore();
+        log.stop();
+      }
+    });
+
     test("(d6) an inherited read whose every frame arrived and whose answer is held, short of R on the controlled clock, hands the host nothing and sends no dead letter; after its answer the refused copy is dead-lettered and the further copy reaches the host", async () => {
       const { sid } = DEAD_HELD;
       const begun = await beginOn(cluster, sessions, DEAD_HELD, hostDirectory());
       const { clock, host, controls, running } = begun;
       const seen = await observe(cluster, open, DEAD_HELD);
-      const { refused, further } = await predecessorCopies(begun, DEAD_HELD, PRED_DEAD_HELD);
+      const { refused, storedAt, further } = await predecessorCopies(
+        begun,
+        DEAD_HELD,
+        PRED_DEAD_HELD
+      );
       catchup.hold("inherited");
       heartbeat(clock);
       await until("every frame of the inherited read arrived", () => {
@@ -879,6 +1466,13 @@ describe.skipIf(!takesStandInRows)(
           shown(host, sid).includes(further.digest) && catchup.deadLettersOf(DEAD_HELD).length === 1
         );
       });
+      expect(catchup.requestsOf("deadletter", DEAD_HELD).map((record) => record.request)).toEqual([
+        expect.objectContaining({
+          mailbox_seq: refused.seq,
+          mailbox_stream_id: await cluster.mailboxStreamId(),
+          stored_at: storedAt,
+        }),
+      ]);
       expect(catchup.deadLettersOf(DEAD_HELD).map(({ record }) => record)).toEqual([
         expect.objectContaining({
           mailbox_subject: sessionMailboxSubject(PRED_DEAD_HELD.sid, PRED_DEAD_HELD.ctx),

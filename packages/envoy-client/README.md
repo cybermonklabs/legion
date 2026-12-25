@@ -564,11 +564,19 @@ context's position and has the stream's leader confirm it, subscribes its live s
 session's agent-stream control subject and its inbox, and resolves; the rest runs on from there.
 It registers the context with the follow set it holds, the host's `follows()` at its first
 registration, through catch-up's session verbs (`CatchupClient`), decides each live frame's
-acceptance (`FrameAcceptance`), reads through catch-up from the durable cursor whenever the
-stream's tail passed what the context accounted for, hands each accepted copy and gap to its host
-in delivery order, writes the context's position and presence keys (`PositionKeeper`,
-`putPresence`), and checks the tail on each heartbeat. Held roles come from canonical granted
-claims (`HeldRole`): the requested role name accompanies the `RoleClaimAnswer`, whose holder must
+acceptance (`FrameAcceptance`), reads through catch-up from the durable cursor whenever its
+mailboxes' newest item passed what the context accounted for, hands each accepted copy and gap to
+its host in delivery order, writes the context's position and presence keys (`PositionKeeper`,
+`putPresence`), and checks the tail on each heartbeat. Each view installation or reset takes its
+current answer's first watermark, including a later registration marker of the context's own pair
+above activation, while an ordinary same-identity, same-pair tail answer keeps the running view
+and its accounted progress. A fully accounted read or a quiet tail check refreshes `accounted_at`
+from the service's returned time at most once an hour. If its `tail_seq` is below the watermark of
+an earlier merged read, `accounted_seq` stays at that higher value; an inherited read moves neither
+watermark field. A sibling copy excluded after activation still reports its retention gap before
+later delivery or completed-read accounting, and waits for the host to apply it without exposing
+the sibling payload. Held roles come from canonical granted claims (`HeldRole`): the requested
+role name accompanies the `RoleClaimAnswer`, whose holder must
 match this session and its presence's client instance. The initial `roles` option and live
 `holdRole(role, rawClaimAnswer)` use the same snapshot; `releaseRole(role)` ends it. Each project's
 handled position, traversal position and expiry floor stay separate. The ordered role read uses
@@ -576,7 +584,16 @@ the declared role catch-up endpoint on NATS; each copy's receipt goes to the rol
 (`RoleReceipts`). Each mailbox a claim gives the context at a pair it does not hold it at, a
 project newly named at the same pair and a mailbox let go and named again among them, is read
 once from the claim's handled position with no host call, so a message stored just before the
-claim moved the live push to this context still reaches the host.
+claim moved the live push to this context still reaches the host; a reconnect and a new mailbox
+identity each owe that read again. A page of the read is released only once it is whole: frames of
+as many sequences of its own request as its answer's `frames` counts arrived; otherwise nothing of
+it is released, no gap either, and it is asked again under a new request id. The owed read ends at
+a whole page with no frame whose `last_seq` is not above the position it was asked from, so a page
+of expired copies alone, which sends no frame, does not end it.
+An `unavailable` answer cancels the page's answer wait and releases none of its frames or gaps.
+The next attempt uses a new request id after the full `retry_after_ms`, from the released head
+then current, including progress made by live traffic meanwhile. Intervals longer than one
+runtime timer arm use successive bounded arms without retrying early.
 A copy the host must never see reaches no host: an agent-input copy the origin rule refuses
 (`agent_input_refused`); a copy whose body holds no envelope (`envelope_refused`): one the
 contracts' format-first `decodeEnvelope` refuses, or one whose text field Go's
@@ -585,16 +602,23 @@ white space among them; and a copy whose envelope's `source` the contracts' publ
 refuses from the copy's `Envoy-Origin-Subject` (`publisherSourceAllowed`, `forged_source`, counted
 as `forgedSource`), since a native session publishes directly and its grant decides only the
 subject, so a source that only its publishers send is taken only from their subjects; the library
-keeps no lane list of its own. Such a copy is dead-lettered through catch-up, by its sequence and
-its frame's `mailbox_stream_id`, and its position passes it
-only once the dead letter is durable. `copy_not_found` (a copy gone from the stream or under another
-identity) or `bad_request` ends the dead letter: it is counted by its code (`deadLetterRefusals`)
-and logged as an error, and the copy passes with no `refused` record, since none can exist.
-`retired` and `unknown` pass no copy: the context registers again and meets the copy again. Once
-the session holds another mailbox identity than the frame's, the dead letter ends with no outcome,
-asks no more and takes no later answer: the new stream's read brings the copy again. A
-held role's goes to the role service as a
-refusal receipt instead. A copy whose envelope names a newer `format` waits for a newer reader: no
+keeps no lane list of its own. Such a copy is dead-lettered through catch-up, by its sequence,
+its frame's `mailbox_stream_id` and its exact `Nats-Time-Stamp` as `stored_at`, without rounding
+to milliseconds. Its position passes it only once the dead letter is durable. `copy_not_found`
+(a copy gone from the stream or under another identity) or `bad_request` ends the dead letter:
+it is counted by its code (`deadLetterRefusals`) and logged as an error, and the copy passes with
+no `refused` record, since none can exist.
+For an inherited copy, either explicit terminal code counts that copy as excluded in the
+successful read's completed contiguous prefix, which can then be reported as predecessor progress.
+Reporting it moves neither session's own position, creates no handled record or role receipt, and
+passes no pending earlier work or unprocessed answer tail. Progress remains reportable until a
+successful answer acknowledges it. A lost, retryable or recovery answer, an unsupported newer
+format and a late answer from another mailbox identity permit no such progress.
+`retired` and `unknown` pass no copy: the context registers again and meets the copy again.
+Once the session holds another mailbox identity than
+the frame's, the dead letter ends with no outcome, asks no more and takes no later answer: the
+new stream's read brings the copy again. A held role's copy goes to the role service as a refusal
+receipt instead. A copy whose envelope names a newer `format` waits for a newer reader: no
 receipt, no dead letter and no position move, with nothing after it handed over, counted once
 (`newerFormat`) and reported once to the host's `waitsForNewerReader`.
 `prepareSend(subject, body)` reads a send's body once and draws its

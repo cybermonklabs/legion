@@ -1,10 +1,12 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { agentSubject, issueReloadHints } from "@legion/contracts";
 import {
+  type CatchupCatchupRequest,
   type CatchupContextHead,
   type CatchupRegisterRequest,
   type CatchupRegisterResult,
   decodeCatchup,
+  decodeEnvoyNativePosition,
   ENVOY_CONTEXT_RECORDS_BUCKET,
   ENVOY_CONTEXT_SYNC_KEY_SUBJECT,
   ENVOY_CONTEXT_SYNC_SUBJECT,
@@ -13,8 +15,10 @@ import {
   type EnvoyNativePosition,
   encodeCatchup,
   envoyTopicDigest,
+  nativePositionKeySubject,
   registrationStream,
   sessionMailboxSubject,
+  sessionServiceSubject,
   type TokenAnswer,
   tokenAnswerContextId,
 } from "@legion/contracts/envoy-native";
@@ -22,7 +26,13 @@ import { hostGate } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { until } from "@legion/test-fixtures/wait";
 import { jetstream, jetstreamManager } from "@nats-io/jetstream";
-import type { NatsConnection } from "@nats-io/nats-core";
+import type {
+  NatsConnection,
+  Payload,
+  PublishOptions,
+  SubscriptionOptions,
+} from "@nats-io/nats-core";
+import { connect } from "@nats-io/transport-node";
 import {
   type CatchupPlan,
   catchupRigMissing,
@@ -64,6 +74,7 @@ import {
   PROJECT,
   positionWhen,
   requestsAnswered,
+  type SessionStart,
   START_MS,
   sessionUser,
   startSession,
@@ -98,7 +109,8 @@ function contextOf(token: TokenAnswer, sid: string): NativeSessionUser {
 
 const CHANGED = contextOf(NAMED, "sess-pair-changed");
 const CHANGED_SIBLING = contextOf(SIBLING, CHANGED.sid);
-const REBUILT = sessionUser("sess-pair-rebuilt");
+const REBUILT = contextOf(NAMED, "sess-pair-rebuilt");
+const REBUILT_SIBLING = contextOf(SIBLING, REBUILT.sid);
 const BACK = sessionUser("sess-pair-back");
 const BACK_RESTART = sessionUser("sess-pair-back-restart");
 const UNKNOWN = sessionUser("sess-pair-unknown");
@@ -146,9 +158,57 @@ const ORDERS = [
   },
 ] as const;
 
-function withoutWatermark(position: EnvoyNativePosition) {
-  const { accounted_seq: _seq, accounted_at: _at, ...rest } = position;
-  return rest;
+type ViewEvent =
+  | { readonly kind: "registered"; readonly position: EnvoyNativePosition }
+  | { readonly kind: "merged_read"; readonly request: CatchupCatchupRequest };
+
+function viewWire(connection: NatsConnection, user: NativeSessionUser, events: ViewEvent[]) {
+  const writeSubject = nativePositionKeySubject(user.sid, user.ctx);
+  const readSubject = sessionServiceSubject("catchup", user.sid, user.ctx);
+  const pending = new Map<string, EnvoyNativePosition>();
+  return new Proxy(connection, {
+    get(target, key) {
+      if (key === "publish") {
+        return (subject: string, payload?: Payload, options?: PublishOptions) => {
+          if (subject === writeSubject && options?.reply !== undefined) {
+            const position = decodeEnvoyNativePosition(
+              typeof payload === "string" ? payload : (payload ?? new Uint8Array())
+            );
+            if (position.outcome === "registered") pending.set(options.reply, position);
+          }
+          if (subject === readSubject) {
+            const request = decodeCatchup(
+              "CatchupCatchupRequest",
+              typeof payload === "string" ? payload : (payload ?? new Uint8Array())
+            );
+            if ("read_seq" in request) events.push({ kind: "merged_read", request });
+          }
+          target.publish(subject, payload, options);
+        };
+      }
+      if (key === "subscribe") {
+        return (subject: string, options?: SubscriptionOptions) => {
+          const callback = options?.callback;
+          if (callback === undefined) return target.subscribe(subject, options);
+          return target.subscribe(subject, {
+            ...options,
+            callback(error, message) {
+              const position = pending.get(message.subject);
+              if (position !== undefined) {
+                pending.delete(message.subject);
+                if (error === null && message.json<{ error?: unknown }>().error === undefined) {
+                  events.push({ kind: "registered", position });
+                }
+              }
+              callback(error, message);
+            },
+          });
+        };
+      }
+      const value = Reflect.get(target, key, target);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
 }
 
 /**
@@ -215,7 +275,8 @@ function retryingClock(start: number): DrivenClock {
       user: NativeSessionUser,
       directory: string = hostDirectory(),
       token: TokenAnswer = TOKEN,
-      follows: readonly string[] = [SEED]
+      follows: readonly string[] = [SEED],
+      connectSession?: SessionStart["connect"]
     ): Promise<{
       readonly clock: DrivenClock;
       readonly host: HostStandIn;
@@ -224,13 +285,21 @@ function retryingClock(start: number): DrivenClock {
     }> {
       const clock = retryingClock(origin);
       const host = hostStandIn({ directory, now: () => clock.now(), follows });
-      const session = await startSession({ cluster, user, clock, host, periods, token });
+      const session = await startSession({
+        cluster,
+        user,
+        clock,
+        host,
+        periods,
+        token,
+        ...(connectSession === undefined ? {} : { connect: connectSession }),
+      });
       sessions.push(session);
       const position = await positionWhen(
         harness,
         user,
         "the context activated",
-        (p) => p.read_seq > 0
+        (p) => p.activated === true
       );
       await requestsAnswered(clock, periods);
       return { clock, host, session, position };
@@ -393,7 +462,14 @@ function retryingClock(start: number): DrivenClock {
 
     test("(1) a marker naming another pair is answered by a tail check: the library writes registered with the tail's pair, its first watermark and read_seq 0, keeping mailbox_seq, reads its merged view again from 0, its host gets a sibling context's copy below the new pair's sequence through that read, and it activates at that marker", async () => {
       const { sid } = CHANGED;
-      const { host, position } = await active(CHANGED, hostDirectory(), NAMED);
+      const events: ViewEvent[] = [];
+      const { host, position } = await active(
+        CHANGED,
+        hostDirectory(),
+        NAMED,
+        [SEED],
+        async (options) => viewWire(await connect(options), CHANGED, events)
+      );
       const old = await storeCopy(cluster, harness, CHANGED, { label: "under the old pair" });
       const handled = await positionWhen(
         harness,
@@ -401,8 +477,8 @@ function retryingClock(start: number): DrivenClock {
         "the old pair's copy handled",
         (p) => p.mailbox_seq === old.seq
       );
+      events.splice(0);
       const tails = service.requestsOf("tail", CHANGED).length;
-      const reads = service.requestsOf("catchup", CHANGED).length;
       const watch = await watchPosition(harness, CHANGED);
       try {
         const moved = await movePair(CHANGED, position.registration_seq);
@@ -411,10 +487,6 @@ function retryingClock(start: number): DrivenClock {
           registration_stream: registrationStream(moved.identity),
         };
         expect(pair.registration_stream).not.toBe(position.registration_stream);
-        // A sibling context's copy of a source below the new pair's sequence under the new
-        // identity, followed by the context and stored before fan-out appends the marker: only a
-        // merged read under the new pair, whose cut is its sequence, holds it, since the
-        // sibling's live subject is not the context's.
         const sibling = await storeCopy(cluster, harness, CHANGED_SIBLING, {
           label: "a sibling's copy below the new pair",
           originSubject: "notifications.dispatch.issue.QA.QA-7.comment.created",
@@ -423,7 +495,12 @@ function retryingClock(start: number): DrivenClock {
           sourceSeq: BigInt(moved.seq - 3),
         });
         const marker = await storePairMarker(CHANGED, moved.identity, moved.seq);
-        await positionWhen(harness, CHANGED, "the marker passed", (p) => p.mailbox_seq >= marker);
+        const activated = await positionWhen(
+          harness,
+          CHANGED,
+          "the marker activates",
+          (p) => p.activated === true && p.mailbox_seq === marker && p.read_seq === marker
+        );
         expect(shown(host, sid)).toEqual([old.digest, sibling.digest]);
         const registered = await until("the new pair's registered write", () =>
           watch.writes.find((write) => write.outcome === "registered")
@@ -433,13 +510,12 @@ function retryingClock(start: number): DrivenClock {
         const answer = decodeCatchup("CatchupTailAnswer", checks[0]?.answer ?? "");
         if (!("result" in answer))
           throw new Error(`the tail check was answered ${checks[0]?.answer}`);
-        const { accounted_seq, accounted_at, ...answeredPair } = answer.result.registration;
-        expect(answeredPair).toMatchObject({
-          seq: pair.registration_seq,
-          stream: pair.registration_stream,
-        });
+        const { accounted_seq, accounted_at } = answer.result.registration;
+        expect(answer.result.registration.seq).toBe(pair.registration_seq);
+        expect(answer.result.registration.stream).toBe(pair.registration_stream);
+        const { activated: _activated, accounted_seq: _seq, accounted_at: _at, ...kept } = handled;
         expect(registered).toEqual({
-          ...withoutWatermark(handled),
+          ...kept,
           ...pair,
           read_seq: 0,
           accounted_seq,
@@ -447,23 +523,17 @@ function retryingClock(start: number): DrivenClock {
           outcome: "registered",
           repeats: registered.repeats,
         });
-        // The merged view is read again from 0, up to the marker, the activation point; the old
-        // copy, at or below the mailbox_seq the registration kept, is not handed over again.
-        const read = await until(
-          "the merged read from 0",
-          () =>
-            service
-              .requestsOf("catchup", CHANGED)
-              .slice(reads)
-              .find(
-                (request) =>
-                  typeof request.body === "object" &&
-                  request.body !== null &&
-                  "read_seq" in request.body
-              )?.body
-        );
-        expect(read).toMatchObject({ read_seq: 0 });
-        await positionWhen(harness, CHANGED, "the marker activates", (p) => p.read_seq === marker);
+        expect(events[0]).toEqual({ kind: "registered", position: registered });
+        expect(events[1]).toEqual({
+          kind: "merged_read",
+          request: {
+            request_id: expect.any(String),
+            mailbox_stream_id: handled.mailbox_stream_id,
+            read_seq: 0,
+          },
+        });
+        expect(activated.registration_seq).toBe(pair.registration_seq);
+        expect(activated.registration_stream).toBe(pair.registration_stream);
         expect(answered(host, sid, old.digest)).toEqual(["applied"]);
         const later = await storeCopy(cluster, harness, CHANGED, { label: "under the new pair" });
         const after = await positionWhen(
@@ -474,40 +544,109 @@ function retryingClock(start: number): DrivenClock {
         );
         expect(after).toMatchObject({ ...pair, read_seq: later.seq, outcome: "handled" });
         expect(shown(host, sid)).toEqual([old.digest, sibling.digest, later.digest]);
-        // Every registered write is of the new pair: the library kept no write of the old one.
         for (const write of watch.writes.filter((each) => each.outcome === "registered")) {
-          expect(write).toMatchObject({ ...pair, read_seq: 0 });
+          expect(write).toEqual({ ...registered, repeats: write.repeats });
+          expect(write.repeats).toBeGreaterThanOrEqual(registered.repeats);
         }
       } finally {
         watch.stop();
       }
     });
 
-    test("a marker of the library's own pair, its marker stored again as fan-out rebuilds it, asks nothing and changes no pair", async () => {
-      const { position } = await active(REBUILT);
+    test("a later marker of the library's own pair tail-checks and durably resets its merged view before reading a sibling copy, then activates at that marker above its retained floor", async () => {
+      const events: ViewEvent[] = [];
+      const { host, position } = await active(
+        REBUILT,
+        hostDirectory(),
+        NAMED,
+        [SEED],
+        async (options) => viewWire(await connect(options), REBUILT, events)
+      );
+      const old = await storeCopy(cluster, harness, REBUILT, {
+        label: "before the rebuilt marker",
+      });
+      const handled = await positionWhen(
+        harness,
+        REBUILT,
+        "the old copy handled",
+        (p) => p.mailbox_seq === old.seq
+      );
+      expect(handled.activated).toBe(true);
+      expect(handled.mailbox_seq).toBeGreaterThan(position.mailbox_seq);
       const identity = await identityOf(position.registration_stream);
       const tails = service.requestsOf("tail", REBUILT).length;
+      events.splice(0);
       const watch = await watchPosition(harness, REBUILT);
       try {
+        const sibling = await storeCopy(cluster, harness, REBUILT_SIBLING, {
+          label: "a sibling's copy before the rebuilt marker",
+          originSubject: agentSubject(PROJECT, REBUILT.sid),
+        });
         const marker = await storePairMarker(
           REBUILT,
           identity,
           position.registration_seq,
           randomId128()
         );
+        expect(marker).toBeGreaterThan(handled.mailbox_seq);
         const passed = await positionWhen(
           harness,
           REBUILT,
-          "the rebuilt marker passed",
-          (p) => p.mailbox_seq === marker
+          "the rebuilt marker activates",
+          (p) => p.activated === true && p.mailbox_seq === marker && p.read_seq === marker
         );
-        expect(passed).toMatchObject({
-          registration_seq: position.registration_seq,
-          registration_stream: position.registration_stream,
-          outcome: "accounted",
+        const registered = await until("the same pair's reset write", () =>
+          watch.writes.find((write) => write.outcome === "registered")
+        );
+        const checks = service.requestsOf("tail", REBUILT).slice(tails);
+        expect(checks).toHaveLength(1);
+        const answer = decodeCatchup("CatchupTailAnswer", checks[0]?.answer ?? "");
+        if (!("result" in answer))
+          throw new Error(`the tail check was answered ${checks[0]?.answer}`);
+        const { accounted_seq, accounted_at } = answer.result.registration;
+        expect(answer.result.registration.seq).toBe(position.registration_seq);
+        expect(answer.result.registration.stream).toBe(position.registration_stream);
+        const { activated: _activated, accounted_seq: _seq, accounted_at: _at, ...kept } = handled;
+        expect(registered).toEqual({
+          ...kept,
+          read_seq: 0,
+          accounted_seq,
+          ...(accounted_at === undefined ? {} : { accounted_at }),
+          outcome: "registered",
+          repeats: registered.repeats,
         });
-        expect(service.requestsOf("tail", REBUILT)).toHaveLength(tails);
-        expect(watch.writes.filter((write) => write.outcome === "registered")).toEqual([]);
+        expect(events[0]).toEqual({ kind: "registered", position: registered });
+        expect(events[1]).toEqual({
+          kind: "merged_read",
+          request: {
+            request_id: expect.any(String),
+            mailbox_stream_id: handled.mailbox_stream_id,
+            read_seq: 0,
+          },
+        });
+        expect(passed.registration_seq).toBe(position.registration_seq);
+        expect(passed.registration_stream).toBe(position.registration_stream);
+        expect(passed.outcome).toBe("accounted");
+        expect(
+          watch.writes
+            .slice(watch.writes.indexOf(registered))
+            .filter((write) => write.activated === true && write.mailbox_seq < marker)
+        ).toEqual([]);
+        expect(
+          watch.writes.every((write, index) => {
+            const before = watch.writes[index - 1];
+            return before === undefined || write.mailbox_seq >= before.mailbox_seq;
+          })
+        ).toBe(true);
+        expect(shown(host, REBUILT.sid)).toEqual([old.digest, sibling.digest]);
+        expect(answered(host, REBUILT.sid, old.digest)).toEqual(["applied"]);
+        const later = await storeCopy(cluster, harness, REBUILT, {
+          label: "after the rebuilt marker",
+        });
+        await positionWhen(harness, REBUILT, "the later copy handled", (p) => {
+          return p.activated === true && p.mailbox_seq === later.seq;
+        });
+        expect(shown(host, REBUILT.sid)).toEqual([old.digest, sibling.digest, later.digest]);
       } finally {
         watch.stop();
       }

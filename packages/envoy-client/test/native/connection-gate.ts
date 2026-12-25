@@ -16,11 +16,11 @@ import { connect } from "@nats-io/transport-node";
 
 /**
  * A gate on a session's own connections, for the rows on the catch-up service, which answers each
- * request at once and cannot be told to hold or lose an answer. It holds a catch-up request before
- * it leaves the connection, so the request is out for the session and the service has not seen
- * it; and it holds or loses what the service sent the session, the answer to a request or a
- * catch-up frame, before the session reads it, as a slow or lossy route would. The service answers
- * each request it gets itself; the gate touches only what crosses the session's connection.
+ * request at once and cannot be told to hold or lose an answer. It holds or loses a catch-up
+ * request before it leaves the connection, so the request is out for the session and the service
+ * has not seen it; and it holds or loses what the service sent the session, the answer to a request
+ * or a catch-up frame, before the session reads it, as a slow or lossy route would. The service
+ * answers each request it gets itself; the gate touches only what crosses the session's connection.
  */
 
 /** A catch-up request the gate holds: its verb, its subject, the reply subject the session's
@@ -46,12 +46,15 @@ export interface ConnectionGate {
   /** Holds each catch-up request of `verb` that `taken` takes, every one until `release` where no
    *  count is given. */
   hold(verb: string, taken?: Taken): void;
+  /** Loses each catch-up request of `verb` that `taken` takes, the next one where no count is
+   *  given, before the service receives it; `release` cannot send it later. */
+  drop(verb: string, taken?: Taken): void;
   /** The requests of `verb` the gate holds now, of every verb where none is given, in the order
    *  the session sent them. */
   held(verb?: string): readonly HeldRequest[];
-  /** Holds no later request of `verb`, of any verb where none is given, sends each one of it the
-   *  gate holds whose connection is still open, in the order the session sent them, and returns how
-   *  many it held. */
+  /** Stops holding or dropping later requests of `verb`, of any verb where none is given, sends
+   *  each request it holds whose connection is still open, in the order the session sent them,
+   *  and returns how many it held. */
   release(verb?: string): number;
   /** Holds the answer to each catch-up request of `verb` that `taken` takes, the next one where no
    *  count is given, until `releaseAnswers`. */
@@ -177,7 +180,12 @@ export function connectionGate(): ConnectionGate {
           new Uint8Array();
         const answer = take(answerRules, verb, body);
         if (answer !== undefined) replies.set(reply, { verb, action: answer.action });
-        if (take(requestRules, verb, body) === undefined) return publish(subject, payload, options);
+        const request = take(requestRules, verb, body);
+        if (request === undefined) return publish(subject, payload, options);
+        if (request.action === "drop") {
+          replies.delete(reply);
+          return;
+        }
         requestsHeld.push({
           verb,
           subject,
@@ -208,6 +216,7 @@ export function connectionGate(): ConnectionGate {
     },
     hold: (verb, taken = {}) =>
       addRule(requestRules, verb, "hold", taken, Number.POSITIVE_INFINITY),
+    drop: (verb, taken = {}) => addRule(requestRules, verb, "drop", taken, 1),
     held: (verb) =>
       requestsHeld
         .filter((request) => verb === undefined || request.verb === verb)

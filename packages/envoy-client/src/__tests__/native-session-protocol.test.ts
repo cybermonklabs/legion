@@ -59,6 +59,7 @@ import {
   clusterHooks,
   copyEnvelope,
   copyHeaders,
+  copyStoredAt,
   envelopeBody,
   fence,
   type Minter,
@@ -75,6 +76,7 @@ import {
   sessionUser,
   startSession,
   storeCopy,
+  storeCopyToTheNanosecond,
   TOKEN,
   watchPosition,
 } from "../../test/native/session-harness";
@@ -675,11 +677,13 @@ function recording(host: HostStandIn): {
           { subject: agentSubject(PROJECT, INPUT.sid), project: PROJECT },
         ]);
         const mailboxStreamId = await cluster.mailboxStreamId();
+        const storedAts = await Promise.all(refused.map((copy) => copyStoredAt(harness, copy.seq)));
         expect(service.requestsOf("deadletter", INPUT).map((record) => record.body)).toEqual(
           refused.map((copy, index) => ({
             request_id: expect.any(String),
             mailbox_seq: copy.seq,
             mailbox_stream_id: mailboxStreamId,
+            stored_at: storedAts[index],
             reason: AGENT_INPUT_REFUSED,
             detail: planted[index]?.case,
           }))
@@ -940,11 +944,15 @@ function recording(host: HostStandIn): {
           )
         ).toEqual(["a one-line message", "last"]);
         const mailboxStreamId = await cluster.mailboxStreamId();
+        const storedAts = await Promise.all(
+          refused.map(({ copy }) => copyStoredAt(harness, copy.seq))
+        );
         expect(service.requestsOf("deadletter", ENVELOPE).map((record) => record.body)).toEqual(
-          refused.map(({ copy, detail }) => ({
+          refused.map(({ copy, detail }, index) => ({
             request_id: expect.any(String),
             mailbox_seq: copy.seq,
             mailbox_stream_id: mailboxStreamId,
+            stored_at: storedAts[index],
             reason: "envelope_refused",
             detail,
           }))
@@ -1153,6 +1161,7 @@ function recording(host: HostStandIn): {
           request_id: expect.any(String),
           mailbox_seq: broken.seq,
           mailbox_stream_id: await cluster.mailboxStreamId(),
+          stored_at: await copyStoredAt(harness, broken.seq),
           reason: "envelope_refused",
           detail: expect.stringContaining("event_id"),
         },
@@ -1680,14 +1689,15 @@ describe.skipIf(!takesStandInRows)(
       return { clock, host, session };
     }
 
-    /** Stores, in `user`'s mailbox, a copy the library refuses for good and a further copy. */
+    /** Stores, in `user`'s mailbox, a copy the library refuses for good, at a time whose ninth
+     *  fractional digit is not zero, and a further copy. */
     async function refusedThenFurther(user: NativeSessionUser) {
-      const refused = await storeCopy(cluster, harness, user, {
+      const { copy: refused, storedAt } = await storeCopyToTheNanosecond(cluster, harness, user, {
         label: "refused",
         envelope: NO_JSON,
       });
       const further = await storeCopy(cluster, harness, user, { label: "further" });
-      return { refused, further };
+      return { refused, storedAt, further };
     }
 
     /** What a spy on `console.error` holds: the arguments of each call. */
@@ -1725,7 +1735,7 @@ describe.skipIf(!takesStandInRows)(
       watch: Awaited<ReturnType<typeof watchPosition>>,
       errors: ErrorSpy
     ) {
-      const { refused, further } = copies;
+      const { refused, storedAt, further } = copies;
       await positionWhen(harness, user, "the position past the further copy", (p) => {
         return p.mailbox_seq >= further.seq;
       });
@@ -1735,6 +1745,7 @@ describe.skipIf(!takesStandInRows)(
           request_id: expect.any(String),
           mailbox_seq: refused.seq,
           mailbox_stream_id: await cluster.mailboxStreamId(),
+          stored_at: storedAt,
           reason: "envelope_refused",
           detail: expect.any(String),
         },
@@ -1785,7 +1796,7 @@ describe.skipIf(!takesStandInRows)(
     });
 
     test("(d3) a dead letter answered unavailable once and given no answer once is asked again, the same request, until it is stored: the position passes the refused copy, and the further copy's receipt is written, only then, with the outcome refused", async () => {
-      const { refused, further } = await refusedThenFurther(DEAD_RETRIED);
+      const { refused, storedAt, further } = await refusedThenFurther(DEAD_RETRIED);
       // No period of the session is this long, so a wait of it on the clock is the retry's.
       const retryAfterMs = 7_000;
       catchup.refuse("deadletter", { code: "unavailable", retry_after_ms: retryAfterMs });
@@ -1819,6 +1830,7 @@ describe.skipIf(!takesStandInRows)(
           request_id: expect.any(String),
           mailbox_seq: refused.seq,
           mailbox_stream_id: await cluster.mailboxStreamId(),
+          stored_at: storedAt,
           reason: "envelope_refused",
           detail: expect.any(String),
         });
@@ -1852,7 +1864,7 @@ describe.skipIf(!takesStandInRows)(
     ] as const) {
       const { code } = refusal;
       test(`(d7, ${code}) a dead letter answered ${code} passes no copy: the context registers again, meets the copy again and dead-letters it, and only then does the position pass it`, async () => {
-        const { refused, further } = await refusedThenFurther(user);
+        const { refused, storedAt, further } = await refusedThenFurther(user);
         catchup.refuse("deadletter", refusal);
         const watch = await watchPosition(harness, user);
         try {
@@ -1868,6 +1880,7 @@ describe.skipIf(!takesStandInRows)(
             expect(request).toMatchObject({
               mailbox_seq: refused.seq,
               mailbox_stream_id: await cluster.mailboxStreamId(),
+              stored_at: storedAt,
               reason: "envelope_refused",
             });
           }
@@ -1897,8 +1910,6 @@ describe.skipIf(!takesStandInRows)(
 
     test("(d4) a dead letter answered unavailable, with ENVOY_MAILBOXES then restored under a new identity that holds another copy of the session at its sequence, ends with no outcome once the library holds the new identity: no request names the earlier identity after that, the copy_not_found that comes late for the request out before changes nothing, the host gets the other copy, no dead letter is stored for it, and the copy the rebuild stores again is refused again, with a dead letter under the new identity", async () => {
       const retryAfterMs = 7_000;
-      const { clock, host, session } = await begin(DEAD_RESTORED);
-      await positionWhen(harness, DEAD_RESTORED, "the context activated", (p) => p.read_seq > 0);
       const oldIdentity = await cluster.mailboxStreamId();
       // Catch-up keeps no record of a stream it no longer serves, and answers each dead letter of
       // it unavailable, so a library that asks again under that identity asks without end.
@@ -1906,12 +1917,12 @@ describe.skipIf(!takesStandInRows)(
         code: "unavailable",
         retry_after_ms: retryAfterMs,
       });
-      const refusedCopy = {
+      const stored = await storeCopyToTheNanosecond(cluster, harness, DEAD_RESTORED, {
         label: "refused",
         envelope: NO_JSON,
-        publicationId: randomId128(),
-      };
-      const refused = await storeCopy(cluster, harness, DEAD_RESTORED, refusedCopy);
+      });
+      const refused = stored.copy;
+      const { clock, host, session } = await begin(DEAD_RESTORED);
       await until(
         "the unavailable answer's retry armed",
         () =>
@@ -1947,25 +1958,34 @@ describe.skipIf(!takesStandInRows)(
           code: "unavailable",
           retry_after_ms: retryAfterMs,
         });
-        const again = await storeCopy(cluster, harness, DEAD_RESTORED, refusedCopy);
+        const restored = await storeCopyToTheNanosecond(
+          cluster,
+          harness,
+          DEAD_RESTORED,
+          stored.options
+        );
+        const again = restored.copy;
         expect(again.digest).toBe(refused.digest);
+        // The copy stored again was not republished, so the heartbeat's tail check finds it.
+        clock.advance(periods.heartbeatMs);
         await until(
           "the dead letter of the copy stored again",
           () => catchup.deadLettersOf(DEAD_RESTORED).length > 0
         );
-        const asked = (seq: number, identity: string) => ({
+        const asked = (seq: number, identity: string, storedAt: string) => ({
           request_id: expect.any(String),
           mailbox_seq: seq,
           mailbox_stream_id: identity,
+          stored_at: storedAt,
           reason: "envelope_refused",
           detail: expect.any(String),
         });
         expect(
           catchup.requestsOf("deadletter", DEAD_RESTORED).map((record) => record.request)
         ).toEqual([
-          asked(refused.seq, oldIdentity),
-          asked(refused.seq, oldIdentity),
-          asked(again.seq, newIdentity),
+          asked(refused.seq, oldIdentity, stored.storedAt),
+          asked(refused.seq, oldIdentity, stored.storedAt),
+          asked(again.seq, newIdentity, restored.storedAt),
         ]);
         expect(catchup.deadLettersOf(DEAD_RESTORED).map(({ record }) => record)).toEqual([
           expect.objectContaining({
