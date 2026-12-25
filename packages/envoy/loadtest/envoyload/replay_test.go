@@ -356,17 +356,17 @@ func (s *replayTestSink) RecordSuite(context.Context, contracts.CIObservation) (
 	return cistore.DecisionNew, nil
 }
 
-func (s *replayTestSink) RecordSuiteEvent(context.Context, contracts.SuiteEventObservation) error {
+func (s *replayTestSink) RecordSuiteEvent(context.Context, contracts.SuiteEventObservation) (cistore.Decision, error) {
 	s.checks.Add(1)
-	return nil
+	return cistore.DecisionNew, nil
 }
 
-func (s *replayTestSink) RecordSuiteEventHeld(context.Context, contracts.SuiteEventObservation) ([]contracts.CIHead, error) {
+func (s *replayTestSink) RecordSuiteEventHeld(context.Context, contracts.SuiteEventObservation) ([]cistore.HeldRecord, error) {
 	return nil, nil
 }
 
-func (s *replayTestSink) RecordStatusHeld(context.Context, contracts.StatusObservation) (int, error) {
-	return 0, nil
+func (s *replayTestSink) RecordStatusHeld(context.Context, contracts.StatusObservation) ([]cistore.HeldRecord, error) {
+	return nil, nil
 }
 
 // RecordHeld holds no commit's record, so an observation that names no pull request changes none.
