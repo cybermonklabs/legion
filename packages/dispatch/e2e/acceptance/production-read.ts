@@ -11,7 +11,6 @@ import { createEnvoyClient, holderStateOf } from "@legion/envoy-client/transport
 import { databaseAddress, splitDatabaseUrl } from "../pg-url";
 import {
   digest,
-  issueKey,
   maxEvidenceBytes,
   namesFor,
   privateDirectory,
@@ -37,6 +36,7 @@ import {
   exportPsqlArgs,
   exportPsqlOptions,
 } from "./production-read-fence";
+import { productionReadIssue } from "./production-read-issue";
 import { type ProductionRoute, productionRouteIn } from "./production-route";
 
 const waitMs = 15 * 60_000;
@@ -56,16 +56,11 @@ interface Coordination {
   route: ProductionRoute;
 }
 
-async function coordination(scenario: Scenario): Promise<Coordination> {
+async function coordination(scenario: Scenario, issue: string): Promise<Coordination> {
   const route = await productionRouteIn(process.env);
   requireEvidence(
     scenario.origin === route.origin,
     "the recorded origin does not match the approved production route"
-  );
-  const issue = process.env.DISPATCH_CHECK_READ_ISSUE;
-  requireEvidence(
-    issue && issueKey.test(issue),
-    "DISPATCH_CHECK_READ_ISSUE must name the coordination issue"
   );
   const env: NodeJS.ProcessEnv = { ...process.env, DISPATCH_URL: route.origin };
   for (const name of [
@@ -388,11 +383,22 @@ function remoteOutput(
   return { receipt, raw, artifactSha256: hash };
 }
 
+interface ReadAttempt {
+  id: number;
+  send: "publishing" | "unconfirmed" | "confirmed";
+  receipt: { evidence: Receipt; artifactSha256: string } | null;
+  consumed: boolean;
+}
+
 interface Progress {
   binding: string;
-  attempt: number;
-  phase: "publishing" | "sending" | "polling" | "unanswered" | "finished";
+  attempts: ReadAttempt[];
+  unanswered: number | null;
   resent: boolean;
+}
+
+function pendingAttempt(id: number): ReadAttempt {
+  return { id, send: "publishing", receipt: null, consumed: false };
 }
 
 async function lockProgress(directory: string) {
@@ -433,17 +439,18 @@ async function sendAttempt(
   directory: string,
   request: Request,
   progress: Progress,
+  attempt: ReadAttempt,
   controller: string,
   deadline = Infinity
 ) {
-  progress.phase = "sending";
+  attempt.send = "unconfirmed";
   await saveProgress(directory, progress);
   try {
-    await send(config, directory, request, progress.attempt, controller, deadline);
+    await send(config, directory, request, attempt.id, controller, deadline);
   } catch {
     throw new UnknownEvidence("controller delivery was not confirmed; run production-read-wait.sh");
   }
-  progress.phase = "polling";
+  attempt.send = "confirmed";
   await saveProgress(directory, progress);
 }
 
@@ -453,35 +460,104 @@ async function publishAttempt(
   request: Request,
   sql: string | Buffer,
   progress: Progress,
+  attempt: ReadAttempt,
   controller: string,
   deadline = Infinity
 ) {
-  progress.phase = "publishing";
+  progress.attempts.push(attempt);
+  progress.unanswered = null;
   await saveProgress(directory, progress);
-  await publishSql(config, directory, request, sql, progress.attempt, deadline);
-  await sendAttempt(config, directory, request, progress, controller, deadline);
+  await publishSql(config, directory, request, sql, attempt.id, deadline);
+  await sendAttempt(config, directory, request, progress, attempt, controller, deadline);
 }
 
-async function readProgress(directory: string, binding: string): Promise<Progress> {
+async function readProgress(
+  directory: string,
+  request: Request,
+  binding: string
+): Promise<Progress> {
   const value: unknown = JSON.parse(
     (await readPrivateFile(join(directory, "read-progress.json"))).toString("utf8")
   );
   requireEvidence(
     record(value) &&
       value.binding === binding &&
-      typeof value.attempt === "number" &&
-      Number.isInteger(value.attempt) &&
-      value.attempt >= 1 &&
-      value.attempt <= lastAttempt &&
-      (value.phase === "publishing" ||
-        value.phase === "polling" ||
-        value.phase === "unanswered" ||
-        value.phase === "sending" ||
-        value.phase === "finished") &&
+      Array.isArray(value.attempts) &&
+      value.attempts.length > 0 &&
+      value.attempts.length <= lastAttempt &&
       typeof value.resent === "boolean",
     "the saved wait state does not belong to this request"
   );
-  return { binding, attempt: value.attempt, phase: value.phase, resent: value.resent };
+  const attemptCount = value.attempts.length;
+  const attempts = value.attempts.map((attempt: unknown, index: number): ReadAttempt => {
+    const id = index + 1;
+    requireEvidence(
+      record(attempt) &&
+        attempt.id === id &&
+        (attempt.send === "publishing" ||
+          attempt.send === "unconfirmed" ||
+          attempt.send === "confirmed") &&
+        typeof attempt.consumed === "boolean",
+      "the saved read attempt is invalid"
+    );
+    let receipt: ReadAttempt["receipt"] = null;
+    if (attempt.receipt !== null) {
+      requireEvidence(
+        record(attempt.receipt) &&
+          typeof attempt.receipt.artifactSha256 === "string" &&
+          /^[a-f0-9]{64}$/u.test(attempt.receipt.artifactSha256) &&
+          attempt.send !== "publishing",
+        "the saved read attempt has an invalid receipt"
+      );
+      receipt = {
+        evidence: readReceipt(attempt.receipt.evidence, request, id),
+        artifactSha256: attempt.receipt.artifactSha256,
+      };
+    }
+    requireEvidence(
+      !attempt.consumed || (id < attemptCount && receipt && receipt.evidence.retry !== null),
+      "a consumed receipt does not match a prior retry"
+    );
+    return { id, send: attempt.send, receipt, consumed: attempt.consumed };
+  });
+  const current = attempts[attempts.length - 1];
+  requireEvidence(
+    !current.consumed &&
+      (value.unanswered === null ||
+        (value.unanswered === current.id &&
+          current.send !== "publishing" &&
+          current.receipt === null)),
+    "the saved unanswered wait does not match an outstanding attempt"
+  );
+  return { binding, attempts, unanswered: value.unanswered, resent: value.resent };
+}
+
+async function findReply(
+  config: Coordination,
+  directory: string,
+  request: Request,
+  progress: Progress,
+  deadline = Infinity
+) {
+  for (const attempt of progress.attempts) {
+    if (attempt.consumed || attempt.send === "publishing") continue;
+    const output = remoteOutput(config, request, attempt.id, deadline);
+    if (attempt.receipt !== null) {
+      requireEvidence(
+        output?.artifactSha256 === attempt.receipt.artifactSha256,
+        "a previously verified controller receipt could not be read again"
+      );
+    }
+    if (output !== undefined) {
+      if (attempt.receipt === null) {
+        requireEvidence(output.artifactSha256, "the controller receipt lacks an artifact digest");
+        attempt.receipt = { evidence: output.receipt, artifactSha256: output.artifactSha256 };
+        progress.unanswered = null;
+        await saveProgress(directory, progress);
+      }
+      return { attempt, output };
+    }
+  }
 }
 
 async function waitRemote(
@@ -492,22 +568,18 @@ async function waitRemote(
   progress: Progress,
   deadline: number
 ) {
+  const initialAttempt = progress.attempts.length;
   requireEvidence(
-    progress.phase !== "publishing",
+    progress.attempts.some((attempt) => !attempt.consumed && attempt.send !== "publishing"),
     "SQL publication was not confirmed; start a new run directory"
   );
-  requireEvidence(
-    progress.phase === "polling" || progress.phase === "sending",
-    "there is no controller answer pending for this request"
-  );
-  const initialAttempt = progress.attempt;
   let sawMissing = false;
   while (remaining(deadline) > 0) {
-    const { attempt } = progress;
-    const captured = remoteOutput(config, request, attempt, deadline);
-    if (captured !== undefined) {
-      const { retry } = captured.receipt;
-      if (retry === null || attempt === lastAttempt) return { captured, attempt };
+    const reply = await findReply(config, directory, request, progress, deadline);
+    if (reply !== undefined) {
+      const { output, attempt } = reply;
+      const { retry } = output.receipt;
+      if (retry === null || progress.attempts.length === lastAttempt) return reply;
       const cooldown = retry === "connection_limit" ? connectionCooldownMs : 0;
       requireEvidence(
         remaining(deadline) > cooldown + 3 * callMs,
@@ -520,10 +592,11 @@ async function waitRemote(
         `not enough time to retry ${retry}; run production-read-wait.sh again`
       );
       console.error(
-        `psql reported ${retry}; requesting another read (${attempt} of ${lastAttempt - 1} retries)`
+        `psql reported ${retry}; requesting another read (${progress.attempts.length} of ${lastAttempt - 1} retries)`
       );
-      progress.attempt += 1;
-      await publishAttempt(config, directory, request, sql, progress, controller, deadline);
+      attempt.consumed = true;
+      const next = pendingAttempt(progress.attempts.length + 1);
+      await publishAttempt(config, directory, request, sql, progress, next, controller, deadline);
       sawMissing = false;
       continue;
     }
@@ -532,11 +605,15 @@ async function waitRemote(
     if (delay > 0) await Bun.sleep(delay);
   }
   requireEvidence(
-    progress.attempt === initialAttempt,
+    progress.attempts.length === initialAttempt,
     "the retry has not had a full wait; run production-read-wait.sh again"
   );
   requireEvidence(sawMissing, "the wait expired without checking the current attempt's output");
-  progress.phase = "unanswered";
+  requireEvidence(
+    progress.attempts[initialAttempt - 1].send !== "publishing",
+    "SQL publication was not confirmed; start a new run directory"
+  );
+  progress.unanswered = initialAttempt;
   await saveProgress(directory, progress);
   throw new UnknownEvidence("the controller did not answer");
 }
@@ -549,16 +626,46 @@ async function saveCaptured(
   attempt: number
 ) {
   const receipt = readReceipt(captured.receipt, request, attempt);
-  await writeFile(join(directory, `${outputSlug}.stdout`), captured.raw, {
-    flag: "wx",
-    mode: 0o600,
-  });
-  await putJson(join(directory, `${outputSlug}.receipt.json`), {
-    attempt,
-    receipt,
-    artifactSha256: captured.artifactSha256,
-  });
+  await saveCapturedFile(join(directory, `${outputSlug}.stdout`), captured.raw);
+  await saveCapturedFile(
+    join(directory, `${outputSlug}.receipt.json`),
+    Buffer.from(
+      `${JSON.stringify({ attempt, receipt, artifactSha256: captured.artifactSha256 }, null, 2)}\n`
+    )
+  );
   return receipt;
+}
+
+async function saveCapturedFile(path: string, bytes: Buffer) {
+  try {
+    await writeFile(path, bytes, { flag: "wx", mode: 0o600 });
+  } catch (error) {
+    if (!record(error) || error.code !== "EEXIST") throw error;
+    const saved = await readPrivateFile(path);
+    requireEvidence(
+      saved.equals(bytes),
+      "the saved controller answer differs from the verified receipt"
+    );
+  }
+}
+
+async function collectBeforeResend(
+  config: Coordination,
+  directory: string,
+  request: Request,
+  outputSlug: string,
+  progress: Progress
+) {
+  const reply = await findReply(config, directory, request, progress);
+  if (reply === undefined) return false;
+  const { attempt, output } = reply;
+  requireEvidence(
+    output.receipt.retry === null || progress.attempts.length === lastAttempt,
+    "the controller answered with a retryable error; run production-read-wait.sh again"
+  );
+  const receipt = await saveCaptured(directory, outputSlug, request, output, attempt.id);
+  requireEvidence(receipt.psqlStatus === 0, `psql did not succeed (exit ${receipt.psqlStatus})`);
+  return true;
 }
 
 async function main() {
@@ -574,6 +681,14 @@ async function main() {
     process.env.DISPATCH_CHECK_KUBE_CONTEXT !== "none",
     "DISPATCH_CHECK_KUBE_CONTEXT=none selects staging; no database read is allowed"
   );
+  const mode = process.env.DISPATCH_CHECK_MODE ?? "deployment";
+  const issue = mode === "deployment" ? productionReadIssue : undefined;
+  requireEvidence(
+    issue === undefined ||
+      process.env.DISPATCH_CHECK_READ_ISSUE === undefined ||
+      process.env.DISPATCH_CHECK_READ_ISSUE === issue,
+    `the production reader publishes only to ${productionReadIssue}`
+  );
   const directory = await privateDirectory();
   requireEvidence(
     command !== "request" || arg === undefined || resolve(arg) === join(directory, "scenario.json"),
@@ -582,11 +697,11 @@ async function main() {
   const { scenario, scenarioSha256 } = await scenarioIn(directory);
   requireEvidence(scenario.mode !== "staging", "staging smoke records do not have a database read");
   requireEvidence(
-    scenario.mode === (process.env.DISPATCH_CHECK_MODE ?? "deployment") &&
+    scenario.mode === mode &&
       scenario.origin === readOrigin(process.env.DISPATCH_URL, scenario.mode),
     "the recorded scenario mode or origin differs from the read environment"
   );
-  const config = scenario.mode === "deployment" ? await coordination(scenario) : undefined;
+  const config = issue === undefined ? undefined : await coordination(scenario, issue);
   if (command === "request" && !resend) {
     const controller = config === undefined ? undefined : await controllerFor(config);
     const request = requestFor(scenario, scenarioSha256, config?.issue ?? null);
@@ -604,10 +719,11 @@ async function main() {
           sql,
           {
             binding: digest(JSON.stringify({ request, coordinationOrigin })),
-            attempt: 1,
-            phase: "publishing",
+            attempts: [],
+            unanswered: null,
             resent: false,
           },
+          pendingAttempt(1),
           controller
         );
       }
@@ -649,21 +765,28 @@ async function main() {
   try {
     const progress = await readProgress(
       directory,
+      request,
       digest(JSON.stringify({ request, coordinationOrigin }))
     );
     if (resend) {
       requireEvidence(!progress.resent, "the controller resend has already been used");
+      const attempt = progress.attempts[progress.attempts.length - 1];
       requireEvidence(
-        progress.phase === "unanswered",
+        progress.unanswered === attempt.id,
         "there is no unanswered wait for this request"
       );
-      const controller = await controllerFor(config);
-      progress.resent = true;
-      await sendAttempt(config, directory, request, progress, controller);
+      if (!(await collectBeforeResend(config, directory, request, outputSlug, progress))) {
+        const controller = await controllerFor(config);
+        if (!(await collectBeforeResend(config, directory, request, outputSlug, progress))) {
+          progress.resent = true;
+          progress.unanswered = null;
+          await sendAttempt(config, directory, request, progress, attempt, controller);
+        }
+      }
       console.log(outputSlug);
       return;
     }
-    const { captured, attempt } = await waitRemote(
+    const { output, attempt } = await waitRemote(
       config,
       directory,
       request,
@@ -671,9 +794,7 @@ async function main() {
       progress,
       deadline
     );
-    const receipt = await saveCaptured(directory, outputSlug, request, captured, attempt);
-    progress.phase = "finished";
-    await saveProgress(directory, progress);
+    const receipt = await saveCaptured(directory, outputSlug, request, output, attempt.id);
     requireEvidence(receipt.psqlStatus === 0, `psql did not succeed (exit ${receipt.psqlStatus})`);
   } finally {
     await lock.close();

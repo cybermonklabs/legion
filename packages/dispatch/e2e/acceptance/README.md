@@ -28,7 +28,7 @@ Set `DISPATCH_CHECK_S2_COMMIT` to the full commit from the same release record a
 The run stops unless the reported server and fleet commits, each pod's reported commit, and each ready pod's image digest match that release.
 For production, download the [version 1 route profile](dispatch://INFRA-9179/artifact/i8-production-route-json@v1) for the [approved I8 route](dispatch://INFRA-9179/artifact/plan-md@v98#b-i8-production-read). Preserve its bytes, set its permissions to 600, and set `DISPATCH_CHECK_PRODUCTION_ROUTE_FILE` to its absolute path. Commands 1 through 3 verify its SHA-256 before using the route. `DISPATCH_URL` must match the profile.
 Run command 1 from the host named in the profile. It checks the authenticated Kubernetes user with `kubectl auth whoami` before reading pods. Command 2 asks the current Envoy holder of the profile's controller role to read with the PostgreSQL login in the profile. Neither command accepts per-field route overrides.
-Set `DISPATCH_CHECK_READ_ISSUE` to the issue that will hold the request and answer. Commands 2 and 3 use the operator's Dispatch and Envoy credentials, not the check bearer.
+Production publishes the request and reads its reply only on [INFRA-9179](dispatch://INFRA-9179). Leave `DISPATCH_CHECK_READ_ISSUE` unset or set it to `INFRA-9179`; another issue is refused before any publication or lookup. Commands 2 and 3 use the operator's Dispatch and Envoy credentials, not the check bearer.
 
 From `packages/dispatch`, run the following four commands in order:
 
@@ -53,6 +53,23 @@ bash e2e/acceptance/production-read-request.sh --resend "$DISPATCH_CHECK_DIR/sce
 A nonzero PostgreSQL receipt that reports a connection limit or statement timeout can start a fresh read, up to three retries across the run. A connection-limit retry waits at least 30 seconds. If a receipt arrives too late to retry, or the retry has not had a full wait, rerun command 3 without `--resend`. Command 3 does not extend its 15-minute deadline for a new attempt.
 Production read commands use `flock` to serialize access to the saved request. An interrupted command releases the lock when its process exits.
 If message delivery was not confirmed, run command 3 again. It can recover the reply for that attempt without sending another message. If SQL publication was not confirmed, start a new run directory.
+
+The reader persists each attempt's number, publication and delivery status, verified receipt and whether a retry consumed it. It also records the attempt that received a full wait and whether the run used its one manual resend.
+
+| Event | Condition | Reader action |
+| --- | --- | --- |
+| Poll | A published attempt has no unconsumed receipt | Check for its reply and keep waiting. An earlier timeout or a used resend does not end polling. |
+| Poll | SQL publication was not confirmed | Refuse to poll or send that attempt. |
+| Receipt appears | It answers an unconsumed attempt | Save the receipt. A retryable error can start a new attempt and consumes that earlier receipt; otherwise save the output for the decoder. |
+| Poll | A prior receipt was consumed by a retry | Do not use it to start another retry or block a resend. |
+| Wait expires | Full wait on the same attempt, no reply, no transport failure | Record that the attempt qualifies for one explicit resend if the budget remains. |
+| Wait expires | A retry started partway through this wait or absence was not verified | Do not grant resend. Run a fresh wait on a retry. |
+| Explicit resend | No qualified wait or the budget was spent | Refuse to send. The next wait may still collect a reply. |
+| Explicit resend | A receipt is found in the new lookup of outstanding attempts | Collect it instead of resending. If it reports a retryable error, run command 3 to handle the error. |
+| Explicit resend | Qualified wait, no outstanding receipt found, budget unused | Spend the budget and send the same request and attempt ID. A later wait can collect a reply to either delivery. |
+
+The last receipt lookup and the send are separate operations: a receipt that appears after the lookup still answers the same attempt. Start a new private directory when switching from an older driver with a different saved state format.
+
 The request and receipt bind the SHA-256 of the whole SQL file. Only the two run documents are queried.
 The export reads a checkpoint's position, never its contents.
 The decoder requires the complete, consecutive range retained by PostgreSQL between the two bound reads. That range may include a compacted first row.

@@ -1,199 +1,22 @@
 import { expect, test } from "bun:test";
 import { match } from "node:assert/strict";
-import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { exportPsqlArgs } from "./production-read-fence";
+import {
+  digest,
+  type Env,
+  fixture,
+  runId,
+  scenario,
+  sentSessions,
+  slug,
+} from "./production-read-shell.fixture";
 import { fixtureRoute, fixtureRouteBytes } from "./production-route.fixture";
 
 const { origin: production, controller, database } = fixtureRoute;
-const runId = "2ec1e6fd-e4e7-49cf-acbd-46a33fcd3c2d";
-const digest = (bytes: string | Buffer) => createHash("sha256").update(bytes).digest("hex");
-const doc = (path: "page" | "cli", artifactId: string, issueKey: string) => ({
-  path,
-  artifactId,
-  issueKey,
-  storage: "PENDING",
-  texts: {
-    A: `${path}-original`,
-    B: `${path}-offline`,
-    C: `${path}-restored`,
-    D: `${path}-socket`,
-    E: `${path}-stale-cli`,
-  },
-  checks: [
-    "A stored before delete",
-    "B saved offline at count 0",
-    "CLI read at count 0",
-    "delete surface accepted",
-    "deleted text read is 410",
-    "restore surface accepted",
-    "restored count is 1",
-    "second page socket closes with 4410",
-    "B is kept",
-    "raw socket gets 409 EARLIER_PAGE_REFUSED",
-    "CLI edit gets 409 DOCUMENT_DELETED_SINCE_READ",
-    "settled text has A and C only",
-    "newest version has A and C only",
-  ].map((name) => ({ name, passed: true, observed: "fixture" })),
-  rawSocket: { status: 409, sent: false, code: "EARLIER_PAGE_REFUSED" },
-  writeReceipts: ["1", "2"],
-});
-const commit = "2".repeat(40);
-const image = `sha256:${"2".repeat(64)}`;
-const scenario = JSON.stringify({
-  runId,
-  startedAt: "2000-01-01T00:00:00.000Z",
-  endedAt: "2000-01-01T00:00:01.000Z",
-  origin: production,
-  mode: "deployment",
-  control: "none",
-  project: "SDCHECK",
-  deployment: {
-    health: {
-      commit,
-      fleet_commit: commit,
-      document_delete: "project:SDCHECK",
-      fleet_pods: [{ pod: "dispatch-fixture", commit, document_delete: "project:SDCHECK" }],
-    },
-    releases: {
-      s1: { tag: "s1", digest: `sha256:${"1".repeat(64)}` },
-      s2: { tag: "s2", digest: image, commit },
-    },
-    kubernetes: {
-      context: "fixture",
-      replicas: 1,
-      pods: [{ name: "dispatch-fixture", phase: "Running", ready: true, digest: image }],
-    },
-  },
-  documents: [
-    doc("page", "a0000000-0000-4000-8000-000000000001", "SDCHECK-1"),
-    doc("cli", "b0000000-0000-4000-8000-000000000002", "SDCHECK-2"),
-  ],
-});
-const src = (name: string) => fileURLToPath(new URL(name, import.meta.url));
 
-type Env = Record<string, string | undefined>;
-type ChildCall = { command: string; args: string[]; at: number; publishedRef?: string };
-function fixture() {
-  const directory = mkdtempSync(join(tmpdir(), "production-read-commands-"));
-  const roles: string[] = [];
-  let holder = "ses_fixture_current";
-  const envoy = Bun.serve({
-    hostname: "127.0.0.1",
-    port: 0,
-    fetch(request) {
-      const url = new URL(request.url);
-      roles.push(url.pathname);
-      if (
-        request.method !== "GET" ||
-        url.pathname !== `/v1/roles/${controller.role}` ||
-        request.headers.get("authorization") !== "Bearer envoy-fixture-token"
-      ) {
-        return Response.json({ error: "wrong fixture role request" }, { status: 403 });
-      }
-      return Response.json({
-        role: controller.role,
-        holder,
-        host: "fixture",
-        last_seen: 100,
-        state: "live",
-        holder_state: "live",
-      });
-    },
-  });
-  const put = (name: string, contents: string) =>
-    writeFileSync(join(directory, name), contents, { mode: 0o600 });
-  const file = (name: string) => readFileSync(join(directory, name), "utf8");
-  const clock = join(directory, "clock");
-  put("scenario.json", scenario);
-  put("route.json", fixtureRouteBytes);
-  put("clock", "0");
-  put(
-    "envoy.json",
-    JSON.stringify({ envoy: { url: envoy.url.origin, token: "envoy-fixture-token" } })
-  );
-  for (const [name, cmd] of [
-    ["bun", 'exec "$FIXTURE_BUN" --no-env-file --preload "$FIXTURE_CLOCK" "$@"'],
-    ["dispatch", 'exec "$FIXTURE_BUN" --no-env-file "$FIXTURE_DISPATCH" "$@"'],
-  ]) {
-    writeFileSync(join(directory, name), `#!/bin/sh\n${cmd}\n`, { mode: 0o700 });
-  }
-  const env: Env = {
-    PATH: `${directory}:/usr/bin:/bin`,
-    HOME: directory,
-    FIXTURE_BUN: process.execPath,
-    FIXTURE_CLOCK: src("production-read-clock.fixture.ts"),
-    FIXTURE_DISPATCH: src("production-read-dispatch.fixture.ts"),
-    FIXTURE_CLOCK_FILE: clock,
-    DISPATCH_URL: production,
-    DISPATCH_CHECK_DIR: directory,
-    DISPATCH_CHECK_PRODUCTION_ROUTE_FILE: join(directory, "route.json"),
-    DISPATCH_CHECK_READ_ISSUE: "SDCHECK-3",
-    DISPATCH_PUBLIC_URL: "https://unrelated.example",
-    DISPATCH_CHECK_BEARER: "scenario-fixture-bearer",
-    DISPATCH_TOKEN: "unrelated-dispatch-token",
-    DISPATCH_TOKEN_FILE: join(directory, "unrelated-dispatch-token"),
-    DATABASE_URL: "postgres://other-db.example/other",
-    DISPATCH_HOST: "omp",
-    DISPATCH_SESSION_ID: "ses_operator",
-    ENVOY_CONFIG_FILE: join(directory, "envoy.json"),
-  };
-  const start = (command: "request" | "wait", args: string[] = [], override: Env = {}) => {
-    put("clock", "0");
-    return Bun.spawn(["bash", src(`production-read-${command}.sh`), ...args], {
-      env: { ...env, ...override },
-      stdin: override.FIXTURE_PAUSE_WAIT === "1" ? "pipe" : "ignore",
-      stdout: "pipe",
-      stderr: "pipe",
-    });
-  };
-  return {
-    directory,
-    file,
-    put,
-    roles,
-    env,
-    start,
-    setHolder(id: string) {
-      holder = id;
-    },
-    calls(): ChildCall[] {
-      return existsSync(join(directory, "calls.jsonl"))
-        ? file("calls.jsonl")
-            .trim()
-            .split("\n")
-            .map((line) => JSON.parse(line))
-        : [];
-    },
-    async run(command: "request" | "wait", args: string[] = [], override: Env = {}) {
-      const child = start(command, args, override);
-      const [stdout, stderr, status] = await Promise.all([
-        new Response(child.stdout).text(),
-        new Response(child.stderr).text(),
-        child.exited,
-      ]);
-      return {
-        status,
-        stdout: stdout.trim(),
-        stderr: stderr.trim(),
-        elapsed: Number(file("clock")),
-      };
-    },
-    close() {
-      envoy.stop(true);
-      rmSync(directory, { recursive: true });
-    },
-  };
-}
-
-const slug = `safe-delete-${runId}-1-doc-updates-output-json`;
-const sentSessions = (calls: ChildCall[]) =>
-  calls
-    .filter(({ command }) => command === "send-to-agent")
-    .map(({ args }) => args[args.indexOf("--session") + 1]);
+const protocol: [name: string, drive: () => Promise<void>][] = [];
 
 test("a live wait excludes a second reader, but a wait killed during polling does not", async () => {
   const f = fixture();
@@ -277,114 +100,126 @@ test("command 2 refuses a symlink in place of the private progress lock", async 
   }
 });
 
-test("wait can collect an answer from an initial send that was not confirmed", async () => {
-  const f = fixture();
-  try {
-    const request = await f.run("request", [], { FIXTURE_UNCONFIRMED_SEND: "1" });
-    expect(request.status, request.stderr).toBe(3);
-    expect(f.file("delivered")).toBe("yes");
-    expect(await f.run("request", ["--resend"])).toMatchObject({
-      status: 3,
-      stderr: expect.stringContaining("no unanswered wait"),
-    });
-    const waited = await f.run("wait", [slug], {
-      FIXTURE_RECEIPTS: '{"1":{"psqlStatus":0,"retry":null}}',
-    });
-    expect(waited.status, waited.stderr).toBe(0);
-    expect(f.file(`${slug}.stdout`)).toBe("fixture stdout bytes\n");
-    expect(f.calls().map(({ command }) => command)).toEqual([
-      "artifact",
-      "send-to-agent",
-      "doc-read",
-    ]);
-  } finally {
-    f.close();
-  }
-});
-
-test("an unconfirmed send permits one resend only after a full wait without a reply", async () => {
-  const f = fixture();
-  try {
-    expect((await f.run("request", [], { FIXTURE_DROP_SEND: "1" })).status).toBe(3);
-    expect(existsSync(join(f.directory, "delivered"))).toBe(false);
-    const resend = ["--resend", join(f.directory, "scenario.json")];
-    expect((await f.run("request", resend)).status).toBe(3);
-    const transportError = await f.run("wait", [slug], { FIXTURE_ERROR_AT: "0" });
-    expect(transportError.status, transportError.stderr).toBe(3);
-    expect((await f.run("request", resend)).status).toBe(3);
-    expect(sentSessions(f.calls())).toHaveLength(1);
-
-    const unanswered = await f.run("wait", [slug], { FIXTURE_POLL_COST: "20000" });
-    expect(unanswered).toMatchObject({
-      status: 3,
-      elapsed: 900_000,
-      stderr: "UNKNOWN: the controller did not answer",
-    });
-    expect(sentSessions(f.calls())).toHaveLength(1);
-    expect(await f.run("request", resend)).toMatchObject({ status: 0, stdout: slug });
-    expect((await f.run("request", resend)).status).toBe(3);
-    expect(sentSessions(f.calls())).toHaveLength(2);
-    expect(f.calls().filter(({ command }) => command === "artifact")).toHaveLength(1);
-    expect(
-      await f.run("wait", [slug], {
+protocol.push([
+  "poll an unconfirmed send and collect its reply",
+  async () => {
+    const f = fixture();
+    try {
+      const request = await f.run("request", [], { FIXTURE_UNCONFIRMED_SEND: "1" });
+      expect(request.status, request.stderr).toBe(3);
+      expect(f.file("delivered")).toBe("yes");
+      expect(await f.run("request", ["--resend"])).toMatchObject({
+        status: 3,
+        stderr: expect.stringContaining("no unanswered wait"),
+      });
+      const waited = await f.run("wait", [slug], {
         FIXTURE_RECEIPTS: '{"1":{"psqlStatus":0,"retry":null}}',
-      })
-    ).toMatchObject({ status: 0 });
-  } finally {
-    f.close();
-  }
-}, 30_000);
+      });
+      expect(waited.status, waited.stderr).toBe(0);
+      expect(f.file(`${slug}.stdout`)).toBe("fixture stdout bytes\n");
+      expect(f.calls().map(({ command }) => command)).toEqual([
+        "artifact",
+        "send-to-agent",
+        "doc-read",
+      ]);
+    } finally {
+      f.close();
+    }
+  },
+]);
 
-test("an unconfirmed SQL upload never sends or polls for a read", async () => {
-  const f = fixture();
-  try {
-    const request = await f.run("request", [], { FIXTURE_UNCONFIRMED_UPLOAD: "1" });
-    expect(request).toMatchObject({
-      status: 3,
-      stderr: expect.stringContaining("did not confirm version 1"),
-    });
-    expect(await f.run("wait", [slug])).toMatchObject({
-      status: 3,
-      stderr: expect.stringContaining("publication was not confirmed"),
-    });
-    expect(await f.run("request", ["--resend"])).toMatchObject({
-      status: 3,
-      stderr: expect.stringContaining("no unanswered wait"),
-    });
-    expect(f.calls().map(({ command }) => command)).toEqual(["artifact"]);
-  } finally {
-    f.close();
-  }
-});
+protocol.push([
+  "grant one resend after a full empty wait, but not a transport failure",
+  async () => {
+    const f = fixture();
+    try {
+      expect((await f.run("request", [], { FIXTURE_DROP_SEND: "1" })).status).toBe(3);
+      expect(existsSync(join(f.directory, "delivered"))).toBe(false);
+      const resend = ["--resend", join(f.directory, "scenario.json")];
+      expect((await f.run("request", resend)).status).toBe(3);
+      const transportError = await f.run("wait", [slug], { FIXTURE_ERROR_AT: "0" });
+      expect(transportError.status, transportError.stderr).toBe(3);
+      expect((await f.run("request", resend)).status).toBe(3);
+      expect(sentSessions(f.calls())).toHaveLength(1);
 
-test("wait resumes the same retry attempt after its send was not confirmed", async () => {
-  const f = fixture();
-  try {
-    const requested = await f.run("request");
-    expect(requested.status, requested.stderr).toBe(0);
-    const ambiguous = await f.run("wait", [slug], {
-      FIXTURE_UNCONFIRMED_SEND: "1",
-      FIXTURE_RECEIPTS: '{"1":{"psqlStatus":2,"retry":"statement_timeout"}}',
-    });
-    expect(ambiguous.status, ambiguous.stderr).toBe(3);
-    expect(f.file("delivered")).toBe("yes");
-    const resumed = await f.run("wait", [slug], {
-      FIXTURE_RECEIPTS: '{"2":{"psqlStatus":0,"retry":null}}',
-    });
-    expect(resumed.status, resumed.stderr).toBe(0);
-    expect(f.file(`${slug}.stdout`)).toBe("fixture stdout bytes\n");
-    expect(f.calls().map(({ command }) => command)).toEqual([
-      "artifact",
-      "send-to-agent",
-      "doc-read",
-      "artifact",
-      "send-to-agent",
-      "doc-read",
-    ]);
-  } finally {
-    f.close();
-  }
-});
+      const unanswered = await f.run("wait", [slug], { FIXTURE_POLL_COST: "20000" });
+      expect(unanswered).toMatchObject({
+        status: 3,
+        elapsed: 900_000,
+        stderr: "UNKNOWN: the controller did not answer",
+      });
+      expect(sentSessions(f.calls())).toHaveLength(1);
+      expect(await f.run("request", resend)).toMatchObject({ status: 0, stdout: slug });
+      expect((await f.run("request", resend)).status).toBe(3);
+      expect(sentSessions(f.calls())).toHaveLength(2);
+      expect(f.calls().filter(({ command }) => command === "artifact")).toHaveLength(1);
+      expect(
+        await f.run("wait", [slug], {
+          FIXTURE_RECEIPTS: '{"1":{"psqlStatus":0,"retry":null}}',
+        })
+      ).toMatchObject({ status: 0 });
+    } finally {
+      f.close();
+    }
+  },
+]);
+
+protocol.push([
+  "refuse to poll or send after unconfirmed SQL publication",
+  async () => {
+    const f = fixture();
+    try {
+      const request = await f.run("request", [], { FIXTURE_UNCONFIRMED_UPLOAD: "1" });
+      expect(request).toMatchObject({
+        status: 3,
+        stderr: expect.stringContaining("did not confirm version 1"),
+      });
+      expect(await f.run("wait", [slug])).toMatchObject({
+        status: 3,
+        stderr: expect.stringContaining("publication was not confirmed"),
+      });
+      expect(await f.run("request", ["--resend"])).toMatchObject({
+        status: 3,
+        stderr: expect.stringContaining("no unanswered wait"),
+      });
+      expect(f.calls().map(({ command }) => command)).toEqual(["artifact"]);
+    } finally {
+      f.close();
+    }
+  },
+]);
+
+protocol.push([
+  "consume a retryable receipt and collect the next attempt even after a lost send acknowledgement",
+  async () => {
+    const f = fixture();
+    try {
+      const requested = await f.run("request");
+      expect(requested.status, requested.stderr).toBe(0);
+      const ambiguous = await f.run("wait", [slug], {
+        FIXTURE_UNCONFIRMED_SEND: "1",
+        FIXTURE_RECEIPTS: '{"1":{"psqlStatus":2,"retry":"statement_timeout"}}',
+      });
+      expect(ambiguous.status, ambiguous.stderr).toBe(3);
+      expect(f.file("delivered")).toBe("yes");
+      const resumed = await f.run("wait", [slug], {
+        FIXTURE_RECEIPTS: '{"2":{"psqlStatus":0,"retry":null}}',
+      });
+      expect(resumed.status, resumed.stderr).toBe(0);
+      expect(f.file(`${slug}.stdout`)).toBe("fixture stdout bytes\n");
+      expect(f.calls().map(({ command }) => command)).toEqual([
+        "artifact",
+        "send-to-agent",
+        "doc-read",
+        "artifact",
+        "send-to-agent",
+        "doc-read",
+      ]);
+    } finally {
+      f.close();
+    }
+  },
+]);
 
 test("command 2 publishes to the pinned origin and sends to the authenticated profile role holder", async () => {
   const f = fixture();
@@ -404,6 +239,23 @@ test("command 2 publishes to the pinned origin and sends to the authenticated pr
       issue: "SDCHECK-3",
       coordinationOrigin: production,
     });
+  } finally {
+    f.close();
+  }
+});
+
+test("production refuses the synthetic issue before loading the route or contacting Dispatch", async () => {
+  const f = fixture();
+  try {
+    const rejected = await f.run("request", [], {
+      FIXTURE_USE_PRODUCTION_ISSUE: "1",
+      DISPATCH_CHECK_PRODUCTION_ROUTE_FILE: join(f.directory, "not-present.json"),
+    });
+    expect(rejected.status, rejected.stderr).toBe(3);
+    expect(rejected.stderr).toContain("INFRA-9179");
+    expect(f.roles).toEqual([]);
+    expect(f.calls()).toEqual([]);
+    expect(existsSync(join(f.directory, "doc-updates-read.sql"))).toBe(false);
   } finally {
     f.close();
   }
@@ -682,97 +534,103 @@ printf 'psql fixture output\\n'
   }
 });
 
-test("one unanswered wait permits one explicit command 2 resend of the same request", async () => {
-  const f = fixture();
-  try {
-    const requested = await f.run("request");
-    expect(requested.status, requested.stderr).toBe(0);
-    const resendArgs = ["--resend", join(f.directory, "scenario.json")];
-    const premature = await f.run("request", resendArgs);
-    expect(premature.status, premature.stderr).toBe(3);
-    expect(premature.stderr).toContain("no unanswered wait");
-    const waited = await f.run("wait", [slug], { FIXTURE_POLL_COST: "15000" });
-    expect(waited).toEqual({
-      status: 3,
-      stdout: "",
-      stderr: "UNKNOWN: the controller did not answer",
-      elapsed: 900_000,
-    });
-    const polls = f.calls().filter(({ command }) => command === "doc-read");
-    expect(polls.length).toBeGreaterThan(1);
-    expect(polls.at(0)?.at).toBe(0);
-    expect(polls.at(-1)?.at).toBe(880_000);
-    expect(sentSessions(f.calls())).toEqual(["ses_fixture_current"]);
-    f.setHolder("ses_fixture_replacement");
-    const resent = await f.run("request", resendArgs);
-    expect(resent.status, resent.stderr).toBe(0);
-    expect(resent.stdout).toBe(slug);
-    expect(sentSessions(f.calls())).toEqual(["ses_fixture_current", "ses_fixture_replacement"]);
-    expect(f.calls().filter(({ command }) => command === "artifact")).toHaveLength(1);
-    expect(await f.run("request", resendArgs)).toMatchObject({
-      status: 3,
-      stderr: expect.stringContaining("resend has already been used"),
-    });
-    const finished = await f.run("wait", [slug], {
-      FIXTURE_RECEIPTS: '{"1":{"psqlStatus":0,"retry":null}}',
-    });
-    expect(finished.status, finished.stderr).toBe(0);
-    expect(f.file(`${slug}.stdout`)).toBe("fixture stdout bytes\n");
-    expect(sentSessions(f.calls())).toHaveLength(2);
-  } finally {
-    f.close();
-  }
-}, 30_000);
-
-test("wait retries the two named nonzero PostgreSQL results, at most three times for unchanged SQL", async () => {
-  const f = fixture();
-  try {
-    const requested = await f.run("request");
-    expect(requested.status, requested.stderr).toBe(0);
-    const failed = await f.run("wait", [slug], {
-      FIXTURE_RECEIPTS: JSON.stringify({
-        1: { psqlStatus: 2, retry: "connection_limit" },
-        2: { psqlStatus: 3, retry: "statement_timeout" },
-        3: { psqlStatus: 2, retry: "connection_limit" },
-        4: { psqlStatus: 3, retry: "statement_timeout" },
-      }),
-    });
-    expect(failed.status, failed.stderr).toBe(3);
-    expect(failed.stderr).toContain("psql did not succeed (exit 3)");
-    const uploads = f.calls().filter(({ command }) => command === "artifact");
-    expect(uploads).toHaveLength(4);
-    expect(sentSessions(f.calls())).toEqual(Array(4).fill("ses_fixture_current"));
-    expect(uploads[1].at).toBeGreaterThanOrEqual(30_000);
-    const polls = f.calls().filter(({ command }) => command === "doc-read");
-    expect(uploads[3].at - polls[2].at).toBeGreaterThanOrEqual(30_000);
-    const sql = f.file("doc-updates-read.sql");
-    expect(new Set(uploads.map(({ publishedRef }) => publishedRef)).size).toBe(uploads.length);
-    for (const { args, publishedRef } of uploads) {
-      expect(publishedRef).toBeDefined();
-      const summary = args[args.indexOf("--summary") + 1];
-      expect(summary).toContain(digest(sql));
-      expect(summary).toContain(production);
-      expect(readFileSync(args[args.indexOf("--path") + 1], "utf8")).toBe(sql);
+protocol.push([
+  "spend the one manual resend on the same attempt and current controller",
+  async () => {
+    const f = fixture();
+    try {
+      const requested = await f.run("request");
+      expect(requested.status, requested.stderr).toBe(0);
+      const resendArgs = ["--resend", join(f.directory, "scenario.json")];
+      const premature = await f.run("request", resendArgs);
+      expect(premature.status, premature.stderr).toBe(3);
+      expect(premature.stderr).toContain("no unanswered wait");
+      const waited = await f.run("wait", [slug], { FIXTURE_POLL_COST: "15000" });
+      expect(waited).toEqual({
+        status: 3,
+        stdout: "",
+        stderr: "UNKNOWN: the controller did not answer",
+        elapsed: 900_000,
+      });
+      const polls = f.calls().filter(({ command }) => command === "doc-read");
+      expect(polls.length).toBeGreaterThan(1);
+      expect(polls.at(0)?.at).toBe(0);
+      expect(polls.at(-1)?.at).toBe(880_000);
+      expect(sentSessions(f.calls())).toEqual(["ses_fixture_current"]);
+      f.setHolder("ses_fixture_replacement");
+      const resent = await f.run("request", resendArgs);
+      expect(resent.status, resent.stderr).toBe(0);
+      expect(resent.stdout).toBe(slug);
+      expect(sentSessions(f.calls())).toEqual(["ses_fixture_current", "ses_fixture_replacement"]);
+      expect(f.calls().filter(({ command }) => command === "artifact")).toHaveLength(1);
+      expect(await f.run("request", resendArgs)).toMatchObject({
+        status: 3,
+        stderr: expect.stringContaining("resend has already been used"),
+      });
+      const finished = await f.run("wait", [slug], {
+        FIXTURE_RECEIPTS: '{"1":{"psqlStatus":0,"retry":null}}',
+      });
+      expect(finished.status, finished.stderr).toBe(0);
+      expect(f.file(`${slug}.stdout`)).toBe("fixture stdout bytes\n");
+      expect(sentSessions(f.calls())).toHaveLength(2);
+    } finally {
+      f.close();
     }
-    const saved = JSON.parse(f.file(`${slug}.receipt.json`));
-    expect(saved).toMatchObject({
-      attempt: 4,
-      receipt: {
-        requestRef: uploads.at(-1)?.publishedRef,
-        sqlSha256: digest(sql),
-        psqlStatus: 3,
-        retry: "statement_timeout",
-      },
-    });
-    expect(await f.run("request", ["--resend"])).toMatchObject({
-      status: 3,
-      stderr: expect.stringContaining("no unanswered wait"),
-    });
-    expect(sentSessions(f.calls())).toHaveLength(4);
-  } finally {
-    f.close();
-  }
-});
+  },
+]);
+
+protocol.push([
+  "consume only the two retryable errors and cap fresh reads at three",
+  async () => {
+    const f = fixture();
+    try {
+      const requested = await f.run("request");
+      expect(requested.status, requested.stderr).toBe(0);
+      const failed = await f.run("wait", [slug], {
+        FIXTURE_RECEIPTS: JSON.stringify({
+          1: { psqlStatus: 2, retry: "connection_limit" },
+          2: { psqlStatus: 3, retry: "statement_timeout" },
+          3: { psqlStatus: 2, retry: "connection_limit" },
+          4: { psqlStatus: 3, retry: "statement_timeout" },
+        }),
+      });
+      expect(failed.status, failed.stderr).toBe(3);
+      expect(failed.stderr).toContain("psql did not succeed (exit 3)");
+      const uploads = f.calls().filter(({ command }) => command === "artifact");
+      expect(uploads).toHaveLength(4);
+      expect(sentSessions(f.calls())).toEqual(Array(4).fill("ses_fixture_current"));
+      expect(uploads[1].at).toBeGreaterThanOrEqual(30_000);
+      const polls = f.calls().filter(({ command }) => command === "doc-read");
+      expect(uploads[3].at - polls[2].at).toBeGreaterThanOrEqual(30_000);
+      const sql = f.file("doc-updates-read.sql");
+      expect(new Set(uploads.map(({ publishedRef }) => publishedRef)).size).toBe(uploads.length);
+      for (const { args, publishedRef } of uploads) {
+        expect(publishedRef).toBeDefined();
+        const summary = args[args.indexOf("--summary") + 1];
+        expect(summary).toContain(digest(sql));
+        expect(summary).toContain(production);
+        expect(readFileSync(args[args.indexOf("--path") + 1], "utf8")).toBe(sql);
+      }
+      const saved = JSON.parse(f.file(`${slug}.receipt.json`));
+      expect(saved).toMatchObject({
+        attempt: 4,
+        receipt: {
+          requestRef: uploads.at(-1)?.publishedRef,
+          sqlSha256: digest(sql),
+          psqlStatus: 3,
+          retry: "statement_timeout",
+        },
+      });
+      expect(await f.run("request", ["--resend"])).toMatchObject({
+        status: 3,
+        stderr: expect.stringContaining("no unanswered wait"),
+      });
+      expect(sentSessions(f.calls())).toHaveLength(4);
+    } finally {
+      f.close();
+    }
+  },
+]);
 
 for (const [name, override, reason] of [
   [
@@ -791,127 +649,214 @@ for (const [name, override, reason] of [
     "does not refer to the requested query",
   ],
 ] as const) {
-  test(`${name} does not permit resend or a new SQL attempt`, async () => {
+  protocol.push([
+    `${name} does not permit resend or a new SQL attempt`,
+    async () => {
+      const f = fixture();
+      try {
+        const requested = await f.run("request");
+        expect(requested.status, requested.stderr).toBe(0);
+        const failed = await f.run("wait", [slug], override);
+        expect(failed.status, failed.stderr).toBe(3);
+        expect(failed.stderr).toContain(reason);
+        expect(failed.stderr).not.toContain("private-sentinel");
+        expect(await f.run("request", ["--resend"])).toMatchObject({
+          status: 3,
+          stderr: expect.stringContaining("no unanswered wait"),
+        });
+        expect(f.calls().filter(({ command }) => command === "artifact")).toHaveLength(1);
+        expect(sentSessions(f.calls())).toHaveLength(1);
+      } finally {
+        f.close();
+      }
+    },
+  ]);
+}
+
+protocol.push([
+  "defer a retry when the invocation cannot fit it",
+  async () => {
     const f = fixture();
     try {
       const requested = await f.run("request");
       expect(requested.status, requested.stderr).toBe(0);
-      const failed = await f.run("wait", [slug], override);
-      expect(failed.status, failed.stderr).toBe(3);
-      expect(failed.stderr).toContain(reason);
-      expect(failed.stderr).not.toContain("private-sentinel");
+      const late = await f.run("wait", [slug], {
+        FIXTURE_POLL_COST: "22000",
+        FIXTURE_RECEIPTS: '{"1":{"psqlStatus":2,"retry":"connection_limit","availableAt":864000}}',
+      });
+      expect(late.status, late.stderr).toBe(3);
+      expect(late.stderr).toContain("not enough time to retry connection_limit");
+      expect(late.elapsed).toBeLessThanOrEqual(900_000);
       expect(await f.run("request", ["--resend"])).toMatchObject({
         status: 3,
         stderr: expect.stringContaining("no unanswered wait"),
       });
-      expect(f.calls().filter(({ command }) => command === "artifact")).toHaveLength(1);
+      expect(sentSessions(f.calls())).toHaveLength(1);
+      const second = await f.run("wait", [slug], {
+        FIXTURE_RECEIPTS:
+          '{"1":{"psqlStatus":2,"retry":"connection_limit"},"2":{"psqlStatus":0,"retry":null}}',
+      });
+      expect(second.status, second.stderr).toBe(0);
+      expect(sentSessions(f.calls())).toHaveLength(2);
+      expect(f.file(`${slug}.stdout`)).toBe("fixture stdout bytes\n");
+    } finally {
+      f.close();
+    }
+  },
+]);
+
+protocol.push([
+  "require a full wait on the current attempt; ignore a consumed receipt",
+  async () => {
+    const f = fixture();
+    try {
+      const requested = await f.run("request");
+      expect(requested.status, requested.stderr).toBe(0);
+      const first = await f.run("wait", [slug], {
+        FIXTURE_POLL_COST: "21000",
+        FIXTURE_RECEIPTS: '{"1":{"psqlStatus":2,"retry":"statement_timeout","availableAt":780000}}',
+      });
+      const calls = f.calls();
+      const uploads = calls.filter(({ command }) => command === "artifact");
+      expect(uploads.map(({ at }) => at)).toEqual([0, 801_000]);
+      expect(calls.some(({ command, at }) => command === "doc-read" && at === 801_000)).toBe(true);
+      const premature = await f.run("request", ["--resend"]);
+      expect(premature).toMatchObject({
+        status: 3,
+        stderr: expect.stringContaining("no unanswered wait"),
+      });
+      expect(first).toMatchObject({
+        status: 3,
+        elapsed: 900_000,
+        stderr: expect.stringContaining("run production-read-wait.sh again"),
+      });
+      expect(sentSessions(f.calls())).toHaveLength(2);
+
+      const renewed = await f.run("wait", [slug], { FIXTURE_POLL_COST: "20000" });
+      expect(renewed).toMatchObject({
+        status: 3,
+        elapsed: 900_000,
+        stderr: "UNKNOWN: the controller did not answer",
+      });
+      expect(await f.run("request", ["--resend"])).toMatchObject({ status: 0, stdout: slug });
+      const after = f.calls();
+      expect(after.filter(({ command }) => command === "artifact")).toHaveLength(2);
+      const sends = after.filter(({ command }) => command === "send-to-agent");
+      expect(sends).toHaveLength(3);
+      expect(sends[2].args).toEqual(sends[1].args);
+    } finally {
+      f.close();
+    }
+  },
+]);
+
+protocol.push([
+  "respect the deadline even in a slow transport call without granting resend",
+  async () => {
+    const f = fixture();
+    try {
+      const requested = await f.run("request");
+      expect(requested.status, requested.stderr).toBe(0);
+      const start = performance.now();
+      const result = await f.run("wait", [slug], {
+        FIXTURE_POLL_COST: "894000",
+        FIXTURE_STALL_AT: "899000",
+      });
+      expect(performance.now() - start).toBeLessThan(6_000);
+      expect(result).toEqual({
+        status: 3,
+        stdout: "",
+        stderr: "UNKNOWN: could not complete the coordination Dispatch command",
+        elapsed: 899_000,
+      });
+      expect(
+        f
+          .calls()
+          .filter(({ command }) => command === "doc-read")
+          .map(({ at }) => at)
+      ).toEqual([0, 899_000]);
+      expect(await f.run("request", ["--resend"])).toMatchObject({
+        status: 3,
+        stderr: expect.stringContaining("no unanswered wait"),
+      });
       expect(sentSessions(f.calls())).toHaveLength(1);
     } finally {
       f.close();
     }
-  });
+  },
+]);
+
+const lateReply = '{"1":{"psqlStatus":0,"retry":null,"availableAt":895000}}';
+const receipts = { FIXTURE_RECEIPTS: '{"1":{"psqlStatus":0,"retry":null}}' };
+const emptyPolls = { FIXTURE_POLL_COST: "20000" };
+
+for (const arrival of [
+  "receipt between last poll and cap",
+  "retryable receipt between last poll and cap",
+  "receipt after the one resend",
+] as const) {
+  protocol.push([
+    `collect a ${arrival}`,
+    async () => {
+      const f = fixture();
+      try {
+        const lostAck = { FIXTURE_UNCONFIRMED_SEND: "1" };
+        const offeredBeforeCap = arrival !== "receipt after the one resend";
+        const retryable = arrival === "retryable receipt between last poll and cap";
+        const offered = retryable
+          ? '{"1":{"psqlStatus":3,"retry":"statement_timeout","availableAt":895000}}'
+          : lateReply;
+        const started = await f.run("request", [], offeredBeforeCap ? {} : lostAck);
+        expect(started.status).toBe(offeredBeforeCap ? 0 : 3);
+        const timedOut = await f.run("wait", [slug], {
+          ...emptyPolls,
+          ...(offeredBeforeCap ? { FIXTURE_RECEIPTS: offered } : {}),
+        });
+        expect(timedOut).toMatchObject({ elapsed: 900_000, status: 3 });
+        const polls = f.calls().filter(({ command }) => command === "doc-read");
+        expect(polls.at(-1)?.at).toBe(875_000);
+        if (offeredBeforeCap) {
+          const gathered = await f.run("request", ["--resend"], {
+            FIXTURE_CLOCK_START_AT: "900000",
+            FIXTURE_RECEIPTS: offered,
+          });
+          if (retryable) {
+            expect(gathered).toMatchObject({
+              status: 3,
+              stderr: expect.stringContaining("answered with a retryable error"),
+            });
+          } else {
+            expect(gathered).toMatchObject({ status: 0, stdout: slug });
+          }
+          expect(sentSessions(f.calls())).toHaveLength(1);
+          const after = await f.run("wait", [slug], {
+            FIXTURE_CLOCK_START_AT: "900000",
+            FIXTURE_RECEIPTS: retryable
+              ? '{"1":{"psqlStatus":3,"retry":"statement_timeout","availableAt":895000},"2":{"psqlStatus":0,"retry":null}}'
+              : offered,
+          });
+          expect(after.status, after.stderr).toBe(0);
+        } else {
+          const resend = await f.run("request", ["--resend"], lostAck);
+          expect(resend.status).toBe(3);
+          const missingAfterResend = await f.run("wait", [slug], emptyPolls);
+          expect(missingAfterResend).toMatchObject({ elapsed: 900_000, status: 3 });
+          const gathered = await f.run("wait", [slug], receipts);
+          expect(gathered.status, gathered.stderr).toBe(0);
+          expect(sentSessions(f.calls())).toHaveLength(2);
+          expect((await f.run("request", ["--resend"], receipts)).status).toBe(3);
+        }
+        const saved = JSON.parse(f.file(`${slug}.receipt.json`));
+        expect(saved.attempt).toBe(retryable ? 2 : 1);
+        expect(f.file(`${slug}.stdout`)).toBe("fixture stdout bytes\n");
+        expect(f.calls().filter(({ command }) => command === "artifact")).toHaveLength(
+          retryable ? 2 : 1
+        );
+      } finally {
+        f.close();
+      }
+    },
+  ]);
 }
 
-test("a late retryable receipt ends the wait without resending and a fresh wait can retry it", async () => {
-  const f = fixture();
-  try {
-    const requested = await f.run("request");
-    expect(requested.status, requested.stderr).toBe(0);
-    const late = await f.run("wait", [slug], {
-      FIXTURE_POLL_COST: "22000",
-      FIXTURE_RECEIPTS: '{"1":{"psqlStatus":2,"retry":"connection_limit","availableAt":864000}}',
-    });
-    expect(late.status, late.stderr).toBe(3);
-    expect(late.stderr).toContain("not enough time to retry connection_limit");
-    expect(late.elapsed).toBeLessThanOrEqual(900_000);
-    expect(await f.run("request", ["--resend"])).toMatchObject({
-      status: 3,
-      stderr: expect.stringContaining("no unanswered wait"),
-    });
-    expect(sentSessions(f.calls())).toHaveLength(1);
-    const second = await f.run("wait", [slug], {
-      FIXTURE_RECEIPTS:
-        '{"1":{"psqlStatus":2,"retry":"connection_limit"},"2":{"psqlStatus":0,"retry":null}}',
-    });
-    expect(second.status, second.stderr).toBe(0);
-    expect(sentSessions(f.calls())).toHaveLength(2);
-    expect(f.file(`${slug}.stdout`)).toBe("fixture stdout bytes\n");
-  } finally {
-    f.close();
-  }
-}, 30_000);
-
-test("a fresh retry must receive a full wait before it can be resent", async () => {
-  const f = fixture();
-  try {
-    const requested = await f.run("request");
-    expect(requested.status, requested.stderr).toBe(0);
-    const first = await f.run("wait", [slug], {
-      FIXTURE_POLL_COST: "21000",
-      FIXTURE_RECEIPTS: '{"1":{"psqlStatus":2,"retry":"statement_timeout","availableAt":780000}}',
-    });
-    const calls = f.calls();
-    const uploads = calls.filter(({ command }) => command === "artifact");
-    expect(uploads.map(({ at }) => at)).toEqual([0, 801_000]);
-    expect(calls.some(({ command, at }) => command === "doc-read" && at === 801_000)).toBe(true);
-    const premature = await f.run("request", ["--resend"]);
-    expect(premature).toMatchObject({
-      status: 3,
-      stderr: expect.stringContaining("no unanswered wait"),
-    });
-    expect(first).toMatchObject({
-      status: 3,
-      elapsed: 900_000,
-      stderr: expect.stringContaining("run production-read-wait.sh again"),
-    });
-    expect(sentSessions(f.calls())).toHaveLength(2);
-
-    const renewed = await f.run("wait", [slug], { FIXTURE_POLL_COST: "20000" });
-    expect(renewed).toMatchObject({
-      status: 3,
-      elapsed: 900_000,
-      stderr: "UNKNOWN: the controller did not answer",
-    });
-    expect(await f.run("request", ["--resend"])).toMatchObject({ status: 0, stdout: slug });
-    const after = f.calls();
-    expect(after.filter(({ command }) => command === "artifact")).toHaveLength(2);
-    const sends = after.filter(({ command }) => command === "send-to-agent");
-    expect(sends).toHaveLength(3);
-    expect(sends[2].args).toEqual(sends[1].args);
-  } finally {
-    f.close();
-  }
-}, 45_000);
-
-test("a slow last Dispatch call is killed at the remaining wait budget and grants no resend", async () => {
-  const f = fixture();
-  try {
-    const requested = await f.run("request");
-    expect(requested.status, requested.stderr).toBe(0);
-    const start = performance.now();
-    const result = await f.run("wait", [slug], {
-      FIXTURE_POLL_COST: "894000",
-      FIXTURE_STALL_AT: "899000",
-    });
-    expect(performance.now() - start).toBeLessThan(6_000);
-    expect(result).toEqual({
-      status: 3,
-      stdout: "",
-      stderr: "UNKNOWN: could not complete the coordination Dispatch command",
-      elapsed: 899_000,
-    });
-    expect(
-      f
-        .calls()
-        .filter(({ command }) => command === "doc-read")
-        .map(({ at }) => at)
-    ).toEqual([0, 899_000]);
-    expect(await f.run("request", ["--resend"])).toMatchObject({
-      status: 3,
-      stderr: expect.stringContaining("no unanswered wait"),
-    });
-    expect(sentSessions(f.calls())).toHaveLength(1);
-  } finally {
-    f.close();
-  }
-}, 20_000);
+test.each(protocol)("reader protocol: %s", async (_name, drive) => drive(), 45_000);
