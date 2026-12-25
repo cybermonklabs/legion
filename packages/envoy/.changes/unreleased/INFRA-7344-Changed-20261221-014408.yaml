@@ -4,9 +4,10 @@ body: |-
   static recipients as rows of the new table `event_recipients`, in its own transaction: the
   issue's route, the issue's session claimant, the authors of the issue's primary document and a
   document's credits, a thread's members, a thread root's and a replied message's author, the
-  session that a follow or a subscription change names, an ask's followers, an answer's parties
-  and the previous claimant. A role is recorded as the role, and its holder is still resolved when
-  the copy is delivered. The write marks the event in `event_recipients_written`.
+  session that a follow or a subscription change names, an ask's followers, an answer's parties,
+  the previous claimant and, for a `controller.feed`, its project's controller role. A role is
+  recorded as the role, and its holder is still resolved when the copy is delivered. The write
+  marks the event in `event_recipients_written`.
 
   The outbox sends a marked event to its owner topics, its delivery intents and then its rows,
   without using the current route or claim to choose its static recipients; the recipients a
