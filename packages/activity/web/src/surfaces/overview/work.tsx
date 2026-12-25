@@ -261,7 +261,11 @@ export function WorkCards({
                 claim={claims.counts}
                 note={(shown) => <NoStatus rows={shown} />}
                 empty={counts.unknown ? "No issues known to be open" : "No open issues"}
-                more={`Show all ${formatCount(work.issues.total - leading)}`}
+                more={
+                  work.issues.total === null
+                    ? "Show all"
+                    : `Show all ${formatCount(work.issues.total - leading)}`
+                }
                 folded={({ group }) => group === "rest"}
                 all
                 reload={reload}

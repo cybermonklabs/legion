@@ -488,7 +488,7 @@ test.each([
 test("an experiment selection has no open work figures: each says why, and none is a zero", async () => {
   const work = await readForecast(heldOut(), { experiment: "trial-one" });
   expect(work.counts).toBeNull();
-  expect(work.issues).toEqual({ rows: [], next: null, total: 0 });
+  expect(work.issues).toEqual({ rows: [], next: null, total: null });
   expect(work.prerequisiteChain).toEqual([]);
   expect(work.history).toBeNull();
   expect(work.forecast).toBeNull();

@@ -3,7 +3,7 @@ import { pageSize } from "../../../../shared/contract";
 import { type Bindings, iso, type SelectionRead } from "../../../selection";
 import { issuesAtCut, snapshotAt } from "../claims";
 import type { Claims } from "../figures";
-import { type Work, workGroups } from "./contract";
+import { type Work, type WorkGroup, workGroups } from "./contract";
 import {
   decideForecast,
   type ForecastInterval,
@@ -32,8 +32,11 @@ type CountsRow = NonNullable<Work["counts"]> & {
 
 /** A row's place in the open-work list: its group's rank in `workGroups`, and its key. */
 export type WorkPosition = { rank: number; key: string };
-/** One page of open issues, the position of its last row when another page follows, and the count of the list from the page on. */
-export type IssuePage = { rows: WorkIssue[]; last: WorkPosition | null; total: number };
+/**
+ * One page of open issues, the position of its last row when another page follows, and the size of
+ * the whole list, which only the first page of a known list states.
+ */
+export type IssuePage = { rows: WorkIssue[]; last: WorkPosition | null; total: number | null };
 /** A read of open work at the selection's cut, as of the receipts up to `observedAt`. */
 export type WorkRead = {
   db: Database;
@@ -197,32 +200,47 @@ function dispatchHref(origin: string | undefined, key: string, comment?: string)
 }
 
 /**
- * The open-work list in its order: blocked (an open recorded prerequisite at the cut), then in
- * progress (an open status other than the not-started triage, icebox, backlog and todo), then the
- * rest, which holds the issues whose state is not known, each by key.
+ * What puts an open issue in each group, in the order `workGroups` names: blocked (an open
+ * recorded prerequisite at the cut), then in progress (an open status other than the not-started
+ * ones), then the rest, which holds the issues whose state is not known.
  */
+const groupRule: Record<WorkGroup, string> = {
+  blocked: "issue_key IN (SELECT issue_key FROM blocked)",
+  in_progress: "state = 'open' AND status NOT IN ('triage', 'icebox', 'backlog', 'todo')",
+  rest: "1",
+};
+/** The group of a row's rank, which is that group's place in `workGroups`. */
+export function groupOfRank(rank: number): WorkGroup {
+  const group = workGroups[rank];
+  if (group === undefined) throw new Error(`The open-work rank ${rank} names no group.`);
+  return group;
+}
 const listedCte = `blocked AS (
     SELECT DISTINCT i.issue_key FROM work i ${links} ${lookupBlocker}
     WHERE i.state = 'open' AND b.state = 'open'
   ), listed AS (
     SELECT issue_key AS key, title, status, owner, state,
-      CASE WHEN issue_key IN (SELECT issue_key FROM blocked) THEN 0
-        WHEN state = 'open' AND status NOT IN ('triage', 'icebox', 'backlog', 'todo') THEN 1
-        ELSE 2 END AS rank
+      CASE ${workGroups.map((group, rank) => `WHEN ${groupRule[group]} THEN ${rank}`).join(" ")}
+        END AS rank
     FROM work WHERE state = 'open' OR (state = 'unknown' AND at IS NOT NULL)
   )`;
 
+/**
+ * One page of the open-work list. `counted` reads the whole list's size, which only the first page
+ * states; a later page leaves it null.
+ */
 function readIssuePage(
   { db, read, observedAt, dispatchOrigin }: WorkRead,
   after: WorkPosition | null,
-  rangesFor: (keys: string[]) => Map<string, ForecastInterval>
+  rangesFor: (keys: string[]) => Map<string, ForecastInterval>,
+  counted: boolean
 ): IssuePage {
   const scope = issuesAtCut(read, true);
   const bindings: Bindings = { ...read.bindings, observedAt };
   const page = db
-    .query<OpenRow & { state: string; rank: number; total: number }, [Bindings]>(`${scope},
+    .query<OpenRow & { state: string; rank: number; total: number | null }, [Bindings]>(`${scope},
     ${listedCte}
-    SELECT *, count(*) OVER () AS total FROM listed
+    SELECT *, ${counted ? "count(*) OVER ()" : "NULL"} AS total FROM listed
     WHERE $afterRank IS NULL OR (rank, key) > ($afterRank, $afterKey)
     ORDER BY rank, key LIMIT $limit`)
     .all({
@@ -231,7 +249,7 @@ function readIssuePage(
       afterKey: after?.key ?? null,
       limit: pageSize + 1,
     });
-  const total = page[0]?.total ?? 0;
+  const total = counted ? (page[0]?.total ?? 0) : null;
   const end = page.length > pageSize ? page[pageSize - 1] : undefined;
   const last = end ? { rank: end.rank, key: end.key } : null;
   if (last !== null) page.pop();
@@ -289,7 +307,7 @@ function readIssuePage(
     const range = ranges.get(row.key);
     return {
       ...row,
-      group: workGroups[rank] ?? "rest",
+      group: groupOfRank(rank),
       href: href(row.key),
       ownerEstimate: estimates.get(row.key) ?? null,
       range: range ? { from: iso(range.from), to: iso(range.to) } : null,
@@ -299,7 +317,8 @@ function readIssuePage(
   return { rows, last, total };
 }
 
-type WorkClaims = Pick<Claims, "counts" | "series" | "forecast">;
+/** The claims an open-work read needs: its counts, its series and its forecast. */
+export type WorkClaims = Pick<Claims, "counts" | "series" | "forecast">;
 
 /**
  * Open work in the selection's scope at its cut: the counts, the forecast and its test, the first
@@ -311,7 +330,7 @@ export function readWorkFirst(work: WorkRead, claims: WorkClaims) {
   if (claims.counts.state === "unknown")
     return {
       counts: null,
-      issues: { rows: [], last: null, total: 0 },
+      issues: { rows: [], last: null, total: null },
       prerequisiteChain: [],
       history: null,
       forecast: null,
@@ -339,7 +358,7 @@ export function readWorkFirst(work: WorkRead, claims: WorkClaims) {
     claims.forecast.state === "unknown"
       ? { forecast: null, ranges: new Map<string, ForecastInterval>() }
       : selectionForecast(db, read, observedAt, JSON.parse(openKeys));
-  const issues = readIssuePage(work, null, () => ranges);
+  const issues = readIssuePage(work, null, () => ranges, true);
   const href = (key: string) => dispatchHref(dispatchOrigin, key);
 
   const chain: Issue[] = [];
@@ -406,11 +425,17 @@ export function readWorkPage(
   claims: WorkClaims
 ): IssuePage & { status: ForecastStatus } {
   if (claims.counts.state === "unknown")
-    return { rows: [], last: null, total: 0, status: "unavailable" };
+    return { rows: [], last: null, total: null, status: "unavailable" };
   const { db, read, observedAt } = work;
   const status = claims.forecast.state === "unknown" ? "unavailable" : forecastStatus(work);
-  const page = readIssuePage(work, after, (keys) =>
-    status === "available" ? rangesAtCut(readStudy(db, read.to, observedAt, keys), keys) : new Map()
+  const page = readIssuePage(
+    work,
+    after,
+    (keys) =>
+      status === "available"
+        ? rangesAtCut(readStudy(db, read.to, observedAt, keys), keys)
+        : new Map(),
+    false
   );
   return { ...page, status };
 }
