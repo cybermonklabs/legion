@@ -164,7 +164,6 @@ state='provider-no-sums'
 : > "$work/calls"
 run release-create.sh --provider "$provider" "$work/notes" "$work/old.tar.gz" "$work/new.tar.gz"
 cmp "$work/held/SHA256SUMS" "$work/copied-sums"
-# A failed archive upload must leave no public checksum for an archive that never arrived.
 mapfile -t uploads < <(grep '^release upload ' "$work/calls")
 [ "${#uploads[@]}" -eq 2 ]
 [ "${uploads[0]}" = "release upload --repo example/project $provider $work/new.tar.gz" ]
@@ -195,10 +194,14 @@ printf '%s\n' 'PASS: publishing uses standard commands and only adds missing pro
 
 python3 - "$script_dir/../workflows" "$work" <<'PY'
 from pathlib import Path
+import fnmatch
+import hashlib
 import subprocess
 import json
 import os
+import shutil
 import sys
+import tarfile
 
 import yaml
 
@@ -329,12 +332,106 @@ esac
         assert run(new, held).returncode == 0 and len(tag_writes.read_text().splitlines()) == 1
 
 
+def writer_archive():
+    """Each Listener arch builds merge-bot-check, and the legion-envoy release checksums its archive."""
+    job = yaml.safe_load((workflows / "release.yaml").read_text())["jobs"]["envoy_image_build"]
+    arches = sorted(row["arch"] for row in job["strategy"]["matrix"]["include"])
+    assert arches == ["amd64", "arm64"], arches
+    steps = job["steps"]
+    [build] = [step for step in steps if "./cmd/merge-bot-check" in step.get("run", "")]
+    assert build.get("working-directory") == "packages/envoy", build
+    assert build.get("env") == {"SHA": "${{ env.RELEASE_SHA }}", "GOOS": "linux",
+                                "GOARCH": "${{ matrix.arch }}", "CGO_ENABLED": "0"}, build.get("env")
+    [upload] = [step for step in steps if step.get("uses", "").startswith("actions/upload-artifact@")
+                and "merge-bot-check" in step["with"]["path"]]
+    assert upload["with"].get("if-no-files-found") == "error", upload
+    assert steps.index(build) < steps.index(upload)
+    listener = publish_steps("release-envoy-listener.yaml")
+    [download] = [step for step in listener if step.get("uses", "").startswith("actions/download-artifact@")
+                  and step.get("with", {}).get("path") == "assets" and "pattern" in step["with"]]
+    assert download["with"].get("merge-multiple") is True, download
+    [publish] = [step["run"] for step in listener
+                 if step.get("name") == "Publish the Listener archives and Dispatch grant"]
+    [checksum] = [line for line in publish.splitlines() if "sha256sum" in line and "SHA256SUMS" in line]
+
+    root = work / "writer"
+    envoy = root / "packages/envoy"
+    envoy.mkdir(parents=True)
+    notices = root / "scripts/go-third-party-notices.sh"
+    notices.parent.mkdir()
+    notices.write_text('#!/bin/sh\nset -eu\n[ "$#" -eq 2 ] && [ "$2" = ./cmd/merge-bot-check ]\n'
+                       'printf "notices of %s\\n" "$2" > "$1"\n')
+    notices.chmod(0o755)
+    go = root / "bin/go"
+    go.parent.mkdir()
+    go.write_text(r"""#!/bin/bash
+set -eu
+case "$1" in
+  build)
+    printf '%s %s %s %s\n' "$GOOS" "$GOARCH" "$CGO_ENABLED" "$*" >> "$GO_CALLS"
+    out='' ldflags='' last=''
+    while [ "$#" -gt 0 ]; do
+      case "$1" in -o) out=$2 ;; -ldflags) ldflags=$2 ;; esac
+      last=$1
+      shift
+    done
+    [ "$last" = ./cmd/merge-bot-check ] && [ -n "$out" ]
+    printf '#!/bin/sh\necho "merge-bot-check for %s" >&2\n' "$GOARCH" > "$out"
+    chmod +x "$out"
+    printf '%s\n' "$ldflags" > "$out.ldflags" ;;
+  version)
+    [ "$2" = -m ]
+    printf '%s: go1\n\tbuild\t-ldflags="%s"\n' "$3" "$(cat "$3.ldflags")" ;;
+  *) exit 2 ;;
+esac
+""")
+    go.chmod(0o755)
+    calls = root / "go-calls"
+    sha = "0123456789abcdef" * 2 + "01234567"
+    archives = {}
+    for arch in arches:
+        env = dict(os.environ, PATH=f"{go.parent}:{os.environ['PATH']}", GO_CALLS=str(calls),
+                   SHA=sha, GOOS="linux", GOARCH=arch, CGO_ENABLED="0")
+        subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", build["run"]],
+                       cwd=envoy, env=env, check=True)
+        name = upload["with"]["name"].replace("${{ matrix.arch }}", arch)
+        path = upload["with"]["path"].replace("${{ matrix.arch }}", arch)
+        assert "${{" not in name + path, (name, path)
+        assert fnmatch.fnmatchcase(name, download["with"]["pattern"]), (name, download["with"])
+        archive = root / path
+        assert archive.name == f"merge-bot-check-{arch}.tar.gz", archive
+        with tarfile.open(archive) as tar:
+            members = {member.name: member for member in tar.getmembers()}
+            assert set(members) == {"merge-bot-check", "THIRD_PARTY_NOTICES"}, sorted(members)
+            assert members["merge-bot-check"].mode & 0o111, oct(members["merge-bot-check"].mode)
+            assert f"for {arch}" in tar.extractfile("merge-bot-check").read().decode()
+        archives[arch] = archive
+    built = calls.read_text().splitlines()
+    assert len(built) == len(arches), built
+    for arch, line in zip(arches, built):
+        assert line.startswith(f"linux {arch} 0 build ") and f"buildversion.commit={sha}" in line, line
+
+    assets = root / "publish/assets"
+    assets.mkdir(parents=True)
+    for archive in archives.values():
+        shutil.copy(archive, assets)
+    for other in ("legion-envoy-amd64.tar.gz", "dispatch-grant.json"):
+        (assets / other).write_text(other)
+    subprocess.run(["bash", "-e", "-c", checksum], cwd=assets.parent, check=True)
+    rows = {name: digest for digest, name in
+            (row.split(maxsplit=1) for row in (assets / "SHA256SUMS").read_text().splitlines())}
+    for archive in archives.values():
+        assert rows.get(archive.name) == hashlib.sha256(archive.read_bytes()).hexdigest(), (archive.name, rows)
+    subprocess.run(["sha256sum", "--check", "--quiet", "SHA256SUMS"], cwd=assets, check=True)
+
+
 errors = []
-for check in (combined_publication, latest_tag):
+for check in (combined_publication, latest_tag, writer_archive):
     try:
         check()
     except (AssertionError, ValueError) as error:
         errors.append((check.__name__, str(error)))
 assert not errors, errors
-print("PASS: npm releases precede signing, and an older Listener release cannot move latest")
+print("PASS: npm releases precede signing, an older Listener release cannot move latest,"
+      " and the legion-envoy release checksums merge-bot-check's archive for each Listener arch")
 PY
