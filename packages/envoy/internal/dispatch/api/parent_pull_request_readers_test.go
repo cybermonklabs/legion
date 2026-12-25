@@ -267,3 +267,27 @@ func TestAForeignRepositorysPassAtTheGatesCommitIsNoEvidence(t *testing.T) {
 		})
 	}
 }
+
+// TestAFailedIssueRepositoryReadLeavesTheGatesEvidenceUnread: where the read of the issue's own
+// repository fails, the gate cannot tell whose a result at its commit is, so a check reads unknown
+// for read_failed; it never takes the result as the pull request's own (POLL's acceptance of
+// f51234ea, HIGH 2).
+//
+// Mutant: a failed resolution falls back to the basis's own repository (M-FailedRepo).
+func TestAFailedIssueRepositoryReadLeavesTheGatesEvidenceUnread(t *testing.T) {
+	t.Parallel()
+	r := newParentMatrixRig(t, checkStatesBlock("k1", ciCheckOrdinary, "The server answers."))
+	r.seedParentHead(t, matrixShapes[0], matrixHolders[0])
+	storedResult(t, r.checkStatesRig, "k1", "tester", "pass", eachHeadH1, matrixParent)
+	r.settle(t)
+	if got, err := r.gate.ResultsAt(t.Context(), r.issue, eachHeadH1, matrixParent, "main", 70); err != nil || slices.Contains(got.Failing, "k1") {
+		t.Fatalf("control: the gate answered %+v, %v; want the parent's own pass to stand", got, err)
+	}
+	// A parent loop is a chain the repository walk cannot finish (refs.IssueRepository answers an
+	// error), so the read of the issue's repository fails.
+	r.exec(t, `update issues set parent_key = key where key = $1`, r.issue)
+	got, err := r.gate.ResultsAt(t.Context(), r.issue, eachHeadH1, matrixParent, "main", 70)
+	if err == nil && got.Read && !slices.Contains(got.Failing, "k1") {
+		t.Errorf("with the issue's repository unread the gate answered %+v, want k1 unread: a failed resolution is no answer", got)
+	}
+}

@@ -334,3 +334,52 @@ func TestTheWindowReadsTheForksOwnPullRequestOfANumberItsParentShares(t *testing
 		}
 	})
 }
+
+// TestAWindowRetryOfARefusedUrlTargetReadNeverReadsTheForksOwnPullRequest: a row keyed under the
+// fork whose url names the parent's pull request, whose read of the parent refuses, is stamped and
+// the merge window is owed a read of it (stampRefusedWindowHead). That retry must keep the url's
+// target: the fork's pull request of the same number is another pull request, so the retry asks
+// GitHub nothing of the fork and writes no facts of it (POLL's acceptance of f51234ea, HIGH 1
+// reopened). The window's own reads keep naming the fork's own pull request, which
+// TestTheWindowReadsTheForksOwnPullRequestOfANumberItsParentShares holds.
+//
+// Mutant: the owed retry names the repository's own pull request again (M-OwnRetry).
+func TestAWindowRetryOfARefusedUrlTargetReadNeverReadsTheForksOwnPullRequest(t *testing.T) {
+	t.Parallel()
+	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	ctx := t.Context()
+	seedLinkIssues(t, ctx, r.pool, 2)
+	if err := r.Pass(ctx); err != nil {
+		t.Fatalf("the window's first complete pass: %v", err)
+	}
+	seedReadHead(t, ctx, r.pool, forkRepo, 20, "open", "LINK-1")
+	nameTheParentsPullRequest(t, ctx, r.pool, 20)
+	var parentReads atomic.Int32
+	fake.app.handle(fmt.Sprintf("GET /repos/%s/pulls/%d", parentRepo, 20), func(w http.ResponseWriter, _ *http.Request) {
+		parentReads.Add(1)
+		w.WriteHeader(http.StatusNotFound)
+		fmt.Fprint(w, `{"message":"Not Found"}`)
+	})
+	fake.mu.Lock()
+	fake.rest[20] = linkTestPull(20, "LINK-1: the work")
+	fake.mu.Unlock()
+	before := readHead(t, ctx, r.pool, forkRepo, 20)
+	if _, err := r.pool.Exec(ctx, `
+		insert into pull_request_link_reads (repo, number, due_at) values (lower($1), $2, now() - interval '1 second')
+		on conflict (repo, number) do update set due_at = excluded.due_at`, forkRepo, 20); err != nil {
+		t.Fatalf("owe the window a read of %s#20: %v", forkRepo, err)
+	}
+	if err := r.Refresh(ctx); err != nil {
+		t.Fatalf("the refresh after the refusal: %v", err)
+	}
+	if got := windowRESTReads(fake)["acme/widgets#20"]; got != 0 {
+		t.Errorf("the retry read the fork's #20 %d times, want never: the row's url names %s#20", got, parentRepo)
+	}
+	if got := parentReads.Load(); got == 0 {
+		t.Errorf("the retry read %s#20 %d times, want it to keep the url's target", parentRepo, got)
+	}
+	if got := readHead(t, ctx, r.pool, forkRepo, 20); got.HeadSHA != before.HeadSHA || got.HeadRef != before.HeadRef {
+		t.Errorf("the row after the retry is on %s at %s, want %s at %s: no facts of the fork's own #20 are written",
+			got.HeadRef, got.HeadSHA, before.HeadRef, before.HeadSHA)
+	}
+}

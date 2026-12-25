@@ -145,22 +145,29 @@ func TestTheLegacyCIModeReadsAParentHeadByTheSameRule(t *testing.T) {
 			}
 		})
 	}
-	for _, absence := range []string{"missing", "suspended"} {
-		t.Run("the parent's installation is "+absence, func(t *testing.T) {
+	for _, absence := range []string{"missing", "suspended", "listing failed"} {
+		t.Run("the parent's "+absence, func(t *testing.T) {
 			t.Parallel()
 			rig := newLegacyCheckStatesRig(t, verification, false)
 			rig.exec(t, `update projects set default_repo = $1 where key = $2`, matrixFork, ciJobProject)
 			writeHead(t, rig.database, matrixParent, 70, eachHeadH1, "open", rig.issue)
 			rig.exec(t, `update pull_request_heads set head_repo = $1, head_repo_id = 4242 where repo = $2 and number = 70`, matrixFork, matrixParent)
 			rig.legacyRecord(t, matrixFork, eachHeadH1, checkStatesJob, 902, "failure")
-			route := legacyRouteServer(t, rig.checkStatesRig, map[string][]map[string]any{matrixFork: {completedRun(902, checkStatesJob, "failure")}},
-				map[string]string{matrixParent: absence})
+			runs := map[string][]map[string]any{matrixFork: {completedRun(902, checkStatesJob, "failure")}}
+			absent := map[string]string{matrixParent: absence}
+			if absence == "listing failed" {
+				// The App is installed on the parent and its check-run listing fails, so no read says
+				// whether the parent holds a fact of the head.
+				absent = nil
+				runs[matrixParent] = nil
+			}
+			route := legacyRouteServer(t, rig.checkStatesRig, runs, absent)
 			rig.owe(t, rig.issue)
 			settleOwed(t, rig.checkStatesRig)
 			unknownAt := func(what string, got stateAt) {
 				t.Helper()
-				if got.state != "unknown" || got.ciCase == ciCaseAbsent {
-					t.Errorf("%s answers k6 %s, want unknown: the parent's listing is unreadable (its installation is %s)", what, got, absence)
+				if got.state != "unknown" || got.reason != "read_failed" || got.ciCase == ciCaseAbsent {
+					t.Errorf("%s answers k6 %s, want unknown for read_failed: the parent's %s", what, got, absence)
 				}
 			}
 			if row, published := publishedRow(t, rig.database, rig.issue, matrixParent, eachHeadH1, "k6"); !published {
@@ -172,6 +179,16 @@ func TestTheLegacyCIModeReadsAParentHeadByTheSameRule(t *testing.T) {
 				t.Errorf("the results route names no subject of k6 at %s@%.7s", matrixParent, eachHeadH1)
 			} else {
 				unknownAt("the results route", subject)
+			}
+			if absence == "listing failed" {
+				// With no read of the parent, a check with no ci_repo reads unknown too: it never
+				// takes the fork's record while the parent's answer is unknown.
+				if subject, held := routeSubjects(t, route, rig.issue, "k3", matrixFork)[matrixParent+"@"+eachHeadH1]; !held {
+					t.Errorf("the results route names no subject of k3 at %s@%.7s", matrixParent, eachHeadH1)
+				} else {
+					unknownAt("the results route", subject)
+				}
+				return
 			}
 			for _, check := range []string{"k3", "k5"} {
 				wantPublished(t, check+" in the settler", rig.checkStatesRig, check, matrixParent, eachHeadH1, failure)
