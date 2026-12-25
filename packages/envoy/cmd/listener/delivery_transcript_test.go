@@ -64,6 +64,9 @@ func readTranscriptGolden() (map[string][]string, error) {
 
 func writeTranscriptGolden(t *testing.T, row string, lines []string) {
 	t.Helper()
+	if !slices.Contains(transcriptRows, row) {
+		t.Fatalf("row %s is not in transcriptRows, so %s would not hold it", row, transcriptGoldenPath)
+	}
 	transcriptGolden.mu.Lock()
 	defer transcriptGolden.mu.Unlock()
 	sections, err := readTranscriptGolden()
@@ -496,7 +499,7 @@ func transcriptHeader(kind, msgID string) natsgo.Header {
 	return header
 }
 
-func transcriptBytes(header natsgo.Header, data []byte) int {
+func storedBytes(header natsgo.Header, data []byte) int {
 	return bus.MessageBytes(&natsgo.Msg{Header: header, Data: data})
 }
 

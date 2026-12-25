@@ -71,7 +71,7 @@ func transcriptReached(t *testing.T, in *transcriptInput, subscriber string, rea
 	t.Helper()
 	began := time.Now()
 	if !testwait.Holds(transcriptBound(t), testwait.Poll, reached) {
-		in.add("no copy reached %s within the bound", subscriber)
+		t.Errorf("input %s: no copy reached %s within the bound", in.name, subscriber)
 		return false
 	}
 	t.Logf("a copy reached %s after %s", subscriber, time.Since(began))
@@ -87,7 +87,7 @@ func transcriptReceived[T any](t *testing.T, in *transcriptInput, ch <-chan T, s
 	began := time.Now()
 	value, ok := testwait.Within(ch, time.Until(end))
 	if !ok {
-		in.add("no copy reached %s within the bound", subscriber)
+		t.Errorf("input %s: no copy reached %s within the bound", in.name, subscriber)
 		return value, false
 	}
 	t.Logf("a copy reached %s after %s", subscriber, time.Since(began))
@@ -233,14 +233,14 @@ func transcriptTakenRoleCopy(t *testing.T, in *transcriptInput, kind string, siz
 	input := sized(t, in.copyOf(kind, contracts.RoleTopicPrefix+role, "the input"), size.target(transcriptCap), func(item contracts.Envelope) int {
 		body, msgID := forwardOf(item)
 		if !size.path {
-			return transcriptBytes(transcriptHeader(kind, msgID), transcriptMarshal(t, body))
+			return storedBytes(transcriptHeader(kind, msgID), transcriptMarshal(t, body))
 		}
 		key := strings.TrimPrefix(body.DedupeKey, contracts.RoleForwardDedupePrefix)
 		kept := body
 		kept.DedupeKey, kept.HolderEpoch = takenFrameDedupeKey(key, seq), nil
 		header := transcriptHeader(kind, takenFrameMsgID(key, role, seq))
 		header.Set(bus.KeptSinceHeader, since)
-		return transcriptBytes(header, transcriptMarshal(t, kept))
+		return storedBytes(header, transcriptMarshal(t, kept))
 	})
 	body, msgID := forwardOf(input)
 	if stored := rig.store(t, agent, body, msgID, transcriptKeep(kind)); stored != seq {
@@ -293,12 +293,12 @@ func transcriptHandedDirectCopy(t *testing.T, in *transcriptInput, kind string, 
 	if size.name != "a small copy" {
 		input = sized(t, input, size.target(transcriptCap), func(item contracts.Envelope) int {
 			if !size.path {
-				return transcriptBytes(natsgo.Header{}, transcriptMarshal(t, item))
+				return storedBytes(natsgo.Header{}, transcriptMarshal(t, item))
 			}
 			handed := item
 			handed.Topic = contracts.LegacyAgentSubject(transcriptHolder)
 			handed.DedupeKey = takenFrameDedupeKey(item.DedupeKey, seq)
-			return transcriptBytes(natsgo.Header{natsgo.MsgIdHdr: {handedOverMsgID(transcriptHolder, item.EventID)}}, transcriptMarshal(t, handed))
+			return storedBytes(natsgo.Header{natsgo.MsgIdHdr: {handedOverMsgID(transcriptHolder, item.EventID)}}, transcriptMarshal(t, handed))
 		})
 	}
 	if stored := rig.store(t, agent, input, "", bus.Keep{}); stored != seq {
@@ -411,7 +411,7 @@ func TestDeliveryTranscriptLiveHolderForward(t *testing.T) {
 				return len(transcriptMarshal(t, item))
 			}
 			forward := roleForward{item: item, sessionID: transcriptHolder, holderEpoch: epoch}
-			return transcriptBytes(natsgo.Header{natsgo.MsgIdHdr: {forward.msgID(agent)}}, transcriptMarshal(t, forward.forwarded()))
+			return storedBytes(natsgo.Header{natsgo.MsgIdHdr: {forward.msgID(agent)}}, transcriptMarshal(t, forward.forwarded()))
 		})
 		next := in.copyOf(kind, topic, "the next copy")
 		rig.publishOnLane(t, rig.harness.coreHandler, topic, input, next)
@@ -462,7 +462,7 @@ func TestDeliveryTranscriptRoleLaneKeep(t *testing.T) {
 			if !size.path {
 				return len(transcriptMarshal(t, item))
 			}
-			return transcriptBytes(natsgo.Header{natsgo.MsgIdHdr: {bus.KeptMsgID(bus.MsgIDKey(item).String(), role)}}, transcriptMarshal(t, item))
+			return storedBytes(natsgo.Header{natsgo.MsgIdHdr: {bus.KeptMsgID(bus.MsgIDKey(item).String(), role)}}, transcriptMarshal(t, item))
 		})
 		next := in.copyOf(kind, topic, "the next copy")
 		rig.publishOnLane(t, rig.harness.coreHandler, topic, input, next)
@@ -498,7 +498,7 @@ func TestDeliveryTranscriptKeptDrain(t *testing.T) {
 		at := time.Now()
 		input := sized(t, in.copyOf(kind, contracts.RoleTopicPrefix+role, "the input"), size.target(transcriptCap), func(item contracts.Envelope) int {
 			if !size.path {
-				return transcriptBytes(transcriptHeader(kind, bus.KeptMsgID(bus.MsgIDKey(item).String(), role)), transcriptMarshal(t, item))
+				return storedBytes(transcriptHeader(kind, bus.KeptMsgID(bus.MsgIDKey(item).String(), role)), transcriptMarshal(t, item))
 			}
 			handed := roleForward{item: item, sessionID: transcriptHolder, holderEpoch: epoch}
 			forward := handed.forwarded()
@@ -512,7 +512,7 @@ func TestDeliveryTranscriptKeptDrain(t *testing.T) {
 				header.Set(bus.KeptReceiptKeyHeader, receipt.Key)
 				header.Set(bus.KeptReceiptRoleHeader, receipt.Role)
 			}
-			return transcriptBytes(header, transcriptMarshal(t, forward))
+			return storedBytes(header, transcriptMarshal(t, forward))
 		})
 		if stored := rig.store(t, lane, input, bus.KeptMsgID(bus.MsgIDKey(input).String(), role), keep); stored != seq {
 			t.Fatalf("the input landed at %d, want %d", stored, seq)
@@ -568,7 +568,7 @@ func TestDeliveryTranscriptStaleForwardRefresh(t *testing.T) {
 				return len(transcriptMarshal(t, item))
 			}
 			forward := roleForward{item: item, sessionID: transcriptHolder, holderEpoch: epoch}
-			return transcriptBytes(natsgo.Header{natsgo.MsgIdHdr: {forward.msgID(contracts.LegacyAgentSubject(transcriptHolder))}}, transcriptMarshal(t, forward.forwarded()))
+			return storedBytes(natsgo.Header{natsgo.MsgIdHdr: {forward.msgID(contracts.LegacyAgentSubject(transcriptHolder))}}, transcriptMarshal(t, forward.forwarded()))
 		})
 		if fits {
 			input.Payload = ""
@@ -650,16 +650,16 @@ func transcriptLateFrame(t *testing.T, in *transcriptInput, kind string, size tr
 		frame, msgID := late(item), handed(item).msgID(agent)
 		switch {
 		case !size.path:
-			return transcriptBytes(transcriptHeader(kind, msgID), transcriptMarshal(t, frame))
+			return storedBytes(transcriptHeader(kind, msgID), transcriptMarshal(t, frame))
 		case withdrawn:
-			return transcriptBytes(transcriptHeader(kind, withdrawnForwardMsgID(msgID, seq)), transcriptMarshal(t, frame))
+			return storedBytes(transcriptHeader(kind, withdrawnForwardMsgID(msgID, seq)), transcriptMarshal(t, frame))
 		}
 		key := strings.TrimPrefix(frame.DedupeKey, contracts.RoleForwardDedupePrefix)
 		kept := frame
 		kept.DedupeKey, kept.HolderEpoch = takenFrameDedupeKey(key, seq), nil
 		header := transcriptHeader(kind, takenFrameMsgID(key, role, seq))
 		header.Set(bus.KeptSinceHeader, since)
-		return transcriptBytes(header, transcriptMarshal(t, kept))
+		return storedBytes(header, transcriptMarshal(t, kept))
 	})
 	frame := late(input)
 	if stored := rig.store(t, agent, frame, handed(input).msgID(agent), transcriptKeep(kind)); stored != seq {

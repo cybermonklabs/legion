@@ -183,6 +183,7 @@ pass 1: no error, next the next copy + 1, finished false
 pass 2: no error, next the next copy + 1, finished false
 stored notifications.agent.ses_corpus_previous: event=<the input> source=agent source_event=source-event source_session=ses_corpus_sender topic=notifications.role.corpus-taken key=envoy.role.forward.publish.<the input key> summary="the input" payload={7682 x}
 stored notifications.agent.ses_corpus_previous: event=<the next copy> source=agent source_event=source-event source_session=ses_corpus_sender topic=notifications.role.corpus-taken key=envoy.role.forward.publish.<the next copy key> summary="the next copy" payload=""
+kept notifications.envoy.kept.role.corpus-taken: event=<the input> source_event=source-event payload="ended"
 stored notifications.agent.ses_corpus_sender: event=<id> source=envoy source_event=<the input> topic=notifications.agent.ses_corpus_sender key=envoy.dead-letter.corpus-taken.1 summary="Envoy dropped your message to role corpus-taken: the header that names the subject it was first published on makes it too large for the message bus." payload="Envoy dropped a message that you published to role corpus-taken.\nThe event ID of the message is <the input>.\nThe first line of the message is: the input\nEnvoy kept the message at <time>. Envoy dropped the message at <time>.\nEnvoy could not send this copy because its Envoy-Origin-Subject header, which names the subject the message was first published on, makes it larger than the message bus takes. Without that header the copy fits.\nThe key of the message is <the input key>. If you send the message again with the same key, Envoy can answer as it answered the first send, and possibly no session gets the message. To send the message again, send it as a new message with a new key."
 kept notifications.envoy.kept.role.corpus-taken: event=<the next copy> source_event=source-event payload=""
 counter test_messages_delivered{delivery_status="failed"} 1
@@ -192,6 +193,7 @@ pass 1: no error, next the next copy + 1, finished false
 pass 2: no error, next the next copy + 1, finished false
 stored notifications.agent.ses_corpus_previous: event=<the input> source=agent source_event=source-event source_session=ses_corpus_sender topic=notifications.role.corpus-taken key=envoy.role.forward.publish.<the input key> summary="the input" payload={7683 x}
 stored notifications.agent.ses_corpus_previous: event=<the next copy> source=agent source_event=source-event source_session=ses_corpus_sender topic=notifications.role.corpus-taken key=envoy.role.forward.publish.<the next copy key> summary="the next copy" payload=""
+kept notifications.envoy.kept.role.corpus-taken: event=<the input> source_event=source-event payload="ended"
 stored notifications.agent.ses_corpus_sender: event=<id> source=envoy source_event=<the input> topic=notifications.agent.ses_corpus_sender key=envoy.dead-letter.corpus-taken.1 summary="Envoy dropped your message to role corpus-taken: the header that names the subject it was first published on makes it too large for the message bus." payload="Envoy dropped a message that you published to role corpus-taken.\nThe event ID of the message is <the input>.\nThe first line of the message is: the input\nEnvoy kept the message at <time>. Envoy dropped the message at <time>.\nEnvoy could not send this copy because its Envoy-Origin-Subject header, which names the subject the message was first published on, makes it larger than the message bus takes. Without that header the copy fits.\nThe key of the message is <the input key>. If you send the message again with the same key, Envoy can answer as it answered the first send, and possibly no session gets the message. To send the message again, send it as a new message with a new key."
 kept notifications.envoy.kept.role.corpus-taken: event=<the next copy> source_event=source-event payload=""
 counter test_messages_delivered{delivery_status="failed"} 1
@@ -201,6 +203,7 @@ pass 1: no error, next the next copy + 1, finished false
 pass 2: no error, next the next copy + 1, finished false
 stored notifications.agent.ses_corpus_previous: event=<the input> source=agent source_event=source-event source_session=ses_corpus_sender topic=notifications.role.corpus-taken key=envoy.role.forward.publish.<the input key> summary="the input" payload={7684 x}
 stored notifications.agent.ses_corpus_previous: event=<the next copy> source=agent source_event=source-event source_session=ses_corpus_sender topic=notifications.role.corpus-taken key=envoy.role.forward.publish.<the next copy key> summary="the next copy" payload=""
+kept notifications.envoy.kept.role.corpus-taken: event=<the input> source_event=source-event payload="ended"
 stored notifications.agent.ses_corpus_sender: event=<id> source=envoy source_event=<the input> topic=notifications.agent.ses_corpus_sender key=envoy.dead-letter.corpus-taken.1 summary="Envoy dropped your message to role corpus-taken: the header that names the subject it was first published on makes it too large for the message bus." payload="Envoy dropped a message that you published to role corpus-taken.\nThe event ID of the message is <the input>.\nThe first line of the message is: the input\nEnvoy kept the message at <time>. Envoy dropped the message at <time>.\nEnvoy could not send this copy because its Envoy-Origin-Subject header, which names the subject the message was first published on, makes it larger than the message bus takes. Without that header the copy fits.\nThe key of the message is <the input key>. If you send the message again with the same key, Envoy can answer as it answered the first send, and possibly no session gets the message. To send the message again, send it as a new message with a new key."
 kept notifications.envoy.kept.role.corpus-taken: event=<the next copy> source_event=source-event payload=""
 counter test_messages_delivered{delivery_status="failed"} 1
@@ -210,6 +213,7 @@ pass 1: no error, next the next copy + 1, finished false
 pass 2: no error, next the next copy + 1, finished false
 stored notifications.agent.ses_corpus_previous: event=<the input> source=agent source_event=source-event source_session=ses_corpus_sender topic=notifications.role.corpus-taken key=envoy.role.forward.publish.<the input key> summary="the input" payload={7693 x}
 stored notifications.agent.ses_corpus_previous: event=<the next copy> source=agent source_event=source-event source_session=ses_corpus_sender topic=notifications.role.corpus-taken key=envoy.role.forward.publish.<the next copy key> summary="the next copy" payload=""
+kept notifications.envoy.kept.role.corpus-taken: event=<the input> source_event=source-event payload="ended"
 stored notifications.agent.ses_corpus_sender: event=<id> source=envoy source_event=<the input> topic=notifications.agent.ses_corpus_sender key=envoy.dead-letter.corpus-taken.1 summary="Envoy dropped your message to role corpus-taken: the header that names the subject it was first published on makes it too large for the message bus." payload="Envoy dropped a message that you published to role corpus-taken.\nThe event ID of the message is <the input>.\nThe first line of the message is: the input\nEnvoy kept the message at <time>. Envoy dropped the message at <time>.\nEnvoy could not send this copy because its Envoy-Origin-Subject header, which names the subject the message was first published on, makes it larger than the message bus takes. Without that header the copy fits.\nThe key of the message is <the input key>. If you send the message again with the same key, Envoy can answer as it answered the first send, and possibly no session gets the message. To send the message again, send it as a new message with a new key."
 kept notifications.envoy.kept.role.corpus-taken: event=<the next copy> source_event=source-event payload=""
 counter test_messages_delivered{delivery_status="failed"} 1
@@ -219,6 +223,7 @@ pass 1: no error, next the next copy + 1, finished false
 pass 2: no error, next the next copy + 1, finished false
 stored notifications.agent.ses_corpus_previous: event=<the input> source=agent source_event=source-event source_session=ses_corpus_sender topic=notifications.role.corpus-taken key=envoy.role.forward.publish.<the input key> summary="the input" payload={7694 x}
 stored notifications.agent.ses_corpus_previous: event=<the next copy> source=agent source_event=source-event source_session=ses_corpus_sender topic=notifications.role.corpus-taken key=envoy.role.forward.publish.<the next copy key> summary="the next copy" payload=""
+kept notifications.envoy.kept.role.corpus-taken: event=<the input> source_event=source-event payload="ended"
 stored notifications.agent.ses_corpus_sender: event=<id> source=envoy source_event=<the input> topic=notifications.agent.ses_corpus_sender key=envoy.dead-letter.corpus-taken.1 summary="Envoy dropped your message to role corpus-taken: the header that names the subject it was first published on makes it too large for the message bus." payload="Envoy dropped a message that you published to role corpus-taken.\nThe event ID of the message is <the input>.\nThe first line of the message is: the input\nEnvoy kept the message at <time>. Envoy dropped the message at <time>.\nEnvoy could not send this copy because its Envoy-Origin-Subject header, which names the subject the message was first published on, makes it larger than the message bus takes. Without that header the copy fits.\nThe key of the message is <the input key>. If you send the message again with the same key, Envoy can answer as it answered the first send, and possibly no session gets the message. To send the message again, send it as a new message with a new key."
 kept notifications.envoy.kept.role.corpus-taken: event=<the next copy> source_event=source-event payload=""
 counter test_messages_delivered{delivery_status="failed"} 1
@@ -228,6 +233,7 @@ pass 1: no error, next the next copy + 1, finished false
 pass 2: no error, next the next copy + 1, finished false
 stored notifications.agent.ses_corpus_previous: event=<the input> source=agent source_event=source-event source_session=ses_corpus_sender topic=notifications.role.corpus-taken key=envoy.role.forward.publish.<the input key> summary="the input" payload={7695 x}
 stored notifications.agent.ses_corpus_previous: event=<the next copy> source=agent source_event=source-event source_session=ses_corpus_sender topic=notifications.role.corpus-taken key=envoy.role.forward.publish.<the next copy key> summary="the next copy" payload=""
+kept notifications.envoy.kept.role.corpus-taken: event=<the input> source_event=source-event payload="ended"
 stored notifications.agent.ses_corpus_sender: event=<id> source=envoy source_event=<the input> topic=notifications.agent.ses_corpus_sender key=envoy.dead-letter.corpus-taken.1 summary="Envoy dropped your message to role corpus-taken: it is too large for the message bus." payload="Envoy dropped a message that you published to role corpus-taken.\nThe event ID of the message is <the input>.\nThe first line of the message is: the input\nEnvoy kept the message at <time>. Envoy dropped the message at <time>.\nEnvoy could not send this copy because it is larger than the message bus takes.\nThe key of the message is <the input key>. If you send the message again with the same key, Envoy can answer as it answered the first send, and possibly no session gets the message. To send the message again, send it as a new message with a new key."
 kept notifications.envoy.kept.role.corpus-taken: event=<the next copy> source_event=source-event payload=""
 counter test_messages_delivered{delivery_status="failed"} 1
@@ -237,6 +243,7 @@ pass 1: no error, next the next copy + 1, finished false
 pass 2: no error, next the next copy + 1, finished false
 stored notifications.agent.ses_corpus_previous: event=<the input> source=agent source_event=source-event source_session=legion-daemon:EXAMPLE topic=notifications.role.corpus-taken key=envoy.role.forward.publish.<the input key> summary="the input" payload={7651 x}
 stored notifications.agent.ses_corpus_previous: event=<the next copy> source=agent source_event=source-event source_session=legion-daemon:EXAMPLE topic=notifications.role.corpus-taken key=envoy.role.forward.publish.<the next copy key> summary="the next copy" payload=""
+kept notifications.envoy.kept.role.corpus-taken: event=<the input> source_event=source-event payload="ended"
 stored notifications.legion.EXAMPLE.reports: event=<id> source=envoy source_event=<the input> topic=notifications.legion.EXAMPLE.reports key=envoy.dead-letter.corpus-taken.1 summary="Envoy dropped your message to role corpus-taken: the header that names the subject it was first published on makes it too large for the message bus." payload="Envoy dropped a message that you published to role corpus-taken.\nThe event ID of the message is <the input>.\nThe first line of the message is: the input\nEnvoy kept the message at <time>. Envoy dropped the message at <time>.\nEnvoy could not send this copy because its Envoy-Origin-Subject header, which names the subject the message was first published on, makes it larger than the message bus takes. Without that header the copy fits.\nThe key of the message is <the input key>. If you send the message again with the same key, Envoy can answer as it answered the first send, and possibly no session gets the message. To send the message again, send it as a new message with a new key."
 kept notifications.envoy.kept.role.corpus-taken: event=<the next copy> source_event=source-event payload=""
 counter test_messages_delivered{delivery_status="failed"} 1
@@ -246,6 +253,7 @@ pass 1: no error, next the next copy + 1, finished false
 pass 2: no error, next the next copy + 1, finished false
 stored notifications.agent.ses_corpus_previous: event=<the input> source=agent source_event=source-event source_session=legion-daemon:EXAMPLE topic=notifications.role.corpus-taken key=envoy.role.forward.publish.<the input key> summary="the input" payload={7652 x}
 stored notifications.agent.ses_corpus_previous: event=<the next copy> source=agent source_event=source-event source_session=legion-daemon:EXAMPLE topic=notifications.role.corpus-taken key=envoy.role.forward.publish.<the next copy key> summary="the next copy" payload=""
+kept notifications.envoy.kept.role.corpus-taken: event=<the input> source_event=source-event payload="ended"
 stored notifications.legion.EXAMPLE.reports: event=<id> source=envoy source_event=<the input> topic=notifications.legion.EXAMPLE.reports key=envoy.dead-letter.corpus-taken.1 summary="Envoy dropped your message to role corpus-taken: the header that names the subject it was first published on makes it too large for the message bus." payload="Envoy dropped a message that you published to role corpus-taken.\nThe event ID of the message is <the input>.\nThe first line of the message is: the input\nEnvoy kept the message at <time>. Envoy dropped the message at <time>.\nEnvoy could not send this copy because its Envoy-Origin-Subject header, which names the subject the message was first published on, makes it larger than the message bus takes. Without that header the copy fits.\nThe key of the message is <the input key>. If you send the message again with the same key, Envoy can answer as it answered the first send, and possibly no session gets the message. To send the message again, send it as a new message with a new key."
 kept notifications.envoy.kept.role.corpus-taken: event=<the next copy> source_event=source-event payload=""
 counter test_messages_delivered{delivery_status="failed"} 1
@@ -255,6 +263,7 @@ pass 1: no error, next the next copy + 1, finished false
 pass 2: no error, next the next copy + 1, finished false
 stored notifications.agent.ses_corpus_previous: event=<the input> source=agent source_event=source-event source_session=legion-daemon:EXAMPLE topic=notifications.role.corpus-taken key=envoy.role.forward.publish.<the input key> summary="the input" payload={7653 x}
 stored notifications.agent.ses_corpus_previous: event=<the next copy> source=agent source_event=source-event source_session=legion-daemon:EXAMPLE topic=notifications.role.corpus-taken key=envoy.role.forward.publish.<the next copy key> summary="the next copy" payload=""
+kept notifications.envoy.kept.role.corpus-taken: event=<the input> source_event=source-event payload="ended"
 stored notifications.legion.EXAMPLE.reports: event=<id> source=envoy source_event=<the input> topic=notifications.legion.EXAMPLE.reports key=envoy.dead-letter.corpus-taken.1 summary="Envoy dropped your message to role corpus-taken: the header that names the subject it was first published on makes it too large for the message bus." payload="Envoy dropped a message that you published to role corpus-taken.\nThe event ID of the message is <the input>.\nThe first line of the message is: the input\nEnvoy kept the message at <time>. Envoy dropped the message at <time>.\nEnvoy could not send this copy because its Envoy-Origin-Subject header, which names the subject the message was first published on, makes it larger than the message bus takes. Without that header the copy fits.\nThe key of the message is <the input key>. If you send the message again with the same key, Envoy can answer as it answered the first send, and possibly no session gets the message. To send the message again, send it as a new message with a new key."
 kept notifications.envoy.kept.role.corpus-taken: event=<the next copy> source_event=source-event payload=""
 counter test_messages_delivered{delivery_status="failed"} 1
@@ -264,6 +273,7 @@ pass 1: no error, next the next copy + 1, finished false
 pass 2: no error, next the next copy + 1, finished false
 stored notifications.agent.ses_corpus_previous: event=<the input> source=agent source_event=source-event source_session=legion-daemon:EXAMPLE topic=notifications.role.corpus-taken key=envoy.role.forward.publish.<the input key> summary="the input" payload={7662 x}
 stored notifications.agent.ses_corpus_previous: event=<the next copy> source=agent source_event=source-event source_session=legion-daemon:EXAMPLE topic=notifications.role.corpus-taken key=envoy.role.forward.publish.<the next copy key> summary="the next copy" payload=""
+kept notifications.envoy.kept.role.corpus-taken: event=<the input> source_event=source-event payload="ended"
 stored notifications.legion.EXAMPLE.reports: event=<id> source=envoy source_event=<the input> topic=notifications.legion.EXAMPLE.reports key=envoy.dead-letter.corpus-taken.1 summary="Envoy dropped your message to role corpus-taken: the header that names the subject it was first published on makes it too large for the message bus." payload="Envoy dropped a message that you published to role corpus-taken.\nThe event ID of the message is <the input>.\nThe first line of the message is: the input\nEnvoy kept the message at <time>. Envoy dropped the message at <time>.\nEnvoy could not send this copy because its Envoy-Origin-Subject header, which names the subject the message was first published on, makes it larger than the message bus takes. Without that header the copy fits.\nThe key of the message is <the input key>. If you send the message again with the same key, Envoy can answer as it answered the first send, and possibly no session gets the message. To send the message again, send it as a new message with a new key."
 kept notifications.envoy.kept.role.corpus-taken: event=<the next copy> source_event=source-event payload=""
 counter test_messages_delivered{delivery_status="failed"} 1
@@ -273,6 +283,7 @@ pass 1: no error, next the next copy + 1, finished false
 pass 2: no error, next the next copy + 1, finished false
 stored notifications.agent.ses_corpus_previous: event=<the input> source=agent source_event=source-event source_session=legion-daemon:EXAMPLE topic=notifications.role.corpus-taken key=envoy.role.forward.publish.<the input key> summary="the input" payload={7663 x}
 stored notifications.agent.ses_corpus_previous: event=<the next copy> source=agent source_event=source-event source_session=legion-daemon:EXAMPLE topic=notifications.role.corpus-taken key=envoy.role.forward.publish.<the next copy key> summary="the next copy" payload=""
+kept notifications.envoy.kept.role.corpus-taken: event=<the input> source_event=source-event payload="ended"
 stored notifications.legion.EXAMPLE.reports: event=<id> source=envoy source_event=<the input> topic=notifications.legion.EXAMPLE.reports key=envoy.dead-letter.corpus-taken.1 summary="Envoy dropped your message to role corpus-taken: the header that names the subject it was first published on makes it too large for the message bus." payload="Envoy dropped a message that you published to role corpus-taken.\nThe event ID of the message is <the input>.\nThe first line of the message is: the input\nEnvoy kept the message at <time>. Envoy dropped the message at <time>.\nEnvoy could not send this copy because its Envoy-Origin-Subject header, which names the subject the message was first published on, makes it larger than the message bus takes. Without that header the copy fits.\nThe key of the message is <the input key>. If you send the message again with the same key, Envoy can answer as it answered the first send, and possibly no session gets the message. To send the message again, send it as a new message with a new key."
 kept notifications.envoy.kept.role.corpus-taken: event=<the next copy> source_event=source-event payload=""
 counter test_messages_delivered{delivery_status="failed"} 1
@@ -282,6 +293,7 @@ pass 1: no error, next the next copy + 1, finished false
 pass 2: no error, next the next copy + 1, finished false
 stored notifications.agent.ses_corpus_previous: event=<the input> source=agent source_event=source-event source_session=legion-daemon:EXAMPLE topic=notifications.role.corpus-taken key=envoy.role.forward.publish.<the input key> summary="the input" payload={7664 x}
 stored notifications.agent.ses_corpus_previous: event=<the next copy> source=agent source_event=source-event source_session=legion-daemon:EXAMPLE topic=notifications.role.corpus-taken key=envoy.role.forward.publish.<the next copy key> summary="the next copy" payload=""
+kept notifications.envoy.kept.role.corpus-taken: event=<the input> source_event=source-event payload="ended"
 stored notifications.legion.EXAMPLE.reports: event=<id> source=envoy source_event=<the input> topic=notifications.legion.EXAMPLE.reports key=envoy.dead-letter.corpus-taken.1 summary="Envoy dropped your message to role corpus-taken: it is too large for the message bus." payload="Envoy dropped a message that you published to role corpus-taken.\nThe event ID of the message is <the input>.\nThe first line of the message is: the input\nEnvoy kept the message at <time>. Envoy dropped the message at <time>.\nEnvoy could not send this copy because it is larger than the message bus takes.\nThe key of the message is <the input key>. If you send the message again with the same key, Envoy can answer as it answered the first send, and possibly no session gets the message. To send the message again, send it as a new message with a new key."
 kept notifications.envoy.kept.role.corpus-taken: event=<the next copy> source_event=source-event payload=""
 counter test_messages_delivered{delivery_status="failed"} 1
@@ -291,6 +303,7 @@ pass 1: no error, next the next copy + 1, finished false
 pass 2: no error, next the next copy + 1, finished false
 stored notifications.agent.ses_corpus_previous: event=<the input> source=dispatch source_event=source-event topic=notifications.role.corpus-taken key=envoy.role.forward.dispatch-<the input key> summary="the input" payload={7714 x}
 stored notifications.agent.ses_corpus_previous: event=<the next copy> source=dispatch source_event=source-event topic=notifications.role.corpus-taken key=envoy.role.forward.dispatch-<the next copy key> summary="the next copy" payload=""
+kept notifications.envoy.kept.role.corpus-taken: event=<the input> source_event=source-event payload="ended"
 kept notifications.envoy.kept.role.corpus-taken: event=<the next copy> source_event=source-event payload=""
 ERROR "listener ended a kept role message it cannot forward" dedupe_key=agent.takeover.<id> delivery_status=failed event_id=<the input> machine_id=test role=corpus-taken sequence=1 session_id= source_event_id=source-event source_session= topic=notifications.role.corpus-taken ts=<time>
 counter test_messages_delivered{delivery_status="failed"} 1
@@ -300,6 +313,7 @@ pass 1: no error, next the next copy + 1, finished false
 pass 2: no error, next the next copy + 1, finished false
 stored notifications.agent.ses_corpus_previous: event=<the input> source=dispatch source_event=source-event topic=notifications.role.corpus-taken key=envoy.role.forward.dispatch-<the input key> summary="the input" payload={7715 x}
 stored notifications.agent.ses_corpus_previous: event=<the next copy> source=dispatch source_event=source-event topic=notifications.role.corpus-taken key=envoy.role.forward.dispatch-<the next copy key> summary="the next copy" payload=""
+kept notifications.envoy.kept.role.corpus-taken: event=<the input> source_event=source-event payload="ended"
 kept notifications.envoy.kept.role.corpus-taken: event=<the next copy> source_event=source-event payload=""
 ERROR "listener ended a kept role message it cannot forward" dedupe_key=agent.takeover.<id> delivery_status=failed event_id=<the input> machine_id=test role=corpus-taken sequence=1 session_id= source_event_id=source-event source_session= topic=notifications.role.corpus-taken ts=<time>
 counter test_messages_delivered{delivery_status="failed"} 1
@@ -309,6 +323,7 @@ pass 1: no error, next the next copy + 1, finished false
 pass 2: no error, next the next copy + 1, finished false
 stored notifications.agent.ses_corpus_previous: event=<the input> source=dispatch source_event=source-event topic=notifications.role.corpus-taken key=envoy.role.forward.dispatch-<the input key> summary="the input" payload={7716 x}
 stored notifications.agent.ses_corpus_previous: event=<the next copy> source=dispatch source_event=source-event topic=notifications.role.corpus-taken key=envoy.role.forward.dispatch-<the next copy key> summary="the next copy" payload=""
+kept notifications.envoy.kept.role.corpus-taken: event=<the input> source_event=source-event payload="ended"
 kept notifications.envoy.kept.role.corpus-taken: event=<the next copy> source_event=source-event payload=""
 ERROR "listener ended a kept role message it cannot forward" dedupe_key=agent.takeover.<id> delivery_status=failed event_id=<the input> machine_id=test role=corpus-taken sequence=1 session_id= source_event_id=source-event source_session= topic=notifications.role.corpus-taken ts=<time>
 counter test_messages_delivered{delivery_status="failed"} 1
@@ -318,6 +333,7 @@ pass 1: no error, next the next copy + 1, finished false
 pass 2: no error, next the next copy + 1, finished false
 stored notifications.agent.ses_corpus_previous: event=<the input> source=dispatch source_event=source-event topic=notifications.role.corpus-taken key=envoy.role.forward.dispatch-<the input key> summary="the input" payload={7719 x}
 stored notifications.agent.ses_corpus_previous: event=<the next copy> source=dispatch source_event=source-event topic=notifications.role.corpus-taken key=envoy.role.forward.dispatch-<the next copy key> summary="the next copy" payload=""
+kept notifications.envoy.kept.role.corpus-taken: event=<the input> source_event=source-event payload="ended"
 kept notifications.envoy.kept.role.corpus-taken: event=<the next copy> source_event=source-event payload=""
 ERROR "listener ended a kept role message it cannot forward" dedupe_key=agent.takeover.<id> delivery_status=failed event_id=<the input> machine_id=test role=corpus-taken sequence=1 session_id= source_event_id=source-event source_session= topic=notifications.role.corpus-taken ts=<time>
 counter test_messages_delivered{delivery_status="failed"} 1
@@ -327,6 +343,7 @@ pass 1: no error, next the next copy + 1, finished false
 pass 2: no error, next the next copy + 1, finished false
 stored notifications.agent.ses_corpus_previous: event=<the input> source=dispatch source_event=source-event topic=notifications.role.corpus-taken key=envoy.role.forward.dispatch-<the input key> summary="the input" payload={7720 x}
 stored notifications.agent.ses_corpus_previous: event=<the next copy> source=dispatch source_event=source-event topic=notifications.role.corpus-taken key=envoy.role.forward.dispatch-<the next copy key> summary="the next copy" payload=""
+kept notifications.envoy.kept.role.corpus-taken: event=<the input> source_event=source-event payload="ended"
 kept notifications.envoy.kept.role.corpus-taken: event=<the next copy> source_event=source-event payload=""
 ERROR "listener ended a kept role message it cannot forward" dedupe_key=agent.takeover.<id> delivery_status=failed event_id=<the input> machine_id=test role=corpus-taken sequence=1 session_id= source_event_id=source-event source_session= topic=notifications.role.corpus-taken ts=<time>
 counter test_messages_delivered{delivery_status="failed"} 1
@@ -336,6 +353,7 @@ pass 1: no error, next the next copy + 1, finished false
 pass 2: no error, next the next copy + 1, finished false
 stored notifications.agent.ses_corpus_previous: event=<the input> source=dispatch source_event=source-event topic=notifications.role.corpus-taken key=envoy.role.forward.dispatch-<the input key> summary="the input" payload={7721 x}
 stored notifications.agent.ses_corpus_previous: event=<the next copy> source=dispatch source_event=source-event topic=notifications.role.corpus-taken key=envoy.role.forward.dispatch-<the next copy key> summary="the next copy" payload=""
+kept notifications.envoy.kept.role.corpus-taken: event=<the input> source_event=source-event payload="ended"
 kept notifications.envoy.kept.role.corpus-taken: event=<the next copy> source_event=source-event payload=""
 ERROR "listener ended a kept role message it cannot forward" dedupe_key=agent.takeover.<id> delivery_status=failed event_id=<the input> machine_id=test role=corpus-taken sequence=1 session_id= source_event_id=source-event source_session= topic=notifications.role.corpus-taken ts=<time>
 counter test_messages_delivered{delivery_status="failed"} 1
@@ -345,6 +363,7 @@ pass 1: no error, next the next copy + 1, finished false
 pass 2: no error, next the next copy + 1, finished false
 stored notifications.agent.ses_corpus_previous: event=<the input> source=dispatch source_event=source-event topic=notifications.role.corpus-taken key=envoy.role.forward.publish.<the input key> summary="the input" payload={7716 x}
 stored notifications.agent.ses_corpus_previous: event=<the next copy> source=dispatch source_event=source-event topic=notifications.role.corpus-taken key=envoy.role.forward.publish.<the next copy key> summary="the next copy" payload=""
+kept notifications.envoy.kept.role.corpus-taken: event=<the input> source_event=source-event payload="ended"
 kept notifications.envoy.kept.role.corpus-taken: event=<the next copy> source_event=source-event payload=""
 ERROR "listener ended a kept role message it cannot forward" dedupe_key=publish.<id> delivery_status=failed event_id=<the input> machine_id=test role=corpus-taken sequence=1 session_id= source_event_id=source-event source_session= topic=notifications.role.corpus-taken ts=<time>
 counter test_messages_delivered{delivery_status="failed"} 1
@@ -354,6 +373,7 @@ pass 1: no error, next the next copy + 1, finished false
 pass 2: no error, next the next copy + 1, finished false
 stored notifications.agent.ses_corpus_previous: event=<the input> source=dispatch source_event=source-event topic=notifications.role.corpus-taken key=envoy.role.forward.publish.<the input key> summary="the input" payload={7717 x}
 stored notifications.agent.ses_corpus_previous: event=<the next copy> source=dispatch source_event=source-event topic=notifications.role.corpus-taken key=envoy.role.forward.publish.<the next copy key> summary="the next copy" payload=""
+kept notifications.envoy.kept.role.corpus-taken: event=<the input> source_event=source-event payload="ended"
 kept notifications.envoy.kept.role.corpus-taken: event=<the next copy> source_event=source-event payload=""
 ERROR "listener ended a kept role message it cannot forward" dedupe_key=publish.<id> delivery_status=failed event_id=<the input> machine_id=test role=corpus-taken sequence=1 session_id= source_event_id=source-event source_session= topic=notifications.role.corpus-taken ts=<time>
 counter test_messages_delivered{delivery_status="failed"} 1
@@ -363,6 +383,7 @@ pass 1: no error, next the next copy + 1, finished false
 pass 2: no error, next the next copy + 1, finished false
 stored notifications.agent.ses_corpus_previous: event=<the input> source=dispatch source_event=source-event topic=notifications.role.corpus-taken key=envoy.role.forward.publish.<the input key> summary="the input" payload={7718 x}
 stored notifications.agent.ses_corpus_previous: event=<the next copy> source=dispatch source_event=source-event topic=notifications.role.corpus-taken key=envoy.role.forward.publish.<the next copy key> summary="the next copy" payload=""
+kept notifications.envoy.kept.role.corpus-taken: event=<the input> source_event=source-event payload="ended"
 kept notifications.envoy.kept.role.corpus-taken: event=<the next copy> source_event=source-event payload=""
 ERROR "listener ended a kept role message it cannot forward" dedupe_key=publish.<id> delivery_status=failed event_id=<the input> machine_id=test role=corpus-taken sequence=1 session_id= source_event_id=source-event source_session= topic=notifications.role.corpus-taken ts=<time>
 counter test_messages_delivered{delivery_status="failed"} 1
@@ -372,6 +393,7 @@ pass 1: no error, next the next copy + 1, finished false
 pass 2: no error, next the next copy + 1, finished false
 stored notifications.agent.ses_corpus_previous: event=<the input> source=dispatch source_event=source-event topic=notifications.role.corpus-taken key=envoy.role.forward.publish.<the input key> summary="the input" payload={7727 x}
 stored notifications.agent.ses_corpus_previous: event=<the next copy> source=dispatch source_event=source-event topic=notifications.role.corpus-taken key=envoy.role.forward.publish.<the next copy key> summary="the next copy" payload=""
+kept notifications.envoy.kept.role.corpus-taken: event=<the input> source_event=source-event payload="ended"
 kept notifications.envoy.kept.role.corpus-taken: event=<the next copy> source_event=source-event payload=""
 ERROR "listener ended a kept role message it cannot forward" dedupe_key=publish.<id> delivery_status=failed event_id=<the input> machine_id=test role=corpus-taken sequence=1 session_id= source_event_id=source-event source_session= topic=notifications.role.corpus-taken ts=<time>
 counter test_messages_delivered{delivery_status="failed"} 1
@@ -381,6 +403,7 @@ pass 1: no error, next the next copy + 1, finished false
 pass 2: no error, next the next copy + 1, finished false
 stored notifications.agent.ses_corpus_previous: event=<the input> source=dispatch source_event=source-event topic=notifications.role.corpus-taken key=envoy.role.forward.publish.<the input key> summary="the input" payload={7728 x}
 stored notifications.agent.ses_corpus_previous: event=<the next copy> source=dispatch source_event=source-event topic=notifications.role.corpus-taken key=envoy.role.forward.publish.<the next copy key> summary="the next copy" payload=""
+kept notifications.envoy.kept.role.corpus-taken: event=<the input> source_event=source-event payload="ended"
 kept notifications.envoy.kept.role.corpus-taken: event=<the next copy> source_event=source-event payload=""
 ERROR "listener ended a kept role message it cannot forward" dedupe_key=publish.<id> delivery_status=failed event_id=<the input> machine_id=test role=corpus-taken sequence=1 session_id= source_event_id=source-event source_session= topic=notifications.role.corpus-taken ts=<time>
 counter test_messages_delivered{delivery_status="failed"} 1
@@ -390,6 +413,7 @@ pass 1: no error, next the next copy + 1, finished false
 pass 2: no error, next the next copy + 1, finished false
 stored notifications.agent.ses_corpus_previous: event=<the input> source=dispatch source_event=source-event topic=notifications.role.corpus-taken key=envoy.role.forward.publish.<the input key> summary="the input" payload={7729 x}
 stored notifications.agent.ses_corpus_previous: event=<the next copy> source=dispatch source_event=source-event topic=notifications.role.corpus-taken key=envoy.role.forward.publish.<the next copy key> summary="the next copy" payload=""
+kept notifications.envoy.kept.role.corpus-taken: event=<the input> source_event=source-event payload="ended"
 kept notifications.envoy.kept.role.corpus-taken: event=<the next copy> source_event=source-event payload=""
 ERROR "listener ended a kept role message it cannot forward" dedupe_key=publish.<id> delivery_status=failed event_id=<the input> machine_id=test role=corpus-taken sequence=1 session_id= source_event_id=source-event source_session= topic=notifications.role.corpus-taken ts=<time>
 counter test_messages_delivered{delivery_status="failed"} 1
@@ -400,6 +424,7 @@ pass 1: no error, next the next copy + 1, finished false
 pass 2: no error, next the next copy + 1, finished false
 stored notifications.agent.ses_corpus_previous: event=<the input> source=agent source_event=source-event source_session=ses_corpus_sender topic=notifications.role.corpus-taken key=envoy.role.forward.publish.<the input key> summary="the input" payload={7682 x}
 stored notifications.agent.ses_corpus_previous: event=<the next copy> source=agent source_event=source-event source_session=ses_corpus_sender topic=notifications.role.corpus-taken key=envoy.role.forward.publish.<the next copy key> summary="the next copy" payload=""
+kept notifications.envoy.kept.role.corpus-taken: event=<the input> source_event=source-event payload="ended"
 stored notifications.agent.ses_corpus_sender: event=<id> source=envoy source_event=<the input> topic=notifications.agent.ses_corpus_sender key=envoy.dead-letter.corpus-taken.1 summary="Envoy dropped your message to role corpus-taken: the header that names the subject it was first published on makes it too large for the message bus." payload="Envoy dropped a message that you published to role corpus-taken.\nThe event ID of the message is <the input>.\nThe first line of the message is: the input\nEnvoy kept the message at <time>. Envoy dropped the message at <time>.\nEnvoy could not send this copy because its Envoy-Origin-Subject header, which names the subject the message was first published on, makes it larger than the message bus takes. Without that header the copy fits.\nThe key of the message is <the input key>. If you send the message again with the same key, Envoy can answer as it answered the first send, and possibly no session gets the message. To send the message again, send it as a new message with a new key."
 kept notifications.envoy.kept.role.corpus-taken: event=<the next copy> source_event=source-event payload=""
 counter test_messages_delivered{delivery_status="failed"} 1
@@ -409,6 +434,7 @@ pass 1: no error, next the next copy + 1, finished false
 pass 2: no error, next the next copy + 1, finished false
 stored notifications.agent.ses_corpus_previous: event=<the input> source=agent source_event=source-event source_session=ses_corpus_sender topic=notifications.role.corpus-taken key=envoy.role.forward.publish.<the input key> summary="the input" payload={7683 x}
 stored notifications.agent.ses_corpus_previous: event=<the next copy> source=agent source_event=source-event source_session=ses_corpus_sender topic=notifications.role.corpus-taken key=envoy.role.forward.publish.<the next copy key> summary="the next copy" payload=""
+kept notifications.envoy.kept.role.corpus-taken: event=<the input> source_event=source-event payload="ended"
 stored notifications.agent.ses_corpus_sender: event=<id> source=envoy source_event=<the input> topic=notifications.agent.ses_corpus_sender key=envoy.dead-letter.corpus-taken.1 summary="Envoy dropped your message to role corpus-taken: the header that names the subject it was first published on makes it too large for the message bus." payload="Envoy dropped a message that you published to role corpus-taken.\nThe event ID of the message is <the input>.\nThe first line of the message is: the input\nEnvoy kept the message at <time>. Envoy dropped the message at <time>.\nEnvoy could not send this copy because its Envoy-Origin-Subject header, which names the subject the message was first published on, makes it larger than the message bus takes. Without that header the copy fits.\nThe key of the message is <the input key>. If you send the message again with the same key, Envoy can answer as it answered the first send, and possibly no session gets the message. To send the message again, send it as a new message with a new key."
 kept notifications.envoy.kept.role.corpus-taken: event=<the next copy> source_event=source-event payload=""
 counter test_messages_delivered{delivery_status="failed"} 1
@@ -418,6 +444,7 @@ pass 1: no error, next the next copy + 1, finished false
 pass 2: no error, next the next copy + 1, finished false
 stored notifications.agent.ses_corpus_previous: event=<the input> source=agent source_event=source-event source_session=ses_corpus_sender topic=notifications.role.corpus-taken key=envoy.role.forward.publish.<the input key> summary="the input" payload={7684 x}
 stored notifications.agent.ses_corpus_previous: event=<the next copy> source=agent source_event=source-event source_session=ses_corpus_sender topic=notifications.role.corpus-taken key=envoy.role.forward.publish.<the next copy key> summary="the next copy" payload=""
+kept notifications.envoy.kept.role.corpus-taken: event=<the input> source_event=source-event payload="ended"
 stored notifications.agent.ses_corpus_sender: event=<id> source=envoy source_event=<the input> topic=notifications.agent.ses_corpus_sender key=envoy.dead-letter.corpus-taken.1 summary="Envoy dropped your message to role corpus-taken: the header that names the subject it was first published on makes it too large for the message bus." payload="Envoy dropped a message that you published to role corpus-taken.\nThe event ID of the message is <the input>.\nThe first line of the message is: the input\nEnvoy kept the message at <time>. Envoy dropped the message at <time>.\nEnvoy could not send this copy because its Envoy-Origin-Subject header, which names the subject the message was first published on, makes it larger than the message bus takes. Without that header the copy fits.\nThe key of the message is <the input key>. If you send the message again with the same key, Envoy can answer as it answered the first send, and possibly no session gets the message. To send the message again, send it as a new message with a new key."
 kept notifications.envoy.kept.role.corpus-taken: event=<the next copy> source_event=source-event payload=""
 counter test_messages_delivered{delivery_status="failed"} 1
@@ -427,6 +454,7 @@ pass 1: no error, next the next copy + 1, finished false
 pass 2: no error, next the next copy + 1, finished false
 stored notifications.agent.ses_corpus_previous: event=<the input> source=agent source_event=source-event source_session=ses_corpus_sender topic=notifications.role.corpus-taken key=envoy.role.forward.publish.<the input key> summary="the input" payload={7693 x}
 stored notifications.agent.ses_corpus_previous: event=<the next copy> source=agent source_event=source-event source_session=ses_corpus_sender topic=notifications.role.corpus-taken key=envoy.role.forward.publish.<the next copy key> summary="the next copy" payload=""
+kept notifications.envoy.kept.role.corpus-taken: event=<the input> source_event=source-event payload="ended"
 stored notifications.agent.ses_corpus_sender: event=<id> source=envoy source_event=<the input> topic=notifications.agent.ses_corpus_sender key=envoy.dead-letter.corpus-taken.1 summary="Envoy dropped your message to role corpus-taken: the header that names the subject it was first published on makes it too large for the message bus." payload="Envoy dropped a message that you published to role corpus-taken.\nThe event ID of the message is <the input>.\nThe first line of the message is: the input\nEnvoy kept the message at <time>. Envoy dropped the message at <time>.\nEnvoy could not send this copy because its Envoy-Origin-Subject header, which names the subject the message was first published on, makes it larger than the message bus takes. Without that header the copy fits.\nThe key of the message is <the input key>. If you send the message again with the same key, Envoy can answer as it answered the first send, and possibly no session gets the message. To send the message again, send it as a new message with a new key."
 kept notifications.envoy.kept.role.corpus-taken: event=<the next copy> source_event=source-event payload=""
 counter test_messages_delivered{delivery_status="failed"} 1
@@ -436,6 +464,7 @@ pass 1: no error, next the next copy + 1, finished false
 pass 2: no error, next the next copy + 1, finished false
 stored notifications.agent.ses_corpus_previous: event=<the input> source=agent source_event=source-event source_session=ses_corpus_sender topic=notifications.role.corpus-taken key=envoy.role.forward.publish.<the input key> summary="the input" payload={7694 x}
 stored notifications.agent.ses_corpus_previous: event=<the next copy> source=agent source_event=source-event source_session=ses_corpus_sender topic=notifications.role.corpus-taken key=envoy.role.forward.publish.<the next copy key> summary="the next copy" payload=""
+kept notifications.envoy.kept.role.corpus-taken: event=<the input> source_event=source-event payload="ended"
 stored notifications.agent.ses_corpus_sender: event=<id> source=envoy source_event=<the input> topic=notifications.agent.ses_corpus_sender key=envoy.dead-letter.corpus-taken.1 summary="Envoy dropped your message to role corpus-taken: the header that names the subject it was first published on makes it too large for the message bus." payload="Envoy dropped a message that you published to role corpus-taken.\nThe event ID of the message is <the input>.\nThe first line of the message is: the input\nEnvoy kept the message at <time>. Envoy dropped the message at <time>.\nEnvoy could not send this copy because its Envoy-Origin-Subject header, which names the subject the message was first published on, makes it larger than the message bus takes. Without that header the copy fits.\nThe key of the message is <the input key>. If you send the message again with the same key, Envoy can answer as it answered the first send, and possibly no session gets the message. To send the message again, send it as a new message with a new key."
 kept notifications.envoy.kept.role.corpus-taken: event=<the next copy> source_event=source-event payload=""
 counter test_messages_delivered{delivery_status="failed"} 1
@@ -445,6 +474,7 @@ pass 1: no error, next the next copy + 1, finished false
 pass 2: no error, next the next copy + 1, finished false
 stored notifications.agent.ses_corpus_previous: event=<the input> source=agent source_event=source-event source_session=ses_corpus_sender topic=notifications.role.corpus-taken key=envoy.role.forward.publish.<the input key> summary="the input" payload={7695 x}
 stored notifications.agent.ses_corpus_previous: event=<the next copy> source=agent source_event=source-event source_session=ses_corpus_sender topic=notifications.role.corpus-taken key=envoy.role.forward.publish.<the next copy key> summary="the next copy" payload=""
+kept notifications.envoy.kept.role.corpus-taken: event=<the input> source_event=source-event payload="ended"
 stored notifications.agent.ses_corpus_sender: event=<id> source=envoy source_event=<the input> topic=notifications.agent.ses_corpus_sender key=envoy.dead-letter.corpus-taken.1 summary="Envoy dropped your message to role corpus-taken: it is too large for the message bus." payload="Envoy dropped a message that you published to role corpus-taken.\nThe event ID of the message is <the input>.\nThe first line of the message is: the input\nEnvoy kept the message at <time>. Envoy dropped the message at <time>.\nEnvoy could not send this copy because it is larger than the message bus takes.\nThe key of the message is <the input key>. If you send the message again with the same key, Envoy can answer as it answered the first send, and possibly no session gets the message. To send the message again, send it as a new message with a new key."
 kept notifications.envoy.kept.role.corpus-taken: event=<the next copy> source_event=source-event payload=""
 counter test_messages_delivered{delivery_status="failed"} 1
@@ -454,6 +484,7 @@ pass 1: no error, next the next copy + 1, finished false
 pass 2: no error, next the next copy + 1, finished false
 stored notifications.agent.ses_corpus_previous: event=<the input> source=agent source_event=source-event source_session=legion-daemon:EXAMPLE topic=notifications.role.corpus-taken key=envoy.role.forward.publish.<the input key> summary="the input" payload={7651 x}
 stored notifications.agent.ses_corpus_previous: event=<the next copy> source=agent source_event=source-event source_session=legion-daemon:EXAMPLE topic=notifications.role.corpus-taken key=envoy.role.forward.publish.<the next copy key> summary="the next copy" payload=""
+kept notifications.envoy.kept.role.corpus-taken: event=<the input> source_event=source-event payload="ended"
 stored notifications.legion.EXAMPLE.reports: event=<id> source=envoy source_event=<the input> topic=notifications.legion.EXAMPLE.reports key=envoy.dead-letter.corpus-taken.1 summary="Envoy dropped your message to role corpus-taken: the header that names the subject it was first published on makes it too large for the message bus." payload="Envoy dropped a message that you published to role corpus-taken.\nThe event ID of the message is <the input>.\nThe first line of the message is: the input\nEnvoy kept the message at <time>. Envoy dropped the message at <time>.\nEnvoy could not send this copy because its Envoy-Origin-Subject header, which names the subject the message was first published on, makes it larger than the message bus takes. Without that header the copy fits.\nThe key of the message is <the input key>. If you send the message again with the same key, Envoy can answer as it answered the first send, and possibly no session gets the message. To send the message again, send it as a new message with a new key."
 kept notifications.envoy.kept.role.corpus-taken: event=<the next copy> source_event=source-event payload=""
 counter test_messages_delivered{delivery_status="failed"} 1
@@ -463,6 +494,7 @@ pass 1: no error, next the next copy + 1, finished false
 pass 2: no error, next the next copy + 1, finished false
 stored notifications.agent.ses_corpus_previous: event=<the input> source=agent source_event=source-event source_session=legion-daemon:EXAMPLE topic=notifications.role.corpus-taken key=envoy.role.forward.publish.<the input key> summary="the input" payload={7652 x}
 stored notifications.agent.ses_corpus_previous: event=<the next copy> source=agent source_event=source-event source_session=legion-daemon:EXAMPLE topic=notifications.role.corpus-taken key=envoy.role.forward.publish.<the next copy key> summary="the next copy" payload=""
+kept notifications.envoy.kept.role.corpus-taken: event=<the input> source_event=source-event payload="ended"
 stored notifications.legion.EXAMPLE.reports: event=<id> source=envoy source_event=<the input> topic=notifications.legion.EXAMPLE.reports key=envoy.dead-letter.corpus-taken.1 summary="Envoy dropped your message to role corpus-taken: the header that names the subject it was first published on makes it too large for the message bus." payload="Envoy dropped a message that you published to role corpus-taken.\nThe event ID of the message is <the input>.\nThe first line of the message is: the input\nEnvoy kept the message at <time>. Envoy dropped the message at <time>.\nEnvoy could not send this copy because its Envoy-Origin-Subject header, which names the subject the message was first published on, makes it larger than the message bus takes. Without that header the copy fits.\nThe key of the message is <the input key>. If you send the message again with the same key, Envoy can answer as it answered the first send, and possibly no session gets the message. To send the message again, send it as a new message with a new key."
 kept notifications.envoy.kept.role.corpus-taken: event=<the next copy> source_event=source-event payload=""
 counter test_messages_delivered{delivery_status="failed"} 1
@@ -472,6 +504,7 @@ pass 1: no error, next the next copy + 1, finished false
 pass 2: no error, next the next copy + 1, finished false
 stored notifications.agent.ses_corpus_previous: event=<the input> source=agent source_event=source-event source_session=legion-daemon:EXAMPLE topic=notifications.role.corpus-taken key=envoy.role.forward.publish.<the input key> summary="the input" payload={7653 x}
 stored notifications.agent.ses_corpus_previous: event=<the next copy> source=agent source_event=source-event source_session=legion-daemon:EXAMPLE topic=notifications.role.corpus-taken key=envoy.role.forward.publish.<the next copy key> summary="the next copy" payload=""
+kept notifications.envoy.kept.role.corpus-taken: event=<the input> source_event=source-event payload="ended"
 stored notifications.legion.EXAMPLE.reports: event=<id> source=envoy source_event=<the input> topic=notifications.legion.EXAMPLE.reports key=envoy.dead-letter.corpus-taken.1 summary="Envoy dropped your message to role corpus-taken: the header that names the subject it was first published on makes it too large for the message bus." payload="Envoy dropped a message that you published to role corpus-taken.\nThe event ID of the message is <the input>.\nThe first line of the message is: the input\nEnvoy kept the message at <time>. Envoy dropped the message at <time>.\nEnvoy could not send this copy because its Envoy-Origin-Subject header, which names the subject the message was first published on, makes it larger than the message bus takes. Without that header the copy fits.\nThe key of the message is <the input key>. If you send the message again with the same key, Envoy can answer as it answered the first send, and possibly no session gets the message. To send the message again, send it as a new message with a new key."
 kept notifications.envoy.kept.role.corpus-taken: event=<the next copy> source_event=source-event payload=""
 counter test_messages_delivered{delivery_status="failed"} 1
@@ -481,6 +514,7 @@ pass 1: no error, next the next copy + 1, finished false
 pass 2: no error, next the next copy + 1, finished false
 stored notifications.agent.ses_corpus_previous: event=<the input> source=agent source_event=source-event source_session=legion-daemon:EXAMPLE topic=notifications.role.corpus-taken key=envoy.role.forward.publish.<the input key> summary="the input" payload={7662 x}
 stored notifications.agent.ses_corpus_previous: event=<the next copy> source=agent source_event=source-event source_session=legion-daemon:EXAMPLE topic=notifications.role.corpus-taken key=envoy.role.forward.publish.<the next copy key> summary="the next copy" payload=""
+kept notifications.envoy.kept.role.corpus-taken: event=<the input> source_event=source-event payload="ended"
 stored notifications.legion.EXAMPLE.reports: event=<id> source=envoy source_event=<the input> topic=notifications.legion.EXAMPLE.reports key=envoy.dead-letter.corpus-taken.1 summary="Envoy dropped your message to role corpus-taken: the header that names the subject it was first published on makes it too large for the message bus." payload="Envoy dropped a message that you published to role corpus-taken.\nThe event ID of the message is <the input>.\nThe first line of the message is: the input\nEnvoy kept the message at <time>. Envoy dropped the message at <time>.\nEnvoy could not send this copy because its Envoy-Origin-Subject header, which names the subject the message was first published on, makes it larger than the message bus takes. Without that header the copy fits.\nThe key of the message is <the input key>. If you send the message again with the same key, Envoy can answer as it answered the first send, and possibly no session gets the message. To send the message again, send it as a new message with a new key."
 kept notifications.envoy.kept.role.corpus-taken: event=<the next copy> source_event=source-event payload=""
 counter test_messages_delivered{delivery_status="failed"} 1
@@ -490,6 +524,7 @@ pass 1: no error, next the next copy + 1, finished false
 pass 2: no error, next the next copy + 1, finished false
 stored notifications.agent.ses_corpus_previous: event=<the input> source=agent source_event=source-event source_session=legion-daemon:EXAMPLE topic=notifications.role.corpus-taken key=envoy.role.forward.publish.<the input key> summary="the input" payload={7663 x}
 stored notifications.agent.ses_corpus_previous: event=<the next copy> source=agent source_event=source-event source_session=legion-daemon:EXAMPLE topic=notifications.role.corpus-taken key=envoy.role.forward.publish.<the next copy key> summary="the next copy" payload=""
+kept notifications.envoy.kept.role.corpus-taken: event=<the input> source_event=source-event payload="ended"
 stored notifications.legion.EXAMPLE.reports: event=<id> source=envoy source_event=<the input> topic=notifications.legion.EXAMPLE.reports key=envoy.dead-letter.corpus-taken.1 summary="Envoy dropped your message to role corpus-taken: the header that names the subject it was first published on makes it too large for the message bus." payload="Envoy dropped a message that you published to role corpus-taken.\nThe event ID of the message is <the input>.\nThe first line of the message is: the input\nEnvoy kept the message at <time>. Envoy dropped the message at <time>.\nEnvoy could not send this copy because its Envoy-Origin-Subject header, which names the subject the message was first published on, makes it larger than the message bus takes. Without that header the copy fits.\nThe key of the message is <the input key>. If you send the message again with the same key, Envoy can answer as it answered the first send, and possibly no session gets the message. To send the message again, send it as a new message with a new key."
 kept notifications.envoy.kept.role.corpus-taken: event=<the next copy> source_event=source-event payload=""
 counter test_messages_delivered{delivery_status="failed"} 1
@@ -499,6 +534,7 @@ pass 1: no error, next the next copy + 1, finished false
 pass 2: no error, next the next copy + 1, finished false
 stored notifications.agent.ses_corpus_previous: event=<the input> source=agent source_event=source-event source_session=legion-daemon:EXAMPLE topic=notifications.role.corpus-taken key=envoy.role.forward.publish.<the input key> summary="the input" payload={7664 x}
 stored notifications.agent.ses_corpus_previous: event=<the next copy> source=agent source_event=source-event source_session=legion-daemon:EXAMPLE topic=notifications.role.corpus-taken key=envoy.role.forward.publish.<the next copy key> summary="the next copy" payload=""
+kept notifications.envoy.kept.role.corpus-taken: event=<the input> source_event=source-event payload="ended"
 stored notifications.legion.EXAMPLE.reports: event=<id> source=envoy source_event=<the input> topic=notifications.legion.EXAMPLE.reports key=envoy.dead-letter.corpus-taken.1 summary="Envoy dropped your message to role corpus-taken: it is too large for the message bus." payload="Envoy dropped a message that you published to role corpus-taken.\nThe event ID of the message is <the input>.\nThe first line of the message is: the input\nEnvoy kept the message at <time>. Envoy dropped the message at <time>.\nEnvoy could not send this copy because it is larger than the message bus takes.\nThe key of the message is <the input key>. If you send the message again with the same key, Envoy can answer as it answered the first send, and possibly no session gets the message. To send the message again, send it as a new message with a new key."
 kept notifications.envoy.kept.role.corpus-taken: event=<the next copy> source_event=source-event payload=""
 counter test_messages_delivered{delivery_status="failed"} 1
@@ -508,6 +544,7 @@ pass 1: no error, next the next copy + 1, finished false
 pass 2: no error, next the next copy + 1, finished false
 stored notifications.agent.ses_corpus_previous: event=<the input> source=dispatch source_event=source-event topic=notifications.role.corpus-taken key=envoy.role.forward.dispatch-<the input key> summary="the input" payload={7714 x}
 stored notifications.agent.ses_corpus_previous: event=<the next copy> source=dispatch source_event=source-event topic=notifications.role.corpus-taken key=envoy.role.forward.dispatch-<the next copy key> summary="the next copy" payload=""
+kept notifications.envoy.kept.role.corpus-taken: event=<the input> source_event=source-event payload="ended"
 kept notifications.envoy.kept.role.corpus-taken: event=<the next copy> source_event=source-event payload=""
 ERROR "listener ended a kept role message it cannot forward" dedupe_key=agent.takeover.<id> delivery_status=failed event_id=<the input> machine_id=test role=corpus-taken sequence=1 session_id= source_event_id=source-event source_session= topic=notifications.role.corpus-taken ts=<time>
 counter test_messages_delivered{delivery_status="failed"} 1
@@ -517,6 +554,7 @@ pass 1: no error, next the next copy + 1, finished false
 pass 2: no error, next the next copy + 1, finished false
 stored notifications.agent.ses_corpus_previous: event=<the input> source=dispatch source_event=source-event topic=notifications.role.corpus-taken key=envoy.role.forward.dispatch-<the input key> summary="the input" payload={7715 x}
 stored notifications.agent.ses_corpus_previous: event=<the next copy> source=dispatch source_event=source-event topic=notifications.role.corpus-taken key=envoy.role.forward.dispatch-<the next copy key> summary="the next copy" payload=""
+kept notifications.envoy.kept.role.corpus-taken: event=<the input> source_event=source-event payload="ended"
 kept notifications.envoy.kept.role.corpus-taken: event=<the next copy> source_event=source-event payload=""
 ERROR "listener ended a kept role message it cannot forward" dedupe_key=agent.takeover.<id> delivery_status=failed event_id=<the input> machine_id=test role=corpus-taken sequence=1 session_id= source_event_id=source-event source_session= topic=notifications.role.corpus-taken ts=<time>
 counter test_messages_delivered{delivery_status="failed"} 1
@@ -526,6 +564,7 @@ pass 1: no error, next the next copy + 1, finished false
 pass 2: no error, next the next copy + 1, finished false
 stored notifications.agent.ses_corpus_previous: event=<the input> source=dispatch source_event=source-event topic=notifications.role.corpus-taken key=envoy.role.forward.dispatch-<the input key> summary="the input" payload={7716 x}
 stored notifications.agent.ses_corpus_previous: event=<the next copy> source=dispatch source_event=source-event topic=notifications.role.corpus-taken key=envoy.role.forward.dispatch-<the next copy key> summary="the next copy" payload=""
+kept notifications.envoy.kept.role.corpus-taken: event=<the input> source_event=source-event payload="ended"
 kept notifications.envoy.kept.role.corpus-taken: event=<the next copy> source_event=source-event payload=""
 ERROR "listener ended a kept role message it cannot forward" dedupe_key=agent.takeover.<id> delivery_status=failed event_id=<the input> machine_id=test role=corpus-taken sequence=1 session_id= source_event_id=source-event source_session= topic=notifications.role.corpus-taken ts=<time>
 counter test_messages_delivered{delivery_status="failed"} 1
@@ -535,6 +574,7 @@ pass 1: no error, next the next copy + 1, finished false
 pass 2: no error, next the next copy + 1, finished false
 stored notifications.agent.ses_corpus_previous: event=<the input> source=dispatch source_event=source-event topic=notifications.role.corpus-taken key=envoy.role.forward.dispatch-<the input key> summary="the input" payload={7719 x}
 stored notifications.agent.ses_corpus_previous: event=<the next copy> source=dispatch source_event=source-event topic=notifications.role.corpus-taken key=envoy.role.forward.dispatch-<the next copy key> summary="the next copy" payload=""
+kept notifications.envoy.kept.role.corpus-taken: event=<the input> source_event=source-event payload="ended"
 kept notifications.envoy.kept.role.corpus-taken: event=<the next copy> source_event=source-event payload=""
 ERROR "listener ended a kept role message it cannot forward" dedupe_key=agent.takeover.<id> delivery_status=failed event_id=<the input> machine_id=test role=corpus-taken sequence=1 session_id= source_event_id=source-event source_session= topic=notifications.role.corpus-taken ts=<time>
 counter test_messages_delivered{delivery_status="failed"} 1
@@ -544,6 +584,7 @@ pass 1: no error, next the next copy + 1, finished false
 pass 2: no error, next the next copy + 1, finished false
 stored notifications.agent.ses_corpus_previous: event=<the input> source=dispatch source_event=source-event topic=notifications.role.corpus-taken key=envoy.role.forward.dispatch-<the input key> summary="the input" payload={7720 x}
 stored notifications.agent.ses_corpus_previous: event=<the next copy> source=dispatch source_event=source-event topic=notifications.role.corpus-taken key=envoy.role.forward.dispatch-<the next copy key> summary="the next copy" payload=""
+kept notifications.envoy.kept.role.corpus-taken: event=<the input> source_event=source-event payload="ended"
 kept notifications.envoy.kept.role.corpus-taken: event=<the next copy> source_event=source-event payload=""
 ERROR "listener ended a kept role message it cannot forward" dedupe_key=agent.takeover.<id> delivery_status=failed event_id=<the input> machine_id=test role=corpus-taken sequence=1 session_id= source_event_id=source-event source_session= topic=notifications.role.corpus-taken ts=<time>
 counter test_messages_delivered{delivery_status="failed"} 1
@@ -553,6 +594,7 @@ pass 1: no error, next the next copy + 1, finished false
 pass 2: no error, next the next copy + 1, finished false
 stored notifications.agent.ses_corpus_previous: event=<the input> source=dispatch source_event=source-event topic=notifications.role.corpus-taken key=envoy.role.forward.dispatch-<the input key> summary="the input" payload={7721 x}
 stored notifications.agent.ses_corpus_previous: event=<the next copy> source=dispatch source_event=source-event topic=notifications.role.corpus-taken key=envoy.role.forward.dispatch-<the next copy key> summary="the next copy" payload=""
+kept notifications.envoy.kept.role.corpus-taken: event=<the input> source_event=source-event payload="ended"
 kept notifications.envoy.kept.role.corpus-taken: event=<the next copy> source_event=source-event payload=""
 ERROR "listener ended a kept role message it cannot forward" dedupe_key=agent.takeover.<id> delivery_status=failed event_id=<the input> machine_id=test role=corpus-taken sequence=1 session_id= source_event_id=source-event source_session= topic=notifications.role.corpus-taken ts=<time>
 counter test_messages_delivered{delivery_status="failed"} 1
@@ -562,6 +604,7 @@ pass 1: no error, next the next copy + 1, finished false
 pass 2: no error, next the next copy + 1, finished false
 stored notifications.agent.ses_corpus_previous: event=<the input> source=dispatch source_event=source-event topic=notifications.role.corpus-taken key=envoy.role.forward.publish.<the input key> summary="the input" payload={7716 x}
 stored notifications.agent.ses_corpus_previous: event=<the next copy> source=dispatch source_event=source-event topic=notifications.role.corpus-taken key=envoy.role.forward.publish.<the next copy key> summary="the next copy" payload=""
+kept notifications.envoy.kept.role.corpus-taken: event=<the input> source_event=source-event payload="ended"
 kept notifications.envoy.kept.role.corpus-taken: event=<the next copy> source_event=source-event payload=""
 ERROR "listener ended a kept role message it cannot forward" dedupe_key=publish.<id> delivery_status=failed event_id=<the input> machine_id=test role=corpus-taken sequence=1 session_id= source_event_id=source-event source_session= topic=notifications.role.corpus-taken ts=<time>
 counter test_messages_delivered{delivery_status="failed"} 1
@@ -571,6 +614,7 @@ pass 1: no error, next the next copy + 1, finished false
 pass 2: no error, next the next copy + 1, finished false
 stored notifications.agent.ses_corpus_previous: event=<the input> source=dispatch source_event=source-event topic=notifications.role.corpus-taken key=envoy.role.forward.publish.<the input key> summary="the input" payload={7717 x}
 stored notifications.agent.ses_corpus_previous: event=<the next copy> source=dispatch source_event=source-event topic=notifications.role.corpus-taken key=envoy.role.forward.publish.<the next copy key> summary="the next copy" payload=""
+kept notifications.envoy.kept.role.corpus-taken: event=<the input> source_event=source-event payload="ended"
 kept notifications.envoy.kept.role.corpus-taken: event=<the next copy> source_event=source-event payload=""
 ERROR "listener ended a kept role message it cannot forward" dedupe_key=publish.<id> delivery_status=failed event_id=<the input> machine_id=test role=corpus-taken sequence=1 session_id= source_event_id=source-event source_session= topic=notifications.role.corpus-taken ts=<time>
 counter test_messages_delivered{delivery_status="failed"} 1
@@ -580,6 +624,7 @@ pass 1: no error, next the next copy + 1, finished false
 pass 2: no error, next the next copy + 1, finished false
 stored notifications.agent.ses_corpus_previous: event=<the input> source=dispatch source_event=source-event topic=notifications.role.corpus-taken key=envoy.role.forward.publish.<the input key> summary="the input" payload={7718 x}
 stored notifications.agent.ses_corpus_previous: event=<the next copy> source=dispatch source_event=source-event topic=notifications.role.corpus-taken key=envoy.role.forward.publish.<the next copy key> summary="the next copy" payload=""
+kept notifications.envoy.kept.role.corpus-taken: event=<the input> source_event=source-event payload="ended"
 kept notifications.envoy.kept.role.corpus-taken: event=<the next copy> source_event=source-event payload=""
 ERROR "listener ended a kept role message it cannot forward" dedupe_key=publish.<id> delivery_status=failed event_id=<the input> machine_id=test role=corpus-taken sequence=1 session_id= source_event_id=source-event source_session= topic=notifications.role.corpus-taken ts=<time>
 counter test_messages_delivered{delivery_status="failed"} 1
@@ -589,6 +634,7 @@ pass 1: no error, next the next copy + 1, finished false
 pass 2: no error, next the next copy + 1, finished false
 stored notifications.agent.ses_corpus_previous: event=<the input> source=dispatch source_event=source-event topic=notifications.role.corpus-taken key=envoy.role.forward.publish.<the input key> summary="the input" payload={7727 x}
 stored notifications.agent.ses_corpus_previous: event=<the next copy> source=dispatch source_event=source-event topic=notifications.role.corpus-taken key=envoy.role.forward.publish.<the next copy key> summary="the next copy" payload=""
+kept notifications.envoy.kept.role.corpus-taken: event=<the input> source_event=source-event payload="ended"
 kept notifications.envoy.kept.role.corpus-taken: event=<the next copy> source_event=source-event payload=""
 ERROR "listener ended a kept role message it cannot forward" dedupe_key=publish.<id> delivery_status=failed event_id=<the input> machine_id=test role=corpus-taken sequence=1 session_id= source_event_id=source-event source_session= topic=notifications.role.corpus-taken ts=<time>
 counter test_messages_delivered{delivery_status="failed"} 1
@@ -598,6 +644,7 @@ pass 1: no error, next the next copy + 1, finished false
 pass 2: no error, next the next copy + 1, finished false
 stored notifications.agent.ses_corpus_previous: event=<the input> source=dispatch source_event=source-event topic=notifications.role.corpus-taken key=envoy.role.forward.publish.<the input key> summary="the input" payload={7728 x}
 stored notifications.agent.ses_corpus_previous: event=<the next copy> source=dispatch source_event=source-event topic=notifications.role.corpus-taken key=envoy.role.forward.publish.<the next copy key> summary="the next copy" payload=""
+kept notifications.envoy.kept.role.corpus-taken: event=<the input> source_event=source-event payload="ended"
 kept notifications.envoy.kept.role.corpus-taken: event=<the next copy> source_event=source-event payload=""
 ERROR "listener ended a kept role message it cannot forward" dedupe_key=publish.<id> delivery_status=failed event_id=<the input> machine_id=test role=corpus-taken sequence=1 session_id= source_event_id=source-event source_session= topic=notifications.role.corpus-taken ts=<time>
 counter test_messages_delivered{delivery_status="failed"} 1
@@ -607,6 +654,7 @@ pass 1: no error, next the next copy + 1, finished false
 pass 2: no error, next the next copy + 1, finished false
 stored notifications.agent.ses_corpus_previous: event=<the input> source=dispatch source_event=source-event topic=notifications.role.corpus-taken key=envoy.role.forward.publish.<the input key> summary="the input" payload={7729 x}
 stored notifications.agent.ses_corpus_previous: event=<the next copy> source=dispatch source_event=source-event topic=notifications.role.corpus-taken key=envoy.role.forward.publish.<the next copy key> summary="the next copy" payload=""
+kept notifications.envoy.kept.role.corpus-taken: event=<the input> source_event=source-event payload="ended"
 kept notifications.envoy.kept.role.corpus-taken: event=<the next copy> source_event=source-event payload=""
 ERROR "listener ended a kept role message it cannot forward" dedupe_key=publish.<id> delivery_status=failed event_id=<the input> machine_id=test role=corpus-taken sequence=1 session_id= source_event_id=source-event source_session= topic=notifications.role.corpus-taken ts=<time>
 counter test_messages_delivered{delivery_status="failed"} 1
@@ -2198,241 +2246,265 @@ stored notifications.agent.ses_corpus_target: event=<the calibration> source=dis
 stored notifications.agent.ses_corpus_target: event=<the next message> source=dispatch source_event=<id> topic=notifications.agent.ses_corpus_target key=agent.ses_corpus_target.<uuid> summary="the next message" payload=""
 == row 13
 input a copy of a session sender at the max minus 1
-walk 1: no error, end 0, forwarded 2, ended 0
+walk 1: no error, end 0, forwarded 2, ended 1
 walk 2: no error, end 0, forwarded 0, ended 0
 stored notifications.agent.ses_corpus_holder: event=<the input> source=agent source_event=source-event source_session=ses_corpus_sender topic=notifications.role.corpus-late key=envoy.role.forward.publish.<the input key> summary="the input" payload={7670 x}
 kept notifications.envoy.kept.role.corpus-late: event=<the input> source_event=source-event payload=""
 kept notifications.envoy.kept.role.corpus-late: event=<the next copy> source_event=source-event payload=""
+kept notifications.envoy.kept.role.corpus-late: event=<the input> source_event=source-event payload=""
 stored notifications.agent.ses_corpus_holder: event=<the input> source=agent source_event=source-event source_session=ses_corpus_sender topic=notifications.role.corpus-late key=envoy.role.forward.publish.<the input key> summary="the input" payload=""
 stored notifications.agent.ses_corpus_holder: event=<the next copy> source=agent source_event=source-event source_session=ses_corpus_sender topic=notifications.role.corpus-late key=envoy.role.forward.publish.<the next copy key> summary="the next copy" payload=""
 counter test_messages_delivered{delivery_status="delivered"} 2
 counter test_role_kept_copy_superseded{} 1
 input a copy of a session sender at the max
-walk 1: no error, end 0, forwarded 2, ended 0
+walk 1: no error, end 0, forwarded 2, ended 1
 walk 2: no error, end 0, forwarded 0, ended 0
 stored notifications.agent.ses_corpus_holder: event=<the input> source=agent source_event=source-event source_session=ses_corpus_sender topic=notifications.role.corpus-late key=envoy.role.forward.publish.<the input key> summary="the input" payload={7671 x}
 kept notifications.envoy.kept.role.corpus-late: event=<the input> source_event=source-event payload=""
 kept notifications.envoy.kept.role.corpus-late: event=<the next copy> source_event=source-event payload=""
+kept notifications.envoy.kept.role.corpus-late: event=<the input> source_event=source-event payload=""
 stored notifications.agent.ses_corpus_holder: event=<the input> source=agent source_event=source-event source_session=ses_corpus_sender topic=notifications.role.corpus-late key=envoy.role.forward.publish.<the input key> summary="the input" payload=""
 stored notifications.agent.ses_corpus_holder: event=<the next copy> source=agent source_event=source-event source_session=ses_corpus_sender topic=notifications.role.corpus-late key=envoy.role.forward.publish.<the next copy key> summary="the next copy" payload=""
 counter test_messages_delivered{delivery_status="delivered"} 2
 counter test_role_kept_copy_superseded{} 1
 input a copy of a session sender at the max plus 1
-walk 1: no error, end 0, forwarded 2, ended 0
+walk 1: no error, end 0, forwarded 2, ended 1
 walk 2: no error, end 0, forwarded 0, ended 0
 stored notifications.agent.ses_corpus_holder: event=<the input> source=agent source_event=source-event source_session=ses_corpus_sender topic=notifications.role.corpus-late key=envoy.role.forward.publish.<the input key> summary="the input" payload={7672 x}
 kept notifications.envoy.kept.role.corpus-late: event=<the input> source_event=source-event payload=""
 kept notifications.envoy.kept.role.corpus-late: event=<the next copy> source_event=source-event payload=""
+kept notifications.envoy.kept.role.corpus-late: event=<the input> source_event=source-event payload=""
 stored notifications.agent.ses_corpus_holder: event=<the input> source=agent source_event=source-event source_session=ses_corpus_sender topic=notifications.role.corpus-late key=envoy.role.forward.publish.<the input key> summary="the input" payload=""
 stored notifications.agent.ses_corpus_holder: event=<the next copy> source=agent source_event=source-event source_session=ses_corpus_sender topic=notifications.role.corpus-late key=envoy.role.forward.publish.<the next copy key> summary="the next copy" payload=""
 counter test_messages_delivered{delivery_status="delivered"} 2
 counter test_role_kept_copy_superseded{} 1
 input a copy of a session sender at the max minus 1 with the path's bytes
-walk 1: no error, end 0, forwarded 2, ended 0
+walk 1: no error, end 0, forwarded 2, ended 1
 walk 2: no error, end 0, forwarded 0, ended 0
 stored notifications.agent.ses_corpus_holder: event=<the input> source=agent source_event=source-event source_session=ses_corpus_sender topic=notifications.role.corpus-late key=envoy.role.forward.publish.<the input key> summary="the input" payload={7695 x}
 kept notifications.envoy.kept.role.corpus-late: event=<the input> source_event=source-event payload=""
 kept notifications.envoy.kept.role.corpus-late: event=<the next copy> source_event=source-event payload=""
+kept notifications.envoy.kept.role.corpus-late: event=<the input> source_event=source-event payload=""
 stored notifications.agent.ses_corpus_holder: event=<the input> source=agent source_event=source-event source_session=ses_corpus_sender topic=notifications.role.corpus-late key=envoy.role.forward.publish.<the input key> summary="the input" payload=""
 stored notifications.agent.ses_corpus_holder: event=<the next copy> source=agent source_event=source-event source_session=ses_corpus_sender topic=notifications.role.corpus-late key=envoy.role.forward.publish.<the next copy key> summary="the next copy" payload=""
 counter test_messages_delivered{delivery_status="delivered"} 2
 counter test_role_kept_copy_superseded{} 1
 input a copy of a session sender at the max with the path's bytes
-walk 1: no error, end 0, forwarded 2, ended 0
+walk 1: no error, end 0, forwarded 2, ended 1
 walk 2: no error, end 0, forwarded 0, ended 0
 stored notifications.agent.ses_corpus_holder: event=<the input> source=agent source_event=source-event source_session=ses_corpus_sender topic=notifications.role.corpus-late key=envoy.role.forward.publish.<the input key> summary="the input" payload={7696 x}
 kept notifications.envoy.kept.role.corpus-late: event=<the input> source_event=source-event payload=""
 kept notifications.envoy.kept.role.corpus-late: event=<the next copy> source_event=source-event payload=""
+kept notifications.envoy.kept.role.corpus-late: event=<the input> source_event=source-event payload=""
 stored notifications.agent.ses_corpus_holder: event=<the input> source=agent source_event=source-event source_session=ses_corpus_sender topic=notifications.role.corpus-late key=envoy.role.forward.publish.<the input key> summary="the input" payload=""
 stored notifications.agent.ses_corpus_holder: event=<the next copy> source=agent source_event=source-event source_session=ses_corpus_sender topic=notifications.role.corpus-late key=envoy.role.forward.publish.<the next copy key> summary="the next copy" payload=""
 counter test_messages_delivered{delivery_status="delivered"} 2
 counter test_role_kept_copy_superseded{} 1
 input a copy of a session sender at the max plus 1 with the path's bytes
-walk 1: no error, end 0, forwarded 2, ended 0
+walk 1: no error, end 0, forwarded 2, ended 1
 walk 2: no error, end 0, forwarded 0, ended 0
 stored notifications.agent.ses_corpus_holder: event=<the input> source=agent source_event=source-event source_session=ses_corpus_sender topic=notifications.role.corpus-late key=envoy.role.forward.publish.<the input key> summary="the input" payload={7697 x}
 kept notifications.envoy.kept.role.corpus-late: event=<the input> source_event=source-event payload=""
 kept notifications.envoy.kept.role.corpus-late: event=<the next copy> source_event=source-event payload=""
+kept notifications.envoy.kept.role.corpus-late: event=<the input> source_event=source-event payload=""
 stored notifications.agent.ses_corpus_holder: event=<the input> source=agent source_event=source-event source_session=ses_corpus_sender topic=notifications.role.corpus-late key=envoy.role.forward.publish.<the input key> summary="the input" payload=""
 stored notifications.agent.ses_corpus_holder: event=<the next copy> source=agent source_event=source-event source_session=ses_corpus_sender topic=notifications.role.corpus-late key=envoy.role.forward.publish.<the next copy key> summary="the next copy" payload=""
 counter test_messages_delivered{delivery_status="delivered"} 2
 counter test_role_kept_copy_superseded{} 1
 input a copy of a daemon sender at the max minus 1
-walk 1: no error, end 0, forwarded 2, ended 0
+walk 1: no error, end 0, forwarded 2, ended 1
 walk 2: no error, end 0, forwarded 0, ended 0
 stored notifications.agent.ses_corpus_holder: event=<the input> source=agent source_event=source-event source_session=legion-daemon:EXAMPLE topic=notifications.role.corpus-late key=envoy.role.forward.publish.<the input key> summary="the input" payload={7639 x}
 kept notifications.envoy.kept.role.corpus-late: event=<the input> source_event=source-event payload=""
 kept notifications.envoy.kept.role.corpus-late: event=<the next copy> source_event=source-event payload=""
+kept notifications.envoy.kept.role.corpus-late: event=<the input> source_event=source-event payload=""
 stored notifications.agent.ses_corpus_holder: event=<the input> source=agent source_event=source-event source_session=legion-daemon:EXAMPLE topic=notifications.role.corpus-late key=envoy.role.forward.publish.<the input key> summary="the input" payload=""
 stored notifications.agent.ses_corpus_holder: event=<the next copy> source=agent source_event=source-event source_session=legion-daemon:EXAMPLE topic=notifications.role.corpus-late key=envoy.role.forward.publish.<the next copy key> summary="the next copy" payload=""
 counter test_messages_delivered{delivery_status="delivered"} 2
 counter test_role_kept_copy_superseded{} 1
 input a copy of a daemon sender at the max
-walk 1: no error, end 0, forwarded 2, ended 0
+walk 1: no error, end 0, forwarded 2, ended 1
 walk 2: no error, end 0, forwarded 0, ended 0
 stored notifications.agent.ses_corpus_holder: event=<the input> source=agent source_event=source-event source_session=legion-daemon:EXAMPLE topic=notifications.role.corpus-late key=envoy.role.forward.publish.<the input key> summary="the input" payload={7640 x}
 kept notifications.envoy.kept.role.corpus-late: event=<the input> source_event=source-event payload=""
 kept notifications.envoy.kept.role.corpus-late: event=<the next copy> source_event=source-event payload=""
+kept notifications.envoy.kept.role.corpus-late: event=<the input> source_event=source-event payload=""
 stored notifications.agent.ses_corpus_holder: event=<the input> source=agent source_event=source-event source_session=legion-daemon:EXAMPLE topic=notifications.role.corpus-late key=envoy.role.forward.publish.<the input key> summary="the input" payload=""
 stored notifications.agent.ses_corpus_holder: event=<the next copy> source=agent source_event=source-event source_session=legion-daemon:EXAMPLE topic=notifications.role.corpus-late key=envoy.role.forward.publish.<the next copy key> summary="the next copy" payload=""
 counter test_messages_delivered{delivery_status="delivered"} 2
 counter test_role_kept_copy_superseded{} 1
 input a copy of a daemon sender at the max plus 1
-walk 1: no error, end 0, forwarded 2, ended 0
+walk 1: no error, end 0, forwarded 2, ended 1
 walk 2: no error, end 0, forwarded 0, ended 0
 stored notifications.agent.ses_corpus_holder: event=<the input> source=agent source_event=source-event source_session=legion-daemon:EXAMPLE topic=notifications.role.corpus-late key=envoy.role.forward.publish.<the input key> summary="the input" payload={7641 x}
 kept notifications.envoy.kept.role.corpus-late: event=<the input> source_event=source-event payload=""
 kept notifications.envoy.kept.role.corpus-late: event=<the next copy> source_event=source-event payload=""
+kept notifications.envoy.kept.role.corpus-late: event=<the input> source_event=source-event payload=""
 stored notifications.agent.ses_corpus_holder: event=<the input> source=agent source_event=source-event source_session=legion-daemon:EXAMPLE topic=notifications.role.corpus-late key=envoy.role.forward.publish.<the input key> summary="the input" payload=""
 stored notifications.agent.ses_corpus_holder: event=<the next copy> source=agent source_event=source-event source_session=legion-daemon:EXAMPLE topic=notifications.role.corpus-late key=envoy.role.forward.publish.<the next copy key> summary="the next copy" payload=""
 counter test_messages_delivered{delivery_status="delivered"} 2
 counter test_role_kept_copy_superseded{} 1
 input a copy of a daemon sender at the max minus 1 with the path's bytes
-walk 1: no error, end 0, forwarded 2, ended 0
+walk 1: no error, end 0, forwarded 2, ended 1
 walk 2: no error, end 0, forwarded 0, ended 0
 stored notifications.agent.ses_corpus_holder: event=<the input> source=agent source_event=source-event source_session=legion-daemon:EXAMPLE topic=notifications.role.corpus-late key=envoy.role.forward.publish.<the input key> summary="the input" payload={7664 x}
 kept notifications.envoy.kept.role.corpus-late: event=<the input> source_event=source-event payload=""
 kept notifications.envoy.kept.role.corpus-late: event=<the next copy> source_event=source-event payload=""
+kept notifications.envoy.kept.role.corpus-late: event=<the input> source_event=source-event payload=""
 stored notifications.agent.ses_corpus_holder: event=<the input> source=agent source_event=source-event source_session=legion-daemon:EXAMPLE topic=notifications.role.corpus-late key=envoy.role.forward.publish.<the input key> summary="the input" payload=""
 stored notifications.agent.ses_corpus_holder: event=<the next copy> source=agent source_event=source-event source_session=legion-daemon:EXAMPLE topic=notifications.role.corpus-late key=envoy.role.forward.publish.<the next copy key> summary="the next copy" payload=""
 counter test_messages_delivered{delivery_status="delivered"} 2
 counter test_role_kept_copy_superseded{} 1
 input a copy of a daemon sender at the max with the path's bytes
-walk 1: no error, end 0, forwarded 2, ended 0
+walk 1: no error, end 0, forwarded 2, ended 1
 walk 2: no error, end 0, forwarded 0, ended 0
 stored notifications.agent.ses_corpus_holder: event=<the input> source=agent source_event=source-event source_session=legion-daemon:EXAMPLE topic=notifications.role.corpus-late key=envoy.role.forward.publish.<the input key> summary="the input" payload={7665 x}
 kept notifications.envoy.kept.role.corpus-late: event=<the input> source_event=source-event payload=""
 kept notifications.envoy.kept.role.corpus-late: event=<the next copy> source_event=source-event payload=""
+kept notifications.envoy.kept.role.corpus-late: event=<the input> source_event=source-event payload=""
 stored notifications.agent.ses_corpus_holder: event=<the input> source=agent source_event=source-event source_session=legion-daemon:EXAMPLE topic=notifications.role.corpus-late key=envoy.role.forward.publish.<the input key> summary="the input" payload=""
 stored notifications.agent.ses_corpus_holder: event=<the next copy> source=agent source_event=source-event source_session=legion-daemon:EXAMPLE topic=notifications.role.corpus-late key=envoy.role.forward.publish.<the next copy key> summary="the next copy" payload=""
 counter test_messages_delivered{delivery_status="delivered"} 2
 counter test_role_kept_copy_superseded{} 1
 input a copy of a daemon sender at the max plus 1 with the path's bytes
-walk 1: no error, end 0, forwarded 2, ended 0
+walk 1: no error, end 0, forwarded 2, ended 1
 walk 2: no error, end 0, forwarded 0, ended 0
 stored notifications.agent.ses_corpus_holder: event=<the input> source=agent source_event=source-event source_session=legion-daemon:EXAMPLE topic=notifications.role.corpus-late key=envoy.role.forward.publish.<the input key> summary="the input" payload={7666 x}
 kept notifications.envoy.kept.role.corpus-late: event=<the input> source_event=source-event payload=""
 kept notifications.envoy.kept.role.corpus-late: event=<the next copy> source_event=source-event payload=""
+kept notifications.envoy.kept.role.corpus-late: event=<the input> source_event=source-event payload=""
 stored notifications.agent.ses_corpus_holder: event=<the input> source=agent source_event=source-event source_session=legion-daemon:EXAMPLE topic=notifications.role.corpus-late key=envoy.role.forward.publish.<the input key> summary="the input" payload=""
 stored notifications.agent.ses_corpus_holder: event=<the next copy> source=agent source_event=source-event source_session=legion-daemon:EXAMPLE topic=notifications.role.corpus-late key=envoy.role.forward.publish.<the next copy key> summary="the next copy" payload=""
 counter test_messages_delivered{delivery_status="delivered"} 2
 counter test_role_kept_copy_superseded{} 1
 input a copy of a dispatch sender at the max minus 1
-walk 1: no error, end 0, forwarded 2, ended 0
+walk 1: no error, end 0, forwarded 2, ended 1
 walk 2: no error, end 0, forwarded 0, ended 0
 stored notifications.agent.ses_corpus_holder: event=<the input> source=dispatch source_event=source-event topic=notifications.role.corpus-late key=envoy.role.forward.dispatch-<the input key> summary="the input" payload={7702 x}
 kept notifications.envoy.kept.role.corpus-late: event=<the input> source_event=source-event payload=""
 kept notifications.envoy.kept.role.corpus-late: event=<the next copy> source_event=source-event payload=""
+kept notifications.envoy.kept.role.corpus-late: event=<the input> source_event=source-event payload=""
 stored notifications.agent.ses_corpus_holder: event=<the input> source=dispatch source_event=source-event topic=notifications.role.corpus-late key=envoy.role.forward.dispatch-<the input key> summary="the input" payload=""
 stored notifications.agent.ses_corpus_holder: event=<the next copy> source=dispatch source_event=source-event topic=notifications.role.corpus-late key=envoy.role.forward.dispatch-<the next copy key> summary="the next copy" payload=""
 counter test_messages_delivered{delivery_status="delivered"} 2
 counter test_role_kept_copy_superseded{} 1
 input a copy of a dispatch sender at the max
-walk 1: no error, end 0, forwarded 2, ended 0
+walk 1: no error, end 0, forwarded 2, ended 1
 walk 2: no error, end 0, forwarded 0, ended 0
 stored notifications.agent.ses_corpus_holder: event=<the input> source=dispatch source_event=source-event topic=notifications.role.corpus-late key=envoy.role.forward.dispatch-<the input key> summary="the input" payload={7703 x}
 kept notifications.envoy.kept.role.corpus-late: event=<the input> source_event=source-event payload=""
 kept notifications.envoy.kept.role.corpus-late: event=<the next copy> source_event=source-event payload=""
+kept notifications.envoy.kept.role.corpus-late: event=<the input> source_event=source-event payload=""
 stored notifications.agent.ses_corpus_holder: event=<the input> source=dispatch source_event=source-event topic=notifications.role.corpus-late key=envoy.role.forward.dispatch-<the input key> summary="the input" payload=""
 stored notifications.agent.ses_corpus_holder: event=<the next copy> source=dispatch source_event=source-event topic=notifications.role.corpus-late key=envoy.role.forward.dispatch-<the next copy key> summary="the next copy" payload=""
 counter test_messages_delivered{delivery_status="delivered"} 2
 counter test_role_kept_copy_superseded{} 1
 input a copy of a dispatch sender at the max plus 1
-walk 1: no error, end 0, forwarded 2, ended 0
+walk 1: no error, end 0, forwarded 2, ended 1
 walk 2: no error, end 0, forwarded 0, ended 0
 stored notifications.agent.ses_corpus_holder: event=<the input> source=dispatch source_event=source-event topic=notifications.role.corpus-late key=envoy.role.forward.dispatch-<the input key> summary="the input" payload={7704 x}
 kept notifications.envoy.kept.role.corpus-late: event=<the input> source_event=source-event payload=""
 kept notifications.envoy.kept.role.corpus-late: event=<the next copy> source_event=source-event payload=""
+kept notifications.envoy.kept.role.corpus-late: event=<the input> source_event=source-event payload=""
 stored notifications.agent.ses_corpus_holder: event=<the input> source=dispatch source_event=source-event topic=notifications.role.corpus-late key=envoy.role.forward.dispatch-<the input key> summary="the input" payload=""
 stored notifications.agent.ses_corpus_holder: event=<the next copy> source=dispatch source_event=source-event topic=notifications.role.corpus-late key=envoy.role.forward.dispatch-<the next copy key> summary="the next copy" payload=""
 counter test_messages_delivered{delivery_status="delivered"} 2
 counter test_role_kept_copy_superseded{} 1
 input a copy of a dispatch sender at the max minus 1 with the path's bytes
-walk 1: no error, end 0, forwarded 2, ended 0
+walk 1: no error, end 0, forwarded 2, ended 1
 walk 2: no error, end 0, forwarded 0, ended 0
 stored notifications.agent.ses_corpus_holder: event=<the input> source=dispatch source_event=source-event topic=notifications.role.corpus-late key=envoy.role.forward.dispatch-<the input key> summary="the input" payload={7721 x}
 kept notifications.envoy.kept.role.corpus-late: event=<the input> source_event=source-event payload=""
 kept notifications.envoy.kept.role.corpus-late: event=<the next copy> source_event=source-event payload=""
+kept notifications.envoy.kept.role.corpus-late: event=<the input> source_event=source-event payload=""
 stored notifications.agent.ses_corpus_holder: event=<the input> source=dispatch source_event=source-event topic=notifications.role.corpus-late key=envoy.role.forward.dispatch-<the input key> summary="the input" payload=""
 stored notifications.agent.ses_corpus_holder: event=<the next copy> source=dispatch source_event=source-event topic=notifications.role.corpus-late key=envoy.role.forward.dispatch-<the next copy key> summary="the next copy" payload=""
 counter test_messages_delivered{delivery_status="delivered"} 2
 counter test_role_kept_copy_superseded{} 1
 input a copy of a dispatch sender at the max with the path's bytes
-walk 1: no error, end 0, forwarded 2, ended 0
+walk 1: no error, end 0, forwarded 2, ended 1
 walk 2: no error, end 0, forwarded 0, ended 0
 stored notifications.agent.ses_corpus_holder: event=<the input> source=dispatch source_event=source-event topic=notifications.role.corpus-late key=envoy.role.forward.dispatch-<the input key> summary="the input" payload={7722 x}
 kept notifications.envoy.kept.role.corpus-late: event=<the input> source_event=source-event payload=""
 kept notifications.envoy.kept.role.corpus-late: event=<the next copy> source_event=source-event payload=""
+kept notifications.envoy.kept.role.corpus-late: event=<the input> source_event=source-event payload=""
 stored notifications.agent.ses_corpus_holder: event=<the input> source=dispatch source_event=source-event topic=notifications.role.corpus-late key=envoy.role.forward.dispatch-<the input key> summary="the input" payload=""
 stored notifications.agent.ses_corpus_holder: event=<the next copy> source=dispatch source_event=source-event topic=notifications.role.corpus-late key=envoy.role.forward.dispatch-<the next copy key> summary="the next copy" payload=""
 counter test_messages_delivered{delivery_status="delivered"} 2
 counter test_role_kept_copy_superseded{} 1
 input a copy of a dispatch sender at the max plus 1 with the path's bytes
-walk 1: no error, end 0, forwarded 2, ended 0
+walk 1: no error, end 0, forwarded 2, ended 1
 walk 2: no error, end 0, forwarded 0, ended 0
 stored notifications.agent.ses_corpus_holder: event=<the input> source=dispatch source_event=source-event topic=notifications.role.corpus-late key=envoy.role.forward.dispatch-<the input key> summary="the input" payload={7723 x}
 kept notifications.envoy.kept.role.corpus-late: event=<the input> source_event=source-event payload=""
 kept notifications.envoy.kept.role.corpus-late: event=<the next copy> source_event=source-event payload=""
+kept notifications.envoy.kept.role.corpus-late: event=<the input> source_event=source-event payload=""
 stored notifications.agent.ses_corpus_holder: event=<the input> source=dispatch source_event=source-event topic=notifications.role.corpus-late key=envoy.role.forward.dispatch-<the input key> summary="the input" payload=""
 stored notifications.agent.ses_corpus_holder: event=<the next copy> source=dispatch source_event=source-event topic=notifications.role.corpus-late key=envoy.role.forward.dispatch-<the next copy key> summary="the next copy" payload=""
 counter test_messages_delivered{delivery_status="delivered"} 2
 counter test_role_kept_copy_superseded{} 1
 input a copy of a unanswered sender at the max minus 1
-walk 1: no error, end 0, forwarded 2, ended 0
+walk 1: no error, end 0, forwarded 2, ended 1
 walk 2: no error, end 0, forwarded 0, ended 0
 stored notifications.agent.ses_corpus_holder: event=<the input> source=dispatch source_event=source-event topic=notifications.role.corpus-late key=envoy.role.forward.publish.<the input key> summary="the input" payload={7704 x}
 kept notifications.envoy.kept.role.corpus-late: event=<the input> source_event=source-event payload=""
 kept notifications.envoy.kept.role.corpus-late: event=<the next copy> source_event=source-event payload=""
+kept notifications.envoy.kept.role.corpus-late: event=<the input> source_event=source-event payload=""
 stored notifications.agent.ses_corpus_holder: event=<the input> source=dispatch source_event=source-event topic=notifications.role.corpus-late key=envoy.role.forward.publish.<the input key> summary="the input" payload=""
 stored notifications.agent.ses_corpus_holder: event=<the next copy> source=dispatch source_event=source-event topic=notifications.role.corpus-late key=envoy.role.forward.publish.<the next copy key> summary="the next copy" payload=""
 counter test_messages_delivered{delivery_status="delivered"} 2
 counter test_role_kept_copy_superseded{} 1
 input a copy of a unanswered sender at the max
-walk 1: no error, end 0, forwarded 2, ended 0
+walk 1: no error, end 0, forwarded 2, ended 1
 walk 2: no error, end 0, forwarded 0, ended 0
 stored notifications.agent.ses_corpus_holder: event=<the input> source=dispatch source_event=source-event topic=notifications.role.corpus-late key=envoy.role.forward.publish.<the input key> summary="the input" payload={7705 x}
 kept notifications.envoy.kept.role.corpus-late: event=<the input> source_event=source-event payload=""
 kept notifications.envoy.kept.role.corpus-late: event=<the next copy> source_event=source-event payload=""
+kept notifications.envoy.kept.role.corpus-late: event=<the input> source_event=source-event payload=""
 stored notifications.agent.ses_corpus_holder: event=<the input> source=dispatch source_event=source-event topic=notifications.role.corpus-late key=envoy.role.forward.publish.<the input key> summary="the input" payload=""
 stored notifications.agent.ses_corpus_holder: event=<the next copy> source=dispatch source_event=source-event topic=notifications.role.corpus-late key=envoy.role.forward.publish.<the next copy key> summary="the next copy" payload=""
 counter test_messages_delivered{delivery_status="delivered"} 2
 counter test_role_kept_copy_superseded{} 1
 input a copy of a unanswered sender at the max plus 1
-walk 1: no error, end 0, forwarded 2, ended 0
+walk 1: no error, end 0, forwarded 2, ended 1
 walk 2: no error, end 0, forwarded 0, ended 0
 stored notifications.agent.ses_corpus_holder: event=<the input> source=dispatch source_event=source-event topic=notifications.role.corpus-late key=envoy.role.forward.publish.<the input key> summary="the input" payload={7706 x}
 kept notifications.envoy.kept.role.corpus-late: event=<the input> source_event=source-event payload=""
 kept notifications.envoy.kept.role.corpus-late: event=<the next copy> source_event=source-event payload=""
+kept notifications.envoy.kept.role.corpus-late: event=<the input> source_event=source-event payload=""
 stored notifications.agent.ses_corpus_holder: event=<the input> source=dispatch source_event=source-event topic=notifications.role.corpus-late key=envoy.role.forward.publish.<the input key> summary="the input" payload=""
 stored notifications.agent.ses_corpus_holder: event=<the next copy> source=dispatch source_event=source-event topic=notifications.role.corpus-late key=envoy.role.forward.publish.<the next copy key> summary="the next copy" payload=""
 counter test_messages_delivered{delivery_status="delivered"} 2
 counter test_role_kept_copy_superseded{} 1
 input a copy of a unanswered sender at the max minus 1 with the path's bytes
-walk 1: no error, end 0, forwarded 2, ended 0
+walk 1: no error, end 0, forwarded 2, ended 1
 walk 2: no error, end 0, forwarded 0, ended 0
 stored notifications.agent.ses_corpus_holder: event=<the input> source=dispatch source_event=source-event topic=notifications.role.corpus-late key=envoy.role.forward.publish.<the input key> summary="the input" payload={7729 x}
 kept notifications.envoy.kept.role.corpus-late: event=<the input> source_event=source-event payload=""
 kept notifications.envoy.kept.role.corpus-late: event=<the next copy> source_event=source-event payload=""
+kept notifications.envoy.kept.role.corpus-late: event=<the input> source_event=source-event payload=""
 stored notifications.agent.ses_corpus_holder: event=<the input> source=dispatch source_event=source-event topic=notifications.role.corpus-late key=envoy.role.forward.publish.<the input key> summary="the input" payload=""
 stored notifications.agent.ses_corpus_holder: event=<the next copy> source=dispatch source_event=source-event topic=notifications.role.corpus-late key=envoy.role.forward.publish.<the next copy key> summary="the next copy" payload=""
 counter test_messages_delivered{delivery_status="delivered"} 2
 counter test_role_kept_copy_superseded{} 1
 input a copy of a unanswered sender at the max with the path's bytes
-walk 1: no error, end 0, forwarded 2, ended 0
+walk 1: no error, end 0, forwarded 2, ended 1
 walk 2: no error, end 0, forwarded 0, ended 0
 stored notifications.agent.ses_corpus_holder: event=<the input> source=dispatch source_event=source-event topic=notifications.role.corpus-late key=envoy.role.forward.publish.<the input key> summary="the input" payload={7730 x}
 kept notifications.envoy.kept.role.corpus-late: event=<the input> source_event=source-event payload=""
 kept notifications.envoy.kept.role.corpus-late: event=<the next copy> source_event=source-event payload=""
+kept notifications.envoy.kept.role.corpus-late: event=<the input> source_event=source-event payload=""
 stored notifications.agent.ses_corpus_holder: event=<the input> source=dispatch source_event=source-event topic=notifications.role.corpus-late key=envoy.role.forward.publish.<the input key> summary="the input" payload=""
 stored notifications.agent.ses_corpus_holder: event=<the next copy> source=dispatch source_event=source-event topic=notifications.role.corpus-late key=envoy.role.forward.publish.<the next copy key> summary="the next copy" payload=""
 counter test_messages_delivered{delivery_status="delivered"} 2
 counter test_role_kept_copy_superseded{} 1
 input a copy of a unanswered sender at the max plus 1 with the path's bytes
-walk 1: no error, end 0, forwarded 2, ended 0
+walk 1: no error, end 0, forwarded 2, ended 1
 walk 2: no error, end 0, forwarded 0, ended 0
 stored notifications.agent.ses_corpus_holder: event=<the input> source=dispatch source_event=source-event topic=notifications.role.corpus-late key=envoy.role.forward.publish.<the input key> summary="the input" payload={7731 x}
 kept notifications.envoy.kept.role.corpus-late: event=<the input> source_event=source-event payload=""
 kept notifications.envoy.kept.role.corpus-late: event=<the next copy> source_event=source-event payload=""
+kept notifications.envoy.kept.role.corpus-late: event=<the input> source_event=source-event payload=""
 stored notifications.agent.ses_corpus_holder: event=<the input> source=dispatch source_event=source-event topic=notifications.role.corpus-late key=envoy.role.forward.publish.<the input key> summary="the input" payload=""
 stored notifications.agent.ses_corpus_holder: event=<the next copy> source=dispatch source_event=source-event topic=notifications.role.corpus-late key=envoy.role.forward.publish.<the next copy key> summary="the next copy" payload=""
 counter test_messages_delivered{delivery_status="delivered"} 2

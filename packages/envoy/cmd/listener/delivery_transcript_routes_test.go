@@ -44,7 +44,7 @@ func transcriptBaseHeader(msgID string, keep bus.Keep) natsgo.Header {
 }
 
 func transcriptStoredBytes(message bus.StoredMessage) int {
-	return transcriptBytes(transcriptBaseHeader(message.MsgID, message.Keep), message.Data)
+	return storedBytes(transcriptBaseHeader(message.MsgID, message.Keep), message.Data)
 }
 
 type transcriptRoute struct {
@@ -138,7 +138,7 @@ func transcriptModel(fields map[string]any, topic string) contracts.Envelope {
 func transcriptAdmissionOverhead(t *testing.T, fields map[string]any, topic string) int {
 	t.Helper()
 	item := transcriptModel(fields, topic)
-	return transcriptBytes(natsgo.Header{natsgo.MsgIdHdr: {bus.StoredMsgID(item)}}, transcriptMarshal(t, item)) - transcriptCalibration
+	return storedBytes(natsgo.Header{natsgo.MsgIdHdr: {bus.StoredMsgID(item)}}, transcriptMarshal(t, item)) - transcriptCalibration
 }
 
 func transcriptAdmissionFrameOverhead(t *testing.T, in *transcriptInput, fields map[string]any, topic string) int {
