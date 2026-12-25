@@ -211,7 +211,7 @@ func (s *Store) migrateForServing(ctx context.Context, load func() ([]pgmigrate.
 	if err != nil {
 		return err
 	}
-	return s.applyPending(ctx, migrations, func(recorded map[int]bool) func(int) bool {
+	return s.applySelection(ctx, migrations, func(recorded map[int]bool) func(int) bool {
 		return servingSelection(migrations, recorded)
 	})
 }
@@ -267,7 +267,7 @@ func (s *Store) migrateDeferredIndexes(ctx context.Context, load func() ([]pgmig
 	for _, m := range migrations {
 		byVersion[m.Version] = m
 	}
-	if err := s.applyPending(ctx, migrations, func(recorded map[int]bool) func(int) bool {
+	if err := s.applySelection(ctx, migrations, func(recorded map[int]bool) func(int) bool {
 		serving := servingSelection(migrations, recorded)
 		return func(version int) bool {
 			m, ok := byVersion[version]
@@ -304,14 +304,9 @@ func (s *Store) MigrateSetThrough(ctx context.Context, set fs.FS, version int) e
 
 func (s *Store) MigrateSetWithAppliedTexts(ctx context.Context, set fs.FS, applied map[int]string) error {
 	return s.migrateSet(ctx, func() ([]pgmigrate.Migration, error) {
-		migrations, err := pgmigrate.LoadBuilt(set, "migrations")
-		if err != nil {
-			return nil, err
-		}
-		if err := pgmigrate.RecordEarlierTexts(migrations, pgmigrate.EarlierTexts{Versions: applied}); err != nil {
-			return nil, err
-		}
-		return migrations, nil
+		return loadMigrationsWithTexts(set, "migrations", func([]pgmigrate.Migration) pgmigrate.EarlierTexts {
+			return pgmigrate.EarlierTexts{Versions: applied}
+		})
 	}, math.MaxInt)
 }
 
@@ -320,27 +315,47 @@ func Migrations() fs.FS {
 }
 
 var embeddedMigrations = sync.OnceValues(func() ([]pgmigrate.Migration, error) {
-	set, err := pgmigrate.LoadBuilt(migrationFiles, "migrations")
+	return loadMigrationsWithTexts(migrationFiles, "migrations", func([]pgmigrate.Migration) pgmigrate.EarlierTexts {
+		return earlierTexts
+	})
+})
+
+func loadMigrationsWithTexts(fsys fs.FS, dir string, texts func([]pgmigrate.Migration) pgmigrate.EarlierTexts) ([]pgmigrate.Migration, error) {
+	set, err := pgmigrate.LoadBuilt(fsys, dir)
 	if err != nil {
 		return nil, err
 	}
-	if err := pgmigrate.RecordEarlierTexts(set, earlierTexts); err != nil {
+	if err := pgmigrate.RecordEarlierTexts(set, texts(set)); err != nil {
 		return nil, err
 	}
 	return set, nil
-})
+}
+
+func loadDirectoryMigrations(fsys fs.FS) ([]pgmigrate.Migration, error) {
+	return loadMigrationsWithTexts(fsys, ".", func(set []pgmigrate.Migration) pgmigrate.EarlierTexts {
+		texts := earlierTexts
+		texts.Versions = map[int]string{}
+		for i := range set {
+			version := set[i].Version
+			if checksum, ok := earlierTexts.Versions[version]; ok {
+				texts.Versions[version] = checksum
+			}
+		}
+		return texts
+	})
+}
 
 func (s *Store) MigrateVersions(ctx context.Context, fsys fs.FS, versions []int) error {
 	load := embeddedMigrations
 	if fsys != nil {
-		load = func() ([]pgmigrate.Migration, error) { return pgmigrate.LoadBuilt(fsys, ".") }
+		load = func() ([]pgmigrate.Migration, error) { return loadDirectoryMigrations(fsys) }
 	}
 	migrations, err := s.loadSet(load)
 	if err != nil {
 		return err
 	}
 	if versions == nil {
-		return s.applyPending(ctx, migrations, everyPlan(func(int) bool { return true }))
+		return s.applyPending(ctx, migrations, func(int) bool { return true })
 	}
 	requested := make(map[int]bool, len(versions))
 	for _, version := range versions {
@@ -364,7 +379,7 @@ func (s *Store) MigrateVersions(ctx context.Context, fsys fs.FS, versions []int)
 		}
 		return fmt.Errorf("no migration in the supplied set carries these versions: %v (none applied)", unknown)
 	}
-	return s.applyPending(ctx, migrations, everyPlan(func(version int) bool { return requested[version] }))
+	return s.applyPending(ctx, migrations, func(version int) bool { return requested[version] })
 }
 
 func EmbeddedMigrations() ([]pgmigrate.Migration, error) {
@@ -452,7 +467,7 @@ func (s *Store) migrateSet(ctx context.Context, load func() ([]pgmigrate.Migrati
 	if version != math.MaxInt && !slices.ContainsFunc(migrations, func(m pgmigrate.Migration) bool { return m.Version == version }) {
 		return fmt.Errorf("migrate through %d: no embedded migration carries that version, none applied", version)
 	}
-	return s.applyPending(ctx, migrations, everyPlan(pgmigrate.Through(version)))
+	return s.applyPending(ctx, migrations, pgmigrate.Through(version))
 }
 
 func (s *Store) loadSet(load func() ([]pgmigrate.Migration, error)) ([]pgmigrate.Migration, error) {
@@ -466,11 +481,11 @@ func (s *Store) loadSet(load func() ([]pgmigrate.Migration, error)) ([]pgmigrate
 	return migrations, nil
 }
 
-func everyPlan(selected func(int) bool) func(recorded map[int]bool) func(int) bool {
-	return func(map[int]bool) func(int) bool { return selected }
+func (s *Store) applyPending(ctx context.Context, migrations []pgmigrate.Migration, selected func(int) bool) error {
+	return s.applySelection(ctx, migrations, func(map[int]bool) func(int) bool { return selected })
 }
 
-func (s *Store) applyPending(ctx context.Context, migrations []pgmigrate.Migration, selection func(recorded map[int]bool) func(int) bool) error {
+func (s *Store) applySelection(ctx context.Context, migrations []pgmigrate.Migration, selection func(recorded map[int]bool) func(int) bool) error {
 	run := s.locking.ForRun()
 	recorded, err := s.prepareVersionTableWith(ctx, run, migrations)
 	if err != nil {
