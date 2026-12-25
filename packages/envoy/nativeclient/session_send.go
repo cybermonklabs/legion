@@ -40,8 +40,8 @@ import (
 // message lives wholly in its payload_summary, and the listener builds every such message with no
 // payload.
 
-// ErrEnding is the error of a Send, a Suspend, a Follow or an Unfollow on a session that is ending,
-// and of each Follow or Unfollow pending when the end begins.
+// ErrEnding is the error of a Send, a Suspend, a Follow, an Unfollow or a HoldRole on a session
+// that is ending, and of each Follow or Unfollow pending when the end begins.
 var ErrEnding = errors.New("nativeclient: the session is ending")
 
 // Sent is what Send did with a send: the stream's answer, and the send's charge.

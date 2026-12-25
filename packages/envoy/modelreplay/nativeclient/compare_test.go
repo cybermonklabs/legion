@@ -18,16 +18,13 @@ type expected struct {
 	mseq, rseq, srcSeq        uint64
 	pair                      native.ContextRetirementPair
 	accountedAt               time.Time
-	// voidAllowed: the machine's watermark may be void where the model keeps accAt.
-	voidAllowed bool
 	// compareRead: reading, gapFlag and live are compared; a stopped context's are not.
 	compareRead bool
 	reading     bool
 	gapDue      bool
-	// gapDueUnheard: the machine may not see the gap the model's clock gives; gapDueVoid: the
-	// machine may see one the model does not.
-	gapDueUnheard, gapDueVoid bool
-	live                      []uint64
+	// gapDueUnheard: the machine may not see the gap the model's clock gives.
+	gapDueUnheard bool
+	live          []uint64
 	// activated, when compareActivated, is the model's activated.
 	compareActivated, activated bool
 }
@@ -44,26 +41,22 @@ type expected struct {
 //     and its buffer are inert: reading, gapFlag and live are compared for the other states only.
 //   - offAt is the epoch the session went away, which only the model's absence retirement reads;
 //     the machine holds no such value, so it is not compared.
-//   - sid, mseq, rseq, srcSeq: the model's client restarts its view under a new mailbox_stream_id
-//     at the next step of its read; the machine restarts at the tail answer that names the new
-//     identity, which can come first. While the model's client holds an old sid and the machine
-//     already holds the model's mailbox stream, the machine must show the restarted view: the new
-//     stream, mailbox_seq, read_seq and source_seq 0.
+//   - sid, mseq, rseq, srcSeq, accAt, gapFlag: the model's client restarts its view under a new
+//     mailbox_stream_id at the next step of its read; the machine restarts at the tail answer that
+//     names the new identity, which can come first. While the model's client holds an old sid and
+//     the machine already holds the model's mailbox stream, the machine must show the restarted view:
+//     the new stream, mailbox_seq, read_seq and source_seq 0, and a void watermark, which makes its
+//     read's gap due.
 //   - reg: the model's record position of the registration in force, whose pair is the one its
 //     marker names (pairOf); position 0, a registration the profile starts with, has the pair of a
 //     record that predates the model's stream.
 //   - accAt: an epoch of the model's retention clock is epochTime of the catch-up service's clock,
-//     and the model's -1 (none) the machine's void watermark. When the machine restarts its view
-//     under a new identity it voids its watermark, whose sequence named the old stream, where the
-//     model keeps accAt: from then until the machine's next completed read its watermark may be
-//     void.
+//     and the model's -1 (none) the machine's void watermark.
 //   - gapFlag: the model's flag counts while its client reads, as the machine's GapDue does. The
 //     machine applies the retention rule to the newest service time an answer gave it, the model
 //     to its clock: until an answer names the epoch the model's clock is in, the machine may not
 //     see a gap the model's flag holds, and its read's answer names it (the read's tail checks
-//     that every retention gap the model gave was shown). A void watermark makes a gap due: while
-//     the machine's watermark is void after a restarted view, it may see a gap the model's flag
-//     does not.
+//     that every retention gap the model gave was shown).
 //   - live: the model's buffered frames are the frames on the wire, then those the machine
 //     discarded when a read's frame passed its buffer bound (the machine's bound counts a read's
 //     frames beside the live ones, the model's window the live ones alone), then the republished
@@ -81,14 +74,14 @@ func (r *replay) expect(c string) expected {
 	e := expected{
 		held: k.st != "idle", subscribed: k.st != "off", leaving: k.st == "stopped",
 		stream: streamName(k.sid), mseq: uint64(k.mseq), rseq: uint64(k.rseq), pair: pairOf(k.reg), srcSeq: uint64(k.srcSeq),
-		accountedAt: epochTime(k.accAt), voidAllowed: r.voided[c],
+		accountedAt: epochTime(k.accAt),
 		compareRead: k.st != "stopped", reading: k.reading, gapDue: k.reading && k.gapFlag,
 	}
 	if k.sid != post.sid && v.MailboxStreamID == streamName(post.sid) {
 		e.stream, e.mseq, e.rseq, e.srcSeq = streamName(post.sid), 0, 0, 0
+		e.accountedAt, e.gapDue = time.Time{}, k.reading
 	}
 	e.gapDueUnheard = e.gapDue && r.heard[c] < post.now
-	e.gapDueVoid = !e.gapDue && k.reading && r.voided[c] && v.AccountedAt.IsZero()
 	for _, f := range r.wire[c] {
 		e.live = append(e.live, uint64(f.seq))
 	}
@@ -146,14 +139,14 @@ func (r *replay) compareContext(c string) error {
 			return fmt.Errorf("%s: machine %v, model %v", f.name, f.machine, f.model)
 		}
 	}
-	if !v.AccountedAt.Equal(e.accountedAt) && !(e.voidAllowed && v.AccountedAt.IsZero()) {
+	if !v.AccountedAt.Equal(e.accountedAt) {
 		return fmt.Errorf("accounted_at (accAt): machine %s, model epoch %d (%s)", stamp(v.AccountedAt), k.accAt, stamp(e.accountedAt))
 	}
 	if e.compareRead {
 		if v.Reading != e.reading {
 			return fmt.Errorf("reading: machine %t, model %t", v.Reading, e.reading)
 		}
-		if v.GapDue != e.gapDue && !(e.gapDueUnheard && !v.GapDue) && !(e.gapDueVoid && v.GapDue) {
+		if v.GapDue != e.gapDue && !(e.gapDueUnheard && !v.GapDue) {
 			return fmt.Errorf("gap due (gapFlag): machine %t, model %t (clock epoch %d, the machine heard epoch %d)", v.GapDue, e.gapDue, r.post.now, r.heard[c])
 		}
 		if !slices.Equal(toUint(k.live), e.live) {

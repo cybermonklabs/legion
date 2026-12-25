@@ -31,7 +31,7 @@ module promise {
   }
   type Client = {
     st: str, sid: int, restoredThrough: int, floor: int, mseq: int, rseq: int, reg: int, regAt: int, srcSeq: int,
-    reading: bool, gapFlag: bool, accAt: int, offAt: int, live: List[int], streamGaps: int,
+    reading: bool, whole: bool, gapFlag: bool, accAt: int, offAt: int, live: List[int], streamGaps: int,
   }
   type Env = { profile: str, now: int, budget: str -> int }
 
@@ -58,7 +58,7 @@ module promise {
 
   pure val IDLE: Client = {
     st: "idle", sid: 1, restoredThrough: NO_RESTORE, floor: NO_RESTORE, mseq: 0, rseq: 0, reg: 0, regAt: 0, srcSeq: 0,
-    reading: false, gapFlag: false, accAt: 0, offAt: 0, live: [], streamGaps: 0,
+    reading: false, whole: false, gapFlag: false, accAt: 0, offAt: 0, live: [], streamGaps: 0,
   }
   pure val UP: Client = { ...IDLE, st: "up" }
   pure val START_PROCS: int -> Proc = Map(
@@ -87,14 +87,17 @@ module promise {
 
   pure val SPLITS: str -> Split = Map(
     "restoreStreamsDirectUnregistered" -> { ...WHOLE, base: "restore", publish: "D", form: "streams", unspent: Set("register") },
-    "restoreStreamsDirectRegistered" -> { ...WHOLE, base: "restore", publish: "D", form: "streams", spent: Set("register") },
+    "restoreStreamsDirectRegisteredK0" -> { ...WHOLE, base: "restore", publish: "D", form: "streams", spent: Set("register"), keepMax: 0 },
+    "restoreStreamsDirectRegisteredK1" -> { ...WHOLE, base: "restore", publish: "D", form: "streams", spent: Set("register"), keepMin: 1, keepMax: 1 },
+    "restoreStreamsDirectRegisteredK2Up" -> { ...WHOLE, base: "restore", publish: "D", form: "streams", spent: Set("register"), keepMin: 2 },
     "restoreStreamsTopic" -> { ...WHOLE, base: "restore", publish: "B", form: "streams" },
     "restoreFanout" -> { ...WHOLE, base: "restore", form: "fanout" },
     "notificationsRestoreDirectUnregistered" -> { ...WHOLE, base: "notificationsRestore", publish: "D", unspent: Set("register") },
     "notificationsRestoreDirectRegistered" -> { ...WHOLE, base: "notificationsRestore", publish: "D", spent: Set("register") },
     "notificationsRestoreTopicUnregistered" -> { ...WHOLE, base: "notificationsRestore", publish: "B", unspent: Set("register") },
     "notificationsRestoreTopicRegistered" -> { ...WHOLE, base: "notificationsRestore", publish: "B", spent: Set("register") },
-    "restartRestoreDirectKept" -> { ...WHOLE, base: "restartRestore", publish: "D", fence: "kept" },
+    "restartRestoreDirectKeptUnregistered" -> { ...WHOLE, base: "restartRestore", publish: "D", fence: "kept", unspent: Set("register") },
+    "restartRestoreDirectKeptRegistered" -> { ...WHOLE, base: "restartRestore", publish: "D", fence: "kept", spent: Set("register") },
     "restartRestoreDirectOlderUnregistered" -> { ...WHOLE, base: "restartRestore", publish: "D", fence: "older", unspent: Set("register") },
     "restartRestoreDirectOlderRegisteredCopyLost" -> { ...WHOLE, base: "restartRestore", publish: "D", fence: "older", copyFence: "lost", spent: Set("register") },
     "restartRestoreDirectOlderRegisteredCopyKeptK0" -> { ...WHOLE, base: "restartRestore", publish: "D", fence: "older", copyFence: "kept", keepMax: 0, spent: Set("register") },
@@ -286,16 +289,17 @@ module promise {
 
   def appliesAt(i: int): bool = not(src(i).lost) and (isContextRecord(src(i)) or src(i).kind == "pass")
 
-  def startRead(k: Client): Client = if (k.reading) k else { ...k, reading: true, gapFlag: now > k.accAt }
+  def startRead(k: Client, c: str): Client =
+    if (k.reading) k else { ...k, reading: true, whole: not(activated(c)), gapFlag: now > k.accAt }
 
-  def frame(k: Client, q: int): Client =
+  def frame(k: Client, c: str, q: int): Client =
     if (k.st != "up" and k.st != "waiting") k
     else if (k.live.length() < WINDOW) { ...k, live: k.live.append(q) }
-    else { ...startRead(k), live: [] }
+    else { ...startRead(k, c), live: [] }
 
   def appendItems(ws: List[Item]): (List[Item], str -> Client) =
     ws.foldl((items, clients), (acc, w) =>
-      (acc._1.append(w), acc._2.set(w.ctx, frame(acc._2.get(w.ctx), acc._1.length() + 1))))
+      (acc._1.append(w), acc._2.set(w.ctx, frame(acc._2.get(w.ctx), w.ctx, acc._1.length() + 1))))
 
   def setProc(t: int, p: Proc): Fanout = { ...fanout, procs: fanout.procs.set(t, p) }
 
@@ -467,8 +471,26 @@ module promise {
     e.ctx == c and e.kind == "register" and pairInForce(c) != NO_PAIR and
       (if (e.src == client(c).reg) activated(c) else pairInForce(c) != client(c).reg)
 
+  def registrationRevision(c: str): int =
+    val g = registrationOf(c)
+    if (g == 0) 0 else src(g).rev
+
+  def registeredBefore(o: str, c: str, g: int, rev: int): bool =
+    (o != c and everRegistered(everything, o, stream.length() + 1) and registrationRevision(o) < rev) or
+    (g > 0 and initialTopics(profile, o) != Set()) or
+    1.to(g - 1).exists(j => src(j).ctx == o and isContextRecord(src(j)) and not(src(j).lost))
+
+  def watermarkFrom(c: str, g: int, rev: int, capturedAt: int, sid: int): int =
+    CONTEXTS.fold(capturedAt, (at, o) =>
+      if (sessionOf(o) != sessionOf(c) or not(registeredBefore(o, c, g, rev))) at
+      else if (client(o).sid != sid) -1 else min2(at, client(o).accAt))
+
+  def firstWatermark(c: str, g: int): int =
+    watermarkFrom(c, g, if (g == 0) 0 else src(g).rev, client(c).regAt, client(c).sid)
+
   def startAgain(k: Client, c: str): Client =
-    { ...k, reg: pairInForce(c), rseq: 0, floor: k.mseq, accAt: k.regAt, reading: true, gapFlag: now > k.regAt }
+    val at = firstWatermark(c, pairInForce(c))
+    { ...k, reg: pairInForce(c), rseq: 0, floor: k.mseq, accAt: at, reading: true, whole: true, gapFlag: now > at }
 
   def mergedAdmits(c: str, i: int): bool =
     val reg = client(c).reg
@@ -493,10 +515,12 @@ module promise {
 
   def handle(k: Client, c: str, q: int): Client =
     val e = itemAt(q)
+    val movesOwn = activated(c) or q == actPoint(c) or
+      e.kind == "copy" or e.kind == "stream_replaced" or e.kind == "repository_withheld"
     {
       ...k,
       rseq: q,
-      mseq: if (e.ctx == c) max2(k.mseq, q) else k.mseq,
+      mseq: if (e.ctx == c and movesOwn) max2(k.mseq, q) else k.mseq,
       srcSeq: if (e.kind == "copy") max2(k.srcSeq, e.src) else k.srcSeq,
     }
 
@@ -506,6 +530,10 @@ module promise {
     else if (e.kind == "repository_withheld") markGap(f, sessionOf(c), Set(e.src), "repository_withheld")
     else if (e.kind == "stream_replaced") markGap(f, sessionOf(c), e.cover, "store_loss")
     else f
+
+  // Activation can occur during a merged read, so its selected mailboxes stay fixed until that read ends.
+  def newestIn(c: str, whole: bool): int = items.indices().fold(0, (m, a) =>
+    if (not(items[a].expired) and (items[a].ctx == c or (whole and sessionOf(items[a].ctx) == sessionOf(c)))) max2(m, a + 1) else m)
 
   def readEnabled(c: str): bool = client(c).st == "up" and client(c).reading
 
@@ -519,12 +547,14 @@ module promise {
       if (k.sid != mailbox.sid) all {
         clients' = clients.set(c, {
           ...k, sid: mailbox.sid, restoredThrough: mailbox.restoredThrough, floor: NO_RESTORE, mseq: 0, rseq: 0,
-          srcSeq: 0, accAt: -1, gapFlag: true, live: [], streamGaps: k.streamGaps + 1,
+          srcSeq: 0, accAt: -1, regAt: -1, whole: true, gapFlag: true, live: [], streamGaps: k.streamGaps + 1,
         }),
         fate' = markGap(fate, sessionOf(c),
           lostFor(c, items.slice(0, mailbox.restoredThrough), everything.filter(i => src(i).lost)), "store_loss"),
       } else if (q == 0) all {
-        clients' = clients.set(c, { ...k, rseq: items.length(), reading: false, gapFlag: false, accAt: now, live: [] }),
+        clients' = clients.set(c, {
+          ...k, rseq: max2(k.rseq, newestIn(c, k.whole)), reading: false, whole: false, gapFlag: false, accAt: now, live: [],
+        }),
         fate' = f,
       } else if (startsAgain(c, q)) all {
         clients' = clients.set(c, startAgain(k, c)),
@@ -546,16 +576,16 @@ module promise {
     val rest = { ...k, live: k.live.slice(1, k.live.length()) }
     all {
       liveEnabled(c),
-      if (k.sid != mailbox.sid) all { clients' = clients.set(c, startRead(k)), fate' = fate }
+      if (k.sid != mailbox.sid) all { clients' = clients.set(c, startRead(k, c)), fate' = fate }
       else if (q <= k.rseq) all { clients' = clients.set(c, rest), fate' = fate }
-      else if (not(activated(c))) all { clients' = clients.set(c, startRead(k)), fate' = fate }
+      else if (not(activated(c))) all { clients' = clients.set(c, startRead(k, c)), fate' = fate }
       else if (pred(c, q) == k.mseq and startsAgain(c, q)) all { clients' = clients.set(c, startAgain(rest, c)), fate' = fate }
       else if (pred(c, q) == k.mseq) all { clients' = clients.set(c, handle(rest, c, q)), fate' = outcome(fate, c, q) }
-      else all { clients' = clients.set(c, startRead(k)), fate' = fate },
+      else all { clients' = clients.set(c, startRead(k, c)), fate' = fate },
       env' = env, stream' = stream, mailbox' = mailbox, fanout' = fanout,
     }
 
-  def behind(c: str): bool = (client(c).rseq + 1).to(items.length()).exists(q => not(itemAt(q).expired) and inView(c, q))
+  def behind(c: str): bool = newestIn(c, not(activated(c))) > client(c).rseq
 
   def heartbeatEnabled(c: str): bool =
     client(c).st == "up" and not(client(c).reading) and (
@@ -565,9 +595,13 @@ module promise {
     val g = stream.length() + 1
     val r = inForce(everything, c, g)._2
     val missed = (r + 1).to(g - 1).filter(j => src(j).kind == "msg" and acceptsMsg(everything, c, j))
+    val acc = watermarkFrom(c, g, g, now, mailbox.sid)
     (
       { ...NO_SRC, kind: "register", ctx: c, topics: topicsOf(everything, c, g), rev: g },
-      { ...startRead(k), reg: g, regAt: if (allowed("restore")) k.accAt else 0, rseq: 0, floor: k.mseq },
+      {
+        ...startRead(k, c), sid: mailbox.sid, restoredThrough: mailbox.restoredThrough, whole: true,
+        reg: g, regAt: now, accAt: acc, gapFlag: now > acc, rseq: 0, floor: k.mseq,
+      },
       markGap(fate, sessionOf(c), missed, "context_retired"),
     )
 
@@ -578,7 +612,7 @@ module promise {
       if (retiredInForce(c)) all {
         stream' = stream.append(r._1), clients' = clients.set(c, r._2), fate' = r._3,
       } else all {
-        stream' = stream, clients' = clients.set(c, startRead(client(c))), fate' = fate,
+        stream' = stream, clients' = clients.set(c, startRead(client(c), c)), fate' = fate,
       },
       env' = env, mailbox' = mailbox, fanout' = fanout,
     }
@@ -591,7 +625,7 @@ module promise {
       if (retiredInForce(c)) all {
         stream' = stream.append(r._1), clients' = clients.set(c, r._2), fate' = r._3,
       } else all {
-        stream' = stream, clients' = clients.set(c, startRead(k)), fate' = fate,
+        stream' = stream, clients' = clients.set(c, startRead(k, c)), fate' = fate,
       },
       env' = env, mailbox' = mailbox, fanout' = fanout,
     }
@@ -610,11 +644,13 @@ module promise {
 
   action startN: bool =
     val n = client("N")
+    val pair = if (pairInForce("N") == NO_PAIR) n.reg else pairInForce("N")
+    val at = if (pair == n.reg) n.accAt else firstWatermark("N", pair)
     all {
       startNEnabled,
       clients' = clients
-        .set("O", { ...client("O"), st: "stopped", reading: false, live: [] })
-        .set("N", { ...n, st: "up", reading: true, gapFlag: now > n.accAt, reg: if (pairInForce("N") == NO_PAIR) n.reg else pairInForce("N") }),
+        .set("O", { ...client("O"), st: "stopped", reading: false, whole: false, live: [] })
+        .set("N", { ...n, st: "up", reading: true, whole: true, accAt: at, gapFlag: now > at, reg: pair }),
       env' = env, stream' = stream, mailbox' = mailbox, fanout' = fanout, fate' = fate,
     }
 
@@ -639,7 +675,7 @@ module promise {
 
   action goOff(c: str): bool = all {
     allowed("off"), client(c).st == "up",
-    clients' = clients.set(c, { ...client(c), st: "off", offAt: now, reading: false, live: [] }),
+    clients' = clients.set(c, { ...client(c), st: "off", offAt: now, reading: false, whole: false, live: [] }),
     env' = spend("off"), stream' = stream, mailbox' = mailbox, fanout' = fanout, fate' = fate,
   }
 
@@ -682,8 +718,8 @@ module promise {
     }
 
   action registerN: bool =
-    val o = client("O")
-    val acc = if (o.sid == mailbox.sid) min2(now, o.accAt) else -1
+    val g = stream.length() + 1
+    val acc = watermarkFrom("N", g, g, now, mailbox.sid)
     val again = registrationOf("N") > 0
     val budget = if (again) "registerAgain" else "register"
     all {
@@ -693,10 +729,9 @@ module promise {
         ...NO_SRC, kind: "register", ctx: "N", rev: stream.length() + 1,
         topics: if (splitOf(env.profile).again and not(again)) Set("B") else Set("A", "B"),
       }),
-      // Only a restore after this registration stores a marker that starts the view again, which reads regAt.
       clients' = clients.set("N", {
         ...client("N"), sid: mailbox.sid, restoredThrough: mailbox.restoredThrough, floor: NO_RESTORE, reg: stream.length() + 1,
-        regAt: if (allowed("restore")) acc else 0, accAt: acc,
+        regAt: now, accAt: acc,
       }),
       env' = spend(budget), mailbox' = mailbox, fanout' = fanout, fate' = fate,
     }
@@ -775,7 +810,7 @@ module promise {
     val markers = replacedMarkers(t, p.applied, boundary(p), kept, (j + 1).to(stream.length()), stream.length())
     val cleared = CONTEXTS.mapBy(c => { ...client(c), live: [] })
     val written = markers.foldl((kept, cleared), (acc, w) =>
-      (acc._1.append(w), acc._2.set(w.ctx, frame(acc._2.get(w.ctx), acc._1.length() + 1))))
+      (acc._1.append(w), acc._2.set(w.ctx, frame(acc._2.get(w.ctx), w.ctx, acc._1.length() + 1))))
     all {
       restoreAllowed("streams"), k >= 0, k <= items.length(), j >= lastContextRecord, j <= stream.length(),
       fenceAllowed(newestFence(fences) == { term: t, at: p.fence }), copyFenceAllowed(copyFence.at <= j), keepAllowed(k),
@@ -804,6 +839,7 @@ module promise {
     val relanded = stream.slice(j, stream.length()).foldl(restoredStream(j), (acc, e) =>
       if (isContextRecord(e) and not(replace and e.ctx == "N")) acc.append(e) else acc)
     val g = relanded.length() + 1
+    val acc = if (client("O").sid == mailbox.sid) min2(now, client("O").accAt) else -1
     all {
       restoreAllowed("notifications"), p.role == "active", j >= 0, j <= stream.length(),
       not(replace) or (registrationOf("N") > j and client("N").st == "idle"),
@@ -811,14 +847,14 @@ module promise {
         else relanded,
       if (newestFence(copyFences).term == t) all {
         mailbox' = { ...mailbox, items: out._1 },
-        clients' = if (replace) out._2.set("N", { ...out._2.get("N"), reg: g }) else out._2,
+        clients' = if (replace) out._2.set("N", { ...out._2.get("N"), reg: g, regAt: now, accAt: acc }) else out._2,
         fanout' = {
           ...fanout, copyFences: copyFences, barredFrom: barredFrom,
           rebuildAt: rebuildFrom(items), rebuildTo: boundary(p), contextRecordsThrough: stream.length(),
         },
       } else all {
         mailbox' = mailbox,
-        clients' = if (replace) clients.set("N", { ...client("N"), reg: g }) else clients,
+        clients' = if (replace) clients.set("N", { ...client("N"), reg: g, regAt: now, accAt: acc }) else clients,
         fanout' = { ...setProc(t, { ...p, role: "stopped" }), copyFences: copyFences, barredFrom: barredFrom, contextRecordsThrough: stream.length() },
       },
       env' = spend("restore"), fate' = fate,
@@ -1037,7 +1073,7 @@ module deliveryPromise {
       actPoint("N") == 9 and itemAt(9).ctx == "N" and itemAt(9).kind == "register" and itemAt(9).src == 3 and
       itemAt(10).kind == "rebuild_complete")
     .then(readNext("N")).then(readNext("N")).then(readNext("N"))
-    .expect(client("N").rseq == 3 and not(activated("N")))
+    .expect(client("N").rseq == 3 and client("N").mseq == 0 and not(activated("N")))
     .then(readNext("N")).then(readNext("N")).then(readNext("N")).then(readNext("N")).then(readNext("N")).then(readNext("N"))
     .expect(settled and promiseFor("s1") and fate.get(("s1", 4)) == "delivered" and activated("N") and copiesOnce)
 
@@ -1052,7 +1088,7 @@ module deliveryPromise {
     .then(readNext("N")).then(readNext("N")).then(readNext("N"))
     .expect(client("N").rseq == 3 and not(activated("N")))
     .then(readNext("N"))
-    .expect(client("N").rseq == 6 and activated("N"))
+    .expect(client("N").rseq == 6 and client("N").mseq == 6 and activated("N"))
     .then(readNext("N")).then(readNext("N"))
     .expect(settled and promiseFor("s1") and copiesOnce)
 
@@ -1289,6 +1325,66 @@ module deliveryPromise {
     .then(readNext("O")).then(readNext("O")).then(readNext("O")).then(readNext("O")).then(readNext("O"))
     .then(readNext("O")).then(readNext("O"))
     .expect(settled and promiseFor("s1") and fate.get(("s1", 3)) == "retention" and copiesOnce)
+
+  run mergedReadKeepsSelectedMailboxesTest = initProfile("restartFanoutRestore")
+    .then(registerN).then(copyStep(1)).then(restartOwner).then(restoreFanout(1)).then(restartOwner)
+    .then(rebuildStep(3)).then(startN).then(readNext("N")).then(readNext("N"))
+    .expect(activated("N") and not(client("N").reading) and client("N").rseq == 5 and
+      itemAt(3).ctx == "N" and itemAt(3).kind == "register" and itemAt(5).ctx == "O")
+
+  run retainedExcludedTailTest = initProfile("restore")
+    .then(restore(2, 2)).then(rebuildStep(1)).then(rebuildStep(1))
+    .then(registerN).then(startN).then(readNext("N")).then(readNext("N")).then(readNext("N")).then(readNext("N"))
+    .expect(not(client("N").reading) and client("N").rseq == 5 and
+      itemAt(5).ctx == "O" and itemAt(5).kind == "rebuild_complete" and not(activated("N")))
+
+  run restoredWatermarksVoidTest = initProfile("restartRestore")
+    .then(registerN).then(startN).then(copyStep(1)).then(restartOwner).then(copyStep(2)).then(restore(2, 3))
+    .then(restartOwner).then(readNext("N"))
+    .expect(client("N").sid == 2 and client("N").accAt == -1 and client("N").regAt == -1)
+
+  run excludedTailStartsReadTest = initProfile("restore")
+    .then(registerN).then(startN).then(readNext("N"))
+    .then(restoreFanout(1)).then(rebuildStep(1)).then(rebuildStep(1))
+    .expect(not(client("N").reading) and heartbeatEnabled("N"))
+    .then(heartbeat("N")).then(readNext("N"))
+    .expect(not(client("N").reading) and client("N").rseq == 4)
+
+  run firstWatermarkUsesCurrentEarlierPositionTest = initProfile("notificationsRestore")
+    .then(tick).then(registerN).then(heartbeat("O")).then(readNext("O"))
+    .then(startN).then(copyStep(1)).then(commitStep(1)).then(readNext("N")).then(readNext("N"))
+    .expect(client("O").accAt == 1 and client("N").accAt == 1 and activated("N"))
+    .then(restoreNotifications(3, false)).then(rebuildStep(1)).then(rebuildStep(1))
+    .then(readNext("N")).then(readNext("N"))
+    .expect(client("N").rseq == 0 and client("N").accAt == 1 and not(client("N").gapFlag))
+
+  run firstWatermarkKeepsOriginalCaptureTest = initProfile("notificationsRestore")
+    .then(registerN).then(tick).then(heartbeat("O")).then(readNext("O"))
+    .expect(client("O").accAt == 1 and client("N").regAt == 0 and firstWatermark("N", 3) == 0)
+
+  run firstWatermarkRejectsEarlierIdentityTest = initProfile("restore")
+    .then(restore(0, 2)).then(registerN)
+    .expect(client("N").sid == 2 and client("N").regAt == 0 and client("O").sid == 1 and
+      client("N").accAt == -1 and firstWatermark("N", 3) == -1)
+
+  run preactivationOwnCopyAdvancesFloorTest = initProfile("restore")
+    .then(registerN).then(copyStep(1)).then(commitStep(1)).then(startN)
+    .then(publish(msg("D"))).then(copyStep(1)).then(commitStep(1))
+    .then(restore(5, 3)).then(rebuildStep(1)).then(rebuildStep(1))
+    .then(readNext("N"))
+    .expect(client("N").restoredThrough == 5 and itemAt(3).ctx == "N" and itemAt(3).kind == "register" and
+      itemAt(5).ctx == "N" and itemAt(5).kind == "copy" and actPoint("N") == 10 and
+      itemAt(10).ctx == "N" and itemAt(10).kind == "register" and itemAt(11).ctx == "N" and itemAt(11).kind == "rebuild_complete")
+    .then(readNext("N")).then(readNext("N")).then(readNext("N"))
+    .expect(client("N").rseq == 3 and client("N").mseq == 0 and not(activated("N")))
+    .then(readNext("N"))
+    .expect(client("N").rseq == 4 and client("N").mseq == 0 and not(activated("N")))
+    .then(readNext("N"))
+    .expect(client("N").rseq == 5 and client("N").mseq == 5 and client("N").srcSeq == 4 and not(activated("N")))
+    .then(readNext("N")).then(readNext("N")).then(readNext("N"))
+    .expect(client("N").rseq == 10 and client("N").mseq == 10 and activated("N"))
+    .then(readNext("N"))
+    .expect(client("N").rseq == 11 and client("N").mseq == 11 and activated("N"))
 }
 
 
@@ -1314,10 +1410,54 @@ module restoreStreamsDirectUnregisteredRow {
   observation storeLossGapSeen = settledWith("store_loss")
 }
 
-module restoreStreamsDirectRegisteredRow {
+module restoreStreamsDirectRegisteredK0Row {
   import promise.*
 
-  action init = initProfile("restoreStreamsDirectRegistered")
+  action init = initProfile("restoreStreamsDirectRegisteredK0")
+  action step = systemStep
+
+  invariant deliveredOrGap = deliveredOrGapHolds
+  invariant othersUndelayed = othersUndelayedHolds
+  invariant windowNoLoss = windowNoLossHolds
+  invariant quietFollowApplies = quietFollowAppliesHolds
+  invariant formerOwnerRefused = formerOwnerRefusedHolds
+  invariant ackAfterDurable = ackAfterDurableHolds
+  invariant sourceOrder = sourceOrderHolds
+  invariant copiesOnce = copiesOnceHolds
+  invariant rolledBackOwnerStoresNothing = rolledBackOwnerStoresNothingHolds
+  invariant markerBeforeCompletion = markerBeforeCompletionHolds
+  invariant mailboxSeqKept = mailboxSeqKeptHolds
+  observation deliveredSeen = settledWith("delivered")
+  observation retentionGapSeen = settledWith("retention")
+  observation storeLossGapSeen = settledWith("store_loss")
+}
+
+module restoreStreamsDirectRegisteredK1Row {
+  import promise.*
+
+  action init = initProfile("restoreStreamsDirectRegisteredK1")
+  action step = systemStep
+
+  invariant deliveredOrGap = deliveredOrGapHolds
+  invariant othersUndelayed = othersUndelayedHolds
+  invariant windowNoLoss = windowNoLossHolds
+  invariant quietFollowApplies = quietFollowAppliesHolds
+  invariant formerOwnerRefused = formerOwnerRefusedHolds
+  invariant ackAfterDurable = ackAfterDurableHolds
+  invariant sourceOrder = sourceOrderHolds
+  invariant copiesOnce = copiesOnceHolds
+  invariant rolledBackOwnerStoresNothing = rolledBackOwnerStoresNothingHolds
+  invariant markerBeforeCompletion = markerBeforeCompletionHolds
+  invariant mailboxSeqKept = mailboxSeqKeptHolds
+  observation deliveredSeen = settledWith("delivered")
+  observation retentionGapSeen = settledWith("retention")
+  observation storeLossGapSeen = settledWith("store_loss")
+}
+
+module restoreStreamsDirectRegisteredK2UpRow {
+  import promise.*
+
+  action init = initProfile("restoreStreamsDirectRegisteredK2Up")
   action step = systemStep
 
   invariant deliveredOrGap = deliveredOrGapHolds
@@ -1467,10 +1607,32 @@ module notificationsRestoreTopicRegisteredRow {
   observation storeLossGapSeen = settledWith("store_loss")
 }
 
-module restartRestoreDirectKeptRow {
+module restartRestoreDirectKeptUnregisteredRow {
   import promise.*
 
-  action init = initProfile("restartRestoreDirectKept")
+  action init = initProfile("restartRestoreDirectKeptUnregistered")
+  action step = systemStep
+
+  invariant deliveredOrGap = deliveredOrGapHolds
+  invariant othersUndelayed = othersUndelayedHolds
+  invariant windowNoLoss = windowNoLossHolds
+  invariant quietFollowApplies = quietFollowAppliesHolds
+  invariant formerOwnerRefused = formerOwnerRefusedHolds
+  invariant ackAfterDurable = ackAfterDurableHolds
+  invariant sourceOrder = sourceOrderHolds
+  invariant copiesOnce = copiesOnceHolds
+  invariant rolledBackOwnerStoresNothing = rolledBackOwnerStoresNothingHolds
+  invariant markerBeforeCompletion = markerBeforeCompletionHolds
+  invariant mailboxSeqKept = mailboxSeqKeptHolds
+  observation deliveredSeen = settledWith("delivered")
+  observation retentionGapSeen = settledWith("retention")
+  observation storeLossGapSeen = settledWith("store_loss")
+}
+
+module restartRestoreDirectKeptRegisteredRow {
+  import promise.*
+
+  action init = initProfile("restartRestoreDirectKeptRegistered")
   action step = systemStep
 
   invariant deliveredOrGap = deliveredOrGapHolds
@@ -1815,5 +1977,21 @@ module forcedRestartTrace {
   action step = all {
     traceStep(fencedOutSeen and settledWith("delivered") and mailbox.sid > 1 and mailbox.restoredThrough <= 2),
     fencedOutSeen' = (fencedOutSeen or fencedOut),
+  }
+}
+
+module notificationsRelandedTrace {
+  import promise.*
+  action init = initProfile("notificationsRestore")
+  action step = traceStep(settled and client("N").st == "up" and everything.exists(i => src(i).lost and src(i).kind == "register"))
+}
+
+module notificationsAgainTrace {
+  import promise.*
+  var againSeen: bool
+  action init = all { initProfile("notificationsRestore"), againSeen' = false }
+  action step = all {
+    traceStep(againSeen and settled),
+    againSeen' = (againSeen or CONTEXTS.exists(c => client(c).rseq == 0 and client(c).floor > 0)),
   }
 }

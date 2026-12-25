@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/modelreplay"
 	client "github.com/sjawhar/envoy/nativeclient"
 )
 
@@ -21,11 +22,11 @@ import (
 // that answer its Effects at once, as the model's atomic steps assume. The model's actions map to
 // machine inputs as follows.
 //
-//   - copyStep, rebuildStep, restartOwner and restore append mailbox messages; each to a context
-//     whose client is
-//     up or waiting is a republished frame of that context's mailbox, whose Nats-Last-Sequence is
-//     the model's pred. The frame waits on the wire until the model's client handles it (see
-//     arrive). restore also discards the frames on the wire, as the model clears every live list.
+//   - copyStep, rebuildStep, restartOwner, restore and restoreNotifications append mailbox messages;
+//     each to a context whose client is up or waiting is a republished frame of that context's
+//     mailbox, whose Nats-Last-Sequence is the model's pred. The frame waits on the wire until the
+//     model's client handles it (see arrive). restore also discards the frames on the wire, as the
+//     model clears every live list.
 //   - handleLive hands the machine the first frame on the wire.
 //   - readNext hands the machine the catch-up frame of the message the model's read handles, with
 //     the read's chain predecessor and its retention gap before the first copy above accounted_seq.
@@ -33,26 +34,35 @@ import (
 //     bound beside a live frame it buffers, the machine reads again from its position and the
 //     frame comes again on that read. A read whose client still holds a replaced
 //     mailbox_stream_id gets its answer naming the new identity, which the machine learns from.
+//   - Where a registration marker starts the view again (the model's startAgain), at readNext or at
+//     handleLive, the machine gets that marker's frame, then the answer of the tail check it sends for
+//     it, and asks for its merged view from 0. The model's client handles the marker only when that
+//     read reaches it.
 //   - heartbeat fires the machine's heartbeat timer, connect confirms the subscription
 //     (Subscribed), goOff loses the connection (Disconnected), loseFrame drops the newest frame on
 //     the wire, startN is the scope change from O to N (ChangeScope, then N's Subscribed).
-//   - registerN is the library's registration of N. The machine sends it when the scope change
-//     subscribes N, at startN, and the service answers it under registerN's state, before the
-//     subscription's tail answer, so a restore between the two takes N's view down the
-//     stream_replaced path, as it takes a library's that registered N at registerN.
+//   - registerN is the library's registration of N: the position record it wrote is the model's
+//     client N, which the scope change starts N from. The machine sends the registration again when
+//     the scope change subscribes N, at startN, and the service answers it before the subscription's
+//     tail check. A re-landed registration keeps its captured triple; a replacement captures a new
+//     one. So a restore between registerN and startN takes N's view down the stream_replaced path,
+//     and a re-landed registration can give N another pair than its record's.
 //   - tick moves the catch-up service's clock one mailbox retention on; publish, expire, the
 //     absence retirement and every fan-out step but the three that append messages change only
 //     what the catch-up service answers; stall and unstall change nothing the machine meets, since
 //     a stalled client's frames wait on the wire.
 //
-// The service answers a tail request with the model's mailbox stream, its tail and the model's
-// clock, and, for a stream a restore made, that restore's restored_through; or, while the record
+// The service answers a tail request with the model's mailbox stream, the newest message of the
+// mailboxes that the context's next read reads (newest) as its tail_seq and the model's clock,
+// and, for a stream a restore made, that restore's restored_through; or, while the record
 // in force on the context's subject is a retirement, with the challenge of a retired binding that
 // names that retirement record (the challenge, the host's report and then the registration that
 // acknowledges the binding, which the replay checks; the model's reregistered step is all three,
-// compared after the last). It answers a registration with the context's newest
-// registration record and the model's watermark of the context. The host answers each Deliver and
-// ReportGap applied, the bucket confirms each WritePosition.
+// compared after the last). A tail answer and a registration's answer both name the context's
+// registration in force: its pair, the mailbox stream, tail and clock it captured, and its first
+// watermark as catch-up computes it (firstWatermark). The model's watermark is an epoch alone, so
+// the comparison reads no accounted_seq. The host answers each Deliver and ReportGap applied, the
+// bucket holds and confirms each WritePosition.
 
 // sessionRig is the machine of one model session and every input it has taken.
 type sessionRig struct {
@@ -79,23 +89,19 @@ type replacedGap struct {
 }
 
 // readAttempt is the catch-up read the machine has in flight for a context: its request id, its
-// chain head, and the first copy it returned, 0 while none.
+// chain head, the first copy it returned, 0 while none, and whether it reads every mailbox of the
+// session (merged) or the context's own.
 type readAttempt struct {
-	id    string
-	head  uint64
-	first uint64
+	id     string
+	head   uint64
+	first  uint64
+	merged bool
 }
 
-// registration is the mailbox stream, its tail and the clock a registration was answered under.
+// registration is a registration's identity, the model's rev of the record it first landed as,
+// which a restore that lands it again keeps, and the mailbox stream, tail and clock it captured.
 type registration struct {
-	sid, tail, now int
-}
-
-// capture is a registration the catch-up service answered: its record's position in the model's
-// stream and the mailbox stream, tail and clock it was captured under.
-type capture struct {
-	seq int
-	at  registration
+	rev, sid, tail, now int
 }
 
 type replay struct {
@@ -117,15 +123,10 @@ type replay struct {
 	challenged map[string]*native.ContextBinding
 	// heard is the newest epoch of the catch-up service's clock an answer gave the context.
 	heard map[string]int
-	// voided says the machine restarted its view under a new mailbox_stream_id, showing the
-	// change of identity as a gap, since its last completed read: that voids its watermark.
-	voided map[string]bool
-	// registered is, for a context the model registered at a step of its own (registerN), the
-	// mailbox stream, tail and clock that registration was answered under.
+	// registered is each context's registration in force, and positions its position record as the
+	// bucket holds it.
 	registered map[string]registration
-	// captures is each context's registration the service last answered, which a tail answer
-	// names while it is in force: catch-up fixes a registration's triple at its commit.
-	captures map[string]capture
+	positions  map[string]native.NativePosition
 	// The model's live list of a context is its frames on the wire, then dropped, then the frames
 	// of the current stream the machine buffers less extra. staleLive counts the frames of a
 	// replaced stream the machine still buffers, which a restore discarded from the model's live
@@ -202,7 +203,7 @@ func newReplay(init *modelState) (*replay, error) {
 		sessions: map[string]*sessionRig{}, ids: map[string]string{}, byID: map[string]string{},
 		mailbox: map[string]string{}, clock: t0, wire: map[string][]wireFrame{}, attempts: map[string]*readAttempt{},
 		leaving: map[string]bool{}, serviceRetired: map[string]bool{}, challenged: map[string]*native.ContextBinding{}, heard: map[string]int{},
-		voided: map[string]bool{}, registered: map[string]registration{}, captures: map[string]capture{}, staleLive: map[string]int{},
+		registered: map[string]registration{}, positions: map[string]native.NativePosition{}, staleLive: map[string]int{},
 		dropped: map[string][]int{}, extra: map[string][]uint64{}, overflows: map[string]int{}, liveStream: map[string]map[uint64]string{}, restoredThrough: map[int]uint64{},
 		fate: map[fateKey]string{}, pending: map[string][]fateKey{}, retentionShown: map[string]bool{},
 		retiredShown: map[string][]uint64{}, replacedShown: map[string]replacedGap{}, pre: init, post: init,
@@ -239,23 +240,12 @@ func newReplay(init *modelState) (*replay, error) {
 			s.cfg = client.Config{Session: s.id, BufferFrames: 1}
 			r.sessions[s.id] = s
 		}
-		cc := client.ContextConfig{ID: r.ids[c], Scope: scopeOf(c), Projects: []string{project}, Topics: initialTopics(init.profile, c)}
-		pair := pairOf(k.reg)
-		cc.Position = &native.NativePosition{
-			MailboxStreamID: streamName(k.sid), MailboxSubject: r.mailbox[c], MailboxSeq: uint64(k.mseq),
-			RegistrationSeq: pair.Seq, RegistrationStream: pair.Stream, ReadSeq: uint64(k.rseq),
-			SourceSeq: uint64(k.srcSeq), AccountedSeq: uint64(k.rseq),
-			AccountedAt: epochTime(k.accAt), Outcome: native.OutcomeRegistered, Activated: true,
-		}
-		if k.mseq > 0 || k.rseq > 0 || k.srcSeq > 0 {
-			cc.Position.Outcome = native.OutcomeHandled
-		}
-		if k.srcSeq > 0 {
-			cc.Position.SourceStreamID = sourceStream
-		}
+		cc := client.ContextConfig{ID: r.ids[c], Scope: scopeOf(c), Projects: []string{project}, Topics: initialTopics(init.profile, c), Position: r.position(c, k)}
+		cc.Position.Activated = true
 		s.cfg.Contexts = append(s.cfg.Contexts, cc)
 		// The profile registered the context before the trace, under the stream it starts on.
-		r.captures[c] = capture{seq: k.reg, at: registration{sid: k.sid, now: init.now}}
+		r.registered[c] = registration{rev: k.reg, sid: k.sid, now: init.now}
+		r.positions[c] = *cc.Position
 	}
 	for _, s := range r.sessions {
 		s.cfg.NewRequestID, s.cfg.NewChangeID = requestIDs(), changeIDs()
@@ -364,17 +354,88 @@ func (r *replay) byMailbox(subject string) string {
 	return subject
 }
 
-// captureOf is the mailbox stream, tail and clock the registration at record position g, c's
-// registration in force, was captured under: the one the service answered for g, or else the state
-// of the model's step that registered c (registerN), or else this step's.
-func (r *replay) captureOf(c string, g int) registration {
-	if cp, ok := r.captures[c]; ok && cp.seq == g {
-		return cp.at
+// position is the position record of context c that holds the model's client k, not activated.
+func (r *replay) position(c string, k clientState) *native.NativePosition {
+	pair := pairOf(k.reg)
+	p := &native.NativePosition{
+		MailboxStreamID: streamName(k.sid), MailboxSubject: r.mailbox[c], MailboxSeq: uint64(k.mseq),
+		RegistrationSeq: pair.Seq, RegistrationStream: pair.Stream, ReadSeq: uint64(k.rseq),
+		SourceSeq: uint64(k.srcSeq), AccountedSeq: uint64(k.rseq),
+		AccountedAt: epochTime(k.accAt), Outcome: native.OutcomeRegistered,
 	}
-	if at, ok := r.registered[c]; ok {
-		return at
+	if k.mseq > 0 || k.rseq > 0 || k.srcSeq > 0 {
+		p.Outcome = native.OutcomeHandled
 	}
-	return registration{sid: r.post.sid, tail: len(r.post.items), now: r.post.now}
+	if k.srcSeq > 0 {
+		p.SourceStreamID = sourceStream
+	}
+	return p
+}
+
+// registrationAt is c's registration in force, whose record is at position g.
+func (r *replay) registrationAt(c string, g int) (registration, error) {
+	rev := 0
+	if g > 0 {
+		rev = r.post.stream[g-1].rev
+	}
+	reg, ok := r.registered[c]
+	if !ok || reg.rev != rev {
+		return registration{}, fmt.Errorf("the registration of %s at record %d has identity %d, and the replay saw %+v captured", c, g, rev, reg)
+	}
+	return reg, nil
+}
+
+// firstWatermark is catch-up's firstWatermark (internal/catchup) of reg, c's registration at record
+// g: the lowest accounted_seq and the oldest accounted_at over the triple reg captured and the
+// position, as it is now, of each context of the session registered before it, c's own earlier
+// registration included; and none where such a position has no watermark under reg's mailbox stream.
+func (r *replay) firstWatermark(c string, g int, reg registration) (uint64, time.Time) {
+	seq, at := uint64(reg.tail), epochTime(reg.now)
+	for _, o := range contexts {
+		if sessionOf(o) != sessionOf(c) || !r.registeredBefore(o, c, g) {
+			continue
+		}
+		p, held := r.positions[o]
+		if !held || p.MailboxStreamID != streamName(reg.sid) || p.AccountedAt.IsZero() {
+			return 0, time.Time{}
+		}
+		seq = min(seq, p.AccountedSeq)
+		if p.AccountedAt.Before(at) {
+			at = p.AccountedAt
+		}
+	}
+	return seq, at
+}
+
+// registeredBefore says catch-up counts context o as earlier than c's registration at record g: by
+// the registration o has in force, or by a context record of o below g, which a registration that
+// the profile starts with has.
+func (r *replay) registeredBefore(o, c string, g int) bool {
+	if other, ok := r.registered[o]; o != c && ok && other.rev < r.registered[c].rev {
+		return true
+	}
+	if g > 0 && r.post.initiallyRegistered(o) {
+		return true
+	}
+	for j := 1; j < g; j++ {
+		if rec := r.post.stream[j-1]; rec.ctx == o && isContextRecord(rec) && !rec.lost {
+			return true
+		}
+	}
+	return false
+}
+
+// newest is the sequence of the newest message in the mailboxes a read of c reads, every one of its
+// session's for a merged read and else its own, or 0. A message there that c's view leaves out
+// counts too.
+func (r *replay) newest(c string, merged bool) uint64 {
+	for a := len(r.post.items) - 1; a >= 0; a-- {
+		it := r.post.items[a]
+		if !it.expired && (it.ctx == c || merged && sessionOf(it.ctx) == sessionOf(c)) {
+			return uint64(a + 1)
+		}
+	}
+	return 0
 }
 
 // effect carries out one Effect and returns the inputs that answer it.
@@ -397,13 +458,20 @@ func (r *replay) effect(s *sessionRig, e client.Effect) ([]client.Input, error) 
 			ans.Challenge = &listenerwire.CatchupTailChallenge{ContextChallenge: native.ContextChallenge{Change: e.Request.RequestID, Challenge: b}}
 		} else {
 			g := r.post.registrationOf(c)
-			at := r.captureOf(c, g)
+			reg, err := r.registrationAt(c, g)
+			if err != nil {
+				return nil, err
+			}
+			accountedSeq, accountedAt := r.firstWatermark(c, g, reg)
+			p := r.positions[c]
 			ans.Result = &listenerwire.CatchupTailResult{
-				MailboxStreamID: streamName(r.post.sid), TailSeq: uint64(len(r.post.items)), TailAt: epochTime(r.post.now),
+				MailboxStreamID: streamName(r.post.sid), TailSeq: r.newest(c, !p.Activated), TailAt: epochTime(r.post.now),
 				Registration: listenerwire.CatchupTailRegistration{
 					Change:                "0f0e0d0c0b0a09080706050403020100",
 					ContextRetirementPair: pairOf(g),
-					Watermark:             listenerwire.CatchupHeadWatermark{MailboxStreamID: streamName(at.sid), ContextWatermark: native.ContextWatermark{Seq: uint64(at.tail), At: epochTime(at.now)}},
+					Watermark:             listenerwire.CatchupHeadWatermark{MailboxStreamID: streamName(reg.sid), ContextWatermark: native.ContextWatermark{Seq: uint64(reg.tail), At: epochTime(reg.now)}},
+					AccountedSeq:          accountedSeq,
+					AccountedAt:           accountedAt,
 				},
 			}
 			r.heard[c] = r.post.now
@@ -422,7 +490,6 @@ func (r *replay) effect(s *sessionRig, e client.Effect) ([]client.Input, error) 
 		if g == 0 {
 			return nil, fmt.Errorf("context %s registers, and the model holds no registration record of it", c)
 		}
-		k := r.post.clients[c]
 		if b := r.challenged[c]; b != nil {
 			if e.Request.Acknowledges == nil || !reflect.DeepEqual(*e.Request.Acknowledges, *b) {
 				return nil, fmt.Errorf("context %s registers again acknowledging %+v, want the binding of its tail check's challenge %+v", c, e.Request.Acknowledges, *b)
@@ -433,22 +500,21 @@ func (r *replay) effect(s *sessionRig, e client.Effect) ([]client.Input, error) 
 			delete(r.challenged, c)
 		}
 		r.serviceRetired[c] = false
-		// The registration is answered under the state it was captured under (captureOf): that of
-		// the registration in force for an equal one, registerN's, which the scope change's
-		// subscription follows, maybe after a restore, or this step's, for a registration again
-		// after a retirement.
-		at := r.captureOf(c, g)
-		r.captures[c] = capture{seq: g, at: at}
-		r.heard[c] = max(r.heard[c], at.now)
+		reg, err := r.registrationAt(c, g)
+		if err != nil {
+			return nil, err
+		}
+		accountedSeq, accountedAt := r.firstWatermark(c, g, reg)
+		r.heard[c] = max(r.heard[c], reg.now)
 		pair := pairOf(g)
 		return []client.Input{client.RegistrationAnswer{Now: now, Context: e.Context,
 			RequestID: e.Request.RequestID,
 			Result: &listenerwire.CatchupRegisterResult{
 				Commit: native.ContextCommitAnswer{
 					Change: e.Request.Change, Seq: uint64(g), RegistrationSeq: pair.Seq, RegistrationStream: pair.Stream,
-					Watermark: native.ContextWatermark{Seq: uint64(at.tail), At: epochTime(at.now)},
+					Watermark: native.ContextWatermark{Seq: uint64(reg.tail), At: epochTime(reg.now)},
 				},
-				MailboxStreamID: streamName(at.sid), AccountedAt: epochTime(k.accAt),
+				MailboxStreamID: streamName(reg.sid), AccountedSeq: accountedSeq, AccountedAt: accountedAt,
 			},
 		}}, nil
 	case client.SendCatchup:
@@ -463,12 +529,13 @@ func (r *replay) effect(s *sessionRig, e client.Effect) ([]client.Input, error) 
 		if head == nil {
 			return nil, errors.New("a catch-up read names no cursor")
 		}
+		merged := e.Request.ReadSeq != nil
 		if !r.connecting {
-			r.attempts[c] = &readAttempt{id: e.Request.RequestID, head: *head}
+			r.attempts[c] = &readAttempt{id: e.Request.RequestID, head: *head, merged: merged}
 			return nil, nil
 		}
-		if *head != uint64(len(r.post.items)) {
-			return nil, fmt.Errorf("context %s connects at %d, behind the mailbox tail %d", c, *head, len(r.post.items))
+		if newest := r.newest(c, merged); newest > *head {
+			return nil, fmt.Errorf("context %s connects at %d, behind the newest message %d of the mailboxes it reads", c, *head, newest)
 		}
 		r.heard[c] = r.post.now
 		return []client.Input{client.CatchupAnswer{Now: now, Context: e.Context, Answer: listenerwire.CatchupCatchupAnswer{
@@ -500,6 +567,7 @@ func (r *replay) effect(s *sessionRig, e client.Effect) ([]client.Input, error) 
 		}
 		return []client.Input{client.HostAnswer{Now: now, Context: e.Context, Ticket: e.Ticket, Outcome: client.HostApplied}}, nil
 	case client.WritePosition:
+		r.positions[r.byID[e.Context]] = e.Position
 		return []client.Input{client.PositionWritten{Now: now, Context: e.Context, Write: e.Write}}, nil
 	case client.Arm:
 		s.armed[e.Timer] = e.At
@@ -565,9 +633,7 @@ func (r *replay) showGap(c string, g client.Gap) error {
 	case g.Kind == native.GapKindStreamReplaced:
 		// The machine shows the change of identity itself, from the tail answer that names the new
 		// identity, which can come a step before the model's client takes it: the model's store_loss
-		// of the messages the restore lost goes with that gap (settleFate). The machine's view
-		// restarts under the new identity with its watermark void.
-		r.voided[c] = true
+		// of the messages the restore lost goes with that gap (settleFate).
 		through, ok := r.restoredThrough[r.post.sid]
 		r.replacedShown[c] = replacedGap{stream: g.MailboxStreamID, through: through, restored: ok}
 	case g.Kind == client.GapContextRetired:
@@ -625,6 +691,26 @@ func (r *replay) view(c string) (client.ContextView, bool) {
 	return s.m.View(r.ids[c])
 }
 
+// register takes each registration the step lands for the first time: what it captured, before the
+// step's own mailbox messages, and, for a context no machine holds yet, the position record its
+// library wrote from the answer.
+func (r *replay) register() {
+	for j := len(r.pre.stream); j < len(r.post.stream); j++ {
+		rec := r.post.stream[j]
+		if rec.kind != "register" || rec.rev != j+1 {
+			continue
+		}
+		c, k := rec.ctx, r.post.clients[rec.ctx]
+		reg := registration{rev: rec.rev, sid: r.post.sid, tail: len(r.pre.items), now: r.post.now}
+		r.registered[c] = reg
+		if _, held := r.view(c); !held {
+			p := r.position(c, k)
+			p.AccountedSeq, p.AccountedAt = r.firstWatermark(c, j+1, reg)
+			r.positions[c] = *p
+		}
+	}
+}
+
 // step drives the machines through the model's step from the last state the replay took to post,
 // and compares them with post. A disagreement names the inputs and effects of the step.
 func (r *replay) step(post *modelState) error {
@@ -638,6 +724,7 @@ func (r *replay) step(post *modelState) error {
 		r.serviceRetired[c] = r.pre.retirement(c) > 0
 		r.retiredShown[c] = nil
 	}
+	r.register()
 	err := r.drive()
 	if err == nil {
 		r.noteViews()
@@ -660,10 +747,11 @@ func (r *replay) step(post *modelState) error {
 func (r *replay) drive() error {
 	pre, post := r.pre, r.post
 	switch post.action {
-	case "copyStep", "rebuildStep", "restartOwner":
+	case "copyStep", "rebuildStep", "restartOwner", "restoreNotifications":
 		// restartOwner, fan-out's restart under a new term, appends a message only where a
 		// restore stopped the owner: the stream_replaced markers of the contexts its checkpoint
-		// registers. Otherwise it writes only fan-out's owner key and fences.
+		// registers. Otherwise it writes only fan-out's owner key and fences. restoreNotifications,
+		// a restore of ENVOY_NOTIFICATIONS alone, appends those markers and keeps the mailbox stream.
 		if post.sid != pre.sid || len(post.items) < len(pre.items) {
 			return fmt.Errorf("%s replaced the mailbox stream", post.action)
 		}
@@ -756,8 +844,13 @@ func (r *replay) drive() error {
 		}
 		r.wire["O"], r.attempts["O"], r.leaving["O"] = nil, nil, true
 		r.retentionShown["O"] = false
+		p, held := r.positions["N"]
+		if !held {
+			return errors.New("startN has no position record from its registration")
+		}
 		if err := r.input(s, client.ChangeScope{Now: r.clock, From: r.ids["O"], To: client.ContextConfig{
 			ID: r.ids["N"], Scope: scopeOf("N"), Projects: []string{project}, Topics: []string{originSubject("A"), originSubject("B")},
+			Position: &p,
 		}}); err != nil {
 			return err
 		}
@@ -766,11 +859,7 @@ func (r *replay) drive() error {
 		// The stalled host takes no frame: the frames of its window wait on the wire until the
 		// model's client handles them, so the machine meets nothing to wait for.
 	case "publish", "commitStep", "installCopyFence", "installMailboxFence", "activate", "writerPass",
-		"takeover", "retireO", "absenceRetire", "tick", "expire", "restoreFanout", "stutter":
-	case "registerN":
-		// The library's registration of N, which the machine sends when the scope change
-		// subscribes N (startN): the catch-up service answers it under this step's state.
-		r.registered["N"] = registration{sid: post.sid, tail: len(post.items), now: post.now}
+		"takeover", "retireO", "absenceRetire", "tick", "expire", "restoreFanout", "registerN", "stutter":
 	default:
 		return fmt.Errorf("action %q, which the replay does not map", post.action)
 	}
@@ -886,7 +975,7 @@ func (r *replay) readNext(c string) error {
 		return r.input(s, client.CatchupAnswer{Now: r.clock, Context: r.ids[c], Answer: listenerwire.CatchupCatchupAnswer{
 			RequestID: a.id,
 			Result: &listenerwire.CatchupFramesResult{
-				MailboxStreamID: streamName(post.sid), TailSeq: uint64(len(post.items)), TailAt: epochTime(post.now), LastFrameSeq: a.head,
+				MailboxStreamID: streamName(post.sid), TailSeq: r.newest(c, a.merged), TailAt: epochTime(post.now), LastFrameSeq: a.head,
 			},
 		}})
 	}
@@ -899,8 +988,9 @@ func (r *replay) readNext(c string) error {
 		// behind the position the read reached.
 		delete(r.attempts, c)
 		result := &listenerwire.CatchupFramesResult{
-			MailboxStreamID: streamName(post.sid), TailSeq: uint64(len(post.items)), TailAt: epochTime(post.now), LastFrameSeq: a.head,
+			MailboxStreamID: streamName(post.sid), TailSeq: max(a.head, r.newest(c, a.merged)), TailAt: epochTime(post.now), LastFrameSeq: a.head,
 		}
+		// The gap names the message after the tail that the read captured, which can be above tail_seq.
 		if k.gapFlag && a.first == 0 {
 			result.Gap = &native.CatchupGap{Kind: native.GapKindRetention, FirstSeq: uint64(len(post.items)) + 1}
 		}
@@ -919,7 +1009,14 @@ func (r *replay) readNext(c string) error {
 		return nil
 	}
 	q := kp.rseq
-	if q < 1 || q > len(post.items) {
+	if q == 0 {
+		// The marker that starts the view again: every item of a client's own mailbox is in its
+		// view, so it is the first one there above the position.
+		if q = pre.nextOwn(c, k.rseq); q == 0 || pre.items[q-1].kind != "register" {
+			return fmt.Errorf("the model's read of %s starts its view again, and the next message of its own mailbox after %d is %d, no registration marker", c, k.rseq, q)
+		}
+	}
+	if q > len(post.items) {
 		return fmt.Errorf("the model's read of %s handles mailbox message %d, past the mailbox", c, q)
 	}
 	held := r.machineLive(c)
@@ -981,7 +1078,7 @@ func (r *replay) endStale(c string) {
 }
 
 // noteViews takes what each context's view shows after a step: a replaced stream's frames may be
-// gone (endStale), and a completed read ends a voided watermark.
+// gone (endStale), and a client that took a new mailbox_stream_id dropped its live frames.
 func (r *replay) noteViews() {
 	for _, c := range contexts {
 		r.endStale(c)
@@ -990,9 +1087,6 @@ func (r *replay) noteViews() {
 		c, err := r.post.pickedContext()
 		if err != nil {
 			return
-		}
-		if r.pre.clients[c].reading && !r.post.clients[c].reading {
-			r.voided[c] = false
 		}
 		// The model's client takes a new mailbox_stream_id by starting its view again from the new
 		// stream's first copy, and drops every live frame it held: that read covers them. The
@@ -1054,11 +1148,15 @@ func (r *replay) settleFate() error {
 	for c, keys := range r.pending {
 		r.pending[c] = slices.DeleteFunc(keys, func(k fateKey) bool { _, ok := r.fate[k]; return ok })
 	}
-	if post.action == "readNext" && pre.clients[acting].reading && !post.clients[acting].reading {
-		if p := r.pending[acting]; len(p) > 0 {
+	if post.action == "readNext" {
+		k := post.clients[acting]
+		if p := r.pending[acting]; !k.reading && len(p) > 0 {
 			return fmt.Errorf("the model's read of %s gave sources %v a retention gap, and the machine's read showed none", acting, srcsOf(p))
 		}
-		r.retentionShown[acting] = false
+		// Each read reports its retention gap once, and one that starts the view again is another.
+		if !k.reading || k.rseq == 0 {
+			r.retentionShown[acting] = false
+		}
 	}
 	return nil
 }
@@ -1117,4 +1215,398 @@ func TestTheDriverTakesTheAdaptersOwnEffects(t *testing.T) {
 			t.Errorf("effect %T answered %v, %v; want nothing", e, inputs, err)
 		}
 	}
+}
+
+// A read's tail includes retained messages in the mailboxes it reads, even excluded sibling
+// markers, but not another session's messages or expired copies. Catches a stream-wide tail, an
+// own-mailbox tail for a merged read, and a merged tail for an own-mailbox read.
+func TestTheDriverFindsTheTailOfTheMailboxesRead(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		items  []mailboxItem
+		merged bool
+		want   uint64
+	}{
+		{name: "empty mailboxes", merged: true},
+		{name: "another session alone", items: []mailboxItem{{ctx: "R", kind: "copy"}}, merged: true},
+		{name: "own mailbox excludes sibling", items: []mailboxItem{
+			{ctx: "N", kind: "register"}, {ctx: "O", kind: "copy"}, {ctx: "R", kind: "copy"},
+		}, want: 1},
+		{name: "merged read includes excluded sibling marker", items: []mailboxItem{
+			{ctx: "N", kind: "register"}, {ctx: "O", kind: "rebuild_complete"}, {ctx: "R", kind: "copy"},
+		}, merged: true, want: 2},
+		{name: "expired newest item", items: []mailboxItem{
+			{ctx: "N", kind: "register"}, {ctx: "O", kind: "copy", expired: true},
+		}, merged: true, want: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := &replay{post: &modelState{items: tc.items}}
+			if got := r.newest("N", tc.merged); got != tc.want {
+				t.Fatalf("mailboxes' newest message = %d, want %d", got, tc.want)
+			}
+		})
+	}
+	t.Run("merged read activates before the excluded sibling tail", func(t *testing.T) {
+		init := &modelState{
+			action: "init", profile: "restore", sid: 1,
+			stream: []record{{kind: "msg", topic: "D"}, {kind: "msg", topic: "D"}},
+			items:  []mailboxItem{{ctx: "O", kind: "copy", src: 1}, {ctx: "O", kind: "copy", src: 2}},
+			clients: map[string]clientState{
+				"O": {st: "up", sid: 1, restoredThrough: noRestore, floor: noRestore, mseq: 2, rseq: 2, srcSeq: 2},
+				"N": {st: "idle", sid: 1, restoredThrough: noRestore, floor: noRestore},
+				"R": {st: "idle", sid: 1, restoredThrough: noRestore, floor: noRestore},
+			},
+			fate: map[fateKey]string{{sessionOf("O"), 1}: "delivered", {sessionOf("O"), 2}: "delivered"},
+		}
+		r, err := newReplay(init)
+		if err != nil {
+			t.Fatal(err)
+		}
+		advance := func(action string, n, o clientState, stream []record, items []mailboxItem) {
+			t.Helper()
+			post := *r.post
+			post.action, post.stream, post.items = action, stream, items
+			post.clients = map[string]clientState{"N": n, "O": o, "R": init.clients["R"]}
+			post.picks = modelreplay.Record{"c": modelreplay.Variant{Tag: "Some", Value: "N"}}
+			if err := r.step(&post); err != nil {
+				t.Fatalf("%s: %v", action, err)
+			}
+		}
+		n, o := init.clients["N"], init.clients["O"]
+		stream := append(slices.Clone(init.stream), record{kind: "register", ctx: "N", rev: 3})
+		n.reg = 3
+		advance("registerN", n, o, stream, init.items)
+		n.st, n.reading, o.st = "up", true, "stopped"
+		advance("startN", n, o, stream, init.items)
+		items := append(slices.Clone(init.items), mailboxItem{ctx: "N", kind: "register", src: 3}, mailboxItem{ctx: "O", kind: "rebuild_complete"})
+		n.live = []int{3}
+		advance("rebuildStep", n, o, stream, items)
+		n.rseq, n.mseq = 3, 3
+		advance("readNext", n, o, stream, items)
+		n.rseq, n.reading, n.live = 4, false, nil
+		advance("readNext", n, o, stream, items)
+	})
+}
+
+// N inherits O's nonzero watermark, a second own marker takes that captured first watermark before
+// rereading, and a relanded registration keeps its captured triple while startN takes the new pair.
+// Catches either answer substituting accounted_seq 0 and a start keeping the record's old pair.
+func TestTheReplayUsesTheCapturedFirstWatermarkSequence(t *testing.T) {
+	t.Parallel()
+	init := &modelState{
+		action: "init", profile: "restore", sid: 1,
+		stream: []record{{kind: "msg", topic: "D"}, {kind: "msg", topic: "D"}},
+		items:  []mailboxItem{{ctx: "O", kind: "copy", src: 1}, {ctx: "O", kind: "copy", src: 2}},
+		clients: map[string]clientState{
+			"O": {st: "up", sid: 1, restoredThrough: noRestore, floor: noRestore, mseq: 2, rseq: 2, srcSeq: 2},
+			"N": {st: "idle", sid: 1, restoredThrough: noRestore, floor: noRestore},
+			"R": {st: "idle", sid: 1, restoredThrough: noRestore, floor: noRestore},
+		},
+		fate: map[fateKey]string{{sessionOf("O"), 1}: "delivered", {sessionOf("O"), 2}: "delivered"},
+	}
+	r, err := newReplay(init)
+	if err != nil {
+		t.Fatal(err)
+	}
+	step := func(action string, change func(*modelState)) {
+		t.Helper()
+		post := *r.post
+		post.clients = make(map[string]clientState, len(r.post.clients))
+		for c, k := range r.post.clients {
+			post.clients[c] = k
+		}
+		post.action = action
+		change(&post)
+		if err := r.step(&post); err != nil {
+			t.Fatalf("%s: %v", action, err)
+		}
+	}
+	step("registerN", func(post *modelState) {
+		post.stream = append(slices.Clone(post.stream), record{kind: "register", ctx: "N", rev: 3})
+		k := post.clients["N"]
+		k.reg = 3
+		post.clients["N"] = k
+	})
+	step("startN", func(post *modelState) {
+		k := post.clients["O"]
+		k.st = "stopped"
+		post.clients["O"] = k
+		k = post.clients["N"]
+		k.st, k.reading = "up", true
+		post.clients["N"] = k
+	})
+	if v, _ := r.view("N"); v.AccountedSeq != 2 {
+		t.Fatalf("start wrote accounted_seq %d, want O's captured 2", v.AccountedSeq)
+	}
+	pickN := modelreplay.Record{"c": modelreplay.Variant{Tag: "Some", Value: "N"}}
+	step("copyStep", func(post *modelState) {
+		post.items = append(slices.Clone(post.items), mailboxItem{ctx: "N", kind: "register", src: 3})
+		k := post.clients["N"]
+		k.live = []int{3}
+		post.clients["N"] = k
+	})
+	step("readNext", func(post *modelState) {
+		k := post.clients["N"]
+		k.mseq, k.rseq = 3, 3
+		post.clients["N"] = k
+		post.picks = pickN
+	})
+	step("readNext", func(post *modelState) {
+		k := post.clients["N"]
+		k.reading, k.live = false, nil
+		post.clients["N"] = k
+		post.picks = pickN
+	})
+	step("tick", func(post *modelState) { post.now = 1 })
+	step("heartbeat", func(post *modelState) {
+		k := post.clients["N"]
+		k.reading, k.gapFlag = true, true
+		post.clients["N"] = k
+		post.picks = pickN
+	})
+	step("readNext", func(post *modelState) {
+		k := post.clients["N"]
+		k.reading, k.gapFlag, k.accAt = false, false, 1
+		post.clients["N"] = k
+		post.picks = pickN
+	})
+	if v, _ := r.view("N"); v.AccountedSeq != 3 {
+		t.Fatalf("read after tick wrote accounted_seq %d, want 3", v.AccountedSeq)
+	}
+	before, _ := r.view("N")
+	s := r.sessions[sessionOf("N")]
+	timer := client.Timer{Kind: client.TimerHeartbeat, Context: r.ids["N"]}
+	if at := s.armed[timer]; r.clock.Before(at) {
+		r.clock = at
+	}
+	r.journal = nil
+	if err := r.input(s, client.TimerFired{Now: r.clock, Timer: timer}); err != nil {
+		t.Fatal(err)
+	}
+	after, _ := r.view("N")
+	if !reflect.DeepEqual(before, after) {
+		t.Fatalf("ordinary same-pair heartbeat changed the locally advanced position: before %+v, after %+v", before, after)
+	}
+	for _, j := range r.journal {
+		switch j.v.(type) {
+		case client.SendCatchup, client.WritePosition:
+			t.Fatalf("ordinary same-pair heartbeat called for %s", r.describe(j.v))
+		}
+	}
+	step("rebuildStep", func(post *modelState) {
+		post.items = append(slices.Clone(post.items), mailboxItem{ctx: "N", kind: "register", src: 3})
+		k := post.clients["N"]
+		k.live = []int{4}
+		post.clients["N"] = k
+	})
+	step("handleLive", func(post *modelState) {
+		k := post.clients["N"]
+		k.rseq, k.floor, k.accAt, k.reading, k.gapFlag, k.live = 0, 3, 0, true, true, nil
+		post.clients["N"] = k
+		post.picks = pickN
+	})
+	if v, _ := r.view("N"); v.AccountedSeq != 2 {
+		t.Fatalf("second marker wrote accounted_seq %d, want the captured first watermark 2", v.AccountedSeq)
+	}
+	t.Run("relanded registration takes the pair in force at startN", func(t *testing.T) {
+		t.Parallel()
+		r, err := newReplay(init)
+		if err != nil {
+			t.Fatal(err)
+		}
+		advance := func(action string, change func(*modelState)) {
+			t.Helper()
+			post := *r.post
+			post.clients = make(map[string]clientState, len(r.post.clients))
+			for c, k := range r.post.clients {
+				post.clients[c] = k
+			}
+			post.action = action
+			change(&post)
+			if err := r.step(&post); err != nil {
+				t.Fatalf("%s: %v", action, err)
+			}
+		}
+		advance("registerN", func(post *modelState) {
+			post.stream = append(slices.Clone(post.stream), record{kind: "register", ctx: "N", rev: 3})
+			k := post.clients["N"]
+			k.reg = 3
+			post.clients["N"] = k
+		})
+		advance("restoreNotifications", func(post *modelState) {
+			stream := slices.Clone(post.stream)
+			stream[2].lost = true
+			post.stream = append(stream, record{kind: "register", ctx: "N", rev: 3})
+		})
+		advance("startN", func(post *modelState) {
+			k := post.clients["O"]
+			k.st = "stopped"
+			post.clients["O"] = k
+			k = post.clients["N"]
+			k.st, k.reading, k.reg = "up", true, 4
+			post.clients["N"] = k
+		})
+		if v, _ := r.view("N"); v.RegistrationSeq != 4 || v.AccountedSeq != 2 {
+			t.Fatalf("startN under relanded registration gave pair %d watermark %d, want 4 and 2", v.RegistrationSeq, v.AccountedSeq)
+		}
+	})
+	t.Run("firstWatermark recomputes over current durable positions and bounds by original capture", func(t *testing.T) {
+		t.Parallel()
+		reg := registration{rev: 3, sid: 1, tail: 2, now: 1}
+		base := func(pos map[string]native.NativePosition) *replay {
+			return &replay{
+				post:       &modelState{profile: "restore", sid: 1, now: 2, stream: []record{{kind: "msg"}, {kind: "msg"}, {kind: "register", ctx: "N", rev: 3}}},
+				registered: map[string]registration{"O": {rev: 0, sid: 1, now: 0}, "N": reg},
+				positions:  pos,
+			}
+		}
+		for _, tc := range []struct {
+			name    string
+			pos     map[string]native.NativePosition
+			wantSeq uint64
+			wantAt  time.Time
+		}{
+			{
+				name:    "durable advance stays bounded by original capture",
+				pos:     map[string]native.NativePosition{"O": {MailboxStreamID: "mbx-1", AccountedSeq: 5, AccountedAt: epochTime(2)}},
+				wantSeq: 2, wantAt: epochTime(1),
+			},
+			{
+				name:    "earlier durable position below original capture lowers answer",
+				pos:     map[string]native.NativePosition{"O": {MailboxStreamID: "mbx-1", AccountedSeq: 1, AccountedAt: epochTime(0)}},
+				wantSeq: 1, wantAt: epochTime(0),
+			},
+			{
+				name: "missing earlier durable position voids",
+				pos:  map[string]native.NativePosition{},
+			},
+			{
+				name: "wrong mailbox identity voids",
+				pos:  map[string]native.NativePosition{"O": {MailboxStreamID: "mbx-2", AccountedSeq: 2, AccountedAt: epochTime(1)}},
+			},
+			{
+				name: "zero accounted_at voids",
+				pos:  map[string]native.NativePosition{"O": {MailboxStreamID: "mbx-1", AccountedSeq: 2}},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				seq, at := base(tc.pos).firstWatermark("N", 3, reg)
+				if seq != tc.wantSeq || !at.Equal(tc.wantAt) {
+					t.Fatalf("firstWatermark = (%d, %s), want (%d, %s)", seq, stamp(at), tc.wantSeq, stamp(tc.wantAt))
+				}
+			})
+		}
+		t.Run("own earlier registration lowers answer", func(t *testing.T) {
+			t.Parallel()
+			reg5 := registration{rev: 5, sid: 1, tail: 4, now: 1}
+			r := &replay{
+				post: &modelState{profile: "restore", sid: 1, now: 1, stream: []record{
+					{kind: "msg"}, {kind: "msg"}, {kind: "register", ctx: "N", rev: 3}, {kind: "msg"}, {kind: "register", ctx: "N", rev: 5},
+				}},
+				registered: map[string]registration{"O": {rev: 0, sid: 1, now: 0}, "N": reg5},
+				positions: map[string]native.NativePosition{
+					"O": {MailboxStreamID: "mbx-1", AccountedSeq: 4, AccountedAt: epochTime(1)},
+					"N": {MailboxStreamID: "mbx-1", AccountedSeq: 1, AccountedAt: epochTime(0)},
+				},
+			}
+			seq, at := r.firstWatermark("N", 5, reg5)
+			if seq != 1 || !at.Equal(epochTime(0)) {
+				t.Fatalf("firstWatermark with own earlier registration = (%d, %s), want (1, %s)", seq, stamp(at), stamp(epochTime(0)))
+			}
+		})
+	})
+	t.Run("unchanged retry and second marker see earlier durable advance", func(t *testing.T) {
+		t.Parallel()
+		r, err := newReplay(init)
+		if err != nil {
+			t.Fatal(err)
+		}
+		advance := func(action string, change func(*modelState)) {
+			t.Helper()
+			post := *r.post
+			post.clients = make(map[string]clientState, len(r.post.clients))
+			for c, k := range r.post.clients {
+				post.clients[c] = k
+			}
+			post.action = action
+			change(&post)
+			if err := r.step(&post); err != nil {
+				t.Fatalf("%s: %v", action, err)
+			}
+		}
+		pickO := modelreplay.Record{"c": modelreplay.Variant{Tag: "Some", Value: "O"}}
+		pickN := modelreplay.Record{"c": modelreplay.Variant{Tag: "Some", Value: "N"}}
+		advance("tick", func(post *modelState) { post.now = 1 })
+		advance("registerN", func(post *modelState) {
+			post.stream = append(slices.Clone(post.stream), record{kind: "register", ctx: "N", rev: 3})
+			k := post.clients["N"]
+			k.reg, k.accAt = 3, 0
+			post.clients["N"] = k
+		})
+		advance("heartbeat", func(post *modelState) {
+			k := post.clients["O"]
+			k.reading, k.gapFlag = true, true
+			post.clients["O"] = k
+			post.picks = pickO
+		})
+		advance("readNext", func(post *modelState) {
+			k := post.clients["O"]
+			k.reading, k.gapFlag, k.accAt = false, false, 1
+			post.clients["O"] = k
+			post.picks = pickO
+		})
+		advance("startN", func(post *modelState) {
+			k := post.clients["O"]
+			k.st = "stopped"
+			post.clients["O"] = k
+			k = post.clients["N"]
+			k.st, k.reading, k.gapFlag = "up", true, true
+			post.clients["N"] = k
+		})
+		var retryAt time.Time
+		for _, j := range r.journal {
+			if ans, ok := j.v.(client.RegistrationAnswer); ok && ans.Result != nil {
+				retryAt = ans.Result.AccountedAt
+			}
+		}
+		if !retryAt.Equal(epochTime(1)) {
+			t.Fatalf("unchanged retry RegistrationAnswer accounted_at = %s, want %s from O's durable advance", stamp(retryAt), stamp(epochTime(1)))
+		}
+		advance("copyStep", func(post *modelState) {
+			post.items = append(slices.Clone(post.items), mailboxItem{ctx: "N", kind: "register", src: 3})
+			k := post.clients["N"]
+			k.live = []int{3}
+			post.clients["N"] = k
+		})
+		advance("readNext", func(post *modelState) {
+			k := post.clients["N"]
+			k.mseq, k.rseq = 3, 3
+			post.clients["N"] = k
+			post.picks = pickN
+		})
+		advance("readNext", func(post *modelState) {
+			k := post.clients["N"]
+			k.reading, k.gapFlag, k.accAt, k.live = false, false, 1, nil
+			post.clients["N"] = k
+			post.picks = pickN
+		})
+		advance("rebuildStep", func(post *modelState) {
+			post.items = append(slices.Clone(post.items), mailboxItem{ctx: "N", kind: "register", src: 3})
+			k := post.clients["N"]
+			k.live = []int{4}
+			post.clients["N"] = k
+		})
+		advance("handleLive", func(post *modelState) {
+			k := post.clients["N"]
+			k.rseq, k.floor, k.accAt, k.reading, k.gapFlag, k.live = 0, 3, 1, true, false, nil
+			post.clients["N"] = k
+			post.picks = pickN
+		})
+		if v, _ := r.view("N"); !v.AccountedAt.Equal(epochTime(1)) || v.AccountedSeq != 2 {
+			t.Fatalf("second marker wrote (%d, %s), want (2, %s)", v.AccountedSeq, stamp(v.AccountedAt), stamp(epochTime(1)))
+		}
+	})
 }

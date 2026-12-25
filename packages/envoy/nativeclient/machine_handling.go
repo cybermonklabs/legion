@@ -86,7 +86,7 @@ func (m *Machine) next(c *contextState, now time.Time) bool {
 		m.replay(c, j)
 		return true
 	}
-	if m.nextInherited(c) {
+	if m.nextInherited(c, now) {
 		return true
 	}
 	if !c.reading {
@@ -258,9 +258,6 @@ type withheldCount struct {
 	count   uint64
 }
 
-// withheld passes a withheld item, the place of a copy of the context's own mailbox that its token
-// no longer sees: its receipt has outcome gap, so mailbox_seq passes it, and the host is shown
-// nothing of it but the count of its request's withheld items, once that request's read ends.
 func (m *Machine) withheld(c *contextState, f *native.Frame) {
 	c.withheld.request = f.CatchupRequestID
 	c.withheld.count++
@@ -316,23 +313,23 @@ func (c *contextState) reloadableIssueState() []IssueState {
 	return state
 }
 
-// pass moves the position past frame f: read_seq always, and mailbox_seq for the context's own
-// mailbox. The context's activation point sets activated.
 func (m *Machine) pass(c *contextState, f *native.Frame) {
 	own := f.Subject == c.mailbox
 	if own && c.activatesAt(f) {
 		c.pos.Activated = true
 	}
 	c.pos.ReadSeq = max(c.pos.ReadSeq, f.Sequence)
-	if own {
+	if own && c.pos.Activated {
 		c.pos.MailboxSeq = max(c.pos.MailboxSeq, f.Sequence)
 	}
 }
 
-// advance passes frame f, and for a copy the host handled moves source_seq under its source
-// stream: source_seq is the highest source the context handled, which a refused copy is not.
+// source_seq is the highest source the host handled, which a refused copy is not.
 func (m *Machine) advance(c *contextState, f *native.Frame) {
 	m.pass(c, f)
+	if !c.pos.Activated && f.Subject == c.mailbox {
+		c.pos.MailboxSeq = max(c.pos.MailboxSeq, f.Sequence)
+	}
 	if cp := f.Item.Copy; cp != nil && cp.SourceSeq != nil {
 		if cp.SourceStreamID != c.pos.SourceStreamID {
 			c.pos.SourceStreamID, c.pos.SourceSeq = cp.SourceStreamID, *cp.SourceSeq
@@ -427,19 +424,19 @@ func (m *Machine) hostAnswer(c *contextState, now time.Time, ticket uint64, outc
 		m.advance(c, it.frame)
 		m.queueWrite(c, native.OutcomeGap)
 	case it.gap.Kind == native.GapKindStreamReplaced:
-		if m.replace(c) {
+		if m.replace(c, it.gap.MailboxStreamID) {
 			m.queueWrite(c, native.OutcomeGap)
 		}
 	}
 }
 
-// replace restarts the view under the new identity once the host holds the stream_replaced gap:
-// mailbox_seq and read_seq at 0, from the new stream's first copy, and the watermark, the source
-// pair and activated void, since a context keeps its own values only while its mailbox_stream_id is
-// current.
-func (m *Machine) replace(c *contextState) bool {
-	id := c.replacing
-	if id == "" {
+// replace restarts the view under identity id once the host holds the stream_replaced gap that
+// names it: mailbox_seq and read_seq at 0, from the new stream's first copy, and the watermark, the
+// source pair and activated void, since a context keeps its own values only while its
+// mailbox_stream_id is current. Where a tail answer named another identity while the host held the
+// gap, it moves nothing and says false: that identity's own gap waits in the notices.
+func (m *Machine) replace(c *contextState, id string) bool {
+	if c.replacing != id {
 		return false
 	}
 	c.replacing = ""

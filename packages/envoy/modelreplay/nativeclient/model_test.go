@@ -33,9 +33,9 @@ func sessionOf(c string) string {
 // record is one record of ENVOY_NOTIFICATIONS (the model's Src) at its position, its list index
 // plus one.
 type record struct {
-	kind, ctx, topic string
-	named, term, at  int
-	lost             bool
+	kind, ctx, topic     string
+	named, term, at, rev int
+	lost                 bool
 }
 
 // mailboxItem is one message of ENVOY_MAILBOXES (the model's Item) at its mailbox sequence, its
@@ -181,7 +181,7 @@ func decodeRecord(v modelreplay.Value, where string) (record, error) {
 	for _, f := range []struct {
 		name string
 		dst  *int
-	}{{"named", &r.named}, {"term", &r.term}, {"at", &r.at}} {
+	}{{"named", &r.named}, {"term", &r.term}, {"at", &r.at}, {"rev", &r.rev}} {
 		if *f.dst, err = intOf(rec[f.name], where+"."+f.name); err != nil {
 			return record{}, err
 		}
@@ -401,6 +401,17 @@ func (m *modelState) pred(c string, q int) int {
 		}
 	}
 	return p
+}
+
+// nextOwn is the sequence of the first message of c's own mailbox after sequence q that has not
+// expired, or 0.
+func (m *modelState) nextOwn(c string, q int) int {
+	for a := q; a < len(m.items); a++ {
+		if it := m.items[a]; it.ctx == c && !it.expired {
+			return a + 1
+		}
+	}
+	return 0
 }
 
 // actPoint is the model's actPoint.
