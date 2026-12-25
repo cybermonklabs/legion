@@ -97,9 +97,6 @@ func (s *server) refuseFailedRead(w http.ResponseWriter, r *http.Request, err er
 	s.refuseDispatchRead(w, r, what, "register_gate", cause)
 }
 
-// refuseDispatchRead answers a Dispatch read that failed with 502 DISPATCH_FAILED, naming the read
-// and its error, and logs both with logged's attributes: the error is what tells a read that ran
-// out of time from a refused connection (INFRA-9925).
 func (s *server) refuseDispatchRead(w http.ResponseWriter, r *http.Request, what, operation string, err error, logged ...any) {
 	s.log.Warn("api: a Dispatch read failed, so the operation was refused", append([]any{"read", what, "operation", operation, "error", err}, logged...)...)
 	s.writeFailure(w, r, http.StatusBadGateway, "DISPATCH_FAILED", fmt.Sprintf("Dispatch read of %s failed: %v; retry %s", what, err, operation))

@@ -25,15 +25,6 @@ import (
 
 const requestTimeout = 10 * time.Second
 
-// planReadTimeout bounds PlanDocument's version request, where every other request has
-// requestTimeout. Dispatch stores the task starts of the version below each one this read asks for
-// (INFRA-9925), so a read of the next version answers in about as long as a read without task
-// identities: 0.5 to 1 s for version 288 of BET-2724's plan, 720 KB. But the first read of a plan
-// after Dispatch began to store them walks down as far as its oldest task's run goes, and stores
-// nothing until the walk ends, so a walk longer than the timeout fails each time it is tried: 3.1 s
-// for that plan's 288 versions with 8 parsers on 16 processors, about 11 ms a version, so
-// requestTimeout would cover only about 800 such versions after the 1 s the read itself takes, and
-// this bound about 5,000.
 const planReadTimeout = time.Minute
 
 const unstampedUserAgent = "legion-daemon/(devel)"

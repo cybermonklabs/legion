@@ -17,11 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-// textsRead counts the stored version texts that the statements on the pool it traces returned:
-// the rows of each statement that reads a version's text through the versions accessor
-// (versions.TextOf, whose SQL calls artifact_version_text). The driver receives a statement's
-// whole result, rows its reader never scans included, so the count is the stored text a read
-// moved, not the text it parsed.
 type textsRead struct{ rows atomic.Int64 }
 
 type readsTextKey struct{}
@@ -197,8 +192,6 @@ func TestATaskIdentityReadStopsWhereEveryRunEnds(t *testing.T) {
 	if stored != 0 {
 		t.Errorf("a read that did not follow old stored the starts of %d versions, want none", stored)
 	}
-	// The control: a read of version 2, which asks for old, follows old's run to version 1 and
-	// answers its error.
 	_, oldBlocks, err := VersionBlocks(versions.Stored{Text: old})
 	if err != nil {
 		t.Fatalf("list old's blocks: %v", err)
