@@ -509,10 +509,8 @@ order:
 
 - `migration <version>_<name>` for each migration of the image the database has not recorded.
 - `pass <name>` for each required release pass not yet finished ([Migrations](#migrations)):
-  `pass document-search-fill`, `pass session-titles-fill`, `pass version-counts-fill` (while
-  this build's receipt is missing), `pass issue-sessions-fill` (while its progress row remains or
-  its table is missing, with or without a dashboard build), `pass decisions-phase-1` (while this
-  build's receipt is missing), `pass parent-status-repair` (with a project in
+  `pass version-counts-fill` (while this build's receipt is missing), `pass decisions-phase-1`
+  (while this build's receipt is missing), `pass parent-status-repair` (with a project in
   `DISPATCH_PARENT_STATUS_RULE_PROJECTS`, while this build's receipt is missing) and
   `pass project-owners`.
 - `assets` when this version's dashboard build or its asset links are not stored.
@@ -1384,9 +1382,8 @@ files and configuration that its servers will use:
    again and applies pending migrations. It refuses a `text_trees` that a rollback left a plain
    table under its recorded partitioning migrations, printing the recovery, and makes this build's
    display-tree partition of `text_trees`, logging a failure without failing. It then runs the
-   release passes in this order: the `document_search` fill, the `session_titles` fill, the
-   `artifact_version_counts` fill, the `issue_sessions` fill, the decisions step's first phase, the
-   parent status repair (with a project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`), the
+   release passes in this order: the `artifact_version_counts` fill, the decisions step's first
+   phase, the parent status repair (with a project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`), the
    project owners pass, and the dashboard assets' publication and pruning. It logs how many asks are
    outside the anchor artifact index, zero included. After the release passes, it builds the
    search indexes where any is missing and the search table holds at most 64 MiB, and otherwise
@@ -1403,8 +1400,7 @@ files and configuration that its servers will use:
    again, beside the boot repairs, so it reopens a listed issue that a server of the earlier list
    closed over an open one before that run; one closed after it waits for the next start or
    `migrate` run.
-   It waits for every prerequisite, the finished `issue_sessions` fill included even when its web
-   dist has no `index.html`, before it builds the application or starts the Legion facts
+   It waits for every prerequisite before it builds the application or starts the Legion facts
    consumer. To check the database prerequisites without starting a server, run
    `envoy-dispatch migrate wait` with the same image and configuration. It reads the
    prerequisites every two seconds without running them, exits 0 once they are complete, and
@@ -1425,19 +1421,35 @@ A failed build in a step-off server leaves its migration pending and does not pr
 Do not start a release that defers these indexes while an earlier release is still building them during startup.
 Before rolling back to a release that builds them at startup, wait until all their migration versions are recorded.
 
+This version reads what nine one-time fills of earlier releases wrote as complete, and runs none of them.
+Before you upgrade an existing database, run this query on it.
+If it does not answer `0`, run `legion-envoy-v45.3.0` on the database until it does, then upgrade:
+
+```sql
+select (select count(*) from session_titles_backfill)
+     + (select count(*) from issue_sessions_fill)
+     + (select count(*) from document_search_backfill where not done)
+     + (select count(*) from embeddings_project_key_backfill where not done)
+     + (select count(*) from search_items_fill where not done)
+     + (select count(*) from issue_resolved_fill where not done)
+     + (select count(*) from priority_members_fill where not done)
+     + (select count(*) from priority_members_fields_fill where not done)
+     + (select count(*) from priority_members_order_fill where not done) as unfinished;
+```
+
+Otherwise searches, issue lists, priorities and session names leave out or misreport the rows a fill had not reached.
+A database this version creates has no older rows and needs no fill, whatever the query answers.
+
+`migrate` also fails when it cannot count the asks outside `asks_anchor_artifact_id`; a start with
+the step off only logs a warning for that count.
+
 What the release passes leave, and how each one fails:
 
-- The `document_search` fill takes about 35 seconds on a production-shaped database, and a later
-  run reads its one progress row and stops. `migrate` also fails when it cannot count the asks
-  outside `asks_anchor_artifact_id`; a start with the step off only logs a warning for that count.
 - The `artifact_version_counts` fill stores the version count of each document that has none, in
   batches of up to 1,000 documents. A document with no stored count is counted when it is read, so
   the fill changes no answer. No table can say when the fill is done, because a document made
   later with no version also has no stored count, so the pass records a receipt in
   `release_pass_receipts` for this build, as the decisions step's first phase does.
-- The `issue_sessions` fill commits batches of up to 5,000 events, keeps its cursor in
-  `issue_sessions_fill` and deletes that row after its last batch. The Legion facts consumer and
-  the Legion board read the table, so neither starts before the fill ends.
 - The decisions step's first phase records a receipt in `release_pass_receipts`, keyed by the pass
   and this build: the stamped commit, or the executable's hash in a build that was not stamped.
   It records the receipt even when nothing was owed. Readiness reads this build's receipt, not

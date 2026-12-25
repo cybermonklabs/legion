@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"maps"
 	"math"
 	"net/http"
@@ -19,12 +18,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -35,7 +31,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -783,7 +778,6 @@ func TestSearchAndWritesRideOutAnAzureOutage(t *testing.T) {
 
 	ctx := context.Background()
 	windowOwedOwners(t, deps)
-	fillCoverageCounts(t, database)
 	processAllPending(t, database, client)
 	var embeddedDuringOutage, dead bool
 	messageWindow := "select %s from embeddings where kind = 'message_block' and split_part(id, '#', 1) = 'message/' || $1"
@@ -1015,29 +1009,22 @@ func TestMeaningSearchFindsOtherItemsPastOneLongMessagesWindows(t *testing.T) {
 // that asked, so a small project's windows lose to a larger project's nearer ones. The message
 // arm reads the project on the window row itself (meaningProjectScope.candidateProject) inside
 // its candidate select, so the limit is spent on that project alone.
-//
-// The fill's row is recorded done, because this is the world the column's own predicate is
-// read in: every row here was written by this release's writers and carries its project
-// already, and a deployment reaches that state at the boot after the pass finishes
-// (meaningStatementFor). Until it does, a scoped search reads the owner each arm joins, which
-// the test below and TestAProjectScopedSearchAnswersWhileTheFillIsStillLabelling stand on.
 func TestProjectScopedSearchFindsItsMessagesPastMoreNearerWindowsThanTheArmTakes(t *testing.T) {
 	t.Parallel()
-	requireMessagesPastAnotherProjectsCrowd(t, true)
+	requireMessagesPastAnotherProjectsCrowd(t, "")
 }
 
-// TestProjectScopedSearchFindsItsMessagesPastThatCrowdWhileTheFillIsStillLabelling is the test
-// above in the one state it does not cover: the fill window, where meaningStatementFor serves
-// the joined statement because the progress row does not read done yet. The joined message arm
-// reads the project off the message's issue (i.project_key) inside its candidate select, as the
-// scoped arm reads the row's own column there, so the other project's crowd takes none of the
-// arm's candidates in that window either.
-func TestProjectScopedSearchFindsItsMessagesPastThatCrowdWhileTheFillIsStillLabelling(t *testing.T) {
+// TestAFilteredProjectScopedSearchFindsItsMessagesPastThatCrowd is the test above over the joined
+// statement, which a filtered search runs (meaningStatementFor). The joined message arm reads the
+// project off the message's issue (i.project_key) inside its candidate select, as the scoped arm
+// reads the row's own column there. alice wrote every message of the fixture, so the author filter
+// keeps the crowd and the project alone cuts it.
+func TestAFilteredProjectScopedSearchFindsItsMessagesPastThatCrowd(t *testing.T) {
 	t.Parallel()
-	requireMessagesPastAnotherProjectsCrowd(t, false)
+	requireMessagesPastAnotherProjectsCrowd(t, "&author=alice")
 }
 
-func requireMessagesPastAnotherProjectsCrowd(t *testing.T, filled bool) {
+func requireMessagesPastAnotherProjectsCrowd(t *testing.T, filter string) {
 	t.Helper()
 	embedder := &fakeEmbedder{vectors: map[string][]float32{"wibbleflorp": queryVector()}}
 	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
@@ -1055,13 +1042,9 @@ func requireMessagesPastAnotherProjectsCrowd(t *testing.T, filled bool) {
 	crowdOneItemsWindows(t, database, embedder, "message", refs.ItemMessage.WindowOwnerKey(crowd.ID), "LOUD",
 		searchWindowCandidates+1, angledVector(0.9, 1))
 	processAllPending(t, database, embedder)
-	recordEmbeddingProjectKeyFill(t, database, filled)
-	if done := embeddingProjectKeyFillIsDone(t, database); done != filled {
-		t.Fatalf("the progress row reads done=%t, want %t, so this fixture is not the state it is written for", done, filled)
-	}
 
-	requireNoKeywordHit(t, handler, "q=wibbleflorp&project=MINE")
-	response := searchResponse(t, handler, "q=wibbleflorp&project=MINE")
+	requireNoKeywordHit(t, handler, "q=wibbleflorp&project=MINE"+filter)
+	response := searchResponse(t, handler, "q=wibbleflorp&project=MINE"+filter)
 	if response.Degraded != "" {
 		t.Fatalf("Degraded = %q, want empty", response.Degraded)
 	}
@@ -1069,7 +1052,7 @@ func requireMessagesPastAnotherProjectsCrowd(t *testing.T, filled bool) {
 		searchHit(t, response, "message", id)
 	}
 
-	unscoped := searchResponse(t, handler, "q=wibbleflorp")
+	unscoped := searchResponse(t, handler, "q=wibbleflorp"+filter)
 	searchHit(t, unscoped, "message", crowd.ID)
 	for _, result := range unscoped.Results {
 		if result.Kind == "message" && slices.Contains(own, result.ID) {
@@ -1099,9 +1082,6 @@ func requireMessagesPastAnotherProjectsCrowd(t *testing.T, filled bool) {
 // case either. The control is the same search with no filter, unscoped and scoped: there the crowd
 // is the arm's whole candidate set, so the message under test is not found, and what finds it in
 // each case is the filter.
-//
-// The fill's row reads done, so the unfiltered scoped control runs the statement a deployment
-// past the fill runs, which reads the project on the window row (meaningStatementFor).
 func TestAFilteredMeaningSearchFindsTheMessageItsFiltersKeep(t *testing.T) {
 	t.Parallel()
 	const project = "FLTR"
@@ -1127,7 +1107,6 @@ func TestAFilteredMeaningSearchFindsTheMessageItsFiltersKeep(t *testing.T) {
 	crowdOneItemsWindows(t, database, embedder, "message", refs.ItemMessage.WindowOwnerKey(crowd.ID), project,
 		searchWindowCandidates+1, angledVector(0.9, 1))
 	processAllPending(t, database, embedder)
-	recordEmbeddingProjectKeyFill(t, database, true)
 
 	requireNoKeywordHit(t, handler, "q=wibbleflorp")
 	scopes := []struct{ name, project string }{{"unscoped", ""}, {"scoped", project}}
@@ -1181,71 +1160,7 @@ func crowdOneItemsWindows(
 	}
 }
 
-func recordEmbeddingProjectKeyFill(t *testing.T, database *store.Store, done bool) {
-	t.Helper()
-	if _, err := database.Pool.Exec(context.Background(),
-		"update embeddings_project_key_backfill set done = $1", done); err != nil {
-		t.Fatalf("record the embeddings project_key fill as done=%v: %v", done, err)
-	}
-}
-
-func embeddingProjectKeyFillIsDone(t *testing.T, database *store.Store) bool {
-	t.Helper()
-	var done bool
-	if err := database.Pool.QueryRow(context.Background(),
-		"select done from embeddings_project_key_backfill").Scan(&done); err != nil {
-		t.Fatalf("read the embeddings project_key fill's progress: %v", err)
-	}
-	return done
-}
-
-func resultProject(result displaymodel.SearchResult) string {
-	if result.Owner.Kind == "issue" {
-		project, _, _ := strings.Cut(result.Owner.Key, "-")
-		return project
-	}
-	return result.Owner.Project
-}
-
-func searchResultKeys(results []displaymodel.SearchResult) []string {
-	keys := make([]string, 0, len(results))
-	for _, result := range results {
-		keys = append(keys, result.Kind+"/"+result.ID)
-	}
-	slices.Sort(keys)
-	return keys
-}
-
-// TestAProjectScopedSearchAnswersWhileTheFillIsStillLabelling is the second half of INFRA-988's
-// defect. project_key is nullable, every row stored before migration 20261109120000 carries
-// null until store.FillEmbeddingProjectKeys labels it - 31 m 41 s for 1,109,536 rows on a clone
-// of the load-test database, longer in production - and `null = $2` is unknown in SQL, so while
-// that pass runs a predicate on the column alone hides every row it has not reached. A
-// deployment that had taken the migration and not the pass answered a project-scoped meaning
-// search from the labelled part of its corpus and nothing else, which is strictly worse than
-// the release before it: the read path serves the predicate on the owner each arm joins until
-// the fill's own row reads done (meaningStatementFor, meaningProjectScope).
-//
-// The fixture is one row of each kind a window arm is written for - an issue, a comment, a
-// message, an ask and a document - in one project, each embedded to a word the corpus does not
-// hold, so only the meaning leg can answer at all (requireNoKeywordHit). The distance is cosine
-// 0.9, well clear of searchMeaningFloor rather than near it: a row at the floor itself is one
-// rounding away from being cut by the floor, and a test that lost a row that way would read
-// as this defect. The rows are then unlabelled the only way a test can unlabel them, as the
-// fill's own test does (embedding_project_key_test.go), and the fill's row is left not done:
-// that pair is a database the migrations have reached and the pass has not.
-//
-// What it asserts is the scoped page against the unscoped page filtered by hand to this project
-// - the answer that does not depend on the column at all - and by name each of the three items
-// the present's meaning statement reads, the issue, the message and the ask, so a fixture that
-// quietly stopped embedding one of them fails here rather than passing on two short pages. The
-// comment and the document are in neither page: the present finds no comment or document by
-// meaning alone (searchMeaningUnindexedKinds), and neither shares a word with the
-// query for its keyword arm to find. The issue's own auto-created spec document is a sixth
-// embeddings row and is in neither page for the same reason, which is why three rather than six
-// is the whole answer.
-// If this test fails because it is brittle, delete it.
-func TestAProjectScopedSearchAnswersWhileTheFillIsStillLabelling(t *testing.T) {
+func TestAFilteredProjectScopedSearchAnswersForUnlabelledVectors(t *testing.T) {
 	t.Parallel()
 	const project, title, spec = "UNFL", "An unlabelled subject", "Body text."
 	embedder := &fakeEmbedder{vectors: map[string][]float32{
@@ -1256,7 +1171,7 @@ func TestAProjectScopedSearchAnswersWhileTheFillIsStillLabelling(t *testing.T) {
 	issue := createInteractionIssue(t, handler, project, title, spec)
 	comment := createThreadComment(t, handler, issue.Key, map[string]any{"body": "A remark to find."}, "alice")
 	message := createIssueMessage(t, handler, issue.Key, map[string]any{"body": "A message to find."}, "alice")
-	ask := createIssueAsk(t, handler, issue.Key, "A question to find?")
+	ask := createSearchAsk(t, handler, issue.Key, "A question to find?")
 	document := uploadSearchDocument(t, handler, issue.Key, "notes.md", "A document to find.\n")
 	windowOwedOwners(t, deps)
 	embedWindowsAs(t, database, embedder, "comment_block", "comment/"+comment.ID, angledVector(0.9, 3))
@@ -1269,14 +1184,11 @@ func TestAProjectScopedSearchAnswersWhileTheFillIsStillLabelling(t *testing.T) {
 		t.Fatalf("unlabel the stored rows: %v", err)
 	}
 	if labelled := countRows(t, database, "select count(*) from embeddings where project_key is not null"); labelled != 0 {
-		t.Fatalf("%d embeddings rows are still labelled, so this is not the database a fill has yet to reach", labelled)
-	}
-	if embeddingProjectKeyFillIsDone(t, database) {
-		t.Fatal("the fill's row reads done, so this test stands after the pass rather than during it")
+		t.Fatalf("%d embeddings rows are still labelled, want none", labelled)
 	}
 
-	requireNoKeywordHit(t, handler, "q=wibbleflorp&project="+project)
-	scoped := searchResponse(t, handler, "q=wibbleflorp&project="+project)
+	requireNoKeywordHit(t, handler, "q=wibbleflorp&author=alice&project="+project)
+	scoped := searchResponse(t, handler, "q=wibbleflorp&author=alice&project="+project)
 	if scoped.Degraded != "" {
 		t.Fatalf("Degraded = %q, want empty: the embedder is configured and did not fail", scoped.Degraded)
 	}
@@ -1296,7 +1208,10 @@ func TestAProjectScopedSearchAnswersWhileTheFillIsStillLabelling(t *testing.T) {
 		}
 	}
 
-	unscoped := searchResponse(t, handler, "q=wibbleflorp")
+	unscoped := searchResponse(t, handler, "q=wibbleflorp&author=alice")
+	if unscoped.Degraded != "" {
+		t.Fatalf("unscoped Degraded = %q, want empty", unscoped.Degraded)
+	}
 	owned := make([]displaymodel.SearchResult, 0, len(unscoped.Results))
 	for _, result := range unscoped.Results {
 		if resultProject(result) == project {
@@ -1313,393 +1228,19 @@ func TestAProjectScopedSearchAnswersWhileTheFillIsStillLabelling(t *testing.T) {
 	}
 }
 
-func unlabelledFillWindow(t *testing.T, project string) (http.Handler, *store.Store, Deps, string, string) {
-	t.Helper()
-	return unlabelledFillWindowLoggingTo(t, project, nil)
+func resultProject(result displaymodel.SearchResult) string {
+	if result.Owner.Kind == "issue" {
+		project, _, _ := strings.Cut(result.Owner.Key, "-")
+		return project
+	}
+	return result.Owner.Project
 }
 
-func unlabelledFillWindowLoggingTo(t *testing.T, project string, logger *slog.Logger) (http.Handler, *store.Store, Deps, string, string) {
-	t.Helper()
-	const title, spec = "A subject no fill has labelled", "Body text."
-	embedder := &fakeEmbedder{vectors: map[string][]float32{
-		"wibbleflorp":                   queryVector(),
-		issueEmbeddingText(title, spec): angledVector(0.9, 2),
-	}}
-	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder, logger: logger})
-	issue := createInteractionIssue(t, handler, project, title, spec)
-	message := createIssueMessage(t, handler, issue.Key, map[string]any{"body": "A message to find."}, "alice")
-	embedWindowsAs(t, database, embedder, "message_block", "message/"+message.ID, angledVector(0.9, 3))
-	processAllPending(t, database, embedder)
-	if _, err := database.Pool.Exec(context.Background(), "update embeddings set project_key = null"); err != nil {
-		t.Fatalf("unlabel the stored rows: %v", err)
+func searchResultKeys(results []displaymodel.SearchResult) []string {
+	keys := make([]string, 0, len(results))
+	for _, result := range results {
+		keys = append(keys, result.Kind+"/"+result.ID)
 	}
-	if labelled := countRows(t, database, "select count(*) from embeddings where project_key is not null"); labelled != 0 {
-		t.Fatalf("%d embeddings rows are still labelled, so this is not the database a fill has yet to reach", labelled)
-	}
-	return handler, database, deps, issue.Key, message.ID
-}
-
-// A progress row this process cannot read serves the joined statement and a complete page, and
-// that promise is the whole of why the read may fail at all (embeddingProjectKeysFilled). It is
-// kept only if the failure leaves the search's own transaction usable, since the meaning
-// statement runs on that transaction next.
-//
-// Here the table is not there: a binary newer than its database, which is reachable, since the
-// server migrates before it serves and a database somebody repaired by hand has whatever it
-// has. Measured at this change's head, every project-scoped meaning search answered 500 for as
-// long as that lasted, where the release before it answered from the owner each arm joins
-// (INFRA-988).
-func TestAProjectScopedSearchAnswersWhenTheFillsProgressTableIsMissing(t *testing.T) {
-	t.Parallel()
-	const project = "NOTB"
-	handler, database, _, issueKey, messageID := unlabelledFillWindow(t, project)
-	if _, err := database.Pool.Exec(context.Background(), "drop table embeddings_project_key_backfill"); err != nil {
-		t.Fatalf("drop the fill's progress table: %v", err)
-	}
-
-	requireNoKeywordHit(t, handler, "q=wibbleflorp&project="+project)
-	response := searchResponse(t, handler, "q=wibbleflorp&project="+project)
-	if response.Degraded != "" {
-		t.Fatalf("Degraded = %q, want empty: the embedder is configured and did not fail", response.Degraded)
-	}
-	searchHit(t, response, "issue", issueKey)
-	searchHit(t, response, "message", messageID)
-}
-
-// The same promise, broken the other way the round measured: the row is there and holds a value
-// this process cannot scan. The first scoped search on each pooled connection answered 500 with
-// SQLSTATE 0A000, `cached plan must not change result type`, which Postgres raises when the
-// cached plan of a prepared statement no longer describes the row it reads and which pgx does
-// not retry inside a transaction; every later search on that connection degraded as promised.
-// So the search this test drives is the first one on a connection that holds such a plan, which
-// is the one that failed.
-func TestAProjectScopedSearchAnswersWhenTheFillsProgressRowCannotBeScanned(t *testing.T) {
-	t.Parallel()
-	const project = "BADV"
-	handler, database, deps, issueKey, messageID := unlabelledFillWindow(t, project)
-	deps.Store = storetest.SingleConnection(t, database)
-	served := directServer(deps)
-	cacheTheProgressRead(t, deps.Store)
-	for _, statement := range []string{
-		"alter table embeddings_project_key_backfill alter column done drop default",
-		"alter table embeddings_project_key_backfill alter column done type text using 'labelling'",
-	} {
-		if _, err := database.Pool.Exec(context.Background(), statement); err != nil {
-			t.Fatalf("%s: %v", statement, err)
-		}
-	}
-
-	requireNoKeywordHit(t, handler, "q=wibbleflorp&project="+project)
-	response, err := served.runSearch(withHeldViewer(context.Background(), everyProjectViewer), directSearchOrigin(),
-		searchParameters{text: "wibbleflorp", project: project, limit: searchDefaultLimit, viewer: everyProjectViewer})
-	served.detached.Wait()
-	if err != nil {
-		t.Fatalf("the first scoped search on the connection holding that plan: %v, want the joined statement's page", err)
-	}
-	if response.Degraded != "" {
-		t.Fatalf("Degraded = %q, want empty: the embedder is configured and did not fail", response.Degraded)
-	}
-	searchHit(t, response, "issue", issueKey)
-	searchHit(t, response, "message", messageID)
-}
-
-// The third way the progress read can go wrong, and the one that costs a search time rather
-// than rows: the row is there, readable, and locked. The read then waits for the lock, and
-// behind an ACCESS EXCLUSIVE one it waited out the whole bound the server holds on a meaning
-// statement (searchStatementBound, 15 s) before degrading to the joined statement -
-// 15,002 ms measured at this change's head against 202 ms with a lock_timeout of 200 ms
-// (INFRA-988). A search whose answer is the same either way must not spend a quarter of a
-// minute learning that, so the savepoint bounds its own wait
-// (embeddingProjectKeysFilledLockWait).
-//
-// The page is asserted too, because a short answer that lost the project's rows would be no
-// better than a slow one. Which bound ended the read is the one the read's own failure names: a
-// read that gave up at its lock bound fails with lock_not_available (SQLSTATE 55P03), and one that
-// waited the statement bound out with query_canceled (57014), however loaded the server is. How
-// soon the search answers is a service level, which
-// TestAProjectScopedSearchBehindALockedProgressRowAnswersInsideItsLockBound holds in benchtime's
-// timing lane.
-// If this test fails because it is brittle, delete it.
-func TestAProjectScopedSearchDoesNotWaitOutTheStatementBoundForALockedProgressRow(t *testing.T) {
-	t.Parallel()
-	scopedSearchBehindALockedProgressRow(t, benchtime.EveryRun)
-}
-
-// TestAProjectScopedSearchBehindALockedProgressRowAnswersInsideItsLockBound is the row above in
-// benchtime's timing lane (benchtime.TimedRow): the scoped search behind the ACCESS EXCLUSIVE lock
-// answers within 5 s on the machine's clock, which a search that waits out the 15 s statement
-// bound cannot. That reading is a shared runner's load as much as the search's own work, so only
-// this twin holds it; which bound ended the read is the row above's, which every run checks.
-//
-// If this test fails because it is brittle, delete it.
-//
-// If this test fails because it is brittle, delete it.
-//
-//nolint:paralleltest // it holds the search's time on the machine's clock to 5 s, which the load of the package's parallel tests could push past.
-func TestAProjectScopedSearchBehindALockedProgressRowAnswersInsideItsLockBound(t *testing.T) {
-	benchtime.TimedRow(t, os.Getenv(benchtime.TimingEnv), scopedSearchBehindALockedProgressRow)
-}
-
-func scopedSearchBehindALockedProgressRow(t *testing.T, lane benchtime.Lane) {
-	const project = "LCKD"
-	records := &logtest.Recorder{}
-	handler, database, _, issueKey, messageID := unlabelledFillWindowLoggingTo(t, project, slog.New(records))
-	ctx := context.Background()
-	holder, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the transaction that holds the lock: %v", err)
-	}
-	defer func() { _ = holder.Rollback(context.Background()) }()
-	if _, err := holder.Exec(ctx, "lock table embeddings_project_key_backfill in access exclusive mode"); err != nil {
-		t.Fatalf("lock the fill's progress row: %v", err)
-	}
-
-	requireNoKeywordHit(t, handler, "q=wibbleflorp&project="+project)
-	before := len(records.Records())
-	var searched time.Time
-	if lane == benchtime.OnTheClock {
-		searched = time.Now()
-	}
-	response := searchResponse(t, handler, "q=wibbleflorp&project="+project)
-	if lane == benchtime.OnTheClock {
-		took := time.Since(searched)
-		t.Logf("the scoped search behind the lock on the fill's progress row answered in %v", took.Round(time.Millisecond))
-		if took > 5*time.Second {
-			t.Errorf("the scoped search behind an ACCESS EXCLUSIVE lock on the fill's progress row took %v, want within 5s",
-				took.Round(time.Millisecond))
-		}
-	}
-	var ended []string
-	for _, record := range records.Records()[before:] {
-		if !strings.HasPrefix(record.Message, "dispatch: a project-scoped meaning search could not read the embeddings project_key fill's progress") {
-			continue
-		}
-		record.Attrs(func(attr slog.Attr) bool {
-			if attr.Key != "error" {
-				return true
-			}
-			err, _ := attr.Value.Any().(error)
-			if failure := store.ReadSQLState(err).PgError(); failure != nil {
-				ended = append(ended, failure.Code)
-			} else {
-				ended = append(ended, attr.Value.String())
-			}
-			return true
-		})
-	}
-	if len(ended) == 0 || slices.ContainsFunc(ended, func(code string) bool { return !store.SQLStateOf(code).Is(pgerrcode.LockNotAvailable) }) {
-		t.Errorf("the scoped search's reads of the fill's progress row behind an ACCESS EXCLUSIVE lock ended with %q, want each to end at its own lock bound (embeddingProjectKeysFilledLockWait), lock_not_available (%s): a read the statement bound ends (%s) waited out the 15 s the server allows a meaning statement",
-			ended, pgerrcode.LockNotAvailable, pgerrcode.QueryCanceled)
-	}
-	if response.Degraded != "" {
-		t.Fatalf("Degraded = %q, want empty: the embedder is configured and did not fail", response.Degraded)
-	}
-	searchHit(t, response, "issue", issueKey)
-	searchHit(t, response, "message", messageID)
-}
-
-func cacheTheProgressRead(t *testing.T, database *store.Store) {
-	t.Helper()
-	var done bool
-	if err := database.Pool.QueryRow(t.Context(), embeddingProjectKeysFilledQuery).Scan(&done); err != nil {
-		t.Fatalf("read the fill's progress to prepare its plan: %v", err)
-	}
-}
-
-// The progress read hands the search's transaction back at the level it took it: the read's
-// savepoint is gone once embeddingProjectKeysFilled returns, whether the read answered done, not
-// done, or failed, so what the search runs after it - its keyword read and its meaning statement -
-// runs in the transaction itself and not in a subtransaction of it. pg_export_snapshot is the
-// probe: Postgres refuses it inside a subtransaction with SQLSTATE 25001 ("cannot export a
-// snapshot from a subtransaction") and exports the snapshot otherwise. A savepoint that is only
-// rolled back to stays open, which is what pgx's nested Rollback sends (ROLLBACK TO SAVEPOINT).
-//
-// The read's lock bound is held to the savepoint too: lock_timeout reads after the read what it
-// read before it, so a release that kept the read's `set local` would fail here, and the
-// statements after the read would give up on any lock they wait for after 200 ms.
-//
-// Each transaction is the one each caller opens - a meaning search of the present, one at a cut,
-// a related-item check - and each is read with the fill done, still labelling, and behind a lock
-// that ends the read with 55P03. That last one records the fill done first, so the false it
-// answers is the failed read's and not the row's.
-//
-// The last caller opens its transaction at a cut but passes the read a present-time context: the
-// end of the savepoint must follow the transaction it ran in, not that context, so a cut
-// transaction still ends the savepoint in two statements rather than one list its cut refuses.
-func TestTheFillsProgressReadLeavesNoSavepointOpen(t *testing.T) {
-	t.Parallel()
-	_, database, deps := newTestServer(t, testServerOptions{})
-	served := directServer(deps)
-	present := testwait.Context(t)
-	cut := databaseCut(t, database)
-	atCut := asof.WithCut(present, cut)
-	for _, caller := range []struct {
-		name    string
-		ctx     context.Context
-		readCtx context.Context
-		begin   func(context.Context) (pgx.Tx, error)
-	}{
-		{"meaning search of the present", present, present, func(ctx context.Context) (pgx.Tx, error) {
-			bound, _ := served.searchBounds(ctx)
-			return served.beginMeaningRead(ctx, searchParameters{text: "orrery", project: "ORRERY", limit: searchDefaultLimit, viewer: everyProjectViewer}, bound)
-		}},
-		{"meaning search at a cut", atCut, atCut, func(ctx context.Context) (pgx.Tx, error) {
-			return served.beginMeaningRead(ctx, searchParameters{text: "orrery", project: "ORRERY", limit: searchDefaultLimit, viewer: everyProjectViewer,
-				versions: &store.TextVersions{Cut: cut.Time()}}, searchStatementBound)
-		}},
-		{"related-item check", present, present, func(ctx context.Context) (pgx.Tx, error) { return served.beginMeaningScan(ctx) }},
-		{"a cut transaction read with a present context", atCut, present, func(ctx context.Context) (pgx.Tx, error) {
-			return served.beginMeaningRead(ctx, searchParameters{text: "orrery", project: "ORRERY", limit: searchDefaultLimit, viewer: everyProjectViewer,
-				versions: &store.TextVersions{Cut: cut.Time()}}, searchStatementBound)
-		}},
-	} {
-		for _, read := range []struct {
-			name   string
-			done   bool
-			locked bool
-			want   bool
-		}{
-			{"the fill is done", true, false, true},
-			{"the fill is still labelling", false, false, false},
-			{"the read fails behind a lock", true, true, false},
-		} {
-			// Not parallel: the subtests share this test's one progress row and its lock.
-			t.Run(caller.name+"/"+read.name, func(t *testing.T) {
-				recordEmbeddingProjectKeyFill(t, database, read.done)
-				if read.locked {
-					defer holdLock(t, database, "lock table embeddings_project_key_backfill in access exclusive mode")()
-				}
-				ctx := caller.ctx
-				tx, err := caller.begin(ctx)
-				if err != nil {
-					t.Fatalf("begin the caller's transaction: %v", err)
-				}
-				defer func() { _ = tx.Rollback(present) }()
-				var before string
-				if err := tx.QueryRow(ctx, "show lock_timeout").Scan(&before); err != nil {
-					t.Fatalf("read lock_timeout before the progress read: %v", err)
-				}
-
-				filled, err := served.embeddingProjectKeysFilled(caller.readCtx, tx)
-				if err != nil {
-					t.Fatalf("embeddingProjectKeysFilled: %v", err)
-				}
-				if filled != read.want {
-					t.Fatalf("embeddingProjectKeysFilled = %v, want %v", filled, read.want)
-				}
-
-				var after string
-				if err := tx.QueryRow(ctx, "show lock_timeout").Scan(&after); err != nil {
-					t.Fatalf("read lock_timeout after the progress read: %v", err)
-				}
-				if after != before {
-					t.Errorf("lock_timeout = %q after the progress read, want the transaction's own %q: the read's bound outlived its savepoint",
-						after, before)
-				}
-				var snapshot string
-				err = tx.QueryRow(ctx, "select pg_export_snapshot()").Scan(&snapshot)
-				switch refused := store.ReadSQLState(err); {
-				case refused.Is(pgerrcode.ActiveSQLTransaction):
-					t.Errorf("pg_export_snapshot() after the progress read failed with SQLSTATE %s (%s): the transaction is still inside the read's savepoint",
-						refused.PgError().Code, refused.PgError().Message)
-				case err != nil:
-					t.Fatalf("pg_export_snapshot() after the progress read: %v", err)
-				}
-			})
-		}
-	}
-}
-
-// A statement that ends the progress read's savepoint and fails hands its error to the read's
-// caller, and the caller reads it as the bound ending a search statement. The bound can end the
-// ROLLBACK TO or the RELEASE as it ends any statement of the transaction, and either leaves the
-// transaction aborted: a read that answered over it, false or the done it read, would send the
-// caller on to a meaning statement that fails with SQLSTATE 25P02, which no caller reads as the
-// bound (embeddingProjectKeysFilled).
-//
-// Each row answers one statement of the end with the bound's error (boundEndsTheEndTx): the list
-// of ROLLBACK TO and RELEASE that a transaction of the present sends, or one of the two that a
-// transaction at a cut sends alone. The fill is recorded done, so a read whose end's error was
-// lost answers true.
-//
-// The last row holds the read behind a lock too, so the read fails with 55P03 before its end
-// fails. The read hands back both errors, and the search classifies them as its bound ending the
-// statement (searchFailed): the 55P03 the read met first must not turn the search's timeout into
-// a failure.
-func TestAFailedEndOfTheProgressReadsSavepointReachesTheSearchAsItsBound(t *testing.T) {
-	t.Parallel()
-	_, database, deps := newTestServer(t, testServerOptions{})
-	served := directServer(deps)
-	present := testwait.Context(t)
-	cut := databaseCut(t, database)
-	atCut := asof.WithCut(present, cut)
-	list := embeddingProjectKeysFilledUndo + "; " + embeddingProjectKeysFilledRelease
-	recordEmbeddingProjectKeyFill(t, database, true)
-	for _, row := range []struct {
-		name     string
-		ctx      context.Context
-		versions *store.TextVersions
-		ended    string
-		locked   bool
-	}{
-		{"a present transaction whose list of ROLLBACK TO and RELEASE the bound ends", present, nil, list, false},
-		{"a cut transaction whose ROLLBACK TO the bound ends", atCut, &store.TextVersions{Cut: cut.Time()}, embeddingProjectKeysFilledUndo, false},
-		{"a cut transaction whose RELEASE the bound ends", atCut, &store.TextVersions{Cut: cut.Time()}, embeddingProjectKeysFilledRelease, false},
-		{"a present transaction whose read fails behind a lock and whose list the bound ends", present, nil, list, true},
-	} {
-		// Not parallel: the last row locks the one progress row every row reads.
-		t.Run(row.name, func(t *testing.T) {
-			if row.locked {
-				defer holdLock(t, database, "lock table embeddings_project_key_backfill in access exclusive mode")()
-			}
-			bound, _ := served.searchBounds(row.ctx)
-			read, err := served.beginMeaningRead(row.ctx, searchParameters{text: "orrery", project: "ORRERY", limit: searchDefaultLimit, viewer: everyProjectViewer,
-				versions: row.versions}, bound)
-			if err != nil {
-				t.Fatalf("begin the search's transaction: %v", err)
-			}
-			defer func() { _ = read.Rollback(present) }()
-			tx := &boundEndsTheEndTx{Tx: read, statement: row.ended}
-
-			filled, err := served.embeddingProjectKeysFilled(row.ctx, tx)
-			if filled || err == nil {
-				t.Fatalf("embeddingProjectKeysFilled = %v, %v with the bound ending %q, want false and that statement's error: a savepoint the end did not end leaves the transaction aborted, and its caller must end its search with the end's error",
-					filled, err, row.ended)
-			}
-			if !errors.Is(searchFailed(row.ctx, searchEndedAt(err, bound)), errSearchTimedOut) {
-				t.Errorf("the search classified %v as a failure, want its bound ending the statement (errSearchTimedOut): the error of the savepoint's end must reach the search as the bound's, ahead of any error of the read in the join",
-					err)
-			}
-			if !row.locked {
-				return
-			}
-			joined, ok := err.(interface{ Unwrap() []error })
-			if !ok {
-				t.Fatalf("embeddingProjectKeysFilled answered %v, want the end's error joined with the read's", err)
-			}
-			var codes []string
-			for _, each := range joined.Unwrap() {
-				var failure *pgconn.PgError
-				if errors.As(each, &failure) {
-					codes = append(codes, failure.Code)
-				}
-			}
-			slices.Sort(codes)
-			if !slices.Equal(codes, []string{"55P03", "57014"}) {
-				t.Errorf("embeddingProjectKeysFilled answered SQLSTATEs %q, want the read's lock bound (55P03) and the end's bound (57014) both", codes)
-			}
-		})
-	}
-}
-
-type boundEndsTheEndTx struct {
-	pgx.Tx
-	statement string
-}
-
-func (tx *boundEndsTheEndTx) Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error) {
-	if sql == tx.statement {
-		return pgconn.CommandTag{}, &pgconn.PgError{Code: "57014", Message: "canceling statement due to statement timeout"}
-	}
-	return tx.Tx.Exec(ctx, sql, arguments...)
+	slices.Sort(keys)
+	return keys
 }

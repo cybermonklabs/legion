@@ -42,8 +42,11 @@ The three share one module, which pins their dependency versions, and one image;
   Each process drops it concurrently in the background once it serves, never in a migration, since a drop waits for every transaction on its table and for the maintenance that holds it.
   A rebuild of the database's indexes must read the store's retired-index list and rebuild no index on it.
 
-- Only required migrations gate readiness.
+- Of the migrations, only required ones gate readiness.
   Deferred index builds run after the server starts serving, without holding the advisory lock another server needs to prepare its schema.
+
+- A finished one-time fill leaves the server before a later release drops its progress table, because earlier builds still read that table during a roll.
+  Versioned or fingerprint-driven fills that can become owed again keep their runtime code.
 
 - A setting is a row in its `cmd/dispatch/settings_<feature>.go`, never an `os.Getenv`: the configuration reference is generated from that table.
 

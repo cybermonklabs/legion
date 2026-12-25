@@ -79,13 +79,12 @@ const loadedPairs = `
 	                 group by 1, 2)
 	select (select count(*) from logged),
 	       (select count(*) from (select * from stored except all select * from logged) extra),
-	       (select count(*) from (select * from logged except all select * from stored) missing),
-	       (select count(*) from issue_sessions_fill)`
+	       (select count(*) from (select * from logged except all select * from stored) missing)`
 
 func checkLoadedPairs(t testing.TB, database *store.Store, counts Counts) {
 	t.Helper()
-	var logged, extra, missing, owed int64
-	if err := database.Pool.QueryRow(t.Context(), loadedPairs).Scan(&logged, &extra, &missing, &owed); err != nil {
+	var logged, extra, missing int64
+	if err := database.Pool.QueryRow(t.Context(), loadedPairs).Scan(&logged, &extra, &missing); err != nil {
 		t.Fatalf("read the loaded pairs: %v", err)
 	}
 	if logged == 0 {
@@ -94,9 +93,6 @@ func checkLoadedPairs(t testing.TB, database *store.Store, counts Counts) {
 	if extra+missing > 0 {
 		t.Errorf("issue_sessions differs from main's group by over the loaded events: it holds %d rows the group by does not, and lacks %d of the group by's %d",
 			extra, missing, logged)
-	}
-	if owed != 0 {
-		t.Errorf("issue_sessions_fill holds %d rows after the load, want none: a database the server migrated on an empty log owes no fill", owed)
 	}
 	if rows, held := counts["issue_sessions"]; !held {
 		t.Errorf("the load's counts hold no issue_sessions: %v", counts.Lines())

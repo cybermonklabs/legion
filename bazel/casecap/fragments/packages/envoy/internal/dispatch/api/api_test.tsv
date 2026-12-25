@@ -367,7 +367,6 @@
 ["TestAFailedDiscoveryLeavesABranchCheckNotKnown"]	300
 ["TestAFailedDiscoveryLeavesTheCheckNotKnown"]	300
 ["TestAFailedDiscoveryReadsTheChecksThatNameTheirCIRepo"]	300
-["TestAFailedEndOfTheProgressReadsSavepointReachesTheSearchAsItsBound"]	300
 ["TestAFailedLegionReadLeavesTheDeliveryFeedRunning"]	300
 ["TestAFailedMentionOfASessionNothingSkippedLeavesTheCommentCreatedEventAlone"]	300
 ["TestAFailedReadOfTheIssuesOwnRepositoryStillReadsTheLinks"]	300
@@ -391,9 +390,10 @@
 ["TestAFileUploadUnderARetiredDocumentsNameIsRefusedAsRetiredWithOrWithoutAFileStore"]	300
 ["TestAFileVersionIsCachedForeverAndADocumentVersionIsNot"]	300
 ["TestAFileVersionStoredWithNoHashCarriesNoToken"]	300
-["TestAFillAfterThePassIsFinishedReadsOneRowAndWritesNothing"]	300
 ["TestAFilledMergeAndAnUnfilledOneAreReadInTheOrderTheyMerged"]	300
 ["TestAFilteredMeaningSearchFindsTheMessageItsFiltersKeep"]	300
+["TestAFilteredProjectScopedSearchAnswersForUnlabelledVectors"]	300
+["TestAFilteredProjectScopedSearchFindsItsMessagesPastThatCrowd"]	300
 ["TestAFindingAskedForProjectUnderAnAuthorOnlyLensIsRefused"]	300
 ["TestAFindingNamedAsAReferenceTargetAnswersItsTextTree"]	300
 ["TestAFindingOrARiskWrittenWhileItsLensIsTakenGoneIsRefused"]	300
@@ -834,10 +834,7 @@
 ["TestAPriorityDeletedAfterTheCutIsAdvancedAtTheCut"]	300
 ["TestAPriorityDescriptionNested4000DeepReadsBackAsATreeOfItsOwnText"]	300
 ["TestAPriorityDescriptionTreeSaysWhetherItIsExact"]	300
-["TestAPriorityListAnswersAlikeWhileTheResolvedFillRuns"]	300
 ["TestAPriorityListAnswersAsTheMergeBaseAnswers"]	300
-["TestAPriorityListAnswersAsTheMergeBaseAnswersBeforeTheFill"]	300
-["TestAPriorityListAnswersAsTheMergeBaseAnswersBeforeTheResolvedFill"]	300
 ["TestAPriorityPageAnswersAsTheGeneralListing"]	300
 ["TestAPriorityPageReadsOnlyItsRowsAndCountsFromTheIndex"]	300
 ["TestAPriorityPageRefusesAnAfterItCannotAnswer"]	300
@@ -858,11 +855,6 @@
 ["TestAProjectScopedCallerNamesAParentOrABlockedByTargetOfAnotherProject"]	300
 ["TestAProjectScopedCallerRecordsAndRetractsOnAnotherProjectsCheck"]	300
 ["TestAProjectScopedCredentialsWriteIsTheProjectChecksAndEveryOtherRequestTheGates"]	300
-["TestAProjectScopedSearchAnswersWhenTheFillsProgressRowCannotBeScanned"]	300
-["TestAProjectScopedSearchAnswersWhenTheFillsProgressTableIsMissing"]	300
-["TestAProjectScopedSearchAnswersWhileTheFillIsStillLabelling"]	300
-["TestAProjectScopedSearchBehindALockedProgressRowAnswersInsideItsLockBound"]	300
-["TestAProjectScopedSearchDoesNotWaitOutTheStatementBoundForALockedProgressRow"]	300
 ["TestAProjectScopedTokenCommentsOnAnotherProjectsIssue"]	300
 ["TestAProjectScopedTokenCreatesAnIssueInAnotherProject"]	300
 ["TestAProjectScopedTokenResolvesAnotherProjectsAskByAPrefix"]	300
@@ -1260,8 +1252,6 @@
 ["TestASearchOfThePresentNamingCommentsOrDocumentsAloneRanksThemByTheirOwnWindows"]	300
 ["TestASearchOfThePresentReadsOneReadOnlySnapshot"]	300
 ["TestASearchOfThePresentReadsOneSnapshot"]	300
-["TestASearchOfThePresentRefusesWhenTheFillHasNoRecord"]	300
-["TestASearchOfThePresentWaitsForTheSearchItemsFill"]	300
 ["TestASearchReadsARowOfNoProjectByItsOwnersRule"]	300
 ["TestASearchReadsNarrowWhileTheIndexOverEveryKindIsMissing"]	300
 ["TestASearchReadsWideOverProjectsOfTheWideShareAndNarrowOverSmallerOnes"]	300
@@ -1505,7 +1495,6 @@
 ["TestAV2VersionReadCarriesThatVersionsBlocksWithIncludeBlocks"]	300
 ["TestAVariantIsTheDaemonsAlone"]	300
 ["TestAVersionAnOlderBuildWritesReachesDocumentSearch"]	300
-["TestAVersionCommittedWhileTheFillRunsIsNotReplacedByTheOlderOneItRead"]	300
 ["TestAVersionDownloadIsNamedAfterItsArtifactOnEveryRoute"]	300
 ["TestAVersionDownloadNameWritesEveryUnsafeCharacterAsAnUnderscore"]	300
 ["TestAVersionFirstIndexedAfterTheCutGivesNoCheckDigestAtTheCut"]	300
@@ -3410,7 +3399,6 @@
 ["TestProjectExclusionRosterAdmitsOnlyTheProjectReader"]	300
 ["TestProjectScopedIssueCreateTokenIsBoundStrictlyToItsOneProject"]	300
 ["TestProjectScopedSearchFindsItsMessagesPastMoreNearerWindowsThanTheArmTakes"]	300
-["TestProjectScopedSearchFindsItsMessagesPastThatCrowdWhileTheFillIsStillLabelling"]	300
 ["TestProjectUploadRejectsUnknownProjectAndPrimary"]	300
 ["TestPublicIssueSubscribersIncludeProjectOnlyInterests"]	300
 ["TestPutDeliverySettingsRefusesABadProductionJobList"]	300
@@ -3537,7 +3525,6 @@
 ["TestRelatedTermsTokenizeATextAsADocumentVersionsVectorIsBuilt"]	300
 ["TestRemovedNameTakesANewUpload"]	300
 ["TestRemovingADocumentTakesEveryLensOnItGone"]	300
-["TestRemovingTheDocumentTheSearchFillCursorNamesKeepsTheFillsProgressRow"]	300
 ["TestReopenCommentClearsResolutionAndReprojects"]	300
 ["TestReopenCommentsDoNotNameIssuesOfAnotherProject"]	300
 ["TestReopenOrphanedSuggestionSucceeds"]	300
@@ -3626,12 +3613,6 @@
 ["TestRoutesTableAuthCellsMatchHandlers"]	300
 ["TestRoutesThatResolveNoPrefixReadAUrnUuidIDAsTheCanonicalID"]	300
 ["TestRuleOneHoldsUnderConcurrentWrites"]	300
-["TestRunIssueResolvedFillStopsWhenItsProgressRowIsGone"]	300
-["TestRunIssueResolvedFillStopsWhenItsProgressTableIsGone"]	300
-["TestRunPriorityMembersFieldsFillStopsWhenItsProgressRowIsGone"]	300
-["TestRunPriorityMembersFieldsFillStopsWhenItsProgressTableIsGone"]	300
-["TestRunPriorityMembersFillStopsWhenItsProgressRowIsGone"]	300
-["TestRunPriorityMembersFillStopsWhenItsProgressTableIsGone"]	300
 ["TestRunSearchRefusesTheZeroOriginAndStoresNoRecord"]	300
 ["TestSearchAndWritesRideOutAnAzureOutage"]	300
 ["TestSearchAnswersAParagraphWhosePhraseAnItemHoldsByItsCondition"]	300
@@ -3737,9 +3718,6 @@
 ["TestSearchSnippetsKeepTagsBesideStoredSentinels"]	300
 ["TestSearchStatementEndedReadsA57014WhoeverCancelled"]	300
 ["TestSearchStaysNonDegradedWhileEmbedqueueIsThrottled"]	300
-["TestSearchTableFillHoldsItsLease"]	300
-["TestSearchTableFillStopsWhenItsRecordRowIsGone"]	300
-["TestSearchTableFillStopsWhenItsRecordTableIsGone"]	300
 ["TestSearchTableFollowsWritesOffTheWritePath"]	300
 ["TestSearchTaskCommentOriginFailureDrawsAsMainAndWarns"]	300
 ["TestSearchTaskCommentWireIsOptionalAndAdditive"]	300
@@ -3889,7 +3867,6 @@
 ["TestTheBM25ReadComparisonSeesAStaleLabel"]	300
 ["TestTheBM25ReadOfAProjectRejectsAnotherProjectsRowsBeforeItsOwnerProbes"]	300
 ["TestTheBackfillLeavesEveryIndexedKindComplete"]	300
-["TestTheBackfillLeavesSearchAnsweringWhatMainsStatementDoes"]	300
 ["TestTheBackgroundSearchIndexBuildTriesAgainUntilTheKeyIsFree"]	300
 ["TestTheBackgroundWaitHoldsForAnOpenLiveSocket"]	300
 ["TestTheBackgroundWaitHoldsForTheDeliveryHub"]	300
@@ -4009,9 +3986,6 @@
 ["TestTheEdgeReadIntoANodeOfEveryKindReadsTheTupleLogThroughItsInDirectionIndex"]	300
 ["TestTheEditRouteCountsNoQuoteMatchThatSpansBlocks"]	300
 ["TestTheEditorsCarriedIDsSurviveMoveRewordAndSplit"]	300
-["TestTheEmbeddingProjectKeyFillIsFinishedByTheProcessThatSkippedWhenTheHolderDies"]	300
-["TestTheEmbeddingProjectKeyFillStopsWhenItsProgressRowIsGone"]	300
-["TestTheEmbeddingProjectKeyFillStopsWhenItsProgressTableIsGone"]	300
 ["TestTheEventFeedClosesOnceItsPersonNoLongerResolves"]	300
 ["TestTheEventFeedColdStartSendsNoBacklogAndDeliversTheNextCommit"]	300
 ["TestTheEventFeedDoesNotResendAnEventAtOrBelowItsSince"]	300
@@ -4029,9 +4003,6 @@
 ["TestTheEventFeedsETagCoversItsExcludedTypes"]	300
 ["TestTheExperimentRouteWritesTheVariantOfARun"]	300
 ["TestTheFactsOfAnEdgesOtherEndAreTheNodesOwn"]	300
-["TestTheFillCoversEveryDocumentOverMoreThanOneBatch"]	300
-["TestTheFillLabelsEveryEmbeddingRowStoredBeforeTheColumn"]	300
-["TestTheFillsProgressReadLeavesNoSavepointOpen"]	300
 ["TestTheFindingRouteReadsAnOwedSpecsDecisionAndRefusesItsOtherBlocks"]	300
 ["TestTheFirstColdSubscriptionIsSentAnEventCommittedWhileAWriteFromBeforeBootHoldsTheStart"]	300
 ["TestTheFirstColdSubscriptionIsSentAnEventThatDrewItsIdBeforeIt"]	300
@@ -4335,6 +4306,7 @@
 ["TestTheRolesOfAHeadAreThePassesAtThatHead"]	300
 ["TestTheRootsOwnDocumentsAreNotRefused"]	300
 ["TestTheRootsTermsMdComesFirstInTheList"]	300
+["TestTheRowsTheTriggersKeepAnswerWhatMainsStatementDoes"]	300
 ["TestTheRuleHoldsOnlyInTheProjectsItLists"]	300
 ["TestTheRuleJudgesOnlyThePairsAWriteChanges"]	300
 ["TestTheSameGenerationAgainRecordsNothing"]	300

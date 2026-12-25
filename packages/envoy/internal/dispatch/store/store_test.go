@@ -1428,6 +1428,13 @@ func openMigratedTestStore(t *testing.T, version int) *Store {
 	return openTemplateCopy(t, admin, template)
 }
 
+func execFixture(t *testing.T, ctx context.Context, database *Store, what, sql string, arguments ...any) {
+	t.Helper()
+	if _, err := database.Pool.Exec(ctx, sql, arguments...); err != nil {
+		t.Fatalf("%s: %v", what, err)
+	}
+}
+
 // adminDatabaseURL is DISPATCH_TEST_DATABASE_URL with its path set to the postgres database,
 // where create database and drop database run, and its connect_timeout set to the test binary's
 // deadline less testwait's margin (testdb.WithConnectDeadline): so each admin connect of the

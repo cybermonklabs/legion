@@ -40,8 +40,9 @@ Every arm of every search statement, the keyword arms and the meaning arms, of t
 A search or related check without a resolved viewer fails before it reads, rather than silently answering no project results (`requireSearchViewer`).
 The author rule (`refs.VisibleEnd`) compares a node reserved for its author with the actor a write records, which carries no credential and holds no project, so the two are read apart: the recorded actor for the author rule, the live credential for the projects.
 Each arm tests its own row's project inside its own select, beside its project scope and before its candidate limit, so an item of a project the caller may not read takes no place in a meaning arm's candidates, in a page, in `total` or in `reachable`, and a search at a past time reads what it would read were that project never written.
-The issue arm's walk tests the project label each vector carries, and takes labelled vectors alone; the vectors the label fill has not reached are a branch of their own that reads each one's issue and tests its project before that branch's own limit (`meaning_issue_unlabelled`), so the answer is the same whatever the fill has labelled.
-That branch reads only while the label fill has not recorded itself done or the walk came back short, so a full walk of a labelled corpus reads no other vector.
+The issue arm's walk tests the project label each vector carries and takes labelled vectors alone.
+In an unscoped search, if the walk neither fills its candidate limit nor exhausts the labelled rows, a separate branch reads unlabelled vectors through their issue and tests that issue's project before its own limit (`meaning_issue_unlabelled`).
+A full or exhaustive walk reads no unlabelled vector.
 The ask and message arms drop a window whose label names a project the caller may not read before they read its owner (`searchLabelReadable`), so a reader of fewer projects does not read every owner twice when a walk its projects no longer fill falls back to its exact read.
 Each test is written as a null test of its value (`searchPlanNeutral`), which the planner prices as passing nearly every row, and a meaning arm that joins its owner tests it on the joined row (`searchJoinedReadable`), not on the owner's scan, so a statement reads little more than it does without the tests (`TestTheProjectAccessTestsKeepEachStatementsPlan`, on a corpus of a few thousand rows a table, fails a statement that reads more than a quarter more shared buffers than without the tests, plus 64, in all or of a growing table, and a BM25 read that reads a growing table whole or through an index scan with no condition).
 The issue arm also tests, over the issues it reads by key above its limit, each issue's own project, so no answer rests on a vector's label alone.
@@ -116,14 +117,12 @@ The [spec-vector migration header](https://github.com/cybermonklabs/legion/blob/
 `GET /api/v1/search` and `GET /api/v1/search/results` [search at a past time](/legion/dispatch/server/reads-at-a-past-time/#search-at-a-cut) through the relation.
 
 **The search table holds every searchable item, and a search of the present reads it.**
-`search_items` (migrations `20261201082431` and `20261201082432`) holds one row for each item the five keyword arms search, kept current by a [worker](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/search_items.go) and written once by a fill for the items stored before it.
+`search_items` (migrations `20261201082431` and `20261201082432`) holds one row for each item the five keyword arms search, kept current by a [worker](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/search_items.go).
 A search of the present reads the table for its BM25 keyword half, for its count and for the conditions a question's operators write, through its search indexes (below); a search at a past time reads the keyword table instead (above).
 The [store's contract](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md) describes the rows and their writers.
 
-**A search of the present waits for the table's fill, and reads around a search index that is not built yet.**
+**A search of the present reads around a search index that is not built yet.**
 The [store's contract](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md) names the eleven indexes of `search_items` that a search of the present reads, and says when a boot builds them before it serves, when a background task builds them instead, and how `store.BuildSearchIndexes` builds them.
-Until the fill of `search_items` is recorded done (`searchItemsReady`), and while the fill's row in `search_items_fill` is missing, which it logs at ERROR, a search of the present answers `503 SEARCH_ITEMS_NOT_FILLED`, with `keywords_only` too, and the refusal's message says which of the two it is; missing indexes alone do not refuse it (`prepareSearchOfThePresent`).
-Inserting the fill's row again with `done` false makes the next boot's fill write every item's row.
 While any of the indexes is missing or not valid, a search of the present answers from the ones that are built (`MissingSearchIndexes`, `searchIndexesMissing`, `searchBM25ReadSQL`), with `keywords_only` too:
 each kind's body list waits for the index its scan reads, the index over every kind on the wide path, which a search takes only once that index is built, and the kind's own `bm25` index otherwise (`searchBM25BodyScan`), the title list for all three name indexes (`searchBM25ReadsTitles`), the count for the GIN index, counting only the hits the search found until then (`searchBM25Totals`), the condition-first read for that index too, each kind's ordered scan reading a condition's matches until then (below), and a question of conditions alone reads the newest items only once their btree index is built.
 While the all-kind text index is missing, an ordered body scan supplies each body candidate's score from its kind's index without rereading the text, and a title-only candidate, and a kind's condition-first row, is scored from its text on its kind's text index where that index is built (`searchBM25KindScore`).
@@ -132,8 +131,8 @@ with an average length of 300 the two differ by about 1.3% at 95 tokens and 6% a
 An answer that read around missing indexes carries `degraded: indexes_building` unless its meaning half already marked it `embedder_unavailable` or `meaning_timeout`; those marks keep precedence (`runSearch`).
 Reading a missing index's items some other way costs too much at production's size: on a copy of production's shape (701,617 items), the comments' newest items read through the btree index against a word none of them holds took 60.4 s, and the GIN index answered the first 2,000 matches of `dispatch` among 430,395 in 1.3 s.
 Under load the background build can take over an hour, 3.6 to 5 times its idle-host time.
-Missing indexes do not disable the meaning half, and a search at a past time reads none of these indexes and is never refused `503 SEARCH_ITEMS_NOT_FILLED`.
-Each process reads the fill's record and the catalog on each search of the present until it reads them ready, and then no more, since nothing undoes the fill or drops an index at run time.
+Missing indexes do not disable the meaning half, and a search at a past time reads none of these indexes.
+Each process reads the catalog on each search of the present until it reads every index built, and then no more, since nothing drops an index at run time.
 
 **Keyword search of the present.**
 A question of plain words matches an item that holds any of them, and BM25 scores an item higher for each word of the question it holds, most for a rare one, with nothing refused for missing a word.
@@ -306,17 +305,17 @@ The report counts the items of every project, so it answers only a caller that m
 This includes a restricted member or a login with no `people` row that cannot see every public project, even while no project is private.
 The coverage report includes a session count from `route_roster`.
 The [HTTP API reference](/legion/dispatch/reference/api/) defines the report and its retryable refusals.
-The [embedding queue package](https://github.com/cybermonklabs/legion/tree/main/packages/envoy/internal/dispatch/embedqueue) defines coverage storage, readiness and read bounds.
+The [embedding queue package](https://github.com/cybermonklabs/legion/tree/main/packages/envoy/internal/dispatch/embedqueue) defines coverage storage and read bounds.
 
 Coverage reconciliation checks source rows, including writes made with triggers disabled or under `session_replication_role = replica`.
+After such writes, as in a restored copy, the report counts too little until the next recount ends, which each server runs as soon as it serves and logs as `coverage counts recounted`.
 The [embedding queue package](https://github.com/cybermonklabs/legion/tree/main/packages/envoy/internal/dispatch/embedqueue) documents the reconciliation schedule, bounds and diagnostics.
 
 The report's statement runs in a read-only transaction under a `statement_timeout` of 10 s:
 past it the statement does not finish, so its counts are unknown, not zero, and the route answers `503 SEARCH_COVERAGE_TIMEOUT` in words that say so, to be asked again later.
 The bound is the database's own so that it ends the statement while its caller still waits (the coverage probe gives up at 30 s), which then gets that answer rather than a cut connection and a `500`;
 and it holds where the caller's own cancel cannot arrive: pgx answers a caller's context that ends mid-statement by sending Postgres a CancelRequest, which needs a connection of its own, and a saturated server may refuse one.
-Embedding repair logs coverage when the report is available.
-Unfilled counts are logged at INFO, and other report failures at WARN.
+Embedding repair logs coverage when the report is available, and a report failure at WARN.
 A report failure alone does not repeat completed repair work.
 The [embedding queue package](https://github.com/cybermonklabs/legion/tree/main/packages/envoy/internal/dispatch/embedqueue) defines repair reporting.
 The `backfill-embeddings` subcommand, which did the pass's first job by hand, is gone, with its checkpoint table (0119).
@@ -422,7 +421,7 @@ The access log's `search_shape` is `keyword-busy` for this fallback too, at a pa
 `steps` lists each step that ran, in the order it began, as `{name, us, outcome}`; [`api/search_record.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/search_record.go) defines the current step names and outcomes, and the `path` the `bm25_read` step holds.
 The `bm25_read` step's time covers the second read of a broadened search as well as the first, since both run inside that read.
 A record an older build stored can also hold `rarest_words` and `broadened_statement`, the steps of its second search over the question's rarest words.
-While keyword indexes are missing, `runSearch` records `search_indexes` before the search statements: its time covers the fill check, catalog read and queue drain, and its outcome is `indexes_building` even when another degraded mark takes precedence in the answer.
+While keyword indexes are missing, `runSearch` records `search_indexes` before the search statements: its time covers the catalog read and queue drain, and its outcome is `indexes_building` even when another degraded mark takes precedence in the answer.
 No two steps overlap but a search of the present's `embed`, which runs beside its `bm25_read`, so the other steps' sum is at most `total_us`, which for a route search is its handler's whole time.
 `status` is `ok`, `timed_out` (a statement its bound ended, which a route answers `503 SEARCH_TIMEOUT`), `canceled` (the search's own context ended) or `failed`, a failure after `runSearch` answered included;
 `http_status` is the status the route wrote, 499 where the request's access-log line names 499 (a failure that was its client's own close, `accesslog.MarkedClosedByClient`), and null for an answerer search.

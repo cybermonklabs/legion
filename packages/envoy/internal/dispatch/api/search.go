@@ -1157,7 +1157,7 @@ func searchMeaningIssueArm(scope meaningProjectScope, window searchWindow, seen 
      and ` + searchReadable("i.project_key") + `
      and ` + refs.VisibleKind("issue", "e.id", searchParam(seen)) + `
      and (select ` + unfiltered + ` from q)
-     and (not (select complete from meaning_issue_walk_full) or not ` + searchLabelFillDone + `)
+     and not (select complete from meaning_issue_walk_full)
    order by (e.embedding <=> $9::vector) + 0
    limit $7
 ),
@@ -1931,26 +1931,14 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	}
 	var statement, shape string
 	if parameters.versions != nil {
-		filled := false
-		if parameters.project != "" {
-			if filled, err = s.embeddingProjectKeysFilled(ctx, tx); err != nil {
-				return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
-			}
-		}
-		statement, shape = meaningStatementAtACut(parameters, filled)
+		statement, shape = meaningStatementAtACut(parameters)
 	} else {
 		filtered := parameters.filtered()
 		statements := parameters.statements()
 		several := parameters.projectScope() == searchSeveralProjects
-		filled := false
-		if !filtered && parameters.namesProjects() {
-			if filled, err = s.embeddingProjectKeysFilled(ctx, tx); err != nil {
-				return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
-			}
-		}
-		statement, shape = meaningStatementFor(statements, parameters.project, filled, filtered)
+		statement, shape = meaningStatementFor(statements, parameters.project, filtered)
 		if several {
-			statement, shape = meaningStatementForSeveral(statements, filled, filtered)
+			statement, shape = meaningStatementForSeveral(statements, filtered)
 		}
 		if parameters.until != nil {
 			statement, shape = statements.meaningJoinedUntil, searchShapeMeaningJoined
@@ -2011,77 +1999,31 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	return response, nil
 }
 
-func meaningStatementFor(statements *searchStatements, project string, filled, filtered bool) (statement, shape string) {
+func meaningStatementFor(statements *searchStatements, project string, filtered bool) (statement, shape string) {
 	switch {
 	case filtered:
 		return statements.meaningJoined, searchShapeMeaningJoined
 	case project == "":
 		return statements.meaningEvery, searchShapeMeaningEvery
-	case filled:
-		return statements.meaningScoped, searchShapeMeaningScoped
 	default:
-		return statements.meaningJoined, searchShapeMeaningJoined
+		return statements.meaningScoped, searchShapeMeaningScoped
 	}
 }
 
-func meaningStatementForSeveral(statements *searchStatements, filled, filtered bool) (statement, shape string) {
-	if filled && !filtered {
-		return statements.meaningSeveral, searchShapeMeaningScoped
+func meaningStatementForSeveral(statements *searchStatements, filtered bool) (statement, shape string) {
+	if filtered {
+		return statements.meaningSeveralJoined, searchShapeMeaningJoined
 	}
-	return statements.meaningSeveralJoined, searchShapeMeaningJoined
+	return statements.meaningSeveral, searchShapeMeaningScoped
 }
 
-func meaningStatementAtACut(parameters searchParameters, filled bool) (statement, shape string) {
+func meaningStatementAtACut(parameters searchParameters) (statement, shape string) {
 	versions, ranksFirst := *parameters.versions, parameters.ranksFirstAtACut()
-	if parameters.project != "" && filled {
+	if parameters.project != "" {
 		return searchAsOfMeaningScopedQuery(versions, ranksFirst, parameters.kinds), searchShapeMeaningAsOfScoped
 	}
 	return searchAsOfMeaningQuery(versions, ranksFirst, parameters.kinds), searchShapeMeaningAsOf
 }
-
-func (s *server) embeddingProjectKeysFilled(ctx context.Context, tx pgx.Tx) (bool, error) {
-	if _, err := tx.Exec(ctx, embeddingProjectKeysFilledSavepoint); err != nil {
-		return false, err
-	}
-	var done bool
-	_, err := tx.Exec(ctx, embeddingProjectKeysFilledLockWait)
-	if err == nil {
-		err = tx.QueryRow(ctx, embeddingProjectKeysFilledQuery).Scan(&done)
-	}
-	if endErr := endEmbeddingProjectKeysFilledRead(ctx, tx); endErr != nil {
-		return false, errors.Join(endErr, err)
-	}
-	if err != nil {
-		s.log().Warn("dispatch: a project-scoped meaning search could not read the embeddings project_key fill's progress, so it searched by each arm's own owner",
-			"error", err)
-		return false, nil
-	}
-	return done, nil
-}
-
-func endEmbeddingProjectKeysFilledRead(ctx context.Context, tx pgx.Tx) error {
-	var refused *asof.RefusedError
-	if _, err := tx.Exec(ctx, embeddingProjectKeysFilledUndo+"; "+embeddingProjectKeysFilledRelease); !errors.As(err, &refused) {
-		return err
-	}
-	if _, err := tx.Exec(ctx, embeddingProjectKeysFilledUndo); err != nil {
-		return err
-	}
-	_, err := tx.Exec(ctx, embeddingProjectKeysFilledRelease)
-	return err
-}
-
-const (
-	embeddingProjectKeysFilledSavepoint = `savepoint embedding_project_keys_filled`
-	embeddingProjectKeysFilledUndo      = `rollback to savepoint embedding_project_keys_filled`
-	embeddingProjectKeysFilledRelease   = `release savepoint embedding_project_keys_filled`
-)
-
-const embeddingProjectKeysFilledLockWait = `set local lock_timeout = '200ms'`
-
-const embeddingProjectKeysFilledQuery = `select done from embeddings_project_key_backfill`
-
-const searchLabelFillDone = `(select done from embeddings_project_key_backfill)`
 
 func scanSearchRows(rows pgx.Rows, q string, limit, offset int, trees bool) (displaymodel.SearchResponse, error) {
 	response := displaymodel.SearchResponse{Results: []displaymodel.SearchResult{}, Limit: limit, Offset: offset}

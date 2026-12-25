@@ -439,8 +439,7 @@ func writeListCorpus(t *testing.T, database *store.Store) error {
 			return fmt.Errorf("re-enable the projections' triggers after bulk seed: %w", err)
 		}
 	}
-	fillPriorityMembers(t, database)
-	fillIssueResolved(t, database)
+	recomputePriorityProjections(t, database)
 
 	if err := storetest.WithoutStatementTimeout(ctx, database.Pool, func(tx pgx.Tx) error {
 		for _, statement := range []string{

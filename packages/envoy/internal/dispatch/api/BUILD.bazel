@@ -175,7 +175,7 @@ COUNTED_WALK_PACKAGES = [
     "maps",
 ]
 
-APPEND_COST = ["TestAnAppendWaitsAtMostOneFillBatchWithThePairStored"]
+APPEND_COST = ["TestTheStoredPairTriggerKeepsEachAppendAndPrintsItsCost"]
 
 BOARD_TELEMETRY = [
     "TestALimitedMembersBoardShowsNoNumberOfAHiddenProject",
@@ -657,8 +657,7 @@ go_test_part(
     args = [
         "-test.run",
         anchored([
-            "TestThePrioritiesReadAnswersAsTheWalkOverARowOfAnIssueGoneBeforeTheFieldsFill",
-            "TestThePrioritiesReadKeepsItsAnswerWhileTheFieldsFillRuns",
+            "TestThePrioritiesReadAnswersAsTheWalkOnTheCorpus",
             "TestThePrioritiesReadKeepsItsPlansWithAProjectNamed",
             "TestThePrioritiesReadWalksIssuesOnceOnTheCorpus",
         ]),

@@ -10,7 +10,7 @@
 // transaction the plans that PlanBlocks and PlanAskParts return, and settles the state those
 // writes leave owed: the block index, the item blocks, the task counts, the reference excerpts,
 // the search table's queue (drained with the server's own batch, store.DrainSearchItemsQueue),
-// the document_search fill's record (store.FillDocumentSearch, the server's own pass) and the
+// the record of the document_search fill an older build runs (settleDocumentSearchFill) and the
 // keyword fill's cursor (settleKeywordFill, which runs the batches of the server's own fill with
 // no rest between them, textversions.FillToHorizonUnpaced, to the newest seeded event). A Dispatch
 // server started on the seeded database rewrites none of those; a server that rewrote them would
@@ -23,9 +23,8 @@
 // creates each project's partition after creating its projects and before writing vectors, so the
 // server's first partition pass has no seeded vectors to move or owners to repair. The release
 // step (envoy-dispatch migrate, or a step-off boot) still runs, from their start, the release
-// passes the seed does not settle, among them the session_titles fill. A serving process runs the
-// embeddings project_key fill, the text tree fill, the refs forms index and the coverage counts
-// fill. None of them writes a document_search or search table row.
+// passes the seed does not settle. A serving process runs the text tree fill, the refs forms index
+// and the recount of the coverage counts. None of them writes a document_search or search table row.
 //
 // Beside that data set it writes the Legion history of the largest project (write_legion.go): the
 // daemon's setting and its observations, the runs and the plans the daemon recorded, a stored

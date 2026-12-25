@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"strconv"
@@ -13,7 +12,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
@@ -1057,12 +1055,7 @@ func searchBroadenedSnippetQuery(ranked string) string {
 	return strings.Join(words, " OR ")
 }
 
-var searchItemsNotFilledRefusal = apicode.Refusal{Condition: apicode.SearchItemsUnfilled, Code: apicode.SearchItemsNotFilled}
-
 func (s *server) prepareSearchOfThePresent(ctx context.Context) (store.SearchIndexSet, error) {
-	if err := s.searchItemsReady(ctx); err != nil {
-		return 0, err
-	}
 	missing, err := s.searchIndexesMissing(ctx)
 	if err != nil {
 		return 0, err
@@ -1083,29 +1076,6 @@ func (s *server) searchIndexesMissing(ctx context.Context) (store.SearchIndexSet
 	}
 	return missing, nil
 }
-
-func (s *server) searchItemsReady(ctx context.Context) error {
-	if s.searchItemsFilled.Load() {
-		return nil
-	}
-	done, err := s.deps.Store.SearchItemsFillDone(ctx)
-	if errors.Is(err, store.ErrSearchItemsFillGone) {
-		slog.ErrorContext(ctx, searchItemsFillGoneLine, "error", err)
-		return errorf(apicode.SearchItemsNotFilled,
-			"search is not ready: the search table's fill has no record of its progress, so whether the table holds every item is unknown")
-	}
-	if err != nil {
-		return err
-	}
-	if !done {
-		return errorf(apicode.SearchItemsNotFilled,
-			"search is not ready: the search table is still filling with the items written before it existed; try again in a few minutes")
-	}
-	s.searchItemsFilled.Store(true)
-	return nil
-}
-
-const searchItemsFillGoneLine = "dispatch: search refused: the search items fill has no record, so search cannot tell whether search_items holds every item"
 
 func (s *server) drainSearchItemsBeforeSearch(ctx context.Context) error {
 	if s.deps.SearchItemsWorkerRuns {

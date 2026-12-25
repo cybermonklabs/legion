@@ -194,6 +194,42 @@ func TestBuildSearchIndexesDropsAnInvalidLeftoverAndBuildsItAgain(t *testing.T) 
 	requireSearchIndexesReady(t, store, true, "after the leftover was dropped and built again")
 }
 
+func loggedLines(records *logtest.Recorder, message string) []slog.Record {
+	var matched []slog.Record
+	for _, record := range records.Records() {
+		if record.Message == message {
+			matched = append(matched, record)
+		}
+	}
+	return matched
+}
+
+func oneLine(t *testing.T, records *logtest.Recorder, message string) slog.Record {
+	t.Helper()
+	matched := loggedLines(records, message)
+	if len(matched) != 1 {
+		t.Fatalf("the log holds %d lines reading %q, want exactly one", len(matched), message)
+	}
+	return matched[0]
+}
+
+func loggedAttr(t *testing.T, record slog.Record, key string) slog.Value {
+	t.Helper()
+	var found slog.Value
+	var ok bool
+	record.Attrs(func(attr slog.Attr) bool {
+		if attr.Key == key {
+			found, ok = attr.Value, true
+			return false
+		}
+		return true
+	})
+	if !ok {
+		t.Fatalf("the line %q carries no %s attribute", record.Message, key)
+	}
+	return found
+}
+
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the build's lines.
 func TestABM25IndexBuiltOverRowsLogsTheRepackItNeeds(t *testing.T) {
 	ctx := context.Background()

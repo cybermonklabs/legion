@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
@@ -47,14 +48,6 @@ var priorityMemberTerms = priorityMemberChildrenTerm + ` as materialized (
 	)`
 
 var priorityMemberWalk = prioritystore.AdvancesMemberWalk(priorityMemberChildrenTerm, parentDepthCap)
-
-var priorityStoredMemberTerms = `members as materialized (
-		select m.issue_key as key, m.priority_id as priority, m.own
-		from priority_members m
-		where m.priority_id = any($1::text[])
-	), members_seed as (
-		select key, priority from members where own
-	)`
 
 var priorityProjectFilter = priorityProjectFilterOn("i")
 
@@ -104,19 +97,6 @@ const (
 	priorityNewestEventCTE = "CTE " + priorityNewestEventTerm
 	priorityBacklogListCTE = "CTE " + priorityBacklogListTerm
 )
-
-var priorityReadIssuesQuery = `with recursive ` + priorityStoredMemberTerms + `, ` + priorityMemberIssueTerm + ` as materialized (
-		select i.key, i.title, i.project_key, i.status, i.assignee, i.claimed_by, i.claimed_at, i.updated_at,
-		       i.closed_at, i.last_seq, i.last_event_at, i.last_event_at_seq, m.key is not null as member
-		from issues i
-		left join (select distinct key collate "C" as key from members) m on m.key = i.key
-		where ` + priorityProjectFilter + `
-			and (m.key is not null or (i.closed_at is null and i.status in (` + store.QuoteLiterals(priorityInFlightStatuses) + `)))
-	), ` + priorityNewestEventTerms(`member_issue.member and `) + `, unplaced as (
-		select i.key, i.title, i.project_key, i.status, i.assignee, i.claimed_by, i.claimed_at, i.updated_at
-		from member_issue i
-		where not i.member
-	), ` + priorityReadParts
 
 var priorityStoredFieldTerms = `members as materialized (
 		select m.issue_key as key, m.priority_id as priority, m.own, m.inherited,
@@ -199,7 +179,7 @@ var priorityReadWalkQuery = `with recursive ` + priorityMemberTerms + `, ` + pri
 		from (select distinct key collate "C" as key from members) m
 		join issues i on i.key = m.key
 		where ` + priorityProjectFilter + `
-	), ` + priorityNewestEventTerms(``) + `, unplaced as (
+	), ` + priorityNewestEventTerms + `, unplaced as (
 		select i.key, i.title, i.project_key, i.status, i.assignee, i.claimed_by, i.claimed_at, i.updated_at` + priorityUnplacedFrom + `
 	), ` + priorityReadParts
 
@@ -210,8 +190,7 @@ var priorityUnplacedFrom = `
 			and ` + priorityProjectFilter + `
 			and not exists (select 1 from members m where m.key = i.key)`
 
-func priorityNewestEventTerms(member string) string {
-	return priorityNewestEventTerm + ` as materialized (
+var priorityNewestEventTerms = priorityNewestEventTerm + ` as materialized (
 		select member_issue.key,
 		       case when member_issue.last_event_at_seq = member_issue.last_seq then member_issue.last_event_at
 		            else (select last_seq_event.created_at
@@ -219,9 +198,8 @@ func priorityNewestEventTerms(member string) string {
 		                  where last_seq_event.issue_key = member_issue.key and last_seq_event.seq = member_issue.last_seq)
 		       end as created_at
 		from member_issue
-		where ` + member + `member_issue.last_seq > 0
+		where member_issue.last_seq > 0
 	)`
-}
 
 var priorityReadParts = priorityBacklogTerms(`members_seed s join member_issue i on i.key = s.key`) + `, in_backlog as (
 		select p.key, p.title, p.project_key, p.status, p.assignee, p.claimed_by, p.claimed_at, p.updated_at
@@ -308,19 +286,6 @@ var prioritySummaryCounts = `
 		and i.status in (` + store.QuoteLiterals(priorityInFlightStatuses) + `)
 		and ` + priorityProjectFilter
 
-var prioritySummaryIssuesQuery = `with recursive ` + priorityStoredMemberTerms + `, open_issue as materialized (
-		select i.key, i.status, i.closed_at
-		from issues i
-		where i.closed_at is null
-			and i.status in (` + store.QuoteLiterals(slices.Concat(priorityInFlightStatuses, priorityBacklogStatuses)) + `)
-			and ` + priorityProjectFilter + `
-	), ` + priorityBacklogTerms(`members_seed s join open_issue i on i.key = s.key`) + `
-	select count(*) filter (where member_key.key is null),
-	       (select count(distinct key) from backlog_origins)
-	from open_issue i
-	left join (select distinct key from members) member_key on member_key.key = i.key
-	where i.status in (` + store.QuoteLiterals(priorityInFlightStatuses) + `)`
-
 var prioritySummaryQuery = `with recursive ` + priorityStoredFieldTerms + `, ` + priorityStoredOriginTerms + prioritySummaryCounts
 
 func backlogMoveLateral(issue, gate string) string {
@@ -339,28 +304,10 @@ func backlogMoveLateral(issue, gate string) string {
 		) moved on true`
 }
 
-func (s *server) priorityMembersFilled(ctx context.Context) bool {
-	return s.priorityMembers.done(ctx, s.clock(), s.deps.Store.PriorityMembersFillDone,
-		"dispatch: read whether the priority_members fill is finished; the priorities read walks the issues until a read answers")
-}
-
-func (s *server) priorityMembersFieldsFilled(ctx context.Context) bool {
-	return s.priorityMembersFields.done(ctx, s.clock(), s.deps.Store.PriorityMembersFieldsFillDone,
-		"dispatch: read whether the priority_members fields fill is finished; the priorities read takes the fields from issues until a read answers")
-}
-
-func (s *server) priorityMembersOrderFilled(ctx context.Context) bool {
-	return s.priorityMembersOrder.done(ctx, s.clock(), s.deps.Store.PriorityMembersOrderFillDone,
-		"dispatch: read whether the priority_members order fill is finished; a priority's page sends the listing's text until a read answers")
-}
-
 func (s *server) readPriorities(ctx context.Context, projects []string, summary bool) (displaymodel.Priorities, int, error) {
 	read, summarize := priorityReadQuery, prioritySummaryQuery
-	switch {
-	case !s.priorityMembersFilled(ctx):
+	if _, atCut := asof.CutFrom(ctx); atCut {
 		read, summarize = priorityReadWalkQuery, prioritySummaryWalkQuery
-	case !s.priorityMembersFieldsFilled(ctx):
-		read, summarize = priorityReadIssuesQuery, prioritySummaryIssuesQuery
 	}
 	nodes, err := prioritystore.List(ctx, s.deps.Store.Pool)
 	if err != nil {

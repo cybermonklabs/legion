@@ -1086,11 +1086,8 @@ const mainAt4975RelatedMeaningScopedQuery = mainAt4975RelatedMeaningOpener + mai
 var (
 	mainAt4975RelatedMeaningQuery = mainAt4975RelatedMeaningOpener +
 		strings.ReplaceAll(mainAt4975SearchMeaningArms, "$18", "$14") + mainAt4975RelatedMeaningTail
-	mainAt4975RelatedMeaningJoinedQuery = mainAt4975RelatedMeaningOpener +
-		strings.ReplaceAll(mainAt4975SearchMeaningArmsJoined, "$18", "$14") + mainAt4975RelatedMeaningTail
 	mainAt4975RelatedMeaningExcludingQuery       = mainAt4975RelatedMeaningExcluding(mainAt4975SearchMeaningArms)
 	mainAt4975RelatedMeaningScopedExcludingQuery = mainAt4975RelatedMeaningExcluding(mainAt4975SearchMeaningArmsScoped)
-	mainAt4975RelatedMeaningJoinedExcludingQuery = mainAt4975RelatedMeaningExcluding(mainAt4975SearchMeaningArmsJoined)
 )
 
 func mainAt4975RelatedMeaningExcluding(arms string) string {

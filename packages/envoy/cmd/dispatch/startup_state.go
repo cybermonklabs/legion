@@ -135,38 +135,37 @@ type startupState struct {
 }
 
 type startupLeases struct {
-	settlementResumption    duty.Leases
-	searchTermStats         duty.Leases
-	referenceExcerpt        duty.Leases
-	documentCompaction      duty.Leases
-	hnswFreeze              duty.Leases
-	editNotices             duty.Leases
-	blockIndex              duty.Leases
-	refsForms               duty.Leases
-	issueAskRepair          duty.Leases
-	redeliver               duty.Leases
-	ciReconcile             duty.Leases
-	windowReconcile         duty.Leases
-	windowReadinessRepair   duty.Leases
-	windowReadinessSweep    duty.Leases
-	mergeWindow             duty.Leases
-	ciVerify                duty.Leases
-	architectureImport      duty.Leases
-	deliveryReconcile       duty.Leases
-	maintenanceSweep        duty.Leases
-	registryPrune           duty.Leases
-	embeddingProjectKeyFill duty.Leases
-	meaningVectorsFill      duty.Leases
-	searchItemsFill         duty.Leases
-	textTreeFill            duty.Leases
-	checkStates             duty.Leases
-	bootRepairs             duty.Leases
-	legionFacts             duty.Leases
-	intake                  delivery.IntakeLeases
-	legionIntake            delivery.DurableLeases
-	ciIntake                delivery.DurableLeases
-	textVersions            *pgxpool.Pool
-	pushSender              *pgxpool.Pool
+	settlementResumption  duty.Leases
+	searchTermStats       duty.Leases
+	referenceExcerpt      duty.Leases
+	documentCompaction    duty.Leases
+	hnswFreeze            duty.Leases
+	editNotices           duty.Leases
+	blockIndex            duty.Leases
+	refsForms             duty.Leases
+	issueAskRepair        duty.Leases
+	redeliver             duty.Leases
+	ciReconcile           duty.Leases
+	windowReconcile       duty.Leases
+	windowReadinessRepair duty.Leases
+	windowReadinessSweep  duty.Leases
+	mergeWindow           duty.Leases
+	ciVerify              duty.Leases
+	architectureImport    duty.Leases
+	deliveryReconcile     duty.Leases
+	maintenanceSweep      duty.Leases
+	registryPrune         duty.Leases
+	meaningVectorsFill    duty.Leases
+	bm25CountsFill        duty.Leases
+	textTreeFill          duty.Leases
+	checkStates           duty.Leases
+	bootRepairs           duty.Leases
+	legionFacts           duty.Leases
+	intake                delivery.IntakeLeases
+	legionIntake          delivery.DurableLeases
+	ciIntake              delivery.DurableLeases
+	textVersions          *pgxpool.Pool
+	pushSender            *pgxpool.Pool
 }
 
 type startupWakes struct {

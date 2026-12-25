@@ -278,16 +278,11 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 // side keeps of the eventless issues' posts what main's test keeps (cutKeepsEventlessIssuePosts),
 // and plants the control of the ask and message arms' test that a post's issue exists at the cut
 // (cutControlEventlessIssue) and, on each of the two filtered searches, the control of those arms'
-// status and updated_since filters (cutControlPostFilters). There, too, it holds the ask arm of
-// the search of the project searched as the route sends it before the embeddings project_key fill
-// is done (searchAsOfMeaningQuery with $2 set against main's meaningEveryProject, cutSearchAt with
-// filled false), and requires that each side keeps the other project's issue's ask
-// (cutBeforeFillKeepsOtherProjectAsk), with a control that plants a head's ask map whose project
-// test reads the project of the ask's issue alone, else its document's (cutControlBeforeFill). In
-// the status search, it plants the control that reads the issue's version for every window before
-// the arm's filters and fails unless the version-read checker finds it (cutControlReadsVersion).
-// In each case, each scenario plants the control of the read count that makes the issue arm's
-// check twice on the search of the project searched (cutControlReadsDoubledCheck).
+// status and updated_since filters (cutControlPostFilters). In the status search, it plants the
+// control that reads the issue's version for every window before the arm's filters and fails
+// unless the version-read checker finds it (cutControlReadsVersion). In each case, each scenario
+// plants the control of the read count that makes the issue arm's check twice on the search of the
+// project searched (cutControlReadsDoubledCheck).
 //
 // The undegraded-page assertion has its own control, once in one_message_crosses_cap with nothing
 // changed and every reader: cutControlDegradedPage holds the meaning statement behind a table
@@ -365,7 +360,7 @@ func holdCutCase(t *testing.T, crossing bool, c cutReadsCase, rawByProject map[s
 	}
 	controls := c.every == 0 && !c.few
 	scoped := cutSearchAt(t, database, cut, identity, "", rawByProject,
-		searchParameters{text: searchAtCutQuery, project: project, limit: searchDefaultLimit, who: alice, viewer: aliceSees}, true)
+		searchParameters{text: searchAtCutQuery, project: project, limit: searchDefaultLimit, who: alice, viewer: aliceSees})
 	if controls {
 		for _, kind := range searchKindsAsked(searchMeaningUnindexedKinds) {
 			var windows int
@@ -379,24 +374,19 @@ func holdCutCase(t *testing.T, crossing bool, c cutReadsCase, rawByProject map[s
 	}
 	scoped.routes = newRoutes()
 	var others, filtered []cutSearch
-	var beforeFill cutSearch
 	if !crossing {
 		status, since := cutReadsFilters(t, database, project, cut)
 		writtenSince := cutSearchAt(t, database, cut, identity, "updated_since", rawByProject,
-			searchParameters{text: searchAtCutQuery, project: project, since: &since, limit: searchDefaultLimit, who: alice, viewer: aliceSees}, true)
+			searchParameters{text: searchAtCutQuery, project: project, since: &since, limit: searchDefaultLimit, who: alice, viewer: aliceSees})
 		filtered = []cutSearch{
 			cutSearchAt(t, database, cut, identity, "status_"+status, rawByProject,
-				searchParameters{text: searchAtCutQuery, project: project, status: status, limit: searchDefaultLimit, who: alice, viewer: aliceSees}, true),
+				searchParameters{text: searchAtCutQuery, project: project, status: status, limit: searchDefaultLimit, who: alice, viewer: aliceSees}),
 			writtenSince,
 		}
 		others = append([]cutSearch{cutSearchAt(t, database, cut, identity, "naming_no_project", rawByProject,
-			searchParameters{text: searchAtCutQuery, limit: searchDefaultLimit, who: alice, viewer: aliceSees}, true)}, filtered...)
+			searchParameters{text: searchAtCutQuery, limit: searchDefaultLimit, who: alice, viewer: aliceSees})}, filtered...)
 		for at := range others {
 			others[at].routes = newRoutes()
-		}
-		if controls {
-			beforeFill = cutSearchAt(t, database, cut, identity, "before_fill", rawByProject,
-				searchParameters{text: searchAtCutQuery, project: project, limit: searchDefaultLimit, who: alice, viewer: aliceSees}, false)
 		}
 	}
 	cutReadsCaseChanges(t, database, c)
@@ -419,8 +409,6 @@ func holdCutCase(t *testing.T, crossing bool, c cutReadsCase, rawByProject map[s
 			cutControlPage(t, pages[0])
 			cutKeepsEventlessIssuePosts(t, arms, eventless, label)
 			cutControlEventlessIssue(t, database, scoped, arms, cut, label)
-			beforeFillAsk := cutBeforeFillKeepsOtherProjectAsk(t, database, beforeFill, eventless, label)
-			cutControlBeforeFill(t, database, beforeFill, beforeFillAsk, eventless, label)
 		}
 		headReads, mainReads := cutReadsHold(t, database, scoped.live, scoped.main, label)
 		if controls {
@@ -611,17 +599,15 @@ func (s *cutScans) one(t *testing.T, label string) displaymodel.SearchResponse {
 }
 
 func cutSearchAt(t *testing.T, database *store.Store, cut asof.Cut, identity, name string,
-	rawByProject map[string]map[string]map[string]int, parameters searchParameters, filled bool) cutSearch {
+	rawByProject map[string]map[string]map[string]int, parameters searchParameters) cutSearch {
 	t.Helper()
 	versions := store.TextVersions{Cut: cut.Time()}
 	parameters.versions = &versions
-	statement, _ := meaningStatementAtACut(parameters, filled)
+	statement, _ := meaningStatementAtACut(parameters)
 	query, scope := url.Values{"q": {parameters.text}}, meaningEveryProject
 	if parameters.project != "" {
 		query.Set("project", parameters.project)
-		if filled {
-			scope = meaningOneProject
-		}
+		scope = meaningOneProject
 	}
 	if parameters.status != "" {
 		query.Set("status", parameters.status)
@@ -640,19 +626,10 @@ func cutSearchAt(t *testing.T, database *store.Store, cut asof.Cut, identity, na
 	args := searchMeaningQueryArguments(asof.WithCut(t.Context(), cut), parameters, queryVector(), identity)
 	search := cutSearch{name: name, query: query,
 		live: explaintest.Statement{SQL: live, Args: args}, main: explaintest.Statement{SQL: main, Args: args}}
-	project := parameters.project
-	if scope == meaningEveryProject {
-		project = ""
+	if _, found := rawByProject[parameters.project]; !found {
+		rawByProject[parameters.project] = cutWalkRawCounts(t, database, cut, search.live)
 	}
-	if _, found := rawByProject[project]; !found {
-		walked := args
-		if project != parameters.project {
-			walked = slices.Clone(args)
-			walked[cutArgProject] = project
-		}
-		rawByProject[project] = cutWalkRawCounts(t, database, cut, explaintest.Statement{SQL: live, Args: walked})
-	}
-	search.raw = rawByProject[project]
+	search.raw = rawByProject[parameters.project]
 	return search
 }
 
@@ -903,12 +880,6 @@ func cutWalksHold(t *testing.T, database *store.Store, raw map[string]map[string
 		arms[kind] = arm
 	}
 	return arms
-}
-
-func cutWalkArmOf(t *testing.T, database *store.Store, raw map[string]int, live, main explaintest.Statement, kind string) cutWalkArm {
-	t.Helper()
-	kinds := []string{kind}
-	return cutWalkArmOfSides(t, database, raw, main, kind, cutWalkSides(t, database, live, kinds)[kind], cutWalkSides(t, database, main, kinds)[kind], nil)
 }
 
 func cutWalkArmOfSides(t *testing.T, database *store.Store, raw map[string]int, main explaintest.Statement, kind string, head, mainSide cutWalkSide, unlimited []string) cutWalkArm {
@@ -1587,38 +1558,6 @@ func cutKeepsEventlessIssuePosts(t *testing.T, arms map[string]cutWalkArm, row c
 			}
 		}
 	}
-}
-
-func cutBeforeFillKeepsOtherProjectAsk(t *testing.T, database *store.Store, search cutSearch, row cutEventlessIssue, label string) cutWalkArm {
-	t.Helper()
-	arm := cutWalkArmOf(t, database, search.raw["ask"], search.live, search.main, "ask")
-	for _, problem := range cutArmProblems(label+" before the fill, representative windows of the ask arm", arm) {
-		t.Errorf("%s before the fill: %s", label, problem.text)
-	}
-	for at, kept := range cutSidesKeep(arm.head.rows, arm.main.rows, refs.ItemAsk.WindowOwnerKey(row.otherAsk)) {
-		if !kept {
-			t.Errorf("%s before the fill: the ask arm's walk on %s side keeps no window of the ask %s of the issue %s of another project, which does not exist at the cut, whose block is in a document of the project searched",
-				label, cutSides[at], row.otherAsk, row.otherIssue)
-		}
-	}
-	return arm
-}
-
-func cutControlBeforeFill(t *testing.T, database *store.Store, search cutSearch, arm cutWalkArm, row cutEventlessIssue, label string) {
-	t.Helper()
-	if count := strings.Count(search.live.SQL, searchAsOfAsksOfEveryProject); count != 1 {
-		t.Fatalf("%s: the head's statement before the fill holds %d of the ask map's project test, want 1: the control has nothing to plant on", label, count)
-	}
-	planted := search.live
-	planted.SQL = strings.Replace(planted.SQL, searchAsOfAsksOfEveryProject,
-		searchOneProject.of("coalesce("+searchAsOfIssueProject("k.issue_key")+", "+searchAsOfAskDocumentProject+")"), 1)
-	kept := cutSidesKeep(cutWalkWindows(t, database, planted, "ask"), arm.main.rows, refs.ItemAsk.WindowOwnerKey(row.otherAsk))
-	if kept[0] {
-		t.Errorf("%s: the control made the ask map before the fill test the project of the ask's issue alone, and the check found no window of the ask %s missing on the head's side (main's side keeps it: %t)",
-			label, row.otherAsk, kept[1])
-		return
-	}
-	t.Logf("%s: the control made the ask map before the fill test the project of the ask's issue alone, and the check found the ask %s missing on the head's side", label, row.otherAsk)
 }
 
 func cutControlEventlessIssue(t *testing.T, database *store.Store, search cutSearch, arms map[string]cutWalkArm, cut asof.Cut, label string) {

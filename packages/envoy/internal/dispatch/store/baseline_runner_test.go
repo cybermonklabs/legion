@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -428,7 +429,8 @@ func TestASecondBootReadsTheTableAgainUnderTheKeyTheFirstHeld(t *testing.T) {
 	adminURL := adminDatabaseURL(t)
 	url := testdb.DatabaseOn(t, adminURL.String(), "", "dispatch_test")
 	first, second := openStoreAt(t, url), openStoreAt(t, url)
-	fake := FakeClockForTest(second)
+	fake := clocktest.New(time.Unix(0, 0).UTC())
+	second.locking.Clock = fake
 	gate := func() (chan struct{}, func()) {
 		ch, closed := make(chan struct{}), false
 		open := func() {

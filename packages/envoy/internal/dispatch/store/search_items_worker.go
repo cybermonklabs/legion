@@ -75,7 +75,7 @@ func (s *Store) DrainSearchItemsQueue(ctx context.Context, form versions.Form) (
 		if len(ids) == 0 {
 			continue
 		}
-		read, err := readSearchItems(ctx, tx, source, source.byIDsQuery, ids)
+		read, err := readSearchItems(ctx, tx, source, ids)
 		if err != nil {
 			return 0, err
 		}

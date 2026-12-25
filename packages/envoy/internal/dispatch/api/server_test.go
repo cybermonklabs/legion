@@ -329,6 +329,15 @@ func newTestHandlerWithTestHooks(t *testing.T) (http.Handler, *store.Store) {
 	return handler, database
 }
 
+func countRows(t *testing.T, database *store.Store, statement string, args ...any) int64 {
+	t.Helper()
+	var count int64
+	if err := database.Pool.QueryRow(context.Background(), statement, args...).Scan(&count); err != nil {
+		t.Fatalf("%s: %v", statement, err)
+	}
+	return count
+}
+
 func testEnvoyAccountTokenFile(t testing.TB, envoyURL string) string {
 	t.Helper()
 	if envoyURL == "" {

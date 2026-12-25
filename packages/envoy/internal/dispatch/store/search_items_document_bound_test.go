@@ -54,31 +54,20 @@ func TestSearchTableKeepsADocumentsWholeVectorBesideItsName(t *testing.T) {
 		values ('SRCH', $1, $2, 'doc', $3) returning id::text`, slug, name, searchItemsAlice)
 	seedSearchItemsVersion(t, store, document, 1, markdown)
 
-	missing := func(writer string) {
-		t.Helper()
-		var whole, missed, row int
-		if err := store.Pool.QueryRow(ctx, `
-			select length(d.search),
-			       cardinality(array(select unnest(tsvector_to_array(d.search))
-			                         except select unnest(tsvector_to_array(s.search)))),
-			       length(s.search)
-			  from document_search d
-			  join search_items s on s.kind = 'document' and s.id = d.artifact_id::text
-			 where d.artifact_id = $1`, document).Scan(&whole, &missed, &row); err != nil {
-			t.Fatalf("compare the document's vectors after the %s: %v", writer, err)
-		}
-		if missed != 0 {
-			t.Errorf("after the %s the document's row holds %d lexemes and misses %d of the %d of its document_search vector, want none missed",
-				writer, row, missed, whole)
-		}
-	}
-
 	drainSearchItems(t, store)
-	missing("worker's batch")
-
-	restartSearchItemsFill(t, store)
-	if _, err := store.FillSearchItems(ctx); err != nil {
-		t.Fatalf("fill the search table: %v", err)
+	var whole, missed, row int
+	if err := store.Pool.QueryRow(ctx, `
+		select length(d.search),
+		       cardinality(array(select unnest(tsvector_to_array(d.search))
+		                         except select unnest(tsvector_to_array(s.search)))),
+		       length(s.search)
+		  from document_search d
+		  join search_items s on s.kind = 'document' and s.id = d.artifact_id::text
+		 where d.artifact_id = $1`, document).Scan(&whole, &missed, &row); err != nil {
+		t.Fatalf("compare the document's vectors after the worker's batch: %v", err)
 	}
-	missing("fill")
+	if missed != 0 {
+		t.Errorf("after the worker's batch the document's row holds %d lexemes and misses %d of the %d of its document_search vector, want none missed",
+			row, missed, whole)
+	}
 }

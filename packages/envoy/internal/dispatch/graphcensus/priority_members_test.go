@@ -6,11 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"os"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -23,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -319,12 +316,9 @@ func TestPriorityMembersEqualsTheWalkAfterEveryWriteKind(t *testing.T) {
 
 	t.Run("production counts corpus", func(t *testing.T) {
 		t.Parallel()
-		corpusDB := openBefore(t, firstPriorityMembersMigration)
+		corpusDB := storetest.Open(t)
 		seedProductionCountsCorpus(t, corpusDB)
-		if _, err := corpusDB.FillPriorityMembers(ctx); err != nil {
-			t.Fatalf("fill production counts corpus: %v", err)
-		}
-		report := requirePriorityMembersEqual(t, corpusDB, "production counts corpus after fill")
+		report := requirePriorityMembersEqual(t, corpusDB, "production counts corpus after its recompute")
 		t.Logf("production corpus census: table=%d walk=%d md5=%s", report.TableCount, report.WalkCount, report.TableDigest)
 		if report.TableCount < 10000 {
 			t.Fatalf("corpus produced only %d membership pairs, want production-scale (>10,000)", report.TableCount)
@@ -343,10 +337,12 @@ func seedProductionCountsCorpus(t *testing.T, database *store.Store) {
 		createPriorityNode(t, database, fmt.Sprintf("p-%02d", i))
 	}
 
+	// The triggers recompute one issue's subtree for each row written, so the corpus is written with
+	// them off and priority_members_recompute, which they call, then stores every issue's rows.
 	if err := storetest.WithoutStatementTimeout(ctx, database.Pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `
-			alter table issues disable trigger issues_embeddings_enqueue,
-			                   disable trigger search_coverage_issues_rows;
+			alter table issues disable trigger user;
+			alter table priority_tuples disable trigger user;
 			insert into issues (key, project_key, number, title, parent_key, created_by, rank)
 			select 'PROD-' || n,
 			       'PROD',
@@ -361,8 +357,6 @@ func seedProductionCountsCorpus(t *testing.T, database *store.Store) {
 			       '{"kind":"user","id":"alice"}',
 			       lpad(n::text, 8, '0')
 			from generate_series(1, 17646) n;
-			alter table issues enable trigger issues_embeddings_enqueue,
-			                   enable trigger search_coverage_issues_rows;
 		`); err != nil {
 			return fmt.Errorf("seed 17646 issues: %w", err)
 		}
@@ -388,19 +382,18 @@ func seedProductionCountsCorpus(t *testing.T, database *store.Store) {
 		`); err != nil {
 			return fmt.Errorf("seed 899 advances tuples: %w", err)
 		}
+		if _, err := tx.Exec(ctx, `
+			select priority_members_recompute((select array_agg(key) from issues), null, false);
+			alter table issues enable trigger user;
+			alter table priority_tuples enable trigger user;
+		`); err != nil {
+			return fmt.Errorf("store the corpus's membership: %w", err)
+		}
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
-
-	if err := database.Migrate(ctx); err != nil {
-		t.Fatalf("migrate corpus database: %v", err)
-	}
 }
-
-const firstPriorityMembersMigration = 20261203101732
-
-const priorityMembersFillWaitingLine = "dispatch: the priority_members fill is waiting for transactions older than the migration"
 
 func versionBefore(t *testing.T, first int) int {
 	t.Helper()
@@ -612,228 +605,5 @@ func raceMoveAgainstAncestorWrite(t *testing.T, database *store.Store, project s
 				check(t, r, fmt.Sprintf("%s round %d", order.name, round))
 			}
 		})
-	}
-}
-
-func TestPriorityMembersFillBackfillsPreMigrationRowsWhileWritesContinue(t *testing.T) {
-	ctx := context.Background()
-	database := openBefore(t, firstPriorityMembersMigration)
-
-	seedPriorityProject(t, database, "FILL")
-	createPriorityNode(t, database, "fill-p1")
-	createPriorityNode(t, database, "fill-p2")
-	createPriorityNode(t, database, "fill-p3")
-
-	if _, err := database.Pool.Exec(ctx, `
-		insert into issues (key, project_key, number, title, parent_key, created_by, rank)
-		select 'FILL-' || lpad(n::text, 4, '0'),
-		       'FILL',
-		       n,
-		       'Pre-migration ' || n,
-		       case when n <= 100 then null else 'FILL-' || lpad(((n - 1) / 3)::text, 4, '0') end,
-		       '{"kind":"user","id":"alice"}',
-		       lpad(n::text, 8, '0')
-		from generate_series(1, 1200) n
-	`); err != nil {
-		t.Fatalf("seed 1200 pre-migration issues: %v", err)
-	}
-	if _, err := database.Pool.Exec(ctx, `
-		insert into priority_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
-		select 'issue',
-		       'FILL-' || lpad(n::text, 4, '0'),
-		       'advances',
-		       'priority',
-		       case when n % 2 = 0 then 'fill-p1' else 'fill-p2' end,
-		       now(),
-		       '{"kind":"user","id":"alice"}',
-		       0,
-		       true
-		from generate_series(1, 60) n
-	`); err != nil {
-		t.Fatalf("seed pre-migration advances tuples: %v", err)
-	}
-
-	fillWhileWritesContinue(t, database, fillRace{
-		name:        "PriorityMembersFill",
-		fill:        (*store.Store).FillPriorityMembers,
-		done:        (*store.Store).PriorityMembersFillDone,
-		waitingLine: priorityMembersFillWaitingLine,
-	}, func(ctx context.Context, tx pgx.Tx, i int) error {
-		issueA := fmt.Sprintf("FILL-%04d", 10+i)
-		issueB := fmt.Sprintf("FILL-%04d", 700+i)
-		parent := fmt.Sprintf("FILL-%04d", 1+(i%10))
-		if err := prioritystore.Advance(ctx, tx, issueA, "fill-p3", priorityMembersActor, time.Now().UTC()); err != nil {
-			return fmt.Errorf("live assert %d: %w", i, err)
-		}
-		if i%3 == 0 {
-			if err := prioritystore.Retract(ctx, tx, fmt.Sprintf("FILL-%04d", 2+i), "fill-p1", priorityMembersActor, time.Now().UTC()); err != nil {
-				return fmt.Errorf("live retract %d: %w", i, err)
-			}
-		}
-		if _, err := tx.Exec(ctx, `update issues set parent_key = $1 where key = $2`, parent, issueB); err != nil {
-			return fmt.Errorf("live reparent %d: %w", i, err)
-		}
-		newNum := 2000 + i
-		if _, err := tx.Exec(ctx, `
-			insert into issues (key, project_key, number, title, parent_key, created_by, rank)
-			values ($1, 'FILL', $2, 'Live child', $3, '{"kind":"user","id":"alice"}', $4)
-		`, fmt.Sprintf("FILL-%04d", newNum), newNum, parent, fmt.Sprintf("%08d", newNum)); err != nil {
-			return fmt.Errorf("live child insert %d: %w", i, err)
-		}
-		return nil
-	})
-
-	report := requirePriorityMembersEqual(t, database, "after fill with concurrent live writes")
-	t.Logf("fill census: table=%d walk=%d md5=%s", report.TableCount, report.WalkCount, report.TableDigest)
-	if report.TableCount == 0 {
-		t.Fatal("expected non-empty priority_members after fill")
-	}
-}
-
-type fillRace struct {
-	name        string
-	fill        func(*store.Store, context.Context) (int64, error)
-	done        func(*store.Store, context.Context) (bool, error)
-	waitingLine string
-}
-
-func fillWhileWritesContinue(t *testing.T, database *store.Store, fill fillRace, live func(context.Context, pgx.Tx, int) error) {
-	t.Helper()
-	ctx := context.Background()
-	done := func(when string) bool {
-		t.Helper()
-		read, err := fill.done(database, ctx)
-		if err != nil {
-			t.Fatalf("read %sDone %s: %v", fill.name, when, err)
-		}
-		return read
-	}
-
-	oldTx := holdOlderTransaction(t, database)
-
-	if err := database.Migrate(ctx); err != nil {
-		t.Fatalf("apply the migrations: %v", err)
-	}
-	if done("right after the migrations") {
-		t.Fatalf("%sDone = true before the fill ran, want false", fill.name)
-	}
-
-	fillResult, returned, returnedErr := startFillUntilWaiting(t, func(ctx context.Context) (int64, error) { return fill.fill(database, ctx) },
-		fill.waitingLine, "the fill to reach its wait for the pre-migration transaction, or to return")
-	if done("while the fill waits for the pre-migration transaction") {
-		t.Fatalf("%sDone = true while the pre-migration transaction was still open, want false", fill.name)
-	}
-	if returned {
-		t.Fatalf("the fill returned (%v) while the pre-migration transaction was still open", returnedErr)
-	}
-	select {
-	case err := <-fillResult:
-		t.Fatalf("the fill returned (%v) while the pre-migration transaction was still open", err)
-	default:
-	}
-
-	if err := oldTx.Commit(ctx); err != nil {
-		t.Fatalf("commit the pre-migration transaction: %v", err)
-	}
-	var writers sync.WaitGroup
-	writeErrs := make(chan error, 1)
-	writers.Add(1)
-	go func() {
-		defer writers.Done()
-		for i := range 25 {
-			tx, err := database.Pool.Begin(ctx)
-			if err != nil {
-				writeErrs <- fmt.Errorf("begin live write %d: %w", i, err)
-				return
-			}
-			if err := live(ctx, tx, i); err != nil {
-				_ = tx.Rollback(ctx)
-				writeErrs <- err
-				return
-			}
-			if err := tx.Commit(ctx); err != nil {
-				writeErrs <- fmt.Errorf("commit live write %d: %w", i, err)
-				return
-			}
-		}
-		writeErrs <- nil
-	}()
-
-	if err := testwait.Receive(t, "the fill to finish", fillResult); err != nil {
-		t.Fatalf("the fill failed: %v", err)
-	}
-	writers.Wait()
-	if err := <-writeErrs; err != nil {
-		t.Fatalf("the concurrent live writer failed: %v", err)
-	}
-	if !done("after the fill") {
-		t.Fatalf("%sDone = false after the fill completed, want true", fill.name)
-	}
-}
-
-func holdOlderTransaction(t *testing.T, database *store.Store) pgx.Tx {
-	t.Helper()
-	ctx := context.Background()
-	conn, err := pgx.ConnectConfig(ctx, database.Pool.Config().ConnConfig)
-	if err != nil {
-		t.Fatalf("connect a transaction older than the migration: %v", err)
-	}
-	t.Cleanup(func() { conn.Close(context.Background()) })
-	tx, err := conn.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin a transaction older than the migration: %v", err)
-	}
-	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
-	if _, err := tx.Exec(ctx, `select pg_current_xact_id()`); err != nil {
-		t.Fatalf("take a transaction id older than the migration: %v", err)
-	}
-	return tx
-}
-
-type fillWaitLog struct {
-	slog.Handler
-	line string
-	seen func()
-}
-
-func (l fillWaitLog) Handle(_ context.Context, record slog.Record) error {
-	if record.Message == l.line {
-		l.seen()
-	}
-	return nil
-}
-
-func startFillUntilWaiting(t *testing.T, fill func(context.Context) (int64, error), waitingLine, what string) (chan error, bool, error) {
-	t.Helper()
-	waiting := make(chan struct{})
-	logtest.SetDefault(t, fillWaitLog{Handler: &logtest.Recorder{}, line: waitingLine, seen: sync.OnceFunc(func() { close(waiting) })})
-	fillResult := make(chan error, 1)
-	finished := make(chan struct{})
-	deadline := time.Now().Add(time.Minute)
-	if end, ok := t.Deadline(); ok {
-		if guard := end.Add(-time.Second); guard.Before(deadline) {
-			deadline = guard
-		}
-	}
-	timer := time.NewTimer(time.Until(deadline))
-	defer timer.Stop()
-	go func() {
-		defer close(finished)
-		_, err := fill(context.Background())
-		fillResult <- err
-	}()
-	select {
-	case <-waiting:
-		return fillResult, false, nil
-	case <-finished:
-		select {
-		case <-waiting:
-			return fillResult, false, nil
-		default:
-			return fillResult, true, <-fillResult
-		}
-	case <-timer.C:
-		t.Fatalf("timed out waiting for %s", what)
-		return nil, false, nil
 	}
 }

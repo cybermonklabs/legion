@@ -147,9 +147,7 @@ func seedSpeedCorpus(t *testing.T) speedCorpusShape {
 	// The per-row triggers of priority_members and issue_resolved stand down while the COPY runs, as
 	// writeListCorpus's do: row by row they recompute each issue's chain once for every issue and
 	// tuple, most of the COPY's time. An AFTER trigger on a COPY runs once the rows are all in, so
-	// one recompute of issue_resolved over every issue afterwards writes what the triggers would
-	// have, and fillPriorityMembers below rebuilds priority_members from its sources either way.
-	// Neither touches a fill's record, so the server reads the same fills done as with the triggers.
+	// one recompute of each table over every issue afterwards writes what the triggers would have.
 	ctx := context.Background()
 	setTriggers := func(action string) {
 		for _, statement := range []string{
@@ -169,58 +167,27 @@ func seedSpeedCorpus(t *testing.T) speedCorpusShape {
 	copySeededRows(t, database, "priority_nodes", seededNodeColumns, priorities)
 	copySeededRows(t, database, "priority_tuples", seededTupleColumns, tuples)
 	setTriggers("enable")
-	if _, err := database.Pool.Exec(ctx, `select issue_resolved_recompute(array(select key from issues), false)`); err != nil {
-		t.Fatalf("recompute issue_resolved over the speed corpus: %v", err)
-	}
+	recomputePriorityProjections(t, database)
 	if err := testdb.ExecSetupMaintenance(context.Background(), database.Pool, "ANALYZE projects, issues, events, priority_nodes, priority_tuples"); err != nil {
 		t.Fatalf("analyze the speed corpus: %v", err)
 	}
 	assertSpeedCorpus(t, database)
-	fillPriorityMembers(t, database)
 	settleSpeedCorpus(t, database)
 
 	trace := &speedTrace{}
 	handler, _, _, srv := newRegisteredTestServer(t, testServerOptions{store: database, tracer: trace, identity: headerIdentity(database)})
-	requirePriorityMembersRead(t, srv, true, true, "the speed corpus")
 	return speedCorpusShape{
 		handler: handler, server: srv, heaviest: heaviest, chain: chain, priorities: priorityIDs,
 		database: database, trace: trace, moreRelations: more,
 	}
 }
 
-func bootFill(passes ...*store.CursorFill) func(testing.TB, *store.Store) {
-	return func(t testing.TB, database *store.Store) {
-		t.Helper()
-		ctx := context.Background()
-		for _, pass := range passes {
-			if _, err := database.Pool.Exec(ctx, `update `+pass.Table()+` set migration_xid = '0'::xid8`); err != nil {
-				t.Fatalf("set %s's migration_xid below every transaction: %v", pass.Table(), err)
-			}
-			if _, err := pass.Run(ctx, database); err != nil {
-				t.Fatalf("run the %s fill: %v", pass.Name(), err)
-			}
-			if finished, err := pass.Done(ctx, database); err != nil || !finished {
-				t.Fatalf("after the fill, %s reads done = %t (%v), want done", pass.Table(), finished, err)
-			}
-		}
-	}
-}
-
-var (
-	fillPriorityMembers = bootFill(&store.PriorityMembersFill, &store.PriorityMembersFieldsFill, &store.PriorityMembersOrderFill)
-	fillIssueResolved   = bootFill(&store.IssueResolvedFill)
-)
-
-func requirePriorityMembersRead(t testing.TB, s *server, members, fields bool, over string) {
+func recomputePriorityProjections(t *testing.T, database *store.Store) {
 	t.Helper()
-	if got := s.priorityMembersFilled(context.Background()); got != members {
-		t.Fatalf("the server over %s reads the fill of priority_members done = %t, want %t", over, got, members)
-	}
-	if !members {
-		return
-	}
-	if got := s.priorityMembersFieldsFilled(context.Background()); got != fields {
-		t.Fatalf("the server over %s reads the fill of the fields of priority_members done = %t, want %t", over, got, fields)
+	if _, err := database.Pool.Exec(context.Background(), `
+		select priority_members_recompute(array(select key from issues), null, false),
+		       issue_resolved_recompute(array(select key from issues), false)`); err != nil {
+		t.Fatalf("recompute priority_members and issue_resolved over the corpus: %v", err)
 	}
 }
 

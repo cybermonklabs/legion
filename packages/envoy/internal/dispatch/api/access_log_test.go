@@ -1363,7 +1363,6 @@ func TestASearchsRequestLineNamesItsKeyAndShape(t *testing.T) {
 	searchComment(t, handler, issue.Key, "alice", "The lighthouse keeper logs the tide at dawn.")
 	processAllPending(t, database, embedder)
 	RefreshEverySearchTermStats(context.Background(), database.Pool)
-	recordEmbeddingProjectKeyFill(t, database, true)
 	logged := captureLog(t)
 
 	for _, shape := range []struct {
@@ -1377,7 +1376,7 @@ func TestASearchsRequestLineNamesItsKeyAndShape(t *testing.T) {
 			url.Values{"q": {degradedQuery}}, "keyword-degraded"},
 		{"meaning over every project", "/api/v1/search",
 			url.Values{"q": {"lighthouse"}}, "meaning-every"},
-		{"meaning over one project once the fill is done", "/api/v1/search",
+		{"meaning over one project", "/api/v1/search",
 			url.Values{"q": {"lighthouse"}, "project": {"SHAPE"}}, "meaning-scoped"},
 		{"meaning joined for a filtered search", "/api/v1/search/results",
 			url.Values{"q": {"lighthouse"}, "author": {"alice"}}, "meaning-joined"},
@@ -1521,34 +1520,30 @@ func TestASearchAtACutNamesItsKeyAndShape(t *testing.T) {
 	for _, shape := range []struct {
 		name, path string
 		query      url.Values
-		filled     bool
 		want       string
 	}{
 		{"keywords only at a cut", "/api/v1/search/results",
-			at(url.Values{"q": {"lighthouse"}, "keywords_only": {"true"}}), false, "keyword"},
+			at(url.Values{"q": {"lighthouse"}, "keywords_only": {"true"}}), "keyword"},
 		{"keywords because no embedder answered, at a cut", "/api/v1/search",
-			at(url.Values{"q": {degradedQuery}}), false, "keyword-degraded"},
+			at(url.Values{"q": {degradedQuery}}), "keyword-degraded"},
 		{"comments alone at a cut", "/api/v1/search/results",
-			at(url.Values{"q": {degradedQuery}, "kind": {"comment"}}), false, "keyword"},
+			at(url.Values{"q": {degradedQuery}, "kind": {"comment"}}), "keyword"},
 		{"documents alone at a cut", "/api/v1/search",
-			at(url.Values{"q": {degradedQuery}, "kind": {"document"}}), false, "keyword"},
+			at(url.Values{"q": {degradedQuery}, "kind": {"document"}}), "keyword"},
 		{"documents and comments alone at a cut", "/api/v1/search/results",
-			at(url.Values{"q": {degradedQuery}, "kind": {"document", "comment"}}), true, "keyword"},
+			at(url.Values{"q": {degradedQuery}, "kind": {"document", "comment"}}), "keyword"},
 		{"meaning at a cut", "/api/v1/search",
-			at(url.Values{"q": {"lighthouse"}}), false, "meaning-as-of"},
-		{"meaning at a cut over one project", "/api/v1/search",
-			at(url.Values{"q": {"lighthouse"}, "project": {"CUTSHAPE"}}), false, "meaning-as-of"},
+			at(url.Values{"q": {"lighthouse"}}), "meaning-as-of"},
 		{"meaning at a cut narrowed by an author", "/api/v1/search/results",
-			at(url.Values{"q": {"lighthouse"}, "author": {"alice"}}), false, "meaning-as-of"},
-		{"meaning at a cut over one project, the fill done", "/api/v1/search",
-			at(url.Values{"q": {"lighthouse"}, "project": {"CUTSHAPE"}}), true, "meaning-as-of-scoped"},
-		{"meaning at a cut over one project narrowed by an author, the fill done", "/api/v1/search/results",
-			at(url.Values{"q": {"lighthouse"}, "project": {"CUTSHAPE"}, "author": {"alice"}}), true, "meaning-as-of-scoped"},
+			at(url.Values{"q": {"lighthouse"}, "author": {"alice"}}), "meaning-as-of"},
+		{"meaning at a cut over one project", "/api/v1/search",
+			at(url.Values{"q": {"lighthouse"}, "project": {"CUTSHAPE"}}), "meaning-as-of-scoped"},
+		{"meaning at a cut over one project narrowed by an author", "/api/v1/search/results",
+			at(url.Values{"q": {"lighthouse"}, "project": {"CUTSHAPE"}, "author": {"alice"}}), "meaning-as-of-scoped"},
 		{"stop words alone at a cut", "/api/v1/search",
-			at(url.Values{"q": {"the of"}}), false, "none"},
+			at(url.Values{"q": {"the of"}}), "none"},
 	} {
 		t.Run(shape.name, func(t *testing.T) {
-			recordEmbeddingProjectKeyFill(t, database, shape.filled)
 			line, _ := sendSearch(t, handler, logged, shape.path, shape.query, false)
 			if got, _ := horizontest.Field(line, "search_shape"); got != shape.want {
 				t.Errorf("the request line names no search_shape=%s: %s", shape.want, line)

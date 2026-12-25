@@ -1,0 +1,22 @@
+kind: Changed
+body: |-
+  Dispatch no longer runs or reads ten one-time fills that finished: `session_titles_backfill`,
+  `document_search_backfill`, `issue_sessions_fill`, `embeddings_project_key_backfill`,
+  `search_items_fill`, `search_coverage_filled`, `issue_resolved_fill`, `priority_members_fill`,
+  `priority_members_fields_fill` and `priority_members_order_fill`. Their tables stay for one more
+  release, because the release before reads them while a release rolls out. Before you upgrade an
+  existing database, check that its fills finished ("Migrations" in Running Dispatch has the query).
+  If not, run `legion-envoy-v45.3.0` on it until they finish, then upgrade.
+  A search of the present no longer answers `503 SEARCH_ITEMS_NOT_FILLED`, and
+  `GET /api/v1/search/coverage` and `GET /api/v2/search-coverage` no longer answer
+  `503 SEARCH_COVERAGE_NOT_FILLED`: on a database whose rows were loaded with triggers off, they
+  answer the counts they hold until the recount at the server's start ends.
+  `/readyz` and `envoy-dispatch migrate` have no `document-search-fill`, `session-titles-fill` or
+  `issue-sessions-fill` pass. The test settings `DISPATCH_TEST_CURSOR_FILL_BATCH_SIZE`,
+  `DISPATCH_TEST_COVERAGE_FILL_TIMEOUT`, `DISPATCH_TEST_COVERAGE_FILL_BACKOFF` and
+  `DISPATCH_TEST_COVERAGE_FILL_FAILURES` are gone, and a server refuses them.
+  The lease pool holds 45 connections, so a server opens at most 137 connections to Postgres, and
+  the Pulumi component's `dispatchConnectionsPerPod` is 137.
+time: 2026-12-25T16:19:51Z
+custom:
+    Issue: INFRA-7373

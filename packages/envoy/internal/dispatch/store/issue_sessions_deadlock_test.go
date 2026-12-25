@@ -3,14 +3,10 @@ package store_test
 import (
 	"context"
 	"fmt"
-	"maps"
-	"slices"
-	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
@@ -21,105 +17,71 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func requireNoWaitCycle(t *testing.T, ctx context.Context, db *store.Store, when string) {
+type issueSessionKey struct {
+	issue   string
+	session string
+}
+
+func readIssueSessions(t *testing.T, ctx context.Context, db *store.Store) map[issueSessionKey]time.Time {
 	t.Helper()
-	rows, err := db.Pool.Query(ctx, `
-		select pid, pg_blocking_pids(pid), coalesce(query, '')
-		  from pg_stat_activity
-		 where datname = current_database()
+	return readPairs(t, ctx, db, `select issue_key, session_id, first_at from issue_sessions`)
+}
+
+// readMainIssueSessions reads main's group-by answer directly from events under legion's
+// `sessionWrote` predicate (legion.sessionWrote).
+func readMainIssueSessions(t *testing.T, ctx context.Context, db *store.Store) map[issueSessionKey]time.Time {
+	t.Helper()
+	return readPairs(t, ctx, db, `
+		select issue_key, actor->>'id', min(created_at)
+		  from events
+		 where issue_key is not null and actor->>'kind' = 'session' and actor->>'id' is not null
+		 group by 1, 2
 	`)
+}
+
+func readPairs(t *testing.T, ctx context.Context, db *store.Store, query string) map[issueSessionKey]time.Time {
+	t.Helper()
+	rows, err := db.Pool.Query(ctx, query)
 	if err != nil {
-		t.Fatalf("read the wait-for graph of the test's database %s: %v", when, err)
+		t.Fatalf("read (issue_key, session_id, first_at) pairs: %v\n%s", err, query)
 	}
 	defer rows.Close()
-	waitsOn := map[int32][]int32{}
-	statements := map[int32]string{}
+	pairs := map[issueSessionKey]time.Time{}
 	for rows.Next() {
-		var pid int32
-		var blockers []int32
-		var statement string
-		if err := rows.Scan(&pid, &blockers, &statement); err != nil {
-			t.Fatalf("scan a backend of the wait-for graph %s: %v", when, err)
+		var key issueSessionKey
+		var firstAt time.Time
+		if err := rows.Scan(&key.issue, &key.session, &firstAt); err != nil {
+			t.Fatalf("scan a (issue_key, session_id, first_at) pair: %v\n%s", err, query)
 		}
-		waitsOn[pid] = blockers
-		statements[pid] = statement
+		pairs[key] = firstAt
 	}
 	if err := rows.Err(); err != nil {
-		t.Fatalf("iterate the wait-for graph of the test's database %s: %v", when, err)
+		t.Fatalf("iterate (issue_key, session_id, first_at) pairs: %v\n%s", err, query)
 	}
-	cycles := waitCycles(waitsOn)
-	if len(cycles) == 0 {
-		return
-	}
-	named := make([]string, 0, len(cycles))
-	for _, cycle := range cycles {
-		steps := make([]string, 0, len(cycle)+1)
-		for _, pid := range cycle {
-			steps = append(steps, fmt.Sprintf("backend %d (%q)", pid, statements[pid]))
-		}
-		steps = append(steps, fmt.Sprintf("backend %d", cycle[0]))
-		named = append(named, strings.Join(steps, " waits on "))
-	}
-	t.Fatalf("%s, the wait-for graph of the test's database holds %d wait cycle(s), each a deadlock:\n%s", when, len(cycles), strings.Join(named, "\n"))
+	return pairs
 }
 
-func waitCycles(waitsOn map[int32][]int32) [][]int32 {
-	const (
-		unseen = iota
-		onPath
-		walked
-	)
-	state := map[int32]int{}
-	var path []int32
-	seen := map[string]bool{}
-	var cycles [][]int32
-	var walk func(pid int32)
-	walk = func(pid int32) {
-		state[pid] = onPath
-		path = append(path, pid)
-		for _, next := range waitsOn[pid] {
-			switch state[next] {
-			case onPath:
-				cycle := path[slices.Index(path, next):]
-				least := slices.Index(cycle, slices.Min(cycle))
-				cycle = append(slices.Clone(cycle[least:]), cycle[:least]...)
-				if key := fmt.Sprint(cycle); !seen[key] {
-					seen[key] = true
-					cycles = append(cycles, cycle)
-				}
-			case unseen:
-				walk(next)
-			}
-		}
-		path = path[:len(path)-1]
-		state[pid] = walked
-	}
-	for _, pid := range slices.Sorted(maps.Keys(waitsOn)) {
-		if state[pid] == unseen {
-			walk(pid)
-		}
-	}
-	return cycles
-}
-
-func backendPID(t *testing.T, ctx context.Context, tx pgx.Tx) uint32 {
+func requireSameIssueSessions(t *testing.T, what string, got, want map[issueSessionKey]time.Time) {
 	t.Helper()
-	var pid int32
-	if err := tx.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
-		t.Fatalf("read pg_backend_pid: %v", err)
+	if ok, diff := sameIssueSessions(got, want); !ok {
+		t.Fatalf("%s: %s", what, diff)
 	}
-	return uint32(pid)
 }
 
-func waitForPIDQueuedBehind(t *testing.T, holder pgx.Tx, pid uint32) {
-	t.Helper()
-	testwait.Until(t, fmt.Sprintf("backend %d to queue behind held lock", pid), func() (bool, bool) {
-		queued, err := storetest.QueuedBehind(context.Background(), holder, pid)
-		if err != nil {
-			t.Fatalf("QueuedBehind(%d): %v", pid, err)
+func sameIssueSessions(got, want map[issueSessionKey]time.Time) (bool, string) {
+	if len(got) != len(want) {
+		return false, fmt.Sprintf("got %d pairs %v, want %d pairs %v", len(got), got, len(want), want)
+	}
+	for k, wantAt := range want {
+		gotAt, ok := got[k]
+		if !ok {
+			return false, fmt.Sprintf("missing pair %+v (want %s)", k, wantAt)
 		}
-		return queued, queued
-	})
+		if !gotAt.Equal(wantAt) {
+			return false, fmt.Sprintf("pair %+v first_at = %s, want %s", k, gotAt, wantAt)
+		}
+	}
+	return true, ""
 }
 
 func seedProjectAndIssues(t *testing.T, ctx context.Context, db *store.Store, project string, issues ...string) {
@@ -180,7 +142,7 @@ func TestAnEventUpdateAndAnAppendOfItsPairKeepMainsFirstTime(t *testing.T) {
 	t1130 := base.Add(2*time.Hour + 30*time.Minute)
 	t1200 := base.Add(3 * time.Hour)
 
-	pair := store.NewIssueSessionKeyForTest("CONC-1", "ses_1")
+	pair := issueSessionKey{issue: "CONC-1", session: "ses_1"}
 
 	for _, viaBroker := range []bool{false, true} {
 		mode := "bare_insert"
@@ -262,17 +224,12 @@ func TestAnEventUpdateAndAnAppendOfItsPairKeepMainsFirstTime(t *testing.T) {
 				t.Fatalf("commit tx2: %v", err)
 			}
 
-			got := store.ReadIssueSessionsForTest(t, ctx, db)
-			want := store.ReadMainIssueSessionsForTest(t, ctx, db)
-			store.RequireSameIssueSessionsForTest(t, "case (i) before fill", got, want)
+			got := readIssueSessions(t, ctx, db)
+			want := readMainIssueSessions(t, ctx, db)
+			requireSameIssueSessions(t, "case (i)", got, want)
 			if !got[pair].Equal(wantInsertAt) {
 				t.Fatalf("case (i) (%s): first_at = %s, want %s", mode, got[pair], wantInsertAt)
 			}
-
-			if _, err := db.FillIssueSessions(ctx); err != nil {
-				t.Fatalf("FillIssueSessions: %v", err)
-			}
-			store.RequireSameIssueSessionsForTest(t, "case (i) after fill", store.ReadIssueSessionsForTest(t, ctx, db), store.ReadMainIssueSessionsForTest(t, ctx, db))
 		})
 	}
 
@@ -375,17 +332,12 @@ func TestAnEventUpdateAndAnAppendOfItsPairKeepMainsFirstTime(t *testing.T) {
 				t.Fatalf("commit tx2: %v", err)
 			}
 
-			got := store.ReadIssueSessionsForTest(t, ctx, db)
-			want := store.ReadMainIssueSessionsForTest(t, ctx, db)
-			store.RequireSameIssueSessionsForTest(t, tc.name+" before fill", got, want)
+			got := readIssueSessions(t, ctx, db)
+			want := readMainIssueSessions(t, ctx, db)
+			requireSameIssueSessions(t, tc.name, got, want)
 			if !got[pair].Equal(insertAt) {
 				t.Fatalf("%s: first_at = %s, want %s", tc.name, got[pair], insertAt)
 			}
-
-			if _, err := db.FillIssueSessions(ctx); err != nil {
-				t.Fatalf("FillIssueSessions: %v", err)
-			}
-			store.RequireSameIssueSessionsForTest(t, tc.name+" after fill", store.ReadIssueSessionsForTest(t, ctx, db), store.ReadMainIssueSessionsForTest(t, ctx, db))
 		})
 	}
 
@@ -400,7 +352,7 @@ func TestAnEventUpdateAndAnAppendOfItsPairKeepMainsFirstTime(t *testing.T) {
 			t.Fatalf("migrate to head: %v", err)
 		}
 
-		if got := store.ReadIssueSessionsForTest(t, ctx, db); len(got) != 0 {
+		if got := readIssueSessions(t, ctx, db); len(got) != 0 {
 			t.Fatalf("issue_sessions before deletes = %v, want empty", got)
 		}
 
@@ -445,20 +397,11 @@ func TestAnEventUpdateAndAnAppendOfItsPairKeepMainsFirstTime(t *testing.T) {
 			t.Fatalf("commit tx2: %v", err)
 		}
 
-		got := store.ReadIssueSessionsForTest(t, ctx, db)
-		want := store.ReadMainIssueSessionsForTest(t, ctx, db)
-		store.RequireSameIssueSessionsForTest(t, "case (iv) before fill", got, want)
+		got := readIssueSessions(t, ctx, db)
+		want := readMainIssueSessions(t, ctx, db)
+		requireSameIssueSessions(t, "case (iv)", got, want)
 		if len(got) != 0 {
-			t.Fatalf("case (iv) before fill: got %v, want empty", got)
-		}
-
-		if _, err := db.FillIssueSessions(ctx); err != nil {
-			t.Fatalf("FillIssueSessions: %v", err)
-		}
-		gotAfter := store.ReadIssueSessionsForTest(t, ctx, db)
-		store.RequireSameIssueSessionsForTest(t, "case (iv) after fill", gotAfter, store.ReadMainIssueSessionsForTest(t, ctx, db))
-		if len(gotAfter) != 0 {
-			t.Fatalf("case (iv) after fill: got %v, want empty", gotAfter)
+			t.Fatalf("case (iv): got %v, want empty", got)
 		}
 	})
 
@@ -467,7 +410,7 @@ func TestAnEventUpdateAndAnAppendOfItsPairKeepMainsFirstTime(t *testing.T) {
 		if updateFirst {
 			order = "update_first"
 		}
-		t.Run("case_v_update_into_unfilled_pair_beside_delete/"+order, func(t *testing.T) {
+		t.Run("case_v_update_into_pair_without_a_row_beside_delete/"+order, func(t *testing.T) {
 			t.Parallel()
 			ctx := testwait.Context(t)
 			db := store.OpenMigratedTestStoreForTest(t, store.MigrationBeforeIssueSessionsForTest(t))
@@ -537,17 +480,12 @@ func TestAnEventUpdateAndAnAppendOfItsPairKeepMainsFirstTime(t *testing.T) {
 				t.Fatalf("commit tx2: %v", err)
 			}
 
-			got := store.ReadIssueSessionsForTest(t, ctx, db)
-			want := store.ReadMainIssueSessionsForTest(t, ctx, db)
-			store.RequireSameIssueSessionsForTest(t, "case (v) "+order+" before fill", got, want)
+			got := readIssueSessions(t, ctx, db)
+			want := readMainIssueSessions(t, ctx, db)
+			requireSameIssueSessions(t, "case (v) "+order, got, want)
 			if !got[pair].Equal(t1100) {
-				t.Fatalf("case (v) (%s) before fill: first_at = %s, want %s", order, got[pair], t1100)
+				t.Fatalf("case (v) (%s): first_at = %s, want %s", order, got[pair], t1100)
 			}
-
-			if _, err := db.FillIssueSessions(ctx); err != nil {
-				t.Fatalf("FillIssueSessions: %v", err)
-			}
-			store.RequireSameIssueSessionsForTest(t, "case (v) "+order+" after fill", store.ReadIssueSessionsForTest(t, ctx, db), store.ReadMainIssueSessionsForTest(t, ctx, db))
 		})
 	}
 
@@ -569,7 +507,7 @@ func TestAnEventUpdateAndAnAppendOfItsPairKeepMainsFirstTime(t *testing.T) {
 				t.Fatalf("seed non-session event: %v", err)
 			}
 
-			if before := store.ReadIssueSessionsForTest(t, ctx, db); !before[pair].Equal(t0900) {
+			if before := readIssueSessions(t, ctx, db); !before[pair].Equal(t0900) {
 				t.Fatalf("initial derived row = %v, want 09:00", before)
 			}
 
@@ -627,19 +565,32 @@ func TestAnEventUpdateAndAnAppendOfItsPairKeepMainsFirstTime(t *testing.T) {
 				t.Fatalf("commit tx2: %v", err)
 			}
 
-			got := store.ReadIssueSessionsForTest(t, ctx, db)
-			want := store.ReadMainIssueSessionsForTest(t, ctx, db)
-			store.RequireSameIssueSessionsForTest(t, "case (vi) "+order+" before fill", got, want)
+			got := readIssueSessions(t, ctx, db)
+			want := readMainIssueSessions(t, ctx, db)
+			requireSameIssueSessions(t, "case (vi) "+order, got, want)
 			if !got[pair].Equal(t1100) {
-				t.Fatalf("case (vi) (%s) before fill: first_at = %s, want %s", order, got[pair], t1100)
+				t.Fatalf("case (vi) (%s): first_at = %s, want %s", order, got[pair], t1100)
 			}
-
-			if _, err := db.FillIssueSessions(ctx); err != nil {
-				t.Fatalf("FillIssueSessions: %v", err)
-			}
-			store.RequireSameIssueSessionsForTest(t, "case (vi) "+order+" after fill", store.ReadIssueSessionsForTest(t, ctx, db), store.ReadMainIssueSessionsForTest(t, ctx, db))
 		})
 	}
+
+	t.Run("case_vii_truncate_of_events_leaves_no_row", func(t *testing.T) {
+		t.Parallel()
+		ctx := testwait.Context(t)
+		db := store.OpenMigratedTestStoreForTest(t, store.LatestMigrationVersionForTest())
+		seedProjectAndIssues(t, ctx, db, "CONC", "CONC-1", "CONC-2")
+		insertSessionEventRaw(t, ctx, db.Pool, "CONC-1", 1, "ses_1", t0900)
+		insertSessionEventRaw(t, ctx, db.Pool, "CONC-2", 1, "ses_1", t1000)
+		if before := readIssueSessions(t, ctx, db); len(before) != 2 {
+			t.Fatalf("issue_sessions before the truncate = %v, want the two pairs of the events", before)
+		}
+		if _, err := db.Pool.Exec(ctx, `truncate events restart identity cascade`); err != nil {
+			t.Fatalf("truncate events: %v", err)
+		}
+		if got := readIssueSessions(t, ctx, db); len(got) != 0 {
+			t.Fatalf("case (vii): got %v, want empty", got)
+		}
+	})
 
 	t.Run("control_1_no_row_lock_leaves_1200_in_case_i", func(t *testing.T) {
 		t.Parallel()
@@ -713,9 +664,9 @@ func TestAnEventUpdateAndAnAppendOfItsPairKeepMainsFirstTime(t *testing.T) {
 			t.Fatalf("commit tx1: %v", err)
 		}
 
-		got := store.ReadIssueSessionsForTest(t, ctx, db)
-		want := store.ReadMainIssueSessionsForTest(t, ctx, db)
-		ok, diff := store.SameIssueSessionsForTest(got, want)
+		got := readIssueSessions(t, ctx, db)
+		want := readMainIssueSessions(t, ctx, db)
+		ok, diff := sameIssueSessions(got, want)
 		if ok {
 			t.Fatalf("control 1 unexpectedly matched main's group by (%v); want 12:00 against main's 11:30", got)
 		}
@@ -826,9 +777,9 @@ func TestAnEventUpdateAndAnAppendOfItsPairKeepMainsFirstTime(t *testing.T) {
 			t.Fatalf("commit tx2: %v", err)
 		}
 
-		got := store.ReadIssueSessionsForTest(t, ctx, db)
-		want := store.ReadMainIssueSessionsForTest(t, ctx, db)
-		ok, diff := store.SameIssueSessionsForTest(got, want)
+		got := readIssueSessions(t, ctx, db)
+		want := readMainIssueSessions(t, ctx, db)
+		ok, diff := sameIssueSessions(got, want)
 		if ok {
 			t.Fatalf("control 2 unexpectedly matched main's group by (%v); expected stale 09:00 row", got)
 		}
@@ -947,543 +898,15 @@ func TestAnEventUpdateAndAnAppendOfItsPairKeepMainsFirstTime(t *testing.T) {
 			t.Fatalf("commit tx2: %v", err)
 		}
 
-		got := store.ReadIssueSessionsForTest(t, ctx, db)
-		want := store.ReadMainIssueSessionsForTest(t, ctx, db)
-		ok, diff := store.SameIssueSessionsForTest(got, want)
+		got := readIssueSessions(t, ctx, db)
+		want := readMainIssueSessions(t, ctx, db)
+		ok, diff := sameIssueSessions(got, want)
 		if ok {
-			t.Fatalf("control 3 unexpectedly matched main's group by (%v); expected missing row before fill", got)
+			t.Fatalf("control 3 unexpectedly matched main's group by (%v); expected a missing row", got)
 		}
 		if len(got) != 0 || !want[pair].Equal(t1100) {
 			t.Fatalf("control 3 got %v want %v; expected empty issue_sessions against main's 11:00", got, want)
 		}
 		t.Logf("negative control 3 failed as required (two-statement recompute in case (vi)): %s", diff)
-	})
-}
-
-func TestAWriterOfSeveralIssuesAndSessionsWaitsForAtMostOneFillBatch(t *testing.T) {
-	t.Parallel()
-	base := time.Date(2026, 10, 1, 9, 0, 0, 0, time.UTC)
-
-	seedThreeBatches := func(t *testing.T) *store.Store {
-		t.Helper()
-		ctx := testwait.Context(t)
-		db := store.OpenMigratedTestStoreForTest(t, store.MigrationBeforeIssueSessionsForTest(t))
-		seedProjectAndIssues(t, ctx, db, "WAIT", "A", "B", "P-1", "P-2", "P-3")
-		insertSessionEventRaw(t, ctx, db.Pool, "P-1", 1, "S1", base)
-		insertSessionEventRaw(t, ctx, db.Pool, "P-1", 2, "S1", base.Add(1*time.Minute))
-		insertSessionEventRaw(t, ctx, db.Pool, "P-2", 1, "S2", base.Add(2*time.Minute))
-		insertSessionEventRaw(t, ctx, db.Pool, "P-2", 2, "S2", base.Add(3*time.Minute))
-		insertSessionEventRaw(t, ctx, db.Pool, "P-3", 1, "S3", base.Add(4*time.Minute))
-		if err := db.Migrate(ctx); err != nil {
-			t.Fatalf("migrate to head: %v", err)
-		}
-		db.IssueSessionsFillRows = 2
-		return db
-	}
-
-	t.Run("table_lock_bounds_writer_to_batch_1", func(t *testing.T) {
-		t.Parallel()
-		ctx := testwait.Context(t)
-		db := seedThreeBatches(t)
-
-		holder, err := db.Pool.Begin(ctx)
-		if err != nil {
-			t.Fatalf("begin holder: %v", err)
-		}
-		defer holder.Rollback(context.Background())
-		var dummyIssue *string
-		var dummySeq *int32
-		if err := holder.QueryRow(ctx, `select issue_key, seq from issue_sessions_fill for update`).Scan(&dummyIssue, &dummySeq); err != nil {
-			t.Fatalf("lock progress row: %v", err)
-		}
-
-		fillDone := make(chan error, 1)
-		var wg sync.WaitGroup
-		wg.Go(func() {
-			_, err := db.FillIssueSessions(ctx)
-			fillDone <- err
-		})
-		defer wg.Wait()
-
-		storetest.WaitForLockWaiters(t, holder, 1)
-
-		writer, err := db.Pool.Begin(ctx)
-		if err != nil {
-			t.Fatalf("begin writer: %v", err)
-		}
-		defer writer.Rollback(context.Background())
-		writerPID := backendPID(t, ctx, writer)
-
-		broker := events.NewBroker()
-		ikA, ikB := "A", "B"
-		evA := model.Event{IssueKey: &ikA, Type: "comment.created", Actor: model.Actor{Kind: "session", ID: "S1"}, Payload: map[string]any{}}
-		evB := model.Event{IssueKey: &ikB, Type: "comment.created", Actor: model.Actor{Kind: "session", ID: "S2"}, Payload: map[string]any{}}
-		if err := broker.LockOwners(ctx, writer, evA, evB); err != nil {
-			t.Fatalf("LockOwners: %v", err)
-		}
-		if _, err := broker.Append(ctx, writer, evA); err != nil {
-			t.Fatalf("append (A, S1): %v", err)
-		}
-		if _, err := broker.Append(ctx, writer, evB); err != nil {
-			t.Fatalf("append (B, S2): %v", err)
-		}
-
-		triggerDone := make(chan error, 1)
-		wg.Go(func() {
-			_, err := writer.Exec(ctx, `set constraints events_issue_sessions_inserted immediate`)
-			triggerDone <- err
-		})
-
-		storetest.WaitForLockWaiters(t, holder, 2)
-		waitForPIDQueuedBehind(t, holder, writerPID)
-
-		probe, err := db.Pool.Begin(ctx)
-		if err != nil {
-			t.Fatalf("begin probe: %v", err)
-		}
-		defer probe.Rollback(context.Background())
-		if _, err := probe.Exec(ctx, `lock table issue_sessions in exclusive mode nowait`); !store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
-			t.Fatalf("second batch nowait while writer waits = %v, want SQLSTATE %s", err, pgerrcode.LockNotAvailable)
-		}
-		_ = probe.Rollback(ctx)
-
-		if err := holder.Rollback(ctx); err != nil {
-			t.Fatalf("release holder: %v", err)
-		}
-		if err := testwait.Receive(t, "writer set constraints immediate after batch 1", triggerDone); err != nil {
-			t.Fatalf("writer set constraints immediate: %v", err)
-		}
-
-		var curIssue *string
-		var curSeq *int32
-		if err := writer.QueryRow(ctx, `select issue_key, seq from issue_sessions_fill`).Scan(&curIssue, &curSeq); err != nil {
-			t.Fatalf("writer read cursor: %v", err)
-		}
-		if curIssue == nil || *curIssue != "P-1" || curSeq == nil || *curSeq != 2 {
-			t.Fatalf("cursor after writer acquired lock = (%v, %v), want batch 1's end (P-1, 2)", curIssue, curSeq)
-		}
-
-		if err := writer.Commit(ctx); err != nil {
-			t.Fatalf("commit writer: %v", err)
-		}
-		if err := testwait.Receive(t, "FillIssueSessions completion", fillDone); err != nil {
-			t.Fatalf("FillIssueSessions: %v", err)
-		}
-		store.RequireSameIssueSessionsForTest(t, "after writer and fill", store.ReadIssueSessionsForTest(t, ctx, db), store.ReadMainIssueSessionsForTest(t, ctx, db))
-	})
-
-	t.Run("control_keyed_session_lock_waits_for_two_batches", func(t *testing.T) {
-		t.Parallel()
-		ctx := testwait.Context(t)
-		db := seedThreeBatches(t)
-
-		if _, err := db.Pool.Exec(ctx, `
-			create or replace function events_issue_sessions_inserted() returns trigger language plpgsql as $$
-			begin
-				perform pg_advisory_xact_lock(776613, hashtext(new.actor->>'id'));
-				insert into public.issue_sessions (issue_key, session_id, first_at)
-				values (new.issue_key, new.actor->>'id', new.created_at)
-				on conflict (issue_key, session_id) do update
-				   set first_at = excluded.first_at
-				 where excluded.first_at < public.issue_sessions.first_at;
-				return null;
-			end;
-			$$;
-		`); err != nil {
-			t.Fatalf("install the keyed session lock trigger: %v", err)
-		}
-
-		batch1, err := db.Pool.Begin(ctx)
-		if err != nil {
-			t.Fatalf("begin control batch 1: %v", err)
-		}
-		defer batch1.Rollback(context.Background())
-		if _, err := batch1.Exec(ctx, `select pg_advisory_xact_lock(776613, hashtext('S1'))`); err != nil {
-			t.Fatalf("batch 1 lock S1: %v", err)
-		}
-
-		writer, err := db.Pool.Begin(ctx)
-		if err != nil {
-			t.Fatalf("begin writer: %v", err)
-		}
-		defer writer.Rollback(context.Background())
-		writerPID := backendPID(t, ctx, writer)
-
-		broker := events.NewBroker()
-		ikA, ikB := "A", "B"
-		evA := model.Event{IssueKey: &ikA, Type: "comment.created", Actor: model.Actor{Kind: "session", ID: "S1"}, Payload: map[string]any{}}
-		evB := model.Event{IssueKey: &ikB, Type: "comment.created", Actor: model.Actor{Kind: "session", ID: "S2"}, Payload: map[string]any{}}
-		if err := broker.LockOwners(ctx, writer, evA, evB); err != nil {
-			t.Fatalf("LockOwners: %v", err)
-		}
-		if _, err := broker.Append(ctx, writer, evA); err != nil {
-			t.Fatalf("append (A, S1): %v", err)
-		}
-		if _, err := broker.Append(ctx, writer, evB); err != nil {
-			t.Fatalf("append (B, S2): %v", err)
-		}
-
-		triggerDone := make(chan error, 1)
-		var wg sync.WaitGroup
-		wg.Go(func() {
-			_, err := writer.Exec(ctx, `set constraints events_issue_sessions_inserted immediate`)
-			triggerDone <- err
-		})
-		defer wg.Wait()
-
-		storetest.WaitForLockWaiters(t, batch1, 1)
-		waitForPIDQueuedBehind(t, batch1, writerPID)
-
-		batch2, err := db.Pool.Begin(ctx)
-		if err != nil {
-			t.Fatalf("begin control batch 2: %v", err)
-		}
-		defer batch2.Rollback(context.Background())
-		if _, err := batch2.Exec(ctx, `select pg_advisory_xact_lock(776613, hashtext('S2'))`); err != nil {
-			t.Fatalf("batch 2 lock S2: %v", err)
-		}
-
-		if _, err := batch1.Exec(ctx, `update issue_sessions_fill set issue_key = 'P-1', seq = 2`); err != nil {
-			t.Fatalf("batch 1 advance cursor: %v", err)
-		}
-		if err := batch1.Commit(ctx); err != nil {
-			t.Fatalf("commit batch 1: %v", err)
-		}
-
-		storetest.WaitForLockWaiters(t, batch2, 1)
-		waitForPIDQueuedBehind(t, batch2, writerPID)
-
-		if _, err := batch2.Exec(ctx, `update issue_sessions_fill set issue_key = 'P-2', seq = 2`); err != nil {
-			t.Fatalf("batch 2 advance cursor: %v", err)
-		}
-		if err := batch2.Commit(ctx); err != nil {
-			t.Fatalf("commit batch 2: %v", err)
-		}
-
-		if err := testwait.Receive(t, "control writer set constraints immediate", triggerDone); err != nil {
-			t.Fatalf("control writer trigger: %v", err)
-		}
-
-		var curIssue *string
-		var curSeq *int32
-		if err := writer.QueryRow(ctx, `select issue_key, seq from issue_sessions_fill`).Scan(&curIssue, &curSeq); err != nil {
-			t.Fatalf("control writer read cursor: %v", err)
-		}
-		if curIssue != nil && *curIssue == "P-1" && curSeq != nil && *curSeq == 2 {
-			t.Fatalf("keyed session lock control unexpectedly saw batch 1's end (P-1, 2); expected writer to wait for batch 2")
-		}
-		if curIssue == nil || *curIssue != "P-2" || curSeq == nil || *curSeq != 2 {
-			t.Fatalf("keyed session lock control cursor = (%v, %v), want batch 2's end (P-2, 2)", curIssue, curSeq)
-		}
-		t.Logf("negative control failed as required (keyed session lock): writer waited a second time and read cursor=(%s, %d) instead of batch 1's end (P-1, 2)", *curIssue, *curSeq)
-	})
-}
-
-func TestTheFillNeverDeadlocksWithAWriter(t *testing.T) {
-	t.Parallel()
-	base := time.Date(2026, 10, 1, 9, 0, 0, 0, time.UTC)
-
-	seedPreTrigger := func(t *testing.T) *store.Store {
-		t.Helper()
-		ctx := testwait.Context(t)
-		db := store.OpenMigratedTestStoreForTest(t, store.MigrationBeforeIssueSessionsForTest(t))
-		seedProjectAndIssues(t, ctx, db, "DLK", "A", "B", "C")
-		insertSessionEventRaw(t, ctx, db.Pool, "A", 1, "S1", base)
-		insertSessionEventRaw(t, ctx, db.Pool, "A", 2, "S2", base.Add(1*time.Minute))
-		insertSessionEventRaw(t, ctx, db.Pool, "B", 1, "S1", base.Add(2*time.Minute))
-		insertSessionEventRaw(t, ctx, db.Pool, "B", 2, "S2", base.Add(3*time.Minute))
-		insertSessionEventRaw(t, ctx, db.Pool, "C", 1, "S", base.Add(4*time.Minute))
-		syncIssueLastSeq(t, ctx, db, "A")
-		syncIssueLastSeq(t, ctx, db, "B")
-		syncIssueLastSeq(t, ctx, db, "C")
-		if err := db.Migrate(ctx); err != nil {
-			t.Fatalf("migrate to head: %v", err)
-		}
-		db.IssueSessionsFillRows = 2
-		return db
-	}
-
-	t.Run("case_i_writer_appends_B_S_then_A_S", func(t *testing.T) {
-		t.Parallel()
-		ctx := testwait.Context(t)
-		db := seedPreTrigger(t)
-
-		holder, err := db.Pool.Begin(ctx)
-		if err != nil {
-			t.Fatalf("begin holder: %v", err)
-		}
-		defer holder.Rollback(context.Background())
-		var dummyIssue *string
-		var dummySeq *int32
-		if err := holder.QueryRow(ctx, `select issue_key, seq from issue_sessions_fill for update`).Scan(&dummyIssue, &dummySeq); err != nil {
-			t.Fatalf("lock progress row: %v", err)
-		}
-
-		fillDone := make(chan error, 1)
-		var wg sync.WaitGroup
-		wg.Go(func() {
-			_, err := db.FillIssueSessions(ctx)
-			fillDone <- err
-		})
-		defer wg.Wait()
-
-		storetest.WaitForLockWaiters(t, holder, 1)
-
-		writer, err := db.Pool.Begin(ctx)
-		if err != nil {
-			t.Fatalf("begin writer: %v", err)
-		}
-		defer writer.Rollback(context.Background())
-		writerPID := backendPID(t, ctx, writer)
-
-		broker := events.NewBroker()
-		ikB, ikA := "B", "A"
-		evB := model.Event{IssueKey: &ikB, Type: "comment.created", Actor: model.Actor{Kind: "session", ID: "S"}, Payload: map[string]any{}}
-		evA := model.Event{IssueKey: &ikA, Type: "comment.created", Actor: model.Actor{Kind: "session", ID: "S"}, Payload: map[string]any{}}
-		if err := broker.LockOwners(ctx, writer, evB, evA); err != nil {
-			t.Fatalf("LockOwners: %v", err)
-		}
-		if _, err := broker.Append(ctx, writer, evB); err != nil {
-			t.Fatalf("append (B, S): %v", err)
-		}
-		if _, err := broker.Append(ctx, writer, evA); err != nil {
-			t.Fatalf("append (A, S): %v", err)
-		}
-
-		commitDone := make(chan error, 1)
-		wg.Go(func() { commitDone <- writer.Commit(ctx) })
-
-		storetest.WaitForLockWaiters(t, holder, 2)
-		waitForPIDQueuedBehind(t, holder, writerPID)
-
-		requireNoWaitCycle(t, ctx, db, "while the writer's commit waits on batch 1")
-
-		if err := holder.Rollback(ctx); err != nil {
-			t.Fatalf("release holder: %v", err)
-		}
-		if err := testwait.Receive(t, "writer commit (B, S) then (A, S)", commitDone); err != nil {
-			t.Fatalf("writer commit: %v", err)
-		}
-		if err := testwait.Receive(t, "FillIssueSessions completion", fillDone); err != nil {
-			t.Fatalf("FillIssueSessions: %v", err)
-		}
-		store.RequireSameIssueSessionsForTest(t, "case (i)", store.ReadIssueSessionsForTest(t, ctx, db), store.ReadMainIssueSessionsForTest(t, ctx, db))
-	})
-
-	t.Run("case_ii_writer_inserts_S2_then_S1", func(t *testing.T) {
-		t.Parallel()
-		ctx := testwait.Context(t)
-		db := seedPreTrigger(t)
-
-		holder, err := db.Pool.Begin(ctx)
-		if err != nil {
-			t.Fatalf("begin holder: %v", err)
-		}
-		defer holder.Rollback(context.Background())
-		var dummyIssue *string
-		var dummySeq *int32
-		if err := holder.QueryRow(ctx, `select issue_key, seq from issue_sessions_fill for update`).Scan(&dummyIssue, &dummySeq); err != nil {
-			t.Fatalf("lock progress row: %v", err)
-		}
-
-		fillDone := make(chan error, 1)
-		var wg sync.WaitGroup
-		wg.Go(func() {
-			_, err := db.FillIssueSessions(ctx)
-			fillDone <- err
-		})
-		defer wg.Wait()
-
-		storetest.WaitForLockWaiters(t, holder, 1)
-
-		writer, err := db.Pool.Begin(ctx)
-		if err != nil {
-			t.Fatalf("begin writer: %v", err)
-		}
-		defer writer.Rollback(context.Background())
-		writerPID := backendPID(t, ctx, writer)
-
-		insertSessionEventRaw(t, ctx, writer, "A", 3, "S2", base.Add(-1*time.Minute))
-		insertSessionEventRaw(t, ctx, writer, "B", 3, "S1", base.Add(-2*time.Minute))
-
-		commitDone := make(chan error, 1)
-		wg.Go(func() { commitDone <- writer.Commit(ctx) })
-
-		storetest.WaitForLockWaiters(t, holder, 2)
-		waitForPIDQueuedBehind(t, holder, writerPID)
-
-		requireNoWaitCycle(t, ctx, db, "while the writer's commit waits on batch 1")
-
-		if err := holder.Rollback(ctx); err != nil {
-			t.Fatalf("release holder: %v", err)
-		}
-		if err := testwait.Receive(t, "writer commit S2 then S1", commitDone); err != nil {
-			t.Fatalf("writer commit: %v", err)
-		}
-		if err := testwait.Receive(t, "FillIssueSessions completion", fillDone); err != nil {
-			t.Fatalf("FillIssueSessions: %v", err)
-		}
-		store.RequireSameIssueSessionsForTest(t, "case (ii)", store.ReadIssueSessionsForTest(t, ctx, db), store.ReadMainIssueSessionsForTest(t, ctx, db))
-	})
-
-	t.Run("case_iii_truncate_events_beside_fill", func(t *testing.T) {
-		t.Parallel()
-		ctx := testwait.Context(t)
-		db := seedPreTrigger(t)
-		fake := store.FakeClockForTest(db)
-
-		holder, err := db.Pool.Begin(ctx)
-		if err != nil {
-			t.Fatalf("begin holder: %v", err)
-		}
-		defer holder.Rollback(context.Background())
-		var dummyIssue *string
-		var dummySeq *int32
-		if err := holder.QueryRow(ctx, `select issue_key, seq from issue_sessions_fill for update`).Scan(&dummyIssue, &dummySeq); err != nil {
-			t.Fatalf("lock progress row: %v", err)
-		}
-
-		fillCtx, cancelFill := context.WithCancel(ctx)
-		fillDone := make(chan error, 1)
-		var wg sync.WaitGroup
-		wg.Go(func() {
-			_, err := db.FillIssueSessions(fillCtx)
-			fillDone <- err
-		})
-		defer wg.Wait()
-		defer cancelFill()
-
-		storetest.WaitForLockWaiters(t, holder, 1)
-
-		truncTx, err := db.Pool.Begin(ctx)
-		if err != nil {
-			t.Fatalf("begin truncate tx: %v", err)
-		}
-		defer truncTx.Rollback(context.Background())
-		truncPID := backendPID(t, ctx, truncTx)
-
-		truncDone := make(chan error, 1)
-		wg.Go(func() {
-			_, err := truncTx.Exec(ctx, `truncate events restart identity cascade`)
-			truncDone <- err
-		})
-		defer func() {
-			cancelFill()
-			wg.Wait()
-		}()
-
-		storetest.WaitForLockWaiters(t, holder, 2)
-		waitForPIDQueuedBehind(t, holder, truncPID)
-
-		requireNoWaitCycle(t, ctx, db, "while the truncate waits on batch 1's ACCESS SHARE on events")
-
-		if err := holder.Rollback(ctx); err != nil {
-			t.Fatalf("release holder: %v", err)
-		}
-		var truncErr error
-		testwait.Until(t, "the truncate to return once batch 1 has committed, the wait-for graph read at each poll", func() (string, bool) {
-			requireNoWaitCycle(t, ctx, db, "while the truncate runs after batch 1 committed")
-			select {
-			case truncErr = <-truncDone:
-				return "the truncate returned", true
-			default:
-				return "the truncate has not returned", false
-			}
-		})
-		if truncErr != nil {
-			t.Fatalf("truncate events: %v", truncErr)
-		}
-
-		var fillErr error
-		fillReturned := false
-		testwait.Until(t, "FillIssueSessions to arm its retry pause behind the truncate (a batch's nowait failed with "+pgerrcode.LockNotAvailable+"), or to return", func() (string, bool) {
-			requireNoWaitCycle(t, ctx, db, "while the fill retries behind the truncate")
-			select {
-			case fillErr = <-fillDone:
-				fillReturned = true
-				return "FillIssueSessions returned", true
-			default:
-			}
-			if store.FillRetryPauseForTest(fake, false) {
-				return "the fill armed its retry pause", true
-			}
-			return "the fill has neither returned nor armed its retry pause", false
-		})
-		if fillReturned {
-			t.Fatalf("FillIssueSessions returned (err=%v) while the truncate held ACCESS EXCLUSIVE on events, want it to retry on "+pgerrcode.LockNotAvailable+" until the truncate commits", fillErr)
-		}
-		requireNoWaitCycle(t, ctx, db, "while the fill pauses behind the truncate's locks")
-
-		if err := truncTx.Commit(ctx); err != nil {
-			t.Fatalf("commit truncate: %v", err)
-		}
-		testwait.Until(t, "FillIssueSessions after the truncate committed, the test moving the store's clock past the fill's armed retry pause at each poll", func() (string, bool) {
-			select {
-			case fillErr = <-fillDone:
-				return "FillIssueSessions returned", true
-			default:
-			}
-			if store.FillRetryPauseForTest(fake, true) {
-				return "moved the store's clock past the fill's retry pause; FillIssueSessions has not returned", false
-			}
-			return "FillIssueSessions has not returned, and the fill has armed no retry pause", false
-		})
-		if fillErr != nil {
-			t.Fatalf("FillIssueSessions: %v", fillErr)
-		}
-
-		got := store.ReadIssueSessionsForTest(t, ctx, db)
-		want := store.ReadMainIssueSessionsForTest(t, ctx, db)
-		store.RequireSameIssueSessionsForTest(t, "case (iii) after truncate", got, want)
-		if len(got) != 0 {
-			t.Fatalf("case (iii): issue_sessions after truncate = %v, want empty", got)
-		}
-	})
-
-	t.Run("control_batch_exclusive_then_blocking_access_share_deadlocks_with_truncate", func(t *testing.T) {
-		t.Parallel()
-		ctx := testwait.Context(t)
-		db := seedPreTrigger(t)
-
-		ctrlBatch, err := db.Pool.Begin(ctx)
-		if err != nil {
-			t.Fatalf("begin control batch: %v", err)
-		}
-		defer ctrlBatch.Rollback(context.Background())
-		if _, err := ctrlBatch.Exec(ctx, `lock table issue_sessions in exclusive mode`); err != nil {
-			t.Fatalf("control batch lock issue_sessions: %v", err)
-		}
-
-		truncTx, err := db.Pool.Begin(ctx)
-		if err != nil {
-			t.Fatalf("begin truncate tx: %v", err)
-		}
-		defer truncTx.Rollback(context.Background())
-		truncPID := backendPID(t, ctx, truncTx)
-
-		truncDone := make(chan error, 1)
-		var wg sync.WaitGroup
-		wg.Go(func() {
-			_, err := truncTx.Exec(ctx, `truncate events restart identity cascade`)
-			truncDone <- err
-		})
-		defer wg.Wait()
-
-		storetest.WaitForLockWaiters(t, ctrlBatch, 1)
-		waitForPIDQueuedBehind(t, ctrlBatch, truncPID)
-
-		_, batchErr := ctrlBatch.Exec(ctx, `lock table events in access share mode`)
-		if batchErr != nil {
-			_ = ctrlBatch.Rollback(ctx)
-		} else {
-			_ = ctrlBatch.Commit(ctx)
-		}
-		truncErr := testwait.Receive(t, "control truncate result", truncDone)
-		_ = truncTx.Rollback(context.Background())
-
-		if !store.ReadSQLState(batchErr).Is(pgerrcode.DeadlockDetected) && !store.ReadSQLState(truncErr).Is(pgerrcode.DeadlockDetected) {
-			t.Fatalf("control reverse-order lock beside truncate: batchErr=%v, truncErr=%v; want SQLSTATE %s (deadlock detected)", batchErr, truncErr, pgerrcode.DeadlockDetected)
-		}
-		t.Logf("negative control failed as required (deadlock detected, SQLSTATE %s): batchErr=%v, truncErr=%v", pgerrcode.DeadlockDetected, batchErr, truncErr)
 	})
 }

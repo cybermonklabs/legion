@@ -176,14 +176,13 @@ func TestAWriteReachesSearchItemsOnItsNotify(t *testing.T) {
 // A write that queues a searched item and appends no event wakes the worker in its own commit,
 // through the dispatch_events notification its queue row's statement sends: the decided-wording
 // restore's update of an ask's wording (docs.Service.RestoreDecidedWordings), sent here as its
-// update statement sends it, and a batch of the document_search fill (store.FillDocumentSearch),
-// run as the boot runs it. The worker's loop runs as RunSearchItemsWorker runs it, on a wake on
+// update statement sends it, and an insert of a document's row into document_search, whose own
+// trigger queues the item. The worker's loop runs as RunSearchItemsWorker runs it, on a wake on
 // EventsChannel of a listener hub of the test's own (hubtest.Wakes), with its gap and its retries
 // on the real clock, and rests after its boot pass and the pass the hub's LISTEN owes it. Each write is then
 // followed by one pass that ends in a rest, after which the written item's row in search_items is
 // what the live tables give it, which only that pass can have written: before it the ask's row
-// held its other wording and the document, whose document_search row the fill had not written,
-// had none.
+// held its other wording and the document, with no document_search row, had none.
 //
 // Negative control: a queue trigger that notifies nothing, so that only a commit that appends an
 // event sends dispatch_events, leaves the worker at rest after the restore's commit.
@@ -194,11 +193,9 @@ func TestAQueueWriteWithNoEventWakesTheWorker(t *testing.T) {
 	ask := searchItemKey{"ask", uuid.NewString()}
 	document := searchItemKey{"document", uuid.NewString()}
 	seed := []searchItemsStatement{insertSearchAsk(ask.id, "Which index holds the tapir?")}
-	seed = append(seed, insertSearchDocument(document.id, "", "fill-notes-md", "fill-notes.md", "Notes on the pelican.")...)
-	seed = append(seed,
-		searchItemsSQL(`delete from document_search where artifact_id = $1`, document.id),
-		searchItemsSQL(`update document_search_backfill set artifact_id = '00000000-0000-0000-0000-000000000000', done = false`))
-	searchItemsCommit(t, database, "seed an ask, and a document whose document_search row the fill has still to write", seed)
+	seed = append(seed, insertSearchDocument(document.id, "", "field-notes-md", "field-notes.md", "Notes on the pelican.")...)
+	seed = append(seed, searchItemsSQL(`delete from document_search where artifact_id = $1`, document.id))
+	searchItemsCommit(t, database, "seed an ask, and a document with no document_search row", seed)
 	wake := hubtest.Wakes(t, database, EventsChannel)[0]
 	run := runWokenLoop(t, func(context.Context) duty.WokenLoop {
 		return searchItemsWorker(database, wake, clock.Real())
@@ -209,7 +206,7 @@ func TestAQueueWriteWithNoEventWakesTheWorker(t *testing.T) {
 		t.Fatalf("before the restore search_items holds %+v (a row: %v) for the ask, want its row with the wording it was seeded with", stored, held)
 	}
 	if stored, held := storedSearchItems(t, database, where, document.kind, document.id)[document]; held {
-		t.Fatalf("before the fill search_items holds %+v for the document, whose document_search row is gone, want no row", stored)
+		t.Fatalf("before its document_search row is written search_items holds %+v for the document, want no row", stored)
 	}
 
 	searchItemsCommit(t, database, "restore the ask's decided wording", []searchItemsStatement{searchItemsSQL(`
@@ -222,14 +219,16 @@ func TestAQueueWriteWithNoEventWakesTheWorker(t *testing.T) {
 		t.Fatalf("search_items holds %+v (a row: %v) for the ask after the pass the restore's commit woke, want %+v (a row: %v)", stored, held, live, wanted)
 	}
 
-	if written, err := database.FillDocumentSearch(testwait.Context(t), versions.HeadForm); err != nil || written == 0 {
-		t.Fatalf("the document_search fill wrote %d rows (%v), want the document's row among them", written, err)
+	if _, err := database.Pool.Exec(testwait.Context(t), `
+		insert into document_search (artifact_id, number, created_at, search)
+		select artifact_id, number, created_at, search from artifact_versions where artifact_id = $1`, document.id); err != nil {
+		t.Fatalf("write the document's document_search row: %v", err)
 	}
-	restAfter(t, run, 4, "the worker's wait after the fill's commit")
+	restAfter(t, run, 4, "the worker's wait after the commit of the document's document_search row")
 	live, wanted = expectedSearchItems(t, database, where, document.kind, document.id)[document]
 	stored, held = storedSearchItems(t, database, where, document.kind, document.id)[document]
 	if !wanted || !held || stored != live {
-		t.Fatalf("search_items holds %+v (a row: %v) for the document after the pass the fill's commit woke, want %+v (a row: %v)", stored, held, live, wanted)
+		t.Fatalf("search_items holds %+v (a row: %v) for the document after the pass the commit of its document_search row woke, want %+v (a row: %v)", stored, held, live, wanted)
 	}
 }
 

@@ -4,14 +4,11 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"maps"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -178,141 +175,10 @@ func storedSearchItems(t *testing.T, database *store.Store, where string, args .
 	return stored
 }
 
-// The fill is one pass over every searchable item, and the two processes of a roll must not both
-// make it: it holds a connection of the lease pool for the whole of it, and the second would walk
-// the same keyset behind the first. So this is two server processes on one database, each with a
-// lease pool of its own. With items of every kind stored and the fill's record not done, the other
-// process takes the lease search-items-fill, as the server takes it, and stands inside its pass.
-// While it stands there this process writes no row of search_items and leaves the cursor where it
-// was, however many times it tries. Once the holder lets go, this process takes the lease at its
-// next try, writes the row of every item as the design gives it, records the fill done, and the
-// fill returns. It runs on a clock the test moves try by try, so twenty tries cost no wall clock.
-//
-// Negative control: a fill that took no lease (database.FillSearchItems called without
-// duty.Exclusive) fills under the held lease and fails the first check; seen failing so.
-func TestSearchTableFillHoldsItsLease(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	database := storetest.Open(t)
-	seedSearchItemsParent(t, database)
-	spec := uuid.NewString()
-	searchItemsCommit(t, database, "seed an issue with its spec", append([]searchItemsStatement{insertSearchIssue("SRCH-2", 2, "A leased fill")},
-		insertSearchDocument(spec, "SRCH-2", "spec", "spec.md", "The spec of the fill.")...))
-	searchItemsCommit(t, database, "seed a project document",
-		insertSearchDocument(uuid.NewString(), "", "notes-md", "notes.md", "Notes to fill."))
-	searchItemsCommit(t, database, "seed a comment, an ask and a message", []searchItemsStatement{
-		insertSearchComment(uuid.NewString(), "A comment to fill."),
-		insertSearchAsk(uuid.NewString(), "An ask to fill?"),
-		insertSearchMessage(uuid.NewString(), "A message to fill."),
-	})
-	searchItemsCommit(t, database, "set the fill back to a pass not begun", []searchItemsStatement{
-		searchItemsSQL(`delete from search_items`),
-		searchItemsSQL(`delete from search_items_queue`),
-		searchItemsSQL(`update search_items_fill set kind = '', id = '', done = false, completed_at = null`),
-	})
-	want := expectedSearchItems(t, database, "")
-	kinds := map[string]bool{}
-	for key := range want {
-		kinds[key.kind] = true
-	}
-	if held := slices.Sorted(maps.Keys(kinds)); !slices.Equal(held, []string{"ask", "comment", "document", "issue", "message"}) {
-		t.Fatalf("the fixture holds items of the kinds %v, want all five", held)
-	}
-	fake := clocktest.New(fillClockStart)
+var fillClockStart = time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
 
-	other := storetest.SecondProcess(t, database)
-	otherCallers, err := other.Pool.Leases()
-	if err != nil {
-		t.Fatalf("open the other process's lease pool: %v", err)
-	}
-	otherLeases, err := otherCallers.For("search items fill test hold")
-	if err != nil {
-		t.Fatalf("reserve a caller of the other process's lease pool: %v", err)
-	}
-	taken, release := make(chan struct{}), make(chan struct{})
-	releaseHolder := sync.OnceFunc(func() { close(release) })
-	testcleanup.Add(t, releaseHolder)
-	held := make(chan bool, 1)
-	go func() {
-		held <- duty.Exclusive(ctx, nil, otherLeases, searchItemsFillLease, time.Time{}, 0, func(context.Context) {
-			close(taken)
-			<-release
-		})
-	}()
-	testwait.Receive(t, "the other process's take of the search-items-fill lease", taken)
-
-	leases := sweepLeases(t, database)
-	fillCtx, stopFill := context.WithCancel(ctx)
-	defer stopFill()
-	returned := make(chan struct{})
-	go func() {
-		defer close(returned)
-		runSearchItemsFillOn(fillCtx, fake, database, leases)
-	}()
-
-	firstTryReturned := testwait.Until(t, "the fill's first try to arm its wait before the next, or to return (whether it returned)", func() (bool, bool) {
-		select {
-		case <-returned:
-			return true, true
-		default:
-			return false, len(fake.Armed()) > 0
-		}
-	})
-
-	var afterTheLastSkip []time.Time
-	if !firstTryReturned {
-		for range 20 {
-			anotherFillTry(t, fake)
-		}
-		afterTheLastSkip = fake.AwaitArmed(t, "the fill's wait after the last try the held lease turned away", 1)
-	}
-	if written := countRows(t, database, `select count(*) from search_items`); written != 0 {
-		t.Errorf("the fill wrote %d rows of search_items under a lease held elsewhere; want none", written)
-	}
-	var kind, id string
-	var done bool
-	if err := database.Pool.QueryRow(ctx, `select kind, id, done from search_items_fill`).Scan(&kind, &id, &done); err != nil {
-		t.Fatalf("read the fill's record: %v", err)
-	}
-	if kind != "" || id != "" || done {
-		t.Errorf("the skipped fill left the cursor at (%q, %q) done=%v; want it where it was and the pass not done", kind, id, done)
-	}
-	select {
-	case <-returned:
-		t.Fatal("the fill gave up while another process held the lease")
-	default:
-	}
-
-	releaseHolder()
-	if !testwait.Receive(t, "the other process's pass to return once the test released it", held) {
-		t.Fatal("the other process never held the lease, so the tries above were free to fill and this test proves nothing")
-	}
-
-	fake.Set(afterTheLastSkip[0])
-	testwait.Receive(t, "the fill to take the lease the other process let go, fill every item and return", returned)
-	got := storedSearchItems(t, database, "")
-	for key, wanted := range want {
-		if row, filled := got[key]; !filled {
-			t.Errorf("the fill wrote no row for %s %s", key.kind, key.id)
-		} else if row != wanted {
-			t.Errorf("the fill wrote %s %s as %v, want %v", key.kind, key.id, row, wanted)
-		}
-	}
-	for key := range got {
-		if _, wanted := want[key]; !wanted {
-			t.Errorf("the fill wrote a row for %s %s, which no arm searches", key.kind, key.id)
-		}
-	}
-	if err := database.Pool.QueryRow(ctx, `select done from search_items_fill`).Scan(&done); err != nil {
-		t.Fatalf("read the fill's record: %v", err)
-	}
-	if !done {
-		t.Error("the fill that took the lease did not record itself done, so every process would keep trying for the lease")
-	}
-}
-
-// A completed original fill does not skip the count fill. Its existing cursor
-// survives a skipped lease attempt and the next holder resumes it.
+// The count fill's cursor survives a try that another process's lease turned away, and the next
+// try resumes it.
 func TestBM25CountFillSharesLeaseAndResumes(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -326,8 +192,6 @@ func TestBM25CountFillSharesLeaseAndResumes(t *testing.T) {
 	})
 	fake := clocktest.New(fillClockStart)
 	leases := sweepLeases(t, database)
-	runSearchItemsFillOn(ctx, fake, database, leases)
-
 	holder, releaseHolder := holdBM25CountsFillLease(t, database, "BM25 counts lease test")
 	fillCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -423,91 +287,57 @@ func holdBM25CountsFillLease(t *testing.T, database *store.Store, caller string)
 	testcleanup.Add(t, releaseHolder)
 	held := make(chan bool, 1)
 	go func() {
-		held <- duty.Exclusive(ctx, nil, holder, searchItemsFillLease, time.Time{}, 0, func(context.Context) {
+		held <- duty.Exclusive(ctx, nil, holder, bm25CountsFillLease, time.Time{}, 0, func(context.Context) {
 			close(taken)
 			<-release
 		})
 	}()
-	testwait.Receive(t, "other holder takes search items lease", taken)
+	testwait.Receive(t, "other holder takes the count fill's lease", taken)
 	return held, releaseHolder
 }
 
-// The fill's loop stops on the one row that says the fill is over (store.SearchItemsFillDone),
-// and a database without that row answers neither the pass nor the loop's own check: nothing in
-// this release deletes it - 20261201082431 creates the table and inserts the row - so such a
-// database was repaired by hand or restored from a dump taken before that migration, and the loop
-// says so once and stops, as the embeddings fill's does
-// (TestTheEmbeddingProjectKeyFillStopsWhenItsProgressRowIsGone).
+// A database whose count fill has no progress row, or no progress table, was repaired by hand or
+// restored from a dump older than the table: waiting brings neither back, so the fill says so in
+// one error line and stops rather than trying again at every retry.
 //
-// Negative control: a loop that does not read store.ErrSearchItemsFillGone as the record gone
-// (runSearchItemsFillOn's gone set to nil) arms its wait for another try; seen failing so.
-//
-// If this test fails because it is brittle, delete it.
-//
-// If this test fails because it is brittle, delete it.
-//
-//nolint:paralleltest // it swaps the default logger (logtest.SetDefault, searchItemsFillStopsWhenItsRecordIsGone).
-func TestSearchTableFillStopsWhenItsRecordRowIsGone(t *testing.T) {
-	searchItemsFillStopsWhenItsRecordIsGone(t, "delete from search_items_fill")
-}
-
-// The same stop for the same reason, the table gone rather than the row in it: Postgres answers
-// the whole statement 42P01 there where it answers no row here, and the store names both with one
-// sentinel (store.ErrSearchItemsFillGone).
-//
-// Negative control: as the row's above; seen failing so.
-//
-// If this test fails because it is brittle, delete it.
-//
-// If this test fails because it is brittle, delete it.
-//
-//nolint:paralleltest // it swaps the default logger (logtest.SetDefault, searchItemsFillStopsWhenItsRecordIsGone).
-func TestSearchTableFillStopsWhenItsRecordTableIsGone(t *testing.T) {
-	searchItemsFillStopsWhenItsRecordIsGone(t, "drop table search_items_fill")
-}
-
-func searchItemsFillStopsWhenItsRecordIsGone(t *testing.T, gone string) {
-	t.Helper()
-	ctx := context.Background()
-	database := storetest.Open(t)
-	if _, err := database.Pool.Exec(ctx, gone); err != nil {
-		t.Fatalf("take the fill's record away with %q: %v", gone, err)
-	}
-	records := &logtest.Recorder{}
-	logtest.SetDefault(t, records)
-
-	leases := sweepLeases(t, database)
-	fake := clocktest.New(fillClockStart)
-	fillCtx, stopFill := context.WithCancel(ctx)
-	defer stopFill()
-	returned := make(chan struct{})
-	go func() {
-		defer close(returned)
-		runSearchItemsFillOn(fillCtx, fake, database, leases)
-	}()
-	errorLines := func() []string {
-		var failures []string
-		for _, record := range records.Records() {
-			if record.Level >= slog.LevelError {
-				failures = append(failures, record.Message)
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault), which runBM25CountsFillOn writes its error lines to.
+func TestBM25CountFillStopsWhenItsRecordIsGone(t *testing.T) {
+	for _, gone := range []string{"delete from search_items_bm25_terms_fill", "drop table search_items_bm25_terms_fill"} {
+		t.Run(gone, func(t *testing.T) {
+			ctx := testwait.Context(t)
+			database := storetest.Open(t)
+			searchItemsCommit(t, database, "take the count fill's record away", []searchItemsStatement{searchItemsSQL(gone)})
+			records := &logtest.Recorder{}
+			logtest.SetDefault(t, records)
+			leases := sweepLeases(t, database)
+			fake := clocktest.New(fillClockStart)
+			fillCtx, stopFill := context.WithCancel(ctx)
+			defer stopFill()
+			returned := make(chan struct{})
+			go func() {
+				defer close(returned)
+				runBM25CountsFillOn(fillCtx, fake, database, leases, nil)
+			}()
+			stopped := testwait.Until(t, "the count fill to return, or to arm its wait before another try (whether it returned)", func() (bool, bool) {
+				select {
+				case <-returned:
+					return true, true
+				default:
+					return false, len(fake.Armed()) > 0
+				}
+			})
+			var failures []string
+			for _, record := range records.Records() {
+				if record.Level >= slog.LevelError {
+					failures = append(failures, record.Message)
+				}
 			}
-		}
-		return failures
-	}
-	stopped := testwait.Until(t, fmt.Sprintf("the fill to return after %q, or to arm its wait before another try (whether it returned)", gone), func() (bool, bool) {
-		select {
-		case <-returned:
-			return true, true
-		default:
-			return false, len(fake.Armed()) > 0
-		}
-	})
-	if !stopped {
-		t.Fatalf("the fill wrote the error lines %v after %q and armed its wait for another try at %v rather than return, so it takes the lease every interval for the life of the process",
-			errorLines(), gone, fake.Armed())
-	}
-
-	if failures := errorLines(); len(failures) != 1 {
-		t.Errorf("the fill logged %d errors after %q, want the one line that says so: %v", len(failures), gone, failures)
+			if !stopped {
+				t.Fatalf("the count fill wrote the error lines %v and armed its wait for another try at %v, want it to return", failures, fake.Armed())
+			}
+			if len(failures) != 1 {
+				t.Errorf("the count fill logged %d errors, want the one line that says so: %v", len(failures), failures)
+			}
+		})
 	}
 }
