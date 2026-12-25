@@ -1,11 +1,13 @@
 package workflow
 
 import (
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -80,15 +82,36 @@ func TestALastLookThatEndsWhileItsIssueIsParkedStartsAgainAtTheResume(t *testing
 	lookBound := func(rig *waitRig, check record.ProductionCheck) {
 		rig.fact(intake.CheckLookEnded{Issue: waitChild, Look: check.Looks, Cause: "look bound", OpenedAt: check.OpenedAt})
 	}
+	lateResult := func(rig *waitRig) {
+		rig.fact(intake.DispatchResultChanged{Key: waitChild, Seq: 50, ResultID: "result-late", Check: "c-after", Verdict: "fail"})
+	}
 	for _, tc := range []struct {
-		name   string
-		result bool
-		ends   func(rig *waitRig, check record.ProductionCheck)
+		name        string
+		result      bool
+		ends        func(rig *waitRig, check record.ProductionCheck)
+		resultAfter bool
+		told        func(rig *waitRig) string
 	}{
 		{name: "its look bound ends it", ends: lookBound},
 		{name: "a result comes while it is open, then its look bound ends it", result: true, ends: lookBound},
+		{name: "its look bound ends it, then a result comes", ends: lookBound, resultAfter: true},
 		{name: "its checker reports pending", ends: func(rig *waitRig, check record.ProductionCheck) {
 			rig.report(waitChild, check.Looks, "pending", "the requirement is still unobserved", nil)
+		}},
+		{name: "its checker's claim fails", ends: func(rig *waitRig, _ record.ProductionCheck) {
+			rig.fact(intake.ClaimFailed{Issue: waitChild, Role: claim.RoleTester, Reason: "the pod was evicted"})
+		}, told: func(rig *waitRig) string {
+			notices := noticesOfKind(rig.t, rig.pool, waitChild, "worker-died")
+			if len(notices) == 0 {
+				return ""
+			}
+			return notices[len(notices)-1].Reason
+		}},
+		{name: "its checker's start is held", ends: func(rig *waitRig, check record.ProductionCheck) {
+			rig.fact(intake.CheckLookEnded{Issue: waitChild, Look: check.Looks, Cause: "the pod cannot start.", OpenedAt: check.OpenedAt, StartHeld: true})
+		}, told: func(rig *waitRig) string {
+			return strings.Join(outboxStrings(rig.t, rig.pool, `select payload->>'reason' from outbox where kind = 'controller_notice' and issue = $1
+				and payload->>'kind' = '`+string(record.ProductionCheckHeldNotice)+`' order by id`, waitChild), "\n")
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -98,21 +121,39 @@ func TestALastLookThatEndsWhileItsIssueIsParkedStartsAgainAtTheResume(t *testing
 			rig.controllerMoves("backlog", 2)
 			rig.stands(waitChild, phase.Verifying, "backlog")
 			if tc.result {
-				rig.fact(intake.DispatchResultChanged{Key: waitChild, Seq: 50, ResultID: "result-late", Check: "c-after", Verdict: "fail"})
+				lateResult(rig)
 			}
 			check := rig.check(waitChild)
 			tc.ends(rig, check)
 			if got := rig.check(waitChild); !got.Open() || got.LookOpen || got.Looks != check.Looks {
 				t.Fatalf("the check of %s after its last look %d ended while parked = %+v, want it open with no look: the resume starts what is left", waitChild, check.Looks, got)
 			}
+			bound := check.BoundAt.UTC().Format(time.RFC3339)
+			if tc.told != nil {
+				if told := tc.told(rig); !strings.Contains(told, "resume") || strings.Contains(told, "not run") || strings.Contains(told, "not_run") || strings.Contains(told, bound) {
+					t.Fatalf("the notice of %s's last look that ended while parked = %q, want it to say the look starts again at the resume, not that the check closes as not run or retries at its past bound %s",
+						waitChild, told, bound)
+				}
+			}
 			looks := len(rig.lookStarts(waitChild))
+			if tc.resultAfter {
+				lateResult(rig)
+			}
 			rig.controllerMoves("todo", 3)
 			rig.stands(waitChild, phase.Verifying, "testing")
-			if got := rig.check(waitChild); !got.LookOpen || got.Looks != check.Looks+1 || !got.Last || got.LastWakeKind != check.LastWakeKind {
-				t.Fatalf("the check of %s at its resume = %+v, want its last look %d open, woken as look %d was (%s)", waitChild, got, check.Looks+1, check.Looks, check.LastWakeKind)
+			wake, says := check.LastWakeKind, "woken by the bound: "
+			if tc.resultAfter {
+				wake, says = wakeResult, "woken by a result of check c-after"
 			}
-			if got := len(rig.lookStarts(waitChild)); got != looks+1 {
-				t.Fatalf("look starts of %s at its resume = %d, want %d", waitChild, got, looks+1)
+			if got := rig.check(waitChild); !got.LookOpen || got.Looks != check.Looks+1 || !got.Last || got.LastWakeKind != wake {
+				t.Fatalf("the check of %s at its resume = %+v, want its last look %d open, woken by %s", waitChild, got, check.Looks+1, wake)
+			}
+			starts := rig.lookStarts(waitChild)
+			if len(starts) != looks+1 {
+				t.Fatalf("look starts of %s at its resume = %d, want %d", waitChild, len(starts), looks+1)
+			}
+			if task := starts[len(starts)-1].Task; !strings.Contains(task, says) || strings.Contains(task, "closed as not run") {
+				t.Fatalf("the task of the look %s's resume started = %q, want it %s, and no word of a close as not run", waitChild, task, says)
 			}
 		})
 	}
