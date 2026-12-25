@@ -65,6 +65,7 @@ type WindowReconcile struct {
 	mergeableMore       bool
 	events              WindowEventFeed
 	verdictAppID        string
+	refreshBranches     bool
 }
 
 // NewWindowReconcile builds the reconcile of repos, reading each head's checks from ci, Dispatch's
@@ -81,6 +82,11 @@ func NewWindowReconcile(pool *store.Pool, github *githubapp.Client, ci cievents.
 // attribution, with its merge window, and append their attribution events through broker.
 func (r *WindowReconcile) WithHeads(attributor *Attributor, broker *events.Broker) *WindowReconcile {
 	r.attributor, r.broker = attributor, broker
+	return r
+}
+
+func (r *WindowReconcile) WithRepositoryBranchRefresh() *WindowReconcile {
+	r.refreshBranches = true
 	return r
 }
 
@@ -228,7 +234,7 @@ const (
 //   - A stale-mergeability batch that leaves more candidates brings the next attempt one gap
 //     later, even without a wake. A repair pass due sooner takes precedence.
 func (r *WindowReconcile) Run(ctx context.Context, leases duty.Leases, wake <-chan struct{}) {
-	if r == nil || len(r.repos) == 0 {
+	if r == nil || (len(r.repos) == 0 && !r.refreshBranches) {
 		return
 	}
 	var passFailed bool
@@ -236,6 +242,11 @@ func (r *WindowReconcile) Run(ctx context.Context, leases duty.Leases, wake <-ch
 		err := r.Repair(ctx)
 		if passFailed = err != nil; passFailed {
 			r.logger.Error("dispatch: merge window reconcile", "error", err)
+		}
+		if r.refreshBranches && ctx.Err() == nil {
+			if err := RefreshRepositoryBranches(ctx, r.pool, r.broker, r.github); err != nil && ctx.Err() == nil {
+				r.logger.Warn("dispatch: refresh repository default branches", "error", err)
+			}
 		}
 	}
 	refresh := func(ctx context.Context) {
@@ -704,7 +715,13 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 	}
 	reviews := rules.reviews
 	stage = "record repository"
-	_, err = r.pool.Exec(ctx, `
+	err = writeRepositoryBranch(ctx, r.pool, r.broker, full, queue.branch, queue.started, func(writeCtx context.Context, tx pgx.Tx) (bool, error) {
+		var changed bool
+		err := tx.QueryRow(writeCtx, `
+		with prior as (
+			select `+store.RepositoryDefaultBranch+` as effective
+			from (values ($1::text)) h(repo) `+store.PullRequestDefaultBranchJoins+`
+		), written as (
 		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at, required_check_apps, merge_queue,
 			required_approving_review_count, require_code_owner_review, require_last_push_approval, required_review_thread_resolution,
 			required_reviewers, reviews_read, private, complete_read_at, code_owners_owed)
@@ -726,10 +743,16 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 				when merge_window_repositories.mergeable_unknown_base is not distinct from $3 then merge_window_repositories.mergeable_unknown_reads + 1
 				else 1 end,
 			mergeable_unknown_base = case when not $15 then merge_window_repositories.mergeable_unknown_base when $17 then $3 end,
-			code_owners_owed = case when $14 and merge_window_repositories.base_sha = $6 then false else merge_window_repositories.code_owners_owed end`,
-		full, queue.branch, queue.base, rules.required, readAt, prior, apps, rules.mergeQueue,
-		reviews.Approvals, reviews.CodeOwners, reviews.LastPushApproval, reviews.ThreadResolution, reviews.RequiredReviewers, codeOwnersRead,
-		complete, queue.started, unknown, queue.private)
+			code_owners_owed = case when $14 and merge_window_repositories.base_sha = $6 then false else merge_window_repositories.code_owners_owed end
+		returning repo, default_branch, read_at
+		)
+		select prior.effective is distinct from `+store.RepositoryDefaultBranch+`
+		from prior cross join written r left join repository_default_branches b using (repo)`,
+			full, queue.branch, queue.base, rules.required, readAt, prior, apps, rules.mergeQueue,
+			reviews.Approvals, reviews.CodeOwners, reviews.LastPushApproval, reviews.ThreadResolution, reviews.RequiredReviewers, codeOwnersRead,
+			complete, queue.started, unknown, queue.private).Scan(&changed)
+		return changed, err
+	})
 	return whole, err
 }
 

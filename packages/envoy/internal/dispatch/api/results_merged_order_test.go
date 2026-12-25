@@ -297,31 +297,196 @@ func TestAFilledMergeAndAnUnfilledOneAreReadInTheOrderTheyMerged(t *testing.T) {
 	wantBases(t, "stored ancestry orders the merges despite their timestamps", rig.read(t, issue)["a1"], branchBasis("main", mergeOrderM6))
 }
 
-func TestAfterMergeResultsUseTheJoinedPullRequestsMerge(t *testing.T) {
-	t.Parallel()
-	rig := newAfterMergeRig(t)
-	issue := rig.issue(t, "A joined merge into main", mergeOrderBranchChecks)
+func seedJoinedPulls(t *testing.T, database *store.Store, inputIssue string, joinerIssue *string, joinerOpen bool) {
+	t.Helper()
 	for offset, pull := range []struct {
 		number      int
 		head, merge string
+		issue       *string
 	}{
-		{1360, mergeOrderF5, mergeOrderM5},
-		{1358, mergeOrderF6, mergeOrderF5},
-		{1359, mergeOrderP, mergeOrderF5},
+		{1360, integrationCommit, mergeCommit, joinerIssue},
+		{1358, headCommit, integrationCommit, &inputIssue},
+		{1359, newHeadCommit, integrationCommit, &inputIssue},
 	} {
 		mergedAt := mergedHeadsAt.Add(time.Duration(offset) * time.Second)
-		if err := delivery.UpsertPullRequestHead(t.Context(), rig.database.Pool, nil, delivery.PullRequestHead{
-			Repo: "acme/widgets", Number: pull.number, HeadSHA: pull.head, BaseRef: "main",
-			HeadRef: fmt.Sprintf("legion/%s.%d", issue, pull.number), State: "merged",
-			IssueKey: &issue, AttributionSource: "title", AttributionComplete: true,
-			MergeCommitSHA: pull.merge, MergedAt: &mergedAt,
-		}); err != nil {
-			t.Fatalf("record the merge of #%d: %v", pull.number, err)
+		row := delivery.PullRequestHead{
+			Repo: "acme/widgets", Number: pull.number, HeadSHA: pull.head, BaseRef: "main", State: "merged",
+			HeadRef: fmt.Sprintf("legion/%s.%d", inputIssue, pull.number), IssueKey: pull.issue,
+			AttributionComplete: true, MergeCommitSHA: pull.merge, MergedAt: &mergedAt,
+		}
+		if pull.issue != nil {
+			row.AttributionSource = "title"
+		}
+		if offset == 0 && joinerOpen {
+			row.State, row.MergeCommitSHA, row.MergedAt = "open", "", nil
+		}
+		if err := delivery.UpsertPullRequestHead(t.Context(), database.Pool, nil, row); err != nil {
+			t.Fatalf("record pull request #%d: %v", pull.number, err)
 		}
 	}
+}
 
-	wantBases(t, "the joined pull request merged before GitHub marked its inputs merged",
-		rig.read(t, issue)["a1"], branchBasis("main", mergeOrderM5))
+func finishJoinedPull(t *testing.T, database *store.Store) {
+	t.Helper()
+	seedExec(t, database, "the joiner's merge into main", `update pull_request_heads
+		set state = 'merged', merge_commit_sha = $1, merged_at = $2
+		where repo = 'acme/widgets' and number = 1360`, mergeCommit, mergedHeadsAt)
+}
+
+func TestAfterMergeResultsUseTheJoinedPullRequestsMerge(t *testing.T) {
+	t.Parallel()
+	rig := newAfterMergeRig(t)
+	issue := rig.issue(t, "A joined merge into main", afterMergeChecks)
+	seedJoinedPulls(t, rig.database, issue, &issue, false)
+	read := rig.read(t, issue)
+	t.Run("after_merge", func(t *testing.T) {
+		wantBases(t, "the joined pull request merged before GitHub marked its inputs merged", read["k5"], branchBasis("main", mergeCommit))
+	})
+	t.Run("default_branch", func(t *testing.T) {
+		wantBases(t, "the default branch uses the joined pull request's merge", read["k6"], branchBasis("main", mergeCommit))
+	})
+	t.Run("containment considers only protected merge candidates", func(t *testing.T) {
+		writeKnownMergeOnBase(t, rig.database, "acme/widgets", 1361, mergeOrderF6, issue, "main", mergeOrderM6)
+		seedExec(t, rig.database, "ancestry of the input's recorded commit", `insert into commit_holds
+			(repo, commit_sha, merge_sha, holds, checked_at) values ('acme/widgets', $1, $2, true, now())`,
+			integrationCommit, mergeOrderM6)
+		read := rig.read(t, issue)
+		wantBases(t, "after merge orders the protected merge candidates", read["k5"], branchBasis("main", mergeOrderM6))
+		wantBases(t, "default branch orders the protected merge candidates", read["k6"], branchBasis("main", mergeOrderM6))
+	})
+}
+
+func TestAfterMergeResultsFollowTheJoinersMergeOutsideTheIssue(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		attributed bool
+	}{{"another issue", true}, {"no issue", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newAfterMergeRig(t)
+			issue := rig.issue(t, "An input to a joined merge", afterMergeChecks)
+			var joiner *string
+			if tc.attributed {
+				other := rig.issue(t, "The joiner's issue", afterMergeChecks)
+				joiner = &other
+			}
+			seedJoinedPulls(t, rig.database, issue, joiner, true)
+			rig.github.carry("main", mergeCommit)
+			pass := rig.record(t, issue, "k5", "tester", "pass", mergeCommit)
+			t.Run("pending", func(t *testing.T) {
+				check := rig.read(t, issue)["k5"]
+				wantBases(t, "the joiner's merge is pending", check, branchBasis("main", ""))
+				if stands := check.result(t, pass).CommitStands; stands.Answer != "unknown" || stands.Reason != "read_failed" {
+					t.Fatalf("pending joiner result stands %+v, want unknown for read_failed", stands)
+				}
+			})
+			finishJoinedPull(t, rig.database)
+			t.Run("merged", func(t *testing.T) {
+				read := rig.read(t, issue)
+				wantBases(t, "after merge follows the joiner", read["k5"], branchBasis("main", mergeCommit))
+				wantBases(t, "default branch follows the joiner", read["k6"], branchBasis("main", mergeCommit))
+			})
+		})
+	}
+}
+
+type joinedMergeChainCase struct {
+	name            string
+	hops            int
+	closedDuplicate bool
+	pending         bool
+}
+
+var joinedMergeChainCases = []joinedMergeChainCase{
+	{name: "closed duplicate", hops: 1, closedDuplicate: true},
+	{name: "two hops", hops: 2},
+	{name: "eight hops", hops: 8},
+	{name: "nine hops", hops: 9, pending: true},
+}
+
+func (tc joinedMergeChainCase) seed(t *testing.T, database *store.Store, issue string) string {
+	t.Helper()
+	const repo = "acme/widgets"
+	seedJoinedPulls(t, database, issue, nil, false)
+	if tc.closedDuplicate {
+		writeHeadOnBase(t, database, repo, 1357, integrationCommit, "closed", "", "main")
+	}
+	commit := mergeCommit
+	for hop := 2; hop <= tc.hops; hop++ {
+		next := fmt.Sprintf("%040x", hop)
+		writeKnownMergeOnBase(t, database, repo, 1359+hop, commit, "", "main", next)
+		commit = next
+	}
+	return commit
+}
+
+func TestResultsFollowTheProtectedMergeThroughJoiners(t *testing.T) {
+	t.Parallel()
+	for _, tc := range joinedMergeChainCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newAfterMergeRig(t)
+			issue := rig.issue(t, "The input to successive joined merges", afterMergeChecks)
+			commit := tc.seed(t, rig.database, issue)
+			rig.github.carry("main", commit)
+			for _, check := range []struct{ name, id string }{{"after_merge", "k5"}, {"default_branch", "k6"}} {
+				t.Run(check.name, func(t *testing.T) {
+					pass := rig.record(t, issue, check.id, "tester", "pass", commit)
+					read := rig.read(t, issue)[check.id]
+					if tc.pending {
+						wantBases(t, "the chain exceeds the merge lookup bound", read, branchBasis("main", ""))
+						if stands := read.result(t, pass).CommitStands; stands.Answer != "unknown" || stands.Reason != "read_failed" {
+							t.Fatalf("pending chain result stands %+v, want unknown for read_failed", stands)
+						}
+						return
+					}
+					wantBases(t, "the pull request that made the merge", read, branchBasis("main", commit))
+				})
+			}
+		})
+	}
+}
+
+func TestResultsSelectionFollowsAJoinerLearnedByRefreshingTheInput(t *testing.T) {
+	t.Parallel()
+	const repo = "acme/widgets"
+	for _, mode := range []string{"after_merge", "default_branch"} {
+		for _, tc := range []struct {
+			name      string
+			delivered bool
+		}{{"merged", true}, {"open", false}} {
+			t.Run(mode+"/"+tc.name, func(t *testing.T) {
+				t.Parallel()
+				rig := newAfterMergeRig(t)
+				issue := rig.issue(t, "An input without a recorded merge commit", afterMergeChecks)
+				writeHeadOnBase(t, rig.database, repo, 1358, headCommit, "merged", issue, "main")
+				want := mergeAnswer{state: mergeUnknown}
+				if tc.delivered {
+					writeKnownMergeOnBase(t, rig.database, repo, 1360, integrationCommit, "", "main", mergeCommit)
+					want = mergeAnswer{state: mergeHeld, commit: mergeCommit}
+				} else {
+					writeHeadOnBase(t, rig.database, repo, 1360, integrationCommit, "open", "", "main")
+				}
+				rig.github.setPull(1358, afterMergePull(issue, 1358, headCommit, "legion/"+issue,
+					"main", integrationCommit, mergedOrderT1), 0)
+
+				reader := newComparisonReader(t.Context(), rig.served, noCommitNamed, nil)
+				var got mergeAnswer
+				if mode == "after_merge" {
+					got = reader.afterMergeIn(t.Context(), issue, repo, false).merge
+				} else {
+					got = reader.mergeOn(t.Context(), issue, repo, "main", false)
+				}
+				if reads := rig.github.pullReadsOf(1358); reads != 1 {
+					t.Fatalf("read input pull request #1358 %d times, want one refresh", reads)
+				}
+				if got != want {
+					t.Fatalf("the first selection after refreshing the input = %+v, want %+v", got, want)
+				}
+			})
+		}
+	}
 }
 
 func TestAfterMergeResultsKeepAMergeAtTheHeadOfAReleasePullRequest(t *testing.T) {

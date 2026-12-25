@@ -185,10 +185,10 @@ var readRowDrives = map[string]rowDrive{
 	"GET /api/v1/issues/{key}":            {target: "/api/v1/issues/$issue", statement: statementOf(`\bfrom\s+design_gates\s+where\s+issue\b`)},
 	"GET /api/v1/issues/{key}/map":        {target: "/api/v1/issues/$issue/map", statement: issueMapReadStatement},
 	"GET /api/v2/issues/{key}/close":      {target: "/api/v2/issues/$issue/close", statement: statementOf(`\bfrom\s+issue_close_requests\b`)},
-	"GET /api/v2/issues/{key}/workflow":   {target: "/api/v2/issues/$issue/workflow", statement: statementOf(`\bfrom\s+pull_request_heads\s+p\s+left\s+join\s+merge_window_repositories\b`)},
+	"GET /api/v2/issues/{key}/workflow":   {target: "/api/v2/issues/$issue/workflow", statement: statementOf(`\bfrom\s+pull_request_heads\s+h\s+left\s+join\s+merge_window_repositories\b`)},
 	"GET /api/v2/issues/{key}/runs/{run}/launches/{number}": {
 		target: "/api/v2/issues/$issue/runs/11111111-1111-4111-8111-111111111111/launches/1?task=work", status: http.StatusNotFound, personalRefusal: apicode.ActorKind,
-		statement: statementOf(`\bfrom\s+pull_request_heads\s+p\s+left\s+join\s+merge_window_repositories\b`),
+		statement: statementOf(`\bfrom\s+pull_request_heads\s+h\s+left\s+join\s+merge_window_repositories\b`),
 	},
 	"GET /api/v2/issues/{key}/runs/{run}/report": {
 		target: "/api/v2/issues/$issue/runs/11111111-1111-4111-8111-111111111111/report", status: http.StatusNotFound, personalRefusal: apicode.ActorKind,

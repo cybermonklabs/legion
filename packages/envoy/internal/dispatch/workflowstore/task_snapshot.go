@@ -118,6 +118,20 @@ type TaskPull struct {
 	State      string `json:"state"`
 	Base       string `json:"base"`
 	Protected  bool   `json:"protected"`
+
+	joinedMerge   string
+	pendingJoiner string
+}
+
+func (p TaskPull) DeliveryMerge() string {
+	if p.Protected {
+		return p.Merge
+	}
+	return p.joinedMerge
+}
+
+func (p TaskPull) PendingJoiner() string {
+	return p.pendingJoiner
 }
 
 type TaskDefect struct {
@@ -388,11 +402,17 @@ func (w *TaskWorkflow) readEvidence(ctx context.Context, q store.Queryer) error 
 	}
 	return readTaskRows(ctx, q, issue, `
 		select h.repo, h.number, h.head_sha, coalesce(h.merge_commit_sha, ''), h.state, h.base_ref,
-		       `+store.ProtectedPullRequestMerge+`
-		from pull_request_heads h left join merge_window_repositories r on r.repo = lower(h.repo)
+		       `+store.ProtectedPullRequestMerge+`,
+		       coalesce(case when `+store.RepositoryDefaultBranch+` = h.base_ref and j.issue_key is distinct from h.issue_key
+		                     then j.delivered_merge end, ''),
+		       coalesce(case when `+store.RepositoryDefaultBranch+` = h.base_ref and j.state <> 'closed' and j.delivered_merge = ''
+		                          and j.issue_key is distinct from h.issue_key then j.repo || '#' || j.number end, '')
+		from pull_request_heads h `+store.PullRequestDefaultBranchJoins+`
+		`+store.PullRequestMergeTargetJoin+`
 		where h.issue_key = $1 and h.attribution_complete order by h.repo, h.number`, func(row pgx.Rows) error {
 		var p TaskPull
-		if err := row.Scan(&p.Repository, &p.Number, &p.Head, &p.Merge, &p.State, &p.Base, &p.Protected); err != nil {
+		if err := row.Scan(&p.Repository, &p.Number, &p.Head, &p.Merge, &p.State, &p.Base, &p.Protected,
+			&p.joinedMerge, &p.pendingJoiner); err != nil {
 			return err
 		}
 		w.PullRequests = append(w.PullRequests, p)
@@ -525,7 +545,7 @@ func (w *TaskWorkflow) derive() {
 		slot := w.Slot(a.TaskKey)
 		a.Current = slot != nil && slot.Attempt == a.ID && slot.ClosedAt == nil && !slot.Cancelled
 		pull := w.ReportedPull(a)
-		a.Delivered = pull != nil && pull.Protected && pull.Head == a.Report.Commit
+		a.Delivered = pull != nil && pull.DeliveryMerge() != "" && pull.Head == a.Report.Commit
 		if latest := a.LatestLaunch(); latest != nil && latest.Placement != nil {
 			if a.Report != nil && a.Definition.Testing() && a.Decision != "fail" {
 				placement := latest.Placement

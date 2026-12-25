@@ -272,7 +272,7 @@ func closeBlockers(ctx context.Context, q queryer, before model.Issue, checks []
 	if err != nil {
 		return nil, fmt.Errorf("read the delivery of %s: %w", before.Key, err)
 	}
-	var open, intermediate []string
+	var open, intermediate, unprotected, waitingForJoin []string
 	var mergeRepositories []string
 	protected := false
 	for _, pull := range workflow.PullRequests {
@@ -280,10 +280,15 @@ func closeBlockers(ctx context.Context, q queryer, before model.Issue, checks []
 		switch {
 		case pull.State == "open":
 			open = append(open, name)
-		case pull.Protected:
+		case pull.DeliveryMerge() != "":
 			protected = true
 		case pull.State == "merged":
 			intermediate = append(intermediate, name)
+			if joiner := pull.PendingJoiner(); joiner != "" {
+				waitingForJoin = append(waitingForJoin, fmt.Sprintf("%s merged through %s", name, joiner))
+			} else {
+				unprotected = append(unprotected, name)
+			}
 			mergeRepositories = append(mergeRepositories, strings.ToLower(pull.Repository))
 		}
 	}
@@ -301,14 +306,20 @@ func closeBlockers(ctx context.Context, q queryer, before model.Issue, checks []
 	case protected:
 	case len(intermediate) > 0:
 		deliveryBlock = &closeBlock{code: apicode.CloseDeliveryMissing, keys: intermediate, count: len(intermediate),
-			reason: fmt.Sprintf("%s stays open: %s have no recorded merge commit into their repositories' default branches.",
-				before.Key, strings.Join(intermediate, ", "))}
+			reason: fmt.Sprintf("%s stays open: delivery is pending.", before.Key)}
+		if len(unprotected) > 0 {
+			deliveryBlock.reason = fmt.Sprintf("%s stays open: %s have no recorded merge commit into their repositories' default branches.",
+				before.Key, strings.Join(unprotected, ", "))
+		}
 	case len(checks) == 0:
 		deliveryBlock = &closeBlock{code: apicode.CloseDeliveryMissing,
 			reason: fmt.Sprintf("%s stays open: no pull request of it merged into its repository's default branch with a merge commit, "+
 				"and it has no Verification check that can deliver document-only work.", before.Key)}
 	}
 	if deliveryBlock != nil {
+		if len(waitingForJoin) > 0 {
+			deliveryBlock.reason += " " + strings.Join(waitingForJoin, ". ") + ". Dispatch is waiting for the protected merge."
+		}
 		if len(mergeRepositories) > 0 {
 			unknown, err := closeUnknownDefaultBranches(ctx, q, mergeRepositories)
 			if err != nil {
@@ -385,7 +396,7 @@ func closeProductionChecks(workflow *workflowstore.TaskWorkflow, failed, pending
 			continue
 		}
 		pull, attempt := workflow.ReportedPull(merge), workflow.TaskResultAttempt(check)
-		checksMerge := pull != nil && attempt != nil && attempt.Report != nil && attempt.Report.Commit == pull.Merge &&
+		checksMerge := pull != nil && attempt != nil && attempt.Report != nil && attempt.Report.Commit == pull.DeliveryMerge() &&
 			slices.ContainsFunc(attempt.Inputs, func(input workflowstore.AttemptInput) bool { return input.Attempt == merge.ID })
 		switch {
 		case checksMerge && attempt.PassStands:
@@ -402,7 +413,8 @@ func closeProductionChecks(workflow *workflowstore.TaskWorkflow, failed, pending
 func closeUnknownDefaultBranches(ctx context.Context, q queryer, repositories []string) ([]string, error) {
 	rows, err := q.Query(ctx, `select distinct named.repo from unnest($1::text[]) named(repo)
 		left join merge_window_repositories r on named.repo = r.repo
-		where coalesce(r.default_branch, '') = '' order by named.repo`, repositories)
+		left join repository_default_branches b on named.repo = b.repo
+		where coalesce(`+store.RepositoryDefaultBranch+`, '') = '' order by named.repo`, repositories)
 	if err != nil {
 		return nil, fmt.Errorf("read the default branches of the issue's merged pull requests: %w", err)
 	}

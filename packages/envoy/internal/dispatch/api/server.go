@@ -1426,6 +1426,9 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 		rosters: rosterCache{
 			ttl: cmp.Or(deps.RouteRosterTTL, routeRosterTTL), silenceTTL: routeRosterSilenceTTL,
 		}}
+	if deps.Store != nil {
+		s.branches = delivery.NewBranches(deps.Store.Pool, deps.Events)
+	}
 	s.goingRunEvents = deps.GoingRunEvents
 	if s.goingRunEvents == nil {
 		s.goingRunEvents = NewGoingRunEventSignal()

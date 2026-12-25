@@ -100,5 +100,6 @@ var mergeInQuery = `
 	select distinct ` + mergedColumns + `
 	from linked_pulls l
 	` + linkedHeadJoin + `
+	` + store.PullRequestMergeTargetJoin + `
 	where lower(l.repo) = lower($2) and h.state = 'merged'
 	order by ` + NewestMergeFirst
