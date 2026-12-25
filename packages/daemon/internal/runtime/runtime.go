@@ -546,6 +546,7 @@ type SpawnSpec struct {
 	Tree              string
 	Issue             string
 	Role              claim.Role
+	RoleType          string
 	Generation        uint64
 	BootToken         string
 	Env               map[string]string

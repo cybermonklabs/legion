@@ -188,6 +188,9 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 		if err != nil {
 			return runtime.SpawnSpec{}, err
 		}
+		if !claim.IsBuiltin(c.Role) && task.Definition.RolePrompt == nil {
+			spec.RoleType = string(resolved.def.Type)
+		}
 	}
 	commits := resolved.commits
 	reviews := stepplan.ReviewWorker(c.Role, commits)

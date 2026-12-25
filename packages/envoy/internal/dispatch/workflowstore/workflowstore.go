@@ -163,14 +163,15 @@ const (
 	AttributeTasks               = "tasks"
 	AttributePlanGroup           = "plan_group"
 	AttributeProductionCheckRole = "production_check_role"
+	attributePlanTextEditReceipt = "text_edit_receipt"
 )
 
 // RecordFields are the names of set, the attributes PutStep or PutPlan answers it set, that its
 // record carries, each the JSON name of a field of model.StepRecord or model.PlanRecord: every one
-// but AttributeProject and AttributeStartOrdinal, which only the node holds.
+// but the project, start ordinal and internal plan text edit receipt.
 func RecordFields(set []string) []string {
 	return slices.DeleteFunc(slices.Clone(set), func(name string) bool {
-		return name == AttributeProject || name == AttributeStartOrdinal
+		return name == AttributeProject || name == AttributeStartOrdinal || name == attributePlanTextEditReceipt
 	})
 }
 
@@ -341,6 +342,7 @@ type Plan struct {
 	Generation                 int64
 	ProductionCheckRole        string
 	Document                   *PlanDocument
+	TextEditBaseVersion        *int
 	Tasks                      []PlanTask
 }
 
@@ -364,6 +366,7 @@ type PlanWrite struct {
 	Generation          *int64
 	ProductionCheckRole *string
 	Document            PlanDocument
+	TextEditBaseVersion *int
 	Tasks               []PlanTask
 }
 

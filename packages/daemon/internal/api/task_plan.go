@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -45,13 +46,8 @@ func (s *server) registerTaskPlan(w http.ResponseWriter, r *http.Request, issue 
 		if current.Plan != nil {
 			generation = uint64(current.Plan.Generation)
 		}
-	} else if held := current.PlanTask; held != nil {
-		for _, owner := range current.Attempts {
-			if owner.ID == held.Attempt && owner.Current && (owner.TeamIssue == "" || owner.TeamIssue == issue) {
-				attempt = owner.ID
-				break
-			}
-		}
+	} else {
+		attempt = localPlanAttempt(*current, issue)
 	}
 	generation = max(generation, 1)
 	id := plan.PlanID(issue, generation)
@@ -64,25 +60,14 @@ func (s *server) registerTaskPlan(w http.ResponseWriter, r *http.Request, issue 
 	if attempt != "" {
 		session = grant.Session
 	}
-	selected, err := client.PutTaskPlan(r.Context(), issue, id, dispatch.TaskPlanWrite{
+	selected, ok := s.putRegisteredTaskPlan(w, r, client, issue, id, dispatch.TaskPlanWrite{
 		PlanAttempt: attempt, ArchitectSession: session,
 		Generation: generation, Source: "owner", Group: group, Tasks: tasks,
 		ProductionCheckRole: s.productionCheckRole,
 		Cancellations:       cancellations,
 		PlanDocument:        &dispatch.PlanDocument{ArtifactID: given.ArtifactID, Version: given.Version},
 	})
-	if err != nil {
-		var refusal *dispatch.Error
-		if errors.As(err, &refusal) && (refusal.Status == http.StatusConflict || refusal.Status == http.StatusBadRequest) {
-			s.writeRefusal(w, r, intake.PlanRefused([]plan.Refusal{{Reason: refusal.Message}}))
-			return
-		}
-		s.logRequestFailure(r, err, "api: Dispatch did not select the task plan", "issue", issue)
-		s.writeFailure(w, r, http.StatusBadGateway, "DISPATCH_UNAVAILABLE", "Dispatch did not confirm the task plan selection")
-		return
-	}
-	if selected.ArtifactID == nil || *selected.ArtifactID != given.ArtifactID || selected.Version == nil || *selected.Version != given.Version {
-		s.writeRefusal(w, r, intake.PlanRefused([]plan.Refusal{{Reason: "Dispatch selected another document version."}}))
+	if !ok {
 		return
 	}
 	had := make(map[string]bool)
@@ -104,6 +89,40 @@ func (s *server) registerTaskPlan(w http.ResponseWriter, r *http.Request, issue 
 	}
 	registered.Added = &added
 	s.writeAnswer(w, r, AnswerPlanRegister, http.StatusOK, PlanRegisterResponse{Plan: registered})
+}
+
+func (s *server) putRegisteredTaskPlan(w http.ResponseWriter, r *http.Request, client dispatch.TaskPlanClient, issue, id string, write dispatch.TaskPlanWrite) (dispatch.WorkflowPlan, bool) {
+	selected, err := client.PutTaskPlan(r.Context(), issue, id, write)
+	if err != nil {
+		var refusal *dispatch.Error
+		if errors.As(err, &refusal) && (refusal.Status == http.StatusConflict || refusal.Status == http.StatusBadRequest) {
+			s.writeRefusal(w, r, intake.PlanRefused([]plan.Refusal{{Reason: refusal.Message}}))
+			return dispatch.WorkflowPlan{}, false
+		}
+		if refusal != nil && refusal.Status == http.StatusForbidden && write.PreviousVersion != nil {
+			s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
+			return dispatch.WorkflowPlan{}, false
+		}
+		s.logRequestFailure(r, err, "api: Dispatch did not select the task plan", "issue", issue)
+		s.writeFailure(w, r, http.StatusBadGateway, "DISPATCH_UNAVAILABLE", "Dispatch did not confirm the task plan selection")
+		return dispatch.WorkflowPlan{}, false
+	}
+	if selected.ArtifactID == nil || *selected.ArtifactID != write.ArtifactID || selected.Version == nil || *selected.Version != write.Version {
+		s.writeRefusal(w, r, intake.PlanRefused([]plan.Refusal{{Reason: "Dispatch selected another document version."}}))
+		return dispatch.WorkflowPlan{}, false
+	}
+	return selected, true
+}
+
+func localPlanAttempt(current dispatch.WorkflowSnapshot, issue string) string {
+	if held := current.PlanTask; held != nil {
+		for _, owner := range current.Attempts {
+			if owner.ID == held.Attempt && owner.Current && (owner.TeamIssue == "" || owner.TeamIssue == issue) {
+				return owner.ID
+			}
+		}
+	}
+	return ""
 }
 
 func (s *server) outsidePlanSnapshot(ctx context.Context, issue string, grant credential.Grant) *dispatch.WorkflowSnapshot {
@@ -133,7 +152,7 @@ func (s *server) outsidePlanAttempt(current dispatch.WorkflowSnapshot, grant cre
 	return ""
 }
 
-func (s *server) readImportedPlan(w http.ResponseWriter, r *http.Request, issue string, given plan.Plan) {
+func (s *server) readImportedPlan(w http.ResponseWriter, r *http.Request, issue string, generation uint64, grant credential.Grant, given plan.Plan, blocks []dispatch.DocumentBlock) {
 	client, ok := s.dispatch.(dispatch.TaskPlanClient)
 	if !ok {
 		s.refuseDispatchRead(w, r, issue, registerPlanRoute)
@@ -144,12 +163,112 @@ func (s *server) readImportedPlan(w http.ResponseWriter, r *http.Request, issue 
 		s.refuseDispatchRead(w, r, issue, registerPlanRoute)
 		return
 	}
-	if selected := current.Plan; selected != nil && selected.ArtifactID != nil && *selected.ArtifactID == given.ArtifactID &&
-		selected.Version != nil && *selected.Version == given.Version {
-		s.writeAnswer(w, r, AnswerPlanRegister, http.StatusOK, PlanRegisterResponse{Plan: registeredPlan(given, nil, []string{})})
-		return
+	selected := current.Plan
+	if selected != nil && selected.ArtifactID != nil && *selected.ArtifactID == given.ArtifactID && selected.Version != nil {
+		version := *selected.Version
+		if version == given.Version && selected.TextEditBaseVersion == nil {
+			s.writeAnswer(w, r, AnswerPlanRegister, http.StatusOK, PlanRegisterResponse{Plan: registeredPlan(given, nil, []string{})})
+			return
+		}
+		if selected.Source == "owner" && selected.Generation > 0 && uint64(selected.Generation) == generation && version > 0 {
+			if version == given.Version {
+				s.writeImportedPlanText(w, r, client, current, grant, given, selected.TextEditBaseVersion)
+				return
+			}
+			if version < given.Version {
+				prior, err := s.dispatch.PlanDocument(r.Context(), given.ArtifactID, version)
+				if err != nil {
+					s.refuseDispatchRead(w, r, issue, registerPlanRoute)
+					return
+				}
+				if prior.IssueKey == issue && importedPlanTextChanged(prior.Blocks, blocks) {
+					s.writeImportedPlanText(w, r, client, current, grant, given, selected.Version)
+					return
+				}
+			}
+		}
 	}
 	s.writeRefusal(w, r, intake.PlanRefused([]plan.Refusal{{Reason: "Give each runnable task one role and name its prerequisites in needs."}}))
+}
+
+func (s *server) writeImportedPlanText(w http.ResponseWriter, r *http.Request, client dispatch.TaskPlanClient, current dispatch.WorkflowSnapshot, grant credential.Grant, given plan.Plan, previous *int) {
+	selected := current.Plan
+	attempt := localPlanAttempt(current, current.Issue)
+	var session string
+	if attempt != "" {
+		session = grant.Session
+	}
+	_, ok := s.putRegisteredTaskPlan(w, r, client, current.Issue, selected.ID, dispatch.TaskPlanWrite{
+		Generation: uint64(selected.Generation), Source: selected.Source, Group: selected.Group,
+		PlanAttempt: attempt, ArchitectSession: session, Tasks: []dispatch.WorkflowTask{},
+		PlanDocument:    &dispatch.PlanDocument{ArtifactID: given.ArtifactID, Version: given.Version},
+		PreviousVersion: previous,
+	})
+	if !ok {
+		return
+	}
+	confirmed, err := client.WorkflowSnapshot(r.Context(), current.Issue)
+	if err != nil {
+		s.refuseDispatchRead(w, r, current.Issue, registerPlanRoute)
+		return
+	}
+	registered := registeredPlan(given, nil, []string{})
+	registered.Attempts = registeredPlanAttempts(confirmed, selected.ID)
+	s.writeAnswer(w, r, AnswerPlanRegister, http.StatusOK, PlanRegisterResponse{Plan: registered})
+}
+
+func registeredPlanAttempts(snapshot dispatch.WorkflowSnapshot, planID string) []RegisteredAttempt {
+	attempts := make(map[string]dispatch.WorkflowAttempt, len(snapshot.Attempts))
+	for _, attempt := range snapshot.Attempts {
+		if attempt.Current && attempt.PlanID == planID && attempt.Report == nil {
+			attempts[attempt.ID] = attempt
+		}
+	}
+	var waits []dispatch.WorkflowWait
+	if snapshot.People != nil {
+		waits = snapshot.People.Waits
+	}
+	var listed []RegisteredAttempt
+	for _, slot := range snapshot.Tasks {
+		attempt, found := attempts[slot.Attempt]
+		if !found || slot.ClosedAt != nil || slot.Cancelled || attempt.TaskKey != slot.Key {
+			continue
+		}
+		state := "waiting"
+		if at := len(attempt.Launches) - 1; at >= 0 {
+			launch := attempt.Launches[at]
+			if launch.Session != "" && !launch.Retired && launch.EndedAt == nil && !slices.ContainsFunc(waits, func(wait dispatch.WorkflowWait) bool {
+				taskWait := wait.TaskWait
+				return wait.Current && taskWait != nil && taskWait.Current && taskWait.EndedAt == nil &&
+					taskWait.Task == attempt.TaskKey && taskWait.Attempt == attempt.ID &&
+					taskWait.Launch == launch.Number && taskWait.Session == launch.Session
+			}) {
+				state = "running"
+			}
+		}
+		listed = append(listed, RegisteredAttempt{Task: slot.ID, TaskKey: slot.Key, Attempt: attempt.ID, State: state})
+	}
+	return listed
+}
+
+func importedPlanTextChanged(before, after []dispatch.DocumentBlock) bool {
+	if len(before) != len(after) {
+		return false
+	}
+	changed := false
+	for i, old := range before {
+		next := after[i]
+		if old.ID != next.ID || old.BlockID != next.BlockID || old.Type != next.Type || !maps.Equal(old.Attributes, next.Attributes) {
+			return false
+		}
+		if old.Text != next.Text {
+			if old.Type != plan.TaskBlockType {
+				return false
+			}
+			changed = true
+		}
+	}
+	return changed
 }
 
 func (s *server) authoredTasks(given plan.Plan) ([]dispatch.WorkflowTask, []plan.Refusal) {

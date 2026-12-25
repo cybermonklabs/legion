@@ -44,6 +44,7 @@ type TaskAuthority struct {
 type storedTaskDefinition struct {
 	PlanTask
 	TaskAuthority
+	LaunchRoleTypes map[int64]string `json:"launch_role_types,omitempty"`
 }
 
 func (authority TaskAuthority) matches(other TaskAuthority) bool {
@@ -538,6 +539,21 @@ func (w *TaskWorkflow) ConfirmTaskLaunch(ctx context.Context, tx pgx.Tx, a *Task
 		_, err = tx.Exec(ctx, `update workflow_run_launches set session = $4, agent_key = $5
 			where issue_key = $1 and run_id = $2 and launch = $3`, w.Issue, a.ID, launch.Number, launch.Session, launch.AgentKey)
 	}
+	return err
+}
+
+func (w *TaskWorkflow) RecordTaskRoleType(ctx context.Context, tx pgx.Tx, attempt *TaskAttempt, launch int64, roleType string) error {
+	recorded := attempt.launchRoleTypes[launch]
+	if roleType == "" || recorded == roleType {
+		return nil
+	}
+	if recorded != "" {
+		return ErrTaskStale
+	}
+	_, err := tx.Exec(ctx, `update workflow_task_attempts
+		set task = jsonb_set(task, '{launch_role_types}', coalesce(task->'launch_role_types', '{}'::jsonb)
+			|| jsonb_build_object($3::bigint::text, $4::text))
+		where issue_key = $1 and id = $2`, w.Issue, attempt.ID, launch, roleType)
 	return err
 }
 

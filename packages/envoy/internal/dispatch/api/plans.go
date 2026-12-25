@@ -28,6 +28,7 @@ type planRecordInput struct {
 	Source              *string                     `json:"source" enum:"default,owner" required:"true"`
 	ArtifactID          *string                     `json:"artifact_id"`
 	Version             *int                        `json:"version"`
+	PreviousVersion     *int                        `json:"previous_version,omitempty"`
 	Tasks               []planTaskInput             `json:"tasks" required:"true"`
 	Archives            []workflowstore.TaskArchive `json:"archives,omitempty"`
 	PlanGroup           string                      `json:"plan_group,omitempty" enum:"owner,default,owner-alone"`
@@ -106,6 +107,12 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 			tasks[index] = task.definition()
 		}
 	}
+	textEdit := input.PreviousVersion != nil
+	if textEdit && (unchanged == nil || input.Tasks == nil || len(tasks) != 0 || len(input.Archives) != 0 ||
+		len(input.Cancellations) != 0 || input.ProductionCheckRole != nil) {
+		writeError(w, r, apicode.PlanInput, "an imported plan text edit can only change its document version")
+		return
+	}
 	taskForm := (&workflowstore.Plan{Tasks: tasks}).TaskForm()
 	if !taskForm && len(input.Cancellations) != 0 {
 		writeError(w, r, apicode.PlanInput, "cancellations go only with a plan of tasks")
@@ -142,7 +149,7 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 		return true
 	}
 	graphWrite := false
-	if taskForm {
+	if taskForm || textEdit {
 		if err := s.deps.Store.Pool.QueryRow(ctx, `select project_key from issues where key = $1`, key).Scan(&project); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -163,6 +170,9 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 			return
 		}
 		actor = writer.actor
+	}
+	if taskForm {
+		var err error
 		if cancellationWrite != nil && len(input.Archives) != 0 &&
 			s.answerPlanCancellationReplay(w, r, s.deps.Store.Pool, cancellationWrite, nil) {
 			return
@@ -183,7 +193,7 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 		}
 		pullReads, pullReadErr = s.prepareTaskPullRequests(ctx, key, writer.callerProject, tasks)
 		graphWrite = changesTaskPlanGraph(current, planID, tasks)
-	} else {
+	} else if !textEdit {
 		var ok bool
 		actor, key, ok = s.requireIssueDaemon(w, r, input.Actor, "a plan")
 		if !ok {
@@ -200,7 +210,7 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 	}
 	defer tx.Rollback(ctx)
 	var waiting removedTaskWaits
-	if taskForm {
+	if taskForm || textEdit {
 		if graphWrite {
 			if err := lockIssueDependencyWrite(ctx, tx, project, writer.callerProject, issueWaitsInput{}, ""); err != nil {
 				s.writeHandlerError(w, r, err)
@@ -242,6 +252,10 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 		}
 		if err != nil {
 			s.writeHandlerError(w, r, err)
+			return
+		}
+		if textEdit {
+			s.putImportedPlanText(w, r, tx, key, project, planID, input, actor)
 			return
 		}
 		if cancellationWrite != nil && s.answerPlanCancellationReplay(w, r, tx, cancellationWrite, func() { _ = tx.Rollback(ctx) }) {
@@ -536,30 +550,8 @@ func (s *server) bindPlanTaskIdentities(ctx context.Context, q queryer, issue st
 	if document.ArtifactID == "" || document.Version == 0 {
 		return nil
 	}
-	id, err := uuid.Parse(document.ArtifactID)
+	ref, markdown, blocks, err := s.readPlanTaskBlocks(ctx, q, issue, document)
 	if err != nil {
-		return errorf(apicode.PlanInput, "the task plan requires a valid document id")
-	}
-	var ref string
-	err = q.QueryRow(ctx, `select ref_key from artifacts where id = $1 and issue_key = $2 and kind = 'doc'`, id.String(), issue).Scan(&ref)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return errorf(apicode.PlanInput, "the task plan document does not belong to %s", issue)
-	}
-	if err != nil {
-		return err
-	}
-	_, stored, err := s.loadVersion(ctx, q, id.String(), document.Version)
-	if errors.Is(err, pgx.ErrNoRows) || err == nil && stored == nil {
-		return errorf(apicode.PlanInput, "the task plan has no document version %d", document.Version)
-	}
-	if err != nil {
-		return err
-	}
-	markdown, blocks, err := docs.VersionBlocks(*stored)
-	if err != nil {
-		return err
-	}
-	if err := docs.AddVersionTaskIdentities(ctx, q, id.String(), ref, document.Version, blocks); err != nil {
 		return err
 	}
 	byID := make(map[string]model.ArtifactBlock, len(blocks))
@@ -592,6 +584,107 @@ func (s *server) bindPlanTaskIdentities(ctx context.Context, q queryer, issue st
 		}
 	}
 	return bindPlanTaskBriefs(markdown, ref, blocks, byID, tasks)
+}
+
+func (s *server) readPlanTaskBlocks(ctx context.Context, q queryer, issue string, document workflowstore.PlanDocument) (string, string, []model.ArtifactBlock, error) {
+	id, err := uuid.Parse(document.ArtifactID)
+	if err != nil {
+		return "", "", nil, errorf(apicode.PlanInput, "the task plan requires a valid document id")
+	}
+	var ref string
+	err = q.QueryRow(ctx, `select ref_key from artifacts where id = $1 and issue_key = $2 and kind = 'doc'`, id.String(), issue).Scan(&ref)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", "", nil, errorf(apicode.PlanInput, "the task plan document does not belong to %s", issue)
+	}
+	if err != nil {
+		return "", "", nil, err
+	}
+	_, stored, err := s.loadVersion(ctx, q, id.String(), document.Version)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && stored == nil {
+		return "", "", nil, errorf(apicode.PlanInput, "the task plan has no document version %d", document.Version)
+	}
+	if err != nil {
+		return "", "", nil, err
+	}
+	markdown, blocks, err := docs.VersionBlocks(*stored)
+	if err != nil {
+		return "", "", nil, err
+	}
+	if err := docs.AddVersionTaskIdentities(ctx, q, id.String(), ref, document.Version, blocks); err != nil {
+		return "", "", nil, err
+	}
+	return ref, markdown, blocks, nil
+}
+
+func (s *server) putImportedPlanText(w http.ResponseWriter, r *http.Request, tx pgx.Tx, issue, project, id string, input planRecordInput, actor model.Actor) {
+	ctx := r.Context()
+	document := input.document()
+	if *input.PreviousVersion < 1 || *input.PreviousVersion >= document.Version {
+		writeError(w, r, apicode.PlanInput, "an imported plan text edit requires a later version of the selected document")
+		return
+	}
+	held, err := workflowstore.NewestPlan(ctx, tx, issue)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if !held.TaskForm() || held.ID != id || held.Document == nil || held.Document.ArtifactID != document.ArtifactID ||
+		input.Generation == nil || *input.Generation != held.Generation || input.Source == nil || *input.Source != held.Source ||
+		held.Source != workflowstore.PlanSourceOwner || input.PlanGroup != held.Group {
+		s.writeHandlerError(w, r, errReportStale)
+		return
+	}
+	var imported []byte
+	err = tx.QueryRow(ctx, `select contents->'attempts' from workflow_task_imports
+		where issue_key = $1 and plan_id = $2::uuid`, issue, held.ID).Scan(&imported)
+	if errors.Is(err, pgx.ErrNoRows) {
+		writeError(w, r, apicode.PlanInput, "only a converted plan can select a positional text edit")
+		return
+	}
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if held.Document.Version == document.Version {
+		if held.TextEditBaseVersion == nil || *held.TextEditBaseVersion != *input.PreviousVersion {
+			s.writeHandlerError(w, r, errReportStale)
+			return
+		}
+		WriteJSON(w, http.StatusOK, planRecord(*held))
+		return
+	}
+	if held.Document.Version != *input.PreviousVersion {
+		s.writeHandlerError(w, r, errReportStale)
+		return
+	}
+	tasks, err := s.importedPlanText(ctx, tx, issue, held, document, imported)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	var productionRole *string
+	if held.ProductionCheckRole != "" {
+		productionRole = &held.ProductionCheckRole
+	}
+	// A queued launch still needs to confirm against the original slot revision.
+	written, set, err := workflowstore.PutPlan(ctx, tx, workflowstore.PlanWrite{
+		ID: held.ID, Issue: issue, Project: &project, Source: &held.Source, Generation: &held.Generation,
+		Document: document, Tasks: tasks, Group: held.Group,
+		ProductionCheckRole: productionRole,
+		TextEditBaseVersion: input.PreviousVersion,
+	}, actor, time.Now())
+	if errors.Is(err, workflowstore.ErrTaskStale) {
+		s.writeHandlerError(w, r, errReportStale)
+		return
+	}
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	record := planRecord(written)
+	s.commitRecordWrite(w, r, tx, &issue, actor, set, model.PlanRecordedEventType, func(fields []string) any {
+		return model.PlanRecordedEventPayload{PlanRecord: record, Changed: fields}
+	}, record)
 }
 
 func (input planRecordInput) document() workflowstore.PlanDocument {
@@ -707,6 +800,7 @@ func planRecord(plan workflowstore.Plan) model.PlanRecord {
 	record := model.PlanRecord{
 		ID: plan.ID, Issue: plan.Issue, Generation: plan.Generation, Source: plan.Source, PlanGroup: plan.Group,
 		ProductionCheckRole: plan.ProductionCheckRole,
+		TextEditBaseVersion: plan.TextEditBaseVersion,
 		Tasks:               make([]model.PlanTask, len(plan.Tasks)),
 	}
 	if plan.Document != nil {

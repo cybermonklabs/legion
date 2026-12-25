@@ -46,11 +46,16 @@ type taskWorkflowSnapshot struct {
 		LaunchReady       *bool  `json:"launch_ready"`
 	} `json:"tasks"`
 	Attempts []struct {
-		ID       string `json:"id"`
+		ID         string `json:"id"`
+		RoleType   string `json:"role_type"`
+		Definition struct {
+			Type string `json:"type"`
+		} `json:"definition"`
 		Launches []struct {
 			Number            int64  `json:"number"`
 			Session           string `json:"session"`
 			ReadinessRevision int64  `json:"readiness_revision"`
+			RoleType          string `json:"role_type"`
 		} `json:"launches"`
 		Report      *report.Receipt `json:"report"`
 		Decision    string          `json:"decision"`
@@ -861,6 +866,75 @@ func TestTaskLaunchPinsDefaultBranchHead(t *testing.T) {
 			t.Fatalf("no recorded launch for attempt %s", attempt)
 		})
 	}
+}
+
+func TestTaskLaunchRecordsTheResolvedRoleTypeOnce(t *testing.T) {
+	t.Parallel()
+	rig := newTaskWorkflowRig(t)
+	repo := rig.architectureRepo(t)
+	rig.github.answer(http.MethodGet, "/repos/"+repo, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprintf(w, `{"full_name":%q,"default_branch":"trunk"}`, repo)
+	})
+	rig.github.answer(http.MethodGet, "/repos/"+repo+"/git/ref/heads/trunk", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprintf(w, `{"ref":"refs/heads/trunk","object":{"type":"commit","sha":%q}}`, taskWorkflowHead)
+	})
+	setDefaultRepository(t, rig.handler, legionProjectOf(rig.issue.Key), repo)
+	const task = "check"
+	rig.setPlan(t, map[string]any{"id": task, "role": "checker", "workspace": "worktree"})
+	team := uuid.NewString()
+	attempt := rig.take(t, task, team)
+	path := "/runs/" + attempt + "/launches/1"
+	binding := uuid.NewString()
+	body := map[string]any{"binding_id": binding, "team_run": team, "readiness_revision": rig.launchRevision(t, attempt)}
+	requireType := func(want string) {
+		t.Helper()
+		for _, recorded := range rig.snapshot(t).Attempts {
+			if recorded.ID == attempt {
+				if recorded.RoleType != want || recorded.Definition.Type != "" {
+					t.Fatalf("attempt %s has role type %q and declared type %q, want observation %q only", attempt, recorded.RoleType, recorded.Definition.Type, want)
+				}
+				return
+			}
+		}
+		t.Fatalf("no recorded attempt %s", attempt)
+	}
+	requireType("")
+	wantStatus(t, "confirm placement with an older client's request", rig.call(t, http.MethodPut, path, rig.daemon, body), http.StatusOK)
+	requireType("")
+
+	body["role_type"], body["binding_id"] = "testing", uuid.NewString()
+	wantStatus(t, "refuse another binding", rig.call(t, http.MethodPut, path, rig.daemon, body), http.StatusConflict)
+	requireType("")
+	body["binding_id"] = binding
+	wantStatus(t, "record the type on the exact binding", rig.call(t, http.MethodPut, path, rig.daemon, body), http.StatusOK)
+	requireType("testing")
+	wantStatus(t, "replay the same type", rig.call(t, http.MethodPut, path, rig.daemon, body), http.StatusOK)
+
+	delete(body, "role_type")
+	wantStatus(t, "replay with an older client's request", rig.call(t, http.MethodPut, path, rig.daemon, body), http.StatusOK)
+	requireType("testing")
+	body["role_type"] = "implementation"
+	wantStatus(t, "refuse a different type on the same binding", rig.call(t, http.MethodPut, path, rig.daemon, body), http.StatusConflict)
+	requireType("testing")
+
+	retire := rig.requestFor(t, http.MethodDelete, path+"?result=checkout_mismatch", rig.daemon, nil)
+	retire.Header.Set("X-Dispatch-Task-Binding", binding)
+	wantStatus(t, "retire only the original launch", rig.serve(retire), http.StatusOK)
+	body["binding_id"] = uuid.NewString()
+	body["readiness_revision"] = rig.launchRevision(t, attempt)
+	retry := "/runs/" + attempt + "/launches/2"
+	wantStatus(t, "record a different repository role type on the new launch", rig.call(t, http.MethodPut, retry, rig.daemon, body), http.StatusOK)
+	requireType("implementation")
+	for _, recorded := range rig.snapshot(t).Attempts {
+		if recorded.ID == attempt {
+			if len(recorded.Launches) != 2 || recorded.Launches[0].Number != 1 || recorded.Launches[0].RoleType != "testing" ||
+				recorded.Launches[1].Number != 2 || recorded.Launches[1].RoleType != "implementation" {
+				t.Fatalf("attempt %s lost the type of one of its launches: %+v", attempt, recorded.Launches)
+			}
+			return
+		}
+	}
+	t.Fatalf("no recorded attempt %s after retry", attempt)
 }
 
 func TestTaskLaunchRejectsStaleOrAbsentAssignedPull(t *testing.T) {

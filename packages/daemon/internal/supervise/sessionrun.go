@@ -34,6 +34,7 @@ type SessionRun struct {
 	WorkerImage   string          `json:"workerImage,omitempty"`
 	Backend       runtime.Backend `json:"backend,omitempty"`
 	Role          claim.Role      `json:"role,omitempty"`
+	RoleType      string          `json:"roleType,omitempty"`
 	Ends          int             `json:"ends,omitempty"`
 	Endings       []string        `json:"endings,omitempty"`
 	TurnFinished  bool            `json:"turnFinished,omitempty"`

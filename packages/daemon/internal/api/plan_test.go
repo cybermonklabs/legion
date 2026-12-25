@@ -164,9 +164,7 @@ func TestRegisterPlanReadsTheImportedVersionWithoutSelectingPositionalWork(t *te
 	h, facts, client := taskRegistrationHarness(t)
 	grant := newLiveClaim(t, h, issue, claim.RoleArchitect).grant(t)
 	client.givePlan(planDoc, 1, taskBlock("change", "implementer reviewer"))
-	edited := taskBlock("change", "implementer reviewer")
-	edited.Text = "Reword the instructions."
-	client.givePlan(planDoc, 2, edited)
+	client.givePlan(planDoc, 2, taskBlock("change", "implementer tester"))
 	client.documents[childDoc] = issue
 	client.approvals[childDoc] = dispatch.Approval{State: "none", LatestVersion: 1, Slug: "another-plan"}
 	client.givePlan(childDoc, 1, taskBlock("change", "implementer reviewer"))
@@ -237,6 +235,7 @@ type authoredPlanDispatch struct {
 	*statusRecorder
 	dispatch.TaskPlanClient
 	snapshots   map[string]*dispatch.WorkflowPlan
+	workflow    dispatch.WorkflowSnapshot
 	requests    []planSelection
 	snapshotErr error
 	selectPlan  func(planSelection, *dispatch.WorkflowPlan) (*dispatch.WorkflowPlan, error)
@@ -252,7 +251,12 @@ func (d *authoredPlanDispatch) RoundTrip(r *http.Request) (*http.Response, error
 	var err error
 	switch {
 	case r.Method == http.MethodGet && operation == "workflow":
-		answer = dispatch.WorkflowSnapshot{Issue: issue, Project: claim.ProjectOfKey(issue), Plan: d.snapshots[issue]}
+		snapshot := dispatch.WorkflowSnapshot{Issue: issue, Project: claim.ProjectOfKey(issue)}
+		if d.workflow.Issue == issue {
+			snapshot = d.workflow
+		}
+		snapshot.Plan = d.snapshots[issue]
+		answer = snapshot
 		err = d.snapshotErr
 	case r.Method == http.MethodPut && strings.HasPrefix(operation, "plans/"):
 		var write dispatch.TaskPlanWrite

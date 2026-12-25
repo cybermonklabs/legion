@@ -330,6 +330,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		return nil
 	}
 	var replaceSession string
+	var reuseRoleType string
 	var modelChecked bool
 	var launchSpec taskLaunchSpec
 	heldSession := launch.Session
@@ -351,13 +352,16 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 			return err
 		}
 		modelChecked = true
-		replaceSession, err = taskSessionMismatch(ctx, sup.deps.Specs, c, role, launchSpec, m.LastAnswer().Model)
+		replaceSession, reuseRoleType, err = taskSessionMismatch(ctx, sup.deps.Specs, c, role, launchSpec, m.LastAnswer().Model)
 		if err != nil {
 			return err
 		}
 	}
 	if readyProcess && replaceSession == "" {
 		binding.Session = c.Session
+		if !claim.IsBuiltin(role) && attempt.Definition.RolePrompt == nil {
+			binding.RoleType = cmp.Or(reuseRoleType, c.SessionRun.RoleType)
+		}
 	}
 	if heldSession != "" && binding.Session != heldSession {
 		return nil
@@ -417,7 +421,8 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	}
 	start := withTaskLaunch(ctx, launchSpec)
 	binding.Repository, binding.Revision, binding.PullRequest = confirmed.Placement.Repository, confirmed.Placement.Revision, confirmed.Placement.PullRequest
-	err = m.StartTaskProcess(start, func(ctx context.Context, generation uint64) error {
+	err = m.StartTaskProcess(start, func(ctx context.Context, generation uint64, roleType string) error {
+		binding.RoleType = roleType
 		current, err := client.ConfirmTaskLaunch(ctx, launch.Issue, launch.Attempt, launch.Launch, binding)
 		if err != nil {
 			return err
@@ -460,7 +465,7 @@ func (w *workflowRuntime) selectedTaskLaunchSpec(ctx context.Context, snapshot d
 	return launch, nil
 }
 
-func taskSessionMismatch(ctx context.Context, builder supervise.Specs, worker supervise.Claim, role claim.Role, launch taskLaunchSpec, answeredModel string) (string, error) {
+func taskSessionMismatch(ctx context.Context, builder supervise.Specs, worker supervise.Claim, role claim.Role, launch taskLaunchSpec, answeredModel string) (reason, roleType string, err error) {
 	requestedModel := launch.Definition.Model
 	var requestedBackend runtime.Backend
 	if resolver, ok := builder.(interface {
@@ -472,7 +477,7 @@ func taskSessionMismatch(ctx context.Context, builder supervise.Specs, worker su
 			source.repository != nil && !launch.Outside {
 			read, err := source.repository(ctx, worker.Issue)
 			if err != nil {
-				return "", err
+				return "", "", err
 			}
 			repo, branch = read.Repo, read.DefaultBranch
 		}
@@ -480,32 +485,38 @@ func taskSessionMismatch(ctx context.Context, builder supervise.Specs, worker su
 			var err error
 			repo, err = ghrepo.Parse("task placement repository", launch.Placement.Repository)
 			if err != nil {
-				return "", err
+				return "", "", err
 			}
 		}
 		worker.Role = role
 		resolved, err := resolver.resolveTaskRole(ctx, worker, launch, repo, branch)
 		if err != nil {
-			return "", err
+			return "", "", err
 		}
 		requestedModel, requestedBackend = resolved.def.Model, runtime.Backend(resolved.def.Backend)
+		if !claim.IsBuiltin(role) && launch.Definition.RolePrompt == nil {
+			roleType = string(resolved.def.Type)
+		}
+	}
+	if roleType != "" && worker.SessionRun.RoleType != roleType {
+		return fmt.Sprintf("the task requires repository role type %q and the previous session recorded %q", roleType, worker.SessionRun.RoleType), "", nil
 	}
 	if now := worker.SessionRun.Backend; requestedBackend != "" && now != "" && runtime.Of(now) != runtime.Of(requestedBackend) {
-		return fmt.Sprintf("the task uses backend %s and the previous session used %s", requestedBackend, now), nil
+		return fmt.Sprintf("the task uses backend %s and the previous session used %s", requestedBackend, now), "", nil
 	}
 	// An unspecified model leaves selection to the worker backend. A named model
 	// needs positive evidence from the current session or its resolved launch.
 	if requestedModel == "" || requestedModel == runtime.OhMyPiDefaultModel {
-		return "", nil
+		return "", roleType, nil
 	}
 	model := cmp.Or(answeredModel, worker.SessionRun.WorkerModel)
 	if model == requestedModel {
-		return "", nil
+		return "", roleType, nil
 	}
 	if model == "" || model == runtime.OhMyPiDefaultModel {
-		return fmt.Sprintf("the task requires model %s and the previous session has no matching model recorded", requestedModel), nil
+		return fmt.Sprintf("the task requires model %s and the previous session has no matching model recorded", requestedModel), "", nil
 	}
-	return fmt.Sprintf("the task requires model %s and the previous session used %s", requestedModel, model), nil
+	return fmt.Sprintf("the task requires model %s and the previous session used %s", requestedModel, model), "", nil
 }
 
 func taskLaunchBinding(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt, slot dispatch.WorkflowTaskSlot, saved store.SavedTaskLaunch, agent string) report.Binding {

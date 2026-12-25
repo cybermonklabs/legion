@@ -558,7 +558,9 @@ func answerFixtures(t *testing.T) map[AnswerID]answerFixture {
 			}, []record.RunningStep{{Task: "a", Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}, Role: claim.RoleImplementer}}, []string{"a"})},
 			PlanRegisterResponse{Plan: RegisteredPlan{Version: 4, Tasks: []RegisteredTask{
 				{ID: "a", Role: "implementer", Agent: "deep", Model: "opus", Steps: []string{}},
-			}}},
+			}, Attempts: []RegisteredAttempt{{
+				Task: "a", TaskKey: "a@1", Attempt: "86e7a510-52ae-4016-aef3-9779bbbf02b6", State: "running",
+			}}}},
 		}},
 		AnswerIntakeReplay:  {roots: typesOf(IntakeReplayResponse{}), bodies: []any{goldenIntakeReplay}},
 		AnswerIntakeDiscard: {roots: typesOf(IntakeDiscardResponse{}), bodies: []any{goldenIntakeDiscard}},

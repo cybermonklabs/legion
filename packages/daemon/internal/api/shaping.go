@@ -198,6 +198,9 @@ func shapeAnswer(id AnswerID, body any, restore, strip int) (any, tookOff) {
 		if strip < entryNumber(runningStepContract) {
 			taken = withoutRunningSteps(taken)
 		}
+		if strip < entryNumber(planRegisterAttemptsContract) {
+			taken.Plan.Attempts = nil
+		}
 		if strip < entryNumber(taskPlanRegistrationContract) {
 			taken.Plan.Tasks = slices.Clone(taken.Plan.Tasks)
 			for i := range taken.Plan.Tasks {

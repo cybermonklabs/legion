@@ -1775,6 +1775,16 @@ export const LegionPlanRegisterResponse = z.object({
     .object({
       version: z.number().int().positive().optional(),
       added: z.array(nonEmptyString).optional(),
+      attempts: z
+        .array(
+          z.object({
+            task: nonEmptyString,
+            task_key: nonEmptyString,
+            attempt: nonEmptyString,
+            state: z.enum(["running", "waiting"]),
+          })
+        )
+        .optional(),
       tasks: z
         .array(
           z.object({

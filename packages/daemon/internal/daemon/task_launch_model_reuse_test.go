@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -215,6 +216,36 @@ func TestTypedTaskLaunchDoesNotBindAnIncompatibleReadyWorker(t *testing.T) {
 					bound, current, err, len(conn.Prompts()), len(fresh.Prompts()))
 			}
 		})
+	}
+}
+
+func TestTaskSessionReuseKeepsTheActualRepositoryRoleType(t *testing.T) {
+	t.Parallel()
+	const role claim.Role = "checker"
+	const model = "test-provider/model"
+	builder := specs{
+		models: []string{model},
+		repositoryRoles: func(context.Context, ghrepo.Repository, string) ([]stepplan.PlanRole, error) {
+			return []stepplan.PlanRole{{Name: string(role), Type: stepplan.TypeTesting, Model: model}}, nil
+		},
+	}
+	launch := taskLaunchSpec{
+		Definition: dispatch.WorkflowTask{Role: string(role)},
+		Placement:  report.Placement{Repository: "acme/widgets"},
+	}
+	for _, recorded := range []string{"testing", "implementation", ""} {
+		worker := supervise.Claim{Issue: custodyTestIssue, Role: role, SessionRun: supervise.SessionRun{WorkerModel: model, RoleType: recorded}}
+		reason, roleType, err := taskSessionMismatch(t.Context(), builder, worker, role, launch, model)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if recorded == "testing" {
+			if reason != "" || roleType != recorded {
+				t.Fatalf("compatible session with type %q: reason %q, type %q", recorded, reason, roleType)
+			}
+		} else if !strings.Contains(reason, "repository role type") || roleType != "" {
+			t.Fatalf("session with type %q would be reused: reason %q, type %q", recorded, reason, roleType)
+		}
 	}
 }
 

@@ -90,9 +90,12 @@ func PutPlan(ctx context.Context, tx pgx.Tx, write PlanWrite, actor model.Actor,
 					return nil, fmt.Errorf("decode the version of plan %s: %w", id, err)
 				}
 			}
+			if write.TextEditBaseVersion != nil && heldVersion != *write.TextEditBaseVersion {
+				return nil, ErrTaskStale
+			}
 			maySetProductionRole = version >= heldVersion
 			if version > heldVersion {
-				return append(slices.Clone(planFact), AttributeProductionCheckRole), nil
+				return append(slices.Clone(planFact), AttributeProductionCheckRole, attributePlanTextEditReceipt), nil
 			}
 			raw, holdsTasks := held[AttributeTasks]
 			if version != heldVersion || !holdsTasks || !slices.ContainsFunc(write.Tasks, func(task PlanTask) bool {
@@ -234,6 +237,18 @@ func (write PlanWrite) attributes() (string, []attribute, error) {
 			}
 			stated = append(stated, attribute{AttributeProductionCheckRole, role, role})
 		}
+		if write.TextEditBaseVersion != nil {
+			base := *write.TextEditBaseVersion
+			if base < 1 || base >= document.Version {
+				return "", nil, refusal(ErrPlanInput, "a plan text edit must advance its selected version")
+			}
+			receipt := planTextEditReceipt{Version: document.Version, BaseVersion: base}
+			body, err := json.Marshal(receipt)
+			if err != nil {
+				return "", nil, err
+			}
+			stated = append(stated, attribute{attributePlanTextEditReceipt, receipt, string(body)})
+		}
 		tasks, err := planTasksAttribute(id, write.Tasks)
 		if err != nil {
 			return "", nil, err
@@ -364,17 +379,23 @@ func fillPlanTaskMetadata(held, incoming []PlanTask) bool {
 	return changed
 }
 
+type planTextEditReceipt struct {
+	Version     int `json:"version"`
+	BaseVersion int `json:"base_version"`
+}
+
 // planAttributes is the node row's attributes as a plan reads them.
 type planAttributes struct {
-	Issue               string     `json:"issue"`
-	Project             string     `json:"project"`
-	Generation          int64      `json:"generation"`
-	Source              string     `json:"source"`
-	Group               string     `json:"plan_group"`
-	ProductionCheckRole string     `json:"production_check_role"`
-	ArtifactID          string     `json:"artifact_id"`
-	Version             int        `json:"version"`
-	Tasks               []PlanTask `json:"tasks"`
+	Issue               string               `json:"issue"`
+	Project             string               `json:"project"`
+	Generation          int64                `json:"generation"`
+	Source              string               `json:"source"`
+	Group               string               `json:"plan_group"`
+	ProductionCheckRole string               `json:"production_check_role"`
+	ArtifactID          string               `json:"artifact_id"`
+	Version             int                  `json:"version"`
+	TextEditReceipt     *planTextEditReceipt `json:"text_edit_receipt"`
+	Tasks               []PlanTask           `json:"tasks"`
 }
 
 // planFrom reads one node row's attributes as the plan they hold. An artifact id of "" is a plan
@@ -392,6 +413,9 @@ func planFrom(id string, attributes []byte) (Plan, error) {
 	}
 	if held.ArtifactID != "" {
 		plan.Document = &PlanDocument{ArtifactID: held.ArtifactID, Version: held.Version}
+	}
+	if held.TextEditReceipt != nil && held.TextEditReceipt.Version == held.Version {
+		plan.TextEditBaseVersion = &held.TextEditReceipt.BaseVersion
 	}
 	return plan, nil
 }
