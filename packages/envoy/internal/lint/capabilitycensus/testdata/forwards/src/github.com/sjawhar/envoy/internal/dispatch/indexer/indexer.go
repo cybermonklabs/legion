@@ -10,10 +10,14 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
+// titleQuery is the statement ReadTitle sends, held outside it, which the pin of ReadTitle's code
+// covers.
+const titleQuery = "select title from rows where key = $1"
+
 // ReadTitle answers pgx.ErrNoRows where no row is found.
 func ReadTitle(ctx context.Context, pool *pgxpool.Pool, key string) error {
 	var title string
-	return pool.QueryRow(ctx, "select title from rows where key = $1", key).Scan(&title)
+	return pool.QueryRow(ctx, titleQuery, key).Scan(&title)
 }
 
 // Index reads the title and logs a failure, so no error leaves it.

@@ -39,6 +39,8 @@ func (s *server) handleSharedInstalled(w http.ResponseWriter, r *http.Request) {
 	shareOnceCall(ctx)
 	shareGoMethodExpression(ctx)
 	shareGoMethodValue(ctx)
+	shareGoLiteralExpression(ctx)
+	shareGoLiteralMethod(ctx)
 	_ = shareLabel{ctx: ctx}.String()
 	_ = shareLabel{ctx: ctx}.label()
 	oidc.Discover(ctx)
@@ -182,6 +184,25 @@ func shareGoMethodValue(ctx context.Context) {
 	go j.commitNoted("noted")
 }
 
+// A go statement's literal calls the method expression, with the value it captures as the first
+// argument, the receiver.
+// corpus: shared/go-literal-calls-a-method-expression
+func shareGoLiteralExpression(ctx context.Context) {
+	j := noteJob{ctx: ctx}
+	go func() {
+		noteJob.commitNoted(j, "noted")
+	}()
+}
+
+// The literal calls the same method on the value it captures.
+// corpus: shared/go-literal-calls-a-method-of-a-context-holding-value
+func shareGoLiteralMethod(ctx context.Context) {
+	j := noteJob{ctx: ctx}
+	go func() {
+		j.commitNoted("noted")
+	}()
+}
+
 // shareLabel holds the request's context in a field.
 type shareLabel struct{ ctx context.Context }
 
@@ -239,6 +260,72 @@ func (s *server) handleSharedInstalledDirectly(w http.ResponseWriter, r *http.Re
 // The same go statement on the walk of a route that installs the step by calling the installer.
 // corpus: shared/installed-by-a-direct-call
 func shareInstalledDirectly(ctx context.Context) {
+	go func() {
+		_ = store.Commit(ctx)
+	}()
+}
+
+// corpus+: shared/installed-and-started-by-wait-group-go
+// corpus+: shared/go-captures-a-parameter-stripped-after-it
+// corpus+: shared/go-captures-a-parameter-stripped-in-a-branch
+// corpus+: shared/admitted-go-captures-a-context-defined-stripped
+func (s *server) handleSharedInstalledWaitGroup(w http.ResponseWriter, r *http.Request) {
+	installed := installOnRequest(r)
+	shareWaitGroup(installed.Context())
+	shareStrippedAfter(installed.Context())
+	shareStrippedInABranch(installed.Context(), r.URL.Query().Has("detach"))
+	shareDefinedStripped(installed.Context())
+	WriteJSON(w, http.StatusOK, nil)
+}
+
+// corpus: shared/installed-and-started-by-wait-group-go
+func shareWaitGroup(ctx context.Context) {
+	var group sync.WaitGroup
+	group.Go(func() {
+		_ = store.Commit(ctx)
+	})
+	group.Wait()
+}
+
+// corpus: shared/go-captures-a-parameter-stripped-after-it
+func shareStrippedAfter(ctx context.Context) {
+	go func() {
+		_ = store.Commit(ctx)
+	}()
+	ctx = store.WithoutRequestWriteCommit(ctx)
+	_ = ctx
+}
+
+// corpus: shared/go-captures-a-parameter-stripped-in-a-branch
+func shareStrippedInABranch(ctx context.Context, detach bool) {
+	if detach {
+		ctx = store.WithoutRequestWriteCommit(ctx)
+	}
+	go func() {
+		_ = store.Commit(ctx)
+	}()
+}
+
+// corpus: shared/admitted-go-captures-a-context-defined-stripped
+func shareDefinedStripped(installed context.Context) {
+	ctx := store.WithoutRequestWriteCommit(installed)
+	go func() {
+		_ = store.Commit(ctx)
+	}()
+}
+
+// handleSharedSetterDirectly serves POST /api/v2/shared/setter-directly: it installs the
+// request-write step by calling the store's setter.
+// corpus+: shared/installed-by-a-direct-setter-call
+func (s *server) handleSharedSetterDirectly(w http.ResponseWriter, r *http.Request) {
+	ctx := store.WithBeforeRequestWriteCommit(r.Context(), recheckInstalled)
+	shareSetterDirectly(ctx)
+	WriteJSON(w, http.StatusOK, nil)
+}
+
+// The same go statement on the walk of a route that installs the step by calling the setter.
+// corpus: shared/installed-by-a-direct-setter-call
+func shareSetterDirectly(ctx context.Context) {
 	go func() {
 		_ = store.Commit(ctx)
 	}()

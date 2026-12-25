@@ -52,5 +52,13 @@ var _ = declareRow(func(s *server) routeRow {
 })
 
 var _ = declareRow(func(s *server) routeRow {
+	return routeRow{Method: http.MethodPost, Pattern: "/shared/installed-wait-group", Handler: s.handleSharedInstalledWaitGroup, Versions: onlyV2}
+})
+
+var _ = declareRow(func(s *server) routeRow {
 	return routeRow{Method: http.MethodPost, Pattern: "/shared/installed-through-a-helper", Handler: s.handleSharedInstalledThroughAHelper, Versions: onlyV2}
+})
+
+var _ = declareRow(func(s *server) routeRow {
+	return routeRow{Method: http.MethodPost, Pattern: "/shared/setter-directly", Handler: s.handleSharedSetterDirectly, Versions: onlyV2}
 })

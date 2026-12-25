@@ -59,6 +59,8 @@ type unreading struct {
 	shapes     map[*call]*shape
 	findings   map[finding]bool
 	reported   map[*call]bool
+	passed     map[*call]bool
+	params     map[paramKey]bool
 	unresolved []unresolved
 	met        map[string]bool
 	bodyReads  []*node
@@ -69,7 +71,9 @@ type unreading struct {
 func (r *run) readUnread(table Census) {
 	reads := r.c.bodyReads()
 	r.unread = &unreading{
-		depsFields: table.DepsFields, shapes: map[*call]*shape{}, findings: map[finding]bool{}, reported: map[*call]bool{}, met: map[string]bool{},
+		depsFields: table.DepsFields, shapes: map[*call]*shape{}, findings: map[finding]bool{}, reported: map[*call]bool{}, passed: map[*call]bool{},
+		params:    map[paramKey]bool{},
+		met:       map[string]bool{},
 		bodyReads: reads, judgeType: r.c.apiType(judgeFuncType), readType: r.c.apiType(bodyReadType),
 	}
 }
@@ -174,6 +178,7 @@ func (r *run) shapeOf(n *node, c *call) *shape {
 			}
 		}
 		if wide.unread || len(wide.seams) > 0 {
+			r.unread.params[key] = true
 			s.faults = append(s.faults, callFault{"it calls " + expression + ", which " + key.fn.function() + " stores from its parameter " + paramName(key) +
 				", and a call of " + key.fn.function() + " passes there a value the census cannot follow", paramAdvice})
 		}

@@ -9,31 +9,31 @@ var depsReads = map[string]map[string]string{
 		"outbox.SelectWriteDestinations":    "908931eb02ac4731",
 		"outbox.loadCommentRecipients":      "ed4438c1e6862b74",
 		"outbox.loadDocumentSessionAuthors": "3186512c62ec765d",
-		"outbox.loadEventIntents":           "1f412beb369eaea0",
+		"outbox.loadEventIntents":           "402a2ec28ce39760",
 		"outbox.loadFollowers":              "96a5be1366697352",
 		"outbox.loadKeyedSessions":          "88746e17facfe744",
 		"outbox.loadLookups":                "25957b6017b210bf",
-		"outbox.loadMentionDeliveries":      "a858f204da6a11ab",
+		"outbox.loadMentionDeliveries":      "e80aba4cf900b2a4",
 		"outbox.loadMessageAuthors":         "5a8104764de5cbe2",
 		"outbox.loadPrimaryDocumentAuthors": "3ca9ba0eb33f896f",
 		"outbox.loadRootCommentAuthors":     "e9fca79933e3446f",
 		"outbox.loadThreadLeaves":           "92aa9db1510e0b19",
 		"outbox.loadThreadRecipients":       "37c1a48df350ade9",
-		"refs.taggedQueryer.Query":          "bcd0dca3ce315b0b",
+		"refs.taggedQueryer.Query":          "bdba6d34b54e5696",
 		"store.Pool.Query":                  "bf94372cdd8be52e",
 		"store.Pool.queryAtCut":             "a30d6559a9f63bd7",
 		"store.cutTx.Query":                 "07acfd26b3b79588",
 	},
 	"api.Deps.ReferenceReadGate": {
-		"access.RecordedViewer":              "8396ead74681b052",
+		"access.RecordedViewer":              "0ae3e990f5b6c325",
 		"api.WriteJSON":                      "998558016d113b90",
 		"api.closureBudget.QueryRow":         "539ba26d35ed9ad4",
 		"api.displayTreeReader.fill":         "556d588b46260757",
 		"api.displayTreeReader.storedTrees":  "9697c0556ba28460",
 		"api.namedPeopleFilter.names":        "4a6cba88f385df09",
-		"api.projectNamedPeople":             "9790c27506b5816a",
-		"api.server.humanWriteRecipients":    "68b8cf8ed4bf6c14",
-		"api.server.recordedWriteRecipients": "d08b88053f862856",
+		"api.projectNamedPeople":             "7dad55056562ab5e",
+		"api.server.humanWriteRecipients":    "44d036b5de7197fe",
+		"api.server.recordedWriteRecipients": "1abf624a66405140",
 		"api.server.visibleLostEdit":         "bd8967e5c113ff10",
 		"api.server.writeHandlerError":       "fa805812d9226049",
 		"api.server.writeRecipients":         "618112ca8faf22d7",
@@ -44,8 +44,8 @@ var depsReads = map[string]map[string]string{
 		"api.writeErrorAt":                   "4b1ecf462e0fcd57",
 		"api.writeRecipientWriter.writeJSON": "04952f15f2a5c9df",
 		"api.writeVersionedError":            "39ea39fbb0042cda",
-		"graphstore.ScopeOf":                 "3317636298f07d66",
-		"refs.taggedQueryer.QueryRow":        "acfa82a2bd5152b3",
+		"graphstore.ScopeOf":                 "1fdea350875993aa",
+		"refs.taggedQueryer.QueryRow":        "0f12337883cf8f29",
 		"routes.router.answerAPIV1Ended":     "d790d64ccd1a9aac",
 		"routes.router.gateAPIV1Member":      "ad14bb14a9f36f08",
 		"store.Pool.Query":                   "bf94372cdd8be52e",
@@ -54,7 +54,7 @@ var depsReads = map[string]map[string]string{
 		"store.Pool.queryRowAtCut":           "97ef77374ac79820",
 		"store.cutTx.Query":                  "07acfd26b3b79588",
 		"store.cutTx.QueryRow":               "bacaab4f6bd3414e",
-		"texttrees.Table.ReadKeys":           "833126b424fbc002",
+		"texttrees.Table.ReadKeys":           "a4551d4a013e2b48",
 	},
 }
 
@@ -342,16 +342,35 @@ var unsharedWork = map[string]CarryEntry{
 }
 
 var unfollowedCalls = map[string]CarryEntry{
+	"api.referenceReadsMux": {Code: "83681b8ead5d5c51", Reason: "the handler it hands withMountedRoute is s.routeLayers(route): the route " +
+		"table's handler of the named route (apiRoute.Handler) inside the layers of routeLayerTable that apply to it; withMountedRoute puts " +
+		"the route on the request and calls that handler, and every walk enters each route's handler and each layer's wrap from the route table"},
 	"api.server.getIssue": {Code: "b5a2ade08039984d", Reason: "option.apply holds one of the three literals of getIssue's own option table " +
 		"(issue_queries.go), each of which sets a field of the local parts; every walk enters those literals from getIssue itself"},
+	"api.server.routeHandler": {Code: "0ba7fb23b15b195c", Reason: "handler is s.routeLayers(route), the route's own handler (apiRoute.Handler, " +
+		"a field of the route table's row) inside the layers of routeLayerTable that apply to it, and then the literals decideBrokerToken, " +
+		"decideServiceToken and addChangedToRefusals return, each of which calls the handler it is handed; routeContext, addChangedToRefusals " +
+		"and compressAnswers each wrap it in a literal that calls it with the request, and every walk enters each route's handler, each " +
+		"layer's wrap and each of those literals from the function that declares it"},
 	"api.server.writeMarksIn": {Code: "6c7ca816babbda9b", Reason: "step is each markStep its caller collected from planMarkWrite " +
-		"(v2_me.go), and every markStep is a literal planMarkWrite declares, which every walk enters from planMarkWrite"},
+		"(v2_me.go): a literal planMarkWrite declares itself, or one that planThreadMark or planAskMark declares and planMarkWrite " +
+		"returns (planMessageMark returns none), and every walk enters each from the function that declares it, which planMarkWrite calls"},
 	"bus.boundedBeside": {Code: "085daf8a174dbc43", Reason: "stop holds its own empty literal or the literal connWatch.bound returns " +
 		"(request_lost.go), which cancels the context bound made and runs no other function of the module; every walk enters that " +
 		"literal from connWatch.bound"},
+	"cistore.ClientReader.bind": {Code: "e31155b8e809c514", Reason: "r.opts holds the options NewClientReader was handed: none, or the " +
+		"literal WithSettlerLookup returns (cmd/dispatch/cireconcile.go, delivery's ci_merged_heads.go), which sets the settler flag of " +
+		"the reader's options and runs no other function of the module; every walk enters that literal from WithSettlerLookup"},
+	"inbox.scanPage": {Code: "fc4f7cf797c03ead", Reason: "part.into is a literal ofAsk, ofReply or ofIndex returns (read.go): each looks " +
+		"the record's key up in a map of the page and hands the record to a literal scanPage declares, which sets a field of a row of the " +
+		"page; every walk enters each literal from the function that declares it"},
 	"inbox.template.bound": {Code: "b76f233cc5c4446e", Reason: "arg is each argument binder.bind stored in the template's args " +
-		"(statement.go), each a literal of the statement's builder that answers a field of the Request it is handed or a fixed value, " +
-		"and every walk enters it from that builder"},
+		"(statement.go): a literal of the statement's builder that answers a field of the Request it is handed, a fixed value (fixed), " +
+		"or what pmdoc.DisplayTreeVersionNow, refs.VisibilityArg or intervalOf answer, or the named waitingOf, which answers a field of the " +
+		"Request; every walk enters each literal from that builder, and waitingOf from the builder that hands it to bind"},
+	"legion.fetchWhole": {Code: "5a8ce7b83989e530", Reason: "options is Intake.stateOptions, which only tests set (none in a program), " +
+		"with the literal WithBearer returns where the setting names a token; that literal only sets the client's bearer, and every walk " +
+		"enters it from WithBearer"},
 }
 
 var renderings = map[string]CarryEntry{
@@ -504,7 +523,7 @@ var builtReads = map[SiteKey]BuiltRead{
 	{Function: "refs.heldItemBlockLinks", Form: "Query", Ordinal: 1}: {Code: "a9dee6cf4945b353",
 		Reason: "it reads the mentions the item's blocks hold: a select over its refs table (heldItemBlockLinksQuery), named by itemTables.refs and " +
 			"itemTables.item, constants of ItemKind.tables, and for an ask a select of ask_block_refs and refs (item_blocks.go)"},
-	{Function: "api.server.loadIssueWithProgress", Form: "QueryRow", Ordinal: 1}: {Code: "a9a80b5cb5478ba6",
+	{Function: "api.server.loadIssueWithProgress", Form: "QueryRow", Ordinal: 1}: {Code: "b26987d98874647d",
 		Reason: "it reads one issue with its progress: the select issueRowSelect writes over the issue, its advances, components, repository and " +
 			"priority terms (issue_queries.go), through issueRowSelectForViewer, whose viewer branch, which issueRowSelect never takes (it hands no " +
 			"viewer parameter), wraps the parent and priority-source keys in visibleIssueKeyColumn's case expression over issueKeyHiddenSQL's " +
@@ -516,14 +535,14 @@ var builtReads = map[SiteKey]BuiltRead{
 		Reason: openedEventIDsRead, Leaves: []string{sqlListLeaf, cutLiteralLeaf}},
 	{Function: "events.QueueOpenedEventIDs", Form: "Queue", Ordinal: 1}: {Code: "09a596e2130056b4",
 		Reason: openedEventIDsRead, Leaves: []string{sqlListLeaf, cutLiteralLeaf}},
-	{Function: "api.queueApprovalFacts", Form: "Queue", Ordinal: 2}: {Code: "3980665472b5f4f9",
+	{Function: "api.queueApprovalFacts", Form: "Queue", Ordinal: 2}: {Code: "68eebbbbc895798d",
 		Reason: "at a cut, it reads the open approval requests of the documents: the select inboxsql.OpenApprovalAsksAtCutFor writes, which " +
 			"openApprovalAsksAtCutStatement holds (reviews.go), or inboxsql.GateOpenAsksAtCut, that select after GateArtifactsTerms (gates.go), " +
 			"whose latest reviews docs.CurrentReviewAuthoritySQL, a constant, filters. " +
 			"asof.sqlList quotes the event types of a slice of constants, and inboxsql.DocumentRolePredicate adds a dot to its alias, a constant " +
 			"each caller hands it, so the text is a select whatever those leaves hold",
 		Leaves: []string{sqlListLeaf, documentRoleAliasLeaf}},
-	{Function: "api.queueApprovalFacts", Form: "Queue", Ordinal: 3}: {Code: "8cd67e686e6c819e",
+	{Function: "api.queueApprovalFacts", Form: "Queue", Ordinal: 3}: {Code: "25fdc533c9be1935",
 		Reason: "it reads the open approval requests of the documents: the select inboxsql.OpenApprovalAsksFor writes, which " +
 			"openApprovalAsksStatement holds (reviews.go), or inboxsql.GateOpenAsks, that select after GateArtifactsTerms (gates.go), whose " +
 			"latest reviews docs.CurrentReviewAuthoritySQL, a constant, filters. " +

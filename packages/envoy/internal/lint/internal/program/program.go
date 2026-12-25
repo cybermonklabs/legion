@@ -171,6 +171,9 @@ type Function struct {
 	Rewrites       []Rewrite
 	Derives        []Selector
 	Works          []Work
+	// Names is, for a function literal, each package-level declaration of the module the text of a
+	// statement its body sends names (NamedDeclarations), which a pin of its Code covers with it.
+	Names []string
 }
 
 // CensusSite is one place of a function's own body the capability census reads.

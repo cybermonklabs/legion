@@ -78,11 +78,8 @@ func (s *Sink) funcValues(expression ast.Expr, seen map[*types.Var]bool) []Origi
 			}
 			return unread
 		}
-		switch {
-		case selection.Kind() == types.FieldVal:
+		if selection.Kind() == types.FieldVal {
 			return []Origin{{Kind: ReadStored, Var: selection.Obj().(*types.Var)}}
-		case types.IsInterface(selection.Recv()) && selection.Kind() != types.MethodVal:
-			return unread
 		}
 		return []Origin{{Kind: ReadFunc, Expr: x}}
 	case *ast.IndexExpr:

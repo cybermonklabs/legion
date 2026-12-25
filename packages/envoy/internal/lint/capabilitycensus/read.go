@@ -152,7 +152,7 @@ type call struct {
 	named         bool
 	viewEdges     [viewCount][]*node
 	edgesRead     bool
-	argsUnread    bool
+	unreadArgs    []int
 	throughUnread bool
 }
 

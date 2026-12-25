@@ -43,7 +43,7 @@ var forwarded = Census{
 	},
 	Built: map[string]map[string]string{
 		"api.builtLimited": {"0000000000000000": "its limit is whatever the request names"},
-		"api.builtTitle":   {"9beb79b99681b310": "it selects from (select 1) with only a left join, so it answers that one row"},
+		"api.builtTitle":   {"6b75551b74159cef": "it selects from (select 1) with only a left join, so it answers that one row"},
 	},
 	SameRead: map[string]map[string]SameReadStop{
 		"api.laterName": {"5d8ce4eb86c50a77": {Earlier: map[string]string{"api.earlierTitle": "70d9814d5d9286b4"},
@@ -136,8 +136,8 @@ func TestAReadsNotFoundIsARuleOnlyWhereAWriterAnswersIt(t *testing.T) {
 		reported("internal/dispatch/api/sameread.go", 74, checkStop, "api.stepOther", "POST /api/v2/forwards/step-other: its same-read stop of the statement "+
 			"5d8ce4eb86c50a77 leans on api.stepRead, which the route's judge does not reach"),
 		reported("internal/dispatch/indexer/endpoints.go", 16, checkUnread, "indexer.Dial", "it calls e.Token, a func value the census cannot follow"),
-		handler(indexer, 14, "POST /api/v2/forwards/titled", "indexer.ReadTitle", "404 NOT_FOUND; beneath it indexer.ReadTitle ("+indexer+":14) 404 NOT_FOUND"),
-		handler(indexer, 35, "POST /api/v2/forwards/handed-title", "indexer.HandedTitle", "404 NOT_FOUND; beneath it indexer.scanTitle ("+indexer+":27) 404 NOT_FOUND"),
+		handler(indexer, 18, "POST /api/v2/forwards/titled", "indexer.ReadTitle", "404 NOT_FOUND; beneath it indexer.ReadTitle ("+indexer+":18) 404 NOT_FOUND"),
+		handler(indexer, 39, "POST /api/v2/forwards/handed-title", "indexer.HandedTitle", "404 NOT_FOUND; beneath it indexer.scanTitle ("+indexer+":31) 404 NOT_FOUND"),
 		handler(narrowed, 109, "POST /api/v2/forwards/closers-own", "indexer.closeAssigned.Close", "409 STEP_REFUSED; beneath it indexer.closeAssigned.Close ("+narrowed+":109) 409 STEP_REFUSED"),
 		handler(narrowed, 112, "POST /api/v2/forwards/closers-own", "indexer.closeArgument.Close", "409 STEP_REFUSED; beneath it indexer.closeArgument.Close ("+narrowed+":112) 409 STEP_REFUSED"),
 		handler(narrowed, 115, "POST /api/v2/forwards/closers-own", "indexer.closeReturned.Close", "409 STEP_REFUSED; beneath it indexer.closeReturned.Close ("+narrowed+":115) 409 STEP_REFUSED"),
@@ -278,7 +278,7 @@ func TestEachInterfaceTheTableNamesListsTheServersWholeProgram(t *testing.T) {
 	}, servedReports[7:])...)
 }
 
-var dialReads = map[string]string{"indexer.Index": "e89b501b31db1024", "indexer.ReadTitle": "3fc951556e2a5d5a", "main.dial": "879c4d531432edab"}
+var dialReads = map[string]string{"indexer.Index": "e89b501b31db1024", "indexer.ReadTitle": "a3d97bccaf507bea", "main.dial": "879c4d531432edab"}
 
 func TestTheReadsBeneathAFieldMainWiresInArePinned(t *testing.T) {
 	t.Parallel()
@@ -288,7 +288,7 @@ func TestTheReadsBeneathAFieldMainWiresInArePinned(t *testing.T) {
 		slices.Concat(servedReports[:7], []string{
 			servedVariant + "cmd/dispatch/main.go:3: capabilitycensus: unread: " + endpointToken + ": Census.DepsReads pins the code beneath main's " +
 				"implementation of it that reads rows as indexer.Index e89b501b31db1024, indexer.ReadTitle 0000000000000000, and it now hashes to " +
-				"indexer.Index e89b501b31db1024, indexer.ReadTitle 3fc951556e2a5d5a, main.dial 879c4d531432edab",
+				"indexer.Index e89b501b31db1024, indexer.ReadTitle a3d97bccaf507bea, main.dial 879c4d531432edab",
 		}, servedReports[7:])...)
 }
 

@@ -44,6 +44,12 @@ _FORWARDS = [
     "TestMainWiredDepsInputAliasesKeepCanonicalChecks",
 ]
 
+_PINS = [
+    "TestAnEditOfAPackageLevelQueryADepsReadSendsMovesItsPin",
+    "TestAnEditOfAPackageLevelQueryBeneathAWriterReadsEntryMovesItsBeneathPin",
+    "TestAReadBeneathADepsFieldMainFillsWithACallsResultIsPinned",
+]
+
 _CORPUS_ROWS = [
     "mapping",
     "nostop",
@@ -174,6 +180,7 @@ go_analysis_test(
         "capabilitycensus_corpus_tables_test.go",
         "capabilitycensus_corpus_test.go",
         "capabilitycensus_forwards_test.go",
+        "capabilitycensus_pins_test.go",
         "capabilitycensus_test.go",
         "layers_test.go",
         "mapping_reader_test.go",
@@ -193,7 +200,7 @@ go_analysis_test(
             "TestCorpus",
             "TestCorpusWrites",
             "TestCorpusSink",
-        ] + _HEAVY + _SHARED + _JUDGES + _FORWARDS),
+        ] + _HEAVY + _SHARED + _JUDGES + _FORWARDS + _PINS),
     ],  # keep
     data = glob(["testdata/**"]) + [
         "//bazel/postgres:extensions.bzl",
@@ -225,6 +232,19 @@ go_test_part(
     args = [
         "-test.run",
         anchored(_HEAVY),
+    ],
+    deadline = 60,
+    shared = True,
+    tools = ["go"],
+)
+
+# keep
+go_test_part(
+    name = "capabilitycensus_pins_test",
+    of = "capabilitycensus_test",
+    args = [
+        "-test.run",
+        anchored(_PINS),
     ],
     deadline = 60,
     shared = True,

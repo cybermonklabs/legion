@@ -10,7 +10,23 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/served"
 )
 
-func main() { _, _, _ = wire(), later(), dial() }
+func main() { _, _, _, _ = wire(), later(), dial(), made() }
+
+// made stores Made, a field of the census's table of fields main wires in, as the result of a
+// call of madeBy.
+func made() served.Options {
+	var options served.Options
+	options.Made = madeBy()
+	return options
+}
+
+// madeBy answers a function that reads the title of the key "made".
+func madeBy() func() string {
+	return func() string {
+		_ = indexer.ReadTitle(context.Background(), nil, "made")
+		return "made"
+	}
+}
 
 // wire stores Now and Then, two fields of the census's table of fields main wires in.
 func wire() served.Options {

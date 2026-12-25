@@ -124,7 +124,7 @@ func (r *reader) methodValue(expression ast.Expr) (value, bool) {
 		return value{}, false
 	}
 	selection, ok := r.pass.TypesInfo.Selections[selector]
-	if !ok || selection.Kind() != types.MethodVal || !types.IsInterface(selection.Recv()) {
+	if !ok || selection.Kind() == types.FieldVal || !types.IsInterface(selection.Recv()) {
 		return value{}, false
 	}
 	key, name := interfaceNames(selection.Recv())

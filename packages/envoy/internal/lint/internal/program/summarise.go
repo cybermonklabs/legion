@@ -357,6 +357,15 @@ func (b *builder) addLiterals(root ast.Node, declaring *node) {
 			case *ast.GoStmt:
 				visit(x.Call, within, true)
 				return false
+			case *ast.CallExpr:
+				if Runner(calledFunc(b.pass.TypesInfo, x)) != GoRunner {
+					break
+				}
+				visit(x.Fun, within, goes)
+				for _, argument := range x.Args {
+					visit(argument, within, true)
+				}
+				return false
 			}
 			return true
 		})

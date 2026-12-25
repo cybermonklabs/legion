@@ -51,10 +51,10 @@ func install(ctx context.Context) error {
 	return t.Title(ctx, "")
 }
 
-// Options are what main wires into package served: Now and Then main sets in wire, and Later it
-// sets in later, through Wiring, which Wire copies.
+// Options are what main wires into package served: Now and Then main sets in wire, Later it sets
+// in later, through Wiring, which Wire copies, and Made it sets in made to a call's result.
 type Options struct {
-	Now, Then, Later func() string
+	Now, Then, Later, Made func() string
 }
 
 // Wiring is what Wire copies into Options.

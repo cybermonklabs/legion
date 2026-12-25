@@ -262,7 +262,7 @@ var issuePatchStops = withStops(runOnlyWrites, documentGraphWrites, map[string]R
 		"statement deletes an ask (Census.Undeleted), so the row stands while the request does",
 		Facts: Facts{
 			Code: map[string]string{
-				"api.artifactMetadata":            "e93c46fce1444de1",
+				"api.artifactMetadata":            "a53ce3f0f6e450dc",
 				"api.SpecForm.readSpecForm":       "0e311898903bc2a7",
 				"api.artifactIsUntouched":         "f970104474d95a24",
 				"api.server.openRestoredRequests": "c8725ca3094009ea",
@@ -284,8 +284,8 @@ var issuePatchStops = withStops(runOnlyWrites, documentGraphWrites, map[string]R
 				"api.server.writeIssueAttempt":     "a339fc08d8e0568f",
 				"api.server.prepareRestoration":    "761b652900b187d0",
 				"api.server.planReopenAbove":       "66bd6a44d974a6ed",
-				"api.lockPatchOwnersAndParent":     "bfdc2608e64f520e",
-				"docs.Service.ClosedIssueVersions": "278fa66fcd1cbf75",
+				"api.lockPatchOwnersAndParent":     "45fca9dfdd9d3c14",
+				"docs.Service.ClosedIssueVersions": "b4fd93d2129679c4",
 				"docs.lockArtifactOwner":           "ec94ed964e2a7faf",
 				"docs.latestVersion":               "36c13917e50767c8",
 				"api.server.removeArtifact":        "fd0deac92313375f",

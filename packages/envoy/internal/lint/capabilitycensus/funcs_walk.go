@@ -36,7 +36,7 @@ func (r *reader) readFuncCallees() {
 			}
 			for _, index := range r.funcArguments(n, c) {
 				if r.walkFuncs(c, r.funcsOf(n, r.funcArgument(n, c, index), false, true, map[any]bool{})) {
-					unread, c.argsUnread = true, true
+					unread, c.unreadArgs = true, append(c.unreadArgs, index)
 				}
 			}
 			if unread {
