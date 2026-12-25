@@ -32,6 +32,7 @@ import {
   SendInterruptedError,
   SendStoppedError,
   WriteConfirmationRequiredError,
+  WriteUnconfirmedError,
 } from "./keyed-write";
 import { StopTrying } from "./StopTrying";
 import { heldForSignOut, uploadedPercent, waitingToSend } from "./shown-writes";
@@ -58,7 +59,7 @@ function checkFailure(refusal: Error): string {
 }
 function refusedLine(write: RowWrite, refusal: Error): string {
   if (refusal instanceof SendInterruptedError) return notSentRowNote(write, refusal);
-  if (refusal instanceof WriteConfirmationRequiredError)
+  if (refusal instanceof WriteConfirmationRequiredError || refusal instanceof WriteUnconfirmedError)
     return `${write.label} — ${refusal.message}`;
   if (refusal instanceof SendStoppedError) return notConfirmedRowNote(write, refusal);
   return `Not saved: ${write.label} — ${apiErrorMessage(refusal, NETWORK_ERROR_MESSAGE)}`;

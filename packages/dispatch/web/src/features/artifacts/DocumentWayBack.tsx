@@ -181,6 +181,7 @@ export function RemoveDocument({
   const [prompt, setPrompt] = useState<DeletePrompt>();
   const confirming = prompt?.kind === "confirm";
   const modeRead = useRef<AbortController | undefined>(undefined);
+  const surface = useRef<HTMLDivElement>(null);
   useEffect(() => () => modeRead.current?.abort(), []);
   const permanentRefusal =
     artifact.issue_key === null
@@ -194,7 +195,10 @@ export function RemoveDocument({
       : ["artifacts", artifact.issue_key]
   );
   const remove = useKeyedWrite({
-    inline: true,
+    inline: (press, refusal) =>
+      surface.current !== null ||
+      !press.attempt.attempted ||
+      !(refusal instanceof DocumentDeleteUnconfirmed),
     label: ({ artifact: document }: DeletePress) => `Delete ${document.name}`,
     method: "DELETE",
     kind: documentDeleteWrite,
@@ -341,7 +345,7 @@ export function RemoveDocument({
     prompt?.kind === "reading" ? "Checking…" : remove.isPending ? "Deleting…" : undefined;
 
   return (
-    <div className="flex min-w-0 flex-wrap items-center gap-2">
+    <div className="flex min-w-0 flex-wrap items-center gap-2" ref={surface}>
       <RefusableButton
         busy={busy}
         look="secondary-compact"

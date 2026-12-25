@@ -13,6 +13,7 @@ import {
   SendStoppedError,
   stoppedErrorFor,
   WriteConfirmationRequiredError,
+  WriteUnconfirmedError,
 } from "../writes/keyed-write";
 
 export const DELETE_MODE_UNAVAILABLE = "Could not check whether the document can be deleted.";
@@ -33,7 +34,7 @@ export interface DocumentDeleteAttempt {
 
 class DeleteAlreadyFinished extends Error {}
 
-export class DocumentDeleteUnconfirmed extends SendStoppedError {
+export class DocumentDeleteUnconfirmed extends WriteUnconfirmedError {
   constructor(message: string, cause?: unknown) {
     super(message);
     this.name = "DocumentDeleteUnconfirmed";

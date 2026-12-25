@@ -468,6 +468,88 @@ test.each([
   }
 });
 
+test("an unconfirmed Delete stays visible and retryable when its header disappears", async () => {
+  const user = userEvent.setup();
+  const client = signedInClient();
+  const writes = writesOf(client);
+  const reply = Promise.withResolvers<Response>();
+  const readingList = Promise.withResolvers<void>();
+  const outcome = Promise.withResolvers<string>();
+  const requests: string[] = [];
+  const textPath = `/api/v1/artifacts/${notes.id}/text`;
+  const deletePath = `/api/v1/artifacts/${notes.id}`;
+  const listPath = "/api/v1/issues/CORE-1/artifacts?include_deleted=true";
+  const receive = async (input: RequestInfo | URL, init?: RequestInit) => {
+    const request = `${init?.method ?? "GET"} ${input}`;
+    requests.push(request);
+    if (request === `GET ${textPath}`) {
+      return requests.includes(`DELETE ${deletePath}`)
+        ? Response.json({ code: "ARTIFACT_TEXT_NOT_FOUND" }, { status: 404 })
+        : Response.json({ document_delete: false, delete_count: 0 });
+    }
+    if (request === `DELETE ${deletePath}`) return new Response("Not found", { status: 404 });
+    if (request === `GET ${listPath}`) {
+      readingList.resolve();
+      return reply.promise;
+    }
+    throw new Error(`Unexpected request ${request}`);
+  };
+  const fetch = spyOn(globalThis, "fetch").mockImplementation(
+    Object.assign(receive, { preconnect: globalThis.fetch.preconnect })
+  );
+  const view = renderHeader(false, notes, documentToolbar(notes.id, false), false, client);
+  const unlisten = writes.onOutcome((result) => outcome.resolve(result.kind));
+  const refusedList = () => Response.json({ error: "List access was refused." }, { status: 403 });
+  try {
+    await user.click(screen.getByRole("button", { name: "Delete" }));
+    const dialog = await screen.findByRole("dialog");
+    await user.click(within(dialog).getByRole("button", { name: "Delete" }));
+    expect(await Promise.race([readingList.promise, outcome.promise])).toBeUndefined();
+    const key = writes.rows()[0]?.key ?? "";
+    expect(keptWriteOf(key)).toMatchObject({ sent: true, state: { status: "sending" } });
+    view.unmount();
+    expect(dialog).not.toBeInTheDocument();
+
+    await act(async () => {
+      reply.resolve(refusedList());
+      expect(await outcome.promise).toBe("refused");
+    });
+    expect(writes.rows()).toMatchObject([{ key, sent: true, status: "refused" }]);
+    const saved = keptWriteOf(key);
+    writes.clear();
+
+    const next = signedInClient();
+    const reloaded = writesOf(next);
+    window.sessionStorage.setItem(`dispatch.write:${key}`, JSON.stringify(saved));
+    const reopened = render(
+      <QueryClientProvider client={next}>
+        <PendingWritesIndicator />
+      </QueryClientProvider>
+    );
+    try {
+      act(() => reloaded.resume("alice", normalizeSavedDocumentDelete));
+      expect(screen.getByText(/could not confirm.*Artifacts tab.*CORE-1/i)).toBeVisible();
+      expect(screen.getByRole("button", { name: "Retry" })).toBeVisible();
+      expect(requests).toEqual([
+        `GET ${textPath}`,
+        `GET ${textPath}`,
+        `DELETE ${deletePath}`,
+        `GET ${textPath}`,
+        `GET ${listPath}`,
+      ]);
+    } finally {
+      reopened.unmount();
+      reloaded.clear();
+    }
+  } finally {
+    unlisten();
+    view.unmount();
+    reply.resolve(refusedList());
+    writes.clear();
+    fetch.mockRestore();
+  }
+});
+
 test.each([
   { label: "the confirmed mode", enabled: true, stopped: false, count: 7 },
   { label: "a different mode", enabled: false, stopped: false, count: 7 },

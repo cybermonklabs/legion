@@ -14,6 +14,7 @@ import {
   SendStoppedError,
   stoppedErrorFor,
   WriteConfirmationRequiredError,
+  WriteUnconfirmedError,
 } from "./keyed-write";
 import { entryNames, pageStorage, readEntry, removeEntry, type Shape, shape } from "./tab-storage";
 import { DEFAULT_MADE } from "./write-words";
@@ -34,7 +35,7 @@ export type Presentation = (typeof PRESENTATIONS)[number];
 
 export type KeptRefusal =
   | { readonly kind: "interrupted" }
-  | { readonly kind: "stopped" }
+  | { readonly kind: "stopped"; readonly message?: string | undefined }
   | { readonly kind: "confirmation-required"; readonly message: string }
   | {
       readonly kind: "api";
@@ -77,7 +78,8 @@ export interface KeptWrite {
 }
 
 const keptRefusalShape = shape.either(
-  shape.record({ kind: shape.oneOf("interrupted", "stopped") }),
+  shape.record({ kind: shape.oneOf("interrupted") }),
+  shape.record({ kind: shape.oneOf("stopped"), message: shape.optional(shape.string) }),
   shape.record({ kind: shape.oneOf("confirmation-required"), message: shape.string }),
   shape.record({
     code: shape.nullable(shape.string),
@@ -143,6 +145,7 @@ export function keptRefusal(error: Error): KeptRefusal {
     return { kind: "confirmation-required", message: error.message };
   }
   if (error instanceof SendInterruptedError) return { kind: "interrupted" };
+  if (error instanceof WriteUnconfirmedError) return { kind: "stopped", message: error.message };
   if (error instanceof SendStoppedError) return { kind: "stopped" };
   if (error instanceof ApiError) {
     return { code: error.code ?? null, kind: "api", message: error.message, status: error.status };
@@ -162,7 +165,10 @@ export function refusalFrom(
       if (spent) return new SendExpiredError();
       return carried === null ? new SendInterruptedError() : stoppedErrorFor(carried);
     case "stopped":
-      return spent ? new SendExpiredError() : stoppedErrorFor(carried);
+      if (spent) return new SendExpiredError();
+      return kept.message === undefined
+        ? stoppedErrorFor(carried)
+        : new WriteUnconfirmedError(kept.message);
     case "confirmation-required":
       return new WriteConfirmationRequiredError(kept.message);
     case "api":

@@ -59,6 +59,13 @@ export class SendStoppedError extends Error {
   }
 }
 
+export class WriteUnconfirmedError extends SendStoppedError {
+  constructor(message: string) {
+    super(message);
+    this.name = "WriteUnconfirmedError";
+  }
+}
+
 export class WriteConfirmationRequiredError extends Error {
   constructor(message: string) {
     super(message);
