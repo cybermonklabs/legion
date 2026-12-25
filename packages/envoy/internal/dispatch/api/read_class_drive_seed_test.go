@@ -300,12 +300,18 @@ func taskReportReadRig(t *testing.T, broker *brokerTokenRig, issue string) taskW
 		daemon: outageByItsDaemon(t, tour, legionProjectOf(issue), nil).As}
 }
 
-func seedTaskReportRead(t *testing.T, rig taskWorkflowRig, worker tourCaller) report.Receipt {
+func seedTaskLaunchRead(t *testing.T, rig taskWorkflowRig, worker tourCaller) (run, binding string) {
 	t.Helper()
 	rig.setPlan(t, map[string]any{"id": readProbeTask, "role": "implementer"})
 	team := uuid.NewString()
-	run := rig.take(t, readProbeTask, team)
-	binding := rig.confirm(t, run, team, worker)
+	run = rig.take(t, readProbeTask, team)
+	binding = rig.confirm(t, run, team, worker)
+	return run, binding
+}
+
+func seedTaskReportRead(t *testing.T, rig taskWorkflowRig, worker tourCaller) report.Receipt {
+	t.Helper()
+	run, binding := seedTaskLaunchRead(t, rig, worker)
 	facts := report.Facts{Summary: "Work for the read audits", Commit: taskWorkflowHead, Body: "{}"}
 	receipt := decodeBody[report.Receipt](t, wantStatus(t, "seed a report for the confirmed launch",
 		rig.submit(t, run, binding, worker, facts), http.StatusOK))
@@ -330,6 +336,13 @@ func (w *driveWorld) seedWorkflowReads(t *testing.T) {
 	rig.brokerSays(worker.Token, answer)
 	receipt := seedTaskReportRead(t, rig, worker)
 	w.values["workflowIssue"], w.values["workflowRun"], w.values["workflowReceipt"] = issue.Key, receipt.Run, receipt.ID
+
+	live := decodeBody[tourIssue](t, w.as(t, "alice", http.MethodPost, "/api/v1/issues", map[string]any{
+		"project": driveProject, "title": "The drive reads an eligible task launch", "force": true,
+	}, http.StatusCreated))
+	liveRig := taskWorkflowRig{routeTour: rig.routeTour, issue: live, daemon: rig.daemon}
+	liveRun, _ := seedTaskLaunchRead(t, liveRig, worker)
+	w.values["liveLaunchIssue"], w.values["liveLaunchRun"] = live.Key, liveRun
 }
 
 func (w *driveWorld) seedOutsideGrantRead(t *testing.T) {

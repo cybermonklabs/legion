@@ -209,7 +209,7 @@ var readRowDrives = map[string]rowDrive{
 		statement: taskSlotReadStatement,
 	},
 	taskLaunchReadRow: {
-		target:        "/api/v2/issues/$workflowIssue/runs/$workflowRun/launches/1?task=" + readProbeTask,
+		target:        "/api/v2/issues/$liveLaunchIssue/runs/$liveLaunchRun/launches/1?task=" + readProbeTask,
 		statement:     taskSlotReadStatement,
 		alsoStatement: statementOf(`\bfrom\s+workflow_run_launches\s+where\s+issue_key\s*=\s*\$1\b`),
 		provenSession: true,
