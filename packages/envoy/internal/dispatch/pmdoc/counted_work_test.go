@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -20,6 +21,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -180,7 +182,7 @@ func TestMain(m *testing.M) {
 
 // countedCommand waits on the test's deadline and keeps the command's output with a failure.
 // Go writes module-download diagnostics to standard error, not to its package-data stream.
-func countedCommand(t *testing.T, what string, env []string, binary string, args ...string) ([]byte, error) {
+func countedCommand(t *testing.T, what string, env []string, profile *countedProfile, binary string, args ...string) ([]byte, error) {
 	t.Helper()
 	ctx := testwait.Context(t)
 	// A subprocess of go can inherit these descriptors. Files let the wait end
@@ -201,7 +203,12 @@ func countedCommand(t *testing.T, what string, env []string, binary string, args
 		cmd.Env = append(cmd.Environ(), env...)
 	}
 	cmd.Stdout, cmd.Stderr = stdout, stderr
-	runErr := cmd.Run()
+	var runErr error
+	if profile == nil {
+		runErr = cmd.Run()
+	} else {
+		runErr = streamCountedProfile(cmd, filepath.Join(scratch, "coverage.fifo"), profile)
+	}
 	out, err := os.ReadFile(stdout.Name())
 	if err != nil {
 		return nil, fmt.Errorf("%s: read the command's standard output: %w", what, err)
@@ -222,6 +229,41 @@ func countedCommand(t *testing.T, what string, env []string, binary string, args
 	return out, nil
 }
 
+func streamCountedProfile(cmd *exec.Cmd, fifo string, profile *countedProfile) error {
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		return fmt.Errorf("create coverage FIFO: %w", err)
+	}
+	holder, err := os.OpenFile(fifo, os.O_RDWR|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return fmt.Errorf("hold coverage FIFO open: %w", err)
+	}
+	defer holder.Close()
+	reader, err := os.Open(fifo)
+	if err != nil {
+		return fmt.Errorf("open coverage FIFO for reading: %w", err)
+	}
+	defer reader.Close()
+
+	cmd.Args = append(cmd.Args, "-test.coverprofile="+fifo)
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	waited := make(chan error, 1)
+	go func() {
+		err := cmd.Wait()
+		_ = holder.Close()
+		waited <- err
+	}()
+	*profile, err = parseCountedProfile(reader, countedBuild.modules)
+	if err != nil {
+		_ = reader.Close()
+		_ = holder.Close()
+		_ = cmd.Process.Kill()
+		return errors.Join(fmt.Errorf("read coverage profile: %w", err), <-waited)
+	}
+	return <-waited
+}
+
 // buildCounted uses the binary and module map Bazel built, or builds the same
 // count-mode binary itself when invoked by go test outside Bazel.
 func buildCounted(t *testing.T) error {
@@ -239,7 +281,7 @@ func buildCounted(t *testing.T) error {
 		_, countedBuild.modules, err = countedPackages(listed)
 		return err
 	}
-	listed, err := countedCommand(t, "list the packages to count", nil, "go", "list", "-race=false", "-deps",
+	listed, err := countedCommand(t, "list the packages to count", nil, nil, "go", "list", "-race=false", "-deps",
 		"-f", "{{if not .Standard}}{{.ImportPath}} {{with .Module}}{{.Path}}{{end}}{{end}}", ".")
 	if err != nil {
 		return err
@@ -258,7 +300,7 @@ func buildCounted(t *testing.T) error {
 	}
 	countedBuild.dir = dir
 	countedBuild.binary = filepath.Join(dir, "pmdoc.test")
-	if _, err := countedCommand(t, "build the counted pmdoc test binary", nil, "go", "test", "-c", "-race=false",
+	if _, err := countedCommand(t, "build the counted pmdoc test binary", nil, nil, "go", "test", "-c", "-race=false",
 		"-cover", "-covermode=count", "-coverpkg="+strings.Join(packages, ","), "-o", countedBuild.binary, "."); err != nil {
 		return err
 	}
@@ -289,30 +331,13 @@ func countedPackages(listed []byte) ([]string, map[string]string, error) {
 	return packages, modules, nil
 }
 
-// readCountedProfile reads the text file that testing writes when the child finishes.
-func readCountedProfile(profile, what string) (countedProfile, error) {
-	file, err := os.Open(profile)
-	if err != nil {
-		return countedProfile{}, fmt.Errorf("read %s: %w", what, err)
-	}
-	defer file.Close()
-	result, err := parseCountedProfile(file, countedBuild.modules)
-	if err != nil {
-		return countedProfile{}, fmt.Errorf("read %s: %w", what, err)
-	}
-	return result, nil
-}
-
 // runCountedChild requires exactly one measurement, so a child that skipped does not look like a
 // child that measured no work. The log identifies the operation if the shared wait has to kill it.
-func runCountedChild(t *testing.T, binary, what, profile string, env ...string) (countedMeasurement, error) {
+func runCountedChild(t *testing.T, binary, what string, profile *countedProfile, env ...string) (countedMeasurement, error) {
 	t.Helper()
 	t.Logf("starting %s", what)
 	args := []string{"-test.run=^TestHeavyBodiesCountedHelper$", "-test.v", "-test.count=1", "-test.timeout=0"}
-	if profile != "" {
-		args = append(args, "-test.coverprofile="+profile)
-	}
-	output, err := countedCommand(t, what, env, binary, args...)
+	output, err := countedCommand(t, what, env, profile, binary, args...)
 	if err != nil {
 		return countedMeasurement{}, err
 	}
@@ -338,12 +363,8 @@ func runCountedChild(t *testing.T, binary, what, profile string, env ...string) 
 
 func runProfiledCountedChild(t *testing.T, what string, env ...string) (countedMeasurement, countedProfile, error) {
 	t.Helper()
-	file := filepath.Join(t.TempDir(), "profile.txt")
-	measured, err := runCountedChild(t, countedBuild.binary, what, file, env...)
-	if err != nil {
-		return countedMeasurement{}, countedProfile{}, err
-	}
-	profile, err := readCountedProfile(file, what)
+	var profile countedProfile
+	measured, err := runCountedChild(t, countedBuild.binary, what, &profile, env...)
 	return measured, profile, err
 }
 
@@ -444,7 +465,7 @@ func readCountedSample(t *testing.T, row string, leaf countedShape, size int, no
 	}
 	var plain countedMeasurement
 	if none != nil {
-		plain, err = runCountedChild(t, os.Args[0], "the invoking build's run of "+what, "", env("plain")...)
+		plain, err = runCountedChild(t, os.Args[0], "the invoking build's run of "+what, nil, env("plain")...)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -620,7 +641,6 @@ func runtimeBookkeepingBytes() uint64 {
 	return total
 }
 
-// printCountedMeasurement reports the result before testing writes the coverage profile.
 func printCountedMeasurement(t *testing.T, result countedMeasurement) {
 	t.Helper()
 	encoded, err := json.Marshal(result)
