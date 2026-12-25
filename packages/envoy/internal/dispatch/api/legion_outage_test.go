@@ -30,33 +30,37 @@ func TestLegionOutageAcceptsOnlyItsProvenProjectDaemon(t *testing.T) {
 	rig.requireCreateRefused(t, func() *http.Request {
 		return caller.presenting(t, http.MethodPost, path, "non-daemon", body)
 	})
-	for _, tc := range []struct {
-		name   string
-		answer ciphertoken.Introspection
-	}{
-		{"other-project daemon", func() ciphertoken.Introspection {
-			v := liveDaemonToken(caller.jkt)
-			v.Session = "legion-daemon:OTHER"
-			v.Projects = []string{"OTHER"}
-			return v
-		}()},
-		{"daemon session on a person-scoped token", func() ciphertoken.Introspection {
-			v := liveDaemonToken(caller.jkt)
-			v.ProjectScope, v.Projects = ciphertoken.ProjectScopePerson, nil
-			return v
-		}()},
-		{"no legion status", func() ciphertoken.Introspection {
-			v := liveDaemonToken(caller.jkt)
-			v.Scope = "dispatch.write"
-			return v
-		}()},
-	} {
-		rig.broker.Says(tc.name, tc.answer)
-		got := rig.serve(caller.presenting(t, http.MethodPost, path, tc.name, body))
-		if got.Code != http.StatusForbidden {
-			t.Errorf("%s: status %d %s, want 403", tc.name, got.Code, got.Body.String())
+	t.Run("other project's daemon", func(t *testing.T) {
+		rig.broker.Says("other-project", liveDaemonTokenOf(caller.jkt, "OTHER"))
+		rig.requireCreateRefused(t, func() *http.Request {
+			return caller.presenting(t, http.MethodPost, path, "other-project", body)
+		})
+		end := map[string]any{"action": "end", "item": 1, "effect": 2}
+		response := rig.serve(caller.presenting(t, http.MethodPost, path, "other-project", end))
+		requireRefused(t, response, http.StatusForbidden, apicode.ProjectScope.V1Name())
+		if got := response.Header().Get("WWW-Authenticate"); got != "" {
+			t.Errorf("unexpected authentication challenge on end: %q", got)
 		}
-	}
+	})
+	t.Run("daemon session on a person-scoped token", func(t *testing.T) {
+		token := liveDaemonToken(caller.jkt)
+		token.ProjectScope, token.Projects = ciphertoken.ProjectScopePerson, nil
+		rig.broker.Says("person", token)
+		response := rig.serve(caller.presenting(t, http.MethodPost, path, "person", body))
+		requireRefused(t, response, http.StatusForbidden, apicode.RoleHolderForbidden.V1Name())
+		if got := response.Header().Get("WWW-Authenticate"); got != "" {
+			t.Errorf("unexpected authentication challenge for person: %q", got)
+		}
+	})
+	t.Run("no legion status", func(t *testing.T) {
+		token := liveDaemonToken(caller.jkt)
+		token.Scope = "dispatch.write"
+		rig.broker.Says("no-legion-status", token)
+		response := rig.serve(caller.presenting(t, http.MethodPost, path, "no-legion-status", body))
+		if response.Code != http.StatusForbidden {
+			t.Errorf("status %d %s, want 403", response.Code, response.Body.String())
+		}
+	})
 	if got := countRows(t, rig.database, "select count(*) from issues"); got != 0 {
 		t.Fatalf("unauthorized writes created %d issues", got)
 	}
