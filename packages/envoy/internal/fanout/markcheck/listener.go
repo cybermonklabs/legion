@@ -26,6 +26,9 @@ type ListenerOptions struct {
 	// consumer's call, so it refuses each registration that asks for consumer delivery and repairs
 	// nothing of the interests it observes.
 	NoConsumerGrant bool
+	// Proxy has the listener reach its member through a testnats proxy (Listener.Proxy), so a case
+	// can hold what the listener sends there and freeze or cut its connection.
+	Proxy bool
 }
 
 // listenerAPIToken is the bearer token of the rig listener's /v1.
@@ -40,6 +43,9 @@ const streamGenerationKey = "dispatch.stream-generation"
 type Listener struct {
 	*listenertest.Listener
 	options listenertest.Options
+	// Proxy is the proxy the listener reaches its member through, nil without
+	// ListenerOptions.Proxy. A restart dials it again.
+	Proxy *testnats.Proxy
 }
 
 // StartListener starts cmd/listener, built from source as cmd/listener's own tests build it
@@ -62,9 +68,15 @@ func (r *Rig) StartListener(t *testing.T, member int, o ListenerOptions) *Listen
 		t.Fatalf("make the listener's buckets: %v", err)
 	}
 	r.freezeNotificationsSettings(t)
-	l := &Listener{options: listenertest.Options{
+	url := r.Servers[member].URL()
+	var proxy *testnats.Proxy
+	if o.Proxy {
+		proxy = testnats.StartProxy(t, url)
+		url = proxy.URL()
+	}
+	l := &Listener{Proxy: proxy, options: listenertest.Options{
 		Binary:        listenertest.Binary(t, listenertest.Build{}),
-		NATSURL:       r.Servers[member].URL(),
+		NATSURL:       url,
 		MachineID:     entry.MachineID,
 		Token:         listenerAPIToken,
 		Env:           []string{natscred.ServiceTokenFileEnvVar + "=" + r.ListenerTokenFile(t, entry), bus.ReplicasEnvVar + "=3"},
