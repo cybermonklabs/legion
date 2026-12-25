@@ -158,7 +158,7 @@ func TestATaskStoppedBeforeItsFirstStepWaitsForWhatStartsThatStep(t *testing.T) 
 		assertWaitsForItsFirstStep(t, pool, pathsChild, "while the issue it waits on is open")
 		applyMirrored(t, pool, admission, "blocker-done", intake.DispatchIssue{Key: blocker, ResolvedRepo: "acme/widgets", Seq: 5, Type: "issue.updated",
 			Status: "done", Title: blocker, Rank: "Z"}, engineStub{})
-		eligible(t, pool, admission, "child-eligible", pathsChild, 6)
+		eligibility(t, pool, admission, "child-eligible", pathsChild, 6, true)
 		assertStartsItsFirstStepOnce(t, pool, pathsChild)
 	})
 

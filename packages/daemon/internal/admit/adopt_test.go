@@ -247,7 +247,7 @@ func TestAQueuedRootThatWaitsOnAnUnfinishedIssueJoinsTheLiveTreeAndIsHeldThere(t
 
 	applyMirrored(t, pool, admission, "blocker-done", intake.DispatchIssue{Key: blocker, ResolvedRepo: "acme/widgets", Seq: 5, Type: "issue.updated",
 		Status: "done", Title: blocker, Rank: "Z"}, admission.engine)
-	eligible(t, pool, admission, "root-eligible", root, 6)
+	eligibility(t, pool, admission, "root-eligible", root, 6, true)
 	if got := issue(t, pool, root); got.Tree != tree || got.Phase != phase.Planning {
 		t.Fatalf("%s = %#v once %s is done, want it planning in the tree of %s", root, got, blocker, tree)
 	}

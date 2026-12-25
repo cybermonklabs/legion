@@ -1,12 +1,13 @@
 kind: Changed
 body: >-
-  Admission starts an issue when Dispatch reports its blockers finished (`unmet_blockers` on the issue, and `issue.eligibility_changed` when a blocker closes or reopens) and orders the issues that have not started by Dispatch's committed delivery-rank order (`rank_order` on `project.updated`, read again at boot from `GET /api/v2/projects/{key}/rank-order`).
-  The daemon no longer re-reads blockers on its hourly tick, no longer asks Dispatch for a delivery-rank decision, and no longer holds a copy of each issue's blocker list.
+  Admission starts an issue when Dispatch reports it eligible (`eligible` on the issue, and `issue.eligibility_changed` when a blocker closes or reopens) and orders the issues that have not started by Dispatch's committed delivery-rank order (`rank_order` on `project.updated`, read again at boot from `GET /api/v2/projects/{key}/rank-order`).
+  The daemon keeps only Dispatch's `eligible` answer for each issue: it no longer re-reads blockers on its hourly tick, no longer asks Dispatch for a delivery-rank decision, no longer reads `unmet_blockers`, and holds no copy of an issue's blocker list.
   An admitted issue keeps its slot while it waits on a blocker, an open child, or a declared wait, so `awaiting_children` holds a slot.
-  The unreleased `blocker_merge_ends_wait` setting is gone; a `blocked_by` wait ends when Dispatch reports the blocker finished.
+  The unreleased `blocker_merge_ends_wait` setting is gone; a `blocked_by` wait ends when Dispatch reports the issue eligible.
   `GET /legion/v1/state` carries `admission.rank.revision`, the revision of Dispatch's committed order the daemon last took, and `legion state` prints it (`rank: Dispatch's committed order, revision N`, or `none yet`); `admission.rank.readAt` and `admission.rank.unread` are retired, and a caller below the contract that ends them is served them null.
-  A child whose last blocker Dispatch reports finished starts with a notice naming that blocker (`its blocker X is done`).
-  Deploy Dispatch first: until Dispatch reports an issue's blockers, the daemon holds that issue.
+  A row of `admission.blocked` for an issue that waits on blockers Dispatch reports unfinished carries no `blockedBy`, and `legion state` prints it as `<issue> waits on blockers Dispatch reports unfinished`; a row of a parent's wait still names its open children. No row carries `cycle` any more, at any contract, since the daemon no longer sees the blocker keys that named one.
+  A child that Dispatch reports eligible after a wait starts with a notice that says its blockers are done, naming none.
+  Deploy Dispatch first: until Dispatch reports an issue eligible, the daemon holds that issue.
 time: 2026-12-25T06:16:28Z
 custom:
   Issue: INFRA-3570

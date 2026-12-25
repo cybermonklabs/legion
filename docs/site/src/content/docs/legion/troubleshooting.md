@@ -447,10 +447,11 @@ does an issue the record does not hold in the workflow (`done`, `backlog`, `iceb
 the rest of the line's own members; from an older daemon, or an older pod, read the list that
 follows.
 
-If `why` names a blocker, check its status in Dispatch.
-The issue waits until Dispatch reports the blocker finished: read the issue's `unmet_blockers` in
-Dispatch (`dispatch api --path '/api/v2/issues/<KEY>?exclude=artifacts'`); an empty list means Dispatch
-reports no unfinished blocker, and the daemon starts the issue at its next pass.
+If `why` says the issue waits on blockers Dispatch reports unfinished, read them in Dispatch
+(`dispatch api --path '/api/v2/issues/<KEY>?exclude=artifacts'`): `unmet_blockers` names each
+unfinished blocker, and `eligible` is true once none is left, after which the daemon starts the
+issue at its next pass. The daemon does not copy the blocker names, so `admission.blocked` names
+none for such a wait.
 A merge of the blocker's work does not end the wait; the blocker's `done` does.
 
 Check, in order:

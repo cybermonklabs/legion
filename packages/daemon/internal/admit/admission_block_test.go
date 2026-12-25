@@ -162,7 +162,7 @@ func TestAnAdmissionPassQueuesTheBlockOnlyWhenItChanges(t *testing.T) {
 		applySweep(t, pool, admission, "sweep")
 		assertSlots(t, pool, nil)
 
-		changed(t, pool, admission, 1, func() { eligible(t, pool, admission, "eligible", first, 2) })
+		changed(t, pool, admission, 1, func() { eligibility(t, pool, admission, "eligible", first, 2, true) })
 		assertSlots(t, pool, []record.Slot{{Issue: first, Index: 0, AdmittedAt: fixedNow}})
 	})
 

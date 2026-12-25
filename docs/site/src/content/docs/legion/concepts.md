@@ -160,7 +160,7 @@ carries their merges.
 
 The rule holds after the first phase too. A child filed under an issue whose phases have started
 holds its next phase, and the daemon stops a phase that is under way and tells its worker to push
-what it has and stop. The issue then waits in `awaiting_children`: it holds no admission slot,
+what it has and stop. The issue then waits in `awaiting_children`: it keeps its admission slot,
 Dispatch shows it `in_progress`, and no role of it works: the architect's `sign_off`,
 `request_backward_move` and `stop_task` on it are refused (`WAITING_ON_CHILDREN`). Once no child
 under it is open, it goes back by itself to the phase it held, a held test, review or acceptance
@@ -204,7 +204,7 @@ after origin rewrote or deleted its branch may not be kept.
 | Phase | Worker | What it does | GitHub identity |
 | --- | --- | --- | --- |
 | `awaiting_person` | none | The root keeps its admission slot while its live architect waits for and reads a person's answer to a question on the root. | none |
-| `awaiting_children` | none | A parent whose phases started waits here while Dispatch shows an open child under it. It holds no admission slot, Dispatch shows it `in_progress`, and no role of it works. It goes back to the phase it held once no child is open, a held test, review or acceptance as the first step of its plan after the implementer's (`testing` on the default steps) unless its pull request merged during the wait. | none |
+| `awaiting_children` | none | A parent whose phases started waits here while Dispatch shows an open child under it. It keeps its admission slot, Dispatch shows it `in_progress`, and no role of it works. It goes back to the phase it held once no child is open, a held test, review or acceptance as the first step of its plan after the implementer's (`testing` on the default steps) unless its pull request merged during the wait. | none |
 | `planning` | planner | Writes the implementation plan into the issue's `plan.md` document. | review App |
 | `implementing` | implementer | Writes the change, proves it works, pushes its task branch and opens the pull request. | implement App |
 | `testing` | tester | Runs the changed surface for real, tries to break it, judges whether the tests would catch what breaks, and reads CI for everything static; reports `pass` or `fail`. | review App |
@@ -432,11 +432,12 @@ On a new run, that hold is before both the merge and the retro.
 At release, a parent with a live binding takes its slot before the merger's start can be claimed.
 On an old run, it takes the slot before the retro phase's start can be claimed instead.
 
-Dispatch decides when a `blocked_by` wait ends, in any project: it reports each issue's unfinished
-blockers (`unmet_blockers` on the issue) and tells the issue's project when a blocker closes or
-reopens (`issue.eligibility_changed`).
-The daemon starts no issue while Dispatch reports one of its blockers unfinished, or while Dispatch
-has not yet reported them, and it re-reads no blocker of its own.
+Dispatch decides when a `blocked_by` wait ends, in any project: it reports whether each issue is
+eligible to start (`eligible` on the issue) and tells the issue's project when that changes, as a
+blocker closes or reopens (`issue.eligibility_changed`).
+The daemon keeps only that answer, not a list of the issue's blockers. It starts no issue while
+Dispatch reports it not eligible, or while Dispatch has not yet reported it, and it re-reads no
+blocker of its own.
 A blocker ends the wait when it is `done`; a merge of the blocker's work does not end it.
 An issue that an earlier release took out of its slot for a wait comes back through the line, among
 the issues whose work came back, oldest first, once the wait ends.

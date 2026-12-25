@@ -127,8 +127,7 @@ func childWaits(pass *passChain, children map[string][]DispatchIssueRow, records
 	own := pass.own()
 	waits := make(map[string]ChildWait, len(children))
 	for key, rows := range children {
-		parent, recorded := own[key]
-		if !recorded {
+		if _, recorded := own[key]; !recorded {
 			continue
 		}
 		var open []OpenChild

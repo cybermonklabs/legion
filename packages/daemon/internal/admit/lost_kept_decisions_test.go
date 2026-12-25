@@ -68,7 +68,7 @@ func TestAChildHandedOverWithoutItsRunTakesTheDecisionKeptOnIt(t *testing.T) {
 	}
 	applyMirrored(t, pool, admission, "blocker-done", intake.DispatchIssue{Key: blocker, ResolvedRepo: "acme/widgets",
 		Seq: 2, Type: "issue.updated", Status: "done", Title: blocker}, admission.engine)
-	eligible(t, pool, admission, "child-eligible", child, 3)
+	eligibility(t, pool, admission, "child-eligible", child, 3, true)
 
 	task := architectStartTask(t, pool, child)
 	if !strings.Contains(task, childAsk) {

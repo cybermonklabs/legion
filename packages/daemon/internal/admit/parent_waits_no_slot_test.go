@@ -1059,8 +1059,8 @@ func TestParentWaitsKeepsItsSlotAndComesBack(t *testing.T) {
 		assertSlots(t, pool, nil)
 
 		spMirror(t, pool, blocker, "done", "", 2)
-		eligible(t, pool, admission, "early-eligible", early, 3)
-		eligible(t, pool, admission, "late-eligible", late, 3)
+		eligibility(t, pool, admission, "early-eligible", early, 3, true)
+		eligibility(t, pool, admission, "late-eligible", late, 3, true)
 		spPass(t, pool, admission)
 
 		for _, key := range []string{early, late} {

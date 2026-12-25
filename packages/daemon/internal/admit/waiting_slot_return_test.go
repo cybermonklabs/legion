@@ -110,15 +110,15 @@ func TestASlotAnEarlierReleaseGaveBackForAWaitComesBackWhenTheLastWaitEnds(t *te
 		dispatchEvent(t, pool, admission, "finished", finishes, "done")
 		assertRowHolders(t, pool, atWork, behind)
 
-		eligible(t, pool, admission, "first-met", waiter, 3, second)
+		eligibility(t, pool, admission, "first-met", waiter, 3, false)
 
 		if holdsSlot(t, pool, waiter) {
 			t.Fatalf("%s holds a row with one of its two blockers still unmet, want none: the row comes back when the last issue it waits on is met, not the first", waiter)
 		}
 		assertWaitsOnce(t, pool, waiter)
 
-		seedUnmet(t, pool, unstarted, 3)
-		eligible(t, pool, admission, "second-met", waiter, 4)
+		seedEligible(t, pool, unstarted, 3)
+		eligibility(t, pool, admission, "second-met", waiter, 4, true)
 
 		assertRowHolders(t, pool, atWork, behind, waiter)
 		back := issue(t, pool, waiter)
@@ -155,8 +155,8 @@ func TestASlotAnEarlierReleaseGaveBackForAWaitComesBackWhenTheLastWaitEnds(t *te
 		tick(t, pool, admission, "the-waits-stand")
 		assertRowHolders(t, pool)
 
-		seedUnmet(t, pool, older, 2)
-		eligible(t, pool, admission, "both-waits-end", newer, 2)
+		seedEligible(t, pool, older, 2)
+		eligibility(t, pool, admission, "both-waits-end", newer, 2, true)
 
 		assertRowHolders(t, pool, older)
 		if line := waitingLine(t, pool, testProject, nil); !slices.Equal(line, []string{newer}) {
@@ -193,7 +193,7 @@ func TestASlotAnEarlierReleaseGaveBackForAWaitComesBackWhenTheLastWaitEnds(t *te
 		}
 		assertWaitsOnce(t, pool, waiter)
 
-		eligible(t, pool, admission, "the-wait-ends", waiter, 2)
+		eligibility(t, pool, admission, "the-wait-ends", waiter, 2, true)
 
 		if !holdsSlot(t, pool, waiter) {
 			t.Fatalf("%s holds no row once its wait ended, want the one its promotion grants it", waiter)

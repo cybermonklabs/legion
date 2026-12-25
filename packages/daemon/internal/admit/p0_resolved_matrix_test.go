@@ -324,7 +324,7 @@ func TestEveryLineKindOfAnInheritedP0IssueTakesItsSlotAtAFullCap(t *testing.T) {
 			assertStandsAs(t, pool, waiter, record.LineWaitingOnIssue, record.PartReturned, false)
 
 			dispatchEvent(t, pool, admission, "blocker-done", blocker, "done")
-			eligible(t, pool, admission, "waiter-eligible", waiter, 3)
+			eligibility(t, pool, admission, "waiter-eligible", waiter, 3, true)
 
 			assertRowHolders(t, pool, other, waiter)
 		}},
