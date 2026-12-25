@@ -61,8 +61,10 @@ It reads that head through its GitHub App client, which the driver points at a G
 1. `a` appends a line to the first tracked file of the issue copy, then writes a tick each second inside its own turn.
 2. While `a` writes, the driver ends the processes of `t` and `r` (SIGTERM to their slot's `role-init`), and the daemon relaunches the same attempts.
    The driver records the ticks, the copy's `HEAD`, branch and edited file before and after, and the window of the attach.
-3. Once that window has closed, `r`, whose relaunch joined the issue copy `a` works in, runs its first CodeGraph query: `codegraph sync` where the copy has an index, `codegraph init` where it has none.
-   The judge's `codegraph-sync` check requires the sync: the issue's first launch builds the index, and a joining launch has no warm-up of its own.
+3. Once that window has closed, `r`, whose relaunch joined the issue copy `a` works in, makes its first CodeGraph read, in this order: it waits while `.codegraph/legion-warm.lock` is held, reads `codegraph status --json`, and runs one read query (`codegraph query`).
+   It runs no `sync`, `init`, `index` or `unlock`, as every role is told ([`roles/pod.md`](../../../packages/daemon/internal/prompts/roles/pod.md), "The `codegraph` index is Legion's").
+   The judge's `codegraph-read` check requires the index to read `complete`, the action to be a read, and its exit to be 0: the issue's first launch builds the index, and a joining launch has no warm-up of its own.
+   The arm's evidence holds the status, the lease and the warm-up's build record as they stood at the query, and what the action printed.
 4. The driver ends `a`'s turn; `a` starts a background writer and its turn ends.
    The driver relaunches `t` again while the background writer writes.
 5. The driver selects a second plan generation that moves `b` to `issue`, ends `b`'s process, and records the relaunch of that attempt.
@@ -91,6 +93,7 @@ Each control is a setting of the fixture, and runs on a rig of its own before th
 | `ignore-copy` | `b` is `issue` | `b-placement`, `resources` |
 | `ignore-pod` | `d` is `issue` | `d-placement`, `resources` |
 | `sandbox-status` | `git status` runs in the issue pod during the attach | `forbidden-trace` |
+| `joiner-builds` | the joiner runs `codegraph index` rather than a read | `codegraph-read` |
 | `placed` | none | nothing |
 
 Missing or unreadable evidence is `UNKNOWN`, and never passes a control.

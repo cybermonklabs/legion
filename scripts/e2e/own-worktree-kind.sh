@@ -26,9 +26,10 @@ declare -A rejects=(
   [ignore-copy]='b-placement resources'
   [ignore-pod]='d-placement resources'
   [sandbox-status]='forbidden-trace'
+  [joiner-builds]='codegraph-read'
   [placed]=''
 )
-read -r -a arms <<<"${OWN_WORKTREE_KIND_ARMS:-force-tester-copy wait-for-implementer reset-file ignore-copy ignore-pod sandbox-status placed}"
+read -r -a arms <<<"${OWN_WORKTREE_KIND_ARMS:-force-tester-copy wait-for-implementer reset-file ignore-copy ignore-pod sandbox-status joiner-builds placed}"
 for arm in "${arms[@]}"; do
   [[ -v "rejects[$arm]" ]] || fail "OWN_WORKTREE_KIND_ARMS names $arm, which is no arm of this proof"
 done

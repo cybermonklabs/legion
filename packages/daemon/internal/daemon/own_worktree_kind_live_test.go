@@ -54,15 +54,17 @@ const (
 	// r is issue-placed in every arm, so its relaunch at the foreground attach joins the issue copy
 	// that a's process already works in.
 	ownWorktreeJoiner = "r"
-	// The query writes its index status here, in the copy, for the driver to read: the agent's
-	// output cuts a line at the shell's limit, and the status is longer than that.
+	// The joiner writes what it read here, in the copy, for the driver to take: the agent's output
+	// cuts a line at the shell's limit, and the status is longer than that.
 	ownWorktreeCodegraphStatus = "codegraph-status.json"
+	ownWorktreeCodegraphLease  = "codegraph-lease"
+	ownWorktreeCodegraphBuild  = "codegraph-build"
 )
 
 // ownWorktreeArm is the positive arm, or one deliberate-failure control of v-own-worktree, each
 // planted as a setting of the fixture.
 type ownWorktreeArm struct {
-	testerCopy, waitForImplementer, resetFile, ignoreCopy, ignorePod, sandboxStatus bool
+	testerCopy, waitForImplementer, resetFile, ignoreCopy, ignorePod, sandboxStatus, joinerBuilds bool
 }
 
 var ownWorktreeArms = map[string]ownWorktreeArm{
@@ -72,6 +74,7 @@ var ownWorktreeArms = map[string]ownWorktreeArm{
 	"ignore-copy":          {ignoreCopy: true},
 	"ignore-pod":           {ignorePod: true},
 	"sandbox-status":       {sandboxStatus: true},
+	"joiner-builds":        {joinerBuilds: true},
 	"placed":               {},
 }
 
@@ -115,8 +118,15 @@ type ownWorktreeCodegraph struct {
 	Parsed      bool   `json:"parsed"`
 	Unreadable  string `json:"unreadable,omitempty"`
 	Initialized bool   `json:"initialized"`
+	State       string `json:"state"`
 	Action      string `json:"action"`
 	Exit        int    `json:"exit"`
+	// Whether the warm-up's lease was held when the joiner reached its query, and the lease and the
+	// warm-up's build record as they stood then: they say whether a build of the issue copy was in
+	// flight beside the joiner's read.
+	LeaseHeld bool   `json:"lease_held"`
+	Lease     string `json:"lease"`
+	Build     string `json:"build"`
 	// What the action printed on both streams, which the driver reads from the copy: an exit that
 	// is not 0 says nothing by itself.
 	Log    string `json:"log"`
@@ -363,21 +373,34 @@ func parseOwnWorktreeWhere(output string) (ownWorktreeWhere, bool) {
 }
 
 // ownWorktreeCodegraphStep is the joiner's first CodeGraph query, held until the driver marks the
-// attach window closed. It syncs an index that exists, and builds one where none does.
+// attach window closed. The joiner reads: it waits while the warm-up's lease is held, reads the
+// index status, and runs one read query. It builds nothing, as every role is told not to
+// (packages/daemon/internal/prompts/roles/pod.md, "The codegraph index is Legion's").
 //
-// It writes the index status in the copy and prints only what it ran and how that ended: a line of
-// the agent's output is cut at the shell's limit, which left the status unreadable as JSON.
+// builds plants the joiner that does build, which the joiner-builds control needs.
+//
+// It writes what it read in the copy, with the lease and the warm-up's build record as they stood
+// at the query, and prints only what it ran and how that ended: a line of the agent's output is cut
+// at the shell's limit, which left the status unreadable as JSON.
 //
 // The relaunch that makes the joiner ends the turn of the process it replaces, and that process's
 // unfinished tool call comes back to the next one as an empty result in the same conversation. Only
 // an answer that carries the query's own last line is taken, so the step is asked again until a
 // process has run it whole.
-func ownWorktreeCodegraphStep() issueCreateStep {
+func ownWorktreeCodegraphStep(builds bool) issueCreateStep {
+	action := `a=query; codegraph query legion >"$m/codegraph-$a.log" 2>&1`
+	if builds {
+		action = `a=index; codegraph index >"$m/codegraph-$a.log" 2>&1`
+	}
 	return issueCreateStep{id: "codegraph", timeout: 3600, command: `m="$LEGION_WORKSPACE/` + ownWorktreeMarks + `" && ` +
+		`c="$LEGION_WORKSPACE/.codegraph" && ` +
 		`timeout 3000 sh -c 'until [ -f "$1/codegraph-go" ]; do sleep 1; done' cg "$m" && ` +
-		`codegraph status --json >"$m/` + ownWorktreeCodegraphStatus + `" 2>&1; s=$(cat "$m/` + ownWorktreeCodegraphStatus + `"); ` +
-		`case $s in *'"initialized": true'* | *'"initialized":true'*) a=sync ;; *) a=init ;; esac; ` +
-		`printf 'CODEGRAPH\taction\t%s\n' "$a"; codegraph "$a" >"$m/codegraph-$a.log" 2>&1; printf 'CODEGRAPH\texit\t%s\n' "$?"`,
+		`held=no; i=0; while [ "$i" -lt 600 ] && [ -n "$(find "$c/legion-warm.lock" -mmin -1 2>/dev/null)" ]; do held=yes; i=$((i+1)); sleep 1; done; ` +
+		`printf 'CODEGRAPH\tlease\t%s\n' "$held"; ` +
+		`find "$c/legion-warm.lock" -mmin -1 >"$m/` + ownWorktreeCodegraphLease + `" 2>/dev/null; ` +
+		`if [ -f "$c/legion-warm.build" ]; then cat "$c/legion-warm.build" >"$m/` + ownWorktreeCodegraphBuild + `"; else : >"$m/` + ownWorktreeCodegraphBuild + `"; fi; ` +
+		`codegraph status --json >"$m/` + ownWorktreeCodegraphStatus + `" 2>&1; ` +
+		action + `; e=$?; printf 'CODEGRAPH\taction\t%s\n' "$a"; printf 'CODEGRAPH\texit\t%s\n' "$e"`,
 		accept: func(output string) bool { return strings.Contains(output, "CODEGRAPH\texit\t") }}
 }
 
@@ -626,7 +649,7 @@ func (p *ownWorktreeRun) attach(ticks string, step string, rows map[string]*ownW
 		p.kill(id, *rows[id])
 		steps := []issueCreateStep{ownWorktreeWhereStep(step)}
 		if id == ownWorktreeJoiner && ticks == "a-fg" {
-			steps = append(steps, ownWorktreeCodegraphStep())
+			steps = append(steps, ownWorktreeCodegraphStep(p.arm.joinerBuilds))
 		}
 		p.standin.script(p.token(id), id, "", steps)
 	}
@@ -816,9 +839,9 @@ func (p *ownWorktreeRun) keepPlace() {
 	p.keep("git", trace)
 }
 
-// codegraph reads task id's first CodeGraph query: the index status it found, what it ran and how
-// that ended. The status is read from the copy, never from the agent's own output, which the shell
-// cuts at its line limit and so makes unreadable as JSON.
+// codegraph reads task id's first CodeGraph query: the index status it found, what it ran, how that
+// ended, and the warm-up's lease and build record as they stood at the query. Each is read from the
+// copy, never from the agent's own output, which the shell cuts at its line limit.
 func (p *ownWorktreeRun) codegraph(id string) ownWorktreeCodegraph {
 	p.t.Helper()
 	var result issueCreateStepResult
@@ -827,19 +850,20 @@ func (p *ownWorktreeRun) codegraph(id string) ownWorktreeCodegraph {
 		result, ok = p.result(id, "codegraph")
 		return ok
 	})
-	status := p.must(p.issuePodName, `if [ -f "$1" ]; then cat "$1"; fi`, path.Join(p.issueCopy, ownWorktreeMarks, ownWorktreeCodegraphStatus))
-	if err := os.WriteFile(filepath.Join(p.evidence, ownWorktreeCodegraphStatus), []byte(status), 0o644); err != nil {
-		p.t.Fatalf("keep the CodeGraph status: %v", err)
-	}
-	q := ownWorktreeCodegraphReading(id, result.Output, status)
-	if q.Action != "" {
-		name := "codegraph-" + q.Action + ".log"
-		q.Log = strings.TrimSpace(p.must(p.issuePodName, `if [ -f "$1" ]; then cat "$1"; fi`, path.Join(p.issueCopy, ownWorktreeMarks, name)))
-		if err := os.WriteFile(filepath.Join(p.evidence, name), []byte(q.Log), 0o644); err != nil {
-			p.t.Fatalf("keep what the CodeGraph %s printed: %v", q.Action, err)
+	kept := func(name string) string {
+		read := strings.TrimSpace(p.must(p.issuePodName, `if [ -f "$1" ]; then cat "$1"; fi`, path.Join(p.issueCopy, ownWorktreeMarks, name)))
+		if err := os.WriteFile(filepath.Join(p.evidence, name), []byte(read), 0o644); err != nil {
+			p.t.Fatalf("keep %s: %v", name, err)
 		}
+		return read
 	}
-	p.r.note("task %s's first CodeGraph query: index initialized %t, ran %q, exit %d, status %d bytes, %d bytes printed", id, q.Initialized, q.Action, q.Exit, len(q.Status), len(q.Log))
+	q := ownWorktreeCodegraphReading(id, result.Output, kept(ownWorktreeCodegraphStatus))
+	q.Lease, q.Build = kept(ownWorktreeCodegraphLease), kept(ownWorktreeCodegraphBuild)
+	if q.Action != "" {
+		q.Log = kept("codegraph-" + q.Action + ".log")
+	}
+	p.r.note("task %s's first CodeGraph query: index %q, ran %q, exit %d, the warm-up's lease held at the query %t, its record %q",
+		id, q.State, q.Action, q.Exit, q.LeaseHeld, q.Build)
 	return q
 }
 
@@ -853,6 +877,8 @@ func ownWorktreeCodegraphReading(id, output, status string) ownWorktreeCodegraph
 			continue
 		}
 		switch fields[1] {
+		case "lease":
+			q.LeaseHeld = fields[2] == "yes"
 		case "action":
 			q.Action = fields[2]
 		case "exit":
@@ -863,12 +889,15 @@ func ownWorktreeCodegraphReading(id, output, status string) ownWorktreeCodegraph
 	}
 	var read struct {
 		Initialized bool `json:"initialized"`
+		Index       struct {
+			State string `json:"state"`
+		} `json:"index"`
 	}
 	if err := json.Unmarshal([]byte(q.Status), &read); err != nil {
 		q.Unreadable = err.Error()
 		return q
 	}
-	q.Parsed, q.Initialized = true, read.Initialized
+	q.Parsed, q.Initialized, q.State = true, read.Initialized, read.Index.State
 	return q
 }
 
@@ -925,7 +954,7 @@ func TestOwnWorktreeStepsAreAskedAgainAfterAnInterruptedAnswer(t *testing.T) {
 		}
 		return wire
 	}
-	const query = "CODEGRAPH\tstatus\t{\"initialized\": true}\nCODEGRAPH\taction\tsync\nSynced 0 files\nCODEGRAPH\texit\t0\n"
+	const query = "CODEGRAPH\tlease\tno\nCODEGRAPH\taction\tquery\nCODEGRAPH\texit\t0\n"
 	for _, tc := range []struct {
 		name        string
 		step        issueCreateStep
@@ -933,8 +962,8 @@ func TestOwnWorktreeStepsAreAskedAgainAfterAnInterruptedAnswer(t *testing.T) {
 		whole       string
 	}{
 		{"a where step", ownWorktreeWhereStep("where-2"), "", fmt.Sprintf("WHERE\t/w/issue-1\t/w/issue-1\thost\tuid\t%s\t2\n", strings.Repeat("a", 40))},
-		{"the CodeGraph query", ownWorktreeCodegraphStep(), "", query},
-		{"the CodeGraph query cut off before its exit line", ownWorktreeCodegraphStep(), "CODEGRAPH\tstatus\t{\"initialized\": true}\n", query},
+		{"the CodeGraph query", ownWorktreeCodegraphStep(false), "", query},
+		{"the CodeGraph query cut off before its exit line", ownWorktreeCodegraphStep(false), "CODEGRAPH\tstatus\t{\"initialized\": true}\n", query},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

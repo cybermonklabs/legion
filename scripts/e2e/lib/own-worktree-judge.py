@@ -13,6 +13,9 @@ SHARED = ('a', 't', 'r')
 ABSENT = ('a', 'j')
 AGENT_PROCESSES = {'omp', 'bun', 'node', 'claude'}
 FORBIDDEN_GIT = {'branch-update', 'checkout', 'checkout-index', 'read-tree', 'reset', 'restore', 'status', 'switch'}
+# What the joiner may run (a read) and what it must not (a build the warm-up owns).
+READ_ACTIONS = {'query', 'callers', 'callees', 'impact', 'affected', 'explore', 'search', 'node', 'files'}
+BUILD_ACTIONS = {'sync', 'init', 'index', 'unlock'}
 
 
 def require(record, key, kind=str):
@@ -160,9 +163,11 @@ def placed_failures(row):
         query = require(row, 'codegraph', dict)
         if not require(query, 'parsed', bool):
             raise Unknown('the CodeGraph status did not parse: ' + (query.get('unreadable') or 'no reason recorded'))
-        if (require(query, 'action') != 'sync' or not require(query, 'initialized', bool)
+        # The joiner reads the index the issue's first launch built: it runs one read query, and no
+        # build of its own, which every role is told not to run.
+        if (require(query, 'action') not in READ_ACTIONS or require(query, 'state') != 'complete'
                 or require(query, 'exit', int) != 0):
-            failures.add('codegraph-sync')
+            failures.add('codegraph-read')
     elif 'd' in tasks:
         failures.add('d-placement')
 
@@ -202,14 +207,21 @@ def refused_failures(row):
 
 
 def codegraph_note(row):
-    """Why the CodeGraph check failed, from what the query printed: an exit alone says nothing."""
+    """Why the CodeGraph check failed: what the joiner ran, what the index was, and what it printed."""
     query = row.get('codegraph')
     if not isinstance(query, dict):
         return ''
+    action, state = query.get('action'), query.get('state')
+    if action in BUILD_ACTIONS:
+        why = f'the joiner ran {action}, which builds the index the warm-up owns'
+    elif state != 'complete':
+        why = f'the index was {state!r}, not complete, when the joiner read it'
+    else:
+        why = f'the joiner ran {action} and exited {query.get("exit")}'
     printed = query.get('log')
     said = printed.strip() if isinstance(printed, str) else ''
-    return (f"the CodeGraph query ran {query.get('action')} and exited {query.get('exit')}: "
-            + (said if said else 'it printed nothing'))
+    lease = ', and the warm-up held its lease at the query' if query.get('lease_held') else ''
+    return f'{why}{lease}: ' + (said if said else 'it printed nothing')
 
 
 def main():
@@ -230,7 +242,7 @@ def main():
         return 1
     if failures != set(args.reject):
         line = f'FAIL {arm}: observed {sorted(failures)}, expected {sorted(args.reject)}'
-        if 'codegraph-sync' in failures ^ set(args.reject):
+        if 'codegraph-read' in failures ^ set(args.reject):
             line += '; ' + codegraph_note(row)
         print(line)
         return 1

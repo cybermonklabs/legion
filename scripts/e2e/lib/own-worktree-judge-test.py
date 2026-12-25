@@ -69,26 +69,26 @@ def placed(runtime='tmux'):
     if runtime == 'kubernetes':
         row['tasks']['d'] = proc(ISSUE + '.d', 'task-uid')
         row['pods'] = ['issue-uid', 'task-uid']
-        row['codegraph'] = synced()
+        row['codegraph'] = read_query()
     return row
 
 
-def synced():
+def read_query():
     return {'task': 'r', 'status': '{"initialized": true, "index": {"state": "complete"}}', 'parsed': True,
-            'initialized': True, 'action': 'sync', 'exit': 0, 'log': 'Synced 0 files',
-            'output': 'CODEGRAPH\taction\tsync\nCODEGRAPH\texit\t0\n'}
+            'initialized': True, 'state': 'complete', 'action': 'query', 'exit': 0, 'lease_held': False,
+            'lease': '', 'build': '', 'log': '3 results',
+            'output': 'CODEGRAPH\tlease\tno\nCODEGRAPH\taction\tquery\nCODEGRAPH\texit\t0\n'}
 
 
 def built():
-    return {'task': 'r', 'status': '{"initialized": false}', 'parsed': True, 'initialized': False,
-            'action': 'init', 'exit': 0, 'log': 'Indexed 12 files',
-            'output': 'CODEGRAPH\taction\tinit\nCODEGRAPH\texit\t0\n'}
+    # joiner-builds' shape: the joiner runs a build of its own.
+    return {**read_query(), 'action': 'index', 'log': 'Indexed 12 files',
+            'output': 'CODEGRAPH\tlease\tno\nCODEGRAPH\taction\tindex\nCODEGRAPH\texit\t0\n'}
 
 
 def unreadable():
-    return {'task': 'r', 'status': '{"initialized":true,"index":{"state":"comp', 'parsed': False,
-            'unreadable': 'unexpected end of JSON input', 'initialized': False, 'action': 'sync', 'exit': 0,
-            'log': 'Synced 0 files', 'output': 'CODEGRAPH\taction\tsync\nCODEGRAPH\texit\t0\n'}
+    return {**read_query(), 'status': '{"initialized":true,"index":{"state":"comp', 'parsed': False,
+            'unreadable': 'unexpected end of JSON input', 'initialized': False, 'state': ''}
 
 
 class PlacedTest(unittest.TestCase):
@@ -120,8 +120,9 @@ class PlacedTest(unittest.TestCase):
             control('plan-change', lambda row: row['plan_change']['relaunch'].update(attempt='att-2')),
             control('plan-change', lambda row: row['plan_change'].update(selected_at='2026-12-25T10:13:00Z')),
             control('d-placement', lambda row: row['tasks']['d'].update(pod='issue-uid'), 'kubernetes'),
-            control('codegraph-sync', lambda row: row.update(codegraph=built()), 'kubernetes'),
-            control('codegraph-sync', lambda row: row['codegraph'].update(exit=1), 'kubernetes'),
+            control('codegraph-read', lambda row: row.update(codegraph=built()), 'kubernetes'),
+            control('codegraph-read', lambda row: row['codegraph'].update(exit=1), 'kubernetes'),
+            control('codegraph-read', lambda row: row['codegraph'].update(state='indexing'), 'kubernetes'),
         ]
         for name, row in cases:
             with self.subTest(name):
@@ -221,12 +222,12 @@ class CommandLineTest(unittest.TestCase):
         self.assertEqual(answer.returncode, 1)
         self.assertTrue(answer.stdout.startswith('UNKNOWN arm:'), answer.stdout)
 
-    def test_a_joiner_that_built_its_index_fails_the_positive_arm(self):
+    def test_a_joiner_that_built_the_index_fails_the_positive_arm(self):
         row = placed('kubernetes')
         row['codegraph'] = built()
         answer = self.run_judge(row, 'placed')
-        self.assertEqual((answer.returncode, answer.stdout.strip()), (1, "FAIL arm: observed ['codegraph-sync'], expected []; "
-                         'the CodeGraph query ran init and exited 0: Indexed 12 files'))
+        self.assertEqual((answer.returncode, answer.stdout.strip()), (1, "FAIL arm: observed ['codegraph-read'], expected []; "
+                         'the joiner ran index, which builds the index the warm-up owns: Indexed 12 files'))
         self.assertEqual(self.run_judge(placed('kubernetes'), 'placed').stdout.strip(), 'PASS arm: all observations hold')
 
     def test_a_stopped_arm_leaves_what_it_saw_and_the_judge_names_it(self):
@@ -245,7 +246,7 @@ class CommandLineTest(unittest.TestCase):
         answer = self.run_judge(row, 'placed')
         self.assertEqual(answer.returncode, 1)
         self.assertTrue(answer.stdout.startswith('UNKNOWN arm: the CodeGraph status did not parse: unexpected end of JSON input'), answer.stdout)
-        rejected = self.run_judge(row, 'placed', '--reject', 'codegraph-sync')
+        rejected = self.run_judge(row, 'placed', '--reject', 'codegraph-read')
         self.assertEqual(rejected.returncode, 1)
         self.assertTrue(rejected.stdout.startswith('UNKNOWN arm:'), rejected.stdout)
 
@@ -261,17 +262,17 @@ class CommandLineTest(unittest.TestCase):
         self.assertEqual(answer.returncode, 1)
         self.assertTrue(answer.stdout.startswith('UNKNOWN arm: missing or invalid copies'), answer.stdout)
 
-    def test_a_failed_sync_names_what_it_printed(self):
+    def test_a_failed_query_names_what_it_printed(self):
         row = placed('kubernetes')
-        row['codegraph'] = {**synced(), 'exit': 1, 'log': 'Error: database is locked\n  at sync'}
+        row['codegraph'] = {**read_query(), 'exit': 1, 'log': 'Error: database is locked\n  at query'}
         answer = self.run_judge(row, 'placed')
         self.assertEqual(answer.returncode, 1)
-        self.assertEqual(answer.stdout.strip(), "FAIL arm: observed ['codegraph-sync'], expected []; "
-                         'the CodeGraph query ran sync and exited 1: Error: database is locked\n  at sync')
-        row['codegraph'] = {**synced(), 'exit': 1, 'log': ''}
+        self.assertEqual(answer.stdout.strip(), "FAIL arm: observed ['codegraph-read'], expected []; "
+                         'the joiner ran query and exited 1: Error: database is locked\n  at query')
+        row['codegraph'] = {**read_query(), 'exit': 1, 'log': ''}
         silent = self.run_judge(row, 'placed')
         self.assertEqual(silent.returncode, 1)
-        self.assertTrue(silent.stdout.strip().endswith('ran sync and exited 1: it printed nothing'), silent.stdout)
+        self.assertTrue(silent.stdout.strip().endswith('ran query and exited 1: it printed nothing'), silent.stdout)
 
 
 if __name__ == '__main__':
