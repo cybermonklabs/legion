@@ -1,6 +1,10 @@
 package toolspec
 
-import "encoding/json"
+import (
+	"cmp"
+	"encoding/json"
+	"slices"
+)
 
 type ToolFieldKind string
 
@@ -34,19 +38,29 @@ type DispatchTool struct {
 	Example     json.RawMessage `json:"example"`
 }
 
-type dispatchToolEntry struct {
-	next *dispatchToolEntry
-	tool DispatchTool
+// DispatchTools is every dispatch tool, by the order each one declares, then by name: the order
+// dispatch-tools.ts states them in. Each generated file declares its own tool, and init sorts them,
+// since Go runs init after every package-level variable is set, whatever the order of the files.
+var DispatchTools []DispatchTool
+
+type declaredTool struct {
+	order int
+	tool  DispatchTool
 }
 
-func collectDispatchTools(first *dispatchToolEntry) []DispatchTool {
-	count := 0
-	for entry := first; entry != nil; entry = entry.next {
-		count++
+var declaredTools []declaredTool
+
+func declareTool(order int, tool DispatchTool) bool {
+	declaredTools = append(declaredTools, declaredTool{order: order, tool: tool})
+	return true
+}
+
+func init() {
+	slices.SortFunc(declaredTools, func(left, right declaredTool) int {
+		return cmp.Or(cmp.Compare(left.order, right.order), cmp.Compare(left.tool.Name, right.tool.Name))
+	})
+	DispatchTools = make([]DispatchTool, len(declaredTools))
+	for i, declared := range declaredTools {
+		DispatchTools[i] = declared.tool
 	}
-	tools := make([]DispatchTool, count)
-	for i, entry := 0, first; entry != nil; i, entry = i+1, entry.next {
-		tools[i] = entry.tool
-	}
-	return tools
 }
