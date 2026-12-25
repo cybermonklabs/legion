@@ -8,6 +8,7 @@ import type {
 } from "@legion/contracts";
 import { ASK_URGENCIES, isIdPrefix } from "@legion/contracts";
 import { textHead } from "../ask-answer";
+import { commandLine } from "../dispatch-command";
 import { type AsOfRead, type DispatchClient, DispatchServiceError } from "../dispatch-http";
 import { issueTopic, type Owner, parseDispatchRef } from "../dispatch-owner";
 import { DECISION_SUPPORT_LINE, declinedAskLines, relatedCheckLines } from "../related-check";
@@ -221,7 +222,10 @@ export async function refuseAskOffRef(
   const ref = reference.startsWith("dispatch://") ? parseDispatchRef(reference) : null;
   if (ref === null) return;
   await refuseItemOffRef(tool, "ask", ref, reference, ask, async () => {
-    const document = await resolveArtifact(client, ref.owner, ref.artifact, { canonical: true });
+    const document = await resolveArtifact(client, ref.owner, ref.artifact, {
+      canonical: true,
+      retired: ref.owner.kind === "project",
+    });
     return document.artifact.id;
   });
 }
@@ -286,6 +290,7 @@ export async function askCommand(context: CommandContext): Promise<DispatchToolR
     linkBase,
     documentOwner,
     resolveDocument,
+    hasDocumentSelector,
     writePictures,
     issue,
   } = context;
@@ -295,15 +300,44 @@ export async function askCommand(context: CommandContext): Promise<DispatchToolR
     optionalString(args, "artifact") ??
     (anchorArgs === null ? undefined : optionalString(anchorArgs, "artifact"));
   const resolved =
-    owner.kind === "project" || artifactReference === undefined
-      ? owner.kind === "project"
-        ? await resolveDocument(owner, artifactReference)
-        : undefined
-      : await resolveDocument(owner, artifactReference);
+    hasDocumentSelector || owner.kind === "project"
+      ? await resolveDocument(owner, artifactReference)
+      : undefined;
+  if (anchorArgs !== null && resolved === undefined) {
+    throw new ToolInputError(input.tool, [
+      "An ask anchor needs a document: supply anchor.artifact or a document link without a separate --issue citation.",
+    ]);
+  }
   const options = args.options;
   const multiple = optionalBoolean(args, "multiple");
   const urgency = askUrgency(args);
-  const anchored = anchorArgs && resolved ? anchor(resolved.artifact, anchorArgs) : undefined;
+  const mark = anchorArgs === null ? undefined : optionalString(anchorArgs, "mark_id");
+  const anchored =
+    anchorArgs === null || resolved === undefined
+      ? undefined
+      : mark === undefined
+        ? anchor(resolved.artifact, anchorArgs)
+        : { artifact: resolved.artifact.id, mark_id: mark };
+  if (owner.kind === "issue" && resolved !== undefined && anchored === undefined) {
+    const anchoredCommand = commandLine(input.tool, {
+      ...args,
+      anchor: { artifact: resolved.artifact.id, quote: "<exact passage>" },
+    });
+    const citationCommand = commandLine(input.tool, {
+      ...args,
+      issue: owner.issue,
+      artifact: undefined,
+      anchor: undefined,
+    });
+    throw new ToolInputError(input.tool, [
+      `An ask on issue document ${resolved.artifact.name} (${resolved.artifact.id}) needs a quoted passage or an existing ask mark. Use ${anchoredCommand}, replacing <exact passage> with the quote. For an issue ask that only cites the link, use an explicit --issue without a document target: ${citationCommand}.`,
+    ]);
+  }
+  if (anchorArgs !== null && anchored === undefined) {
+    throw new ToolInputError(input.tool, [
+      "An explicit ask anchor needs an exact quote or an existing ask mark.",
+    ]);
+  }
   const question = await writePictures(resolved, askQuestionWithRef(args));
   const askInput = {
     question,

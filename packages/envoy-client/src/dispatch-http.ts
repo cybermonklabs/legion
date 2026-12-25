@@ -1305,6 +1305,10 @@ export function readingTokenExpiry(
   );
 }
 
+export function artifactVersionPath(id: string, version: number): readonly string[] {
+  return ["api", "v1", "artifacts", id, "versions", String(version)];
+}
+
 const WRITE_RECIPIENTS_PREFERENCE = 'return=representation; include="dispatch-recipients"';
 
 export interface DispatchClientOptions {
@@ -1315,6 +1319,7 @@ export interface DispatchClientOptions {
   readonly retryNoRoute?: boolean | undefined;
   readonly userAgent?: string | undefined;
   readonly onRunWait?: ((wait: DispatchRunWait) => void) | undefined;
+  readonly onDocumentSelection?: ((kind: "probe" | "resolved", id: string) => void) | undefined;
 }
 
 export type IssueNeedsMember = "needs_add" | "needs_remove";
@@ -1332,6 +1337,7 @@ export class DispatchClient {
   readonly #retryNoRoute: boolean;
   readonly #userAgent: string;
   readonly writeRetry: DispatchWriteRetry;
+  readonly noteDocumentSelection: DispatchClientOptions["onDocumentSelection"];
   readonly #madeAt: number;
   #deadlineAt: number;
   readonly #fetch: typeof fetch;
@@ -1370,6 +1376,7 @@ export class DispatchClient {
     this.#extendable = options.deadlineMs === undefined;
     this.#stop = options.signal;
     this.#onRunWait = options.onRunWait;
+    this.noteDocumentSelection = options.onDocumentSelection;
     this.#deadlineAt = performance.now() + deadlineMs;
     this.writeRetry = options.writeRetry ?? DISPATCH_WRITE_RETRY;
     this.#sleep = options.sleep ?? sleep;
@@ -2294,7 +2301,7 @@ export class DispatchClient {
   ): Promise<ArtifactText | ArtifactVersionText> {
     return version === undefined
       ? this.#liveText(id, undefined, read)
-      : this.#read(["api", "v1", "artifacts", id, "versions", String(version)], undefined, read);
+      : this.#read(artifactVersionPath(id, version), undefined, read);
   }
 
   async specForm(id: string, version?: number): Promise<SpecFormRead> {
@@ -2322,11 +2329,7 @@ export class DispatchClient {
     read: AsOfRead = {}
   ): Promise<ArtifactFileVersion> {
     const { method, writes } = UNKEYED_REQUESTS.GET;
-    const url = this.#url(
-      ["api", "v1", "artifacts", id, "versions", String(version)],
-      undefined,
-      read.asOf
-    );
+    const url = this.#url(artifactVersionPath(id, version), undefined, read.asOf);
     return this.#noRoute(async () => {
       const { answer: response } = await this.#send(method, url, writes, undefined, "*/*");
       return this.#answerAtCut(url, response, read, async () => {

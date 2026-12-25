@@ -647,9 +647,9 @@ ioc_env_is_refusal() {
 }
 
 ioc_env_record_command() {
-    local ref="$1" rest="${1#dispatch://}"
+    local ref="$1"
     case "$ref" in
-    *"/artifact/"*) dispatch doc-read --issue "${rest%%/*}" --artifact "${ref##*/artifact/}" ;;
+    *"/artifact/"*) dispatch doc-read --ref "$ref" ;;
     *) dispatch read --ref "$ref" ;;
     esac
 }

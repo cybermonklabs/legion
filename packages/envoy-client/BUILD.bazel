@@ -51,12 +51,55 @@ _RUNTIME_READS = {
     "src/__tests__/fixtures/command-surface.json": "src/__tests__/dispatch-command-surface.test.ts",
     "src/process-exit.ts": "src/__tests__/process-exit.test.ts",
     ":ci_report_fixtures": "src/__tests__/ci-report.live.test.ts src/__tests__/ci-report-long-output.live.test.ts",
+    "src/__tests__/fixtures/artifact-route-allowances.sha256": "src/__tests__/dispatch-artifact-route-census.test.ts",
+    ":artifact_route_sources": "src/__tests__/dispatch-artifact-route-census.test.ts",
+    "//packages/pi-legion:artifact_route_sources": "src/__tests__/dispatch-artifact-route-census.test.ts",
+    ":document_selection_sources": "src/__tests__/dispatch-document-selection-boundary.test.ts",
+    "//packages/pi-legion:document_selection_sources": "src/__tests__/dispatch-document-selection-boundary.test.ts",
     "test/candidate-start.ts": "test/dispatch-stack-ready.test.ts",
     "test/ci-results-stack.ts": "test/dispatch-stack-ready.test.ts",
     "test/fixtures/standalone-nkey.conf": "src/__tests__/standalone-nkey.test.ts",
     "test/gated-cli.ts": "test/gated-step.ts",
     ":kind_at_cut_recordings": "test/kind-at-cut/recordings.ts",
 }
+
+# Keep this input set in step with the source walk in the artifact route census.
+filegroup(
+    name = "artifact_route_sources",
+    srcs = glob(
+        ["**/*." + ext for ext in ["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs", "sh", "py", "go"]],
+        exclude = [
+            "**/" + directory + "/**"
+            for directory in [
+                ".cache",
+                ".git",
+                "__generated__",
+                "coverage",
+                "dist",
+                "dist-cli",
+                "generated",
+                "node_modules",
+            ]
+        ] + [
+            "**/*" + suffix + "." + ext
+            for suffix in [".generated", ".gen", ".d"]
+            for ext in ["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs"]
+        ] + ["src/__tests__/dispatch-artifact-route-census.test.ts"],
+        allow_empty = True,  # Not every source extension exists in this package.
+    ),
+)
+
+filegroup(
+    name = "document_selection_sources",
+    srcs = glob(
+        ["src/dispatch-commands/**/*.ts"],
+        exclude = ["**/*.test.ts"],
+    ) + [
+        "src/dispatch-execute.ts",
+        "src/dispatch-http.ts",
+        "src/dispatch-picture-tools.ts",
+    ],
+)
 
 filegroup(
     name = "ci_report_fixtures",
