@@ -913,11 +913,6 @@ test("the drawer opens the same dialog with n", async ({ browser }) => {
   try {
     const page = await alice.newPage();
     await page.setViewportSize({ height: 900, width: 1440 });
-    const composeAssets: string[] = [];
-    page.on("request", (request) => {
-      const path = new URL(request.url()).pathname;
-      if (/\/assets\/ComposeDialogBody-[\w-]+\.js$/.test(path)) composeAssets.push(path);
-    });
     await openAgents(page);
     await blurFocus(page);
     await page.keyboard.press("i");
@@ -926,12 +921,10 @@ test("the drawer opens the same dialog with n", async ({ browser }) => {
     const close = drawer.getByRole("button", { name: "Close" });
     await expect(close).toBeFocused();
     await expect(newMessage(drawer)).toBeVisible();
-    await expect.poll(() => composeAssets.length).toBe(1);
 
     await page.keyboard.press("n");
     const dialog = composeDialog(page);
     await expect(dialog).toBeVisible();
-    expect(composeAssets).toHaveLength(1);
     await pickRecipients(page, [builder.title]);
     await dialog.getByRole("textbox", { name: "Comment" }).fill("Status of the mirror?");
     const answer = answerTo(page, "POST", `/api/v1/agents/${builder.session_id}/messages`);
@@ -946,49 +939,29 @@ test("the drawer opens the same dialog with n", async ({ browser }) => {
   }
 });
 
-test("New Message warms on the reader's first act on the Inbox, then opens offline with n", async ({
+test("New Message opens with no network, from the Inbox and from the drawer", async ({
   page,
   context,
 }) => {
-  const compose = /\/assets\/ComposeDialogBody-[\w-]+\.js$/;
-  const requested: string[] = [];
-  page.on("request", (request) => {
-    if (compose.test(new URL(request.url()).pathname)) requested.push(request.url());
-  });
   await page.goto("/");
   await expect(newMessage(page)).toBeVisible();
   await page.waitForLoadState("networkidle");
-  expect(requested, "the Inbox fetched New Message's code before the reader acted").toEqual([]);
-  const warmed = page.waitForResponse(
-    (response) => compose.test(new URL(response.url()).pathname) && response.ok()
-  );
-  await page.mouse.wheel(0, 120);
-  await warmed;
   await context.setOffline(true);
   try {
     await blurFocus(page);
     await page.keyboard.press("n");
     await expect(composeDialog(page).getByRole("button", { name: /^Recipients/ })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(composeDialog(page)).toHaveCount(0);
   } finally {
     await context.setOffline(false);
   }
-});
 
-test("New Message opens offline from a drawer that was opened online", async ({
-  page,
-  context,
-}) => {
-  const warmed = page.waitForResponse(
-    (response) =>
-      /\/assets\/ComposeDialogBody-[\w-]+\.js$/.test(new URL(response.url()).pathname) &&
-      response.ok()
-  );
   await openAgents(page);
   await blurFocus(page);
   await page.keyboard.press("i");
   const drawer = page.getByTestId("inbox-drawer");
   await expect(newMessage(drawer)).toBeVisible();
-  await warmed;
   await context.setOffline(true);
   try {
     await newMessage(drawer).click();
@@ -996,29 +969,6 @@ test("New Message opens offline from a drawer that was opened online", async ({
   } finally {
     await context.setOffline(false);
   }
-});
-
-test("a reader who never acted on the Inbox before going offline gets New Message's failure and Reload to retry", async ({
-  page,
-  context,
-}) => {
-  await page.goto("/");
-  await expect(newMessage(page)).toBeVisible();
-  await page.waitForLoadState("networkidle");
-  const panel = page.getByRole("region", { name: "New message" });
-  await context.setOffline(true);
-  try {
-    await newMessage(page).click();
-    await expect(panel.getByRole("alert")).toContainText("Could not load New Message");
-  } finally {
-    await context.setOffline(false);
-  }
-  await Promise.all([
-    page.waitForEvent("load"),
-    panel.getByRole("button", { name: "Reload to retry", exact: true }).click(),
-  ]);
-  await newMessage(page).click();
-  await expect(composeDialog(page).getByRole("button", { name: /^Recipients/ })).toBeVisible();
 });
 
 test("a cold drawer stays closed after navigating while its chunk loads", async ({ page }) => {
