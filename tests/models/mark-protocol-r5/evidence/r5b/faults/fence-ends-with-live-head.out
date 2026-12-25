@@ -1,0 +1,53 @@
+
+  mark_copy_test
+    1) fencedApplyWithHeadTest failed after 1 test(s)
+
+  1 failed
+
+  1) fencedApplyWithHeadTest:
+       Error [QNT508]: Expect condition does not hold true
+        at /legion/scratch/tmp/mark-model.4DXacE/r5b/faults1/tree.TDO2tO/tests/models/mark-protocol-r5/mark_copy_test.qnt:596:38
+        596:   action fencedApplyWithHeadTest_1 = init
+                                                  ^^^^
+        597:     .expect(caseMOnlyWithoutHead)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        598:     .expect(allInvariants)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^
+        599:     .then(ownerSuspend("S")).expect(caseMOnlyWithoutHead)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        600:     .expect(allInvariants)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^
+        601:     .then(fanMark).expect(caseMOnlyWithoutHead)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        602:     .expect(allInvariants)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^
+        603:     .then(fanCopy).expect(caseMOnlyWithoutHead)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        604:     .expect(allInvariants)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^
+        605:     .then(takeover).expect(caseMOnlyWithoutHead)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        606:     .expect(allInvariants)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^
+        607:     .then(reconLists).expect(caseMOnlyWithoutHead)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        608:     .expect(allInvariants)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^
+        609:     .then(reconSettle("S")).expect(caseMOnlyWithoutHead)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        610:     .expect(allInvariants)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^
+        611:     .then(reconSettle("T")).expect(caseMOnlyWithoutHead)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        612:     .expect(allInvariants)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^
+        613:     .then(plainFinishes).expect(caseMOnlyWithoutHead)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        614:     .expect(allInvariants)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^
+        615:     .then(fanDecide("S")).expect(caseMOnlyWithoutHead)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+    Use --seed=0x51a7 --match=fencedApplyWithHeadTest to repeat.
+
+error: Tests failed

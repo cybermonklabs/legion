@@ -1,0 +1,8 @@
+copy-batch-without-owner-key	noDeposedCopy	deposedCopyRefusedTest
+record-put-without-cas	versionRises	deposedRecordRefusedTest
+fence-ends-with-live-head	caseMOnlyWithoutHead	fencedApplyWithHeadTest
+fence-applies-without-head	appliedOnlyLive	fencedCaseMWithoutHeadTest
+fanout-alone-writes-raise-forward	refusedNotForward	fanoutRepairRaiseBackTest
+missing-record-forward-whatever-changed	tombstoneHolds	fanoutRepairKeepsDeletedTest
+writeback-tombstone-of-refused-create	endedIsTrue	refusedRetryAnsweredRefusedTest
+reconcile-leaves-limit	limitHasMark	limitRemovedWithRecordTest

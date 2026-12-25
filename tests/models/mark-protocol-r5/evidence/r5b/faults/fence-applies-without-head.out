@@ -1,0 +1,57 @@
+
+  mark_copy_test
+    1) fencedCaseMWithoutHeadTest failed after 1 test(s)
+
+  1 failed
+
+  1) fencedCaseMWithoutHeadTest:
+       Error [QNT508]: Expect condition does not hold true
+        at /legion/scratch/tmp/mark-model.4DXacE/r5b/faults1/tree.GxxM1h/tests/models/mark-protocol-r5/mark_copy_test.qnt:627:41
+        627:   action fencedCaseMWithoutHeadTest_1 = init
+                                                     ^^^^
+        628:     .expect(appliedOnlyLive)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        629:     .expect(allInvariants)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^
+        630:     .then(ownerSuspend("S")).expect(appliedOnlyLive)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        631:     .expect(allInvariants)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^
+        632:     .then(fanMark).expect(appliedOnlyLive)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        633:     .expect(allInvariants)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^
+        634:     .then(fanCopy).expect(appliedOnlyLive)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        635:     .expect(allInvariants)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^
+        636:     .then(headRetires("S")).expect(appliedOnlyLive)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        637:     .expect(allInvariants)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^
+        638:     .then(takeover).expect(appliedOnlyLive)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        639:     .expect(allInvariants)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^
+        640:     .then(reconLists).expect(appliedOnlyLive)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        641:     .expect(allInvariants)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^
+        642:     .then(reconSettle("S")).expect(appliedOnlyLive)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        643:     .expect(allInvariants)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^
+        644:     .then(reconSettle("T")).expect(appliedOnlyLive)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        645:     .expect(allInvariants)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^
+        646:     .then(plainFinishes).expect(appliedOnlyLive)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        647:     .expect(allInvariants)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^
+        648:     .then(fanDecide("S")).expect(appliedOnlyLive)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+    Use --seed=0x51a7 --match=fencedCaseMWithoutHeadTest to repeat.
+
+error: Tests failed

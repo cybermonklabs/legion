@@ -56,10 +56,16 @@ says "an older `taken.<sid>` under a record that a new mark took again changes n
 mark's N differs. Fan-out's answer on v89, point 1 names the same hazard for a repair ("an old one names only N").
 Possible fixes: `taken.<sid>` names the binding generation with N, and fan-out matches both; or a mark of another
 binding that takes the record again deletes `taken.<sid>` in the record's write.
+## Fault results
 
-## Next
+All 8 caught, each by its scripted run on the patched model with its target property (evidence/r5b/faults/,
+summary.txt). F2 goes to Main's fresh reader first; it is sent nowhere by the modeller.
 
-1. Fault results; the replay-before-settle variant by simulation; witnesses' coverage.
-2. Mechanism v15 into `mark_protocol.qnt` (T1, T2, T4, nonce, the marks identity trigger, the move after
-   `marks-reconciled`).
-3. Job script for 5b, README, manifest entry, REPORT-r5b.md, archive.
+## Next (Main's order, 2026-12-25)
+
+1. Push after each step.
+2. Check whether contract v89 (or the sources at hand) ties a suspend number to its binding; if so, F2 falls.
+3. Round 5a: unpack the Job's evidence; find which round-4 runs exit 1 (QNT508, QNT513) and why; first check for
+   definitions the rebuild renamed or dropped; fix runs or model; rerun in a builds Job.
+4. The replay-before-settle variant; mechanism v15 in `mark_protocol.qnt`; scripted starts at the deposed-owner
+   states for a targeted simulation; the 5b Job; README and manifest entry; both reports and both archives.
