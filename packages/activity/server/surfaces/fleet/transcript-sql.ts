@@ -105,6 +105,9 @@ const activityKinds =
 // A call is part of the assistant message on its line, so it sorts after that message's rows.
 const lastSeq = "toInt64(9223372036854775807)";
 
+// A subagent's row often has no title, but its role can name the agent that ran it.
+const title = `coalesce(nullIf(trimBoth(ifNull(title, '')), ''), if(ifNull(role, '') IN ('', 'subagent', 'main'), NULL, role))`;
+
 export const sessionsSql = `-- fleet: sessions
 WITH committed AS (${committed})
 SELECT toString(host) AS host, session_id AS id, m.1 AS path, toString(m.2) AS format,
@@ -113,7 +116,7 @@ SELECT toString(host) AS host, session_id AS id, m.1 AS path, toString(m.2) AS f
   toUnixTimestamp64Milli(if(m.7 < ${upper}, m.7, NULL)) AS endedAt, m.8 AS batch, m.9 AS lines
 FROM (
   SELECT host, session_id,
-    argMax(tuple(path, format, machine, title, parent_session, started_at, ended_at, batch, n_lines),
+    argMax(tuple(path, format, machine, ${title}, parent_session, started_at, ended_at, batch, n_lines),
       tuple(batch, n_lines, path)) AS m
   FROM transcripts.sessions WHERE session_id IN {ids:Array(String)} AND ${isCommitted}
   GROUP BY host, session_id
@@ -150,7 +153,7 @@ const treeCte = `committed AS (${committed}), edges AS (
 export const membersSql = `-- fleet: members
 WITH RECURSIVE ${treeCte}, latest AS (
   SELECT host, session_id,
-    argMax(tuple(title, parent_session, started_at, ended_at, batch), tuple(batch, n_lines, path)) AS m
+    argMax(tuple(${title}, parent_session, started_at, ended_at, batch), tuple(batch, n_lines, path)) AS m
   FROM transcripts.sessions WHERE session_id IN (SELECT session_id FROM placed) AND ${isCommitted}
   GROUP BY host, session_id
 ), reset AS (

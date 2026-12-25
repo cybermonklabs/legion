@@ -10,14 +10,22 @@ const table = (schema: string, rows: (string | number)[][]) =>
   `(SELECT * FROM values(${quote(schema)}, ${rows.map((row) => `(${row.join(",")})`).join(",")}))`;
 const box = quote(host);
 
-function session(id: string, parent: string | null, started: number, ended: number, batch: number) {
+function session(
+  id: string,
+  parent: string | null,
+  started: number,
+  ended: number,
+  batch: number,
+  { title = id as string | null, role = null as string | null } = {}
+) {
   return [
     box,
     quote(id),
     quote(path(id)),
     "'omp'",
     "NULL",
-    quote(id),
+    title === null ? "NULL" : quote(title),
+    role === null ? "NULL" : quote(role),
     parent === null ? "NULL" : quote(parent),
     time(started),
     time(ended),
@@ -79,7 +87,7 @@ const newestMessage = message("session", 15100, "user", "user", 14);
 
 const tables: Record<string, string> = {
   "transcripts.sessions": table(
-    `host String, session_id String, path String, format String, machine Nullable(String), title Nullable(String), parent_session Nullable(String), started_at ${stamp}, ended_at ${stamp}, n_lines Int64, batch Int32`,
+    `host String, session_id String, path String, format String, machine Nullable(String), title Nullable(String), role Nullable(String), parent_session Nullable(String), started_at ${stamp}, ended_at ${stamp}, n_lines Int64, batch Int32`,
     [
       session("ancestor", null, 1000, 15000, 0),
       session("session", "ancestor", 2000, 15000, 1),
@@ -87,7 +95,7 @@ const tables: Record<string, string> = {
       session("child", "session", 11000, 13000, 1),
       session("grandchild", "child", 12000, 14000, 0),
       session("old-child", "session", 2000, 9000, 1),
-      session("late-grandchild", "old-child", 11000, 13000, 1),
+      session("late-grandchild", "old-child", 11000, 13000, 1, { title: null, role: "Helper" }),
       session("stale-row", "session", 2000, 9000, 1),
       session("not-yet", "session", 12000, 19500, 2),
       session("right-edge", null, 2000, 20000, 1),
