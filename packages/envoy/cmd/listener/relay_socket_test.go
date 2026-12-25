@@ -725,13 +725,13 @@ func TestARelaySocketWhoseClientReadsNothingClosesWithinTheGrace(t *testing.T) {
 	}{
 		{name: "a revoke", code: relaySocketCloseRefused,
 			start: func(t *testing.T, rig *relaySocketRig, fake *clocktest.Fake, rec *controlWrites, token string) (time.Time, <-chan struct{}) {
-				fake.AwaitArmed(t, "the socket's first check", 1)
+				fake.AwaitArmedAt(t, "the socket's first check, at its configured interval", fake.Now().Add(testwait.PastTheRun))
 				fake.Advance(testwait.PastTheRun)
 				if ping := testwait.Receive(t, "the first check's ping", rec.calls); ping.kind != websocket.PingMessage {
 					t.Fatalf("the first check wrote a control frame of type %d, want its ping (%d)", ping.kind, websocket.PingMessage)
 				}
 				rig.revoke(token)
-				fake.AwaitArmed(t, "the socket's next check, armed once the first one's work has returned", 1)
+				fake.AwaitArmedAt(t, "the socket's next check, armed at its configured interval once the first one's work has returned", fake.Now().Add(testwait.PastTheRun))
 				before := time.Now()
 				fake.Advance(testwait.PastTheRun)
 				return before, nil
