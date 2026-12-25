@@ -390,14 +390,15 @@ func (instance adminInstance) growableBytes() int64 {
 	return max(limit-instance.Settings.DataDiskSizeGB, 0) << 30
 }
 
-// tierRule reads the cores of a tier: db-custom-<cpus>-<mib> or db-perf-optimized-N-<cpus>.
-var tierRule = regexp.MustCompile(`^(?:db-custom-([1-9][0-9]*)-[1-9][0-9]*|db-perf-optimized-N-([1-9][0-9]*))$`)
+// tierRule reads the cores of a tier: db-custom-<cpus>-<mib>, an N4 one's db-custom-N4-<cpus>-<mib>, or
+// db-perf-optimized-N-<cpus>.
+var tierRule = regexp.MustCompile(`^(?:db-custom-(?:N4-)?([1-9][0-9]*)-[1-9][0-9]*|db-perf-optimized-N-([1-9][0-9]*))$`)
 
 // tierCores is the instance's current cores, which its tier names.
 func tierCores(tier string) (float64, error) {
 	match := tierRule.FindStringSubmatch(tier)
 	if match == nil {
-		return 0, fmt.Errorf("its tier %q names no core count the gauge reads (db-custom-<cpus>-<mib>, db-perf-optimized-N-<cpus>)", tier)
+		return 0, fmt.Errorf("its tier %q names no core count the gauge reads (db-custom-<cpus>-<mib>, db-custom-N4-<cpus>-<mib>, db-perf-optimized-N-<cpus>)", tier)
 	}
 	cores, err := strconv.ParseFloat(match[1]+match[2], 64)
 	if err != nil {

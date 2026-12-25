@@ -23,7 +23,7 @@ type Reading struct {
 	FreeBytes        int64     // ProvisionedBytes − the newest database/disk/bytes_used point
 	ReserveBytes     int64     // MIN(5 + ProvisionedBytes / 2^30 / 25, 25) × 2^30: automatic increase's threshold
 	GrowableBytes    int64     // what automatic storage increase could add later; reported, never counted
-	CurrentCores     float64   // the Admin API instance's tier (db-custom-<cpus>-<mib>, db-perf-optimized-N-<cpus>)
+	CurrentCores     float64   // the Admin API instance's tier (db-custom-<cpus>-<mib>, db-custom-N4-<cpus>-<mib>, db-perf-optimized-N-<cpus>)
 	BusyCores        float64   // mean over the window's samples of utilization × that sample's reserved cores
 	NewestSample     time.Time // end time of the newest CPU sample
 	ReadAt           time.Time
