@@ -34,7 +34,6 @@ function isSecondPage(response: Response): boolean {
 test("editing an issue on page two rereads both loaded offset pages and updates the row", async ({
   page,
 }) => {
-  test.setTimeout(120_000);
   await createProject({ key: "AA", name: "Alpha" });
   for (let batch = 0; batch < 10; batch++) {
     await Promise.all(

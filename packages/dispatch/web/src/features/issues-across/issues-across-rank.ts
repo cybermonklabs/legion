@@ -35,15 +35,20 @@ function rankByIssue(reads: readonly UseQueryResult<RankAnswer>[]): IssueRanks {
   return { entries, loans };
 }
 
+export function pageRankKey({ items }: IssuesPage) {
+  if (!items?.length) return undefined;
+  return [...rankQueryPrefix, items.map(({ key }) => key).sort()] as const;
+}
+
 export function useIssuesAcrossRank(pages: readonly IssuesPage[]) {
   return useQueries({
-    queries: pages.flatMap(({ items }) => {
-      if (!items?.length) return [];
-      const keys = items.map(({ key }) => key).sort();
+    queries: pages.flatMap((page) => {
+      const queryKey = pageRankKey(page);
+      if (queryKey === undefined) return [];
       return [
         queryOptions({
-          queryFn: ({ signal }) => api.readDeliveryRank(keys, signal),
-          queryKey: [...rankQueryPrefix, keys],
+          queryFn: ({ signal }) => api.readDeliveryRank(queryKey[1], signal),
+          queryKey,
           refetchOnReconnect: false,
           refetchOnWindowFocus: false,
           retry: false,

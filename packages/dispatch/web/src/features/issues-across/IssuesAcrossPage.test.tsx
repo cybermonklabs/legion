@@ -16,12 +16,15 @@ import { IssuesAcrossPage } from "./IssuesAcrossPage";
 const PREVIEW_KEY = userPreferenceStorageKey("alice", "issues.across");
 const clientHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientHeight");
 const offsetHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetHeight");
+let viewportHeight = 600;
 
 beforeEach(() => {
   Object.defineProperty(HTMLElement.prototype, "clientHeight", {
     configurable: true,
     get() {
-      return this.dataset.testid === "issues-across-scroll" ? 600 : clientHeight?.get?.call(this);
+      return this.dataset.testid === "issues-across-scroll"
+        ? viewportHeight
+        : clientHeight?.get?.call(this);
     },
   });
   Object.defineProperty(HTMLElement.prototype, "offsetHeight", {
@@ -34,6 +37,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  viewportHeight = 600;
   window.localStorage.removeItem(PREVIEW_KEY);
   if (clientHeight === undefined) Reflect.deleteProperty(HTMLElement.prototype, "clientHeight");
   else Object.defineProperty(HTMLElement.prototype, "clientHeight", clientHeight);
@@ -96,14 +100,16 @@ function renderPage(
       })),
       read_at: items[0]?.updated_at,
       stack_lending: [],
-    })
+    }),
+  holdReread?: Promise<void>
 ) {
   const reads: string[] = [];
   const rankReads: string[][] = [];
   answerRequests(
-    http.get("/api/v2/issues", ({ request }) => {
+    http.get("/api/v2/issues", async ({ request }) => {
       const query = new URL(request.url);
       reads.push(query.search);
+      if (reads.length > 1) await holdReread;
       const offset = Number(query.searchParams.get("offset"));
       return Response.json({
         items: items.slice(offset, offset + 100),
@@ -128,6 +134,25 @@ function renderPage(
     </MemoryRouter>
   );
   return { client, reads, rankReads };
+}
+
+type IssueWrite = Extract<
+  DispatchEvent,
+  { type: "issue.updated" | "issue.closed" | "issue.created" }
+>;
+
+function issueWrite(type: IssueWrite["type"], payload: IssueWrite["payload"]): IssueWrite {
+  return {
+    actor: { kind: "user", id: "alice" },
+    created_at: payload.updated_at,
+    id: payload.last_seq,
+    issue_key: payload.key,
+    notify: false,
+    payload,
+    project: payload.project,
+    seq: payload.last_seq,
+    type,
+  };
 }
 
 test("with the Issues across projects preview off, /issues is not found and reads no issues", async () => {
@@ -227,13 +252,15 @@ test("loading a second offset page sends a separate rank request for its sorted 
   expect(await screen.findByText("102 open issues in board order.")).toBeVisible();
 });
 
-test("a live issue write rereads the List and removes a former blocker’s inherited rank", async () => {
+test("a blocker change refreshes rank and keeps focus on the unchanged title link", async () => {
   window.localStorage.setItem(PREVIEW_KEY, "on");
   const lender = { ...issue("AA-2"), blocked_by: ["BB-1"], needs: ["BB-1"] };
   const items = [lender, issue("BB-1")];
   let lends = true;
-  const { client, reads, rankReads } = renderPage(items, (keys) =>
-    Response.json({
+  const rankAnswer = Promise.withResolvers<void>();
+  const { client, reads, rankReads } = renderPage(items, async (keys) => {
+    if (!lends) await rankAnswer.promise;
+    return Response.json({
       order: keys.map((key) => {
         const inherits = lends && key === "BB-1";
         return {
@@ -247,46 +274,142 @@ test("a live issue write rereads the List and removes a former blocker’s inher
       }),
       read_at: lender.updated_at,
       stack_lending: [],
-    })
-  );
+    });
+  });
   const blocker = within(await screen.findByRole("row", { name: "BB-1 Work BB-1" }));
   expect(await blocker.findByText(/^Ranked by/)).toBeVisible();
   expect(rankReads).toEqual([["AA-2", "BB-1"]]);
+  const title = blocker.getByRole("link", { name: "BB-1 Work BB-1" });
+  act(() => title.focus());
+  expect(title).toHaveFocus();
   lends = false;
   const changed = { ...lender, blocked_by: [], needs: [], title: "Renamed lender", last_seq: 3 };
   items[0] = changed;
-  const incoming: DispatchEvent = {
-    actor: { kind: "user", id: "alice" },
-    created_at: lender.updated_at,
-    id: 3,
-    issue_key: lender.key,
-    notify: false,
-    payload: {
-      ...changed,
-      ancestors: [],
-      changed: ["title", "blocked_by"],
-      external_links: [],
-      number: 2,
-      project: "AA",
-    },
+  const incoming = issueWrite("issue.updated", {
+    ...changed,
+    ancestors: [],
+    changed: ["title", "blocked_by"],
+    external_links: [],
+    number: 2,
     project: "AA",
-    seq: 3,
-    type: "issue.updated",
-  };
-  await act(async () => {
-    refreshQueries(client, eventRefreshTargets(incoming, "alice"));
   });
-  await waitFor(
-    () => {
+  try {
+    await act(async () => {
+      refreshQueries(client, eventRefreshTargets(incoming, "alice"));
+    });
+    await waitFor(() => {
       expect(reads).toHaveLength(2);
       expect(rankReads).toEqual([
         ["AA-2", "BB-1"],
         ["AA-2", "BB-1"],
       ]);
-    },
-    { timeout: 1500 }
-  );
+    });
+  } finally {
+    await act(async () => rankAnswer.resolve());
+  }
   expect(await screen.findByRole("row", { name: "AA-2 Renamed lender" })).toBeVisible();
   expect(await blocker.findByText("Own delivery rank")).toBeVisible();
   expect(blocker.queryByText(/^Ranked by/)).toBeNull();
+  expect(title).toHaveFocus();
+  expect(blocker.getByRole("link", { name: "BB-1 Work BB-1" })).toBe(title);
 });
+
+test.each(["new", "cached"] as const)(
+  "closing a visible issue rereads the List once and asks for rank only for its %s settled keys",
+  async (settled) => {
+    window.localStorage.setItem(PREVIEW_KEY, "on");
+    const closing = issue("BB-1");
+    const items = [closing, issue("AA-2")];
+    const listAnswer = Promise.withResolvers<void>();
+    const { client, reads, rankReads } = renderPage(items, undefined, listAnswer.promise);
+    expect(await screen.findAllByText("Own delivery rank")).toHaveLength(2);
+    if (settled === "cached") {
+      client.setQueryData(["issues-across-rank", ["AA-2"]], {
+        order: [
+          { done_boundary: [], inherits: false, issue: "AA-2", rank_chain: [], rank_inputs: [] },
+        ],
+        read_at: closing.updated_at,
+        stack_lending: [],
+      });
+    }
+    items.shift();
+    try {
+      await act(async () => {
+        refreshQueries(
+          client,
+          eventRefreshTargets(
+            issueWrite("issue.closed", {
+              ...closing,
+              ancestors: [],
+              changed: ["status", "closed_at"],
+              closed_at: closing.updated_at,
+              external_links: [],
+              last_seq: 3,
+              number: 1,
+              project: "BB",
+              status: "done",
+            }),
+            "alice"
+          )
+        );
+      });
+      await waitFor(() => expect(reads).toHaveLength(2));
+    } finally {
+      await act(async () => listAnswer.resolve());
+    }
+    expect(await screen.findByText("1 open issue in board order.")).toBeVisible();
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    expect(rankReads).toEqual([["AA-2", "BB-1"], ["AA-2"]]);
+    expect(reads).toEqual(Array(2).fill("?limit=100&offset=0&open=true&sort=rank"));
+  }
+);
+
+test.each(["Show more", "scroll", "scroll with no wheel"] as const)(
+  "a create event with the last row drawn leaves the next page for %s",
+  async (action) => {
+    window.localStorage.setItem(PREVIEW_KEY, "on");
+    viewportHeight = 4740;
+    const items = Array.from({ length: 100 }, (_, index) => issue(`AA-${index + 1}`));
+    const { client, reads } = renderPage(items);
+    expect(await screen.findByRole("row", { name: "AA-100 Work AA-100" })).toBeVisible();
+    const created = issue("AA-101");
+    items.push(created);
+    await act(async () => {
+      refreshQueries(
+        client,
+        eventRefreshTargets(
+          issueWrite("issue.created", {
+            ...created,
+            ancestors: [],
+            changed: ["title"],
+            external_links: [],
+            last_seq: 3,
+            number: 101,
+            project: "AA",
+          }),
+          "alice"
+        )
+      );
+    });
+    await waitFor(() => {
+      expect(reads.length).toBeGreaterThanOrEqual(2);
+      expect(client.isFetching()).toBe(0);
+    });
+    expect(reads).toEqual(Array(2).fill("?limit=100&offset=0&open=true&sort=rank"));
+    expect(screen.getByText("Showing 100 of 101 open issues in board order.")).toBeVisible();
+    if (action !== "Show more") {
+      const scroller = screen.getByTestId("issues-across-scroll");
+      act(() => {
+        if (action === "scroll") {
+          scroller.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: 62 }));
+        }
+        scroller.scrollTop = 62;
+        scroller.dispatchEvent(new Event("scroll"));
+      });
+    } else {
+      await userEvent.setup().click(screen.getByRole("button", { name: "Show more" }));
+    }
+    expect(await screen.findByRole("row", { name: "AA-101 Work AA-101" })).toBeVisible();
+    expect(reads.at(-1)).toBe("?limit=100&offset=100&open=true&sort=rank");
+  }
+);

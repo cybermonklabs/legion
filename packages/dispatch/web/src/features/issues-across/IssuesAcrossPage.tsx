@@ -17,6 +17,7 @@ import { QueryError } from "../../components/QueryError";
 import { ShowMore } from "../../components/ShowMore";
 import { useTableLayout } from "../../components/table-layout";
 import { textPrimaryOnCanvas, textSecondaryOnCanvas } from "../../theme/shell-classes";
+import { thePageMovedIt } from "../doc/readers-scroll";
 import {
   AllInContext,
   issueTableLayout,
@@ -139,18 +140,30 @@ function IssuesAcrossTable({
     state: TABLE_STATE,
     viewKey: "open-rank",
   });
-  const lastDrawn = model.virtualizer.getVirtualItems().at(-1)?.index;
+  const { scrollRef } = layout;
+  const { virtualizer } = model;
   useEffect(() => {
-    if (
-      hasMore &&
-      !loadingMore &&
-      moreError === undefined &&
-      lastDrawn !== undefined &&
-      lastDrawn >= rows.length - NEAR_END_ROWS
-    ) {
-      onLoadMore();
-    }
-  }, [hasMore, lastDrawn, loadingMore, moreError, onLoadMore, rows.length]);
+    const scroller = scrollRef.current;
+    if (scroller === null || !hasMore || loadingMore || moreError !== undefined) return;
+    let top = scroller.scrollTop;
+    let frame: number | undefined;
+    const onScroll = () => {
+      const next = scroller.scrollTop;
+      const movedDown = next > top && !thePageMovedIt(scroller);
+      top = next;
+      if (!movedDown || frame !== undefined) return;
+      frame = requestAnimationFrame(() => {
+        frame = undefined;
+        const lastDrawn = virtualizer.getVirtualItems().at(-1)?.index;
+        if (lastDrawn !== undefined && lastDrawn >= rows.length - NEAR_END_ROWS) onLoadMore();
+      });
+    };
+    scroller.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      scroller.removeEventListener("scroll", onScroll);
+      if (frame !== undefined) cancelAnimationFrame(frame);
+    };
+  }, [hasMore, loadingMore, moreError, onLoadMore, rows.length, scrollRef, virtualizer]);
 
   return (
     <AllInContext.Provider value={issues.length === total}>
