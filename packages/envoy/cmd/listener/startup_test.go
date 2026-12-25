@@ -47,7 +47,7 @@ func TestTheV1APIIsServedWhileAnotherTaskHoldsTheDurable(t *testing.T) {
 	t.Cleanup(client.Close)
 	old, _ := durableHeldElsewhere(t, uri, "listener-"+machineID)
 
-	listener := startListenerProcess(t, promptListenerBinary(t), client.Conn.ConnectedUrl(), machineID,
+	listener := startListenerProcess(t, heldRequestWaitListenerBinary(t), client.Conn.ConnectedUrl(), machineID,
 		"ENVOY_WEBHOOKS=github", "ENVOY_GITHUB_WEBHOOK_SECRET="+secret, "ENVOY_REVIEWER_APP_ID=1")
 	t.Cleanup(func() {
 		if t.Failed() {
@@ -156,7 +156,7 @@ func TestARoleMessageReachesItsHolderOnceAcrossTwoTasksOfOneMachine(t *testing.T
 		t.Fatalf("connect bus: %v", err)
 	}
 	t.Cleanup(client.Close)
-	binary := promptListenerBinary(t)
+	binary := heldRequestWaitListenerBinary(t)
 	uri := client.Conn.ConnectedUrl()
 	old := startListenerProcess(t, binary, uri, machineID)
 	old.waitHealthy(t)
@@ -759,7 +759,7 @@ func TestTheListenerServesWithoutTheTaskBucketsReads(t *testing.T) {
 	seed, public := testnats.User(t)
 	granted := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: grant})
 	bustest.ProvisionURL(t, granted.AdminURL, 1)
-	listener := startListenerProcessAsIs(t, cmdtest.Build(t, "envoy-listener"), granted.URL(), machineID, "NATS_NKEY_SEED="+seed)
+	listener := startListenerProcessAsIs(t, heldRequestWaitListenerBinary(t), granted.URL(), machineID, "NATS_NKEY_SEED="+seed)
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("the listener's output:\n%s", listener.Output.String())
