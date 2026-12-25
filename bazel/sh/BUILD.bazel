@@ -35,3 +35,13 @@ cc_binary(
 )
 
 all_files()
+
+sh_binary(
+    name = "row328_load_under",
+    srcs = ["row328-load-under.sh"],
+    data = [
+        "row328-sample.py",
+        ":test_path_ci",
+        "//:tree",
+    ],
+)
