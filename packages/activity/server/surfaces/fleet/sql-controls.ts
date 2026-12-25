@@ -290,9 +290,14 @@ const controls = {
     assertion: "Latest call and repeats",
   },
   "call-order": {
-    find: "toInt64(9223372036854775807), c.started_at, 'tool_call'",
+    find: "toInt64(9223372036854775807) - 1, c.started_at, 'tool_call'",
     replace: "toInt64(0), c.started_at, 'tool_call'",
     assertion: "First live event",
+  },
+  "response-order": {
+    find: "toInt64(9223372036854775807), u.ts, 'assistant'",
+    replace: "toInt64(0), u.ts, 'assistant'",
+    assertion: "Tree member first event",
   },
   dedupe: {
     find: "argMax(tuple(ts, cost), b) AS r FROM priced GROUP BY h, s, response",

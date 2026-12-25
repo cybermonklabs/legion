@@ -169,8 +169,11 @@ FROM latest AS l INNER JOIN placed AS p ON p.session_id = l.session_id
 LEFT JOIN reset AS x ON x.host = l.host AND x.session_id = l.session_id
 WHERE l.m.3 < ${upper}`;
 
-// The first conversation record of every member. The response row of a message carries no part
-// kind, so it is left out here.
+// The first conversation record of every member. A message's response row carries no part kind,
+// so on its line it sorts after the message's parts and calls; alone, it is an empty response.
+// A first record lies near the top of its file, and reading only the top keeps this read short.
+// A member whose first record lies further down has no first event.
+const firstLines = 2_000;
 export const firstsSql = `-- fleet: firsts
 WITH RECURSIVE ${treeCte}, members AS (
   SELECT host, session_id, argMax(path, tuple(batch, n_lines, path)) AS path FROM transcripts.sessions
@@ -182,13 +185,20 @@ WITH RECURSIVE ${treeCte}, members AS (
   FROM transcripts.messages AS m ${afterReset("m")}
   WHERE (m.host, m.session_id, m.raw_file) IN (SELECT host, session_id, path FROM members)
     AND (m.host, m.batch) IN (SELECT host, batch FROM committed) AND m.batch >= ifNull(x.reset_batch, 0)
-    AND m.kind IN ('user', 'assistant', 'thinking') AND m.raw_line > 0 AND (m.ts IS NULL OR m.ts < ${upper})
+    AND m.kind IN ('user', 'assistant', 'thinking') AND m.raw_line BETWEEN 1 AND ${firstLines}
+    AND (m.ts IS NULL OR m.ts < ${upper})
   UNION ALL
-  SELECT c.host, c.session_id, toInt64(c.raw_line), ${lastSeq}, c.started_at, 'tool_call', 'tool_call'
+  SELECT c.host, c.session_id, toInt64(c.raw_line), ${lastSeq} - 1, c.started_at, 'tool_call', 'tool_call'
   FROM transcripts.tool_calls AS c ${afterReset("c")}
   WHERE (c.host, c.session_id, c.raw_file) IN (SELECT host, session_id, path FROM members)
     AND (c.host, c.batch) IN (SELECT host, batch FROM committed) AND c.batch >= ifNull(x.reset_batch, 0)
-    AND c.raw_line > 0 AND (c.started_at IS NULL OR c.started_at < ${upper})
+    AND c.raw_line BETWEEN 1 AND ${firstLines} AND (c.started_at IS NULL OR c.started_at < ${upper})
+  UNION ALL
+  SELECT u.host, u.session_id, toInt64(u.raw_line), ${lastSeq}, u.ts, 'assistant', 'assistant'
+  FROM transcripts.usage AS u ${afterReset("u")}
+  WHERE (u.host, u.session_id, u.raw_file) IN (SELECT host, session_id, path FROM members)
+    AND (u.host, u.batch) IN (SELECT host, batch FROM committed) AND u.batch >= ifNull(x.reset_batch, 0)
+    AND u.role = 'assistant' AND u.raw_line BETWEEN 1 AND ${firstLines} AND (u.ts IS NULL OR u.ts < ${upper})
 )
 SELECT toString(host) AS host, session_id AS id, toUnixTimestamp64Milli(first.1) AS firstAt,
   first.2 AS firstKind, first.3 AS firstRole
