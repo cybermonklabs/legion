@@ -154,6 +154,7 @@ func (o *readOrder) routeFaults(handler *node) []finding {
 			return
 		}
 		seen[n] = true
+		o.c.meet(n, readOrderWalk)
 		o.helper(n)
 		faults = append(faults, o.helpers[n].faults...)
 		read := o.function(n)
@@ -168,8 +169,8 @@ func (o *readOrder) routeFaults(handler *node) []finding {
 			if c.atCall {
 				continue
 			}
-			for _, callee := range c.callees {
-				if callee != nil && !o.admitted(callee.name, nil) {
+			for _, callee := range o.c.callEdges(c, everyView) {
+				if !o.admitted(callee.name, nil) {
 					visit(callee)
 				}
 			}
@@ -430,6 +431,10 @@ func (o *readOrder) call(n *node, c *ast.CallExpr, flags []string) ([]string, []
 			what = "a write to the http.ResponseWriter, " + types.ExprString(c.Fun) + ","
 			break
 		}
+		if rendered := o.renderedBy(n, c, flags); rendered != "" {
+			what = "a call of " + types.ExprString(c.Fun) + ", which runs " + rendered + " on a value it is handed,"
+			break
+		}
 		if !sendsStatement(fn) {
 			return nil, nil
 		}
@@ -453,6 +458,20 @@ func (o *readOrder) call(n *node, c *ast.CallExpr, flags []string) ([]string, []
 	}
 	return nil, []finding{{at: c.Pos(), check: checkRule, subject: n.function(), message: what + " comes before its read check (" + readCheckName +
 		"): only the request's shape and the caller's class and scopes may come first (Census.RowIndependent), so move it after the check"}}
+}
+
+func (o *readOrder) renderedBy(n *node, c *ast.CallExpr, flags []string) string {
+	for _, each := range n.calls {
+		if each.expr != c {
+			continue
+		}
+		for _, rendered := range each.renders {
+			if !o.admitted(rendered.name, flags) {
+				return rendered.name
+			}
+		}
+	}
+	return ""
 }
 
 func (o *readOrder) writesAnswer(c *ast.CallExpr, fn *types.Func) bool {
@@ -495,7 +514,7 @@ func (o *readOrder) checkStatement(n *node, statement ast.Stmt) (check string, b
 	}
 	var operands []ast.Expr
 	for _, term := range disjuncts(ifStmt.Cond) {
-		if check, skips := o.checkTerm(n, term); check != "" {
+		if check, c, skips := o.checkTerm(n, term); check != "" {
 			for _, guard := range skips {
 				fault(guard, "skips the check where it is false")
 			}
@@ -504,7 +523,7 @@ func (o *readOrder) checkStatement(n *node, statement ast.Stmt) (check string, b
 					fault(operand, "takes the branch with no refusal of its own")
 				}
 			}
-			return check, before, faults, true
+			return check, before, append(faults, o.operandFaults(n, c)...), true
 		}
 		before = append(before, term)
 		operands = append(operands, term)
@@ -512,26 +531,62 @@ func (o *readOrder) checkStatement(n *node, statement ast.Stmt) (check string, b
 	return "", nil, nil, false
 }
 
-func (o *readOrder) checkTerm(n *node, term ast.Expr) (check string, skips []ast.Expr) {
+func (o *readOrder) checkTerm(n *node, term ast.Expr) (check string, c *ast.CallExpr, skips []ast.Expr) {
 	terms := conjuncts(term)
 	negated, isNot := ast.Unparen(terms[len(terms)-1]).(*ast.UnaryExpr)
 	if !isNot || negated.Op != token.NOT {
-		return "", nil
+		return "", nil, nil
 	}
 	c, isCall := ast.Unparen(negated.X).(*ast.CallExpr)
 	if !isCall {
-		return "", nil
+		return "", nil, nil
 	}
 	check = o.readCheck(n, c)
 	if check == "" {
-		return "", nil
+		return "", nil, nil
 	}
 	for _, guard := range terms[:len(terms)-1] {
 		if !nilGuard(guard, c) {
 			skips = append(skips, guard)
 		}
 	}
-	return check, skips
+	return check, c, skips
+}
+
+func (o *readOrder) operandFaults(n *node, check *ast.CallExpr) []finding {
+	var faults []finding
+	for _, operand := range append([]ast.Expr{check.Fun}, check.Args...) {
+		for _, c := range callsIn(operand) {
+			for _, each := range n.calls {
+				if each.expr != c {
+					continue
+				}
+				name := types.ExprString(c.Fun)
+				switch {
+				case each.called != nil:
+					name = funcName(each.called)
+				case isFuncLit(c.Fun):
+					name = "a function literal"
+				}
+				what := "a call of " + name + ", which reads rows,"
+				switch {
+				case each.throughUnread:
+					what = "a call through a value, " + name + ", which the census cannot follow,"
+				case !o.c.reaches(each):
+					continue
+				}
+				faults = append(faults, finding{at: c.Pos(), check: checkRule, subject: n.function(), message: what + " comes before its read check (" +
+					readCheckName + ") in an argument of the check: only the request's shape and the caller's class and scopes may come first, so move it " +
+					"after the check"})
+			}
+		}
+	}
+	return faults
+}
+
+func isFuncLit(expression ast.Expr) bool {
+	_, ok := ast.Unparen(expression).(*ast.FuncLit)
+	return ok
 }
 
 func nilGuard(guard ast.Expr, c *ast.CallExpr) bool {
@@ -609,6 +664,7 @@ func (o *readOrder) helperFirst(h *node) readFirstOf {
 				if c, isCall := ast.Unparen(term).(*ast.CallExpr); isCall {
 					if fn := o.c.calledFunc(c); fn != nil && funcName(fn) == readCheckName {
 						read.faults = append(read.faults, o.before(h, before)...)
+						read.faults = append(read.faults, o.operandFaults(h, c)...)
 						read.found = []string{h.name + " " + readCheckName}
 						return read
 					}

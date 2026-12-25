@@ -52,7 +52,8 @@ var planted = Census{
 			"plantstore.Store.Mark": {Kind: Holds, Reason: "no input of the step and no stored row can make it refuse"},
 		},
 	},
-	AtCalls: plantedAtCalls,
+	AtCalls:       plantedAtCalls,
+	AtCallReasons: plantedAtCallReasons,
 }
 
 var plantedAtCalls = map[SiteKey][]string{
@@ -64,6 +65,18 @@ var plantedAtCalls = map[SiteKey][]string{
 	{Function: "api.server.judgeA", Form: atCallForm, Ordinal: 6}: {"plantstore.checker.Check"},
 	{Function: "api.server.judgeA", Form: atCallForm, Ordinal: 7}: {"api.refuseClosedIssue"},
 	{Function: "api.server.judgeC", Form: atCallForm, Ordinal: 1}: {"plantstore.Store.Stamp"},
+}
+
+var plantedAtCallReasons = map[string]string{
+	"api.server.decideBeneath": "a planted rule only the call decides",
+	"api.checkProvedByCI":      "a planted rule only the call decides",
+	"api.refuseAfterAtCall":    "a planted rule only the call decides",
+	"api.writeRefusalDirectly": "a planted rule only the call decides",
+	"api.noRefusal":            "a planted rule only the call decides",
+	"plantstore.Store.Quiet":   "a planted rule only the call decides",
+	"plantstore.checker.Check": "a planted rule only the call decides",
+	"api.refuseClosedIssue":    "a planted rule only the call decides",
+	"plantstore.Store.Stamp":   "a planted rule only the call decides",
 }
 
 func handler(file string, line int, route, rule, codes string) string {
@@ -104,10 +117,15 @@ var fallbacks = []string{
 	reported(census, 89, "rule", "api.server.writeHandlerError", "its fallback answers 409 ALREADY_ACTIONED to an error none of its branches maps"),
 }
 
+var renderingRefusals = []string{
+	reported(plantstore, 25, "rule", "plantstore.WordsError.Error", "a method that renders or unwraps a value makes 409 ISSUE_CLOSED"),
+	reported(plantstore, 38, "rule", "plantstore.SealedWrap.Unwrap", "a method that renders or unwraps a value makes 409 ISSUE_CLOSED"),
+}
+
 func TestWhileNoJudgeReachesARuleEachIsReported(t *testing.T) {
 	t.Parallel()
 	blind := planted
-	blind.AtCalls = nil
+	blind.AtCalls, blind.AtCallReasons = nil, nil
 	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "blind"), newAnalyzer(held(t, blind, "blind")), linttest.Unmatched, apiTree),
 		fallbacks[0],
 		reported(census, 179, "rule", "api.server.refuseForeignSession", "each covered route: the function literal #1 in api.server.refuseForeignSession "+
@@ -145,6 +163,7 @@ func TestWhileNoJudgeReachesARuleEachIsReported(t *testing.T) {
 		fallbacks[1],
 		handler(plantstore, 112, routeC, "plantstore.Store.Stamp", "409 PRECONDITION_FAILED; beneath it plantstore.Store.Stamp (internal/dispatch/plantstore/store.go:112) 409 PRECONDITION_FAILED"),
 		handler(plantstore, 126, routeC, "plantstore.Store.Visibility", "409 PRECONDITION_FAILED; beneath it plantstore.Store.Visibility (internal/dispatch/plantstore/store.go:126) 409 PRECONDITION_FAILED"),
+		renderingRefusals[0], renderingRefusals[1],
 		handler(plantstore, 46, routeA, "plantstore.Store.Apply", "400 ARTIFACT_LINKED, 400 LABELS_INPUT, 400 PARENT_INPUT, 409 ISSUE_CLOSED, 409 PRECONDITION_FAILED; "+
 			"beneath it plantdeep.Check (internal/dispatch/plantdeep/deep.go:8) 400 PARENT_INPUT; plantstore.locked (internal/dispatch/plantstore/store.go:75) 409 PRECONDITION_FAILED; "+
 			"plantstore.pointerCheck.decide (internal/dispatch/plantstore/store.go:105) 400 ARTIFACT_LINKED; plantstore.sealed (internal/dispatch/plantstore/store.go:68) 409 ISSUE_CLOSED; "+
@@ -167,6 +186,7 @@ func TestEachHiddenRowRouteReadsItsRowAfterItsReadCheck(t *testing.T) {
 	t.Parallel()
 	file := "internal/dispatch/api/readfirst.go"
 	first := "comes before its read check (api.server.requireCallerReads): only the request's shape and the caller's class and scopes may come first"
+	inArgument := "comes before its read check (api.server.requireCallerReads) in an argument of the check"
 	early := "it returns before its read check (api.server.requireCallerReads) where no refusal came first"
 	operand := "an operand of the condition of its read check, "
 	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "readfirst"), newAnalyzer(held(t, readFirstCensus, "readfirst")), linttest.Unmatched, apiTree),
@@ -186,7 +206,12 @@ func TestEachHiddenRowRouteReadsItsRowAfterItsReadCheck(t *testing.T) {
 		reported(file, 384, checkRule, "api.server.recordResolution", "PUT /api/v2/asks/{id}/resolved-state: a call of api.server.askClosed "+first),
 		reported(file, 416, checkRule, "api.server.recordWithoutCheck", "POST /api/v1/asks/{id}/resolve-unchecked: no read check ("+readCheckName+") comes first in its worker"),
 		reported(file, 417, checkRule, "api.server.recordWithoutCheck", "POST /api/v1/asks/{id}/resolve-unchecked: a call of api.server.loadRow "+first),
-		reported(file, 441, checkRule, "api.server.resolveAskBeforeReadCheck", "POST /api/v1/asks/{id}/resolve-before-check: a call of api.server.lockedRowForCorrection "+first),
+		reported(file, 445, checkRule, "api.server.resolveAskBeforeReadCheck", "POST /api/v1/asks/{id}/resolve-before-check: a call of api.server.lockedRowForCorrection "+first),
+		reported(file, 468, checkRule, "api.server.resolveAskInCheck", "POST /api/v1/asks/{id}/resolve-in-check: a call of api.server.rowRequest, which reads rows, "+inArgument),
+		reported(file, 474, checkRule, "api.server.resolveAskInCheckLiteral", "POST /api/v1/asks/{id}/resolve-in-check-literal: a call of a function literal, which reads rows, "+
+			inArgument),
+		reported(file, 483, checkRule, "api.server.requireRowRequestReads", "POST /api/v1/asks/{id}/resolve-in-helper-check: a call of api.server.rowRequest, which reads rows, "+
+			inArgument),
 		reported(file, 4, checkInput, "access.CredentialCovers", ""),
 		reported(file, 4, checkInput, "api.handlerErrorWriters", ""),
 		reported(file, 4, checkInput, "api.refuseMissingScope", ""),
@@ -214,6 +239,7 @@ func TestOnceEachJudgeReachesWhatAJudgeMayOnlyTheWrongOnesAreReported(t *testing
 		reported(judges, 85, "atcall", "api.server.judgeA", "names at-call plantstore.Store.Quiet, an entry of another package whose walk reaches no rule"),
 		reported(judges, 86, "atcall", "api.server.judgeA", "names at-call plantstore.checker.Check, an unexported function of another package"),
 		reported(judges, 87, "atcall", "api.server.judgeA", "names at-call api.refuseClosedIssue with 410 ARTIFACT_DELETED, which the census finds nowhere beneath it"),
+		renderingRefusals[0], renderingRefusals[1],
 	)
 }
 
@@ -230,7 +256,10 @@ func TestAnAtCallNamesTheRulesOfItsEntry(t *testing.T) {
 	shifted.AtCalls[judgeA(5)] = []string{}
 	shifted.AtCalls[judgeA(8)] = []string{"api.checkProvedByCI"}
 	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "full"), newAnalyzer(held(t, shifted, "full")), linttest.Unmatched, apiTree),
-		fallbacks[0], persisting[0], persisting[1], persisting[2], persisting[3], persisting[4], persisting[5], persisting[6],
+		fallbacks[0], persisting[0], persisting[1], persisting[2], persisting[3], persisting[4],
+		reported(census, 546, "atcall", "api.writeRefusalDirectly", "Census.AtCallReasons gives a reason for api.writeRefusalDirectly, which no entry of Census.AtCalls names"),
+		reported(census, 550, "atcall", "api.noRefusal", "Census.AtCallReasons gives a reason for api.noRefusal, which no entry of Census.AtCalls names"),
+		persisting[5], persisting[6],
 		reported(census, 6, "held", "api.writeRefusalDirectly", "Census.Held pins what atcall api.writeRefusalDirectly holds, and the census has no such stop"),
 		reported(census, 6, "matrix", states, noMatrix),
 		fallbacks[1],
@@ -238,10 +267,13 @@ func TestAnAtCallNamesTheRulesOfItsEntry(t *testing.T) {
 		reported(judges, 21, "atcall", "api.server.judgeA", "names at-call api.checkProvedByCI with 409 ISSUE_CLOSED, which the census finds nowhere beneath it"),
 		reported(judges, 24, "atcall", "api.server.judgeA", "names at-call api.server.decideBeneath with 409 CHECK_PROVED_BY_CI, which the census finds nowhere beneath it"),
 		reported(judges, 83, "atcall", "api.server.judgeA", "its ruleAtCallOf call 3 has no entry in Census.AtCalls"),
+		reported(judges, 84, "atcall", "api.server.judgeA", "the entry of its ruleAtCallOf call 4 in Census.AtCalls names api.renamedAway, which has no reason in Census.AtCallReasons"),
 		reported(judges, 84, "atcall", "api.server.judgeA", "the entry of its ruleAtCallOf call 4 in Census.AtCalls names api.renamedAway, which is no function of package api"),
 		reported(judges, 85, "atcall", "api.server.judgeA", "the entry of its ruleAtCallOf call 5 in Census.AtCalls names no rule"),
 		reported(judges, 86, "atcall", "api.server.judgeA", "names at-call plantstore.checker.Check, an unexported function of another package"),
 		reported(judges, 87, "atcall", "api.server.judgeA", "names at-call api.refuseClosedIssue with 410 ARTIFACT_DELETED, which the census finds nowhere beneath it"),
+		renderingRefusals[0], renderingRefusals[1],
+		reported(plantstore, 5, "atcall", "plantstore.Store.Quiet", "Census.AtCallReasons gives a reason for plantstore.Store.Quiet, which no entry of Census.AtCalls names"),
 	)
 }
 
@@ -282,6 +314,7 @@ func TestAStaleStopIsReported(t *testing.T) {
 		reported(judges, 85, "atcall", "api.server.judgeA", "names at-call plantstore.Store.Quiet"),
 		reported(judges, 86, "atcall", "api.server.judgeA", "names at-call plantstore.checker.Check"),
 		reported(judges, 87, "atcall", "api.server.judgeA", "names at-call api.refuseClosedIssue"),
+		renderingRefusals[0], renderingRefusals[1],
 		reported(plantstore, 5, "stop", "plantstore.Store.Renamed", "the walk stop names no function"),
 	)
 }
@@ -401,7 +434,11 @@ var counted = Census{
 			"plantstore.Store.SweepAll": {Kind: Drops, Reason: "a sweep that answers the first lock refusal it met"},
 		},
 	},
-	AtCalls:        map[SiteKey][]string{{Function: "api.server.judgeA", Form: atCallForm, Ordinal: 1}: {"plantstore.Store.Hold", "plantstore.Store.Note"}},
+	AtCalls: map[SiteKey][]string{{Function: "api.server.judgeA", Form: atCallForm, Ordinal: 1}: {"plantstore.Store.Hold", "plantstore.Store.Note"}},
+	AtCallReasons: map[string]string{
+		"plantstore.Store.Hold": "a planted rule only the call decides",
+		"plantstore.Store.Note": "a planted rule only the call decides",
+	},
 	BatchCallbacks: map[string]string{"plantstore.statement.fn": "Send copies it from the batch it sends, so Close runs that batch's own callbacks"},
 }
 
@@ -460,7 +497,8 @@ func TestEachStopHoldsOnlyWhatItPins(t *testing.T) {
 func TestEachRuleWithNoStateInTheVerdictMatrixIsReported(t *testing.T) {
 	t.Parallel()
 	matrix := "internal/dispatch/api/capability_matrix_test.go"
-	table := held(t, Census{StatusAnswerers: answerers, AtCalls: map[SiteKey][]string{{Function: "api.server.judgeA", Form: atCallForm, Ordinal: 1}: {"api.refuseFive"}}}, "matrix")
+	table := held(t, Census{StatusAnswerers: answerers, AtCalls: map[SiteKey][]string{{Function: "api.server.judgeA", Form: atCallForm, Ordinal: 1}: {"api.refuseFive"}},
+		AtCallReasons: map[string]string{"api.refuseFive": "a planted rule only the call decides"}}, "matrix")
 	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "matrix"), newAnalyzer(table), linttest.Unmatched, apiTree),
 		reported(matrix, 18, "matrix", "capabilityMatrixCase", "a capabilityMatrixCase whose tool or state is not written"),
 		reported(matrix, 30, "matrix", "api.refuseOne", "the state of api.refuseOne names dispatch_a/ghost, which no capabilityMatrixCase literal declares"),

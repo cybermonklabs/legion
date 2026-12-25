@@ -17,6 +17,7 @@ var forwarded = Census{
 	Mappings:        []Mapping{noRowsMapping},
 	DepsFields:      map[string]string{endpointToken: "main sets a literal that indexes"},
 	MainHashes:      map[string]string{endpointToken: dialHash},
+	DepsReads:       map[string]map[string]string{endpointToken: dialReads},
 	ResultOnly:      map[string]string{"strings": "its functions compute their result from their arguments"},
 	RequestScoped:   map[string]string{"indexer.Steps": "each route's handler and bootBoth declare their own Steps and run it before they return"},
 	Walk: map[string]WalkStop{
@@ -275,6 +276,20 @@ func TestEachInterfaceTheTableNamesListsTheServersWholeProgram(t *testing.T) {
 		servedVariant + "cmd/dispatch/main.go:3: capabilitycensus: unread: served.Absent: Census.Implementers names it, and the server's program holds no " +
 			"interface of that name",
 	}, servedReports[7:])...)
+}
+
+var dialReads = map[string]string{"indexer.Index": "e89b501b31db1024", "indexer.ReadTitle": "3fc951556e2a5d5a", "main.dial": "879c4d531432edab"}
+
+func TestTheReadsBeneathAFieldMainWiresInArePinned(t *testing.T) {
+	t.Parallel()
+	moved := forwarded
+	moved.DepsReads = map[string]map[string]string{endpointToken: {"indexer.Index": dialReads["indexer.Index"], "indexer.ReadTitle": "0000000000000000"}}
+	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "forwards"), newAnalyzer(moved), linttest.Unmatched, serverTree),
+		slices.Concat(servedReports[:7], []string{
+			servedVariant + "cmd/dispatch/main.go:3: capabilitycensus: unread: " + endpointToken + ": Census.DepsReads pins the code beneath main's " +
+				"implementation of it that reads rows as indexer.Index e89b501b31db1024, indexer.ReadTitle 0000000000000000, and it now hashes to " +
+				"indexer.Index e89b501b31db1024, indexer.ReadTitle 3fc951556e2a5d5a, main.dial 879c4d531432edab",
+		}, servedReports[7:])...)
 }
 
 func TestMainsStoresOfAFieldItWiresInArePinned(t *testing.T) {

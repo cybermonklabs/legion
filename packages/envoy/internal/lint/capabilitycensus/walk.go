@@ -164,18 +164,7 @@ func (r *run) readStartup(rows []row, layers *node) {
 }
 
 func (r *run) callees(c *call) []*node {
-	callees := c.walk
-	for _, each := range c.startup {
-		if each.scoped {
-			continue
-		}
-		for _, fn := range each.fns {
-			if !slices.Contains(callees, fn) {
-				callees = append(slices.Clip(callees), fn)
-			}
-		}
-	}
-	return callees
+	return r.c.callEdges(c, ruleView)
 }
 
 type typeGate[E any] struct {
@@ -341,13 +330,8 @@ func (r *run) convertedBeneath(n *node) []string {
 		for _, key := range r.c.convertedBy(each) {
 			held[key] = true
 		}
-		for _, c := range each.calls {
-			for _, callee := range r.callees(c) {
-				visit(callee)
-			}
-		}
-		for _, literal := range each.literals {
-			visit(literal)
+		for edge := range r.c.edges(each, ruleView) {
+			visit(edge.callee)
 		}
 	}
 	visit(n)

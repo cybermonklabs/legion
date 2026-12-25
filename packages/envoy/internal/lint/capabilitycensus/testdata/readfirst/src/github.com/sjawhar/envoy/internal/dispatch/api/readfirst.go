@@ -431,7 +431,11 @@ func (s *server) recordResolutionChain(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-type queryer interface{}
+type queryer interface {
+	Query(ctx context.Context, sql string, args ...any) (any, error)
+}
+
+var rowReader queryer
 
 func (s *server) lockedRowForCorrection(w http.ResponseWriter, r *http.Request, q queryer) {
 	s.loadRow(r.Context(), r.PathValue("id"))
@@ -440,6 +444,47 @@ func (s *server) lockedRowForCorrection(w http.ResponseWriter, r *http.Request, 
 func (s *server) resolveAskBeforeReadCheck(w http.ResponseWriter, r *http.Request) {
 	s.lockedRowForCorrection(w, r, nil)
 	if !s.requireCallerReads(w, r) {
+		return
+	}
+}
+
+func (s *server) rowRequest(r *http.Request) *http.Request {
+	rowReader.Query(r.Context(), "select id from asks where id = $1", r.PathValue("id"))
+	return r
+}
+
+func (s *server) plainRequest(r *http.Request) *http.Request {
+	s.loadRow(r.Context(), r.PathValue("id"))
+	return r
+}
+
+func (s *server) resolveAskInCheckPlain(w http.ResponseWriter, r *http.Request) {
+	if !s.requireCallerReads(w, s.plainRequest(r)) {
+		return
+	}
+}
+
+func (s *server) resolveAskInCheck(w http.ResponseWriter, r *http.Request) {
+	if !s.requireCallerReads(w, s.rowRequest(r)) {
+		return
+	}
+}
+
+func (s *server) resolveAskInCheckLiteral(w http.ResponseWriter, r *http.Request) {
+	if !s.requireCallerReads(w, func() *http.Request {
+		rowReader.Query(r.Context(), "select id from asks where id = $1", r.PathValue("id"))
+		return r
+	}()) {
+		return
+	}
+}
+
+func (s *server) requireRowRequestReads(w http.ResponseWriter, r *http.Request) bool {
+	return s.requireCallerReads(w, s.rowRequest(r))
+}
+
+func (s *server) resolveAskInHelperCheck(w http.ResponseWriter, r *http.Request) {
+	if !s.requireRowRequestReads(w, r) {
 		return
 	}
 }

@@ -58,6 +58,7 @@ type unreading struct {
 	depsFields map[string]string
 	shapes     map[*call]*shape
 	findings   map[finding]bool
+	reported   map[*call]bool
 	unresolved []unresolved
 	met        map[string]bool
 	bodyReads  []*node
@@ -68,12 +69,17 @@ type unreading struct {
 func (r *run) readUnread(table Census) {
 	reads := r.c.bodyReads()
 	r.unread = &unreading{
-		depsFields: table.DepsFields, shapes: map[*call]*shape{}, findings: map[finding]bool{}, met: map[string]bool{},
+		depsFields: table.DepsFields, shapes: map[*call]*shape{}, findings: map[finding]bool{}, reported: map[*call]bool{}, met: map[string]bool{},
 		bodyReads: reads, judgeType: r.c.apiType(judgeFuncType), readType: r.c.apiType(bodyReadType),
 	}
 }
 
 func (r *run) unreadAt(n *node, c *call, message string) {
+	r.unread.reported[c] = true
+	r.unreadOn(n, c, message)
+}
+
+func (r *run) unreadOn(n *node, c *call, message string) {
 	found := finding{check: checkUnread, subject: n.function(), message: message}
 	switch {
 	case n.api && c.expr != nil:
@@ -114,6 +120,10 @@ func (r *run) shapeOf(n *node, c *call) *shape {
 	}
 	through, ok := r.c.throughValue(n, c)
 	if !ok {
+		return s
+	}
+	if r.c.contextThrough(c) {
+		s.settled = true
 		return s
 	}
 	s.through = true
@@ -688,4 +698,11 @@ func (r *reader) layerCall(c *call) bool {
 	param, _ := r.pass.TypesInfo.Uses[ident].(*types.Var)
 	owner := r.layerTable.owners[param]
 	return owner != nil && handlerFunc(param.Type()) && r.passesLayer(owner, param)
+}
+
+func (r *reader) contextThrough(c *call) bool {
+	if c.expr != nil {
+		return program.ContextFunc(r.pass.TypesInfo.TypeOf(c.expr.Fun))
+	}
+	return c.site != nil && c.site.Call.Flags&program.ThroughContext != 0
 }

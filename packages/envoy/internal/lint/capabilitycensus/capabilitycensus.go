@@ -48,11 +48,26 @@
 // its function's own body (leaves) and each write beneath it (writes.go), and counts each refusal
 // its own body makes at a sink as a rule all the same, since a status it writes is the answer.
 //
-// Nothing a walk cannot follow passes silently: on every walk, the pin walks beneath the stops
-// among them, a call no summary site matches, a call of an interface method whose implementations
-// the program cannot list, a call of a type parameter's method and a call through a func value the
-// walk cannot follow report at their place, as does an error type's own Is or As method whose
-// form the census cannot read (unread.go).
+// Every walk takes its edges from one iterator over the program's call sites (edges.go): what a
+// call names, stores, passes and hooks, what a func value it calls or passes holds, the steps a
+// setter it calls installs, the methods that render or unwrap a value it runs (an error's Error,
+// of each type of the module the value can be, among them) or that a call outside the module
+// runs on a value it is handed, and the function's literals. The judges' and the routes' walks
+// leave out every method that renders or unwraps a value (program.Rendering), and the census
+// reports each such method of the program that makes a refusal, so none holds one those walks
+// miss (renderingFaults). The installers' walks take only the rendering methods a call names
+// itself, so the pass of each package of the module holds every such method to doing no work a
+// request can share: it starts no goroutine, calls no shared runner (a singleflight group,
+// sync.Once or a func value sent on a channel), stores no context outside its locals, and hands
+// none to a call outside the module or one the census cannot resolve (renderingWorkFaults).
+// A call of a func type package context declares runs context's own code (program.ContextFunc).
+// Nothing a walk cannot follow passes silently: on every walk (the judges', the routes', the pin
+// walks beneath the stops among them, and the error writers', the read order's, the installers'
+// and their callers'), a call no summary site matches, a call of an interface method whose
+// implementations the program cannot list, a call of a type parameter's method, a call through a
+// func value the walk cannot follow and a func value passed that it cannot follow report at their
+// place, as does an error type's own Is or As method whose form the census cannot read
+// (unread.go), each with the walk that met it; a pinned entry is the only way past.
 //
 // The capability route itself writes nothing: the walk from its handler and from every judge
 // reports each statement off its read-only transaction that is no read, each lock and each
@@ -133,8 +148,9 @@ const (
 
 func judgePass(pass *analysis.Pass, table Census) error {
 	factFaults(pass, table)
-	scopedEscapes(pass, table.RequestScoped)
+	scopedEscapes(pass, table)
 	shared := sharedWorkFaults(pass, table)
+	renderingWorkFaults(pass)
 	switch pass.Pkg.Path() {
 	case serverPath:
 		if !servedHere(pass) {
@@ -165,10 +181,7 @@ func judgePass(pass *analysis.Pass, table Census) error {
 		files:  files, tests: tests,
 		read: pass.ResultOf[routes.Analyzer].(*routes.Result),
 	}
-	findings, held := c.judge(table)
-	if len(table.RequestStrips) > 0 {
-		findings = append(findings, c.scopedSharedWork(table, shared)...)
-	}
+	findings, held := c.judge(table, shared)
 	c.report(findings)
 	if path := os.Getenv(heldOutVar); path != "" {
 		return os.WriteFile(path, []byte(held.text()), 0o644)
@@ -178,7 +191,7 @@ func judgePass(pass *analysis.Pass, table Census) error {
 
 const heldOutVar = "CAPABILITY_CENSUS_HELD_OUT"
 
-func (c *checker) judge(table Census) ([]finding, holdings) {
+func (c *checker) judge(table Census, shared []sharedFact) ([]finding, holdings) {
 	var findings []finding
 	findings = append(findings, c.problems...)
 	resolved, faults := c.stops(table)
@@ -188,7 +201,7 @@ func (c *checker) judge(table Census) ([]finding, holdings) {
 	findings = append(findings, unread...)
 	judges, faults := c.judges()
 	findings = append(findings, faults...)
-	findings = append(findings, c.readAtCalls(table.AtCalls)...)
+	findings = append(findings, c.readAtCalls(table.AtCalls, table.AtCallReasons)...)
 	r := &run{c: c, stops: resolved, beneath: map[*node][]beneathRead{}, walks: map[string]*walk{}, convertedStops: map[*node][]string{},
 		carry: newCarrying(table)}
 	r.readUnread(table)
@@ -226,6 +239,12 @@ func (c *checker) judge(table Census) ([]finding, holdings) {
 	findings = append(findings, r.carryFaults()...)
 	findings = append(findings, c.matrix(inventory, reaches)...)
 	findings = append(findings, c.writes(r, table, judges)...)
+	if len(table.RequestStrips) > 0 {
+		findings = append(findings, c.scopedSharedWork(table, shared)...)
+	}
+	findings = append(findings, r.renderingFaults(table.Renderings)...)
+	r.readOrderReach()
+	findings = append(findings, r.edgeFaults(table.Unfollowed)...)
 	findings = append(findings, r.unreadFaults()...)
 	return findings, held
 }
@@ -278,6 +297,7 @@ func (c *checker) stops(table Census) (stops, []finding) {
 	faults = append(faults, c.staleSiteCode(table.Sites)...)
 	faults = append(faults, c.literalStops(table)...)
 	faults = append(faults, c.staleFacts(table)...)
+	faults = append(faults, c.packageFaults(table)...)
 	return stops{walk: walk, site: site, route: table.Routes, writers: writers, dropped: dropped}, faults
 }
 

@@ -496,6 +496,9 @@ const (
 	// InExit marks a call in the arguments of a call of os.Exit, which ends the process with
 	// their value, so no path that runs it returns.
 	InExit
+	// ThroughContext marks a call through a value of a func type package context declares
+	// (ContextFunc), which runs context's own code.
+	ThroughContext
 )
 
 type Arg struct {

@@ -31,6 +31,9 @@ func TestTheWritesWalkRunsNoRuleAtCallAndReadsPastALeadingComment(t *testing.T) 
 	census := held(t, Census{StatusAnswerers: answerers, ResultOnly: Stops.ResultOnly, Mappings: []Mapping{noRowsMapping}, AtCalls: map[SiteKey][]string{
 		{Function: "api.server.judgeSteps", Form: atCallForm, Ordinal: 1}: {"api.server.recordStep"},
 		{Function: "api.server.judgeSteps", Form: atCallForm, Ordinal: 2}: {"api.auditStep"},
+	}, AtCallReasons: map[string]string{
+		"api.server.recordStep": "a planted rule only the call decides",
+		"api.auditStep":         "a planted rule only the call decides",
 	}}, "writes")
 	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "writes"), newAnalyzer(census), linttest.Unmatched, apiTree),
 		reported("internal/dispatch/api/ranges_writes.go", 30, "writes", "api.removals", "it calls os.Remove, outside the module, which Census.ResultOnly does not name"),

@@ -11,43 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 )
 
-type caller struct {
-	fn   *node
-	call *call
-}
-
-func (r *reader) callersOf(n *node) []caller {
-	if r.callers == nil {
-		r.callers = map[*node][]caller{}
-		for _, each := range r.all {
-			for _, c := range each.calls {
-				for _, callee := range r.runs(c) {
-					r.callers[callee] = append(r.callers[callee], caller{fn: each, call: c})
-				}
-			}
-		}
-	}
-	return r.callers[n]
-}
-
-func (r *reader) runs(c *call) []*node {
-	var runs []*node
-	if c.site != nil {
-		for fn := range c.site.Runs() {
-			if each := r.nodes[fn]; each != nil && !slices.Contains(runs, each) {
-				runs = append(runs, each)
-			}
-		}
-		return runs
-	}
-	if c.called != nil {
-		if callee := r.byObject[c.called.Origin()]; callee != nil {
-			runs = append(runs, callee)
-		}
-	}
-	return runs
-}
-
 func (r *reader) takenAsValue(n *node) bool {
 	if r.taken == nil {
 		r.taken = map[string]bool{}

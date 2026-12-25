@@ -56,3 +56,10 @@ func (s *Store) Lock(name string) error {
 	}
 	return nil
 }
+
+func (s *Store) Note(name string) error {
+	if s.locked {
+		return &LockedError{Holder: name}
+	}
+	return nil
+}

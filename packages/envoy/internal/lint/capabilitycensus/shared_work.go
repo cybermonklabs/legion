@@ -14,26 +14,29 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/astread"
 	"github.com/sjawhar/envoy/internal/lint/internal/program"
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
-	"github.com/sjawhar/envoy/internal/lint/internal/routes"
 )
 
-const (
-	dispatchPrefix   = report.ModulePath + "/internal/dispatch/"
-	singleflightPath = "golang.org/x/sync/singleflight"
-)
-
-var onceWrappers = []string{"OnceFunc", "OnceValue", "OnceValues"}
+const singleflightPath = "golang.org/x/sync/singleflight"
 
 type sharedWork struct {
-	pass    *analysis.Pass
-	table   Census
-	strips  map[string][]string
-	decls   map[*types.Func]*ast.FuncDecl
-	params  map[*ast.FuncDecl]map[*types.Var]bool
-	parents map[*ast.BlockStmt]map[ast.Node]ast.Node
-	clean   map[string]map[bound]bool
-	cleared map[string]bool
+	pass     *analysis.Pass
+	table    Census
+	strips   map[string][]string
+	decls    map[*types.Func]*ast.FuncDecl
+	params   map[*ast.FuncDecl]map[*types.Var]bool
+	parents  map[*ast.BlockStmt]map[ast.Node]ast.Node
+	clean    map[string]map[bound]bool
+	cleared  map[string]bool
+	runners  map[*types.Func]runnerKind
+	wrappers map[*types.Func]bool
 }
+
+type runnerKind uint8
+
+const (
+	groupRunner runnerKind = iota + 1
+	onceRunner
+)
 
 type bound struct {
 	scope    *ast.BlockStmt
@@ -45,11 +48,25 @@ type input struct {
 	how string
 }
 
+type operand struct {
+	expr   ast.Expr
+	result int
+	t      types.Type
+}
+
+func (o operand) String() string {
+	if o.result < 0 {
+		return types.ExprString(o.expr)
+	}
+	return "result " + strconv.Itoa(o.result+1) + " of " + types.ExprString(o.expr)
+}
+
 type target struct {
 	literal    *ast.FuncLit
 	fn         *types.Func
-	receiver   ast.Expr
-	unresolved ast.Expr
+	receiver   *operand
+	expression bool
+	unresolved string
 }
 
 type sharedFault struct {
@@ -64,6 +81,7 @@ type sharedWorkFact struct {
 
 type sharedFact struct {
 	Function, Subject, Message, Code string
+	Path, Name                       string
 	Site, Declared                   report.Site
 }
 
@@ -73,12 +91,13 @@ func (f *sharedWorkFact) String() string { return strconv.Itoa(len(f.Faults)) + 
 
 func sharedWorkFaults(pass *analysis.Pass, table Census) []sharedFact {
 	path := pass.Pkg.Path()
-	if len(table.RequestStrips) == 0 || !strings.HasPrefix(path, dispatchPrefix) && path != serverPath || strings.HasSuffix(pass.Pkg.Name(), "test") {
+	if len(table.RequestStrips) == 0 || !report.InModule(path) || strings.HasSuffix(pass.Pkg.Name(), "test") {
 		return nil
 	}
 	w := &sharedWork{pass: pass, table: table, strips: map[string][]string{}, decls: map[*types.Func]*ast.FuncDecl{},
 		params: map[*ast.FuncDecl]map[*types.Var]bool{}, parents: map[*ast.BlockStmt]map[ast.Node]ast.Node{}, clean: map[string]map[bound]bool{},
-		cleared: map[string]bool{}}
+		cleared: map[string]bool{}, runners: map[*types.Func]runnerKind{}, wrappers: map[*types.Func]bool{}}
+	w.readRunners()
 	for _, strip := range slices.Sorted(maps.Keys(table.RequestStrips)) {
 		key := table.RequestStrips[strip]
 		w.strips[key] = append(w.strips[key], strip)
@@ -118,16 +137,17 @@ func sharedWorkFaults(pass *analysis.Pass, table Census) []sharedFact {
 						faults = append(faults, w.runnerValue(x)...)
 					}
 				case *ast.GoStmt:
-					faults = append(faults, w.check(decl, x.Call.Fun, x.Call.Args, x.Pos(), "started by a go statement", true)...)
+					faults = append(faults, w.check(decl, w.operandOf(x.Call.Fun), w.operands(x.Call.Args), x.Pos(), "started by a go statement", true)...)
 				case *ast.SendStmt:
-					faults = append(faults, w.hand(decl, x.Value, "sent on "+types.ExprString(x.Chan))...)
+					faults = append(faults, w.hand(decl, w.operandOf(x.Value), "sent on "+types.ExprString(x.Chan))...)
 				case *ast.AssignStmt:
-					if x.Tok != token.ASSIGN || len(x.Lhs) != len(x.Rhs) {
+					if x.Tok != token.ASSIGN {
 						break
 					}
+					values := w.operands(x.Rhs)
 					for index, target := range x.Lhs {
-						if !w.own(target) {
-							faults = append(faults, w.hand(decl, x.Rhs[index], "stored in "+types.ExprString(target))...)
+						if index < len(values) && !w.own(target) {
+							faults = append(faults, w.hand(decl, values[index], "stored in "+types.ExprString(target))...)
 						}
 					}
 				}
@@ -136,13 +156,13 @@ func sharedWorkFaults(pass *analysis.Pass, table Census) []sharedFact {
 			if len(faults) == 0 {
 				continue
 			}
-			name := pass.Pkg.Name() + "." + astread.FuncName(decl)
+			name := astread.FuncName(decl)
 			code := declarationHash(pass.Fset, &ast.FuncDecl{Recv: decl.Recv, Name: decl.Name, Type: decl.Type, Body: decl.Body})
 			declaredAt, _ := report.SiteOf(pass, decl.Pos())
 			for _, fault := range faults {
 				site, _ := report.SiteOf(pass, fault.at)
-				found = append(found, sharedFact{Function: name, Subject: fault.subject, Message: fault.message, Code: code, Site: site,
-					Declared: declaredAt})
+				found = append(found, sharedFact{Function: pass.Pkg.Name() + "." + name, Subject: fault.subject, Message: fault.message, Code: code,
+					Path: path, Name: name, Site: site, Declared: declaredAt})
 			}
 		}
 	}
@@ -152,175 +172,124 @@ func sharedWorkFaults(pass *analysis.Pass, table Census) []sharedFact {
 	return found
 }
 
-func (c *checker) scopedSharedWork(table Census, own []sharedFact) []finding {
-	all := slices.Clone(own)
-	for _, each := range c.pass.AllPackageFacts() {
-		if held, ok := each.Fact.(*sharedWorkFact); ok && each.Package != c.pass.Pkg {
-			all = append(all, held.Faults...)
+func (w *sharedWork) readRunners() {
+	method := func(path, typeName, name string, kind runnerKind) {
+		pkg := importedPackage(w.pass.Pkg, path)
+		if pkg == nil {
+			return
+		}
+		declared, ok := pkg.Scope().Lookup(typeName).(*types.TypeName)
+		if !ok {
+			return
+		}
+		if fn, ok := lookedUpMethod(declared, name); ok {
+			w.runners[fn] = kind
 		}
 	}
-	scope := c.installedScope()
-	var faults []finding
-	faulted := map[string]bool{}
-	for _, each := range all {
-		if !scope[each.Function] {
-			continue
-		}
-		if entry, ok := table.UnsharedWork[each.Function]; ok {
-			faulted[each.Function] = true
-			if entry.Code == each.Code {
-				continue
+	method(singleflightPath, "Group", "Do", groupRunner)
+	method(singleflightPath, "Group", "DoChan", groupRunner)
+	method("sync", "Once", "Do", onceRunner)
+	if sync := importedPackage(w.pass.Pkg, "sync"); sync != nil {
+		for _, name := range []string{"OnceFunc", "OnceValue", "OnceValues"} {
+			if fn, ok := sync.Scope().Lookup(name).(*types.Func); ok {
+				w.wrappers[fn] = true
 			}
-			faults = append(faults, finding{site: each.Declared, check: checkStop, subject: each.Function, message: "its entry of Census.UnsharedWork " +
-				"pins its code as " + entry.Code + ", and that code now hashes to " + each.Code + ": read again where the work it starts or hands " +
-				"on can reach, and pin its hash where the entry's reason holds for it, or take the entry off"})
-		}
-		faults = append(faults, finding{site: each.Site, check: checkStop, subject: each.Subject, message: each.Message})
-	}
-	for _, name := range slices.Sorted(maps.Keys(table.UnsharedWork)) {
-		if !faulted[name] {
-			faults = append(faults, finding{check: checkStop, subject: name, message: "Census.UnsharedWork names it, and no fault of it is on " +
-				"the walk of a route that installs a request's steps: take the entry off"})
 		}
 	}
-	return faults
 }
 
-func (c *checker) installedScope() map[string]bool {
-	installers := map[*node]bool{}
-	var steps []*node
-	for key, stores := range c.readParamStores() {
-		if !slices.ContainsFunc(stores, c.scopedContextKey) {
-			continue
-		}
-		for _, each := range c.callersOf(key.fn) {
-			installers[each.fn] = true
-			steps = append(steps, c.funcsOf(each.fn, c.paramArgument(each.fn, each.call, key.fn, key.param, key.param), false, true, map[any]bool{}).fns...)
-		}
-	}
-	if len(installers) == 0 {
-		return nil
-	}
-	installs := c.reachingAny(installers)
-	layers := c.apiNode(routeLayersName)
-	admitting := c.admittingRoutes()
-	handlers := map[*routes.Declaration]*node{}
-	for _, declared := range c.read.Declared {
-		if declared.Handler != nil {
-			handlers[declared.Declaration] = c.nodeOf(declared.Handler)
-		}
-	}
-	var roots []*node
-	for _, route := range c.read.Table.Routes() {
-		handler := handlers[route.Declaration]
-		if handler != nil && (installs[handler] || admitting[route.Name()] && layers != nil && installs[layers]) {
-			roots = append(roots, handler)
-		}
-	}
-	if len(roots) == 0 {
-		return nil
-	}
-	if layers != nil {
-		roots = append(roots, layers)
-	}
-	scope := map[string]bool{}
-	reached := map[*node]bool{}
-	queue := append(roots, steps...)
+func lookedUpMethod(declared *types.TypeName, name string) (*types.Func, bool) {
+	object, _, _ := types.LookupFieldOrMethod(types.NewPointer(declared.Type()), false, declared.Pkg(), name)
+	fn, ok := object.(*types.Func)
+	return fn, ok
+}
+
+func importedPackage(from *types.Package, path string) *types.Package {
+	seen := map[*types.Package]bool{}
+	queue := []*types.Package{from}
 	for len(queue) > 0 {
-		n := queue[0]
+		pkg := queue[0]
 		queue = queue[1:]
-		if n == nil || reached[n] {
+		if seen[pkg] {
 			continue
 		}
-		reached[n] = true
-		scope[declaredName(n)] = true
-		for _, each := range n.calls {
-			queue = append(queue, each.walk...)
-			for _, passed := range each.startup {
-				queue = append(queue, passed.fns...)
-			}
+		seen[pkg] = true
+		if pkg.Path() == path {
+			return pkg
 		}
-		queue = append(queue, n.literals...)
+		queue = append(queue, pkg.Imports()...)
 	}
-	return scope
+	return nil
 }
 
-func (c *checker) reachingAny(installers map[*node]bool) map[*node]bool {
-	reaching := map[*node]bool{}
-	var queue []*node
-	for n := range installers {
-		queue = append(queue, n)
+func (w *sharedWork) runnerOf(fn *types.Func) runnerKind {
+	if fn == nil {
+		return 0
 	}
-	for len(queue) > 0 {
-		n := queue[0]
-		queue = queue[1:]
-		if n == nil || reaching[n] {
-			continue
-		}
-		reaching[n] = true
-		for _, each := range c.callersOf(n) {
-			if each.call != nil && each.call.goes {
-				continue
-			}
-			queue = append(queue, each.fn)
-		}
-		if n.declaring != nil {
-			queue = append(queue, n.declaring)
-		}
-		if n.fn != nil && n.fn.Declaring != nil {
-			queue = append(queue, c.nodes[n.fn.Declaring])
-		}
-	}
-	return reaching
-}
-
-func declaredName(n *node) string {
-	for n.declaring != nil {
-		n = n.declaring
-	}
-	if n.fn != nil {
-		fn := n.fn
-		for fn.Function.Name == "" && fn.Declaring != nil {
-			fn = fn.Declaring
-		}
-		if fn.Function.Name != "" {
-			return fn.Name
-		}
-	}
-	return n.name
-}
-
-func runnerName(fn *types.Func) string {
-	switch {
-	case fn.Pkg() != nil && fn.Pkg().Path() == singleflightPath && (fn.Name() == "Do" || fn.Name() == "DoChan"):
-		return "singleflight.Group." + fn.Name()
-	case fn.FullName() == "(*sync.Once).Do":
-		return "sync.Once.Do"
-	}
-	return ""
+	return w.runners[fn.Origin()]
 }
 
 func (w *sharedWork) call(decl *ast.FuncDecl, c *ast.CallExpr) []sharedFault {
 	fn := calledIn(w.pass.TypesInfo, c)
-	if fn == nil || fn.Signature().Recv() == nil {
+	kind := w.runnerOf(fn)
+	if kind == 0 {
 		return nil
 	}
-	var faults []sharedFault
-	switch runner := runnerName(fn); runner {
-	case "singleflight.Group.Do", "singleflight.Group.DoChan":
-		for _, argument := range c.Args {
-			if t := w.pass.TypesInfo.TypeOf(argument); t != nil {
-				if _, isFunc := t.Underlying().(*types.Signature); isFunc {
-					faults = append(faults, w.hand(decl, argument, "handed to "+runner+", which runs it once for every caller that joins its key")...)
-				}
-			}
+	receiver, operands := w.callOperands(c)
+	how := "handed to " + funcName(fn) + ", which runs it once for every caller that joins its key"
+	if kind == onceRunner {
+		if receiver == nil || receiver.result < 0 && w.own(receiver.expr) {
+			return nil
 		}
-	case "sync.Once.Do":
-		if selector, ok := ast.Unparen(c.Fun).(*ast.SelectorExpr); ok && len(c.Args) == 1 && !w.own(selector.X) {
-			faults = append(faults, w.hand(decl, c.Args[0], "handed to sync.Once.Do on "+types.ExprString(selector.X)+", which is not the function's own")...)
+		how = "handed to " + funcName(fn) + " on " + receiver.String() + ", which is not the function's own"
+	}
+	var faults []sharedFault
+	params := fn.Signature().Params()
+	for index := range min(params.Len(), len(operands)) {
+		if funcTyped(params.At(index).Type()) {
+			faults = append(faults, w.hand(decl, operands[index], how)...)
 		}
 	}
 	return faults
+}
+
+func (w *sharedWork) operandOf(value ast.Expr) operand {
+	return operand{expr: value, result: -1, t: w.pass.TypesInfo.TypeOf(value)}
+}
+
+func (w *sharedWork) operands(values []ast.Expr) []operand {
+	if len(values) == 1 {
+		if tuple, ok := w.pass.TypesInfo.TypeOf(values[0]).(*types.Tuple); ok {
+			results := make([]operand, tuple.Len())
+			for index := range tuple.Len() {
+				results[index] = operand{expr: values[0], result: index, t: tuple.At(index).Type()}
+			}
+			return results
+		}
+	}
+	held := make([]operand, len(values))
+	for index, value := range values {
+		held[index] = w.operandOf(value)
+	}
+	return held
+}
+
+func (w *sharedWork) callOperands(c *ast.CallExpr) (*operand, []operand) {
+	operands := w.operands(c.Args)
+	selector, ok := ast.Unparen(c.Fun).(*ast.SelectorExpr)
+	if !ok {
+		return nil, operands
+	}
+	selection, ok := w.pass.TypesInfo.Selections[selector]
+	switch {
+	case !ok:
+	case selection.Kind() == types.MethodVal:
+		receiver := w.operandOf(selector.X)
+		return &receiver, operands
+	case selection.Kind() == types.MethodExpr && len(operands) > 0:
+		return &operands[0], operands[1:]
+	}
+	return nil, operands
 }
 
 func (w *sharedWork) runnerValue(selector *ast.SelectorExpr) []sharedFault {
@@ -328,13 +297,14 @@ func (w *sharedWork) runnerValue(selector *ast.SelectorExpr) []sharedFault {
 	if !ok || selection.Kind() == types.FieldVal {
 		return nil
 	}
-	runner := runnerName(selection.Obj().(*types.Func))
-	if runner == "" || runner == "sync.Once.Do" && selection.Kind() == types.MethodVal && w.own(selector.X) {
+	fn := selection.Obj().(*types.Func)
+	kind := w.runnerOf(fn)
+	if kind == 0 || kind == onceRunner && selection.Kind() == types.MethodVal && w.own(selector.X) {
 		return nil
 	}
 	var faults []sharedFault
 	for _, key := range slices.Sorted(maps.Keys(w.strips)) {
-		faults = append(faults, sharedFault{at: selector.Pos(), subject: key, message: "it takes " + runner + " as a value, " +
+		faults = append(faults, sharedFault{at: selector.Pos(), subject: key, message: "it takes " + funcName(fn) + " as a value, " +
 			types.ExprString(selector) + ", whose calls the census cannot follow to the function values they hand it: call the runner where it is named"})
 	}
 	return faults
@@ -353,13 +323,15 @@ func (w *sharedWork) own(target ast.Expr) bool {
 		}
 		_, pointer := variable.Type().Underlying().(*types.Pointer)
 		return !pointer
+	case *ast.UnaryExpr:
+		return x.Op == token.AND && w.own(x.X)
 	case *ast.SelectorExpr:
 		selection, ok := info.Selections[x]
 		if !ok || selection.Kind() != types.FieldVal {
 			return false
 		}
 		if named := namedOf(info.TypeOf(x.X)); named != nil && named.Obj().Pkg() != nil {
-			if _, scoped := w.table.RequestScoped[named.Obj().Pkg().Name()+"."+named.Obj().Name()]; scoped {
+			if _, scoped := w.table.scopedType(named.Obj()); scoped {
 				return true
 			}
 		}
@@ -374,11 +346,11 @@ func (w *sharedWork) own(target ast.Expr) bool {
 	return false
 }
 
-func (w *sharedWork) hand(decl *ast.FuncDecl, value ast.Expr, how string) []sharedFault {
-	return w.check(decl, value, nil, value.Pos(), how, false)
+func (w *sharedWork) hand(decl *ast.FuncDecl, value operand, how string) []sharedFault {
+	return w.check(decl, value, nil, value.expr.Pos(), how, false)
 }
 
-func (w *sharedWork) check(decl *ast.FuncDecl, value ast.Expr, arguments []ast.Expr, at token.Pos, how string, started bool) []sharedFault {
+func (w *sharedWork) check(decl *ast.FuncDecl, value operand, operands []operand, at token.Pos, how string, started bool) []sharedFault {
 	entry := ""
 	if started {
 		entry = ", or name " + w.pass.Pkg.Name() + "." + astread.FuncName(decl) + " in Census.UnsharedWork with why that work reaches no other " +
@@ -390,24 +362,25 @@ func (w *sharedWork) check(decl *ast.FuncDecl, value ast.Expr, arguments []ast.E
 		fault := func(message string) {
 			faults = append(faults, sharedFault{at: at, subject: key, message: "a function value " + how + ", " + message})
 		}
-		for _, each := range w.resolve(decl, value, map[*types.Var]bool{}) {
-			if each.unresolved != nil {
-				fault("is " + types.ExprString(each.unresolved) + ", which the census cannot follow to the function literals it holds or to a function " +
+		for _, each := range w.resolveOperand(decl, value) {
+			if each.unresolved != "" {
+				fault("is " + each.unresolved + ", which the census cannot follow to the function literals it holds or to a function " +
 					"whose code it reads: hand it a function literal, a local that holds only function literals, or a function or method" + entry)
 				continue
 			}
 			var inputs []input
 			unread := ""
-			bind := func(argument ast.Expr, param func() *bound, how string) {
-				if t := w.pass.TypesInfo.TypeOf(argument); t == nil || !contextual(t) || w.stripped(argument, key) {
+			bind := func(handed operand, param func() *bound, how string) {
+				if handed.t == nil || !contextual(handed.t) || w.stripped(handed, key) {
 					return
 				}
 				if held := param(); held != nil {
-					inputs = append(inputs, input{bound: *held, how: how + " " + types.ExprString(argument)})
+					inputs = append(inputs, input{bound: *held, how: how + " " + handed.String()})
 				} else if unread == "" {
-					unread = types.ExprString(argument)
+					unread = handed.String()
 				}
 			}
+			arguments := operands
 			switch {
 			case each.literal != nil:
 				inputs = w.captured(each.literal)
@@ -415,15 +388,19 @@ func (w *sharedWork) check(decl *ast.FuncDecl, value ast.Expr, arguments []ast.E
 					bind(argument, func() *bound { return w.literalParam(each.literal, index) }, "receives")
 				}
 			case each.fn != nil:
-				if each.receiver != nil {
-					bind(each.receiver, func() *bound { return w.receiverOf(each.fn) }, "receives its receiver")
+				receiver := each.receiver
+				if each.expression && len(arguments) > 0 {
+					receiver, arguments = &arguments[0], arguments[1:]
+				}
+				if receiver != nil {
+					bind(*receiver, func() *bound { return w.receiverOf(each.fn) }, "receives its receiver")
 				}
 				for index, argument := range arguments {
 					bind(argument, func() *bound { return w.paramOf(each.fn, index) }, "receives")
 				}
 			}
 			if unread != "" {
-				name := types.ExprString(value)
+				name := value.String()
 				if each.fn != nil {
 					name = funcName(each.fn)
 				}
@@ -491,32 +468,44 @@ func (w *sharedWork) receiverOf(fn *types.Func) *bound {
 	return &bound{scope: decl.Body, variable: fn.Signature().Recv()}
 }
 
-func (w *sharedWork) stripped(value ast.Expr, key string) bool {
-	c, ok := ast.Unparen(value).(*ast.CallExpr)
+func (w *sharedWork) stripped(value operand, key string) bool {
+	c, ok := ast.Unparen(value.expr).(*ast.CallExpr)
 	if !ok {
 		return false
 	}
 	fn := calledIn(w.pass.TypesInfo, c)
-	switch {
-	case fn == nil || len(c.Args) == 0:
+	if fn == nil || len(c.Args) == 0 {
 		return false
-	case w.table.RequestStrips[funcName(fn)] == key:
+	}
+	results := fn.Signature().Results()
+	switch at := max(value.result, 0); {
+	case w.table.strip(fn) == key:
 		return true
-	case fn.Pkg().Path() == "context" && carriesContext(w.pass.TypesInfo.TypeOf(c)):
-		return w.stripped(c.Args[0], key)
+	case fn.Pkg().Path() == "context" && at < results.Len() && carriesContext(results.At(at).Type()):
+		return w.stripped(w.operandOf(c.Args[0]), key)
 	}
 	return false
+}
+
+func (w *sharedWork) resolveOperand(decl *ast.FuncDecl, value operand) []target {
+	if value.result < 0 {
+		return w.resolve(decl, value.expr, map[*types.Var]bool{})
+	}
+	if funcTyped(value.t) && !contextCode(w.pass.TypesInfo, value.expr, value.t) {
+		return []target{{unresolved: value.String()}}
+	}
+	return nil
 }
 
 func (w *sharedWork) resolve(decl *ast.FuncDecl, value ast.Expr, seen map[*types.Var]bool) []target {
 	info := w.pass.TypesInfo
 	value = ast.Unparen(value)
-	if info.Types[value].IsNil() {
+	if info.Types[value].IsNil() || contextCode(info, value, info.TypeOf(value)) {
 		return nil
 	}
 	unresolved := func() []target {
 		if funcTyped(info.TypeOf(value)) {
-			return []target{{unresolved: value}}
+			return []target{{unresolved: types.ExprString(value)}}
 		}
 		return nil
 	}
@@ -540,7 +529,7 @@ func (w *sharedWork) resolve(decl *ast.FuncDecl, value ast.Expr, seen map[*types
 		var handed []ast.Expr
 		fn := calledIn(info, x)
 		switch {
-		case info.Types[x.Fun].IsType(), fn != nil && fn.Pkg().Path() == "sync" && slices.Contains(onceWrappers, fn.Name()):
+		case info.Types[x.Fun].IsType(), fn != nil && w.wrappers[fn.Origin()]:
 			handed = x.Args
 		case appendCall(info, x):
 			handed = x.Args[1:]
@@ -568,11 +557,15 @@ func (w *sharedWork) resolve(decl *ast.FuncDecl, value ast.Expr, seen map[*types
 			}
 			return nil
 		}
-		switch selection.Kind() {
-		case types.MethodVal:
-			return []target{{fn: selection.Obj().(*types.Func), receiver: x.X}}
-		case types.MethodExpr:
-			return []target{{fn: selection.Obj().(*types.Func)}}
+		switch {
+		case selection.Kind() == types.FieldVal:
+		case types.IsInterface(selection.Recv()):
+			return unresolved()
+		case selection.Kind() == types.MethodVal:
+			receiver := w.operandOf(x.X)
+			return []target{{fn: selection.Obj().(*types.Func), receiver: &receiver}}
+		case selection.Kind() == types.MethodExpr:
+			return []target{{fn: selection.Obj().(*types.Func), expression: true}}
 		}
 	case *ast.IndexExpr, *ast.IndexListExpr:
 		if fn := calledIn(info, &ast.CallExpr{Fun: x}); fn != nil {
@@ -580,6 +573,18 @@ func (w *sharedWork) resolve(decl *ast.FuncDecl, value ast.Expr, seen map[*types
 		}
 	}
 	return unresolved()
+}
+
+func contextCode(info *types.Info, value ast.Expr, t types.Type) bool {
+	if program.ContextFunc(t) {
+		return true
+	}
+	c, ok := ast.Unparen(value).(*ast.CallExpr)
+	if !ok || !funcTyped(t) {
+		return false
+	}
+	fn := calledIn(info, c)
+	return fn != nil && fn.Pkg() != nil && fn.Pkg().Path() == "context"
 }
 
 func (w *sharedWork) resolveVar(decl *ast.FuncDecl, use *ast.Ident, variable *types.Var, seen map[*types.Var]bool) []target {
@@ -590,7 +595,7 @@ func (w *sharedWork) resolveVar(decl *ast.FuncDecl, use *ast.Ident, variable *ty
 	seen[variable] = true
 	var unresolved []target
 	if funcTyped(variable.Type()) {
-		unresolved = []target{{unresolved: use}}
+		unresolved = []target{{unresolved: use.Name}}
 	}
 	if w.paramsOf(decl)[variable] {
 		return unresolved
@@ -790,7 +795,7 @@ func (w *sharedWork) walk(scope *ast.BlockStmt, use *ast.Ident, key string) (boo
 			switch {
 			case index < 0 || fn == nil:
 				return true, nil
-			case index == 0 && w.table.RequestStrips[funcName(fn)] == key:
+			case index == 0 && w.table.strip(fn) == key:
 				return false, nil
 			case index == 0 && fn.Pkg().Path() == "context" && carriesContext(info.TypeOf(x)):
 				at = x
@@ -818,18 +823,18 @@ func (w *sharedWork) walk(scope *ast.BlockStmt, use *ast.Ident, key string) (boo
 				if !ok || call.Fun != x {
 					return true, nil
 				}
-				if carriesContext(info.TypeOf(at)) {
-					if !carriesContext(info.TypeOf(call)) {
+				method := selection.Obj().(*types.Func)
+				if contextMethod(method) {
+					if !handsContext(info.TypeOf(call)) {
 						return false, nil
 					}
 					at = call
 					continue
 				}
-				method := selection.Obj().(*types.Func)
 				if receiver := w.receiverOf(method); receiver != nil {
 					return false, []bound{*receiver}
 				}
-				return holdsContext(method.Signature().Recv().Type()), nil
+				return contextual(method.Signature().Recv().Type()), nil
 			}
 			return true, nil
 		case *ast.StarExpr:
@@ -851,6 +856,51 @@ func (w *sharedWork) walk(scope *ast.BlockStmt, use *ast.Ident, key string) (boo
 
 func contextual(t types.Type) bool {
 	return carriesContext(t) || holdsContext(t)
+}
+
+func (census Census) strip(fn *types.Func) string {
+	if fn == nil || fn.Pkg() == nil {
+		return ""
+	}
+	name := funcName(fn)
+	if !census.means(name, fn.Pkg().Path()) {
+		return ""
+	}
+	return census.RequestStrips[name]
+}
+
+func (census Census) scopedType(object types.Object) (string, bool) {
+	if object == nil || object.Pkg() == nil {
+		return "", false
+	}
+	name := object.Pkg().Name() + "." + object.Name()
+	_, scoped := census.RequestScoped[name]
+	return name, scoped && census.means(name, object.Pkg().Path())
+}
+
+func contextMethod(fn *types.Func) bool {
+	if fn.Pkg() == nil {
+		return false
+	}
+	switch fn.Pkg().Path() {
+	case "context":
+		return true
+	case "net/http":
+		return namedKey(fn.Signature().Recv().Type()) == "net/http.Request"
+	}
+	return false
+}
+
+func handsContext(t types.Type) bool {
+	if tuple, ok := t.(*types.Tuple); ok {
+		for each := range tuple.Variables() {
+			if contextual(each.Type()) {
+				return true
+			}
+		}
+		return false
+	}
+	return contextual(t)
 }
 
 func carriesContext(t types.Type) bool {
@@ -890,157 +940,4 @@ func holdsContext(t types.Type) bool {
 		}
 	}
 	return false
-}
-
-func (w *sharedWork) stripFaults() {
-	pass := w.pass
-	name := pass.Pkg.Name()
-	for _, strip := range slices.Sorted(maps.Keys(w.table.RequestStrips)) {
-		key := w.table.RequestStrips[strip]
-		stripPackage, stripFunc, _ := strings.Cut(strip, ".")
-		keyPackage, keyType, _ := strings.Cut(key, ".")
-		var fn *types.Func
-		if stripPackage == name {
-			fn, _ = pass.Pkg.Scope().Lookup(stripFunc).(*types.Func)
-		}
-		var declared *types.TypeName
-		if keyPackage == name {
-			declared, _ = pass.Pkg.Scope().Lookup(keyType).(*types.TypeName)
-		}
-		_, scoped := w.table.RequestScoped[key]
-		switch {
-		case fn == nil && declared == nil:
-		case stripPackage != keyPackage:
-			var named types.Object = declared
-			if fn != nil {
-				named = fn
-			}
-			report.Reportf(pass, named.Pos(), "%s: %s: Census.RequestStrips names it for %s, a key of another package, which only its own package stores under: "+
-				"name a function of that package", checkStop, strip, key)
-		case fn == nil:
-			report.Reportf(pass, declared.Pos(), "%s: %s: Census.RequestStrips names it for this key, and package %s declares no function of that name: "+
-				"take the entry off, or point it at the function", checkStop, strip, name)
-		case declared == nil:
-			report.Reportf(pass, fn.Pos(), "%s: %s: Census.RequestStrips names it for %s, and package %s declares no type of that name: point the entry at "+
-				"the key its function clears", checkStop, strip, key, name)
-		case !scoped:
-			report.Reportf(pass, fn.Pos(), "%s: %s: Census.RequestStrips names it for %s, which Census.RequestScoped does not name: name the key there, "+
-				"or take the entry off", checkStop, strip, key)
-		case !w.clears(fn, key):
-			report.Reportf(pass, fn.Pos(), "%s: %s: Census.RequestStrips names it for %s, and a return of it answers no context that holds nil under "+
-				"that key, or it hands the context it is handed to more than that return: return context.WithValue of its parameter, the key and nil, "+
-				"wrapped only in context.WithValue of keys proven other or in another entry's call, hand its parameter nowhere else, or take the entry off",
-				checkStop, strip, key)
-		}
-	}
-}
-
-func (w *sharedWork) clears(fn *types.Func, key string) bool {
-	name := funcName(fn) + " " + key
-	if done, ok := w.cleared[name]; ok {
-		return done
-	}
-	w.cleared[name] = false
-	decl := w.decls[fn]
-	if decl == nil || decl.Body == nil {
-		return false
-	}
-	params := map[*types.Var]bool{}
-	for param := range fn.Signature().Params().Variables() {
-		params[param] = true
-	}
-	bases := map[*ast.Ident]bool{}
-	returns := 0
-	clears := true
-	ast.Inspect(decl.Body, func(visited ast.Node) bool {
-		switch x := visited.(type) {
-		case *ast.FuncLit:
-			return false
-		case *ast.ReturnStmt:
-			returns++
-			if len(x.Results) != 1 {
-				clears = false
-				break
-			}
-			base := w.clearedFrom(x.Results[0], key)
-			if base == nil || !params[w.pass.TypesInfo.Uses[base].(*types.Var)] {
-				clears = false
-				break
-			}
-			bases[base] = true
-		}
-		return true
-	})
-	ast.Inspect(decl.Body, func(visited ast.Node) bool {
-		if ident, ok := visited.(*ast.Ident); ok {
-			if variable, ok := w.pass.TypesInfo.Uses[ident].(*types.Var); ok && params[variable] && !bases[ident] {
-				clears = false
-			}
-		}
-		return true
-	})
-	w.cleared[name] = returns > 0 && clears
-	return w.cleared[name]
-}
-
-func (w *sharedWork) clearedFrom(value ast.Expr, key string) *ast.Ident {
-	info := w.pass.TypesInfo
-	cleared := false
-	for {
-		value = ast.Unparen(value)
-		if ident, ok := value.(*ast.Ident); ok {
-			if _, variable := info.Uses[ident].(*types.Var); !cleared || !variable {
-				return nil
-			}
-			return ident
-		}
-		c, ok := value.(*ast.CallExpr)
-		if !ok {
-			return nil
-		}
-		fn := calledIn(info, c)
-		switch {
-		case fn == nil:
-			return nil
-		case fn.Pkg().Path() == "context" && fn.Name() == "WithValue" && len(c.Args) == 3:
-			switch name := keyName(info, c.Args[1]); {
-			case name == key:
-				if !cleared && !nilValue(info, c.Args[2]) {
-					return nil
-				}
-				cleared = true
-			case name == "" && !cleared:
-				return nil
-			}
-		case w.table.RequestStrips[funcName(fn)] == key && fn.Pkg() == w.pass.Pkg && len(c.Args) == 1:
-			if !w.clears(fn, key) {
-				return nil
-			}
-			cleared = true
-		default:
-			return nil
-		}
-		value = c.Args[0]
-	}
-}
-
-func keyName(info *types.Info, key ast.Expr) string {
-	literal, ok := ast.Unparen(key).(*ast.CompositeLit)
-	if !ok || len(literal.Elts) > 0 {
-		return ""
-	}
-	named := namedOf(info.TypeOf(literal))
-	if named == nil || named.Obj().Pkg() == nil {
-		return ""
-	}
-	return named.Obj().Pkg().Name() + "." + named.Obj().Name()
-}
-
-func nilValue(info *types.Info, value ast.Expr) bool {
-	value = ast.Unparen(value)
-	if info.Types[value].IsNil() {
-		return true
-	}
-	c, ok := value.(*ast.CallExpr)
-	return ok && len(c.Args) == 1 && info.Types[c.Fun].IsType() && nilValue(info, c.Args[0])
 }

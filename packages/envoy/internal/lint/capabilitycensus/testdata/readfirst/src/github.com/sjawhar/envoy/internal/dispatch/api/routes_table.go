@@ -91,3 +91,11 @@ var _ = declareRoute(routeDecl{Method: http.MethodPost, Pattern: "/api/v1/asks/{
 var _ = declareRoute(routeDecl{Method: http.MethodPost, Pattern: "/api/v1/asks/{id}/resolve-chain", Handler: (*server).resolveAskThroughWorker, HidesRow: missingRow})
 
 var _ = declareRoute(routeDecl{Method: http.MethodPost, Pattern: "/api/v1/asks/{id}/resolve-before-check", Handler: (*server).resolveAskBeforeReadCheck, HidesRow: missingRow})
+
+var _ = declareRoute(routeDecl{Method: http.MethodPost, Pattern: "/api/v1/asks/{id}/resolve-in-check", Handler: (*server).resolveAskInCheck, HidesRow: missingRow})
+
+var _ = declareRoute(routeDecl{Method: http.MethodPost, Pattern: "/api/v1/asks/{id}/resolve-in-check-literal", Handler: (*server).resolveAskInCheckLiteral, HidesRow: missingRow})
+
+var _ = declareRoute(routeDecl{Method: http.MethodPost, Pattern: "/api/v1/asks/{id}/resolve-in-helper-check", Handler: (*server).resolveAskInHelperCheck, HidesRow: missingRow})
+
+var _ = declareRoute(routeDecl{Method: http.MethodPost, Pattern: "/api/v1/asks/{id}/resolve-in-check-plain", Handler: (*server).resolveAskInCheckPlain, HidesRow: missingRow})

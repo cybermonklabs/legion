@@ -27,6 +27,8 @@ func (s *server) handleNamed(w http.ResponseWriter, r *http.Request) {
 		missingRowWrapped(r.Method),
 		missingRowAlias(r.Method),
 		missingRowInStruct(r.Method),
+		refuseUnlabeled(r.Method),
+		refuseUntagged(r.Method),
 	} {
 		if err != nil {
 			s.writeHandlerError(w, r, err)

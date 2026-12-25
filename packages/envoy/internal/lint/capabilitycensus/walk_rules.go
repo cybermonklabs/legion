@@ -131,9 +131,9 @@ func (r *run) makersBeneath(w *walk, entry *node) []maker {
 		if len(held.codes) > 0 {
 			makers = append(makers, held)
 		}
-		for _, c := range n.calls {
-			for _, callee := range r.callees(c) {
-				if types, ok := c.implements[callee]; ok {
+		for edge := range r.c.edges(n, ruleView) {
+			if edge.call != nil {
+				if types, ok := edge.call.implements[edge.callee]; ok {
 					admitted := w.admits(types)
 					for _, key := range types {
 						admits[key] = w.admits([]string{key})
@@ -142,11 +142,8 @@ func (r *run) makersBeneath(w *walk, entry *node) []maker {
 						continue
 					}
 				}
-				visit(callee)
 			}
-		}
-		for _, literal := range n.literals {
-			visit(literal)
+			visit(edge.callee)
 		}
 	}
 	visit(entry)
@@ -307,4 +304,41 @@ func (r *run) codesBeneath(n *node) []code {
 		}
 	}
 	return codes
+}
+
+func (r *run) renderingFaults(entries map[string]CarryEntry) []finding {
+	var faults []finding
+	pinned := map[string]bool{}
+	var code *builtCode
+	for _, n := range r.c.all {
+		if !n.rendering() || !r.c.inProduction(n) {
+			continue
+		}
+		codes := r.codesBeneath(n)
+		if len(codes) == 0 {
+			continue
+		}
+		name, named := r.entryOf(n)
+		if entry, ok := entries[name]; ok {
+			pinned[name] = true
+			if code == nil {
+				code = newBuiltCode(r.c.prog)
+			}
+			if stale, mismatch := r.pinFault(code, checkRule, "Renderings of it", name, named, entry.Code); mismatch {
+				faults = append(faults, stale)
+			}
+			continue
+		}
+		faults = append(faults, r.c.findingAt(n, checkRule, "a method that renders or unwraps a value makes "+codesText(codes)+
+			", and the walks of the rules leave every such method out (edges.go), so no judge is held to it: make the refusal in a "+
+			"function the write calls, and leave the method to render what it is handed, or name it in Census.Renderings with why no "+
+			"refusal comes of it, pinning its code"))
+	}
+	for _, name := range slices.Sorted(maps.Keys(entries)) {
+		if !pinned[name] {
+			faults = append(faults, r.c.stopAt(name, checkRule, "Census.Renderings names it, and it is no method that renders or unwraps a "+
+				"value and reaches a code: take the entry off"))
+		}
+	}
+	return faults
 }

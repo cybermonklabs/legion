@@ -19,4 +19,6 @@ var _ = capabilityMatrixStates{
 	"api.missingRowAlias":     {noFixture: "a rule of the corpus's nostop tree"},
 	"api.missingRowInStruct":  {noFixture: "a rule of the corpus's nostop tree"},
 	"api.server.handleOw00":   {noFixture: "a rule of the corpus's nostop tree"},
+	"api.refuseUnlabeled":     {noFixture: "a rule of the corpus's nostop tree"},
+	"api.refuseUntagged":      {noFixture: "a rule of the corpus's nostop tree"},
 }
