@@ -280,8 +280,8 @@ probe_report() {
   kill "$probe_pid" 2>/dev/null || :
   wait "$probe_pid" 2>/dev/null || :
   echo "tmpdir-probe: $(cat "$TEST_TMPDIR/probe-peak" 2>/dev/null || :) seconds=$((SECONDS - probe_start)) status=${status:-unset}" >&2
-  sed 's/^/tmpdir-probe: socket /' "$TEST_TMPDIR/probe-sockets" 2>/dev/null >&2 || :
-  sed 's/^/tmpdir-probe: argv /' "$TEST_TMPDIR/probe-argv" 2>/dev/null >&2 || :
+  sed 's/^/tmpdir-probe: socket /' "$TEST_TMPDIR/probe-sockets" >&2 2>/dev/null || :
+  sed 's/^/tmpdir-probe: argv /' "$TEST_TMPDIR/probe-argv" >&2 2>/dev/null || :
 }
 trap 'probe_report || :; rm -rf -- "$TMPDIR"' EXIT
 export PWTEST_CACHE_DIR="$TMPDIR/playwright-transform-cache"
