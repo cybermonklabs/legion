@@ -1,10 +1,23 @@
-package registrationrefusals
+// Package registrationcauses holds the rule of the listener's registration refusal causes
+// (cmd/listener), read from the listener's non-test files with their full types.
+//
+// Every constant of type registrationRefusal that the listener declares, at any scope, is an
+// element of registrationRefusalCauses, the cause labels of envoy_registrations_refused_total, and
+// every element of that list is an identifier of such a constant. A constant expression of the
+// type whose value no listed constant holds, and a conversion or sum that makes a value of the type
+// from a value that is no constant, are reported too. So the list holds every cause the code
+// declares or writes as a constant. A value of the type made at run time in another way, as by a
+// generic function or by decoding, is no element of it, and the counter counts it as other.
+// TestTheRefusalCausesAreTheDocsList (cmd/listener) holds docs/architecture.md's list of
+// registration refusals to registrationRefusalCauses and other.
+package registrationcauses
 
 import (
 	"go/ast"
 	"go/constant"
 	"go/token"
 	"go/types"
+	"strings"
 
 	"golang.org/x/tools/go/analysis"
 
@@ -12,40 +25,46 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 )
 
+var Analyzer = &analysis.Analyzer{
+	Name: "registrationcauses",
+	Doc:  "reports, in cmd/listener, a registrationRefusal constant of a non-test file, at any scope, that registrationRefusalCauses does not name, an element of that list that is no identifier of such a constant, and a cause written as a constant outside the list or made from a value that is no constant",
+	Run:  run,
+}
+
 const (
-	causeType = "registrationRefusal"
-	census    = "registrationRefusalCauses"
+	listenerPackage = report.ModulePath + "/cmd/listener"
+	causeType       = "registrationRefusal"
+	census          = "registrationRefusalCauses"
 )
 
-func checkCauses(pass *analysis.Pass, files []*ast.File) {
-	cause := typeNamed(pass, causeType)
+func run(pass *analysis.Pass) (any, error) {
+	if pass.Pkg.Path() != listenerPackage {
+		return nil, nil
+	}
+	var files []*ast.File
+	for _, file := range pass.Files {
+		if !test(pass, file.Pos()) {
+			files = append(files, file)
+		}
+	}
+	cause, _ := pass.Pkg.Scope().Lookup(causeType).(*types.TypeName)
 	if cause == nil {
 		report.Absence(pass, token.NoPos, "the listener declares no type %s, so the rule reads no refusal cause", causeType)
-		return
+		return nil, nil
 	}
 	value := astread.Value(files, census)
 	if value == nil {
 		report.Absence(pass, token.NoPos, "no non-test file of the listener declares %s with a value, so nothing holds the causes envoy_registrations_refused_total labels", census)
-		return
+		return nil, nil
 	}
 	literal, isLiteral := astread.Composite(pass, value, census, "the causes it names")
 	if !isLiteral {
-		return
+		return nil, nil
 	}
 	declared := map[*types.Const]*ast.Ident{}
-	for _, file := range files {
-		for _, declaration := range file.Decls {
-			general, isGeneral := declaration.(*ast.GenDecl)
-			if !isGeneral || general.Tok != token.CONST {
-				continue
-			}
-			for _, spec := range general.Specs {
-				for _, name := range spec.(*ast.ValueSpec).Names {
-					if object, isConst := pass.TypesInfo.Defs[name].(*types.Const); isConst && types.Identical(object.Type(), cause.Type()) {
-						declared[object] = name
-					}
-				}
-			}
+	for name, object := range pass.TypesInfo.Defs {
+		if declaredCause, isConst := object.(*types.Const); isConst && types.Identical(declaredCause.Type(), cause.Type()) && !test(pass, name.Pos()) {
+			declared[declaredCause] = name
 		}
 	}
 
@@ -81,6 +100,7 @@ func checkCauses(pass *analysis.Pass, files []*ast.File) {
 			case *ast.AssignStmt:
 				if node.Tok == token.ADD_ASSIGN && len(node.Lhs) == 1 && types.Identical(pass.TypesInfo.TypeOf(node.Lhs[0]), cause.Type()) {
 					report.Reportf(pass, node.Pos(), "a sum that makes a %s from a value that is no constant, so no list can hold the cause it counts: count each cause by a constant %s names", causeType, census)
+					return false
 				}
 				return true
 			case ast.Expr:
@@ -89,6 +109,11 @@ func checkCauses(pass *analysis.Pass, files []*ast.File) {
 			return true
 		})
 	}
+	return nil, nil
+}
+
+func test(pass *analysis.Pass, at token.Pos) bool {
+	return strings.HasSuffix(pass.Fset.Position(at).Filename, "_test.go")
 }
 
 func causeExpression(pass *analysis.Pass, expression ast.Expr, cause types.Type, values map[string]bool) bool {

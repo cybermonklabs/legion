@@ -43,6 +43,8 @@ var orderData = sync.OnceValue(func() []byte {
 
 var errOrderUnsent = errors.New("the order's publish failed")
 
+var errOrderReceiptUnstored = errors.New("the order's receipt store did not answer")
+
 var orderSeries = []string{
 	deliveryOutcomesMetric, deliveryRefusalsMetric, deliveryExpiriesMetric, handoverReceiptsMetric,
 	openReceiptsTotalMetric, openReceiptsMetric, awaitingReceiptMetric, owedOldestMetric,
@@ -93,6 +95,7 @@ type orderRelay struct {
 	abandoned                      chan struct{}
 	flight                         orderFlight
 	receipts, acks, naks, progress atomic.Int32
+	receiptFails                   atomic.Int32
 }
 
 type orderAcker struct{ relay *orderRelay }
@@ -139,6 +142,9 @@ func newOrderRelay(message orderMessage) *orderRelay {
 		noticeFrames:   map[string]string{},
 		repositoryGaps: map[string]string{orderSessionID: ""},
 		cfg: listenerDeliveryHandlerConfig{publishDeadLetter: func(context.Context, string, contracts.Envelope, string) error {
+			if r.receiptFails.Add(-1) >= 0 {
+				return errOrderReceiptUnstored
+			}
 			r.receipts.Add(1)
 			return nil
 		}},
@@ -148,6 +154,7 @@ func newOrderRelay(message orderMessage) *orderRelay {
 		},
 	}
 	r.relays.owned.Store(true)
+	r.receiptFails.Store(int32(message.receiptFails))
 	outcomes.follow(r.relays)
 	r.run = r.newRun()
 	r.relays.relayFor(orderSessionID, nil, r.run, relayStartRegistration)
@@ -218,11 +225,15 @@ func (r *orderRelay) step(e orderEvent) {
 	case orderRestart:
 		m.forget(r.run, relayForgetPullEnd)
 		m.relayStarted(r.run, r.start(false, e.priorDelivered))
-	case orderRestartAtFloor:
+	case orderRestartAtFloor, orderRestartPastFloor:
 		m.forget(r.run, relayForgetOther)
 		r.created = r.created.Add(time.Minute)
 		r.run.consumerCreated = r.created
-		m.relayStarted(r.run, r.start(true, e.priorDelivered))
+		start := r.start(true, e.priorDelivered)
+		if e.kind == orderRestartPastFloor {
+			start.AckFloor = orderSeq
+		}
+		m.relayStarted(r.run, start)
 	case orderHandOver:
 		previous := r.run
 		ended, cancel := context.WithCancelCause(context.Background())
@@ -463,6 +474,7 @@ type orderScope struct {
 	features       orderFeature
 	withholdings   []orderEvent
 	roles          []bool
+	receiptFails   int
 }
 
 type orderWalk struct {
@@ -576,7 +588,7 @@ func (w *orderWalk) explore(visit func([]orderEvent)) {
 					n.breaks, n.extras = n.breaks+1, n.extras+1
 				}
 				n.mustBreak = false
-				if kind == orderRestartAtFloor {
+				if kind == orderRestartAtFloor || kind == orderRestartPastFloor {
 					n.sinceFloor = 0
 				}
 				return n.relay(orderEvent{kind: kind, priorDelivered: n.framedAny})
@@ -787,6 +799,9 @@ func (f orderFailure) String() string {
 	if f.sequence.hostless {
 		client = ", to a client that settles it without its host,"
 	}
+	if n := f.sequence.message.receiptFails; n > 0 {
+		client += fmt.Sprintf(", whose first %d role receipt publishes fail,", n)
+	}
 	fmt.Fprintf(&b, "a %s message with copies %v%s fails at step %d (%s): the oracle expects %+v, the relay counts %+v\n",
 		kind, orderLayoutText(f.sequence.message.copies), client, f.step, f.cause, f.want, f.got)
 	for i, e := range f.sequence.events {
@@ -949,6 +964,9 @@ func checkOrderScope(t *testing.T, scope orderScope, floor int) {
 		}
 		for _, role := range roles {
 			message := orderMessage{role: role, age: time.Hour, copies: copies}
+			if role {
+				message.receiptFails = scope.receiptFails
+			}
 			var sequences []orderSequence
 			walkOrders(scope, message, func(events []orderEvent) {
 				s := orderSequence{message: message, hostless: scope.hostless, events: slices.Clone(events)}
@@ -996,32 +1014,35 @@ func checkOrderScope(t *testing.T, scope orderScope, floor int) {
 // reach the relay before its publish returns. The edge's socket can answer a copy withheld, by
 // Envoy-Relay-Answer or by the bare Envoy-Relay-Withheld mark; the client can close or start
 // again; the probe settles; a restart, a RestartAtFloor or a hand-over forgets the run's frames,
-// and a hand-over ends the run through the relay's own exit, which naks each outstanding frame
-// unless the run is paused on its probe; the presence observer can find the message removed; and
-// each order ends at the relay's end. The relay's own functions count each order in process, with
-// no NATS, and after every step each count, gauge and acknowledgement matches the oracle. A
-// failure names the step, the series, the oracle's value and the relay's, and the shortest order
-// of each cause; a walk that makes fewer orders than its scope's floor fails too, and each test
-// keeps a floor for its full scope and one for its cut. The tests of two copies under one or two
-// frames and of three copies walk a cut of their orders under the race detector or -short, to keep
-// each case inside its time cap, and CI walks only those cuts. Run the full scopes with go test
-// -count=1 -timeout 30m -run '^TestTheRelayCountsEveryOrderOf' ./cmd/listener, without -race or
-// -short, which takes minutes.
+// and for one copy, and for two under one frame, also a RestartAtFloor whose ack floor passes the
+// message once it is acknowledged; a hand-over ends the run through the relay's own exit, which
+// naks each outstanding frame unless the run is paused on its probe; the presence observer can
+// find the message removed; and each order ends at the relay's end. The relay's own functions
+// count each order in process, with no NATS, and after every step each count, gauge and
+// acknowledgement matches the oracle. A failure names the step, the series, the oracle's value and
+// the relay's, and the shortest order of each cause; a walk that makes fewer orders than its
+// scope's floor fails too, and each test keeps a floor for its full scope and one for its cut. The
+// tests of two copies under one or two frames and of three copies walk a cut of their orders under
+// the race detector or -short, to keep each case inside its time cap, and CI walks only those
+// cuts. Run the full scopes with go test -count=1 -timeout 30m -run
+// '^TestTheRelayCountsEveryOrderOf' ./cmd/listener, without -race or -short, which takes minutes.
 func TestTheRelayCountsEveryOrderOfOneCopyAsTheOracleDoes(t *testing.T) {
 	t.Parallel()
 	checkOrderScope(t, orderScope{copies: 1, plain: true, firstHandling: true, extras: 3, breaks: 2, features: orderAll,
-		withholdings: orderWithheldAnswers, roles: []bool{true, false}}, 23_000)
+		withholdings: orderWithheldAnswers, roles: []bool{true, false},
+		forgets: []orderEventKind{orderRestart, orderRestartAtFloor, orderRestartPastFloor, orderHandOver}}, 24_900)
 }
 
 // As TestTheRelayCountsEveryOrderOfOneCopyAsTheOracleDoes, for a message sent as two copies
 // under one frame, the second one by the frame's pause probe, as a notice or whole again; the cut
-// keeps the first-handling whole copy with its probe's notice and the whole copy sent whole again.
+// keeps the first-handling whole copy with its probe's notice and the whole copy sent whole again,
+// with a RestartAtFloor or one whose ack floor passes the acknowledged message.
 func TestTheRelayCountsEveryOrderOfTwoCopiesUnderOneFrameAsTheOracleDoes(t *testing.T) {
 	t.Parallel()
 	scope, floor := orderScope{copies: 2, frames: 1, wholeProbes: true, plain: true, firstHandling: true, extras: 2, breaks: 2, features: orderAll,
-		withholdings: orderWithheldAnswers, roles: []bool{true}}, 931_000
+		withholdings: orderWithheldAnswers, roles: []bool{true}, forgets: []orderEventKind{orderRestart, orderRestartAtFloor, orderRestartPastFloor, orderHandOver}}, 1_070_900
 	if raceEnabled || testing.Short() {
-		scope.extras, scope.breaks, scope.forgets, floor = 1, 1, []orderEventKind{orderRestartAtFloor}, 27_300
+		scope.extras, scope.breaks, scope.forgets, floor = 1, 1, []orderEventKind{orderRestartAtFloor, orderRestartPastFloor}, 34_400
 	}
 	checkOrderScope(t, scope, floor)
 }
@@ -1066,13 +1087,15 @@ func TestTheRelayCountsEveryOrderOfThreeCopiesUnderThreeFramesAsTheOracleDoes(t 
 
 // As TestTheRelayCountsEveryOrderOfOneCopyAsTheOracleDoes, for a message sent as three copies
 // under three frames, where the session can nak a copy, as a closed client or a host that fails
-// does, the edge can withhold one, a publish can fail and the client sends progress. The full scope
-// walks a notice and then two whole copies, three first-handling whole copies of a direct message,
-// and two whole copies and then a notice, each with every feature and two extras, and every layout
-// of three frames with one extra. The cut walks the notice and two whole copies with a closing
-// client and the edge's withheld done and naks, the first-handling copies with progress and the
-// edge's withheld done, and the two whole copies and a notice with a failed publish or the edge's
-// withheld done.
+// does, the edge can withhold one, a publish can fail, a role receipt's publish can fail for a
+// reason that can pass, and the client sends progress. The full scope walks a notice and then two
+// whole copies, three first-handling whole copies of a direct message, two whole copies and then a
+// notice, and three whole copies whose first role receipt fails, each with every feature and two
+// extras, and every layout of three frames with one extra. The cut walks the notice and two whole
+// copies with a closing client and the edge's withheld done and naks, the first-handling copies
+// with progress and the edge's withheld done, the two whole copies and a notice with a failed
+// publish or the edge's withheld done, and the three whole copies whose first role receipt fails
+// with a host that fails.
 func TestTheRelayCountsEveryOrderOfThreeCopiesWithNaksWithheldAnswersAndFailedPublishesAsTheOracleDoes(t *testing.T) {
 	t.Parallel()
 	edge := []orderEvent{
@@ -1093,15 +1116,22 @@ func TestTheRelayCountsEveryOrderOfThreeCopiesWithNaksWithheldAnswersAndFailedPu
 	noticeFirst := []orderCopy{{frame: 0, notice: true}, {frame: 1}, {frame: 2}}
 	handled := []orderCopy{{frame: 0, firstHandling: true}, {frame: 1, firstHandling: true}, {frame: 2, firstHandling: true}}
 	noticeLast := []orderCopy{{frame: 0}, {frame: 1}, {frame: 2, notice: true}}
+	whole := []orderCopy{{frame: 0}, {frame: 1}, {frame: 2}}
+	receiptFailing := func(scope orderScope) orderScope {
+		scope.receiptFails = 1
+		return scope
+	}
 	if raceEnabled || testing.Short() {
 		checkOrderScope(t, cut(noticeFirst, 2, 1, orderClosing, edge), 17_500)
 		checkOrderScope(t, cut(handled, 2, 0, orderProgressing, edge[:1]), 7_700)
 		checkOrderScope(t, cut(noticeLast, 1, 1, orderFailing, edge[:1]), 3_300)
+		checkOrderScope(t, receiptFailing(cut(whole, 2, 0, orderFailingHost, nil)), 1_200)
 		return
 	}
 	checkOrderScope(t, full(noticeFirst), 130_300)
 	checkOrderScope(t, full(handled), 147_200)
 	checkOrderScope(t, full(noticeLast), 130_300)
+	checkOrderScope(t, receiptFailing(full(whole)), 130_300)
 	checkOrderScope(t, orderScope{copies: 3, frames: 3, plain: true, firstHandling: true, extras: 1, breaks: 1, features: every,
 		withholdings: orderWithheldAnswers, roles: []bool{true}}, 185_600)
 }

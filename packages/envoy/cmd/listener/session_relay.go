@@ -712,7 +712,6 @@ type relayFrame struct {
 	sentMark       uint64
 	delivered      uint64
 	answered       bool
-	decided        bool
 	whole, notice  *relayToken
 	proofReply     string
 	proofEpoch     string
@@ -1974,12 +1973,12 @@ func (m *sessionRelays) settleProbeBeforeRewind(ctx context.Context, run *relayR
 	_, _, incarnation := m.probeIncarnationMatches(bus.WithLockHeld(callCtx), run, frame)
 	if incarnation == probeMatches {
 		m.framesMu.Lock()
-		m.acknowledgedLocked(frame.identity)
+		owesReceipt := frame.probeReceipt || frame.receipt.ID != "" && frame.identity != nil && m.roleReceiptDueLocked(frame, false, false)
 		m.framesMu.Unlock()
-		if frame.probeReceipt {
+		if owesReceipt {
 			nakUntil = m.settleOwedReceipt(bus.WithLockHeld(callCtx), frame)
 		} else {
-			m.answerConsumer(frame, bus.RelayReplyDone, frame.acker.Ack())
+			m.ackFrame(frame)
 		}
 	}
 	cancel()
@@ -2160,6 +2159,7 @@ func (m *sessionRelays) sendProbe(ctx, callCtx context.Context, run *relayRun, f
 		frame.gapMark = owed
 	}
 	frame.sentAt, frame.sentMark, frame.again = m.clk().Now(), m.delivery.mark(), true
+	resent := frame.whole.is(relayTokenPublished)
 	frame.whole.state &^= relayTokenUnsent
 	run.pausedOn = frame.sentMark
 	deadline := frame.sentAt.Add(m.receiptWait)
@@ -2176,7 +2176,7 @@ func (m *sessionRelays) sendProbe(ctx, callCtx context.Context, run *relayRun, f
 	if notice {
 		m.gaps.frameSent(run.sessionID, true)
 	}
-	m.framePublished(frame, whole)
+	m.framePublished(frame, whole, whole && resent)
 	if owed != "" {
 		m.repositoryGapSent(ctx, run.sessionID, owed)
 	}
@@ -2552,7 +2552,7 @@ func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus
 		return err
 	}
 	m.gaps.frameSent(run.sessionID, gap)
-	m.framePublished(frame, whole)
+	m.framePublished(frame, whole, false)
 	return nil
 }
 
@@ -2843,9 +2843,6 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 		return
 	}
 	edge := countedWithheld || withheld
-	if live && reply == bus.RelayReplyDone && !frame.probed {
-		m.acknowledgedLocked(identity)
-	}
 	m.replyCountedLocked(answered, record, identity, reply, live, edge, countedWithheld, reason)
 	if !live {
 		m.framesMu.Unlock()
@@ -2876,7 +2873,6 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 			takenLine = false
 		}
 		owesReceipt = frame.receipt.ID != "" && m.roleReceiptDueLocked(frame, notice, withheld)
-		frame.decided = owesReceipt
 		if owesReceipt && !frame.probed {
 			m.lines.Add()
 		}
@@ -2916,7 +2912,7 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 				m.settleOwedReceipt(context.Background(), frame)
 			}()
 		} else {
-			err = frame.acker.Ack()
+			m.ackFrame(frame)
 		}
 	case reply == bus.RelayReplyNak:
 		err = frame.acker.NakWithDelay(relayNakDelayFor(m.nakDelay, frame.delivered))

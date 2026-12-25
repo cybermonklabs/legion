@@ -40,7 +40,7 @@ func (m *sessionRelays) settleOwedReceipt(parent context.Context, frame *relayFr
 			m.receiptSettled(frame)
 			m.cfg.roleReceipts.Inc([2]string{"result", "stored"})
 			m.logger.Info(roleReceiptStoredLine, attrs...)
-			m.answerConsumer(frame, bus.RelayReplyDone, frame.acker.Ack())
+			m.ackFrame(frame)
 			return time.Time{}
 		case !forwardRefused(err) && frame.delivered < relayReceiptDeliveries:
 			m.logger.Warn(roleReceiptAgainLine, append(attrs, slog.String("error", err.Error()))...)
@@ -51,15 +51,25 @@ func (m *sessionRelays) settleOwedReceipt(parent context.Context, frame *relayFr
 			m.receiptSettled(frame)
 			m.cfg.roleReceipts.Inc([2]string{"result", "not_stored"})
 			m.logger.Warn(roleReceiptNotStoredLine, append(attrs, slog.String("error", err.Error()))...)
-			m.answerConsumer(frame, bus.RelayReplyDone, frame.acker.Ack())
+			m.ackFrame(frame)
 			return time.Time{}
 		}
 	}
 	m.receiptSettled(frame)
 	m.cfg.roleReceipts.Inc([2]string{"result", "refused"})
 	m.logger.Error(roleReceiptRefusedLine, append(attrs, slog.String("error", err.Error()))...)
-	m.answerConsumer(frame, bus.RelayReplyDone, frame.acker.Ack())
+	m.ackFrame(frame)
 	return time.Time{}
+}
+
+func (m *sessionRelays) ackFrame(frame *relayFrame) {
+	err := frame.acker.Ack()
+	if err == nil {
+		m.framesMu.Lock()
+		m.acknowledgedLocked(frame.relay, frame.identity)
+		m.framesMu.Unlock()
+	}
+	m.answerConsumer(frame, bus.RelayReplyDone, err)
 }
 
 func (m *sessionRelays) answerConsumer(frame *relayFrame, reply string, err error) {

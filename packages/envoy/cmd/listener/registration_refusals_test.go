@@ -55,20 +55,21 @@ func docsRefusalCauses(t *testing.T, doc string) map[registrationRefusal]bool {
 }
 
 // The list docs/architecture.md's "Registration refusals" holds between its markers is
-// registrationRefusalCauses, the cause labels of envoy_registrations_refused_total, which the
-// code rule registrationrefusals (internal/lint) holds to every refusal cause the listener's code
-// declares or writes; each is marked fault-only exactly where the code marks it
-// (faultOnlyRefusals). A cause on one side alone, or one whose marks differ, fails, naming it.
-// Control: the docs list with a cause of registrationRefusalCauses left out fails, naming that
-// cause.
+// registrationRefusalCauses and other, the cause labels of envoy_registrations_refused_total; the
+// code rule registrationcauses (internal/lint) holds the slice to every refusal cause the
+// listener's code declares or writes as a constant, and other counts the rest. Each is marked
+// fault-only exactly where the code marks it (faultOnlyRefusals), so other is not. A cause on one
+// side alone, or one whose marks differ, fails, naming it. Control: the docs list with a cause of
+// registrationRefusalCauses left out fails, naming that cause.
 func TestTheRefusalCausesAreTheDocsList(t *testing.T) {
 	t.Parallel()
 	raw, err := os.ReadFile(architectureDoc)
 	if err != nil {
 		t.Fatalf("read %s: %v", architectureDoc, err)
 	}
+	labels := append(slices.Clone(registrationRefusalCauses), metrics.Other)
 	listed := docsRefusalCauses(t, string(raw))
-	for _, differs := range refusalCausesDiffer(listed, registrationRefusalCauses) {
+	for _, differs := range refusalCausesDiffer(listed, labels) {
 		t.Error(differs)
 	}
 	t.Run("control", func(t *testing.T) {
@@ -76,7 +77,7 @@ func TestTheRefusalCausesAreTheDocsList(t *testing.T) {
 		left := registrationRefusalCauses[len(registrationRefusalCauses)-1]
 		without := maps.Clone(listed)
 		delete(without, left)
-		differs := refusalCausesDiffer(without, registrationRefusalCauses)
+		differs := refusalCausesDiffer(without, labels)
 		if !slices.ContainsFunc(differs, func(line string) bool { return strings.Contains(line, "cause "+string(left)+",") }) {
 			t.Errorf("the docs list with %s left out failed nothing that names it: %q", left, differs)
 		}
@@ -96,7 +97,7 @@ func refusalCausesDiffer(listed map[registrationRefusal]bool, causes []registrat
 	}
 	for cause := range listed {
 		if !slices.Contains(causes, cause) {
-			differs = append(differs, fmt.Sprintf("cause %s is in the docs list of %s and is no label of %s in registrationRefusalCauses", cause, architectureDoc, registrationsRefusedMetric))
+			differs = append(differs, fmt.Sprintf("cause %s is in the docs list of %s and is no label of %s", cause, architectureDoc, registrationsRefusedMetric))
 		}
 	}
 	return differs

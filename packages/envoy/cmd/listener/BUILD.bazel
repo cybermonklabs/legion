@@ -756,6 +756,7 @@ go_test(
         "reconnect_writes_test.go",
         "refilling_test.go",
         "register_stores_moved_test.go",
+        "registration_answers_test.go",
         "registration_budget_test.go",
         "registration_causes_consumer_plants_test.go",
         "registration_causes_faults_test.go",

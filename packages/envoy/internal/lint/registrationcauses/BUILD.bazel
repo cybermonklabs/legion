@@ -1,13 +1,9 @@
 load("//bazel/go:defs.bzl", "go_analysis_test", "go_library")
 
 go_library(
-    name = "registrationrefusals",
-    srcs = [
-        "causes.go",
-        "registrationrefusals.go",
-        "route.go",
-    ],
-    importpath = "github.com/sjawhar/envoy/internal/lint/registrationrefusals",
+    name = "registrationcauses",
+    srcs = ["registrationcauses.go"],
+    importpath = "github.com/sjawhar/envoy/internal/lint/registrationcauses",
     visibility = [
         "//bazel/go:__pkg__",
         "//packages/envoy:__subpackages__",
@@ -20,12 +16,12 @@ go_library(
 )
 
 go_analysis_test(
-    name = "registrationrefusals_test",
+    name = "registrationcauses_test",
     size = "small",
-    srcs = ["registrationrefusals_test.go"],
+    srcs = ["registrationcauses_test.go"],
     data = glob(["testdata/**"]),
     deps = [
-        ":registrationrefusals",
+        ":registrationcauses",
         "@org_golang_x_tools//go/analysis/analysistest",
     ],
 )

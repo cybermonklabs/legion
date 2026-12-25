@@ -2054,7 +2054,7 @@ func (r *floorRig) frame(streamID string, seq uint64) *relayFrame {
 	r.relays.framesMu.Lock()
 	r.relays.frameRecordedLocked(frame, bus.SessionMessage{Subject: "notifications.agent.ses_floor", StreamSeq: seq, Delivered: 1, StoredAt: presenceStoredAt(seq)})
 	r.relays.framesMu.Unlock()
-	r.relays.framePublished(frame, true)
+	r.relays.framePublished(frame, true, false)
 	return frame
 }
 
