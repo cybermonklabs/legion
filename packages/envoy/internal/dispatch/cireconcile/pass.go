@@ -417,20 +417,13 @@ func (r *Reconciler) Pass(ctx context.Context) {
 	c := counts{paced: true, marks: r.besideMarks(r.clock())}
 	r.recordAge = recordAge{}
 	r.serve(r.clock())
-	if r.recentSince.IsZero() {
-		r.recentSince = r.clock().Add(-r.period() - CIResultsRecentReach)
-	}
 	caller := ctx
 	ctx, attempt := githubreads.Begin(ctx, githubreads.CIReconcile)
 	defer githubreads.Finish(caller, attempt, r.GitHubReads, r.Logger)
-	var headsUntil time.Time
 	if r.PassTimeout > 0 || !r.PassDeadline.IsZero() {
 		bounded, done := r.PassDeadline.WithTimeout(r.deadlineClock(), ctx, r.PassTimeout)
 		defer done()
 		ctx = bounded
-		if r.CIResults != nil && r.PassTimeout > 0 {
-			headsUntil = r.deadlineClock().Now().Add(r.PassTimeout - r.PassTimeout/CIResultsShare)
-		}
 	}
 	var at *stop
 	record := r.beginPass()
@@ -460,15 +453,8 @@ func (r *Reconciler) Pass(ctx context.Context) {
 		hooks.expiryChecked()
 	}
 	heads := r.headsToTakeUp(ctx, writer, &c, !c.marks && r.knowsTheLastHour(now), marks)
-	var rest []unreadHead
 	var where string
-	rest, at, where = r.takeUp(ctx, writer, heads, &c, headsUntil, expired)
-	if at == nil {
-		at, where = r.readCIResultsRuns(ctx, &c)
-	}
-	if at == nil && len(rest) > 0 {
-		_, at, where = r.takeUp(ctx, writer, rest, &c, time.Time{}, expired)
-	}
+	at, where = r.takeUp(ctx, writer, heads, &c, expired)
 	for _, head := range expired {
 		r.leftUnstamped(ctx, writer, head)
 	}
@@ -497,21 +483,18 @@ func (r *Reconciler) headsToTakeUp(ctx context.Context, writer Writer, c *counts
 	return heads
 }
 
-func (r *Reconciler) takeUp(ctx context.Context, writer Writer, heads []unreadHead, c *counts, until time.Time, expired map[headKey]unreadHead) (rest []unreadHead, at *stop, where string) {
-	for i, head := range heads {
+func (r *Reconciler) takeUp(ctx context.Context, writer Writer, heads []unreadHead, c *counts, expired map[headKey]unreadHead) (at *stop, where string) {
+	for _, head := range heads {
 		if r.cutShort(ctx, c) {
-			return nil, nil, ""
-		}
-		if !until.IsZero() && !r.deadlineClock().Now().Before(until) {
-			return heads[i:], nil, ""
+			return nil, ""
 		}
 		c.unread++
 		delete(expired, head.key())
 		if at := r.takeUpHead(ctx, writer, head, c); at != nil {
-			return nil, at, head.repo + "#" + strconv.Itoa(head.number)
+			return at, head.repo + "#" + strconv.Itoa(head.number)
 		}
 	}
-	return nil, nil, ""
+	return nil, ""
 }
 
 func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadHead, c *counts) *stop {

@@ -31,8 +31,16 @@ The project's default repository is the first selected case's.
 Each `pull_request`, `check_run`, `check_suite` and `workflow_run` delivery is posted to the listener's `/webhook/github`, signed as GitHub signs one, and what GitHub holds of each head is told to the stand-in.
 A case reads each state as Dispatch's outbox publishes it on `notifications.dispatch.issue.<key>.…`, Dispatch's `check_states`, and what the daemon holds; its case document names what else it reads.
 
-Dispatch runs with `DISPATCH_TEST_HOOKS=1` and three settings, each of which only shortens a deployment's interval or wait or runs a first pass at the start: its delivery reconcile, and so its CI-results repair and its CI repair step, runs at its start and every five seconds (`DISPATCH_TEST_RECONCILE_AT_START`, `DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL=5s`), where a deployment runs it every five minutes; and the repair's quiet and graces are two seconds (`DISPATCH_TEST_CI_OVERDUE_AFTER=2s`), where a deployment's are ten minutes and two.
+Dispatch runs with `DISPATCH_TEST_HOOKS=1` and three settings, each of which only shortens a deployment's interval or wait or runs a first pass at the start: its delivery reconcile, and so its CI repair step, runs at its start and every five seconds (`DISPATCH_TEST_RECONCILE_AT_START`, `DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL=5s`), where a deployment runs it every five minutes; and the repair's quiet and graces are two seconds (`DISPATCH_TEST_CI_OVERDUE_AFTER=2s`), where a deployment's are ten minutes and two.
 A selected case's stack parts add settings of their own; no setting touches the settler or the intakes.
+Before any case drives a head, the driver waits until Dispatch's `duty_passes` holds a period of its delivery reconcile (lease `delivery-reconcile`), which a leased pass records once it has run, whatever it asked GitHub; when the merge bot's land part restarts Dispatch ([`applicability`](./check-states/applicability.md), `unnamed-gates`), the row waits for a period that began after that restart.
+
+Nothing makes the runs of `.github/workflows/ci-results.yaml` and `.github/workflows/ci-results-push.yaml`, and nothing in Dispatch reads them.
+The stand-in answers a listing of those runs 404, as GitHub answers a listing of a workflow file the repository does not hold.
+A row during which such a listing arrives fails at `no-ci-results-listing`, and a listing at any time fails the run.
+
+**Negative control.**
+Run against a Dispatch built with its CI-results repair restored, which lists those runs at each delivery reconcile pass once a project defaults to a repository: each row that a pass overlaps fails at `no-ci-results-listing`, and the run fails.
 
 Each case prints `== <case>`, what it drove and read, and `ok <case>` or `FAIL <case>: <why>`; each row prints `== <row>`, what it drove and read, and `ok <row> (<n>s)` or `FAIL <row> at <assertion>: …`, and every row runs whatever an earlier one did.
 `CHECK_STATES_EVIDENCE_DIR` (default a fresh directory under `TMPDIR`, kept and printed) keeps the transcript, the `nats-server`'s log, the daemon's own, Dispatch's (`dispatch.log`), the listener's (`listener.log`) and the driver's output.

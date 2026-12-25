@@ -4,7 +4,6 @@ title: Legacy CI reconcile
 
 Dispatch runs the legacy CI reconcile and verify loops while it serves legacy CI evidence, with NATS and a GitHub App private key configured.
 The loops stop after [`ci-lane serve`](/legion/dispatch/server/ci-lane/) switches the current generation to the event-fed record and start again after `ci-lane legacy`.
-The [CI-results repair](/legion/dispatch/server/ci-results-repair/) runs separately, under delivery reconcile, in either mode.
 
 The Envoy listener records a check run and a check suite from the webhook GitHub sends it, and the Legion daemon reads the settlement those records produce.
 The [redelivery sweep](/legion/dispatch/server/webhook-redelivery/) sends again each delivery the listener failed, for the 72 hours GitHub keeps one.
@@ -464,7 +463,7 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   A pass its bound ends logs its line and leaves unreached heads for the next pass.
   A test process can replace the bound without changing the loop's period.
 
-- A pass logs one INFO `msg="ci reconcile pass"` line: `heads_unread`, `heads_recorded`, `heads`, `records`, `rate_limited`, with `rate_limit_scope` and `rate_limit_until` when it stopped at one, and then `requests`, `heads_failed`, `heads_waiting`, `heads_answered`, `heads_held`, `heads_given_up`, `listener_marks`, `marks_read`, `first_head`, `last_head`, `deadline_reached`, `duration`, `ci_results_run_pages`, `ci_results_runs_listed`, `ci_results_runs_read`, `ci_results_runs_recorded`, `ci_results_runs_refused`, `ci_results_runs_pending`, `ci_results_runs_failed`, `ci_results_runs_capped`, `ci_results_runs_abandoned`, `ci_results_runs_not_found`, `read_requests_read` and `read_request_requests`.
+- A pass logs one INFO `msg="ci reconcile pass"` line: `heads_unread`, `heads_recorded`, `heads`, `records`, `rate_limited`, with `rate_limit_scope` and `rate_limit_until` when it stopped at one, and then `requests`, `heads_failed`, `heads_waiting`, `heads_answered`, `heads_held`, `heads_given_up`, `listener_marks`, `marks_read`, `first_head`, `last_head`, `deadline_reached`, `duration`, `read_requests_read` and `read_request_requests`.
   A pass whose CI record writer does not bind logs `ci reconcile pass bound no CI record writer` at INFO instead, with the error, and takes up nothing (`Reconciler.Pass`, `packages/envoy/internal/dispatch/cireconcile/pass.go`).
   `heads_unread` is the heads the pass took up: the open heads an event left unread for CI, and beside a listener of the release before, where the process knows which listener ran in the last hour, every open head it took up, stamped or not; `heads_recorded` is those of them whose record carried them already, which cost no GitHub call, and `heads` those it read from GitHub whole; `first_head` and `last_head` name the first and the last of those, each `owner/repo#number`.
   `requests` is the GitHub requests the pass sent for those heads, and `records` the records it changed, one for each head whose record a write of the pass changed: a head's runs, its suites and its statuses all write the one record of that head (`cistore.Key`).
@@ -472,7 +471,6 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   `heads_answered` counts heads whose own read supplied a stamp; `heads_waiting` excludes them.
   `listener_marks` says whether the pass ran beside a listener that marks records (`true`) or beside one of the release before (`false`), as it stood once its read of the marks ended, which decides whether a head whose record carries nothing waits or is read at the next pass (A head the pass reads again, above); `marks_read` says whether that read succeeded.
 
-  The `ci_results_*` counters on that line are zero in this release: delivery reconcile runs the [CI-results repair](/legion/dispatch/server/ci-results-repair/) separately.
   `read_requests_read` is the number of requests this process's verify loop answered with a whole read since the line before, and `read_request_requests` counts the GitHub requests those reads sent, answered or not (`cireconcile.Reconciler.read`).
   A process that answers read requests and runs no pass writes no pass line, so each answer's requests are also on its own line, `ci verify read a held head from GitHub`, and the hourly App check's requests are counted only in the rate reading, under `ci_reconcile`.
   The [configuration reference](/legion/dispatch/reference/configuration/) describes `DISPATCH_TEST_CI_RECONCILE_INTERVAL` and the independent `DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE`.

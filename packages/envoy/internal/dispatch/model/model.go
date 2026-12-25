@@ -1806,13 +1806,13 @@ type SpecCheckRun struct {
 
 // SpecCheckRecorder is who wrote a result. A result a CI job wrote with its results token (POST
 // /api/v1/projects/{key}/results) names the session of the run's workflow and the broker's
-// principal of it, as the token proved them, and no Read. A result Dispatch wrote from its own read
-// of a CI-results run names that read: the one session every such result carries
-// (specresults.ReadSession), the principal of the run's workflow in the broker's spelling, and
-// Read, the run and attempt read. It names no person: the airlock authenticated a run, or Dispatch
-// read one, and the person a result entry names is the broker's configuration, who ran no test.
-// Read is the one member a release before it does not know, and a reader that knows only Session
-// and Principal reads both on every result.
+// principal of it, as the token proved them, and no Read. A result Dispatch wrote from its own
+// read of a CI-results run, before that reader was deleted, names that read: the one session
+// every such result carries (dispatch:ci-results-read), the principal of the run's workflow in
+// the broker's spelling, and Read, the run and attempt read. It names no person: the airlock
+// authenticated a run, or Dispatch read one, and the person a result entry names is the broker's
+// configuration, who ran no test. Read is the one member a release before it does not know, and a
+// reader that knows only Session and Principal reads both on every result.
 type SpecCheckRecorder struct {
 	Session   string        `json:"session"`
 	Principal string        `json:"principal"`

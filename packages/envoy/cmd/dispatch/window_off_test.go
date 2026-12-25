@@ -213,14 +213,10 @@ func (g *windowOffGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	switch label {
 	case "GET /app/installations", "GET /app/hook/deliveries":
 		window, answer = false, `[]`
-	case "GET " + windowOffRepoPath + "/actions/workflows/.github/workflows/ci-results-push.yaml/runs",
-		"GET " + windowOffRepoPath + "/actions/workflows/.github/workflows/ci-results.yaml/runs":
-		// The CI-results repair lists these runs whether or not the merge window runs.
-		window, answer = false, `{"total_count":0,"workflow_runs":[]}`
 	case "GET /app":
 		window, answer = false, `{"id":1,"slug":"window-off"}`
 	case "GET " + windowOffRepoPath + "/installation", "GET /app/installations/1":
-		// Every installation token starts with this lookup, the CI-results repair's too.
+		// Every installation token starts with this lookup, the App coverage check's too.
 		window, answer = false, installation
 	case "GET " + windowOffRepoPath:
 		answer = `{"id":1,"full_name":"` + windowOffRepo + `"}`

@@ -51,9 +51,7 @@ type Reconcile struct {
 	ciRepair          *cievents.RepairStep
 	atStart           bool
 	interval          time.Duration
-	ciResults         *CIResultsRepair
-	PassTimeout       time.Duration
-	PassDeadline      clock.Deadline
+	appCheckedAt      time.Time
 	gitHubReads       githubreads.Recorder
 	mergedHeadRecords CIRecords
 	clock             reconcileClock
@@ -173,9 +171,11 @@ const deliveryReconcileLease = "delivery-reconcile"
 // one `dispatch delivery: parent pull requests pass` line where it moved or read anything.
 // DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY replaces the hour for an end-to-end test, and a
 // deployment never sets it (ReadParentPullRequestsEvery). Then it calls the optional stale-PR
-// closer (PullRequestCloses.ClosePass) under the same lease. None of the three steps needs
-// delivery settings or the deploy repository permission check. The remaining deployment-timeline
-// work needs both (runOnce).
+// closer (PullRequestCloses.ClosePass) under the same lease, and then, at most once each
+// AppCheckInterval, the App coverage check, which names each repository a project defaults to
+// that no live installation of the App covers, under the caller kind AppCoverageCaller. None of
+// the four steps needs delivery settings or the deploy repository permission check. The remaining
+// deployment-timeline work needs both (runOnce).
 func (r *Reconcile) Run(ctx context.Context, leases duty.Leases) {
 	if r.atStart && r.HasApp() {
 		r.leasedPass(ctx, leases, r.clock.Now())
@@ -210,7 +210,7 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	if r.prCloses != nil {
 		closeErr = r.prCloses.ClosePass(ctx, now)
 	}
-	r.repairCIResults(ctx, now)
+	r.checkApp(ctx)
 	r.runCIRepair(caller)
 	var replayErr error
 	logEarlyFailures := func() {

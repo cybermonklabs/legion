@@ -1695,48 +1695,38 @@ func TestGithubEnvelopesDefaultBranchWorkflowRunWithAPullRequestIsRelayed(t *tes
 	}
 }
 
-func TestGithubEnvelopesCIResultsWorkflowRunWithAPullRequestIsRelayed(t *testing.T) {
+func TestGithubEnvelopesTreatsACIResultsWorkflowRunLikeAnyOther(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name, fixture, path, event, branch string
-		topics                             []string
-	}{
-		{
-			name: "a scheduled run of ci-results.yaml on main", fixture: "workflow-run-default-branch-schedule",
-			path: CIResultsPath, event: "schedule", branch: "main",
-			topics: []string{
-				"notifications.github.cybermonklabs.legion.default_branch.workflow.ci-results_yaml.completed.schedule",
-				"notifications.github.cybermonklabs.legion.workflow.ci-results_yaml.completed",
-			},
-		},
-		{
-			name: "a push run of ci-results-push.yaml on a branch", fixture: "workflow-run-other-branch-dispatch",
-			path: CIResultsPushPath, event: "push", branch: "acme-1-browser-shards",
-			topics: []string{"notifications.github.cybermonklabs.legion.workflow.ci-results-push_yaml.completed"},
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			body := githubFixture(t, tc.fixture)
-			run := mapValue(body["workflow_run"])
-			run["path"], run["event"], run["head_branch"] = tc.path, tc.event, tc.branch
-			run["pull_requests"] = []any{map[string]any{"number": float64(7)}, map[string]any{"number": float64(9)}}
-			items := workflowRunEnvelopes(body)
-			if got := envelopeTopics(items); !slices.Equal(got, tc.topics) {
-				t.Fatalf("topics = %q, want %q", got, tc.topics)
-			}
-			for _, item := range items {
-				if err := item.Validate(); err != nil {
-					t.Fatalf("the envelope on %s does not validate: %v", item.Topic, err)
-				}
-				payload := decodePayload(t, item.Payload)
-				if payload["path"] != tc.path || payload["pr_numbers"] != "7,9" || item.DedupeKey != "github.d-run" {
-					t.Errorf("the envelope on %s has path %q, pr_numbers %q and dedupe key %q; want %s, 7,9 and github.d-run",
-						item.Topic, payload["path"], payload["pr_numbers"], item.DedupeKey, tc.path)
-				}
-			}
-		})
-	}
+	const pushPath, mainPath = ".github/workflows/ci-results-push.yaml", ".github/workflows/ci-results.yaml"
+	t.Run("a push run on a branch that names a pull request is dropped", func(t *testing.T) {
+		t.Parallel()
+		body := githubFixture(t, "workflow-run-other-branch-dispatch")
+		run := mapValue(body["workflow_run"])
+		run["path"], run["event"], run["head_branch"] = pushPath, "push", "acme-1-browser-shards"
+		run["pull_requests"] = []any{map[string]any{"number": float64(7)}, map[string]any{"number": float64(9)}}
+		if items := workflowRunEnvelopes(body); len(items) != 0 {
+			t.Fatalf("topics = %q, want none: a run that names pull requests is dropped, whatever its workflow", envelopeTopics(items))
+		}
+		run["pull_requests"] = []any{}
+		want := []string{"notifications.github.cybermonklabs.legion.workflow.ci-results-push_yaml.completed"}
+		if got := envelopeTopics(workflowRunEnvelopes(body)); !slices.Equal(got, want) {
+			t.Fatalf("the same run naming no pull request published %q, want %q, so the case above proves nothing", got, want)
+		}
+	})
+	t.Run("a scheduled run on the default branch is published as any other workflow's is", func(t *testing.T) {
+		t.Parallel()
+		body := githubFixture(t, "workflow-run-default-branch-schedule")
+		run := mapValue(body["workflow_run"])
+		run["path"], run["event"], run["head_branch"] = mainPath, "schedule", "main"
+		run["pull_requests"] = []any{map[string]any{"number": float64(7)}}
+		want := []string{
+			"notifications.github.cybermonklabs.legion.default_branch.workflow.ci-results_yaml.completed.schedule",
+			"notifications.github.cybermonklabs.legion.workflow.ci-results_yaml.completed",
+		}
+		if got := envelopeTopics(workflowRunEnvelopes(body)); !slices.Equal(got, want) {
+			t.Fatalf("topics = %q, want %q: the default-branch rule alone decides it", got, want)
+		}
+	})
 }
 
 func TestGithubEnvelopesDefaultBranchWorkflowRunOnAnotherBranchHasNoCopy(t *testing.T) {

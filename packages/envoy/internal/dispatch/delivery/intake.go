@@ -47,7 +47,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -91,15 +90,13 @@ type Intake struct {
 	settings          *SettingsCache
 	attributor        *Attributor
 	headCommits       headCommitMessages
-	ciResults         *CIResults
 	records           heldRecordWatch
 	mergedHeadRecords CIRecords
 	heldDurable
 }
 
 func newIntake(tuning *intakeTuning, natsClient *bus.Client, pool *store.Pool, leases DurableLeases, github *githubapp.Client, broker *events.Broker, settings *SettingsCache, attributor *Attributor) *Intake {
-	in := &Intake{pool: pool, github: github, events: broker, settings: settings, attributor: attributor, ciResults: NewCIResults(pool, github)}
-	in.ciResults.clock = tuning.clock
+	in := &Intake{pool: pool, github: github, events: broker, settings: settings, attributor: attributor}
 	in.heldDurable = newHeldDurable(tuning, natsClient, leases, deliveryConsumerConfig, func(msg *natsgo.Msg) (string, *contracts.Envelope, bool) {
 		return intakeKey(msg, in.windowRepos, in.cancels)
 	}, in.deliver)
@@ -190,10 +187,7 @@ var errPushNotHandedOver = errors.New("the push of a branch was not handed to th
 // same-repo PR's run but reports empty for a cross-fork one. For the common same-repo case those
 // runs never arrive here at all; the five-minute reconcile is the only path that ever records
 // them. Routed rather than ignored because it is the only live-update path for the fork case,
-// which does reach it. The normalizer relays a run of either CI-results workflow
-// (contracts.CIResultsPath, contracts.CIResultsPushPath) whatever pull requests it names, so each
-// such run arrives here, and route hands a completed one to the reader of CI-results runs
-// (readCIResultsRun).
+// which does reach it.
 //
 // While it holds the durable's hold it also runs the CI record watch (heldRecordWatch), which each
 // take-over starts and which stops with the hold or with ctx; Run returns once that watch has
@@ -300,9 +294,6 @@ func (in *Intake) recordDeployed(ctx context.Context, settings DeliverySettings)
 }
 
 func (in *Intake) routeWorkflowEnvelope(ctx context.Context, settings *DeliverySettings, payload map[string]string) (bool, error) {
-	if taken, err := in.readCIResultsRun(ctx, payload); taken {
-		return false, err
-	}
 	if settings == nil || !strings.EqualFold(payload["repo"], settings.DeployRepo) {
 		return false, nil
 	}
@@ -353,39 +344,6 @@ func deployTimelineRetry(err error, repoFull string, settings DeliverySettings) 
 		return fmt.Errorf("%w: %w", errDeployNotInstalled, err)
 	}
 	return timelineRetry(err)
-}
-
-func (in *Intake) readCIResultsRun(ctx context.Context, payload map[string]string) (bool, error) {
-	if payload["action"] != "completed" || !contracts.IsCIResultsPath(payload["path"]) {
-		return false, nil
-	}
-	repository := payload["repo"]
-	projects, err := specresults.DefaultRepositoryProjects(ctx, in.pool, repository)
-	if err != nil {
-		return true, fmt.Errorf("CI-results run %s of %s: %w", payload["run_id"], repository, err)
-	}
-	if len(projects) == 0 {
-		return false, nil
-	}
-	runID, err := strconv.ParseInt(payload["run_id"], 10, 64)
-	if err != nil {
-		return true, fmt.Errorf("CI-results workflow envelope of %s: malformed run_id %q: %w", repository, payload["run_id"], err)
-	}
-	attempt, err := strconv.ParseInt(payload["run_attempt"], 10, 32)
-	if err != nil {
-		return true, fmt.Errorf("CI-results workflow envelope of %s run %d: malformed run_attempt %q: %w", repository, runID, payload["run_attempt"], err)
-	}
-	read, err := in.ciResults.Read(ctx, projects[0], specresults.RunKey{Repository: repository, RunID: runID, Attempt: attempt})
-	switch {
-	case err != nil:
-		return true, err
-	case read.Outcome == CIRunPending:
-		return true, fmt.Errorf("CI-results run %d attempt %d of %s is not completed at GitHub, so its read is pending; the CI reconcile pass reads it once it is", runID, attempt, repository)
-	case read.Outcome == specresults.ReadRecorded, read.Outcome == specresults.ReadRefused:
-		in.tuning.log.Info("dispatch delivery: read a CI-results run", "repo", repository, "run_id", runID, "attempt", attempt,
-			"project", projects[0], "outcome", read.Outcome, "results", read.Results, "code", read.Code)
-	}
-	return true, nil
 }
 
 var errMalformedPayload = errors.New("malformed envelope payload")

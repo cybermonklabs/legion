@@ -424,19 +424,9 @@ func (g *ciEventsRows) requireNeverYes(issue *statesIssue, head string, from tim
 	}
 }
 
-func (g *ciEventsRows) feedingReads(head string, from time.Time) []statesLoggedRequest {
-	var out []statesLoggedRequest
-	for _, read := range g.github.readsOf(head, from) {
-		if read.maker != statesMakerReconcile {
-			out = append(out, read)
-		}
-	}
-	return out
-}
-
 func (g *ciEventsRows) requireLaneOnly(head string, from time.Time, event statesEvent) {
 	g.t.Helper()
-	for _, read := range g.feedingReads(head, from) {
+	for _, read := range g.github.readsOf(head, from) {
 		if read.at.Before(event.at) {
 			g.fail("lane-only", "%.12s was read from GitHub (%s) before %s, so the state does not show the deliveries alone: %s",
 				head, read, event, requestLines(g.github.readsOf(head, from)))
@@ -448,7 +438,7 @@ func (g *ciEventsRows) requireLaneOnly(head string, from time.Time, event states
 
 func (g *ciEventsRows) requireLaneOrRepairOnly(head string, from time.Time, event statesEvent) {
 	g.t.Helper()
-	for _, read := range g.feedingReads(head, from) {
+	for _, read := range g.github.readsOf(head, from) {
 		if read.at.Before(event.at) && read.maker != statesMakerRepair {
 			g.fail("lane-only", "%.12s was read from GitHub (%s) before %s by a process whose answer does not travel on the lane: %s",
 				head, read, event, requestLines(g.github.readsOf(head, from)))

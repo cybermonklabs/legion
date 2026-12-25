@@ -88,29 +88,16 @@ func GithubReadinessEnvelope(input GithubEnvelopeInput) (Envelope, bool) {
 	return item, true
 }
 
-// The two workflow files whose runs Dispatch records the results of, as GitHub's path names each
-// (workflow_run.path): CIResultsPath is the reusable workflow whose jobs run the checks and upload
-// their reports, run on a schedule at main or called, and CIResultsPushPath is its caller on a push
-// of a branch, whose one job calls main's copy of it. GithubEnvelopes relays a run of either
-// whatever pull requests it names, and Dispatch's reader of such a run (package delivery's
-// CIResults) holds a run to these two paths.
-const (
-	CIResultsPath     = ".github/workflows/ci-results.yaml"
-	CIResultsPushPath = ".github/workflows/ci-results-push.yaml"
-)
-
 // GithubEnvelopes is the envelopes the listener publishes for one GitHub delivery, in the order it
 // publishes them, and none for a delivery it publishes nowhere.
 //
-// Check settlements carry runs of pull requests. CI-results runs and runs on the repository's
-// own default branch also need the workflow envelope, even when GitHub associates an open
-// pull request with the run.
+// Check settlements carry runs of pull requests. Runs on the repository's own default branch also
+// need the workflow envelope, even when GitHub associates an open pull request with the run.
 func GithubEnvelopes(input GithubEnvelopeInput, trigger string) []Envelope {
 	var defaultBranchEvent string
 	if input.Event == "workflow_run" {
 		defaultBranchEvent = githubDefaultBranchWorkflowEvent(input.Body)
 		if len(sliceValue(nested(input.Body, "workflow_run", "pull_requests"))) > 0 &&
-			!IsCIResultsPath(nestedString(input.Body, "workflow_run", "path")) &&
 			(defaultBranchEvent == "" || defaultBranchEvent == "pull_request" || defaultBranchEvent == "pull_request_target") {
 			return nil
 		}
@@ -178,15 +165,6 @@ func githubDefaultBranchWorkflowCopy(input GithubEnvelopeInput, item Envelope, e
 	}
 	item.Topic = topic
 	return item, true
-}
-
-// IsCIResultsPath reports whether path, a workflow run's path as GitHub names it, is CIResultsPath or
-// CIResultsPushPath, compared exactly as GitHub names a path. GithubEnvelopes relays a run of such a
-// path whatever pull requests it names, and Dispatch's intake (package delivery's Intake) hands a
-// completed one to the reader of CI-results runs, so the runs the listener relays and the runs the
-// intake reads are told by one test.
-func IsCIResultsPath(path string) bool {
-	return path == CIResultsPath || path == CIResultsPushPath
 }
 
 // CIHead names one pull request head of the CI state aggregator: the identity a record's key is

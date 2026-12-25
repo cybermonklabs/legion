@@ -135,11 +135,6 @@ func mergeGroupRun(t *testing.T) []byte {
 	})
 }
 
-func ciResultsRun(t *testing.T) []byte {
-	t.Helper()
-	return runVariant(t, pullRequestRun(t), func(_, run map[string]any) { run["path"] = contracts.CIResultsPath })
-}
-
 func githubLaneTopics(t *testing.T, delivery string, body []byte) []string {
 	t.Helper()
 	var payload map[string]any
@@ -412,7 +407,6 @@ func TestEveryRunIsStoredWhetherItNamesAPullRequestOrNot(t *testing.T) {
 		{"the documented completed run", recordedRun(t, "completed"), true},
 		{"a merge queue's run", mergeGroupRun(t), true},
 		{"a pull request's run", pullRequestRun(t), false},
-		{"a CI-results run of a pull request", ciResultsRun(t), true},
 	} {
 		t.Run(run.name, func(t *testing.T) {
 			t.Parallel()

@@ -1,0 +1,30 @@
+kind: Removed
+body: |-
+  Dispatch no longer reads CI-results runs. The reader of a completed run of `ci-results.yaml` or
+  `ci-results-push.yaml`, the CI-results repair that read each run no `workflow_run` event brought,
+  the GitHub intake's route for such a run and the CI reconcile's listing of those runs are gone,
+  with the caller kind `ci_results_repair`, the `dispatch: CI-results repair pass` line, the
+  `ci_results_*` fields of the `ci reconcile pass` line, the refusal codes `RUN_NOT_THE_PAIRS`,
+  `CALL_NOT_MAINS`, `CALLER_SHAPE_REFUSED`, `ARTIFACT_MISSING`, `ARTIFACT_NOT_THE_RUNS`,
+  `ARTIFACT_EXPIRED`, `ARTIFACT_NOT_ITS_DIGEST` and `ARTIFACT_SHAPE_REFUSED`, and the setting
+  `DISPATCH_TEST_DELIVERY_RECONCILE_PASS_DEADLINE`. Both workflow files left the repository on
+  2026-12-17, so nothing makes such a run; each CI job reports its own results with its results
+  token. The listener now drops a `workflow_run` of those two files that names pull requests, as it
+  drops every other workflow's.
+
+  The results Dispatch's former read recorded stay stored: `GET /api/v1/projects/{key}/results` and
+  `dispatch results --project` answer them with the reads it recorded, each naming the session
+  `dispatch:ci-results-read` as its recorder. `POST /api/v1/projects/{key}/results`, which a CI
+  job's results token writes through, is unchanged, and no migration runs.
+
+  The hourly App coverage check stays and is now a step of the delivery reconcile's pass, run after
+  the close step and before the delivery settings are read, so it runs where no delivery is
+  configured. Its calls count under the new caller kind `app_coverage`, it reads the App's
+  installations and each live installation's repositories through the client's ten-minute cache,
+  and it logs `dispatch delivery: the App is installed on no repository a project defaults to`
+  (`repositories_without_app`, `count`) and `dispatch delivery: the App installation on a
+  repository a project defaults to is suspended` (`account`, `defaults_unchecked`) at WARN. Its
+  findings are still on `/healthz`'s `github.delivery_reconcile`.
+time: 2026-12-25T17:35:44Z
+custom:
+  Issue: INFRA-3663

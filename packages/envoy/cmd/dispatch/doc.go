@@ -194,9 +194,10 @@
 // Redelivery reports a failed delivery listing, a refused redelivery request or a rate limit that
 // stops the sweep.
 //
-// The delivery reconcile's CI-results repair reports a token lookup failure, a run listing or read
-// it cannot complete, including an oversized response. The App coverage check logs missing project
-// defaults in repositories_without_app and notes a failure on the delivery reconcile's attempt.
+// The delivery reconcile's App coverage check logs each repository a project defaults to that no
+// live installation of the App covers in repositories_without_app, logs each one whose
+// installation is suspended with its account, and notes a failure on the delivery reconcile's
+// attempt. Its calls count under the caller kind app_coverage.
 // That check does not include repositories named only by an issue.
 // After a completed coverage check, it waits at least delivery.AppCheckInterval before checking again.
 //

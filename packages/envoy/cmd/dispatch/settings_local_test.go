@@ -271,26 +271,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 		refusedWith(t, map[string]string{name: "none"}, "DISPATCH_TEST_HOOKS=1 required with "+name)
 	},
-	"DISPATCH_TEST_DELIVERY_RECONCILE_PASS_DEADLINE": func(t *testing.T) {
-		const name = "DISPATCH_TEST_DELIVERY_RECONCILE_PASS_DEADLINE"
-		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1"}); !boot.DeliveryReconcilePassDeadline.IsZero() {
-			t.Errorf("%s unset: DeliveryReconcilePassDeadline = %q, want the zero value (the pass bound at its interval)", name, boot.DeliveryReconcilePassDeadline)
-		}
-		for _, want := range []clock.Deadline{
-			clock.DeadlineAt(time.Date(2026, time.December, 7, 12, 0, 0, 123456789, time.UTC), true),
-			clock.DeadlineAt(time.Time{}, false),
-		} {
-			boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: want.String()})
-			if got := boot.DeliveryReconcilePassDeadline; got.String() != want.String() {
-				t.Errorf("%s=%q: DeliveryReconcilePassDeadline = %q, want %q", name, want, got, want)
-			}
-		}
-		for _, invalid := range []string{"not-a-deadline", "90s", "0", "2026-12-07"} {
-			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: invalid},
-				fmt.Sprintf("%s=%q (expected an RFC 3339 moment, or none for no end)", name, invalid))
-		}
-		refusedWith(t, map[string]string{name: "none"}, "DISPATCH_TEST_HOOKS=1 required with "+name)
-	},
 	"DISPATCH_TEST_DELIVERY_SHORT_HOLDS": func(t *testing.T) {
 		const name = "DISPATCH_TEST_DELIVERY_SHORT_HOLDS"
 		refusedWith(t, map[string]string{name: "1"}, "DISPATCH_TEST_HOOKS=1 required with "+name)

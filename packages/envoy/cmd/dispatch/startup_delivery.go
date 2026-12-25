@@ -41,8 +41,6 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 	reconcile := delivery.NewReconcile(database.Pool, appCtx.GitHub(), broker, attributor).
 		RecordGitHubReads(recordGitHubRead).ReadMergedHeadCI(appCtx.APIDeps().CIRecords).ServesBuild(buildCommit)
 	reconcile.ClosePullRequests(boot.pullRequestCloser(database.Pool, appCtx.GitHub(), broker, attributor, appCtx.APIDeps().Envoy))
-	reconcile.WithCIResults(delivery.NewCIResultsRepair(database.Pool, appCtx.GitHub()))
-	reconcile.PassDeadline = boot.DeliveryReconcilePassDeadline
 	slog.Info("dispatch: automatic pull request close", "enabled", boot.ClosePullRequests)
 	if boot.ReconcileAtStart {
 		reconcile.FirstPassAtStart()

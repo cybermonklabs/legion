@@ -594,9 +594,8 @@ A check that needs the bucket or sign-in asserts `files: true` or `signin: true`
   and pull request heads, every 5 minutes. Each hour it also reads the open pull requests of a fork's
   parent that Dispatch learned from the fork's commits, of a repository its App is installed on
   nowhere, which no event reaches. The webhook redelivery sweep recovers missed merge and
-  deploy-run deliveries instead of this pass searching or listing them. Each pass also runs the
-  [CI-results repair](/legion/dispatch/server/ci-results-repair/), which reads the CI-results runs
-  no event brought.
+  deploy-run deliveries instead of this pass searching or listing them. At most once an hour a
+  pass also runs the [App coverage check](#app-coverage-check).
 - `ci_reconcile`: the [legacy CI reconcile](/legion/dispatch/server/ci-reconcile/) reads open heads whose checks the listener did not carry, every 5 minutes. It stops when [CI lane controls](/legion/dispatch/server/ci-lane/) switch serving to the event-fed record and resumes on `ci-lane legacy`.
 
 Each entry is `{"state": …, "at": …, "cause": …}`:
@@ -655,11 +654,8 @@ The second kind is a part of its read that a loop gives up:
   redelivery request, or a rate limit stops the sweep.
 - The legacy CI reconcile: an unreadable head or commit-status read, or a rate limit that ends the pass.
   Its [diagnostics](/legion/dispatch/server/ci-reconcile/) distinguish a failed read from a pass that ran out of time.
-- The CI-results repair, in the delivery reconcile's pass: a listing of a repository's CI-results
-  runs fails, a read of one of those runs fails, a listing of the jobs of a run GitHub holds queued
-  fails, a project's default repository is one the App is not installed on or whose App
-  installation is suspended, or a rate limit ends the repair, also one already in force when it
-  starts. A request that the repair's own time limit cut short is not one of these.
+- The App coverage check, in the delivery reconcile's pass: a project's default repository is one
+  the App is installed on nowhere, or one whose App installation is suspended.
 - The architecture import: the sync of a source fails at a step that reads GitHub, which is its
   installation token, its branch head, its directory listing or its files. That includes the App
   not installed on the source's repository, a missing Contents permission, and a branch that
@@ -685,10 +681,8 @@ These answers are not failures. The loop takes each one as data and goes on, so 
   reconcile marks it as read);
 - a directory of an architecture source that GitHub answers `404 Not Found` for at the commit
   (the import reads it as an empty model);
-- a repository that only an issue names, which the App is not installed on (the CI-results
-  repair passes over it);
-- a repository that holds no CI-results workflow file, which GitHub answers `404 Not Found` for
-  its listing of that workflow's runs (the CI-results repair lists nothing there);
+- a repository that only an issue names, which the App is not installed on (the App coverage
+  check passes over it);
 - a `304 Not Modified`;
 - a page that the delivery reconcile asks for again after a 502, a 504 or a timeout, and then
   reads;
@@ -706,6 +700,41 @@ architecture source say is not a GitHub read either: the source's own error reco
 than 1 MiB, a note that Dispatch cannot parse, or a model it refuses. The delivery reconcile's
 re-listings of older runs never fail its pass, but a failure of the first kind that they meet still
 counts.
+
+### App coverage check
+
+At most once an hour (`delivery.AppCheckInterval`), a delivery reconcile pass compares the
+repositories projects default to with the repositories the App's installations cover. The pass
+runs the check after its close step and before the CI repair and its read of the delivery
+settings, so the check runs where no delivery is configured. It reads the list of the App's
+installations and each installation's repositories from the GitHub client's cache, which keeps
+each answer for 10 minutes, where that copy is fresh. Its calls count under the caller kind
+`app_coverage` in the [GitHub rate reading](#github-rate-reading).
+
+GitHub sends Dispatch no event of a repository the App is installed on nowhere and mints no token
+for it, so no pull request of it becomes a row, and nothing else says so. A person mends it by
+installing the App or changing the project's default repository. A repository that only an issue
+names is left out: it is any `owner/name` a person or an agent wrote, and one the App is not on
+refuses that issue no work.
+
+The check logs at WARN:
+
+- `dispatch delivery: the App is installed on no repository a project defaults to`, with
+  `repositories_without_app` and `count`, in one line that names each such repository.
+- `dispatch delivery: the App installation on a repository a project defaults to is suspended`,
+  with `account` and `defaults_unchecked`, for each account whose installation is suspended. The
+  check does not name those defaults as missing the App.
+- `dispatch delivery: the App coverage check did not read the repositories of an App
+  installation`, with `installation`, `account`, `defaults_unchecked` and `error`. The check goes
+  on with the other installations and does not name that account's defaults as missing the App.
+- `dispatch delivery: the App coverage check did not read the App's installations` or
+  `dispatch delivery: the App coverage check did not read the repositories projects default to`,
+  with `error`. The next pass makes the check again.
+
+A missing App and a suspended installation are noted together, as one failure, on the pass's
+attempt, which `/healthz` reports as `delivery_reconcile` ([GitHub reads](#github-reads)): `the
+App installation on <account> is suspended, so the check skipped <repositories>` and `the App is
+installed on no repository of <repositories>, which a project defaults to`.
 
 ## Metrics
 
@@ -840,7 +869,9 @@ its first reading, and after GitHub no longer has the repository it read before.
 - `core_own` and `graphql_own`: the calls this server made on that counter since its last reset,
   by the part of Dispatch that made them. Those are `architecture_import` and `delivery_reconcile`
   (the import a push of a source's branch starts counts as `architecture_import` too),
-  `ci_reconcile` and `ci_verify` (the legacy polling loops), `ci_results_repair` (the delivery reconcile's CI-results repair),
+  `ci_reconcile` and `ci_verify` (the legacy polling loops), `app_coverage` (the delivery
+  reconcile's hourly [App coverage check](#app-coverage-check): its reads of each installation's
+  repositories, and in `app_jwt_own` its listing of the App's installations),
   `ci_repair` (the [CI repair](/legion/dispatch/server/ci-repair/) the delivery reconcile's pass
   runs), `parent_pull_requests` (the delivery reconcile's hourly read of the pull requests of a
   fork's parent, with the fork's token), `merge_window` (the

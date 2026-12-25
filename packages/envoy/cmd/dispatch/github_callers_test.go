@@ -2,14 +2,12 @@ package main
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -40,7 +38,6 @@ import (
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
-	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -63,7 +60,6 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 	}
 	if _, err := database.Pool.Exec(t.Context(), `
 		insert into projects (key, name, default_assignee) values ('CALL', 'CALL', 'alice'), ('ARCH', 'ARCH', 'alice');
-		insert into projects (key, name, default_assignee, default_repo) values ('CIR', 'CIR', 'alice', '`+ciResultsRepo+`');
 		insert into architecture_sources (project_key, repo, branch, installation_id, created_by)
 		values ('ARCH', 'acme/arch', 'main', 1, '{"kind":"session","id":"test"}');
 		insert into pull_request_reviews (repo, number, reviewer, review_id, state, commit_sha, submitted_at)
@@ -81,11 +77,6 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		coreReset:      time.Now().Add(time.Hour).Unix(),
 		coreResetReady: make(chan struct{}),
 	}
-	ciResults := newCIResultsGitHub(func() int64 {
-		fake.mu.Lock()
-		defer fake.mu.Unlock()
-		return fake.coreReset
-	})
 	var answered, requests, checkRunListings, workflowReads atomic.Int64
 	var repair ciRepairCensus
 	var pathsMu sync.Mutex
@@ -95,11 +86,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		defer pathsMu.Unlock()
 		return paths[path]
 	}
-	server := githubtest.Serve(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
-		if !ciResults.serve(w, r) {
-			fake.serve(w, r)
-		}
-	}, Record: func(r *http.Request) {
+	server := githubtest.Serve(t, githubtest.Spec{Handle: fake.serve, Record: func(r *http.Request) {
 		requests.Add(1)
 		if r.URL.Path != "/rate_limit" {
 			answered.Add(1)
@@ -428,20 +415,6 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 				return events != nil && events.AckFloor.Consumer >= 1 && events.NumAckPending == 0 && kinds.rowTotal() > 0
 			})
 		}},
-		{"github_intake_ci_results", "the GitHub intake's read of a completed CI-results run (delivery.CIResults.Read, from readCIResultsRun)", "webhook_intake", func(t *testing.T) {
-			owner, name, _ := strings.Cut(ciResultsRepo, "/")
-			file := strings.ReplaceAll(contracts.CIResultsPushPath[strings.LastIndex(contracts.CIResultsPushPath, "/")+1:], ".", "_")
-			publishGitHubEvent(t, eventPublisher, contracts.GithubWorkflowSubject(owner, name, file, "completed"), map[string]string{
-				"kind": "workflow", "action": "completed", "repo": ciResultsRepo, "path": contracts.CIResultsPushPath,
-				"event": "push", "branch": "topic", "head_branch": "topic", "status": "completed", "conclusion": "success",
-				"head_sha": ciResultsHead, "run_id": strconv.Itoa(ciResultsPushRun), "run_attempt": "1",
-			})
-			callerFile := "/repos/" + ciResultsRepo + "/contents/" + contracts.CIResultsPushPath
-			testwait.Eventually(t, "the GitHub intake to read the push run as far as its caller's file, and acknowledge it", func() bool {
-				events := consumer(bus.DispatchDeliveryDurable)
-				return ciResults.saw(callerFile) && events != nil && events.AckFloor.Consumer >= 2 && events.NumAckPending == 0
-			})
-		}},
 		{"job_intake", "the job intake's read of a tracked deploy run's jobs", "webhook_intake", func(t *testing.T) {
 			before := answered.Load()
 			publishGitHubEvent(t, eventPublisher, "notifications.github.acme.deploy.job.9001.completed", map[string]string{
@@ -510,29 +483,24 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 				t.Fatalf("the step sent GitHub no installation lookup of %s or no read of %s#7", fork, parent)
 			}
 		}},
-		{"ci_results_repair", "the CI-results repair of the delivery reconcile's leased pass with no delivery settings row (delivery.Reconcile.WithCIResults): its check of the App's installations and its read of the CI-results run an event missed (delivery.CIResults.Read)", delivery.CIResultsRepairCaller, func(t *testing.T) {
-			repairDatabase := storetest.Open(t)
-			if _, err := repairDatabase.Pool.Exec(t.Context(), `
-				insert into projects (key, name, default_assignee, default_repo) values ('CIR', 'CIR', 'alice', $1)`, ciResultsRepo); err != nil {
-				t.Fatalf("seed the project whose default repository the repair reads: %v", err)
+		{"app_coverage", "the App coverage check of the delivery reconcile's leased pass with no delivery settings row (delivery.Reconcile.checkApp): its listing of the App's installations and of each live installation's repositories, for a project default no installation covers", delivery.AppCoverageCaller, func(t *testing.T) {
+			coverageDatabase := storetest.Open(t)
+			if _, err := coverageDatabase.Pool.Exec(t.Context(), `
+				insert into projects (key, name, default_assignee, default_repo) values ('COV', 'COV', 'alice', 'acme/no-installation')`); err != nil {
+				t.Fatalf("seed the project whose default repository no installation covers: %v", err)
 			}
-			repairCallers, err := repairDatabase.Pool.Leases()
+			coverageCallers, err := coverageDatabase.Pool.Leases()
 			if err != nil {
 				t.Fatalf("open the lease pool of the row's database: %v", err)
 			}
-			repairLeases, err := repairCallers.For("delivery reconcile")
+			coverageLeases, err := coverageCallers.For("delivery reconcile")
 			if err != nil {
 				t.Fatalf("reserve the lease pool for the delivery reconcile: %v", err)
 			}
-			leasedPass(t, "the delivery reconcile with the CI-results repair", func(ctx context.Context, record githubreads.Recorder) {
-				delivery.NewReconcile(repairDatabase.Pool, appCtx.GitHub(), broker, attributor).
-					WithCIResults(delivery.NewCIResultsRepair(repairDatabase.Pool, appCtx.GitHub())).
-					RecordGitHubReads(record).FirstPassAtStart().Run(ctx, repairLeases)
+			leasedPass(t, "the delivery reconcile with the App coverage check", func(ctx context.Context, record githubreads.Recorder) {
+				delivery.NewReconcile(coverageDatabase.Pool, appCtx.GitHub(), broker, attributor).
+					RecordGitHubReads(record).FirstPassAtStart().Run(ctx, coverageLeases)
 			})
-			download := fmt.Sprintf("/repos/%s/actions/artifacts/%d/zip", ciResultsRepo, ciResultsArtifact)
-			if !ciResults.saw(download) {
-				t.Fatalf("the repair's read of CI-results run %d asked for no download of its report (%s)", ciResultsScheduledRun, download)
-			}
 		}},
 		{"ci_repair", "the CI repair step's pass (cievents.RepairStep.Run), built as startup_delivery.go builds it (ciRepairStep)", cievents.RepairCaller, func(t *testing.T) {
 			repair.drive(t, natsClient, database, app, server.URL, counter)
@@ -746,147 +714,9 @@ func (censusStagingReads) RunJobs(_ context.Context, repo string, run int64) ([]
 }
 
 const (
-	ciResultsRepo         = "acme/ciresults"
-	ciResultsHead         = "7100710071007100710071007100710071007100"
-	ciResultsPushRun      = 7101
-	ciResultsScheduledRun = 7102
-	ciResultsJob          = 601
-	ciResultsArtifact     = 7102001
-)
-
-const (
 	stagingRepo = "acme/bot-staging"
 	stagingID   = "019404f0-0000-7000-8000-000000000098"
 	stagingRef  = "automation/merge-bot/" + stagingID + "/1"
 	stagingSHA  = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	stagingRun  = 99
 )
-
-var ciResultsSpecFiles = map[string]string{"widgets.yaml": `---
-type: requirement
-id: the-widgets-hold
-kind: behavior
-text:
-  - The widgets hold on each commit.
----
-type: check
-id: widget-passes
-serves: the-widgets-hold
-subject: code
-procedure: program
-test:
-  runner: go
-  selector: example.com/widgets TestWidget
-  job: go-checks
-claim: The widget test passes.
-procedure_text:
-  - The program runs the widget test one time.
-failing_example:
-  - A widget test that fails.
-`}
-
-type ciResultsGitHub struct {
-	mux   *http.ServeMux
-	reset func() int64
-	mu    sync.Mutex
-	asked map[string]bool
-}
-
-func newCIResultsGitHub(reset func() int64) *ciResultsGitHub {
-	g := &ciResultsGitHub{mux: http.NewServeMux(), reset: reset, asked: map[string]bool{}}
-	encode := func(w http.ResponseWriter, value any) { _ = json.NewEncoder(w).Encode(value) }
-	notFound := func(w http.ResponseWriter) { http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound) }
-	firstPage := func(r *http.Request) bool { page := r.URL.Query().Get("page"); return page == "" || page == "1" }
-	created := time.Now().UTC().Add(-time.Hour).Format(time.RFC3339)
-	run := func(id int, path, event, branch string, referenced []any) map[string]any {
-		return map[string]any{"id": id, "run_attempt": 1, "path": path, "event": event, "status": "completed", "conclusion": "success",
-			"head_branch": branch, "head_sha": ciResultsHead, "created_at": created, "updated_at": created,
-			"repository": map[string]any{"full_name": ciResultsRepo}, "referenced_workflows": referenced}
-	}
-	runs := map[string]map[string]any{
-		strconv.Itoa(ciResultsPushRun): run(ciResultsPushRun, contracts.CIResultsPushPath, "push", "topic", []any{map[string]any{
-			"path": ciResultsRepo + "/" + contracts.CIResultsPath + "@refs/heads/main", "ref": "refs/heads/main", "sha": ciResultsHead,
-		}}),
-		strconv.Itoa(ciResultsScheduledRun): run(ciResultsScheduledRun, contracts.CIResultsPath, "schedule", "main", []any{}),
-	}
-	repo := "/repos/" + ciResultsRepo
-	g.mux.HandleFunc("GET "+repo+"/actions/workflows/{file}/runs", func(w http.ResponseWriter, r *http.Request) {
-		listed, total := []any{}, 0
-		if r.PathValue("file") == contracts.CIResultsPath {
-			total = 1
-			if firstPage(r) {
-				listed = append(listed, runs[strconv.Itoa(ciResultsScheduledRun)])
-			}
-		}
-		encode(w, map[string]any{"total_count": total, "workflow_runs": listed})
-	})
-	g.mux.HandleFunc("GET "+repo+"/actions/runs/{id}", func(w http.ResponseWriter, r *http.Request) {
-		held, ok := runs[r.PathValue("id")]
-		if !ok {
-			notFound(w)
-			return
-		}
-		encode(w, held)
-	})
-	g.mux.HandleFunc("GET "+repo+"/actions/runs/{id}/attempts/{attempt}/jobs", func(w http.ResponseWriter, r *http.Request) {
-		jobs := []any{}
-		if firstPage(r) {
-			jobs = append(jobs, map[string]any{"id": ciResultsJob, "name": "go-checks", "status": "completed", "conclusion": "success", "run_attempt": 1,
-				"head_sha": ciResultsHead, "check_run_url": fmt.Sprintf("https://api.github.com/repos/%s/check-runs/%d", ciResultsRepo, ciResultsJob)})
-		}
-		encode(w, map[string]any{"total_count": 1, "jobs": jobs})
-	})
-	g.mux.HandleFunc("GET "+repo+"/actions/runs/{id}/artifacts", func(w http.ResponseWriter, r *http.Request) {
-		artifacts := []any{}
-		if firstPage(r) {
-			artifacts = append(artifacts, map[string]any{"id": ciResultsArtifact, "name": "spec-report--go-checks--1", "size_in_bytes": 1024,
-				"digest": "sha256:" + strings.Repeat("0", 64), "expired": false,
-				"workflow_run": map[string]any{"id": ciResultsScheduledRun, "head_sha": ciResultsHead}})
-		}
-		encode(w, map[string]any{"total_count": 1, "artifacts": artifacts})
-	})
-	g.mux.HandleFunc("GET "+repo+"/git/trees/{ref}", func(w http.ResponseWriter, r *http.Request) {
-		if r.PathValue("ref") != ciResultsHead+":"+specresults.Dir {
-			notFound(w)
-			return
-		}
-		entries := []any{}
-		for name, content := range ciResultsSpecFiles {
-			entries = append(entries, map[string]any{"path": name, "mode": "100644", "type": "blob", "sha": "blob-" + name, "size": len(content)})
-		}
-		encode(w, map[string]any{"sha": "tree-" + ciResultsHead, "truncated": false, "tree": entries})
-	})
-	g.mux.HandleFunc("GET "+repo+"/git/blobs/{sha}", func(w http.ResponseWriter, r *http.Request) {
-		content, ok := ciResultsSpecFiles[strings.TrimPrefix(r.PathValue("sha"), "blob-")]
-		if !ok {
-			notFound(w)
-			return
-		}
-		encode(w, map[string]string{"content": base64.StdEncoding.EncodeToString([]byte(content)), "encoding": "base64"})
-	})
-	return g
-}
-
-func (g *ciResultsGitHub) serve(w http.ResponseWriter, r *http.Request) bool {
-	if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ghs_") ||
-		!strings.HasPrefix(r.URL.Path, "/repos/"+ciResultsRepo+"/") {
-		return false
-	}
-	g.mu.Lock()
-	g.asked[r.URL.Path] = true
-	g.mu.Unlock()
-	header := w.Header()
-	header.Set("X-RateLimit-Resource", githubrate.Core)
-	header.Set("X-RateLimit-Limit", "5000")
-	header.Set("X-RateLimit-Used", "250")
-	header.Set("X-RateLimit-Remaining", "4750")
-	header.Set("X-RateLimit-Reset", strconv.FormatInt(g.reset(), 10))
-	g.mux.ServeHTTP(w, r)
-	return true
-}
-
-func (g *ciResultsGitHub) saw(path string) bool {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	return g.asked[path]
-}

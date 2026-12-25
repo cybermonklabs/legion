@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
@@ -40,6 +41,8 @@ const statesRecordLifetime = 3 * time.Minute
 const statesReconcileInterval = 5 * time.Second
 
 const statesBackfillReading = "acme=0"
+
+const statesDeliveryReconcileLease = "delivery-reconcile"
 
 type statesIssueSpec struct {
 	row, title   string
@@ -95,6 +98,10 @@ func TestCheckStatesLive(t *testing.T) {
 	r := newStatesProof(t, cases)
 	for _, c := range cases {
 		c.Run(r)
+	}
+	if listed := r.github.ciResultsListings(time.Time{}); len(listed) > 0 {
+		t.Errorf("the stand-in of GitHub was asked %d times in the run to list the runs of a CI-results workflow, which nothing makes and no part of Dispatch reads: %s",
+			len(listed), requestLines(listed))
 	}
 	if len(r.failed) > 0 {
 		t.Errorf("rows that failed: %s", strings.Join(r.failed, ", "))
@@ -189,11 +196,27 @@ func newStatesProof(t *testing.T, cases []statesCase) *statesProof {
 	if r.pane != nil {
 		r.awaitStatesTesterPane()
 	}
-	r.github.awaitReconcileToken(time.Time{}, statesWait)
-	r.note("the stand-in of GitHub was sent the CI-results repair's listing of the CI-results runs")
+	served := r.awaitDeliveryReconcilePass(time.Time{})
+	r.note("Dispatch's delivery reconcile ran a leased pass: duty_passes holds its period from %s", served.UTC().Format(time.RFC3339Nano))
 	r.note("listener %s (GitHub webhook route, CI record in %s with an age limit of %s); Dispatch %s (database of its own, events on %s, delivery reconcile pass every %s, GitHub App at the stand-in %s); daemon booted at dispatch_url %s",
 		r.listener.base, statesCIBucket, statesRecordLifetime, r.dispatch.base, natsURL, statesReconcileInterval, r.github.url, r.cfg.DispatchURL)
 	return r
+}
+
+func (r *statesProof) awaitDeliveryReconcilePass(since time.Time) time.Time {
+	r.t.Helper()
+	var served *time.Time
+	var err error
+	if testwait.Holds(statesWait, 200*time.Millisecond, func() bool {
+		err = r.dispatchDB.QueryRow(context.Background(), `select max(boundary) from duty_passes where lease = $1 or starts_with(lease, $2)`,
+			statesDeliveryReconcileLease, statesDeliveryReconcileLease+"/").Scan(&served)
+		return err == nil && served != nil && served.After(since)
+	}) {
+		return *served
+	}
+	r.t.Fatalf("Dispatch's duty_passes holds no pass of its delivery reconcile for a period that began after %s within %s: the newest period it holds began %v (%v); the stand-in of GitHub was asked %s",
+		since.UTC().Format(time.RFC3339Nano), statesWait, served, err, r.github.summary(since))
+	return time.Time{}
 }
 
 func startStatesDispatch(t *testing.T, root, natsURL, github, evidence string, env []string) *handoffDispatch {
@@ -355,6 +378,10 @@ func (r *statesProof) row(name string, body func()) (passed bool) {
 		}
 	}()
 	body()
+	if listed := r.github.ciResultsListings(started); len(listed) > 0 {
+		r.fail("no-ci-results-listing", "the stand-in of GitHub was asked to list the runs of a CI-results workflow, which nothing makes and no part of Dispatch reads: %s",
+			requestLines(listed))
+	}
 	fmt.Printf("ok %s (%ds)\n", name, int(time.Since(started).Seconds()))
 	return true
 }

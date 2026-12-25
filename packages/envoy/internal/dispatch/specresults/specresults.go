@@ -12,7 +12,6 @@ import (
 	"sync"
 	"unicode/utf8"
 
-	"github.com/jackc/pgx/v5"
 	"gopkg.in/yaml.v3"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
@@ -542,18 +541,6 @@ func IsProjectsDefaultRepository(ctx context.Context, q store.Queryer, project, 
 		return false, fmt.Errorf("read whether %s is the default repository of %s: %w", repository, project, err)
 	}
 	return isDefault, nil
-}
-
-func DefaultRepositoryProjects(ctx context.Context, q store.Queryer, repository string) ([]string, error) {
-	rows, err := q.Query(ctx, `select key from projects where `+defaultRepositoryIs("$1")+` order by key`, repository)
-	if err != nil {
-		return nil, fmt.Errorf("read the projects whose default repository is %s: %w", repository, err)
-	}
-	projects, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return nil, fmt.Errorf("read the projects whose default repository is %s: %w", repository, err)
-	}
-	return projects, nil
 }
 
 func defaultRepositoryIs(repository string) string {
