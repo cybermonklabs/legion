@@ -758,7 +758,6 @@ func TestTheListenerServesWithoutTheTaskBucketsReads(t *testing.T) {
 	t.Parallel()
 	const machineID, sessionID = "no-task-reads", "ses_no_task_reads"
 	grant := testnats.ListenerGrant(t, machineID)
-	grant.Publish.Allow = append(grant.Publish.Allow, natsgrant.KVWrite(bus.OwedWakeBucket)...)
 	seed, public := testnats.User(t)
 	granted := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: grant})
 	bustest.ProvisionURL(t, granted.AdminURL, 1)

@@ -503,7 +503,8 @@ refuses the nkey (`nats: nkeys not supported by the server`) instead of connecti
 
 ### Legion wake publisher grants
 
-A listener that publishes project wakes refuses startup unless its NATS user can open `envoy_owed_wakes`.
+A listener that publishes project wakes refuses startup unless its NATS user can open `envoy_owed_wakes` and `ENVOY_NOTIFICATIONS` has a positive maximum age and a duplicate window at least as long.
+Keep that window in place while publishers run so a retry after a crash does not store a second copy.
 Before rolling the listener, deploy the bucket and private wake subject grants, even if private routing is still off.
 On a hub that uses the NATS auth service, deploy a broker that grants both to the `listener`, `webhook-listener` and `dispatch` users.
 If the hub renders static users instead, grant both to each project-wake publisher.

@@ -8,8 +8,11 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -175,7 +178,7 @@ func setWakeStreamAge(t *testing.T, rig *wakeCopiesRig, age time.Duration) {
 		t.Fatal(err)
 	}
 	cfg := info.Config
-	cfg.MaxAge, cfg.Duplicates = age, min(age, time.Minute)
+	cfg.MaxAge, cfg.Duplicates = age, age
 	if _, err := js.UpdateStream(&cfg, natsgo.Context(testwait.Context(t))); err != nil {
 		t.Fatal(err)
 	}
@@ -188,4 +191,59 @@ func owedBucketInfo(t *testing.T, rig *wakeCopiesRig) *natsgo.StreamInfo {
 		t.Fatal(err)
 	}
 	return info
+}
+
+func TestAnOwedWakeChecksItsDeadlineAfterTheRegistryLookup(t *testing.T) {
+	t.Parallel()
+	for _, offset := range []time.Duration{-400 * time.Millisecond, 400 * time.Millisecond} {
+		t.Run(offset.String(), func(t *testing.T) {
+			t.Parallel()
+			rig := newWakeCopiesRig(t)
+			h := rig.deps.handoff
+			routePrivateWakes(t, h, "ACME")
+			_, lost := watchOwedWakes(t, h)
+			const target = "ses_owed_lookup_crossing"
+			rig.agentOf(t, target, wakeRowProject)
+			ctx := testwait.Context(t)
+			proxy := testnats.StartProxy(t, rig.url)
+			registry, err := legionagents.Open(ctx, testnats.Connect(t, proxy.URL()), legionagents.WithReplicas(1),
+				legionagents.WithOpenWait(untilGiveUp(t)), legionagents.WithReadWait(untilGiveUp(t)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			h.agents = newLegionAgentRegistry(registry)
+			clk := handoffClock(t, h)
+			first := clk.Now()
+			deadline := first.Add(h.bound())
+			report := wakeReport{Kind: wakeKindAgent, Session: target, At: time.Now().UnixMilli()}
+			key := agentWakeID(target, "lookup-crossing")
+			if err := h.owe(ctx, owedWake{Key: key, Report: report}); err != nil {
+				t.Fatal(err)
+			}
+			hold := proxy.Withhold("$JS.API.DIRECT.GET.KV_"+bus.LegionAgentBucket+".$KV."+bus.LegionAgentBucket+".session."+target, "")
+			defer hold.Release()
+			clk.Set(deadline.Add(-time.Second))
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				h.settleLanded(ctx, target)
+			}()
+			testwait.Receive(t, "the in-flight registry request to reach the hold", hold.Held())
+			clk.Set(deadline.Add(offset))
+			hold.Release()
+			testwait.Receive(t, "the settlement after releasing the registry", done)
+			copies := storedWakeCopies(t, h.client, wakeKindAgent, target)
+			if offset < 0 {
+				requirePrivateWakeAlone(t, "registry released before expiry", copies, wakeRaised{kind: wakeKindAgent, name: target, key: key}, owedPrivateLane)
+				if got := lost("lost_expired_unresolved"); got != 0 {
+					t.Errorf("counted %d losses before expiry", got)
+				}
+			} else if got := lost("lost_expired_unresolved"); len(copies) != 0 || got != 1 {
+				t.Errorf("registry released after expiry: %v, %d unresolved losses; want no copies and one unresolved loss", copies, got)
+			}
+			if left := owedWakesOf(t, h, report); left != 0 {
+				t.Fatalf("after settlement, %d records remain", left)
+			}
+		})
+	}
 }

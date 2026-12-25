@@ -26,6 +26,7 @@ type followedWakeMemo struct {
 	mu       sync.Mutex
 	interval time.Time
 	keys     map[followedWakeKey]*followedWakeAttempt
+	lost     map[followedWakeKey]struct{}
 	projects map[string]*followedProjectRead
 }
 
@@ -35,8 +36,10 @@ type followedWakeKey struct {
 }
 
 type followedWakeAttempt struct {
-	done chan struct{}
-	err  error
+	done     chan struct{}
+	err      error
+	canRetry bool
+	loss     sync.Once
 }
 
 type followedProjectRead struct {
@@ -54,17 +57,20 @@ func (m *followedWakeMemo) stored(interval time.Time, key followedWakeKey) bool 
 	return found && pending == nil
 }
 
-func (m *followedWakeMemo) begin(interval time.Time, key followedWakeKey) (*followedWakeAttempt, bool) {
+func (m *followedWakeMemo) begin(interval time.Time, key followedWakeKey, canRetry bool) (*followedWakeAttempt, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if interval.Before(m.interval) {
-		return &followedWakeAttempt{done: make(chan struct{})}, true
+		return &followedWakeAttempt{done: make(chan struct{}), canRetry: canRetry}, true
 	}
 	m.moveToLocked(interval)
 	if pending, found := m.keys[key]; found {
+		if pending != nil {
+			pending.canRetry = pending.canRetry || canRetry
+		}
 		return pending, false
 	}
-	pending := &followedWakeAttempt{done: make(chan struct{})}
+	pending := &followedWakeAttempt{done: make(chan struct{}), canRetry: canRetry}
 	m.keys[key] = pending
 	return pending, true
 }
@@ -83,10 +89,31 @@ func (m *followedWakeMemo) finish(key followedWakeKey, pending *followedWakeAtte
 	close(pending.done)
 }
 
+func (m *followedWakeMemo) firstLoss(interval time.Time, key followedWakeKey, pending *followedWakeAttempt) (first bool) {
+	pending.loss.Do(func() {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		first = true
+		if !interval.Equal(m.interval) {
+			return
+		}
+		if _, counted := m.lost[key]; counted {
+			first = false
+			return
+		}
+		if m.lost == nil {
+			m.lost = make(map[followedWakeKey]struct{})
+		}
+		m.lost[key] = struct{}{}
+	})
+	return first
+}
+
 func (m *followedWakeMemo) moveToLocked(interval time.Time) {
 	if !interval.Equal(m.interval) || m.keys == nil {
 		m.interval = interval
 		m.keys = make(map[followedWakeKey]*followedWakeAttempt)
+		m.lost = nil
 		m.projects = make(map[string]*followedProjectRead)
 	}
 }
@@ -127,7 +154,7 @@ func followedWakeOwed(cfg listenerDeliveryHandlerConfig, interval time.Time, key
 		!cfg.followedWakes.stored(interval, key)
 }
 
-func reportFollowedWakes(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, owned []store.Interest) (sendBack bool) {
+func reportFollowedWakes(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, owned []store.Interest) (failed bool) {
 	if cfg.edge != nil {
 		return false
 	}
@@ -137,7 +164,7 @@ func reportFollowedWakes(cfg listenerDeliveryHandlerConfig, message deliveryMess
 	}
 	now := cfg.now()
 	interval := now.Truncate(followedWakeInterval)
-	canRetry := message.metadata != nil && message.metadata.NumDelivered < consumerMaxDeliver
+	canRetry := message.canRetryWake()
 	var reports errgroup.Group
 	started := false
 	var seen map[string]struct{}
@@ -168,7 +195,7 @@ func reportFollowedWakes(cfg listenerDeliveryHandlerConfig, message deliveryMess
 			started = true
 		}
 		reports.Go(func() error {
-			pending, publish := cfg.followedWakes.begin(interval, key)
+			pending, publish := cfg.followedWakes.begin(interval, key, canRetry)
 			if pending == nil {
 				return nil
 			}
@@ -185,7 +212,10 @@ func reportFollowedWakes(cfg listenerDeliveryHandlerConfig, message deliveryMess
 				<-pending.done
 			}
 			if pending.err != nil && !canRetry {
-				wakes.unrecorded()
+				lossKey := followedWakeKey{session: sessionID, subject: item.Topic}
+				if !pending.canRetry && cfg.followedWakes.firstLoss(interval, lossKey, pending) {
+					wakes.unrecorded(wakeKindFollowed)
+				}
 				cfg.logger.DeliveryLog(slog.LevelWarn, "listener followed-topic wake not stored", sessionID, item.Topic, item.EventID, "wake_not_stored",
 					slog.String("dedupe_key", followedWakeID(sessionID, item.Topic, interval)), slog.String("error", pending.err.Error()))
 			}
@@ -200,5 +230,5 @@ func reportFollowedWakes(cfg listenerDeliveryHandlerConfig, message deliveryMess
 	for _, interest := range stopped {
 		report(interest.SessionID)
 	}
-	return reports.Wait() != nil && canRetry
+	return reports.Wait() != nil
 }

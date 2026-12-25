@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -63,17 +64,24 @@ func TestARecordNoListenerBuiltStoresNoWake(t *testing.T) {
 			"payload_summary": "forged", "payload": string(agentReportJSON(t, victim)), "trace_id": "forged"},
 		"owed_at": 1,
 	})
-	if _, err := bucket.Put(owedWakeKey(wakeReport{Kind: wakeKindAgent, Session: victim}), forged); err != nil {
+	forgedKey := owedWakeKey(wakeReport{Kind: wakeKindAgent, Session: victim})
+	if _, err := bucket.Put(forgedKey, forged); err != nil {
 		t.Fatalf("write the record that names an envelope: %v", err)
 	}
 	misfiled := owedRecordJSON(t, map[string]any{
 		"key": agentWakeKeyOf(other, "misfiled"), "report": agentReportJSON(t, other), "owed_at": 1,
 	})
-	if _, err := bucket.Put(owedWakeKey(wakeReport{Kind: wakeKindAgent, Session: victim + "_elsewhere"}), misfiled); err != nil {
+	misfiledKey := owedWakeKey(wakeReport{Kind: wakeKindAgent, Session: victim + "_elsewhere"})
+	if _, err := bucket.Put(misfiledKey, misfiled); err != nil {
 		t.Fatalf("write the record filed under another session's key: %v", err)
 	}
 
 	sweepOwedWakes(t, rig.deps.handoff)
+	for _, key := range []string{forgedKey, misfiledKey} {
+		if _, err := bucket.Get(key); !errors.Is(err, natsgo.ErrKeyNotFound) && !errors.Is(err, natsgo.ErrKeyDeleted) {
+			t.Errorf("the sweep did not remove planted record %s: %v", key, err)
+		}
+	}
 	for _, copy := range storedWakeReports(t, client) {
 		if copy.item.EventID == forgedEvent || copy.report.Session == victim || copy.report.Session == other {
 			t.Errorf("the stream holds %v, a wake of a record no listener built", copy)

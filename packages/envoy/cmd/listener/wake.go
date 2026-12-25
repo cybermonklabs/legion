@@ -189,8 +189,8 @@ func (s wakeStore) route(p wakeProject) wakeRoute {
 	return shared
 }
 
-func (s wakeStore) unrecorded() {
-	if s.handoff != nil {
+func (s wakeStore) unrecorded(kind string) {
+	if s.handoff != nil && kind != wakeKindReady {
 		s.handoff.wakesLost.Inc([2]string{"reason", wakeLostUnrecorded})
 	}
 }
@@ -263,7 +263,7 @@ func agentWakeProject(ctx context.Context, clk clock.Timeouts, h *legionHandoff,
 	return read.project()
 }
 
-func storeWakeCopies(ctx context.Context, clk clock.Clock, client *bus.Client, item *contracts.Envelope, route wakeRoute, stored *[]string) (held bool, err error) {
+func storeWakeCopies(ctx context.Context, clk clock.Clock, client *bus.Client, item *contracts.Envelope, route wakeRoute, stored *[]string, deadline time.Time) (held bool, err error) {
 	for _, subject := range route.subjects[:route.n] {
 		if slices.Contains(*stored, subject) {
 			continue
@@ -273,6 +273,9 @@ func storeWakeCopies(ctx context.Context, clk clock.Clock, client *bus.Client, i
 		msgID := item.DedupeKey
 		if subject != bus.LegionWakeTopic {
 			msgID = bus.ForwardMsgID(msgID, subject)
+		}
+		if !deadline.IsZero() && !clk.Now().Before(deadline) {
+			return false, errOwedWakeExpired
 		}
 		ack, err := publishWithinBudget(ctx, clk, client, subject, copy, msgID)
 		if err != nil {
@@ -293,25 +296,22 @@ func storeWakeCopies(ctx context.Context, clk clock.Clock, client *bus.Client, i
 	return held, nil
 }
 
-func (s wakeStore) tryWake(ctx context.Context, clk clock.Clock, client *bus.Client, logger *logging.Logger, report wakeReport, item *contracts.Envelope, project wakeProject, stored *[]string, attempt int, alreadyOwed bool) (owed bool, err error) {
+func (s wakeStore) tryWake(ctx context.Context, clk clock.Clock, client *bus.Client, logger *logging.Logger, report wakeReport, item *contracts.Envelope, project wakeProject, stored *[]string, attempt int) error {
 	route := s.route(project)
-	held, publishErr := storeWakeCopies(ctx, clk, client, item, route, stored)
+	held, publishErr := storeWakeCopies(ctx, clk, client, item, route, stored, time.Time{})
 	if publishErr == nil && route.final {
 		logStoredWake(logger, report, item.DedupeKey, route, attempt, held)
-		if alreadyOwed {
-			s.handoff.completeOwed(ctx, report, item.DedupeKey)
-		}
-		return alreadyOwed, nil
+		return nil
 	}
-	if !route.canOwe || alreadyOwed {
-		return alreadyOwed, publishErr
+	if !route.canOwe {
+		return publishErr
 	}
 	report.At = item.IssuedAt
 	if err := s.handoff.owe(ctx, owedWake{Key: item.DedupeKey, Report: report, TraceID: item.TraceID, Stored: *stored, Resolved: project.token != ""}); err != nil {
-		return false, errors.Join(publishErr, fmt.Errorf("keep the wake owed: %w", err))
+		return errors.Join(publishErr, fmt.Errorf("keep the wake owed: %w", err))
 	}
 	logger.Info("legion wake report kept owed", owedWakeAttrs(owedWake{Key: item.DedupeKey, Report: report})...)
-	return true, publishErr
+	return nil
 }
 
 func (s wakeStore) publishWakeReport(lifetime context.Context, clk clock.Clock, client *bus.Client, logger *logging.Logger, report wakeReport, key string, resolve func(context.Context, clock.Clock) wakeProject, withoutProject *metrics.Counter) {
@@ -321,32 +321,28 @@ func (s wakeStore) publishWakeReport(lifetime context.Context, clk clock.Clock, 
 	report.At = contracts.NowMillis()
 	item, ok := wakeReportEnvelope(logger, report, keyedEventID(key), key)
 	if !ok {
-		s.unrecorded()
+		s.unrecorded(report.Kind)
 		return
 	}
 	ctx, cancel := clk.WithTimeout(lifetime, wakeReportBudgetBound())
 	defer cancel()
 	var subjects [2]string
 	stored := subjects[:0]
-	owed := false
 	for attempt, wait := 1, wakeReportRetry; ; attempt++ {
 		project := resolve(ctx, clk)
 		if attempt == 1 {
 			project.count(withoutProject, report.Kind)
 		}
-		var err error
-		owed, err = s.tryWake(ctx, clk, client, logger, report, &item, project, &stored, attempt, owed)
+		err := s.tryWake(ctx, clk, client, logger, report, &item, project, &stored, attempt)
 		if err == nil {
 			return
 		}
-		if ctx.Err() != nil || (!s.route(project).canOwe && errors.Is(err, bus.ErrPublishDenied)) {
-			if !owed {
-				s.unrecorded()
-			}
+		if ctx.Err() != nil || (errors.Is(err, bus.ErrPublishDenied) && !s.route(project).canOwe) {
+			s.unrecorded(report.Kind)
 			logger.Warn("legion wake report not published", slog.String("kind", report.Kind),
 				slog.String("role", report.Role), slog.String("session", report.Session),
 				slog.String("topic", report.Topic), slog.String("dedupe_key", key),
-				slog.Int("attempts", attempt), slog.Bool("owed", owed), slog.String("error", err.Error()))
+				slog.Int("attempts", attempt), slog.String("error", err.Error()))
 			return
 		}
 		logger.Warn("legion wake report not published; retrying until the bus takes it",
@@ -354,12 +350,10 @@ func (s wakeStore) publishWakeReport(lifetime context.Context, clk clock.Clock, 
 			slog.String("topic", report.Topic), slog.String("dedupe_key", key),
 			slog.String("session", report.Session), slog.Int("attempts", attempt), slog.String("error", err.Error()))
 		if clk.Sleep(ctx, wait) != nil {
-			if !owed {
-				s.unrecorded()
-				logger.Warn("legion wake report not published or recorded before its retry budget ended",
-					slog.String("kind", report.Kind), slog.String("role", report.Role), slog.String("session", report.Session),
-					slog.String("topic", report.Topic), slog.String("dedupe_key", key), slog.String("error", err.Error()))
-			}
+			s.unrecorded(report.Kind)
+			logger.Warn("legion wake report not published or recorded before its retry budget ended",
+				slog.String("kind", report.Kind), slog.String("role", report.Role), slog.String("session", report.Session),
+				slog.String("topic", report.Topic), slog.String("dedupe_key", key), slog.String("error", err.Error()))
 			return
 		}
 		if wait *= 2; wait > wakeReportRetryCap {
@@ -410,7 +404,6 @@ func (s wakeStore) publishSweptRoleWake(lifetime context.Context, clk clock.Cloc
 	project := roleWakeProject(role)
 	project.count(withoutProject, wakeKindRole)
 	if err := s.storeKeyedWake(lifetime, clk, client, logger, report, key, project); err != nil {
-		s.unrecorded()
 		logger.Warn("legion wake report not published", slog.String("kind", report.Kind),
 			slog.String("role", role), slog.String("session", report.Session), slog.String("topic", report.Topic),
 			slog.Int("attempts", 1), slog.String("dedupe_key", key), slog.String("error", err.Error()))
@@ -426,11 +419,7 @@ func (s wakeStore) storeKeyedWake(lifetime context.Context, clk clock.Clock, cli
 	}
 	var subjects [2]string
 	stored := subjects[:0]
-	owed, err := s.tryWake(lifetime, clk, client, logger, report, &item, project, &stored, 1, false)
-	if owed {
-		return nil
-	}
-	return err
+	return s.tryWake(lifetime, clk, client, logger, report, &item, project, &stored, 1)
 }
 
 const wakeReportsInFlight = 64
@@ -462,7 +451,7 @@ func (r *wakeReporter) report(owed *legionHandoff, logger *logging.Logger, repor
 	case r.slots <- struct{}{}:
 	default:
 		if err := r.keepOwed(store, logger, report, key, project); err != nil {
-			store.unrecorded()
+			store.unrecorded(report.Kind)
 			logger.Warn("legion wake report dropped: too many are already retrying",
 				slog.String("kind", report.Kind), slog.String("role", report.Role),
 				slog.String("session", report.Session), slog.String("topic", report.Topic),

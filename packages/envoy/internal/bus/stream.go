@@ -70,10 +70,8 @@ const (
 	// session.<id>, and the same entry under its issue (issue.<ISSUE>.<id>) and its role token
 	// (role.<role_token>.<id>), never deleted (internal/legionagents).
 	LegionAgentBucket = "legion_agents"
-	// OwedWakeBucket holds the Legion wakes a listener owes, one record per target, until each is
-	// published or past the stream's maximum age (internal/owedwakes). A listener publishes what a
-	// record names, so only the listener family's grants write it (natsgrant.Listener and Dispatch),
-	// and the edge's and a host's do not.
+	// OwedWakeBucket holds one Legion wake obligation per target, kind and topic until
+	// publication or the notification stream's maximum age.
 	OwedWakeBucket = "envoy_owed_wakes"
 	// DPoPProofBucket holds one record per RFC 9449 proof a listener has already spent, keyed by
 	// the proof's 'jti' and target URI, so a captured proof presented a second time inside its

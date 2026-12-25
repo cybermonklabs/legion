@@ -73,8 +73,12 @@ func TestWakeProducersKeepIncompleteRoutesOrCountTheLoss(t *testing.T) {
 							requireSharedWakeAlone(t, "public wake while its project subject is denied", copies)
 						}
 						if !bucketAvailable {
-							if got := lost("lost_unrecorded") - before; got != 1 {
-								t.Fatalf("unrecorded wake counted %d losses, want 1", got)
+							want := int64(1)
+							if strings.HasPrefix(raised.key, "legion.wake.role.") {
+								want = 0
+							}
+							if got := lost("lost_unrecorded") - before; got != want {
+								t.Fatalf("unrecorded wake counted %d losses, want %d", got, want)
 							}
 							return
 						}
@@ -97,6 +101,43 @@ func TestWakeProducersKeepIncompleteRoutesOrCountTheLoss(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestReadyReportsAreNotCountedAsLostWakes(t *testing.T) {
+	t.Parallel()
+	client := deniedGrantClient(t, bus.LegionWakeTopic)
+	h := &legionHandoff{}
+	_, lost := watchOwedWakes(t, h)
+	h.wakeStore().publishWakeReport(t.Context(), shortWakeReportBudget{clock.Real()}, client, logging.New("test"),
+		wakeReport{Kind: wakeKindReady}, freshWakeID(), testSharedRoute, nil)
+	if got := lost("lost_unrecorded"); got != 0 {
+		t.Fatalf("one failed listener_ready report counted %d losses, want none", got)
+	}
+}
+
+func TestExhaustedFollowedSourcesCountOneLossPerWakeKey(t *testing.T) {
+	t.Parallel()
+	rig := newWakeCopiesRig(t)
+	h := rig.deps.handoff
+	routePrivateWakes(t, h, "ACME")
+	closeOwedWakes(t, h)
+	_, lost := watchOwedWakes(t, h)
+	const target, topic = "ses_owed_loss_count", "notifications.team.owed-loss-count"
+	putStoppedFollower(t, rig.harness, target, topic)
+	cfg := rig.cfg()
+	now := time.Now()
+	cfg.now = func() time.Time { return now }
+	for range 2 {
+		rig.deliverFollowed(t, cfg, topic)
+	}
+	if got := lost("lost_unrecorded"); got != 1 {
+		t.Errorf("two failed sources for the same wake key counted %d losses, want one", got)
+	}
+	now = now.Add(followedWakeInterval)
+	rig.deliverFollowed(t, cfg, topic)
+	if got := lost("lost_unrecorded"); got != 2 {
+		t.Errorf("after the next interval counted %d losses, want two distinct wake keys", got)
 	}
 }
 

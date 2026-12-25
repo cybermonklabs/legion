@@ -167,15 +167,14 @@ func reportNoRecordWake(cfg listenerDeliveryHandlerConfig, message deliveryMessa
 		message.finalize(false)
 		return
 	}
-	if metadata := message.metadata; metadata != nil && metadata.NumDelivered < consumerMaxDeliver {
-		cfg.deferredUnplaceable.take(metadata.Sequence.Stream)
+	if message.canRetryWake() {
+		cfg.deferredUnplaceable.take(message.metadata.Sequence.Stream)
 		sendAgentMessageBack(cfg, message, item, sessionID)
 		return
 	}
-	wakes.unrecorded()
+	wakes.unrecorded(wakeKindAgent)
 	cfg.logger.DeliveryLog(slog.LevelWarn, "listener agent wake not stored", sessionID, item.Topic, item.EventID, "wake_not_stored",
 		slog.String("error", err.Error()))
-	message.finalize(false)
 }
 
 func unreadAgentDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string, readErr error) {

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"slices"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -13,6 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/listenerwire"
 )
+
+const testNotificationRetention = 72 * time.Hour
 
 // If this test fails because it is brittle, delete it.
 func TestSessionConsumerFiltersOnATopicOnlyTheDeployedStreamCaptures(t *testing.T) {
@@ -117,12 +120,14 @@ func deployNewerBuildsStream(t *testing.T, url string, extra ...string) {
 		t.Fatalf("open JetStream to create the newer build's stream: %v", err)
 	}
 	if _, err := js.AddStream(&natsgo.StreamConfig{
-		Name:      bus.Stream,
-		Subjects:  append(bus.StreamCarriedSubjects(), extra...),
-		Retention: natsgo.LimitsPolicy,
-		Discard:   natsgo.DiscardNew,
-		Storage:   natsgo.FileStorage,
-		Metadata:  map[string]string{bus.StreamIDMetadataKey: id.New(), "dispatch.stream-generation": "1000000"},
+		Name:       bus.Stream,
+		Subjects:   append(bus.StreamCarriedSubjects(), extra...),
+		Retention:  natsgo.LimitsPolicy,
+		MaxAge:     testNotificationRetention,
+		Duplicates: testNotificationRetention,
+		Discard:    natsgo.DiscardNew,
+		Storage:    natsgo.FileStorage,
+		Metadata:   map[string]string{bus.StreamIDMetadataKey: id.New(), "dispatch.stream-generation": "1000000"},
 	}); err != nil {
 		t.Fatalf("the newer build creates %s: %v", bus.Stream, err)
 	}

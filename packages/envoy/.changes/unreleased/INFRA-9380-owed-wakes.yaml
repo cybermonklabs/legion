@@ -1,12 +1,12 @@
 kind: Added
 body: >-
   A project-wake publisher keeps a durable obligation in `envoy_owed_wakes` until the route is resolved and its copies are stored.
-  It refuses startup if its NATS user cannot open the bucket; host and edge listeners do not open it.
+  It refuses startup without access to the bucket or a notification stream duplicate window that covers the stream's positive maximum age; host and edge listeners do not open the bucket.
   An unresolved wake uses the shared subject only when no project is named in `ENVOY_PRIVATE_WAKE_PROJECTS`.
   When a project's key is named, its wake is published only to that project's private subject.
-  If a wake cannot be published or recorded, its source retries where possible; a wake that exhausts its source retries counts as `lost_unrecorded`.
+  A durable delivery is not acknowledged unless the wake is stored or recorded; if its last attempt fails, JetStream reports the delivery limit.
   Listeners share a retry schedule and retry promptly when a session's registry entry lands.
-  Newer wakes for the same target, kind and topic replace older ones without extending their original expiry.
+  Newer wakes for the same target, kind and topic replace older ones without extending their original expiry, which the listener checks before each owed publish.
   `packages/contracts/fixtures/legion-wake-envelopes.json` holds the copies the listener stores.
 time: 2026-12-24T19:04:58Z
 custom:

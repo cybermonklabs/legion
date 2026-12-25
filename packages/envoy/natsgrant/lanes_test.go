@@ -95,8 +95,6 @@ func TestOnlyDispatchMayPublishItsLane(t *testing.T) {
 func TestEachGrantDeniesTheLanesItDoesNotPublish(t *testing.T) {
 	ci := []string{"notifications.ci.>"}
 	for _, id := range []string{"example-host-a", "example-dispatch", "example-hub"} {
-		edge, err := natsgrant.Edge(id, []string{"PRIV"})
-		require.NoError(t, err)
 		for name, row := range map[string]struct {
 			grant           natsgrant.Permissions
 			deny, subscribe []string
@@ -107,11 +105,8 @@ func TestEachGrantDeniesTheLanesItDoesNotPublish(t *testing.T) {
 			"WebhookListener":     {natsgrant.WebhookListener(id), []string{"notifications.dispatch.>"}, ci},
 			"WebhookListenerHost": {natsgrant.WebhookListenerHost(id), []string{"notifications.dispatch.>"}, ci},
 			"Dispatch":            {natsgrant.Dispatch(id), []string{"notifications.envoy.resume.>"}, nil},
-			"Edge":                {edge, nil, nil},
 		} {
-			if name != "Edge" {
-				require.Equal(t, row.deny, row.grant.PublishDeny, "%s(%q) publish deny", name, id)
-			}
+			require.Equal(t, row.deny, row.grant.PublishDeny, "%s(%q) publish deny", name, id)
 			require.Equal(t, row.subscribe, row.grant.SubscribeDeny, "%s(%q) subscribe deny", name, id)
 		}
 		for name, pair := range map[string][2]natsgrant.Permissions{

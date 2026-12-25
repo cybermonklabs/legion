@@ -72,7 +72,7 @@ func TestTheWakeEnvelopesFixtureIsWhatTheListenerStores(t *testing.T) {
 			}
 			item.TraceID = "legion-wake-envelopes-fixture"
 			var subjects []string
-			if _, err := storeWakeCopies(testwait.Context(t), clock.Real(), client, &item, store.route(wake.project), &subjects); err != nil {
+			if _, err := storeWakeCopies(testwait.Context(t), clock.Real(), client, &item, store.route(wake.project), &subjects, time.Time{}); err != nil {
 				t.Fatalf("store the %s report's copies: %v", wake.report.Kind, err)
 			}
 			stored := wakeEnvelopesCase{Kind: wake.report.Kind, Lane: lane}

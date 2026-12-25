@@ -120,7 +120,17 @@
       "$JS.API.STREAM.INFO.KV_envoy_consumer_repairs",
       "$JS.API.STREAM.CREATE.KV_envoy_consumer_repairs",
       "$JS.API.STREAM.MSG.GET.KV_envoy_consumer_repairs",
-      "$KV.envoy_consumer_repairs.>"
+      "$KV.envoy_consumer_repairs.>",
+      "private.*.notifications.legion.*.wake",
+      "$JS.API.STREAM.INFO.KV_envoy_owed_wakes",
+      "$JS.API.STREAM.CREATE.KV_envoy_owed_wakes",
+      "$JS.API.STREAM.UPDATE.KV_envoy_owed_wakes",
+      "$JS.API.DIRECT.GET.KV_envoy_owed_wakes.>",
+      "$JS.API.STREAM.MSG.GET.KV_envoy_owed_wakes",
+      "$KV.envoy_owed_wakes.>",
+      "$JS.API.CONSUMER.CREATE.KV_envoy_owed_wakes.>",
+      "$JS.API.CONSUMER.DELETE.KV_envoy_owed_wakes.>",
+      "$JS.FC.KV_envoy_owed_wakes.>"
     ],
     "deny": [
       "notifications.dispatch.>",

@@ -74,6 +74,7 @@ func newOwedWakesGauge(met *metrics.Registry) *metrics.Gauge {
 }
 
 var errOwedStoreClosed = errors.New("the envoy_owed_wakes bucket is not open")
+var errOwedWakeExpired = errors.New("the owed wake reached the notification stream's maximum age")
 
 func newPrivateWakeLanes(projects []string) (map[string]string, error) {
 	lanes := make(map[string]string, len(projects))
@@ -101,7 +102,7 @@ func (h *legionHandoff) wakeStore() wakeStore {
 func (h *legionHandoff) openOwedRecords(ctx context.Context, replicas int) error {
 	bound, err := readOwedWakeBound(ctx, h.client)
 	if err != nil {
-		return fmt.Errorf("read the notification stream's maximum age: %w", err)
+		return err
 	}
 	store, err := owedwakes.Open(ctx, h.client.Conn, replicas, bound+owedRetryMax, h.logger.Slog())
 	if err != nil {
@@ -115,7 +116,11 @@ func (h *legionHandoff) openOwedRecords(ctx context.Context, replicas int) error
 func readOwedWakeBound(ctx context.Context, client *bus.Client) (time.Duration, error) {
 	info, err := client.JS().StreamInfo(bus.Stream, nats.Context(ctx))
 	if err != nil {
-		return 0, err
+		return 0, fmt.Errorf("read %s retention: %w", bus.Stream, err)
+	}
+	if info.Config.MaxAge <= 0 || info.Config.Duplicates < info.Config.MaxAge {
+		return 0, fmt.Errorf("%s needs a positive maximum age and a duplicate window covering it: maximum age %s, duplicate window %s",
+			bus.Stream, info.Config.MaxAge, info.Config.Duplicates)
 	}
 	return info.Config.MaxAge, nil
 }
@@ -295,20 +300,20 @@ func (h *legionHandoff) countLost(owed owedWake) {
 		append(owedWakeAttrs(owed), slog.String("reason", reason), slog.Duration("max_age", h.bound()))...)
 }
 
-func (h *legionHandoff) completeOwed(ctx context.Context, report wakeReport, wakeKey string) {
-	store := h.owedStore
-	key := owedWakeKey(report)
-	value, revision, err := store.Get(ctx, key)
-	if err != nil || revision == 0 {
-		return
+func (h *legionHandoff) deleteOwed(ctx context.Context, key string, revision uint64) bool {
+	if err := h.owedStore.Delete(ctx, key, revision); !h.owedWriteOK(key, err) {
+		return false
 	}
-	var wake owedWake
-	if json.Unmarshal(value, &wake) == nil && wake.Key == wakeKey {
-		if err := store.Delete(ctx, key, revision); err == nil {
-			h.scheduleOwed(key, time.Time{})
-			h.owedWakes.Inc([2]string{"outcome", owedOutcomePublished})
-		}
+	h.scheduleOwed(key, time.Time{})
+	return true
+}
+
+func (h *legionHandoff) expireOwed(ctx context.Context, key string, revision uint64, wake owedWake) (stillOwed bool) {
+	if !h.deleteOwed(ctx, key, revision) {
+		return true
 	}
+	h.countLost(wake)
+	return false
 }
 
 type owedRecord struct {
@@ -330,17 +335,12 @@ func (h *legionHandoff) settleOwed(ctx context.Context, record owedRecord, proje
 	key, wake, revision := record.key, record.wake, record.revision
 	store := h.owedStore
 	now := h.clk().Now()
-	expired := wake.Key != "" && h.bound() > 0 && now.Sub(time.UnixMilli(wake.OwedAt)) >= h.bound()
-	if wake.Key == "" || expired {
-		err := store.Delete(ctx, key, revision)
-		if !h.owedWriteOK(key, err) {
-			return true
-		}
-		h.scheduleOwed(key, time.Time{})
-		if expired {
-			h.countLost(wake)
-		}
-		return false
+	if wake.Key == "" {
+		return !h.deleteOwed(ctx, key, revision)
+	}
+	deadline := time.UnixMilli(wake.OwedAt).Add(h.bound())
+	if !now.Before(deadline) {
+		return h.expireOwed(ctx, key, revision, wake)
 	}
 	if !landed && now.Before(time.UnixMilli(wake.NextAt)) {
 		h.scheduleOwed(key, time.UnixMilli(wake.NextAt))
@@ -365,18 +365,17 @@ func (h *legionHandoff) settleOwed(ctx context.Context, record owedRecord, proje
 	route := h.wakeStore().route(project)
 	item, built := wake.envelope(h)
 	if !built {
-		if err := store.Delete(ctx, key, revision); h.owedWriteOK(key, err) {
-			h.scheduleOwed(key, time.Time{})
-			return false
-		}
-		return true
+		return !h.deleteOwed(ctx, key, revision)
 	}
 	nStored, resolved := len(wake.Stored), wake.Resolved
+	_, err = storeWakeCopies(ctx, h.clk(), h.client, &item, route, &wake.Stored, deadline)
+	if errors.Is(err, errOwedWakeExpired) {
+		wake.Resolved = resolved || (len(wake.Stored) > nStored && project.token != "")
+		return h.expireOwed(ctx, key, revision, wake)
+	}
 	wake.Resolved = resolved || project.token != ""
-	_, err = storeWakeCopies(ctx, h.clk(), h.client, &item, route, &wake.Stored)
 	if err == nil && route.final {
-		if err := store.Delete(ctx, key, revision); h.owedWriteOK(key, err) {
-			h.scheduleOwed(key, time.Time{})
+		if h.deleteOwed(ctx, key, revision) {
 			h.owedWakes.Inc([2]string{"outcome", owedOutcomePublished})
 			return false
 		}

@@ -2467,7 +2467,10 @@ Where the stream answers that it already held the shared copy, the project copy 
 A duplicate counts as stored.
 The listener acknowledges a source delivery only after storing every copy of a final route or writing the owed record.
 If neither succeeds, the durable's agent wake and the followed-topic wake request redelivery while the original message has retries left.
-Send-route reports retry within `wakeReportBudget` (5 minutes); when all reporter slots are taken, the reporter tries to write the owed record synchronously.
+On the last attempt they leave the delivery unacknowledged, so JetStream issues its maximum-deliveries advisory.
+While a followed-topic wake is neither stored nor owed, the listener does not deliver the source message to its live followers.
+Send-route reports retry within `wakeReportBudget` (5 minutes), until the route is stored or the obligation is recorded.
+When all reporter slots are taken, the reporter tries to write the owed record synchronously.
 If the role keep sweep cannot publish or record a wake, it tries again on its next pass.
 The line `legion wake report published`, or `legion wake report was already stored` where the stream held the last copy already, names each subject that stores the report in `subjects`.
 
@@ -2487,8 +2490,9 @@ The listener declares at its start, at 0, the seven series that can occur (`wake
 
 No read proves that a session is no Legion agent: the daemon writes a session's entry after its claim, through its asynchronous mirror (`agenthistory.Mirror`), so a wake can come before the entry.
 `envoy_owed_wakes` is the only store for owed wakes and is independent of the agent registry, so it works during registry outages and survives listener restarts.
-A listener that publishes project wakes refuses startup if its NATS user cannot open the bucket.
+A listener that publishes project wakes refuses startup if its NATS user cannot open the bucket or the notification stream lacks a positive maximum age and a duplicate window that covers it.
 Host and edge listeners do not open it.
+Keep the duplicate window at least as long as the maximum age while publishers run, so a retry after a crash between publication and record deletion cannot store another copy.
 The bucket's retention follows the notification stream's maximum age plus the one-hour retry backoff cap.
 
 One compare-and-set write records the newest wake for a target, kind and topic while preserving the earliest time a wake in that record was first owed.
@@ -2498,9 +2502,11 @@ Listeners share the recorded retry time, starting after one minute and doubling 
 Each retry rewrites the record to refresh its bucket retention without moving its deadline.
 A registry mirror write also prompts the listener to retry that session's records without waiting for the timer.
 
-The retry ends the obligation at the notification stream's maximum age, measured from the earliest time a wake in the record was owed, before publishing any missing copy.
+Each retry checks the deadline before it reads the registry and again before it starts publishing each missing copy.
+The deadline is the notification stream's maximum age measured from the earliest time a wake in the record was owed.
 `envoy_listener_wakes_lost_total` counts expiry as `lost_expired_unresolved`, `lost_expired_no_registry_key` or `lost_expired_unstored`.
-It counts a wake whose source exhausts its retries without publishing or recording it as `lost_unrecorded`.
+It counts `lost_unrecorded` when the source gives up without storing or recording a wake.
+It does not count failed `listener_ready` reports or failed role keep sweeps, which run again.
 `envoy_listener_owed_wakes_total` counts `kept`, `published` and `coalesced`, and `envoy_listener_owed_wake_retries_total` counts retries.
 Read the largest `envoy_listener_owed_wakes` across listeners as the bucket backlog, not the sum.
 
@@ -2531,5 +2537,4 @@ The resumed session receives the original message through its own durable consum
 Each publish waits up to 2 s for JetStream to store its copy.
 JetStream stores at most one report per session and subject on each wake subject in each five-minute interval, even when several listeners publish it.
 Each listener remembers the keys it settled in that interval, so a burst on one subject does not repeat the wake.
-When neither all required copies nor an owed record are stored, it requests redelivery of the original message while retries remain.
-When retries are exhausted, it counts `lost_unrecorded`, logs `listener followed-topic wake not stored` and settles the exhausted delivery.
+Failed followed-topic wakes count once per key per listener, not once per source delivery.

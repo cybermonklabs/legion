@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	natsserver "github.com/nats-io/nats-server/v2/server"
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -20,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/legionclaim"
+	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/owedwakes"
 	"github.com/sjawhar/envoy/internal/session"
@@ -290,5 +292,127 @@ func TestAListenerWithoutTheOwedBucketGrantRefusesStartup(t *testing.T) {
 	}
 	if status := listener.Cmd.ProcessState.ExitCode(); status != 1 {
 		t.Errorf("listener exited with status %d, want 1", status)
+	}
+}
+
+func TestExhaustedWakeSourcesStayUnacknowledged(t *testing.T) {
+	t.Parallel()
+	binary := listenertest.Binary(t, listenertest.Build{X: []string{"main.consumerAckWaitBuild=3s"}})
+	for _, kind := range []string{wakeKindFollowed, wakeKindAgent} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			const machine, target = "owed-exhausted", "ses_owed_exhausted"
+			const limit = 20
+			ctx := testwait.Context(t)
+			_, admin, uri := owedGrantBus(t, natsgrant.Listener(machine))
+			topic := contracts.LegacyAgentSubject(target)
+			if kind == wakeKindFollowed {
+				topic = "notifications.team.owed-exhausted"
+				writeStoppedWakeFollower(t, admin, target, []string{topic})
+			}
+			listener := startListenerProcessAsIs(t, binary, uri, machine, "ENVOY_PRIVATE_WAKE_PROJECTS=ACME", "ENVOY_UNPLACEABLE_RETRY_WINDOW=1s")
+			listener.waitHealthy(t)
+			if err := admin.JS().DeleteKeyValue(bus.OwedWakeBucket); err != nil {
+				t.Fatal(err)
+			}
+			durable := bus.ListenerDurable(machine)
+			acks := watchAcks(t, admin.Conn.ConnectedUrl())
+			advisories, err := admin.Conn.SubscribeSync(natsserver.JSAdvisoryConsumerMaxDeliveryExceedPre + "." + bus.Stream + "." + durable)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := admin.Conn.FlushWithContext(ctx); err != nil {
+				t.Fatal(err)
+			}
+			ack, err := admin.PublishAckWithin(ctx, listenerTestEnvelope(topic, "owed-exhausted"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for delivery := uint64(1); delivery < limit; delivery++ {
+				answer := acks.answer(t, durable, ack.Sequence, delivery)
+				if answer.answer != "-NAK" {
+					t.Fatalf("delivery %d of %d: got %s, want NAK", delivery, limit, answer)
+				}
+				acks.redeliverNow(t, answer)
+			}
+			testwait.Until(t, "the last delivery to reach the broker's delivery limit", func() (string, bool) {
+				for _, answer := range acks.of(durable, ack.Sequence) {
+					if answer.delivered >= limit && answer.answer != "+WPI" {
+						t.Fatalf("the listener sent %s on exhausted delivery %d; want no settlement", answer, answer.delivered)
+					}
+				}
+				n, _, err := advisories.Pending()
+				if err != nil {
+					t.Fatal(err)
+				}
+				return fmt.Sprintf("%d max-deliveries advisories", n), n != 0
+			})
+			event, err := advisories.NextMsgWithContext(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var advisory natsserver.JSConsumerDeliveryExceededAdvisory
+			if err := json.Unmarshal(event.Data, &advisory); err != nil {
+				t.Fatal(err)
+			}
+			if advisory.StreamSeq != ack.Sequence || advisory.Deliveries != limit {
+				t.Fatalf("max-deliveries advisory = %+v, want sequence %d on delivery %d", advisory, ack.Sequence, limit)
+			}
+			status, body := callListener(t, listener.port, http.MethodGet, "/metrics", "")
+			if status != http.StatusOK || counterValue(t, body, wakesLostMetric+`{reason="lost_unrecorded"}`) != 1 {
+				t.Fatalf("wanted one exhausted wake loss metric, got HTTP %d: %s", status, body)
+			}
+			if copies := storedWakeCopies(t, admin, kind, target); len(copies) != 0 {
+				t.Fatalf("exhausted wake stored copies: %v", copies)
+			}
+			t.Logf("%d NAKs, no acknowledgement, broker advisory for delivery %d, one loss, no wake copy", limit-1, advisory.Deliveries)
+		})
+	}
+}
+
+func TestAWakePublisherRefusesAStreamWithAShortDuplicateWindow(t *testing.T) {
+	t.Parallel()
+	const age = 72 * time.Hour
+	for _, window := range []time.Duration{2 * time.Second, age} {
+		t.Run(window.String(), func(t *testing.T) {
+			t.Parallel()
+			const machine = "owed-duplicate-window"
+			_, admin, uri := owedGrantBus(t, natsgrant.Listener(machine))
+			js := admin.JS()
+			info, err := js.StreamInfo(bus.Stream)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg := info.Config
+			cfg.Metadata["dispatch.stream-generation"] = "1000000"
+			cfg.MaxAge, cfg.Duplicates = age, window
+			testnats.UpdateStream(t, js, cfg)
+			listener := startListenerProcessAsIs(t, cmdtest.Build(t, "envoy-listener"), uri, machine)
+			testwait.Eventually(t, "the listener to refuse or serve", func() bool {
+				select {
+				case <-listener.Exited:
+					return true
+				default:
+					return listener.Output.Lines("envoy-listener /v1 open") != ""
+				}
+			})
+			info, err = js.StreamInfo(bus.Stream)
+			if err != nil || info.Config.Duplicates != window || info.Config.MaxAge != age {
+				t.Fatalf("the test stream did not keep age %s and duplicate window %s: %v, error %v", age, window, info, err)
+			}
+			if window == age {
+				listener.waitHealthy(t)
+				return
+			}
+			select {
+			case <-listener.Exited:
+				if output := listener.Output.Lines("wake publisher refuses the start"); listener.Cmd.ProcessState.ExitCode() != 1 ||
+					!strings.Contains(output, bus.Stream) || !strings.Contains(output, "duplicate window") {
+					t.Fatalf("listener did not name the unsafe duplicate window: %s", listener.Output.String())
+				}
+			default:
+				t.Fatalf("listener served with a duplicate window of %s under maximum age %s", window, age)
+			}
+		})
 	}
 }

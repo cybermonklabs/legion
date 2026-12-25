@@ -127,8 +127,7 @@ func Listener(machineID string) Permissions {
 
 // A wake-publishing listener of the listener family holds this beside the listener grant: the
 // private wake lanes, where it stores the copy of a project ENVOY_PRIVATE_WAKE_PROJECTS names, and the
-// owed-wake bucket, whose records it publishes. Listener and Dispatch add it, Edge takes it off, and
-// Host, whose user its sessions share, holds none of it.
+// owed-wake bucket, whose records it publishes.
 func owedWakeGrant() []string {
 	return append([]string{bus.PrivateLegionWakeSubjects}, KVWrite(bus.OwedWakeBucket)...)
 }

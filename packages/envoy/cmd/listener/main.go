@@ -1364,8 +1364,7 @@ func main() {
 		if !cfg.HostListener {
 			handoff.landed = make(chan string, owedWakeHints)
 			if err := handoff.openOwedRecords(context.Background(), cfg.NATSReplicas); err != nil {
-				logger.Error("wake publisher refuses the start: its NATS grant must open "+bus.OwedWakeBucket,
-					slog.String("error", err.Error()))
+				logger.Error("wake publisher refuses the start", slog.String("error", err.Error()))
 				client.Conn.Close()
 				os.Exit(1)
 			}

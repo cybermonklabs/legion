@@ -1090,15 +1090,17 @@ The listener counts decisions without a project on `envoy_listener_wakes_without
 An entry that is missing or unreadable does not prove that the session is not a Legion agent.
 
 The only store for an owed wake is `envoy_owed_wakes`, which keeps the obligation across a listener restart.
-A listener that publishes project wakes refuses startup if its NATS user cannot open that bucket.
+A listener that publishes project wakes refuses startup if its NATS user cannot open that bucket or the notification stream's duplicate window does not cover its positive maximum age.
 The listener acknowledges a source delivery only after storing every copy of a final route or writing the owed record.
-If neither succeeds, the source retries where possible, and an exhausted source counts as `lost_unrecorded`.
+If neither succeeds, the source retries where possible.
+It leaves an exhausted durable delivery unacknowledged so JetStream reports the delivery limit.
 
-When a registry entry lands or the shared retry time arrives, the listener resolves the project again and publishes the missing copies.
+When a registry entry lands or the shared retry time arrives, the listener resolves the project again and checks the deadline before publishing each missing copy.
 One record per target, kind and topic keeps the newest wake and expires at the notification stream's maximum age measured from the earliest time a wake in the record was owed.
 `envoy_listener_owed_wakes_total` counts `kept`, `published` and `coalesced` outcomes, and `envoy_listener_owed_wake_retries_total` counts retries.
 Read the largest `envoy_listener_owed_wakes` across listeners as the bucket backlog, not the sum.
-`envoy_listener_wakes_lost_total` counts expiry and wakes whose source exhausted its retries without storing the wake or recording the obligation.
+`envoy_listener_wakes_lost_total` counts expiry and wakes given up without storage or a record.
+It excludes `listener_ready` and role keep sweeps that will try again, and counts an exhausted followed-topic wake once per key per listener.
 The listener's publish route refuses the shared, public project, and private project wake subjects.
 An edge listener's earlier `403` can refuse it first.
 Neither refusal stores a message or raises a wake.
