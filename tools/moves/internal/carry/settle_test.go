@@ -33,6 +33,39 @@ func splitShow(r *gitx.Repo, rev, path string) (string, bool) {
 	return string(out), err == nil
 }
 
+func TestCarryLeavesReusedSplitDestinationInConflict(t *testing.T) {
+	t.Parallel()
+	alpha, draft := entryPath("alpha"), "draft.txt"
+	archived := "archive/entry-alpha"
+	dir := testrepo.Init(t, map[string]string{
+		splitShared: splitGuide,
+		draft:       "# Draft.\nSeparate draft content.\n",
+	})
+	r := openRepo(t, dir)
+	base := testrepo.Git(t, dir, "rev-parse", "HEAD")
+	split := splittest.MoveCommit(t, r, base, splitGuideMap("removed"))
+	rename := func(parent, id, from, to string) string {
+		return testrepo.MoveCommit(t, r, parent, manifest.Manifest{
+			ID: id, Kind: manifest.FileRename, Sources: []string{from}, Destinations: []string{to},
+			Reads: []string{from}, Writes: []string{from, to},
+		})
+	}
+	archivedEntry := rename(split, "20261201150001-archive", alpha, archived)
+	reusedPath := rename(archivedEntry, "20261201150002-draft", draft, alpha)
+	testrepo.Git(t, dir, "checkout", "-q", "-B", "main", reusedPath)
+	testrepo.Commit(t, dir, nil, []string{alpha}, "main removes the independent draft")
+	testrepo.Git(t, dir, "checkout", "-q", "-b", "branch", base)
+	testrepo.Commit(t, dir, map[string]string{draft: "# Better draft comment.\nSeparate draft content.\n"}, nil, "branch edits the independent draft")
+
+	o := runCarry(t, carry.Options{Dir: dir, Target: "main"})
+	if o.err != nil || o.code != 2 || !slices.Equal(o.result.Conflicted, []string{alpha}) {
+		t.Fatalf("want the replacement left in conflict:\n%s\nConflicted: %v", o, o.result.Conflicted)
+	}
+	if got := testrepo.Show(t, dir, ":0", archived); got != strings.TrimSpace(alphaEntry) {
+		t.Fatalf("archived entry changed:\n%s", got)
+	}
+}
+
 func TestTransformedBaseCarrySettleRules(t *testing.T) {
 	t.Parallel()
 	all := []string{"removed", "reason", "appended"}
@@ -154,7 +187,7 @@ func TestTransformedBaseCarrySettleRules(t *testing.T) {
 			if !strings.Contains(o.stdout, "legion-carry: SETTLED ["+tc.rule+"]: "+tc.path+": ") {
 				t.Fatalf("the report does not say %s was settled by %s:\n%s", tc.path, tc.rule, o)
 			}
-			got, ok := splitShow(openRepo(t, s.dir), "HEAD", tc.path)
+			got, ok := splitShow(s.repo, "HEAD", tc.path)
 			switch {
 			case tc.gone && ok:
 				t.Fatalf("%s is still in the carried tree:\n%s", tc.path, got)
@@ -207,13 +240,20 @@ func TestTransformedBaseCarrySettleRules(t *testing.T) {
 				if o.err != nil || o.code != 2 || !slices.Equal(o.result.Conflicted, []string{beta}) {
 					t.Fatalf("want exit 2 with only %s in conflict:\n%s\nConflicted: %v", beta, o, o.result.Conflicted)
 				}
-				if got := testrepo.JJ(t, ws, "file", "list", "-r", "@", "-T", `if(conflict, path ++ "\n")`); got != beta {
+				listed := testrepo.JJ(t, ws, "file", "list", "-r", "@", "-T", `path ++ if(conflict, " (conflict)") ++ "\n"`)
+				var conflicted []string
+				for line := range strings.Lines(listed) {
+					if p, ok := strings.CutSuffix(strings.TrimSuffix(line, "\n"), " (conflict)"); ok {
+						conflicted = append(conflicted, p)
+					}
+				}
+				if got := strings.Join(conflicted, "\n"); got != beta {
 					t.Fatalf("@'s conflicted paths are %q, want %s", got, beta)
 				}
-				if files := testrepo.JJ(t, ws, "file", "list", "-r", "@"); strings.Contains(files, entryPath("alpha")) {
-					t.Fatalf("@ still holds the settled-away %s:\n%s", entryPath("alpha"), files)
+				if strings.Contains(listed, entryPath("alpha")) {
+					t.Fatalf("@ still holds the settled-away %s:\n%s", entryPath("alpha"), listed)
 				}
-				noLeftovers(t, ws)
+				noLeftovers(t, openRepo(t, ws))
 			})
 		}
 	})
@@ -280,38 +320,5 @@ func TestCarryLeavesUnsplitDestinationInConflict(t *testing.T) {
 	o := runCarry(t, carry.Options{Dir: s.dir, Target: "main"})
 	if o.err != nil || o.code != 2 || !slices.Contains(o.result.Conflicted, delta) {
 		t.Fatalf("want the file not produced by the splitter left in conflict:\n%s\nConflicted: %v", o, o.result.Conflicted)
-	}
-}
-
-func TestCarryLeavesReusedSplitDestinationInConflict(t *testing.T) {
-	t.Parallel()
-	alpha, draft := entryPath("alpha"), "draft.txt"
-	archived := "archive/entry-alpha"
-	dir := testrepo.Init(t, map[string]string{
-		splitShared: splitGuide,
-		draft:       "# Draft.\nSeparate draft content.\n",
-	})
-	r := openRepo(t, dir)
-	base := testrepo.Git(t, dir, "rev-parse", "HEAD")
-	split := splittest.MoveCommit(t, r, base, splitGuideMap("removed"))
-	rename := func(parent, id, from, to string) string {
-		return testrepo.MoveCommit(t, r, parent, manifest.Manifest{
-			ID: id, Kind: manifest.FileRename, Sources: []string{from}, Destinations: []string{to},
-			Reads: []string{from}, Writes: []string{from, to},
-		})
-	}
-	archivedEntry := rename(split, "20261201150001-archive", alpha, archived)
-	reusedPath := rename(archivedEntry, "20261201150002-draft", draft, alpha)
-	testrepo.Git(t, dir, "checkout", "-q", "-B", "main", reusedPath)
-	testrepo.Commit(t, dir, nil, []string{alpha}, "main removes the independent draft")
-	testrepo.Git(t, dir, "checkout", "-q", "-b", "branch", base)
-	testrepo.Commit(t, dir, map[string]string{draft: "# Better draft comment.\nSeparate draft content.\n"}, nil, "branch edits the independent draft")
-
-	o := runCarry(t, carry.Options{Dir: dir, Target: "main"})
-	if o.err != nil || o.code != 2 || !slices.Equal(o.result.Conflicted, []string{alpha}) {
-		t.Fatalf("want the replacement left in conflict:\n%s\nConflicted: %v", o, o.result.Conflicted)
-	}
-	if got := testrepo.Show(t, dir, ":0", archived); got != strings.TrimSpace(alphaEntry) {
-		t.Fatalf("archived entry changed:\n%s", got)
 	}
 }
