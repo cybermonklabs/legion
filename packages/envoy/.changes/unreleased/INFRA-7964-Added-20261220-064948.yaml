@@ -1,0 +1,22 @@
+kind: Added
+body: |-
+  `DISPATCH_MERGE_WINDOW_CI_GATE` names repositories of `DISPATCH_MERGE_WINDOW_REPOS` whose pull
+  requests the merge window labels `merge-window:held` while their verdict is held. After each
+  decision in such a repository the window adds the label to a held pull request and removes it
+  from a free or unread one, also where another writer changed it, through the secrets broker's
+  `GITHUB_MERGE_WINDOW_LABEL` profile, on the one broker session the merge bot's writes use; a
+  write GitHub refused, or one with no answer that tells whether it landed, is sent again by the
+  next pass, and each write counts as one of the window's calls to GitHub. A pass spends at most 20
+  seconds on label writes, since it holds the merge-window lease while it writes; a write left over
+  is sent by the next pass. The window's reconcile reads each pull request's labels into its facts.
+  Each write is journalled in `merge_window_label_writes` (`written`, `absent`, `failed` or
+  `unknown`) and read by `GET /api/v2/merge-window/labels?repo=&day=`. When a repository leaves the
+  setting, the window removes the label of each open pull request whose last counted write (one
+  GitHub took, or an add of unknown outcome) was its own add, and no other. An entry that is
+  not one of the window's repositories, or one named twice, refuses startup, and so does a gate
+  where no secrets broker is set, or whose broker does not serve `GITHUB_MERGE_WINDOW_LABEL` with
+  a token that reads each gated repository. The Dispatch component's `mergeWindowCIGateRepos`
+  input renders the setting and is refused the same way.
+time: 2026-12-20T06:49:48Z
+custom:
+    Issue: INFRA-7964

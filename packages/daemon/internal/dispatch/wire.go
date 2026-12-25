@@ -316,6 +316,7 @@ type artifactUpload struct {
 	Content      string              `json:"content"`
 	Actor        actor               `json:"actor"`
 	Precondition *uploadPrecondition `json:"precondition,omitempty"`
+	DeleteCount  *int64              `json:"delete_count,omitempty"`
 }
 
 type uploadPrecondition struct {

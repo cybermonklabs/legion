@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/runner"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
@@ -245,7 +246,7 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 	case path == "/app/installations" || path == "/app/hook/deliveries":
 		return encode([]any{})
 	case path == "/app":
-		return encode(map[string]any{"id": mergebot.MergeBotApp, "slug": "legion-implementer"})
+		return encode(map[string]any{"id": mergewindow.MergeBotApp, "slug": "legion-implementer"})
 	case path == runtimeRepoPath+"/installation" || path == "/app/installations/1":
 		return encode(map[string]any{"id": 1, "permissions": permissions})
 	case path == runtimeRepoPath:
@@ -266,7 +267,7 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 	case path == runtimeRepoPath+"/rules/branches/main":
 		return encode([]any{map[string]any{"type": "required_status_checks", "parameters": map[string]any{"required_status_checks": []any{
 			map[string]any{"context": "ci-ok", "integration_id": 15368}, map[string]any{"context": "pr-title", "integration_id": 15368},
-			map[string]any{"context": "merge-bot", "integration_id": mergebot.MergeBotApp}}}}})
+			map[string]any{"context": "merge-bot", "integration_id": mergewindow.MergeBotApp}}}}})
 	case method == http.MethodGet && strings.HasPrefix(path, runtimeRepoPath+"/git/ref/heads/"):
 		branch := strings.TrimPrefix(path, runtimeRepoPath+"/git/ref/heads/")
 		sha, err := h.bareGit("rev-parse", "--verify", "--quiet", "refs/heads/"+branch)
@@ -301,6 +302,11 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 	case method == "POST" && path == runtimeRepoPath+"/check-runs":
 		var check runtimeCheck
 		_ = json.Unmarshal(body, &check)
+		if check.Status == "" && check.Conclusion != "" {
+			check.Status = "completed"
+		} else if check.Status == "" {
+			check.Status = "queued"
+		}
 		h.nextCheck++
 		check.ID = h.nextCheck
 		check.App.ID = 1
@@ -333,6 +339,8 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 			}
 		}
 		return encode(map[string]any{"total_count": len(checks), "check_runs": checks})
+	case path == runtimeCIResultsListing("ci-results.yaml") || path == runtimeCIResultsListing("ci-results-push.yaml"):
+		return encode(map[string]any{"total_count": 0, "workflow_runs": []any{}})
 	case method == http.MethodGet && strings.HasPrefix(path, runtimeRepoPath+"/commits/") && strings.HasSuffix(path, "/pulls"):
 		sha := strings.TrimSuffix(strings.TrimPrefix(path, runtimeRepoPath+"/commits/"), "/pulls")
 		pulls := []json.RawMessage{}
@@ -525,11 +533,11 @@ func (h *mergeBotRuntime) graphQL(body []byte) (int, []byte) {
 		}
 		runs := []any{}
 		for _, c := range h.checks {
-			if c.Head == p.Head && c.App.ID == mergebot.MergeBotApp {
+			if c.Head == p.Head && c.App.ID == mergewindow.MergeBotApp {
 				runs = append(runs, map[string]any{"databaseId": c.ID, "name": c.Name, "conclusion": strings.ToUpper(c.Conclusion)})
 			}
 		}
-		suite := map[string]any{"app": map[string]any{"databaseId": mergebot.MergeBotApp}, "commit": map[string]any{"oid": p.Head}, "checkRuns": map[string]any{"pageInfo": page, "nodes": runs}}
+		suite := map[string]any{"app": map[string]any{"databaseId": mergewindow.MergeBotApp}, "commit": map[string]any{"oid": p.Head}, "checkRuns": map[string]any{"pageInfo": page, "nodes": runs}}
 		commits := map[string]any{"nodes": []any{map[string]any{"commit": map[string]any{"oid": p.Head, "checkSuites": map[string]any{"pageInfo": page, "nodes": []any{suite}}}}}}
 		return map[string]any{"id": fmt.Sprintf("PR_%d", p.Number), "number": p.Number, "state": state, "merged": p.Merged, "updatedAt": h.day, "headRefOid": p.Head, "headRefName": h.headRef(p.Number), "baseRefName": p.BaseRef, "isCrossRepository": false, "isDraft": false, "isInMergeQueue": false, "mergeable": "MERGEABLE", "stack": stack, "latestOpinionatedReviews": map[string]any{"pageInfo": page, "nodes": []any{review}}, "reviews": map[string]any{"pageInfo": page, "nodes": []any{review}}, "labels": map[string]any{"nodes": []any{}}, "commits": commits}
 	}
@@ -748,4 +756,8 @@ func (h *mergeBotRuntime) stackMergeStatus(top int, id string) (int, []byte) {
 	}
 	b, _ := json.Marshal(map[string]any{"status": m.Status, "details": details})
 	return http.StatusOK, b
+}
+
+func runtimeCIResultsListing(file string) string {
+	return runtimeRepoPath + "/actions/workflows/.github/workflows/" + file + "/runs"
 }

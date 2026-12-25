@@ -55,24 +55,29 @@ async function keyIn(filePath: string): Promise<DpopKey> {
   return await importDpopKey(pem, `${DPOP_KEY_FILE_VAR}'s key ${filePath}`);
 }
 
-export function fileTokenCredential(files: TokenFiles, dispatchUrl: string): RequestCredential {
+export function fileTokenCredential(
+  files: TokenFiles,
+  dispatchUrl: string,
+  proofOrigin?: string
+): RequestCredential {
   const origin = httpUrl(dispatchUrl)?.origin;
   let presented = "";
   return {
     scheme: "DPoP",
     async headers(method: string, url: string): Promise<Readonly<Record<string, string>>> {
-      const target = httpUrl(url)?.origin;
-      if (origin === undefined || target !== origin) {
+      const target = httpUrl(url);
+      if (origin === undefined || target?.origin !== origin) {
         throw new Error(
-          `the token ${TOKEN_FILE_VAR} names goes to DISPATCH_URL's origin (${origin}) alone, and this request is for ${target ?? "a URL that is not http or https"}`
+          `the token ${TOKEN_FILE_VAR} names goes to DISPATCH_URL's origin (${origin}) alone, and this request is for ${target?.origin ?? "a URL that is not http or https"}`
         );
       }
+      const proofUrl = proofOrigin === undefined ? url : `${proofOrigin}${target.pathname}`;
       const token = tokenIn(files.tokenFile);
       const key = await keyIn(files.keyFile);
       presented = token;
       return {
         Authorization: `DPoP ${token}`,
-        DPoP: await key.proof({ method, url, accessToken: token }),
+        DPoP: await key.proof({ method, url: proofUrl, accessToken: token }),
       };
     },
     stale(): void {},

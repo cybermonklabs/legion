@@ -205,7 +205,6 @@ func openReturnPlan(t *testing.T, back, checkFirst bool) (*returnWalk, record.Ru
 	if state := w.tasks()[returnsInput]; state.State != record.TaskPassed || state.PassedHead != "input-last-pass" {
 		t.Fatalf("task 1's last pass = %s at %q, want passed at input-last-pass", state.State, state.PassedHead)
 	}
-	joinEnds(t, w.pool, w.engine, w.issue.Key, returnsSink)
 	sink := w.take(returnsSink, claim.RoleTester, 1)
 	stale := w.take(returnsInput, claim.RoleTester, 2)
 	if stale.StartCommit != "input-last-pass" {
@@ -310,11 +309,11 @@ func returnsOverRerun(working bool) func(*testing.T, bool) {
 func (w *returnWalk) finishReturnPlan(old record.Run) {
 	w.t.Helper()
 	t := w.t
+	startHead := w.pulls[returnsSink].HeadSHA
 	w.push(returnsSink, "joined-rework", false)
-	joinEnds(t, w.pool, w.engine, w.issue.Key, returnsSink)
 	again := w.take(returnsSink, claim.RoleTester, 1)
-	if again.Entry.Entry == old.Entry.Entry || again.StartCommit != "joined-rework" || again.Claim != old.Claim {
-		t.Fatalf("task 0's read after rework = %+v, want a new read of the joined rework in the same session", again)
+	if again.Entry.Entry == old.Entry.Entry || again.Claim != old.Claim || again.StartCommit != startHead {
+		t.Fatalf("task 0's read after rework = %+v, want a new entry in the same session at the observed head %s", again, startHead)
 	}
 	w.pass(returnsSink, again, "dependent-passes-rework")
 	proveTaskHead(t, w.pool, w.engine, w.issue.Key, returnsOwner)
@@ -396,12 +395,12 @@ func returnsShareRework(t *testing.T, reportFirst bool) {
 		task string
 		run  record.Run
 	}{{"t", tester}, {"r", reviewer}} {
+		startHead := w.pulls[previous.task].HeadSHA
 		fresh := previous.task + "-joined-reworked-a"
 		w.push(previous.task, fresh, false)
-		joinEnds(t, w.pool, w.engine, w.issue.Key, previous.task)
 		again := w.take(previous.task, previous.run.Role, 1)
-		if again.Entry.Entry == previous.run.Entry.Entry || again.Claim != previous.run.Claim || again.StartCommit != fresh {
-			t.Errorf("%s's resumed attestation = %+v, want a fresh entry at %s on %s", previous.task, again, fresh, previous.run.Claim)
+		if again.Entry.Entry == previous.run.Entry.Entry || again.Claim != previous.run.Claim || again.StartCommit != startHead {
+			t.Errorf("%s's resumed attestation = %+v, want a new entry in the same session at the observed head %s", previous.task, again, startHead)
 		}
 		onTask(t, w.pool, w.engine, w.issue.Key, previous.task, func(_ context.Context, _ pgx.Tx, s TaskScope) error {
 			row, _ := s.plan.TaskOf(previous.task)

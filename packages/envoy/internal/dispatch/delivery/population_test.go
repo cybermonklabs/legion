@@ -13,17 +13,18 @@ func testSettings() DeliverySettings {
 	}
 }
 
-func testWindow() TimeWindow {
-	return TimeWindow{
-		Start: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
-		End:   time.Date(2026, 1, 29, 0, 0, 0, 0, time.UTC),
+// GitHub spells a pull request's repository as the repository does, and the settings hold the
+// deploy repository in lower case.
+func TestIsTaskPRReadsTheDeployRepositoryInAnyCase(t *testing.T) {
+	t.Parallel()
+	if got, err := IsTaskPR("Acme/Widgets", 7, []string{"task"}, testSettings()); err != nil || !got {
+		t.Errorf("IsTaskPR of a task pull request of Acme/Widgets = %t, %v; want true", got, err)
 	}
 }
 
 func TestIsPopulationPR(t *testing.T) {
 	t.Parallel()
 	settings := testSettings()
-	window := testWindow()
 	inWindow := time.Date(2026, 1, 15, 0, 0, 0, 0, time.UTC)
 
 	tests := []struct {
@@ -45,29 +46,6 @@ func TestIsPopulationPR(t *testing.T) {
 				Repo: "acme/widgets", Author: "someone-else", MergedAt: inWindow,
 			},
 			want: false,
-		},
-		{
-			name: "before window start",
-			pr: RawPullRequest{
-				Repo: "acme/widgets", Author: "octocat",
-				MergedAt: window.Start.Add(-time.Second),
-			},
-			want: false,
-		},
-		{
-			name: "at window end exactly is excluded (End is exclusive)",
-			pr: RawPullRequest{
-				Repo: "acme/widgets", Author: "octocat", MergedAt: window.End,
-			},
-			want: false,
-		},
-		{
-			name: "at window start exactly is included (Start is inclusive)",
-			pr: RawPullRequest{
-				Repo: "acme/widgets", Author: "octocat", MergedAt: window.Start,
-				Labels: []string{"non-task"},
-			},
-			want: true,
 		},
 		{
 			name: "deploy-repo PR with task label is excluded",
@@ -105,7 +83,7 @@ func TestIsPopulationPR(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := IsPopulationPR(tt.pr, settings, window)
+			got, err := IsPopulationPR(tt.pr, settings)
 			if tt.wantErr {
 				if err == nil {
 					t.Fatalf("expected an error, got none")

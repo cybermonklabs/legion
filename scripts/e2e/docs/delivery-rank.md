@@ -28,14 +28,13 @@ Set `LEGION_E2E_NATS_BIN` to use an existing server instead of building the pinn
 It defaults to the merge base with `origin/main`.
 The proof fetches main without blobs if the checkout is shallow or lacks `origin/main`.
 If the merge base already contains the reader, the proof uses the newest first-parent commit of main without it.
-The archived base costs two serial Go builds, one for `legion` and one for Dispatch, plus the disk space for the extracted tree.
-The proof pays that cost once per run that selects steps requiring a base.
 `c-event-legacy-during-read` archives and builds main at `7a913c8d36643612665aa5bfd7969b87892a30bb` (#8570), the last main whose Dispatch writes no rank revision, as the base is built, and runs that Dispatch beside the branch's on the step's database, with the same signing key.
-The step pays those builds each run that selects it.
+The base and that release each build once per run that selects a step needing it, in the background from the proof's start: a release's `legion` and Dispatch build at the same time as each other, as the other release's and as the current build's `legion`.
+Their builds are `-trimpath`, so a run whose Go build cache holds a previous run's compiles nothing of either release again; a run with an empty cache pays the whole build, plus the disk space for each extracted tree.
 
 The `c-no-setting` steps run the releases before this change beside the branch (`internal/daemon/delivery_rank_fleet_live_test.go`), each built once per run, on the first step that needs it:
 
-- The daemon of the reader release's merge (`47a8e01774cf45e16632cd7156c2213f4b5af4bb`), archived and built as the pre-reader base's `legion` is, and run with the OMP stand-in; the steps read its line with its own `legion state`.
+- The daemon of the reader release's merge (`47a8e01774cf45e16632cd7156c2213f4b5af4bb`), archived and its `legion` built, and run with the OMP stand-in; the steps read its line with its own `legion state`.
 
 - The earlier Dispatch release: `DELIVERY_RANK_EARLIER_DISPATCH_COMMIT`, by default `18d523222b3c71b95ad8f762eb41b08d54f19fa0`, a main before the one board order.
   Select an ancestor of `HEAD` that carries the reader's per-project rank route, `project_rank_orders` and the window's stand-down on an unreadable setting.
@@ -195,7 +194,7 @@ The reader release's steps, on the one order:
 `c-scope-refused`, `c-scope-hidden` and `c-scope-expiry` (a credential of another project is refused; a private issue blocked by an issue of the credential's project lends it no rank, sets no `hidden_inputs` and leaks nothing; and the branch's daemon reads again, 55 to 75 s after it, a decision of the earlier Dispatch release (above) that sets `hidden_inputs`, as that release still does, and never reads again a decision without it);
 and `c-release-read-mixed`, `c-release-read-omitted`, `c-release-read-stale`, `c-release-read-clear` and `c-release-read-no-list` (`legion rank-readers`).
 
-The driver's deadline is 45 minutes, and the CI job's limit is 60 minutes (`.github/e2e-scripts.json`).
+The driver's deadline is 45 minutes.
 The deadline includes the selected release builds and the two-build test.
 A cold Go cache adds compilation work, and the earlier Dispatch build also installs dependencies and builds its web app and command.
 The `c-rank-source-stack` and `c-rank-source-hidden-stack-lending` steps each wait for the next five-minute reconcile period.

@@ -41,7 +41,7 @@ export const ROUTES = [
     module: "route-redirect.tsx",
     component: "RouteRedirect",
     load: "eager",
-    redirectTo: "/?type=comment%2Cmessage",
+    redirectTo: "/?type=reply",
     screen: "inbox",
   },
   {

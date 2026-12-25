@@ -1198,11 +1198,11 @@ func TestTheDaemonWritesAsItselfOnlyInItsProject(t *testing.T) {
 	var transport http.RoundTripper
 	boot := rigWrite{write: "boot: the trade and the whoami check of the daemon's own token", client: "the daemon's client", ok: true, outcome: "ok"}
 	boot.records = r.during(func() { client, transport = r.daemonClient(subject) })
-	onP := r.daemonCall("PostMessage on "+r.pIssue, false, func() error {
-		return client.PostMessage(ctx, r.pIssue, "The daemon's notice on an issue of its own project.", "")
+	onP := r.daemonCall("PostComment on "+r.pIssue, false, func() error {
+		return client.PostComment(ctx, r.pIssue, "The daemon's notice on an issue of its own project.", "")
 	})
-	onQ := r.daemonCall("PostMessage on "+r.qIssue, false, func() error {
-		return client.PostMessage(ctx, r.qIssue, "The daemon's notice on an issue of another project.", "")
+	onQ := r.daemonCall("PostComment on "+r.qIssue, false, func() error {
+		return client.PostComment(ctx, r.qIssue, "The daemon's notice on an issue of another project.", "")
 	})
 	var shownQ, writtenOnQ dispatch.Issue
 	readOfQ := r.daemonCall("IssueRow on "+r.qIssue, true, func() error {
@@ -1250,8 +1250,8 @@ func TestTheDaemonWritesAsItselfOnlyInItsProject(t *testing.T) {
 		eventsOfQ, err = client.EventsAfter(ctx, r.qIssue, 0)
 		return err
 	})
-	outside := r.daemonCall("PostMessage on "+r.pIssue+", sent to an origin DISPATCH_PROOF_ORIGINS does not name", false, func() error {
-		return dispatch.New(r.outside, api.DaemonAPIVersion(), transport, dispatch.WritesAs(dispatch.DaemonSession(rigP))).PostMessage(ctx, r.pIssue, "The daemon's notice at an address Dispatch was not told of.", "")
+	outside := r.daemonCall("PostComment on "+r.pIssue+", sent to an origin DISPATCH_PROOF_ORIGINS does not name", false, func() error {
+		return dispatch.New(r.outside, api.DaemonAPIVersion(), transport, dispatch.WritesAs(dispatch.DaemonSession(rigP))).PostComment(ctx, r.pIssue, "The daemon's notice at an address Dispatch was not told of.", "")
 	})
 	role := r.registeredRole("k2")
 	on := r.environment(role, "")
@@ -1259,11 +1259,11 @@ func TestTheDaemonWritesAsItselfOnlyInItsProject(t *testing.T) {
 
 	shared := r.file("dispatch-shared-token", r.dispatch.token)
 	bearer := r.sharedDaemonClient(shared)
-	offP := r.daemonCall("PostMessage on "+r.pIssue, false, func() error {
-		return bearer.PostMessage(ctx, r.pIssue, "The daemon's notice under the shared token, on an issue of its project.", "")
+	offP := r.daemonCall("PostComment on "+r.pIssue, false, func() error {
+		return bearer.PostComment(ctx, r.pIssue, "The daemon's notice under the shared token, on an issue of its project.", "")
 	})
-	offQ := r.daemonCall("PostMessage on "+r.qIssue, false, func() error {
-		return bearer.PostMessage(ctx, r.qIssue, "The daemon's notice under the shared token, on an issue of another project.", "")
+	offQ := r.daemonCall("PostComment on "+r.qIssue, false, func() error {
+		return bearer.PostComment(ctx, r.qIssue, "The daemon's notice under the shared token, on an issue of another project.", "")
 	})
 	off := r.environment(role, shared)
 	whoamiOff := r.command(role, off, "whoami")
@@ -1392,7 +1392,7 @@ func TestEveryClientRenewsAndStopsOnARefusal(t *testing.T) {
 		{"the dispatch command's client", comment("cli")},
 		{"the pi-envoy plugin's client", comment("plugin")},
 		{"the daemon's client", func() (bool, string, error) {
-			err := daemonClient.PostMessage(ctx, r.pIssue, "An issue message of the daemon's, made as long after its start as the rig asked.", "")
+			err := daemonClient.PostComment(ctx, r.pIssue, "A comment of the daemon's, made as long after its start as the rig asked.", "")
 			if err != nil {
 				return false, "failed: " + err.Error(), err
 			}
@@ -1638,6 +1638,7 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 	call("ListIssues", true, func() error { _, err := client.ListIssues(ctx, rigP, nil); return err })
 	call("ParkedLabelled", true, func() error { _, err := client.ParkedLabelled(ctx, rigP); return err })
 	call("ProjectDefaultRepo", true, func() error { _, err := client.ProjectDefaultRepo(ctx, rigP); return err })
+	call("CheckProjectRead", true, func() error { return client.CheckProjectRead(ctx, rigP) })
 	call("ListChildren", true, func() error { _, err := client.ListChildren(ctx, issueKey); return err })
 	call("DeliveryRank", true, func() error {
 		_, err := client.DeliveryRank(ctx, rigP, nil, []string{issueKey}, nil, []string{issueKey})
@@ -1669,7 +1670,7 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 	})
 	call("IssueRow", true, readIssue)
 	call("HandOver", false, func() error { return client.HandOver(ctx, issue, "todo") })
-	call("PostMessage", false, func() error { return client.PostMessage(ctx, issueKey, "The daemon's notice on its own issue.", "") })
+	call("PostComment", false, func() error { return client.PostComment(ctx, issueKey, "The daemon's notice on its own issue.", "") })
 	name, slug := "rig-"+run+"-daemon.md", ""
 	call("UploadArtifact", false, func() error {
 		var err error
@@ -1686,7 +1687,7 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 		return err
 	})
 	call("UploadArtifactOver", false, func() error {
-		_, err := client.UploadArtifactOver(ctx, issueKey, name, "# The "+run+" run's daemon document, written over its token\n", standing.Token)
+		_, err := client.UploadArtifactOver(ctx, issueKey, name, "# The "+run+" run's daemon document, written over its token\n", standing)
 		return err
 	})
 	call("PutGatedSteps", false, func() error { return client.PutGatedSteps(ctx, rigP, []string{}) })
@@ -1741,6 +1742,9 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 	})
 	call("ReplyToComment", false, func() error {
 		return client.ReplyToComment(ctx, refs.comment, refs.mention, refs.mentionAttempt, refs.replier, "The "+run+" run's daemon answers the mention's delivery.")
+	})
+	call("ReplyToDirectPost", false, func() error {
+		return client.ReplyToDirectPost(ctx, refs.comment, refs.mention, refs.mentionAttempt, refs.replier, "The "+run+" run's daemon answers a direct post.")
 	})
 	call("Thread", true, func() error {
 		thread, err := client.Thread(ctx, refs.comment)
@@ -1811,7 +1815,7 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 		}
 		return nil
 	})
-	call("MessageBodiesSince", true, func() error { _, err := client.MessageBodiesSince(ctx, issueKey, since); return err })
+	call("NoticeBodiesSince", true, func() error { _, err := client.NoticeBodiesSince(ctx, issueKey, since); return err })
 	call("Approval", true, func() error { _, err := client.Approval(ctx, refs.document); return err })
 	call("ApprovedVersionBefore", true, func() error { _, _, err := client.ApprovedVersionBefore(ctx, refs.document, 2); return err })
 	call("ArtifactChanges", true, func() error { _, err := client.ArtifactChanges(ctx, refs.edited, 1, 2); return err })
@@ -1937,9 +1941,9 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 	scoped.ok, scoped.outcome = intoP.OK, intoP.outcome()
 
 	report := r.report("K4: a role writes every kind with its own token")
-	report.say("Every write on %s, the issue of %s the role %s's session addresses, on %s, the daemon's issue of %s, and the role's three writes on %s, an issue of %s. The role is a registered session of an ExchangeRolesAccount pod of %s; the daemon's identity is the rig's DaemonExchangeAccount; the control's is OtherProjectAccount, whose entry fixes the session %s of %s, which writes the objects of %s as a credential that names no project does, but for the seven records only a Legion daemon's session writes, the clear of %s's controller, which only %s's daemon or a person makes, and the four replies the daemon's script makes as %s, a session its token does not prove. A row whose names column says no issue is one this control cannot tell apart.", r.pIssue, rigP, role.session, r.pDaemon, rigP, r.qIssue, rigQ, rigP, other.session, rigQ, rigP, rigP, rigP, daemon.replier)
+	report.say("Every write on %s, the issue of %s the role %s's session addresses, on %s, the daemon's issue of %s, and the role's three writes on %s, an issue of %s. The role is a registered session of an ExchangeRolesAccount pod of %s; the daemon's identity is the rig's DaemonExchangeAccount; the control's is OtherProjectAccount, whose entry fixes the session %s of %s, which writes the objects of %s as a credential that names no project does, but for the seven records only a Legion daemon's session writes, the clear of %s's controller, which only %s's daemon or a person makes, and the four replies the daemon's script makes as %s, a session its token does not prove. The daemon's direct reply meets the router's 404 NO_ROUTE under both tokens, since this Dispatch serves no direct-reply route. A row whose names column says no issue is one this control cannot tell apart.", r.pIssue, rigP, role.session, r.pDaemon, rigP, r.qIssue, rigQ, rigP, other.session, rigQ, rigP, rigP, rigP, daemon.replier)
 	report.say("The rank-cue reads use the daemon's broker credential: ProjectEvent reads %s's real project.updated, event %d; IssueEvent on %s reads the foreign issue's event %d. Both fixtures were written by the privileged setup.", rigP, projectEvent, r.qIssue, foreignEvents[0].ID)
-	report.say("The daemon's script replies as %s, the session its broker token proves: to attempt %d of the person's message %s to the role %s on %s and to attempt %d of the mention of that role in the person's comment %s there, each of which Dispatch recorded for that session, since the rig's listener names it the role's holder; in that comment's thread; and on the thread of the plugin's ask %s.", daemon.replier, daemon.messageAttempt, daemon.message, rigDaemonRole, r.pDaemon, daemon.mentionAttempt, daemon.comment, daemon.ask)
+	report.say("The daemon's script replies as %s, the session its broker token proves: to attempt %d of the person's message %s to the role %s on %s and to attempt %d of the mention of that role in the person's comment %s there, each of which Dispatch recorded for that session, since the rig's listener names it the role's holder; in that comment's thread; on the thread of the plugin's ask %s; and to that comment at the direct-reply route, which this Dispatch does not serve.", daemon.replier, daemon.messageAttempt, daemon.message, rigDaemonRole, r.pDaemon, daemon.mentionAttempt, daemon.comment, daemon.ask)
 	report.writes("With the tokens of "+rigP, withP, time.Time{})
 	report.writes("The control: the same script with tokens of "+rigQ, withQ, time.Time{})
 	report.writes("The control's conversation file in another session's conversation", []rigWrite{scoped}, time.Time{})
@@ -1949,7 +1953,30 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 		"ProjectEvent":              fmt.Sprintf("/api/v1/events/log?after=%d&limit=1", projectEvent-1),
 		"IssueEvent on " + r.qIssue: fmt.Sprintf("/api/v1/issues/%s/events?ids=%d", r.qIssue, foreignEvents[0].ID),
 	}
+	unservedRows := map[string]struct{ prefix, suffix string }{
+		"ReplyToDirectPost": {"/api/v2/comments/", "/direct-replies"},
+	}
+	unserved := func(table string, write rigWrite) bool {
+		route, found := unservedRows[write.write]
+		if !found || write.client != "the daemon's client" {
+			return false
+		}
+		answered := len(write.records) == 1 && dispatch.NoRoute(write.err)
+		for _, record := range write.records {
+			answered = answered && record.Method == http.MethodPost && strings.HasPrefix(record.Route, route.prefix) &&
+				strings.HasSuffix(record.Route, route.suffix) && record.Scheme == "DPoP" &&
+				record.Status == http.StatusNotFound && record.Code == "NO_ROUTE"
+		}
+		if !answered {
+			t.Errorf("%s, the daemon's %s = %s; the proxy recorded %+v; want one POST %s<id>%s under DPoP that the router answers 404 NO_ROUTE. The Dispatch under test now answers the direct-reply route, so this row changes: it needs a direct post, a 2xx with the tokens of %s and a 403 ACTOR_SESSION_MISMATCH with the tokens of %s",
+				table, write.write, write.outcome, write.records, route.prefix, route.suffix, rigP, rigQ)
+		}
+		return true
+	}
 	for _, write := range withP {
+		if unserved("with the token of "+rigP, write) {
+			continue
+		}
 		bad := !write.ok
 		for _, record := range write.records {
 			bad = bad || record.Status/100 != 2
@@ -1997,6 +2024,9 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 		"OutageEnd":  {"PROJECT_SCOPE", fmt.Sprintf("%s's outage route takes a token of %s alone, and %s's names %s", rigP, rigP, other.session, rigQ)},
 	}
 	for _, write := range withQ {
+		if unserved("in the control with the token of "+rigQ, write) {
+			continue
+		}
 		if write.read {
 			continue
 		}

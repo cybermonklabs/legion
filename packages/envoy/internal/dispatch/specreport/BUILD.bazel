@@ -11,6 +11,7 @@ go_library(
 go_test(
     name = "specreport_test",
     srcs = ["report_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/specreport/specreport_test.tsv",
     data = glob(["testdata/**"]),
     embed = [":specreport"],
     deps = ["//packages/envoy/internal/dispatch/specgraph"],

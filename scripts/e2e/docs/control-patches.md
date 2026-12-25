@@ -3,7 +3,6 @@
 A live proof's negative control is a patch that mutates one rule of the product in a private copy of the tree.
 The driver applies it, builds the copy, runs the mutant and requires the proof's named assertion to fail.
 When a patch no longer applies, or its mutant no longer compiles, the driver stops at that control, after every step before it ran.
-The nightly run of `.github/workflows/e2e.yaml` runs `issue-create-clients.sh` and `issue-create-receiver.sh` with their controls.
 `composed-workflows.sh` runs a control only when a person gives it `--control`.
 So without the tests below, a broken control shows only when its driver next runs.
 
@@ -36,5 +35,6 @@ A failure names the control: `control <driver>-<control>: ... does not apply`, o
 | | `v1-only`, `other-project`, `pod-name` | The receiver targets above |
 | [`composed-workflows.sh`](composed-workflows.md) | `drop-client-issue` | `//packages/daemon/internal/dispatch:control_composed_workflows_drop_client_issue` |
 | | `remove-issue` | `//packages/envoy/internal/dispatch/pmdoc:control_composed_workflows_remove_issue` |
+| | `v87-drop-owner-hint` | `//packages/daemon/internal/prompts:control_composed_workflows_v87_drop_owner_hint` |
 
 Six patches under those directories have no control test: `settings-drops` and `signin-scopes` of `issue-create-clients.sh` and `send-order-case1` and `send-order-case3` of `live-conversation.ts`, which their drivers apply when they run; `hook-prompt-two-builds-legacy.patch`, which applies only to the archived base tree; and `daemon-go-job-planted.patch`, which only adds two test files, so only a new file of one of those names stops it applying, and `go_control_test` refuses a patch that adds files.

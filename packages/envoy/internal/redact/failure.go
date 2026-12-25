@@ -18,7 +18,7 @@ func Class(err error) error {
 	text := class(err, "the server")
 	var worded *classified
 	var re *oauth2.RetrieveError
-	if !errors.As(err, &worded) && errors.As(err, &re) && re.Response != nil && answerCodes[re.ErrorCode] {
+	if !errors.As(err, &worded) && errors.As(err, &re) && re.Response != nil && RegisteredCode(re.ErrorCode) {
 		text += " " + re.ErrorCode
 	}
 	return &classified{text, err}
@@ -67,11 +67,17 @@ func Answered(status int, body []byte) string {
 		}
 		code = google.Status
 	}
-	if answerCodes[code] {
+	if RegisteredCode(code) {
 		text += " " + code
 	}
 	return text
 }
+
+// RegisteredCode reports whether code is one of the error codes a refusal may print
+// (answerCodes). Such a code is a constant of the specification that registers it, the same
+// whichever server answers it, so a caller that prints it prints no text the server chose; any
+// other code is the server's own text.
+func RegisteredCode(code string) bool { return answerCodes[code] }
 
 var answerCodes = map[string]bool{
 	"invalid_request": true, "invalid_client": true, "invalid_grant": true, "unauthorized_client": true,

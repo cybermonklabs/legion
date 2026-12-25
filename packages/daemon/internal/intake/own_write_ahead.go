@@ -63,7 +63,7 @@ func WriteOwnStatus(ctx context.Context, pool *store.Pool, records record.Store,
 }
 
 func FenceOwnWrite(ctx context.Context, client dispatch.Client, held record.OwnWriteAsker) error {
-	if err := client.PostMessage(ctx, held.Issue, held.Fence(), ""); err != nil {
+	if err := client.PostComment(ctx, held.Issue, held.Fence(), ""); err != nil {
 		return fmt.Errorf("post the fence of the unsettled status write of %s to %s at sequence %d: %w", held.Issue, held.Status, held.ReadingSeq, err)
 	}
 	return nil

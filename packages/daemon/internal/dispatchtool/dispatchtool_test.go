@@ -222,8 +222,8 @@ func TestACallRunsWithTheEnvironmentTheDaemonBuildsAndNoOther(t *testing.T) {
 
 func TestEachReadAndEachWriteRuns(t *testing.T) {
 	f := newFixture(t, "")
-	if len(ReadCommands) != 16 || len(WriteCommands) != 4 {
-		t.Fatalf("the tool runs %d reads and %d writes, want 16 and 4: %v %v", len(ReadCommands), len(WriteCommands), ReadCommands, WriteCommands)
+	if len(ReadCommands) != 16 || len(WriteCommands) != 2 {
+		t.Fatalf("the tool runs %d reads and %d writes, want 16 and 2: %v %v", len(ReadCommands), len(WriteCommands), ReadCommands, WriteCommands)
 	}
 	for i, command := range slices.Concat(ReadCommands, WriteCommands) {
 		got := f.run(i+1, "", command, "--help")
@@ -233,7 +233,7 @@ func TestEachReadAndEachWriteRuns(t *testing.T) {
 	}
 }
 
-func TestACommandOutsideTheTwentyIsRefusedBeforeItRuns(t *testing.T) {
+func TestACommandOutsideTheListsIsRefusedBeforeItRuns(t *testing.T) {
 	f := newFixture(t, "")
 	for i, argv := range [][]string{
 		{"issue-update", "--issue", "LEGION-9", "--status", "done"},
@@ -262,6 +262,34 @@ func TestACommandOutsideTheTwentyIsRefusedBeforeItRuns(t *testing.T) {
 	}
 }
 
+func TestMessageAndSendToAgentAreRefusedBeforeTheyRun(t *testing.T) {
+	f := newFixture(t, "")
+	for i, c := range []struct {
+		stdin string
+		argv  []string
+	}{
+		{"", []string{"message", "--issue", "LEGION-9", "--body", "Plum."}},
+		{"", []string{"message", "--in-reply-to", "d0000000-0000-4000-8000-000000000001", "--body=Plum."}},
+		{"", []string{"send-to-agent", "--session", "ses_asker", "--body", "Plum.", "--delivery", "btw"}},
+		{"ses_asker", []string{"send-to-agent", "--session-file", "-", "--body", "Plum.", "--delivery", "aside"}},
+	} {
+		seq := i + 1
+		got := f.run(seq, c.stdin, c.argv...)
+		refused := "refused: `dispatch " + c.argv[0] + "` is none of the commands this tool runs. "
+		if got.Ran || got.Exit != -1 || f.ran() || !strings.HasPrefix(got.Output, refused) || !strings.Contains(got.Output, "the writes comment, resolve-comment") {
+			t.Errorf("dispatch %q = %+v, ran %t; want it refused before it ran, naming the writes the tool runs", c.argv, got, f.ran())
+			continue
+		}
+		row, ok := f.calls.row(seq)
+		if !ok || !row.RefusedBeforeRun() || len(Writes([]store.AnswerToolCall{row})) != 0 {
+			t.Errorf("dispatch %q is recorded as %+v (%t); want its refusal, no exit, no write", c.argv, row, ok)
+		}
+		if lines := f.logLines("answers: dispatch"); len(lines) != seq || lines[seq-1]["ran"] != false || lines[seq-1]["refused"] != got.Output {
+			t.Errorf("dispatch %q logged %v; want a line reading ran false with its refusal", c.argv, lines)
+		}
+	}
+}
+
 func TestAFileOfTheHostIsRefusedAndStdinIsTheCallsInput(t *testing.T) {
 	f := newFixture(t, "")
 	for i, argv := range [][]string{
@@ -269,7 +297,7 @@ func TestAFileOfTheHostIsRefusedAndStdinIsTheCallsInput(t *testing.T) {
 		{"comment", "--issue", "LEGION-9", "--body-file=/x"},
 		{"read", "--payload-json-file", "x"},
 		{"read", "--issue-file"},
-		{"message", "--issue", "LEGION-9", "--body", "See.", "--image", "/etc/hostname"},
+		{"resolve-comment", "--comment", "c-1", "--image", "/etc/hostname"},
 		{"comment", "--issue", "LEGION-9", "--body", "See.", "--image=/etc/hostname"},
 	} {
 		got := f.run(i+1, "", argv...)
@@ -297,13 +325,13 @@ func TestWhatTheToolPostsCarriesTheLoopsMark(t *testing.T) {
 	if want := []string{"comment", "--issue", "LEGION-12", "--body", "Plum." + mark + "1 -->"}; !got.Ran || !slices.Equal(f.argv(), want) {
 		t.Errorf("a comment ran with %q; want %q", f.argv(), want)
 	}
-	f.run(2, "", "message", "--issue", "LEGION-12", "--body=Plum.")
-	if want := []string{"message", "--issue", "LEGION-12", "--body=Plum." + mark + "2 -->"}; !slices.Equal(f.argv(), want) {
-		t.Errorf("a message ran with %q; want %q", f.argv(), want)
+	f.run(2, "", "comment", "--issue", "LEGION-12", "--body=Plum.")
+	if want := []string{"comment", "--issue", "LEGION-12", "--body=Plum." + mark + "2 -->"}; !slices.Equal(f.argv(), want) {
+		t.Errorf("a comment ran with %q; want %q", f.argv(), want)
 	}
-	f.run(3, "Plum, from stdin.", "send-to-agent", "--session", "ses_asker", "--body-file", "-")
-	if want := "Plum, from stdin." + mark + "3 -->"; f.file("stdin") != want || !slices.Equal(f.argv(), []string{"send-to-agent", "--session", "ses_asker", "--body-file", "-"}) {
-		t.Errorf("an agent's message ran with %q on stdin %q; want the body %q", f.argv(), f.file("stdin"), want)
+	f.run(3, "Plum, from stdin.", "comment", "--reply-to", "c-1", "--body-file", "-")
+	if want := "Plum, from stdin." + mark + "3 -->"; f.file("stdin") != want || !slices.Equal(f.argv(), []string{"comment", "--reply-to", "c-1", "--body-file", "-"}) {
+		t.Errorf("a reply ran with %q on stdin %q; want the body %q", f.argv(), f.file("stdin"), want)
 	}
 	f.run(4, "Plum.", "comment", "--issue", "LEGION-12", "--body-file=-")
 	if want := "Plum." + mark + "4 -->"; f.file("stdin") != want {
@@ -333,10 +361,10 @@ func TestABodyTooLongForItsMarkIsRefused(t *testing.T) {
 	}{
 		{"", []string{"comment", "--issue", "LEGION-9", "--body", strings.Repeat("a", room)}, true, flag},
 		{"", []string{"comment", "--issue", "LEGION-9", "--body", strings.Repeat("a", room+1)}, false, flag},
-		{"", []string{"message", "--issue", "LEGION-9", "--body=" + strings.Repeat("a", room-2) + "𝄞"}, true, inline},
-		{"", []string{"message", "--issue", "LEGION-9", "--body=" + strings.Repeat("a", room-1) + "𝄞"}, false, inline},
-		{strings.Repeat("a", room), []string{"send-to-agent", "--session", "ses_asker", "--body-file", "-"}, true, stdin},
-		{strings.Repeat("a", room+1), []string{"send-to-agent", "--session", "ses_asker", "--body-file", "-"}, false, stdin},
+		{"", []string{"comment", "--issue", "LEGION-9", "--body=" + strings.Repeat("a", room-2) + "𝄞"}, true, inline},
+		{"", []string{"comment", "--issue", "LEGION-9", "--body=" + strings.Repeat("a", room-1) + "𝄞"}, false, inline},
+		{strings.Repeat("a", room), []string{"comment", "--reply-to", "c-1", "--body-file", "-"}, true, stdin},
+		{strings.Repeat("a", room+1), []string{"comment", "--reply-to", "c-1", "--body-file", "-"}, false, stdin},
 	} {
 		seq := i + 1
 		got := f.run(seq, c.stdin, c.argv...)
@@ -524,7 +552,7 @@ func TestWritesAreTheDispatchCallsThatRanAWrite(t *testing.T) {
 	}
 }
 
-func TestCallWritesIsACallOfOneOfTheFourWrites(t *testing.T) {
+func TestCallWritesIsACallOfOneOfTheWrites(t *testing.T) {
 	for _, command := range WriteCommands {
 		if args := `["` + command + `","--issue","LEGION-9","--body","x"]`; !CallWrites(args) {
 			t.Errorf("CallWrites(%s) = false, want true", args)
@@ -558,7 +586,7 @@ func TestEachCallsLineSaysWhetherItWrote(t *testing.T) {
 		{[]string{"comment", "--issue", "LEGION-9", "--body", "Plum."}, true, true},
 		{[]string{"resolve-comment", "--comment", "c-1"}, true, true},
 		{[]string{"comment", "--issue", "LEGION-9", "--help"}, true, false},
-		{[]string{"message", "--issue", "LEGION-9", "--body", "Plum.", "--dry-run"}, true, false},
+		{[]string{"comment", "--issue", "LEGION-9", "--body", "Plum.", "--dry-run"}, true, false},
 		{[]string{"claim", "--issue", "LEGION-9"}, false, false},
 		{[]string{"comment", "--issue", "LEGION-9", "--reply-to-ask", theAsk, "--body", "Plum."}, false, false},
 	} {
@@ -581,11 +609,13 @@ const (
 	theRoot        = "c0000000-0000-4000-8000-000000000001"
 	theReply       = "c0000000-0000-4000-8000-000000000002"
 	theMention     = "c0000000-0000-4000-8000-000000000003"
-	theMessage     = "d0000000-0000-4000-8000-000000000001"
-	theAsker       = "ses_asker"
 	anotherAsk     = "e10f5bb9-0000-4000-8000-000000000002"
 	anotherComment = "c0000000-0000-4000-8000-000000000009"
-	anotherMessage = "d0000000-0000-4000-8000-000000000009"
+	theMessage     = "d0000000-0000-4000-8000-000000000001"
+	theDirectRoot  = "f0000000-0000-4000-8000-000000000001"
+	theDirectPost  = "f0000000-0000-4000-8000-000000000002"
+	theDirectReply = "f0000000-0000-4000-8000-000000000003"
+	theAsker       = "ses_asker"
 )
 
 func TestAWriteWhereTheLoopPostsTheAnswerIsRefused(t *testing.T) {
@@ -653,7 +683,6 @@ func TestAWriteWhereTheLoopPostsTheAnswerIsRefused(t *testing.T) {
 				at("comment", "--issue", "ALP-8", "--body", "Plum."),
 				at("comment", "--issue", "ALP-8", "--reply-to-ask", theAsk, "--body", "Plum."),
 				at("resolve-comment", "--comment", theRoot),
-				at("message", "--issue", "ALP-8", "--body", "Plum."),
 			},
 		},
 		{
@@ -678,37 +707,47 @@ func TestAWriteWhereTheLoopPostsTheAnswerIsRefused(t *testing.T) {
 			},
 		},
 		{
-			kind: "a message", place: Place{Message: theMessage},
+			kind: "a message", place: Place{Comments: []string{theMessage}},
 			refused: []aimed{
-				at("message", "--issue", "ALP-8", "--in-reply-to", theMessage, "--body", "Plum."),
-				at("message", "--in-reply-to="+theMessage, "--body", "Plum."),
-				at("message", "--in-reply-to", "dispatch://ALP-8/message/"+theMessage, "--body", "Plum."),
-				at("message", "--in-reply-to", "dispatch://ALP-8/message/"+theMessage+"#b-b1", "--body", "Plum."),
-				at("message", "--issue", "ALP-8", "--in-reply-to", "urn:uuid:"+compact(theMessage), "--body", "Plum."),
-				at("message", "--in-reply-to=dispatch://ALP-8/message/uRn:uUiD:"+compact(theMessage), "--body", "Plum."),
-				at("message", "--in-reply-to", "dispatch://ALP-8/message/URN:UUID:"+strings.ToUpper(compact(theMessage))+"#b-b1", "--body", "Plum."),
-				onStdin(theMessage, "message", "--in-reply-to-file", "-", "--body", "Plum."),
-				at("send-to-agent", "--session", session, "--in-reply-to", theMessage, "--body", "Plum.", "--delivery", "btw"),
+				at("comment", "--issue", "ALP-8", "--reply-to", theMessage, "--body", "Plum."),
+				at("comment", "--reply-to="+theMessage, "--body", "Plum."),
+				onStdin(theMessage, "comment", "--reply-to-file", "-", "--body", "Plum."),
+				onStdin(theMessage, "comment", "--reply-to-file=-", "--body", "Plum."),
+				at("comment", "--reply-to", "dispatch://ALP-8/comment/"+theMessage+"#b-b1", "--body", "Plum."),
+				at("comment", "--reply-to", "urn:uuid:"+compact(theMessage), "--body", "Plum."),
 			},
 			elsewhere: []aimed{
-				at("message", "--issue", "ALP-8", "--body", "Plum."),
-				at("message", "--issue", "ALP-8", "--in-reply-to", anotherMessage, "--body", "Plum."),
-				at("message", "--issue", "ALP-8", "--in-reply-to", "urn:uuid:"+compact(anotherMessage), "--body", "Plum."),
-				at("comment", "--issue", "ALP-8", "--reply-to", theMessage, "--body", "Plum."),
-				at("message", "--issue", "ALP-8", "--in-reply-to", theMessage, "--body", "Plum.", "--dry-run"),
+				at("comment", "--issue", "ALP-8", "--reply-to", anotherComment, "--body", "Plum."),
+				at("comment", "--issue", "ALP-8", "--body", "Plum."),
+				at("comment", "--reply-to", theMessage, "--body", "Plum.", "--dry-run"),
+			},
+		},
+		{
+			kind: "a direct post", place: Place{Comments: []string{theDirectPost, theDirectRoot, theDirectReply}},
+			refused: []aimed{
+				at("comment", "--reply-to", theDirectReply, "--body", "Plum."),
+				at("comment", "--reply-to="+theDirectRoot, "--body", "Plum."),
+				onStdin(theDirectPost, "comment", "--reply-to-file", "-", "--body", "Plum."),
+				at("comment", "--reply-to", "urn:uuid:"+compact(theDirectPost), "--body", "Plum."),
+			},
+			elsewhere: []aimed{
+				at("comment", "--reply-to", anotherComment, "--body", "Plum."),
+				at("comment", "--session", "ses_reviewer", "--body", "Plum."),
+				at("comment", "--reply-to", theDirectReply, "--body", "Plum.", "--dry-run"),
 			},
 		},
 		{
 			kind: "an Envoy message", place: Place{Session: theAsker},
 			refused: []aimed{
-				at("send-to-agent", "--session", theAsker, "--body", "Plum.", "--delivery", "btw"),
-				at("send-to-agent", "--session="+theAsker, "--body", "Plum.", "--delivery", "aside"),
-				onStdin(theAsker, "send-to-agent", "--session-file", "-", "--body", "Plum.", "--delivery", "btw"),
+				at("comment", "--session", theAsker, "--body", "Plum."),
+				at("comment", "--session="+theAsker, "--body", "Plum."),
+				onStdin(theAsker, "comment", "--session-file", "-", "--body", "Plum."),
+				onStdin(theAsker, "comment", "--session-file=-", "--body", "Plum."),
 			},
 			elsewhere: []aimed{
-				at("send-to-agent", "--session", "ses_reviewer", "--body", "Plum.", "--delivery", "btw"),
-				at("message", "--issue", "ALP-8", "--body", "Plum."),
-				at("send-to-agent", "--session", theAsker, "--body", "Plum.", "--delivery", "btw", "--help"),
+				at("comment", "--session", "ses_reviewer", "--body", "Plum."),
+				at("comment", "--issue", "ALP-8", "--body", "Plum."),
+				at("comment", "--session", theAsker, "--body", "Plum.", "--help"),
 			},
 		},
 	} {

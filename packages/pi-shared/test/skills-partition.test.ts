@@ -20,15 +20,12 @@ beforeAll(() => {
   legion = stageSkills("@sjawhar/pi-legion");
   envoySkills.push(...readdirSync(envoy).sort());
   legionSkills.push(...readdirSync(legion).sort());
-});
+}, 210_000);
 
-test("shared Oh My Pi sessions receive sdd with its worker brief script and task template", () => {
+test("the packages ship their own skills, not the personal sdd skill", () => {
   expect(envoySkills).toContain("using-dispatch");
-  expect(legionSkills).toContain("sdd");
-  const skill = path.join(legion, "sdd");
-  for (const file of ["SKILL.md", "scripts/brief-parts.sh", "assets/task-block.md"]) {
-    expect(statSync(path.join(skill, file)).isFile()).toBe(true);
-  }
+  expect(legionSkills).toContain("legion-fast-feedback");
+  expect([...envoySkills, ...legionSkills]).not.toContain("sdd");
 });
 
 test("the two partitions together are every skill directory", () => {

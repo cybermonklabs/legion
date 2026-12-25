@@ -182,10 +182,6 @@ func refusedAs(t *testing.T, err error, kind, subject string) *refuse.Refusal {
 	return refusal
 }
 
-// The go_decl_extract transform moves the map's declarations and the production methods on its
-// types into the destination package, with the map's test file; leaves //go:fix inline forwarders
-// where the map asks, or else rewrites every reference to the destination; leaves every other file
-// byte for byte; gives a tree that builds and vets; and changes nothing applied a second time.
 func TestGoExtractTransform(t *testing.T) {
 	t.Parallel()
 	ctx := testrepo.Context(context.Background())

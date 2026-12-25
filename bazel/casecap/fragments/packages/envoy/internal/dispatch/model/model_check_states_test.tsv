@@ -1,0 +1,3 @@
+["TestCheckStateChangedEventPayloadGolden"]	300
+["TestCheckStateChangedEventPayloadWritesEachListAsAList"]	300
+["TestTheCICaseTagIsContractsList"]	300

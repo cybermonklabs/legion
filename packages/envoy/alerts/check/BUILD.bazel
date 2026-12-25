@@ -1,0 +1,13 @@
+load("//bazel/go:defs.bzl", "all_files")
+
+all_files()
+
+filegroup(
+    name = "srcs",
+    srcs = glob(["*.go"]) + [
+        "go.mod",
+        "go.sum",
+    ],
+    visibility = ["//packages/envoy/alerts:__pkg__"],
+)
+
