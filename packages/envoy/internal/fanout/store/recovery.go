@@ -457,8 +457,8 @@ func (w *CopyWriter) StartRebuild(ctx context.Context, rec *Recovery, arm Rebuil
 // of rec.Restores in each registered mailbox, after the rebuilt copies, and reports true from then
 // on. An error leaves the step to be taken again. The rebuild passes rec.Through only at a read
 // that returns a message above it: Through is a sequence the stream committed, and at an
-// activation this term's copy fence version lies above it, so a "no message" answer at or below
-// Through decides nothing (ErrUndecided).
+// activation this term's copy fence version lies above it, so a read that returns no message at or
+// below Through (ReadNoMessage) decides nothing (ErrUndecided).
 func (r *Rebuilding) Step(ctx context.Context) (bool, error) {
 	if r.done {
 		return true, nil
@@ -469,8 +469,8 @@ func (r *Rebuilding) Step(ctx context.Context) (bool, error) {
 	if r.next <= r.rec.Through {
 		msg, err := r.w.client.NextBySubject(ctx, bus.Stream, ">", r.next)
 		switch {
-		case errors.Is(err, bus.ErrNoMessage):
-			return false, fmt.Errorf("store: %w: the read of the source at %d to rebuild answered no message at or below the restore boundary %d: %w", ErrUndecided, r.next, r.rec.Through, err)
+		case ReadNoMessage(err):
+			return false, fmt.Errorf("store: %w: the read of the source at %d to rebuild returned no message at or below the restore boundary %d: %w", ErrUndecided, r.next, r.rec.Through, err)
 		case err != nil:
 			return false, fmt.Errorf("store: read the source at %d to rebuild: %w", r.next, err)
 		case msg.Sequence <= r.rec.Through:

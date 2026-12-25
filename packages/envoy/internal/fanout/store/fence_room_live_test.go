@@ -29,7 +29,7 @@ const roomLimit = 1 << 20
 // startFullWorld is startWorld's world with ENVOY_NOTIFICATIONS holding at most roomLimit bytes.
 func startFullWorld(t *testing.T) *world {
 	t.Helper()
-	rig := fanouttest.StartRig(t, fanouttest.RigConfig{Partitions: readerPartitions})
+	rig := fanouttest.StartRig(t, fanouttest.RigConfig{Partitions: readerPartitions, StoreRoom: fanouttest.Options{}.RigStoreRoom()})
 	ops := rig.ConnectOperators(t, 0)
 	return &world{
 		rig:    rig,
@@ -56,6 +56,29 @@ func (w *world) fillNotifications(t *testing.T) {
 			}
 			if ack.Stream != bus.Stream {
 				t.Fatalf("filler on %s was stored in %s, not %s", subject, ack.Stream, bus.Stream)
+			}
+		}
+	}
+}
+
+func (w *world) fillNotificationsLeaving(t *testing.T, room uint64) {
+	t.Helper()
+	subject := contracts.AgentSubject(project, "ses_filler")
+	for {
+		s, err := w.ops.JetStream(bus.Stream).Stream(testnats.Context(t), bus.Stream)
+		if err != nil {
+			t.Fatalf("read %s: %v", bus.Stream, err)
+		}
+		info := s.CachedInfo()
+		if info.Config.MaxBytes <= 0 {
+			t.Fatalf("%s has no byte limit to fill up to", bus.Stream)
+		}
+		if left := uint64(info.Config.MaxBytes) - info.State.Bytes; left <= room {
+			return
+		}
+		for range room / 2 >> 10 {
+			if _, err := w.writer.Publish(testnats.Context(t), subject, make([]byte, 1<<10)); err != nil {
+				t.Fatalf("store filler on %s: %v; want it stored, with more than %d bytes of %s's room left", subject, err, room/2, bus.Stream)
 			}
 		}
 	}

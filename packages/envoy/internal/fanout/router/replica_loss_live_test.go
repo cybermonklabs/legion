@@ -417,20 +417,20 @@ var livenessAge = topology.FanoutLivenessFixedSettings().Bucket.TTL
 // A live owner whose writes wait for their answers keeps its partition. Replica A runs the router
 // and partition 0, and its proxy holds back the answer to each of the partition owner's writes of
 // one kind for most of that write's wait, write after write, for heldFor, while replica B contends
-// beside it: its state batches, whose commit waits nats.go's five seconds (jetstream.JetStream's
-// DefaultTimeout), each answered 3.5 s late, or its pass records, control records under the copy
-// fence that wait bus.RequestTimeout, each answered 8 s late. So that kind of write goes unanswered
-// for longer than the liveness key's age. All the while the partition's liveness key is renewed
-// each store.LivenessEvery, as the liveness stream stores it, no read at the stream's leader finds
-// it gone, and B writes it never and takes nothing.
+// beside it: its state batches, whose commit waits 2 s, or its pass records, control records under
+// the copy fence that wait the storage client's 2 s (store.StorageRequestWait), each answered 1.5 s
+// late. So that kind of write goes unanswered for longer than the liveness key's age, write after
+// write. All the while the partition's liveness key is renewed each store.LivenessEvery, as the
+// liveness stream stores it, no read at the stream's leader finds it gone, and B writes it never
+// and takes nothing.
 func TestALiveOwnerRenewsItsLivenessWhileItsWritesWaitForTheirAnswers(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name, subject, contains string
 		late                    time.Duration
 	}{
-		{"its state batches", fanouttest.StateSubject(listenerwire.CheckpointKey(0)), "Nats-Batch-Commit", 3500 * time.Millisecond},
-		{"its pass records", native.AuthorityPassSubject, "", 8 * time.Second},
+		{"its state batches", fanouttest.StateSubject(listenerwire.CheckpointKey(0)), "Nats-Batch-Commit", 1500 * time.Millisecond},
+		{"its pass records", native.AuthorityPassSubject, "", 1500 * time.Millisecond},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

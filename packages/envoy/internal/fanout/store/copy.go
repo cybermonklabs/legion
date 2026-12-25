@@ -423,6 +423,12 @@ func (w *CopyWriter) store(ctx context.Context, mw mailboxWrite) (uint64, error)
 // A duplicate that has not identified this copy can be republished only under its persisted nonce.
 var errDuplicateUnconfirmed = fmt.Errorf("%w: the duplicate answer did not identify this copy", ErrUndecided)
 
+func (w *CopyWriter) publish(ctx context.Context, pub *nats.Msg) (*jetstream.PubAck, error) {
+	ctx, cancel := context.WithTimeout(ctx, copyRequestWait)
+	defer cancel()
+	return w.js.PublishMsg(ctx, pub)
+}
+
 // storeUnder publishes mw under nonce ("" for none), after reading ENVOY_MAILBOXES' identity again
 // where a writer hold may have come since the last read, and answers the sequence that holds it.
 // Only a matching exact-sequence read confirms a duplicate. A missing, failed or mismatched read
@@ -448,7 +454,7 @@ func (w *CopyWriter) storeUnder(ctx context.Context, mw mailboxWrite, nonce stri
 	}
 	pub := &nats.Msg{Subject: mw.mailbox, Header: h, Data: mw.data}
 	published := w.owner.clock.Now()
-	ack, err := w.js.PublishMsg(ctx, pub)
+	ack, err := w.publish(ctx, pub)
 	if err != nil {
 		return 0, fmt.Errorf("store: store %s on %s: %w", mw.id, mw.mailbox, bus.Reconnecting(err))
 	}
@@ -500,7 +506,7 @@ func predecessorMillis(at time.Time) int64 {
 }
 
 func (w *CopyWriter) mailboxSequenceGone(ctx context.Context, seq uint64) (bool, error) {
-	ctx, cancel := bounded(ctx, w.js)
+	ctx, cancel := context.WithTimeout(ctx, gapReadWait)
 	defer cancel()
 	reply, err := w.conn.RequestWithContext(ctx, "$JS.API.STREAM.INFO."+native.MailboxStream, []byte(`{"deleted_details":true}`))
 	if err != nil {
@@ -643,7 +649,7 @@ func (w *CopyWriter) storeTermMarker(ctx context.Context, mw mailboxWrite) (mail
 	}
 	pub := &nats.Msg{Subject: mw.mailbox, Header: h}
 	published := w.owner.clock.Now()
-	ack, err := w.js.PublishMsg(ctx, pub)
+	ack, err := w.publish(ctx, pub)
 	var answered *jetstream.APIError
 	if err != nil && !errors.As(err, &answered) {
 		w.unanswered[mw.mailbox] = append(w.unanswered[mw.mailbox], h.Get(jetstream.MsgIDHeader))
@@ -806,7 +812,7 @@ func (w *CopyWriter) notificationsIdentity(ctx context.Context) (string, error) 
 // (bus.StreamIDMetadataKey) through h, a reading of the replica's ClockSkew, refusing with
 // ErrNoMailboxIdentity where the stream's information cannot be read or holds no stream identity.
 func readMailboxIdentity(ctx context.Context, h handles) (string, error) {
-	ctx, cancel := bounded(ctx, h.js)
+	ctx, cancel := context.WithTimeout(ctx, StorageRequestWait)
 	defer cancel()
 	status, err := h.status(ctx, native.MailboxStream, "")
 	if err != nil {

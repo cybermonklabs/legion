@@ -50,7 +50,7 @@ func readLast(ctx context.Context, h handles, log *slog.Logger, stream, subject,
 	if !errors.Is(err, bus.ErrNoMessage) {
 		return msg, err == nil, err
 	}
-	read, err := bus.ReadSubjectMessage(ctx, h.api, stream, subject, guardWriter)
+	read, err := readGuarded(ctx, h.api, stream, subject)
 	switch {
 	case errors.Is(err, bus.ErrUnreadableSubject):
 		return bus.SubjectMessage{}, false, keyUnavailable(log, stream, name, err)

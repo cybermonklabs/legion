@@ -2,7 +2,6 @@ package scan
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"time"
 
@@ -144,8 +143,9 @@ func (p *Partition) oldestOwed(ctx context.Context) (bus.StreamStatus, uint64, b
 
 // StoredTimeAt is the stored time of ENVOY_NOTIFICATIONS' source at seq, read at the stream's
 // leader, and the sequence it read: the stream's first retained source where retention has passed
-// seq, which the message above seq that the read answers proves. A load error, or a deposed
-// leader's short answer of no message, decides nothing (store.ErrUndecided).
+// seq, which the message above seq that the read answers proves. A read that returns no message
+// (store.ReadNoMessage), as a load error or a deposed leader's short answer does, decides nothing
+// (store.ErrUndecided).
 func (p *Partition) StoredTimeAt(ctx context.Context, seq uint64) (time.Time, uint64, error) {
 	if hook := p.cfg.MarksHooks.BeforeStoredTime; hook != nil {
 		if err := hook(ctx, p.partition, seq); err != nil {
@@ -154,7 +154,7 @@ func (p *Partition) StoredTimeAt(ctx context.Context, seq uint64) (time.Time, ui
 	}
 	msg, err := p.client.NextBySubject(ctx, bus.Stream, ">", seq)
 	if err != nil {
-		if errors.Is(err, bus.ErrNoMessage) {
+		if store.ReadNoMessage(err) {
 			err = fmt.Errorf("%w: %w", store.ErrUndecided, err)
 		}
 		return time.Time{}, 0, fmt.Errorf("scan: read the stored time of %s at %d: %w", bus.Stream, seq, err)

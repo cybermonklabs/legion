@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -506,7 +507,7 @@ func (o *Owner) commitOwnedLocked(ctx context.Context, what string, entries []ba
 		if err == nil {
 			return nil
 		}
-		read, readErr := bus.ReadSubjectMessage(ctx, o.h.api, stateStream, subject, guardWriter)
+		read, readErr := readGuarded(ctx, o.h.api, stateStream, subject)
 		switch {
 		case errors.Is(readErr, bus.ErrUnreadableSubject):
 			return fmt.Errorf("store: %s: %w: the batch failed: %w, and %w", what, ErrWriteUnavailable, err, keyUnavailable(o.log, stateStream, OwnerKey(o.cfg.Partition), readErr))
@@ -698,7 +699,7 @@ func (o *Owner) installLocked(ctx context.Context, f Fence, version listenerwire
 	var since time.Time
 	alerted := false
 	for {
-		seq, replaced, err := install(ctx, o.h, o.log, f, o.mailboxIdentity(), version, budget)
+		seq, replaced, err := install(ctx, o.h, o.log, o.clock, f, o.mailboxIdentity(), version, budget)
 		room := refusedForRoom(err)
 		if !room && !errors.Is(err, ErrKeyUnavailable) {
 			return seq, replaced, err
@@ -895,22 +896,58 @@ func (o *Owner) mailboxIdentity() string {
 	return o.mailboxes
 }
 
-// writeRecordLocked writes record to the owner key by compare-and-set on the owner's revision,
-// and takes the revision it is stored at.
+// writeRecordLocked writes record to the owner key by compare-and-set on the owner's revision
+// (writeOwnerRecord), and takes the revision it is stored at.
 func (o *Owner) writeRecordLocked(ctx context.Context, record listenerwire.FanoutOwner) error {
 	value, err := listenerwire.EncodeFanout(record)
 	if err != nil {
 		return err
 	}
-	revision, err := o.h.state.Update(ctx, OwnerKey(o.cfg.Partition), value, o.revision)
-	if errors.Is(err, jetstream.ErrKeyRevisionMismatch) {
-		return fmt.Errorf("the owner key moved past revision %d: %w: %w", o.revision, ErrSuperseded, err)
-	}
+	revision, err := writeOwnerRecord(ctx, o.h, o.log, o.clock, o.cfg.Partition, value, o.revision)
 	if err != nil {
 		return err
 	}
 	o.revision = revision
 	return nil
+}
+
+func writeOwnerRecord(ctx context.Context, h handles, log *slog.Logger, clk clock.Clock, partition uint32, value []byte, revision uint64) (uint64, error) {
+	key := OwnerKey(partition)
+	attemptAt := clk.Now()
+	var last error
+	for attempt := 0; attempt < maxAttempts; {
+		write, cancel := context.WithTimeout(ctx, takeoverRequestWait)
+		stored, err := h.state.Update(write, key, value, revision)
+		cancel()
+		switch {
+		case err == nil:
+			return stored, nil
+		case ctx.Err() != nil:
+			return 0, ctx.Err()
+		case writeInProcess(err) && clk.Now().Sub(attemptAt) < takeoverRequestWait:
+			if err := clk.Sleep(ctx, retryEvery); err != nil {
+				return 0, err
+			}
+			continue
+		case !writeInProcess(err) && !timedOut(err) && !errors.Is(err, jetstream.ErrKeyRevisionMismatch):
+			return 0, err
+		}
+		read, readErr := readGuarded(ctx, h.api, stateStream, stateSubject(key))
+		switch {
+		case errors.Is(readErr, bus.ErrUnreadableSubject):
+			return 0, keyUnavailable(log, stateStream, key, readErr)
+		case readErr != nil:
+			return 0, fmt.Errorf("%w: the write of the owner key at revision %d failed: %w, and the key's read failed: %w", ErrWriteUnavailable, revision, err, readErr)
+		case read.Read.Listed && !read.Read.Marker && bytes.Equal(read.Message.Data, value):
+			return read.Read.Seq, nil
+		case !read.Read.Listed || read.Read.Marker || read.Read.Seq != revision:
+			return 0, fmt.Errorf("the owner key moved past revision %d: %w: %w", revision, ErrSuperseded, err)
+		}
+		last = err
+		attempt++
+		attemptAt = clk.Now()
+	}
+	return 0, fmt.Errorf("%w: %d writes of the owner key failed while it held revision %d, the last with: %w", ErrWriteUnavailable, maxAttempts, revision, last)
 }
 
 // renewLiveness writes the partition's liveness key, the owner's holder and term, by
@@ -1193,13 +1230,13 @@ const DamageRelease = 5 * time.Minute
 // releases the hold.
 func DamageCleared(ctx context.Context, conn *nats.Conn, damaged *DamagedError) (bool, error) {
 	if damaged.Kind == DamageLead {
-		cleared, err := leadCleared(ctx, &bus.Client{Conn: conn})
+		cleared, err := leadCleared(ctx, StorageClient(conn))
 		if err != nil {
 			return false, fmt.Errorf("store: compare ENVOY_CONTROL's lead again: %w", err)
 		}
 		return cleared, nil
 	}
-	_, err := (&bus.Client{Conn: conn}).MessageAt(ctx, damaged.Stream, damaged.Seq)
+	_, err := StorageClient(conn).MessageAt(ctx, damaged.Stream, damaged.Seq)
 	switch {
 	case err == nil:
 		return true, nil
@@ -1354,7 +1391,7 @@ type gapState struct {
 // deposed leader answers from an older prefix: its first sequence is no later than its successor's,
 // so a sequence below it has left, and its list can lack a later delete, which missedAt weighs.
 func readGap(ctx context.Context, js jetstream.JetStream, stream string) (*gapState, error) {
-	ctx, cancel := bounded(ctx, js)
+	ctx, cancel := context.WithTimeout(ctx, gapReadWait)
 	defer cancel()
 	reply, err := js.Conn().RequestWithContext(ctx, "$JS.API.STREAM.INFO."+stream, []byte(`{"deleted_details":true}`))
 	if err != nil {

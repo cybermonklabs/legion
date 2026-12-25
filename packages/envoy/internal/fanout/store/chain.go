@@ -102,9 +102,10 @@ func frontOnly(status bus.StreamStatus, subject string, x uint64) error {
 // can be compared at all, and it holds only where a message leaves a subject by age alone, so a
 // reading whose settings allow a delete, a purge or a per-message TTL is unavailable (frontOnly).
 // The scan is complete where the count equals the scanned messages from the front through L. A
-// read that answers no message before x ends the scan short, and a no-message answer at the front
-// that was a load error moves the front past a message the count still holds, so either falls
-// short. Any scan that is not complete is made again: a sound subject can fall short once, since
+// read that answers no message before x, or one the leader shows a message for but cannot read
+// (bus.ErrUnreadableSubject), ends the scan short, and a no-message answer at the front that was a
+// load error moves the front past a message the count still holds, so either falls short. Any
+// scan that is not complete is made again: a sound subject can fall short once, since
 // the reading samples L before it counts the subject and counts a message landing between above
 // L, and on a busy stream L moves with every write, so no reading repeats. claimShortfalls such
 // scans in a row, whatever L does, are ErrClaimUnavailable, counted on unreadable as an unreadable
@@ -155,12 +156,12 @@ const claimShortfalls = 3
 
 // scanOn appends to scanned, subject's messages in stored order, each further one
 // ENVOY_NOTIFICATIONS' leader answers to a next_by_subj read from from on, until a read answers no
-// message or, where through is not 0, one past through.
+// message or an unreadable subject or, where through is not 0, one past through.
 func scanOn(ctx context.Context, reads claimReads, subject string, scanned []uint64, from, through uint64) ([]uint64, error) {
 	for next := from; ; {
 		msg, err := reads.NextBySubject(ctx, bus.Stream, subject, next)
 		switch {
-		case errors.Is(err, bus.ErrNoMessage):
+		case errors.Is(err, bus.ErrNoMessage), errors.Is(err, bus.ErrUnreadableSubject):
 			return scanned, nil
 		case err != nil:
 			return nil, err

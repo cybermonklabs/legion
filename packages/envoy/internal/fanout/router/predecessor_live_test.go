@@ -103,8 +103,10 @@ func (r *mailboxRouter) drain(t *testing.T) {
 	r.routerConn.Close()
 }
 
+// A routed owner's mailbox chain survives a takeover and a restore of ENVOY_MAILBOXES in place. It
+// keeps its stores on disk: its claim rests on a snapshot and restore.
 func TestTheRouterMailboxChainSurvivesTakeoverAndInPlaceRestore(t *testing.T) {
-	w := startWorld(t, 2, fanouttest.Options{})
+	w := startWorld(t, 2, snapshotWorld)
 	sid := w.sessionIn(t, "ses_predecessor", 1)
 	a := w.mailboxRouter(t, 0, "replica-a", 0, nil)
 	a.copyThrough(t, w.register(t, sid, ctxN(1), alpha))

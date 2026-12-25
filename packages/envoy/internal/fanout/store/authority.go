@@ -997,7 +997,9 @@ func (o *Owner) storeValidation(ctx context.Context, stream, subject string, exp
 		jetstream.ExpectedLastSubjSeqHeader:           {strconv.FormatUint(expected, 10)},
 		listenerwire.CatchupAuthorityValidationHeader: {native.FormatSequence(expected)},
 	}
-	ack, err := o.h.js.PublishMsg(ctx, &nats.Msg{Subject: subject, Header: header})
+	write, cancel := context.WithTimeout(ctx, takeoverRequestWait)
+	defer cancel()
+	ack, err := o.h.js.PublishMsg(write, &nats.Msg{Subject: subject, Header: header})
 	var refused *jetstream.APIError
 	switch {
 	case errors.As(err, &refused) && (refused.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequence || refused.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequenceConstant):
@@ -1105,7 +1107,7 @@ func (o *Owner) fencedWrite(ctx context.Context, fenceLocked func() Fence, subje
 		if !errors.Is(err, bus.ErrWrongLastSequence) {
 			return fence, true, seq, err
 		}
-		read, readErr := bus.ReadSubjectMessage(ctx, o.h.api, fence.Stream, fence.Subject, guardWriter)
+		read, readErr := readGuarded(ctx, o.h.api, fence.Stream, fence.Subject)
 		switch {
 		case errors.Is(readErr, bus.ErrUnreadableSubject):
 			return fence, true, 0, fmt.Errorf("store: %w: %w", ErrWriteUnavailable, keyUnavailable(o.log, fence.Stream, fence.Subject, readErr))

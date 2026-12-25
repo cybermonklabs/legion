@@ -225,9 +225,9 @@ func TestATakeoverWitnessesItsCheckpointAndReadsItsStateUpToTheWitness(t *testin
 // unanswered for the router to send again, where an owner that took it for a source the stream no
 // longer holds would pass over it and answer it copied. Replica A runs the router and the
 // partition, and has routed and acknowledged every source; the owner's first read of the next
-// source, a routed direct message m1, answers no message; the router routes m1 again, the owner
-// reads it again, and the session's mailbox holds m1 and a later direct message m2, each once and
-// in order.
+// source, a routed direct message m1, answers no message, and so does the client's read again
+// (bus.ErrUnreadableSubject); the router routes m1 again, the owner reads it again, and the
+// session's mailbox holds m1 and a later direct message m2, each once and in order.
 func TestARoutedSourceReadThatAnswersNoMessageIsRoutedAgain(t *testing.T) {
 	w := startWorld(t, 1, fanouttest.Options{})
 	sid := w.sessionIn(t, "ses_routed", 0)
@@ -244,7 +244,7 @@ func TestARoutedSourceReadThatAnswersNoMessageIsRoutedAgain(t *testing.T) {
 	}
 	last := stream.CachedInfo().State.LastSeq
 	w.awaitAckFloor(t, last)
-	missing := a.proxy.NoMessageAnswers(t, fanouttest.MessageGet(bus.Stream), fanouttest.NextRead(last+1, ">"), 1)
+	missing := a.proxy.NoMessageAnswers(t, fanouttest.MessageGet(bus.Stream), fanouttest.NextRead(last+1, ">"), 2)
 	m1 := w.directMail(t, sid)
 	if m1 != last+1 {
 		t.Fatalf("m1 is at %d, want it the next source after %d", m1, last)
@@ -256,7 +256,7 @@ func TestARoutedSourceReadThatAnswersNoMessageIsRoutedAgain(t *testing.T) {
 		return got, slices.Contains(got, m2)
 	})
 	w.requireCopies(t, "after the read of m1 that answered no message", sid, ctxN(1), m1, m2)
-	if n := missing.Requests(); n < 2 {
+	if n := missing.Requests(); n < 3 {
 		t.Fatalf("the owner read m1 %d times, want it read again once the router routed it again", n)
 	}
 }
@@ -321,8 +321,9 @@ func TestAFirstOwnerCrashedAroundItsOwnerKeysCreationIsTakenOver(t *testing.T) {
 // term 1 and copies a direct message; A drains, and envoy_fanout is restored from the snapshot.
 // Replica B takes both at term 2, each owner key beside a checkpoint, and copies a second direct
 // message, within 120 s of the restore.
+// It keeps its stores on disk: its claim rests on a snapshot and restore.
 func TestAStateBucketRestoredFromBeforeTheFirstAcquisitionIsAcquiredAboveEveryFence(t *testing.T) {
-	w := startWorld(t, 1, fanouttest.Options{})
+	w := startWorld(t, 1, snapshotWorld)
 	sid := w.sessionIn(t, "ses_restore", 0)
 	w.register(t, sid, ctxN(1), alpha)
 	snap, err := testnats.SnapshotStream(testnats.Context(t), w.ops.Conn(fanouttest.StateStream), fanouttest.StateStream)

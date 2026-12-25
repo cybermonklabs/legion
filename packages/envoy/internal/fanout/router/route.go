@@ -143,7 +143,7 @@ func activateRouter(ctx context.Context, conn *nats.Conn, cfg Config, ifFree boo
 	}
 	running, halt := context.WithCancel(context.Background())
 	r := &Router{
-		cfg: cfg, log: cfg.logger().With("router", cfg.Holder), clock: cfg.clock(), conn: conn, js: js, client: &bus.Client{Conn: conn},
+		cfg: cfg, log: cfg.logger().With("router", cfg.Holder), clock: cfg.clock(), conn: conn, js: js, client: store.StorageClient(conn),
 		running: running, halt: halt, halted: make(chan struct{}),
 		contexts: map[protocol.ContextKey]protocol.ContextState{}, last: map[uint32]uint64{},
 	}
@@ -196,7 +196,10 @@ func activateRouter(ctx context.Context, conn *nats.Conn, cfg Config, ifFree boo
 			return nil, err
 		}
 	}
-	if r.durable, err = js.Consumer(ctx, bus.Stream, Durable()); err != nil {
+	open, cancel := context.WithTimeout(ctx, store.OpenRequestWait)
+	r.durable, err = js.Consumer(open, bus.Stream, Durable())
+	cancel()
+	if err != nil {
 		return nil, fmt.Errorf("router: open its durable %s: %w", Durable(), err)
 	}
 	if err := r.commit(ctx, r.committed); err != nil {
@@ -656,12 +659,19 @@ func (r *Router) Drain(ctx context.Context) error {
 	<-r.halted
 	r.release()
 	r.owner.Release()
-	liveness, err := r.js.KeyValue(ctx, topology.FanoutLivenessBucket)
+	request := func() (context.Context, context.CancelFunc) {
+		return r.clock.WithTimeout(ctx, store.LivenessRequestWait(r.cfg.LivenessEvery))
+	}
+	open, cancel := request()
+	liveness, err := r.js.KeyValue(open, topology.FanoutLivenessBucket)
+	cancel()
 	if err != nil {
 		return fmt.Errorf("router: open %s: %w", topology.FanoutLivenessBucket, err)
 	}
 	key := store.LivenessKey(listenerwire.RouterSlot)
-	entry, err := liveness.Get(ctx, key)
+	get, cancel := request()
+	entry, err := liveness.Get(get, key)
+	cancel()
 	if errors.Is(err, jetstream.ErrKeyNotFound) {
 		return nil
 	}
@@ -672,7 +682,9 @@ func (r *Router) Drain(ctx context.Context) error {
 	if err != nil || value.Holder != r.cfg.Holder || value.Term != r.owner.Term() {
 		return nil
 	}
-	if err := liveness.Delete(ctx, key, jetstream.LastRevision(entry.Revision())); err != nil && !errors.Is(err, jetstream.ErrKeyRevisionMismatch) {
+	del, cancel := request()
+	defer cancel()
+	if err := liveness.Delete(del, key, jetstream.LastRevision(entry.Revision())); err != nil && !errors.Is(err, jetstream.ErrKeyRevisionMismatch) {
 		return fmt.Errorf("router: take its liveness out: %w", err)
 	}
 	return nil

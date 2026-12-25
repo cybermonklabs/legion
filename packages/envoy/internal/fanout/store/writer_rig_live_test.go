@@ -345,15 +345,12 @@ func markerIDOf(t *testing.T, m native.FanoutMarker) string {
 // none there.
 func (w *world) messageAt(t *testing.T, stream string, seq uint64) *bus.SubjectMessage {
 	t.Helper()
-	msg, err := w.ops.Leader(stream).NextBySubject(testnats.Context(t), stream, ">", seq)
+	msg, err := w.ops.Leader(stream).MessageAt(testnats.Context(t), stream, seq)
 	if errors.Is(err, bus.ErrNoMessage) {
 		return nil
 	}
 	if err != nil {
 		t.Fatalf("read %s at %d at the leader: %v", stream, seq, err)
-	}
-	if msg.Sequence != seq {
-		return nil
 	}
 	return &msg
 }

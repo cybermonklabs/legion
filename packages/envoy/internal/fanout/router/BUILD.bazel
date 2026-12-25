@@ -33,6 +33,7 @@ go_test(
     name = "router_test",
     srcs = [
         "acquire_backoff_live_test.go",
+        "arm_open_live_test.go",
         "cadence_live_test.go",
         "deposed_live_test.go",
         "drain_live_test.go",
@@ -41,6 +42,7 @@ go_test(
         "omit_live_test.go",
         "predecessor_live_test.go",
         "readers_live_test.go",
+        "rebuild_wait_live_test.go",
         "replica_loss_live_test.go",
         "reroute_live_test.go",
         "restore_live_test.go",

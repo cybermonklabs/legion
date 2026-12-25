@@ -57,6 +57,7 @@ import (
 // In each, the restored stream holds nothing written after its restored_through, ENVOY_NOTIFICATIONS
 // holds no record of pass 2, and every record on either pass subject decodes as a link of its
 // chain; where the owner goes on, its next pass names the new identity and is stored in both.
+// It keeps its stores on disk: its claim rests on a snapshot and restore.
 func TestAPassInFlightThroughARestoreUnderAHoldDoesNotLandWithItsStaleTips(t *testing.T) {
 	restored := map[string]string{bus.Stream: "notifications-restored", topology.ControlStream: "control-restored"}
 	for _, row := range []struct {
@@ -84,7 +85,7 @@ func TestAPassInFlightThroughARestoreUnderAHoldDoesNotLandWithItsStaleTips(t *te
 		{name: "the write sent again across a hold that restored ENVOY_CONTROL alone", stream: topology.ControlStream, waits: true, discard: store.ErrRestoredAfterCopy},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			w := startWorldOf(t, fanouttest.Options{NotificationsMaxBytes: roomLimit})
+			w := startWorldOf(t, fanouttest.Options{NotificationsMaxBytes: roomLimit, FileStore: fanouttest.FileStoreSnapshot})
 			r := &restoreRig{world: w}
 			cipher := startCipher(t, "P01")
 			repositories := []string{"acme/pub"}
@@ -143,6 +144,9 @@ func TestAPassInFlightThroughARestoreUnderAHoldDoesNotLandWithItsStaleTips(t *te
 				back()
 				release()
 			} else {
+				if row.waits {
+					w.fillNotificationsLeaving(t, 32<<10)
+				}
 				// A pass record's body holds "projects"; a validation record's, empty, does not.
 				withheld := proxy.Withhold(native.AuthorityPassSubject, `"projects"`)
 				go func() { ran <- passUndeadlined(a) }()
@@ -400,6 +404,7 @@ func TestAPassWaitingToBeStoredWaitsAcrossAReconnectAndStopsItsOwnerOnAClosedCon
 			a := authorityWriter(t, owner, cipher, store.AuthorityConfig{Discarded: discarded}, "P01")
 			pass(t, a)
 			reconnects := conn.Stats().Reconnects
+			w.fillNotificationsLeaving(t, 32<<10)
 			// A pass record's body holds "projects"; a validation record's, empty, does not.
 			withheld := proxy.Withhold(native.AuthorityPassSubject, `"projects"`)
 			ran := make(chan error, 1)

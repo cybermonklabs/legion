@@ -453,8 +453,9 @@ func TestAStateBatchCarriesTheFloorTheWriterLastStored(t *testing.T) {
 // of J1 failed and a restore of envoy_fanout from the snapshot, which holds no floor, the last
 // writes J1 public at 5, the line of the newest record that read J1, though Dispatch answers J1
 // public at 3.
+// It keeps its stores on disk: its claim rests on a snapshot and restore.
 func TestANewPartitionZeroOwnerKeepsEachProjectsFloor(t *testing.T) {
-	w := startWorld(t)
+	w := startWorldOf(t, snapshotWorld)
 	r := &restoreRig{world: w}
 	projects := []string{"G1", "H1", "J1"}
 	cipher := startCipher(t, projects...)
@@ -509,10 +510,11 @@ func TestANewPartitionZeroOwnerKeepsEachProjectsFloor(t *testing.T) {
 // of each key, acme/k1's and acme/m1's, and writes K1 private at 9. Where a new owner takes
 // partition 0 after the restore, it takes K1's floor from its authority state and writes K1
 // private at 9 too.
+// It keeps its stores on disk: its claim rests on a snapshot and restore.
 func TestARestoreOfNotificationsKeepsTheFloorAndStoresEveryRepositorySetAgain(t *testing.T) {
 	start := func(t *testing.T) (*world, *store.Owner, *cipherRig, *membership, *store.AuthorityWriter) {
 		t.Helper()
-		w := startWorld(t)
+		w := startWorldOf(t, snapshotWorld)
 		r := &restoreRig{world: w}
 		owner, _, _ := w.acquire(t, 0, config(0, holderA))
 		cipher := startCipher(t, "K1", "M1")

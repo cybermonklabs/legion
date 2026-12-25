@@ -146,6 +146,32 @@
 // whose "no message" answer starts such a write, the term marker's and the validation record's tip
 // reads, goes on to the guard's reads (readLast): a record the stream's leader lists and cannot
 // read writes nothing, answers ErrKeyUnavailable, and is counted on Config.Unreadable.
+//
+// # Request waits
+//
+// Each request a replica's contenders, owners, arms and router send on its storage connection
+// waits for its answer a bound of its class, never a library default: a request the stream's
+// leader drops, as an old leader does at a leader change and a stream with no leader does, then
+// costs that bound, and the retry its caller makes lands within R5's 15 s resume. A takeover's
+// writes, each attempt of the owner-key write, the activation's and every owner-key write after it,
+// each fence install and each validation record, wait 1 s each, attempted again within the
+// takeover's attempts; an owner-key write with no answer, which may have stored, is decided by a
+// read of the key at envoy_fanout's leader. A refusal while another write of the subject is still
+// being applied (JetStream 10164, server/jetstream_batching.go in nats-server v2.15.4) proves no
+// other value, unlike a moved subject's 10071, so the writer waits a retry interval and reads and
+// writes again within that second. The requests that open an activation's handles wait
+// OpenRequestWait, and each arm opens the liveness bucket so at each round until one open succeeds.
+// A copy or term marker waits 2 s, at least ten times the copy write's acknowledgement p99.9 that
+// the deciding run measures at ten times the load, which must stay at or under 200 ms for that wait
+// to stand: the partition's loop holds every later copy behind it, and a refused copy is stored
+// again at the retry interval under the same copy id. A nonce key's create waits 2 s, and only the
+// copy that needs the key waits on it. Each request of a state batch, its first message and its
+// commit, waits 2 s: Owner.Run's commit, a drain's commit step and the fence refreshes wait on it,
+// and maxAttempts batches with no answer take 10 s before the commit answers ErrWriteUnavailable.
+// Each read of a stream's deleted list waits 2 s, every other request of the replica's storage
+// client (StorageClient) and pinned client and each read of the expect-empty guard waits
+// StorageRequestWait, and each request on a liveness key, both drains' among them, waits
+// LivenessRequestWait.
 package store
 
 import (
@@ -156,6 +182,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -264,12 +291,20 @@ var (
 )
 
 // ErrUndecided is wrapped by the error of a read whose answer decides nothing, so the caller reads
-// again: a "no message" answer where a bound the owner holds proves a message there, and a read
-// that a conditional write refused or could not witness. At nats-server v2.15.4 a deposed stream
-// leader answers leader reads with its older committed prefix for 10 to 20 seconds after it loses
-// quorum, and the server answers "no message" for any error loading a message, not only for an
-// absent one (jsMsgGetRequest, server/jetstream_api.go; getDirectRequest, server/stream.go).
+// again: a next read that returned no message (ReadNoMessage) where a bound the owner holds proves
+// a message there, and a read that a conditional write refused or could not witness. At
+// nats-server v2.15.4 a deposed stream leader answers leader reads with its older committed prefix
+// for 10 to 20 seconds after it loses quorum, and the server answers "no message" for any error
+// loading a message, not only for an absent one (jsMsgGetRequest, server/jetstream_api.go;
+// getDirectRequest, server/stream.go).
 var ErrUndecided = errors.New("store: the read decides nothing yet")
+
+// ReadNoMessage reports whether err is that of a next read (bus.Client.NextBySubject) that returned
+// no message: the leader's "no message", or a message the leader shows on the filter and cannot read
+// (bus.ErrUnreadableSubject).
+func ReadNoMessage(err error) bool {
+	return errors.Is(err, bus.ErrNoMessage) || errors.Is(err, bus.ErrUnreadableSubject)
+}
 
 // DamagedError names damage the owner stopped at, by its Kind. DamageRecord is a record that the
 // stream stores and no read returns: a delivery past it proves it committed, and two reads of it by

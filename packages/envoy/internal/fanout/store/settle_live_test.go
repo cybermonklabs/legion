@@ -64,6 +64,7 @@ func TestABackfillCopyStoredAgainUnderANonceSettlesWithItsRegistration(t *testin
 // marker and s2's copy again, each under a nonce whose key it creates, and a commit step then moves
 // the checkpoint to s3: both keys stay, settled past s3. The owner stops there, and the owner that
 // takes the partition over rebuilds both under their recorded nonces: the mailbox holds each once.
+// It keeps its stores on disk: its claim rests on a snapshot and restore.
 func TestARebuiltCopyStoredAgainUnderANonceSettlesPastTheRebuildInPlace(t *testing.T) {
 	r := startRestoreRig(t)
 	o := confirmingOwnerIn(t, r.world, reconnecting()...)

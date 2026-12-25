@@ -272,7 +272,7 @@ func contend(ctx context.Context, conn *nats.Conn, cfg Config, partition uint32,
 	running, halt := context.WithCancel(context.Background())
 	p := &Partition{
 		cfg: cfg, partition: partition, log: cfg.logger().With("partition", partition, "holder", cfg.Holder),
-		clock: cfg.clock(), js: js, client: &bus.Client{Conn: conn}, routed: routed,
+		clock: cfg.clock(), js: js, client: store.StorageClient(conn), routed: routed,
 		running: running, halt: halt, halted: make(chan struct{}), holds: map[string]*sessionHold{}, pending: map[string]*pendingView{},
 		retires: make(chan retireCall),
 	}
@@ -728,7 +728,10 @@ func (p *Partition) Start(ctx context.Context) error {
 	}
 	var err error
 	if !p.routed {
-		if p.durable, err = p.js.Consumer(ctx, bus.Stream, Durable(p.partition)); err != nil {
+		open, cancel := context.WithTimeout(ctx, store.OpenRequestWait)
+		p.durable, err = p.js.Consumer(open, bus.Stream, Durable(p.partition))
+		cancel()
+		if err != nil {
 			return fmt.Errorf("scan: open partition %d's durable %s: %w", p.partition, Durable(p.partition), err)
 		}
 	}
@@ -1194,11 +1197,18 @@ func (p *Partition) Drain(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	liveness, err := p.js.KeyValue(ctx, topology.FanoutLivenessBucket)
+	request := func() (context.Context, context.CancelFunc) {
+		return p.clock.WithTimeout(ctx, store.LivenessRequestWait(p.cfg.LivenessEvery))
+	}
+	open, cancel := request()
+	liveness, err := p.js.KeyValue(open, topology.FanoutLivenessBucket)
+	cancel()
 	if err != nil {
 		return fmt.Errorf("scan: open %s: %w", topology.FanoutLivenessBucket, err)
 	}
-	entry, err := liveness.Get(ctx, store.LivenessKey(p.partition))
+	get, cancel := request()
+	entry, err := liveness.Get(get, store.LivenessKey(p.partition))
+	cancel()
 	if errors.Is(err, jetstream.ErrKeyNotFound) {
 		return nil
 	}
@@ -1209,7 +1219,9 @@ func (p *Partition) Drain(ctx context.Context) error {
 	if err != nil || value.Holder != p.cfg.Holder || value.Term != p.owner.Term() {
 		return nil
 	}
-	if err := liveness.Delete(ctx, store.LivenessKey(p.partition), jetstream.LastRevision(entry.Revision())); err != nil && !errors.Is(err, jetstream.ErrKeyRevisionMismatch) {
+	del, cancel := request()
+	defer cancel()
+	if err := liveness.Delete(del, store.LivenessKey(p.partition), jetstream.LastRevision(entry.Revision())); err != nil && !errors.Is(err, jetstream.ErrKeyRevisionMismatch) {
 		return fmt.Errorf("scan: take partition %d's liveness out: %w", p.partition, err)
 	}
 	return nil

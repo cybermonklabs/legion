@@ -199,6 +199,7 @@ func TestABackfillDecidesALaneSourceOnItsRawHeaderBlock(t *testing.T) {
 // refused at the owner's proxy, the rebuild reads it again and ends only once it is answered; then
 // the mailbox holds w2's copy again, after the restore's gap marker and before rebuild_complete, and
 // no copy of the planted answer.
+// It keeps its stores on disk: its claim rests on a snapshot and restore.
 func TestARebuildAfterAMailboxRestoreDecidesALaneSourceOnItsRawHeaderBlock(t *testing.T) {
 	r := startRestoreRig(t)
 	w := r.world

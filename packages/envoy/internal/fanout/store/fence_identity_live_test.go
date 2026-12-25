@@ -24,6 +24,7 @@ import (
 // (store.ErrRestored): a contender's install of the mailbox fence over a crashed owner's leftover,
 // before its store, and an owner's refresh, after its store, before it deletes the version it
 // replaced.
+// It keeps its stores on disk: its claim rests on a snapshot and restore.
 func TestAMailboxRestoredBeforeAFenceDeleteStopsTheInstallWithNoDelete(t *testing.T) {
 	const p = 0
 	subject := native.MailboxFenceSubject(p)
@@ -94,6 +95,7 @@ func TestAMailboxRestoredBeforeAFenceDeleteStopsTheInstallWithNoDelete(t *testin
 // fences found still its own (CopyWriter.RecoverInPlace), takes that identity as the one its fence
 // deletes there are sent under: its next refresh deletes the mailbox-fence version it replaced in
 // the restored stream, and the fence holds the new version alone.
+// It keeps its stores on disk: its claim rests on a snapshot and restore.
 func TestAnOwnerRecoveredInPlaceRefreshesItsMailboxFenceUnderTheRestoredIdentity(t *testing.T) {
 	const p = 0
 	r := startRestoreRig(t)

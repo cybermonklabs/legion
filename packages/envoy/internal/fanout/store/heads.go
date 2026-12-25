@@ -108,7 +108,7 @@ func (b LeaderBucket) Value(ctx context.Context, key string, revision uint64) ([
 	msg, err := b.Client.LastBySubject(ctx, ContextRecordsStream, subject)
 	if errors.Is(err, bus.ErrNoMessage) {
 		api := bus.JetStreamAPI{Requests: b.Client.Connection(), Unreadable: b.Unreadable}
-		read, readErr := bus.ReadSubjectMessage(ctx, api, ContextRecordsStream, subject, guardWriter)
+		read, readErr := readGuarded(ctx, api, ContextRecordsStream, subject)
 		switch {
 		case errors.Is(readErr, bus.ErrUnreadableSubject):
 			err = fmt.Errorf("%w: %s's index lists %s, for the head at revision %d, and its reads answered no message: %w", ErrKeyUnavailable, ContextRecordsStream, key, revision, readErr)

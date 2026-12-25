@@ -316,8 +316,9 @@ func handled(notifications string, seq uint64) func(*native.NativePosition) {
 // and it counts a receipt for each handled write since the restore and none for the handled write
 // the restore brought back that the stream still holds; each handled write since the restore is
 // of a key of its own after it, since the bucket keeps one value of each key.
+// It keeps its stores on disk: its claim rests on a snapshot and restore.
 func TestARestoreOfEitherBucketWhileTheOwnerRunsIsReadAsTheRestoreAsks(t *testing.T) {
-	w := startWorld(t, 1, fanouttest.Options{})
+	w := startWorld(t, 1, snapshotWorld)
 	sid := w.sessionIn(t, "ses_returning", 0)
 	filler := w.sessionIn(t, "ses_filler", 0)
 	w.register(t, sid, ctxN(1), alpha)

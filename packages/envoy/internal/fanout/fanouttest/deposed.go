@@ -120,15 +120,28 @@ func RequireReplaced(t testing.TB, which string, replaced *testnats.ReplacedAnsw
 // spins on the read. what names the reads.
 func AwaitRereads(t testing.TB, what string, reads *testnats.ReplacedAnswers, every time.Duration, ended func() bool) bool {
 	t.Helper()
+	return awaitRereads(t, what, reads, every, 1, ended)
+}
+
+// AwaitNextRereads is AwaitRereads for a next read (bus.Client.NextBySubject) whose filter the
+// stream's leader shows a message on: the client sends each such read twice before it answers
+// bus.ErrUnreadableSubject, so reads match two requests for each read.
+func AwaitNextRereads(t testing.TB, what string, reads *testnats.ReplacedAnswers, every time.Duration, ended func() bool) bool {
+	t.Helper()
+	return awaitRereads(t, what, reads, every, 2, ended)
+}
+
+func awaitRereads(t testing.TB, what string, reads *testnats.ReplacedAnswers, every time.Duration, sends int, ended func() bool) bool {
+	t.Helper()
 	began := time.Now()
 	n := testwait.Until(t, what+" to be made three times", func() (int, bool) {
 		n := reads.Requests()
-		return n, n >= 3 || ended()
+		return n, n >= 3*sends || ended()
 	})
-	if took := time.Since(began); n > int(took/every)+2 {
-		t.Fatalf("%s were made %d times in %v, more than once each %v: the owner reads again at once", what, n, took, every)
+	if took := time.Since(began); n > sends*(int(took/every)+2) {
+		t.Fatalf("%s were sent %d times in %v, more than %d each %v: the owner reads again at once", what, n, took, sends, every)
 	}
-	return n >= 3
+	return n >= 3*sends
 }
 
 // LoggedError is the first error a record of records carries that is target (errors.Is), or nil:

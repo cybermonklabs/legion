@@ -59,8 +59,9 @@ func TestACopyStoresWhileAStateBatchWaitsForItsAnswer(t *testing.T) {
 // A copy during a fence write waits until that write lands: a refresh holds the owner's fence lock
 // alone from its first write to its last, and the copy writer reads the mailbox fence under it.
 // Owner A refreshes its fences while the proxy holds back the store of its new mailbox-fence
-// version; A's copy of a source does not return while the store is held, and once the proxy
-// releases it the copy lands under the new version, and A has not stopped.
+// version for half a second, within that store's own 1 s wait, so the store is answered and never
+// taken for one whose outcome is unknown; A's copy of a source does not return while the store is
+// held, and once the proxy releases it the copy lands under the new version, and A has not stopped.
 func TestACopyDuringAFenceWriteWaitsForItToLand(t *testing.T) {
 	w := startWorld(t)
 	const p = 1
@@ -82,7 +83,7 @@ func TestACopyDuringAFenceWriteWaitsForItToLand(t *testing.T) {
 		seq, err := cw.Store(testnats.Context(t), copyTo(src, sid(p), ctxN(1)), src)
 		stored <- result{seq, err}
 	}()
-	if r, returned := testwait.Within(stored, time.Second); returned {
+	if r, returned := testwait.Within(stored, 500*time.Millisecond); returned {
 		t.Fatalf("the copy answered %d, %v while the fence write was held: it read the fence without waiting for the write", r.seq, r.err)
 	}
 	held.Release()

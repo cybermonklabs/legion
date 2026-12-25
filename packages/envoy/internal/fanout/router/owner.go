@@ -147,7 +147,7 @@ func (a *OwnerAcquisition) Activate(ctx context.Context) (*Owner, error) {
 		return nil, err
 	}
 	return &Owner{
-		p: p, cfg: a.cfg, partition: a.partition, conn: a.conn, client: &bus.Client{Conn: a.conn}, clock: a.cfg.clock(),
+		p: p, cfg: a.cfg, partition: a.partition, conn: a.conn, client: store.StorageClient(a.conn), clock: a.cfg.clock(),
 		log:    a.cfg.logger().With("partition", a.partition, "holder", a.cfg.Holder, "term", p.Term()),
 		routes: make(chan *nats.Msg, 64), done: make(chan struct{}),
 	}, nil
@@ -417,12 +417,12 @@ func (o *Owner) answer() {
 // read is the source at seq of ENVOY_NOTIFICATIONS, read at the stream's leader, and false where
 // the stream no longer holds it: a read from seq that answers a message above it, which is exact
 // for every sequence below that message. The router routed seq from a delivery, so the stream
-// committed it, and a "no message" answer decides nothing (store.ErrUndecided): a deposed leader's
-// older prefix or a failed load answers so.
+// committed it, and a read that returns no message (store.ReadNoMessage) decides nothing
+// (store.ErrUndecided): a deposed leader's older prefix or a failed load answers so.
 func (o *Owner) read(ctx context.Context, seq uint64) (protocol.Source, bool, error) {
 	msg, err := o.client.NextBySubject(ctx, bus.Stream, ">", seq)
-	if errors.Is(err, bus.ErrNoMessage) {
-		return protocol.Source{}, false, fmt.Errorf("%w: the read of the routed source at %d answered no message: %w", store.ErrUndecided, seq, err)
+	if store.ReadNoMessage(err) {
+		return protocol.Source{}, false, fmt.Errorf("%w: the read of the routed source at %d returned no message: %w", store.ErrUndecided, seq, err)
 	}
 	if err != nil {
 		return protocol.Source{}, false, err

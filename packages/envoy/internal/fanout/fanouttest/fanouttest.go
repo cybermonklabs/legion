@@ -75,8 +75,37 @@ type Options struct {
 	// settings' own. A test that sets it runs its owners at LivenessEvery.
 	LivenessAge time.Duration
 	// StoreRoom is the room of the in-memory stores that a world built with these options gives
-	// its rig (RigConfig.StoreRoom); Stores reads none of it.
+	// its rig (RigConfig.StoreRoom); 0 for MemoryStoreRoom (RigStoreRoom). Stores reads none of it.
 	StoreRoom uint64
+	// FileStore keeps every member's JetStream store on the pod's disk, under the test's temporary
+	// directory, for a case whose claim rests on the file store, which it names; "" keeps the stores
+	// in memory (RigStoreRoom).
+	FileStore FileStoreClaim
+}
+
+// FileStoreClaim is why a case keeps its stores on disk (Options.FileStore): the four claims that
+// rest on the file store. Every other case runs on memory, since a raft snapshot's rename that
+// stalls on a Job pod's disk fails the clean-up of a case whose own checks passed.
+type FileStoreClaim string
+
+const (
+	FileStoreRestart  FileStoreClaim = "a server restart that keeps its data"
+	FileStoreSnapshot FileStoreClaim = "a snapshot or restore"
+	FileStoreBackup   FileStoreClaim = "a backup"
+	FileStoreDisk     FileStoreClaim = "a disk measurement"
+)
+
+// MemoryStoreRoom is the room of the in-memory stores of a world whose options name none: a case's
+// largest fill, a stream's 1 MiB byte limit on three members, holds in it with margin.
+const MemoryStoreRoom = 16 << 20
+
+// RigStoreRoom is the RigConfig.StoreRoom of a world built with o: 0, the pod's disk, for a case
+// that names its file-store claim, and otherwise o.StoreRoom or MemoryStoreRoom.
+func (o Options) RigStoreRoom() uint64 {
+	if o.FileStore != "" {
+		return 0
+	}
+	return cmp.Or(o.StoreRoom, MemoryStoreRoom)
 }
 
 // LivenessEvery is the renewal interval (store.Config.LivenessEvery) of an owner whose liveness
@@ -472,7 +501,7 @@ func (u Users) KeepPinned(t testing.TB, urls ...string) *store.PinnedClient {
 // its first client is dialled, logging each dial that failed to log. It closes when the test ends.
 func (u Users) KeepPinnedLogging(t testing.TB, log *slog.Logger, urls ...string) *store.PinnedClient {
 	t.Helper()
-	pinned := store.KeepPinnedClient(context.Background(), t.Name(), urls, u.Fanout.Seed, log, bustest.AnsweredOnTheWallClock(t)...)
+	pinned := store.KeepPinnedClient(context.Background(), t.Name(), urls, u.Fanout.Seed, log, bustest.AnsweredOnTheWallClock(t, bus.WithRequestWait(store.StorageRequestWait))...)
 	t.Cleanup(pinned.Close)
 	testwait.Until(t, "the replica's first pinned connection", func() (bool, bool) {
 		dialled := pinned.Client() != nil

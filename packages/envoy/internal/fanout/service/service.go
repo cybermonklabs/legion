@@ -219,7 +219,7 @@ func Run(conn *nats.Conn, opts Options) (*Service, error) {
 	unreadable := bus.RegisterUnreadableSubjects(registry)
 	store.RegisterUnreadableSeries(unreadable)
 	s := &Service{
-		conn: conn, client: &bus.Client{Conn: conn}, pinned: opts.Pinned, settings: opts.Settings, log: logger,
+		conn: conn, client: store.StorageClient(conn), pinned: opts.Pinned, settings: opts.Settings, log: logger,
 		registry: registry, stop: make(chan struct{}), done: make(chan struct{}),
 		health: listenerwire.Health{Status: listenerwire.HealthStarting, Error: "the fan-out service has not read its stores yet"},
 	}

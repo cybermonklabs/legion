@@ -26,13 +26,15 @@ func DialStorage(name string, urls []string, seed string, logger *slog.Logger, o
 
 // DialPinned is a client of a replica's pinned connection (PinnedClient) to urls, named name and
 // "-pinned", with the identity of the replica's storage connection (DialStorage), InboxPrefix, the
-// check of a silent cut and logger, reading no stream's subjects, and made with
-// bus.WithoutReconnect, so a registration's confirmation never goes on over a later connection;
-// options come after those. Its dial is bus.Connect's: up to ten tries a second apart, a refusal
-// of the credential among them, before it answers the last try's error.
+// check of a silent cut and logger, reading no stream's subjects, each request waiting
+// StorageRequestWait, and made with bus.WithoutReconnect, so a registration's confirmation never
+// goes on over a later connection; options come after those. Its dial is bus.Connect's: up to ten
+// tries a second apart, a refusal of the credential among them, before it answers the last try's
+// error.
 func DialPinned(name string, urls []string, seed string, logger *slog.Logger, options ...bus.ConnectOption) (*bus.Client, error) {
 	return bus.Connect(urls, append([]bus.ConnectOption{bus.WithName(name + "-pinned"), bus.WithEnvironment(seedOnly(seed)), bus.WithInboxPrefix(InboxPrefix),
-		bus.WithRemoteNATSAuthorization(true), bus.WithSilentCutDetection(), bus.WithLogger(logger), bus.WithoutStreamSubjects(), bus.WithoutReconnect()}, options...)...)
+		bus.WithRemoteNATSAuthorization(true), bus.WithSilentCutDetection(), bus.WithLogger(logger), bus.WithoutStreamSubjects(), bus.WithoutReconnect(),
+		bus.WithRequestWait(StorageRequestWait)}, options...)...)
 }
 
 // seedOnly is the environment of a connection that signs as seed's nkey user: bus.NkeySeedEnvVar

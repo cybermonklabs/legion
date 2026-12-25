@@ -1196,6 +1196,7 @@ func TestEachAuthoritySubjectsFirstRecordInATermNamesTheValidationRecordBeforeIt
 // whose newest index lists acme/one and whose acme/one record names P01. The pass the hold comes in
 // is discarded (store.ErrComputedUnderEarlierIdentity), and the next pass begins a term: it proves
 // acme/one's restored record and stores acme/one's record with no set again.
+// That row keeps its stores on disk: its claim rests on a snapshot and restore.
 func TestATakeoverProvesEachListedKeysLastRecordWithAtMostOneValidationRecordEach(t *testing.T) {
 	for _, row := range []struct {
 		name string
@@ -1247,7 +1248,7 @@ func TestATakeoverProvesEachListedKeysLastRecordWithAtMostOneValidationRecordEac
 	}
 
 	t.Run("a writer hold that gives ENVOY_NOTIFICATIONS a new identity", func(t *testing.T) {
-		w := startWorld(t)
+		w := startWorldOf(t, snapshotWorld)
 		r := &restoreRig{world: w}
 		owner, conn, proxy := w.acquireReconnecting(t, 0, config(0, holderA))
 		cipher := startCipher(t, "P01")
